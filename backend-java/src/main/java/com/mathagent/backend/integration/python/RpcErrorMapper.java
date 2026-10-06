@@ -166,6 +166,9 @@ public final class RpcErrorMapper {
           "Invalid zjw batch request",
           "URL query contains forbidden credential fields",
           "Only the batch creator or an administrator may cancel discovery",
+          "Only failed import jobs may be retried",
+          "Only administrators may control reprocessing jobs",
+          "Only the creator may control this import",
           "Invalid job_id",
           "Request could not be completed");
 

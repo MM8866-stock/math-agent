@@ -128,7 +128,7 @@ def reports(directory, args, code):
 
 
 # 两个 RPC 集成类：精确用例数与各自自写的脱敏证据文件。
-CLASSES.update({'PythonCapabilitiesIT': ('com.mathagent.backend.integration.python.PythonCapabilitiesIT', 22),
+CLASSES.update({'PythonCapabilitiesIT': ('com.mathagent.backend.integration.python.PythonCapabilitiesIT', 24),
                 'RpcAuthIT': ('com.mathagent.backend.integration.python.RpcAuthIT', 10)})
 EVIDENCE = {'PythonCapabilitiesIT': ('it-evidence.json', 'python-capabilities'),
             'RpcAuthIT': ('rpc-auth-evidence.json', 'rpc-auth')}
@@ -150,6 +150,9 @@ SAFE_MESSAGES = frozenset({'Import job not found', 'Administrator permission req
                            'Invalid zjw batch request',
                            'URL query contains forbidden credential fields',
                            'Only the batch creator or an administrator may cancel discovery',
+                           'Only failed import jobs may be retried',
+                           'Only administrators may control reprocessing jobs',
+                           'Only the creator may control this import',
                            'Request could not be completed'})
 # 终态文案带当前状态，无法整串白名单；只放行这个前缀与已知状态后缀。
 TERMINAL_PREFIX = 'Discovery is already terminal: '
@@ -157,7 +160,8 @@ TERMINAL_STATUSES = ('completed', 'failed', 'cancelled')
 # 逐 kind 的方法集合：capabilities IT 是方法覆盖门禁，auth IT 是身份门禁。
 RPC_METHODS = {
     'python-capabilities': {'ListImportJobs', 'GetImportJob', 'GetImportBatch',
-                            'SubmitZjwBatch', 'CancelImportDiscovery'},
+                            'SubmitZjwBatch', 'CancelImportDiscovery',
+                            'CancelImportJob', 'RetryImportJob'},
     'rpc-auth': {'ListImportJobs', 'GetImportJob', 'GetImportBatch'},
 }
 TABLES = ('papers', 'import_batches', 'import_jobs', 'audit_events')

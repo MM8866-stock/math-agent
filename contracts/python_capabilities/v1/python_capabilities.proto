@@ -8,7 +8,9 @@ import "google/protobuf/timestamp.proto";
 
 // 方法按事务语义分两类：
 //   只读：ListImportJobs / GetImportJob / GetImportBatch，走 SET TRANSACTION READ ONLY 会话。
-//   写入：SubmitZjwBatch / CancelImportDiscovery，走写会话，由 Python 侧校验原用户身份与对象权限。
+//   写入：SubmitZjwBatch / CancelImportDiscovery / CancelImportJob / RetryImportJob，
+//         走写会话，由 Python 侧校验原用户身份与对象权限。
+// RetryImportJob 会重新排队并派发，与提交一样属于「响应丢失不得自动重放」的一类。
 // 两类都不接收调用方角色、密钥或通用转发目标；角色只从原 Bearer 令牌解析。
 service PythonCapabilitiesV1 {
   rpc ListImportJobs(ListImportJobsRequest) returns (ListImportJobsResponse);
@@ -16,6 +18,8 @@ service PythonCapabilitiesV1 {
   rpc GetImportBatch(BatchKey) returns (ZjwBatchView);
   rpc SubmitZjwBatch(SubmitZjwBatchRequest) returns (ZjwBatchView);
   rpc CancelImportDiscovery(BatchKey) returns (ZjwBatchView);
+  rpc CancelImportJob(JobKey) returns (ImportJobView);
+  rpc RetryImportJob(JobKey) returns (ImportJobView);
 }
 // 组卷网批次提交。字段与 HTTP 的 ZjwBatchRequest 一一对应，默认值也一致；
 // 需要默认值（而非 proto3 零值）的字段声明 optional，未设置时才套用 HTTP 的默认。

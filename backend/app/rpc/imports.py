@@ -5,6 +5,8 @@ from python_capabilities.v1 import python_capabilities_pb2 as pb
 
 from app.rpc.codec import MAX_RESPONSE_BYTES, job_to_wire
 from app.services.imports import queries
+from app.services.imports.control import cancel_job, retry_job
+from app.tasks.parse_tasks import dispatch_import_job, try_dispatch_import_job
 from app.utils.errors import BusinessError, ErrorCode
 
 
@@ -41,3 +43,34 @@ async def get_job(db, *, identity, request):
     except ValueError as exc:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "Invalid job_id") from exc
     return job_to_wire(await queries.get_import_job(db, job_id, identity=identity))
+
+
+async def _job_id(request):
+    """解析 job_id；不是合法 UUID 时按校验错误拒绝，与 get_job 同口径。"""
+
+    try:
+        return UUID(request.job_id)
+    except ValueError as exc:
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "Invalid job_id") from exc
+
+
+async def cancel_import_job(db, *, identity, request):
+    """请求取消导入任务并回投影后的任务详情。
+
+    与 HTTP 入口同一实现：权限与状态判定都在 `services.imports.control`，
+    RPC 只负责解析与投影。取消是**写**操作，走写会话。
+    """
+
+    job = await cancel_job(db, job_id=await _job_id(request), identity=identity)
+    return job_to_wire(await queries.get_import_job(db, job.id, identity=identity))
+
+
+async def retry_import_job(db, *, identity, request):
+    """重试失败的导入任务并投递执行，回投影后的任务详情。
+
+    派发失败不回滚：任务已经回到排队状态，由数据库状态对账恢复 —— 与 HTTP 入口同一处理。
+    """
+
+    job = await retry_job(db, job_id=await _job_id(request), identity=identity)
+    try_dispatch_import_job(job.id, dispatcher=dispatch_import_job.delay)
+    return job_to_wire(await queries.get_import_job(db, job.id, identity=identity))

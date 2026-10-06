@@ -28,7 +28,9 @@ if _version_not_supported:
 class PythonCapabilitiesV1Stub(object):
     """方法按事务语义分两类：
     只读：ListImportJobs / GetImportJob / GetImportBatch，走 SET TRANSACTION READ ONLY 会话。
-    写入：SubmitZjwBatch / CancelImportDiscovery，走写会话，由 Python 侧校验原用户身份与对象权限。
+    写入：SubmitZjwBatch / CancelImportDiscovery / CancelImportJob / RetryImportJob，
+    走写会话，由 Python 侧校验原用户身份与对象权限。
+    RetryImportJob 会重新排队并派发，与提交一样属于「响应丢失不得自动重放」的一类。
     两类都不接收调用方角色、密钥或通用转发目标；角色只从原 Bearer 令牌解析。
     """
 
@@ -63,12 +65,24 @@ class PythonCapabilitiesV1Stub(object):
                 request_serializer=python__capabilities_dot_v1_dot_python__capabilities__pb2.BatchKey.SerializeToString,
                 response_deserializer=python__capabilities_dot_v1_dot_python__capabilities__pb2.ZjwBatchView.FromString,
                 _registered_method=True)
+        self.CancelImportJob = channel.unary_unary(
+                '/mathagent.python_capabilities.v1.PythonCapabilitiesV1/CancelImportJob',
+                request_serializer=python__capabilities_dot_v1_dot_python__capabilities__pb2.JobKey.SerializeToString,
+                response_deserializer=python__capabilities_dot_v1_dot_python__capabilities__pb2.ImportJobView.FromString,
+                _registered_method=True)
+        self.RetryImportJob = channel.unary_unary(
+                '/mathagent.python_capabilities.v1.PythonCapabilitiesV1/RetryImportJob',
+                request_serializer=python__capabilities_dot_v1_dot_python__capabilities__pb2.JobKey.SerializeToString,
+                response_deserializer=python__capabilities_dot_v1_dot_python__capabilities__pb2.ImportJobView.FromString,
+                _registered_method=True)
 
 
 class PythonCapabilitiesV1Servicer(object):
     """方法按事务语义分两类：
     只读：ListImportJobs / GetImportJob / GetImportBatch，走 SET TRANSACTION READ ONLY 会话。
-    写入：SubmitZjwBatch / CancelImportDiscovery，走写会话，由 Python 侧校验原用户身份与对象权限。
+    写入：SubmitZjwBatch / CancelImportDiscovery / CancelImportJob / RetryImportJob，
+    走写会话，由 Python 侧校验原用户身份与对象权限。
+    RetryImportJob 会重新排队并派发，与提交一样属于「响应丢失不得自动重放」的一类。
     两类都不接收调用方角色、密钥或通用转发目标；角色只从原 Bearer 令牌解析。
     """
 
@@ -102,6 +116,18 @@ class PythonCapabilitiesV1Servicer(object):
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def CancelImportJob(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def RetryImportJob(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
 
 def add_PythonCapabilitiesV1Servicer_to_server(servicer, server):
     rpc_method_handlers = {
@@ -130,6 +156,16 @@ def add_PythonCapabilitiesV1Servicer_to_server(servicer, server):
                     request_deserializer=python__capabilities_dot_v1_dot_python__capabilities__pb2.BatchKey.FromString,
                     response_serializer=python__capabilities_dot_v1_dot_python__capabilities__pb2.ZjwBatchView.SerializeToString,
             ),
+            'CancelImportJob': grpc.unary_unary_rpc_method_handler(
+                    servicer.CancelImportJob,
+                    request_deserializer=python__capabilities_dot_v1_dot_python__capabilities__pb2.JobKey.FromString,
+                    response_serializer=python__capabilities_dot_v1_dot_python__capabilities__pb2.ImportJobView.SerializeToString,
+            ),
+            'RetryImportJob': grpc.unary_unary_rpc_method_handler(
+                    servicer.RetryImportJob,
+                    request_deserializer=python__capabilities_dot_v1_dot_python__capabilities__pb2.JobKey.FromString,
+                    response_serializer=python__capabilities_dot_v1_dot_python__capabilities__pb2.ImportJobView.SerializeToString,
+            ),
     }
     generic_handler = grpc.method_handlers_generic_handler(
             'mathagent.python_capabilities.v1.PythonCapabilitiesV1', rpc_method_handlers)
@@ -141,7 +177,9 @@ def add_PythonCapabilitiesV1Servicer_to_server(servicer, server):
 class PythonCapabilitiesV1(object):
     """方法按事务语义分两类：
     只读：ListImportJobs / GetImportJob / GetImportBatch，走 SET TRANSACTION READ ONLY 会话。
-    写入：SubmitZjwBatch / CancelImportDiscovery，走写会话，由 Python 侧校验原用户身份与对象权限。
+    写入：SubmitZjwBatch / CancelImportDiscovery / CancelImportJob / RetryImportJob，
+    走写会话，由 Python 侧校验原用户身份与对象权限。
+    RetryImportJob 会重新排队并派发，与提交一样属于「响应丢失不得自动重放」的一类。
     两类都不接收调用方角色、密钥或通用转发目标；角色只从原 Bearer 令牌解析。
     """
 
@@ -270,6 +308,60 @@ class PythonCapabilitiesV1(object):
             '/mathagent.python_capabilities.v1.PythonCapabilitiesV1/CancelImportDiscovery',
             python__capabilities_dot_v1_dot_python__capabilities__pb2.BatchKey.SerializeToString,
             python__capabilities_dot_v1_dot_python__capabilities__pb2.ZjwBatchView.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def CancelImportJob(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/mathagent.python_capabilities.v1.PythonCapabilitiesV1/CancelImportJob',
+            python__capabilities_dot_v1_dot_python__capabilities__pb2.JobKey.SerializeToString,
+            python__capabilities_dot_v1_dot_python__capabilities__pb2.ImportJobView.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def RetryImportJob(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/mathagent.python_capabilities.v1.PythonCapabilitiesV1/RetryImportJob',
+            python__capabilities_dot_v1_dot_python__capabilities__pb2.JobKey.SerializeToString,
+            python__capabilities_dot_v1_dot_python__capabilities__pb2.ImportJobView.FromString,
             options,
             channel_credentials,
             insecure,

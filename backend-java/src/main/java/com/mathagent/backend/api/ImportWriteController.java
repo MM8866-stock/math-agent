@@ -9,6 +9,7 @@ import com.mathagent.backend.integration.python.RpcCallContext;
 import com.mathagent.backend.integration.python.RpcErrorMapper;
 import com.mathagent.backend.integration.python.RpcProjection;
 import com.mathagent.contracts.pythoncapabilities.v1.BatchKey;
+import com.mathagent.contracts.pythoncapabilities.v1.JobKey;
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.Map;
 import java.util.UUID;
@@ -48,6 +49,41 @@ public class ImportWriteController {
     try {
       return ResponseEntity.status(HttpStatus.ACCEPTED)
           .body(RpcProjection.batch(client.submitZjwBatch(context, parsed)));
+    } catch (IllegalArgumentException error) {
+      throw RpcErrorMapper.gateway("RPC_PROTOCOL_ERROR", context.requestId());
+    }
+  }
+
+  /** 请求取消导入任务；返回取消后的任务详情。 */
+  @PostMapping("/imports/{job_id}/cancel")
+  public Map<String, Object> cancelImportJob(
+      @PathVariable("job_id") String jobId,
+      HttpServletRequest request,
+      @RequestHeader(name = "Authorization", required = false) String authorization) {
+    UUID id = UuidParameter.parse(jobId, "job_id");
+    var context = RpcCallContext.from(authorization, request.getHeader("X-Request-ID"));
+    try {
+      return RpcProjection.job(
+          client.cancelImportJob(context, JobKey.newBuilder().setJobId(id.toString()).build()));
+    } catch (IllegalArgumentException error) {
+      throw RpcErrorMapper.gateway("RPC_PROTOCOL_ERROR", context.requestId());
+    }
+  }
+
+  /** 重试失败的导入任务并重新排队；只有失败任务可重试，其余给 409。 */
+  @PostMapping("/imports/{job_id}/retry")
+  public ResponseEntity<Map<String, Object>> retryImportJob(
+      @PathVariable("job_id") String jobId,
+      HttpServletRequest request,
+      @RequestHeader(name = "Authorization", required = false) String authorization) {
+    UUID id = UuidParameter.parse(jobId, "job_id");
+    var context = RpcCallContext.from(authorization, request.getHeader("X-Request-ID"));
+    try {
+      return ResponseEntity.status(HttpStatus.ACCEPTED)
+          .body(
+              RpcProjection.job(
+                  client.retryImportJob(
+                      context, JobKey.newBuilder().setJobId(id.toString()).build())));
     } catch (IllegalArgumentException error) {
       throw RpcErrorMapper.gateway("RPC_PROTOCOL_ERROR", context.requestId());
     }

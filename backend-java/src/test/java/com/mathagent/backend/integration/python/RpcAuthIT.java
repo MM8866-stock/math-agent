@@ -216,17 +216,20 @@ class RpcAuthIT {
     assertEquals(
         List.of(
             "CancelImportDiscovery",
+            "CancelImportJob",
             "GetImportBatch",
             "GetImportJob",
             "ListImportJobs",
+            "RetryImportJob",
             "SubmitZjwBatch"),
         published);
-    // 真实调用一个未注册的写/控制方法名：服务端必须回 UNIMPLEMENTED。
+    // 真实调用一个**尚未注册**的写/控制方法名（重处理仍在 J3-3 待办里）：服务端必须回 UNIMPLEMENTED。
+    // 这里不能再用已注册的方法名 —— 那会返回 UNAUTHENTICATED，断言就失去意义。
     MethodDescriptor<JobKey, ImportJobView> unknown =
         MethodDescriptor.<JobKey, ImportJobView>newBuilder()
             .setType(MethodDescriptor.MethodType.UNARY)
             .setFullMethodName(
-                "mathagent.python_capabilities.v1.PythonCapabilitiesV1/CancelImportJob")
+                "mathagent.python_capabilities.v1.PythonCapabilitiesV1/ReprocessImportJob")
             .setRequestMarshaller(ProtoUtils.marshaller(JobKey.getDefaultInstance()))
             .setResponseMarshaller(ProtoUtils.marshaller(ImportJobView.getDefaultInstance()))
             .build();

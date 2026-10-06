@@ -14,7 +14,12 @@ from app.rpc.auth import identity_from_metadata
 from app.rpc.codec import MAX_RESPONSE_BYTES
 from app.rpc.errors import TRAILER, encode_error, safe_request_id
 from app.rpc.batches import cancel_discovery, get_batch, submit_batch
-from app.rpc.imports import get_job, list_jobs
+from app.rpc.imports import (
+    cancel_import_job,
+    get_job,
+    list_jobs,
+    retry_import_job,
+)
 from app.utils.errors import BusinessError, ErrorCode
 
 MAX_DEADLINE_SECONDS = 5.0
@@ -125,6 +130,20 @@ class PythonCapabilitiesService(rpc.PythonCapabilitiesV1Servicer):
         """提交组卷网发现批次；非幂等，走写会话。"""
         faults.note("method:SubmitZjwBatch")
         return await self._call(submit_batch, request, context, session_factory=self.write_factory)
+
+    async def CancelImportJob(self, request, context):
+        """请求取消导入任务；走写会话。"""
+        faults.note("method:CancelImportJob")
+        return await self._call(
+            cancel_import_job, request, context, session_factory=self.write_factory
+        )
+
+    async def RetryImportJob(self, request, context):
+        """重试失败的导入任务并派发；走写会话，非幂等。"""
+        faults.note("method:RetryImportJob")
+        return await self._call(
+            retry_import_job, request, context, session_factory=self.write_factory
+        )
 
     async def CancelImportDiscovery(self, request, context):
         """请求取消批次发现；走写会话。"""

@@ -552,10 +552,90 @@ class PythonCapabilitiesIT {
     assertTrue(cancelled.json().path("cancel_requested").asBoolean(), cancelled.body());
   }
 
+  // --- 导入任务控制：取消与重试 -----------------------------------------------------------
+
+  /**
+   * 取消任务：创建者可取消，他人 403，不存在 404。
+   *
+   * <p>夹具里的成功任务已是终态，`cancel_job` 对终态**原样返回** —— 这正是要验的幂等语义， 不能因为「什么都没改」就报错。
+   */
+  @Test
+  @Order(22)
+  void cancelImportJobIsOwnerOrAdminOnly() throws Exception {
+    RpcTestSupport.Response denied =
+        RpcTestSupport.post(
+            "/api/v1/imports/" + RpcTestSupport.JOB_SUCCEEDED + "/cancel",
+            RpcTestSupport.bearer(RpcTestSupport.otherToken()),
+            "req-job-cancel-other",
+            "");
+    assertEquals(403, denied.status(), denied.body());
+    assertEquals(
+        "Only the creator may control this import",
+        denied.json().path("error").path("message").asText());
+    record(denied, "PERMISSION_DENIED");
+
+    assertEquals(
+        404,
+        RpcTestSupport.post(
+                "/api/v1/imports/" + RpcTestSupport.MISSING_JOB + "/cancel",
+                RpcTestSupport.bearer(RpcTestSupport.userToken()),
+                "req-job-cancel-missing",
+                "")
+            .status());
+
+    RpcTestSupport.Response cancelled =
+        RpcTestSupport.post(
+            "/api/v1/imports/" + RpcTestSupport.JOB_SUCCEEDED + "/cancel",
+            RpcTestSupport.bearer(RpcTestSupport.userToken()),
+            "req-job-cancel-own",
+            "");
+    assertEquals(200, cancelled.status(), cancelled.body());
+    assertEquals(RpcTestSupport.JOB_SUCCEEDED, cancelled.json().path("id").asText());
+    assertEquals("succeeded", cancelled.json().path("status").asText());
+  }
+
+  /** 重试：只有失败任务可重试，成功任务给 422；不存在的任务 404。 */
+  @Test
+  @Order(23)
+  void retryImportJobOnlyAcceptsFailedJobs() throws Exception {
+    RpcTestSupport.Response rejected =
+        RpcTestSupport.post(
+            "/api/v1/imports/" + RpcTestSupport.JOB_SUCCEEDED + "/retry",
+            RpcTestSupport.bearer(RpcTestSupport.userToken()),
+            "req-job-retry-ok",
+            "");
+    // TASK_NOT_RETRYABLE 在错误码表里是 422，不是 409 —— 与 Python 的 http_status_for 一致。
+    assertEquals(422, rejected.status(), rejected.body());
+    assertEquals(
+        "Only failed import jobs may be retried",
+        rejected.json().path("error").path("message").asText());
+
+    assertEquals(
+        404,
+        RpcTestSupport.post(
+                "/api/v1/imports/" + RpcTestSupport.MISSING_JOB + "/retry",
+                RpcTestSupport.bearer(RpcTestSupport.userToken()),
+                "req-job-retry-missing",
+                "")
+            .status());
+
+    // 重试真的会走到重新排队：夹具里没有配置任何模型绑定，因此这一步必然以
+    // MODEL_NOT_CONFIGURED 收场。**成功重试（202）在本夹具下不可达**，已在报告里登记 ——
+    // 这里断言的是「重试入口确实被调用并进入了业务判定」，而不是伪造一个成功。
+    RpcTestSupport.Response retried =
+        RpcTestSupport.post(
+            "/api/v1/imports/" + RpcTestSupport.JOB_FAILED + "/retry",
+            RpcTestSupport.bearer(RpcTestSupport.userToken()),
+            "req-job-retry-failed",
+            "");
+    assertEquals(422, retried.status(), retried.body());
+    assertEquals("MODEL_NOT_CONFIGURED", retried.json().path("error").path("code").asText());
+  }
+
   // --- 只读 R 的真实调用计数与会话释放汇总 ------------------------------------------------
 
   @Test
-  @Order(22)
+  @Order(24)
   void everyReadMethodIsServedAndEverySessionIsReleased() throws Exception {
     calls = server.count("call");
     opened = server.count("session_open");
@@ -574,7 +654,9 @@ class PythonCapabilitiesIT {
             "GetImportJob",
             "GetImportBatch",
             "SubmitZjwBatch",
-            "CancelImportDiscovery"),
+            "CancelImportDiscovery",
+            "CancelImportJob",
+            "RetryImportJob"),
         METHODS);
   }
 
@@ -733,7 +815,9 @@ class PythonCapabilitiesIT {
               "GetImportJob",
               "GetImportBatch",
               "SubmitZjwBatch",
-              "CancelImportDiscovery")) {
+              "CancelImportDiscovery",
+              "CancelImportJob",
+              "RetryImportJob")) {
         if (line.contains("\"event\":\"method:" + name + "\"")) {
           names.add(name);
         }

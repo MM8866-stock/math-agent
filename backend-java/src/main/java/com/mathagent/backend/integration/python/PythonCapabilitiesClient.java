@@ -97,6 +97,20 @@ public final class PythonCapabilitiesClient implements AutoCloseable {
     return view;
   }
 
+  /** 请求取消导入任务；幂等由 Python 侧按任务状态判定，客户端不重试。 */
+  public ImportJobView cancelImportJob(RpcCallContext context, JobKey request) {
+    ImportJobView view = call(context, prepared -> prepared.cancelImportJob(request));
+    requireSize(view.getSerializedSize(), context);
+    return view;
+  }
+
+  /** 重试失败的导入任务并重新排队；**非幂等**，客户端不重试。 */
+  public ImportJobView retryImportJob(RpcCallContext context, JobKey request) {
+    ImportJobView view = call(context, prepared -> prepared.retryImportJob(request));
+    requireSize(view.getSerializedSize(), context);
+    return view;
+  }
+
   /** 单条响应超出上限时按协议错误处理，不做截断。 */
   private static void requireSize(int size, RpcCallContext context) {
     if (size > MAX_RESPONSE_BYTES) {
