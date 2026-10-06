@@ -22,6 +22,19 @@ Java 覆盖 13 条、范围外 6 条（上传、区域确认/裁剪、识别实�
 **下一步是 J4**（隔离集成、停机演练、备份恢复验证、部署步骤与受控切换）。
 **切换本身是部署参数**（`BACKEND_INTERNAL_URL` 指向 Java），不是前端代码改动。
 
+**更正：上一条把 MODEL_NOT_CONFIGURED 归给预览是错的（2026-10-06 复核）**：
+- `region_review.page_preview` **不调用** `freeze_embedding_binding_snapshot`
+  （它只做 `_job_for_actor` → `_read_standard_pdf` → `render_page_preview`）；
+- 那条 `MODEL_NOT_CONFIGURED` 文案在三处白名单里**都不存在**（grep 均为 0），
+  它来自 `retryImportJobOnlyAcceptsFailedJobs` 里「重试 legacy 失败任务」那一步，
+  与预览无关 —— RPC 日志是整轮累积的，我按单条行做了错误归属。
+
+**预览 502 更可能的真因**：`page_preview` 的失败路径是
+`except CropError → BusinessError(VALIDATION_ERROR, str(exc))` —— **动态文案**，
+必然被 fail-closed 成 502。**下一步**：在容器里直接调
+`render_page_preview(build_pdf(), n)` 确认 n 的有效范围，并把这条动态文案
+改成固定文案 + 明细（或加进白名单），真实错误才会透出。
+
 **原页预览的 502 已定位到真实业务错误（2026-10-06）**：在 `app/rpc/errors.py` 的
 fail-closed 分支加了「打印被拒文案」后，日志出现
 `RPC_MESSAGE_REJECTED code=MODEL_NOT_CONFIGURED message='Active question embedding
