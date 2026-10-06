@@ -129,6 +129,18 @@ binding is required before creating an import job'` —— **502 只是这条业
 `dbg/project/target/failsafe-reports/*.txt` 看断言差异。
 缺任何一个都会白跑一整轮：本会话在「成功删除」「成功重试」上各绕了数轮。
 
+**成功重处理：本轮已把夹具推到「业务逻辑走通」的程度（2026-10-06，改动已回退）**：
+补上向量绑定的 `parameters`（`dimension=1024`、`encoding_format="float"`、
+`vector_text_version` —— 见 `embeddings.from_models` 的逐项校验）与 `question_split` 绑定后，
+**重处理用例已经通过**，剩余失败全是**夹具能力提升后的连带断言**：
+
+- `retryImportJobOnlyAcceptsFailedJobs`：legacy 失败任务现在能真的重试成功（202 而非 422）；
+- `recognitionOptionsReportStructureAndUnavailablePaths`：两条路径现在都可用、
+  `default_mode="vision_llm"`、`layout`/`zjw_question` 均 available；
+- 这两处的期望值需要一并更新（属正确的连带影响，不是回归）。
+
+**下一轮直接做这三处断言更新即可**（夹具侧已完备）。
+
 **成功重处理：最后一层是向量绑定快照本身（2026-10-06，读源码得出）**：
 被拒文案 `Active question embedding binding is invalid` 来自
 `embedding_snapshot.py:100` —— 绑定查到了，但
