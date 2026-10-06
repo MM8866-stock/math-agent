@@ -134,7 +134,8 @@ def seed(connection, storage: Path, fixture: dict) -> dict:
         return seed_read(connection, storage, fixture)
     if type(fixture) is dict and fixture.get('fixture_set') == 'stage1-rpc-v1':
         from .rpc_seed import seed as seed_rpc
-        return seed_rpc(connection, fixture)
+        # rpc_seed 自原页预览起需要 storage（要落盘标准 PDF），这里是它的第二个参数。
+        return seed_rpc(connection, storage, fixture)
     if type(fixture) is dict and fixture.get('fixture_set') in QUESTIONS_PROFILES:
         from .questions_seed import seed as seed_questions
         return seed_questions(connection, storage, fixture)
