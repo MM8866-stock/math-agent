@@ -359,7 +359,8 @@ function BindingRow({
         {isCurrent && !binding.enabled ? <button type="button" disabled={busy} onClick={onReactivate} className="rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-40">启用</button> : null}
         {binding.status === 'draft' ? <button type="button" disabled={busy} onClick={onTest} className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-40">测试</button> : null}
         {binding.status === 'failed' ? <button type="button" disabled={busy} onClick={onTest} className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-40">重新测试</button> : null}
-        {binding.status === 'ready' ? <button type="button" disabled={busy} onClick={onActivate} className="rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-40">启用</button> : null}
+        {/* 已测试（ready）与曾启用（retired）的非当前配置都能再次启用：同一配置版本可反复 A → B → A 切换，不生成新版本。 */}
+        {!isCurrent && (binding.status === 'ready' || binding.status === 'retired') ? <button type="button" disabled={busy} onClick={onActivate} className="rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-40">启用</button> : null}
         {isDeletable ? <button type="button" disabled={busy} onClick={onDelete} className="rounded-lg px-2 py-2 text-sm text-slate-500 hover:bg-red-50 hover:text-red-700 disabled:opacity-40">删除</button> : null}
       </div>
     </article>

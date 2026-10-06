@@ -463,6 +463,25 @@ async def create_chat_binding_draft(
     return to_binding_response(binding)
 
 
+async def _lock_chat_purpose(db: AsyncSession, binding_id: uuid.UUID) -> str:
+    """读取配置用途，并在对话补全用途上先取得用途咨询锁，返回用途字符串。
+
+    对话补全用途的切换、停用/恢复与建草稿都按「先用途锁、再配置行锁」取锁：同用途的
+    并发切换若各自先锁住自己的目标行，会互相阻塞并在提交时撞上唯一索引
+    uq_model_bindings_active_purpose。purpose 不随配置版本变化，可以先无锁读取。
+    题目向量等其他用途不取这条锁，保持既有锁顺序不变。
+    """
+
+    purpose = await db.scalar(
+        select(ModelBinding.purpose).where(ModelBinding.id == binding_id)
+    )
+    if purpose is None:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Model binding not found")
+    if purpose in CHAT_PURPOSES:
+        await db.execute(select(func.pg_advisory_xact_lock(_chat_version_lock(purpose))))
+    return purpose
+
+
 async def activate_chat_binding(
     db: AsyncSession,
     *,
@@ -470,7 +489,25 @@ async def activate_chat_binding(
     expected_version: int,
     actor: Identity,
 ) -> ModelBindingResponse:
-    """原子启用对话补全模型：停用同用途旧版本并让新版本立即对后续导入生效。"""
+    """原子启用对话补全模型：停用同用途旧版本并让新版本立即对后续导入生效。
+
+    已测试（ready）、曾启用（retired）以及当前生效（active）的配置都能再次启用，因此
+    已添加过的模型可以反复 A → B → A 切换：不生成新配置版本，也不要求重新测试，探测
+    结果已经写在这条配置自己的状态里。
+
+    用途咨询锁必须先于行锁取得：同用途的两个切换事务若各自先锁住自己的目标行，再去查
+    「当前生效」行，会互相阻塞并在提交时撞上唯一索引 uq_model_bindings_active_purpose。
+    锁顺序与建草稿、停用/恢复保持一致（先用途锁，再配置行锁）。
+    """
+
+    # 先取用途锁（对话补全用途）再按行锁重读目标配置；purpose 不随配置版本变化。
+    purpose = await _lock_chat_purpose(db, binding_id)
+    if purpose not in CHAT_PURPOSES:
+        raise BusinessError(
+            ErrorCode.VERSION_CONFLICT,
+            "Model binding purpose mismatch",
+            details={"purpose": purpose},
+        )
 
     new_binding = await db.scalar(
         select(ModelBinding)
@@ -480,24 +517,30 @@ async def activate_chat_binding(
     )
     if new_binding is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Model binding not found")
-    if new_binding.purpose not in CHAT_PURPOSES:
-        raise BusinessError(
-            ErrorCode.VERSION_CONFLICT,
-            "Model binding purpose mismatch",
-            details={"purpose": new_binding.purpose},
-        )
     if new_binding.config_version != expected_version:
         raise BusinessError(
             ErrorCode.VERSION_CONFLICT,
             "Model binding version conflict",
             details={"current_version": new_binding.config_version},
         )
-    if new_binding.status is not ModelBindingStatus.ready:
+    if new_binding.status is ModelBindingStatus.active and new_binding.is_enabled:
+        # 已是当前且启用的重复请求：按成功处理，不重复产生切换副作用（不写审计、
+        # 不改 effective_at），也不触碰同用途其他版本。
+        response = to_binding_response(new_binding)
+        await db.commit()
+        return response
+    if new_binding.status not in {
+        ModelBindingStatus.ready,
+        ModelBindingStatus.retired,
+        ModelBindingStatus.active,
+    }:
         raise BusinessError(
             ErrorCode.VERSION_CONFLICT,
-            "Model binding is not ready",
+            "Model binding is not ready or retired",
             details={"current_status": new_binding.status.value},
         )
+    previous_status = new_binding.status
+    previous_enabled = new_binding.is_enabled
     old_binding = await db.scalar(
         select(ModelBinding)
         .where(
@@ -512,21 +555,28 @@ async def activate_chat_binding(
         old_binding.updated_by = actor.user_id
         await db.flush()
     new_binding.status = ModelBindingStatus.active
+    # 曾手动停用（is_enabled=False）的配置切回来必须真正恢复可用：只改 status 会让
+    # 运行时继续按「当前配置已停用」拒绝导入。
+    new_binding.is_enabled = True
     new_binding.effective_at = datetime.now(timezone.utc)
     new_binding.updated_by = actor.user_id
     await db.flush()
+    # 变更记录只描述这次真正发生的状态变化，供审计核对原始状态。
+    changes: dict[str, dict[str, object]] = {}
+    if previous_status is not ModelBindingStatus.active:
+        changes["status"] = {
+            "old": previous_status.value,
+            "new": ModelBindingStatus.active.value,
+        }
+    if not previous_enabled:
+        changes["is_enabled"] = {"old": previous_enabled, "new": True}
     await append_audit_event(
         db,
         entity_type="model_binding",
         entity_id=new_binding.id,
         action="model_binding.activated",
         actor=actor,
-        changes={
-            "status": {
-                "old": ModelBindingStatus.ready.value,
-                "new": ModelBindingStatus.active.value,
-            }
-        },
+        changes=changes,
         evidence={
             **_audit_evidence(new_binding, status=ModelBindingStatus.active.value),
             "retired_binding_id": str(old_binding.id) if old_binding else None,
@@ -551,7 +601,9 @@ async def set_model_binding_enabled(
     检索与查重报可重试错误。不改成 status=retired 是因为「有题目但没有生效向量
     配置」时无法安全激活任何新配置：向量重建需要一个可切换的旧版本。
     """
-
+    # 停用/恢复与切换共用同一锁顺序：对话补全用途先取用途锁再锁配置行，避免与切换
+    # 互相等待；题目向量等用途不取这条锁，保持既有行为。
+    await _lock_chat_purpose(db, binding_id)
     binding = await db.scalar(
         select(ModelBinding)
         .where(ModelBinding.id == binding_id)
