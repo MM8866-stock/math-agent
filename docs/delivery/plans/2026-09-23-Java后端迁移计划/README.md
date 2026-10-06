@@ -22,6 +22,24 @@ Java 覆盖 13 条、范围外 6 条（上传、区域确认/裁剪、识别实�
 **下一步是 J4**（隔离集成、停机演练、备份恢复验证、部署步骤与受控切换）。
 **切换本身是部署参数**（`BACKEND_INTERNAL_URL` 指向 Java），不是前端代码改动。
 
+**剩下两处缺口的施工配方（2026-10-06 读源码得出，可直接照做）**：
+
+- **原页预览成功渲染**：需要「有标准 PDF 的试卷」。`read_seed.seed` 里有现成模板：
+  `pdf = env_seed.build_pdf()` → `path = env_seed._location(storage, storage_key, create_parent=True)`
+  → `output.write(pdf)` → `cursor.execute(env_seed.FILE_INSERT, (id, storage_key, filename,
+  len(pdf), sha256, created_at))`，再把 `papers.standard_file_id` / `content_hash` 指过去。
+  `rpc_seed` 目前只有不带这两列的 `PAPER_INSERT`，要补一个带 `standard_file_id` 的变体、
+  一张 `files` 行与一次落盘；`rpc_seed.seed` 的签名也要加 `storage` 参数（调用处同步）。
+- **成功重处理**：`reprocessing.create_reprocess_job` 要求父任务终态 + 来源产物
+  （`markdown_artifact_id` 或已校验的标准 PDF）。**做预览那一步时顺手就能满足**——
+  同一个标准 PDF 既是预览的素材，也是重处理的来源产物，两处可以一起补。
+
+**流程要求（本会话的教训，务必遵守）**：动夹具前**先一次配齐两处诊断** ——
+① `Docker.call` 的失败命令与 stderr（现已常驻，不用再加）；
+② worker 把私有目录拷到 `/test-storage/java-it-debug`，再读
+`dbg/project/target/failsafe-reports/*.txt` 看断言差异。
+缺任何一个都会白跑一整轮：本会话在「成功删除」「成功重试」上各绕了数轮。
+
 **验收缺口现状（2026-10-06）**：已关闭 **409 终态分支**、**成功删除**、**成功重试**
 （[J3-3i](../reports/2026-10-06-J3-3i-成功删除验收记录.md)、
 [J3-3j](../reports/2026-10-06-J3-3j-成功重试验收记录.md)）；隔离 `rpc-tests` **40/40**。
