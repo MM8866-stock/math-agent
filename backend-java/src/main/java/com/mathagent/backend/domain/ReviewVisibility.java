@@ -29,8 +29,16 @@ public final class ReviewVisibility {
 
   private ReviewVisibility() {}
 
-  /** 任务是否走 MinerU 区域或组卷网逐题流水线（对照 {@code is_mineru_region_job}）。 */
+  /**
+   * 任务是否走 MinerU 区域或组卷网逐题流水线（对照 {@code is_mineru_region_job}）。
+   *
+   * <p>{@code recognition_review} 这个键是双路识别接入后新增的判据：带它的任务即使 pipeline_version 还是旧值，
+   * 也按「未发布材料」处理。Python 侧随 main 一起加了这条，Java 必须跟上，否则同一任务两端可见性不同。
+   */
   public static boolean isMineruJob(JsonNode stageInputs) {
+    if (stageInputs != null && stageInputs.isObject() && stageInputs.has("recognition_review")) {
+      return true;
+    }
     String pipeline = pipelineVersion(stageInputs);
     return MINERU_PIPELINE.equals(pipeline) || ZJW_PIPELINE.equals(pipeline);
   }
@@ -51,6 +59,8 @@ public final class ReviewVisibility {
   /** 候选是否来自需授权查看的流水线（对照 {@code is_mineru_region_candidate}）。 */
   public static boolean isMineruCandidate(JsonNode splitEvidence) {
     if (splitEvidence == null || !splitEvidence.isObject()) return false;
+    // 与 Python 一致：带 recognition_review 键的候选按未发布材料处理。
+    if (splitEvidence.has("recognition_review")) return true;
     if (isMineruJob(splitEvidence)) return true;
     JsonNode policy = splitEvidence.get("review_policy");
     return policy != null && policy.isTextual() && REVIEW_POLICY.equals(policy.asText());

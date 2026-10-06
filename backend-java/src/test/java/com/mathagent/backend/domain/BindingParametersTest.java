@@ -65,9 +65,10 @@ class BindingParametersTest {
 
   @Test
   void coversEveryRegisteredPurpose() {
-    assertEquals(5, BindingParameters.PURPOSES.size());
+    // main 注册了三个正式双路识别用途，清单从 5 个变成 8 个。
+    assertEquals(8, BindingParameters.PURPOSES.size());
     assertEquals(BindingParameters.QUESTION_EMBEDDING_PURPOSE, BindingParameters.PURPOSES.get(0));
     assertTrue(
-        BindingParameters.CHAT_PURPOSES.containsAll(BindingParameters.PURPOSES.subList(1, 5)));
+        BindingParameters.CHAT_PURPOSES.containsAll(BindingParameters.PURPOSES.subList(1, 8)));
   }
 }

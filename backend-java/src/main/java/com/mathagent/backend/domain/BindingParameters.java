@@ -32,7 +32,13 @@ public final class BindingParameters {
   /** 走对话补全的用途，对照 Python {@code CHAT_PURPOSES}。 */
   public static final Set<String> CHAT_PURPOSES =
       Set.of(
-          "question_split", "question_layout", "question_extract_vision", "question_extract_text");
+          "question_split",
+          "question_layout",
+          "question_extract_vision",
+          "question_extract_text",
+          "question_recognize_independent",
+          "question_recognition_compare",
+          "question_recognition_recheck");
 
   /** {@code list_model_bindings} 返回的用途顺序，对照 Python 的 {@code [embedding, *CHAT_PURPOSES]}。 */
   public static final List<String> PURPOSES =
@@ -41,7 +47,10 @@ public final class BindingParameters {
           "question_split",
           "question_layout",
           "question_extract_vision",
-          "question_extract_text");
+          "question_extract_text",
+          "question_recognize_independent",
+          "question_recognition_compare",
+          "question_recognition_recheck");
 
   /** 题目向量用途的维度固定值。 */
   private static final int EMBEDDING_DIMENSION = 1024;

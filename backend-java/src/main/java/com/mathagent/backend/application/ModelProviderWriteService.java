@@ -74,7 +74,10 @@ public class ModelProviderWriteService {
           "question_split",
           "question_layout",
           "question_extract_vision",
-          "question_extract_text");
+          "question_extract_text",
+          "question_recognize_independent",
+          "question_recognition_compare",
+          "question_recognition_recheck");
 
   private final ModelProviderWriteQueries writes;
   private final ModelProviderQueries reads;

@@ -1,6 +1,8 @@
 """Closed Java execution contract and resource-free report/artifact validation."""
 import hashlib
+import json
 import os
+import re
 from pathlib import Path
 import stat
 import zipfile
@@ -100,6 +102,42 @@ def application_credentials(value, run_id):
     return _credentials(value, run_id, 'test_java_app')
 
 
+_BODY = re.compile(r"expected: <(.*?)> but was: <(.*?)>", re.S)
+
+
+def _diff_hints(message, limit=6):
+    """从 JUnit 的 expected/actual 里找出前几处差异路径。
+
+    断言原文把两个完整 JSON 塞在一行里，人眼找不出差异；这里递归比对并只报路径与取值。
+    """
+    match = _BODY.search(message)
+    if match is None:
+        return []
+    try:
+        left = json.loads(match.group(1))
+        right = json.loads(match.group(2))
+    except ValueError:
+        return []
+    found = []
+
+    def walk(path, a, b):
+        if len(found) >= limit or a == b:
+            return
+        if isinstance(a, dict) and isinstance(b, dict):
+            for key in sorted(set(a) | set(b)):
+                walk(path + "." + key, a.get(key, "<missing>"), b.get(key, "<missing>"))
+            return
+        if isinstance(a, list) and isinstance(b, list) and len(a) == len(b):
+            for index, (x, y) in enumerate(zip(a, b)):
+                walk("%s[%d]" % (path, index), x, y)
+            return
+        found.append("%s python=%s java=%s" % (path, json.dumps(a, ensure_ascii=False)[:80],
+                                               json.dumps(b, ensure_ascii=False)[:80]))
+
+    walk("$", left, right)
+    return found
+
+
 def _dump_reports(paths, selected, code):
     """报告不符时把实际类名与失败用例打到 stderr。
 
@@ -125,6 +163,17 @@ def _dump_reports(paths, selected, code):
         print('  %s tests=%s failures=%s errors=%s skipped=%s red=%s'
               % (suite.attrib.get('name'), suite.attrib.get('tests'), suite.attrib.get('failures'),
                  suite.attrib.get('errors'), suite.attrib.get('skipped'), bad[:20]), file=_sys.stderr)
+        # 只报用例名等于让人再跑一遍去猜。Java/Python 比对失败时把**首个差异路径**打出来 ——
+        # 完整响应动辄上千字符，看两个大 JSON 找不出差异在哪。
+        for case in suite.iter('testcase'):
+            for tag in ('failure', 'error'):
+                node = case.find(tag)
+                if node is None:
+                    continue
+                message = (node.attrib.get('message') or '').strip().replace('\n', ' | ')
+                print('    %s: %s' % (case.attrib.get('name'), message[:200]), file=_sys.stderr)
+                for hint in _diff_hints(message):
+                    print('      diff %s' % hint, file=_sys.stderr)
 
 
 def reports(directory, args, code):

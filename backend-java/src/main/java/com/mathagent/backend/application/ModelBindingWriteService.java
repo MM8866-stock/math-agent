@@ -78,11 +78,20 @@ public class ModelBindingWriteService {
           "question_split", 6_210_024_002L,
           "question_layout", 6_210_024_003L,
           "question_extract_vision", 6_210_024_004L,
-          "question_extract_text", 6_210_024_005L);
+          "question_extract_text", 6_210_024_005L,
+          "question_recognize_independent", 6_210_024_006L,
+          "question_recognition_compare", 6_210_024_007L,
+          "question_recognition_recheck", 6_210_024_008L);
 
   /** 裁剪用途集合，对照 Python {@code _REGION_DRAFT_PURPOSES}。 */
   public static final List<String> REGION_PURPOSES =
-      List.of("question_layout", "question_extract_vision", "question_extract_text");
+      List.of(
+          "question_layout",
+          "question_extract_vision",
+          "question_extract_text",
+          "question_recognize_independent",
+          "question_recognition_compare",
+          "question_recognition_recheck");
 
   /** 切题参数默认值，顺序与 Python {@code QuestionSplitParameters} 的声明一致。 */
   private static final Map<String, Object> SPLIT_PARAMETER_DEFAULTS = splitParameterDefaults();

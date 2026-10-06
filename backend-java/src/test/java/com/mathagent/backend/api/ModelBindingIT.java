@@ -23,7 +23,11 @@ class ModelBindingIT {
     "question_split",
     "question_layout",
     "question_extract_vision",
-    "question_extract_text"
+    "question_extract_text",
+    // main 注册的正式双路识别用途：绑定列表随之从 5 个变成 8 个。
+    "question_recognize_independent",
+    "question_recognition_compare",
+    "question_recognition_recheck"
   };
 
   private final IsolatedHttp http = new IsolatedHttp();
