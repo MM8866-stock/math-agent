@@ -22,6 +22,13 @@ Java 覆盖 13 条、范围外 6 条（上传、区域确认/裁剪、识别实�
 **下一步是 J4**（隔离集成、停机演练、备份恢复验证、部署步骤与受控切换）。
 **切换本身是部署参数**（`BACKEND_INTERNAL_URL` 指向 Java），不是前端代码改动。
 
+**原页预览夹具：按正确配方改到的位置（2026-10-06，改动已回退）**：
+`JOB_INSERT` 加 `stage_outputs` 列、`checked()` 的 job 键集加 `stage_outputs`、
+插 `processing_artifacts`（stage=`preparing_pdf`、`checksum` 与文件 sha256 一致）、
+`files` 行与 storage 落盘都已接上；`create` 现在报 **`IndexError: tuple index out of range`**
+（多半是 `JOB_INSERT` 列数与 VALUES/参数个数没对齐，或 readback 里某处按位置取值）。
+**下一步**：核对这三处的个数是否一致，再跑 create。改动已回退。
+
 **原页预览的夹具需求已查清（2026-10-06，纠正了我先前两次的错误配方）**：
 `page_preview` 走的 `_read_standard_pdf`（`services/imports/stages/layout.py:709`）
 **不看 `papers.standard_file_id`**，而是：
