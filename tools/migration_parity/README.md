@@ -150,6 +150,12 @@ tools/migration_parity/prepare_environment.sh status --runtime "$RUN"
 ## 验证状态
 
 - 本地工具测试与静态检查的最终数字见[step5 实施记录](../../docs/delivery/reports/2026-09-28-双实现HTTP契约隔离环境实施记录.md)；step4 的 185 项及评审修复见[step4 实施记录](../../docs/delivery/reports/2026-09-28-双实现HTTP契约工作流与基线实施记录.md)。本地模拟不证明真实 Docker、数据库或业务 API。
+- **`--baseline` 的两个坑（2026-10-06 实测）**：① 必须是**绝对路径**——
+  `load_baseline` 内部按 `path.anchor` 逐段打开目录，相对路径的 anchor 是空串，
+  于是任何相对写法都会以 `FILE_ACCESS_ERROR` 失败（README 上面那条示例就是相对路径，实际跑不通）。
+  ② 指向的是**直接放用例 JSON 的那层**：顶层 10 份在 `recordings/approved/`，
+  带 scope 的（如 `stage2-query-v1`）在 `recordings/approved/stage2-query-v1/`，
+  传 `approved/` 去找 scope 用例同样报 `FILE_ACCESS_ERROR`。
 - 真实隔离环境（2026-09-29）：`record` 与 `selfcheck` 各覆盖 10 个用例，结果均为 9 PASS＋1 PASS_WITH_EXCEPTION（`B-paper-edit-001` 仅声明 `$.updated_at` 动态时间规则）、0 DIFF／ERROR／SKIP；篡改候选后 selfcheck 判 DIFF 并定位到 `$.steps.request.body.value.status`；`prepare-case` 读回 schema head `0035_region_pipeline` 与固定 PDF 字节。原始证据在会话 scratch，环境已 `destroy`。
 - CI：步骤已加入配置，远端 GitHub Actions 尚未运行。
 - 真实 Python HTTP：顶层 `0035_region_pipeline` 10 份人工 approved 保留；`0036_question_figure_role` 的 10 份已审阅候选另行批准并保存在 `recordings/approved/0036_question_figure_role/`。两次隔离 compare 均为 9 PASS＋1 PASS_WITH_EXCEPTION、0 DIFF／ERROR／SKIP／INCONCLUSIVE；`0036` 的逐用例报告均绑定当前 head，见[续验记录](../../docs/delivery/reports/2026-09-29-阶段0版本与JPA隔离验证记录.md)。Java HTTP 未验收。
@@ -232,7 +238,22 @@ curated 集合仅四目录 `backend/app`、`backend/tests`、`backend/alembic`�
 - **parity 的应用账号与只读账号分离（2026-10-04）**：`java_seed.provision` 同时建两个角色，各取自己的口令（`PARITY_READ_PASSWORD`/`PARITY_APP_PASSWORD`，`init` 时各自随机生成且必须不同）。`parity_java_app` 是生产等价的应用连接：`CONNECT` + schema `USAGE` + 全部 public 表 `SELECT`，**只**对行锁表 `public.questions` 补 `UPDATE`（对齐 Python `question_detail` 的 `SELECT … FOR UPDATE`）；没有 `INSERT`/`DELETE`/`TRUNCATE`、序列与列级写权限、DDL 或对象所有权。`parity_java_read` 保持纯只读，继续供 `python-rpc` 与容器内 `java_seed` 零写读回使用。
   围栏（`java_environment.py`）从私有 `runtime.env` 逐字核对两个角色的口令：api 容器必须是 `parity_java_app` 加应用口令、并另带只读口令供容器内读回，python-rpc 的 authority 必须是只读角色加只读口令；键集闭合，未知/缺失键、非十六进制口令、两个角色共用口令、api 收到 owner 凭据或额外键都拒绝。
   2026-10-04 真实 RUN 读回（runtime 已 destroy）：`parity_java_app` 以自身口令登录后 `BEGIN; SELECT id FROM questions LIMIT 1 FOR UPDATE; ROLLBACK;` 成功，`parity_java_read` 同一语句仍 `permission denied for table questions`；`api` 容器实际 `JAVA_DATABASE_USER=parity_java_app`、`python-rpc` 实际用只读角色，两个容器都通过新围栏。
-  **未解决**：`backend-java/src/main/java/com/mathagent/backend/api/RuntimeIdentityController.java:32-42` 对 `jdbc:postgresql://db:5432/questionbank_parity` 只接受 `JAVA_DATABASE_USER=parity_java_read`，所以 api 改用应用角色后容器启动即 `java.lang.IllegalStateException: ISOLATED_IDENTITY_REFUSED`（exit 1）；`prepare-case` 在 `up --wait api` 步骤以 `DOCKER_FAILED` 失败（实测三条 prepare 全部如此）。在放宽该身份闸门或对调两个角色名之前，Java 侧 prepare/compare 不可用。
+  **身份闸门已解决（2026-10-06 复核）**：上面那条 `ISOLATED_IDENTITY_REFUSED` 已随
+  `40dbc654` 修好——`RuntimeIdentityController` 与 `compose.parity-java.yml` 现在都认
+  `parity_java_app`，两处一致。实测 `init --target java` → `build` → `prepare-case`
+  全通：`papers-v1` 连续两次 prepare 均 OK，`questions-v1` 在全新 runtime 上首次 prepare 也 OK。
+  **Java 侧 prepare 已可用。**
+  **仍未解决（新定位，2026-10-06）**：同一 runtime 内**换夹具 profile** 的第二次 prepare 必失败
+  （报 `DOCKER_FAILED`）。根因在 `java_environment.prepare` 重置前的那次漂移检查：
+  `observe(state, resources, profile)` 用的是**本次要装的** profile，而库里还是**上一个**夹具，
+  读回必然不匹配。对照 Python 路径 `environment._prepare`，那里重置前只做 `_down`、不做这一步，
+  所以只有 Java 侧会踩到。
+  影响：`suite.py compare` 是按用例逐个 prepare 的，因此**双目标 compare 目前跑不起来**
+  （实测 `stage2-query-v1` 9 用例 × 2 target 全部 PREPARE_FAILED），`scopes.json` 也维持
+  `targets=[python]`。
+  两种修法各有取舍，未擅自改：① 去掉重置前那次 `observe`（与 Python 路径一致，但少一道有意加的检查）；
+  ② 在 `state.json` 里记录当前载入的 profile 供 `observe` 使用（state 键集是闭合校验的，
+  要动 schema 与测试）。
 - `java_environment.py` 复用现有资源全量核验、runtime 锁、used/active、abandon/destroy。每次 prepare 重建专属 PG/Redis/storage；已存在目标的实际身份/权限漂移先拒绝，不通过重建掩盖。放弃已退出 case 会停止该 RUN 的 API，随后可重新准备。
 - `compose.parity-java.yml` 使用固定 digest 的 PG/Redis、复用 curated JDK21/Maven3.9.9 Java Dockerfile；不把仓库根或 dotenv 发给 Docker。业务只发布宿主回环 18001；身份 listener 仍仅容器内回环 18002，日常默认关闭。
 - 发票和消费前核验容器实际 image、网络/卷/只读 storage、启动参数、jar 字节/hash、jar 内 build、源码字节、fresh PG 权限/角色/schema，以及 HTTP 身份 DTO。物理 SELECT 所有 public 表和 storage 文件 hash；INSERT 必须 PostgreSQL `42501`。owner 的 seed readback 另核固定 fixture。
