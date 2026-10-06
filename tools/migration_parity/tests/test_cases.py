@@ -53,6 +53,7 @@ class CaseCatalogTests(unittest.TestCase):
         scopes = json.loads((ROOT / "requests/scopes.json").read_bytes())
         self.assertEqual(set(scopes),
                          {"python-smoke-v1", "stage1-read-v1", "stage1-rpc-v1", "stage1-rpc-v2",
+                          "stage1-rpc-v3",
                           "stage2-query-v1", "stage2-edit-v1", "stage2-policy-v1",
                           "stage2-review-read-v1",
                           "stage2-review-quarantine-v1", "stage2-review-unbound-v1",
@@ -446,22 +447,23 @@ class Stage1RpcV2ContractTests(unittest.TestCase):
                                                                    case["case_id"]),
                                          (suite, case))
         self.assertEqual(environment.REGISTERED_SUITES["stage1-rpc-v1"],
-                         ("stage1-rpc.json", "stage1-rpc-v2.json"))
+                         ("stage1-rpc.json", "stage1-rpc-v2.json", "stage1-rpc-v3.json"))
 
     def test_only_registered_suite_bytes_are_accepted_for_a_fixture(self) -> None:
         """同一 fixture 集只接受登记文件；内容不同的新 suite 仍必须被拒（fail-closed）。"""
         suite, case = environment._prepared_case(ROOT / "requests/stage1-rpc-v2.json",
                                                 "R-import-list-001")
         self.assertTrue(environment.registered_suite_matches(suite, case, "R-import-list-001"))
+        # 用一个**尚未登记**的版本名验证 fail-closed；v3 已登记，故取 v4。
         forged = copy.deepcopy(self.v2)
-        forged["contract_revision"] = "stage1-rpc-v3"
+        forged["contract_revision"] = "stage1-rpc-v4"
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             for name in environment.REGISTERED_SUITES["stage1-rpc-v1"]:
                 (root / name).write_bytes((ROOT / "requests" / name).read_bytes())
-            (root / "stage1-rpc-v3.json").write_bytes(canonical_bytes(forged))
+            (root / "stage1-rpc-v4.json").write_bytes(canonical_bytes(forged))
             with patch.object(environment, "REQUESTS", root):
-                other, other_case = environment._prepared_case(root / "stage1-rpc-v3.json",
+                other, other_case = environment._prepared_case(root / "stage1-rpc-v4.json",
                                                               "R-import-list-001")
                 self.assertFalse(environment.registered_suite_matches(other, other_case,
                                                                      "R-import-list-001"))
