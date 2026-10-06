@@ -54,13 +54,31 @@ public class ProviderTargetResolver {
         validated.add(ProviderTargets.publicAddress(address));
       }
     }
-    return new ProviderTarget(
-        normalized, hostname, ProviderTarget.PUBLIC_PORT, List.copyOf(validated));
+    return new ProviderTarget(normalized, hostname, portOf(normalized), List.copyOf(validated));
+  }
+
+  /**
+   * 取规范化地址里的端口。
+   *
+   * <p>2026-10-06 起不再固定 443：自建模型服务常用自定义端口，写死会让出站打到错误的端口。与 Python 侧 {@code resolve_target} 的取端口方式同步。
+   */
+  private static int portOf(String normalized) {
+    java.net.URI uri = java.net.URI.create(normalized);
+    if (uri.getPort() != -1) {
+      return uri.getPort();
+    }
+    return "https".equals(uri.getScheme()) ? 443 : 80;
   }
 
   /** 取规范化地址里的主机名；{@code normalizePublicUrl} 已保证有主机。 */
   private static String hostOf(String normalized) {
     int start = normalized.indexOf("://") + 3;
+    // 方括号 IPv6 里的冒号不是端口分隔符，必须先按 ] 收口 —— 否则会把主机截成 "["。
+    if (normalized.charAt(start) == '[') {
+      int close = normalized.indexOf(']', start);
+      if (close < 0) throw new ProviderTargets.Rejected();
+      return normalized.substring(start + 1, close);
+    }
     int end = normalized.length();
     for (int index = start; index < normalized.length(); index++) {
       char c = normalized.charAt(index);
@@ -69,8 +87,7 @@ public class ProviderTargetResolver {
         break;
       }
     }
-    String host = normalized.substring(start, end);
-    return host.startsWith("[") ? host.substring(1, host.length() - 1) : host;
+    return normalized.substring(start, end);
   }
 
   /**

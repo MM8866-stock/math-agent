@@ -40,7 +40,9 @@ class ModelProviderCreateIT {
 
   @Test
   @Order(1)
-  void privateAddressIsRejectedBeforeAnyWrite() throws Exception {
+  void privateAddressIsAcceptedAfterTheRestrictionWasRemoved() throws Exception {
+    // 2026-10-06 按用户指示移除公网地址限制：自建模型服务就在私网/回环上，
+    // 保存内网地址必须能成功落库。原先这里断言的是 400 VALIDATION_ERROR。
     var db = new IsolatedPostgres();
     int before = providerCount(db);
     JsonNode body =
@@ -49,12 +51,10 @@ class ModelProviderCreateIT {
                 + "\"api_key\":\"sk-fixture-00000001\",\"model_name\":\"embed-x\"}",
             IsolatedHttp.ADMIN,
             "admin",
-            400);
-    assertEquals("VALIDATION_ERROR", body.path("error").path("code").asText());
-    assertEquals(
-        "Model provider target is not allowed", body.path("error").path("message").asText());
-    // 准入在写库之前：被拒的请求一行都不该落下。
-    assertEquals(before, providerCount(db), "地址被拒时不该写入任何提供方");
+            201);
+    assertEquals("新样本-内网", body.path("name").asText(), body.toString());
+    assertEquals("https://10.0.0.1/v1", body.path("api_url").asText(), body.toString());
+    assertEquals(before + 1, providerCount(db), "内网地址现在应当真的写库");
   }
 
   @Test

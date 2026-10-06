@@ -29,10 +29,20 @@ class ProviderTargetResolverTest {
   }
 
   @Test
-  void privateLiteralIsRejectedBeforeAnyResolution() {
-    assertThrows(
-        ProviderTargets.Rejected.class, () -> resolver.resolvePublic("https://10.0.0.1/v1"));
-    assertThrows(ProviderTargets.Rejected.class, () -> resolver.resolvePublic("https://[::1]/v1"));
+  void privateAndLoopbackLiteralsAreAcceptedAfterTheRestrictionWasRemoved() {
+    // 2026-10-06 按用户指示移除公网地址限制：自建模型服务就在私网/回环上。
+    assertEquals("10.0.0.1", resolver.resolvePublic("https://10.0.0.1/v1").hostname());
+    assertEquals(List.of("::1"), resolver.resolvePublic("https://[::1]/v1").addresses());
+    assertEquals("127.0.0.1", resolver.resolvePublic("http://127.0.0.1:11434/v1").hostname());
+  }
+
+  @Test
+  void portComesFromTheUrlNotFromAFixed443() {
+    // 端口不再写死 443；自建服务常用自定义端口，写死会打到错误端口。
+    assertEquals(8443, resolver.resolvePublic("https://8.8.8.8:8443/v1").port());
+    assertEquals(11434, resolver.resolvePublic("http://127.0.0.1:11434/v1").port());
+    assertEquals(443, resolver.resolvePublic("https://8.8.8.8/v1").port());
+    assertEquals(80, resolver.resolvePublic("http://8.8.8.8/v1").port());
   }
 
   @Test
@@ -45,10 +55,8 @@ class ProviderTargetResolverTest {
 
   @Test
   void syntaxIsRejectedBeforeResolution() {
-    for (String bad :
-        new String[] {
-          "http://8.8.8.8/v1", "https://8.8.8.8:8443/v1", "https://user@8.8.8.8/v1", "not a url"
-        }) {
+    // http 与非 443 端口现在都放行；仍然拒绝的是「带凭据」与「根本不是 URL」。
+    for (String bad : new String[] {"https://user@8.8.8.8/v1", "not a url", "ftp://8.8.8.8/v1"}) {
       assertThrows(ProviderTargets.Rejected.class, () -> resolver.resolvePublic(bad), bad);
     }
   }

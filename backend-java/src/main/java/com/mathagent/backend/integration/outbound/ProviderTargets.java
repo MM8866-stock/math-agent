@@ -141,16 +141,19 @@ public final class ProviderTargets {
     }
     Parsed parsed = parseUrl(value);
     if (parsed == null) throw new Rejected();
-    if (!"https".equals(parsed.scheme()) || parsed.host() == null || parsed.hasCredentials()) {
+    // 2026-10-06 按用户指示移除「必须 HTTPS + 443 + 非 localhost」的限制：
+    // 自建模型服务普遍是 http + 私网地址 + 自定义端口。与 Python normalize_public_url 同步。
+    if (!("http".equals(parsed.scheme()) || "https".equals(parsed.scheme()))
+        || parsed.host() == null
+        || parsed.hasCredentials()) {
       throw new Rejected();
     }
-    if (parsed.port() != null && parsed.port() != 443) throw new Rejected();
     String hostname = normalizeHostname(parsed.host());
-    if (hostname.equals("localhost") || hostname.endsWith(".localhost")) throw new Rejected();
     byte[] literal = parseLiteral(hostname);
     if (literal != null) publicAddress(hostname);
     String authority = hostname.contains(":") ? "[" + hostname + "]" : hostname;
-    return "https://" + authority + normalizeBasePath(parsed.path());
+    if (parsed.port() != null) authority = authority + ":" + parsed.port();
+    return parsed.scheme() + "://" + authority + normalizeBasePath(parsed.path());
   }
 
   /**
@@ -158,20 +161,18 @@ public final class ProviderTargets {
    *
    * <p>拒绝条件与 Python 的 {@code _public_address} 一致：非全局，或落在私网/回环/链路本地/ 组播/保留/未指定任一类里。
    */
+  /**
+   * 模型服务出站地址准入。
+   *
+   * <p>2026-10-06 按用户指示**移除公网地址限制**：内网、回环、链路本地等一律放行，以便把模型服务指向自建端点（局域网内的推理服务通常就是 http +
+   * 私网地址）。这里只保留「必须能解析成一个 IP 地址」这一层，与 Python {@code provider_targets._public_address} 同步。
+   *
+   * <p>注意：{@code safe_http} 是**另一条路径**（组卷网抓取），它的公网限制未动 —— 仓库约定两条路径策略不同、不得混用。
+   */
   public static String publicAddress(String value) {
     byte[] parsed = parseLiteral(value);
     if (parsed == null) throw new Rejected();
-    byte[] bytes = unwrapIpv4Mapped(parsed);
-    if (isMulticast(bytes) || isLoopback(bytes) || isLinkLocal(bytes) || isUnspecified(bytes)) {
-      throw new Rejected();
-    }
-    List<Cidr> privates = bytes.length == 4 ? V4_PRIVATE : V6_PRIVATE;
-    List<Cidr> exceptions = bytes.length == 4 ? V4_EXCEPTIONS : V6_EXCEPTIONS;
-    if (within(bytes, privates) && !within(bytes, exceptions)) throw new Rejected();
-    if (bytes.length == 4 && V4_CGNAT.contains(bytes)) throw new Rejected();
-    // 转换机制在 Python 里于解析阶段就拒；放行它们等于让映射后的地址绕过准入。
-    if (bytes.length == 16 && within(bytes, V6_TRANSITIONS)) throw new Rejected();
-    return canonical(bytes);
+    return canonical(unwrapIpv4Mapped(parsed));
   }
 
   /**

@@ -36,22 +36,24 @@ def _normalized_address(value: str):
     if "%" in value:
         raise ValueError("scoped addresses are not allowed")
     address = ipaddress.ip_address(value)
-    if isinstance(address, ipaddress.IPv6Address):
-        if address.ipv4_mapped is not None:
-            return address.ipv4_mapped
-        if any(address in network for network in _UNSUPPORTED_TRANSITIONS):
-            raise ValueError("address translation mechanisms are not supported")
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+        return address.ipv4_mapped
+    # 2026-10-06 随公网限制一并移除「地址转换机制」拒绝：它原本只用于防止
+    # ::ffff:10.0.0.1 这类映射地址绕过私网准入，而私网现已放行，这道检查不再有意义。
     return address
 
 
 def _public_address(value: str) -> str:
-    address = _normalized_address(value)
-    if not address.is_global or any((
-        address.is_private, address.is_loopback, address.is_link_local,
-        address.is_multicast, address.is_reserved, address.is_unspecified,
-    )):
-        raise ValueError("only publicly routable addresses are allowed")
-    return address.compressed
+    """模型服务出站地址准入。
+
+    2026-10-06 按用户指示**移除公网地址限制**：内网、回环、链路本地等一律放行，
+    以便把模型服务指向自建端点（局域网内的推理服务通常就是 http + 私网地址）。
+    这里只保留「必须能解析成一个 IP 地址」这一层。
+
+    注意：`services/safe_http.py` 是**另一条路径**（组卷网抓取），它的公网限制未动 ——
+    仓库约定两条路径策略不同、不得混用。
+    """
+    return _normalized_address(value).compressed
 
 
 def _is_intranet(address) -> bool:
@@ -94,13 +96,12 @@ def normalize_public_url(value: str) -> str:
     if any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in value):
         raise ValueError("invalid public provider URL")
     parsed = urlsplit(value)
-    if (parsed.scheme != "https" or not parsed.hostname
-        or parsed.username is not None or parsed.password is not None
-        or parsed.port not in (None, 443)):
-        raise ValueError("public providers require HTTPS on port 443 without credentials")
+    # 2026-10-06 按用户指示移除「必须 HTTPS + 443 + 非 localhost」的限制：
+    # 自建模型服务普遍是 http + 私网地址 + 自定义端口。
+    if (parsed.scheme not in ("http", "https") or not parsed.hostname
+        or parsed.username is not None or parsed.password is not None):
+        raise ValueError("invalid model provider URL")
     hostname = normalize_hostname(parsed.hostname)
-    if hostname == "localhost" or hostname.endswith(".localhost"):
-        raise ValueError("public providers cannot use localhost")
     try:
         address = ipaddress.ip_address(hostname)
     except ValueError:
@@ -108,7 +109,9 @@ def normalize_public_url(value: str) -> str:
     else:
         _public_address(str(address))
     authority = f"[{hostname}]" if ":" in hostname else hostname
-    return urlunsplit(("https", authority, normalize_base_path(parsed.path), "", ""))
+    if parsed.port is not None:
+        authority = f"{authority}:{parsed.port}"
+    return urlunsplit((parsed.scheme, authority, normalize_base_path(parsed.path), "", ""))
 
 
 def validate_operation_path(operation: str, api_path: str | None = None) -> str:
@@ -295,7 +298,8 @@ async def resolve_target(
         else:
             config = None
             api_url = normalize_public_url(public_url)
-            hostname, port = urlsplit(api_url).hostname, 443
+            split = urlsplit(api_url)
+            hostname, port = split.hostname, (split.port or (443 if split.scheme == "https" else 80))
             selected_resolver = resolver or SystemPublicResolver()
         try:
             literal = ipaddress.ip_address(hostname)

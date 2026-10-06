@@ -18,11 +18,11 @@
     },
     {
       "input": "10.0.0.1",
-      "error": true
+      "ok": "10.0.0.1"
     },
     {
       "input": "172.16.0.1",
-      "error": true
+      "ok": "172.16.0.1"
     },
     {
       "input": "172.32.0.1",
@@ -30,87 +30,87 @@
     },
     {
       "input": "192.168.1.1",
-      "error": true
+      "ok": "192.168.1.1"
     },
     {
       "input": "100.64.0.1",
-      "error": true
+      "ok": "100.64.0.1"
     },
     {
       "input": "127.0.0.1",
-      "error": true
+      "ok": "127.0.0.1"
     },
     {
       "input": "0.0.0.0",
-      "error": true
+      "ok": "0.0.0.0"
     },
     {
       "input": "169.254.169.254",
-      "error": true
+      "ok": "169.254.169.254"
     },
     {
       "input": "224.0.0.1",
-      "error": true
+      "ok": "224.0.0.1"
     },
     {
       "input": "240.0.0.1",
-      "error": true
+      "ok": "240.0.0.1"
     },
     {
       "input": "192.0.0.1",
-      "error": true
+      "ok": "192.0.0.1"
     },
     {
       "input": "192.0.2.1",
-      "error": true
+      "ok": "192.0.2.1"
     },
     {
       "input": "198.18.0.1",
-      "error": true
+      "ok": "198.18.0.1"
     },
     {
       "input": "198.51.100.1",
-      "error": true
+      "ok": "198.51.100.1"
     },
     {
       "input": "203.0.113.1",
-      "error": true
+      "ok": "203.0.113.1"
     },
     {
       "input": "::1",
-      "error": true
+      "ok": "::1"
     },
     {
       "input": "::",
-      "error": true
+      "ok": "::"
     },
     {
       "input": "fe80::1",
-      "error": true
+      "ok": "fe80::1"
     },
     {
       "input": "fc00::1",
-      "error": true
+      "ok": "fc00::1"
     },
     {
       "input": "fd00:ec2::254",
-      "error": true
+      "ok": "fd00:ec2::254"
     },
     {
       "input": "ff02::1",
-      "error": true
+      "ok": "ff02::1"
     },
     {
       "input": "2002::1",
-      "error": true
+      "ok": "2002::1"
     },
     {
       "input": "2001::1",
-      "error": true
+      "ok": "2001::1"
     },
     {
       "input": "64:ff9b::1",
-      "error": true
+      "ok": "64:ff9b::1"
     },
     {
       "input": "::ffff:8.8.8.8",
@@ -118,15 +118,15 @@
     },
     {
       "input": "::ffff:10.0.0.1",
-      "error": true
+      "ok": "10.0.0.1"
     },
     {
       "input": "2001:db8::1",
-      "error": true
+      "ok": "2001:db8::1"
     },
     {
       "input": "100::1",
-      "error": true
+      "ok": "100::1"
     },
     {
       "input": "2001:4860:4860::8888",
@@ -134,19 +134,19 @@
     },
     {
       "input": "64:ff9b:1::1",
-      "error": true
+      "ok": "64:ff9b:1::1"
     },
     {
       "input": "::ffff:0:0",
-      "error": true
+      "ok": "0.0.0.0"
     },
     {
       "input": "2001:2::1",
-      "error": true
+      "ok": "2001:2::1"
     },
     {
       "input": "3fff::1",
-      "error": true
+      "ok": "3fff::1"
     }
   ],
   "hostnames": [
@@ -262,11 +262,11 @@
     },
     {
       "input": "http://api.example.com",
-      "error": true
+      "ok": "http://api.example.com"
     },
     {
       "input": "https://api.example.com:8443",
-      "error": true
+      "ok": "https://api.example.com:8443"
     },
     {
       "input": "https://user:pw@api.example.com",
@@ -294,15 +294,15 @@
     },
     {
       "input": "https://localhost/v1",
-      "error": true
+      "ok": "https://localhost/v1"
     },
     {
       "input": "https://sub.localhost/v1",
-      "error": true
+      "ok": "https://sub.localhost/v1"
     },
     {
       "input": "https://10.0.0.1/v1",
-      "error": true
+      "ok": "https://10.0.0.1/v1"
     },
     {
       "input": "https://api.example.com\\path",
