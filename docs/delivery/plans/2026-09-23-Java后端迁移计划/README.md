@@ -62,7 +62,7 @@ J3-2 的 `today`/`7d`/`30d` 相对窗口与按月分桶仍未验（夹具时间�
 prepare 必失败（`7babb759`，修复后连续三次换 profile 的 prepare 全 OK）。但对照本身仍过不了：
 已批准基线的 `fingerprints.schema_heads` 钉在 `0036_question_figure_role`，仓库已是
 `0037_model_usage_cost`，该字段逐字段严格比对且与 target 无关，所以任何一侧的 compare 都过不了。
-**重新录制候选后必须人工批准新基线**，不能由执行者自行批准。**候选已按当前 HEAD 录好**（6 个 scope 共 35 份，全部在 `0037_model_usage_cost` 上；两个 rpc scope 报 `PREPARE_FAILED` 未定位），人工那一步只剩「审阅 + 改 `state`/`approval`」。详见
+**重新录制候选后必须人工批准新基线**，不能由执行者自行批准。**候选已按当前 HEAD 录好**（6 个 scope 共 35 份，全部在 `0037_model_usage_cost` 上；两个 rpc scope 的 `PREPARE_FAILED` 已定位并修好，但它们的用例期望 `$.total` 仍是 2、实际已是 3，属过期用例，需决策），人工那一步只剩「审阅 + 改 `state`/`approval`」。详见
 [Java 侧 HTTP 契约对照阻塞排查](../../reports/2026-10-06-Java侧HTTP契约对照阻塞排查.md)。
 
 ### 1.2 前端 `/imports` 调用的覆盖情况（2026-10-06 重新核对）
