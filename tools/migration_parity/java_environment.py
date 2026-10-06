@@ -324,17 +324,28 @@ def _observed_head(actual):
     return heads[0]
 
 
-def observe(state, resources, profile='papers-v1'):
-    """在容器内读回物理事实与运行身份，并校验 Redis 为空、RPC 链路可达。"""
+def observe(state, resources, profile='papers-v1', *, check_fixture=True):
+    """在容器内读回物理事实与运行身份，并校验 Redis 为空、RPC 链路可达。
+
+    ``check_fixture=False`` 只做与夹具无关的身份与链路核对。重置前那次漂移检查用它：
+    那一步即将装入新夹具，而库里还是**上一个**夹具，按新 profile 读回必然不匹配，
+    那不是漂移。新环境装好后仍由带夹具的完整读回把关。
+    """
     ident = api(state, resources)
-    actual = env._json_output(env._docker(state, ['docker', 'exec', ident, 'python', '-m',
-                                                     'tools.migration_parity.java_seed', 'readback',
-                                                     *([profile] if profile in READBACK_PROFILES else [])]))
-    require(actual['build_sha'] == state['revision'] and actual['source_sha256'] == state['source_sha256'])
-    require(not state['jar_sha256'] or actual['jar_sha256'] == state['jar_sha256'])
+    actual = None
+    if check_fixture:
+        actual = env._json_output(env._docker(state, ['docker', 'exec', ident, 'python', '-m',
+                                                         'tools.migration_parity.java_seed', 'readback',
+                                                         *([profile] if profile in READBACK_PROFILES else [])]))
+        require(actual['build_sha'] == state['revision'] and actual['source_sha256'] == state['source_sha256'])
+        require(not state['jar_sha256'] or actual['jar_sha256'] == state['jar_sha256'])
     code = "import json,urllib.request; print(urllib.request.urlopen('http://127.0.0.1:18002/runtime-identity',timeout=5).read().decode())"
     identity = env._json_output(env._docker(state, ['docker', 'exec', ident, 'python', '-c', code]))
-    validate_identity(identity, state['revision'], actual['jar_sha256'], _observed_head(actual))
+    # 无夹具读回时，JAR 摘要改用 state 记录的那份（第一次 prepare 成功后写入），
+    # 仍然是对身份 listener 自报值的独立核对，不是自己比自己。
+    jar = actual['jar_sha256'] if actual is not None else state['jar_sha256']
+    head = _observed_head(actual) if actual is not None else identity['schema_head']
+    validate_identity(identity, state['revision'], jar, head)
     require(env._compose(state, 'exec', '-T', 'redis', 'redis-cli', 'DBSIZE').strip() == '0')
     _link_probe(state, ident)
     return actual, identity
@@ -395,7 +406,7 @@ def prepare(runtime, state, cases, case_id):
         # Reject physical drift before resetting it away.
         if any(r['kind'] == 'container' and r['labels'].get('com.docker.compose.service') == 'api'
                and r['detail'].get('State', {}).get('Running') for r in resources):
-            observe(state, resources, profile)
+            observe(state, resources, profile, check_fixture=False)
         env._down(runtime, state)
     try:
         for args in (('up', '-d', '--wait', 'db', 'redis'), ('run', '--rm', '--no-deps', 'migrate'),
