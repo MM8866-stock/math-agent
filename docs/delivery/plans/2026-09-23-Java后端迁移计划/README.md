@@ -22,6 +22,16 @@ Java 覆盖 13 条、范围外 6 条（上传、区域确认/裁剪、识别实�
 **下一步是 J4**（隔离集成、停机演练、备份恢复验证、部署步骤与受控切换）。
 **切换本身是部署参数**（`BACKEND_INTERNAL_URL` 指向 Java），不是前端代码改动。
 
+**原页预览的 502 已定位到真实业务错误（2026-10-06）**：在 `app/rpc/errors.py` 的
+fail-closed 分支加了「打印被拒文案」后，日志出现
+`RPC_MESSAGE_REJECTED code=MODEL_NOT_CONFIGURED message='Active question embedding
+binding is required before creating an import job'` —— **502 只是这条业务错误被
+白名单挡掉后的表象**。夹具与 IT 其余部分都已就绪（`create` 通过、断言已加）。
+**下一步**：查 `page_preview` 这条链路为什么会走到 `freeze_embedding_binding_snapshot`
+（`region_review.page_preview` → `_job_for_actor` / `_read_standard_pdf`），
+或者把该文案加进三处白名单让真实错误码透出，再据实处理。
+（另外这条打印本身值得常驻 —— 与 `Docker.call`、`_expect` 是同一类改进。）
+
 **原页预览夹具：最新进展（2026-10-06，改动已回退）**：按下面四个约束改完后
 **`create` 已经通过**（夹具能种进去），卡在最后一步 ——
 `GET /imports/{job}/pages/{n}/preview` 返回 **502 `RPC_PROTOCOL_ERROR`**，
