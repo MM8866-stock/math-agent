@@ -101,11 +101,14 @@ Java 覆盖 13 条、范围外 6 条（上传、区域确认/裁剪、识别实�
 
 1. **成功重试**：`control.retry_job` 对 legacy 流水线会调
    `freeze_embedding_binding_snapshot`，夹具没有向量绑定 → `MODEL_NOT_CONFIGURED`。
-   最小改法是给夹具那个失败任务的 `stage_inputs` 设
-   `pipeline_version="zjw-question-llm-v1"` —— 它同时跳过 embedding 快照与
-   `require_active_split_model`。**但要注意**它会走进 `refresh_region_selection`，
-   且按 `mineru_review_visibility` 会改变该任务的列表可见性（与「成功删除」同一坑），
-   所以更稳的做法是**新增一个专供重试的失败任务**，而不是改现有那条。
+   最小改法是给失败任务的 `stage_inputs` 设 `pipeline_version="zjw-question-llm-v1"`：
+   已核实 `refresh_region_selection` 对 `PIPELINE_ZJW_QUESTION` **第一行就 `return False`**
+   （不查任何绑定），`retry_job` 也因此跳过 embedding 快照与 `require_active_split_model`
+   —— **所以不需要给夹具加模型绑定**，只要这一个字段。
+   **但**按 `mineru_review_visibility` 它会走出 legacy 分支，列表可见性随之改变
+   （与「成功删除」同一个坑）：`current_result=False` + 挂在某个用户批次下时，
+   该用户与管理员会各多看到一条。**做法**：新增第 5 个专供重试的失败任务，
+   并同步这几处计数——管理员与所属用户的列表 total/ids、两个类的零写读回 `import_jobs`。
 2. **成功重处理**：需要父任务终态 + 已校验产物（`standard_file_id` 等），
    `stage1-rpc-v1` 都没有，要新增产物行。
 3. **原页预览成功渲染**：需要试卷有 `standard_file_id` 且 `/test-storage` 里有真实 PDF；
