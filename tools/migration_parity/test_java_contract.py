@@ -100,12 +100,37 @@ def application_credentials(value, run_id):
     return _credentials(value, run_id, 'test_java_app')
 
 
+def _dump_reports(paths, selected, code):
+    """报告不符时把实际类名与失败用例打到 stderr。
+
+    这一层原来只抛 TEST_ENV_POLICY，失败原因（哪条用例红了、哪个类没出报告）
+    全被吞掉，排查只能靠猜。诊断只进 stderr，不影响 stdout 的结果 JSON。
+    """
+    import sys as _sys
+    print('JAVA_IT_REPORTS rc=%s expected_classes=%d actual_reports=%d missing=%s'
+          % (code, len(selected), len(paths), sorted(set(selected) - {p.name[5:-4] for p in paths})),
+          file=_sys.stderr)
+    for path in sorted(paths):
+        try:
+            suite = ET.fromstring(path.read_bytes())
+        except Exception as error:
+            print('  unreadable %s: %s' % (path.name, error), file=_sys.stderr)
+            continue
+        bad = [case.attrib.get('name') for case in suite.iter('testcase')
+               if list(case.iter('failure')) or list(case.iter('error'))]
+        print('  %s tests=%s failures=%s errors=%s skipped=%s red=%s'
+              % (suite.attrib.get('name'), suite.attrib.get('tests'), suite.attrib.get('failures'),
+                 suite.attrib.get('errors'), suite.attrib.get('skipped'), bad[:20]), file=_sys.stderr)
+
+
 def reports(directory, args, code):
     """校验 surefire XML 报告的数量、类名与零失败/零跳过，返回各类用例数。"""
     checked_args('java-test', args)
     selected = {CLASSES[name][0]: CLASSES[name][1] for name in args[1][len('-Dit.test='):].split(',')}
     paths = list(Path(directory).glob('TEST-*.xml'))
-    require(code == 0 and len(paths) == len(selected))
+    if not (code == 0 and len(paths) == len(selected)):
+        _dump_reports(paths, selected, code)
+        require(False)
     result = {}
     for path in paths:
         require(not path.is_symlink() and path.is_file() and path.stat().st_size <= 4 * 1024 * 1024)

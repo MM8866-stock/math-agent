@@ -228,7 +228,11 @@ def execute(request):
 
 
 def main():
-    """读一次性请求、隔离宿主环境后执行 Java worker 逻辑，失败只输出固定代码并返回 2。"""
+    """读一次性请求、隔离宿主环境后执行 Java worker 逻辑，失败返回 2。
+
+    stdout 只放结果 JSON；失败时 stderr 先给固定代码，再给真实 traceback ——
+    只报固定代码等于让调用方猜，而这一层恰好最容易出「从 stdin 读到空串」这类问题。
+    """
     try:
         raw = sys.stdin.buffer.read(65537)
         if len(raw) > 65536:
@@ -240,7 +244,9 @@ def main():
         print(json.dumps(execute(request)))
         return 0
     except Exception:
+        import traceback
         print('TEST_JAVA_WORKER_REFUSED', file=sys.stderr)
+        traceback.print_exc(file=sys.stderr)
         return 2
 
 
