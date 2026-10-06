@@ -45,7 +45,20 @@ SSRF 守卫只放行公网地址，指向 127.0.0.1 的替身会被拒。成功�
 
 J3-2 的 `today`/`7d`/`30d` 相对窗口与按月分桶仍未验（夹具时间戳写死，需要跨 60 天的夹具）。
 
-### 1.2 已固定的排查入口（后续复用，别再从头摸）
+### 1.2 前端 `/imports` 调用的覆盖情况（2026-10-06 重新核对）
+
+`frontend/src/lib/api/imports.ts` 有 **19** 条 `/imports…` 调用，Java 覆盖 **12** 条，
+**7 条**属于范围外或死调用：
+
+| | 路由 |
+|---|---|
+| Java 覆盖（12） | `/imports`、`/imports/{jobId}`（含 DELETE）、`cancel`、`retry`、`reprocess`、`pages/{pageNo}/preview`、`batches/{batchId}`、`batches/{batchId}/cancel-discovery`、`recognition-options`、`zjw-batches`、`regions/{questionKey}/preview`、`bundles/{questionKey}/{resource}`（`resource` ∈ `pdf` / `figures/{id}` / `images/{id}`） |
+| 范围外（6） | `/imports/file`（上传）、`/imports/{jobId}/regions`、`regions/confirm`、`regions/reopen`、`recognition-evaluation`、`recognition-evaluation/{questionKey}/evaluation` |
+| 死调用（1） | `/imports/split-options` —— **Python 也没有这条路由**，属既有死调用，不是缺口 |
+
+范围外 6 条全部落在已暂缓的识别/区域管线（见范围表 B 组），不是本期交付缺口。
+
+### 1.3 已固定的排查入口（后续复用，别再从头摸）
 
 - **RPC 502 三个来源**：`RpcErrorMapper.map` 的 catch（会打印）、`PythonCapabilitiesClient.call`
   的通用 catch（会打印）、以及 **transport 兜底分支（什么都不打印）**。三处都没有堆栈，
