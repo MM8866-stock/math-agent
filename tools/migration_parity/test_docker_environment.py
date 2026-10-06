@@ -49,9 +49,16 @@ class Docker:
                                         stdout=output, stderr=errors, timeout=timeout)
                 output.seek(0)
                 stdout = output.read(8 * 1024 * 1024 + 1)
+                errors.seek(0)
+                stderr_tail = errors.read(16384).decode('utf-8', 'replace')
         except (OSError, subprocess.TimeoutExpired):
             raise ToolError('TEST_DOCKER_DELIVERY_UNKNOWN') from None
         if result.returncode:
+            # 只报稳定错误码会让排查变成盲猜：把失败命令与 stderr 一并打出来。
+            # 这条打印是排查 create/run 红灯的主要手段，删掉它等于让人回到试错。
+            import sys as _sys
+            print('DOCKER_FAIL rc=%d args=%r stderr=%s'
+                  % (result.returncode, args[:3], stderr_tail.strip()[:4000]), file=_sys.stderr)
             raise ToolError('TEST_DOCKER_COMMAND')
         require(len(stdout) <= 8 * 1024 * 1024)
         return stdout.decode().strip()
