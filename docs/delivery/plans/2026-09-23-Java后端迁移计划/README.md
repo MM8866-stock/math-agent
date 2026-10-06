@@ -40,8 +40,12 @@ Java 覆盖 13 条、范围外 6 条（上传、区域确认/裁剪、识别实�
    用同一个「先清干净 `label=mathagent.test.run` 的容器/网络/卷、再 create+run」的脚本，
    **基线（HEAD）稳定跑绿 38/38，加上这份夹具改动就稳定失败** —— 所以**是这次改动引起的**，
    不是环境。已排除的解释：与夹具内容无关（`create` 成功、失败发生在 worker 阶段）。
-   **下一步**：在 `_java_worker` 调用前后打印 `len(payload)` 与 `state['contract']`，
-   确认是不是夹具变长后请求体超了某个上限或写 stdin 的时序变了。
+   **下一步（已缩小到一处）**：`test_java_worker.main` 是
+   `raw = sys.stdin.buffer.read(65537)` + `if len(raw) > 65536: raise ValueError` ——
+   **请求体有 64 KiB 硬上限**。先打印 `len(json.dumps(request))` 看是不是超了；
+   超了就是这次夹具变长的连带后果，把上限提到夹具需要的大小即可。
+   若没超，则要看 `docker exec -i` 的写入时序（空 stdin 与超限是两种不同症状，
+   本轮观察到的是 `json.loads('')`，即空 stdin）。
    本轮余量耗尽，夹具改动已**整体回退**，未留在树里。 组卷网批次三元组与任务取消/重试已交付并有隔离证据
 （[J3-3a](../../reports/2026-10-06-J3-3a-组卷网批次状态RPC实施记录.md)、
 [J3-3b](../../reports/2026-10-06-J3-3b-组卷网提交与取消发现RPC实施记录.md)、
