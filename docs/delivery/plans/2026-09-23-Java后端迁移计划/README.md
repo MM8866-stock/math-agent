@@ -129,6 +129,19 @@ binding is required before creating an import job'` —— **502 只是这条业
 `dbg/project/target/failsafe-reports/*.txt` 看断言差异。
 缺任何一个都会白跑一整轮：本会话在「成功删除」「成功重试」上各绕了数轮。
 
+**成功重处理：识别绑定这一关的要点（2026-10-06，读源码得出，改动已回退）**：
+`RECOGNITION_MODEL_UNAVAILABLE` 来自 `refresh_region_selection` 对 ZJW 分支要求的
+`question_layout`（images=False）与 `question_extract_vision`（images=True）两条绑定。
+补绑定时有**两个已踩过的坑**：
+
+1. `model_seed.MODEL_INSERT` 的 `thinking_levels` **必须包含 `default_thinking_level`**
+   （我写 `[]` + `"off"` 违反 CHECK 约束，整批回滚、连故障注入用例都红）；
+   正确写法是 `["off"]` + `"off"`。
+2. 视觉绑定还需要该模型条目 `supports_images=true`，否则 `binding_images_ok` 判否。
+
+补齐后应能在 `_create_zjw_reprocess` 一路走到建子任务。**本轮仍未复测成功**，
+夹具改动已整体回退。
+
 **成功重处理：再往前一层（2026-10-06，改动已回退）**：URL 改成
 `https://zujuan.xkw.com/1234p5678.html` 后，错误从「来源地址无效」变为
 **`RECOGNITION_MODEL_UNAVAILABLE`** —— 说明地址这一关过了，
