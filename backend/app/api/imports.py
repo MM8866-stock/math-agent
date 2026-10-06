@@ -14,6 +14,7 @@ from app.database import get_async_session
 from app.models import ImportBatch, ImportBatchDiscoveryStatus
 from app.schemas.imports import FileImportResponse
 from app.services.audit import append_audit_event
+from app.services.imports.batches import batch_view, visible_batch
 from app.services.imports.submission import (
     LocalPdfMetadata,
     ZjwBatchPolicy,
@@ -311,12 +312,7 @@ async def get_import_batch(
 ) -> ZjwBatchResponse:
     """Return one batch visible to its creator or an administrator."""
 
-    batch = await db.scalar(select(ImportBatch).where(ImportBatch.id == batch_id))
-    if batch is None or (
-        identity.role is not UserRole.admin and batch.created_by != identity.user_id
-    ):
-        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Import batch not found")
-    return _zjw_batch_response(batch)
+    return _zjw_batch_response(await visible_batch(db, batch_id, identity=identity))
 
 
 @router.post("/batches/{batch_id}/cancel-discovery", response_model=ZjwBatchResponse)
@@ -417,20 +413,9 @@ def _zjw_batch_response(
     *,
     dispatch_pending: bool = False,
 ) -> ZjwBatchResponse:
-    reason = batch.error_summary.get("reason") if batch.error_summary else None
-    return ZjwBatchResponse(
-        batch_id=batch.id,
-        status=batch.discovery_status.value,
-        scanned_pages=batch.pages_scanned,
-        discovered=batch.discovered_count,
-        new=batch.created_count,
-        skipped=batch.duplicate_skipped_count,
-        restricted=batch.restricted_count,
-        reason=reason,
-        cancel_requested=batch.cancel_requested,
-        polling_url=f"/api/v1/imports/batches/{batch.id}",
-        dispatch_pending=dispatch_pending,
-    )
+    """投影唯一实现放在 services，HTTP 与 RPC 共用，避免两端状态字段分叉。"""
+
+    return ZjwBatchResponse(**batch_view(batch, dispatch_pending=dispatch_pending))
 
 
 class RegionManifestUpdate(BaseModel):

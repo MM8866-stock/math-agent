@@ -6,12 +6,30 @@ option java_multiple_files = true;
 import "google/protobuf/struct.proto";
 import "google/protobuf/timestamp.proto";
 
-// S1 only: no write/control methods, credentials or caller-supplied roles.
+// 只读方法：不接收调用方角色、密钥或通用转发目标。
+// 组卷网批次的提交与取消发现是非幂等写入口，另立写会话后单独加入，不与这里混在一起。
 service PythonCapabilitiesV1 {
   rpc ListImportJobs(ListImportJobsRequest) returns (ListImportJobsResponse);
   rpc GetImportJob(JobKey) returns (ImportJobView);
+  rpc GetImportBatch(BatchKey) returns (ZjwBatchView);
 }
 message JobKey { string job_id = 1; }
+message BatchKey { string batch_id = 1; }
+// 组卷网发现批次的当前状态与计数，对应 HTTP 的 ZjwBatchResponse。
+// 除 reason 外每个字段都必有：计数为 0 与「未知」不是一回事，不用 optional 混同。
+message ZjwBatchView {
+  string batch_id = 1;
+  string status = 2;
+  int64 scanned_pages = 3;
+  int64 discovered = 4;
+  int64 new = 5;
+  int64 skipped = 6;
+  int64 restricted = 7;
+  NullableString reason = 8;
+  bool cancel_requested = 9;
+  string polling_url = 10;
+  bool dispatch_pending = 11;
+}
 message ListImportJobsRequest {
   optional string status = 1;
   optional string source = 2;

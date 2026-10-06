@@ -19,6 +19,7 @@ import com.mathagent.contracts.pythoncapabilities.v1.JsonValue;
 import com.mathagent.contracts.pythoncapabilities.v1.ListImportJobsResponse;
 import com.mathagent.contracts.pythoncapabilities.v1.NullableString;
 import com.mathagent.contracts.pythoncapabilities.v1.NullableTimestamp;
+import com.mathagent.contracts.pythoncapabilities.v1.ZjwBatchView;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -47,6 +48,32 @@ public final class RpcProjection {
       DateTimeFormatter.ofPattern("uuuu-MM-dd'T'HH:mm:ss.SSSSSS").withZone(ZoneOffset.UTC);
 
   private RpcProjection() {}
+
+  /**
+   * 投影组卷网批次状态。
+   *
+   * <p>除 {@code reason} 外每个字段在 wire 上都必有：计数为 0 与「未知」不是一回事， 因此标量直接用 proto3 默认值，只有可空文案走
+   * wrapper。wrapper 缺状态是协议错误，不猜成 null。
+   */
+  public static Map<String, Object> batch(ZjwBatchView view) {
+    if (view.getSerializedSize() > MAX_RESPONSE_BYTES) {
+      throw new IllegalArgumentException("RPC_RESPONSE_LIMIT");
+    }
+    if (!view.hasReason()) throw new IllegalArgumentException("RPC_BATCH_FIELDS");
+    Map<String, Object> out = new LinkedHashMap<>();
+    out.put("batch_id", view.getBatchId());
+    out.put("status", view.getStatus());
+    out.put("scanned_pages", view.getScannedPages());
+    out.put("discovered", view.getDiscovered());
+    out.put("new", view.getNew());
+    out.put("skipped", view.getSkipped());
+    out.put("restricted", view.getRestricted());
+    out.put("reason", nullable(view.getReason()));
+    out.put("cancel_requested", view.getCancelRequested());
+    out.put("polling_url", view.getPollingUrl());
+    out.put("dispatch_pending", view.getDispatchPending());
+    return out;
+  }
 
   /** 投影导入任务列表：回显入口解析的分页参数，缺字段或超限一律协议错误。 */
   public static Map<String, Object> list(ListImportJobsResponse response, int page, int pageSize) {

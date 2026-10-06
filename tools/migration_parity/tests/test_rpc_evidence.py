@@ -19,7 +19,7 @@ def document(kind='python-capabilities'):
                  request_id='req-1') for code, message in cases]
     return dict(kind=kind, http=http,
                 rpc=dict(calls=12, sessions_opened=5, sessions_closed=5, cancels=cancels,
-                         methods=['ListImportJobs', 'GetImportJob']),
+                         methods=['ListImportJobs', 'GetImportJob', 'GetImportBatch']),
                 readback=dict(before_sha256='a' * 64, after_sha256='a' * 64,
                               tables={name: 1 for name in TABLES}, alembic='0024_head',
                               redis_keys='{"dbsize":1,"keys":[]}',

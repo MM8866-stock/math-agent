@@ -26,7 +26,8 @@ if _version_not_supported:
 
 
 class PythonCapabilitiesV1Stub(object):
-    """S1 only: no write/control methods, credentials or caller-supplied roles.
+    """只读方法：不接收调用方角色、密钥或通用转发目标。
+    组卷网批次的提交与取消发现是非幂等写入口，另立写会话后单独加入，不与这里混在一起。
     """
 
     def __init__(self, channel):
@@ -45,10 +46,16 @@ class PythonCapabilitiesV1Stub(object):
                 request_serializer=python__capabilities_dot_v1_dot_python__capabilities__pb2.JobKey.SerializeToString,
                 response_deserializer=python__capabilities_dot_v1_dot_python__capabilities__pb2.ImportJobView.FromString,
                 _registered_method=True)
+        self.GetImportBatch = channel.unary_unary(
+                '/mathagent.python_capabilities.v1.PythonCapabilitiesV1/GetImportBatch',
+                request_serializer=python__capabilities_dot_v1_dot_python__capabilities__pb2.BatchKey.SerializeToString,
+                response_deserializer=python__capabilities_dot_v1_dot_python__capabilities__pb2.ZjwBatchView.FromString,
+                _registered_method=True)
 
 
 class PythonCapabilitiesV1Servicer(object):
-    """S1 only: no write/control methods, credentials or caller-supplied roles.
+    """只读方法：不接收调用方角色、密钥或通用转发目标。
+    组卷网批次的提交与取消发现是非幂等写入口，另立写会话后单独加入，不与这里混在一起。
     """
 
     def ListImportJobs(self, request, context):
@@ -63,9 +70,14 @@ class PythonCapabilitiesV1Servicer(object):
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def GetImportBatch(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
 
 def add_PythonCapabilitiesV1Servicer_to_server(servicer, server):
-    """把 PythonCapabilitiesV1Servicer 的两个只读 RPC 注册到 gRPC server。"""
     rpc_method_handlers = {
             'ListImportJobs': grpc.unary_unary_rpc_method_handler(
                     servicer.ListImportJobs,
@@ -77,6 +89,11 @@ def add_PythonCapabilitiesV1Servicer_to_server(servicer, server):
                     request_deserializer=python__capabilities_dot_v1_dot_python__capabilities__pb2.JobKey.FromString,
                     response_serializer=python__capabilities_dot_v1_dot_python__capabilities__pb2.ImportJobView.SerializeToString,
             ),
+            'GetImportBatch': grpc.unary_unary_rpc_method_handler(
+                    servicer.GetImportBatch,
+                    request_deserializer=python__capabilities_dot_v1_dot_python__capabilities__pb2.BatchKey.FromString,
+                    response_serializer=python__capabilities_dot_v1_dot_python__capabilities__pb2.ZjwBatchView.SerializeToString,
+            ),
     }
     generic_handler = grpc.method_handlers_generic_handler(
             'mathagent.python_capabilities.v1.PythonCapabilitiesV1', rpc_method_handlers)
@@ -86,7 +103,8 @@ def add_PythonCapabilitiesV1Servicer_to_server(servicer, server):
 
  # This class is part of an EXPERIMENTAL API.
 class PythonCapabilitiesV1(object):
-    """S1 only: no write/control methods, credentials or caller-supplied roles.
+    """只读方法：不接收调用方角色、密钥或通用转发目标。
+    组卷网批次的提交与取消发现是非幂等写入口，另立写会话后单独加入，不与这里混在一起。
     """
 
     @staticmethod
@@ -100,7 +118,6 @@ class PythonCapabilitiesV1(object):
             wait_for_ready=None,
             timeout=None,
             metadata=None):
-        """以实验性 API 直接发起 ListImportJobs 一元调用。"""
         return grpc.experimental.unary_unary(
             request,
             target,
@@ -128,13 +145,39 @@ class PythonCapabilitiesV1(object):
             wait_for_ready=None,
             timeout=None,
             metadata=None):
-        """以实验性 API 直接发起 GetImportJob 一元调用。"""
         return grpc.experimental.unary_unary(
             request,
             target,
             '/mathagent.python_capabilities.v1.PythonCapabilitiesV1/GetImportJob',
             python__capabilities_dot_v1_dot_python__capabilities__pb2.JobKey.SerializeToString,
             python__capabilities_dot_v1_dot_python__capabilities__pb2.ImportJobView.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def GetImportBatch(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/mathagent.python_capabilities.v1.PythonCapabilitiesV1/GetImportBatch',
+            python__capabilities_dot_v1_dot_python__capabilities__pb2.BatchKey.SerializeToString,
+            python__capabilities_dot_v1_dot_python__capabilities__pb2.ZjwBatchView.FromString,
             options,
             channel_credentials,
             insecure,

@@ -4,11 +4,13 @@
  */
 package com.mathagent.backend.integration.python;
 
+import com.mathagent.contracts.pythoncapabilities.v1.BatchKey;
 import com.mathagent.contracts.pythoncapabilities.v1.ImportJobView;
 import com.mathagent.contracts.pythoncapabilities.v1.JobKey;
 import com.mathagent.contracts.pythoncapabilities.v1.ListImportJobsRequest;
 import com.mathagent.contracts.pythoncapabilities.v1.ListImportJobsResponse;
 import com.mathagent.contracts.pythoncapabilities.v1.PythonCapabilitiesV1Grpc;
+import com.mathagent.contracts.pythoncapabilities.v1.ZjwBatchView;
 import io.grpc.ManagedChannel;
 import io.grpc.ManagedChannelBuilder;
 import io.grpc.Metadata;
@@ -65,6 +67,13 @@ public final class PythonCapabilitiesClient implements AutoCloseable {
 
   public ImportJobView getImportJob(RpcCallContext context, JobKey request) {
     ImportJobView view = call(context, prepared -> prepared.getImportJob(request));
+    requireSize(view.getSerializedSize(), context);
+    return view;
+  }
+
+  /** 只读调用 get_import_batch，返回原始响应，由调用方负责投影。 */
+  public ZjwBatchView getImportBatch(RpcCallContext context, BatchKey request) {
+    ZjwBatchView view = call(context, prepared -> prepared.getImportBatch(request));
     requireSize(view.getSerializedSize(), context);
     return view;
   }

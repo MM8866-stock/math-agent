@@ -403,11 +403,75 @@ class PythonCapabilitiesIT {
     redisAfter = after.get("redis");
   }
 
-  // --- 两 R 的真实调用计数与会话释放汇总 --------------------------------------------------
+  // --- 组卷网批次状态：可见性与字段 -------------------------------------------------------
 
+  /**
+   * 批次状态的可见性与字段集合。
+   *
+   * <p>夹具里两个批次分属 user 与 other，因此这条用例同时覆盖「创建者可见」「他人 404」 「管理员可见」三种路径；404 与 403 的区别是刻意的 —— 读路径一律折成
+   * 404，不泄露批次是否存在。
+   */
   @Test
   @Order(19)
-  void bothReadMethodsAreServedAndEverySessionIsReleased() throws Exception {
+  void batchStatusIsVisibleToCreatorAndAdminOnly() throws Exception {
+    Set<String> fields =
+        Set.of(
+            "batch_id",
+            "status",
+            "scanned_pages",
+            "discovered",
+            "new",
+            "skipped",
+            "restricted",
+            "reason",
+            "cancel_requested",
+            "polling_url",
+            "dispatch_pending");
+    JsonNode mine =
+        request("/api/v1/imports/batches/" + BATCH, RpcTestSupport.userToken(), "req-batch").json();
+    assertEquals(BATCH, mine.path("batch_id").asText());
+    assertEquals(fields, fieldNames(mine));
+    // 夹具批次只有默认值：0 与 false 必须原样保留，不能因为「等于默认」而被省略。
+    assertEquals("pending", mine.path("status").asText());
+    assertEquals(0, mine.path("scanned_pages").asInt());
+    assertEquals(0, mine.path("discovered").asInt());
+    assertEquals(0, mine.path("new").asInt());
+    assertEquals(0, mine.path("skipped").asInt());
+    assertEquals(0, mine.path("restricted").asInt());
+    assertTrue(mine.path("reason").isNull(), mine.toString());
+    assertFalse(mine.path("cancel_requested").asBoolean());
+    assertFalse(mine.path("dispatch_pending").asBoolean());
+    assertEquals("/api/v1/imports/batches/" + BATCH, mine.path("polling_url").asText());
+
+    JsonNode admin =
+        request("/api/v1/imports/batches/" + BATCH, RpcTestSupport.adminToken(), "req-batch-admin")
+            .json();
+    assertEquals(BATCH, admin.path("batch_id").asText());
+
+    RpcTestSupport.Response denied =
+        request("/api/v1/imports/batches/" + BATCH, RpcTestSupport.otherToken(), "req-batch-other");
+    assertEquals(404, denied.status(), denied.body());
+    assertEquals("Import batch not found", denied.json().path("error").path("message").asText());
+    record(denied, "RESOURCE_NOT_FOUND");
+
+    RpcTestSupport.Response missing =
+        request(
+            "/api/v1/imports/batches/60000000-0000-0000-0000-0000000000ff",
+            RpcTestSupport.userToken(),
+            "req-batch-missing");
+    assertEquals(404, missing.status(), missing.body());
+
+    // 非法 UUID 由入口按 FastAPI 形状拒绝，不进 RPC。
+    RpcTestSupport.Response malformed =
+        request("/api/v1/imports/batches/not-a-uuid", RpcTestSupport.userToken(), "req-batch-bad");
+    assertEquals(422, malformed.status(), malformed.body());
+  }
+
+  // --- 只读 R 的真实调用计数与会话释放汇总 ------------------------------------------------
+
+  @Test
+  @Order(20)
+  void everyReadMethodIsServedAndEverySessionIsReleased() throws Exception {
     calls = server.count("call");
     opened = server.count("session_open");
     closed = server.count("session_closed");
@@ -419,7 +483,7 @@ class PythonCapabilitiesIT {
     // 暂停/取消/坏详情用例在开事务之前就结束了，因此调用数严格多于会话数。
     assertTrue(calls > opened, "calls=" + calls + " opened=" + opened);
     assertEquals(3, cancels);
-    assertEquals(Set.of("ListImportJobs", "GetImportJob"), METHODS);
+    assertEquals(Set.of("ListImportJobs", "GetImportJob", "GetImportBatch"), METHODS);
   }
 
   // --- helpers ---------------------------------------------------------------------------
@@ -571,7 +635,7 @@ class PythonCapabilitiesIT {
   private static Set<String> observedMethods() {
     Set<String> names = new TreeSet<>();
     for (String line : server.events()) {
-      for (String name : List.of("ListImportJobs", "GetImportJob")) {
+      for (String name : List.of("ListImportJobs", "GetImportJob", "GetImportBatch")) {
         if (line.contains("\"event\":\"method:" + name + "\"")) {
           names.add(name);
         }

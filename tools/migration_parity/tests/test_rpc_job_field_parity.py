@@ -89,5 +89,37 @@ class RpcJobFieldParityTests(unittest.TestCase):
             self.fail(f"PROTO_BOOL_WITHOUT_PRESENCE: {implicit}；{FIX}")
 
 
+class RpcBatchFieldParityTests(unittest.TestCase):
+    """组卷网批次的同一道漂移守卫：proto `ZjwBatchView` 与 `batches.batch_view` 必须逐键一致。
+
+    HTTP 与 RPC 共用这一份投影，任一侧改了字段而另一侧没跟上，前端轮询到的进度
+    与 RPC 客户端看到的进度就会不一致，且两边都不会报错。
+    """
+
+    BATCHES = ROOT / "backend/app/services/imports/batches.py"
+    VIEW = "ZjwBatchView"
+    PROJECT = "batch_view"
+    BATCH_FIX = ("同步 contracts/python_capabilities/v1/python_capabilities.proto 的 ZjwBatchView，"
+                 "再运行 ./scripts/generate-rpc.sh --write")
+
+    def test_projection_keys_equal_proto_zjw_batch_view_fields(self):
+        """batch_view 产出的键集合必须与 proto 声明逐键一致且不重复。"""
+        declared = [name for name, _, _, _ in proto_fields(PROTO.read_text(encoding="utf-8"), self.VIEW)]
+        produced = serialize_keys(self.BATCHES.read_text(encoding="utf-8"), self.PROJECT)
+        if set(produced) != set(declared) or len(produced) != len(declared):
+            self.fail(f"RPC_BATCH_FIELDS drift: {self.PROJECT} 多出 "
+                      f"{sorted(set(produced) - set(declared))}，proto 多出 "
+                      f"{sorted(set(declared) - set(produced))}；{self.BATCH_FIX}")
+        if len(set(produced)) != len(produced):
+            self.fail("BATCH_PROJECTION_KEY_DUPLICATE: 投影键重复")
+
+    def test_batch_field_numbers_are_unique_and_positive(self):
+        """proto 字段编号必须唯一且为正数。"""
+        fields = proto_fields(PROTO.read_text(encoding="utf-8"), self.VIEW)
+        numbers = [number for _, _, _, number in fields]
+        self.assertEqual(len(set(numbers)), len(numbers), f"PROTO_FIELD_NUMBER_DUPLICATE: {numbers}")
+        self.assertTrue(all(number > 0 for number in numbers), numbers)
+
+
 if __name__ == "__main__":  # pragma: no cover - 便于单文件运行
     unittest.main()

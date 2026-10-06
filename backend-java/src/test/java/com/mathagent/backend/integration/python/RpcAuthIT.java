@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.mathagent.contracts.pythoncapabilities.v1.BatchKey;
 import com.mathagent.contracts.pythoncapabilities.v1.BusinessErrorDetail;
 import com.mathagent.contracts.pythoncapabilities.v1.ImportJobView;
 import com.mathagent.contracts.pythoncapabilities.v1.JobKey;
@@ -206,13 +207,13 @@ class RpcAuthIT {
   }
 
   @Test
-  void onlyTheTwoReadMethodsAreServed() {
+  void onlyTheReadMethodsAreServed() {
     List<String> published =
         PythonCapabilitiesV1Grpc.getServiceDescriptor().getMethods().stream()
             .map(MethodDescriptor::getBareMethodName)
             .sorted()
             .toList();
-    assertEquals(List.of("GetImportJob", "ListImportJobs"), published);
+    assertEquals(List.of("GetImportBatch", "GetImportJob", "ListImportJobs"), published);
     // 真实调用一个未注册的写/控制方法名：服务端必须回 UNIMPLEMENTED。
     MethodDescriptor<JobKey, ImportJobView> unknown =
         MethodDescriptor.<JobKey, ImportJobView>newBuilder()
@@ -255,6 +256,21 @@ class RpcAuthIT {
     assertEquals("Import job not found", detail.getMessage());
     assertEquals("auth-detail-1", detail.getRequestId().getValue());
     record(detail, "RESOURCE_NOT_FOUND");
+
+    // 批次状态与任务详情同口径：不存在时也是 NOT_FOUND 加白名单文案，不是网关错误。
+    StatusRuntimeException batchError =
+        assertThrows(
+            StatusRuntimeException.class,
+            () ->
+                stub.getImportBatch(
+                    BatchKey.newBuilder()
+                        .setBatchId("60000000-0000-0000-0000-0000000000ff")
+                        .build()));
+    assertEquals(Status.Code.NOT_FOUND, batchError.getStatus().getCode());
+    BusinessErrorDetail batchDetail = detail(batchError);
+    assertEquals("RESOURCE_NOT_FOUND", batchDetail.getCode());
+    assertEquals("Import batch not found", batchDetail.getMessage());
+    assertEquals("auth-detail-1", batchDetail.getRequestId().getValue());
   }
 
   @Test
@@ -365,7 +381,7 @@ class RpcAuthIT {
   private static Set<String> observedMethods() {
     Set<String> names = new TreeSet<>();
     for (String line : server.events()) {
-      for (String name : List.of("ListImportJobs", "GetImportJob")) {
+      for (String name : List.of("ListImportJobs", "GetImportJob", "GetImportBatch")) {
         if (line.contains("\"event\":\"method:" + name + "\"")) {
           names.add(name);
         }

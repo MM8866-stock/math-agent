@@ -13,6 +13,7 @@ from app.rpc import faults
 from app.rpc.auth import identity_from_metadata
 from app.rpc.codec import MAX_RESPONSE_BYTES
 from app.rpc.errors import TRAILER, encode_error, safe_request_id
+from app.rpc.batches import get_batch
 from app.rpc.imports import get_job, list_jobs
 from app.utils.errors import BusinessError, ErrorCode
 
@@ -96,6 +97,11 @@ class PythonCapabilitiesService(rpc.PythonCapabilitiesV1Servicer):
         """只读查询单个导入任务的 RPC 入口。"""
         faults.note("method:GetImportJob")
         return await self._call(get_job, request, context)
+
+    async def GetImportBatch(self, request, context):
+        """只读查询单个组卷网发现批次的 RPC 入口。"""
+        faults.note("method:GetImportBatch")
+        return await self._call(get_batch, request, context)
 
 
 def validate_bind(bind):

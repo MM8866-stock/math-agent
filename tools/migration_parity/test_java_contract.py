@@ -128,7 +128,7 @@ def reports(directory, args, code):
 
 
 # 两个 RPC 集成类：精确用例数与各自自写的脱敏证据文件。
-CLASSES.update({'PythonCapabilitiesIT': ('com.mathagent.backend.integration.python.PythonCapabilitiesIT', 19),
+CLASSES.update({'PythonCapabilitiesIT': ('com.mathagent.backend.integration.python.PythonCapabilitiesIT', 20),
                 'RpcAuthIT': ('com.mathagent.backend.integration.python.RpcAuthIT', 10)})
 EVIDENCE = {'PythonCapabilitiesIT': ('it-evidence.json', 'python-capabilities'),
             'RpcAuthIT': ('rpc-auth-evidence.json', 'rpc-auth')}
@@ -146,7 +146,8 @@ SAFE_MESSAGES = frozenset({'Import job not found', 'Administrator permission req
                            'Missing or malformed bearer token', 'Token missing user_id',
                            'Invalid user_id in token', 'Invalid role in token',
                            '无权访问该导入任务的未发布材料', 'Token has expired', 'Invalid import query',
-                           'Invalid job_id', 'Request could not be completed'})
+                           'Invalid job_id', 'Invalid batch_id', 'Import batch not found',
+                           'Request could not be completed'})
 TABLES = ('papers', 'import_batches', 'import_jobs', 'audit_events')
 LEAKS = ('127.0.0.1', 'localhost', 'Traceback', 'Bearer ', '/tmp/', 'grpc')
 
@@ -191,7 +192,7 @@ def validate_rpc_evidence(value):
     require(rpc['calls'] > 0 and rpc['sessions_opened'] == rpc['sessions_closed'] > 0)
     require(rpc['cancels'] == (3 if kind == 'python-capabilities' else 0))
     sequence(rpc['methods'])
-    require(set(rpc['methods']) == {'ListImportJobs', 'GetImportJob'})
+    require(set(rpc['methods']) == {'ListImportJobs', 'GetImportJob', 'GetImportBatch'})
     readback = value['readback']
     fields(readback, 'before_sha256 after_sha256 tables alembic redis_keys redis_keys_after')
     digest(readback['before_sha256'])

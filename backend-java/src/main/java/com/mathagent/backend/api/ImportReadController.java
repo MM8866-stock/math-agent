@@ -7,6 +7,7 @@ import com.mathagent.backend.integration.python.PythonCapabilitiesClient;
 import com.mathagent.backend.integration.python.RpcCallContext;
 import com.mathagent.backend.integration.python.RpcErrorMapper;
 import com.mathagent.backend.integration.python.RpcProjection;
+import com.mathagent.contracts.pythoncapabilities.v1.BatchKey;
 import com.mathagent.contracts.pythoncapabilities.v1.JobKey;
 import com.mathagent.contracts.pythoncapabilities.v1.ListImportJobsRequest;
 import jakarta.servlet.http.HttpServletRequest;
@@ -70,6 +71,22 @@ public class ImportReadController {
     try {
       return RpcProjection.job(
           client.getImportJob(context, JobKey.newBuilder().setJobId(id.toString()).build()));
+    } catch (IllegalArgumentException error) {
+      throw RpcErrorMapper.gateway("RPC_PROTOCOL_ERROR", context.requestId());
+    }
+  }
+
+  /** 组卷网发现批次状态：创建者或管理员可见，其余一律 404。 */
+  @GetMapping("/imports/batches/{batch_id}")
+  public Map<String, Object> batch(
+      @PathVariable("batch_id") String batchId,
+      HttpServletRequest request,
+      @RequestHeader(name = "Authorization", required = false) String authorization) {
+    UUID id = UuidParameter.parse(batchId, "batch_id");
+    var context = context(request, authorization);
+    try {
+      return RpcProjection.batch(
+          client.getImportBatch(context, BatchKey.newBuilder().setBatchId(id.toString()).build()));
     } catch (IllegalArgumentException error) {
       throw RpcErrorMapper.gateway("RPC_PROTOCOL_ERROR", context.requestId());
     }

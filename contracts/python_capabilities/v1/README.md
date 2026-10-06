@@ -2,8 +2,9 @@
 
 唯一源：`contracts/python_capabilities/v1/python_capabilities.proto`；package
 `mathagent.python_capabilities.v1`，service `PythonCapabilitiesV1`。
-仅注册 `ListImportJobs` / `GetImportJob`，不包含写入、重试、取消任务、上传或通用转发方法。
-真实 Java client、TCP/JWT/数据库完整链路与 `rpc-tests` profile 留 S1-05，当前不注册该 profile。
+当前注册三条**只读**方法：`ListImportJobs` / `GetImportJob` / `GetImportBatch`。
+不包含写入、重试、取消任务、上传或通用转发方法 —— 组卷网批次的提交与取消发现是非幂等写入口，
+要另立写会话（现有 `read_session` 会 `SET TRANSACTION READ ONLY`）后单独加入，不与只读方法混在一起。
 
 ## 生成与版本
 
@@ -27,7 +28,10 @@ export TMPDIR="$PI_SCRATCH_DIR" PYTHONDONTWRITEBYTECODE=1
   Maven 在 scratch 生成并编译 Java，比较含依赖的 descriptor（按文件名排序，去 source_code_info），
   再比对仓库 Python 生成物。`--write` 只复制上述生成目录，不写 proto、不改类。
 - 最终规范化 descriptor SHA-256：
-  `bfed5344d94acea0ba9bb8cfb0babce59932c6f9e1d5c8dccd469d3a673a435d`。
+  `b36f5e2d9765138240bd8370a0120fc28e24fdccc93fef8a0e2bd3d70b61a136`（加入 `GetImportBatch` 后）。
+- 生成物必须与 proto 逐字节一致：`--check` 在 `247074d3` 之后一度失败 —— 那次「批量注释补充」
+  给 `python_capabilities_pb2_grpc.py` 手加了中文 docstring，而该文件由编译器生成。
+  加入 `GetImportBatch` 时一并 `--write` 复原，现在 `--check` 通过。**不要再手改生成文件。**
 - requirements 从 `.in` 经 pip-compile 生成；本次生成工具为 scratch pip-tools 7.5.3 / pip 25.3，
   pip 26.2.1 缺少其使用的内部接口，不使用该不兼容组合。
 
@@ -81,6 +85,10 @@ trailing metadata `mathagent-error-bin`：`BusinessErrorDetail(version=1,code,me
 未知版本/码/字段、损坏/超限、伪 http_status、未审定 message/details 均 fail closed。
 当前仅两条读方法可达的安全 message 保留（包括原未发布材料 403）；未知/内部 message 不透传。
 结构化 details 当前仅接收审定字段白名单；新增 RPC 方法必须同时补其安全详情样本，不可直接放开上游任意对象。
+
+`GetImportBatch` 的可见性复用 HTTP 的同一实现（创建者或管理员可见，其余一律 404，不泄露批次是否存在），
+安全文案 `Import batch not found` / `Invalid batch_id` 已进白名单；未列入白名单的文案会被 fail closed
+成通用提示，因此新增方法时必须连同安全样本一起补。
 
 | 无合法业务详情 | HTTP | 稳定码 |
 |---|---:|---|

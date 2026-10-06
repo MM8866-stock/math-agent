@@ -39,15 +39,16 @@ _OVERRIDES = {
     ErrorCode.RPC_CANCELLED: grpc.StatusCode.CANCELLED,
     ErrorCode.RPC_PROTOCOL_ERROR: grpc.StatusCode.DATA_LOSS,
 }
-# Only the two read methods are enabled. New synchronous business messages/details
-# must be admitted with their own safe fixtures when that method is implemented.
+# 已启用的只读方法：ListImportJobs / GetImportJob / GetImportBatch。
+# 新方法带来的同步业务文案必须连同安全样本一起加进来，否则会被 fail closed 成通用文案。
 SAFE_READ_MESSAGES = frozenset({
     "Import job not found", "Administrator permission required", "Permission denied",
     "Invalid token", "Token expired", "Invalid authentication metadata",
     "Exactly one authorization is required", "Missing or malformed bearer token",
     "Token missing user_id", "Invalid user_id in token", "Invalid role in token",
     "无权访问该导入任务的未发布材料", "Token has expired",
-    "Invalid import query", "Invalid job_id", "Request could not be completed",
+    "Invalid import query", "Invalid job_id", "Invalid batch_id",
+    "Import batch not found", "Request could not be completed",
 })
 # Current read errors need no nonempty details. Retain only the numeric conflict
 # schema for version/revision round trips; no arbitrary field/reason strings.

@@ -149,6 +149,43 @@ def job_to_wire(projection):
     return message
 
 
+# 组卷网批次投影里唯一可空的字段；其余计数为 0 就是 0，不借 presence 表达「未知」。
+BATCH_NULLABLE = frozenset({"reason"})
+BATCH_INTEGERS = frozenset({"scanned_pages", "discovered", "new", "skipped", "restricted"})
+BATCH_STRINGS = frozenset({"status", "polling_url"})
+# UUID 必须先规范成字符串，与 job_to_wire 同一处理，避免把 UUID 对象当字符串校验。
+BATCH_UUIDS = frozenset({"batch_id"})
+
+
+def batch_to_wire(projection):
+    """把组卷网批次投影转成 ZjwBatchView；字段集合与类型都按消息描述符校验。"""
+
+    message = pb.ZjwBatchView()
+    if not isinstance(projection, dict) or set(projection) - set(message.DESCRIPTOR.fields_by_name):
+        raise ValueError("RPC_BATCH_FIELDS")
+    for name, value in projection.items():
+        if name in BATCH_UUIDS:
+            value = str(UUID(str(value)))
+        if name in BATCH_NULLABLE:
+            if value is None:
+                getattr(message, name).null_value = 0
+            elif isinstance(value, str):
+                getattr(message, name).value = value
+            else:
+                raise ValueError("RPC_STRING_TYPE")
+        else:
+            if name in BATCH_STRINGS and not isinstance(value, str):
+                raise ValueError("RPC_STRING_TYPE")
+            if name in BATCH_INTEGERS and (type(value) is not int or value < 0):
+                raise ValueError("RPC_INTEGER_TYPE")
+            if name in ("cancel_requested", "dispatch_pending") and type(value) is not bool:
+                raise ValueError("RPC_BOOL_TYPE")
+            setattr(message, name, value)
+    if message.ByteSize() > MAX_RESPONSE_BYTES:
+        raise ValueError("RPC_RESPONSE_LIMIT")
+    return message
+
+
 def job_from_wire(message):
     """把 ImportJobView 解回 dict：只处理显式 presence 字段，并复用 job_to_wire 校验类型不变量。"""
     if message.ByteSize() > MAX_RESPONSE_BYTES:

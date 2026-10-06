@@ -131,7 +131,7 @@ public final class RpcErrorMapper {
           Map.entry("RPC_CANCELLED", Status.Code.CANCELLED),
           Map.entry("RPC_PROTOCOL_ERROR", Status.Code.DATA_LOSS));
 
-  /** 仅两条读方法可达的审定消息；其余 fail closed。 */
+  /** 已启用的只读方法可达的审定消息；其余 fail closed。与 Python 的 SAFE_READ_MESSAGES 同步。 */
   private static final Set<String> SAFE_MESSAGES =
       Set.of(
           "Import job not found",
@@ -148,6 +148,8 @@ public final class RpcErrorMapper {
           "无权访问该导入任务的未发布材料",
           "Token has expired",
           "Invalid import query",
+          "Invalid batch_id",
+          "Import batch not found",
           "Invalid job_id",
           "Request could not be completed");
 
