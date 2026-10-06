@@ -58,15 +58,18 @@ Java 覆盖 13 条、范围外 6 条（上传、区域确认/裁剪、识别实�
    一份私有目录拷贝）或直接读 failsafe 报告，不要先怀疑 stdin / 源码指纹 / 磁盘。**
    本轮我在错误方向上花了大量余量，教训记在这里。
 
-   **补「成功删除」夹具的准确工作量（已实测，下次可直接照做）**：给 `stage1-rpc-v1`
-   加第 4 个可丢弃任务后，`PythonCapabilitiesIT` 有三处**列表计数**会随之变化
-   （`listMatchesRealQueryFieldsOrderingAndVisibility:139` 2→3、
-   `listShowsUnpublishedJobOnlyToAdminAndOwner:159` 3→4、
-   `paginationEchoAndTitleStatusSourceFilters:179` 2→3），
-   `RpcAuthIT.legalTokenIsIndependentlyVerifiedAndServed` 也有一处；
-   再加上两个类的零写读回计数 3→4。**共 6 处断言要跟着改**，
-   且删除用例会改变后续类的计数，跨类断言需放宽为下界。
-   本轮余量不足以改完这 6 处并复测，夹具改动已回退。
+   **补「成功删除」夹具的实测结论（下次从这里接着做）**：给 `stage1-rpc-v1`
+   加第 4 个任务后，**普通用户的列表也变成 3 条**（`listMatchesRealQueryFieldsOrderingAndVisibility:139`
+   报 `expected 2 but was 3`）—— 我原以为把可丢弃任务挂到 `other` 的批次下就能让它对普通用户不可见，
+   **实测不成立**：`list_import_jobs` 的可见性**不是按批次创建者判的**（夹具里 job 行本身没有
+   `created_by`）。**下一步先读 `backend/app/services/imports/queries.list_import_jobs` 的可见性条件**，
+   据此把可丢弃任务造成的影响隔离到最少几处断言，再改：
+   - `:139`（用户列表 total）2→3
+   - `:159`（管理员列表 ids）3→4
+   - `:182`（分页）2→3
+   - `RpcAuthIT.legalTokenIsIndependentlyVerifiedAndServed` 一处
+   - 两个类的零写读回 `import_jobs` 3→4（跨类需放宽为下界）
+   本轮余量不足以改完并复测，夹具改动已回退。
 
    历史记录（供参考，均已被推翻）：给 worker 兜底 `except` 加 traceback 后，栈是
    `execute` → **`test_java_worker.py:197  result['suites'] = reports(...)`** → `json.loads` 读到空文件。
