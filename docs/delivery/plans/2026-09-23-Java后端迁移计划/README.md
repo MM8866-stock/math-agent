@@ -13,14 +13,17 @@
 **J3-3 计划里点名的 RPC 入口已全部交付**（批次提交/状态/取消发现、识别选项、
 任务取消/重试/重处理/删除），隔离 `rpc-tests` 37/37。
 
-**但切换前还有两条本期遗漏的路由**（[切换就绪核对](../../reports/2026-10-06-切换就绪核对-前端调用与Java路由覆盖.md)）：
+**切换前还差一条路由**（[切换就绪核对](../../reports/2026-10-06-切换就绪核对-前端调用与Java路由覆盖.md)）：
 前端 `lib/api/imports.ts` 共调用 19 条 `/imports...` 路径，逐条对照后 Java 覆盖 12 条、
-范围外 7 条，**剩两条既不在范围外、Java 也没实现**：
+范围外 7 条，剩 **`GET /imports/{job_id}/pages/{page_no}/preview`** —— Python 有、Java 没有。
 
-1. `GET /imports/split-options` —— 新建导入的切题策略选择会失败；
-2. `GET /imports/{id}/pages/{page_no}/preview` —— PDF 分页预览会 404。
+它**必须做成新的 R 方法**：渲染由 PyMuPDF 完成（`render_page_preview`），
+Java 没有 PDF 渲染能力，只能作为返回 bytes 的 RPC 转发。
+契约：`source_sha256` 可空且须 64 位、摘要不一致给 `VERSION_CONFLICT`、
+`page_no` 越界给 `VALIDATION_ERROR`、成功返回 `image/png`。
 
-两条都是只读，补完再进 J4。**切换本身是部署参数**（`BACKEND_INTERNAL_URL` 指向 Java），
+（`GET /imports/split-options` 不是缺口：**Python 也没有这条路由**，前端调用今天就 404，
+是既有死调用，另行处理。）**切换本身是部署参数**（`BACKEND_INTERNAL_URL` 指向 Java），
 不是前端代码改动。
 
 **待补的验收缺口**（都需要新的夹具，不阻塞前端接入）：成功重试、成功重处理、
