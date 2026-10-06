@@ -129,6 +129,16 @@ binding is required before creating an import job'` —— **502 只是这条业
 `dbg/project/target/failsafe-reports/*.txt` 看断言差异。
 缺任何一个都会白跑一整轮：本会话在「成功删除」「成功重试」上各绕了数轮。
 
+**成功重处理：再往前一层（2026-10-06，改动已回退）**：URL 改成
+`https://zujuan.xkw.com/1234p5678.html` 后，错误从「来源地址无效」变为
+**`RECOGNITION_MODEL_UNAVAILABLE`** —— 说明地址这一关过了，
+下一关是**逐题识别的定位/视觉绑定**（`freeze_region_selection` 需要
+`question_layout` 与 `question_extract_vision`）。我加了这两条绑定与一条
+`model_provider_models` 条目，但**那次 `model_seed.MODEL_INSERT` 的参数个数没对齐**，
+导致夹具半写入、连故障注入用例都红了（13 errors）——**改动已整体回退**。
+**下一步**：补这两条绑定时同样**逐字抄 `model_seed` 的 `MODEL_INSERT`/`BINDING_INSERT`**
+（列多、易错），并用 `len(args) == sql.count('%s')` 自检后再跑。
+
 **成功重处理：来源地址的两条硬约束（2026-10-06，读 `url_rules.py` 得出）**：
 `require_detail_url` 要求 **主机名恰好是 `zujuan.xkw.com`**（`SOURCE_PAGE_HOST_RE`），
 且路径匹配 **`/\d+p\d+\.html`**（`DETAIL_URL_RE`）。我先后用过
