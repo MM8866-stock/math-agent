@@ -178,6 +178,7 @@ public final class RpcErrorMapper {
           "Validated standard PDF is required",
           "Invalid reprocess request",
           "Running import cannot be deleted",
+          "原页与当前标准 PDF 不一致",
           "Invalid job_id",
           "Request could not be completed");
 

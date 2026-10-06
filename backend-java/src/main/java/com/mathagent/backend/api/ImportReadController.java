@@ -11,11 +11,14 @@ import com.mathagent.contracts.pythoncapabilities.v1.BatchKey;
 import com.mathagent.contracts.pythoncapabilities.v1.GetRecognitionOptionsRequest;
 import com.mathagent.contracts.pythoncapabilities.v1.JobKey;
 import com.mathagent.contracts.pythoncapabilities.v1.ListImportJobsRequest;
+import com.mathagent.contracts.pythoncapabilities.v1.PagePreview;
+import com.mathagent.contracts.pythoncapabilities.v1.PagePreviewRequest;
 import jakarta.servlet.http.HttpServletRequest;
 import java.math.BigInteger;
 import java.util.Map;
 import java.util.UUID;
 import java.util.function.Consumer;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestHeader;
@@ -72,6 +75,47 @@ public class ImportReadController {
     try {
       return RpcProjection.job(
           client.getImportJob(context, JobKey.newBuilder().setJobId(id.toString()).build()));
+    } catch (IllegalArgumentException error) {
+      throw RpcErrorMapper.gateway("RPC_PROTOCOL_ERROR", context.requestId());
+    }
+  }
+
+  /**
+   * 按页号返回原页预览 PNG。
+   *
+   * <p>渲染由 Python 侧的 PyMuPDF 完成，Java 没有 PDF 渲染能力，因此这里只是转发字节。 `source_sha256` 给了就必须是 64 位十六进制，且与当前标准
+   * PDF 一致，否则 409。
+   */
+  @GetMapping("/imports/{job_id}/pages/{page_no}/preview")
+  public ResponseEntity<byte[]> pagePreview(
+      @PathVariable("job_id") String jobId,
+      @PathVariable("page_no") String pageNo,
+      HttpServletRequest request,
+      @RequestHeader(name = "Authorization", required = false) String authorization) {
+    UUID id = UuidParameter.parse(jobId, "job_id");
+    PagePreviewRequest.Builder builder =
+        PagePreviewRequest.newBuilder()
+            .setJobId(id.toString())
+            .setPageNo(QueryParameters.integer("page_no", pageNo));
+    String digest = QueryParameters.last(request, "source_sha256");
+    if (digest != null) {
+      if (digest.length() != 64) {
+        throw new RequestValidation(
+            "string_too_short",
+            "query",
+            "source_sha256",
+            "String should have at least 64 characters",
+            digest,
+            Map.of("min_length", 64));
+      }
+      builder.setSourceSha256(digest);
+    }
+    var context = context(request, authorization);
+    try {
+      PagePreview preview = client.getImportPagePreview(context, builder.build());
+      return ResponseEntity.ok()
+          .header("Content-Type", preview.getMediaType())
+          .body(preview.getContent().toByteArray());
     } catch (IllegalArgumentException error) {
       throw RpcErrorMapper.gateway("RPC_PROTOCOL_ERROR", context.requestId());
     }

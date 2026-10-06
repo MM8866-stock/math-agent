@@ -11,7 +11,10 @@ MAX_JSON_BYTES = 256 * 1024
 # Value/ListValue adds tags and lengths per node. Text and wire are independently
 # bounded; a valid 256 KiB JSON value need not fit in 256 KiB of protobuf bytes.
 MAX_JSON_WIRE_BYTES = 512 * 1024
+# JSON 投影的响应上限。
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+# 二进制响应（页面预览图）单独放宽：预览 PNG 本来就可能大于 2 MiB。
+MAX_BINARY_BYTES = 16 * 1024 * 1024
 NULLABLE = frozenset({"batch_id", "source", "stage", "error_code", "recognition_mode", "source_edition"})
 TIMES = frozenset({"created_at", "started_at", "finished_at"})
 UUIDS = frozenset({"id", "batch_id", "paper_id"})

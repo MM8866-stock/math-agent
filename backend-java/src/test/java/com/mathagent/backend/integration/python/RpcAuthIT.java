@@ -220,6 +220,7 @@ class RpcAuthIT {
             "DeleteImportJob",
             "GetImportBatch",
             "GetImportJob",
+            "GetImportPagePreview",
             "GetRecognitionOptions",
             "ListImportJobs",
             "ReprocessImportJob",

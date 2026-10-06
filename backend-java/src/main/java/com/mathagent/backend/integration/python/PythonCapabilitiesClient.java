@@ -11,6 +11,8 @@ import com.mathagent.contracts.pythoncapabilities.v1.ImportJobView;
 import com.mathagent.contracts.pythoncapabilities.v1.JobKey;
 import com.mathagent.contracts.pythoncapabilities.v1.ListImportJobsRequest;
 import com.mathagent.contracts.pythoncapabilities.v1.ListImportJobsResponse;
+import com.mathagent.contracts.pythoncapabilities.v1.PagePreview;
+import com.mathagent.contracts.pythoncapabilities.v1.PagePreviewRequest;
 import com.mathagent.contracts.pythoncapabilities.v1.PythonCapabilitiesV1Grpc;
 import com.mathagent.contracts.pythoncapabilities.v1.RecognitionOptions;
 import com.mathagent.contracts.pythoncapabilities.v1.ReprocessImportJobRequest;
@@ -33,6 +35,8 @@ import java.util.regex.Pattern;
  */
 public final class PythonCapabilitiesClient implements AutoCloseable {
   public static final int MAX_RESPONSE_BYTES = RpcProjection.MAX_RESPONSE_BYTES;
+  // 二进制响应（页面预览图）单独放宽；JSON 投影仍各自校验 2 MiB 上限。
+  private static final int MAX_BINARY_BYTES = 16 * 1024 * 1024;
   private static final long DEADLINE_MILLIS = 5000;
   // 与 Python 侧 grpc.max_metadata_size 对齐：9 KiB 业务详情必须由 MAX_DETAIL_BYTES
   // 判定为协议错误，而不是被传输层的 8 KiB 默认值提前截断。
@@ -56,7 +60,7 @@ public final class PythonCapabilitiesClient implements AutoCloseable {
         ManagedChannelBuilder.forTarget(target)
             .usePlaintext()
             .disableRetry()
-            .maxInboundMessageSize(MAX_RESPONSE_BYTES)
+            .maxInboundMessageSize(MAX_BINARY_BYTES)
             .maxInboundMetadataSize(MAX_METADATA_BYTES)
             .build();
     this.stub = PythonCapabilitiesV1Grpc.newBlockingStub(channel);
@@ -136,6 +140,15 @@ public final class PythonCapabilitiesClient implements AutoCloseable {
     DeletionSummary summary = call(context, prepared -> prepared.deleteImportJob(request));
     requireSize(summary.getSerializedSize(), context);
     return summary;
+  }
+
+  /** 按页号取原页预览 PNG；渲染在 Python 侧完成。 */
+  public PagePreview getImportPagePreview(RpcCallContext context, PagePreviewRequest request) {
+    PagePreview preview = call(context, prepared -> prepared.getImportPagePreview(request));
+    if (preview.getSerializedSize() > MAX_BINARY_BYTES) {
+      throw RpcErrorMapper.gateway("RPC_PROTOCOL_ERROR", context.requestId());
+    }
+    return preview;
   }
 
   /** 单条响应超出上限时按协议错误处理，不做截断。 */

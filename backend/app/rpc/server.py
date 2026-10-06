@@ -11,7 +11,7 @@ from sqlalchemy import text
 
 from app.rpc import faults
 from app.rpc.auth import identity_from_metadata
-from app.rpc.codec import MAX_RESPONSE_BYTES
+from app.rpc.codec import MAX_BINARY_BYTES, MAX_RESPONSE_BYTES
 from app.rpc.errors import TRAILER, encode_error, safe_request_id
 from app.rpc.batches import cancel_discovery, get_batch, submit_batch
 from app.rpc.recognition import get_recognition_options
@@ -20,6 +20,7 @@ from app.rpc.imports import (
     get_job,
     list_jobs,
     delete_import_job,
+    get_import_page_preview,
     reprocess_import_job,
     retry_import_job,
 )
@@ -148,6 +149,11 @@ class PythonCapabilitiesService(rpc.PythonCapabilitiesV1Servicer):
             get_recognition_options, request, context, session_factory=self.write_factory
         )
 
+    async def GetImportPagePreview(self, request, context):
+        """按页号渲染原页预览的 RPC 入口；只读，走 read_session。"""
+        faults.note("method:GetImportPagePreview")
+        return await self._call(get_import_page_preview, request, context)
+
     async def DeleteImportJob(self, request, context):
         """管理员删除整条导入记录；走写会话。"""
         faults.note("method:DeleteImportJob")
@@ -198,7 +204,7 @@ async def serve(bind=None, *, stop_event=None):
     bind = validate_bind(bind or os.environ.get("PYTHON_RPC_BIND", "127.0.0.1:18002"))
     stop_event = stop_event or asyncio.Event()
     server = grpc.aio.server(options=[("grpc.max_receive_message_length", 16384),
-                                      ("grpc.max_send_message_length", MAX_RESPONSE_BYTES),
+                                      ("grpc.max_send_message_length", MAX_BINARY_BYTES),
                                       ("grpc.max_metadata_size", 16384)], maximum_concurrent_rpcs=64)
     rpc.add_PythonCapabilitiesV1Servicer_to_server(PythonCapabilitiesService(), server)
     if server.add_insecure_port(bind) == 0:

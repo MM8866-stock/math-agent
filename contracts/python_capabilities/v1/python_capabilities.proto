@@ -25,6 +25,20 @@ service PythonCapabilitiesV1 {
   rpc GetRecognitionOptions(GetRecognitionOptionsRequest) returns (RecognitionOptions);
   rpc ReprocessImportJob(ReprocessImportJobRequest) returns (ImportJobView);
   rpc DeleteImportJob(JobKey) returns (DeletionSummary);
+  rpc GetImportPagePreview(PagePreviewRequest) returns (PagePreview);
+}
+// 按页号渲染原页预览。渲染由 PyMuPDF 完成（Java 没有 PDF 渲染能力），因此只能走 R 转发。
+message PagePreviewRequest {
+  string job_id = 1;
+  int32 page_no = 2;
+  // 可空；给了就必须与当前标准 PDF 摘要一致，否则 VERSION_CONFLICT。
+  optional string source_sha256 = 3;
+}
+// 二进制响应：PNG 字节加媒体类型。**不受 2 MiB 的 JSON 投影上限约束** ——
+// 页面预览图本来就可能更大，用 16 MiB 的传输上限兜底，超限报错而不是截断。
+message PagePreview {
+  bytes content = 1;
+  string media_type = 2;
 }
 // 管理员删除整条导入记录及其重跑子任务与关联文件。计数按类分开，便于前端如实展示。
 message DeletionSummary {

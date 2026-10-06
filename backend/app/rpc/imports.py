@@ -4,10 +4,11 @@ from uuid import UUID
 from python_capabilities.v1 import python_capabilities_pb2 as pb
 
 
-from app.rpc.codec import MAX_RESPONSE_BYTES, job_to_wire
+from app.rpc.codec import MAX_BINARY_BYTES, MAX_RESPONSE_BYTES, job_to_wire
 from app.services.imports import queries
 from app.services.imports.control import cancel_job, retry_job
 from app.services.imports.deletion import delete_import
+from app.services.imports.region_review import page_preview
 from app.services.imports.reprocessing import create_reprocess_job
 from app.tasks.parse_tasks import dispatch_import_job, try_dispatch_import_job
 from app.utils.errors import BusinessError, ErrorCode
@@ -120,3 +121,32 @@ async def delete_import_job(db, *, identity, request):
 
     summary = await delete_import(db, await _job_id(request), actor=identity)
     return pb.DeletionSummary(**summary.to_dict())
+
+
+async def get_import_page_preview(db, *, identity, request):
+    """按页号渲染原页预览，返回 PNG 字节。
+
+    渲染是同步的 PyMuPDF 调用，因此经 `run_sync` 借用同步 Session ——
+    与 HTTP 入口同一实现（`services.imports.region_review.page_preview`）。
+    `source_sha256` 给了就必须是 64 位十六进制，且与当前标准 PDF 一致。
+    """
+
+    if request.HasField("source_sha256"):
+        digest = request.source_sha256
+        if len(digest) != 64:
+            raise BusinessError(ErrorCode.VALIDATION_ERROR, "Invalid source_sha256")
+        source_sha256 = digest
+    else:
+        source_sha256 = None
+    try:
+        job_id = UUID(request.job_id)
+    except ValueError as exc:
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "Invalid job_id") from exc
+    content = await db.run_sync(
+        lambda sync: page_preview(
+            sync, job_id, request.page_no, identity, source_sha256=source_sha256
+        )
+    )
+    if len(content) > MAX_BINARY_BYTES:
+        raise ValueError("RPC_RESPONSE_LIMIT")
+    return pb.PagePreview(content=content, media_type="image/png")

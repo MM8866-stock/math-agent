@@ -652,7 +652,7 @@ class PythonCapabilitiesIT {
 
   /** 重处理：管理员入口；缺 mode 在 Java 侧就 422，非管理员 403。 */
   @Test
-  @Order(26)
+  @Order(27)
   void reprocessImportJobIsAdminOnly() throws Exception {
     // 缺 mode 的请求不落到 RPC —— 入口先按 FastAPI 形状拒绝。
     assertEquals(
@@ -683,7 +683,7 @@ class PythonCapabilitiesIT {
    * <p>**成功删除不在本 IT 覆盖**：删掉夹具里的任务会让其他用例的零写读回计数对不上。 成功路径与级联计数留给带可丢弃夹具的用例。
    */
   @Test
-  @Order(24)
+  @Order(25)
   void deleteImportJobIsAdminOnly() throws Exception {
     RpcTestSupport.Response denied =
         RpcTestSupport.delete(
@@ -704,6 +704,44 @@ class PythonCapabilitiesIT {
     assertEquals("Import job not found", missing.json().path("error").path("message").asText());
   }
 
+  /**
+   * 原页预览：路由存在、参数校验与不存在任务的 404。
+   *
+   * <p>**成功渲染不在本 IT 覆盖**：`stage1-rpc-v1` 的试卷没有 `standard_file_id`， 没有可渲染的标准 PDF；要验 200 +
+   * `image/png` 需要一份带标准 PDF 的 RPC 夹具。
+   */
+  @Test
+  @Order(24)
+  void pagePreviewRoutesAndValidatesParameters() throws Exception {
+    RpcTestSupport.Response missing =
+        request(
+            "/api/v1/imports/" + RpcTestSupport.MISSING_JOB + "/pages/0/preview",
+            RpcTestSupport.userToken(),
+            "req-page-missing");
+    assertEquals(404, missing.status(), missing.body());
+    assertEquals("Import job not found", missing.json().path("error").path("message").asText());
+
+    // source_sha256 给了就必须 64 位；短摘要由入口按 FastAPI 形状拒绝，不落到 RPC。
+    assertEquals(
+        422,
+        request(
+                "/api/v1/imports/"
+                    + RpcTestSupport.JOB_SUCCEEDED
+                    + "/pages/0/preview?source_sha256=short",
+                RpcTestSupport.userToken(),
+                "req-page-digest")
+            .status());
+
+    // page_no 不是整数同样是入口校验。
+    assertEquals(
+        422,
+        request(
+                "/api/v1/imports/" + RpcTestSupport.JOB_SUCCEEDED + "/pages/abc/preview",
+                RpcTestSupport.userToken(),
+                "req-page-no")
+            .status());
+  }
+
   // --- 逐题识别选项 ------------------------------------------------------------------------
 
   /**
@@ -712,7 +750,7 @@ class PythonCapabilitiesIT {
    * <p>夹具没有配置任何模型绑定，因此每条路径都必须报不可用并给出原因 —— 这里断言的是**结构完整且没有假装可用**，不是具体文案。
    */
   @Test
-  @Order(25)
+  @Order(26)
   void recognitionOptionsReportStructureAndUnavailablePaths() throws Exception {
     RpcTestSupport.Response optionsResponse =
         request("/api/v1/imports/recognition-options", RpcTestSupport.userToken(), "req-options");
@@ -759,7 +797,7 @@ class PythonCapabilitiesIT {
   // --- 只读 R 的真实调用计数与会话释放汇总 ------------------------------------------------
 
   @Test
-  @Order(27)
+  @Order(28)
   void everyReadMethodIsServedAndEverySessionIsReleased() throws Exception {
     calls = server.count("call");
     opened = server.count("session_open");
@@ -783,7 +821,8 @@ class PythonCapabilitiesIT {
             "RetryImportJob",
             "GetRecognitionOptions",
             "ReprocessImportJob",
-            "DeleteImportJob"),
+            "DeleteImportJob",
+            "GetImportPagePreview"),
         METHODS);
   }
 
@@ -947,7 +986,8 @@ class PythonCapabilitiesIT {
               "RetryImportJob",
               "GetRecognitionOptions",
               "ReprocessImportJob",
-              "DeleteImportJob")) {
+              "DeleteImportJob",
+              "GetImportPagePreview")) {
         if (line.contains("\"event\":\"method:" + name + "\"")) {
           names.add(name);
         }
