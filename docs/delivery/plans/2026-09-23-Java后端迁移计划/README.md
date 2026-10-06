@@ -22,6 +22,17 @@ Java 覆盖 13 条、范围外 6 条（上传、区域确认/裁剪、识别实�
 **下一步是 J4**（隔离集成、停机演练、备份恢复验证、部署步骤与受控切换）。
 **切换本身是部署参数**（`BACKEND_INTERNAL_URL` 指向 Java），不是前端代码改动。
 
+**原页预览：夹具已能完整种入，卡在最后一步（2026-10-06，改动已回退）**：
+`JOB_INSERT` 补齐 `stage_outputs` 列（17 个占位符对齐）后 **`create` 通过**，
+`processing_artifacts` / `files` / 落盘 PDF 都已就位；IT 侧断言也已写好。
+**预览仍返回 502，且 Python 侧无 traceback** → 又是 fail-closed 掩盖了业务文案。
+`_read_standard_pdf` 的失败文案是 `ImportStageError("STANDARD_PDF_MISSING", "标准 PDF 不存在")`
+（中文、未进白名单），最可能就是它。
+**下一步（就一步）**：把 `app/rpc/errors.py` 里 fail-closed 分支的
+`RPC_MESSAGE_REJECTED` 打印加上并保留，跑一次即可看到真实文案；
+若是 STANDARD_PDF_MISSING，再查 Python 参考进程的 storage 根是否与
+`/test-storage` 一致（`_open_file_record` 要按 storage_key 打开文件）。
+
 **原页预览夹具：按正确配方改到的位置（2026-10-06，改动已回退）**：
 `JOB_INSERT` 加 `stage_outputs` 列、`checked()` 的 job 键集加 `stage_outputs`、
 插 `processing_artifacts`（stage=`preparing_pdf`、`checksum` 与文件 sha256 一致）、
