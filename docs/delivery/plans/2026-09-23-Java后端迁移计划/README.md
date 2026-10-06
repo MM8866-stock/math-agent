@@ -129,6 +129,19 @@ binding is required before creating an import job'` —— **502 只是这条业
 `dbg/project/target/failsafe-reports/*.txt` 看断言差异。
 缺任何一个都会白跑一整轮：本会话在「成功删除」「成功重试」上各绕了数轮。
 
+**成功重处理：最后一层是向量绑定快照本身（2026-10-06，读源码得出）**：
+被拒文案 `Active question embedding binding is invalid` 来自
+`embedding_snapshot.py:100` —— 绑定查到了，但
+`EmbeddingBindingSnapshot.from_models(binding, provider_revision)` 抛了
+`EmbeddingRepositoryError`。**下一步就读 `from_models`**，看它对 binding/revision
+还要求什么（很可能与 revision 的 model_configs、或 binding 的 embedding_version
+命名规范有关）。**不要再猜**——这一处我已经猜了四层（列名、URL、thinking_levels、
+jsonb），每层都是读一次源码就能解决。
+
+另：夹具加了视觉绑定后，`recognitionOptionsReportStructureAndUnavailablePaths`
+里「两条路径都不可用」的断言要改（`vision_llm` 现在 available=true）——
+这是夹具变更的正确连带影响。
+
 **成功重处理：夹具已能带三条绑定种入（2026-10-06，改动已回退）**：
 `thinking_levels` 用 `json.dumps(["off"])`、`default_thinking_level="off"`、
 视觉模型 `supports_images=True`、三条绑定（embedding / layout / vision）都用
