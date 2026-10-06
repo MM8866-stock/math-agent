@@ -292,11 +292,52 @@ def _is_safe_env_parameter_reference(value: str, *, depth: int) -> bool:
     return False
 
 
+# 连接串里口令**整体**是 ${...} 引用时，值里没有字面口令，不该按敏感赋值报。
+# 只认「口令位置恰好是一个引用」这一种形态；字面口令（含查询串里的）仍然照报。
+_REFERENCE = r"\$\{[A-Za-z_][A-Za-z0-9_]*(?::[?=+\-][^{}]*)?\}"
+_URL_WITH_REFERENCED_PASSWORD = re.compile(
+    r"^[A-Za-z][A-Za-z0-9+.\-]*://[^:/@\s]*:(?P<password>" + _REFERENCE + r")@(?P<rest>\S+)$"
+)
+_QUERY_CREDENTIAL_KEYS = frozenset(
+    {
+        "password", "passwd", "pwd", "username", "user",
+        "api_key", "apikey", "auth_token", "access_token",
+        "secret_key", "private_key", "token", "secret",
+    }
+)
+
+
+def _is_safe_connection_url(raw_value: str) -> bool:
+    """判断连接串是否不含字面口令：口令与查询串里的凭据都必须整体是占位符。"""
+
+    value = raw_value.strip()
+    if (value.startswith('"') and value.endswith('"')) or (
+        value.startswith("'") and value.endswith("'")
+    ):
+        value = value[1:-1].strip()
+    match = _URL_WITH_REFERENCED_PASSWORD.match(value)
+    if match is None:
+        return False
+    # ${PW:-literal} 这种带字面兜底的引用不算占位符，仍会被拒。
+    if not _is_placeholder_value(match.group("password")):
+        return False
+    rest = match.group("rest")
+    if "?" not in rest:
+        return True
+    for item in rest.split("?", 1)[1].split("&"):
+        name, _, raw = item.partition("=")
+        if name.strip().lower() in _QUERY_CREDENTIAL_KEYS and not _is_placeholder_value(raw):
+            return False
+    return True
+
+
 def _is_safe_sensitive_assignment(key: str, raw_value: str) -> bool:
     """Allow non-secret connection URLs while still requiring credential placeholders."""
 
     if _is_placeholder_value(raw_value):
         return True
+    if key.startswith("DATABASE_URL"):
+        return _is_safe_connection_url(raw_value)
     if key == "REDIS_URL":
         value = raw_value.strip().strip("\"'")
         try:
