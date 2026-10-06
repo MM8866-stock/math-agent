@@ -12,6 +12,7 @@ from pathlib import Path
 
 from .format import canonical_bytes, loads_strict
 from . import env_seed
+from . import model_seed
 from .model import ToolError
 
 PROFILE = "stage1-rpc-v1"
@@ -65,7 +66,7 @@ def checked(value):
     """严格校验固定前态；任何字段漂移都拒绝执行。"""
     if (type(value) is not dict
             or set(value) != {"fixture_set", "created_at", "identities", "batches", "jobs",
-                              "audit", "standard_pdf"}
+                              "audit", "standard_pdf", "zjw_source", "model_binding"}
             or value["fixture_set"] != PROFILE):
         raise ToolError("INVALID_FIXTURE")
     _checked_time(value["created_at"])
@@ -162,6 +163,9 @@ def seed(connection, storage, value):
     value = checked(value)
     created = value["created_at"]
     pdf_spec = value["standard_pdf"]
+    zjw = value["zjw_source"]
+    binding = value["model_binding"]
+    owner = value["identities"]["admin"]
     try:
         with connection.cursor() as cursor:
             identity(cursor)
@@ -201,6 +205,36 @@ def seed(connection, storage, value):
                 " artifact_version, checksum, metadata, created_at)"
                 " VALUES (%s, %s, %s, 'preparing_pdf', 'standard_pdf', '1', %s, NULL, %s)",
                 (pdf_spec["artifact_id"], pdf_spec["job_id"], pdf_spec["id"], digest, created))
+            cursor.execute("UPDATE papers SET source_url=%s, source_provider='zjw' WHERE id=%s",
+                           (zjw["url"], zjw["paper_id"]))
+            cursor.execute("UPDATE import_jobs SET source_url=%s WHERE id=%s",
+                           (zjw["url"], zjw["job_id"]))
+            cursor.execute(model_seed.PROVIDER_INSERT, (
+                binding["provider_id"], "RPC 夹具提供方", "openai_compatible",
+                "https://api.example.test/v1", "openai", b"", b"", "****", True, "untested",
+                None, 1, owner, owner, created, created))
+            cursor.execute(model_seed.REVISION_INSERT, (
+                binding["revision_id"], binding["provider_id"], 1, "openai_compatible",
+                "https://api.example.test/v1", "openai", b"", "[]", b"", "****", owner, created))
+            cursor.execute(model_seed.MODEL_INSERT, (
+                binding["model_row_id"], binding["provider_id"], "rpc-fixture-vision",
+                "RPC 夹具视觉模型", None, 128000, 4096, json.dumps(["off"]), "off", False,
+                True, False, True, False, False, False, True, False, json.dumps({}), "manual",
+                None, None, None, created, created))
+            embed_parameters = json.dumps({
+                "dimension": 1024, "encoding_format": "float", "vector_text_version": "v1"})
+            for purpose, bid, model_name, parameters in (
+                    ("question_embedding", binding["id"], "rpc-fixture-embed", embed_parameters),
+                    ("question_layout", binding["layout_id"], "rpc-fixture-vision",
+                     json.dumps({})),
+                    ("question_extract_vision", binding["vision_id"], "rpc-fixture-vision",
+                     json.dumps({})),
+                    ("question_split", binding["split_id"], "rpc-fixture-vision",
+                     json.dumps({}))):
+                cursor.execute(model_seed.BINDING_INSERT, (
+                    bid, purpose, binding["provider_id"], binding["revision_id"], model_name,
+                    parameters, "question-v1:binding:" + bid, "trusted", 1, True, "active",
+                    owner, owner, created, created))
             for entry in value["audit"]:
                 cursor.execute(AUDIT_INSERT, (entry["id"], entry["entity_type"], entry["entity_id"],
                                               entry["action"], entry["actor_user_id"],
@@ -269,7 +303,7 @@ def readback(connection, value):
                 and row["stage_inputs"] == job["stage_inputs"]
                 and row["started_at"] == job["started_at"] and row["finished_at"] == job["finished_at"])
         _expect(row["created_at"] == created and row["updated_at"] == created)
-        _expect(paper["paper_title"] == job["paper_title"] and paper["source_provider"] == "local_upload"
+        _expect(paper["paper_title"] == job["paper_title"] and paper["source_provider"] in ("local_upload", "zjw")
                 and paper["subject"] == "math" and paper["version"] == 1
                 and paper["standard_file_id"] is None and paper["content_hash"] is None)
         _expect(paper["created_at"] == created and paper["updated_at"] == created)

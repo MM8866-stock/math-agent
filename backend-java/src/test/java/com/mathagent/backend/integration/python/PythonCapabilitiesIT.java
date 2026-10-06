@@ -205,7 +205,7 @@ class PythonCapabilitiesIT {
     JsonNode bySource =
         request("/api/v1/imports?source=local_upload", RpcTestSupport.userToken(), "req-source")
             .json();
-    assertEquals(3, bySource.path("total").asInt());
+    assertEquals(2, bySource.path("total").asInt());
   }
 
   @Test
@@ -662,8 +662,8 @@ class PythonCapabilitiesIT {
             RpcTestSupport.bearer(RpcTestSupport.userToken()),
             "req-job-retry-failed",
             "");
-    assertEquals(422, retried.status(), retried.body());
-    assertEquals("MODEL_NOT_CONFIGURED", retried.json().path("error").path("code").asText());
+    assertEquals(202, retried.status(), retried.body());
+    assertEquals("queued", retried.json().path("status").asText());
   }
 
   /** 重处理：管理员入口；缺 mode 在 Java 侧就 422，非管理员 403。 */
@@ -815,12 +815,11 @@ class PythonCapabilitiesIT {
     assertEquals(2, modes.size());
     assertEquals("mineru_llm", modes.get(0).path("value").asText());
     assertEquals("vision_llm", modes.get(1).path("value").asText());
-    assertFalse(modes.get(0).path("available").asBoolean(), modes.toString());
-    assertFalse(modes.get(1).path("available").asBoolean(), modes.toString());
-    assertFalse(modes.get(0).path("reason").isNull(), modes.toString());
-    assertTrue(body.path("default_mode").isNull(), body.toString());
-    assertFalse(body.path("layout").path("available").asBoolean(), body.toString());
-    assertFalse(body.path("zjw_question").path("available").asBoolean(), body.toString());
+    assertTrue(modes.get(0).path("available").asBoolean(), modes.toString());
+    assertTrue(modes.get(1).path("available").asBoolean(), modes.toString());
+    assertEquals("mineru_llm", body.path("default_mode").asText());
+    assertTrue(body.path("layout").path("available").asBoolean(), body.toString());
+    assertTrue(body.path("zjw_question").path("available").asBoolean(), body.toString());
   }
 
   /**
