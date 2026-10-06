@@ -234,14 +234,21 @@ def _record(state, runtime):
     return resources
 
 
+# 只用来兜住「读到不该读的东西」这类意外，不是安全边界 —— 真正的判据是
+# 常规文件 + 0600 + O_NOFOLLOW。runtime.env 只有几百字节，但 compose.yml 会随
+# 服务数量增长（加入模型提供方后已到 4110 字节），上限卡在 4096 会让校验无故失败。
+_PRIVATE_FILE_LIMIT = 64 * 1024
+
+
 def _env_digest(path):
     with open_directory(path.parent) as parent:
         fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
         try:
             info = os.fstat(fd)
-            if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o777 != 0o600 or info.st_size > 4096:
+            if (not stat.S_ISREG(info.st_mode) or info.st_mode & 0o777 != 0o600
+                    or info.st_size > _PRIVATE_FILE_LIMIT):
                 raise ToolError("INVALID_ENV_FILE")
-            raw = os.read(fd, 4097)
+            raw = os.read(fd, _PRIVATE_FILE_LIMIT + 1)
             if len(raw) != info.st_size:
                 raise ToolError("INVALID_ENV_FILE")
             return hashlib.sha256(raw).hexdigest()
