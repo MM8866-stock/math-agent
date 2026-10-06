@@ -129,6 +129,15 @@ binding is required before creating an import job'` —— **502 只是这条业
 `dbg/project/target/failsafe-reports/*.txt` 看断言差异。
 缺任何一个都会白跑一整轮：本会话在「成功删除」「成功重试」上各绕了数轮。
 
+**成功重处理夹具：最新状态（2026-10-06，改动已回退）**：模型绑定三行
+（逐字抄 `model_seed` 的 INSERT）、`zjw_source`（URL 用合规的
+`https://www.zujuan.com/1234p5678.html`，`require_detail_url` 的正则是
+`/\d+p\d+\.html`）、`readback` 放宽 source_provider 都已就位，**`create` 通过**；
+IT 侧 `bySource` 3→2、legacy 重试期望改 400 也已改对。**剩重处理本身仍 400**，
+最后一层文案未取到 —— 因为 worker 的 failsafe 报告拷贝钩子是在 `create` **之后**
+才加进 `tools/` 的，镜像里没有它。**下次务必先加钩子再 create**（顺序：改 tools →
+create → run），否则拿不到断言差异。
+
 **成功重处理夹具：本轮推进到的位置（2026-10-06，改动已回退）**：
 模型绑定三行（**逐字抄 `model_seed` 的 INSERT**，这是上一轮语法错的解法）、
 `zjw_source`、`readback` 放宽 source_provider 都已就位，**`create` 通过**；
