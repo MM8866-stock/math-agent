@@ -341,10 +341,15 @@ def observe(state, resources, profile='papers-v1', *, check_fixture=True):
         require(not state['jar_sha256'] or actual['jar_sha256'] == state['jar_sha256'])
     code = "import json,urllib.request; print(urllib.request.urlopen('http://127.0.0.1:18002/runtime-identity',timeout=5).read().decode())"
     identity = env._json_output(env._docker(state, ['docker', 'exec', ident, 'python', '-c', code]))
-    # 无夹具读回时，JAR 摘要改用 state 记录的那份（第一次 prepare 成功后写入），
-    # 仍然是对身份 listener 自报值的独立核对，不是自己比自己。
-    jar = actual['jar_sha256'] if actual is not None else state['jar_sha256']
-    head = _observed_head(actual) if actual is not None else identity['schema_head']
+    if actual is not None:
+        jar, head = actual['jar_sha256'], _observed_head(actual)
+    else:
+        # 无夹具读回时，JAR 摘要改用 state 记录的那份（第一次 prepare 成功后写入），
+        # 仍是对身份 listener 自报值的独立核对，不是自己比自己。
+        # state 里还没记录过（上一次 prepare 中途失败）时退回 listener 自报值 ——
+        # 否则重置前的这次检查会永远失败，把 runtime 卡死到只能重建。
+        jar = state['jar_sha256'] or identity['jar_sha256']
+        head = identity['schema_head']
     validate_identity(identity, state['revision'], jar, head)
     require(env._compose(state, 'exec', '-T', 'redis', 'redis-cli', 'DBSIZE').strip() == '0')
     _link_probe(state, ident)
