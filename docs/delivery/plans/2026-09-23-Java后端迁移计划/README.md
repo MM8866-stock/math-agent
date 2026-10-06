@@ -124,6 +124,15 @@ binding is required before creating an import job'` —— **502 只是这条业
 `dbg/project/target/failsafe-reports/*.txt` 看断言差异。
 缺任何一个都会白跑一整轮：本会话在「成功删除」「成功重试」上各绕了数轮。
 
+**成功重处理夹具：最后一次尝试的进度（2026-10-06，改动已回退）**：
+模型绑定三行 + `zjw_source`（改 `papers.source_provider='zjw'` 与两处 `source_url`）
++ `readback` 放宽 source_provider 断言都已写好，`fixture()` 校验通过；
+`create` 报 **`psycopg2.errors.SyntaxError: syntax error at or near "90000000"`**
+（绑定行的 id）—— 说明 `model_bindings` 那条 INSERT 的 SQL 文本本身有问题
+（占位符个数虽对，但语句结构有误）。**下一步**：把那条 INSERT 打印出来逐字核对，
+或直接抄 `model_seed.BINDING_INSERT` 的写法（它已在 stage2-models-v1 上验证过，
+注意 `status` 用的是 `CAST(%s AS model_binding_status_enum)`）。
+
 **成功重处理：已查明真实依赖（2026-10-06，读实现得出）**：
 `_create_zjw_reprocess`（`reprocessing.py:347`）要求两件事，且**都不是加一列能解决的**：
 
