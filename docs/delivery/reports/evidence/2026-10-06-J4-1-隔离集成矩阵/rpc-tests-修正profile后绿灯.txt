@@ -1,0 +1,59 @@
+{"build_identity": {"build_context_sha256": "6b1327bec182a767f0309ab02a5e118420aed646d7317653b9bb9ed2e5ab6005", "build_recipe_sha256": "694258e631f7ac7ce038d2798220276d32a2c173d406f038d04f61142f92b793", "dirty": true, "dirty_sha256": "9d838ed0910ad803777224b8044520e899fcb09694133cc849c86e7352b63ba4", "head": "423eee66797a5116a6d48163bb1183fec321ef66", "source_sha256": "a25981767868aa38044c4686651a83621a2b41eed5f52e42a428978347fd7cba"}, "fixture_set": "papers-read-v2", "phase": "ready", "readback": [{"build_readback": {"build_context_sha256": "6b1327bec182a767f0309ab02a5e118420aed646d7317653b9bb9ed2e5ab6005", "build_recipe_sha256": "694258e631f7ac7ce038d2798220276d32a2c173d406f038d04f61142f92b793", "dirty": true, "dirty_sha256": "9d838ed0910ad803777224b8044520e899fcb09694133cc849c86e7352b63ba4", "head": "423eee66797a5116a6d48163bb1183fec321ef66", "source_sha256": "a25981767868aa38044c4686651a83621a2b41eed5f52e42a428978347fd7cba"}, "cross_slot_denied": true, "redis_owner": "mathagent-test-0744653c1d10", "slots": {"questionbank": {"database": "questionbank", "head": "0037_model_usage_cost", "schema_empty": false, "user": "test_python"}, "questionbank_test": {"database": "questionbank_test", "head": "0037_model_usage_cost", "schema_empty": false, "user": "test_python"}}, "storage_owner": "mathagent-test-0744653c1d10"}, {"build_readback": {"build_context_sha256": "6b1327bec182a767f0309ab02a5e118420aed646d7317653b9bb9ed2e5ab6005", "build_recipe_sha256": "694258e631f7ac7ce038d2798220276d32a2c173d406f038d04f61142f92b793", "dirty": true, "dirty_sha256": "9d838ed0910ad803777224b8044520e899fcb09694133cc849c86e7352b63ba4", "head": "423eee66797a5116a6d48163bb1183fec321ef66", "source_sha256": "a25981767868aa38044c4686651a83621a2b41eed5f52e42a428978347fd7cba"}, "cross_slot_denied": true, "redis_owner": "mathagent-test-0744653c1d10", "slots": {"questionbank_java_test": {"database": "questionbank_java_test", "head": "0037_model_usage_cost", "schema_empty": false, "user": "test_java"}}, "storage_owner": "mathagent-test-0744653c1d10"}, {"artifact": {"build_sha": "423eee66797a5116a6d48163bb1183fec321ef66", "jar_sha256": "b16d1b163b3c31a04357558c48ba8a7d57687b63400c6d184ab2a064dfd5ca43"}, "build_readback": {"build_context_sha256": "6b1327bec182a767f0309ab02a5e118420aed646d7317653b9bb9ed2e5ab6005", "build_recipe_sha256": "694258e631f7ac7ce038d2798220276d32a2c173d406f038d04f61142f92b793", "dirty": true, "dirty_sha256": "9d838ed0910ad803777224b8044520e899fcb09694133cc849c86e7352b63ba4", "head": "423eee66797a5116a6d48163bb1183fec321ef66", "source_sha256": "a25981767868aa38044c4686651a83621a2b41eed5f52e42a428978347fd7cba"}, "database": {"application_lock": true, "application_user": "test_java_app", "cross_slot_denied": true, "database": "questionbank_java_test", "read_only": true, "schema_head": "0037_model_usage_cost", "user": "test_java_read"}, "identity": {"auth_bypass": false, "build_sha": "423eee66797a5116a6d48163bb1183fec321ef66", "jar_sha256": "b16d1b163b3c31a04357558c48ba8a7d57687b63400c6d184ab2a064dfd5ca43", "language": "java", "role": "candidate", "schema_head": "0037_model_usage_cost"}, "log_scan": {"clean": true, "files": 1, "hits": {"bearer_header": 0, "jwt_secret": 0, "jwt_token": 0, "password": 0}}}], "run_id": "mathagent-test-0744653c1d10"}
+=== A) questions-v1 作为第一个夹具 ===
+DOCKER_FAIL rc=2 args=['exec', '-i', 'c9d07fb80dd1894827479a4f41b7bf231d9c1da828954e3ddb2914961fa94747'] stderr=TEST_JAVA_WORKER_REFUSED
+Traceback (most recent call last):
+  File "/workspace/tools/migration_parity/test_java_worker.py", line 244, in main
+    print(json.dumps(execute(request)))
+                     ~~~~~~~^^^^^^^^^
+  File "/workspace/tools/migration_parity/test_java_worker.py", line 197, in execute
+    result['suites'] = reports(work / 'target' / 'failsafe-reports', args, completed.returncode)
+                       ~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/workspace/tools/migration_parity/test_java_contract.py", line 108, in reports
+    require(code == 0 and len(paths) == len(selected))
+    ~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/workspace/tools/migration_parity/test_env_policy.py", line 100, in require
+    raise ToolError('TEST_ENV_POLICY')
+tools.migration_parity.model.ToolError: TEST_ENV_POLICY
+TEST_DOCKER_COMMAND
+A_FAILED
+=== B) stage2-models-v1 作为第二个夹具 ===
+DOCKER_FAIL rc=2 args=['exec', '-i', 'c9d07fb80dd1894827479a4f41b7bf231d9c1da828954e3ddb2914961fa94747'] stderr=TEST_JAVA_WORKER_REFUSED
+Traceback (most recent call last):
+  File "/workspace/tools/migration_parity/test_java_worker.py", line 244, in main
+    print(json.dumps(execute(request)))
+                     ~~~~~~~^^^^^^^^^
+  File "/workspace/tools/migration_parity/test_java_worker.py", line 197, in execute
+    result['suites'] = reports(work / 'target' / 'failsafe-reports', args, completed.returncode)
+                       ~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/workspace/tools/migration_parity/test_java_contract.py", line 108, in reports
+    require(code == 0 and len(paths) == len(selected))
+    ~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/workspace/tools/migration_parity/test_env_policy.py", line 100, in require
+    raise ToolError('TEST_ENV_POLICY')
+tools.migration_parity.model.ToolError: TEST_ENV_POLICY
+TEST_DOCKER_COMMAND
+B_FAILED
+=== C) questions-v1 在 models 之后 ===
+DOCKER_FAIL rc=2 args=['exec', '-i', 'c9d07fb80dd1894827479a4f41b7bf231d9c1da828954e3ddb2914961fa94747'] stderr=TEST_JAVA_WORKER_REFUSED
+Traceback (most recent call last):
+  File "/workspace/tools/migration_parity/test_java_worker.py", line 244, in main
+    print(json.dumps(execute(request)))
+                     ~~~~~~~^^^^^^^^^
+  File "/workspace/tools/migration_parity/test_java_worker.py", line 197, in execute
+    result['suites'] = reports(work / 'target' / 'failsafe-reports', args, completed.returncode)
+                       ~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/workspace/tools/migration_parity/test_java_contract.py", line 108, in reports
+    require(code == 0 and len(paths) == len(selected))
+    ~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/workspace/tools/migration_parity/test_env_policy.py", line 100, in require
+    raise ToolError('TEST_ENV_POLICY')
+tools.migration_parity.model.ToolError: TEST_ENV_POLICY
+TEST_DOCKER_COMMAND
+C_FAILED
+{"phase": "destroyed", "resources_remaining": 0, "run_id": "mathagent-test-0744653c1d10"}
+=== D) rpc-tests（正确的 -Ppostgres-it,rpc-it）===
+{"build_identity": {"build_context_sha256": "39e172e438d6d1ec8f484ff2ee3fabf8b1f9dbec3bfac7df05c53f12673c3762", "build_recipe_sha256": "694258e631f7ac7ce038d2798220276d32a2c173d406f038d04f61142f92b793", "dirty": true, "dirty_sha256": "5589ecbcd67272b60bc564d294612fdffda1597cfef82a152a8d31e3a8b2b726", "head": "423eee66797a5116a6d48163bb1183fec321ef66", "source_sha256": "537c65a31d91c84022ba81f449f3d17435aecad91889058067c47e30942e3cd6"}, "fixture_set": "stage1-rpc-v1", "phase": "ready", "readback": [{"build_readback": {"build_context_sha256": "39e172e438d6d1ec8f484ff2ee3fabf8b1f9dbec3bfac7df05c53f12673c3762", "build_recipe_sha256": "694258e631f7ac7ce038d2798220276d32a2c173d406f038d04f61142f92b793", "dirty": true, "dirty_sha256": "5589ecbcd67272b60bc564d294612fdffda1597cfef82a152a8d31e3a8b2b726", "head": "423eee66797a5116a6d48163bb1183fec321ef66", "source_sha256": "537c65a31d91c84022ba81f449f3d17435aecad91889058067c47e30942e3cd6"}, "cross_slot_denied": true, "redis_owner": "mathagent-test-743a930ddc46", "slots": {"questionbank": {"database": "questionbank", "head": "0037_model_usage_cost", "schema_empty": false, "user": "test_python"}, "questionbank_test": {"database": "questionbank_test", "head": "0037_model_usage_cost", "schema_empty": false, "user": "test_python"}}, "storage_owner": "mathagent-test-743a930ddc46"}, {"build_readback": {"build_context_sha256": "39e172e438d6d1ec8f484ff2ee3fabf8b1f9dbec3bfac7df05c53f12673c3762", "build_recipe_sha256": "694258e631f7ac7ce038d2798220276d32a2c173d406f038d04f61142f92b793", "dirty": true, "dirty_sha256": "5589ecbcd67272b60bc564d294612fdffda1597cfef82a152a8d31e3a8b2b726", "head": "423eee66797a5116a6d48163bb1183fec321ef66", "source_sha256": "537c65a31d91c84022ba81f449f3d17435aecad91889058067c47e30942e3cd6"}, "cross_slot_denied": true, "redis_owner": "mathagent-test-743a930ddc46", "slots": {"questionbank_java_test": {"database": "questionbank_java_test", "head": "0037_model_usage_cost", "schema_empty": false, "user": "test_java"}}, "storage_owner": "mathagent-test-743a930ddc46"}, {"artifact": {"build_sha": "423eee66797a5116a6d48163bb1183fec321ef66", "jar_sha256": "3b07fc2f1056805a7babc1e6720f402d7413e36f330d55c101cfe824c3ac7d85"}, "build_readback": {"build_context_sha256": "39e172e438d6d1ec8f484ff2ee3fabf8b1f9dbec3bfac7df05c53f12673c3762", "build_recipe_sha256": "694258e631f7ac7ce038d2798220276d32a2c173d406f038d04f61142f92b793", "dirty": true, "dirty_sha256": "5589ecbcd67272b60bc564d294612fdffda1597cfef82a152a8d31e3a8b2b726", "head": "423eee66797a5116a6d48163bb1183fec321ef66", "source_sha256": "537c65a31d91c84022ba81f449f3d17435aecad91889058067c47e30942e3cd6"}, "database": {"application_lock": true, "application_user": "test_java_app", "cross_slot_denied": true, "database": "questionbank_java_test", "read_only": true, "schema_head": "0037_model_usage_cost", "user": "test_java_read"}, "identity": {"auth_bypass": false, "build_sha": "423eee66797a5116a6d48163bb1183fec321ef66", "jar_sha256": "3b07fc2f1056805a7babc1e6720f402d7413e36f330d55c101cfe824c3ac7d85", "language": "java", "role": "candidate", "schema_head": "0037_model_usage_cost"}, "log_scan": {"clean": true, "files": 1, "hits": {"bearer_header": 0, "jwt_secret": 0, "jwt_token": 0, "password": 0}}}], "run_id": "mathagent-test-743a930ddc46"}
+{"fixture": {"fixture_set": "stage1-rpc-v1", "reloaded": false}, "results": [{"artifact": {"build_sha": "423eee66797a5116a6d48163bb1183fec321ef66", "jar_sha256": "3b07fc2f1056805a7babc1e6720f402d7413e36f330d55c101cfe824c3ac7d85"}, "build_readback": {"build_context_sha256": "39e172e438d6d1ec8f484ff2ee3fabf8b1f9dbec3bfac7df05c53f12673c3762", "build_recipe_sha256": "694258e631f7ac7ce038d2798220276d32a2c173d406f038d04f61142f92b793", "dirty": true, "dirty_sha256": "5589ecbcd67272b60bc564d294612fdffda1597cfef82a152a8d31e3a8b2b726", "head": "423eee66797a5116a6d48163bb1183fec321ef66", "source_sha256": "537c65a31d91c84022ba81f449f3d17435aecad91889058067c47e30942e3cd6"}, "database": {"application_lock": true, "application_user": "test_java_app", "cross_slot_denied": true, "database": "questionbank_java_test", "read_only": true, "schema_head": "0037_model_usage_cost", "user": "test_java_read"}, "errors": 0, "failures": 0, "identity": {"auth_bypass": false, "build_sha": "423eee66797a5116a6d48163bb1183fec321ef66", "jar_sha256": "3b07fc2f1056805a7babc1e6720f402d7413e36f330d55c101cfe824c3ac7d85", "language": "java", "role": "candidate", "schema_head": "0037_model_usage_cost"}, "log_scan": {"clean": true, "files": 3, "hits": {"bearer_header": 0, "jwt_secret": 0, "jwt_token": 0, "password": 0}}, "rpc_evidence": {"it-evidence.json": {"calls": 56, "http": 16, "kind": "python-capabilities", "sessions_opened": 51}, "rpc-auth-evidence.json": {"calls": 4, "http": 9, "kind": "rpc-auth", "sessions_opened": 4}}, "skipped": 0, "suites": {"com.mathagent.backend.integration.python.PythonCapabilitiesIT": {"errors": 0, "failures": 0, "skipped": 0, "tests": 30}, "com.mathagent.backend.integration.python.RpcAuthIT": {"errors": 0, "failures": 0, "skipped": 0, "tests": 10}}, "tests": 40}], "run_id": "mathagent-test-743a930ddc46"}
+D_OK
+{"phase": "destroyed", "resources_remaining": 0, "run_id": "mathagent-test-743a930ddc46"}
+DIAG_DONE

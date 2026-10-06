@@ -1,0 +1,20 @@
+{"build_identity": {"build_context_sha256": "8ba6c204a456f88b0c36b70ac3a76c9a274cf6e221c0123f60457ad4a4cbefbe", "build_recipe_sha256": "694258e631f7ac7ce038d2798220276d32a2c173d406f038d04f61142f92b793", "dirty": false, "dirty_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945", "head": "944badbceb5ebea9730e4bf5441203a094052f47", "source_sha256": "5712c10ba35a6bd68069d7a937eadc084df7d616c75b08c358f4fd93eaca1c72"}, "fixture_set": "papers-read-v2", "phase": "ready", "readback": [{"build_readback": {"build_context_sha256": "8ba6c204a456f88b0c36b70ac3a76c9a274cf6e221c0123f60457ad4a4cbefbe", "build_recipe_sha256": "694258e631f7ac7ce038d2798220276d32a2c173d406f038d04f61142f92b793", "dirty": false, "dirty_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945", "head": "944badbceb5ebea9730e4bf5441203a094052f47", "source_sha256": "5712c10ba35a6bd68069d7a937eadc084df7d616c75b08c358f4fd93eaca1c72"}, "cross_slot_denied": true, "redis_owner": "mathagent-test-3ac14c0d4db0", "slots": {"questionbank": {"database": "questionbank", "head": "0037_model_usage_cost", "schema_empty": false, "user": "test_python"}, "questionbank_test": {"database": "questionbank_test", "head": "0037_model_usage_cost", "schema_empty": false, "user": "test_python"}}, "storage_owner": "mathagent-test-3ac14c0d4db0"}, {"build_readback": {"build_context_sha256": "8ba6c204a456f88b0c36b70ac3a76c9a274cf6e221c0123f60457ad4a4cbefbe", "build_recipe_sha256": "694258e631f7ac7ce038d2798220276d32a2c173d406f038d04f61142f92b793", "dirty": false, "dirty_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945", "head": "944badbceb5ebea9730e4bf5441203a094052f47", "source_sha256": "5712c10ba35a6bd68069d7a937eadc084df7d616c75b08c358f4fd93eaca1c72"}, "cross_slot_denied": true, "redis_owner": "mathagent-test-3ac14c0d4db0", "slots": {"questionbank_java_test": {"database": "questionbank_java_test", "head": "0037_model_usage_cost", "schema_empty": false, "user": "test_java"}}, "storage_owner": "mathagent-test-3ac14c0d4db0"}, {"artifact": {"build_sha": "944badbceb5ebea9730e4bf5441203a094052f47", "jar_sha256": "e37418366d74f78f07caa9c14377400d225411128ff5c5eeb64e929247109295"}, "build_readback": {"build_context_sha256": "8ba6c204a456f88b0c36b70ac3a76c9a274cf6e221c0123f60457ad4a4cbefbe", "build_recipe_sha256": "694258e631f7ac7ce038d2798220276d32a2c173d406f038d04f61142f92b793", "dirty": false, "dirty_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945", "head": "944badbceb5ebea9730e4bf5441203a094052f47", "source_sha256": "5712c10ba35a6bd68069d7a937eadc084df7d616c75b08c358f4fd93eaca1c72"}, "database": {"application_lock": true, "application_user": "test_java_app", "cross_slot_denied": true, "database": "questionbank_java_test", "read_only": true, "schema_head": "0037_model_usage_cost", "user": "test_java_read"}, "identity": {"auth_bypass": false, "build_sha": "944badbceb5ebea9730e4bf5441203a094052f47", "jar_sha256": "e37418366d74f78f07caa9c14377400d225411128ff5c5eeb64e929247109295", "language": "java", "role": "candidate", "schema_head": "0037_model_usage_cost"}, "log_scan": {"clean": true, "files": 1, "hits": {"bearer_header": 0, "jwt_secret": 0, "jwt_token": 0, "password": 0}}}], "run_id": "mathagent-test-3ac14c0d4db0"}
+=== 1) 停机前基线：IT 组跑绿 ===
+BASELINE_OK
+COUNTS_BEFORE 0037_model_usage_cost|3|0|2
+=== 2) 停 Java 与 Python 应用容器（模拟停服）===
+  /mathagent-test-3ac14c0d4db0-java Running=false
+  /mathagent-test-3ac14c0d4db0-python Running=false
+=== 3) 停机期间不得静默成功：端口不可达 ===
+  UNREACHABLE_OK（容器已停，应用不可用）
+=== 4) 重启基础设施（pg/redis）===
+  PG_READY after 1s
+COUNTS_AFTER_INFRA_RESTART 0037_model_usage_cost|3|0|2
+=== 5) 重启应用容器 ===
+  /mathagent-test-3ac14c0d4db0-java Running=true
+=== 6) 重启后复跑同一 IT 组（证明服务可用、数据无半写入）===
+POST_RESTART_OK
+COUNTS_AFTER 0037_model_usage_cost|3|0|2
+=== 7) 销毁 ===
+{"phase": "destroyed", "resources_remaining": 0, "run_id": "mathagent-test-3ac14c0d4db0"}
+DRILL_DONE
