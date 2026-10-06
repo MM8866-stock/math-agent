@@ -8,6 +8,7 @@ import com.mathagent.backend.integration.python.RpcCallContext;
 import com.mathagent.backend.integration.python.RpcErrorMapper;
 import com.mathagent.backend.integration.python.RpcProjection;
 import com.mathagent.contracts.pythoncapabilities.v1.BatchKey;
+import com.mathagent.contracts.pythoncapabilities.v1.GetRecognitionOptionsRequest;
 import com.mathagent.contracts.pythoncapabilities.v1.JobKey;
 import com.mathagent.contracts.pythoncapabilities.v1.ListImportJobsRequest;
 import jakarta.servlet.http.HttpServletRequest;
@@ -71,6 +72,20 @@ public class ImportReadController {
     try {
       return RpcProjection.job(
           client.getImportJob(context, JobKey.newBuilder().setJobId(id.toString()).build()));
+    } catch (IllegalArgumentException error) {
+      throw RpcErrorMapper.gateway("RPC_PROTOCOL_ERROR", context.requestId());
+    }
+  }
+
+  /** 逐题识别选项：可用性判定在 Python 侧，这里只投影。 */
+  @GetMapping("/imports/recognition-options")
+  public Map<String, Object> recognitionOptions(
+      HttpServletRequest request,
+      @RequestHeader(name = "Authorization", required = false) String authorization) {
+    var context = context(request, authorization);
+    try {
+      return RpcProjection.recognitionOptions(
+          client.getRecognitionOptions(context, GetRecognitionOptionsRequest.getDefaultInstance()));
     } catch (IllegalArgumentException error) {
       throw RpcErrorMapper.gateway("RPC_PROTOCOL_ERROR", context.requestId());
     }

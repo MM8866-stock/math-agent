@@ -6,7 +6,9 @@ option java_multiple_files = true;
 import "google/protobuf/struct.proto";
 import "google/protobuf/timestamp.proto";
 
-// 方法按事务语义分两类：
+// 方法按事务语义分两类。注意分类看的是**实现是否取锁**，不是「有没有改数据」：
+// GetRecognitionOptions 本身不写库，但它会冻结向量绑定快照并对 model_bindings 做
+// SELECT ... FOR UPDATE，只读事务里会直接报错，因此归在写入一类。
 //   只读：ListImportJobs / GetImportJob / GetImportBatch，走 SET TRANSACTION READ ONLY 会话。
 //   写入：SubmitZjwBatch / CancelImportDiscovery / CancelImportJob / RetryImportJob，
 //         走写会话，由 Python 侧校验原用户身份与对象权限。
@@ -20,6 +22,69 @@ service PythonCapabilitiesV1 {
   rpc CancelImportDiscovery(BatchKey) returns (ZjwBatchView);
   rpc CancelImportJob(JobKey) returns (ImportJobView);
   rpc RetryImportJob(JobKey) returns (ImportJobView);
+  rpc GetRecognitionOptions(GetRecognitionOptionsRequest) returns (RecognitionOptions);
+}
+message GetRecognitionOptionsRequest {}
+// 导入界面用：每条逐题识别路径是否可用、会用哪个模型、缺什么。
+message RecognitionModeOption {
+  string value = 1;
+  string label = 2;
+  bool available = 3;
+  NullableString reason = 4;
+  NullableString model_name = 5;
+  bool shared = 6;
+}
+message RecognitionBinding {
+  bool available = 1;
+  NullableString reason = 2;
+  NullableString model_name = 3;
+  bool shared = 4;
+}
+message PdfUploadLimits {
+  int64 max_file_bytes = 1;
+  int64 max_pages = 2;
+  int64 max_render_pixels = 3;
+  int64 crop_dpi = 4;
+  int64 page_preview_dpi = 5;
+  int64 max_asset_bytes = 6;
+  int64 max_question_image_bytes = 7;
+  int64 max_questions = 8;
+  int64 max_layout_blocks = 9;
+  // 绑定的 max_input_chars 更小时会被收紧，因此可能低于常量。
+  int64 max_layout_input_chars = 10;
+}
+message ZjwQuestionOption {
+  string pipeline_version = 1;
+  string recognition_mode = 2;
+  bool available = 3;
+  NullableString reason = 4;
+  NullableString model_name = 5;
+  bool cookie_available = 6;
+}
+message MineruRegionOption {
+  string pipeline_version = 1;
+  string recognition_mode = 2;
+  string review_policy = 3;
+  bool enabled = 4;
+  bool configured = 5;
+  bool available = 6;
+  NullableString reason = 7;
+}
+message RecognitionEvaluationOption {
+  bool enabled = 1;
+  bool available = 2;
+  NullableString reason = 3;
+  NullableString a_model_name = 4;
+  NullableString b_model_name = 5;
+}
+message RecognitionOptions {
+  PdfUploadLimits pdf_upload_limits = 1;
+  RecognitionBinding layout = 2;
+  repeated RecognitionModeOption modes = 3;
+  NullableString default_mode = 4;
+  ZjwQuestionOption zjw_question = 5;
+  MineruRegionOption mineru_region = 6;
+  RecognitionEvaluationOption recognition_evaluation = 7;
 }
 // 组卷网批次提交。字段与 HTTP 的 ZjwBatchRequest 一一对应，默认值也一致；
 // 需要默认值（而非 proto3 零值）的字段声明 optional，未设置时才套用 HTTP 的默认。

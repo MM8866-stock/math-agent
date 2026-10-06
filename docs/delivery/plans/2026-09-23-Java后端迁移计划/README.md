@@ -11,8 +11,7 @@
 
 ## 1. 当前应当做什么
 
-**下一步是 J3-3 的最后一片：`GET /imports/recognition-options`、`POST /imports/{id}/reprocess`、
-`DELETE /imports/{id}`。** 组卷网批次三元组与任务取消/重试已交付并有隔离证据
+**下一步是 J3-3 的最后两个入口：`POST /imports/{id}/reprocess` 与 `DELETE /imports/{id}`。** 组卷网批次三元组与任务取消/重试已交付并有隔离证据
 （[J3-3a](../../reports/2026-10-06-J3-3a-组卷网批次状态RPC实施记录.md)、
 [J3-3b](../../reports/2026-10-06-J3-3b-组卷网提交与取消发现RPC实施记录.md)、
 [J3-3c](../../reports/2026-10-06-J3-3c-导入任务取消与重试RPC实施记录.md)）。
@@ -20,14 +19,15 @@
 补 INSERT 授权（现在只有 UPDATE/DELETE）；级联删除还会碰多张表，先确认授权矩阵再动代码。
 **J3-3 收口后即可进入 J4**（隔离集成、停机演练、备份恢复、部署步骤与受控切换）。
 
-**`recognition-options` 的实现状态（2026-10-06，已回退，供直接续做）**：整条链（proto 的
-`GetRecognitionOptions` + 7 个嵌套消息、`app/rpc/recognition.py`、Java 客户端/投影/路由、
-IT 用例）都写完并编译通过，但隔离跑出 **502 `RPC_PROTOCOL_ERROR`**，未定位根因，已整体回退。
-**排查到哪一步**：在 `RpcErrorMapper.map` 的 catch 与 `ImportReadController.recognitionOptions`
-的 catch 都加了 `printStackTrace`，service.log 里**这两处都没有触发** ——
-仅有的三条异常全部来自 `listImportJobs` 的坏详情故障注入用例。
-因此 502 来自 `PythonCapabilitiesClient.call` 的**通用 catch**（本地编解码/参数失败那条），
-不是业务错误映射失败，也不是投影失败。**下一步就在那个 catch 里打堆栈**，一次即可定位。
+**RPC 502 的排查入口（2026-10-06 实测，务必先看这里）**：Java 的 502 有三个来源 ——
+`RpcErrorMapper.map` 的 catch（会打印）、`PythonCapabilitiesClient.call` 的通用 catch（会打印）、
+以及 **transport 兜底分支（什么都不打印）**。三处都没有堆栈，就说明是
+「Python 侧未捕获异常 + 无 trailer」→ Java 落到兜底分支。
+**Python RPC 服务的完整 traceback 在 `rpc-faults/rpc-<fault>.log`**
+（`RpcTestServer` 把子进程 stdout/stderr 重定向到那里）。`recognition-options` 的 502
+正是这样定位的：它调 `freeze_embedding_binding_snapshot` → 对 `model_bindings` 做
+`SELECT ... FOR UPDATE`，而只读事务里 PostgreSQL 直接拒绝。
+**结论：「只读」分类看的是实现是否取锁，不是有没有改数据。**
 
 **隔离 runtime 的一个运维陷阱（2026-10-06 实测）**：每次 `create` 都会按源码内容构建一个新镜像
 （tag 是 `build_context_sha256` 前 24 位），因此每个提交都会留下一个约 1.7 GB 的
@@ -71,7 +71,7 @@ J3-1 的 6 条出站路由（`PATCH`/`probe`/`discover-models`/`{id}/test`/`GET 
 | J2-3 组卷网候选写路径 | 证据 `evidence/2026-10-05-J2-3-zjw-candidate{,-red}/`；MinerU 候选仍按范围拒绝 |
 | J3-1a～n 模型中心 | 逐切片报告 `reports/2026-10-0{5,6}-J3-1{a..n}-*.md`（Fernet 前置、提供方与绑定共 17 条路由） |
 | J3-2a～c 用量与费用 | `reports/2026-10-06-J3-2{a,b,c}-*.md`（定价、用量任务明细、用量总览与任务明细） |
-| J3-3a～c 组卷网 RPC | `reports/2026-10-06-J3-3{a,b,c}-*.md`；证据 `evidence/2026-10-06-J3-3{a,b,c}-rpc-*/` |
+| J3-3a～e 组卷网 RPC | `reports/2026-10-06-J3-3{a,b,c,d,e}-*.md`；证据 `evidence/2026-10-06-J3-3{a,b,c,d,e}-*/` |
 | S2-08 标准 PDF/题图/候选图与区域材料工作 | 静态资产与区域材料已有成果均保留，只暂停范围外未完成工作；未提交改动由原会话交接，不删除或混入本次提交 |
 | 旧 S2-09 A26/B12 全覆盖与四项向量异步依赖 | 替换为 J2 的保留业务验收；不再等待向量刷新和全部区域入口 |
 | 旧 S3/S4/S5 | 以重写文件为准；不要求 C24/六任务/R18、双向切换和长期双维护全部完成 |

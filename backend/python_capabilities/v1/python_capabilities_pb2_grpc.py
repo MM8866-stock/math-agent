@@ -26,7 +26,9 @@ if _version_not_supported:
 
 
 class PythonCapabilitiesV1Stub(object):
-    """方法按事务语义分两类：
+    """方法按事务语义分两类。注意分类看的是**实现是否取锁**，不是「有没有改数据」：
+    GetRecognitionOptions 本身不写库，但它会冻结向量绑定快照并对 model_bindings 做
+    SELECT ... FOR UPDATE，只读事务里会直接报错，因此归在写入一类。
     只读：ListImportJobs / GetImportJob / GetImportBatch，走 SET TRANSACTION READ ONLY 会话。
     写入：SubmitZjwBatch / CancelImportDiscovery / CancelImportJob / RetryImportJob，
     走写会话，由 Python 侧校验原用户身份与对象权限。
@@ -75,10 +77,17 @@ class PythonCapabilitiesV1Stub(object):
                 request_serializer=python__capabilities_dot_v1_dot_python__capabilities__pb2.JobKey.SerializeToString,
                 response_deserializer=python__capabilities_dot_v1_dot_python__capabilities__pb2.ImportJobView.FromString,
                 _registered_method=True)
+        self.GetRecognitionOptions = channel.unary_unary(
+                '/mathagent.python_capabilities.v1.PythonCapabilitiesV1/GetRecognitionOptions',
+                request_serializer=python__capabilities_dot_v1_dot_python__capabilities__pb2.GetRecognitionOptionsRequest.SerializeToString,
+                response_deserializer=python__capabilities_dot_v1_dot_python__capabilities__pb2.RecognitionOptions.FromString,
+                _registered_method=True)
 
 
 class PythonCapabilitiesV1Servicer(object):
-    """方法按事务语义分两类：
+    """方法按事务语义分两类。注意分类看的是**实现是否取锁**，不是「有没有改数据」：
+    GetRecognitionOptions 本身不写库，但它会冻结向量绑定快照并对 model_bindings 做
+    SELECT ... FOR UPDATE，只读事务里会直接报错，因此归在写入一类。
     只读：ListImportJobs / GetImportJob / GetImportBatch，走 SET TRANSACTION READ ONLY 会话。
     写入：SubmitZjwBatch / CancelImportDiscovery / CancelImportJob / RetryImportJob，
     走写会话，由 Python 侧校验原用户身份与对象权限。
@@ -128,6 +137,12 @@ class PythonCapabilitiesV1Servicer(object):
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def GetRecognitionOptions(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
 
 def add_PythonCapabilitiesV1Servicer_to_server(servicer, server):
     rpc_method_handlers = {
@@ -166,6 +181,11 @@ def add_PythonCapabilitiesV1Servicer_to_server(servicer, server):
                     request_deserializer=python__capabilities_dot_v1_dot_python__capabilities__pb2.JobKey.FromString,
                     response_serializer=python__capabilities_dot_v1_dot_python__capabilities__pb2.ImportJobView.SerializeToString,
             ),
+            'GetRecognitionOptions': grpc.unary_unary_rpc_method_handler(
+                    servicer.GetRecognitionOptions,
+                    request_deserializer=python__capabilities_dot_v1_dot_python__capabilities__pb2.GetRecognitionOptionsRequest.FromString,
+                    response_serializer=python__capabilities_dot_v1_dot_python__capabilities__pb2.RecognitionOptions.SerializeToString,
+            ),
     }
     generic_handler = grpc.method_handlers_generic_handler(
             'mathagent.python_capabilities.v1.PythonCapabilitiesV1', rpc_method_handlers)
@@ -175,7 +195,9 @@ def add_PythonCapabilitiesV1Servicer_to_server(servicer, server):
 
  # This class is part of an EXPERIMENTAL API.
 class PythonCapabilitiesV1(object):
-    """方法按事务语义分两类：
+    """方法按事务语义分两类。注意分类看的是**实现是否取锁**，不是「有没有改数据」：
+    GetRecognitionOptions 本身不写库，但它会冻结向量绑定快照并对 model_bindings 做
+    SELECT ... FOR UPDATE，只读事务里会直接报错，因此归在写入一类。
     只读：ListImportJobs / GetImportJob / GetImportBatch，走 SET TRANSACTION READ ONLY 会话。
     写入：SubmitZjwBatch / CancelImportDiscovery / CancelImportJob / RetryImportJob，
     走写会话，由 Python 侧校验原用户身份与对象权限。
@@ -362,6 +384,33 @@ class PythonCapabilitiesV1(object):
             '/mathagent.python_capabilities.v1.PythonCapabilitiesV1/RetryImportJob',
             python__capabilities_dot_v1_dot_python__capabilities__pb2.JobKey.SerializeToString,
             python__capabilities_dot_v1_dot_python__capabilities__pb2.ImportJobView.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def GetRecognitionOptions(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/mathagent.python_capabilities.v1.PythonCapabilitiesV1/GetRecognitionOptions',
+            python__capabilities_dot_v1_dot_python__capabilities__pb2.GetRecognitionOptionsRequest.SerializeToString,
+            python__capabilities_dot_v1_dot_python__capabilities__pb2.RecognitionOptions.FromString,
             options,
             channel_credentials,
             insecure,

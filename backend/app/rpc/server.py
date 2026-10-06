@@ -14,6 +14,7 @@ from app.rpc.auth import identity_from_metadata
 from app.rpc.codec import MAX_RESPONSE_BYTES
 from app.rpc.errors import TRAILER, encode_error, safe_request_id
 from app.rpc.batches import cancel_discovery, get_batch, submit_batch
+from app.rpc.recognition import get_recognition_options
 from app.rpc.imports import (
     cancel_import_job,
     get_job,
@@ -130,6 +131,20 @@ class PythonCapabilitiesService(rpc.PythonCapabilitiesV1Servicer):
         """提交组卷网发现批次；非幂等，走写会话。"""
         faults.note("method:SubmitZjwBatch")
         return await self._call(submit_batch, request, context, session_factory=self.write_factory)
+
+    async def GetRecognitionOptions(self, request, context):
+        """查询逐题识别选项的 RPC 入口。
+
+        这条方法**看似只读、实际要写会话**：`describe_recognition_options` 会调
+        `freeze_embedding_binding_snapshot`，它对 `model_bindings` 做 `SELECT ... FOR UPDATE`，
+        而只读事务里 PostgreSQL 会直接报 `cannot execute SELECT FOR UPDATE in a read-only
+        transaction`。用 read_session 会让整条调用变成 INTERNAL → Java 502，且日志里
+        只有一句 SQL 错误，很容易误判成「方法没注册」。
+        """
+        faults.note("method:GetRecognitionOptions")
+        return await self._call(
+            get_recognition_options, request, context, session_factory=self.write_factory
+        )
 
     async def CancelImportJob(self, request, context):
         """请求取消导入任务；走写会话。"""

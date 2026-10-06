@@ -17,14 +17,22 @@ import com.google.protobuf.Value;
 import com.mathagent.contracts.pythoncapabilities.v1.ImportJobView;
 import com.mathagent.contracts.pythoncapabilities.v1.JsonValue;
 import com.mathagent.contracts.pythoncapabilities.v1.ListImportJobsResponse;
+import com.mathagent.contracts.pythoncapabilities.v1.MineruRegionOption;
 import com.mathagent.contracts.pythoncapabilities.v1.NullableString;
 import com.mathagent.contracts.pythoncapabilities.v1.NullableTimestamp;
+import com.mathagent.contracts.pythoncapabilities.v1.PdfUploadLimits;
+import com.mathagent.contracts.pythoncapabilities.v1.RecognitionEvaluationOption;
+import com.mathagent.contracts.pythoncapabilities.v1.RecognitionModeOption;
+import com.mathagent.contracts.pythoncapabilities.v1.RecognitionOptions;
 import com.mathagent.contracts.pythoncapabilities.v1.ZjwBatchView;
+import com.mathagent.contracts.pythoncapabilities.v1.ZjwQuestionOption;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -48,6 +56,83 @@ public final class RpcProjection {
       DateTimeFormatter.ofPattern("uuuu-MM-dd'T'HH:mm:ss.SSSSSS").withZone(ZoneOffset.UTC);
 
   private RpcProjection() {}
+
+  /**
+   * 投影逐题识别选项，字段与 HTTP 的 `/imports/recognition-options` 一一对应。
+   *
+   * <p>可用性判定全部来自 Python 侧；这里只做形状转换，不重新判断 —— 两端口径分叉会让界面显示的可用路径与实际能否提交不一致。
+   */
+  public static Map<String, Object> recognitionOptions(RecognitionOptions options) {
+    if (options.getSerializedSize() > MAX_RESPONSE_BYTES) {
+      throw new IllegalArgumentException("RPC_RESPONSE_LIMIT");
+    }
+    Map<String, Object> out = new LinkedHashMap<>();
+    PdfUploadLimits limits = options.getPdfUploadLimits();
+    Map<String, Object> upload = new LinkedHashMap<>();
+    upload.put("max_file_bytes", limits.getMaxFileBytes());
+    upload.put("max_pages", limits.getMaxPages());
+    upload.put("max_render_pixels", limits.getMaxRenderPixels());
+    upload.put("crop_dpi", limits.getCropDpi());
+    upload.put("page_preview_dpi", limits.getPagePreviewDpi());
+    upload.put("max_asset_bytes", limits.getMaxAssetBytes());
+    upload.put("max_question_image_bytes", limits.getMaxQuestionImageBytes());
+    upload.put("max_questions", limits.getMaxQuestions());
+    upload.put("max_layout_blocks", limits.getMaxLayoutBlocks());
+    upload.put("max_layout_input_chars", limits.getMaxLayoutInputChars());
+    out.put("pdf_upload_limits", upload);
+
+    Map<String, Object> layout = new LinkedHashMap<>();
+    layout.put("available", options.getLayout().getAvailable());
+    layout.put("reason", nullable(options.getLayout().getReason()));
+    layout.put("model_name", nullable(options.getLayout().getModelName()));
+    layout.put("shared", options.getLayout().getShared());
+    out.put("layout", layout);
+
+    List<Map<String, Object>> modes = new ArrayList<>();
+    for (RecognitionModeOption mode : options.getModesList()) {
+      Map<String, Object> item = new LinkedHashMap<>();
+      item.put("value", mode.getValue());
+      item.put("label", mode.getLabel());
+      item.put("available", mode.getAvailable());
+      item.put("reason", nullable(mode.getReason()));
+      item.put("model_name", nullable(mode.getModelName()));
+      item.put("shared", mode.getShared());
+      modes.add(item);
+    }
+    out.put("modes", modes);
+    out.put("default_mode", nullable(options.getDefaultMode()));
+
+    ZjwQuestionOption zjw = options.getZjwQuestion();
+    Map<String, Object> question = new LinkedHashMap<>();
+    question.put("pipeline_version", zjw.getPipelineVersion());
+    question.put("recognition_mode", zjw.getRecognitionMode());
+    question.put("available", zjw.getAvailable());
+    question.put("reason", nullable(zjw.getReason()));
+    question.put("model_name", nullable(zjw.getModelName()));
+    question.put("cookie_available", zjw.getCookieAvailable());
+    out.put("zjw_question", question);
+
+    MineruRegionOption region = options.getMineruRegion();
+    Map<String, Object> mineru = new LinkedHashMap<>();
+    mineru.put("pipeline_version", region.getPipelineVersion());
+    mineru.put("recognition_mode", region.getRecognitionMode());
+    mineru.put("review_policy", region.getReviewPolicy());
+    mineru.put("enabled", region.getEnabled());
+    mineru.put("configured", region.getConfigured());
+    mineru.put("available", region.getAvailable());
+    mineru.put("reason", nullable(region.getReason()));
+    out.put("mineru_region", mineru);
+
+    RecognitionEvaluationOption evaluation = options.getRecognitionEvaluation();
+    Map<String, Object> eval = new LinkedHashMap<>();
+    eval.put("enabled", evaluation.getEnabled());
+    eval.put("available", evaluation.getAvailable());
+    eval.put("reason", nullable(evaluation.getReason()));
+    eval.put("a_model_name", nullable(evaluation.getAModelName()));
+    eval.put("b_model_name", nullable(evaluation.getBModelName()));
+    out.put("recognition_evaluation", eval);
+    return out;
+  }
 
   /**
    * 投影组卷网批次状态。

@@ -650,10 +650,62 @@ class PythonCapabilitiesIT {
     assertEquals("MODEL_NOT_CONFIGURED", retried.json().path("error").path("code").asText());
   }
 
+  // --- 逐题识别选项 ------------------------------------------------------------------------
+
+  /**
+   * 识别选项的结构与「无绑定时的诚实降级」。
+   *
+   * <p>夹具没有配置任何模型绑定，因此每条路径都必须报不可用并给出原因 —— 这里断言的是**结构完整且没有假装可用**，不是具体文案。
+   */
+  @Test
+  @Order(24)
+  void recognitionOptionsReportStructureAndUnavailablePaths() throws Exception {
+    RpcTestSupport.Response optionsResponse =
+        request("/api/v1/imports/recognition-options", RpcTestSupport.userToken(), "req-options");
+    assertEquals(200, optionsResponse.status(), optionsResponse.body());
+    JsonNode body = optionsResponse.json();
+    assertEquals(
+        Set.of(
+            "pdf_upload_limits",
+            "layout",
+            "modes",
+            "default_mode",
+            "zjw_question",
+            "mineru_region",
+            "recognition_evaluation"),
+        fieldNames(body));
+    assertEquals(
+        Set.of(
+            "max_file_bytes",
+            "max_pages",
+            "max_render_pixels",
+            "crop_dpi",
+            "page_preview_dpi",
+            "max_asset_bytes",
+            "max_question_image_bytes",
+            "max_questions",
+            "max_layout_blocks",
+            "max_layout_input_chars"),
+        fieldNames(body.path("pdf_upload_limits")));
+    assertTrue(body.path("pdf_upload_limits").path("max_file_bytes").asLong() > 0);
+    assertTrue(body.path("pdf_upload_limits").path("max_pages").asLong() > 0);
+
+    JsonNode modes = body.path("modes");
+    assertEquals(2, modes.size());
+    assertEquals("mineru_llm", modes.get(0).path("value").asText());
+    assertEquals("vision_llm", modes.get(1).path("value").asText());
+    assertFalse(modes.get(0).path("available").asBoolean(), modes.toString());
+    assertFalse(modes.get(1).path("available").asBoolean(), modes.toString());
+    assertFalse(modes.get(0).path("reason").isNull(), modes.toString());
+    assertTrue(body.path("default_mode").isNull(), body.toString());
+    assertFalse(body.path("layout").path("available").asBoolean(), body.toString());
+    assertFalse(body.path("zjw_question").path("available").asBoolean(), body.toString());
+  }
+
   // --- 只读 R 的真实调用计数与会话释放汇总 ------------------------------------------------
 
   @Test
-  @Order(24)
+  @Order(25)
   void everyReadMethodIsServedAndEverySessionIsReleased() throws Exception {
     calls = server.count("call");
     opened = server.count("session_open");
@@ -674,7 +726,8 @@ class PythonCapabilitiesIT {
             "SubmitZjwBatch",
             "CancelImportDiscovery",
             "CancelImportJob",
-            "RetryImportJob"),
+            "RetryImportJob",
+            "GetRecognitionOptions"),
         METHODS);
   }
 
@@ -835,7 +888,8 @@ class PythonCapabilitiesIT {
               "SubmitZjwBatch",
               "CancelImportDiscovery",
               "CancelImportJob",
-              "RetryImportJob")) {
+              "RetryImportJob",
+              "GetRecognitionOptions")) {
         if (line.contains("\"event\":\"method:" + name + "\"")) {
           names.add(name);
         }

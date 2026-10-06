@@ -128,7 +128,7 @@ def reports(directory, args, code):
 
 
 # 两个 RPC 集成类：精确用例数与各自自写的脱敏证据文件。
-CLASSES.update({'PythonCapabilitiesIT': ('com.mathagent.backend.integration.python.PythonCapabilitiesIT', 24),
+CLASSES.update({'PythonCapabilitiesIT': ('com.mathagent.backend.integration.python.PythonCapabilitiesIT', 25),
                 'RpcAuthIT': ('com.mathagent.backend.integration.python.RpcAuthIT', 10)})
 EVIDENCE = {'PythonCapabilitiesIT': ('it-evidence.json', 'python-capabilities'),
             'RpcAuthIT': ('rpc-auth-evidence.json', 'rpc-auth')}
@@ -161,7 +161,7 @@ TERMINAL_STATUSES = ('completed', 'failed', 'cancelled')
 RPC_METHODS = {
     'python-capabilities': {'ListImportJobs', 'GetImportJob', 'GetImportBatch',
                             'SubmitZjwBatch', 'CancelImportDiscovery',
-                            'CancelImportJob', 'RetryImportJob'},
+                            'CancelImportJob', 'RetryImportJob', 'GetRecognitionOptions'},
     'rpc-auth': {'ListImportJobs', 'GetImportJob', 'GetImportBatch'},
 }
 TABLES = ('papers', 'import_batches', 'import_jobs', 'audit_events')

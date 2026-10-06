@@ -219,6 +219,7 @@ class RpcAuthIT {
             "CancelImportJob",
             "GetImportBatch",
             "GetImportJob",
+            "GetRecognitionOptions",
             "ListImportJobs",
             "RetryImportJob",
             "SubmitZjwBatch"),

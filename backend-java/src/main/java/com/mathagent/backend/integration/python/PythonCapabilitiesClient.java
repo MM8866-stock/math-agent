@@ -5,11 +5,13 @@
 package com.mathagent.backend.integration.python;
 
 import com.mathagent.contracts.pythoncapabilities.v1.BatchKey;
+import com.mathagent.contracts.pythoncapabilities.v1.GetRecognitionOptionsRequest;
 import com.mathagent.contracts.pythoncapabilities.v1.ImportJobView;
 import com.mathagent.contracts.pythoncapabilities.v1.JobKey;
 import com.mathagent.contracts.pythoncapabilities.v1.ListImportJobsRequest;
 import com.mathagent.contracts.pythoncapabilities.v1.ListImportJobsResponse;
 import com.mathagent.contracts.pythoncapabilities.v1.PythonCapabilitiesV1Grpc;
+import com.mathagent.contracts.pythoncapabilities.v1.RecognitionOptions;
 import com.mathagent.contracts.pythoncapabilities.v1.SubmitZjwBatchRequest;
 import com.mathagent.contracts.pythoncapabilities.v1.ZjwBatchView;
 import io.grpc.ManagedChannel;
@@ -109,6 +111,14 @@ public final class PythonCapabilitiesClient implements AutoCloseable {
     ImportJobView view = call(context, prepared -> prepared.retryImportJob(request));
     requireSize(view.getSerializedSize(), context);
     return view;
+  }
+
+  /** 只读调用 get_recognition_options，返回原始响应，由调用方负责投影。 */
+  public RecognitionOptions getRecognitionOptions(
+      RpcCallContext context, GetRecognitionOptionsRequest request) {
+    RecognitionOptions options = call(context, prepared -> prepared.getRecognitionOptions(request));
+    requireSize(options.getSerializedSize(), context);
+    return options;
   }
 
   /** 单条响应超出上限时按协议错误处理，不做截断。 */
