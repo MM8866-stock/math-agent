@@ -107,7 +107,15 @@ Java 覆盖 13 条、范围外 6 条（上传、区域确认/裁剪、识别实�
    `recognition_mode=MODE_VISION`、`review_policy=two-human-gates-v1`，以及
    `layout_binding` / `extract_binding` / `mineru_config` / `layout_config` 四个冻结快照字典
    —— 夹具都没有，于是重试返回 **400 VALIDATION_ERROR**（文案被 fail-closed 成通用提示）。
-   **但 ZJW 需要的只是纯 JSON**：`recognition_fields` 对 ZJW 只校验
+   **定位到的失败点**：把 `Docker.call` 的失败信息打出来后看到，`create` 里失败的是
+   **`rpc_seed.seed()` 的 `checked(value)`（夹具校验）**，抛 `INVALID_FIXTURE`；
+   而同一份夹具在宿主用 `$HOME/.venvs/shared/bin/python3` 调 `rpc_seed.fixture()` **能通过**。
+   两侧差异（容器是 3.14 + `-I`）尚未查明，**下一步就是查这个差异**——
+   在容器里直接跑 `rpc_seed.fixture()` 看是哪条校验挂，别再猜。
+   （另：`Docker.call` 的失败打印应当**长期保留或做成开关**，本轮它一次就把问题从
+   「TEST_DOCKER_COMMAND 玄学」变成了一行具体位置。）
+
+   **ZJW 需要的只是纯 JSON**：`recognition_fields` 对 ZJW 只校验
    `recognition_mode=vision_llm`、`extract_binding` 是字典、有 `source_edition`
    —— 不需要任何 DB 行。**实测加上这三项后，`create` 反而失败（`TEST_DOCKER_COMMAND`，
    没定位到是哪条 docker 命令，因为 `Docker.call` 的调试打印当时已撤掉）**。
