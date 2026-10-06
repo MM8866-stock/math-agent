@@ -107,8 +107,13 @@ Java 覆盖 13 条、范围外 6 条（上传、区域确认/裁剪、识别实�
    `recognition_mode=MODE_VISION`、`review_policy=two-human-gates-v1`，以及
    `layout_binding` / `extract_binding` / `mineru_config` / `layout_config` 四个冻结快照字典
    —— 夹具都没有，于是重试返回 **400 VALIDATION_ERROR**（文案被 fail-closed 成通用提示）。
-   **所以成功重试要么补齐这四个冻结快照（较重的夹具改动），要么给夹具加向量绑定走 legacy 路径。**
-   本轮再次在余量不足时试错并回退，改动未留在树里。
+   **但 ZJW 需要的只是纯 JSON**：`recognition_fields` 对 ZJW 只校验
+   `recognition_mode=vision_llm`、`extract_binding` 是字典、有 `source_edition`
+   —— 不需要任何 DB 行。**实测加上这三项后，`create` 反而失败（`TEST_DOCKER_COMMAND`，
+   没定位到是哪条 docker 命令，因为 `Docker.call` 的调试打印当时已撤掉）**。
+   所以成功重试的下一步是：**先把 `Docker.call` 的失败命令与 stderr 打印加回来**，
+   再看 create 里哪一步挂了（很可能是 5 条 job 让某处夹具校验或 seed 落库失败）。
+   本轮改动已回退，未留在树里。
    **但**按 `mineru_review_visibility` 它会走出 legacy 分支，列表可见性随之改变
    （与「成功删除」同一个坑）：`current_result=False` + 挂在某个用户批次下时，
    该用户与管理员会各多看到一条。**做法**：新增第 5 个专供重试的失败任务，
