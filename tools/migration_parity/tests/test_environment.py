@@ -264,7 +264,7 @@ class Stage1SummaryTests(unittest.TestCase):
 
     def test_it_summary_needs_every_report_exact_counts_and_zero_skip(self):
         """IT 汇总要求每份报告齐全、用例数精确且零跳过。"""
-        self.assertEqual(sum(CLASSES[name][1] for name in self.RPC_CLASSES), 38)
+        self.assertEqual(sum(CLASSES[name][1] for name in self.RPC_CLASSES), 39)
         self.assertEqual(sum(CLASSES[name][1] for name in ("PaperMappingIT", "RequestContractIT",
                                                            "PaperQueriesIT")), 39)
         valid = {name: self._suite_xml(qualified, CLASSES[name][1])
@@ -285,8 +285,8 @@ class Stage1SummaryTests(unittest.TestCase):
             write(root)
             counts = reports(root, self.RPC_ARGS, 0)
             self.assertEqual({name: counts[name]["tests"] for name in counts},
-                             {self.RPC_CLASSES["PythonCapabilitiesIT"]: 28, auth: 10})
-            self.assertEqual(sum(counts[name]["tests"] for name in counts), 38)
+                             {self.RPC_CLASSES["PythonCapabilitiesIT"]: 29, auth: 10})
+            self.assertEqual(sum(counts[name]["tests"] for name in counts), 39)
             self.assertTrue(all(counts[name][key] == 0 for name in counts
                                 for key in ("failures", "errors", "skipped")))
         for label, prepare in (

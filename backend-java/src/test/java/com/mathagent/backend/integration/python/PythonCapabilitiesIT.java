@@ -59,6 +59,9 @@ class PythonCapabilitiesIT {
           "recognition_evaluation");
   private static final String BATCH = "60000000-0000-0000-0000-000000000001";
 
+  /** 专供删除用例的「可丢弃」任务：ZJW 流水线 + other 的批次，普通用户看不到。 */
+  private static final String DISPOSABLE_JOB = "50000000-0000-0000-0000-000000000004";
+
   /** 已终态（completed）的批次：取消发现必须给 409，不能静默成功。 */
   private static final String TERMINAL_BATCH = "60000000-0000-0000-0000-000000000003";
 
@@ -153,17 +156,25 @@ class PythonCapabilitiesIT {
   @Order(3)
   void listShowsUnpublishedJobOnlyToAdminAndOwner() throws Exception {
     JsonNode admin = request("/api/v1/imports", RpcTestSupport.adminToken(), "req-admin").json();
-    assertEquals(3, admin.path("total").asInt());
+    // 管理员能看到全部四条（含只对 other 可见的私有任务与可丢弃任务）。
+    assertEquals(4, admin.path("total").asInt());
     // 三条 created_at 相同：顺序完全由 ASC(id) 决定。
     assertEquals(
         List.of(
-            RpcTestSupport.JOB_SUCCEEDED, RpcTestSupport.JOB_FAILED, RpcTestSupport.JOB_PRIVATE),
+            RpcTestSupport.JOB_SUCCEEDED,
+            RpcTestSupport.JOB_FAILED,
+            RpcTestSupport.JOB_PRIVATE,
+            DISPOSABLE_JOB),
         ids(admin));
     JsonNode owner = request("/api/v1/imports", RpcTestSupport.otherToken(), "req-owner").json();
-    assertEquals(3, owner.path("total").asInt());
+    // other 是这些批次的所有者，可丢弃任务也挂在它的批次下，因此它同样看到四条。
+    assertEquals(4, owner.path("total").asInt());
     assertEquals(
         List.of(
-            RpcTestSupport.JOB_SUCCEEDED, RpcTestSupport.JOB_FAILED, RpcTestSupport.JOB_PRIVATE),
+            RpcTestSupport.JOB_SUCCEEDED,
+            RpcTestSupport.JOB_FAILED,
+            RpcTestSupport.JOB_PRIVATE,
+            DISPOSABLE_JOB),
         ids(owner));
   }
 
@@ -396,7 +407,7 @@ class PythonCapabilitiesIT {
     Map<String, String> after = RpcTestSupport.snapshot();
     assertEquals(countsBefore, RpcTestSupport.tableCounts());
     assertEquals(before, after);
-    assertEquals(3L, countsBefore.get("import_jobs"));
+    assertEquals(4L, countsBefore.get("import_jobs"));
     assertEquals(3L, countsBefore.get("import_batches"));
     assertEquals(1L, countsBefore.get("audit_events"));
     assertTrue(redisStateOf(before).contains("dbsize"));
@@ -794,10 +805,39 @@ class PythonCapabilitiesIT {
     assertFalse(body.path("zjw_question").path("available").asBoolean(), body.toString());
   }
 
+  /**
+   * 成功删除：真的删掉可丢弃任务并回分类计数。
+   *
+   * <p>放在**最后**执行：删除会让 `import_jobs` 由 4 变 3，跑在零写读回之前会让计数对不上。
+   * 可丢弃任务对普通用户不可见，因此上面几处列表计数不受影响（只有管理员列表多它一条）。
+   */
+  @Test
+  @Order(28)
+  void deleteImportJobRemovesTheDisposableJob() throws Exception {
+    Map<String, Long> before = RpcTestSupport.tableCounts();
+    RpcTestSupport.Response deleted =
+        RpcTestSupport.delete(
+            "/api/v1/imports/" + DISPOSABLE_JOB,
+            RpcTestSupport.bearer(RpcTestSupport.adminToken()),
+            "req-delete-own");
+    assertEquals(200, deleted.status(), deleted.body());
+    JsonNode summary = deleted.json();
+    assertEquals(1, summary.path("deleted_jobs").asInt(), summary.toString());
+    assertEquals(1, summary.path("deleted_papers").asInt(), summary.toString());
+    assertEquals(0, summary.path("deleted_candidates").asInt(), summary.toString());
+    Map<String, Long> after = RpcTestSupport.tableCounts();
+    assertEquals(before.get("import_jobs") - 1, after.get("import_jobs"));
+    assertEquals(before.get("papers") - 1, after.get("papers"));
+    assertEquals(
+        404,
+        request("/api/v1/imports/" + DISPOSABLE_JOB, RpcTestSupport.adminToken(), "req-gone")
+            .status());
+  }
+
   // --- 只读 R 的真实调用计数与会话释放汇总 ------------------------------------------------
 
   @Test
-  @Order(28)
+  @Order(30)
   void everyReadMethodIsServedAndEverySessionIsReleased() throws Exception {
     calls = server.count("call");
     opened = server.count("session_open");
