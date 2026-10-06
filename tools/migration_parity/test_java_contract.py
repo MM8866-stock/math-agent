@@ -112,7 +112,11 @@ def _dump_reports(paths, selected, code):
           file=_sys.stderr)
     for path in sorted(paths):
         try:
-            suite = ET.fromstring(path.read_bytes())
+            raw = path.read_bytes()
+            # 与下方正式校验同一道防线：报告里不允许出现 DOCTYPE/ENTITY。
+            if b'<!DOCTYPE' in raw or b'<!ENTITY' in raw:
+                raise ValueError('doctype')
+            suite = ET.fromstring(raw)
         except Exception as error:
             print('  unreadable %s: %s' % (path.name, error), file=_sys.stderr)
             continue
