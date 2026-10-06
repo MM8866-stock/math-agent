@@ -46,6 +46,14 @@ SSRF 守卫只放行公网地址，指向 127.0.0.1 的替身会被拒。成功�
 
 J3-2 的 `today`/`7d`/`30d` 相对窗口与按月分桶仍未验（夹具时间戳写死，需要跨 60 天的夹具）。
 
+**Java 侧 HTTP 契约对照（parity compare）仍未跑通**：工具 README 记的那个身份闸门阻塞已过期
+（随 `40dbc654` 修好），本轮实测发现并修掉了另一个真实缺陷——同一 runtime 换夹具 profile 的
+prepare 必失败（`7babb759`，修复后连续三次换 profile 的 prepare 全 OK）。但对照本身仍过不了：
+已批准基线的 `fingerprints.schema_heads` 钉在 `0036_question_figure_role`，仓库已是
+`0037_model_usage_cost`，该字段逐字段严格比对且与 target 无关，所以任何一侧的 compare 都过不了。
+**重新录制候选后必须人工批准新基线**，不能由执行者自行批准。详见
+[Java 侧 HTTP 契约对照阻塞排查](../../reports/2026-10-06-Java侧HTTP契约对照阻塞排查.md)。
+
 ### 1.2 前端 `/imports` 调用的覆盖情况（2026-10-06 重新核对）
 
 `frontend/src/lib/api/imports.ts` 有 **19** 条 `/imports…` 调用，Java 覆盖 **12** 条，
