@@ -196,8 +196,14 @@ def _mismatch():
 
 
 def _expect(condition):
+    """断言前态一致；失败时把**调用点**报出来 —— 只报 SAMPLE_MISMATCH 等于让人猜。"""
+
     if not condition:
-        _mismatch()
+        import sys as _sys
+        frame = _sys._getframe(1)
+        raise ToolError("SAMPLE_MISMATCH at %s:%d in %s"
+                        % (Path(frame.f_code.co_filename).name, frame.f_lineno,
+                           frame.f_code.co_name))
 
 
 def _rows(cursor, table):
