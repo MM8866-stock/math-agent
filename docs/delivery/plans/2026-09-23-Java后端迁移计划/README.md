@@ -101,10 +101,14 @@ Java 覆盖 13 条、范围外 6 条（上传、区域确认/裁剪、识别实�
 
 1. **成功重试**：`control.retry_job` 对 legacy 流水线会调
    `freeze_embedding_binding_snapshot`，夹具没有向量绑定 → `MODEL_NOT_CONFIGURED`。
-   最小改法是给失败任务的 `stage_inputs` 设 `pipeline_version="zjw-question-llm-v1"`：
-   已核实 `refresh_region_selection` 对 `PIPELINE_ZJW_QUESTION` **第一行就 `return False`**
-   （不查任何绑定），`retry_job` 也因此跳过 embedding 快照与 `require_active_split_model`
-   —— **所以不需要给夹具加模型绑定**，只要这一个字段。
+   **更正（2026-10-06 实测）**：我先前「只要设 `pipeline_version=zjw-question-llm-v1`
+   就行」的判断是**错的**。`refresh_region_selection` 对 ZJW 确实会走到 `return False`，
+   但**在那之前先调 `recognition_fields(inputs)`**，而它对 ZJW 要求
+   `recognition_mode=MODE_VISION`、`review_policy=two-human-gates-v1`，以及
+   `layout_binding` / `extract_binding` / `mineru_config` / `layout_config` 四个冻结快照字典
+   —— 夹具都没有，于是重试返回 **400 VALIDATION_ERROR**（文案被 fail-closed 成通用提示）。
+   **所以成功重试要么补齐这四个冻结快照（较重的夹具改动），要么给夹具加向量绑定走 legacy 路径。**
+   本轮再次在余量不足时试错并回退，改动未留在树里。
    **但**按 `mineru_review_visibility` 它会走出 legacy 分支，列表可见性随之改变
    （与「成功删除」同一个坑）：`current_result=False` + 挂在某个用户批次下时，
    该用户与管理员会各多看到一条。**做法**：新增第 5 个专供重试的失败任务，
