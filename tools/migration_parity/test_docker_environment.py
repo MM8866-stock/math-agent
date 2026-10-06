@@ -216,13 +216,17 @@ APPLICATION_LOCK_TABLES = ('import_jobs', 'papers', 'questions', 'files', 'model
                            'processing_artifacts', 'review_policies', 'question_candidates',
                            'paper_questions', 'model_providers',
                            'model_provider_revisions', 'model_bindings', 'model_provider_models',
-                           'model_call_attempts')
+                           'model_call_attempts',
+                           # J3-3 组卷网取消发现按批次行加锁后原地更新状态。
+                           'import_batches')
 # 应用连接在生产是库 owner，能写审计；隔离库按被测写路径最小授予 INSERT。
 # S2-03 试卷/题目编辑在被测路径上会追加 audit_events 行并整体替换配图引用行。
 APPLICATION_INSERT_TABLES = ('audit_events', 'question_figure_references', 'review_policies',
                              'questions', 'paper_questions', 'question_embeddings',
                              'model_provider_revisions', 'model_providers', 'model_provider_models',
-                             'model_bindings')
+                             'model_bindings',
+                             # J3-3 组卷网批次提交新建批次行（非幂等入口）。
+                             'import_batches')
 # 题目内容变化时删除该题的旧向量行；配图替换先删旧引用行。
 APPLICATION_DELETE_TABLES = ('question_embeddings', 'question_figure_references', 'question_candidates',
                 'paper_questions', 'questions', 'processing_artifacts', 'import_split_windows',

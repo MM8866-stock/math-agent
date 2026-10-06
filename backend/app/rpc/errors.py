@@ -49,7 +49,13 @@ SAFE_READ_MESSAGES = frozenset({
     "无权访问该导入任务的未发布材料", "Token has expired",
     "Invalid import query", "Invalid job_id", "Invalid batch_id",
     "Import batch not found", "Request could not be completed",
+    "Invalid zjw batch request", "URL query contains forbidden credential fields",
+    "Only the batch creator or an administrator may cancel discovery",
 })
+# 终态判定把当前状态拼进文案（`Discovery is already terminal: <status>`），无法整串白名单。
+# 只放行这一个前缀且后缀必须是已知状态值，其余仍 fail closed。
+_TERMINAL_PREFIX = "Discovery is already terminal: "
+_TERMINAL_STATUSES = ("completed", "failed", "cancelled")
 # Current read errors need no nonempty details. Retain only the numeric conflict
 # schema for version/revision round trips; no arbitrary field/reason strings.
 _CONFLICT_INTEGER_FIELDS = frozenset({"revision", "expected_revision", "current_version", "expected_version"})
@@ -92,7 +98,13 @@ def _safe_details(value, code):
 
 
 def _safe_message(code, message):
-    return message in SAFE_READ_MESSAGES or message == RPC_MESSAGES.get(code)
+    if message in SAFE_READ_MESSAGES or message == RPC_MESSAGES.get(code):
+        return True
+    return (
+        code is ErrorCode.IDEMPOTENCY_CONFLICT
+        and message.startswith(_TERMINAL_PREFIX)
+        and message[len(_TERMINAL_PREFIX):] in _TERMINAL_STATUSES
+    )
 
 
 def encode_error(error: BusinessError, request_id=None):

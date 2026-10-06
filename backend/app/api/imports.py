@@ -14,7 +14,11 @@ from app.database import get_async_session
 from app.models import ImportBatch, ImportBatchDiscoveryStatus
 from app.schemas.imports import FileImportResponse
 from app.services.audit import append_audit_event
-from app.services.imports.batches import batch_view, visible_batch
+from app.services.imports.batches import (
+    batch_view,
+    request_discovery_cancel,
+    visible_batch,
+)
 from app.services.imports.submission import (
     LocalPdfMetadata,
     ZjwBatchPolicy,
@@ -323,89 +327,7 @@ async def cancel_import_discovery(
 ) -> ZjwBatchResponse:
     """Request cancellation as the batch creator or an administrator."""
 
-    row = (
-        await db.execute(
-            select(ImportBatch.created_by, ImportBatch.discovery_status).where(
-                ImportBatch.id == batch_id
-            )
-        )
-    ).one_or_none()
-    if row is None:
-        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Import batch not found")
-    if identity.role is not UserRole.admin and row.created_by != identity.user_id:
-        raise BusinessError(
-            ErrorCode.PERMISSION_DENIED,
-            "Only the batch creator or an administrator may cancel discovery",
-        )
-    active_statuses = {
-        ImportBatchDiscoveryStatus.pending,
-        ImportBatchDiscoveryStatus.running,
-        ImportBatchDiscoveryStatus.paused,
-    }
-    if row.discovery_status not in active_statuses:
-        raise BusinessError(
-            ErrorCode.IDEMPOTENCY_CONFLICT,
-            f"Discovery is already terminal: {row.discovery_status.value}",
-        )
-    now = datetime.now(timezone.utc)
-    if row.discovery_status is ImportBatchDiscoveryStatus.paused:
-        batch = await db.scalar(
-            update(ImportBatch)
-            .where(
-                ImportBatch.id == batch_id,
-                ImportBatch.discovery_status == ImportBatchDiscoveryStatus.paused,
-            )
-            .values(
-                cancel_requested=True,
-                discovery_status=ImportBatchDiscoveryStatus.cancelled,
-                discovery_run_token=None,
-                discovery_lease_expires_at=None,
-                error_summary={
-                    "reason": "cancel_requested",
-                    "cancelled_at": now.isoformat(),
-                },
-                updated_at=now,
-                version=ImportBatch.version + 1,
-            )
-            .returning(ImportBatch)
-        )
-        if batch is not None:
-            await append_audit_event(
-                db,
-                entity_type="import_batch",
-                entity_id=batch_id,
-                action="import.zjw_discovery_cancelled",
-                actor=identity,
-                reason="cancel_requested",
-                evidence={"previous_status": "paused", "completed_at": now},
-            )
-    else:
-        batch = await db.scalar(
-            update(ImportBatch)
-            .where(
-                ImportBatch.id == batch_id,
-                ImportBatch.discovery_status.in_({
-                    ImportBatchDiscoveryStatus.pending,
-                    ImportBatchDiscoveryStatus.running,
-                }),
-            )
-            .values(
-                cancel_requested=True,
-                updated_at=now,
-                version=ImportBatch.version + 1,
-            )
-            .returning(ImportBatch)
-        )
-    if batch is None:
-        current_status = await db.scalar(
-            select(ImportBatch.discovery_status).where(ImportBatch.id == batch_id)
-        )
-        raise BusinessError(
-            ErrorCode.IDEMPOTENCY_CONFLICT,
-            f"Discovery is already terminal: {current_status.value}",
-        )
-    await db.commit()
-    return _zjw_batch_response(batch)
+    return _zjw_batch_response(await request_discovery_cancel(db, batch_id, identity=identity))
 
 
 def _zjw_batch_response(

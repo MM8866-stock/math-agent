@@ -66,6 +66,7 @@ class PythonCapabilitiesIT {
   private static int opened;
   private static int closed;
   private static int cancels;
+
   private static String snapshotBefore;
   private static String snapshotAfter;
   private static Map<String, Long> tableCounts = Map.of();
@@ -467,10 +468,94 @@ class PythonCapabilitiesIT {
     assertEquals(422, malformed.status(), malformed.body());
   }
 
+  // --- 组卷网批次写入：提交与取消发现 -----------------------------------------------------
+
+  /**
+   * 提交批次后真实落库，并按创建者/他人区分可见性。
+   *
+   * <p>这是**非幂等**入口：本用例只提交一次。提交成功后 `import_batches` 必须真的多一行 —— 只看响应 202 不足以证明写入发生。
+   */
+  @Test
+  @Order(20)
+  void submitZjwBatchCreatesABatchAndReportsDispatchState() throws Exception {
+    Map<String, Long> before = RpcTestSupport.tableCounts();
+    RpcTestSupport.Response response =
+        RpcTestSupport.post(
+            "/api/v1/imports/zjw-batches",
+            RpcTestSupport.bearer(RpcTestSupport.userToken()),
+            "req-zjw-submit",
+            "{\"urls\":[\"https://www.zujuan.com/papers/1\"]}");
+    assertEquals(202, response.status(), response.body());
+    JsonNode body = response.json();
+    String batchId = body.path("batch_id").asText();
+    assertNotEquals("", batchId);
+    assertEquals("pending", body.path("status").asText());
+    assertEquals(0, body.path("scanned_pages").asInt());
+    assertEquals(0, body.path("discovered").asInt());
+    assertTrue(body.path("reason").isNull(), body.toString());
+    assertFalse(body.path("cancel_requested").asBoolean());
+    assertEquals("/api/v1/imports/batches/" + batchId, body.path("polling_url").asText());
+    assertEquals(
+        before.get("import_batches") + 1, RpcTestSupport.tableCounts().get("import_batches"));
+
+    // 派发成功与否都要落一行：失败时由审计留痕，响应里 dispatch_pending=true。
+    boolean dispatchPending = body.path("dispatch_pending").asBoolean();
+    Map<String, Long> after = RpcTestSupport.tableCounts();
+    if (dispatchPending) {
+      assertTrue(
+          after.get("audit_events") > before.get("audit_events"), "dispatch_pending 必须伴随一条派发失败审计");
+    }
+
+    // 创建者能看到刚提交的批次，他人不能。
+    JsonNode mine =
+        request("/api/v1/imports/batches/" + batchId, RpcTestSupport.userToken(), "req-zjw-own")
+            .json();
+    assertEquals(batchId, mine.path("batch_id").asText());
+    assertEquals(
+        404,
+        request("/api/v1/imports/batches/" + batchId, RpcTestSupport.otherToken(), "req-zjw-x")
+            .status());
+  }
+
+  /** 取消发现：创建者可取消，他人 403，不存在 404。 */
+  @Test
+  @Order(21)
+  void cancelDiscoveryIsCreatorOrAdminOnly() throws Exception {
+    RpcTestSupport.Response denied =
+        RpcTestSupport.post(
+            "/api/v1/imports/batches/" + BATCH + "/cancel-discovery",
+            RpcTestSupport.bearer(RpcTestSupport.otherToken()),
+            "req-zjw-cancel-other",
+            "");
+    assertEquals(403, denied.status(), denied.body());
+    assertEquals(
+        "Only the batch creator or an administrator may cancel discovery",
+        denied.json().path("error").path("message").asText());
+    record(denied, "PERMISSION_DENIED");
+
+    RpcTestSupport.Response missing =
+        RpcTestSupport.post(
+            "/api/v1/imports/batches/60000000-0000-0000-0000-0000000000ff/cancel-discovery",
+            RpcTestSupport.bearer(RpcTestSupport.userToken()),
+            "req-zjw-cancel-missing",
+            "");
+    assertEquals(404, missing.status(), missing.body());
+
+    RpcTestSupport.Response cancelled =
+        RpcTestSupport.post(
+            "/api/v1/imports/batches/" + BATCH + "/cancel-discovery",
+            RpcTestSupport.bearer(RpcTestSupport.userToken()),
+            "req-zjw-cancel-own",
+            "");
+    assertEquals(200, cancelled.status(), cancelled.body());
+    assertEquals(BATCH, cancelled.json().path("batch_id").asText());
+    assertTrue(cancelled.json().path("cancel_requested").asBoolean(), cancelled.body());
+  }
+
   // --- 只读 R 的真实调用计数与会话释放汇总 ------------------------------------------------
 
   @Test
-  @Order(20)
+  @Order(22)
   void everyReadMethodIsServedAndEverySessionIsReleased() throws Exception {
     calls = server.count("call");
     opened = server.count("session_open");
@@ -483,7 +568,14 @@ class PythonCapabilitiesIT {
     // 暂停/取消/坏详情用例在开事务之前就结束了，因此调用数严格多于会话数。
     assertTrue(calls > opened, "calls=" + calls + " opened=" + opened);
     assertEquals(3, cancels);
-    assertEquals(Set.of("ListImportJobs", "GetImportJob", "GetImportBatch"), METHODS);
+    assertEquals(
+        Set.of(
+            "ListImportJobs",
+            "GetImportJob",
+            "GetImportBatch",
+            "SubmitZjwBatch",
+            "CancelImportDiscovery"),
+        METHODS);
   }
 
   // --- helpers ---------------------------------------------------------------------------
@@ -635,7 +727,13 @@ class PythonCapabilitiesIT {
   private static Set<String> observedMethods() {
     Set<String> names = new TreeSet<>();
     for (String line : server.events()) {
-      for (String name : List.of("ListImportJobs", "GetImportJob", "GetImportBatch")) {
+      for (String name :
+          List.of(
+              "ListImportJobs",
+              "GetImportJob",
+              "GetImportBatch",
+              "SubmitZjwBatch",
+              "CancelImportDiscovery")) {
         if (line.contains("\"event\":\"method:" + name + "\"")) {
           names.add(name);
         }

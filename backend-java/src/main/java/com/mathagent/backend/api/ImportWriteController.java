@@ -1,0 +1,72 @@
+/**
+ * 模块职责：Java
+ * 后端迁移实现（backend-java/src/main/java/com/mathagent/backend/api/ImportWriteController.java）。
+ */
+package com.mathagent.backend.api;
+
+import com.mathagent.backend.integration.python.PythonCapabilitiesClient;
+import com.mathagent.backend.integration.python.RpcCallContext;
+import com.mathagent.backend.integration.python.RpcErrorMapper;
+import com.mathagent.backend.integration.python.RpcProjection;
+import com.mathagent.contracts.pythoncapabilities.v1.BatchKey;
+import jakarta.servlet.http.HttpServletRequest;
+import java.util.Map;
+import java.util.UUID;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+/**
+ * 组卷网批次的两个写入入口：提交与取消发现。
+ *
+ * <p>**这两个都是非幂等/写操作**，业务规则（可见性、终态判定、派发失败留痕）全部由 Python 侧 同一份实现决定，Java 只做入口校验与投影，不复制业务规则、不自动重试。 提交请求在
+ * Java 侧先按 FastAPI 的字段级形状校验（见 {@link ImportZjwBatchRequest}）， 这样非法输入不会变成一次远程调用。
+ */
+@RestController
+@RequestMapping("/api/v1")
+public class ImportWriteController {
+  private final PythonCapabilitiesClient client;
+
+  /** 注入 RPC 客户端。 */
+  public ImportWriteController(PythonCapabilitiesClient client) {
+    this.client = client;
+  }
+
+  /** 提交组卷网发现批次；成功后 202，`dispatch_pending` 说明后台派发是否已失败待重试。 */
+  @PostMapping("/imports/zjw-batches")
+  public ResponseEntity<Map<String, Object>> submitZjwBatch(
+      @RequestBody Map<String, Object> body,
+      HttpServletRequest request,
+      @RequestHeader(name = "Authorization", required = false) String authorization) {
+    var parsed = ImportZjwBatchRequest.parse(body);
+    var context = RpcCallContext.from(authorization, request.getHeader("X-Request-ID"));
+    try {
+      return ResponseEntity.status(HttpStatus.ACCEPTED)
+          .body(RpcProjection.batch(client.submitZjwBatch(context, parsed)));
+    } catch (IllegalArgumentException error) {
+      throw RpcErrorMapper.gateway("RPC_PROTOCOL_ERROR", context.requestId());
+    }
+  }
+
+  /** 请求取消批次发现；创建者或管理员可调用，已终态给 409。 */
+  @PostMapping("/imports/batches/{batch_id}/cancel-discovery")
+  public Map<String, Object> cancelDiscovery(
+      @PathVariable("batch_id") String batchId,
+      HttpServletRequest request,
+      @RequestHeader(name = "Authorization", required = false) String authorization) {
+    UUID id = UuidParameter.parse(batchId, "batch_id");
+    var context = RpcCallContext.from(authorization, request.getHeader("X-Request-ID"));
+    try {
+      return RpcProjection.batch(
+          client.cancelImportDiscovery(
+              context, BatchKey.newBuilder().setBatchId(id.toString()).build()));
+    } catch (IllegalArgumentException error) {
+      throw RpcErrorMapper.gateway("RPC_PROTOCOL_ERROR", context.requestId());
+    }
+  }
+}

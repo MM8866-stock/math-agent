@@ -73,6 +73,12 @@ public class SecurityConfig {
                     // /imports/{id}/bundles/{key}/pdf，只写 "/imports/*" 会落到 denyAll。
                     .requestMatchers(HttpMethod.GET, "/api/v1/imports", "/api/v1/imports/**")
                     .authenticated()
+                    // 组卷网批次提交：非幂等写入口，入口只要求已认证，权限与幂等判定在 Python 侧。
+                    .requestMatchers(HttpMethod.POST, "/api/v1/imports/zjw-batches")
+                    .authenticated()
+                    // 组卷网取消发现：同上，创建者/管理员判定在 Python 侧。
+                    .requestMatchers(HttpMethod.POST, "/api/v1/imports/batches/*/cancel-discovery")
+                    .authenticated()
                     // S2-03 版本化编辑：登录用户可 PATCH 单条试卷/题目，对象权限与乐观锁由服务层判定。
                     .requestMatchers(HttpMethod.PATCH, "/api/v1/papers/*", "/api/v1/questions/*")
                     .authenticated()

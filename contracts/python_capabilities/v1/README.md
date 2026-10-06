@@ -2,9 +2,13 @@
 
 唯一源：`contracts/python_capabilities/v1/python_capabilities.proto`；package
 `mathagent.python_capabilities.v1`，service `PythonCapabilitiesV1`。
-当前注册三条**只读**方法：`ListImportJobs` / `GetImportJob` / `GetImportBatch`。
-不包含写入、重试、取消任务、上传或通用转发方法 —— 组卷网批次的提交与取消发现是非幂等写入口，
-要另立写会话（现有 `read_session` 会 `SET TRANSACTION READ ONLY`）后单独加入，不与只读方法混在一起。
+当前注册五个方法，按事务语义分两类：
+
+- **只读**（走 `SET TRANSACTION READ ONLY` 会话）：`ListImportJobs` / `GetImportJob` / `GetImportBatch`。
+- **写入**（走写会话，Python 侧自行校验原用户身份与对象权限）：`SubmitZjwBatch` /
+  `CancelImportDiscovery`。`SubmitZjwBatch` **非幂等**，客户端在响应丢失后不得自动重放。
+
+仍不包含通用转发、上传、区域确认或识别实验方法。
 
 ## 生成与版本
 
@@ -28,7 +32,8 @@ export TMPDIR="$PI_SCRATCH_DIR" PYTHONDONTWRITEBYTECODE=1
   Maven 在 scratch 生成并编译 Java，比较含依赖的 descriptor（按文件名排序，去 source_code_info），
   再比对仓库 Python 生成物。`--write` 只复制上述生成目录，不写 proto、不改类。
 - 最终规范化 descriptor SHA-256：
-  `b36f5e2d9765138240bd8370a0120fc28e24fdccc93fef8a0e2bd3d70b61a136`（加入 `GetImportBatch` 后）。
+  `c9685fe8c9c6662649871bd1262f2946b1890638230031721da0b42b04190dd3`（加入 `SubmitZjwBatch` 与
+  `CancelImportDiscovery` 后）。
 - 生成物必须与 proto 逐字节一致：`--check` 在 `247074d3` 之后一度失败 —— 那次「批量注释补充」
   给 `python_capabilities_pb2_grpc.py` 手加了中文 docstring，而该文件由编译器生成。
   加入 `GetImportBatch` 时一并 `--write` 复原，现在 `--check` 通过。**不要再手改生成文件。**
@@ -86,9 +91,15 @@ trailing metadata `mathagent-error-bin`：`BusinessErrorDetail(version=1,code,me
 当前仅两条读方法可达的安全 message 保留（包括原未发布材料 403）；未知/内部 message 不透传。
 结构化 details 当前仅接收审定字段白名单；新增 RPC 方法必须同时补其安全详情样本，不可直接放开上游任意对象。
 
-`GetImportBatch` 的可见性复用 HTTP 的同一实现（创建者或管理员可见，其余一律 404，不泄露批次是否存在），
-安全文案 `Import batch not found` / `Invalid batch_id` 已进白名单；未列入白名单的文案会被 fail closed
-成通用提示，因此新增方法时必须连同安全样本一起补。
+三个批次方法（`GetImportBatch` / `SubmitZjwBatch` / `CancelImportDiscovery`）的可见性与写路径
+都复用 HTTP 的同一实现（`services/imports/batches.py`）：读路径创建者或管理员可见、其余一律 404；
+取消发现区分 403（非创建者/管理员）与 404（不存在）。**文案白名单与终态前缀规则必须三处同步** ——
+Python `app/rpc/errors.py`、Java `RpcErrorMapper`、工具侧 `test_java_contract`；
+漏掉任何一处，404/403 会被 fail closed 成 502。终态文案形如
+`Discovery is already terminal: <status>`，无法整串白名单，因此只放行该前缀加已知状态后缀。
+
+**Java 入口先按 FastAPI 的字段级形状校验提交请求**（422），RPC 侧只做同一组约束的兜底
+（`VALIDATION_ERROR` → 400）。这与 `list_parameters` 的口径一致：原生 422 由 HTTP 入口拥有。
 
 | 无合法业务详情 | HTTP | 稳定码 |
 |---|---:|---|

@@ -13,7 +13,7 @@ from app.rpc import faults
 from app.rpc.auth import identity_from_metadata
 from app.rpc.codec import MAX_RESPONSE_BYTES
 from app.rpc.errors import TRAILER, encode_error, safe_request_id
-from app.rpc.batches import get_batch
+from app.rpc.batches import cancel_discovery, get_batch, submit_batch
 from app.rpc.imports import get_job, list_jobs
 from app.utils.errors import BusinessError, ErrorCode
 
@@ -30,12 +30,30 @@ async def read_session():
         yield session
 
 
+@asynccontextmanager
+async def write_session():
+    """写会话：与 HTTP 入口同语义 —— handler 显式 commit，异常即回滚。
+
+    这里**不设** READ ONLY，因此只给写入方法使用；读方法继续走 `read_session`。
+    提交由 handler 决定时机：组卷网批次要先落库再派发，中间不能有未提交窗口。
+    异常时回滚但不吞掉异常，让 `_call` 按原样编码业务错误或返回 INTERNAL。
+    """
+    from app.database import AsyncSessionLocal
+    async with AsyncSessionLocal() as session:
+        try:
+            yield session
+        except BaseException:
+            await session.rollback()
+            raise
+
+
 class PythonCapabilitiesService(rpc.PythonCapabilitiesV1Servicer):
     """两条只读导入查询的 gRPC 实现，统一套用鉴权、超时预算、故障注入与错误编码。"""
-    def __init__(self, session_factory=read_session):
+    def __init__(self, session_factory=read_session, write_factory=write_session):
         self.session_factory = session_factory
+        self.write_factory = write_factory
 
-    async def _call(self, handler, request, context):
+    async def _call(self, handler, request, context, session_factory=None):
         request_id = None
         # grpc.aio 的 abort() 必然抛异常；已 abort 过就绝不再 abort 一次，
         # 否则第二次 abort 会覆盖业务 status 并丢掉 trailing metadata。
@@ -59,7 +77,7 @@ class PythonCapabilitiesService(rpc.PythonCapabilitiesV1Servicer):
                 aborted = True
                 await faults.abort_fault(context)
             async with asyncio.timeout(budget):
-                async with self.session_factory() as db:
+                async with (session_factory or self.session_factory)() as db:
                     faults.note("session_open")
                     try:
                         await faults.gate("before_query")
@@ -102,6 +120,18 @@ class PythonCapabilitiesService(rpc.PythonCapabilitiesV1Servicer):
         """只读查询单个组卷网发现批次的 RPC 入口。"""
         faults.note("method:GetImportBatch")
         return await self._call(get_batch, request, context)
+
+    async def SubmitZjwBatch(self, request, context):
+        """提交组卷网发现批次；非幂等，走写会话。"""
+        faults.note("method:SubmitZjwBatch")
+        return await self._call(submit_batch, request, context, session_factory=self.write_factory)
+
+    async def CancelImportDiscovery(self, request, context):
+        """请求取消批次发现；走写会话。"""
+        faults.note("method:CancelImportDiscovery")
+        return await self._call(
+            cancel_discovery, request, context, session_factory=self.write_factory
+        )
 
 
 def validate_bind(bind):

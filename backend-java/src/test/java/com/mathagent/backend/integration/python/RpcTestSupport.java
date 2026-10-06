@@ -120,6 +120,33 @@ final class RpcTestSupport {
     return new Response(response.statusCode(), response.body(), headers);
   }
 
+  /**
+   * 发起真实 POST；可附加 Bearer 与 X-Request-ID。
+   *
+   * <p>非幂等入口在测试里**必须显式**调用一次，不能包重试 —— 自动重放会掩盖「提交丢失」的真实行为。
+   */
+  static Response post(String path, String bearer, String requestId, String json) throws Exception {
+    var builder =
+        HttpRequest.newBuilder(URI.create(ORIGIN + path))
+            .timeout(Duration.ofSeconds(20))
+            .header("Content-Type", "application/json")
+            .POST(HttpRequest.BodyPublishers.ofString(json, StandardCharsets.UTF_8));
+    if (bearer != null) {
+      builder.header("Authorization", bearer);
+    }
+    if (requestId != null) {
+      builder.header("X-Request-ID", requestId);
+    }
+    HttpResponse<String> response =
+        CLIENT.send(builder.build(), HttpResponse.BodyHandlers.ofString());
+    Map<String, String> headers = new LinkedHashMap<>();
+    response
+        .headers()
+        .firstValue("content-type")
+        .ifPresent(value -> headers.put("content-type", value));
+    return new Response(response.statusCode(), response.body(), headers);
+  }
+
   /** 给令牌加上 Bearer 前缀。 */
   static String bearer(String token) {
     return "Bearer " + token;

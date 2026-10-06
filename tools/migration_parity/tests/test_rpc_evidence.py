@@ -4,7 +4,7 @@ import unittest
 
 from tools.migration_parity.model import ToolError
 from tools.migration_parity.test_java_contract import (
-    HTTP_STATUS, RPC_MESSAGES, TABLES, evidence_names, validate_rpc_evidence)
+    HTTP_STATUS, RPC_MESSAGES, RPC_METHODS, TABLES, evidence_names, validate_rpc_evidence)
 
 
 def document(kind='python-capabilities'):
@@ -19,7 +19,7 @@ def document(kind='python-capabilities'):
                  request_id='req-1') for code, message in cases]
     return dict(kind=kind, http=http,
                 rpc=dict(calls=12, sessions_opened=5, sessions_closed=5, cancels=cancels,
-                         methods=['ListImportJobs', 'GetImportJob', 'GetImportBatch']),
+                         methods=sorted(RPC_METHODS[kind])),
                 readback=dict(before_sha256='a' * 64, after_sha256='a' * 64,
                               tables={name: 1 for name in TABLES}, alembic='0024_head',
                               redis_keys='{"dbsize":1,"keys":[]}',

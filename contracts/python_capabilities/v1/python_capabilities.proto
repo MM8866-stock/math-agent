@@ -6,12 +6,32 @@ option java_multiple_files = true;
 import "google/protobuf/struct.proto";
 import "google/protobuf/timestamp.proto";
 
-// 只读方法：不接收调用方角色、密钥或通用转发目标。
-// 组卷网批次的提交与取消发现是非幂等写入口，另立写会话后单独加入，不与这里混在一起。
+// 方法按事务语义分两类：
+//   只读：ListImportJobs / GetImportJob / GetImportBatch，走 SET TRANSACTION READ ONLY 会话。
+//   写入：SubmitZjwBatch / CancelImportDiscovery，走写会话，由 Python 侧校验原用户身份与对象权限。
+// 两类都不接收调用方角色、密钥或通用转发目标；角色只从原 Bearer 令牌解析。
 service PythonCapabilitiesV1 {
   rpc ListImportJobs(ListImportJobsRequest) returns (ListImportJobsResponse);
   rpc GetImportJob(JobKey) returns (ImportJobView);
   rpc GetImportBatch(BatchKey) returns (ZjwBatchView);
+  rpc SubmitZjwBatch(SubmitZjwBatchRequest) returns (ZjwBatchView);
+  rpc CancelImportDiscovery(BatchKey) returns (ZjwBatchView);
+}
+// 组卷网批次提交。字段与 HTTP 的 ZjwBatchRequest 一一对应，默认值也一致；
+// 需要默认值（而非 proto3 零值）的字段声明 optional，未设置时才套用 HTTP 的默认。
+// 这是**非幂等**入口：客户端在响应丢失后不得自动重放，重放会创建第二个批次。
+message SubmitZjwBatchRequest {
+  repeated string urls = 1;
+  optional string subject = 2;
+  optional bool auto_paginate = 3;
+  optional int32 max_pages = 4;
+  optional int32 max_new_papers = 5;
+  optional int32 request_interval_min_seconds = 6;
+  optional int32 request_interval_max_seconds = 7;
+  optional string recognition_mode = 8;
+  optional string pipeline_version = 9;
+  optional string review_mode = 10;
+  optional string source_edition = 11;
 }
 message JobKey { string job_id = 1; }
 message BatchKey { string batch_id = 1; }

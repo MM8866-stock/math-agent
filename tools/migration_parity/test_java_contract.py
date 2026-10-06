@@ -128,14 +128,14 @@ def reports(directory, args, code):
 
 
 # 两个 RPC 集成类：精确用例数与各自自写的脱敏证据文件。
-CLASSES.update({'PythonCapabilitiesIT': ('com.mathagent.backend.integration.python.PythonCapabilitiesIT', 20),
+CLASSES.update({'PythonCapabilitiesIT': ('com.mathagent.backend.integration.python.PythonCapabilitiesIT', 22),
                 'RpcAuthIT': ('com.mathagent.backend.integration.python.RpcAuthIT', 10)})
 EVIDENCE = {'PythonCapabilitiesIT': ('it-evidence.json', 'python-capabilities'),
             'RpcAuthIT': ('rpc-auth-evidence.json', 'rpc-auth')}
 # 与 Java RpcErrorMapper / Python app.utils.errors 同一业务码矩阵的子集（只含两条读方法可达的码）。
 HTTP_STATUS = {'RPC_UNAVAILABLE': 503, 'RPC_TIMEOUT': 504, 'RPC_CANCELLED': 503,
                'RPC_PROTOCOL_ERROR': 502, 'RESOURCE_NOT_FOUND': 404, 'PERMISSION_DENIED': 403,
-               'INVALID_TOKEN': 401}
+               'INVALID_TOKEN': 401, 'VALIDATION_ERROR': 400, 'IDEMPOTENCY_CONFLICT': 409}
 RPC_MESSAGES = {'RPC_UNAVAILABLE': '处理服务暂时不可用，尚未确认操作结果。',
                 'RPC_TIMEOUT': '等待处理服务响应超时，尚未确认操作结果。',
                 'RPC_CANCELLED': '与处理服务的请求连接已取消，尚未确认操作结果。',
@@ -147,7 +147,19 @@ SAFE_MESSAGES = frozenset({'Import job not found', 'Administrator permission req
                            'Invalid user_id in token', 'Invalid role in token',
                            '无权访问该导入任务的未发布材料', 'Token has expired', 'Invalid import query',
                            'Invalid job_id', 'Invalid batch_id', 'Import batch not found',
+                           'Invalid zjw batch request',
+                           'URL query contains forbidden credential fields',
+                           'Only the batch creator or an administrator may cancel discovery',
                            'Request could not be completed'})
+# 终态文案带当前状态，无法整串白名单；只放行这个前缀与已知状态后缀。
+TERMINAL_PREFIX = 'Discovery is already terminal: '
+TERMINAL_STATUSES = ('completed', 'failed', 'cancelled')
+# 逐 kind 的方法集合：capabilities IT 是方法覆盖门禁，auth IT 是身份门禁。
+RPC_METHODS = {
+    'python-capabilities': {'ListImportJobs', 'GetImportJob', 'GetImportBatch',
+                            'SubmitZjwBatch', 'CancelImportDiscovery'},
+    'rpc-auth': {'ListImportJobs', 'GetImportJob', 'GetImportBatch'},
+}
 TABLES = ('papers', 'import_batches', 'import_jobs', 'audit_events')
 LEAKS = ('127.0.0.1', 'localhost', 'Traceback', 'Bearer ', '/tmp/', 'grpc')
 
@@ -174,6 +186,9 @@ def validate_rpc_evidence(value):
         message = item['message']
         if item['code'] in RPC_MESSAGES:
             require(message == RPC_MESSAGES[item['code']])
+        elif item['code'] == 'IDEMPOTENCY_CONFLICT':
+            require(message.startswith(TERMINAL_PREFIX)
+                    and message[len(TERMINAL_PREFIX):] in TERMINAL_STATUSES)
         else:
             require(message in SAFE_MESSAGES)
         request_id = item['request_id']
@@ -192,7 +207,7 @@ def validate_rpc_evidence(value):
     require(rpc['calls'] > 0 and rpc['sessions_opened'] == rpc['sessions_closed'] > 0)
     require(rpc['cancels'] == (3 if kind == 'python-capabilities' else 0))
     sequence(rpc['methods'])
-    require(set(rpc['methods']) == {'ListImportJobs', 'GetImportJob', 'GetImportBatch'})
+    require(set(rpc['methods']) == RPC_METHODS[kind])
     readback = value['readback']
     fields(readback, 'before_sha256 after_sha256 tables alembic redis_keys redis_keys_after')
     digest(readback['before_sha256'])

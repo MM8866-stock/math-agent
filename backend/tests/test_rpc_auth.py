@@ -253,7 +253,13 @@ async def test_registration_and_graceful_shutdown_without_socket(monkeypatch):
 
         def add_registered_method_handlers(self, service, handlers):
             assert service == "mathagent.python_capabilities.v1.PythonCapabilitiesV1"
-            assert set(handlers) == {"ListImportJobs", "GetImportJob", "GetImportBatch"}
+            assert set(handlers) == {
+                "ListImportJobs",
+                "GetImportJob",
+                "GetImportBatch",
+                "SubmitZjwBatch",
+                "CancelImportDiscovery",
+            }
             events.append("registered")
 
         def add_insecure_port(self, bind):

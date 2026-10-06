@@ -10,6 +10,7 @@ import com.mathagent.contracts.pythoncapabilities.v1.JobKey;
 import com.mathagent.contracts.pythoncapabilities.v1.ListImportJobsRequest;
 import com.mathagent.contracts.pythoncapabilities.v1.ListImportJobsResponse;
 import com.mathagent.contracts.pythoncapabilities.v1.PythonCapabilitiesV1Grpc;
+import com.mathagent.contracts.pythoncapabilities.v1.SubmitZjwBatchRequest;
 import com.mathagent.contracts.pythoncapabilities.v1.ZjwBatchView;
 import io.grpc.ManagedChannel;
 import io.grpc.ManagedChannelBuilder;
@@ -74,6 +75,24 @@ public final class PythonCapabilitiesClient implements AutoCloseable {
   /** 只读调用 get_import_batch，返回原始响应，由调用方负责投影。 */
   public ZjwBatchView getImportBatch(RpcCallContext context, BatchKey request) {
     ZjwBatchView view = call(context, prepared -> prepared.getImportBatch(request));
+    requireSize(view.getSerializedSize(), context);
+    return view;
+  }
+
+  /**
+   * 提交组卷网发现批次；**非幂等**。
+   *
+   * <p>通道已 `disableRetry()`：响应丢失时不得自动重放，重放会创建第二个批次。
+   */
+  public ZjwBatchView submitZjwBatch(RpcCallContext context, SubmitZjwBatchRequest request) {
+    ZjwBatchView view = call(context, prepared -> prepared.submitZjwBatch(request));
+    requireSize(view.getSerializedSize(), context);
+    return view;
+  }
+
+  /** 请求取消批次发现；幂等由 Python 侧按批次状态判定，客户端不重试。 */
+  public ZjwBatchView cancelImportDiscovery(RpcCallContext context, BatchKey request) {
+    ZjwBatchView view = call(context, prepared -> prepared.cancelImportDiscovery(request));
     requireSize(view.getSerializedSize(), context);
     return view;
   }

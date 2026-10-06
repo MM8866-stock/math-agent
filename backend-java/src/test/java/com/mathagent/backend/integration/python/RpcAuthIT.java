@@ -207,13 +207,20 @@ class RpcAuthIT {
   }
 
   @Test
-  void onlyTheReadMethodsAreServed() {
+  void onlyTheRegisteredMethodsAreServed() {
     List<String> published =
         PythonCapabilitiesV1Grpc.getServiceDescriptor().getMethods().stream()
             .map(MethodDescriptor::getBareMethodName)
             .sorted()
             .toList();
-    assertEquals(List.of("GetImportBatch", "GetImportJob", "ListImportJobs"), published);
+    assertEquals(
+        List.of(
+            "CancelImportDiscovery",
+            "GetImportBatch",
+            "GetImportJob",
+            "ListImportJobs",
+            "SubmitZjwBatch"),
+        published);
     // 真实调用一个未注册的写/控制方法名：服务端必须回 UNIMPLEMENTED。
     MethodDescriptor<JobKey, ImportJobView> unknown =
         MethodDescriptor.<JobKey, ImportJobView>newBuilder()

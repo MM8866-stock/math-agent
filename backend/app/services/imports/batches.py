@@ -5,12 +5,14 @@ HTTP 与 RPC 共用同一份投影：批次的字段一旦分叉，两端就会�
 """
 
 import uuid
+from datetime import datetime, timezone
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.identity import Identity, UserRole
-from app.models import ImportBatch
+from app.models import ImportBatch, ImportBatchDiscoveryStatus
+from app.services.audit import append_audit_event
 from app.utils.errors import BusinessError, ErrorCode
 
 # 发现仍在推进的状态；不在这三个里的批次已经终态，取消没有意义。
@@ -44,4 +46,101 @@ async def visible_batch(db: AsyncSession, batch_id: uuid.UUID, *, identity: Iden
         identity.role is not UserRole.admin and batch.created_by != identity.user_id
     ):
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Import batch not found")
+    return batch
+
+
+async def request_discovery_cancel(
+    db: AsyncSession, batch_id: uuid.UUID, *, identity: Identity
+) -> ImportBatch:
+    """请求取消批次发现并返回取消后的批次。
+
+    HTTP 与 RPC 共用这一份实现：取消是写操作，两端的权限判定、终态判定与乐观并发处理
+    必须完全一致，否则同一个批次会因入口不同而得到不同结果。
+
+    `paused` 与 `pending`/`running` 分支不同：暂停中的批次直接转终态 `cancelled`，
+    运行中的只置 `cancel_requested`，由发现任务自己收尾。
+    """
+
+    row = (
+        await db.execute(
+            select(ImportBatch.created_by, ImportBatch.discovery_status).where(
+                ImportBatch.id == batch_id
+            )
+        )
+    ).one_or_none()
+    if row is None:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Import batch not found")
+    if identity.role is not UserRole.admin and row.created_by != identity.user_id:
+        raise BusinessError(
+            ErrorCode.PERMISSION_DENIED,
+            "Only the batch creator or an administrator may cancel discovery",
+        )
+    active_statuses = {
+        ImportBatchDiscoveryStatus.pending,
+        ImportBatchDiscoveryStatus.running,
+        ImportBatchDiscoveryStatus.paused,
+    }
+    if row.discovery_status not in active_statuses:
+        raise BusinessError(
+            ErrorCode.IDEMPOTENCY_CONFLICT,
+            f"Discovery is already terminal: {row.discovery_status.value}",
+        )
+    now = datetime.now(timezone.utc)
+    if row.discovery_status is ImportBatchDiscoveryStatus.paused:
+        batch = await db.scalar(
+            update(ImportBatch)
+            .where(
+                ImportBatch.id == batch_id,
+                ImportBatch.discovery_status == ImportBatchDiscoveryStatus.paused,
+            )
+            .values(
+                cancel_requested=True,
+                discovery_status=ImportBatchDiscoveryStatus.cancelled,
+                discovery_run_token=None,
+                discovery_lease_expires_at=None,
+                error_summary={
+                    "reason": "cancel_requested",
+                    "cancelled_at": now.isoformat(),
+                },
+                updated_at=now,
+                version=ImportBatch.version + 1,
+            )
+            .returning(ImportBatch)
+        )
+        if batch is not None:
+            await append_audit_event(
+                db,
+                entity_type="import_batch",
+                entity_id=batch_id,
+                action="import.zjw_discovery_cancelled",
+                actor=identity,
+                reason="cancel_requested",
+                evidence={"previous_status": "paused", "completed_at": now},
+            )
+    else:
+        batch = await db.scalar(
+            update(ImportBatch)
+            .where(
+                ImportBatch.id == batch_id,
+                ImportBatch.discovery_status.in_({
+                    ImportBatchDiscoveryStatus.pending,
+                    ImportBatchDiscoveryStatus.running,
+                }),
+            )
+            .values(
+                cancel_requested=True,
+                updated_at=now,
+                version=ImportBatch.version + 1,
+            )
+            .returning(ImportBatch)
+        )
+    if batch is None:
+        current_status = await db.scalar(
+            select(ImportBatch.discovery_status).where(ImportBatch.id == batch_id)
+        )
+        raise BusinessError(
+            ErrorCode.IDEMPOTENCY_CONFLICT,
+            f"Discovery is already terminal: {current_status.value}",
+        )
+    await db.commit()
     return batch

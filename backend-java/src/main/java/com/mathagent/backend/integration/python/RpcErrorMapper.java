@@ -131,7 +131,20 @@ public final class RpcErrorMapper {
           Map.entry("RPC_CANCELLED", Status.Code.CANCELLED),
           Map.entry("RPC_PROTOCOL_ERROR", Status.Code.DATA_LOSS));
 
-  /** 已启用的只读方法可达的审定消息；其余 fail closed。与 Python 的 SAFE_READ_MESSAGES 同步。 */
+  /**
+   * 终态判定把当前状态拼进文案（`Discovery is already terminal: <status>`），无法整串白名单。
+   *
+   * <p>只放行这一个前缀且后缀必须是已知状态值，其余仍 fail closed。
+   */
+  private static boolean terminalConflict(String message) {
+    if (!message.startsWith(TERMINAL_PREFIX)) return false;
+    return TERMINAL_STATUSES.contains(message.substring(TERMINAL_PREFIX.length()));
+  }
+
+  private static final String TERMINAL_PREFIX = "Discovery is already terminal: ";
+  private static final Set<String> TERMINAL_STATUSES = Set.of("completed", "failed", "cancelled");
+
+  /** 已启用的方法可达的审定消息；其余 fail closed。与 Python 的 SAFE_READ_MESSAGES 同步。 */
   private static final Set<String> SAFE_MESSAGES =
       Set.of(
           "Import job not found",
@@ -150,6 +163,9 @@ public final class RpcErrorMapper {
           "Invalid import query",
           "Invalid batch_id",
           "Import batch not found",
+          "Invalid zjw batch request",
+          "URL query contains forbidden credential fields",
+          "Only the batch creator or an administrator may cancel discovery",
           "Invalid job_id",
           "Request could not be completed");
 
@@ -230,7 +246,9 @@ public final class RpcErrorMapper {
       throw new IllegalArgumentException("RPC_ERROR_MISMATCH");
     }
     String message = detail.getMessage();
-    if (!SAFE_MESSAGES.contains(message) && !message.equals(RPC_MESSAGES.get(code))) {
+    if (!SAFE_MESSAGES.contains(message)
+        && !message.equals(RPC_MESSAGES.get(code))
+        && !terminalConflict(message)) {
       throw new IllegalArgumentException("RPC_ERROR_MESSAGE");
     }
     if (detail.getRequestId().getStateCase() == NullableString.StateCase.STATE_NOT_SET) {
