@@ -124,6 +124,14 @@ binding is required before creating an import job'` —— **502 只是这条业
 `dbg/project/target/failsafe-reports/*.txt` 看断言差异。
 缺任何一个都会白跑一整轮：本会话在「成功删除」「成功重试」上各绕了数轮。
 
+**成功重处理：已推进到的位置（2026-10-06，改动已回退）**：
+- legacy 任务（如夹具的成功任务）走 `require_active_split_model`，夹具无绑定 → `MODEL_NOT_CONFIGURED`；
+- 改用 **ZJW 任务**（`_create_zjw_reprocess` 不需要绑定）后，错误变成
+  **400 `VALIDATION_ERROR`**（文案被 fail-closed）。**下一步**：照预览那次的做法，
+  临时在 `app/rpc/server.py` 的兜底 `except` 加堆栈打印（定位后撤掉，RPC 服务刻意不记录异常），
+  一次即可看到 `_create_zjw_reprocess` 里缺什么；
+- 注意用例顺序：重试会把该任务改成 queued，因此**重处理要排在重试之前**。
+
 **验收缺口现状（2026-10-06 更新）**：已关闭 **409 终态分支**、**成功删除**、
 **成功重试**、**原页预览成功渲染**；隔离 `rpc-tests` **40/40**。
 **只剩一处**：成功重处理 —— 与预览共用同一份标准 PDF 素材（`processing_artifacts`
