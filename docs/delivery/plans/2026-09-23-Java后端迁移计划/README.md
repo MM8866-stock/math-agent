@@ -124,6 +124,13 @@ binding is required before creating an import job'` —— **502 只是这条业
 `dbg/project/target/failsafe-reports/*.txt` 看断言差异。
 缺任何一个都会白跑一整轮：本会话在「成功删除」「成功重试」上各绕了数轮。
 
+**成功重处理：真因已定位到文案（2026-10-06，改动已回退）**：用 ZJW 任务后 400 的
+被拒文案是 **`逐题重新识别缺少有效来源地址`** —— `_create_zjw_reprocess` 要求来源试卷
+带 `source_url`，而夹具的 `PAPER_INSERT` 不写这一列。
+**下一步**：在夹具里给那张试卷补 `source_url`（`UPDATE papers SET source_url=...`，
+注意 `readback` 不比对这一列，所以无需改断言），再把重处理用例排在重试用例之前
+（重试会把任务改成 queued，重处理要求终态）。改动已回退。
+
 **成功重处理：已推进到的位置（2026-10-06，改动已回退）**：
 - legacy 任务（如夹具的成功任务）走 `require_active_split_model`，夹具无绑定 → `MODEL_NOT_CONFIGURED`；
 - 改用 **ZJW 任务**（`_create_zjw_reprocess` 不需要绑定）后，错误变成
