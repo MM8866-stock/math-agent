@@ -3,14 +3,11 @@
 import { readdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
 
+import { forbiddenMarkers } from './client-bundle-markers.mjs'
+
 
 const staticRoot = path.resolve('.next/static')
-const forbidden = [
-  '127.0.0.1:8000',
-  'BACKEND_INTERNAL_URL',
-  'resolveBackendInternalUrl',
-  'buildApiRewriteDestination',
-]
+const forbidden = forbiddenMarkers(process.env)
 
 const files = await walk(staticRoot)
 const violations = []
