@@ -124,6 +124,20 @@ binding is required before creating an import job'` —— **502 只是这条业
 `dbg/project/target/failsafe-reports/*.txt` 看断言差异。
 缺任何一个都会白跑一整轮：本会话在「成功删除」「成功重试」上各绕了数轮。
 
+**成功重处理：已查明真实依赖（2026-10-06，读实现得出）**：
+`_create_zjw_reprocess`（`reprocessing.py:347`）要求两件事，且**都不是加一列能解决的**：
+
+1. `paper.source_provider == "zjw"` **且** `parent.stage_inputs["source_url"]` 是字符串
+   —— 夹具的 `PAPER_INSERT` 写的是 `local_upload`，而改它会牵动
+   `readback` 的 source_provider 断言与 `bySource` 过滤用例；
+2. **无条件** `await freeze_embedding_binding_snapshot(db)`
+   —— **需要一条 active 的向量绑定**，`stage1-rpc-v1` 完全没有。
+
+**所以成功重处理的前提是给该夹具补模型绑定行**（provider + model + binding），
+这与「成功重试」当初的 legacy 路径是同一个要求。**建议**：把这三行做成夹具里
+一组可选的 `model_binding` 段落，供重试/重处理共用；或直接接受该缺口，
+在报告里如实登记为「需带模型绑定的 RPC 夹具」。
+
 **成功重处理的下一步（2026-10-06 收尾时的状态）**：被拒文案是
 `逐题重新识别缺少有效来源地址`。已试过给 `papers.source_url` 与 `import_jobs.source_url`
 补值（前者 `readback` 不比对、后者 `JOB_INSERT` 无该列，用 UPDATE 补），**仍报同一条**。
