@@ -129,6 +129,15 @@ binding is required before creating an import job'` —— **502 只是这条业
 `dbg/project/target/failsafe-reports/*.txt` 看断言差异。
 缺任何一个都会白跑一整轮：本会话在「成功删除」「成功重试」上各绕了数轮。
 
+**成功重处理：夹具已能带三条绑定种入（2026-10-06，改动已回退）**：
+`thinking_levels` 用 `json.dumps(["off"])`、`default_thinking_level="off"`、
+视觉模型 `supports_images=True`、三条绑定（embedding / layout / vision）都用
+`model_seed` 的 INSERT 且 jsonb 参数走 `json.dumps` —— **`create` 已通过**。
+IT 侧用例与连带断言（`bySource` 3→2、legacy 重试期望改 400）也已写好，
+**但运行仍失败，且没取到 failsafe 报告** —— 因为 `create.json` 是旧的，
+`copy.sh` 拿错 run_id。**下次务必让 `create` 的输出写进 `create.json`**
+（即用 `run.sh` 那样 `> create.json`），否则取不到断言差异。
+
 **成功重处理：识别绑定这一关的要点（2026-10-06，读源码得出，改动已回退）**：
 `RECOGNITION_MODEL_UNAVAILABLE` 来自 `refresh_region_selection` 对 ZJW 分支要求的
 `question_layout`（images=False）与 `question_extract_vision`（images=True）两条绑定。
