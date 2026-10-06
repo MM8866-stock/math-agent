@@ -55,24 +55,26 @@ https:443 端点（且证书被 JVM 信任）**，即计划里说的「真实外
 在拿到授权之前不得声称这些路由已验收；失败路径覆盖的正是真正的风险面（SSRF 守卫、
 DNS 解析、连接、响应判定），另有 `PinnedHttpsClientTest` 等单测覆盖客户端的成功收发。
 
-J3-2 的 `today`/`7d`/`30d` 相对窗口与按月分桶仍未验（夹具时间戳写死，需要跨 60 天的夹具）。
+J3-2 的 `today`/`7d`/`30d` 相对窗口与按月分桶仍未验（夹具时间戳写死，需要跨 60 天的夹具；**执行者可自建，不算授权项**）。
+
+**完整的待授权/待拍板清单**（9 项，逐条回仓库取证）见[切换就绪核对单](../../reports/2026-10-06-切换就绪核对-前端调用与Java路由覆盖.md) §当前的就绪状态——除上面两条外还包括：迁移分支与 main 已分叉（main 领先 54 个提交、schema head 是 `0038_import_batch_items`，一旦集成按 0037 批的基线立刻作废）、H1～H3 元数据分支是否纳入（与 main 的 0038 同挂 0037，合并会双 head）、真实登录身份验收（本机 `AUTH_BYPASS_FOR_TEST=1`，403 路径无法验证）、保留期维护任务的真实 DELETE（需维护库角色）、开发库遗留的测试单价与 append-only 明细。此处不重复。
 
 **Java 侧 HTTP 契约对照（parity compare）仍未跑通**：工具 README 记的那个身份闸门阻塞已过期
 （随 `40dbc654` 修好），本轮实测发现并修掉了另一个真实缺陷——同一 runtime 换夹具 profile 的
 prepare 必失败（`7babb759`，修复后连续三次换 profile 的 prepare 全 OK）。但对照本身仍过不了：
 已批准基线的 `fingerprints.schema_heads` 钉在 `0036_question_figure_role`，仓库已是
 `0037_model_usage_cost`，该字段逐字段严格比对且与 target 无关，所以任何一侧的 compare 都过不了。
-**重新录制候选后必须人工批准新基线**，不能由执行者自行批准。**候选已按当前 HEAD 录好**（6 个 scope 共 35 份，全部在 `0037_model_usage_cost` 上；两个 rpc scope 的 `PREPARE_FAILED` 已定位并修好，但它们的用例期望 `$.total` 仍是 2、实际已是 3，属过期用例，需决策），人工那一步只剩「审阅 + 改 `state`/`approval`」。详见
+**重新录制候选后必须人工批准新基线**，不能由执行者自行批准。**候选已按当前 HEAD 录好**（9 个 scope 共 37 份，全部在 `0037_model_usage_cost` 上；两个 rpc scope 的 `PREPARE_FAILED` 已定位并修好，其过期用例已按仓库既定做法新建 `stage1-rpc-v3` 处理——不动 v1/v2 与历史基线，录得 2 PASS / 0 DIFF），人工那一步只剩「审阅 + 改 `state`/`approval`」。详见
 [Java 侧 HTTP 契约对照阻塞排查](../../reports/2026-10-06-Java侧HTTP契约对照阻塞排查.md)。
 
 ### 1.2 前端 `/imports` 调用的覆盖情况（2026-10-06 重新核对）
 
-`frontend/src/lib/api/imports.ts` 有 **19** 条 `/imports…` 调用，Java 覆盖 **12** 条，
+`frontend/src/lib/api/imports.ts` 有 **19** 条 `/imports…` 调用，Java 覆盖 **13** 条，
 **7 条**属于范围外或死调用：
 
 | | 路由 |
 |---|---|
-| Java 覆盖（12） | `/imports`、`/imports/{jobId}`（含 DELETE）、`cancel`、`retry`、`reprocess`、`pages/{pageNo}/preview`、`batches/{batchId}`、`batches/{batchId}/cancel-discovery`、`recognition-options`、`zjw-batches`、`regions/{questionKey}/preview`、`bundles/{questionKey}/{resource}`（`resource` ∈ `pdf` / `figures/{id}` / `images/{id}`） |
+| Java 覆盖（13） | `/imports`、`/imports/{jobId}`（含 DELETE）、`cancel`、`retry`、`reprocess`、`pages/{pageNo}/preview`、`batches/{batchId}`、`batches/{batchId}/cancel-discovery`、`recognition-options`、`zjw-batches`、`regions/{questionKey}/preview`、`bundles/{questionKey}/{resource}`（`resource` ∈ `pdf` / `figures/{id}` / `images/{id}`） |
 | 范围外（6） | `/imports/file`（上传）、`/imports/{jobId}/regions`、`regions/confirm`、`regions/reopen`、`recognition-evaluation`、`recognition-evaluation/{questionKey}/evaluation` |
 | 死调用（1） | `/imports/split-options` —— **Python 也没有这条路由**，属既有死调用，不是缺口 |
 
