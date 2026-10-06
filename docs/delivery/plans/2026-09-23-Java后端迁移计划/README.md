@@ -50,7 +50,15 @@ Java 覆盖 13 条、范围外 6 条（上传、区域确认/裁剪、识别实�
    打印语句在 `json.loads` **之前**，所以「打印了 4095 却 REFUSED」只说明
    **失败发生在 `json.loads` 之后的 `execute(request)` 里**，不是解析失败 ——
    先前看到的 `JSONDecodeError` 来自另一次调用（夹具探针那一路）。
-   **已定位到具体一步**：给 worker 兜底 `except` 加 traceback 后，栈是
+   **最终结论（推翻了我自己前面全部的「环境/投递」猜测）**：worker 的
+   `TEST_JAVA_WORKER_REFUSED` + runner 的 `TEST_DOCKER_COMMAND` **是 IT 失败时的正常信号**，
+   不是故障 —— `reports()` 要求零失败，任何一条 IT 红都会走到这条路。
+   **真正的失败一直在 `failsafe-reports/*.txt` 里**，那里直接写着断言差异。
+   **排查 RPC IT 红灯的正确顺序：先 `docker cp <java>:/test-storage/java-it-debug/...`（需临时加
+   一份私有目录拷贝）或直接读 failsafe 报告，不要先怀疑 stdin / 源码指纹 / 磁盘。**
+   本轮我在错误方向上花了大量余量，教训记在这里。
+
+   历史记录（供参考，均已被推翻）：给 worker 兜底 `except` 加 traceback 后，栈是
    `execute` → **`test_java_worker.py:197  result['suites'] = reports(...)`** → `json.loads` 读到空文件。
    也就是说 **maven 的 IT 阶段跑完后，worker 校验 failsafe 报告那一步炸了**，
    与 stdin、源码指纹都无关（先前两个猜想再次被排除）。
