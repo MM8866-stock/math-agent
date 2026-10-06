@@ -124,6 +124,14 @@ binding is required before creating an import job'` —— **502 只是这条业
 `dbg/project/target/failsafe-reports/*.txt` 看断言差异。
 缺任何一个都会白跑一整轮：本会话在「成功删除」「成功重试」上各绕了数轮。
 
+**成功重处理的下一步（2026-10-06 收尾时的状态）**：被拒文案是
+`逐题重新识别缺少有效来源地址`。已试过给 `papers.source_url` 与 `import_jobs.source_url`
+补值（前者 `readback` 不比对、后者 `JOB_INSERT` 无该列，用 UPDATE 补），**仍报同一条**。
+**所以那条校验读的既不是这两列** —— 下一步先读 `_create_zjw_reprocess` 的实现
+（`services/imports/reprocessing.py`），看它到底从哪里取来源地址，再改夹具。
+**不要再猜列名**（这一处我已猜错三次：`papers.standard_file_id`、`papers.source_url`、
+`import_jobs.source_url`）。
+
 **成功重处理：真因已定位到文案（2026-10-06，改动已回退）**：用 ZJW 任务后 400 的
 被拒文案是 **`逐题重新识别缺少有效来源地址`** —— `_create_zjw_reprocess` 要求来源试卷
 带 `source_url`，而夹具的 `PAPER_INSERT` 不写这一列。
