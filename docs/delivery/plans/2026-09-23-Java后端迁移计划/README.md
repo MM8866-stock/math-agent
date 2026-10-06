@@ -22,6 +22,25 @@ Java 覆盖 13 条、范围外 6 条（上传、区域确认/裁剪、识别实�
 **下一步是 J4**（隔离集成、停机演练、备份恢复验证、部署步骤与受控切换）。
 **切换本身是部署参数**（`BACKEND_INTERNAL_URL` 指向 Java），不是前端代码改动。
 
+**原页预览的夹具需求已查清（2026-10-06，纠正了我先前两次的错误配方）**：
+`page_preview` 走的 `_read_standard_pdf`（`services/imports/stages/layout.py:709`）
+**不看 `papers.standard_file_id`**，而是：
+
+1. `job.stage_outputs["preparing_pdf"]["artifact_id"]` → `processing_artifacts` 行；
+2. 该行的 `file_id` → `files` 行，且 `artifact.checksum == file.sha256`；
+3. 再从 storage 读该文件的字节，并核对 sha256。
+
+任一缺失就抛 `ImportStageError("STANDARD_PDF_MISSING", "标准 PDF 不存在")`，
+文案未进白名单 → **fail-closed 成 502**（这就是预览 502 的真因）。
+
+**所以正确的夹具改动是**：给目标 job 写 `stage_outputs={"preparing_pdf":{"artifact_id": ...}}`、
+插一行 `processing_artifacts`（含 `file_id`/`checksum`）与 `files` 行，
+storage 里放 `parity/fixed.pdf`。**我先前改的 `papers.standard_file_id` 与 `content_hash`
+是无关的**（可保留也可撤），`JOB_INSERT` 也要加 `stage_outputs` 列。
+
+另外已本地验证：`render_page_preview(build_pdf(), 1)` 返回 4108 字节的 PNG，
+**页码是 1 基**（0 抛 `CropError: 预览页码无效`）。
+
 **更正：上一条把 MODEL_NOT_CONFIGURED 归给预览是错的（2026-10-06 复核）**：
 - `region_review.page_preview` **不调用** `freeze_embedding_binding_snapshot`
   （它只做 `_job_for_actor` → `_read_standard_pdf` → `render_page_preview`）；
