@@ -295,10 +295,10 @@ def _seed_java(docker, state, credentials):
 def _seed_rpc(docker, state, credentials):
     """S1-05 只读 RPC 前态：所有者写入，应用只读角色仍是 SELECT。"""
     code = ("import sys,json;sys.path.insert(0,'/workspace');"
-            "import psycopg2;from tools.migration_parity import rpc_seed;"
+            "from pathlib import Path;import psycopg2;from tools.migration_parity import rpc_seed;"
             "password=json.load(sys.stdin)['password'];"
             "c=psycopg2.connect(host='pg',dbname='questionbank_java_test',user='test_java',password=password);"
-            "rpc_seed.seed(c,rpc_seed.fixture());c.close();"
+            "rpc_seed.seed(c,Path('/test-storage'),rpc_seed.fixture());c.close();"
             "c=psycopg2.connect(host='pg',dbname='questionbank_java_test',user='test_java',password=password);"
             "print(json.dumps(rpc_seed.readback(c,rpc_seed.fixture())));c.close()")
     return json.loads(docker.call(['exec', '-i', state['bindings']['java']['id'], 'python', '-I', '-B', '-c', code],

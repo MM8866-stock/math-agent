@@ -43,6 +43,11 @@
         "pipeline_version": "legacy_markdown",
         "review_mode": "manual"
       },
+      "stage_outputs": {
+        "preparing_pdf": {
+          "artifact_id": "80000000-0000-0000-0000-0000000000a1"
+        }
+      },
       "current_result": true
     },
     {
@@ -68,6 +73,7 @@
         "source_edition": "2026-01",
         "recognition_mode": "mineru_ocr"
       },
+      "stage_outputs": {},
       "current_result": true
     },
     {
@@ -93,6 +99,7 @@
       "stage_inputs": {
         "pipeline_version": "mineru-region-v1"
       },
+      "stage_outputs": {},
       "current_result": false
     },
     {
@@ -113,6 +120,7 @@
       "stage_inputs": {
         "pipeline_version": "zjw-question-llm-v1"
       },
+      "stage_outputs": {},
       "current_result": false
     },
     {
@@ -138,6 +146,7 @@
         },
         "source_edition": "student"
       },
+      "stage_outputs": {},
       "current_result": false
     }
   ],
@@ -150,5 +159,13 @@
       "actor_user_id": "00000000-0000-0000-0000-000000000002",
       "actor_role": "user"
     }
-  ]
+  ],
+  "standard_pdf": {
+    "id": "80000000-0000-0000-0000-000000000001",
+    "storage_key": "uploads/fixed.pdf",
+    "filename": "parity-fixed.pdf",
+    "paper_id": "70000000-0000-0000-0000-000000000001",
+    "job_id": "50000000-0000-0000-0000-000000000001",
+    "artifact_id": "80000000-0000-0000-0000-0000000000a1"
+  }
 }

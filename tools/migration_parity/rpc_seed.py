@@ -5,11 +5,13 @@
 私有任务属于另一用户且不是所在试卷的当前结果，用于验证真实可见性。
 """
 import hashlib
+import hashlib
 import json
 import re
 from pathlib import Path
 
 from .format import canonical_bytes, loads_strict
+from . import env_seed
 from .model import ToolError
 
 PROFILE = "stage1-rpc-v1"
@@ -36,8 +38,8 @@ BATCH_INSERT = ("INSERT INTO import_batches (id, created_by, source, input_paylo
                 "VALUES (%s, %s, 'local_upload', '{}', %s, %s, %s)")
 JOB_INSERT = ("INSERT INTO import_jobs (id, batch_id, paper_id, job_type, status, current_stage, "
               "progress, error_code, cancel_requested, retry_count, stage_states, stage_inputs, "
-              "started_at, finished_at, created_at, updated_at) "
-              "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)")
+              "stage_outputs, started_at, finished_at, created_at, updated_at) "
+              "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)")
 AUDIT_INSERT = ("INSERT INTO audit_events (id, entity_type, entity_id, action, actor_user_id, "
                 "actor_role, created_at) VALUES (%s, %s, %s, %s, %s, %s, %s)")
 
@@ -62,7 +64,8 @@ def _checked_time(value, code="INVALID_FIXTURE"):
 def checked(value):
     """严格校验固定前态；任何字段漂移都拒绝执行。"""
     if (type(value) is not dict
-            or set(value) != {"fixture_set", "created_at", "identities", "batches", "jobs", "audit"}
+            or set(value) != {"fixture_set", "created_at", "identities", "batches", "jobs",
+                              "audit", "standard_pdf"}
             or value["fixture_set"] != PROFILE):
         raise ToolError("INVALID_FIXTURE")
     _checked_time(value["created_at"])
@@ -89,7 +92,7 @@ def checked(value):
     job_ids, paper_ids, current = set(), set(), []
     keys = {"id", "paper_id", "paper_title", "batch_id", "job_type", "status", "stage", "progress",
             "error_code", "started_at", "finished_at", "retry_count", "cancel_requested",
-            "stage_states", "stage_inputs", "current_result"}
+            "stage_states", "stage_inputs", "stage_outputs", "current_result"}
     for job in jobs:
         if type(job) is not dict or set(job) != keys:
             raise ToolError("INVALID_FIXTURE")
@@ -154,10 +157,11 @@ def identity(cursor):
         raise ToolError("WRONG_DATABASE")
 
 
-def seed(connection, value):
+def seed(connection, storage, value):
     """校验前态后在空库按顺序写入批次、论文、作业与审计行。"""
     value = checked(value)
     created = value["created_at"]
+    pdf_spec = value["standard_pdf"]
     try:
         with connection.cursor() as cursor:
             identity(cursor)
@@ -174,12 +178,29 @@ def seed(connection, value):
                     job["id"], job["batch_id"], job["paper_id"], job["job_type"], job["status"],
                     job["stage"], job["progress"], job["error_code"], job["cancel_requested"],
                     job["retry_count"], json.dumps(job["stage_states"]),
-                    json.dumps(job["stage_inputs"]), job["started_at"], job["finished_at"],
+                    json.dumps(job["stage_inputs"]), json.dumps(job["stage_outputs"]),
+                    job["started_at"], job["finished_at"],
                     created, created))
                 if job["current_result"]:
                     cursor.execute(
                         "UPDATE papers SET current_result_job_id=%s, created_by_job_id=%s WHERE id=%s",
                         (job["id"], job["id"], job["paper_id"]))
+            pdf = env_seed.build_pdf()
+            digest = hashlib.sha256(pdf).hexdigest()
+            # 应用侧的 _open_file_record 要求 storage_key 形如 uploads/<name>，
+            # 而 env_seed._location 只接受它自己的 STORAGE_KEY —— 这里直接落盘。
+            parent = Path(storage) / "uploads"
+            parent.mkdir(mode=0o700, exist_ok=True)
+            path = parent / pdf_spec["storage_key"].split("/", 1)[1]
+            with path.open('wb') as output:
+                output.write(pdf)
+            cursor.execute(env_seed.FILE_INSERT, (pdf_spec["id"], pdf_spec["storage_key"],
+                                                  pdf_spec["filename"], len(pdf), digest, created))
+            cursor.execute(
+                "INSERT INTO processing_artifacts(id, import_job_id, file_id, stage, artifact_type,"
+                " artifact_version, checksum, metadata, created_at)"
+                " VALUES (%s, %s, %s, 'preparing_pdf', 'standard_pdf', '1', %s, NULL, %s)",
+                (pdf_spec["artifact_id"], pdf_spec["job_id"], pdf_spec["id"], digest, created))
             for entry in value["audit"]:
                 cursor.execute(AUDIT_INSERT, (entry["id"], entry["entity_type"], entry["entity_id"],
                                               entry["action"], entry["actor_user_id"],
@@ -215,6 +236,7 @@ def readback(connection, value):
     """独立 SELECT 后对照固定前态；只有实际值进入指纹。"""
     value = checked(value)
     created = value["created_at"]
+    pdf_spec = value["standard_pdf"]
     with connection.cursor() as cursor:
         identity(cursor)
         cursor.execute("SELECT version_num FROM alembic_version ORDER BY version_num")

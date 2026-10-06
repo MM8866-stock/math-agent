@@ -729,6 +729,19 @@ class PythonCapabilitiesIT {
   @Test
   @Order(24)
   void pagePreviewRoutesAndValidatesParameters() throws Exception {
+    var rendered =
+        RpcTestSupport.binary(
+            "/api/v1/imports/" + RpcTestSupport.JOB_SUCCEEDED + "/pages/1/preview",
+            RpcTestSupport.bearer(RpcTestSupport.userToken()),
+            "req-page-ok");
+    assertEquals(200, rendered.statusCode(), new String(rendered.body(), StandardCharsets.UTF_8));
+    assertTrue(
+        rendered.headers().firstValue("content-type").orElse("").startsWith("image/png"),
+        rendered.headers().map().toString());
+    byte[] bytes = rendered.body();
+    assertTrue(bytes.length > 8, "len=" + bytes.length);
+    assertEquals((byte) 0x89, bytes[0]);
+
     RpcTestSupport.Response missing =
         request(
             "/api/v1/imports/" + RpcTestSupport.MISSING_JOB + "/pages/0/preview",

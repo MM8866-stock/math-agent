@@ -167,6 +167,15 @@ final class RpcTestSupport {
     return new Response(response.statusCode(), response.body(), headers);
   }
 
+  /** 发起真实 GET 并取原始字节，用于图片等二进制响应。 */
+  static HttpResponse<byte[]> binary(String path, String bearer, String requestId)
+      throws Exception {
+    var builder = HttpRequest.newBuilder(URI.create(ORIGIN + path)).timeout(Duration.ofSeconds(20));
+    if (bearer != null) builder.header("Authorization", bearer);
+    if (requestId != null) builder.header("X-Request-ID", requestId);
+    return CLIENT.send(builder.GET().build(), HttpResponse.BodyHandlers.ofByteArray());
+  }
+
   /** 给令牌加上 Bearer 前缀。 */
   static String bearer(String token) {
     return "Bearer " + token;

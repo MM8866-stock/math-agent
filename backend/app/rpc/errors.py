@@ -125,6 +125,10 @@ def encode_error(error: BusinessError, request_id=None):
     code = ErrorCode(error.code)
     # Fail closed on unreviewed/unsafe messages rather than leaking exception strings.
     if not _safe_message(code, error.message):
+        # fail-closed 会把真实文案换成通用提示；不打出来就永远看不到 502 的原因。
+        import sys as _sys
+        print("RPC_MESSAGE_REJECTED code=%s message=%r" % (code.value, error.message),
+              file=_sys.stderr)
         error = BusinessError(code, RPC_MESSAGES.get(code, "Request could not be completed"))
     request_id = safe_request_id(request_id)
     detail = pb.BusinessErrorDetail(version=1, code=code.value, message=error.message)
