@@ -1,0 +1,18 @@
+# J4 备份恢复验证：原始输出（2026-10-06）
+
+隔离 runtime: `mathagent-test-9b5d912b246d`（专属 PostgreSQL，非日常库）
+```
+=== 备份 ===
+-rw-r--r-- 1 root root 304679 Oct  6 07:46 /tmp/backup.dump
+=== 恢复到另一个库 ===
+RESTORE_OK
+=== 判据：迁移版本与关键表计数 ===
+0037_model_usage_cost
+0037_model_usage_cost
+3
+3
+0
+0
+=== 清理恢复库 ===
+CLEANED
+```
