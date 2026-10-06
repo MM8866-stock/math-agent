@@ -15,6 +15,7 @@ from .model import ToolError
 PROFILE = "stage1-rpc-v1"
 TABLES = ("papers", "import_batches", "import_jobs", "audit_events")
 JOB_TYPES = ("initial_import", "reparse", "resplit")
+DISCOVERY_STATUSES = ('pending', 'running', 'paused', 'completed', 'failed', 'cancelled')
 STATUSES = ("queued", "running", "succeeded", "failed", "cancelled", "skipped_duplicate",
             "result_deleted", "awaiting_region_review")
 STAGES = ("preparing_pdf", "mineru", "splitting", "embedding", "deduplicating", "routing",
@@ -30,8 +31,9 @@ PROGRESS = re.compile(r"0\.[0-9]{4}|1\.0000")
 
 PAPER_INSERT = ("INSERT INTO papers (id, paper_title, source_provider, subject, version, "
                 "created_at, updated_at) VALUES (%s, %s, 'local_upload', 'math', 1, %s, %s)")
-BATCH_INSERT = ("INSERT INTO import_batches (id, created_by, source, input_payload, created_at, "
-                "updated_at) VALUES (%s, %s, 'local_upload', '{}', %s, %s)")
+BATCH_INSERT = ("INSERT INTO import_batches (id, created_by, source, input_payload, "
+                "discovery_status, created_at, updated_at) "
+                "VALUES (%s, %s, 'local_upload', '{}', %s, %s, %s)")
 JOB_INSERT = ("INSERT INTO import_jobs (id, batch_id, paper_id, job_type, status, current_stage, "
               "progress, error_code, cancel_requested, retry_count, stage_states, stage_inputs, "
               "started_at, finished_at, created_at, updated_at) "
@@ -69,13 +71,15 @@ def checked(value):
             or len({_checked_uuid(item) for item in identities.values()}) != 3):
         raise ToolError("INVALID_FIXTURE")
     batches, jobs, audit = value["batches"], value["jobs"], value["audit"]
-    if type(batches) is not list or len(batches) != 2 or type(jobs) is not list or len(jobs) != 3:
+    if type(batches) is not list or len(batches) != 3 or type(jobs) is not list or len(jobs) != 3:
         raise ToolError("INVALID_FIXTURE")
     if type(audit) is not list or len(audit) != 1:
         raise ToolError("INVALID_FIXTURE")
     batch_ids = set()
     for batch in batches:
-        if (type(batch) is not dict or set(batch) != {"id", "created_by"}
+        if (type(batch) is not dict
+                or set(batch) != {"id", "created_by", "discovery_status"}
+                or batch["discovery_status"] not in DISCOVERY_STATUSES
                 or _checked_uuid(batch["id"]) in batch_ids):
             raise ToolError("INVALID_FIXTURE")
         batch_ids.add(_checked_uuid(batch["id"]))
@@ -161,7 +165,8 @@ def seed(connection, value):
                 if cursor.fetchone() != (0,):
                     raise ToolError("DATABASE_NOT_EMPTY")
             for batch in value["batches"]:
-                cursor.execute(BATCH_INSERT, (batch["id"], batch["created_by"], created, created))
+                cursor.execute(BATCH_INSERT, (batch["id"], batch["created_by"],
+                                              batch["discovery_status"], created, created))
             for job in value["jobs"]:
                 cursor.execute(PAPER_INSERT, (job["paper_id"], job["paper_title"], created, created))
                 cursor.execute(JOB_INSERT, (
@@ -213,11 +218,12 @@ def readback(connection, value):
     papers = {row["id"]: row for row in tables["papers"]}
     batches = {row["id"]: row for row in tables["import_batches"]}
     jobs = {row["id"]: row for row in tables["import_jobs"]}
-    _expect(len(papers) == len(jobs) == 3 and len(batches) == 2 and len(tables["audit_events"]) == 1)
+    _expect(len(papers) == len(jobs) == 3 and len(batches) == 3 and len(tables["audit_events"]) == 1)
     for batch in value["batches"]:
         row = batches.get(batch["id"])
         _expect(row is not None and row["created_by"] == batch["created_by"]
-                and row["source"] == "local_upload" and row["input_payload"] == {})
+                and row["source"] == "local_upload" and row["input_payload"] == {}
+                and row["discovery_status"] == batch["discovery_status"])
         _expect(row["created_at"] == created and row["updated_at"] == created)
     for job in value["jobs"]:
         row = jobs.get(job["id"])

@@ -292,7 +292,7 @@ class RpcAuthIT {
     Map<String, String> after = RpcTestSupport.snapshot();
     assertEquals(before, after);
     assertEquals(3L, countsBefore.get("import_jobs"));
-    assertEquals(2L, countsBefore.get("import_batches"));
+    assertEquals(3L, countsBefore.get("import_batches"));
     assertEquals(1L, countsBefore.get("audit_events"));
     snapshotBefore = digest(before);
     snapshotAfter = digest(after);

@@ -58,6 +58,10 @@ class PythonCapabilitiesIT {
           "source_edition",
           "recognition_evaluation");
   private static final String BATCH = "60000000-0000-0000-0000-000000000001";
+
+  /** 已终态（completed）的批次：取消发现必须给 409，不能静默成功。 */
+  private static final String TERMINAL_BATCH = "60000000-0000-0000-0000-000000000003";
+
   private static final String CREATED = "2026-02-01T00:00:00+00:00";
   private static RpcTestServer server;
   private static final List<Map<String, Object>> HTTP = new ArrayList<>();
@@ -393,7 +397,7 @@ class PythonCapabilitiesIT {
     assertEquals(countsBefore, RpcTestSupport.tableCounts());
     assertEquals(before, after);
     assertEquals(3L, countsBefore.get("import_jobs"));
-    assertEquals(2L, countsBefore.get("import_batches"));
+    assertEquals(3L, countsBefore.get("import_batches"));
     assertEquals(1L, countsBefore.get("audit_events"));
     assertTrue(redisStateOf(before).contains("dbsize"));
     snapshotBefore = digest(before);
@@ -540,6 +544,20 @@ class PythonCapabilitiesIT {
             "req-zjw-cancel-missing",
             "");
     assertEquals(404, missing.status(), missing.body());
+
+    // 已终态的批次给幂等冲突，而不是静默成功 —— 文案里带当前状态。
+    RpcTestSupport.Response terminal =
+        RpcTestSupport.post(
+            "/api/v1/imports/batches/" + TERMINAL_BATCH + "/cancel-discovery",
+            RpcTestSupport.bearer(RpcTestSupport.userToken()),
+            "req-zjw-cancel-terminal",
+            "");
+    assertEquals(409, terminal.status(), terminal.body());
+    assertEquals(
+        "Discovery is already terminal: completed",
+        terminal.json().path("error").path("message").asText());
+    assertEquals("IDEMPOTENCY_CONFLICT", terminal.json().path("error").path("code").asText());
+    record(terminal, "IDEMPOTENCY_CONFLICT");
 
     RpcTestSupport.Response cancelled =
         RpcTestSupport.post(

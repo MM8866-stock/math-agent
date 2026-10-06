@@ -9,11 +9,18 @@
   "batches": [
     {
       "id": "60000000-0000-0000-0000-000000000001",
-      "created_by": "00000000-0000-0000-0000-000000000002"
+      "created_by": "00000000-0000-0000-0000-000000000002",
+      "discovery_status": "pending"
     },
     {
       "id": "60000000-0000-0000-0000-000000000002",
-      "created_by": "00000000-0000-0000-0000-000000000003"
+      "created_by": "00000000-0000-0000-0000-000000000003",
+      "discovery_status": "pending"
+    },
+    {
+      "id": "60000000-0000-0000-0000-000000000003",
+      "created_by": "00000000-0000-0000-0000-000000000002",
+      "discovery_status": "completed"
     }
   ],
   "jobs": [
@@ -32,7 +39,10 @@
       "retry_count": 0,
       "cancel_requested": false,
       "stage_states": {},
-      "stage_inputs": {"pipeline_version": "legacy_markdown", "review_mode": "manual"},
+      "stage_inputs": {
+        "pipeline_version": "legacy_markdown",
+        "review_mode": "manual"
+      },
       "current_result": true
     },
     {
@@ -49,8 +59,15 @@
       "finished_at": null,
       "retry_count": 2,
       "cancel_requested": false,
-      "stage_states": {"ocr": {"status": "failed"}},
-      "stage_inputs": {"source_edition": "2026-01", "recognition_mode": "mineru_ocr"},
+      "stage_states": {
+        "ocr": {
+          "status": "failed"
+        }
+      },
+      "stage_inputs": {
+        "source_edition": "2026-01",
+        "recognition_mode": "mineru_ocr"
+      },
       "current_result": true
     },
     {
@@ -67,8 +84,15 @@
       "finished_at": null,
       "retry_count": 0,
       "cancel_requested": false,
-      "stage_states": {"ocr": {"status": "running", "manual": true}},
-      "stage_inputs": {"pipeline_version": "mineru-region-v1"},
+      "stage_states": {
+        "ocr": {
+          "status": "running",
+          "manual": true
+        }
+      },
+      "stage_inputs": {
+        "pipeline_version": "mineru-region-v1"
+      },
       "current_result": false
     }
   ],
