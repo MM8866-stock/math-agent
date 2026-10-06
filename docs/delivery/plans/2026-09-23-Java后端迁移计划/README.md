@@ -97,6 +97,24 @@ Java 覆盖 13 条、范围外 6 条（上传、区域确认/裁剪、识别实�
 之后要么换一种不可见写法，要么直接接受这 5 处计数改动（`:139`/`:159`/`:182`/
 `RpcAuthIT` 一处/两个类的零写读回）。
 
+**剩下三处验收缺口的最小改法（2026-10-06 读源码得出，供直接施工）**：
+
+1. **成功重试**：`control.retry_job` 对 legacy 流水线会调
+   `freeze_embedding_binding_snapshot`，夹具没有向量绑定 → `MODEL_NOT_CONFIGURED`。
+   最小改法是给夹具那个失败任务的 `stage_inputs` 设
+   `pipeline_version="zjw-question-llm-v1"` —— 它同时跳过 embedding 快照与
+   `require_active_split_model`。**但要注意**它会走进 `refresh_region_selection`，
+   且按 `mineru_review_visibility` 会改变该任务的列表可见性（与「成功删除」同一坑），
+   所以更稳的做法是**新增一个专供重试的失败任务**，而不是改现有那条。
+2. **成功重处理**：需要父任务终态 + 已校验产物（`standard_file_id` 等），
+   `stage1-rpc-v1` 都没有，要新增产物行。
+3. **原页预览成功渲染**：需要试卷有 `standard_file_id` 且 `/test-storage` 里有真实 PDF；
+   `rpc_seed` 目前不写文件，要照 `read_seed` 的做法补。
+
+**一条方法教训**：「成功删除」那几轮我在试错上耗掉了大量余量，
+最后是**先读 `list_import_jobs` / `mineru_review_visibility` 的判定逻辑**才一次做对。
+这三处请同样先读判定逻辑再动手。
+
 **RPC 502 的排查入口（2026-10-06 实测，务必先看这里）**：Java 的 502 有三个来源 ——
 `RpcErrorMapper.map` 的 catch（会打印）、`PythonCapabilitiesClient.call` 的通用 catch（会打印）、
 以及 **transport 兜底分支（什么都不打印）**。三处都没有堆栈，就说明是
