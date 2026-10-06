@@ -22,6 +22,21 @@ Java 覆盖 13 条、范围外 6 条（上传、区域确认/裁剪、识别实�
 **下一步是 J4**（隔离集成、停机演练、备份恢复验证、部署步骤与受控切换）。
 **切换本身是部署参数**（`BACKEND_INTERNAL_URL` 指向 Java），不是前端代码改动。
 
+**原页预览夹具：已推进到的位置（2026-10-06，改动已回退）**：按配方改完后，
+`create` 逐个暴露了三个前置约束，**都已解决**，卡在第四步：
+
+1. `checked()` 里的键集是**字面量**，不是模块常量 —— 加 `standard_pdf` 要改那里；
+2. `env_seed._location` 要求 `storage_key` **恰好等于** `env_seed.STORAGE_KEY`（`"parity/fixed.pdf"`），
+   自定义路径会报 `UNSAFE_STORAGE_PATH`；
+3. 用标准 key 后 seed 成功，`readback` 抛 **`SAMPLE_MISMATCH`**（`rpc_seed.py:208` 附近）——
+   因为 `UPDATE papers SET standard_file_id/content_hash` 改了 `papers` 行，
+   而 `readback` 逐列比对 `papers`。**下一步就在 `rpc_seed.readback` 的 papers 比对处
+   把这两列纳入**（或改成只比对夹具声明过的列）。
+4. 之后才轮到 IT 侧加「200 + image/png」断言。
+
+另外：`Docker.call` 的失败打印已作为独立提交落在树上（`8255ab5a`），
+排查时先确认 `grep -c DOCKER_FAIL tools/migration_parity/test_docker_environment.py` 是 1。
+
 **剩下两处缺口的施工配方（2026-10-06 读源码得出，可直接照做）**：
 
 - **原页预览成功渲染**：需要「有标准 PDF 的试卷」。`read_seed.seed` 里有现成模板：
