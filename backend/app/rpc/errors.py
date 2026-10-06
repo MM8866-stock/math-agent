@@ -62,6 +62,7 @@ SAFE_READ_MESSAGES = frozenset({
     "Validated MinerU artifacts are required",
     "Validated standard PDF is required",
     "Invalid reprocess request",
+    "Running import cannot be deleted",
 })
 # 终态判定把当前状态拼进文案（`Discovery is already terminal: <status>`），无法整串白名单。
 # 只放行这一个前缀且后缀必须是已知状态值，其余仍 fail closed。

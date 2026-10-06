@@ -24,6 +24,17 @@ service PythonCapabilitiesV1 {
   rpc RetryImportJob(JobKey) returns (ImportJobView);
   rpc GetRecognitionOptions(GetRecognitionOptionsRequest) returns (RecognitionOptions);
   rpc ReprocessImportJob(ReprocessImportJobRequest) returns (ImportJobView);
+  rpc DeleteImportJob(JobKey) returns (DeletionSummary);
+}
+// 管理员删除整条导入记录及其重跑子任务与关联文件。计数按类分开，便于前端如实展示。
+message DeletionSummary {
+  int64 deleted_papers = 1;
+  int64 deleted_jobs = 2;
+  int64 deleted_artifacts = 3;
+  int64 deleted_candidates = 4;
+  int64 deleted_questions = 5;
+  int64 retained_questions = 6;
+  int64 deleted_files = 7;
 }
 // 重处理：管理员按指定模式新建一个子任务并派发。**非幂等**，响应丢失不得自动重放。
 message ReprocessImportJobRequest {

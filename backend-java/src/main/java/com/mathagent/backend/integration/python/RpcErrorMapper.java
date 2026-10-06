@@ -177,6 +177,7 @@ public final class RpcErrorMapper {
           "Validated MinerU artifacts are required",
           "Validated standard PDF is required",
           "Invalid reprocess request",
+          "Running import cannot be deleted",
           "Invalid job_id",
           "Request could not be completed");
 

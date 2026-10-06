@@ -1,11 +1,13 @@
-"""两条只读 RPC 的投影适配；查询/可见性唯一事实源仍是 services.imports.queries。"""
+"""导入查询与控制的 RPC 投影适配；查询/可见性唯一事实源仍是 services.imports.queries。"""
 from uuid import UUID
 
 from python_capabilities.v1 import python_capabilities_pb2 as pb
 
+
 from app.rpc.codec import MAX_RESPONSE_BYTES, job_to_wire
 from app.services.imports import queries
 from app.services.imports.control import cancel_job, retry_job
+from app.services.imports.deletion import delete_import
 from app.services.imports.reprocessing import create_reprocess_job
 from app.tasks.parse_tasks import dispatch_import_job, try_dispatch_import_job
 from app.utils.errors import BusinessError, ErrorCode
@@ -107,3 +109,14 @@ async def reprocess_import_job(db, *, identity, request):
     )
     try_dispatch_import_job(job.id, dispatcher=dispatch_import_job.delay)
     return job_to_wire(await queries.get_import_job(db, job.id, identity=identity))
+
+
+async def delete_import_job(db, *, identity, request):
+    """管理员删除整条导入记录并回删除统计。
+
+    管理员限制、运行中拒删与级联删除全部在 `services.imports.deletion`，
+    RPC 只负责解析与投影。走写会话。
+    """
+
+    summary = await delete_import(db, await _job_id(request), actor=identity)
+    return pb.DeletionSummary(**summary.to_dict())

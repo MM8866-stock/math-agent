@@ -5,6 +5,7 @@
 package com.mathagent.backend.integration.python;
 
 import com.mathagent.contracts.pythoncapabilities.v1.BatchKey;
+import com.mathagent.contracts.pythoncapabilities.v1.DeletionSummary;
 import com.mathagent.contracts.pythoncapabilities.v1.GetRecognitionOptionsRequest;
 import com.mathagent.contracts.pythoncapabilities.v1.ImportJobView;
 import com.mathagent.contracts.pythoncapabilities.v1.JobKey;
@@ -128,6 +129,13 @@ public final class PythonCapabilitiesClient implements AutoCloseable {
     ImportJobView view = call(context, prepared -> prepared.reprocessImportJob(request));
     requireSize(view.getSerializedSize(), context);
     return view;
+  }
+
+  /** 管理员删除整条导入记录；幂等由 Python 侧按任务状态判定，客户端不重试。 */
+  public DeletionSummary deleteImportJob(RpcCallContext context, JobKey request) {
+    DeletionSummary summary = call(context, prepared -> prepared.deleteImportJob(request));
+    requireSize(summary.getSerializedSize(), context);
+    return summary;
   }
 
   /** 单条响应超出上限时按协议错误处理，不做截断。 */

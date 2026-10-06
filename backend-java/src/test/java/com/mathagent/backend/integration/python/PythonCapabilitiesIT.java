@@ -652,7 +652,7 @@ class PythonCapabilitiesIT {
 
   /** 重处理：管理员入口；缺 mode 在 Java 侧就 422，非管理员 403。 */
   @Test
-  @Order(24)
+  @Order(26)
   void reprocessImportJobIsAdminOnly() throws Exception {
     // 缺 mode 的请求不落到 RPC —— 入口先按 FastAPI 形状拒绝。
     assertEquals(
@@ -675,6 +675,33 @@ class PythonCapabilitiesIT {
         "Only administrators may reprocess imports",
         denied.json().path("error").path("message").asText());
     record(denied, "PERMISSION_DENIED");
+  }
+
+  /**
+   * 删除导入任务：管理员入口，非管理员 403、不存在 404。
+   *
+   * <p>**成功删除不在本 IT 覆盖**：删掉夹具里的任务会让其他用例的零写读回计数对不上。 成功路径与级联计数留给带可丢弃夹具的用例。
+   */
+  @Test
+  @Order(24)
+  void deleteImportJobIsAdminOnly() throws Exception {
+    RpcTestSupport.Response denied =
+        RpcTestSupport.delete(
+            "/api/v1/imports/" + RpcTestSupport.JOB_SUCCEEDED,
+            RpcTestSupport.bearer(RpcTestSupport.userToken()),
+            "req-delete-user");
+    assertEquals(403, denied.status(), denied.body());
+    assertEquals(
+        "Administrator permission required", denied.json().path("error").path("message").asText());
+    record(denied, "PERMISSION_DENIED");
+
+    RpcTestSupport.Response missing =
+        RpcTestSupport.delete(
+            "/api/v1/imports/" + RpcTestSupport.MISSING_JOB,
+            RpcTestSupport.bearer(RpcTestSupport.adminToken()),
+            "req-delete-missing");
+    assertEquals(404, missing.status(), missing.body());
+    assertEquals("Import job not found", missing.json().path("error").path("message").asText());
   }
 
   // --- 逐题识别选项 ------------------------------------------------------------------------
@@ -732,7 +759,7 @@ class PythonCapabilitiesIT {
   // --- 只读 R 的真实调用计数与会话释放汇总 ------------------------------------------------
 
   @Test
-  @Order(26)
+  @Order(27)
   void everyReadMethodIsServedAndEverySessionIsReleased() throws Exception {
     calls = server.count("call");
     opened = server.count("session_open");
@@ -755,7 +782,8 @@ class PythonCapabilitiesIT {
             "CancelImportJob",
             "RetryImportJob",
             "GetRecognitionOptions",
-            "ReprocessImportJob"),
+            "ReprocessImportJob",
+            "DeleteImportJob"),
         METHODS);
   }
 
@@ -918,7 +946,8 @@ class PythonCapabilitiesIT {
               "CancelImportJob",
               "RetryImportJob",
               "GetRecognitionOptions",
-              "ReprocessImportJob")) {
+              "ReprocessImportJob",
+              "DeleteImportJob")) {
         if (line.contains("\"event\":\"method:" + name + "\"")) {
           names.add(name);
         }

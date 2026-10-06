@@ -19,6 +19,7 @@ from app.rpc.imports import (
     cancel_import_job,
     get_job,
     list_jobs,
+    delete_import_job,
     reprocess_import_job,
     retry_import_job,
 )
@@ -145,6 +146,13 @@ class PythonCapabilitiesService(rpc.PythonCapabilitiesV1Servicer):
         faults.note("method:GetRecognitionOptions")
         return await self._call(
             get_recognition_options, request, context, session_factory=self.write_factory
+        )
+
+    async def DeleteImportJob(self, request, context):
+        """管理员删除整条导入记录；走写会话。"""
+        faults.note("method:DeleteImportJob")
+        return await self._call(
+            delete_import_job, request, context, session_factory=self.write_factory
         )
 
     async def ReprocessImportJob(self, request, context):

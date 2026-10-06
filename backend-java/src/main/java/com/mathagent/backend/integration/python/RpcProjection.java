@@ -14,6 +14,7 @@ import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.NullNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.google.protobuf.Value;
+import com.mathagent.contracts.pythoncapabilities.v1.DeletionSummary;
 import com.mathagent.contracts.pythoncapabilities.v1.ImportJobView;
 import com.mathagent.contracts.pythoncapabilities.v1.JsonValue;
 import com.mathagent.contracts.pythoncapabilities.v1.ListImportJobsResponse;
@@ -56,6 +57,22 @@ public final class RpcProjection {
       DateTimeFormatter.ofPattern("uuuu-MM-dd'T'HH:mm:ss.SSSSSS").withZone(ZoneOffset.UTC);
 
   private RpcProjection() {}
+
+  /** 删除统计：七个计数逐项透出，前端按类展示「删了什么、留了什么」。 */
+  public static Map<String, Object> deletionSummary(DeletionSummary summary) {
+    if (summary.getSerializedSize() > MAX_RESPONSE_BYTES) {
+      throw new IllegalArgumentException("RPC_RESPONSE_LIMIT");
+    }
+    Map<String, Object> out = new LinkedHashMap<>();
+    out.put("deleted_papers", summary.getDeletedPapers());
+    out.put("deleted_jobs", summary.getDeletedJobs());
+    out.put("deleted_artifacts", summary.getDeletedArtifacts());
+    out.put("deleted_candidates", summary.getDeletedCandidates());
+    out.put("deleted_questions", summary.getDeletedQuestions());
+    out.put("retained_questions", summary.getRetainedQuestions());
+    out.put("deleted_files", summary.getDeletedFiles());
+    return out;
+  }
 
   /**
    * 投影逐题识别选项，字段与 HTTP 的 `/imports/recognition-options` 一一对应。

@@ -217,6 +217,7 @@ class RpcAuthIT {
         List.of(
             "CancelImportDiscovery",
             "CancelImportJob",
+            "DeleteImportJob",
             "GetImportBatch",
             "GetImportJob",
             "GetRecognitionOptions",
@@ -231,7 +232,7 @@ class RpcAuthIT {
         MethodDescriptor.<JobKey, ImportJobView>newBuilder()
             .setType(MethodDescriptor.MethodType.UNARY)
             .setFullMethodName(
-                "mathagent.python_capabilities.v1.PythonCapabilitiesV1/DeleteImportJob")
+                "mathagent.python_capabilities.v1.PythonCapabilitiesV1/UploadImportFile")
             .setRequestMarshaller(ProtoUtils.marshaller(JobKey.getDefaultInstance()))
             .setResponseMarshaller(ProtoUtils.marshaller(ImportJobView.getDefaultInstance()))
             .build();

@@ -83,6 +83,9 @@ public class SecurityConfig {
                         "/api/v1/imports/*/retry",
                         "/api/v1/imports/*/reprocess")
                     .authenticated()
+                    // 导入任务删除：管理员入口，管理员判定在 Python 侧。
+                    .requestMatchers(HttpMethod.DELETE, "/api/v1/imports/*")
+                    .authenticated()
                     // 组卷网取消发现：同上，创建者/管理员判定在 Python 侧。
                     .requestMatchers(HttpMethod.POST, "/api/v1/imports/batches/*/cancel-discovery")
                     .authenticated()

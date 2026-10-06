@@ -147,6 +147,26 @@ final class RpcTestSupport {
     return new Response(response.statusCode(), response.body(), headers);
   }
 
+  /** 发起真实 DELETE；可附加 Bearer 与 X-Request-ID。 */
+  static Response delete(String path, String bearer, String requestId) throws Exception {
+    var builder =
+        HttpRequest.newBuilder(URI.create(ORIGIN + path)).timeout(Duration.ofSeconds(20)).DELETE();
+    if (bearer != null) {
+      builder.header("Authorization", bearer);
+    }
+    if (requestId != null) {
+      builder.header("X-Request-ID", requestId);
+    }
+    HttpResponse<String> response =
+        CLIENT.send(builder.build(), HttpResponse.BodyHandlers.ofString());
+    Map<String, String> headers = new LinkedHashMap<>();
+    response
+        .headers()
+        .firstValue("content-type")
+        .ifPresent(value -> headers.put("content-type", value));
+    return new Response(response.statusCode(), response.body(), headers);
+  }
+
   /** 给令牌加上 Bearer 前缀。 */
   static String bearer(String token) {
     return "Bearer " + token;

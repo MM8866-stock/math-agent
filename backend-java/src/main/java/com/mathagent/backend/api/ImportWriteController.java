@@ -16,6 +16,7 @@ import java.util.Map;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -149,6 +150,22 @@ public class ImportWriteController {
           "string_type", "body", name, "Input should be a valid string", raw, null);
     }
     setter.accept(UuidParameter.parse(text, name).toString());
+  }
+
+  /** 管理员删除整条导入记录及其子任务与关联文件，返回分类计数。 */
+  @DeleteMapping("/imports/{job_id}")
+  public Map<String, Object> deleteImportJob(
+      @PathVariable("job_id") String jobId,
+      HttpServletRequest request,
+      @RequestHeader(name = "Authorization", required = false) String authorization) {
+    UUID id = UuidParameter.parse(jobId, "job_id");
+    var context = RpcCallContext.from(authorization, request.getHeader("X-Request-ID"));
+    try {
+      return RpcProjection.deletionSummary(
+          client.deleteImportJob(context, JobKey.newBuilder().setJobId(id.toString()).build()));
+    } catch (IllegalArgumentException error) {
+      throw RpcErrorMapper.gateway("RPC_PROTOCOL_ERROR", context.requestId());
+    }
   }
 
   /** 请求取消批次发现；创建者或管理员可调用，已终态给 409。 */

@@ -128,7 +128,7 @@ def reports(directory, args, code):
 
 
 # 两个 RPC 集成类：精确用例数与各自自写的脱敏证据文件。
-CLASSES.update({'PythonCapabilitiesIT': ('com.mathagent.backend.integration.python.PythonCapabilitiesIT', 26),
+CLASSES.update({'PythonCapabilitiesIT': ('com.mathagent.backend.integration.python.PythonCapabilitiesIT', 27),
                 'RpcAuthIT': ('com.mathagent.backend.integration.python.RpcAuthIT', 10)})
 EVIDENCE = {'PythonCapabilitiesIT': ('it-evidence.json', 'python-capabilities'),
             'RpcAuthIT': ('rpc-auth-evidence.json', 'rpc-auth')}
@@ -161,6 +161,7 @@ SAFE_MESSAGES = frozenset({'Import job not found', 'Administrator permission req
                            'Validated MinerU artifacts are required',
                            'Validated standard PDF is required',
                            'Invalid reprocess request',
+                           'Running import cannot be deleted',
                            'Request could not be completed'})
 # 终态文案带当前状态，无法整串白名单；只放行这个前缀与已知状态后缀。
 TERMINAL_PREFIX = 'Discovery is already terminal: '
@@ -170,7 +171,7 @@ RPC_METHODS = {
     'python-capabilities': {'ListImportJobs', 'GetImportJob', 'GetImportBatch',
                             'SubmitZjwBatch', 'CancelImportDiscovery',
                             'CancelImportJob', 'RetryImportJob', 'GetRecognitionOptions',
-                            'ReprocessImportJob'},
+                            'ReprocessImportJob', 'DeleteImportJob'},
     'rpc-auth': {'ListImportJobs', 'GetImportJob', 'GetImportBatch'},
 }
 TABLES = ('papers', 'import_batches', 'import_jobs', 'audit_events')
