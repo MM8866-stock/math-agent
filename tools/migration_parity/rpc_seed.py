@@ -71,7 +71,7 @@ def checked(value):
             or len({_checked_uuid(item) for item in identities.values()}) != 3):
         raise ToolError("INVALID_FIXTURE")
     batches, jobs, audit = value["batches"], value["jobs"], value["audit"]
-    if type(batches) is not list or len(batches) != 3 or type(jobs) is not list or len(jobs) != 4:
+    if type(batches) is not list or len(batches) != 3 or type(jobs) is not list or len(jobs) != 5:
         raise ToolError("INVALID_FIXTURE")
     if type(audit) is not list or len(audit) != 1:
         raise ToolError("INVALID_FIXTURE")
@@ -114,7 +114,7 @@ def checked(value):
             if not _bounded_json(job[name]):
                 raise ToolError("INVALID_FIXTURE")
         current.append(job["current_result"])
-    if current != [True, True, False, False] or not all(
+    if current != [True, True, False, False, False] or not all(
             jobs[i]["id"] < jobs[i + 1]["id"] for i in range(len(jobs) - 1)):
         raise ToolError("INVALID_FIXTURE")
     if any(job["error_code"] is None for job in jobs if job["status"] == "failed"):
@@ -219,7 +219,7 @@ def readback(connection, value):
     papers = {row["id"]: row for row in tables["papers"]}
     batches = {row["id"]: row for row in tables["import_batches"]}
     jobs = {row["id"]: row for row in tables["import_jobs"]}
-    _expect(len(papers) == len(jobs) == 4 and len(batches) == 3 and len(tables["audit_events"]) == 1)
+    _expect(len(papers) == len(jobs) == 5 and len(batches) == 3 and len(tables["audit_events"]) == 1)
     for batch in value["batches"]:
         row = batches.get(batch["id"])
         _expect(row is not None and row["created_by"] == batch["created_by"]

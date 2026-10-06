@@ -59,6 +59,9 @@ class PythonCapabilitiesIT {
           "recognition_evaluation");
   private static final String BATCH = "60000000-0000-0000-0000-000000000001";
 
+  /** 专供重试用例的失败任务：ZJW 流水线，重试不需要任何模型绑定。 */
+  private static final String RETRYABLE_JOB = "50000000-0000-0000-0000-000000000005";
+
   /** 专供删除用例的「可丢弃」任务：ZJW 流水线 + other 的批次，普通用户看不到。 */
   private static final String DISPOSABLE_JOB = "50000000-0000-0000-0000-000000000004";
 
@@ -136,10 +139,10 @@ class PythonCapabilitiesIT {
         request("/api/v1/imports", RpcTestSupport.userToken(), "req-list");
     assertEquals(200, response.status());
     JsonNode body = response.json();
-    assertEquals(2, body.path("total").asInt());
+    assertEquals(3, body.path("total").asInt());
     assertEquals(1, body.path("page").asInt());
     assertEquals(20, body.path("page_size").asInt());
-    assertEquals(2, body.path("items").size());
+    assertEquals(3, body.path("items").size());
     JsonNode first = body.path("items").get(0);
     JsonNode second = body.path("items").get(1);
     assertEquals(RpcTestSupport.JOB_SUCCEEDED, first.path("id").asText());
@@ -157,14 +160,15 @@ class PythonCapabilitiesIT {
   void listShowsUnpublishedJobOnlyToAdminAndOwner() throws Exception {
     JsonNode admin = request("/api/v1/imports", RpcTestSupport.adminToken(), "req-admin").json();
     // 管理员能看到全部四条（含只对 other 可见的私有任务与可丢弃任务）。
-    assertEquals(4, admin.path("total").asInt());
+    assertEquals(5, admin.path("total").asInt());
     // 三条 created_at 相同：顺序完全由 ASC(id) 决定。
     assertEquals(
         List.of(
             RpcTestSupport.JOB_SUCCEEDED,
             RpcTestSupport.JOB_FAILED,
             RpcTestSupport.JOB_PRIVATE,
-            DISPOSABLE_JOB),
+            DISPOSABLE_JOB,
+            RETRYABLE_JOB),
         ids(admin));
     JsonNode owner = request("/api/v1/imports", RpcTestSupport.otherToken(), "req-owner").json();
     // other 是这些批次的所有者，可丢弃任务也挂在它的批次下，因此它同样看到四条。
@@ -184,7 +188,7 @@ class PythonCapabilitiesIT {
     JsonNode page2 =
         request("/api/v1/imports?page=2&page_size=1", RpcTestSupport.userToken(), "req-page2")
             .json();
-    assertEquals(2, page2.path("total").asInt());
+    assertEquals(3, page2.path("total").asInt());
     assertEquals(2, page2.path("page").asInt());
     assertEquals(1, page2.path("page_size").asInt());
     assertEquals(List.of(RpcTestSupport.JOB_FAILED), ids(page2));
@@ -195,12 +199,13 @@ class PythonCapabilitiesIT {
     assertEquals(List.of(RpcTestSupport.JOB_SUCCEEDED), ids(byTitle));
     JsonNode byFailed =
         request("/api/v1/imports?status=failed", RpcTestSupport.userToken(), "req-status").json();
-    assertEquals(1, byFailed.path("total").asInt());
-    assertEquals(List.of(RpcTestSupport.JOB_FAILED), ids(byFailed));
+    // 可重试任务此刻也是 failed（重试用例在更后面才跑），因此是两条。
+    assertEquals(2, byFailed.path("total").asInt());
+    assertEquals(List.of(RpcTestSupport.JOB_FAILED, RETRYABLE_JOB), ids(byFailed));
     JsonNode bySource =
         request("/api/v1/imports?source=local_upload", RpcTestSupport.userToken(), "req-source")
             .json();
-    assertEquals(2, bySource.path("total").asInt());
+    assertEquals(3, bySource.path("total").asInt());
   }
 
   @Test
@@ -407,7 +412,7 @@ class PythonCapabilitiesIT {
     Map<String, String> after = RpcTestSupport.snapshot();
     assertEquals(countsBefore, RpcTestSupport.tableCounts());
     assertEquals(before, after);
-    assertEquals(4L, countsBefore.get("import_jobs"));
+    assertEquals(5L, countsBefore.get("import_jobs"));
     assertEquals(3L, countsBefore.get("import_batches"));
     assertEquals(1L, countsBefore.get("audit_events"));
     assertTrue(redisStateOf(before).contains("dbsize"));
@@ -834,10 +839,27 @@ class PythonCapabilitiesIT {
             .status());
   }
 
+  /** 成功重试：失败任务回到排队状态（夹具带完整 ZJW 冻结快照，不需要模型绑定）。 */
+  @Test
+  @Order(29)
+  void retryImportJobReturnsTheJobQueued() throws Exception {
+    RpcTestSupport.Response retried =
+        RpcTestSupport.post(
+            "/api/v1/imports/" + RETRYABLE_JOB + "/retry",
+            RpcTestSupport.bearer(RpcTestSupport.userToken()),
+            "req-retry-ok",
+            "");
+    assertEquals(202, retried.status(), retried.body());
+    assertEquals(RETRYABLE_JOB, retried.json().path("id").asText());
+    assertEquals("queued", retried.json().path("status").asText());
+    assertEquals(1, retried.json().path("retry_count").asInt());
+    assertTrue(retried.json().path("error_code").isNull(), retried.body());
+  }
+
   // --- 只读 R 的真实调用计数与会话释放汇总 ------------------------------------------------
 
   @Test
-  @Order(30)
+  @Order(31)
   void everyReadMethodIsServedAndEverySessionIsReleased() throws Exception {
     calls = server.count("call");
     opened = server.count("session_open");

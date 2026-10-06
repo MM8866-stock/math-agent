@@ -132,8 +132,9 @@ class RpcAuthIT {
   void legalTokenIsIndependentlyVerifiedAndServed() throws Exception {
     ListImportJobsResponse response =
         list(RpcTestSupport.bearer(RpcTestSupport.userToken()), "auth-legal", List.of());
-    assertEquals(2, response.getTotal());
-    assertEquals(2, response.getItems().getValuesCount());
+    // 夹具里 user 可见三条（成功、失败、可重试）。
+    assertEquals(3, response.getTotal());
+    assertEquals(3, response.getItems().getValuesCount());
     assertEquals(RpcTestSupport.JOB_SUCCEEDED, response.getItems().getValues(0).getId());
     assertEquals(RpcTestSupport.JOB_FAILED, response.getItems().getValues(1).getId());
     assertEquals(0, response.getItems().getValues(0).getRetryCount());
