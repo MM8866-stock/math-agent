@@ -87,6 +87,16 @@ Java 覆盖 13 条、范围外 6 条（上传、区域确认/裁剪、识别实�
 补 INSERT 授权（现在只有 UPDATE/DELETE）；级联删除还会碰多张表，先确认授权矩阵再动代码。
 **J3-3 收口后即可进入 J4**（隔离集成、停机演练、备份恢复、部署步骤与受控切换）。
 
+**补「成功删除」夹具：已读到哪一步（2026-10-06，改动已回退）**：
+`queries.list_import_jobs` 的可见性是
+`or_(Paper.current_result_job_id == ImportJob.id, mineru_review_visibility(identity))`
+—— 与批次创建者无关。据此把可丢弃任务设为 `current_result=False` + 空 `stage_inputs`，
+**实测仍在普通用户列表里出现**（`:139` 报 `expected 2 but was 3`），
+说明 `mineru_review_visibility` 的口径比预期宽。
+**下一步就查 `mineru_review_visibility`**，确认它对空 `stage_inputs` 返回什么；
+之后要么换一种不可见写法，要么直接接受这 5 处计数改动（`:139`/`:159`/`:182`/
+`RpcAuthIT` 一处/两个类的零写读回）。
+
 **RPC 502 的排查入口（2026-10-06 实测，务必先看这里）**：Java 的 502 有三个来源 ——
 `RpcErrorMapper.map` 的 catch（会打印）、`PythonCapabilitiesClient.call` 的通用 catch（会打印）、
 以及 **transport 兜底分支（什么都不打印）**。三处都没有堆栈，就说明是
