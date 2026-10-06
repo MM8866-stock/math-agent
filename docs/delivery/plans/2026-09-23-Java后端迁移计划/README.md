@@ -33,9 +33,13 @@ Java 覆盖 13 条、范围外 6 条（上传、区域确认/裁剪、识别实�
 2. **夹具校验有两处硬编码 3**：`current != [True, True, False]` 与
    `jobs[0]["id"] < jobs[1]["id"] < jobs[2]["id"]`。加第 4 个任务会撞上，
    报的是笼统的 `INVALID_FIXTURE`。应改成按长度断言。
-3. 修好前两条后，失败变成 **`TEST_JAVA_WORKER_REFUSED`**（`test_java_worker.py` 拒绝执行），
-   尚未定位。它与此前记的「`create` 期间改 `tools/**` 会让源码指纹对不上」不是同一回事
-   （本次 create 与 run 之间没有改动），下次接手从这里查。 组卷网批次三元组与任务取消/重试已交付并有隔离证据
+3. 修好前两条后，失败变成 **`TEST_JAVA_WORKER_REFUSED`**。再给 worker 的兜底
+   `except Exception` 加 traceback 后，真因是 **`test_java_worker.py` 从 stdin 读到空串**
+   （`json.loads('')` → `JSONDecodeError`），即 `docker exec -i` 没把请求投递进去。
+   **关键观察**：同一份基线代码，清理掉**此前失败运行遗留的 12 个容器与若干网络**之后
+   能跑绿，之后再跑又复现 —— 所以这是**隔离环境在遗留资源下的不稳定**，
+   不是夹具或 IT 的问题。**每次失败后先清干净 `label=mathagent.test.run` 的容器与网络再重试。**
+   本轮为定位它花掉了大部分余量，夹具改动再次**整体回退**，未留在树里。 组卷网批次三元组与任务取消/重试已交付并有隔离证据
 （[J3-3a](../../reports/2026-10-06-J3-3a-组卷网批次状态RPC实施记录.md)、
 [J3-3b](../../reports/2026-10-06-J3-3b-组卷网提交与取消发现RPC实施记录.md)、
 [J3-3c](../../reports/2026-10-06-J3-3c-导入任务取消与重试RPC实施记录.md)）。
