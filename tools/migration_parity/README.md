@@ -243,17 +243,20 @@ curated 集合仅四目录 `backend/app`、`backend/tests`、`backend/alembic`�
   `parity_java_app`，两处一致。实测 `init --target java` → `build` → `prepare-case`
   全通：`papers-v1` 连续两次 prepare 均 OK，`questions-v1` 在全新 runtime 上首次 prepare 也 OK。
   **Java 侧 prepare 已可用。**
-  **仍未解决（新定位，2026-10-06）**：同一 runtime 内**换夹具 profile** 的第二次 prepare 必失败
-  （报 `DOCKER_FAILED`）。根因在 `java_environment.prepare` 重置前的那次漂移检查：
+  **换 profile 的 prepare 失败（已修，`7babb759`）**：重置前的漂移检查
   `observe(state, resources, profile)` 用的是**本次要装的** profile，而库里还是**上一个**夹具，
-  读回必然不匹配。对照 Python 路径 `environment._prepare`，那里重置前只做 `_down`、不做这一步，
-  所以只有 Java 侧会踩到。
-  影响：`suite.py compare` 是按用例逐个 prepare 的，因此**双目标 compare 目前跑不起来**
-  （实测 `stage2-query-v1` 9 用例 × 2 target 全部 PREPARE_FAILED），`scopes.json` 也维持
-  `targets=[python]`。
-  两种修法各有取舍，未擅自改：① 去掉重置前那次 `observe`（与 Python 路径一致，但少一道有意加的检查）；
-  ② 在 `state.json` 里记录当前载入的 profile 供 `observe` 使用（state 键集是闭合校验的，
-  要动 schema 与测试）。
+  读回必然不匹配，于是同一 runtime 内第二次换 profile 的 prepare 必失败（报 `DOCKER_FAILED`）。
+  Python 路径 `environment._prepare` 重置前只做 `_down`、没有这一步，所以只有 Java 侧会踩到。
+  改为 `observe(..., check_fixture=False)`：重置前只做与夹具无关的身份/Redis/RPC 链路核对，
+  新环境装好后仍由带夹具的完整读回把关。实测 papers-v1 → questions-v1 → questions-v1
+  连续三次 prepare 全 OK（修复前第二次起必失败）。
+  **仍然跑不通 compare（新定位，2026-10-06）**：修复后 Java 侧已能跑到核心比较，
+  但报 `BUNDLE_CONTRACT_MISMATCH` —— 已批准的基线 `fingerprints.schema_heads` 钉的是
+  `0036_question_figure_role`，而仓库现在是 `0037_model_usage_cost`（0037 于基线批准之后加入）。
+  `fingerprints` 是逐字段严格比对的，且与 target 无关，**因此任何一侧的 compare 现在都过不了**，
+  除非重新录制并**重新人工批准**基线——新基线不得由执行者自行批准。
+  另：同一 scope 的 Python 侧 prepare 也报 `DOCKER_FAILED`，原因未定位。
+  结论：Java 的 HTTP 契约对照在「基线重批」之前无法完成，`scopes.json` 维持 `targets=[python]`。
 - `java_environment.py` 复用现有资源全量核验、runtime 锁、used/active、abandon/destroy。每次 prepare 重建专属 PG/Redis/storage；已存在目标的实际身份/权限漂移先拒绝，不通过重建掩盖。放弃已退出 case 会停止该 RUN 的 API，随后可重新准备。
 - `compose.parity-java.yml` 使用固定 digest 的 PG/Redis、复用 curated JDK21/Maven3.9.9 Java Dockerfile；不把仓库根或 dotenv 发给 Docker。业务只发布宿主回环 18001；身份 listener 仍仅容器内回环 18002，日常默认关闭。
 - 发票和消费前核验容器实际 image、网络/卷/只读 storage、启动参数、jar 字节/hash、jar 内 build、源码字节、fresh PG 权限/角色/schema，以及 HTTP 身份 DTO。物理 SELECT 所有 public 表和 storage 文件 hash；INSERT 必须 PostgreSQL `42501`。owner 的 seed readback 另核固定 fixture。
