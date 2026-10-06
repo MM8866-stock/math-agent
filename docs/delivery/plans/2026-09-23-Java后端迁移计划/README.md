@@ -20,6 +20,15 @@
 补 INSERT 授权（现在只有 UPDATE/DELETE）；级联删除还会碰多张表，先确认授权矩阵再动代码。
 **J3-3 收口后即可进入 J4**（隔离集成、停机演练、备份恢复、部署步骤与受控切换）。
 
+**`recognition-options` 的实现状态（2026-10-06，已回退，供直接续做）**：整条链（proto 的
+`GetRecognitionOptions` + 7 个嵌套消息、`app/rpc/recognition.py`、Java 客户端/投影/路由、
+IT 用例）都写完并编译通过，但隔离跑出 **502 `RPC_PROTOCOL_ERROR`**，未定位根因，已整体回退。
+**排查到哪一步**：在 `RpcErrorMapper.map` 的 catch 与 `ImportReadController.recognitionOptions`
+的 catch 都加了 `printStackTrace`，service.log 里**这两处都没有触发** ——
+仅有的三条异常全部来自 `listImportJobs` 的坏详情故障注入用例。
+因此 502 来自 `PythonCapabilitiesClient.call` 的**通用 catch**（本地编解码/参数失败那条），
+不是业务错误映射失败，也不是投影失败。**下一步就在那个 catch 里打堆栈**，一次即可定位。
+
 **隔离 runtime 的一个运维陷阱（2026-10-06 实测）**：每次 `create` 都会按源码内容构建一个新镜像
 （tag 是 `build_context_sha256` 前 24 位），因此每个提交都会留下一个约 1.7 GB 的
 `mathagent-s1-test:*` 镜像。攒到 128 个后 Docker VM 磁盘写满，`pg` 容器直接
