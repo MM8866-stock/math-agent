@@ -1,7 +1,8 @@
-"""规则切题阶段稳定候选题契约测试。"""
+"""模型切题阶段的候选题、证据门禁与确定性规范化契约测试。"""
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
@@ -42,11 +43,46 @@ from app.services.zjw.paper_rule_splitter import StableSplitChunk
 USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 
 
+@pytest.fixture(autouse=True)
+def isolated_split_model(monkeypatch):
+    """只替换外部模型边界；未显式配置结果的测试不允许意外调用模型。"""
+    monkeypatch.setattr(
+        split_stage, "load_active_split_model", lambda _db: SimpleNamespace(timeout_seconds=1)
+    )
+
+    def unexpected_model_call(*_args, **_kwargs):
+        pytest.fail("测试必须显式提供模型分块结果，禁止真实模型调用")
+
+    monkeypatch.setattr(split_stage, "split_markdown_with_model", unexpected_model_call)
+
+
+def _set_model_chunks(monkeypatch, chunks):
+    """返回固定分块样例，不执行规则切题，也不替换真实门禁和发布逻辑。"""
+    model_chunks = [replace(chunk, metadata={**chunk.metadata, "source": "llm"}) for chunk in chunks]
+
+    def split(_markdown, _model, *, content_list, before_call, task_id):
+        before_call()
+        return model_chunks
+
+    monkeypatch.setattr(split_stage, "split_markdown_with_model", split)
+
+
+def _set_model_boundaries(monkeypatch, markdown, boundaries):
+    """将测试显式指定的题目起点变为模型返回的半开区间。"""
+    starts = [markdown.index(anchor) for _number, anchor in boundaries]
+    ends = [*starts[1:], len(markdown)]
+    _set_model_chunks(monkeypatch, [
+        StableSplitChunk(number, markdown[start:end], {"start": start, "end": end})
+        for (number, _anchor), start, end in zip(boundaries, starts, ends, strict=True)
+    ])
+
+
 def test_split_assigns_continuous_source_order_and_preserves_raw_numbers(
     sync_session_factory, tmp_path, monkeypatch
 ):
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
     markdown = "1. 第一题\n\nA. 甲\nB. 乙\n\n1. 第二题\n\n$y=2$\n\n无题号题干"
+    _set_model_boundaries(monkeypatch, markdown, [("1", "1. 第一题"), ("1", "1. 第二题"), (None, "无题号题干")])
     content_list = [
         {"page_idx": 0, "type": "text", "text": "1. 第一题", "id": "b1"},
         {"page_idx": 0, "type": "text", "text": "1. 第二题", "id": "b2"},
@@ -70,6 +106,7 @@ def test_split_uses_the_mineru_artifact_version_frozen_on_the_job(
 ):
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
     markdown = "1. 第一题"
+    _set_model_boundaries(monkeypatch, markdown, [("1", "1.")])
     content_list = [{"page_idx": 0, "type": "text", "text": markdown, "id": "b1"}]
     with sync_session_factory() as session:
         job_id = _create_ready_job(session, settings.STORAGE_ROOT, markdown, content_list)
@@ -147,6 +184,8 @@ def test_inline_options_exclude_trailing_answer_and_solution_from_fingerprint():
     [
         ("答案：A\n解析：第一种过程", "答案：B\n解析：另一种过程"),
         ("** 答案 ： A **\n\n** 解析 ： 第一种过程 **", "** 答案 ： B **\n\n** 解析 ： 另一种过程 **"),
+        ("__ 答案 ： A __\n\n__ 解析 ： 第一种过程 __", "__ 答案 ： B __\n\n__ 解析 ： 另一种过程 __"),
+        ("**\t答案 ： A **\n\n**\t解析 ： 第一种过程 **", "**\t答案 ： B **\n\n**\t解析 ： 另一种过程 **"),
         ("答案：$$x=1$$\n解析：代入", "答案：$$x=2$$\n解析：换元"),
     ],
 )
@@ -170,6 +209,8 @@ def test_inline_answer_heading_variants_do_not_change_fingerprint(baseline_tail,
         ("解析：第一种过程", "解析：另一种过程"),
         ("解答 : 第一种过程", "解答 : 另一种过程"),
         ("** 答案 ： A ** ** 解析 ： 第一种过程 **", "** 答案 ： B ** ** 解析 ： 另一种过程 **"),
+        ("__ 答案 ： A __ __ 解析 ： 第一种过程 __", "__ 答案 ： B __ __ 解析 ： 另一种过程 __"),
+        ("**\t答案 ： A ** **\t解析 ： 第一种过程 **", "**\t答案 ： B ** **\t解析 ： 另一种过程 **"),
         ("**参考答案**: A **解答**: 第一种过程", "**参考答案**: B **解答**: 另一种过程"),
     ],
 )
@@ -185,11 +226,12 @@ def test_same_line_answer_labels_do_not_change_normalized_content_or_fingerprint
     )
 
 
-def test_same_line_answer_words_in_ordinary_sentences_are_not_section_boundaries():
-    content = "1. 选择关于答案与解析方法的正确说法 A. 答案需要验证 B. 解析几何方法有效"
+@pytest.mark.parametrize("option_text", ["答案需要验证", "** 答案需要验证 **", "__\t答案需要验证 __"])
+def test_same_line_answer_words_in_ordinary_sentences_are_not_section_boundaries(option_text):
+    content = f"1. 选择关于答案与解析方法的正确说法 A. {option_text} B. 解析几何方法有效"
 
     assert normalize_stem(content) == "选择关于答案与解析方法的正确说法"
-    assert extract_options(content) == ("答案需要验证", "解析几何方法有效")
+    assert extract_options(content) == (option_text.replace("\t", " "), "解析几何方法有效")
 
 
 def test_answer_section_changes_do_not_affect_any_normalized_fingerprint_input():
@@ -275,6 +317,7 @@ def test_split_persists_separate_quality_metrics_and_all_hard_gate_reasons(
 ):
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
     markdown = "1. 残缺选择题\n\nA. 甲\n\n见上图 ![](images/missing.png)\n\n2."
+    _set_model_boundaries(monkeypatch, markdown, [("1", "1."), ("2", "2.")])
     content_list = [{"page_idx": 0, "type": "text", "text": "1. 残缺选择题", "id": "b1"}]
     with sync_session_factory() as session:
         job_id = _create_ready_job(
@@ -282,7 +325,7 @@ def test_split_persists_separate_quality_metrics_and_all_hard_gate_reasons(
             settings.STORAGE_ROOT,
             markdown,
             content_list,
-            mineru_quality={"covered_pages": [1], "pdf_page_count": 2},
+            mineru_quality={"covered_pages": [1], "pdf_pages": 2},
         )
 
         candidates = run_split(session, job_id)
@@ -300,6 +343,7 @@ def test_split_flattens_nested_content_list_into_page_and_block_evidence(
 ):
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
     markdown = "1. 第一题\n\n2. 第二题"
+    _set_model_boundaries(monkeypatch, markdown, [("1", "1."), ("2", "2.")])
     content_list = [
         [{"type": "text", "text": "1. 第一题", "id": "p1-b1"}],
         [{"type": "text", "text": "2. 第二题", "id": "p2-b1"}],
@@ -324,6 +368,7 @@ def test_split_persists_resolved_image_evidence_without_dangling_gate(
 ):
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
     markdown = "1. 如图求值\n\n![](images/p1.png)"
+    _set_model_boundaries(monkeypatch, markdown, [("1", "1.")])
     content_list = [{"page_idx": 0, "type": "text", "text": "1. 如图求值", "id": "b1"}]
     with sync_session_factory() as session:
         job_id = _create_ready_job(
@@ -372,6 +417,7 @@ def test_leading_title_and_section_heading_do_not_gate_all_candidates(
 ):
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
     markdown = "# 测试卷\n\n## 一、选择题\n\n1. 第一题\n\n2. 第二题"
+    _set_model_boundaries(monkeypatch, markdown, [("1", "1."), ("2", "2.")])
     content_list = [
         {"page_idx": 0, "type": "text", "text": "1. 第一题", "id": "b1"},
         {"page_idx": 0, "type": "text", "text": "2. 第二题", "id": "b2"},
@@ -407,7 +453,7 @@ def test_unrecognized_answer_like_or_markdown_heading_gap_is_not_ignored(
         StableSplitChunk("2", "2. 第二题", {"start": second_start, "end": second_start + len("2. 第二题")}),
         StableSplitChunk("3", "3. 第三题", {"start": third_start, "end": len(markdown)}),
     ]
-    monkeypatch.setattr(split_stage, "split_markdown_candidates", lambda _markdown: chunks)
+    _set_model_chunks(monkeypatch, chunks)
     content_list = [
         {"page_idx": 0, "type": "text", "text": "1. 第一题", "id": "b1"},
         {"page_idx": 0, "type": "text", "text": "2. 第二题", "id": "b2"},
@@ -449,6 +495,7 @@ def test_split_is_idempotent_and_stale_attempt_cannot_replace_valid_candidates(
 ):
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
     markdown = "1. 第一题\n\n2. 第二题"
+    _set_model_boundaries(monkeypatch, markdown, [("1", "1."), ("2", "2.")])
     content_list = [{"page_idx": 0, "type": "text", "text": markdown, "id": "b1"}]
     with sync_session_factory() as session:
         job_id = _create_ready_job(session, settings.STORAGE_ROOT, markdown, content_list)
@@ -494,6 +541,7 @@ def test_cancelled_split_keeps_existing_candidates_and_audits(
 ):
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
     markdown = "1. 第一题"
+    _set_model_boundaries(monkeypatch, markdown, [("1", "1.")])
     content_list = [{"page_idx": 0, "type": "text", "text": markdown, "id": "b1"}]
     with sync_session_factory() as session:
         job_id = _create_ready_job(session, settings.STORAGE_ROOT, markdown, content_list)
@@ -545,6 +593,7 @@ def test_split_reads_artifacts_without_holding_import_job_lock(
     sync_session_factory, tmp_path, monkeypatch
 ):
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    _set_model_boundaries(monkeypatch, "1. 第一题", [("1", "1.")])
     with sync_session_factory() as session:
         job_id = _create_ready_job(
             session,
@@ -688,9 +737,12 @@ def test_split_rejects_changed_raw_or_referenced_image_after_claim(
 
         monkeypatch.setattr(split_stage, "_claim", claim_then_change)
 
-        with pytest.raises(ImportStageError):
+        with pytest.raises(ImportStageError) as raised:
             run_split(session, job_id)
 
+        assert raised.value.code == (
+            "FILE_NOT_READABLE" if mutation == "delete" else "SPLIT_ARTIFACT_CHANGED"
+        )
         assert session.scalar(
             select(func.count()).select_from(QuestionCandidate).where(
                 QuestionCandidate.import_job_id == job_id
@@ -735,7 +787,8 @@ def _create_ready_job(
         stage_states={
             "mineru": {
                 "status": "succeeded",
-                "quality": mineru_quality or {"covered_pages": [1, 2], "pdf_page_count": 2},
+                "artifact_version": "mineru-v1",
+                "quality": mineru_quality or {"covered_pages": [1, 2], "pdf_pages": 2},
             }
         },
         stage_inputs={},

@@ -273,7 +273,9 @@ def test_0022_keeps_fully_restored_legacy_active_without_shadow_rebuild():
             _apply_legacy_0020(connection)
             _insert_embedding(connection, question_id, "question-v1")
 
-        command.upgrade(alembic_config, "head")
+        # 钉在 0022 自身而非 head：本文件验证 0022 的兼容语义，
+        # 不应随后续新增迁移改变升级目标。
+        command.upgrade(alembic_config, "0022_embedding_namespace_compat")
 
         with database_engine.connect() as connection:
             binding = (
@@ -404,7 +406,7 @@ def test_0022_creates_repair_when_legacy_active_coverage_is_incomplete():
             )
             _apply_legacy_0020(connection)
 
-        command.upgrade(alembic_config, "head")
+        command.upgrade(alembic_config, "0022_embedding_namespace_compat")
 
         with database_engine.connect() as connection:
             bindings = (
@@ -531,7 +533,7 @@ def test_0022_does_not_quarantine_restored_active_for_rebuild_history_alone():
             _apply_legacy_0020(connection)
             _insert_embedding(connection, question_id, "question-v1")
 
-        command.upgrade(alembic_config, "head")
+        command.upgrade(alembic_config, "0022_embedding_namespace_compat")
 
         with database_engine.connect() as connection:
             bindings = (
@@ -703,7 +705,7 @@ def test_0022_reuses_live_target_when_legacy_active_coverage_is_incomplete():
                 },
             )
 
-        command.upgrade(alembic_config, "head")
+        command.upgrade(alembic_config, "0022_embedding_namespace_compat")
 
         with database_engine.connect() as connection:
             bindings = (

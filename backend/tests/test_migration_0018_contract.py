@@ -9,6 +9,7 @@ import pytest
 from sqlalchemy import create_engine, text
 from tests.migration_support import (
     admin_database_url as _admin_database_url,
+    current_migration_head as _current_migration_head,
     execute_database_ddl as _execute_database_ddl,
     temporary_migration_database as _temporary_migration_database,
 )
@@ -155,7 +156,8 @@ def test_0018_replaces_old_tables_and_removes_tenant_scope(migrated_database):
         ).scalars()
     )
 
-    assert revision == "0024_candidate_stale_idx"
+    # 迁移图 head 在运行时求值：新增迁移不应让该断言腐烂。
+    assert revision == _current_migration_head()
     assert EXPECTED_BUSINESS_TABLES <= tables
     assert not OBSOLETE_TABLES & tables
     assert not EXPECTED_BUSINESS_TABLES & tenant_tables
@@ -1203,6 +1205,7 @@ def test_0018_foreign_keys_follow_the_deletion_matrix(migrated_database):
         ("import_jobs", "batch_id"): "CASCADE",
         ("import_jobs", "paper_id"): "RESTRICT",
         ("model_bindings", "provider_id"): "RESTRICT",
+        ("model_bindings", "provider_revision_id"): "RESTRICT",
         ("paper_questions", "candidate_id"): "SET NULL",
         ("paper_questions", "linked_by_job_id"): "SET NULL",
         ("paper_questions", "paper_id"): "CASCADE",

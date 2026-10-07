@@ -50,7 +50,9 @@ def test_0024_creates_partial_index_and_downgrade_removes_it():
         alembic_config,
         database_engine,
     ):
-        command.upgrade(alembic_config, "head")
+        # 钉在 0024 自身而非 head：本测试验证 0024 建立的索引，
+        # 不应随后续新增迁移改变升级目标。
+        command.upgrade(alembic_config, "0024_candidate_stale_idx")
 
         with database_engine.connect() as connection:
             revision = connection.execute(

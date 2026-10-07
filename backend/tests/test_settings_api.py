@@ -11,13 +11,13 @@ import pytest_asyncio
 import httpx
 from cryptography.fernet import Fernet
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import delete, func, select, text
+from sqlalchemy import func, select, text
 
 from app.config import settings
 from app.database import get_async_session
 from app.models.audit_event import AuditEvent
-from app.models.embedding_rebuild_job import EmbeddingRebuildJob
 from app.models.model_binding import ModelBinding, ModelBindingStatus
+from app.models.model_purpose_control import ModelPurposeControl
 from app.models.model_provider import ModelProvider
 from app.models.model_provider_revision import ModelProviderRevision
 from app.models.review_policy import ReviewPolicy
@@ -92,21 +92,10 @@ def _policy_update(version: int, **overrides) -> dict:
 
 
 @pytest_asyncio.fixture(autouse=True)
-async def clean_settings_tables(setup_database):
+async def clean_settings_tables(clean_business_tables):
+    """TRUNCATE safely, then restore the control row seeded by migration 0025."""
     async with TestSessionLocal() as session:
-        await session.execute(delete(AuditEvent))
-        await session.execute(delete(EmbeddingRebuildJob))
-        await session.execute(delete(ModelBinding))
-        await session.execute(delete(ModelProvider))
-        await session.execute(delete(ReviewPolicy))
-        await session.commit()
-    yield
-    async with TestSessionLocal() as session:
-        await session.execute(delete(AuditEvent))
-        await session.execute(delete(EmbeddingRebuildJob))
-        await session.execute(delete(ModelBinding))
-        await session.execute(delete(ModelProvider))
-        await session.execute(delete(ReviewPolicy))
+        session.add(ModelPurposeControl(purpose="question_embedding", mode="legacy"))
         await session.commit()
 
 
@@ -144,7 +133,8 @@ async def http_client(monkeypatch) -> AsyncGenerator[AsyncClient, None]:
 
     app.dependency_overrides[get_async_session] = independent_session
     app.dependency_overrides[get_model_http_gateway] = lambda: ModelProviderHttpGateway(
-        resolver=FakeProviderResolver(["93.184.216.34"])
+        resolver=FakeProviderResolver(["93.184.216.34"]),
+        transport=httpx.MockTransport(_reject_unexpected_model_request),
     )
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
@@ -457,14 +447,25 @@ async def test_review_policy_changes_append_audit_events_with_only_diffs(http_cl
 
 
 def _provider_create(**overrides) -> dict:
-    return {
+    payload = {
         "name": "硅基流动",
         "provider_type": "siliconflow",
         "api_url": "https://api.siliconflow.cn/v1",
         "api_key": "sk-provider-sensitive-1234",
         "enabled": True,
-        **overrides,
     }
+    # Configured models are required, but must not implicitly create a binding.
+    # Keep the legacy model_name-only convenience path available to its own test.
+    if overrides.get("model_name") is None:
+        payload["models"] = [
+            {
+                "id": "Qwen/Qwen3-Embedding-8B",
+                "supports_chat": False,
+                "supports_embeddings": True,
+                "context_window": 8192,
+            }
+        ]
+    return {**payload, **overrides}
 
 
 @pytest.mark.asyncio
@@ -638,7 +639,7 @@ async def test_provider_replacement_rejects_api_keys_shorter_than_eight(
 @pytest.mark.asyncio
 async def test_provider_replacement_accepts_eight_character_api_key(http_client):
     _install_model_http_mock(lambda request: _embedding_response())
-    provider = await _create_provider(http_client)
+    provider = await _create_embedding_provider(http_client)
 
     response = await http_client.patch(
         f"/api/v1/settings/model-providers/{provider['id']}",
@@ -672,6 +673,10 @@ async def test_non_admin_cannot_access_model_provider_endpoints(
     assert response.status_code == expected_status
 
 
+def _reject_unexpected_model_request(request: httpx.Request) -> httpx.Response:
+    pytest.fail(f"Unexpected model HTTP request: {request.method} {request.url}")
+
+
 def _install_model_http_mock(handler) -> None:
     from app.main import app
     from app.services.settings.model_providers import (
@@ -698,6 +703,7 @@ def _install_model_gateway(*, resolver, total_timeout: float) -> None:
     app.dependency_overrides[get_model_http_gateway] = lambda: ModelProviderHttpGateway(
         resolver=resolver,
         total_timeout=total_timeout,
+        transport=httpx.MockTransport(_reject_unexpected_model_request),
     )
 
 
@@ -729,7 +735,7 @@ async def _create_provider(http_client, **overrides) -> dict:
         headers=_authorization(ADMIN_ID, "admin"),
         json=_provider_create(**overrides),
     )
-    assert response.status_code == 201
+    assert response.status_code == 201, response.text
     return response.json()
 
 
@@ -755,6 +761,18 @@ def _binding_draft(provider_id: str, **overrides) -> dict:
     }
 
 
+async def _create_embedding_provider(http_client) -> dict:
+    """Select embedding probing via a real draft, not the unbound /models fallback."""
+    provider = await _create_provider(http_client)
+    response = await http_client.post(
+        "/api/v1/settings/model-bindings/question-embedding/drafts",
+        headers=_authorization(ADMIN_ID, "admin"),
+        json=_binding_draft(provider["id"]),
+    )
+    assert response.status_code == 201, response.text
+    return provider
+
+
 @pytest.mark.asyncio
 async def test_admin_lists_empty_model_binding_purposes(http_client):
     response = await http_client.get(
@@ -765,13 +783,20 @@ async def test_admin_lists_empty_model_binding_purposes(http_client):
     assert response.status_code == 200
     assert response.json() == [
         {
-            "purpose": "question_embedding",
+            "purpose": purpose,
             "active": None,
             "ready": None,
             "draft": None,
             "versions": [],
             "latest_rebuild": None,
         }
+        for purpose in (
+            "question_embedding",
+            "question_split",
+            "question_layout",
+            "question_extract_vision",
+            "question_extract_text",
+        )
     ]
 
 
@@ -1156,7 +1181,7 @@ async def test_embedding_binding_dns_timeout_marks_binding_failed(http_client):
     draft = await http_client.post(
         "/api/v1/settings/model-bindings/question-embedding/drafts",
         headers=_authorization(ADMIN_ID, "admin"),
-        json=_binding_draft(provider["id"]),
+        json=_binding_draft(provider["id"], parameters={"timeout_seconds": 1}),
     )
     resolver = HangingProviderResolver()
     _install_model_gateway(resolver=resolver, total_timeout=0.01)
@@ -1176,24 +1201,27 @@ async def test_embedding_binding_dns_timeout_marks_binding_failed(http_client):
 
 
 @pytest.mark.asyncio
-async def test_embedding_retry_revalidates_dns_and_blocks_rebinding(http_client):
+async def test_embedding_retry_revalidates_dns_and_pins_each_attempt(monkeypatch):
+    import httpcore
+
     from app.services.settings.model_providers import ModelProviderHttpGateway
 
     resolver = SequencedProviderResolver(
         [["93.184.216.34"], ["127.0.0.1"]]
     )
-    request_count = 0
+    tcp_targets: list[tuple[str, int]] = []
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        nonlocal request_count
-        request_count += 1
-        return httpx.Response(503, json={"error": "retry"})
+    class RecordingBackend(httpcore.AsyncMockBackend):
+        async def connect_tcp(self, host, port, **kwargs):
+            tcp_targets.append((host, port))
+            return await super().connect_tcp(host, port, **kwargs)
 
-    gateway = ModelProviderHttpGateway(
-        resolver=resolver,
-        transport=httpx.MockTransport(handler),
-        total_timeout=1,
-    )
+    network = RecordingBackend([
+        b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n"
+    ])
+    # 保留真实固定地址传输层，仅用内存 TCP 连接阻止外网调用。
+    monkeypatch.setattr("httpcore._backends.auto.AutoBackend", lambda: network)
+    gateway = ModelProviderHttpGateway(resolver=resolver, total_timeout=1)
 
     result = await gateway.probe_embedding(
         api_url="https://api.example.com/v1",
@@ -1207,7 +1235,8 @@ async def test_embedding_retry_revalidates_dns_and_blocks_rebinding(http_client)
 
     assert result.status == "failed"
     assert resolver.calls == 2
-    assert request_count == 1
+    assert result.failure_reason == "request_failed"
+    assert tcp_targets == [("93.184.216.34", 443), ("127.0.0.1", 443)]
 
 
 @pytest.mark.asyncio
@@ -1338,10 +1367,12 @@ async def test_embedding_binding_http_runs_without_open_database_transaction(
     )
     db_session.add(provider)
     await db_session.flush()
+    revision = await _seed_provider_revision(db_session, provider)
     binding = ModelBinding(
         purpose="question_embedding",
         provider_id=provider.id,
         model_name="Qwen/Qwen3-Embedding-8B",
+        provider_revision_id=revision.id,
         parameters=_binding_draft(str(provider.id))["parameters"],
         config_version=1,
         status=ModelBindingStatus.draft,
@@ -1429,6 +1460,25 @@ async def test_binding_test_locks_binding_before_provider(db_session, monkeypatc
                     await test_task
 
 
+async def _seed_provider_revision(
+    db_session, provider: ModelProvider
+) -> ModelProviderRevision:
+    revision = ModelProviderRevision(
+        provider_id=provider.id,
+        provider_version=provider.version,
+        provider_type=provider.provider_type,
+        api_base_url=provider.api_base_url,
+        api_style=provider.api_style,
+        headers_ciphertext=provider.headers_ciphertext,
+        api_key_ciphertext=provider.api_key_ciphertext,
+        api_key_mask=provider.api_key_mask,
+        created_by=ADMIN_ID,
+    )
+    db_session.add(revision)
+    await db_session.flush()
+    return revision
+
+
 async def _seed_direct_binding(db_session, *, ciphertext: bytes):
     provider = ModelProvider(
         display_name=f"异常清理-{uuid.uuid4()}",
@@ -1441,9 +1491,11 @@ async def _seed_direct_binding(db_session, *, ciphertext: bytes):
     )
     db_session.add(provider)
     await db_session.flush()
+    revision = await _seed_provider_revision(db_session, provider)
     binding = ModelBinding(
         purpose="question_embedding",
         provider_id=provider.id,
+        provider_revision_id=revision.id,
         model_name="Qwen/Qwen3-Embedding-8B",
         parameters=_binding_draft(str(provider.id))["parameters"],
         config_version=1,
@@ -1572,7 +1624,7 @@ async def test_provider_connection_test_uses_backend_key_and_validates_1024_vect
         return _embedding_response()
 
     _install_model_http_mock(handler)
-    provider = await _create_provider(http_client)
+    provider = await _create_embedding_provider(http_client)
 
     response = await http_client.post(
         f"/api/v1/settings/model-providers/{provider['id']}/test",
@@ -1582,6 +1634,9 @@ async def test_provider_connection_test_uses_backend_key_and_validates_1024_vect
 
     assert response.status_code == 200
     assert response.json()["status"] == "success"
+    assert response.json()["probe_kind"] == "embedding"
+    assert response.json()["purpose"] == "question_embedding"
+    assert response.json()["model_name"] == "Qwen/Qwen3-Embedding-8B"
     assert captured == {
         "url": "https://api.siliconflow.cn/v1/embeddings",
         "authorization": "Bearer sk-provider-sensitive-1234",
@@ -1612,8 +1667,14 @@ async def test_provider_connection_failure_is_sanitized_and_persisted(
     http_client,
     handler,
 ):
-    _install_model_http_mock(handler)
-    provider = await _create_provider(http_client)
+    requests: list[httpx.Request] = []
+
+    def capture(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return handler(request)
+
+    _install_model_http_mock(capture)
+    provider = await _create_embedding_provider(http_client)
 
     response = await http_client.post(
         f"/api/v1/settings/model-providers/{provider['id']}/test",
@@ -1622,6 +1683,9 @@ async def test_provider_connection_failure_is_sanitized_and_persisted(
     )
 
     assert response.status_code == 422
+    assert [(request.method, str(request.url)) for request in requests] == [
+        ("POST", "https://api.siliconflow.cn/v1/embeddings")
+    ]
     assert "sk-provider-sensitive-1234" not in response.text
     assert "Authorization" not in response.text
     async with TestSessionLocal() as session:
@@ -1641,7 +1705,7 @@ async def test_failed_key_replacement_keeps_old_key_and_url(http_client):
         return httpx.Response(503, json={"error": "temporary failure"})
 
     _install_model_http_mock(handler)
-    provider = await _create_provider(http_client)
+    provider = await _create_embedding_provider(http_client)
 
     response = await http_client.patch(
         f"/api/v1/settings/model-providers/{provider['id']}",
@@ -1710,6 +1774,15 @@ async def _insert_binding(
         updated_by=ADMIN_ID,
     )
     async with TestSessionLocal() as session:
+        binding.provider_revision_id = await session.scalar(
+            select(ModelProviderRevision.id)
+            .join(ModelProvider, ModelProviderRevision.provider_id == ModelProvider.id)
+            .where(
+                ModelProvider.id == provider_id,
+                ModelProviderRevision.provider_version == ModelProvider.version,
+            )
+        )
+        assert binding.provider_revision_id is not None
         session.add(binding)
         await session.commit()
     return binding.id
@@ -1801,7 +1874,7 @@ async def test_provider_delete_requires_disabled_and_unbound(http_client):
 @pytest.mark.asyncio
 async def test_provider_audit_events_never_store_plaintext_keys(http_client):
     _install_model_http_mock(lambda request: _embedding_response())
-    provider = await _create_provider(http_client)
+    provider = await _create_embedding_provider(http_client)
     replacement = await http_client.patch(
         f"/api/v1/settings/model-providers/{provider['id']}",
         headers=_authorization(ADMIN_ID, "admin"),
@@ -1841,7 +1914,7 @@ async def test_provider_audit_events_never_store_plaintext_keys(http_client):
 @pytest.mark.asyncio
 async def test_provider_key_replacement_creates_immutable_runtime_revision(http_client):
     _install_model_http_mock(lambda request: _embedding_response())
-    provider = await _create_provider(http_client)
+    provider = await _create_embedding_provider(http_client)
 
     updated = await http_client.patch(
         f"/api/v1/settings/model-providers/{provider['id']}",
@@ -1959,7 +2032,9 @@ async def test_provider_http_probe_runs_without_open_database_transaction(
 
     def handler(request: httpx.Request) -> httpx.Response:
         transaction_states.append(db_session.in_transaction())
-        return _embedding_response()
+        assert request.method == "GET"
+        assert str(request.url) == "https://api.example.com/v1/models"
+        return httpx.Response(200, json={"data": [{"id": "configured-model"}]})
 
     gateway = ModelProviderHttpGateway(
         resolver=FakeProviderResolver(["93.184.216.34"]),
@@ -1976,11 +2051,12 @@ async def test_provider_http_probe_runs_without_open_database_transaction(
 
     assert result.status == "success"
     assert transaction_states == [False]
+    assert result.probe_kind == "models"
 
 
 @pytest.mark.asyncio
 async def test_provider_key_replacement_detects_version_change_during_http(http_client):
-    provider = await _create_provider(http_client)
+    provider = await _create_embedding_provider(http_client)
 
     async def handler(request: httpx.Request) -> httpx.Response:
         async with TestSessionLocal() as session:
@@ -2095,6 +2171,10 @@ async def test_provider_test_dns_timeout_has_no_write_or_database_transaction(
         test_model_provider,
     )
 
+    # Provider probes own their budget; the gateway fallback is not used here.
+    monkeypatch.setattr(
+        "app.services.settings.model_providers._PROVIDER_PROBE_TIMEOUT_SECONDS", 0.01
+    )
     encryption_key = Fernet.generate_key().decode()
     monkeypatch.setattr(settings, "MODEL_SECRET_ENCRYPTION_KEY", encryption_key)
     provider = ModelProvider(
@@ -2120,6 +2200,7 @@ async def test_provider_test_dns_timeout_has_no_write_or_database_transaction(
     gateway = ModelProviderHttpGateway(
         resolver=TransactionAwareResolver(),
         total_timeout=0.01,
+        transport=httpx.MockTransport(_reject_unexpected_model_request),
     )
 
     with pytest.raises(BusinessError):
@@ -2138,6 +2219,13 @@ async def test_provider_test_dns_timeout_has_no_write_or_database_transaction(
     assert transaction_states == [False]
     assert provider.version == 1
     assert provider.connection_status is None
+    assert provider.last_connection_tested_at is None
+    audit_count = await db_session.scalar(
+        select(func.count())
+        .select_from(AuditEvent)
+        .where(AuditEvent.entity_id == provider.id)
+    )
+    assert audit_count == 0
 
 
 @pytest.mark.asyncio
@@ -2167,7 +2255,12 @@ async def test_provider_url_only_patch_dns_timeout_keeps_provider_unchanged(http
 
 @pytest.mark.asyncio
 async def test_embedding_draft_accepts_custom_model_name(http_client):
-    provider = await _create_provider(http_client)
+    provider = await _create_provider(
+        http_client,
+        models=[
+            {"id": "BAAI/bge-m3", "supports_chat": False, "supports_embeddings": True}
+        ],
+    )
 
     response = await http_client.post(
         "/api/v1/settings/model-bindings/question-embedding/drafts",

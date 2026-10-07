@@ -36,7 +36,7 @@ from app.models.question_candidate import CandidateStatus, QuestionCandidate
 from app.models.question_embedding import QuestionEmbedding
 from app.models.question_figure_reference import QuestionFigureReference
 from app.models.review_policy import ReviewPolicy
-from tests.migration_support import temporary_migration_database
+from tests.migration_support import current_migration_head, temporary_migration_database
 
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
@@ -204,7 +204,8 @@ def test_alembic_upgrade_uses_active_model_registry_without_legacy_shims(
             "SELECT version_num FROM alembic_version"
         ).scalar_one()
 
-    assert revision == "0024_candidate_stale_idx"
+    # 迁移图 head 在运行时求值：新增迁移不应让该断言腐烂。
+    assert revision == current_migration_head()
 
 
 def test_active_business_models_have_no_tenant_id():
@@ -231,6 +232,7 @@ def test_status_enums_match_migration_contract():
             "cancelled",
             "skipped_duplicate",
             "result_deleted",
+            "awaiting_region_review",
         ),
         ImportJobStage: (
             "preparing_pdf",
@@ -239,6 +241,10 @@ def test_status_enums_match_migration_contract():
             "embedding",
             "deduplicating",
             "routing",
+            "locating_questions",
+            "cropping_questions",
+            "awaiting_region_review",
+            "extracting_questions",
         ),
         CandidateStatus: (
             "processing",
@@ -323,6 +329,7 @@ def test_foreign_key_ondelete_actions_match_migration():
         ("import_jobs", "paper_id"): "RESTRICT",
         ("import_jobs", "parent_job_id"): "SET NULL",
         ("model_bindings", "provider_id"): "RESTRICT",
+        ("model_bindings", "provider_revision_id"): "RESTRICT",
         ("model_provider_revisions", "provider_id"): "CASCADE",
         ("paper_questions", "candidate_id"): "SET NULL",
         ("paper_questions", "linked_by_job_id"): "SET NULL",

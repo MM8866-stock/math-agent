@@ -16,7 +16,7 @@ _QUESTION_NO_RE = re.compile(r"^\s*(?:(?:第\s*)?([^\s.．、)）]+)\s*[.．、)
 _ANSWER_LABEL_PATTERN = r"(?:参考答案|答案与解析|答案解析|试题解析|答案|解析|分析|详解|解答)"
 _ANSWER_SECTION_START_RE = re.compile(
     rf"(?mi)(?:^[^\S\n]*(?:#{{1,6}}[^\S\n]*)?|(?<=[^\S\n]))"
-    rf"(?:\*\*|__)?(?:"
+    rf"(?:(?:\*\*|__)[^\S\n]*)?(?:"
     rf"【{_ANSWER_LABEL_PATTERN}】(?:\*\*|__)?[^\S\n]*[:：]?"
     rf"|{_ANSWER_LABEL_PATTERN}(?:\*\*|__)?[^\S\n]*[:：](?:\*\*|__)?"
     rf"|{_ANSWER_LABEL_PATTERN}(?:\*\*|__)?[^\S\n]*(?=$)"

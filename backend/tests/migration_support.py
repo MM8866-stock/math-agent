@@ -7,6 +7,7 @@ import uuid
 
 from alembic import command
 from alembic.config import Config
+from alembic.script import ScriptDirectory
 from psycopg2 import sql
 import pytest
 from sqlalchemy import create_engine, text
@@ -15,6 +16,19 @@ from sqlalchemy.exc import OperationalError
 
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
+
+
+def current_migration_head():
+    """返回迁移图当前的唯一 head。
+
+    历史版本契约应钉住自身 revision；ORM/head 契约则在运行时求值，
+    避免每新增一条迁移就把断言目标写死一次。
+    """
+    alembic_config = Config()
+    alembic_config.set_main_option("script_location", str(BACKEND_ROOT / "alembic"))
+    heads = ScriptDirectory.from_config(alembic_config).get_heads()
+    assert len(heads) == 1, f"迁移图应只有一个 head，实际为 {sorted(heads)}"
+    return heads[0]
 
 
 def admin_database_url():
