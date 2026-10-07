@@ -31,6 +31,7 @@ function serve(initial: PaperCandidateDto[], history: PaperCandidateDto[] = []) 
   const rows = structuredClone(initial)
   const writes: { action: string; body: unknown }[] = []
   const reads: string[] = []
+  const contexts: string[] = []
   server.use(
     http.get(`${BASE}/reviews/papers/:paper/candidates`, ({ request }) => {
       const url = new URL(request.url)
@@ -45,8 +46,15 @@ function serve(initial: PaperCandidateDto[], history: PaperCandidateDto[] = []) 
     }),
     http.get(`${BASE}/reviews`, () => HttpResponse.json({ items: rows.filter((item) => item.status === 'review_required'), total: rows.filter((item) => item.status === 'review_required').length, page: 1, page_size: 20 })),
     http.get(`${BASE}/question-candidates/:id/review-context`, ({ params }) => {
+      contexts.push(String(params.id))
       const item = [...rows, ...history].find((item) => item.id === params.id)
       return item ? HttpResponse.json(context(item)) : new HttpResponse(null, { status: 404 })
+    }),
+    http.post(`${BASE}/question-candidates/:id/approve`, ({ params }) => {
+      writes.push({ action: 'approve', body: { id: params.id } })
+      const item = rows.find((item) => item.id === params.id)!
+      Object.assign(item, { status: 'approved', review_route: 'approved', version: item.version + 1 })
+      return HttpResponse.json(context(item).candidate)
     }),
     http.post(`${BASE}/reviews/papers/:paper/approve`, async ({ request }) => {
       const body = await request.json() as PaperApprovalDto
@@ -76,7 +84,7 @@ function serve(initial: PaperCandidateDto[], history: PaperCandidateDto[] = []) 
       return HttpResponse.json(context(item).candidate)
     }),
   )
-  return { rows, writes, reads }
+  return { rows, writes, reads, contexts }
 }
 
 async function confirmPaper(user: ReturnType<typeof userEvent.setup>) {
@@ -141,6 +149,46 @@ describe('按卷审核与拒绝题重生成', () => {
     await confirmPaper(user)
     await waitFor(() => expect(state.writes.map((write) => write.action)).toEqual(['reject', 'paper']))
     expect((state.writes[1].body as PaperApprovalDto).items).toEqual([])
+  })
+
+  it('试卷模式下通过一题后自动打开下一道待审题', async () => {
+    const state = serve([row(1), row(2)])
+    const user = userEvent.setup()
+    render(<PaperReviewCenter initialPaperId={PAPER} />)
+    await user.click((await screen.findAllByRole('button', { name: '审核题目' }))[0])
+    expect(await screen.findByLabelText('候选题编辑')).toBeVisible()
+    await user.click(screen.getByRole('button', { name: '通过并保存' }))
+    await waitFor(() => expect(state.writes.map((write) => write.action)).toEqual(['approve']))
+    // 不退回试卷概览，直接接着审下一道待审题。
+    await waitFor(() => expect(state.contexts).toContain('candidate-2'))
+    expect(await screen.findByLabelText('候选题编辑')).toBeVisible()
+    expect(screen.getByText('本页第 1 / 1 题')).toBeVisible()
+    expect(screen.queryByRole('button', { name: '通过试卷' })).toBeNull()
+  })
+
+  it('通过本卷最后一道待审题后回到试卷概览', async () => {
+    const state = serve([row(1)])
+    const user = userEvent.setup()
+    render(<PaperReviewCenter initialPaperId={PAPER} />)
+    await user.click(await screen.findByRole('button', { name: '审核题目' }))
+    await user.click(await screen.findByRole('button', { name: '通过并保存' }))
+    await waitFor(() => expect(state.writes.map((write) => write.action)).toEqual(['approve']))
+    expect(await screen.findByRole('button', { name: '通过试卷' })).toBeVisible()
+    expect(screen.queryByLabelText('候选题编辑')).toBeNull()
+  })
+
+  it('拒绝一题后也自动打开下一道待审题', async () => {
+    const state = serve([row(1), row(2)])
+    const user = userEvent.setup()
+    render(<PaperReviewCenter initialPaperId={PAPER} />)
+    await user.click((await screen.findAllByRole('button', { name: '审核题目' }))[0])
+    await user.click(await screen.findByRole('button', { name: '拒绝候选' }))
+    await user.type(screen.getByLabelText('拒绝原因'), '修正分母识别')
+    await user.click(screen.getByRole('button', { name: '确认拒绝' }))
+    await waitFor(() => expect(state.writes.map((write) => write.action)).toEqual(['reject']))
+    await waitFor(() => expect(state.contexts).toContain('candidate-2'))
+    expect(await screen.findByLabelText('候选题编辑')).toBeVisible()
+    expect(screen.queryByRole('button', { name: '通过试卷' })).toBeNull()
   })
 
   it('补充建议仅保存，刷新后保留；旧候选没有批准按钮', async () => {

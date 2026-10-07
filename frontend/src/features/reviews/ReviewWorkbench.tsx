@@ -131,7 +131,8 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
     }
   }, [onExit])
 
-  const loadQueue = useCallback(async (nextFilters: ReviewListParams, openFirst = false, preferredId: string | null = null) => {
+  // 返回本次加载到的题目；被更新的请求取代或加载失败时返回 null，调用方据此决定是否还要留在工作台。
+  const loadQueue = useCallback(async (nextFilters: ReviewListParams, openFirst = false, preferredId: string | null = null): Promise<ReviewItemDto[] | null> => {
     const request = ++queueRequestRef.current
     setQueueLoading(true)
     setSelectedIds(new Set())
@@ -142,19 +143,24 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
         effectiveFilters = { ...nextFilters, page: Math.ceil(result.total / result.page_size) }
         result = await listReviews(effectiveFilters)
       }
-      if (request !== queueRequestRef.current) return
+      if (request !== queueRequestRef.current) return null
       if (effectiveFilters !== nextFilters) setFilters(effectiveFilters)
       setItems(result.items)
       setPagination({ page: result.page, pageSize: result.page_size, total: result.total })
-      const firstId = openFirst ? preferredId ?? result.items[0]?.id ?? null : null
+      // 指定的下一题可能已被其他会话处理掉，这时落到本页第一题，不为已消失的题目请求上下文。
+      const firstId = openFirst
+        ? (preferredId && result.items.some((item) => item.id === preferredId) ? preferredId : result.items[0]?.id ?? null)
+        : null
       selectId(firstId)
       setContext(null)
       setDraft(null)
       setBaseline('')
       setStoredBaseline('')
       if (firstId) void loadContext(firstId)
+      return result.items
     } catch (loadError) {
       if (request === queueRequestRef.current) setError(toErrorView(loadError).message)
+      return null
     } finally {
       if (request === queueRequestRef.current) setQueueLoading(false)
     }
@@ -422,9 +428,17 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
     if (candidate) moveTo(pendingId)
   }
 
+  // 处理完一道题后要打开的下一道：优先同卷后一题；已在列表末尾时回到前面尚未处理的题。
+  const nextPendingId = () => {
+    const index = items.findIndex((item) => item.id === selectedIdRef.current)
+    if (index < 0) return null
+    return items[index + 1]?.id ?? items[index - 1]?.id ?? null
+  }
+
   const finishCurrent = async () => {
-    if (onExit) onExit()
-    else await loadQueue(filters, true)
+    // 试卷模式下继续自动下一题：还有待审题就打开下一道，本卷再没有待审题时才退回试卷概览。
+    const remaining = onExit ? await loadQueue(filters, true, nextPendingId()) : await loadQueue(filters, true)
+    if (onExit && remaining && remaining.length === 0) onExit()
   }
 
   const approve = async () => {
