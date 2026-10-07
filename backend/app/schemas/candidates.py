@@ -1,9 +1,11 @@
 """候选题审核请求模型。"""
 
+from __future__ import annotations
+
 import uuid
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.schemas.figures import QuestionFigure
 
@@ -30,17 +32,53 @@ class DuplicateLink(ReviewAction):
 
 
 class RejectCandidate(ReviewAction):
-    reason: str = Field(default="", max_length=4000)
+    reason: str = Field(min_length=1, max_length=4000)
+
+    @field_validator("reason")
+    @classmethod
+    def nonempty_reason(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("Rejection advice is required")
+        return value
+
+
+class RejectionPatch(BaseModel):
+    version: int = Field(ge=1)
+    reason: str = Field(min_length=1, max_length=4000)
+    _reason = field_validator("reason")(RejectCandidate.nonempty_reason.__func__)
+
+
+class RegenerateCandidate(ReviewAction):
+    reason: str | None = Field(default=None, min_length=1, max_length=4000)
 
 
 class ReviewBatchItem(ReviewAction):
     id: uuid.UUID
 
 
+class PaperApproval(BaseModel):
+    items: list[ReviewBatchItem] = Field(default_factory=list)
+    rejected_items: list[ReviewBatchItem] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def validate_snapshot(self):
+        ids = [item.id for item in [*self.items, *self.rejected_items]]
+        if not ids or len(set(ids)) != len(ids):
+            raise ValueError("A nonempty, unique candidate snapshot is required")
+        return self
+
+
 class ReviewBatch(BaseModel):
     action: Literal["approve", "reject", "delete"]
     items: list[ReviewBatchItem] = Field(min_length=1, max_length=100)
     reason: str | None = Field(default=None, max_length=4000)
+
+    @model_validator(mode="after")
+    def validate_rejection(self):
+        if self.action == "reject":
+            self.reason = RejectCandidate.nonempty_reason(self.reason or "")
+        return self
 
 
 class FigureSupplement(BaseModel):

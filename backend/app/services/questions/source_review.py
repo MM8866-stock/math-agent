@@ -348,6 +348,7 @@ def reviewable_job_clause():
                 "awaiting",
                 "pending",
                 "",
+                "rejected",
             )),
         ),
     )
@@ -425,6 +426,9 @@ def finalize_reviewed_import(db: Session, job_id: uuid.UUID) -> dict:
         ).all()
         if is_active_candidate(row)
     ]
+    repaired = any((row.split_evidence or {}).get("generation_id") for row in candidates)
+    if repaired and review.get("status") == "finalized":
+        return finalize_repaired_import(db, job, paper, candidates, review)
     pending = sum(
         1
         for row in candidates
@@ -458,7 +462,7 @@ def finalize_reviewed_import(db: Session, job_id: uuid.UUID) -> dict:
         if candidate.status is CandidateStatus.approved and comparable_content_hash(question, source=candidate) != comparable_content_hash(candidate):
             raise BusinessError(ErrorCode.VERSION_CONFLICT, "Published question content hash conflict")
         accepted.append((candidate, question))
-    if review.get("status") in {"finalized", "rejected"}:
+    if review.get("status") in {"finalized", "rejected"} and not (repaired and accepted):
         _sync_question_review_state(job, review)
 
         return {
@@ -553,6 +557,71 @@ def finalize_reviewed_import(db: Session, job_id: uuid.UUID) -> dict:
     )
     db.flush()
     return {"status": "finalized", "partial": partial, "published_count": len(accepted), "rejected_count": rejected}
+
+
+def finalize_repaired_import(db, job, paper, candidates, review):
+    """定稿卷的补题只追加原题序空位，绝不删除或更新此前通过的题。"""
+    zjw = (job.stage_inputs or {}).get("pipeline_version") == PIPELINE_ZJW_QUESTION
+    if not zjw and paper.current_result_job_id != job.id:
+        raise BusinessError(ErrorCode.VERSION_CONFLICT, "原卷发布结果已变更")
+    accepted = [row for row in candidates if row.status in {CandidateStatus.approved, CandidateStatus.duplicate}]
+    for candidate in accepted:
+        evidence = candidate.split_evidence or {}
+        if not evidence.get("generation_id"):
+            continue
+        approval = evidence.get("human_approval") or {}
+        decision = "duplicate" if candidate.status is CandidateStatus.duplicate else "approve"
+        if (approval.get("decision") != decision or approval.get("bundle_hash") != evidence.get("bundle_hash")
+                or approval.get("content_hash") != evidence.get("content_hash")):
+            raise BusinessError(ErrorCode.VERSION_CONFLICT, "修复题审核摘要冲突")
+        question_id = candidate.duplicate_of_question_id if decision == "duplicate" else evidence.get("published_question_id")
+        question = db.get(Question, uuid.UUID(str(question_id))) if question_id else None
+        if question is None or (decision == "approve" and comparable_content_hash(question, source=candidate) != comparable_content_hash(candidate)):
+            raise BusinessError(ErrorCode.VERSION_CONFLICT, "修复题发布内容冲突")
+        if zjw:
+            continue  # publication_only: never mutate PaperQuestion/current_result_job_id
+        relation = db.scalar(select(PaperQuestion).where(PaperQuestion.paper_id == paper.id,
+                                                         PaperQuestion.source_order == candidate.source_order).with_for_update())
+        if relation is not None and relation.candidate_id == candidate.id and relation.question_id == question.id:
+            continue
+        if relation is not None and not _rejected_ancestor_relation(db, candidate, relation, job.id):
+            raise BusinessError(ErrorCode.VERSION_CONFLICT, "原卷题序已被其他结果占用")
+        if relation is None:
+            relation = PaperQuestion(paper_id=paper.id, source_order=candidate.source_order, linked_by_job_id=job.id)
+            db.add(relation)
+        # Replace only the explicitly rejected ancestor's slot; never edit its formal question.
+        relation.question_id = question.id
+        relation.candidate_id = candidate.id
+        relation.question_no = candidate.question_no
+        relation.page_range = candidate.page_range
+        relation.markdown_span = candidate.markdown_span
+        relation.block_ids = candidate.block_ids
+        relation.source_evidence = {"review_decision": decision, "bundle_hash": evidence.get("bundle_hash"),
+                                    "content_hash": evidence.get("content_hash"), "generation_id": evidence["generation_id"]}
+    rejected = sum(row.status is CandidateStatus.rejected for row in candidates)
+    pending = len(candidates) - len(accepted) - rejected
+    summary = {**review, "published_count": len(accepted), "rejected_count": rejected,
+               "partial": bool(rejected or pending), "repair_pending_count": pending}
+    _store_question_review(job, summary)
+    db.flush()
+    return summary
+
+
+def _rejected_ancestor_relation(db, candidate, relation, job_id):
+    if relation.linked_by_job_id != job_id:
+        return False
+    parent_id = (candidate.split_evidence or {}).get("regenerated_from_id")
+    seen = set()
+    while parent_id and parent_id not in seen:
+        seen.add(parent_id)
+        parent = db.get(QuestionCandidate, uuid.UUID(str(parent_id)))
+        if (parent is None or parent.import_job_id != job_id or parent.status is not CandidateStatus.rejected
+                or (parent.split_evidence or {}).get("history_source_order") != candidate.source_order):
+            return False
+        if parent.id == relation.candidate_id:
+            return True
+        parent_id = (parent.split_evidence or {}).get("regenerated_from_id")
+    return False
 
 
 def build_source_comparison(candidate, job_id: uuid.UUID, bundle: dict) -> dict:

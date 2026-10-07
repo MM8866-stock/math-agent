@@ -8,8 +8,20 @@ from app.services.questions.source_review import approval_blockers, content_hash
 from app.utils.errors import BusinessError, ErrorCode
 
 
+def requires_human_review(candidate) -> bool:
+    """修复来源由服务端写入且编辑接口不可改；历史修复也不依赖新增标记。"""
+    evidence = candidate.split_evidence or {}
+    return bool(
+        evidence.get("requires_human_review")
+        or evidence.get("generation_id")
+        or evidence.get("regenerated_from_id")
+    )
+
+
 def automatic_candidate_problem(candidate, duplicate, quality) -> str | None:
     """任务显式选自动后，复用质量下限；相似/重复建议不自动变成发布决定。"""
+    if requires_human_review(candidate):
+        return "regeneration_requires_human_review"
     if duplicate.kind != "new":
         return "duplicate_requires_review"
     evidence = candidate.split_evidence or {}
@@ -37,6 +49,8 @@ def system_approval_payload(candidate, *, policy_version: int) -> dict:
 
 def valid_system_decision(candidate, job) -> bool:
     """内容变化即失效；旧/人工任务即便携带同名JSON也不能冒充系统结论。"""
+    if requires_human_review(candidate):
+        return False
     if not automatic_review_enabled(job) or candidate.status is not CandidateStatus.approved:
         return False
     evidence = candidate.split_evidence or {}
@@ -61,6 +75,8 @@ def approve_automatically(db, job, candidate, *, embedding_version: str, policy_
 
     if not automatic_review_enabled(job):
         raise BusinessError(ErrorCode.PERMISSION_DENIED, "当前任务未开启规则自动审核")
+    if requires_human_review(candidate):
+        raise BusinessError(ErrorCode.PERMISSION_DENIED, "重生成候选必须人工复审")
     approval = system_approval_payload(candidate, policy_version=policy_version)
     bundle = load_current_bundle(db, job, candidate, expected_hash=approval["bundle_hash"])
     read_bundle_materials(db, job, bundle)

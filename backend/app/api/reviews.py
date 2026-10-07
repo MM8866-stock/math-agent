@@ -2,6 +2,7 @@
 
 import uuid
 
+from typing import Literal
 from fastapi import APIRouter, Depends, Query, status
 from fastapi.responses import Response
 from sqlalchemy import and_, func, or_, select
@@ -28,6 +29,12 @@ from app.schemas.candidates import (
     ReviewAction,
     ReviewBatch,
 )
+from app.schemas.candidates import PaperApproval, RegenerateCandidate, RejectionPatch
+from app.services.questions.paper_review import approve_paper, list_papers, paper_candidates
+from app.services.questions.regeneration import (
+    queue_regeneration, regeneration_fields, saved_advice, store_rejection_advice,
+)
+from app.tasks.question_regeneration_tasks import dispatch_regeneration
 from app.services.questions.figure_roles import figures_with_source_roles
 from app.services.questions.review import (
     append_review_audit,
@@ -58,6 +65,68 @@ from app.tasks.question_embedding_tasks import (
 from app.utils.errors import BusinessError, ErrorCode
 
 router = APIRouter(tags=["reviews"])
+
+
+@router.get("/reviews/papers")
+async def review_papers(
+    status: Literal["actionable", "all", "completed"] = "actionable",
+    page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100),
+    identity: Identity = Depends(get_current_identity), db: AsyncSession = Depends(get_async_session),
+):
+    return await list_papers(db, identity, status, page, page_size)
+
+
+@router.get("/reviews/papers/{paper_id}/candidates")
+async def review_paper_candidates(
+    paper_id: uuid.UUID,
+    status: Literal["all", "pending", "approved", "rejected", "regenerating", "failed", "history"] = "all",
+    page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100),
+    identity: Identity = Depends(get_current_identity), db: AsyncSession = Depends(get_async_session),
+):
+    return await paper_candidates(db, identity, paper_id, status, page, page_size, _review_item)
+
+
+@router.post("/reviews/papers/{paper_id}/approve")
+async def approve_review_paper(
+    paper_id: uuid.UUID, body: PaperApproval,
+    identity: Identity = Depends(get_current_identity), db: AsyncSession = Depends(get_async_session),
+):
+    result, queued, refresh = await approve_paper(db, identity, paper_id, body)
+    await db.commit()
+    for candidate_id, generation_id in queued:
+        dispatch_regeneration(candidate_id, generation_id)
+    for question_id in refresh:
+        try_dispatch_embedding_refresh(question_id, dispatcher=dispatch_question_embedding_refresh.delay)
+    return result
+
+
+@router.patch("/question-candidates/{candidate_id}/rejection")
+async def patch_rejection(
+    candidate_id: uuid.UUID, body: RejectionPatch,
+    identity: Identity = Depends(get_current_identity), db: AsyncSession = Depends(get_async_session),
+):
+    candidate = await candidate_for_mutation(db, candidate_id, identity)
+    assert_version(candidate, body.version)
+    store_rejection_advice(candidate, body.reason)
+    await append_review_audit(db, candidate=candidate, identity=identity,
+                              action="review.rejection_updated", reason=body.reason)
+    await db.commit()
+    return _candidate(candidate, detail=True)
+
+
+@router.post("/question-candidates/{candidate_id}/regenerate")
+async def regenerate_candidate(
+    candidate_id: uuid.UUID, body: RegenerateCandidate,
+    identity: Identity = Depends(get_current_identity), db: AsyncSession = Depends(get_async_session),
+):
+    candidate = await candidate_for_mutation(db, candidate_id, identity)
+    assert_version(candidate, body.version)
+    queued = await queue_regeneration(db, candidate, identity, bundle_hash=body.bundle_hash,
+                                      content_hash=body.content_hash, reason=body.reason)
+    await db.commit()
+    if queued:
+        dispatch_regeneration(candidate.id, candidate.split_evidence["regeneration"]["id"])
+    return _candidate(candidate, detail=True)
 
 
 @router.get("/reviews")
@@ -100,7 +169,7 @@ async def batch_reviews(
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "Duplicate candidate IDs")
     if body.action == "delete" and identity.role is not UserRole.admin:
         raise BusinessError(ErrorCode.PERMISSION_DENIED, "Administrator permission required")
-    # 审核理由选填：空理由如实传空，不为用户编造原因。
+    # 拒绝建议由请求模型强制非空；通过与删除不编造理由。
     reason = (body.reason or "").strip()
 
     # Lock every selected row before mutating any of them. A stale selection rolls
@@ -204,8 +273,10 @@ async def review_context(
         await candidate_for_mutation(db, candidate_id, identity)
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Candidate review context not found")
     candidate, paper, relation, question = row
+    data = _candidate(candidate, detail=True)
+    data["rejection_reason"] = await saved_advice(db, candidate)
     return {
-        "candidate": _candidate(candidate, detail=True),
+        "candidate": data,
         "paper": {
             "id": paper.id,
             "paper_title": paper.paper_title,
@@ -536,6 +607,7 @@ def _candidate(candidate, *, detail=False):
         "hard_gate_failed": candidate.hard_gate_failed,
         "duplicate_of_question_id": candidate.duplicate_of_question_id,
     }
+    data.update(regeneration_fields(candidate))
     if detail:
         evidence = candidate.split_evidence if isinstance(candidate.split_evidence, dict) else {}
         data.update(

@@ -23,6 +23,7 @@ celery_app = Celery(
         "app.tasks.parse_tasks",
         "app.tasks.embedding_rebuild_tasks",
         "app.tasks.question_embedding_tasks",
+        "app.tasks.question_regeneration_tasks",
         "app.tasks.model_metrics_tasks",
     ],
 )
@@ -41,6 +42,10 @@ celery_app.conf.update(
     worker_prefetch_multiplier=1,
     broker_connection_retry_on_startup=True,
     beat_schedule={
+        "reconcile-question-regenerations": {
+            "task": "app.tasks.reconcile_question_regenerations",
+            "schedule": 60.0,
+        },
         "reconcile-zjw-discovery-batches": {
             "task": "app.tasks.reconcile_discovery_batches",
             "schedule": 60.0,

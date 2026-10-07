@@ -165,6 +165,7 @@ async def test_required_review_queue_returns_required_candidate(client, db_sessi
             "paper_title": paper.paper_title,
             "question_id": None,
             "quality_status": None,
+            "question_version": None,
             "version": 1,
         }
     ]
@@ -192,6 +193,7 @@ async def test_provisional_review_queue_uses_linked_formal_question(
         "paper_title": paper.paper_title,
         "question_id": str(question.id),
         "quality_status": "provisional",
+        "question_version": question.version,
         "version": 1,
     }
 
@@ -270,6 +272,7 @@ async def test_review_context_returns_candidate_source_and_formal_question(
         "id": str(paper.id),
         "paper_title": paper.paper_title,
         "standard_file_id": None,
+        "source_url": None,
     }
     assert body["formal_question"]["id"] == str(question.id)
     assert body["formal_question"]["quality_status"] == "provisional"
@@ -500,7 +503,7 @@ async def test_approve_provisional_candidate_upgrades_existing_question(
     saved = await db_session.get(Question, question.id)
     assert saved.quality_status is QuestionQuality.active
     assert saved.stem_text == "人工修正后的建议复核题"
-    assert saved.options_json[0]["text"] == "2"
+    assert saved.options_json == ["2", "3"]
     assert saved.answer_text == "A"
     assert saved.solution_text == "人工确认解析"
     assert saved.content_fingerprint == candidate.content_fingerprint

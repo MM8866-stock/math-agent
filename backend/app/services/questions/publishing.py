@@ -13,6 +13,7 @@ from app.models import AuditEvent, CandidateStatus, File, ImportJob, PaperQuesti
 from app.services.imports.question_crops import MAX_IMAGE_BYTES
 from app.services.imports.review_mode import RULES_POLICY, automatic_review_enabled
 from app.services.questions.quality_router import route_quality
+from app.services.questions.automatic_review import requires_human_review
 from app.services.questions.figure_references import (
     replace_question_figure_references_sync,
     validate_question_figures_sync,
@@ -74,6 +75,8 @@ def publish_candidate(
     human_approval: dict | None = None,
     system_approval: dict | None = None,
 ) -> Publication:
+    if system_approval is not None and requires_human_review(candidate):
+        raise PublishingError("regenerated candidates require human review")
     job = _publish_job(db, job_id)
     if job is not None and is_mineru_region_job(getattr(job, "stage_inputs", None)):
         if kind != "review_required":
@@ -230,6 +233,8 @@ _HASH_RE = re.compile(r"^[0-9a-f]{64}$")
 def _require_system_approval(job, candidate, kind: str, approval: dict) -> None:
     from app.services.questions.quality_router import ReviewPolicySnapshot
 
+    if requires_human_review(candidate):
+        raise PublishingError("regenerated candidates require human review")
     if not automatic_review_enabled(job) or kind != "active":
         raise PublishingError("system approval requires an automatic import")
     if approval.get("actor_role") != "system" or approval.get("policy") != RULES_POLICY or approval.get("decision") != "approve":
