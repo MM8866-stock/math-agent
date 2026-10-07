@@ -84,7 +84,13 @@ public final class IsolatedHttp {
         HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
             .timeout(Duration.ofSeconds(20));
     if (userId != null) builder.header("Authorization", "Bearer " + token(userId, role));
-    return client.send(builder.GET().build(), HttpResponse.BodyHandlers.ofString());
+    try {
+      return client.send(builder.GET().build(), HttpResponse.BodyHandlers.ofString());
+    } catch (java.io.IOException error) {
+      // 不带端口的话，both() 的两条路径分不清是哪一侧没起来。
+      throw new java.io.IOException(
+          "HTTP_" + port + " path=" + path + " " + error.getClass().getSimpleName(), error);
+    }
   }
 
   /**

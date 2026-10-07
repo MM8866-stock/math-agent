@@ -194,6 +194,10 @@ def execute(request):
                     '-Dmaven.repo.local=/opt/maven-cache/repository', '-f', str(work / 'pom.xml'), *args]
                 with (private / 'maven.log').open('wb') as log:
                     completed = subprocess.run(command, env=test_env, stdout=log, stderr=log, timeout=240)
+                if completed.returncode:
+                    # 应用中途挂掉时，IT 只会报连不上端口，看不出为什么。打一段**有界**的
+                    # 服务日志尾部 —— 与 Docker.call 失败时打 stderr 尾部同一口径。
+                    _service_log_tail(private)
                 result['suites'] = reports(work / 'target' / 'failsafe-reports', args, completed.returncode)
                 result['tests'] = sum(suite['tests'] for suite in result['suites'].values())
                 result['skipped'] = result['failures'] = result['errors'] = 0
@@ -225,6 +229,19 @@ def execute(request):
                 result['log_scan'] = log_scan(private, (credentials, application))
                 if not result['log_scan']['clean'] and sys.exc_info()[0] is None:
                     require(False)
+
+
+def _service_log_tail(private, limit=4000):
+    """把服务日志的尾部打到 stderr；内容按行截断，避免把整份日志带出来。"""
+    try:
+        raw = (private / 'service.log').read_bytes()[-limit * 4:]
+    except OSError:
+        return
+    text = raw.decode('utf-8', 'replace')
+    lines = [line for line in text.splitlines() if line.strip()]
+    print('SERVICE_LOG_TAIL', file=sys.stderr)
+    for line in lines[-40:]:
+        print('  ' + line[:400], file=sys.stderr)
 
 
 def main():
