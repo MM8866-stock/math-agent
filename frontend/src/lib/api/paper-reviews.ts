@@ -8,6 +8,7 @@ export type RegenerationStatus = 'queued' | 'running' | 'failed' | 'completed'
 export interface ReviewPaperDto {
   paper_id: string
   paper_title: string
+  source_type: string
   import_job_id: string
   total_count: number
   pending_count: number

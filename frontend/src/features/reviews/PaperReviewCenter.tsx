@@ -76,6 +76,7 @@ function PaperReviewList() {
           <div className="min-w-0 flex-1">
             <p className="text-xs font-medium text-indigo-700">{paperReviewLabel(paper)}</p>
             <h2 className="mt-1 text-lg font-semibold text-slate-950">{paper.paper_title}</h2>
+            <p className="mt-1 text-xs text-slate-500">来源：{paper.source_type === 'zjw' ? '组卷网' : paper.source_type === 'local_upload' ? '本地文件' : '其他来源'}</p>
             <p className="mt-3 flex flex-wrap gap-x-4 gap-y-2 text-sm text-slate-600">
               <span>共 {paper.total_count} 题</span><span>待审 {paper.pending_count}</span><span>已通过 {paper.approved_count}</span>
               <span>已拒绝 {paper.rejected_count}</span><span>重生成中 {paper.regenerating_count}</span>
