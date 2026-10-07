@@ -1,6 +1,6 @@
 # Java/Python HTTP 契约工具
 
-已实现 step1–6 工具代码与套件编排。**2026-09-29 完成真实隔离环境构建、迁移、样本恢复、10 用例 record/selfcheck 与反例检出；用户批准全部候选（含 `$.updated_at` 动态时间规则）后，正式基线已保存，compare 为 9 PASS＋1 PASS_WITH_EXCEPTION，退出码 0，隔离环境已销毁。**目录沿用 `migration_parity` 历史名称，目标是长期维护两套后端的共同契约，不是替换 Python；Java 侧与模式切换尚未验收。
+已实现 step1–6 工具代码与套件编排。**2026-09-29 完成真实隔离环境构建、迁移、样本恢复、10 用例 record/selfcheck 与反例检出；用户批准全部候选（含 `$.updated_at` 动态时间规则）后，正式基线已保存，compare 为 9 PASS＋1 PASS_WITH_EXCEPTION，退出码 0，隔离环境已销毁。**目录沿用 `migration_parity` 历史名称，目标是长期维护两套后端的共同契约，不是替换 Python；Java 侧与模式切换尚未验收（截至 2026-10-08 仍成立：迁移工作树 `feat/java-dual-backend` HEAD 为 `08496710`，主工作树仍在 `feature/ui-ux-optimization@5e8e328b`，正式切换未执行）。
 
 - [实施总览](../../docs/delivery/plans/2026-09-28-双实现HTTP契约工具实施计划/README.md)
 - [step1 测试先行计划](../../docs/delivery/plans/2026-09-28-双实现HTTP契约工具实施计划/step1-测试先行/README.md)
@@ -28,7 +28,7 @@
 - `compare.py`：路径选择、独立业务断言、四种快照模式、精确递归差异、逐字段例外及路径命中计数。
 - `workflow.py`：类型保持的变量解析、capture/alias、显式写读链与有界状态轮询；先独立断言再生成快照。
 - `evidence.py`、`runtime.py`：同目录有界 JSON、指纹/角色/有效期/准备号核对、排它 `.used` 消费；共享锁和带进程启动身份的 `.active` 阻止执行期重置，完成后保留消费记录。
-- `records.py`：安全排它候选写入、approved/candidate 校验、逐步骤比较；[人工批准目录](recordings/approved/README.md)包含 10 份已批准基线及审批依据。
+- `records.py`：安全排它候选写入、approved/candidate 校验、逐步骤比较；[人工批准目录](recordings/approved/README.md)截至 2026-10-08 实际含 61 份已批准基线（顶层 10 份 `0035`，其余 51 份分属 `0036_question_figure_role` 及 `stage1-*`／`stage2-*` 版本目录）及审批依据。
 - `environment.py`、`compose.parity.yml`、`prepare_environment.sh`：独立 Compose、随机 project/环境 ID、0600 专用凭据文件、完整资源 ID 与双标签核验；支持逐用例恢复、读回证据和五分钟一次性票据。默认 Python runtime 仍不接受 Java；Java 使用显式 `init --target java` 的独立 v2 runtime，见下方 S1-02.5。
 - `suite.py`、`run_suite.sh`：从固定 `requests/scopes.json` 装载范围，先核验目标/用例/基线，再按 target×case 逐次 prepare→单用例 CLI；仅向子进程注入 `runtime.env` 中的专用 JWT 键，记录独立的候选、报告和范围汇总；缺失/重复/额外 pair、SKIP、能力覆盖不足均退出 2，DIFF 退出 1，全部通过退出 0。`claims_full_dual` 恒为 false。
 
@@ -158,11 +158,13 @@ tools/migration_parity/prepare_environment.sh status --runtime "$RUN"
   传 `approved/` 去找 scope 用例同样报 `FILE_ACCESS_ERROR`。
 - 真实隔离环境（2026-09-29）：`record` 与 `selfcheck` 各覆盖 10 个用例，结果均为 9 PASS＋1 PASS_WITH_EXCEPTION（`B-paper-edit-001` 仅声明 `$.updated_at` 动态时间规则）、0 DIFF／ERROR／SKIP；篡改候选后 selfcheck 判 DIFF 并定位到 `$.steps.request.body.value.status`；`prepare-case` 读回 schema head `0035_region_pipeline` 与固定 PDF 字节。原始证据在会话 scratch，环境已 `destroy`。
 - CI：步骤已加入配置，远端 GitHub Actions 尚未运行。
-- 真实 Python HTTP：顶层 `0035_region_pipeline` 10 份人工 approved 保留；`0036_question_figure_role` 的 10 份已审阅候选另行批准并保存在 `recordings/approved/0036_question_figure_role/`。两次隔离 compare 均为 9 PASS＋1 PASS_WITH_EXCEPTION、0 DIFF／ERROR／SKIP／INCONCLUSIVE；`0036` 的逐用例报告均绑定当前 head，见[续验记录](../../docs/delivery/reports/2026-09-29-阶段0版本与JPA隔离验证记录.md)。Java HTTP 未验收。
+- 真实 Python HTTP：顶层 `0035_region_pipeline` 10 份人工 approved 保留；`0036_question_figure_role` 的 10 份已审阅候选另行批准并保存在 `recordings/approved/0036_question_figure_role/`。两次隔离 compare 均为 9 PASS＋1 PASS_WITH_EXCEPTION、0 DIFF／ERROR／SKIP／INCONCLUSIVE；`0036` 的逐用例报告均绑定当前 head，见[续验记录](../../docs/delivery/reports/2026-09-29-阶段0版本与JPA隔离验证记录.md)。
+- **基线已发布，但按当前仓库版本 compare 仍不通（2026-10-08 核对）**：`a35a606c`（2026-10-07）按用户「过期了就用最新的」指示发布了 7 个 scope 共 37 份重录基线（`stage2-query-v1` 9、`stage1-read-v1` 3、`stage2-edit-v1` 4、`stage2-review-read-v1` 17、`stage2-review-quarantine-v1` 1、`stage2-review-unbound-v1` 1、`stage1-rpc-v3` 2），全部 `schema_heads=[0037_model_usage_cost]`；`stage1-rpc-v1/v2` 期望已过期（`$.total` 2 对实际 3），保留为历史、由 `stage1-rpc-v3` 取代，不再发布。**这 37 份是发布记录，不等于当前 HEAD 的 Java parity compare 已通过**：仓库现行 Alembic head 已是 `0038_import_batch_items`（`main` 亦为 `0038`），`fingerprints` 逐字段严格比对且与 target 无关，因此这批基线对现行 head 会再次过期；`compare` 仍未在任何一侧跑通。后续若要 compare 通过，须按既有规则重录候选并**重新人工批准**（新基线不得由执行者自行批准）；本轮不重录、不自行批准。
+- **Java HTTP 未验收（2026-10-08 仍成立）**：既有的 Java 逐 case compare 证据（`stage1-read-v1`／`stage1-rpc-v2`／`stage2-review-*`）都发生在 `0036`／`0037` 时期的基线之上，不能据此宣称当前 HEAD 的 Java parity compare 已通过。
 
 ## 当前未验收
 
-Java 侧仅现有 `PaperEntity` 的真实库映射已验证；其余类型只有 JDBC/catalog 探针，gRPC 应用接入、双实现对比、C/R 异步任务与模式切换仍未验证。报告 `claims_full_dual=false`。隔离环境已销毁；再次执行需重新授权创建真实资源并 `init`／`build`／`prepare-case`。
+Java 侧仅现有 `PaperEntity` 的真实库映射已验证；其余类型只有 JDBC/catalog 探针，gRPC 应用接入、双实现对比、C/R 异步任务与模式切换仍未验证。报告 `claims_full_dual=false`。隔离环境已销毁；再次执行需重新授权创建真实资源并 `init`／`build`／`prepare-case`。（2026-10-08 补：Java 侧 prepare 自 `40dbc654`、`7babb759` 起已可用，详见下方 S1-02.5；本文更早记录的「Java prepare 不可用」定位是历史。）
 
 ## S1-02 专属后端测试运行器（与 parity 环境分离）
 
@@ -257,6 +259,7 @@ curated 集合仅四目录 `backend/app`、`backend/tests`、`backend/alembic`�
   除非重新录制并**重新人工批准**基线——新基线不得由执行者自行批准。
   另：同一 scope 的 Python 侧 prepare 也报 `DOCKER_FAILED`，原因未定位。
   结论：Java 的 HTTP 契约对照在「基线重批」之前无法完成，`scopes.json` 维持 `targets=[python]`。
+  **2026-10-08 现状更新**：此处「等待首次人工批准」的候选已由 `a35a606c` 发布为 7 scope／37 份 approved 基线（见「验证状态」）；但因仓库现行 head 已是 `0038_import_batch_items`，这批钉在 `0037` 的基线对现行 head 再次过期，Java compare 仍未通过。`scopes.json` 的 15 个 scope 仍全部 `targets=[python]`、`claims_full_dual=false`。
 - `java_environment.py` 复用现有资源全量核验、runtime 锁、used/active、abandon/destroy。每次 prepare 重建专属 PG/Redis/storage；已存在目标的实际身份/权限漂移先拒绝，不通过重建掩盖。放弃已退出 case 会停止该 RUN 的 API，随后可重新准备。
 - `compose.parity-java.yml` 使用固定 digest 的 PG/Redis、复用 curated JDK21/Maven3.9.9 Java Dockerfile；不把仓库根或 dotenv 发给 Docker。业务只发布宿主回环 18001；身份 listener 仍仅容器内回环 18002，日常默认关闭。
 - 发票和消费前核验容器实际 image、网络/卷/只读 storage、启动参数、jar 字节/hash、jar 内 build、源码字节、fresh PG 权限/角色/schema，以及 HTTP 身份 DTO。物理 SELECT 所有 public 表和 storage 文件 hash；INSERT 必须 PostgreSQL `42501`。owner 的 seed readback 另核固定 fixture。
