@@ -29,21 +29,13 @@ def httpx_log_records():
         logger.setLevel(previous_level)
 
 
-def test_fastapi_entrypoint_blocks_httpx_info_urls(httpx_log_records):
-    import app.main as main_module
-
-    importlib.reload(main_module)
-    logging.getLogger("httpx").info(
-        "HTTP Request: https://storage.example/upload?signature=unit-test"
-    )
-
-    assert httpx_log_records == []
-
-
-def test_celery_entrypoint_blocks_httpx_info_urls(httpx_log_records):
-    import app.tasks.celery_app as celery_module
-
-    importlib.reload(celery_module)
+@pytest.mark.parametrize(
+    "module_name",
+    ["app.main", "app.tasks.celery_app"],
+)
+def test_entrypoint_blocks_httpx_info_urls(httpx_log_records, module_name):
+    module = importlib.import_module(module_name)
+    importlib.reload(module)
     logging.getLogger("httpx").info(
         "HTTP Request: https://storage.example/upload?signature=unit-test"
     )

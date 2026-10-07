@@ -9,9 +9,7 @@ import uuid
 
 import pymupdf
 import pytest
-from sqlalchemy import create_engine, select
-from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import NullPool
+from sqlalchemy import select
 
 from app.api.dependencies import Identity, UserRole
 from app.config import settings
@@ -43,7 +41,7 @@ from app.services.imports.stages.layout import (
 from app.services.settings.model_providers import _chat_payload
 from app.tasks.import_pipeline.dispatcher import run_import_job
 from app.utils.errors import BusinessError, ErrorCode
-from tests.conftest import TEST_DB_SYNC_URL, USER_ID
+from tests.conftest import USER_ID
 
 ADMIN = Identity(user_id=USER_ID, role=UserRole.admin)
 
@@ -118,13 +116,10 @@ def test_text_chat_payload_is_unchanged_but_images_use_multimodal_content():
 
 
 @pytest.fixture
-def sessions(setup_database):
-    engine = create_engine(TEST_DB_SYNC_URL, poolclass=NullPool)
-    factory = sessionmaker(bind=engine, expire_on_commit=False)
-    try:
-        yield factory
-    finally:
-        engine.dispose()
+def sessions(sync_session_factory):
+    """region_pipeline 既有别名：复用 conftest 的同步会话工厂。"""
+
+    return sync_session_factory
 
 
 def _seed(session, tmp_path, monkeypatch) -> ImportJob:

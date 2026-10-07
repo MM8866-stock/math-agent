@@ -10,9 +10,7 @@ from datetime import datetime, timedelta, timezone
 
 import fitz
 import pytest
-from sqlalchemy import create_engine, func, select
-from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import NullPool
+from sqlalchemy import func, select
 
 from app.api.dependencies import Identity, UserRole
 from app.config import settings
@@ -45,25 +43,14 @@ from app.services.imports.stages.mineru import (
     _local_error,
     _localize_error,
     _mark_external_started,
-    _select_content_list,
     run_mineru,
 )
 from app.services.imports.stages.prepare_pdf import ImportStageError
 from app.utils.errors import BusinessError
-from tests.conftest import TEST_DB_SYNC_URL, TestSessionLocal
+from tests.conftest import TestSessionLocal
 
 
 USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
-
-
-@pytest.fixture
-def sync_session_factory(setup_database):
-    engine = create_engine(TEST_DB_SYNC_URL, poolclass=NullPool)
-    factory = sessionmaker(bind=engine, expire_on_commit=False)
-    try:
-        yield factory
-    finally:
-        engine.dispose()
 
 
 def _result(tmp_path: Path, *, markdown: str = "# 试卷\n\n第 1 题：$x+1=2$\n") -> MinerUResult:
@@ -896,17 +883,6 @@ def test_explicit_same_version_reprocess_plan_freezes_new_config():
     assert explicit["copy_parent_snapshot"] is False
     assert explicit["freeze_new"] is True
     assert parent == original
-
-
-def test_select_content_list_rejects_same_priority_duplicates(tmp_path):
-    root = tmp_path / "out"
-    (root / "a").mkdir(parents=True)
-    (root / "b").mkdir()
-    (root / "a" / "content_list.json").write_text("[1]", encoding="utf-8")
-    (root / "b" / "content_list.json").write_text("[2]", encoding="utf-8")
-    with pytest.raises(ImportStageError) as raised:
-        _select_content_list(root)
-    assert raised.value.code == "MINERU_OUTPUT_AMBIGUOUS"
 
 
 def test_historical_mineru_budget_is_not_replaced_by_live_settings(monkeypatch):

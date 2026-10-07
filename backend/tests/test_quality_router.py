@@ -40,13 +40,6 @@ def test_hard_gate_always_requires_review(policy):
     assert result.review_policy_version == 7
 
 
-def test_high_confidence_candidate_is_auto_approved(policy):
-    result = route_quality(_candidate(), policy)
-
-    assert result.kind == "active"
-    assert result.review_policy_version == 7
-
-
 def test_mid_confidence_candidate_is_provisional(policy):
     result = route_quality(_candidate(confidence=Decimal("0.8000")), policy)
 
@@ -57,3 +50,4 @@ def test_missing_answer_solution_difficulty_and_knowledge_do_not_downgrade(polic
     result = route_quality(_candidate(), policy)
 
     assert result.kind == "active"
+    assert result.review_policy_version == 7

@@ -1,6 +1,5 @@
 import enum
 import importlib
-import os
 from pathlib import Path
 import pkgutil
 import time
@@ -9,14 +8,10 @@ import warnings
 from datetime import datetime, timezone
 from decimal import Decimal
 
-from alembic import command
-from alembic.config import Config
-from psycopg2 import sql
 import pytest
-from sqlalchemy import MetaData, Table, create_engine, create_mock_engine, inspect
+from sqlalchemy import MetaData, Table, create_mock_engine, inspect
 from sqlalchemy.dialects import postgresql
-from sqlalchemy.engine import make_url
-from sqlalchemy.exc import IntegrityError, OperationalError
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 import app.models as registered_models
@@ -41,6 +36,7 @@ from app.models.question_candidate import CandidateStatus, QuestionCandidate
 from app.models.question_embedding import QuestionEmbedding
 from app.models.question_figure_reference import QuestionFigureReference
 from app.models.review_policy import ReviewPolicy
+from tests.migration_support import temporary_migration_database
 
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
@@ -107,92 +103,13 @@ ACTIVE_MODEL_TABLES = {
 }
 
 
-def _admin_database_url():
-    configured_url = os.getenv("MIGRATION_CONTRACT_ADMIN_URL")
-    if configured_url:
-        admin_url = make_url(configured_url)
-    else:
-        from app.config import settings
-
-        admin_url = make_url(
-            os.getenv("DATABASE_URL_SYNC", settings.DATABASE_URL_SYNC)
-        ).set(database="postgres")
-
-    return admin_url.update_query_dict(
-        {
-            "connect_timeout": os.getenv(
-                "MIGRATION_CONTRACT_CONNECT_TIMEOUT_SECONDS", "3"
-            )
-        }
-    )
-
-
-def _postgres_is_unreachable(error):
-    message = str(error).lower()
-    return any(
-        marker in message
-        for marker in (
-            "connection refused",
-            "connection timed out",
-            "timeout expired",
-            "could not connect to server",
-            "could not translate host name",
-            "network is unreachable",
-            "no route to host",
-        )
-    )
-
-
-def _execute_database_ddl(engine, statement, database_name):
-    raw_connection = engine.raw_connection()
-    try:
-        raw_connection.autocommit = True
-        with raw_connection.cursor() as cursor:
-            cursor.execute(sql.SQL(statement).format(sql.Identifier(database_name)))
-    finally:
-        raw_connection.close()
-
-
 @pytest.fixture(scope="module")
 def migrated_engine():
-    admin_url = _admin_database_url()
-    admin_engine = create_engine(admin_url, isolation_level="AUTOCOMMIT")
-    database_name = f"questionbank_models_{uuid.uuid4().hex}"
-    database_url = admin_url.set(database=database_name)
-    database_engine = None
-    database_created = False
-
-    try:
-        try:
-            with admin_engine.connect() as connection:
-                connection.exec_driver_sql("SELECT 1")
-        except OperationalError as exc:
-            if _postgres_is_unreachable(exc):
-                pytest.skip("PostgreSQL 完全不可连接，跳过共享 ORM 契约测试")
-            raise
-
-        _execute_database_ddl(admin_engine, "CREATE DATABASE {}", database_name)
-        database_created = True
-
-        alembic_config = Config()
-        alembic_config.set_main_option(
-            "script_location", str(BACKEND_ROOT / "alembic")
-        )
-        alembic_config.set_main_option(
-            "sqlalchemy.url", database_url.render_as_string(hide_password=False)
-        )
-        command.upgrade(alembic_config, "head")
-
-        database_engine = create_engine(database_url, pool_pre_ping=True)
+    with temporary_migration_database(
+        "models",
+        unavailable_message="PostgreSQL 完全不可连接，跳过共享 ORM 契约测试",
+    ) as (_, database_engine):
         yield database_engine
-    finally:
-        if database_engine is not None:
-            database_engine.dispose()
-        if database_created:
-            _execute_database_ddl(
-                admin_engine, "DROP DATABASE {} WITH (FORCE)", database_name
-            )
-        admin_engine.dispose()
 
 
 @pytest.fixture

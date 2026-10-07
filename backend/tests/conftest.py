@@ -21,6 +21,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.pool import NullPool
 from sqlalchemy.exc import OperationalError, ProgrammingError
 from sqlalchemy.engine import make_url
+from sqlalchemy.orm import sessionmaker
 from sqlalchemy.ext.asyncio import (
     AsyncSession,
     async_sessionmaker,
@@ -155,6 +156,18 @@ def clean_business_tables(setup_database):
     _truncate_business_tables()
     yield
     _truncate_business_tables()
+
+
+@pytest.fixture
+def sync_session_factory(setup_database):
+    """同步会话工厂：NullPool 让每个会话各持一条真实连接，跨会话提交时序可见。"""
+
+    engine = create_engine(TEST_DB_SYNC_URL, poolclass=NullPool)
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    try:
+        yield factory
+    finally:
+        engine.dispose()
 
 
 @pytest_asyncio.fixture

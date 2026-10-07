@@ -13,10 +13,9 @@ from concurrent.futures import ThreadPoolExecutor
 import fitz
 import httpx
 import pytest
-from sqlalchemy import create_engine, func, select
+from sqlalchemy import func, select
 from sqlalchemy.exc import OperationalError
-from sqlalchemy.orm import Session, sessionmaker
-from sqlalchemy.pool import NullPool
+from sqlalchemy.orm import Session
 
 from app.config import settings
 import app.services.imports.stages.prepare_pdf as prepare_pdf_module
@@ -37,7 +36,6 @@ from app.services.imports.stages.prepare_pdf import ImportStageError
 from app.services.imports.artifacts import get_or_create_artifact
 from app.services.zjw.collector import FetchedHtml
 from app.services.zjw.paper_renderer import PaperRenderScriptReport, ZjwPaperRenderError
-from tests.conftest import TEST_DB_SYNC_URL
 
 
 USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
@@ -46,16 +44,6 @@ USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 @pytest.fixture(autouse=True)
 def _disable_real_source_waits(monkeypatch):
     monkeypatch.setattr(prepare_pdf_module.time, "sleep", lambda _seconds: None)
-
-
-@pytest.fixture
-def sync_session_factory(setup_database):
-    engine = create_engine(TEST_DB_SYNC_URL, poolclass=NullPool)
-    factory = sessionmaker(bind=engine, expire_on_commit=False)
-    try:
-        yield factory
-    finally:
-        engine.dispose()
 
 
 class FakeFetcher:

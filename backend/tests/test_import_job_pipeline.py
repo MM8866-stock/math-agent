@@ -2,9 +2,7 @@ from datetime import datetime, timedelta, timezone
 import uuid
 
 import pytest
-from sqlalchemy import create_engine, select
-from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import NullPool
+from sqlalchemy import select
 
 from app.models import (
     CandidateStatus,
@@ -26,17 +24,7 @@ from app.tasks.import_pipeline.dispatcher import STAGE_ORDER, next_stage
 from app.tasks.import_pipeline.dispatcher import _finalize
 from app.tasks.parse_tasks import reconcile_import_jobs, try_dispatch_import_job
 from app.services.imports.stages.route import _routing_counts
-from tests.conftest import TEST_DB_SYNC_URL, USER_ID
-
-
-@pytest.fixture
-def sync_session_factory(setup_database):
-    engine = create_engine(TEST_DB_SYNC_URL, poolclass=NullPool)
-    factory = sessionmaker(bind=engine, expire_on_commit=False)
-    try:
-        yield factory
-    finally:
-        engine.dispose()
+from tests.conftest import USER_ID
 
 
 def test_pipeline_uses_approved_job_stage_order():

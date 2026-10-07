@@ -5,9 +5,7 @@ import time
 
 from cryptography.fernet import Fernet
 import pytest
-from sqlalchemy import create_engine, select
-from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import NullPool
+from sqlalchemy import select
 
 from app.config import settings
 from app.services.secrets import encrypt_secret
@@ -42,20 +40,10 @@ from app.services.questions.embeddings import (
     stale_embedding_ids,
 )
 from app.tasks import question_embedding_tasks as task_module
-from tests.conftest import TEST_DB_SYNC_URL, USER_ID
+from tests.conftest import USER_ID
 
 
 pytestmark = pytest.mark.usefixtures("clean_business_tables")
-
-
-@pytest.fixture
-def sync_session_factory(setup_database):
-    engine = create_engine(TEST_DB_SYNC_URL, poolclass=NullPool)
-    factory = sessionmaker(bind=engine, expire_on_commit=False)
-    try:
-        yield factory
-    finally:
-        engine.dispose()
 
 
 def test_question_refresh_uses_latest_provider_revision_and_is_idempotent(

@@ -81,7 +81,25 @@ def test_build_changes_serializes_nested_json_uuid_and_datetime_stably() -> None
 
 @pytest.mark.parametrize(
     "field",
-    ["api_key", "access_token", "clientSecret", "db_password", "Authorization"],
+    [
+        "api_key",
+        "access_token",
+        "clientSecret",
+        "db_password",
+        "Authorization",
+        "private_key",
+        "serviceCredential",
+        "credentials",
+        "client_secret",
+        "refresh_token",
+        "bearer",
+        "passwd",
+        "dbPasswd",
+        "passwd_hash",
+        "passphrase",
+        "keyPassphrase",
+        "PASSPHRASE",
+    ],
 )
 def test_build_changes_never_serializes_sensitive_values(field: str) -> None:
     changes = build_changes({field: "old-sensitive-value"}, {field: "new-sensitive-value"})
@@ -92,40 +110,10 @@ def test_build_changes_never_serializes_sensitive_values(field: str) -> None:
     assert "new-sensitive-value" not in serialized
 
 
-@pytest.mark.parametrize(
-    "field",
-    [
-        "private_key",
-        "serviceCredential",
-        "credentials",
-        "client_secret",
-        "access_token",
-        "refresh_token",
-        "bearer",
-    ],
-)
-def test_build_changes_redacts_extended_sensitive_fields(field: str) -> None:
-    changes = build_changes({field: "old-plain-text"}, {field: "new-plain-text"})
-
-    assert changes[field] == {"changed": True}
-    assert "plain-text" not in json.dumps(changes)
-
-
 def test_build_changes_does_not_redact_public_key() -> None:
     changes = build_changes({"public_key": "old-public"}, {"public_key": "new-public"})
 
     assert changes["public_key"] == {"old": "old-public", "new": "new-public"}
-
-
-@pytest.mark.parametrize(
-    "field",
-    ["passwd", "dbPasswd", "passwd_hash", "passphrase", "keyPassphrase", "PASSPHRASE"],
-)
-def test_build_changes_redacts_password_aliases(field: str) -> None:
-    changes = build_changes({field: "old-plain-text"}, {field: "new-plain-text"})
-
-    assert changes[field] == {"changed": True}
-    assert "plain-text" not in json.dumps(changes)
 
 
 def test_build_changes_rejects_too_many_top_level_fields_before_processing() -> None:

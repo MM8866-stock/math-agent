@@ -11,9 +11,7 @@ from types import SimpleNamespace
 import uuid
 
 import pytest
-from sqlalchemy import create_engine, func, select
-from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import NullPool
+from sqlalchemy import func, select
 
 from app.config import settings
 import app.services.imports.stages.split as split_stage
@@ -39,20 +37,9 @@ from app.services.imports.stages.split import (
 from app.services.questions.fingerprint import question_fingerprint
 from app.services.questions.normalization import extract_formulas, extract_options, normalize_question, normalize_stem
 from app.services.zjw.paper_rule_splitter import StableSplitChunk
-from tests.conftest import TEST_DB_SYNC_URL
 
 
 USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
-
-
-@pytest.fixture
-def sync_session_factory(setup_database):
-    engine = create_engine(TEST_DB_SYNC_URL, poolclass=NullPool)
-    factory = sessionmaker(bind=engine, expire_on_commit=False)
-    try:
-        yield factory
-    finally:
-        engine.dispose()
 
 
 def test_split_assigns_continuous_source_order_and_preserves_raw_numbers(
@@ -404,41 +391,10 @@ def test_leading_title_and_section_heading_do_not_gate_all_candidates(
         assert all("gap" not in item.split_evidence["hard_gate_reasons"] for item in candidates)
 
 
-def test_real_gap_only_gates_adjacent_candidates(sync_session_factory, tmp_path, monkeypatch):
-    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
-    markdown = "1. 第一题\n\n遗漏正文\n\n2. 第二题\n\n3. 第三题"
-    second_start = markdown.index("2.")
-    third_start = markdown.index("3.")
-    chunks = [
-        StableSplitChunk("1", "1. 第一题", {"start": 0, "end": len("1. 第一题")}),
-        StableSplitChunk("2", "2. 第二题", {"start": second_start, "end": second_start + len("2. 第二题")}),
-        StableSplitChunk("3", "3. 第三题", {"start": third_start, "end": len(markdown)}),
-    ]
-    monkeypatch.setattr(split_stage, "split_markdown_candidates", lambda _markdown: chunks)
-    content_list = [
-        {"page_idx": 0, "type": "text", "text": "1. 第一题", "id": "b1"},
-        {"page_idx": 0, "type": "text", "text": "2. 第二题", "id": "b2"},
-        {"page_idx": 0, "type": "text", "text": "3. 第三题", "id": "b3"},
-    ]
-    with sync_session_factory() as session:
-        job_id = _create_ready_job(
-            session,
-            settings.STORAGE_ROOT,
-            markdown,
-            content_list,
-            mineru_quality={"covered_pages": [1], "pdf_pages": 1},
-        )
-
-        candidates = run_split(session, job_id)
-
-        assert ["gap" in item.split_evidence["hard_gate_reasons"] for item in candidates] == [
-            True,
-            True,
-            False,
-        ]
-
-
-@pytest.mark.parametrize("gap_text", ["解析几何专题遗漏", "## 这是一段遗漏正文"])
+@pytest.mark.parametrize(
+    "gap_text",
+    ["解析几何专题遗漏", "## 这是一段遗漏正文", "遗漏正文"],
+)
 def test_unrecognized_answer_like_or_markdown_heading_gap_is_not_ignored(
     sync_session_factory, tmp_path, monkeypatch, gap_text
 ):

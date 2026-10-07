@@ -1,17 +1,17 @@
-from contextlib import contextmanager
 import importlib.util
 import json
-import os
 from pathlib import Path
 import uuid
 
 from alembic import command
 from alembic.config import Config
-from psycopg2 import sql
 import pytest
 from sqlalchemy import create_engine, text
-from sqlalchemy.engine import make_url
-from sqlalchemy.exc import OperationalError
+from tests.migration_support import (
+    admin_database_url as _admin_database_url,
+    execute_database_ddl as _execute_database_ddl,
+    temporary_migration_database as _temporary_migration_database,
+)
 
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
@@ -57,93 +57,14 @@ OBSOLETE_TABLES = {
 }
 
 
-def _admin_database_url():
-    configured_url = os.getenv("MIGRATION_CONTRACT_ADMIN_URL")
-    if configured_url:
-        admin_url = make_url(configured_url)
-    else:
-        from app.config import settings
-
-        admin_url = make_url(
-            os.getenv("DATABASE_URL_SYNC", settings.DATABASE_URL_SYNC)
-        ).set(database="postgres")
-
-    return admin_url.update_query_dict(
-        {
-            "connect_timeout": os.getenv(
-                "MIGRATION_CONTRACT_CONNECT_TIMEOUT_SECONDS", "3"
-            )
-        }
-    )
-
-
-def _postgres_is_unreachable(error):
-    message = str(error).lower()
-    return any(
-        marker in message
-        for marker in (
-            "connection refused",
-            "connection timed out",
-            "timeout expired",
-            "could not connect to server",
-            "could not translate host name",
-            "network is unreachable",
-            "no route to host",
-        )
-    )
-
-
-def _execute_database_ddl(engine, statement, database_name):
-    raw_connection = engine.raw_connection()
-    try:
-        raw_connection.autocommit = True
-        with raw_connection.cursor() as cursor:
-            cursor.execute(sql.SQL(statement).format(sql.Identifier(database_name)))
-    finally:
-        raw_connection.close()
-
-
 @pytest.fixture(scope="module")
 def migrated_database():
-    admin_url = _admin_database_url()
-    admin_engine = create_engine(admin_url, isolation_level="AUTOCOMMIT")
-    database_name = f"questionbank_migration_contract_{uuid.uuid4().hex}"
-    database_url = admin_url.set(database=database_name)
-    database_engine = None
-    database_created = False
-
-    try:
-        try:
-            with admin_engine.connect() as connection:
-                connection.execute(text("SELECT 1"))
-        except OperationalError as exc:
-            if _postgres_is_unreachable(exc):
-                pytest.skip("PostgreSQL 完全不可连接，跳过迁移元数据契约测试")
-            raise
-
-        _execute_database_ddl(admin_engine, "CREATE DATABASE {}", database_name)
-        database_created = True
-
-        alembic_config = Config()
-        alembic_config.set_main_option(
-            "script_location", str(BACKEND_ROOT / "alembic")
-        )
-        alembic_config.set_main_option(
-            "sqlalchemy.url", database_url.render_as_string(hide_password=False)
-        )
-        command.upgrade(alembic_config, "head")
-
-        database_engine = create_engine(database_url, pool_pre_ping=True)
+    with _temporary_migration_database(
+        "migration_contract",
+        unavailable_message="PostgreSQL 完全不可连接，跳过迁移元数据契约测试",
+    ) as (_, database_engine):
         with database_engine.connect() as connection:
             yield connection
-    finally:
-        if database_engine is not None:
-            database_engine.dispose()
-        if database_created:
-            _execute_database_ddl(
-                admin_engine, "DROP DATABASE {} WITH (FORCE)", database_name
-            )
-        admin_engine.dispose()
 
 
 def test_0018_declares_one_way_shared_bank_cutover():
@@ -1269,35 +1190,6 @@ def test_0020_downgrade_rejects_binding_specific_pending_work():
         command.downgrade(alembic_config, "0019_provider_revisions")
 
 
-@contextmanager
-def _temporary_migration_database(prefix, *, target_revision="head"):
-    admin_url = _admin_database_url()
-    admin_engine = create_engine(admin_url, isolation_level="AUTOCOMMIT")
-    database_name = f"questionbank_{prefix}_{uuid.uuid4().hex}"
-    database_url = admin_url.set(database=database_name)
-    database_engine = None
-    database_created = False
-    try:
-        _execute_database_ddl(admin_engine, "CREATE DATABASE {}", database_name)
-        database_created = True
-        alembic_config = Config()
-        alembic_config.set_main_option("script_location", str(BACKEND_ROOT / "alembic"))
-        alembic_config.set_main_option(
-            "sqlalchemy.url", database_url.render_as_string(hide_password=False)
-        )
-        command.upgrade(alembic_config, target_revision)
-        database_engine = create_engine(database_url, pool_pre_ping=True)
-        yield alembic_config, database_engine
-    finally:
-        if database_engine is not None:
-            database_engine.dispose()
-        if database_created:
-            _execute_database_ddl(
-                admin_engine,
-                "DROP DATABASE {} WITH (FORCE)",
-                database_name,
-            )
-        admin_engine.dispose()
 
 
 def test_0018_foreign_keys_follow_the_deletion_matrix(migrated_database):

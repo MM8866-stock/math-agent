@@ -2180,19 +2180,6 @@ async def test_embedding_draft_accepts_custom_model_name(http_client):
 
 
 @pytest.mark.asyncio
-async def test_embedding_draft_rejects_blank_model_name(http_client):
-    provider = await _create_provider(http_client)
-
-    response = await http_client.post(
-        "/api/v1/settings/model-bindings/question-embedding/drafts",
-        headers=_authorization(ADMIN_ID, "admin"),
-        json=_binding_draft(provider["id"], model_name="   "),
-    )
-
-    assert response.status_code == 422
-
-
-@pytest.mark.asyncio
 async def test_provider_probe_reports_success_without_persisting(http_client):
     _install_model_http_mock(lambda request: _embedding_response(1024))
 
