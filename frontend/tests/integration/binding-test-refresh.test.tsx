@@ -6,7 +6,7 @@
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
-import { useCallback, useState } from 'react'
+import { useCallback, useState, type ReactElement } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 
 import { ChatBindingPanel, type ChatBindingCopy } from '@/features/settings/ChatBindingPanel'
@@ -159,36 +159,30 @@ function EmbeddingHarness() {
   return <EmbeddingTab purpose={purposeDto} providers={[providerDto]} onRefresh={onRefresh} />
 }
 
+/** 切题与向量两条绑定路径共用同一套刷新语义，参数化后各自独立执行、互不共享渲染。 */
+const refreshCases: Array<[string, () => ReactElement]> = [
+  ['切题模型绑定', () => <ChatBindingHarness />],
+  ['向量模型绑定', () => <EmbeddingHarness />],
+]
+
 describe('binding test failures refresh the stored state', () => {
-  it('replaces the chat binding draft with the failed state written by the test', async () => {
-    server.use(
-      http.post(`${BASE}/settings/model-bindings/binding-draft/test`, () => bindingTestFailure()),
-    )
-    const user = userEvent.setup()
-    render(<ChatBindingHarness />)
+  it.each(refreshCases)(
+    '%s 的绑定测试失败后，草稿被后端写入的失败状态替换',
+    async (_label, renderPanel) => {
+      server.use(
+        http.post(`${BASE}/settings/model-bindings/binding-draft/test`, () => bindingTestFailure()),
+      )
+      const user = userEvent.setup()
+      render(renderPanel())
 
-    expect(screen.getByText('草稿')).toBeVisible()
-    await user.click(screen.getByRole('button', { name: '测试' }))
+      expect(screen.getByText('草稿')).toBeVisible()
+      await user.click(screen.getByRole('button', { name: '测试' }))
 
-    expect(await screen.findByText('API Key 被拒绝（HTTP 401），请编辑服务并替换密钥。')).toBeVisible()
-    await waitFor(() => expect(screen.getByText('失败')).toBeVisible())
-    expect(screen.queryByText('草稿')).not.toBeInTheDocument()
-  })
-
-  it('replaces the embedding binding draft with the failed state written by the test', async () => {
-    server.use(
-      http.post(`${BASE}/settings/model-bindings/binding-draft/test`, () => bindingTestFailure()),
-    )
-    const user = userEvent.setup()
-    render(<EmbeddingHarness />)
-
-    expect(screen.getByText('草稿')).toBeVisible()
-    await user.click(screen.getByRole('button', { name: '测试' }))
-
-    expect(await screen.findByText('API Key 被拒绝（HTTP 401），请编辑服务并替换密钥。')).toBeVisible()
-    await waitFor(() => expect(screen.getByText('失败')).toBeVisible())
-    expect(screen.queryByText('草稿')).not.toBeInTheDocument()
-  })
+      expect(await screen.findByText('API Key 被拒绝（HTTP 401），请编辑服务并替换密钥。')).toBeVisible()
+      await waitFor(() => expect(screen.getByText('失败')).toBeVisible())
+      expect(screen.queryByText('草稿')).not.toBeInTheDocument()
+    },
+  )
 
   it('keeps the failure message and warns when the refresh fails', async () => {
     server.use(

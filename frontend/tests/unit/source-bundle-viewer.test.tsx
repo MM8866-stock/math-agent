@@ -7,24 +7,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { SourceBundleViewer } from '@/features/reviews/SourceBundleViewer'
 import type { SourceReadiness } from '@/features/reviews/SourceBundleViewer'
+import { installFailedImageDecode, restoreImageDecode } from '../helpers/image-decode'
 import { server } from '../msw/server'
 
 const BASE = 'http://localhost:3000/api/v1'
 const BUNDLE = 'a'.repeat(64)
 const CONTENT = 'b'.repeat(64)
 const OTHER = 'c'.repeat(64)
-
-/** 让测试环境表现得像"浏览器确认这张图解不出来"，确认材料里的每张图共用同一条解码门禁。 */
-function installFailedImageDecode() {
-  Object.defineProperty(window.Image.prototype, 'decode', {
-    configurable: true,
-    value: () => Promise.reject(new Error('image decode failed')),
-  })
-}
-
-function restoreImageDecode() {
-  delete (window.Image.prototype as { decode?: unknown }).decode
-}
 
 function comparison(overrides: Record<string, unknown> = {}) {
   return {

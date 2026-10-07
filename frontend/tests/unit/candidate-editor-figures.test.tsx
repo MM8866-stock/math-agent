@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { CandidateEditor, type CandidateDraft } from '@/features/reviews/CandidateEditor'
 import type { ReviewContextDto } from '@/lib/api'
+import { installFailedImageDecode, restoreImageDecode } from '../helpers/image-decode'
 import { server } from '../msw/server'
 
 const BASE = 'http://localhost:3000/api/v1'
@@ -74,18 +75,6 @@ function editor(figures: unknown, candidateId = 'candidate-1', onDraftChange: (d
       onNext={() => {}}
     />
   )
-}
-
-/** 让测试环境表现得像“浏览器确认这张图解不出来”，候选编辑区必须和确认材料走同一条解码门禁。 */
-function installFailedImageDecode() {
-  Object.defineProperty(window.Image.prototype, 'decode', {
-    configurable: true,
-    value: () => Promise.reject(new Error('image decode failed')),
-  })
-}
-
-function restoreImageDecode() {
-  delete (window.Image.prototype as { decode?: unknown }).decode
 }
 
 describe('候选编辑区题图', () => {
