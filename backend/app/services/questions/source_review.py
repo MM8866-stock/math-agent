@@ -427,7 +427,8 @@ def finalize_reviewed_import(db: Session, job_id: uuid.UUID) -> dict:
         if is_active_candidate(row)
     ]
     repaired = any((row.split_evidence or {}).get("generation_id") for row in candidates)
-    if repaired and review.get("status") == "finalized":
+    zjw = (job.stage_inputs or {}).get("pipeline_version") == PIPELINE_ZJW_QUESTION
+    if not zjw and repaired and review.get("status") == "finalized":
         return finalize_repaired_import(db, job, paper, candidates, review)
     pending = sum(
         1
@@ -462,6 +463,9 @@ def finalize_reviewed_import(db: Session, job_id: uuid.UUID) -> dict:
         if candidate.status is CandidateStatus.approved and comparable_content_hash(question, source=candidate) != comparable_content_hash(candidate):
             raise BusinessError(ErrorCode.VERSION_CONFLICT, "Published question content hash conflict")
         accepted.append((candidate, question))
+    if zjw:
+        # 组卷网逐题导入和补题共用完整校验，全部通过后才登记正式关系。
+        return _finalize_zjw_import(db, job, paper, review, accepted, rejected)
     if review.get("status") in {"finalized", "rejected"} and not (repaired and accepted):
         _sync_question_review_state(job, review)
 
@@ -471,15 +475,6 @@ def finalize_reviewed_import(db: Session, job_id: uuid.UUID) -> dict:
             "published_count": review.get("published_count", 0),
             "rejected_count": review.get("rejected_count", 0),
         }
-    if (job.stage_inputs or {}).get("pipeline_version") == PIPELINE_ZJW_QUESTION:
-        # MVP publishes individual human-approved questions only. It must not
-        # replace an existing paper result or its relations, even on final review.
-        summary = {"status": "finalized" if accepted else "rejected", "partial": rejected > 0,
-                   "published_count": len(accepted), "rejected_count": rejected,
-                   "current_result_replaced": False, "publication_only": True}
-        _store_question_review(job, summary)
-        db.flush()
-        return summary
     if not accepted:
         _store_question_review(
             job,
@@ -559,10 +554,66 @@ def finalize_reviewed_import(db: Session, job_id: uuid.UUID) -> dict:
     return {"status": "finalized", "partial": partial, "published_count": len(accepted), "rejected_count": rejected}
 
 
+def _switch_zjw_paper_result(db, job, paper, accepted) -> None:
+    """按原题序登记正式关系并切换当前试卷结果；只写关系，不改题库里的题目内容。"""
+    from app.services.questions.automatic_review import valid_system_decision
+
+    existing = list(
+        db.scalars(
+            select(PaperQuestion).where(PaperQuestion.paper_id == paper.id).with_for_update()
+        ).all()
+    )
+    for relation in existing:
+        db.delete(relation)
+    db.flush()
+    for candidate, question in accepted:
+        evidence = candidate.split_evidence or {}
+        db.add(
+            PaperQuestion(
+                paper_id=paper.id,
+                question_id=question.id,
+                candidate_id=candidate.id,
+                source_order=candidate.source_order,
+                question_no=candidate.question_no,
+                page_range=candidate.page_range,
+                markdown_span=candidate.markdown_span,
+                block_ids=candidate.block_ids,
+                source_evidence={
+                    "review_decision": candidate.status.value,
+                    "bundle_hash": evidence.get("bundle_hash"),
+                    "content_hash": evidence.get("content_hash"),
+                    "review_mode": "system" if valid_system_decision(candidate, job) else "human",
+                },
+                linked_by_job_id=job.id,
+            )
+        )
+    paper.current_result_job_id = job.id
+
+
+def _finalize_zjw_import(db, job, paper, review, accepted, rejected):
+    """组卷网定稿：全部通过才登记 PaperQuestion，否则保持仅发布题目。"""
+    # 此字段记录本任务曾完成登记；是否仍为当前结果由回执另行核对指针。
+    # 保留登记事实，防止旧任务重复定稿时覆盖后续新版结果。
+    registered = bool(review.get("current_result_replaced"))
+    if accepted and not rejected and not registered:
+        _switch_zjw_paper_result(db, job, paper, accepted)
+        registered = True
+    summary = {
+        "status": "finalized" if accepted else "rejected",
+        "partial": rejected > 0,
+        "published_count": len(accepted),
+        "rejected_count": rejected,
+        "current_result_replaced": registered,
+        "publication_only": not registered,
+    }
+    _store_question_review(job, summary)
+    db.flush()
+    return summary
+
+
 def finalize_repaired_import(db, job, paper, candidates, review):
     """定稿卷的补题只追加原题序空位，绝不删除或更新此前通过的题。"""
-    zjw = (job.stage_inputs or {}).get("pipeline_version") == PIPELINE_ZJW_QUESTION
-    if not zjw and paper.current_result_job_id != job.id:
+    if paper.current_result_job_id != job.id:
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "原卷发布结果已变更")
     accepted = [row for row in candidates if row.status in {CandidateStatus.approved, CandidateStatus.duplicate}]
     for candidate in accepted:
@@ -578,8 +629,6 @@ def finalize_repaired_import(db, job, paper, candidates, review):
         question = db.get(Question, uuid.UUID(str(question_id))) if question_id else None
         if question is None or (decision == "approve" and comparable_content_hash(question, source=candidate) != comparable_content_hash(candidate)):
             raise BusinessError(ErrorCode.VERSION_CONFLICT, "修复题发布内容冲突")
-        if zjw:
-            continue  # publication_only: never mutate PaperQuestion/current_result_job_id
         relation = db.scalar(select(PaperQuestion).where(PaperQuestion.paper_id == paper.id,
                                                          PaperQuestion.source_order == candidate.source_order).with_for_update())
         if relation is not None and relation.candidate_id == candidate.id and relation.question_id == question.id:

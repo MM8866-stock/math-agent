@@ -63,9 +63,11 @@ class PaperApproval(BaseModel):
 
     @model_validator(mode="after")
     def validate_snapshot(self):
+        # 允许空快照：本卷已经没有待审、待修复题时，这次确认只用于登记试卷正式结果。
+        # 服务端仍逐项核对完整集合，提交的集合必须与卷内可处理题完全相等。
         ids = [item.id for item in [*self.items, *self.rejected_items]]
-        if not ids or len(set(ids)) != len(ids):
-            raise ValueError("A nonempty, unique candidate snapshot is required")
+        if len(set(ids)) != len(ids):
+            raise ValueError("A unique candidate snapshot is required")
         return self
 
 

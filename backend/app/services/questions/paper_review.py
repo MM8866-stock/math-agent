@@ -278,8 +278,8 @@ async def approve_paper(db, identity, paper_id, body):
     ):
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "Review paper result changed")
     await authorize_review_candidate(db, rows[0][0], identity)
-    if snapshot_key in receipts:
-        return receipts[snapshot_key], [], []
+    if snapshot_key in receipts and any(snapshot.values()):
+        return {**receipts[snapshot_key], "paper_registered": _paper_registered(paper, job)}, [], []
     by_id = {candidate.id: (candidate, question) for candidate, _, _, question in rows}
     pending_ids = {
         candidate.id
@@ -331,6 +331,9 @@ async def approve_paper(db, identity, paper_id, body):
     await db.run_sync(lambda sync: finalize_reviewed_import(sync, job.id))
     # Snapshot the result identity after initial publication, not before it.
     await db.refresh(paper)
+    # 定稿会改写审核摘要（组卷网卷在这里登记正式关系），读回最新状态再合并回执。
+    await db.refresh(job)
+    registered = _paper_registered(paper, job)
     queued = []
     for item in body.rejected_items:
         candidate, _ = by_id[item.id]
@@ -344,10 +347,23 @@ async def approve_paper(db, identity, paper_id, body):
             queued.append(
                 (candidate.id, candidate.split_evidence["regeneration"]["id"])
             )
-    result = {"approved": len(body.items), "regeneration_queued": len(queued)}
-    receipts[snapshot_key] = result
-    # Bound durable receipts; evicted stale snapshots still fail version validation.
-    receipts = dict(list(receipts.items())[-128:])
-    job.stage_outputs = {**(job.stage_outputs or {}), "paper_review_receipts": receipts}
+    result = {
+        "approved": len(body.items),
+        "regeneration_queued": len(queued),
+        "paper_registered": registered,
+    }
+    # 空快照只校验并登记当前结果，不缓存成可绕过后续复审的新回执。
+    if any(snapshot.values()):
+        receipts[snapshot_key] = result
+        # Bound durable receipts; evicted stale snapshots still fail version validation.
+        receipts = dict(list(receipts.items())[-128:])
+        job.stage_outputs = {**(job.stage_outputs or {}), "paper_review_receipts": receipts}
     await db.flush()
     return result, queued, refresh
+
+
+def _paper_registered(paper, job):
+    review = (job.stage_outputs or {}).get("question_review") or {}
+    return paper.current_result_job_id == job.id and bool(
+        review.get("current_result_replaced", True)
+    )

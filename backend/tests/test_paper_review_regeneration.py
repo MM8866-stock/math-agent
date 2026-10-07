@@ -135,6 +135,7 @@ async def make_paper(db, materials, count=20, pipeline=PIPELINE_MINERU_REGION):
         db.add(row)
         candidates.append(row)
     if pipeline == PIPELINE_ZJW_QUESTION:
+        paper.current_result_job_id = None
         job.stage_outputs = {
             **job.stage_outputs,
             "zjw_questions": {
@@ -214,7 +215,7 @@ async def test_twenty_questions_only_two_repairs_then_append_without_touching_ei
         f"/api/v1/reviews/papers/{paper.id}/approve", json=body
     )
     assert response.status_code == 200, response.text
-    assert response.json() == {"approved": 18, "regeneration_queued": 2}
+    assert response.json() == {"approved": 18, "regeneration_queued": 2, "paper_registered": True}
     _, deliveries = materials
     assert len(deliveries) == 2
     repeat = await client.post(f"/api/v1/reviews/papers/{paper.id}/approve", json=body)
@@ -539,9 +540,61 @@ def test_nonempty_advice_and_unbounded_paper_snapshot():
 
 
 @pytest.mark.asyncio
-async def test_zjw_repairs_keep_publication_only_contract(
+async def test_zjw_paper_stays_publication_only_until_every_question_is_processed(
     client, db_session, materials, monkeypatch
 ):
+    """只要还有拒绝待修复的题，就不登记正式关系、也不切换当前结果。"""
+    from app.services.zjw import question_llm as zjw
+
+    monkeypatch.setattr(zjw, "read_zjw_part_bytes", lambda *args, **kwargs: PNG)
+    paper, job, rows = await make_paper(
+        db_session, materials, count=3, pipeline=PIPELINE_ZJW_QUESTION
+    )
+    old = ImportJob(
+        batch_id=job.batch_id,
+        paper_id=paper.id,
+        job_type=job.job_type,
+        status=job.status,
+        created_at=datetime.now(timezone.utc) - timedelta(days=1),
+    )
+    db_session.add(old)
+    await db_session.flush()
+    paper.current_result_job_id = old.id
+    await db_session.commit()
+    await reject(client, db_session, rows[1])
+    await reject(client, db_session, rows[2])
+    response = await client.post(
+        f"/api/v1/reviews/papers/{paper.id}/approve",
+        json={
+            "items": [snapshot(rows[0])],
+            "rejected_items": [snapshot(rows[1]), snapshot(rows[2])],
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert response.json() == {
+        "approved": 1,
+        "regeneration_queued": 2,
+        "paper_registered": False,
+    }
+    await db_session.refresh(paper)
+    await db_session.refresh(job)
+    assert paper.current_result_job_id == old.id
+    assert (
+        await db_session.scalars(
+            select(PaperQuestion).where(PaperQuestion.paper_id == paper.id)
+        )
+    ).all() == []
+    review = job.stage_outputs["question_review"]
+    assert review["published_count"] == 1
+    assert review["publication_only"] is True
+    assert review["current_result_replaced"] is False
+
+
+@pytest.mark.asyncio
+async def test_zjw_result_switches_only_after_repair_is_approved(
+    client, db_session, materials, monkeypatch
+):
+    """拒绝题修完并通过后，组卷网卷才按原题序登记关系并切换当前结果。"""
     from app.services.zjw import question_llm as zjw
 
     monkeypatch.setattr(zjw, "read_zjw_part_bytes", lambda *args, **kwargs: PNG)
@@ -558,28 +611,33 @@ async def test_zjw_repairs_keep_publication_only_contract(
     db_session.add(old)
     await db_session.flush()
     paper.current_result_job_id = old.id
-    question = Question(
+    old_question = Question(
         question_type=QuestionType.subjective,
         stem_text="原卷正式题",
         content_fingerprint="a" * 64,
     )
-    db_session.add(question)
+    db_session.add(old_question)
     await db_session.flush()
-    relation = PaperQuestion(
+    old_relation = PaperQuestion(
         paper_id=paper.id,
         source_order=1,
-        question_id=question.id,
+        question_id=old_question.id,
         linked_by_job_id=old.id,
     )
-    db_session.add(relation)
+    db_session.add(old_relation)
     await db_session.commit()
-    baseline = (old.id, relation.id, question.id)
+    old_relation_id = old_relation.id
     await reject(client, db_session, rows[1])
     accepted = await client.post(
         f"/api/v1/reviews/papers/{paper.id}/approve",
         json={"items": [snapshot(rows[0])], "rejected_items": [snapshot(rows[1])]},
     )
     assert accepted.status_code == 200, accepted.text
+    assert accepted.json()["paper_registered"] is False
+    empty = {"items": [], "rejected_items": []}
+    waiting = await client.post(f"/api/v1/reviews/papers/{paper.id}/approve", json=empty)
+    assert waiting.status_code == 200, waiting.text
+    assert waiting.json()["paper_registered"] is False
     cid, generation = materials[1][0]
     result = await db_session.run_sync(
         lambda sync: regeneration.run_regeneration(
@@ -588,6 +646,17 @@ async def test_zjw_repairs_keep_publication_only_contract(
     )
     assert result["status"] == "completed", result
     child = await db_session.get(QuestionCandidate, uuid.UUID(result["candidate_id"]))
+    # 刚才的空确认不得缓存成跳过新生成题复审的成功回执。
+    stale_empty = await client.post(f"/api/v1/reviews/papers/{paper.id}/approve", json=empty)
+    assert stale_empty.status_code == 409, stale_empty.text
+    await db_session.refresh(paper)
+    await db_session.refresh(old)
+    await db_session.refresh(child)
+    await db_session.refresh(job)
+    assert paper.current_result_job_id == old.id
+    assert (await db_session.get(PaperQuestion, old_relation_id)) is not None
+    await db_session.refresh(old_question)
+    assert old_question.stem_text == "原卷正式题"
     approved = await client.post(
         f"/api/v1/question-candidates/{child.id}/approve", json=snapshot(child)
     )
@@ -595,17 +664,91 @@ async def test_zjw_repairs_keep_publication_only_contract(
     await db_session.refresh(paper)
     relations = (
         await db_session.scalars(
+            select(PaperQuestion)
+            .where(PaperQuestion.paper_id == paper.id)
+            .order_by(PaperQuestion.source_order)
+        )
+    ).all()
+    assert paper.current_result_job_id == job.id
+    assert [relation.source_order for relation in relations] == [1, 2]
+    assert all(relation.linked_by_job_id == job.id for relation in relations)
+    assert old_relation_id not in {relation.id for relation in relations}
+    assert relations[1].candidate_id == child.id
+    await db_session.refresh(job)
+    review = job.stage_outputs["question_review"]
+    assert review["published_count"] == 2
+    assert review["publication_only"] is False
+    assert review["current_result_replaced"] is True
+    relation_ids = {relation.id for relation in relations}
+    repeated = await client.post(f"/api/v1/reviews/papers/{paper.id}/approve", json=empty)
+    assert repeated.status_code == 200, repeated.text
+    assert repeated.json()["paper_registered"] is True
+    assert set(await db_session.scalars(
+        select(PaperQuestion.id).where(PaperQuestion.paper_id == paper.id)
+    )) == relation_ids
+
+
+@pytest.mark.asyncio
+async def test_zjw_paper_registers_relations_when_every_question_approved(
+    client, db_session, materials, monkeypatch
+):
+    """全部通过后登记正式关系并入试卷库；重复确认保持幂等，不改题库题目内容。"""
+    from app.services.zjw import question_llm as zjw
+
+    monkeypatch.setattr(zjw, "read_zjw_part_bytes", lambda *args, **kwargs: PNG)
+    paper, job, rows = await make_paper(
+        db_session, materials, count=3, pipeline=PIPELINE_ZJW_QUESTION
+    )
+    approved = await client.post(
+        f"/api/v1/reviews/papers/{paper.id}/approve",
+        json={"items": [snapshot(row) for row in rows], "rejected_items": []},
+    )
+    assert approved.status_code == 200, approved.text
+    assert approved.json() == {
+        "approved": 3,
+        "regeneration_queued": 0,
+        "paper_registered": True,
+    }
+    await db_session.refresh(paper)
+    relations = (
+        await db_session.scalars(
+            select(PaperQuestion)
+            .where(PaperQuestion.paper_id == paper.id)
+            .order_by(PaperQuestion.source_order)
+        )
+    ).all()
+    assert paper.current_result_job_id == job.id
+    assert [relation.source_order for relation in relations] == [1, 2, 3]
+    assert [relation.question_no for relation in relations] == ["1", "2", "3"]
+    question_ids = {relation.question_id for relation in relations}
+    assert None not in question_ids
+    stems = {
+        (await db_session.get(Question, question_id)).stem_text
+        for question_id in question_ids
+    }
+    repeated = await client.post(
+        f"/api/v1/reviews/papers/{paper.id}/approve",
+        json={"items": [], "rejected_items": []},
+    )
+    assert repeated.status_code == 200, repeated.text
+    assert repeated.json() == {
+        "approved": 0,
+        "regeneration_queued": 0,
+        "paper_registered": True,
+    }
+    await db_session.refresh(paper)
+    again = (
+        await db_session.scalars(
             select(PaperQuestion).where(PaperQuestion.paper_id == paper.id)
         )
     ).all()
-    assert (
-        paper.current_result_job_id,
-        relations[0].id,
-        relations[0].question_id,
-    ) == baseline and len(relations) == 1
-    await db_session.refresh(job)
-    assert job.stage_outputs["question_review"]["published_count"] == 2
-    assert job.stage_outputs["question_review"]["publication_only"] is True
+    assert len(again) == 3
+    assert {relation.id for relation in again} == {relation.id for relation in relations}
+    assert {relation.question_id for relation in again} == question_ids
+    assert {
+        (await db_session.get(Question, question_id)).stem_text
+        for question_id in question_ids
+    } == stems
 
 
 @pytest.mark.asyncio
@@ -835,7 +978,7 @@ async def test_rejected_generated_candidate_can_start_next_round(
         json={"items": [], "rejected_items": [snapshot(child)]},
     )
     assert again.status_code == 200, again.text
-    assert again.json() == {"approved": 0, "regeneration_queued": 1}
+    assert again.json() == {"approved": 0, "regeneration_queued": 1, "paper_registered": False}
     cid2, generation2 = materials[1][-1]
     result2 = await db_session.run_sync(
         lambda sync: regeneration.run_regeneration(
@@ -1026,7 +1169,7 @@ async def test_paper_rejected_snapshot_excludes_queued_and_includes_failed_retry
     body = {"items": [], "rejected_items": [snapshot(rows[2])]}
     approved = await client.post(f"/api/v1/reviews/papers/{paper.id}/approve", json=body)
     assert approved.status_code == 200, approved.text
-    assert approved.json() == {"approved": 0, "regeneration_queued": 1}
+    assert approved.json() == {"approved": 0, "regeneration_queued": 1, "paper_registered": True}
     assert len(materials[1]) == 3
     repeated = await client.post(f"/api/v1/reviews/papers/{paper.id}/approve", json=body)
     assert repeated.status_code == 200 and repeated.json() == approved.json()
@@ -1069,7 +1212,9 @@ async def test_single_retry_cannot_start_unconfirmed_rejection(
         json={"items": [snapshot(rows[0])], "rejected_items": [snapshot(rows[1])]},
     )
     assert confirmed.status_code == 200, confirmed.text
-    assert confirmed.json() == {"approved": 1, "regeneration_queued": 1}
+    # 区域导入定稿即登记试卷结果；组卷网要等全部来源题处理完才登记。
+    assert confirmed.json() == {"approved": 1, "regeneration_queued": 1,
+                                "paper_registered": pipeline == PIPELINE_MINERU_REGION}
     assert len(materials[1]) == 1
     await db_session.refresh(rows[1])
     queued_version = rows[1].version
@@ -1080,3 +1225,114 @@ async def test_single_retry_cannot_start_unconfirmed_rejection(
     await db_session.refresh(rows[1])
     assert rows[1].version == queued_version
     assert len(materials[1]) == 1
+
+
+@pytest.mark.asyncio
+async def test_zjw_empty_confirmation_backfills_legacy_publication_without_editing_questions(
+    client, db_session, materials, monkeypatch
+):
+    from app.services.questions import review
+    from app.services.zjw import question_llm as zjw
+
+    monkeypatch.setattr(zjw, "read_zjw_part_bytes", lambda *args, **kwargs: PNG)
+    paper, job, rows = await make_paper(
+        db_session, materials, count=3, pipeline=PIPELINE_ZJW_QUESTION
+    )
+    # 模拟旧版：单题已经发布，但整卷只记 publication_only，没有正式关联。
+    with monkeypatch.context() as legacy:
+        legacy.setattr(review, "finalize_reviewed_import", lambda *args: {})
+        for row in rows:
+            approved = await client.post(
+                f"/api/v1/question-candidates/{row.id}/approve", json=snapshot(row)
+            )
+            assert approved.status_code == 200, approved.text
+    await db_session.refresh(job)
+    job.stage_outputs = {
+        **job.stage_outputs,
+        "question_review": {
+            "status": "finalized", "partial": False, "published_count": 3,
+            "rejected_count": 0, "publication_only": True, "current_result_replaced": False,
+        },
+    }
+    await db_session.commit()
+    before = (await db_session.execute(select(Question.__table__).order_by(Question.id))).all()
+    assert len(before) == 3
+    assert list(await db_session.scalars(
+        select(PaperQuestion).where(PaperQuestion.paper_id == paper.id)
+    )) == []
+
+    def must_not_publish(*args, **kwargs):
+        pytest.fail("补登不应再次发布或修改已通过题目")
+
+    monkeypatch.setattr(review, "publish_candidate", must_not_publish)
+    empty = {"items": [], "rejected_items": []}
+    registered = await client.post(f"/api/v1/reviews/papers/{paper.id}/approve", json=empty)
+    assert registered.status_code == 200, registered.text
+    assert registered.json() == {
+        "approved": 0, "regeneration_queued": 0, "paper_registered": True,
+    }
+    await db_session.refresh(paper)
+    assert paper.current_result_job_id == job.id
+    relations = list(await db_session.scalars(
+        select(PaperQuestion).where(PaperQuestion.paper_id == paper.id).order_by(PaperQuestion.source_order)
+    ))
+    assert [relation.candidate_id for relation in relations] == [row.id for row in rows]
+    assert [relation.source_order for relation in relations] == [1, 2, 3]
+    assert all(relation.linked_by_job_id == job.id for relation in relations)
+    after = (await db_session.execute(select(Question.__table__).order_by(Question.id))).all()
+    assert after == before  # 包含内容、版本、时间戳在内的整行逐列比较
+    assert materials[1] == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rejected", [False, True])
+async def test_empty_confirmation_cannot_omit_pending_or_rejected_questions(
+    client, db_session, materials, rejected
+):
+    paper, job, rows = await make_paper(
+        db_session, materials, count=1, pipeline=PIPELINE_ZJW_QUESTION
+    )
+    if rejected:
+        await reject(client, db_session, rows[0])
+    result = await client.post(
+        f"/api/v1/reviews/papers/{paper.id}/approve", json={"items": [], "rejected_items": []}
+    )
+    assert result.status_code == 409, result.text
+    await db_session.refresh(paper)
+    assert paper.current_result_job_id is None
+    assert materials[1] == []
+
+
+@pytest.mark.asyncio
+async def test_zjw_repeated_old_finalization_does_not_switch_back_from_new_result(
+    client, db_session, materials, monkeypatch
+):
+    from app.services.zjw import question_llm as zjw
+
+    monkeypatch.setattr(zjw, "read_zjw_part_bytes", lambda *args, **kwargs: PNG)
+    paper, job, rows = await make_paper(
+        db_session, materials, count=1, pipeline=PIPELINE_ZJW_QUESTION
+    )
+    approved = await client.post(
+        f"/api/v1/reviews/papers/{paper.id}/approve",
+        json={"items": [snapshot(rows[0])], "rejected_items": []},
+    )
+    assert approved.status_code == 200, approved.text
+    newer = ImportJob(batch_id=job.batch_id, paper_id=paper.id, job_type=job.job_type, status=job.status)
+    db_session.add(newer)
+    await db_session.flush()
+    paper.current_result_job_id = newer.id
+    relation = await db_session.scalar(select(PaperQuestion).where(PaperQuestion.paper_id == paper.id))
+    relation.linked_by_job_id = newer.id
+    await db_session.commit()
+    baseline = (await db_session.execute(
+        select(PaperQuestion.__table__).where(PaperQuestion.paper_id == paper.id)
+    )).all()
+    for _ in range(2):
+        await db_session.run_sync(lambda sync: source_review.finalize_reviewed_import(sync, job.id))
+        await db_session.commit()
+        await db_session.refresh(paper)
+        assert paper.current_result_job_id == newer.id
+        assert (await db_session.execute(
+            select(PaperQuestion.__table__).where(PaperQuestion.paper_id == paper.id)
+        )).all() == baseline
