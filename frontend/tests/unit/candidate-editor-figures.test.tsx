@@ -121,6 +121,8 @@ describe('候选编辑区题图', () => {
     expect(image).toHaveAttribute('src', 'blob:candidate-figure-0')
     expect(calls.some((url) => url.endsWith('/question-candidates/candidate-1/figures/artifact-1'))).toBe(true)
     expect(screen.queryByText(/缺少可核对的资产/)).not.toBeInTheDocument()
+    // 审核预览栏比题库详情页窄：题图按更小的上限显示，不占满整屏。
+    expect(image).toHaveClass('max-h-56')
   })
 
   it('没有 artifact_id 的题图保持占位并说明缺少可核对资产', async () => {

@@ -102,11 +102,14 @@ export function QuestionFigures({
   resolveUrl,
   role,
   label = '题图',
+  imageClassName = 'max-h-96 w-full object-contain',
 }: {
   value: unknown
   resolveUrl?: (figure: QuestionFigure) => string
   role?: 'stem' | 'solution' | 'unclassified'
   label?: string
+  /** 审核预览这类窄栏可以传入更小的显示高度；默认沿用题库详情页的高度。 */
+  imageClassName?: string
 }) {
   const figures = questionFigures(value)
     .map((figure, position) => ({ figure, position }))
@@ -121,7 +124,7 @@ export function QuestionFigures({
           <figure key={`${figure.artifactId}-${position}`} className="overflow-hidden rounded-lg border border-slate-200 bg-slate-50 p-3">
             {resolveUrl ? (
               // eslint-disable-next-line @next/next/no-img-element -- authenticated same-origin artifact is not compatible with the image optimizer.
-              <img src={resolveUrl(figure)} alt={figureImageLabel(caption, figure.path)} className="max-h-96 w-full object-contain" />
+              <img src={resolveUrl(figure)} alt={figureImageLabel(caption, figure.path)} className={imageClassName} />
             ) : (
               <div className="flex min-h-28 items-center justify-center text-sm text-slate-500">请在来源 PDF 中查看题图</div>
             )}

@@ -190,6 +190,8 @@ interface CandidateFigureEntry {
 const FIGURE_MISSING_ASSET = '这条题图没有 artifact_id，缺少可核对的资产：请在来源 PDF 中查看题图'
 const FIGURE_EMPTY_ASSET = '题图资产是空文件，没有可核对的图像。'
 const FIGURE_DECODE_PROBLEM = '题图没有解码成图像。'
+/** 审核预览栏比题库详情页窄，题图按更小的上限显示，避免一张图占满整屏。 */
+const REVIEW_FIGURE_CLASS = 'max-h-56 w-full object-contain'
 
 function candidateFigureEntries(value: unknown): CandidateFigureEntry[] {
   if (!Array.isArray(value)) return []
@@ -298,9 +300,9 @@ function CandidateFigures({ candidateId, value, disabled, editing, onRoleChange 
     <div className="mt-4 space-y-3">
       {withArtifact.length && !current ? <p role="status" className="text-sm text-slate-600">正在加载题图资产…</p> : null}
       {ready.length ? <>
-        <QuestionFigures value={ready} role="stem" label="题干配图" resolveUrl={(figure) => current?.urls[figure.artifactId] ?? ''} />
-        <QuestionFigures value={ready} role="solution" label="解析配图" resolveUrl={(figure) => current?.urls[figure.artifactId] ?? ''} />
-        <QuestionFigures value={ready} role="unclassified" label="未分类配图" resolveUrl={(figure) => current?.urls[figure.artifactId] ?? ''} />
+        <QuestionFigures value={ready} role="stem" label="题干配图" imageClassName={REVIEW_FIGURE_CLASS} resolveUrl={(figure) => current?.urls[figure.artifactId] ?? ''} />
+        <QuestionFigures value={ready} role="solution" label="解析配图" imageClassName={REVIEW_FIGURE_CLASS} resolveUrl={(figure) => current?.urls[figure.artifactId] ?? ''} />
+        <QuestionFigures value={ready} role="unclassified" label="未分类配图" imageClassName={REVIEW_FIGURE_CLASS} resolveUrl={(figure) => current?.urls[figure.artifactId] ?? ''} />
       </> : null}
       {failed.length ? (
         <div role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">

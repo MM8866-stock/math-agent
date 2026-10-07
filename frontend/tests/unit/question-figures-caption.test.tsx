@@ -18,5 +18,7 @@ describe('题图标题', () => {
 
     expect(screen.getByText('题图 1')).toBeVisible()
     expect(screen.queryByText(path)).toBeNull()
+    // 不传尺寸时沿用题库详情页的默认高度，审核预览的小尺寸不影响其他页面。
+    expect(screen.getByRole('img', { name: '题图 1' })).toHaveClass('max-h-96')
   })
 })
