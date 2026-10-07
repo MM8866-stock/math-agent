@@ -33,7 +33,8 @@ class FixtureSelectionTests(unittest.TestCase):
                          {'QuestionQueriesIT': 'questions-v1', 'QuestionReadIT': 'questions-v1',
                           'QuestionDeletionIT': 'questions-v1'})
         self.assertEqual({FIXTURES[name] for name in sorted(PAPER_IT)}, {'papers-read-v2'})
-        self.assertEqual({FIXTURES[name] for name in sorted(RPC_IT)}, {'stage1-rpc-v1'})
+        self.assertEqual({FIXTURES[name] for name in sorted(RPC_IT)},
+                         {'stage1-rpc-v1', 'stage3-rpc-batches-v1'})
         # 每个已登记 IT 类恰好一个夹具，且计数表与夹具表覆盖同一批类。
         self.assertEqual(set(FIXTURES), set(CLASSES))
         self.assertEqual(set(adapter.SEEDS), set(FIXTURES.values()))
@@ -123,7 +124,7 @@ class FixtureSelectionTests(unittest.TestCase):
         self.assertEqual(CLASSES['ModelUsageIT'],
                          ('com.mathagent.backend.api.ModelUsageIT', 16))
         self.assertEqual(sum(count for _, count in CLASSES.values()),
-                         1 + 36 + 2 + 4 + 9 + 14 + 4 + 1 + 1 + 5 + 12 + 6 + 8 + 5 + 3 + 19 + 10 + 6 + 6 + 3 + 16 + 3 + 4 + 3 + 3 + 4 + 4 + 4 + 3 + 3 + 3 + 4 + 3 + 4 + 3 + 3 + 27)
+                         1 + 36 + 2 + 4 + 9 + 14 + 4 + 1 + 1 + 5 + 12 + 6 + 8 + 5 + 3 + 19 + 10 + 6 + 6 + 3 + 16 + 3 + 4 + 3 + 3 + 4 + 4 + 4 + 3 + 3 + 3 + 4 + 3 + 4 + 3 + 3 + 27 + 7 + 5 + 7 + 2)
 
 
     def test_questions_fixture_is_a_curated_build_input(self):
@@ -138,10 +139,12 @@ class PythonReferenceAllowlistTests(unittest.TestCase):
 
     # 字母序固定，便于逐项核对；新增/删除文件必须同时改这里与 test_env_policy.PYTHON_TESTS。
     EXPECTED = ('tests/test_api_auth.py', 'tests/test_embedding_repository.py',
-                'tests/test_mineru_region_review_gate.py', 'tests/test_paper_api.py',
+                'tests/test_mineru_region_review_gate.py',
+                'tests/test_model_metrics_retention_closeout.py', 'tests/test_paper_api.py',
                 'tests/test_question_api.py', 'tests/test_question_figure_references.py',
                 'tests/test_review_api.py', 'tests/test_review_text.py',
-                'tests/test_rpc_auth.py', 'tests/test_rpc_contract.py',
+                'tests/test_rpc_auth.py', 'tests/test_rpc_batch_handlers.py',
+                'tests/test_rpc_batches.py', 'tests/test_rpc_contract.py',
                 'tests/test_rpc_import_queries.py')
     S2_01_4 = ['tests/test_question_api.py', 'tests/test_paper_api.py',
                'tests/test_review_text.py', 'tests/test_question_figure_references.py', '-q']

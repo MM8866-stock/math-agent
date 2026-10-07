@@ -84,7 +84,7 @@ public class ModelProviderModelsService {
     }
     try {
       ProviderTarget target = targets.resolvePublic(apiUrl);
-      String path = modelsPath(apiStyle, apiKey);
+      String path = PinnedHttpsClient.operationPath(target, modelsPath(apiStyle, apiKey));
       Map<String, String> requestHeaders = new java.util.LinkedHashMap<>(headers);
       requestHeaders.put("Authorization", "Bearer " + apiKey);
       HttpResponseReader.Response response =
@@ -179,7 +179,9 @@ public class ModelProviderModelsService {
       HttpResponseReader.Response response =
           client.send(
               target,
-              PinnedHttpsClient.Request.get(modelsPath(apiStyle, apiKey), requestHeaders),
+              PinnedHttpsClient.Request.get(
+                  PinnedHttpsClient.operationPath(target, modelsPath(apiStyle, apiKey)),
+                  requestHeaders),
               timeout);
       if (response.status() == 401 || response.status() == 403) {
         return failed(fetchedAt, startedAt, "unauthorized");

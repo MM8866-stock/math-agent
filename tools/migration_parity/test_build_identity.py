@@ -30,7 +30,10 @@ FIXED = ('backend/requirements-dev.txt', 'backend/alembic.ini', 'backend/pytest.
          'tools/migration_parity/fixtures/stage2-review-read.json',
          'tools/migration_parity/fixtures/stage2-review-quarantine.json',
          'tools/migration_parity/fixtures/stage2-review-unbound.json',
-         'tools/migration_parity/fixtures/stage2-models.json')
+         'tools/migration_parity/fixtures/stage2-models.json',
+         'tools/migration_parity/fixtures/stage3-model-success.json',
+         'tools/migration_parity/fixtures/stage3-usage-windows.json',
+         'tools/migration_parity/fixtures/stage3-rpc-batches-v1.json')
 FIXED += ('contracts/python_capabilities/v1/python_capabilities.proto',
           'backend/tests/rpc_fixtures/stage1_presence.json')
 JAVA_RESOURCES = ('backend-java/src/main/resources/application.yml',

@@ -29,10 +29,14 @@ class PythonCapabilitiesV1Stub(object):
     """方法按事务语义分两类。注意分类看的是**实现是否取锁**，不是「有没有改数据」：
     GetRecognitionOptions 本身不写库，但它会冻结向量绑定快照并对 model_bindings 做
     SELECT ... FOR UPDATE，只读事务里会直接报错，因此归在写入一类。
-    只读：ListImportJobs / GetImportJob / GetImportBatch，走 SET TRANSACTION READ ONLY 会话。
-    写入：SubmitZjwBatch / CancelImportDiscovery / CancelImportJob / RetryImportJob，
-    走写会话，由 Python 侧校验原用户身份与对象权限。
+    只读：ListImportJobs / GetImportJob / GetImportBatch / ListImportBatches，
+    走 SET TRANSACTION READ ONLY 会话。
+    写入：SubmitZjwBatch / CancelImportDiscovery / CancelImportJob / RetryImportJob /
+    StartImportBatch / ResumeImportBatch / CancelImportBatchExecution /
+    RetryImportBatchItem，走写会话，由 Python 侧校验原用户身份与对象权限。
     RetryImportJob 会重新排队并派发，与提交一样属于「响应丢失不得自动重放」的一类。
+    批次执行控制（Start/Resume/CancelExecution/RetryItem）与 HTTP 入口共用同一份
+    batch_execution 实现，事务边界一致：先落库再由 best-effort 的 try_advance 推进。
     两类都不接收调用方角色、密钥或通用转发目标；角色只从原 Bearer 令牌解析。
     """
 
@@ -57,6 +61,11 @@ class PythonCapabilitiesV1Stub(object):
                 request_serializer=python__capabilities_dot_v1_dot_python__capabilities__pb2.BatchKey.SerializeToString,
                 response_deserializer=python__capabilities_dot_v1_dot_python__capabilities__pb2.ZjwBatchView.FromString,
                 _registered_method=True)
+        self.ListImportBatches = channel.unary_unary(
+                '/mathagent.python_capabilities.v1.PythonCapabilitiesV1/ListImportBatches',
+                request_serializer=python__capabilities_dot_v1_dot_python__capabilities__pb2.ListImportBatchesRequest.SerializeToString,
+                response_deserializer=python__capabilities_dot_v1_dot_python__capabilities__pb2.ListImportBatchesResponse.FromString,
+                _registered_method=True)
         self.SubmitZjwBatch = channel.unary_unary(
                 '/mathagent.python_capabilities.v1.PythonCapabilitiesV1/SubmitZjwBatch',
                 request_serializer=python__capabilities_dot_v1_dot_python__capabilities__pb2.SubmitZjwBatchRequest.SerializeToString,
@@ -65,6 +74,26 @@ class PythonCapabilitiesV1Stub(object):
         self.CancelImportDiscovery = channel.unary_unary(
                 '/mathagent.python_capabilities.v1.PythonCapabilitiesV1/CancelImportDiscovery',
                 request_serializer=python__capabilities_dot_v1_dot_python__capabilities__pb2.BatchKey.SerializeToString,
+                response_deserializer=python__capabilities_dot_v1_dot_python__capabilities__pb2.ZjwBatchView.FromString,
+                _registered_method=True)
+        self.StartImportBatch = channel.unary_unary(
+                '/mathagent.python_capabilities.v1.PythonCapabilitiesV1/StartImportBatch',
+                request_serializer=python__capabilities_dot_v1_dot_python__capabilities__pb2.BatchKey.SerializeToString,
+                response_deserializer=python__capabilities_dot_v1_dot_python__capabilities__pb2.ZjwBatchView.FromString,
+                _registered_method=True)
+        self.ResumeImportBatch = channel.unary_unary(
+                '/mathagent.python_capabilities.v1.PythonCapabilitiesV1/ResumeImportBatch',
+                request_serializer=python__capabilities_dot_v1_dot_python__capabilities__pb2.BatchKey.SerializeToString,
+                response_deserializer=python__capabilities_dot_v1_dot_python__capabilities__pb2.ZjwBatchView.FromString,
+                _registered_method=True)
+        self.CancelImportBatchExecution = channel.unary_unary(
+                '/mathagent.python_capabilities.v1.PythonCapabilitiesV1/CancelImportBatchExecution',
+                request_serializer=python__capabilities_dot_v1_dot_python__capabilities__pb2.BatchKey.SerializeToString,
+                response_deserializer=python__capabilities_dot_v1_dot_python__capabilities__pb2.ZjwBatchView.FromString,
+                _registered_method=True)
+        self.RetryImportBatchItem = channel.unary_unary(
+                '/mathagent.python_capabilities.v1.PythonCapabilitiesV1/RetryImportBatchItem',
+                request_serializer=python__capabilities_dot_v1_dot_python__capabilities__pb2.ItemKey.SerializeToString,
                 response_deserializer=python__capabilities_dot_v1_dot_python__capabilities__pb2.ZjwBatchView.FromString,
                 _registered_method=True)
         self.CancelImportJob = channel.unary_unary(
@@ -103,10 +132,14 @@ class PythonCapabilitiesV1Servicer(object):
     """方法按事务语义分两类。注意分类看的是**实现是否取锁**，不是「有没有改数据」：
     GetRecognitionOptions 本身不写库，但它会冻结向量绑定快照并对 model_bindings 做
     SELECT ... FOR UPDATE，只读事务里会直接报错，因此归在写入一类。
-    只读：ListImportJobs / GetImportJob / GetImportBatch，走 SET TRANSACTION READ ONLY 会话。
-    写入：SubmitZjwBatch / CancelImportDiscovery / CancelImportJob / RetryImportJob，
-    走写会话，由 Python 侧校验原用户身份与对象权限。
+    只读：ListImportJobs / GetImportJob / GetImportBatch / ListImportBatches，
+    走 SET TRANSACTION READ ONLY 会话。
+    写入：SubmitZjwBatch / CancelImportDiscovery / CancelImportJob / RetryImportJob /
+    StartImportBatch / ResumeImportBatch / CancelImportBatchExecution /
+    RetryImportBatchItem，走写会话，由 Python 侧校验原用户身份与对象权限。
     RetryImportJob 会重新排队并派发，与提交一样属于「响应丢失不得自动重放」的一类。
+    批次执行控制（Start/Resume/CancelExecution/RetryItem）与 HTTP 入口共用同一份
+    batch_execution 实现，事务边界一致：先落库再由 best-effort 的 try_advance 推进。
     两类都不接收调用方角色、密钥或通用转发目标；角色只从原 Bearer 令牌解析。
     """
 
@@ -128,6 +161,12 @@ class PythonCapabilitiesV1Servicer(object):
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def ListImportBatches(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
     def SubmitZjwBatch(self, request, context):
         """Missing associated documentation comment in .proto file."""
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
@@ -135,6 +174,30 @@ class PythonCapabilitiesV1Servicer(object):
         raise NotImplementedError('Method not implemented!')
 
     def CancelImportDiscovery(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def StartImportBatch(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def ResumeImportBatch(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def CancelImportBatchExecution(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def RetryImportBatchItem(self, request, context):
         """Missing associated documentation comment in .proto file."""
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -194,6 +257,11 @@ def add_PythonCapabilitiesV1Servicer_to_server(servicer, server):
                     request_deserializer=python__capabilities_dot_v1_dot_python__capabilities__pb2.BatchKey.FromString,
                     response_serializer=python__capabilities_dot_v1_dot_python__capabilities__pb2.ZjwBatchView.SerializeToString,
             ),
+            'ListImportBatches': grpc.unary_unary_rpc_method_handler(
+                    servicer.ListImportBatches,
+                    request_deserializer=python__capabilities_dot_v1_dot_python__capabilities__pb2.ListImportBatchesRequest.FromString,
+                    response_serializer=python__capabilities_dot_v1_dot_python__capabilities__pb2.ListImportBatchesResponse.SerializeToString,
+            ),
             'SubmitZjwBatch': grpc.unary_unary_rpc_method_handler(
                     servicer.SubmitZjwBatch,
                     request_deserializer=python__capabilities_dot_v1_dot_python__capabilities__pb2.SubmitZjwBatchRequest.FromString,
@@ -202,6 +270,26 @@ def add_PythonCapabilitiesV1Servicer_to_server(servicer, server):
             'CancelImportDiscovery': grpc.unary_unary_rpc_method_handler(
                     servicer.CancelImportDiscovery,
                     request_deserializer=python__capabilities_dot_v1_dot_python__capabilities__pb2.BatchKey.FromString,
+                    response_serializer=python__capabilities_dot_v1_dot_python__capabilities__pb2.ZjwBatchView.SerializeToString,
+            ),
+            'StartImportBatch': grpc.unary_unary_rpc_method_handler(
+                    servicer.StartImportBatch,
+                    request_deserializer=python__capabilities_dot_v1_dot_python__capabilities__pb2.BatchKey.FromString,
+                    response_serializer=python__capabilities_dot_v1_dot_python__capabilities__pb2.ZjwBatchView.SerializeToString,
+            ),
+            'ResumeImportBatch': grpc.unary_unary_rpc_method_handler(
+                    servicer.ResumeImportBatch,
+                    request_deserializer=python__capabilities_dot_v1_dot_python__capabilities__pb2.BatchKey.FromString,
+                    response_serializer=python__capabilities_dot_v1_dot_python__capabilities__pb2.ZjwBatchView.SerializeToString,
+            ),
+            'CancelImportBatchExecution': grpc.unary_unary_rpc_method_handler(
+                    servicer.CancelImportBatchExecution,
+                    request_deserializer=python__capabilities_dot_v1_dot_python__capabilities__pb2.BatchKey.FromString,
+                    response_serializer=python__capabilities_dot_v1_dot_python__capabilities__pb2.ZjwBatchView.SerializeToString,
+            ),
+            'RetryImportBatchItem': grpc.unary_unary_rpc_method_handler(
+                    servicer.RetryImportBatchItem,
+                    request_deserializer=python__capabilities_dot_v1_dot_python__capabilities__pb2.ItemKey.FromString,
                     response_serializer=python__capabilities_dot_v1_dot_python__capabilities__pb2.ZjwBatchView.SerializeToString,
             ),
             'CancelImportJob': grpc.unary_unary_rpc_method_handler(
@@ -246,10 +334,14 @@ class PythonCapabilitiesV1(object):
     """方法按事务语义分两类。注意分类看的是**实现是否取锁**，不是「有没有改数据」：
     GetRecognitionOptions 本身不写库，但它会冻结向量绑定快照并对 model_bindings 做
     SELECT ... FOR UPDATE，只读事务里会直接报错，因此归在写入一类。
-    只读：ListImportJobs / GetImportJob / GetImportBatch，走 SET TRANSACTION READ ONLY 会话。
-    写入：SubmitZjwBatch / CancelImportDiscovery / CancelImportJob / RetryImportJob，
-    走写会话，由 Python 侧校验原用户身份与对象权限。
+    只读：ListImportJobs / GetImportJob / GetImportBatch / ListImportBatches，
+    走 SET TRANSACTION READ ONLY 会话。
+    写入：SubmitZjwBatch / CancelImportDiscovery / CancelImportJob / RetryImportJob /
+    StartImportBatch / ResumeImportBatch / CancelImportBatchExecution /
+    RetryImportBatchItem，走写会话，由 Python 侧校验原用户身份与对象权限。
     RetryImportJob 会重新排队并派发，与提交一样属于「响应丢失不得自动重放」的一类。
+    批次执行控制（Start/Resume/CancelExecution/RetryItem）与 HTTP 入口共用同一份
+    batch_execution 实现，事务边界一致：先落库再由 best-effort 的 try_advance 推进。
     两类都不接收调用方角色、密钥或通用转发目标；角色只从原 Bearer 令牌解析。
     """
 
@@ -335,6 +427,33 @@ class PythonCapabilitiesV1(object):
             _registered_method=True)
 
     @staticmethod
+    def ListImportBatches(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/mathagent.python_capabilities.v1.PythonCapabilitiesV1/ListImportBatches',
+            python__capabilities_dot_v1_dot_python__capabilities__pb2.ListImportBatchesRequest.SerializeToString,
+            python__capabilities_dot_v1_dot_python__capabilities__pb2.ListImportBatchesResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
     def SubmitZjwBatch(request,
             target,
             options=(),
@@ -377,6 +496,114 @@ class PythonCapabilitiesV1(object):
             target,
             '/mathagent.python_capabilities.v1.PythonCapabilitiesV1/CancelImportDiscovery',
             python__capabilities_dot_v1_dot_python__capabilities__pb2.BatchKey.SerializeToString,
+            python__capabilities_dot_v1_dot_python__capabilities__pb2.ZjwBatchView.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def StartImportBatch(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/mathagent.python_capabilities.v1.PythonCapabilitiesV1/StartImportBatch',
+            python__capabilities_dot_v1_dot_python__capabilities__pb2.BatchKey.SerializeToString,
+            python__capabilities_dot_v1_dot_python__capabilities__pb2.ZjwBatchView.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def ResumeImportBatch(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/mathagent.python_capabilities.v1.PythonCapabilitiesV1/ResumeImportBatch',
+            python__capabilities_dot_v1_dot_python__capabilities__pb2.BatchKey.SerializeToString,
+            python__capabilities_dot_v1_dot_python__capabilities__pb2.ZjwBatchView.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def CancelImportBatchExecution(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/mathagent.python_capabilities.v1.PythonCapabilitiesV1/CancelImportBatchExecution',
+            python__capabilities_dot_v1_dot_python__capabilities__pb2.BatchKey.SerializeToString,
+            python__capabilities_dot_v1_dot_python__capabilities__pb2.ZjwBatchView.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def RetryImportBatchItem(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/mathagent.python_capabilities.v1.PythonCapabilitiesV1/RetryImportBatchItem',
+            python__capabilities_dot_v1_dot_python__capabilities__pb2.ItemKey.SerializeToString,
             python__capabilities_dot_v1_dot_python__capabilities__pb2.ZjwBatchView.FromString,
             options,
             channel_credentials,

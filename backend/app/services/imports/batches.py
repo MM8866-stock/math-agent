@@ -7,20 +7,41 @@ HTTP 与 RPC 共用同一份投影：批次的字段一旦分叉，两端就会�
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.identity import Identity, UserRole
-from app.models import ImportBatch, ImportBatchDiscoveryStatus
+from app.models import (
+    ImportBatch,
+    ImportBatchDiscoveryStatus,
+    ImportBatchItem,
+    ImportBatchItemStatus,
+    ImportJob,
+)
 from app.services.audit import append_audit_event
 from app.utils.errors import BusinessError, ErrorCode
 
 # 发现仍在推进的状态；不在这三个里的批次已经终态，取消没有意义。
 ACTIVE_DISCOVERY_STATUSES = frozenset({"pending", "running", "paused"})
 
+# 明细一次最多投影 200 项；再多只置 items_truncated，不无限放大响应。
+MANIFEST_ITEM_LIMIT = 200
+# 没有批次项行时（旧批次或发现尚未落项）用任务状态回退成计数，键与项状态同名。
+_JOB_STATUS_FALLBACK = {
+    "succeeded": "awaiting_review",
+    "skipped_duplicate": "skipped",
+    "awaiting_region_review": "running",
+}
+
 
 def batch_view(batch: ImportBatch, *, dispatch_pending: bool = False) -> dict[str, object]:
-    """把批次行投影成接口层字段；`reason` 取自 error_summary。"""
+    """把批次行投影成接口层字段；`reason` 取自 error_summary。
+
+    返回**完整** ZjwBatchView 形状：清单字段（items/counts/items_truncated/current_item）
+    在没有查库时给空默认值，`batch_manifest` 再补齐真实内容。键集合与 proto 逐键一致
+    （由 `tools/migration_parity/tests/test_rpc_job_field_parity.py` 守卫），
+    因此 `batch_to_wire(batch_view(...))` 一定可编码。
+    """
 
     reason = batch.error_summary.get("reason") if batch.error_summary else None
     return {
@@ -41,6 +62,11 @@ def batch_view(batch: ImportBatch, *, dispatch_pending: bool = False) -> dict[st
         "cancel_requested": batch.cancel_requested,
         "polling_url": f"/api/v1/imports/batches/{batch.id}",
         "dispatch_pending": dispatch_pending,
+        # 清单字段的空默认值；batch_manifest 会覆盖成真实内容。
+        "items": [],
+        "counts": {},
+        "items_truncated": False,
+        "current_item": None,
     }
 
 
@@ -150,3 +176,130 @@ async def request_discovery_cancel(
         )
     await db.commit()
     return batch
+
+
+def item_view(item: ImportBatchItem) -> dict[str, object]:
+    """把批次项行投影成接口层字段；HTTP 的 ZjwBatchItemDto 与 RPC 共用这一份。
+
+    除 `updated_at` 外都可为空：尚未识别出题面/试卷/任务时字段就是 null，
+    不用零值冒充「已识别」。
+    """
+
+    return {
+        "id": item.id,
+        "source_order": item.source_order,
+        "source_url": item.source_url,
+        "paper_title": item.paper_title,
+        "paper_id": item.paper_id,
+        "job_id": item.job_id,
+        "status": item.status.value,
+        "error_code": item.error_code,
+        "error_detail": item.error_detail,
+        "updated_at": item.updated_at,
+    }
+
+
+async def batch_counts(db: AsyncSession, batch: ImportBatch) -> dict[str, int]:
+    """批次项按状态计数；没有项行时回退用任务状态，键与项状态同名。
+
+    HTTP 的 `_batch_manifest` 与 RPC 列表/详情共用这一份，避免两端计数分叉。
+    """
+
+    rows = await db.execute(
+        select(ImportBatchItem.status, func.count())
+        .where(ImportBatchItem.batch_id == batch.id)
+        .group_by(ImportBatchItem.status)
+    )
+    counts = {status.value: count for status, count in rows}
+    if counts:
+        return counts
+    jobs = await db.execute(
+        select(ImportJob.status, func.count())
+        .where(ImportJob.batch_id == batch.id)
+        .group_by(ImportJob.status)
+    )
+    for status, count in jobs:
+        key = _JOB_STATUS_FALLBACK.get(status.value, status.value)
+        counts[key] = counts.get(key, 0) + count
+    return counts
+
+
+async def batch_manifest(db: AsyncSession, batch: ImportBatch) -> dict[str, object]:
+    """批次清单投影：批次字段 + counts + items + items_truncated + current_item。
+
+    唯一实现；HTTP 的 `_batch_manifest` 与 RPC 的 GetImportBatch 都从这里取，
+    否则切换入口后前端轮询拿到的字段会分叉。
+    """
+
+    manifest = batch_view(batch)
+    manifest["counts"] = await batch_counts(db, batch)
+    rows = list(
+        await db.scalars(
+            select(ImportBatchItem)
+            .where(ImportBatchItem.batch_id == batch.id)
+            .order_by(ImportBatchItem.source_order)
+            .limit(MANIFEST_ITEM_LIMIT + 1)
+        )
+    )
+    manifest["items"] = [item_view(item) for item in rows[:MANIFEST_ITEM_LIMIT]]
+    manifest["items_truncated"] = len(rows) > MANIFEST_ITEM_LIMIT
+    current = await db.scalar(
+        select(ImportBatchItem).where(
+            ImportBatchItem.batch_id == batch.id,
+            ImportBatchItem.status == ImportBatchItemStatus.running,
+        )
+    )
+    if current is None and (batch.execution_error or {}).get("item_id"):
+        try:
+            failed_id = uuid.UUID(str(batch.execution_error["item_id"]))
+        except (ValueError, TypeError):
+            failed_id = None
+        if failed_id is not None:
+            current = await db.scalar(
+                select(ImportBatchItem).where(
+                    ImportBatchItem.id == failed_id,
+                    ImportBatchItem.batch_id == batch.id,
+                    ImportBatchItem.status == ImportBatchItemStatus.failed,
+                )
+            )
+    manifest["current_item"] = item_view(current) if current else None
+    return manifest
+
+
+async def list_batches(
+    db: AsyncSession, *, identity: Identity, page: int = 1, page_size: int = 20
+) -> dict[str, object]:
+    """按 created_at/id 降序分页列出可见的组卷网批次，附摘要与计数。
+
+    非管理员只看自己创建的批次；总数与页数据用同一套过滤条件，
+    否则分页末页会出现「有总数却取不到行」。
+    """
+
+    filters = [ImportBatch.source == "zjw"]
+    if identity.role is not UserRole.admin:
+        filters.append(ImportBatch.created_by == identity.user_id)
+    total = await db.scalar(select(func.count()).select_from(ImportBatch).where(*filters))
+    batches = await db.scalars(
+        select(ImportBatch)
+        .where(*filters)
+        .order_by(ImportBatch.created_at.desc(), ImportBatch.id.desc())
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+    )
+    items = []
+    for batch in batches:
+        items.append(
+            {
+                "batch_id": batch.id,
+                "status": batch.discovery_status.value,
+                "execution_status": batch.execution_status.value,
+                "created_at": batch.created_at,
+                "discovered": batch.discovered_count,
+                "new": batch.created_count,
+                "skipped": batch.duplicate_skipped_count,
+                "restricted": batch.restricted_count,
+                "counts": await batch_counts(db, batch),
+                "reason": batch.error_summary.get("reason") if batch.error_summary else None,
+            }
+        )
+    return {"items": items, "total": total, "page": page, "page_size": page_size}

@@ -9,8 +9,10 @@ import com.mathagent.backend.integration.python.RpcCallContext;
 import com.mathagent.backend.integration.python.RpcErrorMapper;
 import com.mathagent.backend.integration.python.RpcProjection;
 import com.mathagent.contracts.pythoncapabilities.v1.BatchKey;
+import com.mathagent.contracts.pythoncapabilities.v1.ItemKey;
 import com.mathagent.contracts.pythoncapabilities.v1.JobKey;
 import com.mathagent.contracts.pythoncapabilities.v1.ReprocessImportJobRequest;
+import com.mathagent.contracts.pythoncapabilities.v1.ZjwBatchView;
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.Map;
 import java.util.UUID;
@@ -180,6 +182,72 @@ public class ImportWriteController {
       return RpcProjection.batch(
           client.cancelImportDiscovery(
               context, BatchKey.newBuilder().setBatchId(id.toString()).build()));
+    } catch (IllegalArgumentException error) {
+      throw RpcErrorMapper.gateway("RPC_PROTOCOL_ERROR", context.requestId());
+    }
+  }
+
+  /** 开始批次执行；创建者或管理员可调用，清单未就绪或终态给 409。成功返回 202。 */
+  @PostMapping("/imports/batches/{batch_id}/start")
+  public ResponseEntity<Map<String, Object>> startImportBatch(
+      @PathVariable("batch_id") String batchId,
+      HttpServletRequest request,
+      @RequestHeader(name = "Authorization", required = false) String authorization) {
+    return batchExecution(batchId, request, authorization, "start");
+  }
+
+  /** 继续暂停中的批次执行；非暂停态给 409。成功返回 202。 */
+  @PostMapping("/imports/batches/{batch_id}/resume")
+  public ResponseEntity<Map<String, Object>> resumeImportBatch(
+      @PathVariable("batch_id") String batchId,
+      HttpServletRequest request,
+      @RequestHeader(name = "Authorization", required = false) String authorization) {
+    return batchExecution(batchId, request, authorization, "resume");
+  }
+
+  /** 取消批次执行（非取消发现）；已完成的批次给 409。成功返回 200。 */
+  @PostMapping("/imports/batches/{batch_id}/cancel-execution")
+  public Map<String, Object> cancelImportBatchExecution(
+      @PathVariable("batch_id") String batchId,
+      HttpServletRequest request,
+      @RequestHeader(name = "Authorization", required = false) String authorization) {
+    return batchExecution(batchId, request, authorization, "cancel").getBody();
+  }
+
+  /** 重试失败批次项；非 failed 项给 422。成功返回 202。 */
+  @PostMapping("/imports/batch-items/{item_id}/retry")
+  public ResponseEntity<Map<String, Object>> retryImportBatchItem(
+      @PathVariable("item_id") String itemId,
+      HttpServletRequest request,
+      @RequestHeader(name = "Authorization", required = false) String authorization) {
+    UUID id = UuidParameter.parse(itemId, "item_id");
+    var context = RpcCallContext.from(authorization, request.getHeader("X-Request-ID"));
+    try {
+      Map<String, Object> body =
+          RpcProjection.batch(
+              client.retryImportBatchItem(
+                  context, ItemKey.newBuilder().setItemId(id.toString()).build()));
+      return ResponseEntity.status(HttpStatus.ACCEPTED).body(body);
+    } catch (IllegalArgumentException error) {
+      throw RpcErrorMapper.gateway("RPC_PROTOCOL_ERROR", context.requestId());
+    }
+  }
+
+  /** 三条批次执行控制的共用实现：start/resume 返回 202，cancel 返回 200。 */
+  private ResponseEntity<Map<String, Object>> batchExecution(
+      String batchId, HttpServletRequest request, String authorization, String action) {
+    UUID id = UuidParameter.parse(batchId, "batch_id");
+    var context = RpcCallContext.from(authorization, request.getHeader("X-Request-ID"));
+    try {
+      BatchKey key = BatchKey.newBuilder().setBatchId(id.toString()).build();
+      ZjwBatchView view =
+          switch (action) {
+            case "start" -> client.startImportBatch(context, key);
+            case "resume" -> client.resumeImportBatch(context, key);
+            default -> client.cancelImportBatchExecution(context, key);
+          };
+      HttpStatus status = action.equals("cancel") ? HttpStatus.OK : HttpStatus.ACCEPTED;
+      return ResponseEntity.status(status).body(RpcProjection.batch(view));
     } catch (IllegalArgumentException error) {
       throw RpcErrorMapper.gateway("RPC_PROTOCOL_ERROR", context.requestId());
     }

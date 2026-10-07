@@ -68,6 +68,31 @@ class PythonCapabilitiesIT {
   /** 已终态（completed）的批次：取消发现必须给 409，不能静默成功。 */
   private static final String TERMINAL_BATCH = "60000000-0000-0000-0000-000000000003";
 
+  // --- 组卷网批次（zjw）：清单列表与执行控制只认 source='zjw' -----------------------------
+  /** 发现完成、执行 idle 的 zjw 批次：start 应真正落库为 running。 */
+  private static final String READY_BATCH = "60000000-0000-0000-0000-000000000011";
+
+  /** 执行已 paused 的 zjw 批次：resume 应真正落库为 running。 */
+  private static final String PAUSED_BATCH = "60000000-0000-0000-0000-000000000012";
+
+  /** 执行已 completed 的 zjw 批次：resume/cancel 都应给 409。 */
+  private static final String COMPLETED_EXEC_BATCH = "60000000-0000-0000-0000-000000000013";
+
+  /** 发现仍 pending 的 zjw 批次：start 应以「清单未就绪」的 409 收场。 */
+  private static final String PENDING_BATCH = "60000000-0000-0000-0000-000000000014";
+
+  /** READY_BATCH 的 running 项：即 current_item。 */
+  private static final String ITEM_RUNNING = "61000000-0000-0000-0000-000000000011";
+
+  /** READY_BATCH 的 failed 项：重试成功路径。 */
+  private static final String ITEM_FAILED = "61000000-0000-0000-0000-000000000012";
+
+  /** READY_BATCH 的 awaiting_review 项：非 failed，重试必须 422。 */
+  private static final String ITEM_AWAITING = "61000000-0000-0000-0000-000000000013";
+
+  /** PAUSED_BATCH 的 running 项：resume 后的 current_item。 */
+  private static final String ITEM_PAUSED_RUNNING = "61000000-0000-0000-0000-000000000021";
+
   private static final String CREATED = "2026-02-01T00:00:00+00:00";
   private static RpcTestServer server;
   private static final List<Map<String, Object>> HTTP = new ArrayList<>();
@@ -413,7 +438,7 @@ class PythonCapabilitiesIT {
     assertEquals(countsBefore, RpcTestSupport.tableCounts());
     assertEquals(before, after);
     assertEquals(5L, countsBefore.get("import_jobs"));
-    assertEquals(3L, countsBefore.get("import_batches"));
+    assertEquals(7L, countsBefore.get("import_batches"));
     assertEquals(1L, countsBefore.get("audit_events"));
     assertTrue(redisStateOf(before).contains("dbsize"));
     snapshotBefore = digest(before);
@@ -447,7 +472,16 @@ class PythonCapabilitiesIT {
             "reason",
             "cancel_requested",
             "polling_url",
-            "dispatch_pending");
+            "dispatch_pending",
+            "execution_status",
+            "started_at",
+            "paused_at",
+            "completed_at",
+            "execution_error",
+            "items",
+            "counts",
+            "items_truncated",
+            "current_item");
     JsonNode mine =
         request("/api/v1/imports/batches/" + BATCH, RpcTestSupport.userToken(), "req-batch").json();
     assertEquals(BATCH, mine.path("batch_id").asText());
@@ -463,6 +497,57 @@ class PythonCapabilitiesIT {
     assertFalse(mine.path("cancel_requested").asBoolean());
     assertFalse(mine.path("dispatch_pending").asBoolean());
     assertEquals("/api/v1/imports/batches/" + BATCH, mine.path("polling_url").asText());
+    // 两阶段串行导入的执行态与清单字段：缺任一前端轮询就会少内容。
+    assertEquals("idle", mine.path("execution_status").asText());
+    assertTrue(mine.path("started_at").isNull(), mine.toString());
+    assertTrue(mine.path("paused_at").isNull(), mine.toString());
+    assertTrue(mine.path("completed_at").isNull(), mine.toString());
+    assertTrue(mine.path("execution_error").isNull(), mine.toString());
+    assertTrue(mine.path("items").isArray(), mine.toString());
+    assertEquals(0, mine.path("items").size());
+    assertFalse(mine.path("items_truncated").asBoolean());
+    assertTrue(mine.path("current_item").isNull(), mine.toString());
+    assertTrue(mine.path("counts").isObject(), mine.toString());
+
+    // 真实清单：zjw 批次 READY_BATCH 的三项与计数必须逐项投影，current_item 指向 running 项。
+    JsonNode manifest =
+        request(
+                "/api/v1/imports/batches/" + READY_BATCH,
+                RpcTestSupport.userToken(),
+                "req-batch-manifest")
+            .json();
+    assertEquals(fields, fieldNames(manifest));
+    assertEquals("completed", manifest.path("status").asText());
+    assertEquals("idle", manifest.path("execution_status").asText());
+    assertEquals(3, manifest.path("items").size(), manifest.toString());
+    assertFalse(manifest.path("items_truncated").asBoolean(), manifest.toString());
+    Set<String> itemFields =
+        Set.of(
+            "id",
+            "source_order",
+            "source_url",
+            "paper_title",
+            "paper_id",
+            "job_id",
+            "status",
+            "error_code",
+            "error_detail",
+            "updated_at");
+    JsonNode first = manifest.path("items").get(0);
+    assertEquals(itemFields, fieldNames(first));
+    assertEquals(ITEM_RUNNING, first.path("id").asText());
+    assertEquals(1, first.path("source_order").asInt());
+    assertEquals("running", first.path("status").asText());
+    assertTrue(first.path("paper_id").isNull(), manifest.toString());
+    assertEquals(ITEM_FAILED, manifest.path("items").get(1).path("id").asText());
+    assertEquals("failed", manifest.path("items").get(1).path("status").asText());
+    assertEquals("BATCH_ITEM_ORPHANED", manifest.path("items").get(1).path("error_code").asText());
+    assertEquals(ITEM_AWAITING, manifest.path("items").get(2).path("id").asText());
+    assertEquals(ITEM_RUNNING, manifest.path("current_item").path("id").asText());
+    JsonNode counts = manifest.path("counts");
+    assertEquals(1, counts.path("running").asInt(), counts.toString());
+    assertEquals(1, counts.path("failed").asInt(), counts.toString());
+    assertEquals(1, counts.path("awaiting_review").asInt(), counts.toString());
 
     JsonNode admin =
         request("/api/v1/imports/batches/" + BATCH, RpcTestSupport.adminToken(), "req-batch-admin")
@@ -474,6 +559,15 @@ class PythonCapabilitiesIT {
     assertEquals(404, denied.status(), denied.body());
     assertEquals("Import batch not found", denied.json().path("error").path("message").asText());
     record(denied, "RESOURCE_NOT_FOUND");
+
+    // zjw 批次同样只对创建者可见：other 看不到 READY_BATCH。
+    assertEquals(
+        404,
+        request(
+                "/api/v1/imports/batches/" + READY_BATCH,
+                RpcTestSupport.otherToken(),
+                "req-batch-other-zjw")
+            .status());
 
     RpcTestSupport.Response missing =
         request(
@@ -488,15 +582,98 @@ class PythonCapabilitiesIT {
     assertEquals(422, malformed.status(), malformed.body());
   }
 
+  /**
+   * 批次列表：分页、可见性与空集。
+   *
+   * <p>列表只收 `source='zjw'`：夹具里 user 拥有四个 zjw 批次（`...011`/`...012`/`...013`/`...014`），旧的三条
+   * local_upload 批次不属于本列表。排序按 created_at 相同时的 DESC(id) 决定，非管理员只看自己创建的批次。
+   */
+  @Test
+  @Order(20)
+  void batchListPaginatesAndFiltersByVisibility() throws Exception {
+    RpcTestSupport.Response response =
+        request(
+            "/api/v1/imports/batches?page=1&page_size=20",
+            RpcTestSupport.userToken(),
+            "req-batches");
+    assertEquals(200, response.status(), response.body());
+    JsonNode body = response.json();
+    assertEquals(1, body.path("page").asInt());
+    assertEquals(20, body.path("page_size").asInt());
+    assertEquals(4, body.path("total").asInt(), body.toString());
+    assertEquals(4, body.path("items").size());
+    // 四条批次 created_at 相同，顺序完全由 DESC(id) 决定。
+    assertEquals(PENDING_BATCH, body.path("items").get(0).path("batch_id").asText());
+    assertEquals(COMPLETED_EXEC_BATCH, body.path("items").get(1).path("batch_id").asText());
+    assertEquals(PAUSED_BATCH, body.path("items").get(2).path("batch_id").asText());
+    assertEquals(READY_BATCH, body.path("items").get(3).path("batch_id").asText());
+    assertEquals("pending", body.path("items").get(0).path("status").asText());
+    assertEquals("completed", body.path("items").get(1).path("status").asText());
+    // 执行态随批次走：completed / paused / idle 必须在列表摘要里可见。
+    assertEquals("idle", body.path("items").get(0).path("execution_status").asText());
+    assertEquals("completed", body.path("items").get(1).path("execution_status").asText());
+    assertEquals("paused", body.path("items").get(2).path("execution_status").asText());
+    assertEquals("idle", body.path("items").get(3).path("execution_status").asText());
+    assertEquals(CREATED, body.path("items").get(0).path("created_at").asText());
+    Set<String> summaryFields =
+        Set.of(
+            "batch_id",
+            "status",
+            "execution_status",
+            "created_at",
+            "discovered",
+            "new",
+            "skipped",
+            "restricted",
+            "counts",
+            "reason");
+    assertEquals(summaryFields, fieldNames(body.path("items").get(0)));
+
+    // 管理员看到同样四条；other 没有 zjw 批次，只看到空集。
+    JsonNode admin =
+        request("/api/v1/imports/batches", RpcTestSupport.adminToken(), "req-batches-admin").json();
+    assertEquals(4, admin.path("total").asInt());
+    JsonNode other =
+        request("/api/v1/imports/batches", RpcTestSupport.otherToken(), "req-batches-other").json();
+    assertEquals(0, other.path("total").asInt());
+    assertEquals(0, other.path("items").size());
+
+    // 第二页：total 仍是全量，只返回该页的两条。
+    JsonNode second =
+        request(
+                "/api/v1/imports/batches?page=2&page_size=2",
+                RpcTestSupport.userToken(),
+                "req-batches-2")
+            .json();
+    assertEquals(4, second.path("total").asInt());
+    assertEquals(2, second.path("items").size());
+    assertEquals(PAUSED_BATCH, second.path("items").get(0).path("batch_id").asText());
+    assertEquals(READY_BATCH, second.path("items").get(1).path("batch_id").asText());
+
+    // size>100 与非法 page 由入口按 FastAPI 形状拒绝，不进 RPC。
+    assertEquals(
+        422,
+        request(
+                "/api/v1/imports/batches?page_size=101",
+                RpcTestSupport.userToken(),
+                "req-batches-big")
+            .status());
+    assertEquals(
+        422,
+        request("/api/v1/imports/batches?page=0", RpcTestSupport.userToken(), "req-batches-p0")
+            .status());
+  }
+
   // --- 组卷网批次写入：提交与取消发现 -----------------------------------------------------
 
   /**
    * 提交批次后真实落库，并按创建者/他人区分可见性。
    *
-   * <p>这是**非幂等**入口：本用例只提交一次。提交成功后 `import_batches` 必须真的多一行 —— 只看响应 202 不足以证明写入发生。
+   * <p>这是**非幂等**入口：本用例只提交一次。提交成功后 `import_batches` 必须真的多一行 —— 只看响应 202 不足以证明写入发生。 明确选择保留的
+   * legacy_markdown 路径；隔离前态不带 MinerU 服务令牌，不以缺省正式识别配置制造假成功。
    */
   @Test
-  @Order(20)
+  @Order(32)
   void submitZjwBatchCreatesABatchAndReportsDispatchState() throws Exception {
     Map<String, Long> before = RpcTestSupport.tableCounts();
     RpcTestSupport.Response response =
@@ -504,7 +681,8 @@ class PythonCapabilitiesIT {
             "/api/v1/imports/zjw-batches",
             RpcTestSupport.bearer(RpcTestSupport.userToken()),
             "req-zjw-submit",
-            "{\"urls\":[\"https://www.zujuan.com/papers/1\"]}");
+            "{\"urls\":[\"https://zujuan.xkw.com/1234p5678.html\"],"
+                + "\"pipeline_version\":\"legacy_markdown\"}");
     assertEquals(202, response.status(), response.body());
     JsonNode body = response.json();
     String batchId = body.path("batch_id").asText();
@@ -587,6 +765,197 @@ class PythonCapabilitiesIT {
   }
 
   // --- 导入任务控制：取消与重试 -----------------------------------------------------------
+
+  /**
+   * 批次执行控制：权限、状态冲突与成功的 start/resume/cancel。
+   *
+   * <p>批次清单列表与执行控制只认 `source='zjw'`（旧 BATCH 是 local_upload，对控制接口等于不存在），因此这里用专属 zjw 批次：start 对发现完成的
+   * READY_BATCH 真正落库为 running；resume 对 PAUSED_BATCH 真正落库为 running；completed 的 COMPLETED_EXEC_BATCH
+   * 与取消后重试都给 409/422。夹具 清单项**不挂 paper_id**，且各批次都带一个 `running` 项，`advance_batch`
+   * 因此一进门就短路返回，不会派发任何任务、不会调用模型或组卷网。他人控制一律 403，不存在 404，非 failed 项重试 422（`TASK_NOT_RETRYABLE`）。
+   */
+  @Test
+  @Order(30)
+  void batchExecutionControlEnforcesOwnershipAndState() throws Exception {
+    // 他人控制：只有创建者或管理员可控制批次。
+    RpcTestSupport.Response denied =
+        RpcTestSupport.post(
+            "/api/v1/imports/batches/" + READY_BATCH + "/start",
+            RpcTestSupport.bearer(RpcTestSupport.otherToken()),
+            "req-batch-start-other",
+            "");
+    assertEquals(403, denied.status(), denied.body());
+    assertEquals(
+        "Only the owner or administrator may control this batch",
+        denied.json().path("error").path("message").asText());
+    record(denied, "PERMISSION_DENIED");
+
+    // 不存在的批次：404。
+    assertEquals(
+        404,
+        RpcTestSupport.post(
+                "/api/v1/imports/batches/60000000-0000-0000-0000-0000000000ff/resume",
+                RpcTestSupport.bearer(RpcTestSupport.userToken()),
+                "req-batch-resume-missing",
+                "")
+            .status());
+
+    // 发现未完成的批次不能开始执行：409，文案带真实原因。
+    RpcTestSupport.Response notReady =
+        RpcTestSupport.post(
+            "/api/v1/imports/batches/" + PENDING_BATCH + "/start",
+            RpcTestSupport.bearer(RpcTestSupport.userToken()),
+            "req-batch-start",
+            "");
+    assertEquals(409, notReady.status(), notReady.body());
+    assertEquals(
+        "Manifest is not ready; discovery must complete first",
+        notReady.json().path("error").path("message").asText());
+    assertEquals("IDEMPOTENCY_CONFLICT", notReady.json().path("error").path("code").asText());
+    record(notReady, "IDEMPOTENCY_CONFLICT");
+
+    // 非暂停的批次不能 resume：409（发现已完成，进入执行态判定）。
+    assertEquals(
+        409,
+        RpcTestSupport.post(
+                "/api/v1/imports/batches/" + COMPLETED_EXEC_BATCH + "/resume",
+                RpcTestSupport.bearer(RpcTestSupport.userToken()),
+                "req-batch-resume",
+                "")
+            .status());
+
+    // 成功 resume：PAUSED_BATCH 真正落库为 running，并返回完整清单（running 项即 current_item）。
+    RpcTestSupport.Response resumed =
+        RpcTestSupport.post(
+            "/api/v1/imports/batches/" + PAUSED_BATCH + "/resume",
+            RpcTestSupport.bearer(RpcTestSupport.userToken()),
+            "req-batch-resume-ok",
+            "");
+    assertEquals(202, resumed.status(), resumed.body());
+    assertEquals("running", resumed.json().path("execution_status").asText());
+    assertTrue(resumed.json().path("paused_at").isNull(), resumed.body());
+    assertEquals(1, resumed.json().path("items").size(), resumed.body());
+    assertEquals(ITEM_PAUSED_RUNNING, resumed.json().path("current_item").path("id").asText());
+    assertTrue(resumed.json().path("counts").isObject(), resumed.body());
+
+    // start 之前：清单项与 current_item 反映夹具初始状态（running 项即 current_item）。
+    JsonNode beforeStart =
+        request(
+                "/api/v1/imports/batches/" + READY_BATCH,
+                RpcTestSupport.userToken(),
+                "req-batch-before")
+            .json();
+    assertEquals("idle", beforeStart.path("execution_status").asText());
+    assertEquals(3, beforeStart.path("items").size(), beforeStart.toString());
+    assertEquals(ITEM_RUNNING, beforeStart.path("current_item").path("id").asText());
+
+    // 成功 start：READY_BATCH 真正落库为 running；夹具项已带 running 项，advance 短路不派发任务。
+    RpcTestSupport.Response started =
+        RpcTestSupport.post(
+            "/api/v1/imports/batches/" + READY_BATCH + "/start",
+            RpcTestSupport.bearer(RpcTestSupport.userToken()),
+            "req-batch-start-ok",
+            "");
+    assertEquals(202, started.status(), started.body());
+    assertEquals("running", started.json().path("execution_status").asText());
+    assertEquals(3, started.json().path("items").size(), started.body());
+    assertTrue(started.json().path("counts").isObject(), started.body());
+    JsonNode detail =
+        request(
+                "/api/v1/imports/batches/" + READY_BATCH,
+                RpcTestSupport.userToken(),
+                "req-batch-detail")
+            .json();
+    assertEquals("running", detail.path("execution_status").asText());
+    assertEquals(3, detail.path("items").size(), detail.toString());
+
+    // 非 failed 项重试：422 TASK_NOT_RETRYABLE（证明三端映射可达）。
+    RpcTestSupport.Response rejected =
+        RpcTestSupport.post(
+            "/api/v1/imports/batch-items/" + ITEM_AWAITING + "/retry",
+            RpcTestSupport.bearer(RpcTestSupport.userToken()),
+            "req-item-retry-422",
+            "");
+    assertEquals(422, rejected.status(), rejected.body());
+    assertEquals("TASK_NOT_RETRYABLE", rejected.json().path("error").path("code").asText());
+    assertEquals(
+        "Only failed items may be retried", rejected.json().path("error").path("message").asText());
+    record(rejected, "TASK_NOT_RETRYABLE");
+
+    // failed 项重试成功：202，真正回到 queued，且不再挂在任何 job 上。
+    RpcTestSupport.Response retried =
+        RpcTestSupport.post(
+            "/api/v1/imports/batch-items/" + ITEM_FAILED + "/retry",
+            RpcTestSupport.bearer(RpcTestSupport.userToken()),
+            "req-item-retry-ok",
+            "");
+    assertEquals(202, retried.status(), retried.body());
+    assertEquals(READY_BATCH, retried.json().path("batch_id").asText());
+    JsonNode retriedItem = retried.json().path("items").get(1);
+    assertEquals(ITEM_FAILED, retriedItem.path("id").asText());
+    assertEquals("queued", retriedItem.path("status").asText());
+    assertTrue(retriedItem.path("error_code").isNull(), retried.body());
+    assertTrue(retriedItem.path("job_id").isNull(), retried.body());
+
+    // 取消执行成功：READY_BATCH 由 running 落库为 cancelled。只有 discovered/queued 项被取消 ——
+    // 刚重试转 queued 的失败项随之取消，而 running（ITEM_RUNNING）与 awaiting_review（ITEM_AWAITING）
+    // 保持原状，不被误改。
+    RpcTestSupport.Response cancelOk =
+        RpcTestSupport.post(
+            "/api/v1/imports/batches/" + READY_BATCH + "/cancel-execution",
+            RpcTestSupport.bearer(RpcTestSupport.userToken()),
+            "req-batch-cancel-ok",
+            "");
+    assertEquals(200, cancelOk.status(), cancelOk.body());
+    assertEquals(READY_BATCH, cancelOk.json().path("batch_id").asText());
+    assertEquals("cancelled", cancelOk.json().path("execution_status").asText());
+    assertEquals(3, cancelOk.json().path("items").size(), cancelOk.body());
+    // 夹具项自带 running 项，取消后 current_item 仍是它，未被误改。
+    assertEquals(ITEM_RUNNING, cancelOk.json().path("current_item").path("id").asText());
+    JsonNode cancelCounts = cancelOk.json().path("counts");
+    assertEquals(1, cancelCounts.path("cancelled").asInt(), cancelCounts.toString());
+    assertEquals(1, cancelCounts.path("running").asInt(), cancelCounts.toString());
+    assertEquals(1, cancelCounts.path("awaiting_review").asInt(), cancelCounts.toString());
+
+    // GET 重新读回：取消真的落库，而不是只改了本次响应。
+    JsonNode cancelReadback =
+        request(
+                "/api/v1/imports/batches/" + READY_BATCH,
+                RpcTestSupport.userToken(),
+                "req-batch-cancel-readback")
+            .json();
+    assertEquals("cancelled", cancelReadback.path("execution_status").asText());
+    assertEquals("completed", cancelReadback.path("status").asText());
+    assertEquals(3, cancelReadback.path("items").size(), cancelReadback.toString());
+    // 按 source_order：running 项原样保留，重试后的 failed 项已转 queued 并被取消，
+    // awaiting_review 项不被取消。
+    assertEquals("running", cancelReadback.path("items").get(0).path("status").asText());
+    assertEquals("cancelled", cancelReadback.path("items").get(1).path("status").asText());
+    assertEquals("awaiting_review", cancelReadback.path("items").get(2).path("status").asText());
+    JsonNode readbackCounts = cancelReadback.path("counts");
+    assertEquals(1, readbackCounts.path("cancelled").asInt(), readbackCounts.toString());
+    assertEquals(1, readbackCounts.path("running").asInt(), readbackCounts.toString());
+    assertEquals(1, readbackCounts.path("awaiting_review").asInt(), readbackCounts.toString());
+
+    // 取消执行：执行已 completed 的批次给 409，不静默成功。
+    RpcTestSupport.Response cancelled =
+        RpcTestSupport.post(
+            "/api/v1/imports/batches/" + COMPLETED_EXEC_BATCH + "/cancel-execution",
+            RpcTestSupport.bearer(RpcTestSupport.userToken()),
+            "req-batch-cancel-exec",
+            "");
+    assertEquals(409, cancelled.status(), cancelled.body());
+
+    // 重试项：不存在的项 404。
+    assertEquals(
+        404,
+        RpcTestSupport.post(
+                "/api/v1/imports/batch-items/61000000-0000-0000-0000-0000000000ff/retry",
+                RpcTestSupport.bearer(RpcTestSupport.userToken()),
+                "req-item-retry-missing",
+                "")
+            .status());
+  }
 
   /**
    * 取消任务：创建者可取消，他人 403，不存在 404。
@@ -871,7 +1240,7 @@ class PythonCapabilitiesIT {
   // --- 只读 R 的真实调用计数与会话释放汇总 ------------------------------------------------
 
   @Test
-  @Order(31)
+  @Order(33)
   void everyReadMethodIsServedAndEverySessionIsReleased() throws Exception {
     calls = server.count("call");
     opened = server.count("session_open");
@@ -889,8 +1258,13 @@ class PythonCapabilitiesIT {
             "ListImportJobs",
             "GetImportJob",
             "GetImportBatch",
+            "ListImportBatches",
             "SubmitZjwBatch",
             "CancelImportDiscovery",
+            "StartImportBatch",
+            "ResumeImportBatch",
+            "CancelImportBatchExecution",
+            "RetryImportBatchItem",
             "CancelImportJob",
             "RetryImportJob",
             "GetRecognitionOptions",
@@ -1054,8 +1428,13 @@ class PythonCapabilitiesIT {
               "ListImportJobs",
               "GetImportJob",
               "GetImportBatch",
+              "ListImportBatches",
               "SubmitZjwBatch",
               "CancelImportDiscovery",
+              "StartImportBatch",
+              "ResumeImportBatch",
+              "CancelImportBatchExecution",
+              "RetryImportBatchItem",
               "CancelImportJob",
               "RetryImportJob",
               "GetRecognitionOptions",

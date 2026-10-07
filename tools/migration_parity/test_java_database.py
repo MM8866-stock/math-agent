@@ -15,7 +15,7 @@ LOCK_TABLES = ('import_jobs', 'papers', 'questions', 'files', 'model_purpose_con
                'processing_artifacts', 'review_policies', 'question_candidates',
                'paper_questions', 'model_providers',
                'model_provider_revisions', 'model_bindings', 'model_provider_models',
-               'model_call_attempts', 'import_batches')
+               'model_call_attempts', 'import_batches', 'import_batch_items')
 # 应用账号仅在这些表上持有 INSERT（追加审计、替换配图引用）；其余 INSERT 由服务器拒绝。
 INSERT_TABLES = ('audit_events', 'question_figure_references', 'review_policies',
                 'questions', 'paper_questions', 'question_embeddings',

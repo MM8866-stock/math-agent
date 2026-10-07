@@ -170,6 +170,7 @@ async def test_required_review_queue_returns_required_candidate(client, db_sessi
             "quality_status": None,
             "question_version": None,
             "version": 1,
+            "recognition_review": None,
         }
     ]
 
@@ -199,6 +200,7 @@ async def test_provisional_review_queue_uses_linked_formal_question(
         "quality_status": "provisional",
         "question_version": question.version,
         "version": 1,
+        "recognition_review": None,
     }
 
 

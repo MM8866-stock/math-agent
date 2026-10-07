@@ -216,6 +216,7 @@ class RpcAuthIT {
             .toList();
     assertEquals(
         List.of(
+            "CancelImportBatchExecution",
             "CancelImportDiscovery",
             "CancelImportJob",
             "DeleteImportJob",
@@ -223,9 +224,13 @@ class RpcAuthIT {
             "GetImportJob",
             "GetImportPagePreview",
             "GetRecognitionOptions",
+            "ListImportBatches",
             "ListImportJobs",
             "ReprocessImportJob",
+            "ResumeImportBatch",
+            "RetryImportBatchItem",
             "RetryImportJob",
+            "StartImportBatch",
             "SubmitZjwBatch"),
         published);
     // 真实调用一个**尚未注册**的写/控制方法名（重处理仍在 J3-3 待办里）：服务端必须回 UNIMPLEMENTED。

@@ -5,7 +5,6 @@
 私有任务属于另一用户且不是所在试卷的当前结果，用于验证真实可见性。
 """
 import hashlib
-import hashlib
 import json
 import re
 from pathlib import Path
@@ -266,11 +265,18 @@ def _rows(cursor, table):
     return [json.loads(row[0]) for row in cursor.fetchall()]
 
 
-def readback(connection, value):
-    """独立 SELECT 后对照固定前态；只有实际值进入指纹。"""
+def readback(connection, value, *, additional_batch_ids=()):
+    """独立 SELECT 后对照固定前态；追加批次只能由独立夹具显式列出并另行核验。"""
     value = checked(value)
+    if (type(additional_batch_ids) is not tuple or len(additional_batch_ids) > 128
+            or any(type(identifier) is not str for identifier in additional_batch_ids)
+            or len(set(additional_batch_ids)) != len(additional_batch_ids)):
+        raise ToolError('INVALID_FIXTURE')
+    for identifier in additional_batch_ids:
+        _checked_uuid(identifier)
+    if set(additional_batch_ids) & {batch['id'] for batch in value['batches']}:
+        raise ToolError('INVALID_FIXTURE')
     created = value["created_at"]
-    pdf_spec = value["standard_pdf"]
     with connection.cursor() as cursor:
         identity(cursor)
         cursor.execute("SELECT version_num FROM alembic_version ORDER BY version_num")
@@ -278,6 +284,10 @@ def readback(connection, value):
         if not heads or any(type(head) is not str or not head for head in heads):
             raise ToolError("INVALID_SCHEMA_HEADS")
         tables = {table: _rows(cursor, table) for table in TABLES}
+    if additional_batch_ids:
+        _expect(set(additional_batch_ids) <= {row['id'] for row in tables['import_batches']})
+        tables['import_batches'] = [row for row in tables['import_batches']
+                                    if row['id'] not in additional_batch_ids]
     papers = {row["id"]: row for row in tables["papers"]}
     batches = {row["id"]: row for row in tables["import_batches"]}
     jobs = {row["id"]: row for row in tables["import_jobs"]}

@@ -8,7 +8,10 @@ import com.mathagent.contracts.pythoncapabilities.v1.BatchKey;
 import com.mathagent.contracts.pythoncapabilities.v1.DeletionSummary;
 import com.mathagent.contracts.pythoncapabilities.v1.GetRecognitionOptionsRequest;
 import com.mathagent.contracts.pythoncapabilities.v1.ImportJobView;
+import com.mathagent.contracts.pythoncapabilities.v1.ItemKey;
 import com.mathagent.contracts.pythoncapabilities.v1.JobKey;
+import com.mathagent.contracts.pythoncapabilities.v1.ListImportBatchesRequest;
+import com.mathagent.contracts.pythoncapabilities.v1.ListImportBatchesResponse;
 import com.mathagent.contracts.pythoncapabilities.v1.ListImportJobsRequest;
 import com.mathagent.contracts.pythoncapabilities.v1.ListImportJobsResponse;
 import com.mathagent.contracts.pythoncapabilities.v1.PagePreview;
@@ -83,6 +86,43 @@ public final class PythonCapabilitiesClient implements AutoCloseable {
   /** 只读调用 get_import_batch，返回原始响应，由调用方负责投影。 */
   public ZjwBatchView getImportBatch(RpcCallContext context, BatchKey request) {
     ZjwBatchView view = call(context, prepared -> prepared.getImportBatch(request));
+    requireSize(view.getSerializedSize(), context);
+    return view;
+  }
+
+  /** 只读调用 list_import_batches，返回原始响应，由调用方负责投影。 */
+  public ListImportBatchesResponse listImportBatches(
+      RpcCallContext context, ListImportBatchesRequest request) {
+    ListImportBatchesResponse response =
+        call(context, prepared -> prepared.listImportBatches(request));
+    requireSize(response.getSerializedSize(), context);
+    return response;
+  }
+
+  /** 开始批次执行；**非幂等**，通道已 disableRetry，客户端不重放。 */
+  public ZjwBatchView startImportBatch(RpcCallContext context, BatchKey request) {
+    ZjwBatchView view = call(context, prepared -> prepared.startImportBatch(request));
+    requireSize(view.getSerializedSize(), context);
+    return view;
+  }
+
+  /** 继续暂停中的批次执行；**非幂等**，客户端不重放。 */
+  public ZjwBatchView resumeImportBatch(RpcCallContext context, BatchKey request) {
+    ZjwBatchView view = call(context, prepared -> prepared.resumeImportBatch(request));
+    requireSize(view.getSerializedSize(), context);
+    return view;
+  }
+
+  /** 取消批次执行（非取消发现）；幂等由 Python 侧按批次状态判定，客户端不重试。 */
+  public ZjwBatchView cancelImportBatchExecution(RpcCallContext context, BatchKey request) {
+    ZjwBatchView view = call(context, prepared -> prepared.cancelImportBatchExecution(request));
+    requireSize(view.getSerializedSize(), context);
+    return view;
+  }
+
+  /** 重试失败批次项；**非幂等**，客户端不重放。 */
+  public ZjwBatchView retryImportBatchItem(RpcCallContext context, ItemKey request) {
+    ZjwBatchView view = call(context, prepared -> prepared.retryImportBatchItem(request));
     requireSize(view.getSerializedSize(), context);
     return view;
   }

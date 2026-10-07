@@ -164,7 +164,7 @@ async def test_question_detail_returns_low_weight_number_and_full_content(
 
 @pytest.mark.asyncio
 async def test_patch_question_updates_fingerprint_and_nullable_content(
-    client, db_session, monkeypatch
+    clean_business_tables, client, db_session, monkeypatch
 ):
     """确认修改题目会更新指纹与可空内容，并触发向量刷新派发。"""
     question, _, _ = await _make_question_with_source(db_session)
@@ -212,7 +212,7 @@ async def test_patch_question_updates_fingerprint_and_nullable_content(
 
 
 @pytest.mark.asyncio
-async def test_patch_content_edit_bumps_version_exactly_once(client, db_session):
+async def test_patch_content_edit_bumps_version_exactly_once(clean_business_tables, client, db_session):
     """内容编辑一次只递增一个版本，不因内部 flush 顺序多算一次。"""
     question, _, _ = await _make_question_with_source(db_session)
     old_fingerprint = question.content_fingerprint
@@ -243,7 +243,7 @@ async def test_patch_content_edit_bumps_version_exactly_once(client, db_session)
 
 
 @pytest.mark.asyncio
-async def test_patch_choice_question_requires_options(client, db_session):
+async def test_patch_choice_question_requires_options(clean_business_tables, client, db_session):
     """确认选择题缺少选项时返回 400 VALIDATION_ERROR。"""
     question, _, _ = await _make_question_with_source(db_session)
 
@@ -257,7 +257,7 @@ async def test_patch_choice_question_requires_options(client, db_session):
 
 
 @pytest.mark.asyncio
-async def test_patch_question_rejects_stale_version(client, db_session):
+async def test_patch_question_rejects_stale_version(clean_business_tables, client, db_session):
     """确认版本过期时返回 409 VERSION_CONFLICT。"""
     question, _, _ = await _make_question_with_source(db_session)
 

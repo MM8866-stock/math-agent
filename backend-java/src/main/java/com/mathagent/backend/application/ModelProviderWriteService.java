@@ -192,7 +192,7 @@ public class ModelProviderWriteService {
    * <p>**探测失败不覆盖有效配置**：换钥时会先用新密钥探测，失败则只把连接状态写成失败值、 轮换密钥、写 revision 与审计，**不应用任何拟改字段**，并以 422
    * 告知调用方。按常规 「先改再测」写会把无效配置静默写进库。
    */
-  @Transactional
+  @Transactional(noRollbackFor = ConnectionTestFailed.class)
   public ModelProviderDto update(UUID providerId, Map<String, Object> body) {
     JwtIdentity.Identity identity = actor();
     requireAdmin(identity);
@@ -452,13 +452,15 @@ public class ModelProviderWriteService {
       requestHeaders.put("Authorization", "Bearer " + apiKey);
       PinnedHttpsClient.Request request;
       if ("models".equals(target.kind())) {
-        request = PinnedHttpsClient.Request.get("/models", requestHeaders);
+        request =
+            PinnedHttpsClient.Request.get(
+                PinnedHttpsClient.operationPath(resolved, "/models"), requestHeaders);
       } else if ("embedding".equals(target.kind())) {
         requestHeaders.put("Content-Type", "application/json");
         request =
             new PinnedHttpsClient.Request(
                 "POST",
-                target.apiPath(),
+                PinnedHttpsClient.operationPath(resolved, target.apiPath()),
                 requestHeaders,
                 JSON.writeValueAsBytes(
                     Map.of(
@@ -475,7 +477,7 @@ public class ModelProviderWriteService {
         request =
             new PinnedHttpsClient.Request(
                 "POST",
-                target.apiPath(),
+                PinnedHttpsClient.operationPath(resolved, target.apiPath()),
                 requestHeaders,
                 JSON.writeValueAsBytes(
                     Map.of(

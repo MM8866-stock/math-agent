@@ -90,3 +90,38 @@ class RpcEvidenceTests(unittest.TestCase):
         value['readback']['tables']['papers'] = True
         with self.assertRaises(ToolError):
             validate_rpc_evidence(copy.deepcopy(value))
+
+    def test_failed_item_retry_code_has_a_real_422_evidence_path(self):
+        value = document()
+        value['http'].append(dict(name='TASK_NOT_RETRYABLE', status=422,
+                                  code='TASK_NOT_RETRYABLE', message='Only failed items may be retried',
+                                  request_id='req-item-retry'))
+        self.assertEqual(validate_rpc_evidence(value), value)
+        value['http'][-1]['status'] = 400
+        with self.assertRaises(ToolError):
+            validate_rpc_evidence(value)
+
+    def test_batch_control_conflicts_admit_static_whitelisted_messages(self):
+        """批次执行控制的 409 是静态审定文案，也要能通过证据校验。
+
+        发现冲突带「Discovery is already terminal: <状态>」动态后缀，批次执行控制
+        （start 未就绪 / resume 非暂停）是静态文案；两者都走 IDEMPOTENCY_CONFLICT，
+        证据 schema 必须同时放行，否则真实 IT 证据会被自己的门禁拒掉。
+        """
+        for message in ('Discovery is already terminal: completed',
+                        'Manifest is not ready; discovery must complete first',
+                        'Only paused batches can resume'):
+            with self.subTest(message=message):
+                value = document()
+                value['http'].append(dict(name='IDEMPOTENCY_CONFLICT', status=409,
+                                          code='IDEMPOTENCY_CONFLICT', message=message,
+                                          request_id='req-1'))
+                self.assertEqual(validate_rpc_evidence(value), value)
+        # 不在白名单、也不是终态前缀的文案仍然拒绝。
+        value = document()
+        value['http'].append(dict(name='IDEMPOTENCY_CONFLICT', status=409,
+                                  code='IDEMPOTENCY_CONFLICT',
+                                  message='Discovery is already terminal: bogus',
+                                  request_id='req-1'))
+        with self.assertRaises(ToolError):
+            validate_rpc_evidence(value)

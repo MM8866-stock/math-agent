@@ -180,7 +180,19 @@ public final class RpcErrorMapper {
           "Running import cannot be deleted",
           "原页与当前标准 PDF 不一致",
           "Invalid job_id",
-          "Request could not be completed");
+          "Request could not be completed",
+          // 批次清单列表与执行控制（J3 保留批次）新增的同步文案。
+          "Invalid import batch query",
+          "Invalid item_id",
+          "ZJW batch not found",
+          "Batch item not found",
+          "Only the owner or administrator may control this batch",
+          "Manifest is not ready; discovery must complete first",
+          "Use resume for paused batches; completed/cancelled batches cannot start",
+          "Only paused batches can resume",
+          "Completed batches cannot be cancelled",
+          "Cancelled batches cannot retry",
+          "Only failed items may be retried");
 
   private RpcErrorMapper() {}
 

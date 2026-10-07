@@ -575,3 +575,147 @@ def test_p2_canonical_json_input_text_budget_precedes_parsing():
     message = pb.JsonValue(canonical_json=b" " * (MAX_JSON_BYTES - 3) + b"null")
     with pytest.raises(ValueError, match="RPC_JSON_LIMIT"):
         json_from_wire(message)
+
+
+# --- J3 保留批次：清单字段、项投影与列表摘要 ---------------------------------------------
+
+
+def _item(**overrides):
+    from datetime import datetime, timezone
+    from uuid import UUID
+
+    projection = {
+        "id": UUID("61000000-0000-0000-0000-000000000001"),
+        "source_order": 0,
+        "source_url": "https://www.zujuan.com/papers/1",
+        "paper_title": None,
+        "paper_id": None,
+        "job_id": None,
+        "status": "discovered",
+        "error_code": None,
+        "error_detail": None,
+        "updated_at": datetime(2026, 2, 1, tzinfo=timezone.utc),
+    }
+    projection.update(overrides)
+    return projection
+
+
+def test_item_view_preserves_null_presence_and_zero_order():
+    """项的未关联字段走 null_value、source_order=0 与时间原样保留。"""
+    from app.rpc.codec import item_to_wire
+
+    message = item_to_wire(_item())
+    assert message.id == "61000000-0000-0000-0000-000000000001"
+    assert message.source_order == 0
+    assert message.paper_title.WhichOneof("state") == "null_value"
+    assert message.paper_id.WhichOneof("state") == "null_value"
+    assert message.job_id.WhichOneof("state") == "null_value"
+    assert message.error_code.WhichOneof("state") == "null_value"
+    assert not message.HasField("error_detail")
+    assert message.updated_at.WhichOneof("state") == "value"
+
+
+def test_item_view_coerces_uuid_objects_for_paper_and_job():
+    """paper_id/job_id 是 UUID 对象时也要规范成字符串，不能被当成非法类型。"""
+    from uuid import UUID
+
+    from app.rpc.codec import item_to_wire
+
+    message = item_to_wire(
+        _item(
+            paper_id=UUID("70000000-0000-0000-0000-000000000001"),
+            job_id=UUID("50000000-0000-0000-0000-000000000001"),
+            error_detail={"message": "boom"},
+        )
+    )
+    assert message.paper_id.value == "70000000-0000-0000-0000-000000000001"
+    assert message.job_id.value == "50000000-0000-0000-0000-000000000001"
+    from app.rpc.codec import json_from_wire
+
+    assert json_from_wire(message.error_detail) == {"message": "boom"}
+
+
+def test_item_to_wire_rejects_unknown_or_ill_typed_fields():
+    """项投影的未知键与类型错误都 fail closed。"""
+    from app.rpc.codec import item_to_wire
+
+    with pytest.raises(ValueError):
+        item_to_wire({**_item(), "unexpected": 1})
+    with pytest.raises(ValueError):
+        item_to_wire({**_item(), "source_order": -1})
+    with pytest.raises(ValueError):
+        item_to_wire({**_item(), "status": 3})
+
+
+def test_batch_manifest_fields_encode_items_counts_and_truncation():
+    """批次清单字段：items/counts/items_truncated/current_item 全部编码到同一响应。"""
+    from app.rpc.codec import batch_to_wire
+
+    view = batch_to_wire(
+        {
+            "batch_id": "60000000-0000-0000-0000-000000000001",
+            "status": "completed",
+            "scanned_pages": 3,
+            "discovered": 2,
+            "new": 1,
+            "skipped": 0,
+            "restricted": 0,
+            "reason": None,
+            "cancel_requested": False,
+            "polling_url": "/api/v1/imports/batches/60000000-0000-0000-0000-000000000001",
+            "dispatch_pending": False,
+            "execution_status": "running",
+            "started_at": None,
+            "paused_at": None,
+            "completed_at": None,
+            "execution_error": None,
+            "items": [_item()],
+            "counts": {"discovered": 1},
+            "items_truncated": True,
+            "current_item": _item(status="running"),
+        }
+    )
+    assert len(view.items) == 1
+    assert view.items[0].id == "61000000-0000-0000-0000-000000000001"
+    assert view.items_truncated is True
+    assert view.current_item.status == "running"
+    from app.rpc.codec import json_from_wire
+
+    assert json_from_wire(view.counts) == {"discovered": 1}
+
+
+def test_batch_summary_to_wire_rejects_unknown_fields():
+    """列表摘要的未知键 fail closed，缺省 created_at 走 null_value。"""
+    from app.rpc.codec import batch_summary_to_wire
+
+    base = {
+        "batch_id": "60000000-0000-0000-0000-000000000001",
+        "status": "completed",
+        "execution_status": "idle",
+        "created_at": None,
+        "discovered": 0,
+        "new": 0,
+        "skipped": 0,
+        "restricted": 0,
+        "counts": {},
+        "reason": None,
+    }
+    message = batch_summary_to_wire(base)
+    assert message.created_at.WhichOneof("state") == "null_value"
+    assert message.reason.WhichOneof("state") == "null_value"
+    with pytest.raises(ValueError):
+        batch_summary_to_wire({**base, "extra": 1})
+
+
+def test_service_declares_the_retained_batch_methods():
+    """服务描述符必须声明五条保留批次方法与既有方法，防止漏注册。"""
+    names = set(pb.DESCRIPTOR.services_by_name["PythonCapabilitiesV1"].methods_by_name)
+    assert {
+        "ListImportBatches",
+        "GetImportBatch",
+        "StartImportBatch",
+        "ResumeImportBatch",
+        "CancelImportBatchExecution",
+        "RetryImportBatchItem",
+    } <= names
+    assert {"ListImportJobs", "GetImportJob", "SubmitZjwBatch", "CancelImportDiscovery"} <= names

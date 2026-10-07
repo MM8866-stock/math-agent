@@ -103,6 +103,21 @@ public class ModelBindingController {
         UuidParameter.parse(bindingId, "binding_id"), requiredVersion(body), true);
   }
 
+  /**
+   * 按用途启用绑定，对照 Python {@code activate_model_binding}（Python 侧 {@code status_code=202}）。
+   *
+   * <p><b>只迁移对话补全分支</b>：切题与三个裁剪用途直接原子切换并回 {@code activated=true}。 向量用途的启用要先建向量重建任务，属于范围外未完成工作 ——
+   * 这里**不假装成功**，显式回 501，绝不复用对话补全的返回形状糊弄前端。
+   */
+  @PostMapping("/settings/model-bindings/{binding_id}/activate")
+  public ResponseEntity<ModelBindingActivateDto> activate(
+      @PathVariable("binding_id") String bindingId, @RequestBody Map<String, Object> body) {
+    ModelBindingWriteService.Activation activation =
+        writes.activate(UuidParameter.parse(bindingId, "binding_id"), requiredVersion(body));
+    return ResponseEntity.status(HttpStatus.ACCEPTED)
+        .body(new ModelBindingActivateDto(activation.bindingId(), true, null));
+  }
+
   /** 请求体里的 {@code version}：必填且 ≥1，与 Python 的 {@code ModelProviderVersionRequest} 一致。 */
   private static int requiredVersion(Map<String, Object> body) {
     Object raw = body.get("version");

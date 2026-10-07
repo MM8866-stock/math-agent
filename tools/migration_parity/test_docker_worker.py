@@ -10,15 +10,44 @@ ROOT = Path('/workspace')
 BACKEND = ROOT / 'backend'
 
 
+def retention_runner(request):
+    """该请求是否为保留期测试：python-test 且 args 选中保留期测试文件。
+
+    纯判定，不读凭证也不碰资源；``prepare_request`` 与 ``apply_retention_environment``
+    都以它作为唯一前提，因此「只有这一个测试能拿到维护口令」只在一处定义。
+    """
+    from tools.migration_parity.test_env_policy import METRICS_RETENTION_TEST
+    return (request.get('runner') == 'python-test' and type(request.get('args')) is list
+            and METRICS_RETENTION_TEST in request['args'])
+
+
+def apply_retention_environment(request):
+    """把维护口令放进**本进程环境**供保留期测试读取；返回 None，绝不回传口令。
+
+    只有 ``retention_runner`` 为真的请求才会设置该键；口令不进入 ``arm`` 的引导配置
+    （键集闭合），也不出现在任何结果 JSON 或日志里。
+    """
+    if retention_runner(request):
+        os.environ['METRICS_MAINTENANCE_PASSWORD'] = request['maintenance_password']
+
+
 def prepare_request(request):
     """校验请求字段与凭证，返回隔离进程的配置字典；cleanup-preflight 只做只读检查。"""
     from tools.migration_parity.test_env_policy import (
         checked_args, fields, require, text, validate_cleanup_manifest,
     )
     extra = ' build_identity' if request.get('manifest', {}).get('format_version', 0) >= 2 else ''
-    fields(request, 'manifest credentials runner args slot' + extra)
+    # 维护口令是保留期测试的专属执行授权：只有 python-test 精确选择该文件时字段才存在，
+    # 其余任何 runner 带此字段都在字段闭包处被拒（不是「忽略」，是拒绝）。
+    retention = retention_runner(request)
+    fields(request, 'manifest credentials runner args slot' + extra
+           + (' maintenance_password' if retention else ''))
     require(request['slot'] in ('python', 'java'))
     runner = request['runner']
+    if retention:
+        # 维护角色只建立在 questionbank_test（python 槽位）；口令形状与派生源一致。
+        require(request['slot'] == 'python')
+        text(request['maintenance_password'], '[a-f0-9]{64}')
     if runner in ('preflight', 'cleanup-preflight'):
         require(type(request['args']) is list and request['args'] == [])
     else:
@@ -67,6 +96,7 @@ def verify_build(request, root):
 
 def main():
     """读一次性请求、隔离环境后按 runner 执行预检/建库/测试/静态检查，失败返回 2。"""
+    request = None
     try:
         raw = sys.stdin.buffer.read(65537)
         if len(raw) > 65536:
@@ -84,6 +114,10 @@ def main():
             from app._isolated_settings import arm
             os.environ.update(values)
             arm(values)
+            # 维护口令只注入本进程环境，供保留期测试读取；它不进入 arm 的引导配置
+            # （键集闭合），也不出现在任何结果 JSON 里。prepare_request 已保证只有
+            # python-test 精确选择该文件时才允许这个字段存在。
+            apply_retention_environment(request)
         import psycopg2
         db = manifest['databases']
         credentials = request['credentials']
@@ -177,7 +211,12 @@ def main():
             report.unlink(missing_ok=True)
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 code = int(pytest.main(pytest_arguments(args, report)))
-            check_report(report, code)
+            try:
+                check_report(report, code)
+            except Exception:
+                from tools.migration_parity.test_diagnostics import pytest_failure, request_secrets
+                pytest_failure(report, code, request_secrets(request))
+                raise
             import xml.etree.ElementTree as ET
             result['tests'] = sum(int(s.attrib['tests']) for s in ET.parse(report).getroot().iter('testsuite'))
             result['skipped'] = 0
@@ -192,8 +231,12 @@ def main():
             print(json.dumps({'lint': 'ok'}))
             return 0
         raise ValueError
-    except Exception:
+    except Exception as error:
         print('TEST_DOCKER_WORKER_REFUSED', file=sys.stderr)
+        with contextlib.suppress(Exception):
+            sys.path.insert(0, str(ROOT))
+            from tools.migration_parity.test_diagnostics import worker_failure
+            worker_failure(error, request)
         return 2
 
 

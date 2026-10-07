@@ -160,6 +160,52 @@ BATCH_STRINGS = frozenset({"status", "polling_url", "execution_status"})
 BATCH_TIMES = frozenset({"started_at", "paused_at", "completed_at"})
 # UUID 必须先规范成字符串，与 job_to_wire 同一处理，避免把 UUID 对象当字符串校验。
 BATCH_UUIDS = frozenset({"batch_id"})
+# 批次清单投影的新字段；items/counts/current_item 由各自编码函数处理，不在这里透传。
+BATCH_MANIFEST_FIELDS = frozenset({"items", "counts", "items_truncated", "current_item"})
+
+# 批次项投影：id/paper_id/job_id 是 UUID（后两者可空）；paper_title/job_id 等借
+# presence 表达「尚未关联」；updated_at 是唯一必有时间，其余可空字段走 wrapper。
+ITEM_UUIDS = frozenset({"id", "paper_id", "job_id"})
+ITEM_NULLABLE = frozenset({"paper_title", "paper_id", "job_id", "error_code"})
+ITEM_STRINGS = frozenset({"source_url", "status"})
+ITEM_TIMES = frozenset({"updated_at"})
+
+
+def item_to_wire(projection):
+    """把批次项投影转成 ZjwBatchItemView；字段集合与类型都按消息描述符校验。"""
+
+    message = pb.ZjwBatchItemView()
+    if not isinstance(projection, dict) or set(projection) - set(
+        message.DESCRIPTOR.fields_by_name
+    ):
+        raise ValueError("RPC_ITEM_FIELDS")
+    for name, value in projection.items():
+        if name in ITEM_UUIDS and value is not None:
+            value = str(UUID(str(value)))
+        if name in ITEM_NULLABLE:
+            if value is None:
+                getattr(message, name).null_value = 0
+            elif isinstance(value, str):
+                getattr(message, name).value = value
+            else:
+                raise ValueError("RPC_STRING_TYPE")
+        elif name in ITEM_TIMES:
+            if value is None:
+                getattr(message, name).null_value = 0
+            else:
+                getattr(message, name).value.FromDatetime(_timestamp(value))
+        elif name == "error_detail":
+            if value is not None:
+                message.error_detail.CopyFrom(json_to_wire(value))
+        else:
+            if name in ITEM_STRINGS and not isinstance(value, str):
+                raise ValueError("RPC_STRING_TYPE")
+            if name == "source_order" and (type(value) is not int or value < 0):
+                raise ValueError("RPC_INTEGER_TYPE")
+            setattr(message, name, value)
+    if message.ByteSize() > MAX_RESPONSE_BYTES:
+        raise ValueError("RPC_RESPONSE_LIMIT")
+    return message
 
 
 def batch_to_wire(projection):
@@ -169,6 +215,9 @@ def batch_to_wire(projection):
     if not isinstance(projection, dict) or set(projection) - set(message.DESCRIPTOR.fields_by_name):
         raise ValueError("RPC_BATCH_FIELDS")
     for name, value in projection.items():
+        if name in BATCH_MANIFEST_FIELDS:
+            _manifest_field(message, name, value)
+            continue
         if name in BATCH_UUIDS:
             value = str(UUID(str(value)))
         if name in BATCH_NULLABLE:
@@ -193,6 +242,66 @@ def batch_to_wire(projection):
                 raise ValueError("RPC_INTEGER_TYPE")
             if name in ("cancel_requested", "dispatch_pending") and type(value) is not bool:
                 raise ValueError("RPC_BOOL_TYPE")
+            setattr(message, name, value)
+    if message.ByteSize() > MAX_RESPONSE_BYTES:
+        raise ValueError("RPC_RESPONSE_LIMIT")
+    return message
+
+
+def _manifest_field(message, name, value):
+    """编码批次清单新字段：items/current_item 是子消息，counts 是有界 JSON。"""
+
+    if name == "items":
+        if not isinstance(value, list):
+            raise ValueError("RPC_ITEM_FIELDS")
+        for item in value:
+            message.items.add().CopyFrom(item_to_wire(item))
+    elif name == "current_item":
+        if value is not None:
+            message.current_item.CopyFrom(item_to_wire(value))
+    elif name == "counts":
+        message.counts.CopyFrom(json_to_wire(value))
+    else:  # items_truncated
+        if type(value) is not bool:
+            raise ValueError("RPC_BOOL_TYPE")
+        message.items_truncated = value
+
+
+# 列表摘要：id 走 UUID 规范；created_at 必有；reason 可空；counts 是有界 JSON。
+SUMMARY_STRINGS = frozenset({"status", "execution_status"})
+SUMMARY_INTEGERS = frozenset({"discovered", "new", "skipped", "restricted"})
+
+
+def batch_summary_to_wire(projection):
+    """把批次列表摘要转成 ZjwBatchSummaryView；字段集合与类型都按消息描述符校验。"""
+
+    message = pb.ZjwBatchSummaryView()
+    if not isinstance(projection, dict) or set(projection) - set(
+        message.DESCRIPTOR.fields_by_name
+    ):
+        raise ValueError("RPC_SUMMARY_FIELDS")
+    for name, value in projection.items():
+        if name == "batch_id":
+            message.batch_id = str(UUID(str(value)))
+        elif name == "created_at":
+            if value is None:
+                message.created_at.null_value = 0
+            else:
+                message.created_at.value.FromDatetime(_timestamp(value))
+        elif name == "reason":
+            if value is None:
+                message.reason.null_value = 0
+            elif isinstance(value, str):
+                message.reason.value = value
+            else:
+                raise ValueError("RPC_STRING_TYPE")
+        elif name == "counts":
+            message.counts.CopyFrom(json_to_wire(value))
+        else:
+            if name in SUMMARY_STRINGS and not isinstance(value, str):
+                raise ValueError("RPC_STRING_TYPE")
+            if name in SUMMARY_INTEGERS and (type(value) is not int or value < 0):
+                raise ValueError("RPC_INTEGER_TYPE")
             setattr(message, name, value)
     if message.ByteSize() > MAX_RESPONSE_BYTES:
         raise ValueError("RPC_RESPONSE_LIMIT")
