@@ -24,6 +24,7 @@ from app.utils.errors import BusinessError, ErrorCode
 
 
 class SplitLimits(BaseModel):
+    """切题阶段的各类配额上限（token、窗口、题数、尝试次数与运行时长）。"""
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
 
     input_tokens: int = Field(default=8192, ge=1, le=8192)
@@ -44,6 +45,7 @@ class SplitLimits(BaseModel):
 
 @dataclass(frozen=True)
 class SplitConfig:
+    """一次导入的切题配置：规则或 LLM 策略、快照、配额与授权信息。"""
     strategy: Literal["rule", "llm"] = "rule"
     llm_snapshot: LlmBindingSnapshot | None = None
     limits: SplitLimits | None = None
@@ -53,6 +55,7 @@ class SplitConfig:
     chunker_version: str = "split-window-v1"
 
     def to_state(self) -> dict:
+        """把切题配置序列化为任务状态字典，LLM 策略缺少授权信息时报错。"""
         if self.strategy == "rule":
             return {"strategy": "rule"}
         if not self.llm_snapshot or not self.limits or not self.authorized_by or not self.authorized_at:
@@ -63,6 +66,7 @@ class SplitConfig:
                 "authorized_at": self.authorized_at.isoformat()}
 
     def to_inputs(self) -> dict:
+        """把切题配置与 LLM 快照组装为任务 stage_inputs。"""
         state = {"split_config": self.to_state()}
         if self.llm_snapshot:
             state["llm_binding_snapshot"] = self.llm_snapshot.to_stage_state()
@@ -75,6 +79,7 @@ def _unavailable() -> BusinessError:
 
 
 def validate_split_request(request: SplitSelectionRequest, identity: Identity) -> None:
+    """校验切题选择请求：规则策略不得授权 LLM，LLM 策略要求管理员与成本确认。"""
     if request.split_strategy == "rule":
         if request.llm_cost_acknowledged or request.expected_analyzer_generation is not None:
             raise BusinessError(ErrorCode.SPLIT_NOT_ALLOWED, "Rule selection cannot authorize an LLM")
@@ -100,6 +105,7 @@ def _frozen_limits(snapshot: LlmBindingSnapshot) -> SplitLimits:
 
 
 async def resolve_split_config(db, request: SplitSelectionRequest, identity: Identity) -> SplitConfig:
+    """校验请求后解析切题配置，LLM 策略需锁定快照并核对分析器代次。"""
     validate_split_request(request, identity)
     if request.split_strategy == "rule":
         return SplitConfig()
@@ -131,6 +137,7 @@ async def resolve_split_config(db, request: SplitSelectionRequest, identity: Ide
 
 
 def restore_split_config(inputs: Mapping[str, object]) -> SplitConfig:
+    """从任务输入还原切题配置，字段不合法时抛配置不可用。"""
     raw = inputs.get("split_config")
     if raw is None and inputs.get("split_strategy") != "llm":
         return SplitConfig()
@@ -156,12 +163,14 @@ def restore_split_config(inputs: Mapping[str, object]) -> SplitConfig:
 
 
 async def register_split_reference(db, owner, config: SplitConfig, *, owner_type="import_job") -> None:
+    """为 LLM 切题快照登记引用，避免配置在使用期间被清理。"""
     if config.llm_snapshot:
         await db.run_sync(lambda session: acquire_snapshot_reference(session,
             snapshot=config.llm_snapshot.to_stage_state(), owner_type=owner_type, owner_id=owner.id))
 
 
 async def batch_split_config(db, batch_id: uuid.UUID) -> SplitConfig:
+    """读取批次保存的输入并还原其切题配置。"""
     batch = await db.get(ImportBatch, batch_id)
     if batch is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Import batch not found")
@@ -169,6 +178,7 @@ async def batch_split_config(db, batch_id: uuid.UUID) -> SplitConfig:
 
 
 async def check_saved_split_admission(db, config: SplitConfig) -> None:
+    """检查已保存的 LLM 切题快照准入状态与备用提供方是否仍可用。"""
     snapshot = config.llm_snapshot
     if snapshot is None:
         return
@@ -182,6 +192,7 @@ async def check_saved_split_admission(db, config: SplitConfig) -> None:
 
 
 def split_summary(inputs: Mapping[str, object], outputs: Mapping[str, object] | None = None) -> dict:
+    """汇总切题策略、模型、配置版本与用量，供任务详情展示。"""
     config = restore_split_config(inputs)
     summary = {"split_strategy": config.strategy, "split_model": None,
                "split_config_version": None, "split_usage": None}
@@ -199,6 +210,7 @@ def split_summary(inputs: Mapping[str, object], outputs: Mapping[str, object] | 
 
 
 async def split_options(db, identity: Identity) -> dict:
+    """返回可选的切题策略（管理员才看到 LLM 选项）及分析器与配额信息。"""
     result = {"default_strategy": "rule", "strategies": [{"value": "rule", "available": True, "reason_code": None}],
               "analyzer": None, "limits": None}
     if identity.role is not UserRole.admin:

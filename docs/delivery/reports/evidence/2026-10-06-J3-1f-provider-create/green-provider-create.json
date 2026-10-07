@@ -1,0 +1,347 @@
+{
+  "fixture": {
+    "fixture_set": "stage2-models-v1",
+    "readback": {
+      "fixture_sha256": "d14c86d08923a5a0d871687a97711caa75b7422785be004bf5f551827fbd5a08",
+      "readback": {
+        "bindings": [
+          [
+            "5c000000-0000-0000-0000-000000000603",
+            "question_embedding",
+            "5a000000-0000-0000-0000-000000000001",
+            false,
+            "embed-fixture-v4",
+            {
+              "timeout_seconds": 301
+            },
+            5,
+            "draft",
+            "trusted",
+            "2026-09-03T00:00:00+00:00",
+            "2026-09-03T00:00:00+00:00"
+          ],
+          [
+            "5c000000-0000-0000-0000-000000000602",
+            "question_embedding",
+            "5a000000-0000-0000-0000-000000000001",
+            true,
+            "embed-fixture-v3",
+            {
+              "batch_size": 32
+            },
+            4,
+            "ready",
+            "quarantined",
+            "2026-09-03T00:00:00+00:00",
+            "2026-09-03T00:00:00+00:00"
+          ],
+          [
+            "5c000000-0000-0000-0000-000000000601",
+            "question_embedding",
+            "5a000000-0000-0000-0000-000000000001",
+            true,
+            "embed-fixture-v3",
+            {},
+            3,
+            "active",
+            "trusted",
+            "2026-09-03T00:00:00+00:00",
+            "2026-09-03T00:00:00+00:00"
+          ],
+          [
+            "5c000000-0000-0000-0000-000000000606",
+            "question_extract_text",
+            "5a000000-0000-0000-0000-000000000002",
+            false,
+            "fixture-legacy",
+            {},
+            1,
+            "draft",
+            "trusted",
+            "2026-09-03T00:00:00+00:00",
+            "2026-09-03T00:00:00+00:00"
+          ],
+          [
+            "5c000000-0000-0000-0000-000000000605",
+            "question_layout",
+            "5a000000-0000-0000-0000-000000000001",
+            true,
+            "gpt-fixture-mini",
+            {},
+            1,
+            "draft",
+            "trusted",
+            "2026-09-03T00:00:00+00:00",
+            "2026-09-03T00:00:00+00:00"
+          ],
+          [
+            "5c000000-0000-0000-0000-000000000604",
+            "question_split",
+            "5a000000-0000-0000-0000-000000000001",
+            true,
+            "gpt-fixture-4o",
+            {
+              "temperature": 0.3
+            },
+            2,
+            "active",
+            "trusted",
+            "2026-09-03T00:00:00+00:00",
+            "2026-09-03T00:00:00+00:00"
+          ]
+        ],
+        "models": [
+          [
+            "5b000000-0000-0000-0000-000000000001",
+            "5a000000-0000-0000-0000-000000000001",
+            "gpt-fixture-4o",
+            "夹具对话模型",
+            "fixture-chat",
+            128000,
+            16384,
+            [
+              "off",
+              "low",
+              "high"
+            ],
+            "low",
+            true,
+            true,
+            false,
+            true,
+            null,
+            true,
+            true,
+            false,
+            true,
+            {
+              "max_images": 4,
+              "vision": true
+            },
+            "remote",
+            1500000,
+            123456789,
+            "2026-10-02T00:00:00+00:00",
+            "2026-09-01T00:00:00+00:00"
+          ],
+          [
+            "5b000000-0000-0000-0000-000000000002",
+            "5a000000-0000-0000-0000-000000000001",
+            "gpt-fixture-mini",
+            "夹具小模型",
+            null,
+            8192,
+            4096,
+            [],
+            null,
+            false,
+            true,
+            false,
+            null,
+            null,
+            false,
+            false,
+            true,
+            false,
+            {},
+            "custom",
+            null,
+            null,
+            null,
+            "2026-09-02T00:00:00+00:00"
+          ],
+          [
+            "5b000000-0000-0000-0000-000000000003",
+            "5a000000-0000-0000-0000-000000000003",
+            "embed-fixture-v3",
+            "夹具向量模型",
+            null,
+            8192,
+            4096,
+            [],
+            null,
+            false,
+            false,
+            true,
+            null,
+            null,
+            false,
+            false,
+            true,
+            false,
+            {},
+            "legacy",
+            1,
+            1000000000,
+            "2026-10-03T00:00:00+00:00",
+            "2026-09-02T00:00:00+00:00"
+          ]
+        ],
+        "providers": [
+          [
+            "5a000000-0000-0000-0000-000000000001",
+            "对齐样本-甲",
+            "https://api-a.example.invalid/v1",
+            "chat_completions",
+            "****0001",
+            true,
+            "ok",
+            3,
+            "2026-09-01T00:00:00+00:00",
+            "2026-10-01T08:30:00+00:00",
+            {
+              "Authorization": "Bearer fixture-token-a",
+              "X-Api-Version": "2024-01-01"
+            },
+            "sk-fixture-provider-a-0001"
+          ],
+          [
+            "5a000000-0000-0000-0000-000000000002",
+            "对齐样本-乙",
+            "https://api-b.example.invalid",
+            "messages",
+            "****",
+            false,
+            null,
+            1,
+            "2026-09-01T00:00:00+00:00",
+            "2026-09-01T00:00:00+00:00",
+            {
+              "X-备注": "中文请求头"
+            },
+            null
+          ],
+          [
+            "5a000000-0000-0000-0000-000000000003",
+            "对齐样本-丙",
+            "https://api-c.example.invalid/v1",
+            "chat_completions",
+            "****",
+            false,
+            "failed",
+            2,
+            "2026-09-02T00:00:00+00:00",
+            "2026-10-03T12:00:00+00:00",
+            {},
+            null
+          ],
+          [
+            "5a000000-0000-0000-0000-000000000004",
+            "对齐样本-丁",
+            "https://api-d.example.invalid/v1",
+            "chat_completions",
+            "****0004",
+            true,
+            null,
+            1,
+            "2026-09-04T00:00:00+00:00",
+            "2026-09-04T00:00:00+00:00",
+            {
+              "X-Tenant": "fixture-d"
+            },
+            "sk-fixture-provider-d-0004"
+          ]
+        ],
+        "rebuilds": [
+          [
+            "5e000000-0000-0000-0000-000000000701",
+            "5c000000-0000-0000-0000-000000000601",
+            "5c000000-0000-0000-0000-000000000602",
+            "running",
+            10,
+            4,
+            1,
+            "0.4000",
+            "夹具错误",
+            false,
+            1
+          ]
+        ],
+        "revisions": [
+          [
+            "5d000000-0000-0000-0000-000000000001",
+            "5a000000-0000-0000-0000-000000000001",
+            3,
+            "openai",
+            "https://api-a.example.invalid/v1",
+            "chat_completions",
+            [],
+            "****0001",
+            "2026-09-01T00:00:00+00:00"
+          ],
+          [
+            "5d000000-0000-0000-0000-000000000002",
+            "5a000000-0000-0000-0000-000000000002",
+            1,
+            "anthropic",
+            "https://api-b.example.invalid",
+            "messages",
+            [],
+            "****",
+            "2026-09-01T00:00:00+00:00"
+          ]
+        ]
+      },
+      "schema_heads": [
+        "0037_model_usage_cost"
+      ]
+    },
+    "reloaded": true
+  },
+  "results": [
+    {
+      "artifact": {
+        "build_sha": "352f19765d901eeeb340fcca8406229cc3dff181",
+        "jar_sha256": "9384c4da20940805fba2e6961bc1c66dfececffcaa0a176ccbe231e4220934da"
+      },
+      "build_readback": {
+        "build_context_sha256": "a6522a88f07772d5e8d6b0dd7f30b603e32dc80d269149234808432cf62d404a",
+        "build_recipe_sha256": "694258e631f7ac7ce038d2798220276d32a2c173d406f038d04f61142f92b793",
+        "dirty": true,
+        "dirty_sha256": "09c43cde1d77f8b10b59591c5efe5ce95f91485a81836e7f9d1b81968455b109",
+        "head": "352f19765d901eeeb340fcca8406229cc3dff181",
+        "source_sha256": "6f30274748b7766da5f6754618911f8365b9c0d2064da6e53ec159881f003fa5"
+      },
+      "database": {
+        "application_lock": true,
+        "application_user": "test_java_app",
+        "cross_slot_denied": true,
+        "database": "questionbank_java_test",
+        "read_only": true,
+        "schema_head": "0037_model_usage_cost",
+        "user": "test_java_read"
+      },
+      "errors": 0,
+      "failures": 0,
+      "identity": {
+        "auth_bypass": false,
+        "build_sha": "352f19765d901eeeb340fcca8406229cc3dff181",
+        "jar_sha256": "9384c4da20940805fba2e6961bc1c66dfececffcaa0a176ccbe231e4220934da",
+        "language": "java",
+        "role": "candidate",
+        "schema_head": "0037_model_usage_cost"
+      },
+      "log_scan": {
+        "clean": true,
+        "files": 2,
+        "hits": {
+          "bearer_header": 0,
+          "jwt_secret": 0,
+          "jwt_token": 0,
+          "password": 0
+        }
+      },
+      "skipped": 0,
+      "suites": {
+        "com.mathagent.backend.api.ModelProviderCreateIT": {
+          "errors": 0,
+          "failures": 0,
+          "skipped": 0,
+          "tests": 4
+        }
+      },
+      "tests": 4
+    }
+  ],
+  "run_id": "mathagent-test-a9493e92c508"
+}

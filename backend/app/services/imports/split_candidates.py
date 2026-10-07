@@ -14,6 +14,7 @@ from app.services.questions.normalization import (
 
 
 def normalize_candidate_content(body, question_no=None):
+    """对候选题面做规范化，返回规范化结果、选项与公式。"""
     options, formulas = extract_options(body), extract_formulas(body)
     normalized = normalize_question(
         {"stem": strip_original_question_no(body, question_no), "options": options, "formulas": formulas},

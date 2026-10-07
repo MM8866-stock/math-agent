@@ -1,13 +1,19 @@
 // 模块职责：前端业务功能模块（frontend/src/features/imports/crop-review/mockData.ts）。
+/**
+ * 模块职责：裁剪演示用的样例数据与草稿类型定义（旧版工作区共用）。
+ */
 
+/** 归一化矩形：x/y/width/height 均为 0..100 的页面百分比。 */
 export interface CropRect {
   x: number
   y: number
   width: number
   height: number
 }
+/** 原片段来源字段允许的取值类型。 */
 export type PartSourceValue = string | number | boolean | null | readonly string[] | readonly number[]
 
+/** 演示草稿里的一个片段：所属页、矩形与可原样回传的来源字段。 */
 export interface CropRegion extends CropRect {
   id: string
   page: number
@@ -20,6 +26,7 @@ export interface CropRegion extends CropRect {
   sourceFields?: Readonly<Record<string, PartSourceValue>>
 }
 
+/** 演示草稿里的一道题：标签、备注、置信度、是否已核对与片段列表。 */
 export interface CropQuestion {
   id: string
   label: string
@@ -29,15 +36,19 @@ export interface CropQuestion {
   regions: CropRegion[]
 }
 
+/** 识别模式：视觉模型或 MinerU。 */
 export type RecognitionMode = 'vision' | 'mineru'
 
+/** 演示草稿：识别模式加题目列表。 */
 export interface CropDraft {
   mode: RecognitionMode
   questions: CropQuestion[]
 }
 
+/** 演示试卷的固定页数。 */
 export const PAGE_COUNT = 4
 
+/** 演示用的初始草稿。 */
 export const INITIAL_DRAFT: CropDraft = {
   mode: 'mineru',
   questions: [
@@ -79,6 +90,7 @@ export const INITIAL_DRAFT: CropDraft = {
   ],
 }
 
+/** 校验 localStorage 里的草稿是否仍符合当前结构，用于丢弃过期数据。 */
 export function isCropDraft(value: unknown): value is CropDraft {
   if (typeof value !== 'object' || value === null) return false
   const draft = value as Record<string, unknown>

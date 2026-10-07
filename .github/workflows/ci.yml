@@ -46,6 +46,8 @@ jobs:
           python-version: '3.14'
           cache: pip
           cache-dependency-path: backend/requirements-dev.txt
+      - name: Test HTTP contract harness (stdlib only)
+        run: python -S -m unittest discover -s tools/migration_parity/tests -t . -v
       - name: Run repository preflight
         run: python scripts/repository_preflight.py
       - name: Install dependencies
@@ -59,6 +61,31 @@ jobs:
         run: |
           alembic upgrade head
           alembic check
+
+  java:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+          cache: pip
+          cache-dependency-path: backend/requirements-dev.txt
+      - name: Install RPC codegen dependencies
+        working-directory: backend
+        run: pip install -r requirements-dev.txt
+      # 生成物不入库，必须在 CI 里证明它与 proto 一致：这一步会同时编译 Java 并比对两侧描述符。
+      - name: Verify generated RPC code is in sync
+        run: RPC_PYTHON="$(command -v python)" ./scripts/generate-rpc.sh --check
+      # 默认 profile 只跑单测与 spotless，不连库；需要真实资源的 IT 在隔离 runtime 里单独跑。
+      - name: Build and unit test
+        working-directory: backend-java
+        run: ./mvnw -B -ntp verify
 
   frontend:
     runs-on: ubuntu-latest
@@ -77,6 +104,9 @@ jobs:
       - name: Run lint
         working-directory: frontend
         run: npm run lint
+      - name: Run unit tests
+        working-directory: frontend
+        run: npm run test
       - name: Build
         working-directory: frontend
         run: npm run build

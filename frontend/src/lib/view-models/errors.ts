@@ -1,8 +1,12 @@
 // 模块职责：前端共享 API、状态与视图逻辑（frontend/src/lib/view-models/errors.ts）。
+/**
+ * 模块职责：把后端各类错误响应归一成界面可直接展示的错误视图。
+ */
 
 import type { ApiErrorDetail } from '@/lib/api/types'
 
 
+/** 统一的错误展示模型：中文文案、请求 ID 与冲突/权限/校验标记。 */
 export interface ErrorView {
   message: string
   requestId?: string
@@ -17,6 +21,10 @@ export interface ErrorView {
 }
 
 const messages: Record<string, string> = {
+  RPC_UNAVAILABLE: '处理服务暂时不可用，尚未确认操作结果。',
+  RPC_TIMEOUT: '等待处理服务响应超时，尚未确认操作结果。',
+  RPC_CANCELLED: '与处理服务的请求连接已取消，尚未确认操作结果。',
+  RPC_PROTOCOL_ERROR: '处理服务响应异常，尚未确认操作结果。',
   VALIDATION_ERROR: '提交的内容不符合要求，请按提示修正后重试。',
   VERSION_CONFLICT: '数据已被其他操作更新，请刷新后重试。',
   RESOURCE_NOT_FOUND: '请求的数据不存在或已被删除。',
@@ -236,9 +244,22 @@ function describeFields(fields: Record<string, string>): string {
     .join(' ')
 }
 
+/**
+ * 把任意异常归一成界面可展示的错误视图。
+ *
+ * 返回:
+ * 含中文文案、请求 ID 以及冲突/权限/校验标记的对象；无法识别时给通用失败文案。
+ */
 export function toErrorView(error: unknown): ErrorView {
   const detail = extractApiError(error)
   if (detail) {
+    if (['RPC_UNAVAILABLE', 'RPC_TIMEOUT', 'RPC_CANCELLED', 'RPC_PROTOCOL_ERROR'].includes(detail.code)) {
+      return {
+        message: messages[detail.code],
+        requestId: detail.request_id || undefined,
+        conflict: false, forbidden: false, validation: false, fields: {},
+      }
+    }
     const validation = detail.code === 'VALIDATION_ERROR' || detail.code === 'PDF_ADMISSION_REJECTED'
     // BusinessError 的 details 可能就是 pydantic 错误数组；能解析就给字段级提示。
     const fields = validation ? toFieldMessages(detail.details) : {}
@@ -305,6 +326,7 @@ function extractValidationErrors(error: unknown): unknown {
   return (data as { detail?: unknown }).detail
 }
 
+// 只认 { error: { code, message } } 形状的业务错误；FastAPI 422 由调用方另走校验分支。
 function extractApiError(error: unknown): ApiErrorDetail | undefined {
   const data = responseData(error)
   if (!data || typeof data !== 'object') return undefined

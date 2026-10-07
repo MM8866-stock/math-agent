@@ -29,6 +29,7 @@ classification_status_enum = sa.Enum(
 
 
 def upgrade() -> None:
+    """给 parse_status_enum、task_stage_enum 增加 classifying 取值，新建 topics 与四张难度表，并给 question_drafts、questions 补充分类与难度列。"""
     op.execute("ALTER TYPE parse_status_enum ADD VALUE IF NOT EXISTS 'classifying'")
     op.execute("ALTER TYPE task_stage_enum ADD VALUE IF NOT EXISTS 'classifying'")
 
@@ -126,6 +127,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    """删除新增的分类/难度列及其索引，并删除 topics 与难度四张表。"""
     for table_name in ("questions", "question_drafts"):
         op.drop_column(table_name, "classification_confidence")
         op.drop_column(table_name, "difficulty_rubric_id")

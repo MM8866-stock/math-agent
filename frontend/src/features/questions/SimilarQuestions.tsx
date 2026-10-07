@@ -1,4 +1,7 @@
 // 模块职责：前端业务功能模块（frontend/src/features/questions/SimilarQuestions.tsx）。
+/**
+ * 模块职责：题目详情页的相似题检索区块。
+ */
 
 'use client'
 
@@ -11,6 +14,7 @@ import { toErrorView } from '@/lib/view-models/errors'
 import { toQuestionView } from '@/lib/view-models/questions'
 
 
+/** 渲染相似题区块：点击后按当前向量版本检索前 10 道相似题。 */
 export function SimilarQuestions({ questionId }: { questionId: string }) {
   const [items, setItems] = useState<SimilarQuestionDto[] | null>(null)
   const [loading, setLoading] = useState(false)

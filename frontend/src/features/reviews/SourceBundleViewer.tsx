@@ -1,4 +1,7 @@
 // 模块职责：前端业务功能模块（frontend/src/features/reviews/SourceBundleViewer.tsx）。
+/**
+ * 模块职责：确认材料包的来源对照视图，含材料解码校验与补图/退回裁剪入口。
+ */
 
 'use client'
 
@@ -23,6 +26,7 @@ import {
   type LoadedSourceMaterials,
 } from './sourceReview'
 
+/** 材料可审状态：是否就绪、绑定的版本与哈希，以及不就绪的原因。 */
 export interface SourceReadiness {
   ready: boolean
   version: number | null
@@ -55,6 +59,7 @@ interface SourceBundleViewerProps {
   reopenDisabled?: boolean
 }
 
+/** 渲染确认材料对照：逐题材料、解码校验结果与补图/退回裁剪入口。 */
 export function SourceBundleViewer({
   candidateId,
   bundleHash,
@@ -272,6 +277,7 @@ function fieldGroupsFor(comparison: SourceComparisonDto): Array<{ field: string;
   })
 }
 
+/** 按片段 ID 取出选中的来源片段，供材料对照定位使用；取不到时返回 undefined。 */
 export function selectedPart(parts: SourceComparisonPartDto[], pickedPartId: string | null): SourceComparisonPartDto | undefined {
   return parts.find((part) => part.part_id === pickedPartId) ?? parts[0]
 }

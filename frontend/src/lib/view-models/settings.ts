@@ -1,9 +1,13 @@
 // 模块职责：前端共享 API、状态与视图逻辑（frontend/src/lib/view-models/settings.ts）。
+/**
+ * 模块职责：模型服务设置页的视图模型与中文文案映射。
+ */
 
 import type { ModelBindingPurposeDto, ModelProviderDto } from '@/lib/api/types'
 import { toStatusView, type StatusView } from './status'
 
 
+/** 服务商卡片展示字段：名称、密钥状态、连接状态与启用状态。 */
 export interface ProviderView {
   id: string
   name: string
@@ -13,6 +17,7 @@ export interface ProviderView {
   version: number
 }
 
+/** 把服务商 DTO 转成视图模型；从未测试过的连接状态显示为「尚未测试」。 */
 export function toProviderView(dto: ModelProviderDto): ProviderView {
   return {
     id: dto.id,
@@ -26,6 +31,7 @@ export function toProviderView(dto: ModelProviderDto): ProviderView {
   }
 }
 
+/** 某个模型用途的绑定概览：当前生效状态、是否有草稿与版本数。 */
 export interface BindingPurposeView {
   purposeLabel: string
   activeStatus: StatusView | null
@@ -33,6 +39,7 @@ export interface BindingPurposeView {
   versionCount: number
 }
 
+/** 把用途绑定 DTO 转成概览视图模型。 */
 export function toBindingPurposeView(dto: ModelBindingPurposeDto): BindingPurposeView {
   return {
     purposeLabel: toPurposeLabel(dto.purpose),
@@ -42,6 +49,7 @@ export function toBindingPurposeView(dto: ModelBindingPurposeDto): BindingPurpos
   }
 }
 
+/** 绑定状态的展示样式：文案加圆点与徽标的配色类名。 */
 export interface BindingStatusView {
   label: string
   dotClass: string
@@ -70,6 +78,7 @@ const failedBindingStatusView: BindingStatusView = {
   badgeClass: 'bg-red-50 text-red-800',
 }
 
+/** 取绑定状态的展示样式：当前使用的绑定按启用与否区分，未知状态回落到「失败」。 */
 export function toBindingStatusView(
   status: string,
   isCurrent: boolean,
@@ -96,6 +105,7 @@ const PURPOSE_LABELS: Record<string, string> = {
   question_extract_text: '逐题文本识别模型',
 }
 
+/** 把模型用途枚举翻成中文标签，未知用途给通用兜底文案。 */
 export function toPurposeLabel(purpose: string): string {
   return PURPOSE_LABELS[purpose] || '其他模型用途'
 }

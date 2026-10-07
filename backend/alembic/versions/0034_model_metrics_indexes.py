@@ -15,6 +15,7 @@ depends_on = None
 
 
 def upgrade():
+    """给 model_call_attempts 增加逻辑结果列与索引，新建 model_call_outcomes、model_metric_daily 表及追加保护与维护触发器。"""
     op.add_column(
         "model_call_attempts", sa.Column("aggregated_at", sa.DateTime(timezone=True))
     )
@@ -131,6 +132,7 @@ def upgrade():
 
 
 def downgrade():
+    """锁表后删除 model_metric_daily、model_call_outcomes 表与维护函数/触发器，并撤销新增列与索引。"""
     db = op.get_bind()
     db.execute(
         sa.text(

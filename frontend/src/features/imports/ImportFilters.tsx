@@ -1,4 +1,7 @@
 // 模块职责：前端业务功能模块（frontend/src/features/imports/ImportFilters.tsx）。
+/**
+ * 模块职责：导入列表的筛选表单（标题、状态、来源）。
+ */
 
 'use client'
 
@@ -15,6 +18,7 @@ interface ImportFiltersProps {
   onSubmit: () => void
 }
 
+/** 渲染导入筛选表单，值变更即时回传，提交时触发查询。 */
 export function ImportFilters({ value, disabled, onChange, onSubmit }: ImportFiltersProps) {
   const submit = (event: FormEvent) => {
     event.preventDefault()

@@ -1,4 +1,7 @@
 // 模块职责：前端业务功能模块（frontend/src/features/imports/crop-review/RegionQuestionList.tsx）。
+/**
+ * 模块职责：裁剪校对页的题目列表，含选中、重命名、角色设置与合并/拆分操作。
+ */
 
 'use client'
 
@@ -9,6 +12,7 @@ import { RegionPartMerge } from './RegionPartMerge'
 import { errorLabel, questionLabel, ROLE_LABELS } from './regionReviewModel'
 import { useRegionAsset } from './useRegionAsset'
 
+/** 题目列表上的结构操作：与下一题合并、拆分、删除。 */
 export type QuestionAction = 'merge_next' | 'split' | 'delete'
 
 const buttonClass = 'rounded border border-slate-300 bg-white px-2 py-1 text-xs hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40'

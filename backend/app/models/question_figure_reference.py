@@ -10,6 +10,7 @@ from app.database import Base
 
 
 class QuestionFigureReference(Base):
+    """正式题目的图片引用：以 (question_id, position) 为主键按顺序指向处理产物。"""
     __tablename__ = "question_figure_references"
     __table_args__ = (
         CheckConstraint(

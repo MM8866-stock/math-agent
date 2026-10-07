@@ -1,3 +1,5 @@
+# 构建职责：构建后端运行镜像，并复用 Node 运行时完成前端产物准备。
+
 ARG NODE_BASE_IMAGE=node:24-bookworm-slim
 ARG PYTHON_BASE_IMAGE=python:3.14-slim-bookworm
 FROM ${NODE_BASE_IMAGE} AS node-runtime

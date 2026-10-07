@@ -69,6 +69,7 @@ def _embed(_session, text: str, snapshot: EmbeddingBindingSnapshot) -> list[floa
 
 @celery_app.task(name="app.tasks.refresh_question_embedding", acks_late=False)
 def dispatch_question_embedding_refresh(question_id: str):
+    """按当前绑定刷新一道正式题的向量。"""
     return _dispatch_embedding_refresh(
         raw_id=question_id,
         owner="question",
@@ -83,6 +84,7 @@ def dispatch_question_embedding_refresh(question_id: str):
 
 @celery_app.task(name="app.tasks.refresh_candidate_embedding", acks_late=False)
 def dispatch_candidate_embedding_refresh(candidate_id: str):
+    """按当前绑定刷新一道候选题的向量。"""
     return _dispatch_embedding_refresh(
         raw_id=candidate_id,
         owner="candidate",
@@ -244,6 +246,7 @@ def _retry_later_result(
 
 @celery_app.task(name="app.tasks.reconcile_stale_embeddings", acks_late=False)
 def reconcile_stale_embeddings(limit: int = 100):
+    """重新派发内容已变但向量未更新的题目。数据库暂时不可用时返回稍后重试。"""
     try:
         with SyncSessionLocal() as session:
             question_ids, candidate_ids = stale_embedding_ids(session, limit=limit)

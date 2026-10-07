@@ -41,6 +41,7 @@ async def paper_list(
     identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
 ):
+    """按关键字、学科、年级、年份、地区、题型与来源筛选分页返回试卷列表。"""
     del identity
     result = await list_papers(
         db,
@@ -63,6 +64,7 @@ async def get_paper(
     identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
 ):
+    """返回单张试卷详情（含题目数等汇总字段）。"""
     del identity
     return await paper_detail(db, paper_id)
 
@@ -73,6 +75,7 @@ async def get_paper_standard_pdf(
     identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
 ):
+    """以内联方式返回试卷标准 PDF；文件记录缺失或路径越界都按未找到处理。"""
     del identity
     paper = await paper_or_404(db, paper_id)
     if paper.standard_file_id is None:
@@ -99,6 +102,7 @@ async def patch_paper(
     identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
 ):
+    """按乐观锁 version 更新试卷元数据，并返回更新后的详情。"""
     paper = await paper_or_404(db, paper_id, for_update=True)
     assert_version(paper, body.version)
     await update_paper(
@@ -118,6 +122,7 @@ async def get_paper_questions(
     identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
 ):
+    """返回该试卷下的题目列表。"""
     del identity
     return await paper_questions(db, paper_id)
 
@@ -128,6 +133,7 @@ async def get_processing_history(
     identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
 ):
+    """返回该试卷的导入与重处理历史。"""
     del identity
     return await processing_history(db, paper_id)
 
@@ -138,6 +144,7 @@ async def get_paper_audit_events(
     identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
 ):
+    """返回该试卷的审计事件列表。"""
     del identity
     return await paper_audit_events(db, paper_id)
 
@@ -148,6 +155,7 @@ async def remove_historical_results(
     identity: Identity = Depends(require_admin),
     db: AsyncSession = Depends(get_async_session),
 ):
+    """管理员删除该试卷的历史结果，返回删除汇总。"""
     summary = await delete_historical_results(db, paper_id, actor=identity)
     return summary.to_dict()
 

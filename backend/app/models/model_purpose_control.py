@@ -14,6 +14,7 @@ from app.database import Base
 
 
 class ModelPurposeMode(str, enum.Enum):
+    """用途运行模式枚举：legacy 用旧配置、managed 指向受管绑定、disabled 关闭该用途。"""
     legacy = "legacy"
     managed = "managed"
     disabled = "disabled"
@@ -28,6 +29,7 @@ KNOWN_MODEL_PURPOSES = (
 
 
 class ModelPurposeControl(Base):
+    """按用途一行的权威控制记录：模式、代次、语料版本与当前生效绑定指针。"""
     __tablename__ = "model_purpose_controls"
     __table_args__ = (
         CheckConstraint(

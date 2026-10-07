@@ -18,10 +18,12 @@ from app.services.imports.stages.prepare_pdf import ImportStageError
 
 
 def block(key, rect, text="1. Question", *, page=1, kind="text"):
+    """构造带坐标与类型的 PDF 块输入。"""
     return {"id": key, "page_no": page, "rect": rect, "text": text, "kind": kind, "image": kind != "text"}
 
 
 def labels(*rows):
+    """按块编号、题号与角色元组构造块标签输入。"""
     return {"blocks": [
         {"block_id": key, "question": number, "role": role, **({"question_no": str(number)} if role == "question_start" else {})}
         for key, number, role in rows
@@ -29,6 +31,7 @@ def labels(*rows):
 
 
 def sample_pdf(*, text=True, figure=True, rotation=0, cropbox=False, blank_page=False, scanned_page=False):
+    """生成可定制的样例 PDF，可控制文本、图形、旋转、裁剪框与附加空白或扫描页。"""
     with pymupdf.open() as doc:
         page = doc.new_page(width=300, height=400)
         if text:
@@ -48,6 +51,7 @@ def sample_pdf(*, text=True, figure=True, rotation=0, cropbox=False, blank_page=
 
 
 def test_empty_text_figures_and_answer_lines_are_sent_to_the_model():
+    """验证空文本的图形与答题线也一并提交给模型，且坐标顺序合法。"""
     blocks = extract_blocks(sample_pdf())
     payload = json.loads(layout._blocks_payload(blocks))
     assert {row["id"] for row in payload["blocks"]} == {row["id"] for row in blocks}
@@ -57,6 +61,7 @@ def test_empty_text_figures_and_answer_lines_are_sent_to_the_model():
 
 
 def test_text_block_with_two_questions_uses_real_line_boundaries():
+    """验证同一文本块内的两题按真实行边界拆开并分配不同编号。"""
     with pymupdf.open() as doc:
         page = doc.new_page()
         page.insert_text((40, 80), "1. First\n2. Second", fontsize=11)
@@ -69,6 +74,7 @@ def test_text_block_with_two_questions_uses_real_line_boundaries():
 
 
 def test_block_and_element_limits_raise_instead_of_returning_a_prefix():
+    """验证块数、元素数与字符数超限都直接报错，不返回截断结果。"""
     with pytest.raises(ImportStageError, match="未截断") as exc:
         extract_blocks(sample_pdf(), max_blocks=1)
     assert exc.value.retryable is False
@@ -79,6 +85,7 @@ def test_block_and_element_limits_raise_instead_of_returning_a_prefix():
 
 
 def test_page_limit_raises_without_truncation_and_is_not_retryable():
+    """验证页数超出上限时报不可重试的尺寸错误。"""
     with pymupdf.open() as doc:
         for _ in range(MAX_PAGES + 1):
             doc.new_page(width=300, height=400)
@@ -103,6 +110,7 @@ def test_page_limit_raises_without_truncation_and_is_not_retryable():
     lambda p: p.update(parts=[]),
 ])
 def test_incomplete_or_invented_labels_are_not_accepted(mutate):
+    """验证缺块、重复块、伪造编号或非法角色等标签一律不被接受。"""
     blocks = [block("a", [60, 100, 700, 140]), block("b", [60, 150, 500, 180], "body")]
     payload = labels(("a", 1, "question_start"), ("b", 1, "question_body"))
     mutate(payload)
@@ -112,6 +120,7 @@ def test_incomplete_or_invented_labels_are_not_accepted(mutate):
 
 
 def test_single_question_and_parenthesized_number_are_valid():
+    """验证单题标签与带括号题号可通过校验，并按留白扩张裁剪框。"""
     payload = labels(("a", 1, "question_start"))
     payload["blocks"][0]["question_no"] = "(3)"
     result = manifest_from_labels(payload, [block("a", [60, 20, 700, 60])])
@@ -121,6 +130,7 @@ def test_single_question_and_parenthesized_number_are_valid():
 
 
 def test_geometry_includes_the_full_figure_and_never_trims_owned_content():
+    """验证几何包含完整图形、不裁掉已有内容，且结果与块顺序无关。"""
     blocks = [
         block("a", [120, 180, 860, 225]),
         block("b", [120, 232, 680, 320], "options"),
@@ -136,6 +146,7 @@ def test_geometry_includes_the_full_figure_and_never_trims_owned_content():
 
 
 def test_tight_spacing_only_removes_padding():
+    """验证相邻两题只去掉多余留白，不越界裁掉对方内容。"""
     blocks = [block("a", [60, 100, 700, 120]), block("b", [60, 121, 700, 145], "2. Second")]
     result = manifest_from_labels(labels(("a", 1, "question_start"), ("b", 2, "question_start")), blocks)
     assert result["questions"][0]["parts"][0]["rect"][3] == 120
@@ -145,6 +156,7 @@ def test_tight_spacing_only_removes_padding():
 
 
 def test_double_columns_do_not_close_each_others_bottoms():
+    """验证双栏排版互不封底，两栏各自按自身内容确定边界。"""
     blocks = [
         block("a", [60, 100, 420, 130]), block("body", [60, 150, 420, 400], "body"),
         block("b", [550, 90, 950, 240], "2. Right column"),
@@ -156,6 +168,7 @@ def test_double_columns_do_not_close_each_others_bottoms():
 
 
 def test_same_question_can_continue_in_another_column_on_the_same_page():
+    """验证同一题可在同页另一栏延续，续接部分单独成段且清单有效。"""
     blocks = [
         block("a", [60, 700, 420, 820]), block("body", [550, 80, 950, 180], "continued"),
         block("b", [550, 300, 950, 350], "2. Next"),
@@ -169,6 +182,7 @@ def test_same_question_can_continue_in_another_column_on_the_same_page():
 
 
 def test_separate_answer_does_not_wrap_another_question():
+    """验证独立答案段不会把中间的另一题包进本题范围。"""
     blocks = [block("a", [60, 100, 900, 150]), block("b", [60, 250, 900, 300], "2. Next"), block("answer", [60, 400, 900, 450], "answer")]
     result = manifest_from_labels(labels(("a", 1, "question_start"), ("b", 2, "question_start"), ("answer", 1, "answer")), blocks)
     assert [p["role"] for p in result["questions"][0]["parts"]] == ["question", "answer"]
@@ -176,6 +190,7 @@ def test_separate_answer_does_not_wrap_another_question():
 
 
 def test_unknown_figure_is_only_assigned_with_a_unique_spatial_owner():
+    """验证未归属图形仅在空间归属唯一时归入某题，否则留作未归属并产生诊断。"""
     blocks = [block("a", [60, 100, 800, 150]), block("g", [200, 160, 500, 230], "", kind="image"), block("b", [60, 300, 800, 340], "2. Next")]
     stats = {}
     result = manifest_from_labels(labels(("a", 1, "question_start"), ("g", None, "unknown"), ("b", 2, "question_start")), blocks, stats)
@@ -197,12 +212,14 @@ def test_unknown_figure_is_only_assigned_with_a_unique_spatial_owner():
     {"questions": [{"block_ids": ["a"]}]},
 ])
 def test_text_grouping_fallback_never_accepts_coordinates_or_missing_blocks(payload):
+    """验证文本分组回退路径不接受坐标直填、缺失或重复的块编号。"""
     with pytest.raises(ImportStageError):
         layout._manifest_from_blocks(payload, [block("a", [60, 100, 800, 150]), block("b", [60, 200, 800, 240], "body")])
 
 
 @pytest.mark.parametrize("rotation", [0, 90, 180, 270])
 def test_rotated_cropbox_uses_the_same_display_space_for_blocks_and_pixels(rotation):
+    """验证旋转与裁剪框下块坐标与像素裁剪使用同一显示坐标系。"""
     pdf = sample_pdf(rotation=rotation, cropbox=True)
     blocks = extract_blocks(pdf)
     figure = next(b for b in blocks if b["id"] == "p1g1")
@@ -228,6 +245,7 @@ def test_rotated_cropbox_uses_the_same_display_space_for_blocks_and_pixels(rotat
 
 
 def test_new_crop_does_not_export_color_outside_the_saved_rectangle():
+    """验证新裁剪配置不会导出保存矩形之外的颜色，旧配置才会带出。"""
     with pymupdf.open() as doc:
         page = doc.new_page(width=300, height=400)
         # 原题在 y=100..180；第二题标记在最终框 y=200 之外、旧扩边 5.6pt 之内。
@@ -246,6 +264,7 @@ def test_new_crop_does_not_export_color_outside_the_saved_rectangle():
 
 
 def test_pixel_budget_is_checked_before_rendering(monkeypatch):
+    """验证像素预算在渲染前校验，超限时不做大图分配。"""
     with pymupdf.open() as doc:
         doc.new_page(width=10000, height=10000)
         pdf = doc.tobytes()
@@ -257,6 +276,7 @@ def test_pixel_budget_is_checked_before_rendering(monkeypatch):
 
 
 def test_cropper_caches_only_the_current_page():
+    """验证裁剪器只缓存当前页，切换页面后缓存被替换。"""
     pdf = sample_pdf(blank_page=True)
     with QuestionCropper(pdf) as cropper:
         cropper.crop([{"page_no": 1, "rect": [0, 0, 1000, 1000]}])
@@ -268,6 +288,7 @@ def test_cropper_caches_only_the_current_page():
 
 
 def test_scan_detection_is_based_on_text_not_the_graphic_block_list(monkeypatch):
+    """验证扫描件判定依据文本层而非图形块，无文本时走视觉矩形路径。"""
     pdf = sample_pdf(text=False)
     assert extract_blocks(pdf)  # 有图形，但没有文本层。
     monkeypatch.setattr(layout, "frozen_binding_images_ok", lambda *_: (True, None))
@@ -285,6 +306,7 @@ def test_scan_detection_is_based_on_text_not_the_graphic_block_list(monkeypatch)
 
 
 def test_mixed_document_is_not_silently_treated_as_text_and_blank_page_is_allowed(monkeypatch):
+    """验证文本页与扫描页混合时报错，纯空白页则允许并标记为空白。"""
     with pytest.raises(ImportStageError, match="混合"):
         layout._locate(None, {"stage_inputs": {}}, sample_pdf(scanned_page=True), None)
     states = []
@@ -293,6 +315,7 @@ def test_mixed_document_is_not_silently_treated_as_text_and_blank_page_is_allowe
 
 
 def test_failed_image_request_explicitly_retries_text_labels(monkeypatch):
+    """验证图片标签请求失败后显式重试文本标签，且不落库敏感信息。"""
     pdf = sample_pdf(figure=False)
     monkeypatch.setattr(layout, "frozen_binding_images_ok", lambda *_: (True, None))
     monkeypatch.setattr(layout, "load_frozen_model", lambda *_, **__: object())
@@ -312,6 +335,7 @@ def test_failed_image_request_explicitly_retries_text_labels(monkeypatch):
 
 
 def test_all_text_fallbacks_share_the_external_call_budget(monkeypatch):
+    """验证各文本回退路径共用同一外部调用预算，超限即失败。"""
     monkeypatch.setattr(layout, "frozen_binding_images_ok", lambda *_: (False, "不支持图片"))
     monkeypatch.setattr(layout, "load_frozen_model", lambda *_, **__: object())
     async def invalid(*_):
@@ -326,6 +350,7 @@ def test_all_text_fallbacks_share_the_external_call_budget(monkeypatch):
 
 
 def test_batch_copy_preserves_independent_algorithm_snapshot():
+    """验证批次复制的算法配置快照相互独立，改动副本不影响原件。"""
     config = new_layout_config()
     copied = recognition_fields({"pipeline_version": "region-v1", "recognition_mode": "mineru_llm", "layout_config": config})
     assert copied["layout_config"]["crop_profile"] == CROP_PROFILE
@@ -334,6 +359,7 @@ def test_batch_copy_preserves_independent_algorithm_snapshot():
 
 
 def test_formula_paths_inside_text_are_retained_without_exploding_block_count():
+    """验证文本内的大量公式图形仍合成一个块，并完整保留来源元素。"""
     with pymupdf.open() as doc:
         page = doc.new_page(width=300, height=400)
         page.insert_text((40, 80), "1. Question with inline formula")
@@ -352,6 +378,7 @@ def test_formula_paths_inside_text_are_retained_without_exploding_block_count():
 
 
 def test_compact_input_encoding_keeps_every_id_and_every_character():
+    """验证紧凑列式编码完整保留每个块编号与文本，超限时仍报错。"""
     blocks = [block(f"p1b{n}", [60, n * 10, 700, n * 10 + 5], "完整题干" * 20) for n in range(1, 8)]
     verbose = layout._blocks_payload(blocks, max_chars=10000)
     payload = json.loads(layout._blocks_payload(blocks, max_chars=len(verbose) - 1))

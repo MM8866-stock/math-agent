@@ -11,6 +11,7 @@ from app.services.zjw import question_llm as pipeline
 @pytest.mark.asyncio
 @pytest.mark.parametrize("configured, expected", [(120, 600), (600, 600), (900, 900)])
 async def test_vision_passes_extended_budget_to_gateway(monkeypatch, configured, expected):
+    """校验精识别按扩展预算调用网关，且不改写模型配置。"""
     model = SimpleNamespace(
         api_url="https://model.example", api_key="test-key", model_name="test-model",
         api_path="/chat/completions", timeout_seconds=configured,
@@ -31,6 +32,7 @@ async def test_vision_passes_extended_budget_to_gateway(monkeypatch, configured,
 
 @pytest.mark.parametrize("configured", [120, 600, 900])
 def test_lease_covers_network_retry_and_format_correction(configured):
+    """校验租约覆盖网络重试与格式纠正所需时间。"""
     now = datetime(2026, 10, 3, tzinfo=timezone.utc)
     inputs = {"extract_binding": {"request_parameters": {"timeout_seconds": configured}}}
     expires = datetime.fromisoformat(pipeline._expiry(now, inputs=inputs))
@@ -38,6 +40,7 @@ def test_lease_covers_network_retry_and_format_correction(configured):
 
 
 def test_execution_budget_does_not_invalidate_successful_cache(monkeypatch):
+    """校验执行预算变化不会让已成功的缓存失效。"""
     inputs = {"extract_binding": {"request_parameters": {"timeout_seconds": 120}}}
     fingerprint = pipeline._input_fingerprint({"bundle_hash": "same"}, "hash", inputs)
     monkeypatch.setattr(pipeline, "_VISION_TIMEOUT_SECONDS", 900)

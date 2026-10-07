@@ -1,0 +1,362 @@
+{
+  "addresses": [
+    {
+      "input": "8.8.8.8",
+      "ok": "8.8.8.8"
+    },
+    {
+      "input": "1.1.1.1",
+      "ok": "1.1.1.1"
+    },
+    {
+      "input": "93.184.216.34",
+      "ok": "93.184.216.34"
+    },
+    {
+      "input": "2606:4700:4700::1111",
+      "ok": "2606:4700:4700::1111"
+    },
+    {
+      "input": "10.0.0.1",
+      "ok": "10.0.0.1"
+    },
+    {
+      "input": "172.16.0.1",
+      "ok": "172.16.0.1"
+    },
+    {
+      "input": "172.32.0.1",
+      "ok": "172.32.0.1"
+    },
+    {
+      "input": "192.168.1.1",
+      "ok": "192.168.1.1"
+    },
+    {
+      "input": "100.64.0.1",
+      "ok": "100.64.0.1"
+    },
+    {
+      "input": "127.0.0.1",
+      "ok": "127.0.0.1"
+    },
+    {
+      "input": "0.0.0.0",
+      "ok": "0.0.0.0"
+    },
+    {
+      "input": "169.254.169.254",
+      "ok": "169.254.169.254"
+    },
+    {
+      "input": "224.0.0.1",
+      "ok": "224.0.0.1"
+    },
+    {
+      "input": "240.0.0.1",
+      "ok": "240.0.0.1"
+    },
+    {
+      "input": "192.0.0.1",
+      "ok": "192.0.0.1"
+    },
+    {
+      "input": "192.0.2.1",
+      "ok": "192.0.2.1"
+    },
+    {
+      "input": "198.18.0.1",
+      "ok": "198.18.0.1"
+    },
+    {
+      "input": "198.51.100.1",
+      "ok": "198.51.100.1"
+    },
+    {
+      "input": "203.0.113.1",
+      "ok": "203.0.113.1"
+    },
+    {
+      "input": "::1",
+      "ok": "::1"
+    },
+    {
+      "input": "::",
+      "ok": "::"
+    },
+    {
+      "input": "fe80::1",
+      "ok": "fe80::1"
+    },
+    {
+      "input": "fc00::1",
+      "ok": "fc00::1"
+    },
+    {
+      "input": "fd00:ec2::254",
+      "ok": "fd00:ec2::254"
+    },
+    {
+      "input": "ff02::1",
+      "ok": "ff02::1"
+    },
+    {
+      "input": "2002::1",
+      "ok": "2002::1"
+    },
+    {
+      "input": "2001::1",
+      "ok": "2001::1"
+    },
+    {
+      "input": "64:ff9b::1",
+      "ok": "64:ff9b::1"
+    },
+    {
+      "input": "::ffff:8.8.8.8",
+      "ok": "8.8.8.8"
+    },
+    {
+      "input": "::ffff:10.0.0.1",
+      "ok": "10.0.0.1"
+    },
+    {
+      "input": "2001:db8::1",
+      "ok": "2001:db8::1"
+    },
+    {
+      "input": "100::1",
+      "ok": "100::1"
+    },
+    {
+      "input": "2001:4860:4860::8888",
+      "ok": "2001:4860:4860::8888"
+    },
+    {
+      "input": "64:ff9b:1::1",
+      "ok": "64:ff9b:1::1"
+    },
+    {
+      "input": "::ffff:0:0",
+      "ok": "0.0.0.0"
+    },
+    {
+      "input": "2001:2::1",
+      "ok": "2001:2::1"
+    },
+    {
+      "input": "3fff::1",
+      "ok": "3fff::1"
+    }
+  ],
+  "hostnames": [
+    {
+      "input": "example.com",
+      "ok": "example.com"
+    },
+    {
+      "input": "API.Example.COM.",
+      "ok": "api.example.com"
+    },
+    {
+      "input": "sub.domain.example.com",
+      "ok": "sub.domain.example.com"
+    },
+    {
+      "input": "a-b.example.com",
+      "ok": "a-b.example.com"
+    },
+    {
+      "input": "xn--fiqs8s.example",
+      "ok": "xn--fiqs8s.example"
+    },
+    {
+      "input": "8.8.8.8",
+      "ok": "8.8.8.8"
+    },
+    {
+      "input": "::1",
+      "ok": "::1"
+    },
+    {
+      "input": "localhost",
+      "ok": "localhost"
+    },
+    {
+      "input": "bad_label.example.com",
+      "error": true
+    },
+    {
+      "input": "-lead.example.com",
+      "error": true
+    },
+    {
+      "input": "trail-.example.com",
+      "error": true
+    },
+    {
+      "input": "under_score.example.com",
+      "error": true
+    },
+    {
+      "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.com",
+      "error": true
+    },
+    {
+      "input": "example..com",
+      "error": true
+    },
+    {
+      "input": "",
+      "error": true
+    },
+    {
+      "input": "has space.com",
+      "error": true
+    },
+    {
+      "input": "exa%20mple.com",
+      "error": true
+    },
+    {
+      "input": "::ffff:8.8.8.8",
+      "ok": "8.8.8.8"
+    },
+    {
+      "input": "::ffff:10.0.0.1",
+      "ok": "10.0.0.1"
+    },
+    {
+      "input": "0:0:0:0:0:0:0:1",
+      "ok": "::1"
+    }
+  ],
+  "urls": [
+    {
+      "input": "https://api.example.com",
+      "ok": "https://api.example.com"
+    },
+    {
+      "input": "https://api.example.com/",
+      "ok": "https://api.example.com"
+    },
+    {
+      "input": "https://api.example.com/v1",
+      "ok": "https://api.example.com/v1"
+    },
+    {
+      "input": "https://api.example.com/v1/",
+      "ok": "https://api.example.com/v1"
+    },
+    {
+      "input": "https://API.Example.com/v1",
+      "ok": "https://api.example.com/v1"
+    },
+    {
+      "input": "https://8.8.8.8/v1",
+      "ok": "https://8.8.8.8/v1"
+    },
+    {
+      "input": "https://[2606:4700:4700::1111]/v1",
+      "ok": "https://[2606:4700:4700::1111]/v1"
+    },
+    {
+      "input": "http://api.example.com",
+      "ok": "http://api.example.com"
+    },
+    {
+      "input": "https://api.example.com:8443",
+      "ok": "https://api.example.com:8443"
+    },
+    {
+      "input": "https://user:pw@api.example.com",
+      "error": true
+    },
+    {
+      "input": "https://api.example.com/a/../b",
+      "error": true
+    },
+    {
+      "input": "https://api.example.com/a//b",
+      "error": true
+    },
+    {
+      "input": "https://api.example.com/a%2Fb",
+      "error": true
+    },
+    {
+      "input": "https://api.example.com/v1?x=1",
+      "error": true
+    },
+    {
+      "input": "https://api.example.com/v1#frag",
+      "error": true
+    },
+    {
+      "input": "https://localhost/v1",
+      "ok": "https://localhost/v1"
+    },
+    {
+      "input": "https://sub.localhost/v1",
+      "ok": "https://sub.localhost/v1"
+    },
+    {
+      "input": "https://10.0.0.1/v1",
+      "ok": "https://10.0.0.1/v1"
+    },
+    {
+      "input": "https://api.example.com\\path",
+      "error": true
+    },
+    {
+      "input": "",
+      "error": true
+    }
+  ],
+  "base_paths": [
+    {
+      "input": "",
+      "ok": ""
+    },
+    {
+      "input": "/",
+      "ok": ""
+    },
+    {
+      "input": "/v1",
+      "ok": "/v1"
+    },
+    {
+      "input": "/v1/",
+      "ok": "/v1"
+    },
+    {
+      "input": "/a/b",
+      "ok": "/a/b"
+    },
+    {
+      "input": "/a//b",
+      "error": true
+    },
+    {
+      "input": "/a/../b",
+      "error": true
+    },
+    {
+      "input": "v1",
+      "error": true
+    },
+    {
+      "input": "/a?b",
+      "error": true
+    },
+    {
+      "input": "/a#b",
+      "error": true
+    },
+    {
+      "input": "/a%b",
+      "error": true
+    }
+  ]
+}

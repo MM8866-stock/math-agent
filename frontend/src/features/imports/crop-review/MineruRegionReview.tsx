@@ -1,4 +1,7 @@
 // 模块职责：前端业务功能模块（frontend/src/features/imports/crop-review/MineruRegionReview.tsx）。
+/**
+ * 模块职责：新版裁剪校对主界面，负责画布、清单编辑、材料预览与保存/确认/重开。
+ */
 
 'use client'
 
@@ -29,6 +32,7 @@ import { regionReviewError, type RegionAssetStatus } from './useRegionAsset'
 type Operation = 'save' | 'confirm' | 'reopen' | 'refresh' | null
 const HISTORY_LIMIT = 50
 
+/** 渲染新版校对界面：按页组织画布、题目列表、证据面板与保存/确认操作。 */
 export function MineruRegionReview({ initialDetail }: { initialDetail: RegionDetailV2Dto }) {
   const [detail, setDetail] = useState(initialDetail)
   const [draft, setDraft] = useState(() => v2DraftFromDetail(initialDetail))

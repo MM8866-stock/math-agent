@@ -31,6 +31,7 @@ _RICH_TEXT_CONTENT_KEYS = ("paragraph_content", "title_content")
 
 
 def validate_mineru_result(result: MinerUResult, *, pdf_page_count: int) -> dict:
+    """校验 MinerU 输出完整且未被截断，不合格时抛出带错误码的质量异常。"""
     markdown_path = result.markdown_path
     content_path = result.content_list_path
     if not markdown_path or not markdown_path.is_file() or not content_path or not content_path.is_file():

@@ -17,6 +17,7 @@ depends_on = None
 
 
 def upgrade() -> None:
+    """修复已应用旧版 0020 的库：按需补 model_bindings 的命名空间列/约束、修复不完整命名空间数据并补齐 embedding_refresh_failures 表。"""
     connection = op.get_bind()
     legacy_0020_applied = not _has_column(
         connection,
@@ -381,4 +382,5 @@ def _has_check_constraint(
 def downgrade() -> None:
     # This compatibility revision makes a legacy 0020 database match the schema
     # currently defined by 0020. Keep those objects until 0020's own downgrade.
+    """空操作：本兼容迁移只补齐旧库结构，相关对象留待 0020 自身回退时删除。"""
     pass

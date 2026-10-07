@@ -1,4 +1,7 @@
 // 模块职责：前端业务功能模块（frontend/src/features/settings/useProviderModels.ts）。
+/**
+ * 模块职责：服务商模型清单的发现与缓存 Hook。
+ */
 
 'use client'
 
@@ -12,6 +15,7 @@ import {
 } from '@/lib/api'
 import { toErrorView } from '@/lib/view-models/errors'
 
+/** 模型发现状态：加载中/就绪/失败，以及模型列表与数据来源（远端或缓存）。 */
 export interface ProviderModelsState {
   status: 'idle' | 'loading' | 'ready' | 'error'
   models: ModelProviderModelItemDto[]

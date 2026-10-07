@@ -1,3 +1,5 @@
+"""模块职责：后端自动化测试（backend/tests/test_security.py）。"""
+
 import asyncio
 import json
 import time
@@ -13,28 +15,34 @@ from app.utils.security import validate_file, validate_file_metadata
 
 
 class FakeProviderResolver:
+    """解析器替身：返回预置地址并记录每次解析的主机与端口。"""
     def __init__(self, addresses: list[str]):
         self.addresses = addresses
         self.calls: list[tuple[str, int]] = []
 
     async def resolve(self, hostname: str, port: int) -> tuple[str, ...]:
+        """记录解析请求并返回预置地址列表。"""
         self.calls.append((hostname, port))
         return tuple(self.addresses)
 
 
 def test_validate_file_accepts_docx():
+    """验证 docx 文件按扩展名与内容被接受。"""
     assert validate_file(b"PK\x03\x04fake docx bytes", "worksheet.docx") == ".docx"
 
 
 def test_validate_file_accepts_pdf():
+    """验证 PDF 文件按扩展名与内容被接受。"""
     assert validate_file(b"%PDF fake pdf bytes", "worksheet.pdf") == ".pdf"
 
 
 def test_validate_file_metadata_accepts_streamed_header():
+    """验证仅凭流式头部字节即可完成文件元数据校验。"""
     assert validate_file_metadata(19, "worksheet.pdf", b"%PDF fake pdf bytes") == ".pdf"
 
 
 def test_validate_file_metadata_rejects_mismatched_header():
+    """验证头部与扩展名不符时报 MIME 不匹配。"""
     with pytest.raises(BusinessError) as exc_info:
         validate_file_metadata(18, "worksheet.pdf", b"\x89PNG fake bytes")
 
@@ -42,6 +50,7 @@ def test_validate_file_metadata_rejects_mismatched_header():
 
 
 def test_model_secret_encryption_key_may_be_empty_in_development():
+    """验证开发环境允许模型密钥加密密钥为空。"""
     configured = Settings(
         _env_file=None,
         ENV="development",
@@ -52,6 +61,7 @@ def test_model_secret_encryption_key_may_be_empty_in_development():
 
 
 def test_production_rejects_empty_model_secret_encryption_key():
+    """验证生产环境拒绝空的模型密钥加密密钥。"""
     with pytest.raises(ValidationError, match="MODEL_SECRET_ENCRYPTION_KEY"):
         Settings(
             _env_file=None,
@@ -62,6 +72,7 @@ def test_production_rejects_empty_model_secret_encryption_key():
 
 
 def test_production_rejects_invalid_model_secret_encryption_key_format():
+    """验证生产环境拒绝格式非法的模型密钥加密密钥。"""
     with pytest.raises(ValidationError, match="MODEL_SECRET_ENCRYPTION_KEY"):
         Settings(
             _env_file=None,
@@ -72,10 +83,12 @@ def test_production_rejects_invalid_model_secret_encryption_key_format():
 
 
 def test_settings_declares_previous_model_secret_encryption_keys():
+    """验证配置声明了历史加密密钥字段。"""
     assert "MODEL_SECRET_PREVIOUS_ENCRYPTION_KEYS" in Settings.model_fields
 
 
 def test_settings_rejects_invalid_previous_model_secret_encryption_key():
+    """验证历史加密密钥列表中的非法取值被拒绝。"""
     with pytest.raises(ValidationError, match="MODEL_SECRET_PREVIOUS_ENCRYPTION_KEYS"):
         Settings(
             _env_file=None,
@@ -86,6 +99,7 @@ def test_settings_rejects_invalid_previous_model_secret_encryption_key():
 
 
 def test_model_secret_encrypts_roundtrip_and_masks_only_last_four():
+    """验证密钥加密可往返，掩码只保留末四位。"""
     from app.services.secrets import decrypt_secret, encrypt_secret, mask_secret
 
     encryption_key = Fernet.generate_key().decode()
@@ -97,6 +111,7 @@ def test_model_secret_encrypts_roundtrip_and_masks_only_last_four():
 
 
 def test_model_secret_operations_reject_missing_or_invalid_keys():
+    """验证缺失或非法的加密密钥在加密时报配置错误。"""
     from app.services.secrets import ModelSecretConfigurationError, encrypt_secret
 
     with pytest.raises(ModelSecretConfigurationError, match="MODEL_SECRET_ENCRYPTION_KEY"):
@@ -106,6 +121,7 @@ def test_model_secret_operations_reject_missing_or_invalid_keys():
 
 
 def test_model_secret_decryption_rejects_a_different_key_without_leaking_plaintext():
+    """验证换钥后解密失败，且错误信息不泄露明文。"""
     from app.services.secrets import (
         ModelSecretDecryptionError,
         decrypt_secret,
@@ -124,6 +140,7 @@ def test_model_secret_decryption_rejects_a_different_key_without_leaking_plainte
 
 
 def test_model_secret_decrypts_with_previous_key_and_marks_rotation_needed():
+    """验证历史密钥可解密，并标记需要轮换。"""
     from app.services.secrets import decrypt_secret_with_rotation, encrypt_secret
 
     current_key = Fernet.generate_key().decode()
@@ -159,6 +176,7 @@ def test_model_secret_decrypts_with_previous_key_and_marks_rotation_needed():
     ],
 )
 async def test_provider_target_rejects_non_https_or_non_public_destinations(api_url):
+    """验证非 https、含凭据或非公网目标的提供方地址被拒绝。"""
     from app.services.settings.model_providers import validate_provider_target
 
     with pytest.raises(BusinessError) as exc_info:
@@ -172,6 +190,7 @@ async def test_provider_target_rejects_non_https_or_non_public_destinations(api_
 
 @pytest.mark.asyncio
 async def test_provider_target_rejects_dns_when_any_address_is_not_public():
+    """验证解析结果含非公网地址时整体拒绝。"""
     from app.services.settings.model_providers import validate_provider_target
 
     resolver = FakeProviderResolver(["93.184.216.34", "10.0.0.8"])
@@ -188,6 +207,7 @@ async def test_provider_target_rejects_dns_when_any_address_is_not_public():
 
 @pytest.mark.asyncio
 async def test_provider_target_returns_all_validated_public_addresses():
+    """验证校验通过时返回主机、端口与全部公网地址。"""
     from app.services.settings.model_providers import validate_provider_target
 
     resolver = FakeProviderResolver(["93.184.216.34", "2606:2800:220:1:248:1893:25c8:1946"])
@@ -207,6 +227,7 @@ async def test_provider_target_returns_all_validated_public_addresses():
 
 @pytest.mark.asyncio
 async def test_system_resolver_uses_doh_only_for_clash_fake_ip(monkeypatch):
+    """验证系统解析出 Clash 假地址时才回退到 DoH。"""
     from app.services.settings.model_providers import SystemProviderResolver
 
     fallback = FakeProviderResolver(["47.239.184.63", "47.239.215.199"])
@@ -225,6 +246,7 @@ async def test_system_resolver_uses_doh_only_for_clash_fake_ip(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_system_resolver_does_not_bypass_ordinary_private_dns(monkeypatch):
+    """验证普通私网解析结果被保留，不触发 DoH 回退。"""
     from app.services.settings.model_providers import SystemProviderResolver
 
     fallback = FakeProviderResolver(["93.184.216.34"])
@@ -243,6 +265,7 @@ async def test_system_resolver_does_not_bypass_ordinary_private_dns(monkeypatch)
 
 @pytest.mark.asyncio
 async def test_cloudflare_doh_resolver_returns_only_address_answers():
+    """验证 DoH 解析只取 A 与 AAAA 记录，忽略其他类型。"""
     from app.services.settings.model_providers import CloudflareDohProviderResolver
 
     requested_types: list[str] = []
@@ -287,6 +310,7 @@ async def test_cloudflare_doh_resolver_returns_only_address_answers():
 
 @pytest.mark.asyncio
 async def test_pinned_network_backend_connects_to_validated_ip_not_hostname():
+    """验证固定网络后端连接校验过的 IP 而不是主机名。"""
     from app.services.settings.model_providers import PinnedNetworkBackend
 
     class RecordingBackend:
@@ -328,6 +352,7 @@ def _provider_gateway(handler, *, total_timeout=1.0, max_response_bytes=1024 * 1
 
 @pytest.mark.asyncio
 async def test_provider_gateway_rejects_redirect_without_following_location():
+    """验证提供方网关拒绝跳转且不跟随新地址，也不泄露密钥。"""
     requested_urls: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -346,6 +371,7 @@ async def test_provider_gateway_rejects_redirect_without_following_location():
 
 @pytest.mark.asyncio
 async def test_provider_gateway_rejects_response_larger_than_limit():
+    """验证响应超过上限时失败并记录原因。"""
     payload = json.dumps(
         {
             "data": [{"embedding": [0.25] * 1024}],
@@ -367,6 +393,7 @@ async def test_provider_gateway_rejects_response_larger_than_limit():
 
 @pytest.mark.asyncio
 async def test_provider_gateway_applies_total_request_deadline():
+    """验证网关按总超时中断慢响应并记录超时原因。"""
     async def handler(request: httpx.Request) -> httpx.Response:
         await asyncio.sleep(0.05)
         return httpx.Response(

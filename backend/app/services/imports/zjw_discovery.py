@@ -32,6 +32,7 @@ CancelCheck = Callable[[], Awaitable[bool] | bool]
 
 
 class DiscoveryStatus(str, enum.Enum):
+    """卷网列表发现任务的终态枚举。"""
     completed = "completed"
     paused = "paused"
     failed = "failed"
@@ -40,12 +41,14 @@ class DiscoveryStatus(str, enum.Enum):
 
 @dataclass(frozen=True)
 class DiscoveryLimits:
+    """发现任务的页数与详情数量上限。"""
     max_pages: int = 1_000
     max_details: int = 20_000
 
 
 @dataclass(frozen=True)
 class ClassifiedInput:
+    """单行输入的分类结果：原始行、类别、规范化地址与错误信息。"""
     raw_line: str
     category: InputCategory
     canonical_url: str | None
@@ -56,6 +59,7 @@ class ClassifiedInput:
 
 @dataclass(frozen=True)
 class DiscoveredPaper:
+    """发现阶段得到的试卷条目及其来源信息。"""
     source_url: str
     canonical_url: str
     source_external_id: str | None
@@ -65,6 +69,7 @@ class DiscoveredPaper:
 
 @dataclass(frozen=True)
 class DiscoveryResult:
+    """一次列表发现的结果：状态、统计以及发现的试卷与输入分类。"""
     status: DiscoveryStatus
     reason: str | None
     pages_scanned: int

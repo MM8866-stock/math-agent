@@ -26,6 +26,7 @@ _UUID_PATTERN = (
 
 
 def upgrade() -> None:
+    """新建 question_figure_references 表，并把 questions.figures 里的图片引用规范化迁移进该表。"""
     op.create_table(
         "question_figure_references",
         sa.Column(
@@ -95,6 +96,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    """把图片引用回写回 questions.figures 镜像，再删除 question_figure_references 表及其索引。"""
     _normalize_json_mirror()
     op.drop_index(
         "idx_question_figure_references_artifact",

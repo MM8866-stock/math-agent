@@ -44,6 +44,7 @@ metadata_suggestion_status_enum = sa.Enum(
 
 
 def upgrade() -> None:
+    """给 question_drafts、questions 增加内容/元数据状态列并按既有 review_status、classification_status 回填，同时新建 question_metadata_suggestions 表。"""
     bind = op.get_bind()
     content_status_enum.create(bind, checkfirst=True)
     metadata_status_enum.create(bind, checkfirst=True)
@@ -164,6 +165,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    """删除 question_metadata_suggestions 表及其索引，并移除两表新增的状态列。"""
     op.drop_index("idx_metadata_suggestions_created", table_name="question_metadata_suggestions")
     op.drop_index("idx_metadata_suggestions_question_status", table_name="question_metadata_suggestions")
     op.drop_index("idx_metadata_suggestions_draft_status", table_name="question_metadata_suggestions")

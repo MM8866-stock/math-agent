@@ -13,6 +13,7 @@ from app.database import Base
 
 
 class QuestionEmbedding(Base):
+    """题目或候选题的向量：question_id/candidate_id 二选一，按 embedding_version 唯一并建 HNSW 余弦索引。"""
     __tablename__ = "question_embeddings"
     __table_args__ = (
         CheckConstraint(

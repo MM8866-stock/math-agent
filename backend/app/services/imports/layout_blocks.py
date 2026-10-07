@@ -15,12 +15,14 @@ FOOTER = re.compile(r"第\s*\d+\s*页|共\s*\d+\s*页|^\s*[-–]?\s*\d+\s*[-–]
 
 
 def is_text(block: dict) -> bool:
+    """判断块是否为含非空文本的纯文本块（非图片块）。"""
     return not block.get("image") and block.get("kind", "text") == "text" and bool(str(block.get("text") or "").strip())
 
 
 def normalized_rect(page: pymupdf.Page, box) -> list[float]:
     # get_text/get_drawings/get_image_info 返回未旋转、相对可见 CropBox 的坐标。
     # rotation_matrix 同时处理旋转后的平移；不能再手工减一次 cropbox 原点。
+    """把页面坐标按旋转后的显示范围换算成 0-1000 的归一化矩形。"""
     displayed = pymupdf.Rect(box) * page.rotation_matrix
     bounds = page.rect
     return [
@@ -39,6 +41,7 @@ def extract_blocks(
     pdf_bytes: bytes, *, max_blocks: int = MAX_LAYOUT_BLOCKS, max_page_elements: int = 120,
     page_states: list[dict] | None = None,
 ) -> list[dict]:
+    """解析 PDF 各页文本与图形块，生成千分制归一化坐标并按阅读顺序返回。"""
     blocks: list[dict] = []
     with pymupdf.open(stream=pdf_bytes, filetype="pdf") as document:
         if not 1 <= document.page_count <= MAX_PAGES:
@@ -126,6 +129,7 @@ def extract_blocks(
 
 
 def edge_block_ids(blocks: list[dict]) -> set[str]:
+    """返回跨页重复出现的页眉页脚类文本块 ID，供后续剔除。"""
     groups: dict[tuple, list[dict]] = {}
     for block in blocks:
         if not is_text(block):
@@ -144,6 +148,7 @@ def edge_block_ids(blocks: list[dict]) -> set[str]:
 
 
 def is_footer(block: dict) -> bool:
+    """判断文本块是否位于页面上下边缘并匹配页脚文本模式。"""
     rect = block["rect"]
     return is_text(block) and (rect[1] < 60 or rect[3] > 900) and bool(FOOTER.search(block["text"]))
 

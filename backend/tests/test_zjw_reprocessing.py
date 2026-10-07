@@ -1,3 +1,4 @@
+"""重处理计划与全新子任务行为的测试。"""
 import uuid
 from unittest.mock import AsyncMock
 
@@ -12,17 +13,20 @@ from app.utils.errors import BusinessError
 
 @pytest.mark.parametrize("requested", [None, PIPELINE_ZJW_QUESTION])
 def test_zjw_plan_always_fresh(requested):
+    """校验重处理计划总是新建任务而不复用。"""
     assert reprocessing.reprocess_plan({"pipeline_version": PIPELINE_ZJW_QUESTION}, requested, "reparse") == {
         "pipeline_version": PIPELINE_ZJW_QUESTION, "copy_parent_snapshot": False, "freeze_new": True}
 
 
 @pytest.mark.parametrize("parent,requested,mode", [(PIPELINE_ZJW_QUESTION, None, "resplit"), ("legacy_markdown", PIPELINE_ZJW_QUESTION, "reparse"), (PIPELINE_ZJW_QUESTION, "legacy_markdown", "reparse")])
 def test_no_implicit_pipeline_switch(parent, requested, mode):
+    """校验不会隐式切换流水线版本。"""
     with pytest.raises(BusinessError): reprocessing.reprocess_plan({"pipeline_version": parent}, requested, mode)
 
 
 @pytest.mark.asyncio
 async def test_fresh_child_without_pdf_preserves_parent_and_human_content(clean_business_tables, db_session, monkeypatch):
+    """校验无 PDF 的全新子任务保留父任务与人工内容。"""
     db = db_session
     owner = uuid.UUID("00000000-0000-0000-0000-000000000001")
     batch = ImportBatch(created_by=owner, source="zjw", input_payload={})

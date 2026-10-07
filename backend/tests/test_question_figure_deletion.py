@@ -154,6 +154,7 @@ async def _add_reference(db_session, *, question, artifact):
 
 @pytest.mark.asyncio
 async def test_delete_import_removes_figure_used_only_by_target_paper(db_session):
+    """确认删除导入时一并清理仅被目标试卷使用的配图与文件。"""
     _, paper, current = await _paper_with_current_job(
         db_session,
         title="仅目标试卷引用题图",
@@ -195,6 +196,7 @@ async def test_delete_import_removes_figure_used_only_by_target_paper(db_session
 
 @pytest.mark.asyncio
 async def test_delete_non_owner_job_rejects_retained_question_figure(db_session):
+    """确认删除非当前任务时因配图仍被引用而拒绝，保留资源与任务状态。"""
     batch, paper, current = await _paper_with_current_job(
         db_session,
         title="非 owner 历史题图",
@@ -240,6 +242,7 @@ async def test_delete_non_owner_job_rejects_retained_question_figure(db_session)
 async def test_delete_historical_results_is_atomic_when_later_job_is_protected(
     db_session,
 ):
+    """确认后续任务受保护时删除历史结果整体原子失败，不写删除审计。"""
     batch, paper, current = await _paper_with_current_job(
         db_session,
         title="批量历史删除原子性",
@@ -317,6 +320,7 @@ async def test_reference_insert_after_delete_preflight_wins_and_rolls_back_delet
     clean_business_tables,
     monkeypatch,
 ):
+    """确认删除预检后并发插入的配图引用获胜，删除事务回滚。"""
     del clean_business_tables
     async with TestSessionLocal() as setup_session:
         batch, paper, current = await _paper_with_current_job(
@@ -405,6 +409,7 @@ async def test_reference_insert_after_delete_preflight_wins_and_rolls_back_delet
 async def test_artifact_delete_wins_against_concurrent_reference_insert(
     clean_business_tables,
 ):
+    """确认并发引用插入时产物删除获胜，引用不被保留。"""
     del clean_business_tables
     async with TestSessionLocal() as setup_session:
         _, _, current = await _paper_with_current_job(
@@ -454,6 +459,7 @@ async def test_artifact_delete_wins_against_concurrent_reference_insert(
 
 @pytest.mark.asyncio
 async def test_deletion_waits_for_job_before_locking_paper(clean_business_tables):
+    """确认删除先等待任务锁再锁试卷，避免锁顺序反转。"""
     del clean_business_tables
     async with TestSessionLocal() as setup_session:
         _, paper, current = await _paper_with_current_job(
@@ -496,6 +502,7 @@ async def test_deletion_waits_for_job_before_locking_paper(clean_business_tables
 async def test_candidate_mutation_waits_for_job_before_locking_candidate(
     clean_business_tables,
 ):
+    """确认候选修改先等待任务锁再锁候选行。"""
     del clean_business_tables
     async with TestSessionLocal() as setup_session:
         _, _, current = await _paper_with_current_job(
@@ -551,6 +558,7 @@ async def test_candidate_mutation_waits_for_job_before_locking_candidate(
 async def test_reprocess_locks_parent_and_source_jobs_in_uuid_order(
     clean_business_tables,
 ):
+    """确认重跑按 UUID 顺序锁定父任务与来源任务。"""
     del clean_business_tables
     source_id = uuid.UUID(int=1)
     parent_id = uuid.UUID(int=2)
@@ -636,6 +644,7 @@ async def test_delete_import_rechecks_jobs_after_reprocess_child_commits(
     clean_business_tables,
     monkeypatch,
 ):
+    """确认重跑子任务提交后删除流程会重新检查任务集合。"""
     del clean_business_tables
     async with TestSessionLocal() as setup_session:
         batch, paper, parent = await _paper_with_current_job(
@@ -732,6 +741,7 @@ async def test_delete_import_rechecks_duplicate_job_committed_while_waiting_for_
     clean_business_tables,
     monkeypatch,
 ):
+    """确认等待试卷锁期间提交的重复任务会被删除流程重新检查到。"""
     del clean_business_tables
     async with TestSessionLocal() as setup_session:
         _, paper, parent = await _paper_with_current_job(

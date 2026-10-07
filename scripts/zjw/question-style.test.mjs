@@ -1,3 +1,4 @@
+// 用 Playwright 在真实浏览器里校验题目样式表的渲染约束。
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { join } from "node:path";

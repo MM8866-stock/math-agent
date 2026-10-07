@@ -42,6 +42,7 @@ from app.pipeline.mineru_client import MinerUResult
 
 
 def test_missing_version_stays_legacy_and_unknown_version_is_rejected():
+    """确认缺少版本时按旧流水线处理，未知版本被拒绝且不回退。"""
     assert pipeline_version({}) == PIPELINE_LEGACY
     assert pipeline_version({"pipeline_version": PIPELINE_REGION}) == PIPELINE_REGION
     assert uses_legacy_markdown(None) is True
@@ -50,6 +51,7 @@ def test_missing_version_stays_legacy_and_unknown_version_is_rejected():
 
 
 def test_prepare_and_mineru_choose_stages_without_falling_back_to_splitting():
+    """确认准备与 MinerU 阶段各自选路，不退回旧拆分流程。"""
     assert stage_after_prepare({}) is ImportJobStage.mineru
     assert stage_after_prepare({"pipeline_version": PIPELINE_REGION}) is ImportJobStage.locating_questions
     assert stage_after_prepare({"pipeline_version": PIPELINE_MINERU_REGION}) is ImportJobStage.mineru
@@ -60,6 +62,7 @@ def test_prepare_and_mineru_choose_stages_without_falling_back_to_splitting():
 
 
 def test_dispatcher_does_not_send_the_new_pipeline_to_splitting():
+    """确认调度器不会把新流水线送去旧拆分阶段，并对未知版本判失败。"""
     assert next_stage("mineru") == "splitting"
     assert next_stage("mineru", pipeline=PIPELINE_MINERU_REGION) == "locating_questions"
     assert next_stage("awaiting_region_review", pipeline=PIPELINE_MINERU_REGION) == "extracting_questions"
@@ -76,6 +79,7 @@ def test_dispatcher_does_not_send_the_new_pipeline_to_splitting():
 
 
 def test_embedding_reads_the_new_pipeline_from_extraction_not_splitting():
+    """确认嵌入阶段按抽取阶段的产物判断候选是否就绪，而不看旧拆分阶段。"""
     ready = SimpleNamespace(
         stage_inputs={"pipeline_version": PIPELINE_MINERU_REGION},
         stage_states={"extracting_questions": {"status": "succeeded"}},
@@ -89,6 +93,7 @@ def test_embedding_reads_the_new_pipeline_from_extraction_not_splitting():
 
 
 def test_mineru_snapshot_has_no_secret_and_fingerprint_tracks_source_and_config():
+    """确认 MinerU 配置快照不含密钥，指纹随来源与配置变化，配置漂移时拒绝复用。"""
     snapshot = mineru_config_snapshot()
     encoded = json.dumps(snapshot)
     assert settings.MINERU_TOKEN not in encoded
@@ -104,6 +109,7 @@ def test_mineru_snapshot_has_no_secret_and_fingerprint_tracks_source_and_config(
 
 
 def test_same_batch_is_reused_only_when_source_and_fingerprint_match():
+    """确认只有来源与指纹都一致时才复用同一批次，否则判冲突。"""
     state = {
         "batch_id": "batch-1",
         "standard_pdf_checksum": "a" * 64,
@@ -124,6 +130,7 @@ def test_same_batch_is_reused_only_when_source_and_fingerprint_match():
 
 
 def test_region_layout_validation_ignores_bad_formula_text(tmp_path):
+    """确认区域版质量校验忽略公式文本错误，只统计页、内容块与图片。"""
     root = tmp_path / "out"
     (root / "images").mkdir(parents=True)
     (root / "images" / "p1.png").write_bytes(b"png")
@@ -302,6 +309,7 @@ def test_mineru_region_pipeline_is_disabled_by_default():
 
 
 def test_region_layout_rejects_incomplete_structure_without_guessing(tmp_path):
+    """确认结构不完整的区域产物按契约不支持失败，不做猜测补全。"""
     root = tmp_path / "out"
     root.mkdir()
     (root / "full.md").write_text("x", encoding="utf-8")
@@ -323,6 +331,7 @@ def test_region_layout_rejects_incomplete_structure_without_guessing(tmp_path):
 
 
 def test_reprocess_preserves_explicit_pipeline_and_rejects_markdown_resplit():
+    """确认重跑保留显式指定的流水线，并拒绝按 Markdown 重拆的请求。"""
     parent = {
         "pipeline_version": PIPELINE_MINERU_REGION,
         "recognition_mode": "vision_llm",
@@ -351,6 +360,7 @@ def test_reprocess_preserves_explicit_pipeline_and_rejects_markdown_resplit():
 @pytest.mark.asyncio
 async def test_new_pipeline_entry_is_closed_unless_explicitly_enabled(monkeypatch):
     # 显式关闭：本机 .env 可能为验证真实链路而打开入口，用例不该依赖环境取值。
+    """确认新流水线入口在开关关闭前不可用，旧流水线仍可用。"""
     monkeypatch.setattr(settings, "MINERU_REGION_ENABLED", False)
     with pytest.raises(BusinessError, match="尚未开放"):
         await freeze_region_selection(object(), None, version=PIPELINE_MINERU_REGION)
@@ -359,6 +369,7 @@ async def test_new_pipeline_entry_is_closed_unless_explicitly_enabled(monkeypatc
 
 
 def test_require_mineru_snapshot_keeps_historical_budgets(monkeypatch):
+    """确认历史任务的 MinerU 预算不被在线设置覆盖，缺失预算时拒绝改写。"""
     snapshot = mineru_config_snapshot()
     historical = {**snapshot, "max_submits": 2, "max_polls": 4}
     monkeypatch.setattr(settings, "MINERU_MAX_SUBMITS", 9)
@@ -375,6 +386,7 @@ def test_require_mineru_snapshot_keeps_historical_budgets(monkeypatch):
 
 
 def test_select_content_list_rejects_same_priority_duplicates(tmp_path):
+    """确认同优先级存在多个 content_list 时报歧义，嵌套目录中的唯一文件仍可选中。"""
     root = tmp_path / "out"
     (root / "a").mkdir(parents=True)
     (root / "b").mkdir()
@@ -391,6 +403,7 @@ def test_select_content_list_rejects_same_priority_duplicates(tmp_path):
 
 
 def test_question_review_completion_sets_progress_and_keeps_reviewed_state():
+    """确认题目审核完成时写入进度并保留已审核状态，不改动当前结果指针。"""
     from app.tasks.import_pipeline.dispatcher import _record_question_review
 
     class Guard:

@@ -9,6 +9,7 @@ FIXTURE_DIR = Path(__file__).parent / "fixtures" / "zjw"
 
 
 def test_load_fake_collector_report_normalizes_discovered_urls():
+    """校验读取采集器报告并归一化发现的详情链接与受阻输入。"""
     report = load_collector_report(FIXTURE_DIR / "collector" / "export-report.json")
 
     assert report.source == "fake_collector"
@@ -25,6 +26,7 @@ def test_load_fake_collector_report_normalizes_discovered_urls():
 
 
 def test_write_skip_file_normalizes_dedupes_and_ignores_unsupported(tmp_path):
+    """校验跳过文件会归一化、去重并忽略不支持的条目。"""
     target = tmp_path / "skip.txt"
     count = write_skip_file(
         target,

@@ -23,6 +23,7 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
+    """为 reconcile_stale_embeddings 的候选扫描建立 embedding_status='stale' 的部分索引。"""
     op.execute(
         "CREATE INDEX IF NOT EXISTS idx_question_candidates_embedding_stale "
         "ON question_candidates (id) WHERE embedding_status = 'stale'"
@@ -30,4 +31,5 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    """删除该 stale 候选部分索引。"""
     op.execute("DROP INDEX IF EXISTS idx_question_candidates_embedding_stale")

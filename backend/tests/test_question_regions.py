@@ -19,6 +19,7 @@ def _question(key, order, rect, page=1, confidence=0.95, role="question"):
 
 
 def test_invalid_regions_are_kept_but_not_croppable():
+    """校验非法区域被保留但不可裁剪，并给出错误原因。"""
     manifest = parse_region_manifest(
         {
             "schema_version": "question-regions-v1",
@@ -39,6 +40,7 @@ def test_invalid_regions_are_kept_but_not_croppable():
 
 
 def test_overlap_and_low_confidence_are_explicit():
+    """校验重叠与低置信度都被显式标记。"""
     manifest = parse_region_manifest(
         {
             "schema_version": "question-regions-v1",
@@ -55,6 +57,7 @@ def test_overlap_and_low_confidence_are_explicit():
 
 def test_crop_excludes_neighbor_text_and_preserves_part_order():
 
+    """校验裁剪排除相邻题目文本并保持题目顺序。"""
     source = b"""%PDF-1.4
 1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj
 2 0 obj<</Type/Pages/Count 2/Kids[3 0 R 4 0 R]>>endobj
@@ -91,6 +94,7 @@ trailer<</Root 1 0 R>>
 
 
 def test_legacy_pipeline_stays_on_mineru():
+    """校验未声明新流水线的任务仍走 MinerU 阶段。"""
     assert pipeline_version({}) == "legacy_markdown"
     assert stage_after_prepare({}) is ImportJobStage.mineru
     assert stage_after_prepare({"pipeline_version": "region-v1"}) is ImportJobStage.locating_questions

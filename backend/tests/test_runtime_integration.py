@@ -1,3 +1,5 @@
+"""模块职责：后端自动化测试（backend/tests/test_runtime_integration.py）。"""
+
 import builtins
 import importlib
 import inspect
@@ -8,12 +10,14 @@ import pytest
 
 
 def test_app_main_imports_with_active_model_registry_only():
+    """校验应用入口只依赖激活的模型注册表即可导入。"""
     main_module = importlib.import_module("app.main")
 
     assert main_module.app.title
 
 
 def test_celery_runtime_includes_shared_bank_parse_tasks():
+    """校验 Celery 运行配置包含共享题库解析任务。"""
     celery_module = importlib.import_module("app.tasks.celery_app")
 
     assert "app.tasks.parse_tasks" in celery_module.celery_app.conf.include
@@ -22,6 +26,7 @@ def test_celery_runtime_includes_shared_bank_parse_tasks():
 
 
 def test_worker_ready_does_not_import_legacy_task_recovery_service(monkeypatch):
+    """校验 worker ready 阶段不导入遗留任务恢复服务。"""
     celery_module = importlib.import_module("app.tasks.celery_app")
     imported_modules = []
     original_import = builtins.__import__
@@ -49,12 +54,14 @@ def test_worker_ready_does_not_import_legacy_task_recovery_service(monkeypatch):
     ),
 )
 def test_legacy_routes_are_not_registered(path):
+    """校验遗留路由未被注册到应用中。"""
     app = importlib.import_module("app.main").app
     assert path not in app.openapi()["paths"]
 
 
 @pytest.mark.asyncio
 async def test_health_route_remains_available():
+    """校验健康检查路由仍可访问。"""
     app = importlib.import_module("app.main").app
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
@@ -65,6 +72,7 @@ async def test_health_route_remains_available():
 
 
 def test_database_setup_only_skips_connection_operational_errors():
+    """校验数据库初始化只跳过连接类操作错误。"""
     from tests.conftest import setup_database
 
     source = inspect.getsource(setup_database.__wrapped__)
@@ -75,6 +83,7 @@ def test_database_setup_only_skips_connection_operational_errors():
 
 
 def test_database_setup_uses_alembic_on_dedicated_test_database():
+    """校验数据库初始化在专用测试库上使用 alembic。"""
     from tests import conftest
 
     source = inspect.getsource(conftest)

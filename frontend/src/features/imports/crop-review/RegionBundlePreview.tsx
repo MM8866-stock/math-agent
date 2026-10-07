@@ -1,4 +1,7 @@
 // 模块职责：前端业务功能模块（frontend/src/features/imports/crop-review/RegionBundlePreview.tsx）。
+/**
+ * 模块职责：保存版本的材料包预览（逐题图片与 PDF），只展示服务端已生成的内容。
+ */
 
 'use client'
 

@@ -21,6 +21,7 @@ _NON_VECTOR_PURPOSES = ("llm_analyzer", "llm_auditor", "mineru_ocr")
 
 
 def upgrade() -> None:
+    """回填绑定命名空间并加非向量命名空间校验约束，新建 model_binding_fallbacks 表记录降级绑定。"""
     connection = op.get_bind()
 
     # Old rows use a vector-like namespace because the column predates managed
@@ -87,6 +88,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    """删除 model_binding_fallbacks 表与非向量命名空间校验约束。"""
     op.drop_table("model_binding_fallbacks")
     op.drop_constraint(
         "ck_model_bindings_non_vector_namespace",

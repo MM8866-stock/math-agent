@@ -24,6 +24,7 @@ from app.utils.errors import BusinessError, ErrorCode
 
 @dataclass(frozen=True)
 class PdfUploadLimits:
+    """PDF 上传与解析的各类容量上限配置。"""
     max_file_bytes: int
     max_pages: int
     max_render_pixels: int = MAX_RENDER_PIXELS
@@ -36,6 +37,7 @@ class PdfUploadLimits:
     max_layout_input_chars: int = MAX_LAYOUT_INPUT_CHARS
 
     def public(self) -> dict[str, int]:
+        """以字典形式导出各项上限，供接口返回前端。"""
         return asdict(self)
 
 

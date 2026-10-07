@@ -49,6 +49,7 @@ return redis.call('ZREM', KEYS[1], ARGV[1])
 
 @dataclass(frozen=True)
 class SplitPermit(DiagnosticPermit):
+    """一次生产切题许可：持有者令牌、截止时间与租约到期时间。"""
     job_id: uuid.UUID
 
 
@@ -73,6 +74,7 @@ class ProductionSplitLimiter(DiagnosticLimiter):
 
     @classmethod
     def from_settings(cls):
+        """按配置构造生产切题限流器，并校验测试 Redis 不得用于生产。"""
         from app.config import settings
 
         try:
@@ -104,6 +106,7 @@ class ProductionSplitLimiter(DiagnosticLimiter):
             ) from None
 
     def acquire(self, *, job_id, deadline, owner_token=None):
+        """申请生产切题许可，校验截止时间范围并在失败时抛依赖不可用。"""
         _require_uuid(job_id, "job_id")
         if not isinstance(deadline, datetime) or deadline.tzinfo is None:
             raise BusinessError(
@@ -140,6 +143,7 @@ class ProductionSplitLimiter(DiagnosticLimiter):
         )
 
     def refresh(self, permit):
+        """续期已持有的切题许可，返回是否成功。"""
         return bool(
             self._call(
                 _REFRESH,
@@ -149,6 +153,7 @@ class ProductionSplitLimiter(DiagnosticLimiter):
         )
 
     def release(self, permit):
+        """释放切题许可，返回是否成功。"""
         return bool(
             self._call(
                 _RELEASE,

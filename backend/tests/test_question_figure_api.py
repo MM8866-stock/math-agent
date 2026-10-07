@@ -28,6 +28,7 @@ async def test_question_figure_requires_reference_and_serves_image(
     tmp_path,
     monkeypatch,
 ):
+    """校验题图需先有引用才可取图，未引用时返回 404。"""
     storage_root = tmp_path / "storage"
     monkeypatch.setattr(settings, "STORAGE_ROOT", storage_root)
     content = b"\x89PNG\r\n\x1a\nfixture"

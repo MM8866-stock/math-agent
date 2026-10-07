@@ -13,6 +13,7 @@ from app.database import Base
 
 
 class ImportBatchDiscoveryStatus(str, enum.Enum):
+    """导入发现批次的状态枚举：待处理/进行中/暂停/完成/失败/取消。"""
     pending = "pending"
     running = "running"
     paused = "paused"
@@ -30,6 +31,7 @@ class ImportBatchExecutionStatus(str, enum.Enum):
 
 
 class ImportBatch(Base):
+    """一次来源发现批次的统计与租约：记录扫描页数、发现/新建/跳过重复数，用 version 做乐观锁。"""
     __tablename__ = "import_batches"
     __table_args__ = (
         Index("idx_import_batches_execution_status", "execution_status", "updated_at"),

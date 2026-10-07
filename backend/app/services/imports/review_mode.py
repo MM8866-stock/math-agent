@@ -9,6 +9,7 @@ def recognition_requires_human(inputs: object) -> bool:
 
 
 def automatic_review_enabled(job: object) -> bool:
+    """判断任务是否为 MinerU 区域流水线的自动审核模式。"""
     inputs = getattr(job, "stage_inputs", None)
     return (
         isinstance(inputs, dict)

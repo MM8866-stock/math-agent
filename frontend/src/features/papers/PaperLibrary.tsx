@@ -1,4 +1,7 @@
 // 模块职责：前端业务功能模块（frontend/src/features/papers/PaperLibrary.tsx）。
+/**
+ * 模块职责：试卷库列表页，支持搜索、分页、批量选择与批量删除。
+ */
 
 'use client'
 
@@ -35,6 +38,7 @@ interface DeleteOutcome {
   failures: { title: string; reason: string }[]
 }
 
+/** 渲染试卷库：搜索、分页、批量删除与删除结果反馈。 */
 export function PaperLibrary() {
   const currentUser = useCurrentUser()
   const isAdmin = currentUser.role === 'admin'

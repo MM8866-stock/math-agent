@@ -1,0 +1,204 @@
+{
+  "key_current": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+  "key_previous": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8=",
+  "fixed_iv": "AAECAwQFBgcICQoLDA0ODw==",
+  "fixed_timestamp": 1700000000,
+  "encrypt": [
+    {
+      "name": "empty",
+      "plaintext": "",
+      "token": "gAAAAABlU_EAAAECAwQFBgcICQoLDA0OD7eteCFsVWnW2hqrh_bbxWG2kgARxHn5BD1_8db41B-9AjTeFsfNLWkqNE3aSOKVfQ=="
+    },
+    {
+      "name": "headers_empty",
+      "plaintext": "{}",
+      "token": "gAAAAABlU_EAAAECAwQFBgcICQoLDA0ODy_0YibiZlWYdHxWPaxkFULNStt-i8Xqa9HSSvM6FgFHNHfqd0dChaQC-N9WEZfvug=="
+    },
+    {
+      "name": "headers_sorted",
+      "plaintext": "{\"Authorization\": \"Bearer abc\", \"X-Api-Version\": \"2024-01-01\"}",
+      "token": "gAAAAABlU_EAAAECAwQFBgcICQoLDA0OD0kVbeOjE8D89uPVXTehQHbtuob4aExQ5B1wqDIXY2rzjIjW5k4S8SW5JXWpn4CUYk5n_AfTkPw_Y-BGiVelYDf5uc_Ma4eAQFvAc9td3MygI469rRnePBCRyG_87mB3Dg=="
+    },
+    {
+      "name": "api_key",
+      "plaintext": "sk-test-0123456789abcdef",
+      "token": "gAAAAABlU_EAAAECAwQFBgcICQoLDA0OD0bCW7aCgESXJ1kRCek7n-gYIT0cx1CCJ0B2UPZC-TiXLfr0Zp2lNcQHl89MORRg02g552ysTIaII1BIbBcewhM="
+    },
+    {
+      "name": "block_multiple",
+      "plaintext": "aaaaaaaaaaaaaaaa",
+      "token": "gAAAAABlU_EAAAECAwQFBgcICQoLDA0OD34-nCZD9wLYFTBT0W4UyBN2oSzTdADJ35HjQaDEj0Q44X7zhZp45BMWa_jtdM67xwi-Ftex1vvTfYi0XNXsCOs="
+    },
+    {
+      "name": "unicode",
+      "plaintext": "中文值 🙂",
+      "token": "gAAAAABlU_EAAAECAwQFBgcICQoLDA0ODx5re3ESzZcfDuWkSj3gVWMF0xtyT98XO7T7EdEp6m8q0zZvUq0Be0flSS-TgYKh-Q=="
+    }
+  ],
+  "decrypt": [
+    {
+      "name": "current_empty",
+      "plaintext": "",
+      "token": "gAAAAABqw6xHF4Rz3V7MXVuqoZjJ3aOVLa0hxYB0u7HZkKvK0wPtOwjyKjOhtVZeX_WnjBBrb5o2gurkUbvU9q02vfRX3Y_8xA==",
+      "key": "current"
+    },
+    {
+      "name": "current_headers",
+      "plaintext": "{\"X-Legacy\": \"v1\"}",
+      "token": "gAAAAABqw6xHNydS1uzNtbVzRDoQ0JgEqVU911oCXRD3Y8FI6fyzF98WsUHr7GTFULsPNTUV2vyOcxgxz_hEivCE3smKd1_ohv1SyqR2pdEUmHZbP1jgxmI=",
+      "key": "current"
+    },
+    {
+      "name": "previous_headers",
+      "plaintext": "{\"X-Legacy\": \"v1\"}",
+      "token": "gAAAAABqw6xH43jIyYttdpWOeOmrOqsv0GEPlXWSS96xDCBwFCMzkEltqRQxxu1vTWp0ywxOVL2d-bcW4Tk20zOBAaLh4BQbS2H5EP1xSPqybljP0VqJvVo=",
+      "key": "previous"
+    },
+    {
+      "name": "previous_api_key",
+      "plaintext": "sk-legacy-0001",
+      "token": "gAAAAABqw6xHgGpZac39tWIx8s3DH2Bt61szQkft995l6Xd9bt_Qr0-B31njfPHyNCVCONbn5IaEgTk_eKLEaztJ3xVWRMPBMw==",
+      "key": "previous"
+    },
+    {
+      "name": "unicode_plaintext",
+      "plaintext": "中文与 🙂",
+      "token": "gAAAAABqw6xHBYPxf9QhMC1eUcMwNAyHCIyPT_0OWyHMKNDLuGmFgikVvcHPtTdY0XOXTRBMYNzDdwktloDGZP4bDU7vh4BDJw==",
+      "key": "current"
+    }
+  ],
+  "invalid": [
+    {
+      "name": "bad_version",
+      "token": "gQAAAABqw6xHTf8-VfNCpX0opIjPth5pHGaNaoCKhiKKcUi-Ekmnbn4IjTeB6xJeIyOqrbxDt8kWKx5Y34lv4TGg2c4FAtxGlg==",
+      "key": "current"
+    },
+    {
+      "name": "bad_mac",
+      "token": "gAAAAABqw6xHTf8-VfNCpX0opIjPth5pHGaNaoCKhiKKcUi-Ekmnbn4IjTeB6xJeIyOqrbxDt8kWKx5Y34lv4TGg2c4FAtxGaQ==",
+      "key": "current"
+    },
+    {
+      "name": "too_short",
+      "token": "gAAAAABqw6w=",
+      "key": "current"
+    },
+    {
+      "name": "truncated",
+      "token": "gAAAAABqw6xHTf8-VfNCpX0opIjPth5pHGaNaoCKhiKKcUi-Ekmnbn4IjTeB6xJeIyOqrbxDt8kWKx5Y",
+      "key": "current"
+    },
+    {
+      "name": "not_base64",
+      "token": "!!!not base64!!!",
+      "key": "current"
+    },
+    {
+      "name": "empty",
+      "token": "",
+      "key": "current"
+    },
+    {
+      "name": "wrong_key",
+      "token": "gAAAAABqw6xHTf8-VfNCpX0opIjPth5pHGaNaoCKhiKKcUi-Ekmnbn4IjTeB6xJeIyOqrbxDt8kWKx5Y34lv4TGg2c4FAtxGlg==",
+      "key": "previous"
+    }
+  ],
+  "headers": [
+    {
+      "name": "sorted_pair",
+      "plaintext": "{\"Authorization\": \"Bearer abc\", \"X-Api-Version\": \"2024-01-01\"}",
+      "token": "gAAAAABlU_EAAAECAwQFBgcICQoLDA0OD0kVbeOjE8D89uPVXTehQHbtuob4aExQ5B1wqDIXY2rzjIjW5k4S8SW5JXWpn4CUYk5n_AfTkPw_Y-BGiVelYDf5uc_Ma4eAQFvAc9td3MygI469rRnePBCRyG_87mB3Dg==",
+      "expected": {
+        "Authorization": "Bearer abc",
+        "X-Api-Version": "2024-01-01"
+      }
+    },
+    {
+      "name": "single",
+      "plaintext": "{\"X-Legacy\": \"v1\"}",
+      "token": "gAAAAABlU_EAAAECAwQFBgcICQoLDA0OD_G4FZK4X-QrA9Juc07bav-tPJV5bnbrbdTWQDbW0HME03IKQMYLvNDoe8jneN2vyKuXRoQ2zXWIC6ESBwgytmQ=",
+      "expected": {
+        "X-Legacy": "v1"
+      }
+    },
+    {
+      "name": "unicode_name",
+      "plaintext": "{\"X-备注\": \"中文值\"}",
+      "token": "gAAAAABlU_EAAAECAwQFBgcICQoLDA0ODxpdzXoUGG7yTeKb8jIK3McHUCN4L_Cr16tjxffoBCm1aRqjGors_7oHd7VXtb0Rm2NcyLSePUUadsbL7rNHv_Y=",
+      "expected": {
+        "X-备注": "中文值"
+      }
+    },
+    {
+      "name": "not_an_object",
+      "plaintext": "[1, 2, 3]",
+      "token": "gAAAAABlU_EAAAECAwQFBgcICQoLDA0OD4L1qrrWw9PUUG2u9jQtqu1U6niGzpq51bSKJ297f9CBgvrWDGBQLplSl-wL1v-ajg==",
+      "expected": {}
+    },
+    {
+      "name": "mixed_value_types",
+      "plaintext": "{\"X-Null\": null, \"X-Number\": 7, \"X-Text\": \"ok\"}",
+      "token": "gAAAAABlU_EAAAECAwQFBgcICQoLDA0OD7Ci2Gr3hoWM-plHQG_J4ZPM2LbVZ2OmR9oA62S1RTnNJmbU9HDUoiv7Y7_Cs8s8cJICi7yvqqulj-H_H4-hFwN_mlam5LtrFzqNWUok1mTC",
+      "expected": {
+        "X-Text": "ok"
+      }
+    },
+    {
+      "name": "empty_ciphertext",
+      "plaintext": null,
+      "token": "",
+      "expected": {}
+    },
+    {
+      "name": "undecryptable",
+      "plaintext": null,
+      "token": "Z0FBQUFBQnF3NnhIZElpNk8tZXNuWXctTnZJNzFEYjM4QlpqOFByU04wTDNzM0xtWnprMzRZX2EwWVhwRjN4WnBQc3VKbA==",
+      "expected": {}
+    },
+    {
+      "name": "plaintext_not_utf8",
+      "plaintext": null,
+      "token": "gAAAAABqw6xHQ1NLauM7Y3hn170Cw048nQx3zYjNgSYSIoV_bks0g-TMBeWNxXltR3nAgIgwK3i91eifFTC5_p4G-RBbQ19vdw==",
+      "expected": {}
+    },
+    {
+      "name": "from_previous_key",
+      "plaintext": "{\"X-Legacy\": \"v1\"}",
+      "token": "gAAAAABlU_EAAAECAwQFBgcICQoLDA0OD5PyOuTwuV3zJhwx1SfrTGTd1epPxlLnhWtSok_xUiyHyl06RxlBVRt-tq63LpIi90N8s2i4eoP-y6ItrvQ4a0k=",
+      "expected": {
+        "X-Legacy": "v1"
+      }
+    }
+  ],
+  "mask": [
+    {
+      "secret": "sk-test-0123456789abcdef",
+      "masked": "****cdef"
+    },
+    {
+      "secret": "abc",
+      "masked": "****abc"
+    },
+    {
+      "secret": "",
+      "masked": "****"
+    },
+    {
+      "secret": "abcd",
+      "masked": "****abcd"
+    },
+    {
+      "secret": "abcde",
+      "masked": "****bcde"
+    },
+    {
+      "secret": "中文与🙂",
+      "masked": "****中文与🙂"
+    },
+    {
+      "secret": "🙂🙂🙂🙂🙂",
+      "masked": "****🙂🙂🙂🙂"
+    }
+  ]
+}

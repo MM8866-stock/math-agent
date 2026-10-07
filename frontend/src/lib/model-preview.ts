@@ -1,9 +1,13 @@
 // 模块职责：前端共享 API、状态与视图逻辑（frontend/src/lib/model-preview.ts）。
+/**
+ * 模块职责：模型输出预览的安全渲染，负责 Markdown/MathML 净化与资源上限控制。
+ */
 
 import createDOMPurify from 'dompurify'
 import katex from 'katex'
 import { Marked, type Token, type Tokens } from 'marked'
 
+/** 预览渲染的资源上限；调用方只能调小，不会超过内部硬上限。 */
 export interface PreviewLimits {
   maxNodes?: number
   maxDepth?: number
@@ -42,6 +46,7 @@ function safeLink(value: string) {
   } catch { return null }
 }
 
+// 把调用方给的上限夹在硬上限内，非法值一律回落到硬上限。
 function limitsFor(requested: PreviewLimits) {
   return Object.fromEntries(Object.entries(HARD_LIMITS).map(([key, hard]) => {
     const value = requested[key as keyof PreviewLimits]
@@ -50,6 +55,7 @@ function limitsFor(requested: PreviewLimits) {
 }
 
 /** A fresh parser, macro dictionary and sanitizer for every untrusted result. */
+// 每次渲染都新建解析器、宏表与净化器，避免不可信内容之间的状态残留。
 export function renderModelPreview(content: string, requested: PreviewLimits = {}) {
   const fallback = () => ({ html: escapeText(content), fallback: true })
   if (typeof window === 'undefined' || content.length > 65_536) return fallback()

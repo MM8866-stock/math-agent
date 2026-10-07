@@ -258,6 +258,7 @@ def _insert_candidate(connection, job_id, figures):
 
 
 def test_0021_uses_portable_guarded_uuid_validation():
+    """校验 0021 迁移使用可移植的 UUID 校验与 JSON 取键写法。"""
     migration = (
         BACKEND_ROOT / "alembic/versions/0021_question_figure_references.py"
     ).read_text()
@@ -270,6 +271,7 @@ def test_0021_uses_portable_guarded_uuid_validation():
 
 
 def test_0021_backfills_ordered_references_and_normalizes_json_mirror():
+    """校验 0021 回填有序的图片引用并规范化 JSON 镜像。"""
     with _temporary_migration_database("figure_refs_backfill") as (
         alembic_config,
         database_engine,
@@ -359,6 +361,7 @@ def test_0021_backfills_ordered_references_and_normalizes_json_mirror():
 
 
 def test_0021_rejects_every_invalid_existing_reference_shape():
+    """校验 0021 拒绝所有非法的既有引用形状。"""
     with _temporary_migration_database("figure_refs_invalid") as (
         alembic_config,
         database_engine,
@@ -418,6 +421,7 @@ def test_0021_rejects_every_invalid_existing_reference_shape():
 
 
 def test_0021_rejects_candidate_figure_owned_by_another_job():
+    """校验 0021 拒绝属于其他任务的候选图片。"""
     with _temporary_migration_database("candidate_cross_job_figure") as (
         alembic_config,
         database_engine,
@@ -448,6 +452,7 @@ def test_0021_rejects_candidate_figure_owned_by_another_job():
 
 
 def test_0021_downgrade_keeps_normalized_json_and_only_removes_reference_table():
+    """校验 0021 回退只删除引用表，保留已规范化的 JSON。"""
     with _temporary_migration_database("figure_refs_downgrade") as (
         alembic_config,
         database_engine,

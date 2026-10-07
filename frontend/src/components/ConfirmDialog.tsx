@@ -1,4 +1,7 @@
 // 模块职责：前端可复用界面组件（frontend/src/components/ConfirmDialog.tsx）。
+/**
+ * 模块职责：通用二次确认弹窗，用于删除、重试等不可逆操作的确认。
+ */
 
 'use client'
 
@@ -17,6 +20,7 @@ interface ConfirmDialogProps {
   onConfirm: () => void | Promise<void>
 }
 
+/** 渲染通用确认弹窗：支持忙碌态与危险操作配色，Esc 在非忙碌时等同于取消。 */
 export function ConfirmDialog({
   open,
   title,
@@ -30,6 +34,7 @@ export function ConfirmDialog({
 }: ConfirmDialogProps) {
   const titleId = useId()
 
+  // 仅在弹窗打开时监听 Esc 取消；忙碌中不允许关闭，避免中断已提交的请求。
   useEffect(() => {
     if (!open) return
     const handleKeyDown = (event: KeyboardEvent) => {

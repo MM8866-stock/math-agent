@@ -1,0 +1,217 @@
+syntax = "proto3";
+package mathagent.python_capabilities.v1;
+option java_package = "com.mathagent.contracts.pythoncapabilities.v1";
+option java_multiple_files = true;
+
+import "google/protobuf/struct.proto";
+import "google/protobuf/timestamp.proto";
+
+// 方法按事务语义分两类。注意分类看的是**实现是否取锁**，不是「有没有改数据」：
+// GetRecognitionOptions 本身不写库，但它会冻结向量绑定快照并对 model_bindings 做
+// SELECT ... FOR UPDATE，只读事务里会直接报错，因此归在写入一类。
+//   只读：ListImportJobs / GetImportJob / GetImportBatch，走 SET TRANSACTION READ ONLY 会话。
+//   写入：SubmitZjwBatch / CancelImportDiscovery / CancelImportJob / RetryImportJob，
+//         走写会话，由 Python 侧校验原用户身份与对象权限。
+// RetryImportJob 会重新排队并派发，与提交一样属于「响应丢失不得自动重放」的一类。
+// 两类都不接收调用方角色、密钥或通用转发目标；角色只从原 Bearer 令牌解析。
+service PythonCapabilitiesV1 {
+  rpc ListImportJobs(ListImportJobsRequest) returns (ListImportJobsResponse);
+  rpc GetImportJob(JobKey) returns (ImportJobView);
+  rpc GetImportBatch(BatchKey) returns (ZjwBatchView);
+  rpc SubmitZjwBatch(SubmitZjwBatchRequest) returns (ZjwBatchView);
+  rpc CancelImportDiscovery(BatchKey) returns (ZjwBatchView);
+  rpc CancelImportJob(JobKey) returns (ImportJobView);
+  rpc RetryImportJob(JobKey) returns (ImportJobView);
+  rpc GetRecognitionOptions(GetRecognitionOptionsRequest) returns (RecognitionOptions);
+  rpc ReprocessImportJob(ReprocessImportJobRequest) returns (ImportJobView);
+  rpc DeleteImportJob(JobKey) returns (DeletionSummary);
+  rpc GetImportPagePreview(PagePreviewRequest) returns (PagePreview);
+}
+// 按页号渲染原页预览。渲染由 PyMuPDF 完成（Java 没有 PDF 渲染能力），因此只能走 R 转发。
+message PagePreviewRequest {
+  string job_id = 1;
+  int32 page_no = 2;
+  // 可空；给了就必须与当前标准 PDF 摘要一致，否则 VERSION_CONFLICT。
+  optional string source_sha256 = 3;
+}
+// 二进制响应：PNG 字节加媒体类型。**不受 2 MiB 的 JSON 投影上限约束** ——
+// 页面预览图本来就可能更大，用 16 MiB 的传输上限兜底，超限报错而不是截断。
+message PagePreview {
+  bytes content = 1;
+  string media_type = 2;
+}
+// 管理员删除整条导入记录及其重跑子任务与关联文件。计数按类分开，便于前端如实展示。
+message DeletionSummary {
+  int64 deleted_papers = 1;
+  int64 deleted_jobs = 2;
+  int64 deleted_artifacts = 3;
+  int64 deleted_candidates = 4;
+  int64 deleted_questions = 5;
+  int64 retained_questions = 6;
+  int64 deleted_files = 7;
+}
+// 重处理：管理员按指定模式新建一个子任务并派发。**非幂等**，响应丢失不得自动重放。
+message ReprocessImportJobRequest {
+  string job_id = 1;
+  string mode = 2;
+  optional string source_job_id = 3;
+  optional string markdown_artifact_id = 4;
+  optional string pipeline_version = 5;
+}
+message GetRecognitionOptionsRequest {}
+// 导入界面用：每条逐题识别路径是否可用、会用哪个模型、缺什么。
+message RecognitionModeOption {
+  string value = 1;
+  string label = 2;
+  bool available = 3;
+  NullableString reason = 4;
+  NullableString model_name = 5;
+  bool shared = 6;
+}
+message RecognitionBinding {
+  bool available = 1;
+  NullableString reason = 2;
+  NullableString model_name = 3;
+  bool shared = 4;
+}
+message PdfUploadLimits {
+  int64 max_file_bytes = 1;
+  int64 max_pages = 2;
+  int64 max_render_pixels = 3;
+  int64 crop_dpi = 4;
+  int64 page_preview_dpi = 5;
+  int64 max_asset_bytes = 6;
+  int64 max_question_image_bytes = 7;
+  int64 max_questions = 8;
+  int64 max_layout_blocks = 9;
+  // 绑定的 max_input_chars 更小时会被收紧，因此可能低于常量。
+  int64 max_layout_input_chars = 10;
+}
+message ZjwQuestionOption {
+  string pipeline_version = 1;
+  string recognition_mode = 2;
+  bool available = 3;
+  NullableString reason = 4;
+  NullableString model_name = 5;
+  bool cookie_available = 6;
+}
+message MineruRegionOption {
+  string pipeline_version = 1;
+  string recognition_mode = 2;
+  string review_policy = 3;
+  bool enabled = 4;
+  bool configured = 5;
+  bool available = 6;
+  NullableString reason = 7;
+}
+message RecognitionEvaluationOption {
+  bool enabled = 1;
+  bool available = 2;
+  NullableString reason = 3;
+  NullableString a_model_name = 4;
+  NullableString b_model_name = 5;
+}
+message RecognitionOptions {
+  PdfUploadLimits pdf_upload_limits = 1;
+  RecognitionBinding layout = 2;
+  repeated RecognitionModeOption modes = 3;
+  NullableString default_mode = 4;
+  ZjwQuestionOption zjw_question = 5;
+  MineruRegionOption mineru_region = 6;
+  RecognitionEvaluationOption recognition_evaluation = 7;
+}
+// 组卷网批次提交。字段与 HTTP 的 ZjwBatchRequest 一一对应，默认值也一致；
+// 需要默认值（而非 proto3 零值）的字段声明 optional，未设置时才套用 HTTP 的默认。
+// 这是**非幂等**入口：客户端在响应丢失后不得自动重放，重放会创建第二个批次。
+message SubmitZjwBatchRequest {
+  repeated string urls = 1;
+  optional string subject = 2;
+  optional bool auto_paginate = 3;
+  optional int32 max_pages = 4;
+  optional int32 max_new_papers = 5;
+  optional int32 request_interval_min_seconds = 6;
+  optional int32 request_interval_max_seconds = 7;
+  optional string recognition_mode = 8;
+  optional string pipeline_version = 9;
+  optional string review_mode = 10;
+  optional string source_edition = 11;
+}
+message JobKey { string job_id = 1; }
+message BatchKey { string batch_id = 1; }
+// 组卷网发现批次的当前状态与计数，对应 HTTP 的 ZjwBatchResponse。
+// 除 reason 外每个字段都必有：计数为 0 与「未知」不是一回事，不用 optional 混同。
+message ZjwBatchView {
+  string batch_id = 1;
+  string status = 2;
+  int64 scanned_pages = 3;
+  int64 discovered = 4;
+  int64 new = 5;
+  int64 skipped = 6;
+  int64 restricted = 7;
+  NullableString reason = 8;
+  bool cancel_requested = 9;
+  string polling_url = 10;
+  bool dispatch_pending = 11;
+  // 两阶段串行导入的执行态：HTTP 与 RPC 共用同一份投影，缺了前端轮询就会少字段。
+  string execution_status = 12;
+  NullableTimestamp started_at = 13;
+  NullableTimestamp paused_at = 14;
+  NullableTimestamp completed_at = 15;
+  JsonValue execution_error = 16;
+}
+message ListImportJobsRequest {
+  optional string status = 1;
+  optional string source = 2;
+  optional string title = 3;
+  optional int32 page = 4;
+  optional int32 page_size = 5;
+}
+message NullableString {
+  oneof state { string value = 1; google.protobuf.NullValue null_value = 2; }
+}
+message NullableTimestamp {
+  oneof state { google.protobuf.Timestamp value = 1; google.protobuf.NullValue null_value = 2; }
+}
+// Bounded JSON transition. Value is used only when no integer would lose precision.
+// Otherwise the entire value uses canonical UTF-8 JSON (never converted to double).
+// Max depth 32, 10000 nodes, 256 KiB; no NaN/Infinity or duplicate object keys.
+message JsonValue {
+  oneof encoding { google.protobuf.Value value = 1; bytes canonical_json = 2; }
+}
+message ImportJobView {
+  optional string id = 1;
+  NullableString batch_id = 2;
+  optional string paper_id = 3;
+  optional string paper_title = 4;
+  NullableString source = 5;
+  optional string status = 6;
+  NullableString stage = 7;
+  optional double progress = 8;
+  NullableString error_code = 9;
+  NullableTimestamp created_at = 10;
+  NullableTimestamp started_at = 11;
+  NullableTimestamp finished_at = 12;
+  optional int64 retry_count = 13;
+  optional bool cancel_requested = 14;
+  JsonValue stage_states = 15;
+  NullableString recognition_mode = 16;
+  optional string pipeline_version = 17;
+  optional string review_mode = 18;
+  NullableString source_edition = 19;
+  optional bool recognition_evaluation = 20;
+}
+message ImportJobs { repeated ImportJobView values = 1; }
+message ListImportJobsResponse {
+  ImportJobs items = 1;
+  optional int64 total = 2;
+  optional int32 page = 3;
+  optional int32 page_size = 4;
+}
+// Trailer mathagent-error-bin; no http_status. Transport must match code matrix.
+message BusinessErrorDetail {
+  uint32 version = 1;
+  string code = 2;
+  string message = 3;
+  JsonValue details = 4;
+  NullableString request_id = 5;
+}

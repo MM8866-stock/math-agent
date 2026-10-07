@@ -7,11 +7,13 @@ from app.utils.errors import BusinessError, ErrorCode
 
 
 def assert_version(paper: Paper, version: int) -> None:
+    """校验试卷版本号，不一致时抛版本冲突。"""
     if paper.version != version:
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "Paper version conflict")
 
 
 async def update_paper(db, *, paper: Paper, values: dict, identity: Identity) -> Paper:
+    """更新试卷字段并记录变更审计，返回更新后的试卷。"""
     changes = {}
     for field, value in values.items():
         old_value = getattr(paper, field)

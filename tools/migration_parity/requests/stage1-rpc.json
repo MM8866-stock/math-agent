@@ -1,0 +1,100 @@
+{
+  "schema_version": 1,
+  "contract_revision": "stage1-rpc-v1",
+  "fixture_set": "stage1-rpc-v1",
+  "dependency_profile": "none-v1",
+  "cases": [
+    {
+      "case_id": "R-import-list-001", "unit": "R", "capability_ids": ["import-list"], "coverage_class": "delegated_python",
+      "description": "imports-01: 共享任务可见性、DESC(created_at)+ASC(id) 排序与另一用户私有任务排除",
+      "isolation": "fresh_fixture", "limitations": [],
+      "request": {"method": "GET", "path": "/api/v1/imports", "query": {}, "headers": {"Accept": "application/json"}, "identity": "user"},
+      "expect": {
+        "status": 200,
+        "json_paths": {
+          "$.total": 2, "$.page": 1, "$.page_size": 20,
+          "$.items[0].id": "50000000-0000-0000-0000-000000000001",
+          "$.items[0].batch_id": "60000000-0000-0000-0000-000000000001",
+          "$.items[0].paper_id": "70000000-0000-0000-0000-000000000001",
+          "$.items[0].paper_title": "S1-05 RPC 只读甲",
+          "$.items[0].source": "local_upload",
+          "$.items[0].status": "succeeded",
+          "$.items[0].stage": "embedding",
+          "$.items[0].progress": 1.0,
+          "$.items[0].error_code": null,
+          "$.items[0].created_at": "2026-02-01T00:00:00+00:00",
+          "$.items[0].started_at": "2026-02-01T00:01:00+00:00",
+          "$.items[0].finished_at": "2026-02-01T00:02:00+00:00",
+          "$.items[0].retry_count": 0,
+          "$.items[0].cancel_requested": false,
+          "$.items[0].stage_states": {},
+          "$.items[0].recognition_mode": null,
+          "$.items[0].pipeline_version": "legacy_markdown",
+          "$.items[0].review_mode": "manual",
+          "$.items[0].source_edition": null,
+          "$.items[1].id": "50000000-0000-0000-0000-000000000002",
+          "$.items[1].batch_id": "60000000-0000-0000-0000-000000000001",
+          "$.items[1].paper_id": "70000000-0000-0000-0000-000000000002",
+          "$.items[1].paper_title": "S1-05 RPC 只读乙",
+          "$.items[1].source": "local_upload",
+          "$.items[1].status": "failed",
+          "$.items[1].stage": null,
+          "$.items[1].progress": 0.5,
+          "$.items[1].error_code": "ZJW_PARSE_FAILED",
+          "$.items[1].created_at": "2026-02-01T00:00:00+00:00",
+          "$.items[1].started_at": "2026-02-01T00:00:30+00:00",
+          "$.items[1].finished_at": null,
+          "$.items[1].retry_count": 2,
+          "$.items[1].cancel_requested": false,
+          "$.items[1].stage_states": {"ocr": {"status": "failed"}},
+          "$.items[1].recognition_mode": "mineru_ocr",
+          "$.items[1].pipeline_version": "legacy_markdown",
+          "$.items[1].review_mode": "manual",
+          "$.items[1].source_edition": "2026-01"
+        },
+        "assertions": [
+          {"op": "length", "path": "$.items", "value": 2},
+          {"op": "absent", "path": "$.error"}
+        ]
+      },
+      "compare": {"mode": "json", "header_names": ["content-type"], "ignore_paths": [], "allow_extra_paths": []}
+    },
+    {
+      "case_id": "R-import-detail-001", "unit": "R", "capability_ids": ["import-detail"], "coverage_class": "delegated_python",
+      "description": "imports-02: 终态失败任务详情保留 error_code 与 nullable 时间/source_edition",
+      "isolation": "fresh_fixture", "limitations": [],
+      "request": {"method": "GET", "path": "/api/v1/imports/50000000-0000-0000-0000-000000000002", "query": {}, "headers": {"Accept": "application/json"}, "identity": "admin"},
+      "expect": {
+        "status": 200,
+        "json_paths": {
+          "$.id": "50000000-0000-0000-0000-000000000002",
+          "$.batch_id": "60000000-0000-0000-0000-000000000001",
+          "$.paper_id": "70000000-0000-0000-0000-000000000002",
+          "$.paper_title": "S1-05 RPC 只读乙",
+          "$.source": "local_upload",
+          "$.status": "failed",
+          "$.stage": null,
+          "$.progress": 0.5,
+          "$.error_code": "ZJW_PARSE_FAILED",
+          "$.created_at": "2026-02-01T00:00:00+00:00",
+          "$.started_at": "2026-02-01T00:00:30+00:00",
+          "$.finished_at": null,
+          "$.retry_count": 2,
+          "$.cancel_requested": false,
+          "$.stage_states": {"ocr": {"status": "failed"}},
+          "$.recognition_mode": "mineru_ocr",
+          "$.pipeline_version": "legacy_markdown",
+          "$.review_mode": "manual",
+          "$.source_edition": "2026-01"
+        },
+        "assertions": [
+          {"op": "type", "path": "$.stage", "value": "null"},
+          {"op": "type", "path": "$.finished_at", "value": "null"},
+          {"op": "uuid", "path": "$.id"},
+          {"op": "iso8601", "path": "$.created_at"}
+        ]
+      },
+      "compare": {"mode": "json", "header_names": ["content-type"], "ignore_paths": [], "allow_extra_paths": []}
+    }
+  ]
+}

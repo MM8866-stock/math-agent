@@ -17,6 +17,7 @@ depends_on = None
 
 
 def upgrade() -> None:
+    """新建 zjw_import_url_inputs、zjw_source_papers/questions、zjw_paper_renders、zjw_split_runs、zjw_question_draft_links 六张表及其索引，并给 import_batches 增加列。"""
     op.add_column(
         "import_batches",
         sa.Column(
@@ -530,6 +531,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    """逆序删除上述 zjw 表、索引与外键，并移除 import_batches 新增列。"""
     op.drop_table("zjw_question_draft_links")
     op.drop_constraint(
         "fk_zjw_source_questions_current_split_run_id",

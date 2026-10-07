@@ -1,4 +1,7 @@
 // 模块职责：前端业务功能模块（frontend/src/features/papers/ProcessingHistory.tsx）。
+/**
+ * 模块职责：试卷的处理历史列表，含删除历史结果的入口。
+ */
 
 import type { ProcessingHistoryDto } from '@/lib/api'
 import { toStatusView } from '@/lib/view-models/status'
@@ -11,6 +14,7 @@ interface ProcessingHistoryProps {
   onDelete: (item: ProcessingHistoryDto) => void
 }
 
+/** 渲染处理历史；无记录时给空状态，只有非当前结果才允许删除。 */
 export function ProcessingHistory({ items, deletingId, canDelete, onDelete }: ProcessingHistoryProps) {
   if (items.length === 0) {
     return <p className="rounded-lg bg-slate-50 px-4 py-8 text-center text-sm text-slate-500">暂无处理记录</p>

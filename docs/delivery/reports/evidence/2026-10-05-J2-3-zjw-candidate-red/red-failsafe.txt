@@ -1,0 +1,56 @@
+-------------------------------------------------------------------------------
+Test set: com.mathagent.backend.application.ZjwCandidateReviewIT
+-------------------------------------------------------------------------------
+Tests run: 4, Failures: 4, Errors: 0, Skipped: 0, Time elapsed: 2.300 s <<< FAILURE! -- in com.mathagent.backend.application.ZjwCandidateReviewIT
+com.mathagent.backend.application.ZjwCandidateReviewIT.zjwCandidateCanBeLinkedToADuplicate -- Time elapsed: 1.912 s <<< FAILURE!
+org.opentest4j.AssertionFailedError: {"error":{"code":"DRAFT_NOT_PUBLISHABLE","message":"MinerU duplicate linking is not implemented in this slice","request_id":null}} ==> expected: <200> but was: <422>
+	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
+	at org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
+	at org.junit.jupiter.api.AssertEquals.failNotEqual(AssertEquals.java:197)
+	at org.junit.jupiter.api.AssertEquals.assertEquals(AssertEquals.java:150)
+	at org.junit.jupiter.api.Assertions.assertEquals(Assertions.java:563)
+	at com.mathagent.backend.application.ZjwCandidateReviewIT.send(ZjwCandidateReviewIT.java:104)
+	at com.mathagent.backend.application.ZjwCandidateReviewIT.zjwCandidateCanBeLinkedToADuplicate(ZjwCandidateReviewIT.java:63)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:580)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
+
+com.mathagent.backend.application.ZjwCandidateReviewIT.zjwCandidateCanBeRejected -- Time elapsed: 0.058 s <<< FAILURE!
+org.opentest4j.AssertionFailedError: {"error":{"code":"DRAFT_NOT_PUBLISHABLE","message":"MinerU candidate rejection is not implemented in this slice","request_id":null}} ==> expected: <200> but was: <422>
+	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
+	at org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
+	at org.junit.jupiter.api.AssertEquals.failNotEqual(AssertEquals.java:197)
+	at org.junit.jupiter.api.AssertEquals.assertEquals(AssertEquals.java:150)
+	at org.junit.jupiter.api.Assertions.assertEquals(Assertions.java:563)
+	at com.mathagent.backend.application.ZjwCandidateReviewIT.send(ZjwCandidateReviewIT.java:104)
+	at com.mathagent.backend.application.ZjwCandidateReviewIT.zjwCandidateCanBeRejected(ZjwCandidateReviewIT.java:50)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:580)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
+
+com.mathagent.backend.application.ZjwCandidateReviewIT.zjwCandidateCanBeEdited -- Time elapsed: 0.028 s <<< FAILURE!
+org.opentest4j.AssertionFailedError: {"error":{"code":"DRAFT_NOT_PUBLISHABLE","message":"MinerU candidate editing is not implemented in this slice","request_id":null}} ==> expected: <200> but was: <422>
+	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
+	at org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
+	at org.junit.jupiter.api.AssertEquals.failNotEqual(AssertEquals.java:197)
+	at org.junit.jupiter.api.AssertEquals.assertEquals(AssertEquals.java:150)
+	at org.junit.jupiter.api.Assertions.assertEquals(Assertions.java:563)
+	at com.mathagent.backend.application.ZjwCandidateReviewIT.send(ZjwCandidateReviewIT.java:104)
+	at com.mathagent.backend.application.ZjwCandidateReviewIT.zjwCandidateCanBeEdited(ZjwCandidateReviewIT.java:36)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:580)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
+
+com.mathagent.backend.application.ZjwCandidateReviewIT.zjwCandidateCanBeApproved -- Time elapsed: 0.040 s <<< FAILURE!
+org.opentest4j.AssertionFailedError: {"error":{"code":"DRAFT_NOT_PUBLISHABLE","message":"MinerU candidate approval is not implemented in this slice","request_id":null}} ==> expected: <200> but was: <422>
+	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
+	at org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
+	at org.junit.jupiter.api.AssertEquals.failNotEqual(AssertEquals.java:197)
+	at org.junit.jupiter.api.AssertEquals.assertEquals(AssertEquals.java:150)
+	at org.junit.jupiter.api.Assertions.assertEquals(Assertions.java:563)
+	at com.mathagent.backend.application.ZjwCandidateReviewIT.send(ZjwCandidateReviewIT.java:104)
+	at com.mathagent.backend.application.ZjwCandidateReviewIT.zjwCandidateCanBeApproved(ZjwCandidateReviewIT.java:81)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:580)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
+

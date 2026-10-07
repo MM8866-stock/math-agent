@@ -125,6 +125,7 @@ class ModelDiscoveryService:
         diagnostic_limiter: DiagnosticLimiter | None,
         client_ip: str | None,
     ) -> ModelDiscoveryDto:
+        """发现提供方可用模型：命中缓存直接返回，否则加锁拉取并带兜底。"""
         snapshot = await _load_provider_snapshot(db, provider_id)
         key = self._key(snapshot)
         now = self._now()

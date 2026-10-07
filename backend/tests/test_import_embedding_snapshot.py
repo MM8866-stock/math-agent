@@ -1,3 +1,5 @@
+"""模块职责：后端自动化测试（backend/tests/test_import_embedding_snapshot.py）。"""
+
 from __future__ import annotations
 
 import uuid
@@ -47,6 +49,7 @@ USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 
 @pytest.fixture(autouse=True)
 def model_secret_key(monkeypatch, clean_business_tables):
+    """为每个测试注入随机 MODEL_SECRET_ENCRYPTION_KEY，供密钥加解密用例使用。"""
     monkeypatch.setattr(settings, "MODEL_SECRET_ENCRYPTION_KEY", Fernet.generate_key().decode())
     from app.services.imports import submission
     monkeypatch.setattr(submission, "require_active_split_model", AsyncMock())
@@ -54,6 +57,7 @@ def model_secret_key(monkeypatch, clean_business_tables):
 
 @pytest.mark.asyncio
 async def test_local_import_job_freezes_active_embedding_snapshot(db_session):
+    """确认本地 PDF 导入任务把活跃嵌入绑定的版本与限额冻结进快照且不写入密钥。"""
     binding = await _seed_active_binding(db_session, version="embedding-v1")
     upload = StoredUpload(
         storage_key="uploads/paper.pdf",
@@ -91,6 +95,7 @@ async def test_local_import_job_freezes_active_embedding_snapshot(db_session):
 
 @pytest.mark.asyncio
 async def test_freezing_rejects_quarantined_namespace_with_stable_error(db_session):
+    """确认活跃绑定处于隔离命名空间时冻结快照抛出 EMBEDDING_NAMESPACE_QUARANTINED 且标记不可重试。"""
     binding = await _seed_active_binding(db_session, version="embedding-quarantined")
     binding.embedding_namespace_state = "quarantined"
     await db_session.flush()
@@ -135,6 +140,7 @@ async def test_zjw_job_freezes_embedding_only_at_execution(db_session):
 
 @pytest.mark.asyncio
 async def test_new_import_uses_latest_provider_revision_without_secret_snapshot(db_session):
+    """确认新建导入任务绑定最新 provider 修订版本，且快照中不含密钥与 URL 字段。"""
     binding = await _seed_active_binding(db_session, version="embedding-v1")
     identity = Identity(user_id=USER_ID, role=UserRole.admin)
     first = await persist_local_pdf_submission(
@@ -183,6 +189,7 @@ async def test_new_import_uses_latest_provider_revision_without_secret_snapshot(
 async def test_failed_key_replacement_keeps_embedding_jobs_on_verified_revisions(
     db_session,
 ):
+    """确认密钥替换探测失败时 provider 与修订回退到已验证密钥，新任务仍冻结在已验证修订上。"""
     binding = await _seed_active_binding(db_session, version="embedding-v1")
     identity = Identity(user_id=USER_ID, role=UserRole.admin)
     first = await persist_local_pdf_submission(
@@ -285,6 +292,7 @@ async def test_provider_write_rewraps_historical_snapshot_revisions(
     replacement_payload,
     expected_current_secret,
 ):
+    """确认更新 provider 会按当前加密密钥重包被快照引用的历史修订，当前修订写入请求指定的密钥。"""
     await db_session.execute(delete(ImportBatch))
     await db_session.execute(delete(Paper))
     await db_session.execute(delete(File))
@@ -349,6 +357,7 @@ async def test_replacing_previous_key_keeps_new_provider_key_and_rewraps_history
     db_session,
     monkeypatch,
 ):
+    """确认替换密钥后 provider 与历史修订各自可解出正确密钥，掩码随新密钥更新。"""
     await db_session.execute(delete(ImportBatch))
     await db_session.execute(delete(Paper))
     await db_session.execute(delete(File))
@@ -420,6 +429,7 @@ async def test_replacing_previous_key_keeps_new_provider_key_and_rewraps_history
 
 @pytest.mark.asyncio
 async def test_import_job_creation_requires_active_embedding_binding(db_session):
+    """确认缺少活跃嵌入绑定时创建导入任务被拒为 MODEL_NOT_CONFIGURED（422）且不落库。"""
     upload = StoredUpload(
         storage_key="uploads/paper.pdf",
         staging_name="paper.staging",
@@ -445,6 +455,7 @@ async def test_import_job_creation_requires_active_embedding_binding(db_session)
 
 @pytest.mark.asyncio
 async def test_local_duplicate_job_reuses_original_embedding_snapshot(db_session):
+    """确认本地重复导入任务复用原始任务的嵌入绑定快照。"""
     await _seed_active_binding(db_session, version="embedding-v1")
     upload = StoredUpload(
         storage_key="uploads/paper.pdf",
@@ -519,6 +530,7 @@ async def test_zjw_duplicate_manifest_has_no_job_or_embedding_snapshot(db_sessio
 
 @pytest.mark.asyncio
 async def test_duplicate_without_source_snapshot_remains_terminal_skip(db_session):
+    """确认源任务缺少嵌入快照时重复导入仍终结为 skipped_duplicate 且不补写快照。"""
     binding = await _seed_active_binding(db_session, version="embedding-v1")
     upload = StoredUpload(
         storage_key="uploads/paper.pdf",
@@ -624,6 +636,7 @@ def _upload(filename: str, sha256: str) -> StoredUpload:
 
 class _FailedProviderGateway:
     async def probe(self, *, api_url: str, api_key: str) -> ProviderConnectionProbe:
+        """返回失败的连接探测结果，模拟密钥替换校验不通过。"""
         return ProviderConnectionProbe(
             status="failed",
             latency_ms=1,
@@ -634,6 +647,7 @@ class _FailedProviderGateway:
 
 class _SuccessfulProviderGateway:
     async def probe(self, *, api_url: str, api_key: str) -> ProviderConnectionProbe:
+        """返回成功的连接探测结果，模拟密钥替换校验通过。"""
         return ProviderConnectionProbe(
             status="success",
             latency_ms=1,

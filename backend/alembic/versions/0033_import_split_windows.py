@@ -15,6 +15,7 @@ depends_on = None
 
 
 def upgrade():
+    """新建 import_split_windows 表及其运行中唯一索引，记录不可变的来源绑定切分检查点。"""
     op.create_table(
         "import_split_windows",
         sa.Column("id", UUID(as_uuid=True), primary_key=True),
@@ -90,6 +91,7 @@ def upgrade():
 
 
 def downgrade():
+    """加表锁后删除 import_split_windows 表。"""
     db = op.get_bind()
     db.execute(sa.text("LOCK TABLE import_split_windows IN ACCESS EXCLUSIVE MODE"))
     if db.execute(

@@ -1,3 +1,5 @@
+"""模块职责：后端自动化测试（backend/tests/test_zjw_discovery.py）。"""
+
 import gzip
 
 import httpx
@@ -65,6 +67,7 @@ DETAIL_HTML = """
 
 
 class FakeFetcher:
+    """按 URL 映射返回预置 HTML 的抓取替身，并记录请求顺序。"""
     def __init__(self, pages: dict[str, str]):
         self.pages = pages
         self.calls: list[str] = []
@@ -76,6 +79,7 @@ class FakeFetcher:
 
 @pytest.mark.asyncio
 async def test_mixed_inputs_follow_real_next_links_and_deduplicate_across_inputs_and_pages():
+    """验证混合输入按真实下一页链接翻页，跨输入与跨页去重且只等待一次。"""
     fetcher = FakeFetcher(
         {
             LIST_1: _list_html(
@@ -117,6 +121,7 @@ async def test_mixed_inputs_follow_real_next_links_and_deduplicate_across_inputs
 
 
 def test_mixed_classification_preserves_lines_and_marks_duplicates_invalid_and_tracking():
+    """验证提交文本的逐行分类保留原文，并标出重复、非法与跟踪参数。"""
     raw = (
         f"  {DETAIL_10001}?utm_source=mail#top  \n"
         f"{LIST_1}\n"
@@ -144,17 +149,20 @@ def test_mixed_classification_preserves_lines_and_marks_duplicates_invalid_and_t
     ["jwt", "id_token", "ACCESS-TOKEN", "refresh_token", "api_key", "key", "secret", "signature", "Auth"],
 )
 def test_sensitive_query_credentials_are_rejected_in_all_variants(key):
+    """验证查询串里各种敏感凭据参数名一律被拒绝。"""
     with pytest.raises(ValueError):
         normalize_url(f"{DETAIL_10001}?{key}=credential&page=2")
 
 
 def test_query_whitelist_drops_unknown_values_but_keeps_business_pagination():
+    """验证查询白名单丢弃未知参数，但保留分页与业务参数。"""
     assert normalize_url(f"{LIST_1}&page=2&type=mock&unknown=drop") == (
         "https://zujuan.xkw.com/gzsx/shijuan/?page=1&page=2&type=mock"
     )
 
 
 def test_fingerprint_ignores_dynamic_text_when_links_and_pagination_are_stable():
+    """验证链接与分页稳定时，页面动态文本不影响指纹。"""
     first = parse_list_page(
         _list_html(
             (DETAIL_10001, "试卷"), next_href="?page=2", marker="10:00", structure_key="same"
@@ -171,11 +179,13 @@ def test_fingerprint_ignores_dynamic_text_when_links_and_pagination_are_stable()
 
 
 class SequencedResolver:
+    """按调用次序依次返回预置解析结果的解析器替身。"""
     def __init__(self, batches):
         self.batches = batches
         self.calls = 0
 
     async def resolve(self, hostname, port):
+        """返回下一批预置地址，并累计调用次数。"""
         result = self.batches[self.calls]
         self.calls += 1
         return tuple(result)
@@ -183,6 +193,7 @@ class SequencedResolver:
 
 @pytest.mark.asyncio
 async def test_safe_fetcher_rejects_private_dns_and_rebinding_before_connect():
+    """验证抓取前拒绝私网地址，并在连接前检出 DNS 重绑定。"""
     private = SafeHtmlFetcher(resolver=SequencedResolver([["127.0.0.1"]]))
     with pytest.raises(ValueError):
         await private(LIST_1)
@@ -202,6 +213,7 @@ async def test_safe_fetcher_rejects_private_dns_and_rebinding_before_connect():
 
 
 def test_url_rules_require_https_exact_host_normalize_path_query_and_external_id():
+    """验证 URL 规则要求 https 与精确主机，并规范化路径查询、提取外部编号。"""
     assert normalize_url(
         "HTTPS://ZUJUAN.XKW.COM/gzsx//shijuan/../shijuan/10001p1.html"
         "?b=2&utm_campaign=x&a=1#fragment"
@@ -218,6 +230,7 @@ def test_url_rules_require_https_exact_host_normalize_path_query_and_external_id
 
 
 def test_detail_html_parses_title_and_canonical_url():
+    """验证详情页解析出标题、规范链接与外部编号。"""
     page = parse_detail_page(DETAIL_HTML, REAL_DETAIL_URL + "?utm_source=input")
 
     assert page.source_title == "2026 年上海市高考数学模拟试卷"
@@ -227,6 +240,7 @@ def test_detail_html_parses_title_and_canonical_url():
 
 @pytest.mark.asyncio
 async def test_waits_are_requested_between_pages_using_five_to_ten_second_default(monkeypatch):
+    """验证翻页等待使用 5 到 10 秒的默认随机区间。"""
     fetcher = FakeFetcher(
         {
             LIST_1: _list_html(next_href="?page=2", marker="one"),
@@ -252,6 +266,7 @@ async def test_waits_are_requested_between_pages_using_five_to_ten_second_defaul
 
 @pytest.mark.asyncio
 async def test_three_consecutive_empty_pages_pause_discovery():
+    """验证连续三页无结果时暂停发现并记录原因。"""
     fetcher = FakeFetcher(
         {
             LIST_1: _list_html(next_href="?page=2", marker="one"),
@@ -271,6 +286,7 @@ async def test_three_consecutive_empty_pages_pause_discovery():
 
 @pytest.mark.asyncio
 async def test_repeated_fingerprint_and_next_url_cycle_pause_discovery():
+    """验证页面指纹重复与下一页链接成环都会暂停发现。"""
     repeated = await discover_zjw_urls(
         [LIST_1],
         fetch=FakeFetcher(
@@ -311,6 +327,7 @@ async def test_repeated_fingerprint_and_next_url_cycle_pause_discovery():
     ],
 )
 async def test_restriction_pages_pause_and_increment_restricted_count(body: str, reason: str):
+    """验证验证码、登录失效与限流页面都会暂停发现并累计受限次数。"""
     result = await discover_zjw_urls(
         [LIST_1], fetch=FakeFetcher({LIST_1: body}), sleeper=lambda _: None
     )
@@ -322,6 +339,7 @@ async def test_restriction_pages_pause_and_increment_restricted_count(body: str,
 
 @pytest.mark.asyncio
 async def test_injected_hard_limits_pause_without_running_real_limits():
+    """验证注入的页数与详情数上限生效并暂停，不触发真实限额。"""
     page_limited = await discover_zjw_urls(
         [LIST_1],
         fetch=FakeFetcher(
@@ -357,6 +375,7 @@ async def test_injected_hard_limits_pause_without_running_real_limits():
 
 @pytest.mark.asyncio
 async def test_cancel_flag_is_checked_before_each_page():
+    """验证每页抓取前检查取消标志，取消后不再请求下一页。"""
     checks = 0
 
     async def cancelled() -> bool:
@@ -382,6 +401,7 @@ async def test_cancel_flag_is_checked_before_each_page():
 
 @pytest.mark.asyncio
 async def test_no_next_link_completes_and_auto_paginate_false_stops_after_first_page():
+    """验证无下一页时正常完成，关闭自动翻页时只抓第一页。"""
     completed = await discover_zjw_urls(
         [LIST_1],
         fetch=FakeFetcher({LIST_1: _list_html((DETAIL_10001, "一"))}),
@@ -404,6 +424,7 @@ async def test_no_next_link_completes_and_auto_paginate_false_stops_after_first_
 
 @pytest.mark.asyncio
 async def test_independent_list_inputs_share_global_serial_wait():
+    """验证多个列表输入共用全局串行等待，只等待一次。"""
     fetcher = FakeFetcher(
         {
             LIST_1: _list_html((DETAIL_10001, "一"), marker="one"),
@@ -425,6 +446,7 @@ async def test_independent_list_inputs_share_global_serial_wait():
 
 @pytest.mark.asyncio
 async def test_safe_fetcher_blocks_ssrf_unsafe_redirect_timeout_and_decompression_bomb():
+    """验证抓取器拦截 SSRF、不安全跳转、超时与解压炸弹，且不发送凭据头。"""
     seen_headers: list[httpx.Headers] = []
 
     async def handler(request: httpx.Request) -> httpx.Response:
@@ -460,6 +482,7 @@ async def test_safe_fetcher_blocks_ssrf_unsafe_redirect_timeout_and_decompressio
 
 @pytest.mark.asyncio
 async def test_safe_fetcher_rejects_redirects_without_replaying_cookies():
+    """验证跳转被拒绝，且不会把 cookie 重放到新地址。"""
     second_request_headers: httpx.Headers | None = None
 
     async def handler(request: httpx.Request) -> httpx.Response:

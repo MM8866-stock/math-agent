@@ -1,4 +1,7 @@
 // 模块职责：前端业务功能模块（frontend/src/features/imports/ImportCenter.tsx）。
+/**
+ * 模块职责：导入中心页面，负责列表查询与轮询、详情展示和批量/单个操作的确认流程。
+ */
 
 'use client'
 

@@ -13,6 +13,7 @@ from app.database import Base
 
 
 class QuestionType(str, enum.Enum):
+    """题型枚举：选择/填空/解答/证明/未知。"""
     choice = "choice"
     fill_blank = "fill_blank"
     subjective = "subjective"
@@ -21,11 +22,13 @@ class QuestionType(str, enum.Enum):
 
 
 class QuestionQuality(str, enum.Enum):
+    """题目质量状态枚举：active 正式、provisional 暂定。"""
     active = "active"
     provisional = "provisional"
 
 
 class Question(Base):
+    """共享正式题目：自增题号唯一，题干与答案带全文/三元组索引，version 做乐观锁。"""
     __tablename__ = "questions"
     __table_args__ = (
         Index("idx_questions_content_fingerprint", "content_fingerprint"),

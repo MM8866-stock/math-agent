@@ -105,6 +105,7 @@ async def get_or_create_review_policy(
     *,
     actor: Identity,
 ) -> ReviewPolicy:
+    """读取当前审核策略，不存在时加锁创建默认策略。"""
     current = await _select_current(db)
     if current is not None:
         return current
@@ -167,6 +168,7 @@ async def update_review_policy(
     body: ReviewPolicyUpdate,
     actor: Identity,
 ) -> ReviewPolicy:
+    """按请求内容创建新的审核策略版本。"""
     values = ReviewPolicyValues.model_validate(body.model_dump(exclude={"version"}))
     return await _create_policy_version(
         db,
@@ -183,6 +185,7 @@ async def restore_default_review_policy(
     expected_version: int,
     actor: Identity,
 ) -> ReviewPolicy:
+    """把审核策略恢复为默认值并生成新版本。"""
     return await _create_policy_version(
         db,
         expected_version=expected_version,

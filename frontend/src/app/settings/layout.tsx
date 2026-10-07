@@ -1,9 +1,13 @@
 // 模块职责：前端页面路由与页面布局（frontend/src/app/settings/layout.tsx）。
+/**
+ * 模块职责：系统设置区布局，统一标题与同级导航（审核策略 / 模型服务）。
+ */
 
 import type { ReactNode } from 'react'
 
 import { SettingsSectionNav } from '@/features/settings/SettingsSectionNav'
 
+/** 渲染系统设置区布局：统一标题、同级导航与子页面内容。 */
 export default function SettingsLayout({ children }: { children: ReactNode }) {
   return (
     <main className="mx-auto max-w-7xl space-y-5 p-4 sm:p-6 lg:p-8">

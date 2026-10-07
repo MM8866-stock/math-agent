@@ -1,4 +1,7 @@
 // 模块职责：前端可复用界面组件（frontend/src/components/AppShell.tsx）。
+/**
+ * 模块职责：控制台整体骨架，提供顶部/侧边导航、当前角色标识与页面内容插槽。
+ */
 
 'use client'
 
@@ -32,6 +35,7 @@ interface AppShellProps {
   user?: CurrentUser
 }
 
+/** 渲染控制台外壳：左侧主导航（系统设置仅管理员可见）加右侧页面内容。 */
 export function AppShell({ children, user }: AppShellProps) {
   const pathname = usePathname() || ''
   const detectedUser = useCurrentUser()

@@ -10,6 +10,7 @@ from app.services.imports.stages.prepare_pdf import ImportStageError
 
 
 def leaf(block_id, rect, text="Q1", kind="text", page=1):
+    """构造带页码与坐标的文本或图形块输入。"""
     return {
         "id": block_id, "block_id": block_id, "page_no": page, "rect": rect, "text": text,
         "kind": kind, "image": kind != "text", "column": 0, "zone": 0, "reading_order": 0,
@@ -18,6 +19,7 @@ def leaf(block_id, rect, text="Q1", kind="text", page=1):
 
 
 def labels_for(*rows, questions=None, shared=None):
+    """按行元组构造 v3 标签输入，可指定题目列表与共享材料声明。"""
     return {
         "schema_version": "question-block-labels-v3",
         "questions": questions or [{"question_key": "q0001", "question_no": "1", "section_key": "s1"}],
@@ -30,6 +32,7 @@ def labels_for(*rows, questions=None, shared=None):
 
 
 def test_v3_rejects_coordinates_paths_and_incomplete_coverage():
+    """验证 v3 标签不接受坐标与路径字段，块覆盖不完整时判定无效。"""
     blocks = [leaf("a", [60, 100, 700, 160]), leaf("b", [60, 180, 700, 240], "body")]
     payload = labels_for(("a", "question", "q0001", "question_start", None), ("b", "question", "q0001", "question_body", None))
     assert validate_block_labels(payload, blocks)[3] is None
@@ -47,6 +50,7 @@ def test_v3_rejects_coordinates_paths_and_incomplete_coverage():
 
 
 def test_single_question_is_valid_but_zero_or_all_unknown_is_not():
+    """验证单题标签可转成区域清单，空题目或全部未归属则校验失败。"""
     one = labels_for(("a", "question", "q0001", "question_start", None))
     manifest, _extras = manifest_from_block_labels(one, [leaf("a", [60, 100, 700, 160])])
     assert manifest["schema_version"] == "question-regions-v2"
@@ -60,6 +64,7 @@ def test_single_question_is_valid_but_zero_or_all_unknown_is_not():
 
 
 def test_repeated_numbers_and_subquestions_do_not_invent_owners():
+    """验证跨小节重号与小问不会凭空生成归属，题目按小节各自成条。"""
     blocks = [
         leaf("a", [60, 80, 400, 130], "1."),
         leaf("b", [60, 140, 400, 180], "(1)"),
@@ -81,6 +86,7 @@ def test_repeated_numbers_and_subquestions_do_not_invent_owners():
 
 
 def test_textbook_example_numbers_are_kept_and_not_read_as_missing():
+    """验证教材例题编号原样保留，不被当作缺失或重复编号。"""
     blocks = [
         leaf("a", [60, 80, 400, 130], "例1 求函数的定义域。"),
         leaf("b", [60, 140, 400, 200], "解：由分母不为零得。"),
@@ -105,6 +111,7 @@ def test_textbook_example_numbers_are_kept_and_not_read_as_missing():
 
 
 def test_skipped_question_numbers_are_not_gaps_duplicates_or_merges():
+    """验证跳号只按出现顺序编号，不补空号、不判重复也不合并。"""
     blocks = [
         leaf("a", [60, 80, 400, 130], "1.", page=1),
         leaf("b", [60, 80, 400, 130], "2.", page=2),
@@ -131,6 +138,7 @@ def test_skipped_question_numbers_are_not_gaps_duplicates_or_merges():
 
 
 def test_shared_material_must_be_declared_and_referenced():
+    """验证共享材料必须声明且被题目引用，否则校验失败。"""
     blocks = [leaf("m", [60, 40, 800, 90], "stem"), leaf("a", [60, 120, 400, 180], "1.")]
     dangling = labels_for(
         ("m", "shared_material", "m0001", "material", None),
@@ -151,6 +159,7 @@ def test_shared_material_must_be_declared_and_referenced():
 
 
 def test_v3_input_keeps_empty_figures_and_refuses_to_truncate():
+    """验证 v3 输入保留空文本的图形块，超长时直接报错而不截断。"""
     blocks = [leaf("a", [60, 100, 200, 140], "1."), leaf("g", [80, 150, 160, 210], "", kind="figure")]
     payload = _v3_blocks_payload(blocks, max_chars=5000)
     assert "g" in payload and '"text":""' in payload.replace(" ", "")
@@ -159,6 +168,7 @@ def test_v3_input_keeps_empty_figures_and_refuses_to_truncate():
 
 
 def test_v1_rejects_new_fields_but_accepts_frontend_round_trip_fields():
+    """验证 v1 清单丢弃前端回传字段，但拒绝新增字段与未知版本号。"""
     base = {
         "schema_version": "question-regions-v1",
         "questions": [{
@@ -177,6 +187,7 @@ def test_v1_rejects_new_fields_but_accepts_frontend_round_trip_fields():
 
 
 def test_v2_keeps_extra_parts_and_reviewed_does_not_clear_hard_errors():
+    """验证 v2 保留全部片段，且已复核标记不会清除矩形越界这类硬错误。"""
     parts = [
         {"part_id": f"q0001p{index:02d}", "page_no": 1, "rect": [0, index * 30, 200, index * 30 + 20], "role": "figure", "block_ids": [f"b{index}"], "source": "blocks", "column": 0}
         for index in range(7)
@@ -200,6 +211,7 @@ def test_v2_keeps_extra_parts_and_reviewed_does_not_clear_hard_errors():
 
 
 def test_recompute_uses_manual_geometry_and_preserves_part_ids():
+    """验证重算采用人工修正的几何，保留原有片段编号并标记人工修订来源。"""
     blocks = [leaf("a", [60, 100, 400, 160], "1."), leaf("g", [80, 170, 180, 230], "", kind="figure")]
     payload = labels_for(
         ("a", "question", "q0001", "question_start", None),
@@ -221,6 +233,7 @@ def test_recompute_uses_manual_geometry_and_preserves_part_ids():
 
 
 def test_mineru_image_failure_retries_the_same_binding_and_keeps_figures(monkeypatch):
+    """验证图片标签失败后按同一绑定重试文本标签，图形块仍被保留。"""
     from app.services.imports.layout_config import mineru_layout_config
     from app.services.imports.stages import layout
 
@@ -260,6 +273,7 @@ def test_mineru_image_failure_retries_the_same_binding_and_keeps_figures(monkeyp
 
 
 def test_mineru_label_budget_stops_at_three_without_coordinate_fallback(monkeypatch):
+    """验证标签重试上限为三次，且不会退回坐标或视觉矩形方案。"""
     from app.services.imports.layout_config import mineru_layout_config
     from app.services.imports.stages import layout
 

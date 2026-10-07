@@ -32,6 +32,7 @@ from app.services.imports.recognition import (
 
 
 async def cancel_job(db, *, job_id, identity):
+    """终态任务原样返回。正在等区域审核的任务立即取消；其余运行中任务只记下取消请求，留到阶段边界生效。"""
     job = await db.scalar(select(ImportJob).where(ImportJob.id == job_id).with_for_update())
     if job is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Import job not found")
@@ -52,6 +53,7 @@ async def cancel_job(db, *, job_id, identity):
 
 
 async def retry_job(db, *, job_id, identity):
+    """只重试失败任务，并重新排队。分流已成功时不再重跑候选发布。"""
     job = await db.scalar(select(ImportJob).where(ImportJob.id == job_id).with_for_update())
     if job is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Import job not found")

@@ -1,8 +1,12 @@
 // 模块职责：前端业务功能模块（frontend/src/features/imports/ImportSummary.tsx）。
+/**
+ * 模块职责：导入中心顶部的汇总指标卡，只统计当前页数据。
+ */
 
 import type { ImportJobDto } from '@/lib/api'
 
 
+/** 渲染当前页导入任务的汇总指标（处理中、失败与路由结果计数）。 */
 export function ImportSummary({ jobs }: { jobs: ImportJobDto[] }) {
   const metrics = [
     {
@@ -61,6 +65,7 @@ export function ImportSummary({ jobs }: { jobs: ImportJobDto[] }) {
   )
 }
 
+// 路由阶段的计数写在后端 stage_states.routing 里，缺字段按 0 处理。
 function sumRoutingCount(jobs: ImportJobDto[], key: string) {
   return jobs.reduce((total, job) => {
     const routing = job.stage_states.routing

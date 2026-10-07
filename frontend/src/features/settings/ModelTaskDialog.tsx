@@ -1,4 +1,7 @@
 // 模块职责：前端业务功能模块（frontend/src/features/settings/ModelTaskDialog.tsx）。
+/**
+ * 模块职责：从设置页查看导入任务进度的弹窗。
+ */
 
 'use client'
 
@@ -8,6 +11,7 @@ import { getImport, type ImportJobDto } from '@/lib/api'
 import { toErrorView } from '@/lib/view-models/errors'
 import { JobTimeline } from '@/features/imports/JobTimeline'
 
+/** 渲染任务详情弹窗：加载任务并在打开时接管焦点，关闭后把焦点还给原元素。 */
 export function ModelTaskDialog({ taskId, onClose }: { taskId: string; onClose: () => void }) {
   const [job, setJob] = useState<ImportJobDto | null>(null)
   const [error, setError] = useState<string | null>(null)

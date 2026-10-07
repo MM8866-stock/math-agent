@@ -1,3 +1,5 @@
+# 项目职责：定义完整集成环境的构建参数与服务编排。
+
 name: math-agent
 
 x-backend-build: &backend-build

@@ -1,4 +1,7 @@
 // 模块职责：前端可复用界面组件（frontend/src/components/Pagination.tsx）。
+/**
+ * 模块职责：列表分页控件，负责页码展示与翻页回调。
+ */
 
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 
@@ -11,6 +14,7 @@ interface PaginationProps {
   onPageChange: (page: number) => void
 }
 
+/** 渲染分页条：展示当前页与总数，通过回调切换上一页/下一页。 */
 export function Pagination({
   page,
   pageSize,
@@ -18,6 +22,7 @@ export function Pagination({
   disabled = false,
   onPageChange,
 }: PaginationProps) {
+  // 只有一页时整条分页不渲染，避免在列表底部留下空白占位。
   const pageCount = Math.max(1, Math.ceil(total / pageSize))
   if (total <= pageSize && page === 1) return null
 

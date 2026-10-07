@@ -122,6 +122,7 @@ def _stale_index_definition(connection):
 
 
 def test_0024_declares_expected_revision_chain():
+    """校验 0024 迁移声明了预期的 revision 链与 stale 条件。"""
     migration = (
         BACKEND_ROOT / "alembic/versions/0024_candidate_stale_partial_index.py"
     ).read_text()
@@ -132,6 +133,7 @@ def test_0024_declares_expected_revision_chain():
 
 
 def test_0024_creates_partial_index_and_downgrade_removes_it():
+    """校验 0024 建立 stale 部分索引，回退时删除。"""
     with _temporary_migration_database("candidate_stale_idx") as (
         alembic_config,
         database_engine,

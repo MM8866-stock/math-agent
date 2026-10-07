@@ -70,6 +70,7 @@ class DiagnosticPermit:
 
 @dataclass(frozen=True)
 class BudgetReservation:
+    """一次诊断预算预留：尝试 ID、状态、预留单位与预算日期。"""
     attempt_id: uuid.UUID
     state: DiagnosticAttemptState
     reserved_units: int
@@ -79,6 +80,7 @@ class BudgetReservation:
 
 @dataclass(frozen=True)
 class BudgetSettlement:
+    """预算结算结果：尝试 ID、状态、计费单位与是否幂等。"""
     attempt_id: uuid.UUID
     state: Literal["settled", "unknown"]
     charged_units: int
@@ -143,6 +145,7 @@ def _database_utc_now(db: Session) -> datetime:
 
 
 def configured_budget_limits() -> DiagnosticBudgetLimits:
+    """从配置读取诊断预算上限。"""
     from app.config import settings
 
     return DiagnosticBudgetLimits(
@@ -738,6 +741,7 @@ class DiagnosticLimiter:
 
     @classmethod
     def from_settings(cls) -> "DiagnosticLimiter":
+        """按配置构造诊断限流器，配置非法时抛依赖不可用。"""
         from app.config import settings
 
         try:
@@ -758,6 +762,7 @@ class DiagnosticLimiter:
 
     @property
     def key_prefix(self) -> str:
+        """返回 Redis 键前缀。"""
         return self._prefix
 
     def _now(self) -> datetime:
@@ -803,6 +808,7 @@ class DiagnosticLimiter:
         deadline: datetime,
         owner_token: uuid.UUID | None = None,
     ) -> DiagnosticPermit:
+        """申请诊断许可：校验截止时间与限流后占用并发名额。"""
         _require_uuid(actor_id, "actor_id")
         now = self._now()
         if deadline.tzinfo is None:
@@ -835,6 +841,7 @@ class DiagnosticLimiter:
         )
 
     def refresh(self, permit: DiagnosticPermit) -> bool:
+        """续期诊断许可租约，已过期返回 False。"""
         now = self._now()
         if now >= permit.deadline:
             return False
@@ -851,6 +858,7 @@ class DiagnosticLimiter:
         return bool(int(result))
 
     def release(self, permit: DiagnosticPermit) -> bool:
+        """释放诊断许可，返回是否成功。"""
         result = self._call(
             _PERMIT_RELEASE_SCRIPT,
             [self._key("permits")],
@@ -874,6 +882,7 @@ class DiagnosticLimiter:
             ) from exc
 
     def close(self) -> None:
+        """关闭自有的 Redis 客户端。"""
         if self._owns_client:
             close = getattr(self._client, "close", None)
             if callable(close):

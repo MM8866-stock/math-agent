@@ -14,6 +14,7 @@ from app.database import Base
 
 
 class EmbeddingRebuildStatus(str, enum.Enum):
+    """向量重建任务状态枚举：排队/进行中/失败/取消/可切换/已完成。"""
     queued = "queued"
     running = "running"
     failed = "failed"
@@ -23,6 +24,7 @@ class EmbeddingRebuildStatus(str, enum.Enum):
 
 
 class EmbeddingRebuildJob(Base):
+    """模型绑定切换时的向量重建任务：记录新旧绑定、进度计数与取消标记，两个绑定必须不同。"""
     __tablename__ = "embedding_rebuild_jobs"
     __table_args__ = (
         CheckConstraint(

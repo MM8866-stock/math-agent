@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# 启动本机开发依赖（PostgreSQL / Redis 容器），并初始化后端存储与环境文件。
 set -euo pipefail
 
 ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"

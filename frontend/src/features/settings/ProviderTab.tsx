@@ -1,4 +1,7 @@
 // 模块职责：前端业务功能模块（frontend/src/features/settings/ProviderTab.tsx）。
+/**
+ * 模块职责：服务商列表页签，提供服务商的测试、停用、删除与配置入口。
+ */
 
 'use client'
 
@@ -26,6 +29,7 @@ interface ProviderTabProps {
 // 冲突说明统一一处文案：列表已刷新，管理员需要重新操作。
 const CONFLICT_REFRESH_TEXT = '配置已被其他管理员更新，列表已刷新，请重新操作。'
 
+/** 渲染服务商列表与操作；被用途绑定或受保护的服务商禁止删除。 */
 export function ProviderTab({
   providers,
   boundProviderIds,

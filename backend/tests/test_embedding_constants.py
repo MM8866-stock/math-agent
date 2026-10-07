@@ -10,6 +10,7 @@ BACKEND_ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_embedding_consumers_follow_the_canonical_constants():
+    """通过子进程脚本校验各嵌入消费方使用的常量与规范定义一致。"""
     script = textwrap.dedent(
         """
         import asyncio

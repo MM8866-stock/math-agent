@@ -93,6 +93,7 @@ def _center(image: bytes) -> tuple[int, int, int]:
 
 
 def test_crop_keeps_only_the_requested_color_region():
+    """验证裁剪只保留请求区域的颜色，上下两题各自取到对应色块。"""
     pdf = _colored_pdf()
     _top_pdf, top_images = crop_question(pdf, _manifest()["questions"][0]["parts"])
     _bottom_pdf, bottom_images = crop_question(pdf, _manifest()["questions"][1]["parts"])
@@ -103,6 +104,7 @@ def test_crop_keeps_only_the_requested_color_region():
 
 
 def test_text_chat_payload_is_unchanged_but_images_use_multimodal_content():
+    """验证纯文本对话载荷保持不变，带图片时使用多模态内容结构。"""
     text = _chat_payload("chat_completions", "demo", [{"role": "user", "content": "只返回 JSON"}], 0, 1, 100, "json_object")
     assert text["messages"] == [{"role": "user", "content": "只返回 JSON"}]
     image = _chat_payload(
@@ -119,6 +121,7 @@ def test_text_chat_payload_is_unchanged_but_images_use_multimodal_content():
 
 @pytest.fixture
 def sessions(setup_database):
+    """提供绑定测试库的会话工厂，用例结束后释放引擎。"""
     engine = create_engine(TEST_DB_SYNC_URL, poolclass=NullPool)
     factory = sessionmaker(bind=engine, expire_on_commit=False)
     try:
@@ -233,6 +236,7 @@ def _seed(session, tmp_path, monkeypatch) -> ImportJob:
 
 
 def test_review_waits_for_confirmation_and_rejects_incomplete_warnings(sessions, tmp_path, monkeypatch):
+    """验证定位后等待人工确认，警告未处理完时不允许确认。"""
     with sessions() as session:
         job = _seed(session, tmp_path, monkeypatch)
         run_locating_questions(session, job.id, locator=lambda _pdf: _manifest())
@@ -285,6 +289,7 @@ def test_model_configuration_failure_marks_the_job_failed(sessions, tmp_path, mo
         assert state["error"]["message"] == "题目定位模型尚未启用"
 
 def test_stale_region_save_does_not_overwrite_the_newer_revision(sessions, tmp_path, monkeypatch):
+    """验证过期修订的保存被拒绝，不覆盖更新的版本。"""
     with sessions() as session:
         job = _seed(session, tmp_path, monkeypatch)
         run_locating_questions(session, job.id, locator=lambda _pdf: _manifest())
@@ -297,6 +302,7 @@ def test_stale_region_save_does_not_overwrite_the_newer_revision(sessions, tmp_p
 
 
 def test_confirmed_extraction_publishes_only_after_every_question_succeeds(sessions, tmp_path, monkeypatch):
+    """验证确认后逐题抽取，任一题失败则不落任何候选，重试后可全部成功。"""
     calls: list[str] = []
 
     def extract(question, images, _pdf, mode):
@@ -338,6 +344,7 @@ def _text_pdf() -> bytes:
 
 
 def test_text_blocks_carry_normalized_coordinates():
+    """验证文本块坐标被归一化到千分制并按阅读顺序排列。"""
     blocks = _page_text_blocks(_text_pdf())
     assert [block["text"] for block in blocks] == ["QUESTION-ONE", "QUESTION-TWO"]
     assert all(block["page_no"] == 1 for block in blocks)
@@ -349,6 +356,7 @@ def test_text_blocks_carry_normalized_coordinates():
 
 
 def test_text_layout_groups_blocks_into_valid_regions():
+    """验证文本分块按题聚合成区域，跨页部分识别为续接且清单有效。"""
     blocks = [
         {"id": "p1b1", "page_no": 1, "rect": [50.0, 100.0, 950.0, 200.0], "text": "1."},
         {"id": "p2b1", "page_no": 2, "rect": [50.0, 60.0, 950.0, 160.0], "text": "续"},
@@ -404,6 +412,7 @@ def test_question_bands_cover_options_and_figures_up_to_the_next_question():
 
 
 def test_layout_json_parser_tolerates_code_fences_and_prose():
+    """验证版面 JSON 解析容忍代码围栏与前后说明文字。"""
     from app.services.imports.stages.layout import _loads_object
 
     payload = '{"schema_version":"question-regions-v1","questions":[]}'
@@ -1189,6 +1198,7 @@ def test_candidate_with_figure_references_waits_for_a_real_figure_asset(
 
 
 def test_layout_failure_retains_route_and_real_retryability(sessions, tmp_path, monkeypatch):
+    """验证定位失败时保留路由轨迹，并如实记录是否可重试。"""
     from app.services.imports.stages import layout
     from app.services.imports.stages.prepare_pdf import ImportStageError
 
@@ -1208,6 +1218,7 @@ def test_layout_failure_retains_route_and_real_retryability(sessions, tmp_path, 
 
 @pytest.mark.parametrize("superseded", ["new_attempt", "cancelled", "advanced"])
 def test_late_layout_failure_does_not_overwrite_current_state(sessions, tmp_path, monkeypatch, superseded):
+    """验证迟到的失败不会覆盖已被新尝试、取消或推进的状态。"""
     from copy import deepcopy
     from app.services.imports.stages import layout
 
@@ -1230,6 +1241,7 @@ def test_late_layout_failure_does_not_overwrite_current_state(sessions, tmp_path
 
 
 def test_old_region_save_keeps_legacy_crop_profile(sessions, tmp_path, monkeypatch):
+    """验证旧任务保存区域时沿用历史裁剪配置，未改动题目的裁剪保持不变。"""
     from app.services.imports.layout_config import CROP_PROFILE, LEGACY_CROP_PROFILE
     from app.services.imports.region_review import region_detail
     from app.services.imports.stages.extract import _artifact_bytes
@@ -1262,6 +1274,7 @@ def test_old_region_save_keeps_legacy_crop_profile(sessions, tmp_path, monkeypat
 
 
 def test_unassigned_content_requires_revision_specific_acceptance_even_if_reviewed(sessions, tmp_path, monkeypatch):
+    """验证未归属内容即使已复核也需按当前修订的令牌逐次确认。"""
     with sessions() as session:
         job = _seed(session, tmp_path, monkeypatch)
         run_locating_questions(session, job.id, locator=lambda _pdf: _manifest())
@@ -1286,6 +1299,7 @@ def test_unassigned_content_requires_revision_specific_acceptance_even_if_review
 
 
 def test_owned_content_cut_is_invalid_until_the_saved_frame_is_fixed(sessions, tmp_path, monkeypatch):
+    """验证切到已归属内容的框判为无效，修正裁剪框重新保存后才可确认。"""
     with sessions() as session:
         job = _seed(session, tmp_path, monkeypatch)
         run_locating_questions(session, job.id, locator=lambda _pdf: _manifest())
@@ -1310,6 +1324,7 @@ def test_owned_content_cut_is_invalid_until_the_saved_frame_is_fixed(sessions, t
 
 
 def test_confirmed_region_cannot_be_relocated(sessions, tmp_path, monkeypatch):
+    """验证已确认的区域不能再被重新定位，原输出保持不变。"""
     from copy import deepcopy
     from app.services.imports.stages.prepare_pdf import ImportStageSuperseded
 

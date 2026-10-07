@@ -154,6 +154,7 @@ LlmDraftBody = LlmAnalyzerDraftCreate | LlmAuditorDraftCreate
 
 
 def is_llm_binding_purpose(purpose: str) -> bool:
+    """判断用途是否属于 LLM 绑定用途。"""
     return purpose in LLM_BINDING_PURPOSES
 
 
@@ -354,6 +355,7 @@ def to_llm_binding_response(
     fallback: ModelBindingFallback | None,
     probe_event: AuditEvent | None = None,
 ) -> LlmBindingResponse:
+    """把绑定转换为接口响应，并附带匹配当前配置的最近探测结果。"""
     parameters, prompt_version, output_schema_version = _binding_contract(binding)
     last_probe = None
     if probe_event is not None:
@@ -537,6 +539,7 @@ async def create_llm_binding_draft(
 async def list_llm_binding_purposes(
     db: AsyncSession,
 ) -> list[LlmBindingPurposeResponse]:
+    """按用途返回 LLM 绑定及其用途控制状态。"""
     controls = {
         purpose: await db.get(ModelPurposeControl, purpose, populate_existing=True)
         for purpose in sorted(LLM_BINDING_PURPOSES)
@@ -1589,6 +1592,7 @@ async def test_llm_binding(
     diagnostic_limiter: DiagnosticLimiter | None = None,
     client_ip: str | None = None,
 ) -> LlmBindingResponse:
+    """执行 LLM 绑定诊断测试并记录结果，失败时抛错。"""
     snapshot = await _begin_llm_binding_test(
         db,
         binding_id=binding_id,
@@ -1661,6 +1665,7 @@ def require_matching_llm_binding_test(
     binding: ModelBinding,
     fallback: ModelBindingFallback | None,
 ) -> None:
+    """要求绑定存在针对当前完整配置的成功测试记录，否则抛版本冲突。"""
     evidence = db.scalar(
         select(AuditEvent.evidence)
         .where(

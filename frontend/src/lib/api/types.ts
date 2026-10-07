@@ -1,9 +1,16 @@
 // 模块职责：前端共享 API、状态与视图逻辑（frontend/src/lib/api/types.ts）。
+/**
+ * 模块职责：前后端共享的 DTO 类型定义（导入、试卷、题目、审核与模型服务设置）。
+ */
 
+/** 后端实体主键，前端统一按字符串传递。 */
 export type UUID = string
+/** ISO 8601 时间字符串，由后端直接返回。 */
 export type ISODateTime = string
+/** 任意 JSON 对象，字段结构由后端按场景决定。 */
 export type JsonObject = Record<string, unknown>
 
+/** 列表接口统一的分页信封，items 为当前页数据。 */
 export interface PaginatedResponse<T> {
   items: T[]
   total: number
@@ -11,6 +18,7 @@ export interface PaginatedResponse<T> {
   page_size: number
 }
 
+/** 单个 API 错误的结构：稳定错误码、可展示文案与可选定位信息。 */
 export interface ApiErrorDetail {
   code: string
   message: string
@@ -18,10 +26,12 @@ export interface ApiErrorDetail {
   details?: unknown
 }
 
+/** 错误响应的统一外层包装，error 承载具体错误。 */
 export interface ApiErrorPayload {
   error: ApiErrorDetail
 }
 
+/** 导入任务的总体状态；后端可能返回未列出的新值，调用方需兼容字符串。 */
 export type ImportJobStatus =
   | 'queued'
   | 'running'
@@ -32,6 +42,7 @@ export type ImportJobStatus =
   | 'result_deleted'
   | 'awaiting_region_review'
 
+/** 导入流水线的当前阶段，用于展示进度细分。 */
 export type ImportJobStage =
   | 'preparing_pdf'
   | 'mineru'
@@ -44,9 +55,12 @@ export type ImportJobStage =
   | 'awaiting_region_review'
   | 'extracting_questions'
 
+/** 导入时的审核方式：人工逐题审核或按规则自动审核。 */
 export type ReviewMode = 'manual' | 'automatic'
+/** 来源版本：student 为学生版，annotated 为带答案或批注的教师版。 */
 export type SourceEdition = 'student' | 'annotated'
 
+/** 单个导入任务的详情，用于导入列表与任务详情视图。 */
 export interface ImportJobDto {
   id: UUID
   batch_id: UUID
@@ -73,6 +87,7 @@ export interface ImportJobDto {
   recognition_evaluation?: boolean
 }
 
+/** 导入任务列表的查询条件（状态、来源、标题与分页）。 */
 export interface ImportListParams {
   status?: string
   source?: string
@@ -81,6 +96,7 @@ export interface ImportListParams {
   page_size?: number
 }
 
+/** 重新处理导入任务的请求体：选择重新解析或重新切题。 */
 export interface ReprocessImportRequest {
   mode: 'reparse' | 'resplit' | string
   source_job_id?: UUID
@@ -90,6 +106,7 @@ export interface ReprocessImportRequest {
   recognition_mode?: 'vision_llm'
 }
 
+/** 上传 PDF 时随表单提交的本地元数据，用于预填试卷信息与识别配置。 */
 export interface LocalPdfMetadata {
   paper_title?: string
   subject?: string
@@ -105,6 +122,7 @@ export interface LocalPdfMetadata {
   source_edition?: SourceEdition
 }
 
+/** PDF 上传接口的返回：是否命中重复以及新建的任务标识。 */
 export interface FileImportDto {
   duplicate: boolean
   batch_id: UUID
@@ -115,6 +133,7 @@ export interface FileImportDto {
   polling_url: string
 }
 
+/** 创建组卷网采集批次的请求体（目标 URL 与识别配置）。 */
 export interface ZjwBatchRequest {
   urls: string | string[]
   subject?: string
@@ -125,6 +144,7 @@ export interface ZjwBatchRequest {
   source_edition?: SourceEdition
 }
 
+/** 组卷网采集批次的进度快照，用于采集进度视图轮询。 */
 export interface ZjwBatchDto {
   batch_id: UUID
   status: string
@@ -181,12 +201,14 @@ export interface ZjwBatchListDto {
   page_size?: number
 }
 
+/** 删除类接口返回的统计摘要，按类别记录删除与保留数量。 */
 export interface DeletionSummaryDto {
   deleted?: Record<string, number>
   retained?: Record<string, number>
   [key: string]: unknown
 }
 
+/** 试卷详情，用于试卷列表、详情页与元数据编辑。 */
 export interface PaperDto {
   id: UUID
   paper_title: string
@@ -207,6 +229,7 @@ export interface PaperDto {
   source_info?: PaperSourceInfoDto
 }
 
+/** 试卷的来源追溯信息：外部 ID、原始文件名与标准文件引用。 */
 export interface PaperSourceInfoDto {
   source_external_id: string | null
   source_title: string | null
@@ -217,6 +240,7 @@ export interface PaperSourceInfoDto {
   content_hash: string | null
 }
 
+/** 批量删除时单份试卷的删除结果。 */
 export interface PaperDeletionResultDto {
   paper_id: UUID
   status: 'deleted' | 'failed'
@@ -225,6 +249,7 @@ export interface PaperDeletionResultDto {
   summary?: Record<string, number>
 }
 
+/** 批量删除试卷的汇总响应，含成功/失败数量与逐条结果。 */
 export interface PaperBatchDeleteResponseDto {
   deleted_count: number
   failed_count: number
@@ -232,6 +257,7 @@ export interface PaperBatchDeleteResponseDto {
 }
 
 
+/** 试卷列表的查询条件（关键词、元数据筛选与分页）。 */
 export interface PaperListParams {
   q?: string
   subject?: string
@@ -244,6 +270,7 @@ export interface PaperListParams {
   page_size?: number
 }
 
+/** 更新试卷元数据的请求体，version 用于并发校验。 */
 export interface PaperPatchDto {
   version: number
   paper_title?: string | null
@@ -256,6 +283,7 @@ export interface PaperPatchDto {
   exam_type?: string | null
 }
 
+/** 试卷详情页的题目条目：题号、类型与质量/重复状态。 */
 export interface PaperQuestionDto {
   question_id: UUID
   question_number: number
@@ -269,6 +297,7 @@ export interface PaperQuestionDto {
   duplicate_of_question_id: UUID | null
 }
 
+/** 试卷的一条处理历史记录，用于历史结果列表与删除入口。 */
 export interface ProcessingHistoryDto {
   id: UUID
   job_type: string
@@ -283,6 +312,7 @@ export interface ProcessingHistoryDto {
   created_at: ISODateTime
 }
 
+/** 一条审计事件，用于试卷或题目的操作留痕列表。 */
 export interface AuditEventDto {
   id: UUID
   action: string
@@ -294,9 +324,12 @@ export interface AuditEventDto {
   created_at: ISODateTime
 }
 
+/** 题目类型；后端可能返回未列出的值，调用方需兼容字符串。 */
 export type QuestionType = 'choice' | 'fill_blank' | 'subjective' | 'proof' | 'unknown'
+/** 题目质量状态：active 为正式题，provisional 为暂定题。 */
 export type QuestionQuality = 'active' | 'provisional'
 
+/** 题目配图的产物引用，role 表示该图属于题干还是解答。 */
 export interface QuestionFigureDto {
   artifact_id: UUID
   path: string
@@ -304,6 +337,7 @@ export interface QuestionFigureDto {
   role?: 'stem' | 'solution' | null
 }
 
+/** 题目详情，用于题目列表、详情页与编辑器。 */
 export interface QuestionDto {
   id: UUID
   question_number: number
@@ -328,12 +362,14 @@ export interface QuestionDto {
   knowledge_points?: unknown
 }
 
+/** 删除题目的结果：被解除引用的试卷数量与试卷 ID。 */
 export interface QuestionDeletionResultDto {
   /** 删除题目时被解除引用的试卷数量。 */
   detached_papers: number
   paper_ids: UUID[]
 }
 
+/** 题目列表的查询条件（关键词、类型、质量状态与分页）。 */
 export interface QuestionListParams {
   q?: string
   subject?: string
@@ -347,6 +383,7 @@ export interface QuestionListParams {
   page_size?: number
 }
 
+/** 更新题目的请求体，version 用于并发校验。 */
 export interface QuestionPatchDto {
   version: number
   question_type?: QuestionType | string
@@ -364,6 +401,7 @@ export interface QuestionPatchDto {
   difficulty_label?: string | null
 }
 
+/** 题目所属来源试卷的条目，用于题目详情页的来源列表。 */
 export interface QuestionPaperDto {
   paper_id: UUID
   paper_title: string
@@ -375,6 +413,7 @@ export interface QuestionPaperDto {
   exam_type: string | null
 }
 
+/** 题目的重复候选条目，含相似度与判定证据。 */
 export interface DuplicateCandidateDto {
   id: UUID
   paper_id: UUID
@@ -388,17 +427,20 @@ export interface DuplicateCandidateDto {
   created_at: ISODateTime
 }
 
+/** 相似题条目：在题目详情上补充相似度与差异说明。 */
 export interface SimilarQuestionDto extends QuestionDto {
   similarity: number
   structural_match: boolean
   differences: JsonObject
 }
 
+/** 相似题接口的响应，items 为相似题列表。 */
 export interface SimilarQuestionsResponse {
   items: SimilarQuestionDto[]
   embedding_version: string | null
 }
 
+/** 审核队列的查询条件（审核路径、试卷、题型与分页）。 */
 export interface ReviewListParams {
   route?: 'required' | 'provisional'
   paper_id?: UUID
@@ -467,6 +509,7 @@ export interface ReviewItemDto {
   version: number
 }
 
+/** 批量审核中的单条目标，携带并发校验所需的版本与哈希。 */
 export interface ReviewBatchItemDto {
   id: UUID
   version: number
@@ -475,6 +518,7 @@ export interface ReviewBatchItemDto {
   content_hash?: string
 }
 
+/** 批量审核请求体：动作、目标条目与可选原因/标签。 */
 export interface ReviewBatchDto {
   action: 'approve' | 'reject' | 'delete'
   items: ReviewBatchItemDto[]
@@ -482,6 +526,7 @@ export interface ReviewBatchDto {
   labels?: string[]
 }
 
+/** 候选项详情，用于审核工作台的编辑与判定。 */
 export interface CandidateDto {
   recognition_review?: RecognitionReviewSummaryDto | null
   id: UUID
@@ -509,6 +554,7 @@ export interface CandidateDto {
   content_hash?: string | null
 }
 
+/** 候选项通过审核后落库的正式题目。 */
 export interface ReviewQuestionDto {
   id: UUID
   question_number: number
@@ -521,6 +567,7 @@ export interface ReviewQuestionDto {
   version: number
 }
 
+/** 候选项的展示用渲染结果（Markdown 与选项文本）。 */
 export interface ReviewPresentationDto {
   markdown: string
   stem_text: string
@@ -528,6 +575,7 @@ export interface ReviewPresentationDto {
   question_type: string
 }
 
+/** 审核工作台的完整上下文：候选项、来源试卷、正式题与原文定位。 */
 export interface ReviewContextDto {
   candidate: CandidateDto
   paper: {
@@ -546,6 +594,7 @@ export interface ReviewContextDto {
   relation_id: UUID | null
 }
 
+/** 局部更新候选项的请求体，version 用于并发校验。 */
 export interface CandidatePatchDto {
   version: number
   question_type?: QuestionType | string
@@ -557,6 +606,7 @@ export interface CandidatePatchDto {
   figures?: QuestionFigureDto[] | null
 }
 
+/** 审核动作（通过/关联/驳回）的公共请求体，携带版本与确认哈希。 */
 export interface ReviewActionDto {
   version: number
   question_version?: number
@@ -566,6 +616,7 @@ export interface ReviewActionDto {
   labels?: string[]
 }
 
+/** 原文对照中的单个材料片段：页码、矩形与图像路径。 */
 export interface SourceComparisonPartDto {
   part_id: string
   role: string | null
@@ -576,6 +627,7 @@ export interface SourceComparisonPartDto {
   page_preview_path?: string
 }
 
+/** 原文对照中的配图资源引用。 */
 export interface SourceFigureAssetDto {
   figure_id: string | null
   source_part_id: string | null
@@ -584,6 +636,7 @@ export interface SourceFigureAssetDto {
   path: string | null
 }
 
+/** 候选项的原文对照数据，用于审核工作台的来源材料视图。 */
 export interface SourceComparisonDto {
   source_type?: 'zjw_question'
   candidate_id: UUID
@@ -603,6 +656,7 @@ export interface SourceComparisonDto {
   solution_state: string | null
 }
 
+/** 为候选项手工补充配图的请求体。 */
 export interface FigureSupplementDto {
   version: number
   source_part_id: string
@@ -611,6 +665,7 @@ export interface FigureSupplementDto {
   bundle_hash: string
 }
 
+/** 补充配图后返回的新产物信息。 */
 export interface FigureSupplementResultDto {
   artifact_id: UUID
   path: string
@@ -620,6 +675,7 @@ export interface FigureSupplementResultDto {
   version: number
 }
 
+/** 全局审核策略配置，用于设置页的审核策略表单。 */
 export interface ReviewPolicyDto {
   version: number
   auto_approve_enabled: boolean
@@ -630,10 +686,13 @@ export interface ReviewPolicyDto {
   auto_duplicate_threshold: number
 }
 
+/** 模型服务商的接口协议风格，决定请求体与鉴权方式。 */
 export type ProviderApiStyle = 'chat_completions' | 'responses' | 'anthropic_messages' | 'google_generative_ai'
 
+/** 模型支持的思考（推理）强度档位。 */
 export type ThinkingLevel = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
 
+/** 服务商下的单个模型配置与能力标记，用于设置页的模型选择。 */
 export interface ModelProviderModelDto {
   id: string
   display_name: string | null
@@ -659,6 +718,7 @@ export interface ModelProviderModelDto {
   price_updated_at?: ISODateTime | null
 }
 
+/** 模型服务商配置（含密钥掩码与连接状态），用于设置页的服务商列表。 */
 export interface ModelProviderDto {
   id: UUID
   name: string
@@ -678,10 +738,12 @@ export interface ModelProviderDto {
   header_masks: Record<string, string>
 }
 
+/** 提交服务商配置时的模型条目，source 可省略。 */
 export interface ModelProviderModelInputDto extends Omit<ModelProviderModelDto, 'source'> {
   source?: 'remote' | 'custom' | 'legacy'
 }
 
+/** 新建模型服务商的请求体。 */
 export interface ModelProviderCreateDto {
   name: string
   provider_type?: string
@@ -694,12 +756,14 @@ export interface ModelProviderCreateDto {
   models?: ModelProviderModelInputDto[]
 }
 
+/** 用草稿配置探测服务商连通性的请求体。 */
 export interface ModelProviderProbeRequestDto {
   api_url: string
   api_key: string
   model_name: string
 }
 
+/** 保存前草稿探测的结果：状态、耗时、期望与实际向量维度及失败原因。 */
 export interface ModelProviderProbeDto {
   status: string
   latency_ms: number
@@ -710,6 +774,7 @@ export interface ModelProviderProbeDto {
   failure_reason: string | null
 }
 
+/** 拉取服务商可用模型列表的请求体，可复用已保存服务商的密钥。 */
 export interface ModelProviderModelDiscoveryRequestDto {
   api_url: string
   api_key?: string
@@ -718,10 +783,12 @@ export interface ModelProviderModelDiscoveryRequestDto {
   provider_id?: string
 }
 
+/** 模型发现结果中的单个模型，额外带上游归属方。 */
 export interface ModelProviderModelItemDto extends ModelProviderModelDto {
   owned_by: string | null
 }
 
+/** 模型发现或读取接口的响应：模型清单与截断标记。 */
 export interface ModelProviderModelsDto {
   status: 'success' | 'failed'
   latency_ms: number
@@ -731,6 +798,7 @@ export interface ModelProviderModelsDto {
   failure_reason: string | null
 }
 
+/** 更新服务商配置的请求体，version 用于并发校验。 */
 export interface ModelProviderUpdateDto {
   version: number
   name?: string
@@ -744,6 +812,7 @@ export interface ModelProviderUpdateDto {
   clear_headers?: boolean
 }
 
+/** 服务商连通性测试结果：耗时、命中用途与实际测试的模型。 */
 export interface ModelProviderTestDto {
   status: string
   latency_ms: number
@@ -770,6 +839,7 @@ export interface ModelProviderTestFailureDetails {
   failure_reason?: string | null
 }
 
+/** 向量用途绑定的参数集，与后端 EmbeddingParameters 契约对应。 */
 export interface EmbeddingParametersDto {
   dimension: number
   encoding_format: 'float'
@@ -783,6 +853,7 @@ export interface EmbeddingParametersDto {
   api_path: string
 }
 
+/** 切题用途绑定的参数集，与后端 QuestionSplitParameters 契约对应。 */
 export interface QuestionSplitParametersDto {
   temperature: number
   top_p: number
@@ -795,6 +866,7 @@ export interface QuestionSplitParametersDto {
   api_path: string
 }
 
+/** 模型用途绑定：某用途当前使用的服务商、模型与参数。 */
 export interface ModelBindingDto {
   id: UUID
   purpose: string
@@ -823,6 +895,7 @@ export type RegionPurpose = RecognitionPurpose
 /** 所有走对话补全、共用同一套参数契约的用途：切题与裁剪三用途。 */
 export type ChatBindingPurpose = 'question_split' | RegionPurpose
 
+/** 按用途聚合的绑定视图：生效/就绪/草稿版本与向量重建进度。 */
 export interface ModelBindingPurposeDto {
   purpose: string
   active: ModelBindingDto | null
@@ -832,6 +905,7 @@ export interface ModelBindingPurposeDto {
   latest_rebuild: EmbeddingRebuildDto | null
 }
 
+/** 向量重建任务的进度快照。 */
 export interface EmbeddingRebuildDto {
   id: UUID
   old_binding_id: UUID | null
@@ -848,6 +922,7 @@ export interface EmbeddingRebuildDto {
   completed_at: ISODateTime | null
 }
 
+/** 启用绑定的结果，可能附带待完成的向量重建任务。 */
 export interface ActivateBindingDto {
   binding_id: UUID
   activated: boolean

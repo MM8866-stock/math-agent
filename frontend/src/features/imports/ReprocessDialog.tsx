@@ -1,4 +1,7 @@
 // 模块职责：前端业务功能模块（frontend/src/features/imports/ReprocessDialog.tsx）。
+/**
+ * 模块职责：重新解析 / 重新切题的确认弹窗，负责流程选择与提交。
+ */
 
 'use client'
 
@@ -7,6 +10,7 @@ import { getRecognitionOptions, reprocessImport, type ImportJobDto, type Recogni
 import { toErrorView } from '@/lib/view-models/errors'
 import { MINERU_REGION_SELECTION, MineruRegionChoice, mineruRegionAvailable } from './MineruRegionChoice'
 
+/** 渲染重新处理弹窗：选择是否改走新版流程，提交后把新任务回传给调用方。 */
 export function ReprocessDialog({ jobId, mode, parentPipeline, onClose, onSubmitted }: {
   jobId: string; mode: 'reparse' | 'resplit'; parentPipeline?: string; onClose: () => void
   onSubmitted: (job: ImportJobDto) => void | Promise<void>
@@ -17,6 +21,7 @@ export function ReprocessDialog({ jobId, mode, parentPipeline, onClose, onSubmit
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const label = mode === 'resplit' ? '重新切题' : '重新解析'
+  // 新版任务没有可复用的 Markdown 中间态，因此不支持按 Markdown 重新切题。
   const unsupported = mode === 'resplit' && parentPipeline === 'mineru-region-v1'
   const ready = !unsupported && (!useMineruRegion || mineruRegionAvailable(options?.mineru_region))
 

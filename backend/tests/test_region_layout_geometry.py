@@ -6,6 +6,7 @@ from app.services.imports.question_regions import parse_region_manifest
 
 
 def leaf(block_id, rect, text="1.", kind="text", page=1, column=0, order=0):
+    """构造单个文本或图形块，含页码、坐标、分栏与阅读顺序。"""
     return {
         "id": block_id, "page_no": page, "rect": rect, "text": text, "kind": kind,
         "image": kind != "text", "column": column, "zone": 0, "reading_order": order, "label_input": True,
@@ -13,6 +14,7 @@ def leaf(block_id, rect, text="1.", kind="text", page=1, column=0, order=0):
 
 
 def payload(questions, blocks, shared=None):
+    """构造 v3 标签输入，包含题目列表、共享材料与块列表。"""
     return {
         "schema_version": "question-block-labels-v3",
         "questions": questions,
@@ -22,6 +24,7 @@ def payload(questions, blocks, shared=None):
 
 
 def question(key, number="1", section="s1", shared_keys=None):
+    """构造题目条目，可指定题号、小节与引用的共享材料键。"""
     row = {"question_key": key, "question_no": number, "section_key": section}
     if shared_keys:
         row["shared_material_keys"] = shared_keys
@@ -29,6 +32,7 @@ def question(key, number="1", section="s1", shared_keys=None):
 
 
 def block(block_id, owner, key, role, reason=None):
+    """构造块归属条目，可附带归属原因。"""
     row = {"block_id": block_id, "owner_type": owner, "owner_key": key, "role": role}
     if reason:
         row["reason"] = reason
@@ -36,6 +40,7 @@ def block(block_id, owner, key, role, reason=None):
 
 
 def test_figure_below_text_is_kept_when_the_next_question_is_close():
+    """验证下一题紧邻时题内图形仍保留在本题裁剪框内，并记录留白收缩原因。"""
     blocks = [
         leaf("a", [120, 180, 860, 225], "1. Stem", order=1),
         leaf("b", [120, 232, 680, 320], "options", order=2),
@@ -63,6 +68,7 @@ def test_figure_below_text_is_kept_when_the_next_question_is_close():
 
 
 def test_columns_do_not_trim_each_other_and_continuation_is_separate():
+    """验证左右分栏互不裁剪，跨栏延续的内容单独成为片段。"""
     blocks = [
         leaf("a", [60, 700, 420, 820], "1. Left", order=1),
         leaf("b", [550, 80, 950, 180], "continued", order=2),
@@ -84,6 +90,7 @@ def test_columns_do_not_trim_each_other_and_continuation_is_separate():
 
 
 def test_answer_and_distant_figure_do_not_swallow_the_next_question():
+    """验证答案与相距较远的图形不会吞并下一题，且图形排在答案之前。"""
     blocks = [
         leaf("a", [60, 100, 800, 160], "1.", order=1),
         leaf("b", [60, 200, 800, 260], "2.", order=2),
@@ -108,6 +115,7 @@ def test_answer_and_distant_figure_do_not_swallow_the_next_question():
 
 
 def test_shared_material_copy_uses_the_shrunk_rect():
+    """验证共享材料在每题中的副本统一使用收缩后的矩形，并标明来源。"""
     blocks = [
         leaf("m", [60, 100, 800, 140], "shared", order=1),
         leaf("a", [60, 160, 800, 220], "1.", order=2),
@@ -134,6 +142,7 @@ def test_shared_material_copy_uses_the_shrunk_rect():
 
 
 def test_cross_page_parts_stay_ordered_and_do_not_cover_the_middle_question():
+    """验证跨页片段保持先后顺序，且不覆盖中间题目的区域。"""
     blocks = [
         leaf("a", [60, 700, 800, 820], "1.", page=1, order=1),
         leaf("mid", [60, 200, 800, 280], "2.", page=1, order=2),
@@ -155,6 +164,7 @@ def test_cross_page_parts_stay_ordered_and_do_not_cover_the_middle_question():
 
 
 def test_last_page_answer_table_does_not_swallow_the_next_question():
+    """验证卷末连排答案按归属各自成段，无法归属的答案行留下待审核提示并阻断确认。"""
     blocks = [
         leaf("a", [60, 100, 800, 160], "1. 第一题", order=1),
         leaf("b", [60, 300, 800, 360], "2. 第二题", order=2),
@@ -211,6 +221,7 @@ def test_last_page_answer_table_does_not_swallow_the_next_question():
 
 
 def test_figure_below_another_question_start_does_not_interleave_text():
+    """验证图形落在另一题起始之后时不会被误判为题目交错。"""
     blocks = [
         leaf("a", [60, 100, 800, 140], "1.", order=1),
         leaf("b", [60, 200, 800, 240], "2.", order=2),
@@ -231,6 +242,7 @@ def test_figure_below_another_question_start_does_not_interleave_text():
 
 
 def test_question_text_after_another_question_start_is_interleaved():
+    """验证题目正文出现在另一题起始之后时被标记为交错并指出所属题。"""
     blocks = [
         leaf("a", [60, 100, 800, 140], "1.", order=1),
         leaf("b", [60, 200, 800, 240], "2.", order=2),
@@ -274,6 +286,7 @@ def _v3_one_question(blocks, roles):
 
 
 def test_options_on_one_row_form_a_single_part():
+    """验证同一行的多个选项合并为单个片段。"""
     blocks = [_v3_leaf("s", [60, 100, 900, 130], "1. 题干")] + [
         _v3_leaf(f"o{i}", [100 + i * 200, 200, 200 + i * 200, 220], "A") for i in range(4)
     ]
@@ -283,6 +296,7 @@ def test_options_on_one_row_form_a_single_part():
 
 
 def test_parts_follow_reading_order_not_role_rank():
+    """验证片段顺序按阅读顺序而非角色优先级排列。"""
     blocks = [
         _v3_leaf("s", [60, 100, 900, 140], "1. 题干"),
         _v3_leaf("g", [600, 200, 900, 300], kind="figure"),
@@ -295,6 +309,7 @@ def test_parts_follow_reading_order_not_role_rank():
 
 
 def test_overlap_only_conflicts_across_questions():
+    """验证同一题内部片段重叠不算冲突，只有跨题重叠才判为无效。"""
     from app.services.imports.question_regions import parse_region_manifest
 
     def part(part_id, rect, role="question", block="b"):

@@ -1,4 +1,7 @@
 // 模块职责：前端业务功能模块（frontend/src/features/questions/QuestionLibraryCard.tsx）。
+/**
+ * 模块职责：题目库的卡片视图，含选题勾选与删除入口。
+ */
 
 'use client'
 
@@ -20,6 +23,7 @@ interface QuestionLibraryCardProps {
   onDelete?: () => void
 }
 
+/** 渲染单张题目卡片：展示摘要与状态，选择模式下可勾选。 */
 export function QuestionLibraryCard({
   question,
   selecting,

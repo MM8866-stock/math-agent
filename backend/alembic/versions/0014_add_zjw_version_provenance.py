@@ -17,12 +17,14 @@ depends_on = None
 
 
 def upgrade() -> None:
+    """给 zjw_source_questions、zjw_paper_renders、zjw_split_runs 补回批次/来源输入列并回填、加外键与索引，同时把渲染哈希唯一约束改为含 source_version。"""
     _add_source_question_columns()
     _add_paper_render_columns()
     _add_split_run_columns()
 
 
 def downgrade() -> None:
+    """删除上述三表新增的批次/来源/版本列、外键与索引，并恢复原渲染哈希唯一约束。"""
     _drop_split_run_columns()
     _drop_paper_render_columns()
     _drop_source_question_columns()

@@ -1,4 +1,8 @@
-"""按 ImportJob 阶段调度新导入流水线。"""
+"""按 ImportJob 的冻结流水线逐阶段推进。
+
+一次调用只跑一个可执行阶段，是否继续由返回值交给 Celery 入口。
+人工区域审核会暂停；阶段与冻结版本不符则失败，不会改跑另一条流水线。
+"""
 
 from __future__ import annotations
 
@@ -19,6 +23,10 @@ from app.services.imports.stages.route import run_route
 from app.services.imports.stages.split import run_split
 from app.utils.errors import BusinessError
 
+# legacy：标准 PDF → MinerU → 整卷切题 → 向量 → 去重占位 → 分流。
+# region-v1：不跑整卷 MinerU，定位区域并等人确认后再逐题抽取。
+# mineru-region-v1：先有 MinerU 产物，再走同一套区域确认。
+# deduplicating 只改阶段状态，没有外部执行器。
 STAGE_ORDER = ("preparing_pdf", "mineru", "splitting", "embedding", "deduplicating", "routing")
 _REGION_ORDER = (
     "preparing_pdf",
@@ -53,6 +61,7 @@ _QUESTION_REVIEW_SUMMARY = "识别完成，待题目审核"
 
 
 def next_stage(stage: str | None, *, status: str | None = None, pipeline: str | None = None) -> str | None:
+    """终态、未知版本或已是末阶段时返回 None，否则返回冻结顺序里的下一阶段。"""
     if status in {"succeeded", "cancelled", "failed", "skipped_duplicate"}:
         return None
     if pipeline is None:
@@ -102,7 +111,7 @@ def dispatch_decision(stage: str | None, stage_inputs, status: str | None) -> st
 
 
 def run_import_job(db, job_id: uuid.UUID) -> bool:
-    """Run at most one stage; caller queues another job only after return."""
+    """最多推进一个阶段。True 表示调用方应再排一次；False 表示暂停、失败、收尾或本次已过期。"""
     job = db.get(ImportJob, job_id, with_for_update=True)
     if job is None or job.status in {ImportJobStatus.succeeded, ImportJobStatus.cancelled, ImportJobStatus.skipped_duplicate}:
         db.commit()
@@ -130,6 +139,7 @@ def run_import_job(db, job_id: uuid.UUID) -> bool:
         _complete_deduplicating(db, job)
         db.commit()
         return True
+    # 先提交并放开行锁。阶段自己领取租约并调用外部服务，不能占着 ImportJob。
     db.commit()
     try:
         _run_stage(db, job_id, stage)
@@ -155,10 +165,12 @@ def run_import_job(db, job_id: uuid.UUID) -> bool:
         db.commit()
         return False
     routing_status = ((job.stage_states or {}).get("routing") or {}).get("status")
+    # 分流成功即收尾：新版只登记题目审核，旧版才切换试卷的当前结果。
     if job.current_stage == ImportJobStage.routing and routing_status == "succeeded":
         _finalize(db, job)
         db.commit()
         return False
+    # 新版若停在人工审核而不是 succeeded，同样不替换正式试卷关联。
     if (
         version in {PIPELINE_MINERU_REGION, PIPELINE_ZJW_QUESTION}
         and job.current_stage == ImportJobStage.routing
@@ -167,6 +179,7 @@ def run_import_job(db, job_id: uuid.UUID) -> bool:
         _finalize(db, job)
         db.commit()
         return False
+    # 阶段和状态都没变，说明这次没有推进。不再排队，避免空转。
     if (
         version in {PIPELINE_MINERU_REGION, PIPELINE_ZJW_QUESTION}
         and job.current_stage is not None
@@ -180,6 +193,7 @@ def run_import_job(db, job_id: uuid.UUID) -> bool:
 
 
 def _complete_deduplicating(db, job):
+    """去重没有外部调用：记成功并把当前阶段拨到 routing，分流留到下一次派发。"""
     states = dict(job.stage_states or {})
     states["deduplicating"] = {"status": "succeeded", "progress": 1.0, "finished_at": datetime.now(timezone.utc).isoformat(), "error": None}
     job.stage_states = states
@@ -189,6 +203,7 @@ def _complete_deduplicating(db, job):
 
 
 def _finalize(db, job):
+    """旧流水线在此切换试卷当前结果。新版只登记待题目审核，终审前不改正式关联。"""
     try:
         version = pipeline_version(job.stage_inputs)
     except BusinessError:
@@ -274,6 +289,7 @@ def _record_question_review(db, job) -> None:
 
 
 def _fail_route(db, job) -> None:
+    """当前阶段不属于这条冻结流水线。失败且不可重试，禁止退回旧切题。"""
     now = datetime.now(timezone.utc)
     stage = job.current_stage.value if job.current_stage else "dispatch"
     message = "导入阶段与冻结流水线不匹配，未回退到历史切题"
@@ -306,6 +322,7 @@ def _fail_route(db, job) -> None:
 
 
 def _pending_relations(db, job):
+    """首次导入的关联已在分流时写入。只有重跑才按本次 routing 关系整卷替换。"""
     if job.job_type is ImportJobType.initial_import:
         return []
     routing = (job.stage_outputs or {}).get("routing")
@@ -332,6 +349,7 @@ def _pending_relations(db, job):
 
 
 def _cancel(db, job):
+    """只把本任务标为已取消并记审计，不回滚已经发布的题目或试卷关联。"""
     job.status = ImportJobStatus.cancelled
     job.finished_at = datetime.now(timezone.utc)
     db.add(AuditEvent(entity_type="import_job", entity_id=job.id, action="import.cancelled", actor_role="system", import_job_id=job.id, paper_id=job.paper_id))

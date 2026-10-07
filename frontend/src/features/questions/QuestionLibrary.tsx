@@ -1,4 +1,7 @@
 // 模块职责：前端业务功能模块（frontend/src/features/questions/QuestionLibrary.tsx）。
+/**
+ * 模块职责：题目库列表页，支持筛选、分页、批量选择与删除。
+ */
 
 'use client'
 
@@ -22,6 +25,7 @@ interface DeleteOutcome {
   failures: { id: string; number: number; reason: string }[]
 }
 
+/** 渲染题目库：筛选、分页、批量删除与删除结果反馈。 */
 export function QuestionLibrary() {
   const [questions, setQuestions] = useState<QuestionDto[]>([])
   const [filters, setFilters] = useState<QuestionListParams>({})

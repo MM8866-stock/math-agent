@@ -83,6 +83,7 @@ class QuestionCropper:
         return target
 
     def crop(self, parts: list[dict[str, Any]]) -> tuple[bytes, list[bytes]]:
+        """按片段渲染并合并出逐题 PDF，同时返回各片段预览 PNG。"""
         if not parts:
             raise CropError("题目没有可裁剪片段")
         previews: list[bytes] = []
@@ -112,11 +113,13 @@ class QuestionCropper:
 def crop_question(
     pdf_bytes: bytes, parts: list[dict[str, Any]], *, profile: str = CROP_PROFILE,
 ) -> tuple[bytes, list[bytes]]:
+    """打开源 PDF 后裁剪出题目 PDF 与各片段预览图。"""
     with QuestionCropper(pdf_bytes, profile=profile) as cropper:
         return cropper.crop(parts)
 
 
 def render_page_preview(pdf_bytes: bytes, page_no: int) -> bytes:
+    """把指定页渲染为限定像素与大小的 PNG 预览图。"""
     try:
         source = pymupdf.open(stream=pdf_bytes, filetype="pdf")
     except Exception as exc:
@@ -135,6 +138,7 @@ def render_page_preview(pdf_bytes: bytes, page_no: int) -> bytes:
 
 
 def changed_question_keys(previous: dict[str, Any] | None, current: dict[str, Any]) -> set[str]:
+    """对比前后两次逐题结果，返回新增或几何、有效状态发生变化的题目键。"""
     if previous is None:
         return {item["question_key"] for item in current["questions"]}
     old = {item["question_key"]: item for item in previous["questions"]}

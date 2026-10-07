@@ -17,6 +17,7 @@ depends_on = None
 
 
 def upgrade() -> None:
+    """新建 import_batches 表，并给 files 增加 import_batch_id 外键与索引。"""
     op.create_table(
         "import_batches",
         sa.Column("id", postgresql.UUID(as_uuid=True), nullable=False),
@@ -70,6 +71,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    """删除 files 的批次索引、外键与列，再删除 import_batches 表。"""
     op.drop_index("idx_files_import_batch", table_name="files")
     op.drop_constraint("fk_files_import_batch_id", "files", type_="foreignkey")
     op.drop_column("files", "import_batch_id")

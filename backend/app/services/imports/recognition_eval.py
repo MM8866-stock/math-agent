@@ -296,9 +296,16 @@ def _zjw_a(db, job, bundle, prepared, edition, source_order, a_call) -> dict:
 
     if a_call is not None:
         raw = a_call(db, job, bundle, prepared["images"])
-        invoke = lambda correction: raw  # noqa: E731 - 注入替身只调用一次
+
+        def invoke(correction):
+            # 注入的替身只调用一次，忽略 correction。
+            return raw
+
     else:
-        invoke = lambda correction: _run_async(_vision(db, job.id, prepared, correction=correction))
+
+        def invoke(correction):
+            return _run_async(_vision(db, job.id, prepared, correction=correction))
+
     return _recognize_prepared(bundle, invoke, source_order=source_order, edition=edition)
 
 
@@ -848,6 +855,7 @@ def _fail(db: Session, job: ImportJob, exc: Exception) -> None:
 
 
 def asset_url(job_id: uuid.UUID, question_key: str, asset_key: str) -> str:
+    """返回对照识别素材的下载地址。"""
     return f"/api/v1/imports/{job_id}/recognition-evaluation/{question_key}/assets/{asset_key}"
 
 

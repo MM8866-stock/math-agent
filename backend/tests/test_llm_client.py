@@ -37,6 +37,7 @@ def _make_config(**overrides) -> ModelConfig:
 
 
 class FakeResponse:
+    """模拟 httpx 响应的假对象，提供状态码、JSON 载荷与响应文本。"""
     def __init__(self, status_code, payload, headers=None):
         self.status_code = status_code
         self._payload = payload
@@ -44,6 +45,7 @@ class FakeResponse:
         self.headers = headers or {}
 
     def json(self):
+        """返回构造时传入的 JSON 载荷。"""
         return self._payload
 
 
@@ -119,6 +121,7 @@ def _install_sync(monkeypatch, responses):
 
 
 def test_resolve_falls_back_to_default_when_role_unconfigured(monkeypatch):
+    """确认角色未单独配置时回退到默认 LLM 的地址、密钥与模型。"""
     monkeypatch.setattr(settings, "LLM_API_URL", "http://default/v1")
     monkeypatch.setattr(settings, "LLM_API_KEY", "default-key")
     monkeypatch.setattr(settings, "LLM_MODEL", "default-model")
@@ -133,6 +136,7 @@ def test_resolve_falls_back_to_default_when_role_unconfigured(monkeypatch):
 
 def test_resolve_role_uses_own_credentials_not_default_key(monkeypatch):
     # Analyzer has its own endpoint; it must never borrow the default key.
+    """确认角色配置使用自身凭据与模型，不被默认密钥覆盖。"""
     monkeypatch.setattr(settings, "LLM_API_URL", "http://default/v1")
     monkeypatch.setattr(settings, "LLM_API_KEY", "default-key")
     monkeypatch.setattr(settings, "LLM_ANALYZER_API_URL", "http://deepseek/v1")
@@ -148,6 +152,7 @@ def test_resolve_role_uses_own_credentials_not_default_key(monkeypatch):
 
 def test_resolve_auditor_empty_key_is_not_replaced_by_default(monkeypatch):
     # Local codex proxy commonly needs no key; an own endpoint must not inherit one.
+    """确认审计角色的显式空密钥不会被默认密钥替换。"""
     monkeypatch.setattr(settings, "LLM_API_KEY", "default-key")
     monkeypatch.setattr(settings, "LLM_AUDITOR_API_URL", "http://localhost:8080/v1")
     monkeypatch.setattr(settings, "LLM_AUDITOR_API_KEY", "")
@@ -160,6 +165,7 @@ def test_resolve_auditor_empty_key_is_not_replaced_by_default(monkeypatch):
 
 
 def test_resolve_explicit_zero_temperature_not_overridden(monkeypatch):
+    """确认显式设置的温度 0.0 不被默认温度覆盖。"""
     monkeypatch.setattr(settings, "LLM_TEMPERATURE", 0.7)
     monkeypatch.setattr(settings, "LLM_ANALYZER_API_URL", "http://deepseek/v1")
     monkeypatch.setattr(settings, "LLM_ANALYZER_TEMPERATURE", 0.0)
@@ -173,6 +179,7 @@ def test_resolve_explicit_zero_temperature_not_overridden(monkeypatch):
 
 
 def test_validate_flags_swapped_url_and_key():
+    """确认校验能识别地址与密钥写反的配置。"""
     config = _make_config(
         api_url="sk-qjnshlftlnjjat",  # key in the url slot
         api_key="https://api.siliconflow.cn/v1",  # url in the key slot
@@ -182,12 +189,14 @@ def test_validate_flags_swapped_url_and_key():
 
 
 def test_validate_flags_missing_completions_path():
+    """确认校验能识别缺少 /chat/completions 路径的地址。"""
     config = _make_config(api_url="https://api.siliconflow.cn/v1", api_key="sk-ok")
     with pytest.raises(ValueError, match="/chat/completions"):
         validate_model_config(config)
 
 
 def test_validate_clean_config_has_no_problems():
+    """确认合法配置通过校验且不抛错。"""
     validate_model_config(_make_config())  # should not raise
 
 
@@ -196,6 +205,7 @@ def test_validate_clean_config_has_no_problems():
 
 @pytest.mark.asyncio
 async def test_async_complete_json_success(monkeypatch):
+    """确认异步 JSON 调用成功时返回数据，并填充用量与请求指标。"""
     _install_async(monkeypatch, [FakeResponse(200, _success_payload())])
     client = LlmClient(config=_make_config())
 
@@ -217,6 +227,7 @@ async def test_async_complete_json_success(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_async_retries_transient_then_succeeds(monkeypatch):
+    """确认异步调用遇到瞬时 5xx 会重试并最终成功。"""
     calls = _install_async(
         monkeypatch,
         [
@@ -234,6 +245,7 @@ async def test_async_retries_transient_then_succeeds(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_async_non_retryable_status_raises_with_metrics(monkeypatch):
+    """确认不可重试的 400 立即抛 LlmCallError，并在指标中保留状态码与错误信息。"""
     calls = _install_async(monkeypatch, [FakeResponse(400, {"error": {"message": "bad request"}})])
     client = LlmClient(config=_make_config())
 
@@ -247,6 +259,7 @@ async def test_async_non_retryable_status_raises_with_metrics(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_async_403_is_not_retried(monkeypatch):
+    """确认默认角色的 403 不重试，直接抛 LlmCallError。"""
     calls = _install_async(
         monkeypatch,
         [FakeResponse(403, {"error": {"message": "forbidden"}})],
@@ -262,6 +275,7 @@ async def test_async_403_is_not_retried(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_async_auditor_retries_transient_proxy_403(monkeypatch):
+    """确认审计角色遇到代理刷新导致的 403 会重试。"""
     calls = _install_async(
         monkeypatch,
         [
@@ -282,6 +296,7 @@ async def test_async_auditor_retries_transient_proxy_403(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_async_retries_transport_error(monkeypatch):
+    """确认异步调用遇到连接错误会重试并最终成功。"""
     calls = _install_async(
         monkeypatch,
         [httpx.ConnectError("conn reset"), FakeResponse(200, _success_payload())],
@@ -296,6 +311,7 @@ async def test_async_retries_transport_error(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_async_invalid_json_raises_response_error(monkeypatch):
+    """确认响应体不是合法 JSON 时抛 LlmResponseError。"""
     _install_async(monkeypatch, [FakeResponse(200, _success_payload(content="not json at all"))])
     client = LlmClient(config=_make_config())
 
@@ -305,6 +321,7 @@ async def test_async_invalid_json_raises_response_error(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_async_unconfigured_role_raises(monkeypatch):
+    """确认未配置地址的异步客户端抛 LlmNotConfiguredError。"""
     client = LlmClient(config=_make_config(api_url=""))
     with pytest.raises(LlmNotConfiguredError):
         await client.complete([{"role": "user", "content": "hi"}], stage="test")
@@ -312,6 +329,7 @@ async def test_async_unconfigured_role_raises(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_async_response_format_passed_through(monkeypatch):
+    """确认 response_format 与 Authorization 头被透传到请求。"""
     captured: list[dict] = []
     _install_async(monkeypatch, [FakeResponse(200, _success_payload())], captured=captured)
     client = LlmClient(config=_make_config())
@@ -328,6 +346,7 @@ async def test_async_response_format_passed_through(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_async_json_parsing_tolerates_code_fence(monkeypatch):
+    """确认 JSON 解析容忍 Markdown 代码围栏包裹的响应。"""
     fenced = "```json\n{\"a\": 1}\n```"
     _install_async(monkeypatch, [FakeResponse(200, _success_payload(content=fenced))])
     client = LlmClient(config=_make_config())
@@ -341,6 +360,7 @@ async def test_async_json_parsing_tolerates_code_fence(monkeypatch):
 
 
 def test_sync_complete_json_success(monkeypatch):
+    """确认同步 JSON 调用成功时返回数据与用量指标。"""
     _install_sync(monkeypatch, [FakeResponse(200, _success_payload())])
     client = SyncLlmClient(config=_make_config())
 
@@ -351,6 +371,7 @@ def test_sync_complete_json_success(monkeypatch):
 
 
 def test_sync_retries_then_raises_after_max_attempts(monkeypatch):
+    """确认同步调用在重试次数耗尽后抛 LlmCallError。"""
     calls = _install_sync(
         monkeypatch,
         [FakeResponse(503, {"error": {"message": "down"}})],  # always 503
@@ -364,6 +385,7 @@ def test_sync_retries_then_raises_after_max_attempts(monkeypatch):
 
 
 def test_sync_default_403_is_not_retried(monkeypatch):
+    """确认同步默认角色的 403 不重试，直接抛 LlmCallError。"""
     calls = _install_sync(
         monkeypatch,
         [
@@ -381,6 +403,7 @@ def test_sync_default_403_is_not_retried(monkeypatch):
 
 
 def test_sync_auditor_retries_transient_proxy_403(monkeypatch):
+    """确认同步审计角色遇到代理刷新导致的 403 会重试。"""
     calls = _install_sync(
         monkeypatch,
         [
@@ -397,6 +420,7 @@ def test_sync_auditor_retries_transient_proxy_403(monkeypatch):
 
 
 def test_sync_unconfigured_role_raises():
+    """确认未配置地址的同步客户端抛 LlmNotConfiguredError。"""
     client = SyncLlmClient(config=_make_config(api_url=""))
     with pytest.raises(LlmNotConfiguredError):
         client.complete([{"role": "user", "content": "hi"}], stage="test")

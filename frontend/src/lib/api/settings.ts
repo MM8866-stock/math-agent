@@ -1,4 +1,7 @@
 // 模块职责：前端共享 API、状态与视图逻辑（frontend/src/lib/api/settings.ts）。
+/**
+ * 模块职责：系统设置接口封装（审核策略、模型服务商、模型绑定与向量重建）。
+ */
 
 import { api, definedParams } from './client'
 import type {
@@ -46,16 +49,19 @@ export function bindingTestTimeoutMs(
   return seconds * 1000 + BINDING_TEST_TIMEOUT_MARGIN_MS
 }
 
+/** 读取全局审核策略配置。 */
 export async function getReviewPolicy() {
   const { data } = await api.get<ReviewPolicyDto>('/settings/review-policy')
   return data
 }
 
+/** 覆盖保存审核策略，返回保存后的配置。 */
 export async function updateReviewPolicy(payload: ReviewPolicyDto) {
   const { data } = await api.put<ReviewPolicyDto>('/settings/review-policy', payload)
   return data
 }
 
+/** 按版本号把审核策略恢复为默认值，返回恢复后的配置。 */
 export async function restoreReviewPolicy(version: number) {
   const { data } = await api.post<ReviewPolicyDto>(
     '/settings/review-policy/restore-defaults',
@@ -64,16 +70,19 @@ export async function restoreReviewPolicy(version: number) {
   return data
 }
 
+/** 获取全部模型服务商（含密钥掩码与连接状态）。 */
 export async function getModelProviders() {
   const { data } = await api.get<ModelProviderDto[]>('/settings/model-providers')
   return data
 }
 
+/** 新建模型服务商，返回创建结果。 */
 export async function createModelProvider(payload: ModelProviderCreateDto) {
   const { data } = await api.post<ModelProviderDto>('/settings/model-providers', payload)
   return data
 }
 
+/** 用草稿配置探测服务商连通性；超时单独放宽到 40 秒。 */
 export async function probeModelProviderDraft(payload: ModelProviderProbeRequestDto) {
   const { data } = await api.post<ModelProviderProbeDto>(
     '/settings/model-providers/probe',
@@ -84,6 +93,7 @@ export async function probeModelProviderDraft(payload: ModelProviderProbeRequest
   return data
 }
 
+/** 拉取服务商可用模型列表；该请求同步执行，超时单独放宽到 65 秒。 */
 export async function discoverModelProviderModels(
   payload: ModelProviderModelDiscoveryRequestDto,
 ) {
@@ -95,6 +105,7 @@ export async function discoverModelProviderModels(
   return data
 }
 
+/** 读取已保存的服务商模型清单（含能力标记）。 */
 export async function getModelProviderModels(providerId: string) {
   const { data } = await api.get<ModelProviderModelsDto>(
     `/settings/model-providers/${providerId}/models`,
@@ -103,6 +114,7 @@ export async function getModelProviderModels(providerId: string) {
   return data
 }
 
+/** 更新服务商配置，返回更新后的服务商。 */
 export async function updateModelProvider(
   providerId: string,
   payload: ModelProviderUpdateDto,
@@ -114,6 +126,7 @@ export async function updateModelProvider(
   return data
 }
 
+/** 按版本号测试服务商连通性，返回测试结果。 */
 export async function testModelProvider(providerId: string, version: number) {
   const { data } = await api.post<ModelProviderTestDto>(
     `/settings/model-providers/${providerId}/test`,
@@ -122,6 +135,7 @@ export async function testModelProvider(providerId: string, version: number) {
   return data
 }
 
+/** 停用服务商，返回停用后的服务商。 */
 export async function disableModelProvider(providerId: string, version: number) {
   const { data } = await api.post<ModelProviderDto>(
     `/settings/model-providers/${providerId}/disable`,
@@ -130,15 +144,18 @@ export async function disableModelProvider(providerId: string, version: number) 
   return data
 }
 
+/** 删除服务商（按版本号做并发校验），无返回体。 */
 export async function deleteModelProvider(providerId: string, version: number) {
   await api.delete(`/settings/model-providers/${providerId}`, { params: { version } })
 }
 
+/** 获取各模型用途的绑定列表（含草稿与历史版本）。 */
 export async function getModelBindings() {
   const { data } = await api.get<ModelBindingPurposeDto[]>('/settings/model-bindings')
   return data
 }
 
+/** 为题目向量用途创建绑定草稿，返回草稿绑定。 */
 export async function createEmbeddingDraft(payload: {
   provider_id: string
   /** 服务商配置中标记为向量能力的模型 ID。 */
@@ -151,6 +168,7 @@ export async function createEmbeddingDraft(payload: {
   return data
 }
 
+/** 为对话类用途创建绑定草稿：切题走独立路由，其余走通用路由。 */
 export async function createChatBindingDraft(
   purpose: ChatBindingPurpose,
   payload: {
@@ -179,6 +197,7 @@ export async function deleteModelBinding(bindingId: string, version: number) {
   await api.delete(`/settings/model-bindings/${bindingId}`, { params: { version } })
 }
 
+/** 测试绑定可用性；默认超时按绑定预算加余量，避免先于后端报超时。 */
 export async function testModelBinding(
   bindingId: string,
   version: number,
@@ -192,6 +211,7 @@ export async function testModelBinding(
   return data
 }
 
+/** 启用绑定，返回启用结果（可能需要等待向量重建）。 */
 export async function activateModelBinding(bindingId: string, version: number) {
   const { data } = await api.post<ActivateBindingDto>(
     `/settings/model-bindings/${bindingId}/activate`,
@@ -200,6 +220,7 @@ export async function activateModelBinding(bindingId: string, version: number) {
   return data
 }
 
+/** 停用绑定，返回停用后的绑定。 */
 export async function deactivateModelBinding(bindingId: string, version: number) {
   const { data } = await api.post<ModelBindingDto>(
     `/settings/model-bindings/${bindingId}/deactivate`,
@@ -208,6 +229,7 @@ export async function deactivateModelBinding(bindingId: string, version: number)
   return data
 }
 
+/** 重新启用此前停用的绑定，返回启用后的绑定。 */
 export async function reactivateModelBinding(bindingId: string, version: number) {
   const { data } = await api.post<ModelBindingDto>(
     `/settings/model-bindings/${bindingId}/reactivate`,
@@ -216,6 +238,7 @@ export async function reactivateModelBinding(bindingId: string, version: number)
   return data
 }
 
+/** 查询向量重建任务的进度。 */
 export async function getEmbeddingRebuild(rebuildId: string) {
   const { data } = await api.get<EmbeddingRebuildDto>(
     `/settings/embedding-rebuilds/${rebuildId}`,
@@ -223,6 +246,7 @@ export async function getEmbeddingRebuild(rebuildId: string) {
   return data
 }
 
+/** 取消向量重建任务，返回最新任务状态。 */
 export async function cancelEmbeddingRebuild(rebuildId: string) {
   const { data } = await api.post<EmbeddingRebuildDto>(
     `/settings/embedding-rebuilds/${rebuildId}/cancel`,
@@ -230,6 +254,7 @@ export async function cancelEmbeddingRebuild(rebuildId: string) {
   return data
 }
 
+/** 重试向量重建中失败的条目，返回最新任务状态。 */
 export async function retryEmbeddingFailures(rebuildId: string) {
   const { data } = await api.post<EmbeddingRebuildDto>(
     `/settings/embedding-rebuilds/${rebuildId}/retry-failures`,
@@ -237,6 +262,7 @@ export async function retryEmbeddingFailures(rebuildId: string) {
   return data
 }
 
+/** 删除某个绑定版本已写入的向量，返回删除数量。 */
 export async function deleteEmbeddingVectors(bindingId: string) {
   const { data } = await api.delete<{ binding_id: string; deleted_vectors: number }>(
     `/settings/embedding-versions/${bindingId}/vectors`,

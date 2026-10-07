@@ -50,6 +50,7 @@ _RANK = {"global_day": 0, "actor_day": 1, "batch": 2, "job": 3}
 def database_utc_now(db):
     # CURRENT_TIMESTAMP freezes at transaction start and can incorrectly admit
     # a dispatch after it spent the remaining lease waiting on a counter lock.
+    """读取数据库当前时间并转换为 UTC，取值异常时抛依赖错误。"""
     value = db.scalar(text("SELECT clock_timestamp()"))
     if not isinstance(value, datetime) or value.tzinfo is None:
         raise _dependency()
@@ -57,6 +58,7 @@ def database_utc_now(db):
 
 
 def acquire_split_permit(job_id, deadline, *, limiter=None):
+    """获取生产切题许可，未传入限流器时自建并在结束时关闭。"""
     owned = limiter is None
     limiter = limiter or ProductionSplitLimiter.from_settings()
     try:
@@ -180,6 +182,7 @@ def _owned_runtime(db, logical_call_id, job_id, owner_token):
 
 
 def attempts_used(db, job_id, window_hash):
+    """统计该任务在该窗口已开始的切题尝试次数。"""
     return (
         db.scalar(
             select(func.count())
@@ -207,6 +210,7 @@ def reserve_split_attempt(
     request_hash,
     units,
 ):
+    """预留一次切题尝试：校验入参、预算与次数后写入预留记录。"""
     for name, value in (
         ("job_id", job_id),
         ("batch_id", batch_id),
@@ -290,6 +294,7 @@ def reserve_split_attempt(
 
 
 def mark_split_attempt_dispatching(db, *, attempt_id, owner_token):
+    """把预留尝试标记为派发中；令牌或状态不符返回 False，超出次数抛错。"""
     _require_uuid(attempt_id, "attempt_id")
     _require_uuid(owner_token, "owner_token")
     _counters, attempt = _attempt_scope(db, attempt_id)
@@ -311,6 +316,7 @@ def mark_split_attempt_dispatching(db, *, attempt_id, owner_token):
 
 
 def release_reserved_split_attempt(db, *, attempt_id, owner_token):
+    """释放预留的切题尝试：退还预留单位并标记为已释放。"""
     counters, attempt = _attempt_scope(db, attempt_id)
     if attempt.owner_token != owner_token or attempt.state != "reserved":
         return False
@@ -324,6 +330,7 @@ def release_reserved_split_attempt(db, *, attempt_id, owner_token):
 
 
 def settle_split_attempt(db, *, attempt_id, usage_units, receipt_hash):
+    """结算切题尝试用量，重复结算需与首次一致，否则抛冲突。"""
     _require_uuid(attempt_id, "attempt_id")
     _require_hash(receipt_hash, "receipt_hash")
     if usage_units is not None:
@@ -363,6 +370,7 @@ def settle_split_attempt(db, *, attempt_id, usage_units, receipt_hash):
 
 
 def reserve_split_runtime(db, *, logical_call_id, job_id, owner_token, deadline_ms):
+    """预留切题运行时长，校验截止时间与任务预算后写入运行记录。"""
     for name, value in (
         ("logical_call_id", logical_call_id),
         ("job_id", job_id),
@@ -443,6 +451,7 @@ def reserve_split_runtime(db, *, logical_call_id, job_id, owner_token, deadline_
 
 
 def settle_split_runtime(db, *, logical_call_id, elapsed_ms):
+    """结算切题运行时长，返回实际计费的毫秒数。"""
     peek = db.get(Runtime, logical_call_id, populate_existing=True)
     if peek is None:
         raise BusinessError(
@@ -567,6 +576,7 @@ class DatabaseProductionSplitAdmission:
         self.session_factory = session_factory
 
     async def acquire(self, *, call_context):
+        """在生产切题上下文中申请许可与运行时长预留，上下文不符或超时则抛错。"""
         if (
             call_context.budget_scope != "production_split"
             or call_context.task_id != self.job_id
@@ -728,6 +738,7 @@ class _ProductionSplitDispatch:
         receipt_outcome,
         usage_units,
     ):
+        """派发单个切题窗口调用，校验上下文、快照与用量后执行。"""
         if (
             call_context is not self.context
             or snapshot.to_stage_state() != self.config.llm_snapshot.to_stage_state()
@@ -821,6 +832,7 @@ class _ProductionSplitDispatch:
         return response
 
     async def close(self):
+        """关闭派发器：结算运行时长并释放相关资源。"""
         if self._closed:
             return
         self._closed = True

@@ -36,12 +36,14 @@ OTHER = "cd" * 32
 
 
 class Memory:
+    """内存假会话：按模型分组返回预置行，并记录加锁、新增与删除。"""
     def __init__(self, groups):
         self.groups = groups
         self.added = []
         self.deleted = []
 
     def get(self, model, ident, with_for_update=False, populate_existing=False, **_kwargs):
+        """按模型与主键取行，并记录 populate_existing 调用。"""
         del with_for_update
         self.locked = getattr(self, "locked", [])
         self.locked.append(populate_existing)
@@ -51,6 +53,7 @@ class Memory:
         return None
 
     def scalars(self, statement):
+        """按语句主体返回预置的行集合。"""
         entity = statement.column_descriptions[0]["entity"]
         values = self.groups.get(entity, [])
         rows = list(values.values()) if isinstance(values, dict) else list(values)
@@ -62,12 +65,15 @@ class Memory:
         return Result()
 
     def add(self, obj):
+        """记录新增对象。"""
         self.added.append(obj)
 
     def delete(self, obj):
+        """记录待删除对象。"""
         self.deleted.append(obj)
 
     def flush(self):
+        """空实现，模拟 flush 无副作用。"""
         return None
 
 
@@ -110,6 +116,7 @@ def _candidate(**overrides):
 
 
 def test_history_can_omit_hashes_but_new_pipeline_must_match():
+    """确认历史候选可缺哈希，新流水线候选必须匹配修订与哈希。"""
     legacy = SimpleNamespace(split_evidence={"rule": "numbered_heading"})
     assert_review_tokens(legacy, None, None)
     current = _candidate()
@@ -131,6 +138,7 @@ def test_history_can_omit_hashes_but_new_pipeline_must_match():
 
 
 def test_batch_does_not_silently_repair_unchecked_mineru_content():
+    """确认批量修复不会静默改写未经校验的 MinerU 内容。"""
     mineru = _candidate()
     legacy = SimpleNamespace(split_evidence={"content_markdown": "原文"})
     assert batch_repairs_unchecked_content(mineru) is False
@@ -138,6 +146,7 @@ def test_batch_does_not_silently_repair_unchecked_mineru_content():
 
 
 def test_structural_edit_revokes_approval_but_keeps_the_edit():
+    """确认结构性编辑撤销人工批准但保留编辑内容并更新内容哈希。"""
     candidate = _candidate(
         status=CandidateStatus.approved,
         reviewed_by=uuid.uuid4(),
@@ -160,6 +169,7 @@ def test_structural_edit_revokes_approval_but_keeps_the_edit():
 
 
 def test_missing_figure_blocks_approval_even_with_a_stem():
+    """确认配图缺失即使题干完整也会阻断批准。"""
     candidate = _candidate(
         evidence={"problems": ["figure_asset_missing"], "figure_refs": [{"figure_id": "f"}]}
     )
@@ -179,6 +189,7 @@ def _job(paper):
 
 
 def test_finalize_does_not_replace_relations_before_every_decision():
+    """确认存在未决候选时不替换试卷关系，保持等待状态。"""
     paper = SimpleNamespace(id=uuid.uuid4(), current_result_job_id=uuid.uuid4())
     job = _job(paper)
     pending = _candidate(import_job_id=job.id)
@@ -204,6 +215,7 @@ def test_finalize_does_not_replace_relations_before_every_decision():
 
 
 def test_all_rejections_stay_partial_and_keep_the_official_result():
+    """确认全部拒绝时任务保持部分完成并保留原正式结果，重复调用幂等。"""
     official = uuid.uuid4()
     paper = SimpleNamespace(id=uuid.uuid4(), current_result_job_id=official)
     job = _job(paper)
@@ -245,6 +257,7 @@ def test_all_rejections_stay_partial_and_keep_the_official_result():
 
 
 def test_reviewable_clause_keeps_pending_and_awaiting_results():
+    """确认可审核查询条件只覆盖待处理与等待状态，并正确映射审核状态。"""
     from sqlalchemy.dialects import postgresql
 
     from app.services.imports.stages.route import pending_question_review_status
@@ -267,6 +280,7 @@ def test_reviewable_clause_keeps_pending_and_awaiting_results():
 
 
 def test_two_actors_cannot_cross_read_or_change_unpublished_jobs():
+    """确认两个用户不能交叉读取或修改对方未发布的审核任务，管理员可代为处理。"""
     from app.api.dependencies import Identity, UserRole
     from app.models import ImportJobType
 

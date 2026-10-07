@@ -19,6 +19,7 @@ depends_on = None
 
 
 def upgrade() -> None:
+    """给 model_bindings 增加引用、向量存储状态与退役时间列及校验约束，并新建 model_binding_references 表。"""
     op.add_column(
         "model_bindings",
         sa.Column(
@@ -98,6 +99,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    """删除 model_binding_references 表、校验约束与新增列。"""
     op.drop_table("model_binding_references")
     op.drop_constraint(
         "ck_model_bindings_vector_storage_state",

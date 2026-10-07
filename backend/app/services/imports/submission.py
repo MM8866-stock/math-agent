@@ -562,9 +562,11 @@ class ZjwBatchPolicy:
             raise ValueError("request interval min must not exceed max")
 
     def payload_limits(self) -> dict[str, int | None]:
+        """返回批次页数与新增试卷上限的字典。"""
         return {"max_pages": self.max_pages, "max_new_papers": self.max_new_papers}
 
     def payload_source_request_policy(self) -> dict[str, int]:
+        """返回卷网请求间隔区间的字典。"""
         return {
             "min_seconds": self.request_interval_min_seconds,
             "max_seconds": self.request_interval_max_seconds,

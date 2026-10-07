@@ -1,3 +1,5 @@
+"""模块职责：后端自动化测试（backend/tests/test_question_embedding_tasks.py）。"""
+
 from contextlib import nullcontext
 from types import SimpleNamespace
 import uuid
@@ -15,6 +17,7 @@ from app.tasks import question_embedding_tasks as task_module
 
 @pytest.mark.parametrize("retryable", [False, True])
 def test_embed_preserves_client_error_classification(monkeypatch, retryable):
+    """确认嵌入客户端错误的可重试分类被原样抛出。"""
     error = EmbeddingError("embedding failed", retryable=retryable)
 
     class FailingClient:
@@ -48,11 +51,13 @@ def test_embed_preserves_client_error_classification(monkeypatch, retryable):
     ],
 )
 def test_single_embedding_tasks_ack_results_instead_of_broker_redelivery(task):
+    """确认单题嵌入任务不启用延迟确认与自动重试，避免 broker 重复投递。"""
     assert task.acks_late is False
     assert not getattr(task, "autoretry_for", ())
 
 
 def test_try_dispatch_embedding_refresh_defers_broker_failure_to_reconciliation():
+    """确认 broker 派发失败时返回未派发状态，交由对账补偿。"""
     entity_id = uuid.uuid4()
 
     def unavailable(_entity_id):
@@ -68,6 +73,7 @@ def test_try_dispatch_embedding_refresh_defers_broker_failure_to_reconciliation(
 
 
 def test_nonretryable_failure_is_persisted_and_returned(monkeypatch):
+    """确认不可重试失败被持久化并返回，且触发两次回滚。"""
     entity_id = uuid.uuid4()
     scope = _scope(entity_id)
     session = _Session()
@@ -128,6 +134,7 @@ def test_nonretryable_failure_is_persisted_and_returned(monkeypatch):
     ],
 )
 def test_transient_failure_is_acked_for_beat_retry(monkeypatch, error):
+    """确认瞬时失败按可重试返回并交给 beat 重试。"""
     entity_id = uuid.uuid4()
     session = _Session()
     monkeypatch.setattr(task_module, "SyncSessionLocal", lambda: nullcontext(session))
@@ -153,6 +160,7 @@ def test_transient_failure_is_acked_for_beat_retry(monkeypatch, error):
 
 
 def test_invalid_entity_id_returns_terminal_ack():
+    """确认非法实体 id 直接终结返回，不写持久化错误。"""
     result = task_module._dispatch_embedding_refresh(
         raw_id="not-a-uuid",
         owner="question",
@@ -166,6 +174,7 @@ def test_invalid_entity_id_returns_terminal_ack():
 
 
 def test_invalid_snapshot_persists_scope_carried_by_repository_error(monkeypatch):
+    """确认快照非法时按仓库错误携带的范围持久化失败。"""
     entity_id = uuid.uuid4()
     scope = _scope(entity_id, candidate=True)
     session = _Session()
@@ -205,6 +214,7 @@ class _Session:
         self.rollbacks = 0
 
     def rollback(self):
+        """累加回滚次数。"""
         self.rollbacks += 1
 
 

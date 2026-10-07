@@ -1,4 +1,7 @@
 // 模块职责：前端业务功能模块（frontend/src/features/imports/PdfUploadForm.tsx）。
+/**
+ * 模块职责：PDF 导入表单，负责选文件、填标题与学科并展示容量限制。
+ */
 
 'use client'
 
@@ -20,6 +23,7 @@ interface PdfUploadFormProps {
   onSubjectChange: (value: string) => void
 }
 
+/** 渲染 PDF 导入表单；容量上限未就绪时提示暂不能提交。 */
 export function PdfUploadForm({
   file,
   paperTitle,

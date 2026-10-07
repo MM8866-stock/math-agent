@@ -63,20 +63,23 @@ LEASE_SECONDS = 120
 
 @dataclass(frozen=True)
 class WorkerBatch:
+    """一次采集执行拿到的输入、检查点和运行令牌。"""
     input_payload: dict
     checkpoint: dict
     run_token: uuid.UUID
 
 
 class ZjwDiscoveryDispatcher:
-    """Queue discovery only after the API transaction has committed."""
+    """发现任务必须等接口事务提交后再入队。"""
 
     async def dispatch(self, batch_id: uuid.UUID) -> str:
+        """把组卷网批次发现送进 Celery，返回任务 id。"""
         result = discover_zjw_batch_task.delay(str(batch_id))
         return str(result.id)
 
 
 def get_zjw_discovery_dispatcher() -> ZjwDiscoveryDispatcher:
+    """返回当前进程使用的发现任务派发器。"""
     return ZjwDiscoveryDispatcher()
 
 
@@ -85,6 +88,7 @@ async def reconcile_discovery_batches(
     session_factory: async_sessionmaker[AsyncSession],
     dispatcher: ZjwDiscoveryDispatcher,
 ) -> None:
+    """租约过期的运行中批次退回待发现，再重新派发所有未取消的待发现批次。派发失败只记审计。"""
     now = datetime.now(timezone.utc)
     async with session_factory() as session, session.begin():
         expired_ids = list(
@@ -170,6 +174,7 @@ def discover_zjw_batch_task(self, batch_id: str) -> None:
 
 @celery_app.task(name="app.tasks.reconcile_discovery_batches")
 def reconcile_discovery_batches_task() -> None:
+    """Celery 任务：对账全部发现批次并重新派发未完成的批次。"""
     async def run() -> None:
         engine = create_async_engine(settings.DATABASE_URL_ASYNC, poolclass=NullPool)
         factory = async_sessionmaker(bind=engine, class_=AsyncSession, expire_on_commit=False)
@@ -399,6 +404,7 @@ async def claim_discovery_batch(
     batch_id: uuid.UUID,
     session_factory: async_sessionmaker[AsyncSession],
 ) -> WorkerBatch | None:
+    """抢占待发现或租约已过期的批次。抢不到时返回 None。"""
     now = datetime.now(timezone.utc)
     token = uuid.uuid4()
     lease = now + timedelta(seconds=LEASE_SECONDS)

@@ -21,6 +21,7 @@ IMPORT_DISPATCH_RECONCILE_LIMIT = 100
 
 @celery_app.task(name="app.tasks.dispatch_import_job")
 def dispatch_import_job(job_id: str):
+    """跑一个阶段。只有调度器返回 True 才立刻排下一次，避免单个任务跑完整条链。"""
     with SyncSessionLocal() as session:
         from app.models import ImportBatchItem, ImportBatchItemStatus, ImportJobType
 
@@ -145,6 +146,7 @@ def _job_requires_dispatch(job: ImportJob, *, now: datetime) -> bool:
 
 @celery_app.task(name="app.tasks.reconcile_import_jobs")
 def reconcile_import_jobs_task() -> dict[str, int]:
+    """对账长时间未推进、且没有有效阶段租约的导入任务。"""
     with SyncSessionLocal() as session:
         return reconcile_import_jobs(session)
 

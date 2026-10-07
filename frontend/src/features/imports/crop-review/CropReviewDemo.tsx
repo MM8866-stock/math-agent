@@ -1,4 +1,7 @@
 // 模块职责：前端业务功能模块（frontend/src/features/imports/crop-review/CropReviewDemo.tsx）。
+/**
+ * 模块职责：裁剪审核的本地演示页，用内置样例数据驱动工作区并把草稿存到 localStorage。
+ */
 
 'use client'
 
@@ -16,6 +19,7 @@ interface StoredDraft {
   confirmed: boolean
 }
 
+// 演示模式把草稿存进 localStorage，刷新页面后仍能接着编辑。
 function readStoredDraft(): StoredDraft | null {
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY)
@@ -41,6 +45,7 @@ function writeStoredDraft(stored: StoredDraft): boolean {
   }
 }
 
+/** 渲染演示工作区：草稿存本地，确认后按演示语义直接标记为已确认。 */
 export function CropReviewDemo() {
   const [draft, setDraft] = useState<CropDraft>(INITIAL_DRAFT)
   const [savedSnapshot, setSavedSnapshot] = useState(JSON.stringify(INITIAL_DRAFT))

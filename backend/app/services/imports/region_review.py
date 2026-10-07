@@ -29,6 +29,7 @@ from app.utils.errors import BusinessError, ErrorCode
 
 
 def region_detail(db: Session, job_id: uuid.UUID, identity) -> dict:
+    """返回裁剪审核详情（清单、逐题状态与错误），MinerU 区域任务转新版实现。"""
     job = _job_for_actor(db, job_id, identity)
     if is_mineru_region(job):
         from app.services.imports.region_review_v2 import region_detail as detail_v2
@@ -69,6 +70,7 @@ def region_detail(db: Session, job_id: uuid.UUID, identity) -> dict:
 
 
 def page_preview(db: Session, job_id: uuid.UUID, page_no: int, identity, *, source_sha256: str | None = None) -> bytes:
+    """渲染原页预览图，并校验源文件摘要与当前标准 PDF 一致。"""
     job = _job_for_actor(db, job_id, identity)
     pdf_bytes, sha = _read_standard_pdf(db, {"job_id": job.id})
     if source_sha256 is not None and source_sha256 != sha:
@@ -89,6 +91,7 @@ def question_preview(
     revision: int | None = None,
     bundle_hash: str | None = None,
 ) -> bytes:
+    """按题号与片段序号返回裁剪预览图，MinerU 区域任务转新版实现。"""
     job = _job_for_actor(db, job_id, identity)
     if is_mineru_region(job):
         from app.services.imports.region_review_v2 import question_preview as preview_v2
@@ -107,6 +110,7 @@ def question_preview(
 
 
 def save_regions(db: Session, job_id: uuid.UUID, expected_revision: int, payload: dict, identity) -> dict:
+    """保存裁剪清单并重建逐题裁剪产物，修订号或源文件摘要不一致时拒绝。"""
     job = _job_for_actor(db, job_id, identity, lock=True)
     if is_mineru_region(job):
         from app.services.imports.region_review_v2 import save_regions as save_v2
@@ -172,6 +176,7 @@ def confirm_regions(
     bundle_hashes: dict | None = None,
     confirmation_mode: str = "individual",
 ) -> dict:
+    """确认裁剪清单并推进到逐题识别，校验修订号、有效区域与警告接受情况。"""
     job = _job_for_actor(db, job_id, identity, lock=True)
     if is_mineru_region(job):
         from app.services.imports.region_review_v2 import confirm_regions as confirm_v2
@@ -228,6 +233,7 @@ def confirm_regions(
 
 
 def reopen_regions(db: Session, job_id: uuid.UUID, expected_revision: int, identity) -> dict:
+    """把任务退回裁剪审核阶段（仅 MinerU 区域任务支持）。"""
     job = _job_for_actor(db, job_id, identity, lock=True)
     if not is_mineru_region(job):
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "当前流程不能重开裁剪审核")
@@ -237,6 +243,7 @@ def reopen_regions(db: Session, job_id: uuid.UUID, expected_revision: int, ident
 
 
 def bundle_pdf(db: Session, job_id: uuid.UUID, question_key: str, identity, *, bundle_hash: str, revision: int | None = None) -> bytes:
+    """下载指定题目的裁剪 PDF 材料。"""
     job = _job_for_actor(db, job_id, identity)
     from app.services.imports.region_review_v2 import bundle_pdf as pdf_v2
 
@@ -246,6 +253,7 @@ def bundle_pdf(db: Session, job_id: uuid.UUID, question_key: str, identity, *, b
 def bundle_image(
     db: Session, job_id: uuid.UUID, question_key: str, part_id: str, identity, *, bundle_hash: str, revision: int | None = None,
 ) -> bytes:
+    """下载指定题目某个片段的裁剪图片材料。"""
     job = _job_for_actor(db, job_id, identity)
     from app.services.imports.region_review_v2 import bundle_image as image_v2
 
@@ -255,6 +263,7 @@ def bundle_image(
 def bundle_figure(
     db: Session, job_id: uuid.UUID, question_key: str, figure_id: str, identity, *, bundle_hash: str | None = None, revision: int | None = None,
 ) -> bytes:
+    """下载指定题目的配图材料，MinerU 区域任务转新版实现。"""
     job = _job_for_actor(db, job_id, identity)
     from app.services.imports.region_review_v2 import bundle_figure as figure_v2
 

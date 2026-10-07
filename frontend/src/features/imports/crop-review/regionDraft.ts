@@ -1,4 +1,7 @@
 // 模块职责：前端业务功能模块（frontend/src/features/imports/crop-review/regionDraft.ts）。
+/**
+ * 模块职责：旧版裁剪草稿与后端清单之间的转换，以及保存前的白名单字段筛选。
+ */
 
 import type { CropDraft, CropRect, CropRegion, PartSourceValue, RecognitionMode } from './mockData'
 
@@ -79,6 +82,7 @@ const PART_V2_KEYS = [...PART_KEYS, 'part_id', 'block_ids', 'source', 'column', 
 const MANUAL_KEYS = ['manual_id', 'page_no', 'rect', 'question_key', 'role', 'reason', 'owner_type', 'owner_key', 'replaces_block_ids']
 const OVERRIDE_KEYS = ['block_id', 'rect', 'owner_type', 'owner_key', 'role', 'disposition', 'reason', 'suppressed']
 
+/** 把界面草稿转成可保存的清单：只保留后端解析器接受的字段。 */
 export function manifestFromDraft(draft: CropDraft, detail: ManifestSource): Record<string, unknown> {
   return manifestForSave({ ...detail, questions: regionsFromDraft(draft, detail.questions) })
 }
@@ -143,6 +147,7 @@ export function warningsToAccept(draft: CropDraft, questions: readonly unknown[]
     .map((question) => `${question.id}:low_confidence`)
 }
 
+/** 尚未人工核对的低置信题目：确认这些题目时必须逐条接受警告。 */
 export function requiredWarnings(questions: readonly unknown[]): string[] {
   return questions
     .map((question) => asRecord(question))

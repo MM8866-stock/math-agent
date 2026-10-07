@@ -47,6 +47,7 @@ USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 
 @pytest.fixture
 def sync_session_factory(setup_database):
+    """提供绑定测试库的同步 session 工厂，用完释放连接池。"""
     engine = create_engine(TEST_DB_SYNC_URL, poolclass=NullPool)
     factory = sessionmaker(bind=engine, expire_on_commit=False)
     try:
@@ -58,6 +59,7 @@ def sync_session_factory(setup_database):
 def test_split_assigns_continuous_source_order_and_preserves_raw_numbers(
     sync_session_factory, tmp_path, monkeypatch
 ):
+    """校验切分按顺序编号 source_order，并保留原始题号与页码区间。"""
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
     markdown = "1. 第一题\n\nA. 甲\nB. 乙\n\n1. 第二题\n\n$y=2$\n\n无题号题干"
     content_list = [
@@ -81,6 +83,7 @@ def test_split_assigns_continuous_source_order_and_preserves_raw_numbers(
 def test_split_uses_the_mineru_artifact_version_frozen_on_the_job(
     sync_session_factory, tmp_path, monkeypatch
 ):
+    """校验切分使用任务上冻结的 MinerU 产物版本，而非最新版本。"""
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
     markdown = "1. 第一题"
     content_list = [{"page_idx": 0, "type": "text", "text": markdown, "id": "b1"}]
@@ -108,6 +111,7 @@ def test_split_uses_the_mineru_artifact_version_frozen_on_the_job(
 
 
 def test_fingerprint_excludes_nonsemantic_metadata():
+    """校验与语义无关的元数据变化不影响题目指纹。"""
     baseline = _fingerprint_input()
     changed = {
         **baseline,
@@ -123,6 +127,7 @@ def test_fingerprint_excludes_nonsemantic_metadata():
 
 
 def test_fingerprint_normalizes_type_aliases_and_option_labels():
+    """校验题型别名与选项标签归一化后指纹一致。"""
     baseline = {
         "question_type": "choice",
         "stem": "1. 求 $ x + 1 $ 的值",
@@ -140,6 +145,7 @@ def test_fingerprint_normalizes_type_aliases_and_option_labels():
 
 
 def test_inline_options_exclude_trailing_answer_and_solution_from_fingerprint():
+    """校验行内选项解析会剔除尾部答案与解析，指纹不受其影响。"""
     baseline = (
         "1. 下列结论正确的是（ ）\n"
         "A. 甲 B. 乙 C. 丙 D. 丁\n\n"
@@ -164,6 +170,7 @@ def test_inline_options_exclude_trailing_answer_and_solution_from_fingerprint():
     ],
 )
 def test_inline_answer_heading_variants_do_not_change_fingerprint(baseline_tail, changed_tail):
+    """校验"答案/解析"标题写法差异不改变归一化题干与指纹。"""
     prefix = "1. 下列结论正确的是（ ）\nA. 甲 B. 乙 C. 丙 D. 丁\n\n"
     baseline = prefix + baseline_tail
     changed = prefix + changed_tail
@@ -187,6 +194,7 @@ def test_inline_answer_heading_variants_do_not_change_fingerprint(baseline_tail,
     ],
 )
 def test_same_line_answer_labels_do_not_change_normalized_content_or_fingerprint(baseline_tail, changed_tail):
+    """校验同一行内的答案标签不被当作题干内容或选项。"""
     prefix = "1. 下列结论正确的是（ ） A. 甲 B. 乙 "
     baseline = prefix + baseline_tail
     changed = prefix + changed_tail
@@ -199,6 +207,7 @@ def test_same_line_answer_labels_do_not_change_normalized_content_or_fingerprint
 
 
 def test_same_line_answer_words_in_ordinary_sentences_are_not_section_boundaries():
+    """校验普通句子里的"答案/解析"字样不被误判为分段边界。"""
     content = "1. 选择关于答案与解析方法的正确说法 A. 答案需要验证 B. 解析几何方法有效"
 
     assert normalize_stem(content) == "选择关于答案与解析方法的正确说法"
@@ -206,6 +215,7 @@ def test_same_line_answer_words_in_ordinary_sentences_are_not_section_boundaries
 
 
 def test_answer_section_changes_do_not_affect_any_normalized_fingerprint_input():
+    """校验答案与解析内容变化不影响任何归一化指纹输入。"""
     baseline = "1. 求 $x+1$ 的值。\n答案：$x=2$\n解析：证明结果成立。"
     changed = "1. 求 $x+1$ 的值。\n答案：$x=3$\n解析：直接计算即可。"
 
@@ -229,6 +239,7 @@ def test_answer_section_changes_do_not_affect_any_normalized_fingerprint_input()
 
 
 def test_question_body_formula_and_type_changes_still_affect_normalization_and_fingerprint():
+    """校验题干公式或题型变化仍会改变归一化结果与指纹。"""
     baseline = "1. 求 $x+1$ 的值。\n答案：$x=2$"
     changed_formula = "1. 求 $x+2$ 的值。\n答案：$x=2$"
     changed_type = "1. 证明 $x+1>0$。\n答案：成立"
@@ -244,6 +255,7 @@ def test_question_body_formula_and_type_changes_still_affect_normalization_and_f
 
 
 def test_build_candidates_uses_question_body_but_preserves_full_markdown():
+    """校验候选用题干正文计算指纹，同时保留完整 markdown 证据。"""
     content = "1. 求 $x+1$ 的值。\n答案：$x=2$\n解析：证明结果成立。"
     chunk = StableSplitChunk("1", content, {"start": 0, "end": len(content)})
     attempt = SimpleNamespace(job_id=uuid.uuid4(), image_artifacts={}, mineru_quality={})
@@ -259,6 +271,7 @@ def test_build_candidates_uses_question_body_but_preserves_full_markdown():
 
 
 def test_incomplete_mineru_evidence_uses_real_quality_field_names():
+    """校验 MinerU 证据不完整时用真实质量字段名报告原因。"""
     reasons = _mineru_reasons(
         {"covered_pages": [1], "pdf_pages": 2},
         page_range=[1],
@@ -278,6 +291,7 @@ def test_incomplete_mineru_evidence_uses_real_quality_field_names():
     ],
 )
 def test_fingerprint_changes_for_semantic_content(changed):
+    """校验语义字段变化会改变题目指纹。"""
     baseline = _fingerprint_input()
 
     assert question_fingerprint(baseline) != question_fingerprint({**baseline, **changed})
@@ -286,6 +300,7 @@ def test_fingerprint_changes_for_semantic_content(changed):
 def test_split_persists_separate_quality_metrics_and_all_hard_gate_reasons(
     sync_session_factory, tmp_path, monkeypatch
 ):
+    """校验切分落库独立的完整性指标与全部硬门禁原因。"""
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
     markdown = "1. 残缺选择题\n\nA. 甲\n\n见上图 ![](images/missing.png)\n\n2."
     content_list = [{"page_idx": 0, "type": "text", "text": "1. 残缺选择题", "id": "b1"}]
@@ -311,6 +326,7 @@ def test_split_persists_separate_quality_metrics_and_all_hard_gate_reasons(
 def test_split_flattens_nested_content_list_into_page_and_block_evidence(
     sync_session_factory, tmp_path, monkeypatch
 ):
+    """校验嵌套 content 列表被摊平为逐题的页码与块 ID 证据。"""
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
     markdown = "1. 第一题\n\n2. 第二题"
     content_list = [
@@ -335,6 +351,7 @@ def test_split_flattens_nested_content_list_into_page_and_block_evidence(
 def test_split_persists_resolved_image_evidence_without_dangling_gate(
     sync_session_factory, tmp_path, monkeypatch
 ):
+    """校验已解析的图片引用会落库且不再触发悬空引用门禁。"""
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
     markdown = "1. 如图求值\n\n![](images/p1.png)"
     content_list = [{"page_idx": 0, "type": "text", "text": "1. 如图求值", "id": "b1"}]
@@ -371,6 +388,7 @@ def test_split_persists_resolved_image_evidence_without_dangling_gate(
 
 
 def test_interval_hard_gates_cover_overlap_and_gap():
+    """校验区间硬门禁能识别重叠与遗漏。"""
     chunks = [
         StableSplitChunk("1", "1. 第一题", {"start": 0, "end": 8}),
         StableSplitChunk("2", "2. 第二题", {"start": 6, "end": 14}),
@@ -383,6 +401,7 @@ def test_interval_hard_gates_cover_overlap_and_gap():
 def test_leading_title_and_section_heading_do_not_gate_all_candidates(
     sync_session_factory, tmp_path, monkeypatch
 ):
+    """校验卷首标题与小节标题不会被算作区间遗漏。"""
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
     markdown = "# 测试卷\n\n## 一、选择题\n\n1. 第一题\n\n2. 第二题"
     content_list = [
@@ -405,6 +424,7 @@ def test_leading_title_and_section_heading_do_not_gate_all_candidates(
 
 
 def test_real_gap_only_gates_adjacent_candidates(sync_session_factory, tmp_path, monkeypatch):
+    """校验真实遗漏只影响相邻候选的硬门禁。"""
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
     markdown = "1. 第一题\n\n遗漏正文\n\n2. 第二题\n\n3. 第三题"
     second_start = markdown.index("2.")
@@ -442,6 +462,7 @@ def test_real_gap_only_gates_adjacent_candidates(sync_session_factory, tmp_path,
 def test_unrecognized_answer_like_or_markdown_heading_gap_is_not_ignored(
     sync_session_factory, tmp_path, monkeypatch, gap_text
 ):
+    """校验形似解析或 markdown 标题的遗漏文本同样被判为遗漏。"""
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
     markdown = f"1. 第一题\n\n{gap_text}\n\n2. 第二题\n\n3. 第三题"
     second_start = markdown.index("2.")
@@ -476,6 +497,7 @@ def test_unrecognized_answer_like_or_markdown_heading_gap_is_not_ignored(
 
 
 def test_overlap_owner_tracks_candidate_with_maximum_end_for_following_gap():
+    """校验重叠归属取结束位置最大的候选，并据此判定后续遗漏。"""
     markdown = "A" * 100 + "遗漏正文十字" + "C" * 20
     chunks = [
         StableSplitChunk("1", markdown[0:100], {"start": 0, "end": 100}),
@@ -491,6 +513,7 @@ def test_overlap_owner_tracks_candidate_with_maximum_end_for_following_gap():
 def test_split_is_idempotent_and_stale_attempt_cannot_replace_valid_candidates(
     sync_session_factory, tmp_path, monkeypatch
 ):
+    """校验重复切分幂等，且过期尝试不能覆盖有效候选。"""
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
     markdown = "1. 第一题\n\n2. 第二题"
     content_list = [{"page_idx": 0, "type": "text", "text": markdown, "id": "b1"}]
@@ -536,6 +559,7 @@ def test_split_is_idempotent_and_stale_attempt_cannot_replace_valid_candidates(
 def test_cancelled_split_keeps_existing_candidates_and_audits(
     sync_session_factory, tmp_path, monkeypatch
 ):
+    """校验取消切分保留既有候选并写入审计。"""
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
     markdown = "1. 第一题"
     content_list = [{"page_idx": 0, "type": "text", "text": markdown, "id": "b1"}]
@@ -563,6 +587,7 @@ def test_cancelled_split_keeps_existing_candidates_and_audits(
 def test_missing_mineru_artifact_fails_once_and_writes_one_audit(
     sync_session_factory, tmp_path, monkeypatch
 ):
+    """校验 MinerU 产物缺失只失败一次并仅写一条审计。"""
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
     with sync_session_factory() as session:
         job_id = _create_ready_job(
@@ -588,6 +613,7 @@ def test_missing_mineru_artifact_fails_once_and_writes_one_audit(
 def test_split_reads_artifacts_without_holding_import_job_lock(
     sync_session_factory, tmp_path, monkeypatch
 ):
+    """校验读取产物期间不持有导入任务锁。"""
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
     with sync_session_factory() as session:
         job_id = _create_ready_job(
@@ -640,6 +666,7 @@ def test_split_reads_artifacts_without_holding_import_job_lock(
 def test_split_rejects_artifact_changed_after_claim(
     sync_session_factory, tmp_path, monkeypatch
 ):
+    """校验认领后产物发生变化时拒绝切分。"""
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
     with sync_session_factory() as session:
         job_id = _create_ready_job(
@@ -683,6 +710,7 @@ def test_split_rejects_artifact_changed_after_claim(
 def test_split_rejects_changed_raw_or_referenced_image_after_claim(
     sync_session_factory, tmp_path, monkeypatch, artifact_kind, mutation
 ):
+    """校验认领后原始产物或引用图片被改动时拒绝切分。"""
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
     markdown = "1. 如图求值\n\n![](images/p1.png)" if artifact_kind == "image" else "1. 第一题"
     content_list = [{"page_idx": 0, "type": "text", "text": "1. 第一题", "id": "b1"}]

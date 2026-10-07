@@ -1,4 +1,7 @@
 // 模块职责：前端共享 API、状态与视图逻辑（frontend/src/lib/hooks/usePolling.ts）。
+/**
+ * 模块职责：可见性感知的轮询 Hook，支持失败退避、防重入与卸载清理。
+ */
 
 'use client'
 
@@ -7,6 +10,7 @@ import { useEffect, useRef } from 'react'
 const DEFAULT_INTERVAL_MS = 2000
 const MAX_BACKOFF_MS = 30_000
 
+/** 轮询选项：间隔、页面隐藏时是否暂停、失败时是否指数退避。 */
 interface UsePollingOptions {
   /** 正常轮询间隔，默认 2000ms。 */
   intervalMs?: number

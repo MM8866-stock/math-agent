@@ -1,21 +1,26 @@
 """共享题库导入提交接口。"""
 
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Literal
 
 from fastapi import APIRouter, Depends, File, Form, Response, UploadFile, Query
 from pydantic import BaseModel, Field, field_validator, model_validator
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import Identity, UserRole, get_current_identity, require_admin
 from app.database import get_async_session
-from app.models import ImportBatch, ImportBatchDiscoveryStatus, ImportBatchItem, ImportBatchItemStatus, ImportJob
+from app.models import ImportBatch, ImportBatchItem, ImportBatchItemStatus, ImportJob
 from app.services.imports.batch_execution import start_batch_execution, resume_batch_execution, cancel_batch_execution, retry_batch_item
 from app.tasks.batch_tasks import try_advance_batch
 from app.schemas.imports import FileImportResponse
 from app.services.audit import append_audit_event
+from app.services.imports.batches import (
+    batch_view,
+    request_discovery_cancel,
+    visible_batch,
+)
 from app.services.imports.submission import (
     LocalPdfMetadata,
     ZjwBatchPolicy,
@@ -62,6 +67,7 @@ class ZjwBatchRequest(BaseModel):
     @field_validator("urls")
     @classmethod
     def validate_urls(cls, value: str | list[str]) -> str | list[str]:
+        """urls 允许单行/多行字符串或列表，但至少要有一项，否则报错。"""
         if isinstance(value, str):
             if not value.splitlines():
                 raise ValueError("urls must contain at least one line")
@@ -73,12 +79,14 @@ class ZjwBatchRequest(BaseModel):
     @field_validator("subject")
     @classmethod
     def validate_subject(cls, value: str) -> str:
+        """学科不允许纯空白，否则报错。"""
         if not value.strip():
             raise ValueError("subject must not be empty")
         return value
 
     @model_validator(mode="after")
     def validate_request_interval(self) -> "ZjwBatchRequest":
+        """校验访问等待区间：下限不得大于上限。"""
         if self.request_interval_min_seconds > self.request_interval_max_seconds:
             raise ValueError(
                 "request_interval_min_seconds must not exceed "
@@ -127,6 +135,7 @@ class ZjwBatchResponse(BaseModel):
 
 
 class ReprocessRequest(BaseModel):
+    """重处理请求：指定模式，可选引用源任务、Markdown 产物与流水线版本。"""
     mode: str
     source_job_id: uuid.UUID | None = None
     markdown_artifact_id: uuid.UUID | None = None
@@ -142,6 +151,7 @@ async def list_jobs(
     identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
 ):
+    """按状态、来源与标题分页返回导入任务列表。"""
     result = await list_import_jobs(db, identity=identity, status=status, source=source, title=title, page=page, page_size=page_size)
     return {**result, "page": page, "page_size": page_size}
 
@@ -174,17 +184,20 @@ async def list_batches(page: int = Query(1, ge=1), page_size: int = Query(20, ge
 
 @router.get("/{job_id}")
 async def import_job_detail(job_id: uuid.UUID, identity: Identity = Depends(get_current_identity), db: AsyncSession = Depends(get_async_session)):
+    """返回单个导入任务的详情。"""
     return await get_import_job(db, job_id, identity=identity)
 
 
 @router.post("/{job_id}/cancel")
 async def cancel_import_job(job_id: uuid.UUID, identity: Identity = Depends(get_current_identity), db: AsyncSession = Depends(get_async_session)):
+    """请求取消导入任务，并返回取消后的任务详情。"""
     job = await cancel_job(db, job_id=job_id, identity=identity)
     return await get_import_job(db, job.id, identity=identity)
 
 
 @router.post("/{job_id}/retry", status_code=202)
 async def retry_import_job(job_id: uuid.UUID, identity: Identity = Depends(get_current_identity), db: AsyncSession = Depends(get_async_session)):
+    """重试导入任务并投递 Celery 执行，返回任务详情。"""
     job = await retry_job(db, job_id=job_id, identity=identity)
     try_dispatch_import_job(job.id, dispatcher=dispatch_import_job.delay)
     return await get_import_job(db, job.id, identity=identity)
@@ -192,6 +205,7 @@ async def retry_import_job(job_id: uuid.UUID, identity: Identity = Depends(get_c
 
 @router.post("/{job_id}/reprocess", status_code=202)
 async def reprocess_import_job(job_id: uuid.UUID, body: ReprocessRequest, identity: Identity = Depends(get_current_identity), db: AsyncSession = Depends(get_async_session)):
+    """按指定模式创建重处理任务并投递执行，返回新任务详情。"""
     job = await create_reprocess_job(db, job_id=job_id, mode=body.mode, identity=identity, source_job_id=body.source_job_id, markdown_artifact_id=body.markdown_artifact_id, pipeline_version=body.pipeline_version)
     try_dispatch_import_job(job.id, dispatcher=dispatch_import_job.delay)
     return await get_import_job(db, job.id, identity=identity)
@@ -203,6 +217,7 @@ async def delete_import_job(
     identity: Identity = Depends(require_admin),
     db: AsyncSession = Depends(get_async_session),
 ):
+    """管理员删除导入任务及其结果，返回删除汇总。"""
     summary = await delete_import(db, job_id, actor=identity)
     return summary.to_dict()
 
@@ -213,6 +228,7 @@ async def delete_import_job_result(
     identity: Identity = Depends(require_admin),
     db: AsyncSession = Depends(get_async_session),
 ):
+    """管理员只删除任务结果、保留任务记录，返回删除汇总。"""
     summary = await delete_job_result(db, job_id, actor=identity)
     return summary.to_dict()
 
@@ -339,12 +355,7 @@ async def get_import_batch(
 ) -> ZjwBatchResponse:
     """Return one batch visible to its creator or an administrator."""
 
-    batch = await db.scalar(select(ImportBatch).where(ImportBatch.id == batch_id))
-    if batch is None or (
-        identity.role is not UserRole.admin and batch.created_by != identity.user_id
-    ):
-        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Import batch not found")
-    return await _batch_manifest(db, batch)
+    return await _batch_manifest(db, await visible_batch(db, batch_id, identity=identity))
 
 
 @router.post("/batches/{batch_id}/cancel-discovery", response_model=ZjwBatchResponse)
@@ -355,89 +366,7 @@ async def cancel_import_discovery(
 ) -> ZjwBatchResponse:
     """Request cancellation as the batch creator or an administrator."""
 
-    row = (
-        await db.execute(
-            select(ImportBatch.created_by, ImportBatch.discovery_status).where(
-                ImportBatch.id == batch_id
-            )
-        )
-    ).one_or_none()
-    if row is None:
-        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Import batch not found")
-    if identity.role is not UserRole.admin and row.created_by != identity.user_id:
-        raise BusinessError(
-            ErrorCode.PERMISSION_DENIED,
-            "Only the batch creator or an administrator may cancel discovery",
-        )
-    active_statuses = {
-        ImportBatchDiscoveryStatus.pending,
-        ImportBatchDiscoveryStatus.running,
-        ImportBatchDiscoveryStatus.paused,
-    }
-    if row.discovery_status not in active_statuses:
-        raise BusinessError(
-            ErrorCode.IDEMPOTENCY_CONFLICT,
-            f"Discovery is already terminal: {row.discovery_status.value}",
-        )
-    now = datetime.now(timezone.utc)
-    if row.discovery_status is ImportBatchDiscoveryStatus.paused:
-        batch = await db.scalar(
-            update(ImportBatch)
-            .where(
-                ImportBatch.id == batch_id,
-                ImportBatch.discovery_status == ImportBatchDiscoveryStatus.paused,
-            )
-            .values(
-                cancel_requested=True,
-                discovery_status=ImportBatchDiscoveryStatus.cancelled,
-                discovery_run_token=None,
-                discovery_lease_expires_at=None,
-                error_summary={
-                    "reason": "cancel_requested",
-                    "cancelled_at": now.isoformat(),
-                },
-                updated_at=now,
-                version=ImportBatch.version + 1,
-            )
-            .returning(ImportBatch)
-        )
-        if batch is not None:
-            await append_audit_event(
-                db,
-                entity_type="import_batch",
-                entity_id=batch_id,
-                action="import.zjw_discovery_cancelled",
-                actor=identity,
-                reason="cancel_requested",
-                evidence={"previous_status": "paused", "completed_at": now},
-            )
-    else:
-        batch = await db.scalar(
-            update(ImportBatch)
-            .where(
-                ImportBatch.id == batch_id,
-                ImportBatch.discovery_status.in_({
-                    ImportBatchDiscoveryStatus.pending,
-                    ImportBatchDiscoveryStatus.running,
-                }),
-            )
-            .values(
-                cancel_requested=True,
-                updated_at=now,
-                version=ImportBatch.version + 1,
-            )
-            .returning(ImportBatch)
-        )
-    if batch is None:
-        current_status = await db.scalar(
-            select(ImportBatch.discovery_status).where(ImportBatch.id == batch_id)
-        )
-        raise BusinessError(
-            ErrorCode.IDEMPOTENCY_CONFLICT,
-            f"Discovery is already terminal: {current_status.value}",
-        )
-    await db.commit()
-    return await _batch_manifest(db, batch)
+    return await _batch_manifest(db, await request_discovery_cancel(db, batch_id, identity=identity))
 
 
 def _zjw_batch_response(
@@ -445,23 +374,9 @@ def _zjw_batch_response(
     *,
     dispatch_pending: bool = False,
 ) -> ZjwBatchResponse:
-    reason = batch.error_summary.get("reason") if batch.error_summary else None
-    return ZjwBatchResponse(
-        execution_status=batch.execution_status.value,
-        started_at=batch.started_at, paused_at=batch.paused_at, completed_at=batch.completed_at,
-        execution_error=batch.execution_error,
-        batch_id=batch.id,
-        status=batch.discovery_status.value,
-        scanned_pages=batch.pages_scanned,
-        discovered=batch.discovered_count,
-        new=batch.created_count,
-        skipped=batch.duplicate_skipped_count,
-        restricted=batch.restricted_count,
-        reason=reason,
-        cancel_requested=batch.cancel_requested,
-        polling_url=f"/api/v1/imports/batches/{batch.id}",
-        dispatch_pending=dispatch_pending,
-    )
+    """投影唯一实现放在 services，HTTP 与 RPC 共用，避免两端状态字段分叉。"""
+
+    return ZjwBatchResponse(**batch_view(batch, dispatch_pending=dispatch_pending))
 
 
 async def _batch_manifest(db, batch):
@@ -520,12 +435,14 @@ async def retry_import_batch_item(item_id: uuid.UUID, identity: Identity = Depen
 
 
 class RegionManifestUpdate(BaseModel):
+    """区域清单整体保存请求：带期望修订号与完整 manifest。"""
     model_config = {"extra": "forbid"}
     expected_revision: int = Field(ge=1)
     manifest: dict
 
 
 class RegionConfirmRequest(BaseModel):
+    """区域确认请求：带期望修订号、已接受警告、证据哈希与确认方式。"""
     model_config = {"extra": "forbid"}
     expected_revision: int = Field(ge=1)
     # 最多 80 个题目警告 + 400 个内容块诊断，仍限制单次确认资源。
@@ -538,6 +455,7 @@ class RegionConfirmRequest(BaseModel):
 
 
 class RegionReopenRequest(BaseModel):
+    """重新打开区域审核的请求，只带期望修订号。"""
     model_config = {"extra": "forbid"}
     expected_revision: int = Field(ge=1)
 
@@ -548,6 +466,7 @@ async def get_import_regions(
     identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
 ):
+    """返回该任务当前的区域清单与修订号。"""
     from app.services.imports.region_review import region_detail
 
     return await db.run_sync(lambda sync: region_detail(sync, job_id, identity))
@@ -561,6 +480,7 @@ async def get_import_page_preview(
     identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
 ):
+    """返回指定页的原图 PNG，可用源文件摘要做一致性校验。"""
     from app.services.imports.region_review import page_preview
 
     content = await db.run_sync(
@@ -579,6 +499,7 @@ async def get_question_crop_preview(
     identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
 ):
+    """返回某题某个裁剪分块的预览 PNG，可用修订号与包哈希校验。"""
     from app.services.imports.region_review import question_preview
 
     content = await db.run_sync(
@@ -596,6 +517,7 @@ async def update_import_regions(
     identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
 ):
+    """按期望修订号整体保存区域清单，修订号不一致时报冲突。"""
     from app.services.imports.region_review import save_regions
 
     return await db.run_sync(
@@ -610,6 +532,7 @@ async def confirm_import_regions(
     identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
 ):
+    """确认区域审核结果；若返回已派发则继续投递导入任务。"""
     from app.services.imports.region_review import confirm_regions
 
     result = await db.run_sync(
@@ -638,6 +561,7 @@ async def reopen_import_regions(
     identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
 ):
+    """把已确认的区域审核重新打开，允许再次编辑。"""
     from app.services.imports.region_review import reopen_regions
 
     return await db.run_sync(lambda sync: reopen_regions(sync, job_id, body.expected_revision, identity))
@@ -652,6 +576,7 @@ async def get_bundle_pdf(
     identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
 ):
+    """返回该题来源包的 PDF，需带包哈希与可选修订号。"""
     from app.services.imports.region_review import bundle_pdf
 
     content = await db.run_sync(
@@ -670,6 +595,7 @@ async def get_bundle_image(
     identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
 ):
+    """返回来源包中某个图片分块的 PNG。"""
     from app.services.imports.region_review import bundle_image
 
     content = await db.run_sync(
@@ -690,6 +616,7 @@ async def get_bundle_figure(
     identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
 ):
+    """返回来源包中某张配图，媒体类型按内容魔数判断。"""
     return await _figure_response(db, job_id, question_key, figure_id, identity, bundle_hash, revision)
 
 
@@ -777,6 +704,7 @@ async def save_recognition_evaluation(
     identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
 ):
+    """保存识别对照评价（只保留最新值），返回保存结果。"""
     from app.services.imports.recognition_eval import save_evaluation
 
     return await db.run_sync(

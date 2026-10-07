@@ -1,4 +1,7 @@
 // 模块职责：前端业务功能模块（frontend/src/features/settings/ProviderSetupDialog.tsx）。
+/**
+ * 模块职责：服务商新建/编辑弹窗，负责地址与请求头校验、模型发现与保存。
+ */
 
 'use client'
 
@@ -89,6 +92,7 @@ function validateHeaders(pairs: HeaderPair[]) {
   return null
 }
 
+/** 渲染服务商配置弹窗：校验接口地址与请求头，支持模型发现后保存或测试。 */
 export function ProviderSetupDialog({
   provider,
   onClose,

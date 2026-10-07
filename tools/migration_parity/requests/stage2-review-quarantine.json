@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "contract_revision": "stage2-review-quarantine-v1",
+  "fixture_set": "stage2-review-quarantine-v1",
+  "dependency_profile": "none-v1",
+  "cases": [
+    {
+      "case_id": "A-question-similar-quarantine-001",
+      "unit": "A",
+      "capability_ids": [
+        "questions-07"
+      ],
+      "coverage_class": "dual",
+      "description": "questions-07: 生效绑定处于隔离命名空间时返回 503 且不可重试",
+      "isolation": "fresh_fixture",
+      "limitations": [],
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/questions/3c000000-0000-0000-0000-000000000101/similar",
+        "query": {},
+        "headers": {
+          "Accept": "application/json"
+        },
+        "identity": "user"
+      },
+      "expect": {
+        "status": 503,
+        "json_paths": {
+          "$.error.code": "EMBEDDING_NAMESPACE_QUARANTINED",
+          "$.error.details.retryable": false,
+          "$.error.details.reprocess_required": true
+        }
+      },
+      "compare": {
+        "mode": "json",
+        "header_names": [
+          "content-type"
+        ],
+        "ignore_paths": [],
+        "allow_extra_paths": []
+      }
+    }
+  ]
+}

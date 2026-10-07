@@ -1,0 +1,96 @@
+-------------------------------------------------------------------------------
+Test set: com.mathagent.backend.application.QuestionEditIT
+-------------------------------------------------------------------------------
+Tests run: 8, Failures: 7, Errors: 0, Skipped: 0, Time elapsed: 4.811 s <<< FAILURE! -- in com.mathagent.backend.application.QuestionEditIT
+com.mathagent.backend.application.QuestionEditIT.patchStemTextRecomputesFingerprintAndDeletesEmbedding -- Time elapsed: 3.977 s <<< FAILURE!
+org.opentest4j.AssertionFailedError: expected: <已知 a、b 为实数，求 a+b 与 a-b 的值。> but was: <已知 a、b 为实数，求 a+b 的值。>
+	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
+	at org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
+	at org.junit.jupiter.api.AssertEquals.failNotEqual(AssertEquals.java:197)
+	at org.junit.jupiter.api.AssertEquals.assertEquals(AssertEquals.java:182)
+	at org.junit.jupiter.api.AssertEquals.assertEquals(AssertEquals.java:177)
+	at org.junit.jupiter.api.Assertions.assertEquals(Assertions.java:1145)
+	at com.mathagent.backend.application.QuestionEditIT.patchStemTextRecomputesFingerprintAndDeletesEmbedding(QuestionEditIT.java:64)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:580)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
+
+com.mathagent.backend.application.QuestionEditIT.patchWithoutFieldChangesKeepsAuditChangesNull -- Time elapsed: 0.119 s <<< FAILURE!
+org.opentest4j.AssertionFailedError: expected: <2> but was: <1>
+	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
+	at org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
+	at org.junit.jupiter.api.AssertEquals.failNotEqual(AssertEquals.java:197)
+	at org.junit.jupiter.api.AssertEquals.assertEquals(AssertEquals.java:150)
+	at org.junit.jupiter.api.AssertEquals.assertEquals(AssertEquals.java:145)
+	at org.junit.jupiter.api.Assertions.assertEquals(Assertions.java:531)
+	at com.mathagent.backend.application.QuestionEditIT.patchWithoutFieldChangesKeepsAuditChangesNull(QuestionEditIT.java:120)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:580)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
+
+com.mathagent.backend.application.QuestionEditIT.choiceWithoutOptionsIsRejected -- Time elapsed: 0.106 s <<< FAILURE!
+org.opentest4j.AssertionFailedError: {"id":"30000000-0000-0000-0000-000000000102","question_number":2,"question_type":"proof","stem_text":"7、证明：任意正整数 n 与 n+2 中至少有一个能被 3 整除。","quality_status":"active","subject":"math","stage":null,"grade":null,"difficulty_score":null,"difficulty_label":null,"paper_count":0,"version":1,"created_at":"2026-02-01T00:00:00+00:00","updated_at":"2026-02-01T00:00:00+00:00","options_json":[],"answer_text":"证明略。","solution_text":null,"formulas":null,"figures":null,"content_fingerprint":"e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2","knowledge_points":null} ==> expected: <400> but was: <200>
+	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
+	at org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
+	at org.junit.jupiter.api.AssertEquals.failNotEqual(AssertEquals.java:197)
+	at org.junit.jupiter.api.AssertEquals.assertEquals(AssertEquals.java:150)
+	at org.junit.jupiter.api.Assertions.assertEquals(Assertions.java:563)
+	at com.mathagent.backend.application.QuestionEditIT.patch(QuestionEditIT.java:231)
+	at com.mathagent.backend.application.QuestionEditIT.choiceWithoutOptionsIsRejected(QuestionEditIT.java:210)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:580)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
+
+com.mathagent.backend.application.QuestionEditIT.patchExplicitNullClearsFieldWhileOmittedFieldStaysUnchanged -- Time elapsed: 0.079 s <<< FAILURE!
+org.opentest4j.AssertionFailedError: expected: <true> but was: <false>
+	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
+	at org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
+	at org.junit.jupiter.api.AssertTrue.failNotTrue(AssertTrue.java:63)
+	at org.junit.jupiter.api.AssertTrue.assertTrue(AssertTrue.java:36)
+	at org.junit.jupiter.api.AssertTrue.assertTrue(AssertTrue.java:31)
+	at org.junit.jupiter.api.Assertions.assertTrue(Assertions.java:183)
+	at com.mathagent.backend.application.QuestionEditIT.patchExplicitNullClearsFieldWhileOmittedFieldStaysUnchanged(QuestionEditIT.java:95)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:580)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
+
+com.mathagent.backend.application.QuestionEditIT.patchFiguresRoleOnlyKeepsEmbeddingRow -- Time elapsed: 0.057 s <<< FAILURE!
+org.opentest4j.AssertionFailedError: expected: <2> but was: <1>
+	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
+	at org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
+	at org.junit.jupiter.api.AssertEquals.failNotEqual(AssertEquals.java:197)
+	at org.junit.jupiter.api.AssertEquals.assertEquals(AssertEquals.java:150)
+	at org.junit.jupiter.api.AssertEquals.assertEquals(AssertEquals.java:145)
+	at org.junit.jupiter.api.Assertions.assertEquals(Assertions.java:531)
+	at com.mathagent.backend.application.QuestionEditIT.patchFiguresRoleOnlyKeepsEmbeddingRow(QuestionEditIT.java:164)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:580)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
+
+com.mathagent.backend.application.QuestionEditIT.staleVersionIsRejectedWithoutSideEffects -- Time elapsed: 0.057 s <<< FAILURE!
+org.opentest4j.AssertionFailedError: {"id":"30000000-0000-0000-0000-000000000104","question_number":4,"question_type":"subjective","stem_text":"13、求 1+1 的值。","quality_status":"active","subject":"math","stage":null,"grade":null,"difficulty_score":null,"difficulty_label":null,"paper_count":0,"version":1,"created_at":"2026-01-10T00:00:00+00:00","updated_at":"2026-01-10T00:00:00+00:00","options_json":null,"answer_text":"2。","solution_text":null,"formulas":null,"figures":null,"content_fingerprint":"b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4","knowledge_points":null} ==> expected: <409> but was: <200>
+	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
+	at org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
+	at org.junit.jupiter.api.AssertEquals.failNotEqual(AssertEquals.java:197)
+	at org.junit.jupiter.api.AssertEquals.assertEquals(AssertEquals.java:150)
+	at org.junit.jupiter.api.Assertions.assertEquals(Assertions.java:563)
+	at com.mathagent.backend.application.QuestionEditIT.patch(QuestionEditIT.java:231)
+	at com.mathagent.backend.application.QuestionEditIT.staleVersionIsRejectedWithoutSideEffects(QuestionEditIT.java:135)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:580)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
+
+com.mathagent.backend.application.QuestionEditIT.invalidQuestionTypeIsRejected -- Time elapsed: 0.033 s <<< FAILURE!
+org.opentest4j.AssertionFailedError: {"id":"30000000-0000-0000-0000-000000000102","question_number":2,"question_type":"proof","stem_text":"7、证明：任意正整数 n 与 n+2 中至少有一个能被 3 整除。","quality_status":"active","subject":"math","stage":null,"grade":null,"difficulty_score":null,"difficulty_label":null,"paper_count":0,"version":1,"created_at":"2026-02-01T00:00:00+00:00","updated_at":"2026-02-01T00:00:00+00:00","options_json":[],"answer_text":"证明略。","solution_text":null,"formulas":null,"figures":null,"content_fingerprint":"e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2","knowledge_points":null} ==> expected: <400> but was: <200>
+	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
+	at org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
+	at org.junit.jupiter.api.AssertEquals.failNotEqual(AssertEquals.java:197)
+	at org.junit.jupiter.api.AssertEquals.assertEquals(AssertEquals.java:150)
+	at org.junit.jupiter.api.Assertions.assertEquals(Assertions.java:563)
+	at com.mathagent.backend.application.QuestionEditIT.patch(QuestionEditIT.java:231)
+	at com.mathagent.backend.application.QuestionEditIT.invalidQuestionTypeIsRejected(QuestionEditIT.java:192)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:580)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
+
+

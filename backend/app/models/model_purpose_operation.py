@@ -13,6 +13,7 @@ from app.database import Base
 
 
 class ModelPurposeOperation(Base):
+    """模型用途操作幂等记录：同一用途+操作人+操作+幂等键只落一条结果。"""
     __tablename__ = "model_purpose_operations"
     __table_args__ = (
         UniqueConstraint(

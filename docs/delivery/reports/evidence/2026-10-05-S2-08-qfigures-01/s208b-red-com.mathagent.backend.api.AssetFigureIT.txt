@@ -1,0 +1,54 @@
+-------------------------------------------------------------------------------
+Test set: com.mathagent.backend.api.AssetFigureIT
+-------------------------------------------------------------------------------
+Tests run: 4, Failures: 4, Errors: 0, Skipped: 0, Time elapsed: 4.120 s <<< FAILURE! -- in com.mathagent.backend.api.AssetFigureIT
+com.mathagent.backend.api.AssetFigureIT.figureWithoutReferenceIs404 -- Time elapsed: 3.382 s <<< FAILURE!
+org.opentest4j.AssertionFailedError: Python/Java path=/api/v1/questions/30000000-0000-0000-0000-000000000202/figures/70000000-0000-0000-0000-000000000201 ==> expected: <{"error":{"code":"RESOURCE_NOT_FOUND","message":"Question figure not found","request_id":null}}> but was: <{"detail":"Not Found"}>
+	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
+	at org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
+	at org.junit.jupiter.api.AssertEquals.failNotEqual(AssertEquals.java:197)
+	at org.junit.jupiter.api.AssertEquals.assertEquals(AssertEquals.java:182)
+	at org.junit.jupiter.api.Assertions.assertEquals(Assertions.java:1156)
+	at com.mathagent.backend.support.IsolatedHttp.both(IsolatedHttp.java:49)
+	at com.mathagent.backend.api.AssetFigureIT.figureWithoutReferenceIs404(AssetFigureIT.java:71)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:580)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
+
+com.mathagent.backend.api.AssetFigureIT.unknownArtifactIs404 -- Time elapsed: 0.114 s <<< FAILURE!
+org.opentest4j.AssertionFailedError: Python/Java path=/api/v1/questions/30000000-0000-0000-0000-000000000201/figures/70000000-0000-0000-0000-0000000002ff ==> expected: <{"error":{"code":"RESOURCE_NOT_FOUND","message":"Question figure not found","request_id":null}}> but was: <{"detail":"Not Found"}>
+	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
+	at org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
+	at org.junit.jupiter.api.AssertEquals.failNotEqual(AssertEquals.java:197)
+	at org.junit.jupiter.api.AssertEquals.assertEquals(AssertEquals.java:182)
+	at org.junit.jupiter.api.Assertions.assertEquals(Assertions.java:1156)
+	at com.mathagent.backend.support.IsolatedHttp.both(IsolatedHttp.java:49)
+	at com.mathagent.backend.api.AssetFigureIT.unknownArtifactIs404(AssetFigureIT.java:78)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:580)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
+
+com.mathagent.backend.api.AssetFigureIT.mineruImageMatchesPythonHeadersAndBytes -- Time elapsed: 0.307 s <<< FAILURE!
+org.opentest4j.AssertionFailedError: {"detail":"Not Found"} ==> expected: <200> but was: <404>
+	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
+	at org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
+	at org.junit.jupiter.api.AssertEquals.failNotEqual(AssertEquals.java:197)
+	at org.junit.jupiter.api.AssertEquals.assertEquals(AssertEquals.java:150)
+	at org.junit.jupiter.api.Assertions.assertEquals(Assertions.java:563)
+	at com.mathagent.backend.api.AssetFigureIT.mineruImageMatchesPythonHeadersAndBytes(AssetFigureIT.java:42)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:580)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
+
+com.mathagent.backend.api.AssetFigureIT.questionFigureHasNoContentDispositionInEitherImplementation -- Time elapsed: 0.022 s <<< FAILURE!
+org.opentest4j.AssertionFailedError: {"detail":"Not Found"} ==> expected: <200> but was: <404>
+	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
+	at org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
+	at org.junit.jupiter.api.AssertEquals.failNotEqual(AssertEquals.java:197)
+	at org.junit.jupiter.api.AssertEquals.assertEquals(AssertEquals.java:150)
+	at org.junit.jupiter.api.Assertions.assertEquals(Assertions.java:563)
+	at com.mathagent.backend.api.AssetFigureIT.questionFigureHasNoContentDispositionInEitherImplementation(AssetFigureIT.java:61)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:580)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
+

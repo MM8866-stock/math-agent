@@ -1,4 +1,7 @@
 // 模块职责：前端业务功能模块（frontend/src/features/reviews/sourceReview.ts）。
+/**
+ * 模块职责：来源材料对照的判定与加载工具（哈希、审核模式、几何换算与图片解码校验）。
+ */
 
 import { isAxiosError } from 'axios'
 import type { CandidateDto, SourceComparisonDto, SourceComparisonPartDto, SourceFigureAssetDto } from '@/lib/api'
@@ -19,13 +22,16 @@ const CANDIDATE_FIGURE_RE = /^\/api\/v1\/question-candidates\/([^/]{1,80})\/figu
 const CONFIRMED_FIGURE_RE = /^\/api\/v1\/imports\/([^/]{1,80})\/question-source-bundles\/([^/]{1,80})\/figures\/([^/]{1,80})$/
 const SOURCE_FIGURE_RE = /^\/api\/v1\/question-candidates\/([a-zA-Z0-9_-]{1,80})\/source-materials\/figures\/([a-zA-Z0-9_-]{1,80})$/
 
+/** 来源审核模式：旧候选、已确认材料或材料不完整。 */
 export type SourceReviewMode = 'legacy' | 'confirmed' | 'incomplete'
 
+/** 确认材料的两个哈希：材料包哈希与内容哈希。 */
 export interface ConfirmedSourceHashes {
   bundleHash: string
   contentHash: string
 }
 
+/** 判断来源审核模式：两个哈希都缺为旧版，都合法为已确认，其余为不完整。 */
 export function sourceReviewMode(candidate: Pick<CandidateDto, 'bundle_hash' | 'content_hash'>): SourceReviewMode {
   const bundle = candidate.bundle_hash
   const content = candidate.content_hash
@@ -36,6 +42,7 @@ export function sourceReviewMode(candidate: Pick<CandidateDto, 'bundle_hash' | '
   return 'incomplete'
 }
 
+/** 取确认材料的两个哈希；材料不完整时返回 null。 */
 export function confirmedSourceHashes(
   candidate: Pick<CandidateDto, 'bundle_hash' | 'content_hash'>,
 ): ConfirmedSourceHashes | null {
@@ -43,10 +50,12 @@ export function confirmedSourceHashes(
   return { bundleHash: candidate.bundle_hash ?? '', contentHash: candidate.content_hash ?? '' }
 }
 
+/** 取哈希的前 12 位，用于界面上的短标识。 */
 export function shortHash(value: string): string {
   return value.slice(0, 12)
 }
 
+/** 把来源片段角色翻成中文；未知角色带上原值。 */
 export function roleLabel(role: string | null): string {
   if (role === 'question') return '题面'
   if (role === 'continuation') return '续页'
@@ -59,6 +68,7 @@ export function roleLabel(role: string | null): string {
   return `角色未知（${role}）`
 }
 
+/** 把来源字段名翻成中文；未登记字段原样返回。 */
 export function fieldLabel(field: string): string {
   if (field === 'stem_markdown' || field === 'stem') return '题干'
   if (field === 'options') return '选项'
@@ -68,6 +78,7 @@ export function fieldLabel(field: string): string {
   return field
 }
 
+/** 把来源取得状态翻成中文；未登记状态带上原值。 */
 export function sourceStateLabel(state: string | null | undefined): string {
   if (state === 'source_absent') return '原卷没有'
   if (state === 'not_selected') return '未纳入'
@@ -78,6 +89,7 @@ export function sourceStateLabel(state: string | null | undefined): string {
   return `未知（${state}）`
 }
 
+/** 从原页预览路径里解析任务 id 与页码；不匹配时返回 null。 */
 export function parseOriginalPage(path: string | undefined): { jobId: string; page: number } | null {
   if (!path) return null
   const match = PAGE_PREVIEW_RE.exec(path)
@@ -123,6 +135,7 @@ function strictPagePreviewJob(path: string): string | null {
   return jobId
 }
 
+/** 校验对照数据是否属于当前候选：候选 ID、两个哈希与区域修订号都要一致。 */
 export function comparisonAgrees(
   comparison: Pick<SourceComparisonDto, 'candidate_id' | 'bundle_hash' | 'content_hash' | 'region_revision' | 'bound_region_revision'>,
   expected: { candidateId: string; bundleHash: string; contentHash: string },
@@ -140,6 +153,7 @@ export function comparisonAgrees(
   return true
 }
 
+/** 从证据字段里取出非空的材料问题列表。 */
 export function evidenceProblems(value: unknown): string[] {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return []
   const problems = (value as { problems?: unknown }).problems
@@ -147,6 +161,7 @@ export function evidenceProblems(value: unknown): string[] {
   return problems.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
 }
 
+/** 把片段矩形规范化为 [x0,y0,x1,y1]；越界或非法时返回 null。 */
 export function partRect(part: Pick<SourceComparisonPartDto, 'rect'>): [number, number, number, number] | null {
   const rect = part.rect
   if (!Array.isArray(rect) || rect.length !== 4) return null
@@ -158,6 +173,7 @@ export function partRect(part: Pick<SourceComparisonPartDto, 'rect'>): [number, 
   return [roundUnit(x0), roundUnit(y0), roundUnit(x1), roundUnit(y1)]
 }
 
+/** 判断 inner 矩形是否完整落在 outer 内（且面积为正）。 */
 export function rectWithinPart(
   outer: readonly [number, number, number, number],
   inner: readonly [number, number, number, number],
@@ -166,6 +182,7 @@ export function rectWithinPart(
     && inner[2] > inner[0] && inner[3] > inner[1]
 }
 
+/** 把片段内的百分比图框换算成页面坐标；越出片段范围时返回 null。 */
 export function pageRectFromImageBox(
   part: readonly [number, number, number, number],
   box: { x: number; y: number; width: number; height: number },
@@ -184,11 +201,13 @@ function roundUnit(value: number): number {
   return Math.round(Math.min(1000, Math.max(0, value)) * 100) / 100
 }
 
+/** 审核令牌：按来源模式给出的可比较标识（旧版、不完整或已确认哈希）。 */
 export type ReviewTokens =
   | { kind: 'legacy' }
   | { kind: 'incomplete' }
   | { kind: 'confirmed'; bundleHash: string; contentHash: string }
 
+/** 按候选的哈希情况生成审核令牌，供对照与提交使用。 */
 export function reviewTokens(candidate: Pick<CandidateDto, 'bundle_hash' | 'content_hash'>): ReviewTokens {
   const mode = sourceReviewMode(candidate)
   if (mode === 'legacy') return { kind: 'legacy' }
@@ -198,6 +217,7 @@ export function reviewTokens(candidate: Pick<CandidateDto, 'bundle_hash' | 'cont
   return { kind: 'confirmed', bundleHash: hashes.bundleHash, contentHash: hashes.contentHash }
 }
 
+/** 判断错误详情里是否标记了「需要退回裁剪」。 */
 export function reopenCropRequested(details: unknown): boolean {
   return typeof details === 'object' && details !== null && !Array.isArray(details)
     && (details as { reopen_crop?: unknown }).reopen_crop === true
@@ -233,12 +253,14 @@ function serverReason(cause: unknown): string | null {
 }
 
 
+/** 单个已加载的配图资产。 */
 export interface LoadedFigureAsset {
   asset: SourceFigureAssetDto
   /** 确认包配图 → confirmed；候选当前 figures/figure_refs 里的补图 → candidate。 */
   origin: 'confirmed' | 'candidate'
 }
 
+/** 一次加载得到的来源材料集合。 */
 export interface LoadedSourceMaterials {
   comparison: SourceComparisonDto
   pdfUrl: string | null
@@ -249,15 +271,18 @@ export interface LoadedSourceMaterials {
   issues: string[]
 }
 
+/** 来源材料加载结果：成功时给出材料集合，失败时给出原因。 */
 export type SourceMaterialsResult =
   | { kind: 'ok'; bundle: LoadedSourceMaterials }
   | { kind: 'failed'; message: string }
 
+/** 配图加载目标：候选补图、来源材料配图或确认包配图。 */
 export type FigureLoadTarget =
   | { kind: 'candidate'; candidateId: string; artifactId: string }
   | { kind: 'source'; candidateId: string; figureId: string }
   | { kind: 'confirmed'; jobId: string; questionKey: string; figureId: string }
 
+/** 配图资产的稳定键：优先 artifact_id，其次 figure_id，都没有时用 missing。 */
 export function figureAssetKey(figure: Pick<SourceFigureAssetDto, 'artifact_id' | 'figure_id'>): string {
   return figure.artifact_id || figure.figure_id || 'missing'
 }
@@ -328,6 +353,7 @@ function textOf(value: unknown): string | null {
   return typeof value === 'string' && value.length > 0 ? value : null
 }
 
+/** 图片解码结论：成功、失败，或当前环境不支持解码。 */
 export type ImageDecodeOutcome = 'decoded' | 'failed' | 'unsupported'
 
 /**
@@ -357,7 +383,9 @@ export async function probeImageDecodes(url: string): Promise<ImageDecodeOutcome
 
 /** 解码失败的原因文案；单题的 onError 和批量预检共用同一句。 */
 export const PART_IMAGE_PROBLEM = '有片段图像没有解码成功，不能据此通过。'
+/** 原页图像解码失败时的统一提示文案。 */
 export const PAGE_IMAGE_PROBLEM = '有原页图像没有解码成功，不能据此通过。'
+/** 配图图像解码失败时的统一提示文案。 */
 export const FIGURE_IMAGE_PROBLEM = '有配图图像没有解码成功，不能据此通过。'
 
 async function imagesDecode(urls: readonly string[]): Promise<boolean> {

@@ -1,3 +1,5 @@
+"""模块职责：后端自动化测试（backend/tests/test_celery_healthcheck.py）。"""
+
 from pathlib import Path
 
 from app.tasks import celery_healthcheck
@@ -10,6 +12,7 @@ def _write_cmdline(proc_root: Path, pid: int, *argv: str) -> None:
 
 
 def test_worker_probe_ignores_tini_command_line(tmp_path):
+    """校验 cmdline 里的 tini 包装进程不会被误判为 celery worker。"""
     _write_cmdline(
         tmp_path,
         1,
@@ -26,6 +29,7 @@ def test_worker_probe_ignores_tini_command_line(tmp_path):
 
 
 def test_worker_probe_finds_real_worker_child(tmp_path):
+    """校验能识别出真正的 celery worker 子进程。"""
     _write_cmdline(
         tmp_path,
         1,
@@ -51,6 +55,7 @@ def test_worker_probe_finds_real_worker_child(tmp_path):
 
 
 def test_redis_probe_uses_short_timeouts_and_closes_client(monkeypatch):
+    """校验 Redis 探针使用短超时并关闭客户端连接。"""
     class FakeClient:
         def __init__(self):
             self.closed = False

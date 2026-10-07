@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "contract_revision": "stage2-review-unbound-v1",
+  "fixture_set": "stage2-review-unbound-v1",
+  "dependency_profile": "none-v1",
+  "cases": [
+    {
+      "case_id": "A-question-similar-unbound-001",
+      "unit": "A",
+      "capability_ids": [
+        "questions-07"
+      ],
+      "coverage_class": "dual",
+      "description": "questions-07: 没有生效嵌入绑定时返回 422",
+      "isolation": "fresh_fixture",
+      "limitations": [],
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/questions/3c000000-0000-0000-0000-000000000101/similar",
+        "query": {},
+        "headers": {
+          "Accept": "application/json"
+        },
+        "identity": "user"
+      },
+      "expect": {
+        "status": 422,
+        "json_paths": {
+          "$.error.code": "MODEL_NOT_CONFIGURED"
+        }
+      },
+      "compare": {
+        "mode": "json",
+        "header_names": [
+          "content-type"
+        ],
+        "ignore_paths": [],
+        "allow_extra_paths": []
+      }
+    }
+  ]
+}

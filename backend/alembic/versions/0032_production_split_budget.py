@@ -15,6 +15,7 @@ depends_on = None
 
 
 def upgrade():
+    """新建 production_split_budget_counters、production_split_attempts、production_split_runtime_reservations 三张表及唯一/查询索引，持久化生产切分预算。"""
     op.create_table(
         "production_split_budget_counters",
         sa.Column("id", UUID(as_uuid=True), primary_key=True),
@@ -181,6 +182,7 @@ def upgrade():
 def downgrade():
     # Empty pre-release databases may roll back; never erase spend, unknown
     # requests or a live runtime. Lock before checking to fence new allocations.
+    """加咨询锁与表锁后删除三张生产切分预算表。"""
     connection = op.get_bind()
     connection.execute(sa.text("SELECT pg_advisory_xact_lock(1296585552)"))
     connection.execute(

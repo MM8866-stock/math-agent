@@ -1,3 +1,5 @@
+// 模块职责：项目开发、运行与验收脚本（scripts/zjw/collector.mjs）。
+
 import { chromium } from "playwright";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";

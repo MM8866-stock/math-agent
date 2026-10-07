@@ -1,4 +1,7 @@
 // 模块职责：前端业务功能模块（frontend/src/features/imports/crop-review/RegionPageCanvas.tsx）。
+/**
+ * 模块职责：原页画布，负责题框的绘制、拖拽、缩放与键盘微调。
+ */
 
 'use client'
 
@@ -11,6 +14,7 @@ import {
 } from './regionCanvasGeometry'
 import { useRegionAsset, type RegionAssetStatus } from './useRegionAsset'
 
+/** 画布上的一块可交互题框：页内唯一 id、几何矩形与显示状态。 */
 export interface CanvasBox {
   /** `${questionKey}:${partId}`，页内唯一。 */
   id: string

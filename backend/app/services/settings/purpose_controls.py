@@ -26,6 +26,7 @@ _ACTIVATE_OPERATION = "activate"
 
 @dataclass(frozen=True)
 class PurposeSelection:
+    """一次用途选择：用途、模式、代次与绑定信息。"""
     purpose: str
     mode: str
     generation: int
@@ -34,6 +35,7 @@ class PurposeSelection:
 
 
 def binding_config_hash(binding: ModelBinding) -> str:
+    """计算绑定关键配置的哈希，用于校验测试是否针对当前配置。"""
     payload = {
         "binding_id": str(binding.id), "purpose": binding.purpose,
         "config_version": binding.config_version,
@@ -45,6 +47,7 @@ def binding_config_hash(binding: ModelBinding) -> str:
 
 
 def require_matching_binding_test(db: Session, binding: ModelBinding) -> None:
+    """要求绑定存在针对当前配置的成功测试记录，否则抛版本冲突。"""
     evidence = db.scalar(
         select(AuditEvent.evidence).where(
             AuditEvent.entity_type == "model_binding",
@@ -99,6 +102,7 @@ def _load_control_or_unavailable(db: Session, purpose: str) -> ModelPurposeContr
 
 
 def resolve_purpose(db: Session, purpose: str) -> PurposeSelection:
+    """按控制记录解析用途选择，禁用或托管绑定无效时抛错。"""
     control = _load_control_or_unavailable(db, purpose)
     if control.mode == "disabled":
         raise BusinessError(ErrorCode.CONFIG_DISABLED, "Model purpose is disabled")
@@ -131,6 +135,7 @@ def resolve_purpose(db: Session, purpose: str) -> PurposeSelection:
 
 
 def check_admission(db: Session, selection: PurposeSelection) -> PurposeSelection:
+    """复核用途选择是否仍有效（模式、代次与绑定指针）。"""
     control = _load_control_or_unavailable(db, selection.purpose)
     if control.mode == "disabled":
         raise BusinessError(ErrorCode.CONFIG_DISABLED, "Model purpose is disabled")
@@ -205,6 +210,7 @@ def activate_binding(
     expected_config_version: int | None = None,
     ready_validator: Callable[[Session, ModelBinding], None] | None = None,
 ) -> dict[str, object]:
+    """管理员激活绑定：校验代次与提供方状态，幂等返回结果并写审计。"""
     if actor.role is not UserRole.admin:
         raise BusinessError(ErrorCode.PERMISSION_DENIED, "Administrator role required")
     binding = db.get(ModelBinding, binding_id)

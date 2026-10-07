@@ -46,6 +46,7 @@ async def question_list(
     identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
 ):
+    """按关键字、学科、题型、年级、年份、地区、类型与质量状态分页返回题目列表。"""
     del identity
     result = await list_questions(
         db,
@@ -69,6 +70,7 @@ async def get_question(
     identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
 ):
+    """返回单道题目详情。"""
     del identity
     return await question_detail(db, question_id)
 
@@ -80,6 +82,7 @@ async def patch_question(
     identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
 ):
+    """先锁住题目向量用途，再按乐观锁 version 更新题目；正文变化时投递向量刷新任务。"""
     await db.run_sync(lock_question_embedding_purpose)
     question = await question_or_404(db, question_id, for_update=True)
     assert_version(question, body.version)
@@ -110,6 +113,7 @@ async def get_question_papers(
     identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
 ):
+    """返回包含该题目的试卷列表。"""
     del identity
     return await question_papers(db, question_id)
 
@@ -120,6 +124,7 @@ async def refresh_question_vector(
     identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
 ):
+    """确认题目存在后异步投递向量刷新任务，返回是否已入队。"""
     del identity
     await question_or_404(db, question_id)
     queued = try_dispatch_embedding_refresh(
@@ -139,6 +144,7 @@ async def get_duplicate_candidates(
     identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
 ):
+    """返回该题目的重复候选列表。"""
     del identity
     return await duplicate_candidates(db, question_id)
 
@@ -150,6 +156,7 @@ async def get_similar_questions(
     identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
 ):
+    """按向量相似度返回相似题目，limit 上限 50。"""
     del identity
     return await similar_questions(db, question_id, limit=limit)
 
@@ -160,6 +167,7 @@ async def get_question_audit_events(
     identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
 ):
+    """返回该题目的审计事件列表。"""
     del identity
     return await question_audit_events(db, question_id)
 
@@ -170,4 +178,5 @@ async def remove_question(
     identity: Identity = Depends(require_admin),
     db: AsyncSession = Depends(get_async_session),
 ):
+    """管理员删除题目，返回删除结果。"""
     return await delete_question(db, question_id, actor=identity)

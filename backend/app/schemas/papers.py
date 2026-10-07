@@ -6,6 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class PaperPatch(BaseModel):
+    """试卷元数据局部更新请求：必须带乐观锁 version，其余字段可选。"""
     model_config = ConfigDict(extra="forbid")
 
     version: int = Field(ge=1)
@@ -21,6 +22,7 @@ class PaperPatch(BaseModel):
     @field_validator("paper_title", "subject")
     @classmethod
     def require_non_blank(cls, value: str | None) -> str | None:
+        """标题与学科不允许是纯空白；通过后返回去空白后的值。"""
         if value is not None and not value.strip():
             raise ValueError("value must not be blank")
         return value.strip() if value is not None else None

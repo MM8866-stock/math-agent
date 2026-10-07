@@ -85,10 +85,12 @@ def canonical_json(payload: object) -> bytes:
 
 
 def sha256_hex(content: bytes) -> str:
+    """计算字节内容的 SHA-256 十六进制摘要。"""
     return hashlib.sha256(content).hexdigest()
 
 
 def source_byte_limit() -> int:
+    """返回源文件允许的最大字节数（由配置的文件大小上限换算）。"""
     return settings.MAX_FILE_SIZE_MB * MIB
 
 
@@ -213,6 +215,7 @@ def read_verified_artifact(
 
 
 def current_source_sha256(db, job) -> str:
+    """读取并核验任务当前的标准 PDF 产物，返回其 SHA-256；无法核验时抛错。"""
     outputs = (job.stage_outputs or {}).get("preparing_pdf")
     if not isinstance(outputs, dict) or "artifact_id" not in outputs:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "当前标准 PDF 无法核验")

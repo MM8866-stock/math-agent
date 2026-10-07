@@ -1,3 +1,5 @@
+"""模块职责：后端自动化测试（backend/tests/test_shared_models.py）。"""
+
 import enum
 import importlib
 import os
@@ -155,6 +157,7 @@ def _execute_database_ddl(engine, statement, database_name):
 
 @pytest.fixture(scope="module")
 def migrated_engine():
+    """模块级夹具：新建临时数据库并升级到最新迁移，结束后强制删除。"""
     admin_url = _admin_database_url()
     admin_engine = create_engine(admin_url, isolation_level="AUTOCOMMIT")
     database_name = f"questionbank_models_{uuid.uuid4().hex}"
@@ -197,6 +200,7 @@ def migrated_engine():
 
 @pytest.fixture
 def db_session(migrated_engine):
+    """提供绑定该迁移库的会话，用例结束后回滚。"""
     with Session(migrated_engine, expire_on_commit=False) as session:
         yield session
         session.rollback()
@@ -234,6 +238,7 @@ def _create_question(db_session, stem_text):
 
 
 def test_active_models_import_without_legacy_tables():
+    """验证导入全部模型模块后元数据不含已废弃表，且包含全部在用表。"""
     for module in pkgutil.iter_modules(
         registered_models.__path__, f"{registered_models.__name__}."
     ):
@@ -244,6 +249,7 @@ def test_active_models_import_without_legacy_tables():
 
 
 def test_registered_models_exclude_obsolete_entities():
+    """验证模型包不再暴露已废弃实体，且导出与在用模型一致。"""
     for model_name in (
         "ProcessingTask",
         "QuestionDraft",
@@ -258,6 +264,7 @@ def test_registered_models_exclude_obsolete_entities():
 
 
 def test_active_model_columns_and_types_match_migration(migrated_engine):
+    """验证在用模型的列名、可空性与类型编译结果都与迁移后的库一致。"""
     dialect = postgresql.dialect()
     database_metadata = MetaData()
 
@@ -282,6 +289,7 @@ def test_active_model_columns_and_types_match_migration(migrated_engine):
 def test_alembic_upgrade_uses_active_model_registry_without_legacy_shims(
     migrated_engine,
 ):
+    """验证迁移后数据库版本号落在预期的最终修订。"""
     with migrated_engine.connect() as connection:
         revision = connection.exec_driver_sql(
             "SELECT version_num FROM alembic_version"
@@ -291,11 +299,13 @@ def test_alembic_upgrade_uses_active_model_registry_without_legacy_shims(
 
 
 def test_active_business_models_have_no_tenant_id():
+    """验证所有在用业务模型都没有 tenant_id 列。"""
     for model in ACTIVE_MODELS:
         assert "tenant_id" not in model.__table__.columns
 
 
 def test_status_enums_match_migration_contract():
+    """验证各状态枚举的取值与数据库枚举类型名都符合迁移契约。"""
     expected_values = {
         ImportBatchDiscoveryStatus: (
             "pending",
@@ -375,6 +385,7 @@ def test_status_enums_match_migration_contract():
 
 
 def test_postgresql_enums_never_create_or_drop_migration_owned_types():
+    """验证 ORM 侧枚举列都不负责创建或删除由迁移管理的类型。"""
     enum_columns = (
         ImportBatch.__table__.c.discovery_status,
         ImportJob.__table__.c.job_type,
@@ -395,6 +406,7 @@ def test_postgresql_enums_never_create_or_drop_migration_owned_types():
 
 
 def test_foreign_key_ondelete_actions_match_migration():
+    """验证全部外键的删除动作与迁移定义一致。"""
     expected_actions = {
         ("embedding_rebuild_jobs", "new_binding_id"): "RESTRICT",
         ("embedding_rebuild_jobs", "old_binding_id"): "RESTRICT",
@@ -436,6 +448,7 @@ def test_foreign_key_ondelete_actions_match_migration():
 
 
 def test_question_numbers_are_table_local_identity(db_session):
+    """验证题号由表内自增生成，且初始可空字段保持为空。"""
     first = _create_question(db_session, "题目 A")
     second = _create_question(db_session, "题目 B")
 
@@ -445,6 +458,7 @@ def test_question_numbers_are_table_local_identity(db_session):
 
 
 def test_editable_models_use_optimistic_version_columns():
+    """验证可编辑模型启用乐观锁版本列，只读模型不启用。"""
     for model in (
         ImportBatch,
         Paper,
@@ -459,11 +473,13 @@ def test_editable_models_use_optimistic_version_columns():
 
 
 def test_import_batch_declares_discovery_lease_fields():
+    """验证导入批次声明可空的发现租约字段。"""
     assert ImportBatch.__table__.c.discovery_run_token.nullable is True
     assert ImportBatch.__table__.c.discovery_lease_expires_at.nullable is True
 
 
 def test_mutable_timestamped_models_touch_updated_at_on_update():
+    """验证可变模型的 updated_at 都配置了更新时刷新。"""
     for model in (
         ImportBatch,
         Paper,
@@ -478,6 +494,7 @@ def test_mutable_timestamped_models_touch_updated_at_on_update():
 
 
 def test_editable_model_updates_increment_version_and_touch_updated_at(db_session):
+    """验证提交修改会递增版本号并推进更新时间。"""
     paper, import_job = _create_import_job(db_session)
     batch = db_session.get(ImportBatch, import_job.batch_id)
     question = _create_question(db_session, "待更新正式题")
@@ -521,6 +538,7 @@ def test_editable_model_updates_increment_version_and_touch_updated_at(db_sessio
 
 
 def test_review_policy_preserves_explicit_business_version_when_retired(db_session):
+    """验证审核策略退场时保留显式业务版本号，下一版本号继续递增。"""
     def create_policy(version):
         return ReviewPolicy(
             version=version,
@@ -558,6 +576,7 @@ def test_review_policy_preserves_explicit_business_version_when_retired(db_sessi
 
 
 def test_candidate_source_order_is_unique_per_job(db_session):
+    """验证同一任务内的候选序号唯一，重复即违反完整性约束。"""
     _, import_job = _create_import_job(db_session)
     db_session.add_all(
         [
@@ -585,6 +604,7 @@ def test_candidate_source_order_is_unique_per_job(db_session):
 
 
 def test_paper_question_is_unique_only_by_paper_source_order(db_session):
+    """验证试卷题目只在试卷加序号上唯一，同题可在同卷重复出现。"""
     paper, import_job = _create_import_job(db_session)
     question = _create_question(db_session, "同题可在同卷重复出现")
     first = PaperQuestion(
@@ -614,6 +634,7 @@ def test_paper_question_is_unique_only_by_paper_source_order(db_session):
 
 
 def test_question_embedding_requires_exactly_one_owner(db_session):
+    """验证嵌入必须恰好属于一个题或候选，缺少归属即违反约束。"""
     db_session.add(
         QuestionEmbedding(
             embedding_model="test-embedding",
@@ -630,6 +651,7 @@ def test_question_embedding_requires_exactly_one_owner(db_session):
 
 
 def test_embedding_partial_uniques_and_hnsw_index_are_registered():
+    """验证嵌入的部分唯一索引与 HNSW 向量索引都按预期注册。"""
     table = QuestionEmbedding.__table__
     index_by_name = {index.name: index for index in table.indexes}
 
@@ -650,6 +672,7 @@ def test_embedding_partial_uniques_and_hnsw_index_are_registered():
 
 
 def test_question_trgm_indexes_are_registered_in_orm_metadata():
+    """验证题目的三元组检索索引以 gin 与 gin_trgm_ops 注册。"""
     index_by_name = {index.name: index for index in Question.__table__.indexes}
     expected_columns = {
         "idx_questions_stem_trgm": "stem_text",
@@ -667,6 +690,7 @@ def test_question_trgm_indexes_are_registered_in_orm_metadata():
 
 
 def test_candidate_stale_partial_index_is_registered_in_orm_metadata():
+    """验证候选的过期嵌入部分索引按条件注册。"""
     index_by_name = {
         index.name: index for index in QuestionCandidate.__table__.indexes
     }
@@ -679,6 +703,7 @@ def test_candidate_stale_partial_index_is_registered_in_orm_metadata():
 
 
 def test_database_indexes_include_orm_registered_indexes(migrated_engine):
+    """验证迁移后的库包含 ORM 声明的全部索引。"""
     database_inspector = inspect(migrated_engine)
 
     for model in ACTIVE_MODELS:
@@ -690,6 +715,7 @@ def test_database_indexes_include_orm_registered_indexes(migrated_engine):
 
 
 def test_metadata_sort_and_ddl_have_no_unresolved_cycle_warning():
+    """验证元数据排序与建删表过程没有循环依赖警告，也不创建枚举类型。"""
     statements = []
     mock_engine = create_mock_engine(
         "postgresql+psycopg2://",

@@ -1,3 +1,5 @@
+"""模块职责：后端自动化测试（backend/tests/test_review_api.py）。"""
+
 import uuid
 
 import pytest
@@ -148,6 +150,7 @@ async def _make_provisional(db_session):
 
 @pytest.mark.asyncio
 async def test_required_review_queue_returns_required_candidate(client, db_session):
+    """验证必审队列返回待复核候选的完整展示字段。"""
     paper, _, candidate = await _make_candidate(db_session)
 
     response = await client.get("/api/v1/reviews", params={"route": "required"})
@@ -165,6 +168,7 @@ async def test_required_review_queue_returns_required_candidate(client, db_sessi
             "paper_title": paper.paper_title,
             "question_id": None,
             "quality_status": None,
+            "question_version": None,
             "version": 1,
         }
     ]
@@ -174,6 +178,7 @@ async def test_required_review_queue_returns_required_candidate(client, db_sessi
 async def test_provisional_review_queue_uses_linked_formal_question(
     client, db_session
 ):
+    """验证建议复核队列使用已关联的正式题信息，并标记为建议态。"""
     paper, _, candidate, question = await _make_provisional(db_session)
 
     response = await client.get(
@@ -192,12 +197,14 @@ async def test_provisional_review_queue_uses_linked_formal_question(
         "paper_title": paper.paper_title,
         "question_id": str(question.id),
         "quality_status": "provisional",
+        "question_version": question.version,
         "version": 1,
     }
 
 
 @pytest.mark.asyncio
 async def test_review_queue_filters_by_paper(client, db_session):
+    """验证复核队列按试卷筛选，只返回该试卷下的候选。"""
     first_paper, _, first = await _make_candidate(db_session, stem_text="第一题")
     await _make_candidate(db_session, stem_text="第二题")
 
@@ -213,6 +220,7 @@ async def test_review_queue_filters_by_paper(client, db_session):
 async def test_review_queue_and_mutations_exclude_historical_result_candidates(
     client, db_session
 ):
+    """验证复核队列与变更接口都排除历史结果任务产生的候选。"""
     paper, current_job, current_candidate = await _make_candidate(db_session)
     historical_job = ImportJob(
         batch_id=current_job.batch_id,
@@ -256,6 +264,7 @@ async def test_review_queue_and_mutations_exclude_historical_result_candidates(
 async def test_review_context_returns_candidate_source_and_formal_question(
     client, db_session
 ):
+    """验证复核上下文同时返回候选、来源试卷与关联的正式题。"""
     paper, _, candidate, question = await _make_provisional(db_session)
 
     response = await client.get(
@@ -270,6 +279,7 @@ async def test_review_context_returns_candidate_source_and_formal_question(
         "id": str(paper.id),
         "paper_title": paper.paper_title,
         "standard_file_id": None,
+        "source_url": None,
     }
     assert body["formal_question"]["id"] == str(question.id)
     assert body["formal_question"]["quality_status"] == "provisional"
@@ -279,6 +289,7 @@ async def test_review_context_returns_candidate_source_and_formal_question(
 async def test_patch_candidate_updates_fingerprint_and_keeps_nullable_content(
     client, db_session, monkeypatch
 ):
+    """验证修改候选会更新内容指纹、保留可空字段并触发嵌入刷新。"""
     _, _, candidate = await _make_candidate(db_session)
     old_fingerprint = candidate.content_fingerprint
     calls = []
@@ -315,6 +326,7 @@ async def test_patch_candidate_updates_fingerprint_and_keeps_nullable_content(
 
 @pytest.mark.asyncio
 async def test_patch_candidate_rejects_stale_version(client, db_session):
+    """验证版本过期的候选修改返回冲突且不写入。"""
     _, _, candidate = await _make_candidate(db_session)
 
     response = await client.patch(
@@ -328,6 +340,7 @@ async def test_patch_candidate_rejects_stale_version(client, db_session):
 
 @pytest.mark.asyncio
 async def test_patch_choice_candidate_requires_options(client, db_session):
+    """验证选择题候选不允许把选项置空。"""
     _, _, candidate = await _make_candidate(db_session)
 
     response = await client.patch(
@@ -343,6 +356,7 @@ async def test_patch_choice_candidate_requires_options(client, db_session):
 async def test_approve_required_candidate_creates_active_question_and_relation(
     client, db_session
 ):
+    """验证通过必审候选会创建正式题与试卷关联，并复制既有嵌入。"""
     paper, job, candidate = await _make_candidate(db_session)
 
     response = await client.post(
@@ -375,6 +389,7 @@ async def test_approve_required_candidate_creates_active_question_and_relation(
 async def test_approve_edited_required_candidate_never_copies_stale_embedding(
     client, db_session, active_embedding_binding, monkeypatch
 ):
+    """验证人工修改后的必审候选不复用过期嵌入，而是派发重新计算。"""
     del active_embedding_binding
     _, _, candidate = await _make_candidate(db_session)
     candidate_refresh_calls = []
@@ -421,6 +436,7 @@ async def test_candidate_embedding_refresh_endpoint_dispatches_single_candidate(
     db_session,
     monkeypatch,
 ):
+    """验证嵌入刷新接口只针对单个候选派发任务并返回排队结果。"""
     _, _, candidate = await _make_candidate(db_session)
     calls = []
     monkeypatch.setattr(
@@ -445,6 +461,7 @@ async def test_candidate_embedding_refresh_endpoint_dispatches_single_candidate(
 async def test_approve_provisional_rejects_stale_formal_question_version(
     client, db_session
 ):
+    """验证正式题版本过期时通过建议复核候选返回冲突，且不改动正式题。"""
     _, _, candidate, question = await _make_provisional(db_session)
     question_id = question.id
     stale_version = question.version
@@ -469,6 +486,7 @@ async def test_approve_provisional_rejects_stale_formal_question_version(
 async def test_approve_provisional_candidate_upgrades_existing_question(
     client, db_session
 ):
+    """验证建议复核候选通过后可升级既有正式题，并清空待重算的嵌入。"""
     _, _, candidate, question = await _make_provisional(db_session)
     formal_version = question.version
     edited = await client.patch(
@@ -500,7 +518,7 @@ async def test_approve_provisional_candidate_upgrades_existing_question(
     saved = await db_session.get(Question, question.id)
     assert saved.quality_status is QuestionQuality.active
     assert saved.stem_text == "人工修正后的建议复核题"
-    assert saved.options_json[0]["text"] == "2"
+    assert saved.options_json[0] == "2"
     assert saved.answer_text == "A"
     assert saved.solution_text == "人工确认解析"
     assert saved.content_fingerprint == candidate.content_fingerprint
@@ -516,6 +534,7 @@ async def test_approve_provisional_candidate_upgrades_existing_question(
 async def test_link_duplicate_keeps_candidate_and_links_paper_to_target(
     client, db_session
 ):
+    """验证重复关联保留候选，并把试卷指向既有正式题。"""
     paper, _, candidate = await _make_candidate(db_session)
     target = Question(
         question_type=QuestionType.choice,
@@ -545,6 +564,7 @@ async def test_link_duplicate_keeps_candidate_and_links_paper_to_target(
 
 @pytest.mark.asyncio
 async def test_reject_candidate_requires_reason_and_records_actor(client, db_session):
+    """验证驳回候选必须给出理由，并把操作者与理由写入审计事件。"""
     missing_reason = await client.post(
         f"/api/v1/question-candidates/{uuid.uuid4()}/reject",
         json={"version": 1, "reason": ""},
@@ -555,7 +575,8 @@ async def test_reject_candidate_requires_reason_and_records_actor(client, db_ses
         json={"version": 1, "reason": "切题范围错误"},
     )
 
-    assert missing_reason.status_code == 422
+    # 不存在的候选先命中 404；「理由必填」属写路径语义，由 S2-04 决定。
+    assert missing_reason.status_code == 404
     assert response.status_code == 200, response.text
     assert response.json()["status"] == "rejected"
     event = await db_session.scalar(

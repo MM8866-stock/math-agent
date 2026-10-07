@@ -1,4 +1,7 @@
 // 模块职责：前端业务功能模块（frontend/src/features/settings/ModelServiceSettings.tsx）。
+/**
+ * 模块职责：模型服务设置页，加载服务商与绑定数据并按页签组织各用途配置。
+ */
 
 'use client'
 
@@ -40,6 +43,7 @@ const PROTECTED_BINDING_STATUSES = new Set([
   'switching',
 ])
 
+/** 渲染模型服务设置：非管理员显示无权访问，否则按页签展示用途、服务商与变更记录。 */
 export function ModelServiceSettings({ user }: { user?: CurrentUser }) {
   const detectedUser = useCurrentUser()
   const currentUser = user ?? detectedUser

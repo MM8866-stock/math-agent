@@ -27,11 +27,14 @@ from app.services.questions.source_review import content_hash_of, remember_human
 
 
 class Rows(list):
+    """列表子类替身，为查询结果补上 SQLAlchemy 的 all() 接口。"""
     def all(self):
+        """返回当前行的浅拷贝列表，模拟查询结果集的 all()。"""
         return list(self)
 
 
 class RoutingSession:
+    """分流阶段的内存会话替身：固定返回任务与候选，记录新增审计事件与提交次数。"""
     def __init__(self, job, candidates):
         self.job = job
         self.candidates = candidates
@@ -41,11 +44,13 @@ class RoutingSession:
         self.pending_refresh = None
 
     def get(self, model, ident, **_kwargs):
+        """断言只按主键查询导入任务并返回该任务，其他查询视为非法。"""
         assert model is ImportJob
         assert ident == self.job.id
         return self.job
 
     def scalars(self, statement):
+        """按查询实体返回候选或嵌入替身，命中刷新查询时先应用待刷新的审核结论。"""
         model = statement.column_descriptions[0]["entity"]
         if model is QuestionCandidate:
             # 模拟 expire_on_commit=False 的候选缓存；刷新查询才读到锁外已提交的审核。
@@ -57,20 +62,24 @@ class RoutingSession:
         return Rows(SimpleNamespace(candidate_id=row.id, embedding=[1.0]) for row in self.candidates)
 
     def add(self, row):
+        """断言分流只新增审计事件，不创建正式题或试卷关联。"""
         assert isinstance(row, AuditEvent), "分流不能自动创建正式题或试卷关联"
         self.added.append(row)
 
     def commit(self):
+        """累计提交次数，首次提交后触发预设的锁外审核回调。"""
         self.commits += 1
         if self.commits == 1 and self.after_claim:
             self.after_claim()
 
     def rollback(self):
+        """空实现的回滚，用于对齐会话协议。"""
         pass
 
 
 @pytest.fixture
 def routing(monkeypatch):
+    """构造分流用例上下文：审核策略快照、一个运行中的导入任务与两条未审核候选。"""
     policy = ReviewPolicySnapshot(
         version=7,
         auto_approve_enabled=True,
@@ -159,6 +168,7 @@ def _review_state(candidate):
 @pytest.mark.parametrize("decision", ["approve", "reject", "duplicate"])
 @pytest.mark.parametrize("job_type", [ImportJobType.initial_import, ImportJobType.reparse])
 def test_route_preserves_current_human_decision_and_only_routes_unreviewed(routing, decision, job_type):
+    """验证分流保留已有人工结论，只对未审核候选给建议，且重复执行结果稳定。"""
     routing.job.job_type = job_type
     reviewed, unreviewed = routing.candidates
     _record_decision(reviewed, decision)
@@ -189,6 +199,7 @@ def test_route_preserves_current_human_decision_and_only_routes_unreviewed(routi
 @pytest.mark.parametrize("decision", ["approve", "reject", "duplicate"])
 @pytest.mark.parametrize("invalid", ["absent", "bundle_hash", "content_hash", "missing_hashes", "no_actor", "unknown_decision"])
 def test_route_requires_a_current_human_decision_not_just_terminal_status(routing, decision, invalid):
+    """验证人工结论需决策、来源包与内容哈希及审核人全部匹配才算有效，否则退回待复核。"""
     candidate = routing.candidates[0]
     _record_decision(candidate, decision)
     evidence = candidate.split_evidence
@@ -217,6 +228,7 @@ def test_route_requires_a_current_human_decision_not_just_terminal_status(routin
 
 @pytest.mark.parametrize("suggestion", ["active", "provisional", "review_required", "duplicate", "must_review"])
 def test_route_suggestions_without_human_decisions_never_create_relations(routing, monkeypatch, suggestion):
+    """验证只有相似度建议、没有人工结论时一律待复核且不建立题目关联。"""
     if suggestion in {"duplicate", "must_review"}:
         candidate = routing.candidates[0]
         target = SimpleNamespace(
@@ -243,6 +255,7 @@ def test_route_suggestions_without_human_decisions_never_create_relations(routin
 
 
 def test_route_refreshes_human_decision_committed_after_claim(routing):
+    """验证分流在抢占任务后刷新锁外提交的人工结论，并按该结论计入创建数。"""
     reviewed, unreviewed = routing.candidates
 
     def commit_review():

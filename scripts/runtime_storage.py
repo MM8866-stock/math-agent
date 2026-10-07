@@ -1,3 +1,5 @@
+"""模块职责：项目开发、运行与验收脚本（scripts/runtime_storage.py）。"""
+
 from __future__ import annotations
 
 import argparse
@@ -24,17 +26,20 @@ _RENAME_NOREPLACE = 1
 
 
 class StorageMigrationError(RuntimeError):
+    """存储迁移失败时抛出的错误，消息即稳定的原因码。"""
     pass
 
 
 @dataclass(frozen=True)
 class StorageSummary:
+    """存储树摘要：文件数与总字节数。"""
     files: int
     bytes: int
 
 
 @dataclass(frozen=True)
 class StorageMigrationResult:
+    """迁移或导出检查的结果：动作名与目标存储摘要。"""
     action: str
     summary: StorageSummary
 
@@ -460,6 +465,7 @@ def _publish_export_entry(
 
 
 def export_storage(source: Path, target: Path) -> StorageMigrationResult:
+    """把卷内存储导出到宿主目录：已有导出标记则复核，否则复制并写标记。"""
     source = Path(source)
     target = Path(target)
     if source.is_symlink() or target.is_symlink() or not source.is_dir() or not target.is_dir():
@@ -537,6 +543,7 @@ def export_storage(source: Path, target: Path) -> StorageMigrationResult:
 
 
 def check_export_storage(source: Path, target: Path) -> StorageMigrationResult:
+    """只读检查卷到宿主的导出状态，返回 ready/no_data/export_required 之一。"""
     source = Path(source)
     target = Path(target)
     if source.is_symlink() or target.is_symlink() or not source.is_dir() or not target.is_dir():
@@ -573,6 +580,7 @@ def check_local_export_status(
     *,
     source_available: bool,
 ) -> StorageMigrationResult:
+    """不挂载源卷，仅按导出标记与源可用性判断本地导出状态。"""
     target = Path(target)
     if target.is_symlink() or not target.is_dir():
         raise StorageMigrationError("storage_directory_missing")
@@ -596,6 +604,7 @@ def migrate_storage(
     target_uid: int | None = None,
     target_gid: int | None = None,
 ) -> StorageMigrationResult:
+    """把旧存储一次性迁移到目标目录：写标记防重复，并按需调整属主。"""
     source = Path(source)
     target = Path(target)
     if not source.is_dir() or not target.is_dir():
@@ -626,6 +635,7 @@ def migrate_storage(
 
 
 def check_storage(source: Path, target: Path) -> StorageMigrationResult:
+    """只读检查迁移状态，返回 ready/initialization_required，异常时抛稳定原因码。"""
     source = Path(source)
     target = Path(target)
     if not source.is_dir() or not target.is_dir():
@@ -680,6 +690,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """按 migrate/check/export/check-export/local-status 子命令分发，失败只输出原因码并返回 1。"""
     arguments = _build_parser().parse_args(argv)
     try:
         if arguments.command == "migrate":

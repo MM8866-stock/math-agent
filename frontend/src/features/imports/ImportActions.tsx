@@ -1,8 +1,12 @@
 // 模块职责：前端业务功能模块（frontend/src/features/imports/ImportActions.tsx）。
+/**
+ * 模块职责：导入任务的可用操作按钮组，按任务状态与角色决定按钮集合。
+ */
 
 import type { ImportJobDto } from '@/lib/api'
 
 
+/** 导入任务可执行的动作标识。 */
 export type ImportAction = 'cancel' | 'retry' | 'reparse' | 'resplit' | 'delete-result' | 'delete-import'
 
 interface ImportActionsProps {
@@ -13,6 +17,7 @@ interface ImportActionsProps {
   onAction: (action: ImportAction) => void
 }
 
+/** 渲染导入任务的操作按钮：按任务状态与管理员身份过滤，并显示忙碌态文案。 */
 export function ImportActions({
   job,
   admin,
@@ -22,6 +27,7 @@ export function ImportActions({
 }: ImportActionsProps) {
   const running = job.status === 'queued' || job.status === 'running' || job.status === 'awaiting_region_review'
   const terminal = job.status === 'succeeded' || job.status === 'failed' || job.status === 'cancelled' || job.status === 'skipped_duplicate' || job.status === 'result_deleted'
+  // 按状态组装可用按钮：运行中只给取消，失败给重试，管理员对终态任务才能重解析/切题/删除。
   const buttons: Array<{ action: ImportAction; label: string; danger?: boolean }> = []
   if (running) buttons.push({ action: 'cancel', label: '取消任务', danger: true })
   if (job.status === 'failed') buttons.push({ action: 'retry', label: '重试失败阶段' })

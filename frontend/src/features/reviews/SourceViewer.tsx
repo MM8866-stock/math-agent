@@ -1,4 +1,7 @@
 // 模块职责：前端业务功能模块（frontend/src/features/reviews/SourceViewer.tsx）。
+/**
+ * 模块职责：来源查看器，在 PDF 与 Markdown 两种原文之间切换（含全屏与失败重试）。
+ */
 
 'use client'
 
@@ -8,6 +11,7 @@ import { useState } from 'react'
 import { API_BASE_URL, type ReviewContextDto } from '@/lib/api'
 
 
+/** 渲染来源查看器：默认优先显示 PDF，加载失败时提示并可切到 Markdown。 */
 export function SourceViewer({ context, markdown }: { context: ReviewContextDto; markdown?: string | null }) {
   const fileId = context.paper.standard_file_id
   const [tab, setTab] = useState<'pdf' | 'markdown'>(fileId ? 'pdf' : 'markdown')

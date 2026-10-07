@@ -119,32 +119,38 @@ def _validate_sensitive_body(
 
 
 def parse_model_provider_create(payload: Any = Body(...)) -> ModelProviderCreate:
+    """依赖项：把请求体按 ModelProviderCreate 严格校验，失败按 422 返回字段级错误。"""
     return _validate_sensitive_body(ModelProviderCreate, payload)
 
 
 def parse_model_provider_update(payload: Any = Body(...)) -> ModelProviderUpdate:
+    """依赖项：把请求体按 ModelProviderUpdate 严格校验。"""
     return _validate_sensitive_body(ModelProviderUpdate, payload)
 
 
 def parse_question_embedding_draft(
     payload: Any = Body(...),
 ) -> QuestionEmbeddingDraftCreate:
+    """依赖项：把请求体按 QuestionEmbeddingDraftCreate 严格校验。"""
     return _validate_sensitive_body(QuestionEmbeddingDraftCreate, payload)
 
 
 def parse_question_split_draft(
     payload: Any = Body(...),
 ) -> QuestionSplitDraftCreate:
+    """依赖项：把请求体按 QuestionSplitDraftCreate 严格校验。"""
     return _validate_sensitive_body(QuestionSplitDraftCreate, payload)
 
 
 def parse_model_provider_probe(payload: Any = Body(...)) -> ModelProviderProbeRequest:
+    """依赖项：把请求体按 ModelProviderProbeRequest 严格校验。"""
     return _validate_sensitive_body(ModelProviderProbeRequest, payload)
 
 
 def parse_model_provider_model_discovery(
     payload: Any = Body(...),
 ) -> ModelProviderModelDiscoveryRequest:
+    """依赖项：把请求体按 ModelProviderModelDiscoveryRequest 严格校验。"""
     return _validate_sensitive_body(ModelProviderModelDiscoveryRequest, payload)
 
 def parse_model_price_update(payload: Any = Body(...)) -> ModelPriceUpdate:
@@ -175,6 +181,7 @@ async def get_model_bindings(
     db: AsyncSession = Depends(get_async_session),
     actor: Identity = Depends(require_admin),
 ):
+    """返回各用途当前的模型绑定概览。"""
     return await list_model_bindings(db)
 
 
@@ -188,6 +195,7 @@ async def post_question_embedding_draft(
     db: AsyncSession = Depends(get_async_session),
     actor: Identity = Depends(require_admin),
 ):
+    """为题目向量用途创建草稿绑定。"""
     return await create_question_embedding_draft(db, body=body, actor=actor)
 
 
@@ -201,6 +209,7 @@ async def post_question_split_draft(
     db: AsyncSession = Depends(get_async_session),
     actor: Identity = Depends(require_admin),
 ):
+    """为切题用途创建对话补全类型的草稿绑定。"""
     return await create_chat_binding_draft(
         db,
         purpose=QUESTION_SPLIT_PURPOSE,
@@ -249,6 +258,7 @@ async def delete_model_binding_route(
     db: AsyncSession = Depends(get_async_session),
     actor: Identity = Depends(require_admin),
 ):
+    """删除尚未启用的绑定，需带 version 做并发校验。"""
     await delete_unactivated_model_binding(
         db,
         binding_id=binding_id,
@@ -270,6 +280,7 @@ async def post_model_binding_test(
     db: AsyncSession = Depends(get_async_session),
     actor: Identity = Depends(require_admin),
 ):
+    """测试绑定连通性；失败时以错误响应返回失败原因，不改变绑定状态。"""
     result = await test_model_binding(
         db,
         binding_id=binding_id,
@@ -378,6 +389,7 @@ async def get_embedding_rebuild(
     db: AsyncSession = Depends(get_async_session),
     actor: Identity = Depends(require_admin),
 ):
+    """返回向量重建任务的当前状态。"""
     return await db.run_sync(lambda sync_db: rebuild_status(sync_db, rebuild_id))
 
 
@@ -387,6 +399,7 @@ async def cancel_embedding_rebuild_route(
     db: AsyncSession = Depends(get_async_session),
     actor: Identity = Depends(require_admin),
 ):
+    """取消向量重建任务，并再投递一次调度以推进状态。"""
     rebuild = await db.run_sync(
         lambda sync_db: cancel_embedding_rebuild(
             sync_db,
@@ -404,6 +417,7 @@ async def retry_embedding_rebuild_route(
     db: AsyncSession = Depends(get_async_session),
     actor: Identity = Depends(require_admin),
 ):
+    """重试向量重建中失败的条目，并再投递一次调度。"""
     rebuild = await db.run_sync(
         lambda sync_db: retry_embedding_rebuild(
             sync_db,
@@ -421,6 +435,7 @@ async def delete_embedding_version_vectors(
     db: AsyncSession = Depends(get_async_session),
     actor: Identity = Depends(require_admin),
 ):
+    """清理该绑定对应的向量数据，返回删除条数。"""
     deleted = await db.run_sync(
         lambda sync_db: cleanup_binding_vectors(
             sync_db,
@@ -436,6 +451,7 @@ async def get_model_providers(
     db: AsyncSession = Depends(get_async_session),
     actor: Identity = Depends(require_admin),
 ):
+    """返回已登记的模型提供方列表。"""
     return await list_model_providers(db)
 
 
@@ -496,6 +512,7 @@ async def post_model_provider(
     db: AsyncSession = Depends(get_async_session),
     actor: Identity = Depends(require_admin),
 ):
+    """创建模型提供方，并按需记录连接测试结果。"""
     return await create_model_provider(db, body=body, actor=actor, gateway=gateway)
 
 
@@ -529,6 +546,7 @@ async def patch_model_provider(
     db: AsyncSession = Depends(get_async_session),
     actor: Identity = Depends(require_admin),
 ):
+    """更新模型提供方；若连接测试失败则不落改动并返回失败详情。"""
     result = await update_model_provider(
         db,
         provider_id=provider_id,
@@ -558,6 +576,7 @@ async def post_model_provider_test(
     db: AsyncSession = Depends(get_async_session),
     actor: Identity = Depends(require_admin),
 ):
+    """按 version 测试提供方连通性；失败时返回失败详情。"""
     result = await test_model_provider(
         db,
         provider_id=provider_id,
@@ -585,6 +604,7 @@ async def post_model_provider_disable(
     db: AsyncSession = Depends(get_async_session),
     actor: Identity = Depends(require_admin),
 ):
+    """停用模型提供方，需带 version 做并发校验。"""
     return await disable_model_provider(
         db,
         provider_id=provider_id,
@@ -604,6 +624,7 @@ async def delete_model_provider_route(
     db: AsyncSession = Depends(get_async_session),
     actor: Identity = Depends(require_admin),
 ):
+    """删除模型提供方，需带 version 做并发校验。"""
     await delete_model_provider(
         db,
         provider_id=provider_id,
@@ -618,6 +639,7 @@ async def get_review_policy(
     db: AsyncSession = Depends(get_async_session),
     actor: Identity = Depends(require_admin),
 ):
+    """返回当前审核策略，不存在时创建默认值。"""
     return await get_or_create_review_policy(db, actor=actor)
 
 
@@ -627,6 +649,7 @@ async def put_review_policy(
     db: AsyncSession = Depends(get_async_session),
     actor: Identity = Depends(require_admin),
 ):
+    """按给定值更新审核策略并返回最新版本。"""
     return await update_review_policy(db, body=body, actor=actor)
 
 
@@ -639,6 +662,7 @@ async def restore_review_policy_defaults(
     db: AsyncSession = Depends(get_async_session),
     actor: Identity = Depends(require_admin),
 ):
+    """按 version 校验后把审核策略恢复为默认值。"""
     return await restore_default_review_policy(
         db,
         expected_version=body.version,

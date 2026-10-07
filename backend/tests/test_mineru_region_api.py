@@ -38,6 +38,7 @@ from tests.conftest import TestSessionLocal, USER_ID
 
 
 def test_region_routes_cover_bundle_resources_and_c1_figure_alias():
+    """确认区域路由覆盖资源下载与 C1 图片别名路径。"""
     paths = {route.path for route in router.routes}
     assert "/imports/{job_id}/regions/reopen" in paths
     assert "/imports/{job_id}/bundles/{question_key}/pdf" in paths
@@ -48,6 +49,7 @@ def test_region_routes_cover_bundle_resources_and_c1_figure_alias():
 
 
 def test_confirm_request_keeps_legacy_body_and_accepts_review_fields():
+    """确认确认请求保留旧版请求体字段，并接受审核相关字段。"""
     legacy = RegionConfirmRequest(expected_revision=1)
     assert legacy.accepted_warnings == []
     assert legacy.evidence_hash is None
@@ -69,6 +71,7 @@ def test_confirm_request_keeps_legacy_body_and_accepts_review_fields():
 
 async def test_new_pipeline_stays_closed_until_the_setting_is_enabled(monkeypatch):
     # 显式关闭：本机 .env 可能为验证真实链路而打开入口，用例不该依赖环境取值。
+    """确认新流水线在开关关闭前不可用，旧流水线仍可冻结选择。"""
     monkeypatch.setattr(settings, "MINERU_REGION_ENABLED", False)
     with pytest.raises(BusinessError, match="尚未开放"):
         await freeze_region_selection(None, "vision_llm", version=PIPELINE_MINERU_REGION)
@@ -77,6 +80,7 @@ async def test_new_pipeline_stays_closed_until_the_setting_is_enabled(monkeypatc
 
 
 async def test_create_routes_forward_optional_pipeline_version(monkeypatch):
+    """确认创建与重跑路由把可选的 pipeline_version 透传下去。"""
     captured = {}
 
     async def fake_submit(db, *, file, metadata, identity, recognition_mode=None, pipeline_version=None, review_mode="manual", source_edition=None):
@@ -296,6 +300,7 @@ def _batch_session(batch):
 async def test_import_job_detail_visibility(
     monkeypatch, pipeline_version, job_type, current_result, actor,
 ):
+    """确认导入任务详情按所有者、任务类型与结果归属控制可见性，越权响应不泄露内容。"""
     owner_id = uuid.uuid4()
     identity = Identity(
         user_id=owner_id if actor == "owner" else uuid.uuid4(),
@@ -332,6 +337,7 @@ async def test_import_job_detail_visibility(
 
 @pytest.mark.parametrize("role", [UserRole.user, UserRole.admin])
 async def test_import_list_visibility_is_applied_to_count_and_page(role):
+    """确认导入列表的可见性条件同时作用于计数与分页查询。"""
     from sqlalchemy import or_
     from sqlalchemy.dialects import postgresql
 
@@ -364,6 +370,7 @@ async def test_import_list_visibility_is_applied_to_count_and_page(role):
 @pytest.mark.parametrize("actor", ["owner", "other", "admin"])
 @pytest.mark.parametrize("job_type", list(ImportJobType))
 async def test_candidate_vector_refresh_visibility(monkeypatch, actor, job_type):
+    """确认候选向量刷新的可见性按角色与任务类型控制，越权时不派发。"""
     from app.api import reviews as reviews_api
 
     owner_id = uuid.uuid4()
@@ -407,6 +414,7 @@ async def test_candidate_vector_refresh_visibility(monkeypatch, actor, job_type)
 
 @pytest.mark.parametrize(("route", "operation"), [("cancel_import_job", "cancel_job"), ("retry_import_job", "retry_job")])
 async def test_job_control_responses_forward_identity(monkeypatch, route, operation):
+    """确认取消与重试接口把身份透传给任务详情查询。"""
     from app.api import imports as imports_api
 
     identity = Identity(user_id=uuid.uuid4(), role=UserRole.user)

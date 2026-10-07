@@ -46,6 +46,7 @@ EMBEDDING_NAMESPACE_QUARANTINED = "EMBEDDING_NAMESPACE_QUARANTINED"
 
 
 class EmbeddingRepositoryError(RuntimeError):
+    """向量仓库操作失败异常，携带错误码、是否可重试与刷新作用域。"""
     def __init__(
         self,
         message: str,
@@ -62,6 +63,7 @@ class EmbeddingRepositoryError(RuntimeError):
 
 @dataclass(frozen=True)
 class EmbeddingRefreshScope:
+    """一次向量刷新的作用域：绑定、版本、内容指纹与唯一归属对象。"""
     binding_id: uuid.UUID
     provider_revision_id: uuid.UUID
     embedding_version: str
@@ -76,6 +78,7 @@ class EmbeddingRefreshScope:
 
 @dataclass(frozen=True)
 class EmbeddingBindingSnapshot:
+    """冻结的向量绑定配置快照：模型、维度与批处理参数。"""
     binding_id: uuid.UUID
     binding_config_version: int
     provider_revision_id: uuid.UUID
@@ -96,6 +99,7 @@ class EmbeddingBindingSnapshot:
         binding: ModelBinding,
         provider_revision: ModelProviderRevision,
     ) -> "EmbeddingBindingSnapshot":
+        """由绑定与提供方版本记录构建向量快照，并校验参数范围。"""
         if binding.embedding_namespace_state != TRUSTED_EMBEDDING_NAMESPACE:
             raise EmbeddingRepositoryError(
                 "embedding namespace is quarantined; reprocess after repair completes",
@@ -158,6 +162,7 @@ class EmbeddingBindingSnapshot:
         )
 
     def to_stage_state(self) -> dict[str, object]:
+        """把向量快照序列化为阶段状态字典。"""
         return {
             "binding_id": str(self.binding_id),
             "binding_config_version": self.binding_config_version,
@@ -178,6 +183,7 @@ class EmbeddingBindingSnapshot:
     def from_stage_state(
         cls, state: Mapping[str, object]
     ) -> "EmbeddingBindingSnapshot":
+        """从阶段状态字典还原向量快照并校验参数范围。"""
         try:
             snapshot = cls(
                 binding_id=_snapshot_uuid(state, "binding_id"),
@@ -215,12 +221,14 @@ class EmbeddingBindingSnapshot:
 
 @dataclass(frozen=True)
 class ResolvedEmbeddingBinding:
+    """解析后的向量绑定：冻结快照与向量客户端配置。"""
     snapshot: EmbeddingBindingSnapshot
     client_config: EmbeddingClientConfig
 
 
 @dataclass(frozen=True)
 class SimilarQuestion:
+    """一条相似题目结果：题目 ID、向量版本与余弦距离。"""
     question_id: uuid.UUID
     embedding_version: str
     distance: float
@@ -229,6 +237,7 @@ class SimilarQuestion:
 def active_embedding_snapshot(
     db: Session, *, for_update: bool = False
 ) -> EmbeddingBindingSnapshot:
+    """读取当前启用中的向量绑定快照，缺失或不可用时抛错。"""
     statement = select(ModelBinding).where(
         ModelBinding.purpose == QUESTION_EMBEDDING_PURPOSE,
         ModelBinding.status == ModelBindingStatus.active,
@@ -273,6 +282,7 @@ def refresh_question_embedding(
     *,
     embed: Callable[[str, EmbeddingBindingSnapshot], list[float]],
 ) -> bool:
+    """为正式题重新生成向量并在成功后提交，内容未变时返回 False。"""
     question = db.scalar(
         select(Question).where(Question.id == question_id).with_for_update()
     )
@@ -353,6 +363,7 @@ def refresh_candidate_embedding(
     *,
     embed: Callable[[str, EmbeddingBindingSnapshot], list[float]],
 ) -> bool:
+    """为候选题重新生成向量并写入，内容未变时返回 False。"""
     candidate = db.scalar(
         select(QuestionCandidate)
         .where(QuestionCandidate.id == candidate_id)
@@ -417,6 +428,7 @@ def question_embedding_refresh_scope(
     db: Session,
     question_id: uuid.UUID,
 ) -> EmbeddingRefreshScope | None:
+    """返回正式题的向量刷新作用域，题目不存在时返回 None。"""
     question = db.get(Question, question_id)
     if question is None:
         return None
@@ -473,6 +485,7 @@ def candidate_embedding_refresh_scope(
     db: Session,
     candidate_id: uuid.UUID,
 ) -> EmbeddingRefreshScope | None:
+    """返回候选题的向量刷新作用域，候选不存在时返回 None。"""
     candidate = db.get(QuestionCandidate, candidate_id)
     if candidate is None:
         return None
@@ -532,6 +545,7 @@ def record_embedding_refresh_failure(
     error_code: str,
     error_detail: str,
 ) -> EmbeddingRefreshFailure | None:
+    """记录向量刷新失败信息，内容已变化或无需记录时返回 None。"""
     owner = _lock_refresh_owner(db, scope)
     if owner is None or owner.content_fingerprint != scope.content_fingerprint:
         db.rollback()
@@ -675,6 +689,7 @@ def stale_embedding_ids(
     *,
     limit: int = 100,
 ) -> tuple[list[uuid.UUID], list[uuid.UUID]]:
+    """列出需要重建向量的正式题与候选题 ID（按当前绑定与版本判定）。"""
     binding = db.scalar(
         select(ModelBinding).where(
             ModelBinding.purpose == QUESTION_EMBEDDING_PURPOSE,
@@ -783,6 +798,7 @@ def resolve_embedding_binding(
     *,
     saved_snapshot: Mapping[str, object] | None = None,
 ) -> ResolvedEmbeddingBinding:
+    """由已保存快照解析向量绑定，并校验绑定仍与快照一致。"""
     if saved_snapshot is None:
         raise EmbeddingRepositoryError(
             "embedding stage snapshot is required",
@@ -904,6 +920,7 @@ def upsert_candidate_embeddings(
     vectors: Sequence[list[float]],
     snapshot: EmbeddingBindingSnapshot,
 ) -> None:
+    """批量写入候选向量，按内容摘要与模型去重更新。"""
     if len(candidates) != len(vectors):
         raise EmbeddingRepositoryError("candidate and vector counts do not match")
     _assert_embedding_snapshot_binding(db, snapshot, for_update=True)
@@ -944,6 +961,7 @@ def find_similar_questions(
     limit: int = MAX_SIMILAR_QUESTIONS,
     skip_namespace_check: bool = False,
 ) -> list[SimilarQuestion]:
+    """按余弦距离检索相似题目，返回题目 ID、向量版本与距离。"""
     if len(candidate_embedding) != EMBEDDING_DIMENSION:
         raise EmbeddingRepositoryError("candidate embedding dimension is invalid")
     if not embedding_version:
@@ -1019,6 +1037,7 @@ def find_similar_questions_for_candidate(
     *,
     limit: int = MAX_SIMILAR_QUESTIONS,
 ) -> list[SimilarQuestion]:
+    """按候选题所属任务冻结的向量版本检索相似题目。"""
     row = db.execute(
         select(ImportJob.stage_inputs)
         .join(QuestionCandidate, QuestionCandidate.import_job_id == ImportJob.id)

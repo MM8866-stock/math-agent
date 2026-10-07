@@ -11,6 +11,7 @@ from app.database import Base
 
 
 class ModelProvider(Base):
+    """模型提供方配置：密钥与自定义头以密文存储，display_name 唯一并用 version 做乐观锁。"""
     __tablename__ = "model_providers"
     __table_args__ = (Index("idx_model_providers_enabled", "is_enabled"),)
 

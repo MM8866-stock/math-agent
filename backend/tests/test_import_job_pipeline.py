@@ -1,3 +1,5 @@
+"""模块职责：后端自动化测试（backend/tests/test_import_job_pipeline.py）。"""
+
 from datetime import datetime, timedelta, timezone
 import uuid
 
@@ -31,6 +33,7 @@ from tests.conftest import TEST_DB_SYNC_URL, USER_ID
 
 @pytest.fixture
 def sync_session_factory(setup_database):
+    """提供绑定测试库的同步 session 工厂，用完释放连接池。"""
     engine = create_engine(TEST_DB_SYNC_URL, poolclass=NullPool)
     factory = sessionmaker(bind=engine, expire_on_commit=False)
     try:
@@ -40,6 +43,7 @@ def sync_session_factory(setup_database):
 
 
 def test_pipeline_uses_approved_job_stage_order():
+    """校验流水线阶段顺序与相邻阶段推进符合约定。"""
     assert STAGE_ORDER == (
         "preparing_pdf",
         "mineru",
@@ -53,6 +57,7 @@ def test_pipeline_uses_approved_job_stage_order():
 
 
 def test_routing_summary_uses_persisted_candidate_outcomes():
+    """校验路由汇总按候选的落库状态统计。"""
     class Candidate:
         def __init__(self, status):
             self.status = status
@@ -74,10 +79,12 @@ def test_routing_summary_uses_persisted_candidate_outcomes():
 
 @pytest.mark.parametrize("status", ["succeeded", "cancelled"])
 def test_terminal_jobs_have_no_next_stage(status):
+    """校验终态任务没有下一阶段。"""
     assert next_stage(None, status=status) is None
 
 
 def test_dispatch_failure_is_deferred_to_reconciliation():
+    """校验派发失败时交由对账流程兜底。"""
     def unavailable(_job_id: str):
         raise ConnectionError("broker unavailable")
 
@@ -87,6 +94,7 @@ def test_dispatch_failure_is_deferred_to_reconciliation():
 def test_reconciler_dispatches_queued_and_recoverable_running_jobs(
     sync_session_factory,
 ):
+    """校验对账只派发排队中与可恢复的运行中任务。"""
     with sync_session_factory() as session:
         batch = ImportBatch(
             created_by=USER_ID,
@@ -153,6 +161,7 @@ def test_reconciler_dispatches_queued_and_recoverable_running_jobs(
 
 
 def test_reprocess_defers_relations_until_atomic_result_switch(sync_session_factory):
+    """校验重处理在结果原子切换前不落关联关系。"""
     with sync_session_factory() as session:
         batch = ImportBatch(
             created_by=USER_ID,

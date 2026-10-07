@@ -1,3 +1,5 @@
+"""模块职责：后端自动化测试（backend/tests/e2e_setup.py）。"""
+
 import os
 import sys
 from pathlib import Path

@@ -125,6 +125,7 @@ def _question_trgm_indexes(connection):
 
 
 def test_0023_declares_expected_revision_chain():
+    """校验 0023 迁移声明了预期的 revision 链与 trgm 索引定义。"""
     migration = (
         BACKEND_ROOT / "alembic/versions/0023_restore_question_trgm_indexes.py"
     ).read_text()
@@ -135,6 +136,7 @@ def test_0023_declares_expected_revision_chain():
 
 
 def test_0023_restores_trgm_indexes_and_downgrade_removes_them():
+    """校验 0023 重建 trgm 索引，回退时删除它们。"""
     with _temporary_migration_database("trgm_restore") as (
         alembic_config,
         database_engine,
@@ -168,6 +170,7 @@ def test_0023_restores_trgm_indexes_and_downgrade_removes_them():
 
 
 def test_0023_ilike_search_can_use_trgm_index():
+    """校验 ILIKE 查询能命中重建的 trgm 索引。"""
     with _temporary_migration_database("trgm_plan") as (
         alembic_config,
         database_engine,

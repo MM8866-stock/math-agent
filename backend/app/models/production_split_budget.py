@@ -20,6 +20,7 @@ from app.database import Base
 
 
 class ProductionSplitBudgetCounter(Base):
+    """按 scope（全局日/操作人日/批次/任务）累计的拆分预算计数器，同时记单位数与运行时长。"""
     __tablename__ = "production_split_budget_counters"
     __table_args__ = (
         CheckConstraint(
@@ -82,6 +83,7 @@ class ProductionSplitBudgetCounter(Base):
 
 
 class ProductionSplitAttempt(Base):
+    """一次拆分调用的预算占用：预留/派发/结算/未知/释放五态，结算态必须带回执哈希。"""
     __tablename__ = "production_split_attempts"
     __table_args__ = (
         CheckConstraint(
@@ -146,6 +148,7 @@ class ProductionSplitAttempt(Base):
 
 
 class ProductionSplitRuntimeReservation(Base):
+    """按 logical_call_id 的运行时长预留：同一任务至多一条 running，结算时写入实际耗时。"""
     __tablename__ = "production_split_runtime_reservations"
     __table_args__ = (
         CheckConstraint(

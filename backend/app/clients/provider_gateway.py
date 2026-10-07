@@ -47,6 +47,7 @@ ResponseValidator = Callable[[object], bool]
 
 @dataclass(frozen=True)
 class BoundedResponse:
+    """一次成功请求的结果：状态码、已解析载荷与响应字节数（载荷不参与 repr）。"""
     status_code: int
     payload: object = field(repr=False)
     response_bytes: int
@@ -114,6 +115,7 @@ def _parse_retry_after(
 
 @dataclass(frozen=True)
 class ProviderConnectionProbe:
+    """一次连通性探测的结果：状态、耗时、时间，以及可选的失败原因、请求 id 与响应模型名。"""
     status: Literal["success", "failed"]
     latency_ms: int
     tested_at: datetime
@@ -198,6 +200,7 @@ class PinnedNetworkBackend(httpcore.AsyncNetworkBackend):
         self._delegate = delegate if delegate is not None else AutoBackend()
 
     async def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
+        """只连到已校验地址：拒绝非目标主机端口，在剩余截止时间内逐个地址尝试。"""
         if host.rstrip(".").lower() != self._hostname or port != self._port:
             raise OSError("Unexpected model provider connection target")
         connection_deadline = min(
@@ -219,9 +222,11 @@ class PinnedNetworkBackend(httpcore.AsyncNetworkBackend):
         raise last_error or OSError("Model provider target has no validated addresses")
 
     async def connect_unix_socket(self, path, **kwargs):
+        """一律拒绝 Unix socket 连接。"""
         raise OSError("Unix sockets are not allowed for model providers")
 
     async def sleep(self, seconds):
+        """把等待委托给底层 backend，保持超时语义一致。"""
         await self._delegate.sleep(seconds)
 
 
@@ -235,10 +240,12 @@ class _ResponseStream(httpx.AsyncByteStream):
                 yield chunk
 
     async def aclose(self):
+        """关闭底层字节流。"""
         await self._stream.aclose()
 
 
 class PinnedAsyncHTTPTransport(httpx.AsyncBaseTransport):
+    """把连接钉在已校验地址上的 httpx 传输层：单连接、不重用、只走 HTTP/1.1。"""
     def __init__(self, target: ValidatedTarget, *, deadline: float | None = None) -> None:
         self._target = target
         self._pool = httpcore.AsyncConnectionPool(
@@ -252,6 +259,7 @@ class PinnedAsyncHTTPTransport(httpx.AsyncBaseTransport):
         )
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        """校验请求的 scheme/主机/端口与目标一致后再转发，并把响应流包成 httpx 流。"""
         parsed = urlsplit(self._target.api_url)
         expected_port = request.url.port or (443 if request.url.scheme == "https" else 80)
         if (request.url.scheme != parsed.scheme or request.url.host != self._target.hostname
@@ -272,6 +280,7 @@ class PinnedAsyncHTTPTransport(httpx.AsyncBaseTransport):
         )
 
     async def aclose(self) -> None:
+        """关闭内部连接池。"""
         await self._pool.aclose()
 
 
@@ -316,6 +325,7 @@ def _is_tls_error(error: BaseException) -> bool:
 
 
 class ProviderGateway:
+    """模型上游网关：逐次解析与准入、有界读取响应，只对外暴露安全错误与调用遥测。"""
     def __init__(
         self, *, resolver: PublicResolver | None = None,
         intranet_resolver: PublicResolver | None = None,
@@ -343,6 +353,7 @@ class ProviderGateway:
             raise _DnsTimeout from None
 
     async def resolve_target(self, api_url: str) -> ValidatedTarget:
+        """在总超时内解析目标地址，DNS 超时按校验错误返回。"""
         try:
             return await self._resolve(api_url, time.monotonic() + self._total_timeout)
         except _DnsTimeout:
@@ -363,6 +374,7 @@ class ProviderGateway:
         telemetry_attempt_id: uuid.UUID | None = None,
         response_validator: ResponseValidator | None = None,
     ) -> BoundedResponse:
+        """执行一次出站请求：校验操作、凭据与载荷，逐次重新准入目标，并记录调用遥测。"""
         started_at = time.monotonic()
         attempt_id = telemetry_attempt_id or uuid.uuid4()
         telemetry_status = "unknown"
@@ -506,6 +518,7 @@ class ProviderGateway:
             raise httpx.ConnectError("Model provider network request failed") from None
 
     def request_sync(self, target, operation, payload, credential, deadline, **kwargs) -> BoundedResponse:
+        """同步入口：没有运行中的事件循环时用 asyncio.run 发起请求，否则报错。"""
         try:
             asyncio.get_running_loop()
         except RuntimeError:
@@ -526,6 +539,7 @@ class ProviderGateway:
         telemetry: CallTelemetryContext | None = None,
         telemetry_attempt_id: uuid.UUID | None = None,
     ) -> object:
+        """调用上游 embeddings 接口并返回已解析的响应载荷。"""
         response = await self.request(
             api_url, "embedding", {
                 "model": model, "input": input_texts, "dimensions": dimensions,
@@ -551,6 +565,7 @@ class ProviderGateway:
         telemetry: CallTelemetryContext | None = None,
         telemetry_attempt_id: uuid.UUID | None = None,
     ) -> ProviderConnectionProbe:
+        """用一次向量请求探测连通性：校验返回向量维度，最多重试 3 次并给出失败原因。"""
         started, tested_at = time.monotonic(), datetime.now(timezone.utc)
         timeout = self._total_timeout if timeout_seconds is None else min(timeout_seconds, self._total_timeout)
         deadline, failure = started + timeout, "request_failed"
@@ -620,6 +635,7 @@ class ProviderGateway:
         telemetry: CallTelemetryContext | None = None,
         telemetry_attempt_id: uuid.UUID | None = None,
     ) -> ProviderConnectionProbe:
+        """用固定提示词与向量模型做一次连通性探测。"""
         return await self.probe_embedding(
             api_url=api_url, api_key=api_key, model=EMBEDDING_MODEL, input_text="1 + 1 = ?",
             dimensions=EMBEDDING_DIMENSION, encoding_format="float",

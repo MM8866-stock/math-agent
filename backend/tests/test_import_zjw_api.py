@@ -1,3 +1,5 @@
+"""模块职责：后端自动化测试（backend/tests/test_import_zjw_api.py）。"""
+
 import asyncio
 import uuid
 
@@ -40,11 +42,13 @@ def _headers(user_id: uuid.UUID, role: UserRole = UserRole.user) -> dict[str, st
 
 
 class CommitCheckingDispatcher:
+    """记录派发调用并检查派发前批次是否已提交的假调度器。"""
     def __init__(self):
         self.calls: list[uuid.UUID] = []
         self.committed_before_dispatch = False
 
     async def dispatch(self, batch_id: uuid.UUID) -> str:
+        """记录批次 id 并检查此刻批次已落库，返回固定任务名。"""
         async with TestSessionLocal() as session:
             self.committed_before_dispatch = await session.get(ImportBatch, batch_id) is not None
         self.calls.append(batch_id)
@@ -52,7 +56,9 @@ class CommitCheckingDispatcher:
 
 
 class FailingDispatcher:
+    """派发时抛出含 broker 凭据的异常，用于验证错误信息不外泄的假调度器。"""
     async def dispatch(self, batch_id: uuid.UUID) -> str:
+        """抛出带 broker 凭据的异常，模拟派发失败。"""
         raise RuntimeError("redis://user:secret@broker/internal")
 
 
@@ -69,6 +75,7 @@ async def test_post_only_commits_pending_batch_then_dispatches_and_returns_202(
     db_session,
     role,
 ):
+    """确认创建批次先提交为 pending 再派发，返回 202、轮询地址，并规范化入参。"""
     dispatcher = CommitCheckingDispatcher()
     _override_dispatcher(dispatcher)
     actor = ADMIN_ID if role is UserRole.admin else USER_ID
@@ -111,6 +118,7 @@ async def test_post_only_commits_pending_batch_then_dispatches_and_returns_202(
 
 @pytest.mark.asyncio
 async def test_source_edition_is_frozen_in_zjw_batch(unauthenticated_client, db_session):
+    """确认 source_edition 被冻结进批次 input_payload。"""
     _override_dispatcher(CommitCheckingDispatcher())
     response = await unauthenticated_client.post(
         "/api/v1/imports/zjw-batches",
@@ -127,6 +135,7 @@ async def test_explicit_collection_policy_is_persisted_and_audited(
     unauthenticated_client,
     db_session,
 ):
+    """确认显式采集限额与请求间隔策略被写入批次载荷并留审计。"""
     dispatcher = CommitCheckingDispatcher()
     _override_dispatcher(dispatcher)
 
@@ -180,6 +189,7 @@ async def test_invalid_policy_rejected_without_creating_batch(
     db_session,
     overrides,
 ):
+    """确认越界、区间颠倒或含未知字段的采集策略请求被拒且不创建批次。"""
     dispatcher = CommitCheckingDispatcher()
     _override_dispatcher(dispatcher)
     before = len((await db_session.scalars(select(ImportBatch))).all())
@@ -202,6 +212,7 @@ async def test_dispatch_failure_keeps_pending_outbox_and_returns_202_without_bro
     unauthenticated_client,
     db_session,
 ):
+    """确认派发失败时批次保持 pending、返回 202，且响应与审计不泄露 broker 凭据。"""
     from app.main import app
 
     app.dependency_overrides[get_zjw_discovery_dispatcher] = lambda: FailingDispatcher()
@@ -234,6 +245,7 @@ async def test_sensitive_query_rejects_entire_request_without_persisting_raw_inp
     unauthenticated_client,
     db_session,
 ):
+    """确认 URL 含敏感查询参数时整单拒绝，不落库且回显不含敏感值。"""
     before = len((await db_session.scalars(select(ImportBatch))).all())
     response = await unauthenticated_client.post(
         "/api/v1/imports/zjw-batches",
@@ -251,6 +263,7 @@ async def test_paused_cancel_immediately_sets_terminal_state_timestamp_and_audit
     unauthenticated_client,
     db_session,
 ):
+    """确认取消暂停中的批次立即置终结状态并刷新时间戳与审计，重复取消幂等。"""
     batch = ImportBatch(
         created_by=USER_ID,
         source="zjw",
@@ -310,6 +323,7 @@ async def test_other_user_cannot_read_or_cancel_batch(
     unauthenticated_client,
     db_session,
 ):
+    """确认非所有者读取批次返回 404、取消请求被拒。"""
     batch = ImportBatch(
         created_by=USER_ID,
         source="zjw",
@@ -338,6 +352,7 @@ async def test_other_user_cannot_read_or_cancel_batch(
 
 @pytest.mark.asyncio
 async def test_concurrent_cancel_requests_are_idempotent_for_running_batch(setup_database):
+    """确认并发取消运行中的批次请求幂等，不重复写入终结状态。"""
     from app.main import app
 
     async with TestSessionLocal() as session:

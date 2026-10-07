@@ -13,6 +13,7 @@ from app.database import Base
 
 
 class ModelBindingStatus(str, enum.Enum):
+    """绑定状态枚举：草稿/测试中/就绪/重建中/切换中/生效/失败/退役。"""
     draft = "draft"
     testing = "testing"
     ready = "ready"
@@ -24,6 +25,7 @@ class ModelBindingStatus(str, enum.Enum):
 
 
 class ModelBinding(Base):
+    """用途到模型绑定的版本化配置：按用途+配置版本唯一、embedding_version 全局唯一，同一用途至多一条 active。"""
     __tablename__ = "model_bindings"
     __table_args__ = (
         UniqueConstraint(

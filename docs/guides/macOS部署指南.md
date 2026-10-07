@@ -85,6 +85,26 @@ cd backend && .venv/bin/python -m celery -A app.tasks.celery_app inspect ping --
 手工运行，并统一使用 `python -m uvicorn` / `python -m celery`，避免虚拟环境迁移后包装
 脚本的 shebang 指向旧路径。
 
+### Java 主后端切换（**尚未执行**）
+
+迁移期间仓库里还有第二套后端（`backend-java/`，Spring Boot，默认 `18001`）。
+**同一套前端，切换点只有 `BACKEND_INTERNAL_URL` 一个变量** ——
+`frontend/next.config.ts` 的 rewrite 把 `/api/v1/:path*` 整体转给它，改回该变量即回滚。
+因此这不是前端代码改动，也不需要动数据面。
+
+**两条不能违反的前提**：
+
+1. **`worker` 与 `beat` 必须继续运行** —— 组卷网发现、逐题 LLM、导入流水线这些保留的
+   R 能力由 Python Celery 执行，Java 不消费这些任务。停掉 worker/beat 会让 R 能力整体失效。
+2. **两边连同一个 PostgreSQL / Redis / 文件存储**，不为切换另起一套数据面。
+
+完整步骤、逐项验证清单与回滚见
+[J4 切换操作说明](../delivery/reports/2026-10-06-J4-切换操作说明（待执行）.md)。
+
+> **状态**：该说明**一次都没有执行过**。备份恢复判据已在专属隔离资源上跑通，
+> 但停机演练与正式切换尚未执行，需取得窗口授权后由人执行。
+> 在正式执行前，本指南上面的流程（Python 后端）仍然是本机实际的部署方式。
+
 ### 部署常见失败
 
 | 现象 | 处理 |

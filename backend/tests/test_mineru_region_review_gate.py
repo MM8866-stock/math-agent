@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import shutil
+import tempfile
 import uuid
 from pathlib import Path
 
@@ -38,6 +39,7 @@ ADMIN = Identity(user_id=uuid.uuid4(), role=UserRole.admin)
 
 
 class FakeDB:
+    """内存假会话：按模型存放文件、任务、试卷与批次行，并记录提交次数。"""
     def __init__(self):
         self.files = {}
         self.artifacts = []
@@ -49,9 +51,11 @@ class FakeDB:
         self.commits = 0
 
     def add(self, obj):
+        """把对象放入待刷新的新增列表。"""
         self.pending.append(obj)
 
     def flush(self):
+        """为待新增对象补 id，并把文件行登记进内存表。"""
         for obj in self.pending:
             if getattr(obj, "id", None) is None:
                 obj.id = uuid.uuid4()
@@ -60,6 +64,7 @@ class FakeDB:
         self.pending.clear()
 
     def get(self, model, ident, **_kwargs):
+        """按模型与主键返回内存中的文件、任务、试卷或批次行。"""
         if model is File:
             return self.files.get(ident)
         if model is ProcessingArtifact:
@@ -71,6 +76,7 @@ class FakeDB:
         return self.batches.get(ident)
 
     def scalars(self, statement):
+        """按语句主体返回预置行集合。"""
         entity = statement.column_descriptions[0]["entity"]
         rows = list(self.rows.get(entity, []))
 
@@ -81,18 +87,23 @@ class FakeDB:
         return _Result()
 
     def commit(self):
+        """累加提交次数。"""
         self.commits += 1
 
     def rollback(self):
+        """空实现，模拟回滚无副作用。"""
         return None
 
     def refresh(self, _obj):
+        """空实现，模拟刷新无副作用。"""
         return None
 
 
 @pytest.fixture
 def world(monkeypatch):
-    root = Path(os.environ["PI_SCRATCH_DIR"]) / "region-review-gate" / uuid.uuid4().hex
+    """构造隔离的存储目录与假会话，产出（会话、根目录、调用记录）三元组。"""
+    # 隔离 runner 会清空环境变量，因此这里回退到临时目录（本机仍优先使用 PI_SCRATCH_DIR）。
+    root = Path(os.environ.get("PI_SCRATCH_DIR") or tempfile.gettempdir()) / "region-review-gate" / uuid.uuid4().hex
     root.mkdir(parents=True)
     monkeypatch.setattr(settings, "STORAGE_ROOT", root)
     db = FakeDB()
@@ -133,6 +144,7 @@ def world(monkeypatch):
 
 
 def test_public_signature_stays_compatible_and_new_pipeline_is_explicit():
+    """确认审核入口签名保持兼容，新流水线需显式指定且配图资源路径稳定。"""
     assert "evidence_hash" in review_v2.confirm_regions.__code__.co_varnames
     assert region_review.confirm_regions.__code__.co_varnames[:5] == ("db", "job_id", "expected_revision", "accepted", "identity")
     assert review_v2.is_mineru_region(type("Job", (), {"stage_inputs": {}})()) is False
@@ -267,6 +279,7 @@ def test_publish_bootstrap_never_touches_old_region_v1(world):
 
 
 def test_save_does_not_confirm_and_hashes_follow_shared_material(world):
+    """确认保存草稿不等于确认，哈希随共享材料变化且原清单不被改写。"""
     db, root, calls = world
     job = _ready_job(db)
     first = _save(db, job, _manifest_of(db, root, job))
@@ -317,6 +330,7 @@ def test_save_does_not_confirm_and_hashes_follow_shared_material(world):
 
 
 def test_question_no_change_is_affected():
+    """确认只按题号变化判断受影响题集合。"""
     previous = {"questions": [
         {"question_key": "q0001", "question_no": "1"},
         {"question_key": "q0002", "question_no": "2"},
@@ -330,6 +344,7 @@ def test_question_no_change_is_affected():
 
 @pytest.mark.parametrize("question_no", ["11", None])
 def test_question_no_change_updates_draft_and_confirmation_without_recropping(world, question_no):
+    """确认仅改题号时同步草稿与确认结果且不重新裁剪。"""
     db, root, calls = world
     job = _ready_job(db)
     first = _save(db, job, _manifest_of(db, root, job))
@@ -366,6 +381,7 @@ def test_question_no_change_updates_draft_and_confirmation_without_recropping(wo
 
 
 def test_confirm_is_once_reopen_keeps_cache_and_rejects_stale_resources(world):
+    """确认确认只生效一次，重开后复用缓存并拒绝过期版本与哈希的资源请求。"""
     db, root, calls = world
     job = _ready_job(db)
     detail = _save(db, job, _manifest_of(db, root, job))
@@ -545,6 +561,7 @@ def test_reopen_after_rejected_review_returns_job_to_pending_review(world):
 
 
 def test_reviewed_flag_cannot_bypass_unknown_duplicate_or_dangling_owners(world):
+    """确认 reviewed 标记不能绕过未知、重复或悬空的归属校验。"""
     db, root, calls = world
     job = _ready_job(db)
     unknown = _manifest_of(db, root, job)
@@ -609,6 +626,7 @@ def test_fixed_dangling_owner_is_not_kept_as_source_layout_issue(world):
 
 
 def test_bad_checksum_cross_job_and_published_reopen_are_rejected(world):
+    """确认校验和不符、跨任务访问与已发布任务重开都被拒绝。"""
     db, root, calls = world
     job = _ready_job(db)
     detail = _save(db, job, _manifest_of(db, root, job))

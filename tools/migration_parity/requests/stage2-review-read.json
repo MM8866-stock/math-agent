@@ -1,0 +1,817 @@
+{
+  "schema_version": 1,
+  "contract_revision": "stage2-review-read-v1",
+  "fixture_set": "stage2-review-read-v1",
+  "dependency_profile": "none-v1",
+  "cases": [
+    {
+      "case_id": "A-review-list-001",
+      "unit": "A",
+      "capability_ids": [
+        "reviews-01"
+      ],
+      "coverage_class": "dual",
+      "description": "reviews-01: 默认路由只返回当前可见的待审与暂定候选，按 created_at,id 升序",
+      "isolation": "fresh_fixture",
+      "limitations": [],
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/reviews",
+        "query": {},
+        "headers": {
+          "Accept": "application/json"
+        },
+        "identity": "user"
+      },
+      "expect": {
+        "status": 200,
+        "json_paths": {
+          "$.total": 4,
+          "$.page": 1,
+          "$.page_size": 20,
+          "$.items[0].id": "4c000000-0000-0000-0000-000000000101",
+          "$.items[0].review_route": "required",
+          "$.items[0].status": "review_required",
+          "$.items[0].stem_text": "已知 a、b 为实数，求 a+b 的值。",
+          "$.items[0].question_no": "3",
+          "$.items[0].paper_id": "2c000000-0000-0000-0000-000000000101",
+          "$.items[0].question_id": null,
+          "$.items[0].quality_status": null,
+          "$.items[0].question_version": null,
+          "$.items[0].version": 1,
+          "$.items[1].id": "4c000000-0000-0000-0000-000000000102",
+          "$.items[1].paper_id": "2c000000-0000-0000-0000-000000000102",
+          "$.items[1].question_id": null,
+          "$.items[2].id": "4c000000-0000-0000-0000-000000000108",
+          "$.items[2].paper_id": "2c000000-0000-0000-0000-000000000105",
+          "$.items[2].question_id": null,
+          "$.items[3].id": "4c000000-0000-0000-0000-000000000110",
+          "$.items[3].review_route": "provisional",
+          "$.items[3].status": "approved",
+          "$.items[3].question_id": "3c000000-0000-0000-0000-000000000106",
+          "$.items[3].quality_status": "provisional",
+          "$.items[3].question_version": 1
+        },
+        "assertions": [
+          {
+            "op": "length",
+            "path": "$.items",
+            "value": 4
+          },
+          {
+            "op": "absent",
+            "path": "$.error"
+          }
+        ]
+      },
+      "compare": {
+        "mode": "json",
+        "header_names": [
+          "content-type"
+        ],
+        "ignore_paths": [],
+        "allow_extra_paths": []
+      }
+    },
+    {
+      "case_id": "A-review-list-002",
+      "unit": "A",
+      "capability_ids": [
+        "reviews-01"
+      ],
+      "coverage_class": "dual",
+      "description": "reviews-01: route=required 只返回待审候选，排除暂定",
+      "isolation": "fresh_fixture",
+      "limitations": [],
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/reviews",
+        "query": {
+          "route": "required"
+        },
+        "headers": {
+          "Accept": "application/json"
+        },
+        "identity": "user"
+      },
+      "expect": {
+        "status": 200,
+        "json_paths": {
+          "$.total": 3,
+          "$.items[0].id": "4c000000-0000-0000-0000-000000000101",
+          "$.items[1].id": "4c000000-0000-0000-0000-000000000102",
+          "$.items[2].id": "4c000000-0000-0000-0000-000000000108"
+        },
+        "assertions": [
+          {
+            "op": "length",
+            "path": "$.items",
+            "value": 3
+          },
+          {
+            "op": "absent",
+            "path": "$.error"
+          }
+        ]
+      },
+      "compare": {
+        "mode": "json",
+        "header_names": [
+          "content-type"
+        ],
+        "ignore_paths": [],
+        "allow_extra_paths": []
+      }
+    },
+    {
+      "case_id": "A-review-list-003",
+      "unit": "A",
+      "capability_ids": [
+        "reviews-01"
+      ],
+      "coverage_class": "dual",
+      "description": "reviews-01: route=provisional 只返回已通过但正式题仍暂定的候选",
+      "isolation": "fresh_fixture",
+      "limitations": [],
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/reviews",
+        "query": {
+          "route": "provisional"
+        },
+        "headers": {
+          "Accept": "application/json"
+        },
+        "identity": "user"
+      },
+      "expect": {
+        "status": 200,
+        "json_paths": {
+          "$.total": 1,
+          "$.items[0].id": "4c000000-0000-0000-0000-000000000110",
+          "$.items[0].review_route": "provisional",
+          "$.items[0].question_id": "3c000000-0000-0000-0000-000000000106",
+          "$.items[0].quality_status": "provisional"
+        },
+        "assertions": [
+          {
+            "op": "length",
+            "path": "$.items",
+            "value": 1
+          },
+          {
+            "op": "absent",
+            "path": "$.error"
+          }
+        ]
+      },
+      "compare": {
+        "mode": "json",
+        "header_names": [
+          "content-type"
+        ],
+        "ignore_paths": [],
+        "allow_extra_paths": []
+      }
+    },
+    {
+      "case_id": "A-review-list-004",
+      "unit": "A",
+      "capability_ids": [
+        "reviews-01"
+      ],
+      "coverage_class": "dual",
+      "description": "reviews-01: 管理员可见全部可审核任务，含重处理与他人创建的初始导入",
+      "isolation": "fresh_fixture",
+      "limitations": [],
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/reviews",
+        "query": {},
+        "headers": {
+          "Accept": "application/json"
+        },
+        "identity": "admin"
+      },
+      "expect": {
+        "status": 200,
+        "json_paths": {
+          "$.total": 6,
+          "$.items[0].id": "4c000000-0000-0000-0000-000000000101",
+          "$.items[1].id": "4c000000-0000-0000-0000-000000000102",
+          "$.items[2].id": "4c000000-0000-0000-0000-000000000103",
+          "$.items[3].id": "4c000000-0000-0000-0000-000000000107",
+          "$.items[4].id": "4c000000-0000-0000-0000-000000000108",
+          "$.items[5].id": "4c000000-0000-0000-0000-000000000110"
+        },
+        "assertions": [
+          {
+            "op": "length",
+            "path": "$.items",
+            "value": 6
+          },
+          {
+            "op": "absent",
+            "path": "$.error"
+          }
+        ]
+      },
+      "compare": {
+        "mode": "json",
+        "header_names": [
+          "content-type"
+        ],
+        "ignore_paths": [],
+        "allow_extra_paths": []
+      }
+    },
+    {
+      "case_id": "A-review-context-001",
+      "unit": "A",
+      "capability_ids": [
+        "reviews-03"
+      ],
+      "coverage_class": "dual",
+      "description": "reviews-03: 创建者读取新版未发布候选上下文，正式题与关系为空",
+      "isolation": "fresh_fixture",
+      "limitations": [],
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/question-candidates/4c000000-0000-0000-0000-000000000102/review-context",
+        "query": {},
+        "headers": {
+          "Accept": "application/json"
+        },
+        "identity": "user"
+      },
+      "expect": {
+        "status": 200,
+        "json_paths": {
+          "$.candidate.id": "4c000000-0000-0000-0000-000000000102",
+          "$.candidate.status": "review_required",
+          "$.candidate.question_type": "subjective",
+          "$.candidate.stem_text": "5. MinerU 初始候选。",
+          "$.candidate.question_no": "5",
+          "$.candidate.version": 1,
+          "$.candidate.hard_gate_failed": false,
+          "$.candidate.duplicate_of_question_id": null,
+          "$.candidate.bundle_hash": "1111111111111111111111111111111111111111111111111111111111111111",
+          "$.candidate.content_hash": "2222222222222222222222222222222222222222222222222222222222222222",
+          "$.candidate.figures": null,
+          "$.candidate.split_evidence.pipeline_version": "mineru-region-v1",
+          "$.candidate.split_evidence.question_key": "q0001",
+          "$.paper.id": "2c000000-0000-0000-0000-000000000102",
+          "$.paper.paper_title": "S2-02 契约试卷乙（MinerU 初始）",
+          "$.paper.standard_file_id": null,
+          "$.paper.source_url": null,
+          "$.formal_question": null,
+          "$.relation_id": null,
+          "$.source.page_range": null,
+          "$.source.markdown_span": null,
+          "$.source.block_ids": null,
+          "$.presentation.markdown": "",
+          "$.presentation.stem_text": "MinerU 初始候选。",
+          "$.presentation.question_type": "subjective"
+        },
+        "assertions": [
+          {
+            "op": "length",
+            "path": "$.presentation.options",
+            "value": 0
+          },
+          {
+            "op": "absent",
+            "path": "$.error"
+          }
+        ]
+      },
+      "compare": {
+        "mode": "json",
+        "header_names": [
+          "content-type"
+        ],
+        "ignore_paths": [],
+        "allow_extra_paths": []
+      }
+    },
+    {
+      "case_id": "A-review-context-002",
+      "unit": "A",
+      "capability_ids": [
+        "reviews-03"
+      ],
+      "coverage_class": "dual",
+      "description": "reviews-03: 已通过候选带回正式题与关联关系",
+      "isolation": "fresh_fixture",
+      "limitations": [],
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/question-candidates/4c000000-0000-0000-0000-000000000110/review-context",
+        "query": {},
+        "headers": {
+          "Accept": "application/json"
+        },
+        "identity": "user"
+      },
+      "expect": {
+        "status": 200,
+        "json_paths": {
+          "$.candidate.id": "4c000000-0000-0000-0000-000000000110",
+          "$.candidate.status": "approved",
+          "$.formal_question.id": "3c000000-0000-0000-0000-000000000106",
+          "$.formal_question.question_number": 6,
+          "$.formal_question.quality_status": "provisional",
+          "$.formal_question.version": 1,
+          "$.relation_id": "7c000000-0000-0000-0000-000000000102",
+          "$.paper.id": "2c000000-0000-0000-0000-000000000102",
+          "$.presentation.stem_text": "暂定正式题候选。"
+        },
+        "assertions": [
+          {
+            "op": "absent",
+            "path": "$.error"
+          }
+        ]
+      },
+      "compare": {
+        "mode": "json",
+        "header_names": [
+          "content-type"
+        ],
+        "ignore_paths": [],
+        "allow_extra_paths": []
+      }
+    },
+    {
+      "case_id": "A-review-context-003",
+      "unit": "A",
+      "capability_ids": [
+        "reviews-03"
+      ],
+      "coverage_class": "dual",
+      "description": "reviews-03: 重处理任务的未发布候选对普通用户拒绝",
+      "isolation": "fresh_fixture",
+      "limitations": [],
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/question-candidates/4c000000-0000-0000-0000-000000000103/review-context",
+        "query": {},
+        "headers": {
+          "Accept": "application/json"
+        },
+        "identity": "user"
+      },
+      "expect": {
+        "status": 403,
+        "json_paths": {
+          "$.error.code": "PERMISSION_DENIED"
+        }
+      },
+      "compare": {
+        "mode": "json",
+        "header_names": [
+          "content-type"
+        ],
+        "ignore_paths": [],
+        "allow_extra_paths": []
+      }
+    },
+    {
+      "case_id": "A-review-context-004",
+      "unit": "A",
+      "capability_ids": [
+        "reviews-03"
+      ],
+      "coverage_class": "dual",
+      "description": "reviews-03: 他人创建的初始导入候选对普通用户拒绝",
+      "isolation": "fresh_fixture",
+      "limitations": [],
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/question-candidates/4c000000-0000-0000-0000-000000000107/review-context",
+        "query": {},
+        "headers": {
+          "Accept": "application/json"
+        },
+        "identity": "user"
+      },
+      "expect": {
+        "status": 403,
+        "json_paths": {
+          "$.error.code": "PERMISSION_DENIED"
+        }
+      },
+      "compare": {
+        "mode": "json",
+        "header_names": [
+          "content-type"
+        ],
+        "ignore_paths": [],
+        "allow_extra_paths": []
+      }
+    },
+    {
+      "case_id": "A-review-context-005",
+      "unit": "A",
+      "capability_ids": [
+        "reviews-03"
+      ],
+      "coverage_class": "dual",
+      "description": "reviews-03: 历史结果候选即使管理员也不可发布",
+      "isolation": "fresh_fixture",
+      "limitations": [],
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/question-candidates/4c000000-0000-0000-0000-000000000105/review-context",
+        "query": {},
+        "headers": {
+          "Accept": "application/json"
+        },
+        "identity": "admin"
+      },
+      "expect": {
+        "status": 422,
+        "json_paths": {
+          "$.error.code": "DRAFT_NOT_PUBLISHABLE"
+        }
+      },
+      "compare": {
+        "mode": "json",
+        "header_names": [
+          "content-type"
+        ],
+        "ignore_paths": [],
+        "allow_extra_paths": []
+      }
+    },
+    {
+      "case_id": "A-review-context-006",
+      "unit": "A",
+      "capability_ids": [
+        "reviews-03"
+      ],
+      "coverage_class": "dual",
+      "description": "reviews-03: 已取消任务的候选不可发布",
+      "isolation": "fresh_fixture",
+      "limitations": [],
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/question-candidates/4c000000-0000-0000-0000-000000000104/review-context",
+        "query": {},
+        "headers": {
+          "Accept": "application/json"
+        },
+        "identity": "admin"
+      },
+      "expect": {
+        "status": 422,
+        "json_paths": {
+          "$.error.code": "DRAFT_NOT_PUBLISHABLE"
+        }
+      },
+      "compare": {
+        "mode": "json",
+        "header_names": [
+          "content-type"
+        ],
+        "ignore_paths": [],
+        "allow_extra_paths": []
+      }
+    },
+    {
+      "case_id": "A-review-context-007",
+      "unit": "A",
+      "capability_ids": [
+        "reviews-03"
+      ],
+      "coverage_class": "dual",
+      "description": "reviews-03: 不存在的候选返回 404",
+      "isolation": "fresh_fixture",
+      "limitations": [],
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/question-candidates/4c000000-0000-0000-0000-0000000001ff/review-context",
+        "query": {},
+        "headers": {
+          "Accept": "application/json"
+        },
+        "identity": "user"
+      },
+      "expect": {
+        "status": 404,
+        "json_paths": {
+          "$.error.code": "RESOURCE_NOT_FOUND"
+        }
+      },
+      "compare": {
+        "mode": "json",
+        "header_names": [
+          "content-type"
+        ],
+        "ignore_paths": [],
+        "allow_extra_paths": []
+      }
+    },
+    {
+      "case_id": "A-question-duplicates-001",
+      "unit": "A",
+      "capability_ids": [
+        "questions-06"
+      ],
+      "coverage_class": "dual",
+      "description": "questions-06: 重复候选入口只按重复目标过滤，候选所在重处理任务在审核队列对普通用户不可见但仍返回",
+      "isolation": "fresh_fixture",
+      "limitations": [],
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/questions/3c000000-0000-0000-0000-000000000101/duplicate-candidates",
+        "query": {},
+        "headers": {
+          "Accept": "application/json"
+        },
+        "identity": "user"
+      },
+      "expect": {
+        "status": 200,
+        "json_paths": {
+          "$.items[0].id": "4c000000-0000-0000-0000-000000000109",
+          "$.items[0].paper_id": "2c000000-0000-0000-0000-000000000103",
+          "$.items[0].paper_title": "S2-02 契约试卷丙（重处理）",
+          "$.items[0].question_no": "11",
+          "$.items[0].question_type": "subjective",
+          "$.items[0].stem_text": "11. 判为重复的候选。",
+          "$.items[0].status": "duplicate",
+          "$.items[0].duplicate_similarity": 0.93,
+          "$.items[0].duplicate_evidence": {
+            "matched_question_id": "3c000000-0000-0000-0000-000000000101",
+            "similarity": 0.93
+          },
+          "$.items[0].created_at": "2026-03-10T00:19:00+00:00"
+        },
+        "assertions": [
+          {
+            "op": "length",
+            "path": "$.items",
+            "value": 1
+          },
+          {
+            "op": "absent",
+            "path": "$.error"
+          }
+        ]
+      },
+      "compare": {
+        "mode": "json",
+        "header_names": [
+          "content-type"
+        ],
+        "ignore_paths": [],
+        "allow_extra_paths": []
+      }
+    },
+    {
+      "case_id": "A-question-duplicates-002",
+      "unit": "A",
+      "capability_ids": [
+        "questions-06"
+      ],
+      "coverage_class": "dual",
+      "description": "questions-06: 无重复关联时返回空列表",
+      "isolation": "fresh_fixture",
+      "limitations": [],
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/questions/3c000000-0000-0000-0000-000000000102/duplicate-candidates",
+        "query": {},
+        "headers": {
+          "Accept": "application/json"
+        },
+        "identity": "user"
+      },
+      "expect": {
+        "status": 200,
+        "json_paths": {
+          "$.items": []
+        },
+        "assertions": [
+          {
+            "op": "length",
+            "path": "$.items",
+            "value": 0
+          },
+          {
+            "op": "absent",
+            "path": "$.error"
+          }
+        ]
+      },
+      "compare": {
+        "mode": "json",
+        "header_names": [
+          "content-type"
+        ],
+        "ignore_paths": [],
+        "allow_extra_paths": []
+      }
+    },
+    {
+      "case_id": "A-question-similar-001",
+      "unit": "A",
+      "capability_ids": [
+        "questions-07"
+      ],
+      "coverage_class": "dual",
+      "description": "questions-07: 只返回同一生效版本的向量，Q4 另一版本被排除，等距按 id 排序",
+      "isolation": "fresh_fixture",
+      "limitations": [],
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/questions/3c000000-0000-0000-0000-000000000101/similar",
+        "query": {},
+        "headers": {
+          "Accept": "application/json"
+        },
+        "identity": "user"
+      },
+      "expect": {
+        "status": 200,
+        "json_paths": {
+          "$.items[0].id": "3c000000-0000-0000-0000-000000000102",
+          "$.items[0].similarity": 0.0,
+          "$.items[0].structural_match": false,
+          "$.items[0].differences.question_type": {
+            "source": "subjective",
+            "target": "proof"
+          },
+          "$.items[0].differences.has_options": false,
+          "$.items[0].paper_count": 0,
+          "$.items[1].id": "3c000000-0000-0000-0000-000000000103",
+          "$.items[1].similarity": 0.0,
+          "$.items[1].structural_match": true,
+          "$.items[1].differences.question_type": null,
+          "$.items[1].differences.has_options": true,
+          "$.embedding_version": "question-v1:binding:stage2-review"
+        },
+        "assertions": [
+          {
+            "op": "length",
+            "path": "$.items",
+            "value": 2
+          },
+          {
+            "op": "absent",
+            "path": "$.error"
+          }
+        ]
+      },
+      "compare": {
+        "mode": "json",
+        "header_names": [
+          "content-type"
+        ],
+        "ignore_paths": [],
+        "allow_extra_paths": []
+      }
+    },
+    {
+      "case_id": "A-question-similar-002",
+      "unit": "A",
+      "capability_ids": [
+        "questions-07"
+      ],
+      "coverage_class": "dual",
+      "description": "questions-07: limit 只截断返回条数，不改变排序",
+      "isolation": "fresh_fixture",
+      "limitations": [],
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/questions/3c000000-0000-0000-0000-000000000101/similar",
+        "query": {
+          "limit": 1
+        },
+        "headers": {
+          "Accept": "application/json"
+        },
+        "identity": "user"
+      },
+      "expect": {
+        "status": 200,
+        "json_paths": {
+          "$.items[0].id": "3c000000-0000-0000-0000-000000000102",
+          "$.embedding_version": "question-v1:binding:stage2-review"
+        },
+        "assertions": [
+          {
+            "op": "length",
+            "path": "$.items",
+            "value": 1
+          },
+          {
+            "op": "absent",
+            "path": "$.error"
+          }
+        ]
+      },
+      "compare": {
+        "mode": "json",
+        "header_names": [
+          "content-type"
+        ],
+        "ignore_paths": [],
+        "allow_extra_paths": []
+      }
+    },
+    {
+      "case_id": "A-question-similar-003",
+      "unit": "A",
+      "capability_ids": [
+        "questions-07"
+      ],
+      "coverage_class": "dual",
+      "description": "questions-07: 源题没有生效版本向量时返回空项与空版本",
+      "isolation": "fresh_fixture",
+      "limitations": [],
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/questions/3c000000-0000-0000-0000-000000000105/similar",
+        "query": {},
+        "headers": {
+          "Accept": "application/json"
+        },
+        "identity": "user"
+      },
+      "expect": {
+        "status": 200,
+        "json_paths": {
+          "$.items": [],
+          "$.embedding_version": null
+        },
+        "assertions": [
+          {
+            "op": "length",
+            "path": "$.items",
+            "value": 0
+          },
+          {
+            "op": "absent",
+            "path": "$.error"
+          }
+        ]
+      },
+      "compare": {
+        "mode": "json",
+        "header_names": [
+          "content-type"
+        ],
+        "ignore_paths": [],
+        "allow_extra_paths": []
+      }
+    },
+    {
+      "case_id": "A-question-similar-004",
+      "unit": "A",
+      "capability_ids": [
+        "questions-07"
+      ],
+      "coverage_class": "dual",
+      "description": "questions-07: 源题只有其它版本向量时同样返回空项",
+      "isolation": "fresh_fixture",
+      "limitations": [],
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/questions/3c000000-0000-0000-0000-000000000104/similar",
+        "query": {},
+        "headers": {
+          "Accept": "application/json"
+        },
+        "identity": "user"
+      },
+      "expect": {
+        "status": 200,
+        "json_paths": {
+          "$.items": [],
+          "$.embedding_version": null
+        },
+        "assertions": [
+          {
+            "op": "length",
+            "path": "$.items",
+            "value": 0
+          },
+          {
+            "op": "absent",
+            "path": "$.error"
+          }
+        ]
+      },
+      "compare": {
+        "mode": "json",
+        "header_names": [
+          "content-type"
+        ],
+        "ignore_paths": [],
+        "allow_extra_paths": []
+      }
+    }
+  ]
+}

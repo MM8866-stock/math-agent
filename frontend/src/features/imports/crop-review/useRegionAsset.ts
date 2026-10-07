@@ -1,4 +1,7 @@
 // 模块职责：前端业务功能模块（frontend/src/features/imports/crop-review/useRegionAsset.ts）。
+/**
+ * 模块职责：裁剪校对所需的已认证二进制资源加载，以及相关错误文案归一。
+ */
 
 'use client'
 
@@ -6,8 +9,10 @@ import { useEffect, useState } from 'react'
 import { isAxiosError } from 'axios'
 import { toErrorView } from '@/lib/view-models/errors'
 
+/** 资源加载状态：加载中、就绪或失败。 */
 export type RegionAssetStatus = 'loading' | 'ready' | 'error'
 
+/** 把资源加载或保存类异常翻成可操作的中文提示；preserveInput 时追加「输入已保留」。 */
 export function regionReviewError(cause: unknown, preserveInput = false): string {
   const view = toErrorView(cause)
   const response = isAxiosError(cause) ? cause.response : undefined

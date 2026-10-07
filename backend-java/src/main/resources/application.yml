@@ -1,0 +1,28 @@
+# 配置职责：设置 Java 后端本地运行地址与 Spring 应用参数。
+
+server:
+  address: 127.0.0.1
+  port: 18001
+  error:
+    include-message: never
+    include-stacktrace: never
+spring:
+  datasource:
+    url: ${JAVA_DATABASE_URL}
+    username: ${JAVA_DATABASE_USER}
+    password: ${JAVA_DATABASE_PASSWORD}
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: none
+  sql:
+    init:
+      mode: never
+# 只读 RPC 目标：默认与 Python 侧 `python -m app.rpc.server` 的默认回环绑定一致；
+# 隔离 IT 用 PYTHON_RPC_TARGET 覆盖。仅允许 host:port，不接受 scheme/path。
+mathagent:
+  rpc:
+    python-target: ${PYTHON_RPC_TARGET:127.0.0.1:18002}
+  # 资产读取的存储根：与 Python 的 STORAGE_ROOT 指向同一卷；隔离运行时由 JAVA_STORAGE_ROOT 覆盖。
+  storage:
+    root: ${JAVA_STORAGE_ROOT:storage}

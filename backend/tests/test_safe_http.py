@@ -15,17 +15,20 @@ from app.services.safe_http import (
 
 
 class RecordingResolver:
+    """记录解析调用并返回预置地址的假解析器。"""
     def __init__(self, addresses: tuple[str, ...]) -> None:
         self.addresses = addresses
         self.calls: list[tuple[str, int]] = []
 
     async def resolve(self, hostname: str, port: int) -> tuple[str, ...]:
+        """记录解析请求并返回预置地址。"""
         self.calls.append((hostname, port))
         return self.addresses
 
 
 @pytest.mark.asyncio
 async def test_system_resolver_uses_trusted_fallback_for_clash_fake_ip(monkeypatch):
+    """校验 Clash 伪 IP 会改用可信回退解析。"""
     fallback = RecordingResolver(("93.184.216.34",))
     resolver = SystemPublicResolver(fallback=fallback)
 
@@ -42,6 +45,7 @@ async def test_system_resolver_uses_trusted_fallback_for_clash_fake_ip(monkeypat
 
 @pytest.mark.asyncio
 async def test_system_resolver_uses_trusted_fallback_for_mixed_clash_fake_ips(monkeypatch):
+    """校验混合伪 IP（IPv4+IPv6）同样触发可信回退。"""
     fallback = RecordingResolver(("93.184.216.34",))
     resolver = SystemPublicResolver(fallback=fallback)
 
@@ -58,6 +62,7 @@ async def test_system_resolver_uses_trusted_fallback_for_mixed_clash_fake_ips(mo
 
 @pytest.mark.asyncio
 async def test_system_resolver_does_not_bypass_ordinary_private_dns(monkeypatch):
+    """校验普通私网 DNS 结果不会被回退替换。"""
     fallback = RecordingResolver(("93.184.216.34",))
     resolver = SystemPublicResolver(fallback=fallback)
 
@@ -74,6 +79,7 @@ async def test_system_resolver_does_not_bypass_ordinary_private_dns(monkeypatch)
 
 @pytest.mark.asyncio
 async def test_system_resolver_does_not_bypass_ordinary_private_ipv6_dns(monkeypatch):
+    """校验普通私网 IPv6 DNS 结果不会被回退替换。"""
     fallback = RecordingResolver(("93.184.216.34",))
     resolver = SystemPublicResolver(fallback=fallback)
 
@@ -229,6 +235,7 @@ class _TimingOutBodyStream:
         raise httpcore.ReadTimeout("read timeout")
 
     async def aclose(self) -> None:
+        """关闭超时响应流并返回 None。"""
         return None
 
 

@@ -1,3 +1,5 @@
+"""模块职责：后端自动化测试（backend/tests/test_embedding_client.py）。"""
+
 import asyncio
 import json
 import math
@@ -21,7 +23,9 @@ from app.services.settings.model_providers import (
 
 
 class StaticResolver:
+    """把 api.siliconflow.cn 固定解析到测试 IP 的假 DNS 解析器。"""
     async def resolve(self, hostname: str, port: int) -> tuple[str, ...]:
+        """校验解析目标域名与端口后返回固定 IP。"""
         assert hostname == "api.siliconflow.cn"
         assert port == 443
         return ("93.184.216.34",)
@@ -78,6 +82,7 @@ def _client(handler, **config_overrides: object) -> EmbeddingClient:
 
 @pytest.mark.asyncio
 async def test_siliconflow_request_uses_fixed_shape():
+    """校验请求体结构固定，返回向量维度等于规范维度。"""
     requests: list[httpx.Request] = []
 
     async def handler(request: httpx.Request) -> httpx.Response:
@@ -103,6 +108,7 @@ async def test_siliconflow_request_uses_fixed_shape():
 
 @pytest.mark.asyncio
 async def test_empty_api_key_is_rejected_before_http():
+    """校验未配置 API Key 时在发请求前就报错。"""
     calls = 0
 
     async def handler(request: httpx.Request) -> httpx.Response:
@@ -119,6 +125,7 @@ async def test_empty_api_key_is_rejected_before_http():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("invalid", ["zero_vector", "near_zero_vector"])
 async def test_client_rejects_degenerate_embedding_vectors(invalid):
+    """校验零向量或近零向量被拒绝。"""
     async def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(
             200, json=_payload(["题干"], invalid=invalid), request=request
@@ -130,6 +137,7 @@ async def test_client_rejects_degenerate_embedding_vectors(invalid):
 
 @pytest.mark.asyncio
 async def test_cancel_during_remote_call_preserves_cancellation_code():
+    """校验远端调用期间取消会保留 EMBEDDING_CANCELLED 错误码。"""
     started = asyncio.Event()
     cancellation_checks = 0
 
@@ -152,6 +160,7 @@ async def test_cancel_during_remote_call_preserves_cancellation_code():
 
 @pytest.mark.asyncio
 async def test_client_splits_more_than_sixty_four_inputs_and_preserves_order():
+    """校验超过 64 条输入被分批且返回顺序不变。"""
     request_inputs: list[list[str]] = []
 
     async def handler(request: httpx.Request) -> httpx.Response:
@@ -174,6 +183,7 @@ async def test_client_splits_more_than_sixty_four_inputs_and_preserves_order():
 
 @pytest.mark.asyncio
 async def test_client_splits_batches_at_token_budget():
+    """校验按 token 预算切分批次。"""
     request_inputs: list[list[str]] = []
 
     async def handler(request: httpx.Request) -> httpx.Response:
@@ -192,6 +202,7 @@ async def test_client_splits_batches_at_token_budget():
 
 @pytest.mark.asyncio
 async def test_client_stops_before_next_batch_when_cancel_requested():
+    """校验请求取消后不再发起下一批。"""
     request_inputs: list[list[str]] = []
     cancelled = False
 
@@ -215,6 +226,7 @@ async def test_client_stops_before_next_batch_when_cancel_requested():
 
 @pytest.mark.asyncio
 async def test_client_prioritizes_cancellation_when_heartbeat_stops():
+    """校验心跳停止时优先按取消处理。"""
     cancel_checks = 0
     heartbeat_checks = 0
 
@@ -244,6 +256,7 @@ async def test_client_prioritizes_cancellation_when_heartbeat_stops():
 
 @pytest.mark.asyncio
 async def test_client_rejects_overlong_single_input_before_http():
+    """校验单条输入过长时在发请求前报错。"""
     calls = 0
 
     async def handler(request: httpx.Request) -> httpx.Response:
@@ -261,6 +274,7 @@ async def test_client_rejects_overlong_single_input_before_http():
 async def test_client_retries_transient_network_errors_up_to_three_attempts(
     monkeypatch,
 ):
+    """校验瞬时网络错误最多重试三次。"""
     calls = 0
 
     async def handler(request: httpx.Request) -> httpx.Response:
@@ -279,6 +293,7 @@ async def test_client_retries_transient_network_errors_up_to_three_attempts(
 
 @pytest.mark.asyncio
 async def test_client_honors_binding_batch_size_and_concurrency():
+    """校验按绑定的批大小与并发度执行。"""
     active = 0
     peak_active = 0
     calls = 0
@@ -306,6 +321,7 @@ async def test_client_honors_binding_batch_size_and_concurrency():
 
 @pytest.mark.asyncio
 async def test_client_honors_binding_timeout_and_attempt_limit(monkeypatch):
+    """校验按绑定配置的超时与尝试次数请求。"""
     requests: list[httpx.Request] = []
 
     async def handler(request: httpx.Request) -> httpx.Response:
@@ -326,6 +342,7 @@ async def test_client_honors_binding_timeout_and_attempt_limit(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_batch_failure_cancels_and_awaits_other_in_flight_requests():
+    """校验某批失败会取消并等待其他在途请求。"""
     slow_started = asyncio.Event()
     slow_cancelled = asyncio.Event()
 
@@ -354,6 +371,7 @@ async def test_batch_failure_cancels_and_awaits_other_in_flight_requests():
 
 @pytest.mark.asyncio
 async def test_client_does_not_retry_non_transient_http_error(monkeypatch):
+    """校验非瞬时 HTTP 错误不重试。"""
     calls = 0
 
     async def handler(request: httpx.Request) -> httpx.Response:
@@ -374,6 +392,7 @@ async def test_client_does_not_retry_non_transient_http_error(monkeypatch):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("invalid", ["wrong_index", "short_vector", "nan"])
 async def test_client_rejects_malformed_embedding_response(invalid: str):
+    """校验响应结构异常（索引错、向量短、NaN）被拒绝且不重试。"""
     async def handler(request: httpx.Request) -> httpx.Response:
         inputs = json.loads(request.content)["input"]
         return httpx.Response(
@@ -390,6 +409,7 @@ async def test_client_rejects_malformed_embedding_response(invalid: str):
 
 @pytest.mark.asyncio
 async def test_client_sends_configured_model_name_verbatim():
+    """校验请求中的模型名与配置完全一致。"""
     sent: list[dict] = []
 
     async def handler(request: httpx.Request) -> httpx.Response:
@@ -404,6 +424,7 @@ async def test_client_sends_configured_model_name_verbatim():
 
 @pytest.mark.asyncio
 async def test_client_still_rejects_vectors_outside_the_canonical_dimension():
+    """校验返回向量维度偏离规范维度时仍被拒绝。"""
     async def handler(request: httpx.Request) -> httpx.Response:
         inputs = json.loads(request.content)["input"]
         return httpx.Response(

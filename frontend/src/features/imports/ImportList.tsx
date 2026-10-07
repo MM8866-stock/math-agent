@@ -1,4 +1,7 @@
 // 模块职责：前端业务功能模块（frontend/src/features/imports/ImportList.tsx）。
+/**
+ * 模块职责：导入任务列表，含批量勾选、展开详情与行内操作。
+ */
 
 'use client'
 
@@ -28,6 +31,7 @@ interface ImportListProps {
   onAction: (action: ImportAction, jobId: string) => void
 }
 
+/** 渲染导入任务表格：批量选择、展开详情与按行的操作按钮。 */
 export function ImportList({
   jobs,
   expandedId,
@@ -47,6 +51,7 @@ export function ImportList({
   const allSelected = jobs.length > 0 && jobs.every((job) => selectedIds.has(job.id))
   const partiallySelected = !allSelected && jobs.some((job) => selectedIds.has(job.id))
 
+  // 全选复选框用 indeterminate 表达「部分选中」，只能通过 ref 设置。
   useEffect(() => {
     if (selectAllRef.current) selectAllRef.current.indeterminate = partiallySelected
   }, [partiallySelected])

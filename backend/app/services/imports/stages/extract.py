@@ -657,6 +657,7 @@ def build_visual_request(bundle: dict, images: list[bytes]) -> list[dict]:
 
 
 def validate_visual_result(bundle: dict, raw: object, *, source_order: int, source_edition: str | None = None) -> dict:
+    """校验模型逐题识别结果并补齐来源引用，字段不合法时抛可重试错误。"""
     if not isinstance(raw, dict):
         raise ImportStageError("QUESTION_EXTRACT_INVALID", "题目识别结果无效", retryable=True)
     if raw.get("question_key") not in (None, bundle.get("question_key")):
@@ -732,6 +733,7 @@ def validate_visual_result(bundle: dict, raw: object, *, source_order: int, sour
 
 
 def safe_extract_error(exc: Exception) -> str:
+    """把识别异常转成脱敏后的简短错误信息，供任务状态记录。"""
     if isinstance(exc, ImportStageError):
         message = exc.safe_message
     else:

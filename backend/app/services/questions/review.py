@@ -54,6 +54,7 @@ async def candidate_or_404(
     *,
     for_update: bool = False,
 ) -> QuestionCandidate:
+    """按 ID 取候选题，不存在抛 404；可选加行锁。"""
     statement = select(QuestionCandidate).where(QuestionCandidate.id == candidate_id)
     if for_update:
         statement = statement.with_for_update().execution_options(
@@ -66,6 +67,7 @@ async def candidate_or_404(
 
 
 async def authorize_review_candidate(db: AsyncSession, candidate, identity: Identity | None) -> None:
+    """校验当前身份能否访问该候选题（未发布材料需要 MinerU 权限）。"""
     job = await db.get(ImportJob, candidate.import_job_id, populate_existing=True)
     if job is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Import job not found")
@@ -83,6 +85,7 @@ async def candidate_for_mutation(
     candidate_id: uuid.UUID,
     identity: Identity | None = None,
 ) -> QuestionCandidate:
+    """取候选并加锁任务与试卷，校验审核权限与结果可见性后返回加锁候选。"""
     candidate = await candidate_or_404(db, candidate_id)
     job = await db.scalar(
         select(ImportJob)
@@ -121,6 +124,7 @@ async def candidate_for_mutation(
 
 
 def assert_version(candidate: QuestionCandidate, version: int) -> None:
+    """校验候选题版本号，不一致时抛版本冲突。"""
     if candidate.version != version:
         raise BusinessError(
             ErrorCode.VERSION_CONFLICT,
@@ -135,6 +139,7 @@ async def update_candidate(
     values: dict,
     identity: Identity,
 ) -> tuple[QuestionCandidate, bool]:
+    """更新候选题字段（含配图校验）并记录审核审计，返回是否影响向量内容。"""
     await authorize_review_candidate(db, candidate, identity)
     changes: dict[str, dict[str, object]] = {}
     if "figures" in values:
@@ -217,6 +222,7 @@ async def approve_candidate(
     bundle_hash: str | None = None,
     content_hash: str | None = None,
 ) -> tuple[Question, bool]:
+    """批准候选题并发布为正式题，返回正式题与向量是否需要生成。"""
     await authorize_review_candidate(db, candidate, identity)
     job = await db.get(ImportJob, candidate.import_job_id, populate_existing=True)
     if job is None:
@@ -333,6 +339,7 @@ async def link_duplicate(
     bundle_hash: str | None = None,
     content_hash: str | None = None,
 ) -> QuestionCandidate:
+    """把候选题判定为重复并关联到已有正式题，同时记录审计。"""
     await authorize_review_candidate(db, candidate, identity)
     if is_mineru_region_candidate(candidate):
         return await _link_mineru_duplicate(
@@ -412,6 +419,7 @@ async def reject_candidate(
     bundle_hash: str | None = None,
     content_hash: str | None = None,
 ) -> QuestionCandidate:
+    """拒绝候选题并记录审核原因。"""
     await authorize_review_candidate(db, candidate, identity)
     if is_mineru_region_candidate(candidate):
         return await _reject_mineru_candidate(
@@ -442,6 +450,7 @@ async def linked_question(
     *,
     for_update: bool = False,
 ) -> Question | None:
+    """按候选关联查询已发布的正式题，可选加锁。"""
     statement = (
         select(Question)
         .join(PaperQuestion, PaperQuestion.question_id == Question.id)
@@ -464,6 +473,7 @@ async def append_review_audit(
     question_id: uuid.UUID | None = None,
     paper_id: uuid.UUID | None = None,
 ) -> None:
+    """为候选题写入一条审核审计事件。"""
     db.add(
         AuditEvent(
             entity_type="question_candidate",

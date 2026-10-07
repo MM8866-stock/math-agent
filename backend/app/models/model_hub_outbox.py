@@ -13,6 +13,7 @@ from app.database import Base
 
 
 class ModelHubOutbox(Base):
+    """事务 outbox：重建任务在提交后可靠投递，按 rebuild_id+event_type 唯一，用租约+重试次数驱动投递。"""
     __tablename__ = "model_hub_outbox"
     __table_args__ = (
         UniqueConstraint(

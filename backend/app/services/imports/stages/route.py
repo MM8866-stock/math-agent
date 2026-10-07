@@ -41,6 +41,7 @@ class _Attempt:
 
 
 def run_route(db: Session, job_id: uuid.UUID) -> list[QuestionCandidate]:
+    """领取后做去重和质量分流。新版不在这里挂试卷；未自动通过的题只留下审核建议。"""
     try:
         claimed = _claim(db, job_id)
     except ImportStageError as error:

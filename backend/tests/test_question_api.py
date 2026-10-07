@@ -1,3 +1,5 @@
+"""模块职责：后端自动化测试（backend/tests/test_question_api.py）。"""
+
 from datetime import datetime, timedelta, timezone
 import uuid
 
@@ -93,6 +95,7 @@ async def _make_question_with_source(
 
 @pytest.mark.asyncio
 async def test_list_questions_searches_stem_and_secondary_number(client, db_session):
+    """确认题目列表支持按题干与副题号搜索。"""
     question, _, _ = await _make_question_with_source(
         db_session,
         stem_text="只用于题干检索的函数题",
@@ -114,6 +117,7 @@ async def test_list_questions_searches_stem_and_secondary_number(client, db_sess
 
 @pytest.mark.asyncio
 async def test_list_questions_filters_through_paper_sources(client, db_session):
+    """确认题目列表可通过试卷来源条件筛选并返回试卷数。"""
     region = f"来源筛选-{uuid.uuid4().hex[:8]}"
     question, _, _ = await _make_question_with_source(
         db_session,
@@ -143,6 +147,7 @@ async def test_list_questions_filters_through_paper_sources(client, db_session):
 async def test_question_detail_returns_low_weight_number_and_full_content(
     client, db_session
 ):
+    """确认题目详情返回低权重题号与完整内容字段。"""
     question, _, _ = await _make_question_with_source(db_session)
 
     response = await client.get(f"/api/v1/questions/{question.id}")
@@ -161,6 +166,7 @@ async def test_question_detail_returns_low_weight_number_and_full_content(
 async def test_patch_question_updates_fingerprint_and_nullable_content(
     client, db_session, monkeypatch
 ):
+    """确认修改题目会更新指纹与可空内容，并触发向量刷新派发。"""
     question, _, _ = await _make_question_with_source(db_session)
     old_fingerprint = question.content_fingerprint
     db_session.add(
@@ -206,7 +212,39 @@ async def test_patch_question_updates_fingerprint_and_nullable_content(
 
 
 @pytest.mark.asyncio
+async def test_patch_content_edit_bumps_version_exactly_once(client, db_session):
+    """内容编辑一次只递增一个版本，不因内部 flush 顺序多算一次。"""
+    question, _, _ = await _make_question_with_source(db_session)
+    old_fingerprint = question.content_fingerprint
+    db_session.add(
+        QuestionEmbedding(
+            question_id=question.id,
+            embedding_model="BAAI/bge-m3",
+            embedding_dimension=1024,
+            output_dtype="float32",
+            embedding_version="siliconflow:bge-m3:v1",
+            content_hash=question.content_fingerprint,
+            embedding=[1.0] + [0.0] * 1023,
+        )
+    )
+    await db_session.flush()
+    version_before = question.version
+    assert question.updated_by is None
+
+    response = await client.patch(
+        f"/api/v1/questions/{question.id}",
+        json={"version": version_before, "stem_text": "版本号只应加一"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["version"] == version_before + 1
+    assert response.json()["stem_text"] == "版本号只应加一"
+    assert response.json()["content_fingerprint"] != old_fingerprint
+
+
+@pytest.mark.asyncio
 async def test_patch_choice_question_requires_options(client, db_session):
+    """确认选择题缺少选项时返回 400 VALIDATION_ERROR。"""
     question, _, _ = await _make_question_with_source(db_session)
 
     response = await client.patch(
@@ -220,6 +258,7 @@ async def test_patch_choice_question_requires_options(client, db_session):
 
 @pytest.mark.asyncio
 async def test_patch_question_rejects_stale_version(client, db_session):
+    """确认版本过期时返回 409 VERSION_CONFLICT。"""
     question, _, _ = await _make_question_with_source(db_session)
 
     response = await client.patch(
@@ -237,6 +276,7 @@ async def test_question_embedding_refresh_endpoint_dispatches_single_question(
     db_session,
     monkeypatch,
 ):
+    """确认单题向量刷新接口派发一次任务并返回排队状态。"""
     question, _, _ = await _make_question_with_source(db_session)
     calls = []
     monkeypatch.setattr(
@@ -261,6 +301,7 @@ async def test_question_embedding_refresh_endpoint_survives_broker_failure(
     db_session,
     monkeypatch,
 ):
+    """确认 broker 失败时接口仍返回成功并标记待派发。"""
     question, _, _ = await _make_question_with_source(db_session)
     monkeypatch.setattr(
         "app.api.questions.dispatch_question_embedding_refresh.delay",
@@ -281,6 +322,7 @@ async def test_question_embedding_refresh_endpoint_survives_broker_failure(
 async def test_question_papers_return_every_occurrence_and_original_number(
     client, db_session
 ):
+    """确认题目试卷接口返回每次出现及各自原始题号与来源引用。"""
     question, first_paper, first_job = await _make_question_with_source(db_session)
     marker = uuid.uuid4().hex[:8]
     second_paper = Paper(
@@ -315,6 +357,7 @@ async def test_question_papers_return_every_occurrence_and_original_number(
 
 @pytest.mark.asyncio
 async def test_duplicate_candidates_preserve_candidate_history(client, db_session):
+    """确认重复候选保留候选历史与重复证据。"""
     question, _, job = await _make_question_with_source(db_session)
     candidate = QuestionCandidate(
         import_job_id=job.id,
@@ -349,6 +392,7 @@ async def test_similar_questions_use_same_embedding_version(
     db_session,
     active_embedding_binding,
 ):
+    """确认相似题检索使用同一嵌入版本并返回相似度与结构匹配标记。"""
     source, _, _ = await _make_question_with_source(db_session)
     target, _, _ = await _make_question_with_source(
         db_session,
@@ -365,6 +409,7 @@ async def test_similar_questions_use_same_embedding_version(
         ModelBinding(
             purpose="question_embedding",
             provider_id=binding.provider_id,
+            provider_revision_id=binding.provider_revision_id,
             model_name=binding.model_name,
             parameters=binding.parameters,
             embedding_version=retired_version,
@@ -434,6 +479,7 @@ async def test_similar_questions_reject_quarantined_namespace(
     db_session,
     active_embedding_binding,
 ):
+    """确认相似题检索遇到隔离命名空间时返回不可重试的隔离错误。"""
     source, _, _ = await _make_question_with_source(db_session)
     binding = await db_session.get(ModelBinding, active_embedding_binding)
     binding.embedding_namespace_state = "quarantined"
@@ -451,6 +497,7 @@ async def test_similar_questions_reject_quarantined_namespace(
 
 @pytest.mark.asyncio
 async def test_question_audit_events_include_editor_identity(client, db_session):
+    """确认题目审计事件包含编辑者身份与字段变更。"""
     question, _, _ = await _make_question_with_source(db_session)
     update = await client.patch(
         f"/api/v1/questions/{question.id}",

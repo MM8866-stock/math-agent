@@ -43,6 +43,7 @@ app.include_router(reviews_api.router, prefix="/api/v1")
 
 @app.exception_handler(BusinessError)
 async def business_error_handler(request: Request, exc: BusinessError):
+    """把 BusinessError 统一转成标准错误响应体。"""
     return error_response(
         request=request,
         code=exc.code,
@@ -53,4 +54,5 @@ async def business_error_handler(request: Request, exc: BusinessError):
 
 @app.get("/api/v1/health")
 async def health_check():
+    """健康检查端点，固定返回 {"status": "ok"}。"""
     return {"status": "ok"}

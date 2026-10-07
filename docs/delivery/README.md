@@ -10,4 +10,4 @@
 
 - 这里的文档多为归档型：新文件用 `YYYY-MM-DD-主题.md`，日期取定稿日期；文件名一旦定稿不随修订变化。
 - 一份内容只有一个事实源：计划引用设计，报告引用计划与实际执行，不互相复制正文。
-- 命名、状态与索引要求的完整规则见[文档规范](../engineering/standards/docs-guidelines.md)。
+- 命名、状态与索引要求的完整规则见[文档规范](../engineering/standards/docs-guidelines.md)。先选目录时看[文档索引的「怎么用」](../README.md)。

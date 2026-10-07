@@ -7,6 +7,7 @@ from app.utils.errors import BusinessError
 
 
 class BudgetCounter(Protocol):
+    """预算计数器：已预留、已计费与上限单位数。"""
     reserved_units: int
     charged_units: int
     limit_units: int
@@ -19,6 +20,7 @@ def reserve_counter_units(
     exhausted: BusinessError,
     ceilings: Sequence[int] | None = None,
 ) -> None:
+    """在一组计数器上预留单位数，超出上限时抛预算耗尽。"""
     limits = ceilings or [counter.limit_units for counter in counters]
     if len(limits) != len(counters):
         raise ValueError("counter/ceiling lengths differ")
@@ -39,6 +41,7 @@ def settle_counter_units(
     *,
     inconsistent: BusinessError,
 ) -> None:
+    """结算预留：把预留单位转为已计费，状态不一致时抛错。"""
     if any(counter.reserved_units < reserved for counter in counters):
         raise inconsistent
     for counter in counters:

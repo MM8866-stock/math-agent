@@ -17,6 +17,7 @@ class ModelSecretDecryptionError(RuntimeError):
 
 @dataclass(frozen=True)
 class DecryptedModelSecret:
+    """解密后的模型密钥：明文与是否需要轮换标记。"""
     plaintext: str
     needs_rotation: bool
 

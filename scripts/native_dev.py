@@ -137,21 +137,25 @@ class BootstrapError(RuntimeError):
 
 @dataclass(frozen=True)
 class DoctorCheck:
+    """一条体检项：标签与是否通过。"""
     label: str
     ok: bool
 
 
 @dataclass(frozen=True)
 class DoctorReport:
+    """体检结果集合；ok 表示所有检查项都通过。"""
     checks: tuple[DoctorCheck, ...]
 
     @property
     def ok(self) -> bool:
+        """所有检查项都通过时返回 True。"""
         return all(check.ok for check in self.checks)
 
 
 @dataclass(frozen=True)
 class BootstrapResult:
+    """依赖 bootstrap 的结果：Python 解释器与两个 node_modules 路径。"""
     python_path: Path
     frontend_node_modules: Path
     zjw_node_modules: Path
@@ -971,6 +975,7 @@ def bootstrap_dependencies(
     runner: CommandRunner | None = None,
     environ: Mapping[str, str] | None = None,
 ) -> BootstrapResult:
+    """在锁内按需安装后端与前端依赖，返回 bootstrap 结果。"""
     root = Path(root).resolve()
     with _bootstrap_lock(root):
         return _bootstrap_dependencies_locked(
@@ -1064,6 +1069,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    """解析参数执行 init-env/bootstrap/doctor 流程，失败只打印提示并返回 1。"""
     arguments = _build_parser().parse_args(argv)
     root = arguments.root.resolve()
     try:

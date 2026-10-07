@@ -1,3 +1,5 @@
+"""模块职责：后端自动化测试（backend/tests/test_embedding_rebuild.py）。"""
+
 import uuid
 from threading import Event, Thread
 
@@ -43,6 +45,7 @@ pytestmark = pytest.mark.usefixtures("clean_business_tables")
 
 @pytest.fixture
 def sync_session_factory(setup_database):
+    """提供绑定测试库的同步 session 工厂，用完释放连接池。"""
     engine = create_engine(TEST_DB_SYNC_URL, poolclass=NullPool)
     factory = sessionmaker(bind=engine, expire_on_commit=False)
     try:
@@ -120,6 +123,7 @@ def _questions(session, count=2):
 
 
 def test_activation_without_questions_switches_immediately(sync_session_factory):
+    """校验无题目时激活新绑定立即切换，不产生重建任务。"""
     with sync_session_factory() as session:
         old, new = _bindings(session)
 
@@ -136,6 +140,7 @@ def test_activation_without_questions_switches_immediately(sync_session_factory)
 
 
 def test_failed_rebuild_keeps_old_binding_active(sync_session_factory):
+    """校验重建失败时旧绑定保持激活，重建记为 failed。"""
     with sync_session_factory() as session:
         old, new = _bindings(session)
         questions = _questions(session)
@@ -160,6 +165,7 @@ def test_failed_rebuild_keeps_old_binding_active(sync_session_factory):
 
 
 def test_successful_rebuild_switches_all_vectors_atomically(sync_session_factory):
+    """校验重建成功时原子切换全部向量。"""
     with sync_session_factory() as session:
         old, new = _bindings(session)
         questions = _questions(session, count=3)
@@ -194,6 +200,7 @@ def test_successful_rebuild_switches_all_vectors_atomically(sync_session_factory
 def test_worker_refreshes_total_for_questions_added_after_creation(
     sync_session_factory,
 ):
+    """校验 worker 会刷新创建之后新增题目的总数。"""
     with sync_session_factory() as session:
         _old, new = _bindings(session)
         first_question = _questions(session, count=1)[0]
@@ -232,6 +239,7 @@ def test_worker_refreshes_total_for_questions_added_after_creation(
 
 
 def test_latest_failed_rebuild_can_be_retried(sync_session_factory):
+    """校验最近一次失败的重建可以重试。"""
     with sync_session_factory() as session:
         old, new = _bindings(session)
         _questions(session, count=1)
@@ -260,6 +268,7 @@ def test_superseded_failed_rebuild_cannot_be_retried(
     sync_session_factory,
     complete_takeover,
 ):
+    """校验被取代的失败重建不能重试，且不影响新绑定状态。"""
     with sync_session_factory() as session:
         old, new = _bindings(session)
         _questions(session, count=1)
@@ -305,6 +314,7 @@ def test_superseded_failed_rebuild_cannot_be_retried(
 
 
 def test_cancelled_rebuild_removes_only_unactivated_new_vectors(sync_session_factory):
+    """校验取消重建只清理未激活的新版本向量。"""
     with sync_session_factory() as session:
         old, new = _bindings(session)
         question = _questions(session, count=1)[0]
@@ -356,6 +366,7 @@ def test_cancelled_rebuild_removes_only_unactivated_new_vectors(sync_session_fac
 
 
 def test_retired_cleanup_never_deletes_active_binding_vectors(sync_session_factory):
+    """校验退役清理不会删除激活绑定的向量。"""
     with sync_session_factory() as session:
         old, new = _bindings(session)
         question = _questions(session, count=1)[0]
@@ -408,6 +419,7 @@ def test_retired_cleanup_rejects_recoverable_frozen_import_reference(
     sync_session_factory,
     import_status,
 ):
+    """校验退役清理遇到可恢复的导入快照引用时拒绝执行。"""
     with sync_session_factory() as session:
         old, new = _bindings(session)
         _questions(session, count=1)
@@ -453,6 +465,7 @@ def test_retired_cleanup_rejects_recoverable_frozen_import_reference(
 
 
 def test_completed_rebuild_is_idempotent_under_duplicate_delivery(sync_session_factory):
+    """校验重复投递下已完成的重建保持幂等。"""
     with sync_session_factory() as session:
         old, new = _bindings(session)
         question = _questions(session, count=1)[0]
@@ -489,6 +502,7 @@ def test_completed_rebuild_is_idempotent_under_duplicate_delivery(sync_session_f
 def test_redelivered_running_rebuild_skips_already_embedded_questions(
     sync_session_factory,
 ):
+    """校验重投递的 running 重建跳过已嵌入的题目。"""
     with sync_session_factory() as session:
         old, new = _bindings(session)
         questions = _questions(session, count=3)
@@ -520,6 +534,7 @@ def test_redelivered_running_rebuild_skips_already_embedded_questions(
 
 
 def test_duplicate_delivery_refreshes_preloaded_completed_state(sync_session_factory):
+    """校验重复投递会刷新预加载的已完成状态。"""
     with sync_session_factory() as stale_session:
         _old, new = _bindings(stale_session)
         _questions(stale_session, count=1)
@@ -560,6 +575,7 @@ def test_duplicate_delivery_refreshes_preloaded_completed_state(sync_session_fac
 def test_cancelled_duplicate_cannot_downgrade_completed_takeover(
     sync_session_factory,
 ):
+    """校验已取消的重复投递不能把已完成接管降级。"""
     with sync_session_factory() as session:
         old, new = _bindings(session)
         question = _questions(session, count=1)[0]
@@ -613,6 +629,7 @@ def test_cancelled_duplicate_cannot_downgrade_completed_takeover(
 
 
 def test_old_cancel_cannot_reset_binding_owned_by_new_rebuild(sync_session_factory):
+    """校验旧取消不能重置新重建持有的绑定。"""
     with sync_session_factory() as session:
         _old, new = _bindings(session)
         _questions(session, count=1)
@@ -656,6 +673,7 @@ def test_old_cancel_cannot_reset_binding_owned_by_new_rebuild(sync_session_facto
 def test_old_worker_failure_cannot_mark_new_owner_binding_failed(
     sync_session_factory,
 ):
+    """校验旧 worker 失败不会把新持有者的绑定标记失败。"""
     with sync_session_factory() as session:
         old, new = _bindings(session)
         _questions(session, count=1)
@@ -692,6 +710,7 @@ def test_old_worker_failure_cannot_mark_new_owner_binding_failed(
 def test_superseded_worker_cannot_downgrade_active_binding(
     sync_session_factory,
 ):
+    """校验被取代的 worker 不能把激活绑定降级。"""
     with sync_session_factory() as session:
         old, new = _bindings(session)
         _questions(session, count=1)
@@ -738,6 +757,7 @@ def test_superseded_worker_cannot_downgrade_active_binding(
 
 
 def test_failed_catch_up_rolls_back_callback_side_effects(sync_session_factory):
+    """校验追赶失败会回滚回调产生的副作用。"""
     with sync_session_factory() as session:
         _old, new = _bindings(session)
         _questions(session, count=1)
@@ -769,6 +789,7 @@ def test_failed_catch_up_rolls_back_callback_side_effects(sync_session_factory):
 
 
 def test_switch_catches_question_created_after_initial_snapshot(sync_session_factory):
+    """校验切换能捕获初始快照之后新建的题目。"""
     with sync_session_factory() as session:
         _old, new = _bindings(session)
         _questions(session, count=1)
@@ -802,6 +823,7 @@ def test_switch_catches_question_created_after_initial_snapshot(sync_session_fac
 
 
 def test_final_catch_up_is_bounded_under_continuous_writes(sync_session_factory):
+    """校验持续写入下最终追赶次数有上限。"""
     with sync_session_factory() as session:
         old, new = _bindings(session)
         _questions(session, count=1)
@@ -835,6 +857,7 @@ def test_final_catch_up_is_bounded_under_continuous_writes(sync_session_factory)
 def test_question_deleted_during_initial_embedding_is_not_a_failure(
     sync_session_factory,
 ):
+    """校验初次嵌入期间题目被删除不算失败。"""
     with sync_session_factory() as session:
         old, new = _bindings(session)
         _questions(session, count=1)
@@ -862,6 +885,7 @@ def test_question_deleted_during_initial_embedding_is_not_a_failure(
 def test_question_deleted_during_final_catch_up_is_not_a_failure(
     sync_session_factory,
 ):
+    """校验最终追赶期间题目被删除不算失败。"""
     with sync_session_factory() as session:
         old, new = _bindings(session)
         _questions(session, count=1)
@@ -894,6 +918,7 @@ def test_question_deleted_during_final_catch_up_is_not_a_failure(
 
 
 def test_rebuild_batches_with_binding_size_and_concurrency(sync_session_factory):
+    """校验重建按绑定的批大小与并发度分批。"""
     with sync_session_factory() as session:
         _old, new = _bindings(session)
         new.parameters = {
@@ -924,6 +949,7 @@ def test_rebuild_batches_with_binding_size_and_concurrency(sync_session_factory)
 
 
 def test_cancel_during_final_catch_up_wins_over_failed_status(sync_session_factory):
+    """校验最终追赶期间的取消优先于失败状态。"""
     with sync_session_factory() as session:
         old, new = _bindings(session)
         _questions(session, count=1)
@@ -970,6 +996,7 @@ def test_cancel_during_final_catch_up_wins_over_failed_status(sync_session_facto
 def test_concurrent_cancel_commits_during_unlocked_final_catch_up(
     sync_session_factory,
 ):
+    """校验并发取消能在未加锁的最终追赶期间提交。"""
     with sync_session_factory() as session:
         old, new = _bindings(session)
         _questions(session, count=1)
@@ -1052,6 +1079,7 @@ def test_concurrent_cancel_commits_during_unlocked_final_catch_up(
 
 
 def test_duplicate_worker_cannot_cross_commit_advisory_lock(sync_session_factory):
+    """校验重复 worker 无法跨过咨询锁提交。"""
     with sync_session_factory() as session:
         _old, new = _bindings(session)
         _questions(session, count=1)
@@ -1136,6 +1164,7 @@ def test_duplicate_worker_cannot_cross_commit_advisory_lock(sync_session_factory
 
 
 def test_unlock_failure_invalidates_advisory_lock_connection(monkeypatch):
+    """校验解锁失败时咨询锁连接被作废。"""
     from app.services.settings import embedding_rebuilds as rebuild_module
 
     class FakeLockConnection:
@@ -1201,6 +1230,7 @@ def test_unlock_failure_invalidates_advisory_lock_connection(monkeypatch):
 def test_queued_and_running_rebuilds_are_discoverable_for_recovery(
     sync_session_factory,
 ):
+    """校验 queued/running 的重建可被恢复扫描发现。"""
     with sync_session_factory() as session:
         _old, new = _bindings(session)
         _questions(session, count=1)
@@ -1231,6 +1261,7 @@ def test_queued_and_running_rebuilds_are_discoverable_for_recovery(
 def test_failed_cancel_requested_rebuild_is_discoverable_for_recovery(
     sync_session_factory,
 ):
+    """校验失败但已请求取消的重建可被发现，处理后不再返回。"""
     with sync_session_factory() as session:
         _old, new = _bindings(session)
         _questions(session, count=1)
@@ -1263,6 +1294,7 @@ def test_dispatch_task_skips_terminal_rebuilds(
     monkeypatch,
     terminal_status,
 ):
+    """校验派发任务会跳过终态重建。"""
     with sync_session_factory() as session:
         _old, new = _bindings(session)
         _questions(session, count=1)
@@ -1301,6 +1333,7 @@ def test_dispatch_failure_cannot_mark_new_owner_binding_failed(
     sync_session_factory,
     monkeypatch,
 ):
+    """校验派发失败不会把新持有者的绑定标记失败。"""
     with sync_session_factory() as session:
         old, new = _bindings(session)
         _questions(session, count=1)
@@ -1359,6 +1392,7 @@ async def test_admin_rebuild_endpoints_survive_broker_dispatch_failure(
     db_session,
     monkeypatch,
 ):
+    """校验 broker 派发失败时管理端重建接口仍可用。"""
     marker = uuid.uuid4().hex[:8]
     provider = ModelProvider(
         display_name=f"API 重建-{marker}",

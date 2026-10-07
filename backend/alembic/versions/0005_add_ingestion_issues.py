@@ -33,6 +33,7 @@ issue_status_enum = sa.Enum(
 
 
 def upgrade() -> None:
+    """新建 question_ingestion_issues 表及按文件阶段、草稿状态、问题类型的索引。"""
     bind = op.get_bind()
     issue_severity_enum.create(bind, checkfirst=True)
     issue_status_enum.create(bind, checkfirst=True)
@@ -100,6 +101,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    """删除 question_ingestion_issues 的三个索引与表本身。"""
     op.drop_index("idx_ingestion_issues_type", table_name="question_ingestion_issues")
     op.drop_index("idx_ingestion_issues_draft_status", table_name="question_ingestion_issues")
     op.drop_index("idx_ingestion_issues_file_stage", table_name="question_ingestion_issues")

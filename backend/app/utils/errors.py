@@ -98,6 +98,12 @@ class ErrorCode(str, enum.Enum):
     PARSE_TIMEOUT = "PARSE_TIMEOUT"
     UPSTREAM_TIMEOUT = "UPSTREAM_TIMEOUT"
 
+    # RPC transport failures: operation outcome is not implied.
+    RPC_UNAVAILABLE = "RPC_UNAVAILABLE"
+    RPC_TIMEOUT = "RPC_TIMEOUT"
+    RPC_CANCELLED = "RPC_CANCELLED"
+    RPC_PROTOCOL_ERROR = "RPC_PROTOCOL_ERROR"
+
 
 # 统一映射让 service 层只抛业务 code，API 层保持一致的 HTTP 语义。
 _ERROR_HTTP_STATUS: dict[ErrorCode, int] = {
@@ -158,6 +164,10 @@ _ERROR_HTTP_STATUS: dict[ErrorCode, int] = {
     ErrorCode.ZJW_MINERU_FAILED: 503,
     ErrorCode.PARSE_TIMEOUT: 504,
     ErrorCode.UPSTREAM_TIMEOUT: 504,
+    ErrorCode.RPC_UNAVAILABLE: 503,
+    ErrorCode.RPC_TIMEOUT: 504,
+    ErrorCode.RPC_CANCELLED: 503,
+    ErrorCode.RPC_PROTOCOL_ERROR: 502,
 }
 
 

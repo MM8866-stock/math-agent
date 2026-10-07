@@ -1,4 +1,7 @@
 // 模块职责：前端业务功能模块（frontend/src/features/settings/ModelPicker.tsx）。
+/**
+ * 模块职责：服务商模型选择控件，负责拉取模型列表、翻译失败原因并支持手工填写模型名。
+ */
 
 'use client'
 

@@ -28,6 +28,7 @@ _DEFAULTS = {
 
 
 def new_layout_config() -> dict:
+    """返回默认版面配置的深拷贝，避免调用方改到共享默认值。"""
     return deepcopy(_DEFAULTS)
 
 

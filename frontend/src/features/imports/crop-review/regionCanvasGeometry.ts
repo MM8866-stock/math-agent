@@ -1,8 +1,11 @@
 /** 裁剪画布的纯几何计算：坐标统一为页面归一化 0..1000，与清单 rect 一致。 */
 export type PageRect = [number, number, number, number]
+/** 页面归一化坐标点。 */
 export type PagePoint = [number, number]
+/** 框的八个拖拽手柄：四角与四边中点。 */
 export type Handle = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w'
 
+/** 手柄的固定顺序，画布按此顺序渲染拖拽点。 */
 export const HANDLES: readonly Handle[] = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w']
 /** 拖拽和新画框允许的最小边长；更小的框视为误触。 */
 export const MIN_EDGE = 4
@@ -12,6 +15,7 @@ function clamp(value: number, low: number, high: number): number {
   return Math.min(high, Math.max(low, value))
 }
 
+/** 校验并规范化矩形；长度或数值不合法时返回 null。 */
 export function asPageRect(rect: readonly number[]): PageRect | null {
   const [x0, y0, x1, y1] = rect
   if (rect.length !== 4 || x0 === undefined || y0 === undefined || x1 === undefined || y1 === undefined) return null
@@ -63,6 +67,7 @@ export function nudgeRect(rect: PageRect, key: string, large: boolean): PageRect
   return move ? moveRect(rect, move[0], move[1]) : null
 }
 
+/** 求多个矩形的最小外接矩形；空数组返回 null。 */
 export function unionRect(rects: readonly PageRect[]): PageRect | null {
   if (!rects.length) return null
   return [

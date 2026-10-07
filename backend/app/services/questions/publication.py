@@ -74,6 +74,7 @@ class CandidatePublicationView:
 
 @dataclass(frozen=True)
 class PublicationInputs:
+    """发布候选所需的输入集合：候选视图、策略、语料修订与既有向量。"""
     candidate: CandidatePublicationView
     selection: PurposeSelection
     policy: ReviewPolicySnapshot | None
@@ -86,6 +87,7 @@ class PublicationInputs:
 
 @dataclass(frozen=True)
 class PublicationSnapshot:
+    """发布快照：候选身份、绑定、策略版本、向量与证据。"""
     candidate_id: uuid.UUID
     import_job_id: uuid.UUID
     candidate_version: int
@@ -106,6 +108,7 @@ class PublicationSnapshot:
 
 
 def lock_question_embedding_purpose(db: Session) -> ModelPurposeControl:
+    """加锁读取题目向量用途控制记录，缺失时抛配置不可用。"""
     control = db.scalar(
         select(ModelPurposeControl)
         .where(ModelPurposeControl.purpose == QUESTION_EMBEDDING_PURPOSE)
@@ -156,7 +159,7 @@ def read_publication_inputs(
     allow_missing_policy: bool = False,
     acquire_lease: bool = False,
 ) -> PublicationInputs:
-    """Read P0 inputs without retaining candidate, job, or binding locks."""
+    """读取发布输入后立刻放开候选题、任务和绑定上的锁。"""
 
     candidate = db.get(QuestionCandidate, candidate_id)
     if candidate is None:
@@ -194,8 +197,7 @@ def read_publication_inputs(
             )
         embedding_version = binding.embedding_version
     elif embedding_version is None:
-        # Legacy approval keeps the existing candidate namespace explicit so
-        # the compatibility path can atomically carry its vector forward.
+        # 旧审核沿用候选题已有的向量版本，兼容路径才能在同一事务里把向量带过去。
         embedding_version = db.scalar(
             select(QuestionEmbedding.embedding_version)
             .where(QuestionEmbedding.candidate_id == candidate.id)
@@ -295,7 +297,7 @@ def prepare_publication(
     link_relation: bool = True,
     reference: ReferenceHandle | None = None,
 ) -> PublicationSnapshot:
-    """Prepare an immutable publication snapshot outside any write lock."""
+    """在任何写锁之外准备一份不可变的发布快照。"""
 
     content = _candidate_content(candidate_snapshot)
     expected_embedding_hash = embedding_content_hash(content)
@@ -305,9 +307,8 @@ def prepare_publication(
 
     has_current_vector = existing_vector is not None and (
         existing_vector_hash == expected_embedding_hash
-        # Historical legacy rows used the formal-content fingerprint rather than
-        # the embedding-text hash. Keep that compatibility only before a purpose
-        # is managed; managed publication never accepts the ambiguous form.
+        # 历史旧数据用的是正式题内容指纹，不是向量文本哈希。
+        # 只有尚未托管用途时才认这种写法；托管发布不接受这种含糊匹配。
         or (
             selection.mode == "legacy"
             and existing_vector_hash == candidate_snapshot.content_hash
@@ -315,8 +316,7 @@ def prepare_publication(
     )
     if candidate_snapshot.hard_gate_failed and not human_approved:
         evidence["reason"] = "hard_gate_failed"
-        # Reuse only an already verified current vector for a read-only
-        # similarity suggestion; a hard gate never initiates paid generation.
+        # 硬门槛只复用已经核对过的当前向量做只读相似建议，不会为此发起付费生成。
         if has_current_vector:
             vector = existing_vector
     elif human_approved:
@@ -576,8 +576,7 @@ def commit_publication(
             kind="active",
             snapshot=snapshot,
             duplicate_evidence=evidence,
-            # Preserve the pre-managed legacy approval behavior. It may contain
-            # historical vectors that predate the current validation contract.
+            # 保留托管之前的旧审核行为：那些向量可能早于当前校验约定。
             copy_embedding=snapshot.purpose_mode == "legacy" and snapshot.vector is not None,
         )
         if publication.question_id is not None:

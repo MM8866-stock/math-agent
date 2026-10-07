@@ -1,8 +1,12 @@
 // 模块职责：前端页面路由与页面布局（frontend/src/app/questions/[questionId]/page.tsx）。
+/**
+ * 模块职责：题目详情路由页，解析 `questionId` 与来源试卷参数后交给 QuestionDetail。
+ */
 
 import { QuestionDetail } from '@/features/questions/QuestionDetail'
 
 
+/** 解析路由参数与 `fromPaper` 查询参数，并渲染题目详情页。 */
 export default async function QuestionPage({
   params,
   searchParams,

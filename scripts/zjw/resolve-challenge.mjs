@@ -1,3 +1,5 @@
+// 模块职责：项目开发、运行与验收脚本（scripts/zjw/resolve-challenge.mjs）。
+
 import { chromium } from "playwright";
 import { closeSync, readFileSync, writeSync } from "node:fs";
 

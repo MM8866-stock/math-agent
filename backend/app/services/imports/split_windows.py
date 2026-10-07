@@ -34,6 +34,7 @@ the whole paper. Respect previously occupied ranges as read-only evidence."""
 
 
 def canonical_json(value):
+    """把值序列化为键有序、无多余空格的规范化 JSON 文本。"""
     return json.dumps(
         value,
         ensure_ascii=False,
@@ -44,17 +45,20 @@ def canonical_json(value):
 
 
 def content_hash(value):
+    """对规范化 JSON 计算 SHA-256，作为内容摘要。"""
     return hashlib.sha256(canonical_json(value).encode()).hexdigest()
 
 
 def measure_input(value: str) -> int:
     # Same conservative UTF-8 units as llm.execution._input_units; no guessed
     # tokenizer ratio can admit more input than the durable reservation.
+    """返回文本的 UTF-8 字节长度，作为配额计量单位。"""
     return len(value.encode("utf-8"))
 
 
 @dataclass(frozen=True)
 class SplitWindow:
+    """一个切题窗口的核心区间、可见范围与上下文引用。"""
     core_start: int
     core_end: int
     visible_ranges: tuple[tuple[int, int], ...]
@@ -69,6 +73,7 @@ class SplitWindow:
     occupied: tuple[tuple[int, int], ...] = field(default=(), repr=False, compare=False)
 
     def to_state(self):
+        """把窗口的可持久化字段导出为字典（不含消息体）。"""
         return {
             key: getattr(self, key)
             for key in (
@@ -87,6 +92,7 @@ class SplitWindow:
 
 @dataclass(frozen=True)
 class SplitWindowPlan:
+    """切题窗口计划：源摘要、配置摘要与全部窗口。"""
     source_sha256: str
     config_hash: str
     windows: tuple[SplitWindow, ...]
@@ -94,6 +100,7 @@ class SplitWindowPlan:
     plan_version: str = PLAN_VERSION
 
     def to_state(self):
+        """把窗口计划序列化为可保存的字典。"""
         return {
             "plan_version": self.plan_version,
             "source_sha256": self.source_sha256,
@@ -104,6 +111,7 @@ class SplitWindowPlan:
 
     @classmethod
     def from_state(cls, raw):
+        """从字典还原窗口计划，校验版本、数量与窗口连续性。"""
         try:
             if raw["plan_version"] != PLAN_VERSION:
                 raise ValueError
@@ -137,6 +145,7 @@ class SplitWindowPlan:
 
 @dataclass(frozen=True)
 class WindowResult:
+    """单个窗口的切题结果及其校验后的区间集合。"""
     window: SplitWindow
     spans: ValidatedSplitSpans
     checkpoint_artifact_id: str | None = None
@@ -206,6 +215,7 @@ def plan_split_windows(
     config_hash=None,
     meter=measure_input,
 ):
+    """按配额把源单元切分为连续的核心窗口，超出限制时抛错。"""
     limits, units, windows, index = frozen_limits, manifest.units, [], 0
     if not units or not any(u.raw_text.strip() for u in units):
         raise SourceSpanValidationError("SPLIT_EMPTY")
@@ -266,6 +276,7 @@ def plan_split_windows(
 
 
 def context_identifier(manifest, start, end):
+    """由源摘要与起止偏移生成共享上下文标识。"""
     return content_hash([manifest.source_sha256, start, end])
 
 
@@ -299,6 +310,7 @@ def _registry_and_occupied(manifest, previous):
 def materialize_split_window(
     manifest, plan, index, previous, limits, *, meter=measure_input
 ):
+    """为指定窗口补齐可见范围、上下文注册表与提示消息，返回可发送的窗口。"""
     if manifest.source_sha256 != plan.source_sha256:
         raise SourceSpanValidationError("SPLIT_CHECKPOINT_INVALID")
     blueprint = plan.windows[index]
@@ -372,6 +384,7 @@ def materialize_split_window(
 
 
 def validate_split_window(manifest, window, payload, *, previous=()):
+    """校验模型在窗口范围内的切题输出，返回窗口结果并做增量收集。"""
     scope = SplitValidationScope(
         window.visible_ranges,
         (window.core_start, window.core_end),
@@ -476,6 +489,7 @@ def _collect(manifest, results, *, final):
 
 
 def merge_split_windows(manifest, plan, results, limits):
+    """合并各窗口结果为一篇切题文档，校验窗口顺序与题数限制。"""
     if len(results) != len(plan.windows):
         raise SourceSpanValidationError("SPLIT_CHECKPOINT_INVALID")
     for window, result in zip(plan.windows, results, strict=True):
@@ -494,6 +508,7 @@ def merge_split_windows(manifest, plan, results, limits):
 
 
 def replan_split_window(manifest, plan, index, limits, *, meter=measure_input):
+    """边界未定时重切指定窗口并插入后继窗口，返回更新后的计划。"""
     old = plan.windows[index]
     if old.replan_index >= limits.boundary_replans:
         raise SourceSpanValidationError("SPLIT_BOUNDARY_UNRESOLVED")

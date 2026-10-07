@@ -70,6 +70,7 @@ async def list_reviews(
     identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
 ):
+    """按路由（待审核/暂定/全部）、试卷与题型分页返回候选审核列表。"""
     statement = _review_rows_statement(route, paper_id, question_type, identity)
     total = await db.scalar(select(func.count()).select_from(statement.subquery()))
     rows = (
@@ -96,6 +97,7 @@ async def batch_reviews(
     identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
 ):
+    """批量审核候选题：先按 id 排序锁行并校验版本，再逐条执行通过/拒绝/删除，任一条失败整批回滚。"""
     if len({item.id for item in body.items}) != len(body.items):
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "Duplicate candidate IDs")
     if body.action == "delete" and identity.role is not UserRole.admin:
@@ -191,6 +193,7 @@ async def review_context(
     identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
 ):
+    """返回候选题的审核上下文：候选、试卷、正式题、来源证据与展示字段。"""
     row = (
         await db.execute(
             _candidate_context_statement().where(
@@ -230,6 +233,7 @@ async def patch_candidate(
     identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
 ):
+    """按乐观锁 version 更新候选题内容；正文变化时投递候选向量刷新。"""
     candidate = await candidate_for_mutation(db, candidate_id, identity)
     assert_version(candidate, body.version)
     candidate, vector_content_changed = await update_candidate(
@@ -254,6 +258,7 @@ async def approve(
     identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
 ):
+    """通过单条候选题并生成正式题，必要时投递题目向量刷新。"""
     candidate = await candidate_for_mutation(db, candidate_id, identity)
     assert_version(candidate, body.version)
     question, needs_embedding_refresh = await approve_candidate(
@@ -282,6 +287,7 @@ async def refresh_candidate_vector(
     identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
 ):
+    """确认候选可修改后异步投递候选向量刷新，返回是否已入队。"""
     await candidate_for_mutation(db, candidate_id, identity)
     queued = try_dispatch_embedding_refresh(
         candidate_id,
@@ -301,6 +307,7 @@ async def duplicate(
     identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
 ):
+    """把候选题标记为与指定正式题重复。"""
     candidate = await candidate_for_mutation(db, candidate_id, identity)
     assert_version(candidate, body.version)
     await link_duplicate(
@@ -322,6 +329,7 @@ async def reject(
     identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
 ):
+    """拒绝候选题并记录理由。"""
     candidate = await candidate_for_mutation(db, candidate_id, identity)
     assert_version(candidate, body.version)
     await reject_candidate(
@@ -342,6 +350,7 @@ async def source_comparison(
     identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
 ):
+    """返回候选题的原文对照：当前拆分证据与来源包的比对结果。"""
     candidate = await candidate_for_mutation(db, candidate_id, identity)
 
 
@@ -440,6 +449,7 @@ async def source_pdf(
     identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
 ):
+    """返回候选来源材料中的原始 PDF。"""
     return await _source_material_response(db, candidate_id, identity, kind="pdf")
 
 
@@ -451,6 +461,7 @@ async def source_part(
     identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
 ):
+    """返回候选来源材料中的某个分块文件。"""
     return await _source_material_response(db, candidate_id, identity, kind="part", part_id=part_id)
 
 
@@ -461,6 +472,7 @@ async def source_figure(
     identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
 ):
+    """返回候选来源材料中的某张配图。"""
     return await _source_material_response(db, candidate_id, identity, kind="figure", part_id=figure_id)
 
 
@@ -472,6 +484,7 @@ async def candidate_figure(
     identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
 ):
+    """返回候选题目已保存的配图，媒体类型由读取层给出。"""
     content, mime = await read_candidate_figure(db, candidate_id, artifact_id, identity=identity)
     return Response(content=content, media_type=mime)
 
@@ -483,6 +496,7 @@ async def add_candidate_figure(
     identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
 ):
+    """按版本与包哈希校验后补充一张裁剪配图，返回新增的图片引用。"""
     candidate = await candidate_for_mutation(db, candidate_id, identity)
 
     assert_version(candidate, body.version)
@@ -521,6 +535,7 @@ async def _source_material_response(db, candidate_id, identity, *, kind, part_id
 
 
 def batch_repairs_unchecked_content(candidate: QuestionCandidate) -> bool:
+    """判断该候选在批量通过前是否需要先修补未校验内容：非 MinerU 区域候选才需要。"""
     return not is_mineru_region_candidate(candidate)
 
 

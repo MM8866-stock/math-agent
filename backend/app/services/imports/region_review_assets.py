@@ -51,6 +51,7 @@ def read_job_bytes(
 
 
 def read_json_artifact(db, job, artifact_id, *, expected_types: set[str]) -> dict:
+    """按类型读取任务产物并解析为 JSON 字典，校验失败抛冲突错误。"""
     import json
 
     _artifact, content = read_job_bytes(
@@ -71,6 +72,7 @@ def read_json_artifact(db, job, artifact_id, *, expected_types: set[str]) -> dic
 
 
 def preview_bytes(db, job, artifact_id, *, revision: int | None, current_revision: int | None = None) -> bytes:
+    """读取题目裁剪预览 PNG，并校验产物修订号。"""
     artifact, content = read_job_bytes(
         db,
         job,
@@ -92,6 +94,7 @@ def crop_pdf_bytes(
     expected_sha: str | None,
     current_revision: int | None = None,
 ) -> bytes:
+    """读取题目裁剪 PDF，校验摘要与修订号后返回字节。"""
     artifact, content = read_job_bytes(
         db,
         job,
@@ -115,6 +118,7 @@ def _require_revision(artifact, revision: int | None, current_revision: int | No
 
 
 def bundle_part(bundle: dict, part_id: str) -> dict:
+    """按片段 ID 在材料包中查找唯一条目，不存在时抛 404。"""
     if not isinstance(part_id, str) or "/" in part_id or "\\" in part_id or part_id in {"", ".", ".."}:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "题目片段不存在")
     matches = [part for part in bundle.get("parts") or [] if part.get("part_id") == part_id]
@@ -124,6 +128,7 @@ def bundle_part(bundle: dict, part_id: str) -> dict:
 
 
 def bundle_figure(bundle: dict, figure_id: str) -> dict:
+    """按配图 ID 在材料包中查找唯一条目，不存在时抛 404。"""
     if not isinstance(figure_id, str) or "/" in figure_id or "\\" in figure_id or figure_id in {"", ".", ".."}:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "配图不存在")
     matches = [item for item in bundle.get("figure_assets") or [] if item.get("figure_id") == figure_id]
@@ -133,6 +138,7 @@ def bundle_figure(bundle: dict, figure_id: str) -> dict:
 
 
 def figure_is_unique(bundles: list[dict], figure_id: str) -> None:
+    """确认配图 ID 在相关材料包中只出现一次，否则抛 404。"""
     found = 0
     for bundle in bundles:
         found += sum(1 for item in bundle.get("figure_assets") or [] if item.get("figure_id") == figure_id)
@@ -141,6 +147,7 @@ def figure_is_unique(bundles: list[dict], figure_id: str) -> None:
 
 
 def resource_url(job_id: uuid.UUID, question_key: str, kind: str, ident: str, bundle_hash: str, revision: int) -> str:
+    """按材料类型拼接带摘要与修订参数的下载地址。"""
     if kind == "pdf":
         path = f"/api/v1/imports/{job_id}/bundles/{question_key}/pdf"
     elif kind == "image":

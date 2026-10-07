@@ -1,0 +1,481 @@
+/**
+ * 模块职责：Java
+ * 后端迁移实现（backend-java/src/main/java/com/mathagent/backend/application/ModelBindingWriteService.java）。
+ */
+package com.mathagent.backend.application;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.mathagent.backend.api.ModelBindingPurposeDto;
+import com.mathagent.backend.domain.AuditChanges;
+import com.mathagent.backend.persistence.ModelBindingWriteQueries;
+import com.mathagent.backend.persistence.ModelProviderModelEntity;
+import com.mathagent.backend.persistence.ModelProviderWriteQueries;
+import com.mathagent.backend.security.JwtIdentity;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+/**
+ * 模型绑定的写路径，对照 Python {@code set_model_binding_enabled}。
+ *
+ * <p>停用只改 {@code is_enabled}，**不改 status 也不递增版本**：配置仍是该用途的生效版本， 向量与历史全部保留，可随时恢复。不改成 retired
+ * 是因为「有题目但没有生效向量配置」时无法 安全激活任何新配置 —— 向量重建需要一个可切换的旧版本。
+ */
+@Service
+public class ModelBindingWriteService {
+  private static final ObjectMapper JSON = new ObjectMapper();
+
+  private final ModelBindingWriteQueries writes;
+  private final ModelBindingService bindings;
+  private final ModelProviderWriteQueries providerWrites;
+
+  /** 注入绑定写路径、读投影与提供方写查询（建草稿要锁提供方行）。 */
+  public ModelBindingWriteService(
+      ModelBindingWriteQueries writes,
+      ModelBindingService bindings,
+      ModelProviderWriteQueries providerWrites) {
+    this.writes = writes;
+    this.bindings = bindings;
+    this.providerWrites = providerWrites;
+  }
+
+  /** 停用或恢复当前生效的配置。 */
+  @Transactional
+  public ModelBindingPurposeDto.ModelBindingDto setEnabled(
+      UUID bindingId, int expectedVersion, boolean enabled) {
+    JwtIdentity.Identity identity = actor();
+    requireAdmin(identity);
+    ModelBindingWriteQueries.BindingRow row = writes.lockBinding(bindingId);
+    if (row == null) throw new BindingNotFound();
+    if (row.configVersion() != expectedVersion)
+      throw new BindingVersionConflict(row.configVersion());
+    if (!"active".equals(row.status())) {
+      throw new BindingNotActive(row.status());
+    }
+    writes.setEnabled(bindingId, enabled, identity.userId());
+    Map<String, Object> change = new LinkedHashMap<>();
+    change.put("old", row.enabled());
+    change.put("new", enabled);
+    writes.appendAudit(
+        enabled ? "model_binding.enabled" : "model_binding.disabled",
+        bindingId,
+        identity.userId(),
+        identity.role(),
+        AuditChanges.encode(Map.of("is_enabled", change)),
+        evidence(row));
+    return bindings.project(bindingId);
+  }
+
+  /** 裁剪用途的咨询锁键，与 Python {@code _CHAT_VERSION_LOCKS} 逐值一致。 */
+  private static final Map<String, Long> CHAT_VERSION_LOCKS =
+      Map.of(
+          "question_split", 6_210_024_002L,
+          "question_layout", 6_210_024_003L,
+          "question_extract_vision", 6_210_024_004L,
+          "question_extract_text", 6_210_024_005L,
+          "question_recognize_independent", 6_210_024_006L,
+          "question_recognition_compare", 6_210_024_007L,
+          "question_recognition_recheck", 6_210_024_008L);
+
+  /** 裁剪用途集合，对照 Python {@code _REGION_DRAFT_PURPOSES}。 */
+  public static final List<String> REGION_PURPOSES =
+      List.of(
+          "question_layout",
+          "question_extract_vision",
+          "question_extract_text",
+          "question_recognize_independent",
+          "question_recognition_compare",
+          "question_recognition_recheck");
+
+  /** 切题参数默认值，顺序与 Python {@code QuestionSplitParameters} 的声明一致。 */
+  private static final Map<String, Object> SPLIT_PARAMETER_DEFAULTS = splitParameterDefaults();
+
+  /**
+   * 创建对话补全用途的草稿版本，对照 Python {@code create_chat_binding_draft}。
+   *
+   * <p>锁序固定：先取该用途的咨询锁，再锁提供方行 —— 反了就会与其它写路径死锁。
+   */
+  @Transactional
+  public ModelBindingPurposeDto.ModelBindingDto createChatDraft(
+      String purpose, Map<String, Object> body) {
+    JwtIdentity.Identity identity = actor();
+    requireAdmin(identity);
+    Long lockKey = CHAT_VERSION_LOCKS.get(purpose);
+    if (lockKey == null) throw new PurposeNotSupported();
+    UUID providerId = requiredUuid(body, "provider_id");
+    String modelName = requiredText(body, "model_name", 256);
+    Map<String, Object> overrides = splitParameters(body.get("parameters"));
+
+    writes.lockChatVersion(purpose, lockKey);
+    ModelProviderWriteQueries.ProviderRow provider = providerWrites.lockProvider(providerId);
+    if (provider == null) throw new ModelProviderWriteService.ProviderNotFound();
+    if (!provider.enabled()) throw new ProviderNotEnabled();
+    ModelProviderModelEntity model = writes.configuredModel(providerId, modelName);
+    if (model == null)
+      throw new ModelNotConfigured("Model must be configured on the selected provider");
+    if (!model.isSupportsChat()) throw new ModelNotConfigured("Model does not support chat");
+    UUID revisionId = writes.currentRevisionId(providerId, provider.version());
+    if (revisionId == null) throw new ProviderRevisionMissing();
+
+    Map<String, Object> parameters = new LinkedHashMap<>(overrides);
+    parameters.putAll(chatModelParameters(model));
+    int version = writes.maxConfigVersion(purpose) + 1;
+    UUID bindingId = UUID.randomUUID();
+    writes.insertDraft(
+        bindingId,
+        purpose,
+        providerId,
+        revisionId,
+        modelName,
+        writeJson(parameters),
+        version,
+        identity.userId());
+    writes.appendAudit(
+        "model_binding.draft_created",
+        bindingId,
+        identity.userId(),
+        identity.role(),
+        // Python 这条 changes 只有 new，没有 old；且 Map.of 不接受 null 值，不能照搬。
+        AuditChanges.encode(Map.of("config_version", Map.of("new", version))),
+        evidenceFor(purpose, providerId, modelName, "draft"));
+    return bindings.project(bindingId);
+  }
+
+  /** 请求里的切题参数：缺省补默认值，给了的覆盖；未知键与类型错误都按 422 拒绝。 */
+  private static Map<String, Object> splitParameters(Object raw) {
+    Map<String, Object> out = new LinkedHashMap<>(SPLIT_PARAMETER_DEFAULTS);
+    if (raw == null) return out;
+    if (!(raw instanceof Map<?, ?> map)) {
+      throw new ModelBindingWriteService.DraftValidation(
+          List.of(
+              detail("model_attributes_type", "parameters", "Input should be a valid dictionary")));
+    }
+    List<Map<String, Object>> errors = new java.util.ArrayList<>();
+    for (Map.Entry<?, ?> entry : map.entrySet()) {
+      String key = String.valueOf(entry.getKey());
+      if (!SPLIT_PARAMETER_DEFAULTS.containsKey(key)) {
+        errors.add(
+            detail("extra_forbidden", "parameters." + key, "Extra inputs are not permitted"));
+        continue;
+      }
+      out.put(key, entry.getValue());
+    }
+    if (!errors.isEmpty()) throw new ModelBindingWriteService.DraftValidation(errors);
+    return out;
+  }
+
+  /** 模型能力快照；与 Python {@code _chat_model_parameters} 逐字段一致。 */
+  private static Map<String, Object> chatModelParameters(ModelProviderModelEntity model) {
+    Map<String, Object> snapshot = new LinkedHashMap<>();
+    snapshot.put("context_window", model.getContextWindow());
+    snapshot.put("max_output_tokens", Math.min(model.getMaxOutputTokens(), 32768));
+    snapshot.put(
+        "thinking_levels",
+        model.getThinkingLevels() == null || model.getThinkingLevels().isEmpty()
+            ? List.of("off")
+            : JSON.convertValue(model.getThinkingLevels(), List.class));
+    snapshot.put("default_thinking_level", model.getDefaultThinkingLevel());
+    snapshot.put("supports_reasoning", model.isSupportsReasoning());
+    snapshot.put("supports_temperature", model.isSupportsTemperature());
+    return snapshot;
+  }
+
+  /** 切题参数默认值。 */
+  private static Map<String, Object> splitParameterDefaults() {
+    Map<String, Object> defaults = new LinkedHashMap<>();
+    defaults.put("temperature", 0.0);
+    defaults.put("top_p", 1.0);
+    defaults.put("max_output_tokens", 4096);
+    defaults.put("timeout_seconds", 120);
+    defaults.put("max_attempts", 2);
+    defaults.put("max_input_chars", 24000);
+    defaults.put("response_format", "json_object");
+    defaults.put("prompt_version", "split-v1");
+    defaults.put("api_path", "/chat/completions");
+    return defaults;
+  }
+
+  /** 必填 UUID 字段；缺失或格式非法都按 422 拒绝。 */
+  private static UUID requiredUuid(Map<String, Object> body, String field) {
+    Object raw = body.get(field);
+    if (raw == null) {
+      throw new DraftValidation(List.of(detail("missing", field, "Field required")));
+    }
+    try {
+      return UUID.fromString(String.valueOf(raw));
+    } catch (IllegalArgumentException error) {
+      throw new DraftValidation(
+          List.of(detail("uuid_parsing", field, "Input should be a valid UUID")));
+    }
+  }
+
+  /** 必填字符串字段：去空白且不得为空。 */
+  private static String requiredText(Map<String, Object> body, String field, int max) {
+    Object raw = body.get(field);
+    if (raw == null) {
+      throw new DraftValidation(List.of(detail("missing", field, "Field required")));
+    }
+    String value = String.valueOf(raw).strip();
+    if (value.isEmpty()) {
+      throw new DraftValidation(
+          List.of(detail("value_error", field, field + " must not be empty")));
+    }
+    if (value.length() > max) {
+      throw new DraftValidation(
+          List.of(
+              detail(
+                  "string_too_long", field, "String should have at most " + max + " characters")));
+    }
+    return value;
+  }
+
+  /** 任意可序列化值转 JSON 文本；用于 jsonb 列。 */
+  private static String writeJson(Object value) {
+    try {
+      return JSON.writeValueAsString(value);
+    } catch (com.fasterxml.jackson.core.JsonProcessingException error) {
+      throw new IllegalStateException("value is not serializable", error);
+    }
+  }
+
+  /** 单条 422 detail 项。 */
+  private static Map<String, Object> detail(String type, String field, String message) {
+    Map<String, Object> item = new LinkedHashMap<>();
+    item.put("type", type);
+    item.put("loc", List.of("body", field));
+    item.put("msg", message);
+    item.put("input", null);
+    return item;
+  }
+
+  /** 允许删除的绑定状态，对照 Python 的判据。 */
+  private static final List<String> DELETABLE_STATUSES =
+      List.of("draft", "ready", "failed", "retired", "active");
+
+  /** 视为「切换未完成」的重建状态。 */
+  private static final List<String> ACTIVE_REBUILD_STATUSES =
+      List.of("queued", "running", "ready_to_switch");
+
+  /**
+   * 删除绑定及其存储数据，对照 Python {@code delete_unactivated_model_binding}。
+   *
+   * <p>生效中与已停用的版本都允许连同历史一起删除；**未生效版本若已有重建记录**，说明它属于某次 未完成的切换，必须先清理，不能直接删。
+   */
+  @Transactional
+  public void deleteBinding(UUID bindingId, int expectedVersion) {
+    JwtIdentity.Identity identity = actor();
+    requireAdmin(identity);
+    ModelBindingWriteQueries.BindingRow row = writes.lockBinding(bindingId);
+    if (row == null) throw new BindingNotFound();
+    if (row.configVersion() != expectedVersion)
+      throw new BindingVersionConflict(row.configVersion());
+    if (!DELETABLE_STATUSES.contains(row.status())) throw new BindingNotDeletable(row.status());
+
+    if ("active".equals(row.status()) && "question_embedding".equals(row.purpose())) {
+      // 题库已有题目时删掉唯一的生效向量配置，重建流程会失去可切换的旧版本，
+      // 之后任何新配置都无法激活，题库会永久停在无向量状态。
+      int questions = writes.questionCount();
+      if (questions > 0) {
+        throw new ResourceInUse(
+            "Active embedding binding with existing questions cannot be deleted",
+            Map.of("question_count", questions));
+      }
+    }
+    List<Object[]> rebuilds = writes.rebuilds(bindingId);
+    for (Object[] rebuild : rebuilds) {
+      if (ACTIVE_REBUILD_STATUSES.contains((String) rebuild[1])) {
+        throw new ResourceInUse(
+            "Model binding is referenced by an active embedding rebuild",
+            Map.of("rebuild_id", rebuild[0].toString()));
+      }
+    }
+    boolean cleanupHistory = row.status().equals("retired") || row.status().equals("active");
+    if (!cleanupHistory && !rebuilds.isEmpty()) {
+      throw new ResourceInUse("Model binding has an embedding rebuild history", null);
+    }
+    if (cleanupHistory) {
+      UUID jobId = writes.referencingImportJob(bindingId);
+      if (jobId != null) {
+        throw new ResourceInUse(
+            "Model binding is still referenced by an import job",
+            Map.of("import_job_id", jobId.toString()));
+      }
+      UUID failureId = writes.unresolvedFailure(bindingId);
+      if (failureId != null) {
+        throw new ResourceInUse(
+            "Model binding has unresolved embedding refresh failures",
+            Map.of("failure_id", failureId.toString()));
+      }
+    }
+    int deletedVectors = writes.deleteVectors(row.embeddingVersion());
+    int deletedFailures = 0;
+    int deletedRebuilds = 0;
+    if (cleanupHistory) {
+      deletedFailures = writes.deleteFailures(bindingId);
+      List<UUID> rebuildIds = new java.util.ArrayList<>();
+      for (Object[] rebuild : rebuilds) rebuildIds.add((UUID) rebuild[0]);
+      writes.deleteRebuilds(rebuildIds);
+      deletedRebuilds = rebuildIds.size();
+    }
+    writes.deleteBinding(bindingId);
+
+    Map<String, Object> changes = new LinkedHashMap<>();
+    changes.put("config_version", Map.of("old", row.configVersion()));
+    changes.put("status", Map.of("old", row.status()));
+    Map<String, Object> evidence = new LinkedHashMap<>();
+    evidence.put("model_name", row.modelName());
+    evidence.put("deleted_vectors", deletedVectors);
+    evidence.put("deleted_refresh_failures", deletedFailures);
+    evidence.put("deleted_rebuilds", deletedRebuilds);
+    writes.appendAudit(
+        "model_binding.deleted",
+        bindingId,
+        identity.userId(),
+        identity.role(),
+        AuditChanges.encode(changes),
+        writeJson(evidence));
+  }
+
+  /** 审计证据，对照 Python {@code _audit_evidence}：切题参数不含向量维度等字段。 */
+  private static String evidenceFor(
+      String purpose, UUID providerId, String modelName, String status) {
+    ObjectNode evidence = JSON.createObjectNode();
+    evidence.put("purpose", purpose);
+    evidence.put("provider_id", providerId.toString());
+    evidence.put("model_name", modelName);
+    evidence.put("duration_ms", 0);
+    evidence.putNull("request_id");
+    evidence.put("status", status);
+    return evidence.toString();
+  }
+
+  /** 审计证据，对照 Python {@code _audit_evidence}：切题参数不含向量维度等字段。 */
+  private static String evidence(ModelBindingWriteQueries.BindingRow row) {
+    ObjectNode evidence = JSON.createObjectNode();
+    evidence.put("purpose", row.purpose());
+    evidence.put("provider_id", row.providerId().toString());
+    evidence.put("model_name", row.modelName());
+    evidence.put("duration_ms", 0);
+    evidence.putNull("request_id");
+    evidence.put("status", row.status());
+    return evidence.toString();
+  }
+
+  /** 管理员限制：与 Python {@code require_admin} 同码同消息。 */
+  private static void requireAdmin(JwtIdentity.Identity identity) {
+    if (!"admin".equals(identity.role())) throw new AdminRequired();
+  }
+
+  /** 非管理员访问管理员入口。 */
+  public static final class AdminRequired extends RuntimeException {}
+
+  /** 该状态不允许删除；带出当前状态。 */
+  public static final class BindingNotDeletable extends RuntimeException {
+    private final String currentStatus;
+
+    /** 记录加锁读到的当前状态。 */
+    public BindingNotDeletable(String currentStatus) {
+      this.currentStatus = currentStatus;
+    }
+
+    /** 当前状态，用于 details.current_status。 */
+    public String currentStatus() {
+      return currentStatus;
+    }
+  }
+
+  /** 仍被其它数据引用或状态不允许：消息与 details 由异常带出。 */
+  public static final class ResourceInUse extends RuntimeException {
+    private final Map<String, Object> details;
+
+    /** 记录与 Python 一致的消息与可选 details。 */
+    public ResourceInUse(String message, Map<String, Object> details) {
+      super(message);
+      this.details = details;
+    }
+
+    /** 可空；没有附加信息时为 null。 */
+    public Map<String, Object> details() {
+      return details;
+    }
+  }
+
+  /** 该用途不支持对话补全草稿。 */
+  public static final class PurposeNotSupported extends RuntimeException {}
+
+  /** 提供方未启用，不能给它建草稿。 */
+  public static final class ProviderNotEnabled extends RuntimeException {}
+
+  /** 模型未配置或能力不符；消息由异常带出。 */
+  public static final class ModelNotConfigured extends RuntimeException {
+    /** 记录与 Python 一致的消息。 */
+    public ModelNotConfigured(String message) {
+      super(message);
+    }
+  }
+
+  /** 提供方当前版本没有对应 revision。 */
+  public static final class ProviderRevisionMissing extends RuntimeException {}
+
+  /** 草稿请求体校验失败：沿用 FastAPI 的 422 detail 形状。 */
+  public static final class DraftValidation extends RuntimeException {
+    private final List<Map<String, Object>> detail;
+
+    /** 记录全部字段错误。 */
+    public DraftValidation(List<Map<String, Object>> detail) {
+      this.detail = detail;
+    }
+
+    /** 422 响应体的 detail 数组。 */
+    public List<Map<String, Object>> detail() {
+      return detail;
+    }
+  }
+
+  /** 绑定不存在。 */
+  public static final class BindingNotFound extends RuntimeException {}
+
+  /** 版本不符：带出当前版本。 */
+  public static final class BindingVersionConflict extends RuntimeException {
+    private final int currentVersion;
+
+    /** 记录加锁读到的当前版本。 */
+    public BindingVersionConflict(int currentVersion) {
+      this.currentVersion = currentVersion;
+    }
+
+    /** 当前版本，用于 details.current_version。 */
+    public int currentVersion() {
+      return currentVersion;
+    }
+  }
+
+  /** 只有生效中的配置能停用或恢复；带出当前状态。 */
+  public static final class BindingNotActive extends RuntimeException {
+    private final String currentStatus;
+
+    /** 记录加锁读到的当前状态。 */
+    public BindingNotActive(String currentStatus) {
+      this.currentStatus = currentStatus;
+    }
+
+    /** 当前状态，用于 details.current_status。 */
+    public String currentStatus() {
+      return currentStatus;
+    }
+  }
+
+  /** 取当前请求身份；路由由 SecurityConfig 限定为已认证。 */
+  private static JwtIdentity.Identity actor() {
+    Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+    if (authentication != null && authentication.getPrincipal() instanceof JwtIdentity.Identity id)
+      return id;
+    return new JwtIdentity.Identity(null, "admin");
+  }
+}

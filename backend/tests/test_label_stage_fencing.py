@@ -18,6 +18,7 @@ from tests.conftest import TEST_DB_SYNC_URL, USER_ID
 
 @pytest.fixture
 def sessions(setup_database):
+    """提供连接测试库的同步 sessionmaker，供各用例独立开会话验证租约与预算。"""
     engine = create_engine(TEST_DB_SYNC_URL, poolclass=NullPool)
     try:
         yield sessionmaker(bind=engine, expire_on_commit=False)
@@ -46,6 +47,7 @@ def _new_job(db):
 
 
 def test_live_label_lease_cannot_be_claimed_twice(sessions):
+    """确认活跃定位租约只能领取一次，重复领取返回 None 且不覆盖 token。"""
     with sessions() as db:
         job = _new_job(db)
         first = layout._claim(db, job.id)
@@ -57,6 +59,7 @@ def test_live_label_lease_cannot_be_claimed_twice(sessions):
 
 
 def test_label_claim_refreshes_a_previously_loaded_job(sessions):
+    """确认领取租约以数据库最新状态为准，陈旧会话不会重复领取。"""
     with sessions() as stale:
         job = _new_job(stale)
         with sessions() as other:
@@ -68,6 +71,7 @@ def test_label_claim_refreshes_a_previously_loaded_job(sessions):
 
 
 def test_label_retry_preserves_spent_call_budget(sessions):
+    """确认重试领取租约时保留已消耗的调用次数预算。"""
     with sessions() as db:
         job = _new_job(db)
         job.status = ImportJobStatus.failed
@@ -80,6 +84,7 @@ def test_label_retry_preserves_spent_call_budget(sessions):
 
 
 def test_label_call_budget_is_saved_before_external_work(sessions):
+    """确认发起外部调用前先持久化调用次数与 attempt token。"""
     with sessions() as worker:
         job = _new_job(worker)
         attempt = layout._claim(worker, job.id)
@@ -98,6 +103,7 @@ def test_label_call_budget_is_saved_before_external_work(sessions):
 
 
 def test_cancelled_label_attempt_cannot_start_an_external_call(sessions):
+    """确认已取消的任务不能开始外部调用，抛 ImportStageSuperseded 且不改变取消状态。"""
     with sessions() as worker:
         job = _new_job(worker)
         attempt = layout._claim(worker, job.id)
@@ -123,6 +129,7 @@ def test_cancelled_label_attempt_cannot_start_an_external_call(sessions):
 
 
 def test_exhausted_label_budget_never_calls_provider(sessions):
+    """确认调用预算耗尽时抛 REGION_LAYOUT_BUDGET（不可重试）且不调用提供方。"""
     with sessions() as worker:
         job = _new_job(worker)
         job.status = ImportJobStatus.failed
@@ -145,6 +152,7 @@ def test_exhausted_label_budget_never_calls_provider(sessions):
 
 @pytest.mark.parametrize("provider_fails", [False, True], ids=["success-response", "error-response"])
 def test_late_label_response_cannot_overwrite_cancellation(sessions, provider_fails):
+    """确认迟到的成功或失败结果都不能覆盖取消状态，任务保持 cancelled 且无错误码。"""
     with sessions() as worker:
         job = _new_job(worker)
         attempt = layout._claim(worker, job.id)

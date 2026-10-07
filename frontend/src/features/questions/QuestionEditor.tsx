@@ -1,4 +1,7 @@
 // 模块职责：前端业务功能模块（frontend/src/features/questions/QuestionEditor.tsx）。
+/**
+ * 模块职责：题目编辑表单（题型、题干、选项 JSON、答案与解析）。
+ */
 
 'use client'
 
@@ -14,6 +17,7 @@ interface QuestionEditorProps {
   onSave: (payload: QuestionPatchDto) => void
 }
 
+/** 渲染题目编辑表单；选项必须是合法 JSON，保存时回传题目补丁。 */
 export function QuestionEditor({ question, saving, onCancel, onSave }: QuestionEditorProps) {
   const [questionType, setQuestionType] = useState(question.question_type)
   const [stem, setStem] = useState(question.stem_text)

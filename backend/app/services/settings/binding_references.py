@@ -31,11 +31,13 @@ _IMPORT_SNAPSHOT_KEYS = ("embedding_binding_snapshot", "llm_binding_snapshot")
 
 
 def utcnow() -> datetime:
+    """返回当前 UTC 时间。"""
     return datetime.now(timezone.utc)
 
 
 @dataclass(frozen=True)
 class ReferenceHandle:
+    """绑定引用句柄：引用 ID、绑定、提供方版本、执行令牌与过期时间。"""
     id: uuid.UUID
     binding_id: uuid.UUID
     provider_revision_id: uuid.UUID
@@ -111,6 +113,7 @@ def lock_owner_configuration(
     db: Session, *, owner_type: str, owner_id: uuid.UUID,
     extra_purposes: Sequence[str] = (),
 ) -> None:
+    """加锁占用方（任务或批次）涉及的全部绑定快照范围，避免并发改配置。"""
     model = ImportJob if owner_type == "import_job" else ImportBatch
     column = ImportJob.stage_inputs if owner_type == "import_job" else ImportBatch.input_payload
     inputs = db.scalar(select(column).where(model.id == owner_id)) or {}
@@ -124,6 +127,7 @@ def lock_owner_configuration(
 
 
 def lock_import_job_scope(db: Session, job_id: uuid.UUID) -> ImportJob | None:
+    """加锁导入任务及其快照范围，返回加行锁的任务。"""
     lock_owner_configuration(db, owner_type="import_job", owner_id=job_id)
     return db.get(ImportJob, job_id, with_for_update=True, populate_existing=True)
 
@@ -224,6 +228,7 @@ def find_owner_reference(
     owner_id: uuid.UUID,
     binding_id: uuid.UUID | None = None,
 ) -> ModelBindingReference | None:
+    """查询占用方的绑定引用（可按绑定过滤），返回最早创建的一条。"""
     statement = select(ModelBindingReference).where(
         ModelBindingReference.owner_type == owner_type,
         ModelBindingReference.owner_id == owner_id,
@@ -267,6 +272,7 @@ def acquire_snapshot_reference(
     owner_id: uuid.UUID,
     execution_token: uuid.UUID | None = None,
 ) -> ReferenceHandle:
+    """按快照获取绑定引用，用于固定任务使用的模型配置。"""
     return acquire_reference(
         db,
         binding_id=uuid.UUID(str(snapshot["binding_id"])),
@@ -285,6 +291,7 @@ def invalidate_and_release_owner(
     owner_id: uuid.UUID,
     reason: str,
 ) -> None:
+    """作废并释放占用方的全部有效引用，逐个换令牌后再释放。"""
     if owner_type in {"import_job", "import_batch"}:
         lock_owner_configuration(db, owner_type=owner_type, owner_id=owner_id)
     for reference in _owner_references(
@@ -307,6 +314,7 @@ def release_owner_reference(
     owner_id: uuid.UUID,
     reason: str,
 ) -> None:
+    """释放占用方的全部有效绑定引用。"""
     if owner_type in {"import_job", "import_batch"}:
         lock_owner_configuration(db, owner_type=owner_type, owner_id=owner_id)
     for reference in _owner_references(
@@ -327,6 +335,7 @@ def guard_owner_write(
     execution_token: uuid.UUID,
     binding_id: uuid.UUID | None = None,
 ) -> ReferenceHandle:
+    """校验占用方持有的引用与执行令牌仍然有效，否则抛错。"""
     reference = find_owner_reference(
         db,
         owner_type=owner_type,
@@ -348,6 +357,7 @@ def acquire_reference(
     execution_token: uuid.UUID,
     expires_at: datetime | None,
 ) -> ReferenceHandle:
+    """创建或复用绑定引用，校验用途、向量命名空间、占用方类型与租约。"""
     peeked = db.get(ModelBinding, binding_id)
     if peeked is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Model binding not found")
@@ -413,6 +423,7 @@ def check_reference(
     reference_id: uuid.UUID,
     execution_token: uuid.UUID,
 ) -> ReferenceHandle:
+    """校验引用未释放、未过期且令牌一致，返回引用句柄。"""
     reference = _lock_reference(db, reference_id)
     now = utcnow()
     if (
@@ -443,6 +454,7 @@ def rotate_execution_token(
     *,
     actor: Identity,
 ) -> uuid.UUID:
+    """为引用轮换执行令牌并返回新令牌。"""
     reference = _lock_reference(db, reference_id)
     _check_owner_actor(db, reference, actor)
     check_reference(db, reference.id, reference.execution_token)
@@ -458,6 +470,7 @@ def release_reference(
     execution_token: uuid.UUID,
     reason: str,
 ) -> None:
+    """释放引用：令牌不符抛冲突，已释放则直接返回。"""
     reference = _lock_reference(db, reference_id)
     if reference.execution_token != execution_token:
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "Binding reference token mismatch")
@@ -476,6 +489,7 @@ def refresh_reference_for_retry(
     actor: Identity,
     binding_id: uuid.UUID | None = None,
 ) -> uuid.UUID:
+    """为重试刷新占用方的引用令牌，返回首个新令牌。"""
     tokens = refresh_owner_references_for_retry(
         db,
         owner_type=owner_type,
@@ -533,6 +547,7 @@ def refresh_owner_references_for_retry(
 
 
 def begin_cleanup(db: Session, binding_id: uuid.UUID, *, actor: Identity) -> None:
+    """管理员开始清理已退役绑定的向量，校验状态、用途与保留窗口。"""
     _require_admin(actor)
     peeked = db.get(ModelBinding, binding_id)
     if peeked is None:
@@ -565,6 +580,7 @@ def begin_cleanup(db: Session, binding_id: uuid.UUID, *, actor: Identity) -> Non
 
 
 def resume_cleanup(db: Session, binding_id: uuid.UUID, *, actor: Identity) -> int:
+    """继续清理绑定向量，返回删除条数；清理完毕则标记完成。"""
     _require_admin(actor)
     peeked = db.get(ModelBinding, binding_id)
     if peeked is None:

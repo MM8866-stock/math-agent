@@ -14,6 +14,7 @@ AUTO_DUPLICATE_THRESHOLD = 0.98
 
 @dataclass(frozen=True)
 class DuplicateMatch:
+    """一条相似题目匹配结果：题目 ID、相似度与题目对象。"""
     question_id: uuid.UUID
     score: float
     question: object
@@ -21,6 +22,7 @@ class DuplicateMatch:
 
 @dataclass(frozen=True)
 class DuplicateDecision:
+    """重复判定结论：类型、原因、关联题目与证据。"""
     kind: str
     reason: str | None = None
     question_id: uuid.UUID | None = None
@@ -28,6 +30,7 @@ class DuplicateDecision:
 
 
 def classify_similarity(score: float) -> str:
+    """按相似度阈值把匹配结果分为新题、相似或高度重复。"""
     if score < SIMILAR_THRESHOLD:
         return "new"
     if score < AUTO_DUPLICATE_THRESHOLD:

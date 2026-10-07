@@ -1,0 +1,55 @@
+{
+  "schema_version": 1,
+  "contract_revision": "stage2-models-bindings-v1",
+  "fixture_set": "stage2-models-v1",
+  "dependency_profile": "none-v1",
+  "cases": [
+    {
+      "case_id": "C-model-bindings-001", "unit": "C", "capability_ids": ["settings-01"], "coverage_class": "dual", "description": "settings-01: 固定五个用途的绑定概览，含三个当前态、历史版本与最近一次重建", "isolation": "fresh_fixture", "limitations": [],
+      "request": {"method": "GET", "path": "/api/v1/settings/model-bindings", "query": {}, "headers": {"Accept": "application/json"}, "identity": "admin"},
+      "expect": {"status": 200, "assertions": [{"path": "$", "op": "length", "value": 5}], "json_paths": {
+        "$[0].purpose": "question_embedding",
+        "$[1].purpose": "question_split",
+        "$[2].purpose": "question_layout",
+        "$[3].purpose": "question_extract_vision",
+        "$[4].purpose": "question_extract_text",
+        "$[0].active.id": "5c000000-0000-0000-0000-000000000601",
+        "$[0].ready.id": "5c000000-0000-0000-0000-000000000602",
+        "$[0].draft.id": "5c000000-0000-0000-0000-000000000603",
+        "$[0].active.config_version": 3,
+        "$[0].versions[0].config_version": 5,
+        "$[0].ready.namespace_state": "quarantined",
+        "$[0].draft.enabled": false,
+        "$[0].latest_rebuild.status": "running",
+        "$[0].latest_rebuild.progress": 0.4,
+        "$[0].latest_rebuild.completed_at": null,
+        "$[3].active": null,
+        "$[3].latest_rebuild": null,
+        "$[3].versions": []
+      }},
+      "compare": {"mode": "json", "header_names": ["content-type"], "ignore_paths": [], "allow_extra_paths": []}
+    },
+    {
+      "case_id": "C-model-bindings-002", "unit": "C", "capability_ids": ["settings-01"], "coverage_class": "dual", "description": "settings-01: 参数经响应层校验并补默认值，并集成员按值而非按用途选择", "isolation": "fresh_fixture", "limitations": [],
+      "request": {"method": "GET", "path": "/api/v1/settings/model-bindings", "query": {}, "headers": {"Accept": "application/json"}, "identity": "admin"},
+      "expect": {"status": 200, "json_paths": {
+        "$[0].active.parameters.dimension": 1024,
+        "$[0].active.parameters.api_path": "/embeddings",
+        "$[0].active.parameters.vector_text_version": "question-v1",
+        "$[0].ready.parameters.batch_size": 32,
+        "$[0].draft.parameters.timeout_seconds": 301,
+        "$[0].draft.parameters.max_output_tokens": 4096,
+        "$[1].active.parameters.temperature": 0.3,
+        "$[1].active.parameters.response_format": "json_object",
+        "$[2].draft.parameters.vector_text_version": "question-v1"
+      }},
+      "compare": {"mode": "json", "header_names": ["content-type"], "ignore_paths": [], "allow_extra_paths": []}
+    },
+    {
+      "case_id": "C-model-bindings-003", "unit": "C", "capability_ids": ["settings-01"], "coverage_class": "dual", "description": "settings-01: 普通用户读取绑定被拒绝", "isolation": "fresh_fixture", "limitations": [],
+      "request": {"method": "GET", "path": "/api/v1/settings/model-bindings", "query": {}, "headers": {"Accept": "application/json"}, "identity": "user"},
+      "expect": {"status": 403, "json_paths": {"$.error.code": "PERMISSION_DENIED", "$.error.message": "Administrator permission required"}},
+      "compare": {"mode": "json", "header_names": ["content-type"], "ignore_paths": [], "allow_extra_paths": []}
+    }
+  ]
+}

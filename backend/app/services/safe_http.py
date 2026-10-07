@@ -36,6 +36,7 @@ _resolution_cache: dict[tuple[str, str, int], tuple[float, tuple[str, ...]]] = {
 
 
 class PublicResolver(Protocol):
+    """公共域名解析器接口：把主机名解析为地址元组。"""
     async def resolve(self, hostname: str, port: int) -> tuple[str, ...]: ...
 
 
@@ -46,6 +47,7 @@ class CloudflareDohPublicResolver:
         self._transport = transport
 
     async def resolve(self, hostname: str, port: int) -> tuple[str, ...]:
+        """通过 Cloudflare DoH 解析主机地址，失败或无结果时抛 OSError。"""
         del port
         addresses: list[str] = []
         try:
@@ -115,6 +117,7 @@ class CloudflareDohPublicResolver:
 
 
 class SystemPublicResolver:
+    """系统解析加 DoH 兜底的公共域名解析器，带解析结果缓存。"""
     def __init__(self, *, fallback: PublicResolver | None = None) -> None:
         self._fallback = fallback or CloudflareDohPublicResolver()
         # 缓存按 fallback 类型分命名空间：生产路径（Cloudflare DoH）共享缓存，
@@ -123,6 +126,7 @@ class SystemPublicResolver:
         self._cache_namespace = f"{fallback_type.__module__}.{fallback_type.__qualname__}"
 
     async def resolve(self, hostname: str, port: int) -> tuple[str, ...]:
+        """解析主机地址：命中缓存直接返回，遇到 Clash 假地址时改用兜底解析。"""
         cached = _cached_resolution(self._cache_namespace, hostname, port)
         if cached is not None:
             return cached
@@ -142,6 +146,7 @@ class SystemIntranetResolver:
     """只使用部署所在系统/Compose 网络的解析器，绝不回退公网 DoH。"""
 
     async def resolve(self, hostname: str, port: int) -> tuple[str, ...]:
+        """用系统 getaddrinfo 解析内网主机地址。"""
         loop = asyncio.get_running_loop()
         records = await loop.getaddrinfo(
             hostname, port, family=socket.AF_UNSPEC, type=socket.SOCK_STREAM,
@@ -219,6 +224,7 @@ def _trim_resolution_cache() -> None:
 
 @dataclass(frozen=True)
 class ResolvedHttpsTarget:
+    """已校验的 HTTPS 目标：地址、主机名、端口与允许的 IP 列表。"""
     url: str
     hostname: str
     port: int
@@ -241,6 +247,7 @@ async def resolve_public_https_target(
     resolver: PublicResolver,
     approved_hosts: set[str] | None = None,
 ) -> ResolvedHttpsTarget:
+    """校验并解析公开 HTTPS 目标，非 HTTPS、未批准主机或解析失败时抛 ValueError。"""
     parsed = urlsplit(url)
     hostname = (parsed.hostname or "").rstrip(".").lower()
     if parsed.scheme.lower() != "https" or not hostname or parsed.username or parsed.password:
@@ -266,6 +273,7 @@ class _PinnedBackend(httpcore.AsyncNetworkBackend):
         self.delegate = delegate or AutoBackend()
 
     async def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
+        """只连接已校验的主机与地址，逐个尝试并返回首个成功的连接。"""
         if host.rstrip(".").lower() != self.target.hostname:
             raise OSError("unexpected_connection_target")
         last_error = None
@@ -280,9 +288,11 @@ class _PinnedBackend(httpcore.AsyncNetworkBackend):
         raise last_error or OSError("no_validated_address")
 
     async def connect_unix_socket(self, path, **kwargs):
+        """拒绝 Unix 域套接字连接，避免绕过地址校验。"""
         raise OSError("unix_sockets_not_allowed")
 
     async def sleep(self, seconds):
+        """委托底层后端执行异步等待。"""
         await self.delegate.sleep(seconds)
 
 
@@ -296,6 +306,7 @@ class _ResponseStream(httpx.AsyncByteStream):
                 yield chunk
 
     async def aclose(self):
+        """关闭底层响应流。"""
         await self.stream.aclose()
 
 
@@ -328,6 +339,7 @@ class PinnedAsyncHTTPTransport(httpx.AsyncBaseTransport):
         # 传输层的 httpcore 异常必须在这里映射成 httpx 异常，否则调用方
         # （MinerU 下载、组卷网抓取）的 except (httpx.TimeoutException,
         # httpx.NetworkError) 判定不到，重试与降级会整体失效。
+        """把请求交给固定地址连接池处理，并包装为 httpx 响应。"""
         with map_httpcore_exceptions():
             response = await self.pool.handle_async_request(
                 httpcore.Request(
@@ -351,4 +363,5 @@ class PinnedAsyncHTTPTransport(httpx.AsyncBaseTransport):
         )
 
     async def aclose(self):
+        """关闭底层连接池。"""
         await self.pool.aclose()

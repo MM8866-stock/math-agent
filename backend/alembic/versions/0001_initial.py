@@ -20,6 +20,7 @@ depends_on: Union[str, Sequence[str], None] = None
 
 def upgrade() -> None:
     # --- Enable pg_trgm extension for fuzzy search ---
+    """创建初始 schema：pg_trgm 扩展与 files、processing_tasks、parsed_pages、ocr_blocks、question_drafts、questions、question_lineage 七张表及其枚举。"""
     op.execute("CREATE EXTENSION IF NOT EXISTS pg_trgm;")
 
     # =====================================================================
@@ -403,6 +404,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    """逆序删除上述七张表，并清理本次新建的全部枚举类型。"""
     op.drop_table("question_lineage")
     op.drop_table("questions")
     op.drop_table("question_drafts")

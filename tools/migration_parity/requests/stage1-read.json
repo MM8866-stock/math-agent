@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "contract_revision": "stage1-read-v1",
+  "fixture_set": "papers-read-v2",
+  "dependency_profile": "none-v1",
+  "cases": [
+    {
+      "case_id": "A-health-001", "unit": "A", "capability_ids": ["health"], "coverage_class": "dual", "description": "health-01", "isolation": "fresh_fixture", "limitations": [],
+      "request": {"method": "GET", "path": "/api/v1/health", "query": {}, "headers": {"Accept": "application/json"}, "identity": "none"},
+      "expect": {"status": 200, "json_paths": {"$.status": "ok"}},
+      "compare": {"mode": "json", "header_names": ["content-type"], "ignore_paths": [], "allow_extra_paths": []}
+    },
+    {
+      "case_id": "A-paper-list-001", "unit": "A", "capability_ids": ["paper-list"], "coverage_class": "dual", "description": "papers-01: 当前结果、稳定排序", "isolation": "fresh_fixture", "limitations": [],
+      "request": {"method": "GET", "path": "/api/v1/papers", "query": {}, "headers": {"Accept": "application/json"}, "identity": "user"},
+      "expect": {"status": 200, "json_paths": {"$.total": 2, "$.page": 1, "$.page_size": 20, "$.items[0].id": "20000000-0000-0000-0000-000000000003", "$.items[1].id": "20000000-0000-0000-0000-000000000001"}},
+      "compare": {"mode": "json", "header_names": ["content-type"], "ignore_paths": [], "allow_extra_paths": []}
+    },
+    {
+      "case_id": "A-paper-detail-001", "unit": "A", "capability_ids": ["paper-detail"], "coverage_class": "dual", "description": "papers-02: 无结果详情、null保留", "isolation": "fresh_fixture", "limitations": [],
+      "request": {"method": "GET", "path": "/api/v1/papers/20000000-0000-0000-0000-000000000002", "query": {}, "headers": {"Accept": "application/json"}, "identity": "user"},
+      "expect": {"status": 200, "json_paths": {"$.id": "20000000-0000-0000-0000-000000000002", "$.current_result_job_id": null, "$.exam_year": null, "$.source_info.source_title": null, "$.source_info.standard_file_id": null, "$.version": 7}},
+      "compare": {"mode": "json", "header_names": ["content-type"], "ignore_paths": [], "allow_extra_paths": []}
+    }
+  ]
+}

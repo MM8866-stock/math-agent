@@ -10,6 +10,7 @@ from typing import Mapping
 
 @dataclass(frozen=True)
 class ReviewPolicySnapshot:
+    """冻结的审核策略：版本、自动批准阈值与抽样比例。"""
     version: int
     auto_approve_enabled: bool
     auto_approve_min_confidence: Decimal
@@ -18,6 +19,7 @@ class ReviewPolicySnapshot:
 
     @classmethod
     def from_policy(cls, policy: object) -> "ReviewPolicySnapshot":
+        """由审核策略记录构造快照。"""
         return cls(
             version=int(policy.version),
             auto_approve_enabled=bool(policy.auto_approve_enabled),
@@ -28,6 +30,7 @@ class ReviewPolicySnapshot:
 
     @classmethod
     def from_state(cls, value: Mapping[str, object]) -> "ReviewPolicySnapshot":
+        """由状态字典还原审核策略快照。"""
         return cls(
             version=int(value["version"]),
             auto_approve_enabled=bool(value["auto_approve_enabled"]),
@@ -37,17 +40,20 @@ class ReviewPolicySnapshot:
         )
 
     def to_state(self) -> dict[str, object]:
+        """把快照序列化为状态字典（Decimal 转字符串）。"""
         return {key: str(value) if isinstance(value, Decimal) else value for key, value in self.__dict__.items()}
 
 
 @dataclass(frozen=True)
 class QualityDecision:
+    """质量路由结论：路径类型、原因与所用策略版本。"""
     kind: str
     reason: str
     review_policy_version: int
 
 
 def route_quality(candidate: object, policy: object) -> QualityDecision:
+    """按冻结策略与候选置信度决定自动批准、暂定还是转人工审核。"""
     snapshot = policy if isinstance(policy, ReviewPolicySnapshot) else ReviewPolicySnapshot.from_policy(policy)
     if bool(getattr(candidate, "hard_gate_failed", False)):
         return QualityDecision("review_required", "hard_gate_failed", snapshot.version)

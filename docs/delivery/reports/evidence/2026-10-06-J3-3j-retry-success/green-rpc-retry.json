@@ -1,0 +1,79 @@
+{
+  "fixture_set": "stage1-rpc-v1",
+  "results": [
+    {
+      "artifact": {
+        "build_sha": "e4296a7ac6274866bb2357970f3966915fdff10c",
+        "jar_sha256": "170b791502d8f369cd916da57d53dcd0f9094f8ea6170547e3033f3602b30196"
+      },
+      "build_readback": {
+        "build_context_sha256": "3fac2bad8c0fe2a025cf8b850605b0d6c4046bde5a026f03d40d78767732ce94",
+        "build_recipe_sha256": "694258e631f7ac7ce038d2798220276d32a2c173d406f038d04f61142f92b793",
+        "dirty": true,
+        "dirty_sha256": "2b172feede78fd010f741a2f65e8f90f04d20d6a653b6ead74679efdbc4295e1",
+        "head": "e4296a7ac6274866bb2357970f3966915fdff10c",
+        "source_sha256": "cd4c1c5d29f6e90e14fa390bfd875faf52122774852ee10b5089b1b5d66d0dd8"
+      },
+      "database": {
+        "application_lock": true,
+        "application_user": "test_java_app",
+        "cross_slot_denied": true,
+        "database": "questionbank_java_test",
+        "read_only": true,
+        "schema_head": "0037_model_usage_cost",
+        "user": "test_java_read"
+      },
+      "errors": 0,
+      "failures": 0,
+      "identity": {
+        "auth_bypass": false,
+        "build_sha": "e4296a7ac6274866bb2357970f3966915fdff10c",
+        "jar_sha256": "170b791502d8f369cd916da57d53dcd0f9094f8ea6170547e3033f3602b30196",
+        "language": "java",
+        "role": "candidate",
+        "schema_head": "0037_model_usage_cost"
+      },
+      "log_scan": {
+        "clean": true,
+        "files": 3,
+        "hits": {
+          "bearer_header": 0,
+          "jwt_secret": 0,
+          "jwt_token": 0,
+          "password": 0
+        }
+      },
+      "rpc_evidence": {
+        "it-evidence.json": {
+          "calls": 55,
+          "http": 16,
+          "kind": "python-capabilities",
+          "sessions_opened": 50
+        },
+        "rpc-auth-evidence.json": {
+          "calls": 4,
+          "http": 9,
+          "kind": "rpc-auth",
+          "sessions_opened": 4
+        }
+      },
+      "skipped": 0,
+      "suites": {
+        "com.mathagent.backend.integration.python.PythonCapabilitiesIT": {
+          "errors": 0,
+          "failures": 0,
+          "skipped": 0,
+          "tests": 30
+        },
+        "com.mathagent.backend.integration.python.RpcAuthIT": {
+          "errors": 0,
+          "failures": 0,
+          "skipped": 0,
+          "tests": 10
+        }
+      },
+      "tests": 40
+    }
+  ],
+  "run_id": "mathagent-test-14419d78f92b"
+}

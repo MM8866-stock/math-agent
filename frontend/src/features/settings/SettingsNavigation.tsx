@@ -1,4 +1,7 @@
 // 模块职责：前端业务功能模块（frontend/src/features/settings/SettingsNavigation.tsx）。
+/**
+ * 模块职责：系统设置的顶部页签导航（仅管理员可见）。
+ */
 
 'use client'
 
@@ -13,6 +16,7 @@ const sections = [
   { href: '/settings/models', label: '模型服务' },
 ]
 
+/** 渲染设置页签；非管理员返回 null，不显示任何设置入口。 */
 export function SettingsNavigation() {
   const pathname = usePathname()
   const user = useCurrentUser()

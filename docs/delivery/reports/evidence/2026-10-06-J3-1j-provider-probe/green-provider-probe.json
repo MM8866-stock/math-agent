@@ -1,0 +1,62 @@
+{
+  "fixture": {
+    "fixture_set": "stage2-models-v1",
+    "reloaded": false
+  },
+  "results": [
+    {
+      "artifact": {
+        "build_sha": "eba6c8384224fa67d3bd95c1ea09d2397c116ab9",
+        "jar_sha256": "891282ea78adaa69556258a93f1008eef9af413479013e0776574a70f74e85d1"
+      },
+      "build_readback": {
+        "build_context_sha256": "a09ca72a650c3db2298ea00739cdbf45b2fe03aa43f829b1dcdb6c2c169cb966",
+        "build_recipe_sha256": "694258e631f7ac7ce038d2798220276d32a2c173d406f038d04f61142f92b793",
+        "dirty": true,
+        "dirty_sha256": "3e8e21f58ab30fdc99c92e4a4847ffe6f80ab694a665d066c88474e2df6c5e25",
+        "head": "eba6c8384224fa67d3bd95c1ea09d2397c116ab9",
+        "source_sha256": "c73dd7e9e166aa1802bd069c3a6bfd2b2d94421a406667bc2759da1591b57bd9"
+      },
+      "database": {
+        "application_lock": true,
+        "application_user": "test_java_app",
+        "cross_slot_denied": true,
+        "database": "questionbank_java_test",
+        "read_only": true,
+        "schema_head": "0037_model_usage_cost",
+        "user": "test_java_read"
+      },
+      "errors": 0,
+      "failures": 0,
+      "identity": {
+        "auth_bypass": false,
+        "build_sha": "eba6c8384224fa67d3bd95c1ea09d2397c116ab9",
+        "jar_sha256": "891282ea78adaa69556258a93f1008eef9af413479013e0776574a70f74e85d1",
+        "language": "java",
+        "role": "candidate",
+        "schema_head": "0037_model_usage_cost"
+      },
+      "log_scan": {
+        "clean": true,
+        "files": 2,
+        "hits": {
+          "bearer_header": 0,
+          "jwt_secret": 0,
+          "jwt_token": 0,
+          "password": 0
+        }
+      },
+      "skipped": 0,
+      "suites": {
+        "com.mathagent.backend.api.ModelProviderProbeIT": {
+          "errors": 0,
+          "failures": 0,
+          "skipped": 0,
+          "tests": 4
+        }
+      },
+      "tests": 4
+    }
+  ],
+  "run_id": "mathagent-test-2112e0ae259d"
+}

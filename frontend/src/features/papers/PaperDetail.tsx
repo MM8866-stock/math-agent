@@ -1,4 +1,7 @@
 // 模块职责：前端业务功能模块（frontend/src/features/papers/PaperDetail.tsx）。
+/**
+ * 模块职责：试卷详情页，展示题目、来源、处理历史与审计事件，并支持元数据编辑。
+ */
 
 'use client'
 
@@ -34,8 +37,10 @@ import { PaperMetadataForm } from './PaperMetadataForm'
 import { ProcessingHistory } from './ProcessingHistory'
 
 
+/** 详情页标签页：题目、来源、处理历史与审计事件。 */
 type DetailTab = 'questions' | 'source' | 'history' | 'audit'
 
+/** 渲染试卷详情：元数据表单、各标签页内容与删除/重跑等操作。 */
 export function PaperDetail({ paperId, user }: { paperId: string; user?: CurrentUser }) {
   const detectedUser = useCurrentUser()
   const currentUser = user ?? detectedUser

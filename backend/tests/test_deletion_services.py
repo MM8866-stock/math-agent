@@ -1,3 +1,5 @@
+"""模块职责：后端自动化测试（backend/tests/test_deletion_services.py）。"""
+
 import uuid
 
 import pytest
@@ -78,6 +80,7 @@ def _question(stem, *, created_by_job_id=None):
 
 @pytest.mark.asyncio
 async def test_current_result_cannot_be_deleted(db_session):
+    """校验当前结果不可删除，任务状态与论文指针保持不变。"""
     _, paper, job = await _paper_job(db_session, title="当前结果")
 
     with pytest.raises(BusinessError) as caught:
@@ -90,6 +93,7 @@ async def test_current_result_cannot_be_deleted(db_session):
 
 @pytest.mark.asyncio
 async def test_current_reprocess_import_cannot_be_deleted(db_session):
+    """校验作为当前结果的重处理任务同样不可删除。"""
     batch, paper, initial = await _paper_job(db_session, title="当前重处理结果")
     reprocess = ImportJob(
         batch_id=batch.id,
@@ -120,6 +124,7 @@ async def test_current_reprocess_import_cannot_be_deleted(db_session):
 async def test_delete_historical_result_keeps_shared_files_and_referenced_question(
     db_session,
 ):
+    """校验删除历史结果保留共享文件与被引用题目，并写入审计。"""
     batch, paper, current = await _paper_job(db_session, title="历史结果")
     historical = ImportJob(
         batch_id=batch.id,
@@ -206,6 +211,7 @@ async def test_delete_historical_result_keeps_shared_files_and_referenced_questi
 
 @pytest.mark.asyncio
 async def test_delete_import_keeps_paper_and_its_questions(db_session):
+    """校验删除导入记录保留论文及其题目，统计为 0 删除。"""
     batch, first_paper, first_job = await _paper_job(
         db_session,
         title="待删除导入",
@@ -321,6 +327,7 @@ async def test_delete_import_keeps_paper_that_still_has_questions(db_session):
 async def test_delete_historical_result_rejects_referenced_question_figure(
     db_session,
 ):
+    """校验历史结果中的题图被引用时拒绝删除。"""
     batch, paper, current = await _paper_job(db_session, title="保留历史题图")
     historical = ImportJob(
         batch_id=batch.id,
@@ -387,6 +394,7 @@ async def test_delete_historical_result_rejects_referenced_question_figure(
 
 @pytest.mark.asyncio
 async def test_delete_import_rejects_figure_used_by_another_paper(db_session):
+    """校验题图被其他论文使用时拒绝删除导入。"""
     batch, first_paper, first_job = await _paper_job(
         db_session,
         title="题图来源试卷",
@@ -456,6 +464,7 @@ async def test_delete_import_rejects_figure_used_by_another_paper(db_session):
 
 @pytest.mark.asyncio
 async def test_delete_question_requires_zero_paper_references(db_session):
+    """校验题目无论文引用时才可删除，否则报 RESOURCE_IN_USE。"""
     _, paper, job = await _paper_job(db_session, title="题目删除保护")
     question = _question("受保护题", created_by_job_id=job.id)
     db_session.add(question)

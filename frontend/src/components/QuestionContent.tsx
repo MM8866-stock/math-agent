@@ -1,4 +1,7 @@
 // 模块职责：前端可复用界面组件（frontend/src/components/QuestionContent.tsx）。
+/**
+ * 模块职责：题干富文本渲染，负责公式、数据表格、选项与题图的统一展示。
+ */
 
 'use client'
 
@@ -7,11 +10,13 @@ import { BlockMath, InlineMath } from 'react-katex'
 
 import { mayContainQuestionTable, parseQuestionTables } from '@/lib/question-tables'
 
+// 用 useSyncExternalStore 区分服务端与客户端首帧：服务端先输出纯文本，避免水合不一致。
 const subscribeToClient = () => () => {}
 const clientSnapshot = () => true
 const serverSnapshot = () => false
 
 
+/** 渲染题干内容：客户端就绪后解析数据表格，并把公式交给 KaTeX 渲染。 */
 export const QuestionContent = memo(function QuestionContent({
   text,
   className = '',
@@ -50,6 +55,7 @@ export const QuestionContent = memo(function QuestionContent({
   return <div className={`min-w-0 whitespace-pre-wrap ${className}`}>{nodes}</div>
 })
 
+/** 渲染题目选项列表；解析不出选项时返回 null。 */
 export function QuestionOptions({ value }: { value: unknown }) {
   const entries = optionEntries(value)
   if (!entries.length) return null
@@ -70,6 +76,7 @@ export function QuestionOptions({ value }: { value: unknown }) {
 const CONTROLLED_FIGURE_URL_RE =
   /^\/api\/v1\/(?:question-candidates\/[^/]{1,80}\/figures\/[^/]{1,80}|imports\/[^/]{1,80}\/question-source-bundles\/[^/]{1,80}\/figures\/[^/]{1,80})$/
 
+/** 生成配图标题：受控接口 URL 显示为「题图 N」，其他路径原样保留。 */
 export function figureCaption(path: string, index: number): string {
   return CONTROLLED_FIGURE_URL_RE.test(path) ? `题图 ${index + 1}` : path
 }
@@ -91,12 +98,14 @@ export function figureImageLabel(caption: string, path: string): string {
   return caption === path && !INDEXED_CAPTION_RE.test(caption) ? `题图 ${caption}` : caption
 }
 
+/** 题图引用：制品 ID、访问路径与归属（题干/解答/未分类）。 */
 export interface QuestionFigure {
   artifactId: string
   path: string
   role: 'stem' | 'solution' | null
 }
 
+/** 渲染题图网格；没有符合 role 的图时返回 null，缺少 resolveUrl 时只显示占位文案。 */
 export function QuestionFigures({
   value,
   resolveUrl,
@@ -133,6 +142,7 @@ export function QuestionFigures({
   )
 }
 
+/** 从任意 DTO 字段中提取合法题图列表，非法项直接丢弃。 */
 export function questionFigures(value: unknown): QuestionFigure[] {
   if (!Array.isArray(value)) return []
   return value.flatMap((item) => {
@@ -143,6 +153,7 @@ export function questionFigures(value: unknown): QuestionFigure[] {
   })
 }
 
+// 把连续两个及以上的下划线转成 LaTeX 转义写法，避免填空线被当成下标。
 function escapeFillInUnderscores(source: string): string {
   let result = ''
   let index = 0
@@ -175,6 +186,7 @@ function escapeFillInUnderscores(source: string): string {
   return result
 }
 
+// 按 $…$ / $$…$$ / \[…\] / \(…\) 切分文本，公式段交给 KaTeX，其余按纯文本还原。
 function renderMath(text: string): ReactNode[] {
   const pattern = /(\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)|\$[^$\n]+?\$)/g
   const nodes: ReactNode[] = []
@@ -200,11 +212,13 @@ function renderMath(text: string): ReactNode[] {
   return nodes
 }
 
+// 还原 OCR 转义过的填空下划线。
 function unescapePlainText(value: string): string {
   // OCR Markdown 将填空线写成 \_\_\_\_；这些反斜杠只用于 Markdown 转义。
   return value.replace(/\\_/g, '_')
 }
 
+// 兼容三种选项形态：字符串数组、{ label, text } 数组、{ A: "..." } 映射。
 function optionEntries(value: unknown): Array<[string, string]> {
   if (Array.isArray(value)) {
     return value.flatMap((item, index) => {

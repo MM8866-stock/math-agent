@@ -1,0 +1,433 @@
+{
+  "fixture_set": "stage2-models-v1",
+  "created_at": "2026-10-05T00:00:00+00:00",
+  "owner_id": "00000000-0000-0000-0000-000000000001",
+  "unreadable_headers_hex": "7061726974792d6d6f64656c2d68656164657273",
+  "providers": [
+    {
+      "id": "5a000000-0000-0000-0000-000000000001",
+      "display_name": "对齐样本-甲",
+      "provider_type": "openai",
+      "api_base_url": "https://api-a.example.invalid/v1",
+      "api_style": "chat_completions",
+      "headers": {
+        "Authorization": "Bearer fixture-token-a",
+        "X-Api-Version": "2024-01-01"
+      },
+      "api_key": "sk-fixture-provider-a-0001",
+      "is_enabled": true,
+      "connection_status": "ok",
+      "last_connection_tested_at": "2026-10-01T08:30:00+00:00",
+      "version": 3,
+      "created_at": "2026-09-01T00:00:00+00:00",
+      "updated_at": "2026-10-01T08:30:00+00:00",
+      "models": [
+        {
+          "id": "5b000000-0000-0000-0000-000000000001",
+          "model_id": "gpt-fixture-4o",
+          "display_name": "夹具对话模型",
+          "alias": "fixture-chat",
+          "context_window": 128000,
+          "max_output_tokens": 16384,
+          "thinking_levels": [
+            "off",
+            "low",
+            "high"
+          ],
+          "default_thinking_level": "low",
+          "supports_reasoning": true,
+          "supports_chat": true,
+          "supports_embeddings": false,
+          "supports_images": true,
+          "supports_documents": null,
+          "supports_tools": true,
+          "supports_structured_output": true,
+          "supports_temperature": false,
+          "available_for_subagents": true,
+          "capabilities": {
+            "vision": true,
+            "max_images": 4
+          },
+          "source": "remote",
+          "input_price_micros": 1500000,
+          "output_price_micros": 123456789,
+          "price_updated_at": "2026-10-02T00:00:00+00:00",
+          "created_at": "2026-09-01T00:00:00+00:00"
+        },
+        {
+          "id": "5b000000-0000-0000-0000-000000000002",
+          "model_id": "gpt-fixture-mini",
+          "display_name": "夹具小模型",
+          "alias": null,
+          "context_window": 8192,
+          "max_output_tokens": 4096,
+          "thinking_levels": [],
+          "default_thinking_level": null,
+          "supports_reasoning": false,
+          "supports_chat": true,
+          "supports_embeddings": false,
+          "supports_images": null,
+          "supports_documents": null,
+          "supports_tools": false,
+          "supports_structured_output": false,
+          "supports_temperature": true,
+          "available_for_subagents": false,
+          "capabilities": {},
+          "source": "custom",
+          "input_price_micros": null,
+          "output_price_micros": null,
+          "price_updated_at": null,
+          "created_at": "2026-09-02T00:00:00+00:00"
+        }
+      ],
+      "api_key_mask": "****0001"
+    },
+    {
+      "id": "5a000000-0000-0000-0000-000000000002",
+      "display_name": "对齐样本-乙",
+      "provider_type": "anthropic",
+      "api_base_url": "https://api-b.example.invalid",
+      "api_style": "messages",
+      "headers": {
+        "X-备注": "中文请求头"
+      },
+      "api_key": null,
+      "is_enabled": false,
+      "connection_status": null,
+      "last_connection_tested_at": null,
+      "version": 1,
+      "created_at": "2026-09-01T00:00:00+00:00",
+      "updated_at": "2026-09-01T00:00:00+00:00",
+      "models": [],
+      "api_key_mask": "****"
+    },
+    {
+      "id": "5a000000-0000-0000-0000-000000000003",
+      "display_name": "对齐样本-丙",
+      "provider_type": "custom",
+      "api_base_url": "https://api-c.example.invalid/v1",
+      "api_style": "chat_completions",
+      "headers": null,
+      "api_key": null,
+      "is_enabled": false,
+      "connection_status": "failed",
+      "last_connection_tested_at": "2026-10-03T12:00:00+00:00",
+      "version": 2,
+      "created_at": "2026-09-02T00:00:00+00:00",
+      "updated_at": "2026-10-03T12:00:00+00:00",
+      "models": [
+        {
+          "id": "5b000000-0000-0000-0000-000000000003",
+          "model_id": "embed-fixture-v3",
+          "display_name": "夹具向量模型",
+          "alias": null,
+          "context_window": 8192,
+          "max_output_tokens": 4096,
+          "thinking_levels": [],
+          "default_thinking_level": null,
+          "supports_reasoning": false,
+          "supports_chat": false,
+          "supports_embeddings": true,
+          "supports_images": null,
+          "supports_documents": null,
+          "supports_tools": false,
+          "supports_structured_output": false,
+          "supports_temperature": true,
+          "available_for_subagents": false,
+          "capabilities": {},
+          "source": "legacy",
+          "input_price_micros": 1,
+          "output_price_micros": 1000000000,
+          "price_updated_at": "2026-10-03T00:00:00+00:00",
+          "created_at": "2026-09-02T00:00:00+00:00"
+        }
+      ],
+      "api_key_mask": "****"
+    },
+    {
+      "id": "5a000000-0000-0000-0000-000000000004",
+      "display_name": "对齐样本-丁",
+      "provider_type": "openai",
+      "api_base_url": "https://api-d.example.invalid/v1",
+      "api_style": "chat_completions",
+      "headers": {
+        "X-Tenant": "fixture-d"
+      },
+      "api_key": "sk-fixture-provider-d-0004",
+      "api_key_mask": "****0004",
+      "is_enabled": true,
+      "connection_status": null,
+      "last_connection_tested_at": null,
+      "version": 1,
+      "created_at": "2026-09-04T00:00:00+00:00",
+      "updated_at": "2026-09-04T00:00:00+00:00",
+      "models": []
+    }
+  ],
+  "bindings": [
+    {
+      "id": "5c000000-0000-0000-0000-000000000601",
+      "purpose": "question_embedding",
+      "config_version": 3,
+      "status": "active",
+      "model_name": "embed-fixture-v3",
+      "parameters": {},
+      "is_enabled": true,
+      "namespace_state": "trusted",
+      "provider_id": "5a000000-0000-0000-0000-000000000001",
+      "provider_revision_id": "5d000000-0000-0000-0000-000000000001",
+      "created_at": "2026-09-03T00:00:00+00:00",
+      "updated_at": "2026-09-03T00:00:00+00:00"
+    },
+    {
+      "id": "5c000000-0000-0000-0000-000000000602",
+      "purpose": "question_embedding",
+      "config_version": 4,
+      "status": "ready",
+      "model_name": "embed-fixture-v3",
+      "parameters": {
+        "batch_size": 32
+      },
+      "is_enabled": true,
+      "namespace_state": "quarantined",
+      "provider_id": "5a000000-0000-0000-0000-000000000001",
+      "provider_revision_id": "5d000000-0000-0000-0000-000000000001",
+      "created_at": "2026-09-03T00:00:00+00:00",
+      "updated_at": "2026-09-03T00:00:00+00:00"
+    },
+    {
+      "id": "5c000000-0000-0000-0000-000000000603",
+      "purpose": "question_embedding",
+      "config_version": 5,
+      "status": "draft",
+      "model_name": "embed-fixture-v4",
+      "parameters": {
+        "timeout_seconds": 301
+      },
+      "is_enabled": false,
+      "namespace_state": "trusted",
+      "provider_id": "5a000000-0000-0000-0000-000000000001",
+      "provider_revision_id": "5d000000-0000-0000-0000-000000000001",
+      "created_at": "2026-09-03T00:00:00+00:00",
+      "updated_at": "2026-09-03T00:00:00+00:00"
+    },
+    {
+      "id": "5c000000-0000-0000-0000-000000000604",
+      "purpose": "question_split",
+      "config_version": 2,
+      "status": "active",
+      "model_name": "gpt-fixture-4o",
+      "parameters": {
+        "temperature": 0.3
+      },
+      "is_enabled": true,
+      "namespace_state": "trusted",
+      "provider_id": "5a000000-0000-0000-0000-000000000001",
+      "provider_revision_id": "5d000000-0000-0000-0000-000000000001",
+      "created_at": "2026-09-03T00:00:00+00:00",
+      "updated_at": "2026-09-03T00:00:00+00:00"
+    },
+    {
+      "id": "5c000000-0000-0000-0000-000000000605",
+      "purpose": "question_layout",
+      "config_version": 1,
+      "status": "draft",
+      "model_name": "gpt-fixture-mini",
+      "parameters": {},
+      "is_enabled": true,
+      "namespace_state": "trusted",
+      "provider_id": "5a000000-0000-0000-0000-000000000001",
+      "provider_revision_id": "5d000000-0000-0000-0000-000000000001",
+      "created_at": "2026-09-03T00:00:00+00:00",
+      "updated_at": "2026-09-03T00:00:00+00:00"
+    },
+    {
+      "id": "5c000000-0000-0000-0000-000000000606",
+      "purpose": "question_extract_text",
+      "config_version": 1,
+      "status": "draft",
+      "model_name": "fixture-legacy",
+      "parameters": {},
+      "is_enabled": false,
+      "namespace_state": "trusted",
+      "provider_id": "5a000000-0000-0000-0000-000000000002",
+      "provider_revision_id": "5d000000-0000-0000-0000-000000000002",
+      "created_at": "2026-09-03T00:00:00+00:00",
+      "updated_at": "2026-09-03T00:00:00+00:00"
+    }
+  ],
+  "rebuild": {
+    "id": "5e000000-0000-0000-0000-000000000701",
+    "old_binding_id": "5c000000-0000-0000-0000-000000000601",
+    "new_binding_id": "5c000000-0000-0000-0000-000000000602",
+    "status": "running",
+    "total_count": 10,
+    "processed_count": 4,
+    "failed_count": 1,
+    "progress": "0.4000",
+    "current_error": "夹具错误",
+    "cancel_requested": false,
+    "retry_count": 1,
+    "started_at": "2026-09-03T00:00:00+00:00",
+    "completed_at": null,
+    "created_at": "2026-09-03T00:00:00+00:00"
+  },
+  "revisions": [
+    {
+      "id": "5d000000-0000-0000-0000-000000000001",
+      "provider_id": "5a000000-0000-0000-0000-000000000001",
+      "provider_version": 3,
+      "provider_type": "openai",
+      "api_base_url": "https://api-a.example.invalid/v1",
+      "api_style": "chat_completions",
+      "model_configs": [],
+      "api_key_mask": "****0001",
+      "created_at": "2026-09-01T00:00:00+00:00"
+    },
+    {
+      "id": "5d000000-0000-0000-0000-000000000002",
+      "provider_id": "5a000000-0000-0000-0000-000000000002",
+      "provider_version": 1,
+      "provider_type": "anthropic",
+      "api_base_url": "https://api-b.example.invalid",
+      "api_style": "messages",
+      "model_configs": [],
+      "api_key_mask": "****",
+      "created_at": "2026-09-01T00:00:00+00:00"
+    }
+  ],
+  "call_attempts": [
+    {
+      "id": "5f000000-0000-0000-0000-000000000001",
+      "model": "gpt-fixture-4o",
+      "input_tokens": 1000,
+      "output_tokens": 500,
+      "cost_micros": null,
+      "provider_id": "5a000000-0000-0000-0000-000000000001",
+      "created_at": "2026-09-05T00:00:00+00:00"
+    },
+    {
+      "id": "5f000000-0000-0000-0000-000000000002",
+      "model": "gpt-fixture-4o",
+      "input_tokens": 2000,
+      "output_tokens": 0,
+      "cost_micros": null,
+      "provider_id": "5a000000-0000-0000-0000-000000000001",
+      "created_at": "2026-09-05T00:00:00+00:00"
+    },
+    {
+      "id": "5f000000-0000-0000-0000-000000000003",
+      "model": "gpt-fixture-4o",
+      "input_tokens": 10,
+      "output_tokens": 10,
+      "cost_micros": 999,
+      "provider_id": "5a000000-0000-0000-0000-000000000001",
+      "created_at": "2026-09-05T00:00:00+00:00"
+    }
+  ],
+  "usage": {
+    "batch": "5e000000-0000-0000-0000-000000000001",
+    "papers": [
+      {
+        "id": "5e000000-0000-0000-0000-000000000101",
+        "paper_title": "夹具试卷·来源标题优先",
+        "source_title": "组卷网·来源标题",
+        "job_id": "5e000000-0000-0000-0000-000000000201",
+        "source_url": null
+      },
+      {
+        "id": "5e000000-0000-0000-0000-000000000102",
+        "paper_title": "夹具试卷·标题回退",
+        "source_title": null,
+        "job_id": "5e000000-0000-0000-0000-000000000202",
+        "source_url": "https://example.test/papers/b"
+      }
+    ],
+    "attempts": [
+      {
+        "id": "5e000000-0000-0000-0000-000000000401",
+        "logical_call_id": "5e000000-0000-0000-0000-000000000401",
+        "task_id": "5e000000-0000-0000-0000-000000000201",
+        "provider_id": "5a000000-0000-0000-0000-000000000001",
+        "model": "gpt-fixture-usage",
+        "operation": "chat",
+        "status": "succeeded",
+        "input_tokens": 100,
+        "output_tokens": 50,
+        "token_usage": 150,
+        "cost_micros": 700,
+        "created_at": "2026-09-10T00:00:00+00:00"
+      },
+      {
+        "id": "5e000000-0000-0000-0000-000000000402",
+        "logical_call_id": "5e000000-0000-0000-0000-000000000401",
+        "task_id": "5e000000-0000-0000-0000-000000000201",
+        "provider_id": "5a000000-0000-0000-0000-000000000001",
+        "model": "gpt-fixture-usage",
+        "operation": "chat",
+        "status": "failed",
+        "input_tokens": null,
+        "output_tokens": null,
+        "token_usage": null,
+        "cost_micros": null,
+        "created_at": "2026-09-10T01:00:00+00:00"
+      },
+      {
+        "id": "5e000000-0000-0000-0000-000000000403",
+        "logical_call_id": "5e000000-0000-0000-0000-000000000403",
+        "task_id": "5e000000-0000-0000-0000-000000000201",
+        "provider_id": "5a000000-0000-0000-0000-000000000001",
+        "model": "gpt-fixture-usage",
+        "operation": "models",
+        "status": "succeeded",
+        "input_tokens": 5,
+        "output_tokens": 5,
+        "token_usage": 10,
+        "cost_micros": 1,
+        "created_at": "2026-09-10T02:00:00+00:00"
+      },
+      {
+        "id": "5e000000-0000-0000-0000-000000000404",
+        "logical_call_id": "5e000000-0000-0000-0000-000000000404",
+        "task_id": "5e000000-0000-0000-0000-000000000202",
+        "provider_id": "5a000000-0000-0000-0000-000000000001",
+        "model": "gpt-fixture-usage",
+        "operation": "chat",
+        "status": "succeeded",
+        "input_tokens": 200,
+        "output_tokens": 100,
+        "token_usage": 300,
+        "cost_micros": null,
+        "created_at": "2026-09-11T00:00:00+00:00"
+      },
+      {
+        "id": "5e000000-0000-0000-0000-000000000405",
+        "logical_call_id": "5e000000-0000-0000-0000-000000000405",
+        "task_id": "5e000000-0000-0000-0000-000000000202",
+        "provider_id": "5a000000-0000-0000-0000-000000000001",
+        "model": "gpt-fixture-usage",
+        "operation": "provider_test",
+        "status": "succeeded",
+        "input_tokens": 7,
+        "output_tokens": 7,
+        "token_usage": 14,
+        "cost_micros": 2,
+        "created_at": "2026-09-11T01:00:00+00:00"
+      },
+      {
+        "id": "5e000000-0000-0000-0000-000000000406",
+        "logical_call_id": "5e000000-0000-0000-0000-000000000406",
+        "task_id": "5e000000-0000-0000-0000-000000000301",
+        "provider_id": "5a000000-0000-0000-0000-000000000001",
+        "model": "gpt-fixture-usage",
+        "operation": "chat",
+        "status": "succeeded",
+        "input_tokens": 10,
+        "output_tokens": 10,
+        "token_usage": 20,
+        "cost_micros": 5,
+        "created_at": "2026-09-12T00:00:00+00:00"
+      }
+    ]
+  }
+}

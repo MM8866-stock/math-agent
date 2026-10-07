@@ -21,6 +21,7 @@ def _jwt_secret(monkeypatch):
 
 @pytest.mark.parametrize("role", ["admin", "user"])
 def test_create_token_contains_only_shared_identity_and_exp(role):
+    """校验签发的 token 只含 user_id、role 与 exp，不含租户信息。"""
     token = create_jwt_token(str(USER_ID), role)
 
     payload = decode_jwt_token(token)
@@ -41,6 +42,7 @@ def test_create_token_contains_only_shared_identity_and_exp(role):
     ],
 )
 def test_decode_requires_valid_exp_claim(claims):
+    """校验缺少合法 exp 声明的 token 被拒绝。"""
     token = jwt.encode(claims, TEST_JWT_SECRET, algorithm=settings.JWT_ALGORITHM)
 
     with pytest.raises(BusinessError) as exc_info:
@@ -73,6 +75,7 @@ def test_decode_requires_valid_exp_claim(claims):
     ],
 )
 def test_decode_rejects_none_and_algorithm_downgrade(token):
+    """校验拒绝 none 算法与算法降级攻击。"""
     with pytest.raises(BusinessError) as exc_info:
         decode_jwt_token(token)
 

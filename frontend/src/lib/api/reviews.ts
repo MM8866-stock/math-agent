@@ -1,4 +1,7 @@
 // 模块职责：前端共享 API、状态与视图逻辑（frontend/src/lib/api/reviews.ts）。
+/**
+ * 模块职责：审核来源材料与配图的接口封装，多为二进制 Blob 下载。
+ */
 
 import { api } from './client'
 import type {
@@ -34,6 +37,7 @@ export async function getSourceComparison(candidateId: string, signal?: AbortSig
   return data
 }
 
+/** 下载候选项的来源 PDF（Blob）。 */
 export async function getCandidateSourcePdf(candidateId: string, signal?: AbortSignal) {
   const { data } = await api.get<Blob>(
     `/question-candidates/${candidateId}/source-materials/pdf`,
@@ -42,6 +46,7 @@ export async function getCandidateSourcePdf(candidateId: string, signal?: AbortS
   return data
 }
 
+/** 下载候选项的来源分块图像（Blob），partId 会做 URL 编码。 */
 export async function getCandidateSourcePart(candidateId: string, partId: string, signal?: AbortSignal) {
   const { data } = await api.get<Blob>(
     `/question-candidates/${candidateId}/source-materials/parts/${encodeURIComponent(partId)}`,
@@ -50,6 +55,7 @@ export async function getCandidateSourcePart(candidateId: string, partId: string
   return data
 }
 
+/** 下载来源材料中的配图（Blob）。 */
 export async function getCandidateSourceFigure(candidateId: string, figureId: string, signal?: AbortSignal) {
   const { data } = await api.get<Blob>(
     `/question-candidates/${encodeURIComponent(candidateId)}/source-materials/figures/${encodeURIComponent(figureId)}`,
@@ -58,6 +64,7 @@ export async function getCandidateSourceFigure(candidateId: string, figureId: st
   return data
 }
 
+/** 下载候选项的正式题图（Blob）。 */
 export async function getCandidateFigure(candidateId: string, artifactId: string, signal?: AbortSignal) {
   const { data } = await api.get<Blob>(
     `/question-candidates/${candidateId}/figures/${encodeURIComponent(artifactId)}`,
@@ -66,6 +73,7 @@ export async function getCandidateFigure(candidateId: string, artifactId: string
   return data
 }
 
+/** 为候选项补充一张配图，返回补图结果。 */
 export async function supplementCandidateFigure(candidateId: string, payload: FigureSupplementDto) {
   const { data } = await api.post<FigureSupplementResultDto>(
     `/question-candidates/${candidateId}/figures`,

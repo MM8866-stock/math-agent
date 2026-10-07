@@ -48,6 +48,7 @@ def _is_celery_worker_argv(argv: list[str]) -> bool:
 
 
 def redis_is_ready(redis_url: str, *, timeout_seconds: float = 1.0) -> bool:
+    """在超时内探测 Redis。连接或 ping 失败都视为未就绪。"""
     client = None
     try:
         client = redis.Redis.from_url(
@@ -68,6 +69,7 @@ def redis_is_ready(redis_url: str, *, timeout_seconds: float = 1.0) -> bool:
 
 
 def main() -> int:
+    """worker 进程不存在或 Redis 未就绪时返回非零，供健康检查使用。"""
     if not celery_worker_process_exists():
         return 1
     return 0 if redis_is_ready(settings.REDIS_URL) else 1

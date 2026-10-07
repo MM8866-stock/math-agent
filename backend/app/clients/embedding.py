@@ -21,6 +21,7 @@ RETRY_DELAYS_SECONDS = (0.5, 1.0)
 
 
 class EmbeddingError(RuntimeError):
+    """向量请求错误：标记是否可重试，并携带稳定错误码。"""
     def __init__(
         self, message: str, *, retryable: bool, code: str = "EMBEDDING_REQUEST_FAILED"
     ) -> None:
@@ -31,6 +32,7 @@ class EmbeddingError(RuntimeError):
 
 @dataclass(frozen=True)
 class EmbeddingClientConfig:
+    """向量客户端配置：接口地址、密钥、token 预算，以及批次、并发、超时与重试上限。"""
     api_url: str
     api_key: str
     max_input_tokens: int
@@ -44,6 +46,7 @@ class EmbeddingClientConfig:
 
 
 class EmbeddingClient:
+    """题目向量客户端：按 token 预算分批并发请求，并做生命周期检查、重试与向量校验。"""
     def __init__(
         self,
         *,
@@ -60,6 +63,7 @@ class EmbeddingClient:
         cancel_requested: Callable[[], bool] | None = None,
         heartbeat: Callable[[], bool] | None = None,
     ) -> list[list[float]]:
+        """把输入文本分批并发向量化；任一分支失败即取消其余任务，成功后按原顺序拼回向量。"""
         self._validate_config()
         batches = self._batches(inputs)
         semaphore = asyncio.Semaphore(self._config.max_concurrency)

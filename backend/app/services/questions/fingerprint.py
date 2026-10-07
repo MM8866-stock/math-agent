@@ -10,6 +10,7 @@ from app.services.questions.normalization import normalize_question
 
 
 def question_fingerprint(content: Mapping[str, object]) -> str:
+    """对规范化题目内容计算 SHA-256 指纹，用于稳定识别同一道题。"""
     normalized = normalize_question(content)
     payload = {
         "question_type": normalized.question_type.value,
