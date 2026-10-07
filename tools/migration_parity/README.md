@@ -1,6 +1,6 @@
 # Java/Python HTTP 契约工具
 
-已实现 step1–6 工具代码与套件编排。**2026-09-29 完成真实隔离环境构建、迁移、样本恢复、10 用例 record/selfcheck 与反例检出；用户批准全部候选（含 `$.updated_at` 动态时间规则）后，正式基线已保存，compare 为 9 PASS＋1 PASS_WITH_EXCEPTION，退出码 0，隔离环境已销毁。**目录沿用 `migration_parity` 历史名称，目标是长期维护两套后端的共同契约，不是替换 Python；Java 侧与模式切换尚未验收（截至 2026-10-08 仍成立：迁移工作树 `feat/java-dual-backend` HEAD 为 `08496710`，主工作树仍在 `feature/ui-ux-optimization@5e8e328b`，正式切换未执行）。
+已实现 step1–6 工具代码与套件编排。**2026-09-29 完成真实隔离环境构建、迁移、样本恢复、10 用例 record/selfcheck 与反例检出；用户批准全部候选（含 `$.updated_at` 动态时间规则）后，正式基线已保存，compare 为 9 PASS＋1 PASS_WITH_EXCEPTION，退出码 0，隔离环境已销毁。**目录沿用 `migration_parity` 历史名称，目标是长期维护两套后端的共同契约，不是替换 Python；Java 侧 HTTP 契约对照（compare）与模式切换尚未验收（截至 2026-10-08 仍成立：迁移工作树 `feat/java-dual-backend` 收尾起点为 `a286e331`（dirty），正式切换未执行）。Java 侧的隔离集成矩阵已在冻结版本上整矩阵复跑全绿（见[现阶段收尾与隔离验收](../../docs/delivery/reports/2026-10-08-Java现阶段收尾与隔离验收.md)），但那是 `test_environment.py` 的 IT runner，不是本工具的 HTTP compare。
 
 - [实施总览](../../docs/delivery/plans/2026-09-28-双实现HTTP契约工具实施计划/README.md)
 - [step1 测试先行计划](../../docs/delivery/plans/2026-09-28-双实现HTTP契约工具实施计划/step1-测试先行/README.md)
@@ -160,7 +160,8 @@ tools/migration_parity/prepare_environment.sh status --runtime "$RUN"
 - CI：步骤已加入配置，远端 GitHub Actions 尚未运行。
 - 真实 Python HTTP：顶层 `0035_region_pipeline` 10 份人工 approved 保留；`0036_question_figure_role` 的 10 份已审阅候选另行批准并保存在 `recordings/approved/0036_question_figure_role/`。两次隔离 compare 均为 9 PASS＋1 PASS_WITH_EXCEPTION、0 DIFF／ERROR／SKIP／INCONCLUSIVE；`0036` 的逐用例报告均绑定当前 head，见[续验记录](../../docs/delivery/reports/2026-09-29-阶段0版本与JPA隔离验证记录.md)。
 - **基线已发布，但按当前仓库版本 compare 仍不通（2026-10-08 核对）**：`a35a606c`（2026-10-07）按用户「过期了就用最新的」指示发布了 7 个 scope 共 37 份重录基线（`stage2-query-v1` 9、`stage1-read-v1` 3、`stage2-edit-v1` 4、`stage2-review-read-v1` 17、`stage2-review-quarantine-v1` 1、`stage2-review-unbound-v1` 1、`stage1-rpc-v3` 2），全部 `schema_heads=[0037_model_usage_cost]`；`stage1-rpc-v1/v2` 期望已过期（`$.total` 2 对实际 3），保留为历史、由 `stage1-rpc-v3` 取代，不再发布。**这 37 份是发布记录，不等于当前 HEAD 的 Java parity compare 已通过**：仓库现行 Alembic head 已是 `0038_import_batch_items`（`main` 亦为 `0038`），`fingerprints` 逐字段严格比对且与 target 无关，因此这批基线对现行 head 会再次过期；`compare` 仍未在任何一侧跑通。后续若要 compare 通过，须按既有规则重录候选并**重新人工批准**（新基线不得由执行者自行批准）；本轮不重录、不自行批准。
-- **Java HTTP 未验收（2026-10-08 仍成立）**：既有的 Java 逐 case compare 证据（`stage1-read-v1`／`stage1-rpc-v2`／`stage2-review-*`）都发生在 `0036`／`0037` 时期的基线之上，不能据此宣称当前 HEAD 的 Java parity compare 已通过。
+- **Java HTTP 未验收（2026-10-08 仍成立）**：既有的 Java 逐 case compare 证据（`stage1-read-v1`／`stage1-rpc-v2`／`stage2-review-*`）都发生在 `0036`／`0037` 时期的基线之上，不能据此宣称当前 HEAD 的 Java parity compare 已通过。**注意区分**：Java 侧的隔离集成矩阵（`test_environment.py` 的 IT runner）已在冻结版本上全绿，那是 IT 运行结果，不是本工具的 HTTP 契约 compare。
+- **工具全量测试本机基线（2026-10-08 复核）**：用共享环境（`PY="$(/Users/mac/.local/bin/penv --path)"`）并显式 `TMPDIR=/private/tmp`（避免 macOS 默认临时目录的符号链接触发 `O_NOFOLLOW` 拒绝；这不会设置 `PI_SCRATCH_DIR`）：`TMPDIR=/private/tmp "$PY" -S -m unittest discover -s tools/migration_parity/tests -t .` 在本机为 `Ran 584 tests`、**1 失败 + 1 错误（合计 2 个既有问题）**（`test_test_environment` 的跨进程租约断言期望 `TEST_ENV_LEASE` 实得 `TEST_ENV_IO`；`test_docker_environment` 的 `PI_SCRATCH_DIR` 未设置），与本次文档维护无关。**不声称全量工具绿**；相关收尾子集（`test_closeout_registration` 等 9 个文件）为 `Ran 117 tests … OK`（与先前 113 项检查属不同子集），详见[现阶段收尾与隔离验收](../../docs/delivery/reports/2026-10-08-Java现阶段收尾与隔离验收.md) §7。
 
 ## 当前未验收
 
