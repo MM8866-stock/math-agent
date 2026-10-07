@@ -65,7 +65,9 @@ export function PaperReviewDetail({ paperId }: { paperId: string }) {
   const returnToPaper = useCallback(() => { setSelected(null); setRevision((value) => value + 1) }, [])
   const completed = (result: PaperApprovalResultDto) => {
     if (result.paper_registered) {
-      setNotice(`${result.approved ? `已通过 ${result.approved} 道题，` : ''}试卷已登记，在试卷库可见。`)
+      const repairs = result.regeneration_queued
+        ? `已安排 ${result.regeneration_queued} 道拒绝题重生成，新结果仍需人工复审。` : ''
+      setNotice(`${result.approved ? `已通过 ${result.approved} 道题，` : ''}试卷已登记，在试卷库可见。${repairs}`)
     } else {
       const progress = result.approved || result.regeneration_queued
         ? `已通过 ${result.approved} 道题，已安排 ${result.regeneration_queued} 道拒绝题重生成。` : ''

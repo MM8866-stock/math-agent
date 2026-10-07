@@ -63,7 +63,7 @@ function serve(initial: PaperCandidateDto[], history: PaperCandidateDto[] = []) 
       for (const entry of body.rejected_items) Object.assign(rows.find((item) => item.id === entry.id)!, { regeneration_status: 'queued' })
       return HttpResponse.json({
         approved: body.items.length, regeneration_queued: body.rejected_items.length,
-        paper_registered: rows.some((item) => item.status === 'approved') && rows.every((item) =>
+        paper_registered: rows.length > 0 && rows.every((item) =>
           item.status === 'approved' && item.review_route !== 'provisional' || item.status === 'duplicate'),
       } satisfies PaperApprovalResultDto)
     }),
@@ -227,14 +227,37 @@ describe('按卷审核与拒绝题重生成', () => {
     expect(state.contexts).toHaveLength(0)
   })
 
-  it.each([{ items: [] }, { items: [row(1, { status: 'duplicate' })] }])('没有已批准题时不提供空快照登记', async ({ items }) => {
-    const state = serve(items)
+  it('没有已批准题时不提供空快照登记', async () => {
+    const state = serve([])
     const user = userEvent.setup()
     render(<PaperReviewCenter initialPaperId={PAPER} />)
     await waitFor(() => expect(screen.getByRole('button', { name: '通过试卷' })).toBeEnabled())
     await user.click(screen.getByRole('button', { name: '通过试卷' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('本卷尚无已批准题目，不能登记试卷库。')
     expect(state.writes).toHaveLength(0)
+  })
+
+  it('全部题目已确认关联已有题时也可空快照登记，不重复批准', async () => {
+    const state = serve([row(1, { status: 'duplicate', review_route: 'approved' })])
+    const user = userEvent.setup()
+    render(<PaperReviewCenter initialPaperId={PAPER} />)
+    await waitFor(() => expect(screen.getByRole('button', { name: '通过试卷' })).toBeEnabled())
+    await user.click(screen.getByRole('button', { name: '通过试卷' }))
+    await user.click(await screen.findByRole('button', { name: '确认登记试卷库' }))
+    expect(await screen.findByText('试卷已登记，在试卷库可见。')).toBeVisible()
+    expect(state.writes).toEqual([{ action: 'paper', body: { items: [], rejected_items: [] } }])
+    expect(state.contexts).toHaveLength(0)
+  })
+
+  it('PDF 部分通过已登记时仍显示拒绝题重生成与人工复审提示', async () => {
+    serve([row(1), rejected(2)])
+    server.use(http.post(`${BASE}/reviews/papers/:paper/approve`, () => HttpResponse.json({
+      approved: 1, regeneration_queued: 1, paper_registered: true,
+    } satisfies PaperApprovalResultDto)))
+    const user = userEvent.setup()
+    render(<PaperReviewCenter initialPaperId={PAPER} />)
+    await confirmPaper(user)
+    expect(await screen.findByText(/试卷已登记，在试卷库可见/)).toHaveTextContent('已安排 1 道拒绝题重生成，新结果仍需人工复审。')
   })
 
   it('待复核的暂准题仍提交审核快照，批准后按服务端结果告知登记成功', async () => {

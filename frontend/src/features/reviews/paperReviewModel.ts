@@ -88,7 +88,7 @@ export async function preparePaperApproval(paperId: string, signal: AbortSignal)
       if (snapshot.some((item) => item.regeneration_status === 'queued' || item.regeneration_status === 'running')) {
         throw new PaperReviewProblem('本卷仍有题目正在等待重生成或重生成中，请等待生成完成并人工复审后再登记试卷库。')
       }
-      if (!snapshot.some((item) => item.status === 'approved')) {
+      if (!snapshot.some((item) => item.status === 'approved' || item.status === 'duplicate')) {
         throw new PaperReviewProblem('本卷尚无已批准题目，不能登记试卷库。')
       }
     }
