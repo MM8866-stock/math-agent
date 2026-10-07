@@ -81,19 +81,59 @@ export function ModelServiceSettings({ user }: { user?: CurrentUser }) {
   if (loading) return <section aria-label="正在加载模型服务" className="h-96 animate-pulse rounded-xl bg-slate-200" />
 
   return (
-    <section className="space-y-5">
-      <header><h2 className="text-2xl font-semibold text-slate-950">模型服务</h2><p className="mt-1 text-sm text-slate-600">统一管理模型用途、服务商连接和配置版本。</p></header>
-      {error ? <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p> : null}
-      <div className="grid gap-3 md:grid-cols-2">
-        {providers.map((provider) => <div key={provider.id} className="rounded-xl border border-slate-200 bg-white p-4"><p className="font-medium">{provider.name}</p><p className="mt-1 text-sm text-slate-600">{toProviderView(provider).keyLabel}</p></div>)}
+    <section className="space-y-6">
+      <header>
+        <div className="flex items-center gap-2">
+          <span className="inline-flex items-center rounded-md bg-indigo-50 px-2 py-0.5 text-xs font-medium text-indigo-700 ring-1 ring-inset ring-indigo-700/10">
+            算力与模型管理
+          </span>
+        </div>
+        <h2 className="mt-1 text-2xl font-bold tracking-tight text-slate-900">模型服务</h2>
+        <p className="mt-1 text-sm text-slate-500">统一管理向量、切题与识别模型用途、服务商凭据连接和配置版本。</p>
+      </header>
+      {error ? <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50/80 p-3.5 text-sm text-rose-700 shadow-2xs">{error}</p> : null}
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        {providers.map((provider) => (
+          <div key={provider.id} className="card-elevated rounded-xl border border-slate-200/80 bg-white p-4 transition-all hover:-translate-y-0.5">
+            <div className="flex items-center justify-between">
+              <p className="font-semibold text-slate-900">{provider.name}</p>
+              <span className="size-2 rounded-full bg-emerald-500" title="已配置" />
+            </div>
+            <p className="mt-1.5 font-mono text-xs text-slate-500">{toProviderView(provider).keyLabel}</p>
+          </div>
+        ))}
       </div>
-      <div className="rounded-xl border border-slate-200 bg-white">
-        <nav aria-label="模型设置标签" className="flex overflow-x-auto border-b border-slate-200 p-2">{([['purpose', '题目向量'], ['split', '切题模型'], ['crop', '裁剪模型'], ['provider', '服务商连接'], ['usage', '用量统计'], ['audit', '变更记录']] as const).map(([value, label]) => <button key={value} type="button" onClick={() => setTab(value)} className={`rounded-lg px-4 py-2 text-sm font-medium ${tab === value ? 'bg-slate-950 text-white' : 'text-slate-600'}`}>{label}</button>)}</nav>
-        <div className="p-5">
+      <div className="card-elevated overflow-hidden rounded-2xl border border-slate-200/80 bg-white">
+        <div className="border-b border-slate-200/80 bg-slate-50/50 p-2.5">
+          <nav aria-label="模型设置标签" className="flex gap-1.5 overflow-x-auto">
+            {([
+              ['purpose', '题目向量'],
+              ['split', '切题模型'],
+              ['crop', '裁剪模型'],
+              ['provider', '服务商连接'],
+              ['usage', '用量统计'],
+              ['audit', '变更记录'],
+            ] as const).map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                onClick={() => setTab(value)}
+                className={`rounded-xl px-4 py-2 text-sm font-medium transition-all ${
+                  tab === value
+                    ? 'bg-white text-indigo-600 shadow-xs font-semibold'
+                    : 'text-slate-600 hover:bg-white/60 hover:text-slate-900'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </nav>
+        </div>
+        <div className="p-6">
           {tab === 'purpose' ? <EmbeddingTab purpose={purpose} providers={providers} onRefresh={refresh} /> : null}
           {tab === 'split' ? <ChatBindingPanel purpose="question_split" purposeDto={splitPurpose} providers={providers} copy={SPLIT_COPY} onRefresh={refresh} /> : null}
           {tab === 'crop' ? <CropModelTab purposes={purposes} providers={providers} splitPurpose={splitPurpose} onRefresh={refresh} /> : null}
-          {tab === 'provider' ? <ProviderTab providers={providers} boundProviderIds={boundProviderIds} protectedProviderIds={protectedProviderIds} bindings={allBindings} onRefresh={refresh} /> : null}
+          {tab === 'provider' ? <ProviderTab providers={providers} boundProviderIds={boundProviderIds} protectedProviderIds={protectedProviderIds} onRefresh={refresh} /> : null}
           {tab === 'usage' ? <UsageTab /> : null}
           {tab === 'audit' ? <ModelAuditTab providers={providers} purposes={purposes} /> : null}
         </div>

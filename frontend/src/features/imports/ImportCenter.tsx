@@ -9,6 +9,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { Pagination } from '@/components/Pagination'
+import { TableSkeleton } from '@/components/Skeleton'
 import type { ImportJobDto, ImportListParams, ZjwBatchDto } from '@/lib/api'
 import {
   cancelZjwDiscovery,
@@ -603,31 +604,28 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
         : '提交中'
 
   return (
-    <main className="mx-auto max-w-[1500px] space-y-5 p-4 sm:p-6 lg:p-8">
+    <main className="mx-auto max-w-[1500px] space-y-6 p-4 sm:p-6 lg:p-8">
       <header className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <p className="text-sm font-medium text-slate-500">持续运营工作区</p>
-          <h1 className="mt-1 text-3xl font-semibold tracking-tight text-slate-950">导入中心</h1>
-          <p className="mt-2 text-sm text-slate-600">任务在后台持续执行，可随时查看阶段、取消或重试。</p>
+          <div className="flex items-center gap-2">
+            <span className="inline-flex items-center rounded-md bg-indigo-50 px-2 py-0.5 text-xs font-medium text-indigo-700 ring-1 ring-inset ring-indigo-700/10">
+              数据接入引擎
+            </span>
+          </div>
+          <h1 className="mt-1 text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">导入中心</h1>
+          <p className="mt-1.5 text-sm text-slate-500">
+            监控试卷解析流水线，支持组卷网与本地 PDF 处理、逐阶段审核与重试。
+          </p>
         </div>
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap items-center gap-2.5">
           <BatchList onSelect={openBatch} />
           <Link
             href="/imports/crop-review"
-            className="inline-flex items-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-4 py-2 text-sm font-medium text-blue-700 hover:bg-blue-100"
+            className="inline-flex items-center gap-2 rounded-xl border border-blue-200 bg-blue-50/70 px-3.5 py-2 text-sm font-medium text-blue-700 transition-colors hover:bg-blue-100"
           >
             <Crop aria-hidden="true" className="size-4" />
             裁剪校对演示
           </Link>
-          <button
-            type="button"
-            disabled={controlsDisabled}
-            onClick={() => setNewImportOpen(true)}
-            className="inline-flex items-center gap-2 rounded-lg bg-slate-950 px-4 py-2 text-sm font-medium text-white transition-[background-color,transform] duration-150 ease-out hover:bg-slate-800 active:translate-y-px focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-950 disabled:cursor-not-allowed disabled:opacity-60 motion-reduce:transition-none"
-          >
-            <Plus aria-hidden="true" className="size-4" />
-            新建导入
-          </button>
           <button
             type="button"
             disabled={controlsDisabled}
@@ -637,16 +635,25 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
               // 否则列表刷新会清掉错误提示，页面也没有恢复入口。
               if (batchId && !discovery) setBatchReload((current) => current + 1)
             }}
-            className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 transition-[background-color,border-color,color,transform] duration-150 ease-out hover:bg-slate-50 active:translate-y-px focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-950 disabled:cursor-not-allowed disabled:opacity-60 motion-reduce:transition-none"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 shadow-2xs transition-all hover:bg-slate-50 active:scale-95 disabled:cursor-not-allowed disabled:opacity-60"
           >
-            <RefreshCw aria-hidden="true" className={`size-4 ${refreshing ? 'animate-spin' : ''}`} />
+            <RefreshCw aria-hidden="true" className={`size-3.5 ${refreshing ? 'animate-spin text-indigo-600' : 'text-slate-500'}`} />
             {refreshing ? '刷新中' : '刷新'}
+          </button>
+          <button
+            type="button"
+            disabled={controlsDisabled}
+            onClick={() => setNewImportOpen(true)}
+            className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-slate-900 to-indigo-950 px-4 py-2 text-sm font-medium text-white shadow-sm shadow-slate-900/10 transition-all hover:from-slate-800 hover:to-indigo-900 active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            <Plus aria-hidden="true" className="size-4" />
+            新建导入
           </button>
         </div>
       </header>
 
       {loading && jobs.length === 0 ? (
-        <div aria-label="正在加载导入任务" className="h-80 animate-pulse rounded-xl bg-slate-200" />
+        <TableSkeleton aria-label="正在加载导入任务" rows={6} />
       ) : (
         <>
           <ImportSummary jobs={jobs} />
@@ -667,21 +674,21 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
             }}
           />
           {error ? (
-            <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+            <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50/80 px-4 py-3 text-sm text-rose-700 shadow-2xs">
               {error}
             </p>
           ) : null}
           {success ? (
-            <p role="status" className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-700">
+            <p role="status" className="rounded-xl border border-emerald-200 bg-emerald-50/80 px-4 py-3 text-sm text-emerald-700 shadow-2xs">
               {success}
             </p>
           ) : null}
           {batchResult ? <BatchResultNotice result={batchResult} /> : null}
           {discovery ? <BatchManifest batch={discovery} cancelling={cancellingDiscovery} busy={controlsDisabled || executionBusy || cancellingDiscovery} onCancelDiscovery={() => void cancelDiscovery()} onAction={(action, itemId) => void executeBatch(action, itemId)} onClose={closeBatch} /> : null}
           {duplicatePaper ? (
-            <p className="rounded-lg border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-800">
+            <p className="rounded-xl border border-blue-200 bg-blue-50/80 px-4 py-3 text-sm text-blue-800 shadow-2xs">
               已有试卷：
-              <Link href={`/papers/${duplicatePaper.id}`} className="ml-1 font-medium underline">
+              <Link href={`/papers/${duplicatePaper.id}`} className="ml-1 font-medium underline hover:text-blue-900">
                 {duplicatePaper.title}
               </Link>
             </p>

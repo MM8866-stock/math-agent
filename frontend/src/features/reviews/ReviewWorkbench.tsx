@@ -2,6 +2,7 @@
 
 'use client'
 
+import { Keyboard, X } from 'lucide-react'
 import Link from 'next/link'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
@@ -70,6 +71,7 @@ export function ReviewWorkbench({ initialPaperId = null }: { initialPaperId?: st
   const [paperCheck, setPaperCheck] = useState<PaperCheck | null>(null)
   const [paperSubmitting, setPaperSubmitting] = useState(false)
   const [reopenedJobId, setReopenedJobId] = useState<string | null>(null)
+  const [showKeyboardHelp, setShowKeyboardHelp] = useState(false)
   const selectedIdRef = useRef<string | null>(null)
   const queueRequestRef = useRef(0)
   const contextRequestRef = useRef(0)
@@ -192,6 +194,11 @@ export function ReviewWorkbench({ initialPaperId = null }: { initialPaperId?: st
     const index = items.findIndex((item) => item.id === selectedId)
     if (index < 0 || items.length < 2) return null
     return items[index + 1]?.id || items[0]?.id || null
+  }, [items, selectedId])
+  const prevId = useMemo(() => {
+    const index = items.findIndex((item) => item.id === selectedId)
+    if (index < 0 || items.length < 2) return null
+    return index > 0 ? items[index - 1]?.id : items[items.length - 1]?.id || null
   }, [items, selectedId])
   const selectedItems = useMemo(() => items.filter((item) => selectedIds.has(item.id)), [items, selectedIds])
   const sourceIdentity = `${context?.candidate.id ?? ''}:${context?.candidate.bundle_hash ?? ''}:${context?.candidate.content_hash ?? ''}`
@@ -509,6 +516,51 @@ export function ReviewWorkbench({ initialPaperId = null }: { initialPaperId?: st
     }
   }
 
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      const activeEl = document.activeElement
+      const isInput =
+        activeEl &&
+        (activeEl.tagName === 'INPUT' ||
+          activeEl.tagName === 'TEXTAREA' ||
+          activeEl.tagName === 'SELECT' ||
+          (activeEl as HTMLElement).isContentEditable)
+
+      // Cmd+Enter 或 Ctrl+Enter：快捷保存 / 批准
+      if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+        e.preventDefault()
+        if (dirty) {
+          void save()
+        } else if (!approveBlockedReason && !busy && context) {
+          void approve()
+        }
+        return
+      }
+
+      // 如果在输入框内聚焦，不拦截单键导航与勾选
+      if (isInput) return
+
+      if (e.key === 'j' || e.key === 'J' || e.key === 'ArrowDown') {
+        e.preventDefault()
+        if (nextId) requestMove(nextId)
+      } else if (e.key === 'k' || e.key === 'K' || e.key === 'ArrowUp') {
+        e.preventDefault()
+        if (prevId) requestMove(prevId)
+      } else if (e.key === 'x' || e.key === 'X') {
+        e.preventDefault()
+        if (selectedId) toggleSelected(selectedId)
+      } else if (e.key === '?' || (e.shiftKey && e.key === '/')) {
+        e.preventDefault()
+        setShowKeyboardHelp((prev) => !prev)
+      } else if (e.key === 'Escape' && showKeyboardHelp) {
+        setShowKeyboardHelp(false)
+      }
+    }
+
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [nextId, prevId, selectedId, dirty, approveBlockedReason, busy, context, showKeyboardHelp])
+
   /**
    * 第二次审核里发现裁漏内容时的退回入口。
    *
@@ -705,40 +757,71 @@ export function ReviewWorkbench({ initialPaperId = null }: { initialPaperId?: st
   const paperFilterTitle = items[0]?.paper_title ?? context?.paper.paper_title ?? null
 
   return (
-    <main className="w-full p-4 sm:p-6">
-      <header className="mb-4 flex flex-wrap items-center justify-between gap-3">
+    <main className="w-full p-4 sm:p-6 lg:p-8">
+      <header className="mb-5 flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-semibold text-slate-950">审核中心</h1>
-          <p className="mt-1 text-sm text-slate-600">{selectedId ? '对照原卷核对题目，有误直接在编辑区修改。' : '选择题目或进行批量处理。'}</p>
+          <div className="flex items-center gap-2">
+            <span className="inline-flex items-center rounded-md bg-indigo-50 px-2 py-0.5 text-xs font-medium text-indigo-700 ring-1 ring-inset ring-indigo-700/10">
+              双门禁终审
+            </span>
+          </div>
+          <h1 className="mt-1 text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">审核中心</h1>
+          <p className="mt-1 text-sm text-slate-500">
+            {selectedId ? '对照原卷材料核验题干与公式，修改后实时保存并归档。' : '浏览待审队列或进行整卷批量通过。'}
+          </p>
         </div>
         <div className="flex flex-wrap items-center gap-3">
-          <span className="text-sm text-slate-500">待处理 {pagination.total} 题</span>
-          <button type="button" disabled={!paperId || busy || paperSubmitting || Boolean(paperCheck)} onClick={beginPaper}
-            className="rounded-lg border border-emerald-700 bg-emerald-50 px-3 py-2 text-sm font-medium text-emerald-900 hover:bg-emerald-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700 disabled:cursor-not-allowed disabled:opacity-50">
+          <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-medium text-slate-600 border border-slate-200/60">
+            待处理 {pagination.total} 题
+          </span>
+          <button
+            type="button"
+            aria-label="快捷键帮助"
+            onClick={() => setShowKeyboardHelp((prev) => !prev)}
+            title="按 ? 查看键盘快捷键"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700 shadow-2xs transition-colors hover:bg-slate-50 active:scale-95"
+          >
+            <Keyboard className="size-4 text-slate-500" />
+            <span className="hidden sm:inline">快捷键</span>
+            <kbd className="rounded bg-slate-100 px-1 py-0.5 text-2xs text-slate-500 font-mono">?</kbd>
+          </button>
+          <button
+            type="button"
+            disabled={!paperId || busy || paperSubmitting || Boolean(paperCheck)}
+            onClick={beginPaper}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-sm font-medium text-white shadow-xs transition-all hover:bg-emerald-700 active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
+          >
             本卷全部通过
           </button>
         </div>
       </header>
       {notice ? (
-        <p role="status" className="mb-3 rounded-lg bg-green-50 p-3 text-sm text-green-800">
-          {notice}
-          {reopenedJobId && notice === REOPEN_CROP_DONE ? (
-            <>
-              {' '}
-              <Link href={`/imports/crop-review?job=${encodeURIComponent(reopenedJobId)}`} className="font-medium underline">去第一次裁剪审核</Link>
-            </>
-          ) : null}
-        </p>
+        <div role="status" className="card-elevated mb-4 flex items-center justify-between rounded-xl border border-emerald-200/80 bg-emerald-50/80 p-3.5 text-sm text-emerald-800 shadow-2xs">
+          <div>
+            {notice}
+            {reopenedJobId && notice === REOPEN_CROP_DONE ? (
+              <>
+                {' '}
+                <Link href={`/imports/crop-review?job=${encodeURIComponent(reopenedJobId)}`} className="font-medium underline hover:text-emerald-950">
+                  去第一次裁剪审核
+                </Link>
+              </>
+            ) : null}
+          </div>
+        </div>
       ) : null}
 
-
       {filters.paper_id ? (
-        <p className="mb-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
-          只显示{paperFilterTitle ? `《${paperFilterTitle}》` : '本试卷'}的候选题。
-          <button type="button" className="ml-2 font-medium underline" onClick={() => changeFilters({})}>
+        <div className="card-elevated mb-4 flex items-center justify-between rounded-xl border border-amber-200/80 bg-amber-50/70 px-4 py-2.5 text-sm text-amber-900 shadow-2xs">
+          <span>只显示{paperFilterTitle ? `《${paperFilterTitle}》` : '本试卷'}的候选题。</span>
+          <button
+            type="button"
+            className="rounded-lg bg-white/80 px-2.5 py-1 text-xs font-semibold text-amber-950 shadow-2xs transition-colors hover:bg-white"
+            onClick={() => changeFilters({})}
+          >
             查看全部试卷
           </button>
-        </p>
+        </div>
       ) : null}
       {paperCheck ? (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4">
@@ -899,6 +982,64 @@ export function ReviewWorkbench({ initialPaperId = null }: { initialPaperId?: st
             <p className="mt-3 text-sm text-slate-600">已保留当前编辑内容，未用新结果覆盖。请先复制需要保留的内容；确认移动到下一题将放弃当前草稿，重新打开此题后再核对最新版本。</p>
             <button type="button" onClick={() => { setConflictOpen(false); setSubmissionDisabled(false); moveTo(nextId) }} className="mt-6 w-full rounded-lg bg-slate-950 px-4 py-2 text-sm font-medium text-white">知道了，下一题</button>
           </section>
+        </div>
+      ) : null}
+      {showKeyboardHelp ? (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="keyboard-help-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs animate-in fade-in"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-2">
+                <Keyboard className="size-5 text-indigo-600" />
+                <h3 id="keyboard-help-title" className="text-base font-semibold text-slate-900">
+                  审核中心键盘快捷键
+                </h3>
+              </div>
+              <button
+                type="button"
+                aria-label="关闭快捷键帮助"
+                onClick={() => setShowKeyboardHelp(false)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+              >
+                <X className="size-4" />
+              </button>
+            </div>
+            <div className="mt-4 space-y-3 text-sm text-slate-600">
+              <div className="flex items-center justify-between py-1">
+                <span>下一道题</span>
+                <span className="flex gap-1">
+                  <kbd className="rounded border border-slate-200 bg-slate-100 px-2 py-0.5 font-mono text-xs">J</kbd>
+                  <kbd className="rounded border border-slate-200 bg-slate-100 px-2 py-0.5 font-mono text-xs">↓</kbd>
+                </span>
+              </div>
+              <div className="flex items-center justify-between py-1">
+                <span>上一道题</span>
+                <span className="flex gap-1">
+                  <kbd className="rounded border border-slate-200 bg-slate-100 px-2 py-0.5 font-mono text-xs">K</kbd>
+                  <kbd className="rounded border border-slate-200 bg-slate-100 px-2 py-0.5 font-mono text-xs">↑</kbd>
+                </span>
+              </div>
+              <div className="flex items-center justify-between py-1">
+                <span>勾选 / 取消勾选当前题</span>
+                <kbd className="rounded border border-slate-200 bg-slate-100 px-2 py-0.5 font-mono text-xs">X</kbd>
+              </div>
+              <div className="flex items-center justify-between py-1">
+                <span>快速保存 / 批准当前题</span>
+                <kbd className="rounded border border-slate-200 bg-slate-100 px-2 py-0.5 font-mono text-xs">Cmd / Ctrl + Enter</kbd>
+              </div>
+              <div className="flex items-center justify-between py-1">
+                <span>打开或关闭快捷键帮助</span>
+                <kbd className="rounded border border-slate-200 bg-slate-100 px-2 py-0.5 font-mono text-xs">?</kbd>
+              </div>
+            </div>
+            <p className="mt-4 border-t border-slate-100 pt-3 text-xs text-slate-400">
+              注：在编辑框、下拉框聚焦打字时，单字母快捷键会自动休眠，避免干扰编辑。
+            </p>
+          </div>
         </div>
       ) : null}
     </main>

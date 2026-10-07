@@ -1,22 +1,25 @@
 """裁剪模型（题目定位 / 视觉识别 / 逐题文本识别）设置接口的集成测试。
 
 三个裁剪用途与切题模型同为对话补全用途：共用同一套参数契约与启用路径，只是
-各自独立编号、独立启停。这里覆盖列表、建草稿、探测方式与启用隔离。
+各自独立编号、独立启停。这里覆盖列表、建草稿、探测方式、启用隔离，以及已测试
+或曾启用的配置反复 A → B → A 切换（含并发切换与重复请求）。
 """
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import datetime, timezone
 
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.api.dependencies import Identity, UserRole
 from app.clients.embedding_constants import QUESTION_EMBEDDING_PURPOSE
 from app.clients.split_constants import (
+    CHAT_PURPOSES,
     LAYOUT_PURPOSE,
     QUESTION_SPLIT_PURPOSE,
     TEXT_PURPOSE,
@@ -25,18 +28,23 @@ from app.clients.split_constants import (
 from app.config import settings
 from app.database import get_async_session
 from app.models import (
+    AuditEvent,
+    EmbeddingRebuildJob,
     ModelBinding,
     ModelBindingStatus,
     ModelProvider,
     ModelProviderModel,
     ModelProviderRevision,
 )
+from app.services.imports.llm_question_split import require_active_split_model
+from app.services.imports.recognition import _resolve_binding
 from app.services.secrets import encrypt_secret
 from app.services.settings import model_bindings
 from app.services.settings.model_providers import (
     ProviderConnectionProbe,
     _resolve_probe_target,
 )
+from app.utils.errors import BusinessError, ErrorCode
 from app.utils.security import create_jwt_token
 from tests.conftest import TestSessionLocal
 
@@ -505,3 +513,549 @@ async def test_failed_key_replacement_returns_persisted_version(http_client, pro
     assert response.json()["error"]["details"]["version"] == stored.version
     assert stored.version > provider.version
     assert "sk-new-secret-123" not in response.text
+
+
+# ---------------------------------------------------------------------------
+# 反复切换：已测试（ready）与曾启用（retired）的配置都能再次成为当前配置。
+# ---------------------------------------------------------------------------
+
+CHAT_SWITCH_PURPOSES = [
+    QUESTION_SPLIT_PURPOSE,
+    LAYOUT_PURPOSE,
+    VISION_PURPOSE,
+    TEXT_PURPOSE,
+]
+PURPOSE_IMAGES = {
+    QUESTION_SPLIT_PURPOSE: False,
+    LAYOUT_PURPOSE: True,
+    VISION_PURPOSE: True,
+    TEXT_PURPOSE: False,
+}
+ACTIVATE_URL = "/api/v1/settings/model-bindings/{binding_id}/activate"
+DEACTIVATE_URL = "/api/v1/settings/model-bindings/{binding_id}/deactivate"
+
+
+async def _activate(http_client, binding, *, version: int | None = None):
+    return await http_client.post(
+        ACTIVATE_URL.format(binding_id=binding.id),
+        headers=_headers(),
+        json={"version": binding.config_version if version is None else version},
+    )
+
+
+async def _binding_rows(binding_ids: list[uuid.UUID]) -> dict[uuid.UUID, dict]:
+    """用独立会话重读配置行，避免复用测试会话里可能过期的缓存对象。"""
+
+    async with TestSessionLocal() as session:
+        rows = (
+            await session.scalars(
+                select(ModelBinding).where(ModelBinding.id.in_(binding_ids))
+            )
+        ).all()
+        return {
+            row.id: {
+                "status": row.status,
+                "is_enabled": row.is_enabled,
+                "config_version": row.config_version,
+                "model_name": row.model_name,
+                "parameters": dict(row.parameters or {}),
+                "created_at": row.created_at,
+                "effective_at": row.effective_at,
+            }
+            for row in rows
+        }
+
+
+async def _activated_events(binding_id: uuid.UUID) -> list[dict]:
+    async with TestSessionLocal() as session:
+        rows = (
+            await session.scalars(
+                select(AuditEvent)
+                .where(
+                    AuditEvent.entity_id == binding_id,
+                    AuditEvent.action == "model_binding.activated",
+                )
+                .order_by(AuditEvent.created_at, AuditEvent.id)
+            )
+        ).all()
+        return [
+            {"changes": dict(row.changes or {}), "evidence": dict(row.evidence or {})}
+            for row in rows
+        ]
+
+
+async def _purpose_version_count(purpose: str) -> int:
+    async with TestSessionLocal() as session:
+        return (
+            await session.scalar(
+                select(func.count(ModelBinding.id)).where(
+                    ModelBinding.purpose == purpose
+                )
+            )
+        ) or 0
+
+
+async def _active_count(purpose: str) -> int:
+    async with TestSessionLocal() as session:
+        return (
+            await session.scalar(
+                select(func.count(ModelBinding.id)).where(
+                    ModelBinding.purpose == purpose,
+                    ModelBinding.status == ModelBindingStatus.active,
+                )
+            )
+        ) or 0
+
+
+async def _runtime_binding_id(purpose: str) -> str | None:
+    """运行时实际选中的配置：切题额外经过「新建导入前」的可用性检查。"""
+
+    async with TestSessionLocal() as session:
+        if purpose == QUESTION_SPLIT_PURPOSE:
+            await require_active_split_model(session)
+        resolved, _reason = await _resolve_binding(
+            session, purpose, images=PURPOSE_IMAGES[purpose]
+        )
+    return None if resolved is None else str(resolved["binding_id"])
+
+
+async def _activate_in_own_session(binding_id: uuid.UUID, version: int):
+    async with TestSessionLocal() as session:
+        return await model_bindings.activate_chat_binding(
+            session, binding_id=binding_id, expected_version=version, actor=ADMIN
+        )
+
+
+async def _set_enabled_in_own_session(
+    binding_id: uuid.UUID, version: int, *, enabled: bool
+):
+    async with TestSessionLocal() as session:
+        return await model_bindings.set_model_binding_enabled(
+            session,
+            binding_id=binding_id,
+            expected_version=version,
+            enabled=enabled,
+            actor=ADMIN,
+        )
+
+
+@pytest.mark.parametrize("purpose", CHAT_SWITCH_PURPOSES)
+async def test_chat_binding_switches_back_to_a_retired_version(
+    http_client, db_session, provider, purpose
+):
+    """A → B → A：同一批配置反复切换，不新增版本、不改变配置身份。"""
+
+    first = await _seed_binding(
+        db_session,
+        provider,
+        purpose=purpose,
+        status=ModelBindingStatus.active,
+        config_version=1,
+    )
+    second = await _seed_binding(
+        db_session,
+        provider,
+        purpose=purpose,
+        status=ModelBindingStatus.ready,
+        config_version=2,
+    )
+    before = await _binding_rows([first.id, second.id])
+
+    switched = await _activate(http_client, second)
+    assert switched.status_code == 202
+    assert switched.json() == {
+        "binding_id": str(second.id),
+        "activated": True,
+        "rebuild": None,
+    }
+    rows = await _binding_rows([first.id, second.id])
+    assert rows[second.id]["status"] is ModelBindingStatus.active
+    assert rows[second.id]["is_enabled"] is True
+    assert rows[first.id]["status"] is ModelBindingStatus.retired
+    assert await _runtime_binding_id(purpose) == str(second.id)
+
+    switched_back = await _activate(http_client, first)
+    assert switched_back.status_code == 202
+    rows = await _binding_rows([first.id, second.id])
+    assert rows[first.id]["status"] is ModelBindingStatus.active
+    assert rows[first.id]["is_enabled"] is True
+    assert rows[second.id]["status"] is ModelBindingStatus.retired
+    # 切回来之后运行时真的用 A：切题走导入前检查，裁剪走用途解析。
+    assert await _runtime_binding_id(purpose) == str(first.id)
+
+    # 配置身份不变：没有新版本，参数、模型名与创建时间也不被改写。
+    assert await _purpose_version_count(purpose) == 2
+    assert await _active_count(purpose) == 1
+    for binding_id in (first.id, second.id):
+        assert rows[binding_id]["config_version"] == before[binding_id]["config_version"]
+        assert rows[binding_id]["parameters"] == before[binding_id]["parameters"]
+        assert rows[binding_id]["model_name"] == before[binding_id]["model_name"]
+        assert rows[binding_id]["created_at"] == before[binding_id]["created_at"]
+    # 变更记录写明真实原状态：第二次切换的原状态是「已停用」。
+    events = await _activated_events(first.id)
+    assert events[-1]["changes"] == {"status": {"old": "retired", "new": "active"}}
+
+
+async def test_switching_back_re_enables_a_paused_binding(
+    http_client, db_session, provider
+):
+    """A 停用 → 启用 B → 再启用 A：A 必须真正恢复可用，而不只是改回 status。"""
+
+    first = await _seed_binding(
+        db_session,
+        provider,
+        purpose=LAYOUT_PURPOSE,
+        status=ModelBindingStatus.active,
+        config_version=1,
+    )
+    second = await _seed_binding(
+        db_session,
+        provider,
+        purpose=LAYOUT_PURPOSE,
+        status=ModelBindingStatus.ready,
+        config_version=2,
+    )
+
+    paused = await http_client.post(
+        DEACTIVATE_URL.format(binding_id=first.id),
+        headers=_headers(),
+        json={"version": 1},
+    )
+    assert paused.status_code == 200
+    assert paused.json()["enabled"] is False
+    assert await _runtime_binding_id(LAYOUT_PURPOSE) is None
+
+    assert (await _activate(http_client, second)).status_code == 202
+    rows = await _binding_rows([first.id, second.id])
+    assert rows[first.id]["status"] is ModelBindingStatus.retired
+    # 停用标记跟着配置走：切走不会顺手把它恢复。
+    assert rows[first.id]["is_enabled"] is False
+
+    assert (await _activate(http_client, first)).status_code == 202
+    rows = await _binding_rows([first.id, second.id])
+    assert rows[first.id]["status"] is ModelBindingStatus.active
+    assert rows[first.id]["is_enabled"] is True
+    assert rows[second.id]["status"] is ModelBindingStatus.retired
+    assert await _runtime_binding_id(LAYOUT_PURPOSE) == str(first.id)
+    events = await _activated_events(first.id)
+    assert events[-1]["changes"] == {
+        "status": {"old": "retired", "new": "active"},
+        "is_enabled": {"old": False, "new": True},
+    }
+
+
+async def test_activating_the_current_binding_twice_has_no_extra_side_effect(
+    http_client, db_session, provider
+):
+    """已是当前且启用的重复请求按成功处理，不再产生切换副作用。"""
+
+    first = await _seed_binding(
+        db_session,
+        provider,
+        purpose=QUESTION_SPLIT_PURPOSE,
+        status=ModelBindingStatus.active,
+        config_version=1,
+    )
+    second = await _seed_binding(
+        db_session,
+        provider,
+        purpose=QUESTION_SPLIT_PURPOSE,
+        status=ModelBindingStatus.ready,
+        config_version=2,
+    )
+
+    assert (await _activate(http_client, second)).status_code == 202
+    first_rows = await _binding_rows([first.id, second.id])
+    first_events = await _activated_events(second.id)
+    assert len(first_events) == 1
+
+    repeated = await _activate(http_client, second)
+    assert repeated.status_code == 202
+    assert repeated.json() == {
+        "binding_id": str(second.id),
+        "activated": True,
+        "rebuild": None,
+    }
+    second_rows = await _binding_rows([first.id, second.id])
+    assert second_rows[second.id]["status"] is ModelBindingStatus.active
+    assert second_rows[second.id]["is_enabled"] is True
+    # 不重复写审计，也不刷新生效时间；原当前配置保持已停用。
+    assert await _activated_events(second.id) == first_events
+    assert (
+        second_rows[second.id]["effective_at"] == first_rows[second.id]["effective_at"]
+    )
+    assert second_rows[first.id]["status"] is ModelBindingStatus.retired
+
+
+async def test_chat_activation_is_isolated_per_purpose(
+    http_client, db_session, provider
+):
+    """切换只影响本用途：其他裁剪用途与题目向量配置都不变。"""
+
+    embedding_active = await _seed_binding(
+        db_session,
+        provider,
+        purpose=QUESTION_EMBEDDING_PURPOSE,
+        status=ModelBindingStatus.active,
+        config_version=1,
+    )
+    layout_active = await _seed_binding(
+        db_session,
+        provider,
+        purpose=LAYOUT_PURPOSE,
+        status=ModelBindingStatus.active,
+        config_version=1,
+    )
+    layout_ready = await _seed_binding(
+        db_session,
+        provider,
+        purpose=LAYOUT_PURPOSE,
+        status=ModelBindingStatus.ready,
+        config_version=2,
+    )
+    vision_active = await _seed_binding(
+        db_session,
+        provider,
+        purpose=VISION_PURPOSE,
+        status=ModelBindingStatus.active,
+        config_version=1,
+    )
+    text_active = await _seed_binding(
+        db_session,
+        provider,
+        purpose=TEXT_PURPOSE,
+        status=ModelBindingStatus.active,
+        config_version=1,
+    )
+    async with TestSessionLocal() as session:
+        paused_vision = await session.get(ModelBinding, vision_active.id)
+        paused_vision.is_enabled = False
+        await session.commit()
+
+    assert (await _activate(http_client, layout_ready)).status_code == 202
+
+    rows = await _binding_rows(
+        [
+            embedding_active.id,
+            layout_active.id,
+            layout_ready.id,
+            vision_active.id,
+            text_active.id,
+        ]
+    )
+    assert rows[layout_ready.id]["status"] is ModelBindingStatus.active
+    assert rows[layout_active.id]["status"] is ModelBindingStatus.retired
+    # 其他裁剪用途的状态与启用标记都不动。
+    assert rows[text_active.id]["status"] is ModelBindingStatus.active
+    assert rows[text_active.id]["is_enabled"] is True
+    assert rows[vision_active.id]["status"] is ModelBindingStatus.active
+    assert rows[vision_active.id]["is_enabled"] is False
+    # 题目向量配置既不换状态，也不触发任何重建任务。
+    assert rows[embedding_active.id]["status"] is ModelBindingStatus.active
+    assert rows[embedding_active.id]["is_enabled"] is True
+    assert rows[embedding_active.id]["config_version"] == 1
+    async with TestSessionLocal() as session:
+        assert (await session.scalar(select(func.count(EmbeddingRebuildJob.id)))) == 0
+    for purpose in CHAT_SWITCH_PURPOSES:
+        assert await _active_count(purpose) <= 1
+    assert await _active_count(LAYOUT_PURPOSE) == 1
+
+
+@pytest.mark.parametrize(
+    "status", [ModelBindingStatus.draft, ModelBindingStatus.failed]
+)
+async def test_activation_rejects_unfinished_bindings(
+    http_client, db_session, provider, status
+):
+    """草稿与失败配置必须先测试通过，不能绕过首次测试直接启用。"""
+
+    binding = await _seed_binding(
+        db_session,
+        provider,
+        purpose=LAYOUT_PURPOSE,
+        status=status,
+        config_version=1,
+    )
+
+    response = await _activate(http_client, binding)
+
+    assert response.status_code == 409
+    error = response.json()["error"]
+    assert error["code"] == "VERSION_CONFLICT"
+    assert error["details"]["current_status"] == status.value
+    rows = await _binding_rows([binding.id])
+    assert rows[binding.id]["status"] is status
+    # 行本身没有被改动：状态仍是未测试通过的原状态。
+
+
+async def test_activation_rejects_a_stale_config_version(
+    http_client, db_session, provider
+):
+    binding = await _seed_binding(
+        db_session,
+        provider,
+        purpose=VISION_PURPOSE,
+        status=ModelBindingStatus.ready,
+        config_version=3,
+    )
+
+    response = await _activate(http_client, binding, version=2)
+
+    assert response.status_code == 409
+    error = response.json()["error"]
+    assert error["code"] == "VERSION_CONFLICT"
+    assert error["details"]["current_version"] == 3
+    rows = await _binding_rows([binding.id])
+    assert rows[binding.id]["status"] is ModelBindingStatus.ready
+
+
+async def test_activation_service_keeps_embedding_purpose_on_the_rebuild_path(
+    db_session, provider
+):
+    """服务层只接受对话补全用途：向量配置必须继续走重建流程。"""
+
+    binding = await _seed_binding(
+        db_session,
+        provider,
+        purpose=QUESTION_EMBEDDING_PURPOSE,
+        status=ModelBindingStatus.ready,
+        config_version=1,
+    )
+
+    with pytest.raises(BusinessError) as exc_info:
+        await model_bindings.activate_chat_binding(
+            db_session,
+            binding_id=binding.id,
+            expected_version=1,
+            actor=ADMIN,
+        )
+
+    assert exc_info.value.code == ErrorCode.VERSION_CONFLICT
+    assert exc_info.value.details == {"purpose": QUESTION_EMBEDDING_PURPOSE}
+    rows = await _binding_rows([binding.id])
+    assert rows[binding.id]["status"] is ModelBindingStatus.ready
+
+
+async def test_concurrent_switches_in_one_purpose_keep_one_active(
+    db_session, provider
+):
+    """同用途并发切换必须串行化：不死锁，也不撞上「每用途只有一个当前配置」唯一索引。"""
+
+    first = await _seed_binding(
+        db_session,
+        provider,
+        purpose=LAYOUT_PURPOSE,
+        status=ModelBindingStatus.active,
+        config_version=1,
+    )
+    second = await _seed_binding(
+        db_session,
+        provider,
+        purpose=LAYOUT_PURPOSE,
+        status=ModelBindingStatus.ready,
+        config_version=2,
+    )
+    third = await _seed_binding(
+        db_session,
+        provider,
+        purpose=LAYOUT_PURPOSE,
+        status=ModelBindingStatus.ready,
+        config_version=3,
+    )
+
+    results = await asyncio.gather(
+        _activate_in_own_session(second.id, 2),
+        _activate_in_own_session(third.id, 3),
+        return_exceptions=True,
+    )
+
+    failures = [result for result in results if isinstance(result, BaseException)]
+    assert failures == []
+    rows = await _binding_rows([first.id, second.id, third.id])
+    assert rows[first.id]["status"] is ModelBindingStatus.retired
+    switched = {
+        second.id: rows[second.id]["status"],
+        third.id: rows[third.id]["status"],
+    }
+    assert sorted(status.value for status in switched.values()) == [
+        "active",
+        "retired",
+    ]
+    winner = next(
+        binding_id
+        for binding_id, status in switched.items()
+        if status is ModelBindingStatus.active
+    )
+    assert rows[winner]["is_enabled"] is True
+    assert await _active_count(LAYOUT_PURPOSE) == 1
+
+
+async def test_concurrent_duplicate_activation_stays_idempotent(db_session, provider):
+    """同一个目标的并发重复请求都成功，且只发生一次真正的切换。"""
+
+    first = await _seed_binding(
+        db_session,
+        provider,
+        purpose=QUESTION_SPLIT_PURPOSE,
+        status=ModelBindingStatus.active,
+        config_version=1,
+    )
+    second = await _seed_binding(
+        db_session,
+        provider,
+        purpose=QUESTION_SPLIT_PURPOSE,
+        status=ModelBindingStatus.ready,
+        config_version=2,
+    )
+
+    results = await asyncio.gather(
+        _activate_in_own_session(second.id, 2),
+        _activate_in_own_session(second.id, 2),
+        return_exceptions=True,
+    )
+
+    failures = [result for result in results if isinstance(result, BaseException)]
+    assert failures == []
+    rows = await _binding_rows([first.id, second.id])
+    assert rows[second.id]["status"] is ModelBindingStatus.active
+    assert rows[second.id]["is_enabled"] is True
+    assert rows[first.id]["status"] is ModelBindingStatus.retired
+    assert await _active_count(QUESTION_SPLIT_PURPOSE) == 1
+    assert len(await _activated_events(second.id)) == 1
+
+
+async def test_concurrent_pause_and_switch_leave_a_consistent_state(
+    db_session, provider
+):
+    """停用当前配置与切换同时发生：最终仍是一个当前配置、原配置已停用。"""
+
+    first = await _seed_binding(
+        db_session,
+        provider,
+        purpose=LAYOUT_PURPOSE,
+        status=ModelBindingStatus.active,
+        config_version=1,
+    )
+    second = await _seed_binding(
+        db_session,
+        provider,
+        purpose=LAYOUT_PURPOSE,
+        status=ModelBindingStatus.ready,
+        config_version=2,
+    )
+
+    results = await asyncio.gather(
+        _set_enabled_in_own_session(first.id, 1, enabled=False),
+        _activate_in_own_session(second.id, 2),
+        return_exceptions=True,
+    )
+
+    # 后执行的一方会看到对方的结果：停用可能因「已不是当前配置」被拒绝，这是预期行为。
+    for failure in (result for result in results if isinstance(result, BaseException)):
+        assert isinstance(failure, BusinessError)
+        assert failure.code == ErrorCode.VERSION_CONFLICT
+    rows = await _binding_rows([first.id, second.id])
+    assert rows[second.id]["status"] is ModelBindingStatus.active
+    assert rows[second.id]["is_enabled"] is True
+    assert rows[first.id]["status"] is ModelBindingStatus.retired
+    assert await _active_count(LAYOUT_PURPOSE) == 1

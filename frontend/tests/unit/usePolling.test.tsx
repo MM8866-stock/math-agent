@@ -122,4 +122,27 @@ describe('usePolling', () => {
     })
     expect(tick).toHaveBeenCalledTimes(1)
   })
+
+  it('skips ticks while offline and resumes immediately when online', async () => {
+    let isOnline = true
+    Object.defineProperty(navigator, 'onLine', {
+      configurable: true,
+      get: () => isOnline,
+    })
+    const tick = vi.fn(async () => true)
+    renderHook(() => usePolling(true, tick, { intervalMs: 1000 }))
+
+    isOnline = false
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000)
+    })
+    expect(tick).not.toHaveBeenCalled()
+
+    isOnline = true
+    window.dispatchEvent(new Event('online'))
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(tick).toHaveBeenCalledTimes(1)
+  })
 })

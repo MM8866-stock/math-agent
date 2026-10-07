@@ -2,16 +2,20 @@
 
 'use client'
 
+import { FileText, Plus, Search, Trash2 } from 'lucide-react'
 import Link from 'next/link'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { ConfirmDialog } from '@/components/ConfirmDialog'
+import { FloatingBatchBar } from '@/components/FloatingBatchBar'
 import { Pagination } from '@/components/Pagination'
+import { CardGridSkeleton } from '@/components/Skeleton'
 import type { PaperDeletionResultDto, PaperDto } from '@/lib/api'
 import { deletePapers, listPapers } from '@/lib/api'
 import { useCurrentUser } from '@/lib/auth/useCurrentUser'
 import { describeErrorCode, toErrorView } from '@/lib/view-models/errors'
 import { toPaperView } from '@/lib/view-models/papers'
+
 
 
 // 删除失败时优先给出可行动的原因；未登记的错误码回落到全局文案。
@@ -132,23 +136,39 @@ export function PaperLibrary() {
   }
 
   return (
-    <main className="mx-auto max-w-7xl space-y-5 p-4 sm:p-6 lg:p-8">
+    <main className="mx-auto max-w-7xl space-y-6 p-4 sm:p-6 lg:p-8">
       <header className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-3xl font-semibold text-slate-950">试卷库</h1>
-          <p className="mt-2 text-sm text-slate-600">管理整张试卷的信息、题目关系和历史处理结果。</p>
+          <div className="flex items-center gap-2">
+            <span className="inline-flex items-center rounded-md bg-indigo-50 px-2 py-0.5 text-xs font-medium text-indigo-700 ring-1 ring-inset ring-indigo-700/10">
+              试卷资产
+            </span>
+          </div>
+          <h1 className="mt-1 text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">试卷库</h1>
+          <p className="mt-1.5 text-sm text-slate-500">
+            集中管理试卷元数据、题目归属与版本快照。
+          </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2.5">
           {isAdmin ? (
             <button
               type="button"
               onClick={toggleSelectionMode}
-              className={`rounded-lg border px-4 py-2 text-sm font-medium ${selecting ? 'border-slate-400 bg-slate-100 text-slate-900' : 'border-slate-300 text-slate-700 hover:border-slate-400'}`}
+              className={`inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-sm font-medium transition-all ${
+                selecting
+                  ? 'border-indigo-300 bg-indigo-50 text-indigo-700'
+                  : 'border-slate-300 bg-white text-slate-700 shadow-2xs hover:bg-slate-50'
+              }`}
             >
+              <Trash2 className="size-4" />
               {selecting ? '退出批量删除' : '批量删除'}
             </button>
           ) : null}
-          <Link href="/imports" className="rounded-lg bg-slate-950 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800">
+          <Link
+            href="/imports"
+            className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-slate-900 to-indigo-950 px-4 py-2 text-sm font-medium text-white shadow-sm transition-all hover:from-slate-800 hover:to-indigo-900 active:scale-95"
+          >
+            <Plus className="size-4" />
             新建导入
           </Link>
         </div>
@@ -159,31 +179,38 @@ export function PaperLibrary() {
           event.preventDefault()
           void search()
         }}
-        className="flex gap-2 rounded-xl border border-slate-200 bg-white p-4"
+        className="card-elevated flex gap-2.5 rounded-xl border border-slate-200/80 bg-white p-3.5"
       >
         <label className="sr-only" htmlFor="paper-search">搜索试卷</label>
-        <input
-          id="paper-search"
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-          placeholder="搜索试卷标题、来源标题或文件名"
-          className="min-w-0 flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm"
-        />
-        <button type="submit" disabled={searching} className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium disabled:opacity-50">
+        <div className="relative min-w-0 flex-1">
+          <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-slate-400" />
+          <input
+            id="paper-search"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder="搜索试卷标题、来源标题或文件名"
+            className="w-full rounded-lg border border-slate-300 bg-slate-50/50 py-2 pl-9 pr-3 text-sm text-slate-900 outline-none transition-colors placeholder:text-slate-400 focus:border-indigo-500 focus:bg-white focus:ring-2 focus:ring-indigo-500/20"
+          />
+        </div>
+        <button
+          type="submit"
+          disabled={searching}
+          className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white shadow-xs transition-all hover:bg-slate-800 active:scale-95 disabled:opacity-50"
+        >
           {searching ? '搜索中' : '搜索'}
         </button>
       </form>
 
       {selecting ? (
-        <section aria-label="批量删除操作" className="flex flex-wrap items-center gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3">
-          <p className="text-sm font-medium text-red-900">
+        <section aria-label="批量删除操作" className="card-elevated flex flex-wrap items-center gap-3 rounded-xl border border-rose-200/80 bg-rose-50/70 p-4">
+          <p className="text-sm font-medium text-rose-900">
             已选 {selectedIds.length} / 本页 {papers.length} 张
           </p>
           <button
             type="button"
             onClick={toggleSelectAllOnPage}
             disabled={!papers.length || deleting}
-            className="rounded-lg border border-red-300 bg-white px-3 py-1.5 text-sm font-medium text-red-800 disabled:opacity-50"
+            className="rounded-lg border border-rose-300 bg-white px-3 py-1.5 text-sm font-medium text-rose-800 shadow-2xs hover:bg-rose-50 disabled:opacity-50"
           >
             {allOnPageSelected ? '取消全选' : '全选本页'}
           </button>
@@ -191,7 +218,7 @@ export function PaperLibrary() {
             type="button"
             onClick={() => setSelectedIds([])}
             disabled={!selectedIds.length || deleting}
-            className="rounded-lg border border-red-300 bg-white px-3 py-1.5 text-sm font-medium text-red-800 disabled:opacity-50"
+            className="rounded-lg border border-rose-300 bg-white px-3 py-1.5 text-sm font-medium text-rose-800 shadow-2xs hover:bg-rose-50 disabled:opacity-50"
           >
             清空选择
           </button>
@@ -199,19 +226,20 @@ export function PaperLibrary() {
             type="button"
             onClick={() => setConfirming(true)}
             disabled={!selectedIds.length || deleting}
-            className="ml-auto rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-700 disabled:opacity-50"
+            className="ml-auto inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-4 py-2 text-sm font-medium text-white shadow-xs transition-all hover:bg-rose-700 active:scale-95 disabled:opacity-50"
           >
+            <Trash2 className="size-3.5" />
             {deleting ? '删除中' : `删除所选（${selectedIds.length}）`}
           </button>
         </section>
       ) : null}
 
-      {error ? <p role="alert" className="rounded-lg bg-red-50 px-4 py-3 text-sm text-red-700">{error}</p> : null}
+      {error ? <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50/80 px-4 py-3 text-sm text-rose-700 shadow-2xs">{error}</p> : null}
       {outcome ? (
         <section
           role="status"
           aria-label="删除结果"
-          className={`rounded-lg px-4 py-3 text-sm ${outcome.failures.length ? 'bg-amber-50 text-amber-900' : 'bg-emerald-50 text-emerald-800'}`}
+          className={`rounded-xl border px-4 py-3 text-sm shadow-2xs ${outcome.failures.length ? 'border-amber-200 bg-amber-50/80 text-amber-900' : 'border-emerald-200 bg-emerald-50/80 text-emerald-800'}`}
         >
           <p className="font-medium">已删除 {outcome.deleted} 张试卷。</p>
           {outcome.failures.length ? (
@@ -228,13 +256,14 @@ export function PaperLibrary() {
       ) : null}
 
       {loading ? (
-        <div aria-label="正在加载试卷" className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-          {[0, 1, 2].map((item) => <div key={item} className="h-36 animate-pulse rounded-xl bg-slate-200" />)}
-        </div>
+        <CardGridSkeleton aria-label="正在加载试卷" count={6} />
       ) : papers.length === 0 ? (
-        <section className="rounded-xl border border-dashed border-slate-300 bg-white px-6 py-16 text-center">
-          <h2 className="text-lg font-semibold text-slate-950">还没有试卷</h2>
-          <p className="mt-2 text-sm text-slate-500">导入完成后，试卷会显示在这里。</p>
+        <section className="card-elevated rounded-2xl border border-dashed border-slate-300 bg-white px-6 py-16 text-center">
+          <div className="mx-auto flex size-12 items-center justify-center rounded-xl bg-slate-100 text-slate-400">
+            <FileText className="size-6" />
+          </div>
+          <h2 className="mt-3 text-lg font-semibold text-slate-900">还没有试卷</h2>
+          <p className="mt-1 text-sm text-slate-500">在导入中心提交解析任务后，完成的试卷会收录在这里。</p>
         </section>
       ) : (
         <section aria-label="试卷列表" className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
@@ -242,17 +271,36 @@ export function PaperLibrary() {
             const view = toPaperView(paper)
             const body = (
               <>
-                <h2 className="font-semibold text-slate-950">{view.title}</h2>
-                <div className="mt-3 flex flex-wrap gap-2 text-xs text-slate-500">
-                  <span>{view.sourceProviderLabel}</span>
-                  {view.sourceLabel ? <span>{view.sourceLabel}</span> : null}
-                  <span>{view.questionCountLabel}</span>
+                <div className="flex items-start gap-3">
+                  <div className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-indigo-50 text-indigo-600">
+                    <FileText className="size-5" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <h2 className="font-semibold text-slate-900 line-clamp-2 leading-snug">{view.title}</h2>
+                  </div>
+                </div>
+                <div className="mt-4 flex flex-wrap items-center gap-1.5 text-xs">
+                  <span className="rounded-md bg-slate-100 px-2 py-0.5 font-medium text-slate-600">
+                    {view.sourceProviderLabel}
+                  </span>
+                  {view.sourceLabel ? (
+                    <span className="rounded-md bg-slate-100 px-2 py-0.5 text-slate-600">
+                      {view.sourceLabel}
+                    </span>
+                  ) : null}
+                  <span className="ml-auto rounded-md bg-indigo-50 px-2 py-0.5 font-medium text-indigo-700">
+                    {view.questionCountLabel}
+                  </span>
                 </div>
               </>
             )
             if (!selecting) {
               return (
-                <Link key={view.id} href={`/papers/${view.id}`} className="rounded-xl border border-slate-200 bg-white p-5 hover:border-slate-400 hover:shadow-sm">
+                <Link
+                  key={view.id}
+                  href={`/papers/${view.id}`}
+                  className="card-elevated group rounded-xl border border-slate-200/80 bg-white p-5 transition-all duration-200 hover:-translate-y-0.5 hover:border-indigo-200 hover:shadow-md"
+                >
                   {body}
                 </Link>
               )
@@ -261,13 +309,17 @@ export function PaperLibrary() {
             return (
               <label
                 key={view.id}
-                className={`flex cursor-pointer items-start gap-3 rounded-xl border bg-white p-5 ${isSelected ? 'border-red-400 ring-1 ring-red-200' : 'border-slate-200 hover:border-slate-400'}`}
+                className={`card-elevated flex cursor-pointer items-start gap-3 rounded-xl border p-5 transition-all ${
+                  isSelected
+                    ? 'border-rose-400 bg-rose-50/20 ring-2 ring-rose-200/50'
+                    : 'border-slate-200/80 bg-white hover:border-slate-300'
+                }`}
               >
                 <input
                   type="checkbox"
                   checked={isSelected}
                   onChange={() => toggleSelection(view.id)}
-                  className="mt-1 size-4 shrink-0"
+                  className="mt-1 size-4 shrink-0 rounded border-slate-300 text-rose-600 focus:ring-rose-500"
                   aria-label={`选择试卷 ${view.title}`}
                 />
                 <span className="min-w-0 flex-1">{body}</span>
@@ -295,6 +347,24 @@ export function PaperLibrary() {
         onCancel={() => setConfirming(false)}
         onConfirm={removeSelected}
       />
+
+      <FloatingBatchBar
+        selectedCount={selectedIds.length}
+        itemLabel="张试卷"
+        onClearSelection={() => setSelectedIds([])}
+        disabled={deleting}
+      >
+        <button
+          type="button"
+          aria-label="悬浮删除所选"
+          disabled={!selectedIds.length || deleting}
+          onClick={() => setConfirming(true)}
+          className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-xs transition-all hover:bg-rose-500 active:scale-95 disabled:opacity-50"
+        >
+          <Trash2 className="size-3.5" />
+          <span>{deleting ? '删除中...' : '删除试卷'}</span>
+        </button>
+      </FloatingBatchBar>
     </main>
   )
 }
