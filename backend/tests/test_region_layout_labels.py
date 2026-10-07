@@ -1,5 +1,6 @@
 """question-block-labels-v3 与 question-regions-v2 的纯校验。"""
 
+from types import SimpleNamespace
 import pytest
 
 from app.services.imports.layout_evidence import recompute_effective_regions
@@ -245,7 +246,7 @@ def test_mineru_image_failure_retries_the_same_binding_and_keeps_figures(monkeyp
     calls = []
 
     async def fake_request(model, sent, pages, *, max_chars):
-        calls.append((model["images"], [block["id"] for block in sent], bool(pages)))
+        calls.append((model.images, [block["id"] for block in sent], bool(pages)))
         if pages:
             raise ImportStageError("REGION_LABELS_INVALID", "image failed")
         return good
@@ -257,7 +258,7 @@ def test_mineru_image_failure_retries_the_same_binding_and_keeps_figures(monkeyp
         "coordinate_transform_version": "mineru-display-space-v1", "page_count": 1, "parser": {},
     })
     monkeypatch.setattr(layout, "frozen_binding_images_ok", lambda *args, **kwargs: (True, None))
-    monkeypatch.setattr(layout, "load_frozen_model", lambda db, snapshot, images: {"images": images, "binding": snapshot})
+    monkeypatch.setattr(layout, "load_frozen_model", lambda db, snapshot, images: SimpleNamespace(images=images, binding=snapshot, max_input_chars=32000))
     monkeypatch.setattr(layout, "_reference_pages", lambda *args, **kwargs: [b"png"])
     monkeypatch.setattr(layout, "_request_v3_labels", fake_request)
     attempt = {
@@ -287,7 +288,7 @@ def test_mineru_label_budget_stops_at_three_without_coordinate_fallback(monkeypa
         "coordinate_transform_version": "mineru-display-space-v1", "page_count": 1,
     })
     monkeypatch.setattr(layout, "frozen_binding_images_ok", lambda *args, **kwargs: (False, "no images"))
-    monkeypatch.setattr(layout, "load_frozen_model", lambda *args, **kwargs: {"images": False})
+    monkeypatch.setattr(layout, "load_frozen_model", lambda *args, **kwargs: SimpleNamespace(images=False, max_input_chars=32000))
     monkeypatch.setattr(layout, "_request_v3_labels", always_fail)
     attempt = {
         "job_id": "job", "external_calls": 0, "route_history": [],
@@ -344,7 +345,7 @@ def test_scanned_pdf_without_text_layer_still_uses_mineru_block_labels(monkeypat
         return []
 
     async def fake_labels(model, sent, pages, *, max_chars):
-        requests.append(([block["id"] for block in sent], [block["page_no"] for block in sent], [model["images"], bool(pages)]))
+        requests.append(([block["id"] for block in sent], [block["page_no"] for block in sent], [model.images, bool(pages)]))
         return good
 
     async def vision_rects(*args, **kwargs):
@@ -361,7 +362,7 @@ def test_scanned_pdf_without_text_layer_still_uses_mineru_block_labels(monkeypat
     monkeypatch.setattr(layout, "_request_layout", vision_rects)
     monkeypatch.setattr(layout, "load_mineru_layout", fake_mineru)
     monkeypatch.setattr(layout, "frozen_binding_images_ok", lambda *args, **kwargs: (True, None))
-    monkeypatch.setattr(layout, "load_frozen_model", lambda db, snapshot, images: {"images": images, "binding": snapshot})
+    monkeypatch.setattr(layout, "load_frozen_model", lambda db, snapshot, images: SimpleNamespace(images=images, binding=snapshot, max_input_chars=32000))
     monkeypatch.setattr(layout, "_reference_pages", lambda *args, **kwargs: [b"png-1", b"png-2"])
     monkeypatch.setattr(layout, "_request_v3_labels", fake_labels)
     layout.run_locating_questions(None, "job")

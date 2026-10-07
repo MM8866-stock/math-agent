@@ -1,4 +1,4 @@
-"""第一次审核 API 的形状与默认关闭。依赖真实库的用例名称以 test_db_ 开头，本轮不执行。"""
+"""第一次审核 API 的形状、显式 legacy 兼容与 MinerU 入口开关；落库用例使用隔离测试库。"""
 
 from __future__ import annotations
 
@@ -71,11 +71,11 @@ def test_confirm_request_keeps_legacy_body_and_accepts_review_fields():
 
 async def test_new_pipeline_stays_closed_until_the_setting_is_enabled(monkeypatch):
     # 显式关闭：本机 .env 可能为验证真实链路而打开入口，用例不该依赖环境取值。
-    """确认新流水线在开关关闭前不可用，旧流水线仍可冻结选择。"""
+    """关闭的是 MinerU 新入口；兼容调用须显式选择历史 Markdown 流水线。"""
     monkeypatch.setattr(settings, "MINERU_REGION_ENABLED", False)
     with pytest.raises(BusinessError, match="尚未开放"):
         await freeze_region_selection(None, "vision_llm", version=PIPELINE_MINERU_REGION)
-    legacy = await freeze_region_selection(None, None)
+    legacy = await freeze_region_selection(None, None, version=PIPELINE_LEGACY)
     assert legacy["pipeline_version"] == PIPELINE_LEGACY
 
 
@@ -232,11 +232,11 @@ async def active_split_binding(clean_business_tables):
         yield binding.id
 
 
-async def test_db_upload_without_pipeline_stays_legacy_and_explicit_mineru_is_closed(
+async def test_db_explicit_legacy_upload_works_and_explicit_mineru_is_closed(
     unauthenticated_client, db_session, tmp_path, monkeypatch, active_embedding_binding,
     active_split_binding,
 ):
-    """需要测试库。主 agent 串行执行，本轮实现不跑。"""
+    """显式 legacy 上传保留兼容；默认新建已走正式双路识别，不再推断为 legacy。"""
 
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
     monkeypatch.setattr(settings, "MINERU_REGION_ENABLED", False)
@@ -244,7 +244,7 @@ async def test_db_upload_without_pipeline_stays_legacy_and_explicit_mineru_is_cl
         "/api/v1/imports/file",
         headers=_headers(),
         files={"file": ("paper.pdf", _pdf(), "application/pdf")},
-        data={"paper_title": "默认关闭", "source_edition": "student"},
+        data={"paper_title": "显式历史路径", "source_edition": "student", "pipeline_version": PIPELINE_LEGACY},
     )
     assert omitted.status_code == 202
     job = await db_session.get(ImportJob, uuid.UUID(omitted.json()["job_id"]))

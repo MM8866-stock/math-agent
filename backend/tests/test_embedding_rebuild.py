@@ -19,6 +19,7 @@ from app.models import (
     ModelBinding,
     ModelBindingStatus,
     ModelProvider,
+    ModelProviderRevision,
     Paper,
     Question,
     QuestionEmbedding,
@@ -70,6 +71,18 @@ def _bindings(session):
     )
     session.add(provider)
     session.flush()
+    # 生产绑定必须冻结真实 provider revision；不能用 NULL 绕过不可变快照契约。
+    revision = ModelProviderRevision(
+        provider_id=provider.id,
+        provider_version=provider.version,
+        provider_type=provider.provider_type,
+        api_base_url=provider.api_base_url,
+        api_key_ciphertext=provider.api_key_ciphertext,
+        api_key_mask=provider.api_key_mask,
+        created_by=USER_ID,
+    )
+    session.add(revision)
+    session.flush()
     parameters = {
         "dimension": 1024,
         "encoding_format": "float",
@@ -84,6 +97,7 @@ def _bindings(session):
     old = ModelBinding(
         purpose=purpose,
         provider_id=provider.id,
+        provider_revision_id=revision.id,
         model_name="Qwen/Qwen3-Embedding-8B",
         parameters={**parameters, "vector_text_version": "question-v1"},
         config_version=1,
@@ -94,6 +108,7 @@ def _bindings(session):
     new = ModelBinding(
         purpose=purpose,
         provider_id=provider.id,
+        provider_revision_id=revision.id,
         model_name="Qwen/Qwen3-Embedding-8B",
         parameters={**parameters, "vector_text_version": "question-v1"},
         config_version=2,
@@ -415,14 +430,14 @@ def test_retired_cleanup_never_deletes_active_binding_vectors(sync_session_facto
         ImportJobStatus.failed,
     ],
 )
-def test_retired_cleanup_rejects_recoverable_frozen_import_reference(
+def test_retired_cleanup_preserves_live_frozen_import_references(
     sync_session_factory,
     import_status,
 ):
-    """校验退役清理遇到可恢复的导入快照引用时拒绝执行。"""
+    """在途快照阻止清理；失败任务重试会刷新快照，不永久锁住退役向量。"""
     with sync_session_factory() as session:
         old, new = _bindings(session)
-        _questions(session, count=1)
+        question = _questions(session, count=1)[0]
         rebuild = create_embedding_rebuild(
             session,
             new.id,
@@ -434,6 +449,7 @@ def test_retired_cleanup_rejects_recoverable_frozen_import_reference(
             rebuild.id,
             embed=lambda _question: [1.0] + [0.0] * 1023,
         )
+        _upsert_question_embedding(session, question, old, [1.0] + [0.0] * 1023)
         batch = ImportBatch(
             created_by=USER_ID,
             source="local_upload",
@@ -458,10 +474,19 @@ def test_retired_cleanup_rejects_recoverable_frozen_import_reference(
         )
         session.commit()
 
-        with pytest.raises(BusinessError) as raised:
-            cleanup_binding_vectors(session, old.id, actor=ADMIN)
-
-        assert raised.value.code is ErrorCode.RESOURCE_IN_USE
+        if import_status is ImportJobStatus.failed:
+            # control.retry_job 在重新排队前冻结当前绑定；此终态旧引用不是在途租约。
+            assert cleanup_binding_vectors(session, old.id, actor=ADMIN) == 1
+            assert session.scalar(select(func.count()).select_from(QuestionEmbedding).where(
+                QuestionEmbedding.embedding_version == new.embedding_version
+            )) == 1
+        else:
+            with pytest.raises(BusinessError) as raised:
+                cleanup_binding_vectors(session, old.id, actor=ADMIN)
+            assert raised.value.code is ErrorCode.RESOURCE_IN_USE
+            assert session.scalar(select(func.count()).select_from(QuestionEmbedding).where(
+                QuestionEmbedding.embedding_version == old.embedding_version
+            )) == 1
 
 
 def test_completed_rebuild_is_idempotent_under_duplicate_delivery(sync_session_factory):
@@ -1407,6 +1432,17 @@ async def test_admin_rebuild_endpoints_survive_broker_dispatch_failure(
     )
     db_session.add(provider)
     await db_session.flush()
+    revision = ModelProviderRevision(
+        provider_id=provider.id,
+        provider_version=provider.version,
+        provider_type=provider.provider_type,
+        api_base_url=provider.api_base_url,
+        api_key_ciphertext=provider.api_key_ciphertext,
+        api_key_mask=provider.api_key_mask,
+        created_by=USER_ID,
+    )
+    db_session.add(revision)
+    await db_session.flush()
     parameters = {
         "dimension": 1024,
         "encoding_format": "float",
@@ -1418,6 +1454,7 @@ async def test_admin_rebuild_endpoints_survive_broker_dispatch_failure(
     old = ModelBinding(
         purpose="question_embedding",
         provider_id=provider.id,
+        provider_revision_id=revision.id,
         model_name="Qwen/Qwen3-Embedding-8B",
         parameters=parameters,
         config_version=101,
@@ -1428,6 +1465,7 @@ async def test_admin_rebuild_endpoints_survive_broker_dispatch_failure(
     new = ModelBinding(
         purpose="question_embedding",
         provider_id=provider.id,
+        provider_revision_id=revision.id,
         model_name="Qwen/Qwen3-Embedding-8B",
         parameters=parameters,
         config_version=102,

@@ -154,7 +154,7 @@ def test_new_pipeline_never_calls_text_extract_or_wipes_candidates(monkeypatch):
     job = SimpleNamespace(stage_inputs={"pipeline_version": PIPELINE_MINERU_REGION})
 
     class Database:
-        def get(self, _model, _ident):
+        def get(self, _model, _ident, *, populate_existing=False):
             return job
 
     monkeypatch.setattr(
