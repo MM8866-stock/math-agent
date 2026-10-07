@@ -84,7 +84,14 @@ export async function preparePaperApproval(paperId: string, signal: AbortSignal)
       if (approve) payload.items.push(entry)
       else payload.rejected_items.push(entry)
     }
-    if (!payload.items.length && !payload.rejected_items.length) throw new PaperReviewProblem('本卷没有待审或待重生成题目；生成中的题目请等待完成后复审。')
+    if (!payload.items.length && !payload.rejected_items.length) {
+      if (snapshot.some((item) => item.regeneration_status === 'queued' || item.regeneration_status === 'running')) {
+        throw new PaperReviewProblem('本卷仍有题目正在等待重生成或重生成中，请等待生成完成并人工复审后再登记试卷库。')
+      }
+      if (!snapshot.some((item) => item.status === 'approved')) {
+        throw new PaperReviewProblem('本卷尚无已批准题目，不能登记试卷库。')
+      }
+    }
     return payload
   } finally {
     created.forEach((url) => URL.revokeObjectURL(url))

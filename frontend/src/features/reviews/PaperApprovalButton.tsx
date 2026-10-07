@@ -56,6 +56,9 @@ export function PaperApprovalButton({ paperId, title, disabled, onBusy, onComple
           result.approved !== payload.items.length || result.regeneration_queued !== payload.rejected_items.length) {
         throw new PaperReviewProblem('服务端返回的处理数量与确认快照不一致。')
       }
+      if (typeof result.paper_registered !== 'boolean') {
+        throw new PaperReviewProblem('服务端未明确返回试卷登记结果，不能确认是否入库。')
+      }
       if (!controller.current?.signal.aborted) {
         setCheck(null)
         onCompleted(result)
@@ -72,6 +75,8 @@ export function PaperApprovalButton({ paperId, title, disabled, onBusy, onComple
     }
   }
 
+  const registrationOnly = check?.status === 'ready' && !check.payload.items.length && !check.payload.rejected_items.length
+
   return <>
     <button type="button" disabled={disabled || Boolean(check)} onClick={() => void begin()} className="rounded-xl bg-emerald-700 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-800 disabled:opacity-50">通过试卷</button>
     {check && check.status !== 'ready' ? <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/40 p-4">
@@ -81,8 +86,8 @@ export function PaperApprovalButton({ paperId, title, disabled, onBusy, onComple
         <button type="button" onClick={close} className="rounded-lg border border-slate-300 px-4 py-2 text-sm">{check.status === 'loading' ? '取消核对' : '关闭'}</button>
       </section>
     </div> : null}
-    <ConfirmDialog open={check?.status === 'ready'} title={`通过《${title}》并处理拒绝题？`}
-      description={check?.status === 'ready' ? `将通过 ${check.payload.items.length} 道题，并按已保存的修改建议重生成 ${check.payload.rejected_items.length} 道拒绝题。其他已通过题不变；生成结果仍需人工复审。` : ''}
-      confirmLabel="确认通过并处理拒绝题" busy={submitting} onCancel={close} onConfirm={submit} />
+    <ConfirmDialog open={check?.status === 'ready'} title={registrationOnly ? `登记《${title}》到试卷库？` : `通过《${title}》并处理拒绝题？`}
+      description={registrationOnly ? '本卷已无待审或待重生成题目，将登记到试卷库，不重复批准已通过题目。登记结果以服务端确认后为准。' : check?.status === 'ready' ? `将通过 ${check.payload.items.length} 道题，并按已保存的修改建议重生成 ${check.payload.rejected_items.length} 道拒绝题。其他已通过题不变；生成结果仍需人工复审。` : ''}
+      confirmLabel={registrationOnly ? '确认登记试卷库' : '确认通过并处理拒绝题'} busy={submitting} onCancel={close} onConfirm={submit} />
   </>
 }

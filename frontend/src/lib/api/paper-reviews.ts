@@ -38,6 +38,7 @@ export interface PaperApprovalDto {
 export interface PaperApprovalResultDto {
   approved: number
   regeneration_queued: number
+  paper_registered: boolean
 }
 
 export async function listReviewPapers(params: { status?: PaperReviewFilter; page?: number; page_size?: number } = {}, signal?: AbortSignal) {
