@@ -94,7 +94,8 @@ async def saved_advice(db, candidate):
 
 
 async def queue_regeneration(
-    db, candidate, identity, *, bundle_hash=None, content_hash=None, reason=None
+    db, candidate, identity, *, bundle_hash=None, content_hash=None, reason=None,
+    retry_only=False,
 ):
     if candidate.status is not CandidateStatus.rejected or not is_active_candidate(
         candidate
@@ -118,6 +119,13 @@ async def queue_regeneration(
                 ErrorCode.VERSION_CONFLICT, "Queued advice cannot be changed"
             )
         return False
+    # The single-candidate endpoint only retries an existing failed request.
+    # A new rejection round must be confirmed through the complete paper snapshot.
+    if retry_only and (not previous.get("id") or previous.get("status") != "failed"):
+        raise BusinessError(
+            ErrorCode.TASK_NOT_RETRYABLE,
+            "此题尚无失败的重生成任务，请通过试卷确认统一启动本轮拒绝题修复",
+        )
     advice = rejection_advice(
         reason if reason is not None else await saved_advice(db, candidate)
     )

@@ -318,7 +318,10 @@ async def test_twenty_questions_only_two_repairs_then_append_without_touching_ei
     repair_relation_id, previous_question_id = repair_relation.id, repair_relation.question_id
     previous_question_version = (await db_session.get(Question, previous_question_id)).version
     await reject(client, db_session, child)
-    retry = await client.post(f"/api/v1/question-candidates/{child.id}/regenerate", json=snapshot(child))
+    retry = await client.post(
+        f"/api/v1/reviews/papers/{paper.id}/approve",
+        json={"items": [], "rejected_items": [{**snapshot(child), "question_version": previous_question_version}]},
+    )
     assert retry.status_code == 200, retry.text
     cid, generation = deliveries[-1]
     outcome = await db_session.run_sync(lambda sync: regeneration.run_regeneration(sync, cid, generation, extractor=model_result))
@@ -420,7 +423,8 @@ async def test_conflicts_snapshots_and_permission(client, db_session, materials)
         await db_session.refresh(row)
     await reject(client, db_session, rows[0])
     queued = await client.post(
-        f"/api/v1/question-candidates/{rows[0].id}/regenerate", json=snapshot(rows[0])
+        f"/api/v1/reviews/papers/{paper.id}/approve",
+        json={"items": [snapshot(rows[1])], "rejected_items": [snapshot(rows[0])]},
     )
     assert queued.status_code == 200
     await db_session.refresh(rows[0])
@@ -611,7 +615,8 @@ async def test_material_version_change_during_model_does_not_publish_old_generat
     paper, job, rows = await make_paper(db_session, materials, count=1)
     await reject(client, db_session, rows[0])
     response = await client.post(
-        f"/api/v1/question-candidates/{rows[0].id}/regenerate", json=snapshot(rows[0])
+        f"/api/v1/reviews/papers/{paper.id}/approve",
+        json={"items": [], "rejected_items": [snapshot(rows[0])]},
     )
     assert response.status_code == 200
     cid, generation = materials[1][0]
@@ -646,7 +651,8 @@ async def test_outbox_recovery_and_expired_running_requires_explicit_retry(
     paper, _, rows = await make_paper(db_session, materials, count=1)
     await reject(client, db_session, rows[0])
     queued = await client.post(
-        f"/api/v1/question-candidates/{rows[0].id}/regenerate", json=snapshot(rows[0])
+        f"/api/v1/reviews/papers/{paper.id}/approve",
+        json={"items": [], "rejected_items": [snapshot(rows[0])]},
     )
     assert queued.status_code == 200
     cid, generation = materials[1][0]
@@ -817,10 +823,19 @@ async def test_rejected_generated_candidate_can_start_next_round(
     child = await db_session.get(QuestionCandidate, uuid.UUID(result["candidate_id"]))
     await reject(client, db_session, child)
     assert regeneration.regeneration_fields(child)["regeneration_status"] is None
-    again = await client.post(
+    premature = await client.post(
         f"/api/v1/question-candidates/{child.id}/regenerate", json=snapshot(child)
     )
-    assert again.status_code == 200 and again.json()["regeneration_status"] == "queued"
+    assert premature.status_code == 422, premature.text
+    assert len(materials[1]) == 1
+    await db_session.refresh(paper)
+    await db_session.refresh(child)
+    again = await client.post(
+        f"/api/v1/reviews/papers/{paper.id}/approve",
+        json={"items": [], "rejected_items": [snapshot(child)]},
+    )
+    assert again.status_code == 200, again.text
+    assert again.json() == {"approved": 0, "regeneration_queued": 1}
     cid2, generation2 = materials[1][-1]
     result2 = await db_session.run_sync(
         lambda sync: regeneration.run_regeneration(
@@ -998,18 +1013,20 @@ async def test_paper_rejected_snapshot_excludes_queued_and_includes_failed_retry
     paper, job, rows = await make_paper(db_session, materials, count=3)
     for row in rows[1:]:
         await reject(client, db_session, row)
-    for row in rows[1:]:
-        queued = await client.post(f"/api/v1/question-candidates/{row.id}/regenerate", json=snapshot(row))
-        assert queued.status_code == 200
+    queued = await client.post(
+        f"/api/v1/reviews/papers/{paper.id}/approve",
+        json={"items": [snapshot(rows[0])], "rejected_items": [snapshot(row) for row in rows[1:]]},
+    )
+    assert queued.status_code == 200, queued.text
     assert len(materials[1]) == 2
     failed_id, failed_generation = materials[1][-1]
     await db_session.run_sync(lambda sync: regeneration.persist_failure(sync, failed_id, failed_generation, "显式重试测试"))
     for row in rows:
         await db_session.refresh(row)
-    body = {"items": [snapshot(rows[0])], "rejected_items": [snapshot(rows[2])]}
+    body = {"items": [], "rejected_items": [snapshot(rows[2])]}
     approved = await client.post(f"/api/v1/reviews/papers/{paper.id}/approve", json=body)
     assert approved.status_code == 200, approved.text
-    assert approved.json() == {"approved": 1, "regeneration_queued": 1}
+    assert approved.json() == {"approved": 0, "regeneration_queued": 1}
     assert len(materials[1]) == 3
     repeated = await client.post(f"/api/v1/reviews/papers/{paper.id}/approve", json=body)
     assert repeated.status_code == 200 and repeated.json() == approved.json()
@@ -1019,3 +1036,47 @@ async def test_paper_rejected_snapshot_excludes_queued_and_includes_failed_retry
     assert rows[1].split_evidence["regeneration"]["id"] == materials[1][0][1]
     await db_session.refresh(rows[2])
     assert rows[2].split_evidence["regeneration"]["id"] != failed_generation
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pipeline", [PIPELINE_MINERU_REGION, PIPELINE_ZJW_QUESTION])
+async def test_single_retry_cannot_start_unconfirmed_rejection(
+    client, db_session, materials, pipeline, monkeypatch
+):
+    from app.services.zjw import question_llm as zjw
+
+    monkeypatch.setattr(zjw, "read_zjw_part_bytes", lambda *args, **kwargs: PNG)
+    paper, job, rows = await make_paper(db_session, materials, count=2, pipeline=pipeline)
+    await reject(client, db_session, rows[1])
+    version = rows[1].version
+    assert materials[1] == []
+    response = await client.post(
+        f"/api/v1/question-candidates/{rows[1].id}/regenerate", json=snapshot(rows[1])
+    )
+    assert response.status_code == 422, response.text
+    assert response.json()["error"]["code"] == "TASK_NOT_RETRYABLE"
+    assert "通过试卷" in response.json()["error"]["message"]
+    await db_session.refresh(rows[1])
+    assert rows[1].version == version
+    assert "regeneration" not in rows[1].split_evidence
+    assert materials[1] == []
+    assert (await db_session.scalars(select(Question))).all() == []
+    await db_session.refresh(paper)
+    await db_session.refresh(rows[0])
+
+    confirmed = await client.post(
+        f"/api/v1/reviews/papers/{paper.id}/approve",
+        json={"items": [snapshot(rows[0])], "rejected_items": [snapshot(rows[1])]},
+    )
+    assert confirmed.status_code == 200, confirmed.text
+    assert confirmed.json() == {"approved": 1, "regeneration_queued": 1}
+    assert len(materials[1]) == 1
+    await db_session.refresh(rows[1])
+    queued_version = rows[1].version
+    repeated = await client.post(
+        f"/api/v1/question-candidates/{rows[1].id}/regenerate", json=snapshot(rows[1])
+    )
+    assert repeated.status_code == 200, repeated.text
+    await db_session.refresh(rows[1])
+    assert rows[1].version == queued_version
+    assert len(materials[1]) == 1
