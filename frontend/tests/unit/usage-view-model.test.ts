@@ -8,8 +8,10 @@ import {
   formatFullTokens,
   formatTokens,
   toUsagePurposeLabel,
+  isMetadataUsage,
   toUsageStatusView,
 } from '../../src/lib/view-models/usage'
+import { PURPOSE_ORDER, toPurposeLabel } from '../../src/lib/view-models/settings'
 
 describe('formatTokens', () => {
   it('keeps small counts readable and abbreviates large ones', () => {
@@ -44,6 +46,18 @@ describe('formatCost', () => {
 })
 
 describe('usage labels', () => {
+  it('labels metadata purposes consistently without changing import labels', () => {
+    for (const [purpose, label] of [['metadata_analyze', '元数据分析模型'], ['metadata_review', '元数据复核模型']]) {
+      expect(toPurposeLabel(purpose)).toBe(label)
+      expect(toUsagePurposeLabel(purpose)).toBe(label)
+      expect(PURPOSE_ORDER).toContain(purpose)
+      expect(isMetadataUsage([{ purpose }])).toBe(true)
+    }
+    expect(isMetadataUsage([{ purpose: 'question_split' }])).toBe(false)
+    expect(isMetadataUsage([])).toBe(false)
+    expect(toPurposeLabel('question_split')).toBe('切题模型')
+  })
+
   it('maps known statuses and falls back for unknown ones', () => {
     expect(toUsageStatusView('succeeded')).toEqual({ label: '成功', tone: 'success' })
     expect(toUsageStatusView('upstream_error')).toEqual({ label: '限流/服务端错误', tone: 'danger' })

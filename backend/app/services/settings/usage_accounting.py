@@ -15,6 +15,7 @@ from decimal import Decimal
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.clients.split_constants import METADATA_PURPOSES
 from app.database import SyncSessionLocal
 from app.models.model_call_attempt import ModelCallAttempt
 from app.models.model_provider_model import ModelProviderModel
@@ -32,6 +33,7 @@ PRODUCTION_PURPOSES = (
     "question_recognize_independent",
     "question_recognition_compare",
     "question_recognition_recheck",
+    *METADATA_PURPOSES,
 )
 _PRICE_PATTERN = re.compile(r"\d{1,4}(?:\.\d{1,6})?\Z")
 _SAFE_IDENTIFIER = re.compile(r"[a-z][a-z0-9_:-]{0,63}\Z")

@@ -27,7 +27,7 @@ from app.clients.embedding_constants import (
 )
 from app.clients.embedding_validation import is_valid_embedding_vector
 from app.clients.provider_gateway import _telemetry_status_for_error
-from app.clients.split_constants import CHAT_PURPOSES
+from app.clients.split_constants import CHAT_CHANNEL_PURPOSES
 from app.models.model_binding import ModelBinding, ModelBindingStatus
 from app.models.model_provider import ModelProvider
 from app.models.model_provider_model import ModelProviderModel
@@ -1821,7 +1821,7 @@ _PROBE_BINDING_PRIORITY = (
 )
 # 同状态下的用途顺序：题目向量对响应结构和维度的要求更严，先验证它更有信息量；
 # 只有对话补全绑定（切题与裁剪）的服务商则自然落到 chat 探测。
-_PROBE_PURPOSE_PRIORITY = (QUESTION_EMBEDDING_PURPOSE, *CHAT_PURPOSES)
+_PROBE_PURPOSE_PRIORITY = (QUESTION_EMBEDDING_PURPOSE, *CHAT_CHANNEL_PURPOSES)
 
 
 async def _resolve_probe_target(
@@ -1909,7 +1909,7 @@ def _probe_target_from_binding(binding: ModelBinding) -> ProviderProbeTarget:
     timeout_seconds = _provider_probe_timeout(
         _positive_float(parameters.get("timeout_seconds")),
     )
-    if binding.purpose in CHAT_PURPOSES:
+    if binding.purpose in CHAT_CHANNEL_PURPOSES:
         response_format = parameters.get("response_format")
         return ProviderProbeTarget(
             kind="chat",

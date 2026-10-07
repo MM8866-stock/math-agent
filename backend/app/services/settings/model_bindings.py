@@ -13,9 +13,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.dependencies import Identity
 from app.clients.embedding_constants import QUESTION_EMBEDDING_PURPOSE
 from app.clients.split_constants import (
-    CHAT_PURPOSES,
+    CHAT_CHANNEL_PURPOSES,
     RECOGNITION_REVIEW_PURPOSES,
     RECOGNITION_IMAGE_PURPOSES,
+    METADATA_ANALYZE_PURPOSE,
+    METADATA_REVIEW_PURPOSE,
     LAYOUT_PURPOSE,
     QUESTION_SPLIT_PURPOSE,
     TEXT_PURPOSE,
@@ -59,6 +61,8 @@ _CHAT_VERSION_LOCKS = {
     VISION_PURPOSE: 6_210_024_004,
     TEXT_PURPOSE: 6_210_024_005,
     **{purpose: 6_210_024_006 + index for index, purpose in enumerate(RECOGNITION_REVIEW_PURPOSES)},
+    METADATA_ANALYZE_PURPOSE: 6_210_024_009,
+    METADATA_REVIEW_PURPOSE: 6_210_024_010,
 }
 # 对话补全探测只验证「能否按 JSON 指令稳定返回结构化结果」，不校验业务正确性。
 # 切题、题目定位与逐题识别都要求结构化输出，因此共用一个探测输入。
@@ -107,7 +111,7 @@ def _response_parameters(binding: ModelBinding) -> dict:
     """
 
     parameters = binding.parameters or {}
-    if binding.purpose not in CHAT_PURPOSES:
+    if binding.purpose not in CHAT_CHANNEL_PURPOSES:
         return parameters
     return {
         key: value
@@ -174,7 +178,7 @@ async def list_model_bindings(
 ) -> list[ModelBindingPurposeResponse]:
     """返回每个已接入用途的当前状态；向量用途附带最近一次重建。"""
 
-    purposes = [QUESTION_EMBEDDING_PURPOSE, *CHAT_PURPOSES]
+    purposes = [QUESTION_EMBEDDING_PURPOSE, *CHAT_CHANNEL_PURPOSES]
     bindings = (
         await db.scalars(
             select(ModelBinding)
@@ -508,7 +512,7 @@ async def _lock_chat_purpose(db: AsyncSession, binding_id: uuid.UUID) -> str:
     )
     if purpose is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Model binding not found")
-    if purpose in CHAT_PURPOSES:
+    if purpose in CHAT_CHANNEL_PURPOSES:
         await db.execute(select(func.pg_advisory_xact_lock(_chat_version_lock(purpose))))
     return purpose
 
@@ -533,7 +537,7 @@ async def activate_chat_binding(
 
     # 先取用途锁（对话补全用途）再按行锁重读目标配置；purpose 不随配置版本变化。
     purpose = await _lock_chat_purpose(db, binding_id)
-    if purpose not in CHAT_PURPOSES:
+    if purpose not in CHAT_CHANNEL_PURPOSES:
         raise BusinessError(
             ErrorCode.VERSION_CONFLICT,
             "Model binding purpose mismatch",
@@ -1087,7 +1091,7 @@ async def _probe_binding(
 ) -> ProviderConnectionProbe:
     """按用途选择探测方式：向量走 embeddings，对话补全用途走对话补全。"""
 
-    if snapshot.purpose in CHAT_PURPOSES:
+    if snapshot.purpose in CHAT_CHANNEL_PURPOSES:
         return await gateway.probe_chat(
             api_url=snapshot.api_base_url,
             api_key=snapshot.api_key,

@@ -46,6 +46,9 @@ const sourcePaper: QuestionPaperDto = {
 
 beforeEach(() => {
   server.use(
+    http.get(`${BASE}/questions/:questionId/metadata`, () => HttpResponse.json({
+      detail: { code: 'METADATA_CONFIG_DISABLED', message: '元数据分析功能尚未开启' },
+    }, { status: 409 })),
     http.get(`${BASE}/questions/:questionId`, () => HttpResponse.json(question)),
     http.get(`${BASE}/questions/:questionId/papers`, () => HttpResponse.json({
       items: [

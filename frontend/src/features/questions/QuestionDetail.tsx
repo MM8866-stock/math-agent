@@ -6,7 +6,7 @@
 'use client'
 
 import Link from 'next/link'
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { QuestionContent, QuestionFigures, QuestionOptions } from '@/components/QuestionContent'
@@ -25,6 +25,7 @@ import { toErrorView } from '@/lib/view-models/errors'
 import { toQuestionView } from '@/lib/view-models/questions'
 import { QuestionEditor } from './QuestionEditor'
 import { SimilarQuestions } from './SimilarQuestions'
+import { QuestionMetadataPanel } from './QuestionMetadataPanel'
 
 
 /** 题目详情入参：题目 ID 与可选的来源试卷 ID（用于返回跳转）。 */
@@ -73,6 +74,11 @@ export function QuestionDetail({ questionId, fromPaperId }: QuestionDetailProps)
     return () => {
       cancelled = true
     }
+  }, [questionId])
+
+  const refreshQuestion = useCallback(async () => {
+    const updated = await getQuestion(questionId)
+    setQuestion((current) => current?.id === updated.id ? updated : current)
   }, [questionId])
 
   const save = async (payload: QuestionPatchDto) => {
@@ -218,6 +224,8 @@ export function QuestionDetail({ questionId, fromPaperId }: QuestionDetailProps)
           ) : null}
         </section>
       )}
+
+      {question.id === questionId ? <QuestionMetadataPanel key={question.id} question={question} onQuestionChanged={refreshQuestion} /> : null}
 
       <section className="rounded-xl border border-slate-200 bg-white p-5">
         <h2 className="font-semibold text-slate-950">出现过的试卷</h2>

@@ -19,8 +19,10 @@ from sqlalchemy import func, select
 from app.api.dependencies import Identity, UserRole
 from app.clients.embedding_constants import QUESTION_EMBEDDING_PURPOSE
 from app.clients.split_constants import (
-    CHAT_PURPOSES,
+    CHAT_CHANNEL_PURPOSES,
     LAYOUT_PURPOSE,
+    METADATA_ANALYZE_PURPOSE,
+    METADATA_REVIEW_PURPOSE,
     QUESTION_SPLIT_PURPOSE,
     TEXT_PURPOSE,
     VISION_PURPOSE,
@@ -207,11 +209,8 @@ async def test_list_model_bindings_reports_region_purposes(http_client):
 
     assert response.status_code == 200
     assert [item["purpose"] for item in response.json()] == [
-        "question_embedding",
-        QUESTION_SPLIT_PURPOSE,
-        LAYOUT_PURPOSE,
-        VISION_PURPOSE,
-        TEXT_PURPOSE,
+        QUESTION_EMBEDDING_PURPOSE,
+        *CHAT_CHANNEL_PURPOSES,
     ]
     assert all(item["versions"] == [] for item in response.json())
 
@@ -952,29 +951,30 @@ async def test_activation_service_keeps_embedding_purpose_on_the_rebuild_path(
     assert rows[binding.id]["status"] is ModelBindingStatus.ready
 
 
+@pytest.mark.parametrize("purpose", CHAT_CHANNEL_PURPOSES)
 async def test_concurrent_switches_in_one_purpose_keep_one_active(
-    db_session, provider
+    db_session, provider, purpose
 ):
     """同用途并发切换必须串行化：不死锁，也不撞上「每用途只有一个当前配置」唯一索引。"""
 
     first = await _seed_binding(
         db_session,
         provider,
-        purpose=LAYOUT_PURPOSE,
+        purpose=purpose,
         status=ModelBindingStatus.active,
         config_version=1,
     )
     second = await _seed_binding(
         db_session,
         provider,
-        purpose=LAYOUT_PURPOSE,
+        purpose=purpose,
         status=ModelBindingStatus.ready,
         config_version=2,
     )
     third = await _seed_binding(
         db_session,
         provider,
-        purpose=LAYOUT_PURPOSE,
+        purpose=purpose,
         status=ModelBindingStatus.ready,
         config_version=3,
     )
@@ -1003,7 +1003,7 @@ async def test_concurrent_switches_in_one_purpose_keep_one_active(
         if status is ModelBindingStatus.active
     )
     assert rows[winner]["is_enabled"] is True
-    assert await _active_count(LAYOUT_PURPOSE) == 1
+    assert await _active_count(purpose) == 1
 
 
 async def test_concurrent_duplicate_activation_stays_idempotent(db_session, provider):
@@ -1075,3 +1075,33 @@ async def test_concurrent_pause_and_switch_leave_a_consistent_state(
     assert rows[second.id]["is_enabled"] is True
     assert rows[first.id]["status"] is ModelBindingStatus.retired
     assert await _active_count(LAYOUT_PURPOSE) == 1
+
+
+def test_chat_channel_locks_are_complete_and_distinct():
+    """新增用途必须登记独占锁，且不得占用向量或已有识别用途的锁号。"""
+    locks = model_bindings._CHAT_VERSION_LOCKS
+    assert set(locks) == set(CHAT_CHANNEL_PURPOSES)
+    assert len(set(locks.values())) == len(locks)
+    assert model_bindings._QUESTION_EMBEDDING_VERSION_LOCK not in locks.values()
+
+
+@pytest.mark.parametrize("purpose", [METADATA_ANALYZE_PURPOSE, METADATA_REVIEW_PURPOSE])
+async def test_metadata_binding_switches_back_without_creating_versions(
+    http_client, db_session, provider, purpose
+):
+    first = await _seed_binding(
+        db_session, provider, purpose=purpose,
+        status=ModelBindingStatus.active, config_version=1,
+    )
+    second = await _seed_binding(
+        db_session, provider, purpose=purpose,
+        status=ModelBindingStatus.ready, config_version=2,
+    )
+    assert (await _activate(http_client, second)).status_code == 202
+    assert (await _activate(http_client, first)).status_code == 202
+    rows = await _binding_rows([first.id, second.id])
+    assert rows[first.id]["status"] is ModelBindingStatus.active
+    assert rows[first.id]["is_enabled"] is True
+    assert rows[second.id]["status"] is ModelBindingStatus.retired
+    assert await _purpose_version_count(purpose) == 2
+    assert await _active_count(purpose) == 1

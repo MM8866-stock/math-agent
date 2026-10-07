@@ -62,6 +62,8 @@ async def delete_question(db, question_id: uuid.UUID, *, actor: Identity) -> dic
             evidence={"detached_papers": len(paper_ids), "paper_ids": paper_ids},
         )
     )
+    # 元数据 run／评估／决策随题目 CASCADE 删除（0038 迁移），指针外键为 SET NULL，
+    # 因此这里不需要额外清理，也不会留下悬空引用。
     await db.delete(question)
     await db.commit()
     return {"detached_papers": len(paper_ids), "paper_ids": paper_ids}

@@ -1,0 +1,4637 @@
+{
+  "version_key": "hs_math_v1",
+  "subject": "math",
+  "title": "高中数学考点目录（2017年版2020年修订课标范围）",
+  "course_scopes": [
+    "hs_required",
+    "hs_required_plus_selective"
+  ],
+  "source_manifest": {
+    "status": "proposed_pending_offline_verification",
+    "notes": "范围依据为拟采用的《普通高中数学课程标准（2017年版2020年修订）》。本次整理未联网核验该来源的正式版本与出处，条目内容正确性仍需人工审阅。",
+    "entries": [
+      {
+        "title": "普通高中数学课程标准（2017年版2020年修订）",
+        "publisher": "中华人民共和国教育部",
+        "edition": "2017年版2020年修订",
+        "retrieved_on": "2026-10-05",
+        "retrieval_method": "未联网核验；按拟采用依据登记",
+        "coverage_mapping": "必修（主题一至主题三）与选择性必修（主题一至主题三）映射到 14 个首版主题域；初中工具性前置知识单列。"
+      }
+    ]
+  },
+  "coverage_roots": [
+    {
+      "stable_id": "hs.set_logic",
+      "name": "集合与常用逻辑"
+    },
+    {
+      "stable_id": "hs.function",
+      "name": "函数及其性质"
+    },
+    {
+      "stable_id": "hs.exp_log",
+      "name": "指数与对数"
+    },
+    {
+      "stable_id": "hs.trig",
+      "name": "三角函数与解三角形"
+    },
+    {
+      "stable_id": "hs.vector",
+      "name": "平面向量"
+    },
+    {
+      "stable_id": "hs.complex",
+      "name": "复数"
+    },
+    {
+      "stable_id": "hs.sequence",
+      "name": "数列"
+    },
+    {
+      "stable_id": "hs.inequality",
+      "name": "不等式"
+    },
+    {
+      "stable_id": "hs.solid",
+      "name": "立体几何与空间向量"
+    },
+    {
+      "stable_id": "hs.line_circle",
+      "name": "直线与圆"
+    },
+    {
+      "stable_id": "hs.conic",
+      "name": "圆锥曲线"
+    },
+    {
+      "stable_id": "hs.derivative",
+      "name": "导数及应用"
+    },
+    {
+      "stable_id": "hs.counting",
+      "name": "计数原理"
+    },
+    {
+      "stable_id": "hs.prob_stat",
+      "name": "概率与统计"
+    }
+  ],
+  "entries": [
+    {
+      "stable_id": "hs.set_logic",
+      "name": "集合与常用逻辑",
+      "category": "knowledge",
+      "parent": null,
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "集合与逻辑"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题一"
+      ],
+      "description": "集合语言与常用逻辑用语，是高中数学的表述基础。"
+    },
+    {
+      "stable_id": "hs.set_logic.set",
+      "name": "集合",
+      "category": "knowledge",
+      "parent": "hs.set_logic",
+      "course_scope": "hs_required",
+      "aliases": [
+        "集合运算"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题一"
+      ],
+      "description": "集合的概念、关系与运算。"
+    },
+    {
+      "stable_id": "hs.set_logic.set.concept",
+      "name": "集合的概念与表示",
+      "category": "knowledge",
+      "parent": "hs.set_logic.set",
+      "course_scope": "hs_required",
+      "aliases": [
+        "元素的三性",
+        "列举法",
+        "描述法"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题一"
+      ],
+      "description": "确定性、互异性、无序性及两种表示法。"
+    },
+    {
+      "stable_id": "hs.set_logic.set.membership",
+      "name": "元素与集合的关系",
+      "category": "knowledge",
+      "parent": "hs.set_logic.set",
+      "course_scope": "hs_required",
+      "aliases": [
+        "属于",
+        "不属于"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题一"
+      ],
+      "description": "判断元素是否属于集合。"
+    },
+    {
+      "stable_id": "hs.set_logic.set.relation",
+      "name": "集合间的基本关系",
+      "category": "knowledge",
+      "parent": "hs.set_logic.set",
+      "course_scope": "hs_required",
+      "aliases": [
+        "子集",
+        "真子集",
+        "集合相等"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题一"
+      ],
+      "description": "包含与相等关系。"
+    },
+    {
+      "stable_id": "hs.set_logic.set.subset_count",
+      "name": "子集个数问题",
+      "category": "knowledge",
+      "parent": "hs.set_logic.set",
+      "course_scope": "hs_required",
+      "aliases": [
+        "子集个数",
+        "真子集个数"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题一"
+      ],
+      "description": "由元素个数求子集与真子集个数。"
+    },
+    {
+      "stable_id": "hs.set_logic.set.intersection",
+      "name": "交集",
+      "category": "knowledge",
+      "parent": "hs.set_logic.set",
+      "course_scope": "hs_required",
+      "aliases": [
+        "交运算"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题一"
+      ],
+      "description": "集合的交运算。"
+    },
+    {
+      "stable_id": "hs.set_logic.set.union",
+      "name": "并集",
+      "category": "knowledge",
+      "parent": "hs.set_logic.set",
+      "course_scope": "hs_required",
+      "aliases": [
+        "并运算"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题一"
+      ],
+      "description": "集合的并运算。"
+    },
+    {
+      "stable_id": "hs.set_logic.set.complement",
+      "name": "补集与全集",
+      "category": "knowledge",
+      "parent": "hs.set_logic.set",
+      "course_scope": "hs_required",
+      "aliases": [
+        "补集",
+        "全集"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题一"
+      ],
+      "description": "在给定全集下求补集。"
+    },
+    {
+      "stable_id": "hs.set_logic.set.vann",
+      "name": "集合的韦恩图表示",
+      "category": "knowledge",
+      "parent": "hs.set_logic.set",
+      "course_scope": "hs_required",
+      "aliases": [
+        "韦恩图",
+        "数轴法"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题一"
+      ],
+      "description": "用图形或数轴刻画集合关系。"
+    },
+    {
+      "stable_id": "hs.set_logic.logic",
+      "name": "常用逻辑用语",
+      "category": "knowledge",
+      "parent": "hs.set_logic",
+      "course_scope": "hs_required",
+      "aliases": [
+        "逻辑用语"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题一"
+      ],
+      "description": "命题、量词与逻辑联结。"
+    },
+    {
+      "stable_id": "hs.set_logic.logic.proposition",
+      "name": "命题及其真假判断",
+      "category": "knowledge",
+      "parent": "hs.set_logic.logic",
+      "course_scope": "hs_required",
+      "aliases": [
+        "命题",
+        "真假判断"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题一"
+      ],
+      "description": "判断可陈述句的真假。"
+    },
+    {
+      "stable_id": "hs.set_logic.logic.quantifier",
+      "name": "全称量词与存在量词",
+      "category": "knowledge",
+      "parent": "hs.set_logic.logic",
+      "course_scope": "hs_required",
+      "aliases": [
+        "全称命题",
+        "特称命题"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题一"
+      ],
+      "description": "量词的含义与使用。"
+    },
+    {
+      "stable_id": "hs.set_logic.logic.negation",
+      "name": "量词的否定",
+      "category": "knowledge",
+      "parent": "hs.set_logic.logic",
+      "course_scope": "hs_required",
+      "aliases": [
+        "命题的否定"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题一"
+      ],
+      "description": "全称与存在量词互换并否定结论。"
+    },
+    {
+      "stable_id": "hs.set_logic.logic.condition",
+      "name": "充分条件与必要条件",
+      "category": "knowledge",
+      "parent": "hs.set_logic.logic",
+      "course_scope": "hs_required",
+      "aliases": [
+        "充分条件",
+        "必要条件"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题一"
+      ],
+      "description": "由推出关系判断条件类型。"
+    },
+    {
+      "stable_id": "hs.set_logic.logic.necessary",
+      "name": "充要条件的判定",
+      "category": "knowledge",
+      "parent": "hs.set_logic.logic",
+      "course_scope": "hs_required",
+      "aliases": [
+        "充要条件"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题一"
+      ],
+      "description": "双向推出关系的证明。"
+    },
+    {
+      "stable_id": "hs.set_logic.logic.set_condition",
+      "name": "集合与充要条件的对应",
+      "category": "knowledge",
+      "parent": "hs.set_logic.logic",
+      "course_scope": "hs_required",
+      "aliases": [
+        "小范围推大范围"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题一"
+      ],
+      "description": "用集合包含关系统一判断条件。"
+    },
+    {
+      "stable_id": "hs.function",
+      "name": "函数及其性质",
+      "category": "knowledge",
+      "parent": null,
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "函数"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题二"
+      ],
+      "description": "函数概念、性质与常见模型。"
+    },
+    {
+      "stable_id": "hs.function.concept",
+      "name": "函数的概念与表示",
+      "category": "knowledge",
+      "parent": "hs.function",
+      "course_scope": "hs_required",
+      "aliases": [
+        "函数三要素"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题二"
+      ],
+      "description": "定义域、值域与对应关系。"
+    },
+    {
+      "stable_id": "hs.function.concept.domain",
+      "name": "函数的定义域",
+      "category": "knowledge",
+      "parent": "hs.function.concept",
+      "course_scope": "hs_required",
+      "aliases": [
+        "定义域",
+        "被开方数非负"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题二"
+      ],
+      "description": "由解析式、实际背景与抽象关系求定义域。"
+    },
+    {
+      "stable_id": "hs.function.concept.range",
+      "name": "函数的值域",
+      "category": "knowledge",
+      "parent": "hs.function.concept",
+      "course_scope": "hs_required",
+      "aliases": [
+        "值域"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题二"
+      ],
+      "description": "求函数值域与最值范围。"
+    },
+    {
+      "stable_id": "hs.function.concept.piecewise",
+      "name": "分段函数",
+      "category": "knowledge",
+      "parent": "hs.function.concept",
+      "course_scope": "hs_required",
+      "aliases": [
+        "分段函数"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题二"
+      ],
+      "description": "分段表达与分段求值。"
+    },
+    {
+      "stable_id": "hs.function.concept.notation",
+      "name": "解析式与函数记号",
+      "category": "knowledge",
+      "parent": "hs.function.concept",
+      "course_scope": "hs_required",
+      "aliases": [
+        "求解析式",
+        "f(x)记号"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题二"
+      ],
+      "description": "由条件求解析式与理解函数记号。"
+    },
+    {
+      "stable_id": "hs.function.property",
+      "name": "函数的基本性质",
+      "category": "knowledge",
+      "parent": "hs.function",
+      "course_scope": "hs_required",
+      "aliases": [
+        "函数性质"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题二"
+      ],
+      "description": "单调性、奇偶性、周期性与对称性。"
+    },
+    {
+      "stable_id": "hs.function.property.monotonicity",
+      "name": "单调性",
+      "category": "knowledge",
+      "parent": "hs.function.property",
+      "course_scope": "hs_required",
+      "aliases": [
+        "增函数",
+        "减函数",
+        "单调区间"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题二"
+      ],
+      "description": "定义法或导数法判断单调性。"
+    },
+    {
+      "stable_id": "hs.function.property.extremum",
+      "name": "函数的最大值与最小值",
+      "category": "knowledge",
+      "parent": "hs.function.property",
+      "course_scope": "hs_required",
+      "aliases": [
+        "最值"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题二"
+      ],
+      "description": "在给定区间上求最值。"
+    },
+    {
+      "stable_id": "hs.function.property.parity",
+      "name": "奇偶性",
+      "category": "knowledge",
+      "parent": "hs.function.property",
+      "course_scope": "hs_required",
+      "aliases": [
+        "奇函数",
+        "偶函数"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题二"
+      ],
+      "description": "由定义或图像判断奇偶性。"
+    },
+    {
+      "stable_id": "hs.function.property.periodicity",
+      "name": "周期性",
+      "category": "knowledge",
+      "parent": "hs.function.property",
+      "course_scope": "hs_required",
+      "aliases": [
+        "周期函数"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题二"
+      ],
+      "description": "抽象函数周期性的推导。"
+    },
+    {
+      "stable_id": "hs.function.property.symmetry",
+      "name": "对称性",
+      "category": "knowledge",
+      "parent": "hs.function.property",
+      "course_scope": "hs_required",
+      "aliases": [
+        "轴对称",
+        "中心对称"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题二"
+      ],
+      "description": "函数图像的对称关系。"
+    },
+    {
+      "stable_id": "hs.function.graph",
+      "name": "函数图像与变换",
+      "category": "knowledge",
+      "parent": "hs.function",
+      "course_scope": "hs_required",
+      "aliases": [
+        "图像变换"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题二"
+      ],
+      "description": "图像平移、伸缩与识读。"
+    },
+    {
+      "stable_id": "hs.function.graph.shift",
+      "name": "平移变换",
+      "category": "knowledge",
+      "parent": "hs.function.graph",
+      "course_scope": "hs_required",
+      "aliases": [
+        "左加右减",
+        "上加下减"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题二"
+      ],
+      "description": "由基本图像平移得到目标图像。"
+    },
+    {
+      "stable_id": "hs.function.graph.absolute_graph",
+      "name": "含绝对值图像",
+      "category": "knowledge",
+      "parent": "hs.function.graph",
+      "course_scope": "hs_required",
+      "aliases": [
+        "绝对值图像"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题二"
+      ],
+      "description": "翻折法作含绝对值函数的图像。"
+    },
+    {
+      "stable_id": "hs.function.graph.reading",
+      "name": "图像识读",
+      "category": "knowledge",
+      "parent": "hs.function.graph",
+      "course_scope": "hs_required",
+      "aliases": [
+        "读图"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题二"
+      ],
+      "description": "由图像判断性质与比较大小。"
+    },
+    {
+      "stable_id": "hs.function.zero",
+      "name": "函数与方程",
+      "category": "knowledge",
+      "parent": "hs.function",
+      "course_scope": "hs_required",
+      "aliases": [
+        "函数零点"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题二"
+      ],
+      "description": "零点存在定理与根的分布。"
+    },
+    {
+      "stable_id": "hs.function.zero.zero",
+      "name": "函数零点",
+      "category": "knowledge",
+      "parent": "hs.function.zero",
+      "course_scope": "hs_required",
+      "aliases": [
+        "零点",
+        "零点存在定理"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题二"
+      ],
+      "description": "零点定义与存在性判断。"
+    },
+    {
+      "stable_id": "hs.function.zero.root_count",
+      "name": "方程根的个数",
+      "category": "knowledge",
+      "parent": "hs.function.zero",
+      "course_scope": "hs_required",
+      "aliases": [
+        "根的个数",
+        "交点个数"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题二"
+      ],
+      "description": "转化为函数图像交点讨论。"
+    },
+    {
+      "stable_id": "hs.function.zero.bisection",
+      "name": "二分法近似求解",
+      "category": "knowledge",
+      "parent": "hs.function.zero",
+      "course_scope": "hs_required",
+      "aliases": [
+        "二分法"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题二"
+      ],
+      "description": "用二分法逼近零点。"
+    },
+    {
+      "stable_id": "hs.function.model",
+      "name": "函数模型及应用",
+      "category": "knowledge",
+      "parent": "hs.function",
+      "course_scope": "hs_required",
+      "aliases": [
+        "函数应用"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题二"
+      ],
+      "description": "用函数刻画实际问题。"
+    },
+    {
+      "stable_id": "hs.function.model.linear_quadratic",
+      "name": "一次与二次函数模型",
+      "category": "knowledge",
+      "parent": "hs.function.model",
+      "course_scope": "hs_required",
+      "aliases": [
+        "二次函数",
+        "一次函数"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题二"
+      ],
+      "description": "二次函数在给定区间上的最值与参数问题。"
+    },
+    {
+      "stable_id": "hs.function.model.custom",
+      "name": "分段函数模型",
+      "category": "knowledge",
+      "parent": "hs.function.model",
+      "course_scope": "hs_required",
+      "aliases": [
+        "分段建模"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题二"
+      ],
+      "description": "按条件分段建立函数模型。"
+    },
+    {
+      "stable_id": "hs.function.model.inverse",
+      "name": "根式与反函数初步",
+      "category": "knowledge",
+      "parent": "hs.function.model",
+      "course_scope": "hs_required",
+      "aliases": [
+        "反函数"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题二"
+      ],
+      "description": "指数函数与对数函数互为反函数。"
+    },
+    {
+      "stable_id": "hs.function.power",
+      "name": "幂函数",
+      "category": "knowledge",
+      "parent": "hs.function",
+      "course_scope": "hs_required",
+      "aliases": [
+        "幂函数图像"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题二"
+      ],
+      "description": "五个常见幂函数的图像与性质。"
+    },
+    {
+      "stable_id": "hs.exp_log",
+      "name": "指数与对数",
+      "category": "knowledge",
+      "parent": null,
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "指数函数与对数函数"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题二"
+      ],
+      "description": "指数与对数的运算、函数与模型。"
+    },
+    {
+      "stable_id": "hs.exp_log.exp",
+      "name": "指数运算与指数函数",
+      "category": "knowledge",
+      "parent": "hs.exp_log",
+      "course_scope": "hs_required",
+      "aliases": [
+        "指数"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题二"
+      ],
+      "description": "指数幂运算与指数函数性质。"
+    },
+    {
+      "stable_id": "hs.exp_log.exp.exponent_rule",
+      "name": "指数幂的运算",
+      "category": "knowledge",
+      "parent": "hs.exp_log.exp",
+      "course_scope": "hs_required",
+      "aliases": [
+        "同底数幂",
+        "幂的运算法则"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题二"
+      ],
+      "description": "实数指数幂的运算法则。"
+    },
+    {
+      "stable_id": "hs.exp_log.exp.radical",
+      "name": "根式与分数指数幂",
+      "category": "knowledge",
+      "parent": "hs.exp_log.exp",
+      "course_scope": "hs_required",
+      "aliases": [
+        "根式",
+        "分数指数幂"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题二"
+      ],
+      "description": "根式与分数指数幂的互化。"
+    },
+    {
+      "stable_id": "hs.exp_log.exp.exp_function",
+      "name": "指数函数的图像与性质",
+      "category": "knowledge",
+      "parent": "hs.exp_log.exp",
+      "course_scope": "hs_required",
+      "aliases": [
+        "指数函数"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题二"
+      ],
+      "description": "底数分类讨论与单调性。"
+    },
+    {
+      "stable_id": "hs.exp_log.exp.exp_compare",
+      "name": "指数式比较大小",
+      "category": "knowledge",
+      "parent": "hs.exp_log.exp",
+      "course_scope": "hs_required",
+      "aliases": [
+        "比较大小"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题二"
+      ],
+      "description": "借助单调性或中间量比较。"
+    },
+    {
+      "stable_id": "hs.exp_log.log",
+      "name": "对数运算与对数函数",
+      "category": "knowledge",
+      "parent": "hs.exp_log",
+      "course_scope": "hs_required",
+      "aliases": [
+        "对数"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题二"
+      ],
+      "description": "对数运算与对数函数性质。"
+    },
+    {
+      "stable_id": "hs.exp_log.log.log_concept",
+      "name": "对数的概念",
+      "category": "knowledge",
+      "parent": "hs.exp_log.log",
+      "course_scope": "hs_required",
+      "aliases": [
+        "对数定义"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题二"
+      ],
+      "description": "对数与指数的互化。"
+    },
+    {
+      "stable_id": "hs.exp_log.log.log_rule",
+      "name": "对数运算性质",
+      "category": "knowledge",
+      "parent": "hs.exp_log.log",
+      "course_scope": "hs_required",
+      "aliases": [
+        "积商幂的对数"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题二"
+      ],
+      "description": "对数运算法则的运用。"
+    },
+    {
+      "stable_id": "hs.exp_log.log.base_change",
+      "name": "换底公式",
+      "category": "knowledge",
+      "parent": "hs.exp_log.log",
+      "course_scope": "hs_required",
+      "aliases": [
+        "换底"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题二"
+      ],
+      "description": "不同底对数的统一处理。"
+    },
+    {
+      "stable_id": "hs.exp_log.log.log_function",
+      "name": "对数函数的图像与性质",
+      "category": "knowledge",
+      "parent": "hs.exp_log.log",
+      "course_scope": "hs_required",
+      "aliases": [
+        "对数函数"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题二"
+      ],
+      "description": "定义域限制与单调性。"
+    },
+    {
+      "stable_id": "hs.exp_log.log.log_compare",
+      "name": "对数式比较大小",
+      "category": "knowledge",
+      "parent": "hs.exp_log.log",
+      "course_scope": "hs_required",
+      "aliases": [
+        "对数比较"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题二"
+      ],
+      "description": "比较对数式大小。"
+    },
+    {
+      "stable_id": "hs.exp_log.composite",
+      "name": "指对复合与模型",
+      "category": "knowledge",
+      "parent": "hs.exp_log",
+      "course_scope": "hs_required",
+      "aliases": [
+        "复合函数"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题二"
+      ],
+      "description": "指数对数与其他函数的复合。"
+    },
+    {
+      "stable_id": "hs.exp_log.composite.composite_monotonic",
+      "name": "指对复合函数的单调性",
+      "category": "knowledge",
+      "parent": "hs.exp_log.composite",
+      "course_scope": "hs_required",
+      "aliases": [
+        "同增异减"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题二"
+      ],
+      "description": "复合函数单调性的判断。"
+    },
+    {
+      "stable_id": "hs.exp_log.composite.growth_model",
+      "name": "指数型函数模型",
+      "category": "knowledge",
+      "parent": "hs.exp_log.composite",
+      "course_scope": "hs_required",
+      "aliases": [
+        "增长率模型"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题二"
+      ],
+      "description": "指数增长与衰减模型。"
+    },
+    {
+      "stable_id": "hs.trig",
+      "name": "三角函数与解三角形",
+      "category": "knowledge",
+      "parent": null,
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "三角"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题四",
+        "课标2017-2020修订:必修主题五"
+      ],
+      "description": "三角函数的定义、图像、恒等变换与解三角形。"
+    },
+    {
+      "stable_id": "hs.trig.angle",
+      "name": "任意角与弧度制",
+      "category": "knowledge",
+      "parent": "hs.trig",
+      "course_scope": "hs_required",
+      "aliases": [
+        "弧度制",
+        "任意角"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题四"
+      ],
+      "description": "角的推广、终边相同角与弧度。"
+    },
+    {
+      "stable_id": "hs.trig.angle.radian",
+      "name": "弧度与角度互化",
+      "category": "knowledge",
+      "parent": "hs.trig.angle",
+      "course_scope": "hs_required",
+      "aliases": [
+        "弧度制换算",
+        "扇形弧长"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题四"
+      ],
+      "description": "弧度制换算与扇形公式。"
+    },
+    {
+      "stable_id": "hs.trig.angle.definition",
+      "name": "三角函数的定义",
+      "category": "knowledge",
+      "parent": "hs.trig.angle",
+      "course_scope": "hs_required",
+      "aliases": [
+        "单位圆定义",
+        "终边上取点"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题四"
+      ],
+      "description": "用单位圆或终边上点定义三角函数。"
+    },
+    {
+      "stable_id": "hs.trig.induction",
+      "name": "诱导公式",
+      "category": "knowledge",
+      "parent": "hs.trig",
+      "course_scope": "hs_required",
+      "aliases": [
+        "奇变偶不变"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题四"
+      ],
+      "description": "把任意角化到锐角的公式体系。"
+    },
+    {
+      "stable_id": "hs.trig.image",
+      "name": "三角函数图像与性质",
+      "category": "knowledge",
+      "parent": "hs.trig",
+      "course_scope": "hs_required",
+      "aliases": [
+        "三角函数性质"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题四"
+      ],
+      "description": "周期性、单调性与图像变换。"
+    },
+    {
+      "stable_id": "hs.trig.image.sine",
+      "name": "正弦函数图像与性质",
+      "category": "knowledge",
+      "parent": "hs.trig.image",
+      "course_scope": "hs_required",
+      "aliases": [
+        "正弦函数"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题四"
+      ],
+      "description": "正弦函数的图像、周期与单调区间。"
+    },
+    {
+      "stable_id": "hs.trig.image.cosine",
+      "name": "余弦函数图像与性质",
+      "category": "knowledge",
+      "parent": "hs.trig.image",
+      "course_scope": "hs_required",
+      "aliases": [
+        "余弦函数"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题四"
+      ],
+      "description": "余弦函数的图像、周期与对称性。"
+    },
+    {
+      "stable_id": "hs.trig.image.tangent",
+      "name": "正切函数图像与性质",
+      "category": "knowledge",
+      "parent": "hs.trig.image",
+      "course_scope": "hs_required",
+      "aliases": [
+        "正切函数"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题四"
+      ],
+      "description": "正切函数的定义域与单调性。"
+    },
+    {
+      "stable_id": "hs.trig.image.transform",
+      "name": "y=Asin(omega x+phi) 的图像变换",
+      "category": "knowledge",
+      "parent": "hs.trig.image",
+      "course_scope": "hs_required",
+      "aliases": [
+        "三角函数图像变换",
+        "振幅周期初相"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题四"
+      ],
+      "description": "平移与伸缩的顺序及参数含义。"
+    },
+    {
+      "stable_id": "hs.trig.image.asin_model",
+      "name": "三角函数模型与最值",
+      "category": "knowledge",
+      "parent": "hs.trig.image",
+      "course_scope": "hs_required",
+      "aliases": [
+        "三角函数最值"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题四"
+      ],
+      "description": "由图像或解析式求最值与实际建模。"
+    },
+    {
+      "stable_id": "hs.trig.identity",
+      "name": "三角恒等变换",
+      "category": "knowledge",
+      "parent": "hs.trig",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "三角变换"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题四"
+      ],
+      "description": "同角关系与和差倍角公式。"
+    },
+    {
+      "stable_id": "hs.trig.identity.basic_relation",
+      "name": "同角三角函数基本关系",
+      "category": "knowledge",
+      "parent": "hs.trig.identity",
+      "course_scope": "hs_required",
+      "aliases": [
+        "平方关系",
+        "商数关系"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题四"
+      ],
+      "description": "同角的平方关系与商数关系。"
+    },
+    {
+      "stable_id": "hs.trig.identity.sum_difference",
+      "name": "两角和与差公式",
+      "category": "knowledge",
+      "parent": "hs.trig.identity",
+      "course_scope": "hs_required",
+      "aliases": [
+        "和角公式",
+        "差角公式"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题四"
+      ],
+      "description": "正弦、余弦、正切的和差角公式。"
+    },
+    {
+      "stable_id": "hs.trig.identity.double_angle",
+      "name": "二倍角公式",
+      "category": "knowledge",
+      "parent": "hs.trig.identity",
+      "course_scope": "hs_required",
+      "aliases": [
+        "倍角公式"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题四"
+      ],
+      "description": "二倍角及其变形。"
+    },
+    {
+      "stable_id": "hs.trig.identity.auxiliary_angle",
+      "name": "辅助角公式",
+      "category": "knowledge",
+      "parent": "hs.trig.identity",
+      "course_scope": "hs_required",
+      "aliases": [
+        "asinx+bcosx"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题四"
+      ],
+      "description": "合并为单一正弦型函数。"
+    },
+    {
+      "stable_id": "hs.trig.identity.half_angle",
+      "name": "半角与降幂公式",
+      "category": "knowledge",
+      "parent": "hs.trig.identity",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "降幂公式",
+        "半角公式"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题四"
+      ],
+      "description": "升幂降幂与半角化简。"
+    },
+    {
+      "stable_id": "hs.trig.identity.solve_identity",
+      "name": "三角求值与化简",
+      "category": "knowledge",
+      "parent": "hs.trig.identity",
+      "course_scope": "hs_required",
+      "aliases": [
+        "给值求值",
+        "切化弦"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题四"
+      ],
+      "description": "由已知三角函数值求目标值。"
+    },
+    {
+      "stable_id": "hs.trig.triangle",
+      "name": "解三角形",
+      "category": "knowledge",
+      "parent": "hs.trig",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "正弦定理余弦定理"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题五"
+      ],
+      "description": "三角形边角关系的求解与应用。"
+    },
+    {
+      "stable_id": "hs.trig.triangle.sine_rule",
+      "name": "正弦定理",
+      "category": "knowledge",
+      "parent": "hs.trig.triangle",
+      "course_scope": "hs_required",
+      "aliases": [
+        "正弦定理"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题五"
+      ],
+      "description": "边角互化与外接圆半径。"
+    },
+    {
+      "stable_id": "hs.trig.triangle.cosine_rule",
+      "name": "余弦定理",
+      "category": "knowledge",
+      "parent": "hs.trig.triangle",
+      "course_scope": "hs_required",
+      "aliases": [
+        "余弦定理"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题五"
+      ],
+      "description": "已知两边夹角或三边求角。"
+    },
+    {
+      "stable_id": "hs.trig.triangle.area",
+      "name": "三角形面积公式",
+      "category": "knowledge",
+      "parent": "hs.trig.triangle",
+      "course_scope": "hs_required",
+      "aliases": [
+        "面积公式"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题五"
+      ],
+      "description": "两边夹角面积与分割求面积。"
+    },
+    {
+      "stable_id": "hs.trig.triangle.shape_judge",
+      "name": "三角形形状判定",
+      "category": "knowledge",
+      "parent": "hs.trig.triangle",
+      "course_scope": "hs_required",
+      "aliases": [
+        "形状判断"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题五"
+      ],
+      "description": "由边角关系判断三角形类型。"
+    },
+    {
+      "stable_id": "hs.trig.triangle.applied",
+      "name": "解三角形实际应用",
+      "category": "knowledge",
+      "parent": "hs.trig.triangle",
+      "course_scope": "hs_required",
+      "aliases": [
+        "测量问题",
+        "仰角俯角"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题五"
+      ],
+      "description": "距离、高度与角度测量。"
+    },
+    {
+      "stable_id": "hs.trig.triangle.range",
+      "name": "三角形中的范围与最值",
+      "category": "knowledge",
+      "parent": "hs.trig.triangle",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "周长范围",
+        "面积最值"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题五"
+      ],
+      "description": "结合恒等变换求范围。"
+    },
+    {
+      "stable_id": "hs.vector",
+      "name": "平面向量",
+      "category": "knowledge",
+      "parent": null,
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "向量"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题六"
+      ],
+      "description": "向量的运算、坐标表示与应用。"
+    },
+    {
+      "stable_id": "hs.vector.concept",
+      "name": "向量的概念与线性运算",
+      "category": "knowledge",
+      "parent": "hs.vector",
+      "course_scope": "hs_required",
+      "aliases": [
+        "向量线性运算"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题六"
+      ],
+      "description": "向量的加减、数乘与共线。"
+    },
+    {
+      "stable_id": "hs.vector.concept.basic",
+      "name": "向量的基本概念",
+      "category": "knowledge",
+      "parent": "hs.vector.concept",
+      "course_scope": "hs_required",
+      "aliases": [
+        "相等向量",
+        "零向量",
+        "单位向量"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题六"
+      ],
+      "description": "向量的模、方向与特殊向量。"
+    },
+    {
+      "stable_id": "hs.vector.concept.linear",
+      "name": "向量的加减与数乘",
+      "category": "knowledge",
+      "parent": "hs.vector.concept",
+      "course_scope": "hs_required",
+      "aliases": [
+        "三角形法则",
+        "平行四边形法则"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题六"
+      ],
+      "description": "线性运算法则与几何意义。"
+    },
+    {
+      "stable_id": "hs.vector.concept.collinear",
+      "name": "共线向量",
+      "category": "knowledge",
+      "parent": "hs.vector.concept",
+      "course_scope": "hs_required",
+      "aliases": [
+        "平行向量",
+        "三点共线"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题六"
+      ],
+      "description": "共线定理与三点共线判定。"
+    },
+    {
+      "stable_id": "hs.vector.coordinate",
+      "name": "平面向量基本定理与坐标运算",
+      "category": "knowledge",
+      "parent": "hs.vector",
+      "course_scope": "hs_required",
+      "aliases": [
+        "向量坐标"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题六"
+      ],
+      "description": "基底表示与坐标化处理。"
+    },
+    {
+      "stable_id": "hs.vector.coordinate.basis",
+      "name": "平面向量基本定理与基底",
+      "category": "knowledge",
+      "parent": "hs.vector.coordinate",
+      "course_scope": "hs_required",
+      "aliases": [
+        "基底",
+        "基本定理"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题六"
+      ],
+      "description": "用基底唯一表示向量。"
+    },
+    {
+      "stable_id": "hs.vector.coordinate.coordinate",
+      "name": "向量的坐标运算",
+      "category": "knowledge",
+      "parent": "hs.vector.coordinate",
+      "course_scope": "hs_required",
+      "aliases": [
+        "坐标表示"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题六"
+      ],
+      "description": "加减、数乘与数量积的坐标形式。"
+    },
+    {
+      "stable_id": "hs.vector.product",
+      "name": "向量的数量积",
+      "category": "knowledge",
+      "parent": "hs.vector",
+      "course_scope": "hs_required",
+      "aliases": [
+        "点乘",
+        "内积"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题六"
+      ],
+      "description": "数量积的定义、模与夹角。"
+    },
+    {
+      "stable_id": "hs.vector.product.dot",
+      "name": "数量积的定义与运算",
+      "category": "knowledge",
+      "parent": "hs.vector.product",
+      "course_scope": "hs_required",
+      "aliases": [
+        "数量积"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题六"
+      ],
+      "description": "数量积的运算律与计算。"
+    },
+    {
+      "stable_id": "hs.vector.product.angle",
+      "name": "向量的夹角",
+      "category": "knowledge",
+      "parent": "hs.vector.product",
+      "course_scope": "hs_required",
+      "aliases": [
+        "夹角公式"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题六"
+      ],
+      "description": "用数量积求夹角。"
+    },
+    {
+      "stable_id": "hs.vector.product.modulus",
+      "name": "向量的模",
+      "category": "knowledge",
+      "parent": "hs.vector.product",
+      "course_scope": "hs_required",
+      "aliases": [
+        "模长",
+        "距离"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题六"
+      ],
+      "description": "模的平方与距离转化。"
+    },
+    {
+      "stable_id": "hs.vector.product.perpendicular",
+      "name": "向量垂直的判定",
+      "category": "knowledge",
+      "parent": "hs.vector.product",
+      "course_scope": "hs_required",
+      "aliases": [
+        "垂直",
+        "数量积为零"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题六"
+      ],
+      "description": "数量积为零的等价条件。"
+    },
+    {
+      "stable_id": "hs.vector.application",
+      "name": "向量的应用",
+      "category": "knowledge",
+      "parent": "hs.vector",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "向量应用"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题六"
+      ],
+      "description": "向量在几何与物理中的应用。"
+    },
+    {
+      "stable_id": "hs.vector.application.triangle_center",
+      "name": "向量与三角形的四心",
+      "category": "knowledge",
+      "parent": "hs.vector.application",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "重心",
+        "垂心",
+        "外心",
+        "内心"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题六"
+      ],
+      "description": "用向量关系刻画三角形的心。"
+    },
+    {
+      "stable_id": "hs.vector.application.geometry",
+      "name": "向量法解平面几何",
+      "category": "knowledge",
+      "parent": "hs.vector.application",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "向量法"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题六"
+      ],
+      "description": "用向量工具证明平面几何结论。"
+    },
+    {
+      "stable_id": "hs.complex",
+      "name": "复数",
+      "category": "knowledge",
+      "parent": null,
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "复数与复平面"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题七"
+      ],
+      "description": "复数的概念、运算与几何意义。"
+    },
+    {
+      "stable_id": "hs.complex.concept",
+      "name": "复数的概念与几何意义",
+      "category": "knowledge",
+      "parent": "hs.complex",
+      "course_scope": "hs_required",
+      "aliases": [
+        "复数概念"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题七"
+      ],
+      "description": "虚数单位与复平面。"
+    },
+    {
+      "stable_id": "hs.complex.concept.definition",
+      "name": "复数与虚数单位",
+      "category": "knowledge",
+      "parent": "hs.complex.concept",
+      "course_scope": "hs_required",
+      "aliases": [
+        "虚数单位",
+        "实部虚部"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题七"
+      ],
+      "description": "复数代数形式与分类。"
+    },
+    {
+      "stable_id": "hs.complex.concept.geometry",
+      "name": "复平面与复数的几何意义",
+      "category": "knowledge",
+      "parent": "hs.complex.concept",
+      "course_scope": "hs_required",
+      "aliases": [
+        "复平面",
+        "复数对应点"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题七"
+      ],
+      "description": "复数与平面向量的对应。"
+    },
+    {
+      "stable_id": "hs.complex.operation",
+      "name": "复数的运算",
+      "category": "knowledge",
+      "parent": "hs.complex",
+      "course_scope": "hs_required",
+      "aliases": [
+        "复数运算"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题七"
+      ],
+      "description": "四则运算、共轭与模。"
+    },
+    {
+      "stable_id": "hs.complex.operation.arithmetic",
+      "name": "复数四则运算",
+      "category": "knowledge",
+      "parent": "hs.complex.operation",
+      "course_scope": "hs_required",
+      "aliases": [
+        "复数加减乘除"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题七"
+      ],
+      "description": "按实数运算法则计算复数。"
+    },
+    {
+      "stable_id": "hs.complex.operation.conjugate",
+      "name": "共轭复数",
+      "category": "knowledge",
+      "parent": "hs.complex.operation",
+      "course_scope": "hs_required",
+      "aliases": [
+        "共轭"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题七"
+      ],
+      "description": "共轭的性质与计算。"
+    },
+    {
+      "stable_id": "hs.complex.operation.modulus",
+      "name": "复数的模",
+      "category": "knowledge",
+      "parent": "hs.complex.operation",
+      "course_scope": "hs_required",
+      "aliases": [
+        "模长"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题七"
+      ],
+      "description": "模的定义与几何意义。"
+    },
+    {
+      "stable_id": "hs.complex.operation.equal",
+      "name": "复数相等与方程",
+      "category": "knowledge",
+      "parent": "hs.complex.operation",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "复数相等的条件",
+        "实系数方程虚根"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题七"
+      ],
+      "description": "实部虚部分别相等与虚根成对。"
+    },
+    {
+      "stable_id": "hs.sequence",
+      "name": "数列",
+      "category": "knowledge",
+      "parent": null,
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "数列与递推"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题二"
+      ],
+      "description": "数列的通项、求和与递推。"
+    },
+    {
+      "stable_id": "hs.sequence.concept",
+      "name": "数列的基本概念",
+      "category": "knowledge",
+      "parent": "hs.sequence",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "数列概念"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题二"
+      ],
+      "description": "通项公式与前 n 项和。"
+    },
+    {
+      "stable_id": "hs.sequence.concept.term",
+      "name": "数列的通项公式",
+      "category": "knowledge",
+      "parent": "hs.sequence.concept",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "通项"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题二"
+      ],
+      "description": "由规律或递推求通项。"
+    },
+    {
+      "stable_id": "hs.sequence.concept.sum",
+      "name": "数列的前 n 项和",
+      "category": "knowledge",
+      "parent": "hs.sequence.concept",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "Sn"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题二"
+      ],
+      "description": "求和公式与和的性质。"
+    },
+    {
+      "stable_id": "hs.sequence.concept.relation",
+      "name": "通项与和的关系",
+      "category": "knowledge",
+      "parent": "hs.sequence.concept",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "an与Sn",
+        "分n=1讨论"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题二"
+      ],
+      "description": "前 n 项和与通项的关系及 n=1 的单独验证。"
+    },
+    {
+      "stable_id": "hs.sequence.arithmetic",
+      "name": "等差数列",
+      "category": "knowledge",
+      "parent": "hs.sequence",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "等差"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题二"
+      ],
+      "description": "等差数列的通项、求和与性质。"
+    },
+    {
+      "stable_id": "hs.sequence.arithmetic.arithmetic_term",
+      "name": "等差数列通项",
+      "category": "knowledge",
+      "parent": "hs.sequence.arithmetic",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "等差通项"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题二"
+      ],
+      "description": "由首项与公差表示通项。"
+    },
+    {
+      "stable_id": "hs.sequence.arithmetic.arithmetic_sum",
+      "name": "等差数列前 n 项和",
+      "category": "knowledge",
+      "parent": "hs.sequence.arithmetic",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "等差求和",
+        "倒序相加"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题二"
+      ],
+      "description": "求和公式与最值。"
+    },
+    {
+      "stable_id": "hs.sequence.arithmetic.arithmetic_property",
+      "name": "等差数列性质",
+      "category": "knowledge",
+      "parent": "hs.sequence.arithmetic",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "等差性质",
+        "下标和"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题二"
+      ],
+      "description": "下标和性质与子数列性质。"
+    },
+    {
+      "stable_id": "hs.sequence.geometric",
+      "name": "等比数列",
+      "category": "knowledge",
+      "parent": "hs.sequence",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "等比"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题二"
+      ],
+      "description": "等比数列的通项、求和与性质。"
+    },
+    {
+      "stable_id": "hs.sequence.geometric.geometric_term",
+      "name": "等比数列通项",
+      "category": "knowledge",
+      "parent": "hs.sequence.geometric",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "等比通项"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题二"
+      ],
+      "description": "由首项与公比表示通项。"
+    },
+    {
+      "stable_id": "hs.sequence.geometric.geometric_sum",
+      "name": "等比数列前 n 项和",
+      "category": "knowledge",
+      "parent": "hs.sequence.geometric",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "等比求和",
+        "公比讨论"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题二"
+      ],
+      "description": "公比是否为 1 的分类讨论。"
+    },
+    {
+      "stable_id": "hs.sequence.geometric.geometric_property",
+      "name": "等比数列性质",
+      "category": "knowledge",
+      "parent": "hs.sequence.geometric",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "等比性质"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题二"
+      ],
+      "description": "下标和性质与等比中项。"
+    },
+    {
+      "stable_id": "hs.sequence.recurrence",
+      "name": "递推数列与构造",
+      "category": "knowledge",
+      "parent": "hs.sequence",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "递推"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题二"
+      ],
+      "description": "由递推关系构造等差等比数列。"
+    },
+    {
+      "stable_id": "hs.sequence.recurrence.construct",
+      "name": "构造等差或等比数列",
+      "category": "knowledge",
+      "parent": "hs.sequence.recurrence",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "构造法求通项",
+        "取倒数"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题二"
+      ],
+      "description": "通过变形构造可求和数列。"
+    },
+    {
+      "stable_id": "hs.sequence.recurrence.recursion",
+      "name": "常见递推转化",
+      "category": "knowledge",
+      "parent": "hs.sequence.recurrence",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "累加法",
+        "累积法"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题二"
+      ],
+      "description": "累加、累积与待定系数转化。"
+    },
+    {
+      "stable_id": "hs.sequence.sum_method",
+      "name": "数列求和",
+      "category": "knowledge",
+      "parent": "hs.sequence",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "求和方法"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题二"
+      ],
+      "description": "常见数列求和方法。"
+    },
+    {
+      "stable_id": "hs.sequence.sum_method.reverse",
+      "name": "倒序相加",
+      "category": "knowledge",
+      "parent": "hs.sequence.sum_method",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "倒序相加法"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题二"
+      ],
+      "description": "对称项求和。"
+    },
+    {
+      "stable_id": "hs.sequence.sum_method.shift",
+      "name": "错位相减",
+      "category": "knowledge",
+      "parent": "hs.sequence.sum_method",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "错位相减法"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题二"
+      ],
+      "description": "等差乘等比数列求和。"
+    },
+    {
+      "stable_id": "hs.sequence.sum_method.telescoping",
+      "name": "裂项相消",
+      "category": "knowledge",
+      "parent": "hs.sequence.sum_method",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "裂项相消法"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题二"
+      ],
+      "description": "分式数列裂项求和。"
+    },
+    {
+      "stable_id": "hs.sequence.sum_method.grouping",
+      "name": "分组求和",
+      "category": "knowledge",
+      "parent": "hs.sequence.sum_method",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "分组求和法"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题二"
+      ],
+      "description": "按奇偶或类型分组求和。"
+    },
+    {
+      "stable_id": "hs.sequence.inequality",
+      "name": "数列与不等式",
+      "category": "knowledge",
+      "parent": "hs.sequence",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "数列不等式"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题二"
+      ],
+      "description": "数列不等式的证明。"
+    },
+    {
+      "stable_id": "hs.sequence.inequality.scaling",
+      "name": "放缩法证明数列不等式",
+      "category": "knowledge",
+      "parent": "hs.sequence.inequality",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "放缩法"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题二"
+      ],
+      "description": "对通项适度放缩后求和比较。"
+    },
+    {
+      "stable_id": "hs.inequality",
+      "name": "不等式",
+      "category": "knowledge",
+      "parent": null,
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "不等式与线性规划"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题一"
+      ],
+      "description": "不等式性质、解法与最值。"
+    },
+    {
+      "stable_id": "hs.inequality.basic",
+      "name": "不等式的基本性质",
+      "category": "knowledge",
+      "parent": "hs.inequality",
+      "course_scope": "hs_required",
+      "aliases": [
+        "不等式性质"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题一"
+      ],
+      "description": "同向可加、可乘性等。"
+    },
+    {
+      "stable_id": "hs.inequality.basic.property",
+      "name": "不等式的性质",
+      "category": "knowledge",
+      "parent": "hs.inequality.basic",
+      "course_scope": "hs_required",
+      "aliases": [
+        "同向不等式"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题一"
+      ],
+      "description": "不等式的传递、可加与可乘。"
+    },
+    {
+      "stable_id": "hs.inequality.basic.compare",
+      "name": "比较大小",
+      "category": "knowledge",
+      "parent": "hs.inequality.basic",
+      "course_scope": "hs_required",
+      "aliases": [
+        "作差比较",
+        "作商比较"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题一"
+      ],
+      "description": "作差或作商比较两式大小。"
+    },
+    {
+      "stable_id": "hs.inequality.quadratic",
+      "name": "一元二次不等式",
+      "category": "knowledge",
+      "parent": "hs.inequality",
+      "course_scope": "hs_required",
+      "aliases": [
+        "二次不等式"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题一"
+      ],
+      "description": "二次不等式与二次函数、方程的联系。"
+    },
+    {
+      "stable_id": "hs.inequality.quadratic.solve",
+      "name": "一元二次不等式解法",
+      "category": "knowledge",
+      "parent": "hs.inequality.quadratic",
+      "course_scope": "hs_required",
+      "aliases": [
+        "二次不等式的解集"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题一"
+      ],
+      "description": "结合判别式与图像写出解集。"
+    },
+    {
+      "stable_id": "hs.inequality.quadratic.parameter",
+      "name": "含参数一元二次不等式",
+      "category": "knowledge",
+      "parent": "hs.inequality.quadratic",
+      "course_scope": "hs_required",
+      "aliases": [
+        "含参二次不等式"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题一"
+      ],
+      "description": "按根的大小与开口分类讨论。"
+    },
+    {
+      "stable_id": "hs.inequality.absolute",
+      "name": "分式与绝对值不等式",
+      "category": "knowledge",
+      "parent": "hs.inequality",
+      "course_scope": "hs_required",
+      "aliases": [
+        "绝对值不等式"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题一"
+      ],
+      "description": "分式与绝对值不等式的等价变形。"
+    },
+    {
+      "stable_id": "hs.inequality.absolute.fraction",
+      "name": "分式不等式",
+      "category": "knowledge",
+      "parent": "hs.inequality.absolute",
+      "course_scope": "hs_required",
+      "aliases": [
+        "分式不等式"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题一"
+      ],
+      "description": "移项通分后转化为整式不等式。"
+    },
+    {
+      "stable_id": "hs.inequality.absolute.absolute",
+      "name": "含绝对值不等式",
+      "category": "knowledge",
+      "parent": "hs.inequality.absolute",
+      "course_scope": "hs_required",
+      "aliases": [
+        "绝对值不等式解法"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题一"
+      ],
+      "description": "分类讨论或平方去绝对值。"
+    },
+    {
+      "stable_id": "hs.inequality.am_gm",
+      "name": "基本不等式",
+      "category": "knowledge",
+      "parent": "hs.inequality",
+      "course_scope": "hs_required",
+      "aliases": [
+        "均值不等式"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题一"
+      ],
+      "description": "基本不等式及其取等条件。"
+    },
+    {
+      "stable_id": "hs.inequality.am_gm.am_gm",
+      "name": "基本不等式求最值",
+      "category": "knowledge",
+      "parent": "hs.inequality.am_gm",
+      "course_scope": "hs_required",
+      "aliases": [
+        "一正二定三相等"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题一"
+      ],
+      "description": "配凑后使用基本不等式。"
+    },
+    {
+      "stable_id": "hs.inequality.am_gm.condition",
+      "name": "条件最值",
+      "category": "knowledge",
+      "parent": "hs.inequality.am_gm",
+      "course_scope": "hs_required",
+      "aliases": [
+        "已知和求积",
+        "已知积求和"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题一"
+      ],
+      "description": "在给定条件下求最值。"
+    },
+    {
+      "stable_id": "hs.inequality.linear_programming",
+      "name": "简单线性规划",
+      "category": "knowledge",
+      "parent": "hs.inequality",
+      "course_scope": "hs_required",
+      "aliases": [
+        "线性规划"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题一"
+      ],
+      "description": "可行域与目标函数最值。"
+    },
+    {
+      "stable_id": "hs.inequality.linear_programming.region",
+      "name": "可行域与最优解",
+      "category": "knowledge",
+      "parent": "hs.inequality.linear_programming",
+      "course_scope": "hs_required",
+      "aliases": [
+        "可行域",
+        "最优解"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题一"
+      ],
+      "description": "作图求线性目标函数最值。"
+    },
+    {
+      "stable_id": "hs.inequality.hold",
+      "name": "恒成立与存在性",
+      "category": "knowledge",
+      "parent": "hs.inequality",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "恒成立"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题一"
+      ],
+      "description": "恒成立与存在性问题的等价转化。"
+    },
+    {
+      "stable_id": "hs.inequality.hold.always",
+      "name": "恒成立问题",
+      "category": "knowledge",
+      "parent": "hs.inequality.hold",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "恒成立",
+        "分离参数"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题一"
+      ],
+      "description": "转化为最值或分离参数。"
+    },
+    {
+      "stable_id": "hs.inequality.hold.exists",
+      "name": "存在性问题",
+      "category": "knowledge",
+      "parent": "hs.inequality.hold",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "存在性",
+        "有解"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题一"
+      ],
+      "description": "存在量词与最值的关系。"
+    },
+    {
+      "stable_id": "hs.solid",
+      "name": "立体几何与空间向量",
+      "category": "knowledge",
+      "parent": null,
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "立体几何"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题三",
+        "课标2017-2020修订:选择性必修主题一"
+      ],
+      "description": "空间几何体、位置关系与空间向量。"
+    },
+    {
+      "stable_id": "hs.solid.basic",
+      "name": "空间几何体",
+      "category": "knowledge",
+      "parent": "hs.solid",
+      "course_scope": "hs_required",
+      "aliases": [
+        "几何体"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题三"
+      ],
+      "description": "结构特征、表面积与体积。"
+    },
+    {
+      "stable_id": "hs.solid.basic.structure",
+      "name": "柱锥台球的结构特征",
+      "category": "knowledge",
+      "parent": "hs.solid.basic",
+      "course_scope": "hs_required",
+      "aliases": [
+        "柱体",
+        "锥体",
+        "台体",
+        "球"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题三"
+      ],
+      "description": "识别几何体并确定基本量。"
+    },
+    {
+      "stable_id": "hs.solid.basic.area",
+      "name": "表面积计算",
+      "category": "knowledge",
+      "parent": "hs.solid.basic",
+      "course_scope": "hs_required",
+      "aliases": [
+        "侧面积",
+        "全面积"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题三"
+      ],
+      "description": "展开图与表面积公式。"
+    },
+    {
+      "stable_id": "hs.solid.basic.volume",
+      "name": "体积计算",
+      "category": "knowledge",
+      "parent": "hs.solid.basic",
+      "course_scope": "hs_required",
+      "aliases": [
+        "体积",
+        "等体积法"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题三"
+      ],
+      "description": "体积公式与割补法。"
+    },
+    {
+      "stable_id": "hs.solid.basic.views",
+      "name": "三视图与直观图",
+      "category": "knowledge",
+      "parent": "hs.solid.basic",
+      "course_scope": "hs_required",
+      "aliases": [
+        "三视图",
+        "斜二测画法"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题三"
+      ],
+      "description": "由三视图还原几何体。"
+    },
+    {
+      "stable_id": "hs.solid.position",
+      "name": "点线面位置关系",
+      "category": "knowledge",
+      "parent": "hs.solid",
+      "course_scope": "hs_required",
+      "aliases": [
+        "位置关系"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题三"
+      ],
+      "description": "平行与垂直的判定和性质。"
+    },
+    {
+      "stable_id": "hs.solid.position.relation",
+      "name": "空间点线面的位置关系",
+      "category": "knowledge",
+      "parent": "hs.solid.position",
+      "course_scope": "hs_required",
+      "aliases": [
+        "共面",
+        "异面"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题三"
+      ],
+      "description": "共面判定与异面直线。"
+    },
+    {
+      "stable_id": "hs.solid.position.parallel_judge",
+      "name": "平行的判定",
+      "category": "knowledge",
+      "parent": "hs.solid.position",
+      "course_scope": "hs_required",
+      "aliases": [
+        "线面平行判定",
+        "面面平行判定"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题三"
+      ],
+      "description": "线线、线面、面面平行的判定定理。"
+    },
+    {
+      "stable_id": "hs.solid.position.parallel_property",
+      "name": "平行的性质",
+      "category": "knowledge",
+      "parent": "hs.solid.position",
+      "course_scope": "hs_required",
+      "aliases": [
+        "平行性质"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题三"
+      ],
+      "description": "平行性质定理的应用。"
+    },
+    {
+      "stable_id": "hs.solid.position.vertical_judge",
+      "name": "垂直的判定",
+      "category": "knowledge",
+      "parent": "hs.solid.position",
+      "course_scope": "hs_required",
+      "aliases": [
+        "线面垂直判定",
+        "面面垂直判定"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题三"
+      ],
+      "description": "线面与面面垂直的判定定理。"
+    },
+    {
+      "stable_id": "hs.solid.position.vertical_property",
+      "name": "垂直的性质",
+      "category": "knowledge",
+      "parent": "hs.solid.position",
+      "course_scope": "hs_required",
+      "aliases": [
+        "垂直性质"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题三"
+      ],
+      "description": "垂直性质定理的应用。"
+    },
+    {
+      "stable_id": "hs.solid.angle",
+      "name": "空间角与距离",
+      "category": "knowledge",
+      "parent": "hs.solid",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "空间角"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题一"
+      ],
+      "description": "异面直线角、线面角、二面角与距离。"
+    },
+    {
+      "stable_id": "hs.solid.angle.skew",
+      "name": "异面直线所成角",
+      "category": "knowledge",
+      "parent": "hs.solid.angle",
+      "course_scope": "hs_required",
+      "aliases": [
+        "异面直线角",
+        "平移法"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题三"
+      ],
+      "description": "平移转化为相交直线夹角。"
+    },
+    {
+      "stable_id": "hs.solid.angle.line_plane",
+      "name": "直线与平面所成角",
+      "category": "knowledge",
+      "parent": "hs.solid.angle",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "线面角"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题一"
+      ],
+      "description": "找射影或用法向量求角。"
+    },
+    {
+      "stable_id": "hs.solid.angle.dihedral",
+      "name": "二面角",
+      "category": "knowledge",
+      "parent": "hs.solid.angle",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "二面角",
+        "平面角"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题一"
+      ],
+      "description": "作平面角或用法向量求二面角。"
+    },
+    {
+      "stable_id": "hs.solid.angle.distance",
+      "name": "空间距离",
+      "category": "knowledge",
+      "parent": "hs.solid.angle",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "点面距",
+        "线面距"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题一"
+      ],
+      "description": "点面距离与等体积法。"
+    },
+    {
+      "stable_id": "hs.solid.vector_method",
+      "name": "空间向量法",
+      "category": "knowledge",
+      "parent": "hs.solid",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "空间向量"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题一"
+      ],
+      "description": "用空间向量处理立体几何。"
+    },
+    {
+      "stable_id": "hs.solid.vector_method.coordinate",
+      "name": "空间直角坐标系建系",
+      "category": "knowledge",
+      "parent": "hs.solid.vector_method",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "建系",
+        "空间坐标"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题一"
+      ],
+      "description": "选择合适原点与坐标轴建系。"
+    },
+    {
+      "stable_id": "hs.solid.vector_method.normal",
+      "name": "法向量的求法",
+      "category": "knowledge",
+      "parent": "hs.solid.vector_method",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "法向量"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题一"
+      ],
+      "description": "由平面内两向量解方程组求法向量。"
+    },
+    {
+      "stable_id": "hs.solid.vector_method.apply",
+      "name": "用空间向量求角与距离",
+      "category": "knowledge",
+      "parent": "hs.solid.vector_method",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "向量求角"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题一"
+      ],
+      "description": "向量夹角与实际几何角的转换与符号判断。"
+    },
+    {
+      "stable_id": "hs.solid.sphere",
+      "name": "球与组合体",
+      "category": "knowledge",
+      "parent": "hs.solid",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "外接球",
+        "内切球"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题三"
+      ],
+      "description": "组合体的球半径问题。"
+    },
+    {
+      "stable_id": "hs.solid.sphere.outsphere",
+      "name": "外接球问题",
+      "category": "knowledge",
+      "parent": "hs.solid.sphere",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "外接球"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题三"
+      ],
+      "description": "补形成长方体或找球心求半径。"
+    },
+    {
+      "stable_id": "hs.solid.sphere.insphere",
+      "name": "内切球问题",
+      "category": "knowledge",
+      "parent": "hs.solid.sphere",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "内切球"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题三"
+      ],
+      "description": "等体积法求内切球半径。"
+    },
+    {
+      "stable_id": "hs.line_circle",
+      "name": "直线与圆",
+      "category": "knowledge",
+      "parent": null,
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "解析几何初步"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题一"
+      ],
+      "description": "直线与圆的方程及位置关系。"
+    },
+    {
+      "stable_id": "hs.line_circle.line",
+      "name": "直线",
+      "category": "knowledge",
+      "parent": "hs.line_circle",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "直线方程"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题一"
+      ],
+      "description": "直线的方程、斜率与位置关系。"
+    },
+    {
+      "stable_id": "hs.line_circle.line.slope",
+      "name": "直线的倾斜角与斜率",
+      "category": "knowledge",
+      "parent": "hs.line_circle.line",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "斜率",
+        "倾斜角"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题一"
+      ],
+      "description": "倾斜角范围与斜率的存在性讨论。"
+    },
+    {
+      "stable_id": "hs.line_circle.line.equation",
+      "name": "直线方程的几种形式",
+      "category": "knowledge",
+      "parent": "hs.line_circle.line",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "点斜式",
+        "截距式",
+        "一般式"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题一"
+      ],
+      "description": "按条件选择直线方程形式。"
+    },
+    {
+      "stable_id": "hs.line_circle.line.position",
+      "name": "两直线位置关系",
+      "category": "knowledge",
+      "parent": "hs.line_circle.line",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "平行与垂直"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题一"
+      ],
+      "description": "由斜率或系数判断平行与垂直。"
+    },
+    {
+      "stable_id": "hs.line_circle.line.distance",
+      "name": "两点间距离与点到直线距离",
+      "category": "knowledge",
+      "parent": "hs.line_circle.line",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "距离公式"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题一"
+      ],
+      "description": "距离公式与平行线间距离。"
+    },
+    {
+      "stable_id": "hs.line_circle.line.symmetric",
+      "name": "对称问题",
+      "category": "knowledge",
+      "parent": "hs.line_circle.line",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "点关于直线对称",
+        "中点坐标"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题一"
+      ],
+      "description": "点与直线关于点或直线的对称。"
+    },
+    {
+      "stable_id": "hs.line_circle.circle",
+      "name": "圆",
+      "category": "knowledge",
+      "parent": "hs.line_circle",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "圆的方程"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题一"
+      ],
+      "description": "圆的方程与位置关系。"
+    },
+    {
+      "stable_id": "hs.line_circle.circle.equation",
+      "name": "圆的方程",
+      "category": "knowledge",
+      "parent": "hs.line_circle.circle",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "标准方程",
+        "一般方程"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题一"
+      ],
+      "description": "待定系数法求圆的方程。"
+    },
+    {
+      "stable_id": "hs.line_circle.circle.position_line",
+      "name": "直线与圆位置关系",
+      "category": "knowledge",
+      "parent": "hs.line_circle.circle",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "相切",
+        "相交",
+        "相离"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题一"
+      ],
+      "description": "用圆心距与半径比较或判别式。"
+    },
+    {
+      "stable_id": "hs.line_circle.circle.position_circle",
+      "name": "圆与圆位置关系",
+      "category": "knowledge",
+      "parent": "hs.line_circle.circle",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "两圆位置关系"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题一"
+      ],
+      "description": "由圆心距判断位置关系与公共弦。"
+    },
+    {
+      "stable_id": "hs.line_circle.circle.chord",
+      "name": "弦长与中点弦",
+      "category": "knowledge",
+      "parent": "hs.line_circle.circle",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "弦长公式",
+        "垂径定理"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题一"
+      ],
+      "description": "用垂径定理或韦达定理求弦长。"
+    },
+    {
+      "stable_id": "hs.line_circle.circle.tangent",
+      "name": "切线问题",
+      "category": "knowledge",
+      "parent": "hs.line_circle.circle",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "切线方程",
+        "切点弦"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题一"
+      ],
+      "description": "过点求切线与切线长。"
+    },
+    {
+      "stable_id": "hs.line_circle.circle.track",
+      "name": "与圆有关的轨迹问题",
+      "category": "knowledge",
+      "parent": "hs.line_circle.circle",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "轨迹方程"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题一"
+      ],
+      "description": "由几何条件求动点轨迹。"
+    },
+    {
+      "stable_id": "hs.conic",
+      "name": "圆锥曲线",
+      "category": "knowledge",
+      "parent": null,
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "圆锥曲线与方程"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题一"
+      ],
+      "description": "椭圆、双曲线、抛物线的定义、方程与综合问题。"
+    },
+    {
+      "stable_id": "hs.conic.ellipse",
+      "name": "椭圆",
+      "category": "knowledge",
+      "parent": "hs.conic",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "椭圆方程"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题一"
+      ],
+      "description": "椭圆的定义、方程与性质。"
+    },
+    {
+      "stable_id": "hs.conic.ellipse.definition",
+      "name": "椭圆的定义",
+      "category": "knowledge",
+      "parent": "hs.conic.ellipse",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "椭圆定义",
+        "2a>2c"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题一"
+      ],
+      "description": "到两定点距离之和为定值。"
+    },
+    {
+      "stable_id": "hs.conic.ellipse.equation",
+      "name": "椭圆的标准方程",
+      "category": "knowledge",
+      "parent": "hs.conic.ellipse",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "椭圆标准方程"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题一"
+      ],
+      "description": "焦点位置与方程形式的选择。"
+    },
+    {
+      "stable_id": "hs.conic.ellipse.property",
+      "name": "椭圆的几何性质",
+      "category": "knowledge",
+      "parent": "hs.conic.ellipse",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "椭圆性质",
+        "顶点范围"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题一"
+      ],
+      "description": "范围、顶点、对称性与通径。"
+    },
+    {
+      "stable_id": "hs.conic.ellipse.eccentricity",
+      "name": "椭圆离心率",
+      "category": "knowledge",
+      "parent": "hs.conic.ellipse",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "离心率"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题一"
+      ],
+      "description": "由几何关系或齐次式求离心率。"
+    },
+    {
+      "stable_id": "hs.conic.hyperbola",
+      "name": "双曲线",
+      "category": "knowledge",
+      "parent": "hs.conic",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "双曲线方程"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题一"
+      ],
+      "description": "双曲线的定义、方程与性质。"
+    },
+    {
+      "stable_id": "hs.conic.hyperbola.definition",
+      "name": "双曲线的定义",
+      "category": "knowledge",
+      "parent": "hs.conic.hyperbola",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "双曲线定义",
+        "距离之差的绝对值"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题一"
+      ],
+      "description": "到两定点距离之差的绝对值为定值。"
+    },
+    {
+      "stable_id": "hs.conic.hyperbola.equation",
+      "name": "双曲线的标准方程",
+      "category": "knowledge",
+      "parent": "hs.conic.hyperbola",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "双曲线标准方程"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题一"
+      ],
+      "description": "焦点位置与方程形式的选择。"
+    },
+    {
+      "stable_id": "hs.conic.hyperbola.property",
+      "name": "双曲线的几何性质",
+      "category": "knowledge",
+      "parent": "hs.conic.hyperbola",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "双曲线性质"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题一"
+      ],
+      "description": "范围、顶点、对称性与实虚轴。"
+    },
+    {
+      "stable_id": "hs.conic.hyperbola.asymptote",
+      "name": "渐近线",
+      "category": "knowledge",
+      "parent": "hs.conic.hyperbola",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "渐近线"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题一"
+      ],
+      "description": "由方程求渐近线及反向求解。"
+    },
+    {
+      "stable_id": "hs.conic.hyperbola.eccentricity",
+      "name": "双曲线离心率",
+      "category": "knowledge",
+      "parent": "hs.conic.hyperbola",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "双曲线离心率"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题一"
+      ],
+      "description": "结合渐近线求离心率。"
+    },
+    {
+      "stable_id": "hs.conic.parabola",
+      "name": "抛物线",
+      "category": "knowledge",
+      "parent": "hs.conic",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "抛物线方程"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题一"
+      ],
+      "description": "抛物线的定义、方程与性质。"
+    },
+    {
+      "stable_id": "hs.conic.parabola.definition",
+      "name": "抛物线的定义",
+      "category": "knowledge",
+      "parent": "hs.conic.parabola",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "抛物线定义",
+        "准线"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题一"
+      ],
+      "description": "到焦点与准线距离相等。"
+    },
+    {
+      "stable_id": "hs.conic.parabola.equation",
+      "name": "抛物线的标准方程",
+      "category": "knowledge",
+      "parent": "hs.conic.parabola",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "抛物线标准方程"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题一"
+      ],
+      "description": "四种开口方向的方程。"
+    },
+    {
+      "stable_id": "hs.conic.parabola.property",
+      "name": "抛物线的几何性质",
+      "category": "knowledge",
+      "parent": "hs.conic.parabola",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "抛物线性质"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题一"
+      ],
+      "description": "顶点、对称轴与通径。"
+    },
+    {
+      "stable_id": "hs.conic.parabola.focus_chord",
+      "name": "焦点弦",
+      "category": "knowledge",
+      "parent": "hs.conic.parabola",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "焦点弦",
+        "焦半径"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题一"
+      ],
+      "description": "焦点弦长与焦半径公式。"
+    },
+    {
+      "stable_id": "hs.conic.line_conic",
+      "name": "直线与圆锥曲线",
+      "category": "knowledge",
+      "parent": "hs.conic",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "直线与曲线"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题一"
+      ],
+      "description": "联立方程与韦达定理的综合处理。"
+    },
+    {
+      "stable_id": "hs.conic.line_conic.position",
+      "name": "位置关系与判别式",
+      "category": "knowledge",
+      "parent": "hs.conic.line_conic",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "判别式",
+        "交点个数"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题一"
+      ],
+      "description": "联立后的判别式与斜率不存在情形。"
+    },
+    {
+      "stable_id": "hs.conic.line_conic.chord",
+      "name": "弦长与中点弦",
+      "category": "knowledge",
+      "parent": "hs.conic.line_conic",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "弦长公式",
+        "点差法"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题一"
+      ],
+      "description": "弦长公式与点差法求中点弦。"
+    },
+    {
+      "stable_id": "hs.conic.line_conic.fixed_point",
+      "name": "定点问题",
+      "category": "knowledge",
+      "parent": "hs.conic.line_conic",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "定点",
+        "直线过定点"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题一"
+      ],
+      "description": "把直线方程整理成含参恒等形式。"
+    },
+    {
+      "stable_id": "hs.conic.line_conic.fixed_value",
+      "name": "定值问题",
+      "category": "knowledge",
+      "parent": "hs.conic.line_conic",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "定值"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题一"
+      ],
+      "description": "证明与变量无关的定值结论。"
+    },
+    {
+      "stable_id": "hs.conic.line_conic.extremum",
+      "name": "最值问题",
+      "category": "knowledge",
+      "parent": "hs.conic.line_conic",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "圆锥曲线最值"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题一"
+      ],
+      "description": "结合函数或几何意义求最值。"
+    },
+    {
+      "stable_id": "hs.conic.line_conic.track",
+      "name": "轨迹方程",
+      "category": "knowledge",
+      "parent": "hs.conic.line_conic",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "轨迹",
+        "相关点法"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题一"
+      ],
+      "description": "相关点法、定义法与直接法求轨迹。"
+    },
+    {
+      "stable_id": "hs.conic.combined",
+      "name": "圆锥曲线的综合",
+      "category": "knowledge",
+      "parent": "hs.conic",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "圆锥曲线综合"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题一"
+      ],
+      "description": "跨曲线与代数的综合处理。"
+    },
+    {
+      "stable_id": "hs.conic.combined.unified_definition",
+      "name": "圆锥曲线的统一与第二定义",
+      "category": "knowledge",
+      "parent": "hs.conic.combined",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "第二定义",
+        "统一定义"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题一"
+      ],
+      "description": "用离心率统一三类曲线。"
+    },
+    {
+      "stable_id": "hs.conic.combined.coordinate_algebra",
+      "name": "坐标法与代数化处理",
+      "category": "knowledge",
+      "parent": "hs.conic.combined",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "设而不求",
+        "韦达定理"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题一"
+      ],
+      "description": "设点设线后整体代换。"
+    },
+    {
+      "stable_id": "hs.derivative",
+      "name": "导数及应用",
+      "category": "knowledge",
+      "parent": null,
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "导数"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题二"
+      ],
+      "description": "导数的概念、运算与函数性质研究。"
+    },
+    {
+      "stable_id": "hs.derivative.concept",
+      "name": "导数概念与运算",
+      "category": "knowledge",
+      "parent": "hs.derivative",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "求导"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题二"
+      ],
+      "description": "导数定义、几何意义与求导法则。"
+    },
+    {
+      "stable_id": "hs.derivative.concept.definition",
+      "name": "导数的定义与几何意义",
+      "category": "knowledge",
+      "parent": "hs.derivative.concept",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "导数定义",
+        "瞬时变化率"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题二"
+      ],
+      "description": "极限形式的导数与切线斜率。"
+    },
+    {
+      "stable_id": "hs.derivative.concept.tangent",
+      "name": "切线方程",
+      "category": "knowledge",
+      "parent": "hs.derivative.concept",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "切线",
+        "切点"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题二"
+      ],
+      "description": "区分在某点与过某点的切线。"
+    },
+    {
+      "stable_id": "hs.derivative.concept.rules",
+      "name": "常见导数与求导法则",
+      "category": "knowledge",
+      "parent": "hs.derivative.concept",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "求导公式",
+        "乘积商法则"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题二"
+      ],
+      "description": "基本初等函数导数与四则运算法则。"
+    },
+    {
+      "stable_id": "hs.derivative.concept.composite",
+      "name": "复合函数求导",
+      "category": "knowledge",
+      "parent": "hs.derivative.concept",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "链式法则"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题二"
+      ],
+      "description": "由外到内逐层求导。"
+    },
+    {
+      "stable_id": "hs.derivative.monotonicity",
+      "name": "导数与单调性",
+      "category": "knowledge",
+      "parent": "hs.derivative",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "单调性讨论"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题二"
+      ],
+      "description": "由导函数符号判断单调区间。"
+    },
+    {
+      "stable_id": "hs.derivative.monotonicity.sign",
+      "name": "导函数符号与单调区间",
+      "category": "knowledge",
+      "parent": "hs.derivative.monotonicity",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "单调区间"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题二"
+      ],
+      "description": "定义域内解不等式确定单调区间。"
+    },
+    {
+      "stable_id": "hs.derivative.monotonicity.parameter_monotonic",
+      "name": "含参数单调性讨论",
+      "category": "knowledge",
+      "parent": "hs.derivative.monotonicity",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "含参讨论"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题二"
+      ],
+      "description": "按参数划分根的大小与个数。"
+    },
+    {
+      "stable_id": "hs.derivative.monotonicity.reverse",
+      "name": "已知单调性求参数范围",
+      "category": "knowledge",
+      "parent": "hs.derivative.monotonicity",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "单调递增求参数"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题二"
+      ],
+      "description": "转化为导函数非负恒成立。"
+    },
+    {
+      "stable_id": "hs.derivative.extremum",
+      "name": "极值与最值",
+      "category": "knowledge",
+      "parent": "hs.derivative",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "极值"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题二"
+      ],
+      "description": "极值点判定与区间最值。"
+    },
+    {
+      "stable_id": "hs.derivative.extremum.extreme_point",
+      "name": "极值点与极值",
+      "category": "knowledge",
+      "parent": "hs.derivative.extremum",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "极大值",
+        "极小值"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题二"
+      ],
+      "description": "由导数变号判断极值。"
+    },
+    {
+      "stable_id": "hs.derivative.extremum.closed_interval",
+      "name": "闭区间最值",
+      "category": "knowledge",
+      "parent": "hs.derivative.extremum",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "最值比较"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题二"
+      ],
+      "description": "比较极值与端点函数值。"
+    },
+    {
+      "stable_id": "hs.derivative.extremum.parameter_extremum",
+      "name": "含参数的极值问题",
+      "category": "knowledge",
+      "parent": "hs.derivative.extremum",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "极值点个数"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题二"
+      ],
+      "description": "讨论参数对极值存在性的影响。"
+    },
+    {
+      "stable_id": "hs.derivative.inequality",
+      "name": "导数与不等式",
+      "category": "knowledge",
+      "parent": "hs.derivative",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "导数不等式"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题二"
+      ],
+      "description": "用导数证明或求解不等式。"
+    },
+    {
+      "stable_id": "hs.derivative.inequality.prove_inequality",
+      "name": "用导数证明不等式",
+      "category": "knowledge",
+      "parent": "hs.derivative.inequality",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "不等式证明"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题二"
+      ],
+      "description": "构造辅助函数用最值证明。"
+    },
+    {
+      "stable_id": "hs.derivative.inequality.parameter_hold",
+      "name": "不等式恒成立求参数",
+      "category": "knowledge",
+      "parent": "hs.derivative.inequality",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "恒成立",
+        "分离参数"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题二"
+      ],
+      "description": "转化为最值或分离参数。"
+    },
+    {
+      "stable_id": "hs.derivative.inequality.construct_function",
+      "name": "构造函数法",
+      "category": "knowledge",
+      "parent": "hs.derivative.inequality",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "构造",
+        "同构变形"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题二"
+      ],
+      "description": "由不等式结构构造可求导函数。"
+    },
+    {
+      "stable_id": "hs.derivative.zero",
+      "name": "导数与函数零点",
+      "category": "knowledge",
+      "parent": "hs.derivative",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "零点问题"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题二"
+      ],
+      "description": "用导数讨论方程根的个数。"
+    },
+    {
+      "stable_id": "hs.derivative.zero.root_count",
+      "name": "方程根的个数讨论",
+      "category": "knowledge",
+      "parent": "hs.derivative.zero",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "根的个数"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题二"
+      ],
+      "description": "通过单调性与极值确定交点个数。"
+    },
+    {
+      "stable_id": "hs.derivative.zero.zero_existence",
+      "name": "零点存在性证明",
+      "category": "knowledge",
+      "parent": "hs.derivative.zero",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "零点存在"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题二"
+      ],
+      "description": "结合零点存在定理与单调性。"
+    },
+    {
+      "stable_id": "hs.derivative.optimization",
+      "name": "导数与优化应用",
+      "category": "knowledge",
+      "parent": "hs.derivative",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "优化问题"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题二"
+      ],
+      "description": "实际问题的最大最小化。"
+    },
+    {
+      "stable_id": "hs.derivative.optimization.applied",
+      "name": "实际优化问题",
+      "category": "knowledge",
+      "parent": "hs.derivative.optimization",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "利润最大",
+        "用料最省"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题二"
+      ],
+      "description": "建立函数模型后求最值。"
+    },
+    {
+      "stable_id": "hs.counting",
+      "name": "计数原理",
+      "category": "knowledge",
+      "parent": null,
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "排列组合二项式"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题三"
+      ],
+      "description": "计数原理、排列组合与二项式定理。"
+    },
+    {
+      "stable_id": "hs.counting.principle",
+      "name": "两个基本计数原理",
+      "category": "knowledge",
+      "parent": "hs.counting",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "加法原理",
+        "乘法原理"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题三"
+      ],
+      "description": "分类与分步计数的基本方法。"
+    },
+    {
+      "stable_id": "hs.counting.principle.addition",
+      "name": "分类加法计数原理",
+      "category": "knowledge",
+      "parent": "hs.counting.principle",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "加法原理"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题三"
+      ],
+      "description": "按互不重叠的类别累加。"
+    },
+    {
+      "stable_id": "hs.counting.principle.multiplication",
+      "name": "分步乘法计数原理",
+      "category": "knowledge",
+      "parent": "hs.counting.principle",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "乘法原理"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题三"
+      ],
+      "description": "逐步选择后相乘。"
+    },
+    {
+      "stable_id": "hs.counting.permutation",
+      "name": "排列与组合",
+      "category": "knowledge",
+      "parent": "hs.counting",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "排列组合"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题三"
+      ],
+      "description": "排列组合模型与综合计数。"
+    },
+    {
+      "stable_id": "hs.counting.permutation.arrangement",
+      "name": "排列数与排列",
+      "category": "knowledge",
+      "parent": "hs.counting.permutation",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "排列数"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题三"
+      ],
+      "description": "有顺序的选取与排列数公式。"
+    },
+    {
+      "stable_id": "hs.counting.permutation.combination",
+      "name": "组合数与组合",
+      "category": "knowledge",
+      "parent": "hs.counting.permutation",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "组合数"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题三"
+      ],
+      "description": "无顺序的选取与组合数公式。"
+    },
+    {
+      "stable_id": "hs.counting.permutation.combination_property",
+      "name": "组合数的性质",
+      "category": "knowledge",
+      "parent": "hs.counting.permutation",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "组合数性质"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题三"
+      ],
+      "description": "对称性与递推公式。"
+    },
+    {
+      "stable_id": "hs.counting.permutation.comprehensive",
+      "name": "排列组合综合问题",
+      "category": "knowledge",
+      "parent": "hs.counting.permutation",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "分组分配",
+        "相邻与不相邻"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题三"
+      ],
+      "description": "捆绑、插空、分组分配等模型。"
+    },
+    {
+      "stable_id": "hs.counting.binomial",
+      "name": "二项式定理",
+      "category": "knowledge",
+      "parent": "hs.counting",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "二次项定理"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题三"
+      ],
+      "description": "二项展开式与系数问题。"
+    },
+    {
+      "stable_id": "hs.counting.binomial.theorem",
+      "name": "二项式定理与通项",
+      "category": "knowledge",
+      "parent": "hs.counting.binomial",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "展开式通项"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题三"
+      ],
+      "description": "用通项公式求指定项。"
+    },
+    {
+      "stable_id": "hs.counting.binomial.coefficient",
+      "name": "二项式系数与项的系数",
+      "category": "knowledge",
+      "parent": "hs.counting.binomial",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "系数"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题三"
+      ],
+      "description": "区分二项式系数与项系数。"
+    },
+    {
+      "stable_id": "hs.counting.binomial.max_coefficient",
+      "name": "系数最大项",
+      "category": "knowledge",
+      "parent": "hs.counting.binomial",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "最大项"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题三"
+      ],
+      "description": "用比值法确定最大系数项。"
+    },
+    {
+      "stable_id": "hs.counting.binomial.assign_coefficient",
+      "name": "赋值法求系数和",
+      "category": "knowledge",
+      "parent": "hs.counting.binomial",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "赋值法"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题三"
+      ],
+      "description": "用特殊值求各项系数和。"
+    },
+    {
+      "stable_id": "hs.prob_stat",
+      "name": "概率与统计",
+      "category": "knowledge",
+      "parent": null,
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "统计与概率"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题三",
+        "课标2017-2020修订:选择性必修主题三"
+      ],
+      "description": "概率模型、随机变量与统计推断。"
+    },
+    {
+      "stable_id": "hs.prob_stat.event",
+      "name": "随机事件与概率",
+      "category": "knowledge",
+      "parent": "hs.prob_stat",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "概率初步"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题三"
+      ],
+      "description": "事件关系与概率计算。"
+    },
+    {
+      "stable_id": "hs.prob_stat.event.concept",
+      "name": "随机事件与样本空间",
+      "category": "knowledge",
+      "parent": "hs.prob_stat.event",
+      "course_scope": "hs_required",
+      "aliases": [
+        "样本空间",
+        "随机事件"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题三"
+      ],
+      "description": "样本点与事件的表示。"
+    },
+    {
+      "stable_id": "hs.prob_stat.event.classical",
+      "name": "古典概型",
+      "category": "knowledge",
+      "parent": "hs.prob_stat.event",
+      "course_scope": "hs_required",
+      "aliases": [
+        "古典概率"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题三"
+      ],
+      "description": "等可能事件的概率计算。"
+    },
+    {
+      "stable_id": "hs.prob_stat.event.geometric",
+      "name": "几何概型",
+      "category": "knowledge",
+      "parent": "hs.prob_stat.event",
+      "course_scope": "hs_required",
+      "aliases": [
+        "几何概率"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题三"
+      ],
+      "description": "用长度面积比计算概率。"
+    },
+    {
+      "stable_id": "hs.prob_stat.event.mutual",
+      "name": "互斥事件与对立事件",
+      "category": "knowledge",
+      "parent": "hs.prob_stat.event",
+      "course_scope": "hs_required",
+      "aliases": [
+        "互斥",
+        "对立"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题三"
+      ],
+      "description": "互斥与对立的区别与概率加法。"
+    },
+    {
+      "stable_id": "hs.prob_stat.event.independent",
+      "name": "相互独立事件",
+      "category": "knowledge",
+      "parent": "hs.prob_stat.event",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "独立性"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题三"
+      ],
+      "description": "独立事件的乘法公式。"
+    },
+    {
+      "stable_id": "hs.prob_stat.event.conditional",
+      "name": "条件概率",
+      "category": "knowledge",
+      "parent": "hs.prob_stat.event",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "条件概率"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题三"
+      ],
+      "description": "在给定事件发生下的概率。"
+    },
+    {
+      "stable_id": "hs.prob_stat.event.total_probability",
+      "name": "全概率与贝叶斯公式",
+      "category": "knowledge",
+      "parent": "hs.prob_stat.event",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "全概率公式",
+        "贝叶斯公式"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题三"
+      ],
+      "description": "按原因分解计算后验概率。"
+    },
+    {
+      "stable_id": "hs.prob_stat.variable",
+      "name": "随机变量及其分布",
+      "category": "knowledge",
+      "parent": "hs.prob_stat",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "随机变量"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题三"
+      ],
+      "description": "分布列、期望与常见分布。"
+    },
+    {
+      "stable_id": "hs.prob_stat.variable.discrete",
+      "name": "离散型随机变量",
+      "category": "knowledge",
+      "parent": "hs.prob_stat.variable",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "离散型"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题三"
+      ],
+      "description": "取值与对应概率的刻画。"
+    },
+    {
+      "stable_id": "hs.prob_stat.variable.distribution",
+      "name": "分布列",
+      "category": "knowledge",
+      "parent": "hs.prob_stat.variable",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "分布列"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题三"
+      ],
+      "description": "列分布列并检验概率和为 1。"
+    },
+    {
+      "stable_id": "hs.prob_stat.variable.expectation",
+      "name": "数学期望",
+      "category": "knowledge",
+      "parent": "hs.prob_stat.variable",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "均值",
+        "期望"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题三"
+      ],
+      "description": "期望的定义与线性性质。"
+    },
+    {
+      "stable_id": "hs.prob_stat.variable.variance",
+      "name": "方差",
+      "category": "knowledge",
+      "parent": "hs.prob_stat.variable",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "方差",
+        "标准差"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题三"
+      ],
+      "description": "方差的计算与含义。"
+    },
+    {
+      "stable_id": "hs.prob_stat.variable.binomial",
+      "name": "二项分布",
+      "category": "knowledge",
+      "parent": "hs.prob_stat.variable",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "二项分布",
+        "n次独立重复"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题三"
+      ],
+      "description": "n 次独立重复试验的分布。"
+    },
+    {
+      "stable_id": "hs.prob_stat.variable.hypergeometric",
+      "name": "超几何分布",
+      "category": "knowledge",
+      "parent": "hs.prob_stat.variable",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "超几何分布"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题三"
+      ],
+      "description": "不放回抽样的分布。"
+    },
+    {
+      "stable_id": "hs.prob_stat.variable.normal",
+      "name": "正态分布",
+      "category": "knowledge",
+      "parent": "hs.prob_stat.variable",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "正态曲线",
+        "3sigma原则"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题三"
+      ],
+      "description": "正态分布的对称性与区间概率。"
+    },
+    {
+      "stable_id": "hs.prob_stat.sample",
+      "name": "抽样与统计",
+      "category": "knowledge",
+      "parent": "hs.prob_stat",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "统计"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题三"
+      ],
+      "description": "抽样、描述统计与统计推断。"
+    },
+    {
+      "stable_id": "hs.prob_stat.sample.sampling",
+      "name": "简单随机抽样与分层抽样",
+      "category": "knowledge",
+      "parent": "hs.prob_stat.sample",
+      "course_scope": "hs_required",
+      "aliases": [
+        "抽样方法"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题三"
+      ],
+      "description": "抽样方法的选择与样本量分配。"
+    },
+    {
+      "stable_id": "hs.prob_stat.sample.chart",
+      "name": "统计图表",
+      "category": "knowledge",
+      "parent": "hs.prob_stat.sample",
+      "course_scope": "hs_required",
+      "aliases": [
+        "频率分布直方图",
+        "茎叶图"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题三"
+      ],
+      "description": "由图表读取数据特征。"
+    },
+    {
+      "stable_id": "hs.prob_stat.sample.descriptive",
+      "name": "平均数、方差与百分位数",
+      "category": "knowledge",
+      "parent": "hs.prob_stat.sample",
+      "course_scope": "hs_required",
+      "aliases": [
+        "数字特征",
+        "中位数",
+        "众数"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题三"
+      ],
+      "description": "样本数字特征的计算与解读。"
+    },
+    {
+      "stable_id": "hs.prob_stat.sample.regression",
+      "name": "回归直线与相关系数",
+      "category": "knowledge",
+      "parent": "hs.prob_stat.sample",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "最小二乘",
+        "相关系数"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题三"
+      ],
+      "description": "一元线性回归与相关性判断。"
+    },
+    {
+      "stable_id": "hs.prob_stat.sample.independence",
+      "name": "独立性检验",
+      "category": "knowledge",
+      "parent": "hs.prob_stat.sample",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "卡方检验",
+        "列联表"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:选择性必修主题三"
+      ],
+      "description": "列联表与卡方统计量判断。"
+    },
+    {
+      "stable_id": "hs.prob_stat.sample.estimate",
+      "name": "用样本估计总体",
+      "category": "knowledge",
+      "parent": "hs.prob_stat.sample",
+      "course_scope": "hs_required",
+      "aliases": [
+        "估计总体"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:必修主题三"
+      ],
+      "description": "由样本推断总体特征。"
+    },
+    {
+      "stable_id": "hs.prereq",
+      "name": "初中工具性前置知识",
+      "category": "knowledge",
+      "parent": null,
+      "course_scope": "tool_prerequisite",
+      "aliases": [
+        "初中前置知识"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:前言-初高中衔接"
+      ],
+      "description": "高中解题常用但属于初中范围的工具节点；不代表覆盖初中题库。"
+    },
+    {
+      "stable_id": "hs.prereq.quadratic",
+      "name": "一元二次方程与根的判别式",
+      "category": "knowledge",
+      "parent": "hs.prereq",
+      "course_scope": "tool_prerequisite",
+      "aliases": [
+        "判别式",
+        "求根公式",
+        "韦达定理"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:前言-初高中衔接"
+      ],
+      "description": "高中大量使用的工具性内容。"
+    },
+    {
+      "stable_id": "hs.prereq.factorization",
+      "name": "因式分解",
+      "category": "knowledge",
+      "parent": "hs.prereq",
+      "course_scope": "tool_prerequisite",
+      "aliases": [
+        "十字相乘法",
+        "提公因式"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:前言-初高中衔接"
+      ],
+      "description": "整式变形的基础工具。"
+    },
+    {
+      "stable_id": "hs.prereq.plane_geometry",
+      "name": "平面几何基本事实",
+      "category": "knowledge",
+      "parent": "hs.prereq",
+      "course_scope": "tool_prerequisite",
+      "aliases": [
+        "相似三角形",
+        "勾股定理"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:前言-初高中衔接"
+      ],
+      "description": "平面几何的常用结论。"
+    },
+    {
+      "stable_id": "hs.prereq.function_basic",
+      "name": "一次函数与反比例函数",
+      "category": "knowledge",
+      "parent": "hs.prereq",
+      "course_scope": "tool_prerequisite",
+      "aliases": [
+        "正比例函数",
+        "反比例函数"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:前言-初高中衔接"
+      ],
+      "description": "初等函数的最初认识。"
+    },
+    {
+      "stable_id": "hs.prereq.inequality_linear",
+      "name": "一元一次不等式与不等式组",
+      "category": "knowledge",
+      "parent": "hs.prereq",
+      "course_scope": "tool_prerequisite",
+      "aliases": [
+        "不等式组",
+        "数轴表示"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:前言-初高中衔接"
+      ],
+      "description": "不等式解集的初步表示。"
+    },
+    {
+      "stable_id": "hs.methods",
+      "name": "解题方法",
+      "category": "method",
+      "parent": null,
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "方法标签"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:课程目标-数学学科核心素养"
+      ],
+      "description": "通用解题方法标签；不承担知识点角色。"
+    },
+    {
+      "stable_id": "hs.methods.platform",
+      "name": "数形结合",
+      "category": "method",
+      "parent": "hs.methods",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "图形辅助",
+        "图像法"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:课程目标-数学学科核心素养"
+      ],
+      "description": "用图形或图像表示数量关系。"
+    },
+    {
+      "stable_id": "hs.methods.classification",
+      "name": "分类讨论",
+      "category": "method",
+      "parent": "hs.methods",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "分类讨论法"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:课程目标-数学学科核心素养"
+      ],
+      "description": "按参数或位置关系划分讨论。"
+    },
+    {
+      "stable_id": "hs.methods.function_equation",
+      "name": "函数与方程",
+      "category": "method",
+      "parent": "hs.methods",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "函数思想",
+        "方程思想"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:课程目标-数学学科核心素养"
+      ],
+      "description": "把问题转化为函数或方程。"
+    },
+    {
+      "stable_id": "hs.methods.transformation",
+      "name": "转化与化归",
+      "category": "method",
+      "parent": "hs.methods",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "化归"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:课程目标-数学学科核心素养"
+      ],
+      "description": "把陌生问题转化为熟悉模型。"
+    },
+    {
+      "stable_id": "hs.methods.construction",
+      "name": "构造法",
+      "category": "method",
+      "parent": "hs.methods",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "构造辅助函数"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:课程目标-数学学科核心素养"
+      ],
+      "description": "构造辅助对象建立联系。"
+    },
+    {
+      "stable_id": "hs.methods.substitution",
+      "name": "换元法",
+      "category": "method",
+      "parent": "hs.methods",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "整体换元"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:课程目标-数学学科核心素养"
+      ],
+      "description": "用新变量简化结构。"
+    },
+    {
+      "stable_id": "hs.methods.undetermined_coefficient",
+      "name": "待定系数法",
+      "category": "method",
+      "parent": "hs.methods",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "待定系数"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:课程目标-数学学科核心素养"
+      ],
+      "description": "设出形式后由条件定系数。"
+    },
+    {
+      "stable_id": "hs.methods.induction",
+      "name": "数学归纳法",
+      "category": "method",
+      "parent": "hs.methods",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "归纳假设"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:课程目标-数学学科核心素养"
+      ],
+      "description": "证明与正整数有关的命题。"
+    },
+    {
+      "stable_id": "hs.methods.contradiction",
+      "name": "反证法",
+      "category": "method",
+      "parent": "hs.methods",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "反设"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:课程目标-数学学科核心素养"
+      ],
+      "description": "从否定结论出发导出矛盾。"
+    },
+    {
+      "stable_id": "hs.methods.parameter_separation",
+      "name": "分离参数法",
+      "category": "method",
+      "parent": "hs.methods",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "分离变量",
+        "参数分离"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:课程目标-数学学科核心素养"
+      ],
+      "description": "把参数与变量分离后求最值。"
+    },
+    {
+      "stable_id": "hs.methods.completing_square",
+      "name": "配方法",
+      "category": "method",
+      "parent": "hs.methods",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "配方"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:课程目标-数学学科核心素养"
+      ],
+      "description": "整理为完全平方形式。"
+    },
+    {
+      "stable_id": "hs.methods.vector_method",
+      "name": "向量法",
+      "category": "method",
+      "parent": "hs.methods",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "向量工具"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:课程目标-数学学科核心素养"
+      ],
+      "description": "用向量运算处理几何问题。"
+    },
+    {
+      "stable_id": "hs.methods.coordinate_method",
+      "name": "坐标法",
+      "category": "method",
+      "parent": "hs.methods",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "解析法"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:课程目标-数学学科核心素养"
+      ],
+      "description": "建立坐标系用代数方法求解。"
+    },
+    {
+      "stable_id": "hs.methods.auxiliary_shape",
+      "name": "补形法",
+      "category": "method",
+      "parent": "hs.methods",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "补形",
+        "割补"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:课程目标-数学学科核心素养"
+      ],
+      "description": "补成规则图形或几何体。"
+    },
+    {
+      "stable_id": "hs.methods.scaling",
+      "name": "放缩法",
+      "category": "method",
+      "parent": "hs.methods",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "适度放缩"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:课程目标-数学学科核心素养"
+      ],
+      "description": "对式子作可控放缩后比较。"
+    },
+    {
+      "stable_id": "hs.methods.elimination",
+      "name": "消元法",
+      "category": "method",
+      "parent": "hs.methods",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "代入消元",
+        "加减消元"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:课程目标-数学学科核心素养"
+      ],
+      "description": "减少未知量个数。"
+    },
+    {
+      "stable_id": "hs.methods.specialization",
+      "name": "特殊值法",
+      "category": "method",
+      "parent": "hs.methods",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "赋值法",
+        "特值检验"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:课程目标-数学学科核心素养"
+      ],
+      "description": "取特殊值辅助判断或检验。"
+    },
+    {
+      "stable_id": "hs.methods.set_without_solving",
+      "name": "设而不求",
+      "category": "method",
+      "parent": "hs.methods",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "整体代换",
+        "点差法"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:课程目标-数学学科核心素养"
+      ],
+      "description": "设出坐标后用韦达定理整体处理。"
+    },
+    {
+      "stable_id": "hs.pitfalls",
+      "name": "常见易错点",
+      "category": "pitfall",
+      "parent": null,
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "易错标签"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:前言-初高中衔接"
+      ],
+      "description": "必须有本题证据才能标注的易错点类别。"
+    },
+    {
+      "stable_id": "hs.pitfalls.domain",
+      "name": "忽略定义域",
+      "category": "pitfall",
+      "parent": "hs.pitfalls",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "定义域遗漏"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:前言-初高中衔接"
+      ],
+      "description": "变形或换元后未保持定义域。"
+    },
+    {
+      "stable_id": "hs.pitfalls.empty_set",
+      "name": "忽略空集",
+      "category": "pitfall",
+      "parent": "hs.pitfalls",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "空集情形"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:前言-初高中衔接"
+      ],
+      "description": "集合包含关系讨论遗漏空集。"
+    },
+    {
+      "stable_id": "hs.pitfalls.endpoint",
+      "name": "端点取等遗漏",
+      "category": "pitfall",
+      "parent": "hs.pitfalls",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "开闭区间"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:前言-初高中衔接"
+      ],
+      "description": "不等式端点是否能取未单独检验。"
+    },
+    {
+      "stable_id": "hs.pitfalls.incomplete_case",
+      "name": "分类讨论不完备",
+      "category": "pitfall",
+      "parent": "hs.pitfalls",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "讨论遗漏"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:前言-初高中衔接"
+      ],
+      "description": "分类标准不统一或漏掉一类。"
+    },
+    {
+      "stable_id": "hs.pitfalls.implicit_condition",
+      "name": "忽略隐含条件",
+      "category": "pitfall",
+      "parent": "hs.pitfalls",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "隐含范围"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:前言-初高中衔接"
+      ],
+      "description": "未使用题设中的隐蔽限制。"
+    },
+    {
+      "stable_id": "hs.pitfalls.sign",
+      "name": "符号错误",
+      "category": "pitfall",
+      "parent": "hs.pitfalls",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "正负号"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:前言-初高中衔接"
+      ],
+      "description": "去括号、移项或代入时符号写错。"
+    },
+    {
+      "stable_id": "hs.pitfalls.absolute",
+      "name": "忽略绝对值",
+      "category": "pitfall",
+      "parent": "hs.pitfalls",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "绝对值遗漏"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:前言-初高中衔接"
+      ],
+      "description": "开方或去绝对值时未讨论符号。"
+    },
+    {
+      "stable_id": "hs.pitfalls.extraneous_root",
+      "name": "忽略增根或范围外解",
+      "category": "pitfall",
+      "parent": "hs.pitfalls",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "增根",
+        "检验"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:前言-初高中衔接"
+      ],
+      "description": "平方或乘除后未回代检验。"
+    },
+    {
+      "stable_id": "hs.pitfalls.sufficient_necessary",
+      "name": "混淆充分与必要",
+      "category": "pitfall",
+      "parent": "hs.pitfalls",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "条件方向"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:前言-初高中衔接"
+      ],
+      "description": "推出方向与条件类型不一致。"
+    },
+    {
+      "stable_id": "hs.pitfalls.sequence_first_term",
+      "name": "数列首项未验证",
+      "category": "pitfall",
+      "parent": "hs.pitfalls",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "n=1检验"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:前言-初高中衔接"
+      ],
+      "description": "由前 n 项和求通项时未单独验证。"
+    },
+    {
+      "stable_id": "hs.pitfalls.vertical_line",
+      "name": "忽视斜率不存在",
+      "category": "pitfall",
+      "parent": "hs.pitfalls",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "竖直直线"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:前言-初高中衔接"
+      ],
+      "description": "设点斜式时遗漏竖直直线。"
+    },
+    {
+      "stable_id": "hs.pitfalls.discriminant",
+      "name": "忽视判别式约束",
+      "category": "pitfall",
+      "parent": "hs.pitfalls",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "判别式"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:前言-初高中衔接"
+      ],
+      "description": "联立后未要求判别式非负。"
+    },
+    {
+      "stable_id": "hs.pitfalls.range_boundary",
+      "name": "区间边界与开闭",
+      "category": "pitfall",
+      "parent": "hs.pitfalls",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "边界处理"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:前言-初高中衔接"
+      ],
+      "description": "单调区间或解集边界书写错误。"
+    },
+    {
+      "stable_id": "hs.pitfalls.unit",
+      "name": "单位与量纲遗漏",
+      "category": "pitfall",
+      "parent": "hs.pitfalls",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "单位"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:前言-初高中衔接"
+      ],
+      "description": "实际应用问题未统一单位或漏写单位。"
+    },
+    {
+      "stable_id": "hs.pitfalls.special_case",
+      "name": "特殊情形未单独讨论",
+      "category": "pitfall",
+      "parent": "hs.pitfalls",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "特殊情况"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:前言-初高中衔接"
+      ],
+      "description": "公比、系数或分母为零等特殊情形。"
+    },
+    {
+      "stable_id": "hs.pitfalls.angle_normal",
+      "name": "向量夹角与几何角方向",
+      "category": "pitfall",
+      "parent": "hs.pitfalls",
+      "course_scope": "hs_required_plus_selective",
+      "aliases": [
+        "向量夹角"
+      ],
+      "source_refs": [
+        "课标2017-2020修订:前言-初高中衔接"
+      ],
+      "description": "法向量夹角与实际几何角的取舍。"
+    }
+  ]
+}

@@ -1,0 +1,152 @@
+import { act, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { http, HttpResponse } from 'msw'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { QuestionMetadataPanel } from '@/features/questions/QuestionMetadataPanel'
+import type { QuestionDto, QuestionMetadataDto, MetadataRunDto } from '@/lib/api'
+import { server } from '../msw/server'
+
+const BASE = 'http://localhost:3000/api/v1'
+const question: QuestionDto = {
+  id: 'q-1', question_number: 12, question_type: 'choice', stem_text: '求函数值', quality_status: 'active',
+  subject: 'math', stage: null, grade: null, difficulty_score: null, difficulty_label: null,
+  paper_count: 0, version: 3, created_at: '2026-10-05T00:00:00Z', updated_at: '2026-10-05T00:00:00Z',
+  options_json: null, answer_text: null, solution_text: null, formulas: null, figures: null,
+  content_fingerprint: 'abc', knowledge_points: [],
+}
+const dimension = { review_status: 'none', applicability: 'none', current_assessment: null, current_source: null, legacy: false, calibration_status: null, stale: false, latest_suggestion: null, latest_decision: null }
+const metadata: QuestionMetadataDto = {
+  question_id: 'q-1', version: 3, has_metadata: false, legacy: false,
+  dimensions: { knowledge: dimension, difficulty: dimension }, latest_run: null,
+  assessment_history: [], decision_history: [],
+}
+const baseRun: MetadataRunDto = {
+  run_id: 'r-1', question_id: 'q-1', status: 'running', course_scope: 'hs_required', question_version: 3,
+  error_code: null, error_message: null, stop_reason: null,
+  budget: { max_calls: 4, used_calls: 1, remaining_calls: 3 }, assessment: null,
+}
+let currentRun: MetadataRunDto
+let creates: Array<{ question_version: number; course_scope: string; idempotency_key: string }>
+let reads: number
+beforeEach(() => {
+  currentRun = { ...baseRun }
+  creates = []
+  reads = 0
+  server.use(
+    http.get(`${BASE}/questions/:id/metadata`, ({ params }) => HttpResponse.json({ ...metadata, question_id: params.id })),
+    http.post(`${BASE}/questions/:id/metadata-runs`, async ({ request }) => {
+      creates.push(await request.json() as typeof creates[number])
+      return HttpResponse.json({ question_id: 'q-1', run_id: 'r-1', status: currentRun.status, reused: true, dispatched: true }, { status: 202 })
+    }),
+    http.get(`${BASE}/questions/:id/metadata-runs/:run`, () => { reads++; return HttpResponse.json(currentRun) }),
+    http.post(`${BASE}/questions/:id/metadata-runs/:run/cancel`, () => {
+      currentRun = { ...currentRun, status: 'cancelled' }
+      return HttpResponse.json({ run_id: 'r-1', question_id: 'q-1', status: 'cancelled', cancelled: true })
+    }),
+  )
+})
+async function start() {
+  const user = userEvent.setup()
+  await screen.findByText('尚未发起分析。')
+  expect(screen.getByRole('button', { name: '发起分析' })).toBeDisabled()
+  await user.selectOptions(screen.getByLabelText('课程范围'), 'hs_required')
+  await user.click(screen.getByRole('button', { name: '发起分析' }))
+  return user
+}
+const changed = vi.fn(async () => {})
+
+describe('题目元数据分析面板', () => {
+  it('requires explicit scope, accepts 202 reuse and cancels without applying suggestions', async () => {
+    render(<QuestionMetadataPanel question={question} onQuestionChanged={changed} />)
+    const user = await start()
+    expect(await screen.findByText('已复用相同输入的分析任务。')).toBeVisible()
+    expect(creates[0]).toMatchObject({ question_version: 3, course_scope: 'hs_required' })
+    expect(creates[0].idempotency_key).toBeTruthy()
+    await user.click(await screen.findByRole('button', { name: '取消分析' }))
+    expect(await screen.findByText('任务状态：已取消')).toBeVisible()
+    expect(screen.queryByRole('button', { name: '取消分析' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '确认应用' })).toBeNull()
+  })
+
+  it.each([
+    ['METADATA_CONFIG_DISABLED', '元数据分析功能尚未开启'],
+    ['METADATA_CATALOG_UNAVAILABLE', '高中数学目录尚未发布'],
+    ['METADATA_MODEL_UNAVAILABLE', '元数据模型未配置或不可用'],
+  ])('diagnoses %s', async (code, message) => {
+    server.use(http.post(`${BASE}/questions/:id/metadata-runs`, () => HttpResponse.json({ error: { code, message: '不可用' } }, { status: code === 'METADATA_CONFIG_DISABLED' ? 409 : 503 })))
+    render(<QuestionMetadataPanel question={question} onQuestionChanged={changed} />)
+    await start()
+    expect(await screen.findByRole('alert')).toHaveTextContent(message)
+    expect(screen.getByRole('button', { name: '发起分析' })).toBeEnabled()
+  })
+
+  it('retries a failed run with a new idempotency key', async () => {
+    currentRun = { ...baseRun, status: 'failed', error_message: '模型超时' }
+    render(<QuestionMetadataPanel question={question} onQuestionChanged={changed} />)
+    const user = await start()
+    expect(await screen.findByText('停止原因：模型超时')).toBeVisible()
+    await user.click(screen.getByRole('button', { name: '重新分析' }))
+    await waitFor(() => expect(creates).toHaveLength(2))
+    expect(creates[0].idempotency_key).not.toBe(creates[1].idempotency_key)
+  })
+
+  it('polls to terminal state, renders eight scores and distinct evidence, then stops polling', async () => {
+    render(<QuestionMetadataPanel question={question} onQuestionChanged={changed} />)
+    await start()
+    await screen.findByText('任务状态：分析中')
+    const names = ['知识跨度', '推理深度', '方法入口', '条件转化', '计算负担', '分类讨论', '表征切换', '陷阱密度']
+    currentRun = { ...baseRun, status: 'succeeded', assessment: {
+      assessment_id: 'a-1', source: 'model', calibration_status: 'uncalibrated', difficulty_total_score: '12.5', difficulty_final_score: 13,
+      difficulty_label: '不应出现的正式标签', evidence: null, issues: [],
+      knowledge_entries: [{ stable_id: 'hs.function', category: 'knowledge', role: 'core', evidence: [{ type: 'source', ref: 'stem' }] }],
+      difficulty_dimensions: names.map((name, index) => ({ key: String(index), name, level: 'L1', uncertain: false, score: '1.25', max_score: '5', evidence_type: 'derived', evidence_ref: 'step-1', note: null })),
+    } }
+    await waitFor(() => expect(screen.getByText('任务状态：分析完成（仅建议）')).toBeVisible(), { timeout: 4000 })
+    expect(screen.getByText(/未校准估计分：13/)).toBeVisible()
+    expect(screen.queryByText(/不应出现的正式标签/)).toBeNull()
+    expect(screen.getByText('来源证据：stem')).toBeVisible()
+    expect(screen.getAllByText('模型推导（非原文事实）：step-1')).toHaveLength(8)
+    expect(within(screen.getByRole('table')).getAllByRole('row')).toHaveLength(9)
+    const count = reads
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 2150)) })
+    expect(reads).toBe(count)
+  })
+
+  it('marks stale and legacy and displays provided histories', async () => {
+    server.use(http.get(`${BASE}/questions/:id/metadata`, () => HttpResponse.json({
+      ...metadata, legacy: true,
+      dimensions: { knowledge: { ...dimension, stale: true, applicability: 'stale' }, difficulty: dimension },
+      assessment_history: [{ id: 'old-assessment', source: 'legacy', question_version: 1, created_at: '2026-10-01T00:00:00Z', difficulty_final_score: null, calibration_status: null, legacy: true }],
+      decision_history: [{ id: 'decision-1', dimension: 'knowledge', action: 'skip', reason: '证据不足', created_at: '2026-10-01T00:00:00Z' }],
+    })))
+    render(<QuestionMetadataPanel question={question} onQuestionChanged={changed} />)
+    expect(await screen.findByText(/历史元数据，未按新规则验证/)).toBeVisible()
+    expect(screen.getByText(/结果已过期/)).toBeVisible()
+    expect(within(screen.getByRole('region', { name: '元数据历史' })).getByText(/old-assessment/)).toBeVisible()
+    expect(screen.getByText(/知识点跳过.*证据不足/)).toBeVisible()
+  })
+
+  it('aborts late requests on question switch and cleans polling on unmount', async () => {
+    const abortSpy = vi.spyOn(AbortController.prototype, 'abort')
+    let release: (() => void) | undefined
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    server.use(http.get(`${BASE}/questions/q-1/metadata-runs/:run`, async () => {
+      await gate
+      return HttpResponse.json({ ...baseRun, error_message: '旧题目错误' })
+    }))
+    const mounted = render(<QuestionMetadataPanel question={question} onQuestionChanged={changed} />)
+    await start()
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 30)) })
+    mounted.rerender(<QuestionMetadataPanel question={{ ...question, id: 'q-2' }} onQuestionChanged={changed} />)
+    await screen.findByText('尚未发起分析。')
+    release?.()
+    expect(abortSpy).toHaveBeenCalled()
+    abortSpy.mockRestore()
+    expect(screen.queryByText(/旧题目错误/)).toBeNull()
+    expect(screen.getByLabelText('课程范围')).toHaveValue('')
+    mounted.unmount()
+    const count = reads
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 2100)) })
+    expect(reads).toBe(count)
+  })
+})

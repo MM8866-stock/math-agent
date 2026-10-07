@@ -61,6 +61,11 @@ jobs:
         run: |
           alembic upgrade head
           alembic check
+      - name: Test question metadata contracts
+        working-directory: backend
+        run: |
+          python -m pytest tests/test_metadata_*.py tests/test_question_metadata_*.py tests/test_chat_usage_recording.py -q
+          python scripts/initialize_question_metadata.py --check-only
 
   java:
     runs-on: ubuntu-latest

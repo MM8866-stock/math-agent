@@ -14,10 +14,12 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.import_job import ImportJob
+from app.models.question_metadata import QuestionMetadataRun
 from app.models.model_call_attempt import ModelCallAttempt
 from app.models.model_provider import ModelProvider
 from app.models.model_provider_model import ModelProviderModel
 from app.models.paper import Paper
+from app.models.question import Question
 from app.schemas.model_hub import ModelPriceResponse, ModelPriceUpdate
 from app.services.audit import append_model_configuration_audit_event, build_changes
 from app.services.settings.model_metrics import DIAGNOSTIC_OPERATIONS, _query_budget
@@ -259,9 +261,10 @@ def _bucket_labels(start: datetime, end: datetime, granularity: str) -> list[str
 
 
 def _task_statement(conditions):
-    """按任务聚合的查询：任务名与状态来自导入任务，任务删除后仍保留用量。"""
+    """按任务聚合的查询：导入任务与元数据分析任务分别关联，删除后仍保留用量。"""
 
     a, job, paper = ModelCallAttempt, ImportJob, Paper
+    run, question = QuestionMetadataRun, Question
     return (
         select(
             a.task_id.label("task_id"),
@@ -272,11 +275,14 @@ def _task_statement(conditions):
             paper.source_title.label("source_title"),
             paper.paper_title.label("paper_title"),
             job.source_url.label("source_url"),
+            run.status.label("metadata_status"),
+            question.question_number.label("question_number"),
         )
         .select_from(
-            ModelCallAttempt.__table__.outerjoin(job, job.id == a.task_id).outerjoin(
-                paper, paper.id == job.paper_id
-            )
+            ModelCallAttempt.__table__.outerjoin(job, job.id == a.task_id)
+            .outerjoin(paper, paper.id == job.paper_id)
+            .outerjoin(run, run.id == a.task_id)
+            .outerjoin(question, question.id == run.question_id)
         )
         .where(a.task_id.is_not(None), *conditions)
         .group_by(
@@ -285,6 +291,8 @@ def _task_statement(conditions):
             paper.source_title,
             paper.paper_title,
             job.source_url,
+            run.status,
+            question.question_number,
         )
     )
 
@@ -292,19 +300,26 @@ def _task_statement(conditions):
 def _task_item(row) -> dict:
     """任务行：标题优先来源标题，其次导入文件名，最后组卷网来源地址。
 
-    任务已删除时不再有标题可用，直接给出界面文案，调用方不需要再判空。
+    元数据分析任务没有导入任务，改为展示题目编号与 run 运行状态，避免被当成空导入
+    任务；两类任务都删除后不再有标题可用，直接给出界面文案。
     """
 
-    exists = row.status is not None
+    is_metadata = getattr(row, "metadata_status", None) is not None
+    exists = row.status is not None or is_metadata
+    if row.status is not None:
+        title = row.source_title or row.paper_title or row.source_url
+    elif is_metadata:
+        number = getattr(row, "question_number", None)
+        title = f"题目 {number} 的元数据分析" if number is not None else "题目元数据分析"
+    else:
+        title = _DELETED_TASK_TITLE
     return {
         "task_id": row.task_id,
-        "title": (
-            row.source_title or row.paper_title or row.source_url
-            if exists
-            else _DELETED_TASK_TITLE
-        ),
+        "title": title,
         "task_exists": exists,
-        "status": row.status.value if row.status is not None else None,
+        "status": (
+            row.status.value if row.status is not None else row.metadata_status
+        ),
         "calls": row.calls,
         "failed_calls": row.failed_calls,
         "input_tokens": row.input_tokens,

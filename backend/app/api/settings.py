@@ -12,13 +12,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import Identity, require_admin
 from app.clients.split_constants import (
-    CHAT_PURPOSES,
+    CHAT_CHANNEL_PURPOSES,
+    METADATA_PURPOSES,
     QUESTION_SPLIT_PURPOSE,
     REGION_PURPOSES,
 )
 from app.database import get_async_session
 from app.models.model_binding import ModelBinding
 from app.schemas.settings import (
+    MetadataChatParameters,
     ModelBindingPurposeResponse,
     ModelBindingResponse,
     ModelBindingTestRequest,
@@ -87,6 +89,8 @@ logger = logging.getLogger(__name__)
 
 # 先裁题流水线的三个用途：题目定位、视觉识别、逐题文本识别。
 _REGION_DRAFT_PURPOSES = frozenset(REGION_PURPOSES)
+# 元数据分析用途：与裁剪用途共用草稿接口，但输出格式强制 json_object。
+_METADATA_DRAFT_PURPOSES = frozenset(METADATA_PURPOSES)
 
 
 def _try_dispatch_embedding_rebuild(rebuild_id: uuid.UUID) -> None:
@@ -229,12 +233,23 @@ async def post_region_binding_draft(
     db: AsyncSession = Depends(get_async_session),
     actor: Identity = Depends(require_admin),
 ):
-    """裁剪模型草稿：题目定位 / 视觉识别 / 逐题文本识别。
+    """对话补全用途草稿：题目定位 / 视觉识别 / 逐题文本识别 / 元数据分析。
 
-    三个用途与切题模型同为对话补全用途，共用同一套参数契约，只是各自独立启停。
+    这些用途与切题模型同为对话补全用途，共用同一套参数契约，只是各自独立启停；
+    元数据分析的 response_format 由 MetadataChatParameters 固定为 json_object。
     """
 
-    if purpose not in _REGION_DRAFT_PURPOSES:
+    if purpose in _METADATA_DRAFT_PURPOSES:
+        # 元数据用途固定 json_object：复用设置接口统一的 422 校验响应契约。
+        body = body.model_copy(
+            update={
+                "parameters": _validate_sensitive_body(
+                    MetadataChatParameters,
+                    body.parameters.model_dump(mode="json", exclude_unset=True),
+                )
+            }
+        )
+    elif purpose not in _REGION_DRAFT_PURPOSES:
         raise BusinessError(
             ErrorCode.RESOURCE_NOT_FOUND,
             "Model binding purpose is not supported",
@@ -316,7 +331,7 @@ async def activate_model_binding(
     )
     if purpose is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Model binding not found")
-    if purpose in CHAT_PURPOSES:
+    if purpose in CHAT_CHANNEL_PURPOSES:
         binding = await activate_chat_binding(
             db,
             binding_id=binding_id,

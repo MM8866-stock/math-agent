@@ -75,7 +75,7 @@ function binding(id: string, purpose: string, modelName: string, configVersion =
     purpose,
     provider_id: 'provider-1',
     model_name: modelName,
-    parameters: splitParameters,
+    parameters: { ...splitParameters, prompt_version: purpose.startsWith('metadata_') ? 'metadata-v1' as const : 'split-v1' as const },
     config_version: configVersion,
     status: 'active',
     namespace_state: 'trusted' as const,
@@ -98,7 +98,7 @@ function purposeDto(purpose: string, versions: ReturnType<typeof binding>[] = []
 
 /** 切题模型只支持文本，裁剪用途的前两个因此拿不到图片能力。 */
 function bindings(versions: ReturnType<typeof binding>[] = []) {
-  return ['question_embedding', 'question_split', 'question_layout', 'question_extract_vision', 'question_extract_text']
+  return ['question_embedding', 'question_split', 'question_layout', 'question_extract_vision', 'question_extract_text', 'metadata_analyze', 'metadata_review']
     .map((purpose) => purposeDto(purpose, versions.filter((item) => item.purpose === purpose)))
 }
 
@@ -221,6 +221,51 @@ describe('crop model settings', () => {
     await user.click(within(split).getByRole('button', { name: '添加' }))
 
     await waitFor(() => expect(draftUrl).toBe('/settings/model-bindings/question-split/drafts'))
+  })
+
+  it.each([
+    ['metadata_analyze', '元数据分析模型'],
+    ['metadata_review', '元数据复核模型'],
+  ])('creates and tests the independent %s binding', async (purpose, label) => {
+    let saved = false
+    let tested = false
+    let activated = false
+    server.use(
+      http.get(`${BASE}/settings/model-bindings`, () => HttpResponse.json(bindings([
+        binding('binding-split', 'question_split', 'text-chat'),
+        ...(saved ? [{ ...binding('metadata-binding', purpose, 'text-chat'), status: activated ? 'active' : tested ? 'ready' : 'draft', parameters: { ...splitParameters, prompt_version: 'metadata-v1' as const } }] : []),
+      ]))),
+      http.post(`${BASE}/settings/model-bindings/${purpose}/drafts`, async ({ request }) => {
+        expect(await request.json()).toEqual({ provider_id: 'provider-1', model_name: 'text-chat' })
+        saved = true
+        return HttpResponse.json({ ...binding('metadata-binding', purpose, 'text-chat'), status: 'draft' })
+      }),
+      http.post(`${BASE}/settings/model-bindings/metadata-binding/test`, () => {
+        tested = true
+        return HttpResponse.json({ ...binding('metadata-binding', purpose, 'text-chat'), status: 'ready' })
+      }),
+      http.post(`${BASE}/settings/model-bindings/metadata-binding/activate`, () => {
+        activated = true
+        return HttpResponse.json({ binding_id: 'metadata-binding', activated: true, rebuild: null })
+      }),
+    )
+    const user = await openCropTab()
+    const group = panel('题目元数据分析')
+    expect(within(group).queryByText(/当前未配置专用绑定，运行时沿用切题模型/)).toBeNull()
+    expect(within(group).getByText(/metadata-v1/)).toBeVisible()
+    const target = panel(`${label}配置`)
+    await user.click(within(target).getByRole('button', { name: '添加配置' }))
+    await user.selectOptions(within(target).getByLabelText(label), 'text-chat')
+    expect(within(target).getByText(/含关键附图的题目需要图片能力/)).toBeVisible()
+    await user.click(within(target).getByRole('button', { name: '添加' }))
+    await user.click(await within(target).findByRole('button', { name: '测试' }))
+    await waitFor(() => expect(tested).toBe(true))
+    await user.click(await within(target).findByRole('button', { name: '启用' }))
+    const dialog = screen.getByRole('dialog')
+    expect(within(dialog).getByText(/不改变切题配置/)).toBeVisible()
+    await user.click(within(dialog).getByRole('button', { name: /启用/ }))
+    await waitFor(() => expect(activated).toBe(true))
+    expect(within(panel('题目定位模型配置')).getByText(/沿用切题模型/)).toBeVisible()
   })
 })
 

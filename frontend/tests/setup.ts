@@ -13,6 +13,10 @@ vi.mock('next/navigation', async () => {
   const router = { replace: vi.fn(navigate), push: vi.fn(navigate) }
   return {
     useRouter: () => router,
+    usePathname: () => useSyncExternalStore(
+      (notify) => { window.addEventListener('popstate', notify); return () => window.removeEventListener('popstate', notify) },
+      () => window.location.pathname,
+    ),
     useSearchParams: () => {
       const search = useSyncExternalStore(
         (notify) => { window.addEventListener('popstate', notify); return () => window.removeEventListener('popstate', notify) },

@@ -40,6 +40,14 @@ from app.models.question import Question, QuestionQuality, QuestionType
 from app.models.question_candidate import CandidateStatus, QuestionCandidate
 from app.models.question_embedding import QuestionEmbedding
 from app.models.question_figure_reference import QuestionFigureReference
+from app.models.question_metadata import (
+    MetadataCallReservation,
+    MetadataTaxonomyEntry,
+    MetadataTaxonomyVersion,
+    QuestionMetadataAssessment,
+    QuestionMetadataDecision,
+    QuestionMetadataRun,
+)
 from app.models.review_policy import ReviewPolicy
 
 __all__ = [
@@ -64,6 +72,9 @@ __all__ = [
     "ImportJobStage",
     "ImportJobStatus",
     "ImportJobType",
+    "MetadataCallReservation",
+    "MetadataTaxonomyEntry",
+    "MetadataTaxonomyVersion",
     "ModelBinding",
     "ModelBindingFallback",
     "ModelBindingReference",
@@ -88,6 +99,9 @@ __all__ = [
     "QuestionCandidate",
     "QuestionEmbedding",
     "QuestionFigureReference",
+    "QuestionMetadataAssessment",
+    "QuestionMetadataDecision",
+    "QuestionMetadataRun",
     "QuestionQuality",
     "QuestionType",
     "ReviewPolicy",

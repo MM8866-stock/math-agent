@@ -94,7 +94,8 @@ export function ChatBindingPanel({
   const canInherit = purpose === 'question_recognize_independent' || purpose === 'question_recognition_compare' || purpose === 'question_recognition_recheck'
   const active = purposeDto?.active || null
   const versions = purposeDto?.versions || []
-  const requiresImages = Boolean(copy.imageWarning)
+  // 元数据的图片能力随题目材料校验，不是配置级门禁；文本题仍可使用文本模型。
+  const requiresImages = Boolean(copy.imageWarning) && purpose !== 'metadata_analyze' && purpose !== 'metadata_review'
   const configuredChatProviders = providers.filter(
     (provider) => provider.enabled && provider.models.some((model) => model.supports_chat),
   )
@@ -300,7 +301,7 @@ export function ChatBindingPanel({
           <p className="mt-3 text-xs text-slate-500">
             模型来自服务商配置中标记为“聊天”的模型；创建后需先测试通过才能启用。
           </p>
-          {requiresImages && modelName && !chosenModelImagesOk ? (
+          {copy.imageWarning && modelName && !chosenModelImagesOk ? (
             <p role="status" className="mt-3 rounded-lg bg-amber-50 p-3 text-xs text-amber-800">
               {copy.imageWarning}
             </p>

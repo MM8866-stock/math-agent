@@ -63,10 +63,17 @@ const USAGE_PURPOSE_LABELS: Record<string, string> = {
   question_layout: '题目定位模型',
   question_extract_vision: '视觉识别模型',
   question_extract_text: '逐题文本识别模型',
+  metadata_analyze: '元数据分析模型',
+  metadata_review: '元数据复核模型',
   tests: '连接测试',
 }
 
 /** 用量分组的用途文案；连接测试是独立分组，不属于任何模型用途。 */
 export function toUsagePurposeLabel(purpose: string): string {
   return USAGE_PURPOSE_LABELS[purpose] ?? '其他用途'
+}
+
+/** 用途来自计量记录，任务删除后仍可辨认；不根据可变标题猜测类型。 */
+export function isMetadataUsage(purposes: ReadonlyArray<{ purpose: string }>): boolean {
+  return purposes.some(({ purpose }) => purpose === 'metadata_analyze' || purpose === 'metadata_review')
 }
