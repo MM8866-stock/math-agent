@@ -172,6 +172,15 @@ def _dump_reports(paths, selected, code):
                     continue
                 message = (node.attrib.get('message') or '').strip().replace('\n', ' | ')
                 print('    %s: %s' % (case.attrib.get('name'), message[:200]), file=_sys.stderr)
+                if not message:
+                    # error 元素的异常正文不在 message 属性里；不打出来就只看到空消息。
+                    body = (node.text or '').strip().splitlines()
+                    for line in body[:4]:
+                        print('      %s' % line.strip()[:220], file=_sys.stderr)
+                    if not body:
+                        # 连正文都是空的：把原始 XML 片段打出来，否则无从下手。
+                        raw = ET.tostring(case, encoding='unicode')[:500].replace('\n', ' ')
+                        print('      raw %s' % raw, file=_sys.stderr)
                 for hint in _diff_hints(message):
                     print('      diff %s' % hint, file=_sys.stderr)
 
