@@ -19,6 +19,7 @@ import { SourceViewer } from './SourceViewer'
 import { SourceBundleViewer, type SourceReadiness } from './SourceBundleViewer'
 import { evidenceProblems, reopenCropFailure, reviewTokens, sourceReviewMode } from './sourceReview'
 import { batchMaterialProblem } from './reviewMaterialGate'
+import { storedOptions } from './candidateOptions'
 
 interface BatchSnapshotItem {
   id: string
@@ -1068,7 +1069,7 @@ function toDraft(candidate: CandidateDto, presentation?: ReviewPresentationDto |
   return {
     questionType: presentation?.question_type || candidate.question_type,
     stem: presentation?.stem_text || candidate.stem_text,
-    options: presentation?.options?.length ? presentation.options : storedOptions(candidate.options_json),
+    options: presentation?.options?.length ? presentation.options : storedOptions(candidate.options_json).map((option) => option.text),
     answer: candidate.answer_text || '',
     solution: candidate.solution_text || '',
     figures: candidate.figures ?? [],
@@ -1079,26 +1080,6 @@ function storedDraft(candidate: CandidateDto): CandidateDraft {
   return toDraft(candidate)
 }
 
-function storedOptions(value: unknown): string[] {
-  const options = Array.isArray(value)
-    ? value
-    : value && typeof value === 'object' && 'options' in value
-      ? (value as { options?: unknown }).options
-      : null
-  if (!Array.isArray(options)) return []
-
-  const cleaned: string[] = []
-  for (const item of options) {
-    const optionText = typeof item === 'string'
-      ? item
-      : item && typeof item === 'object' && !Array.isArray(item)
-        ? (item as Record<string, unknown>).text
-        : null
-    if (typeof optionText !== 'string' || !optionText.trim()) return []
-    cleaned.push(optionText)
-  }
-  return cleaned
-}
 function serializeDraft(draft: CandidateDraft) {
   return JSON.stringify(draft)
 }

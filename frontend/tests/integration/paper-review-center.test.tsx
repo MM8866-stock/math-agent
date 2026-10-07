@@ -9,6 +9,7 @@ import { server } from '../msw/server'
 
 const BASE = 'http://localhost:3000/api/v1'
 const PAPER = 'paper-1'
+const OPTIONS = [{ label: 'A', text: '正数' }, { label: 'B', text: '负数' }]
 const row = (index: number, patch: Partial<PaperCandidateDto> = {}): PaperCandidateDto => ({
   id: `candidate-${index}`, paper_id: PAPER, paper_title: '数学试卷', source_order: index, question_no: String(index),
   review_route: 'required', status: 'review_required', question_type: 'choice', stem_text: `题目 ${index}：$x^2$`,
@@ -20,7 +21,7 @@ const rejected = (index: number, patch: Partial<PaperCandidateDto> = {}) => row(
 })
 function context(item: PaperCandidateDto): ReviewContextDto {
   return {
-    candidate: { ...item, options_json: ['A', 'B'], answer_text: null, solution_text: null, formulas: null,
+    candidate: { ...item, options_json: { options: OPTIONS }, answer_text: null, solution_text: null, formulas: null,
       figures: null, content_fingerprint: 'a'.repeat(64), embedding_status: null, hard_gate_failed: false, duplicate_of_question_id: null },
     paper: { id: item.paper_id, paper_title: item.paper_title, standard_file_id: null, source_url: null },
     formal_question: null, source: { page_range: null, markdown_span: null, block_ids: null }, relation_id: null,
@@ -154,6 +155,39 @@ describe('按卷审核与拒绝题重生成', () => {
     view.unmount()
     render(<PaperReviewCenter initialPaperId={PAPER} />)
     expect(await screen.findByText('修改建议：请保留根号范围')).toBeVisible()
+  })
+
+  describe.each([false, true])('选项展示（历史记录：%s）', (history) => {
+    it.each([
+      ['PDF/ZJW 对象容器', { options: OPTIONS }],
+      ['对象数组', OPTIONS],
+      ['旧版字符串数组', ['A. 正数', 'B. 负数']],
+    ])('%s 保留选项标签和文本，不开放旧题批准', async (_name, options) => {
+      const item = rejected(2, { regeneration_status: history ? 'completed' : null })
+      const state = serve(history ? [row(10)] : [item], history ? [item] : [])
+      const payload = context(item)
+      payload.candidate.options_json = options
+      server.use(http.get(`${BASE}/question-candidates/${item.id}/review-context`, () => HttpResponse.json(payload)))
+      const user = userEvent.setup()
+      render(<PaperReviewCenter initialPaperId={PAPER} />)
+      if (history) {
+        await waitFor(() => expect(screen.getByLabelText('题目状态')).toBeEnabled())
+        await user.selectOptions(screen.getByLabelText('题目状态'), 'history')
+      }
+      await user.click(await screen.findByRole('button', { name: '查看拒绝记录' }))
+      const list = await screen.findByRole('list', { name: '题目选项' })
+      const renderedOptions = within(list).getAllByRole('listitem')
+      expect(renderedOptions).toHaveLength(2)
+      expect(renderedOptions[0]).toHaveTextContent('A. 正数')
+      expect(renderedOptions[1]).toHaveTextContent('B. 负数')
+      expect(screen.queryByRole('button', { name: '通过并保存' })).toBeNull()
+      expect(screen.queryByRole('button', { name: '重试单题重生成' })).toBeNull()
+      if (history) {
+        expect(screen.getByLabelText('修改建议')).toHaveAttribute('readonly')
+        expect(screen.queryByRole('button', { name: '保存修改建议' })).toBeNull()
+      }
+      expect(state.writes).toHaveLength(0)
+    })
   })
 
   it('历史拒绝版本只读，不可修改建议或重复生成', async () => {

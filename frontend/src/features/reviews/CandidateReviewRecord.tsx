@@ -10,6 +10,7 @@ import { candidateReviewLabel } from './paperReviewModel'
 import { SourceBundleViewer } from './SourceBundleViewer'
 import { SourceViewer } from './SourceViewer'
 import { evidenceProblems, reviewTokens } from './sourceReview'
+import { storedOptions } from './candidateOptions'
 
 interface Props {
   item: PaperCandidateDto
@@ -77,6 +78,7 @@ export function CandidateReviewRecord({ item, history, onClose, onChanged }: Pro
   }
 
   const candidate = context?.candidate
+  const options = storedOptions(candidate?.options_json)
   return <main className="mx-auto w-full max-w-6xl space-y-5 p-4 sm:p-6 lg:p-8">
     <header>
       <button type="button" disabled={busy} onClick={close} className="text-sm font-medium text-indigo-700 disabled:opacity-50">← 返回本卷</button>
@@ -88,7 +90,7 @@ export function CandidateReviewRecord({ item, history, onClose, onChanged }: Pro
     <div className="grid gap-5 xl:grid-cols-2">
       <section aria-label="候选题记录" className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5">
         <QuestionContent text={candidate?.stem_text || item.stem_text || '暂无题干'} className="text-sm leading-7" />
-        {Array.isArray(candidate?.options_json) ? <ul className="space-y-2 text-sm">{candidate.options_json.map((option, index) => <li key={index}><QuestionContent text={typeof option === 'string' ? option : JSON.stringify(option)} /></li>)}</ul> : null}
+        {options.length ? <ul aria-label="题目选项" className="space-y-2 text-sm">{options.map((option, index) => <li key={index}><QuestionContent text={`${option.label ? `${option.label}. ` : ''}${option.text}`} /></li>)}</ul> : null}
         {candidate?.answer_text ? <div><h2 className="text-sm font-semibold">答案</h2><QuestionContent text={candidate.answer_text} className="mt-2 text-sm" /></div> : null}
         {candidate?.solution_text ? <div><h2 className="text-sm font-semibold">解析</h2><QuestionContent text={candidate.solution_text} className="mt-2 text-sm" /></div> : null}
         {rejected || item.rejection_reason ? <div className="space-y-3 rounded-xl bg-rose-50 p-4">
