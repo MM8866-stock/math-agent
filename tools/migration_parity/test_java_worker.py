@@ -19,6 +19,38 @@ REPORT_COPY = Path('/tmp/java-it-reports')
 MODEL_SECRET_ENCRYPTION_KEY = os.environ.get('MODEL_SECRET_ENCRYPTION_KEY', '')
 
 
+def _memory_events(path=Path('/sys/fs/cgroup/memory.events')):
+    """只读有界的 cgroup 计数；非 Linux 或格式异常时不影响原业务结果。"""
+    try:
+        with path.open('rb') as stream:
+            raw = stream.read(8193)
+        if len(raw) > 8192:
+            return {}
+        result = {}
+        for line in raw.decode('ascii').splitlines():
+            name, value = line.split()
+            if name in ('oom', 'oom_kill', 'oom_group_kill'):
+                count = int(value)
+                if count < 0:
+                    return {}
+                result[name] = count
+        return result
+    except (OSError, ValueError, UnicodeError):
+        return {}
+
+
+def _report_memory_events(before, *, failed=False, path=Path('/sys/fs/cgroup/memory.events')):
+    """容器 fence/重启前保留数字证据，不把连接失败自动归为 OOM。"""
+    after = _memory_events(path)
+    delta = {key: after[key] - value for key, value in before.items()
+             if key in after and after[key] >= value}
+    oom = any(value > 0 for value in delta.values())
+    if oom or failed:
+        marker = 'JAVA_IT_CGROUP_OOM' if oom else 'JAVA_IT_CGROUP_MEMORY'
+        print(marker + ' ' + json.dumps(dict(before=before, after=after, delta=delta),
+                                       sort_keys=True), file=sys.stderr)
+
+
 def fetch(url):
     # No host proxy, redirects or unbounded response bodies.
     """用禁用代理与重定向的 opener 请求 URL，限制响应体大小并解析 JSON。"""
@@ -136,6 +168,7 @@ def execute(request):
                MODEL_SECRET_ENCRYPTION_KEY=MODEL_SECRET_ENCRYPTION_KEY)
     expected = dict(language='java', build_sha=actual['build_sha'], jar_sha256=actual['jar_sha256'],
                     schema_head=database['schema_head'], role='candidate', auth_bypass=False)
+    memory_before = _memory_events()
     processes = []
     with tempfile.TemporaryDirectory(prefix='java-it-', dir='/tmp') as directory:
         private = Path(directory)
@@ -209,6 +242,7 @@ def execute(request):
                     result['rpc_evidence'] = rpc_evidence(private, args)
                 return result
             finally:
+                _report_memory_events(memory_before, failed=sys.exc_info()[0] is not None)
                 # 只读副本：仅 JUnit XML（无服务日志、无凭据），供隔离观察者在 tmpfs 拆除前读取
                 # 真实红灯/绿灯证据；失败路径同样先复制再抛出。
                 with contextlib.suppress(OSError, ValueError):
