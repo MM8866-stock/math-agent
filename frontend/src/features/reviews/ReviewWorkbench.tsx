@@ -17,7 +17,8 @@ import { DuplicateDialog } from './DuplicateDialog'
 import { ReviewQueue } from './ReviewQueue'
 import { SourceViewer } from './SourceViewer'
 import { SourceBundleViewer, type SourceReadiness } from './SourceBundleViewer'
-import { evidenceProblems, loadSourceMaterials, reopenCropFailure, reviewTokens, sourceReviewMode } from './sourceReview'
+import { evidenceProblems, reopenCropFailure, reviewTokens, sourceReviewMode } from './sourceReview'
+import { batchMaterialProblem } from './reviewMaterialGate'
 
 interface BatchSnapshotItem {
   id: string
@@ -41,7 +42,13 @@ type PaperCheck =
 /** 退回裁剪成功后的提示；也是「去第一次裁剪审核」入口的显示条件。 */
 const REOPEN_CROP_DONE = '已退回裁剪审核，需重新确认材料并重新识别'
 
-export function ReviewWorkbench({ initialPaperId = null }: { initialPaperId?: string | null } = {}) {
+interface ReviewWorkbenchProps {
+  initialPaperId?: string | null
+  initialCandidateId?: string | null
+  onExit?: () => void
+}
+
+export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = null, onExit }: ReviewWorkbenchProps = {}) {
   const user = useCurrentUser()
   const [items, setItems] = useState<ReviewItemDto[]>([])
   // 从导入中心「去审核」进来时只看这一套试卷，默认仍是全部队列。
@@ -104,6 +111,9 @@ export function ReviewWorkbench({ initialPaperId = null }: { initialPaperId?: st
     try {
       const result = await getReviewContext(candidateId)
       if (request !== contextRequestRef.current || selectedIdRef.current !== candidateId) return
+      if (onExit && result.candidate.status !== 'review_required' && !(result.candidate.status === 'approved' && result.formal_question?.quality_status === 'provisional')) {
+        throw new Error('题目的审核状态已变化，请返回本卷刷新；旧拒绝记录不能直接批准。')
+      }
       const nextDraft = toDraft(result.candidate, result.presentation)
       setContext(result)
       setDraft(nextDraft)
@@ -118,9 +128,9 @@ export function ReviewWorkbench({ initialPaperId = null }: { initialPaperId?: st
     } finally {
       if (request === contextRequestRef.current) setContextLoading(false)
     }
-  }, [])
+  }, [onExit])
 
-  const loadQueue = useCallback(async (nextFilters: ReviewListParams, openFirst = false) => {
+  const loadQueue = useCallback(async (nextFilters: ReviewListParams, openFirst = false, preferredId: string | null = null) => {
     const request = ++queueRequestRef.current
     setQueueLoading(true)
     setSelectedIds(new Set())
@@ -135,7 +145,7 @@ export function ReviewWorkbench({ initialPaperId = null }: { initialPaperId?: st
       if (effectiveFilters !== nextFilters) setFilters(effectiveFilters)
       setItems(result.items)
       setPagination({ page: result.page, pageSize: result.page_size, total: result.total })
-      const firstId = openFirst ? result.items[0]?.id ?? null : null
+      const firstId = openFirst ? preferredId ?? result.items[0]?.id ?? null : null
       selectId(firstId)
       setContext(null)
       setDraft(null)
@@ -150,7 +160,7 @@ export function ReviewWorkbench({ initialPaperId = null }: { initialPaperId?: st
   }, [loadContext, selectId])
 
   useEffect(() => {
-    const timer = window.setTimeout(() => void loadQueue(initialPaperId ? { paper_id: initialPaperId } : {}, true), 0)
+    const timer = window.setTimeout(() => void loadQueue(initialPaperId ? { paper_id: initialPaperId } : {}, true, initialCandidateId), 0)
     return () => {
       window.clearTimeout(timer)
       queueRequestRef.current += 1
@@ -158,7 +168,7 @@ export function ReviewWorkbench({ initialPaperId = null }: { initialPaperId?: st
       paperRequestRef.current += 1
       paperControllerRef.current?.abort()
     }
-  }, [loadQueue, initialPaperId])
+  }, [loadQueue, initialPaperId, initialCandidateId])
 
   const moveTo = (candidateId: string | null) => {
     setLeaveOpen(false)
@@ -176,6 +186,7 @@ export function ReviewWorkbench({ initialPaperId = null }: { initialPaperId?: st
       setDraft(null)
       setBaseline('')
       setStoredBaseline('')
+      onExit?.()
     }
   }
 
@@ -307,6 +318,7 @@ export function ReviewWorkbench({ initialPaperId = null }: { initialPaperId?: st
   }
 
   const runBatch = async () => {
+    if (batchAction === 'reject' && !batchReason.trim()) return
     if (!batchAction || !selectedItems.length) return
     if (batchAction === 'delete' && selectedItems.some((item) => item.review_route !== 'required')) return
     if ((batchAction === 'approve' || batchAction === 'reject') && batchCheck?.status !== 'ready') return
@@ -406,11 +418,12 @@ export function ReviewWorkbench({ initialPaperId = null }: { initialPaperId?: st
 
   const saveAndContinue = async () => {
     const candidate = await save()
-    if (candidate) moveTo(pendingId ?? nextId)
+    if (candidate) moveTo(pendingId)
   }
 
   const finishCurrent = async () => {
-    await loadQueue(filters, true)
+    if (onExit) onExit()
+    else await loadQueue(filters, true)
   }
 
   const approve = async () => {
@@ -490,7 +503,7 @@ export function ReviewWorkbench({ initialPaperId = null }: { initialPaperId?: st
   }
 
   const reject = async (reason: string) => {
-    if (!context) return
+    if (!context || !reason.trim() || reason.trim().length > 4000) return
     const candidateId = context.candidate.id
     const decision = reviewTokens(context.candidate)
     if (decision.kind === 'incomplete') {
@@ -768,7 +781,7 @@ export function ReviewWorkbench({ initialPaperId = null }: { initialPaperId?: st
           </div>
           <h1 className="mt-1 text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">审核中心</h1>
           <p className="mt-1 text-sm text-slate-500">
-            {selectedId ? '对照原卷材料核验题干与公式，修改后实时保存并归档。' : '浏览待审队列或进行整卷批量通过。'}
+            {context?.candidate.regenerated_from_id ? '这是按修改建议重新生成的候选题，须再次核对并审核。' : selectedId ? '对照原卷材料核验题干与公式，修改后实时保存并归档。' : '浏览待审队列或进行整卷批量通过。'}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-3">
@@ -786,14 +799,14 @@ export function ReviewWorkbench({ initialPaperId = null }: { initialPaperId?: st
             <span className="hidden sm:inline">快捷键</span>
             <kbd className="rounded bg-slate-100 px-1 py-0.5 text-2xs text-slate-500 font-mono">?</kbd>
           </button>
-          <button
+          {!onExit ? <button
             type="button"
             disabled={!paperId || busy || paperSubmitting || Boolean(paperCheck)}
             onClick={beginPaper}
             className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-sm font-medium text-white shadow-xs transition-all hover:bg-emerald-700 active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
           >
             本卷全部通过
-          </button>
+          </button> : null}
         </div>
       </header>
       {notice ? (
@@ -818,9 +831,9 @@ export function ReviewWorkbench({ initialPaperId = null }: { initialPaperId?: st
           <button
             type="button"
             className="rounded-lg bg-white/80 px-2.5 py-1 text-xs font-semibold text-amber-950 shadow-2xs transition-colors hover:bg-white"
-            onClick={() => changeFilters({})}
+            onClick={() => onExit ? requestMove(null) : changeFilters({})}
           >
-            查看全部试卷
+            {onExit ? '返回试卷概览' : '查看全部试卷'}
           </button>
         </div>
       ) : null}
@@ -841,7 +854,7 @@ export function ReviewWorkbench({ initialPaperId = null }: { initialPaperId?: st
       {selectedId ? (
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <button type="button" onClick={() => requestMove(null)} className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium">选择题目 · 批量处理</button>
+            <button type="button" onClick={() => requestMove(null)} className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium">{onExit ? '返回本卷' : '选择题目 · 批量处理'}</button>
             <span className="text-xs text-slate-500">本页第 {items.findIndex((item) => item.id === selectedId) + 1} / {items.length} 题</span>
           </div>
           <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)] xl:items-start">
@@ -943,7 +956,7 @@ export function ReviewWorkbench({ initialPaperId = null }: { initialPaperId?: st
             ) : null}
             <div className="mt-6 flex justify-end gap-2">
               <button type="button" disabled={busy} onClick={() => { batchRequestRef.current += 1; batchControllerRef.current?.abort(); setBatchAction(null) }} className="rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:opacity-50">取消</button>
-              <button type="button" disabled={busy || !selectedItems.length || (batchNeedsCheck && batchCheck?.status !== 'ready')} onClick={() => void runBatch()} className={`rounded-lg px-3 py-2 text-sm font-medium text-white disabled:opacity-50 ${batchAction === 'approve' ? 'bg-slate-950' : 'bg-red-600'}`}>
+              <button type="button" disabled={busy || !selectedItems.length || (batchNeedsCheck && batchCheck?.status !== 'ready') || (batchAction === 'reject' && !batchReason.trim())} onClick={() => void runBatch()} className={`rounded-lg px-3 py-2 text-sm font-medium text-white disabled:opacity-50 ${batchAction === 'approve' ? 'bg-slate-950' : 'bg-red-600'}`}>
                 {busy ? '处理中' : batchAction === 'approve' ? '确认通过' : batchAction === 'reject' ? '确认拒绝' : '确认删除'}
               </button>
             </div>
@@ -1101,39 +1114,4 @@ function toPatch(draft: CandidateDraft, candidate: CandidateDto): CandidatePatch
     solution_text: draft.solution || null,
     ...(JSON.stringify(draft.figures) !== JSON.stringify(candidate.figures ?? []) ? { figures: draft.figures } : {}),
   }
-}
-
-/**
- * 批量通过的预检不能只看版本和摘要，必须和逐题审核一样把材料加载一遍。
- *
- * 参数:
- * candidateId: 待批量批准的候选题 id。
- * tokens: 逐题核到的材料摘要和内容摘要。
- * problems: 候选题证据里登记的材料问题。
- * signal: 取消或重新核对时中止旧请求。
- * created: 收集本次创建的对象 URL，调用方负责释放。
- * candidate: 刚核到的候选题，用来把候选当前的补图资产一起加载。
- *
- * 返回:
- * 可以批量批准 → null；材料没就绪 → 给用户看的阻断原因。
- */
-async function batchMaterialProblem(
-  candidateId: string,
-  tokens: { bundleHash: string; contentHash: string },
-  problems: readonly string[],
-  signal: AbortSignal,
-  created: string[],
-  candidate: Pick<CandidateDto, 'figures' | 'split_evidence'>,
-): Promise<string | null> {
-  const materials = await loadSourceMaterials(
-    { candidateId, bundleHash: tokens.bundleHash, contentHash: tokens.contentHash },
-    problems,
-    signal,
-    created,
-    // 批量通过要和逐题审核看同一批材料：确认包配图 + 候选当前的补图。
-    { figures: candidate.figures, evidence: candidate.split_evidence },
-  )
-  const problem = materials.kind === 'failed' ? materials.message : materials.bundle.issues[0] ?? null
-  if (!problem) return null
-  return `有题目的确认材料没有就绪：${problem} 不能批量通过，请逐题审核，不会自动提交。`
 }
