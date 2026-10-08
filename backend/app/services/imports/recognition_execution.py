@@ -1,6 +1,8 @@
 """正式逐题识别生产适配器：只在主线程持有会话，网络执行器使用冻结值。"""
 from __future__ import annotations
 
+from app.services.imports.worker_leases import attempt_owner
+
 import base64
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
@@ -497,7 +499,7 @@ def run_recognition_review(db, job_id):
         db.commit()
         return
     token = str(uuid.uuid4())
-    job.stage_states = {**(job.stage_states or {}), 'extracting_questions': {**state, 'status': 'running', 'attempt_token': token,
+    job.stage_states = {**(job.stage_states or {}), 'extracting_questions': {**state, 'status': 'running', 'attempt_owner': attempt_owner(), 'attempt_token': token,
         'attempt_expires_at': (now + timedelta(hours=2)).isoformat()}}
     job.status = ImportJobStatus.running
     db.commit()

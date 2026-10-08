@@ -134,6 +134,7 @@ def claim_recheck(db: Session, identity: ReviewIdentity) -> str | None:
     token = str(uuid.uuid4())
     entry["recheck"] = {"status": "claimed", "claim_token": token, "call_count": 1,
                         "attempt_token": identity.attempt_token,
+                        "attempt_owner": ((job.stage_states or {}).get("extracting_questions") or {}).get("attempt_owner"),
                         "claimed_at": datetime.now(timezone.utc).isoformat()}
     review["questions"][identity.question_key] = entry
     job.stage_outputs = outputs

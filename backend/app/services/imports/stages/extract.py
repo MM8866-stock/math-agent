@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from app.services.imports.worker_leases import attempt_owner
+
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import hashlib
@@ -369,7 +371,7 @@ def _claim(db: Session, job_id: uuid.UUID):
     states["extracting_questions"] = {
         **dict(states.get("extracting_questions") or {}),
         "status": "running",
-        "attempt_token": token,
+        "attempt_owner": attempt_owner(), "attempt_token": token,
         "attempt_expires_at": (now + timedelta(seconds=ATTEMPT_LEASE_SECONDS)).isoformat(),
         "started_at": now.isoformat(),
         "error": None,

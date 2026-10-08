@@ -30,6 +30,13 @@ def test_worker_ready_does_not_import_legacy_task_recovery_service(monkeypatch):
     celery_module = importlib.import_module("app.tasks.celery_app")
     imported_modules = []
     original_import = builtins.__import__
+    # Signal receivers must not publish to the configured production broker or
+    # recover production leases during this offline import-contract test.
+    from celery.app.task import Task
+    from app.services.imports import worker_leases
+
+    monkeypatch.setattr(Task, "apply_async", lambda *args, **kwargs: None)
+    monkeypatch.setattr(worker_leases, "recover_dead_leases", lambda *args, **kwargs: 0)
 
     def track_import(name, globals=None, locals=None, fromlist=(), level=0):
         if name == "app.services.task_recovery_service":

@@ -85,6 +85,29 @@ cd backend && .venv/bin/python -m celery -A app.tasks.celery_app inspect ping --
 手工运行，并统一使用 `python -m uvicorn` / `python -m celery`，避免虚拟环境迁移后包装
 脚本的 shebang 指向旧路径。
 
+### Worker 导入执行租约的重启恢复
+
+导入阶段新领取的租约会记录 `attempt_owner`（本次 worker 启动的 UUID）。本机 POSIX
+worker 在 `worker_init`、执行池 fork 前持有 `.runtime/worker-leases/<UUID>` 的独占
+`flock`；fork 执行子进程继承该描述符，只有最后一个持有者退出后才可证明实例已退出。
+不使用 `inspect` 无响应、PID 不存在或心跳超时作为清锁依据。当前支持本机 fork 执行池，
+未继承实例身份的执行器保持无 owner 的保守行为，不承诺自动释放。
+
+- `stop/restart worker` 在发 TERM 前记录唯一实例 UUID，主进程退出后继续等待该实例的
+  生命周期锁释放，再定向恢复其导入租约。子进程未退出或凭据不可验证时保留租约并返回失败。
+  API/web/beat 停止路径不调用恢复器。
+- 新 worker ready 和周期导入对账都补偿本工作树中已有可信死亡凭据的实例，覆盖异常退出
+  及停止时数据库暂不可用。其他活实例、其他主机、取消/终态/待人工审核任务不被重置。
+- 恢复在任务行锁内重新检查当前阶段、owner 与 token，替换 token 后提交，再尽力派发。
+  broker 不可用时保留可恢复数据库状态，后续对账重发；重复恢复不会重复改写租约。
+- 已保存的识别结果、候选题、人工内容和调用次数不清空。旧 attempt 的一次复核 `claimed`
+  由现有 `recover_claim` 转为 `outcome_unknown`，仍占用一次调用额度，不重发复核。
+- **不要删除、覆盖、复制或放到共享盘/NFS 上使用 `.runtime/worker-leases`**；这些文件是
+  本机生命周期凭据，不是可以在 worker 存活时清理的普通 pid 文件。凭据缺失、损坏或不是普通
+  文件时保守不释放；探测采用非阻塞读取，避免异常 FIFO 卡住启动/停机。当前不自动清理历史实例文件。
+- 无数据库迁移。首次升级前产生的历史无 owner 租约仍按原租约过期策略处理；指定旧任务
+  如需提前恢复，须另外核实执行者确已退出并经明确授权定向操作，不能全库清锁。
+
 ### Java 主后端切换（**尚未执行**）
 
 迁移期间仓库里还有第二套后端（`backend-java/`，Spring Boot，默认 `18001`）。

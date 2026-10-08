@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from app.services.imports.worker_leases import attempt_owner
+
 import asyncio
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -217,7 +219,7 @@ def _claim(db: Session, job_id: uuid.UUID) -> _Attempt | list[QuestionCandidate]
     states["embedding"] = {
         "status": "running",
         "progress": 0.0,
-        "attempt_token": token,
+        "attempt_owner": attempt_owner(), "attempt_token": token,
         "attempt_expires_at": datetime.fromtimestamp(
             now.timestamp() + ATTEMPT_LEASE_SECONDS, tz=timezone.utc
         ).isoformat(),

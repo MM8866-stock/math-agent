@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from app.services.imports.worker_leases import attempt_owner
+
 import asyncio
 import base64
 from datetime import datetime, timedelta, timezone
@@ -148,7 +150,7 @@ def _claim(db: Session, job_id: uuid.UUID):
     job.stage_inputs = inputs
     states = dict(job.stage_states or {})
     states["locating_questions"] = {
-        "status": "running", "attempt_token": token,
+        "status": "running", "attempt_owner": attempt_owner(), "attempt_token": token,
         "attempt_expires_at": (now + timedelta(seconds=ATTEMPT_LEASE_SECONDS)).isoformat(),
         "started_at": now.isoformat(), "external_calls": calls,
         **({"label_attempts": attempts + 1} if version == PIPELINE_MINERU_REGION else {}),

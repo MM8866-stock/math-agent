@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from app.services.imports.worker_leases import attempt_owner
+
 import asyncio
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -1150,7 +1152,7 @@ def _mark_started(
         "status": "running",
         "progress": 0.0,
         "started_at": now.isoformat(),
-        "attempt_token": attempt_token,
+        "attempt_owner": attempt_owner(), "attempt_token": attempt_token,
         "attempt_expires_at": datetime.fromtimestamp(
             now.timestamp() + ATTEMPT_LEASE_SECONDS,
             tz=timezone.utc,

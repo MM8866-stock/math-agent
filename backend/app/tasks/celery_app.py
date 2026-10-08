@@ -4,10 +4,14 @@ import logging
 
 from celery import Celery
 from celery.schedules import crontab
-from celery.signals import worker_process_init, worker_process_shutdown
+from celery.signals import worker_init, worker_process_init, worker_process_shutdown
+
+from app.services.imports.worker_leases import initialize_worker
 
 from app.config import settings
 from app.services.settings.runtime_selection import runtime_selection_cache
+
+worker_init.connect(initialize_worker, weak=False)
 
 # Worker 与 API 进程一致禁用出站 SDK 的正文/URL 调试日志。
 for _outbound_logger in ("httpx", "httpcore", "openai", "openai._base_client"):

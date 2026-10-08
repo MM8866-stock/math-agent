@@ -91,6 +91,9 @@ def reconcile_import_jobs(
 ) -> dict[str, int]:
     """重新派发长时间未推进且没有有效阶段租约的导入任务。"""
 
+    from app.services.imports.worker_leases import recover_dead_leases
+
+    recover_dead_leases(db, dispatcher=dispatcher)
     current_time = now or datetime.now(timezone.utc)
     cutoff = current_time - timedelta(seconds=minimum_age_seconds)
     jobs = list(
@@ -154,4 +157,14 @@ def reconcile_import_jobs_task() -> dict[str, int]:
 @worker_ready.connect
 def _reconcile_import_jobs_on_worker_ready(**kwargs) -> None:
     del kwargs
-    reconcile_import_jobs_task.delay()
+    from app.services.imports.worker_leases import recover_dead_leases
+
+    try:
+        with SyncSessionLocal() as session:
+            recover_dead_leases(session)
+    except Exception:
+        logger.exception("worker startup lease recovery failed; periodic reconciliation will retry")
+    try:
+        reconcile_import_jobs_task.delay()
+    except Exception:
+        logger.exception("worker startup reconciliation dispatch failed; beat will retry")

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from app.services.imports.worker_leases import attempt_owner
+
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import hashlib
@@ -644,7 +646,7 @@ def _claim(db, job_id):
         db.commit()
         return None
     token = str(uuid.uuid4())
-    states["extracting_questions"] = {**current, "status": "running", "substage": "collecting", "attempt_token": token, "attempt_expires_at": _expiry(now, inputs=job.stage_inputs), "error": None}
+    states["extracting_questions"] = {**current, "status": "running", "substage": "collecting", "attempt_owner": attempt_owner(), "attempt_token": token, "attempt_expires_at": _expiry(now, inputs=job.stage_inputs), "error": None}
     job.stage_states = states
     job.status = ImportJobStatus.running
     db.commit()

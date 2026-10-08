@@ -206,7 +206,7 @@ terminate_tree() {
 }
 
 stop_service() {
-  local name="$1" pid_file="${PID_DIR}/$1.pid" pid port waited
+  local name="$1" pid_file="${PID_DIR}/$1.pid" pid port waited worker_owner=""
   port="$(service_port "${name}")"
   if ! pid="$(service_pid "${name}")"; then
     rm -f "${pid_file}"
@@ -222,6 +222,9 @@ stop_service() {
     echo "${name}: 未运行"
     return 0
   fi
+  if [[ "${name}" == "worker" ]]; then
+    worker_owner="$(cd "${BACKEND_DIR}" && "${VENV_PYTHON}" -m app.services.imports.worker_leases --identify-pid "${pid}")" || return 1
+  fi
   terminate_tree "${pid}"
   waited=0
   while kill -0 "${pid}" 2>/dev/null; do
@@ -232,6 +235,11 @@ stop_service() {
     sleep 0.2
     waited=$((waited + 1))
   done
+  # Worker lifetime flock is inherited by its execution children. The helper only
+  # releases leases after every holder has exited; a surviving child stays fenced.
+  if [[ "${name}" == "worker" && -n "${worker_owner}" ]]; then
+    (cd "${BACKEND_DIR}" && "${VENV_PYTHON}" -m app.services.imports.worker_leases --owner "${worker_owner}" --wait "${STOP_TIMEOUT_SECONDS}") || return 1
+  fi
   # 端口仍被占用说明还有没被进程树覆盖的残留，直接回收，避免下次启动被拦下。
   if [[ -n "${port}" ]]; then
     waited=0
