@@ -224,8 +224,8 @@ async def _freeze_region_selection(
 ) -> dict[str, object]:
     """新界面显式选择路径时冻结绑定版本；缺省保持旧流水线。
 
-    审核方式只有新版整卷 MinerU 流程能显式选择自动；其他流程送出自动一律拒绝，
-    缺省与显式 manual 都保持双人工门禁。
+    PDF 复用策略固定双人工审核；旧组卷网整卷分支保留原审核参数校验。
+    其他流水线仍拒绝显式 automatic，不因新增复用策略升级历史快照。
     """
 
     edition = source_edition_fields(source_edition)

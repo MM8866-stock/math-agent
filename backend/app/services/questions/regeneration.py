@@ -55,6 +55,8 @@ def rejection_advice(reason):
 
 
 def store_rejection_advice(candidate, reason):
+    from app.services.imports.recognition import REUSE_POLICY
+
     if candidate.status is not CandidateStatus.rejected:
         raise BusinessError(
             ErrorCode.DRAFT_NOT_PUBLISHABLE, "Only rejected candidates can be repaired"
@@ -78,7 +80,7 @@ def store_rejection_advice(candidate, reason):
     # carry a still-current human rejection across this one metadata-only version.
     # Never repair a stale decision or authenticate edited content by doing so.
     if (
-        "recognition_review" in evidence
+        ("recognition_review" in evidence or evidence.get("reuse_policy") == REUSE_POLICY)
         and approval.get("decision") == "reject"
         and candidate.reviewed_by is not None
         and str(approval.get("actor_user_id")) == str(candidate.reviewed_by)
@@ -111,6 +113,11 @@ async def saved_advice(db, candidate):
     )
 
 
+def _assert_reparseable_source(candidate):
+    if (candidate.split_evidence or {}).get("reuse", {}).get("status") == "needs_recrop":
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "裁框漏内容须先退回裁剪，不能重解析补回框外内容")
+
+
 async def queue_regeneration(
     db, candidate, identity, *, bundle_hash=None, content_hash=None, reason=None,
     retry_only=False, reparse_operation=None,
@@ -123,8 +130,8 @@ async def queue_regeneration(
     allowed = {CandidateStatus.review_required, CandidateStatus.rejected} if reparse else {CandidateStatus.rejected}
     if candidate.status not in allowed or not is_active_candidate(candidate):
         raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, "Only current unapproved candidates can be repaired")
-    if reparse and (candidate.split_evidence or {}).get("reuse", {}).get("status") == "needs_recrop":
-        raise BusinessError(ErrorCode.VALIDATION_ERROR, "裁框漏内容须先退回裁剪，不能重解析补回框外内容")
+    if reuse_enabled(job.stage_inputs):
+        _assert_reparseable_source(candidate)
     assert_review_tokens(candidate, bundle_hash, content_hash)
     evidence = dict(candidate.split_evidence or {})
     previous = evidence.get("regeneration") or {}
@@ -425,6 +432,7 @@ def recognize_repair(db, job, bundle, order, advice, candidate, *, extractor=Non
     instruction = repair_instruction(candidate, advice)
     from app.services.imports.recognition import reuse_enabled, REUSE_VERSION
     if reuse_enabled(job.stage_inputs):
+        _assert_reparseable_source(candidate)
         from app.services.imports.mineru_reuse import reparse_content, structure
         request = (candidate.split_evidence or {}).get("regeneration") or {}
 

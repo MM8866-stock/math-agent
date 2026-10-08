@@ -1,5 +1,6 @@
 """只重放本地归题/坐标，不调用真实 OCR 或模型；样本不是准确率评估。"""
 from copy import deepcopy
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -69,9 +70,12 @@ def test_historical_snapshots_are_not_upgraded_and_reuse_closes_automatic():
 
 
 def replay_samples(root):
-    manifest = json.loads((root / "manifest-draft.json").read_text())
-    raw = json.loads((root / "whole-layout.json").read_text())
-    prepared = prepare_layout(raw, (root / "source.pdf").read_bytes())
+    manifest = json.loads((root / "frozen.json").read_text())
+    source = (root / "source.pdf").read_bytes()
+    layout = (root / "whole-layout.json").read_bytes()
+    assert hashlib.sha256(source).hexdigest() == manifest["source_sha256"]
+    assert hashlib.sha256(layout).hexdigest() == manifest["whole_layout_sha256"]
+    prepared = prepare_layout(json.loads(layout), source)
     outputs = {}
     for sample in manifest["samples"]:
         parts, figures = [], []

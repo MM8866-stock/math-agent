@@ -10,7 +10,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import NullPool
 
 from app.config import settings
-from app.models import CandidateStatus, ImportJob, ImportJobStage, ImportJobStatus, ModelBinding, PaperQuestion, QuestionCandidate
+from app.models import CandidateStatus, ImportJob, ImportJobStatus, ModelBinding, PaperQuestion, QuestionCandidate
 from app.pipeline.mineru_client import MinerUResult
 from app.services.imports import mineru_reuse as reuse
 from app.services.imports.recognition import REUSE_POLICY, REUSE_VERSION, freeze_region_selection
@@ -23,7 +23,6 @@ from app.services.imports.stages.route import run_route
 from app.services.questions.source_review import approval_blockers
 from app.services.questions.regeneration import run_regeneration
 from app.services.imports.stages.prepare_pdf import ImportStageSuperseded
-from app.utils.errors import BusinessError
 from tests.conftest import TEST_DB_SYNC_URL, TestSessionLocal
 from tests.mineru_region_fixtures import ADMIN, FakeMinerUClient, RecordingGateway, _snapshot, confirm_kwargs, install_gateway, mineru_result, seed_region_job
 

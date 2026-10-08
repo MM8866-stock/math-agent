@@ -184,7 +184,9 @@ def run_reuse_extract(db, job_id, *, extractor=None, client=None):
     for position, (bundle, (_, digest, order)) in enumerate(zip(bundles, index), 1):
         key = bundle["question_key"]
         fingerprint = e._input_fingerprint(bundle, job.stage_inputs)
-        gate = lambda key=key, fingerprint=fingerprint: e._gate_mineru(db, attempt, revision=revision, bundle_hashes=hashes, fingerprints={key: fingerprint})
+        def gate(key=key, fingerprint=fingerprint):
+            return e._gate_mineru(db, attempt, revision=revision, bundle_hashes=hashes, fingerprints={key: fingerprint})
+
         gate()
         saved = progress.get(key) or {}
         if saved.get("input_fingerprint") == fingerprint and saved.get("result") and saved.get("status") in {"succeeded", "manual_required"}:

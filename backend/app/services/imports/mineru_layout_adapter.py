@@ -278,7 +278,11 @@ def _node(raw, source, ordinal, child, page_no, page_idx, page_size, display, ar
         "source_type": raw.get("type"),
         "text": text,
         "content_spans": _content_spans(_spans(raw), page_size, display),
-        "reuse_unmapped": bool(raw.get("reuse_unmapped")),
+        "reuse_unmapped": bool(raw.get("reuse_unmapped")) or any(
+            _finite_bbox(span.get("bbox")) is None
+            and (_text_span(span) or bool(span.get("image_path")))
+            for span in _spans(raw)
+        ),
         "image": kind in {"figure", "table"},
         "bbox_source": f"layout.json:pdf_info[{page_idx}].{source}",
         "coordinate_space": COORDINATE_SPACE,
