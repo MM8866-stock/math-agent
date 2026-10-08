@@ -261,6 +261,13 @@ def test_explicit_reparse_request_id_outbox_and_new_pending_candidate(sessions, 
         assert child.status == CandidateStatus.review_required
         assert child.split_evidence["reuse"]["status"] == "reparse_completed"
         assert run_regeneration(session, candidate_id, str(operation_id))["status"] == "completed"
+        assert str(operation_id) in child.split_evidence["reparse_operations"]
+        async def replay_on_successor():
+            async with TestSessionLocal() as db:
+                replay = ReparseCandidate(version=child.version, bundle_hash=child.split_evidence["bundle_hash"], content_hash=child.split_evidence["content_hash"], operation_id=operation_id)
+                await reparse_candidate(child.id, replay, ADMIN, db)
+        asyncio.run(replay_on_successor())
+        assert len(deliveries) == 1
 
 
 def test_new_freeze_needs_only_layout_and_text_bindings(sessions, tmp_path, monkeypatch):
@@ -275,3 +282,27 @@ def test_new_freeze_needs_only_layout_and_text_bindings(sessions, tmp_path, monk
         assert selection["reuse_policy"] == REUSE_POLICY
         assert selection["extract_binding"]["purpose"] == "question_extract_text"
         assert "recognition_review" not in selection
+
+def test_fallback_cannot_silently_drop_unavailable_figures(sessions, tmp_path, monkeypatch):
+    with sessions() as session:
+        job, _, gateway, _ = ready(session, tmp_path, monkeypatch)
+        original = reuse.extract_content
+        def mapping(bundle, *args, **kwargs):
+            if bundle["question_key"] == "q0002":
+                raise reuse.ReuseUnavailable("REUSE_RESOURCE_MISSING", "配图缺失")
+            return original(bundle, *args, **kwargs)
+        monkeypatch.setattr(reuse, "extract_content", mapping)
+        class Client:
+            calls = 0
+            async def submit_file(self, path, **kwargs):
+                self.calls += 1
+                return "one"
+            async def poll_result(self, batch, directory, **kwargs):
+                return MinerUResult(batch_id=batch, full_md="单题OCR未提供配图")
+        client = Client()
+        reuse.run_reuse_extract(session, job.id, client=client)
+        rows = active(session, job)
+        assert client.calls == 1
+        assert len(gateway.text_calls) == 1
+        assert rows[1].split_evidence["reuse"]["code"] == "REPARSE_RESOURCE_MISSING"
+        assert "missing_stem" in approval_blockers(rows[1])

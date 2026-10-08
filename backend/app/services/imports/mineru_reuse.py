@@ -82,7 +82,10 @@ def structure(db, job, bundle, content, order, *, extractor=None, advice=""):
             raise ReuseUnavailable("REUSE_TEXT_TOO_LARGE", "本题来源超过冻结文本模型输入上限，未截断")
         raw = call_json(model, messages, purpose="question_extract_text", job_id=job.id)
     if job.stage_inputs.get("source_edition") == "student" and isinstance(raw, dict):
-        raw = {**raw, "answer": "", "solution": "", "problems": [p for p in raw.get("problems", []) if p not in {"missing_answer", "missing_solution", "answer_expected_missing", "solution_expected_missing"}]}
+        problems = raw.get("problems", [])
+        if isinstance(problems, list):
+            problems = [p for p in problems if p not in {"missing_answer", "missing_solution", "answer_expected_missing", "solution_expected_missing"}]
+        raw = {**raw, "answer": "", "solution": "", "problems": problems}
     result = e.validate_visual_result(bundle, raw, source_order=order, source_edition=job.stage_inputs.get("source_edition"))
     # Known confirmed figures must not disappear because a text-only model omits
     # figure_refs. Role remains tied to confirmed source material, not OCR guesses.
@@ -121,6 +124,8 @@ def reparse_content(db, job, bundle, *, client=None, gate=lambda: None):
         raise ReuseUnavailable("REPARSE_EMPTY", "单题重解析结果为空，需人工处理")
     # Do not trust new OCR relative resource paths as source assets. The original
     # confirmed figures remain authoritative and are supplied separately.
+    if re.search(r"!\[[^\]]*\]\([^)]+\)", markdown) and not bundle.get("figure_assets"):
+        raise ReuseUnavailable("REPARSE_RESOURCE_MISSING", "单题重解析仍包含无法对应的配图，需人工补图或退回裁剪")
     markdown = re.sub(r"!\[[^\]]*\]\([^)]+\)", "（配图见已确认资源）", markdown)
     if parsed_layout is None:
         if len({p["role"] for p in bundle["parts"]}) != 1:
@@ -198,6 +203,8 @@ def run_reuse_extract(db, job_id, *, extractor=None, client=None):
                 if reuse_reason:
                     count = _reserve(db, attempt, progress, key, fingerprint, revision, hashes, "mineru_submit")
                     content = reparse_content(db, job, bundle, client=client, gate=gate)
+                    if reuse_reason.code == "REUSE_RESOURCE_MISSING" and not bundle.get("figure_assets"):
+                        raise ReuseUnavailable("REPARSE_RESOURCE_MISSING", "本题确认配图仍缺失，重解析不能丢掉配图当成完整题")
                 phase = "text_fallback" if reuse_reason else "text_reuse"
                 count = _reserve(db, attempt, progress, key, fingerprint, revision, hashes, phase)
                 result = structure(db, job, bundle, content, order, extractor=extractor)

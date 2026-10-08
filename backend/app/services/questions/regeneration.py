@@ -359,6 +359,7 @@ def run_regeneration(db, candidate_id, generation_id, *, extractor=None):
             "generation_id": generation_id,
             "requires_human_review": True,
             "regeneration": {"status": "completed", "error": None},
+            **({"reparse_operations": list((candidate.split_evidence or {}).get("reparse_operations") or [])} if reuse_enabled(job.stage_inputs) else {}),
         }
         if reuse_enabled(job.stage_inputs):
             states = dict(job.stage_states or {})
