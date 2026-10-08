@@ -69,6 +69,11 @@ def run_extracting_questions(db: Session, job_id: uuid.UUID, *, extractor=None) 
 
     current = db.get(ImportJob, job_id, populate_existing=True)
     from app.services.imports.recognition_review import review_required
+    from app.services.imports.recognition import reuse_enabled
+    if current is not None and reuse_enabled(current.stage_inputs):
+        from app.services.imports.mineru_reuse import run_reuse_extract
+        run_reuse_extract(db, job_id, extractor=extractor)
+        return
     if current is not None and review_required(current.stage_inputs):
         from app.services.imports.recognition_execution import run_recognition_review
         run_recognition_review(db, job_id)
@@ -1237,7 +1242,7 @@ def _publish_mineru_candidates(db, attempt, results, revision, bundle_hashes, mo
             paper_id=job.paper_id,
             evidence={
                 "question_count": len(results),
-                "recognition_mode": MODE_VISION,
+                "recognition_mode": (job.stage_inputs or {}).get("recognition_mode", MODE_VISION),
                 "model_calls": model_calls,
                 "reused_count": reused,
                 "pipeline_version": PIPELINE_MINERU_REGION,
@@ -1295,7 +1300,7 @@ def _insert_mineru_candidate(db, job, result: dict):
         confidence=Decimal("0.4000") if result["problems"] else Decimal("0.8000"),
         hard_gate_failed=bool(result["problems"]),
         status=CandidateStatus.review_required,
-        splitting_metrics={"recognition_mode": MODE_VISION, "problems": result["problems"]},
+        splitting_metrics={"recognition_mode": (job.stage_inputs or {}).get("recognition_mode", MODE_VISION), "problems": result["problems"]},
     )
     db.add(candidate)
     db.flush()
@@ -1352,6 +1357,7 @@ def _split_evidence(job, result: dict, figures: list[dict[str, str]], *, candida
         "answer_state": result.get("answer_state"),
         "solution_state": result.get("solution_state"),
         "problems": result["problems"],
+        **({"reuse": result["reuse"], "requires_human_review": True} if "reuse" in result else {}),
         "model": {
             "binding_id": binding.get("binding_id"),
             "config_version": binding.get("config_version"),

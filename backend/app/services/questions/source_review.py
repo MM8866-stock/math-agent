@@ -218,12 +218,23 @@ def assert_review_tokens(candidate: object, bundle_hash: str | None, content_has
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "Question candidate content hash conflict")
 
 
+
+def manual_content_missing(candidate) -> bool:
+    evidence = candidate.split_evidence or {}
+    return ("recognition_review" in evidence and not (candidate.stem_text or "").strip()) or (
+        "reuse" in evidence and "missing_stem" in (evidence.get("problems") or [])
+    )
+
 def approval_blockers(candidate: object) -> list[str]:
     """列出阻止批准的硬性问题（缺题干、配图缺失等）。"""
     evidence = getattr(candidate, "split_evidence", None) or {}
     problems = evidence.get("problems") if isinstance(evidence.get("problems"), list) else []
     blockers = []
     stem = getattr(candidate, "stem_text", None) or ""
+    if (evidence.get("regeneration") or {}).get("status") in {"queued", "running"}:
+        blockers.append("reparse_in_progress")
+    if "source_crop_incomplete" in problems:
+        blockers.append("source_crop_incomplete")
     if not str(stem).strip() or stem == "（题干未识别）" or "missing_stem" in problems:
         blockers.append("missing_stem")
     if "figure_asset_missing" in problems and not _figures_cover_refs(candidate):

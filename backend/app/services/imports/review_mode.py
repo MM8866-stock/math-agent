@@ -5,7 +5,7 @@ RULES_POLICY = "rules-v1"
 
 def recognition_requires_human(inputs: object) -> bool:
     """识别复核命名空间一旦存在即关闭自动批准，包括未知/损坏版本。"""
-    return isinstance(inputs, dict) and "recognition_review" in inputs
+    return isinstance(inputs, dict) and ("recognition_review" in inputs or "reuse_policy" in inputs)
 
 
 def automatic_review_enabled(job: object) -> bool:

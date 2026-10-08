@@ -249,6 +249,7 @@ def _convert_block(raw, source: str, ordinal: int, page_no: int, *, page_idx: in
             )
             child["rect"] = _normalize(_union(row), page_size, display)
             child["text"] = _span_text(row)
+            child["content_spans"] = _content_spans(row, page_size, display)
             child["asset_ref"] = _asset_ref(row)
             child["source_locator"] += f".rows[{index}]"
             child["reason_code"] = "multi_question_atom" if _multi_question(child["text"]) else None
@@ -276,6 +277,8 @@ def _node(raw, source, ordinal, child, page_no, page_idx, page_size, display, ar
         "kind": kind,
         "source_type": raw.get("type"),
         "text": text,
+        "content_spans": _content_spans(_spans(raw), page_size, display),
+        "reuse_unmapped": bool(raw.get("reuse_unmapped")),
         "image": kind in {"figure", "table"},
         "bbox_source": f"layout.json:pdf_info[{page_idx}].{source}",
         "coordinate_space": COORDINATE_SPACE,
@@ -701,6 +704,7 @@ def _detach_stray_spans(pages: list, diagnostics: list[dict]) -> list:
     for record in stray_sources:
         if id(record["source"]) not in unresolved_sources:
             continue
+        record["source"]["reuse_unmapped"] = True
         diagnostics.append(_issue(
             "mineru_span_outside_parent", "warning", page_no=record["page_index"] + 1,
             message="MinerU 有 span 坐标落在所属块外且没有唯一合适的空文本宿主，已丢弃，请对照原页核对",
@@ -776,6 +780,20 @@ def _span_text(spans: list[dict]) -> str:
         elif isinstance(span.get("html"), str):
             parts.append(span["html"])
     return "".join(parts).strip()
+
+
+def _content_spans(spans, page_size, display):
+    """原始数学/HTML不经标签用纯文本折叠，附可验证的显示坐标。"""
+    return [
+        {
+            "rect": _normalize(box, page_size, display) if (box := _finite_bbox(span.get("bbox"))) is not None else None,
+            "type": span.get("type"),
+            "content": span.get("content"),
+            "html": span.get("html"),
+            "image_path": span.get("image_path"),
+        }
+        for span in spans
+    ]
 
 
 def _asset_ref(spans: list[dict]) -> str | None:

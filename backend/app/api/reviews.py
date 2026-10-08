@@ -30,6 +30,7 @@ from app.schemas.candidates import (
     ReviewBatch,
 )
 from app.schemas.candidates import PaperApproval, RegenerateCandidate, RejectionPatch
+from app.schemas.candidates import ReparseCandidate
 from app.services.questions.paper_review import approve_paper, list_papers, paper_candidates
 from app.services.questions.regeneration import (
     queue_regeneration, regeneration_fields, saved_advice, store_rejection_advice,
@@ -123,6 +124,24 @@ async def regenerate_candidate(
     assert_version(candidate, body.version)
     queued = await queue_regeneration(db, candidate, identity, bundle_hash=body.bundle_hash,
                                       content_hash=body.content_hash, reason=body.reason, retry_only=True)
+    await db.commit()
+    if queued:
+        dispatch_regeneration(candidate.id, candidate.split_evidence["regeneration"]["id"])
+    return _candidate(candidate, detail=True)
+
+
+@router.post("/question-candidates/{candidate_id}/reparse")
+async def reparse_candidate(
+    candidate_id: uuid.UUID, body: ReparseCandidate,
+    identity: Identity = Depends(get_current_identity), db: AsyncSession = Depends(get_async_session),
+):
+    candidate = await candidate_for_mutation(db, candidate_id, identity)
+    # Same operation ID is a delivery retry, never a new billable operation.
+    repeated = str(body.operation_id) in ((candidate.split_evidence or {}).get("reparse_operations") or [])
+    if not repeated:
+        assert_version(candidate, body.version)
+    queued = await queue_regeneration(db, candidate, identity, bundle_hash=body.bundle_hash,
+        content_hash=body.content_hash, reason=body.reason, reparse_operation=body.operation_id)
     await db.commit()
     if queued:
         dispatch_regeneration(candidate.id, candidate.split_evidence["regeneration"]["id"])

@@ -56,6 +56,11 @@ class RegenerateCandidate(ReviewAction):
     reason: str | None = Field(default=None, min_length=1, max_length=4000)
 
 
+
+class ReparseCandidate(ReviewAction):
+    operation_id: uuid.UUID
+    reason: str = Field(default="人工仅重解析本题", min_length=1, max_length=4000)
+
 class ReviewBatchItem(ReviewAction):
     """批量审核中的单条候选题（id + 该条的并发校验字段）。"""
     id: uuid.UUID

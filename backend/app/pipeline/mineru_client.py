@@ -87,6 +87,7 @@ class MinerUClient:
         max_archive_files: int = DEFAULT_MAX_ARCHIVE_FILES,
         max_archive_uncompressed_bytes: int = DEFAULT_MAX_ARCHIVE_UNCOMPRESSED_BYTES,
         retry_backoff_seconds: float = DEFAULT_RETRY_BACKOFF_SECONDS,
+        request_attempts: int = 3,
         resolver: PublicResolver | None = None,
         transport_factory: Callable[[ResolvedHttpsTarget], httpx.AsyncBaseTransport] | None = None,
     ) -> None:
@@ -99,6 +100,9 @@ class MinerUClient:
         self.max_archive_files = max_archive_files
         self.max_archive_uncompressed_bytes = max_archive_uncompressed_bytes
         self.retry_backoff_seconds = retry_backoff_seconds
+        if type(request_attempts) is not int or not 1 <= request_attempts <= 3:
+            raise ValueError("request_attempts must be between 1 and 3")
+        self.request_attempts = request_attempts
         self._resolver = resolver or SystemPublicResolver()
         self._transport_factory = transport_factory or PinnedAsyncHTTPTransport
 
@@ -249,14 +253,14 @@ class MinerUClient:
         destination_dir.mkdir(parents=True, exist_ok=True)
         destination = destination_dir / f".{uuid.uuid4()}.mineru.zip"
         try:
-            for attempt in range(3):
+            for attempt in range(self.request_attempts):
                 if cancel_requested and cancel_requested():
                     raise MinerUError("MINERU_CANCELLED", "MinerU 阶段已取消")
                 try:
                     async with await self._safe_client(url) as safe_client:
                         async with safe_client.stream("GET", url) as response:
                             if response.status_code in {408, 425, 429} or response.status_code >= 500:
-                                if attempt < 2:
+                                if attempt < self.request_attempts - 1:
                                     await self._sleep_before_retry(attempt)
                                     continue
                                 raise MinerUError(
@@ -292,7 +296,7 @@ class MinerUClient:
                             return destination
                 except (httpx.TimeoutException, httpx.NetworkError) as exc:
                     destination.unlink(missing_ok=True)
-                    if attempt == 2:
+                    if attempt == self.request_attempts - 1:
                         raise MinerUError(
                             "MINERU_HTTP_TEMPORARY",
                             "MinerU 临时网络错误",
@@ -309,7 +313,7 @@ class MinerUClient:
         content_factory = kwargs.pop("content_factory", None)
         require_base_host = url.startswith(self.base_url)
         self._validate_url_syntax(url, require_base_host=require_base_host)
-        for attempt in range(3):
+        for attempt in range(self.request_attempts):
             if cancel_requested and cancel_requested():
                 raise MinerUError("MINERU_CANCELLED", "MinerU 阶段已取消")
             try:
@@ -321,7 +325,7 @@ class MinerUClient:
                 ) as safe_client:
                     response = await safe_client.request(method, url, **attempt_kwargs)
             except (httpx.TimeoutException, httpx.NetworkError) as exc:
-                if attempt == 2:
+                if attempt == self.request_attempts - 1:
                     raise MinerUError(
                         "MINERU_HTTP_TEMPORARY",
                         "MinerU 临时网络错误",
@@ -330,7 +334,7 @@ class MinerUClient:
                 await self._sleep_before_retry(attempt)
                 continue
             if response.status_code in {408, 425, 429} or 500 <= response.status_code < 600:
-                if attempt == 2:
+                if attempt == self.request_attempts - 1:
                     raise MinerUError(
                         "MINERU_HTTP_TEMPORARY",
                         "MinerU 临时 HTTP 错误",

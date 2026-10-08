@@ -362,7 +362,7 @@ def test_page_limit_fails_instead_of_truncating_pages():
     result = load_mineru_layout(None, None, pdf, artifacts=artifacts, max_pages=1)
     assert result["ok"] is False
     assert result["error_code"] == "REGION_LAYOUT_TOO_LARGE"
-    assert result["error_message"] == "PDF 超过 1 页，未截断任何页面"
+    assert "超过 1 页" in result["error_message"] and "未截断任何页面" in result["error_message"]
     assert result["blocks"] == []
     assert label_leaves(result) == []
     assert [item["code"] for item in result["diagnostics"] if item["severity"] == "error"] == ["REGION_LAYOUT_TOO_LARGE"]

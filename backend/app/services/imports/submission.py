@@ -630,6 +630,7 @@ async def create_zjw_batch(
     selection = await freeze_region_selection(
         db, recognition_mode, version=pipeline_version, review_mode=review_mode,
         source_edition=source_edition,
+        reuse_strategy=False,  # 组卷网入口不采样本次 PDF 复用策略。
     )
     if selection.get("pipeline_version") == PIPELINE_ZJW_QUESTION:
         await freeze_embedding_binding_snapshot(db)

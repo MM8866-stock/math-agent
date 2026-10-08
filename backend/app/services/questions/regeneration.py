@@ -113,18 +113,23 @@ async def saved_advice(db, candidate):
 
 async def queue_regeneration(
     db, candidate, identity, *, bundle_hash=None, content_hash=None, reason=None,
-    retry_only=False,
+    retry_only=False, reparse_operation=None,
 ):
-    if candidate.status is not CandidateStatus.rejected or not is_active_candidate(
-        candidate
-    ):
-        raise BusinessError(
-            ErrorCode.DRAFT_NOT_PUBLISHABLE,
-            "Only current rejected candidates can be repaired",
-        )
+    from app.services.imports.recognition import reuse_enabled
+    job = await db.get(ImportJob, candidate.import_job_id)
+    reparse = reparse_operation is not None and reuse_enabled(job.stage_inputs)
+    if reparse_operation is not None and not reparse:
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "仅复用优先任务支持单题重解析")
+    allowed = {CandidateStatus.review_required, CandidateStatus.rejected} if reparse else {CandidateStatus.rejected}
+    if candidate.status not in allowed or not is_active_candidate(candidate):
+        raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, "Only current unapproved candidates can be repaired")
+    if reparse and (candidate.split_evidence or {}).get("reuse", {}).get("status") == "needs_recrop":
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "裁框漏内容须先退回裁剪，不能重解析补回框外内容")
     assert_review_tokens(candidate, bundle_hash, content_hash)
     evidence = dict(candidate.split_evidence or {})
     previous = evidence.get("regeneration") or {}
+    if reparse and str(reparse_operation) in (evidence.get("reparse_operations") or []):
+        return False
     if previous.get("id") and previous.get("status") in {
         "queued",
         "running",
@@ -151,7 +156,11 @@ async def queue_regeneration(
     paper = await db.get(Paper, job.paper_id)
     token = str(uuid.uuid4())
     evidence["rejection_reason"] = advice
+    if reparse:
+        token = str(reparse_operation)
+        evidence["reparse_operations"] = [*(evidence.get("reparse_operations") or []), token]
     evidence["regeneration"] = {
+        "kind": "mineru_reparse" if reparse else "repair",
         "id": token,
         "status": "queued",
         "error": None,
@@ -231,7 +240,7 @@ def _assert_current(db, candidate, job, paper, request):
         or job.cancel_requested
         or job.status is ImportJobStatus.cancelled
         or not is_active_candidate(candidate)
-        or candidate.status is not CandidateStatus.rejected
+        or candidate.status not in ({CandidateStatus.review_required, CandidateStatus.rejected} if request.get("kind") == "mineru_reparse" else {CandidateStatus.rejected})
         or result_id not in {request["paper_result_job_id"], str(job.id)}
         or _digest(job.stage_inputs or {}) != request["job_inputs_hash"]
     ):
@@ -294,7 +303,12 @@ def run_regeneration(db, candidate_id, generation_id, *, extractor=None):
         if candidate.version != running_version:
             raise BusinessError(ErrorCode.VERSION_CONFLICT, "原候选版本已变更")
         _assert_current(db, candidate, job, paper, request)
-        result["input_fingerprint"] = request["input_fingerprint"]
+        from app.services.imports.recognition import reuse_enabled
+        if reuse_enabled(job.stage_inputs):
+            from app.services.imports.question_source_bundle import bundle_input_fingerprint
+            result["input_fingerprint"] = bundle_input_fingerprint(bundle, job.stage_inputs)
+        else:
+            result["input_fingerprint"] = request["input_fingerprint"]
         order = candidate.source_order
         tombstone = db.scalar(
             select(func.max(QuestionCandidate.source_order)).where(
@@ -306,6 +320,8 @@ def run_regeneration(db, candidate_id, generation_id, *, extractor=None):
             **candidate.split_evidence,
             "history_source_order": order,
         }
+        if request.get("kind") == "mineru_reparse" and candidate.status is CandidateStatus.review_required:
+            candidate.status = CandidateStatus.superseded
         db.flush()  # preserve rejected status/reason; free unique source_order before insert
         if "recognition_review" in (job.stage_inputs or {}):
             from app.services.imports.recognition_execution import write_candidate
@@ -344,6 +360,15 @@ def run_regeneration(db, candidate_id, generation_id, *, extractor=None):
             "requires_human_review": True,
             "regeneration": {"status": "completed", "error": None},
         }
+        if reuse_enabled(job.stage_inputs):
+            states = dict(job.stage_states or {})
+            state = dict(states.get("extracting_questions") or {})
+            questions = dict(state.get("questions") or {})
+            questions[bundle["question_key"]] = {**questions.get(bundle["question_key"], {}),
+                "status": "succeeded", "input_fingerprint": result["input_fingerprint"],
+                "bundle_hash": bundle["bundle_hash"], "result": result}
+            states["extracting_questions"] = {**state, "questions": questions}
+            job.stage_states = states
         request.update(status="completed", error=None, candidate_id=str(child.id))
         _save_request(candidate, request)
         db.commit()
@@ -397,6 +422,26 @@ def recognize_repair(db, job, bundle, order, advice, candidate, *, extractor=Non
     from app.services.imports.stages import extract
 
     instruction = repair_instruction(candidate, advice)
+    from app.services.imports.recognition import reuse_enabled, REUSE_VERSION
+    if reuse_enabled(job.stage_inputs):
+        from app.services.imports.mineru_reuse import reparse_content, structure
+        request = (candidate.split_evidence or {}).get("regeneration") or {}
+
+        def gate():
+            db.rollback()
+            locked_candidate, locked_job, paper = _locked(db, candidate.id)
+            current = (locked_candidate.split_evidence or {}).get("regeneration") or {}
+            if current.get("id") != request.get("id") or current.get("status") != "running":
+                raise BusinessError(ErrorCode.VERSION_CONFLICT, "单题重解析操作已过期")
+            _assert_current(db, locked_candidate, locked_job, paper, request)
+            db.rollback()
+
+        content = reparse_content(db, job, bundle, gate=gate)
+        gate()
+        result = structure(db, job, bundle, content, order, extractor=extractor, advice=advice)
+        gate()
+        result["reuse"] = {"status": "reparse_completed", "reason": "人工仅重解析本题", "extraction_version": REUSE_VERSION}
+        return result
     if "recognition_review" in (job.stage_inputs or {}):
         from app.services.imports import recognition_execution as recognition
         from app.clients.split_constants import INDEPENDENT_PURPOSE

@@ -38,7 +38,7 @@ from app.services.questions.embeddings import (
     resolve_embedding_binding,
     upsert_candidate_embeddings,
 )
-from app.services.questions.source_review import is_active_candidate
+from app.services.questions.source_review import is_active_candidate, manual_content_missing
 from app.services.settings.model_providers import get_model_http_gateway
 
 ATTEMPT_LEASE_SECONDS = 300
@@ -187,7 +187,7 @@ def _claim(db: Session, job_id: uuid.UUID) -> _Attempt | list[QuestionCandidate]
         db.rollback()
         raise _error("SPLIT_OUTPUT_INCOMPLETE", "当前任务缺少已验证候选题", retryable=False)
     if not candidates:
-        if "recognition_review" in (job.stage_inputs or {}):
+        if "recognition_review" in (job.stage_inputs or {}) or "reuse_policy" in (job.stage_inputs or {}):
             job.stage_states = {**(job.stage_states or {}), 'embedding': {'status': 'succeeded', 'candidate_count': 0, 'reason': 'awaiting_manual_content'}}
             job.current_stage = ImportJobStage.deduplicating
             db.commit()
@@ -310,9 +310,7 @@ def _candidate_rows(db: Session, job_id: uuid.UUID) -> list[QuestionCandidate]:
             .where(QuestionCandidate.import_job_id == job_id)
             .order_by(QuestionCandidate.source_order)
         )
-        if is_active_candidate(candidate) and not (
-            "recognition_review" in (candidate.split_evidence or {}) and not (candidate.stem_text or '').strip()
-        )
+        if is_active_candidate(candidate) and not manual_content_missing(candidate)
     ]
 
 

@@ -26,7 +26,7 @@ from app.services.questions.embeddings import (
 )
 from app.services.questions.publishing import PublishingError, publish_candidate
 from app.services.questions.automatic_review import approve_automatically, automatic_candidate_problem, valid_system_decision
-from app.services.questions.source_review import finalize_reviewed_import
+from app.services.questions.source_review import finalize_reviewed_import, manual_content_missing
 from app.utils.errors import BusinessError
 from app.services.questions.quality_router import ReviewPolicySnapshot, route_quality
 
@@ -88,10 +88,7 @@ def _claim(db: Session, job_id: uuid.UUID) -> _Attempt | list[QuestionCandidate]
     if dict((job.stage_states or {}).get("embedding") or {}).get("status") != "succeeded":
         db.rollback()
         raise _error("EMBEDDING_OUTPUT_INCOMPLETE", "当前任务缺少已验证题目向量", retryable=False)
-    manual_empty = bool(candidates) and all(
-        "recognition_review" in (c.split_evidence or {}) and not (c.stem_text or '').strip()
-        for c in candidates
-    ) and "recognition_review" in (job.stage_inputs or {})
+    manual_empty = bool(candidates) and all(manual_content_missing(c) for c in candidates)
     version = None if manual_empty else _embedding_version(job)
     policy = _policy_snapshot(db, job)
     token = str(uuid.uuid4())
@@ -130,7 +127,7 @@ def _publish(db: Session, attempt: _Attempt) -> list[QuestionCandidate]:
         if row.candidate_id is not None
     }
     # 命名空间可读性只校验一次；循环内 ANN 不再重复查 ModelBinding。
-    if any(not ("recognition_review" in (c.split_evidence or {}) and not (c.stem_text or '').strip()) for c in candidates):
+    if any(not manual_content_missing(c) for c in candidates):
         assert_embedding_namespace_readable(db, attempt.embedding_version)
     question_cache: dict[uuid.UUID, Question] = {}
     defer_relations = job.job_type is not ImportJobType.initial_import
@@ -139,7 +136,7 @@ def _publish(db: Session, attempt: _Attempt) -> list[QuestionCandidate]:
         # 识别完成后即可人工审核，迟到的分流不能撤销当前材料与内容的结论。
         if mineru_gate and (_has_current_human_decision(candidate) or valid_system_decision(candidate, job)):
             continue
-        if "recognition_review" in (candidate.split_evidence or {}) and not (candidate.stem_text or '').strip():
+        if manual_content_missing(candidate):
             # 原图仍在审核卡；空题不向量化、不制造题干、不自动批准。
             continue
         embedding = embeddings_by_candidate.get(candidate.id)

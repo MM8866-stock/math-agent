@@ -339,6 +339,10 @@ async def test_pdf_upload_uses_bounded_chunk_reads():
         def is_file(self):
             return True
 
+        def stat(self):
+            from types import SimpleNamespace
+            return SimpleNamespace(st_size=8)
+
         def open(self, mode):
             assert mode == "rb"
             return self.source

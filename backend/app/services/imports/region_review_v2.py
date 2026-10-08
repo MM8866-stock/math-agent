@@ -98,6 +98,7 @@ def region_detail(db, job, identity) -> dict:
         "confirmed_revision": regions.get("confirmed_revision"),
         "evidence_hash": evidence,
         "recognition_mode": (job.stage_inputs or {}).get("recognition_mode"),
+        "reuse_policy": (job.stage_inputs or {}).get("reuse_policy"),
         "status": job.status.value,
         "route": regions.get("route"),
         "route_reason": regions.get("route_reason"),
