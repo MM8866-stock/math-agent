@@ -6,6 +6,8 @@ operations remain fail-closed for inspected recovery, never auto-expire a lease.
 """
 import argparse
 import base64
+import hashlib
+import hmac
 from datetime import datetime, timedelta, timezone
 import json
 import os
@@ -18,8 +20,8 @@ import tempfile
 
 from .model import ToolError
 from .test_env_io import directory, lease
-from .test_env_policy import (check_fixture_profile, checked_args, check_profile, require,
-                              required_fixture, validate_manifest)
+from .test_env_policy import (METRICS_RETENTION_TEST, check_fixture_profile, checked_args,
+                              check_profile, require, required_fixture, text, validate_manifest)
 from .test_docker_image import image_context, verify_unchanged
 from . import test_docker_state as state_io
 
@@ -49,8 +51,8 @@ class Docker:
                                         stdout=output, stderr=errors, timeout=timeout)
                 output.seek(0)
                 stdout = output.read(8 * 1024 * 1024 + 1)
-                errors.seek(0)
-                stderr_tail = errors.read(16384).decode('utf-8', 'replace')
+                from .test_diagnostics import stderr_tail
+                diagnostic = stderr_tail(errors)
         except (OSError, subprocess.TimeoutExpired):
             raise ToolError('TEST_DOCKER_DELIVERY_UNKNOWN') from None
         if result.returncode:
@@ -58,7 +60,7 @@ class Docker:
             # 这条打印是排查 create/run 红灯的主要手段，删掉它等于让人回到试错。
             import sys as _sys
             print('DOCKER_FAIL rc=%d args=%r stderr=%s'
-                  % (result.returncode, args[:3], stderr_tail.strip()[:4000]), file=_sys.stderr)
+                  % (result.returncode, args[:3], diagnostic.strip()), file=_sys.stderr)
             raise ToolError('TEST_DOCKER_COMMAND')
         require(len(stdout) <= 8 * 1024 * 1024)
         return stdout.decode().strip()
@@ -225,7 +227,7 @@ APPLICATION_LOCK_TABLES = ('import_jobs', 'papers', 'questions', 'files', 'model
                            'model_provider_revisions', 'model_bindings', 'model_provider_models',
                            'model_call_attempts',
                            # J3-3 组卷网取消发现按批次行加锁后原地更新状态。
-                           'import_batches')
+                           'import_batches', 'import_batch_items')
 # 应用连接在生产是库 owner，能写审计；隔离库按被测写路径最小授予 INSERT。
 # S2-03 试卷/题目编辑在被测路径上会追加 audit_events 行并整体替换配图引用行。
 APPLICATION_INSERT_TABLES = ('audit_events', 'question_figure_references', 'review_policies',
@@ -254,8 +256,24 @@ def _grant_application_lock(docker, state):
     _sql(docker, state, '\\connect questionbank_java_test\n' + statements)
 
 
+def _maintenance_password(state, credentials):
+    """从本 runtime 独占凭据派生专用口令；不扩持久凭据字段，也不读取日常配置。"""
+    require(credentials['python']['run_id'] == state['run_id'])
+    text(credentials['python']['password'], r'[a-f0-9]{48}')
+    label = ('metrics-maintenance:' + state['run_id']).encode('ascii')
+    return hmac.new(bytes.fromhex(credentials['python']['password']), label,
+                    hashlib.sha256).hexdigest()
+
+
 def _worker(docker, state, credentials, runner, args, slot='python'):
     request = dict(manifest=state['contract'], credentials=credentials[slot], runner=runner, args=list(args))
+    if runner == 'python-test' and METRICS_RETENTION_TEST in args:
+        require(slot == 'python')
+        from .metrics_retention_seed import role_statements
+        secret = _maintenance_password(state, credentials)
+        # run 已完成新物理连接预检；表由 Alembic 建好后才授权，只落 python 测试库。
+        _sql(docker, state, role_statements(state['contract']['databases']['python_test'], secret))
+        request['maintenance_password'] = secret
     request['slot'] = slot
     if state['format_version'] >= 3:
         request['build_identity'] = state['build_identity']
@@ -303,6 +321,20 @@ def _seed_rpc(docker, state, credentials):
             "print(json.dumps(rpc_seed.readback(c,rpc_seed.fixture())));c.close()")
     return json.loads(docker.call(['exec', '-i', state['bindings']['java']['id'], 'python', '-I', '-B', '-c', code],
                                   json.dumps({'password': credentials['java']['password']}).encode()))
+
+
+def _seed_rpc_batches(docker, state, credentials):
+    """保留旧任务前态，追加独立 zjw 批次清单；仅 owner 播种。"""
+    code = ("import sys,json;sys.path.insert(0,'/workspace');"
+            "from pathlib import Path;import psycopg2;from tools.migration_parity import rpc_batch_seed;"
+            "password=json.load(sys.stdin)['password'];fixture=rpc_batch_seed.fixture();"
+            "c=psycopg2.connect(host='pg',dbname='questionbank_java_test',user='test_java',password=password);"
+            "rpc_batch_seed.seed(c,Path('/test-storage'),fixture);c.close();"
+            "c=psycopg2.connect(host='pg',dbname='questionbank_java_test',user='test_java',password=password);"
+            "print(json.dumps(rpc_batch_seed.readback(c,fixture)));c.close()")
+    return json.loads(docker.call(
+        ['exec', '-i', state['bindings']['java']['id'], 'python', '-I', '-B', '-c', code],
+        json.dumps({'password': credentials['java']['password']}).encode()))
 
 
 def _question_seeder(profile):
@@ -419,6 +451,28 @@ def _model_seeder(docker, state, credentials):
         json.dumps({'password': credentials['java']['password']}).encode()))
 
 
+CLOSEOUT_FIXTURES = {'stage3-model-success-v1': 'model_success_seed',
+                     'stage3-usage-windows-v1': 'usage_windows_seed'}
+
+
+def _closeout_seeder(profile):
+    """现阶段成功/窗口前态：封闭模块映射，owner 写入后换新连接独立读回。"""
+    module = CLOSEOUT_FIXTURES[profile]
+
+    def seed(docker, state, credentials):
+        code = ("import sys,json;sys.path.insert(0,'/workspace');from pathlib import Path;"
+                "import psycopg2;from tools.migration_parity import %s as module;" % module
+                + "password=json.load(sys.stdin)['password'];fixture=module.fixture(%r);" % profile
+                + "c=psycopg2.connect(host='pg',dbname='questionbank_java_test',user='test_java',password=password);"
+                "module.seed(c,Path('/test-storage'),fixture);c.close();"
+                "c=psycopg2.connect(host='pg',dbname='questionbank_java_test',user='test_java',password=password);"
+                "print(json.dumps(module.readback(c,Path('/test-storage'),fixture)));c.close()")
+        return json.loads(docker.call(
+            ['exec', '-i', state['bindings']['java']['id'], 'python', '-I', '-B', '-c', code],
+            json.dumps({'password': credentials['java']['password']}).encode()))
+    return seed
+
+
 # 夹具集合到 owner 种子的精确映射；没有映射的集合不会被任何 IT 选择带到。
 SEEDS = {'papers-read-v2': _seed_java, 'stage2-models-v1': _model_seeder, 'questions-v1': _question_seeder('questions-v1'),
          'stage2-edit-v1': _question_seeder('stage2-edit-v1'),
@@ -427,10 +481,12 @@ SEEDS = {'papers-read-v2': _seed_java, 'stage2-models-v1': _model_seeder, 'quest
          'stage2-zjw-review-v1': _zjw_review_seeder,
          'stage2-policy-v1': _policy_seeder,
          'stage1-rpc-v1': _seed_rpc,
+         'stage3-rpc-batches-v1': _seed_rpc_batches,
          'stage2-review-read-v1': _review_seeder('stage2-review-read-v1'),
          'stage2-review-quarantine-v1': _review_seeder('stage2-review-quarantine-v1'),
          'stage2-review-unbound-v1': _review_seeder('stage2-review-unbound-v1'),
          'stage2-review-write-v1': _review_seeder('stage2-review-write-v1')}
+SEEDS.update({profile: _closeout_seeder(profile) for profile in CLOSEOUT_FIXTURES})
 
 
 FIXTURE_MODULES = {'papers-read-v2': 'read_seed', 'stage2-models-v1': 'model_seed', 'questions-v1': 'questions_seed',
@@ -440,16 +496,18 @@ FIXTURE_MODULES = {'papers-read-v2': 'read_seed', 'stage2-models-v1': 'model_see
                    'stage2-zjw-review-v1': 'zjw_review_seed',
                    'stage2-policy-v1': 'policy_seed',
                    'stage1-rpc-v1': 'rpc_seed',
+                   'stage3-rpc-batches-v1': 'rpc_batch_seed',
                    'stage2-review-read-v1': 'review_seed',
                    'stage2-review-quarantine-v1': 'review_seed',
                    'stage2-review-unbound-v1': 'review_seed',
                    'stage2-review-write-v1': 'review_seed'}
+FIXTURE_MODULES.update(CLOSEOUT_FIXTURES)
 # 同一实现承载多个绑定前态：探针必须显式传 profile，否则会用默认集误判为“已就位”。
 REVIEW_FIXTURES = ('stage2-review-read-v1', 'stage2-review-quarantine-v1',
                    'stage2-review-unbound-v1')
 # questions_seed 默认是 questions-v1，编辑集必须显式指定，否则探针会拿只读前态比对。
 PROFILE_FIXTURES = ('stage2-edit-v1', 'stage2-review-write-v1', 'stage2-assets-v1',
-                    'stage2-delete-v1', 'stage2-zjw-review-v1') + REVIEW_FIXTURES
+                    'stage2-delete-v1', 'stage2-zjw-review-v1') + REVIEW_FIXTURES + tuple(CLOSEOUT_FIXTURES)
 # 只读探针：readback 通过就是该夹具已经就位；任何异常都按“未就位”处理，随后按 owner 重建。
 FIXTURE_PROBE = """
 import json, sys
@@ -477,6 +535,7 @@ sys.path.insert(0, '/workspace')
 from pathlib import Path
 import psycopg2
 from tools.migration_parity import model_seed, policy_seed, questions_seed, review_seed
+from tools.migration_parity import model_success_seed, usage_windows_seed, rpc_batch_seed
 password = json.load(sys.stdin)['password']
 connection = psycopg2.connect(host='pg', dbname='questionbank_java_test', user='test_java', password=password)
 connection.autocommit = True
@@ -485,7 +544,9 @@ with connection.cursor() as cursor:
     assert cursor.fetchone() == ('questionbank_java_test', 'test_java')
     tables = list(dict.fromkeys(questions_seed.EMPTY_TABLES + questions_seed.SIDE_EFFECT_TABLES
                                 + review_seed.EMPTY_TABLES + review_seed.SIDE_EFFECT_TABLES
-                                + policy_seed.EMPTY_TABLES + model_seed.EMPTY_TABLES))
+                                + policy_seed.EMPTY_TABLES + model_seed.EMPTY_TABLES
+                                + model_success_seed.EMPTY_TABLES + usage_windows_seed.EMPTY_TABLES
+                                + rpc_batch_seed.TABLES))
     cursor.execute('TRUNCATE TABLE ' + ', '.join(tables) + ' RESTART IDENTITY CASCADE')
     cursor.execute(review_seed.RESET_CONTROLS_SQL)
 connection.close()
@@ -504,7 +565,7 @@ print(json.dumps({'reset': True}))
 def _probe_fixture(docker, state, credentials, fixture):
     """当前库内容是否就是该夹具；用夹具自己的独立读回判断，不看任何簿记字段。"""
     module = FIXTURE_MODULES[fixture]
-    if fixture == 'stage1-rpc-v1':
+    if fixture in ('stage1-rpc-v1', 'stage3-rpc-batches-v1'):
         arguments = ", module.fixture()"
     elif fixture in PROFILE_FIXTURES:
         arguments = ", Path('/test-storage'), module.fixture(%r)" % fixture

@@ -1,0 +1,38 @@
+{
+  "fixture_set": "stage3-usage-windows-v1",
+  "owner_id": "00000000-0000-0000-0000-000000000001",
+  "batch": "6f000000-0000-0000-0000-000000000001",
+  "papers": [
+    {
+      "id": "6f000000-0000-0000-0000-000000000101",
+      "paper_title": "窗口夹具·今天",
+      "source_title": "窗口来源·今天",
+      "job_id": "6f000000-0000-0000-0000-000000000201",
+      "source_url": null
+    },
+    {
+      "id": "6f000000-0000-0000-0000-000000000102",
+      "paper_title": "窗口夹具·历史",
+      "source_title": null,
+      "job_id": "6f000000-0000-0000-0000-000000000202",
+      "source_url": "https://example.test/papers/window"
+    }
+  ],
+  "attempts": [
+    {"id": "6f000000-0000-0000-0000-000000000401", "logical_call_id": "6f000000-0000-0000-0000-000000000401", "task_id": "6f000000-0000-0000-0000-000000000201", "operation": "chat", "status": "succeeded", "input_tokens": 1000, "output_tokens": 500, "token_usage": 1500, "cost_micros": 3000, "offset_days": 0, "offset_hours": 0},
+    {"id": "6f000000-0000-0000-0000-000000000402", "logical_call_id": "6f000000-0000-0000-0000-000000000402", "task_id": "6f000000-0000-0000-0000-000000000202", "operation": "chat", "status": "failed", "input_tokens": null, "output_tokens": null, "token_usage": null, "cost_micros": null, "offset_days": 1, "offset_hours": 0},
+    {"id": "6f000000-0000-0000-0000-000000000403", "logical_call_id": "6f000000-0000-0000-0000-000000000402", "task_id": "6f000000-0000-0000-0000-000000000202", "operation": "chat", "status": "succeeded", "input_tokens": 200, "output_tokens": 100, "token_usage": 300, "cost_micros": null, "offset_days": 1, "offset_hours": 1},
+    {"id": "6f000000-0000-0000-0000-000000000404", "logical_call_id": "6f000000-0000-0000-0000-000000000404", "task_id": "6f000000-0000-0000-0000-000000000202", "operation": "provider_test", "status": "succeeded", "input_tokens": 7, "output_tokens": 7, "token_usage": 14, "cost_micros": 2, "offset_days": 6, "offset_hours": 0},
+    {"id": "6f000000-0000-0000-0000-000000000405", "logical_call_id": "6f000000-0000-0000-0000-000000000405", "task_id": "6f000000-0000-0000-0000-000000000201", "operation": "chat", "status": "succeeded", "input_tokens": 50, "output_tokens": 50, "token_usage": 100, "cost_micros": 500, "offset_days": 7, "offset_hours": 0},
+    {"id": "6f000000-0000-0000-0000-000000000406", "logical_call_id": "6f000000-0000-0000-0000-000000000406", "task_id": "6f000000-0000-0000-0000-000000000202", "operation": "chat", "status": "succeeded", "input_tokens": 10, "output_tokens": 10, "token_usage": 20, "cost_micros": 5, "offset_days": 29, "offset_hours": 0},
+    {"id": "6f000000-0000-0000-0000-000000000407", "logical_call_id": "6f000000-0000-0000-0000-000000000407", "task_id": "6f000000-0000-0000-0000-000000000202", "operation": "chat", "status": "succeeded", "input_tokens": 11, "output_tokens": 11, "token_usage": 22, "cost_micros": 6, "offset_days": 30, "offset_hours": 0},
+    {"id": "6f000000-0000-0000-0000-000000000408", "logical_call_id": "6f000000-0000-0000-0000-000000000408", "task_id": "6f000000-0000-0000-0000-000000000202", "operation": "chat", "status": "succeeded", "input_tokens": 12, "output_tokens": 12, "token_usage": 24, "cost_micros": 7, "offset_days": 65, "offset_hours": 0},
+    {"id": "6f000000-0000-0000-0000-000000000409", "logical_call_id": "6f000000-0000-0000-0000-000000000409", "task_id": "6f000000-0000-0000-0000-000000000201", "operation": "chat", "status": "succeeded", "input_tokens": 13, "output_tokens": 13, "token_usage": 26, "cost_micros": 8, "offset_days": 90, "offset_hours": 0},
+    {"id": "6f000000-0000-0000-0000-000000000410", "logical_call_id": "6f000000-0000-0000-0000-000000000410", "task_id": "6f000000-0000-0000-0000-000000000201", "operation": "models", "status": "succeeded", "input_tokens": 5, "output_tokens": 5, "token_usage": 10, "cost_micros": 1, "offset_days": 0, "offset_hours": 3}
+  ],
+  "expected": {
+    "today": {"calls": 1, "input_tokens": 1000, "output_tokens": 500, "total_tokens": 1500, "cost_micros": 3000, "task_count": 1, "buckets": 1},
+    "7d": {"calls": 3, "failed_calls": 1, "unknown_usage_calls": 1, "unpriced_calls": 1, "input_tokens": 1200, "output_tokens": 600, "total_tokens": 1800, "cost_micros": 3000, "task_count": 2, "buckets": 7, "calls_with_tests": 4},
+    "30d": {"calls": 5, "input_tokens": 1260, "output_tokens": 660, "total_tokens": 1920, "cost_micros": 3505, "task_count": 2, "buckets": 30},
+    "all": {"calls": 8, "failed_calls": 1, "unknown_usage_calls": 1, "unpriced_calls": 1, "input_tokens": 1296, "output_tokens": 696, "total_tokens": 1992, "cost_micros": 3526, "task_count": 2, "calls_with_tests": 9, "granularity": "month", "oldest_offset_days": 90}  }
+}

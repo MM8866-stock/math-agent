@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.mathagent.backend.support.IsolatedHttp;
+import com.mathagent.backend.support.LocalHttpStub;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -16,10 +17,10 @@ import org.junit.jupiter.api.Test;
 /**
  * J3-1j 模型提供方试探测的隔离契约，夹具 {@code stage2-models-v1}。
  *
- * <p>本路由不写库，因此可与只读 IT 同轮。但**只覆盖失败路径**：出站准入只允许公网地址， 而隔离 runtime 无外网，指向 127.0.0.1
- * 的模型替身会被守卫拒掉。成功路径需要真实外部提供方 或绑定在公网地址上的模型替身，两者都要另行授权/准备。
+ * <p>本路由不写库，因此可与只读 IT 同轮。本类覆盖失败路径；模型出站已允许私网， 用本机替身返回 503 证明私网准入与上游响应失败是两个不同阶段。成功路径见 {@link
+ * ModelProviderSuccessIT}。
  *
- * <p>失败路径覆盖的正是真正的风险面：SSRF 守卫、DNS 解析、连接、响应判定。
+ * <p>所有替身只在专属隔离容器内监听，不读取日常配置，也不调用真实提供方。
  */
 class ModelProviderProbeIT {
   private static final String PATH = "/api/v1/settings/model-providers/probe";
@@ -30,14 +31,16 @@ class ModelProviderProbeIT {
   private final IsolatedHttp http = new IsolatedHttp();
 
   @Test
-  void privateAddressIsReportedAsAProbeFailure() throws Exception {
-    // 地址被守卫拒绝也算探测失败：Python 的 probe_provider_draft 把 BusinessError 一并收敛成
-    // status=failed，所以这里是 200 而不是 400 —— 前端在保存前探测拿到的形状必须与保存时一致。
-    JsonNode body =
-        probe("https://10.0.0.1/v1", "sk-fixture-00000001", "m", IsolatedHttp.ADMIN, "admin", 200);
-    assertEquals("failed", body.path("status").asText());
-    assertEquals("provider_validation_failed", body.path("failure_reason").asText());
-    assertEquals(1024, body.path("expected_dimension").asInt());
+  void privateAddressIsAllowedButUpstreamFailureIsReported() throws Exception {
+    try (var stub = new LocalHttpStub()) {
+      stub.respondJson(503, "{\"error\":\"unavailable\"}");
+      JsonNode body =
+          probe(stub.url("/v1"), "sk-fixture-00000001", "m", IsolatedHttp.ADMIN, "admin", 200);
+      assertEquals("failed", body.path("status").asText());
+      assertEquals("request_failed", body.path("failure_reason").asText());
+      assertEquals(1024, body.path("expected_dimension").asInt());
+      assertEquals(1, stub.count(), "私网请求必须到达替身，而不是被旧公网限制拒绝");
+    }
   }
 
   @Test

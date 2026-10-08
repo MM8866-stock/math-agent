@@ -2,13 +2,25 @@
 
 唯一源：`contracts/python_capabilities/v1/python_capabilities.proto`；package
 `mathagent.python_capabilities.v1`，service `PythonCapabilitiesV1`。
-当前注册五个方法，按事务语义分两类：
+当前注册 **16 个方法**，与 `python_capabilities.proto` 的 `service PythonCapabilitiesV1`
+逐条对应，按事务语义分两类（分类依据是**实现是否取锁**，不是「有没有改数据」）：
 
-- **只读**（走 `SET TRANSACTION READ ONLY` 会话）：`ListImportJobs` / `GetImportJob` / `GetImportBatch`。
-- **写入**（走写会话，Python 侧自行校验原用户身份与对象权限）：`SubmitZjwBatch` /
-  `CancelImportDiscovery`。`SubmitZjwBatch` **非幂等**，客户端在响应丢失后不得自动重放。
+- **只读**（走 `SET TRANSACTION READ ONLY` 的 `read_session`，退出即回滚）：
+  `ListImportJobs` / `GetImportJob` / `GetImportBatch` / `ListImportBatches` /
+  `GetImportPagePreview`。
+- **写入**（走 `write_session`，Python 侧自行校验原用户身份与对象权限）：
+  `SubmitZjwBatch` / `CancelImportDiscovery` / `StartImportBatch` / `ResumeImportBatch` /
+  `CancelImportBatchExecution` / `RetryImportBatchItem` / `CancelImportJob` / `RetryImportJob` /
+  `ReprocessImportJob` / `DeleteImportJob` / `GetRecognitionOptions`。
+  `GetRecognitionOptions` 本身不写库，但它会冻结向量绑定快照并对 `model_bindings` 做
+  `SELECT ... FOR UPDATE`，只读事务里会直接报错，因此归入写入一类。
+  **非幂等**（响应丢失后客户端不得自动重放）：`SubmitZjwBatch`、`ReprocessImportJob`、
+  `RetryImportJob`；批次执行控制 `StartImportBatch` / `ResumeImportBatch` /
+  `CancelImportBatchExecution` / `RetryImportBatchItem` 与 HTTP 入口共用同一份
+  `batch_execution` 实现，事务边界一致：先落库，再由 best-effort 的 `try_advance` 推进。
 
-仍不包含通用转发、上传、区域确认或识别实验方法。
+仍不包含通用转发、上传、区域确认或识别实验方法；proto 也不接收调用方角色、密钥或转发目标，
+角色只从原 Bearer 令牌解析。
 
 ## 生成与版本
 
@@ -31,12 +43,12 @@ export TMPDIR="$PI_SCRATCH_DIR" PYTHONDONTWRITEBYTECODE=1
 - `--check` 在全新 scratch 生成两遍 Python，比较字节确定性，实际导入消息/stub，
   Maven 在 scratch 生成并编译 Java，比较含依赖的 descriptor（按文件名排序，去 source_code_info），
   再比对仓库 Python 生成物。`--write` 只复制上述生成目录，不写 proto、不改类。
-- 最终规范化 descriptor SHA-256：
-  `c9685fe8c9c6662649871bd1262f2946b1890638230031721da0b42b04190dd3`（加入 `SubmitZjwBatch` 与
-  `CancelImportDiscovery` 后）。
+- 规范化 descriptor 的 SHA-256 由 `--check` 现场重算并比对仓库生成物，**以脚本实际输出为准**；
+  历史记录值 `c9685fe8c9c6662649871bd1262f2946b1890638230031721da0b42b04190dd3` 只对应
+  5 方法时期的 proto，方法增补后已不再是当前值。
 - 生成物必须与 proto 逐字节一致：`--check` 在 `247074d3` 之后一度失败 —— 那次「批量注释补充」
-  给 `python_capabilities_pb2_grpc.py` 手加了中文 docstring，而该文件由编译器生成。
-  加入 `GetImportBatch` 时一并 `--write` 复原，现在 `--check` 通过。**不要再手改生成文件。**
+  给 `python_capabilities_pb2_grpc.py` 手加了中文 docstring，而该文件由编译器生成；
+  后续 `--write` 已复原，现在 `--check` 通过。**不要再手改生成文件。**
 - requirements 从 `.in` 经 pip-compile 生成；本次生成工具为 scratch pip-tools 7.5.3 / pip 25.3，
   pip 26.2.1 缺少其使用的内部接口，不使用该不兼容组合。
 
@@ -88,12 +100,14 @@ trailing metadata `mathagent-error-bin`：`BusinessErrorDetail(version=1,code,me
 最大 8 KiB；request_id 为 null 或有界安全标识符，HTTP 入口生成值优先，proto 不带 http_status。
 按阶段 0 `04-RPC契约与错误映射.md` 的 57 码矩阵校验 code/transport 一致性。
 未知版本/码/字段、损坏/超限、伪 http_status、未审定 message/details 均 fail closed。
-当前仅两条读方法可达的安全 message 保留（包括原未发布材料 403）；未知/内部 message 不透传。
+当前只保留已审定读方法可达的安全 message（包括原未发布材料 403）；未知/内部 message 不透传。
 结构化 details 当前仅接收审定字段白名单；新增 RPC 方法必须同时补其安全详情样本，不可直接放开上游任意对象。
 
-三个批次方法（`GetImportBatch` / `SubmitZjwBatch` / `CancelImportDiscovery`）的可见性与写路径
-都复用 HTTP 的同一实现（`services/imports/batches.py`）：读路径创建者或管理员可见、其余一律 404；
-取消发现区分 403（非创建者/管理员）与 404（不存在）。**文案白名单与终态前缀规则必须三处同步** ——
+批次读/写方法（`GetImportBatch`、`ListImportBatches`、`SubmitZjwBatch`、`CancelImportDiscovery`
+及批次执行控制 `StartImportBatch` / `ResumeImportBatch` / `CancelImportBatchExecution` /
+`RetryImportBatchItem`）的可见性与写路径都复用 HTTP 的同一实现（`services/imports/batches.py`）：
+读路径创建者或管理员可见、其余一律 404；取消发现区分 403（非创建者/管理员）与 404（不存在）。
+**文案白名单与终态前缀规则必须三处同步** ——
 Python `app/rpc/errors.py`、Java `RpcErrorMapper`、工具侧 `test_java_contract`；
 漏掉任何一处，404/403 会被 fail closed 成 502。终态文案形如
 `Discovery is already terminal: <status>`，无法整串白名单，因此只放行该前缀加已知状态后缀。

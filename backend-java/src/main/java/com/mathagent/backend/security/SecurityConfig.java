@@ -89,6 +89,14 @@ public class SecurityConfig {
                     // 组卷网取消发现：同上，创建者/管理员判定在 Python 侧。
                     .requestMatchers(HttpMethod.POST, "/api/v1/imports/batches/*/cancel-discovery")
                     .authenticated()
+                    // 批次执行控制：只要求已认证，创建者/管理员与状态闸门由 Python 服务判定。
+                    .requestMatchers(
+                        HttpMethod.POST,
+                        "/api/v1/imports/batches/*/start",
+                        "/api/v1/imports/batches/*/resume",
+                        "/api/v1/imports/batches/*/cancel-execution",
+                        "/api/v1/imports/batch-items/*/retry")
+                    .authenticated()
                     // S2-03 版本化编辑：登录用户可 PATCH 单条试卷/题目，对象权限与乐观锁由服务层判定。
                     .requestMatchers(HttpMethod.PATCH, "/api/v1/papers/*", "/api/v1/questions/*")
                     .authenticated()
@@ -167,6 +175,9 @@ public class SecurityConfig {
                         HttpMethod.POST,
                         "/api/v1/settings/model-bindings/*/deactivate",
                         "/api/v1/settings/model-bindings/*/reactivate")
+                    .authenticated()
+                    // 模型绑定启用：入口只要求已认证，管理员判定在服务层。
+                    .requestMatchers(HttpMethod.POST, "/api/v1/settings/model-bindings/*/activate")
                     .authenticated()
                     // 模型绑定：同样只要求已认证，管理员判定在服务层。
                     .requestMatchers(HttpMethod.GET, "/api/v1/settings/model-bindings")

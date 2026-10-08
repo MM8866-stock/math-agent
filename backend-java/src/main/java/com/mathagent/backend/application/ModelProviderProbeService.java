@@ -80,7 +80,7 @@ public class ModelProviderProbeService {
               target,
               new PinnedHttpsClient.Request(
                   "POST",
-                  "/embeddings",
+                  PinnedHttpsClient.operationPath(target, "/embeddings"),
                   Map.of(
                       "Content-Type",
                       "application/json",

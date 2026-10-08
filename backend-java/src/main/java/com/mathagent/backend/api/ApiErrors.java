@@ -498,6 +498,45 @@ public class ApiErrors {
                 Map.of("current_status", ex.currentStatus())));
   }
 
+  /** 启用入口拿到的不是对话补全用途：details 带真实用途，与 Python 同码同消息。 */
+  @ExceptionHandler(ModelBindingWriteService.BindingPurposeMismatch.class)
+  ResponseEntity<Map<String, Object>> modelBindingPurposeMismatch(
+      ModelBindingWriteService.BindingPurposeMismatch ex) {
+    return ResponseEntity.status(HttpStatus.CONFLICT)
+        .body(
+            ErrorResponses.body(
+                "VERSION_CONFLICT",
+                "Model binding purpose mismatch",
+                Map.of("purpose", ex.purpose())));
+  }
+
+  /** 只有 ready 的配置能启用：details 带当前状态，与 Python 同码同消息。 */
+  @ExceptionHandler(ModelBindingWriteService.BindingNotReady.class)
+  ResponseEntity<Map<String, Object>> modelBindingNotReady(
+      ModelBindingWriteService.BindingNotReady ex) {
+    return ResponseEntity.status(HttpStatus.CONFLICT)
+        .body(
+            ErrorResponses.body(
+                "VERSION_CONFLICT",
+                "Model binding is not ready",
+                Map.of("current_status", ex.currentStatus())));
+  }
+
+  /**
+   * 向量用途的启用尚未迁移：回 501 而不是假装成功。
+   *
+   * <p>这条路由的对话分支已交付，但向量分支要先建向量重建任务，属范围外未完成工作。 用一个明确的 501 让调用方知道「这条能力还不在这里」，好过静默走错分支。
+   */
+  @ExceptionHandler(ModelBindingWriteService.EmbeddingActivationNotImplemented.class)
+  ResponseEntity<Map<String, Object>> modelBindingEmbeddingActivationUnsupported() {
+    return ResponseEntity.status(HttpStatus.NOT_IMPLEMENTED)
+        .body(
+            ErrorResponses.body(
+                "NOT_IMPLEMENTED",
+                "Embedding model activation is not implemented in this slice",
+                null));
+  }
+
   /** 新建/更新请求体校验失败：沿用 FastAPI 的 422 detail 形状。 */
   @ExceptionHandler(ProviderCreateInput.Invalid.class)
   ResponseEntity<Map<String, Object>> providerInputInvalid(ProviderCreateInput.Invalid ex) {

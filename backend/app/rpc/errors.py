@@ -39,7 +39,7 @@ _OVERRIDES = {
     ErrorCode.RPC_CANCELLED: grpc.StatusCode.CANCELLED,
     ErrorCode.RPC_PROTOCOL_ERROR: grpc.StatusCode.DATA_LOSS,
 }
-# 已启用的只读方法：ListImportJobs / GetImportJob / GetImportBatch。
+# 已启用的方法可达的审定消息；其余 fail closed。
 # 新方法带来的同步业务文案必须连同安全样本一起加进来，否则会被 fail closed 成通用文案。
 SAFE_READ_MESSAGES = frozenset({
     "Import job not found", "Administrator permission required", "Permission denied",
@@ -64,6 +64,16 @@ SAFE_READ_MESSAGES = frozenset({
     "Invalid reprocess request",
     "Running import cannot be deleted",
     "原页与当前标准 PDF 不一致",
+    # 批次清单列表与执行控制（J3 保留批次）新增的同步文案。
+    "Invalid import batch query", "Invalid item_id",
+    "ZJW batch not found", "Batch item not found",
+    "Only the owner or administrator may control this batch",
+    "Manifest is not ready; discovery must complete first",
+    "Use resume for paused batches; completed/cancelled batches cannot start",
+    "Only paused batches can resume",
+    "Completed batches cannot be cancelled",
+    "Cancelled batches cannot retry",
+    "Only failed items may be retried",
 })
 # 终态判定把当前状态拼进文案（`Discovery is already terminal: <status>`），无法整串白名单。
 # 只放行这一个前缀且后缀必须是已知状态值，其余仍 fail closed。

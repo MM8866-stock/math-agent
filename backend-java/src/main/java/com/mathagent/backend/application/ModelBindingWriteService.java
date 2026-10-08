@@ -4,10 +4,12 @@
  */
 package com.mathagent.backend.application;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.mathagent.backend.api.ModelBindingPurposeDto;
 import com.mathagent.backend.domain.AuditChanges;
+import com.mathagent.backend.domain.BindingParameters;
 import com.mathagent.backend.persistence.ModelBindingWriteQueries;
 import com.mathagent.backend.persistence.ModelProviderModelEntity;
 import com.mathagent.backend.persistence.ModelProviderWriteQueries;
@@ -70,6 +72,69 @@ public class ModelBindingWriteService {
         AuditChanges.encode(Map.of("is_enabled", change)),
         evidence(row));
     return bindings.project(bindingId);
+  }
+
+  /** 启用对话补全绑定的结果：绑定 id 与本次退休掉的旧版本 id（没有则 null）。 */
+  public record Activation(UUID bindingId, UUID retiredBindingId) {}
+
+  /**
+   * 启用入口的分派，对照 Python {@code activate_model_binding} 的 {@code CHAT_PURPOSES} 判断。
+   *
+   * <p>先做管理员判定（Python 的 {@code require_admin} 依赖在函数体之前运行，非管理员对任何绑定都先回 403，向量也一样），再按用途分流：对话补全走
+   * {@link #activateChatBinding}；向量用途需要先建向量重建任务， 属于本轮范围外未完成工作，**显式拒绝**而不是假装成功。未命中的 id 由对话分支的加锁读统一回
+   * 404。
+   */
+  @Transactional
+  public Activation activate(UUID bindingId, int expectedVersion) {
+    requireAdmin(actor());
+    if (BindingParameters.QUESTION_EMBEDDING_PURPOSE.equals(writes.purposeOf(bindingId))) {
+      throw new EmbeddingActivationNotImplemented();
+    }
+    return activateChatBinding(bindingId, expectedVersion);
+  }
+
+  /**
+   * 启用对话补全用途的绑定，对照 Python {@code activate_chat_binding}。
+   *
+   * <p>只处理**对话补全用途**（切题与三个裁剪用途）：原子地退休同用途的旧 active、把新版本置为 active 并写生效时刻与审计。**不实现向量用途** ——
+   * 向量启用要等向量重建完成，不是这条同步路径能 承担的，遇到非对话用途按用途不符拒绝，不假装成功。
+   *
+   * <p>判定顺序照搬 Python：先锁目标行 → 不存在 → 用途不符 → 版本不符 → 状态不是 ready → 再找旧 active。 每一步都带不同的
+   * details，前端据此区分「改版本」「先测试」还是「用途不对」。
+   */
+  @Transactional
+  public Activation activateChatBinding(UUID bindingId, int expectedVersion) {
+    JwtIdentity.Identity identity = actor();
+    requireAdmin(identity);
+    ModelBindingWriteQueries.BindingRow row = writes.lockBinding(bindingId);
+    if (row == null) throw new BindingNotFound();
+    if (!BindingParameters.CHAT_PURPOSES.contains(row.purpose())) {
+      throw new BindingPurposeMismatch(row.purpose());
+    }
+    if (row.configVersion() != expectedVersion)
+      throw new BindingVersionConflict(row.configVersion());
+    if (!"ready".equals(row.status())) throw new BindingNotReady(row.status());
+
+    ModelBindingWriteQueries.BindingRow previous =
+        writes.lockActiveBinding(row.purpose(), bindingId);
+    UUID retiredId = null;
+    if (previous != null) {
+      writes.retireBinding(previous.id(), identity.userId());
+      retiredId = previous.id();
+    }
+    writes.activateBinding(bindingId, identity.userId());
+
+    Map<String, Object> statusChange = new LinkedHashMap<>();
+    statusChange.put("old", "ready");
+    statusChange.put("new", "active");
+    writes.appendAudit(
+        "model_binding.activated",
+        bindingId,
+        identity.userId(),
+        identity.role(),
+        AuditChanges.encode(Map.of("status", statusChange)),
+        activationEvidence(row, retiredId));
+    return new Activation(bindingId, retiredId);
   }
 
   /** 裁剪用途的咨询锁键，与 Python {@code _CHAT_VERSION_LOCKS} 逐值一致。 */
@@ -367,6 +432,39 @@ public class ModelBindingWriteService {
     return evidence.toString();
   }
 
+  /**
+   * 启用审计的证据，对照 Python {@code _audit_evidence(new_binding, status="active")} 外挂 {@code
+   * retired_binding_id}。
+   *
+   * <p>对话补全参数里的 {@code prompt_version} 在库里存在时也要带出 —— Python 是按参数里有没有该键决定的， 不是按用途写死。
+   */
+  private static String activationEvidence(
+      ModelBindingWriteQueries.BindingRow row, UUID retiredBindingId) {
+    ObjectNode evidence = JSON.createObjectNode();
+    evidence.put("purpose", row.purpose());
+    evidence.put("provider_id", row.providerId().toString());
+    evidence.put("model_name", row.modelName());
+    evidence.put("duration_ms", 0);
+    evidence.putNull("request_id");
+    evidence.put("status", "active");
+    String promptVersion = promptVersion(row.parametersJson());
+    if (promptVersion != null) evidence.put("prompt_version", promptVersion);
+    if (retiredBindingId == null) evidence.putNull("retired_binding_id");
+    else evidence.put("retired_binding_id", retiredBindingId.toString());
+    return evidence.toString();
+  }
+
+  /** 从库里的参数 JSON 取 {@code prompt_version}；缺失或类型不符返回 null。 */
+  private static String promptVersion(String parametersJson) {
+    if (parametersJson == null) return null;
+    try {
+      JsonNode value = JSON.readTree(parametersJson).path("prompt_version");
+      return value.isTextual() ? value.asText() : null;
+    } catch (com.fasterxml.jackson.core.JsonProcessingException error) {
+      return null;
+    }
+  }
+
   /** 管理员限制：与 Python {@code require_admin} 同码同消息。 */
   private static void requireAdmin(JwtIdentity.Identity identity) {
     if (!"admin".equals(identity.role())) throw new AdminRequired();
@@ -470,6 +568,43 @@ public class ModelBindingWriteService {
       return currentStatus;
     }
   }
+
+  /** 启用入口拿到的绑定不是对话补全用途；带出真实用途。 */
+  public static final class BindingPurposeMismatch extends RuntimeException {
+    private final String purpose;
+
+    /** 记录加锁读到的用途。 */
+    public BindingPurposeMismatch(String purpose) {
+      this.purpose = purpose;
+    }
+
+    /** 真实用途，用于 details.purpose。 */
+    public String purpose() {
+      return purpose;
+    }
+  }
+
+  /** 只有 ready 的配置能启用；带出当前状态。 */
+  public static final class BindingNotReady extends RuntimeException {
+    private final String currentStatus;
+
+    /** 记录加锁读到的当前状态。 */
+    public BindingNotReady(String currentStatus) {
+      this.currentStatus = currentStatus;
+    }
+
+    /** 当前状态，用于 details.current_status。 */
+    public String currentStatus() {
+      return currentStatus;
+    }
+  }
+
+  /**
+   * 向量用途的启用（需要先建向量重建任务）不在本轮范围。
+   *
+   * <p>显式拒绝而不是复用对话补全的成功形状：静默返回 {@code activated=true} 会让前端以为 向量已经切好，而实际一条向量都没重建。宁可 501。
+   */
+  public static final class EmbeddingActivationNotImplemented extends RuntimeException {}
 
   /** 取当前请求身份；路由由 SecurityConfig 限定为已认证。 */
   private static JwtIdentity.Identity actor() {

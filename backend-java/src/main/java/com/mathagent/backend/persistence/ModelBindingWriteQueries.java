@@ -30,18 +30,44 @@ public class ModelBindingWriteQueries {
       int configVersion,
       String status,
       boolean enabled,
-      String embeddingVersion) {}
+      String embeddingVersion,
+      String parametersJson) {}
 
   /** 锁住绑定行；不存在返回 null。 */
   public BindingRow lockBinding(UUID bindingId) {
     Query query =
         em.createNativeQuery(
             "SELECT id, purpose, provider_id, model_name, config_version, status::text, is_enabled,"
-                + " embedding_version FROM model_bindings WHERE id = :id FOR UPDATE");
+                + " embedding_version, parameters FROM model_bindings WHERE id = :id FOR UPDATE");
     query.setParameter("id", bindingId);
     List<?> rows = query.getResultList();
     if (rows.isEmpty()) return null;
-    Object[] row = (Object[]) rows.get(0);
+    return row(rows.get(0));
+  }
+
+  /**
+   * 锁住该用途当前生效的绑定（排除给定 id）；不存在返回 null。
+   *
+   * <p>启用新版本时用它找出「谁正在生效」，与 Python {@code activate_chat_binding} 里那段 {@code status == active}
+   * 的加锁查询同形。排除自身是为了让「重复启用同一条」不至于把当前版本误退休。
+   */
+  public BindingRow lockActiveBinding(String purpose, UUID excludeId) {
+    Query query =
+        em.createNativeQuery(
+            "SELECT id, purpose, provider_id, model_name, config_version, status::text, is_enabled,"
+                + " embedding_version, parameters FROM model_bindings"
+                + " WHERE purpose = :purpose AND status = 'active'::model_binding_status_enum"
+                + " AND id <> :excludeId FOR UPDATE");
+    query.setParameter("purpose", purpose);
+    query.setParameter("excludeId", excludeId);
+    List<?> rows = query.getResultList();
+    if (rows.isEmpty()) return null;
+    return row(rows.get(0));
+  }
+
+  /** 原生查询的一行 → 投影；jsonb 参数由调用方按需解析。 */
+  private static BindingRow row(Object raw) {
+    Object[] row = (Object[]) raw;
     return new BindingRow(
         (UUID) row[0],
         (String) row[1],
@@ -50,7 +76,8 @@ public class ModelBindingWriteQueries {
         ((Number) row[4]).intValue(),
         (String) row[5],
         (Boolean) row[6],
-        (String) row[7]);
+        (String) row[7],
+        row[8] == null ? null : String.valueOf(row[8]));
   }
 
   /** 取该用途的咨询锁，序列化并发建草稿 —— 与 Python 的 pg_advisory_xact_lock 一致。 */
@@ -68,6 +95,14 @@ public class ModelBindingWriteQueries {
                 + " WHERE purpose = :purpose");
     query.setParameter("purpose", purpose);
     return ((Number) query.getSingleResult()).intValue();
+  }
+
+  /** 绑定的用途；不存在返回 null。启用入口据此在对话补全与向量两条分支间选择。 */
+  public String purposeOf(UUID bindingId) {
+    Query query = em.createNativeQuery("SELECT purpose FROM model_bindings WHERE id = :id");
+    query.setParameter("id", bindingId);
+    List<?> rows = query.getResultList();
+    return rows.isEmpty() ? null : (String) rows.get(0);
   }
 
   /** 该提供方当前版本的 revision id；没有则返回 null（Python 会据此回 409）。 */
@@ -216,6 +251,39 @@ public class ModelBindingWriteQueries {
                 + " updated_at = now() WHERE id = :id");
     query.setParameter("id", bindingId);
     query.setParameter("enabled", enabled);
+    query.setParameter("updatedBy", updatedBy);
+    query.executeUpdate();
+  }
+
+  /**
+   * 退休旧版本：**只改 status**，与 Python {@code activate_chat_binding} 逐字段一致。
+   *
+   * <p>Python 在启用对话绑定时只写 {@code status=retired} 与 {@code updated_by}，**不写 retired_at** （只有 {@code
+   * purpose_controls.activate_binding} 那条路径才落 retired_at）。这里跟着不写， 否则两侧同一操作在库里留下不同的行，逐字段对比会失败。
+   */
+  public void retireBinding(UUID bindingId, UUID updatedBy) {
+    Query query =
+        em.createNativeQuery(
+            "UPDATE model_bindings SET status = 'retired'::model_binding_status_enum,"
+                + " updated_by = :updatedBy, updated_at = now()"
+                + " WHERE id = :id");
+    query.setParameter("id", bindingId);
+    query.setParameter("updatedBy", updatedBy);
+    query.executeUpdate();
+  }
+
+  /**
+   * 把绑定置为生效并记录生效时刻；**不动 config_version**。
+   *
+   * <p>版本只在建草稿时递增，启用不递增 —— 与 Python {@code activate_chat_binding} 一致。
+   */
+  public void activateBinding(UUID bindingId, UUID updatedBy) {
+    Query query =
+        em.createNativeQuery(
+            "UPDATE model_bindings SET status = 'active'::model_binding_status_enum,"
+                + " effective_at = now(), updated_by = :updatedBy, updated_at = now()"
+                + " WHERE id = :id");
+    query.setParameter("id", bindingId);
     query.setParameter("updatedBy", updatedBy);
     query.executeUpdate();
   }

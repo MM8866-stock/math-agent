@@ -9,7 +9,10 @@ from .model import ToolError
 BACKEND_ROOT = Path(__file__).resolve().parents[2] / 'backend'
 # S2-01.4 的 Python 参考组与 S1 参考组共用 runner，但都是精确文件、无通配；
 # 未知文件、重复选择、通配或额外开关仍由 checked_args fail-closed 拒绝。
-PYTHON_TESTS = frozenset({'tests/test_paper_api.py', 'tests/test_api_auth.py',
+METRICS_RETENTION_TEST = 'tests/test_model_metrics_retention_closeout.py'
+PYTHON_TESTS = frozenset({METRICS_RETENTION_TEST,
+                          'tests/test_rpc_batches.py', 'tests/test_rpc_batch_handlers.py',
+                          'tests/test_paper_api.py', 'tests/test_api_auth.py',
                           'tests/test_rpc_contract.py', 'tests/test_rpc_auth.py',
                           'tests/test_rpc_import_queries.py',
                           'tests/test_question_api.py', 'tests/test_review_text.py',
@@ -59,9 +62,12 @@ MODEL_PROVIDER_IT = frozenset(
      'ModelProviderUpdateIT',
      'ModelPriceIT',
      'ModelUsageIT'})
+MODEL_SUCCESS_IT = frozenset({'ModelProviderSuccessIT', 'ModelBindingActivationIT'})
+USAGE_WINDOW_IT = frozenset({'ModelUsageWindowsIT'})
 POSTGRES_IT = (PAPER_IT | QUESTION_IT | REVIEW_IT | REVIEW_QUARANTINE_IT
                 | REVIEW_UNBOUND_IT | EDIT_IT | QUESTION_EDIT_IT | POLICY_IT
-                | CANDIDATE_REVIEW_IT | ASSET_IT | ASSET_FIGURE_IT | CANDIDATE_FIGURE_IT | ASSET_BUNDLE_IT | PAPER_DELETION_IT | ZJW_REVIEW_IT | MODEL_PROVIDER_IT)
+                | CANDIDATE_REVIEW_IT | ASSET_IT | ASSET_FIGURE_IT | CANDIDATE_FIGURE_IT | ASSET_BUNDLE_IT | PAPER_DELETION_IT | ZJW_REVIEW_IT | MODEL_PROVIDER_IT
+                | MODEL_SUCCESS_IT | USAGE_WINDOW_IT)
 # rpc-it 只随 postgres-it 同启，且只允许选择这两个真实 RPC 集成类。
 RPC_IT = frozenset({'PythonCapabilitiesIT', 'RpcAuthIT'})
 JAVA_TESTS = POSTGRES_IT | RPC_IT
@@ -71,6 +77,8 @@ FIXTURES = {**{name: 'papers-read-v2' for name in PAPER_IT | ASSET_IT},
             **{name: 'stage2-delete-v1' for name in PAPER_DELETION_IT},
             **{name: 'stage2-zjw-review-v1' for name in ZJW_REVIEW_IT},
             **{name: 'stage2-models-v1' for name in MODEL_PROVIDER_IT},
+            **{name: 'stage3-model-success-v1' for name in MODEL_SUCCESS_IT},
+            **{name: 'stage3-usage-windows-v1' for name in USAGE_WINDOW_IT},
             **{name: 'questions-v1' for name in QUESTION_IT},
             **{name: 'questions-v1' for name in EDIT_IT},
             **{name: 'stage2-edit-v1' for name in QUESTION_EDIT_IT},
@@ -79,7 +87,8 @@ FIXTURES = {**{name: 'papers-read-v2' for name in PAPER_IT | ASSET_IT},
             **{name: 'stage2-review-read-v1' for name in REVIEW_IT},
             **{name: 'stage2-review-quarantine-v1' for name in REVIEW_QUARANTINE_IT},
             **{name: 'stage2-review-unbound-v1' for name in REVIEW_UNBOUND_IT},
-            **{name: 'stage1-rpc-v1' for name in RPC_IT}}
+            'PythonCapabilitiesIT': 'stage3-rpc-batches-v1',
+            'RpcAuthIT': 'stage1-rpc-v1'}
 # 夹具属于哪个 profile：错 profile 的 IT 选择在改动任何前态之前就拒绝。
 PROFILE_OF_FIXTURE = {'papers-read-v2': 'backend-tests', 'questions-v1': 'backend-tests',
                       'stage2-edit-v1': 'backend-tests',
@@ -87,8 +96,11 @@ PROFILE_OF_FIXTURE = {'papers-read-v2': 'backend-tests', 'questions-v1': 'backen
                       'stage2-delete-v1': 'backend-tests',
                       'stage2-zjw-review-v1': 'backend-tests',
                       'stage2-models-v1': 'backend-tests',
+                      'stage3-model-success-v1': 'backend-tests',
+                      'stage3-usage-windows-v1': 'backend-tests',
                       'stage2-policy-v1': 'backend-tests',
                       'stage2-review-write-v1': 'backend-tests',
+                      'stage3-rpc-batches-v1': 'rpc-tests',
                       'stage1-rpc-v1': 'rpc-tests', 'stage2-review-read-v1': 'backend-tests',
                       'stage2-review-quarantine-v1': 'backend-tests',
                       'stage2-review-unbound-v1': 'backend-tests'}

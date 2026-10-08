@@ -56,6 +56,9 @@ CLASSES = {'PaperMappingIT': ('com.mathagent.backend.persistence.PaperMappingIT'
                ('com.mathagent.backend.api.ModelProviderUpdateIT', 3),
            'ModelPriceIT': ('com.mathagent.backend.api.ModelPriceIT', 3),
            'ModelUsageIT': ('com.mathagent.backend.api.ModelUsageIT', 16),
+           'ModelProviderSuccessIT': ('com.mathagent.backend.api.ModelProviderSuccessIT', 7),
+           'ModelBindingActivationIT': ('com.mathagent.backend.api.ModelBindingActivationIT', 5),
+           'ModelUsageWindowsIT': ('com.mathagent.backend.api.ModelUsageWindowsIT', 7),
            'ReviewVisibilityIT': ('com.mathagent.backend.application.ReviewVisibilityIT', 14),
            'SimilarityQueriesIT': ('com.mathagent.backend.persistence.SimilarityQueriesIT', 4),
            'SimilarityQueriesQuarantinedIT': (
@@ -215,14 +218,15 @@ def reports(directory, args, code):
 
 
 # 两个 RPC 集成类：精确用例数与各自自写的脱敏证据文件。
-CLASSES.update({'PythonCapabilitiesIT': ('com.mathagent.backend.integration.python.PythonCapabilitiesIT', 30),
+CLASSES.update({'PythonCapabilitiesIT': ('com.mathagent.backend.integration.python.PythonCapabilitiesIT', 32),
                 'RpcAuthIT': ('com.mathagent.backend.integration.python.RpcAuthIT', 10)})
 EVIDENCE = {'PythonCapabilitiesIT': ('it-evidence.json', 'python-capabilities'),
             'RpcAuthIT': ('rpc-auth-evidence.json', 'rpc-auth')}
 # 与 Java RpcErrorMapper / Python app.utils.errors 同一业务码矩阵的子集（只含两条读方法可达的码）。
 HTTP_STATUS = {'RPC_UNAVAILABLE': 503, 'RPC_TIMEOUT': 504, 'RPC_CANCELLED': 503,
                'RPC_PROTOCOL_ERROR': 502, 'RESOURCE_NOT_FOUND': 404, 'PERMISSION_DENIED': 403,
-               'INVALID_TOKEN': 401, 'VALIDATION_ERROR': 400, 'IDEMPOTENCY_CONFLICT': 409}
+               'INVALID_TOKEN': 401, 'VALIDATION_ERROR': 400, 'IDEMPOTENCY_CONFLICT': 409,
+               'TASK_NOT_RETRYABLE': 422}
 RPC_MESSAGES = {'RPC_UNAVAILABLE': '处理服务暂时不可用，尚未确认操作结果。',
                 'RPC_TIMEOUT': '等待处理服务响应超时，尚未确认操作结果。',
                 'RPC_CANCELLED': '与处理服务的请求连接已取消，尚未确认操作结果。',
@@ -250,7 +254,19 @@ SAFE_MESSAGES = frozenset({'Import job not found', 'Administrator permission req
                            'Invalid reprocess request',
                            'Running import cannot be deleted',
                            '原页与当前标准 PDF 不一致',
-                           'Request could not be completed'})
+                           'Request could not be completed',
+                           # 批次清单列表与执行控制（J3 保留批次）新增的同步文案。
+                           'Invalid import batch query',
+                           'Invalid item_id',
+                           'ZJW batch not found',
+                           'Batch item not found',
+                           'Only the owner or administrator may control this batch',
+                           'Manifest is not ready; discovery must complete first',
+                           'Use resume for paused batches; completed/cancelled batches cannot start',
+                           'Only paused batches can resume',
+                           'Completed batches cannot be cancelled',
+                           'Cancelled batches cannot retry',
+                           'Only failed items may be retried'})
 # 终态文案带当前状态，无法整串白名单；只放行这个前缀与已知状态后缀。
 TERMINAL_PREFIX = 'Discovery is already terminal: '
 TERMINAL_STATUSES = ('completed', 'failed', 'cancelled')
@@ -259,7 +275,9 @@ RPC_METHODS = {
     'python-capabilities': {'ListImportJobs', 'GetImportJob', 'GetImportBatch',
                             'SubmitZjwBatch', 'CancelImportDiscovery',
                             'CancelImportJob', 'RetryImportJob', 'GetRecognitionOptions',
-                            'ReprocessImportJob', 'DeleteImportJob', 'GetImportPagePreview'},
+                            'ReprocessImportJob', 'DeleteImportJob', 'GetImportPagePreview',
+                            'ListImportBatches', 'StartImportBatch', 'ResumeImportBatch',
+                            'CancelImportBatchExecution', 'RetryImportBatchItem'},
     'rpc-auth': {'ListImportJobs', 'GetImportJob', 'GetImportBatch'},
 }
 TABLES = ('papers', 'import_batches', 'import_jobs', 'audit_events')
@@ -289,8 +307,11 @@ def validate_rpc_evidence(value):
         if item['code'] in RPC_MESSAGES:
             require(message == RPC_MESSAGES[item['code']])
         elif item['code'] == 'IDEMPOTENCY_CONFLICT':
-            require(message.startswith(TERMINAL_PREFIX)
-                    and message[len(TERMINAL_PREFIX):] in TERMINAL_STATUSES)
+            # 发现冲突的文案带当前状态，只放行已知后缀；批次执行控制（start/resume）的
+            # 冲突是静态审定文案，走同一份 SAFE_MESSAGES 白名单。
+            require((message.startswith(TERMINAL_PREFIX)
+                     and message[len(TERMINAL_PREFIX):] in TERMINAL_STATUSES)
+                    or message in SAFE_MESSAGES)
         else:
             require(message in SAFE_MESSAGES)
         request_id = item['request_id']

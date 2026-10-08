@@ -199,7 +199,8 @@ public class ReviewQueryService {
         question == null ? null : question.getId(),
         question == null ? null : question.getQualityStatus(),
         question == null ? null : question.getVersion(),
-        candidate.getVersion());
+        candidate.getVersion(),
+        recognitionReview(candidate.getSplitEvidence()));
   }
 
   /** 候选详情投影，对照 Python {@code _candidate(detail=True)}。 */
@@ -227,7 +228,8 @@ public class ReviewQueryService {
         evidence,
         row.getDuplicateEvidence(),
         text(evidence, "bundle_hash"),
-        text(evidence, "content_hash"));
+        text(evidence, "content_hash"),
+        recognitionReview(evidence));
   }
 
   /** 展示投影：无 markdown 原文时由已存字段恢复。 */
@@ -243,6 +245,10 @@ public class ReviewQueryService {
   /** 正式题按 id 读取；行里没有正式题引用时返回 null。 */
   private QuestionEntity loadQuestion(ReviewQueries.Row row) {
     return row == null || row.questionId() == null ? null : questions.find(row.questionId());
+  }
+
+  private static JsonNode recognitionReview(JsonNode evidence) {
+    return evidence != null && evidence.isObject() ? evidence.get("recognition_review") : null;
   }
 
   private static String text(JsonNode node, String field) {

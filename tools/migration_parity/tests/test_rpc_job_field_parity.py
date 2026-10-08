@@ -121,5 +121,93 @@ class RpcBatchFieldParityTests(unittest.TestCase):
         self.assertTrue(all(number > 0 for number in numbers), numbers)
 
 
+class RpcBatchItemFieldParityTests(unittest.TestCase):
+    """批次清单项的漂移守卫：proto `ZjwBatchItemView` 与 `batches.item_view` 必须逐键一致。
+
+    清单项由 HTTP 与 RPC 共用 `item_view`；多一个或少一个键，前端轮询与 RPC 客户端看到的
+    项就会不一致，而两侧都不会报错。
+    """
+
+    BATCHES = ROOT / "backend/app/services/imports/batches.py"
+    VIEW = "ZjwBatchItemView"
+    PROJECT = "item_view"
+    ITEM_FIX = ("同步 contracts/python_capabilities/v1/python_capabilities.proto 的 "
+                "ZjwBatchItemView，再运行 ./scripts/generate-rpc.sh --write")
+
+    def test_projection_keys_equal_proto_zjw_batch_item_view_fields(self):
+        """item_view 产出的键集合必须与 proto 声明逐键一致且不重复。"""
+        declared = [name for name, _, _, _ in proto_fields(PROTO.read_text(encoding="utf-8"), self.VIEW)]
+        produced = serialize_keys(self.BATCHES.read_text(encoding="utf-8"), self.PROJECT)
+        if set(produced) != set(declared) or len(produced) != len(declared):
+            self.fail(f"RPC_BATCH_ITEM_FIELDS drift: {self.PROJECT} 多出 "
+                      f"{sorted(set(produced) - set(declared))}，proto 多出 "
+                      f"{sorted(set(declared) - set(produced))}；{self.ITEM_FIX}")
+        if len(set(produced)) != len(produced):
+            self.fail("BATCH_ITEM_PROJECTION_KEY_DUPLICATE: 投影键重复")
+
+    def test_item_field_numbers_are_unique_and_positive(self):
+        """proto 字段编号必须唯一且为正数。"""
+        fields = proto_fields(PROTO.read_text(encoding="utf-8"), self.VIEW)
+        numbers = [number for _, _, _, number in fields]
+        self.assertEqual(len(set(numbers)), len(numbers), f"PROTO_FIELD_NUMBER_DUPLICATE: {numbers}")
+        self.assertTrue(all(number > 0 for number in numbers), numbers)
+
+
+class RpcBatchSummaryFieldParityTests(unittest.TestCase):
+    """批次列表摘要的漂移守卫：proto `ZjwBatchSummaryView` 与 `list_batches` 摘要必须逐键一致。
+
+    摘要在 `list_batches` 里以 `items.append({...})` 构造；多一个或少一个键，列表卡片就会
+    少内容，且不会被任何一侧发现。
+    """
+
+    BATCHES = ROOT / "backend/app/services/imports/batches.py"
+    VIEW = "ZjwBatchSummaryView"
+    PROJECT = "list_batches"
+    SUMMARY_FIX = ("同步 contracts/python_capabilities/v1/python_capabilities.proto 的 "
+                   "ZjwBatchSummaryView，再运行 ./scripts/generate-rpc.sh --write")
+
+    def test_summary_keys_equal_proto_zjw_batch_summary_view_fields(self):
+        """list_batches 摘要的键集合必须与 proto 声明逐键一致且不重复。"""
+        declared = [name for name, _, _, _ in proto_fields(PROTO.read_text(encoding="utf-8"), self.VIEW)]
+        produced = appended_dict_keys(self.BATCHES.read_text(encoding="utf-8"), self.PROJECT)
+        if set(produced) != set(declared) or len(produced) != len(declared):
+            self.fail(f"RPC_BATCH_SUMMARY_FIELDS drift: {self.PROJECT} 多出 "
+                      f"{sorted(set(produced) - set(declared))}，proto 多出 "
+                      f"{sorted(set(declared) - set(produced))}；{self.SUMMARY_FIX}")
+        if len(set(produced)) != len(produced):
+            self.fail("BATCH_SUMMARY_KEY_DUPLICATE: 摘要键重复")
+
+    def test_summary_field_numbers_are_unique_and_positive(self):
+        """proto 字段编号必须唯一且为正数。"""
+        fields = proto_fields(PROTO.read_text(encoding="utf-8"), self.VIEW)
+        numbers = [number for _, _, _, number in fields]
+        self.assertEqual(len(set(numbers)), len(numbers), f"PROTO_FIELD_NUMBER_DUPLICATE: {numbers}")
+        self.assertTrue(all(number > 0 for number in numbers), numbers)
+
+
+def appended_dict_keys(text, function):
+    """`function` 里第一处 `X.append({...})` 的键序列；用于列表摘要这类非 return 投影。
+
+    接受同步与 `async def`：`list_batches` 是异步函数（`ast.AsyncFunctionDef`）。
+    """
+    tree = ast.parse(text)
+    for node in ast.walk(tree):
+        if (not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                or node.name != function):
+            continue
+        for child in ast.walk(node):
+            if (isinstance(child, ast.Call) and isinstance(child.func, ast.Attribute)
+                    and child.func.attr == "append" and child.args
+                    and isinstance(child.args[0], ast.Dict)):
+                keys = []
+                for key in child.args[0].keys:
+                    if not isinstance(key, ast.Constant) or type(key.value) is not str:
+                        raise AssertionError(f"APPEND_KEY_UNPARSED: {function} 的键必须是字符串字面量")
+                    keys.append(key.value)
+                return keys
+        raise AssertionError(f"APPEND_DICT_MISSING: {function} 里没有 X.append({{...}})")
+    raise AssertionError(f"APPEND_FUNCTION_MISSING: {function}")
+
+
 if __name__ == "__main__":  # pragma: no cover - 便于单文件运行
     unittest.main()

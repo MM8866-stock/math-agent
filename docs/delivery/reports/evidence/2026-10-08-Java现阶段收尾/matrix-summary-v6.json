@@ -1,0 +1,357 @@
+{
+  "说明": "完整隔离矩阵的精简脱敏摘要。只保留计数、夹具名、构建身份和清理结果；不含数据库读回、凭据、DSN、密文、原始日志或私有绝对路径。",
+  "来源": "current-matrix-summary-v6.json（会话 scratch，未入库）",
+  "运行窗口": {
+    "started_at_utc": "2026-10-07T22:33:56.954018+00:00",
+    "finished_at_utc": "2026-10-07T23:06:27.576130+00:00",
+    "started_at_beijing": "2026-10-08 06:33:56",
+    "finished_at_beijing": "2026-10-08 07:06:27"
+  },
+  "构建身份": {
+    "build_context_sha256": "c0515efb00530a76fab32b59b50f68eefd181a56063cf472dc55d6e71d3eff8b",
+    "build_recipe_sha256": "694258e631f7ac7ce038d2798220276d32a2c173d406f038d04f61142f92b793",
+    "dirty": true,
+    "dirty_sha256": "36ac91ad999c697725a2699c69cbc094019ab2c2f82eda1d2c1619b5106fe4c3",
+    "head": "a286e331a8e7eeb59eb8ab95043fce0de45ed012",
+    "source_sha256": "918790114fb6b647f37c4c2d227103a84fdc8d4827f7ae1c4027105fcf58e5e7",
+    "schema_head": "0038_import_batch_items"
+  },
+  "汇总": {
+    "步骤总数": 35,
+    "全部步骤返回码": 0,
+    "失败步骤数": 0,
+    "Java 测试组数": 29,
+    "Java backend 组数": 27,
+    "Java RPC 组数": 2,
+    "Java 测试用例合计": 270,
+    "Java backend 用例": 228,
+    "Java RPC 用例": 42,
+    "Java 测试类数": 40,
+    "Python 参考用例": 354,
+    "独立维护用例": 5,
+    "Java 失败数": 0,
+    "Java 错误数": 0,
+    "Java 跳过数": 0,
+    "destroy 资源剩余": 0,
+    "destroy 次数": 2
+  },
+  "步骤": [
+    {
+      "label": "v6-rpc-tests-create",
+      "rc": 0,
+      "夹具": "stage1-rpc-v1",
+      "用例": 0,
+      "套": {}
+    },
+    {
+      "label": "v6-rpc-PythonCapabilitiesIT",
+      "rc": 0,
+      "夹具": "stage3-rpc-batches-v1",
+      "用例": 32,
+      "套": {
+        "PythonCapabilitiesIT": 32
+      }
+    },
+    {
+      "label": "v6-rpc-RpcAuthIT",
+      "rc": 0,
+      "夹具": "stage1-rpc-v1",
+      "用例": 10,
+      "套": {
+        "RpcAuthIT": 10
+      }
+    },
+    {
+      "label": "v6-rpc-tests-destroy",
+      "rc": 0,
+      "夹具": null,
+      "用例": 0,
+      "套": {},
+      "资源剩余": 0
+    },
+    {
+      "label": "v6-backend-tests-create",
+      "rc": 0,
+      "夹具": "papers-read-v2",
+      "用例": 0,
+      "套": {}
+    },
+    {
+      "label": "v6-metrics-retention",
+      "rc": 0,
+      "夹具": null,
+      "用例": 5,
+      "套": {}
+    },
+    {
+      "label": "v6-backend-01-ModelUsageWindowsIT",
+      "rc": 0,
+      "夹具": "stage3-usage-windows-v1",
+      "用例": 7,
+      "套": {
+        "ModelUsageWindowsIT": 7
+      }
+    },
+    {
+      "label": "v6-backend-02-ModelProviderSuccessIT",
+      "rc": 0,
+      "夹具": "stage3-model-success-v1",
+      "用例": 7,
+      "套": {
+        "ModelProviderSuccessIT": 7
+      }
+    },
+    {
+      "label": "v6-backend-03-ModelBindingActivationIT",
+      "rc": 0,
+      "夹具": "stage3-model-success-v1",
+      "用例": 5,
+      "套": {
+        "ModelBindingActivationIT": 5
+      }
+    },
+    {
+      "label": "v6-backend-04-PaperMappingIT-RequestContractIT-PaperQueriesIT-AssetHttpIT",
+      "rc": 0,
+      "夹具": "papers-read-v2",
+      "用例": 45,
+      "套": {
+        "AssetHttpIT": 6,
+        "RequestContractIT": 36,
+        "PaperMappingIT": 1,
+        "PaperQueriesIT": 2
+      }
+    },
+    {
+      "label": "v6-backend-05-QuestionQueriesIT-QuestionReadIT",
+      "rc": 0,
+      "夹具": "questions-v1",
+      "用例": 13,
+      "套": {
+        "QuestionReadIT": 9,
+        "QuestionQueriesIT": 4
+      }
+    },
+    {
+      "label": "v6-backend-06-QuestionDeletionIT",
+      "rc": 0,
+      "夹具": "questions-v1",
+      "用例": 3,
+      "套": {
+        "QuestionDeletionIT": 3
+      }
+    },
+    {
+      "label": "v6-backend-07-PaperEditIT",
+      "rc": 0,
+      "夹具": "questions-v1",
+      "用例": 5,
+      "套": {
+        "PaperEditIT": 5
+      }
+    },
+    {
+      "label": "v6-backend-08-QuestionEditIT",
+      "rc": 0,
+      "夹具": "stage2-edit-v1",
+      "用例": 12,
+      "套": {
+        "QuestionEditIT": 12
+      }
+    },
+    {
+      "label": "v6-backend-09-AssetFigureIT-AssetCandidateFigureIT-AssetBundleIT",
+      "rc": 0,
+      "夹具": "stage2-assets-v1",
+      "用例": 25,
+      "套": {
+        "AssetBundleIT": 16,
+        "AssetCandidateFigureIT": 3,
+        "AssetFigureIT": 6
+      }
+    },
+    {
+      "label": "v6-backend-10-PaperDeletionIT",
+      "rc": 0,
+      "夹具": "stage2-delete-v1",
+      "用例": 3,
+      "套": {
+        "PaperDeletionIT": 3
+      }
+    },
+    {
+      "label": "v6-backend-11-ZjwCandidateReviewIT",
+      "rc": 0,
+      "夹具": "stage2-zjw-review-v1",
+      "用例": 4,
+      "套": {
+        "ZjwCandidateReviewIT": 4
+      }
+    },
+    {
+      "label": "v6-backend-12-ModelProviderIT-ModelBindingIT-ModelProviderDeleteIT-ModelProviderDisableIT",
+      "rc": 0,
+      "夹具": "stage2-models-v1",
+      "用例": 14,
+      "套": {
+        "ModelBindingIT": 3,
+        "ModelProviderDeleteIT": 4,
+        "ModelProviderDisableIT": 4,
+        "ModelProviderIT": 3
+      }
+    },
+    {
+      "label": "v6-backend-13-ModelProviderCreateIT",
+      "rc": 0,
+      "夹具": "stage2-models-v1",
+      "用例": 4,
+      "套": {
+        "ModelProviderCreateIT": 4
+      }
+    },
+    {
+      "label": "v6-backend-14-ModelBindingLifecycleIT",
+      "rc": 0,
+      "夹具": "stage2-models-v1",
+      "用例": 3,
+      "套": {
+        "ModelBindingLifecycleIT": 3
+      }
+    },
+    {
+      "label": "v6-backend-15-ModelBindingDraftIT",
+      "rc": 0,
+      "夹具": "stage2-models-v1",
+      "用例": 3,
+      "套": {
+        "ModelBindingDraftIT": 3
+      }
+    },
+    {
+      "label": "v6-backend-16-ModelBindingDeleteIT",
+      "rc": 0,
+      "夹具": "stage2-models-v1",
+      "用例": 3,
+      "套": {
+        "ModelBindingDeleteIT": 3
+      }
+    },
+    {
+      "label": "v6-backend-17-ModelProviderProbeIT",
+      "rc": 0,
+      "夹具": "stage2-models-v1",
+      "用例": 4,
+      "套": {
+        "ModelProviderProbeIT": 4
+      }
+    },
+    {
+      "label": "v6-backend-18-ModelProviderTestIT",
+      "rc": 0,
+      "夹具": "stage2-models-v1",
+      "用例": 3,
+      "套": {
+        "ModelProviderTestIT": 3
+      }
+    },
+    {
+      "label": "v6-backend-19-ModelProviderDiscoveryIT",
+      "rc": 0,
+      "夹具": "stage2-models-v1",
+      "用例": 4,
+      "套": {
+        "ModelProviderDiscoveryIT": 4
+      }
+    },
+    {
+      "label": "v6-backend-20-ModelProviderUpdateIT",
+      "rc": 0,
+      "夹具": "stage2-models-v1",
+      "用例": 3,
+      "套": {
+        "ModelProviderUpdateIT": 3
+      }
+    },
+    {
+      "label": "v6-backend-21-ModelPriceIT",
+      "rc": 0,
+      "夹具": "stage2-models-v1",
+      "用例": 3,
+      "套": {
+        "ModelPriceIT": 3
+      }
+    },
+    {
+      "label": "v6-backend-22-ModelUsageIT",
+      "rc": 0,
+      "夹具": "stage2-models-v1",
+      "用例": 16,
+      "套": {
+        "ModelUsageIT": 16
+      }
+    },
+    {
+      "label": "v6-backend-23-ReviewPolicyIT",
+      "rc": 0,
+      "夹具": "stage2-policy-v1",
+      "用例": 6,
+      "套": {
+        "ReviewPolicyIT": 6
+      }
+    },
+    {
+      "label": "v6-backend-24-CandidateReviewIT-BatchReviewIT",
+      "rc": 0,
+      "夹具": "stage2-review-write-v1",
+      "用例": 13,
+      "套": {
+        "BatchReviewIT": 5,
+        "CandidateReviewIT": 8
+      }
+    },
+    {
+      "label": "v6-backend-25-ReviewVisibilityIT-SimilarityQueriesIT",
+      "rc": 0,
+      "夹具": "stage2-review-read-v1",
+      "用例": 18,
+      "套": {
+        "ReviewVisibilityIT": 14,
+        "SimilarityQueriesIT": 4
+      }
+    },
+    {
+      "label": "v6-backend-26-SimilarityQueriesQuarantinedIT",
+      "rc": 0,
+      "夹具": "stage2-review-quarantine-v1",
+      "用例": 1,
+      "套": {
+        "SimilarityQueriesQuarantinedIT": 1
+      }
+    },
+    {
+      "label": "v6-backend-27-SimilarityQueriesUnboundIT",
+      "rc": 0,
+      "夹具": "stage2-review-unbound-v1",
+      "用例": 1,
+      "套": {
+        "SimilarityQueriesUnboundIT": 1
+      }
+    },
+    {
+      "label": "v6-python-reference",
+      "rc": 0,
+      "夹具": null,
+      "用例": 354,
+      "套": {}
+    },
+    {
+      "label": "v6-backend-tests-destroy",
+      "rc": 0,
+      "夹具": null,
+      "用例": 0,
+      "套": {},
+      "资源剩余": 0
+    }
+  ],
+  "步骤计数说明": "35 个步骤 = 2 次 create + 27 个 backend 组 + 1 次 metrics-retention + 1 次 python-reference + 2 个 rpc 组 + 2 次 destroy；每个 profile 只计一次创建和一次销毁。"
+}

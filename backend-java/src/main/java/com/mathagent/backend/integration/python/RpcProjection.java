@@ -17,6 +17,7 @@ import com.google.protobuf.Value;
 import com.mathagent.contracts.pythoncapabilities.v1.DeletionSummary;
 import com.mathagent.contracts.pythoncapabilities.v1.ImportJobView;
 import com.mathagent.contracts.pythoncapabilities.v1.JsonValue;
+import com.mathagent.contracts.pythoncapabilities.v1.ListImportBatchesResponse;
 import com.mathagent.contracts.pythoncapabilities.v1.ListImportJobsResponse;
 import com.mathagent.contracts.pythoncapabilities.v1.MineruRegionOption;
 import com.mathagent.contracts.pythoncapabilities.v1.NullableString;
@@ -25,6 +26,8 @@ import com.mathagent.contracts.pythoncapabilities.v1.PdfUploadLimits;
 import com.mathagent.contracts.pythoncapabilities.v1.RecognitionEvaluationOption;
 import com.mathagent.contracts.pythoncapabilities.v1.RecognitionModeOption;
 import com.mathagent.contracts.pythoncapabilities.v1.RecognitionOptions;
+import com.mathagent.contracts.pythoncapabilities.v1.ZjwBatchItemView;
+import com.mathagent.contracts.pythoncapabilities.v1.ZjwBatchSummaryView;
 import com.mathagent.contracts.pythoncapabilities.v1.ZjwBatchView;
 import com.mathagent.contracts.pythoncapabilities.v1.ZjwQuestionOption;
 import java.nio.charset.StandardCharsets;
@@ -152,10 +155,11 @@ public final class RpcProjection {
   }
 
   /**
-   * 投影组卷网批次状态。
+   * 投影组卷网批次清单。
    *
    * <p>除 {@code reason} 外每个字段在 wire 上都必有：计数为 0 与「未知」不是一回事， 因此标量直接用 proto3 默认值，只有可空文案走
-   * wrapper。wrapper 缺状态是协议错误，不猜成 null。
+   * wrapper。wrapper 缺状态是协议错误，不猜成 null。清单字段（items/counts/items_truncated/current_item）与 Python
+   * `batch_manifest` 同序同键，缺一个前端轮询就少内容。
    */
   public static Map<String, Object> batch(ZjwBatchView view) {
     if (view.getSerializedSize() > MAX_RESPONSE_BYTES) {
@@ -180,6 +184,81 @@ public final class RpcProjection {
     out.put("cancel_requested", view.getCancelRequested());
     out.put("polling_url", view.getPollingUrl());
     out.put("dispatch_pending", view.getDispatchPending());
+    // 批次清单投影：前端 BatchManifest 依赖 items/counts/items_truncated/current_item。
+    List<Map<String, Object>> items = new ArrayList<>();
+    for (ZjwBatchItemView item : view.getItemsList()) {
+      items.add(item(item));
+    }
+    out.put("items", items);
+    out.put("counts", view.hasCounts() ? json(view.getCounts()) : new LinkedHashMap<>());
+    out.put("items_truncated", view.getItemsTruncated());
+    out.put("current_item", view.hasCurrentItem() ? item(view.getCurrentItem()) : null);
+    return out;
+  }
+
+  /** 投影单条批次项；未关联字段与可空文案一律走 nullable，不猜默认值。 */
+  public static Map<String, Object> item(ZjwBatchItemView view) {
+    if (view.getSerializedSize() > MAX_RESPONSE_BYTES) {
+      throw new IllegalArgumentException("RPC_RESPONSE_LIMIT");
+    }
+    Map<String, Object> out = new LinkedHashMap<>();
+    out.put("id", view.getId());
+    out.put("source_order", view.getSourceOrder());
+    out.put("source_url", view.getSourceUrl());
+    out.put("paper_title", nullable(view.getPaperTitle()));
+    out.put("paper_id", nullable(view.getPaperId()));
+    out.put("job_id", nullable(view.getJobId()));
+    out.put("status", view.getStatus());
+    out.put("error_code", nullable(view.getErrorCode()));
+    out.put("error_detail", view.hasErrorDetail() ? json(view.getErrorDetail()) : null);
+    out.put("updated_at", timestamp(view.getUpdatedAt()));
+    return out;
+  }
+
+  /**
+   * 投影批次列表：回显入口解析的分页参数，items 只放摘要。
+   *
+   * <p>缺字段或超限一律协议错误；counts 是摘要自带的计数字典。
+   */
+  public static Map<String, Object> batchList(
+      ListImportBatchesResponse response, int page, int pageSize) {
+    if (response.getSerializedSize() > MAX_RESPONSE_BYTES) {
+      throw new IllegalArgumentException("RPC_RESPONSE_LIMIT");
+    }
+    if (!response.hasTotal() || !response.hasPage() || !response.hasPageSize()) {
+      throw new IllegalArgumentException("RPC_RESPONSE_FIELDS");
+    }
+    var items = new ArrayList<Map<String, Object>>();
+    for (ZjwBatchSummaryView view : response.getItemsList()) {
+      if (view.getSerializedSize() > MAX_RESPONSE_BYTES) {
+        throw new IllegalArgumentException("RPC_RESPONSE_LIMIT");
+      }
+      items.add(summary(view));
+    }
+    Map<String, Object> body = new LinkedHashMap<>();
+    body.put("items", items);
+    body.put("total", response.getTotal());
+    body.put("page", page);
+    body.put("page_size", pageSize);
+    return body;
+  }
+
+  /** 列表摘要：与 Python `list_batches` 的 item 键一致，缺一前端列表卡片就少字段。 */
+  public static Map<String, Object> summary(ZjwBatchSummaryView view) {
+    if (view.getSerializedSize() > MAX_RESPONSE_BYTES) {
+      throw new IllegalArgumentException("RPC_RESPONSE_LIMIT");
+    }
+    Map<String, Object> out = new LinkedHashMap<>();
+    out.put("batch_id", view.getBatchId());
+    out.put("status", view.getStatus());
+    out.put("execution_status", view.getExecutionStatus());
+    out.put("created_at", timestamp(view.getCreatedAt()));
+    out.put("discovered", view.getDiscovered());
+    out.put("new", view.getNew());
+    out.put("skipped", view.getSkipped());
+    out.put("restricted", view.getRestricted());
+    out.put("counts", view.hasCounts() ? json(view.getCounts()) : new LinkedHashMap<>());
+    out.put("reason", nullable(view.getReason()));
     return out;
   }
 

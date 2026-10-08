@@ -10,6 +10,7 @@ import com.mathagent.backend.integration.python.RpcProjection;
 import com.mathagent.contracts.pythoncapabilities.v1.BatchKey;
 import com.mathagent.contracts.pythoncapabilities.v1.GetRecognitionOptionsRequest;
 import com.mathagent.contracts.pythoncapabilities.v1.JobKey;
+import com.mathagent.contracts.pythoncapabilities.v1.ListImportBatchesRequest;
 import com.mathagent.contracts.pythoncapabilities.v1.ListImportJobsRequest;
 import com.mathagent.contracts.pythoncapabilities.v1.PagePreview;
 import com.mathagent.contracts.pythoncapabilities.v1.PagePreviewRequest;
@@ -146,6 +147,26 @@ public class ImportReadController {
     try {
       return RpcProjection.batch(
           client.getImportBatch(context, BatchKey.newBuilder().setBatchId(id.toString()).build()));
+    } catch (IllegalArgumentException error) {
+      throw RpcErrorMapper.gateway("RPC_PROTOCOL_ERROR", context.requestId());
+    }
+  }
+
+  /** 组卷网批次列表：分页 1/20、size<=100，非管理员只看自己创建的批次。 */
+  @GetMapping("/imports/batches")
+  public Map<String, Object> batches(
+      HttpServletRequest request,
+      @RequestHeader(name = "Authorization", required = false) String authorization) {
+    String rawPage = QueryParameters.last(request, "page");
+    int page = rpcPage(rawPage, QueryParameters.page(rawPage));
+    int pageSize =
+        QueryParameters.size("page_size", QueryParameters.last(request, "page_size"), 20, 100);
+    ListImportBatchesRequest.Builder builder =
+        ListImportBatchesRequest.newBuilder().setPage(page).setPageSize(pageSize);
+    var context = context(request, authorization);
+    try {
+      return RpcProjection.batchList(
+          client.listImportBatches(context, builder.build()), page, pageSize);
     } catch (IllegalArgumentException error) {
       throw RpcErrorMapper.gateway("RPC_PROTOCOL_ERROR", context.requestId());
     }

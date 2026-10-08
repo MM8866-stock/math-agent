@@ -9,17 +9,26 @@ import "google/protobuf/timestamp.proto";
 // 方法按事务语义分两类。注意分类看的是**实现是否取锁**，不是「有没有改数据」：
 // GetRecognitionOptions 本身不写库，但它会冻结向量绑定快照并对 model_bindings 做
 // SELECT ... FOR UPDATE，只读事务里会直接报错，因此归在写入一类。
-//   只读：ListImportJobs / GetImportJob / GetImportBatch，走 SET TRANSACTION READ ONLY 会话。
-//   写入：SubmitZjwBatch / CancelImportDiscovery / CancelImportJob / RetryImportJob，
-//         走写会话，由 Python 侧校验原用户身份与对象权限。
+//   只读：ListImportJobs / GetImportJob / GetImportBatch / ListImportBatches，
+//         走 SET TRANSACTION READ ONLY 会话。
+//   写入：SubmitZjwBatch / CancelImportDiscovery / CancelImportJob / RetryImportJob /
+//         StartImportBatch / ResumeImportBatch / CancelImportBatchExecution /
+//         RetryImportBatchItem，走写会话，由 Python 侧校验原用户身份与对象权限。
 // RetryImportJob 会重新排队并派发，与提交一样属于「响应丢失不得自动重放」的一类。
+// 批次执行控制（Start/Resume/CancelExecution/RetryItem）与 HTTP 入口共用同一份
+// batch_execution 实现，事务边界一致：先落库再由 best-effort 的 try_advance 推进。
 // 两类都不接收调用方角色、密钥或通用转发目标；角色只从原 Bearer 令牌解析。
 service PythonCapabilitiesV1 {
   rpc ListImportJobs(ListImportJobsRequest) returns (ListImportJobsResponse);
   rpc GetImportJob(JobKey) returns (ImportJobView);
   rpc GetImportBatch(BatchKey) returns (ZjwBatchView);
+  rpc ListImportBatches(ListImportBatchesRequest) returns (ListImportBatchesResponse);
   rpc SubmitZjwBatch(SubmitZjwBatchRequest) returns (ZjwBatchView);
   rpc CancelImportDiscovery(BatchKey) returns (ZjwBatchView);
+  rpc StartImportBatch(BatchKey) returns (ZjwBatchView);
+  rpc ResumeImportBatch(BatchKey) returns (ZjwBatchView);
+  rpc CancelImportBatchExecution(BatchKey) returns (ZjwBatchView);
+  rpc RetryImportBatchItem(ItemKey) returns (ZjwBatchView);
   rpc CancelImportJob(JobKey) returns (ImportJobView);
   rpc RetryImportJob(JobKey) returns (ImportJobView);
   rpc GetRecognitionOptions(GetRecognitionOptionsRequest) returns (RecognitionOptions);
@@ -138,6 +147,49 @@ message SubmitZjwBatchRequest {
 }
 message JobKey { string job_id = 1; }
 message BatchKey { string batch_id = 1; }
+// 批次清单项的主键。独立于 BatchKey：项 id 与批次 id 是两种对象，
+// 复用 BatchKey 会让「重试某一项」看起来像「重试整个批次」。
+message ItemKey { string item_id = 1; }
+// 单条批次项的投影，对应 HTTP 的 ZjwBatchItemDto。除 updated_at 外都可为空：
+// 尚未识别出题面/试卷/任务时对应字段就是 null，不用零值冒充。
+message ZjwBatchItemView {
+  string id = 1;
+  int64 source_order = 2;
+  string source_url = 3;
+  NullableString paper_title = 4;
+  NullableString paper_id = 5;
+  NullableString job_id = 6;
+  string status = 7;
+  NullableString error_code = 8;
+  JsonValue error_detail = 9;
+  NullableTimestamp updated_at = 10;
+}
+// 列表摘要：只带列表卡片需要的字段，不含 items（明细走 GetImportBatch）。
+// reason 可空；created_at 必有。counts 与明细投影同源，避免列表与详情计数分叉。
+message ZjwBatchSummaryView {
+  string batch_id = 1;
+  string status = 2;
+  string execution_status = 3;
+  NullableTimestamp created_at = 4;
+  int64 discovered = 5;
+  int64 new = 6;
+  int64 skipped = 7;
+  int64 restricted = 8;
+  JsonValue counts = 9;
+  NullableString reason = 10;
+}
+message ListImportBatchesRequest {
+  optional int32 page = 1;
+  optional int32 page_size = 2;
+}
+// 列表投影：total/page/page_size 与 HTTP 的 /imports/batches 回显一致；
+// items 只放摘要，不重复明细投影。
+message ListImportBatchesResponse {
+  repeated ZjwBatchSummaryView items = 1;
+  optional int64 total = 2;
+  optional int32 page = 3;
+  optional int32 page_size = 4;
+}
 // 组卷网发现批次的当前状态与计数，对应 HTTP 的 ZjwBatchResponse。
 // 除 reason 外每个字段都必有：计数为 0 与「未知」不是一回事，不用 optional 混同。
 message ZjwBatchView {
@@ -158,6 +210,12 @@ message ZjwBatchView {
   NullableTimestamp paused_at = 14;
   NullableTimestamp completed_at = 15;
   JsonValue execution_error = 16;
+  // 批次清单投影：前端 BatchManifest 依赖 items/counts/items_truncated/current_item，
+  // HTTP 的 _batch_manifest 与 RPC 共用同一份实现，缺任一字段前端轮询就会少内容。
+  repeated ZjwBatchItemView items = 17;
+  JsonValue counts = 18;
+  bool items_truncated = 19;
+  ZjwBatchItemView current_item = 20;
 }
 message ListImportJobsRequest {
   optional string status = 1;

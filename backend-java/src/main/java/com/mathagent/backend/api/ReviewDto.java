@@ -35,7 +35,8 @@ public final class ReviewDto {
       UUID questionId,
       String qualityStatus,
       Integer questionVersion,
-      Integer version) {}
+      Integer version,
+      JsonNode recognitionReview) {}
 
   /** 审核上下文：候选、试卷、正式题、来源与展示字段。 */
   @JsonNaming(PropertyNamingStrategies.SnakeCaseStrategy.class)
@@ -71,7 +72,8 @@ public final class ReviewDto {
       JsonNode splitEvidence,
       JsonNode duplicateEvidence,
       String bundleHash,
-      String contentHash) {}
+      String contentHash,
+      JsonNode recognitionReview) {}
 
   /** 上下文里的试卷引用。 */
   @JsonNaming(PropertyNamingStrategies.SnakeCaseStrategy.class)

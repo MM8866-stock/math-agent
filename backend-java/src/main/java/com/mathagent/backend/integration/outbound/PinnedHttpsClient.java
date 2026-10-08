@@ -23,10 +23,14 @@ import javax.net.ssl.SSLSocketFactory;
 import org.springframework.stereotype.Component;
 
 /**
- * 出站 HTTPS 请求，**把连接钉在已准入的地址上**。
+ * 出站模型请求，**把连接钉在已准入的地址上**。
  *
  * <p>这是 SSRF 守卫的最后一环：{@link ProviderTargetResolver} 校验过的地址必须被真正使用。 若在这里重新解析主机名，两次解析之间 DNS
- * 可以变成内网地址（TOCTOU），前面的准入就白做了。 因此做法是：TCP 连到已校验的 IP，再用该 IP 之上的 socket 做 TLS，SNI 与证书校验仍用主机名。
+ * 可以变成内网地址（TOCTOU），前面的准入就白做了。 因此做法是：TCP 连到已校验的 IP，HTTPS 再在该 socket 之上做 TLS，SNI 与证书校验仍用主机名。
+ *
+ * <p><b>明文与 TLS 按 scheme 分流</b>：2026-10-06 起 {@code normalizePublicUrl} 放行 {@code http}，自建模型服务普遍就是
+ * http + 私网地址。对 http 目标必须走明文 socket —— 无条件握手会让每一次请求都失败在 TLS 上（这不是「探测失败」，而是根本发不出去）。 分流只按规范化 URL 里的
+ * scheme，不引入任何信任放宽：https 仍用标准信任库、SNI 与 HTTPS 端点识别，绝不信任所有证书。
  *
  * <p>响应限额与解析交给 {@link HttpResponseReader}；本类只管连接、写入与超时。
  */
@@ -65,26 +69,71 @@ public class PinnedHttpsClient {
   /**
    * 向已准入的目标发一次请求并读出响应。
    *
-   * <p>逐个尝试已校验的地址：某个地址连不上时换下一个，全部失败才算上游不可用。
+   * <p>逐个尝试已校验的地址：某个地址连不上时换下一个，全部失败才算上游不可用。 scheme 决定用明文还是 TLS，见类注释。
    */
   public HttpResponseReader.Response send(ProviderTarget target, Request request, Duration timeout)
       throws IOException {
     byte[] payload = buildRequest(target, request);
+    boolean tls = !"http".equals(schemeOf(target.apiUrl()));
     IOException last = null;
     for (String address : target.addresses()) {
-      try (Socket socket = connect(address, target.port(), timeout);
-          SSLSocket tls = handshake(socket, target.hostname(), target.port(), timeout)) {
-        OutputStream out = tls.getOutputStream();
-        out.write(payload);
-        out.flush();
-        InputStream in = tls.getInputStream();
-        return HttpResponseReader.read(in);
+      try (Socket socket = connect(address, target.port(), timeout)) {
+        if (tls) {
+          try (SSLSocket secure = handshake(socket, target.hostname(), target.port(), timeout)) {
+            return exchange(secure, payload);
+          }
+        }
+        return exchange(socket, payload);
       } catch (IOException error) {
         last = error;
       }
     }
     throw new TransportFailure(
         last == null ? "model provider target has no usable address" : last.getMessage());
+  }
+
+  /**
+   * 把操作路径拼到目标地址的基础路径之后，与 Python 的 {@code f"{target.api_url}{request_path}"} 同结果。
+   *
+   * <p><b>基础路径必须保留</b>：提供方地址常带 {@code /v1} 之类的 base path（自建 OpenAI 兼容服务几乎都是 {@code
+   * http://host:port/v1}）。{@code normalizePublicUrl} 已经把它原样保留下来，这里若只发操作路径， 请求就会打到 {@code /models}
+   * 而不是 {@code /v1/models}，上游一律 404 —— 而失败又被上层收敛成 {@code status=failed}，表面像「连不上」。
+   *
+   * <p>拼接规则与 Python 的字符串相加一致：{@code api_url} 已被 {@code normalizeBasePath} 去掉末尾斜杠
+   * （根路径是空串），操作路径自带前导斜杠，直接相接即可，不做去重、不改写操作路径。
+   *
+   * <p>这是出站层的唯一入口：所有调用者都走这里，避免有的地方拼、有的地方不拼。
+   */
+  public static String operationPath(ProviderTarget target, String requestPath) {
+    return target.apiUrl() + requestPath;
+  }
+
+  /** 在已连接的 socket 上写请求并读响应。 */
+  private static HttpResponseReader.Response exchange(Socket socket, byte[] payload)
+      throws IOException {
+    OutputStream out = socket.getOutputStream();
+    out.write(payload);
+    out.flush();
+    InputStream in = socket.getInputStream();
+    return HttpResponseReader.read(in);
+  }
+
+  /** 从规范化地址里取 scheme；缺失时按 https（与 {@link ProviderTargetResolver} 的端口默认一致）。 */
+  static String schemeOf(String apiUrl) {
+    int end = apiUrl == null ? -1 : apiUrl.indexOf("://");
+    return end > 0 ? apiUrl.substring(0, end).toLowerCase(Locale.ROOT) : "https";
+  }
+
+  /**
+   * Host 头，与 Python 侧 httpx 的 {@code URL.netloc} 逐字一致：非默认端口才带 {@code :port}，IPv6 主机带方括号。
+   *
+   * <p>不带端口时不能补默认端口 —— httpx 的 netloc 在默认端口上就是裸主机名，补上会让两侧的 Host 对不上。
+   */
+  static String hostHeader(ProviderTarget target) {
+    String authority =
+        target.hostname().contains(":") ? "[" + target.hostname() + "]" : target.hostname();
+    int defaultPort = "http".equals(schemeOf(target.apiUrl())) ? 80 : 443;
+    return target.port() == defaultPort ? authority : authority + ":" + target.port();
   }
 
   /** 组装请求报文；请求体超限时直接失败，不发出去。 */
@@ -95,7 +144,7 @@ public class PinnedHttpsClient {
     StringBuilder head = new StringBuilder();
     head.append(request.method()).append(' ').append(request.path()).append(" HTTP/1.1\r\n");
     Map<String, String> headers = new LinkedHashMap<>();
-    headers.put("Host", target.hostname());
+    headers.put("Host", hostHeader(target));
     headers.put("Connection", "close");
     headers.put("Accept-Encoding", "identity");
     if (request.body().length > 0) {

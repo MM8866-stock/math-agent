@@ -13,7 +13,16 @@ from app.rpc import faults
 from app.rpc.auth import identity_from_metadata
 from app.rpc.codec import MAX_BINARY_BYTES
 from app.rpc.errors import TRAILER, encode_error, safe_request_id
-from app.rpc.batches import cancel_discovery, get_batch, submit_batch
+from app.rpc.batches import (
+    cancel_discovery,
+    cancel_execution,
+    get_batch,
+    list_batch_views,
+    resume_execution,
+    retry_item,
+    start_execution,
+    submit_batch,
+)
 from app.rpc.recognition import get_recognition_options
 from app.rpc.imports import (
     cancel_import_job,
@@ -129,6 +138,39 @@ class PythonCapabilitiesService(rpc.PythonCapabilitiesV1Servicer):
         """只读查询单个组卷网发现批次的 RPC 入口。"""
         faults.note("method:GetImportBatch")
         return await self._call(get_batch, request, context)
+
+    async def ListImportBatches(self, request, context):
+        """只读分页列出可见组卷网批次的 RPC 入口。"""
+        faults.note("method:ListImportBatches")
+        return await self._call(list_batch_views, request, context)
+
+    async def StartImportBatch(self, request, context):
+        """开始批次执行；写会话，先落库再由 try_advance 推进。"""
+        faults.note("method:StartImportBatch")
+        return await self._call(
+            start_execution, request, context, session_factory=self.write_factory
+        )
+
+    async def ResumeImportBatch(self, request, context):
+        """继续暂停中的批次执行；写会话。"""
+        faults.note("method:ResumeImportBatch")
+        return await self._call(
+            resume_execution, request, context, session_factory=self.write_factory
+        )
+
+    async def CancelImportBatchExecution(self, request, context):
+        """取消批次执行（非取消发现）；写会话。"""
+        faults.note("method:CancelImportBatchExecution")
+        return await self._call(
+            cancel_execution, request, context, session_factory=self.write_factory
+        )
+
+    async def RetryImportBatchItem(self, request, context):
+        """重试失败批次项；写会话，非 failed 项给 422。"""
+        faults.note("method:RetryImportBatchItem")
+        return await self._call(
+            retry_item, request, context, session_factory=self.write_factory
+        )
 
     async def SubmitZjwBatch(self, request, context):
         """提交组卷网发现批次；非幂等，走写会话。"""
