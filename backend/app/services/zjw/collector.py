@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import hashlib
 import json
 from pathlib import Path
@@ -270,7 +270,11 @@ def get_zjw_html_fetcher() -> SafeHtmlFetcher:
 
 
 def parse_list_page(html: str, page_url: str) -> ParsedListPage:
-    """Parse details, real next link, fingerprint and restriction markers."""
+    """Parse details, real next link, fingerprint and restriction markers.
+
+    Every canonical detail URL keeps its first-seen order; when one paper is
+    linked several times, the most reliable title among its anchors wins.
+    """
 
     soup = BeautifulSoup(html, "html.parser")
     restriction_reason = _restriction_reason(soup)
@@ -282,7 +286,8 @@ def parse_list_page(html: str, page_url: str) -> ParsedListPage:
             restriction_reason=restriction_reason,
         )
     details: list[CollectedDetail] = []
-    seen: set[str] = set()
+    positions: dict[str, int] = {}
+    title_ranks: list[tuple[int, int] | None] = []
     for anchor in soup.select("a[href]"):
         if not isinstance(anchor, Tag):
             continue
@@ -292,17 +297,31 @@ def parse_list_page(html: str, page_url: str) -> ParsedListPage:
         except UnsupportedSourceUrl:
             continue
         canonical = classification.normalized_url
-        if not canonical or canonical in seen:
+        if not canonical:
             continue
-        seen.add(canonical)
-        details.append(
-            CollectedDetail(
-                source_url=canonical,
-                canonical_url=canonical,
-                source_external_id=extract_source_external_id(canonical),
-                source_title=_clean_title(anchor.get_text(" ", strip=True)),
+        candidate = _list_anchor_title(anchor)
+        position = positions.get(canonical)
+        if position is None:
+            positions[canonical] = len(details)
+            title_ranks.append(candidate[0] if candidate else None)
+            details.append(
+                CollectedDetail(
+                    source_url=canonical,
+                    canonical_url=canonical,
+                    source_external_id=extract_source_external_id(canonical),
+                    source_title=candidate[1] if candidate else None,
+                )
             )
-        )
+            continue
+        if candidate is None:
+            continue
+        current_rank = title_ranks[position]
+        if current_rank is not None and not _list_title_is_better(
+            candidate[0], current_rank
+        ):
+            continue
+        title_ranks[position] = candidate[0]
+        details[position] = replace(details[position], source_title=candidate[1])
     next_url = _next_page_url(soup, page_url)
     return ParsedListPage(
         details=tuple(details),
@@ -390,6 +409,54 @@ def _clean_title(value: str | None) -> str | None:
     title = re.sub(r"\s+", " ", value).strip()
     title = re.sub(r"\s*[-_|]\s*组卷网.*$", "", title).strip()
     return title[:512] or None
+
+
+_LIST_TITLE_ATTRIBUTES = ("title", "data-title")
+
+
+def _list_anchor_title(anchor: Tag) -> tuple[tuple[int, int], str] | None:
+    """Rank one list anchor's title evidence for its detail URL.
+
+    A ``title``-like attribute and the visible text are compared with the same
+    rule used across anchors: the attribute wins ties and longer titles, but a
+    short attribute cannot hide a longer visible title. Anchors without usable
+    title evidence return ``None`` and never overwrite a title already selected
+    for the same canonical URL.
+    """
+
+    candidates: list[tuple[tuple[int, int], str]] = []
+    for attribute in _LIST_TITLE_ATTRIBUTES:
+        raw = anchor.get(attribute)
+        if not isinstance(raw, str):
+            continue
+        title = _clean_title(raw)
+        if title:
+            candidates.append(((2, len(title)), title))
+    text = _clean_title(anchor.get_text(" ", strip=True))
+    if text:
+        candidates.append(((1, len(text)), text))
+    if not candidates:
+        return None
+    best = candidates[0]
+    for candidate in candidates[1:]:
+        if _list_title_is_better(candidate[0], best[0]):
+            best = candidate
+    return best
+
+
+def _list_title_is_better(candidate: tuple[int, int], current: tuple[int, int]) -> bool:
+    """Return whether a new candidate title should replace the current one.
+
+    Attribute titles outrank visible text, but a shorter candidate never
+    replaces a longer title, so trailing action or tooltip links cannot
+    downgrade an already selected complete title.
+    """
+
+    candidate_tier, candidate_length = candidate
+    current_tier, current_length = current
+    if candidate_length < current_length:
+        return False
+    return candidate_tier > current_tier or candidate_length > current_length
 
 
 CollectorInputStatus = Literal["discovered", "blocked", "failed", "skipped"]

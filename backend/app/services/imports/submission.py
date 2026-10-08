@@ -750,28 +750,22 @@ async def _persist_zjw_paper(
 
     existing = await _find_existing_zjw_paper(db, paper)
     if existing is not None:
-        await _create_zjw_skip_job(
+        return await _reuse_or_skip_zjw_paper(
             db,
             batch_id=batch_id,
             paper=paper,
             existing=existing,
             identity=identity,
+            allow_create=allow_create,
+            source_request_policy=source_request_policy,
         )
-        return "skipped", None
 
     if not allow_create:
         # 新试卷预算已耗尽：不创建、不记录、不派发，交由调用方停止翻页。
         return "budget_exhausted", None
 
     snapshot = await freeze_embedding_binding_snapshot(db)
-    batch = await db.get(ImportBatch, batch_id)
-    payload = batch.input_payload if batch is not None and isinstance(batch.input_payload, dict) else {}
-    resolved = pipeline_version(payload)
-    if resolved == PIPELINE_LEGACY:
-        selection = recognition_fields(payload)
-        await require_active_split_model(db)
-    else:
-        selection = recognition_fields(payload)
+    resolved, selection = await _zjw_batch_pipeline_selection(db, batch_id)
     new_paper = Paper(
         paper_title=paper.source_title or _safe_zjw_title(paper),
         source_provider="zjw",
@@ -786,9 +780,52 @@ async def _persist_zjw_paper(
             db.add(new_paper)
             await db.flush()
     except IntegrityError:
+        # 并发批次刚写入同一来源试卷：沿用同一判定，不把唯一约束冲突当采集失败。
         existing = await _find_existing_zjw_paper(db, paper)
         if existing is None:
             raise
+        return await _reuse_or_skip_zjw_paper(
+            db,
+            batch_id=batch_id,
+            paper=paper,
+            existing=existing,
+            identity=identity,
+            allow_create=allow_create,
+            source_request_policy=source_request_policy,
+        )
+
+    job = await _queue_zjw_import_job(
+        db,
+        batch_id=batch_id,
+        paper_id=new_paper.id,
+        discovered=paper,
+        resolved_pipeline=resolved,
+        snapshot=snapshot,
+        selection=selection,
+        source_request_policy=source_request_policy,
+    )
+    new_paper.created_by_job_id = job.id
+    return "created", job.id
+
+
+async def _reuse_or_skip_zjw_paper(
+    db: AsyncSession,
+    *,
+    batch_id: uuid.UUID,
+    paper: DiscoveredPaper,
+    existing: Paper,
+    identity: Identity | None,
+    allow_create: bool,
+    source_request_policy: Mapping[str, int] | None,
+) -> tuple[Literal["created", "skipped", "budget_exhausted"], uuid.UUID | None]:
+    """在来源试卷行锁下重查处理状态，决定跳过还是新建当前批次的任务。
+
+    只有失败或历史跳过记录的试卷可以重新采集：保留原试卷与旧任务，按当前批次
+    冻结的识别配置新建 queued 任务。
+    """
+
+    existing = await _lock_existing_paper(db, existing.id)
+    if await _zjw_paper_blocks_recollection(db, existing):
         await _create_zjw_skip_job(
             db,
             batch_id=batch_id,
@@ -797,11 +834,41 @@ async def _persist_zjw_paper(
             identity=identity,
         )
         return "skipped", None
+    if not allow_create:
+        # 重新采集同样按“新建任务”消耗新试卷预算。
+        return "budget_exhausted", None
+    snapshot = await freeze_embedding_binding_snapshot(db)
+    resolved, selection = await _zjw_batch_pipeline_selection(db, batch_id)
+    job = await _queue_zjw_import_job(
+        db,
+        batch_id=batch_id,
+        paper_id=existing.id,
+        discovered=paper,
+        resolved_pipeline=resolved,
+        snapshot=snapshot,
+        selection=selection,
+        source_request_policy=source_request_policy,
+    )
+    return "created", job.id
+
+
+async def _queue_zjw_import_job(
+    db: AsyncSession,
+    *,
+    batch_id: uuid.UUID,
+    paper_id: uuid.UUID,
+    discovered: DiscoveredPaper,
+    resolved_pipeline: str,
+    snapshot: Mapping[str, object],
+    selection: Mapping[str, object],
+    source_request_policy: Mapping[str, int] | None,
+) -> ImportJob:
+    """按当前批次冻结的配置为一张来源试卷新建可执行任务。"""
 
     stage_inputs: dict[str, object] = {
-        "source_url": paper.source_url,
-        "canonical_url": paper.canonical_url,
-        "embedding_binding_snapshot": snapshot,
+        "source_url": discovered.source_url,
+        "canonical_url": discovered.canonical_url,
+        "embedding_binding_snapshot": dict(snapshot),
         **selection,
     }
     if source_request_policy is not None:
@@ -811,20 +878,62 @@ async def _persist_zjw_paper(
         }
     job = ImportJob(
         batch_id=batch_id,
-        paper_id=new_paper.id,
+        paper_id=paper_id,
         job_type=ImportJobType.initial_import,
-        source_url=paper.source_url,
-        discovered_from_url=paper.discovered_from_url,
+        source_url=discovered.source_url,
+        discovered_from_url=discovered.discovered_from_url,
         status=ImportJobStatus.queued,
-        current_stage=ImportJobStage.extracting_questions if resolved == PIPELINE_ZJW_QUESTION else ImportJobStage.preparing_pdf,
+        current_stage=ImportJobStage.extracting_questions
+        if resolved_pipeline == PIPELINE_ZJW_QUESTION
+        else ImportJobStage.preparing_pdf,
         stage_states={},
         stage_inputs=stage_inputs,
         stage_outputs={},
     )
     db.add(job)
     await db.flush()
-    new_paper.created_by_job_id = job.id
-    return "created", job.id
+    return job
+
+
+async def _zjw_batch_pipeline_selection(
+    db: AsyncSession,
+    batch_id: uuid.UUID,
+) -> tuple[str, dict[str, object]]:
+    """当前批次冻结的流水线版本与识别配置。"""
+
+    batch = await db.get(ImportBatch, batch_id)
+    payload = (
+        batch.input_payload
+        if batch is not None and isinstance(batch.input_payload, dict)
+        else {}
+    )
+    resolved = pipeline_version(payload)
+    selection = recognition_fields(payload)
+    if resolved == PIPELINE_LEGACY:
+        await require_active_split_model(db)
+    return resolved, selection
+
+
+# 失败任务与历史跳过记录不构成重复依据；其余处理历史（成功结果、queued/running/
+# awaiting_region_review，以及 cancelled、result_deleted 等）保持原有阻止语义。
+_ZJW_NON_BLOCKING_JOB_STATUSES = (
+    ImportJobStatus.failed,
+    ImportJobStatus.skipped_duplicate,
+)
+
+
+async def _zjw_paper_blocks_recollection(db: AsyncSession, paper: Paper) -> bool:
+    """试卷是否已有失败或历史跳过以外的处理记录。"""
+
+    other_history = await db.scalar(
+        select(func.count())
+        .select_from(ImportJob)
+        .where(
+            ImportJob.paper_id == paper.id,
+            ImportJob.status.notin_(_ZJW_NON_BLOCKING_JOB_STATUSES),
+        )
+    )
+    return bool(other_history)
 
 
 async def _find_existing_zjw_paper(
