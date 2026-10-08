@@ -3,8 +3,8 @@
 本目录只验证工具资产和机制，使用 Python 3.11+ 标准库 `unittest`。首批请求与预期的唯一事实源是 [python-smoke.json](../requests/python-smoke.json) 与 [scopes.json](../requests/scopes.json)，不在这里维护第二套生成脚本或业务断言副本。
 
 - [工具入口与运行命令](../README.md)
-- [测试优先级、五类重点失败场景及后续文件归属](../../../docs/delivery/plans/2026-09-28-双实现HTTP契约工具实施计划/step1-测试先行/README.md)
-- [跨批公共接口与格式](../../../docs/delivery/plans/2026-09-28-双实现HTTP契约工具实施计划/README.md)
+- [测试优先级、五类重点失败场景及后续文件归属](../../../docs/delivery/plans/2026-09-28-双实现HTTP契约工具实施计划/README.md#review-focus--独立测试计划)
+- [跨批公共接口与格式](../../../docs/delivery/plans/2026-09-28-双实现HTTP契约工具实施计划/README.md#4-跨任务公共契约)
 
 ## 首批能力的复用来源
 
@@ -12,14 +12,14 @@
 
 | 能力 / 来源 | 可复用的输入、规则或预期 | 不可直接复用的依赖 / 替换要求 | 真实验证时点 |
 |---|---|---|---|
-| 共用客户端：[conftest.py](../../../backend/tests/conftest.py) 的 `client` / `unauthenticated_client` | 请求路径、业务断言；匿名请求应被拒绝 | `ASGITransport` 在进程内调用 app，数据库会话被覆盖；`client` 还覆盖管理员身份。不能只改 base_url，必须换成真实 HTTP、已提交的隔离样本与专用 JWT | step2 实现 JWT；step5 准备样本；step6 实测 |
-| 健康：[main.py](../../../backend/app/main.py) 的 `health_check` | 无身份健康请求及状态字段 | 不导入 FastAPI/app；本地 `serve` 不冒充此入口 | step6 |
-| 鉴权：[dependencies.py](../../../backend/app/api/dependencies.py)、[security.py](../../../backend/app/utils/security.py) | 缺失 / 过期身份、普通用户访问管理员入口的错误；保留业务错误码与已声明的消息 | 只在用例中声明 `none` / `expired` / `user` / `admin`，不固化令牌，不覆盖身份，不使用 `AUTH_BYPASS_FOR_TEST` | step2 单测；step6 真实 401/403 |
-| 详情与空值：[test_paper_api.py](../../../backend/tests/test_paper_api.py) 的详情/来源测试；[queries.py](../../../backend/app/services/papers/queries.py) 的 `serialize_paper` | 标题、ID、版本、来源与 null 的业务含义 | 不搬运 ORM 对象、随机 UUID 或 `_make_paper` 创建的导入历史；改用固定 P1/P2 样本 | step6 |
-| 空列表：[papers.py](../../../backend/app/api/papers.py) 与 [queries.py](../../../backend/app/services/papers/queries.py) 的 `list_papers` | 分页默认值；仅 `current_result_job_id` 非空的记录进入列表 | 原 `_make_paper` 会制造成功导入，不能用于本批空列表；人工样本不创建导入历史或题目关联 | step5 入库/读回；step6 HTTP |
-| 不存在与错误形状：[queries.py](../../../backend/app/services/papers/queries.py) 的 `paper_or_404`；[errors.py](../../../backend/app/utils/errors.py) 的 `error_response` | 资源不存在错误；缺失 `details` 不等于 null，`request_id` 可为 null | 不替服务补字段、不提前生成已批准错误响应 | step6 |
-| PDF：[test_paper_api.py](../../../backend/tests/test_paper_api.py) 的 `test_paper_standard_pdf_streams_only_the_associated_file`；[papers.py](../../../backend/app/api/papers.py) | 文件关联、原始字节、MIME 和下载响应头 | 不搬运 `monkeypatch`、后端 settings 或临时 ORM 文件记录；改用固定 PDF 生成器及隔离 storage | step1 资产；step5 文件准备；step6 下载 |
-| 编辑/冲突：[test_paper_api.py](../../../backend/tests/test_paper_api.py) 的更新和陈旧版本测试；[editing.py](../../../backend/app/services/papers/editing.py) | PATCH 字段名为 `version`，编辑后版本递增；陈旧版本被拒绝并再读取验证标题/版本未变 | 不复用 Python 会话对象；固定为 before → patch → read → conflict → unchanged 工作流，每个独立用例先恢复样本 | step4 机制；step6 真实工作流 |
+| 共用客户端：[conftest.py](../../../backend/tests/conftest.py) 的 `client` / `unauthenticated_client` | 请求路径、业务断言；匿名请求应被拒绝 | `ASGITransport` 在进程内调用 app，数据库会话被覆盖；`client` 还覆盖管理员身份。不能只改 base_url，必须换成真实 HTTP、已提交的隔离样本与专用 JWT | 格式/安全实现 JWT；隔离环境准备样本；Python 验收实测 |
+| 健康：[main.py](../../../backend/app/main.py) 的 `health_check` | 无身份健康请求及状态字段 | 不导入 FastAPI/app；本地 `serve` 不冒充此入口 | Python 验收 |
+| 鉴权：[dependencies.py](../../../backend/app/api/dependencies.py)、[security.py](../../../backend/app/utils/security.py) | 缺失 / 过期身份、普通用户访问管理员入口的错误；保留业务错误码与已声明的消息 | 只在用例中声明 `none` / `expired` / `user` / `admin`，不固化令牌，不覆盖身份，不使用 `AUTH_BYPASS_FOR_TEST` | 格式/安全单测；Python 验收真实 401/403 |
+| 详情与空值：[test_paper_api.py](../../../backend/tests/test_paper_api.py) 的详情/来源测试；[queries.py](../../../backend/app/services/papers/queries.py) 的 `serialize_paper` | 标题、ID、版本、来源与 null 的业务含义 | 不搬运 ORM 对象、随机 UUID 或 `_make_paper` 创建的导入历史；改用固定 P1/P2 样本 | Python 验收 |
+| 空列表：[papers.py](../../../backend/app/api/papers.py) 与 [queries.py](../../../backend/app/services/papers/queries.py) 的 `list_papers` | 分页默认值；仅 `current_result_job_id` 非空的记录进入列表 | 原 `_make_paper` 会制造成功导入，不能用于本批空列表；人工样本不创建导入历史或题目关联 | 隔离环境入库/读回；Python 验收 HTTP |
+| 不存在与错误形状：[queries.py](../../../backend/app/services/papers/queries.py) 的 `paper_or_404`；[errors.py](../../../backend/app/utils/errors.py) 的 `error_response` | 资源不存在错误；缺失 `details` 不等于 null，`request_id` 可为 null | 不替服务补字段、不提前生成已批准错误响应 | Python 验收 |
+| PDF：[test_paper_api.py](../../../backend/tests/test_paper_api.py) 的 `test_paper_standard_pdf_streams_only_the_associated_file`；[papers.py](../../../backend/app/api/papers.py) | 文件关联、原始字节、MIME 和下载响应头 | 不搬运 `monkeypatch`、后端 settings 或临时 ORM 文件记录；改用固定 PDF 生成器及隔离 storage | 测试先行资产；隔离环境文件准备；Python 验收下载 |
+| 编辑/冲突：[test_paper_api.py](../../../backend/tests/test_paper_api.py) 的更新和陈旧版本测试；[editing.py](../../../backend/app/services/papers/editing.py) | PATCH 字段名为 `version`，编辑后版本递增；陈旧版本被拒绝并再读取验证标题/版本未变 | 不复用 Python 会话对象；固定为 before → patch → read → conflict → unchanged 工作流，每个独立用例先恢复样本 | 工作流/基线机制；Python 验收真实工作流 |
 
 ## 保留但不移入首批的测试
 
@@ -45,4 +45,4 @@
 | `test_runtime.py` | 0600 控制文件、无链接目录/锁、非阻塞互斥、PID 启动身份 | 跨主机锁或真实 Docker 生命周期 |
 | `test_environment.py` | 内存 Docker 替身验证 project/资源 ID/双标签、重置顺序、失败无票据、active/abandon/destroy 拦截 | 实际 Compose 配置、镜像构建、数据库迁移、真实资源清理 |
 
-step5 静态与模拟检查的最终结果见[隔离环境实施记录](../../../docs/delivery/reports/2026-09-28-双实现HTTP契约隔离环境实施记录.md)。step4 的 185 项与评审修复见[工作流与基线实施记录](../../../docs/delivery/reports/2026-09-28-双实现HTTP契约工作流与基线实施记录.md)；不使用 `skip` / `expectedFailure` 掩盖缺失实现。本地回环和模拟 Docker 不算业务或真实资源验收。
+隔离环境的静态与模拟检查、工作流/基线的评审修复，以及全量测试的现行计数统一见[现阶段收尾与隔离验收](../../../docs/delivery/reports/2026-10-08-Java现阶段收尾与隔离验收.md) §6–§7；不使用 `skip` / `expectedFailure` 掩盖缺失实现。本地回环和模拟 Docker 不算业务或真实资源验收。

@@ -1,20 +1,20 @@
 # 双实现 HTTP 契约工具实施计划
 
-> **执行说明**：本文已由单份长计划改为分批总览；具体步骤分别在下方六份计划中维护。每次只选定一批或其中一个可独立验收任务，完成后可停止，不要求一次会话完成全部。实施前确认执行范围/方式；不自动提交。
+> **执行说明**：本文是该工具实施与规范的**单份现行总览**。历史上按 step1–step6 分批推进，六份分批计划与其过程报告已并入本文，不再单列；后续每次只选定一个可独立验收的任务，完成后可停止。实施前确认执行范围/方式；不自动提交。
 
-**Goal / 目标：** 交付可长期使用的 HTTP 契约对比工具、安全隔离的验收环境，以及不调用外部服务的首批真实 Python 接口验收，供后续 Java 实现复用。
+**Goal / 目标：** 交付可长期使用的 HTTP 契约对比工具、安全隔离的验收环境，以及不调用外部服务的真实 Python 接口验收，供 Java 实现复用。
 
-**Architecture / 架构：** 先交付标准库测试夹具、固定样本、用例和测试 CI，再分批实现 HTTP 核心及独立环境编排器。核心负责格式、JWT、有限 HTTP、断言、比较、工作流和安全报告；外部 Compose 编排器负责逐用例恢复 PostgreSQL/Redis/storage 并生成环境证据。共同契约和审阅后的基线是标准，Java 未实现时明确只验证 Python 范围。
+**Architecture / 架构：** 标准库测试夹具、固定样本、用例和测试 CI 先行；HTTP 核心负责格式、JWT、有限 HTTP、断言、比较、工作流和安全报告；外部 Compose 编排器负责逐用例恢复 PostgreSQL/Redis/storage 并生成环境证据。共同契约和审阅后的基线是标准，Java 未实现时明确只验证 Python 范围。
 
 **Tech Stack / 技术栈：** Python 3.11+、`unittest`、`decimal`、`http.client`、HS256、Docker Compose；复用仓库 `backend/Dockerfile`、Python 依赖锁、Alembic，以及 `pgvector/pgvector:pg16`、`redis:7`。本计划不选定 JDK 或实现 Spring/gRPC。
 
 **Spec / 设计依据：** [HTTP 契约对比工具设计](../../specs/2026-09-27-Java迁移HTTP录制对比工具设计.md)（2026-09-28 修订）；上游范围见[双实现建设与维护总计划](../2026-09-23-Java后端迁移计划.md)第 3、7、8 节。
 
-**日期：** 2026-09-28。**状态（2026-10-04 更新）：** 第 1–6 批工具代码、真实 Python record/selfcheck、反例检出、人工批准与 approved compare 已完成；compare 为 9 PASS＋1 PASS_WITH_EXCEPTION，隔离环境已销毁。工具 unittest 最新读回 472 项通过；远端 CI 未验收。后续 Java 侧已按批准基线逐 case compare（`stage1-read-v1`/`stage1-rpc-v2`/`stage2-query-v1`，见 [S1-06 报告](../../reports/2026-10-04-S1-06阶段1门槛与交接验证.md)、[S2-01 报告](../../reports/2026-10-04-S2-01题目与试卷关联读验证.md)），但仍非双实现验收。完整证据见[阶段 0 实施记录](../../reports/2026-09-29-阶段0清单与契约套件编排实施记录.md)；整个阶段 0 的 JPA 类型映射等缺口仍待补齐，不因工具闭环通过而放行。
+**日期：** 2026-09-28。**状态（2026-10-08 更新）：** 工具代码、真实 Python record/selfcheck、反例检出、人工批准与 approved compare 均已完成；Python 冒烟范围 compare 为 9 PASS＋1 PASS_WITH_EXCEPTION，隔离环境已销毁。后续 Java 侧已按批准基线逐 case compare，但仍非双实现验收。工具测试的**现行计数与源码证据统一见[现阶段收尾与隔离验收](../../reports/2026-10-08-Java现阶段收尾与隔离验收.md) §6–§7**，本文只引用、不重复过程计数。整个阶段 0 的 JPA 类型映射等缺口仍待补齐，不因工具闭环通过而放行。
 
 ## Global Constraints / 全局约束
 
-以下要求继承设计；各批只按用户批准范围实施，代码示例不代表已经运行或验收通过。
+以下要求继承设计；各任务只按用户批准范围实施，代码示例不代表已经运行或验收通过。
 
 - “Python 3.11+，只使用标准库；不导入后端业务模块或数据库驱动”——适用于 HTTP 核心及其自测。容器内的环境准备使用后端锁中已有的 `psycopg2`，不算给核心增加依赖。
 - “不使用 `AUTH_BYPASS_FOR_TEST`”——测试部署显式设置 `AUTH_BYPASS_FOR_TEST=0`，HS256 密钥不少于 32 字节，只使用新生成的测试凭据。
@@ -30,10 +30,9 @@
 
 ## Review Focus / 独立测试计划
 
-测试优先级、复用边界、五个重点失败场景和测试文件归属统一见[测试先行计划](step1-测试先行/README.md)。第 1 批先使测试资产可独立运行并接入 CI；第 2–6 批各自先写失败测试再实现，不能把全部测试延后，也不提前提交整套无法导入的红灯测试。
-资产检查、工具机制测试、真实 Python 验收与 Java 验收是不同证据等级，分别记录；step5 的模拟资源测试不能代替 Docker/数据库/业务 HTTP 运行。
+测试优先级、复用边界、五个重点失败场景和测试文件归属统一见[测试复用清单](../../../../tools/migration_parity/tests/README.md)。资产检查、工具机制测试、真实 Python 验收与 Java 验收是不同证据等级，分别记录；模拟资源测试不能代替 Docker/数据库/业务 HTTP 运行。新增实现必须先写失败测试再实现，不提前提交整套无法导入的红灯测试。
 
----
+五个重点失败场景：秘密泄露（格式/安全与工作流基线）、慢响应/重定向/重复 POST（请求与比较）、错误或重用环境票据（工作流与基线）、动态 ID/必达检查点（工作流与基线）、误操作日常资源（隔离环境）。它们不能因资产测试通过而登记为已验证。
 
 ## 1. 本计划的独立交付范围
 
@@ -46,21 +45,6 @@
 | 标准库工具自测与本地可控 HTTP 服务；显式授权后的真实 Python 冒烟 | 用本地模拟服务冒充第二套 Java 实现，或声明整个阶段 0 已完成 |
 
 后续独立计划按依赖编制：Java/gRPC 最小基座 → A/B 业务切片 → C 任务与共享资源 → R 完整接入与模式切换。本计划的固定格式、报告和环境边界供这些计划消费；原总计划仍是范围唯一事实源。
-
-### 1.1 六批执行顺序与停止点
-
-| 顺序 | 独立计划 | 本批交付 / 可停止的位置 | 前置 |
-|---|---|---|---|
-| 1（已完成） | [测试先行](step1-测试先行/README.md) | Python 测试复用清单、独立夹具、固定 PDF/数据、十个用例、标准库 CI 步骤；本地资产检查通过，无业务服务依赖 | 无工具实现前置 |
-| 2（已实现） | [格式与安全](step2-格式与安全/README.md) | 严格 schema/公共类型/help/JWT/安全输出；本地工具测试通过，不代表 HTTP 执行或真实鉴权验收 | 第 1 批 |
-| 3（已实现） | [请求与比较](step3-请求与比较/README.md) | 有界 HTTP/上传、四种比较模式与独立断言；本地回环与内存响应检查通过，CLI 衔接由第 4 批完成 | 第 1–2 批 |
-| 4（已实现） | [工作流与基线](step4-工作流与基线/README.md) | 动态变量/轮询/票据/候选与单用例 CLI；仅工具级闭环，单次评审缺陷已修复并回归 | 第 1–3 批 |
-| 5（代码与 Python 隔离准备已验证） | [隔离环境](step5-隔离环境/README.md) | 专属 Compose/样本入库/读回/逐用例恢复/执行期保护；真实执行证据见实施记录 | 第 1–4 批 |
-| 6 | [Python 验收](step6-Python验收/README.md) | 套件编排、十个真实用例、重复性、基线审阅与 compare | 第 1–5 批；实测需环境验收通过 |
-
-第 1 批内部也可按 T1（夹具）、T2（样本）、T3（用例与 CI）分别交付。后续批次通常包含两个原任务；每个任务都有自己的红绿测试与停止点，不按文档页数要求一次完成。
-
-第一轮真实 Python 验收仍在第 6 批：测试用例已优先准备，不代表在隔离环境出现前就访问日常数据库。第 5 批缺运行授权时可先完成单测/静态检查，但真实恢复不得登记通过。
 
 ## 2. 已核实的代码事实
 
@@ -79,26 +63,26 @@
 
 ## 3. 文件结构与职责
 
-下表区分各文件的首次创建批次：第 1–6 批代码已创建（CI 为第 1 批修改项）；第 5–6 批的真实资源验收已按授权完成，见状态行。详细文件列表在各批次正文维护。
+下表为工具代码的现行文件结构（未写全路径者位于 `tools/migration_parity/`）。各文件在其引入任务完成红绿闭环后即长期维护；不再按“首次创建批次”分栏。
 
-| 文件（未写全路径者位于 `tools/migration_parity/`） | 单一职责 | 首次创建批次 |
-|---|---|---|
-| `tools/__init__.py`、`__init__.py`、`tests/__init__.py`、`fixtures/__init__.py` | 标准库测试包 | 1 |
-| `tests/support.py`、`tests/test_support.py`、`tests/README.md` | 独立夹具与复用/测试清单 | 1 |
-| `fixtures/build_pdf.py`、`fixtures/papers.json`、`tests/test_seed.py` | 确定性样本；第 5 批已扩充参数化 SQL/读回测试 | 1 |
-| `requests/python-smoke.json`、`requests/scopes.json`、`tests/test_cases.py` | 十个首批用例/范围；第 2 批增加严格 schema 测试 | 1 |
-| `.github/workflows/ci.yml` | 标准库测试自动发现步骤，不新增 Docker 验收作业 | 1 |
-| `model.py`、`format.py`、`case.schema.json` | 公共类型、严格 JSON/用例格式 | 2 |
-| `parity.py`、`cli.py` | 入口/help；第 4 批接通单用例执行 | 2 |
-| `security.py` | HS256、秘密登记、安全输出 | 2 |
-| `transport.py`、`compare.py` | 有界同源 HTTP 与精确断言/比较 | 3 |
-| `workflow.py`、`evidence.py`、`records.py` | 工作流、票据、候选/基线；第 5 批已补执行期互斥 | 4 |
-| `recordings/approved/README.md` | 人工基线审阅规则，不自动生成批准结果 | 4 |
-| `environment.py`、`prepare_environment.sh`、`compose.parity.yml`、`env_seed.py` | 独立资源编排、参数化入库和实际读回 | 5 |
-| `runtime.py`、`tests/test_runtime.py` | 共享锁、控制文件与执行期进程身份 | 5 |
-| `suite.py`、`run_suite.sh` | 逐用例准备/执行与范围汇总 | 6 |
-| `tests/test_format.py`、`test_security.py`、`test_http.py`、`test_compare.py`、`test_workflow.py`、`test_records.py`、`test_cli.py`、`test_environment.py`、`test_suite.py` | 各模块先测试后实现，不预建依赖缺失的整套红灯测试 | 2–6，见独立测试清单 |
-| `README.md` | 随对应批次更新能力、命令、限制和未完成项 | 1 起滚动维护 |
+| 文件 | 单一职责 |
+|---|---|
+| `tools/__init__.py`、`__init__.py`、`tests/__init__.py`、`fixtures/__init__.py` | 标准库测试包 |
+| `tests/support.py`、`tests/test_support.py`、`tests/README.md` | 独立夹具与复用/测试清单 |
+| `fixtures/build_pdf.py`、`fixtures/papers.json`、`tests/test_seed.py` | 确定性样本；扩充参数化 SQL/读回测试 |
+| `requests/python-smoke.json`、`requests/scopes.json`、`tests/test_cases.py` | 十个首批用例/范围；严格 schema 测试 |
+| `.github/workflows/ci.yml` | 标准库测试自动发现步骤，不新增 Docker 验收作业 |
+| `model.py`、`format.py`、`case.schema.json` | 公共类型、严格 JSON/用例格式 |
+| `parity.py`、`cli.py` | 入口/help；单用例执行 |
+| `security.py` | HS256、秘密登记、安全输出 |
+| `transport.py`、`compare.py` | 有界同源 HTTP 与精确断言/比较 |
+| `workflow.py`、`evidence.py`、`records.py` | 工作流、票据、候选/基线；含执行期互斥 |
+| `recordings/approved/README.md` | 人工基线审阅规则，不自动生成批准结果 |
+| `environment.py`、`prepare_environment.sh`、`compose.parity.yml`、`env_seed.py` | 独立资源编排、参数化入库和实际读回 |
+| `runtime.py`、`tests/test_runtime.py` | 共享锁、控制文件与执行期进程身份 |
+| `suite.py`、`run_suite.sh` | 逐用例准备/执行与范围汇总 |
+| `tests/test_format.py`、`test_security.py`、`test_http.py`、`test_compare.py`、`test_workflow.py`、`test_records.py`、`test_cli.py`、`test_environment.py`、`test_suite.py` | 各模块先测试后实现，不预建依赖缺失的整套红灯测试 |
+| `README.md` | 随实现更新能力、命令、限制和未完成项 |
 
 不修改 `backend/app/`、原 Compose、Dockerfile、模型、Alembic、前端或已有服务脚本。生成的测试 PDF/证据落在环境 scratch；approved 只在审阅后提交。
 
@@ -106,7 +90,7 @@
 
 ### 4.1 类型与函数
 
-公共接口的参数名和返回类型以下表为准；各分批计划引用本节，不再复制另一份签名定义。第 1–6 批代码已实现，单用例 CLI 已接通；接口变更不得让邻接批次猜测或自行改名。
+公共接口的参数名和返回类型以下表为准；实现不得让邻接模块猜测或自行改名。
 
 | 文件 | 接口 |
 |---|---|
@@ -125,7 +109,7 @@
 | `env_seed.py` | `seed(connection, storage: Path, fixture: dict) -> dict`；`readback(connection, storage: Path, fixture: dict) -> dict`；`main(argv: list[str] | None = None) -> int` |
 | `suite.py` | `summarize(scope: dict, reports: list[dict]) -> tuple[dict,int]`；`run_scope(scope: dict, *, prepare: Callable, run: Callable) -> tuple[dict,int]`；`main(argv: list[str] | None = None) -> int` |
 
-`HttpResponse` 不包含 Authorization。`Issue` 在内存里可含待比较业务值，但不得直接 `print`、`repr` 或写文件，必须经过任务 2 的安全出口。`execute_case` 返回包含 responses 列表、observations 列表、issues 列表、variables 字典的对象；基线只比较步骤的最终响应，轮询观测另存为证据。
+`HttpResponse` 不包含 Authorization。`Issue` 在内存里可含待比较业务值，但不得直接 `print`、`repr` 或写文件，必须经过安全出口。`execute_case` 返回包含 responses 列表、observations 列表、issues 列表、variables 字典的对象；基线只比较步骤的最终响应，轮询观测另存为证据。
 
 ### 4.2 格式版本 1
 
@@ -154,7 +138,7 @@
 - 用例/环境/基线 JSON 最大 4 MiB，最大嵌套 64 层；数字字面量最多 128 字符、指数绝对值最多 64，拒绝重复 JSON 键、NaN/Infinity 和非 UTF-8。
 - HTTP 请求体/响应体默认各 8 MiB；每请求绝对 deadline 10 秒；轮询每步默认由用例显式声明，上限 120 秒、间隔至少 10 ms。后续大文件业务用例扩限须显式修改用例/环境限制。
 - diff 每用例最多显示 100 处，另记完整计数及 `truncated=true`；达到展示上限仍是失败，不默默丢弃剩余错误。
-- 开始任一实施任务前，在仓库根目录初始化解释器与临时目录，再运行该批次指定的测试：
+- 开始任一实施任务前，在仓库根目录初始化解释器与临时目录，再运行指定测试：
 
 ```bash
 PY="$("$HOME/.local/bin/penv" --path)"
@@ -162,39 +146,31 @@ export TMPDIR="$PI_SCRATCH_DIR"
 "$PY" -S -m unittest discover -s tools/migration_parity/tests -t . -v
 ```
 
-`-S` 证明核心/自测不依赖 site-packages；第 1 批的纯资产检查不需要后续模块存在。CI 使用已有 setup-python 的 Python 3.14，标准库步骤在第 1 批加入，随后自动发现新增测试；不在宿主安装依赖或创建 venv。
+`-S` 证明核心/自测不依赖 site-packages。CI 使用已有 setup-python 的 Python 3.14，标准库步骤自动发现新增测试；不在宿主安装依赖或创建 venv。
 
-## 5. 原任务到新批次的对照
+## 5. 数据源注册与 fixtures（依实际源码）
 
-不再在本总览维护逐步代码；以下对照确保拆分没有删除工作或制造两份事实源。
+工具的环境准备对 **fixture 集**与 **suite 文件**做闭集登记，未登记即拒绝；登记口径以 `environment.py` / `java_environment.py` 的当前源码为准：
 
-| 原任务 | 新位置与变化 |
-|---|---|
-| Task 1 格式/包入口 | 包与测试夹具前移到第 1 批 T1；格式/类型/help 在第 2 批 Task 1 |
-| Task 2 JWT/安全 | 第 2 批 Task 2 |
-| Task 3 HTTP | serve 前移到第 1 批 T1；执行器在第 3 批 Task 3 |
-| Task 4 断言/比较 | 第 3 批 Task 4 |
-| Task 5 工作流 | 第 4 批 Task 5 |
-| Task 6 票据/基线/CLI | 第 4 批 Task 6；实际环境与执行期保护仍在第 5 批 |
-| Task 7 Compose | 第 5 批 Task 7 |
-| Task 8 样本/读回/恢复 | PDF 与数据定义前移到第 1 批 T2；入库/读回/恢复在第 5 批 Task 8 |
-| Task 9 首批用例 | 准备前移到第 1 批 T3；严格 schema 在第 2 批；真实执行并入第 6 批 |
-| Task 10 套件/CI/验收 | CI 前移到第 1 批 T3；套件、录制、审阅、比较在第 6 批 Task 10 |
+- `SEED_PROFILES` 为受支持的非默认 fixture 集白名单（`papers-read-v2`、`stage1-rpc-v1`、`questions-v1`、`stage2-edit-v1`、`stage2-policy-v1`、`stage2-assets-v1`、`stage2-delete-v1`、`stage2-zjw-review-v1`、`stage2-review-read-v1`、`stage2-review-quarantine-v1`、`stage2-review-unbound-v1`、`stage2-review-write-v1`）；默认集仍是 `papers-v1`（`fixtures/papers.json`）。
+- `REGISTERED_SUITES` 为“fixture 集 → 允许的 suite 文件”的逐字节等价映射，例如 `papers-read-v2` 只接受 `stage1-read.json`，`stage1-rpc-v1` 接受 `stage1-rpc.json`／`stage1-rpc-v2.json`／`stage1-rpc-v3.json`（同一前态的新契约版本并列登记），`questions-v1` 接受 `stage2-query.json`。同一前态的新契约版本并列登记，未登记 suite 仍拒绝。
+- `dependency_profile` 固定为 `none-v1`；`requests/scopes.json` 的 15 个 scope 仍**全部** `targets=["python"]`、`claims_full_dual=false`。
+- 工具侧 IT runner（`test_environment` 的 `test_env_policy`）维护 `FIXTURES`（每个 IT 类对应唯一固定夹具）与 `PROFILE_OF_FIXTURE`（夹具所属 `backend-tests` / `rpc-tests` profile），错配在改动任何前态前拒绝。
 
 ## 6. 设计覆盖与整体完成条件
 
-| 设计要求 | 承接批次 / 证据 |
+| 设计要求 | 承接模块 / 证据 |
 |---|---|
-| §1–3 共同契约、独立断言、record/compare/selfcheck、审阅 | 1/3/4/6；selfcheck 只证明选定条件下可重复 |
-| §4 分类/schema/写入/上传/动态变量 | 1/2/3/4；dual 与 delegated_python 分开 |
-| §5 类型/空值/数组/文本/数字/时间/二进制/例外 | 3；具体差异路径的正反例 |
-| §6 隔离、逐用例恢复、真实 schema/样本指纹 | 5/6；不采用日常 Compose/配置 |
-| §7 HS256/专用凭据/落盘前脱敏/同源 | 2/3/4；未知异常也不回显秘密 |
-| §8 异步观测/必达检查点/动态 ID/写后状态 | 4；真实 C/R 用例随后续业务计划补齐 |
-| §9 覆盖边界 | 1/6；python-smoke-v1 不等于全量 A/B/C/R |
-| §10 报告/退出码 | 4/6；missing/skip/environment error 不算成功 |
-| §11 交付物与衔接 | 1–6；Java/gRPC 另行 spec → plan，不混入本子项目 |
-| §12 正反例/安全/恢复/审批 | 各批单测 + 授权后的 Python 隔离实测 |
+| §1–3 共同契约、独立断言、record/compare/selfcheck、审阅 | 格式/安全、请求/比较、工作流/基线、套件；selfcheck 只证明选定条件下可重复 |
+| §4 分类/schema/写入/上传/动态变量 | 格式、请求/比较、工作流；dual 与 delegated_python 分开 |
+| §5 类型/空值/数组/文本/数字/时间/二进制/例外 | 比较器；具体差异路径的正反例 |
+| §6 隔离、逐用例恢复、真实 schema/样本指纹 | 隔离环境、套件；不采用日常 Compose/配置 |
+| §7 HS256/专用凭据/落盘前脱敏/同源 | 安全、请求/比较、工作流；未知异常也不回显秘密 |
+| §8 异步观测/必达检查点/动态 ID/写后状态 | 工作流；真实 C/R 用例随后续业务计划补齐 |
+| §9 覆盖边界 | 用例/范围；`python-smoke-v1` 不等于全量 A/B/C/R |
+| §10 报告/退出码 | 工作流/基线、套件；missing/skip/environment error 不算成功 |
+| §11 交付物与衔接 | 各模块；Java/gRPC 另行 spec → plan，不混入本子项目 |
+| §12 正反例/安全/恢复/审批 | 各模块单测 + 授权后的 Python 隔离实测 |
 
 整体完成须同时满足：
 
@@ -204,10 +180,11 @@ export TMPDIR="$PI_SCRATCH_DIR"
 4. 十个真实 Python case 从相同样本重复运行，JWT、版本冲突和文件断言生效。
 5. 基线审阅后才能 approved；Java、全量 C/R、模式切换不属于本次完成声明。
 
-## 7. 分批交接与恢复
+## 7. 历史批准边界与恢复
 
-- **第 1–6 批工具与 Python 基线闭环已完成**。真实 record/selfcheck、人工审批、compare 与资源销毁均有执行证据；仅限 `python-smoke-v1`。
-- 每次结束记录已完成任务、实际测试命令/结果、未完成项与下一批入口；跨会话先读本总览和当前批次，不重读全部分批计划。
-- 模块接口改动更新本总览对应签名和受影响批次，不另建“最新版”；业务目标变化才回到 spec 确认，不因机械拆分重复写 spec。
-- 真实环境运行与基线审批分别有停点；缺授权/待审批时保留准确状态，不造成功证据。
-- 正式 approved 基线已保存；Java/C/R/模式切换未验收，阶段 0 的其他验证要求未因工具通过而豁免。本轮未暂存或 git commit。
+- **工具与 Python 基线闭环已完成**。真实 record/selfcheck、人工审批、compare 与资源销毁均有执行证据；仅限 `python-smoke-v1`。
+- **基线必须人工批准**：`record` 写出的候选 `approval=null`；`compare` 只接受人工 `approved`。执行者不得自行批准新基线。已发布基线与各批审批范围见[人工批准目录](../../../../tools/migration_parity/recordings/approved/README.md)。
+- **发布 ≠ 现行 compare 通过**：已发布基线钉在 `0037_model_usage_cost`，仓库现行 Alembic head 是 `0038_import_batch_items`；`fingerprints` 逐字段严格比对且与 target 无关，故任一侧在当前 head 上仍过不了，需另行重录并**重新人工批准**。
+- **历史批准不可回溯改写**：`stage1-rpc-v1/v2` 保留为历史，由 `stage1-rpc-v3` 取代，不再发布；不把旧基线直接改写为新行为。
+- **恢复口径**：跨会话先读本总览与[工具说明](../../../../tools/migration_parity/README.md)，不重读已并入的历史步骤；模块接口改动更新 §4 对应签名，不另建“最新版”；业务目标变化才回到 spec 确认。
+- 正式 approved 基线已保存；Java/C/R/模式切换未验收，阶段 0 的其他验证要求未因工具通过而豁免。本工具是独立工程，长期保留其设计与规范，不因迁移结束而删除。

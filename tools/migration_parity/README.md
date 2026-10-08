@@ -1,15 +1,11 @@
 # Java/Python HTTP 契约工具
 
-已实现 step1–6 工具代码与套件编排。**2026-09-29 完成真实隔离环境构建、迁移、样本恢复、10 用例 record/selfcheck 与反例检出；用户批准全部候选（含 `$.updated_at` 动态时间规则）后，正式基线已保存，compare 为 9 PASS＋1 PASS_WITH_EXCEPTION，退出码 0，隔离环境已销毁。**目录沿用 `migration_parity` 历史名称，目标是长期维护两套后端的共同契约，不是替换 Python；Java 侧 HTTP 契约对照（compare）与模式切换尚未验收（截至 2026-10-08 仍成立：迁移工作树 `feat/java-dual-backend` 收尾起点为 `a286e331`（dirty），正式切换未执行）。Java 侧的隔离集成矩阵已在冻结版本上整矩阵复跑全绿（见[现阶段收尾与隔离验收](../../docs/delivery/reports/2026-10-08-Java现阶段收尾与隔离验收.md)），但那是 `test_environment.py` 的 IT runner，不是本工具的 HTTP compare。
+工具代码、套件编排与真实 Python 冒烟验收均已交付。**2026-09-29 完成真实隔离环境构建、迁移、样本恢复、10 用例 record/selfcheck 与反例检出；用户批准全部候选（含 `$.updated_at` 动态时间规则）后，正式基线已保存，compare 为 9 PASS＋1 PASS_WITH_EXCEPTION，退出码 0，隔离环境已销毁。**目录沿用 `migration_parity` 历史名称，目标是长期维护两套后端的共同契约，不是替换 Python；Java 侧 HTTP 契约对照（compare）与模式切换尚未验收（截至 2026-10-08 仍成立：迁移工作树 `feat/java-dual-backend` 收尾起点为 `a286e331`（dirty），正式切换未执行）。Java 侧的隔离集成矩阵已在冻结版本上整矩阵复跑全绿（见[现阶段收尾与隔离验收](../../docs/delivery/reports/2026-10-08-Java现阶段收尾与隔离验收.md)），但那是 `test_environment.py` 的 IT runner，不是本工具的 HTTP compare。
 
 - [实施总览](../../docs/delivery/plans/2026-09-28-双实现HTTP契约工具实施计划/README.md)
-- [step1 测试先行计划](../../docs/delivery/plans/2026-09-28-双实现HTTP契约工具实施计划/step1-测试先行/README.md)
-- [step2 格式与安全计划](../../docs/delivery/plans/2026-09-28-双实现HTTP契约工具实施计划/step2-格式与安全/README.md)
-- [step3 请求与比较计划](../../docs/delivery/plans/2026-09-28-双实现HTTP契约工具实施计划/step3-请求与比较/README.md)
-- [step4 工作流与基线计划](../../docs/delivery/plans/2026-09-28-双实现HTTP契约工具实施计划/step4-工作流与基线/README.md)
-- [step5 隔离环境计划](../../docs/delivery/plans/2026-09-28-双实现HTTP契约工具实施计划/step5-隔离环境/README.md)
 - [设计依据](../../docs/delivery/specs/2026-09-27-Java迁移HTTP录制对比工具设计.md)
 - [测试复用清单](tests/README.md)
+- [人工批准基线](recordings/approved/README.md)
 
 ## 已实现
 
@@ -28,7 +24,7 @@
 - `compare.py`：路径选择、独立业务断言、四种快照模式、精确递归差异、逐字段例外及路径命中计数。
 - `workflow.py`：类型保持的变量解析、capture/alias、显式写读链与有界状态轮询；先独立断言再生成快照。
 - `evidence.py`、`runtime.py`：同目录有界 JSON、指纹/角色/有效期/准备号核对、排它 `.used` 消费；共享锁和带进程启动身份的 `.active` 阻止执行期重置，完成后保留消费记录。
-- `records.py`：安全排它候选写入、approved/candidate 校验、逐步骤比较；[人工批准目录](recordings/approved/README.md)截至 2026-10-08 实际含 61 份已批准基线（顶层 10 份 `0035`，其余 51 份分属 `0036_question_figure_role` 及 `stage1-*`／`stage2-*` 版本目录）及审批依据。
+- `records.py`：安全排它候选写入、approved/candidate 校验、逐步骤比较；[人工批准目录](recordings/approved/README.md)的现行份数与逐档分布见[现阶段收尾与隔离验收](../../docs/delivery/reports/2026-10-08-Java现阶段收尾与隔离验收.md) §1，本文不重复计数。
 - `environment.py`、`compose.parity.yml`、`prepare_environment.sh`：独立 Compose、随机 project/环境 ID、0600 专用凭据文件、完整资源 ID 与双标签核验；支持逐用例恢复、读回证据和五分钟一次性票据。默认 Python runtime 仍不接受 Java；Java 使用显式 `init --target java` 的独立 v2 runtime，见下方 S1-02.5。
 - `suite.py`、`run_suite.sh`：从固定 `requests/scopes.json` 装载范围，先核验目标/用例/基线，再按 target×case 逐次 prepare→单用例 CLI；仅向子进程注入 `runtime.env` 中的专用 JWT 键，记录独立的候选、报告和范围汇总；缺失/重复/额外 pair、SKIP、能力覆盖不足均退出 2，DIFF 退出 1，全部通过退出 0。`claims_full_dual` 恒为 false。
 
@@ -88,6 +84,7 @@ cmp "$PI_SCRATCH_DIR/case.schema.json" tools/migration_parity/case.schema.json
 - `checked_url(origin, path, query)` 只接受 `http/https`、`127.0.0.1` 或 `[::1]`、显式端口；origin 不带尾斜线、userinfo、query 或 fragment，path 限于 `/api/v1`。不接受任意域名。
 - `send(..., headers=..., fixture_root=..., limits=...)` 的可信 `headers` 可携带 Authorization；用例头不能覆盖控制头。存在 body 时 Content-Type/Content-Length 由传输层生成，调用方不要重复声明 Content-Type。
 - query/form/multipart 的字符串原样保留，数字/布尔/null 使用规范 JSON 文本，数组按顺序重复键。multipart 使用固定边界，内容与边界冲突时拒绝；文件必须在 fixture_root 内且为常规文件，超限在发送前失败。
+- **传输加固（2026-09-28 step3 只读评审的四类修复，逐条保留）**：① fixture 以根目录描述符为锚**逐层 no-follow** 打开，末级以 `O_NONBLOCK` 打开后立即 `fstat` 并要求常规文件——根目录/祖先目录替换、子路径符号链接与「文件被换成 FIFO」都在发送前拒绝（FIFO 不等待写端），平台缺少必要安全标志时明确失败而不退回不安全读取；② HTTPS 在 SSL context 创建后以及 TCP/TLS 阶段之间**重算剩余预算**，并在握手前绑定真实 socket，预算耗尽后不再启动任何网络阶段；③ 预检的编码/非法输入、巨大 timeout 与文件 I/O 故障统一转换为稳定错误码；④ **部分建连失败在异常出口关闭局部连接**，避免 fd 泄漏。
 - `check_expect(response, expect, variables)` 不接受比较例外：状态、显式响应头、文件哈希/长度、json_paths 和 assertions 独立检查。`status_only` 也不能代替这一步；`load_suite` 只允许其用于有局限说明且指定错误码的错误响应。
 - `select_path` 只支持 `$`、`.field`、`[index]`、`[*]`；通配仅针对数组。缺失返回空列表，null 是实际匹配。非标字段名在差异路径中以带引号形式展示，不扩展输入路径语法。
 - `snapshot` 保留 `status/headers/body`，只选指定响应头（名称不区分大小写）；JSON 用精确 Decimal，text 严格 UTF-8 且不 trim，bytes 保存 SHA256/长度，status_only 的 value 为 null。
@@ -102,7 +99,7 @@ cmp "$PI_SCRATCH_DIR/case.schema.json" tools/migration_parity/case.schema.json
 - capture 必须唯一命中并通过类型检查；alias 先验证实际 UUID 与捕获对象一致，再仅在声明路径替换为 `{"logical_id":"变量名"}`。失败即停止后续步骤，不会用 alias 掩盖错误对象。
 - 轮询逐次检查状态码与状态路径，允许快速状态未采到；声明的 required 必须观察到。未知状态、倒退、缺必达点及超时为 DIFF；连接/读取错误为 ERROR，保留错误前已完成步骤计数与轮询观测。完整断言与 capture 只在 until 终态执行；所有中间响应先扫描秘密。确认动作必须是显式下一步请求。
 - 环境目录须含票据、同目录 evidence JSON 和 `current-prepare.json`。拒绝符号链接及特殊文件；证据哈希、case/target、准备号、最多 300 秒有效期、build/roles、`auth_bypass=false` 与指纹全部通过后，锁内创建 0600 `.used` 和 `.active`。消费后即使失败也不释放 `.used`，完成时记录 `.completed.json` 并清除 `.active`；异常退出须人工确认 `abandon-case`，不能自动回收。
-- CLI 从 evidence JSON 的 `schema_heads` 与 `fixture_sha256` 构造 expected；`case_sha256` 为规范化单 case 的 canonical JSON SHA256。step5 的容器 readback 读取实际数据库与 PDF 字节，但模拟单测中的证据只验证机制，不能证明真实环境准备成功。
+- CLI 从 evidence JSON 的 `schema_heads` 与 `fixture_sha256` 构造 expected；`case_sha256` 为规范化单 case 的 canonical JSON SHA256。隔离环境的容器 readback 读取实际数据库与 PDF 字节，但模拟单测中的证据只验证机制，不能证明真实环境准备成功。
 - `record` 写全新候选目录，`approval=null`，不覆盖、不自动批准。`compare` 仅接受人工 approved；`selfcheck` 可读 candidate，但 target 必须同侧。两者都核对 case、指纹、规则、limitations 和步骤身份；规则变化不能静默接受。
 - 只读取显式 `PARITY_JWT_SECRET`，不回退 `.env`；受保护请求要求至少 32 字节，匿名 `none` 不强制密钥、不签发令牌，但已配置密钥仍提前登记以防响应回显。报告/候选写前经安全投影，原始响应在 bytes/hash/alias 丢弃内容前扫描；声明为 application/json 或 +json 的响应若无法严格解析，则 JSON_SCAN_FAILED/退出 2，不降级为安全文本。断言或泄露失败不生成候选。
 - 状态出口：PASS/PASS_WITH_EXCEPTION → 0，DIFF → 1，ERROR/SKIP/INCONCLUSIVE 或空结果 → 2。单用例报告恒为 `claims_full_dual=false`，不能据此宣称完整双实现验收。
@@ -149,7 +146,7 @@ tools/migration_parity/prepare_environment.sh status --runtime "$RUN"
 
 ## 验证状态
 
-- 本地工具测试与静态检查的最终数字见[step5 实施记录](../../docs/delivery/reports/2026-09-28-双实现HTTP契约隔离环境实施记录.md)；step4 的 185 项及评审修复见[step4 实施记录](../../docs/delivery/reports/2026-09-28-双实现HTTP契约工作流与基线实施记录.md)。本地模拟不证明真实 Docker、数据库或业务 API。
+- 本地工具测试与静态检查的最终数字、全量测试基线与相关收尾子集统一见[现阶段收尾与隔离验收](../../docs/delivery/reports/2026-10-08-Java现阶段收尾与隔离验收.md) §6–§7；本文只引用、不重复过程计数。本地模拟不证明真实 Docker、数据库或业务 API。
 - **`--baseline` 的两个坑（2026-10-06 实测）**：① 必须是**绝对路径**——
   `load_baseline` 内部按 `path.anchor` 逐段打开目录，相对路径的 anchor 是空串，
   于是任何相对写法都会以 `FILE_ACCESS_ERROR` 失败（README 上面那条示例就是相对路径，实际跑不通）。
@@ -158,14 +155,13 @@ tools/migration_parity/prepare_environment.sh status --runtime "$RUN"
   传 `approved/` 去找 scope 用例同样报 `FILE_ACCESS_ERROR`。
 - 真实隔离环境（2026-09-29）：`record` 与 `selfcheck` 各覆盖 10 个用例，结果均为 9 PASS＋1 PASS_WITH_EXCEPTION（`B-paper-edit-001` 仅声明 `$.updated_at` 动态时间规则）、0 DIFF／ERROR／SKIP；篡改候选后 selfcheck 判 DIFF 并定位到 `$.steps.request.body.value.status`；`prepare-case` 读回 schema head `0035_region_pipeline` 与固定 PDF 字节。原始证据在会话 scratch，环境已 `destroy`。
 - CI：步骤已加入配置，远端 GitHub Actions 尚未运行。
-- 真实 Python HTTP：顶层 `0035_region_pipeline` 10 份人工 approved 保留；`0036_question_figure_role` 的 10 份已审阅候选另行批准并保存在 `recordings/approved/0036_question_figure_role/`。两次隔离 compare 均为 9 PASS＋1 PASS_WITH_EXCEPTION、0 DIFF／ERROR／SKIP／INCONCLUSIVE；`0036` 的逐用例报告均绑定当前 head，见[续验记录](../../docs/delivery/reports/2026-09-29-阶段0版本与JPA隔离验证记录.md)。
-- **基线已发布，但按当前仓库版本 compare 仍不通（2026-10-08 核对）**：`a35a606c`（2026-10-07）按用户「过期了就用最新的」指示发布了 7 个 scope 共 37 份重录基线（`stage2-query-v1` 9、`stage1-read-v1` 3、`stage2-edit-v1` 4、`stage2-review-read-v1` 17、`stage2-review-quarantine-v1` 1、`stage2-review-unbound-v1` 1、`stage1-rpc-v3` 2），全部 `schema_heads=[0037_model_usage_cost]`；`stage1-rpc-v1/v2` 期望已过期（`$.total` 2 对实际 3），保留为历史、由 `stage1-rpc-v3` 取代，不再发布。**这 37 份是发布记录，不等于当前 HEAD 的 Java parity compare 已通过**：仓库现行 Alembic head 已是 `0038_import_batch_items`（`main` 亦为 `0038`），`fingerprints` 逐字段严格比对且与 target 无关，因此这批基线对现行 head 会再次过期；`compare` 仍未在任何一侧跑通。后续若要 compare 通过，须按既有规则重录候选并**重新人工批准**（新基线不得由执行者自行批准）；本轮不重录、不自行批准。
+- 真实 Python HTTP：顶层 `0035_region_pipeline` 10 份人工 approved 保留；`0036_question_figure_role` 的 10 份已审阅候选另行批准并保存在 `recordings/approved/0036_question_figure_role/`。两次隔离 compare 均为 9 PASS＋1 PASS_WITH_EXCEPTION、0 DIFF／ERROR／SKIP／INCONCLUSIVE；各批审批范围见[人工批准目录](recordings/approved/README.md)。
+- **基线已发布，但按当前仓库版本 compare 仍不通（2026-10-08 核对）**：`a35a606c`（2026-10-07）按用户「过期了就用最新的」指示发布了 7 个 scope 重录基线（含 `stage1-rpc-v3`），全部 `schema_heads=[0037_model_usage_cost]`；`stage1-rpc-v1/v2` 期望已过期（`$.total` 2 对实际 3），保留为历史、由 `stage1-rpc-v3` 取代，不再发布。**这批是发布记录，不等于当前 HEAD 的 Java parity compare 已通过**：仓库现行 Alembic head 已是 `0038_import_batch_items`，`fingerprints` 逐字段严格比对且与 target 无关，因此这批基线对现行 head 会再次过期；`compare` 仍未在任何一侧跑通。后续若要 compare 通过，须按既有规则重录候选并**重新人工批准**（新基线不得由执行者自行批准）；本轮不重录、不自行批准。
 - **Java HTTP 未验收（2026-10-08 仍成立）**：既有的 Java 逐 case compare 证据（`stage1-read-v1`／`stage1-rpc-v2`／`stage2-review-*`）都发生在 `0036`／`0037` 时期的基线之上，不能据此宣称当前 HEAD 的 Java parity compare 已通过。**注意区分**：Java 侧的隔离集成矩阵（`test_environment.py` 的 IT runner）已在冻结版本上全绿，那是 IT 运行结果，不是本工具的 HTTP 契约 compare。
-- **工具全量测试本机基线（2026-10-08 复核）**：用共享环境（`PY="$(/Users/mac/.local/bin/penv --path)"`）并显式 `TMPDIR=/private/tmp`（避免 macOS 默认临时目录的符号链接触发 `O_NOFOLLOW` 拒绝；这不会设置 `PI_SCRATCH_DIR`）：`TMPDIR=/private/tmp "$PY" -S -m unittest discover -s tools/migration_parity/tests -t .` 在本机为 `Ran 584 tests`、**1 失败 + 1 错误（合计 2 个既有问题）**（`test_test_environment` 的跨进程租约断言期望 `TEST_ENV_LEASE` 实得 `TEST_ENV_IO`；`test_docker_environment` 的 `PI_SCRATCH_DIR` 未设置），与本次文档维护无关。**不声称全量工具绿**；相关收尾子集（`test_closeout_registration` 等 9 个文件）为 `Ran 117 tests … OK`（与先前 113 项检查属不同子集），详见[现阶段收尾与隔离验收](../../docs/delivery/reports/2026-10-08-Java现阶段收尾与隔离验收.md) §7。
 
 ## 当前未验收
 
-Java 侧仅现有 `PaperEntity` 的真实库映射已验证；其余类型只有 JDBC/catalog 探针，gRPC 应用接入、双实现对比、C/R 异步任务与模式切换仍未验证。报告 `claims_full_dual=false`。隔离环境已销毁；再次执行需重新授权创建真实资源并 `init`／`build`／`prepare-case`。（2026-10-08 补：Java 侧 prepare 自 `40dbc654`、`7babb759` 起已可用，详见下方 S1-02.5；本文更早记录的「Java prepare 不可用」定位是历史。）
+Java 侧的隔离集成矩阵已在冻结版本上整矩阵复跑全绿（`test_environment.py` 的 IT runner，含各登记前态的映射/查询/写入与两个 RPC 组），但那是 IT 运行结果，**不是本工具的 HTTP 契约 compare**：双实现对比、C/R 异步任务与模式切换仍未验收。报告 `claims_full_dual=false`。隔离环境已销毁；再次执行需重新授权创建真实资源并 `init`／`build`／`prepare-case`。（2026-10-08 补：Java 侧 prepare 自 `40dbc654`、`7babb759` 起已可用，详见下方 S1-02.5；本文更早记录的「Java prepare 不可用」定位是历史。）
 
 ## S1-02 专属后端测试运行器（与 parity 环境分离）
 
