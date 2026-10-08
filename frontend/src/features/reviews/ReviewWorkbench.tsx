@@ -115,6 +115,9 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
     try {
       const result = await getReviewContext(candidateId)
       if (request !== contextRequestRef.current || selectedIdRef.current !== candidateId) return
+      if (result.candidate.id !== candidateId || (initialPaperId && result.paper.id !== initialPaperId)) {
+        throw new Error('题目与当前试卷不匹配，请返回本卷刷新。')
+      }
       if (onExit && result.candidate.status !== 'review_required' && !(result.candidate.status === 'approved' && result.formal_question?.quality_status === 'provisional')) {
         throw new Error('题目的审核状态已变化，请返回本卷刷新；旧拒绝记录不能直接批准。')
       }
@@ -126,16 +129,17 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
       setSubmissionDisabled(false)
     } catch (loadError) {
       if (request !== contextRequestRef.current || selectedIdRef.current !== candidateId) return
+      if (onExit) selectId(null)
       setContext(null)
       setDraft(null)
       setError(toErrorView(loadError).message)
     } finally {
       if (request === contextRequestRef.current) setContextLoading(false)
     }
-  }, [onExit])
+  }, [onExit, initialPaperId, selectId])
 
   // 返回本次加载到的题目；被更新的请求取代或加载失败时返回 null，调用方据此决定是否还要留在工作台。
-  const loadQueue = useCallback(async (nextFilters: ReviewListParams, openFirst = false, preferredId: string | null = null): Promise<ReviewItemDto[] | null> => {
+  const loadQueue = useCallback(async (nextFilters: ReviewListParams, openFirst = false, preferredId: string | null = null, requirePreferred = false): Promise<ReviewItemDto[] | null> => {
     const request = ++queueRequestRef.current
     setQueueLoading(true)
     setSelectedIds(new Set())
@@ -145,6 +149,25 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
       if (result.items.length === 0 && result.total > 0 && result.page > 1) {
         effectiveFilters = { ...nextFilters, page: Math.ceil(result.total / result.page_size) }
         result = await listReviews(effectiveFilters)
+      }
+      if (requirePreferred && preferredId) {
+        // Paper order is not queue creation order. Search actual queue pages;
+        // absence on the first page is not evidence that the clicked item is gone.
+        const pages = Math.ceil(result.total / result.page_size)
+        for (let page = 1; !result.items.some((item) => item.id === preferredId) && page <= pages; page += 1) {
+          if (page === result.page) continue
+          if (request !== queueRequestRef.current) return null
+          effectiveFilters = { ...nextFilters, page }
+          result = await listReviews(effectiveFilters)
+        }
+        if (request !== queueRequestRef.current) return null
+        if (!result.items.some((item) => item.id === preferredId)) {
+          selectId(null)
+          setContext(null)
+          setDraft(null)
+          setError('指定题目已不在本卷待审队列，请返回本卷刷新。不会自动打开其他题目。')
+          return null
+        }
       }
       if (request !== queueRequestRef.current) return null
       if (effectiveFilters !== nextFilters) setFilters(effectiveFilters)
@@ -170,7 +193,7 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
   }, [loadContext, selectId])
 
   useEffect(() => {
-    const timer = window.setTimeout(() => void loadQueue(initialPaperId ? { paper_id: initialPaperId } : {}, true, initialCandidateId), 0)
+    const timer = window.setTimeout(() => void loadQueue(initialPaperId ? { paper_id: initialPaperId } : {}, true, initialCandidateId, Boolean(initialCandidateId)), 0)
     return () => {
       window.clearTimeout(timer)
       queueRequestRef.current += 1

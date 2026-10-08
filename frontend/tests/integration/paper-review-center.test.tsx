@@ -6,6 +6,7 @@ import { PaperReviewCenter } from '@/features/reviews/PaperReviewCenter'
 import type { ReviewContextDto } from '@/lib/api'
 import type { PaperApprovalDto, PaperApprovalResultDto, PaperCandidateDto } from '@/lib/api/paper-reviews'
 import { server } from '../msw/server'
+import { ReviewWorkbench } from '@/features/reviews/ReviewWorkbench'
 
 const BASE = 'http://localhost:3000/api/v1'
 const PAPER = 'paper-1'
@@ -487,5 +488,46 @@ describe('按卷审核与拒绝题重生成', () => {
     expect(dialog).toHaveTextContent('放弃未保存的建议')
     await user.click(within(dialog).getByRole('button', { name: '返回' }))
     expect(screen.getByLabelText('修改建议')).toHaveValue('请修正分母识别，保留原题号')
+  })
+})
+
+describe('按卷进入指定候选，不把未在第一页误判为已处理', () => {
+  it('从21题卷第二页打开第21题，定位真实审核队列页而非第一题', async () => {
+    const rows = Array.from({ length: 21 }, (_, index) => row(index + 1))
+    const state = serve(rows)
+    const queuePages: number[] = []
+    server.use(http.get(`${BASE}/reviews`, ({ request }) => {
+      const page = Number(new URL(request.url).searchParams.get('page') || 1)
+      queuePages.push(page)
+      // Queue creation order can differ from paper source order.
+      const ordered = [rows[1], ...rows.slice(2, 20), rows[0], rows[20]]
+      return HttpResponse.json({ items: ordered.slice((page - 1) * 20, page * 20), total: 21, page, page_size: 20 })
+    }))
+    const user = userEvent.setup()
+    render(<PaperReviewCenter initialPaperId={PAPER} />)
+    await user.click(await screen.findByRole('button', { name: '下一页' }))
+    await user.click(await screen.findByRole('button', { name: '审核题目' }))
+    await waitFor(() => expect(state.contexts).toContain('candidate-21'))
+    expect(state.contexts).not.toContain('candidate-2')
+    expect(queuePages).toContain(2)
+    expect(screen.getByLabelText('候选题编辑')).toBeVisible()
+  })
+
+  it.each(['missing', 'wrong-paper', 'processed', 'wrong-id'] as const)('指定题目%s时不静默打开其他题目', async (scenario) => {
+    const state = serve([row(1)])
+    const requested = row(21)
+    if (scenario !== 'missing') {
+      server.use(http.get(`${BASE}/reviews`, () => HttpResponse.json({ items: [requested], total: 1, page: 1, page_size: 20 })))
+      const payload = context(requested)
+      if (scenario === 'wrong-paper') payload.paper.id = 'another-paper'
+      if (scenario === 'processed') payload.candidate.status = 'approved'
+      if (scenario === 'wrong-id') payload.candidate.id = 'another-candidate'
+      server.use(http.get(`${BASE}/question-candidates/${requested.id}/review-context`, () => HttpResponse.json(payload)))
+    }
+    render(<ReviewWorkbench initialPaperId={PAPER} initialCandidateId={requested.id} onExit={() => {}} />)
+    await screen.findByRole('alert')
+    expect(screen.queryByLabelText('候选题编辑')).toBeNull()
+    expect(state.contexts).not.toContain('candidate-1')
+    expect(state.writes).toHaveLength(0)
   })
 })
