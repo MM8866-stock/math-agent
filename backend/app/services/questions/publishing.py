@@ -13,6 +13,7 @@ from app.models import AuditEvent, CandidateStatus, File, ImportJob, PaperQuesti
 from app.services.imports.question_crops import MAX_IMAGE_BYTES
 from app.services.imports.review_mode import RULES_POLICY, automatic_review_enabled, recognition_requires_human
 from app.services.questions.quality_router import route_quality
+from app.services.questions.automatic_review import requires_human_review
 from app.services.questions.figure_references import (
     replace_question_figure_references_sync,
     validate_question_figures_sync,
@@ -78,6 +79,9 @@ def publish_candidate(
     system_approval: dict | None = None,
 ) -> Publication:
     """把候选题发布为正式题：按路由校验批准方式、处理重复并写审计。"""
+
+    if system_approval is not None and requires_human_review(candidate):
+        raise PublishingError("regenerated candidates require human review")
     job = _publish_job(db, job_id)
     if recognition_requires_human(getattr(job, "stage_inputs", None)) and kind != "review_required":
         if system_approval is not None or kind == "provisional":
@@ -242,6 +246,8 @@ _HASH_RE = re.compile(r"^[0-9a-f]{64}$")
 def _require_system_approval(job, candidate, kind: str, approval: dict) -> None:
     from app.services.questions.quality_router import ReviewPolicySnapshot
 
+    if requires_human_review(candidate):
+        raise PublishingError("regenerated candidates require human review")
     if not automatic_review_enabled(job) or kind != "active":
         raise PublishingError("system approval requires an automatic import")
     if approval.get("actor_role") != "system" or approval.get("policy") != RULES_POLICY or approval.get("decision") != "approve":

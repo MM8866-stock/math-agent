@@ -46,6 +46,7 @@ from app.services.questions.source_review import (
     structural_fields,
 )
 from app.utils.errors import BusinessError, ErrorCode, coerce_enum
+from app.services.questions.regeneration import rejection_advice
 
 
 async def candidate_or_404(
@@ -224,6 +225,8 @@ async def approve_candidate(
 ) -> tuple[Question, bool]:
     """批准候选题并发布为正式题，返回正式题与向量是否需要生成。"""
     await authorize_review_candidate(db, candidate, identity)
+    if candidate.status is CandidateStatus.rejected:
+        raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, "Rejected candidates must be regenerated before approval")
     job = await db.get(ImportJob, candidate.import_job_id, populate_existing=True)
     if job is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Import job not found")
@@ -431,6 +434,14 @@ async def reject_candidate(
 ) -> QuestionCandidate:
     """拒绝候选题并记录审核原因。"""
     await authorize_review_candidate(db, candidate, identity)
+    reason = rejection_advice(reason)
+    request = (candidate.split_evidence or {}).get("regeneration") or {}
+    if request.get("id") and request.get("status") in {"queued", "running", "completed"}:
+        raise BusinessError(ErrorCode.VERSION_CONFLICT, "Queued repair advice cannot be changed")
+    evidence = {**(candidate.split_evidence or {}), "rejection_reason": reason}
+    if not request.get("id"):
+        evidence.pop("regeneration", None)
+    candidate.split_evidence = evidence
     if is_mineru_region_candidate(candidate):
         return await _reject_mineru_candidate(
             db,
@@ -684,7 +695,6 @@ async def _reject_mineru_candidate(db, *, candidate, reason, identity, bundle_ha
         and approval.get("decision") == "reject"
         and approval.get("content_hash") == content_hash
     ):
-        await db.run_sync(lambda sync: finalize_reviewed_import(sync, job.id))
         return candidate
     evidence["human_approval"] = {
         "actor_user_id": str(identity.user_id),
@@ -706,6 +716,5 @@ async def _reject_mineru_candidate(db, *, candidate, reason, identity, bundle_ha
         reason=reason,
         evidence={"bundle_hash": bundle_hash, "content_hash": content_hash, "complete": False},
     )
-    await db.run_sync(lambda sync: finalize_reviewed_import(sync, job.id))
     await db.flush()
     return candidate

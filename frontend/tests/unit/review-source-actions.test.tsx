@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SourceComparisonPartDto } from '@/lib/api'
 import { ReviewWorkbench } from '@/features/reviews/ReviewWorkbench'
 import { reviewTokens, sourceJobId } from '@/features/reviews/sourceReview'
+import { installFailedImageDecode, restoreImageDecode } from '../helpers/image-decode'
 import { server } from '../msw/server'
 
 const BASE = 'http://localhost:3000/api/v1'
@@ -110,17 +111,6 @@ function previewPart(partId: string, pageNo: number, pagePreviewPath?: string): 
   return part
 }
 
-/** 让测试环境表现得像"浏览器确认这张图解不出来"，单题和批量走同一条解码门禁。 */
-function installFailedImageDecode() {
-  Object.defineProperty(window.Image.prototype, 'decode', {
-    configurable: true,
-    value: () => Promise.reject(new Error('image decode failed')),
-  })
-}
-
-function restoreImageDecode() {
-  delete (window.Image.prototype as { decode?: unknown }).decode
-}
 describe('第二次审核动作', () => {
   let contentHash = CONTENT
   const calls: Array<{ method: string; url: string; body: unknown }> = []

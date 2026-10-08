@@ -7,9 +7,7 @@ import time
 
 from cryptography.fernet import Fernet
 import pytest
-from sqlalchemy import create_engine, select
-from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import NullPool
+from sqlalchemy import select
 
 from app.config import settings
 from app.services.secrets import encrypt_secret
@@ -44,21 +42,10 @@ from app.services.questions.embeddings import (
     stale_embedding_ids,
 )
 from app.tasks import question_embedding_tasks as task_module
-from tests.conftest import TEST_DB_SYNC_URL, USER_ID
+from tests.conftest import USER_ID
 
 
 pytestmark = pytest.mark.usefixtures("clean_business_tables")
-
-
-@pytest.fixture
-def sync_session_factory(setup_database):
-    """提供连接测试库的同步 sessionmaker，供刷新用例独立开会话。"""
-    engine = create_engine(TEST_DB_SYNC_URL, poolclass=NullPool)
-    factory = sessionmaker(bind=engine, expire_on_commit=False)
-    try:
-        yield factory
-    finally:
-        engine.dispose()
 
 
 def test_question_refresh_uses_latest_provider_revision_and_is_idempotent(
@@ -581,6 +568,7 @@ def test_quarantined_active_keeps_trusted_frozen_candidate_reconciliation(
         quarantined = ModelBinding(
             purpose="question_embedding",
             provider_id=provider.id,
+            provider_revision_id=revision.id,
             model_name=old_binding.model_name,
             parameters=dict(old_binding.parameters),
             embedding_version=f"question-v1:binding:{uuid.uuid4()}",
@@ -592,6 +580,9 @@ def test_quarantined_active_keeps_trusted_frozen_candidate_reconciliation(
             updated_by=USER_ID,
         )
         session.add(quarantined)
+        session.flush()
+        from app.models.model_purpose_control import ModelPurposeControl
+        session.get(ModelPurposeControl, "question_embedding").active_binding_id = quarantined.id
         session.commit()
 
         assert stale_embedding_ids(session) == ([], [candidate.id])
@@ -615,6 +606,7 @@ def _runtime(session):
     binding = ModelBinding(
         purpose="question_embedding",
         provider_id=provider.id,
+        provider_revision_id=revision.id,
         model_name="Qwen/Qwen3-Embedding-8B",
         parameters={
             "dimension": 1024,
@@ -635,6 +627,11 @@ def _runtime(session):
         updated_by=USER_ID,
     )
     session.add(binding)
+    session.flush()
+    from app.models.model_purpose_control import ModelPurposeControl
+    control = session.get(ModelPurposeControl, "question_embedding")
+    control.mode = "managed"
+    control.active_binding_id = binding.id
     session.flush()
     return provider, revision, binding
 

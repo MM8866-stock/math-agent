@@ -1,0 +1,369 @@
+"""卷级分页、当前候选快照与整卷审核事务。"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+
+from sqlalchemy import and_, func, or_, select
+
+from app.models import (
+    CandidateStatus,
+    ImportBatch,
+    ImportJob,
+    Paper,
+    PaperQuestion,
+    Question,
+    QuestionCandidate,
+    QuestionQuality,
+)
+from app.services.questions.regeneration import (
+    queue_regeneration,
+    regeneration_fields,
+    saved_advice,
+)
+from app.services.questions.review import (
+    approve_candidate,
+    assert_version,
+    authorize_review_candidate,
+)
+from app.services.questions.source_review import (
+    SUPERSEDED_SOURCE_ORDER_BASE,
+    assert_review_tokens,
+    finalize_reviewed_import,
+    mineru_review_visibility,
+    reviewable_job_clause,
+)
+from app.utils.errors import BusinessError, ErrorCode
+
+
+def current_jobs(identity):
+    # The new pending result takes precedence over the prior published result.
+    return (
+        select(
+            ImportJob.id.label("job_id"),
+            ImportJob.paper_id,
+            func.row_number()
+            .over(
+                partition_by=ImportJob.paper_id,
+                order_by=(ImportJob.created_at.desc(), ImportJob.id.desc()),
+            )
+            .label("rank"),
+        )
+        .join(Paper, Paper.id == ImportJob.paper_id)
+        .join(ImportBatch, ImportBatch.id == ImportJob.batch_id)
+        .where(reviewable_job_clause(), mineru_review_visibility(identity))
+        .subquery()
+    )
+
+
+def active_clause():
+    return and_(
+        QuestionCandidate.source_order < SUPERSEDED_SOURCE_ORDER_BASE,
+        QuestionCandidate.status != CandidateStatus.superseded,
+    )
+
+
+def pending_clause():
+    return or_(
+        QuestionCandidate.status == CandidateStatus.review_required,
+        and_(
+            QuestionCandidate.status == CandidateStatus.approved,
+            func.coalesce(
+                Question.quality_status == QuestionQuality.provisional, False
+            ),
+        ),
+    )
+
+
+def candidates_statement(identity, paper_id, *, history=False):
+    jobs = current_jobs(identity)
+    statement = (
+        select(QuestionCandidate, Paper, PaperQuestion, Question)
+        .join(ImportJob, ImportJob.id == QuestionCandidate.import_job_id)
+        .join(Paper, Paper.id == ImportJob.paper_id)
+        .join(jobs, and_(jobs.c.job_id == ImportJob.id, jobs.c.rank == 1))
+        .outerjoin(PaperQuestion, PaperQuestion.candidate_id == QuestionCandidate.id)
+        .outerjoin(Question, Question.id == PaperQuestion.question_id)
+        .where(Paper.id == paper_id)
+    )
+    return statement.where(~active_clause() if history else active_clause())
+
+
+async def list_papers(db, identity, status, page, page_size):
+    jobs = current_jobs(identity)
+    regen = QuestionCandidate.split_evidence["regeneration"]["status"].astext
+    pending = pending_clause()
+    approved = and_(
+        QuestionCandidate.status.in_(
+            (CandidateStatus.approved, CandidateStatus.duplicate)
+        ),
+        ~pending,
+    )
+
+    def count(condition):
+        return func.count(QuestionCandidate.id).filter(condition)
+
+    aggregated = (
+        select(
+            Paper.id.label("paper_id"),
+            Paper.paper_title,
+            ImportJob.id.label("import_job_id"),
+            ImportJob.created_at.label("imported_at"),
+            Paper.source_provider.label("source_type"),
+            func.count(QuestionCandidate.id).label("total_count"),
+            count(pending).label("pending_count"),
+            count(approved).label("approved_count"),
+            count(QuestionCandidate.status == CandidateStatus.rejected).label(
+                "rejected_count"
+            ),
+            count(regen.in_(("queued", "running"))).label("regenerating_count"),
+            count(regen == "failed").label("regeneration_failed_count"),
+            count(
+                and_(
+                    pending,
+                    QuestionCandidate.split_evidence[
+                        "regenerated_from_id"
+                    ].astext.is_not(None),
+                )
+            ).label("regenerated_pending_count"),
+            func.max(QuestionCandidate.updated_at).label("updated_at"),
+        )
+        .select_from(Paper)
+        .join(ImportJob, ImportJob.paper_id == Paper.id)
+        .join(jobs, and_(jobs.c.job_id == ImportJob.id, jobs.c.rank == 1))
+        .join(QuestionCandidate, QuestionCandidate.import_job_id == ImportJob.id)
+        .outerjoin(PaperQuestion, PaperQuestion.candidate_id == QuestionCandidate.id)
+        .outerjoin(Question, Question.id == PaperQuestion.question_id)
+        .where(active_clause())
+        .group_by(Paper.id, ImportJob.id)
+        .subquery()
+    )
+    actionable = or_(aggregated.c.pending_count > 0, aggregated.c.rejected_count > 0)
+    statement = select(aggregated)
+    if status == "actionable":
+        statement = statement.where(actionable)
+    elif status == "completed":
+        statement = statement.where(~actionable)
+    total = await db.scalar(select(func.count()).select_from(statement.subquery()))
+    rows = (
+        (
+            await db.execute(
+                statement.order_by(
+                    aggregated.c.imported_at.desc(), aggregated.c.paper_id
+                )
+                .offset((page - 1) * page_size)
+                .limit(page_size)
+            )
+        )
+        .mappings()
+        .all()
+    )
+    items = []
+    for row in rows:
+        item = dict(row)
+        item.pop("imported_at")
+        repairs = item["rejected_count"] or item["regenerated_pending_count"]
+        item["status"] = (
+            "approved_with_repairs"
+            if repairs and item["approved_count"]
+            else "pending"
+            if item["pending_count"]
+            else "rejected"
+            if repairs
+            else "approved"
+        )
+        items.append(item)
+    return {"items": items, "total": total or 0, "page": page, "page_size": page_size}
+
+
+async def paper_candidates(db, identity, paper_id, status, page, page_size, presenter):
+    statement = candidates_statement(identity, paper_id, history=status == "history")
+    if status == "pending":
+        statement = statement.where(pending_clause())
+    elif status == "approved":
+        statement = statement.where(
+            QuestionCandidate.status.in_(
+                (CandidateStatus.approved, CandidateStatus.duplicate)
+            ),
+            ~pending_clause(),
+        )
+    elif status == "rejected":
+        statement = statement.where(
+            QuestionCandidate.status == CandidateStatus.rejected
+        )
+    elif status in {"regenerating", "failed"}:
+        regen = QuestionCandidate.split_evidence["regeneration"]["status"].astext
+        statement = statement.where(
+            regen.in_(("queued", "running"))
+            if status == "regenerating"
+            else regen == "failed"
+        )
+    total = await db.scalar(select(func.count()).select_from(statement.subquery()))
+    history_order = QuestionCandidate.split_evidence[
+        "history_source_order"
+    ].astext.cast(QuestionCandidate.source_order.type)
+    rows = (
+        await db.execute(
+            statement.order_by(
+                func.coalesce(history_order, QuestionCandidate.source_order),
+                QuestionCandidate.created_at,
+                QuestionCandidate.id,
+            )
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+        )
+    ).all()
+    items = []
+    for candidate, paper, relation, question in rows:
+        item = presenter(candidate, paper, relation, question)
+        item.update(regeneration_fields(candidate))
+        item["rejection_reason"] = await saved_advice(db, candidate)
+        item["source_order"] = (candidate.split_evidence or {}).get(
+            "history_source_order", candidate.source_order
+        )
+        item["review_route"] = (
+            "rejected"
+            if candidate.status is CandidateStatus.rejected
+            else "required"
+            if candidate.status is CandidateStatus.review_required
+            else "provisional"
+            if question is not None
+            and question.quality_status is QuestionQuality.provisional
+            else "approved"
+        )
+        items.append(item)
+    return {"items": items, "total": total or 0, "page": page, "page_size": page_size}
+
+
+async def approve_paper(db, identity, paper_id, body):
+    jobs = current_jobs(identity)
+    job_id = await db.scalar(
+        select(jobs.c.job_id).where(jobs.c.paper_id == paper_id, jobs.c.rank == 1)
+    )
+    if job_id is None:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Review paper not found")
+    job = await db.scalar(
+        select(ImportJob)
+        .where(ImportJob.id == job_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    paper = await db.scalar(
+        select(Paper)
+        .where(Paper.id == paper_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    snapshot = body.model_dump(mode="json")
+    snapshot = {
+        key: sorted(items, key=lambda item: item["id"])
+        for key, items in snapshot.items()
+    }
+    snapshot_key = hashlib.sha256(
+        json.dumps(snapshot, sort_keys=True).encode()
+    ).hexdigest()
+    receipts = dict((job.stage_outputs or {}).get("paper_review_receipts") or {})
+    rows = (
+        await db.execute(
+            candidates_statement(identity, paper_id)
+            .where(QuestionCandidate.import_job_id == job.id)
+            .order_by(QuestionCandidate.id)
+            .with_for_update(of=QuestionCandidate)
+            .execution_options(populate_existing=True)
+        )
+    ).all()
+    if not rows or any(
+        candidate.import_job_id != job.id for candidate, _, _, _ in rows
+    ):
+        raise BusinessError(ErrorCode.VERSION_CONFLICT, "Review paper result changed")
+    await authorize_review_candidate(db, rows[0][0], identity)
+    if snapshot_key in receipts and any(snapshot.values()):
+        return {**receipts[snapshot_key], "paper_registered": _paper_registered(paper, job)}, [], []
+    by_id = {candidate.id: (candidate, question) for candidate, _, _, question in rows}
+    pending_ids = {
+        candidate.id
+        for candidate, _, _, question in rows
+        if candidate.status is CandidateStatus.review_required
+        or (
+            candidate.status is CandidateStatus.approved
+            and question is not None
+            and question.quality_status is QuestionQuality.provisional
+        )
+    }
+    if pending_ids != {item.id for item in body.items}:
+        raise BusinessError(ErrorCode.VERSION_CONFLICT, "请刷新并提交整卷完整待审快照")
+    rejected_ids = {
+        candidate.id
+        for candidate, _, _, _ in rows
+        if candidate.status is CandidateStatus.rejected
+        and ((candidate.split_evidence or {}).get("regeneration") or {}).get("status")
+        not in {"queued", "running", "completed"}
+    }
+    if rejected_ids != {item.id for item in body.rejected_items}:
+        raise BusinessError(ErrorCode.VERSION_CONFLICT, "请刷新并提交整卷完整拒绝修复快照")
+    for item in [*body.items, *body.rejected_items]:
+        if item.id not in by_id:
+            raise BusinessError(
+                ErrorCode.VERSION_CONFLICT,
+                "Candidate does not belong to the current paper result",
+            )
+        candidate, question = by_id[item.id]
+        assert_version(candidate, item.version)
+        assert_review_tokens(candidate, item.bundle_hash, item.content_hash)
+        if question is not None and item.question_version != question.version:
+            raise BusinessError(
+                ErrorCode.VERSION_CONFLICT, "Formal question version conflict"
+            )
+    refresh = []
+    for item in body.items:
+        candidate, _ = by_id[item.id]
+        question, needs_refresh = await approve_candidate(
+            db,
+            candidate=candidate,
+            identity=identity,
+            question_version=item.question_version,
+            bundle_hash=item.bundle_hash,
+            content_hash=item.content_hash,
+        )
+        if needs_refresh:
+            refresh.append(question.id)
+    await db.run_sync(lambda sync: finalize_reviewed_import(sync, job.id))
+    # Snapshot the result identity after initial publication, not before it.
+    await db.refresh(paper)
+    # 定稿会改写审核摘要（组卷网卷在这里登记正式关系），读回最新状态再合并回执。
+    await db.refresh(job)
+    registered = _paper_registered(paper, job)
+    queued = []
+    for item in body.rejected_items:
+        candidate, _ = by_id[item.id]
+        if await queue_regeneration(
+            db,
+            candidate,
+            identity,
+            bundle_hash=item.bundle_hash,
+            content_hash=item.content_hash,
+        ):
+            queued.append(
+                (candidate.id, candidate.split_evidence["regeneration"]["id"])
+            )
+    result = {
+        "approved": len(body.items),
+        "regeneration_queued": len(queued),
+        "paper_registered": registered,
+    }
+    # 空快照只校验并登记当前结果，不缓存成可绕过后续复审的新回执。
+    if any(snapshot.values()):
+        receipts[snapshot_key] = result
+        # Bound durable receipts; evicted stale snapshots still fail version validation.
+        receipts = dict(list(receipts.items())[-128:])
+        job.stage_outputs = {**(job.stage_outputs or {}), "paper_review_receipts": receipts}
+    await db.flush()
+    return result, queued, refresh
+
+
+def _paper_registered(paper, job):
+    review = (job.stage_outputs or {}).get("question_review") or {}
+    return paper.current_result_job_id == job.id and bool(
+        review.get("current_result_replaced", True)
+    )

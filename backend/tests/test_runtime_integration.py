@@ -23,6 +23,9 @@ def test_celery_runtime_includes_shared_bank_parse_tasks():
     assert "app.tasks.parse_tasks" in celery_module.celery_app.conf.include
     importlib.import_module("app.tasks.parse_tasks")
     assert "app.tasks.dispatch_import_job" in celery_module.celery_app.tasks
+    # UI regeneration must coexist with serialized manifests and metadata jobs.
+    assert {"app.tasks.batch_tasks", "app.tasks.question_metadata_tasks", "app.tasks.question_regeneration_tasks"} <= set(celery_module.celery_app.conf.include)
+    assert {"reconcile-import-batch-executions", "reconcile-question-regenerations", "reconcile-metadata-runs"} <= set(celery_module.celery_app.conf.beat_schedule)
 
 
 def test_worker_ready_does_not_import_legacy_task_recovery_service(monkeypatch):

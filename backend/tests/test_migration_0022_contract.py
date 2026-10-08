@@ -1,18 +1,14 @@
 """Compatibility contracts for databases that ran the legacy 0020 migration."""
 
-from contextlib import contextmanager
+from functools import partial
 import json
-import os
 from pathlib import Path
 import uuid
 
 from alembic import command
-from alembic.config import Config
-from psycopg2 import sql
-import pytest
-from sqlalchemy import create_engine, text
-from sqlalchemy.engine import make_url
-from sqlalchemy.exc import OperationalError
+from sqlalchemy import text
+
+from tests.migration_support import temporary_migration_database
 
 from app.schemas.settings import QuestionEmbeddingParameters
 
@@ -32,93 +28,11 @@ EMBEDDING_PARAMETERS = {
 }
 
 
-def _admin_database_url():
-    configured_url = os.getenv("MIGRATION_CONTRACT_ADMIN_URL")
-    if configured_url:
-        admin_url = make_url(configured_url)
-    else:
-        from app.config import settings
-
-        admin_url = make_url(
-            os.getenv("DATABASE_URL_SYNC", settings.DATABASE_URL_SYNC)
-        ).set(database="postgres")
-    return admin_url.update_query_dict(
-        {
-            "connect_timeout": os.getenv(
-                "MIGRATION_CONTRACT_CONNECT_TIMEOUT_SECONDS",
-                "3",
-            )
-        }
-    )
-
-
-def _postgres_is_unreachable(error):
-    message = str(error).lower()
-    return any(
-        marker in message
-        for marker in (
-            "connection refused",
-            "connection timed out",
-            "timeout expired",
-            "could not connect to server",
-            "could not translate host name",
-            "network is unreachable",
-            "no route to host",
-        )
-    )
-
-
-def _execute_database_ddl(engine, statement, database_name):
-    raw_connection = engine.raw_connection()
-    try:
-        raw_connection.autocommit = True
-        with raw_connection.cursor() as cursor:
-            cursor.execute(sql.SQL(statement).format(sql.Identifier(database_name)))
-    finally:
-        raw_connection.close()
-
-
-@contextmanager
-def _temporary_migration_database(prefix):
-    admin_url = _admin_database_url()
-    admin_engine = create_engine(admin_url, isolation_level="AUTOCOMMIT")
-    database_name = f"questionbank_{prefix}_{uuid.uuid4().hex}"
-    database_url = admin_url.set(database=database_name)
-    database_engine = None
-    database_created = False
-    try:
-        try:
-            with admin_engine.connect() as connection:
-                connection.execute(text("SELECT 1"))
-        except OperationalError as exc:
-            if _postgres_is_unreachable(exc):
-                pytest.skip("PostgreSQL 完全不可连接，跳过 0022 迁移契约测试")
-            raise
-
-        _execute_database_ddl(admin_engine, "CREATE DATABASE {}", database_name)
-        database_created = True
-        alembic_config = Config()
-        alembic_config.set_main_option(
-            "script_location",
-            str(BACKEND_ROOT / "alembic"),
-        )
-        alembic_config.set_main_option(
-            "sqlalchemy.url",
-            database_url.render_as_string(hide_password=False),
-        )
-        command.upgrade(alembic_config, "0019_provider_revisions")
-        database_engine = create_engine(database_url, pool_pre_ping=True)
-        yield alembic_config, database_engine
-    finally:
-        if database_engine is not None:
-            database_engine.dispose()
-        if database_created:
-            _execute_database_ddl(
-                admin_engine,
-                "DROP DATABASE {} WITH (FORCE)",
-                database_name,
-            )
-        admin_engine.dispose()
+_temporary_migration_database = partial(
+    temporary_migration_database,
+    target_revision="0019_provider_revisions",
+    unavailable_message="PostgreSQL 完全不可连接，跳过 0022 迁移契约测试",
+)
 
 
 def _apply_legacy_0020(connection):
@@ -362,7 +276,9 @@ def test_0022_keeps_fully_restored_legacy_active_without_shadow_rebuild():
             _apply_legacy_0020(connection)
             _insert_embedding(connection, question_id, "question-v1")
 
-        command.upgrade(alembic_config, "head")
+        # 钉在 0022 自身而非 head：本文件验证 0022 的兼容语义，
+        # 不应随后续新增迁移改变升级目标。
+        command.upgrade(alembic_config, "0022_embedding_namespace_compat")
 
         with database_engine.connect() as connection:
             binding = (
@@ -494,7 +410,7 @@ def test_0022_creates_repair_when_legacy_active_coverage_is_incomplete():
             )
             _apply_legacy_0020(connection)
 
-        command.upgrade(alembic_config, "head")
+        command.upgrade(alembic_config, "0022_embedding_namespace_compat")
 
         with database_engine.connect() as connection:
             bindings = (
@@ -622,7 +538,7 @@ def test_0022_does_not_quarantine_restored_active_for_rebuild_history_alone():
             _apply_legacy_0020(connection)
             _insert_embedding(connection, question_id, "question-v1")
 
-        command.upgrade(alembic_config, "head")
+        command.upgrade(alembic_config, "0022_embedding_namespace_compat")
 
         with database_engine.connect() as connection:
             bindings = (
@@ -795,7 +711,7 @@ def test_0022_reuses_live_target_when_legacy_active_coverage_is_incomplete():
                 },
             )
 
-        command.upgrade(alembic_config, "head")
+        command.upgrade(alembic_config, "0022_embedding_namespace_compat")
 
         with database_engine.connect() as connection:
             bindings = (

@@ -178,6 +178,168 @@ def test_fingerprint_ignores_dynamic_text_when_links_and_pagination_are_stable()
     assert first.fingerprint == second.fingerprint
 
 
+def _list_body_html(body: str) -> str:
+    return f"""
+    <!doctype html>
+    <html lang="zh-CN">
+      <head><title>高中数学试卷列表</title></head>
+      <body>{body}</body>
+    </html>
+    """
+
+
+CATEGORY_TAG_AND_TITLE_HTML = _list_body_html(
+    """
+    <div class="paper-item">
+      <a href="/gzsx/shijuan/10001p1.html">一模</a>
+      <a class="paper-title" href="/gzsx/shijuan/10001p1.html" title="上海市某校2026年高三第一次模拟数学试卷">上海市某校2026年高三第一次模拟数学试卷</a>
+    </div>
+    <div class="paper-item">
+      <a href="/gzsx/shijuan/10002p1.html">一模</a>
+      <a class="paper-title" href="/gzsx/shijuan/10002p1.html" title="上海市另一校2026年高三第一次模拟数学试卷">上海市另一校2026年高三第一次模拟数学试卷</a>
+    </div>
+    """
+)
+
+
+def test_list_page_prefers_title_attribute_over_leading_category_tag():
+    parsed = parse_list_page(CATEGORY_TAG_AND_TITLE_HTML, LIST_1)
+
+    assert [detail.canonical_url for detail in parsed.details] == [
+        DETAIL_10001,
+        DETAIL_10002,
+    ]
+    assert [detail.source_url for detail in parsed.details] == [DETAIL_10001, DETAIL_10002]
+    assert [detail.source_title for detail in parsed.details] == [
+        "上海市某校2026年高三第一次模拟数学试卷",
+        "上海市另一校2026年高三第一次模拟数学试卷",
+    ]
+
+
+def test_list_page_prefers_longer_visible_title_for_the_same_paper():
+    parsed = parse_list_page(
+        _list_body_html(
+            """
+            <a href="/gzsx/shijuan/10001p1.html">一模</a>
+            <a href="/gzsx/shijuan/10001p1.html">上海市某校2026年高三第一次模拟数学试卷</a>
+            """
+        ),
+        LIST_1,
+    )
+
+    assert [detail.canonical_url for detail in parsed.details] == [DETAIL_10001]
+    assert parsed.details[0].source_title == "上海市某校2026年高三第一次模拟数学试卷"
+
+
+def test_list_page_uses_title_attribute_when_visible_text_is_truncated():
+    parsed = parse_list_page(
+        _list_body_html(
+            """
+            <div class="paper-item">
+              <a href="/gzsx/shijuan/10001p1.html" title="上海市某校2026年高三第一次模拟数学试卷"><span>上海市某校2026年高三第一次模拟…</span></a>
+            </div>
+            """
+        ),
+        LIST_1,
+    )
+
+    assert [detail.source_title for detail in parsed.details] == [
+        "上海市某校2026年高三第一次模拟数学试卷"
+    ]
+
+
+@pytest.mark.parametrize("attribute", ["title", "data-title"])
+def test_list_page_compares_same_anchor_attribute_and_visible_title(attribute):
+    short_attribute = parse_list_page(
+        _list_body_html(
+            f'<a href="/gzsx/shijuan/10001p1.html" {attribute}="一模">上海市某校2026年高三第一次模拟数学试卷</a>'
+        ),
+        LIST_1,
+    )
+    truncated_text = parse_list_page(
+        _list_body_html(
+            f'<a href="/gzsx/shijuan/10001p1.html" {attribute}="上海市某校2026年高三第一次模拟数学试卷"><span>上海市某校2026年高三第一次模拟…</span></a>'
+        ),
+        LIST_1,
+    )
+
+    assert [detail.canonical_url for detail in short_attribute.details] == [DETAIL_10001]
+    assert short_attribute.details[0].source_title == "上海市某校2026年高三第一次模拟数学试卷"
+    assert truncated_text.details[0].source_title == "上海市某校2026年高三第一次模拟数学试卷"
+
+
+def test_list_page_keeps_complete_title_when_later_action_links_repeat_the_url():
+    parsed = parse_list_page(
+        _list_body_html(
+            """
+            <div class="paper-item">
+              <a class="paper-title" href="/gzsx/shijuan/10001p1.html">上海市某校2026年高三第一次模拟数学试卷</a>
+              <a class="btn" href="/gzsx/shijuan/10001p1.html">收藏</a>
+              <a class="btn" href="/gzsx/shijuan/10001p1.html" title="加入试题篮">加入试题篮</a>
+              <a class="btn" href="/gzsx/shijuan/10001p1.html" title="下载">下载</a>
+            </div>
+            """
+        ),
+        LIST_1,
+    )
+
+    assert [detail.canonical_url for detail in parsed.details] == [DETAIL_10001]
+    assert parsed.details[0].source_title == "上海市某校2026年高三第一次模拟数学试卷"
+
+def test_list_page_lets_longer_visible_title_replace_a_short_title_attribute():
+    parsed = parse_list_page(
+        _list_body_html(
+            """
+            <a href="/gzsx/shijuan/10001p1.html" title="一模">一模</a>
+            <a class="paper-title" href="/gzsx/shijuan/10001p1.html">上海市某校2026年高三第一次模拟数学试卷</a>
+            """
+        ),
+        LIST_1,
+    )
+
+    assert [detail.canonical_url for detail in parsed.details] == [DETAIL_10001]
+    assert parsed.details[0].source_title == "上海市某校2026年高三第一次模拟数学试卷"
+
+
+def test_list_page_ignores_empty_candidates_without_overwriting_titles():
+    parsed = parse_list_page(
+        _list_body_html(
+            """
+            <div class="paper-item">
+              <a href="/gzsx/shijuan/10001p1.html"></a>
+              <a href="/gzsx/shijuan/10001p1.html">上海市某校2026年高三第一次模拟数学试卷</a>
+              <a href="/gzsx/shijuan/10002p1.html">   </a>
+            </div>
+            """
+        ),
+        LIST_1,
+    )
+
+    assert [detail.canonical_url for detail in parsed.details] == [
+        DETAIL_10001,
+        DETAIL_10002,
+    ]
+    assert [detail.source_title for detail in parsed.details] == [
+        "上海市某校2026年高三第一次模拟数学试卷",
+        None,
+    ]
+
+
+@pytest.mark.asyncio
+async def test_discovery_uses_full_list_title_for_papers_sharing_a_category_tag():
+    result = await discover_zjw_urls(
+        [LIST_1],
+        fetch=FakeFetcher({LIST_1: CATEGORY_TAG_AND_TITLE_HTML}),
+        sleeper=lambda _: None,
+    )
+
+    assert [paper.canonical_url for paper in result.papers] == [DETAIL_10001, DETAIL_10002]
+    assert [paper.source_title for paper in result.papers] == [
+        "上海市某校2026年高三第一次模拟数学试卷",
+        "上海市另一校2026年高三第一次模拟数学试卷",
+    ]
+
+
 class SequencedResolver:
     """按调用次序依次返回预置解析结果的解析器替身。"""
     def __init__(self, batches):

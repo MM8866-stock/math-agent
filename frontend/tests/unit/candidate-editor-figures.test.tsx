@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { CandidateEditor, type CandidateDraft } from '@/features/reviews/CandidateEditor'
 import type { ReviewContextDto } from '@/lib/api'
+import { installFailedImageDecode, restoreImageDecode } from '../helpers/image-decode'
 import { server } from '../msw/server'
 
 const BASE = 'http://localhost:3000/api/v1'
@@ -76,18 +77,6 @@ function editor(figures: unknown, candidateId = 'candidate-1', onDraftChange: (d
   )
 }
 
-/** 让测试环境表现得像“浏览器确认这张图解不出来”，候选编辑区必须和确认材料走同一条解码门禁。 */
-function installFailedImageDecode() {
-  Object.defineProperty(window.Image.prototype, 'decode', {
-    configurable: true,
-    value: () => Promise.reject(new Error('image decode failed')),
-  })
-}
-
-function restoreImageDecode() {
-  delete (window.Image.prototype as { decode?: unknown }).decode
-}
-
 describe('候选编辑区题图', () => {
   const calls: string[] = []
   const revoked: string[] = []
@@ -132,6 +121,8 @@ describe('候选编辑区题图', () => {
     expect(image).toHaveAttribute('src', 'blob:candidate-figure-0')
     expect(calls.some((url) => url.endsWith('/question-candidates/candidate-1/figures/artifact-1'))).toBe(true)
     expect(screen.queryByText(/缺少可核对的资产/)).not.toBeInTheDocument()
+    // 审核预览栏比题库详情页窄：题图按更小的上限显示，不占满整屏。
+    expect(image).toHaveClass('max-h-56')
   })
 
   it('没有 artifact_id 的题图保持占位并说明缺少可核对资产', async () => {

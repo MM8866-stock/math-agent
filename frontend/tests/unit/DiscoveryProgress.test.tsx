@@ -22,7 +22,7 @@ const batch: ZjwBatchDto = {
 }
 
 describe('DiscoveryProgress', () => {
-  it('renders each counter label once with its value', () => {
+  it('每个计数标签各渲染一次并带自己的值，采集进行中显示取消按钮', () => {
     render(<DiscoveryProgress batch={batch} cancelling={false} onCancel={() => {}} />)
 
     expect(screen.getAllByText('已扫描')).toHaveLength(1)
@@ -30,10 +30,6 @@ describe('DiscoveryProgress', () => {
     expect(screen.getAllByText('发现')).toHaveLength(1)
     expect(screen.getByText('5 张')).toBeVisible()
     expect(screen.getByText('2 张')).toBeVisible()
-  })
-
-  it('shows the cancel button only while the batch is active', () => {
-    render(<DiscoveryProgress batch={batch} cancelling={false} onCancel={() => {}} />)
     expect(screen.getByRole('button', { name: '取消自动采集' })).toBeVisible()
   })
 })

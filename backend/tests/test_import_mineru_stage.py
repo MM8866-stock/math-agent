@@ -10,9 +10,7 @@ from datetime import datetime, timedelta, timezone
 
 import fitz
 import pytest
-from sqlalchemy import create_engine, func, select
-from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import NullPool
+from sqlalchemy import func, select
 
 from app.api.dependencies import Identity, UserRole
 from app.config import settings
@@ -40,31 +38,20 @@ from app.services.imports.mineru_snapshot import (
 from app.services.imports.recognition import PIPELINE_MINERU_REGION
 from app.services.imports.reprocessing import create_reprocess_job, reprocess_plan
 from app.services.imports.stages.mineru import (
+    _select_content_list,
     _Attempt,
     _lease_expired,
     _local_error,
     _localize_error,
     _mark_external_started,
-    _select_content_list,
     run_mineru,
 )
 from app.services.imports.stages.prepare_pdf import ImportStageError
 from app.utils.errors import BusinessError
-from tests.conftest import TEST_DB_SYNC_URL, TestSessionLocal
+from tests.conftest import TestSessionLocal
 
 
 USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
-
-
-@pytest.fixture
-def sync_session_factory(setup_database):
-    """提供连接测试库的同步 sessionmaker，供 MinerU 阶段用例独立开会话。"""
-    engine = create_engine(TEST_DB_SYNC_URL, poolclass=NullPool)
-    factory = sessionmaker(bind=engine, expire_on_commit=False)
-    try:
-        yield factory
-    finally:
-        engine.dispose()
 
 
 def _result(tmp_path: Path, *, markdown: str = "# 试卷\n\n第 1 题：$x+1=2$\n") -> MinerUResult:

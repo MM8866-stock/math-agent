@@ -1,109 +1,23 @@
 """Schema contracts for the 0024 stale-candidate partial index."""
 
-from contextlib import contextmanager
-import os
+from functools import partial
 from pathlib import Path
-import uuid
 
 from alembic import command
-from alembic.config import Config
-from psycopg2 import sql
-import pytest
-from sqlalchemy import create_engine, text
-from sqlalchemy.engine import make_url
-from sqlalchemy.exc import OperationalError
+from sqlalchemy import text
+
+from tests.migration_support import temporary_migration_database
 
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
 INDEX_NAME = "idx_question_candidates_embedding_stale"
 
 
-def _admin_database_url():
-    configured_url = os.getenv("MIGRATION_CONTRACT_ADMIN_URL")
-    if configured_url:
-        admin_url = make_url(configured_url)
-    else:
-        from app.config import settings
-
-        admin_url = make_url(
-            os.getenv("DATABASE_URL_SYNC", settings.DATABASE_URL_SYNC)
-        ).set(database="postgres")
-    return admin_url.update_query_dict(
-        {
-            "connect_timeout": os.getenv(
-                "MIGRATION_CONTRACT_CONNECT_TIMEOUT_SECONDS",
-                "3",
-            )
-        }
-    )
-
-
-def _postgres_is_unreachable(error):
-    message = str(error).lower()
-    return any(
-        marker in message
-        for marker in (
-            "connection refused",
-            "connection timed out",
-            "timeout expired",
-            "could not connect to server",
-            "could not translate host name",
-            "network is unreachable",
-            "no route to host",
-        )
-    )
-
-
-def _execute_database_ddl(engine, statement, database_name):
-    raw_connection = engine.raw_connection()
-    try:
-        raw_connection.autocommit = True
-        with raw_connection.cursor() as cursor:
-            cursor.execute(sql.SQL(statement).format(sql.Identifier(database_name)))
-    finally:
-        raw_connection.close()
-
-
-@contextmanager
-def _temporary_migration_database(prefix):
-    admin_url = _admin_database_url()
-    admin_engine = create_engine(admin_url, isolation_level="AUTOCOMMIT")
-    database_name = f"questionbank_{prefix}_{uuid.uuid4().hex}"
-    database_url = admin_url.set(database=database_name)
-    database_engine = None
-    database_created = False
-    try:
-        try:
-            with admin_engine.connect() as connection:
-                connection.execute(text("SELECT 1"))
-        except OperationalError as exc:
-            if _postgres_is_unreachable(exc):
-                pytest.skip("PostgreSQL 完全不可连接，跳过 0024 迁移契约测试")
-            raise
-
-        _execute_database_ddl(admin_engine, "CREATE DATABASE {}", database_name)
-        database_created = True
-        alembic_config = Config()
-        alembic_config.set_main_option(
-            "script_location",
-            str(BACKEND_ROOT / "alembic"),
-        )
-        alembic_config.set_main_option(
-            "sqlalchemy.url",
-            database_url.render_as_string(hide_password=False),
-        )
-        database_engine = create_engine(database_url, pool_pre_ping=True)
-        yield alembic_config, database_engine
-    finally:
-        if database_engine is not None:
-            database_engine.dispose()
-        if database_created:
-            _execute_database_ddl(
-                admin_engine,
-                "DROP DATABASE {} WITH (FORCE)",
-                database_name,
-            )
-        admin_engine.dispose()
+_temporary_migration_database = partial(
+    temporary_migration_database,
+    target_revision=None,
+    unavailable_message="PostgreSQL 完全不可连接，跳过 0024 迁移契约测试",
+)
 
 
 def _stale_index_definition(connection):
@@ -138,7 +52,9 @@ def test_0024_creates_partial_index_and_downgrade_removes_it():
         alembic_config,
         database_engine,
     ):
-        command.upgrade(alembic_config, "head")
+        # 钉在 0024 自身而非 head：本测试验证 0024 建立的索引，
+        # 不应随后续新增迁移改变升级目标。
+        command.upgrade(alembic_config, "0024_candidate_stale_idx")
 
         with database_engine.connect() as connection:
             revision = connection.execute(

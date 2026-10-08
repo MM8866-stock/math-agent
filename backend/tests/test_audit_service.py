@@ -87,7 +87,25 @@ def test_build_changes_serializes_nested_json_uuid_and_datetime_stably() -> None
 
 @pytest.mark.parametrize(
     "field",
-    ["api_key", "access_token", "clientSecret", "db_password", "Authorization"],
+    [
+        "api_key",
+        "access_token",
+        "clientSecret",
+        "db_password",
+        "Authorization",
+        "private_key",
+        "serviceCredential",
+        "credentials",
+        "client_secret",
+        "refresh_token",
+        "bearer",
+        "passwd",
+        "dbPasswd",
+        "passwd_hash",
+        "passphrase",
+        "keyPassphrase",
+        "PASSPHRASE",
+    ],
 )
 def test_build_changes_never_serializes_sensitive_values(field: str) -> None:
     """校验敏感字段只记录 changed 标记，不写入明文值。"""

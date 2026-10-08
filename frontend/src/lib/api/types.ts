@@ -552,6 +552,10 @@ export interface CandidateDto {
   /** 新版确认包摘要。与 content_hash 同时存在时按第二次审核处理。 */
   bundle_hash?: string | null
   content_hash?: string | null
+  rejection_reason?: string | null
+  regeneration_status?: 'queued' | 'running' | 'failed' | 'completed' | null
+  regeneration_error?: string | null
+  regenerated_from_id?: UUID | null
 }
 
 /** 候选项通过审核后落库的正式题目。 */

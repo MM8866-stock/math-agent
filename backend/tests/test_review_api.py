@@ -520,7 +520,7 @@ async def test_approve_provisional_candidate_upgrades_existing_question(
     saved = await db_session.get(Question, question.id)
     assert saved.quality_status is QuestionQuality.active
     assert saved.stem_text == "人工修正后的建议复核题"
-    assert saved.options_json[0] == "2"
+    assert saved.options_json == ["2", "3"]
     assert saved.answer_text == "A"
     assert saved.solution_text == "人工确认解析"
     assert saved.content_fingerprint == candidate.content_fingerprint
@@ -577,8 +577,8 @@ async def test_reject_candidate_requires_reason_and_records_actor(client, db_ses
         json={"version": 1, "reason": "切题范围错误"},
     )
 
-    # 不存在的候选先命中 404；「理由必填」属写路径语义，由 S2-04 决定。
-    assert missing_reason.status_code == 404
+    # 拒绝重生成流程要求非空建议，schema 在进入对象查询前校验。
+    assert missing_reason.status_code == 422
     assert response.status_code == 200, response.text
     assert response.json()["status"] == "rejected"
     event = await db_session.scalar(

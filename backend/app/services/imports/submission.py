@@ -756,14 +756,12 @@ async def _persist_zjw_paper(
 
     existing = await _find_existing_zjw_paper(db, paper)
     if existing is not None:
-        await _create_zjw_item(db, batch_id=batch_id, paper=paper, existing=existing,
-                               source_order=source_order, status=ImportBatchItemStatus.duplicate, identity=identity)
-        return "skipped", None
-
+        return await _reuse_or_skip_zjw_paper(
+            db, batch_id=batch_id, paper=paper, existing=existing,
+            source_order=source_order, identity=identity, allow_create=allow_create,
+        )
     if not allow_create:
-        # 新试卷预算已耗尽：不创建、不记录、不派发，交由调用方停止翻页。
         return "budget_exhausted", None
-
     new_paper = Paper(
         paper_title=paper.source_title or _safe_zjw_title(paper),
         source_provider="zjw",
@@ -778,15 +776,45 @@ async def _persist_zjw_paper(
             db.add(new_paper)
             await db.flush()
     except IntegrityError:
+        # A competing discovery transaction may have just recorded this source.
         existing = await _find_existing_zjw_paper(db, paper)
         if existing is None:
             raise
-        await _create_zjw_item(db, batch_id=batch_id, paper=paper, existing=existing,
-                               source_order=source_order, status=ImportBatchItemStatus.duplicate, identity=identity)
-        return "skipped", None
+        return await _reuse_or_skip_zjw_paper(
+            db, batch_id=batch_id, paper=paper, existing=existing,
+            source_order=source_order, identity=identity, allow_create=allow_create,
+        )
+    item = await _create_zjw_item(
+        db, batch_id=batch_id, paper=paper, existing=new_paper,
+        source_order=source_order, status=ImportBatchItemStatus.discovered,
+    )
+    return "created", item.id
 
-    item = await _create_zjw_item(db, batch_id=batch_id, paper=paper, existing=new_paper,
-                                  source_order=source_order, status=ImportBatchItemStatus.discovered)
+
+async def _reuse_or_skip_zjw_paper(
+    db: AsyncSession,
+    *,
+    batch_id: uuid.UUID,
+    paper: DiscoveredPaper,
+    existing: Paper,
+    source_order: int,
+    identity: Identity | None,
+    allow_create: bool,
+) -> tuple[Literal["created", "skipped", "budget_exhausted"], uuid.UUID | None]:
+    """失败历史可重采集；发现阶段只登记清单，开始执行后才创建串行任务。"""
+    existing = await _lock_existing_paper(db, existing.id)
+    if await _zjw_paper_blocks_recollection(db, existing):
+        await _create_zjw_item(
+            db, batch_id=batch_id, paper=paper, existing=existing,
+            source_order=source_order, status=ImportBatchItemStatus.duplicate, identity=identity,
+        )
+        return "skipped", None
+    if not allow_create:
+        return "budget_exhausted", None
+    item = await _create_zjw_item(
+        db, batch_id=batch_id, paper=paper, existing=existing,
+        source_order=source_order, status=ImportBatchItemStatus.discovered,
+    )
     return "created", item.id
 
 
@@ -806,6 +834,36 @@ def build_zjw_stage_inputs(
             "max_seconds": int(source_request_policy["max_seconds"]),
         }
     return stage_inputs
+
+
+_ZJW_NON_BLOCKING_JOB_STATUSES = (
+    ImportJobStatus.failed,
+    ImportJobStatus.skipped_duplicate,
+)
+
+
+async def _zjw_paper_blocks_recollection(db: AsyncSession, paper: Paper) -> bool:
+    """有效历史或尚未开始的清单均阻止重复；失败/历史跳过允许新批次重采集。"""
+    other_history = await db.scalar(
+        select(func.count()).select_from(ImportJob).where(
+            ImportJob.paper_id == paper.id,
+            ImportJob.status.notin_(_ZJW_NON_BLOCKING_JOB_STATUSES),
+        )
+    )
+    if other_history:
+        return True
+    # Serial manifests can exist without a job. Include them while holding the
+    # paper row lock so two discovery batches cannot both admit the same source.
+    pending_item = await db.scalar(
+        select(ImportBatchItem.id).where(
+            ImportBatchItem.paper_id == paper.id,
+            ImportBatchItem.status.in_((
+                ImportBatchItemStatus.discovered, ImportBatchItemStatus.queued,
+                ImportBatchItemStatus.running,
+            )),
+        ).limit(1)
+    )
+    return pending_item is not None
 
 
 async def _find_existing_zjw_paper(

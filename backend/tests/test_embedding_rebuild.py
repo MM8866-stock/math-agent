@@ -4,9 +4,7 @@ import uuid
 from threading import Event, Thread
 
 import pytest
-from sqlalchemy import create_engine, delete, func, select, text
-from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import NullPool
+from sqlalchemy import delete, func, select, text
 
 from app.api.dependencies import Identity, UserRole
 from app.models import (
@@ -37,22 +35,11 @@ from app.services.settings.embedding_rebuilds import (
     run_embedding_rebuild,
 )
 from app.utils.errors import BusinessError, ErrorCode
-from tests.conftest import TEST_DB_SYNC_URL, USER_ID
+from tests.conftest import USER_ID
 
 
 ADMIN = Identity(user_id=USER_ID, role=UserRole.admin)
 pytestmark = pytest.mark.usefixtures("clean_business_tables")
-
-
-@pytest.fixture
-def sync_session_factory(setup_database):
-    """提供绑定测试库的同步 session 工厂，用完释放连接池。"""
-    engine = create_engine(TEST_DB_SYNC_URL, poolclass=NullPool)
-    factory = sessionmaker(bind=engine, expire_on_commit=False)
-    try:
-        yield factory
-    finally:
-        engine.dispose()
 
 
 def _bindings(session):

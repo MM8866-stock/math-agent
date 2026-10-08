@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 
 from app.services.imports import worker_leases as leases
 from app.models import ImportBatch, ImportJob, ImportJobStage, ImportJobStatus, ImportJobType, Paper
-from tests.test_import_job_pipeline import sync_session_factory  # noqa: F401, F811
+from tests.conftest import sync_session_factory  # noqa: F401, F811
 from tests.conftest import USER_ID
 
 

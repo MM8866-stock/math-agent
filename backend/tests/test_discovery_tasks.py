@@ -17,6 +17,9 @@ from app.models import (
     ImportJob,
     ImportBatchItem,
     ImportBatchItemStatus,
+
+    ImportJobStatus,
+    ImportJobType,
     Paper,
 )
 from app.models.model_purpose_control import ModelPurposeControl
@@ -56,10 +59,9 @@ def _capture_dispatch(monkeypatch):
 async def _active_discovery_models(active_embedding_binding, monkeypatch):
     monkeypatch.setattr(submission, "require_active_split_model", AsyncMock())
     async with TestSessionLocal() as session:
-        session.add(ModelPurposeControl(
-            purpose="question_embedding", mode="managed",
-            active_binding_id=active_embedding_binding,
-        ))
+        control = await session.get(ModelPurposeControl, "question_embedding")
+        control.mode = "managed"
+        control.active_binding_id = active_embedding_binding
         await session.commit()
 
 
@@ -531,3 +533,305 @@ async def test_completed_manifest_waits_for_start_or_finishes_if_all_duplicates(
         assert second_batch.completed_at is not None
         assert await db.scalar(select(func.count(ImportJob.id))) == 0
     assert _capture_dispatch == []
+
+async def _manifest_items(batch_id):
+    async with TestSessionLocal() as db:
+        return list(await db.scalars(
+            select(ImportBatchItem).where(ImportBatchItem.batch_id == batch_id)
+            .order_by(ImportBatchItem.source_order)
+        ))
+
+
+async def _start_recollected(batch_id, factory):
+    # Discovery must never dispatch. Explicit start uses the current batch's
+    # frozen recognition selection and the existing serialized executor.
+    from app.api.dependencies import Identity, UserRole
+    from app.services.imports.batch_execution import advance_batch, start_batch_execution
+    async with TestSessionLocal() as db:
+        await start_batch_execution(
+            db, batch_id=batch_id, identity=Identity(user_id=USER_ID, role=UserRole.admin),
+        )
+    with factory() as db:
+        job_id = advance_batch(db, batch_id)
+        assert job_id is not None
+        assert advance_batch(db, batch_id) is None
+        return job_id
+
+
+async def _seed_zjw_dedup_history(*statuses: ImportJobStatus):
+    """准备同来源历史任务；不调用待测的重复判定代码。"""
+    batch_id = await _create_batch([DETAIL_1])
+    async with TestSessionLocal() as session:
+        paper = Paper(
+            paper_title="重复判定回归试卷",
+            source_provider="zjw",
+            source_external_id="960001",
+            source_url=DETAIL_1,
+            canonical_url=DETAIL_1,
+            subject="math",
+        )
+        session.add(paper)
+        await session.flush()
+        job_ids = []
+        for status in statuses:
+            job = ImportJob(
+                batch_id=batch_id,
+                paper_id=paper.id,
+                job_type=ImportJobType.initial_import,
+                source_url=DETAIL_1,
+                status=status,
+                stage_inputs={"pipeline_version": "legacy_markdown"},
+                error_code="QUESTION_EXTRACT_FAILED" if status is ImportJobStatus.failed else None,
+            )
+            session.add(job)
+            await session.flush()
+            job_ids.append(job.id)
+            if status is ImportJobStatus.succeeded:
+                paper.current_result_job_id = job.id
+        paper.created_by_job_id = job_ids[0]
+        await session.commit()
+        return paper.id, job_ids
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("has_duplicate_history", [False, True], ids=["failed-only", "failed-and-skipped"])
+async def test_worker_recollects_failed_paper_instead_of_skipping_duplicate(
+    client, _capture_dispatch, has_duplicate_history, sync_session_factory,
+):
+    """失败和历史跳过记录不能阻止下一批次重新处理同一来源。"""
+    statuses = [ImportJobStatus.failed]
+    if has_duplicate_history:
+        statuses.append(ImportJobStatus.skipped_duplicate)
+    paper_id, history_ids = await _seed_zjw_dedup_history(*statuses)
+    batch_id = await _create_batch([LIST_1])
+    async with TestSessionLocal() as session:
+        batch = await session.get(ImportBatch, batch_id)
+        batch.input_payload = {
+            **batch.input_payload,
+            "pipeline_version": "zjw-question-llm-v1",
+            "recognition_mode": "vision_llm",
+            "review_mode": "manual",
+            "source_edition": "student",
+            "extract_binding": {"id": "current-batch-vision-binding"},
+        }
+        await session.commit()
+
+    await run_zjw_discovery_worker(
+        batch_id,
+        fetch=FakeFetcher({LIST_1: _page(DETAIL_1)}),
+        session_factory=TestSessionLocal,
+        sleeper=lambda _: None,
+        random_wait=lambda: 0,
+    )
+
+    response = await client.get(f"/api/v1/imports/batches/{batch_id}")
+    assert response.status_code == 200
+    progress = response.json()
+    assert progress["status"] == "completed"
+    assert progress["discovered"] == 1
+    assert progress["new"] == 1, "失败历史应生成可开始的清单，而非判为重复"
+    assert progress["skipped"] == 0
+    assert _capture_dispatch == []
+    entries = await _manifest_items(batch_id)
+    assert len(entries) == 1 and entries[0].job_id is None
+    assert entries[0].paper_id == paper_id
+    assert entries[0].status is ImportBatchItemStatus.discovered
+    job_id = await _start_recollected(batch_id, sync_session_factory)
+    from app.tasks.parse_tasks import try_dispatch_import_job
+    assert try_dispatch_import_job(job_id)
+    assert len(_capture_dispatch) == 1
+    assert _capture_dispatch[0] not in {str(job_id) for job_id in history_ids}
+
+    response = await client.get(f"/api/v1/imports/{_capture_dispatch[0]}")
+    assert response.status_code == 200
+    new_job = response.json()
+    assert new_job["paper_id"] == str(paper_id)
+    assert new_job["batch_id"] == str(batch_id)
+    assert new_job["status"] == "queued"
+    assert new_job["stage"] == "extracting_questions"
+    assert new_job["pipeline_version"] == "zjw-question-llm-v1"
+    assert new_job["recognition_mode"] == "vision_llm"
+    assert new_job["source_edition"] == "student"
+
+    for job_id, status in zip(history_ids, statuses, strict=True):
+        response = await client.get(f"/api/v1/imports/{job_id}")
+        assert response.status_code == 200
+        old_job = response.json()
+        assert old_job["status"] == status.value
+        assert old_job["paper_id"] == str(paper_id)
+        if status is ImportJobStatus.failed:
+            assert old_job["error_code"] == "QUESTION_EXTRACT_FAILED"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "blocking_status",
+    [
+        ImportJobStatus.succeeded,
+        ImportJobStatus.queued,
+        ImportJobStatus.running,
+        ImportJobStatus.awaiting_region_review,
+    ],
+    ids=["succeeded", "queued", "running", "awaiting-review"],
+)
+async def test_worker_still_skips_paper_with_success_or_active_job(
+    client, _capture_dispatch, blocking_status,
+):
+    """有失败历史也不能绕过成功结果或正在处理的任务。"""
+    paper_id, history_ids = await _seed_zjw_dedup_history(
+        blocking_status, ImportJobStatus.failed,
+    )
+    batch_id = await _create_batch([LIST_1])
+
+    await run_zjw_discovery_worker(
+        batch_id,
+        fetch=FakeFetcher({LIST_1: _page(DETAIL_1)}),
+        session_factory=TestSessionLocal,
+        sleeper=lambda _: None,
+        random_wait=lambda: 0,
+    )
+
+    response = await client.get(f"/api/v1/imports/batches/{batch_id}")
+    assert response.status_code == 200
+    progress = response.json()
+    assert progress["status"] == "completed"
+    assert progress["discovered"] == 1
+    assert progress["new"] == 0
+    assert progress["skipped"] == 1
+    assert _capture_dispatch == []
+
+    skipped = await _manifest_items(batch_id)
+    assert len(skipped) == 1
+    assert skipped[0].status is ImportBatchItemStatus.duplicate
+    assert skipped[0].paper_id == paper_id
+    assert skipped[0].job_id is None
+    for job_id, status in zip(history_ids, [blocking_status, ImportJobStatus.failed], strict=True):
+        response = await client.get(f"/api/v1/imports/{job_id}")
+        assert response.status_code == 200
+        assert response.json()["status"] == status.value
+
+
+@pytest.mark.asyncio
+async def test_worker_does_not_recollect_same_source_twice_in_one_batch(
+    client, _capture_dispatch,
+):
+    """重采集后同批次再遇到同一网址仍按已记录处理，不重复派发。"""
+    paper_id, _ = await _seed_zjw_dedup_history(ImportJobStatus.failed)
+    batch_id = await _create_batch([LIST_1], max_pages=2, max_new_papers=3)
+    second_page = (
+        "<html><body>"
+        f'<a href="{DETAIL_1}">重复</a>'
+        f'<a href="{DETAIL_2}">新卷</a>'
+        "</body></html>"
+    )
+
+    await run_zjw_discovery_worker(
+        batch_id,
+        fetch=FakeFetcher({LIST_1: _page(DETAIL_1, LIST_2), LIST_2: second_page}),
+        session_factory=TestSessionLocal,
+        sleeper=lambda _: None,
+        random_wait=lambda: 0,
+    )
+
+    response = await client.get(f"/api/v1/imports/batches/{batch_id}")
+    assert response.status_code == 200
+    progress = response.json()
+    assert progress["status"] == "completed"
+    assert progress["discovered"] == 2
+    assert progress["new"] == 2
+    assert progress["skipped"] == 0
+    assert _capture_dispatch == []
+    items = await _manifest_items(batch_id)
+    assert len(items) == 2 and all(item.job_id is None for item in items)
+    recollected = [item for item in items if item.source_url == DETAIL_1]
+    assert len(recollected) == 1
+    assert recollected[0].paper_id == paper_id
+    assert recollected[0].status is ImportBatchItemStatus.discovered
+
+
+@pytest.mark.asyncio
+async def test_worker_counts_recollected_paper_against_new_paper_budget(
+    client, _capture_dispatch,
+):
+    """重采集按新建任务计入新试卷预算，预算用尽后不再创建下一张。"""
+    paper_id, _ = await _seed_zjw_dedup_history(ImportJobStatus.failed)
+    batch_id = await _create_batch([LIST_1], max_new_papers=1)
+    page_html = (
+        "<html><body>"
+        f'<a href="{DETAIL_1}">失败重采集</a>'
+        f'<a href="{DETAIL_2}">新试卷</a>'
+        "</body></html>"
+    )
+
+    await run_zjw_discovery_worker(
+        batch_id,
+        fetch=FakeFetcher({LIST_1: page_html}),
+        session_factory=TestSessionLocal,
+        sleeper=lambda _: None,
+        random_wait=lambda: 0,
+    )
+
+    response = await client.get(f"/api/v1/imports/batches/{batch_id}")
+    assert response.status_code == 200
+    progress = response.json()
+    assert progress["status"] == "paused"
+    assert progress["discovered"] == 1
+    assert progress["new"] == 1
+    assert _capture_dispatch == []
+
+    async with TestSessionLocal() as session:
+        batch = await session.get(ImportBatch, batch_id)
+        jobs = (
+            await session.scalars(select(ImportJob).where(ImportJob.batch_id == batch_id))
+        ).all()
+        zjw_papers = (
+            await session.scalars(select(Paper).where(Paper.source_provider == "zjw"))
+        ).all()
+    assert batch.error_summary["reason"] == "new_paper_limit_reached"
+    assert jobs == []
+    items = await _manifest_items(batch_id)
+    assert [item.paper_id for item in items] == [paper_id]
+    assert items[0].status is ImportBatchItemStatus.discovered
+    assert len(zjw_papers) == 1
+
+
+@pytest.mark.asyncio
+async def test_concurrent_workers_recollect_failed_paper_only_once(client, _capture_dispatch, sync_session_factory):
+    """两个采集批次竞争同一失败试卷时仅创建一个有效任务。"""
+    paper_id, _ = await _seed_zjw_dedup_history(ImportJobStatus.failed)
+    batch_ids = [await _create_batch([LIST_1]), await _create_batch([LIST_1])]
+
+    await asyncio.wait_for(
+        asyncio.gather(*(
+            run_zjw_discovery_worker(
+                batch_id,
+                fetch=FakeFetcher({LIST_1: _page(DETAIL_1)}),
+                session_factory=TestSessionLocal,
+                sleeper=lambda _: None,
+                random_wait=lambda: 0,
+            )
+            for batch_id in batch_ids
+        )),
+        timeout=10,
+    )
+
+    counts = []
+    for batch_id in batch_ids:
+        response = await client.get(f"/api/v1/imports/batches/{batch_id}")
+        assert response.status_code == 200
+        progress = response.json()
+        assert progress["status"] == "completed"
+        assert progress["discovered"] == 1
+        counts.append((progress["new"], progress["skipped"]))
+    assert sorted(counts) == [(0, 1), (1, 0)]
+    assert _capture_dispatch == []
+    admitted = batch_ids[counts.index((1, 0))]
+    job_id = await _start_recollected(admitted, sync_session_factory)
+    from app.tasks.parse_tasks import try_dispatch_import_job
+    assert try_dispatch_import_job(job_id)
+    assert len(_capture_dispatch) == 1
+
+    response = await client.get(f"/api/v1/imports/{_capture_dispatch[0]}")
+    assert response.status_code == 200
+    assert response.json()["status"] == "queued"
+    assert response.json()["paper_id"] == str(paper_id)

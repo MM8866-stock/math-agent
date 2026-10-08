@@ -6,10 +6,7 @@ from datetime import datetime, timedelta, timezone
 import os
 import uuid
 
-import pytest
-from sqlalchemy import create_engine, select
-from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import NullPool
+from sqlalchemy import select
 
 from app.config import settings
 from app.models import File
@@ -18,24 +15,12 @@ from app.services.imports.storage_reconciliation import (
     reconcile_import_storage,
 )
 from app.tasks.celery_app import celery_app
-from tests.conftest import TEST_DB_SYNC_URL
 
 
 _GRACE_SECONDS = 3600
 _RECONCILE_NOW = datetime(2026, 1, 1, tzinfo=timezone.utc)
 # 隔离条目的 mtime 被记成隔离那一轮的时间，所以回收轮必须把时钟推进超过一个宽限期。
 _RECLAIM_NOW = _RECONCILE_NOW + timedelta(seconds=_GRACE_SECONDS + 1)
-
-
-@pytest.fixture
-def sync_session_factory(setup_database):
-    """提供绑定测试库的同步 session 工厂，用完释放连接池。"""
-    engine = create_engine(TEST_DB_SYNC_URL, poolclass=NullPool)
-    factory = sessionmaker(bind=engine, expire_on_commit=False)
-    try:
-        yield factory
-    finally:
-        engine.dispose()
 
 
 def _reconcile(

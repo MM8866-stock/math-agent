@@ -398,7 +398,7 @@ def _recognize_prepared(bundle, invoke, *, source_order, edition):
 async def _vision(db, job_id, prepared, *, correction=None) -> dict:
     job = db.get(ImportJob, job_id)
     model = load_frozen_model(db, (job.stage_inputs or {}).get("extract_binding"), images=True)
-    prompt = _vision_prompt(prepared["bundle"])
+    prompt = _vision_prompt(prepared["bundle"]) + prepared.get("repair_instruction", "")
     if correction:
         prompt += f"\n上次返回未通过格式校验：{correction}。请按上述 JSON 字段和本题 ID 重新转写，不能补写图片中没有的内容。"
     content = vision_content(prepared, prompt)

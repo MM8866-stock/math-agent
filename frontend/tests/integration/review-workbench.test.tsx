@@ -228,7 +228,7 @@ describe('review workbench', () => {
     expect(screen.getByRole('button', { name: '确认关联重复题' })).toBeEnabled()
   })
 
-  it('单题和选中题批量拒绝均允许空理由提交', async () => {
+  it('单题和选中题批量拒绝均要求非空修改建议', async () => {
     const rejected: unknown[] = []
     server.use(
       http.post(`${BASE}/question-candidates/candidate-1/reject`, async ({ request }) => {
@@ -243,15 +243,20 @@ describe('review workbench', () => {
     const user = userEvent.setup()
     render(<ReviewWorkbench />)
     await user.click(await screen.findByRole('button', { name: '拒绝候选' }))
+    expect(screen.getByRole('button', { name: '确认拒绝' })).toBeDisabled()
+    await user.type(screen.getByLabelText('拒绝原因'), '修正根号范围')
     await user.click(screen.getByRole('button', { name: '确认拒绝' }))
     await waitFor(() => expect(rejected).toHaveLength(1))
-    expect(rejected[0]).toMatchObject({ reason: '' })
+    expect(rejected[0]).toMatchObject({ reason: '修正根号范围' })
     await user.click(await screen.findByRole('button', { name: '选择题目 · 批量处理' }))
     await user.click(screen.getByRole('checkbox', { name: /选择/ }))
     await user.click(screen.getByRole('button', { name: /批量拒绝/ }))
+    expect(await screen.findByRole('button', { name: '确认拒绝' })).toBeDisabled()
+    await user.type(screen.getByLabelText('拒绝原因'), '补全题干')
+    await waitFor(() => expect(screen.getByRole('button', { name: '确认拒绝' })).toBeEnabled())
     await user.click(await screen.findByRole('button', { name: '确认拒绝' }))
     await waitFor(() => expect(rejected).toHaveLength(2))
-    expect(rejected[1]).toMatchObject({ action: 'reject', reason: '' })
+    expect(rejected[1]).toMatchObject({ action: 'reject', reason: '补全题干' })
   })
 
   it('loads the requested review page instead of stopping at the first twenty items', async () => {

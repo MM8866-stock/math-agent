@@ -743,54 +743,6 @@ def test_isolation_stamps_quarantine_time_before_unlinking_original(
     )
 
 
-def test_crash_leftover_is_not_reclaimed_before_isolation_grace_elapses(
-    sync_session_factory,
-    uploads,
-    monkeypatch,
-):
-    """提前删除不再发生：崩溃残留的隔离名按本轮时间戳计时，隔一整轮才会回收。
-
-    修复前隔离名沿用的是旧 mtime，隔离当轮的下一轮（隔离年龄还不到宽限期）就已经把
-    它当成年龄超限的残留 unlink 掉，并报成一次删除。
-    """
-
-    content = b"published bytes"
-    path = _write_old(uploads / f"{_new_ident()}.png", content)
-    quarantine = uploads / _reclaiming_name(path.name)
-
-    _reconcile_until_unlinking_original_crashes(
-        sync_session_factory,
-        monkeypatch,
-        path,
-    )
-    assert quarantine.read_bytes() == content
-
-    # 隔离年龄只有宽限期的一半：隔离字节被算入 protected，一个字节都不删。
-    within_grace = _reconcile(
-        sync_session_factory,
-        now=_RECONCILE_NOW + timedelta(seconds=_GRACE_SECONDS // 2),
-    )
-
-    assert within_grace.removed_names == ()
-    assert quarantine.read_bytes() == content
-    assert path.read_bytes() == content
-    # 两个条目都受保护：隔离名还在宽限期内，原名的隔离目标则已被占用。
-    assert within_grace.protected_count == 2
-
-    # 隔离年龄超过宽限期：下一轮按原名报告回收，隔离名只是删除前的中间态。
-    after_grace = _reconcile(
-        sync_session_factory,
-        now=_RECONCILE_NOW + timedelta(seconds=_GRACE_SECONDS + 1),
-    )
-
-    assert after_grace.removed_names == (path.name,)
-    # 目录扫描顺序决定两个硬链接名里哪一个还留着；但恰好留下一份同 inode 的字节，
-    # 不会把两个名字一起删掉（下一轮的收敛用例正是在这个现场继续推进）。
-    surviving = [name for name in (path.name, quarantine.name) if (uploads / name).exists()]
-    assert len(surviving) == 1, surviving
-    assert (uploads / surviving[0]).read_bytes() == content
-
-
 @pytest.mark.parametrize(
     ("scanned_first", "expected_rounds"),
     (
@@ -812,9 +764,10 @@ def test_crash_leftover_converges_within_bounded_rounds(
     """P2：崩溃留下的「原名 + 隔离名」同 inode 冗余硬链接必须最终被回收干净。
 
     原用例只推进到隔离年龄刚过宽限期的那一轮，末尾用「隔离名或原名还在」兜底，无法区分
-    「收敛」与「永久泄漏」。这里注入崩溃残留后固定两种扫描顺序（隔离名先／原名先），逐轮
-    推进 now（每轮 + grace + 1），断言：隔离年龄不足宽限期的那一轮一个字节都不删；目录在
-    有限轮次内清空；每一轮的残留形态与实测一致（隔离名先扫到 2 轮清空，原名先扫到 3 轮）。
+    「收敛」与「永久泄漏」。这里注入崩溃残留后固定两种扫描顺序（隔离名先／原名先），先验证
+    宽限期内两个时间点（grace/2 与 grace-1）都不提前回收隔离字节，再逐轮推进 now（每轮
+    + grace + 1），断言：越过宽限期的第一轮按原名精确报告回收；目录在有限轮次内清空；每一轮
+    的残留形态与实测一致（隔离名先扫到 2 轮清空，原名先扫到 3 轮）。
     """
 
     content = b"published bytes"
@@ -839,6 +792,15 @@ def test_crash_leftover_converges_within_bounded_rounds(
     assert os.stat(quarantine).st_ino == os.stat(path).st_ino, "崩溃残留不是同 inode 的硬链接"
     assert surviving_labels() == ("original", "quarantine")
 
+    # 隔离年龄只有宽限期的一半：隔离字节被算入 protected，一个字节都不删。
+    half_grace = _reconcile(
+        sync_session_factory,
+        now=_RECONCILE_NOW + timedelta(seconds=_GRACE_SECONDS // 2),
+    )
+    assert half_grace.removed_names == ()
+    assert half_grace.protected_count == 2
+    assert surviving_labels() == ("original", "quarantine")
+
     # 隔离年龄还差 1 秒：两种扫描顺序下都不许删，隔离名必须仍在（不提前回收）。
     within_grace = _reconcile(
         sync_session_factory,
@@ -858,6 +820,9 @@ def test_crash_leftover_converges_within_bounded_rounds(
         # 摘要只按原名报告，一轮不会把两个名字一起删掉（同 inode 的另一份不被连带删除）。
         assert set(round_result.removed_names) <= {path.name}, round_result
         assert len(round_result.removed_names) <= 1, round_result
+        if step == 1:
+            # 隔离年龄越过宽限期的第一轮：精确按原名报告回收，隔离名只是删除前的中间态。
+            assert round_result.removed_names == (path.name,), round_result
         states.append(surviving_labels())
         if not states[-1]:
             break

@@ -13,10 +13,9 @@ from concurrent.futures import ThreadPoolExecutor
 import fitz
 import httpx
 import pytest
-from sqlalchemy import create_engine, func, select
+from sqlalchemy import func, select
 from sqlalchemy.exc import OperationalError
-from sqlalchemy.orm import Session, sessionmaker
-from sqlalchemy.pool import NullPool
+from sqlalchemy.orm import Session
 
 from app.config import settings
 import app.services.imports.stages.prepare_pdf as prepare_pdf_module
@@ -37,7 +36,6 @@ from app.services.imports.stages.prepare_pdf import ImportStageError
 from app.services.imports.artifacts import get_or_create_artifact
 from app.services.zjw.collector import FetchedHtml
 from app.services.zjw.paper_renderer import PaperRenderScriptReport, ZjwPaperRenderError
-from tests.conftest import TEST_DB_SYNC_URL
 
 
 USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
@@ -46,17 +44,6 @@ USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 @pytest.fixture(autouse=True)
 def _disable_real_source_waits(monkeypatch):
     monkeypatch.setattr(prepare_pdf_module.time, "sleep", lambda _seconds: None)
-
-
-@pytest.fixture
-def sync_session_factory(setup_database):
-    """提供连接测试库的同步 sessionmaker，供准备阶段用例独立开会话。"""
-    engine = create_engine(TEST_DB_SYNC_URL, poolclass=NullPool)
-    factory = sessionmaker(bind=engine, expire_on_commit=False)
-    try:
-        yield factory
-    finally:
-        engine.dispose()
 
 
 class FakeFetcher:
@@ -232,9 +219,9 @@ def test_prepare_pdf_reuses_same_version_artifact(
 ):
     """确认同版本再次准备时复用既有产物，并只写开始与成功审计。"""
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
-    source_url = "https://zujuan.xkw.com/gzsx/shijuan/10001p1.html"
+    source_url = "https://zujuan.xkw.com/gzsx/shijuan/11p10001.html"
     html = """<!doctype html><html><head>
-    <link rel="canonical" href="https://zujuan.xkw.com/gzsx/shijuan/10001p1.html">
+    <link rel="canonical" href="https://zujuan.xkw.com/gzsx/shijuan/11p10001.html">
     <title>完整页面试卷</title></head><body><h1>完整页面试卷</h1></body></html>"""
     fetcher = FakeFetcher(html)
     renderer = FakeRenderer()
@@ -345,7 +332,7 @@ def test_zjw_renderer_failure_persists_nothing_and_retry_refetches(
 ):
     """确认 ZJW 渲染失败不落任何产物，重试会重新抓取。"""
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
-    source_url = "https://zujuan.xkw.com/gzsx/shijuan/20002p1.html"
+    source_url = "https://zujuan.xkw.com/gzsx/shijuan/11p20002.html"
     html = "<html><head><title>失败重试试卷</title></head><body>完整页面试卷</body></html>"
     fetcher = FakeFetcher(html)
     failing_renderer = FailingRenderer(str(tmp_path / "secret-render-path"))
@@ -402,7 +389,7 @@ def test_zjw_fetch_failure_leaves_no_file_and_records_safe_failure(
 ):
     """确认 ZJW 抓取失败不留文件，并记录不含本地路径的安全失败原因。"""
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
-    source_url = "https://zujuan.xkw.com/gzsx/shijuan/30003p1.html"
+    source_url = "https://zujuan.xkw.com/gzsx/shijuan/11p30003.html"
     fetcher = FailingFetcher(f"secret html at {tmp_path}")
 
     with sync_session_factory() as session:
@@ -439,7 +426,7 @@ def test_zjw_does_not_overwrite_user_title_or_original_filename(
 ):
     """确认 ZJW 准备流程不改写人工设置的标题与原始文件名。"""
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
-    source_url = "https://zujuan.xkw.com/gzsx/shijuan/40004p1.html"
+    source_url = "https://zujuan.xkw.com/gzsx/shijuan/11p40004.html"
     fetcher = FakeFetcher(
         "<html><head><title>页面来源标题</title></head><body>完整页面试卷</body></html>"
     )
@@ -473,7 +460,7 @@ def test_zjw_detail_title_refreshes_previous_automatic_source_title(
 ):
     """确认详情页标题会刷新此前自动写入的来源标题与试卷标题。"""
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
-    source_url = "https://zujuan.xkw.com/gzsx/shijuan/41004p1.html"
+    source_url = "https://zujuan.xkw.com/gzsx/shijuan/11p41004.html"
     fetcher = FakeFetcher(
         "<html><head><title>详情页准确标题</title></head><body>完整页面试卷</body></html>"
     )
@@ -504,7 +491,7 @@ def test_concurrent_prepare_creates_one_artifact_and_renders_once(
 ):
     """确认并发准备只创建一个产物且只渲染一次。"""
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
-    source_url = "https://zujuan.xkw.com/gzsx/shijuan/50005p1.html"
+    source_url = "https://zujuan.xkw.com/gzsx/shijuan/11p50005.html"
     fetcher = FakeFetcher(
         "<html><head><title>并发试卷</title></head><body>完整页面试卷</body></html>"
     )
@@ -561,7 +548,7 @@ def test_pdf_staging_symlink_is_rejected_and_cleaned(
     from app.services.imports.stages import prepare_pdf as prepare_pdf_module
 
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
-    source_url = "https://zujuan.xkw.com/gzsx/shijuan/60006p1.html"
+    source_url = "https://zujuan.xkw.com/gzsx/shijuan/11p60006.html"
     fetcher = FakeFetcher(
         "<html><head><title>链接攻击试卷</title></head><body>完整页面试卷</body></html>"
     )
@@ -689,7 +676,7 @@ async def test_sync_fetch_bridge_rejects_running_event_loop():
             None,
             None,
             FakeFetcher("<html></html>"),
-            "https://zujuan.xkw.com/gzsx/shijuan/70007p1.html",
+            "https://zujuan.xkw.com/gzsx/shijuan/11p70007.html",
         )
 
     assert raised.value.code == "ASYNC_CONTEXT_UNSUPPORTED"
@@ -702,7 +689,7 @@ def test_commit_failure_rolls_back_rows_and_removes_new_final_assets(
 ):
     """确认提交失败时回滚业务行并删除本次新增的最终文件。"""
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
-    source_url = "https://zujuan.xkw.com/gzsx/shijuan/80008p1.html"
+    source_url = "https://zujuan.xkw.com/gzsx/shijuan/11p80008.html"
     fetcher = FakeFetcher(
         "<html><head><title>提交失败试卷</title></head><body>完整页面试卷</body></html>"
     )
@@ -759,7 +746,7 @@ def test_exception_after_artifact_flush_rolls_back_and_cleans_new_assets(
     from app.services.imports.stages import prepare_pdf as prepare_pdf_module
 
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
-    source_url = "https://zujuan.xkw.com/gzsx/shijuan/90009p1.html"
+    source_url = "https://zujuan.xkw.com/gzsx/shijuan/11p90009.html"
     fetcher = FakeFetcher(
         "<html><head><title>Flush 后失败试卷</title></head><body>完整页面试卷</body></html>"
     )
@@ -918,7 +905,7 @@ def test_prepare_releases_job_and_paper_locks_before_http_and_render(
 ):
     """确认发起 HTTP 与渲染前已释放任务与试卷行锁。"""
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
-    source_url = "https://zujuan.xkw.com/gzsx/shijuan/81008p1.html"
+    source_url = "https://zujuan.xkw.com/gzsx/shijuan/11p81008.html"
     lock_checks: list[str] = []
     with sync_session_factory() as session:
         _, job = _create_job(
@@ -973,7 +960,7 @@ def test_stale_attempt_token_discards_rendered_assets_without_publishing(
 ):
     """确认尝试 token 过期时丢弃已渲染文件且不发布产物。"""
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
-    source_url = "https://zujuan.xkw.com/gzsx/shijuan/91009p1.html"
+    source_url = "https://zujuan.xkw.com/gzsx/shijuan/11p91009.html"
     with sync_session_factory() as session:
         _, job = _create_job(
             session,
@@ -1024,7 +1011,7 @@ def test_cancelled_attempt_cleans_assets_and_retry_can_claim_new_token(
 ):
     """确认取消的尝试清理文件，重试可领取新 token 并完成。"""
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
-    source_url = "https://zujuan.xkw.com/gzsx/shijuan/92009p1.html"
+    source_url = "https://zujuan.xkw.com/gzsx/shijuan/11p92009.html"
     fetcher = FakeFetcher(
         "<html><head><title>取消重试试卷</title></head><body>完整页面试卷</body></html>"
     )
@@ -1132,7 +1119,7 @@ def _seed_source_html_artifact(
             file_id=file_rec.id,
             stage=ImportJobStage.preparing_pdf,
             artifact_type="source_html",
-            artifact_version="1",
+            artifact_version=prepare_pdf_module.DEFAULT_ARTIFACT_VERSION,
             checksum=file_rec.sha256,
             artifact_metadata={
                 "mime_type": "text/html; charset=utf-8",
@@ -1163,7 +1150,7 @@ def test_zjw_waits_per_job_policy_before_first_fetch(
 ):
     """确认 ZJW 首次抓取前按任务策略等待。"""
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
-    source_url = "https://zujuan.xkw.com/gzsx/shijuan/50501p1.html"
+    source_url = "https://zujuan.xkw.com/gzsx/shijuan/11p50501.html"
     fetcher = FakeFetcher(
         "<html><head><title>页面来源标题</title></head><body>完整页面试卷</body></html>"
     )
@@ -1250,7 +1237,7 @@ def test_zjw_reuses_cached_source_html_without_waiting_or_fetching(
 ):
     """确认已有缓存来源 HTML 时不再等待也不重新抓取。"""
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
-    source_url = "https://zujuan.xkw.com/gzsx/shijuan/50502p1.html"
+    source_url = "https://zujuan.xkw.com/gzsx/shijuan/11p50502.html"
     html = "<html><head><title>页面来源标题</title></head><body>完整页面试卷</body></html>"
     fetcher = FakeFetcher(html)
     waits: list[float] = []
@@ -1284,7 +1271,7 @@ def test_zjw_cancel_during_wait_before_fetch(
 ):
     """确认等待期间取消会中止流程且不发起抓取。"""
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
-    source_url = "https://zujuan.xkw.com/gzsx/shijuan/50503p1.html"
+    source_url = "https://zujuan.xkw.com/gzsx/shijuan/11p50503.html"
     fetcher = FakeFetcher(
         "<html><head><title>取消等待</title></head><body>完整页面试卷</body></html>"
     )
@@ -1406,7 +1393,7 @@ def test_zjw_timeout_pauses_batch_and_is_not_retryable(
 ):
     """确认请求超时暂停批次、计入受限次数且不可重试。"""
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
-    source_url = "https://zujuan.xkw.com/gzsx/shijuan/50701p1.html"
+    source_url = "https://zujuan.xkw.com/gzsx/shijuan/11p50701.html"
     fetcher = _RestrictedFetcher(httpx.TimeoutException("slow-secret-path"))
 
     with sync_session_factory() as session:
@@ -1448,7 +1435,7 @@ def test_zjw_detail_restriction_pauses_completed_discovery_batch(
     """发现阶段已完成后，详情受限仍能把父 batch 标为 paused。"""
 
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
-    source_url = "https://zujuan.xkw.com/gzsx/shijuan/50801p1.html"
+    source_url = "https://zujuan.xkw.com/gzsx/shijuan/11p50801.html"
     request = httpx.Request("GET", source_url)
     response = httpx.Response(403, request=request)
     fetcher = _RestrictedFetcher(

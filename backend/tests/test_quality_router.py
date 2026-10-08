@@ -64,3 +64,4 @@ def test_missing_answer_solution_difficulty_and_knowledge_do_not_downgrade(polic
     result = route_quality(_candidate(), policy)
 
     assert result.kind == "active"
+    assert result.review_policy_version == 7
