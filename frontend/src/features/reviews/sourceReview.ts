@@ -153,6 +153,38 @@ export function comparisonAgrees(
   return true
 }
 
+/**
+ * 材料描述签名：只覆盖决定「要下载哪些对象 URL、材料是否就绪」的字段，不含内容摘要与版本。
+ *
+ * 保存正文只改动候选项正文和内容摘要，确认材料的片段、配图与修订号不变；
+ * 此时签名一致，可以复用已下载的 PDF / 片段 / 原页 / 配图对象 URL。
+ * 片段或配图本身变化（材料包变化）时签名不同，调用方必须整包重载。
+ */
+export function materialSignature(comparison: SourceComparisonDto): string {
+  return JSON.stringify({
+    source_type: comparison.source_type ?? null,
+    bundle_hash: comparison.bundle_hash,
+    region_revision: comparison.region_revision ?? null,
+    bound_region_revision: comparison.bound_region_revision ?? null,
+    parts: comparison.parts.map((part) => [
+      part.part_id,
+      part.role ?? null,
+      part.page_no ?? null,
+      part.rect ?? null,
+      part.image_sha256 ?? null,
+      part.image_path ?? null,
+      part.page_preview_path ?? null,
+    ]),
+    figures: comparison.figure_assets.map((figure) => [
+      figure.figure_id ?? null,
+      figure.source_part_id ?? null,
+      figure.artifact_id ?? null,
+      figure.sha256 ?? null,
+      figure.path ?? null,
+    ]),
+  })
+}
+
 /** 从证据字段里取出非空的材料问题列表。 */
 export function evidenceProblems(value: unknown): string[] {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return []
@@ -536,6 +568,45 @@ export async function loadSourceMaterials(
     const missingPage = comparison.parts.some((part) => typeof part.page_no === 'number' && !pageUrls[part.page_no])
     if (missingPage) issues.push('有确认片段缺少对应原页，不能据此通过。')
     return { kind: 'ok', bundle: { comparison, pdfUrl, partUrls, pageUrls, figureUrls, figureAssets, issues } }
+  } catch (reason) {
+    if (signal.aborted) throw reason
+    return { kind: 'failed', message: toErrorView(reason).message }
+  }
+}
+
+/** 轻量刷新结果：复用成功、材料描述已变需要整包重载，或刷新失败。 */
+export type SourceMaterialsRefresh =
+  | { kind: 'ok'; bundle: LoadedSourceMaterials }
+  | { kind: 'changed' }
+  | { kind: 'failed'; message: string }
+
+/**
+ * 按新的内容摘要轻量刷新对照：只重取一次 source-comparison，重新核对摘要与材料归属。
+ *
+ * 参数:
+ * expected: 保存后候选题 id 与两份摘要。
+ * previous: 上一次成功加载的材料集合（对象 URL 仍在用，由调用方负责释放）。
+ * signal: 切换题目或重试时用来中止旧请求。
+ *
+ * 返回:
+ * ok → 已按新摘要重新核对，材料描述未变，沿用 previous 的对象 URL 与问题清单；
+ * changed → 材料描述已变（片段/配图/修订号不同），调用方必须整包重载；
+ * failed → 新摘要核对不过或请求失败，调用方必须保持不可批准。
+ */
+export async function refreshSourceMaterials(
+  expected: { candidateId: string; bundleHash: string; contentHash: string },
+  previous: LoadedSourceMaterials,
+  signal: AbortSignal,
+): Promise<SourceMaterialsRefresh> {
+  try {
+    const comparison = await getSourceComparison(expected.candidateId, signal)
+    if (!comparisonAgrees(comparison, expected)) {
+      return { kind: 'failed', message: '确认材料与当前题目不一致，不能据此通过。' }
+    }
+    if (materialSignature(comparison) !== materialSignature(previous.comparison)) {
+      return { kind: 'changed' }
+    }
+    return { kind: 'ok', bundle: { ...previous, comparison } }
   } catch (reason) {
     if (signal.aborted) throw reason
     return { kind: 'failed', message: toErrorView(reason).message }

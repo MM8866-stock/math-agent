@@ -297,6 +297,28 @@ describe('第二次审核动作', () => {
     expect(screen.getByText(`材料：${BUNDLE}`, { exact: false })).toHaveTextContent(`内容：${NEXT}`)
   })
 
+  it('保存正文不清除未恢复的图片错误', async () => {
+    const user = userEvent.setup()
+    render(<ReviewWorkbench />)
+    const part = await screen.findByRole('img', { name: '原题 · 题面' })
+    await waitFor(() => expect(screen.getByRole('button', { name: '通过并保存' })).toBeEnabled())
+
+    fireEvent.error(part)
+    expect((await screen.findAllByText('有片段图像没有解码成功，不能据此通过。')).length).toBeGreaterThan(0)
+    await waitFor(() => expect(screen.getByRole('button', { name: '通过并保存' })).toBeDisabled())
+
+    // 保存正文后材料没变：未恢复的图片错误必须保留，不能借保存把它清掉。
+    await user.click(screen.getByRole('button', { name: '编辑题目' }))
+    await user.click(screen.getByRole('button', { name: '编辑题干源码' }))
+    await user.type(screen.getByLabelText('题干'), '已改')
+    await user.click(screen.getByRole('button', { name: '保存修改' }))
+    await waitFor(() => expect(calls.some((call) => call.method === 'PATCH')).toBe(true))
+
+    expect(screen.getByRole('button', { name: '通过并保存' })).toBeDisabled()
+    expect(screen.getAllByText('有片段图像没有解码成功，不能据此通过。').length).toBeGreaterThan(0)
+    expect(URL.revokeObjectURL).not.toHaveBeenCalled()
+  })
+
   it('批准遇到 409 时提示刷新冲突，遇到 403 时不假装成功', async () => {
     const user = userEvent.setup()
     server.use(

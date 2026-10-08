@@ -5,11 +5,12 @@
 
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 
 import type { SourceComparisonDto, SourceComparisonPartDto } from '@/lib/api'
 import { toErrorView } from '@/lib/view-models/errors'
 import {
+  candidateFigureAssets,
   fieldLabel,
   figureAssetKey,
   FIGURE_IMAGE_PROBLEM,
@@ -19,10 +20,12 @@ import {
   partRect,
   PART_IMAGE_PROBLEM,
   rectWithinPart,
+  refreshSourceMaterials,
   roleLabel,
   shortHash,
   sourceJobId,
   sourceStateLabel,
+  type CandidateFigureSource,
   type LoadedSourceMaterials,
 } from './sourceReview'
 
@@ -59,6 +62,15 @@ interface SourceBundleViewerProps {
   reopenDisabled?: boolean
 }
 
+/** 一次成功加载的材料，连同它对应的材料身份与已核对的摘要。 */
+interface LoadedState {
+  /** 材料身份（不含内容摘要）：候选、材料包、问题与候选补图。 */
+  materialKey: string
+  /** 加载时核对过的候选 id 与两份摘要。 */
+  expected: { candidateId: string; bundleHash: string; contentHash: string }
+  bundle: LoadedSourceMaterials
+}
+
 /** 渲染确认材料对照：逐题材料、解码校验结果与补图/退回裁剪入口。 */
 export function SourceBundleViewer({
   candidateId,
@@ -76,72 +88,140 @@ export function SourceBundleViewer({
 }: SourceBundleViewerProps) {
   const [attempt, setAttempt] = useState(0)
   const [failure, setFailure] = useState<string | null>(null)
-  const [loaded, setLoaded] = useState<LoadedSourceMaterials | null>(null)
+  const [loadedState, setLoadedState] = useState<LoadedState | null>(null)
   const [imageFailure, setImageFailure] = useState<{ identity: string; message: string } | null>(null)
   const [pickedPartId, setPickedPartId] = useState<string | null>(null)
   const readinessRef = useRef(onReadiness)
+  const loadedRef = useRef<LoadedState | null>(null)
+  const urlsRef = useRef<string[]>([])
+  const figureSourceRef = useRef<CandidateFigureSource>({ figures, evidence })
 
   useEffect(() => {
     readinessRef.current = onReadiness
   }, [onReadiness])
 
   const problemKey = problems.join('\0')
+  // 候选补图只在候选当前 figures/split_evidence 里；按内容归一化，引用变化不算材料变化。
+  const figureSignature = useMemo(
+    () => JSON.stringify(candidateFigureAssets({ figures, evidence })),
+    [figures, evidence],
+  )
+  useEffect(() => {
+    figureSourceRef.current = { figures, evidence }
+  }, [figures, evidence])
 
-  const materialsIdentity = `${attempt}:${candidateId}:${bundleHash}:${contentHash}`
-  const imageProblem = imageFailure?.identity === materialsIdentity ? imageFailure.message : null
+  // 材料身份：只随候选、材料包、问题与候选补图变化，不含内容摘要。
+  // 保存正文只改内容摘要，这里不变，所以不会重下材料，也不会清掉未恢复的图片错误。
+  const materialKey = `${attempt}:${candidateId}:${bundleHash}:${problemKey}:${figureSignature}`
+  const imageProblem = imageFailure?.identity === materialKey ? imageFailure.message : null
   const noteImageProblem = (message: string) => {
-    setImageFailure((current) => current?.identity === materialsIdentity ? current : { identity: materialsIdentity, message })
+    setImageFailure((current) => current?.identity === materialKey ? current : { identity: materialKey, message })
   }
 
   useEffect(() => {
     const controller = new AbortController()
-    const urls: string[] = []
     let active = true
     const expected = { candidateId, bundleHash, contentHash }
     const currentProblems = problemKey ? problemKey.split('\0') : []
-    const report = (readiness: SourceReadiness) => {
-      if (active) readinessRef.current?.(readiness)
+    const apply = (bundle: LoadedSourceMaterials) => {
+      const state: LoadedState = { materialKey, expected, bundle }
+      loadedRef.current = state
+      setLoadedState(state)
     }
-    // 补图资产只在候选当前 figures/figure_refs 里；确认包看不到它们，但要和确认包配图一起核对。
-    void loadSourceMaterials(expected, currentProblems, controller.signal, urls, { figures, evidence })
-      .then((result) => {
-        if (!active) return
-        if (result.kind === 'failed') {
-          setLoaded(null)
-          setFailure(result.message)
-          report({ ready: false, version: null, bundleHash, contentHash, reason: result.message })
-          return
-        }
-        setFailure(null)
-        setLoaded(result.bundle)
-        const blocked = result.bundle.issues[0] ?? null
-        report({
-          ready: blocked === null,
-          version: result.bundle.comparison.version,
-          bundleHash: result.bundle.comparison.bundle_hash,
-          contentHash: result.bundle.comparison.content_hash,
-          reason: blocked,
-        })
-      })
-      .catch((reason: unknown) => {
-        if (!active || controller.signal.aborted) return
-        const message = toErrorView(reason).message
-        setLoaded(null)
-        setFailure(message)
-        report({ ready: false, version: null, bundleHash, contentHash, reason: message })
-      })
+    const discard = (message: string) => {
+      urlsRef.current.forEach((url) => URL.revokeObjectURL(url))
+      urlsRef.current = []
+      loadedRef.current = null
+      setLoadedState(null)
+      setFailure(message)
+    }
+    const fullLoad = async () => {
+      // 整包重载前释放上一份材料；这是「不再使用」的释放点，保存后的刷新复用不在这里。
+      urlsRef.current.forEach((url) => URL.revokeObjectURL(url))
+      const urls: string[] = []
+      urlsRef.current = urls
+      // 补图资产只在候选当前 figures/figure_refs 里；确认包看不到它们，但要和确认包配图一起核对。
+      const result = await loadSourceMaterials(expected, currentProblems, controller.signal, urls, figureSourceRef.current)
+      if (!active) {
+        urls.forEach((url) => URL.revokeObjectURL(url))
+        if (urlsRef.current === urls) urlsRef.current = []
+        return
+      }
+      if (result.kind === 'failed') {
+        discard(result.message)
+        return
+      }
+      setFailure(null)
+      apply(result.bundle)
+    }
+    const refresh = async (previous: LoadedState) => {
+      const result = await refreshSourceMaterials(expected, previous.bundle, controller.signal)
+      if (!active) return
+      if (result.kind === 'failed') {
+        discard(result.message)
+        return
+      }
+      if (result.kind === 'changed') {
+        await fullLoad()
+        return
+      }
+      setFailure(null)
+      apply(result.bundle)
+    }
+    const run = async () => {
+      const previous = loadedRef.current
+      // 只换内容摘要时走轻量刷新：重取对照并重新核对，材料对象 URL 原样复用。
+      const reusable = previous !== null
+        && previous.materialKey === materialKey
+        && previous.expected.candidateId === candidateId
+        && previous.expected.bundleHash === bundleHash
+        && previous.expected.contentHash !== contentHash
+      if (reusable) await refresh(previous)
+      else await fullLoad()
+    }
+    void run().catch((reason: unknown) => {
+      if (!active || controller.signal.aborted) return
+      discard(toErrorView(reason).message)
+    })
     return () => {
       active = false
       controller.abort()
-      urls.forEach((url) => URL.revokeObjectURL(url))
     }
-  }, [attempt, bundleHash, candidateId, contentHash, evidence, figures, problemKey])
+  }, [bundleHash, candidateId, contentHash, materialKey, problemKey])
 
-  // 图片解码失败必须撤销 ready：看不到图像的确认材料不能批准。
+  // 只有整窗卸载才释放当前材料；保存后的刷新复用不释放。
+  useEffect(() => () => {
+    urlsRef.current.forEach((url) => URL.revokeObjectURL(url))
+    urlsRef.current = []
+  }, [])
+
+  // 就绪只在这里上报：失败、图片错误，或已按当前摘要核对的材料。
   useEffect(() => {
-    if (!imageProblem) return
-    readinessRef.current?.({ ready: false, version: null, bundleHash, contentHash, reason: imageProblem })
-  }, [imageProblem, bundleHash, contentHash])
+    const report = (readiness: SourceReadiness) => readinessRef.current?.(readiness)
+    if (failure) {
+      report({ ready: false, version: null, bundleHash, contentHash, reason: failure })
+      return
+    }
+    if (imageProblem) {
+      report({ ready: false, version: null, bundleHash, contentHash, reason: imageProblem })
+      return
+    }
+    if (!loadedState
+      || loadedState.materialKey !== materialKey
+      || loadedState.expected.candidateId !== candidateId
+      || loadedState.expected.bundleHash !== bundleHash
+      || loadedState.expected.contentHash !== contentHash) return
+    const blocked = loadedState.bundle.issues[0] ?? null
+    report({
+      ready: blocked === null,
+      version: loadedState.bundle.comparison.version,
+      bundleHash: loadedState.bundle.comparison.bundle_hash,
+      contentHash: loadedState.bundle.comparison.content_hash,
+      reason: blocked,
+    })
+  }, [bundleHash, candidateId, contentHash, failure, imageProblem, loadedState, materialKey])
+
+  const loaded = loadedState?.bundle ?? null
 
 
   const comparison = loaded?.comparison

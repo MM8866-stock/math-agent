@@ -918,7 +918,7 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
             ) : <PanelPlaceholder label={contextLoading ? '正在加载候选题' : error || '当前没有待审核题目'} />}
             {context && sourceReviewMode(context.candidate) === 'confirmed' && context.candidate.bundle_hash && context.candidate.content_hash ? (
               <SourceBundleViewer
-                key={`${context.candidate.id}:${context.candidate.content_hash}`}
+                key={context.candidate.id}
                 candidateId={context.candidate.id}
                 bundleHash={context.candidate.bundle_hash}
                 contentHash={context.candidate.content_hash}

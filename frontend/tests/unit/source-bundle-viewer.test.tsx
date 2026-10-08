@@ -2,7 +2,7 @@
 
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { http, HttpResponse } from 'msw'
+import { delay, http, HttpResponse } from 'msw'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { SourceBundleViewer } from '@/features/reviews/SourceBundleViewer'
@@ -448,6 +448,134 @@ describe('确认材料对照', () => {
     } finally {
       restoreImageDecode()
     }
+  })
+
+  it('保存只换内容摘要时复用材料对象 URL：重取对照但不重下材料、不释放', async () => {
+    const readiness: SourceReadiness[] = []
+    const view = render(
+      <SourceBundleViewer candidateId="candidate-1" bundleHash={BUNDLE} contentHash={CONTENT} onReadiness={(value) => readiness.push(value)} />,
+    )
+    const part = await screen.findByRole('img', { name: '原题 · 题面' })
+    const src = part.getAttribute('src')
+    await waitFor(() => expect(readiness.at(-1)?.ready).toBe(true))
+    const materialCalls = () => calls.filter((url) => url.includes('/source-materials/') || /\/pages\/\d+\/preview$/.test(url))
+    const materialsBefore = materialCalls().length
+    const comparisonsBefore = calls.filter((url) => url.endsWith('/source-comparison')).length
+
+    // 保存正文后内容摘要变化，材料片段不变：服务端对照带新摘要。
+    server.use(http.get(`${BASE}/question-candidates/:id/source-comparison`, ({ request }) => {
+      calls.push(request.url)
+      return HttpResponse.json(comparison({ content_hash: OTHER }))
+    }))
+    view.rerender(
+      <SourceBundleViewer candidateId="candidate-1" bundleHash={BUNDLE} contentHash={OTHER} onReadiness={(value) => readiness.push(value)} />,
+    )
+
+    await waitFor(() => expect(readiness.at(-1)?.contentHash).toBe(OTHER))
+    expect(readiness.at(-1)?.ready).toBe(true)
+    expect(materialCalls().length).toBe(materialsBefore)
+    expect(calls.filter((url) => url.endsWith('/source-comparison')).length).toBe(comparisonsBefore + 1)
+    expect(revoked).toEqual([])
+    expect(screen.getByRole('img', { name: '原题 · 题面' })).toBe(part)
+    expect(part).toHaveAttribute('src', src)
+  })
+
+  it('内容摘要变化且材料描述也变时整包重载并释放旧对象 URL', async () => {
+    const readiness: SourceReadiness[] = []
+    const view = render(
+      <SourceBundleViewer candidateId="candidate-1" bundleHash={BUNDLE} contentHash={CONTENT} onReadiness={(value) => readiness.push(value)} />,
+    )
+    await screen.findByRole('img', { name: '原题 · 题面' })
+    await waitFor(() => expect(readiness.at(-1)?.ready).toBe(true))
+
+    // 保存后内容摘要变化，同时材料包多了一段：必须整包重载，不能拿旧片段冒充新摘要。
+    const extended = comparison({
+      content_hash: OTHER,
+      parts: [...comparison().parts, {
+        part_id: 'extra-1',
+        role: 'solution',
+        page_no: 4,
+        rect: [10, 10, 200, 100],
+        image_sha256: '2'.repeat(64),
+        image_path: '/api/v1/question-candidates/candidate-1/source-materials/parts/extra-1',
+        page_preview_path: '/api/v1/imports/job-1/pages/4/preview',
+      }],
+    })
+    server.use(http.get(`${BASE}/question-candidates/:id/source-comparison`, () => HttpResponse.json(extended)))
+    view.rerender(
+      <SourceBundleViewer candidateId="candidate-1" bundleHash={BUNDLE} contentHash={OTHER} onReadiness={(value) => readiness.push(value)} />,
+    )
+
+    await waitFor(() => expect(calls.some((url) => url.endsWith('/parts/extra-1'))).toBe(true))
+    expect(revoked.length).toBeGreaterThan(0)
+    await waitFor(() => expect(readiness.at(-1)?.contentHash).toBe(OTHER))
+    expect(readiness.at(-1)?.ready).toBe(true)
+  })
+
+  it('内容摘要变化但对照没跟上时撤销 ready，不拿旧材料冒充新摘要', async () => {
+    const readiness: SourceReadiness[] = []
+    const view = render(
+      <SourceBundleViewer candidateId="candidate-1" bundleHash={BUNDLE} contentHash={CONTENT} onReadiness={(value) => readiness.push(value)} />,
+    )
+    await screen.findByRole('img', { name: '原题 · 题面' })
+    await waitFor(() => expect(readiness.at(-1)?.ready).toBe(true))
+
+    // 服务端对照仍停在旧摘要：刷新核对不过，不能沿用旧的 ready。
+    view.rerender(
+      <SourceBundleViewer candidateId="candidate-1" bundleHash={BUNDLE} contentHash={OTHER} onReadiness={(value) => readiness.push(value)} />,
+    )
+
+    await waitFor(() => expect(readiness.at(-1)?.ready).toBe(false))
+    expect(await screen.findByText('确认材料与当前题目不一致，不能据此通过。')).toBeInTheDocument()
+  })
+
+  it('候选补图变化时重新获取并加载新配图', async () => {
+    const readiness: SourceReadiness[] = []
+    const view = render(
+      <SourceBundleViewer candidateId="candidate-1" bundleHash={BUNDLE} contentHash={CONTENT} onReadiness={(value) => readiness.push(value)} />,
+    )
+    await screen.findByRole('img', { name: '原题 · 题面' })
+    await waitFor(() => expect(readiness.at(-1)?.ready).toBe(true))
+
+    // 内容摘要不变，但候选补图多了一张：必须重新获取并加载新图。
+    view.rerender(
+      <SourceBundleViewer
+        candidateId="candidate-1"
+        bundleHash={BUNDLE}
+        contentHash={CONTENT}
+        figures={[{ artifact_id: 'artifact-9', path: '/api/v1/question-candidates/candidate-1/figures/artifact-9' }]}
+        onReadiness={(value) => readiness.push(value)}
+      />,
+    )
+
+    expect(await screen.findByRole('img', { name: '配图' })).toBeInTheDocument()
+    expect(calls.some((url) => url.endsWith('/question-candidates/candidate-1/figures/artifact-9'))).toBe(true)
+    await waitFor(() => expect(readiness.at(-1)?.ready).toBe(true))
+  })
+
+  it('切题后旧题在途加载的结果不覆盖新题材料', async () => {
+    const readiness: SourceReadiness[] = []
+    server.use(
+      http.get(`${BASE}/question-candidates/:id/source-comparison`, async ({ params }) => {
+        if (params.id === 'candidate-1') await delay(150)
+        return HttpResponse.json(params.id === 'candidate-2'
+          ? comparison({ candidate_id: 'candidate-2', version: 9 })
+          : comparison({ candidate_id: String(params.id) }))
+      }),
+    )
+    const view = render(
+      <SourceBundleViewer candidateId="candidate-1" bundleHash={BUNDLE} contentHash={CONTENT} onReadiness={(value) => readiness.push(value)} />,
+    )
+    // candidate-1 的加载还没回来就切到 candidate-2。
+    view.rerender(
+      <SourceBundleViewer candidateId="candidate-2" bundleHash={BUNDLE} contentHash={CONTENT} onReadiness={(value) => readiness.push(value)} />,
+    )
+
+    await waitFor(() => expect(readiness.at(-1)?.ready).toBe(true))
+    await delay(200)
+    expect(readiness.at(-1)?.ready).toBe(true)
+    expect(readiness.at(-1)?.version).toBe(9)
+    expect(calls.some((url) => url.includes('/candidate-2/source-materials/parts/'))).toBe(true)
   })
 })
 
