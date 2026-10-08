@@ -20,7 +20,7 @@
 
 ## 1. 当前应当做什么
 
-**本轮先收口当前 J3 保留业务与隔离复验，基线和正式切换等待后续版本固定。** 按[阶段4现行计划](2026-09-29-阶段4-RPC完整接入与模式切换实施计划.md)推进：
+**冻结版本的三个收尾切片与隔离复验已完成；当前只整合文档，基线和正式切换等待后续版本固定。** 后续按[阶段4现行计划](2026-09-29-阶段4-RPC完整接入与模式切换实施计划.md)推进：
 
 | J4 工作项 | 状态 |
 |---|---|
@@ -98,7 +98,7 @@
 4. 权限/持久化/费用/复杂并发实际改动按项目约定最多一轮范围明确的独立评审；修复具体问题后复测，不因阶段名称增加评审轮数。
 5. 证据放 `docs/delivery/reports/`，原始日志和临时脚本放会话 scratch；报告写明 revision、夹具、命令、计数、未运行层级。
 6. 不改日常 `.env`，不使用日常 PostgreSQL/Redis/storage 跑破坏性样本，不 prune；不提交并行会话的业务代码/夹具。
-7. 本次仅改计划；后续业务实现与正式切换分开授权。代码交付所要求的主工作树正常重启不等于 Java 切换。
+7. 此次文档整合不授权新增业务实现或提前部署；后续实施按已确认范围推进，正式切换另落实具体窗口。代码交付所要求的主工作树正常重启不等于 Java 切换。
 
 ## 4. 必要契约（不随旧计划删除而丢失）
 
@@ -107,7 +107,7 @@
 ### 4.1 RPC 协议与方法边界
 
 - **协议实际 16 个方法**（`contracts/python_capabilities/v1/python_capabilities.proto`，唯一生成源；包 `mathagent.python_capabilities.v1`、服务 `PythonCapabilitiesV1`）。阶段0-清单 04 的 18 方法是**历史设计**（17 导入 + 1 动态裁图），不是现行待办；**已停止的旧 R18/C24 卡不得充当现行任务清单**。
-- 16 方法：只读 `ListImportJobs`、`GetImportJob`、`GetImportBatch`、`GetRecognitionOptions`、`GetImportPagePreview`；写入 `SubmitZjwBatch`、`CancelImportDiscovery`、`CancelImportJob`、`RetryImportJob`、`ReprocessImportJob`、`DeleteImportJob`；批次 `ListImportBatches`、`StartImportBatch`、`ResumeImportBatch`、`CancelImportBatchExecution`、`RetryImportBatchItem`。
+- 16 方法：读取入口 `ListImportJobs`、`GetImportJob`、`GetImportBatch`、`GetRecognitionOptions`、`GetImportPagePreview`；写入入口 `SubmitZjwBatch`、`CancelImportDiscovery`、`CancelImportJob`、`RetryImportJob`、`ReprocessImportJob`、`DeleteImportJob`；批次入口 `ListImportBatches`、`StartImportBatch`、`ResumeImportBatch`、`CancelImportBatchExecution`、`RetryImportBatchItem`。这是业务入口分类，不是事务分类；`GetRecognitionOptions` 因内部取行锁使用写入会话，完整会话归属以[契约 README](../../../../contracts/python_capabilities/v1/README.md)为准。
 - **身份**：Java 在 gRPC metadata 传**原始 `Bearer <JWT>`**，Python 独立验签、算法白名单、过期与对象权限；禁止用 user_id/role 替代 JWT，禁止 `AUTH_BYPASS_FOR_TEST` 用于验收。
 - **presence**：proto3 标量有“缺失”语义时用 `optional`，可为 null 再用 `oneof`；重复字段/map 用包裹 message 表示缺失与空集合。`missing`/`null`/`false`/`0`/空集合必须与缺省区分（如 `exam_year=0`、`auto_paginate=false`、`page_reviewed` 的 null/bool/整数数组、`bundle_hashes` 的 missing/null/map）；集合保序，JSON `null` 不得写成字符串 `"null"`。
 - **网关错误码**（非现有 Python `ErrorCode`）：`RPC_UNAVAILABLE`/503、`RPC_TIMEOUT`/504、`RPC_CANCELLED`/503、`RPC_PROTOCOL_ERROR`/502；只附安全固定 message/request_id，不转发内部地址/metadata。业务 code 按阶段0-清单 04 的 57 行表还原原 HTTP 状态；缺失 details 不强加 `null`。
