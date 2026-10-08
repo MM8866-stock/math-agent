@@ -238,6 +238,65 @@ describe('第二次审核动作', () => {
     expect(approved.content_hash).not.toBe(CONTENT)
   })
 
+  it.each(['paper', 'zjw_question'])('保存 %s 题目时保留原题材料和查看状态，不重复下载', async (sourceType) => {
+    const materialRequests: string[] = []
+    server.use(
+      http.get(`${BASE}/question-candidates/:id/source-comparison`, () => {
+        const data = comparison(contentHash)
+        const parts = [data.parts[0], { ...previewPart('answer-1', 3, `/api/v1/imports/${JOB}/pages/3/preview`), role: 'answer' }]
+        return HttpResponse.json({
+          ...data,
+          ...(sourceType === 'zjw_question' ? { source_type: sourceType, crop_pdf_path: null, crop_pdf_sha256: null, region_revision: null, bound_region_revision: null } : {}),
+          parts: sourceType === 'zjw_question' ? parts.map((part) => ({ ...part, page_no: null, rect: null, page_preview_path: undefined })) : parts,
+          field_refs: { stem_markdown: ['stem-1'], answer: ['answer-1'], solution: [] },
+        })
+      }),
+      http.get(`${BASE}/question-candidates/:id/source-materials/*`, ({ request }) => {
+        materialRequests.push(request.url)
+        return new HttpResponse(new Blob(['material']))
+      }),
+      http.get(`${BASE}/imports/:jobId/pages/:page/preview`, ({ request }) => {
+        materialRequests.push(request.url)
+        return new HttpResponse(new Blob(['page']))
+      }),
+    )
+    const user = userEvent.setup()
+    render(<ReviewWorkbench />)
+    await waitFor(() => expect(screen.getByRole('button', { name: '通过并保存' })).toBeEnabled())
+    await user.click(screen.getByRole('button', { name: /^答案/ }))
+    await user.click(screen.getByText('材料详情'))
+    const part = screen.getByRole('img', { name: '原题 · 答案' })
+    const partUrl = part.getAttribute('src')
+    const pdf = screen.queryByTitle('逐题材料 PDF')
+    const pdfUrl = pdf?.getAttribute('src')
+    const originalPage = screen.queryByRole('img', { name: '第 3 页原页' })
+    const pageUrl = originalPage?.getAttribute('src')
+    const details = screen.getByText('材料详情').closest('details')
+    const requestsBeforeSave = [...materialRequests]
+
+    await user.click(screen.getByRole('button', { name: '编辑题目' }))
+    await user.click(screen.getByRole('button', { name: '编辑题干源码' }))
+    await user.type(screen.getByLabelText('题干'), '已改')
+    await user.click(screen.getByRole('button', { name: '保存修改' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: '通过并保存' })).toBeEnabled())
+
+    expect(materialRequests).toEqual(requestsBeforeSave)
+    expect(screen.getByRole('img', { name: '原题 · 答案' })).toBe(part)
+    expect(part).toHaveAttribute('src', partUrl)
+    expect(details).toHaveAttribute('open')
+    expect(screen.getByText('材料详情').closest('details')).toBe(details)
+    if (pdf) {
+      expect(screen.getByTitle('逐题材料 PDF')).toBe(pdf)
+      expect(pdf).toHaveAttribute('src', pdfUrl)
+    }
+    if (originalPage) {
+      expect(screen.getByRole('img', { name: '第 3 页原页' })).toBe(originalPage)
+      expect(originalPage).toHaveAttribute('src', pageUrl)
+    }
+    expect(URL.revokeObjectURL).not.toHaveBeenCalled()
+    expect(screen.getByText(`材料：${BUNDLE}`, { exact: false })).toHaveTextContent(`内容：${NEXT}`)
+  })
+
   it('批准遇到 409 时提示刷新冲突，遇到 403 时不假装成功', async () => {
     const user = userEvent.setup()
     server.use(
