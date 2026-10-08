@@ -842,28 +842,35 @@ _ZJW_NON_BLOCKING_JOB_STATUSES = (
 )
 
 
-async def _zjw_paper_blocks_recollection(db: AsyncSession, paper: Paper) -> bool:
-    """有效历史或尚未开始的清单均阻止重复；失败/历史跳过允许新批次重采集。"""
-    other_history = await db.scalar(
-        select(func.count()).select_from(ImportJob).where(
-            ImportJob.paper_id == paper.id,
+def zjw_paper_blocks_admission(session, paper_id, *, exclude_item_id=None) -> bool:
+    """Caller holds Paper lock; query other histories/items without locking them.
+
+    Discovery, retry and job creation share this admission rule. Do not acquire
+    another batch/item or an existing job lock here: controls lock their own
+    batch/item before Paper, and worker completion locks jobs independently.
+    """
+    other_history = session.scalar(
+        select(ImportJob.id).where(
+            ImportJob.paper_id == paper_id,
             ImportJob.status.notin_(_ZJW_NON_BLOCKING_JOB_STATUSES),
-        )
-    )
-    if other_history:
-        return True
-    # Serial manifests can exist without a job. Include them while holding the
-    # paper row lock so two discovery batches cannot both admit the same source.
-    pending_item = await db.scalar(
-        select(ImportBatchItem.id).where(
-            ImportBatchItem.paper_id == paper.id,
-            ImportBatchItem.status.in_((
-                ImportBatchItemStatus.discovered, ImportBatchItemStatus.queued,
-                ImportBatchItemStatus.running,
-            )),
         ).limit(1)
     )
-    return pending_item is not None
+    if other_history is not None:
+        return True
+    pending = select(ImportBatchItem.id).where(
+        ImportBatchItem.paper_id == paper_id,
+        ImportBatchItem.status.in_((
+            ImportBatchItemStatus.discovered, ImportBatchItemStatus.queued,
+            ImportBatchItemStatus.running,
+        )),
+    )
+    if exclude_item_id is not None:
+        pending = pending.where(ImportBatchItem.id != exclude_item_id)
+    return session.scalar(pending.limit(1)) is not None
+
+
+async def _zjw_paper_blocks_recollection(db: AsyncSession, paper: Paper) -> bool:
+    return await db.run_sync(lambda session: zjw_paper_blocks_admission(session, paper.id))
 
 
 async def _find_existing_zjw_paper(

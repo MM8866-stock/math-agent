@@ -22,7 +22,11 @@ from app.services.imports.embedding_snapshot import (
     freeze_embedding_binding_snapshot_sync,
 )
 from app.services.imports.recognition import PIPELINE_ZJW_QUESTION, pipeline_version
-from app.services.imports.submission import build_zjw_stage_inputs
+from app.services.imports.submission import (
+    build_zjw_stage_inputs,
+    zjw_paper_blocks_admission,
+)
+from app.services.settings.binding_references import lock_owner_configuration
 from app.utils.errors import BusinessError, ErrorCode
 
 
@@ -43,6 +47,12 @@ def _pause(batch, item):
 
 
 def advance_batch(session, batch_id: uuid.UUID) -> uuid.UUID | None:
+    # Discovery also takes configuration locks before its batch and Paper.
+    # Taking a new Paper lock before the embedding binding would invert that order.
+    lock_owner_configuration(
+        session, owner_type="import_batch", owner_id=batch_id,
+        extra_purposes=["question_embedding"],
+    )
     batch = session.get(
         ImportBatch, batch_id, with_for_update=True, populate_existing=True
     )
@@ -78,11 +88,23 @@ def advance_batch(session, batch_id: uuid.UUID) -> uuid.UUID | None:
         batch.completed_at = _now()
         session.commit()
         return None
-    paper = session.get(Paper, item.paper_id) if item.paper_id else None
+    # Same order as discovery/controls: own batch/item, then Paper. Admission
+    # reads other jobs/items without locking them, never acquiring another batch.
+    paper = (
+        session.get(Paper, item.paper_id, with_for_update=True, populate_existing=True)
+        if item.paper_id else None
+    )
     if paper is None:
         item.status = ItemStatus.failed
         item.error_code = "BATCH_ITEM_ORPHANED"
         _pause(batch, item)
+        session.commit()
+        return None
+    if zjw_paper_blocks_admission(session, paper.id, exclude_item_id=item.id):
+        # Old persisted retries may predate Paper-level admission. Consume the
+        # duplicate safely; beat can continue the next item, with no second job.
+        item.status = ItemStatus.duplicate
+        item.error_code = item.error_detail = item.job_id = None
         session.commit()
         return None
     payload = batch.input_payload or {}
@@ -338,6 +360,14 @@ async def retry_batch_item(db, *, item_id, identity) -> ImportBatchItem:
         raise BusinessError(
             ErrorCode.TASK_NOT_RETRYABLE, "Only failed items may be retried"
         )
+    paper = (
+        await db.get(Paper, item.paper_id, with_for_update=True, populate_existing=True)
+        if item.paper_id else None
+    )
+    if paper is not None and await db.run_sync(
+        lambda session: zjw_paper_blocks_admission(session, paper.id, exclude_item_id=item.id)
+    ):
+        _conflict("Paper is already admitted by another item or has a valid import")
     item.status, item.error_code, item.error_detail, item.job_id = (
         ItemStatus.queued,
         None,

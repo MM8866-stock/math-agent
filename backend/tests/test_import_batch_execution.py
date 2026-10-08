@@ -414,3 +414,191 @@ async def test_detail_truncation_keeps_current_item_outside_window(
     assert len(body["items"]) == 200 and body["items_truncated"]
     assert body["current_item"]["source_order"] == 204
     assert sum(body["counts"].values()) == 204
+
+
+async def _recollect_failed_item(batch_id, factory, *, admit=True):
+    """A 已失败，B 通过真实发现接纳同一 Paper；返回两个独立批次。"""
+    from app.services.imports.submission import _persist_zjw_paper
+    from app.services.imports.zjw_discovery import DiscoveredPaper
+    await start(batch_id)
+    old_job_id = advance(factory, batch_id)
+    finish(factory, old_job_id, ImportJobStatus.failed)
+    async with TestSessionLocal() as db:
+        item = await db.scalar(select(ImportBatchItem).where(ImportBatchItem.job_id == old_job_id))
+        paper = await db.get(Paper, item.paper_id)
+        url = 'https://zujuan.xkw.com/gzsx/shijuan/11p901.html'
+        paper.source_url = paper.canonical_url = url
+        paper.source_external_id = '901'
+        first = await db.get(ImportBatch, batch_id)
+        second = ImportBatch(created_by=USER_ID, source='zjw', input_payload=dict(first.input_payload),
+            discovery_status=ImportBatchDiscoveryStatus.completed)
+        db.add(second)
+        await db.flush()
+        second_item_id = None
+        if admit:
+            outcome, second_item_id = await _persist_zjw_paper(db, batch_id=second.id,
+                paper=DiscoveredPaper(url, url, '901', '重采集', None), source_order=1,
+                subject='math', identity=identity)
+            assert outcome == 'created'
+        await db.commit()
+        return item.id, second.id, second_item_id, paper.id
+
+
+@pytest.mark.asyncio
+async def test_retry_cannot_requeue_paper_already_admitted_by_recollection(manifest, sync_factory):
+    from app.utils.errors import BusinessError, ErrorCode
+    first_item_id, second, _second_item, paper_id = await _recollect_failed_item(manifest, sync_factory)
+    async with TestSessionLocal() as db:
+        with pytest.raises(BusinessError) as exc:
+            await retry_batch_item(db, item_id=first_item_id, identity=identity)
+        assert exc.value.code == ErrorCode.IDEMPOTENCY_CONFLICT
+        await db.rollback()
+    await start(second)
+    job_id = advance(sync_factory, second)
+    assert job_id is not None
+    finish(sync_factory, job_id, ImportJobStatus.succeeded)
+    with sync_factory() as db:
+        item = db.get(ImportBatchItem, first_item_id)
+        assert item.status == ItemStatus.failed
+        assert len(list(db.scalars(select(ImportJob.id).where(ImportJob.paper_id == paper_id)))) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('other_finished', [False, True], ids=['other-queued', 'other-succeeded'])
+async def test_executor_rechecks_historical_retry_against_other_admission(manifest, sync_factory, other_finished):
+    first_item_id, second, _second_item, paper_id = await _recollect_failed_item(manifest, sync_factory)
+    # Simulate an already-persisted retry from the old code or a delayed control.
+    with sync_factory() as db:
+        item = db.get(ImportBatchItem, first_item_id)
+        item.status, item.job_id = ItemStatus.queued, None
+        db.get(ImportBatch, manifest).execution_status = Execution.running
+        db.commit()
+    if other_finished:
+        # Another legitimate delivery finishes between admission and executor.
+        with sync_factory() as db:
+            other_item = db.scalar(select(ImportBatchItem).where(ImportBatchItem.batch_id == second))
+            other_job = ImportJob(batch_id=second, paper_id=paper_id, job_type=ImportJobType.initial_import,
+                status=ImportJobStatus.succeeded)
+            db.add(other_job)
+            db.flush()
+            other_item.status, other_item.job_id = ItemStatus.awaiting_review, other_job.id
+            db.commit()
+    assert advance(sync_factory, manifest) is None
+    with sync_factory() as db:
+        item = db.get(ImportBatchItem, first_item_id)
+        assert item.status == ItemStatus.duplicate and item.job_id is None
+        assert db.scalar(select(func.count(ImportJob.id)).where(ImportJob.paper_id == paper_id,
+            ImportJob.status.in_((ImportJobStatus.queued, ImportJobStatus.running)))) == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('winner', ['retry', 'recollect'])
+async def test_retry_and_recollection_serialize_on_paper(manifest, sync_factory, monkeypatch, winner):
+    import asyncio
+    from sqlalchemy import event
+    from app.services.imports import batch_execution, submission
+    from app.services.imports.zjw_discovery import DiscoveredPaper
+    from app.utils.errors import BusinessError, ErrorCode
+    from tests.conftest import engine
+
+    first_item_id, second, _, paper_id = await _recollect_failed_item(manifest, sync_factory, admit=False)
+    held, release, contended = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    attempts = []
+
+    def observe_lock(_conn, _cursor, statement, _parameters, _context, _many):
+        if 'FROM papers' in statement and 'FOR UPDATE' in statement:
+            attempts.append(statement)
+            if len(attempts) == 2:
+                contended.set()
+
+    original_audit = batch_execution._audit
+    original_admission = submission._zjw_paper_blocks_recollection
+
+    async def audit(db, batch, actor, action, item=None):
+        if winner == 'retry' and action == 'import.batch_item_retried':
+            held.set()
+            await asyncio.wait_for(release.wait(), 10)
+        return await original_audit(db, batch, actor, action, item)
+
+    async def admission(db, paper):
+        if winner == 'recollect':
+            held.set()
+            await asyncio.wait_for(release.wait(), 10)
+        return await original_admission(db, paper)
+
+    monkeypatch.setattr(batch_execution, '_audit', audit)
+    monkeypatch.setattr(submission, '_zjw_paper_blocks_recollection', admission)
+
+    async def retry():
+        async with TestSessionLocal() as db:
+            try:
+                await retry_batch_item(db, item_id=first_item_id, identity=identity)
+                return 'retried'
+            except BusinessError as exc:
+                assert exc.code == ErrorCode.IDEMPOTENCY_CONFLICT
+                await db.rollback()
+                return 'blocked'
+
+    async def recollect():
+        async with TestSessionLocal() as db:
+            # The discovery worker locks its own batch before Paper too.
+            await db.get(ImportBatch, second, with_for_update=True)
+            paper = await db.get(Paper, paper_id)
+            outcome, _ = await submission._persist_zjw_paper(db, batch_id=second,
+                paper=DiscoveredPaper(paper.source_url, paper.canonical_url, '901', '重采集', None),
+                source_order=1, subject='math', identity=identity)
+            await db.commit()
+            return outcome
+
+    operations = {'retry': retry, 'recollect': recollect}
+    tasks = []
+    event.listen(engine.sync_engine, 'before_cursor_execute', observe_lock)
+    try:
+        tasks.append(asyncio.create_task(operations[winner]()))
+        await asyncio.wait_for(held.wait(), 10)
+        tasks.append(asyncio.create_task(operations['recollect' if winner == 'retry' else 'retry']()))
+        await asyncio.wait_for(contended.wait(), 10)
+        assert not tasks[1].done()  # Other transaction attempted the held Paper lock.
+        release.set()
+        results = await asyncio.wait_for(asyncio.gather(*tasks), 10)
+    finally:
+        release.set()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        event.remove(engine.sync_engine, 'before_cursor_execute', observe_lock)
+    assert results == (['retried', 'skipped'] if winner == 'retry' else ['created', 'blocked'])
+    with sync_factory() as db:
+        pending = list(db.scalars(select(ImportBatchItem).where(
+            ImportBatchItem.paper_id == paper_id,
+            ImportBatchItem.status.in_((ItemStatus.discovered, ItemStatus.queued, ItemStatus.running)))))
+        assert len(pending) == 1
+        admitted_batch = pending[0].batch_id
+    if winner == 'recollect':
+        await start(admitted_batch)
+    job_id = advance(sync_factory, admitted_batch)
+    assert job_id is not None
+    finish(sync_factory, job_id, ImportJobStatus.succeeded)
+    with sync_factory() as db:
+        assert db.scalar(select(func.count(ImportJob.id)).where(
+            ImportJob.paper_id == paper_id, ImportJob.status != ImportJobStatus.failed)) == 1
+
+
+@pytest.mark.asyncio
+async def test_executor_locks_configuration_before_batch_and_paper(manifest, sync_factory):
+    from sqlalchemy import event
+
+    await start(manifest)
+    locked = []
+    def observe(_conn, _cursor, statement, _parameters, _context, _many):
+        if 'FOR UPDATE' in statement:
+            locked.append(statement)
+    engine = sync_factory.kw['bind']
+    event.listen(engine, 'before_cursor_execute', observe)
+    try:
+        assert advance(sync_factory, manifest) is not None
+    finally:
+        event.remove(engine, 'before_cursor_execute', observe)
+    positions = {
+        table: next(i for i, sql in enumerate(locked) if f'FROM {table}' in sql)
+        for table in ('model_purpose_controls', 'import_batches', 'papers')
+    }
+    assert positions['model_purpose_controls'] < positions['import_batches'] < positions['papers']
