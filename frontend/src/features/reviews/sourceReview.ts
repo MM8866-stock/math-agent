@@ -166,6 +166,8 @@ export function materialSignature(comparison: SourceComparisonDto): string {
     bundle_hash: comparison.bundle_hash,
     region_revision: comparison.region_revision ?? null,
     bound_region_revision: comparison.bound_region_revision ?? null,
+    crop_pdf_path: comparison.crop_pdf_path ?? null,
+    crop_pdf_sha256: comparison.crop_pdf_sha256 ?? null,
     parts: comparison.parts.map((part) => [
       part.part_id,
       part.role ?? null,

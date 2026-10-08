@@ -577,6 +577,30 @@ describe('确认材料对照', () => {
     expect(readiness.at(-1)?.version).toBe(9)
     expect(calls.some((url) => url.includes('/candidate-2/source-materials/parts/'))).toBe(true)
   })
+
+  it.each([
+    { label: 'PDF sha 变化', overrides: { crop_pdf_sha256: 'e'.repeat(64) } },
+    { label: 'PDF 路径变化', overrides: { crop_pdf_path: '/api/v1/question-candidates/candidate-1/source-materials/pdf?rev=2' } },
+  ])('同材料包仅 PDF 描述变化（$label）时整包重载并释放旧 PDF URL', async ({ overrides }) => {
+    const readiness: SourceReadiness[] = []
+    const view = render(
+      <SourceBundleViewer candidateId="candidate-1" bundleHash={BUNDLE} contentHash={CONTENT} onReadiness={(value) => readiness.push(value)} />,
+    )
+    await screen.findByRole('img', { name: '原题 · 题面' })
+    await waitFor(() => expect(readiness.at(-1)?.ready).toBe(true))
+    const pdfCallsBefore = calls.filter((url) => url.endsWith('/source-materials/pdf')).length
+
+    // 内容摘要变化、材料片段不变，但 PDF 描述变了：不能沿用旧 PDF，必须整包重载。
+    server.use(http.get(`${BASE}/question-candidates/:id/source-comparison`, () => HttpResponse.json(comparison({ content_hash: OTHER, ...overrides }))))
+    view.rerender(
+      <SourceBundleViewer candidateId="candidate-1" bundleHash={BUNDLE} contentHash={OTHER} onReadiness={(value) => readiness.push(value)} />,
+    )
+
+    await waitFor(() => expect(readiness.at(-1)?.contentHash).toBe(OTHER))
+    expect(readiness.at(-1)?.ready).toBe(true)
+    expect(revoked.length).toBeGreaterThan(0)
+    expect(calls.filter((url) => url.endsWith('/source-materials/pdf')).length).toBe(pdfCallsBefore + 1)
+  })
 })
 
 it('学生版单片段只显示原题，未采集不等于原卷没有答案', async () => {
