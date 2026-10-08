@@ -1,37 +1,37 @@
-// 模块职责：前端业务功能模块（frontend/src/features/imports/MineruRegionChoice.tsx）。
-/**
- * 模块职责：新版「整卷 MinerU + 双人工审核」导入流程的选择控件与可用性判断。
- */
-
+// 新版 PDF 的双审核是两次人工审核，不是双模型一致。
 'use client'
 
 import { useId } from 'react'
 import type { MineruRegionOptionDto } from '@/lib/api'
 
-/** 新版流程固定使用的识别模式与流水线版本，作为重新处理请求的参数。 */
 export const MINERU_REGION_SELECTION = {
+  recognition_mode: 'mineru_llm',
+  pipeline_version: 'mineru-region-v1',
+} as const
+
+export const ZJW_MINERU_REGION_SELECTION = {
   recognition_mode: 'vision_llm',
   pipeline_version: 'mineru-region-v1',
 } as const
 
-/** 判断新版流程是否可用：需同时满足后端开关、可用配置与双人工审核策略。 */
-export function mineruRegionAvailable(option: MineruRegionOptionDto | null | undefined): boolean {
+export function mineruRegionAvailable(option: MineruRegionOptionDto | null | undefined, reuseFirst = true): boolean {
   return option?.enabled === true && option.available === true && option.configured === true
     && option.pipeline_version === MINERU_REGION_SELECTION.pipeline_version
-    && option.recognition_mode === MINERU_REGION_SELECTION.recognition_mode
+    && option.recognition_mode === (reuseFirst ? 'mineru_llm' : 'vision_llm')
+    && (!reuseFirst || option.reuse_policy === 'whole-mineru-reuse-v1')
     && option.review_policy === 'two-human-gates-v1'
 }
 
-/** 渲染导入流程单选：旧流程与新版整卷 MinerU 双审核；不可用时给出原因。 */
-export function MineruRegionChoice({ option, selected, onChange, disabled = false, reprocess = false }: {
+export function MineruRegionChoice({ option, selected, onChange, disabled = false, reprocess = false, reuseFirst = true }: {
   option?: MineruRegionOptionDto | null
   selected: boolean
   onChange: (selected: boolean) => void
   disabled?: boolean
   reprocess?: boolean
+  reuseFirst?: boolean
 }) {
   const group = useId()
-  const available = mineruRegionAvailable(option)
+  const available = mineruRegionAvailable(option, reuseFirst)
   return (
     <fieldset disabled={disabled} className="mb-5 space-y-3 rounded-xl border border-slate-200 p-4">
       <legend className="px-1 text-sm font-semibold text-slate-900">导入流程</legend>
@@ -43,10 +43,14 @@ export function MineruRegionChoice({ option, selected, onChange, disabled = fals
         <input type="radio" name={group} checked={selected} disabled={disabled || !available} onChange={() => onChange(true)} />
         新版整卷 MinerU 双审核
       </label>
-      <p className="text-xs text-slate-600">整卷 MinerU → 裁剪确认 → 视觉精识别 → 题目审核。</p>
-      <p className="text-xs text-amber-800">新建导入可选择人工或规则自动审核；有异常的题目仍进入人工审核，完成审核后才会正式入库。</p>
+      <p className="text-xs text-slate-600">{reuseFirst
+        ? '整卷 MinerU → 裁剪人工确认 → 整卷结果复用与文本结构化 → 题目人工审核。'
+        : '整卷 MinerU → 裁剪确认 → 视觉精识别 → 题目审核。'}</p>
+      <p className="text-xs text-amber-800">{reuseFirst
+        ? '双审核指两次人工审核，不能自动批准。无法可靠复用的题自动单题 MinerU 重解析一次，仍失败转人工；裁漏内容须退回裁剪。'
+        : '有异常的题目仍进入人工审核，模型一致或复核完成不会自动批准或发布。'}</p>
       {!available ? <p className="text-xs text-amber-800">{option?.reason || '新版入口尚未就绪或未提供可用配置。'}</p> : null}
-      {reprocess ? <p className="text-xs text-slate-500">未选择新版时省略流水线版本：新版父任务沿用冻结快照，旧任务按原重新处理流程。显式选择新版才按当前配置重新冻结并重新解析整卷。</p> : null}
+      {reprocess ? <p className="text-xs text-slate-500">默认沿用父任务冻结快照，不改变历史任务。显式选择新版才冻结复用策略及当前文本模型，并重新解析整卷。</p> : null}
     </fieldset>
   )
 }

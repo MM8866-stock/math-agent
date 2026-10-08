@@ -35,6 +35,7 @@ const HISTORY_LIMIT = 50
 /** 渲染新版校对界面：按页组织画布、题目列表、证据面板与保存/确认操作。 */
 export function MineruRegionReview({ initialDetail }: { initialDetail: RegionDetailV2Dto }) {
   const [detail, setDetail] = useState(initialDetail)
+  const reuseFirst = detail.reuse_policy === 'whole-mineru-reuse-v1'
   const [draft, setDraft] = useState(() => v2DraftFromDetail(initialDetail))
   const [savedSnapshot, setSavedSnapshot] = useState(() => snapshot(v2DraftFromDetail(initialDetail)))
   const [history, setHistory] = useState<RegionManifestV2Dto[]>([])
@@ -303,7 +304,7 @@ export function MineruRegionReview({ initialDetail }: { initialDetail: RegionDet
         const next = await getImportRegions(detail.job_id)
         if (!isCurrent(ticket)) return
         applyDetail(next)
-        setNotice({ kind: 'success', text: result.dispatched ? '已确认裁剪，进入视觉精识别；识别完成后按任务审核方式处理题目。' : '该修订已经确认过，无需重复提交。' })
+        setNotice({ kind: 'success', text: result.dispatched ? (reuseFirst ? '已确认裁剪，进入整卷结果复用与文本结构化；无法复用的题自动单题重解析一次，完成后进入第二次人工审核。' : '已确认裁剪，进入视觉精识别；识别完成后进入题目人工审核。') : '该修订已经确认过，无需重复提交。' })
       } catch (cause) {
         if (isCurrent(ticket)) setNotice({ kind: 'error', text: `确认已提交，详情刷新失败，页面保持只读。${regionReviewError(cause)}` })
       }
@@ -453,7 +454,7 @@ export function MineruRegionReview({ initialDetail }: { initialDetail: RegionDet
             <button type="button" disabled={operation !== null || commonBlockers.length > 0} onClick={() => setDialog('bulk')}
               className="rounded border border-emerald-600 px-3 py-2 text-sm text-emerald-800 disabled:opacity-40">一键确认全部裁剪</button>
             <button type="button" disabled={operation !== null || blockers.length > 0} onClick={() => void confirm()}
-              className="rounded bg-slate-950 px-4 py-2 text-sm text-white disabled:opacity-40">确认裁剪并开始视觉精识别</button>
+              className="rounded bg-slate-950 px-4 py-2 text-sm text-white disabled:opacity-40">{reuseFirst ? '确认裁剪并开始整卷结果复用' : '确认裁剪并开始视觉精识别'}</button>
           </>}
       </div>
     </footer>

@@ -21,9 +21,10 @@ const options = {
   ],
   default_mode: 'mineru_llm',
   mineru_region: {
-    pipeline_version: 'mineru-region-v1', recognition_mode: 'vision_llm', review_policy: 'two-human-gates-v1',
+    pipeline_version: 'mineru-region-v1', recognition_mode: 'mineru_llm', reuse_policy: 'whole-mineru-reuse-v1', review_policy: 'two-human-gates-v1',
     enabled: true, configured: true, available: true, reason: null,
   },
+  zjw_mineru_region: { pipeline_version: 'mineru-region-v1', recognition_mode: 'vision_llm', review_policy: 'two-human-gates-v1', enabled: true, configured: true, available: true, reason: null },
 }
 const job = {
   id: 'parent', batch_id: 'batch', paper_id: 'paper', paper_title: '测试试卷', source: 'local',
@@ -31,7 +32,7 @@ const job = {
   started_at: null, finished_at: null, retry_count: 0, cancel_requested: false, stage_states: {},
 }
 function serveOptions(mineru: Omit<typeof options.mineru_region, 'reason'> & { reason: string | null } = options.mineru_region) {
-  server.use(http.get(`${BASE}/imports/recognition-options`, () => HttpResponse.json({ ...options, mineru_region: mineru })))
+  server.use(http.get(`${BASE}/imports/recognition-options`, () => HttpResponse.json({ ...options, mineru_region: mineru, zjw_mineru_region: { ...options.zjw_mineru_region, enabled: mineru.enabled, available: mineru.available, reason: mineru.reason } })))
 }
 
 describe('新版整卷 MinerU 入口', () => {
@@ -49,7 +50,7 @@ describe('新版整卷 MinerU 入口', () => {
   })
 
   it('接口缺少新版选项时不假装开关已开启', async () => {
-    server.use(http.get(`${BASE}/imports/recognition-options`, () => HttpResponse.json({ ...options, mineru_region: undefined })))
+    server.use(http.get(`${BASE}/imports/recognition-options`, () => HttpResponse.json({ ...options, mineru_region: undefined, zjw_mineru_region: undefined })))
     render(<NewImportDialog open />)
     await screen.findByRole('radio', { name: /MinerU \+ LLM/ })
     expect(screen.getByRole('radio', { name: /新版整卷 MinerU 双审核/ })).toBeDisabled()
@@ -164,7 +165,7 @@ describe('新版整卷 MinerU 入口', () => {
     await user.type(screen.getByLabelText('试卷标题（可选）'), '新版试卷')
     await user.click(screen.getByRole('button', { name: '开始导入' }))
     await waitFor(() => expect(payloads).toHaveLength(1))
-    expect(payloads[0]).toContain('name="recognition_mode"\r\n\r\nvision_llm')
+    expect(payloads[0]).toContain('name="recognition_mode"\r\n\r\nmineru_llm')
     expect(payloads[0]).toContain('name="pipeline_version"\r\n\r\nmineru-region-v1')
     expect(payloads[0]).toContain('name="review_mode"\r\n\r\nmanual')
     expect(payloads[0]).toContain('name="source_edition"\r\n\r\nannotated')
@@ -188,7 +189,7 @@ describe('新版整卷 MinerU 入口', () => {
     await waitFor(() => expect(screen.getByRole('radio', { name: /新版整卷 MinerU 双审核/ })).toBeEnabled())
     await user.click(screen.getByRole('radio', { name: /新版整卷 MinerU 双审核/ }))
     await user.click(screen.getByRole('button', { name: '确认重新解析' }))
-    await waitFor(() => expect(payloads[1]).toEqual({ mode: 'reparse', recognition_mode: 'vision_llm', pipeline_version: 'mineru-region-v1' }))
+    await waitFor(() => expect(payloads[1]).toEqual({ mode: 'reparse', recognition_mode: 'mineru_llm', pipeline_version: 'mineru-region-v1' }))
   })
 
   it('导入中心的实际重新解析按钮接到新版选择，而非旧的直接请求', async () => {
@@ -209,7 +210,7 @@ describe('新版整卷 MinerU 入口', () => {
     await waitFor(() => expect(screen.getByRole('radio', { name: /新版整卷 MinerU 双审核/ })).toBeEnabled())
     await user.click(screen.getByRole('radio', { name: /新版整卷 MinerU 双审核/ }))
     await user.click(screen.getByRole('button', { name: '确认重新解析' }))
-    await waitFor(() => expect(payloads).toEqual([{ mode: 'reparse', recognition_mode: 'vision_llm', pipeline_version: 'mineru-region-v1' }]))
+    await waitFor(() => expect(payloads).toEqual([{ mode: 'reparse', recognition_mode: 'mineru_llm', pipeline_version: 'mineru-region-v1' }]))
     expect(await screen.findByText('已创建重新解析任务。')).toBeInTheDocument()
   })
 
@@ -237,4 +238,17 @@ it('关闭创建弹窗再打开时立即默认旧流程，不沿用缓存的新�
   view.rerender(<NewImportDialog open onClose={vi.fn()} />)
   expect(screen.getByRole('radio', { name: /旧流程（默认）/ })).toBeChecked()
   expect(screen.getByRole('radio', { name: /新版整卷 MinerU 双审核/ })).toBeDisabled()
+})
+
+it('PDF复用路线仅需文本绑定，视觉不可用也能显式选择，且没有自动批准文案', async () => {
+  server.use(http.get(`${BASE}/imports/recognition-options`, () => HttpResponse.json({ ...options, modes: options.modes.map(m => m.value === 'vision_llm' ? { ...m, available: false } : m) })))
+  const user = userEvent.setup()
+  render(<NewImportDialog open />)
+  await user.click(screen.getByRole('button', { name: 'PDF 文件' }))
+  const route = await screen.findByRole('radio', { name: /新版整卷 MinerU 双审核/ })
+  await waitFor(() => expect(route).toBeEnabled())
+  await user.click(route)
+  expect(screen.getByText(/整卷结果复用与文本结构化/)).toBeInTheDocument()
+  expect(screen.getByText(/无法可靠复用的题自动单题 MinerU 重解析一次/)).toBeInTheDocument()
+  expect(screen.queryByText(/新建导入可选择人工或规则自动审核/)).not.toBeInTheDocument()
 })

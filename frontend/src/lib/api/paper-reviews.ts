@@ -69,3 +69,9 @@ export async function regenerateCandidate(candidateId: string, payload: ReviewAc
   const { data } = await api.post<CandidateDto>(`/question-candidates/${encodeURIComponent(candidateId)}/regenerate`, payload)
   return data
 }
+
+/** operation_id identifies one explicit user operation; reuse it on delivery retry. */
+export async function reparseCandidate(candidateId: string, payload: ReviewActionDto & { operation_id: string }) {
+  const { data } = await api.post<CandidateDto>(`/question-candidates/${encodeURIComponent(candidateId)}/reparse`, payload)
+  return data
+}

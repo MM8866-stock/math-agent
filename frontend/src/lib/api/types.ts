@@ -102,8 +102,8 @@ export interface ReprocessImportRequest {
   source_job_id?: UUID
   markdown_artifact_id?: UUID
   pipeline_version?: 'mineru-region-v1'
-  /** 新版由 pipeline_version 固定为视觉识别；不指定版本时不覆盖父快照。 */
-  recognition_mode?: 'vision_llm'
+  /** 显式新版采用整卷复用与文本结构化；不指定版本时不覆盖父快照。 */
+  recognition_mode?: 'vision_llm' | 'mineru_llm'
 }
 
 /** 上传 PDF 时随表单提交的本地元数据，用于预填试卷信息与识别配置。 */

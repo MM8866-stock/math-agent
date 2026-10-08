@@ -206,6 +206,7 @@ export interface RegionDetailDto {
   revision: number
   confirmed_revision: number | null
   recognition_mode: string | null
+  reuse_policy?: 'whole-mineru-reuse-v1' | null
   status: string
   /** 区域来源：vision_labels / text_labels / text_anchor_rules / text_llm_blocks / vision_llm / injected_locator。 */
   route: string | null
@@ -460,7 +461,8 @@ export interface RecognitionModeOptionDto {
 /** 先裁题流水线（mineru-region-v1）的开关与可用性状态。 */
 export interface MineruRegionOptionDto {
   pipeline_version: 'mineru-region-v1'
-  recognition_mode: 'vision_llm'
+  recognition_mode: 'vision_llm' | 'mineru_llm'
+  reuse_policy?: 'whole-mineru-reuse-v1'
   review_policy: 'two-human-gates-v1'
   enabled: boolean
   configured: boolean
@@ -488,6 +490,7 @@ export interface RecognitionOptionsDto {
   modes: RecognitionModeOptionDto[]
   default_mode: 'vision_llm' | 'mineru_llm' | null
   mineru_region?: MineruRegionOptionDto
+  zjw_mineru_region?: MineruRegionOptionDto
   zjw_question?: {
     pipeline_version: 'zjw-question-llm-v1'
     recognition_mode: 'vision_llm'

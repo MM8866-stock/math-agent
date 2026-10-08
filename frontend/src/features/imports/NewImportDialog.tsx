@@ -13,7 +13,7 @@ import { toErrorView } from '@/lib/view-models/errors'
 import { classifyUrls } from './classifyUrls'
 import { PdfUploadForm } from './PdfUploadForm'
 import { ZjwUrlForm } from './ZjwUrlForm'
-import { MINERU_REGION_SELECTION, MineruRegionChoice, mineruRegionAvailable } from './MineruRegionChoice'
+import { MINERU_REGION_SELECTION, ZJW_MINERU_REGION_SELECTION, MineruRegionChoice, mineruRegionAvailable } from './MineruRegionChoice'
 import { pdfFileIssue, validPdfUploadLimits } from './pdfUploadPolicy'
 
 
@@ -112,12 +112,13 @@ function NewImportDialogContent({
   const modesToRender = recognitionOptions?.modes ?? []
   const zjwOption = recognitionOptions?.zjw_question
   const useZjwQuestion = mode === 'zjw' && zjwOption !== undefined
+  const regionOption = mode === 'pdf' ? recognitionOptions?.mineru_region : recognitionOptions?.zjw_mineru_region ?? recognitionOptions?.mineru_region
   const modeReady = useZjwQuestion
     ? zjwOption.available && (sourceEdition === 'student' || zjwOption.cookie_available)
     : useMineruRegion
-      ? mineruRegionAvailable(recognitionOptions?.mineru_region)
+      ? mineruRegionAvailable(regionOption, mode === 'pdf')
       : selectedOption?.available === true
-  const recognitionSelection = useMineruRegion ? MINERU_REGION_SELECTION : { recognition_mode: recognitionMode || undefined }
+  const recognitionSelection = useMineruRegion ? (mode === 'pdf' ? MINERU_REGION_SELECTION : ZJW_MINERU_REGION_SELECTION) : { recognition_mode: recognitionMode || undefined }
   const canSubmit = modeReady && (mode === 'zjw'
     ? classification.acceptedUrls.length > 0 && classification.invalidCount === 0
     : uploadLimits !== null && file !== null && fileError === null)
@@ -284,13 +285,13 @@ function NewImportDialogContent({
                   : '解析版需要登录态，请先在服务器配置本账号的 Cookie 文件。'}</p>
             </section>
           ) : null}
-          {!useZjwQuestion ? <MineruRegionChoice option={recognitionOptions?.mineru_region} selected={useMineruRegion} onChange={(selected) => {
+          {!useZjwQuestion ? <MineruRegionChoice reuseFirst={mode === 'pdf'} option={regionOption} selected={useMineruRegion} onChange={(selected) => {
             setUseMineruRegion(selected)
           }} disabled={submitting} /> : null}
           {!useZjwQuestion && useMineruRegion ? (
             <section aria-label="审核方式" className="mb-5 space-y-2 rounded-xl border border-slate-200 p-4">
               <h3 className="text-sm font-semibold text-slate-900">必须人工审核</h3>
-              <p className="text-xs leading-5 text-slate-600">保留裁剪确认和题目人工审核。双路识别一致或视觉复核完成只代表模型建议，不会自动批准或发布。</p>
+              <p className="text-xs leading-5 text-slate-600">{mode === 'pdf' ? '保留裁剪确认和题目人工审核；整卷结果复用后只调用一次文本模型整理，无需逐题视觉识别或双路比较。异常题自动重解析一次，仍失败供人工处理。' : '保留裁剪确认和题目人工审核。双路识别一致或视觉复核完成只代表模型建议，不会自动批准或发布。'}</p>
             </section>
           ) : null}
           {!useZjwQuestion && !useMineruRegion ? <fieldset className="mb-5 space-y-2 rounded-xl border border-slate-200 p-4">

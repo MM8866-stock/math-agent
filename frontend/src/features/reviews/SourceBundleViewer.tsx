@@ -9,6 +9,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 
 import type { SourceComparisonDto, SourceComparisonPartDto } from '@/lib/api'
 import { toErrorView } from '@/lib/view-models/errors'
+import { MineruReuseStatus } from './MineruReuseStatus'
 import {
   candidateFigureAssets,
   fieldLabel,
@@ -60,6 +61,10 @@ interface SourceBundleViewerProps {
   /** 发现裁漏内容时的退回入口；旧候选没有确认材料和裁剪任务，调用方不传。 */
   onReopenCrop?: (jobId: string) => void
   reopenDisabled?: boolean
+  onReparse?: () => void
+  reparseDisabled?: boolean
+  regenerationStatus?: string | null
+  regenerationError?: string | null
 }
 
 /** 一次成功加载的材料，连同它对应的材料身份与已核对的摘要。 */
@@ -85,6 +90,10 @@ export function SourceBundleViewer({
   supplementNote = null,
   onReopenCrop,
   reopenDisabled = false,
+  onReparse,
+  reparseDisabled,
+  regenerationStatus,
+  regenerationError,
 }: SourceBundleViewerProps) {
   const [attempt, setAttempt] = useState(0)
   const [failure, setFailure] = useState<string | null>(null)
@@ -236,6 +245,7 @@ export function SourceBundleViewer({
       <div>
         <h2 className="font-semibold text-slate-950">原题对照</h2>
       </div>
+      <MineruReuseStatus evidence={evidence} onReparse={onReparse} disabled={reparseDisabled} regenerationStatus={regenerationStatus} regenerationError={regenerationError} />
       {failure ? (
         <div role="alert" className="mt-4 rounded-lg bg-red-50 p-3 text-sm text-red-700">
           <p>{failure}</p>

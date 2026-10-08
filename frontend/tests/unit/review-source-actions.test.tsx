@@ -780,4 +780,61 @@ describe('第二次审核动作', () => {
     expect(calls.find((call) => call.url.endsWith('/regions/reopen'))?.body).toEqual({ expected_revision: 11 })
     expect(await screen.findByRole('status')).toHaveTextContent('已退回裁剪审核，需重新确认材料并重新识别')
   })
+  it('复用来源可见，显式仅重解析本题携带操作ID且重复点击不会再次提交', async () => {
+    const user = userEvent.setup()
+    const evidence = { problems: [], reuse: { status: 'whole_reused', reason: null } }
+    server.use(
+      http.get(`${BASE}/question-candidates/:id/review-context`, () => HttpResponse.json(reviewContext({ split_evidence: evidence }))),
+      http.post(`${BASE}/question-candidates/:id/reparse`, async ({ request }) => {
+        calls.push({ method: 'POST', url: request.url, body: await request.json() })
+        return HttpResponse.json(candidate({ version: 2, split_evidence: evidence, regeneration_status: 'queued' }))
+      }),
+    )
+    render(<ReviewWorkbench />)
+    expect(await screen.findByText('识别来源：整卷结果复用')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: '仅重解析本题' }))
+    const dialog = await screen.findByRole('dialog', { name: '仅重解析本题' })
+    expect(dialog).toHaveTextContent('当前已确认图片提交一次 MinerU')
+    await user.dblClick(within(dialog).getByRole('button', { name: '确认仅重解析本题' }))
+    await waitFor(() => expect(calls.filter(c => c.url.endsWith('/reparse'))).toHaveLength(1))
+    const payload = calls.find(c => c.url.endsWith('/reparse'))?.body
+    expect(payload).toMatchObject({ version: 1, bundle_hash: BUNDLE, content_hash: CONTENT })
+    expect((payload as { operation_id: string }).operation_id).toMatch(/^[0-9a-f-]{36}$/)
+    expect(await screen.findByText('识别来源：单题重解析中')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '仅重解析本题' })).toBeDisabled()
+  })
+
+  it('裁框漏源内容只提供退回裁剪，不允许通过重解析假装找回', async () => {
+    server.use(http.get(`${BASE}/question-candidates/:id/review-context`, () => HttpResponse.json(reviewContext({ split_evidence: { problems: ['source_crop_incomplete'], reuse: { status: 'needs_recrop', reason: '确认框切断内容' } } }))))
+    render(<ReviewWorkbench />)
+    expect(await screen.findByText('识别来源：源裁框漏内容，须退回裁剪')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '仅重解析本题' })).toBeDisabled()
+  })
+
+  it('单题重解析完成轮询打开新的待审候选，不重复提交或自动批准', async () => {
+    const user = userEvent.setup()
+    let submitted = false
+    const evidence = { problems: [], reuse: { status: 'whole_reused', reason: null } }
+    const child = candidate({ id: 'candidate-child', stem_text: '重解析后的题干', split_evidence: { problems: [], reuse: { status: 'reparse_completed', reason: '人工单题重解析' } } })
+    server.use(
+      http.get(`${BASE}/reviews`, () => HttpResponse.json({ items: [{ ...child, id: submitted ? child.id : 'candidate-1', review_route: 'required', paper_id: 'paper-1', paper_title: '原卷' }], total: 1, page: 1, page_size: 20 })),
+      http.get(`${BASE}/question-candidates/:id/review-context`, ({ params }) => HttpResponse.json(params.id === child.id
+        ? { ...reviewContext(), candidate: child }
+        : reviewContext({ split_evidence: submitted ? { ...evidence, regeneration: { status: 'completed', candidate_id: child.id } } : evidence, regeneration_status: submitted ? 'completed' : null }))),
+      http.post(`${BASE}/question-candidates/:id/reparse`, async ({ request }) => {
+        calls.push({ method: 'POST', url: request.url, body: await request.json() })
+        submitted = true
+        return HttpResponse.json(candidate({ version: 2, split_evidence: evidence, regeneration_status: 'queued' }))
+      }),
+    )
+    render(<ReviewWorkbench />)
+    await user.click(await screen.findByRole('button', { name: '仅重解析本题' }))
+    await user.click(screen.getByRole('button', { name: '确认仅重解析本题' }))
+    expect(await screen.findByText('识别来源：单题重解析中')).toBeInTheDocument()
+    expect(await screen.findByText('识别来源：单题重解析完成', {}, { timeout: 4000 })).toBeInTheDocument()
+    expect(screen.getAllByText('重解析后的题干').length).toBeGreaterThan(0)
+    expect(calls.filter(c => c.url.endsWith('/reparse'))).toHaveLength(1)
+    expect(calls.filter(c => c.url.endsWith('/approve'))).toHaveLength(0)
+  })
+
 })

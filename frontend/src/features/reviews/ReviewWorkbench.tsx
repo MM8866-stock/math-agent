@@ -21,6 +21,8 @@ import { ReviewQueue } from './ReviewQueue'
 import { SourceViewer } from './SourceViewer'
 import { SourceBundleViewer, type SourceReadiness } from './SourceBundleViewer'
 import { evidenceProblems, reopenCropFailure, reviewTokens, sourceReviewMode } from './sourceReview'
+import { reuseEvidence, completedReparseCandidateId } from './MineruReuseStatus'
+import { reparseCandidate } from '@/lib/api/paper-reviews'
 import { batchMaterialProblem } from './reviewMaterialGate'
 import { storedOptions } from './candidateOptions'
 
@@ -92,6 +94,8 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
   const paperControllerRef = useRef<AbortController | null>(null)
   const paperBusyRef = useRef(false)
 
+  const [reparseOpen, setReparseOpen] = useState(false)
+  const reparseOperation = useRef<{ key: string; id: string } | null>(null)
   const dirty = draft ? serializeDraft(draft) !== baseline : false
   const repaired = baseline !== '' && baseline !== storedBaseline
 
@@ -258,6 +262,35 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
         : sourceReady
           ? null
           : (sourceBlockReason || '确认材料没有加载完成，不能据此通过。')
+  const reparsePending = context?.candidate.regeneration_status === 'queued' || context?.candidate.regeneration_status === 'running'
+
+  // Poll status only; never replay a submitted operation or replace an unsaved draft.
+  useEffect(() => {
+    if (!reparsePending || dirty || busy || !context) return
+    const candidateId = context.candidate.id
+    let active = true
+    let timer: ReturnType<typeof setTimeout>
+    const poll = async () => {
+      try {
+        const result = await getReviewContext(candidateId)
+        if (!active || selectedIdRef.current !== candidateId) return
+        const childId = completedReparseCandidateId(result.candidate.split_evidence)
+        if (result.candidate.regeneration_status === 'completed' && childId) {
+          await loadQueue(filters, true, childId, true)
+          return
+        }
+        if (result.candidate.regeneration_status === 'failed') {
+          applyCandidate(result.candidate)
+          return
+        }
+      } catch (cause) {
+        if (active) setError(toErrorView(cause).message)
+      }
+      if (active) timer = setTimeout(() => void poll(), 2000)
+    }
+    timer = setTimeout(() => void poll(), 2000)
+    return () => { active = false; clearTimeout(timer) }
+  }, [reparsePending, dirty, busy, context, filters, loadQueue, applyCandidate])
 
   const onSourceReadiness = useCallback((readiness: SourceReadiness) => {
     setSourceGate({ identity: sourceIdentity, ready: readiness.ready, reason: readiness.reason })
@@ -634,6 +667,28 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
     setReopenJobId(jobId)
   }
 
+  const reparse = async () => {
+    if (!context || busy || dirty || reparsePending) return
+    const candidate = context.candidate
+    const decision = reviewTokens(candidate)
+    if (decision.kind !== 'confirmed') return
+    const key = `${candidate.id}:${candidate.version}`
+    if (reparseOperation.current?.key !== key) { setReparseOpen(false); return }
+    setBusy(true)
+    setError(null)
+    try {
+      const updated = await reparseCandidate(candidate.id, { version: candidate.version, bundle_hash: decision.bundleHash, content_hash: decision.contentHash, operation_id: reparseOperation.current.id })
+      if (selectedIdRef.current !== candidate.id) return
+      applyCandidate(updated)
+      setReparseOpen(false)
+      setNotice('仅本题已排队重解析一次，其他题和人工编辑保留；完成后仍需人工审核。')
+    } catch (cause) {
+      setError(toErrorView(cause).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const reopenCrop = async () => {
     const jobId = reopenJobId
     if (!context || !jobId || busy) return
@@ -928,6 +983,14 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
                 onReadiness={onSourceReadiness}
                 onReopenCrop={askReopenCrop}
                 reopenDisabled={busy || submissionDisabled}
+                onReparse={reuseEvidence(context.candidate.split_evidence) && context.candidate.status !== 'approved' ? () => {
+                  const key = `${context.candidate.id}:${context.candidate.version}`
+                  if (reparseOperation.current?.key !== key) reparseOperation.current = { key, id: crypto.randomUUID() }
+                  setReparseOpen(true)
+                } : undefined}
+                reparseDisabled={busy || dirty || submissionDisabled}
+                regenerationStatus={context.candidate.regeneration_status}
+                regenerationError={context.candidate.regeneration_error}
               />
             ) : context && sourceReviewMode(context.candidate) === 'incomplete' ? (
               <section aria-label="确认材料对照" role="alert" className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">材料摘要不完整，不能用整卷文本代替已确认材料，也不能据此通过。</section>
@@ -1015,6 +1078,7 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
         onCancel={() => { if (!busy) setReopenJobId(null) }}
         onConfirm={reopenCrop}
       />
+      <ConfirmDialog open={reparseOpen} title="仅重解析本题" description="这是新的单题操作：只用当前已确认图片提交一次 MinerU，再文本结构化一次。不会重解析整卷或自动批准；裁框漏内容应先退回裁剪。" confirmLabel="确认仅重解析本题" busyLabel="提交中" busy={busy} onCancel={() => { if (!busy) setReparseOpen(false) }} onConfirm={() => void reparse()} />
       {context && duplicateOpen ? <DuplicateDialog key={context.candidate.id} open context={context} stem={draft?.stem} busy={busy} onCancel={() => setDuplicateOpen(false)} onConfirm={(questionId) => void linkDuplicate(questionId)} /> : null}
       {leaveOpen ? (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4">
