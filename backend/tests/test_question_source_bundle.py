@@ -458,10 +458,27 @@ def test_confirmed_auto_figure_passes_candidate_and_publication_checks(stored, m
     _require_mineru_source(db, job, candidate)
 
 
+@pytest.mark.parametrize("part_count", [7, 12])
+def test_bundle_preserves_parts_beyond_removed_count_limit(part_count):
+    """取消六片段限制后，不能截断片段或丢失其身份、顺序与图片摘要。"""
+    parts = [
+        _part(rect=[10, 20 + index * 40, 200, 50 + index * 40])
+        for index in range(part_count)
+    ]
+    draft = _draft(parts=parts)
+    assert len(draft["parts"]) == part_count
+    assert [part["rect"] for part in draft["parts"]] == [part["rect"] for part in parts]
+    assert [part["image_artifact_id"] for part in draft["parts"]] == [
+        part["image_artifact_id"] for part in parts
+    ]
+    assert [part["image_sha256"] for part in draft["parts"]] == [
+        part["image_sha256"] for part in parts
+    ]
+    assert len({part["part_id"] for part in draft["parts"]}) == part_count
+
+
 def test_limits_and_module_boundary(stored):
-    """确认片段数量等上限生效，且材料包模块不依赖阶段模块。"""
-    with pytest.raises(BusinessError, match="片段数量超出上限"):
-        _draft(parts=[_part(rect=[10, 20 + index * 100, 200, 90 + index * 100]) for index in range(7)])
+    """片段不再按数量拒绝；题数、像素、单资产字节上限和模块边界仍生效。"""
     job = _job()
     with pytest.raises(BusinessError, match="题目数量超出上限"):
         bundles.confirm_question_source_bundles(

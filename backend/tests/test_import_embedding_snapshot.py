@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime, timezone
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, create_autospec
 
 from cryptography.fernet import Fernet
 import pytest
@@ -37,6 +37,7 @@ from app.services.imports.submission import (
 from app.services.imports.zjw_discovery import DiscoveredPaper
 from app.services.secrets import decrypt_secret, encrypt_secret
 from app.services.settings.model_providers import (
+    ModelProviderHttpGateway,
     ProviderConnectionProbe,
     update_model_provider,
 )
@@ -199,6 +200,7 @@ async def test_failed_key_replacement_keeps_embedding_jobs_on_verified_revisions
         identity=identity,
     )
 
+    gateway = _provider_gateway(success=False)
     result = await update_model_provider(
         db_session,
         provider_id=binding.provider_id,
@@ -210,8 +212,11 @@ async def test_failed_key_replacement_keeps_embedding_jobs_on_verified_revisions
             api_key="replacement-key",
         ),
         actor=identity,
-        gateway=_FailedProviderGateway(),
+        gateway=gateway,
     )
+    gateway.probe_embedding.assert_awaited_once()
+    assert gateway.probe_embedding.call_args.kwargs["model"] == binding.model_name
+    assert gateway.probe_embedding.call_args.kwargs["dimensions"] == binding.parameters["dimension"]
 
     provider = await db_session.get(ModelProvider, binding.provider_id)
     revisions = (
@@ -322,13 +327,18 @@ async def test_provider_write_rewraps_historical_snapshot_revisions(
     )
     await db_session.flush()
 
+    gateway = _provider_gateway(success=True)
     result = await update_model_provider(
         db_session,
         provider_id=binding.provider_id,
         body=ModelProviderUpdate(version=1, **replacement_payload),
         actor=identity,
-        gateway=_SuccessfulProviderGateway(),
+        gateway=gateway,
     )
+    if replacement_payload.get("replace_api_key"):
+        gateway.probe_embedding.assert_awaited_once()
+    else:
+        gateway.probe_embedding.assert_not_awaited()
 
     monkeypatch.setattr(settings, "MODEL_SECRET_PREVIOUS_ENCRYPTION_KEYS", [])
     historical_revision = await db_session.get(
@@ -395,6 +405,7 @@ async def test_replacing_previous_key_keeps_new_provider_key_and_rewraps_history
     )
     await db_session.flush()
 
+    gateway = _provider_gateway(success=True)
     result = await update_model_provider(
         db_session,
         provider_id=binding.provider_id,
@@ -405,8 +416,10 @@ async def test_replacing_previous_key_keeps_new_provider_key_and_rewraps_history
             api_key="new-provider-key",
         ),
         actor=identity,
-        gateway=_SuccessfulProviderGateway(),
+        gateway=gateway,
     )
+    gateway.probe_embedding.assert_awaited_once()
+    assert gateway.probe_embedding.call_args.kwargs["api_key"] == "new-provider-key"
 
     monkeypatch.setattr(settings, "MODEL_SECRET_PREVIOUS_ENCRYPTION_KEYS", [])
     stored_provider = await db_session.get(ModelProvider, binding.provider_id)
@@ -634,22 +647,13 @@ def _upload(filename: str, sha256: str) -> StoredUpload:
     )
 
 
-class _FailedProviderGateway:
-    async def probe(self, *, api_url: str, api_key: str) -> ProviderConnectionProbe:
-        """返回失败的连接探测结果，模拟密钥替换校验不通过。"""
-        return ProviderConnectionProbe(
-            status="failed",
-            latency_ms=1,
-            tested_at=datetime.now(timezone.utc),
-            failure_reason="request_failed",
-        )
-
-
-class _SuccessfulProviderGateway:
-    async def probe(self, *, api_url: str, api_key: str) -> ProviderConnectionProbe:
-        """返回成功的连接探测结果，模拟密钥替换校验通过。"""
-        return ProviderConnectionProbe(
-            status="success",
-            latency_ms=1,
-            tested_at=datetime.now(timezone.utc),
-        )
+def _provider_gateway(*, success: bool):
+    """用真实网关的签名约束替身，模拟向量探测结果而非绕过密钥校验。"""
+    gateway = create_autospec(ModelProviderHttpGateway, instance=True, spec_set=True)
+    gateway.probe_embedding.return_value = ProviderConnectionProbe(
+        status="success" if success else "failed",
+        latency_ms=1,
+        tested_at=datetime.now(timezone.utc),
+        failure_reason=None if success else "request_failed",
+    )
+    return gateway

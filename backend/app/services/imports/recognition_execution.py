@@ -314,7 +314,10 @@ def source_materials(db, job, token):
                 if version != PIPELINE_MINERU_REGION and part.get('role') == 'figure':
                     from app.services.zjw.question_llm import _persist_png
                     figure_id = f'figure-{i}'
-                    artifact = _persist_png(db, job, image, version=f'review-{key}-{figure_id}-{part["image_sha256"]}',
+                    # 完整身份计算固定 64 位摘要；不截断图片 SHA，也不放宽资产字段长度。
+                    figure_version = canonical_hash({'question_key': key, 'figure_id': figure_id,
+                                                     'image_sha256': part['image_sha256']})
+                    artifact = _persist_png(db, job, image, version=figure_version,
                         metadata={'question_key': key, 'source_part_id': part['part_id'],
                                   'bundle_hash': canonical_hash(origin), 'derived_from': 'confirmed_part_png'},
                         artifact_type='question_figure')
