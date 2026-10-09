@@ -282,7 +282,7 @@ export function UsageTab() {
                   {(summary?.by_purpose ?? []).map((row) => (
                     <tr key={row.purpose} className="border-t border-slate-100">
                       <td className="py-2">
-                        {toUsagePurposeLabel(row.purpose)}
+                        {row.label ?? toUsagePurposeLabel(row.purpose)}
                         <span
                           aria-hidden="true"
                           className="mt-1 block h-1.5 rounded-full bg-slate-950"

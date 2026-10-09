@@ -231,8 +231,10 @@ async def test_metadata_usage_row_and_task_detail_join(
     assert [item["purpose"] for item in detail["by_purpose"]] == [
         METADATA_ANALYZE_PURPOSE
     ]
+    assert [item["label"] for item in detail["by_purpose"]] == ["元数据分析模型"]
     assert len(detail["calls"]) == 1
     assert detail["calls"][0]["cost_micros"] is None
+    assert detail["calls"][0]["label"] == "元数据分析模型"
 
     listing = await list_usage_tasks(
         db_session, window="all", include_tests=False, sort="recent", page=1, page_size=20

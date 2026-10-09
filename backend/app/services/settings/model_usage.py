@@ -42,6 +42,36 @@ _TEST_OPERATIONS = ("provider_test", "binding_test")
 CONNECTION_TEST_PURPOSE = "tests"
 _DELETED_TASK_TITLE = "已删除的任务"
 _DELETED_PROVIDER_NAME = "已删除的服务商"
+
+# 用途的中文展示名：后端是唯一事实源，随用量接口直接返回，前端不再自行猜测。
+_PURPOSE_LABELS = {
+    "question_split": "切题模型",
+    "question_layout": "题目定位模型",
+    "question_extract_vision": "视觉识别模型",
+    "question_extract_text": "逐题文本识别模型",
+    "question_recognize_independent": "独立视觉识别模型",
+    "question_recognition_compare": "冲突比较模型",
+    "question_recognition_recheck": "一次视觉复核模型",
+    "metadata_analyze": "元数据分析模型",
+    "metadata_review": "元数据复核模型",
+    "question_embedding": "题目向量",
+    "llm_analyzer": "分析大模型",
+    "llm_auditor": "审核大模型",
+    "mineru_ocr": "MinerU OCR",
+    CONNECTION_TEST_PURPOSE: "连接测试",
+}
+
+
+def purpose_label(purpose: str) -> str:
+    """用途的中文展示名；未登记的用途原样返回代码，避免出现无法辨认的兜底文案。"""
+
+    return _PURPOSE_LABELS.get(purpose, purpose)
+
+
+def _call_purpose(attempt: ModelCallAttempt) -> str:
+    """单次调用的用途：连接测试归入独立分组，其余用记录用途。"""
+
+    return CONNECTION_TEST_PURPOSE if attempt.operation in _TEST_OPERATIONS else attempt.purpose
 _STATUS_LABELS = {
     "succeeded": "succeeded",
     "upstream_http_4xx": "upstream_error",
@@ -460,8 +490,7 @@ async def get_usage_summary(
             for label in _bucket_labels(start, end, granularity)
         ],
         "by_purpose": [
-            {"purpose": row.purpose, **_purpose_item(row)}
-            for row in purpose_rows
+            _purpose_group_item(row) for row in purpose_rows
         ],
         "by_model": [
             {
@@ -491,6 +520,12 @@ def _purpose_item(row) -> dict:
         "total_tokens": row.total_tokens,
         "cost_micros": row.cost_micros,
     }
+
+
+def _purpose_group_item(row) -> dict:
+    """按用途分组的一行：用途代码、中文名与聚合字段，供总览与任务明细共用。"""
+
+    return {"purpose": row.purpose, "label": purpose_label(row.purpose), **_purpose_item(row)}
 
 
 async def list_usage_tasks(
@@ -621,28 +656,32 @@ async def get_usage_task_detail(
         "task": task,
         "truncated": truncated,
         "by_purpose": [
-            {"purpose": row.purpose, **_purpose_item(row)} for row in purpose_rows
+            _purpose_group_item(row) for row in purpose_rows
         ],
         "calls": [
-            {
-                "attempt_id": attempt.attempt_id,
-                "logical_call_id": attempt.logical_call_id,
-                "created_at": attempt.created_at,
-                "purpose": (
-                    CONNECTION_TEST_PURPOSE
-                    if attempt.operation in _TEST_OPERATIONS
-                    else attempt.purpose
-                ),
-                "model": attempt.model,
-                "status": _status_label(attempt.status),
-                "attempt": number,
-                "duration_ms": attempt.duration_ms,
-                "input_tokens": attempt.input_tokens,
-                "output_tokens": attempt.output_tokens,
-                "total_tokens": attempt.token_usage,
-                "cost_micros": attempt.cost_micros,
-                "fallback_reason": attempt.fallback_reason,
-            }
+            _call_item(attempt, number)
             for attempt, number in call_rows[:DETAIL_ROW_LIMIT]
         ],
+    }
+
+
+def _call_item(attempt: ModelCallAttempt, number: int) -> dict:
+    """单次调用明细的一行：用途同时给出代码与中文名，界面直接展示 label。"""
+
+    purpose = _call_purpose(attempt)
+    return {
+        "attempt_id": attempt.attempt_id,
+        "logical_call_id": attempt.logical_call_id,
+        "created_at": attempt.created_at,
+        "purpose": purpose,
+        "label": purpose_label(purpose),
+        "model": attempt.model,
+        "status": _status_label(attempt.status),
+        "attempt": number,
+        "duration_ms": attempt.duration_ms,
+        "input_tokens": attempt.input_tokens,
+        "output_tokens": attempt.output_tokens,
+        "total_tokens": attempt.token_usage,
+        "cost_micros": attempt.cost_micros,
+        "fallback_reason": attempt.fallback_reason,
     }

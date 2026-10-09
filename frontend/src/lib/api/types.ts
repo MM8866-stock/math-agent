@@ -980,6 +980,8 @@ export interface ModelUsageSeriesPointDto {
 /** 按用途分组的用量；用途为 `tests` 时代表连接测试。 */
 export interface ModelUsagePurposeDto extends ModelUsageTotalsDto {
   purpose: string
+  /** 后端返回的用途中文名；旧响应缺省时前端按 purpose 兜底。 */
+  label?: string
 }
 
 /** 按模型分组的用量与当前单价；单价为空表示未定价。 */
@@ -1038,6 +1040,8 @@ export interface ModelUsageCallDto {
   logical_call_id: UUID
   created_at: ISODateTime
   purpose: string
+  /** 后端返回的用途中文名；旧响应缺省时前端按 purpose 兜底。 */
+  label?: string
   model: string
   status: string
   attempt: number

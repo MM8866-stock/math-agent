@@ -38,7 +38,7 @@ SUMMARY_KEYS = {
     "cost_micros",
 }
 SERIES_KEYS = {"bucket", "calls", "input_tokens", "output_tokens", "cost_micros"}
-PURPOSE_KEYS = {"purpose", "calls", "input_tokens", "output_tokens", "total_tokens", "cost_micros"}
+PURPOSE_KEYS = {"purpose", "label", "calls", "input_tokens", "output_tokens", "total_tokens", "cost_micros"}
 MODEL_KEYS = {
     "provider_model_id",
     "provider_name",
@@ -69,6 +69,7 @@ TASK_KEYS = {
     "last_call_at",
 }
 CALL_KEYS = {
+    "label",
     "created_at",
     "purpose",
     "model",
@@ -302,6 +303,11 @@ async def test_summary_groups_by_purpose_and_model_with_counts(client, db_sessio
         "question_extract_vision",
     }
     assert set(purposes["question_split"]) == PURPOSE_KEYS
+    assert {item["label"] for item in body["by_purpose"]} == {
+        "切题模型",
+        "题目定位模型",
+        "视觉识别模型",
+    }
 
     assert len(body["by_model"]) == 1
     model_item = body["by_model"][0]
@@ -568,6 +574,8 @@ async def test_task_detail_orders_calls_and_numbers_retries(client, db_session):
     assert body["calls"][0]["input_tokens"] is None
     purposes = {item["purpose"]: item["calls"] for item in body["by_purpose"]}
     assert purposes == {"question_split": 2, "question_layout": 1}
+    assert {item["label"] for item in body["by_purpose"]} == {"切题模型", "题目定位模型"}
+    assert {call["label"] for call in body["calls"]} == {"切题模型", "题目定位模型"}
     serialized = json.dumps(body)
     assert "prompt" not in serialized
     assert "operation" not in serialized

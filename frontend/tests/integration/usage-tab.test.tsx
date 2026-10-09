@@ -46,6 +46,7 @@ const summary = {
   by_purpose: [
     {
       purpose: 'question_split',
+      label: '切题模型',
       calls: 20,
       input_tokens: 900000,
       output_tokens: 200000,
@@ -96,6 +97,7 @@ beforeEach(() => {
             logical_call_id: 'logical-1',
             created_at: '2026-10-04T12:00:00+08:00',
             purpose: 'question_split',
+            label: '切题模型',
             model: 'global:deepseek-v4.1-flash',
             status: 'succeeded',
             attempt: 1,
@@ -109,6 +111,7 @@ beforeEach(() => {
             logical_call_id: 'logical-2',
             created_at: '2026-10-04T12:05:00+08:00',
             purpose: 'question_split',
+            label: '切题模型',
             model: 'global:deepseek-v4.1-flash',
             status: 'cancelled',
             attempt: 1,
@@ -138,7 +141,7 @@ describe('UsageTab', () => {
   it.each([true, false])('traces metadata runs without an import link (exists=%s)', async (exists) => {
     const user = userEvent.setup()
     const metadataTask = { ...task, task_id: 'metadata-run-1', title: exists ? '题目 12 的元数据分析' : '已删除的任务', task_exists: exists, cost_micros: null }
-    const purposes = ['metadata_analyze', 'metadata_review'].map((purpose) => ({ ...summary.by_purpose[0], purpose, cost_micros: null }))
+    const purposes = ['metadata_analyze', 'metadata_review'].map((purpose) => ({ ...summary.by_purpose[0], purpose, label: purpose === 'metadata_analyze' ? '元数据分析模型' : '元数据复核模型', cost_micros: null }))
     server.use(
       http.get(`${BASE}/settings/model-usage/tasks`, () => HttpResponse.json({ ...taskPage, items: [metadataTask] })),
       http.get(`${BASE}/settings/model-usage/tasks/metadata-run-1`, () => HttpResponse.json({
@@ -270,5 +273,26 @@ describe('UsageTab', () => {
 
     const alert = await screen.findByRole('alert')
     expect(alert).toHaveTextContent('模型配置暂时不可用，请稍后重试。')
+  })
+
+  it('shows the purpose label returned by the backend', async () => {
+    const labelled = {
+      ...summary.by_purpose[0],
+      purpose: 'question_recognize_independent',
+      label: '独立视觉识别模型',
+    }
+    server.use(
+      http.get(`${BASE}/settings/model-usage/summary`, () =>
+        HttpResponse.json({ ...summary, by_purpose: [labelled] }),
+      ),
+      http.get(`${BASE}/settings/model-usage/tasks`, () =>
+        HttpResponse.json({ ...taskPage, total: 0, items: [] }),
+      ),
+    )
+    render(<UsageTab />)
+
+    // 该用途不在前端兜底映射里，只能来自后端返回的 label。
+    expect(await screen.findByText('独立视觉识别模型')).toBeVisible()
+    expect(screen.queryByText('其他用途')).toBeNull()
   })
 })

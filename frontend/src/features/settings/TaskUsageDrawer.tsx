@@ -147,7 +147,7 @@ export function TaskUsageDrawer({ taskId, onClose }: { taskId: string; onClose: 
                 <tbody>
                   {detail.by_purpose.map((row) => (
                     <tr key={row.purpose} className="border-t border-slate-100">
-                      <td className="py-2">{toUsagePurposeLabel(row.purpose)}</td>
+                      <td className="py-2">{row.label ?? toUsagePurposeLabel(row.purpose)}</td>
                       <td className="py-2 text-right tabular-nums">{formatFullTokens(row.calls)}</td>
                       <td className="py-2 text-right tabular-nums">{formatFullTokens(row.input_tokens)}</td>
                       <td className="py-2 text-right tabular-nums">{formatFullTokens(row.output_tokens)}</td>
@@ -194,7 +194,7 @@ export function TaskUsageDrawer({ taskId, onClose }: { taskId: string; onClose: 
                           <td className="py-2 text-xs text-slate-600">
                             {new Date(call.created_at).toLocaleString('zh-CN')}
                           </td>
-                          <td className="py-2">{toUsagePurposeLabel(call.purpose)}</td>
+                          <td className="py-2">{call.label ?? toUsagePurposeLabel(call.purpose)}</td>
                           <td className="py-2">
                             <span className={status.tone === 'success' ? 'text-slate-700' : 'text-red-700'}>
                               {status.label}

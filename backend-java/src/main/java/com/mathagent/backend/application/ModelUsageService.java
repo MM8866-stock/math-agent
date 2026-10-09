@@ -114,6 +114,30 @@ public class ModelUsageService {
   /** 连接测试在按用途分组时单独成组，用的就是这个名字。 */
   private static final String CONNECTION_TEST_PURPOSE = "tests";
 
+  /** 用途的中文展示名；与 Python 的 {@code _PURPOSE_LABELS} 一致，随接口直接返回给前端。 */
+  private static final Map<String, String> PURPOSE_LABELS =
+      Map.ofEntries(
+          Map.entry("question_split", "切题模型"),
+          Map.entry("question_layout", "题目定位模型"),
+          Map.entry("question_extract_vision", "视觉识别模型"),
+          Map.entry("question_extract_text", "逐题文本识别模型"),
+          Map.entry("question_recognize_independent", "独立视觉识别模型"),
+          Map.entry("question_recognition_compare", "冲突比较模型"),
+          Map.entry("question_recognition_recheck", "一次视觉复核模型"),
+          Map.entry("metadata_analyze", "元数据分析模型"),
+          Map.entry("metadata_review", "元数据复核模型"),
+          Map.entry("question_embedding", "题目向量"),
+          Map.entry("llm_analyzer", "分析大模型"),
+          Map.entry("llm_auditor", "审核大模型"),
+          Map.entry("mineru_ocr", "MinerU OCR"),
+          Map.entry(CONNECTION_TEST_PURPOSE, "连接测试"));
+
+  /** 用途的中文展示名；未登记的用途原样返回代码，避免出现无法辨认的兜底文案。 */
+  private static String purposeLabel(Object purpose) {
+    String key = String.valueOf(purpose);
+    return PURPOSE_LABELS.getOrDefault(key, key);
+  }
+
   /** 跨过这个跨度后，「全部」窗口的趋势按月分桶。 */
   private static final long MONTH_SERIES_DAYS = 60;
 
@@ -393,6 +417,7 @@ public class ModelUsageService {
       Object[] purposeRow = (Object[]) raw;
       Map<String, Object> item = new LinkedHashMap<>();
       item.put("purpose", purposeRow[0]);
+      item.put("label", purposeLabel(purposeRow[0]));
       item.putAll(purposeItem(purposeRow));
       byPurpose.add(item);
     }
@@ -445,7 +470,9 @@ public class ModelUsageService {
     item.put("attempt_id", row[0]);
     item.put("logical_call_id", row[1]);
     item.put("created_at", iso(row[2]));
-    item.put("purpose", TEST_OPERATIONS.contains(operation) ? CONNECTION_TEST_PURPOSE : row[4]);
+    Object purpose = TEST_OPERATIONS.contains(operation) ? CONNECTION_TEST_PURPOSE : row[4];
+    item.put("purpose", purpose);
+    item.put("label", purposeLabel(purpose));
     item.put("model", row[5]);
     item.put("status", STATUS_LABELS.getOrDefault((String) row[6], "other"));
     item.put("attempt", ((Number) row[13]).longValue());
@@ -578,6 +605,7 @@ public class ModelUsageService {
       Object[] purposeRow = (Object[]) raw;
       Map<String, Object> item = new LinkedHashMap<>();
       item.put("purpose", purposeRow[0]);
+      item.put("label", purposeLabel(purposeRow[0]));
       item.putAll(purposeItem(purposeRow));
       byPurpose.add(item);
     }
