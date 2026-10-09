@@ -40,6 +40,7 @@ from app.schemas.settings import (
     ModelBindingTestResponse,
     QuestionEmbeddingDraftCreate,
     QuestionSplitDraftCreate,
+    QuestionLayoutParameters,
     QuestionSplitParameters,
 )
 from app.services.audit import append_audit_event
@@ -431,8 +432,14 @@ async def create_chat_binding_draft(
     )
     if purpose in RECOGNITION_IMAGE_PURPOSES and model.supports_images is not True:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "独立识别和视觉复核必须使用支持图片的模型")
+    parameter_body = body.parameters
+    if purpose == LAYOUT_PURPOSE:
+        # API 与直接 service 调用都必须按用途补默认；显式 24000 仍是 24000。
+        parameter_body = QuestionLayoutParameters.model_validate(
+            body.parameters.model_dump(mode="json", exclude_unset=True)
+        )
     parameters = {
-        **body.parameters.model_dump(mode="json"),
+        **parameter_body.model_dump(mode="json"),
         **_chat_model_parameters(model),
     }
     latest_version = await db.scalar(
@@ -558,6 +565,8 @@ async def activate_chat_binding(
             "Model binding version conflict",
             details={"current_version": new_binding.config_version},
         )
+    from app.services.settings.layout_capacity import validate_layout_capacity_activation
+    await validate_layout_capacity_activation(db, new_binding)
     if new_binding.status is ModelBindingStatus.active and new_binding.is_enabled:
         # 已是当前且启用的重复请求：按成功处理，不重复产生切换副作用（不写审计、
         # 不改 effective_at），也不触碰同用途其他版本。

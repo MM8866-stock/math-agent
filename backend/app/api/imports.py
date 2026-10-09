@@ -35,6 +35,9 @@ from app.tasks.discovery_tasks import (
 from app.services.zjw.url_rules import contains_sensitive_query
 from app.utils.errors import BusinessError, ErrorCode
 from app.services.imports.control import cancel_job, retry_job
+from app.schemas.layout_capacity import LayoutCapacityRecoveryRequest
+from app.services.imports.layout_capacity_recovery import recover_layout_capacity
+from app.services.imports.limits import MAX_LAYOUT_INPUT_CHARS
 from app.services.imports.deletion import delete_import, delete_job_result
 from app.services.imports.queries import get_import_job, list_import_jobs
 from app.services.imports.reprocessing import create_reprocess_job
@@ -200,6 +203,22 @@ async def retry_import_job(job_id: uuid.UUID, identity: Identity = Depends(get_c
     job = await retry_job(db, job_id=job_id, identity=identity)
     try_dispatch_import_job(job.id, dispatcher=dispatch_import_job.delay)
     return await get_import_job(db, job.id, identity=identity)
+
+
+@router.post("/{job_id}/layout-capacity-recovery", status_code=202)
+async def recover_import_layout_capacity(
+    job_id: uuid.UUID,
+    body: LayoutCapacityRecoveryRequest,
+    identity: Identity = Depends(require_admin),
+    db: AsyncSession = Depends(get_async_session),
+):
+    """显式恢复同源零调用容量失败；重投由持久单次预算守住，不重新 OCR。"""
+    job, dispatch = await recover_layout_capacity(db, job_id=job_id, body=body, actor=identity)
+    if dispatch:
+        dispatch = try_dispatch_import_job(job.id, dispatcher=dispatch_import_job.delay)
+    return {"job_id": str(job.id), "status": job.status.value,
+            "operation_id": str(body.operation_id), "dispatched": dispatch,
+            "max_input_chars": MAX_LAYOUT_INPUT_CHARS, "max_layout_calls": 1}
 
 
 @router.post("/{job_id}/reprocess", status_code=202)

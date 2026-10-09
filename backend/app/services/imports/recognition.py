@@ -28,6 +28,7 @@ from app.clients.split_constants import (
 )
 from app.config import settings
 from app.services.imports.layout_config import mineru_layout_config, new_layout_config
+from app.services.imports.limits import MAX_LAYOUT_INPUT_CHARS
 from app.services.imports.mineru_snapshot import mineru_config_snapshot
 from app.services.imports.pdf_admission import pdf_upload_limits
 from app.services.imports.llm_question_split import SplitModelCall, _decrypt_headers, _decrypt_text
@@ -364,6 +365,12 @@ def _evaluation_option(vision: dict | None, text: dict | None, vision_reason: st
     }
 
 
+def _binding_input_limit(parameters: dict, *, dedicated_layout: bool, frozen: bool = False) -> int:
+    # 历史冻结快照缺字段时沿用原 24000；新快照显式冻结用途默认，不能读取时扩容。
+    default = MAX_LAYOUT_INPUT_CHARS if dedicated_layout and not frozen else 24000
+    return int(parameters.get("max_input_chars") or default)
+
+
 def load_frozen_model(db, snapshot: object, *, images: bool) -> SplitModelCall:
     """按任务创建时的绑定版本读取凭证，不跟随后来切换的当前绑定。"""
 
@@ -410,7 +417,7 @@ def load_frozen_model(db, snapshot: object, *, images: bool) -> SplitModelCall:
         max_output_tokens=_output_tokens(parameters),
         timeout_seconds=float(parameters.get("timeout_seconds") or 120),
         max_attempts=1,
-        max_input_chars=int(parameters.get("max_input_chars") or 24000),
+        max_input_chars=_binding_input_limit(parameters, dedicated_layout=binding.purpose == LAYOUT_PURPOSE, frozen=True),
         response_format="json_object",
         api_path=str(parameters.get("api_path") or "/chat/completions"),
         provider_id=provider.id,
@@ -471,6 +478,13 @@ async def _resolve_binding(
     provider = await db.get(ModelProvider, binding.provider_id)
     if provider is None or not provider.is_enabled:
         return None, "的服务商已停用"
+    request_parameters = {
+        key: value for key, value in (binding.parameters or {}).items()
+        if key in {"max_output_tokens", "max_input_chars", "timeout_seconds", "supports_reasoning", "api_path"}
+    }
+    request_parameters.setdefault("max_input_chars", _binding_input_limit(
+        {}, dedicated_layout=binding.purpose == LAYOUT_PURPOSE,
+    ))
     return (
         {
             "binding_id": str(binding.id),
@@ -481,10 +495,7 @@ async def _resolve_binding(
             "shared_from": QUESTION_SPLIT_PURPOSE if shared else None,
             "provider_id": str(provider.id),
             "provider_version": provider.version,
-            "request_parameters": {
-                key: value for key, value in (binding.parameters or {}).items()
-                if key in {"max_output_tokens", "max_input_chars", "timeout_seconds", "supports_reasoning", "api_path"}
-            },
+            "request_parameters": request_parameters,
         },
         None,
     )
@@ -598,7 +609,7 @@ async def describe_recognition_options(db: AsyncSession, user_id: uuid.UUID | No
     upload_limits = pdf_upload_limits().public()
     if label_layout is not None:
         parameters = label_layout.get("request_parameters") or {}
-        model_limit = parameters.get("max_input_chars") or 24000
+        model_limit = parameters.get("max_input_chars") or _binding_input_limit({}, dedicated_layout=label_layout.get("purpose") == LAYOUT_PURPOSE)
         if type(model_limit) is int and model_limit > 0:
             upload_limits["max_layout_input_chars"] = min(upload_limits["max_layout_input_chars"], model_limit)
     from app.services.imports.embedding_snapshot import freeze_embedding_binding_snapshot

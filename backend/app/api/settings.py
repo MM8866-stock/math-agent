@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.dependencies import Identity, require_admin
 from app.clients.split_constants import (
     CHAT_CHANNEL_PURPOSES,
+    LAYOUT_PURPOSE,
     METADATA_PURPOSES,
     QUESTION_SPLIT_PURPOSE,
     REGION_PURPOSES,
@@ -21,6 +22,8 @@ from app.database import get_async_session
 from app.models.model_binding import ModelBinding
 from app.schemas.settings import (
     MetadataChatParameters,
+    LayoutCapacityVersionRequest,
+    QuestionLayoutParameters,
     ModelBindingPurposeResponse,
     ModelBindingResponse,
     ModelBindingTestRequest,
@@ -49,6 +52,7 @@ from app.services.settings.model_bindings import (
     set_model_binding_enabled,
     test_model_binding,
 )
+from app.services.settings.layout_capacity import create_layout_capacity_version
 from app.services.settings.model_providers import (
     create_model_provider,
     delete_model_provider,
@@ -239,6 +243,11 @@ async def post_region_binding_draft(
     元数据分析的 response_format 由 MetadataChatParameters 固定为 json_object。
     """
 
+    if purpose == LAYOUT_PURPOSE:
+        body = body.model_copy(update={"parameters": _validate_sensitive_body(
+            QuestionLayoutParameters,
+            body.parameters.model_dump(mode="json", exclude_unset=True),
+        )})
     if purpose in _METADATA_DRAFT_PURPOSES:
         # 元数据用途固定 json_object：复用设置接口统一的 422 校验响应契约。
         body = body.model_copy(
@@ -260,6 +269,21 @@ async def post_region_binding_draft(
         body=body,
         actor=actor,
     )
+
+
+@router.post(
+    "/model-bindings/{binding_id}/layout-capacity-version",
+    response_model=ModelBindingResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def post_layout_capacity_version(
+    binding_id: uuid.UUID,
+    body: LayoutCapacityVersionRequest,
+    db: AsyncSession = Depends(get_async_session),
+    actor: Identity = Depends(require_admin),
+):
+    """仅克隆本地 200000 字符容量，继承连接验证，返回待标准启用的 ready 版本。"""
+    return await create_layout_capacity_version(db, binding_id=binding_id, body=body, actor=actor)
 
 
 @router.delete(

@@ -36,7 +36,8 @@ from app.services.imports.layout_geometry import (
     manifest_from_labels as _manifest_from_labels,
 )
 from app.services.imports.layout_labels import V3_INSTRUCTION, manifest_from_block_labels
-from app.services.imports.limits import MAX_ASSET_BYTES, MAX_LAYOUT_BLOCKS, MAX_PDF_PAGES
+from app.services.imports.limits import MAX_ASSET_BYTES, MAX_LAYOUT_BLOCKS, MAX_LAYOUT_INPUT_CHARS, MAX_PDF_PAGES
+from app.services.imports.layout_capacity_recovery import RECOVERY_STATE
 from app.services.imports.mineru_layout_adapter import MineruLayoutError, label_leaves, load_mineru_layout
 from app.services.imports.question_crops import CropError, QuestionCropper, render_page_preview
 from app.services.imports.question_regions import RegionManifestError, SCHEMA_VERSION, parse_region_manifest
@@ -84,6 +85,7 @@ def run_locating_questions(db: Session, job_id: uuid.UUID, *, locator=None) -> N
         if not supported:
             raise ImportStageError("REGION_LAYOUT_VERSION", "当前 worker 不支持任务冻结的定位参数", retryable=False)
         pdf_bytes, source_sha = _read_standard_pdf(db, attempt)
+        attempt["source_sha256"] = source_sha
         located = (
             _locate_mineru(db, attempt, pdf_bytes)
             if version == PIPELINE_MINERU_REGION
@@ -120,6 +122,10 @@ def _claim(db: Session, job_id: uuid.UUID):
     if _live_label_lease(previous, now):
         db.commit()
         return None
+    recovery = (job.stage_states or {}).get(RECOVERY_STATE)
+    if recovery is not None and job.status not in {ImportJobStatus.queued, ImportJobStatus.running}:
+        db.commit()
+        return None
     # 手工重试获得完整调用预算；总尝试次数仍有上限，避免租约恢复无限调用。
     attempts = previous.get("label_attempts", 0) if version == PIPELINE_MINERU_REGION else 0
     budget_error = None
@@ -127,6 +133,11 @@ def _claim(db: Session, job_id: uuid.UUID):
         budget_error = "定位尝试记录无效，请显式重新处理"
     elif version == PIPELINE_MINERU_REGION and attempts >= _MAX_LABEL_ATTEMPTS:
         budget_error = "定位已达尝试次数上限，请显式重新处理"
+    if recovery is not None and (
+        not isinstance(recovery, dict) or recovery.get("max_calls") != 1
+        or type(recovery.get("used_calls")) is not int or recovery["used_calls"] != 0
+    ):
+        budget_error = "显式容量恢复调用已预占；不得重新发送，请人工核查结果"
     if budget_error:
         error = {"code": "REGION_LAYOUT_BUDGET", "message": budget_error, "retryable": False}
         job.stage_states = {
@@ -158,7 +169,8 @@ def _claim(db: Session, job_id: uuid.UUID):
     job.stage_states = states
     job.status = ImportJobStatus.running
     db.commit()
-    return {"job_id": job_id, "token": token, "stage_inputs": inputs, "route_history": [], "external_calls": calls}
+    return {"job_id": job_id, "token": token, "stage_inputs": inputs, "route_history": [], "external_calls": calls,
+            **({RECOVERY_STATE: recovery} if recovery is not None else {})}
 
 
 def _live_label_lease(state: dict, now: datetime) -> bool:
@@ -197,6 +209,8 @@ def _safe_error(exc: Exception) -> str:
 
 
 def _attempt_budget(attempt: dict) -> int:
+    if RECOVERY_STATE in attempt:
+        return 1
     raw = ((attempt.get("stage_inputs") or {}).get("layout_config") or {}).get("budgets") or {}
     value = raw.get("label_attempts", _LAYOUT_ATTEMPTS) if isinstance(raw, dict) else _LAYOUT_ATTEMPTS
     if not isinstance(value, int) or isinstance(value, bool) or not 1 <= value <= _LAYOUT_ATTEMPTS:
@@ -235,6 +249,7 @@ def _current_label_attempt(db: Session, attempt: dict):
         or state.get("attempt_token") != attempt["token"]
         or job.stage_inputs != attempt["stage_inputs"]
         or ((job.stage_outputs or {}).get("regions") or {}).get("confirmed_revision")
+        or (RECOVERY_STATE in attempt and not _live_label_lease(state, datetime.now(timezone.utc)))
     ):
         db.rollback()
         raise ImportStageSuperseded("REGION_STAGE_SUPERSEDED", "题目定位已不再适用", retryable=False)
@@ -247,6 +262,19 @@ def _reserve_label_call(db: Session, attempt: dict) -> None:
     if not isinstance(used, int) or isinstance(used, bool) or used < 0 or used >= _attempt_budget(attempt):
         db.rollback()
         raise ImportStageError("REGION_LAYOUT_BUDGET", "定位调用预算已用完，请显式重新处理", retryable=False)
+    recovery = (job.stage_states or {}).get(RECOVERY_STATE)
+    if RECOVERY_STATE in attempt:
+        expected = attempt[RECOVERY_STATE]
+        layout = attempt.get("mineru_layout") or {}
+        if (
+            not isinstance(recovery, dict) or recovery.get("operation_id") != expected.get("operation_id")
+            or type(recovery.get("used_calls")) is not int or recovery["used_calls"] != 0
+            or recovery.get("max_calls") != 1
+            or recovery.get("source_sha256") != attempt.get("source_sha256")
+            or any(recovery.get(key) != layout.get(key) for key in ("source_artifact_id", "artifact_hash", "artifact_sha256"))
+        ):
+            db.rollback()
+            raise ImportStageError("REGION_LAYOUT_BUDGET", "容量恢复预占或来源证据不匹配，未再次调用", retryable=False)
     attempt["external_calls"] = used + 1
     states = dict(job.stage_states or {})
     states["locating_questions"] = {
@@ -254,6 +282,11 @@ def _reserve_label_call(db: Session, attempt: dict) -> None:
         "external_calls": used + 1,
         "attempt_expires_at": (datetime.now(timezone.utc) + timedelta(seconds=ATTEMPT_LEASE_SECONDS)).isoformat(),
     }
+    if RECOVERY_STATE in attempt:
+        states[RECOVERY_STATE] = {
+            **recovery, "used_calls": 1, "reserved_at": datetime.now(timezone.utc).isoformat(),
+            "attempt_token": attempt["token"],
+        }
     job.stage_states = states
     db.commit()
 
@@ -629,6 +662,9 @@ def _route_state(attempt: dict) -> dict:
 
 
 def _publish(db: Session, attempt: dict, pdf_bytes: bytes, source_sha: str, manifest: dict) -> None:
+    if RECOVERY_STATE in attempt:
+        # 已预占操作的迟到结果不能在租约恢复标记 failed 之后重新发布。
+        _current_label_attempt(db, attempt)
     job = db.get(ImportJob, attempt["job_id"], with_for_update=True, populate_existing=True)
     state = ((job.stage_states or {}).get("locating_questions") or {}) if job else {}
     if job is None or state.get("attempt_token") != attempt["token"] or job.cancel_requested or job.current_stage != ImportJobStage.locating_questions:
@@ -672,7 +708,15 @@ def _publish(db: Session, attempt: dict, pdf_bytes: bytes, source_sha: str, mani
     job.current_stage = ImportJobStage.awaiting_region_review
     job.progress = max(job.progress, Decimal("0.4000"))
     db.add(AuditEvent(entity_type="import_job", entity_id=job.id, action="import.region_review_ready", actor_role="system", import_job_id=job.id, paper_id=job.paper_id, evidence={"revision": 1, "question_count": len(manifest["questions"]), "crop_profile": config["crop_profile"]}))
-    auto_confirm_regions(db, job)
+    # 显式容量恢复的授权只到裁剪待审，即使原任务选择了自动审核也不继续。
+    if RECOVERY_STATE not in attempt:
+        auto_confirm_regions(db, job)
+    else:
+        job.stage_states = {
+            **job.stage_states,
+            "awaiting_region_review": {"status": "pending", "mode": "manual",
+                                       "summary": "容量恢复定位完成，等待人工裁剪审核"},
+        }
     db.commit()
 
 
@@ -828,7 +872,7 @@ def _locate_mineru(db: Session, attempt: dict, pdf_bytes: bytes) -> dict:
         raise ImportStageError("REGION_LAYOUT_EMPTY", "MinerU 没有可归题的内容块", retryable=False)
     snapshot = attempt["stage_inputs"].get("layout_binding")
     model_limit = load_frozen_model(db, snapshot, images=False).max_input_chars
-    max_chars = min(int(budgets.get("max_input_chars", 24000)), model_limit)
+    max_chars = min(int(budgets.get("max_input_chars", MAX_LAYOUT_INPUT_CHARS)), model_limit)
     # 单文件只做完整定位；预算检查先于参考图渲染和任何模型调用，禁止截断或分批。
     _v3_blocks_payload(leaves, max_chars=max_chars)
     images_ok, images_reason = frozen_binding_images_ok(db, snapshot)
@@ -869,6 +913,10 @@ def _locate_mineru(db: Session, attempt: dict, pdf_bytes: bytes) -> dict:
         except Exception as exc:
             last_error = exc
             _route_result(attempt, route, "failed", _safe_error(exc))
+            if RECOVERY_STATE in attempt:
+                code = getattr(exc, "code", None) or "REGION_LAYOUT_FAILED"
+                code = str(getattr(code, "value", code))
+                raise ImportStageError(code, _safe_error(exc), retryable=False) from exc
             if (
                 attempt.get("external_calls", 0) == before
                 or isinstance(exc, BusinessError)

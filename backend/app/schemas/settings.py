@@ -18,6 +18,7 @@ from pydantic import (
 )
 
 from app.clients.embedding_constants import EMBEDDING_DIMENSION, EMBEDDING_MODEL
+from app.services.imports.limits import MAX_LAYOUT_INPUT_CHARS
 
 
 def _validate_ratio_input(value: object) -> object:
@@ -608,6 +609,20 @@ class QuestionSplitParameters(_StrictSettingsModel):
                 "api_path must be a relative path without query or fragment"
             )
         return value.rstrip("/") or "/"
+
+
+class QuestionLayoutParameters(QuestionSplitParameters):
+    """定位完整叶块清单；不改变切题与其他识别用途的默认容量。"""
+
+    max_input_chars: int = Field(
+        default=MAX_LAYOUT_INPUT_CHARS, ge=1000, le=MAX_LAYOUT_INPUT_CHARS, strict=True
+    )
+
+
+class LayoutCapacityVersionRequest(_StrictSettingsModel):
+    version: int = Field(ge=1, strict=True)
+    expected_max_input_chars: int = Field(ge=1000, le=MAX_LAYOUT_INPUT_CHARS, strict=True)
+    operation_id: uuid.UUID
 
 
 class MetadataChatParameters(QuestionSplitParameters):
