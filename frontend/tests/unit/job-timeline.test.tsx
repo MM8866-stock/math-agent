@@ -1,9 +1,9 @@
 // 模块职责：前端自动化测试（frontend/tests/unit/job-timeline.test.tsx）。
 
-import { render, screen } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import { act, render, screen } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { JobTimeline } from '@/features/imports/JobTimeline'
-import { importStatusView, questionProgressLabel, questionReviewLabel, questionReviewPending } from '@/lib/view-models/imports'
+import { formatDuration, importStatusView, questionProgressLabel, questionReviewLabel, questionReviewPending, stageDurationLabel } from '@/lib/view-models/imports'
 import type { ImportJobDto } from '@/lib/api/types'
 
 
@@ -139,5 +139,76 @@ describe('待第二次审核', () => {
     render(<JobTimeline job={job({ stage_states: { question_review: { status: 'pending' } } })} />)
     expect(screen.getByText('题目审核（人工）')).toBeInTheDocument()
     expect(screen.getByText('等待处理')).toBeInTheDocument()
+  })
+})
+
+
+describe('阶段耗时', () => {
+  it('formatDuration 按秒/分/小时给出中文短文本', () => {
+    expect(formatDuration(400)).toBe('不足1秒')
+    expect(formatDuration(1600)).toBe('1.6秒')
+    expect(formatDuration(45000)).toBe('45秒')
+    expect(formatDuration(62000)).toBe('1分2秒')
+    expect(formatDuration(120000)).toBe('2分')
+    expect(formatDuration(3720000)).toBe('1小时2分')
+  })
+
+  it('stageDurationLabel 用开始与结束时间相减', () => {
+    expect(stageDurationLabel(
+      { status: 'succeeded', started_at: '2026-09-27T12:41:00Z', finished_at: '2026-09-27T12:41:28Z' },
+      Date.parse('2026-09-27T12:50:00Z'),
+    )).toBe('28秒')
+  })
+
+  it('运行中的阶段用当前时间估算', () => {
+    expect(stageDurationLabel(
+      { status: 'running', started_at: '2026-09-27T12:41:00Z' },
+      Date.parse('2026-09-27T12:41:05Z'),
+    )).toBe('5.0秒')
+  })
+
+  it('缺少开始时间或只有结束时间时不显示耗时', () => {
+    expect(stageDurationLabel(undefined, Date.now())).toBe('')
+    expect(stageDurationLabel({ status: 'succeeded', finished_at: '2026-09-27T12:41:00Z' }, Date.now())).toBe('')
+    expect(stageDurationLabel({ status: 'pending', started_at: '2026-09-27T12:41:00Z' }, Date.parse('2026-09-27T12:41:05Z'))).toBe('')
+  })
+})
+
+
+describe('JobTimeline 阶段耗时', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('已完成的阶段在状态旁显示耗时', () => {
+    render(<JobTimeline job={job({
+      stage: 'locating_questions',
+      stage_states: {
+        preparing_pdf: { status: 'succeeded', started_at: '2026-09-27T12:41:00Z', finished_at: '2026-09-27T12:41:02Z' },
+      },
+    })} />)
+    expect(screen.getByText('标准 PDF').closest('li')?.textContent).toContain('已完成 · 2.0秒')
+  })
+
+  it('运行中的阶段计时随时间推进', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-09-27T12:41:30Z'))
+    render(<JobTimeline job={job({
+      stage: 'mineru',
+      stage_states: { mineru: { status: 'running', started_at: '2026-09-27T12:41:00Z' } },
+    })} />)
+    expect(screen.getByText('处理中 · 30秒')).toBeInTheDocument()
+    act(() => {
+      vi.advanceTimersByTime(5000)
+    })
+    expect(screen.getByText('处理中 · 35秒')).toBeInTheDocument()
+  })
+
+  it('没有开始时间的阶段不显示耗时', () => {
+    render(<JobTimeline job={job({
+      stage: 'deduplicating',
+      stage_states: { deduplicating: { status: 'succeeded', finished_at: '2026-09-27T12:41:00Z' } },
+    })} />)
+    expect(screen.getByText('重复判断').closest('li')?.textContent).toBe('重复判断已完成')
   })
 })

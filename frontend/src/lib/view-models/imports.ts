@@ -3,7 +3,7 @@
  * 模块职责：把导入任务 DTO 转成界面视图，集中处理阶段、状态与失败文案。
  */
 
-import type { ImportJobDto } from '@/lib/api/types'
+import type { ImportJobDto, JsonObject } from '@/lib/api/types'
 import { toStatusView, type StatusView } from './status'
 
 
@@ -105,4 +105,44 @@ export function stageFailureMessage(job: ImportJobDto): string | null {
   if (!error || typeof error !== 'object' || Array.isArray(error)) return null
   const message = (error as { message?: unknown }).message
   return typeof message === 'string' && message.trim() ? message : null
+}
+
+/** 解析阶段状态里的 ISO 时间戳；缺失或非法返回 null。 */
+function parseStageTime(value: unknown): number | null {
+  if (typeof value !== 'string' || !value) return null
+  const ms = Date.parse(value)
+  return Number.isNaN(ms) ? null : ms
+}
+
+/** 把毫秒差格式化成「不足1秒」「1.6秒」「45秒」「2分5秒」「1小时2分」这类中文短文本。 */
+export function formatDuration(ms: number): string {
+  const seconds = Math.max(0, ms / 1000)
+  if (seconds < 1) return '不足1秒'
+  if (seconds < 10) return `${seconds.toFixed(1)}秒`
+  const total = Math.floor(seconds)
+  if (total < 60) return `${total}秒`
+  const minutes = Math.floor(total / 60)
+  const restSeconds = total % 60
+  if (minutes < 60) return restSeconds ? `${minutes}分${restSeconds}秒` : `${minutes}分`
+  const hours = Math.floor(minutes / 60)
+  const restMinutes = minutes % 60
+  return restMinutes ? `${hours}小时${restMinutes}分` : `${hours}小时`
+}
+
+/**
+ * 单个阶段的耗时文案。
+ *
+ * 说明:
+ * 后端把阶段时间写进 stage_states[stage] 的 started_at / finished_at。
+ * 已完成阶段直接相减；运行中的阶段用当前时间估算，让「计时」随时间推进。
+ * 只有结束时间（去重、人工审核这类没有独立计时的时间点）或缺少时间戳时返回空串，
+ * 界面不显示，避免编造耗时。
+ */
+export function stageDurationLabel(state: JsonObject | undefined, now: number): string {
+  const start = parseStageTime(state?.started_at)
+  if (start === null) return ''
+  const finish = parseStageTime(state?.finished_at)
+  if (finish !== null) return finish < start ? '' : formatDuration(finish - start)
+  if (state?.status !== 'running' || now < start) return ''
+  return formatDuration(now - start)
 }
