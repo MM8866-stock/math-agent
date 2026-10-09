@@ -44,6 +44,7 @@ cd backend && .venv/bin/python -m alembic upgrade head && cd ..   # 有新迁移
 - 默认使用简体中文进行代码审查、评审回复、提交信息、变更总结和 Pull Request 说明。
 - 按逻辑批次提交，不提交未完成的中间态。
 - 工程规范入口为 `docs/engineering/standards/README.md`；涉及认证、权限、文件上传、SQL 或敏感信息时额外读取 `docs/engineering/standards/backend/security-guidelines.md`。
+- 设计或修改配置的建模、创建/编辑/切换、默认值、任务快照及生效路径前，必须读取并遵循[配置解耦与显式变更规范](docs/engineering/standards/configuration-decoupling.md)。
 - CI 门禁见 `.github/workflows/ci.yml`；
   联调或导入实测遵循 `docs/guides/前后端联调测试指南.md`。
 
