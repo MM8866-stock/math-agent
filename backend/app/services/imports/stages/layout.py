@@ -126,12 +126,12 @@ def _claim(db: Session, job_id: uuid.UUID):
     if recovery is not None and job.status not in {ImportJobStatus.queued, ImportJobStatus.running}:
         db.commit()
         return None
-    # 手工重试获得完整调用预算；总尝试次数仍有上限，避免租约恢复无限调用。
+    # 普通任务仍限制总尝试次数；显式容量恢复使用独立单次预算，旧计数继续保留。
     attempts = previous.get("label_attempts", 0) if version == PIPELINE_MINERU_REGION else 0
     budget_error = None
     if not isinstance(attempts, int) or isinstance(attempts, bool) or attempts < 0:
         budget_error = "定位尝试记录无效，请显式重新处理"
-    elif version == PIPELINE_MINERU_REGION and attempts >= _MAX_LABEL_ATTEMPTS:
+    elif recovery is None and version == PIPELINE_MINERU_REGION and attempts >= _MAX_LABEL_ATTEMPTS:
         budget_error = "定位已达尝试次数上限，请显式重新处理"
     if recovery is not None and (
         not isinstance(recovery, dict) or recovery.get("max_calls") != 1

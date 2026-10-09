@@ -235,6 +235,66 @@ def test_recovery_complete_flow_idempotent_audit_and_no_ocr_or_approval(sessions
     assert asyncio.run(repeated_clone()).id == clone.id
 
 
+@pytest.mark.parametrize("outcome", ["success", "timeout"])
+def test_recovery_after_five_zero_call_failures_has_one_independent_call(sessions, tmp_path, monkeypatch, outcome):
+    seeded, gateway, mineru, capacity, sha, frozen = seed_failure(sessions, tmp_path, monkeypatch)
+    job_id = seeded["job_id"]
+
+    async def ordinary_retry():
+        async with TestSessionLocal() as db:
+            return await retry_job(db, job_id=job_id, identity=ADMIN)
+
+    for expected_attempts in range(2, 6):
+        asyncio.run(ordinary_retry())
+        with sessions() as db:
+            layout.run_locating_questions(db, job_id)
+            job = db.get(ImportJob, job_id)
+            assert job.error_code == "REGION_LAYOUT_TOO_LARGE"
+            assert job.stage_states["locating_questions"]["label_attempts"] == expected_attempts
+            assert job.stage_states["locating_questions"]["external_calls"] == 0
+    assert gateway.label_calls == 0
+    clone = asyncio.run(clone_and_activate(uuid.UUID(frozen["layout_binding"]["binding_id"]), capacity))
+    body = recovery_body(frozen, capacity, sha, clone)
+    asyncio.run(recover(job_id, body))
+    original_request = layout._request_v3_labels
+    calls = []
+
+    async def request(*args, **kwargs):
+        calls.append(1)
+        with sessions() as observer:
+            assert observer.get(ImportJob, job_id).stage_states[RECOVERY_STATE]["used_calls"] == 1
+        if outcome == "timeout":
+            raise TimeoutError("single authorized request timed out")
+        return await original_request(*args, **kwargs)
+
+    monkeypatch.setattr(layout, "_request_v3_labels", request)
+    with sessions() as db:
+        layout.run_locating_questions(db, job_id)
+        job = db.get(ImportJob, job_id)
+        marker = job.stage_states[RECOVERY_STATE]
+        assert marker["used_calls"] == 1
+        assert marker["before_locating_state"]["label_attempts"] == 5
+        assert job.stage_states["locating_questions"]["label_attempts"] == 6
+        audit = db.scalar(select(AuditEvent).where(AuditEvent.action == "import.layout_capacity_recovered"))
+        assert audit.evidence["before_locating_state"]["label_attempts"] == 5
+        if outcome == "success":
+            assert job.status == ImportJobStatus.awaiting_region_review
+            assert not job.stage_outputs["regions"].get("confirmed_revision")
+            with pytest.raises(ImportStageSuperseded):
+                layout.run_locating_questions(db, job_id)
+        else:
+            assert job.status == ImportJobStatus.failed
+            layout.run_locating_questions(db, job_id)
+    if outcome == "timeout":
+        asyncio.run(ordinary_retry())
+        with sessions() as db:
+            layout.run_locating_questions(db, job_id)
+            assert db.get(ImportJob, job_id).stage_states[RECOVERY_STATE]["used_calls"] == 1
+    _, dispatch = asyncio.run(recover(job_id, body))
+    assert not dispatch and len(calls) == 1
+    assert mineru.submit_calls == 1 and gateway.vision_calls == 0
+
+
 @pytest.mark.parametrize("change", ["source", "binding", "version", "limit", "operation"])
 def test_recovery_stale_parameters_and_operation_id_conflicts(sessions, tmp_path, monkeypatch, change):
     seeded, _, _, _, _, _, body = prepare_recovery(sessions, tmp_path, monkeypatch)
