@@ -14,12 +14,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import org.junit.jupiter.api.Test;
 
-/**
- * 绑定参数投影的契约，取值全部由 Python 生成（`binding-parameters.json`）。
- *
- * <p>重点在两处容易做错的地方：智能并集**按值**选成员而不是按用途（`timeout_seconds` 300 走 embedding、 301 走
- * split），以及对话补全用途会先按切题字段过滤（所以 `{temperature, batch_size}` 过滤后只剩 `temperature`，能过 split 而不是报错）。
- */
+/** 历史参数按用途投影；稀疏字段、数值变化不能改变参数类型或端点。 */
 class BindingParametersTest {
   private static final ObjectMapper JSON = new ObjectMapper();
 
@@ -32,7 +27,7 @@ class BindingParametersTest {
   }
 
   @Test
-  void matchesPythonProjection() throws Exception {
+  void matchesApprovedPurposeProjectionFixtures() throws Exception {
     JsonNode cases = vectors().get("cases");
     assertTrue(cases.size() > 0);
     for (JsonNode vector : cases) {
@@ -61,6 +56,53 @@ class BindingParametersTest {
             BindingParameters.QUESTION_EMBEDDING_PURPOSE, JSON.createObjectNode());
     assertEquals(object, empty);
     assertEquals(1024, empty.path("dimension").asInt());
+  }
+
+  @Test
+  void sparseChatParametersNeverBecomeEmbeddingParameters() {
+    for (String purpose : BindingParameters.CHAT_PURPOSES) {
+      for (int timeout : new int[] {120, 300, 301, 600}) {
+        JsonNode result =
+            BindingParameters.resolve(
+                purpose, JSON.createObjectNode().put("timeout_seconds", timeout));
+        assertEquals("/chat/completions", result.path("api_path").asText(), purpose);
+        assertEquals(timeout, result.path("timeout_seconds").asInt());
+        assertTrue(!result.has("dimension"));
+      }
+    }
+  }
+
+  @Test
+  void layoutDefaultDoesNotOverwriteHistoricalCapacity() {
+    assertEquals(
+        200000, BindingParameters.resolve("question_layout", null).path("max_input_chars").asInt());
+    assertEquals(
+        24000,
+        BindingParameters.resolve(
+                "question_layout", JSON.createObjectNode().put("max_input_chars", 24000))
+            .path("max_input_chars")
+            .asInt());
+  }
+
+  @Test
+  void unknownPurposeAndEmbeddingWithChatFieldsFailClosed() {
+    assertThrows(
+        BindingParameters.InvalidParameters.class,
+        () -> BindingParameters.resolve("unknown", null));
+    assertThrows(
+        BindingParameters.InvalidParameters.class,
+        () ->
+            BindingParameters.resolve(
+                "question_embedding", JSON.createObjectNode().put("temperature", .5)));
+  }
+
+  @Test
+  void overflowingIntegerCannotWrapIntoAValidBudget() {
+    assertThrows(
+        BindingParameters.InvalidParameters.class,
+        () ->
+            BindingParameters.resolve(
+                "question_layout", JSON.createObjectNode().put("max_input_chars", 4294991296L)));
   }
 
   @Test

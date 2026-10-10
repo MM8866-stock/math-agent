@@ -125,6 +125,14 @@ public class SecurityConfig {
                     .authenticated()
                     .requestMatchers(HttpMethod.GET, "/api/v1/question-candidates/**")
                     .authenticated()
+                    // 独立流程设置仅开放 GET/PATCH；服务层要求 admin，返回统一 PERMISSION_DENIED。
+                    .requestMatchers(
+                        HttpMethod.GET,
+                        "/api/v1/settings/process-policies",
+                        "/api/v1/settings/process-policies/*")
+                    .authenticated()
+                    .requestMatchers(HttpMethod.PATCH, "/api/v1/settings/process-policies/*")
+                    .authenticated()
                     // 审核策略：入口只要求已认证，管理员判定在服务层，以便返回 PERMISSION_DENIED。
                     .requestMatchers(
                         "/api/v1/settings/review-policy", "/api/v1/settings/review-policy/**")

@@ -158,9 +158,6 @@ public class ModelBindingWriteService {
           "question_recognition_compare",
           "question_recognition_recheck");
 
-  /** 切题参数默认值，顺序与 Python {@code QuestionSplitParameters} 的声明一致。 */
-  private static final Map<String, Object> SPLIT_PARAMETER_DEFAULTS = splitParameterDefaults();
-
   /**
    * 创建对话补全用途的草稿版本，对照 Python {@code create_chat_binding_draft}。
    *
@@ -175,7 +172,7 @@ public class ModelBindingWriteService {
     if (lockKey == null) throw new PurposeNotSupported();
     UUID providerId = requiredUuid(body, "provider_id");
     String modelName = requiredText(body, "model_name", 256);
-    Map<String, Object> overrides = splitParameters(body.get("parameters"));
+    Map<String, Object> parameters = connectionParameters(body);
 
     writes.lockChatVersion(purpose, lockKey);
     ModelProviderWriteQueries.ProviderRow provider = providerWrites.lockProvider(providerId);
@@ -188,8 +185,6 @@ public class ModelBindingWriteService {
     UUID revisionId = writes.currentRevisionId(providerId, provider.version());
     if (revisionId == null) throw new ProviderRevisionMissing();
 
-    Map<String, Object> parameters = new LinkedHashMap<>(overrides);
-    parameters.putAll(chatModelParameters(model));
     int version = writes.maxConfigVersion(purpose) + 1;
     UUID bindingId = UUID.randomUUID();
     writes.insertDraft(
@@ -212,58 +207,41 @@ public class ModelBindingWriteService {
     return bindings.project(bindingId);
   }
 
-  /** 请求里的切题参数：缺省补默认值，给了的覆盖；未知键与类型错误都按 422 拒绝。 */
-  private static Map<String, Object> splitParameters(Object raw) {
-    Map<String, Object> out = new LinkedHashMap<>(SPLIT_PARAMETER_DEFAULTS);
-    if (raw == null) return out;
+  /** 新绑定仅保存必要连接参数。业务预算有独立版本，不能由模型选择重新补默认值。 */
+  private static Map<String, Object> connectionParameters(Map<String, Object> body) {
+    if (!body.containsKey("parameters")) return Map.of("api_path", "/chat/completions");
+    Object raw = body.get("parameters");
     if (!(raw instanceof Map<?, ?> map)) {
-      throw new ModelBindingWriteService.DraftValidation(
+      throw new DraftValidation(
           List.of(
               detail("model_attributes_type", "parameters", "Input should be a valid dictionary")));
     }
-    List<Map<String, Object>> errors = new java.util.ArrayList<>();
-    for (Map.Entry<?, ?> entry : map.entrySet()) {
-      String key = String.valueOf(entry.getKey());
-      if (!SPLIT_PARAMETER_DEFAULTS.containsKey(key)) {
-        errors.add(
-            detail("extra_forbidden", "parameters." + key, "Extra inputs are not permitted"));
-        continue;
+    for (Object key : map.keySet()) {
+      if (!"api_path".equals(key)) {
+        throw new DraftValidation(
+            List.of(
+                detail(
+                    "value_error",
+                    "parameters." + key,
+                    "Workflow parameters must be changed through /api/v1/settings/process-policies")));
       }
-      out.put(key, entry.getValue());
     }
-    if (!errors.isEmpty()) throw new ModelBindingWriteService.DraftValidation(errors);
-    return out;
-  }
-
-  /** 模型能力快照；与 Python {@code _chat_model_parameters} 逐字段一致。 */
-  private static Map<String, Object> chatModelParameters(ModelProviderModelEntity model) {
-    Map<String, Object> snapshot = new LinkedHashMap<>();
-    snapshot.put("context_window", model.getContextWindow());
-    snapshot.put("max_output_tokens", Math.min(model.getMaxOutputTokens(), 32768));
-    snapshot.put(
-        "thinking_levels",
-        model.getThinkingLevels() == null || model.getThinkingLevels().isEmpty()
-            ? List.of("off")
-            : JSON.convertValue(model.getThinkingLevels(), List.class));
-    snapshot.put("default_thinking_level", model.getDefaultThinkingLevel());
-    snapshot.put("supports_reasoning", model.isSupportsReasoning());
-    snapshot.put("supports_temperature", model.isSupportsTemperature());
-    return snapshot;
-  }
-
-  /** 切题参数默认值。 */
-  private static Map<String, Object> splitParameterDefaults() {
-    Map<String, Object> defaults = new LinkedHashMap<>();
-    defaults.put("temperature", 0.0);
-    defaults.put("top_p", 1.0);
-    defaults.put("max_output_tokens", 4096);
-    defaults.put("timeout_seconds", 120);
-    defaults.put("max_attempts", 2);
-    defaults.put("max_input_chars", 24000);
-    defaults.put("response_format", "json_object");
-    defaults.put("prompt_version", "split-v1");
-    defaults.put("api_path", "/chat/completions");
-    return defaults;
+    Object value = map.containsKey("api_path") ? map.get("api_path") : "/chat/completions";
+    if (!(value instanceof String path)
+        || path.length() > 128
+        || !path.startsWith("/")
+        || path.startsWith("//")
+        || path.contains("?")
+        || path.contains("#")) {
+      throw new DraftValidation(
+          List.of(
+              detail(
+                  "value_error",
+                  "parameters.api_path",
+                  "api_path must be a relative path without query or fragment")));
+    }
+    String normalized = path.replaceAll("/+$", "");
+    return Map.of("api_path", normalized.isEmpty() ? "/" : normalized);
   }
 
   /** 必填 UUID 字段；缺失或格式非法都按 422 拒绝。 */

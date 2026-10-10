@@ -105,6 +105,12 @@ class ModelBindingDraftIT {
             "user",
             403);
     assertEquals("PERMISSION_DENIED", denied.path("error").path("code").asText());
+    JsonNode businessParameters = mapper.readTree(draft(ENABLED_PROVIDER, "gpt-fixture-4o"));
+    ((com.fasterxml.jackson.databind.node.ObjectNode) businessParameters)
+        .set("parameters", mapper.readTree("{\"max_output_tokens\":4096}"));
+    JsonNode rejected =
+        send(SPLIT_DRAFTS, businessParameters.toString(), IsolatedHttp.ADMIN, "admin", 422);
+    assertTrue(rejected.toString().contains("/api/v1/settings/process-policies"));
   }
 
   @Test
@@ -124,12 +130,13 @@ class ModelBindingDraftIT {
     assertTrue(created.path("enabled").asBoolean());
     assertEquals(before + 1, created.path("config_version").asInt());
     assertEquals("gpt-fixture-4o", created.path("model_name").asText());
-    // 切题参数的默认值补齐，且模型能力快照不泄漏到响应里（响应只保留切题参数字段）。
+    // 历史兼容响应仍补默认值；数据库中不能因选模型保存业务预算或能力上限。
     JsonNode parameters = created.path("parameters");
     assertEquals("json_object", parameters.path("response_format").asText());
     assertEquals("/chat/completions", parameters.path("api_path").asText());
     assertFalse(parameters.has("context_window"), "模型能力快照不该出现在响应参数里");
     assertEquals(before + 1, maxVersion(db, "question_split"));
+    assertIdentityOnlyParameters(db, created.path("id").asText());
 
     // 另一个用途独立编号：不受切题那条影响。
     int layoutBefore = maxVersion(db, "question_layout");
@@ -143,6 +150,24 @@ class ModelBindingDraftIT {
     assertEquals("question_layout", layout.path("purpose").asText());
     assertEquals(layoutBefore + 1, layout.path("config_version").asInt());
     assertEquals(before + 1, maxVersion(db, "question_split"), "别的用途建草稿不该改动切题的版本");
+    assertEquals(200000, layout.path("parameters").path("max_input_chars").asInt());
+    assertIdentityOnlyParameters(db, layout.path("id").asText());
+  }
+
+  private void assertIdentityOnlyParameters(IsolatedPostgres db, String bindingId)
+      throws Exception {
+    try (var connection = db.connect();
+        var statement =
+            connection.prepareStatement(
+                "SELECT parameters::text FROM model_bindings WHERE id = ?")) {
+      statement.setObject(1, java.util.UUID.fromString(bindingId));
+      try (var rows = statement.executeQuery()) {
+        assertTrue(rows.next());
+        assertEquals(
+            mapper.readTree("{\"api_path\":\"/chat/completions\"}"),
+            mapper.readTree(rows.getString(1)));
+      }
+    }
   }
 
   /** 该用途现有的最大 config_version。 */

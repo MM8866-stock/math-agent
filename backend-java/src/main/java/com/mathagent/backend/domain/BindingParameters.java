@@ -10,21 +10,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 
-/**
- * 绑定参数的响应投影，对照 Python {@code _response_parameters} 与 {@code ModelBindingResponse.parameters} 的联合类型。
- *
- * <p>两步顺序不能换：
- *
- * <ol>
- *   <li>对话补全用途（切题与三个裁剪用途）**只保留 {@code QuestionSplitParameters} 的字段**，其余用途原样透传。
- *   <li>把结果交给 {@code QuestionEmbeddingParameters | QuestionSplitParameters} 的智能并集：**取第一个
- *       能通过校验的成员**。两个模型都是 {@code extra="forbid"}，所以「键全在 embedding 字段集里且取值 合法」就选 embedding，否则退到
- *       split；两个都不过就是校验错（Python 侧 500）。
- * </ol>
- *
- * <p>因此这**不是**「按用途选模型」：同一个 purpose 下 {@code timeout_seconds=300} 走 embedding、 {@code 301} 走
- * split，因为 301 超出了 embedding 的上限。选择结果还会把缺失字段补成默认值， 所以响应里的 parameters 是「校验后的完整模型」，不是库里的原始字典。
- */
+/** 历史绑定参数的只读投影：类型只由 purpose 决定，不按字段形状或预算数值猜测。 缺省值仅用于兼容回显，不写回绑定，也不是独立流程设置的权威来源。 */
 public final class BindingParameters {
   /** 题目向量用途；它是唯一不走对话补全参数契约的用途。 */
   public static final String QUESTION_EMBEDDING_PURPOSE = "question_embedding";
@@ -59,26 +45,24 @@ public final class BindingParameters {
 
   private BindingParameters() {}
 
-  /** 两个候选模型都校验不过：与 Python 的校验错同义，调用方按 500 处理。 */
+  /** 已知用途的参数校验失败，或未知用途：调用方按无效历史记录处理。 */
   public static final class InvalidParameters extends RuntimeException {
     /** 消息只带用途，不带参数值，避免把配置内容带进错误体。 */
     public InvalidParameters(String purpose) {
-      super("Binding parameters do not match any known shape for purpose " + purpose);
+      super("Invalid binding parameters for purpose " + purpose);
     }
   }
 
-  /**
-   * 按 Python 的两步投影参数；成功返回补全默认值后的对象，两个模型都不过时抛 {@link InvalidParameters}。
-   *
-   * @param purpose 绑定用途
-   * @param stored 库里存的 JSONB 参数；null 与缺失都按空对象处理
-   */
+  /** 按明确用途补全历史响应；未知用途不尝试任何参数类型。 */
   public static JsonNode resolve(String purpose, JsonNode stored) {
+    if (stored != null && !stored.isNull() && !stored.isObject())
+      throw new InvalidParameters(purpose);
     JsonNode filtered = filter(purpose, stored);
-    JsonNode embedding = tryEmbedding(filtered);
-    if (embedding != null) return embedding;
-    JsonNode split = trySplit(filtered);
-    if (split != null) return split;
+    JsonNode result =
+        QUESTION_EMBEDDING_PURPOSE.equals(purpose)
+            ? tryEmbedding(filtered)
+            : CHAT_PURPOSES.contains(purpose) ? trySplit(purpose, filtered) : null;
+    if (result != null) return result;
     throw new InvalidParameters(purpose);
   }
 
@@ -94,7 +78,7 @@ public final class BindingParameters {
     return kept;
   }
 
-  /** 尝试按题目向量参数模型解析；任一约束不满足返回 null（交给下一个成员）。 */
+  /** 只解析题目向量参数，失败不回退到对话参数。 */
   private static JsonNode tryEmbedding(JsonNode input) {
     if (!keysWithin(input, EMBEDDING_FIELDS)) return null;
     ObjectNode output = JSON.createObjectNode();
@@ -117,7 +101,7 @@ public final class BindingParameters {
   }
 
   /** 尝试按切题参数模型解析；任一约束不满足返回 null。 */
-  private static JsonNode trySplit(JsonNode input) {
+  private static JsonNode trySplit(String purpose, JsonNode input) {
     if (!keysWithin(input, SPLIT_FIELDS)) return null;
     ObjectNode output = JSON.createObjectNode();
     if (!putNumber(output, input, "temperature", 0.0, 0.0, 2.0, true)) return null;
@@ -125,7 +109,13 @@ public final class BindingParameters {
     if (!putInt(output, input, "max_output_tokens", 4096, 256, 32768)) return null;
     if (!putInt(output, input, "timeout_seconds", 120, 5, 600)) return null;
     if (!putInt(output, input, "max_attempts", 2, 1, 5)) return null;
-    if (!putInt(output, input, "max_input_chars", 24000, 1000, 200000)) return null;
+    if (!putInt(
+        output,
+        input,
+        "max_input_chars",
+        "question_layout".equals(purpose) ? 200000 : 24000,
+        1000,
+        200000)) return null;
     if (!putChoice(output, input, "response_format", "json_object", Set.of("json_object", "text")))
       return null;
     if (!putLiteral(output, input, "prompt_version", "split-v1")) return null;
@@ -150,7 +140,7 @@ public final class BindingParameters {
       return true;
     }
     JsonNode value = input.get(field);
-    if (!value.isIntegralNumber()) return false;
+    if (!value.isIntegralNumber() || !value.canConvertToInt()) return false;
     int number = value.intValue();
     if (number < min || number > max) return false;
     output.put(field, number);
@@ -173,6 +163,7 @@ public final class BindingParameters {
     JsonNode value = input.get(field);
     if (!value.isNumber()) return false;
     double number = value.doubleValue();
+    if (!Double.isFinite(number)) return false;
     if (inclusiveMin ? number < min : number <= min) return false;
     if (number > max) return false;
     output.put(field, number);

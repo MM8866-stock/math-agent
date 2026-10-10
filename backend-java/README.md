@@ -36,3 +36,11 @@ Java 侧已映射保留批次的前端 HTTP 入口，覆盖（非完整清单，
 - Python `decode_jwt_token` 目前已用 `options={"require":["exp"]}`，与 Java 同样拒绝缺失 exp。Java 不暴露 PyJWT 库错误字符串，而返回固定安全消息；时间声明无宽限，签名限 HS256。`user_id` 不从 `sub` 补读；Java 对 user_id 只接受规范带连字符 UUID（Python `uuid.UUID` 接受的其它合法文本形态待对比）；`role` 缺失默认 user、显式 null 非法。
 - Python `error_response` 从 `request.state.request_id` 读取字符串；Java 错误统一返回 `request_id: null`，不信任请求头或任意自由文本。Python 未预期异常为默认 ASGI 错误，Java 在 MVC 边界固定 `500 INTERNAL_ERROR`，两者不同；不支持路径及方法默认拒绝，其状态与 Python 的 404/405 不保证一致。
 - PostgreSQL 的 `timestamptz` / Jackson 时间表现、Native SQL `ILIKE ... ESCAPE`、JPA 映射与 Python JSON 时间逐项对比仍待真实库及 HTTP 样本检验。不能把无数据库的 SQL 构造测试当作 PostgreSQL 集成测试。
+
+## 2026-10-10 配置解耦切片（未上线）
+
+- 新增管理员 `GET /api/v1/settings/process-policies`、`GET/PATCH /api/v1/settings/process-policies/{purpose}`。流程表由 Python Alembic 初始化；Java 不建表、不补种，GET 不执行写入或模型调用。缺初始化返回 503。
+- PATCH 请求为 `{version, parameters}`，局部合并、保留其他字段；陈旧版本 409，非法/只读参数冲突 422。更新采用与 Python 一致的每用途咨询锁、退休当前版本、追加新版本及审计；相同值不增加版本，初始化来源保留。
+- 流程设置覆盖 Python 的九个对话用途（含 `metadata_analyze`、`metadata_review`），但**不代表这两个用途的 Java 模型绑定生命周期或执行管线已迁移**。原模型绑定列表的八个用途及顺序不变，Python 专属运行链路仍由 Python 执行。
+- 新建对话模型绑定只保存身份引用与必要 `api_path`；显式业务参数以 422 引导流程 API，不再混入模型能力或业务默认值。历史响应按用途补全兼容字段（定位缺失输入预算为 200000），不写回旧绑定，也不把这些兼容字段当作独立流程策略。
+- 本切片的 `ProcessPolicyServiceTest`、`ProcessPolicyQueriesTest`、`ProcessPolicyHttpTest`、`ModelBindingDraftTest` 与 `BindingParametersTest` 不连接数据库；MVC 测试仅替换查询层，不是实际 HTTP/PostgreSQL 验收。`ModelBindingDraftIT` 已补断言但仍须通过正式隔离 runner 单独运行，不能把编译或无数据库测试视为 IT 通过。

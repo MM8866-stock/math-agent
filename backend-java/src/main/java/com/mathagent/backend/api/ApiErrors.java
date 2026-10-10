@@ -13,6 +13,7 @@ import com.mathagent.backend.application.ModelUsageService;
 import com.mathagent.backend.application.PaperDeletionService;
 import com.mathagent.backend.application.PaperEditService;
 import com.mathagent.backend.application.PaperService;
+import com.mathagent.backend.application.ProcessPolicyService;
 import com.mathagent.backend.application.QuestionDeletionService;
 import com.mathagent.backend.application.QuestionEditService;
 import com.mathagent.backend.application.QuestionQueryService;
@@ -347,6 +348,44 @@ public class ApiErrors {
   ResponseEntity<Map<String, Object>> linkedQuestionNotFound() {
     return ResponseEntity.status(HttpStatus.NOT_FOUND)
         .body(ErrorResponses.body("RESOURCE_NOT_FOUND", "Question not found", null));
+  }
+
+  @ExceptionHandler(ProcessPolicyService.InvalidRequest.class)
+  ResponseEntity<Map<String, Object>> processPolicyRequestInvalid(
+      ProcessPolicyService.InvalidRequest ex) {
+    var validation =
+        new RequestValidation(ex.type(), "body", ex.field(), ex.getMessage(), null, null);
+    return ResponseEntity.unprocessableEntity().body(Map.of("detail", validation.detail()));
+  }
+
+  @ExceptionHandler(ProcessPolicyService.InvalidParameters.class)
+  ResponseEntity<Map<String, Object>> processPolicyInvalid() {
+    return ResponseEntity.unprocessableEntity()
+        .body(ErrorResponses.body("VALIDATION_ERROR", "存在未知字段、只读执行约束冲突或流程参数超出允许范围", null));
+  }
+
+  @ExceptionHandler(ProcessPolicyService.VersionConflict.class)
+  ResponseEntity<Map<String, Object>> processPolicyVersionConflict(
+      ProcessPolicyService.VersionConflict ex) {
+    return ResponseEntity.status(HttpStatus.CONFLICT)
+        .body(
+            ErrorResponses.body(
+                "VERSION_CONFLICT",
+                "流程设置版本已变化，请刷新后重试",
+                Map.of("current_version", ex.currentVersion())));
+  }
+
+  @ExceptionHandler(ProcessPolicyService.PurposeNotSupported.class)
+  ResponseEntity<Map<String, Object>> processPolicyUnsupported() {
+    return ResponseEntity.status(HttpStatus.NOT_FOUND)
+        .body(ErrorResponses.body("RESOURCE_NOT_FOUND", "流程用途不受支持", null));
+  }
+
+  @ExceptionHandler(ProcessPolicyService.Unavailable.class)
+  ResponseEntity<Map<String, Object>> processPolicyUnavailable(
+      ProcessPolicyService.Unavailable ex) {
+    return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+        .body(ErrorResponses.body("CONFIG_UNAVAILABLE", ex.getMessage(), null));
   }
 
   /** 审核策略请求体校验失败：沿用 FastAPI/Pydantic 的 422 detail 形状。 */
