@@ -1,6 +1,7 @@
 """完整执行配置冻结、白名单摘要与只读重处理预览。"""
 
 from copy import deepcopy
+from decimal import Decimal, InvalidOperation
 
 from sqlalchemy import select
 
@@ -107,10 +108,15 @@ def incomplete_reason(inputs):
     from pydantic import ValidationError
 
     try:
-        ReviewPolicyValues.model_validate(
-            {key: value for key, value in review.items() if key != "version"}
-        )
-    except (ValidationError, TypeError):
+        review_values = {key: value for key, value in review.items() if key != "version"}
+        # Persisted snapshots encode Decimal ratios as strings; the HTTP request
+        # schema remains strict. Normalize only known internal ratio fields.
+        for key in ("auto_approve_min_confidence", "provisional_min_confidence", "random_sample_rate",
+                    "similar_candidate_threshold", "auto_duplicate_threshold"):
+            if isinstance(review_values.get(key), str):
+                review_values[key] = Decimal(review_values[key])
+        ReviewPolicyValues.model_validate(review_values)
+    except (ValidationError, TypeError, InvalidOperation):
         return "原任务审核策略无效，请显式选择当前配置"
     if pipeline in {"region-v1", "mineru-region-v1"}:
         from app.services.imports.layout_config import (

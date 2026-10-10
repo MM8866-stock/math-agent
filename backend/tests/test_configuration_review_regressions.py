@@ -251,3 +251,41 @@ async def test_new_layout_draft_response_uses_layout_schema(db_session, client):
     assert response.json()["parameters"]["max_input_chars"] == 200000
     saved = await db_session.get(ModelBinding, uuid.UUID(response.json()["id"]))
     assert saved.parameters == {"api_path": "/chat/completions"}
+
+
+@pytest.mark.asyncio
+async def test_persisted_review_policy_snapshot_round_trips_without_relaxing_requests(
+    active_embedding_binding, db_session, monkeypatch
+):
+    from app.models import ReviewPolicy
+    from app.schemas.settings import ReviewPolicyValues
+    from app.services.settings.review_policy import DEFAULT_REVIEW_POLICY
+    from pydantic import ValidationError
+
+    await seed_chat(db_session)
+    db_session.add(
+        ReviewPolicy(
+            version=7, created_by=USER_ID, **DEFAULT_REVIEW_POLICY.model_dump()
+        )
+    )
+    await db_session.commit()
+    local_credentials(monkeypatch)
+    frozen = await recognition.freeze_region_selection(
+        db_session, recognition.MODE_MINERU, version="mineru-region-v1"
+    )
+    policy = frozen["review_policy_snapshot"]
+    assert policy["version"] == 7 and isinstance(policy["random_sample_rate"], str)
+    assert execution_config.execution_summary(frozen)["complete"] is True
+    preview = await execution_config.reprocess_preview(
+        db_session, frozen, pipeline_version="mineru-region-v1"
+    )
+    assert preview["can_inherit"] and preview["current"]["complete"], preview
+    with pytest.raises(ValidationError, match="string values"):
+        ReviewPolicyValues.model_validate(
+            {k: v for k, v in policy.items() if k != "version"}
+        )
+    for invalid in ("not-a-ratio", "NaN", "Infinity"):
+        broken = deepcopy(frozen)
+        broken["review_policy_snapshot"]["random_sample_rate"] = invalid
+        assert "审核策略无效" in execution_config.incomplete_reason(broken)
+    assert frozen["review_policy_snapshot"] == policy
