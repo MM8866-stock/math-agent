@@ -75,7 +75,9 @@ class ProcessPolicyServiceTest {
         "response_format",
         "json_object",
         "prompt_version",
-        purpose.startsWith("metadata_") ? "metadata-v1" : "split-v1");
+        purpose.startsWith("metadata_")
+            ? "metadata-v1"
+            : purpose.equals("question_split") ? "split-v3" : "pipeline-defined");
   }
 
   ProcessPolicyQueries.Current row(String purpose) {
@@ -229,7 +231,7 @@ class ProcessPolicyServiceTest {
                     "response_format",
                     "json_object",
                     "prompt_version",
-                    "split-v1")));
+                    "pipeline-defined")));
     assertEquals(4, dto.version());
     verify(queries, never()).retire(any());
     verify(queries, never()).appendAudit(any(), any(), any(), any(), any(), anyInt());

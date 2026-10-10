@@ -51,7 +51,7 @@ class ProcessPolicyHttpTest {
           "response_format",
           "json_object",
           "prompt_version",
-          "split-v1");
+          "pipeline-defined");
   @Autowired MockMvc mvc;
   @MockitoBean ProcessPolicyQueries queries;
 

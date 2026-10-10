@@ -125,7 +125,11 @@ public class ProcessPolicyService {
   private static Map<String, Object> fixedParameters(String purpose) {
     Map<String, Object> fixed = new LinkedHashMap<>();
     fixed.put("response_format", "json_object");
-    fixed.put("prompt_version", purpose.startsWith("metadata_") ? "metadata-v1" : "split-v1");
+    fixed.put(
+        "prompt_version",
+        purpose.startsWith("metadata_")
+            ? "metadata-v1"
+            : purpose.equals("question_split") ? "split-v3" : "pipeline-defined");
     if (!"question_split".equals(purpose) && !purpose.startsWith("metadata_")) {
       fixed.put("temperature", 0.0);
       fixed.put("top_p", 1.0);
