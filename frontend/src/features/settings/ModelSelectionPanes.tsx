@@ -351,7 +351,7 @@ export function ModelSelectionPanes({
                       <fieldset className="provider-capabilities">
                         <legend>模型能力</legend>
                         <label><input type="checkbox" checked={model.supports_chat} onChange={(event) => update(model.id, { supports_chat: event.target.checked })} />聊天</label>
-                        <label title={embeddingAllowed ? undefined : '当前接口格式不支持向量请求'}><input type="checkbox" checked={model.supports_embeddings} disabled={!embeddingAllowed} onChange={(event) => update(model.id, { supports_embeddings: event.target.checked })} />向量</label>
+                        <label title={embeddingAllowed ? undefined : '当前接口格式不支持向量请求，请单独取消此能力或更换协议'}><input type="checkbox" checked={model.supports_embeddings} disabled={busy} onChange={(event) => update(model.id, { supports_embeddings: event.target.checked })} />向量</label>
                         <label title="题目定位与视觉识别模型需要能接收图片；未勾选时这两条识别路径会不可用。"><input type="checkbox" checked={model.supports_images === true} onChange={(event) => update(model.id, { supports_images: event.target.checked })} />图像输入</label>
                         <label><input type="checkbox" checked={model.supports_documents === true} onChange={(event) => update(model.id, { supports_documents: event.target.checked })} />文档输入</label>
                         <label><input type="checkbox" checked={model.supports_tools} onChange={(event) => update(model.id, { supports_tools: event.target.checked })} />工具调用</label>

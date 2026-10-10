@@ -218,16 +218,16 @@ describe('provider setup dialog version adoption', () => {
     const user = userEvent.setup()
     const { onClose, onSaved } = renderDialog(provider())
     const name = screen.getByLabelText('名称')
-    await user.clear(name)
-    await user.type(name, '新名称')
 
-    await user.click(screen.getByRole('button', { name: '测试连接' }))
+    await user.click(screen.getByRole('button', { name: '测试已保存配置' }))
 
     expect(await screen.findByText(/连接成功/)).toBeVisible()
     expect(testBodies).toEqual([{ version: 2 }])
     expect(onSaved).toHaveBeenCalled()
     expect(onClose).not.toHaveBeenCalled()
     expect(screen.getByRole('heading', { name: '编辑 AI 服务' })).toBeVisible()
+    await user.clear(name)
+    await user.type(name, '新名称')
     expect(screen.getByLabelText('名称')).toHaveValue('新名称')
 
     await user.click(screen.getByRole('button', { name: '保存服务' }))
@@ -267,14 +267,14 @@ describe('provider setup dialog version adoption', () => {
     const user = userEvent.setup()
     const { onClose, onSaved } = renderDialog(provider())
     const name = screen.getByLabelText('名称')
-    await user.clear(name)
-    await user.type(name, '保留的输入')
 
-    await user.click(screen.getByRole('button', { name: '测试连接' }))
+    await user.click(screen.getByRole('button', { name: '测试已保存配置' }))
 
     expect(await screen.findByText('API Key 被拒绝（HTTP 401），请编辑服务并替换密钥。')).toBeVisible()
     expect(onSaved).toHaveBeenCalled()
     expect(onClose).not.toHaveBeenCalled()
+    await user.clear(name)
+    await user.type(name, '保留的输入')
     expect(screen.getByLabelText('名称')).toHaveValue('保留的输入')
 
     await user.click(screen.getByRole('button', { name: '保存服务' }))
@@ -385,7 +385,7 @@ describe('provider setup dialog mutual exclusion', () => {
     const user = userEvent.setup()
     renderDialog(provider())
 
-    await user.click(screen.getByRole('button', { name: '测试连接' }))
+    await user.click(screen.getByRole('button', { name: '测试已保存配置' }))
 
     expect(screen.getByRole('button', { name: '测试中' })).toBeDisabled()
     expect(screen.getByRole('button', { name: '保存服务' })).toBeDisabled()
@@ -410,7 +410,7 @@ describe('provider setup dialog mutual exclusion', () => {
     await user.click(screen.getByRole('button', { name: '保存服务' }))
 
     expect(screen.getByRole('button', { name: '保存中' })).toBeDisabled()
-    expect(screen.getByRole('button', { name: '测试连接' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '测试已保存配置' })).toBeDisabled()
 
     gate.resolve()
 
@@ -455,7 +455,57 @@ it('keeps the saved version when refreshing the parent list fails', async () => 
   render(<ProviderSetupDialog provider={provider()} onClose={vi.fn()} onSaved={onSaved} />)
   await user.click(screen.getByRole('button', { name: '保存服务' }))
   await waitFor(() => expect(onSaved).toHaveBeenCalled())
-  await waitFor(() => expect(screen.getByRole('button', { name: '测试连接' })).toBeEnabled())
-  await user.click(screen.getByRole('button', { name: '测试连接' }))
+  await waitFor(() => expect(screen.getByRole('button', { name: '测试已保存配置' })).toBeEnabled())
+  await user.click(screen.getByRole('button', { name: '测试已保存配置' }))
   await waitFor(() => expect(testBodies).toEqual([{ version: 8 }]))
+})
+
+describe('provider configuration decoupling', () => {
+  it.each(['接口地址', 'API Key', '显示别名', '请求头'])('blocks saved-config tests while %s is dirty', async (field) => {
+    const testRequest = vi.fn(() => HttpResponse.json(successTest))
+    server.use(http.post(`${BASE}/settings/model-providers/provider-1/test`, testRequest))
+    const user = userEvent.setup()
+    renderDialog(provider())
+    if (field === '请求头') {
+      await user.click(screen.getByRole('button', { name: '高级设置' }))
+      await user.click(screen.getByRole('button', { name: /添加请求头/ }))
+    } else {
+      await user.type(screen.getByLabelText(new RegExp(field)), 'changed')
+    }
+    const button = screen.getByRole('button', { name: '测试已保存配置' })
+    expect(button).toBeDisabled()
+    expect(screen.getByText(/存在未保存修改，请先保存/)).toBeVisible()
+    await user.click(button)
+    expect(testRequest).not.toHaveBeenCalled()
+  })
+
+  it('preserves capabilities and URL through protocol round trips and cancellation', async () => {
+    const original = provider({ models: [model('vision-chat', { supports_embeddings: true })] })
+    const user = userEvent.setup()
+    const { onClose } = renderDialog(original)
+    await user.selectOptions(screen.getByLabelText(/接口格式/), 'responses')
+    expect(screen.getByRole('button', { name: '保存服务' })).toBeDisabled()
+    expect(screen.getByText(/当前接口格式不支持向量请求，请单独取消/)).toBeVisible()
+    expect(screen.getByRole('checkbox', { name: '向量' })).toBeChecked()
+    await user.selectOptions(screen.getByLabelText(/接口格式/), 'chat_completions')
+    expect(screen.getByRole('checkbox', { name: '向量' })).toBeChecked()
+    expect(screen.getByLabelText(/接口地址/)).toHaveValue(original.api_url)
+    expect(screen.getByRole('button', { name: '测试已保存配置' })).toBeEnabled()
+    await user.click(screen.getByRole('button', { name: '取消' }))
+    expect(onClose).toHaveBeenCalledOnce()
+    expect(original.models[0].supports_embeddings).toBe(true)
+  })
+
+  it('lets users explicitly clear unsupported vector capability without changing model ID', async () => {
+    const user = userEvent.setup()
+    renderDialog(provider({ models: [model('vision-chat', { supports_embeddings: true })] }))
+    await user.selectOptions(screen.getByLabelText(/接口格式/), 'anthropic_messages')
+    const checkbox = screen.getByRole('checkbox', { name: '向量' })
+    expect(checkbox).toBeEnabled()
+    await user.click(checkbox)
+    expect(checkbox).not.toBeChecked()
+    expect(screen.getByLabelText('模型 ID')).toBeDisabled()
+    expect(screen.getByLabelText('模型 ID')).toHaveValue('vision-chat')
+    expect(screen.getByRole('button', { name: '保存服务' })).toBeEnabled()
+  })
 })

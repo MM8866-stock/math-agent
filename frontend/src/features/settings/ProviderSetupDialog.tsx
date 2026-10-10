@@ -126,6 +126,16 @@ export function ProviderSetupDialog({
   const savingRef = useRef(false)
   const testingRef = useRef(false)
 
+
+  // 只比较本地表单与打开时的公开字段，不读取凭据；父列表刷新不能把草稿视为已保存。
+  const [savedForm] = useState(() => JSON.stringify({
+    name: provider?.name || '', apiUrl: provider?.api_url || '',
+    apiStyle: provider?.api_style || 'chat_completions',
+    models: publicModels(provider?.models || []), headerPairs: initialHeaders(provider),
+  }))
+  const dirty = Boolean(apiKey) || JSON.stringify({ name, apiUrl, apiStyle, models, headerPairs }) !== savedForm
+  const capabilityConflict = (apiStyle === 'responses' || apiStyle === 'anthropic_messages')
+    && models.some((model) => model.supports_embeddings)
   const headers = useMemo(() => pairsToHeaders(headerPairs), [headerPairs])
   const normalizedUrl = normalizeBaseUrl(apiUrl, apiStyle)
   const currentUrlIssue = apiUrl.trim() ? urlIssue(normalizedUrl) : null
@@ -156,10 +166,7 @@ export function ProviderSetupDialog({
 
   const chooseApiStyle = (next: ProviderApiStyle) => {
     setApiStyle(next)
-    setApiUrl((current) => normalizeBaseUrl(current, next))
-    if (next === 'responses' || next === 'anthropic_messages') {
-      setModels((current) => current.map((model) => ({ ...model, supports_embeddings: false })))
-    }
+    // 协议选择不修改 URL 或模型能力；不兼容能力须由用户另行处理。
     setError('')
   }
 
@@ -170,6 +177,7 @@ export function ProviderSetupDialog({
     && chatModelsMissingImages.every((model) => model.supports_images !== true)
 
   const save = async () => {
+    if (capabilityConflict) return
     const providerName = name.trim()
     const providerUrl = normalizeBaseUrl(apiUrl, apiStyle)
     const issue = urlIssue(providerUrl)
@@ -281,7 +289,7 @@ export function ProviderSetupDialog({
   }
 
   const test = async () => {
-    if (!provider || testingRef.current || savingRef.current) return
+    if (!provider || dirty || testingRef.current || savingRef.current) return
     testingRef.current = true
     setTesting(true)
     setTestResult('')
@@ -302,6 +310,7 @@ export function ProviderSetupDialog({
     && normalizedUrl
     && !currentUrlIssue
     && !headerIssue
+    && !capabilityConflict
     && models.length
     && (editing || apiKey.trim().length >= 8),
   )
@@ -320,7 +329,7 @@ export function ProviderSetupDialog({
           <h2 id={titleId}>{editing ? '编辑 AI 服务' : '添加 AI 服务'}</h2>
           <div className="provider-setup-actions">
             <button type="button" disabled={saving} onClick={() => setAdvancedOpen(true)}>高级设置</button>
-            {provider ? <button type="button" disabled={saving || testing} onClick={() => void test()}>{testing ? '测试中' : '测试连接'}</button> : null}
+            {provider ? <button type="button" disabled={saving || testing || dirty} onClick={() => void test()}>{testing ? '测试中' : '测试已保存配置'}</button> : null}
             <button type="button" disabled={saving} onClick={onClose}>取消</button>
             <button type="button" className="primary" disabled={!canSave} onClick={() => void save()}>{saving ? '保存中' : '保存服务'}</button>
           </div>
@@ -329,6 +338,10 @@ export function ProviderSetupDialog({
         <div className="provider-setup-body">
           {error ? <p role="alert" className="provider-setup-error">{error}</p> : null}
           {notice ? <p role="status" className="provider-model-notice">{notice}</p> : null}
+          {provider && dirty ? <p role="status" className="provider-model-notice">存在未保存修改，请先保存；测试只使用已保存配置，不测试当前草稿。</p> : null}
+          {capabilityConflict ? <p role="alert" className="provider-setup-error">当前接口格式不支持向量请求，请单独取消模型的向量能力，或选择支持向量的接口格式。</p> : null}
+          <p className="provider-model-notice">模型能力是能力上限，不是流程请求预算。能力修改仅影响之后新建的任务，不改变已有任务或流程设置。</p>
+          {editing && apiKey ? <p className="provider-model-notice">保存新 API Key 将替换原密钥，并按现有安全流程验证连接；可能产生测试请求。</p> : null}
           <div className="provider-credentials">
             <label className="provider-service-field">
               <span>服务</span>
@@ -342,7 +355,7 @@ export function ProviderSetupDialog({
               <label><span>API Key {editing ? <em>留空则保持原密钥</em> : null}</span><input type="password" autoComplete="new-password" value={apiKey} placeholder="sk-..." disabled={saving} onChange={(event) => { setApiKey(event.target.value); setError('') }} /></label>
               <label><span>接口格式</span><select value={apiStyle} disabled={saving} onChange={(event) => chooseApiStyle(event.target.value as ProviderApiStyle)}>{API_STYLES.map((style) => <option key={style.value} value={style.value}>{style.label}</option>)}</select><small>{styleHint}</small></label>
             </div>
-            {testResult ? <p className="provider-test-result">{testResult}</p> : null}
+            {testResult && !dirty ? <p className="provider-test-result">{testResult}</p> : null}
           </div>
 
           <ModelSelectionPanes
