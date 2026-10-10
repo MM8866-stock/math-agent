@@ -23,7 +23,7 @@ from app.models import (
     QuestionCandidate,
     QuestionType,
 )
-from app.services.imports.recognition import PIPELINE_MINERU_REGION
+from app.services.imports.recognition import PIPELINE_MINERU_REGION, REUSE_POLICY, REUSE_VERSION
 from app.services.imports.stages.route import mineru_route_decision
 from app.services.questions.review import _copy_candidate_content
 from app.services.questions.publishing import PublishingError, publish_candidate
@@ -1114,3 +1114,82 @@ def test_supplement_ignores_identical_pixels_owned_by_another_question(monkeypat
     )
     assert publication.question_id is not None
     assert setup.second.status is CandidateStatus.approved
+
+
+def _reuse_job(job_id):
+    """整卷复用任务：冻结了复用策略，且不存在识别材料命名空间。"""
+
+    job = _confirmed_job(job_id)
+    job.stage_inputs = {
+        "pipeline_version": PIPELINE_MINERU_REGION,
+        "recognition_mode": "mineru_llm",
+        "reuse_policy": REUSE_POLICY,
+        "reuse_extraction_version": REUSE_VERSION,
+        "review_mode": "manual",
+    }
+    return job
+
+
+class ReuseDatabase(Database):
+    """复用任务的假会话：ImportJob 始终返回同一个带复用快照的任务。"""
+
+    def __init__(self, job):
+        super().__init__()
+        self.job = job
+
+    def get(self, model, ident, **kwargs):
+        if getattr(model, "__name__", "") == "ImportJob":
+            return self.job
+        return super().get(model, ident, **kwargs)
+
+
+def _reuse_approval(candidate):
+    return human_approval_payload(
+        candidate,
+        actor_user_id=uuid.uuid4(),
+        decision="approve",
+        bundle_hash=HASH,
+        content_hash=candidate.split_evidence["content_hash"],
+    )
+
+
+def test_reuse_job_approval_checks_confirmed_source_instead_of_recognition_material():
+    """整卷复用任务没有识别材料，批准时应按已确认裁剪来源校验，而不是报源不匹配。"""
+
+    candidate = _candidate()
+    db = ReuseDatabase(_reuse_job(candidate.import_job_id))
+
+    publication = publish_candidate(
+        db,
+        candidate=candidate,
+        paper_id=uuid.uuid4(),
+        job_id=candidate.import_job_id,
+        kind="active",
+        embedding_version=None,
+        copy_embedding=False,
+        human_approval=_reuse_approval(candidate),
+    )
+
+    assert publication.question_id is not None
+    assert candidate.status is CandidateStatus.approved
+
+
+def test_reuse_job_approval_still_rejects_changed_confirmed_source():
+    """复用任务同样受已确认来源约束：来源包摘要变化时必须拒绝发布。"""
+
+    candidate = _candidate()
+    job = _reuse_job(candidate.import_job_id)
+    job.stage_outputs["regions"]["bundles"]["questions"]["q1"]["bundle_hash"] = "0" * 64
+    db = ReuseDatabase(job)
+
+    with pytest.raises(PublishingError, match="confirmed source"):
+        publish_candidate(
+            db,
+            candidate=candidate,
+            paper_id=uuid.uuid4(),
+            job_id=candidate.import_job_id,
+            kind="active",
+            embedding_version=None,
+            copy_embedding=False,
+            human_approval=_reuse_approval(candidate),
+        )

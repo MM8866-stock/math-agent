@@ -280,7 +280,10 @@ def _mineru_evidence_present(candidate) -> bool:
 
 def _require_mineru_source(db, job, candidate) -> None:
     evidence = candidate.split_evidence if isinstance(candidate.split_evidence, dict) else {}
-    if recognition_requires_human(job.stage_inputs):
+    # 整卷复用任务（whole-mineru-reuse-v1）只冻结复用策略，不写识别材料命名空间；
+    # 它们没有识别材料可比对，必须按已确认裁剪来源校验，不能因为「需要人工审核」
+    # 就落进识别材料分支并被误判为源不匹配。
+    if "recognition_review" in (job.stage_inputs or {}):
         from app.services.imports.recognition_execution import current_material, read_asset
         try:
             material = current_material(db, job, evidence.get('question_key'))
