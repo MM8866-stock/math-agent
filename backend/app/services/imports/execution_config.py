@@ -336,13 +336,17 @@ def execution_summary(inputs):
     }
 
 
-async def inherit_config(db, inputs, target_pipeline):
+async def inherit_config(db, inputs, target_pipeline, *, requested_pipeline=None):
     reason = incomplete_reason(inputs)
     if reason:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, reason)
     if inputs.get("pipeline_version") != target_pipeline:
         raise BusinessError(
             ErrorCode.VALIDATION_ERROR, "目标流水线与原配置不兼容，请显式选择 current"
+        )
+    if requested_pipeline == target_pipeline == "mineru-region-v1" and not inputs.get("reuse_policy"):
+        raise BusinessError(
+            ErrorCode.VALIDATION_ERROR, "所选整卷复用流程与原配置不兼容，请显式选择 current"
         )
     from app.services.imports.recognition import load_frozen_model
     from app.services.imports.embedding_snapshot import (
@@ -389,7 +393,7 @@ async def inherit_config(db, inputs, target_pipeline):
     }
 
 
-async def current_config(db, inputs, target_pipeline):
+async def current_config(db, inputs, target_pipeline, *, requested_pipeline=None):
     from app.services.imports.recognition import (
         freeze_region_selection,
         MODE_VISION,
@@ -397,10 +401,11 @@ async def current_config(db, inputs, target_pipeline):
     )
 
     mode = inputs.get("recognition_mode")
+    reuse = bool(inputs.get("reuse_policy")) or requested_pipeline == target_pipeline == "mineru-region-v1"
     if target_pipeline == "legacy_markdown":
         mode = None
     elif target_pipeline == "mineru-region-v1":
-        mode = MODE_MINERU if inputs.get("reuse_policy") else MODE_VISION
+        mode = MODE_MINERU if reuse else MODE_VISION
     else:
         mode = mode or MODE_VISION
     frozen = await freeze_region_selection(
@@ -408,7 +413,7 @@ async def current_config(db, inputs, target_pipeline):
         mode,
         version=target_pipeline,
         source_edition=inputs.get("source_edition"),
-        reuse_strategy=bool(inputs.get("reuse_policy")),
+        reuse_strategy=reuse,
     )
     # Same local availability checks as inherit; no probe, write, or dispatch.
     await inherit_config(db, frozen, target_pipeline)
@@ -431,12 +436,12 @@ async def reprocess_preview(db, inputs, *, mode="reparse", pipeline_version=None
         result.update(current_error=exc.message, inherit_reason=exc.message)
         return result
     try:
-        await inherit_config(db, inputs, target)
+        await inherit_config(db, inputs, target, requested_pipeline=pipeline_version)
         result["can_inherit"] = True
     except BusinessError as exc:
         result["inherit_reason"] = exc.message
     try:
-        result["current"] = execution_summary(await current_config(db, inputs, target))
+        result["current"] = execution_summary(await current_config(db, inputs, target, requested_pipeline=pipeline_version))
     except BusinessError as exc:
         result["current_error"] = exc.message
     return result

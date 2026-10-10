@@ -749,10 +749,15 @@ async def _resolve_binding(db, purpose, *, images):
     snapshot, reason = await _resolve_model_binding(db, purpose, images=images)
     if snapshot is None:
         return None, reason
-    policy = await current_policy(db, purpose)
-    binding = await db.get(ModelBinding, uuid.UUID(snapshot["binding_id"]))
-    capabilities = await current_capabilities(db, binding)
-    parameters = {**policy.parameters, "api_path": snapshot["request_parameters"].get("api_path", "/chat/completions")}
-    check_output_budget(parameters, capabilities)
+    try:
+        policy = await current_policy(db, purpose)
+        binding = await db.get(ModelBinding, uuid.UUID(snapshot["binding_id"]))
+        capabilities = await current_capabilities(db, binding)
+        parameters = {**policy.parameters, "api_path": snapshot["request_parameters"].get("api_path", "/chat/completions")}
+        check_output_budget(parameters, capabilities)
+    except BusinessError as exc:
+        if exc.code not in {ErrorCode.VALIDATION_ERROR, ErrorCode.MODEL_NOT_CONFIGURED, ErrorCode.CONFIG_UNAVAILABLE}:
+            raise
+        return None, exc.message
     return {**snapshot, "requested_purpose": purpose, "request_parameters": parameters,
             "process_policy_version": policy.version, "model_capabilities": capabilities}, None

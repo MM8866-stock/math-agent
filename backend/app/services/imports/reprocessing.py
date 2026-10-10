@@ -101,7 +101,7 @@ async def create_reprocess_job(
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "配置来源不受支持")
     from app.services.imports.execution_config import inherit_config, current_config
     resolve = inherit_config if configuration_mode == "inherit" else current_config
-    selection = await resolve(db, parent.stage_inputs or {}, plan["pipeline_version"])
+    selection = await resolve(db, parent.stage_inputs or {}, plan["pipeline_version"], requested_pipeline=pipeline_version)
     if artifact_job is None or artifact_job.paper_id != paper.id:
         raise BusinessError(
             ErrorCode.VALIDATION_ERROR,

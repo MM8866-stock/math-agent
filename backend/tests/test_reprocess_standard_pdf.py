@@ -140,7 +140,7 @@ def _source_job(monkeypatch, *, provider, complete_assets=False):
     }
     # Artifact tests isolate configuration resolution; its real behavior is covered separately.
     monkeypatch.setattr("app.services.imports.execution_config.inherit_config", AsyncMock(return_value=deepcopy(parent.stage_inputs)))
-    async def current(_db, inputs, target):
+    async def current(_db, inputs, target, *, requested_pipeline=None):
         return {"pipeline_version": target, **({"source_edition": inputs["source_edition"]} if inputs.get("source_edition") else {})}
     monkeypatch.setattr("app.services.imports.execution_config.current_config", current)
     db = ReprocessSession(parent, paper, standard, pdf_file, source, html_file)

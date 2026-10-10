@@ -666,7 +666,7 @@ class ModelBindingResponse(_StrictSettingsModel):
     purpose: str
     provider_id: uuid.UUID
     model_name: str
-    parameters: QuestionEmbeddingParameters | QuestionSplitParameters | MetadataChatParameters
+    parameters: QuestionEmbeddingParameters | QuestionLayoutParameters | MetadataChatParameters | QuestionSplitParameters
     config_version: int = Field(ge=1)
     status: str
     namespace_state: Literal["trusted", "quarantined"]
@@ -680,7 +680,12 @@ class ModelBindingResponse(_StrictSettingsModel):
         if isinstance(values, dict):
             values = dict(values)
             purpose = values.get("purpose", "")
-            schema = QuestionEmbeddingParameters if purpose == "question_embedding" else MetadataChatParameters if purpose in {"metadata_analyze", "metadata_review"} else QuestionSplitParameters
+            schema = (
+                QuestionEmbeddingParameters if purpose == "question_embedding"
+                else QuestionLayoutParameters if purpose == "question_layout"
+                else MetadataChatParameters if purpose in {"metadata_analyze", "metadata_review"}
+                else QuestionSplitParameters
+            )
             raw = values.get("parameters", {})
             if isinstance(raw, BaseModel):
                 raw = raw.model_dump()

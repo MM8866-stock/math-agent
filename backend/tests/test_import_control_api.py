@@ -103,7 +103,7 @@ async def test_admin_reprocess_validates_real_artifacts_and_dispatches_after_com
     parent_id = parent.id
     calls = []
     monkeypatch.setattr("app.api.imports.dispatch_import_job.delay", lambda job_id: calls.append(job_id))
-    async def snapshot(_db, _inputs, _target):
+    async def snapshot(_db, _inputs, _target, *, requested_pipeline=None):
         return {"pipeline_version": "legacy_markdown", "embedding_binding_snapshot": {"embedding_version": "v-test"}}
     monkeypatch.setattr("app.services.imports.execution_config.current_config", snapshot)
 
