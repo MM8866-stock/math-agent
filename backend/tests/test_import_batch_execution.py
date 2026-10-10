@@ -44,10 +44,13 @@ def sync_factory():
 @pytest_asyncio.fixture
 async def manifest(active_embedding_binding):
     async with TestSessionLocal() as db:
+        from app.services.imports.embedding_snapshot import freeze_embedding_binding_snapshot
+        vector = await freeze_embedding_binding_snapshot(db)
         batch = ImportBatch(
             created_by=USER_ID,
             source="zjw",
             input_payload={
+                "embedding_binding_snapshot": vector,
                 "pipeline_version": "zjw-question-llm-v1",
                 "recognition_mode": "vision_llm",
                 "review_mode": "manual",

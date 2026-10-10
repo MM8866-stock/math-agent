@@ -67,13 +67,14 @@ async def _failed_job(db, snapshot):
 
 
 @pytest.mark.parametrize("change", ["provider", "binding"])
-async def test_retry_adopts_current_configuration_and_rewinds_only_vector_stages(
+async def test_retry_preserves_configuration_when_current_changes(
     active_embedding_binding, db_session, client, monkeypatch, change
 ):
-    """校验重试采用当前配置，只回退向量相关阶段。"""
+    """普通重试不读取或切换当前配置，也不清预算／阶段产物。"""
     original_snapshot = await freeze_embedding_binding_snapshot(db_session)
     job = await _failed_job(db_session, original_snapshot)
     original_inputs = dict(job.stage_inputs)
+    original_states, original_outputs = dict(job.stage_states), dict(job.stage_outputs)
     binding = await db_session.get(ModelBinding, active_embedding_binding)
     provider = await db_session.get(ModelProvider, binding.provider_id)
     if change == "provider":
@@ -94,6 +95,7 @@ async def test_retry_adopts_current_configuration_and_rewinds_only_vector_stages
         await db_session.flush()
         db_session.add(ModelBinding(
             purpose="question_embedding",
+            provider_revision_id=binding.provider_revision_id,
             provider_id=provider.id,
             model_name="BAAI/bge-m3",
             parameters={**binding.parameters, "batch_size": 4},
@@ -111,24 +113,18 @@ async def test_retry_adopts_current_configuration_and_rewinds_only_vector_stages
     assert response.status_code == 202
     await db_session.refresh(job)
     current_snapshot = job.stage_inputs["embedding_binding_snapshot"]
-    assert current_snapshot != original_snapshot
-    assert job.current_stage == ImportJobStage.embedding
+    assert current_snapshot == original_snapshot
+    assert job.current_stage == ImportJobStage.routing
     assert job.status == ImportJobStatus.queued
     assert job.retry_count == 1
-    assert job.progress == Decimal("0.5")
+    assert job.progress == Decimal("0.72")
     assert job.error_code is None and job.error_detail is None
-    assert set(job.stage_states) == {"preparing_pdf", "mineru", "splitting"}
-    assert set(job.stage_outputs) == {"mineru", "splitting"}
+    assert job.stage_states == original_states
+    assert job.stage_outputs == original_outputs
     assert job.stage_inputs["source_file_id"] == original_inputs["source_file_id"]
     assert job.stage_inputs["review_policy_snapshot"] == {"version": 1}
     assert all("key" not in key and "url" not in key for key in current_snapshot)
     assert calls == [str(job.id)]
-    if change == "provider":
-        assert current_snapshot["binding_id"] == original_snapshot["binding_id"]
-        assert current_snapshot["provider_revision_id"] != original_snapshot["provider_revision_id"]
-    else:
-        assert current_snapshot["binding_id"] != original_snapshot["binding_id"]
-        assert current_snapshot["model_name"] == "BAAI/bge-m3"
 
 
 async def test_retry_unchanged_configuration_keeps_vectors_but_rechecks_before_routing(
@@ -145,7 +141,7 @@ async def test_retry_unchanged_configuration_keeps_vectors_but_rechecks_before_r
 
     assert response.status_code == 202
     await db_session.refresh(job)
-    assert job.current_stage == ImportJobStage.embedding
+    assert job.current_stage == ImportJobStage.routing
     assert job.stage_states == original_states
     assert job.stage_outputs == original_outputs
     assert job.stage_inputs["embedding_binding_snapshot"] == snapshot
@@ -172,12 +168,12 @@ async def test_retry_does_not_fall_back_when_current_configuration_is_unavailabl
 
     response = await client.post(f"/api/v1/imports/{job.id}/retry")
 
-    assert response.status_code == (503 if unavailable == "quarantined" else 422)
+    assert response.status_code == 202
     await db_session.refresh(job)
-    assert job.status == ImportJobStatus.failed
-    assert job.retry_count == 0
+    assert job.status == ImportJobStatus.queued
+    assert job.retry_count == 1
     assert job.stage_inputs["embedding_binding_snapshot"] == snapshot
-    assert calls == []
+    assert calls == [str(job.id)]
 
 
 async def test_retry_after_routing_committed_only_finishes_publication(
@@ -190,7 +186,7 @@ async def test_retry_after_routing_committed_only_finishes_publication(
     await db_session.commit()
     monkeypatch.setattr("app.api.imports.dispatch_import_job.delay", lambda _id: None)
     monkeypatch.setattr(
-        "app.services.imports.control.freeze_embedding_binding_snapshot",
+        "app.services.imports.embedding_snapshot.freeze_embedding_binding_snapshot",
         lambda _db: pytest.fail("completed routing must not be repeated"),
     )
 

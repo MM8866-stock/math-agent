@@ -16,6 +16,8 @@ class ReviewPolicySnapshot:
     auto_approve_min_confidence: Decimal
     provisional_min_confidence: Decimal
     random_sample_rate: Decimal
+    similar_candidate_threshold: Decimal = Decimal("0.92")
+    auto_duplicate_threshold: Decimal = Decimal("0.98")
 
     @classmethod
     def from_policy(cls, policy: object) -> "ReviewPolicySnapshot":
@@ -26,6 +28,8 @@ class ReviewPolicySnapshot:
             auto_approve_min_confidence=Decimal(str(policy.auto_approve_min_confidence)),
             provisional_min_confidence=Decimal(str(policy.provisional_min_confidence)),
             random_sample_rate=Decimal(str(policy.random_sample_rate)),
+            similar_candidate_threshold=Decimal(str(getattr(policy, "similar_candidate_threshold", "0.92"))),
+            auto_duplicate_threshold=Decimal(str(getattr(policy, "auto_duplicate_threshold", "0.98"))),
         )
 
     @classmethod
@@ -37,6 +41,8 @@ class ReviewPolicySnapshot:
             auto_approve_min_confidence=Decimal(str(value["auto_approve_min_confidence"])),
             provisional_min_confidence=Decimal(str(value["provisional_min_confidence"])),
             random_sample_rate=Decimal(str(value["random_sample_rate"])),
+            similar_candidate_threshold=Decimal(str(value.get("similar_candidate_threshold", "0.92"))),
+            auto_duplicate_threshold=Decimal(str(value.get("auto_duplicate_threshold", "0.98"))),
         )
 
     def to_state(self) -> dict[str, object]:

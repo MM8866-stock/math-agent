@@ -16,20 +16,12 @@ from app.models import (
     Paper,
     ProcessingArtifact,
 )
-from app.services.imports.embedding_snapshot import freeze_embedding_binding_snapshot
-from app.services.imports.llm_question_split import require_active_split_model
 from app.services.imports.recognition import (
-    MODE_VISION,
-    PIPELINE_LEGACY,
     PIPELINE_MINERU_REGION,
     PIPELINE_REGION,
     PIPELINE_ZJW_QUESTION,
-    RECOGNITION_MODES,
     evaluation_enabled,
-    freeze_region_selection,
     pipeline_version,
-    recognition_fields,
-    source_edition_fields,
 )
 from app.services.imports.artifact_versions import (
     MINERU_ARTIFACT_VERSION,
@@ -49,30 +41,8 @@ def reprocess_plan(
     if parent_version == PIPELINE_ZJW_QUESTION or requested == PIPELINE_ZJW_QUESTION:
         if parent_version != PIPELINE_ZJW_QUESTION or requested not in {None, PIPELINE_ZJW_QUESTION} or mode != "reparse":
             raise BusinessError(ErrorCode.VALIDATION_ERROR, "组卷网逐题任务只支持原流水线重新取材识别")
-        return {"pipeline_version": PIPELINE_ZJW_QUESTION, "copy_parent_snapshot": False, "freeze_new": True}
-    if requested is None:
-        if parent_version == PIPELINE_MINERU_REGION:
-            effective = PIPELINE_MINERU_REGION
-            copy_parent = True
-            freeze_new = False
-        else:
-            # 未点名时保持原重新处理阶段，不把 region-v1 或 legacy 静默升到新流程。
-            effective = PIPELINE_LEGACY
-            copy_parent = False
-            freeze_new = False
-    else:
-        effective = pipeline_version({"pipeline_version": requested or "invalid"})
-        if effective == PIPELINE_MINERU_REGION:
-            # 只有 requested 为 None 才沿用父快照。显式点名时即使版本相同也重新冻结，
-            # 否则已更改的 MinerU / 视觉绑定无法通过重新处理生效。开关由冻结函数把关。
-            copy_parent = False
-            freeze_new = True
-        elif effective == PIPELINE_REGION:
-            copy_parent = parent_version == PIPELINE_REGION
-            freeze_new = not copy_parent
-        else:
-            copy_parent = False
-            freeze_new = False
+        return {"pipeline_version": PIPELINE_ZJW_QUESTION}
+    effective = parent_version if requested is None else pipeline_version({"pipeline_version": requested or "invalid"})
     if effective == PIPELINE_MINERU_REGION and mode == "resplit":
         raise BusinessError(
             ErrorCode.VALIDATION_ERROR,
@@ -83,11 +53,7 @@ def reprocess_plan(
             ErrorCode.VALIDATION_ERROR,
             "区域流程不支持 Markdown 重新切题",
         )
-    return {
-        "pipeline_version": effective,
-        "copy_parent_snapshot": copy_parent,
-        "freeze_new": freeze_new,
-    }
+    return {"pipeline_version": effective}
 
 
 
@@ -100,6 +66,7 @@ async def create_reprocess_job(
     source_job_id=None,
     markdown_artifact_id=None,
     pipeline_version: str | None = None,
+    configuration_mode: str = "inherit",
 ):
     """管理员按指定模式创建重跑任务，校验父任务状态与来源产物后返回子任务。"""
     if identity.role.value != "admin":
@@ -130,6 +97,11 @@ async def create_reprocess_job(
     if mode not in {"reparse", "resplit"}:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "Unsupported reprocess mode")
     plan = reprocess_plan(parent.stage_inputs, pipeline_version, mode)
+    if configuration_mode not in {"inherit", "current"}:
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "配置来源不受支持")
+    from app.services.imports.execution_config import inherit_config, current_config
+    resolve = inherit_config if configuration_mode == "inherit" else current_config
+    selection = await resolve(db, parent.stage_inputs or {}, plan["pipeline_version"])
     if artifact_job is None or artifact_job.paper_id != paper.id:
         raise BusinessError(
             ErrorCode.VALIDATION_ERROR,
@@ -138,7 +110,7 @@ async def create_reprocess_job(
     if plan["pipeline_version"] == PIPELINE_ZJW_QUESTION:
         if source_job_id is not None or markdown_artifact_id is not None:
             raise BusinessError(ErrorCode.VALIDATION_ERROR, "逐题重识别不复用历史识别材料")
-        return await _create_zjw_reprocess(db, parent=parent, paper=paper, identity=identity)
+        return await _create_zjw_reprocess(db, parent=parent, paper=paper, identity=identity, selection=selection)
     standard = await _artifact(db, parent.id, "standard_pdf")
     if mode == "reparse" and standard is None:
         raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, "Validated standard PDF is required")
@@ -185,27 +157,7 @@ async def create_reprocess_job(
             # 组卷网旧 OCR 产物可能来自公式缺失的 v1 PDF；重新包装后切题会再次产生
             # 脏候选题，因此必须能证明来源标准 PDF 是完整的 v2 渲染产物。
             await _require_complete_zjw_mineru_provenance(db, markdown)
-    snapshot = await freeze_embedding_binding_snapshot(db)
-    if plan["pipeline_version"] == PIPELINE_LEGACY:
-        await require_active_split_model(db)
-    if plan["copy_parent_snapshot"]:
-        selection = recognition_fields(parent.stage_inputs)
-    elif plan["freeze_new"] and plan["pipeline_version"] == PIPELINE_MINERU_REGION:
-        selection = await freeze_region_selection(
-            db, MODE_VISION, version=PIPELINE_MINERU_REGION,
-            source_edition=(parent.stage_inputs or {}).get("source_edition"),
-        )
-    elif plan["freeze_new"]:
-        mode_value = (parent.stage_inputs or {}).get("recognition_mode")
-        if mode_value not in RECOGNITION_MODES:
-            raise BusinessError(ErrorCode.VALIDATION_ERROR, "显式区域重新处理缺少识别路径")
-        selection = await freeze_region_selection(
-            db, str(mode_value), version=PIPELINE_REGION,
-            source_edition=(parent.stage_inputs or {}).get("source_edition"),
-        )
-    else:
-        selection = source_edition_fields((parent.stage_inputs or {}).get("source_edition"))
-    inputs = {"embedding_binding_snapshot": snapshot, "reprocess_mode": mode, **selection}
+    inputs = {"reprocess_mode": mode, **selection}
     states = {}
     if mode == "resplit":
         states["mineru"] = {
@@ -319,6 +271,7 @@ async def create_reprocess_job(
     audit_evidence = {
         "mode": mode,
         "parent_job_id": str(parent.id),
+        "configuration_mode": configuration_mode,
         "rerender_zjw_formula_assets": rerender_zjw,
     }
     if mode == "resplit":
@@ -344,7 +297,7 @@ async def create_reprocess_job(
     return child
 
 
-async def _create_zjw_reprocess(db, *, parent, paper, identity):
+async def _create_zjw_reprocess(db, *, parent, paper, identity, selection):
     """新子任务完整重新取材，不动父候选、人工内容或正式 current。"""
     from app.services.zjw.url_rules import require_detail_url, UnsupportedSourceUrl
 
@@ -355,12 +308,7 @@ async def _create_zjw_reprocess(db, *, parent, paper, identity):
         source = require_detail_url(source).normalized_url
     except UnsupportedSourceUrl:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "逐题重新识别来源地址无效") from None
-    selection = await freeze_region_selection(
-        db, MODE_VISION, version=PIPELINE_ZJW_QUESTION,
-        source_edition=(parent.stage_inputs or {}).get("source_edition"),
-    )
-    inputs = {**selection, "source_url": source, "reprocess_mode": "reparse",
-              "embedding_binding_snapshot": await freeze_embedding_binding_snapshot(db)}
+    inputs = {**selection, "source_url": source, "reprocess_mode": "reparse"}
     policy = (parent.stage_inputs or {}).get("source_request_policy")
     if isinstance(policy, dict):
         inputs["source_request_policy"] = dict(policy)

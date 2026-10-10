@@ -2,6 +2,7 @@
 from copy import deepcopy
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+import uuid
 
 import pytest
 
@@ -16,13 +17,15 @@ from app.utils.errors import BusinessError
 @pytest.mark.asyncio
 async def test_dynamic_inheritance_tracks_current_vision_without_mutating_snapshot(monkeypatch):
     active = SimpleNamespace(parameters={}, provider_id="provider", model_name="vision-1",
-                             id="binding-1", config_version=1, purpose=VISION_PURPOSE)
+                             id=uuid.uuid4(), config_version=1, purpose=VISION_PURPOSE)
     db = SimpleNamespace(scalar=AsyncMock(return_value=None),
                          get=AsyncMock(return_value=SimpleNamespace(is_enabled=True, id="provider", version=1)))
     async def current(_db, purpose):
         return active if purpose == VISION_PURPOSE else None
     monkeypatch.setattr(recognition, "_active_binding", current)
     monkeypatch.setattr(recognition, "binding_images_ok", AsyncMock(return_value=True))
+    monkeypatch.setattr(recognition, "current_policy", AsyncMock(return_value=SimpleNamespace(version=1, parameters={"max_output_tokens": 4096})))
+    monkeypatch.setattr(recognition, "current_capabilities", AsyncMock(return_value={"supports_images": True}))
     snapshots = []
     for purpose in RECOGNITION_REVIEW_PURPOSES:
         snapshot, reason = await recognition._resolve_binding(db, purpose, images=True)

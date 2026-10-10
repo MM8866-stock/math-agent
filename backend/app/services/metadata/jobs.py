@@ -155,6 +155,8 @@ async def create_run(
     )
     if active is not None:
         return active, True
+    from app.services.metadata.pipeline import freeze_run_models
+    model_config = await freeze_run_models(db, snapshot.payload)
     # 新建 run 之前，最近一次 run 的范围就是先前的有效范围；没有可比的先前范围时
     # （存量题目首次分析）不动存量投影，沿用 §3.3 的存量兼容行为。失效复用既有
     # legacy 保存 + stale 写法，历史评估与决策记录保留。
@@ -172,7 +174,7 @@ async def create_run(
         course_scope=scope,
         input_snapshot=snapshot.payload,
         input_hash=snapshot.input_hash,
-        config_snapshot=config_snapshot or build_config_snapshot(),
+        config_snapshot={**(config_snapshot or build_config_snapshot()), **model_config},
         status="queued",
         generation=0,
         idempotency_key=idempotency_key.strip(),

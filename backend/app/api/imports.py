@@ -14,6 +14,7 @@ from app.models import ImportBatch
 from app.services.imports.batch_execution import start_batch_execution, resume_batch_execution, cancel_batch_execution, retry_batch_item
 from app.tasks.batch_tasks import try_advance_batch
 from app.schemas.imports import FileImportResponse
+from app.schemas.execution_config import ExecutionConfigSummary, ReprocessConfigPreview
 from app.services.audit import append_audit_event
 from app.services.imports.batches import (
     batch_manifest,
@@ -144,6 +145,7 @@ class ReprocessRequest(BaseModel):
     source_job_id: uuid.UUID | None = None
     markdown_artifact_id: uuid.UUID | None = None
     pipeline_version: str | None = None
+    configuration_mode: Literal["inherit", "current"] = "inherit"
 
 @router.get("")
 async def list_jobs(
@@ -224,7 +226,7 @@ async def recover_import_layout_capacity(
 @router.post("/{job_id}/reprocess", status_code=202)
 async def reprocess_import_job(job_id: uuid.UUID, body: ReprocessRequest, identity: Identity = Depends(get_current_identity), db: AsyncSession = Depends(get_async_session)):
     """按指定模式创建重处理任务并投递执行，返回新任务详情。"""
-    job = await create_reprocess_job(db, job_id=job_id, mode=body.mode, identity=identity, source_job_id=body.source_job_id, markdown_artifact_id=body.markdown_artifact_id, pipeline_version=body.pipeline_version)
+    job = await create_reprocess_job(db, job_id=job_id, mode=body.mode, identity=identity, source_job_id=body.source_job_id, markdown_artifact_id=body.markdown_artifact_id, pipeline_version=body.pipeline_version, configuration_mode=body.configuration_mode)
     try_dispatch_import_job(job.id, dispatcher=dispatch_import_job.delay)
     return await get_import_job(db, job.id, identity=identity)
 
@@ -708,3 +710,22 @@ async def save_recognition_evaluation(
             sync, job_id, question_key, body.verdict, body.note, identity
         )
     )
+
+
+@router.get("/{job_id}/execution-config", response_model=ExecutionConfigSummary)
+async def get_execution_config(job_id: uuid.UUID, identity: Identity = Depends(get_current_identity), db: AsyncSession = Depends(get_async_session)):
+    from app.models import ImportJob
+    from app.services.imports.execution_config import execution_summary
+    await get_import_job(db, job_id, identity=identity)
+    job = await db.get(ImportJob, job_id)
+    return execution_summary(job.stage_inputs)
+
+
+@router.get("/{job_id}/reprocess-config", response_model=ReprocessConfigPreview)
+async def get_reprocess_config(job_id: uuid.UUID, mode: Literal["reparse", "resplit"] = "reparse", pipeline_version: str | None = None,
+                               identity: Identity = Depends(require_admin), db: AsyncSession = Depends(get_async_session)):
+    from app.models import ImportJob
+    from app.services.imports.execution_config import reprocess_preview
+    await get_import_job(db, job_id, identity=identity)
+    job = await db.get(ImportJob, job_id)
+    return await reprocess_preview(db, job.stage_inputs or {}, mode=mode, pipeline_version=pipeline_version)

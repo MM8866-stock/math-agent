@@ -160,9 +160,15 @@ async def test_direct_service_draft_defaults(sessions, purpose, explicit, expect
     async with TestSessionLocal() as db:
         provider = await _seed_provider(db)
         parameters = {} if explicit is None else {"max_input_chars": explicit}
-        response = await create_chat_binding_draft(db, purpose=purpose, actor=ADMIN,
-            body=QuestionSplitDraftCreate(provider_id=provider.id, model_name=CHAT_MODEL, parameters=parameters))
-        assert response.parameters.max_input_chars == expected
+        body = QuestionSplitDraftCreate(provider_id=provider.id, model_name=CHAT_MODEL, parameters=parameters)
+        if explicit is not None:
+            with pytest.raises(BusinessError, match="process-policies"):
+                await create_chat_binding_draft(db, purpose=purpose, actor=ADMIN, body=body)
+        else:
+            response = await create_chat_binding_draft(db, purpose=purpose, actor=ADMIN, body=body)
+            assert response.parameters.api_path == "/chat/completions"
+            stored = await db.get(ModelBinding, response.id)
+            assert stored.parameters == {"api_path": "/chat/completions"}
         await db.commit()
 
 
@@ -173,9 +179,9 @@ async def test_draft_api_default_explicit_and_options(sessions, monkeypatch):
         provider = await _seed_provider(db)
     path = f"/api/v1/settings/model-bindings/{LAYOUT_PURPOSE}/drafts"
     default = await post(path, {"provider_id": str(provider.id), "model_name": CHAT_MODEL})
-    assert default.status_code == 201 and default.json()["parameters"]["max_input_chars"] == MAX_LAYOUT_INPUT_CHARS
+    assert default.status_code == 201
     explicit = await post(path, {"provider_id": str(provider.id), "model_name": CHAT_MODEL, "parameters": {"max_input_chars": 12000}})
-    assert explicit.status_code == 201 and explicit.json()["parameters"]["max_input_chars"] == 12000
+    assert explicit.status_code == 422 and "process-policies" in explicit.text
     async with TestSessionLocal() as db:
         binding = await db.get(ModelBinding, uuid.UUID(default.json()["id"]))
         binding.status = ModelBindingStatus.active

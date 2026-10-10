@@ -9,26 +9,11 @@ from app.models import (
     ImportBatchItem,
     ImportBatch,
     ImportJob,
-    ImportJobStage,
     ImportJobStatus,
     ImportJobType,
 )
-from app.services.imports.embedding_snapshot import (
-    freeze_embedding_binding_snapshot,
-    replace_embedding_binding_snapshot,
-)
 from app.utils.errors import BusinessError, ErrorCode
 
-from app.services.imports.llm_question_split import require_active_split_model
-from app.services.imports.recognition import (
-    PIPELINE_MINERU_REGION,
-    PIPELINE_ZJW_QUESTION,
-    REGION_PIPELINES,
-    evaluation_enabled,
-    pipeline_version,
-    refresh_region_selection,
-    uses_legacy_markdown,
-)
 
 
 async def cancel_job(db, *, job_id, identity):
@@ -63,23 +48,8 @@ async def retry_job(db, *, job_id, identity):
     # Also reject superseded attempts whose item now points to a newer job.
     if job.job_type is ImportJobType.initial_import and await db.scalar(select(ImportBatchItem.id).where(ImportBatchItem.batch_id == job.batch_id).limit(1)):
         raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, "Use the batch item retry endpoint for manifest jobs")
-    # 分流已经提交时只需重试最终结果发布，不能再次发布候选题。
-    # 实验任务创建时已冻结两路绑定：重试不刷新快照，也不改当前阶段。
-    if not evaluation_enabled(job.stage_inputs) and (job.stage_states or {}).get("routing", {}).get("status") != "succeeded":
-        version = pipeline_version(job.stage_inputs)
-        if version in {*REGION_PIPELINES, PIPELINE_ZJW_QUESTION}:
-            await refresh_region_selection(db, job)
-        if version not in {PIPELINE_MINERU_REGION, PIPELINE_ZJW_QUESTION}:
-            snapshot = await freeze_embedding_binding_snapshot(db)
-            replace_embedding_binding_snapshot(job, snapshot)
-        if uses_legacy_markdown(job.stage_inputs) and (job.stage_states or {}).get("splitting", {}).get("status") != "succeeded":
-            await require_active_split_model(db)
-        if uses_legacy_markdown(job.stage_inputs) and job.current_stage in {
-            ImportJobStage.embedding,
-            ImportJobStage.deduplicating,
-            ImportJobStage.routing,
-        }:
-            job.current_stage = ImportJobStage.embedding
+    # Ordinary retry keeps all recorded values, stage progress and remaining budgets.
+    # A configuration change requires explicit reprocessing; never refresh here.
     job.status = ImportJobStatus.queued
     job.cancel_requested = False
     job.retry_count += 1

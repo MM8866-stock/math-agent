@@ -47,7 +47,6 @@ from app.services.questions.normalization import (
 )
 from app.services.imports.llm_question_split import (
     SplitModelError,
-    load_active_split_model,
     split_markdown_with_model,
 )
 from app.services.zjw.paper_rule_splitter import (
@@ -127,7 +126,16 @@ def run_split(
         return claimed
     attempt = claimed
     try:
-        model = load_active_split_model(db)
+        from app.services.imports.recognition import load_frozen_model
+        from app.utils.errors import BusinessError
+        job = db.get(ImportJob, job_id)
+        frozen = (job.stage_inputs or {}).get("split_binding")
+        if not isinstance(frozen, dict):
+            raise _error("SPLIT_CONFIG_MISSING", "旧任务缺少切题执行配置，请显式按当前配置重新处理", retryable=False)
+        try:
+            model = load_frozen_model(db, frozen, images=False)
+        except BusinessError as exc:
+            raise _error("SPLIT_CONFIG_UNAVAILABLE", exc.message, retryable=False) from None
         markdown = reorder_markdown_by_marker_order(
             _read_artifact(attempt.markdown_artifact).decode("utf-8")
         )

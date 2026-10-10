@@ -1669,6 +1669,13 @@ async def _replace_provider_models(
     provider_id: uuid.UUID,
     models: list[ModelProviderModelInput],
 ) -> None:
+    from app.models.model_binding import ModelBinding, ModelBindingStatus
+    retained_names = {model.id for model in models}
+    used = (await db.scalars(select(ModelBinding).where(
+        ModelBinding.provider_id == provider_id, ModelBinding.status == ModelBindingStatus.active,
+        ModelBinding.model_name.not_in(retained_names)))).all()
+    if used:
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "不能删除现用绑定引用的模型，请先调整对应用途", details={"purposes": sorted({row.purpose for row in used})})
     existing = (
         await db.scalars(
             select(ModelProviderModel).where(ModelProviderModel.provider_id == provider_id)

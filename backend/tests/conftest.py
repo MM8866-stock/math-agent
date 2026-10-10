@@ -156,6 +156,14 @@ def _truncate_business_tables() -> None:
                     text(f"TRUNCATE TABLE {quoted_names} RESTART IDENTITY CASCADE")
                 )
             _seed_model_purpose_controls(connection)
+            from app.models.process_policy import ProcessPolicy
+            from app.schemas.process_policy import parameter_defaults
+            from app.clients.split_constants import CHAT_CHANNEL_PURPOSES
+            connection.execute(ProcessPolicy.__table__.insert(), [
+                {"id": uuid.uuid4(), "purpose": purpose, "version": 1,
+                 "parameters": parameter_defaults(purpose), "initialization_source": "purpose-default:test-migration-baseline"}
+                for purpose in CHAT_CHANNEL_PURPOSES
+            ])
     finally:
         cleanup_engine.dispose()
 

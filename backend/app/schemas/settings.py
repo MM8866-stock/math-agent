@@ -674,6 +674,19 @@ class ModelBindingResponse(_StrictSettingsModel):
     created_at: datetime
     updated_at: datetime
 
+    @model_validator(mode="before")
+    @classmethod
+    def purpose_parameters(cls, values):
+        if isinstance(values, dict):
+            values = dict(values)
+            purpose = values.get("purpose", "")
+            schema = QuestionEmbeddingParameters if purpose == "question_embedding" else MetadataChatParameters if purpose in {"metadata_analyze", "metadata_review"} else QuestionSplitParameters
+            raw = values.get("parameters", {})
+            if isinstance(raw, BaseModel):
+                raw = raw.model_dump()
+            values["parameters"] = schema.model_validate(raw)
+        return values
+
 
 class ModelBindingTestResponse(ModelBindingResponse):
     """绑定测试响应，额外带本次测试的失败原因。"""

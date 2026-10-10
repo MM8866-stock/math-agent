@@ -27,7 +27,7 @@ def automatic_candidate_problem(candidate, duplicate, quality) -> str | None:
     evidence = candidate.split_evidence or {}
     if approval_blockers(candidate) or candidate.hard_gate_failed or evidence.get("problems"):
         return "recognition_requires_review"
-    if quality is None or quality.kind not in {"active", "provisional"}:
+    if quality is None or quality.kind != "active":
         return "quality_requires_review"
     if evidence.get("content_hash") != content_hash_of(candidate):
         return "content_changed"

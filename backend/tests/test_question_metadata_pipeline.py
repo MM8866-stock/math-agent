@@ -402,16 +402,18 @@ async def test_late_generation_write_is_rejected(monkeypatch, db_session):
     assert SimpleNamespace(status=None) is not None
 
 
-async def test_binding_input_limit_and_sampling_parameters_are_actually_used(
+async def test_process_input_limit_and_sampling_parameters_are_actually_used(
     monkeypatch, db_session
 ):
     from app.services.metadata import pipeline
 
     binding = await _prepare(db_session, monkeypatch)
+    from app.services.settings.process_policies import current_policy
+    policy = await current_policy(db_session, "metadata_analyze")
     monkeypatch.setattr(pipeline, "_decrypt_text", lambda value: "test-key")
     monkeypatch.setattr(settings, "METADATA_CATALOG_CONTEXT_LIMIT_CHARS", 64000)
     question = await make_question(db_session)
-    binding.parameters = {"max_input_chars": 24000, "temperature": 0.3, "top_p": 0.8}
+    policy.parameters = {**policy.parameters, "max_input_chars": 24000, "temperature": 0.3, "top_p": 0.8}
     await db_session.flush()
     first = await _queued_run(db_session, question)
     gateway = FakeGateway(CASES["plain_with_source_tag"])
@@ -419,7 +421,7 @@ async def test_binding_input_limit_and_sampling_parameters_are_actually_used(
     assert low.error_code == "metadata_catalog_context_too_large"
     assert not gateway.calls
 
-    binding.parameters = {**binding.parameters, "max_input_chars": 64000}
+    policy.parameters = {**policy.parameters, "max_input_chars": 64000}
     await db_session.flush()
     second = await _queued_run(db_session, question)
     high = await execute_metadata_run(db_session, run_id=second.id, gateway=gateway)
@@ -432,6 +434,8 @@ async def test_binding_input_limit_and_sampling_parameters_are_actually_used(
     loaded = await pipeline._load_call(db_session, frozen)
     assert loaded.max_input_chars == 64000
     # 历史白名单快照缺字段时，必须从同版本绑定补齐。
+    frozen.pop("process_policy_version")
+    binding.parameters = {"max_input_chars": 64000, "temperature": 0.3, "top_p": 0.8}
     frozen["request_parameters"] = {}
     loaded = await pipeline._load_call(db_session, frozen)
     assert (loaded.max_input_chars, loaded.temperature, loaded.top_p) == (64000, 0.3, 0.8)

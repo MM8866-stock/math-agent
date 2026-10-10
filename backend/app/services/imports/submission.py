@@ -35,15 +35,12 @@ from app.services.imports.files import (
     remove_stored_upload,
     save_pdf_upload,
 )
-from app.services.imports.embedding_snapshot import freeze_embedding_binding_snapshot
-from app.services.imports.llm_question_split import require_active_split_model
 from app.services.imports.recognition import (
     PIPELINE_ZJW_QUESTION,
     REVIEW_MODE_MANUAL,
     REVIEW_MODES,
     freeze_region_selection,
     recognition_fields,
-    uses_legacy_markdown,
 )
 
 from app.services.imports.zjw_discovery import DiscoveredPaper
@@ -206,10 +203,9 @@ async def persist_local_pdf_submission(
 ) -> FileImportResponse:
     """写入一次全新的本地 PDF 导入，不处理重复冲突。"""
 
-    snapshot = await freeze_embedding_binding_snapshot(db)
-    selection = selection or {"pipeline_version": "legacy_markdown"}
-    if uses_legacy_markdown(selection):
-        await require_active_split_model(db)
+    if not selection:
+        selection = await freeze_region_selection(db, None, version="legacy_markdown")
+    snapshot = selection["embedding_binding_snapshot"]
     paper_title = _derive_title(upload.original_filename, metadata.paper_title)
     batch = ImportBatch(
         created_by=identity.user_id,
@@ -335,10 +331,9 @@ async def reimport_into_existing_paper(
     """在已有空试卷上重开一次导入，避免删了任务后同一文件再也导不进来。"""
 
     paper = await _lock_existing_paper(db, paper.id)
-    snapshot = await freeze_embedding_binding_snapshot(db)
-    selection = selection or {"pipeline_version": "legacy_markdown"}
-    if uses_legacy_markdown(selection):
-        await require_active_split_model(db)
+    if not selection:
+        selection = await freeze_region_selection(db, None, version="legacy_markdown")
+    snapshot = selection["embedding_binding_snapshot"]
     paper_title = paper.paper_title or _derive_title(upload.original_filename, metadata.paper_title)
     batch = ImportBatch(
         created_by=identity.user_id,
@@ -633,7 +628,6 @@ async def create_zjw_batch(
         reuse_strategy=False,  # 组卷网入口不采样本次 PDF 复用策略。
     )
     if selection.get("pipeline_version") == PIPELINE_ZJW_QUESTION:
-        await freeze_embedding_binding_snapshot(db)
         if source_edition == "annotated":
             from app.services.zjw.question_cookie import load_cookie_jar, ZjwCookieError
 

@@ -13,7 +13,7 @@ import uuid
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models import AuditEvent, ImportJob, ImportJobStage, ImportJobStatus, ImportJobType, Question, QuestionCandidate, QuestionEmbedding, ReviewPolicy
+from app.models import AuditEvent, ImportJob, ImportJobStage, ImportJobStatus, ImportJobType, Question, QuestionCandidate, QuestionEmbedding
 from app.services.imports.recognition import PIPELINE_MINERU_REGION, PIPELINE_ZJW_QUESTION, pipeline_version
 from app.services.imports.review_mode import automatic_review_enabled
 from app.services.imports.stages.mineru import _lease_expired
@@ -149,7 +149,7 @@ def _publish(db: Session, attempt: _Attempt) -> list[QuestionCandidate]:
             question_cache=question_cache,
             skip_namespace_check=True,
         )
-        duplicate = decide_duplicate(candidate, matches)
+        duplicate = decide_duplicate(candidate, matches, policy=attempt.policy)
         if mineru_gate:
             quality = None if duplicate.kind in {"must_review", "duplicate"} else route_quality(candidate, attempt.policy)
             _kind, evidence = mineru_route_decision(duplicate, quality)
@@ -297,14 +297,7 @@ def _policy_snapshot(db: Session, job: ImportJob) -> ReviewPolicySnapshot:
     stored = (job.stage_inputs or {}).get("review_policy_snapshot")
     if isinstance(stored, dict):
         return ReviewPolicySnapshot.from_state(stored)
-    policy = db.scalar(select(ReviewPolicy).where(ReviewPolicy.is_current.is_(True)).with_for_update())
-    if policy is None:
-        raise _error("REVIEW_POLICY_MISSING", "当前审核策略不可用", retryable=False)
-    snapshot = ReviewPolicySnapshot.from_policy(policy)
-    inputs = dict(job.stage_inputs or {})
-    inputs["review_policy_snapshot"] = snapshot.to_state()
-    job.stage_inputs = inputs
-    return snapshot
+    raise _error("REVIEW_POLICY_MISSING", "任务缺少冻结审核策略，请显式按当前配置重新处理", retryable=False)
 
 
 def _embedding_version(job: ImportJob) -> str:

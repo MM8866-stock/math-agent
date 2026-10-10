@@ -81,7 +81,7 @@ class Settings(BaseSettings):
     STORAGE_ROOT: Path = Path("storage")
     IMPORT_STORAGE_RECONCILE_GRACE_SECONDS: int = 3600
     MAX_FILE_SIZE_MB: int = 100
-    MAX_PAGES: int = 40  # 上传可收紧；高于区域链路容量时仍按共享上限接纳。
+    MAX_PAGES: int = Field(default=40, ge=1, le=40, description="上传页数只能收紧，不能超过共享硬上限40页")
 
     # 文档转 PDF 配置，主要用于 DOCX 导入前置转换。
     LIBREOFFICE_PATH: str = ""

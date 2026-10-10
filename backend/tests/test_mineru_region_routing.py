@@ -339,20 +339,19 @@ def test_reprocess_preserves_explicit_pipeline_and_rejects_markdown_resplit():
     }
     kept = reprocess_plan(parent, None, "reparse")
     assert kept["pipeline_version"] == PIPELINE_MINERU_REGION
-    assert kept["copy_parent_snapshot"] is True
-    assert kept["freeze_new"] is False
+    assert kept == {"pipeline_version": PIPELINE_MINERU_REGION}
     legacy = reprocess_plan({}, None, "resplit")
     assert legacy["pipeline_version"] == PIPELINE_LEGACY
-    assert reprocess_plan({"pipeline_version": PIPELINE_REGION}, None, "resplit")["pipeline_version"] == PIPELINE_LEGACY
+    with pytest.raises(BusinessError, match="不支持 Markdown"):
+        reprocess_plan({"pipeline_version": PIPELINE_REGION}, None, "resplit")
     with pytest.raises(BusinessError, match="重新解析"):
         reprocess_plan(parent, None, "resplit")
     explicit = reprocess_plan(parent, PIPELINE_MINERU_REGION, "reparse")
     assert explicit["pipeline_version"] == PIPELINE_MINERU_REGION
-    assert explicit["copy_parent_snapshot"] is False
-    assert explicit["freeze_new"] is True
+    assert explicit == kept  # Explicitly repeating the pipeline never selects current config.
     assert parent["pipeline_version"] == PIPELINE_MINERU_REGION
     upgraded = reprocess_plan({}, PIPELINE_MINERU_REGION, "reparse")
-    assert upgraded["freeze_new"] is True
+    assert upgraded == {"pipeline_version": PIPELINE_MINERU_REGION}
     with pytest.raises(BusinessError):
         reprocess_plan({}, "future-pipeline", "reparse")
 
@@ -364,7 +363,9 @@ async def test_new_pipeline_entry_is_closed_unless_explicitly_enabled(monkeypatc
     monkeypatch.setattr(settings, "MINERU_REGION_ENABLED", False)
     with pytest.raises(BusinessError, match="尚未开放"):
         await freeze_region_selection(object(), None, version=PIPELINE_MINERU_REGION)
-    legacy = await freeze_region_selection(object(), None, version=PIPELINE_LEGACY)
+    from app.services.imports.recognition import _freeze_region_selection
+    # This unit test isolates pipeline gating; complete database freezing is covered separately.
+    legacy = await _freeze_region_selection(object(), None, version=PIPELINE_LEGACY)
     assert legacy == {"pipeline_version": PIPELINE_LEGACY}
 
 

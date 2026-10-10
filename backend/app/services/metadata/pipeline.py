@@ -127,6 +127,12 @@ async def _freeze_binding(
             "题目含关键附图，但绑定的模型不支持图片；请改用支持图片的模型",
             details={"binding_id": str(binding.id)},
         )
+    from app.services.settings.process_policies import current_policy
+    from app.services.settings.model_capabilities import current_capabilities, check_output_budget
+    policy = await current_policy(db, purpose)
+    capabilities = await current_capabilities(db, binding)
+    parameters = {**policy.parameters, "api_path": (binding.parameters or {}).get("api_path", "/chat/completions")}
+    check_output_budget(parameters, capabilities)
     return {
         "purpose": binding.purpose,
         "binding_id": str(binding.id),
@@ -135,15 +141,32 @@ async def _freeze_binding(
         "provider_id": str(provider.id),
         "provider_version": provider.version,
         "supports_images": bool(supports_images),
-        "request_parameters": {
-            key: value
-            for key, value in (binding.parameters or {}).items()
-            if key in {
-                "max_output_tokens", "timeout_seconds", "max_attempts", "api_path",
-                "max_input_chars", "temperature", "top_p",
-            }
-        },
+        "request_parameters": parameters,
+        "process_policy_version": policy.version,
+        "model_capabilities": capabilities,
     }
+
+
+async def freeze_run_models(db, payload):
+    """记录创建时的两种用途；不可用也冻结为不可用，不在排队后换模型。"""
+    result = {"model_config_schema": "metadata-model-config-v1", "catalog_context_limit_chars": int(settings.METADATA_CATALOG_CONTEXT_LIMIT_CHARS)}
+    for key, purpose in (("model", METADATA_ANALYZE_PURPOSE), ("review_model", METADATA_REVIEW_PURPOSE)):
+        try:
+            result[key] = await _freeze_binding(db, purpose=purpose, images_required=False)
+        except (BusinessError, MetadataRunFailure):
+            result[key] = None
+            result[key + "_error"] = "创建任务时该用途配置不可用，请配置后显式新建分析"
+    return result
+
+
+def recorded_run_model(run, key, *, images_required=False):
+    config = run.config_snapshot or {}
+    value = config.get(key)
+    if not isinstance(value, dict) or not value.get("request_parameters"):
+        raise MetadataRunFailure("metadata_model_unavailable", "任务缺少冻结的用途配置，请显式新建分析")
+    if images_required and not value.get("supports_images"):
+        raise MetadataRunFailure("metadata_model_lacks_images", "冻结模型不支持题目关键附图，请显式新建分析")
+    return value
 
 
 def ModelBindingStatus_active():
@@ -159,7 +182,7 @@ async def _load_call(db, snapshot: dict) -> SplitModelCall:
 
     binding_id = uuid.UUID(str(snapshot["binding_id"]))
     binding = await db.get(ModelBinding, binding_id)
-    if binding is None or binding.config_version != int(snapshot["config_version"]):
+    if binding is None or binding.config_version != int(snapshot["config_version"]) or not binding.is_enabled:
         raise MetadataRunFailure(
             "metadata_model_unavailable",
             "冻结的模型配置已被替换或停用，请重新发起分析",
@@ -175,7 +198,7 @@ async def _load_call(db, snapshot: dict) -> SplitModelCall:
             == int(snapshot.get("provider_version") or provider.version),
         )
     )
-    if revision is None or not revision.api_key_ciphertext or not revision.api_base_url:
+    if revision is None or revision.revoked_at is not None or not revision.api_key_ciphertext or not revision.api_base_url:
         raise MetadataRunFailure(
             "metadata_model_unavailable", "冻结的模型凭证不可用", retryable=True
         )
@@ -184,6 +207,10 @@ async def _load_call(db, snapshot: dict) -> SplitModelCall:
     frozen_parameters = snapshot.get("request_parameters")
     if isinstance(frozen_parameters, dict):
         parameters.update(frozen_parameters)
+    if snapshot.get("process_policy_version") is not None:
+        if not isinstance(frozen_parameters, dict) or not {"temperature", "top_p", "max_input_chars", "max_output_tokens", "timeout_seconds", "max_attempts", "api_path"}.issubset(frozen_parameters):
+            raise MetadataRunFailure("metadata_model_unavailable", "流程参数快照不完整，请显式新建分析")
+        parameters = frozen_parameters
     return SplitModelCall(
         binding_id=binding.id,
         config_version=binding.config_version,
@@ -516,7 +543,7 @@ async def _execute_pipeline(db, *, state: _RunState, call_loader, gateway) -> No
 
     snapshot = await build_question_snapshot(db, question, course_scope=run.course_scope)
     figures = await figure_snapshot_entries(db, question.id)
-    frozen = await _freeze_binding(db, images_required=_requires_images(figures))
+    frozen = recorded_run_model(run, "model", images_required=_requires_images(figures))
     call = await call_loader(db, frozen)
 
     seed = load_catalog_seed()
@@ -547,7 +574,7 @@ async def _execute_pipeline(db, *, state: _RunState, call_loader, gateway) -> No
         ) from exc
 
     limit_chars = min(
-        int(settings.METADATA_CATALOG_CONTEXT_LIMIT_CHARS), int(call.max_input_chars)
+        int((run.config_snapshot or {}).get("catalog_context_limit_chars") or (run.config_snapshot or {}).get("catalog", {}).get("limit_chars") or 64000), int(call.max_input_chars)
     )
     catalog = prompts.build_catalog_context(seed, limit_chars=limit_chars)
     run.config_snapshot = {
@@ -623,11 +650,7 @@ async def _execute_pipeline(db, *, state: _RunState, call_loader, gateway) -> No
     review_payload = None
     review_frozen = None
     if validated.needs_review:
-        # 复核用途独立解析与冻结：不复用首轮绑定，未启用即明确失败（计划 §4.2）。
-        # 复核请求不携带图片字节，因此不要求复核绑定具备图片能力。
-        review_frozen = await _freeze_binding(
-            db, purpose=METADATA_REVIEW_PURPOSE, images_required=False
-        )
+        review_frozen = recorded_run_model(run, "review_model")
         review_call = await call_loader(db, review_frozen)
         run.config_snapshot = {**(run.config_snapshot or {}), "review_model": review_frozen}
         await db.flush()

@@ -113,7 +113,7 @@ async def _seed_provider(session, *, images: bool | None = True) -> ModelProvide
             api_base_url=provider.api_base_url,
             api_key_ciphertext=provider.api_key_ciphertext,
             api_key_mask=provider.api_key_mask,
-            model_configs=[],
+            model_configs=[{"id": CHAT_MODEL, "supports_chat": True, "supports_images": images, "max_output_tokens": 32768}],
             created_by=ADMIN_ID,
         )
     )
@@ -270,8 +270,7 @@ async def test_region_draft_response_hides_capability_snapshot(
     assert "context_window" not in response.json()["parameters"]
     assert "supports_images" not in response.json()["parameters"]
     stored = await _binding_parameters(uuid.UUID(response.json()["id"]))
-    assert stored["context_window"] == 8192
-    assert stored["max_output_tokens"] == 4096
+    assert stored == {"api_path": "/chat/completions"}
 
 
 async def test_region_draft_requires_configured_chat_model(http_client, provider):

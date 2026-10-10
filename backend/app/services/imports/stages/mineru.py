@@ -418,7 +418,7 @@ def run_mineru(
     created_assets: list[_StagedAsset] = []
     remote = client or MinerUClient()
     try:
-        if attempt.pipeline == PIPELINE_MINERU_REGION:
+        if attempt.mineru_snapshot is not None:
             try:
                 require_mineru_snapshot(attempt.mineru_snapshot)
             except BusinessError as exc:
@@ -432,7 +432,7 @@ def run_mineru(
                 if attempt.resume_batch_id:
                     batch_id = attempt.resume_batch_id
                 else:
-                    if attempt.pipeline == PIPELINE_MINERU_REGION:
+                    if attempt.mineru_snapshot is not None:
                         _reserve_submit_attempt(db, attempt)
                     batch_id = _run_async(
                         remote.submit_file(
@@ -443,7 +443,7 @@ def run_mineru(
                     )
                     _mark_external_started(db, attempt, batch_id)
                 with tempfile.TemporaryDirectory(prefix="mineru-") as temp_dir:
-                    if attempt.pipeline == PIPELINE_MINERU_REGION:
+                    if attempt.mineru_snapshot is not None:
                         _mark_poll_started(db, attempt)
                     result = _run_async(
                         remote.poll_result(
@@ -552,6 +552,11 @@ def _claim(db: Session, job_id: uuid.UUID, version: str) -> _Attempt | Processin
     snapshot = None
     fingerprint = None
     source_checksum = standard.checksum
+    if (job.stage_inputs or {}).get("execution_config_schema") == "execution-config-v1":
+        try:
+            snapshot = require_mineru_snapshot(job.stage_inputs.get("mineru_config"))
+        except BusinessError as exc:
+            raise _local_error("MINERU_CONFIG_MISMATCH", exc.message) from exc
     if new_pipeline:
         raw_snapshot = (job.stage_inputs or {}).get("mineru_config")
         try:
@@ -594,7 +599,7 @@ def _claim(db: Session, job_id: uuid.UUID, version: str) -> _Attempt | Processin
     submit_count = _count(state, "submit_count")
     poll_count = _count(state, "poll_count")
     submit_attempt_count = 0
-    if new_pipeline:
+    if snapshot is not None:
         submit_attempt_count = _count(state, "submit_attempt_count")
         submit_limit, poll_limit = frozen_mineru_limits(snapshot)
         if resume_batch and poll_count >= poll_limit:
@@ -647,7 +652,7 @@ def _claim(db: Session, job_id: uuid.UUID, version: str) -> _Attempt | Processin
         "mineru_fingerprint": fingerprint,
         "error": None,
     }
-    if new_pipeline:
+    if snapshot is not None:
         states["mineru"]["submit_attempt_count"] = submit_attempt_count
     job.stage_states = states
     job.status = ImportJobStatus.running
@@ -861,7 +866,7 @@ def _mark_external_started(db: Session, attempt: _Attempt, batch_id: str) -> Non
         "mineru_batch_id": batch_id,
         "external_calls": evidence,
     }
-    if attempt.pipeline == PIPELINE_MINERU_REGION:
+    if attempt.mineru_snapshot is not None:
         counted["submit_count"] = _count(state, "submit_count") + 1
     else:
         counted["poll_count"] = _count(state, "poll_count") + 1

@@ -901,20 +901,17 @@ def test_late_external_start_does_not_overwrite_a_new_attempt(
 
 
 
-def test_explicit_same_version_reprocess_plan_freezes_new_config():
-    """确认显式同版本重跑冻结新配置，未指定则复制父快照且不改动父任务。"""
+def test_same_pipeline_choice_does_not_choose_configuration_source():
+    """流水线选择与参数来源正交，省略／显式同版本具有同一计划。"""
     parent = {
         "pipeline_version": PIPELINE_MINERU_REGION,
         "mineru_config": {"max_submits": 2, "max_polls": 4},
     }
     original = dict(parent)
     kept = reprocess_plan(parent, None, "reparse")
-    assert kept["copy_parent_snapshot"] is True
-    assert kept["freeze_new"] is False
+    assert kept == {"pipeline_version": PIPELINE_MINERU_REGION}
     explicit = reprocess_plan(parent, PIPELINE_MINERU_REGION, "reparse")
-    assert explicit["pipeline_version"] == PIPELINE_MINERU_REGION
-    assert explicit["copy_parent_snapshot"] is False
-    assert explicit["freeze_new"] is True
+    assert explicit == kept
     assert parent == original
 
 
@@ -1149,10 +1146,10 @@ async def _region_parent(session, stage_inputs: dict) -> uuid.UUID:
 
 
 @pytest.mark.asyncio
-async def test_reprocess_without_request_copies_parent_snapshot(
+async def test_reprocess_incomplete_legacy_requires_explicit_current(
     active_embedding_binding, monkeypatch
 ):
-    """确认未指定版本的重新处理复制父任务 MinerU 配置且不改动父任务。"""
+    """历史不完整快照不能默认继承，也不改写父任务或其预算。"""
     del active_embedding_binding
     parent_inputs = _parent_region_inputs()
     async with TestSessionLocal() as session:
@@ -1161,14 +1158,13 @@ async def test_reprocess_without_request_copies_parent_snapshot(
     monkeypatch.setattr(settings, "MINERU_MAX_SUBMITS", 9)
     monkeypatch.setattr(settings, "MINERU_MAX_POLLS", 9)
     async with TestSessionLocal() as session:
-        child = await create_reprocess_job(
-            session,
-            job_id=parent_id,
-            mode="reparse",
-            identity=Identity(user_id=USER_ID, role=UserRole.admin),
-        )
-        await session.refresh(child)
-        assert child.stage_inputs["mineru_config"] == parent_inputs["mineru_config"]
+        with pytest.raises(BusinessError, match="current"):
+            await create_reprocess_job(
+                session,
+                job_id=parent_id,
+                mode="reparse",
+                identity=Identity(user_id=USER_ID, role=UserRole.admin),
+            )
     async with TestSessionLocal() as session:
         parent = await session.get(ImportJob, parent_id)
         assert parent.stage_inputs == parent_inputs
@@ -1179,9 +1175,16 @@ async def test_explicit_reprocess_freezes_new_config_without_changing_parent(
     active_embedding_binding, monkeypatch
 ):
     """确认显式重跑冻结新的 MinerU 配置与提取绑定，且不改动父任务快照。"""
+    from cryptography.fernet import Fernet
+    from app.services.secrets import encrypt_secret
+    monkeypatch.setattr(settings, "MODEL_SECRET_ENCRYPTION_KEY", Fernet.generate_key().decode())
     parent_inputs = _parent_region_inputs()
     async with TestSessionLocal() as session:
         embedding = await session.get(ModelBinding, active_embedding_binding)
+        from app.models import ModelProviderRevision
+        revision = await session.get(ModelProviderRevision, embedding.provider_revision_id)
+        revision.api_key_ciphertext = encrypt_secret("offline-placeholder")
+        revision.model_configs = [{"id": "vision-current", "supports_images": True, "supports_chat": True, "max_output_tokens": 32768}]
         session.add(
             ModelBinding(
                 purpose="question_split",
@@ -1209,6 +1212,7 @@ async def test_explicit_reprocess_freezes_new_config_without_changing_parent(
             mode="reparse",
             identity=Identity(user_id=USER_ID, role=UserRole.admin),
             pipeline_version=PIPELINE_MINERU_REGION,
+            configuration_mode="current",
         )
         await session.refresh(child)
         child_config = child.stage_inputs["mineru_config"]
@@ -1223,3 +1227,28 @@ async def test_explicit_reprocess_freezes_new_config_without_changing_parent(
         assert child_config != parent.stage_inputs["mineru_config"]
         assert child_binding["model_name"] == "vision-current"
         assert parent.stage_inputs["extract_binding"]["binding_id"] == "parent-extract"
+
+
+def test_new_legacy_execution_uses_frozen_ocr_remaining_budget(sync_session_factory, tmp_path, monkeypatch):
+    from app.services.imports.mineru_snapshot import mineru_config_snapshot
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    monkeypatch.setattr(settings, "MINERU_MAX_SUBMITS", 1)
+    monkeypatch.setattr(settings, "MINERU_MAX_POLLS", 2)
+    client = FakeClient(_region_result(tmp_path), poll_error=MinerUError("MINERU_POLL_TIMEOUT", "超时", retryable=True))
+    with sync_session_factory() as session:
+        job_id = _create_ready_job(session, settings.STORAGE_ROOT)
+        job = session.get(ImportJob, job_id)
+        job.stage_inputs = {**(job.stage_inputs or {}), "execution_config_schema": "execution-config-v1", "mineru_config": mineru_config_snapshot()}
+        session.commit()
+        monkeypatch.setattr(settings, "MINERU_MAX_POLLS", 99)
+        for _ in range(2):
+            with pytest.raises(ImportStageError):
+                run_mineru(session, job_id, client=client)
+        session.refresh(job)
+        assert job.stage_states["mineru"]["submit_attempt_count"] == 1
+        assert job.stage_states["mineru"]["submit_count"] == 1
+        assert job.stage_states["mineru"]["poll_count"] == 2
+        with pytest.raises(ImportStageError) as raised:
+            run_mineru(session, job_id, client=client)
+        assert raised.value.code == "MINERU_POLL_BUDGET"
+        assert (client.submit_calls, client.poll_calls) == (1, 2)

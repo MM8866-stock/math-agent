@@ -138,11 +138,11 @@ def _source_job(monkeypatch, *, provider, complete_assets=False):
         },
         "mineru": {"artifact_id": str(uuid.uuid4())},
     }
-    monkeypatch.setattr(
-        reprocessing,
-        "freeze_embedding_binding_snapshot",
-        AsyncMock(return_value={"embedding_version": "test-embedding"}),
-    )
+    # Artifact tests isolate configuration resolution; its real behavior is covered separately.
+    monkeypatch.setattr("app.services.imports.execution_config.inherit_config", AsyncMock(return_value=deepcopy(parent.stage_inputs)))
+    async def current(_db, inputs, target):
+        return {"pipeline_version": target, **({"source_edition": inputs["source_edition"]} if inputs.get("source_edition") else {})}
+    monkeypatch.setattr("app.services.imports.execution_config.current_config", current)
     db = ReprocessSession(parent, paper, standard, pdf_file, source, html_file)
     return db, parent, standard, source, pdf_file, content
 
@@ -236,13 +236,13 @@ async def test_reparse_incomplete_zjw_assets_still_starts_with_rerender(monkeypa
 @pytest.mark.parametrize(
     ("parent_version", "requested", "mode", "edition"),
     [
-        (PIPELINE_REGION, None, "reparse", "annotated"),
-        (PIPELINE_REGION, None, "resplit", "student"),
+        (PIPELINE_REGION, PIPELINE_LEGACY, "reparse", "annotated"),
+        (PIPELINE_REGION, PIPELINE_LEGACY, "resplit", "student"),
         (PIPELINE_MINERU_REGION, PIPELINE_LEGACY, "resplit", None),
-        (PIPELINE_REGION, None, "reparse", None),
+        (PIPELINE_REGION, PIPELINE_LEGACY, "reparse", None),
     ],
 )
-async def test_reprocess_legacy_fallback_keeps_only_source_edition(
+async def test_reprocess_explicit_legacy_current_keeps_only_source_edition(
     monkeypatch, parent_version, requested, mode, edition,
 ):
     """验证旧流水线回退只保留来源版本，不写入识别模式且派发决策为运行。"""
@@ -252,7 +252,6 @@ async def test_reprocess_legacy_fallback_keeps_only_source_edition(
         parent.stage_inputs.pop("source_edition")
     else:
         parent.stage_inputs["source_edition"] = edition
-    monkeypatch.setattr(reprocessing, "require_active_split_model", AsyncMock())
     if mode == "resplit":
         artifacts = [
             ProcessingArtifact(
@@ -271,6 +270,7 @@ async def test_reprocess_legacy_fallback_keeps_only_source_edition(
         db, job_id=parent.id, mode=mode,
         identity=Identity(user_id=uuid.uuid4(), role=UserRole.admin),
         pipeline_version=requested,
+        configuration_mode="current",
     )
 
     assert child.current_stage is (ImportJobStage.mineru if mode == "reparse" else ImportJobStage.splitting)

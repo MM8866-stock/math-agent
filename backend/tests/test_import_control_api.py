@@ -103,15 +103,18 @@ async def test_admin_reprocess_validates_real_artifacts_and_dispatches_after_com
     parent_id = parent.id
     calls = []
     monkeypatch.setattr("app.api.imports.dispatch_import_job.delay", lambda job_id: calls.append(job_id))
-    async def snapshot(_db):
-        return {"embedding_version": "v-test"}
-    monkeypatch.setattr("app.services.imports.reprocessing.freeze_embedding_binding_snapshot", snapshot)
+    async def snapshot(_db, _inputs, _target):
+        return {"pipeline_version": "legacy_markdown", "embedding_binding_snapshot": {"embedding_version": "v-test"}}
+    monkeypatch.setattr("app.services.imports.execution_config.current_config", snapshot)
 
-    reparse = await client.post(f"/api/v1/imports/{parent_id}/reprocess", json={"mode": "reparse"})
+    rejected = await client.post(f"/api/v1/imports/{parent_id}/reprocess", json={"mode": "reparse"})
+    assert rejected.status_code == 400 and "current" in rejected.text
+    assert calls == []
+    reparse = await client.post(f"/api/v1/imports/{parent_id}/reprocess", json={"mode": "reparse", "configuration_mode": "current"})
     await db_session.execute(update(ImportJob).where(ImportJob.id == reparse.json()["id"]).values(status=ImportJobStatus.failed))
     await db_session.commit()
-    resplit = await client.post(f"/api/v1/imports/{parent_id}/reprocess", json={"mode": "resplit", "source_job_id": str(parent_id)})
-    invalid = await client.post(f"/api/v1/imports/{parent_id}/reprocess", json={"mode": "resplit", "markdown_artifact_id": str(uuid.uuid4())})
+    resplit = await client.post(f"/api/v1/imports/{parent_id}/reprocess", json={"mode": "resplit", "configuration_mode": "current", "source_job_id": str(parent_id)})
+    invalid = await client.post(f"/api/v1/imports/{parent_id}/reprocess", json={"mode": "resplit", "configuration_mode": "current", "markdown_artifact_id": str(uuid.uuid4())})
 
     assert reparse.status_code == 202
     assert reparse.json()["stage"] == "mineru"
@@ -136,16 +139,16 @@ async def test_admin_reprocess_validates_real_artifacts_and_dispatches_after_com
         )
     ).all()
     assert {(item.artifact_type, item.artifact_version) for item in reparse_artifacts} == {
-        ("standard_pdf", "1")
+        ("standard_pdf", "2")
     }
     assert {(item.artifact_type, item.artifact_version) for item in resplit_artifacts} == {
-        ("mineru_markdown", "1"),
-        ("mineru_content_list", "1"),
-        ("mineru_raw_json", "1:raw"),
+        ("mineru_markdown", "mineru-v2"),
+        ("mineru_content_list", "mineru-v2"),
+        ("mineru_raw_json", "mineru-v2:raw"),
     }
     resplit_job = await db_session.get(ImportJob, uuid.UUID(resplit.json()["id"]))
     assert resplit_job.stage_states["mineru"]["status"] == "succeeded"
-    assert resplit_job.stage_states["mineru"]["artifact_version"] == "1"
+    assert resplit_job.stage_states["mineru"]["artifact_version"] == "mineru-v2"
 
 
 async def test_non_admin_cannot_control_admin_reprocess_job(client, db_session):

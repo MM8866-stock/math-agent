@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime, timezone
-from unittest.mock import AsyncMock, create_autospec
+from unittest.mock import create_autospec
 
 from cryptography.fernet import Fernet
 import pytest
+import pytest_asyncio
 from sqlalchemy import delete, func, select
 
 from app.api.dependencies import Identity, UserRole
@@ -48,12 +49,15 @@ from app.utils.errors import BusinessError, http_status_for
 USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 
 
-@pytest.fixture(autouse=True)
-def model_secret_key(monkeypatch, clean_business_tables):
-    """为每个测试注入随机 MODEL_SECRET_ENCRYPTION_KEY，供密钥加解密用例使用。"""
+@pytest_asyncio.fixture(autouse=True)
+async def model_secret_key(monkeypatch, clean_business_tables):
+    """独立配置冻结需同时具备切题与向量模型；使用本地假凭证。"""
     monkeypatch.setattr(settings, "MODEL_SECRET_ENCRYPTION_KEY", Fernet.generate_key().decode())
-    from app.services.imports import submission
-    monkeypatch.setattr(submission, "require_active_split_model", AsyncMock())
+    from tests.test_execution_config import seed_chat
+    from tests.conftest import TestSessionLocal
+    async with TestSessionLocal() as db:
+        await seed_chat(db)
+        await db.commit()
 
 
 @pytest.mark.asyncio
@@ -109,9 +113,9 @@ async def test_freezing_rejects_quarantined_namespace_with_stable_error(db_sessi
 
 
 @pytest.mark.asyncio
-async def test_zjw_job_freezes_embedding_only_at_execution(db_session):
+async def test_zjw_job_uses_embedding_frozen_at_batch_creation(db_session):
     binding = await _seed_active_binding(db_session, version="embedding-v1")
-    batch = ImportBatch(created_by=USER_ID, source="zjw", input_payload={})
+    batch = ImportBatch(created_by=USER_ID, source="zjw", input_payload={"embedding_binding_snapshot": await freeze_embedding_binding_snapshot(db_session)})
     db_session.add(batch)
     await db_session.flush()
 
@@ -309,6 +313,8 @@ async def test_provider_write_rewraps_historical_snapshot_revisions(
     monkeypatch.setattr(settings, "MODEL_SECRET_ENCRYPTION_KEY", current_key)
     monkeypatch.setattr(settings, "MODEL_SECRET_PREVIOUS_ENCRYPTION_KEYS", [previous_key])
     binding = await _seed_active_binding(db_session, version="embedding-v1")
+    from tests.test_execution_config import seed_chat
+    await seed_chat(db_session)
     identity = Identity(user_id=USER_ID, role=UserRole.admin)
     created = await persist_local_pdf_submission(
         db_session,
@@ -379,6 +385,8 @@ async def test_replacing_previous_key_keeps_new_provider_key_and_rewraps_history
     monkeypatch.setattr(settings, "MODEL_SECRET_ENCRYPTION_KEY", current_key)
     monkeypatch.setattr(settings, "MODEL_SECRET_PREVIOUS_ENCRYPTION_KEYS", [previous_key])
     binding = await _seed_active_binding(db_session, version="embedding-v1")
+    from tests.test_execution_config import seed_chat
+    await seed_chat(db_session)
     identity = Identity(user_id=USER_ID, role=UserRole.admin)
     created = await persist_local_pdf_submission(
         db_session,

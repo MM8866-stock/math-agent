@@ -49,6 +49,7 @@ from app.models.question_metadata import (
     QuestionMetadataRun,
 )
 from app.models.review_policy import ReviewPolicy
+from app.models.process_policy import ProcessPolicy
 
 __all__ = [
     "AuditEvent",
@@ -105,4 +106,5 @@ __all__ = [
     "QuestionQuality",
     "QuestionType",
     "ReviewPolicy",
+    "ProcessPolicy",
 ]

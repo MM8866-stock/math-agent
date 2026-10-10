@@ -247,6 +247,7 @@ def seed_region_job(session: Session, storage_root: Path) -> dict:
         api_base_url=provider.api_base_url,
         api_key_ciphertext=provider.api_key_ciphertext,
         api_key_mask=provider.api_key_mask,
+        model_configs=[{"id": f"test/{purpose}", "supports_images": True, "supports_chat": True, "max_output_tokens": 32768} for purpose in (LAYOUT_PURPOSE, VISION_PURPOSE)],
         created_by=USER_ID,
     )
     session.add(revision)
@@ -323,6 +324,9 @@ def seed_region_job(session: Session, storage_root: Path) -> dict:
         current_stage=ImportJobStage.mineru,
         stage_states={"preparing_pdf": {"status": "succeeded"}},
         stage_inputs={
+            "review_policy_snapshot": {"version": 1, "auto_approve_enabled": True,
+                "auto_approve_min_confidence": 0.99, "provisional_min_confidence": 0.8,
+                "random_sample_rate": 0, "similar_candidate_threshold": 0.9, "auto_duplicate_threshold": 0.98},
             "pipeline_version": "mineru-region-v1",
             "recognition_mode": "vision_llm",
             "review_policy": "two-human-gates-v1",

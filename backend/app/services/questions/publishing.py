@@ -258,7 +258,7 @@ def _require_system_approval(job, candidate, kind: str, approval: dict) -> None:
     evidence = candidate.split_evidence or {}
     if approval_blockers(candidate) or evidence.get("problems"):
         raise PublishingError("candidate requires manual review")
-    if route_quality(candidate, ReviewPolicySnapshot.from_state(policy)).kind not in {"active", "provisional"}:
+    if route_quality(candidate, ReviewPolicySnapshot.from_state(policy)).kind != "active":
         raise PublishingError("candidate requires manual quality review")
     if approval.get("content_hash") != content_hash_of(candidate):
         raise PublishingError("system approval does not match current content")

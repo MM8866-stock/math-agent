@@ -46,9 +46,10 @@ USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 @pytest.fixture(autouse=True)
 def isolated_split_model(monkeypatch):
     """只替换外部模型边界；未显式配置结果的测试不允许意外调用模型。"""
-    monkeypatch.setattr(
-        split_stage, "load_active_split_model", lambda _db: SimpleNamespace(timeout_seconds=1)
-    )
+    def frozen_model(_db, snapshot, *, images):
+        assert snapshot == {"test_frozen_model": "split-v1"} and images is False
+        return SimpleNamespace(timeout_seconds=1)
+    monkeypatch.setattr("app.services.imports.recognition.load_frozen_model", frozen_model)
 
     def unexpected_model_call(*_args, **_kwargs):
         pytest.fail("测试必须显式提供模型分块结果，禁止真实模型调用")
@@ -816,7 +817,7 @@ def _create_ready_job(
                 "quality": mineru_quality or {"covered_pages": [1, 2], "pdf_pages": 2},
             }
         },
-        stage_inputs={},
+        stage_inputs={"split_binding": {"test_frozen_model": "split-v1"}},
         stage_outputs={},
     )
     session.add(job)
@@ -885,3 +886,25 @@ def _add_artifact(
     session.add(artifact)
     session.flush()
     return artifact
+
+
+@pytest.mark.parametrize("missing", [True, False])
+def test_split_never_resolves_current_config_for_missing_or_disabled_snapshot(sync_session_factory, tmp_path, monkeypatch, missing):
+    from app.utils.errors import BusinessError, ErrorCode
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    def unavailable(*_args, **_kwargs):
+        raise BusinessError(ErrorCode.MODEL_NOT_CONFIGURED, "冻结模型停用，请显式选择 current 重新处理")
+    monkeypatch.setattr("app.services.imports.recognition.load_frozen_model", unavailable)
+    with sync_session_factory() as session:
+        job_id = _create_ready_job(session, settings.STORAGE_ROOT, "1. test", [])
+        job = session.get(ImportJob, job_id)
+        if missing:
+            job.stage_inputs = {}
+            session.commit()
+        with pytest.raises(ImportStageError) as raised:
+            run_split(session, job_id)
+        assert raised.value.code == ("SPLIT_CONFIG_MISSING" if missing else "SPLIT_CONFIG_UNAVAILABLE")
+        assert raised.value.retryable is False
+        session.refresh(job)
+        assert job.status is ImportJobStatus.failed
+        assert session.scalar(select(func.count()).select_from(QuestionCandidate).where(QuestionCandidate.import_job_id == job_id)) == 0

@@ -18,9 +18,6 @@ from app.models import (
     Paper,
 )
 from app.services.audit import append_audit_event
-from app.services.imports.embedding_snapshot import (
-    freeze_embedding_binding_snapshot_sync,
-)
 from app.services.imports.recognition import PIPELINE_ZJW_QUESTION, pipeline_version
 from app.services.imports.submission import (
     build_zjw_stage_inputs,
@@ -109,7 +106,9 @@ def advance_batch(session, batch_id: uuid.UUID) -> uuid.UUID | None:
         return None
     payload = batch.input_payload or {}
     try:
-        snapshot = freeze_embedding_binding_snapshot_sync(session)
+        snapshot = payload.get("embedding_binding_snapshot")
+        if not isinstance(snapshot, dict):
+            raise BusinessError(ErrorCode.VALIDATION_ERROR, "批次缺少冻结向量配置，请显式创建当前配置的新批次")
         stage_inputs = build_zjw_stage_inputs(
             payload,
             paper=item,

@@ -546,6 +546,8 @@ def _layout_binding(session, *, supports_images: bool) -> ModelBinding:
     parameters = {"timeout_seconds": 30, "supports_images": supports_images}
     if binding is not None:
         binding.parameters = parameters
+        revision = session.get(ModelProviderRevision, binding.provider_revision_id)
+        revision.model_configs = [{"id": binding.model_name, "supports_images": supports_images}]
         session.flush()
         return binding
     provider = ModelProvider(
@@ -568,6 +570,7 @@ def _layout_binding(session, *, supports_images: bool) -> ModelBinding:
         api_base_url=provider.api_base_url,
         api_key_ciphertext=provider.api_key_ciphertext,
         api_key_mask=provider.api_key_mask,
+        model_configs=[{"id": "test/layout-model", "supports_images": supports_images}],
         created_by=USER_ID,
     )
     session.add(revision)
@@ -615,6 +618,7 @@ def test_image_capability_gate_reads_the_discovery_record(sessions):
             api_base_url=provider.api_base_url,
             api_key_ciphertext=provider.api_key_ciphertext,
             api_key_mask=provider.api_key_mask,
+            model_configs=[{"id": "gate/vision-model", "supports_images": True}],
             created_by=USER_ID,
         )
         session.add(revision)
@@ -646,7 +650,7 @@ def test_image_capability_gate_reads_the_discovery_record(sessions):
         record.supports_images = False
         session.flush()
         allowed, reason = frozen_binding_images_ok(session, snapshot)
-        assert allowed is False and reason is not None and "图片" in reason
+        assert allowed is True and reason is None  # Mutable discovery cannot change the frozen revision.
 
 
 def test_block_labels_become_regions_with_computed_geometry():

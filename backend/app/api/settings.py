@@ -10,6 +10,8 @@ from pydantic import BaseModel, ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.schemas.process_policy import ProcessPolicyDto, ProcessPolicyPatch
+from app.services.settings.process_policies import current_policy, list_policies, patch_policy, to_dto
 from app.api.dependencies import Identity, require_admin
 from app.clients.split_constants import (
     CHAT_CHANNEL_PURPOSES,
@@ -775,3 +777,20 @@ async def get_model_usage_task(
     return await get_usage_task_detail(
         db, task_id=task_id, include_tests=include_tests
     )
+
+
+
+
+@router.get("/process-policies", response_model=list[ProcessPolicyDto])
+async def get_process_policies(db: AsyncSession = Depends(get_async_session), actor: Identity = Depends(require_admin)):
+    return await list_policies(db)
+
+
+@router.get("/process-policies/{purpose}", response_model=ProcessPolicyDto)
+async def get_process_policy(purpose: str, db: AsyncSession = Depends(get_async_session), actor: Identity = Depends(require_admin)):
+    return to_dto(await current_policy(db, purpose))
+
+
+@router.patch("/process-policies/{purpose}", response_model=ProcessPolicyDto)
+async def patch_process_policy(purpose: str, body: ProcessPolicyPatch, db: AsyncSession = Depends(get_async_session), actor: Identity = Depends(require_admin)):
+    return await patch_policy(db, purpose, body, actor)

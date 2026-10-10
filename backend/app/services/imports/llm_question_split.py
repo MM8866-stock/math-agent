@@ -177,13 +177,12 @@ def load_active_split_model(db: Session) -> SplitModelCall:
     api_key = _decrypt_text(revision.api_key_ciphertext)
     if not api_key.strip():
         raise _unavailable("切题模型凭证不可用")
-    parameters = binding.parameters if isinstance(binding.parameters, dict) else {}
-    output_tokens = _bounded_int(
-        parameters.get("max_output_tokens"), default=4096, low=256, high=32768
-    )
-    # 推理模型会先消耗输出预算。4096 在真实试卷上会被思考用完，上游只返回空正文。
-    if parameters.get("supports_reasoning") is True:
-        output_tokens = 32768
+    from app.services.settings.process_policies import current_policy_sync
+    from app.services.settings.model_capabilities import revision_capabilities, check_output_budget
+    policy = current_policy_sync(db, QUESTION_SPLIT_PURPOSE)
+    parameters = {**policy.parameters, "api_path": (binding.parameters or {}).get("api_path", "/chat/completions")}
+    check_output_budget(parameters, revision_capabilities(revision, binding.model_name))
+    output_tokens = parameters["max_output_tokens"]
     return SplitModelCall(
         binding_id=binding.id,
         config_version=binding.config_version,
