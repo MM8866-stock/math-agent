@@ -173,7 +173,7 @@ describe('新版整卷 MinerU 入口', () => {
     expect(payloads[0]).toContain('name="file"; filename=')
   })
 
-  it('重新处理默认省略 pipeline_version，显式选择新版才重新冻结', async () => {
+  it('重新处理默认沿用原配置，显式新版不隐式改变参数来源', async () => {
     serveOptions()
     const payloads: unknown[] = []
     server.use(http.post(`${BASE}/imports/parent/reprocess`, async ({ request }) => {
@@ -182,14 +182,16 @@ describe('新版整卷 MinerU 入口', () => {
     }))
     const user = userEvent.setup()
     const view = render(<ReprocessDialog jobId="parent" mode="reparse" onClose={vi.fn()} onSubmitted={vi.fn()} />)
+    await waitFor(() => expect(screen.getByRole('button', { name: '确认重新解析' })).toBeEnabled())
     await user.click(screen.getByRole('button', { name: '确认重新解析' }))
-    await waitFor(() => expect(payloads).toEqual([{ mode: 'reparse' }]))
+    await waitFor(() => expect(payloads).toEqual([{ mode: 'reparse', configuration_mode: 'inherit' }]))
     view.unmount()
     render(<ReprocessDialog jobId="parent" mode="reparse" onClose={vi.fn()} onSubmitted={vi.fn()} />)
     await waitFor(() => expect(screen.getByRole('radio', { name: /新版整卷 MinerU 双审核/ })).toBeEnabled())
     await user.click(screen.getByRole('radio', { name: /新版整卷 MinerU 双审核/ }))
+    await waitFor(() => expect(screen.getByRole('button', { name: '确认重新解析' })).toBeEnabled())
     await user.click(screen.getByRole('button', { name: '确认重新解析' }))
-    await waitFor(() => expect(payloads[1]).toEqual({ mode: 'reparse', recognition_mode: 'mineru_llm', pipeline_version: 'mineru-region-v1' }))
+    await waitFor(() => expect(payloads[1]).toEqual({ mode: 'reparse', configuration_mode: 'inherit', recognition_mode: 'mineru_llm', pipeline_version: 'mineru-region-v1' }))
   })
 
   it('导入中心的实际重新解析按钮接到新版选择，而非旧的直接请求', async () => {
@@ -209,8 +211,9 @@ describe('新版整卷 MinerU 入口', () => {
     await user.click(await screen.findByRole('button', { name: '重新解析' }))
     await waitFor(() => expect(screen.getByRole('radio', { name: /新版整卷 MinerU 双审核/ })).toBeEnabled())
     await user.click(screen.getByRole('radio', { name: /新版整卷 MinerU 双审核/ }))
+    await waitFor(() => expect(screen.getByRole('button', { name: '确认重新解析' })).toBeEnabled())
     await user.click(screen.getByRole('button', { name: '确认重新解析' }))
-    await waitFor(() => expect(payloads).toEqual([{ mode: 'reparse', recognition_mode: 'mineru_llm', pipeline_version: 'mineru-region-v1' }]))
+    await waitFor(() => expect(payloads).toEqual([{ mode: 'reparse', configuration_mode: 'inherit', recognition_mode: 'mineru_llm', pipeline_version: 'mineru-region-v1' }]))
     expect(await screen.findByText('已创建重新解析任务。')).toBeInTheDocument()
   })
 

@@ -99,10 +99,12 @@ export interface ImportListParams {
 /** 重新处理导入任务的请求体：选择重新解析或重新切题。 */
 export interface ReprocessImportRequest {
   mode: 'reparse' | 'resplit' | string
+  /** 参数来源与流程/识别模式独立；省略时后端沿用原配置。 */
+  configuration_mode?: 'inherit' | 'current'
   source_job_id?: UUID
   markdown_artifact_id?: UUID
   pipeline_version?: 'mineru-region-v1'
-  /** 显式新版采用整卷复用与文本结构化；不指定版本时不覆盖父快照。 */
+  /** 显式选择处理流程，不隐式切换参数来源。 */
   recognition_mode?: 'vision_llm' | 'mineru_llm'
 }
 
@@ -1089,4 +1091,21 @@ export interface ProcessPolicyDto {
 export interface ProcessPolicyUpdateDto {
   version: number
   parameters: Record<string, number | string>
+}
+
+/** 后端白名单脱敏投影；历史缺失项不得用当前设置补造。 */
+export interface ExecutionConfigSummary {
+  schema: 'execution-config-v1'
+  complete: boolean
+  source: 'recorded' | 'legacy'
+  values: Array<{ key: string; label: string; value: string; source: string }>
+  warnings: string[]
+}
+
+export interface ReprocessConfigDto {
+  original: ExecutionConfigSummary
+  current: ExecutionConfigSummary | null
+  current_error: string | null
+  can_inherit: boolean
+  inherit_reason: string | null
 }

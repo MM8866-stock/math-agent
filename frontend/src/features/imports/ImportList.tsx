@@ -13,6 +13,7 @@ import { importStatusView, questionReviewLabel, questionReviewPending, stageFail
 import type { StatusTone } from '@/lib/view-models/status'
 import { ImportActions, type ImportAction } from './ImportActions'
 import { JobTimeline } from './JobTimeline'
+import { ImportExecutionConfig } from './ExecutionConfig'
 
 
 interface ImportListProps {
@@ -262,6 +263,7 @@ function ImportRow({
                   />
                 </div>
                 <JobTimeline job={detail} />
+                <ImportExecutionConfig key={detail.id} jobId={detail.id} />
                 {detail.error_code ? (
                   <div className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700">
                     {stageFailureMessage(detail) || '当前阶段处理失败，请查看审计记录或重试失败阶段。'}

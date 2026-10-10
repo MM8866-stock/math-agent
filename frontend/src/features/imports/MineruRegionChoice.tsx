@@ -37,7 +37,7 @@ export function MineruRegionChoice({ option, selected, onChange, disabled = fals
       <legend className="px-1 text-sm font-semibold text-slate-900">导入流程</legend>
       <label className="flex items-center gap-2 text-sm">
         <input type="radio" name={group} checked={!selected} onChange={() => onChange(false)} />
-        {reprocess ? '沿用父任务处理约定（默认）' : '旧流程（默认）'}
+        {reprocess ? '沿用父任务流程（默认，仅流程选择）' : '旧流程（默认）'}
       </label>
       <label className="flex items-center gap-2 text-sm">
         <input type="radio" name={group} checked={selected} disabled={disabled || !available} onChange={() => onChange(true)} />
@@ -50,7 +50,7 @@ export function MineruRegionChoice({ option, selected, onChange, disabled = fals
         ? '双审核指两次人工审核，不能自动批准。无法可靠复用的题自动单题 MinerU 重解析一次，仍失败转人工；裁漏内容须退回裁剪。'
         : '有异常的题目仍进入人工审核，模型一致或复核完成不会自动批准或发布。'}</p>
       {!available ? <p className="text-xs text-amber-800">{option?.reason || '新版入口尚未就绪或未提供可用配置。'}</p> : null}
-      {reprocess ? <p className="text-xs text-slate-500">默认沿用父任务冻结快照，不改变历史任务。显式选择新版才冻结复用策略及当前文本模型，并重新解析整卷。</p> : null}
+      {reprocess ? <p className="text-xs text-slate-500">流程选择不决定参数来源；请在下方单独选择沿用原配置或使用当前配置。选择整卷 MinerU 会重新解析整卷，仍须两次人工审核，不会直接发布。</p> : null}
     </fieldset>
   )
 }

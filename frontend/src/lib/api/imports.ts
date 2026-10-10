@@ -6,6 +6,8 @@
 import { api, definedParams } from './client'
 import type {
   DeletionSummaryDto,
+  ExecutionConfigSummary,
+  ReprocessConfigDto,
   FileImportDto,
   ImportJobDto,
   ImportListParams,
@@ -32,6 +34,18 @@ export async function listImports(params: ImportListParams = {}) {
 /** 获取单个导入任务详情。 */
 export async function getImport(jobId: string) {
   const { data } = await api.get<ImportJobDto>(`/imports/${jobId}`)
+  return data
+}
+
+/** 仅返回脱敏的实际执行配置，不读取原始快照/凭据/正文。 */
+export async function getImportExecutionConfig(jobId: string) {
+  const { data } = await api.get<ExecutionConfigSummary>(`/imports/${jobId}/execution-config`)
+  return data
+}
+
+/** 当前目标流程的只读重处理预览；失败时调用方必须禁止提交。 */
+export async function getReprocessConfig(jobId: string, params: Pick<ReprocessImportRequest, 'mode' | 'pipeline_version'>) {
+  const { data } = await api.get<ReprocessConfigDto>(`/imports/${jobId}/reprocess-config`, { params: definedParams(params) })
   return data
 }
 
