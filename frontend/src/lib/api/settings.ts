@@ -27,6 +27,8 @@ import type {
   ModelUsageTaskPageDto,
   ModelUsageWindow,
   ReviewPolicyDto,
+  ProcessPolicyDto,
+  ProcessPolicyUpdateDto,
 } from './types'
 
 // 模型发现是同步请求，后端预算已放宽到 60 秒；前端要留出余量，
@@ -322,5 +324,22 @@ export async function updateModelPrice(
     `/settings/model-prices/${providerModelId}`,
     payload,
   )
+  return data
+}
+
+/** 只读独立流程设置，不测试或启用模型。 */
+export async function getProcessPolicies() {
+  const { data } = await api.get<ProcessPolicyDto[]>('/settings/process-policies')
+  return data
+}
+
+export async function getProcessPolicy(purpose: ChatBindingPurpose) {
+  const { data } = await api.get<ProcessPolicyDto>(`/settings/process-policies/${purpose}`)
+  return data
+}
+
+/** 只提交用户声明修改的字段，409 由表单显式处理，不自动覆盖。 */
+export async function updateProcessPolicy(purpose: ChatBindingPurpose, payload: ProcessPolicyUpdateDto) {
+  const { data } = await api.patch<ProcessPolicyDto>(`/settings/process-policies/${purpose}`, payload)
   return data
 }

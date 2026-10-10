@@ -1074,3 +1074,19 @@ export interface ModelPriceResultDto {
   price_updated_at: ISODateTime | null
   backfilled: number
 }
+
+/** 用途独立的流程预算；与模型绑定版本无关，保存采用部分更新。 */
+export interface ProcessPolicyDto {
+  purpose: string
+  version: number
+  parameters: Record<string, number | string>
+  editable_fields: string[]
+  fixed_parameters: Record<string, number | string>
+  initialization_source: string
+  created_at: string
+}
+
+export interface ProcessPolicyUpdateDto {
+  version: number
+  parameters: Record<string, number | string>
+}

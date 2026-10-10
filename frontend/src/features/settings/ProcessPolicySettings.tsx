@@ -1,0 +1,136 @@
+'use client'
+
+import { useEffect, useRef, useState } from 'react'
+import { isAxiosError } from 'axios'
+import { ConfirmDialog } from '@/components/ConfirmDialog'
+import { getProcessPolicy, updateProcessPolicy, type ChatBindingPurpose, type ProcessPolicyDto } from '@/lib/api'
+import { toErrorView } from '@/lib/view-models/errors'
+
+const FIELDS: Record<string, { label: string; min?: number; max?: number; step?: number }> = {
+  max_input_chars: { label: '输入字符预算（非 token）', min: 1000, max: 200000, step: 1 },
+  timeout_seconds: { label: '单次调用超时（秒）', min: 5, max: 600, step: 1 },
+  max_output_tokens: { label: '输出预算（token）', min: 256, max: 32768, step: 1 },
+  temperature: { label: '温度', min: 0, max: 2, step: 0.01 },
+  top_p: { label: 'Top P', min: 0, max: 1, step: 0.01 },
+  max_attempts: { label: '单次传输尝试上限', step: 1 },
+  response_format: { label: '结构化响应格式' },
+  prompt_version: { label: '提示词版本' },
+}
+
+/** 生命周期仅属于用途：模型列表刷新、启用或恢复继承均不重置此处草稿。 */
+export function ProcessPolicySettings({ purpose, title }: { purpose: ChatBindingPurpose; title: string }) {
+  const [policy, setPolicy] = useState<ProcessPolicyDto | null>(null)
+  const [draft, setDraft] = useState<Record<string, string>>({})
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
+  const [conflict, setConflict] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [message, setMessage] = useState<string | null>(null)
+  const [reload, setReload] = useState(0)
+  const [discardOpen, setDiscardOpen] = useState(false)
+  const mounted = useRef(false)
+  const savingRef = useRef(false)
+
+  useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
+
+  useEffect(() => {
+    let cancelled = false
+    getProcessPolicy(purpose).then((next) => {
+      if (cancelled) return
+      setPolicy(next)
+      setDraft({})
+      setConflict(false)
+      setError(null)
+    }).catch((cause) => {
+      if (!cancelled) setError(`读取流程设置失败：${toErrorView(cause).message}`)
+    }).finally(() => { if (!cancelled) setLoading(false) })
+    return () => { cancelled = true }
+  }, [purpose, reload])
+
+  // 服务端声明可调字段是权威，固定字段即使误出现在 editable_fields 也不提交。
+  const editable = policy?.editable_fields.filter((key) => !(key in policy.fixed_parameters) && key in policy.parameters) || []
+  const changed = editable.filter((key) => key in draft && draft[key] !== String(policy?.parameters[key]))
+  const dirty = changed.length > 0
+  const reloadPolicy = () => {
+    setDiscardOpen(false)
+    setPolicy(null)
+    setLoading(true)
+    setError(null)
+    setMessage(null)
+    setReload((value) => value + 1)
+  }
+  const save = async () => {
+    if (!policy || !dirty || loading || conflict || savingRef.current) return
+    const parameters: Record<string, number | string> = {}
+    for (const key of changed) {
+      const raw = draft[key]
+      const numeric = typeof policy.parameters[key] === 'number'
+      const value = numeric ? Number(raw) : raw
+      const bounds = FIELDS[key]
+      if (numeric && (!raw.trim() || !Number.isFinite(value) || (bounds?.min !== undefined && Number(value) < bounds.min) || (bounds?.max !== undefined && Number(value) > bounds.max) || (bounds?.step === 1 && !Number.isInteger(value)))) {
+        setError(`${bounds?.label || key}的值无效，请检查范围。`)
+        return
+      }
+      parameters[key] = value
+    }
+    savingRef.current = true
+    setSaving(true)
+    setError(null)
+    setMessage(null)
+    try {
+      const saved = await updateProcessPolicy(purpose, { version: policy.version, parameters })
+      if (!mounted.current) return
+      setPolicy(saved)
+      setDraft({})
+      setMessage('已保存流程设置，仅影响之后新建的任务；已有任务和普通重试保持原配置。')
+    } catch (cause) {
+      if (!mounted.current) return
+      const view = toErrorView(cause)
+      const hasConflict = view.conflict || (isAxiosError(cause) && cause.response?.status === 409)
+      setConflict(hasConflict)
+      setError(hasConflict
+        ? '流程设置已被其他管理员更新，当前编辑已保留；不会自动覆盖。请记录修改后重新读取最新版本再编辑。'
+        : view.message)
+    } finally {
+      savingRef.current = false
+      if (mounted.current) setSaving(false)
+    }
+  }
+
+  return <section aria-label={`${title}流程设置`} className="space-y-3 rounded-xl border border-slate-200 bg-white p-4">
+    <h3 className="font-semibold text-slate-950">流程设置</h3>
+    <p className="text-xs text-slate-600">与模型选择独立，切换或继承模型不改变这些值。只影响之后新建的任务，不改变排队中、执行中任务或普通重试。</p>
+    <p className="text-xs text-slate-500">输入按字符计数，不保证供应商 token 上下文容量；输出为请求预算，不是模型能力上限。超出能力将明确拒绝，不自动调整。</p>
+    {loading ? <p role="status">正在读取流程设置…</p> : null}
+    {error ? <p role="alert" className="text-sm text-red-700">{error}</p> : null}
+    {message ? <p role="status" className="text-sm text-emerald-800">{message}</p> : null}
+    {policy ? <>
+      <p className="text-xs text-slate-500">流程版本 {policy.version} · 初始化来源：{policy.initialization_source} · 版本创建时间：{policy.created_at}</p>
+      <div className="grid gap-3 sm:grid-cols-3">
+        {editable.map((key) => {
+          const field = FIELDS[key]
+          return <label key={key} className="grid gap-1 text-sm text-slate-700">{field?.label || key}
+            <input aria-label={field?.label || key} type={typeof policy.parameters[key] === 'number' ? 'number' : 'text'} min={field?.min} max={field?.max} step={field?.step || 'any'}
+              value={draft[key] ?? String(policy.parameters[key])} disabled={loading || saving}
+              onChange={(event) => { setDraft((current) => ({ ...current, [key]: event.target.value })); setMessage(null) }}
+              className="w-full rounded-lg border border-slate-300 px-3 py-2" />
+          </label>
+        })}
+      </div>
+      <div className="rounded-lg bg-slate-50 p-3 text-xs text-slate-600">
+        <h4 className="font-medium">执行约束（只读）</h4>
+        <dl>{Object.entries({ ...Object.fromEntries(Object.entries(policy.parameters).filter(([key]) => !editable.includes(key))), ...policy.fixed_parameters }).map(([key, value]) =>
+          <div key={key} className="mt-1 flex flex-wrap gap-2"><dt>{FIELDS[key]?.label || key}（{key}）</dt><dd>{String(value)}</dd></div>,
+        )}</dl>
+        <p className="mt-2">JSON 与提示词约束用于可靠解析；传输尝试上限只约束单次传输，不代表整任务仅调用一次。阶段操作预算另行记录在任务实际执行配置中。</p>
+      </div>
+      {dirty ? <p role="status" className="text-xs text-amber-800">有未保存修改</p> : null}
+      <button type="button" disabled={!dirty || saving || loading || conflict} onClick={() => void save()} className="rounded-lg bg-slate-950 px-3 py-2 text-sm text-white disabled:opacity-50">{saving ? '保存中' : '保存流程设置'}</button>
+    </> : null}
+    <button type="button" disabled={saving || loading} onClick={() => dirty ? setDiscardOpen(true) : reloadPolicy()} className="ml-2 rounded-lg border px-3 py-2 text-sm disabled:opacity-50">重新读取</button>
+    <ConfirmDialog open={discardOpen} title="放弃本地流程设置修改？" description="重新读取会用最新已保存版本替换本地草稿，不会保存当前编辑。" confirmLabel="放弃修改并重新读取" onCancel={() => setDiscardOpen(false)} onConfirm={reloadPolicy} />
+  </section>
+}

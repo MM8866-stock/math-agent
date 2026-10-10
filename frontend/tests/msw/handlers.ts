@@ -32,6 +32,9 @@ const recognitionOptions = {
 }
 
 export const handlers: RequestHandler[] = [
+  http.get('http://localhost:3000/api/v1/settings/process-policies/:purpose', ({ params }) =>
+    HttpResponse.json({ purpose: params.purpose, version: 1, parameters: { max_input_chars: 200000, timeout_seconds: 600, max_output_tokens: 32768 }, editable_fields: ['max_input_chars', 'timeout_seconds', 'max_output_tokens'], fixed_parameters: { response_format: 'json_object', max_attempts: 1 }, initialization_source: 'test-fixture', created_at: '2026-10-10T00:00:00Z' }),
+  ),
   http.get('http://localhost:3000/api/v1/imports/recognition-options', () =>
     HttpResponse.json(recognitionOptions),
   ),

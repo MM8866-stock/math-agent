@@ -24,6 +24,7 @@ import {
 } from '@/lib/api'
 import { toErrorView } from '@/lib/view-models/errors'
 import { toBindingStatusView } from '@/lib/view-models/settings'
+import { ProcessPolicySettings } from './ProcessPolicySettings'
 
 type ConfirmAction =
   | { kind: 'inherit'; binding: ModelBindingDto }
@@ -318,6 +319,8 @@ export function ChatBindingPanel({
           </div>
         </section>
       ) : null}
+
+      <ProcessPolicySettings key={purpose} purpose={purpose} title={copy.noun} />
 
       <ConfirmDialog
         open={confirmation !== null}

@@ -55,7 +55,7 @@ export function ReviewPolicySettings({ user }: { user?: CurrentUser }) {
     setMessage(null)
     try {
       setPolicy(await updateReviewPolicy(policy))
-      setMessage('审核策略已保存，仅影响后续任务。')
+      setMessage('审核策略已保存，仅影响之后新建的任务；已有任务和普通重试保持原策略。')
     } catch (saveError) {
       const view = toErrorView(saveError)
       if (view.conflict) {
@@ -89,6 +89,7 @@ export function ReviewPolicySettings({ user }: { user?: CurrentUser }) {
   return (
     <section className="rounded-xl border border-slate-200 bg-white p-5">
       <div><h2 className="text-xl font-semibold text-slate-950">审核策略</h2><p className="mt-1 text-sm text-slate-600">硬质量门禁不可配置；答案和解析缺失不作为门禁。</p></div>
+      <p className="mt-2 text-sm text-slate-600">审核与正式去重阈值在任务创建时冻结，仅影响之后新建的任务，不改变排队中或执行中任务。试算使用当前阈值；结构一致、答案冲突和人工审核门禁仍然有效。新版双审核始终需要两次人工确认。</p>
       {error ? <p role="alert" className="mt-4 rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p> : null}
       {message ? <p className="mt-4 rounded-lg bg-emerald-50 p-3 text-sm text-emerald-800">{message}</p> : null}
       <div className="mt-5 grid gap-4 md:grid-cols-2">
