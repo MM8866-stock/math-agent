@@ -200,6 +200,7 @@ describe('新版整卷 MinerU 入口', () => {
     server.use(
       http.get(`${BASE}/imports`, () => HttpResponse.json({ items: [job], page: 1, page_size: 20, total: 1 })),
       http.get(`${BASE}/imports/parent`, () => HttpResponse.json(job)),
+      http.get(`${BASE}/imports/parent/execution-config`, () => HttpResponse.json({ schema: 'execution-config-v1', complete: false, source: 'legacy', values: [{ key: 'layout.timeout_seconds', label: '定位单次超时', value: '120 秒', source: '历史任务快照' }], warnings: ['原审核配置未记录'] })),
       http.post(`${BASE}/imports/parent/reprocess`, async ({ request }) => {
         payloads.push(await request.json())
         return HttpResponse.json({ ...job, id: 'child' })
@@ -208,6 +209,9 @@ describe('新版整卷 MinerU 入口', () => {
     const user = userEvent.setup()
     render(<ImportCenter />)
     await user.click(await screen.findByRole('button', { name: /测试试卷/ }))
+    await user.click(await screen.findByRole('button', { name: '实际执行配置' }))
+    expect(await screen.findByText('120 秒')).toBeVisible()
+    expect(screen.getByText('原审核配置未记录')).toBeVisible()
     await user.click(await screen.findByRole('button', { name: '重新解析' }))
     await waitFor(() => expect(screen.getByRole('radio', { name: /新版整卷 MinerU 双审核/ })).toBeEnabled())
     await user.click(screen.getByRole('radio', { name: /新版整卷 MinerU 双审核/ }))

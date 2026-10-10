@@ -509,3 +509,15 @@ describe('provider configuration decoupling', () => {
     expect(screen.getByRole('button', { name: '保存服务' })).toBeEnabled()
   })
 })
+
+it('saves an unchanged capability payload after a protocol round trip', async () => {
+  const original = provider({ models: [model('vision-chat', { supports_embeddings: true }), model('text-chat', { supports_images: false })] })
+  const patch = vi.fn()
+  server.use(http.patch(`${BASE}/settings/model-providers/provider-1`, async ({ request }) => { patch(await request.json()); return HttpResponse.json(original) }))
+  const user = userEvent.setup()
+  renderDialog(original)
+  await user.selectOptions(screen.getByLabelText(/接口格式/), 'responses')
+  await user.selectOptions(screen.getByLabelText(/接口格式/), 'chat_completions')
+  await user.click(screen.getByRole('button', { name: '保存服务' }))
+  await waitFor(() => expect(patch).toHaveBeenCalledWith({ version: 2, name: original.name, api_url: original.api_url, api_style: original.api_style, headers: {}, models: original.models }))
+})
