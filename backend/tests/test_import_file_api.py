@@ -8,6 +8,7 @@ from pathlib import Path
 
 import fitz
 import pytest
+import pytest_asyncio
 from fastapi import UploadFile
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import func, select
@@ -29,11 +30,23 @@ from app.models import (
     ProcessingArtifact,
 )
 from app.utils.security import create_jwt_token
+from app.services.imports.execution_config import CONFIG_KEYS, execution_summary
+from tests.test_execution_config import seed_chat
 
 
 FAKE_PDF_BYTES = b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n"
 USER_ID = "00000000-0000-0000-0000-000000000001"
 pytestmark = pytest.mark.usefixtures("active_embedding_binding")
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def configured_import_models(active_embedding_binding, db_session, monkeypatch):
+    """满足现行识别准入；保留真实上传/DB路径，不派发真实任务。"""
+    await seed_chat(db_session)
+    await db_session.commit()
+    monkeypatch.setattr(settings, "MINERU_TOKEN", "offline-test-placeholder")
+    monkeypatch.setenv("AUTH_BYPASS_FOR_TEST", "0")
+    monkeypatch.setattr(imports_api.dispatch_import_job, "delay", lambda *_: None)
 
 
 def _auth_headers(
@@ -106,7 +119,9 @@ async def test_pdf_upload_creates_complete_immutable_relationships(
 
     assert batch.source == "local_upload"
     assert str(batch.created_by) == "00000000-0000-0000-0000-000000000001"
-    assert batch.input_payload == {
+    assert execution_summary(batch.input_payload)["complete"]
+    assert execution_summary(job.stage_inputs)["complete"]
+    assert {key: value for key, value in batch.input_payload.items() if key not in CONFIG_KEYS} == {
         "original_filename": "2026徐汇期末.pdf",
         "paper_title": "2026徐汇期末",
         "subject": "math",
@@ -134,7 +149,7 @@ async def test_pdf_upload_creates_complete_immutable_relationships(
     assert artifact.file_id == file_rec.id
     assert artifact.stage is ImportJobStage.preparing_pdf
     assert artifact.artifact_type == "standard_pdf"
-    assert artifact.artifact_version == "1"
+    assert artifact.artifact_version == "2"
     assert file_rec.original_filename == "2026徐汇期末.pdf"
     assert file_rec.mime_type == "application/pdf"
     assert file_rec.size_bytes == len(content)
