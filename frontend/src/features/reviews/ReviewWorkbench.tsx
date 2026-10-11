@@ -24,7 +24,7 @@ import { evidenceProblems, reopenCropFailure, reviewTokens, sourceReviewMode } f
 import { reuseEvidence, completedReparseCandidateId } from './MineruReuseStatus'
 import { reparseCandidate } from '@/lib/api/paper-reviews'
 import { batchMaterialProblem } from './reviewMaterialGate'
-import { storedOptions } from './candidateOptions'
+import { isOptionLabel, optionBindingProblem, storedOptions, type OptionDraft } from '@/lib/question-options'
 
 import { SingleQuestionReparseDialog } from './SingleQuestionReparseDialog'
 interface BatchSnapshotItem {
@@ -508,6 +508,12 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
     const decision = reviewTokens(context.candidate)
     if (decision.kind === 'incomplete') {
       setError('材料摘要不完整，不能据此通过。')
+      return
+    }
+    // 纯图选项缺关联或配图关联到不存在的标签时阻止批准：保存可以，通过不行。
+    const optionProblem = optionBindingProblem(draft.options, draft.figures)
+    if (optionProblem) {
+      setError(optionProblem)
       return
     }
     if (decision.kind === 'confirmed' && serializeDraft(draft) !== baseline) {
@@ -1173,11 +1179,31 @@ function toDraft(candidate: CandidateDto, presentation?: ReviewPresentationDto |
   return {
     questionType: presentation?.question_type || candidate.question_type,
     stem: presentation?.stem_text || candidate.stem_text,
-    options: presentation?.options?.length ? presentation.options : storedOptions(candidate.options_json).map((option) => option.text),
+    options: draftOptions(candidate, presentation),
     answer: candidate.answer_text || '',
     solution: candidate.solution_text || '',
     figures: candidate.figures ?? [],
   }
+}
+
+/**
+ * 草稿选项的来源优先级：
+ *
+ * 1. 展示稿的结构化 option_entries：显式标签与空文本纯图选项原样保留；
+ * 2. 展示稿只有字符串数组时，与存储条目按位配对恢复标签；长度不一致时保留文本但不猜标签；
+ * 3. 展示稿为空（如纯图选项被旧展示逻辑清空）时回退到存储结构，不丢标签也不删空选项。
+ */
+function draftOptions(candidate: CandidateDto, presentation?: ReviewPresentationDto | null): OptionDraft[] {
+  const stored = storedOptions(candidate.options_json)
+  if (presentation?.option_entries?.length) {
+    return presentation.option_entries.map((entry) => ({ label: isOptionLabel(entry.label) ? entry.label : null, text: entry.text }))
+  }
+  if (presentation?.options?.length) {
+    return presentation.options.length === stored.length
+      ? presentation.options.map((text, index) => ({ label: stored[index]?.label ?? null, text }))
+      : presentation.options.map((text) => ({ label: null, text }))
+  }
+  return stored.map((option) => ({ label: option.label, text: option.text }))
 }
 
 function storedDraft(candidate: CandidateDto): CandidateDraft {
@@ -1189,14 +1215,26 @@ function serializeDraft(draft: CandidateDraft) {
 }
 
 function toPatch(draft: CandidateDraft, candidate: CandidateDto): CandidatePatchDto {
-  const options = draft.options.map((item) => item.trim()).filter(Boolean)
+  // 结构化（任一选项带标签）保留标签与空文本纯图选项；旧字符串数组形态沿用文本数组。
+  const anyLabeled = draft.options.some((option) => option.label !== null)
+  const legacyTexts = draft.options.map((option) => option.text.trim()).filter(Boolean)
+  const optionsJson: CandidatePatchDto['options_json'] = anyLabeled
+    ? {
+      options: draft.options
+        .filter((option) => option.label !== null || option.text.trim())
+        .map((option) => ({ label: option.label, text: option.text.trim() })),
+    }
+    : legacyTexts
   return {
     version: candidate.version,
     question_type: draft.questionType,
     stem_text: draft.stem,
-    options_json: options.length ? options : null,
+    options_json: draft.options.length ? (anyLabeled || legacyTexts.length ? optionsJson : null) : null,
     answer_text: draft.answer || null,
     solution_text: draft.solution || null,
     ...(JSON.stringify(draft.figures) !== JSON.stringify(candidate.figures ?? []) ? { figures: draft.figures } : {}),
+    // MinerU 候选的绑定编辑带当前两份材料摘要：保存时与材料核对，不绕过原流程门禁；
+    // 保存响应按原流程刷新版本与摘要后再批准。
+    ...(candidate.bundle_hash && candidate.content_hash ? { bundle_hash: candidate.bundle_hash, content_hash: candidate.content_hash } : {}),
   }
 }

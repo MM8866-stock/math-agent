@@ -204,7 +204,12 @@ export function QuestionDetail({ questionId, fromPaperId }: QuestionDetailProps)
             </button>
           </div>
           <QuestionContent text={question.stem_text} className="leading-8 text-slate-950" />
-          <QuestionOptions value={question.options_json} />
+          {/* 结构化选项（含纯图选项）带配图引用：选项图挂在对应选项下，不在题干网格重复展示。 */}
+          <QuestionOptions
+            value={question.options_json}
+            figures={question.figures}
+            resolveUrl={(figure) => `${API_BASE_URL}/questions/${questionId}/figures/${figure.artifactId}`}
+          />
           <QuestionFigures
             value={question.figures}
             role="stem"

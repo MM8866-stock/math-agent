@@ -9,6 +9,7 @@ import { Fragment, memo, type ReactNode, useMemo, useSyncExternalStore } from 'r
 import { BlockMath, InlineMath } from 'react-katex'
 
 import { mayContainQuestionTable, parseQuestionTables } from '@/lib/question-tables'
+import { isOptionLabel } from '@/lib/question-options'
 
 // 用 useSyncExternalStore 区分服务端与客户端首帧：服务端先输出纯文本，避免水合不一致。
 const subscribeToClient = () => () => {}
@@ -55,19 +56,58 @@ export const QuestionContent = memo(function QuestionContent({
   return <div className={`min-w-0 whitespace-pre-wrap ${className}`}>{nodes}</div>
 })
 
-/** 渲染题目选项列表；解析不出选项时返回 null。 */
-export function QuestionOptions({ value }: { value: unknown }) {
+/**
+ * 渲染题目选项列表；解析不出选项时返回 null。
+ *
+ * 结构化纯图选项（text 为空）按标签展示其关联配图；关联配图只在选项区显示，
+ * 不在题干配图网格重复列出。旧字符串数组与缺 label 的对象按位置补标签。
+ */
+export function QuestionOptions({
+  value,
+  figures,
+  resolveUrl,
+  imageClassName = 'max-h-96 w-full object-contain',
+}: {
+  value: unknown
+  /** 题目配图引用：用于按 option_label 把配图挂到对应选项下。 */
+  figures?: unknown
+  /** 受控配图 URL 解析；缺省时保留占位说明，不把占位当成功。 */
+  resolveUrl?: (figure: QuestionFigure) => string
+  /** 选项配图比题库详情页可以更小；默认沿用详情页高度。 */
+  imageClassName?: string
+}) {
   const entries = optionEntries(value)
   if (!entries.length) return null
+  const optionFigures = questionFigures(figures).filter((figure) => figure.optionLabel !== null)
 
   return (
     <ol aria-label="题目选项" className="mt-4 space-y-2 rounded-lg bg-slate-50 p-4 text-sm text-slate-800">
-      {entries.map(([label, content]) => (
-        <li key={label} className="grid grid-cols-[2rem_1fr] gap-2">
-          <span className="font-medium">{label}</span>
-          <QuestionContent text={content} />
-        </li>
-      ))}
+      {entries.map(([label, content], index) => {
+        const bound = optionFigures.filter((figure) => figure.optionLabel === label)
+        return (
+          <li key={`${label}-${index}`} className="grid grid-cols-[2rem_1fr] gap-2">
+            <span className="font-medium">{label}</span>
+            <div className="min-w-0 space-y-2">
+              <QuestionContent text={content || '空选项'} />
+              {bound.length ? (
+                <div className="grid gap-3 sm:grid-cols-2">
+                  {bound.map((figure) => (
+                    <figure key={`${figure.artifactId}-${figure.path}`} className="overflow-hidden rounded-lg border border-slate-200 bg-white p-3">
+                      {resolveUrl ? (
+                        // eslint-disable-next-line @next/next/no-img-element -- authenticated same-origin artifact is not compatible with the image optimizer.
+                        <img src={resolveUrl(figure)} alt={`选项 ${label} 配图`} className={imageClassName} />
+                      ) : (
+                        <div className="flex min-h-28 items-center justify-center text-sm text-slate-500">请在来源 PDF 中查看题图</div>
+                      )}
+                      <figcaption className="mt-2 break-all text-xs text-slate-500">{`选项 ${label} 配图`}</figcaption>
+                    </figure>
+                  ))}
+                </div>
+              ) : null}
+            </div>
+          </li>
+        )
+      })}
     </ol>
   )
 }
@@ -103,6 +143,8 @@ export interface QuestionFigure {
   artifactId: string
   path: string
   role: 'stem' | 'solution' | null
+  /** 选项身份 A—H：题干图可关联到实际存在的选项标签；非法值按未关联处理。 */
+  optionLabel: string | null
 }
 
 /** 渲染题图网格；没有符合 role 的图时返回 null，缺少 resolveUrl 时只显示占位文案。 */
@@ -121,8 +163,9 @@ export function QuestionFigures({
   imageClassName?: string
 }) {
   const figures = questionFigures(value)
+    .filter((figure) => (role === undefined || (role === 'unclassified' ? figure.role === null : figure.role === role))
+      && !(figure.optionLabel !== null && (role === 'stem' || role === undefined)))
     .map((figure, position) => ({ figure, position }))
-    .filter(({ figure }) => role === undefined || (role === 'unclassified' ? figure.role === null : figure.role === role))
   if (!figures.length) return null
 
   return (
@@ -152,7 +195,12 @@ export function questionFigures(value: unknown): QuestionFigure[] {
     if (!item || typeof item !== 'object') return []
     const record = item as Record<string, unknown>
     if (typeof record.artifact_id !== 'string' || typeof record.path !== 'string') return []
-    return [{ artifactId: record.artifact_id, path: record.path, role: record.role === 'stem' || record.role === 'solution' ? record.role : null }]
+    return [{
+      artifactId: record.artifact_id,
+      path: record.path,
+      role: record.role === 'stem' || record.role === 'solution' ? record.role : null,
+      optionLabel: isOptionLabel(record.option_label) ? record.option_label : null,
+    }]
   })
 }
 

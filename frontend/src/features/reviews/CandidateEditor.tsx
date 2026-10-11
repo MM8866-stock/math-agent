@@ -11,6 +11,7 @@ import { isAxiosError } from 'axios'
 import type { QuestionFigureDto, ReviewContextDto } from '@/lib/api'
 import { getCandidateFigure } from '@/lib/api'
 import { figureCaption, QuestionContent, QuestionFigures } from '@/components/QuestionContent'
+import { isOptionLabel, optionBindingProblem, type OptionDraft } from '@/lib/question-options'
 import { toErrorView } from '@/lib/view-models/errors'
 
 import { probeImageDecodes } from './sourceReview'
@@ -18,11 +19,11 @@ import { reuseEvidence } from './MineruReuseStatus'
 import { RecognitionReview } from './RecognitionReview'
 import { QuestionSourceField } from './QuestionSourceField'
 
-/** 候选题编辑草稿：题型、题干、选项、答案、解析与配图。 */
+/** 候选题编辑草稿：题型、题干、选项（含标签与空文本纯图选项）、答案、解析与配图。 */
 export interface CandidateDraft {
   questionType: string
   stem: string
-  options: string[]
+  options: OptionDraft[]
   answer: string
   solution: string
   figures: QuestionFigureDto[]
@@ -71,13 +72,51 @@ export function CandidateEditor({
   const reuse = reuseEvidence(context.candidate.split_evidence)
   const recognitionFailed = reuse?.status === 'reparse_failed' || reuse?.status === 'needs_recrop'
 
+  const optionProblem = optionBindingProblem(draft.options, draft.figures)
+  // 实际存在的选项标签是配图关联的唯一合法目标；不按图数量或顺序猜标签。
+  const optionLabels = [...new Set(draft.options.map((option) => option.label).filter((label): label is string => label !== null && isOptionLabel(label)))]
+
   const change = (values: Partial<CandidateDraft>) => onDraftChange({ ...draft, ...values })
-  const changeOption = (index: number, value: string) => {
-    const options = draft.options.slice()
-    options[index] = value
+  const changeOptionText = (index: number, text: string) => {
+    const options = draft.options.map((option, position) => position === index ? { ...option, text } : option)
     change({ options })
   }
-  const changeFigureRole = (index: number, role: QuestionFigureDto['role']) => change({ figures: draft.figures.map((figure, position) => position === index ? { ...figure, role } : figure) })
+  // 改选项标签时同步迁移该选项的配图关联：标签是关联身份，改标签不丢绑定，也不静默换答案。
+  const changeOptionLabel = (index: number, label: string | null) => {
+    const previous = draft.options[index]?.label ?? null
+    if (previous === label) return
+    change({
+      options: draft.options.map((option, position) => position === index ? { ...option, label } : option),
+      figures: previous === null
+        ? draft.figures
+        : draft.figures.map((figure) => figure.option_label === previous ? { ...figure, option_label: label } : figure),
+    })
+  }
+  // 删除选项时安全解除它的配图关联：被删标签的图回到未关联并保留在题干图里。
+  const removeOption = (index: number) => {
+    const label = draft.options[index]?.label ?? null
+    change({
+      options: draft.options.filter((_, position) => position !== index),
+      figures: label === null
+        ? draft.figures
+        : draft.figures.map((figure) => figure.option_label === label ? { ...figure, option_label: null } : figure),
+    })
+  }
+  // 新增选项：结构化草稿取下一个未用标签；旧字符串数组草稿保持无标签（按位置显示）。
+  const addOption = () => {
+    const used = new Set(optionLabels)
+    const label = optionLabels.length ? OPTION_LABELS.split('').find((candidate) => !used.has(candidate)) ?? null : null
+    change({ options: [...draft.options, { label, text: '' }] })
+  }
+  // 选项关联只允许题干图：改角色离开题干时清空关联，避免留下无效标签。
+  const changeFigureRole = (index: number, role: QuestionFigureDto['role']) => change({
+    figures: draft.figures.map((figure, position) => position === index
+      ? (role === 'stem' ? { ...figure, role } : { ...figure, role, option_label: null })
+      : figure),
+  })
+  const changeFigureOption = (index: number, label: string | null) => change({
+    figures: draft.figures.map((figure, position) => position === index ? { ...figure, option_label: label } : figure),
+  })
 
   return (
     <section aria-label="候选题编辑" className="min-w-0 rounded-xl border border-slate-200 bg-white p-4">
@@ -106,10 +145,16 @@ export function CandidateEditor({
           <ul className="mt-1 list-disc pl-5">{reasons.map((item) => <li key={item}>{item}</li>)}</ul>
         </div>
       ) : null}
+      {optionProblem ? (
+        <div role="status" className="mt-4 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
+          <p className="font-medium">选项与配图关联待核对</p>
+          <p className="mt-1">{optionProblem}</p>
+        </div>
+      ) : null}
       {error ? <p role="alert" className="mt-4 rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p> : null}
 
       <div className="mt-4 space-y-4">
-        <CandidateFigures candidateId={context.candidate.id} value={draft.figures} preview={{ stem: draft.stem, options: draft.options }} disabled={disabled} editing={editing} onRoleChange={changeFigureRole} />
+        <CandidateFigures candidateId={context.candidate.id} value={draft.figures} preview={{ stem: draft.stem, options: draft.options }} optionLabels={optionLabels} disabled={disabled} editing={editing} onRoleChange={changeFigureRole} onOptionLabelChange={changeFigureOption} />
         <details>
           <summary className="cursor-pointer text-sm text-slate-600">答案与解析</summary>
           <div className="mt-3 space-y-3 text-sm"><QuestionContent text={draft.answer || '暂无答案'} /><QuestionContent text={draft.solution || '暂无解析'} /></div>
@@ -133,23 +178,32 @@ export function CandidateEditor({
         <div className="grid gap-2">
           <div className="flex items-center justify-between gap-3">
             <span className="text-sm font-medium text-slate-700">选项</span>
-            <button type="button" disabled={disabled || draft.options.length >= OPTION_LABELS.length} onClick={() => change({ options: [...draft.options, ''] })} className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium disabled:opacity-50">添加选项</button>
+            <button type="button" disabled={disabled || draft.options.length >= OPTION_LABELS.length} onClick={addOption} className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium disabled:opacity-50">添加选项</button>
           </div>
-          {draft.options.length ? draft.options.map((option, index) => (
-            <div key={`${OPTION_LABELS[index] || index}`} className="grid grid-cols-[2rem_1fr_auto] items-start gap-2 text-sm">
-              <span className="pt-2 font-medium text-slate-700">{OPTION_LABELS[index]}</span>
-              <QuestionSourceField
-                label={`选项 ${OPTION_LABELS[index] || index + 1}`}
-                value={option}
-                onChange={(next) => changeOption(index, next)}
-                disabled={disabled}
-                rows={2}
-                placeholder="空选项"
-                hideVisibleLabel
-              />
-              <button type="button" disabled={disabled} onClick={() => change({ options: draft.options.filter((_, optionIndex) => optionIndex !== index) })} className="pt-2 text-xs text-slate-500">删除</button>
-            </div>
-          )) : <p className="text-sm text-slate-500">这道题没有识别出选项。</p>}
+          {draft.options.length ? draft.options.map((option, index) => {
+            // 无标签的旧字符串数组形态按位置显示；结构化标签（含非连续）原样使用。
+            const displayLabel = option.label ?? OPTION_LABELS[index] ?? String(index + 1)
+            const freeLabels = OPTION_LABELS.split('').filter((label) => !optionLabels.includes(label) || label === option.label)
+            return (
+              <div key={`${displayLabel}-${index}`} className="grid grid-cols-[2rem_minmax(0,1fr)_auto_auto] items-start gap-2 text-sm">
+                <span className="pt-2 font-medium text-slate-700">{displayLabel}</span>
+                <QuestionSourceField
+                  label={`选项 ${displayLabel}`}
+                  value={option.text}
+                  onChange={(next) => changeOptionText(index, next)}
+                  disabled={disabled}
+                  rows={2}
+                  placeholder="空选项"
+                  hideVisibleLabel
+                />
+                <select aria-label={`选项 ${displayLabel} 标签`} value={option.label ?? ''} disabled={disabled} onChange={(event) => changeOptionLabel(index, event.target.value || null)} className="mt-1 rounded-lg border border-slate-300 px-2 py-1.5 text-xs">
+                  <option value="">未设标签</option>
+                  {freeLabels.map((label) => <option key={label} value={label}>{label}</option>)}
+                </select>
+                <button type="button" aria-label={`删除选项 ${displayLabel}`} disabled={disabled} onClick={() => removeOption(index)} className="pt-2 text-xs text-slate-500">删除</button>
+              </div>
+            )
+          }) : <p className="text-sm text-slate-500">这道题没有识别出选项。</p>}
         </div>
         <button type="button" onClick={() => setExpanded((value) => !value)} className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium">{expanded ? '收起答案与解析' : '展开答案与解析'}</button>
         {expanded ? (
@@ -175,7 +229,7 @@ export function CandidateEditor({
       <div className="mt-6 grid gap-2 sm:grid-cols-2">
         {approveBlockedReason ? <p role="status" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-950 sm:col-span-2">{approveBlockedReason}</p> : null}
         <button type="button" disabled={disabled || !draft.stem.trim()} onClick={onSave} className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium disabled:opacity-50">{busy ? '处理中' : '保存修改'}</button>
-        <button type="button" disabled={disabled || !draft.stem.trim() || Boolean(approveBlockedReason)} onClick={onApprove} className="rounded-lg bg-slate-950 px-3 py-2 text-sm font-medium text-white disabled:opacity-50">通过并保存</button>
+        <button type="button" disabled={disabled || !draft.stem.trim() || Boolean(approveBlockedReason) || optionProblem !== null} onClick={onApprove} className="rounded-lg bg-slate-950 px-3 py-2 text-sm font-medium text-white disabled:opacity-50">通过并保存</button>
         <button type="button" disabled={disabled} onClick={onDuplicate} className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium disabled:opacity-50">关联相似题</button>
         <button type="button" disabled={disabled} onClick={() => setRejecting(true)} className="rounded-lg border border-red-200 px-3 py-2 text-sm font-medium text-red-700 disabled:opacity-50">拒绝候选</button>
         <button type="button" disabled={busy} onClick={onNext} className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium sm:col-span-2">下一题</button>
@@ -190,6 +244,8 @@ interface CandidateFigureEntry {
   artifactId: string | null
   path: string
   role: 'stem' | 'solution' | null
+  /** 选项身份 A—H：题干图与实际存在选项标签的显式关联；非法值按未关联处理。 */
+  optionLabel: string | null
   index: number
 }
 
@@ -207,13 +263,20 @@ function candidateFigureEntries(value: unknown): CandidateFigureEntry[] {
     const artifactId = typeof record.artifact_id === 'string' && record.artifact_id ? record.artifact_id : null
     const path = typeof record.path === 'string' ? record.path : ''
     if (!artifactId && !path) return []
-    return [{ key: `${artifactId || 'no-artifact'}-${index}`, artifactId, path, role: record.role === 'stem' || record.role === 'solution' ? record.role : null, index }]
+    return [{
+      key: `${artifactId || 'no-artifact'}-${index}`,
+      artifactId,
+      path,
+      role: record.role === 'stem' || record.role === 'solution' ? record.role : null,
+      optionLabel: isOptionLabel(record.option_label) ? record.option_label : null,
+      index,
+    }]
   })
 }
 
-/** 本次加载的身份：换候选题、换 figures、重试都会变，旧结果不能顶替新身份。 */
+/** 本次加载的身份：换候选题、换 figures（含选项关联）、重试都会变，旧结果不能顶替新身份。 */
 function candidateFiguresKey(candidateId: string, value: unknown, attempt: number): string {
-  const entries = candidateFigureEntries(value).map((entry) => `${entry.artifactId || ''}:${entry.path}:${entry.role ?? ''}`)
+  const entries = candidateFigureEntries(value).map((entry) => `${entry.artifactId || ''}:${entry.path}:${entry.role ?? ''}:${entry.optionLabel ?? ''}`)
   return `${candidateId}|${attempt}|${entries.join('|')}`
 }
 
@@ -242,7 +305,17 @@ function figureProblem(cause: unknown): string {
  * 加载或解码失败 → 报错，占位说明不算成功；
  * 没有 artifact_id → 保留占位并说明缺少可核对资产。
  */
-function CandidateFigures({ candidateId, value, preview, disabled, editing, onRoleChange }: { candidateId: string; value: unknown; preview: { stem: string; options: string[] }; disabled: boolean; editing: boolean; onRoleChange: (index: number, role: 'stem' | 'solution' | null) => void }) {
+function CandidateFigures({ candidateId, value, preview, optionLabels, disabled, editing, onRoleChange, onOptionLabelChange }: {
+  candidateId: string
+  value: unknown
+  preview: { stem: string; options: OptionDraft[] }
+  /** 实际存在的选项标签：配图关联的唯一合法目标。 */
+  optionLabels: string[]
+  disabled: boolean
+  editing: boolean
+  onRoleChange: (index: number, role: 'stem' | 'solution' | null) => void
+  onOptionLabelChange: (index: number, label: string | null) => void
+}) {
   const [attempt, setAttempt] = useState(0)
   const [loaded, setLoaded] = useState<{ key: string; urls: Record<string, string>; errors: Record<string, string> } | null>(null)
 
@@ -298,7 +371,9 @@ function CandidateFigures({ candidateId, value, preview, disabled, editing, onRo
   const inlinePaths = new Set(imageRefs.flatMap((match) => match ? [match[2] || match[3]] : []))
   const ready = withArtifact.flatMap((entry) => {
     const url = current?.urls[entry.artifactId]
-    return url && !(entry.role === 'stem' && inlinePaths.has(entry.path)) ? [{ artifact_id: entry.artifactId, path: entry.caption, role: entry.role }] : []
+    return url && !(entry.role === 'stem' && inlinePaths.has(entry.path))
+      ? [{ artifact_id: entry.artifactId, path: entry.caption, role: entry.role, option_label: entry.optionLabel }]
+      : []
   })
   const failed = withArtifact.flatMap((entry) => {
     const problem = current?.errors[entry.artifactId]
@@ -323,9 +398,34 @@ function CandidateFigures({ candidateId, value, preview, disabled, editing, onRo
           </figure>
         })}
         {preview.options.length ? <ol aria-label="选项预览" className="mt-3 space-y-2">
-          {preview.options.map((option, index) => <li key={index} className="grid grid-cols-[2rem_minmax(0,1fr)] gap-2">
-            <span className="font-medium">{OPTION_LABELS[index] || index + 1}</span><QuestionContent text={option || '空选项'} />
-          </li>)}
+          {preview.options.map((option, index) => {
+            // 无标签的旧字符串数组形态按位置显示；结构化标签原样展示（含非连续标签）。
+            const displayLabel = option.label ?? OPTION_LABELS[index] ?? String(index + 1)
+            const bound = option.label === null ? [] : withArtifact.filter((entry) => entry.role === 'stem' && entry.optionLabel === option.label)
+            return (
+              <li key={`${displayLabel}-${index}`} className="grid grid-cols-[2rem_minmax(0,1fr)] gap-2">
+                <span className="font-medium">{displayLabel}</span>
+                <div className="min-w-0 space-y-2">
+                  <QuestionContent text={option.text || '空选项'} />
+                  {bound.map((entry) => {
+                    const url = current?.urls[entry.artifactId]
+                    return url ? (
+                      <figure key={entry.key} className="min-w-0">
+                        {/* eslint-disable-next-line @next/next/no-img-element -- authenticated, decoded blob only; never a model-provided URL. */}
+                        <img src={url} alt={`选项 ${displayLabel} 配图`} className={REVIEW_FIGURE_CLASS} />
+                        <figcaption className="text-xs text-slate-500">{`选项 ${displayLabel} 配图`}</figcaption>
+                      </figure>
+                    ) : (
+                      <p key={entry.key} className="text-xs text-amber-900">{current ? '选项配图未加载成功，请查看下方错误并重试。' : '正在加载选项配图…'}</p>
+                    )
+                  })}
+                  {option.label !== null && !bound.length && !option.text.trim() ? (
+                    <p className="text-xs text-amber-800">纯图选项尚未关联配图：请先在配图归属里绑定，或补充文字。</p>
+                  ) : null}
+                </div>
+              </li>
+            )
+          })}
         </ol> : null}
       </div>
       {withArtifact.length && !current ? <p role="status" className="text-sm text-slate-600">正在加载题图资产…</p> : null}
@@ -345,12 +445,22 @@ function CandidateFigures({ candidateId, value, preview, disabled, editing, onRo
       ) : null}
       <fieldset hidden={!editing || !entries.length} className="space-y-2 rounded-lg border border-slate-200 p-3 text-sm">
         <legend className="font-medium">配图归属（答案图也归解析）</legend>
-        {entries.map((entry) => <label key={entry.key} className="flex items-center gap-2">
-          <span className="min-w-0 flex-1 truncate" title={entry.path}>{entry.caption}</span>
-          <select aria-label={`${entry.caption} 归属`} value={entry.role ?? ''} disabled={disabled || !entry.artifactId} onChange={(event) => onRoleChange(entry.index, event.target.value === 'stem' || event.target.value === 'solution' ? event.target.value : null)} className="rounded border border-slate-300 p-2">
-            <option value="">未分类</option><option value="stem">题干图</option><option value="solution">解析图（含答案图）</option>
-          </select>
-        </label>)}
+        {entries.map((entry) => (
+          <div key={entry.key} className="flex flex-wrap items-center gap-2">
+            <span className="min-w-0 flex-1 truncate" title={entry.path}>{entry.caption}</span>
+            <select aria-label={`${entry.caption} 归属`} value={entry.role ?? ''} disabled={disabled || !entry.artifactId} onChange={(event) => onRoleChange(entry.index, event.target.value === 'stem' || event.target.value === 'solution' ? event.target.value : null)} className="rounded border border-slate-300 p-2">
+              <option value="">未分类</option><option value="stem">题干图</option><option value="solution">解析图（含答案图）</option>
+            </select>
+            {/* 选项关联只提供给题干图；目标只列实际存在的选项标签，不按图数量或顺序猜。 */}
+            {entry.role === 'stem' && optionLabels.length ? (
+              <select aria-label={`${entry.caption} 选项关联`} value={entry.optionLabel ?? ''} disabled={disabled || !entry.artifactId} onChange={(event) => onOptionLabelChange(entry.index, event.target.value || null)} className="rounded border border-slate-300 p-2">
+                <option value="">未关联选项</option>
+                {optionLabels.map((label) => <option key={label} value={label}>{`选项 ${label}`}</option>)}
+                {entry.optionLabel && !optionLabels.includes(entry.optionLabel) ? <option value={entry.optionLabel}>{`选项 ${entry.optionLabel}（已不存在）`}</option> : null}
+              </select>
+            ) : null}
+          </div>
+        ))}
       </fieldset>
       {withoutArtifact.length ? (
         <section aria-label="缺少可核对资产的题图" className="grid gap-3 sm:grid-cols-2">

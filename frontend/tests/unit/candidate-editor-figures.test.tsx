@@ -19,7 +19,7 @@ const MISSING_ASSET = '这条题图没有 artifact_id，缺少可核对的资产
 const draft: CandidateDraft = {
   questionType: 'choice',
   stem: '已知集合 A…',
-  options: ['1', '2'],
+  options: [{ label: null, text: '1' }, { label: null, text: '2' }],
   answer: 'A',
   solution: '解析正文',
   figures: [],

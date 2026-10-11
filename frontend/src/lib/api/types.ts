@@ -337,6 +337,8 @@ export interface QuestionFigureDto {
   path: string
   /** Absence/null means unclassified; each reference has its own role. */
   role?: 'stem' | 'solution' | null
+  /** 选项身份 A—H：仅题干图可关联到实际存在的选项标签，一个选项可关联多图。 */
+  option_label?: string | null
 }
 
 /** 题目详情，用于题目列表、详情页与编辑器。 */
@@ -573,11 +575,20 @@ export interface ReviewQuestionDto {
   version: number
 }
 
+/** 展示稿里的结构化选项条目：保留标签与空文本（纯图选项）。 */
+export interface ReviewPresentationOptionEntryDto {
+  label: string
+  text: string
+}
+
 /** 候选项的展示用渲染结果（Markdown 与选项文本）。 */
 export interface ReviewPresentationDto {
   markdown: string
   stem_text: string
+  /** 旧版选项文本数组：无法表达空文本纯图选项，仅保留兼容。 */
   options: string[]
+  /** 结构化选项（含空文本纯图选项）；存在时优先于 options 字符串数组。 */
+  option_entries?: ReviewPresentationOptionEntryDto[] | null
   question_type: string
 }
 
@@ -610,6 +621,9 @@ export interface CandidatePatchDto {
   solution_text?: string | null
   formulas?: unknown
   figures?: QuestionFigureDto[] | null
+  /** MinerU 候选绑定编辑的当前材料摘要；两份都带才与保存时材料核对。 */
+  bundle_hash?: string
+  content_hash?: string
 }
 
 /** 审核动作（通过/关联/驳回）的公共请求体，携带版本与确认哈希。 */

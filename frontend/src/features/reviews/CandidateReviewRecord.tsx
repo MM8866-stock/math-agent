@@ -10,7 +10,7 @@ import { candidateReviewLabel } from './paperReviewModel'
 import { SourceBundleViewer } from './SourceBundleViewer'
 import { SourceViewer } from './SourceViewer'
 import { evidenceProblems, reviewTokens } from './sourceReview'
-import { storedOptions } from './candidateOptions'
+import { storedOptions } from '@/lib/question-options'
 
 interface Props {
   item: PaperCandidateDto
@@ -90,7 +90,8 @@ export function CandidateReviewRecord({ item, history, onClose, onChanged }: Pro
     <div className="grid gap-5 xl:grid-cols-2">
       <section aria-label="候选题记录" className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5">
         <QuestionContent text={candidate?.stem_text || item.stem_text || '暂无题干'} className="text-sm leading-7" />
-        {options.length ? <ul aria-label="题目选项" className="space-y-2 text-sm">{options.map((option, index) => <li key={index}><QuestionContent text={`${option.label ? `${option.label}. ` : ''}${option.text}`} /></li>)}</ul> : null}
+        {/* 空文本纯图选项保留标签并明确待核对，不因空文本隐藏；配图请在审核工作台核对。 */}
+        {options.length ? <ul aria-label="题目选项" className="space-y-2 text-sm">{options.map((option, index) => <li key={index}><QuestionContent text={`${option.label ? `${option.label}. ` : ''}${option.text || '（纯图选项，配图请在审核工作台核对）'}`} /></li>)}</ul> : null}
         {candidate?.answer_text ? <div><h2 className="text-sm font-semibold">答案</h2><QuestionContent text={candidate.answer_text} className="mt-2 text-sm" /></div> : null}
         {candidate?.solution_text ? <div><h2 className="text-sm font-semibold">解析</h2><QuestionContent text={candidate.solution_text} className="mt-2 text-sm" /></div> : null}
         {rejected || item.rejection_reason ? <div className="space-y-3 rounded-xl bg-rose-50 p-4">
