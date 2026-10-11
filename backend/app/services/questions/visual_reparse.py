@@ -27,7 +27,7 @@ INSTRUCTION = (
 
 
 def structured_output(result):
-    return {k: result[k] for k in ("stem_markdown", "options", "answer", "solution", "formulas", "source_refs", "problems")}
+    return {k: result[k] for k in ("stem_markdown", "options", "answer", "solution", "formulas", "figure_refs", "source_refs", "problems")}
 
 
 class VisualResultError(ImportStageError):
@@ -179,7 +179,19 @@ def recognize(db, job, bundle, order, advice, candidate, *, extractor=None):
     except Exception as exc:
         # Even upstream BusinessErrors are not trusted public error messages.
         raise ImportStageError("VISUAL_CALL_FAILED", "视觉模型调用失败或超时；本次调用权已使用，请显式重解析", retryable=False) from exc
+    # Confirmed figures are authoritative source material, not an optional model
+    # selection. Fill only omitted identities; keep supplied refs for strict
+    # resource/owner/role validation instead of silently repairing invalid ones.
+    if isinstance(raw, dict) and isinstance(raw.get("figure_refs", []), list):
+        refs = list(raw.get("figure_refs", []))
+        reported = {ref.get("figure_id") for ref in refs if isinstance(ref, dict) and isinstance(ref.get("figure_id"), str)}
+        refs.extend({"figure_id": asset["figure_id"], "source_part_id": asset["source_part_id"]}
+                    for asset in bundle.get("figure_assets") or [] if asset["figure_id"] not in reported)
+        raw = {**raw, "figure_refs": refs}
     result = extract.validate_visual_result(bundle, raw, source_order=order, source_edition=edition)
+    if any(not ref.get("artifact_id") or not ref.get("path") or ref.get("role") not in {"stem", "solution"}
+           for ref in result["figure_refs"]):
+        raise ImportStageError("VISUAL_FIGURE_INVALID", "确认配图资源或归属不完整，保留原候选，请人工处理", retryable=False)
     try:
         for value in [result["stem_markdown"], result["answer"], result["solution"], *result["formulas"], *(v["text"] for v in result["options"])]:
             validate_math_structure(value)

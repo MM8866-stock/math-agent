@@ -546,3 +546,78 @@ def test_rejected_manual_history_and_failed_operation_evidence_survive_next_oper
         db.refresh(row)
         assert row.split_evidence['reparse_history'][operation] == request
         assert row.split_evidence['regeneration']['id'] == another
+
+
+@pytest.mark.parametrize('reply', ['omitted', 'empty', 'partial', 'source_mismatch', 'unknown_id', 'missing_resource', 'invalid_role'])
+def test_visual_reparse_preserves_confirmed_figures_and_validates_resources(monkeypatch, reply):
+    from types import SimpleNamespace
+    from app.schemas.process_policy import parameter_defaults
+    from app.services.questions import visual_reparse as visual
+    from app.services.imports import question_source_bundle
+    from app.services.imports.stages.extract import _figure_values
+    from app.services.imports.stages.prepare_pdf import ImportStageError
+
+    images = [b'\x89PNG\r\n\x1a\n' + bytes([i]) * 100 for i in range(2)]
+    bundle = {'question_key': 'q6', 'question_no': '6', 'bundle_hash': 'a'*64,
+        'answer_state': 'source_absent', 'solution_state': 'selected',
+        'parts': [{'part_id': f'p{i}', 'role': role, 'page_no': i+1, 'image_sha256': hashlib.sha256(images[i]).hexdigest()} for i, role in enumerate(['question', 'solution'])],
+        'figure_assets': [{'figure_id': f'f{i}', 'source_part_id': f'p{i}', 'artifact_id': str(uuid.uuid4()), 'sha256': 'b'*64, 'path': f'/api/v1/question-candidates/q6/figures/f{i}'} for i in range(2)]}
+    snapshot = {'supports_images': True, 'requested_purpose': VISION_PURPOSE,
+        'process_policy_version': 1, 'request_parameters': parameter_defaults(VISION_PURPOSE)}
+    candidate = SimpleNamespace(id=uuid.uuid4(), version=7, split_evidence={'regeneration': {
+        'id': str(uuid.uuid4()), 'operation_snapshot': snapshot, 'configuration_hash': visual.digest(snapshot), 'input_fingerprint': 'f'*64}})
+    monkeypatch.setattr(question_source_bundle, 'read_bundle_materials', lambda *a: (b'', images))
+    calls = []
+    monkeypatch.setattr(visual, 'reserve_call', lambda *a, **k: calls.append('reserve'))
+    def invoke(*args):
+        calls.append('vision')
+        raw = valid_raw(bundle)
+        raw['source_refs'] = {'stem_markdown': ['p0'], 'answer': [], 'solution': ['p1']}
+        if reply == 'omitted':
+            raw.pop('figure_refs')
+        elif reply == 'partial':
+            raw['figure_refs'] = [{'figure_id': 'f0', 'source_part_id': 'p0', 'role': 'solution'}]
+        elif reply == 'source_mismatch':
+            raw['figure_refs'] = [{'figure_id': 'f0', 'source_part_id': 'p1'}]
+        elif reply == 'unknown_id':
+            raw['figure_refs'] = [{'figure_id': 'not-confirmed', 'source_part_id': 'p0'}]
+        elif reply == 'missing_resource':
+            bundle['figure_assets'][1]['artifact_id'] = None
+        elif reply == 'invalid_role':
+            raw['figure_refs'] = [{'figure_id': 'f0', 'source_part_id': 'p0', 'role': 'unknown'}]
+        return raw
+    def run():
+        return visual.recognize(SimpleNamespace(), SimpleNamespace(id=uuid.uuid4(), stage_inputs={'source_edition': 'annotated'}), bundle, 6, '', candidate, extractor=invoke)
+    if reply in {'source_mismatch', 'unknown_id', 'missing_resource', 'invalid_role'}:
+        with pytest.raises(ImportStageError):
+            run()
+    else:
+        result = run()
+        figures = _figure_values(result, candidate.id)
+        assert len(figures) == 2
+        assert [figure['role'] for figure in figures] == ['stem', 'solution']
+        assert result['reuse']['output']['figure_refs'] == result['figure_refs']
+        assert 'solution_expected_missing' not in result['problems']
+    assert calls == ['reserve', 'vision']
+
+
+def test_visual_figure_resource_failure_retains_original_candidate(sessions, tmp_path, monkeypatch):
+    with sessions() as db:
+        job, row, gateway, _ = prepared(db, tmp_path, monkeypatch)
+        _, operation = queue(row)
+        old_id, old_stem = row.id, row.stem_text
+        calls = []
+        def invoke(bundle, *_):
+            calls.append('vision')
+            # Model a confirmed but unusable resource in the local material boundary.
+            bundle['figure_assets'] = [{'figure_id': 'f1', 'source_part_id': bundle['parts'][0]['part_id'], 'artifact_id': None, 'sha256': 'b'*64, 'path': '/api/v1/missing-figure'}]
+            return valid_raw(bundle)
+        outcome = regeneration.run_regeneration(db, row.id, operation, extractor=invoke)
+        assert outcome['status'] == 'failed'
+        assert '确认配图资源或归属不完整' in outcome['error']
+        db.refresh(row)
+        assert row.id == old_id and row.stem_text == old_stem and row.status == CandidateStatus.review_required
+        assert row.split_evidence['regeneration']['outbound']['used'] is True
+        assert calls == ['vision']
+        assert regeneration.run_regeneration(db, row.id, operation)['status'] == 'failed'
+        assert calls == ['vision'] and gateway.vision_calls == 0
