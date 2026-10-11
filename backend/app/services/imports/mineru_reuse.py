@@ -21,6 +21,8 @@ TEXT_PROMPT = (
     "保持数学公式、上下标、原始表格标签与数字；保留跨页续文及共享材料。"
     "按已给出的片段角色整理题干、选项及原文可见答案解析。"
     "source_refs 只用给出的 part_id；figure_refs 只用给出的 figure_id/source_part_id。"
+    "parts 里给出的是来源片段角色，不要照抄；figure_refs.role 只用 stem 或 solution，"
+    "题干图写 stem，答案/证明/解析图写 solution，不确定可省略 role。"
     "无答案解析留空；不能确定的内容写 problems。返回 JSON：" + e._MINERU_EXTRACT_SCHEMA
 )
 

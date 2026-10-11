@@ -1443,6 +1443,26 @@ def _strict_source_refs(value: object, part_ids: set[str]) -> dict[str, list[str
     return cleaned
 
 
+_SOURCE_PART_ROLE_ALIASES = frozenset({"question", "answer", "shared"})
+
+
+def _resolve_figure_role(source_part_id: str, declared: object, parts: list, source_refs: dict | None) -> str | None:
+    """配图角色只落到 stem/solution；来源片段角色别名须与唯一确认片段一致且归属唯一。"""
+    if declared is None:
+        return source_figure_role(source_part_id, parts, source_refs)
+    if not isinstance(declared, str):
+        raise ImportStageError("QUESTION_EXTRACT_INVALID", "题目配图归属无效", retryable=True)
+    if declared in {"stem", "solution"}:
+        return source_figure_role(source_part_id, parts, source_refs) or declared
+    if declared in _SOURCE_PART_ROLE_ALIASES:
+        matching = [part for part in parts if isinstance(part, dict) and part.get("part_id") == source_part_id]
+        if len(matching) == 1 and matching[0].get("role") == declared:
+            resolved = source_figure_role(source_part_id, parts, source_refs)
+            if resolved in {"stem", "solution"}:
+                return resolved
+    raise ImportStageError("QUESTION_EXTRACT_INVALID", "题目配图归属无效", retryable=True)
+
+
 def _strict_figure_refs(value: object, bundle: dict, part_ids: set[str], source_refs: dict | None = None) -> tuple[list[dict], bool]:
     if not isinstance(value, list):
         raise ImportStageError("QUESTION_EXTRACT_INVALID", "题目配图引用无效", retryable=True)
@@ -1457,9 +1477,7 @@ def _strict_figure_refs(value: object, bundle: dict, part_ids: set[str], source_
         if item.get("source_part_id") != asset.get("source_part_id") or item.get("source_part_id") not in part_ids:
             raise ImportStageError("QUESTION_EXTRACT_INVALID", "题目配图引用无效", retryable=True)
         declared = item.get("role")
-        if declared is not None and (not isinstance(declared, str) or declared not in {"stem", "solution"}):
-            raise ImportStageError("QUESTION_EXTRACT_INVALID", "题目配图归属无效", retryable=True)
-        role = source_figure_role(item["source_part_id"], parts, source_refs) or declared
+        role = _resolve_figure_role(item["source_part_id"], declared, parts, source_refs)
         path = asset.get("path") if _controlled_material_path(asset.get("path")) else None
         artifact_id = asset.get("artifact_id")
         if not artifact_id or not asset.get("sha256") or path is None:
