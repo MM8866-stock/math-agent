@@ -62,8 +62,14 @@ def test_duplicate_atoms_and_declared_shared_material():
 
 def test_historical_snapshots_are_not_upgraded_and_reuse_closes_automatic():
     legacy = {"pipeline_version": "mineru-region-v1", "recognition_mode": "vision_llm", "review_policy": "two-human-gates-v1", **{k: {} for k in ("layout_binding", "extract_binding", "mineru_config", "layout_config")}}
-    assert "reuse_policy" not in recognition_fields(legacy)
-    assert reprocess_plan(legacy, None, "reparse")["copy_parent_snapshot"]
+    original = deepcopy(legacy)
+    fields = recognition_fields(legacy)
+    assert "reuse_policy" not in fields
+    assert fields["recognition_mode"] == "vision_llm"
+    # 这里只规划路线；完整配置继承由 execution_config 独立校验，
+    # 不再用已移除的 copy_parent_snapshot 标记推断可继承性。
+    assert reprocess_plan(legacy, None, "reparse") == {"pipeline_version": "mineru-region-v1"}
+    assert legacy == original
     current = {**legacy, "recognition_mode": "mineru_llm", "reuse_policy": REUSE_POLICY, "reuse_extraction_version": REUSE_VERSION, "review_mode": "automatic"}
     assert recognition_fields(current)["review_mode"] == "manual"
     assert not automatic_review_enabled(SimpleNamespace(stage_inputs=current))

@@ -350,21 +350,30 @@ async def test_review_http_detail_authorizes_and_reads_committed_evidence(monkey
 
 
 @pytest.mark.asyncio
-async def test_creation_freeze_and_reprocess_copy_do_not_follow_later_settings(monkeypatch):
-    from app.services.imports import recognition, submission, reprocessing
+async def test_creation_freeze_and_field_copy_do_not_follow_later_settings(monkeypatch):
+    from app.services.imports import recognition, submission, embedding_snapshot
     from unittest.mock import AsyncMock
     monkeypatch.setattr(recognition.settings, 'MINERU_TOKEN', 'offline-configured')
     base = {'pipeline_version': 'region-v1', 'recognition_mode': 'vision_llm', 'layout_binding': {}, 'extract_binding': {}}
     monkeypatch.setattr(recognition, '_freeze_region_selection', AsyncMock(return_value=base))
     frozen = {'schema': review.SCHEMA, 'bindings': {'a': {'model_name': 'frozen'}}, 'mineru_config': {}}
     monkeypatch.setattr(recognition, 'freeze_recognition_review', AsyncMock(return_value=frozen))
-    selected = await submission.freeze_region_selection(None, 'vision_llm', version='region-v1')
+    db = SimpleNamespace(scalar=AsyncMock(return_value=None))
+    embedding = {'model_name': 'frozen-embedding'}
+    monkeypatch.setattr(embedding_snapshot, 'freeze_embedding_binding_snapshot', AsyncMock(return_value=embedding))
+    selected = await submission.freeze_region_selection(db, 'vision_llm', version='region-v1')
     assert selected['recognition_review']['bindings']['a']['model_name'] == 'frozen'
-    copy = reprocessing.recognition_fields(selected)
+    assert selected['execution_config_schema'] == 'execution-config-v1'
+    assert selected['review_policy_snapshot']['version'] == 0
+    db.scalar.assert_awaited_once()
+    copied = recognition.recognition_fields(selected)
     frozen['bindings']['a']['model_name'] = 'later'
-    assert copy['recognition_review']['bindings']['a']['model_name'] == 'frozen'
-    assert copy['review_mode'] == 'manual'
-    old = reprocessing.recognition_fields({'pipeline_version': 'region-v1', 'recognition_mode': 'vision_llm'})
+    embedding['model_name'] = 'later-embedding'
+    assert selected['recognition_review']['bindings']['a']['model_name'] == 'frozen'
+    assert copied['recognition_review']['bindings']['a']['model_name'] == 'frozen'
+    assert copied['embedding_binding_snapshot']['model_name'] == 'frozen-embedding'
+    assert copied['review_mode'] == 'manual'
+    old = recognition.recognition_fields({'pipeline_version': 'region-v1', 'recognition_mode': 'vision_llm'})
     assert 'recognition_review' not in old
 
 
