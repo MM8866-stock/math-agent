@@ -235,6 +235,8 @@ def test_late_text_after_cancel_cannot_publish(sessions, tmp_path, monkeypatch):
 def test_explicit_reparse_request_id_outbox_and_new_pending_candidate(sessions, tmp_path, monkeypatch):
     with sessions() as session:
         job, _, _, _ = ready(session, tmp_path, monkeypatch)
+        from tests.test_visual_reparse import seed_vision, preview
+        seed_vision(session, job)
         run_extracting_questions(session, job.id)
         run_embedding(session, job.id)
         run_route(session, job.id)
@@ -243,7 +245,7 @@ def test_explicit_reparse_request_id_outbox_and_new_pending_candidate(sessions, 
         operation_id = uuid.uuid4()
         from app.api.reviews import reparse_candidate
         from app.schemas.candidates import ReparseCandidate
-        body = ReparseCandidate(version=row.version, bundle_hash=row.split_evidence["bundle_hash"], content_hash=row.split_evidence["content_hash"], operation_id=operation_id)
+        body = ReparseCandidate(version=row.version, bundle_hash=row.split_evidence["bundle_hash"], content_hash=row.split_evidence["content_hash"], operation_id=operation_id, configuration_hash=preview(candidate_id)["configuration_hash"])
         deliveries = []
         monkeypatch.setattr("app.api.reviews.dispatch_regeneration", lambda *args: deliveries.append(args))
         async def queue_twice():
@@ -253,12 +255,12 @@ def test_explicit_reparse_request_id_outbox_and_new_pending_candidate(sessions, 
                 await reparse_candidate(candidate_id, body, ADMIN, db)
         asyncio.run(queue_twice())
         assert len(deliveries) == 1
-        monkeypatch.setattr(reuse, "reparse_content", lambda db, job, bundle, **kw: {"parts": [{"part_id": bundle["parts"][0]["part_id"], "role": "question", "markdown": "人工新操作只重解析本题"}]})
+        monkeypatch.setattr(reuse, "reparse_content", lambda *a, **kw: pytest.fail("人工重解析不得调用 MinerU"))
         outcome = run_regeneration(session, candidate_id, str(operation_id))
         assert outcome["status"] == "completed", outcome
         child = session.get(QuestionCandidate, uuid.UUID(outcome["candidate_id"]))
         assert child.status == CandidateStatus.review_required
-        assert child.split_evidence["reuse"]["status"] == "reparse_completed"
+        assert child.split_evidence["reuse"]["status"] == "vision_reparse_completed"
         assert run_regeneration(session, candidate_id, str(operation_id))["status"] == "completed"
         assert str(operation_id) in child.split_evidence["reparse_operations"]
         async def replay_on_successor():

@@ -892,7 +892,7 @@ def test_pdf_real_vision_gateway_consumes_advice_and_validates_absent_answers(
 ):
     job = SimpleNamespace(id=uuid.uuid4(), stage_inputs={"source_edition": "student"})
     candidate = SimpleNamespace(
-        stem_text="旧题干", answer_text=None, solution_text=None
+        stem_text="旧题干", answer_text=None, solution_text=None, split_evidence={}
     )
     bundle = {
         "question_key": "q1",

@@ -120,9 +120,12 @@ def _assert_reparseable_source(candidate):
 
 async def queue_regeneration(
     db, candidate, identity, *, bundle_hash=None, content_hash=None, reason=None,
-    retry_only=False, reparse_operation=None,
+    retry_only=False, reparse_operation=None, configuration_hash=None,
 ):
     from app.services.imports.recognition import reuse_enabled
+    evidence = dict(candidate.split_evidence or {})
+    if reparse_operation is not None and str(reparse_operation) in (evidence.get("reparse_operations") or []):
+        return False
     job = await db.get(ImportJob, candidate.import_job_id)
     reparse = reparse_operation is not None and reuse_enabled(job.stage_inputs)
     if reparse_operation is not None and not reparse:
@@ -133,10 +136,7 @@ async def queue_regeneration(
     if reuse_enabled(job.stage_inputs):
         _assert_reparseable_source(candidate)
     assert_review_tokens(candidate, bundle_hash, content_hash)
-    evidence = dict(candidate.split_evidence or {})
     previous = evidence.get("regeneration") or {}
-    if reparse and str(reparse_operation) in (evidence.get("reparse_operations") or []):
-        return False
     if previous.get("id") and previous.get("status") in {
         "queued",
         "running",
@@ -148,6 +148,8 @@ async def queue_regeneration(
             raise BusinessError(
                 ErrorCode.VERSION_CONFLICT, "Queued advice cannot be changed"
             )
+        if reparse:
+            raise BusinessError(ErrorCode.VERSION_CONFLICT, "本候选已有重解析操作，请等待或刷新")
         return False
     # The single-candidate endpoint only retries an existing failed request.
     # A new rejection round must be confirmed through the complete paper snapshot.
@@ -159,15 +161,31 @@ async def queue_regeneration(
     advice = rejection_advice(
         reason if reason is not None else await saved_advice(db, candidate)
     )
+    snapshot = None
+    if reparse:
+        from app.services.questions.visual_reparse import freeze_configuration, digest
+        if not configuration_hash:
+            raise BusinessError(ErrorCode.VALIDATION_ERROR, "新重解析操作必须先预览并提交 configuration_hash")
+        try:
+            snapshot = await freeze_configuration(db)
+        except BusinessError as exc:
+            raise BusinessError(ErrorCode.VERSION_CONFLICT, "视觉用途配置已变化或不可用，请重新预览并确认") from exc
+        if digest(snapshot) != configuration_hash:
+            raise BusinessError(ErrorCode.VERSION_CONFLICT, "视觉用途配置已变化，请重新预览并确认")
     job = await db.get(ImportJob, candidate.import_job_id)
     paper = await db.get(Paper, job.paper_id)
     token = str(uuid.uuid4())
-    evidence["rejection_reason"] = advice
+    if not reparse:
+        evidence["rejection_reason"] = advice
+    if previous.get("kind") == "vision_reparse" and previous.get("id"):
+        evidence["reparse_history"] = {**evidence.get("reparse_history", {}), previous["id"]: previous}
     if reparse:
         token = str(reparse_operation)
         evidence["reparse_operations"] = [*(evidence.get("reparse_operations") or []), token]
     evidence["regeneration"] = {
-        "kind": "mineru_reparse" if reparse else "repair",
+        "kind": "vision_reparse" if reparse else "repair",
+        **({"operation_snapshot": snapshot, "configuration_hash": configuration_hash,
+            "reason": advice, "outbound": {"used": False}} if reparse else {}),
         "id": token,
         "status": "queued",
         "error": None,
@@ -188,6 +206,7 @@ async def queue_regeneration(
                 "advice": advice,
                 "generation": token,
                 "inputs": job.stage_inputs,
+                **({"configuration_hash": configuration_hash} if reparse else {}),
             }
         ),
     }
@@ -247,7 +266,7 @@ def _assert_current(db, candidate, job, paper, request):
         or job.cancel_requested
         or job.status is ImportJobStatus.cancelled
         or not is_active_candidate(candidate)
-        or candidate.status not in ({CandidateStatus.review_required, CandidateStatus.rejected} if request.get("kind") == "mineru_reparse" else {CandidateStatus.rejected})
+        or candidate.status not in ({CandidateStatus.review_required, CandidateStatus.rejected} if request.get("kind") in {"mineru_reparse", "vision_reparse"} else {CandidateStatus.rejected})
         or result_id not in {request["paper_result_job_id"], str(job.id)}
         or _digest(job.stage_inputs or {}) != request["job_inputs_hash"]
     ):
@@ -284,7 +303,7 @@ def run_regeneration(db, candidate_id, generation_id, *, extractor=None):
         if candidate.version != request["source_version"] + 1:
             raise BusinessError(ErrorCode.VERSION_CONFLICT, "原候选版本已变更")
         bundle = _assert_current(db, candidate, job, paper, request)
-        advice = candidate.split_evidence["rejection_reason"]
+        advice = request["reason"] if request.get("kind") == "vision_reparse" else candidate.split_evidence["rejection_reason"]
         request.update(
             status="running", started_at=datetime.now(timezone.utc).isoformat()
         )
@@ -307,12 +326,17 @@ def run_regeneration(db, candidate_id, generation_id, *, extractor=None):
         if current.get("id") != generation_id or current.get("status") != "running":
             db.rollback()
             return {"status": "stale"}
-        if candidate.version != running_version:
+        expected_version = running_version + (1 if request.get("kind") == "vision_reparse" else 0)
+        if candidate.version != expected_version:
             raise BusinessError(ErrorCode.VERSION_CONFLICT, "原候选版本已变更")
         _assert_current(db, candidate, job, paper, request)
+        request = dict(current)  # retain the committed outbound reservation
         from app.services.imports.recognition import reuse_enabled
         if reuse_enabled(job.stage_inputs):
             from app.services.imports.question_source_bundle import bundle_input_fingerprint
+            # Keep the import cache identity so ordinary resume does not rerun a
+            # manual result. Its actual operation/configuration fingerprint is
+            # separately retained in result.reuse, never inferred from this key.
             result["input_fingerprint"] = bundle_input_fingerprint(bundle, job.stage_inputs)
         else:
             result["input_fingerprint"] = request["input_fingerprint"]
@@ -327,7 +351,7 @@ def run_regeneration(db, candidate_id, generation_id, *, extractor=None):
             **candidate.split_evidence,
             "history_source_order": order,
         }
-        if request.get("kind") == "mineru_reparse" and candidate.status is CandidateStatus.review_required:
+        if request.get("kind") in {"mineru_reparse", "vision_reparse"} and candidate.status is CandidateStatus.review_required:
             candidate.status = CandidateStatus.superseded
         db.flush()  # preserve rejected status/reason; free unique source_order before insert
         if "recognition_review" in (job.stage_inputs or {}):
@@ -360,6 +384,9 @@ def run_regeneration(db, candidate_id, generation_id, *, extractor=None):
             from app.services.imports.stages.extract import _insert_mineru_candidate
 
             child = _insert_mineru_candidate(db, job, result)
+        if request.get("kind") == "vision_reparse":
+            from app.services.questions.visual_reparse import apply_candidate_metadata
+            apply_candidate_metadata(child, result)
         child.split_evidence = {
             **child.split_evidence,
             "regenerated_from_id": str(candidate.id),
@@ -389,11 +416,13 @@ def run_regeneration(db, candidate_id, generation_id, *, extractor=None):
         message = (
             exc.message if isinstance(exc, BusinessError) else safe_extract_error(exc)
         )
-        persist_failure(db, candidate_id, generation_id, message)
+        from app.services.questions.visual_reparse import VisualResultError
+        result_evidence = exc.result_evidence if isinstance(exc, VisualResultError) else None
+        persist_failure(db, candidate_id, generation_id, message, result_evidence=result_evidence)
         return {"status": "failed", "error": message}
 
 
-def persist_failure(db, candidate_id, generation_id, message):
+def persist_failure(db, candidate_id, generation_id, message, *, result_evidence=None):
     locked = _locked(db, candidate_id)
     if locked is None:
         return
@@ -404,6 +433,8 @@ def persist_failure(db, candidate_id, generation_id, message):
         "running",
     }:
         current.update(status="failed", error=message)
+        if result_evidence is not None and current.get("kind") == "vision_reparse":
+            current["result_evidence"] = result_evidence
         _save_request(candidate, current)
         db.commit()
     else:
@@ -429,6 +460,11 @@ def repair_instruction(candidate, advice):
 def recognize_repair(db, job, bundle, order, advice, candidate, *, extractor=None):
     from app.services.imports.stages import extract
 
+    request = (candidate.split_evidence or {}).get("regeneration") or {}
+    if request.get("kind") == "vision_reparse":
+        _assert_reparseable_source(candidate)
+        from app.services.questions.visual_reparse import recognize
+        return recognize(db, job, bundle, order, advice, candidate, extractor=extractor)
     instruction = repair_instruction(candidate, advice)
     from app.services.imports.recognition import reuse_enabled, REUSE_VERSION
     if reuse_enabled(job.stage_inputs):

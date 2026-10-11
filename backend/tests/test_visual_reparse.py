@@ -1,0 +1,548 @@
+"""人工视觉重解析：隔离 DB、真实裁片、外部模型替身。"""
+import asyncio
+from copy import deepcopy
+import hashlib
+import uuid
+
+import pytest
+from sqlalchemy import select
+
+from app.api import reviews as api
+from app.models import CandidateStatus, ImportJob, ModelBinding, ModelProviderRevision, QuestionCandidate
+from app.schemas.candidates import ReparseCandidate
+from app.services.imports.recognition import VISION_PURPOSE
+from app.services.imports.stages.extract import run_extracting_questions
+from app.services.imports.stages.embed import run_embedding
+from app.services.imports.stages.route import run_route
+from app.services.questions import regeneration
+from tests.conftest import TestSessionLocal
+from tests.mineru_region_fixtures import ADMIN, _binding
+from tests.test_mineru_reuse_integration import sessions as _reuse_sessions, ready, active
+
+sessions = _reuse_sessions
+
+
+def seed_vision(session, job):
+    text = session.get(ModelBinding, uuid.UUID(job.stage_inputs['extract_binding']['binding_id']))
+    revision = session.get(ModelProviderRevision, text.provider_revision_id)
+    from app.models import ModelProvider
+    vision = _binding(session.get(ModelProvider, text.provider_id), revision, VISION_PURPOSE, 3200, images=True)
+    # Revision capabilities are immutable in production; this fixture adds the
+    # dedicated test binding to the original fixture's known image model.
+    vision.model_name = 'test/question_extract_vision'
+    session.add(vision)
+    session.commit()
+    return vision
+
+
+def prepared(session, tmp_path, monkeypatch):
+    job, _, gateway, _ = ready(session, tmp_path, monkeypatch)
+    vision = seed_vision(session, job)
+    run_extracting_questions(session, job.id)
+    run_embedding(session, job.id)
+    run_route(session, job.id)
+    row = active(session, job)[0]
+    monkeypatch.setattr(api, 'dispatch_regeneration', lambda *a: None)
+    return job, row, gateway, vision
+
+
+def preview(candidate_id):
+    async def run():
+        async with TestSessionLocal() as db:
+            return await api.reparse_preview(candidate_id, ADMIN, db)
+    return asyncio.run(run())
+
+
+def queue(row, *, operation=None, configuration_hash=None, reason='人工仅重解析本题'):
+    body = ReparseCandidate(version=row.version, bundle_hash=row.split_evidence['bundle_hash'],
+        content_hash=row.split_evidence['content_hash'], operation_id=operation or uuid.uuid4(),
+        configuration_hash=configuration_hash or preview(row.id)['configuration_hash'], reason=reason)
+    async def run():
+        async with TestSessionLocal() as db:
+            return await api.reparse_candidate(row.id, body, ADMIN, db)
+    return asyncio.run(run()), str(body.operation_id)
+
+
+def test_manual_vision_single_call_frozen_evidence_and_successor(sessions, tmp_path, monkeypatch):
+    with sessions() as db:
+        job, row, gateway, vision = prepared(db, tmp_path, monkeypatch)
+        before = deepcopy(job.stage_inputs)
+        p = preview(row.id)
+        assert p['available'] and p['purpose'] == VISION_PURPOSE
+        assert p['model_name'] == vision.model_name and len(p['configuration_hash']) == 64
+        assert p['parameters']['max_attempts'] == 1
+        _, operation = queue(row)
+        db.refresh(row)
+        request = row.split_evidence['regeneration']
+        assert request['kind'] == 'vision_reparse'
+        assert request['configuration_hash'] == p['configuration_hash']
+        assert request['outbound']['used'] is False
+        original_id, original_stem = row.id, row.stem_text
+        text_calls = len(gateway.text_calls)
+        from app.services.imports import mineru_reuse
+        monkeypatch.setattr(mineru_reuse, 'reparse_content', lambda *a, **k: pytest.fail('manual called MinerU'))
+        monkeypatch.setattr(mineru_reuse, 'structure', lambda *a, **k: pytest.fail('manual called text'))
+        outcome = regeneration.run_regeneration(db, row.id, operation)
+        assert outcome['status'] == 'completed', outcome
+        assert gateway.vision_calls == 1 and len(gateway.text_calls) == text_calls
+        child = db.get(QuestionCandidate, uuid.UUID(outcome['candidate_id']))
+        assert child.status == CandidateStatus.review_required
+        assert child.split_evidence['reuse']['status'] == 'vision_reparse_completed'
+        assert child.split_evidence['model']['binding_id'] == str(vision.id)
+        assert child.split_evidence['model']['purpose'] == VISION_PURPOSE
+        assert child.split_evidence['reuse']['configuration_hash'] == p['configuration_hash']
+        assert child.split_evidence['reuse']['operation_snapshot'] == request['operation_snapshot']
+        db.refresh(row)
+        assert row.stem_text == original_stem and row.status == CandidateStatus.superseded
+        assert row.split_evidence['regeneration']['outbound']['used'] is True
+        assert regeneration.run_regeneration(db, original_id, operation)['status'] == 'completed'
+        # A registered operation stays idempotent even on its historical source.
+        queue(row, operation=uuid.UUID(operation), configuration_hash='0' * 64)
+        queue(child, operation=uuid.UUID(operation), configuration_hash='0' * 64)
+        assert gateway.vision_calls == 1
+        # The completed child's status-only stub does not block a new operation.
+        _, next_operation = queue(child)
+        assert next_operation != operation
+        db.refresh(job)
+        assert job.stage_inputs == before
+        second = regeneration.run_regeneration(db, child.id, next_operation)
+        assert second['status'] == 'completed', second
+        assert gateway.vision_calls == 2
+        successor = db.get(QuestionCandidate, uuid.UUID(second['candidate_id']))
+        assert successor.status == CandidateStatus.review_required
+        assert successor.split_evidence['reparse_operations'] == [operation, next_operation]
+
+
+@pytest.mark.parametrize('text', [r'$\left(x$', '$x', r'\(x\]', r'\right)x', '$$x$', r'$x$\[y'])
+def test_formula_damage_rejected(text):
+    from app.services.questions.visual_reparse import validate_math_structure
+    with pytest.raises(Exception, match='公式结构'):
+        validate_math_structure(text)
+
+
+@pytest.mark.parametrize('text', [r'$\left(x\right)$', r'\[x\] 与 \(y\)', r'价格\$5，$x$', '$$x$$', 'M(A)    A', r'\left. x \right|'])
+def test_formula_structure_preserves_legal_source(text):
+    from app.services.questions.visual_reparse import validate_math_structure
+    assert validate_math_structure(text) is None
+
+
+def http_request(method, path, body=None, identity=ADMIN):
+    from httpx import ASGITransport, AsyncClient
+    from app.main import app
+    from app.api.dependencies import get_current_identity
+    from app.database import get_async_session
+    async def get_db():
+        async with TestSessionLocal() as db:
+            yield db
+    async def run():
+        previous = dict(app.dependency_overrides)
+        app.dependency_overrides[get_async_session] = get_db
+        app.dependency_overrides[get_current_identity] = lambda: identity
+        try:
+            async with AsyncClient(transport=ASGITransport(app=app), base_url='http://test') as client:
+                return await client.request(method, path, json=body)
+        finally:
+            app.dependency_overrides = previous
+    return asyncio.run(run())
+
+
+def test_preview_http_authorization_unavailable_hash_conflict_and_replay(sessions, tmp_path, monkeypatch):
+    from app.api.dependencies import Identity, UserRole
+    from app.models import ProcessPolicy
+    with sessions() as db:
+        job, row, gateway, vision = prepared(db, tmp_path, monkeypatch)
+        path = f'/api/v1/question-candidates/{row.id}'
+        assert http_request('GET', path + '/reparse-preview', identity=Identity(uuid.uuid4(), UserRole.user)).status_code == 403
+        assert http_request('GET', f'/api/v1/question-candidates/{uuid.uuid4()}/reparse-preview').status_code == 404
+        before = (row.version, deepcopy(row.split_evidence))
+        response = http_request('GET', path + '/reparse-preview')
+        assert response.status_code == 200
+        p = response.json()
+        assert set(p) == {'available', 'reason', 'configuration_hash', 'purpose', 'model_name', 'process_policy_version', 'parameters'}
+        assert 'sk-test' not in response.text and 'api_path' not in p['parameters']
+        db.refresh(row)
+        assert (row.version, row.split_evidence) == before
+        body = dict(version=row.version, bundle_hash=row.split_evidence['bundle_hash'], content_hash=row.split_evidence['content_hash'], operation_id=str(uuid.uuid4()))
+        assert http_request('POST', path + '/reparse', body).status_code == 400
+        assert http_request('POST', path + '/reparse', {**body, 'configuration_hash': 'A'*64}).status_code == 422
+        policy = db.scalar(select(ProcessPolicy).where(ProcessPolicy.purpose == VISION_PURPOSE, ProcessPolicy.is_current.is_(True)))
+        policy.parameters = {**policy.parameters, 'timeout_seconds': policy.parameters['timeout_seconds'] + 1}
+        policy.version += 1
+        db.commit()
+        assert http_request('POST', path + '/reparse', {**body, 'configuration_hash': p['configuration_hash']}).status_code == 409
+        db.refresh(row)
+        assert 'regeneration' not in row.split_evidence
+        body['configuration_hash'] = preview(row.id)['configuration_hash']
+        assert http_request('POST', path + '/reparse', body).status_code == 200
+        # Already registered operation may omit hash and use stale version/tokens.
+        vision.is_enabled = False
+        db.commit()
+        assert http_request('POST', path + '/reparse', {k:v for k,v in body.items() if k != 'configuration_hash'}).status_code == 200
+        assert not preview(row.id)['available']
+        assert gateway.vision_calls == 0
+
+
+@pytest.mark.parametrize('unavailable', ['disabled', 'provider', 'revoked', 'images', 'output', 'attempts', 'missing'])
+def test_preview_and_outbound_reject_unavailable_model_or_budget(sessions, tmp_path, monkeypatch, unavailable):
+    from app.models import ModelProvider, ProcessPolicy, ModelBindingStatus
+    from datetime import datetime, timezone
+    with sessions() as db:
+        job, row, gateway, vision = prepared(db, tmp_path, monkeypatch)
+        # Queue first so the same constraint is also exercised at the outbound gate.
+        _, operation = queue(row)
+        revision = db.get(ModelProviderRevision, vision.provider_revision_id)
+        if unavailable == 'disabled':
+            vision.is_enabled = False
+        elif unavailable == 'provider':
+            db.get(ModelProvider, vision.provider_id).is_enabled = False
+        elif unavailable == 'revoked':
+            revision.revoked_at = datetime.now(timezone.utc)
+        elif unavailable == 'images':
+            revision.model_configs = [{**v, 'supports_images': False} for v in revision.model_configs]
+        elif unavailable == 'output':
+            revision.model_configs = [{**v, 'max_output_tokens': 1} for v in revision.model_configs]
+        elif unavailable == 'attempts':
+            policy = db.scalar(select(ProcessPolicy).where(ProcessPolicy.purpose == VISION_PURPOSE, ProcessPolicy.is_current.is_(True)))
+            policy.parameters = {**policy.parameters, 'max_attempts': 2}
+        else:
+            vision.status = ModelBindingStatus.retired
+        db.commit()
+        # Use another untouched candidate to preview current configuration.
+        peer = active(db, job)[1]
+        p = preview(peer.id)
+        assert p['available'] is False and p['reason']
+        assert p['configuration_hash'] is None and p['parameters'] is None
+        body = dict(version=peer.version, bundle_hash=peer.split_evidence['bundle_hash'],
+                    content_hash=peer.split_evidence['content_hash'], operation_id=str(uuid.uuid4()),
+                    configuration_hash='0'*64)
+        assert http_request('POST', f'/api/v1/question-candidates/{peer.id}/reparse', body).status_code == 409
+        outcome = regeneration.run_regeneration(db, row.id, operation)
+        if unavailable in {'attempts', 'missing'}:
+            # Later process/model switches must not mutate queued snapshots.
+            assert outcome['status'] == 'completed', outcome
+            assert gateway.vision_calls == 1
+        else:
+            assert outcome['status'] == 'failed', outcome
+            assert gateway.vision_calls == 0
+            db.refresh(row)
+            assert row.split_evidence['regeneration']['outbound']['used'] is False
+
+
+def valid_raw(bundle):
+    return {'question_key': bundle['question_key'], 'stem_markdown': 'M(A)    M(A) $x$',
+            'options': [], 'answer': '', 'solution': '', 'formulas': [], 'figure_refs': [],
+            'source_refs': {'stem_markdown': [p['part_id'] for p in bundle['parts'] if p['role'] in {'question', 'shared'}], 'answer': [], 'solution': []}, 'problems': []}
+
+
+@pytest.mark.parametrize('damage', ['formula', 'options', 'formulas', 'source', 'schema', 'timeout', 'upstream_business'])
+def test_invalid_results_never_replace_source_and_budget_is_not_refunded(sessions, tmp_path, monkeypatch, damage):
+    from app.utils.errors import BusinessError, ErrorCode
+    with sessions() as db:
+        job, row, gateway, _ = prepared(db, tmp_path, monkeypatch)
+        original = (row.stem_text, row.source_order, row.status)
+        _, operation = queue(row)
+        calls = []
+        def bad(bundle, images, messages):
+            calls.append(1)
+            with sessions() as other:
+                current = other.get(QuestionCandidate, row.id)
+                assert current.split_evidence['regeneration']['outbound']['used'] is True
+                assert regeneration.run_regeneration(other, row.id, operation)['status'] == 'running'
+            raw = valid_raw(bundle)
+            if damage == 'formula':
+                raw['stem_markdown'] = r'$\left(x$'
+            elif damage == 'options':
+                raw['options'] = [{'label': 'A', 'text': '$x'}]
+            elif damage == 'formulas':
+                raw['formulas'] = [r'\right)']
+            elif damage == 'source':
+                raw['source_refs']['stem_markdown'] = ['another-question']
+            elif damage == 'schema':
+                return {'invalid_response': 'token=secret https://secret.invalid'}
+            elif damage == 'timeout':
+                raise TimeoutError('token=secret https://secret.invalid')
+            else:
+                raise BusinessError(ErrorCode.VALIDATION_ERROR, 'token=secret https://secret.invalid')
+            return raw
+        outcome = regeneration.run_regeneration(db, row.id, operation, extractor=bad)
+        assert outcome['status'] == 'failed', outcome
+        assert 'secret' not in str(outcome)
+        db.refresh(row)
+        assert (row.stem_text, row.source_order, row.status) == original
+        assert row.split_evidence['regeneration']['outbound']['used'] is True
+        assert len(active(db, job)) == 2
+        assert regeneration.run_regeneration(db, row.id, operation)['status'] == 'failed'
+        assert calls == [1] and gateway.vision_calls == 0
+
+
+@pytest.mark.parametrize('when', ['queued', 'preflight', 'late'])
+@pytest.mark.parametrize('change', ['cancel', 'version', 'content', 'bundle'])
+def test_stale_operation_gates_before_call_and_after_response(sessions, tmp_path, monkeypatch, when, change):
+    from app.services.imports import question_source_bundle
+    with sessions() as db:
+        job, row, _, _ = prepared(db, tmp_path, monkeypatch)
+        original_order = row.source_order
+        _, operation = queue(row)
+        def mutate():
+            with sessions() as other:
+                if change == 'cancel':
+                    other.get(ImportJob, job.id).cancel_requested = True
+                else:
+                    current = other.get(QuestionCandidate, row.id)
+                    if change == 'content':
+                        current.stem_text = '人工编辑，不能被迟到结果覆盖'
+                    elif change == 'bundle':
+                        current.split_evidence = {**current.split_evidence, 'bundle_hash': '0'*64}
+                    else:
+                        current.version += 1
+                other.commit()
+        if when == 'queued':
+            mutate()
+        elif when == 'preflight':
+            reader = question_source_bundle.read_bundle_materials
+            def reading(*args):
+                materials = reader(*args)
+                mutate()
+                return materials
+            monkeypatch.setattr(question_source_bundle, 'read_bundle_materials', reading)
+        calls = []
+        def invoke(bundle, images, messages):
+            calls.append(1)
+            if when == 'late':
+                mutate()
+            return valid_raw(bundle)
+        outcome = regeneration.run_regeneration(db, row.id, operation, extractor=invoke)
+        assert outcome['status'] == 'failed', outcome
+        assert len(calls) == (1 if when == 'late' else 0)
+        db.refresh(row)
+        assert row.source_order == original_order
+        assert row.split_evidence['regeneration']['outbound']['used'] is (when == 'late')
+
+
+def test_timeout_recovery_and_late_result_do_not_restore_call_right(sessions, tmp_path, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    with sessions() as db:
+        job, row, _, _ = prepared(db, tmp_path, monkeypatch)
+        _, operation = queue(row)
+        def interrupted(bundle, images, messages):
+            raise SystemExit('simulated worker crash after reservation')
+        with pytest.raises(SystemExit):
+            regeneration.run_regeneration(db, row.id, operation, extractor=interrupted)
+        db.rollback()
+        db.refresh(row)
+        assert row.split_evidence['regeneration']['outbound']['used'] is True
+        request = deepcopy(row.split_evidence['regeneration'])
+        request['started_at'] = (datetime.now(timezone.utc) - timedelta(seconds=regeneration.RUN_LEASE_SECONDS+1)).isoformat()
+        row.split_evidence = {**row.split_evidence, 'regeneration': request}
+        db.commit()
+        assert regeneration.recoverable_requests(db) == []
+        assert regeneration.run_regeneration(db, row.id, operation)['status'] == 'failed'
+        db.refresh(row)
+        assert row.split_evidence['regeneration']['outbound']['used'] is True
+        # An explicit new operation (not retransmission) may consume a new right.
+        _, another = queue(row)
+        assert another != operation
+
+
+def test_current_switch_does_not_change_frozen_model_or_process(sessions, tmp_path, monkeypatch):
+    from app.models import ModelBindingStatus, ModelProvider, ProcessPolicy
+    from app.services.imports import recognition_execution
+    with sessions() as db:
+        job, row, _, vision = prepared(db, tmp_path, monkeypatch)
+        p = preview(row.id)
+        _, operation = queue(row)
+        policy = db.scalar(select(ProcessPolicy).where(ProcessPolicy.purpose == VISION_PURPOSE, ProcessPolicy.is_current.is_(True)))
+        policy.parameters = {**policy.parameters, 'timeout_seconds': 89, 'max_input_chars': 17000, 'max_output_tokens': 8192}
+        policy.version += 1
+        vision.status = ModelBindingStatus.retired
+        db.flush()
+        new = _binding(db.get(ModelProvider, vision.provider_id), db.get(ModelProviderRevision, vision.provider_revision_id), VISION_PURPOSE, 3201, images=True)
+        new.model_name = 'test/new-vision'
+        db.add(new)
+        db.commit()
+        calls = []
+        def invoke(model, messages, *, purpose, job_id):
+            calls.append((model, purpose, job_id))
+            # Return a fixture response through the normal visual gateway parser.
+            from tests.mineru_region_fixtures import _visual_result, _visual_payload, _message_text
+            _, parts = _visual_payload(messages)
+            return _visual_result(_message_text(messages, 'user'), parts)
+        monkeypatch.setattr(recognition_execution, 'call_json', invoke)
+        outcome = regeneration.run_regeneration(db, row.id, operation)
+        assert outcome['status'] == 'completed', outcome
+        model, purpose, job_id = calls[0]
+        assert len(calls) == 1 and purpose == VISION_PURPOSE and job_id == job.id
+        assert model.binding_id == vision.id and model.model_name == vision.model_name
+        assert model.timeout_seconds == p['parameters']['timeout_seconds']
+        assert model.max_input_chars == p['parameters']['max_input_chars']
+        assert model.max_output_tokens == p['parameters']['max_output_tokens']
+
+
+@pytest.mark.parametrize('legacy_kind', ['mineru_reparse', 'repair'])
+def test_legacy_queued_and_paper_repair_routes_keep_mineru_then_text(sessions, tmp_path, monkeypatch, legacy_kind):
+    from app.services.imports import mineru_reuse
+    with sessions() as db:
+        job, row, gateway, _ = prepared(db, tmp_path, monkeypatch)
+        _, operation = queue(row)
+        db.refresh(row)
+        request = deepcopy(row.split_evidence['regeneration'])
+        request['kind'] = legacy_kind
+        for key in ('configuration_hash', 'operation_snapshot', 'outbound'):
+            request.pop(key)
+        row.split_evidence = {**row.split_evidence, 'regeneration': request, 'rejection_reason': '旧路线审核建议'}
+        if legacy_kind == 'repair':
+            row.status = CandidateStatus.rejected
+        db.flush()
+        request = deepcopy(request)
+        request['source_version'] = row.version  # account for this legacy fixture write
+        row.split_evidence = {**row.split_evidence, 'regeneration': request}
+        db.commit()
+        calls = []
+        def reparse(db, job, bundle, **kw):
+            calls.append('mineru')
+            return {'parts': [{'part_id': bundle['parts'][0]['part_id'], 'role': 'question', 'markdown': '保留旧路线'}]}
+        monkeypatch.setattr(mineru_reuse, 'reparse_content', reparse)
+        before = len(gateway.text_calls)
+        outcome = regeneration.run_regeneration(db, row.id, operation)
+        assert outcome['status'] == 'completed', outcome
+        assert calls == ['mineru'] and len(gateway.text_calls) == before+1 and gateway.vision_calls == 0
+        child = db.get(QuestionCandidate, uuid.UUID(outcome['candidate_id']))
+        assert child.split_evidence['reuse']['status'] == 'reparse_completed'
+        if legacy_kind == 'repair':
+            db.refresh(row)
+            assert row.status == CandidateStatus.rejected
+
+
+@pytest.mark.parametrize('broken', ['missing', 'hash', 'order', 'total_budget', 'text_budget'])
+def test_input_integrity_and_budgets_fail_before_reservation(sessions, tmp_path, monkeypatch, broken):
+    from app.services.imports import question_source_bundle, limits
+    from app.models import ProcessPolicy
+    with sessions() as db:
+        job, row, gateway, _ = prepared(db, tmp_path, monkeypatch)
+        if broken == 'text_budget':
+            policy = db.scalar(select(ProcessPolicy).where(ProcessPolicy.purpose == VISION_PURPOSE, ProcessPolicy.is_current.is_(True)))
+            policy.parameters = {**policy.parameters, 'max_input_chars': 1000}
+            db.commit()
+        _, operation = queue(row, reason='审核建议' * 300 if broken == 'text_budget' else '人工仅重解析本题')
+        reader = question_source_bundle.read_bundle_materials
+        def reading(*args):
+            pdf, images = reader(*args)
+            if broken == 'missing':
+                images = images[:-1]
+            elif broken == 'hash':
+                images[0] = images[0] + b'corrupt'
+            elif broken == 'order':
+                assert len(images) > 1
+                images = list(reversed(images))
+            return pdf, images
+        monkeypatch.setattr(question_source_bundle, 'read_bundle_materials', reading)
+        if broken == 'total_budget':
+            monkeypatch.setattr(limits, 'MAX_QUESTION_IMAGE_BYTES', 1)
+        outcome = regeneration.run_regeneration(db, row.id, operation)
+        assert outcome['status'] == 'failed', outcome
+        db.refresh(row)
+        assert row.split_evidence['regeneration']['outbound']['used'] is False
+        assert gateway.vision_calls == 0
+
+
+def test_all_image_roles_order_and_base64_is_not_text_budget(monkeypatch):
+    from types import SimpleNamespace
+    import base64
+    from app.schemas.process_policy import parameter_defaults
+    from app.services.questions import visual_reparse as visual
+    from app.services.imports import question_source_bundle
+    images = [b'\x89PNG\r\n\x1a\n' + bytes([i])*20000 for i in range(4)]
+    roles = ['question', 'shared', 'answer', 'solution']
+    bundle = {'question_key': 'q6', 'question_no': '6', 'bundle_hash': 'a'*64,
+        'answer_state': 'selected', 'solution_state': 'selected', 'figure_assets': [],
+        'parts': [{'part_id': f'p{i}', 'role': role, 'page_no': i+1, 'image_sha256': hashlib.sha256(images[i]).hexdigest()} for i,role in enumerate(roles)]}
+    parameters = {**parameter_defaults(VISION_PURPOSE), 'max_input_chars': 3000}
+    snapshot = {'supports_images': True, 'requested_purpose': VISION_PURPOSE,
+                'process_policy_version': 1, 'request_parameters': parameters}
+    candidate = SimpleNamespace(id=uuid.uuid4(), version=7, split_evidence={'regeneration': {
+        'id': str(uuid.uuid4()), 'operation_snapshot': snapshot, 'configuration_hash': visual.digest(snapshot), 'input_fingerprint': 'f'*64}})
+    monkeypatch.setattr(question_source_bundle, 'read_bundle_materials', lambda *a: (b'', images))
+    calls = []
+    monkeypatch.setattr(visual, 'reserve_call', lambda *a, **k: calls.append('reserved'))
+    def invoke(actual, actual_images, messages):
+        assert calls == ['reserved'] and actual_images == images
+        blocks = messages[0]['content']
+        assert len(blocks) == 5
+        assert [base64.b64decode(b['image_url']['url'].split(',')[1]) for b in blocks[1:]] == images
+        text = blocks[0]['text']
+        positions = [text.index(f'part_id: p{i} role: {role}') for i, role in enumerate(roles)]
+        assert positions == sorted(positions)
+        assert len(text) <= parameters['max_input_chars'] < len(str(messages))
+        raw = valid_raw(bundle)
+        raw.update(answer='$1$', solution='$x=1$')
+        raw['source_refs'].update(answer=['p2'], solution=['p3'])
+        return raw
+    result = visual.recognize(SimpleNamespace(), SimpleNamespace(id=uuid.uuid4(), stage_inputs={'source_edition': 'annotated'}), bundle, 6, '按原文忠实转写', candidate, extractor=invoke)
+    assert result['stem_markdown'] == 'M(A)    M(A) $x$'
+    assert [p['role'] for p in result['part_refs']] == roles
+    assert result['answer'] == '$1$' and result['solution'] == '$x=1$'
+
+
+def test_model_revoked_during_image_preparation_prevents_outbound(sessions, tmp_path, monkeypatch):
+    from datetime import datetime, timezone
+    from app.services.imports import question_source_bundle
+    with sessions() as db:
+        job, row, gateway, vision = prepared(db, tmp_path, monkeypatch)
+        _, operation = queue(row)
+        reader = question_source_bundle.read_bundle_materials
+        def reading(*args):
+            materials = reader(*args)
+            with sessions() as other:
+                other.get(ModelProviderRevision, vision.provider_revision_id).revoked_at = datetime.now(timezone.utc)
+                other.commit()
+            return materials
+        monkeypatch.setattr(question_source_bundle, 'read_bundle_materials', reading)
+        outcome = regeneration.run_regeneration(db, row.id, operation)
+        assert outcome['status'] == 'failed' and gateway.vision_calls == 0
+        db.refresh(row)
+        assert not row.split_evidence['regeneration']['outbound']['used']
+
+
+def test_lease_expires_while_model_is_returning_no_late_publish(sessions, tmp_path, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    with sessions() as db:
+        job, row, _, _ = prepared(db, tmp_path, monkeypatch)
+        _, operation = queue(row)
+        def invoke(bundle, images, messages):
+            with sessions() as other:
+                current = other.get(QuestionCandidate, row.id)
+                request = deepcopy(current.split_evidence['regeneration'])
+                request['started_at'] = (datetime.now(timezone.utc)-timedelta(hours=1)).isoformat()
+                current.split_evidence = {**current.split_evidence, 'regeneration': request}
+                other.commit()
+                assert regeneration.recoverable_requests(other) == []
+            return valid_raw(bundle)
+        outcome = regeneration.run_regeneration(db, row.id, operation, extractor=invoke)
+        assert outcome['status'] == 'stale'
+        db.refresh(row)
+        assert row.split_evidence['regeneration']['status'] == 'failed'
+        assert row.split_evidence['regeneration']['outbound']['used'] is True
+        assert len(active(db, job)) == 2
+
+
+def test_rejected_manual_history_and_failed_operation_evidence_survive_next_operation(sessions, tmp_path, monkeypatch):
+    with sessions() as db:
+        job, row, _, _ = prepared(db, tmp_path, monkeypatch)
+        row.status = CandidateStatus.rejected
+        row.split_evidence = {**row.split_evidence, 'rejection_reason': '原人工拒绝建议不得抹掉'}
+        db.commit()
+        _, operation = queue(row, reason='本轮视觉重解析建议')
+        def broken(bundle, *args):
+            raw = valid_raw(bundle)
+            raw['stem_markdown'] = r'$\left(x$'
+            return raw
+        assert regeneration.run_regeneration(db, row.id, operation, extractor=broken)['status'] == 'failed'
+        db.refresh(row)
+        assert row.split_evidence['rejection_reason'] == '原人工拒绝建议不得抹掉'
+        request = row.split_evidence['regeneration']
+        assert request['reason'] == '本轮视觉重解析建议'
+        assert request['result_evidence']['output']['stem_markdown'] == r'$\left(x$'
+        _, another = queue(row)
+        db.refresh(row)
+        assert row.split_evidence['reparse_history'][operation] == request
+        assert row.split_evidence['regeneration']['id'] == another

@@ -42,6 +42,8 @@ from app.services.questions.review import (
     approve_candidate,
     assert_version,
     candidate_for_mutation,
+    candidate_or_404,
+    authorize_review_candidate,
     link_duplicate,
     linked_question,
     reject_candidate,
@@ -130,18 +132,35 @@ async def regenerate_candidate(
     return _candidate(candidate, detail=True)
 
 
+@router.get("/question-candidates/{candidate_id}/reparse-preview")
+async def reparse_preview(
+    candidate_id: uuid.UUID,
+    identity: Identity = Depends(get_current_identity), db: AsyncSession = Depends(get_async_session),
+):
+    from app.services.questions.visual_reparse import preview_configuration
+    candidate = await candidate_for_mutation(db, candidate_id, identity)
+    job = await db.get(ImportJob, candidate.import_job_id)
+    return await preview_configuration(db, candidate, job)
+
+
 @router.post("/question-candidates/{candidate_id}/reparse")
 async def reparse_candidate(
     candidate_id: uuid.UUID, body: ReparseCandidate,
     identity: Identity = Depends(get_current_identity), db: AsyncSession = Depends(get_async_session),
 ):
+    # Authorize a registered delivery retry even if its source has since become
+    # historical. Do not re-read current model settings or stale review tokens.
+    candidate = await candidate_or_404(db, candidate_id)
+    await authorize_review_candidate(db, candidate, identity)
+    if str(body.operation_id) in ((candidate.split_evidence or {}).get("reparse_operations") or []):
+        return _candidate(candidate, detail=True)
     candidate = await candidate_for_mutation(db, candidate_id, identity)
-    # Same operation ID is a delivery retry, never a new billable operation.
     repeated = str(body.operation_id) in ((candidate.split_evidence or {}).get("reparse_operations") or [])
     if not repeated:
         assert_version(candidate, body.version)
     queued = await queue_regeneration(db, candidate, identity, bundle_hash=body.bundle_hash,
-        content_hash=body.content_hash, reason=body.reason, reparse_operation=body.operation_id)
+        content_hash=body.content_hash, reason=body.reason, reparse_operation=body.operation_id,
+        configuration_hash=body.configuration_hash)
     await db.commit()
     if queued:
         dispatch_regeneration(candidate.id, candidate.split_evidence["regeneration"]["id"])

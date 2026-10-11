@@ -59,6 +59,9 @@ class RegenerateCandidate(ReviewAction):
 
 class ReparseCandidate(ReviewAction):
     operation_id: uuid.UUID
+    # Optional only for retransmission of an already registered operation ID.
+    # New operations are required to supply the preview hash by the service.
+    configuration_hash: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     reason: str = Field(default="人工仅重解析本题", min_length=1, max_length=4000)
 
 class ReviewBatchItem(ReviewAction):
