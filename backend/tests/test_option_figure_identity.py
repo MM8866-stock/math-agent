@@ -654,6 +654,15 @@ def test_full_chain_keeps_option_figure_identity(
         session.commit()
 
         assert len({item["artifact_id"] for item in supplements}) == 4
+        foreign_candidate = next(row for row in rows if row is not option_row)
+        foreign_bundle = load_current_bundle(session, session.get(ImportJob, job_id), foreign_candidate,
+                                             expected_hash=foreign_candidate.split_evidence["bundle_hash"])
+        foreign_part = build_source_comparison(foreign_candidate, job_id, foreign_bundle)["parts"][0]
+        outer = foreign_part["rect"]
+        foreign = supplement_candidate_figure(session, foreign_candidate,
+            source_part_id=foreign_part["part_id"], rect=[outer[0]+1, outer[1]+1, outer[0]+8, outer[1]+8],
+            reason="另一题补图", bundle_hash=foreign_candidate.split_evidence["bundle_hash"], identity=ADMIN)
+        session.commit()
     candidate_id = option_row.id
     # 乱序 + 同选项多图（A 两张）+ 非连续标签 A/B/D；C 为文字选项无需绑定。
     bound_figures = [
@@ -732,6 +741,13 @@ def test_full_chain_keeps_option_figure_identity(
                         "content_hash": content_hash,
                     },
                 )
+                # 保留本题图后追加同任务另一题资产，双摘要合法也不得越过题内来源门禁。
+                foreign_figures = [*bound_figures, {"artifact_id": str(foreign["artifact_id"]),
+                    "path": foreign["path"], "role": "stem", "option_label": "D"}]
+                cross_question = await client.patch(f"/api/v1/question-candidates/{candidate_id}",
+                    json={"version": version, "bundle_hash": bundle_hash,
+                          "content_hash": content_hash, "figures": foreign_figures})
+                assert cross_question.status_code == 400, cross_question.text
                 assert blocked.status_code == 400, blocked.text
                 assert "option_figure_missing" in blocked.json()["error"]["message"]
 
@@ -916,6 +932,16 @@ def test_full_chain_keeps_option_figure_identity(
             )
         )
         assert any(event.action == "review.edited" for event in edits)
+        # 发布校验独立拒绝新增的跨题图，而不靠原模型 figure_refs 覆盖它。
+        from app.services.questions.publishing import _require_mineru_source, PublishingError
+        from app.services.questions.source_review import content_hash_of
+        current = session.get(QuestionCandidate, candidate_id)
+        current.figures = [*current.figures, {"artifact_id": str(foreign["artifact_id"]),
+            "path": foreign["path"], "role": "stem", "option_label": "D"}]
+        current.split_evidence = {**current.split_evidence, "content_hash": content_hash_of(current)}
+        with pytest.raises(PublishingError, match="option figure does not match"):
+            _require_mineru_source(session, session.get(ImportJob, job_id), current)
+        session.rollback()
         assert gateway.vision_calls == 2
 
 

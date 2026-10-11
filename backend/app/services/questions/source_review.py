@@ -239,6 +239,11 @@ def approval_blockers(candidate: object) -> list[str]:
     evidence = getattr(candidate, "split_evidence", None) or {}
     problems = evidence.get("problems") if isinstance(evidence.get("problems"), list) else []
     blockers = []
+    from app.services.questions.option_figures import assert_option_identity
+    try:
+        assert_option_identity(getattr(candidate, "options_json", None))
+    except BusinessError:
+        blockers.append("option_identity_invalid")
     stem = getattr(candidate, "stem_text", None) or ""
     if (evidence.get("regeneration") or {}).get("status") in {"queued", "running"}:
         blockers.append("reparse_in_progress")

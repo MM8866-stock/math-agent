@@ -106,6 +106,10 @@ def present_review_content(
     resolved_type = question_type or "unknown"
     entries = structured_option_entries(options_json)
     if entries is not None:
+        # 来源拆出的文字按明确 A/B/... 身份对齐，绝不按存储数组位置重标。
+        recovered = dict(zip(_OPTION_LABELS, options)) if source and _options_usable(_split_stem_and_options(source)[1]) else {}
+        entries = [{"label": entry["label"], "text": recovered.get(entry["label"], clean_review_markdown(entry["text"]))} for entry in entries]
+    if entries is not None:
         # 待核对：空文本（或清洗后为空）且未绑定有效题干配图的选项标签。
         bound = bound_option_labels(figures)
         pending = [

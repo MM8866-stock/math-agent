@@ -26,7 +26,7 @@ from app.services.questions.figure_references import (
     validate_question_figures,
 )
 from app.services.questions.figure_roles import figures_with_source_roles
-from app.services.questions.publishing import PublishingError, normalize_options_json, publish_candidate
+from app.services.questions.publishing import PublishingError, options_for_question, publish_candidate
 from app.services.questions.automatic_review import valid_system_decision
 from app.services.questions.source_review import (
     approval_blockers,
@@ -145,6 +145,9 @@ async def update_candidate(
     """更新候选题字段（含配图校验）并记录审核审计，返回是否影响向量内容。"""
     await authorize_review_candidate(db, candidate, identity)
     changes: dict[str, dict[str, object]] = {}
+    if "options_json" in values:
+        from app.services.questions.option_figures import assert_option_identity
+        assert_option_identity(values["options_json"])
     if "figures" in values:
         values["figures"] = await validate_question_figures(
             db,
@@ -162,6 +165,8 @@ async def update_candidate(
         )
         if option_association and is_mineru_region_candidate(candidate):
             assert_review_tokens(candidate, bundle_hash, content_hash)
+            from app.services.questions.figure_references import validate_candidate_figure_sources_sync
+            await db.run_sync(lambda sync: validate_candidate_figure_sources_sync(sync, candidate, values["figures"]))
     if "question_type" in values and values["question_type"] is not None:
         values["question_type"] = coerce_enum(
             QuestionType,
@@ -280,6 +285,8 @@ async def approve_candidate(
             figures_with_source_roles(candidate.figures, candidate.split_evidence),
             import_job_id=candidate.import_job_id,
         )
+        from app.services.questions.option_figures import require_option_figure_binding
+        require_option_figure_binding(candidate.options_json, figures)
         _copy_candidate_content(candidate, existing, figures=figures)
         if content_changed:
             # 正式题内容被候选题内容覆盖：旧的分析结果与投影必须失效（局部导入避免模块环）。
@@ -551,7 +558,7 @@ def _copy_candidate_content(candidate, question, *, figures):
     ):
         value = getattr(candidate, field)
         if field == "options_json":
-            value = normalize_options_json(value)
+            value = options_for_question(candidate, figures)
         setattr(question, field, value)
     question.figures = figures
 

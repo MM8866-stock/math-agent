@@ -74,3 +74,12 @@ describe('纯图选项关联门禁', () => {
     expect(problem).toContain('不存在')
   })
 })
+
+describe('审查补充身份边界', () => {
+  it('空选项缺标签、重复标签、越界标签均阻塞批准，旧文字数组不受影响', () => {
+    expect(optionBindingProblem([{ label: null, text: '' }, { label: 'B', text: '乙' }], [])).not.toBeNull()
+    expect(optionBindingProblem([{ label: 'A', text: '甲' }, { label: 'A', text: '乙' }], [])).not.toBeNull()
+    expect(optionBindingProblem([{ label: 'I', text: '甲' }], [])).not.toBeNull()
+    expect(optionBindingProblem([{ label: null, text: '甲' }, { label: null, text: '乙' }], [])).toBeNull()
+  })
+})

@@ -50,7 +50,8 @@ def normalize_question_figures(value: object) -> list[dict[str, str]] | None:
                     and previous != figure.option_label
                 ):
                     raise _invalid_figures()
-            labels_by_artifact[artifact_id] = figure.option_label
+            if figure.option_label is not None:
+                labels_by_artifact[artifact_id] = figure.option_label
             normalized.append(entry)
     except ValidationError as exc:
         raise _invalid_figures() from exc
@@ -276,3 +277,43 @@ def _invalid_figures() -> BusinessError:
         ErrorCode.VALIDATION_ERROR,
         "Question figures must reference existing image artifacts",
     )
+
+
+def validate_candidate_figure_sources_sync(db, candidate, figures) -> None:
+    """关联图只能来自当前题确认包，或本题当前片段的受控人工补图。"""
+    from app.models import ImportJob
+    from app.services.questions.source_review import load_current_bundle, rect_within
+    from app.services.imports.question_crops import MAX_IMAGE_BYTES
+    evidence = candidate.split_evidence if isinstance(candidate.split_evidence, dict) else {}
+    job = db.get(ImportJob, candidate.import_job_id)
+    if job is None:
+        raise _invalid_figures()
+    bundle = load_current_bundle(db, job, candidate, expected_hash=evidence.get("bundle_hash"))
+    parts = {part.get("part_id"): part for part in bundle.get("parts") or [] if isinstance(part, dict)}
+    assets = {str(asset.get("artifact_id")): asset for asset in bundle.get("figure_assets") or [] if isinstance(asset, dict) and asset.get("artifact_id")}
+    for figure in figures or []:
+        artifact_id = str(figure.get("artifact_id"))
+        artifact = db.get(ProcessingArtifact, uuid.UUID(artifact_id))
+        if artifact is None or artifact.import_job_id != candidate.import_job_id:
+            raise _invalid_figures()
+        asset = assets.get(artifact_id)
+        if asset is not None:
+            if asset.get("source_part_id") not in parts or getattr(artifact, "checksum", None) != asset.get("sha256"):
+                raise _invalid_figures()
+            continue
+        metadata = artifact.artifact_metadata if isinstance(artifact.artifact_metadata, dict) else {}
+        part = parts.get(metadata.get("source_part_id"))
+        if (artifact.artifact_type != "question_figure"
+            or metadata.get("derived_from") != "confirmed_part_png"
+            or metadata.get("question_key") != evidence.get("question_key")
+            or metadata.get("bundle_hash") != evidence.get("bundle_hash")
+            or part is None
+            or not part.get("image_sha256")
+            or metadata.get("source_sha256") != part["image_sha256"]
+            or not rect_within(part.get("rect"), metadata.get("rect"))):
+            raise _invalid_figures()
+        file_rec = db.get(File, artifact.file_id)
+        if (file_rec is None or not str(file_rec.mime_type).startswith("image/")
+            or artifact.checksum != file_rec.sha256
+            or type(file_rec.size_bytes) is not int or not 0 < file_rec.size_bytes <= MAX_IMAGE_BYTES):
+            raise _invalid_figures()

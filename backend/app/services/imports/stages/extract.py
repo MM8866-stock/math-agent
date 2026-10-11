@@ -1457,6 +1457,12 @@ def _strict_options(value: object) -> list[dict[str, str]]:
         if not isinstance(item, dict) or not isinstance(item.get("label"), str) or not isinstance(item.get("text"), str):
             raise ImportStageError("QUESTION_EXTRACT_INVALID", "题目选项无效", retryable=True)
         options.append({"label": item["label"], "text": item["text"]})
+    from app.services.questions.option_figures import assert_option_identity
+    from app.utils.errors import BusinessError
+    try:
+        assert_option_identity(options)
+    except BusinessError as exc:
+        raise ImportStageError("QUESTION_EXTRACT_INVALID", "题目选项身份无效", retryable=True) from exc
     return options
 
 
@@ -1535,11 +1541,10 @@ def _strict_figure_refs(
                 option_labels = set()
             if not isinstance(option_label, str) or option_label not in option_labels or role != "stem":
                 raise ImportStageError("QUESTION_EXTRACT_INVALID", "题目配图选项关联无效", retryable=True)
-            previous = labels_by_figure.setdefault(item["figure_id"], option_label)
-            if previous != option_label:
-                # 同一图不允许冲突标签；多图共享同一标签仍然合法。
+            previous = labels_by_figure.get(item["figure_id"])
+            if previous is not None and previous != option_label:
                 raise ImportStageError("QUESTION_EXTRACT_INVALID", "题目配图选项关联无效", retryable=True)
-        labels_by_figure.setdefault(item["figure_id"], None)
+            labels_by_figure[item["figure_id"]] = option_label
         path = asset.get("path") if _controlled_material_path(asset.get("path")) else None
         artifact_id = asset.get("artifact_id")
         if not artifact_id or not asset.get("sha256") or path is None:

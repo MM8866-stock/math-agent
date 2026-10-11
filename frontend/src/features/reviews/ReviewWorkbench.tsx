@@ -1217,12 +1217,11 @@ function serializeDraft(draft: CandidateDraft) {
 function toPatch(draft: CandidateDraft, candidate: CandidateDto): CandidatePatchDto {
   // 结构化（任一选项带标签）保留标签与空文本纯图选项；旧字符串数组形态沿用文本数组。
   const anyLabeled = draft.options.some((option) => option.label !== null)
+    || storedOptions(candidate.options_json).some((option) => option.label !== null)
   const legacyTexts = draft.options.map((option) => option.text.trim()).filter(Boolean)
   const optionsJson: CandidatePatchDto['options_json'] = anyLabeled
     ? {
-      options: draft.options
-        .filter((option) => option.label !== null || option.text.trim())
-        .map((option) => ({ label: option.label, text: option.text.trim() })),
+      options: draft.options.map((option) => ({ label: option.label, text: option.text.trim() })),
     }
     : legacyTexts
   return {

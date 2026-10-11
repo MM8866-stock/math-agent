@@ -32,6 +32,7 @@ from app.services.questions.source_review import (
     is_mineru_region_job,
     option_figure_gate_applies,
 )
+from app.utils.errors import BusinessError
 
 
 class PublishingError(RuntimeError):
@@ -68,17 +69,12 @@ def normalize_options_json(value):
 
 
 def options_for_question(candidate, figures) -> object:
-    """正式题选项：配图带选项绑定时保留 {label,text} 结构，标签不丢。
-
-    纯文字选项维持既有字符串列表行为；无绑定的旧数据不被重写。
-    """
-    value = normalize_options_json(candidate.options_json)
-    if not any(isinstance(item, dict) and item.get("option_label") for item in figures or []):
-        return value
+    """所有正式题写入保留显式标签及清洗文本，旧字符串/key 格式仍兼容。"""
     entries = structured_option_entries(candidate.options_json)
     if entries is None:
-        return value
-    return {"options": [{"label": entry["label"], "text": entry["text"]} for entry in entries]}
+        return normalize_options_json(candidate.options_json)
+    from app.services.questions.review_text import clean_review_markdown
+    return {"options": [{"label": entry["label"], "text": clean_review_markdown(entry["text"]) or entry["text"]} for entry in entries]}
 
 
 def publish_candidate(
@@ -170,14 +166,10 @@ def publish_candidate(
         figures_with_source_roles(candidate.figures, candidate.split_evidence),
         import_job_id=candidate.import_job_id,
     )
-    if option_figure_gate_applies(candidate) or any(
-        isinstance(item, dict) and item.get("option_label") for item in figures or []
-    ):
-        # 空文本（纯图片）选项必须绑定有效题干配图；配图标签必须指向实际存在的选项。
-        try:
-            require_option_figure_binding(candidate.options_json, figures)
-        except BusinessError as exc:
-            raise PublishingError(exc.message) from exc
+    try:
+        require_option_figure_binding(candidate.options_json, figures)
+    except BusinessError as exc:
+        raise PublishingError(exc.message) from exc
     question = Question(
         question_type=candidate.question_type,
         stem_text=candidate.stem_text,
@@ -307,6 +299,12 @@ def _mineru_evidence_present(candidate) -> bool:
 
 def _require_mineru_source(db, job, candidate) -> None:
     evidence = candidate.split_evidence if isinstance(candidate.split_evidence, dict) else {}
+    if any(isinstance(item, dict) and item.get("option_label") for item in candidate.figures or []):
+        from app.services.questions.figure_references import validate_candidate_figure_sources_sync
+        try:
+            validate_candidate_figure_sources_sync(db, candidate, candidate.figures)
+        except BusinessError as exc:
+            raise PublishingError("option figure does not match current question source") from exc
     # 整卷复用任务（whole-mineru-reuse-v1）只冻结复用策略，不写识别材料命名空间；
     # 它们没有识别材料可比对，必须按已确认裁剪来源校验，不能因为「需要人工审核」
     # 就落进识别材料分支并被误判为源不匹配。

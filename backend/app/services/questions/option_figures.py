@@ -1,9 +1,4 @@
-"""纯图片选项与配图关联的共享判定。
-
-选项保留 {label,text} 结构；空文本选项必须有有效图引用才完整。
-标签不按数组位置或图片数量推断，普通题干图不自动标注 ABCD。
-"""
-
+"""结构化选项身份与题干配图关联；兼容真正的旧字符串及 key 选项。"""
 from __future__ import annotations
 
 from app.utils.errors import BusinessError, ErrorCode
@@ -12,84 +7,67 @@ OPTION_LABELS = frozenset("ABCDEFGH")
 
 
 def structured_option_entries(options_json: object) -> list[dict] | None:
-    """读取结构化 {label,text} 选项条目；非结构化（旧字符串数组）返回 None。"""
-    value = options_json
-    if isinstance(value, dict):
-        value = value.get("options")
-    if (
-        not isinstance(value, list)
-        or not value
-        or not all(isinstance(item, dict) for item in value)
-    ):
+    """展示读取显式 label 条目，非法身份保留待核对，不按位置猜标签。"""
+    value = options_json.get("options") if isinstance(options_json, dict) else options_json
+    if not isinstance(value, list) or not value or not all(isinstance(item, dict) for item in value):
         return None
-    entries: list[dict] = []
+    # 历史 key 格式继续走旧文字展示分支。
+    if all("label" not in item and "key" in item for item in value):
+        return None
+    return [{"label": item.get("label") if isinstance(item.get("label"), str) else None,
+             "text": item.get("text") if isinstance(item.get("text"), str) else ""}
+            for item in value]
+
+
+def assert_option_identity(options_json: object) -> None:
+    """写入/发布校验：结构化标签必须 A—H、唯一，文本必须是字符串。"""
+    if options_json is None:
+        return
+    value = options_json.get("options") if isinstance(options_json, dict) else options_json
+    if not isinstance(value, list):
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "题目选项结构无效")
+    if all(isinstance(item, str) for item in value):
+        return  # 真正的旧字符串数组兼容，不凭位置生成关联身份。
+    seen: set[str] = set()
     for item in value:
-        label = item.get("label")
-        text = item.get("text")
-        entries.append(
-            {
-                "label": label if isinstance(label, str) else None,
-                "text": text if isinstance(text, str) else "",
-            }
-        )
-    return entries
+        if not isinstance(item, dict):
+            raise BusinessError(ErrorCode.VALIDATION_ERROR, "题目选项结构无效")
+        label = item.get("label", item.get("key"))
+        if not isinstance(label, str) or label not in OPTION_LABELS or label in seen:
+            raise BusinessError(ErrorCode.VALIDATION_ERROR, "选项标签必须为唯一的 A—H，请核对缺失或重复标签")
+        if not isinstance(item.get("text"), str):
+            raise BusinessError(ErrorCode.VALIDATION_ERROR, "选项文本类型无效")
+        seen.add(label)
 
 
 def bound_option_labels(figures: object) -> set[str]:
-    """题干配图上已显式绑定的选项标签。"""
-    labels: set[str] = set()
+    """当前题干配图上的显式标签；资产存在性/题内来源由写入与发布校验。"""
     if not isinstance(figures, list):
-        return labels
-    for figure in figures:
-        if not isinstance(figure, dict):
-            continue
-        label = figure.get("option_label")
-        if (
-            figure.get("role") == "stem"
-            and isinstance(label, str)
-            and label in OPTION_LABELS
-        ):
-            labels.add(label)
-    return labels
+        return set()
+    return {figure["option_label"] for figure in figures if isinstance(figure, dict)
+            and figure.get("role") == "stem" and isinstance(figure.get("option_label"), str)
+            and figure["option_label"] in OPTION_LABELS}
 
 
 def unbound_option_labels(options_json: object, figures: object) -> list[str]:
-    """空文本且缺少有效图绑定的结构化选项标签（待人工核对）。"""
-    entries = structured_option_entries(options_json)
-    if not entries:
-        return []
+    entries = structured_option_entries(options_json) or []
     bound = bound_option_labels(figures)
-    return [
-        entry["label"]
-        for entry in entries
-        if entry["label"] and not entry["text"].strip() and entry["label"] not in bound
-    ]
+    return [entry["label"] or "未设标签" for entry in entries
+            if not entry["text"].strip() and entry["label"] not in bound]
 
 
 def assert_option_labels_referenced(options_json: object, figures: object) -> None:
-    """配图的 option_label 必须指向实际存在的选项标签，否则拒绝写入。"""
+    assert_option_identity(options_json)
     entries = structured_option_entries(options_json) or []
     labels = {entry["label"] for entry in entries if entry["label"]}
-    if not isinstance(figures, list):
-        return
-    for figure in figures:
-        if not isinstance(figure, dict):
-            continue
-        label = figure.get("option_label")
-        if label is not None and label not in labels:
-            raise BusinessError(
-                ErrorCode.VALIDATION_ERROR,
-                "选项配图引用了不存在的选项标签",
-            )
+    for figure in figures if isinstance(figures, list) else []:
+        if isinstance(figure, dict) and figure.get("option_label") is not None and figure["option_label"] not in labels:
+            raise BusinessError(ErrorCode.VALIDATION_ERROR, "选项配图引用了不存在的选项标签")
 
 
 def require_option_figure_binding(options_json: object, figures: object) -> None:
-    """发布门禁：空文本选项必须绑定有效配图，配图标签必须实际存在。"""
+    """发布门禁：有效唯一身份、有效题干图关联以及实际存在的标签。"""
     assert_option_labels_referenced(options_json, figures)
     missing = unbound_option_labels(options_json, figures)
     if missing:
-        raise BusinessError(
-            ErrorCode.VALIDATION_ERROR,
-            "纯图片选项缺少有效配图关联："
-            + "、".join(sorted(missing)),
-        )
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "纯图片选项缺少有效配图关联：" + "、".join(sorted(missing)))

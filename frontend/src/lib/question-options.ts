@@ -69,9 +69,19 @@ export interface OptionFigureBinding {
  */
 export function optionBindingProblem(options: OptionDraft[], figures: OptionFigureBinding[]): string | null {
   const labels = new Set(options.map((option) => option.label).filter((label): label is string => label !== null))
+  const structured = labels.size > 0
+  const seen = new Set<string>()
+  for (const option of options) {
+    if (option.label === null) {
+      if (structured || !option.text.trim()) return '选项缺少标签：请先设置唯一的 A—H 标签，不会自动删除该选项。'
+      continue
+    }
+    if (!isOptionLabel(option.label) || seen.has(option.label)) return '选项标签必须为唯一的 A—H：请核对重复或非法标签。'
+    seen.add(option.label)
+  }
   for (const option of options) {
     if (option.label === null) continue
-    if (!option.text.trim() && !figures.some((figure) => figure.option_label === option.label)) {
+    if (!option.text.trim() && !figures.some((figure) => figure.role === 'stem' && figure.option_label === option.label)) {
       return `选项 ${option.label} 是纯图选项，还没有关联配图：请先绑定配图或补充文字，再保存或通过。`
     }
   }

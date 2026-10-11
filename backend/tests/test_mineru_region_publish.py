@@ -167,7 +167,7 @@ def test_all_rejected_finalization_syncs_question_review_stage_state():
 
 
 def test_copy_candidate_content_normalizes_new_option_objects_in_order():
-    """确认复制候选内容时把新版选项对象按顺序归一为文本列表。"""
+    """显式标签在覆盖正式题时保留，文字内容与顺序不变。"""
     candidate = _candidate()
     candidate.options_json = {
         "options": [
@@ -179,7 +179,7 @@ def test_copy_candidate_content_normalizes_new_option_objects_in_order():
 
     _copy_candidate_content(candidate, question, figures=[])
 
-    assert question.options_json == ["$0$", r"$\frac{35}{7}$"]
+    assert question.options_json == candidate.options_json
 
 
 def test_copy_candidate_content_preserves_legacy_string_options():
@@ -210,7 +210,7 @@ def test_copy_candidate_content_preserves_unparseable_nonempty_options():
 
 
 def test_publish_candidate_normalizes_new_option_objects_in_order():
-    """确认发布候选时写入的题目选项按顺序归一。"""
+    """发布候选时保留显式标签、文本与顺序。"""
     candidate = _candidate()
     candidate.options_json = {
         "options": [
@@ -241,7 +241,7 @@ def test_publish_candidate_normalizes_new_option_objects_in_order():
 
     question = next(item for item in db.added if isinstance(item, Question))
     assert publication.question_id == question.id
-    assert question.options_json == ["$0$", r"$\frac{35}{7}$"]
+    assert question.options_json == candidate.options_json
 
 
 def test_route_suggestions_never_publish_by_themselves():
