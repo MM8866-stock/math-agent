@@ -405,3 +405,25 @@ async def test_preview_rejects_nested_missing_config_and_unavailable_ocr(
         )["complete"]
         is False
     )
+
+
+def test_frozen_layout_config_keeps_previous_block_budget_supported():
+    """内容块上限提高后，提高前冻结的任务配置仍须被识别为受支持。"""
+    from app.services.imports.layout_config import (
+        mineru_layout_config,
+        supported_mineru_layout_config,
+    )
+    from app.services.imports.limits import MAX_LAYOUT_BLOCKS, PREVIOUS_MAX_LAYOUT_BLOCKS
+
+    current = mineru_layout_config()
+    assert current["budgets"]["max_blocks"] == MAX_LAYOUT_BLOCKS
+    assert supported_mineru_layout_config(current) is True
+
+    frozen = deepcopy(current)
+    frozen["budgets"]["max_blocks"] = PREVIOUS_MAX_LAYOUT_BLOCKS
+    assert supported_mineru_layout_config(frozen) is True
+
+    # 任意手改其他冻结字段仍不受支持，放宽块预算不等于放松整份配置校验。
+    tampered = deepcopy(frozen)
+    tampered["budgets"]["max_pages"] = 999
+    assert supported_mineru_layout_config(tampered) is False

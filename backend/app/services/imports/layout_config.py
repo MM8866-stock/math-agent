@@ -10,6 +10,7 @@ from app.services.imports.limits import (
     MAX_PDF_PAGES,
     MAX_QUESTIONS,
     MAX_RENDER_PIXELS,
+    PREVIOUS_MAX_LAYOUT_BLOCKS,
 )
 
 LAYOUT_VERSION = "block-labels-v2"
@@ -56,7 +57,7 @@ def mineru_layout_config() -> dict:
 
 
 def supported_mineru_layout_config(config: object) -> bool:
-    """仅忽略废弃片段预算；24k/200k 旧任务的其他冻结参数必须原样匹配。"""
+    """仅忽略废弃片段预算；历史布局版本、24k 定位预算与旧内容块上限仍按原值受支持。"""
     if not isinstance(config, dict) or not isinstance(config.get("budgets"), dict):
         return False
     config = deepcopy(config)
@@ -65,4 +66,12 @@ def supported_mineru_layout_config(config: object) -> bool:
     legacy = deepcopy(current)
     legacy["layout_version"] = "mineru-block-labels-v1"
     legacy["budgets"]["max_input_chars"] = 24000
-    return config == current or config == legacy
+    for template in (current, legacy):
+        if config == template:
+            return True
+        # 提高内容块上限前冻结的任务仍须可重处理，不能因新预算把它们判为不支持。
+        previous = deepcopy(template)
+        previous["budgets"]["max_blocks"] = PREVIOUS_MAX_LAYOUT_BLOCKS
+        if config == previous:
+            return True
+    return False

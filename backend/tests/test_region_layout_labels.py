@@ -5,6 +5,7 @@ import pytest
 
 from app.services.imports.layout_evidence import recompute_effective_regions
 from app.services.imports.layout_labels import manifest_from_block_labels, validate_block_labels
+from app.services.imports.limits import MAX_LAYOUT_BLOCKS
 from app.services.imports.question_regions import RegionManifestError, parse_region_manifest
 from app.services.imports.stages.layout import _v3_blocks_payload
 from app.services.imports.stages.prepare_pdf import ImportStageError
@@ -370,7 +371,7 @@ def test_scanned_pdf_without_text_layer_still_uses_mineru_block_labels(monkeypat
     assert (legacy, probes, vision) == ([], [], [])
     assert len(published) == 1
     attempt, manifest = published[0]
-    assert submitted == [(b"%PDF-scanned", 40, 400)]
+    assert submitted == [(b"%PDF-scanned", 40, MAX_LAYOUT_BLOCKS)]
     assert requests == [(["p1b0", "p1b1", "p2b0"], [1, 1, 2], [True, True])]
     assert [item["route"] for item in attempt["route_history"]] == ["mineru_block_labels"]
     assert attempt["route"] == "mineru_block_labels" and "fallback_reason" not in attempt
