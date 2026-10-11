@@ -96,14 +96,47 @@ def _selected(bundle, by_id):
     return selected
 
 
-def _span_identity(block, span):
-    return hashlib.sha256(json.dumps([block["page_no"], span], sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+def _span_identity(span):
+    source = span.get("source_locator")
+    if not isinstance(source, str) or not source:
+        raise ReuseUnavailable("REUSE_SPAN_UNMAPPED", "原始内容没有可靠来源位置")
+    # 来源路径在适配器迁移/拆行前固定；内容、坐标、输出块和片段不参与身份。
+    return hashlib.sha256(json.dumps(["mineru-source-span-v1", source], ensure_ascii=False).encode()).hexdigest()
+
+
+def _source_keys(by_id):
+    aliases = {}
+    for key, block in by_id.items():
+        for span in block.get("content_spans") or []:
+            source = span.get("source_locator")
+            if isinstance(source, str) and source:
+                aliases.setdefault(source, set()).add(key)
+    return aliases
+
+
+def _check_ownership(part, rect, keys, selected, other_selected):
+    # 检查所有源位置别名，不能在 seen 命中后跳过角色/跨题约束。
+    for key in keys:
+        for other_part in selected.get(key, []):
+            if other_part["page_no"] == part["page_no"] and other_part["role"] != part["role"] and contains(other_part["rect"], rect):
+                raise ReuseUnavailable("REUSE_OWNER_CONFLICT", "同一源内容的角色归属冲突")
+        for other_part in other_selected.get(key, []):
+            if other_part["page_no"] == part["page_no"] and overlaps(other_part["rect"], rect):
+                if part["role"] != "shared" or other_part["role"] != "shared":
+                    raise ReuseUnavailable("REUSE_OWNER_CONFLICT", "确认内容同时归属多题且未声明共享材料")
 
 
 def extract_content(bundle: dict, prepared: dict, *, other_bundles=()) -> dict:
     """根据最终矩形逐 span 选择。整块部分入框时不能夹带框外 span。"""
     by_id = prepared["by_id"]
     selected = _selected(bundle, by_id)
+    source_keys = _source_keys(by_id)
+    other_selected = {}
+    for other in other_bundles:
+        if other["question_key"] != bundle["question_key"]:
+            for other_part in other["parts"]:
+                for key in other_part.get("block_ids") or []:
+                    other_selected.setdefault(key, []).append(other_part)
     seen = set()
     claimed = []
     result_parts = []
@@ -117,16 +150,20 @@ def extract_content(bundle: dict, prepared: dict, *, other_bundles=()) -> dict:
             if block.get("merged_into"):
                 if block["merged_into"] not in selected:
                     raise ReuseUnavailable("REUSE_TABLE_INCOMPLETE", "跨页表的前段未确认，请退回裁剪", recrop=True)
+                if not contains(part["rect"], block["rect"]):
+                    raise ReuseUnavailable("REUSE_TABLE_INCOMPLETE", "跨页表片段裁框不完整，请退回裁剪", recrop=True)
+                _check_ownership(part, block["rect"], {key}, selected, other_selected)
                 matched = True
                 continue
-            if chunks and chunks[-1] != "\n":
-                chunks.append("\n")
+            block_chunks = []
             required = block.get("required_block_ids") or []
             for required_id in required:
-                physical = by_id[required_id]
-                matching = [p for p in selected.get(required_id, []) if p["role"] == part["role"] and contains(p["rect"], physical["rect"])]
+                physical = by_id.get(required_id)
+                matching = [p for p in selected.get(required_id, []) if physical and p["role"] == part["role"] and contains(p["rect"], physical["rect"])]
                 if not matching:
                     raise ReuseUnavailable("REUSE_TABLE_INCOMPLETE", "原合并表包含未选中或裁漏的跨页片段，请退回裁剪", recrop=True)
+                # 续表的 para spans 可能已被 MinerU 删除，仍须检查物理页所有权。
+                _check_ownership(matching[0], physical["rect"], {required_id}, selected, other_selected)
             spans = block.get("content_spans") or []
             if not spans:
                 raise ReuseUnavailable("REUSE_CONTENT_MISSING", "确认块缺少原始内容，需单题重解析")
@@ -139,39 +176,32 @@ def extract_content(bundle: dict, prepared: dict, *, other_bundles=()) -> dict:
                         raise ReuseUnavailable("REUSE_CROP_CUT", "裁框切断了源内容，请退回裁剪；重解析无法找回框外内容", recrop=True)
                     continue
                 matched = True
-                identity = _span_identity(block, span)
+                identity = _span_identity(span)
+                _check_ownership(part, rect, source_keys[span["source_locator"]], selected, other_selected)
                 if identity in seen:
                     continue
-                # Repeated block refs may be shared; one source atom cannot acquire
-                # incompatible roles within this question.
-                for other_part in selected.get(key, []):
-                    if other_part["role"] != part["role"] and contains(other_part["rect"], rect):
-                        raise ReuseUnavailable("REUSE_OWNER_CONFLICT", "同一源内容的角色归属冲突")
-                for other in other_bundles:
-                    if other["question_key"] == bundle["question_key"]:
-                        continue
-                    for other_part in other["parts"]:
-                        if key in (other_part.get("block_ids") or []) and other_part["page_no"] == part["page_no"] and overlaps(other_part["rect"], rect):
-                            if part["role"] != "shared" or other_part["role"] != "shared":
-                                raise ReuseUnavailable("REUSE_OWNER_CONFLICT", "确认内容同时归属多题且未声明共享材料")
                 seen.add(identity)
                 claimed.append(identity)
                 content = span.get("html") if span.get("type") == "table" else span.get("content")
-                if span.get("type") in {"inline_equation", "interline_equation"} and isinstance(content, str):
-                    # Preserve internal LaTeX verbatim, including whitespace.
-                    delimiter = "$$" if span["type"] == "interline_equation" else "$"
-                    content = delimiter + content + delimiter
                 if isinstance(content, str) and content:
-                    if chunks and chunks[-1].endswith("$") and content.startswith("$"):
-                        chunks.append(" ")
-                    chunks.append(content)
+                    if span.get("type") in {"inline_equation", "interline_equation"}:
+                        # Preserve internal LaTeX verbatim, including whitespace.
+                        delimiter = "$$" if span["type"] == "interline_equation" else "$"
+                        content = delimiter + content + delimiter
+                    if block_chunks and block_chunks[-1].endswith("$") and content.startswith("$"):
+                        block_chunks.append(" ")
+                    block_chunks.append(content)
                 elif span.get("image_path"):
                     assets = [a for a in bundle.get("figure_assets") or [] if a["source_part_id"] == part["part_id"] and (key in (a.get("block_ids") or []) or contains(a.get("rect") or part["rect"], rect))]
                     if len(assets) != 1 or not assets[0].get("artifact_id") or not assets[0].get("sha256"):
                         raise ReuseUnavailable("REUSE_RESOURCE_MISSING", "确认配图资源缺失或归属不唯一")
-                    chunks.append(f"![{assets[0]['figure_id']}]({assets[0]['path']})")
+                    block_chunks.append(f"![{assets[0]['figure_id']}]({assets[0]['path']})")
                 else:
                     raise ReuseUnavailable("REUSE_CONTENT_MISSING", "确认块没有可复用内容")
+            if block_chunks:
+                if chunks and chunks[-1] != "\n":
+                    chunks.append("\n")
+                chunks.extend(block_chunks)
         if not matched:
             raise ReuseUnavailable("REUSE_CONTENT_MISSING", "确认片段在框内没有对应内容，需单题重解析")
         result_parts.append({"part_id": part["part_id"], "role": part["role"], "markdown": "".join(chunks)})

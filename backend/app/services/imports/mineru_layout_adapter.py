@@ -619,12 +619,47 @@ def _leaf_nodes(page: dict) -> list[dict]:
     return nodes
 
 
+def _with_span_sources(raw, locator: str):
+    """固定原始出现位置；在迁移、拆行前标注，不按内容或 bbox 推断身份。"""
+    if not isinstance(raw, dict):
+        return raw
+    node = dict(raw)
+    lines = []
+    for line_index, line in enumerate(raw.get("lines") or []):
+        if not isinstance(line, dict):
+            lines.append(line)
+            continue
+        # 每个数组位置独立复制，即使调用方在多个位置重用了同一个 dict。
+        spans = [
+            {**span, "_source_locator": f"{locator}.lines[{line_index}].spans[{span_index}]"}
+            if isinstance(span, dict) else span
+            for span_index, span in enumerate(line.get("spans") or [])
+        ]
+        lines.append({**line, "spans": spans})
+    node["lines"] = lines
+    if isinstance(raw.get("blocks"), list):
+        node["blocks"] = [
+            _with_span_sources(child, f"{locator}.blocks[{index}]")
+            for index, child in enumerate(raw["blocks"])
+        ]
+    return node
+
+
 def _detach_stray_spans(pages: list, diagnostics: list[dict]) -> list:
     """摘下父框外的 span；仅在唯一、尺寸相称的空文本叶块中保留越界文字。"""
 
     import copy
 
     pages = copy.deepcopy(pages)
+    for page_index, page in enumerate(pages):
+        if not isinstance(page, dict):
+            continue
+        for source in ("para_blocks", "discarded_blocks"):
+            if isinstance(page.get(source), list):
+                page[source] = [
+                    _with_span_sources(raw, f"pdf_info[{page_index}].{source}[{index}]")
+                    for index, raw in enumerate(page[source])
+                ]
     stray_sources = []
     for page_index, page in enumerate(pages):
         if not isinstance(page, dict):
@@ -790,6 +825,7 @@ def _content_spans(spans, page_size, display):
     """原始数学/HTML不经标签用纯文本折叠，附可验证的显示坐标。"""
     return [
         {
+            "source_locator": span.get("_source_locator"),
             "rect": _normalize(box, page_size, display) if (box := _finite_bbox(span.get("bbox"))) is not None else None,
             "type": span.get("type"),
             "content": span.get("content"),

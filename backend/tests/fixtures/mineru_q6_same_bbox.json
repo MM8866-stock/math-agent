@@ -1,0 +1,29 @@
+{
+  "description": "第6题单块最小原始片段；保留真实13个span、相同bbox及原始顺序，不含整卷/PDF/图片。原位置pdf_info[1].para_blocks[15]，测试重建同尺寸单页。",
+  "page_size": [594, 806],
+  "block": {
+    "bbox": [55, 577, 528, 634],
+    "type": "text",
+    "angle": 0,
+    "lines": [{
+      "bbox": [55, 577, 528, 634],
+      "spans": [
+        {"bbox": [55, 577, 528, 634], "type": "text", "content": "6. 已知集合 "},
+        {"bbox": [55, 577, 528, 634], "type": "inline_equation", "content": "M=\\{1,2,3,\\cdots,10\\}"},
+        {"bbox": [55, 577, 528, 634], "type": "text", "content": " ，集合 "},
+        {"bbox": [55, 577, 528, 634], "type": "inline_equation", "content": "A\\subseteq M"},
+        {"bbox": [55, 577, 528, 634], "type": "text", "content": " ，定义 "},
+        {"bbox": [55, 577, 528, 634], "type": "inline_equation", "content": "M(A)"},
+        {"bbox": [55, 577, 528, 634], "type": "text", "content": " 为A中元素的最小值，当A取遍M的所有非空子集时，对应的 "},
+        {"bbox": [55, 577, 528, 634], "type": "inline_equation", "content": "M(A)"},
+        {"bbox": [55, 577, 528, 634], "type": "text", "content": " 的和记为 "},
+        {"bbox": [55, 577, 528, 634], "type": "inline_equation", "content": "S_{10}"},
+        {"bbox": [55, 577, 528, 634], "type": "text", "content": " ，则 "},
+        {"bbox": [55, 577, 528, 634], "type": "inline_equation", "content": "S_{10}=(\\quad)"},
+        {"bbox": [55, 577, 528, 634], "type": "text", "content": " .\nA. 45 B. 1012 C. 2036 D. 9217"}
+      ]
+    }],
+    "index": 15,
+    "merge_prev": false
+  }
+}

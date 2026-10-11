@@ -367,3 +367,59 @@ def test_page_limit_fails_instead_of_truncating_pages():
     assert label_leaves(result) == []
     assert [item["code"] for item in result["diagnostics"] if item["severity"] == "error"] == ["REGION_LAYOUT_TOO_LARGE"]
     assert hashlib.sha256(artifacts[0]["content"]).hexdigest() == result["artifact_sha256"]
+
+
+def test_span_source_locators_survive_splitting_and_are_not_upstream_ids():
+    pdf, size = _pdf(text="")
+    atom = {"bbox": [30, 40, 200, 70], "content": "A", "source_locator": "forged", "_source_locator": "forged"}
+    raw = _block("text", [30, 40, 200, 120], spans=[
+        atom, atom, {"bbox": [30, 80, 200, 120], "content": "A"},
+    ])
+    layout = _layout([_page(0, size, [raw])])
+    result = adapt_mineru_layout(layout, pdf)
+    parent, first, second = result["blocks"]
+    expected = [f"pdf_info[0].para_blocks[0].lines[0].spans[{i}]" for i in range(3)]
+    assert [s["source_locator"] for s in parent["content_spans"]] == expected
+    assert [s["source_locator"] for s in first["content_spans"]] == expected[:2]
+    assert [s["source_locator"] for s in second["content_spans"]] == expected[2:]
+    assert adapt_mineru_layout(layout, pdf)["blocks"] == result["blocks"]
+    assert atom["_source_locator"] == "forged"  # 不改原始结构，也不信任上游自带身份。
+
+
+def test_relocated_span_keeps_original_raw_page_line_and_span_position():
+    pdf, size = _two_page_pdf()
+    layout = _layout([
+        _page(0, size, [_mixed_bottom_block()]),
+        _page(1, size, [{"type": "text", "bbox": [30, 20, 210, 40], "lines": []}]),
+    ])
+    result = adapt_mineru_layout(layout, pdf)
+    spans = [s for b in label_leaves(result) for s in b["content_spans"]]
+    assert [s["source_locator"] for s in spans] == [
+        "pdf_info[0].para_blocks[0].lines[0].spans[0]",
+        "pdf_info[0].para_blocks[0].lines[0].spans[1]",
+    ]
+    assert label_leaves(result)[1]["page_no"] == 2
+
+
+def test_nested_and_discarded_spans_have_distinct_raw_paths():
+    pdf, size = _pdf(text="")
+    child = _block("image_body", [30, 40, 200, 70], "A")
+    parent = {"type": "image", "bbox": [30, 40, 200, 70], "blocks": [child]}
+    result = adapt_mineru_layout(_layout([_page(0, size, [parent], discarded=[child])]), pdf)
+    spans = [s for b in label_leaves(result) for s in b["content_spans"]]
+    assert [s["source_locator"] for s in spans] == [
+        "pdf_info[0].para_blocks[0].blocks[0].lines[0].spans[0]",
+        "pdf_info[0].discarded_blocks[0].lines[0].spans[0]",
+    ]
+
+
+def test_missing_span_coordinates_are_not_hidden_by_row_splitting():
+    pdf, size = _pdf(text="")
+    raw = _block("text", [30, 40, 200, 120], spans=[
+        {"bbox": [30, 40, 200, 70], "content": "top"},
+        {"content": "unmapped"},
+        {"bbox": [30, 80, 200, 120], "content": "bottom"},
+    ])
+    result = adapt_mineru_layout(_layout([_page(0, size, [raw])]), pdf)
+    assert result["ok"] is True
+    assert all(b["reuse_unmapped"] for b in label_leaves(result))
