@@ -8,12 +8,19 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class QuestionFigure(BaseModel):
-    """题目图片引用：指向已存储的 artifact 路径，并标注它是题干还是解答图。"""
+    """题目图片引用：指向已存储的 artifact 路径，并标注它是题干还是解答图。
+
+    option_label 仅在题干图对应某个纯图片选项（A—H）时出现；无字段的旧图保持兼容。
+    """
+
     model_config = ConfigDict(extra="forbid")
 
     artifact_id: uuid.UUID
     path: str = Field(min_length=1, max_length=2048)
     role: Literal["stem", "solution"] | None = None
+    option_label: (
+        Literal["A", "B", "C", "D", "E", "F", "G", "H"] | None
+    ) = None
 
     @field_validator("path")
     @classmethod

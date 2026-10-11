@@ -21,6 +21,14 @@ class QuestionFigureReference(Base):
             "role IS NULL OR role IN ('stem', 'solution')",
             name="ck_question_figure_references_role",
         ),
+        CheckConstraint(
+            "option_label IS NULL OR option_label IN ('A','B','C','D','E','F','G','H')",
+            name="ck_question_figure_references_option_label",
+        ),
+        CheckConstraint(
+            "option_label IS NULL OR (role IS NOT NULL AND role = 'stem')",
+            name="ck_question_figure_references_option_label_stem",
+        ),
         Index(
             "idx_question_figure_references_artifact",
             "artifact_id",
@@ -48,3 +56,4 @@ class QuestionFigureReference(Base):
     )
     path: Mapped[str] = mapped_column(Text, nullable=False)
     role: Mapped[str | None] = mapped_column(Text, nullable=True)
+    option_label: Mapped[str | None] = mapped_column(Text, nullable=True)

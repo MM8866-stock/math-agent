@@ -345,11 +345,16 @@ async def patch_candidate(
     """按乐观锁 version 更新候选题内容；正文变化时投递候选向量刷新。"""
     candidate = await candidate_for_mutation(db, candidate_id, identity)
     assert_version(candidate, body.version)
+    values = body.model_dump(
+        exclude={"version", "bundle_hash", "content_hash"}, exclude_unset=True
+    )
     candidate, vector_content_changed = await update_candidate(
         db,
         candidate=candidate,
-        values=body.model_dump(exclude={"version"}, exclude_unset=True),
+        values=values,
         identity=identity,
+        bundle_hash=body.bundle_hash,
+        content_hash=body.content_hash,
     )
     await db.commit()
     if vector_content_changed:
@@ -718,6 +723,7 @@ def _presentation(candidate: QuestionCandidate) -> dict:
         options_json=candidate.options_json,
         question_type=candidate.question_type.value,
         question_no=candidate.question_no,
+        figures=figures_with_source_roles(candidate.figures, candidate.split_evidence),
     )
 
 

@@ -57,7 +57,8 @@ _EXTRACT_SCHEMA = (
 )
 _MINERU_EXTRACT_SCHEMA = (
     '{"question_key":"q0001","question_no":"1","stem_markdown":"...","options":[{"label":"A","text":"..."}],'
-    '"answer":"","solution":"","formulas":[],"figure_refs":[{"figure_id":"f0001","source_part_id":"part01","role":"stem"}],'
+    '"answer":"","solution":"","formulas":[],'
+    '"figure_refs":[{"figure_id":"f0001","source_part_id":"part01","role":"stem","option_label":null}],'
     '"source_refs":{"stem_markdown":["part01"],"answer":[],"solution":[]},"problems":[]}'
 )
 
@@ -628,19 +629,31 @@ def _bundle_index(db, regions: dict) -> list[tuple[str, str, int]]:
 
 
 def build_visual_request(bundle: dict, images: list[bytes]) -> list[dict]:
-    """只放本题高清图和片段身份。不放全卷、MinerU 正文或文件路径。"""
+    """只放本题高清图和片段/配图身份（含可信位置证据），不放全卷或文件路径。"""
 
     parts = bundle.get("parts") or []
     if len(images) != len(parts):
         raise ImportStageError("QUESTION_EXTRACT_INVALID", "确认图片数量与片段不一致", retryable=False)
     lines = [f"question_key: {bundle.get('question_key')}"]
     for part in parts:
-        lines.append(f"part_id: {part.get('part_id')} role: {part.get('role')}")
+        lines.append(
+            f"part_id: {part.get('part_id')} role: {part.get('role')}"
+            f" page: {part.get('page_no')} rect: {json.dumps(part.get('rect') or [])}"
+        )
     for figure in bundle.get("figure_assets") or []:
         if isinstance(figure, dict):
+            part_role = next(
+                (
+                    part.get("role")
+                    for part in parts
+                    if part.get("part_id") == figure.get("source_part_id")
+                ),
+                "unknown",
+            )
             lines.append(
                 f"figure_id: {figure.get('figure_id')} source_part_id: {figure.get('source_part_id')}"
-                f" source_role: {next((part.get('role') for part in parts if part.get('part_id') == figure.get('source_part_id')), 'unknown')}"
+                f" source_role: {part_role} page: {figure.get('page_no')}"
+                f" rect: {json.dumps(figure.get('rect') or [])}"
             )
     text = (
         "下面按顺序给出同一道题已经确认的高清图片。只根据这些图片忠实转写，"
@@ -651,6 +664,12 @@ def build_visual_request(bundle: dict, images: list[bytes]) -> list[dict]:
         "证明题答案可写‘见解析’，但仅当解析有实际内容或解析配图；不要空指向。"
         "figure_refs 只能使用给出的 figure_id 和 source_part_id；role 为 stem 或 solution，"
         "题干原图为 stem，答案/证明/解析图为 solution，不确定可省略 role。"
+        "每个 figure_id 上方都给出它在原卷中的可信位置（来源片段、页码与坐标）；"
+        "若某选项的原文只有图片（纯图片选项），必须在该图的 figure_refs 条目上显式写 option_label"
+        "（该选项在图片中实际出现的标签，A—H），且该图 role 必须为 stem；"
+        "option_label 只能使用 options 里实际存在的标签，同一 figure_id 不得给出冲突标签。"
+        "不要按图片数量、数组顺序或位置猜测标签；不能确定对应关系时省略 option_label"
+        "并把该选项写入 problems。普通题干/解析图不要写 option_label。"
         "source_refs 的每个值只能是上面给出的 part_id。返回 JSON："
         + _MINERU_EXTRACT_SCHEMA
         + "\n"
@@ -685,11 +704,28 @@ def validate_visual_result(bundle: dict, raw: object, *, source_order: int, sour
     source_refs = _strict_source_refs(raw.get("source_refs"), set(part_ids))
     if absent_source(bundle.get("solution_state")) and not _solution_from_confirmed_answer(bundle, source_refs):
         solution = ""
-    figure_refs, missing_asset = _strict_figure_refs(raw.get("figure_refs", []), bundle, set(part_ids), source_refs)
+    figure_refs, missing_asset = _strict_figure_refs(
+        raw.get("figure_refs", []),
+        bundle,
+        set(part_ids),
+        source_refs,
+        option_labels={option["label"] for option in options},
+    )
     answer, solution = _concise_answer(answer, solution, figure_refs, bundle, stem)
     problems = _strict_problems(raw.get("problems", []))
     if missing_asset and "figure_asset_missing" not in problems:
         problems.append("figure_asset_missing")
+    # 空文本选项必须绑定有效图（有产物且标签匹配）；未绑定的保持可见并明确待人工处理。
+    bound_labels = {
+        ref.get("option_label")
+        for ref in figure_refs
+        if ref.get("artifact_id") and ref.get("option_label")
+    }
+    if any(
+        not option["text"].strip() and option["label"] not in bound_labels
+        for option in options
+    ) and "option_figure_missing" not in problems:
+        problems.append("option_figure_missing")
     for code in _bundle_problem_codes(bundle):
         if code not in problems:
             problems.append(code)
@@ -1333,6 +1369,13 @@ def _figure_values(result: dict, candidate_id) -> list[dict[str, str]]:
             figure = {"artifact_id": str(artifact_id), "path": path}
             if isinstance(ref.get("role"), str) and ref["role"] in {"stem", "solution"}:
                 figure["role"] = ref["role"]
+            if (
+                figure.get("role") == "stem"
+                and isinstance(ref.get("option_label"), str)
+                and ref["option_label"]
+            ):
+                # 纯图片选项的标签只随题干图保存；普通题干图不自动标注。
+                figure["option_label"] = ref["option_label"]
             figures.append(figure)
     return figures
 
@@ -1463,13 +1506,20 @@ def _resolve_figure_role(source_part_id: str, declared: object, parts: list, sou
     raise ImportStageError("QUESTION_EXTRACT_INVALID", "题目配图归属无效", retryable=True)
 
 
-def _strict_figure_refs(value: object, bundle: dict, part_ids: set[str], source_refs: dict | None = None) -> tuple[list[dict], bool]:
+def _strict_figure_refs(
+    value: object,
+    bundle: dict,
+    part_ids: set[str],
+    source_refs: dict | None = None,
+    option_labels: set[str] | None = None,
+) -> tuple[list[dict], bool]:
     if not isinstance(value, list):
         raise ImportStageError("QUESTION_EXTRACT_INVALID", "题目配图引用无效", retryable=True)
     assets = {figure["figure_id"]: figure for figure in bundle.get("figure_assets") or []}
     parts = bundle.get("parts") or []
     refs = []
     missing = False
+    labels_by_figure: dict[str, str | None] = {}
     for item in value:
         if not isinstance(item, dict) or item.get("figure_id") not in assets:
             raise ImportStageError("QUESTION_EXTRACT_INVALID", "题目配图引用无效", retryable=True)
@@ -1478,21 +1528,34 @@ def _strict_figure_refs(value: object, bundle: dict, part_ids: set[str], source_
             raise ImportStageError("QUESTION_EXTRACT_INVALID", "题目配图引用无效", retryable=True)
         declared = item.get("role")
         role = _resolve_figure_role(item["source_part_id"], declared, parts, source_refs)
+        option_label = item.get("option_label")
+        if option_label is not None:
+            # 选项关联只属于本题 stem 图，且必须指向实际存在的选项标签。
+            if option_labels is None:
+                option_labels = set()
+            if not isinstance(option_label, str) or option_label not in option_labels or role != "stem":
+                raise ImportStageError("QUESTION_EXTRACT_INVALID", "题目配图选项关联无效", retryable=True)
+            previous = labels_by_figure.setdefault(item["figure_id"], option_label)
+            if previous != option_label:
+                # 同一图不允许冲突标签；多图共享同一标签仍然合法。
+                raise ImportStageError("QUESTION_EXTRACT_INVALID", "题目配图选项关联无效", retryable=True)
+        labels_by_figure.setdefault(item["figure_id"], None)
         path = asset.get("path") if _controlled_material_path(asset.get("path")) else None
         artifact_id = asset.get("artifact_id")
         if not artifact_id or not asset.get("sha256") or path is None:
             missing = True
             artifact_id = None
             path = None
-        refs.append(
-            {
-                "figure_id": item["figure_id"],
-                "source_part_id": item["source_part_id"],
-                "artifact_id": None if artifact_id is None else str(artifact_id),
-                "role": role,
-                "path": path,
-            }
-        )
+        ref = {
+            "figure_id": item["figure_id"],
+            "source_part_id": item["source_part_id"],
+            "artifact_id": None if artifact_id is None else str(artifact_id),
+            "role": role,
+            "path": path,
+        }
+        if option_label is not None:
+            ref["option_label"] = option_label
+        refs.append(ref)
     return refs, missing
 
 

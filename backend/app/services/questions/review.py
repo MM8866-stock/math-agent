@@ -139,6 +139,8 @@ async def update_candidate(
     candidate: QuestionCandidate,
     values: dict,
     identity: Identity,
+    bundle_hash: str | None = None,
+    content_hash: str | None = None,
 ) -> tuple[QuestionCandidate, bool]:
     """更新候选题字段（含配图校验）并记录审核审计，返回是否影响向量内容。"""
     await authorize_review_candidate(db, candidate, identity)
@@ -149,6 +151,17 @@ async def update_candidate(
             values["figures"],
             import_job_id=candidate.import_job_id,
         )
+        # 改动图像选项关联（新旧任一端带 option_label）必须同时匹配材料与内容摘要，
+        # 常规旧文本编辑不带摘要保持兼容。
+        option_association = any(
+            isinstance(item, dict) and item.get("option_label")
+            for item in (values["figures"] or [])
+        ) or any(
+            isinstance(item, dict) and item.get("option_label")
+            for item in (candidate.figures or [])
+        )
+        if option_association and is_mineru_region_candidate(candidate):
+            assert_review_tokens(candidate, bundle_hash, content_hash)
     if "question_type" in values and values["question_type"] is not None:
         values["question_type"] = coerce_enum(
             QuestionType,
@@ -169,6 +182,15 @@ async def update_candidate(
             "Choice questions require options",
         )
     structural = set(changes) & structural_fields()
+    if structural & {"figures", "options_json"}:
+        # 配图上的选项标签必须指向实际存在的选项标签；空文本选项缺绑定由
+        # revoke_content_approval 的 problems 明确标记并阻塞批准。
+        from app.services.questions.option_figures import assert_option_labels_referenced
+
+        try:
+            assert_option_labels_referenced(candidate.options_json, candidate.figures)
+        except BusinessError as exc:
+            raise BusinessError(ErrorCode.VALIDATION_ERROR, exc.message) from exc
     vector_fields = {"question_type", "stem_text", "options_json", "formulas"}
     vector_content_changed = bool(set(changes) & vector_fields)
     if is_mineru_region_candidate(candidate) and structural:
@@ -536,8 +558,12 @@ def _copy_candidate_content(candidate, question, *, figures):
 
 async def _approve_mineru_candidate(db, *, candidate, job, identity, bundle_hash, content_hash):
     assert_review_tokens(candidate, bundle_hash, content_hash)
-    if approval_blockers(candidate):
-        raise BusinessError(ErrorCode.VALIDATION_ERROR, "Candidate content is not ready for approval")
+    blockers = approval_blockers(candidate)
+    if blockers:
+        raise BusinessError(
+            ErrorCode.VALIDATION_ERROR,
+            "Candidate content is not ready for approval: " + ", ".join(blockers),
+        )
     await db.run_sync(
         lambda sync: load_current_bundle(
             sync, sync.get(ImportJob, job.id, populate_existing=True), candidate, expected_hash=bundle_hash

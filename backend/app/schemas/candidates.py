@@ -11,7 +11,11 @@ from app.schemas.figures import QuestionFigure
 
 
 class CandidatePatch(BaseModel):
-    """候选题内容局部更新请求，必须带乐观锁 version。"""
+    """候选题内容局部更新请求，必须带乐观锁 version。
+
+    bundle_hash/content_hash 仅在改动图像选项关联（MinerU 候选配图带
+    option_label）时必填；常规旧文本编辑不带摘要保持兼容。
+    """
     version: int = Field(ge=1)
     question_type: str | None = None
     stem_text: str | None = None
@@ -20,6 +24,8 @@ class CandidatePatch(BaseModel):
     solution_text: str | None = None
     formulas: Any | None = None
     figures: list[QuestionFigure] | None = None
+    bundle_hash: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    content_hash: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
 
 class ReviewAction(BaseModel):

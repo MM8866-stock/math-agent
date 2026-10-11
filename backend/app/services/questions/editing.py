@@ -83,6 +83,16 @@ async def update_question(
             ErrorCode.VALIDATION_ERROR,
             "Choice questions require options",
         )
+    if figures_provided or "options_json" in values:
+        # 图像选项身份：配图标签必须指向实际存在的选项；空文本选项缺绑定时
+        # 保持 fail-closed，普通纯文字/旧数据编辑不受影响。
+        from app.services.questions.option_figures import (
+            assert_option_labels_referenced,
+            require_option_figure_binding,
+        )
+
+        assert_option_labels_referenced(question.options_json, question.figures)
+        require_option_figure_binding(question.options_json, question.figures)
     # 先写 updated_by，再触发失效旧向量的 DELETE：SQLAlchemy 的 autoflush 会把当时的
     # 全部脏列放进同一条 UPDATE，一次编辑只让 version_id_col 递增一次；若把
     # updated_by 留到 DELETE 之后，第二次 flush 会再递增一个版本。

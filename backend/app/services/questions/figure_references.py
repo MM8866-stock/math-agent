@@ -22,6 +22,7 @@ def normalize_question_figures(value: object) -> list[dict[str, str]] | None:
         raise _invalid_figures()
 
     normalized: list[dict[str, str]] = []
+    labels_by_artifact: dict[str, str | None] = {}
     try:
         for item in value:
             figure = (
@@ -32,6 +33,24 @@ def normalize_question_figures(value: object) -> list[dict[str, str]] | None:
             entry = {"artifact_id": str(figure.artifact_id), "path": figure.path}
             if figure.role is not None or (isinstance(item, dict) and "role" in item):
                 entry["role"] = figure.role
+            if figure.option_label is not None or (
+                isinstance(item, dict) and "option_label" in item
+            ):
+                # 选项关联只属于题干图；显式 null 与缺省同样保留语义。
+                if figure.option_label is not None and figure.role != "stem":
+                    raise _invalid_figures()
+                entry["option_label"] = figure.option_label
+            artifact_id = entry["artifact_id"]
+            if artifact_id in labels_by_artifact:
+                previous = labels_by_artifact[artifact_id]
+                # 同一产物不允许冲突标签；多图共享同一标签仍然合法。
+                if (
+                    previous is not None
+                    and figure.option_label is not None
+                    and previous != figure.option_label
+                ):
+                    raise _invalid_figures()
+            labels_by_artifact[artifact_id] = figure.option_label
             normalized.append(entry)
     except ValidationError as exc:
         raise _invalid_figures() from exc
@@ -143,7 +162,7 @@ def replace_question_figure_references_sync(
 
 
 async def question_figure_values(db, question_id: uuid.UUID) -> list[dict[str, str]]:
-    """返回正式题配图引用值，必要时用题目镜像补齐角色信息。"""
+    """返回正式题配图引用值，必要时用题目镜像补齐角色/选项标签信息。"""
     rows = (
         await db.scalars(
             select(QuestionFigureReference)
@@ -152,7 +171,12 @@ async def question_figure_values(db, question_id: uuid.UUID) -> list[dict[str, s
         )
     ).all()
     values = [_row_value(row) for row in rows]
-    if not values or not any("role" not in value for value in values):
+    mirror_keys = ("role", "option_label")
+
+    def _missing(value: dict) -> list[str]:
+        return [key for key in mirror_keys if key not in value]
+
+    if not values or not any(_missing(value) for value in values):
         return values
     question = await db.get(Question, question_id)
     mirror = question.figures if question is not None and isinstance(question.figures, list) else []
@@ -162,9 +186,10 @@ async def question_figure_values(db, question_id: uuid.UUID) -> list[dict[str, s
     )
     if aligned:
         for value, item in zip(values, mirror):
-            if "role" not in value and "role" in item:
-                value["role"] = item["role"]  # explicit null is distinct from missing
-    if not aligned or not any("role" not in value for value in values):
+            for key in _missing(value):
+                if key in item:
+                    value[key] = item[key]  # explicit null is distinct from missing
+    if not aligned or not any(_missing(value) for value in values):
         return values
     # A single confirmed source candidate is sufficient evidence; merged questions
     # with multiple sources remain unknown rather than guessing which source won.
@@ -176,10 +201,15 @@ async def question_figure_values(db, question_id: uuid.UUID) -> list[dict[str, s
         inferred = figures_with_source_roles(candidates[0].figures, candidates[0].split_evidence)
         if isinstance(inferred, list) and len(inferred) == len(values):
             for value, source in zip(values, inferred):
-                if ("role" not in value and isinstance(source, dict)
+                for key in _missing(value):
+                    if (
+                        isinstance(source, dict)
                         and (source.get("artifact_id"), source.get("path")) == (value["artifact_id"], value["path"])
-                        and source.get("role") in {"stem", "solution"}):
-                    value["role"] = source["role"]
+                    ):
+                        if key == "role" and source.get("role") in {"stem", "solution"}:
+                            value["role"] = source["role"]
+                        if key == "option_label" and isinstance(source.get("option_label"), str):
+                            value["option_label"] = source["option_label"]
     return values
 
 
@@ -194,6 +224,7 @@ def _reference_rows(
             artifact_id=uuid.UUID(figure["artifact_id"]),
             path=figure["path"],
             role=figure.get("role"),
+            option_label=figure.get("option_label"),
         )
         for position, figure in enumerate(figures or [])
     ]
@@ -203,6 +234,8 @@ def _row_value(row: QuestionFigureReference) -> dict[str, str]:
     value = {"artifact_id": str(row.artifact_id), "path": row.path}
     if row.role is not None:
         value["role"] = row.role
+    if row.option_label is not None:
+        value["option_label"] = row.option_label
     return value
 
 def _validate_artifact_rows(artifact_ids, rows, *, import_job_id=None) -> None:

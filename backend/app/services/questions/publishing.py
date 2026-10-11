@@ -19,6 +19,10 @@ from app.services.questions.figure_references import (
     validate_question_figures_sync,
 )
 from app.services.questions.figure_roles import figures_with_source_roles
+from app.services.questions.option_figures import (
+    require_option_figure_binding,
+    structured_option_entries,
+)
 from app.services.questions.review_text import clean_option_list
 from app.services.questions.source_review import (
     approval_blockers,
@@ -26,6 +30,7 @@ from app.services.questions.source_review import (
     content_hash_of,
     is_mineru_region_candidate,
     is_mineru_region_job,
+    option_figure_gate_applies,
 )
 
 
@@ -60,6 +65,20 @@ def normalize_options_json(value):
         return value
     cleaned = clean_option_list(value)
     return cleaned if cleaned else value
+
+
+def options_for_question(candidate, figures) -> object:
+    """正式题选项：配图带选项绑定时保留 {label,text} 结构，标签不丢。
+
+    纯文字选项维持既有字符串列表行为；无绑定的旧数据不被重写。
+    """
+    value = normalize_options_json(candidate.options_json)
+    if not any(isinstance(item, dict) and item.get("option_label") for item in figures or []):
+        return value
+    entries = structured_option_entries(candidate.options_json)
+    if entries is None:
+        return value
+    return {"options": [{"label": entry["label"], "text": entry["text"]} for entry in entries]}
 
 
 def publish_candidate(
@@ -151,10 +170,18 @@ def publish_candidate(
         figures_with_source_roles(candidate.figures, candidate.split_evidence),
         import_job_id=candidate.import_job_id,
     )
+    if option_figure_gate_applies(candidate) or any(
+        isinstance(item, dict) and item.get("option_label") for item in figures or []
+    ):
+        # 空文本（纯图片）选项必须绑定有效题干配图；配图标签必须指向实际存在的选项。
+        try:
+            require_option_figure_binding(candidate.options_json, figures)
+        except BusinessError as exc:
+            raise PublishingError(exc.message) from exc
     question = Question(
         question_type=candidate.question_type,
         stem_text=candidate.stem_text,
-        options_json=normalize_options_json(candidate.options_json),
+        options_json=options_for_question(candidate, figures),
         answer_text=candidate.answer_text,
         solution_text=candidate.solution_text,
         formulas=candidate.formulas,
@@ -352,6 +379,11 @@ def _require_mineru_source(db, job, candidate) -> None:
         if str(ref["artifact_id"]) not in owned:
             raise PublishingError("source figure asset is missing")
         _assert_source_asset(db, candidate, ref, evidence.get("bundle_hash"))
+    if option_figure_gate_applies(candidate):
+        try:
+            require_option_figure_binding(candidate.options_json, figures)
+        except BusinessError as exc:
+            raise PublishingError(exc.message) from exc
 
 
 def _assert_source_asset(db, candidate, ref, bundle_hash) -> None:

@@ -23,6 +23,11 @@ TEXT_PROMPT = (
     "source_refs 只用给出的 part_id；figure_refs 只用给出的 figure_id/source_part_id。"
     "parts 里给出的是来源片段角色，不要照抄；figure_refs.role 只用 stem 或 solution，"
     "题干图写 stem，答案/证明/解析图写 solution，不确定可省略 role。"
+    "figures 里给出每个 figure_id 的来源片段身份；若某选项的原文只有图片（纯图片选项），"
+    "在该图的 figure_refs 条目上写 option_label（该选项实际标签，A—H），且 role 必须为 stem；"
+    "option_label 只能使用 options 里实际存在的标签，同一 figure_id 不得给出冲突标签；"
+    "不要按图片数量、顺序或位置猜测，不能确定就省略 option_label 并写入 problems。"
+    "普通题干/解析图不要写 option_label。"
     "无答案解析留空；不能确定的内容写 problems。返回 JSON：" + e._MINERU_EXTRACT_SCHEMA
 )
 

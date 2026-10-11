@@ -34,6 +34,7 @@ from app.services.imports.artifacts import get_or_create_artifact, store_binary_
 from app.services.imports.question_crops import MAX_IMAGE_BYTES
 from app.services.imports.recognition import PIPELINE_MINERU_REGION, PIPELINE_ZJW_QUESTION
 from app.services.questions.figure_roles import figures_with_source_roles, source_figure_role
+from app.services.questions.option_figures import unbound_option_labels
 from app.utils.errors import BusinessError, ErrorCode
 
 REVIEW_POLICY = "two-human-gates-v1"
@@ -225,8 +226,16 @@ def manual_content_missing(candidate) -> bool:
         "reuse" in evidence and "missing_stem" in (evidence.get("problems") or [])
     )
 
+def option_figure_gate_applies(candidate: object) -> bool:
+    """图像选项身份门禁只作用于 MinerU 区域/识别复核候选；组卷网选项走自身契约。"""
+    if not is_mineru_region_candidate(candidate):
+        return False
+    evidence = getattr(candidate, "split_evidence", None) or {}
+    return evidence.get("pipeline_version") != PIPELINE_ZJW_QUESTION
+
+
 def approval_blockers(candidate: object) -> list[str]:
-    """列出阻止批准的硬性问题（缺题干、配图缺失等）。"""
+    """列出阻止批准的硬性问题（缺题干、配图缺失、纯图片选项未绑定等）。"""
     evidence = getattr(candidate, "split_evidence", None) or {}
     problems = evidence.get("problems") if isinstance(evidence.get("problems"), list) else []
     blockers = []
@@ -239,6 +248,12 @@ def approval_blockers(candidate: object) -> list[str]:
         blockers.append("missing_stem")
     if "figure_asset_missing" in problems and not _figures_cover_refs(candidate):
         blockers.append("figure_asset_missing")
+    if (
+        option_figure_gate_applies(candidate)
+        and unbound_option_labels(getattr(candidate, "options_json", None), getattr(candidate, "figures", None))
+    ):
+        # 空文本（纯图片）选项必须绑定有效题干配图才能批准；不按图数量或顺序推断。
+        blockers.append("option_figure_missing")
     return blockers
 
 
@@ -305,6 +320,13 @@ def revoke_content_approval(candidate, *, invalidate_embedding: bool = True) -> 
     elif "figure_asset_missing" not in problems:
         # 有引用但当前 figures 未覆盖（被清空或替换）同样记为缺图，不能静默丢图。
         problems.append("figure_asset_missing")
+    if option_figure_gate_applies(candidate):
+        if unbound_option_labels(candidate.options_json, candidate.figures):
+            # 空文本（纯图片）选项未绑定有效题干配图：保持可见并明确待人工核对。
+            if "option_figure_missing" not in problems:
+                problems.append("option_figure_missing")
+        else:
+            problems = [item for item in problems if item != "option_figure_missing"]
     evidence["problems"] = problems
     candidate.split_evidence = evidence
     candidate.hard_gate_failed = bool(approval_blockers(candidate))

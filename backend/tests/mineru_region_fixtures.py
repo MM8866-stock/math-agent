@@ -550,10 +550,11 @@ def _visual_payload(messages: list) -> tuple[list[bytes], list[tuple[str, str]]]
     for line in text.splitlines():
         if not line.startswith("part_id:"):
             continue
-        label, part_id, role_label, role = line.split()
-        if label != "part_id:" or role_label != "role:":
+        tokens = line.split()
+        # part_id: <id> role: <role> page: <n> rect: [...]（页码与坐标是图像选项身份证据）
+        if len(tokens) < 4 or tokens[0] != "part_id:" or tokens[2] != "role:":
             raise AssertionError(f"精识别片段行无法识别: {line}")
-        parts.append((part_id, role))
+        parts.append((tokens[1], tokens[3]))
     images = []
     for item in content:
         if not isinstance(item, dict) or item.get("type") != "image_url":

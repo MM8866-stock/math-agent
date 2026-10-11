@@ -80,8 +80,19 @@ def present_review_content(
     options_json: Any = None,
     question_type: str | None = None,
     question_no: str | None = None,
+    figures: Any = None,
 ) -> dict[str, Any]:
-    """由切题原文恢复题干和选项；原文不可用时再整理已存字段。"""
+    """由切题原文恢复题干和选项；原文不可用时再整理已存字段。
+
+    结构化 {label,text} 选项始终给出 additive 的 option_entries；纯图片选项
+    （空 text）依赖题干配图上的 option_label 绑定，未绑定的标签明确待核对，
+    不按数组位置或图片数量重新生成标签。
+    """
+
+    from app.services.questions.option_figures import (
+        bound_option_labels,
+        structured_option_entries,
+    )
 
     source = clean_review_markdown(markdown)
     stored_stem = clean_review_markdown(stem_text)
@@ -93,14 +104,34 @@ def present_review_content(
         stem = stored_stem
     stem = strip_original_question_no(stem, question_no)
     resolved_type = question_type or "unknown"
-    if len(options) >= 2 and resolved_type in {"unknown", "choice"}:
-        resolved_type = "choice"
-    elif resolved_type == "choice" and not options:
-        resolved_type = "unknown"
+    entries = structured_option_entries(options_json)
+    if entries is not None:
+        # 待核对：空文本（或清洗后为空）且未绑定有效题干配图的选项标签。
+        bound = bound_option_labels(figures)
+        pending = [
+            entry["label"]
+            for entry in entries
+            if entry["label"]
+            and not clean_review_markdown(entry["text"]).strip()
+            and entry["label"] not in bound
+        ]
+        has_options = len(entries) >= 2 and not pending
+        if has_options and resolved_type in {"unknown", "choice"}:
+            resolved_type = "choice"
+        elif pending and resolved_type == "choice":
+            resolved_type = "unknown"
+    else:
+        pending = []
+        if len(options) >= 2 and resolved_type in {"unknown", "choice"}:
+            resolved_type = "choice"
+        elif resolved_type == "choice" and not options:
+            resolved_type = "unknown"
     return {
         "markdown": source,
         "stem_text": stem,
         "options": options,
+        "option_entries": entries or [],
+        "option_entries_pending": pending,
         "question_type": resolved_type,
     }
 
