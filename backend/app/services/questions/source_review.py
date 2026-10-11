@@ -509,12 +509,16 @@ def finalize_reviewed_import(db: Session, job_id: uuid.UUID) -> dict:
         approval = evidence.get("system_approval") if valid_system_decision(candidate, job) else evidence.get("human_approval") or {}
         if recognition_requires_human(job.stage_inputs):
             actor = str(approval.get("actor_user_id") or "")
+            # result_version 只在候选确实经过识别复核命名空间时由 remember_human_decision 记录；
+            # 整卷复用等没有该标记的候选改由状态、材料摘要与内容摘要校验，不要求不存在的字段。
+            result_version_recorded = "recognition_review" in evidence
             if (not actor or actor in {"system", "None"}
                     or actor != str(candidate.reviewed_by)
                     or approval.get('decision') != {CandidateStatus.approved: 'approve', CandidateStatus.duplicate: 'duplicate', CandidateStatus.rejected: 'reject'}.get(candidate.status)
                     or approval.get('bundle_hash') != evidence.get('bundle_hash')
-                    or type(approval.get("result_version")) is not int
-                    or approval["result_version"] != candidate.version
+                    or (result_version_recorded and (
+                        type(approval.get("result_version")) is not int
+                        or approval["result_version"] != candidate.version))
                     or approval.get("content_hash") != content_hash_of(candidate)):
                 raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, "Current human recognition review is required")
             # 最终关系切换再次读取当前材料，不能只相信历史批准 JSON。

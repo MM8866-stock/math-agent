@@ -147,6 +147,18 @@ def test_finalization_syncs_question_review_stage_state():
     assert db.job.stage_outputs["question_review"]["status"] == "finalized"
 
 
+def test_whole_reuse_finalization_does_not_require_absent_result_version():
+    """整卷复用候选没有识别复核标记，整卷收尾不应要求缺失的 result_version。"""
+    candidate = _candidate()
+    db = PublishedDatabase(candidate)
+    db.job.stage_inputs = {**db.job.stage_inputs, "reuse_policy": REUSE_POLICY}
+    approval = db.candidate.split_evidence["human_approval"]
+    approval["actor_user_id"] = str(db.candidate.reviewed_by)
+    assert "result_version" not in approval
+
+    assert finalize_reviewed_import(db, db.job.id)["status"] == "finalized"
+
+
 def test_all_rejected_finalization_syncs_question_review_stage_state():
     """确认全部拒绝的定稿同样同步阶段状态并标注未入库。"""
     candidate = _candidate()
