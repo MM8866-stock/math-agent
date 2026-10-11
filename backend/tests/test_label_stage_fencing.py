@@ -70,17 +70,19 @@ def test_label_claim_refreshes_a_previously_loaded_job(sessions):
         assert job.stage_states["locating_questions"]["attempt_token"] == current["token"]
 
 
-def test_label_retry_preserves_spent_call_budget(sessions):
-    """确认重试领取租约时保留已消耗的调用次数预算。"""
+def test_label_retry_resets_per_execution_calls_and_counts_attempts(sessions):
+    """确认重试领取租约时单次执行的调用计数重置，并累加定位执行领取次数。"""
     with sessions() as db:
         job = _new_job(db)
         job.status = ImportJobStatus.failed
         job.stage_states = {"locating_questions": {"status": "failed", "external_calls": 2}}
         db.commit()
         attempt = layout._claim(db, job.id)
-        assert attempt["external_calls"] == 2
+        assert attempt["external_calls"] == 0
         db.refresh(job)
-        assert job.stage_states["locating_questions"]["external_calls"] == 2
+        state = job.stage_states["locating_questions"]
+        assert state["external_calls"] == 0
+        assert state["label_attempts"] == 1
 
 
 def test_label_call_budget_is_saved_before_external_work(sessions):
@@ -128,14 +130,13 @@ def test_cancelled_label_attempt_cannot_start_an_external_call(sessions):
             assert current.status is ImportJobStatus.cancelled
 
 
-def test_exhausted_label_budget_never_calls_provider(sessions):
-    """确认调用预算耗尽时抛 REGION_LAYOUT_BUDGET（不可重试）且不调用提供方。"""
+def test_exhausted_per_execution_budget_never_calls_provider(sessions):
+    """确认单次执行调用预算耗尽时抛 REGION_LAYOUT_BUDGET（不可重试）且不调用提供方。"""
     with sessions() as worker:
         job = _new_job(worker)
-        job.status = ImportJobStatus.failed
-        job.stage_states = {"locating_questions": {"status": "failed", "external_calls": 3}}
-        worker.commit()
         attempt = layout._claim(worker, job.id)
+        for _ in range(layout._attempt_budget(attempt)):
+            layout._reserve_label_call(worker, attempt)
         invoked = False
 
         async def provider():
@@ -148,6 +149,19 @@ def test_exhausted_label_budget_never_calls_provider(sessions):
         assert caught.value.code == "REGION_LAYOUT_BUDGET"
         assert not caught.value.retryable
         assert not invoked
+
+
+def test_label_claim_stops_after_the_execution_cap(sessions):
+    """确认定位执行领取达到上限后不再发放租约，并记录需显式重新处理。"""
+    with sessions() as db:
+        job = _new_job(db)
+        job.status = ImportJobStatus.failed
+        job.stage_states = {"locating_questions": {"status": "failed", "label_attempts": layout._MAX_LABEL_ATTEMPTS}}
+        db.commit()
+        assert layout._claim(db, job.id) is None
+        db.refresh(job)
+        assert job.status is ImportJobStatus.failed
+        assert job.error_code == "REGION_LAYOUT_BUDGET"
 
 
 @pytest.mark.parametrize("provider_fails", [False, True], ids=["success-response", "error-response"])

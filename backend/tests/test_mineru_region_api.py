@@ -71,12 +71,10 @@ def test_confirm_request_keeps_legacy_body_and_accepts_review_fields():
 
 async def test_new_pipeline_stays_closed_until_the_setting_is_enabled(monkeypatch):
     # 显式关闭：本机 .env 可能为验证真实链路而打开入口，用例不该依赖环境取值。
-    """关闭的是 MinerU 新入口；兼容调用须显式选择历史 Markdown 流水线。"""
+    """关闭的是 MinerU 新入口；不传库只断言开关，显式历史路径的冻结由真实库用例覆盖。"""
     monkeypatch.setattr(settings, "MINERU_REGION_ENABLED", False)
     with pytest.raises(BusinessError, match="尚未开放"):
         await freeze_region_selection(None, "vision_llm", version=PIPELINE_MINERU_REGION)
-    legacy = await freeze_region_selection(None, None, version=PIPELINE_LEGACY)
-    assert legacy["pipeline_version"] == PIPELINE_LEGACY
 
 
 async def test_create_routes_forward_optional_pipeline_version(monkeypatch):
