@@ -25,7 +25,7 @@ const draft: CandidateDraft = {
   figures: [],
 }
 
-function context(figures: unknown, candidateId = 'candidate-1', problems: string[] = []): ReviewContextDto {
+function context(figures: unknown, candidateId = 'candidate-1', problems: string[] = [], evidence?: Record<string, unknown>): ReviewContextDto {
   return {
     candidate: {
       id: candidateId,
@@ -46,7 +46,7 @@ function context(figures: unknown, candidateId = 'candidate-1', problems: string
       page_range: { start: 1, end: 1 },
       markdown_span: { start: 0, end: 20 },
       block_ids: ['block-1'],
-      split_evidence: { problems },
+      split_evidence: evidence ?? { problems },
       duplicate_evidence: null,
       bundle_hash: BUNDLE,
       content_hash: CONTENT,
@@ -58,10 +58,10 @@ function context(figures: unknown, candidateId = 'candidate-1', problems: string
   }
 }
 
-function editor(figures: unknown, candidateId = 'candidate-1', onDraftChange: (draft: CandidateDraft) => void = () => {}, problems: string[] = [], stem = draft.stem) {
+function editor(figures: unknown, candidateId = 'candidate-1', onDraftChange: (draft: CandidateDraft) => void = () => {}, problems: string[] = [], stem = draft.stem, evidence?: Record<string, unknown>) {
   return (
     <CandidateEditor
-      context={context(figures, candidateId, problems)}
+      context={context(figures, candidateId, problems, evidence)}
       draft={{ ...draft, stem, figures: figures as CandidateDraft['figures'] }}
       repaired={false}
       busy={false}
@@ -101,6 +101,58 @@ describe('候选编辑区题图', () => {
 
   afterEach(() => {
     vi.restoreAllMocks()
+  })
+
+  it('在题目预览显示配图校验失败原因，不只留下题干占位', () => {
+    render(editor([], 'candidate-2', () => {}, [], '（题干未识别）', {
+      problems: ['missing_stem', 'recognition_failed'],
+      reuse: { status: 'reparse_failed', reason: '题目配图归属无效', code: 'QUESTION_EXTRACT_INVALID' },
+    }))
+    expect(screen.getByRole('alert')).toHaveTextContent('上次识别未完成')
+    expect(screen.getByRole('alert')).toHaveTextContent('题目配图归属无效')
+    expect(screen.getByRole('alert')).toHaveTextContent('不会自动重试')
+  })
+
+  it('切换正常候选后不残留上一题识别失败提示', () => {
+    const view = render(editor([], 'candidate-2', () => {}, [], '（题干未识别）', {
+      reuse: { status: 'reparse_failed', reason: '题目配图归属无效' },
+    }))
+    expect(screen.getByRole('alert')).toHaveTextContent('题目配图归属无效')
+    view.rerender(editor([], 'candidate-3'))
+    expect(screen.queryByText('题目配图归属无效')).not.toBeInTheDocument()
+    expect(screen.queryByText('上次识别未完成')).not.toBeInTheDocument()
+  })
+
+  it('裁框失败显示具体原因并提示退回裁剪', () => {
+    render(editor([], 'candidate-2', () => {}, [], '（题干未识别）', {
+      reuse: { status: 'needs_recrop', reason: '来源裁框不完整' },
+    }))
+    expect(screen.getByRole('alert')).toHaveTextContent('来源裁框不完整')
+    expect(screen.getByRole('alert')).toHaveTextContent('退回裁剪修改')
+  })
+
+  it.each([null, '', '   ', 123])('失败原因缺失或格式无效时显示安全提示（%s）', (reason) => {
+    render(editor([], 'candidate-2', () => {}, [], '（题干未识别）', {
+      reuse: { status: 'reparse_failed', reason },
+    }))
+    expect(screen.getByRole('alert')).toHaveTextContent('未保存具体失败原因，请对照来源材料核对。')
+  })
+
+  it.each(['whole_reused', 'reparse_completed', 'vision_reparse_completed', 'unknown'])('非失败状态不展示旧错误原因（%s）', (status) => {
+    render(editor([], 'candidate-3', () => {}, [], draft.stem, {
+      reuse: { status, reason: '题目配图归属无效' },
+    }))
+    expect(screen.queryByText('上次识别未完成')).not.toBeInTheDocument()
+    expect(screen.queryByText('题目配图归属无效')).not.toBeInTheDocument()
+  })
+
+  it('失败原因作为纯文本显示，不执行 HTML', () => {
+    const reason = '<img src="invalid" onerror="alert(1)">'
+    render(editor([], 'candidate-2', () => {}, [], '（题干未识别）', {
+      reuse: { status: 'reparse_failed', reason },
+    }))
+    expect(screen.getByRole('alert')).toHaveTextContent(reason)
+    expect(screen.queryByRole('img')).not.toBeInTheDocument()
   })
 
   it('向人工审核员说明解析版缺失的字段和来源引用', () => {

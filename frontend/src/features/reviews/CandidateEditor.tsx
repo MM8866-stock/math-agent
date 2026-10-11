@@ -14,6 +14,7 @@ import { figureCaption, QuestionContent, QuestionFigures } from '@/components/Qu
 import { toErrorView } from '@/lib/view-models/errors'
 
 import { probeImageDecodes } from './sourceReview'
+import { reuseEvidence } from './MineruReuseStatus'
 import { RecognitionReview } from './RecognitionReview'
 import { QuestionSourceField } from './QuestionSourceField'
 
@@ -67,6 +68,8 @@ export function CandidateEditor({
   const [reason, setReason] = useState('')
   const disabled = busy || submissionDisabled
   const reasons = hardGateReasons(context.candidate.split_evidence)
+  const reuse = reuseEvidence(context.candidate.split_evidence)
+  const recognitionFailed = reuse?.status === 'reparse_failed' || reuse?.status === 'needs_recrop'
 
   const change = (values: Partial<CandidateDraft>) => onDraftChange({ ...draft, ...values })
   const changeOption = (index: number, value: string) => {
@@ -87,6 +90,15 @@ export function CandidateEditor({
       </div>
 
       {context.candidate.recognition_review ? <RecognitionReview key={`${context.candidate.id}:${context.candidate.version}`} candidateId={context.candidate.id} version={context.candidate.version} review={context.candidate.recognition_review} /> : null}
+      {recognitionFailed ? (
+        <div role="alert" className="mt-4 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
+          <p className="font-medium">上次识别未完成</p>
+          <p className="mt-1">{reuse?.reason?.trim() || '未保存具体失败原因，请对照来源材料核对。'}</p>
+          <p className="mt-1">{reuse?.status === 'needs_recrop'
+            ? '请先退回裁剪修改，重新确认完整材料；不会自动重试。'
+            : '不会自动重试；请对照确认材料人工修改，或在来源区确认“仅重解析本题”。'}</p>
+        </div>
+      ) : null}
       {repaired ? <p className="mt-3 text-xs text-slate-500">已整理格式，保存后生效。</p> : null}
       {reasons.length ? (
         <div className="mt-4 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
