@@ -15,6 +15,8 @@ const BASE = 'http://localhost:3000/api/v1'
 const BUNDLE = 'a'.repeat(64)
 const CONTENT = 'b'.repeat(64)
 const NEXT = 'c'.repeat(64)
+const CONFIG = 'd'.repeat(64)
+const visualPreview = (hash = CONFIG) => ({ available: true, reason: null, configuration_hash: hash, purpose: 'question_extract_vision', model_name: 'vision-model', process_policy_version: 3, parameters: { max_input_chars: 24000, max_output_tokens: 32768, timeout_seconds: 120, max_attempts: 1 } })
 /** 确认材料里的裁剪任务 id：后端给的是规范 UUID，不是示例串。 */
 const JOB = '3f1a6c2e-5b47-4c9d-9f0a-1c2d3e4f5a6b'
 const OTHER_JOB = '9c8b7a65-4d3e-42f1-8a09-7b6c5d4e3f21'
@@ -143,6 +145,7 @@ describe('第二次审核动作', () => {
         page_size: 20,
       })),
       http.get(`${BASE}/question-candidates/:id/review-context`, () => HttpResponse.json(reviewContext({ content_hash: contentHash, version: contentHash === NEXT ? 2 : 1 }))),
+      http.get(`${BASE}/question-candidates/:id/reparse-preview`, () => HttpResponse.json(visualPreview())),
       http.get(`${BASE}/question-candidates/:id/source-comparison`, () => HttpResponse.json(comparison(contentHash))),
       http.get(`${BASE}/question-candidates/:id/source-materials/pdf`, () => new HttpResponse(new Blob(['pdf']))),
       http.get(`${BASE}/question-candidates/:id/source-materials/parts/:partId`, () => new HttpResponse(new Blob(['png']))),
@@ -794,11 +797,15 @@ describe('第二次审核动作', () => {
     expect(await screen.findByText('识别来源：整卷结果复用')).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: '仅重解析本题' }))
     const dialog = await screen.findByRole('dialog', { name: '仅重解析本题' })
-    expect(dialog).toHaveTextContent('当前已确认图片提交一次 MinerU')
+    expect(await within(dialog).findByText('vision-model')).toBeInTheDocument()
+    expect(dialog).toHaveTextContent('最多一次视觉 LLM 调用')
+    expect(dialog).toHaveTextContent('24000 字符')
+    expect(dialog).toHaveTextContent('32768 tokens')
+    expect(dialog).toHaveTextContent('120 秒')
     await user.dblClick(within(dialog).getByRole('button', { name: '确认仅重解析本题' }))
     await waitFor(() => expect(calls.filter(c => c.url.endsWith('/reparse'))).toHaveLength(1))
     const payload = calls.find(c => c.url.endsWith('/reparse'))?.body
-    expect(payload).toMatchObject({ version: 1, bundle_hash: BUNDLE, content_hash: CONTENT })
+    expect(payload).toMatchObject({ version: 1, bundle_hash: BUNDLE, content_hash: CONTENT, configuration_hash: CONFIG })
     expect((payload as { operation_id: string }).operation_id).toMatch(/^[0-9a-f-]{36}$/)
     expect(await screen.findByText('识别来源：单题重解析中')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '仅重解析本题' })).toBeDisabled()
@@ -815,7 +822,7 @@ describe('第二次审核动作', () => {
     const user = userEvent.setup()
     let submitted = false
     const evidence = { problems: [], reuse: { status: 'whole_reused', reason: null } }
-    const child = candidate({ id: 'candidate-child', stem_text: '重解析后的题干', split_evidence: { problems: [], reuse: { status: 'reparse_completed', reason: '人工单题重解析' } } })
+    const child = candidate({ id: 'candidate-child', stem_text: '重解析后的题干', split_evidence: { problems: [], reuse: { status: 'vision_reparse_completed', reason: '人工单题重解析' } } })
     server.use(
       http.get(`${BASE}/reviews`, () => HttpResponse.json({ items: [{ ...child, id: submitted ? child.id : 'candidate-1', review_route: 'required', paper_id: 'paper-1', paper_title: '原卷' }], total: 1, page: 1, page_size: 20 })),
       http.get(`${BASE}/question-candidates/:id/review-context`, ({ params }) => HttpResponse.json(params.id === child.id
@@ -829,12 +836,57 @@ describe('第二次审核动作', () => {
     )
     render(<ReviewWorkbench />)
     await user.click(await screen.findByRole('button', { name: '仅重解析本题' }))
+    await screen.findByText('vision-model')
     await user.click(screen.getByRole('button', { name: '确认仅重解析本题' }))
     expect(await screen.findByText('识别来源：单题重解析中')).toBeInTheDocument()
-    expect(await screen.findByText('识别来源：单题重解析完成', {}, { timeout: 4000 })).toBeInTheDocument()
+    expect(await screen.findByText('识别来源：视觉 LLM 单题重解析完成', {}, { timeout: 4000 })).toBeInTheDocument()
     expect(screen.getAllByText('重解析后的题干').length).toBeGreaterThan(0)
     expect(calls.filter(c => c.url.endsWith('/reparse'))).toHaveLength(1)
     expect(calls.filter(c => c.url.endsWith('/approve'))).toHaveLength(0)
+  })
+
+  it('配置冲突必须重新读取确认，网络重投复用同一操作ID', async () => {
+    const user = userEvent.setup()
+    let previewCalls = 0
+    const evidence = { problems: [], reuse: { status: 'whole_reused', reason: null } }
+    server.use(
+      http.get(`${BASE}/question-candidates/:id/review-context`, () => HttpResponse.json(reviewContext({ split_evidence: evidence }))),
+      http.get(`${BASE}/question-candidates/:id/reparse-preview`, () => HttpResponse.json(visualPreview(previewCalls++ ? NEXT : CONFIG))),
+      http.post(`${BASE}/question-candidates/:id/reparse`, async ({ request }) => {
+        calls.push({ method: 'POST', url: request.url, body: await request.json() })
+        if (calls.length === 1) return HttpResponse.json({ error: { code: 'VERSION_CONFLICT', message: '配置已经改变' } }, { status: 409 })
+        if (calls.length === 2) return HttpResponse.error()
+        return HttpResponse.json(candidate({ version: 2, split_evidence: evidence, regeneration_status: 'queued' }))
+      }),
+    )
+    render(<ReviewWorkbench />)
+    await user.click(await screen.findByRole('button', { name: '仅重解析本题' }))
+    await screen.findByText('vision-model')
+    await user.click(screen.getByRole('button', { name: '确认仅重解析本题' }))
+    const dialog = screen.getByRole('dialog', { name: '仅重解析本题' })
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('重新读取')
+    expect(within(dialog).getByRole('button', { name: '确认仅重解析本题' })).toBeDisabled()
+    await user.click(within(dialog).getByRole('button', { name: '重新读取配置' }))
+    await within(dialog).findByText('vision-model')
+    await user.click(within(dialog).getByRole('button', { name: '确认仅重解析本题' }))
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: '确认仅重解析本题' })).toBeEnabled())
+    await user.click(within(dialog).getByRole('button', { name: '确认仅重解析本题' }))
+    await waitFor(() => expect(calls).toHaveLength(3))
+    const payloads = calls.map(call => call.body as { operation_id: string; configuration_hash: string })
+    expect(new Set(payloads.map(payload => payload.operation_id)).size).toBe(1)
+    expect(payloads.map(payload => payload.configuration_hash)).toEqual([CONFIG, NEXT, NEXT])
+  })
+
+  it('重解析确认期间快捷键不批准也不切题', async () => {
+    const user = userEvent.setup()
+    server.use(http.get(`${BASE}/question-candidates/:id/review-context`, () => HttpResponse.json(reviewContext({ split_evidence: { reuse: { status: 'whole_reused' } } }))))
+    render(<ReviewWorkbench />)
+    await user.click(await screen.findByRole('button', { name: '仅重解析本题' }))
+    await screen.findByText('vision-model')
+    fireEvent.keyDown(window, { key: 'Enter', ctrlKey: true })
+    fireEvent.keyDown(window, { key: 'j' })
+    expect(screen.getByRole('dialog', { name: '仅重解析本题' })).toBeInTheDocument()
+    expect(calls).toHaveLength(0)
   })
 
 })

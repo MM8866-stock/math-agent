@@ -26,6 +26,7 @@ import { reparseCandidate } from '@/lib/api/paper-reviews'
 import { batchMaterialProblem } from './reviewMaterialGate'
 import { storedOptions } from './candidateOptions'
 
+import { SingleQuestionReparseDialog } from './SingleQuestionReparseDialog'
 interface BatchSnapshotItem {
   id: string
   version: number
@@ -94,12 +95,14 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
   const paperControllerRef = useRef<AbortController | null>(null)
   const paperBusyRef = useRef(false)
 
-  const [reparseOpen, setReparseOpen] = useState(false)
+  const [reparseOpen, setReparseOpen] = useState<string | null>(null)
   const reparseOperation = useRef<{ key: string; id: string } | null>(null)
   const dirty = draft ? serializeDraft(draft) !== baseline : false
   const repaired = baseline !== '' && baseline !== storedBaseline
+  const reparseKey = context ? `${context.candidate.id}:${context.candidate.version}:${context.candidate.bundle_hash}:${context.candidate.content_hash}` : null
 
   const selectId = useCallback((candidateId: string | null) => {
+    setReparseOpen(null)
     selectedIdRef.current = candidateId
     setSelectedId(candidateId)
   }, [])
@@ -605,6 +608,7 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (reparseOpen) return
       const activeEl = document.activeElement
       const isInput =
         activeEl &&
@@ -646,7 +650,7 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
 
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [nextId, prevId, selectedId, dirty, approveBlockedReason, busy, context, showKeyboardHelp])
+  }, [nextId, prevId, selectedId, dirty, approveBlockedReason, busy, context, showKeyboardHelp, reparseOpen])
 
   /**
    * 第二次审核里发现裁漏内容时的退回入口。
@@ -667,23 +671,20 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
     setReopenJobId(jobId)
   }
 
-  const reparse = async () => {
-    if (!context || busy || dirty || reparsePending) return
+  const reparse = async (configurationHash: string) => {
+    if (!context || busy || dirty || reparsePending || submissionDisabled || selectedIdRef.current !== context.candidate.id) return
     const candidate = context.candidate
     const decision = reviewTokens(candidate)
     if (decision.kind !== 'confirmed') return
-    const key = `${candidate.id}:${candidate.version}`
-    if (reparseOperation.current?.key !== key) { setReparseOpen(false); return }
+    if (!reparseKey || reparseOpen !== reparseKey || reparseOperation.current?.key !== reparseKey) { setReparseOpen(null); return }
     setBusy(true)
     setError(null)
     try {
-      const updated = await reparseCandidate(candidate.id, { version: candidate.version, bundle_hash: decision.bundleHash, content_hash: decision.contentHash, operation_id: reparseOperation.current.id })
+      const updated = await reparseCandidate(candidate.id, { version: candidate.version, bundle_hash: decision.bundleHash, content_hash: decision.contentHash, operation_id: reparseOperation.current.id, configuration_hash: configurationHash })
       if (selectedIdRef.current !== candidate.id) return
       applyCandidate(updated)
-      setReparseOpen(false)
-      setNotice('仅本题已排队重解析一次，其他题和人工编辑保留；完成后仍需人工审核。')
-    } catch (cause) {
-      setError(toErrorView(cause).message)
+      setReparseOpen(null)
+      setNotice('仅本题已排队视觉重解析一次，其他题和人工编辑保留；完成后仍需人工审核。')
     } finally {
       setBusy(false)
     }
@@ -984,9 +985,9 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
                 onReopenCrop={askReopenCrop}
                 reopenDisabled={busy || submissionDisabled}
                 onReparse={reuseEvidence(context.candidate.split_evidence) && context.candidate.status !== 'approved' ? () => {
-                  const key = `${context.candidate.id}:${context.candidate.version}`
-                  if (reparseOperation.current?.key !== key) reparseOperation.current = { key, id: crypto.randomUUID() }
-                  setReparseOpen(true)
+                  if (!reparseKey) return
+                  if (reparseOperation.current?.key !== reparseKey) reparseOperation.current = { key: reparseKey, id: crypto.randomUUID() }
+                  setReparseOpen(reparseKey)
                 } : undefined}
                 reparseDisabled={busy || dirty || submissionDisabled}
                 regenerationStatus={context.candidate.regeneration_status}
@@ -1078,7 +1079,7 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
         onCancel={() => { if (!busy) setReopenJobId(null) }}
         onConfirm={reopenCrop}
       />
-      <ConfirmDialog open={reparseOpen} title="仅重解析本题" description="这是新的单题操作：只用当前已确认图片提交一次 MinerU，再文本结构化一次。不会重解析整卷或自动批准；裁框漏内容应先退回裁剪。" confirmLabel="确认仅重解析本题" busyLabel="提交中" busy={busy} onCancel={() => { if (!busy) setReparseOpen(false) }} onConfirm={() => void reparse()} />
+      {context && !contextLoading && reparseOpen && reparseOpen === reparseKey && selectedId === context.candidate.id ? <SingleQuestionReparseDialog key={reparseKey} candidateId={context.candidate.id} busy={busy} onCancel={() => { if (!busy) setReparseOpen(null) }} onConfirm={reparse} /> : null}
       {context && duplicateOpen ? <DuplicateDialog key={context.candidate.id} open context={context} stem={draft?.stem} busy={busy} onCancel={() => setDuplicateOpen(false)} onConfirm={(questionId) => void linkDuplicate(questionId)} /> : null}
       {leaveOpen ? (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4">

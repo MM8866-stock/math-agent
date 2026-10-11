@@ -70,8 +70,29 @@ export async function regenerateCandidate(candidateId: string, payload: ReviewAc
   return data
 }
 
+export interface ReparsePreviewDto {
+  available: boolean
+  reason: string | null
+  configuration_hash: string | null
+  purpose: 'question_extract_vision'
+  model_name: string | null
+  process_policy_version: number | null
+  parameters: {
+    max_input_chars: number
+    max_output_tokens: number
+    timeout_seconds: number
+    max_attempts: number
+  } | null
+}
+
+/** 只读当前视觉配置，不登记操作或发起模型请求。 */
+export async function getReparsePreview(candidateId: string, signal?: AbortSignal) {
+  const { data } = await api.get<ReparsePreviewDto>(`/question-candidates/${encodeURIComponent(candidateId)}/reparse-preview`, { signal })
+  return data
+}
+
 /** operation_id identifies one explicit user operation; reuse it on delivery retry. */
-export async function reparseCandidate(candidateId: string, payload: ReviewActionDto & { operation_id: string }) {
+export async function reparseCandidate(candidateId: string, payload: ReviewActionDto & { operation_id: string; configuration_hash: string }) {
   const { data } = await api.post<CandidateDto>(`/question-candidates/${encodeURIComponent(candidateId)}/reparse`, payload)
   return data
 }
