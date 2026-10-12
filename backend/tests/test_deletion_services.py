@@ -3,7 +3,7 @@
 import uuid
 
 import pytest
-from sqlalchemy import delete, select
+from sqlalchemy import select
 
 from app.api.dependencies import Identity, UserRole
 from app.models import (
@@ -92,8 +92,14 @@ async def test_current_result_cannot_be_deleted(db_session):
 
 
 @pytest.mark.asyncio
-async def test_current_reprocess_import_cannot_be_deleted(db_session):
-    """校验作为当前结果的重处理任务同样不可删除。"""
+async def test_deleting_current_reprocess_import_clears_paper_pointer(db_session):
+    """删除「当前结果」这条重处理任务是允许的，只清掉试卷上的指针。
+
+    9f1f101d（删除导入不再连带删除试卷）把 RESULT_IS_CURRENT 收回给「删试卷」这条路径
+    （app/services/imports/deletion.py 的 _delete_job_results_locked）。删导入只拿掉这
+    一条任务，试卷与已入库题目留在试卷库，指向被删任务的 current_result_job_id 由
+    delete_import 置空即可。
+    """
     batch, paper, initial = await _paper_job(db_session, title="当前重处理结果")
     reprocess = ImportJob(
         batch_id=batch.id,
@@ -112,12 +118,14 @@ async def test_current_reprocess_import_cannot_be_deleted(db_session):
     await db_session.flush()
     reprocess_id = reprocess.id
 
-    with pytest.raises(BusinessError) as caught:
-        await delete_import(db_session, reprocess_id, actor=ADMIN)
+    summary = await delete_import(db_session, reprocess_id, actor=ADMIN)
 
-    assert caught.value.code is ErrorCode.RESULT_IS_CURRENT
-    assert await db_session.get(ImportJob, reprocess_id) is not None
-    assert paper.current_result_job_id == reprocess_id
+    assert summary.deleted_jobs == 1
+    assert await db_session.get(ImportJob, reprocess_id) is None
+    assert paper.current_result_job_id is None
+    # 同卷还有 initial 这条导入，因此试卷不被收回，仍留在试卷库。
+    assert await db_session.get(Paper, paper.id) is not None
+    assert await db_session.get(ImportJob, initial.id) is not None
 
 
 @pytest.mark.asyncio
@@ -463,10 +471,16 @@ async def test_delete_import_rejects_figure_used_by_another_paper(db_session):
 
 
 @pytest.mark.asyncio
-async def test_delete_question_requires_zero_paper_references(db_session):
-    """校验题目无论文引用时才可删除，否则报 RESOURCE_IN_USE。"""
-    _, paper, job = await _paper_job(db_session, title="题目删除保护")
-    question = _question("受保护题", created_by_job_id=job.id)
+async def test_delete_question_detaches_papers_before_removing_it(db_session):
+    """删除题目会先解除试卷引用再删本体，并返回被解除的试卷数。
+
+    b647890a（题目库支持删除题目并解除引用它的试卷）把这条路径从「有引用就
+    RESOURCE_IN_USE」改成「解除引用后删除」：题库里的题目由多份试卷共享，删除后它会
+    同时从引用它的试卷中消失，所以接口要回报影响范围。paper_questions.question_id 是
+    ondelete=RESTRICT，必须先删引用行再删题目，否则会撞外键。
+    """
+    _, paper, job = await _paper_job(db_session, title="题目删除解绑")
+    question = _question("被引用题", created_by_job_id=job.id)
     db_session.add(question)
     await db_session.flush()
     db_session.add(
@@ -479,16 +493,18 @@ async def test_delete_question_requires_zero_paper_references(db_session):
     )
     await db_session.flush()
 
-    with pytest.raises(BusinessError) as caught:
-        await delete_question(db_session, question.id, actor=ADMIN)
-    assert caught.value.code is ErrorCode.RESOURCE_IN_USE
+    result = await delete_question(db_session, question.id, actor=ADMIN)
 
-    await db_session.execute(
-        delete(PaperQuestion).where(PaperQuestion.question_id == question.id)
-    )
-    await delete_question(db_session, question.id, actor=ADMIN)
-
+    assert result == {"detached_papers": 1, "paper_ids": [str(paper.id)]}
     assert await db_session.get(Question, question.id) is None
+    # 试卷本身留在试卷库，只是不再引用这道题。
+    assert await db_session.get(Paper, paper.id) is not None
+    assert (
+        await db_session.scalar(
+            select(PaperQuestion).where(PaperQuestion.question_id == question.id)
+        )
+        is None
+    )
 
 
 @pytest.mark.asyncio

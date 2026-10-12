@@ -142,12 +142,17 @@ async def test_delete_failed_import_drops_its_empty_paper(client, db_session):
 
 
 @pytest.mark.asyncio
-async def test_delete_question_api_blocks_referenced_question(client, db_session):
-    """校验被引用的题目无法通过接口删除，返回 409 RESOURCE_IN_USE。"""
+async def test_delete_question_api_detaches_referenced_papers(client, db_session):
+    """校验被试卷引用的题目可以删除：接口解除引用后删除题目并回报影响范围。
+
+    b647890a（题目库支持删除题目并解除引用它的试卷）之后，「被引用」不再是拒绝理由：
+    题目从引用它的试卷中移除，接口返回 detached_papers。原先断言 409 RESOURCE_IN_USE
+    的是更早的语义。
+    """
     paper, current, _ = await _jobs(db_session)
     question = Question(
         question_type=QuestionType.subjective,
-        stem_text="删除接口受保护题",
+        stem_text="删除接口解除引用题",
         content_fingerprint="f" * 64,
         quality_status=QuestionQuality.active,
     )
@@ -165,8 +170,10 @@ async def test_delete_question_api_blocks_referenced_question(client, db_session
 
     response = await client.delete(f"/api/v1/questions/{question.id}")
 
-    assert response.status_code == 409
-    assert response.json()["error"]["code"] == "RESOURCE_IN_USE"
+    assert response.status_code == 200
+    assert response.json()["detached_papers"] == 1
+    assert await db_session.get(Question, question.id) is None
+    assert await db_session.get(Paper, paper.id) is not None
 
 
 @pytest.mark.asyncio
