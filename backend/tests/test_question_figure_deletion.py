@@ -37,7 +37,6 @@ from app.services.imports.deletion import (
     delete_paper,
     delete_papers,
 )
-from app.services.imports import reprocessing as reprocessing_service
 from app.services.imports import submission as submission_service
 from app.services.imports.files import StoredUpload
 from app.services.imports.reprocessing import (
@@ -153,8 +152,12 @@ async def _add_reference(db_session, *, question, artifact):
 
 
 @pytest.mark.asyncio
-async def test_delete_import_removes_figure_used_only_by_target_paper(db_session):
-    """确认删除导入时一并清理仅被目标试卷使用的配图与文件。"""
+async def test_delete_owner_job_keeps_paper_whose_figure_is_still_referenced(db_session):
+    """确认删除导入不再连带删除试卷：题图仍被留存题目引用时拒绝删除并保留全部资源。
+
+    9f1f101d（“删除导入不再连带删除试卷”）之后，delete_import 只移除任务本身与不再被
+    题目引用的产物；试卷与已入库题目留在试卷库，产物仍被引用时整次删除被拒绝。
+    """
     _, paper, current = await _paper_with_current_job(
         db_session,
         title="仅目标试卷引用题图",
@@ -183,15 +186,14 @@ async def test_delete_import_removes_figure_used_only_by_target_paper(db_session
     artifact_id = artifact.id
     file_id = file_record.id
 
-    summary = await delete_import(db_session, job_id, actor=ADMIN)
+    with pytest.raises(BusinessError) as caught:
+        await delete_import(db_session, job_id, actor=ADMIN)
 
-    assert summary.deleted_papers == 1
-    assert summary.deleted_questions == 1
-    assert summary.deleted_artifacts == 1
-    assert await db_session.get(Paper, paper_id) is None
-    assert await db_session.get(Question, question_id) is None
-    assert await db_session.get(ProcessingArtifact, artifact_id) is None
-    assert await db_session.get(File, file_id) is None
+    assert caught.value.code is ErrorCode.RESOURCE_IN_USE
+    assert await db_session.get(Paper, paper_id) is not None
+    assert await db_session.get(Question, question_id) is not None
+    assert await db_session.get(ProcessingArtifact, artifact_id) is not None
+    assert await db_session.get(File, file_id) is not None
 
 
 @pytest.mark.asyncio
@@ -679,16 +681,17 @@ async def test_delete_import_rechecks_jobs_after_reprocess_child_commits(
     reprocess_locked = asyncio.Event()
     release_reprocess = asyncio.Event()
 
-    async def gated_snapshot(_db):
+    async def gated_selection(_db, _inputs, _target_pipeline, **_kwargs):
         reprocess_locked.set()
         await release_reprocess.wait()
-        return {"embedding_version": "question-v1:binding:test"}
+        return {"embedding_binding_snapshot": {"embedding_version": "question-v1:binding:test"}}
 
-    monkeypatch.setattr(
-        reprocessing_service,
-        "freeze_embedding_binding_snapshot",
-        gated_snapshot,
-    )
+    # 配置冻结已统一收口到 execution_config.inherit_config（e0ef9259 把 freeze_region_selection 与
+    # freeze_embedding_binding_snapshot 移出了 reprocessing）；它在 _lock_reprocess_jobs 取到父任务
+    # 与试卷行锁之后才被调用，所以仍是这里要卡住的竞态点。
+    from app.services.imports import execution_config
+
+    monkeypatch.setattr(execution_config, "inherit_config", gated_selection)
 
     async with TestSessionLocal() as reprocess_session, TestSessionLocal() as delete_session:
         reprocess_task = asyncio.create_task(
@@ -741,7 +744,11 @@ async def test_delete_import_rechecks_duplicate_job_committed_while_waiting_for_
     clean_business_tables,
     monkeypatch,
 ):
-    """确认等待试卷锁期间提交的重复任务会被删除流程重新检查到。"""
+    """确认等待试卷锁期间提交的重复任务会被删除流程重新检查到。
+
+    删除只作用于本次导入任务（9f1f101d 之后不再连带删除试卷），但试卷是否为空必须以
+    加锁后重新查询到的任务集为准：并发的重复导入刚落库，试卷因此必须保留。
+    """
     del clean_business_tables
     async with TestSessionLocal() as setup_session:
         _, paper, parent = await _paper_with_current_job(
@@ -801,7 +808,8 @@ async def test_delete_import_rechecks_duplicate_job_committed_while_waiting_for_
             release_duplicate.set()
             duplicate_response = await asyncio.wait_for(duplicate_task, timeout=5)
             summary = await asyncio.wait_for(delete_task, timeout=5)
-            assert summary.deleted_jobs == 2
+            assert summary.deleted_jobs == 1
+            assert summary.deleted_papers == 0
             assert duplicate_response.paper_id == paper_id
     finally:
         release_duplicate.set()
@@ -815,11 +823,14 @@ async def test_delete_import_rechecks_duplicate_job_committed_while_waiting_for_
                 await delete_task
 
     async with TestSessionLocal() as verification_session:
-        assert await verification_session.get(Paper, paper_id) is None
-        remaining_jobs = await verification_session.scalar(
-            select(ImportJob.id).where(ImportJob.paper_id == paper_id).limit(1)
-        )
-        assert remaining_jobs is None
+        # 重复导入落库后试卷不再“无剩余任务”，整卷被保留，重复任务本身也不属于本次删除。
+        assert await verification_session.get(Paper, paper_id) is not None
+        remaining_jobs = (
+            await verification_session.scalars(
+                select(ImportJob.id).where(ImportJob.paper_id == paper_id)
+            )
+        ).all()
+        assert len(remaining_jobs) == 1
 
 
 NEW_PIPELINE_VERSION = "mineru-region-v1"

@@ -6,16 +6,19 @@ import pytest
 from sqlalchemy import select
 from app.api.dependencies import Identity, UserRole
 from app.models import ImportBatch, ImportJob, ImportJobStage, ImportJobStatus, ImportJobType, Paper, QuestionCandidate, CandidateStatus, QuestionType
-from app.services.imports import reprocessing
+from app.services.imports import execution_config, reprocessing
 from app.services.imports.recognition import PIPELINE_ZJW_QUESTION
 from app.utils.errors import BusinessError
 
 
 @pytest.mark.parametrize("requested", [None, PIPELINE_ZJW_QUESTION])
 def test_zjw_plan_always_fresh(requested):
-    """校验重处理计划总是新建任务而不复用。"""
+    """校验重处理计划总是走逐题重新取材，不沿用父任务的识别产物。"""
+    # 「全新」不再由计划里的 copy_parent_snapshot / freeze_new 标记表达（e0ef9259 已移除这两个
+    # 字段），改由 _create_zjw_reprocess 的结构保证：子任务的 stage_states / stage_outputs 一律为空，
+    # 由下方 test_fresh_child_without_pdf_preserves_parent_and_human_content 覆盖。
     assert reprocessing.reprocess_plan({"pipeline_version": PIPELINE_ZJW_QUESTION}, requested, "reparse") == {
-        "pipeline_version": PIPELINE_ZJW_QUESTION, "copy_parent_snapshot": False, "freeze_new": True}
+        "pipeline_version": PIPELINE_ZJW_QUESTION}
 
 
 @pytest.mark.parametrize("parent,requested,mode", [(PIPELINE_ZJW_QUESTION, None, "resplit"), ("legacy_markdown", PIPELINE_ZJW_QUESTION, "reparse"), (PIPELINE_ZJW_QUESTION, "legacy_markdown", "reparse")])
@@ -42,8 +45,9 @@ async def test_fresh_child_without_pdf_preserves_parent_and_human_content(clean_
     db.add(candidate); await db.commit()
     frozen = {"pipeline_version": PIPELINE_ZJW_QUESTION, "source_edition": "student", "review_mode": "manual", "extract_binding": {"id": "new"}}
     freeze = AsyncMock(return_value=frozen)
-    monkeypatch.setattr(reprocessing, "freeze_region_selection", freeze)
-    monkeypatch.setattr(reprocessing, "freeze_embedding_binding_snapshot", AsyncMock(return_value={"version": "new"}))
+    # create_reprocess_job 不再直接调用 freeze_region_selection：配置解析统一走
+    # execution_config.inherit_config（在函数体内导入，所以补丁要打在定义模块上才生效）。
+    monkeypatch.setattr(execution_config, "inherit_config", freeze)
     child = await reprocessing.create_reprocess_job(db, job_id=parent.id, mode="reparse", identity=Identity(user_id=owner, role=UserRole.admin))
     assert child.parent_job_id == parent.id and child.current_stage == ImportJobStage.extracting_questions
     assert child.stage_outputs == {} and child.stage_states == {}

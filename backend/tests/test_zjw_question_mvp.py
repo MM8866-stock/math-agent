@@ -227,19 +227,21 @@ def test_student_retry_cache_candidates_and_image_review(db, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_submission_freezes_new_version_and_dispatch_skips_pdf(clean_business_tables, db_session, monkeypatch):
+async def test_submission_freezes_new_version_and_dispatch_skips_pdf(
+    clean_business_tables, db_session, active_embedding_binding, monkeypatch
+):
     """验证提交冻结新版本配置，逐题流水线跳过 PDF 阶段直接进入抽题。"""
     from app.services.imports import submission, recognition
     from app.services.imports.zjw_discovery import DiscoveredPaper
     from app.tasks.import_pipeline.dispatcher import next_stage, dispatch_decision
+    # 向量快照必须是真实存在的绑定：批次推进时要按 binding_id 反查用途并加锁
+    # （app/services/settings/binding_references.py:100），伪造的字符串会在那里被判为非法快照。
     frozen = {"pipeline_version": "zjw-question-llm-v1", "recognition_mode": "vision_llm",
-              "review_mode": "manual", "source_edition": "student", "extract_binding": {"id": "frozen"}}
+              "review_mode": "manual", "source_edition": "student", "extract_binding": {"id": "frozen"},
+              "embedding_binding_snapshot": {"binding_id": str(active_embedding_binding)}}
     async def freeze(*_args, **_kwargs):
         return dict(frozen)
-    async def embedding(*_args, **_kwargs):
-        return {"binding_id": "frozen-embedding"}
     monkeypatch.setattr(submission, "freeze_region_selection", freeze)
-    monkeypatch.setattr(submission, "freeze_embedding_binding_snapshot", embedding)
     batch = await submission.create_zjw_batch(db_session, urls=[URL], raw_subject="math", normalized_subject="math",
                                               auto_paginate=False, identity=Identity(user_id=USER_ID, role=UserRole.user),
                                               pipeline_version=frozen["pipeline_version"], source_edition="student")
@@ -249,14 +251,15 @@ async def test_submission_freezes_new_version_and_dispatch_skips_pdf(clean_busin
     from app.models import ImportBatchExecutionStatus, ImportBatchItem
     from app.services.imports import batch_execution
     assert (await db_session.get(ImportBatchItem, item_id)).job_id is None
-    monkeypatch.setattr(batch_execution, "freeze_embedding_binding_snapshot_sync", lambda db: {"binding_id": "frozen-embedding"})
+    # 批次冻结向量配置现在随批次 input_payload 一起落库（由 execution_config 解析），
+    # advance_batch 只读取已冻结内容，不再自己补一次模型探测。
     batch.execution_status = ImportBatchExecutionStatus.running
     await db_session.flush()
     job_id = await db_session.run_sync(lambda db: batch_execution.advance_batch(db, batch.id))
     job = await db_session.get(ImportJob, job_id)
     assert job.current_stage == ImportJobStage.extracting_questions
     assert job.stage_inputs["extract_binding"] == frozen["extract_binding"]
-    assert job.stage_inputs["embedding_binding_snapshot"] == {"binding_id": "frozen-embedding"}
+    assert job.stage_inputs["embedding_binding_snapshot"] == {"binding_id": str(active_embedding_binding)}
     assert next_stage(None, pipeline=frozen["pipeline_version"]) == "extracting_questions"
     assert dispatch_decision("extracting_questions", job.stage_inputs, "queued") == "run"
     assert dispatch_decision("preparing_pdf", job.stage_inputs, "queued") == "fail"
