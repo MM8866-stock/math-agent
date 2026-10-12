@@ -175,6 +175,7 @@ def test_render_script_disables_javascript_and_blocks_all_network_protocols(tmp_
 
     trace = json.loads(trace_path.read_text(encoding="utf-8"))
     assert trace["javaScriptEnabled"] is False
+    assert trace["waitedForImages"] is True
     assert "fetch('http://127.0.0.1:65530/secret')" in trace["html"]
     assert trace["decisions"] == {
         "blob:https://local.test/id": "continue",
@@ -413,7 +414,14 @@ const page = {
       await handler(route);
     }
   },
-  async setContent(html) { trace.html = html; },
+  async setContent(html) {
+    trace.html = html;
+    trace.imageCount = (html.match(/<img/g) || []).length;
+  },
+  // render-paper.mjs 自 353d134a 起会等待全部图片解码并校验 broken 数量（缺图不再静默丢弃），
+  // 替身必须实现这两个入口，否则真实脚本会以 TypeError 退出。
+  async waitForFunction(_predicate) { trace.waitedForImages = true; },
+  async evaluate(_callback) { return { total: trace.imageCount, broken: 0 }; },
   async pdf() { return Buffer.from('%PDF-1.4\\n%%EOF\\n'); }
 };
 export const chromium = {

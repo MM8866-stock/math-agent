@@ -25,9 +25,20 @@ DETAIL_URL = "https://zujuan.xkw.com/gzsx/shijuan/950001p1.html"
 def frozen_selection(monkeypatch):
     # These endpoint tests isolate discovery from live model admission.
     # The current default is region-v1, not the historical legacy default.
+    #
+    # create_zjw_batch 自 d7db5fcb 起显式传入 reuse_strategy（组卷网入口不采样本次 PDF
+    # 复用策略）；替身必须声明该关键字参数，否则创建批次会以 TypeError 返回 500。
     from app.services.imports import submission
 
-    async def freeze(db, mode, *, version=None, review_mode="manual", source_edition=None):
+    async def freeze(
+        db,
+        mode,
+        *,
+        version=None,
+        review_mode="manual",
+        source_edition=None,
+        reuse_strategy=True,
+    ):
         result = {"pipeline_version": "legacy_markdown"}
         if source_edition:
             result["source_edition"] = source_edition
