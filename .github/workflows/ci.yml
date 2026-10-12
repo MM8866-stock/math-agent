@@ -46,6 +46,11 @@ jobs:
           python-version: '3.14'
           cache: pip
           cache-dependency-path: backend/requirements-dev.txt
+      # tests/test_zjw_paper_renderer.py 会真实执行 scripts/zjw/render-paper.mjs（playwright 用替身），
+      # 需要 node 可执行文件；不需要 npm install，替身由测试自己写入 node_modules。
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
       - name: Test HTTP contract harness (stdlib only)
         run: python -S -m unittest discover -s tools/migration_parity/tests -t . -v
       - name: Run repository preflight
@@ -61,10 +66,32 @@ jobs:
         run: |
           alembic upgrade head
           alembic check
-      - name: Test question metadata contracts
+      # 过渡期门禁：先把「曾经静默失败、CI 完全无感」的高价值文件纳入，保持流水线快速；
+      # 存量失败已清零，后续可整体切换为全量 pytest（本机串行约 10 分钟）。
+      # 有意不含 tests/test_model_metrics_retention_closeout.py：它属于隔离运行时矩阵，需要
+      # METRICS_MAINTENANCE_PASSWORD 与专用角色，缺前提时按设计 fail-loud（见 backend/tests/conftest.py）。
+      - name: Test backend contracts
         working-directory: backend
         run: |
-          python -m pytest tests/test_metadata_*.py tests/test_question_metadata_*.py tests/test_chat_usage_recording.py -q
+          python -m pytest -q \
+            tests/test_metadata_*.py \
+            tests/test_question_metadata_*.py \
+            tests/test_chat_usage_recording.py \
+            tests/test_discovery_tasks.py \
+            tests/test_question_source_bundle.py \
+            tests/test_security.py \
+            tests/test_recognition_eval.py \
+            tests/test_import_zjw_api.py \
+            tests/test_zjw_paper_renderer.py \
+            tests/test_zjw_reprocessing.py \
+            tests/test_question_figure_deletion.py \
+            tests/test_zjw_asset_localizer.py \
+            tests/test_deletion_services.py \
+            tests/test_zjw_question_mvp.py \
+            tests/test_question_regions.py \
+            tests/test_paper_review_regeneration.py \
+            tests/test_model_usage_api.py \
+            tests/test_deletion_api.py
           python scripts/initialize_question_metadata.py --check-only
 
   java:
