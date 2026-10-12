@@ -33,7 +33,32 @@ BACKEND_ROOT = Path(__file__).resolve().parents[1]
 BASE_REVISION = "0037_model_usage_cost"
 METADATA_REVISION = "0038_question_metadata"
 BATCH_REVISION = "0038_import_batch_items"
-HEAD_REVISION = "0039_merge_batch_metadata"
+# 0038 双分支的汇合点；它只描述这两条分支如何收敛，不等于当前 head。
+MERGE_REVISION = "0039_merge_batch_metadata"
+
+
+def _script_directory() -> ScriptDirectory:
+    """读取 alembic/versions 目录，不需要数据库连接。"""
+
+    config = Config()
+    config.set_main_option("script_location", str(BACKEND_ROOT / "alembic"))
+    return ScriptDirectory.from_config(config)
+
+
+def _current_head_revision() -> str:
+    """动态解析当前迁移链的唯一 head。
+
+    把 head 写死在测试里会让每新增一个迁移都必须手改本文件，漏改就直接把 CI
+    门禁弄红（0039 之后新增 0040/0041 时就是这样）。这里改为从迁移脚本读取，
+    同时保留「必须只有一个 head」这条约束，避免双头被静默放过。
+    """
+
+    heads = _script_directory().get_heads()
+    assert len(heads) == 1, f"迁移链必须只有一个 head，实际为 {heads}"
+    return heads[0]
+
+
+HEAD_REVISION = _current_head_revision()
 
 METADATA_TABLES = {
     "metadata_call_reservations",
@@ -301,8 +326,13 @@ def test_metadata_and_batch_branches_converge_without_rewriting_revisions():
     assert scripts.get_heads() == [HEAD_REVISION]
     assert scripts.get_revision(METADATA_REVISION).down_revision == BASE_REVISION
     assert scripts.get_revision(BATCH_REVISION).down_revision == BASE_REVISION
-    assert set(scripts.get_revision(HEAD_REVISION).down_revision) == {
+    assert set(scripts.get_revision(MERGE_REVISION).down_revision) == {
         METADATA_REVISION, BATCH_REVISION,
+    }
+    # 0039 之后新增的迁移必须继续串在这条合并链上，而不是另起一个 head。
+    assert MERGE_REVISION in {
+        script.revision
+        for script in scripts.iterate_revisions(HEAD_REVISION, "base")
     }
 
 
