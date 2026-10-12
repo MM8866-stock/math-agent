@@ -9,6 +9,7 @@ import math
 import os
 import shutil
 import struct
+import tempfile
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
@@ -74,7 +75,8 @@ class FakeDB:
 @pytest.fixture
 def stored(monkeypatch):
     """构造隔离的存储目录与假会话，产出（会话、根目录）二元组。"""
-    root = Path(os.environ["PI_SCRATCH_DIR"]) / "question-source-bundle" / uuid.uuid4().hex
+    # 隔离 runner 会清空环境变量，因此这里回退到系统临时目录（本机仍优先使用 PI_SCRATCH_DIR）。
+    root = Path(os.environ.get("PI_SCRATCH_DIR") or tempfile.gettempdir()) / "question-source-bundle" / uuid.uuid4().hex
     root.mkdir(parents=True)
     monkeypatch.setattr(settings, "STORAGE_ROOT", root)
     db = FakeDB()
