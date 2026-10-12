@@ -187,7 +187,13 @@ def test_render_script_disables_javascript_and_blocks_all_network_protocols(tmp_
 
 
 def test_process_group_timeout_terminates_child_tree(tmp_path):
-    """验证超时后整个进程组连同子进程树都被清理。"""
+    """验证超时后整个进程组连同子进程树都被清理。
+
+    超时值必须留出「解释器启动 + 拉起孙进程 + 落盘 pid」的余量：0.3s 在负载高的机器上
+    会把组长进程在写 pid 之前就杀掉，`child_pid_path.read_text()` 随即抛
+    FileNotFoundError，测试变成随机失败。这里的断言只依赖「组长会一直睡到超时」，
+    与超时具体多长无关，因此放大到 3s 不削弱验证强度。
+    """
     child_pid_path = tmp_path / "child.pid"
     command = [
         sys.executable,
@@ -201,10 +207,10 @@ def test_process_group_timeout_terminates_child_tree(tmp_path):
     ]
 
     with pytest.raises(subprocess.TimeoutExpired):
-        run_process_group(command, timeout_seconds=0.3, terminate_grace_seconds=0.1)
+        run_process_group(command, timeout_seconds=3.0, terminate_grace_seconds=0.5)
 
     child_pid = int(child_pid_path.read_text())
-    deadline = time.monotonic() + 2
+    deadline = time.monotonic() + 5
     while time.monotonic() < deadline and _pid_exists(child_pid):
         time.sleep(0.05)
     assert not _pid_exists(child_pid)
