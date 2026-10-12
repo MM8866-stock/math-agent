@@ -164,19 +164,12 @@ def test_model_secret_decrypts_with_previous_key_and_marks_rotation_needed():
 @pytest.mark.parametrize(
     "api_url",
     [
-        "http://api.example.com/v1",
         "ftp://api.example.com/v1",
-        "https://localhost/v1",
-        "https://127.0.0.1/v1",
-        "https://10.0.0.1/v1",
-        "https://169.254.169.254/v1",
-        "https://224.0.0.1/v1",
-        "https://[::1]/v1",
         "https://user:password@api.example.com/v1",
     ],
 )
-async def test_provider_target_rejects_non_https_or_non_public_destinations(api_url):
-    """验证非 https、含凭据或非公网目标的提供方地址被拒绝。"""
+async def test_provider_target_rejects_unsupported_scheme_or_userinfo(api_url):
+    """验证非 http(s) 协议或含凭据的提供方地址被拒绝。"""
     from app.services.settings.model_providers import validate_provider_target
 
     with pytest.raises(BusinessError) as exc_info:
@@ -189,19 +182,49 @@ async def test_provider_target_rejects_non_https_or_non_public_destinations(api_
 
 
 @pytest.mark.asyncio
-async def test_provider_target_rejects_dns_when_any_address_is_not_public():
-    """验证解析结果含非公网地址时整体拒绝。"""
+@pytest.mark.parametrize(
+    "api_url",
+    [
+        "http://api.example.com/v1",
+        "https://localhost/v1",
+        "https://127.0.0.1/v1",
+        "https://10.0.0.1/v1",
+        "https://169.254.169.254/v1",
+        "https://224.0.0.1/v1",
+        "https://[::1]/v1",
+    ],
+)
+async def test_provider_target_allows_local_and_private_destinations(api_url):
+    """验证回环、局域网与公网目标都被接受，且仍解析并固定到本次得到的地址。
+
+    来源：model_providers.validate_provider_target —— 模型服务是管理员直接配置的可信
+    目标，与 PI-Desktop 的本地优先语义一致，不再按地址段拒绝；防护落在「解析一次并固定
+    IP」上（见 test_pinned_network_backend_connects_to_validated_ip_not_hostname）。
+    """
+    from app.services.settings.model_providers import validate_provider_target
+
+    target = await validate_provider_target(
+        api_url,
+        resolver=FakeProviderResolver(["93.184.216.34"]),
+    )
+
+    assert target.hostname
+    assert target.addresses
+
+
+@pytest.mark.asyncio
+async def test_provider_target_keeps_mixed_public_and_private_dns_answers():
+    """验证解析结果混有私网地址时不再整体拒绝，而是把全部地址固定返回。"""
     from app.services.settings.model_providers import validate_provider_target
 
     resolver = FakeProviderResolver(["93.184.216.34", "10.0.0.8"])
 
-    with pytest.raises(BusinessError) as exc_info:
-        await validate_provider_target(
-            "https://api.example.com/v1",
-            resolver=resolver,
-        )
+    target = await validate_provider_target(
+        "https://api.example.com/v1",
+        resolver=resolver,
+    )
 
-    assert exc_info.value.code == ErrorCode.VALIDATION_ERROR
+    assert target.addresses == ("93.184.216.34", "10.0.0.8")
     assert resolver.calls == [("api.example.com", 443)]
 
 
@@ -350,6 +373,18 @@ def _provider_gateway(handler, *, total_timeout=1.0, max_response_bytes=1024 * 1
     )
 
 
+async def _probe_embedding(gateway):
+    """按生产入口调用向量探测：网关不再提供无用途的通用 probe。"""
+    return await gateway.probe_embedding(
+        api_url="https://api.example.com/v1",
+        api_key="sk-sensitive-1234",
+        model="test-embedding-model",
+        input_text="1+1=?",
+        dimensions=1024,
+        encoding_format="float",
+    )
+
+
 @pytest.mark.asyncio
 async def test_provider_gateway_rejects_redirect_without_following_location():
     """验证提供方网关拒绝跳转且不跟随新地址，也不泄露密钥。"""
@@ -359,10 +394,7 @@ async def test_provider_gateway_rejects_redirect_without_following_location():
         requested_urls.append(str(request.url))
         return httpx.Response(302, headers={"Location": "https://127.0.0.1/private"})
 
-    result = await _provider_gateway(handler).probe(
-        api_url="https://api.example.com/v1",
-        api_key="sk-sensitive-1234",
-    )
+    result = await _probe_embedding(_provider_gateway(handler))
 
     assert result.status == "failed"
     assert requested_urls == ["https://api.example.com/v1/embeddings"]
@@ -379,12 +411,11 @@ async def test_provider_gateway_rejects_response_larger_than_limit():
         }
     ).encode()
 
-    result = await _provider_gateway(
-        lambda request: httpx.Response(200, content=payload),
-        max_response_bytes=1024,
-    ).probe(
-        api_url="https://api.example.com/v1",
-        api_key="sk-sensitive-1234",
+    result = await _probe_embedding(
+        _provider_gateway(
+            lambda request: httpx.Response(200, content=payload),
+            max_response_bytes=1024,
+        )
     )
 
     assert result.status == "failed"
@@ -402,10 +433,7 @@ async def test_provider_gateway_applies_total_request_deadline():
         )
 
     started_at = time.perf_counter()
-    result = await _provider_gateway(handler, total_timeout=0.01).probe(
-        api_url="https://api.example.com/v1",
-        api_key="sk-sensitive-1234",
-    )
+    result = await _probe_embedding(_provider_gateway(handler, total_timeout=0.01))
 
     assert result.status == "failed"
     assert result.failure_reason == "timeout"
