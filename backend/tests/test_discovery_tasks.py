@@ -3,8 +3,6 @@
 import asyncio
 import uuid
 from datetime import datetime, timedelta, timezone
-from unittest.mock import AsyncMock
-
 import httpx
 import pytest
 import pytest_asyncio
@@ -23,7 +21,6 @@ from app.models import (
     Paper,
 )
 from app.models.model_purpose_control import ModelPurposeControl
-from app.services.imports import submission
 from app.services.zjw.collector import FetchedHtml
 from app.tasks.discovery_tasks import (
     claim_discovery_batch,
@@ -56,8 +53,10 @@ def _capture_dispatch(monkeypatch):
     return dispatched
 
 @pytest_asyncio.fixture(autouse=True)
-async def _active_discovery_models(active_embedding_binding, monkeypatch):
-    monkeypatch.setattr(submission, "require_active_split_model", AsyncMock())
+async def _active_discovery_models(active_embedding_binding):
+    # 切题模型可用性已由 freeze_execution_config → _freeze_binding("question_split")
+    # 在冻结执行配置时校验（原 require_active_split_model 已被该机制取代，
+    # 见 e0ef9259），此处无需再打补丁。
     async with TestSessionLocal() as session:
         control = await session.get(ModelPurposeControl, "question_embedding")
         control.mode = "managed"
@@ -164,6 +163,13 @@ async def _create_batch(
     max_new_papers: int | None = 3,
 ) -> uuid.UUID:
     async with TestSessionLocal() as session:
+        # 批次必须自带冻结向量配置：advance_batch 只读 input_payload，不再现算
+        # （见 e0ef9259 对 app/services/imports/batch_execution.py:107-111 的改动）。
+        from app.services.imports.embedding_snapshot import (
+            freeze_embedding_binding_snapshot,
+        )
+
+        embedding_snapshot = await freeze_embedding_binding_snapshot(session)
         batch = ImportBatch(
             created_by=USER_ID,
             source="zjw",
@@ -175,6 +181,7 @@ async def _create_batch(
                     "max_pages": max_pages,
                     "max_new_papers": max_new_papers,
                 },
+                "embedding_binding_snapshot": embedding_snapshot,
                 "source_request_policy": {"min_seconds": 10, "max_seconds": 20},
             },
             discovery_status=ImportBatchDiscoveryStatus.pending,
