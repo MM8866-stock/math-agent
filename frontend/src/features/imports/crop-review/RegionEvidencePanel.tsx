@@ -133,6 +133,7 @@ function OriginalPage({ jobId, page, revision, declaredAspect, overlay, reviewed
         <p>第 {page} 页原页加载失败：{asset.error}</p>
         <button type="button" onClick={asset.retry} className="rounded border border-red-300 px-3 py-1">重试原页</button>
       </div> : asset.url ? <>
+        {/* eslint-disable-next-line @next/next/no-img-element -- 原页预览是鉴权接口返回的 blob URL，无法交给图片优化器。 */}
         <img src={asset.url} alt={`第 ${page} 页原页`} className="absolute inset-0 size-full object-contain" draggable={false}
           onLoad={(event) => {
             const image = event.currentTarget

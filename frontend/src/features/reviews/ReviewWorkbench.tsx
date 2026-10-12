@@ -7,7 +7,7 @@
 
 import { Keyboard, X } from 'lucide-react'
 import Link from 'next/link'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 
@@ -612,6 +612,15 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
     }
   }
 
+  // 键盘快捷键必须调用「最新一次渲染」的处理函数。effect 的依赖里只有一个 dirty 布尔量，
+  // 而 save/approve/requestMove 都闭包了完整草稿：dirty 由 false 变 true 之后继续编辑，
+  // React 不会重跑 effect（Object.is(true, true)），处理器仍拿旧草稿保存 —— Ctrl+Enter 会
+  // 静默丢掉最后一次编辑。useEffectEvent 让快捷键始终读到最新草稿，且按约定不进入依赖数组。
+  const onShortcutSave = useEffectEvent(() => save())
+  const onShortcutApprove = useEffectEvent(() => approve())
+  const onShortcutMove = useEffectEvent((candidateId: string | null) => requestMove(candidateId))
+  const onShortcutToggle = useEffectEvent((candidateId: string) => toggleSelected(candidateId))
+
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (reparseOpen) return
@@ -627,9 +636,9 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
       if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
         e.preventDefault()
         if (dirty) {
-          void save()
+          void onShortcutSave()
         } else if (!approveBlockedReason && !busy && context) {
-          void approve()
+          void onShortcutApprove()
         }
         return
       }
@@ -639,13 +648,13 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
 
       if (e.key === 'j' || e.key === 'J' || e.key === 'ArrowDown') {
         e.preventDefault()
-        if (nextId) requestMove(nextId)
+        if (nextId) onShortcutMove(nextId)
       } else if (e.key === 'k' || e.key === 'K' || e.key === 'ArrowUp') {
         e.preventDefault()
-        if (prevId) requestMove(prevId)
+        if (prevId) onShortcutMove(prevId)
       } else if (e.key === 'x' || e.key === 'X') {
         e.preventDefault()
-        if (selectedId) toggleSelected(selectedId)
+        if (selectedId) onShortcutToggle(selectedId)
       } else if (e.key === '?' || (e.shiftKey && e.key === '/')) {
         e.preventDefault()
         setShowKeyboardHelp((prev) => !prev)

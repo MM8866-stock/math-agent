@@ -56,6 +56,7 @@ function BundleImage({ jobId, revision, questionKey, partId, hash, onStatus }: A
     <button type="button" onClick={asset.retry} className="rounded border px-2 py-1">重试材料片段 {partId}</button>
   </div>
   if (!asset.url) return <p role="status" className="text-xs text-slate-500">正在加载材料片段 {partId}…</p>
+  // eslint-disable-next-line @next/next/no-img-element -- 受控材料图像是鉴权接口返回的 blob URL，无法交给图片优化器。
   return <img src={asset.url} alt={`材料 ${questionKey} 片段 ${partId}`} className="h-auto w-full" onLoad={(event) => {
     if (event.currentTarget.naturalWidth > 0 && event.currentTarget.naturalHeight > 0) setDecoded(asset.url)
     else asset.fail('材料图像无法显示，请重试。')

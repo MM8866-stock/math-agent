@@ -357,6 +357,7 @@ export function CropReviewWorkspace({
               className={`min-w-18 rounded-lg border p-2 text-center text-xs transition-colors ${page === item ? 'border-blue-500 bg-blue-50 text-blue-700' : 'border-slate-200 text-slate-500 hover:border-slate-400'}`}
             >
               {pageImages?.[item] ? (
+                // eslint-disable-next-line @next/next/no-img-element -- 页码缩略图来自鉴权接口返回的 blob URL，无法交给图片优化器。
                 <img src={pageImages[item]} alt="" className="mx-auto mb-1 h-13 w-10 rounded-sm border border-slate-200 object-cover shadow-sm" />
               ) : allowMock ? (
                 <span className="mx-auto mb-1 block h-13 w-10 rounded-sm border border-slate-200 bg-[#fffefa] p-2 shadow-sm">
@@ -388,6 +389,7 @@ export function CropReviewWorkspace({
           <div className="bg-slate-100 p-3 sm:p-5">
             <div ref={sheet} className="relative mx-auto w-full max-w-[560px] overflow-hidden border border-slate-300 bg-white shadow-lg" style={{ aspectRatio: String(aspect) }}>
               {pageImage ? (
+                // eslint-disable-next-line @next/next/no-img-element -- 原页图像来自鉴权接口返回的 blob URL，无法交给图片优化器。
                 <img
                   src={pageImage}
                   alt={`第 ${page} 页原页`}
@@ -500,6 +502,7 @@ export function CropReviewWorkspace({
                       <div className="mb-2 text-xs font-medium text-slate-600">片段 {index + 1} · 第 {region.page} 页{index > 0 && region.page !== selected.regions[index - 1].page ? '（续页）' : ''}</div>
                       {pageImages?.[region.page] ? (
                         <div className="relative mx-auto w-full overflow-hidden border border-slate-200 bg-white shadow-sm" style={{ aspectRatio: `${region.width * aspectFor(region.page)} / ${region.height}` }}>
+                          {/* eslint-disable-next-line @next/next/no-img-element -- 裁切预览复用鉴权接口返回的 blob URL，无法交给图片优化器。 */}
                           <img
                             src={pageImages[region.page]}
                             alt=""

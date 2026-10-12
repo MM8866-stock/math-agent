@@ -889,4 +889,23 @@ describe('第二次审核动作', () => {
     expect(calls).toHaveLength(0)
   })
 
+  it('连续编辑后用 Ctrl+Enter 保存不会丢掉后续输入', async () => {
+    const user = userEvent.setup()
+    render(<ReviewWorkbench />)
+    await waitFor(() => expect(screen.getByRole('button', { name: '通过并保存' })).toBeEnabled())
+    await user.click(screen.getByRole('button', { name: '编辑题目' }))
+    await user.click(screen.getByRole('button', { name: '编辑题干源码' }))
+    const stem = screen.getByLabelText('题干')
+    await user.type(stem, '第一处')
+    // 第二次输入不再改变 dirty 布尔量，快捷键 effect 不会重跑（Object.is(true, true)）；
+    // 处理器若闭包了旧草稿，这里就会把「第二处」静默丢掉。
+    await user.type(stem, '第二处')
+
+    fireEvent.keyDown(window, { key: 'Enter', ctrlKey: true })
+
+    await waitFor(() => expect(calls.some((call) => call.method === 'PATCH')).toBe(true))
+    const body = calls.find((call) => call.method === 'PATCH')?.body as { stem_text?: string }
+    expect(body.stem_text).toBe('已知集合 A…第一处第二处')
+  })
+
 })
