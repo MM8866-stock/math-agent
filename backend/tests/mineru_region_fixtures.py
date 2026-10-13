@@ -147,8 +147,10 @@ class FakeMinerUClient:
 class RecordingGateway:
     """只替代外部模型响应。未识别的调用直接失败，避免悄悄打到网络。"""
 
-    def __init__(self):
+    def __init__(self, *, force_label_schema: str | None = None):
+        self.force_label_schema = force_label_schema
         self.label_calls = 0
+        self.label_instructions: list[str] = []
         self.vision_calls = 0
         self.embed_calls = 0
         self.vision_images: list[list[bytes]] = []
@@ -160,11 +162,12 @@ class RecordingGateway:
         messages = kwargs.get("messages") or []
         instruction = _message_text(messages, "system")
         user = _message_text(messages, "user")
-        if "块归题器" in instruction or "question-block-labels-v3" in instruction:
+        if _is_label_instruction(instruction):
             self.label_calls += 1
+            self.label_instructions.append(instruction)
             if MARKER in user or MARKER in instruction:
                 raise AssertionError("标签请求带入了整卷 MinerU 正文")
-            return _chat_body(_labels_for(user))
+            return _chat_body(_labels_for(user, self.force_label_schema or _requested_label_schema(instruction)))
         if _is_visual_request(messages):
             self.vision_calls += 1
             images, parts = _visual_payload(messages)
@@ -485,7 +488,23 @@ def _content_text(content) -> str:
     )
 
 
-def _labels_for(user_text: str) -> dict:
+def _is_label_instruction(instruction: str) -> bool:
+    """标签请求（v3/v4）的识别依据；两种协议都要能被独立识别。"""
+
+    return "块归题器" in instruction or "question-block-labels-v3" in instruction or "question-block-labels-v4" in instruction
+
+
+def _requested_label_schema(instruction: str) -> str:
+    """夹具只按请求里写明的协议回答，不替调用方选择，也不放宽任何一端。"""
+
+    if "question-block-labels-v4" in instruction:
+        return "question-block-labels-v4"
+    if "块归题器" in instruction or "question-block-labels-v3" in instruction:
+        return "question-block-labels-v3"
+    raise AssertionError("标签请求没有可识别的协议")
+
+
+def _labels_for(user_text: str, schema: str = "question-block-labels-v3") -> dict:
     blocks = _blocks_from_label_input(user_text)
     ordered = sorted(blocks, key=lambda item: (item.get("reading_order", 0), item["rect"][1]))
     if len(ordered) < 2:
@@ -497,9 +516,9 @@ def _labels_for(user_text: str) -> dict:
         key = "q0001" if block["rect"][1] <= midpoint else "q0002"
         role = "question_start" if key not in seen_start else "question_body"
         seen_start.add(key)
-        rows.append(
-            {"block_id": block["id"], "owner_type": "question", "owner_key": key, "role": role}
-        )
+        rows.append((block["id"], key, role))
+    if schema == "question-block-labels-v4":
+        return _grouped_labels(rows)
     return {
         "schema_version": "question-block-labels-v3",
         "questions": [
@@ -507,7 +526,32 @@ def _labels_for(user_text: str) -> dict:
             {"question_key": "q0002", "question_no": "2", "section_key": "s1"},
         ],
         "shared_materials": [],
-        "blocks": rows,
+        "blocks": [
+            {"block_id": block_id, "owner_type": "question", "owner_key": owner_key, "role": role}
+            for block_id, owner_key, role in rows
+        ],
+    }
+
+
+def _grouped_labels(rows: list[tuple[str, str, str]]) -> dict:
+    """把逐块归属聚成 v4 的角色分组；每题一个 blocks 映射，空集合显式表达。"""
+
+    groups: dict[str, dict[str, list[str]]] = {}
+    order: list[str] = []
+    for block_id, owner_key, role in rows:
+        if owner_key not in groups:
+            groups[owner_key] = {}
+            order.append(owner_key)
+        groups[owner_key].setdefault(role, []).append(block_id)
+    return {
+        "schema_version": "question-block-labels-v4",
+        "questions": [
+            {"question_key": key, "question_no": str(index), "section_key": "s1", "blocks": groups[key]}
+            for index, key in enumerate(order, 1)
+        ],
+        "shared_materials": [],
+        "excluded": [],
+        "unresolved": [],
     }
 
 

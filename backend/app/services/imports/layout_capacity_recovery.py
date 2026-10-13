@@ -13,7 +13,7 @@ from app.models import (
     ModelBindingStatus, ProcessingArtifact, QuestionCandidate,
 )
 from app.schemas.layout_capacity import LayoutCapacityRecoveryRequest
-from app.services.imports.layout_config import mineru_layout_config
+from app.services.imports.layout_config import mineru_layout_config_recoverable
 from app.services.imports.limits import MAX_LAYOUT_INPUT_CHARS
 from app.services.imports.mineru_layout_adapter import MineruLayoutError, label_leaves, load_mineru_layout
 from app.services.imports.mineru_snapshot import mineru_fingerprint, require_mineru_snapshot
@@ -137,7 +137,7 @@ async def recover_layout_capacity(db, *, job_id, body: LayoutCapacityRecoveryReq
         or (located.get("error") or {}).get("code") != "REGION_LAYOUT_TOO_LARGE"
         or type(located.get("external_calls")) is not int or located["external_calls"] != 0
         or not reuse_enabled(inputs) or inputs.get("reuse_extraction_version") != REUSE_VERSION
-        or inputs.get("layout_config") != mineru_layout_config()
+        or not mineru_layout_config_recoverable(inputs.get("layout_config"))
         or outputs.get("regions")
         or any(outputs.get(stage) for stage in _LATER_STAGES)
         or any(states.get(stage) not in (None, {}, {"status": "pending"}) for stage in _LATER_STAGES)

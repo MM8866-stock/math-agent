@@ -411,6 +411,7 @@ def test_frozen_layout_config_keeps_previous_block_budget_supported():
     """内容块上限提高后，提高前冻结的任务配置仍须被识别为受支持。"""
     from app.services.imports.layout_config import (
         mineru_layout_config,
+        mineru_layout_config_v3,
         supported_mineru_layout_config,
     )
     from app.services.imports.limits import MAX_LAYOUT_BLOCKS, PREVIOUS_MAX_LAYOUT_BLOCKS
@@ -419,7 +420,7 @@ def test_frozen_layout_config_keeps_previous_block_budget_supported():
     assert current["budgets"]["max_blocks"] == MAX_LAYOUT_BLOCKS
     assert supported_mineru_layout_config(current) is True
 
-    frozen = deepcopy(current)
+    frozen = mineru_layout_config_v3()
     frozen["budgets"]["max_blocks"] = PREVIOUS_MAX_LAYOUT_BLOCKS
     assert supported_mineru_layout_config(frozen) is True
 
@@ -427,3 +428,72 @@ def test_frozen_layout_config_keeps_previous_block_budget_supported():
     tampered = deepcopy(frozen)
     tampered["budgets"]["max_pages"] = 999
     assert supported_mineru_layout_config(tampered) is False
+
+
+def test_new_tasks_freeze_v4_and_only_real_v3_historical_configs_stay_supported():
+    """新任务只用当前 v4；旧容量组合仅属于实际存在的 v3 冻结历史。"""
+    from app.services.imports.layout_config import (
+        mineru_layout_config,
+        mineru_layout_config_v3,
+        supported_mineru_layout_config,
+    )
+    from app.services.imports.limits import MAX_LAYOUT_BLOCKS, PREVIOUS_MAX_LAYOUT_BLOCKS
+
+    current = mineru_layout_config()
+    frozen_v3 = mineru_layout_config_v3()
+    assert current["label_schema_version"] == "question-block-labels-v4"
+    assert frozen_v3["label_schema_version"] == "question-block-labels-v3"
+    assert {key: value for key, value in current.items() if key != "label_schema_version"} == {
+        key: value for key, value in frozen_v3.items() if key != "label_schema_version"
+    }
+    assert current["budgets"]["max_blocks"] == MAX_LAYOUT_BLOCKS
+    assert supported_mineru_layout_config(current) is True
+
+    previous = deepcopy(frozen_v3)
+    previous["budgets"]["max_blocks"] = PREVIOUS_MAX_LAYOUT_BLOCKS
+    legacy = deepcopy(frozen_v3)
+    legacy["layout_version"] = "mineru-block-labels-v1"
+    legacy["budgets"]["max_input_chars"] = 24000
+    legacy_previous = deepcopy(legacy)
+    legacy_previous["budgets"]["max_blocks"] = PREVIOUS_MAX_LAYOUT_BLOCKS
+    for frozen in (frozen_v3, previous, legacy, legacy_previous):
+        assert supported_mineru_layout_config(frozen) is True
+    for frozen in (previous, legacy, legacy_previous):
+        invented_v4 = deepcopy(frozen)
+        invented_v4["label_schema_version"] = "question-block-labels-v4"
+        assert supported_mineru_layout_config(invented_v4) is False
+
+    for template in (current, frozen_v3):
+        unknown = deepcopy(template)
+        unknown["label_schema_version"] = "question-block-labels-v9"
+        assert supported_mineru_layout_config(unknown) is False
+        tampered = deepcopy(template)
+        tampered["geometry_version"] = "content-envelope-v9"
+        assert supported_mineru_layout_config(tampered) is False
+
+
+def test_capacity_recovery_accepts_both_protocols_of_the_current_capacity_only():
+    """显式容量恢复只认当前字符容量下的两种协议模板，旧字符上限、旧块上限与未知协议都不认。"""
+    from app.services.imports.layout_config import (
+        mineru_layout_config,
+        mineru_layout_config_recoverable,
+        mineru_layout_config_v3,
+    )
+    from app.services.imports.limits import PREVIOUS_MAX_LAYOUT_BLOCKS
+
+    assert mineru_layout_config_recoverable(mineru_layout_config()) is True
+    assert mineru_layout_config_recoverable(mineru_layout_config_v3()) is True
+
+    legacy_capacity = deepcopy(mineru_layout_config_v3())
+    legacy_capacity["layout_version"] = "mineru-block-labels-v1"
+    legacy_capacity["budgets"]["max_input_chars"] = 24000
+    assert mineru_layout_config_recoverable(legacy_capacity) is False
+
+    previous_blocks = deepcopy(mineru_layout_config())
+    previous_blocks["budgets"]["max_blocks"] = PREVIOUS_MAX_LAYOUT_BLOCKS
+    assert mineru_layout_config_recoverable(previous_blocks) is False
+
+    unknown = deepcopy(mineru_layout_config())
+    unknown["label_schema_version"] = "question-block-labels-v9"
+    assert mineru_layout_config_recoverable(unknown) is False
+    assert mineru_layout_config_recoverable(None) is False

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 from pathlib import Path
 
 import fitz
@@ -90,6 +91,23 @@ def test_visual_pipeline_keeps_old_relations_until_every_review(
         assert job.status is ImportJobStatus.awaiting_region_review, job.error_detail
         assert gateway.vision_calls == 0
         assert gateway.label_calls == 1
+
+        # 新任务默认冻结 v4：证据里的线协议版本、原始分组 payload 与展开后的逐块标签都要真实。
+        regions = job.stage_outputs["regions"]
+        assert regions["layout_config"]["label_schema_version"] == "question-block-labels-v4"
+        labels_artifact = json.loads(_artifact_bytes(session, regions["label_artifact_id"]))
+        assert labels_artifact["schema_version"] == "question-block-labels-v4"
+        raw = labels_artifact["payload"]
+        assert set(raw) == {"schema_version", "questions", "shared_materials", "excluded", "unresolved"}
+        assert raw["schema_version"] == "question-block-labels-v4"
+        mentioned = {
+            block_id
+            for question in raw["questions"]
+            for ids in question["blocks"].values()
+            for block_id in ids
+        }
+        assert mentioned and set(labels_artifact["labels"]) == mentioned
+        assert {row["owner_type"] for row in labels_artifact["labels"].values()} == {"question"}
 
         first = region_detail(session, job_id, ADMIN)
         # 定位一进入第一次审核，逐题材料就必须已经生成：缺草稿只能是硬错误或无效题
@@ -491,3 +509,68 @@ def _old_relations(seeded) -> tuple:
         (question_id, index, seeded["old_job_id"])
         for index, question_id in enumerate(seeded["old_question_ids"], start=1)
     ]
+
+
+@pytest.mark.parametrize("response_schema", ["question-block-labels-v3", "question-block-labels-v4"])
+def test_wrong_label_protocol_response_never_publishes_a_manifest(sessions, tmp_path, monkeypatch, response_schema):
+    """任务冻结协议与响应协议相反时必须失败，不发布区域清单或标签产物。"""
+    from app.services.imports.layout_config import mineru_layout_config_v3
+    from app.services.imports.layout_labels import V3_INSTRUCTION, V4_INSTRUCTION
+
+    # 冻结协议与夹具返回的响应协议故意相反，两个方向都要 fail-closed。
+    frozen_v3 = response_schema == "question-block-labels-v4"
+    gateway = RecordingGateway(force_label_schema=response_schema)
+    install_gateway(monkeypatch, gateway)
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    client = FakeMinerUClient(mineru_result(tmp_path))
+    with sessions() as session:
+        seeded = seed_region_job(session, settings.STORAGE_ROOT)
+        job_id = seeded["job_id"]
+        job = session.get(ImportJob, job_id)
+        if frozen_v3:
+            job.stage_inputs = {**job.stage_inputs, "layout_config": mineru_layout_config_v3()}
+            session.commit()
+        run_mineru(session, job_id, client=client)
+        run_locating_questions(session, job_id)
+        session.refresh(job)
+        assert job.status is ImportJobStatus.failed
+        assert job.error_code == "REGION_LAYOUT_BUDGET"
+        assert "regions" not in (job.stage_outputs or {})
+        assert session.scalars(
+            select(ProcessingArtifact).where(
+                ProcessingArtifact.import_job_id == job_id,
+                ProcessingArtifact.artifact_type == "question_block_labels",
+            )
+        ).all() == []
+    # 请求侧一直用任务冻结的协议，错版只可能出现在响应侧，且三次预算用尽后不再请求。
+    assert gateway.label_calls == 3
+    expected = V3_INSTRUCTION if frozen_v3 else V4_INSTRUCTION
+    assert gateway.label_instructions == [expected] * 3
+
+
+def test_frozen_v3_job_keeps_its_own_protocol_evidence(sessions, tmp_path, monkeypatch):
+    """v3 冻结任务仍整份可用，证据保留逐块 payload 与真实 v3 线协议版本。"""
+    from app.services.imports.layout_config import mineru_layout_config_v3
+
+    gateway = RecordingGateway()
+    install_gateway(monkeypatch, gateway)
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    client = FakeMinerUClient(mineru_result(tmp_path))
+    with sessions() as session:
+        seeded = seed_region_job(session, settings.STORAGE_ROOT)
+        job_id = seeded["job_id"]
+        job = session.get(ImportJob, job_id)
+        job.stage_inputs = {**job.stage_inputs, "layout_config": mineru_layout_config_v3()}
+        session.commit()
+        run_mineru(session, job_id, client=client)
+        run_locating_questions(session, job_id)
+        session.refresh(job)
+        assert job.status is ImportJobStatus.awaiting_region_review, job.error_detail
+        regions = job.stage_outputs["regions"]
+        assert regions["layout_config"]["label_schema_version"] == "question-block-labels-v3"
+        artifact = json.loads(_artifact_bytes(session, regions["label_artifact_id"]))
+        assert artifact["schema_version"] == "question-block-labels-v3"
+        assert artifact["payload"]["schema_version"] == "question-block-labels-v3"
+        assert isinstance(artifact["payload"]["blocks"], list)
+        assert set(artifact["labels"]) == {row["block_id"] for row in artifact["payload"]["blocks"]}
+    assert "question-block-labels-v3" in gateway.label_instructions[0]

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 
 import pytest
@@ -10,10 +11,12 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import NullPool
 
 from app.models import ImportBatch, ImportJob, ImportJobStage, ImportJobStatus, ImportJobType, Paper
-from app.services.imports.layout_config import mineru_layout_config
+from app.services.imports.control import retry_job
+from app.services.imports.layout_config import mineru_layout_config, mineru_layout_config_v3
 from app.services.imports.stages import layout
 from app.services.imports.stages.prepare_pdf import ImportStageError, ImportStageSuperseded
-from tests.conftest import TEST_DB_SYNC_URL, USER_ID
+from tests.conftest import TEST_DB_SYNC_URL, TestSessionLocal, USER_ID
+from tests.mineru_region_fixtures import ADMIN
 
 
 @pytest.fixture
@@ -26,7 +29,7 @@ def sessions(setup_database):
         engine.dispose()
 
 
-def _new_job(db):
+def _new_job(db, *, layout_config=None):
     batch = ImportBatch(created_by=USER_ID, source="local_upload", input_payload={})
     paper = Paper(paper_title="定位租约回归", source_provider="local_upload", content_hash=uuid.uuid4().hex)
     db.add_all([batch, paper])
@@ -37,13 +40,43 @@ def _new_job(db):
         job_type=ImportJobType.initial_import,
         status=ImportJobStatus.queued,
         current_stage=ImportJobStage.locating_questions,
-        stage_inputs={"pipeline_version": "mineru-region-v1", "layout_config": mineru_layout_config()},
+        stage_inputs={
+            "pipeline_version": "mineru-region-v1",
+            "layout_config": mineru_layout_config() if layout_config is None else layout_config,
+        },
         stage_states={},
         stage_outputs={},
     )
     db.add(job)
     db.commit()
     return job
+
+
+def test_new_label_job_freezes_v4_while_a_frozen_v3_job_is_never_refreshed(sessions):
+    """新任务冻结 v4；已有 v3 任务在普通重试与重新领取时保留原协议。"""
+    with sessions() as db:
+        fresh = _new_job(db)
+        fresh.stage_inputs = {"pipeline_version": "mineru-region-v1"}
+        db.commit()
+        attempt = layout._claim(db, fresh.id)
+        assert attempt["stage_inputs"]["layout_config"]["label_schema_version"] == "question-block-labels-v4"
+        db.refresh(fresh)
+        assert fresh.stage_inputs["layout_config"]["label_schema_version"] == "question-block-labels-v4"
+
+    with sessions() as db:
+        frozen = _new_job(db, layout_config=mineru_layout_config_v3())
+        frozen.status = ImportJobStatus.failed
+        db.commit()
+
+        async def retry():
+            async with TestSessionLocal() as async_db:
+                await retry_job(async_db, job_id=frozen.id, identity=ADMIN)
+
+        asyncio.run(retry())
+        db.refresh(frozen)
+        assert frozen.stage_inputs["layout_config"]["label_schema_version"] == "question-block-labels-v3"
+        attempt = layout._claim(db, frozen.id)
+        assert attempt["stage_inputs"]["layout_config"]["label_schema_version"] == "question-block-labels-v3"
 
 
 def test_live_label_lease_cannot_be_claimed_twice(sessions):

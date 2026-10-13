@@ -1,4 +1,4 @@
-"""question-block-labels-v3：只接受归属，不接受模型坐标。"""
+"""question-block-labels-v3 / v4：只接受归属，不接受模型坐标。"""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ from typing import Any
 from app.services.imports.layout_geometry import build_question_regions
 
 LABEL_SCHEMA_VERSION = "question-block-labels-v3"
+LABEL_SCHEMA_VERSION_V4 = "question-block-labels-v4"
 LABEL_ROLES_V3 = (
     "question_start", "question_body", "option", "subquestion", "figure", "table",
     "answer", "solution", "material", "structure", "page_furniture", "unknown",
@@ -31,19 +32,51 @@ V3_INSTRUCTION = (
     "禁止输出 rect、bbox、parts、坐标、路径或题干转写。"
     '只输出 {"schema_version":"question-block-labels-v3","questions":[{"question_key":"q0001","question_no":"1","section_key":"s1","shared_material_keys":["m0001"]}],"shared_materials":[{"material_key":"m0001"}],"blocks":[{"block_id":"p1b0000","owner_type":"question","owner_key":"q0001","role":"question_start"}]}。'
 )
+# v4 沿用同一套完整角色名与同一个输入块清单，只把返回结构改成按题目/材料再按角色分组。
+LABEL_ROLES = LABEL_ROLES_V3
+V4_INSTRUCTION = (
+    "你是试卷块归题器。输入 blocks 的 id、页码、kind、参考文字、阅读顺序和已有坐标只用于判断归属。"
+    "每个输入 id 恰好出现一次：先按题目分组、再按角色分组，显式列出全部块 id，不要缩写、不要写区间、不要漏块。"
+    "questions 每条含 question_key、question_no、section_key、shared_material_keys 和 blocks；"
+    "blocks 是角色到块 id 数组的映射，角色只能是："
+    + "、".join(LABEL_ROLES)
+    + "。shared_materials 每条含 material_key 和同样的 blocks 角色分组；共享材料必须同时给出材料对象和题目引用。"
+    "excluded 和 unresolved 是逐块条目，只允许 block_id、role、reason：排除项必须写 reason，未解决项可以不写。"
+    "每道自动题恰好一个 question_start。答案区重复题号、小问 (1)(2) 和选项都不是新的题面起点。"
+    "不同章节可以出现相同 question_no，不要按数字把它们并成一题。"
+    "禁止输出 rect、bbox、parts、坐标、路径或题干转写；不知道归属就写进 unresolved/unknown，不能省略。"
+    '只输出 {"schema_version":"question-block-labels-v4","questions":[{"question_key":"q0001","question_no":"1","section_key":"s1","shared_material_keys":["m0001"],"blocks":{"question_start":["p1b0000"],"question_body":["p1b0001"]}}],"shared_materials":[{"material_key":"m0001","blocks":{"material":["p1b0002"]}}],"excluded":[{"block_id":"p1b0003","role":"structure","reason":"章节标题"}],"unresolved":[{"block_id":"p1b0004","role":"unknown"}]}。'
+)
+LABEL_INSTRUCTIONS = {
+    LABEL_SCHEMA_VERSION: V3_INSTRUCTION,
+    LABEL_SCHEMA_VERSION_V4: V4_INSTRUCTION,
+}
 
 
-def manifest_from_block_labels(payload: object, blocks: list[dict], stats: dict | None = None):
-    """校验 v3 标签并生成 question-regions-v2。失败时不返回半份区域。"""
+def manifest_from_block_labels(payload: object, blocks: list[dict], stats: dict | None = None, *, label_schema_version: str = LABEL_SCHEMA_VERSION):
+    """按任务冻结的标签协议校验并生成 question-regions-v2。失败时不返回半份区域。
+
+    解码器由调用方按冻结配置指定；响应里的 schema_version 只用于匹配，不用于选择协议。
+    """
 
     stats = stats if stats is not None else {}
-    labels, questions, shared, error = validate_block_labels(payload, blocks)
+    labels, questions, shared, error = _validated(payload, blocks, label_schema_version)
     if labels is None:
         stats["invalid_reason"] = error
         return None, {"invalid_reason": error, "stats": stats}
     manifest, extras = build_question_regions(questions, shared, labels, blocks)
     extras["stats"] = {**stats, **extras.get("stats", {})}
     return manifest, extras
+
+
+def _validated(payload: object, blocks: list[dict], label_schema_version: str):
+    """按指定协议分派到逐块或分组校验，始终校验整卷。"""
+
+    if label_schema_version == LABEL_SCHEMA_VERSION:
+        return validate_block_labels(payload, blocks)
+    if label_schema_version == LABEL_SCHEMA_VERSION_V4:
+        return validate_block_labels_v4(payload, blocks)
+    return None, None, None, "任务冻结的标签协议不受支持"
 
 
 def validate_block_labels(payload: object, blocks: list[dict]):
@@ -191,3 +224,157 @@ def _forbidden_key(value: Any) -> str | None:
             if found:
                 return found
     return None
+
+
+# --- question-block-labels-v4：按题目/材料与角色分组，展开为逐块结构后复用 v3 校验 ---
+
+_V4_ROOT_KEYS = {"schema_version", "questions", "shared_materials", "excluded", "unresolved"}
+_V4_QUESTION_KEYS = {"question_key", "question_no", "section_key", "shared_material_keys", "blocks"}
+_V4_MATERIAL_KEYS = {"material_key", "blocks"}
+_V4_ENTRY_KEYS = {"block_id", "role", "reason"}
+
+
+def validate_block_labels_v4(payload: object, blocks: list[dict]):
+    """返回 (labels, questions, shared_materials, error)；分组只按显式块 ID 展开。"""
+
+    if not isinstance(payload, dict) or payload.get("schema_version") != LABEL_SCHEMA_VERSION_V4:
+        return None, None, None, "标签协议版本不受支持"
+    if set(payload) != _V4_ROOT_KEYS:
+        return None, None, None, "分组标签只能包含题目、共享材料、排除与未解决清单"
+    if _forbidden_key(payload):
+        return None, None, None, "标签包含坐标、路径或其他禁止字段"
+    questions, error = _v4_questions(payload.get("questions"))
+    if error:
+        return None, None, None, error
+    shared, error = _v4_shared(payload.get("shared_materials"))
+    if error:
+        return None, None, None, error
+    excluded, error = _v4_entries(payload.get("excluded"), "excluded")
+    if error:
+        return None, None, None, error
+    unresolved, error = _v4_entries(payload.get("unresolved"), "unresolved")
+    if error:
+        return None, None, None, error
+    rows, error = _v4_rows(questions, shared, excluded, unresolved, blocks)
+    if error:
+        return None, None, None, error
+    # 展开后交给逐块校验：覆盖、唯一起点、角色限制与共享引用一致性沿用同一套规则。
+    return validate_block_labels({
+        "schema_version": LABEL_SCHEMA_VERSION,
+        "questions": [{key: value for key, value in question.items() if key != "blocks"} for question in questions],
+        "shared_materials": [{"material_key": item["material_key"]} for item in shared],
+        "blocks": rows,
+    }, blocks)
+
+
+def _v4_questions(rows):
+    """题目记录必须显式带 blocks 角色分组，其余字段交给逐块校验。"""
+
+    if not isinstance(rows, list) or not rows:
+        return None, "没有可接受的题目"
+    questions = []
+    for row in rows:
+        if not isinstance(row, dict) or set(row) - _V4_QUESTION_KEYS or "blocks" not in row:
+            return None, "题目记录包含非法字段或缺少块分组"
+        groups, error = _v4_role_groups(row.get("blocks"))
+        if error:
+            return None, error
+        questions.append({**row, "blocks": groups})
+    return questions, None
+
+
+def _v4_shared(rows):
+    """共享材料记录只有材料标识和同样的角色分组。"""
+
+    if not isinstance(rows, list):
+        return None, "共享材料清单无效"
+    shared = []
+    for row in rows:
+        if not isinstance(row, dict) or set(row) != _V4_MATERIAL_KEYS:
+            return None, "共享材料记录只能包含材料标识和块分组"
+        groups, error = _v4_role_groups(row.get("blocks"))
+        if error:
+            return None, error
+        shared.append({"material_key": row.get("material_key"), "blocks": groups})
+    return shared, None
+
+
+def _v4_role_groups(value):
+    """校验角色到块 ID 数组的映射；不去重、不补缺、不做区间推断。"""
+
+    if not isinstance(value, dict):
+        return None, "角色分组必须是角色到块编号数组的映射"
+    groups: dict[str, list[str]] = {}
+    for role, ids in value.items():
+        if not isinstance(role, str) or role not in LABEL_ROLES:
+            return None, "角色分组角色无效"
+        if not isinstance(ids, list):
+            return None, "角色分组必须是角色到块编号数组的映射"
+        if any(not isinstance(block_id, str) or not block_id for block_id in ids):
+            return None, "角色分组里的块编号必须是文本"
+        groups[role] = list(ids)
+    return groups, None
+
+
+def _v4_entries(rows, owner_type: str):
+    """逐块排除/未解决条目：排除理由必填，未解决理由可选。"""
+
+    if not isinstance(rows, list):
+        return None, "排除或未解决清单必须是逐块条目"
+    entries = []
+    for row in rows:
+        if not isinstance(row, dict) or set(row) - _V4_ENTRY_KEYS or not {"block_id", "role"} <= set(row):
+            return None, "排除或未解决条目只能包含块编号、角色和理由"
+        block_id, role, reason = row["block_id"], row["role"], row.get("reason")
+        if not isinstance(block_id, str) or not block_id or not isinstance(role, str) or not role:
+            return None, "排除或未解决条目的块编号或角色无效"
+        if reason is not None and (not isinstance(reason, str) or not reason.strip()):
+            return None, "归属理由无效"
+        if owner_type == "excluded" and not reason:
+            return None, "排除项必须写理由"
+        entries.append({"block_id": block_id, "role": role, "reason": reason})
+    return entries, None
+
+
+def _v4_rows(questions, shared, excluded, unresolved, blocks):
+    """把分组展开成逐块行；未知与重复块编号在这里就拒绝，不静默去重或覆盖。"""
+
+    expected = {block["id"] for block in blocks if block.get("label_input", True)}
+    rows: list[dict] = []
+    seen: set[str] = set()
+
+    def add(block_id: str, owner_type: str, owner_key: str | None, role: str, reason: str | None = None) -> str | None:
+        if block_id not in expected:
+            return "块编号未知"
+        if block_id in seen:
+            return "块编号重复"
+        seen.add(block_id)
+        row = {"block_id": block_id, "owner_type": owner_type, "owner_key": owner_key, "role": role}
+        if reason is not None:
+            row["reason"] = reason
+        rows.append(row)
+        return None
+
+    for question in questions:
+        for role, ids in question["blocks"].items():
+            for block_id in ids:
+                error = add(block_id, "question", question.get("question_key"), role)
+                if error:
+                    return None, error
+    for item in shared:
+        for role, ids in item["blocks"].items():
+            for block_id in ids:
+                error = add(block_id, "shared_material", item.get("material_key"), role)
+                if error:
+                    return None, error
+    for entry in excluded:
+        error = add(entry["block_id"], "excluded", None, entry["role"], entry["reason"])
+        if error:
+            return None, error
+    for entry in unresolved:
+        error = add(entry["block_id"], "unresolved", None, entry["role"], entry["reason"])
+        if error:
+            return None, error
+    if seen != expected:
+        return None, "输入块未全部返回标签"
+    return rows, None

@@ -262,7 +262,7 @@ def test_recovery_after_five_zero_call_failures_has_one_independent_call(session
     clone = asyncio.run(clone_and_activate(uuid.UUID(frozen["layout_binding"]["binding_id"]), capacity))
     body = recovery_body(frozen, capacity, sha, clone)
     asyncio.run(recover(job_id, body))
-    original_request = layout._request_v3_labels
+    original_request = layout._request_labels
     calls = []
 
     async def request(*args, **kwargs):
@@ -273,7 +273,7 @@ def test_recovery_after_five_zero_call_failures_has_one_independent_call(session
             raise TimeoutError("single authorized request timed out")
         return await original_request(*args, **kwargs)
 
-    monkeypatch.setattr(layout, "_request_v3_labels", request)
+    monkeypatch.setattr(layout, "_request_labels", request)
     with sessions() as db:
         layout.run_locating_questions(db, job_id)
         job = db.get(ImportJob, job_id)
@@ -380,7 +380,7 @@ def test_one_call_failure_duplicate_retry_and_expired_lease_never_resend(session
         if failure == "timeout":
             raise TimeoutError("do not disclose endpoint")
         return {"schema_version": "wrong", "labels": []}
-    monkeypatch.setattr(layout, "_request_v3_labels", fake)
+    monkeypatch.setattr(layout, "_request_labels", fake)
     with sessions() as db:
         layout.run_locating_questions(db, seeded["job_id"])
         job = db.get(ImportJob, seeded["job_id"])

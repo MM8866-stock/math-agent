@@ -35,7 +35,7 @@ from app.services.imports.layout_geometry import (
     finite_rect,
     manifest_from_labels as _manifest_from_labels,
 )
-from app.services.imports.layout_labels import V3_INSTRUCTION, manifest_from_block_labels
+from app.services.imports.layout_labels import LABEL_INSTRUCTIONS, LABEL_SCHEMA_VERSION_V4, manifest_from_block_labels
 from app.services.imports.limits import MAX_ASSET_BYTES, MAX_LAYOUT_BLOCKS, MAX_LAYOUT_INPUT_CHARS, MAX_PDF_PAGES
 from app.services.imports.layout_capacity_recovery import RECOVERY_STATE
 from app.services.imports.mineru_layout_adapter import MineruLayoutError, label_leaves, load_mineru_layout
@@ -64,6 +64,8 @@ _MAX_REFERENCE_BYTES = 24 * 1024 * 1024
 _PART_ROLES = {"question", "continuation", "answer", "solution", "figure"}
 _QUESTION_ANCHOR = re.compile(r"^\s*(\d{1,3})\s*[.．、)）]")
 _ANSWER_HEADER = re.compile(r"参考答案|答案与解析|答案详解|^\s*答案\s*$")
+# 标签请求（v3/v4）共用截断保护：finish_reason=length 一律拒收，不再补一次请求。
+_LABEL_INSTRUCTIONS = frozenset(LABEL_INSTRUCTIONS.values())
 
 # 定位阶段每次模型调用的任务上下文。`_chat` 被四处请求函数调用，而这些函数在既有
 # 测试里被按位置参数替换成替身；把任务 id 放在 ContextVar 里，既不改变它们的签名，
@@ -450,7 +452,7 @@ def _layout_usage_context(model) -> ChatUsageContext | None:
     )
 
 
-async def _chat(model, instruction: str, content) -> dict:
+async def _chat(model, instruction: str, content, *, reject_duplicate_keys: bool = False) -> dict:
     payload = await get_model_http_gateway().chat(
         api_url=model.api_url, api_key=model.api_key, model=model.model_name,
         messages=[{"role": "system", "content": instruction}, {"role": "user", "content": content}],
@@ -460,14 +462,14 @@ async def _chat(model, instruction: str, content) -> dict:
         usage=_layout_usage_context(model),
     )
     choices = payload.get("choices") if isinstance(payload, dict) else None
-    if (instruction == V3_INSTRUCTION and isinstance(choices, list) and choices
+    if (instruction in _LABEL_INSTRUCTIONS and isinstance(choices, list) and choices
         and isinstance(choices[0], dict) and choices[0].get("finish_reason") == "length"):
         raise ImportStageError(
             "REGION_LAYOUT_OUTPUT_TOO_LARGE",
             "完整块标签超出定位模型输出预算；请按完整题目或章节拆成多个文件重新上传，未接受截断结果",
             retryable=False,
         )
-    return _json_content(payload)
+    return _json_content(payload, reject_duplicate_keys=reject_duplicate_keys)
 
 
 def _layout_content(pages: list[bytes], *, page_numbers: list[int] | None = None) -> list[dict]:
@@ -780,18 +782,35 @@ def _page_count(pdf_bytes: bytes) -> int:
         return document.page_count
 
 
-def _json_content(payload: object) -> dict:
+def _json_content(payload: object, *, reject_duplicate_keys: bool = False) -> dict:
     choices = payload.get("choices") if isinstance(payload, dict) else None
     first = choices[0] if isinstance(choices, list) and choices else None
     message = first.get("message") if isinstance(first, dict) else None
     content = message.get("content") if isinstance(message, dict) else None
-    parsed = content if isinstance(content, dict) else (_loads_object(content) if isinstance(content, str) else None)
+    parsed = content if isinstance(content, dict) else (
+        _loads_object(content, reject_duplicate_keys=reject_duplicate_keys) if isinstance(content, str) else None
+    )
     if parsed is None:
         raise ImportStageError("REGION_LAYOUT_INVALID", "题目定位结果无法解析", retryable=True)
     return parsed
 
 
-def _loads_object(content: str) -> dict | None:
+class _DuplicateJsonKey(ValueError):
+    """原始 JSON 里的重复键；v4 不得让后值覆盖前值。"""
+
+
+def _reject_duplicate_keys(pairs):
+    seen = set()
+    result = {}
+    for key, value in pairs:
+        if key in seen:
+            raise _DuplicateJsonKey(key)
+        seen.add(key)
+        result[key] = value
+    return result
+
+
+def _loads_object(content: str, *, reject_duplicate_keys: bool = False) -> dict | None:
     text = content.strip()
     if text.startswith("```"):
         text = text.split("\n", 1)[1] if "\n" in text else ""
@@ -801,9 +820,14 @@ def _loads_object(content: str) -> dict | None:
     start, end = text.find("{"), text.rfind("}")
     if start != -1 and end > start:
         candidates.append(text[start:end + 1])
+    hook = _reject_duplicate_keys if reject_duplicate_keys else None
     for candidate in candidates:
         try:
-            parsed = json.loads(candidate)
+            parsed = json.loads(candidate, object_pairs_hook=hook)
+        except _DuplicateJsonKey as exc:
+            raise ImportStageError(
+                "REGION_LABELS_INVALID", "标签结果含重复键，未接受后值", retryable=True,
+            ) from exc
         except json.JSONDecodeError:
             continue
         if isinstance(parsed, dict):
@@ -837,9 +861,13 @@ def _fail(db: Session, attempt: dict, exc: Exception) -> None:
 
 
 def _locate_mineru(db: Session, attempt: dict, pdf_bytes: bytes) -> dict:
-    """新版只读已验证 MinerU 块和 v3 标签，不回退原生 PDF 块或视觉矩形。"""
+    """新版只读已验证 MinerU 块和任务冻结的标签协议，不回退原生 PDF 块或视觉矩形。"""
 
     config = attempt["stage_inputs"]["layout_config"]
+    # 协议由任务冻结的配置决定：既不按响应自选，也不在这里刷新到新协议。
+    label_schema_version = config.get("label_schema_version")
+    if label_schema_version not in LABEL_INSTRUCTIONS:
+        raise ImportStageError("REGION_LAYOUT_VERSION", "任务冻结的标签协议不受支持", retryable=False)
     budgets = config.get("budgets") or {}
     try:
         adapted = load_mineru_layout(
@@ -893,11 +921,14 @@ def _locate_mineru(db: Session, attempt: dict, pdf_bytes: bytes) -> dict:
             model = load_frozen_model(db, snapshot, images=use_images)
             payload = _call(
                 attempt,
-                lambda: _request_v3_labels(model, leaves, pages if use_images else [], max_chars=max_chars),
+                lambda: _request_labels(
+                    model, leaves, pages if use_images else [], max_chars=max_chars,
+                    label_schema_version=label_schema_version,
+                ),
                 db=db,
             )
             stats: dict = {}
-            manifest, extras = manifest_from_block_labels(payload, leaves, stats)
+            manifest, extras = manifest_from_block_labels(payload, leaves, stats, label_schema_version=label_schema_version)
             if manifest is None:
                 raise ImportStageError("REGION_LABELS_INVALID", stats.get("invalid_reason") or "标签结果无法用于切题")
             attempt["raw_labels"] = payload
@@ -957,12 +988,20 @@ def _v3_blocks_payload(blocks: list[dict], *, max_chars: int) -> str:
     )
 
 
-async def _request_v3_labels(model, blocks: list[dict], pages: list[bytes], *, max_chars: int) -> dict:
+async def _request_labels(model, blocks: list[dict], pages: list[bytes], *, max_chars: int, label_schema_version: str) -> dict:
+    """按任务冻结的标签协议发请求；协议由调用方指定，不按响应自证。"""
+
+    instruction = LABEL_INSTRUCTIONS.get(label_schema_version)
+    if instruction is None:
+        raise ImportStageError("REGION_LAYOUT_VERSION", "任务冻结的标签协议不受支持", retryable=False)
     text = _v3_blocks_payload(blocks, max_chars=min(max_chars, model.max_input_chars))
     block_pages = sorted({block["page_no"] for block in blocks})
     page_numbers = block_pages if len(block_pages) == len(pages) else list(range(1, len(pages) + 1))
     content = [{"type": "text", "text": text}, *_layout_content(pages, page_numbers=page_numbers)] if pages else text
-    return await _chat(model, V3_INSTRUCTION, content)
+    return await _chat(
+        model, instruction, content,
+        reject_duplicate_keys=label_schema_version == LABEL_SCHEMA_VERSION_V4,
+    )
 
 
 def _attach_mineru_evidence(db, job, attempt: dict, manifest: dict, source_sha: str, regions: dict) -> None:
@@ -971,7 +1010,7 @@ def _attach_mineru_evidence(db, job, attempt: dict, manifest: dict, source_sha: 
         return
     labels = _store_payload(
         db, job,
-        {"schema_version": "question-block-labels-v3", "payload": attempt.get("raw_labels"), "labels": attempt.get("verified_labels")},
+        {"schema_version": attempt["stage_inputs"]["layout_config"]["label_schema_version"], "payload": attempt.get("raw_labels"), "labels": attempt.get("verified_labels")},
         source_sha, artifact_type="question_block_labels", filename="block-labels.json", prefix="block-labels",
     )
     evidence = _store_payload(

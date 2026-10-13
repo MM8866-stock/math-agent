@@ -17,6 +17,10 @@ LAYOUT_VERSION = "block-labels-v2"
 GEOMETRY_VERSION = "content-envelope-v2"
 CROP_PROFILE = "crop-v3-exact"
 LEGACY_CROP_PROFILE = "crop-v2"
+LABEL_SCHEMA_VERSION_V3 = "question-block-labels-v3"
+LABEL_SCHEMA_VERSION_V4 = "question-block-labels-v4"
+LEGACY_LAYOUT_VERSION = "mineru-block-labels-v1"
+LEGACY_MAX_INPUT_CHARS = 24000
 _DEFAULTS = {
     "layout_version": LAYOUT_VERSION,
     "geometry_version": GEOMETRY_VERSION,
@@ -34,12 +38,23 @@ def new_layout_config() -> dict:
 
 
 def mineru_layout_config() -> dict:
-    """新版独立冻结；不得用这些标识重解释历史区域任务。"""
+    """新建任务冻结的定位配置：v4 分组协议，其余字段与 v3 模板完全一致。"""
+
+    return _mineru_layout_config(LABEL_SCHEMA_VERSION_V4)
+
+
+def mineru_layout_config_v3() -> dict:
+    """逐块协议的历史冻结模板；只用于识别已有任务，不得用这些标识重解释历史区域任务。"""
+
+    return _mineru_layout_config(LABEL_SCHEMA_VERSION_V3)
+
+
+def _mineru_layout_config(label_schema_version: str) -> dict:
     return {
         **new_layout_config(),
         "region_schema_version": "question-regions-v2",
         "block_schema_version": "mineru-page-blocks-v1",
-        "label_schema_version": "question-block-labels-v3",
+        "label_schema_version": label_schema_version,
         "layout_version": "mineru-block-labels-v2",
         "geometry_version": "content-envelope-v3",
         "coordinate_transform_version": "mineru-display-space-v1",
@@ -57,21 +72,31 @@ def mineru_layout_config() -> dict:
 
 
 def supported_mineru_layout_config(config: object) -> bool:
-    """仅忽略废弃片段预算；历史布局版本、24k 定位预算与旧内容块上限仍按原值受支持。"""
+    """仅忽略废弃片段预算；接受当前 v4 与实际存在的 v3 历史整份模板。"""
+
     if not isinstance(config, dict) or not isinstance(config.get("budgets"), dict):
         return False
     config = deepcopy(config)
     config["budgets"].pop("max_parts", None)
-    current = mineru_layout_config()
-    legacy = deepcopy(current)
-    legacy["layout_version"] = "mineru-block-labels-v1"
-    legacy["budgets"]["max_input_chars"] = 24000
-    for template in (current, legacy):
-        if config == template:
-            return True
-        # 提高内容块上限前冻结的任务仍须可重处理，不能因新预算把它们判为不支持。
+    return config in _supported_mineru_templates()
+
+
+def _supported_mineru_templates() -> list[dict]:
+    """新 v4 当前模板及 v3 的当前/旧字符容量、旧块上限模板。"""
+
+    templates = [mineru_layout_config()]
+    current_v3 = mineru_layout_config_v3()
+    legacy_v3 = deepcopy(current_v3)
+    legacy_v3["layout_version"] = LEGACY_LAYOUT_VERSION
+    legacy_v3["budgets"]["max_input_chars"] = LEGACY_MAX_INPUT_CHARS
+    for template in (current_v3, legacy_v3):
         previous = deepcopy(template)
         previous["budgets"]["max_blocks"] = PREVIOUS_MAX_LAYOUT_BLOCKS
-        if config == previous:
-            return True
-    return False
+        templates.extend((template, previous))
+    return templates
+
+
+def mineru_layout_config_recoverable(config: object) -> bool:
+    """显式容量恢复只认当前字符容量下的两种协议模板，不认旧字符上限或旧块上限。"""
+
+    return config in (_mineru_layout_config(LABEL_SCHEMA_VERSION_V4), _mineru_layout_config(LABEL_SCHEMA_VERSION_V3))
