@@ -9,7 +9,6 @@ import { toErrorView } from '@/lib/view-models/errors'
 const FIELDS: Record<string, { label: string; min?: number; max?: number; step?: number }> = {
   max_input_chars: { label: '输入字符预算（非 token）', min: 1000, max: 200000, step: 1 },
   timeout_seconds: { label: '单次调用超时（秒）', min: 5, max: 600, step: 1 },
-  max_output_tokens: { label: '输出预算（token）', min: 256, max: 32768, step: 1 },
   temperature: { label: '温度', min: 0, max: 2, step: 0.01 },
   top_p: { label: 'Top P', min: 0, max: 1, step: 0.01 },
   max_attempts: { label: '单次传输尝试上限', step: 1 },
@@ -51,7 +50,7 @@ export function ProcessPolicySettings({ purpose, title }: { purpose: ChatBinding
   }, [purpose, reload])
 
   // 服务端声明可调字段是权威，固定字段即使误出现在 editable_fields 也不提交。
-  const editable = policy?.editable_fields.filter((key) => !(key in policy.fixed_parameters) && key in policy.parameters) || []
+  const editable = policy?.editable_fields.filter((key) => key !== 'max_output_tokens' && !(key in policy.fixed_parameters) && key in policy.parameters) || []
   const changed = editable.filter((key) => key in draft && draft[key] !== String(policy?.parameters[key]))
   const dirty = changed.length > 0
   const reloadPolicy = () => {
@@ -103,7 +102,7 @@ export function ProcessPolicySettings({ purpose, title }: { purpose: ChatBinding
   return <section aria-label={`${title}流程设置`} className="space-y-3 rounded-xl border border-slate-200 bg-white p-4">
     <h3 className="font-semibold text-slate-950">流程设置</h3>
     <p className="text-xs text-slate-600">与模型选择独立，切换或继承模型不改变这些值。只影响之后新建的任务，不改变排队中、执行中任务或普通重试。</p>
-    <p className="text-xs text-slate-500">输入按字符计数，不保证供应商 token 上下文容量；输出为请求预算，不是模型能力上限。超出能力将明确拒绝，不自动调整。</p>
+    <p className="text-xs text-slate-500">输入按字符计数；上下文窗口、最大输出 tokens 和默认思考级别统一使用服务商模型配置，保存后对后续调用生效。</p>
     {loading ? <p role="status">正在读取流程设置…</p> : null}
     {error ? <p role="alert" className="text-sm text-red-700">{error}</p> : null}
     {message ? <p role="status" className="text-sm text-emerald-800">{message}</p> : null}
@@ -122,7 +121,7 @@ export function ProcessPolicySettings({ purpose, title }: { purpose: ChatBinding
       </div>
       <div className="rounded-lg bg-slate-50 p-3 text-xs text-slate-600">
         <h4 className="font-medium">执行约束（只读）</h4>
-        <dl>{Object.entries({ ...Object.fromEntries(Object.entries(policy.parameters).filter(([key]) => !editable.includes(key))), ...policy.fixed_parameters }).map(([key, value]) =>
+        <dl>{Object.entries({ ...Object.fromEntries(Object.entries(policy.parameters).filter(([key]) => key !== 'max_output_tokens' && !editable.includes(key))), ...policy.fixed_parameters }).filter(([key]) => key !== 'max_output_tokens').map(([key, value]) =>
           <div key={key} className="mt-1 flex flex-wrap gap-2"><dt>{FIELDS[key]?.label || key}（{key}）</dt><dd>{String(value)}</dd></div>,
         )}</dl>
         <p className="mt-2">JSON 与提示词约束用于可靠解析；传输尝试上限只约束单次传输，不代表整任务仅调用一次。阶段操作预算另行记录在任务实际执行配置中。</p>
