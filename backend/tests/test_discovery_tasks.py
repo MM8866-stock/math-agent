@@ -54,9 +54,8 @@ def _capture_dispatch(monkeypatch):
 
 @pytest_asyncio.fixture(autouse=True)
 async def _active_discovery_models(active_embedding_binding):
-    # 切题模型可用性已由 freeze_execution_config → _freeze_binding("question_split")
-    # 在冻结执行配置时校验（原 require_active_split_model 已被该机制取代，
-    # 见 e0ef9259），此处无需再打补丁。
+    # 切题模型可用性由 freeze_execution_config → _freeze_binding("question_split")
+    # 在冻结执行配置时校验（见 e0ef9259），此处无需再打补丁。
     async with TestSessionLocal() as session:
         control = await session.get(ModelPurposeControl, "question_embedding")
         control.mode = "managed"

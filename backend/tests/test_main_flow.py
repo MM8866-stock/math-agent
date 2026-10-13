@@ -15,7 +15,8 @@ from app.models import (
     ModelProviderRevision,
     Paper,
 )
-from app.services.imports.llm_question_split import require_active_split_model
+from app.services.imports.execution_config import freeze_execution_config
+from app.services.imports.recognition import PIPELINE_LEGACY
 from app.services.questions.normalization import extract_answer_solution
 from app.utils.errors import BusinessError, ErrorCode
 from tests.conftest import USER_ID
@@ -87,11 +88,25 @@ async def test_batch_delete_removes_selected_papers_and_reports_missing(client, 
 
 
 @pytest.mark.asyncio
-async def test_new_import_requires_enabled_split_model(db_session):
-    """校验新建导入要求切题模型已启用，否则报 SPLIT_MODEL_UNAVAILABLE。"""
+async def test_new_import_requires_enabled_split_model(
+    clean_business_tables, db_session, active_embedding_binding
+):
+    """校验新建导入要求切题模型已启用，否则报 RECOGNITION_MODEL_UNAVAILABLE。
+
+    门禁自 e0ef9259 起由 ``freeze_execution_config`` 承担：legacy 流水线会走
+    ``_freeze_binding(db, "question_split")``，各入口原先单独调用的
+    ``require_active_split_model`` 已被它取代并删除，因此本用例改为锁定真实
+    生产路径，而不是直接调用那个已经不存在的函数。
+
+    ``clean_business_tables`` 必须写在签名最前：``active_embedding_binding``
+    依赖它，若写在后面，它的 teardown TRUNCATE 会与 ``db_session`` 持有的行锁
+    互相等待。
+    """
+    selection = {"pipeline_version": PIPELINE_LEGACY}
+
     with pytest.raises(BusinessError) as missing:
-        await require_active_split_model(db_session)
-    assert missing.value.code is ErrorCode.SPLIT_MODEL_UNAVAILABLE
+        await freeze_execution_config(db_session, selection)
+    assert missing.value.code is ErrorCode.RECOGNITION_MODEL_UNAVAILABLE
 
     provider = ModelProvider(
         display_name=f"split-{uuid.uuid4().hex[:8]}",
@@ -133,12 +148,14 @@ async def test_new_import_requires_enabled_split_model(db_session):
     await db_session.flush()
 
     with pytest.raises(BusinessError) as disabled:
-        await require_active_split_model(db_session)
-    assert disabled.value.code is ErrorCode.SPLIT_MODEL_UNAVAILABLE
+        await freeze_execution_config(db_session, selection)
+    assert disabled.value.code is ErrorCode.RECOGNITION_MODEL_UNAVAILABLE
 
     binding.is_enabled = True
     await db_session.flush()
-    await require_active_split_model(db_session)
+    frozen = await freeze_execution_config(db_session, selection)
+    assert frozen["split_binding"]["model_name"] == "split-model"
+    assert frozen["execution_config_schema"] == "execution-config-v1"
 
 
 def test_split_text_keeps_labeled_answer_and_solution():

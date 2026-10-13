@@ -38,8 +38,7 @@ from app.models import (
     ModelProviderModel,
     ModelProviderRevision,
 )
-from app.services.imports.llm_question_split import require_active_split_model
-from app.services.imports.recognition import _resolve_binding
+from app.services.imports.recognition import _freeze_binding, _resolve_binding
 from app.services.secrets import encrypt_secret
 from app.services.settings import model_bindings
 from app.services.settings.model_providers import (
@@ -622,11 +621,16 @@ async def _active_count(purpose: str) -> int:
 
 
 async def _runtime_binding_id(purpose: str) -> str | None:
-    """运行时实际选中的配置：切题额外经过「新建导入前」的可用性检查。"""
+    """运行时实际选中的配置：切题额外经过「新建导入前」的可用性检查。
+
+    这道检查自 e0ef9259 起由 ``recognition._freeze_binding`` 承担：新建导入不再
+    单独调用 ``llm_question_split.require_active_split_model``，而是走
+    ``freeze_execution_config`` → legacy 分支的 ``_freeze_binding(db, "question_split")``。
+    """
 
     async with TestSessionLocal() as session:
         if purpose == QUESTION_SPLIT_PURPOSE:
-            await require_active_split_model(session)
+            await _freeze_binding(session, QUESTION_SPLIT_PURPOSE, images=False)
         resolved, _reason = await _resolve_binding(
             session, purpose, images=PURPOSE_IMAGES[purpose]
         )
