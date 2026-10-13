@@ -321,42 +321,33 @@ export function ModelSelectionPanes({
                         <label>
                           <span>上下文窗口</span>
                           <div className="provider-model-presets">{CONTEXT_PRESETS.map((value) => <button type="button" key={value} className={model.context_window === value ? 'selected' : ''} onClick={() => update(model.id, { context_window: value })}>{formatTokenLimit(value)}</button>)}</div>
-                          <input type="number" min={1} max={MAX_CONTEXT_WINDOW} value={model.context_window} onChange={(event) => update(model.id, { context_window: Number(event.target.value) || 1 })} />
+                          <input aria-label="上下文窗口" type="number" min={1} max={MAX_CONTEXT_WINDOW} value={model.context_window} onChange={(event) => update(model.id, { context_window: Number(event.target.value) || 1 })} />
+                          <small>保存后热更新，后续调用使用最新上下文窗口。</small>
                         </label>
                         <label>
                           <span>最大输出 tokens</span>
                           <div className="provider-model-presets">{OUTPUT_PRESETS.map((value) => <button type="button" key={value} className={model.max_output_tokens === value ? 'selected' : ''} onClick={() => update(model.id, { max_output_tokens: value })}>{formatTokenLimit(value)}</button>)}</div>
-                          <input type="number" min={1} max={1000000} value={model.max_output_tokens} onChange={(event) => update(model.id, { max_output_tokens: Number(event.target.value) || 1 })} />
+                          <input aria-label="最大输出 tokens" type="number" min={1} max={1000000} value={model.max_output_tokens} onChange={(event) => update(model.id, { max_output_tokens: Number(event.target.value) || 1 })} />
+                          <small>填写模型真实输出上限；所有流程统一使用此值。</small>
                         </label>
                       </div>
                       <div className="provider-thinking-block">
                         <div className="provider-thinking-head">
-                          <span>思考级别</span>
-                          {model.thinking_levels.length > 1 ? (
-                            <label>默认值<select value={model.default_thinking_level || model.thinking_levels[0]} onChange={(event) => update(model.id, { default_thinking_level: event.target.value as ThinkingLevel })}>{model.thinking_levels.map((level) => <option key={level} value={level}>{level}</option>)}</select></label>
-                          ) : null}
-                        </div>
-                        <div className="provider-thinking-options">{THINKING_LEVELS.map((level) => {
-                          const selectedLevel = model.thinking_levels.includes(level)
-                          return <button type="button" key={level} className={selectedLevel ? 'selected' : ''} aria-pressed={selectedLevel} onClick={() => {
-                            const levels = selectedLevel ? model.thinking_levels.filter((item) => item !== level) : [...model.thinking_levels, level]
+                          <label>默认思考级别<select value={model.default_thinking_level || 'off'} onChange={(event) => {
+                            const level = event.target.value as ThinkingLevel
                             update(model.id, {
-                              supports_reasoning: levels.some((item) => item !== 'off'),
-                              thinking_levels: levels.length ? levels : ['off'],
-                              default_thinking_level: levels.includes(model.default_thinking_level as ThinkingLevel) ? model.default_thinking_level : levels[0] || 'off',
+                              default_thinking_level: level,
+                              supports_reasoning: level !== 'off',
+                              thinking_levels: level === 'off' ? ['off'] : [...THINKING_LEVELS],
                             })
-                          }}>{level}</button>
-                        })}</div>
+                          }}>{THINKING_LEVELS.map((level) => <option key={level} value={level}>{level}</option>)}</select></label>
+                        </div>
                       </div>
                       <fieldset className="provider-capabilities">
                         <legend>模型能力</legend>
-                        <label><input type="checkbox" checked={model.supports_chat} onChange={(event) => update(model.id, { supports_chat: event.target.checked })} />聊天</label>
                         <label title={embeddingAllowed ? undefined : '当前接口格式不支持向量请求，请单独取消此能力或更换协议'}><input type="checkbox" checked={model.supports_embeddings} disabled={busy} onChange={(event) => update(model.id, { supports_embeddings: event.target.checked })} />向量</label>
                         <label title="题目定位与视觉识别模型需要能接收图片；未勾选时这两条识别路径会不可用。"><input type="checkbox" checked={model.supports_images === true} onChange={(event) => update(model.id, { supports_images: event.target.checked })} />图像输入</label>
                         <label><input type="checkbox" checked={model.supports_documents === true} onChange={(event) => update(model.id, { supports_documents: event.target.checked })} />文档输入</label>
-                        <label><input type="checkbox" checked={model.supports_tools} onChange={(event) => update(model.id, { supports_tools: event.target.checked })} />工具调用</label>
-                        <label><input type="checkbox" checked={model.supports_structured_output} onChange={(event) => update(model.id, { supports_structured_output: event.target.checked })} />结构化输出</label>
-                        <label><input type="checkbox" checked={model.supports_temperature} onChange={(event) => update(model.id, { supports_temperature: event.target.checked })} />温度参数</label>
                       </fieldset>
                     </div>
                   ) : null}
@@ -381,6 +372,26 @@ export function ModelSelectionPanes({
 }
 
 /** 把模型 DTO 转成可提交的模型配置：缓存来源统一记为 legacy。 */
-export function publicModels(models: ModelProviderModelDto[]) {
-  return models.map((model) => ({ ...model, source: model.source === 'cache' ? 'legacy' : model.source })) as ModelProviderModelInputDto[]
+export function publicModels(models: (ModelProviderModelDto | ModelProviderModelInputDto)[]): ModelProviderModelInputDto[] {
+  // 只提交输入契约字段；价格与更新时间由专用定价接口管理。
+  return models.map((model) => ({
+    id: model.id,
+    display_name: model.display_name,
+    alias: model.alias,
+    context_window: model.context_window,
+    max_output_tokens: model.max_output_tokens,
+    thinking_levels: [...model.thinking_levels],
+    default_thinking_level: model.default_thinking_level,
+    supports_reasoning: model.supports_reasoning,
+    supports_chat: model.supports_chat,
+    supports_embeddings: model.supports_embeddings,
+    supports_images: model.supports_images,
+    supports_documents: model.supports_documents,
+    supports_tools: model.supports_tools,
+    supports_structured_output: model.supports_structured_output,
+    supports_temperature: model.supports_temperature,
+    available_for_subagents: model.available_for_subagents,
+    capabilities: model.capabilities,
+    source: model.source === 'cache' ? 'legacy' : model.source,
+  }))
 }

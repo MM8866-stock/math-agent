@@ -759,7 +759,7 @@ export interface ModelProviderDto {
 }
 
 /** 提交服务商配置时的模型条目，source 可省略。 */
-export interface ModelProviderModelInputDto extends Omit<ModelProviderModelDto, 'source'> {
+export interface ModelProviderModelInputDto extends Omit<ModelProviderModelDto, 'source' | 'input_price' | 'output_price' | 'price_updated_at'> {
   source?: 'remote' | 'custom' | 'legacy'
 }
 

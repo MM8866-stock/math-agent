@@ -219,7 +219,7 @@ export function ProviderSetupDialog({
           api_url: providerUrl,
           api_style: apiStyle,
           headers,
-          models,
+          models: publicModels(models),
           ...(apiKey.trim() ? {
             api_key: apiKey.trim(),
             replace_api_key: true,
@@ -235,7 +235,7 @@ export function ProviderSetupDialog({
           api_key: apiKey.trim(),
           api_style: apiStyle,
           headers,
-          models,
+          models: publicModels(models),
           enabled: true,
         })
       }
@@ -340,7 +340,7 @@ export function ProviderSetupDialog({
           {notice ? <p role="status" className="provider-model-notice">{notice}</p> : null}
           {provider && dirty ? <p role="status" className="provider-model-notice">存在未保存修改，请先保存；测试只使用已保存配置，不测试当前草稿。</p> : null}
           {capabilityConflict ? <p role="alert" className="provider-setup-error">当前接口格式不支持向量请求，请单独取消模型的向量能力，或选择支持向量的接口格式。</p> : null}
-          <p className="provider-model-notice">模型能力是能力上限，不是流程请求预算。能力修改仅影响之后新建的任务，不改变已有任务或流程设置。</p>
+          <p className="provider-model-notice">上下文窗口、最大输出 tokens 与默认思考级别保存后热更新，后续调用使用最新值；已发出的请求保持原值。最大输出 tokens 统一由此处配置。</p>
           {editing && apiKey ? <p className="provider-model-notice">保存新 API Key 将替换原密钥，并按现有安全流程验证连接；可能产生测试请求。</p> : null}
           <div className="provider-credentials">
             <label className="provider-service-field">

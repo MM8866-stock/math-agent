@@ -1,6 +1,6 @@
 // 模块职责：前端自动化测试（frontend/tests/integration/provider-image-capability.test.tsx）。
 
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -79,6 +79,51 @@ function renderDialog(providerDto: ReturnType<typeof provider>) {
 }
 
 describe('provider setup image capability', () => {
+  it('saves a context-only edit without submitting price fields or changing hidden capabilities', async () => {
+    const user = userEvent.setup()
+    const configured = model('vision-chat', {
+      supports_images: true, supports_tools: true, supports_structured_output: true,
+      supports_temperature: false, input_price: '2.5', output_price: '10',
+      price_updated_at: '2026-10-13T00:00:00Z',
+    })
+    let payload: { models: Record<string, unknown>[] } | undefined
+    server.use(http.patch(`${BASE}/settings/model-providers/provider-1`, async ({ request }) => {
+      payload = await request.json() as typeof payload
+      return HttpResponse.json(provider([configured]))
+    }))
+    renderDialog(provider([configured]))
+    fireEvent.change(screen.getByLabelText('上下文窗口'), { target: { value: '500000' } })
+    await user.click(screen.getByRole('button', { name: '保存服务' }))
+    await waitFor(() => expect(payload).toBeDefined())
+    expect(payload?.models[0]).toMatchObject({
+      context_window: 500000, max_output_tokens: 8192,
+      supports_tools: true, supports_structured_output: true, supports_temperature: false,
+    })
+    for (const key of ['input_price', 'output_price', 'price_updated_at']) {
+      expect(payload?.models[0]).not.toHaveProperty(key)
+    }
+  })
+
+  it('offers every default thinking level and only the three requested capability controls', async () => {
+    const user = userEvent.setup()
+    let payload: { models: Record<string, unknown>[] } | undefined
+    server.use(http.patch(`${BASE}/settings/model-providers/provider-1`, async ({ request }) => {
+      payload = await request.json() as typeof payload
+      return HttpResponse.json(provider([imageModel]))
+    }))
+    renderDialog(provider([imageModel]))
+    const selector = screen.getByRole('combobox', { name: '默认思考级别' })
+    expect(within(selector).getAllByRole('option').map((item) => item.textContent)).toEqual(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
+    const capabilities = screen.getByRole('group', { name: '模型能力' })
+    expect(within(capabilities).getAllByRole('checkbox')).toHaveLength(3)
+    for (const label of ['图像输入', '文档输入', '向量']) expect(within(capabilities).getByLabelText(label)).toBeVisible()
+    await user.selectOptions(selector, 'max')
+    fireEvent.change(screen.getByLabelText('最大输出 tokens'), { target: { value: '128000' } })
+    await user.click(screen.getByRole('button', { name: '保存服务' }))
+    await waitFor(() => expect(payload?.models[0]).toMatchObject({ default_thinking_level: 'max', supports_reasoning: true, max_output_tokens: 128000 }))
+    expect(payload?.models[0].thinking_levels).toContain('max')
+  })
+
   it('labels the image capability of every model in both panes', () => {
     renderDialog(provider([imageModel, textModel]))
 
