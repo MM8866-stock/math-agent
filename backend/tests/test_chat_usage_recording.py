@@ -83,7 +83,7 @@ def _seed_priced_model(factory, *, input_price=INPUT_PRICE, output_price=OUTPUT_
 
 def _gateway(handler) -> ModelProviderHttpGateway:
     return ModelProviderHttpGateway(
-        resolver=LocalResolver(), transport=httpx.MockTransport(handler)
+        resolver=LocalResolver(), transport=httpx.MockTransport(handler), runtime_session_factory=usage_accounting.SyncSessionLocal
     )
 
 

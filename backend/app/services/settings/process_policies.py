@@ -20,7 +20,7 @@ def to_dto(row):
     return ProcessPolicyDto(
         purpose=row.purpose,
         version=row.version,
-        parameters=row.parameters,
+        parameters={key: value for key, value in row.parameters.items() if key != "max_output_tokens"},
         editable_fields=[
             key for key in parameter_defaults(row.purpose) if key not in fixed
         ],
@@ -85,7 +85,10 @@ async def patch_policy(db, purpose, body, actor):
             "流程设置版本已变化，请刷新后重试",
             details={"current_version": row.version},
         )
-    values = validate_parameters(purpose, {**row.parameters, **body.parameters})
+    values = validate_parameters(purpose, {
+        **{key: value for key, value in row.parameters.items() if key != "max_output_tokens"},
+        **body.parameters,
+    })
     if values == row.parameters:
         return to_dto(row)
     row.is_current, row.retired_at = False, datetime.now(timezone.utc)

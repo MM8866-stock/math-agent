@@ -28,7 +28,8 @@ class SplitLimits(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
 
     input_tokens: int = Field(default=8192, ge=1, le=8192)
-    output_tokens: int = Field(default=4096, ge=1, le=4096)
+    # 历史状态兼容字段；真实请求不以此裁限输出。
+    output_tokens: int = Field(default=4096, ge=1, le=1_000_000)
     core_tokens: int = Field(default=5000, ge=1, le=5000)
     context_tokens: int = Field(default=1000, ge=0, le=1000)
     max_windows: int = Field(default=20, ge=1, le=20)
@@ -95,7 +96,7 @@ def _frozen_limits(snapshot: LlmBindingSnapshot) -> SplitLimits:
     if snapshot.fallback:
         parameters.append(snapshot.fallback.parameters)
     return SplitLimits(
-        output_tokens=min(4096, *(int(p["max_tokens"]) for p in parameters)),
+        output_tokens=int(snapshot.parameters["max_tokens"]),
         window_deadline_ms=min(60_000, *(int(p["timeout_seconds"]) * 1000 for p in parameters)),
         job_units=settings.LLM_SPLIT_JOB_UNITS, batch_units=settings.LLM_SPLIT_BATCH_UNITS,
         actor_daily_units=settings.LLM_SPLIT_ACTOR_DAILY_UNITS,

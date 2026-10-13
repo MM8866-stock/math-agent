@@ -106,7 +106,7 @@ class ProcessPolicyHttpTest {
         .andExpect(jsonPath("$.length()").value(7))
         .andExpect(jsonPath("$.parameters.max_input_chars").value(200000))
         .andExpect(jsonPath("$.fixed_parameters.max_attempts").value(1))
-        .andExpect(jsonPath("$.editable_fields.length()").value(3))
+        .andExpect(jsonPath("$.editable_fields.length()").value(2))
         .andExpect(jsonPath("$.created_at").value("2026-10-10T00:00:00Z"));
     mvc.perform(get(BASE + "/metadata_analyze").header("Authorization", token("admin")))
         .andExpect(status().isServiceUnavailable())
@@ -154,7 +154,7 @@ class ProcessPolicyHttpTest {
         .andExpect(jsonPath("$.version").value(2))
         .andExpect(jsonPath("$.parameters.timeout_seconds").value(500))
         .andExpect(jsonPath("$.parameters.max_input_chars").value(200000))
-        .andExpect(jsonPath("$.parameters.max_output_tokens").value(32768));
+        .andExpect(jsonPath("$.parameters.max_output_tokens").doesNotExist());
     verify(queries).retire(old.id());
     verify(queries).appendAudit(any(), eq(ACTOR), eq("admin"), any(), eq("question_layout"), eq(2));
   }

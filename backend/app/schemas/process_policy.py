@@ -68,11 +68,11 @@ def parameter_defaults(purpose: str) -> dict:
         if purpose == LAYOUT_PURPOSE
         else QuestionSplitParameters
     )
-    values = schema().model_dump(exclude={"api_path"})
+    values = schema().model_dump(exclude={"api_path", "max_output_tokens"})
     values.update(fixed_parameters(purpose))
     if purpose == LAYOUT_PURPOSE:
         values.update(
-            max_input_chars=200000, timeout_seconds=600, max_output_tokens=32768
+            max_input_chars=200000, timeout_seconds=600
         )
     return values
 
@@ -94,7 +94,7 @@ def validate_parameters(purpose: str, values: dict) -> dict:
     try:
         checked = schema.model_validate(
             {key: value for key, value in values.items() if key != "prompt_version"}
-        ).model_dump(exclude={"api_path"})
+        ).model_dump(exclude={"api_path", "max_output_tokens"})
         return {**checked, **fixed}
     except ValidationError:
         raise BusinessError(

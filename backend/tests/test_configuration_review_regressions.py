@@ -16,6 +16,7 @@ from app.models import (
     ModelBinding,
     ModelBindingStatus,
     ModelProviderRevision,
+    ModelProviderModel,
 )
 from app.models.process_policy import ProcessPolicy
 from app.schemas.settings import ModelBindingResponse, QuestionLayoutParameters
@@ -144,7 +145,7 @@ async def test_current_without_explicit_new_pdf_selection_preserves_parent_route
 @pytest.mark.parametrize(
     "blocked", ["question_extract_vision", "question_extract_text"]
 )
-async def test_options_isolate_unrelated_output_incompatibility(
+async def test_options_use_model_output_limit_instead_of_legacy_policy_budget(
     blocked, active_embedding_binding, db_session, client, monkeypatch
 ):
     split = await seed_chat(db_session)
@@ -158,6 +159,9 @@ async def test_options_isolate_unrelated_output_incompatibility(
             "max_output_tokens": 8192,
         },
     ]
+    db_session.add(
+        ModelProviderModel(provider_id=split.provider_id, model_id="limited-chat", display_name="limited-chat", supports_images=True, max_output_tokens=8192)
+    )
     db_session.add(
         ModelBinding(
             purpose=blocked,
@@ -192,16 +196,13 @@ async def test_options_isolate_unrelated_output_incompatibility(
         if blocked == "question_extract_vision"
         else recognition.MODE_VISION
     )
-    assert modes[blocked_mode]["available"] is False
-    assert "预算" in modes[blocked_mode]["reason"]
+    assert modes[blocked_mode]["available"] is True
     assert modes[other_mode]["available"] is True
-    assert response.json()["mineru_region"]["available"] is (
-        blocked == "question_extract_vision"
-    )
-    with pytest.raises(BusinessError, match="预算"):
-        await recognition._freeze_binding(
+    assert response.json()["mineru_region"]["available"] is True
+    snapshot = await recognition._freeze_binding(
             db_session, blocked, images=blocked == "question_extract_vision"
         )
+    assert snapshot["request_parameters"]["max_output_tokens"] == 8192
     allowed = (
         "question_extract_text"
         if blocked == "question_extract_vision"

@@ -34,7 +34,6 @@ public class ProcessPolicyService {
       List.of(
           "temperature",
           "top_p",
-          "max_output_tokens",
           "timeout_seconds",
           "max_attempts",
           "max_input_chars",
@@ -82,14 +81,14 @@ public class ProcessPolicyService {
     policies.lockScope(6_210_040_000L + PURPOSES.indexOf(purpose));
     var current = requirePolicy(policies.lockCurrent(purpose));
     if (current.version() != version) throw new VersionConflict(current.version());
-    Map<String, Object> merged = new LinkedHashMap<>(current.parameters());
+    Map<String, Object> merged = withoutOutputLimit(current.parameters());
     for (var entry : partial.entrySet()) {
       if (!(entry.getKey() instanceof String key)) throw new InvalidParameters();
       merged.put(key, entry.getValue());
     }
     var values = validate(purpose, merged);
     // 数字语义与 Python 一致，0 和 0.0 不因 JSON 数值表示不同制造新版本或虚假审计。
-    var oldValues = validate(purpose, current.parameters());
+    var oldValues = validate(purpose, withoutOutputLimit(current.parameters()));
     var changes = AuditChanges.diff(oldValues, values);
     if (changes.isEmpty()) return dto(current);
     policies.retire(current.id());
@@ -115,7 +114,7 @@ public class ProcessPolicyService {
     return new ProcessPolicyDto(
         row.purpose(),
         row.version(),
-        Map.copyOf(row.parameters()),
+        Map.copyOf(withoutOutputLimit(row.parameters())),
         FIELDS.stream().filter(field -> !fixed.containsKey(field)).toList(),
         fixed,
         row.initializationSource(),
@@ -144,7 +143,6 @@ public class ProcessPolicyService {
     Map<String, Object> normalized = new LinkedHashMap<>();
     normalized.put("temperature", number(values.get("temperature"), 0, 2, true));
     normalized.put("top_p", number(values.get("top_p"), 0, 1, false));
-    normalized.put("max_output_tokens", integer(values.get("max_output_tokens"), 256, 32768));
     normalized.put("timeout_seconds", integer(values.get("timeout_seconds"), 5, 600));
     normalized.put("max_attempts", integer(values.get("max_attempts"), 1, 5));
     normalized.put("max_input_chars", integer(values.get("max_input_chars"), 1000, 200000));
@@ -166,6 +164,12 @@ public class ProcessPolicyService {
     if (integer.compareTo(BigInteger.valueOf(min)) < 0
         || integer.compareTo(BigInteger.valueOf(max)) > 0) throw new InvalidParameters();
     return integer.intValue();
+  }
+
+  private static Map<String, Object> withoutOutputLimit(Map<String, Object> values) {
+    Map<String, Object> result = new LinkedHashMap<>(values);
+    result.remove("max_output_tokens");
+    return result;
   }
 
   private static double number(Object value, double min, double max, boolean inclusiveMin) {

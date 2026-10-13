@@ -292,7 +292,7 @@ async def _configured_model(
 def _chat_model_parameters(model: ModelProviderModel) -> dict[str, object]:
     return {
         "context_window": model.context_window,
-        "max_output_tokens": min(model.max_output_tokens, 32768),
+        "max_output_tokens": model.max_output_tokens,
         "thinking_levels": list(model.thinking_levels or ["off"]),
         "default_thinking_level": model.default_thinking_level,
         "supports_reasoning": model.supports_reasoning,

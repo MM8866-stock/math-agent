@@ -584,7 +584,8 @@ class QuestionSplitParameters(_StrictSettingsModel):
 
     temperature: float = Field(default=0.0, ge=0.0, le=2.0, strict=True)
     top_p: float = Field(default=1.0, gt=0.0, le=1.0, strict=True)
-    max_output_tokens: int = Field(default=4096, ge=256, le=32768, strict=True)
+    # 保留绑定/历史快照字段兼容；实际输出上限由服务商模型配置决定。
+    max_output_tokens: int = Field(default=4096, ge=1, le=1_000_000, strict=True)
     timeout_seconds: int = Field(default=120, ge=5, le=600, strict=True)
     max_attempts: int = Field(default=2, ge=1, le=5, strict=True)
     max_input_chars: int = Field(default=24000, ge=1000, le=200000, strict=True)

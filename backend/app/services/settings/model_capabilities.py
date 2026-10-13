@@ -1,7 +1,7 @@
-"""模型能力只来自不可变 provider revision；不混入流程预算。"""
+"""连接与输入能力保留版本；模型容量及默认思考参数按调用热读取。"""
 
 from sqlalchemy import select
-from app.models import ModelProvider, ModelProviderRevision
+from app.models import ModelProvider, ModelProviderModel, ModelProviderRevision
 from app.utils.errors import BusinessError, ErrorCode
 
 CAPABILITY_FIELDS = (
@@ -14,6 +14,40 @@ CAPABILITY_FIELDS = (
     "thinking_levels",
     "default_thinking_level",
 )
+RUNTIME_FIELDS = (
+    "context_window", "max_output_tokens", "default_thinking_level",
+    "thinking_levels", "supports_reasoning",
+)
+
+
+def _runtime_statement(provider_id, model_name):
+    return select(ModelProviderModel).where(
+        ModelProviderModel.provider_id == provider_id,
+        ModelProviderModel.model_id == model_name,
+        ModelProviderModel.is_configured.is_(True),
+    ).execution_options(populate_existing=True)
+
+
+def _runtime_values(model):
+    if model is None:
+        raise BusinessError(ErrorCode.MODEL_NOT_CONFIGURED, "模型配置不可用，请在服务商连接中配置该模型")
+    return {key: getattr(model, key) for key in RUNTIME_FIELDS}
+
+
+def runtime_capabilities_sync(db, provider_id, model_name):
+    return _runtime_values(db.scalar(_runtime_statement(provider_id, model_name)))
+
+
+async def runtime_capabilities(db, provider_id, model_name):
+    return _runtime_values(await db.scalar(_runtime_statement(provider_id, model_name)))
+
+
+def model_request_parameters(parameters, capabilities):
+    """输出上限只有模型配置一个来源；旧流程预算与旧快照值不参与决策。"""
+    limit = capabilities.get("max_output_tokens")
+    if type(limit) is not int or limit < 1:
+        raise BusinessError(ErrorCode.MODEL_NOT_CONFIGURED, "请配置模型的真实最大输出 tokens")
+    return {**parameters, **{key: capabilities[key] for key in RUNTIME_FIELDS if key in capabilities}}
 
 
 def revision_capabilities(revision, model_name):
@@ -46,13 +80,5 @@ async def current_capabilities(db, binding):
     )
     if revision is None or revision.revoked_at is not None:
         raise BusinessError(ErrorCode.MODEL_NOT_CONFIGURED, "模型版本不可用或已吊销")
-    return revision_capabilities(revision, binding.model_name)
-
-
-def check_output_budget(parameters, capabilities):
-    limit = capabilities.get("max_output_tokens")
-    if isinstance(limit, int) and parameters["max_output_tokens"] > limit:
-        raise BusinessError(
-            ErrorCode.VALIDATION_ERROR,
-            "流程输出预算超过所选模型能力，请显式修改流程设置或选择兼容模型",
-        )
+    return {**revision_capabilities(revision, binding.model_name),
+            **await runtime_capabilities(db, binding.provider_id, binding.model_name)}

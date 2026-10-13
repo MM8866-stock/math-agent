@@ -25,7 +25,7 @@ async def test_dynamic_inheritance_tracks_current_vision_without_mutating_snapsh
     monkeypatch.setattr(recognition, "_active_binding", current)
     monkeypatch.setattr(recognition, "binding_images_ok", AsyncMock(return_value=True))
     monkeypatch.setattr(recognition, "current_policy", AsyncMock(return_value=SimpleNamespace(version=1, parameters={"max_output_tokens": 4096})))
-    monkeypatch.setattr(recognition, "current_capabilities", AsyncMock(return_value={"supports_images": True}))
+    monkeypatch.setattr(recognition, "current_capabilities", AsyncMock(return_value={"supports_images": True, "max_output_tokens": 4096, "context_window": 128000}))
     snapshots = []
     for purpose in RECOGNITION_REVIEW_PURPOSES:
         snapshot, reason = await recognition._resolve_binding(db, purpose, images=True)

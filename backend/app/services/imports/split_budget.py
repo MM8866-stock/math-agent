@@ -676,7 +676,6 @@ class _ProductionSplitDispatch:
         self.job_id, self.batch_id, self.window_hash = job_id, batch_id, window_hash
         self.config, self.limiter, self.permit = config, limiter, permit
         self.context, self.session_factory = context, session_factory
-        self.output_limit = config.limits.output_tokens
         self.deadline = deadline
         self._owns_limiter, self._closed, self._lost = owns_limiter, False, False
         self._started = time.monotonic()
@@ -743,7 +742,7 @@ class _ProductionSplitDispatch:
             call_context is not self.context
             or snapshot.to_stage_state() != self.config.llm_snapshot.to_stage_state()
             or not 0 < input_units <= self.config.limits.input_tokens
-            or not 0 < max_output_tokens <= self.output_limit
+            or type(max_output_tokens) is not int or max_output_tokens < 1
         ):
             raise _conflict()
         await self._refresh()

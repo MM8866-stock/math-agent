@@ -128,11 +128,11 @@ async def _freeze_binding(
             details={"binding_id": str(binding.id)},
         )
     from app.services.settings.process_policies import current_policy
-    from app.services.settings.model_capabilities import current_capabilities, check_output_budget
+    from app.services.settings.model_capabilities import current_capabilities, model_request_parameters
     policy = await current_policy(db, purpose)
     capabilities = await current_capabilities(db, binding)
     parameters = {**policy.parameters, "api_path": (binding.parameters or {}).get("api_path", "/chat/completions")}
-    check_output_budget(parameters, capabilities)
+    parameters = model_request_parameters(parameters, capabilities)
     return {
         "purpose": binding.purpose,
         "binding_id": str(binding.id),
@@ -211,6 +211,8 @@ async def _load_call(db, snapshot: dict) -> SplitModelCall:
         if not isinstance(frozen_parameters, dict) or not {"temperature", "top_p", "max_input_chars", "max_output_tokens", "timeout_seconds", "max_attempts", "api_path"}.issubset(frozen_parameters):
             raise MetadataRunFailure("metadata_model_unavailable", "流程参数快照不完整，请显式新建分析")
         parameters = frozen_parameters
+    from app.services.settings.model_capabilities import runtime_capabilities, model_request_parameters
+    parameters = model_request_parameters(parameters, await runtime_capabilities(db, provider.id, binding.model_name))
     return SplitModelCall(
         binding_id=binding.id,
         config_version=binding.config_version,
@@ -221,7 +223,7 @@ async def _load_call(db, snapshot: dict) -> SplitModelCall:
         model_name=binding.model_name,
         temperature=float(parameters.get("temperature", 0.0) or 0.0),
         top_p=float(parameters.get("top_p", 1.0) or 1.0),
-        max_output_tokens=int(parameters.get("max_output_tokens", 4096) or 4096),
+        max_output_tokens=parameters["max_output_tokens"],
         timeout_seconds=float(parameters.get("timeout_seconds", 120) or 120),
         max_attempts=int(parameters.get("max_attempts", 1) or 1),
         max_input_chars=int(parameters.get("max_input_chars", 24000) or 24000),
@@ -229,6 +231,8 @@ async def _load_call(db, snapshot: dict) -> SplitModelCall:
         api_path=str(parameters.get("api_path", "/chat/completions")),
         provider_id=provider.id,
         revision_id=revision.id,
+        context_window=parameters["context_window"],
+        default_thinking_level=parameters.get("default_thinking_level"),
     )
 
 

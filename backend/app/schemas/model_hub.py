@@ -157,7 +157,8 @@ class _LlmParametersBase(_StrictModelHubModel):
 
     schema_version: Literal[1] = 1
     temperature: StrictFloat = Field(default=0.1, ge=0, le=2)
-    max_tokens: StrictInt = Field(default=4096, ge=256, le=16_384)
+    # 旧绑定字段仅用于读取兼容；生产调用使用服务商模型当前 max_output_tokens。
+    max_tokens: StrictInt = Field(default=4096, ge=1, le=1_000_000)
     timeout_seconds: StrictInt = Field(default=30, ge=5, le=120)
     response_format: LlmJsonObjectResponseFormat = Field(
         default_factory=LlmJsonObjectResponseFormat

@@ -15,6 +15,7 @@ from app.models import (
     ModelBinding,
     ModelBindingStatus,
     ModelProvider,
+    ModelProviderModel,
     ModelProviderRevision,
     Paper,
 )
@@ -63,6 +64,8 @@ async def seed_chat(db):
         created_by=USER_ID,
     )
     db.add(revision)
+    db.add(ModelProviderModel(provider_id=provider.id, model_id="test-chat", display_name="test-chat", context_window=128000,
+                              max_output_tokens=32768, supports_images=True, supports_reasoning=True))
     await db.flush()
     binding = ModelBinding(
         purpose="question_split",
@@ -107,7 +110,7 @@ async def test_freeze_full_configuration_inherit_current_and_preview(
     )
     assert execution_summary(original)["complete"] is True
     assert original["split_binding"]["request_parameters"]["max_input_chars"] == 24000
-    assert original["split_binding"]["request_parameters"]["max_output_tokens"] == 4096
+    assert original["split_binding"]["request_parameters"]["max_output_tokens"] == 32768
     assert original["split_binding"]["model_capabilities"]["supports_images"] is True
     before = deepcopy(original)
     policy = await db_session.scalar(
@@ -210,7 +213,7 @@ async def test_inherited_binding_uses_requested_purpose_policy(db_session):
     assert layout["request_parameters"]["max_output_tokens"] == 32768
     assert text["request_parameters"]["max_input_chars"] == 24000
     assert compare["requested_purpose"] == "question_recognition_compare"
-    assert compare["request_parameters"]["max_output_tokens"] == 4096
+    assert compare["request_parameters"]["max_output_tokens"] == 32768
 
 
 @pytest.mark.asyncio
@@ -282,7 +285,7 @@ async def test_upload_then_explicit_reprocess_preserves_full_config(
 
 
 @pytest.mark.asyncio
-async def test_capabilities_follow_immutable_revision_and_explicit_budget(
+async def test_capacities_update_live_while_credentials_and_image_capability_keep_revision(
     db_session, monkeypatch
 ):
     from datetime import datetime, timezone
@@ -311,15 +314,19 @@ async def test_capabilities_follow_immutable_revision_and_explicit_budget(
     )
     db_session.add(newer)
     await db_session.flush()
-    with pytest.raises(BusinessError, match="流程输出预算超过所选模型能力"):
-        await _freeze_binding(db_session, "question_extract_text", images=False)
+    model = await db_session.scalar(select(ModelProviderModel).where(ModelProviderModel.provider_id == provider.id))
+    model.max_output_tokens = 1024
+    model.context_window = 500000
+    await db_session.flush()
+    latest = await _freeze_binding(db_session, "question_extract_text", images=False)
+    assert latest["request_parameters"]["max_output_tokens"] == 1024
     policy = await db_session.scalar(
         select(ProcessPolicy).where(
             ProcessPolicy.purpose == "question_extract_text",
             ProcessPolicy.is_current.is_(True),
         )
     )
-    assert policy.parameters["max_output_tokens"] == 4096
+    assert "max_output_tokens" not in policy.parameters
     monkeypatch.setattr(
         "app.services.imports.recognition._decrypt_text", lambda _: "local-placeholder"
     )
@@ -329,7 +336,8 @@ async def test_capabilities_follow_immutable_revision_and_explicit_budget(
     historical = await db_session.run_sync(
         lambda db: load_frozen_model(db, first, images=True)
     )
-    assert historical.max_output_tokens == 4096
+    assert historical.max_output_tokens == 1024
+    assert historical.context_window == 500000
     assert historical.revision_id == binding.provider_revision_id
     assert first["model_capabilities"]["supports_images"] is True
     binding.is_enabled = False

@@ -43,8 +43,10 @@ async def test_policy_read_partial_version_history_audit(db_session, http_client
     }
     assert [
         layout["parameters"][key]
-        for key in ("max_input_chars", "timeout_seconds", "max_output_tokens")
-    ] == [200000, 600, 32768]
+        for key in ("max_input_chars", "timeout_seconds")
+    ] == [200000, 600]
+    assert "max_output_tokens" not in layout["parameters"]
+    assert "max_output_tokens" not in layout["editable_fields"]
     assert "max_attempts" not in layout["editable_fields"]
     before_bindings = await db_session.scalar(
         select(func.count()).select_from(ModelBinding)
@@ -150,8 +152,9 @@ def test_migration_seed_each_purpose_and_effective_reasoning():
     }
     for purpose in CHAT_CHANNEL_PURPOSES:
         defaults, source = module.seed_values(purpose, {})
-        assert defaults == parameter_defaults(purpose)
-        assert validate_parameters(purpose, defaults) == defaults
+        policy_defaults = {key: value for key, value in defaults.items() if key != "max_output_tokens"}
+        assert policy_defaults == parameter_defaults(purpose)
+        assert validate_parameters(purpose, policy_defaults) == policy_defaults
         values, source = module.seed_values(purpose, {purpose: old})
         if purpose == "question_layout":
             assert [
@@ -224,5 +227,5 @@ def test_migration_follows_historical_disabled_fallback_without_bypassing_review
     )
     for blocked in (disabled, {**disabled, "is_enabled": True, "available": False}):
         values, source = module.seed_values(purpose, {**rows, purpose: blocked})
-        assert values == parameter_defaults(purpose)
+        assert {key: value for key, value in values.items() if key != "max_output_tokens"} == parameter_defaults(purpose)
         assert source == "purpose-default:no-effective-binding"

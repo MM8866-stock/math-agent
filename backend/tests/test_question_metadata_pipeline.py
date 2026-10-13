@@ -22,6 +22,7 @@ from app.models import (
     MetadataCallReservation,
     ModelBinding,
     ModelProvider,
+    ModelProviderModel,
     ModelProviderRevision,
     QuestionMetadataRun,
 )
@@ -132,6 +133,7 @@ async def _prepare(db, monkeypatch, *, purpose="metadata_analyze"):
             updated_by=OPERATOR.user_id,
         )
         db.add(bindings[binding_purpose])
+        db.add(ModelProviderModel(provider_id=provider.id, model_id=model_name, display_name=model_name, max_output_tokens=2048))
     await db.flush()
     return bindings[purpose]
 

@@ -106,6 +106,7 @@ class ProcessPolicyServiceTest {
         service.patch(PURPOSE, Map.of("version", 4, "parameters", Map.of("timeout_seconds", 500)));
     assertEquals(5, dto.version());
     var expected = new LinkedHashMap<>(values(PURPOSE));
+    expected.remove("max_output_tokens");
     expected.put("timeout_seconds", 500);
     assertEquals(expected, dto.parameters());
     assertEquals(values(PURPOSE), row(PURPOSE).parameters());
@@ -203,10 +204,10 @@ class ProcessPolicyServiceTest {
                   "version",
                   4,
                   "parameters",
-                  Map.of("max_input_chars", 1000, "timeout_seconds", 5, "max_output_tokens", 256)));
+                  Map.of("max_input_chars", 1000, "timeout_seconds", 5)));
       assertEquals(1000, dto.parameters().get("max_input_chars"));
       assertEquals(5, dto.parameters().get("timeout_seconds"));
-      assertEquals(256, dto.parameters().get("max_output_tokens"));
+      assertFalse(dto.parameters().containsKey("max_output_tokens"));
       verify(queries).lockScope(6_210_040_000L + index);
     }
   }
@@ -264,8 +265,7 @@ class ProcessPolicyServiceTest {
     when(queries.current(PURPOSE)).thenReturn(row(PURPOSE));
     when(queries.currentRows()).thenReturn(PURPOSES.stream().sorted().map(this::row).toList());
     var dto = service.get(PURPOSE);
-    assertEquals(
-        List.of("max_output_tokens", "timeout_seconds", "max_input_chars"), dto.editableFields());
+    assertEquals(List.of("timeout_seconds", "max_input_chars"), dto.editableFields());
     assertEquals(1, dto.fixedParameters().get("max_attempts"));
     assertEquals(9, service.list().size());
     verify(queries).current(PURPOSE);

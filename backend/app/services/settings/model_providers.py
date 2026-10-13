@@ -21,6 +21,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import Identity
+from app.database import SyncSessionLocal
 from app.clients.embedding_constants import (
     EMBEDDING_DIMENSION,
     QUESTION_EMBEDDING_PURPOSE,
@@ -658,6 +659,21 @@ def _chat_payload(
         payload["response_format"] = {"type": "json_object"}
     return payload
 
+def _apply_thinking_level(payload, api_style, level):
+    """按连接协议发送模型默认思考级别；不在流程层另设覆盖值。"""
+    if not level or level == "off":
+        return
+    if api_style == "responses":
+        payload["reasoning"] = {"effort": level}
+    elif api_style == "anthropic_messages":
+        payload["thinking"] = {"type": "adaptive"}
+        payload["output_config"] = {"effort": {"minimal": "low", "xhigh": "high"}.get(level, level)}
+    elif api_style == "google_generative_ai":
+        payload["generationConfig"]["thinkingConfig"] = {"thinkingLevel": level}
+    else:
+        payload["reasoning_effort"] = level
+
+
 def _multimodal_chat_payload(
     api_style: str,
     model: str,
@@ -828,11 +844,19 @@ class ModelProviderHttpGateway:
         transport: httpx.AsyncBaseTransport | None = None,
         total_timeout: float = _TOTAL_REQUEST_TIMEOUT_SECONDS,
         max_response_bytes: int = _MAX_RESPONSE_BYTES,
+        runtime_session_factory=None,
     ) -> None:
         self.resolver = resolver or SystemProviderResolver()
         self._transport = transport
         self._total_timeout = total_timeout
         self._max_response_bytes = max_response_bytes
+        self._runtime_session_factory = runtime_session_factory or SyncSessionLocal
+
+    def _runtime_parameters(self, provider_id, model):
+        from app.services.settings.model_capabilities import runtime_capabilities_sync
+        # Celery 的同步任务会反复创建事件循环；使用短同步会话避免跨循环复用 asyncpg 连接。
+        with self._runtime_session_factory() as session:
+            return runtime_capabilities_sync(session, provider_id, model)
 
     async def resolve_target(self, api_url: str) -> ResolvedProviderTarget:
         """解析提供方地址，DNS 超时抛校验错误。"""
@@ -1099,6 +1123,7 @@ class ModelProviderHttpGateway:
         timeout_seconds: float,
         api_style: str = "chat_completions",
         custom_headers: dict[str, str] | None = None,
+        default_thinking_level: str | None = None,
     ) -> object:
         transport = self._transport or PinnedAsyncHTTPTransport(target)
         request_path = api_path if api_path != "/chat/completions" else _chat_path(api_style, model, api_key)
@@ -1111,6 +1136,9 @@ class ModelProviderHttpGateway:
             max_output_tokens,
             response_format,
         )
+        _apply_thinking_level(payload, api_style, default_thinking_level)
+        # 响应完整性保护随模型输出容量增长，不能用固定 1 MB 截短大输出模型。
+        max_response_bytes = max(self._max_response_bytes, max_output_tokens * 32)
         async with httpx.AsyncClient(
             transport=transport,
             timeout=httpx.Timeout(
@@ -1132,13 +1160,13 @@ class ModelProviderHttpGateway:
                     raise ValueError("redirect_not_allowed")
                 response.raise_for_status()
                 content_length = response.headers.get("Content-Length")
-                if content_length is not None and int(content_length) > self._max_response_bytes:
+                if content_length is not None and int(content_length) > max_response_bytes:
                     raise ValueError("response_too_large")
                 chunks: list[bytes] = []
                 size = 0
                 async for chunk in response.aiter_bytes():
                     size += len(chunk)
-                    if size > self._max_response_bytes:
+                    if size > max_response_bytes:
                         raise ValueError("response_too_large")
                     chunks.append(chunk)
         result = json.loads(b"".join(chunks))
@@ -1160,6 +1188,7 @@ class ModelProviderHttpGateway:
         api_style: str = "chat_completions",
         custom_headers: dict[str, str] | None = None,
         usage: ChatUsageContext | None = None,
+        default_thinking_level: str | None = None,
     ) -> object:
         """调用对话补全接口并规范化返回内容。
 
@@ -1172,6 +1201,14 @@ class ModelProviderHttpGateway:
         status = "succeeded"
         try:
             deadline = asyncio.get_running_loop().time() + timeout_seconds
+            if usage is not None and usage.provider_id is not None:
+                # 每次真实尝试使用独立短会话，避免长任务缓存或旧快照覆盖热更新。
+                runtime = await asyncio.wait_for(
+                    asyncio.to_thread(self._runtime_parameters, usage.provider_id, model),
+                    timeout=timeout_seconds,
+                )
+                max_output_tokens = runtime["max_output_tokens"]
+                default_thinking_level = runtime["default_thinking_level"]
             remaining = deadline - asyncio.get_running_loop().time()
             if remaining <= 0:
                 raise TimeoutError
@@ -1196,6 +1233,7 @@ class ModelProviderHttpGateway:
                     timeout_seconds=remaining,
                     api_style=api_style,
                     custom_headers=custom_headers,
+                    default_thinking_level=default_thinking_level,
                 ),
                 timeout=remaining,
             )

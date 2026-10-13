@@ -60,7 +60,7 @@ def _gateway(handler) -> object:
     from app.services.settings.model_providers import ModelProviderHttpGateway
 
     return ModelProviderHttpGateway(
-        resolver=LocalResolver(), transport=httpx.MockTransport(handler)
+        resolver=LocalResolver(), transport=httpx.MockTransport(handler), runtime_session_factory=usage_accounting.SyncSessionLocal
     )
 
 
@@ -186,7 +186,9 @@ async def test_metadata_usage_row_and_task_detail_join(
     run = await start_run(db_session, question, key="usage-detail")
     await db_session.commit()
 
-    provider_id = uuid.uuid4()
+    provider = await _seed_chat_provider(db_session)
+    provider_id = provider.id
+    await db_session.commit()
     binding_id = uuid.uuid4()
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -201,6 +203,7 @@ async def test_metadata_usage_row_and_task_detail_join(
     gateway = _gateway(handler)
     await _chat(
         gateway,
+        model=CHAT_MODEL,
         usage=ChatUsageContext(
             purpose=METADATA_ANALYZE_PURPOSE,
             provider_id=provider_id,

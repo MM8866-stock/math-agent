@@ -919,6 +919,11 @@ def _admitted_snapshot_target(
                 ErrorCode.CONFIG_UNAVAILABLE,
                 "LLM provider credential is unavailable",
             )
+        from app.services.settings.model_capabilities import runtime_capabilities_sync
+        runtime = runtime_capabilities_sync(db, provider.id, model_name)
+        parameters = {**parameters, "max_tokens": runtime["max_output_tokens"],
+                      "context_window": runtime["context_window"],
+                      "default_thinking_level": runtime["default_thinking_level"]}
         return LlmExecutionTarget(
             provider_id=provider.id,
             provider_version=provider.version,

@@ -94,6 +94,8 @@ class SplitModelCall:
     # 用量统计用：写入时把这次调用的服务商与版本记在明细里。
     provider_id: uuid.UUID | None = None
     revision_id: uuid.UUID | None = None
+    context_window: int | None = None
+    default_thinking_level: str | None = None
 
     def __repr__(self) -> str:
         return (
@@ -176,10 +178,10 @@ def load_active_split_model(db: Session) -> SplitModelCall:
     if not api_key.strip():
         raise _unavailable("切题模型凭证不可用")
     from app.services.settings.process_policies import current_policy_sync
-    from app.services.settings.model_capabilities import revision_capabilities, check_output_budget
+    from app.services.settings.model_capabilities import runtime_capabilities_sync, model_request_parameters
     policy = current_policy_sync(db, QUESTION_SPLIT_PURPOSE)
     parameters = {**policy.parameters, "api_path": (binding.parameters or {}).get("api_path", "/chat/completions")}
-    check_output_budget(parameters, revision_capabilities(revision, binding.model_name))
+    parameters = model_request_parameters(parameters, runtime_capabilities_sync(db, provider.id, binding.model_name))
     output_tokens = parameters["max_output_tokens"]
     return SplitModelCall(
         binding_id=binding.id,
@@ -203,6 +205,8 @@ def load_active_split_model(db: Session) -> SplitModelCall:
         api_path=_api_path(parameters.get("api_path")),
         provider_id=provider.id,
         revision_id=revision.id,
+        context_window=parameters["context_window"],
+        default_thinking_level=parameters.get("default_thinking_level"),
     )
 
 

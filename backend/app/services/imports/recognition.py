@@ -31,7 +31,10 @@ from app.services.imports.limits import MAX_LAYOUT_INPUT_CHARS
 from app.services.imports.mineru_snapshot import mineru_config_snapshot
 from app.services.imports.pdf_admission import pdf_upload_limits
 from app.services.imports.llm_question_split import SplitModelCall, _decrypt_headers, _decrypt_text
-from app.services.settings.model_capabilities import current_capabilities, revision_capabilities, check_output_budget
+from app.services.settings.model_capabilities import (
+    current_capabilities, revision_capabilities, runtime_capabilities_sync,
+    model_request_parameters,
+)
 from app.services.settings.process_policies import current_policy
 from app.utils.errors import BusinessError, ErrorCode
 
@@ -400,7 +403,7 @@ def load_frozen_model(db, snapshot: object, *, images: bool) -> SplitModelCall:
     parameters = binding.parameters if isinstance(binding.parameters, dict) else {}
     if isinstance(snapshot.get("request_parameters"), dict):
         parameters = snapshot["request_parameters"]
-    # Capability and credentials must come from the same recorded revision.
+    # 凭证与图像能力保持任务版本；容量与默认思考级别使用该模型当前配置。
     provider = db.get(ModelProvider, binding.provider_id)
     if provider is None or not provider.is_enabled:
         raise BusinessError(ErrorCode.MODEL_NOT_CONFIGURED, "冻结的模型服务商已停用")
@@ -415,9 +418,8 @@ def load_frozen_model(db, snapshot: object, *, images: bool) -> SplitModelCall:
     capabilities = revision_capabilities(revision, binding.model_name)
     if images and capabilities.get("supports_images") is not True:
         raise BusinessError(ErrorCode.MODEL_NOT_CONFIGURED, "冻结的模型版本未记录图片能力")
+    parameters = model_request_parameters(parameters, runtime_capabilities_sync(db, provider.id, binding.model_name))
     modern = snapshot.get("process_policy_version") is not None
-    if modern:
-        check_output_budget(parameters, capabilities)
     return SplitModelCall(
         binding_id=binding.id,
         config_version=binding.config_version,
@@ -428,7 +430,7 @@ def load_frozen_model(db, snapshot: object, *, images: bool) -> SplitModelCall:
         model_name=binding.model_name,
         temperature=float(parameters.get("temperature", 0)) if modern else 0,
         top_p=float(parameters.get("top_p", 1)) if modern else 1,
-        max_output_tokens=32768 if not modern and parameters.get("supports_reasoning") is True else _output_tokens(parameters),
+        max_output_tokens=parameters["max_output_tokens"],
         timeout_seconds=float(parameters.get("timeout_seconds") or 120),
         max_attempts=int(parameters.get("max_attempts", 1)) if modern else 1,
         max_input_chars=_binding_input_limit(parameters, dedicated_layout=binding.purpose == LAYOUT_PURPOSE, frozen=True),
@@ -436,6 +438,8 @@ def load_frozen_model(db, snapshot: object, *, images: bool) -> SplitModelCall:
         api_path=str(parameters.get("api_path") or "/chat/completions"),
         provider_id=provider.id,
         revision_id=revision.id,
+        context_window=parameters["context_window"],
+        default_thinking_level=parameters.get("default_thinking_level"),
     )
 
 
@@ -445,7 +449,7 @@ def _output_tokens(parameters: dict) -> int:
         value = int(parameters.get("max_output_tokens") or 4096)
     except (TypeError, ValueError):
         return 4096
-    return max(256, min(value, 32768))
+    return max(1, value)
 
 
 async def _freeze_binding(db: AsyncSession, purpose: str, *, images: bool) -> dict[str, object]:
@@ -754,7 +758,7 @@ async def _resolve_binding(db, purpose, *, images):
         binding = await db.get(ModelBinding, uuid.UUID(snapshot["binding_id"]))
         capabilities = await current_capabilities(db, binding)
         parameters = {**policy.parameters, "api_path": snapshot["request_parameters"].get("api_path", "/chat/completions")}
-        check_output_budget(parameters, capabilities)
+        parameters = model_request_parameters(parameters, capabilities)
     except BusinessError as exc:
         if exc.code not in {ErrorCode.VALIDATION_ERROR, ErrorCode.MODEL_NOT_CONFIGURED, ErrorCode.CONFIG_UNAVAILABLE}:
             raise

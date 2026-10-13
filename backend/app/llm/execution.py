@@ -60,7 +60,6 @@ MAX_LLM_ATTEMPTS = 3
 DEFAULT_LLM_DEADLINE_SECONDS = 30.0
 MAX_LLM_INPUT_UNITS = 8_192
 MAX_DIAGNOSTIC_OUTPUT_TOKENS = 2_048
-_MAX_MANAGED_OUTPUT_TOKENS = 16_384
 _CHAT_OPERATION = "chat"
 _DIAGNOSTIC_LLM_OPERATION = "llm_playground"
 
@@ -630,7 +629,7 @@ def _request_payload(
         or not 0 <= float(temperature) <= 2
         or isinstance(max_tokens, bool)
         or not isinstance(max_tokens, int)
-        or not 1 <= max_tokens <= _MAX_MANAGED_OUTPUT_TOKENS
+        or max_tokens < 1
         or isinstance(timeout_seconds, bool)
         or not isinstance(timeout_seconds, int)
         or timeout_seconds < 1
@@ -641,13 +640,17 @@ def _request_payload(
             "Frozen LLM parameters are invalid",
         )
     effective_max_tokens = min(max_tokens, MAX_DIAGNOSTIC_OUTPUT_TOKENS) if diagnostic else max_tokens
-    return {
+    payload = {
         "model": target.model,
         "messages": messages,
         "temperature": float(temperature),
         "max_tokens": effective_max_tokens,
         "response_format": {"type": "json_object"},
-    }, timeout_seconds
+    }
+    level = parameters.get("default_thinking_level")
+    if level and level != "off":
+        payload["reasoning_effort"] = level
+    return payload, timeout_seconds
 
 
 def _prompt_metrics(
@@ -1057,14 +1060,6 @@ class LlmExecutor:
                 validated_messages,
                 diagnostic=call_context.diagnostic,
             )
-            if call_context.budget_scope == "production_split":
-                output_limit = getattr(diagnostic_dispatch, "output_limit", None)
-                if type(output_limit) is not int or not 0 < output_limit <= 4096:
-                    raise BusinessError(
-                        ErrorCode.SPLIT_DEPENDENCY_UNAVAILABLE,
-                        "Production output budget is unavailable",
-                    )
-                payload["max_tokens"] = min(payload["max_tokens"], output_limit)
             circuit_key = CircuitKey(
                 str(target.provider_revision_id),
                 _CHAT_OPERATION,

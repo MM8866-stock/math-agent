@@ -302,7 +302,7 @@ async def _bounded_body(response: httpx.Response, limit: int) -> bytes:
     try:
         async for chunk in response.aiter_raw():
             wire_size += len(chunk)
-            if wire_size > _MAX_RESPONSE_BYTES:
+            if wire_size > limit:
                 raise ValueError("response_too_large")
             decoded = decoder.decompress(chunk, limit - size + 1) if decoder else chunk
             size += len(decoded)
@@ -504,7 +504,10 @@ class ProviderGateway:
                                 response.headers.get("retry-after")
                             ),
                         )
-                    content = await _bounded_body(response, self._max_response_bytes)
+                    request_payload = json.loads(body) if operation == "chat" and body else {}
+                    output_tokens = request_payload.get("max_tokens", 0)
+                    response_limit = max(self._max_response_bytes, output_tokens * 32) if type(output_tokens) is int else self._max_response_bytes
+                    content = await _bounded_body(response, response_limit)
                     try:
                         parsed = json.loads(content)
                     except (ValueError, UnicodeDecodeError):
