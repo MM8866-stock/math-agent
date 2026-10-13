@@ -83,6 +83,27 @@ async def test_saved_runtime_updates_old_task_without_rebinding_or_changing_pric
 
 
 @pytest.mark.asyncio
+async def test_frozen_snapshot_request_parameters_stay_fingerprintable(db_session):
+    """冻结的请求参数带列表型模型能力时，识别输入指纹仍可计算。
+
+    回归：容量与思考级别改为热读取后，快照会带 ``thinking_levels`` 列表；识别输入
+    指纹只接受标量时会在提取阶段抛“精识别输入无效”，任务卡在 running 反复重试。
+    """
+
+    from app.services.imports.question_source_bundle import _public_binding
+
+    provider, _binding, _model = await setup_model(db_session)
+    await save_runtime(db_session, provider, context_window=500000, max_output_tokens=128000,
+        supports_reasoning=True, thinking_levels=["high"], default_thinking_level="high")
+    snapshot = await _freeze_binding(db_session, "question_split", images=True)
+    assert snapshot["request_parameters"]["thinking_levels"] == ["high"]
+    assert snapshot["request_parameters"]["max_output_tokens"] == 128000
+    public = _public_binding(snapshot)["request_parameters"]
+    assert public["thinking_levels"] == ["high"]
+    assert public["context_window"] == 500000
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("style,output_key", [("chat_completions", "max_tokens"), ("responses", "max_output_tokens"), ("anthropic_messages", "max_tokens"), ("google_generative_ai", "maxOutputTokens")])
 async def test_every_real_request_uses_latest_model_limit_and_thinking(db_session, runtime_sessions, style, output_key, monkeypatch):
     provider, binding, _ = await setup_model(db_session)

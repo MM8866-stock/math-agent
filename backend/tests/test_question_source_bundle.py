@@ -220,6 +220,72 @@ def test_confirm_roundtrip_survives_success_and_does_not_commit(stored):
     assert bundles.bundle_input_fingerprint(loaded, {**_stage_inputs(), "source_edition": None}) == fingerprint
 
 
+def test_fingerprint_accepts_list_valued_frozen_request_parameters(stored):
+    """冻结请求参数带列表型模型能力时指纹仍可计算，且列表变化会改变指纹。
+
+    回归：模型容量与思考级别改为热读取后，冻结的 request_parameters 会带
+    ``thinking_levels`` 列表，旧实现只接受标量，导致提取阶段报“精识别输入无效”。
+    """
+
+    db, _root = stored
+    job = _job(ImportJobStatus.succeeded)
+    pngs = [_solid_png(180), _solid_png(40)]
+    _prepare(db, job, _page_pdf(), pngs)
+    draft = _stored_draft(db, job, pngs)
+    bundles.confirm_question_source_bundles(
+        db, job, [draft], confirmed_by="teacher-1", confirmed_at=CONFIRMED_AT
+    )
+    loaded = bundles.load_confirmed_bundle(db, job, "q0001", expected_hash=draft["bundle_hash"])
+
+    def with_parameters(**parameters):
+        inputs = _stage_inputs()
+        inputs["extract_binding"] = {
+            **inputs["extract_binding"],
+            "request_parameters": parameters,
+        }
+        return inputs
+
+    fingerprint = bundles.bundle_input_fingerprint(
+        loaded,
+        with_parameters(thinking_levels=["high"], context_window=1000000, supports_reasoning=True),
+    )
+    assert fingerprint
+    assert bundles.bundle_input_fingerprint(
+        loaded,
+        with_parameters(thinking_levels=["max"], context_window=1000000, supports_reasoning=True),
+    ) != fingerprint
+    assert bundles.bundle_input_fingerprint(
+        loaded,
+        with_parameters(thinking_levels=["high"], context_window=500000, supports_reasoning=True),
+    ) != fingerprint
+    assert bundles.bundle_input_fingerprint(
+        loaded,
+        with_parameters(thinking_levels=["high"], context_window=1000000, supports_reasoning=True),
+    ) == fingerprint
+
+
+def test_fingerprint_rejects_unhashable_request_parameters(stored):
+    """指纹只接受标量与标量列表；嵌套结构或超长列表必须显式拒绝。"""
+
+    db, _root = stored
+    job = _job(ImportJobStatus.succeeded)
+    pngs = [_solid_png(180)]
+    _prepare(db, job, _page_pdf(), pngs)
+    draft = _stored_draft(db, job, pngs)
+    bundles.confirm_question_source_bundles(
+        db, job, [draft], confirmed_by="teacher-1", confirmed_at=CONFIRMED_AT
+    )
+    loaded = bundles.load_confirmed_bundle(db, job, "q0001", expected_hash=draft["bundle_hash"])
+    inputs = _stage_inputs()
+    for value in ({"nested": 1}, [{"nested": 1}], ["x"] * 21):
+        inputs["extract_binding"] = {
+            **inputs["extract_binding"],
+            "request_parameters": {"thinking_levels": value},
+        }
+        with pytest.raises(BusinessError, match="精识别输入无效"):
+            bundles.bundle_input_fingerprint(loaded, inputs)
+
+
 def test_reopen_preserves_bytes_and_later_confirm_keeps_history(stored):
     """确认重开保留字节，后续确认保留历史且不提交事务。"""
     db, root = stored

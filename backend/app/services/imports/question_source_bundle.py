@@ -1210,7 +1210,7 @@ def _public_binding(value: object):
         if key == "request_parameters":
             public[key] = _public_parameters(value[key])
         else:
-            public[key] = _fingerprint_scalar(value[key])
+            public[key] = _fingerprint_value(value[key])
     return public
 
 
@@ -1229,7 +1229,7 @@ def _public_parameters(value: object) -> dict:
     for key, item in value.items():
         if not isinstance(key, str) or _secret_key(key) or key in _IGNORED_FINGERPRINT_KEYS:
             continue
-        cleaned[key] = _fingerprint_scalar(item)
+        cleaned[key] = _fingerprint_value(item)
     return cleaned
 
 
@@ -1248,7 +1248,20 @@ def _optional_text(value: object):
     return value
 
 
-def _fingerprint_scalar(value: object):
+_FINGERPRINT_MAX_ITEMS = 20
+
+
+def _fingerprint_value(value: object):
+    """冻结输入里的可哈希值：标量与标量列表原样保留，其余类型拒绝。
+
+    模型能力会以列表形式进入冻结请求参数（如 ``thinking_levels``）；这些值同样
+    影响识别结果，必须参与指纹，不能因为不是标量就跳过。
+    """
+
+    if isinstance(value, list):
+        if len(value) > _FINGERPRINT_MAX_ITEMS:
+            raise BusinessError(ErrorCode.VALIDATION_ERROR, "精识别输入无效")
+        return [_fingerprint_value(item) for item in value]
     if value is None or isinstance(value, bool):
         return value
     if isinstance(value, int) and not isinstance(value, bool):
