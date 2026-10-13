@@ -67,6 +67,23 @@ def _mapping(value):
     return value if isinstance(value, dict) else {}
 
 
+def _mineru_layout_record_complete(layout) -> bool:
+    """MinerU 布局快照的字段是否齐全（含历史协议快照）；不代表仍可执行。"""
+
+    from app.services.imports.layout_config import mineru_layout_config
+
+    template = mineru_layout_config()
+    budgets = layout.get("budgets") if isinstance(layout, dict) else None
+    required = set(template) - {"label_schema_version", "budgets"}
+    return isinstance(budgets, dict) and required <= set(layout) and set(template["budgets"]) <= set(budgets)
+
+
+def _locating_retired_reason(inputs):
+    from app.services.imports.recognition import locating_execution_error
+
+    return locating_execution_error(inputs)
+
+
 def snapshot_bindings(inputs):
     for key in MODEL_KEYS:
         if isinstance(inputs.get(key), dict):
@@ -119,14 +136,12 @@ def incomplete_reason(inputs):
     except (ValidationError, TypeError, InvalidOperation):
         return "原任务审核策略无效，请显式选择当前配置"
     if pipeline in {"region-v1", "mineru-region-v1"}:
-        from app.services.imports.layout_config import (
-            new_layout_config,
-            supported_mineru_layout_config,
-        )
+        from app.services.imports.layout_config import new_layout_config
 
         layout = inputs["layout_config"]
         if pipeline == "mineru-region-v1":
-            if not supported_mineru_layout_config(layout):
+            # 只判断记录是否完整；能否继续执行定位由 locating_execution_error 单独判定。
+            if not _mineru_layout_record_complete(layout):
                 return "原任务布局或阶段预算不完整，请显式选择当前配置"
         elif (
             not set(new_layout_config()).issubset(layout)
@@ -324,6 +339,10 @@ def execution_summary(inputs):
             _mapping(_mapping(inputs.get("layout_config")).get("budgets")).get(field),
         )
     warnings = [reason] if reason else []
+    # 记录完整与可执行是两件事：历史定位协议照常展示记录值，另提示已不能再执行定位。
+    retired = _locating_retired_reason(inputs)
+    if retired and retired not in warnings:
+        warnings.append(retired)
     review = inputs.get("review_policy_snapshot")
     if isinstance(review, dict):
         for key, value in (
@@ -346,6 +365,11 @@ async def inherit_config(db, inputs, target_pipeline, *, requested_pipeline=None
     reason = incomplete_reason(inputs)
     if reason:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, reason)
+    # 区域流水线的重新处理必然重新定位：继承已退役定位协议的快照在预览、建任务和排队前拒绝，
+    # 不刷新历史协议，也不把它当成可继承的 v4 配置。
+    retired = _locating_retired_reason(inputs)
+    if retired:
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, retired)
     if inputs.get("pipeline_version") != target_pipeline:
         raise BusinessError(
             ErrorCode.VALIDATION_ERROR, "目标流水线与原配置不兼容，请显式选择 current"

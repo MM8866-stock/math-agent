@@ -820,14 +820,29 @@ def _leaf(block_id, rect, text, kind="text"):
 
 
 def _labels(*rows, questions, shared):
+    """把逐块归属聚成 v4 分组 payload（题目/材料按角色分组，排除与未解决逐块列出）。"""
+    groups: dict[tuple, dict[str, list[str]]] = {}
+    excluded: list[dict] = []
+    unresolved: list[dict] = []
+    for block_id, owner, key, role, reason in rows:
+        if owner in {"question", "shared_material"}:
+            kind = "question" if owner == "question" else "material"
+            groups.setdefault((kind, key), {}).setdefault(role, []).append(block_id)
+            continue
+        entry = {"block_id": block_id, "role": role, **({"reason": reason} if reason else {})}
+        (excluded if owner == "excluded" else unresolved).append(entry)
     return {
-        "schema_version": "question-block-labels-v3",
-        "questions": questions,
-        "shared_materials": shared,
-        "blocks": [
-            {"block_id": block_id, "owner_type": owner, "owner_key": key, "role": role, **({"reason": reason} if reason else {})}
-            for block_id, owner, key, role, reason in rows
+        "schema_version": "question-block-labels-v4",
+        "questions": [
+            {**question, "blocks": groups.get(("question", question["question_key"]), {})}
+            for question in questions
         ],
+        "shared_materials": [
+            {**item, "blocks": groups.get(("material", item["material_key"]), {})}
+            for item in shared
+        ],
+        "excluded": excluded,
+        "unresolved": unresolved,
     }
 
 

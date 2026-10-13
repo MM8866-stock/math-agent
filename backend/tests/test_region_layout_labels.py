@@ -1,4 +1,7 @@
-"""question-block-labels-v3 / v4 与 question-regions-v2 的纯校验。"""
+"""question-block-labels-v4 分组线协议、公共逐块校验核心与 question-regions-v2 的纯校验。
+
+旧逐块 v3 线协议已退役：本文件只按 v4 提交标签，另外覆盖「旧协议响应一律拒绝」。
+"""
 
 from copy import deepcopy
 import json
@@ -7,16 +10,14 @@ import pytest
 
 from app.services.imports.layout_evidence import recompute_effective_regions
 from app.services.imports.layout_labels import (
-    LABEL_SCHEMA_VERSION,
     LABEL_SCHEMA_VERSION_V4,
-    V3_INSTRUCTION,
     V4_INSTRUCTION,
     manifest_from_block_labels,
-    validate_block_labels,
+    validate_label_assignments,
 )
 from app.services.imports.limits import MAX_LAYOUT_BLOCKS
 from app.services.imports.question_regions import RegionManifestError, parse_region_manifest
-from app.services.imports.stages.layout import _loads_object, _v3_blocks_payload
+from app.services.imports.stages.layout import _label_blocks_payload, _loads_object
 from app.services.imports.stages.prepare_pdf import ImportStageError
 
 
@@ -30,47 +31,34 @@ def leaf(block_id, rect, text="Q1", kind="text", page=1):
 
 
 def labels_for(*rows, questions=None, shared=None):
-    """按行元组构造 v3 标签输入，可指定题目列表与共享材料声明。"""
-    return {
-        "schema_version": "question-block-labels-v3",
-        "questions": questions or [{"question_key": "q0001", "question_no": "1", "section_key": "s1"}],
-        "shared_materials": shared or [],
-        "blocks": [
-            {"block_id": block_id, "owner_type": owner, "owner_key": key, "role": role, **({"reason": reason} if reason else {})}
-            for block_id, owner, key, role, reason in rows
-        ],
-    }
+    """按行元组构造 v4 分组标签输入，可指定题目列表与共享材料声明。
 
-
-def v4_from_v3(payload: dict) -> dict:
-    """把逐块 v3 输入聚成等价 v4 分组输入，只用于构造对照样本。"""
-
-    def grouped(owner_type: str, owner_key: str) -> dict:
-        groups: dict[str, list[str]] = {}
-        for row in payload["blocks"]:
-            if row["owner_type"] == owner_type and row["owner_key"] == owner_key:
-                groups.setdefault(row["role"], []).append(row["block_id"])
-        return groups
-
-    def entries(owner_type: str) -> list[dict]:
-        return [
-            {"block_id": row["block_id"], "role": row["role"], **({"reason": row["reason"]} if row.get("reason") else {})}
-            for row in payload["blocks"]
-            if row["owner_type"] == owner_type
-        ]
-
+    行元组为 (block_id, owner_type, owner_key, role, reason)：题目/材料按角色分组，
+    排除与未解决块按 v4 的逐块条目表达。
+    """
+    groups: dict[tuple, dict[str, list[str]]] = {}
+    excluded: list[dict] = []
+    unresolved: list[dict] = []
+    for block_id, owner, key, role, reason in rows:
+        if owner in {"question", "shared_material"}:
+            kind = "question" if owner == "question" else "material"
+            groups.setdefault((kind, key), {}).setdefault(role, []).append(block_id)
+            continue
+        entry = {"block_id": block_id, "role": role, **({"reason": reason} if reason else {})}
+        (excluded if owner == "excluded" else unresolved).append(entry)
+    question_rows = questions or [{"question_key": "q0001", "question_no": "1", "section_key": "s1"}]
     return {
         "schema_version": LABEL_SCHEMA_VERSION_V4,
         "questions": [
-            {**question, "blocks": grouped("question", question["question_key"])}
-            for question in payload["questions"]
+            {**question, "blocks": groups.get(("question", question["question_key"]), {})}
+            for question in question_rows
         ],
         "shared_materials": [
-            {**item, "blocks": grouped("shared_material", item["material_key"])}
-            for item in payload["shared_materials"]
+            {**item, "blocks": groups.get(("material", item["material_key"]), {})}
+            for item in (shared or [])
         ],
-        "excluded": entries("excluded"),
-        "unresolved": entries("unresolved"),
+        "excluded": excluded,
+        "unresolved": unresolved,
     }
 
 
@@ -98,25 +86,35 @@ def v4_sample() -> tuple[list[dict], dict]:
         ],
         shared=[{"material_key": "m0001"}],
     )
-    return blocks, v4_from_v3(payload)
+    return blocks, payload
 
 
-def test_v3_rejects_coordinates_paths_and_incomplete_coverage():
-    """验证 v3 标签不接受坐标与路径字段，块覆盖不完整时判定无效。"""
+def test_public_core_validates_explicit_rows_without_a_wire_protocol():
+    """公共校验核心直接吃逐块行：覆盖、未知/重复块、非法角色与理由都 fail-closed。"""
     blocks = [leaf("a", [60, 100, 700, 160]), leaf("b", [60, 180, 700, 240], "body")]
-    payload = labels_for(("a", "question", "q0001", "question_start", None), ("b", "question", "q0001", "question_body", None))
-    assert validate_block_labels(payload, blocks)[3] is None
-    payload["blocks"][0]["rect"] = [0, 0, 10, 10]
-    _labels, _questions, _shared, error = validate_block_labels(payload, blocks)
-    assert error
-    payload["blocks"][0].pop("rect")
-    payload["blocks"][0]["image_path"] = "../secret.png"
-    assert validate_block_labels(payload, blocks)[3]
-    payload["blocks"][0].pop("image_path")
-    payload["blocks"].pop()
-    stats = {}
-    assert manifest_from_block_labels(payload, blocks, stats)[0] is None
-    assert stats["invalid_reason"]
+    questions = [{"question_key": "q0001", "question_no": "1", "section_key": "s1"}]
+    rows = [
+        {"block_id": "a", "owner_type": "question", "owner_key": "q0001", "role": "question_start"},
+        {"block_id": "b", "owner_type": "question", "owner_key": "q0001", "role": "question_body"},
+    ]
+    labels, core_questions, shared, error = validate_label_assignments(questions, [], rows, blocks)
+    assert error is None
+    assert set(labels) == {"a", "b"} and shared == []
+    assert [(row["question_key"], row["question_no"], row["section_key"]) for row in core_questions] == [
+        ("q0001", "1", "s1")
+    ]
+
+    assert validate_label_assignments(questions, [], rows[:1], blocks)[3]
+    assert validate_label_assignments(questions, [], [*rows, rows[0]], blocks)[3]
+    assert validate_label_assignments(questions, [], [{**rows[0], "block_id": "zzz"}, rows[1]], blocks)[3]
+    assert validate_label_assignments(questions, [], [{**rows[0], "role": "not_a_role"}, rows[1]], blocks)[3]
+    assert validate_label_assignments(questions, [], [{**rows[0], "reason": "   "}, rows[1]], blocks)[3]
+    assert validate_label_assignments(questions, [], [{**rows[0], "rect": [0, 0, 1, 1]}, rows[1]], blocks)[3]
+    # 排除项必须写理由；未解决项理由可选。
+    assert validate_label_assignments(questions, [], [{**rows[1], "owner_type": "excluded", "owner_key": None}, rows[0]], blocks)[3]
+    assert validate_label_assignments(
+        questions, [], [{**rows[1], "owner_type": "unresolved", "owner_key": None, "role": "unknown"}, rows[0]], blocks
+    )[3] is None
 
 
 def test_single_question_is_valid_but_zero_or_all_unknown_is_not():
@@ -125,12 +123,13 @@ def test_single_question_is_valid_but_zero_or_all_unknown_is_not():
     manifest, _extras = manifest_from_block_labels(one, [leaf("a", [60, 100, 700, 160])])
     assert manifest["schema_version"] == "question-regions-v2"
     assert manifest["questions"][0]["question_no"] == "1"
-    none = dict(one, questions=[])
-    assert validate_block_labels(none, [leaf("a", [60, 100, 700, 160])])[3]
-    unknown = labels_for(("a", "unresolved", None, "unknown", None), questions=[{"question_key": "q0001", "question_no": "1"}])
-    # 没有题面起点，且如果去掉题目会先被题目校验拦住。这里保留题目但块全部未归属。
-    unknown["questions"] = [{"question_key": "q0001", "question_no": "1"}]
-    assert validate_block_labels(unknown, [leaf("a", [60, 100, 700, 160])])[3]
+    none = {**one, "questions": []}
+    assert manifest_from_block_labels(none, [leaf("a", [60, 100, 700, 160])])[0] is None
+    unknown = labels_for(
+        ("a", "unresolved", None, "unknown", None),
+        questions=[{"question_key": "q0001", "question_no": "1"}],
+    )
+    assert manifest_from_block_labels(unknown, [leaf("a", [60, 100, 700, 160])])[0] is None
 
 
 def test_repeated_numbers_and_subquestions_do_not_invent_owners():
@@ -215,7 +214,7 @@ def test_shared_material_must_be_declared_and_referenced():
         ("a", "question", "q0001", "question_start", None),
         shared=[],
     )
-    assert validate_block_labels(dangling, blocks)[3]
+    assert manifest_from_block_labels(dangling, blocks)[0] is None
     payload = labels_for(
         ("m", "shared_material", "m0001", "material", None),
         ("a", "question", "q0001", "question_start", None),
@@ -228,13 +227,28 @@ def test_shared_material_must_be_declared_and_referenced():
     assert extras["evidence"][0]["disposition"] == "shared"
 
 
-def test_v3_input_keeps_empty_figures_and_refuses_to_truncate():
-    """验证 v3 输入保留空文本的图形块，超长时直接报错而不截断。"""
+def test_label_input_keeps_empty_figures_and_refuses_to_truncate():
+    """验证定位输入保留空文本的图形块，超长时直接报错而不截断。"""
     blocks = [leaf("a", [60, 100, 200, 140], "1."), leaf("g", [80, 150, 160, 210], "", kind="figure")]
-    payload = _v3_blocks_payload(blocks, max_chars=5000)
+    payload = _label_blocks_payload(blocks, max_chars=5000)
     assert "g" in payload and '"text":""' in payload.replace(" ", "")
     with pytest.raises(ImportStageError, match="未截断"):
-        _v3_blocks_payload(blocks, max_chars=10)
+        _label_blocks_payload(blocks, max_chars=10)
+
+
+def test_compact_input_encoding_keeps_every_id_and_every_character():
+    """验证紧凑列式编码完整保留每个块编号、文本与坐标，超限时仍报错。"""
+    blocks = [
+        {**leaf(f"p1b{n}", [60, n * 10, 700, n * 10 + 5], "完整题干" * 20), "reading_order": n}
+        for n in range(1, 8)
+    ]
+    verbose = _label_blocks_payload(blocks, max_chars=10000)
+    payload = json.loads(_label_blocks_payload(blocks, max_chars=len(verbose) - 1))
+    assert "columns" in payload
+    decoded = [dict(zip(payload["columns"], row, strict=True)) for row in payload["blocks"]]
+    assert [(b["id"], b["text"], b["rect"]) for b in decoded] == [(b["id"], b["text"], b["rect"]) for b in blocks]
+    with pytest.raises(ImportStageError, match="未截断"):
+        _label_blocks_payload(blocks, max_chars=100)
 
 
 def test_v1_rejects_new_fields_but_accepts_frontend_round_trip_fields():
@@ -304,7 +318,7 @@ def test_recompute_uses_manual_geometry_and_preserves_part_ids():
 
 def test_mineru_image_failure_retries_the_same_binding_and_keeps_figures(monkeypatch):
     """验证图片标签失败后按同一绑定重试文本标签，图形块仍被保留。"""
-    from app.services.imports.layout_config import mineru_layout_config_v3
+    from app.services.imports.layout_config import mineru_layout_config
     from app.services.imports.stages import layout
 
     blocks = [leaf("a", [60, 100, 700, 180], "1."), leaf("g", [80, 190, 200, 280], "", kind="figure")]
@@ -332,10 +346,13 @@ def test_mineru_image_failure_retries_the_same_binding_and_keeps_figures(monkeyp
     monkeypatch.setattr(layout, "_request_labels", fake_request)
     attempt = {
         "job_id": "job", "external_calls": 0, "route_history": [],
-        "stage_inputs": {"layout_config": mineru_layout_config_v3(), "layout_binding": {"id": "same"}},
+        "stage_inputs": {"layout_config": mineru_layout_config(), "layout_binding": {"id": "same"}},
     }
     manifest = layout._locate_mineru(None, attempt, b"pdf")
-    assert calls == [(True, ["a", "g"], True, LABEL_SCHEMA_VERSION), (False, ["a", "g"], False, LABEL_SCHEMA_VERSION)]
+    assert calls == [
+        (True, ["a", "g"], True, LABEL_SCHEMA_VERSION_V4),
+        (False, ["a", "g"], False, LABEL_SCHEMA_VERSION_V4),
+    ]
     assert attempt["external_calls"] == 2
     assert [item["route"] for item in attempt["route_history"]] == ["mineru_block_labels", "mineru_text_labels"]
     assert manifest["schema_version"] == "question-regions-v2"
@@ -344,7 +361,7 @@ def test_mineru_image_failure_retries_the_same_binding_and_keeps_figures(monkeyp
 
 def test_mineru_label_budget_stops_at_three_without_coordinate_fallback(monkeypatch):
     """验证标签重试上限为三次，且不会退回坐标或视觉矩形方案。"""
-    from app.services.imports.layout_config import mineru_layout_config_v3
+    from app.services.imports.layout_config import mineru_layout_config
     from app.services.imports.stages import layout
 
     async def always_fail(model, sent, pages, *, max_chars, label_schema_version):
@@ -361,7 +378,7 @@ def test_mineru_label_budget_stops_at_three_without_coordinate_fallback(monkeypa
     monkeypatch.setattr(layout, "_request_labels", always_fail)
     attempt = {
         "job_id": "job", "external_calls": 0, "route_history": [],
-        "stage_inputs": {"layout_config": mineru_layout_config_v3(), "layout_binding": {}},
+        "stage_inputs": {"layout_config": mineru_layout_config(), "layout_binding": {}},
     }
     with pytest.raises(ImportStageError):
         layout._locate_mineru(None, attempt, b"pdf")
@@ -370,10 +387,10 @@ def test_mineru_label_budget_stops_at_three_without_coordinate_fallback(monkeypa
     assert [item["route"] for item in attempt["route_history"][1:]] == ["mineru_text_labels"] * 3
     assert "vision_llm" not in {item["route"] for item in attempt["route_history"]}
 
-@pytest.mark.parametrize("schema_version", [LABEL_SCHEMA_VERSION, LABEL_SCHEMA_VERSION_V4])
-def test_scanned_pdf_without_text_layer_still_uses_mineru_block_labels(monkeypatch, schema_version):
+
+def test_scanned_pdf_without_text_layer_still_uses_mineru_block_labels(monkeypatch):
     """T-01：无文本层扫描件也必须走整卷 MinerU 块标签，不退回视觉矩形或文本切分。"""
-    from app.services.imports.layout_config import mineru_layout_config, mineru_layout_config_v3
+    from app.services.imports.layout_config import mineru_layout_config
     from app.services.imports.stages import layout
 
     leaves = [
@@ -381,13 +398,12 @@ def test_scanned_pdf_without_text_layer_still_uses_mineru_block_labels(monkeypat
         leaf("p1b1", [60, 200, 700, 260], "1.", page=1),
         leaf("p2b0", [60, 100, 700, 180], "2.", page=2),
     ]
-    good = labels_for(
+    payload = labels_for(
         ("p1b0", "question", "q0001", "figure", None),
         ("p1b1", "question", "q0001", "question_start", None),
         ("p2b0", "question", "q0001", "question_body", None),
     )
-    payload = v4_from_v3(good) if schema_version == LABEL_SCHEMA_VERSION_V4 else good
-    submitted, requests, probes, legacy, vision, failed, published = [], [], [], [], [], [], []
+    submitted, requests, published = [], [], []
 
     def fake_claim(db, job_id):
         return {
@@ -395,7 +411,6 @@ def test_scanned_pdf_without_text_layer_still_uses_mineru_block_labels(monkeypat
             "stage_inputs": {
                 "pipeline_version": "mineru-region-v1",
                 "layout_config": mineru_layout_config(),
-                "layout_config": mineru_layout_config() if schema_version == LABEL_SCHEMA_VERSION_V4 else mineru_layout_config_v3(),
             },
         }
 
@@ -408,40 +423,23 @@ def test_scanned_pdf_without_text_layer_still_uses_mineru_block_labels(monkeypat
             "page_count": 2, "parser": {},
         }
 
-    def scanned_text_probe(pdf_bytes, *, page_states=None):
-        # 无文本层：抽不出任何文本块，所有页都是 no_text。
-        probes.append(pdf_bytes)
-        if page_states is not None:
-            page_states.extend({"page_no": number, "text_layer": "no_text"} for number in (1, 2))
-        return []
-
-
-    async def vision_rects(*args, **kwargs):
-        vision.append(args)
-        raise AssertionError("无文本层扫描件不能退回视觉矩形")
-
     async def fake_labels(model, sent, pages, *, max_chars, label_schema_version):
-        assert label_schema_version == schema_version
+        assert label_schema_version == LABEL_SCHEMA_VERSION_V4
         requests.append(([block["id"] for block in sent], [block["page_no"] for block in sent], [model.images, bool(pages)]))
         return payload
 
     monkeypatch.setattr(layout, "_claim", fake_claim)
     monkeypatch.setattr(layout, "_read_standard_pdf", lambda db, attempt: (b"%PDF-scanned", "sha"))
     monkeypatch.setattr(layout, "_page_count", lambda pdf_bytes: 2)
-    monkeypatch.setattr(layout, "_fail", lambda db, attempt, exc: failed.append(exc))
+    monkeypatch.setattr(layout, "_fail", lambda db, attempt, exc: published.append(exc))
     monkeypatch.setattr(layout, "_publish", lambda db, attempt, pdf_bytes, source_sha, manifest: published.append((attempt, manifest)))
-    monkeypatch.setattr(layout, "_locate", lambda *args, **kwargs: legacy.append(args))
-    monkeypatch.setattr(layout, "_page_text_blocks", scanned_text_probe)
-    monkeypatch.setattr(layout, "_request_layout", vision_rects)
     monkeypatch.setattr(layout, "load_mineru_layout", fake_mineru)
     monkeypatch.setattr(layout, "frozen_binding_images_ok", lambda *args, **kwargs: (True, None))
     monkeypatch.setattr(layout, "load_frozen_model", lambda db, snapshot, images: SimpleNamespace(images=images, binding=snapshot, max_input_chars=32000))
     monkeypatch.setattr(layout, "_reference_pages", lambda *args, **kwargs: [b"png-1", b"png-2"])
     monkeypatch.setattr(layout, "_request_labels", fake_labels)
     layout.run_locating_questions(None, "job")
-    assert failed == []
-    assert (legacy, probes, vision) == ([], [], [])
-    assert len(published) == 1
+    assert len(published) == 1 and not isinstance(published[0], Exception)
     attempt, manifest = published[0]
     assert submitted == [(b"%PDF-scanned", 40, MAX_LAYOUT_BLOCKS)]
     assert requests == [(["p1b0", "p1b1", "p2b0"], [1, 1, 2], [True, True])]
@@ -453,45 +451,43 @@ def test_scanned_pdf_without_text_layer_still_uses_mineru_block_labels(monkeypat
     assert {part["page_no"] for question in manifest["questions"] for part in question["parts"]} == {1, 2}
 
 
-def test_v4_grouped_labels_expand_to_the_same_v3_manifest():
-    """合法 v4 分组展开后与等价 v3 逐块输入得到同一份清单、标签与证据。"""
+def test_v4_grouped_labels_expand_through_the_public_core():
+    """合法 v4 分组展开后与直接交给公共逐块校验核心的等价行得到同一份清单与标签语义。"""
 
     blocks, payload = v4_sample()
-    equivalent = labels_for(
-        ("m", "shared_material", "m0001", "material", None),
-        ("a", "question", "q0001", "question_start", None),
-        ("f", "question", "q0001", "figure", None),
-        ("b", "question", "q0002", "question_start", None),
-        ("h", "excluded", None, "page_furniture", "页眉页码"),
-        ("u", "unresolved", None, "unknown", None),
-        questions=[
-            {"question_key": "q0001", "question_no": "1", "section_key": "s1", "shared_material_keys": ["m0001"]},
-            {"question_key": "q0002", "question_no": "1", "section_key": "s2", "shared_material_keys": ["m0001"]},
-        ],
-        shared=[{"material_key": "m0001"}],
+    question_rows = [
+        {key: value for key, value in question.items() if key != "blocks"}
+        for question in payload["questions"]
+    ]
+    rows = [
+        {"block_id": "m", "owner_type": "shared_material", "owner_key": "m0001", "role": "material"},
+        {"block_id": "a", "owner_type": "question", "owner_key": "q0001", "role": "question_start"},
+        {"block_id": "f", "owner_type": "question", "owner_key": "q0001", "role": "figure"},
+        {"block_id": "b", "owner_type": "question", "owner_key": "q0002", "role": "question_start"},
+        {"block_id": "h", "owner_type": "excluded", "owner_key": None, "role": "page_furniture", "reason": "页眉页码"},
+        {"block_id": "u", "owner_type": "unresolved", "owner_key": None, "role": "unknown"},
+    ]
+    core_labels, _questions, _shared, error = validate_label_assignments(
+        question_rows, [{"material_key": "m0001"}], rows, blocks
     )
-    first, extras_v3 = manifest_from_block_labels(equivalent, blocks)
-    second, extras_v4 = manifest_from_block_labels(payload, blocks, label_schema_version=LABEL_SCHEMA_VERSION_V4)
-    assert first is not None and second is not None
-    assert first == second
-    assert extras_v3["labels"] == extras_v4["labels"]
-    assert extras_v3["evidence"] == extras_v4["evidence"]
-    assert extras_v3["part_evidence"] == extras_v4["part_evidence"]
-    assert extras_v3["stats"] == extras_v4["stats"]
+    assert error is None
+    manifest, extras = manifest_from_block_labels(payload, blocks)
+    assert manifest is not None
+    assert extras["labels"] == core_labels
     # 跨页、重号、共享材料与配图在展开结果里都保留。
-    assert [question["question_key"] for question in second["questions"]] == ["q0001", "q0002"]
-    assert [question["question_no"] for question in second["questions"]] == ["1", "1"]
-    assert {part["page_no"] for question in second["questions"] for part in question["parts"]} == {1, 2}
-    assert second["shared_materials"][0]["question_keys"] == ["q0001", "q0002"]
-    assert extras_v4["labels"]["f"]["role"] == "figure"
-    assert extras_v4["labels"]["h"]["owner_type"] == "excluded" and extras_v4["labels"]["h"]["reason"] == "页眉页码"
-    assert extras_v4["labels"]["u"] == {
+    assert [question["question_key"] for question in manifest["questions"]] == ["q0001", "q0002"]
+    assert [question["question_no"] for question in manifest["questions"]] == ["1", "1"]
+    assert {part["page_no"] for question in manifest["questions"] for part in question["parts"]} == {1, 2}
+    assert manifest["shared_materials"][0]["question_keys"] == ["q0001", "q0002"]
+    assert extras["labels"]["f"]["role"] == "figure"
+    assert extras["labels"]["h"]["owner_type"] == "excluded" and extras["labels"]["h"]["reason"] == "页眉页码"
+    assert extras["labels"]["u"] == {
         "block_id": "u", "owner_type": "unresolved", "owner_key": None, "role": "unknown",
         "reason": None, "assignment_source": "model_label",
     }
 
 
-def test_v4_grouped_sample_is_accepted_without_the_v3_keys():
+def test_v4_grouped_sample_uses_only_the_grouped_root_keys():
     """v4 根对象只允许分组字段；样例本身不携带逐块 blocks 数组。"""
 
     blocks, payload = v4_sample()
@@ -499,7 +495,7 @@ def test_v4_grouped_sample_is_accepted_without_the_v3_keys():
     assert "blocks" not in payload
     assert payload["questions"][0]["blocks"] == {"question_start": ["a"], "figure": ["f"]}
     assert payload["shared_materials"][0]["blocks"] == {"material": ["m"]}
-    manifest, _extras = manifest_from_block_labels(payload, blocks, label_schema_version=LABEL_SCHEMA_VERSION_V4)
+    manifest, _extras = manifest_from_block_labels(payload, blocks)
     assert manifest is not None
 
 
@@ -507,16 +503,16 @@ def test_v4_unresolved_without_reason_is_accepted_and_excluded_without_reason_is
     """未解决条目的理由可选；排除条目必须写明理由。"""
 
     blocks, payload = v4_sample()
-    assert manifest_from_block_labels(payload, blocks, label_schema_version=LABEL_SCHEMA_VERSION_V4)[0] is not None
+    assert manifest_from_block_labels(payload, blocks)[0] is not None
     without = deepcopy(payload)
     without["excluded"][0].pop("reason")
-    assert manifest_from_block_labels(without, blocks, label_schema_version=LABEL_SCHEMA_VERSION_V4)[0] is None
+    assert manifest_from_block_labels(without, blocks)[0] is None
     blank = deepcopy(payload)
     blank["excluded"][0]["reason"] = "   "
-    assert manifest_from_block_labels(blank, blocks, label_schema_version=LABEL_SCHEMA_VERSION_V4)[0] is None
+    assert manifest_from_block_labels(blank, blocks)[0] is None
     too_long = deepcopy(payload)
     too_long["unresolved"][0]["reason"] = "长" * 81
-    assert manifest_from_block_labels(too_long, blocks, label_schema_version=LABEL_SCHEMA_VERSION_V4)[0] is None
+    assert manifest_from_block_labels(too_long, blocks)[0] is None
 
 
 def _v4_broken(name: str, payload: dict) -> dict:
@@ -609,11 +605,11 @@ def test_v4_strict_failures_never_yield_a_manifest(name):
     blocks, payload = v4_sample()
     broken = _v4_broken(name, deepcopy(payload))
     stats = {}
-    manifest, _extras = manifest_from_block_labels(broken, blocks, stats, label_schema_version=LABEL_SCHEMA_VERSION_V4)
+    manifest, _extras = manifest_from_block_labels(broken, blocks, stats)
     assert manifest is None
     assert stats["invalid_reason"]
-    # 破坏后的输入不能退回 v3 逐块校验被接受。
-    assert manifest_from_block_labels(broken, blocks)[0] is None
+    # 冻结协议不是 v4 时同样拒绝，不会拿别的解码器兜住坏输入。
+    assert manifest_from_block_labels(broken, blocks, label_schema_version="question-block-labels-v9")[0] is None
 
 
 @pytest.mark.parametrize("collection", ["questions", "shared_materials"])
@@ -622,7 +618,7 @@ def test_v4_unknown_empty_role_is_rejected_before_expansion(collection):
     blocks, payload = v4_sample()
     payload[collection][0]["blocks"]["not_a_role"] = []
     stats = {}
-    manifest, _extras = manifest_from_block_labels(payload, blocks, stats, label_schema_version=LABEL_SCHEMA_VERSION_V4)
+    manifest, _extras = manifest_from_block_labels(payload, blocks, stats)
     assert manifest is None
     assert stats["invalid_reason"]
 
@@ -633,36 +629,39 @@ def test_v4_rejects_a_duplicated_id_inside_one_group_without_deduplicating():
     blocks, payload = v4_sample()
     payload["questions"][1]["blocks"]["question_start"] = ["b", "b"]
     stats = {}
-    assert manifest_from_block_labels(payload, blocks, stats, label_schema_version=LABEL_SCHEMA_VERSION_V4)[0] is None
+    assert manifest_from_block_labels(payload, blocks, stats)[0] is None
     assert "重复" in stats["invalid_reason"]
 
 
-def test_wire_version_is_selected_by_the_caller_not_the_response():
-    """解码器按调用方指定的协议工作；另一种协议的响应一律拒绝。"""
+def test_only_the_v4_response_is_accepted_by_the_default_decoder():
+    """默认解码器只接受 v4；已退役的逐块 v3 响应与未知版本一律拒绝。"""
 
     blocks, v4_payload = v4_sample()
-    v3_payload = labels_for(
-        ("m", "shared_material", "m0001", "material", None),
-        ("a", "question", "q0001", "question_start", None),
-        ("f", "question", "q0001", "figure", None),
-        ("b", "question", "q0002", "question_start", None),
-        ("h", "excluded", None, "page_furniture", "页眉页码"),
-        ("u", "unresolved", None, "unknown", None),
-        questions=[
+    retired_v3 = {
+        "schema_version": "question-block-labels-v3",
+        "questions": [
             {"question_key": "q0001", "question_no": "1", "section_key": "s1", "shared_material_keys": ["m0001"]},
             {"question_key": "q0002", "question_no": "1", "section_key": "s2", "shared_material_keys": ["m0001"]},
         ],
-        shared=[{"material_key": "m0001"}],
-    )
-    assert manifest_from_block_labels(v3_payload, blocks)[0] is not None
-    assert manifest_from_block_labels(v4_payload, blocks)[0] is None
+        "shared_materials": [{"material_key": "m0001"}],
+        "blocks": [
+            {"block_id": "m", "owner_type": "shared_material", "owner_key": "m0001", "role": "material"},
+            {"block_id": "a", "owner_type": "question", "owner_key": "q0001", "role": "question_start"},
+            {"block_id": "f", "owner_type": "question", "owner_key": "q0001", "role": "figure"},
+            {"block_id": "b", "owner_type": "question", "owner_key": "q0002", "role": "question_start"},
+            {"block_id": "h", "owner_type": "excluded", "owner_key": None, "role": "page_furniture", "reason": "页眉页码"},
+            {"block_id": "u", "owner_type": "unresolved", "owner_key": None, "role": "unknown"},
+        ],
+    }
+    assert manifest_from_block_labels(v4_payload, blocks)[0] is not None
     assert manifest_from_block_labels(v4_payload, blocks, label_schema_version=LABEL_SCHEMA_VERSION_V4)[0] is not None
-    assert manifest_from_block_labels(v3_payload, blocks, label_schema_version=LABEL_SCHEMA_VERSION_V4)[0] is None
+    assert manifest_from_block_labels(retired_v3, blocks)[0] is None
+    assert manifest_from_block_labels(retired_v3, blocks, label_schema_version=LABEL_SCHEMA_VERSION_V4)[0] is None
     assert manifest_from_block_labels(v4_payload, blocks, label_schema_version="question-block-labels-v9")[0] is None
 
 
 def test_v4_raw_json_duplicate_keys_are_rejected_before_expansion():
-    """v4 原始 JSON 重复键必须拒绝；v3 的解析语义保持原样。"""
+    """v4 原始 JSON 重复键必须拒绝；不带开关时仍按 json 的既有语义解析。"""
 
     text = (
         '{"schema_version":"wrong","schema_version":"question-block-labels-v4",'
@@ -671,13 +670,12 @@ def test_v4_raw_json_duplicate_keys_are_rejected_before_expansion():
     with pytest.raises(ImportStageError) as caught:
         _loads_object(text, reject_duplicate_keys=True)
     assert "重复键" in caught.value.safe_message
-    # v3 路径不带这个开关，按既有 json 语义解析，本次不改动它的返回含义。
     assert _loads_object(text)["schema_version"] == "question-block-labels-v4"
     assert "question-block-labels-v4" in V4_INSTRUCTION and "question-block-labels-v3" not in V4_INSTRUCTION
 
 
 def _label_gateway(content: str, *, finish_reason: str = "stop"):
-    """记录系统指令的标签网关替身，用于验证提示词与解码器由任务冻结协议决定。"""
+    """记录系统指令的标签网关替身，用于验证提示词与解码器只按 v4 工作。"""
 
     class Gateway:
         def __init__(self):
@@ -692,13 +690,13 @@ def _label_gateway(content: str, *, finish_reason: str = "stop"):
     return Gateway()
 
 
-def _locate_env(monkeypatch, blocks, gateway, *, schema_version: str, label_attempts: int = 1):
-    """搭好只替换外部网关与 MinerU 读取的定位环境，返回 (layout, attempt)。"""
+def _locate_env(monkeypatch, blocks, gateway, *, label_attempts: int = 1):
+    """搭好只替换外部网关与 MinerU 读取的 v4 定位环境，返回 (layout, attempt)。"""
 
-    from app.services.imports.layout_config import mineru_layout_config, mineru_layout_config_v3
+    from app.services.imports.layout_config import mineru_layout_config
     from app.services.imports.stages import layout
 
-    config = mineru_layout_config() if schema_version == LABEL_SCHEMA_VERSION_V4 else mineru_layout_config_v3()
+    config = mineru_layout_config()
     config = {**config, "budgets": {**config["budgets"], "label_attempts": label_attempts}}
     monkeypatch.setattr(layout, "load_mineru_layout", lambda *args, **kwargs: {
         "ok": True, "blocks": blocks, "diagnostics": [], "pages": [{"page_no": 1}, {"page_no": 2}],
@@ -739,57 +737,45 @@ class _Model:
         self.revision_id = None
 
 
-@pytest.mark.parametrize("schema_version", [LABEL_SCHEMA_VERSION, LABEL_SCHEMA_VERSION_V4])
-def test_frozen_protocol_selects_its_prompt_and_rejects_the_other_response(monkeypatch, schema_version):
-    """按任务冻结的 label_schema_version 选提示词与解码器；响应错版拒绝，不按响应自选。"""
+def test_v4_prompt_is_used_and_a_retired_v3_response_is_rejected(monkeypatch):
+    """只按 v4 提示词请求；已退役的逐块 v3 响应一律拒绝，不按响应自选协议。"""
 
     blocks, v4_payload = v4_sample()
-    v3_payload = labels_for(
-        ("m", "shared_material", "m0001", "material", None),
-        ("a", "question", "q0001", "question_start", None),
-        ("f", "question", "q0001", "figure", None),
-        ("b", "question", "q0002", "question_start", None),
-        ("h", "excluded", None, "page_furniture", "页眉页码"),
-        ("u", "unresolved", None, "unknown", None),
-        questions=[
-            {"question_key": "q0001", "question_no": "1", "section_key": "s1", "shared_material_keys": ["m0001"]},
-            {"question_key": "q0002", "question_no": "1", "section_key": "s2", "shared_material_keys": ["m0001"]},
-        ],
-        shared=[{"material_key": "m0001"}],
-    )
-    expected_instruction = V3_INSTRUCTION if schema_version == LABEL_SCHEMA_VERSION else V4_INSTRUCTION
-    matching = v3_payload if schema_version == LABEL_SCHEMA_VERSION else v4_payload
-    other = v4_payload if schema_version == LABEL_SCHEMA_VERSION else v3_payload
+    retired_v3 = {
+        "schema_version": "question-block-labels-v3",
+        "questions": [{"question_key": "q0001", "question_no": "1", "section_key": "s1"}],
+        "shared_materials": [],
+        "blocks": [{"block_id": "a", "owner_type": "question", "owner_key": "q0001", "role": "question_start"}],
+    }
 
-    gateway = _label_gateway(json.dumps(matching, ensure_ascii=False))
-    layout, attempt = _locate_env(monkeypatch, blocks, gateway, schema_version=schema_version)
+    gateway = _label_gateway(json.dumps(v4_payload, ensure_ascii=False))
+    layout, attempt = _locate_env(monkeypatch, blocks, gateway)
     manifest = layout._locate_mineru(None, attempt, b"pdf")
-    assert gateway.instructions == [expected_instruction]
+    assert gateway.instructions == [V4_INSTRUCTION]
     assert manifest["schema_version"] == "question-regions-v2"
-    assert attempt["raw_labels"] == matching
+    assert attempt["raw_labels"] == v4_payload
 
-    wrong = _label_gateway(json.dumps(other, ensure_ascii=False))
-    layout, attempt = _locate_env(monkeypatch, blocks, wrong, schema_version=schema_version)
+    wrong = _label_gateway(json.dumps(retired_v3, ensure_ascii=False))
+    layout, attempt = _locate_env(monkeypatch, blocks, wrong)
     with pytest.raises(ImportStageError) as caught:
         layout._locate_mineru(None, attempt, b"pdf")
     assert caught.value.code == "REGION_LAYOUT_BUDGET"
-    assert wrong.instructions == [expected_instruction]
+    assert wrong.instructions == [V4_INSTRUCTION]
     assert "raw_labels" not in attempt and "verified_labels" not in attempt
 
 
-@pytest.mark.parametrize("schema_version", [LABEL_SCHEMA_VERSION, LABEL_SCHEMA_VERSION_V4])
-def test_truncated_labels_are_rejected_without_another_request(monkeypatch, schema_version):
-    """finish_reason=length 在 v3 与 v4 都必须拒收，且不再追加请求。"""
+def test_truncated_labels_are_rejected_without_another_request(monkeypatch):
+    """finish_reason=length 必须拒收，且不再追加请求。"""
 
-    blocks, v4_payload = v4_sample()
-    content = '{"schema_version":"' + schema_version + '","questions":[{"question_key":"q0001",'
+    blocks, _payload = v4_sample()
+    content = '{"schema_version":"question-block-labels-v4","questions":[{"question_key":"q0001",'
     gateway = _label_gateway(content, finish_reason="length")
-    layout, attempt = _locate_env(monkeypatch, blocks, gateway, schema_version=schema_version, label_attempts=3)
+    layout, attempt = _locate_env(monkeypatch, blocks, gateway, label_attempts=3)
     with pytest.raises(ImportStageError) as caught:
         layout._locate_mineru(None, attempt, b"pdf")
     assert caught.value.code == "REGION_LAYOUT_OUTPUT_TOO_LARGE"
     assert caught.value.retryable is False
-    assert gateway.instructions == [V3_INSTRUCTION if schema_version == LABEL_SCHEMA_VERSION else V4_INSTRUCTION]
+    assert gateway.instructions == [V4_INSTRUCTION]
     assert attempt["external_calls"] == 1
 
 
@@ -801,7 +787,7 @@ def test_v4_duplicate_raw_keys_are_never_accepted_by_the_stage(monkeypatch):
     duplicated = text.replace('"schema_version":"question-block-labels-v4"', '"schema_version":"wrong","schema_version":"question-block-labels-v4"', 1)
     assert duplicated.count('"schema_version"') == 2 and duplicated != text
     gateway = _label_gateway(duplicated)
-    layout, attempt = _locate_env(monkeypatch, blocks, gateway, schema_version=LABEL_SCHEMA_VERSION_V4)
+    layout, attempt = _locate_env(monkeypatch, blocks, gateway)
     with pytest.raises(ImportStageError):
         layout._locate_mineru(None, attempt, b"pdf")
     assert "raw_labels" not in attempt

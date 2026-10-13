@@ -10,6 +10,7 @@ from pathlib import Path
 import uuid
 
 import fitz
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import Identity, UserRole
@@ -25,6 +26,7 @@ from app.models import (
     ModelBinding,
     ModelBindingStatus,
     ModelProvider,
+    ModelProviderModel,
     ModelProviderRevision,
     Paper,
     PaperQuestion,
@@ -243,6 +245,15 @@ def seed_region_job(session: Session, storage_root: Path) -> dict:
     provider = _provider()
     session.add_all([file_rec, batch, paper, provider])
     session.flush()
+    # 模型容量按调用热读取（见 94388fed/6543fa4f）：绑定引用的模型必须存在于提供方模型表，
+    # 否则定位与识别阶段会以 MODEL_NOT_CONFIGURED 失败关闭。
+    for model_name, images in (
+        (f"test/{LAYOUT_PURPOSE}", True),
+        (f"test/{VISION_PURPOSE}", True),
+        (f"test/{QUESTION_EMBEDDING_PURPOSE}", None),
+    ):
+        ensure_provider_model(session, provider, model_name, supports_images=images)
+    session.flush()
     revision = ModelProviderRevision(
         provider_id=provider.id,
         provider_version=provider.version,
@@ -431,6 +442,39 @@ def _provider() -> ModelProvider:
     )
 
 
+def ensure_provider_model(
+    session: Session,
+    provider: ModelProvider,
+    model_name: str,
+    *,
+    supports_images: bool | None = None,
+    supports_embeddings: bool = False,
+) -> ModelProviderModel:
+    """登记提供方模型条目（热读取容量的唯一来源）；已存在时原样复用。"""
+
+    row = session.scalar(
+        select(ModelProviderModel).where(
+            ModelProviderModel.provider_id == provider.id,
+            ModelProviderModel.model_id == model_name,
+        )
+    )
+    if row is None:
+        row = ModelProviderModel(
+            provider_id=provider.id,
+            model_id=model_name,
+            display_name=model_name,
+            context_window=128000,
+            max_output_tokens=32768,
+            supports_chat=not supports_embeddings,
+            supports_embeddings=supports_embeddings,
+            supports_images=supports_images,
+            is_configured=True,
+        )
+        session.add(row)
+        session.flush()
+    return row
+
+
 def _binding(provider, revision, purpose: str, config_version: int, *, images: bool) -> ModelBinding:
     return ModelBinding(
         purpose=purpose,
@@ -489,9 +533,9 @@ def _content_text(content) -> str:
 
 
 def _is_label_instruction(instruction: str) -> bool:
-    """标签请求（v3/v4）的识别依据；两种协议都要能被独立识别。"""
+    """标签请求（只有 v4 可执行）的识别依据。"""
 
-    return "块归题器" in instruction or "question-block-labels-v3" in instruction or "question-block-labels-v4" in instruction
+    return "question-block-labels-v4" in instruction
 
 
 def _requested_label_schema(instruction: str) -> str:
@@ -499,12 +543,12 @@ def _requested_label_schema(instruction: str) -> str:
 
     if "question-block-labels-v4" in instruction:
         return "question-block-labels-v4"
-    if "块归题器" in instruction or "question-block-labels-v3" in instruction:
-        return "question-block-labels-v3"
     raise AssertionError("标签请求没有可识别的协议")
 
 
-def _labels_for(user_text: str, schema: str = "question-block-labels-v3") -> dict:
+def _labels_for(user_text: str, schema: str = "question-block-labels-v4") -> dict:
+    """按请求里的块清单生成一份归属；schema 只用于故意返回错版响应的负例。"""
+
     blocks = _blocks_from_label_input(user_text)
     ordered = sorted(blocks, key=lambda item: (item.get("reading_order", 0), item["rect"][1]))
     if len(ordered) < 2:
@@ -519,6 +563,7 @@ def _labels_for(user_text: str, schema: str = "question-block-labels-v3") -> dic
         rows.append((block["id"], key, role))
     if schema == "question-block-labels-v4":
         return _grouped_labels(rows)
+    # 只给负例用：故意返回已退役的逐块 v3 线协议，验证错版响应一律被拒绝。
     return {
         "schema_version": "question-block-labels-v3",
         "questions": [

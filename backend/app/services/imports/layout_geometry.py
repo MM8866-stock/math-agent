@@ -5,13 +5,7 @@ from __future__ import annotations
 import math
 
 from app.services.imports.layout_blocks import is_text, reading_order
-from app.services.imports.question_regions import MAX_QUESTIONS, SCHEMA_VERSION
 
-LABEL_ROLES = (
-    "question_start", "question_body", "option", "subquestion", "figure", "table",
-    "answer", "structure", "page_furniture", "unknown",
-)
-SKIP_ROLES = {"structure", "page_furniture"}
 PADDING = (8.0, 8.0, 20.0, 24.0)  # 左、上、右、下，页面归一化坐标。
 BAND_GAP = 4.0
 
@@ -30,117 +24,6 @@ def intersects(a: list[float], b: list[float]) -> bool:
 def contains(outer: list[float], inner: list[float], tolerance: float = 0.02) -> bool:
     """判断外框是否在容差范围内完整包含内框。"""
     return outer[0] <= inner[0] + tolerance and outer[1] <= inner[1] + tolerance and outer[2] >= inner[2] - tolerance and outer[3] >= inner[3] - tolerance
-
-
-def validate_labels(payload: object, blocks: list[dict]) -> tuple[dict[str, dict] | None, str | None]:
-    """校验模型返回的块标签字段、角色与题目归属，返回标签映射或错误说明。"""
-    if not isinstance(payload, dict) or set(payload) - {"schema_version", "blocks"}:
-        return None, "标签只能包含 blocks，不允许模型坐标或其他字段"
-    if payload.get("schema_version") not in (None, "question-block-labels-v2"):
-        return None, "标签协议版本不受支持"
-    rows = payload.get("blocks")
-    if not isinstance(rows, list) or not rows:
-        return None, "标签缺少内容块"
-    by_id = {block["id"]: block for block in blocks}
-    labels: dict[str, dict] = {}
-    starts: dict[int, int] = {}
-    groups: set[int] = set()
-    for row in rows:
-        if not isinstance(row, dict) or set(row) - {"block_id", "question", "role", "question_no"}:
-            return None, "块标签包含非法字段（禁止矩形或坐标）"
-        block_id = row.get("block_id")
-        if not isinstance(block_id, str) or block_id not in by_id:
-            return None, "块编号不在输入清单中"
-        if block_id in labels:
-            return None, "同一块出现重复标签或多重归属"
-        role = row.get("role")
-        if role not in LABEL_ROLES or "question" not in row:
-            return None, "块角色或题目归属缺失"
-        number = row["question"]
-        if number is not None and (not isinstance(number, int) or isinstance(number, bool) or number < 1):
-            return None, "题目归属必须是正整数或 null"
-        if role in SKIP_ROLES and number is not None:
-            return None, "页眉页脚和结构标题不能属于题目"
-        if role not in SKIP_ROLES | {"unknown"} and number is None:
-            return None, "正文块缺少题目归属"
-        question_no = row.get("question_no")
-        if question_no is not None and (role != "question_start" or isinstance(question_no, bool) or not isinstance(question_no, (str, int)) or len(str(question_no)) > 32):
-            return None, "卷面题号只允许出现在题目起点"
-        if number is not None:
-            groups.add(number)
-        if role == "question_start":
-            if not is_text(by_id[block_id]):
-                return None, "有文本层路径的题目起点必须是文字块"
-            starts[number] = starts.get(number, 0) + 1
-        labels[block_id] = dict(row)
-    if labels.keys() != by_id.keys():
-        return None, "输入块未全部返回标签，不能发布不完整定位"
-    if not groups or len(groups) > MAX_QUESTIONS or any(starts.get(number) != 1 for number in groups):
-        return None, "每道题必须且只能有一个起点（单题 PDF 可以定位）"
-    return labels, None
-
-
-def _lane(block: dict) -> tuple:
-    return block["page_no"], block.get("zone", 0), block.get("column", 0)
-
-
-def _assign_unknown_elements(blocks: list[dict], labels: dict[str, dict]) -> set[str]:
-    """只补唯一空间归属，判断基于固定的文字范围，不用图形扩框连锁吞题。"""
-    assigned: set[str] = set()
-    text_groups: dict[tuple, list[dict]] = {}
-    starts = [b for b in blocks if labels[b["id"]]["role"] == "question_start"]
-    for block in blocks:
-        label = labels[block["id"]]
-        if is_text(block) and label["question"] is not None and label["role"] != "unknown":
-            text_groups.setdefault((_lane(block), label["question"]), []).append(block)
-    for block in blocks:
-        label = labels[block["id"]]
-        if is_text(block) or label["role"] != "unknown" or label["question"] is not None:
-            continue
-        candidates: list[int] = []
-        rect = block["rect"]
-        for (lane, number), text in text_groups.items():
-            if lane != _lane(block):
-                continue
-            outer = union_rect(text)
-            next_top = min((s["rect"][1] for s in starts if _lane(s) == lane and s["rect"][1] > outer[1] and labels[s["id"]]["question"] != number), default=1000)
-            if rect[1] < outer[1] - 8 or rect[3] > next_top:
-                continue
-            if min(rect[2], outer[2]) < max(rect[0], outer[0]) - 30:
-                continue
-            foreign = [b for b in blocks if b["page_no"] == block["page_no"] and labels[b["id"]]["question"] not in (None, number)]
-            if any(intersects(rect, b["rect"]) for b in foreign):
-                continue
-            candidates.append(number)
-        if len(candidates) == 1:
-            label.update(question=candidates[0], role="figure")
-            assigned.add(block["id"])
-    return assigned
-
-
-def _fragments(selected: list[dict], blocks: list[dict], labels: dict[str, dict], number: int) -> list[dict]:
-    buckets: dict[tuple, list[dict]] = {}
-    for block in selected:
-        role = "answer" if labels[block["id"]]["role"] == "answer" else "question"
-        buckets.setdefault((*_lane(block), role), []).append(block)
-    fragments: list[dict] = []
-    for (*lane, role), members in buckets.items():
-        foreign = [b for b in blocks if b["page_no"] == lane[0] and labels[b["id"]]["question"] not in (None, number)]
-        groups: list[list[dict]] = []
-        for block in members:
-            if groups and not any(intersects(union_rect([*groups[-1], block]), b["rect"]) for b in foreign):
-                groups[-1].append(block)
-            else:
-                groups.append([block])
-        for group in groups:
-            outer = union_rect(group)
-            fragments.append({
-                "page_no": lane[0], "role": role, "content_rect": outer,
-                "block_ids": [b["id"] for b in group], "order": min(b["reading_order"] for b in group),
-                "rect": [max(0.0, outer[0] - PADDING[0]), max(0.0, outer[1] - PADDING[1]), min(1000.0, outer[2] + PADDING[2]), min(1000.0, outer[3] + PADDING[3])],
-                "question": number,
-            })
-    return sorted(fragments, key=lambda part: part["order"])
 
 
 def close_margins(parts: list[dict]) -> None:
@@ -163,72 +46,6 @@ def close_margins(parts: list[dict]) -> None:
                 middle = (end + start) / 2
                 before["rect"][axis + 2] = min(before["rect"][axis + 2], middle - gap / 2)
                 after["rect"][axis] = max(after["rect"][axis], middle + gap / 2)
-
-
-def manifest_from_labels(payload: object, blocks: list[dict], stats: dict | None = None) -> dict | None:
-    """由已校验的块标签构建逐题清单（题号、片段与来源块），标签非法时返回 None。"""
-    stats = stats if stats is not None else {}
-    labels, error = validate_labels(payload, blocks)
-    if labels is None:
-        stats["invalid_reason"] = error
-        return None
-    ordered = reading_order(blocks, labels)
-    rule_assigned = _assign_unknown_elements(ordered, labels)
-    starts = [b for b in ordered if labels[b["id"]]["role"] == "question_start"]
-    fragments: list[dict] = []
-    questions: list[dict] = []
-    key_by_number: dict[int, str] = {}
-    for order, start in enumerate(starts, 1):
-        label = labels[start["id"]]
-        number = label["question"]
-        selected = [b for b in ordered if labels[b["id"]]["question"] == number]
-        parts = _fragments(selected, ordered, labels, number)
-        fragments.extend(parts)
-        key = f"q{order:04d}"
-        key_by_number[number] = key
-        raw_no = label.get("question_no")
-        # 去分隔点但保留括号等卷面语义，例如 (3)、例3。
-        question_no = str(raw_no).strip().rstrip(".。、．") if raw_no is not None else None
-        uncertain = not question_no or any(labels[b["id"]]["role"] == "unknown" for b in selected)
-        questions.append({
-            "question_key": key, "source_order": order, "question_no": question_no or str(order),
-            "confidence": 0.6 if uncertain else 0.95, "parts": parts,
-        })
-    close_margins(fragments)
-    evidence: list[dict] = []
-    unresolved = 0
-    for block in ordered:
-        label = labels[block["id"]]
-        key = key_by_number.get(label["question"])
-        disposition = "excluded" if label["role"] in SKIP_ROLES else ("assigned" if key else "unassigned")
-        if disposition == "unassigned":
-            unresolved += 1
-        evidence.append({
-            "block_id": block["id"], "page_no": block["page_no"], "rect": block["rect"],
-            "kind": block.get("kind", "text" if is_text(block) else "image"),
-            "question_key": key, "role": label["role"], "disposition": disposition,
-            "assignment_source": "rule_unique" if block["id"] in rule_assigned else "model_label",
-            "source_elements": block.get("source_elements", []),
-        })
-    for question in questions:
-        if unresolved:
-            question["confidence"] = min(question["confidence"], 0.6)
-        first_body = True
-        for part in question["parts"]:
-            if part["role"] == "question":
-                part["role"] = "question" if first_body else "continuation"
-                first_body = False
-        question["parts"] = [
-            {"page_no": p["page_no"], "rect": [round(float(x), 2) for x in p["rect"]], "role": p["role"]}
-            for p in question["parts"]
-        ]
-    stats.update(
-        labelled_questions=len(questions), skipped_blocks=sum(x["disposition"] == "excluded" for x in evidence),
-        questions_without_label=sum(not labels[b["id"]].get("question_no") for b in starts),
-        unassigned_blocks=unresolved, rule_assigned_elements=len(rule_assigned),
-        block_evidence=evidence,
-    )
-    return {"schema_version": SCHEMA_VERSION, "questions": questions}
 
 
 def content_diagnostics(manifest: dict, evidence: list[dict], *, manual: bool = False) -> list[dict]:
@@ -306,7 +123,7 @@ _PART_RANK = {"material": 0, "question": 1, "continuation": 2, "figure": 3, "tab
 
 
 def build_question_regions(questions: list[dict], shared: list[dict], labels: dict[str, dict], blocks: list[dict]) -> tuple[dict, dict]:
-    """由已校验的 v3 归属生成 v2 区域。共享材料单独成片段，远处图形不并进大框。"""
+    """由已校验的逐块归属生成 v2 区域。共享材料单独成片段，远处图形不并进大框。"""
 
     leaves = [dict(block) for block in blocks if block.get("label_input", True)]
     labels = {key: dict(value) for key, value in labels.items()}

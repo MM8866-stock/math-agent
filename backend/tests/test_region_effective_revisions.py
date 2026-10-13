@@ -16,12 +16,32 @@ def leaf(block_id, rect, text="1.", kind="text", page=1, order=0):
 
 
 def labelled(blocks, questions, rows, shared=None):
-    """把块、题目与共享材料声明拼成 v3 标签输入，并返回生成的区域清单。"""
+    """把块、题目与共享材料声明聚成 v4 分组标签输入，并返回生成的区域清单。"""
+
+    groups: dict[tuple, dict[str, list[str]]] = {}
+    excluded: list[dict] = []
+    unresolved: list[dict] = []
+    for row in rows:
+        if row["owner_type"] in {"question", "shared_material"}:
+            kind = "question" if row["owner_type"] == "question" else "material"
+            groups.setdefault((kind, row["owner_key"]), {}).setdefault(row["role"], []).append(row["block_id"])
+            continue
+        entry = {"block_id": row["block_id"], "role": row["role"]}
+        if row.get("reason"):
+            entry["reason"] = row["reason"]
+        (excluded if row["owner_type"] == "excluded" else unresolved).append(entry)
     payload = {
-        "schema_version": "question-block-labels-v3",
-        "questions": questions,
-        "shared_materials": shared or [],
-        "blocks": rows,
+        "schema_version": "question-block-labels-v4",
+        "questions": [
+            {**question, "blocks": groups.get(("question", question["question_key"]), {})}
+            for question in questions
+        ],
+        "shared_materials": [
+            {**item, "blocks": groups.get(("material", item["material_key"]), {})}
+            for item in (shared or [])
+        ],
+        "excluded": excluded,
+        "unresolved": unresolved,
     }
     return manifest_from_block_labels(payload, blocks)
 

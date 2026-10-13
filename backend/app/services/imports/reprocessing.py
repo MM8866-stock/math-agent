@@ -20,6 +20,7 @@ from app.services.imports.recognition import (
     PIPELINE_MINERU_REGION,
     PIPELINE_REGION,
     PIPELINE_ZJW_QUESTION,
+    RETIRED_REGION_LOCATING_MESSAGE,
     evaluation_enabled,
     pipeline_version,
 )
@@ -53,6 +54,9 @@ def reprocess_plan(
             ErrorCode.VALIDATION_ERROR,
             "区域流程不支持 Markdown 重新切题",
         )
+    if effective == PIPELINE_REGION:
+        # 重新解析必然重新定位；沿用旧区域流水线（含 current）不会悄悄换成 MinerU，须显式选新流程。
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, RETIRED_REGION_LOCATING_MESSAGE)
     return {"pipeline_version": effective}
 
 
@@ -169,8 +173,6 @@ async def create_reprocess_job(
         }
     if plan["pipeline_version"] == PIPELINE_MINERU_REGION:
         current_stage = ImportJobStage.preparing_pdf if rerender_zjw else ImportJobStage.mineru
-    elif plan["pipeline_version"] == PIPELINE_REGION:
-        current_stage = ImportJobStage.preparing_pdf if rerender_zjw else ImportJobStage.locating_questions
     else:
         current_stage = (
             ImportJobStage.preparing_pdf

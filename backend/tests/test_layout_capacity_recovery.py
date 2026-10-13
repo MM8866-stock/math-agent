@@ -511,13 +511,13 @@ def test_complete_payload_preserves_every_id_and_text_and_enforces_200000():
     blocks = [{"id": f"page-{i}", "page_no": 1, "rect": [1, 2, 3, 4],
                "text": "完整公式 x²≤1" * 1000} for i in range(10)]
     with pytest.raises(ImportStageError, match="24000"):
-        layout._v3_blocks_payload(blocks, max_chars=24000)
-    payload = json.loads(layout._v3_blocks_payload(blocks, max_chars=MAX_LAYOUT_INPUT_CHARS))
+        layout._label_blocks_payload(blocks, max_chars=24000)
+    payload = json.loads(layout._label_blocks_payload(blocks, max_chars=MAX_LAYOUT_INPUT_CHARS))
     rows = payload["blocks"] if "columns" not in payload else [dict(zip(payload["columns"], row)) for row in payload["blocks"]]
     assert [(row["id"], row["text"]) for row in rows] == [(b["id"], b["text"]) for b in blocks]
     blocks[0]["text"] = "数学全文" * MAX_LAYOUT_INPUT_CHARS
     with pytest.raises(ImportStageError, match="200000"):
-        layout._v3_blocks_payload(blocks, max_chars=MAX_LAYOUT_INPUT_CHARS)
+        layout._label_blocks_payload(blocks, max_chars=MAX_LAYOUT_INPUT_CHARS)
 
 
 def test_plain_retry_keeps_24000_snapshot_and_does_not_ocr(sessions, tmp_path, monkeypatch):
@@ -810,7 +810,9 @@ def test_real_chat_gateway_has_one_transport_attempt_on_failure(sessions, tmp_pa
         request = httpx.Request("POST", "https://model.invalid/v1/chat/completions")
         response = httpx.Response(500 if failure == "http_500" else 429, request=request)
         raise httpx.HTTPStatusError("synthetic", request=request, response=response)
-    gateway = model_providers.ModelProviderHttpGateway()
+    # 网关的热容量读取自建短同步事务；测试必须把它绑到隔离库，否则会读业务库、
+    # 因找不到测试模型在出站前以 MODEL_NOT_CONFIGURED 失败（调用计数会变成 0）。
+    gateway = model_providers.ModelProviderHttpGateway(runtime_session_factory=sessions)
     monkeypatch.setattr(model_providers, "validate_provider_target", target)
     monkeypatch.setattr(model_providers, "record_chat_attempt_async", record)
     monkeypatch.setattr(gateway, "_request_chat", transport)

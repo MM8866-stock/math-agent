@@ -12,9 +12,10 @@ from sqlalchemy.pool import NullPool
 
 from app.models import ImportBatch, ImportJob, ImportJobStage, ImportJobStatus, ImportJobType, Paper
 from app.services.imports.control import retry_job
-from app.services.imports.layout_config import mineru_layout_config, mineru_layout_config_v3
+from app.services.imports.layout_config import mineru_layout_config
 from app.services.imports.stages import layout
 from app.services.imports.stages.prepare_pdf import ImportStageError, ImportStageSuperseded
+from app.utils.errors import BusinessError, ErrorCode
 from tests.conftest import TEST_DB_SYNC_URL, TestSessionLocal, USER_ID
 from tests.mineru_region_fixtures import ADMIN
 
@@ -52,31 +53,53 @@ def _new_job(db, *, layout_config=None):
     return job
 
 
-def test_new_label_job_freezes_v4_while_a_frozen_v3_job_is_never_refreshed(sessions):
-    """新任务冻结 v4；已有 v3 任务在普通重试与重新领取时保留原协议。"""
-    with sessions() as db:
-        fresh = _new_job(db)
-        fresh.stage_inputs = {"pipeline_version": "mineru-region-v1"}
-        db.commit()
-        attempt = layout._claim(db, fresh.id)
-        assert attempt["stage_inputs"]["layout_config"]["label_schema_version"] == "question-block-labels-v4"
-        db.refresh(fresh)
-        assert fresh.stage_inputs["layout_config"]["label_schema_version"] == "question-block-labels-v4"
+def _frozen_v3_layout_config() -> dict:
+    """历史 `question-block-labels-v3` 冻结快照：产品已删除该模板，按历史字段构造字面量。"""
+    return {**mineru_layout_config(), "label_schema_version": "question-block-labels-v3"}
 
+
+def test_mineru_job_without_a_frozen_layout_config_fails_closed_without_a_lease(sessions):
+    """没有冻结布局配置的 MinerU 任务：领取时失败关闭，不静默冻结新协议、不领租约、不发请求。"""
     with sessions() as db:
-        frozen = _new_job(db, layout_config=mineru_layout_config_v3())
+        job = _new_job(db)
+        job.stage_inputs = {"pipeline_version": "mineru-region-v1"}
+        db.commit()
+        assert layout._claim(db, job.id) is None
+        db.refresh(job)
+        assert job.status is ImportJobStatus.failed
+        assert job.error_code == "REGION_LAYOUT_VERSION"
+        assert job.stage_inputs == {"pipeline_version": "mineru-region-v1"}
+        state = job.stage_states["locating_questions"]
+        assert state["status"] == "failed"
+        assert "attempt_token" not in state and "label_attempts" not in state
+
+
+def test_frozen_v3_job_is_rejected_before_retry_and_never_gets_a_lease(sessions):
+    """旧 v3 冻结快照：普通重试在排队前拒绝，定位领取失败关闭且不刷新协议、不清预算。"""
+    with sessions() as db:
+        frozen = _new_job(db, layout_config=_frozen_v3_layout_config())
         frozen.status = ImportJobStatus.failed
         db.commit()
+        before = frozen.stage_inputs["layout_config"]
 
         async def retry():
             async with TestSessionLocal() as async_db:
-                await retry_job(async_db, job_id=frozen.id, identity=ADMIN)
+                with pytest.raises(BusinessError) as caught:
+                    await retry_job(async_db, job_id=frozen.id, identity=ADMIN)
+                assert caught.value.code is ErrorCode.TASK_NOT_RETRYABLE
 
         asyncio.run(retry())
         db.refresh(frozen)
-        assert frozen.stage_inputs["layout_config"]["label_schema_version"] == "question-block-labels-v3"
-        attempt = layout._claim(db, frozen.id)
-        assert attempt["stage_inputs"]["layout_config"]["label_schema_version"] == "question-block-labels-v3"
+        assert frozen.stage_inputs["layout_config"] == before
+        assert frozen.stage_states == {}
+        # 即使绕过重试入口直接派发，定位领取也失败关闭：不计尝试、不领租约、不发请求。
+        assert layout._claim(db, frozen.id) is None
+        db.refresh(frozen)
+        assert frozen.status is ImportJobStatus.failed
+        assert frozen.error_code == "REGION_LAYOUT_VERSION"
+        assert frozen.stage_states["locating_questions"]["status"] == "failed"
+        assert "attempt_token" not in frozen.stage_states["locating_questions"]
+        assert "label_attempts" not in frozen.stage_states["locating_questions"]
 
 
 def test_live_label_lease_cannot_be_claimed_twice(sessions):

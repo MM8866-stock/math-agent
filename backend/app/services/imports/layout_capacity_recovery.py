@@ -17,7 +17,7 @@ from app.services.imports.layout_config import mineru_layout_config_recoverable
 from app.services.imports.limits import MAX_LAYOUT_INPUT_CHARS
 from app.services.imports.mineru_layout_adapter import MineruLayoutError, label_leaves, load_mineru_layout
 from app.services.imports.mineru_snapshot import mineru_fingerprint, require_mineru_snapshot
-from app.services.imports.recognition import REUSE_VERSION, reuse_enabled
+from app.services.imports.recognition import REUSE_VERSION, locating_execution_error, reuse_enabled
 from app.services.settings.layout_capacity import CAPACITY_VERSION_KIND, require_capacity_admin, validate_layout_capacity_activation
 from app.services.settings.model_bindings import _chat_version_lock
 from app.utils.errors import BusinessError, ErrorCode
@@ -34,7 +34,7 @@ def _conflict(message):
 
 
 def _validate_source(db, job, body):
-    from app.services.imports.stages.layout import _read_standard_pdf, _v3_blocks_payload
+    from app.services.imports.stages.layout import _label_blocks_payload, _read_standard_pdf
     from app.services.imports.stages.prepare_pdf import ImportStageError
     from app.services.imports.stages.mineru import _validate_existing_artifact
 
@@ -93,13 +93,13 @@ def _validate_source(db, job, body):
             _conflict("Complete same-source MinerU layout is unavailable")
         # 证明此次错误确实由旧字符容量造成，而不是缺页/超块数等其他容量。
         try:
-            _v3_blocks_payload(leaves, max_chars=body.expected_max_input_chars)
+            _label_blocks_payload(leaves, max_chars=body.expected_max_input_chars)
         except ImportStageError as exc:
             if exc.code != "REGION_LAYOUT_TOO_LARGE":
                 raise
         else:
             _conflict("Complete payload already fits the old capacity")
-        payload = _v3_blocks_payload(leaves, max_chars=MAX_LAYOUT_INPUT_CHARS)
+        payload = _label_blocks_payload(leaves, max_chars=MAX_LAYOUT_INPUT_CHARS)
     except (ImportStageError, MineruLayoutError) as exc:
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "Source integrity or complete layout capacity check failed") from exc
     return {
@@ -128,6 +128,10 @@ async def recover_layout_capacity(db, *, job_id, body: LayoutCapacityRecoveryReq
             _conflict("This job already has a capacity recovery operation")
         await db.commit()
         return job, False
+    # 容量恢复会重新执行定位：旧协议快照在改写绑定、预占调用或排队前就拒绝，不刷新历史协议。
+    retired = locating_execution_error(inputs)
+    if retired:
+        raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, retired)
     located = states.get("locating_questions") or {}
     if (
         job.status is not ImportJobStatus.failed or job.cancel_requested

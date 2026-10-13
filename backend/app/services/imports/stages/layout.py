@@ -1,4 +1,8 @@
-"""定位题目、计算裁剪几何并暂停等待人工确认。文本路径只接受块标签。"""
+"""定位题目、计算裁剪几何并暂停等待人工确认。只执行当前 MinerU v4 块标签定位。
+
+旧 region-v1 坐标/原生 PDF 块标签定位与逐块 v3 协议已退役：这些冻结快照到达定位入口时
+失败关闭，不发出任何定位请求。历史区域清单的读取与人工审核在 region_review 中保留。
+"""
 
 from __future__ import annotations
 
@@ -11,7 +15,6 @@ from decimal import Decimal
 import hashlib
 import json
 import os
-import re
 import uuid
 from contextvars import ContextVar
 
@@ -19,33 +22,20 @@ from sqlalchemy.orm import Session
 
 from app.models import AuditEvent, File, ImportJob, ImportJobStage, ImportJobStatus, ProcessingArtifact
 from app.services.imports.artifacts import get_or_create_artifact, store_binary_asset
-from app.services.imports.layout_blocks import (
-    edge_block_ids as _edge_block_ids,
-    extract_blocks,
-    is_footer,
-    is_text,
-    reading_order,
-)
-from app.services.imports.layout_config import (
-    CROP_PROFILE, mineru_layout_config, new_layout_config, supported_mineru_layout_config,
-)
-from app.services.imports.layout_geometry import (
-    LABEL_ROLES,
-    content_diagnostics,
-    finite_rect,
-    manifest_from_labels as _manifest_from_labels,
-)
-from app.services.imports.layout_labels import LABEL_INSTRUCTIONS, LABEL_SCHEMA_VERSION_V4, manifest_from_block_labels
+from app.services.imports.layout_config import CROP_PROFILE
+from app.services.imports.layout_geometry import content_diagnostics
+from app.services.imports.layout_labels import LABEL_SCHEMA_VERSION_V4, V4_INSTRUCTION, manifest_from_block_labels
 from app.services.imports.limits import MAX_ASSET_BYTES, MAX_LAYOUT_BLOCKS, MAX_LAYOUT_INPUT_CHARS, MAX_PDF_PAGES
 from app.services.imports.layout_capacity_recovery import RECOVERY_STATE
 from app.services.imports.mineru_layout_adapter import MineruLayoutError, label_leaves, load_mineru_layout
 from app.services.imports.question_crops import CropError, QuestionCropper, render_page_preview
-from app.services.imports.question_regions import RegionManifestError, SCHEMA_VERSION, parse_region_manifest
+from app.services.imports.question_regions import RegionManifestError, parse_region_manifest
 from app.services.imports.recognition import (
     PIPELINE_MINERU_REGION,
-    PIPELINE_REGION,
+    REGION_PIPELINES,
     frozen_binding_images_ok,
     load_frozen_model,
+    locating_execution_error,
 )
 from app.services.imports.stages.prepare_pdf import ImportStageError, ImportStageSuperseded, _open_file_record
 from app.services.settings.model_providers import get_model_http_gateway
@@ -56,43 +46,32 @@ ATTEMPT_LEASE_SECONDS = 600
 _LAYOUT_ATTEMPTS = 3
 _MAX_ASSET_BYTES = MAX_ASSET_BYTES
 _MAX_LABEL_ATTEMPTS = 5
-_MAX_BLOCKS = MAX_LAYOUT_BLOCKS
 _MAX_BLOCK_CHARS = 120
-_MAX_TEXT_PAYLOAD_CHARS = 20000
-_MAX_PAGE_ELEMENTS = 120
 _MAX_REFERENCE_BYTES = 24 * 1024 * 1024
-_PART_ROLES = {"question", "continuation", "answer", "solution", "figure"}
-_QUESTION_ANCHOR = re.compile(r"^\s*(\d{1,3})\s*[.．、)）]")
-_ANSWER_HEADER = re.compile(r"参考答案|答案与解析|答案详解|^\s*答案\s*$")
-# 标签请求（v3/v4）共用截断保护：finish_reason=length 一律拒收，不再补一次请求。
-_LABEL_INSTRUCTIONS = frozenset(LABEL_INSTRUCTIONS.values())
 
-# 定位阶段每次模型调用的任务上下文。`_chat` 被四处请求函数调用，而这些函数在既有
-# 测试里被按位置参数替换成替身；把任务 id 放在 ContextVar 里，既不改变它们的签名，
+# 定位阶段每次模型调用的任务上下文。`_chat` 由 `_request_labels` 调用，而它在既有
+# 测试里被按位置参数替换成替身；把任务 id 放在 ContextVar 里，既不改变它的签名，
 # 也让 `_chat` 在任何调用路径上都能把用量记到正确的导入任务。
 _LAYOUT_TASK_ID: ContextVar[uuid.UUID | None] = ContextVar(
     "layout_task_id", default=None
 )
 
 
-def run_locating_questions(db: Session, job_id: uuid.UUID, *, locator=None) -> None:
-    """按冻结版本定位题目：新版用 MinerU 版面，区域版用文本块标签。发布后进入裁剪确认。"""
+def run_locating_questions(db: Session, job_id: uuid.UUID) -> None:
+    """按任务冻结的 MinerU v4 配置定位题目，发布后进入裁剪确认；旧定位快照在领取时失败关闭。"""
     attempt = _claim(db, job_id)
     if attempt is None:
         return
     try:
-        version = (attempt["stage_inputs"] or {}).get("pipeline_version")
-        config = attempt["stage_inputs"].get("layout_config")
-        supported = supported_mineru_layout_config(config) if version == PIPELINE_MINERU_REGION else config == new_layout_config()
-        if not supported:
-            raise ImportStageError("REGION_LAYOUT_VERSION", "当前 worker 不支持任务冻结的定位参数", retryable=False)
+        stage_inputs = attempt["stage_inputs"] or {}
+        if stage_inputs.get("pipeline_version") != PIPELINE_MINERU_REGION:
+            raise ImportStageError("REGION_LAYOUT_VERSION", "当前 worker 只执行 MinerU v4 定位", retryable=False)
+        reason = locating_execution_error(stage_inputs)
+        if reason:
+            raise ImportStageError("REGION_LAYOUT_VERSION", reason, retryable=False)
         pdf_bytes, source_sha = _read_standard_pdf(db, attempt)
         attempt["source_sha256"] = source_sha
-        located = (
-            _locate_mineru(db, attempt, pdf_bytes)
-            if version == PIPELINE_MINERU_REGION
-            else _locate(db, attempt, pdf_bytes, locator)
-        )
+        located = _locate_mineru(db, attempt, pdf_bytes)
         manifest = parse_region_manifest(located, page_count=_page_count(pdf_bytes))
         if not manifest["questions"]:
             raise ImportStageError("REGION_LAYOUT_EMPTY", "未定位到题目，不能发布空清单", retryable=False)
@@ -108,7 +87,7 @@ def run_locating_questions(db: Session, job_id: uuid.UUID, *, locator=None) -> N
 def _claim(db: Session, job_id: uuid.UUID):
     job = db.get(ImportJob, job_id, with_for_update=True, populate_existing=True)
     version = (job.stage_inputs or {}).get("pipeline_version") if job is not None else None
-    if job is None or version not in {PIPELINE_REGION, PIPELINE_MINERU_REGION}:
+    if job is None or version not in REGION_PIPELINES:
         db.commit()
         return None
     if job.cancel_requested:
@@ -121,6 +100,11 @@ def _claim(db: Session, job_id: uuid.UUID):
         raise ImportStageSuperseded("REGION_STAGE_SUPERSEDED", "题目定位已不再适用", retryable=False)
     now = datetime.now(timezone.utc)
     previous = (job.stage_states or {}).get("locating_questions") or {}
+    # 旧 region-v1 / 非 v4 快照到达定位入口：失败关闭，不计尝试、不领租约、不发请求。
+    retired = locating_execution_error(job.stage_inputs)
+    if retired:
+        _fail_claim(db, job, previous, now, "REGION_LAYOUT_VERSION", retired)
+        return None
     if _live_label_lease(previous, now):
         db.commit()
         return None
@@ -129,11 +113,11 @@ def _claim(db: Session, job_id: uuid.UUID):
         db.commit()
         return None
     # 普通任务仍限制总尝试次数；显式容量恢复使用独立单次预算，旧计数继续保留。
-    attempts = previous.get("label_attempts", 0) if version == PIPELINE_MINERU_REGION else 0
+    attempts = previous.get("label_attempts", 0)
     budget_error = None
     if not isinstance(attempts, int) or isinstance(attempts, bool) or attempts < 0:
         budget_error = "定位尝试记录无效，请显式重新处理"
-    elif recovery is None and version == PIPELINE_MINERU_REGION and attempts >= _MAX_LABEL_ATTEMPTS:
+    elif recovery is None and attempts >= _MAX_LABEL_ATTEMPTS:
         budget_error = "定位已达尝试次数上限，请显式重新处理"
     if recovery is not None and (
         not isinstance(recovery, dict) or recovery.get("max_calls") != 1
@@ -141,38 +125,38 @@ def _claim(db: Session, job_id: uuid.UUID):
     ):
         budget_error = "显式容量恢复调用已预占；不得重新发送，请人工核查结果"
     if budget_error:
-        error = {"code": "REGION_LAYOUT_BUDGET", "message": budget_error, "retryable": False}
-        job.stage_states = {
-            **(job.stage_states or {}),
-            "locating_questions": {**previous, "status": "failed", "error": error, "finished_at": now.isoformat()},
-        }
-        job.status = ImportJobStatus.failed
-        job.error_code = error["code"]
-        job.error_detail = {"message": budget_error, "retryable": False}
-        job.finished_at = now
-        db.commit()
+        _fail_claim(db, job, previous, now, "REGION_LAYOUT_BUDGET", budget_error)
         return None
     calls = 0
     token = str(uuid.uuid4())
     inputs = dict(job.stage_inputs or {})
-    # 尚无布局版本的历史任务，在首次新定位前冻结；已确认的旧清单不会经过这里。
-    if version == PIPELINE_MINERU_REGION:
-        inputs.setdefault("layout_config", mineru_layout_config())
-    else:
-        inputs.setdefault("layout_config", new_layout_config())
-    job.stage_inputs = inputs
     states = dict(job.stage_states or {})
     states["locating_questions"] = {
         "status": "running", "attempt_owner": attempt_owner(), "attempt_token": token,
         "attempt_expires_at": (now + timedelta(seconds=ATTEMPT_LEASE_SECONDS)).isoformat(),
         "started_at": now.isoformat(), "external_calls": calls,
-        **({"label_attempts": attempts + 1} if version == PIPELINE_MINERU_REGION else {}),
+        "label_attempts": attempts + 1,
     }
     job.stage_states = states
     job.status = ImportJobStatus.running
     db.commit()
     return {"job_id": job_id, "token": token, "stage_inputs": inputs, "route_history": [], "external_calls": calls,
             **({RECOVERY_STATE: recovery} if recovery is not None else {})}
+
+
+def _fail_claim(db: Session, job, previous: dict, now: datetime, code: str, message: str) -> None:
+    """领取前即不可执行：原地记下不可重试失败，不领租约、不发定位请求。"""
+
+    error = {"code": code, "message": message, "retryable": False}
+    job.stage_states = {
+        **(job.stage_states or {}),
+        "locating_questions": {**previous, "status": "failed", "error": error, "finished_at": now.isoformat()},
+    }
+    job.status = ImportJobStatus.failed
+    job.error_code = code
+    job.error_detail = {"message": message, "retryable": False}
+    job.finished_at = now
+    db.commit()
 
 
 def _live_label_lease(state: dict, now: datetime) -> bool:
@@ -293,50 +277,6 @@ def _reserve_label_call(db: Session, attempt: dict) -> None:
     db.commit()
 
 
-def _locate(db: Session, attempt: dict, pdf_bytes: bytes, locator) -> dict:
-    if locator is not None:
-        _route_result(attempt, "injected_locator", "succeeded")
-        return locator(pdf_bytes)
-    page_states: list[dict] = []
-    blocks = _page_text_blocks(pdf_bytes, page_states=page_states)
-    attempt["page_states"] = page_states
-    layers = {page["text_layer"] for page in page_states} - {"blank"}
-    if not layers:
-        raise ImportStageError("REGION_LAYOUT_EMPTY", "PDF 没有可定位内容", retryable=False)
-    if layers == {"has_text", "no_text"}:
-        raise ImportStageError("REGION_LAYOUT_MIXED_TEXT_LAYERS", "PDF 混合了文字页和扫描页，暂不支持自动合并定位；未忽略任何页面", retryable=False)
-    snapshot = attempt["stage_inputs"].get("layout_binding")
-    images_ok, images_reason = frozen_binding_images_ok(db, snapshot)
-    if layers == {"no_text"}:
-        return _locate_without_text_layer(db, attempt, pdf_bytes, snapshot, images_ok, images_reason)
-    # 输入预算检查放在所有回退之前，不能把过大的半份输入当成可用标签。
-    _blocks_payload(blocks)
-    manifest = _locate_by_labels(db, attempt, blocks, pdf_bytes, snapshot, images_ok, images_reason)
-    if manifest is not None:
-        return manifest
-    anchors = _rule_anchors(blocks)
-    if len(anchors) >= 3:
-        stats: dict = {}
-        manifest = _manifest_from_anchors(anchors, blocks, stats)
-        attempt["layout_stats"] = stats
-        attempt["route_note"] = _label_note(stats)
-        _route_result(attempt, "text_anchor_rules", "succeeded")
-        return manifest
-    route = "text_llm_blocks"
-    try:
-        model = load_frozen_model(db, snapshot, images=False)
-        payload = _call(attempt, lambda: _request_text_layout(model, blocks))
-        stats = {}
-        manifest = _manifest_from_blocks(payload, blocks, stats)
-        attempt["layout_stats"] = stats
-        attempt["route_note"] = _label_note(stats)
-        _route_result(attempt, route, "succeeded")
-        return manifest
-    except Exception as exc:
-        _route_result(attempt, route, "failed", _safe_error(exc))
-        raise
-
-
 def _reference_pages(pdf_bytes: bytes, *, max_bytes: int = _MAX_REFERENCE_BYTES) -> list[bytes]:
     pages: list[bytes] = []
     total = 0
@@ -347,91 +287,6 @@ def _reference_pages(pdf_bytes: bytes, *, max_bytes: int = _MAX_REFERENCE_BYTES)
             raise CropError("整页参考图片总大小超出上限")
         pages.append(page)
     return pages
-
-
-def _locate_without_text_layer(db, attempt, pdf_bytes, snapshot, images_ok, images_reason) -> dict:
-    if not images_ok:
-        reason = images_reason or "冻结的模型不能接收图片"
-        _route_result(attempt, "vision_llm", "unavailable", reason)
-        raise ImportStageError("REGION_LAYOUT_NO_TEXT", f"PDF 没有文本层；{reason}", retryable=False)
-    try:
-        model = load_frozen_model(db, snapshot, images=True)
-        pages = _reference_pages(pdf_bytes)
-        for _ in range(_LAYOUT_ATTEMPTS):
-            try:
-                raw = _call(attempt, lambda: _request_layout(model, pages))
-                normalized = _normalize_vision_manifest(raw)
-                if normalized is None:
-                    raise ImportStageError("REGION_LAYOUT_INVALID", "视觉模型没有返回有效区域清单")
-                _route_result(attempt, "vision_llm", "succeeded")
-                return normalized
-            except ImportStageError as exc:
-                _route_result(attempt, "vision_llm", "failed", _safe_error(exc))
-                if not exc.retryable or attempt["external_calls"] >= _LAYOUT_ATTEMPTS:
-                    raise
-    except Exception as exc:
-        if not attempt.get("route_history") or attempt["route_history"][-1]["status"] != "failed":
-            _route_result(attempt, "vision_llm", "failed", _safe_error(exc))
-        raise
-    raise ImportStageError("REGION_LAYOUT_INVALID", "视觉模型没有返回有效区域清单")
-
-
-def _locate_by_labels(db, attempt, blocks, pdf_bytes, snapshot, images_ok, images_reason) -> dict | None:
-    pages: list[bytes] = []
-    if images_ok:
-        try:
-            pages = _reference_pages(pdf_bytes)
-        except Exception as exc:
-            _route_result(attempt, "vision_labels", "unavailable", f"参考图不可用：{_safe_error(exc)}")
-    else:
-        _route_result(attempt, "vision_labels", "unavailable", images_reason or "冻结的模型不能接收图片")
-    # 图片请求失败后至少尝试一次同绑定的纯文本标签；为文本分组兜底留一次预算。
-    for _ in range(2):
-        route = "vision_labels" if pages else "text_labels"
-        try:
-            model = load_frozen_model(db, snapshot, images=bool(pages))
-            payload = _call(attempt, lambda: _request_block_labels(model, blocks, pages))
-            stats: dict = {}
-            manifest = _manifest_from_labels(payload, blocks, stats)
-            if manifest is None:
-                raise ImportStageError("REGION_LABELS_INVALID", stats.get("invalid_reason") or "标签结果无法用于切题")
-            attempt["layout_stats"] = stats
-            attempt["route_note"] = _label_note(stats)
-            _route_result(attempt, route, "succeeded")
-            return manifest
-        except Exception as exc:
-            _route_result(attempt, route, "failed", _safe_error(exc))
-            if isinstance(exc, BusinessError) or (isinstance(exc, ImportStageError) and not exc.retryable):
-                raise
-            pages = []
-    return None
-
-
-_LABEL_INSTRUCTION = (
-    "你是试卷与讲义的分块标注器。输入 blocks 按阅读顺序排列，每块有 id、页码、kind、文字和已有坐标。"
-    "无文字的图片、矢量图形、答题线也是内容块，不能漏标。图片只辅助判断归属，绝不输出坐标或矩形。"
-    "每个输入 id 恰好输出一条标签，block_id 照抄 id；question 为阅读顺序里的题目组号（正整数），"
-    "不属于任何题写 null；role 必须为以下之一：" + "、".join(LABEL_ROLES) + "。"
-    "每道题恰好一个 question_start；只在起点可额外给 question_no，照抄卷面题号原文。"
-    "数字加点、例N、【例N】、第N题、Example N 都可能是题目起点。"
-    "教学目标、重点、难点、学习目标下面的编号条目，以及章节标题、说明行应标 structure；"
-    "页眉页脚页码和打印信息标 page_furniture，这两类的 question 必须为 null。"
-    "小问(1)(2)和选项属于原题，跨页续题仍用原 question，续页不要重复 question_start；"
-    "答案和解析标 answer；图形标 figure；表格标 table；不知道归属的块标 unknown，不能省略。"
-    "卷面题号可以跳号、各章节重复，question 按题目组递增而不是照抄题号。"
-    '只输出 {"blocks":[{"block_id":"p1b2","question":1,"role":"question_start","question_no":"1"}]}。'
-    "不要题目正文、解释、坐标或其他字段。"
-)
-
-_LAYOUT_INSTRUCTION = (
-    "输入是没有文本层的扫描试卷整页图。按实际题号和内容边界定位，禁止等距网格。"
-    "每题含题干、选项、公式、配图、答题线及必要留白，不包含相邻题和页眉页脚。"
-    "跨页、续栏使用有序的多个 parts，续段 role 为 continuation；题面与独立答案可分片段。"
-    "rect 为按页面宽高归一化到0..1000的[左,上,右,下]，页码从1开始。"
-    '只输出 {"schema_version":"question-regions-v1","questions":[{"question_key":"q0001",'
-    '"source_order":1,"question_no":"1","confidence":0.9,"parts":[{"page_no":1,'
-    '"rect":[70,160,930,250],"role":"question"}]}]}，不得解释或复述题面。'
-)
 
 
 def _layout_usage_context(model) -> ChatUsageContext | None:
@@ -462,7 +317,8 @@ async def _chat(model, instruction: str, content, *, reject_duplicate_keys: bool
         usage=_layout_usage_context(model),
     )
     choices = payload.get("choices") if isinstance(payload, dict) else None
-    if (instruction in _LABEL_INSTRUCTIONS and isinstance(choices, list) and choices
+    # 标签请求的截断保护：finish_reason=length 一律拒收，不再补一次请求。
+    if (instruction == V4_INSTRUCTION and isinstance(choices, list) and choices
         and isinstance(choices[0], dict) and choices[0].get("finish_reason") == "length"):
         raise ImportStageError(
             "REGION_LAYOUT_OUTPUT_TOO_LARGE",
@@ -483,137 +339,6 @@ def _layout_content(pages: list[bytes], *, page_numbers: list[int] | None = None
     return content
 
 
-async def _request_layout(model, pages: list[bytes]) -> dict:
-    return await _chat(model, _LAYOUT_INSTRUCTION, _layout_content(pages))
-
-
-async def _request_block_labels(model, blocks: list[dict], pages: list[bytes]) -> dict:
-    text = _blocks_payload(blocks, max_chars=min(_MAX_TEXT_PAYLOAD_CHARS, getattr(model, "max_input_chars", _MAX_TEXT_PAYLOAD_CHARS)))
-    content = [{"type": "text", "text": text}, *_layout_content(pages)] if pages else text
-    return await _chat(model, _LABEL_INSTRUCTION, content)
-
-
-async def _request_text_layout(model, blocks: list[dict]) -> dict:
-    instruction = (
-        "按题目对输入的全部内容块分组，每个 id 必须恰好出现在一道题的 block_ids 或 excluded_block_ids。"
-        "题干、选项、公式、图片、矢量图、答题线和解答不得漏掉；跨页同题仍放在同一组。"
-        "页眉页脚、结构标题等非题内容放入 excluded_block_ids，不确定的内容不得静默排除。"
-        "只允许返回块引用，严禁返回 parts、rect、bbox 或任意坐标。"
-        '只输出 {"questions":[{"question_no":"1","block_ids":["p1b1","p1e1"]}],"excluded_block_ids":[]}。'
-    )
-    return await _chat(model, instruction, _blocks_payload(blocks, max_chars=min(_MAX_TEXT_PAYLOAD_CHARS, getattr(model, "max_input_chars", _MAX_TEXT_PAYLOAD_CHARS))))
-
-
-def _page_text_blocks(pdf_bytes: bytes, *, page_states: list[dict] | None = None) -> list[dict]:
-    return extract_blocks(pdf_bytes, max_blocks=_MAX_BLOCKS, max_page_elements=_MAX_PAGE_ELEMENTS, page_states=page_states)
-
-
-def _blocks_payload(blocks: list[dict], *, max_chars: int | None = None) -> str:
-    limit_chars = _MAX_TEXT_PAYLOAD_CHARS if max_chars is None else max_chars
-    # 先用易读对象；超限时用列名 + 数据行无损压缩，绝不靠截断题面腾空间。
-    columns = ["id", "page_no", "rect", "kind", "text"]
-    rows = [{
-        "id": b["id"], "page_no": b["page_no"], "rect": b["rect"],
-        "kind": b.get("kind", "text" if is_text(b) else "image"),
-        "text": str(b.get("text") or ""),
-    } for b in blocks]
-    representations = (
-        {"blocks": rows},
-        {"columns": columns, "blocks": [[row[column] for column in columns] for row in rows]},
-    )
-    for payload in representations:
-        text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
-        if len(text) <= limit_chars:
-            return text
-    raise ImportStageError("REGION_LAYOUT_TOO_LARGE", "完整块清单超出定位模型输入上限，未截断任何块或文本", retryable=False)
-
-
-def _manifest_from_blocks(payload: object, blocks: list[dict], stats: dict | None = None) -> dict:
-    def invalid(message):
-        return ImportStageError("REGION_LABELS_INVALID", message, retryable=True)
-    if not isinstance(payload, dict) or set(payload) - {"schema_version", "questions", "excluded_block_ids"}:
-        raise invalid("文本分组只能返回块引用，不能返回矩形")
-    questions = payload.get("questions")
-    excluded = payload.get("excluded_block_ids", [])
-    if not isinstance(questions, list) or not questions or not isinstance(excluded, list):
-        raise invalid("文本分组缺少题目或排除清单")
-    by_id = {b["id"]: b for b in reading_order(blocks)}
-    seen: set[str] = set()
-    rows: list[dict] = []
-    for order, question in enumerate(questions, 1):
-        if not isinstance(question, dict) or set(question) - {"question_key", "source_order", "question_no", "confidence", "block_ids"}:
-            raise invalid("文本分组包含非法字段（禁止 parts/rect）")
-        ids = question.get("block_ids")
-        if not isinstance(ids, list) or not ids:
-            raise invalid("题目缺少块引用")
-        if any(not isinstance(x, str) or x not in by_id or x in seen for x in ids) or len(set(ids)) != len(ids):
-            raise invalid("文本分组含未知或重复块编号")
-        selected = sorted((by_id[x] for x in ids), key=lambda b: b["reading_order"])
-        start = next((b["id"] for b in selected if is_text(b)), None)
-        if start is None:
-            raise invalid("文本分组缺少文字起点")
-        for block in selected:
-            row = {"block_id": block["id"], "question": order, "role": "question_start" if block["id"] == start else ("question_body" if is_text(block) else "figure")}
-            if block["id"] == start:
-                row["question_no"] = question.get("question_no")
-            rows.append(row)
-            seen.add(block["id"])
-    for block_id in excluded:
-        if not isinstance(block_id, str) or block_id not in by_id or block_id in seen:
-            raise invalid("排除清单含未知或重复块编号")
-        seen.add(block_id)
-        rows.append({"block_id": block_id, "question": None, "role": "structure"})
-    result = _manifest_from_labels({"blocks": rows}, blocks, stats)
-    if result is None:
-        raise invalid("文本分组没有完整覆盖输入块或题目起点无效")
-    for question in result["questions"]:
-        question["confidence"] = min(question["confidence"], 0.7)
-    return result
-
-
-def _rule_anchors(blocks: list[dict]) -> list[dict]:
-    anchors: list[dict] = []
-    edges = _edge_block_ids(blocks)
-    for block in reading_order(blocks):
-        if not is_text(block) or block["id"] in edges or is_footer(block):
-            continue
-        if _ANSWER_HEADER.search(block["text"]):
-            break
-        match = _QUESTION_ANCHOR.match(block["text"])
-        if match:
-            anchors.append({"id": block["id"], "question_no": match.group(1), "page_no": block["page_no"], "top": block["rect"][1]})
-    return anchors
-
-
-def _manifest_from_anchors(anchors: list[dict], blocks: list[dict], stats: dict | None = None) -> dict:
-    ordered = reading_order(blocks)
-    by_start = {anchor["id"]: (index, anchor) for index, anchor in enumerate(anchors, 1)}
-    edges = _edge_block_ids(blocks)
-    rows: list[dict] = []
-    number = None
-    in_answers = False
-    for block in ordered:
-        if is_text(block) and _ANSWER_HEADER.search(block["text"]):
-            in_answers = True
-        skip = block["id"] in edges or is_footer(block) or in_answers
-        if block["id"] in by_start and not skip:
-            number, anchor = by_start[block["id"]]
-            rows.append({"block_id": block["id"], "question": number, "role": "question_start", "question_no": anchor["question_no"]})
-        elif skip or number is None:
-            rows.append({"block_id": block["id"], "question": None, "role": "structure" if not is_footer(block) else "page_furniture"})
-        else:
-            rows.append({"block_id": block["id"], "question": number, "role": "question_body" if is_text(block) else "figure"})
-    result = _manifest_from_labels({"blocks": rows}, ordered, stats)
-    if result is None:
-        raise ImportStageError("REGION_LABELS_INVALID", "题号规则无法生成完整分组", retryable=False)
-    for question in result["questions"]:
-        question["confidence"] = 0.6
-    if stats:
-        for item in stats.get("block_evidence", []):
-            item["assignment_source"] = "anchor_rule"
-    return result
-
-
 def _label_note(stats: dict) -> str | None:
     notes: list[str] = []
     for key, label in (
@@ -624,34 +349,6 @@ def _label_note(stats: dict) -> str | None:
         if stats.get(key):
             notes.append(f"{stats[key]} {label}")
     return "；".join(notes) or None
-
-
-def _normalize_vision_manifest(payload: object) -> dict | None:
-    if not isinstance(payload, dict) or payload.get("schema_version") != SCHEMA_VERSION:
-        return None
-    raw = payload.get("questions")
-    if not isinstance(raw, list) or not raw:
-        return None
-    questions: list[dict] = []
-    for order, item in enumerate(raw, 1):
-        if not isinstance(item, dict) or not isinstance(item.get("parts"), list) or not item["parts"]:
-            return None
-        parts = []
-        for part in item["parts"]:
-            if not isinstance(part, dict):
-                return None
-            page_no = part.get("page_no")
-            rect = finite_rect(part.get("rect"))
-            role = part.get("role", "question")
-            if not isinstance(page_no, int) or isinstance(page_no, bool) or page_no < 1 or rect is None or role not in _PART_ROLES:
-                return None
-            parts.append({"page_no": page_no, "rect": rect, "role": role})
-        question = {key: value for key, value in item.items() if key not in {"parts", "block_ids"}}
-        question.setdefault("question_key", f"q{order:04d}")
-        question.setdefault("source_order", order)
-        question["parts"] = parts
-        questions.append(question)
-    return {"schema_version": SCHEMA_VERSION, "questions": questions}
 
 
 def _route_state(attempt: dict) -> dict:
@@ -861,12 +558,12 @@ def _fail(db: Session, attempt: dict, exc: Exception) -> None:
 
 
 def _locate_mineru(db: Session, attempt: dict, pdf_bytes: bytes) -> dict:
-    """新版只读已验证 MinerU 块和任务冻结的标签协议，不回退原生 PDF 块或视觉矩形。"""
+    """只读已验证 MinerU 块并按冻结的 v4 协议归题，不回退原生 PDF 块或视觉矩形。"""
 
     config = attempt["stage_inputs"]["layout_config"]
-    # 协议由任务冻结的配置决定：既不按响应自选，也不在这里刷新到新协议。
+    # 协议由任务冻结的配置决定：既不按响应自选，也不在这里刷新到新协议；旧协议不再执行。
     label_schema_version = config.get("label_schema_version")
-    if label_schema_version not in LABEL_INSTRUCTIONS:
+    if label_schema_version != LABEL_SCHEMA_VERSION_V4:
         raise ImportStageError("REGION_LAYOUT_VERSION", "任务冻结的标签协议不受支持", retryable=False)
     budgets = config.get("budgets") or {}
     try:
@@ -902,7 +599,7 @@ def _locate_mineru(db: Session, attempt: dict, pdf_bytes: bytes) -> dict:
     model_limit = load_frozen_model(db, snapshot, images=False).max_input_chars
     max_chars = min(int(budgets.get("max_input_chars", MAX_LAYOUT_INPUT_CHARS)), model_limit)
     # 单文件只做完整定位；预算检查先于参考图渲染和任何模型调用，禁止截断或分批。
-    _v3_blocks_payload(leaves, max_chars=max_chars)
+    _label_blocks_payload(leaves, max_chars=max_chars)
     images_ok, images_reason = frozen_binding_images_ok(db, snapshot)
     pages: list[bytes] = []
     if images_ok:
@@ -961,7 +658,12 @@ def _locate_mineru(db: Session, attempt: dict, pdf_bytes: bytes) -> dict:
     ) from last_error
 
 
-def _v3_blocks_payload(blocks: list[dict], *, max_chars: int) -> str:
+def _label_blocks_payload(blocks: list[dict], *, max_chars: int) -> str:
+    """定位模型的完整块输入：全部块与全文，先用易读对象，超限再用列名 + 数据行无损压缩。
+
+    与线协议无关；不截断任何块或文本，压缩后仍超限即拒绝。容量恢复也用它证明超限原因。
+    """
+
     columns = ["id", "page_no", "kind", "reading_order", "column", "rect", "text"]
     rows = [{
         "id": block["id"],
@@ -989,19 +691,15 @@ def _v3_blocks_payload(blocks: list[dict], *, max_chars: int) -> str:
 
 
 async def _request_labels(model, blocks: list[dict], pages: list[bytes], *, max_chars: int, label_schema_version: str) -> dict:
-    """按任务冻结的标签协议发请求；协议由调用方指定，不按响应自证。"""
+    """按任务冻结的 v4 协议发请求；协议由调用方指定，不按响应自证，非 v4 一律不发送。"""
 
-    instruction = LABEL_INSTRUCTIONS.get(label_schema_version)
-    if instruction is None:
+    if label_schema_version != LABEL_SCHEMA_VERSION_V4:
         raise ImportStageError("REGION_LAYOUT_VERSION", "任务冻结的标签协议不受支持", retryable=False)
-    text = _v3_blocks_payload(blocks, max_chars=min(max_chars, model.max_input_chars))
+    text = _label_blocks_payload(blocks, max_chars=min(max_chars, model.max_input_chars))
     block_pages = sorted({block["page_no"] for block in blocks})
     page_numbers = block_pages if len(block_pages) == len(pages) else list(range(1, len(pages) + 1))
     content = [{"type": "text", "text": text}, *_layout_content(pages, page_numbers=page_numbers)] if pages else text
-    return await _chat(
-        model, instruction, content,
-        reject_duplicate_keys=label_schema_version == LABEL_SCHEMA_VERSION_V4,
-    )
+    return await _chat(model, V4_INSTRUCTION, content, reject_duplicate_keys=True)
 
 
 def _attach_mineru_evidence(db, job, attempt: dict, manifest: dict, source_sha: str, regions: dict) -> None:

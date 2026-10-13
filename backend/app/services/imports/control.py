@@ -12,6 +12,7 @@ from app.models import (
     ImportJobStatus,
     ImportJobType,
 )
+from app.services.imports.recognition import locating_pending_error
 from app.utils.errors import BusinessError, ErrorCode
 
 
@@ -48,6 +49,11 @@ async def retry_job(db, *, job_id, identity):
     # Also reject superseded attempts whose item now points to a newer job.
     if job.job_type is ImportJobType.initial_import and await db.scalar(select(ImportBatchItem.id).where(ImportBatchItem.batch_id == job.batch_id).limit(1)):
         raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, "Use the batch item retry endpoint for manifest jobs")
+    # 普通重试从当前阶段续跑：仍需重新定位而冻结的是已退役定位协议时，排队前拒绝；
+    # 定位已完成后的下游续跑不受父版本影响。
+    retired = locating_pending_error(job.stage_inputs, job.current_stage.value if job.current_stage else None)
+    if retired:
+        raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, retired)
     # Ordinary retry keeps all recorded values, stage progress and remaining budgets.
     # A configuration change requires explicit reprocessing; never refresh here.
     job.status = ImportJobStatus.queued

@@ -1,4 +1,4 @@
-"""content-envelope-v3：共享材料、分栏、跨页和留白避让。"""
+"""content-envelope-v3：共享材料、分栏、跨页和留白避让（v4 分组标签输入）。"""
 
 from app.services.imports.layout_geometry import contains, content_diagnostics
 from app.services.imports.layout_labels import manifest_from_block_labels
@@ -14,12 +14,35 @@ def leaf(block_id, rect, text="1.", kind="text", page=1, column=0, order=0):
 
 
 def payload(questions, blocks, shared=None):
-    """构造 v3 标签输入，包含题目列表、共享材料与块列表。"""
+    """把逐块归属聚成 v4 分组输入：题目/材料各带角色到块编号的分组映射。
+
+    排除与未解决条目按 v4 的逐块清单表达；本文件的用例全部按 v4 线协议提交。
+    """
+
+    groups: dict[tuple, dict[str, list[str]]] = {}
+    excluded: list[dict] = []
+    unresolved: list[dict] = []
+    for row in blocks:
+        if row["owner_type"] in {"question", "shared_material"}:
+            kind = "question" if row["owner_type"] == "question" else "material"
+            groups.setdefault((kind, row["owner_key"]), {}).setdefault(row["role"], []).append(row["block_id"])
+            continue
+        entry = {"block_id": row["block_id"], "role": row["role"]}
+        if row.get("reason"):
+            entry["reason"] = row["reason"]
+        (excluded if row["owner_type"] == "excluded" else unresolved).append(entry)
     return {
-        "schema_version": "question-block-labels-v3",
-        "questions": questions,
-        "shared_materials": shared or [],
-        "blocks": blocks,
+        "schema_version": "question-block-labels-v4",
+        "questions": [
+            {**question, "blocks": groups.get(("question", question["question_key"]), {})}
+            for question in questions
+        ],
+        "shared_materials": [
+            {**item, "blocks": groups.get(("material", item["material_key"]), {})}
+            for item in (shared or [])
+        ],
+        "excluded": excluded,
+        "unresolved": unresolved,
     }
 
 
@@ -263,34 +286,36 @@ def test_question_text_after_another_question_start_is_interleaved():
     assert [item["question_keys"] for item in flagged] == [["q0001"]]
 
 
-def _v3_leaf(block_id, rect, text="", kind="text"):
+def _leaf(block_id, rect, text="", kind="text"):
     return {
         "id": block_id, "block_id": block_id, "page_no": 1, "rect": rect, "text": text, "kind": kind,
         "image": kind != "text", "column": 0, "zone": 0, "reading_order": 0, "label_input": True,
     }
 
 
-def _v3_one_question(blocks, roles):
+def _one_question(blocks, roles):
+    """单题 v4 分组输入：按角色分组显式列出全部块编号。"""
     from app.services.imports.layout_labels import manifest_from_block_labels
 
+    groups: dict[str, list[str]] = {}
+    for block, role in zip(blocks, roles):
+        groups.setdefault(role, []).append(block["id"])
     payload = {
-        "schema_version": "question-block-labels-v3",
-        "questions": [{"question_key": "q0001", "question_no": "1", "section_key": "s1"}],
+        "schema_version": "question-block-labels-v4",
+        "questions": [{"question_key": "q0001", "question_no": "1", "section_key": "s1", "blocks": groups}],
         "shared_materials": [],
-        "blocks": [
-            {"block_id": block["id"], "owner_type": "question", "owner_key": "q0001", "role": role}
-            for block, role in zip(blocks, roles)
-        ],
+        "excluded": [],
+        "unresolved": [],
     }
     return manifest_from_block_labels(payload, blocks)
 
 
 def test_options_on_one_row_form_a_single_part():
     """验证同一行的多个选项合并为单个片段。"""
-    blocks = [_v3_leaf("s", [60, 100, 900, 130], "1. 题干")] + [
-        _v3_leaf(f"o{i}", [100 + i * 200, 200, 200 + i * 200, 220], "A") for i in range(4)
+    blocks = [_leaf("s", [60, 100, 900, 130], "1. 题干")] + [
+        _leaf(f"o{i}", [100 + i * 200, 200, 200 + i * 200, 220], "A") for i in range(4)
     ]
-    manifest, _extras = _v3_one_question(blocks, ["question_start", *["option"] * 4])
+    manifest, _extras = _one_question(blocks, ["question_start", *["option"] * 4])
     parts = manifest["questions"][0]["parts"]
     assert [part["block_ids"] for part in parts] == [["s"], ["o0", "o1", "o2", "o3"]]
 
@@ -298,11 +323,11 @@ def test_options_on_one_row_form_a_single_part():
 def test_parts_follow_reading_order_not_role_rank():
     """验证片段顺序按阅读顺序而非角色优先级排列。"""
     blocks = [
-        _v3_leaf("s", [60, 100, 900, 140], "1. 题干"),
-        _v3_leaf("g", [600, 200, 900, 300], kind="figure"),
-        _v3_leaf("o", [60, 320, 500, 340], "A. B."),
+        _leaf("s", [60, 100, 900, 140], "1. 题干"),
+        _leaf("g", [600, 200, 900, 300], kind="figure"),
+        _leaf("o", [60, 320, 500, 340], "A. B."),
     ]
-    manifest, _extras = _v3_one_question(blocks, ["question_start", "figure", "option"])
+    manifest, _extras = _one_question(blocks, ["question_start", "figure", "option"])
     parts = manifest["questions"][0]["parts"]
     assert [part["block_ids"] for part in parts] == [["s"], ["g"], ["o"]]
     assert [part["role"] for part in parts] == ["question", "figure", "continuation"]

@@ -13,7 +13,14 @@ import uuid
 from sqlalchemy import delete
 
 from app.models import AuditEvent, ImportJob, ImportJobStage, ImportJobStatus, ImportJobType, Paper, PaperQuestion, Question, QuestionCandidate
-from app.services.imports.recognition import PIPELINE_LEGACY, PIPELINE_MINERU_REGION, PIPELINE_REGION, PIPELINE_ZJW_QUESTION, pipeline_version
+from app.services.imports.recognition import (
+    PIPELINE_LEGACY,
+    PIPELINE_MINERU_REGION,
+    PIPELINE_REGION,
+    PIPELINE_ZJW_QUESTION,
+    locating_pending_error,
+    pipeline_version,
+)
 from app.services.imports.stages.embed import run_embedding
 from app.services.imports.stages.extract import run_extracting_questions
 from app.services.imports.stages.layout import run_locating_questions
@@ -23,9 +30,10 @@ from app.services.imports.stages.route import run_route
 from app.services.imports.stages.split import run_split
 from app.utils.errors import BusinessError
 
+
 # legacy：标准 PDF → MinerU → 整卷切题 → 向量 → 去重占位 → 分流。
-# region-v1：不跑整卷 MinerU，定位区域并等人确认后再逐题抽取。
-# mineru-region-v1：先有 MinerU 产物，再走同一套区域确认。
+# region-v1：历史流水线；其定位已退役（排队前与派发前拒绝），只保留定位完成后的下游续跑。
+# mineru-region-v1：先有 MinerU 产物，再走同一套区域确认；只执行当前 v4 定位。
 # deduplicating 只改阶段状态，没有外部执行器。
 STAGE_ORDER = ("preparing_pdf", "mineru", "splitting", "embedding", "deduplicating", "routing")
 _REGION_ORDER = (
@@ -127,6 +135,13 @@ def run_import_job(db, job_id: uuid.UUID) -> bool:
         return False
     if decision == "fail":
         _fail_route(db, job)
+        db.commit()
+        return False
+    # 旧队列或对账重投：后续仍需定位而冻结的是已退役定位协议时，在任何阶段（含整卷 OCR）
+    # 执行前失败关闭，不静默返回、不发外部请求；定位已完成的下游续跑照常推进。
+    retired = locating_pending_error(job.stage_inputs, stage)
+    if retired and job.status in {ImportJobStatus.queued, ImportJobStatus.running}:
+        _fail_retired_locating(db, job, stage, retired)
         db.commit()
         return False
     previous_stage = stage
@@ -307,6 +322,37 @@ def _fail_route(db, job) -> None:
     job.status = ImportJobStatus.failed
     job.finished_at = now
     job.error_code = "PIPELINE_STAGE_UNSUPPORTED"
+    job.error_detail = {"message": message, "retryable": False}
+    db.add(
+        AuditEvent(
+            entity_type="import_job",
+            entity_id=job.id,
+            action="import.pipeline_route_rejected",
+            actor_role="system",
+            reason=message,
+            import_job_id=job.id,
+            paper_id=job.paper_id,
+        )
+    )
+
+
+def _fail_retired_locating(db, job, stage: str, message: str) -> None:
+    """冻结的定位协议已退役而后续仍需定位：在派发前失败关闭，不运行任何阶段、不发外部请求。"""
+    now = datetime.now(timezone.utc)
+    states = dict(job.stage_states or {})
+    state = dict(states.get(stage) or {})
+    state.update(
+        {
+            "status": "failed",
+            "finished_at": now.isoformat(),
+            "error": {"code": "REGION_LAYOUT_VERSION", "message": message, "retryable": False},
+        }
+    )
+    states[stage] = state
+    job.stage_states = states
+    job.status = ImportJobStatus.failed
+    job.finished_at = now
+    job.error_code = "REGION_LAYOUT_VERSION"
     job.error_detail = {"message": message, "retryable": False}
     db.add(
         AuditEvent(

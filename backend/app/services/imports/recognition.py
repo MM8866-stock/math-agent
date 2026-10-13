@@ -26,7 +26,12 @@ from app.clients.split_constants import (
     VISION_PURPOSE,
 )
 from app.config import settings
-from app.services.imports.layout_config import mineru_layout_config, new_layout_config
+from app.services.imports.layout_config import (
+    LABEL_SCHEMA_VERSION_V4,
+    mineru_layout_config,
+    new_layout_config,
+    supported_mineru_layout_config,
+)
 from app.services.imports.limits import MAX_LAYOUT_INPUT_CHARS
 from app.services.imports.mineru_snapshot import mineru_config_snapshot
 from app.services.imports.pdf_admission import pdf_upload_limits
@@ -94,10 +99,68 @@ def pipeline_version(stage_inputs: Mapping[str, object] | None) -> str:
 
 
 def stage_after_prepare(stage_inputs: Mapping[str, object] | None) -> ImportJobStage:
-    """region-v1 跳过整卷 MinerU，其余两条都先解析。"""
+    """历史 region-v1 跳过整卷 MinerU（其定位已退役，由定位门禁拒绝），其余两条都先解析。"""
     if pipeline_version(stage_inputs) == PIPELINE_REGION:
         return ImportJobStage.locating_questions
     return ImportJobStage.mineru
+
+
+# 定位执行退役（2026-10-13 批准）：只有当前 MinerU v4 冻结配置可以发出定位请求。
+# 旧 region-v1 与非 v4 的 MinerU 快照只保留读取、审核与已完成定位后的下游续跑。
+RETIRED_REGION_LOCATING_MESSAGE = (
+    "旧区域定位流程（region-v1）已退役，不能再执行定位；"
+    "需要重新定位时请显式重新处理并选择当前 MinerU v4 流程（mineru-region-v1，配置来源 current）"
+)
+RETIRED_LABEL_PROTOCOL_MESSAGE = (
+    "任务冻结的旧定位协议已退役，不能再执行定位；"
+    "需要重新定位时请显式重新处理并选择当前配置（current），采用当前 MinerU v4 流程"
+)
+RETIRED_REGION_SELECTION_MESSAGE = (
+    "旧区域定位流程（region-v1）已退役；请显式选择当前 MinerU v4 流程（mineru-region-v1）"
+)
+UNSUPPORTED_LAYOUT_CONFIG_MESSAGE = (
+    "任务冻结的定位参数与当前 MinerU v4 执行模板不一致，不能执行定位；"
+    "请显式重新处理并选择当前配置（current）"
+)
+# 每条区域流水线里仍需（重新）执行定位的阶段；之后的阶段属于定位完成后的下游续跑。
+_LOCATING_PREREQUISITES = {
+    PIPELINE_REGION: frozenset({"preparing_pdf", "locating_questions"}),
+    PIPELINE_MINERU_REGION: frozenset({"preparing_pdf", "mineru", "locating_questions"}),
+}
+
+
+def locating_execution_error(stage_inputs: Mapping[str, object] | None) -> str | None:
+    """冻结快照能否执行定位；返回拒绝原因，None 表示可执行或不属于区域定位流水线。
+
+    只有完整的当前 v4 快照可执行；未知流水线由既有版本校验拒绝。
+    """
+
+    try:
+        version = pipeline_version(stage_inputs)
+    except BusinessError:
+        return None
+    if version == PIPELINE_REGION:
+        return RETIRED_REGION_LOCATING_MESSAGE
+    if version != PIPELINE_MINERU_REGION:
+        return None
+    config = (stage_inputs or {}).get("layout_config")
+    if supported_mineru_layout_config(config):
+        return None
+    if isinstance(config, Mapping) and config.get("label_schema_version") != LABEL_SCHEMA_VERSION_V4:
+        return RETIRED_LABEL_PROTOCOL_MESSAGE
+    return UNSUPPORTED_LAYOUT_CONFIG_MESSAGE
+
+
+def locating_pending_error(stage_inputs: Mapping[str, object] | None, stage: str | None) -> str | None:
+    """从 stage 继续执行仍需定位、而冻结快照不能再定位时返回原因；定位完成后的下游续跑不受影响。"""
+
+    try:
+        version = pipeline_version(stage_inputs)
+    except BusinessError:
+        return None
+    if (stage or "preparing_pdf") not in _LOCATING_PREREQUISITES.get(version, frozenset()):
+        return None
+    return locating_execution_error(stage_inputs)
 
 
 
@@ -136,10 +199,17 @@ async def freeze_region_selection(db: AsyncSession, mode: str | None, *, version
                                   review_mode: str = REVIEW_MODE_MANUAL, source_edition: str | None = None,
                                   reuse_strategy: bool = True) -> dict[str, object]:
     # 新建入口只创建正式路线；旧实验快照复制仍由 recognition_fields 原样保留。
-    if version is None and not mode:
-        version, mode = PIPELINE_REGION, MODE_VISION
-    elif version == PIPELINE_REGION and not mode:
-        mode = MODE_VISION
+    if version is not None:
+        pipeline_version({"pipeline_version": version})  # 未知流水线照旧先拒绝，不回退。
+    # 审核方式按调用方原始选择判定，缺省流水线改为 MinerU v4 不放宽自动审核的接受范围。
+    if review_mode == REVIEW_MODE_AUTOMATIC and version != PIPELINE_MINERU_REGION:
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "自动审核只支持新版整卷 MinerU 流程")
+    if version == PIPELINE_REGION or (version is None and mode):
+        # 显式旧区域流水线或只带识别模式的旧式选择：创建前拒绝，不静默改成 MinerU。
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, RETIRED_REGION_SELECTION_MESSAGE)
+    if version is None:
+        # 新建 PDF / 组卷网整卷导入缺省只走当前 MinerU v4 定位；复用策略或视觉识别由入口决定。
+        version, mode = PIPELINE_MINERU_REGION, None
     fields = await _freeze_region_selection(db, mode, version=version, review_mode=review_mode, source_edition=source_edition, reuse_strategy=reuse_strategy)
     if fields.get("pipeline_version") != PIPELINE_LEGACY and not reuse_enabled(fields):
         if not settings.MINERU_TOKEN:
@@ -192,6 +262,7 @@ def _recognition_fields(stage_inputs: Mapping[str, object] | None) -> dict[str, 
             "extract_prompt_version": payload.get("extract_prompt_version") or "zjw-question-vision-v1",
             **edition,
         }))
+    # 历史 region-v1 快照：只原样识别和复制选择供读取；其定位已退役，排队前由定位门禁拒绝。
     mode = payload.get("recognition_mode")
     if mode not in RECOGNITION_MODES:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "导入批次缺少有效的识别路径")
@@ -232,10 +303,11 @@ async def _freeze_region_selection(
     source_edition: str | None = None,
     reuse_strategy: bool = True,
 ) -> dict[str, object]:
-    """新界面显式选择路径时冻结绑定版本；缺省保持旧流水线。
+    """按显式流水线冻结绑定版本；公开入口 freeze_region_selection 已把缺省解析为当前 MinerU v4。
 
     PDF 复用策略固定双人工审核；旧组卷网整卷分支保留原审核参数校验。
-    其他流水线仍拒绝显式 automatic，不因新增复用策略升级历史快照。
+    其他流水线仍拒绝显式 automatic，不因新增复用策略升级历史快照。旧 region-v1 定位已退役，
+    这里只再冻结 MinerU v4、组卷网逐题与历史 Markdown 三条可执行路线。
     """
 
     edition = source_edition_fields(source_edition)
@@ -288,68 +360,10 @@ async def _freeze_region_selection(
         }
     if version == PIPELINE_LEGACY and mode:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "历史 Markdown 流程不能携带逐题模式")
-
-    if mode is None or mode == "":
-        return {"pipeline_version": PIPELINE_LEGACY, **edition}
-    if mode not in RECOGNITION_MODES:
-        raise BusinessError(ErrorCode.VALIDATION_ERROR, "识别路径不受支持")
-    layout = await _freeze_binding(db, LAYOUT_PURPOSE, images=True)
-    extract_purpose = VISION_PURPOSE if mode == MODE_VISION else TEXT_PURPOSE
-    extract = await _freeze_binding(db, extract_purpose, images=mode == MODE_VISION)
-    if mode == MODE_VISION and extract.get("supports_images") is not True:
-        raise BusinessError(
-            ErrorCode.RECOGNITION_MODEL_UNAVAILABLE,
-            "视觉识别需要支持图片的模型，请改选 MinerU + LLM，或在模型设置中绑定支持图片的模型",
-        )
-    return {
-        "pipeline_version": PIPELINE_REGION,
-        "recognition_mode": mode,
-        "layout_binding": layout,
-        "extract_binding": extract,
-        "render_limits": RENDER_LIMITS,
-        "layout_config": new_layout_config(),
-        **edition,
-    }
-
-async def _freeze_evaluation_selection(db: AsyncSession, *, version: str | None, source_edition: str | None) -> dict[str, object]:
-    """实验开关开启时冻结两路模型：A 用视觉绑定，B 用逐题文本绑定。"""
-
-    edition = source_edition_fields(source_edition)
-    vision = await _freeze_binding(db, VISION_PURPOSE, images=True)
-    if vision.get("supports_images") is not True:
-        raise _recognition_unavailable(VISION_PURPOSE, "必须支持图片")
-    text = await _freeze_binding(db, TEXT_PURPOSE, images=False)
-    if not settings.MINERU_TOKEN:
-        raise BusinessError(ErrorCode.VALIDATION_ERROR, "识别对照需要已配置的 MinerU 服务")
-    snapshot = mineru_config_snapshot()
-    if version == PIPELINE_ZJW_QUESTION:
-        if "source_edition" not in edition:
-            raise BusinessError(ErrorCode.VALIDATION_ERROR, "组卷网逐题导入必须选择学生版或解析版")
-        return {
-            "pipeline_version": PIPELINE_ZJW_QUESTION,
-            "recognition_mode": MODE_VISION,
-            "review_mode": REVIEW_MODE_MANUAL,
-            "extract_binding": vision,
-            "extract_prompt_version": "zjw-question-vision-v3",
-            EVALUATION_TEXT_BINDING: text,
-            "mineru_config": snapshot,
-            EVALUATION_FLAG: True,
-            **edition,
-        }
-    # PDF 评估只做一次题块确认：定位 + 裁剪后逐题跑两路识别。
-    layout = await _freeze_binding(db, LAYOUT_PURPOSE, images=True)
-    return {
-        "pipeline_version": PIPELINE_REGION,
-        "recognition_mode": MODE_VISION,
-        "layout_binding": layout,
-        "extract_binding": vision,
-        "render_limits": RENDER_LIMITS,
-        "layout_config": new_layout_config(),
-        EVALUATION_TEXT_BINDING: text,
-        "mineru_config": snapshot,
-        EVALUATION_FLAG: True,
-        **edition,
-    }
+    if version == PIPELINE_REGION or mode not in {None, ""}:
+        # 旧区域定位已退役：不再冻结 region-v1，也不把旧式模式选择静默改成别的流水线。
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, RETIRED_REGION_SELECTION_MESSAGE)
+    return {"pipeline_version": PIPELINE_LEGACY, **edition}
 
 
 def _evaluation_option(vision: dict | None, text: dict | None, vision_reason: str | None, text_reason: str | None) -> dict[str, object]:
@@ -573,30 +587,33 @@ async def _active_binding(db: AsyncSession, purpose: str) -> ModelBinding | None
 
 
 async def describe_recognition_options(db: AsyncSession, user_id: uuid.UUID | None = None) -> dict[str, object]:
-    """导入界面用：说明每条逐题识别路径是否可用、会用哪个模型、缺什么。"""
+    """导入界面用：说明每条逐题识别路径是否可用、会用哪个模型、缺什么。
 
-    layout, layout_reason = await _resolve_binding(db, LAYOUT_PURPOSE, images=True)
+    当前只有 MinerU v4 定位可执行（mineru_region / zjw_mineru_region）；layout 描述它使用的
+    定位模型（图片可选）。modes 是旧区域流程只选识别模式的入口，保留形状但一律不可用。
+    """
+
     label_layout, label_reason = await _resolve_binding(db, LAYOUT_PURPOSE, images=False)
     vision, extract_reason = await _resolve_binding(db, VISION_PURPOSE, images=True)
     text, text_reason = await _resolve_binding(db, TEXT_PURPOSE, images=False)
 
-    vision_reason = layout_reason or extract_reason
+    vision_reason = extract_reason
     if vision_reason is None and (vision is None or vision.get("supports_images") is not True):
         vision_reason = "视觉识别需要支持图片的模型；当前可用模型只支持文本"
     modes = [
         {
             "value": MODE_MINERU,
             "label": "MinerU + LLM",
-            "available": layout is not None and text is not None,
-            "reason": layout_reason or text_reason,
+            "available": False,
+            "reason": RETIRED_REGION_SELECTION_MESSAGE,
             "model_name": (text or {}).get("model_name"),
             "shared": bool((text or {}).get("shared_from")),
         },
         {
             "value": MODE_VISION,
             "label": "视觉 LLM",
-            "available": layout is not None and vision is not None and vision.get("supports_images") is True,
-            "reason": vision_reason,
+            "available": False,
+            "reason": RETIRED_REGION_SELECTION_MESSAGE,
             "model_name": (vision or {}).get("model_name"),
             "shared": bool((vision or {}).get("shared_from")),
         },
@@ -622,10 +639,10 @@ async def describe_recognition_options(db: AsyncSession, user_id: uuid.UUID | No
     return {
         "pdf_upload_limits": upload_limits,
         "layout": {
-            "available": layout is not None,
-            "reason": layout_reason,
-            "model_name": (layout or {}).get("model_name"),
-            "shared": bool((layout or {}).get("shared_from")),
+            "available": label_layout is not None,
+            "reason": label_reason,
+            "model_name": (label_layout or {}).get("model_name"),
+            "shared": bool((label_layout or {}).get("shared_from")),
         },
         "modes": modes,
         "default_mode": available[0] if available else None,

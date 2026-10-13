@@ -1,4 +1,9 @@
-"""question-block-labels-v3 / v4：只接受归属，不接受模型坐标。"""
+"""question-block-labels-v4：只接受归属，不接受模型坐标。
+
+分组响应按显式块 ID 展开成逐块归属后，交给与线协议无关的公共逐块语义校验核心
+（全量覆盖、引用存在、唯一题面起点、角色与理由、共享材料一致性）。旧逐块 v3 线协议已退役，
+不再有提示词、解码器或执行分派；历史任务只读取已验证的逐块 labels。
+"""
 
 from __future__ import annotations
 
@@ -7,9 +12,8 @@ from typing import Any
 
 from app.services.imports.layout_geometry import build_question_regions
 
-LABEL_SCHEMA_VERSION = "question-block-labels-v3"
 LABEL_SCHEMA_VERSION_V4 = "question-block-labels-v4"
-LABEL_ROLES_V3 = (
+LABEL_ROLES = (
     "question_start", "question_body", "option", "subquestion", "figure", "table",
     "answer", "solution", "material", "structure", "page_furniture", "unknown",
 )
@@ -20,20 +24,7 @@ _FORBIDDEN = {
     "path", "file", "url", "image_path", "asset_ref", "storage_key", "coordinates",
     "page_no", "coordinate_space",
 }
-V3_INSTRUCTION = (
-    "你是试卷块归题器。输入 blocks 的 id、页码、kind、参考文字、阅读顺序和已有坐标只用于判断归属。"
-    "每个输入 id 恰好一条标签。owner_type 只能是 question、shared_material、excluded、unresolved。"
-    "question 的 owner_key 必须是 questions 里的 question_key；shared_material 的 owner_key 必须是材料 key；"
-    "excluded 和 unresolved 的 owner_key 必须为 null。role 只能是："
-    + "、".join(LABEL_ROLES_V3)
-    + "。每道自动题恰好一个 question_start。答案区重复题号、小问 (1)(2) 和选项都不是新的题面起点。"
-    "不同章节可以出现相同 question_no，不要按数字把它们并成一题。共享材料必须同时给出材料对象和题目引用。"
-    "排除项必须写 reason。不知道归属就用 unresolved/unknown，不能省略。"
-    "禁止输出 rect、bbox、parts、坐标、路径或题干转写。"
-    '只输出 {"schema_version":"question-block-labels-v3","questions":[{"question_key":"q0001","question_no":"1","section_key":"s1","shared_material_keys":["m0001"]}],"shared_materials":[{"material_key":"m0001"}],"blocks":[{"block_id":"p1b0000","owner_type":"question","owner_key":"q0001","role":"question_start"}]}。'
-)
-# v4 沿用同一套完整角色名与同一个输入块清单，只把返回结构改成按题目/材料再按角色分组。
-LABEL_ROLES = LABEL_ROLES_V3
+# 按题目/材料再按角色分组；角色仍用完整名称，输入块清单与公共校验口径不变。
 V4_INSTRUCTION = (
     "你是试卷块归题器。输入 blocks 的 id、页码、kind、参考文字、阅读顺序和已有坐标只用于判断归属。"
     "每个输入 id 恰好出现一次：先按题目分组、再按角色分组，显式列出全部块 id，不要缩写、不要写区间、不要漏块。"
@@ -47,20 +38,20 @@ V4_INSTRUCTION = (
     "禁止输出 rect、bbox、parts、坐标、路径或题干转写；不知道归属就写进 unresolved/unknown，不能省略。"
     '只输出 {"schema_version":"question-block-labels-v4","questions":[{"question_key":"q0001","question_no":"1","section_key":"s1","shared_material_keys":["m0001"],"blocks":{"question_start":["p1b0000"],"question_body":["p1b0001"]}}],"shared_materials":[{"material_key":"m0001","blocks":{"material":["p1b0002"]}}],"excluded":[{"block_id":"p1b0003","role":"structure","reason":"章节标题"}],"unresolved":[{"block_id":"p1b0004","role":"unknown"}]}。'
 )
-LABEL_INSTRUCTIONS = {
-    LABEL_SCHEMA_VERSION: V3_INSTRUCTION,
-    LABEL_SCHEMA_VERSION_V4: V4_INSTRUCTION,
-}
 
 
-def manifest_from_block_labels(payload: object, blocks: list[dict], stats: dict | None = None, *, label_schema_version: str = LABEL_SCHEMA_VERSION):
-    """按任务冻结的标签协议校验并生成 question-regions-v2。失败时不返回半份区域。
+def manifest_from_block_labels(payload: object, blocks: list[dict], stats: dict | None = None, *, label_schema_version: str = LABEL_SCHEMA_VERSION_V4):
+    """按任务冻结的 v4 协议校验并生成 question-regions-v2。失败时不返回半份区域。
 
-    解码器由调用方按冻结配置指定；响应里的 schema_version 只用于匹配，不用于选择协议。
+    只有 v4 可执行：调用方给的冻结协议不是 v4 时直接拒绝；旧逐块响应也不会被转义成 v4。
+    响应里的 schema_version 只用于匹配，不用于选择协议。
     """
 
     stats = stats if stats is not None else {}
-    labels, questions, shared, error = _validated(payload, blocks, label_schema_version)
+    if label_schema_version != LABEL_SCHEMA_VERSION_V4:
+        labels, questions, shared, error = None, None, None, "任务冻结的标签协议不受支持"
+    else:
+        labels, questions, shared, error = validate_block_labels_v4(payload, blocks)
     if labels is None:
         stats["invalid_reason"] = error
         return None, {"invalid_reason": error, "stats": stats}
@@ -69,33 +60,20 @@ def manifest_from_block_labels(payload: object, blocks: list[dict], stats: dict 
     return manifest, extras
 
 
-def _validated(payload: object, blocks: list[dict], label_schema_version: str):
-    """按指定协议分派到逐块或分组校验，始终校验整卷。"""
+def validate_label_assignments(question_rows: object, material_rows: object, rows: object, blocks: list[dict]):
+    """公共逐块语义校验核心，与线协议无关；返回 (labels, questions, shared_materials, error)，始终校验整卷。
 
-    if label_schema_version == LABEL_SCHEMA_VERSION:
-        return validate_block_labels(payload, blocks)
-    if label_schema_version == LABEL_SCHEMA_VERSION_V4:
-        return validate_block_labels_v4(payload, blocks)
-    return None, None, None, "任务冻结的标签协议不受支持"
+    question_rows 每条只含 question_key / question_no / section_key / shared_material_keys；
+    material_rows 每条只含 material_key；rows 为逐块归属 block_id / owner_type / owner_key / role [/ reason]。
+    """
 
-
-def validate_block_labels(payload: object, blocks: list[dict]):
-    """返回 (labels, questions, shared_materials, error)，始终校验整卷。"""
-
-    if not isinstance(payload, dict) or payload.get("schema_version") != LABEL_SCHEMA_VERSION:
-        return None, None, None, "标签协议版本不受支持"
-    if set(payload) != {"schema_version", "questions", "shared_materials", "blocks"}:
-        return None, None, None, "标签只能包含题目、共享材料和块归属"
-    forbidden = _forbidden_key(payload)
-    if forbidden:
-        return None, None, None, "标签包含坐标、路径或其他禁止字段"
-    questions, question_error = _questions(payload.get("questions"))
+    questions, question_error = _questions(question_rows)
     if question_error:
         return None, None, None, question_error
-    shared, shared_error = _shared(payload.get("shared_materials"), questions)
+    shared, shared_error = _shared(material_rows, questions)
     if shared_error:
         return None, None, None, shared_error
-    labels, label_error = _blocks(payload.get("blocks"), blocks, questions, shared)
+    labels, label_error = _blocks(rows, blocks, questions, shared)
     if label_error:
         return None, None, None, label_error
     return labels, questions, shared, None
@@ -171,7 +149,7 @@ def _blocks(rows, blocks: list[dict], questions: list[dict], shared: list[dict])
         role = row.get("role")
         owner_key = row.get("owner_key")
         reason = row.get("reason")
-        if owner_type not in OWNER_TYPES or role not in LABEL_ROLES_V3:
+        if owner_type not in OWNER_TYPES or role not in LABEL_ROLES:
             return None, "块归属或角色无效"
         if reason is not None and (not isinstance(reason, str) or not reason.strip() or len(reason) > 80):
             return None, "归属理由无效"
@@ -226,7 +204,7 @@ def _forbidden_key(value: Any) -> str | None:
     return None
 
 
-# --- question-block-labels-v4：按题目/材料与角色分组，展开为逐块结构后复用 v3 校验 ---
+# --- question-block-labels-v4：按题目/材料与角色分组，展开为逐块归属后交公共校验核心 ---
 
 _V4_ROOT_KEYS = {"schema_version", "questions", "shared_materials", "excluded", "unresolved"}
 _V4_QUESTION_KEYS = {"question_key", "question_no", "section_key", "shared_material_keys", "blocks"}
@@ -258,17 +236,17 @@ def validate_block_labels_v4(payload: object, blocks: list[dict]):
     rows, error = _v4_rows(questions, shared, excluded, unresolved, blocks)
     if error:
         return None, None, None, error
-    # 展开后交给逐块校验：覆盖、唯一起点、角色限制与共享引用一致性沿用同一套规则。
-    return validate_block_labels({
-        "schema_version": LABEL_SCHEMA_VERSION,
-        "questions": [{key: value for key, value in question.items() if key != "blocks"} for question in questions],
-        "shared_materials": [{"material_key": item["material_key"]} for item in shared],
-        "blocks": rows,
-    }, blocks)
+    # 展开后直接交给公共逐块校验核心：覆盖、唯一起点、角色限制与共享引用一致性沿用同一套规则。
+    return validate_label_assignments(
+        [{key: value for key, value in question.items() if key != "blocks"} for question in questions],
+        [{"material_key": item["material_key"]} for item in shared],
+        rows,
+        blocks,
+    )
 
 
 def _v4_questions(rows):
-    """题目记录必须显式带 blocks 角色分组，其余字段交给逐块校验。"""
+    """题目记录必须显式带 blocks 角色分组，其余字段交给公共校验核心。"""
 
     if not isinstance(rows, list) or not rows:
         return None, "没有可接受的题目"
