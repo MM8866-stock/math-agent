@@ -136,6 +136,12 @@ jobs:
       - name: Run lint
         working-directory: frontend
         run: npm run lint
+      # 独立类型门禁：先 next typegen 生成 .next/types，再跑 tsc。
+      # tsconfig 把 dev 服务持续改写的 .next/dev/types 排除在外，避免读到写了一半的
+      # 生成文件就误报语法错误。
+      - name: Run typecheck
+        working-directory: frontend
+        run: npm run typecheck
       - name: Run unit tests
         working-directory: frontend
         run: npm run test

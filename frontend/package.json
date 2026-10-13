@@ -11,6 +11,7 @@
     "build": "next build && node scripts/assert-client-bundle.mjs",
     "start": "next start",
     "lint": "eslint --max-warnings=0",
+    "typecheck": "next typegen && tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:e2e": "playwright test",
