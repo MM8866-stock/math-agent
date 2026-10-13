@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from decimal import Decimal
+import logging
 import uuid
 
 from sqlalchemy import delete
@@ -30,6 +31,7 @@ from app.services.imports.stages.route import run_route
 from app.services.imports.stages.split import run_split
 from app.utils.errors import BusinessError
 
+logger = logging.getLogger(__name__)
 
 # legacy：标准 PDF → MinerU → 整卷切题 → 向量 → 去重占位 → 分流。
 # region-v1：历史流水线；其定位已退役（排队前与派发前拒绝），只保留定位完成后的下游续跑。
@@ -170,6 +172,17 @@ def run_import_job(db, job_id: uuid.UUID) -> bool:
             db.commit()
         else:
             db.rollback()
+        return False
+    except Exception as exc:
+        # 阶段抛出未归类异常：必须落成可见失败。否则任务停在 running，阶段租约到期后由
+        # 对账重投，同一个异常无限重复，界面既不报错也不推进。置 failed 后可按既有的
+        # 「重试失败阶段」入口从本阶段续跑。
+        logger.exception("import job %s stage %s raised an unexpected error", job_id, stage)
+        db.rollback()
+        job = db.get(ImportJob, job_id, with_for_update=True, populate_existing=True)
+        if job is not None and not _cancel_if_requested(db, job):
+            _fail_unexpected(db, job, stage, exc)
+        db.commit()
         return False
     job = db.get(ImportJob, job_id, with_for_update=True, populate_existing=True)
     if job is None or job.status in {ImportJobStatus.failed, ImportJobStatus.cancelled}:
@@ -365,6 +378,59 @@ def _fail_retired_locating(db, job, stage: str, message: str) -> None:
             paper_id=job.paper_id,
         )
     )
+
+
+_UNEXPECTED_STAGE_CODE = "IMPORT_STAGE_UNEXPECTED"
+
+
+def _fail_unexpected(db, job, stage: str, exc: Exception) -> None:
+    """阶段抛出未归类异常：落成可见失败，不让任务停在 running 被无限重投。
+
+    阶段可能已把 current_stage 拨到下一段才抛错；失败属于本段，因此把任务停回本段，
+    界面按 current_stage 读阶段错误，重试也从本段续跑。
+    """
+
+    now = datetime.now(timezone.utc)
+    message = _unexpected_stage_message(exc)
+    states = dict(job.stage_states or {})
+    state = dict(states.get(stage) or {})
+    state.update(
+        {
+            "status": "failed",
+            "finished_at": now.isoformat(),
+            "error": {"code": _UNEXPECTED_STAGE_CODE, "message": message, "retryable": False},
+        }
+    )
+    states[stage] = state
+    job.stage_states = states
+    job.current_stage = ImportJobStage(stage)
+    job.status = ImportJobStatus.failed
+    job.finished_at = now
+    job.error_code = _UNEXPECTED_STAGE_CODE
+    job.error_detail = {"message": message, "retryable": False}
+    db.add(
+        AuditEvent(
+            entity_type="import_job",
+            entity_id=job.id,
+            action="import.stage_unexpected_error",
+            actor_role="system",
+            reason=message,
+            import_job_id=job.id,
+            paper_id=job.paper_id,
+        )
+    )
+
+
+def _unexpected_stage_message(exc: Exception) -> str:
+    """未归类异常的可见原因：业务错误用它自己的用户文案，其余只报类型名。
+
+    未归类异常可能夹带内部地址或凭证，除 BusinessError 的用户文案外不落原文。
+    """
+
+    message = exc.message if isinstance(exc, BusinessError) else None
+    if isinstance(message, str) and message.strip():
+        return message.strip()[:200]
+    return f"{type(exc).__name__}: 导入阶段执行中断，未产出可交付结果"
 
 
 def _pending_relations(db, job):

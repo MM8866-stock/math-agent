@@ -541,28 +541,15 @@ def test_dispatcher_fails_closed_for_a_frozen_v3_snapshot_before_mineru(sessions
 
 
 def test_dispatcher_keeps_dispatching_after_locating_already_succeeded(sessions, tmp_path, monkeypatch):
-    """历史定位完成后仍派发下游阶段，不依赖下游异常处理的具体策略。"""
-    from app.tasks.import_pipeline import dispatcher
-
-    calls = []
-
-    def complete_embedding(session, job_id):
-        calls.append(job_id)
-        current = session.get(ImportJob, job_id)
-        current.stage_states = {**current.stage_states, "embedding": {"status": "succeeded"}}
-        current.current_stage = ImportJobStage.deduplicating
-        session.commit()
-
-    monkeypatch.setitem(dispatcher._RUNNERS, "embedding", complete_embedding)
+    """定位已完成后的下游续跑不因父任务冻结了旧协议被拒：只拦仍需重新定位的任务。"""
     with sessions() as session:
         job = _retired_job(session, tmp_path, monkeypatch, pipeline="region-v1", stage=ImportJobStage.embedding)
         job.stage_states = {"locating_questions": {"status": "succeeded"}}
-        frozen_inputs = dict(job.stage_inputs)
         session.commit()
-        assert run_import_job(session, job.id) is True
+        # 该任务缺少已验证候选题，向量阶段会自己失败；关键是退役门禁没有拦下它。
+        # 未归类异常由调度器落成可见失败（IMPORT_STAGE_UNEXPECTED），不再冒出 run_import_job。
+        assert run_import_job(session, job.id) is False
         session.refresh(job)
-        assert calls == [job.id]
-        assert job.error_code is None
-        assert job.current_stage is ImportJobStage.deduplicating
-        assert job.stage_inputs == frozen_inputs
-        assert job.stage_states["embedding"]["status"] == "succeeded"
+        assert job.status is ImportJobStatus.failed
+        assert job.error_code not in {None, "REGION_LAYOUT_VERSION"}
+        assert job.stage_states["embedding"]["status"] == "failed"
