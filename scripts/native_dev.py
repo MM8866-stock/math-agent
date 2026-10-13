@@ -38,7 +38,10 @@ _PLAYWRIGHT_CHROMIUM_REVISION = "1223"
 # CI、.python-version 与 .nvmrc 继续钉推荐基线，本机不要求与之一致。
 _MINIMUM_PYTHON = (3, 12)
 _RECOMMENDED_PYTHON = "3.14"
-_MINIMUM_NODE = (20, 9)  # 与 Next.js 16 自身的 engines（>=20.9.0）对齐
+# Node 下界由本项目自定，不再沿用 Next.js 的 >=20.9.0：实测 Node 23.9.0 下
+# @mswjs/interceptors 的 finalizeResponse 抛 TypeError，前端 638 个用例里 69 个失败；
+# Node 24.18.0（CI 与 .nvmrc 的基线）全过。
+_MINIMUM_NODE = (24,)
 _RECOMMENDED_NODE = "24"
 _MINIMUM_NPM = (10,)
 _RECOMMENDED_NPM = "11"
@@ -52,7 +55,10 @@ def _format_version(parts: tuple[int, ...]) -> str:
 
 
 def _version_label(tool: str, minimum: tuple[int, ...], recommended: str) -> str:
-    return f"{tool} >={_format_version(minimum)}（推荐 {recommended}）"
+    floor = _format_version(minimum)
+    if recommended == floor:
+        return f"{tool} >={floor}"
+    return f"{tool} >={floor}（推荐 {recommended}）"
 
 
 def _parse_version(text: str, pattern: str) -> tuple[int, ...] | None:

@@ -9,7 +9,7 @@
 想要部署服务，推荐以下命令：
 
 ```bash
-export PATH="$(brew --prefix node@24)/bin:$PATH"   # 推荐基线 Node 24（最低 20.9.0）
+export PATH="$(brew --prefix node@24)/bin:$PATH"   # 前端 engines 与 doctor 的硬性下界是 Node 24
 ./scripts/dev-services.sh start                    # PostgreSQL/Redis，幂等
 cd backend && .venv/bin/python -m alembic upgrade head && cd ..   # 有新迁移时必须
 ./scripts/app-services.sh restart                  # 应用四进程

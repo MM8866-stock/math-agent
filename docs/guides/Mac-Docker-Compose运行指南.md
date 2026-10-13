@@ -26,7 +26,7 @@ Mac 原生进程
 Mac 共享能力分两档。最低要求（doctor 判 FAIL 的那条线）：
 
 - Python `>=3.12`；
-- Node.js `>=20.9.0` 与 npm `>=10`；Node 下界来自 Next.js 自身的 `engines.node: ">=20.9.0"`。
+- Node.js `>=24` 与 npm `>=10`；Node 下界由本项目自定，比 Next.js 自身的 `engines.node: ">=20.9.0"` 更严——实测 Node 23 上前端测试套件有 69 个用例失败。
 
 推荐基线（只提示，不拦）为 Python `3.14.x`、Node `24.x`、npm `11.x`。其余共享能力：
 
@@ -122,7 +122,7 @@ doctor 的 storage 状态为
 
 doctor 聚合报告 Python/Node/npm、Docker、`libmagic`、venv/lock、SWC、Playwright、
 Chromium、配置权限、数据库/Redis 端口与凭据和 storage 状态。版本三项按最低要求判
-PASS/FAIL，标签为 `Python >=3.12（推荐 3.14）`、`Node >=20.9（推荐 24）`、
+PASS/FAIL，标签为 `Python >=3.12（推荐 3.14）`、`Node >=24`、
 `npm >=10（推荐 11）`，括号里的推荐基线不匹配不会判 FAIL。它不显示秘密，也不启动
 应用进程。
 
@@ -152,7 +152,7 @@ Docker Desktop 的登录启动由 Docker Desktop 自身负责。仓库不安装 
 ## 7. 原生应用命令
 
 基础设施健康后，仅在 main 工作树部署宿主长驻服务；其他分支/工作树只负责开发，不启动服务，以免共享端口与 PostgreSQL/Redis 互相争用。权威步骤见 [macOS 部署指南](./macOS部署指南.md#部署与重启服务) 的“部署与重启服务”章节。
-有新迁移时，在 `restart` 之前执行迁移；前端 `engines` 要求 Node ≥20.9、npm ≥10，推荐基线是 Node 24：
+有新迁移时，在 `restart` 之前执行迁移；前端 `engines` 与 doctor 都要求 Node ≥24、npm ≥10：
 
 ```bash
 export PATH="$(brew --prefix node@24)/bin:$PATH"
@@ -224,7 +224,7 @@ cd backend && .venv/bin/python -m alembic current
 
 | 现象 | 处理 |
 | --- | --- |
-| Node 版本不满足前端 engines | 前端 `engines` 要求 Node ≥20.9、npm ≥10；低于下界时用推荐基线 Node 24 和 npm 11，先执行 `export PATH="$(brew --prefix node@24)/bin:$PATH"`。仓库没有 `.npmrc`，`engine-strict` 缺省 false，`npm install` 只打印 `npm warn EBADENGINE` 并以 0 退出，不阻塞启动。 |
+| Node 版本不满足前端 engines | 前端 `engines` 与 doctor 都要求 Node ≥24、npm ≥10；先执行 `export PATH="$(brew --prefix node@24)/bin:$PATH"`。注意 `engines` 本身只警告：仓库没有 `.npmrc`，`engine-strict` 缺省 false，`npm install` 只打印 `npm warn EBADENGINE` 并以 0 退出，不阻塞启动；真正拦住的是 doctor 的 `Node >=24` 检查（`dev-services.sh start` 末尾会跑它，FAIL 即返回非 0）。 |
 | doctor 报 `export_required` | 执行一次 `dev-services.sh export-storage`；不要删除源卷。 |
 | doctor 报 `conflict` | 停止并核对本机目标/marker；禁止自动覆盖。 |
 | Docker Desktop 未就绪 | 打开 Docker Desktop，完成许可与目录授权后重试。 |
