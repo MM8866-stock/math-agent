@@ -15,6 +15,29 @@ export const pdfUploadLimits = {
   max_layout_input_chars: 200_000,
 }
 
+// 2026-10-13 起旧定位执行退役：缺省夹具按“当前 MinerU v4 可用”返回，
+// PDF 复用文本结构化（mineru_llm），组卷网整卷保持视觉识别（vision_llm）。
+export const mineruRegionOption = {
+  pipeline_version: 'mineru-region-v1',
+  recognition_mode: 'mineru_llm',
+  reuse_policy: 'whole-mineru-reuse-v1',
+  review_policy: 'two-human-gates-v1',
+  enabled: true,
+  configured: true,
+  available: true,
+  reason: null,
+}
+
+export const zjwMineruRegionOption = {
+  pipeline_version: 'mineru-region-v1',
+  recognition_mode: 'vision_llm',
+  review_policy: 'two-human-gates-v1',
+  enabled: true,
+  configured: true,
+  available: true,
+  reason: null,
+}
+
 const recognitionOptions = {
   pdf_upload_limits: pdfUploadLimits,
   layout: { available: true, reason: null, model_name: null, shared: false },
@@ -29,6 +52,8 @@ const recognitionOptions = {
     },
   ],
   default_mode: 'mineru_llm',
+  mineru_region: mineruRegionOption,
+  zjw_mineru_region: zjwMineruRegionOption,
 }
 
 export const handlers: RequestHandler[] = [

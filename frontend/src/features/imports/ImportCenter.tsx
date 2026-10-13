@@ -789,7 +789,8 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
           key={`${confirmation.jobId}:${confirmation.action}`}
           jobId={confirmation.jobId}
           mode={confirmation.action}
-          parentPipeline={jobs.find((job) => job.id === confirmation.jobId)?.pipeline_version}
+          parentPipeline={(jobs.find((job) => job.id === confirmation.jobId)
+            ?? (standaloneDetail?.id === confirmation.jobId ? standaloneDetail : undefined))?.pipeline_version}
           onClose={() => setConfirmation(null)}
           onSubmitted={async (child) => {
             // 子任务不覆盖父任务行；清掉父任务勾选并刷新列表。

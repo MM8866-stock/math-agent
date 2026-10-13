@@ -1,6 +1,7 @@
 // 模块职责：前端自动化测试（frontend/tests/unit/recognition-eval-entry.test.tsx）。
 
-import { render, screen } from '@testing-library/react'
+import { render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { describe, expect, it } from 'vitest'
 
@@ -8,9 +9,11 @@ import { ImportList } from '@/features/imports/ImportList'
 import { NewImportDialog } from '@/features/imports/NewImportDialog'
 import type { ImportJobDto } from '@/lib/api/types'
 import { server } from '../msw/server'
+import { mineruRegionOption, pdfUploadLimits, zjwMineruRegionOption } from '../msw/handlers'
 
 
 const BASE = 'http://localhost:3000/api/v1'
+const ZJW_DETAIL = 'https://zujuan.xkw.com/gzsx/shijuan/123p1.html'
 
 function job(overrides: Partial<ImportJobDto> = {}): ImportJobDto {
   return {
@@ -53,6 +56,18 @@ function renderList(target: ImportJobDto) {
   )
 }
 
+function serveOptions(recognitionEvaluation: Record<string, unknown>) {
+  server.use(http.get(`${BASE}/imports/recognition-options`, () => HttpResponse.json({
+    pdf_upload_limits: pdfUploadLimits,
+    layout: { available: true, reason: null, model_name: null, shared: false },
+    modes: [{ value: 'vision_llm', label: '视觉 LLM', available: true, reason: null, model_name: 'vision', shared: false }],
+    default_mode: 'vision_llm',
+    mineru_region: mineruRegionOption,
+    zjw_mineru_region: zjwMineruRegionOption,
+    recognition_evaluation: recognitionEvaluation,
+  })))
+}
+
 
 describe('导入列表的识别对比入口', () => {
   it('历史实验不再提供入口或实验提示，深链接另行保留', () => {
@@ -71,48 +86,38 @@ describe('导入列表的识别对比入口', () => {
 
 
 describe('新建导入对话框的评估开关', () => {
-  it('旧开关开启也不显示实验入口或更改普通路径', async () => {
-    server.use(http.get(`${BASE}/imports/recognition-options`, () => HttpResponse.json({
-      pdf_upload_limits: {
-        max_file_bytes: 1024,
-        max_pages: 40,
-        max_render_pixels: 9_000_000,
-        crop_dpi: 170,
-        page_preview_dpi: 130,
-        max_asset_bytes: 1024,
-        max_question_image_bytes: 1024,
-        max_questions: 80,
-        max_layout_blocks: 400,
-        max_layout_input_chars: 200_000,
-      },
-      layout: { available: true, reason: null, model_name: null, shared: false },
-      modes: [{ value: 'vision_llm', label: '视觉 LLM', available: true, reason: null, model_name: 'vision', shared: false }],
-      default_mode: 'vision_llm',
-      recognition_evaluation: {
-        enabled: true,
-        available: true,
-        reason: null,
-        a_model_name: 'vision',
-        b_model_name: 'text',
-      },
-    })))
+  it('旧开关开启也不显示实验入口，也不改变新建导入的默认路径', async () => {
+    serveOptions({
+      enabled: true, available: true, reason: null, a_model_name: 'vision', b_model_name: 'text',
+    })
+    const payloads: unknown[] = []
+    server.use(http.post(`${BASE}/imports/zjw-batches`, async ({ request }) => {
+      payloads.push(await request.json())
+      return HttpResponse.json({ batch_id: 'batch', status: 'pending' })
+    }))
+    const user = userEvent.setup()
     render(<NewImportDialog open />)
 
-    expect(await screen.findByText('逐题识别路径')).toBeVisible()
+    expect(await screen.findByText('导入流程 · 新版整卷 MinerU 双审核')).toBeVisible()
     expect(screen.queryByText(/识别对照评估模式/)).toBeNull()
     expect(screen.queryByText(/A 模型：/)).toBeNull()
+    expect(screen.queryByText('逐题识别路径')).toBeNull()
+
+    await user.type(screen.getByLabelText('组卷网链接'), ZJW_DETAIL)
+    await user.click(screen.getByRole('button', { name: '开始导入' }))
+    await waitFor(() => expect(payloads).toEqual([{
+      urls: [ZJW_DETAIL], subject: 'math', auto_paginate: true,
+      recognition_mode: 'vision_llm', pipeline_version: 'mineru-region-v1',
+      review_mode: 'manual', source_edition: 'annotated',
+    }]))
   })
 
   it('开关关闭时不出现评估提示', async () => {
-    server.use(http.get(`${BASE}/imports/recognition-options`, () => HttpResponse.json({
-      layout: { available: true, reason: null, model_name: null, shared: false },
-      modes: [{ value: 'vision_llm', label: '视觉 LLM', available: true, reason: null, model_name: 'vision', shared: false }],
-      default_mode: 'vision_llm',
-      recognition_evaluation: { enabled: false, available: false, reason: '识别对照实验未开启', a_model_name: null, b_model_name: null },
-    })))
+    serveOptions({ enabled: false, available: false, reason: '识别对照实验未开启', a_model_name: null, b_model_name: null })
     render(<NewImportDialog open />)
 
-    expect(await screen.findByText('逐题识别路径')).toBeVisible()
+    expect(await screen.findByText('导入流程 · 新版整卷 MinerU 双审核')).toBeVisible()
     expect(screen.queryByText(/识别对照评估模式/)).toBeNull()
+    expect(screen.queryByText('逐题识别路径')).toBeNull()
   })
 })

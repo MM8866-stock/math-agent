@@ -13,7 +13,7 @@ import { toErrorView } from '@/lib/view-models/errors'
 import { classifyUrls } from './classifyUrls'
 import { PdfUploadForm } from './PdfUploadForm'
 import { ZjwUrlForm } from './ZjwUrlForm'
-import { MINERU_REGION_SELECTION, ZJW_MINERU_REGION_SELECTION, MineruRegionChoice, mineruRegionAvailable } from './MineruRegionChoice'
+import { MINERU_REGION_SELECTION, ZJW_MINERU_REGION_SELECTION, MineruRegionRoute, mineruRegionAvailable } from './MineruRegionChoice'
 import { pdfFileIssue, validPdfUploadLimits } from './pdfUploadPolicy'
 
 
@@ -50,9 +50,7 @@ function NewImportDialogContent({
   const [submitting, setSubmitting] = useState(false)
   const [uploading, setUploading] = useState(false)
   const [uploadProgress, setUploadProgress] = useState<number | null>(null)
-  const [recognitionMode, setRecognitionMode] = useState<'' | 'vision_llm' | 'mineru_llm'>('')
   const [sourceEdition, setSourceEdition] = useState<SourceEdition>('annotated')
-  const [useMineruRegion, setUseMineruRegion] = useState(false)
   const [recognitionOptions, setRecognitionOptions] = useState<RecognitionOptionsDto | null>(null)
   const [recognitionOptionsFailed, setRecognitionOptionsFailed] = useState(false)
   const [optionsAttempt, setOptionsAttempt] = useState(0)
@@ -66,18 +64,12 @@ function NewImportDialogContent({
         if (cancelled) return
         setRecognitionOptions(result)
         setRecognitionOptionsFailed(false)
-        setUseMineruRegion(false)
-        setRecognitionMode((current) => {
-          if (current && result.modes.some((item) => item.value === current && item.available)) return current
-          return result.default_mode ?? ''
-        })
       })
       .catch(() => {
         if (cancelled) return
+        // 读取失败时不猜测任何流程：保持未就绪并禁止提交。
         setRecognitionOptions(null)
         setRecognitionOptionsFailed(true)
-        setUseMineruRegion(false)
-        setRecognitionMode((current) => current || 'mineru_llm')
       })
     return () => {
       cancelled = true
@@ -105,20 +97,16 @@ function NewImportDialogContent({
     setLocalError(null)
   }
 
-  const selectedOption = recognitionOptions?.modes.find((item) => item.value === recognitionMode)
   const candidateLimits = recognitionOptions?.pdf_upload_limits
   const uploadLimits = validPdfUploadLimits(candidateLimits) ? candidateLimits : null
   const fileError = localError ?? pdfFileIssue(file, uploadLimits)
-  const modesToRender = recognitionOptions?.modes ?? []
   const zjwOption = recognitionOptions?.zjw_question
   const useZjwQuestion = mode === 'zjw' && zjwOption !== undefined
+  // 旧定位流程已退役：组卷网逐题之外，新建只走当前整卷 MinerU；PDF 复用文本结构化，组卷网整卷保持视觉识别。
   const regionOption = mode === 'pdf' ? recognitionOptions?.mineru_region : recognitionOptions?.zjw_mineru_region ?? recognitionOptions?.mineru_region
   const modeReady = useZjwQuestion
     ? zjwOption.available && (sourceEdition === 'student' || zjwOption.cookie_available)
-    : useMineruRegion
-      ? mineruRegionAvailable(regionOption, mode === 'pdf')
-      : selectedOption?.available === true
-  const recognitionSelection = useMineruRegion ? (mode === 'pdf' ? MINERU_REGION_SELECTION : ZJW_MINERU_REGION_SELECTION) : { recognition_mode: recognitionMode || undefined }
+    : mineruRegionAvailable(regionOption, mode === 'pdf')
   const canSubmit = modeReady && (mode === 'zjw'
     ? classification.acceptedUrls.length > 0 && classification.invalidCount === 0
     : uploadLimits !== null && file !== null && fileError === null)
@@ -131,15 +119,12 @@ function NewImportDialogContent({
     setLocalError(null)
     setSubmitError(null)
     setUploadProgress(null)
-    setRecognitionMode('')
-    setUseMineruRegion(false)
     setSourceEdition('annotated')
     setRecognitionOptions(null)
     setRecognitionOptionsFailed(false)
   }
 
   const closeDialog = () => {
-    setUseMineruRegion(false)
     setRecognitionOptions(null)
     setSourceEdition('annotated')
     setRecognitionOptionsFailed(false)
@@ -163,7 +148,7 @@ function NewImportDialogContent({
             pipeline_version: 'zjw-question-llm-v1' as const,
             recognition_mode: 'vision_llm' as const,
             review_mode: 'manual' as const,
-          } : { ...recognitionSelection, ...(useMineruRegion ? { review_mode: 'manual' as const } : {}) }),
+          } : { ...ZJW_MINERU_REGION_SELECTION, review_mode: 'manual' as const }),
         })
         await onImported({ kind: 'zjw', result })
       } else if (file) {
@@ -176,8 +161,8 @@ function NewImportDialogContent({
             paper_title: paperTitle.trim() || undefined,
             subject,
             source_edition: sourceEdition,
-            ...recognitionSelection,
-            ...(useMineruRegion ? { review_mode: 'manual' as const } : {}),
+            ...MINERU_REGION_SELECTION,
+            review_mode: 'manual',
           },
           {
             signal: uploadController.signal,
@@ -285,52 +270,20 @@ function NewImportDialogContent({
                   : '解析版需要登录态，请先在服务器配置本账号的 Cookie 文件。'}</p>
             </section>
           ) : null}
-          {!useZjwQuestion ? <MineruRegionChoice reuseFirst={mode === 'pdf'} option={regionOption} selected={useMineruRegion} onChange={(selected) => {
-            setUseMineruRegion(selected)
-          }} disabled={submitting} /> : null}
-          {!useZjwQuestion && useMineruRegion ? (
+          {/* 配置读取完成前不渲染流程可用性，避免把“读取中”误报成不可用；读取失败时保持禁止提交。 */}
+          {recognitionOptions === null && !recognitionOptionsFailed ? (
+            <p role="status" className="mb-5 text-xs text-slate-500">正在读取导入流程、识别模型和导入容量…</p>
+          ) : null}
+          {!useZjwQuestion && recognitionOptions !== null ? <MineruRegionRoute reuseFirst={mode === 'pdf'} option={regionOption} /> : null}
+          {!useZjwQuestion && recognitionOptions !== null ? (
             <section aria-label="审核方式" className="mb-5 space-y-2 rounded-xl border border-slate-200 p-4">
               <h3 className="text-sm font-semibold text-slate-900">必须人工审核</h3>
               <p className="text-xs leading-5 text-slate-600">{mode === 'pdf' ? '保留裁剪确认和题目人工审核；整卷结果复用后只调用一次文本模型整理，无需逐题视觉识别或双路比较。异常题自动重解析一次，仍失败供人工处理。' : '保留裁剪确认和题目人工审核。双路识别一致或视觉复核完成只代表模型建议，不会自动批准或发布。'}</p>
             </section>
           ) : null}
-          {!useZjwQuestion && !useMineruRegion ? <fieldset className="mb-5 space-y-2 rounded-xl border border-slate-200 p-4">
-            <legend className="px-1 text-sm font-semibold text-slate-900">逐题识别路径</legend>
-            <p className="text-xs leading-5 text-slate-600">先裁出每道题并人工确认。视觉 LLM 直接读裁图；MinerU + LLM 会按题数增加解析调用。不可用的路径不能选择。</p>
-            {modesToRender.map((option) => (
-              <label
-                key={option.value}
-                className={`flex items-start gap-2 rounded-lg border p-2 text-sm ${option.available ? 'cursor-pointer border-slate-200' : 'cursor-not-allowed border-slate-200 bg-slate-50 text-slate-400'}`}
-              >
-                <input
-                  type="radio"
-                  name="recognition-mode"
-                  checked={recognitionMode === option.value}
-                  disabled={submitting || !option.available}
-                  onChange={() => setRecognitionMode(option.value)}
-                  className="mt-0.5"
-                />
-                <span className="min-w-0">
-                  <strong className="block text-slate-800">{option.label}{option.shared ? '（共用切题模型）' : ''}</strong>
-                  {option.available ? (
-                    <span className="text-xs text-slate-500">将使用 {option.model_name ?? '已启用模型'}</span>
-                  ) : (
-                    <span className="text-xs text-amber-700">不可用：{option.reason ?? '模型未就绪'}</span>
-                  )}
-                </span>
-              </label>
-            ))}
-            {recognitionOptions === null ? <p className="text-xs text-slate-500">{recognitionOptionsFailed ? '读取识别配置失败，尚未接纳任何任务，请重试。' : '正在读取识别模型和导入容量…'}</p> : null}
-            {recognitionOptions !== null && !recognitionOptions.layout.available ? (
-              <p className="text-xs text-amber-800">题目定位模型不可用：{recognitionOptions.layout.reason ?? '未配置'}。请先在模型设置中绑定支持图片或文本的定位模型。</p>
-            ) : null}
-            {recognitionOptions !== null && recognitionOptions.modes.every((option) => !option.available) ? (
-              <p className="text-xs text-amber-800">两条路径当前都不可用，请先在模型设置中完成绑定。</p>
-            ) : null}
-          </fieldset> : null}
           {recognitionOptionsFailed || (mode === 'pdf' && recognitionOptions !== null && !uploadLimits) ? (
             <div role="alert" className="mb-4 flex items-center justify-between gap-3 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
-              <span>无法确认当前导入容量，暂不能提交。</span>
+              <span>{recognitionOptionsFailed ? '读取导入流程配置失败，无法确认当前导入流程与容量，暂不能提交；尚未接纳任何任务。' : '无法确认当前导入容量，暂不能提交。'}</span>
               <button type="button" disabled={submitting} onClick={() => {
                 setRecognitionOptions(null)
                 setRecognitionOptionsFailed(false)
@@ -361,7 +314,7 @@ function NewImportDialogContent({
               disabled={submitting}
               localError={fileError}
               limits={uploadLimits}
-              mineruRegion={useMineruRegion}
+              mineruRegion
               onFileChange={selectFile}
               onPaperTitleChange={setPaperTitle}
               onSubjectChange={updateSubject}

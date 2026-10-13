@@ -52,6 +52,22 @@ beforeEach(() => {
         dispatch_pending: false,
       })
     }),
+    // 提交成功后导入中心会轮询该批次；显式补上，避免把未处理请求当成测试噪音。
+    http.get(`${BASE}/imports/batches/batch-1`, () =>
+      HttpResponse.json({
+        batch_id: 'batch-1',
+        status: 'completed',
+        scanned_pages: 1,
+        discovered: 1,
+        new: 1,
+        skipped: 0,
+        restricted: 0,
+        reason: null,
+        cancel_requested: false,
+        polling_url: '/api/v1/imports/batches/batch-1',
+        dispatch_pending: false,
+      }),
+    ),
   )
 })
 
@@ -67,12 +83,15 @@ it('submits a Zujuan batch with mathematics and automatic pagination defaults', 
   )
   await user.click(screen.getByRole('button', { name: '开始导入' }))
 
+  // 旧定位执行退役后，组卷网整卷默认走视觉识别 + 当前整卷 MinerU v4。
   await waitFor(() =>
     expect(submittedPayload).toEqual({
       urls: ['https://zujuan.xkw.com/gzsx/shijuan/123p1.html'],
       subject: 'math',
       auto_paginate: true,
-      recognition_mode: 'mineru_llm',
+      recognition_mode: 'vision_llm',
+      pipeline_version: 'mineru-region-v1',
+      review_mode: 'manual',
       source_edition: 'annotated',
     }),
   )

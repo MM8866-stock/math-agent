@@ -38,7 +38,9 @@ describe('组卷网逐题最小入口', () => {
     render(<NewImportDialog open />)
     expect(await screen.findByText('来源逐题 · 视觉 LLM')).toBeVisible()
     expect(screen.queryByRole('radio', { name: /新版整卷 MinerU/ })).not.toBeInTheDocument()
-    expect(screen.queryByText(/题目定位模型不可用/)).not.toBeInTheDocument()
+    // 逐题入口下不渲染整卷定位流程区块，也不出现退役提示。
+    expect(screen.queryByText('导入流程 · 新版整卷 MinerU 双审核')).not.toBeInTheDocument()
+    expect(screen.queryByText(/旧定位流程已退役/)).not.toBeInTheDocument()
     expect(screen.getByText(/已配置登录态/)).toBeVisible()
     await user.type(screen.getByLabelText('组卷网链接'), URL)
     await user.click(screen.getByRole('button', { name: '开始导入' }))
