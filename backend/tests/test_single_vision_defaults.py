@@ -1,6 +1,6 @@
 """新导入单路视觉默认：PDF/ZJW 完整冻结、current/inherit、历史快照与弃用标志。
 
-覆盖合同（.thinkrail/context/TASK-single-vision-default.md）的后端条目：
+覆盖合同（docs/delivery/specs/2026-10-14-新导入单路视觉识别与组卷网整卷弃用.md）的后端条目：
 - 新 PDF 与组卷网逐题默认冻结 recognition_strategy=single-vision-v1，不冻结复用/双路字段；
 - 单路快照必须人工审核、必须绑定支持图片的视觉模型；ZJW 冻结不需要 MinerU 凭证；
 - 缺标识的历史快照不被隐式解释为新单路，仍按双路要求判缺项；
