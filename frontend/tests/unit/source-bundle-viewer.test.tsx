@@ -130,6 +130,17 @@ describe('确认材料对照', () => {
     expect(screen.queryByRole('img', { name: /模拟试卷/ })).not.toBeInTheDocument()
   })
 
+  it('已选入状态显示已取得来源，不误报未知', async () => {
+    server.use(http.get(`${BASE}/question-candidates/:id/source-comparison`, () => HttpResponse.json(comparison({
+      answer_state: 'selected', solution_state: 'selected',
+    }))))
+    render(<SourceBundleViewer candidateId="candidate-1" bundleHash={BUNDLE} contentHash={CONTENT} />)
+    expect(await screen.findByRole('img', { name: '原题 · 题面' })).toBeVisible()
+    expect(screen.getByText('答案：已取得来源')).toBeVisible()
+    expect(screen.getByText('解析：已取得来源')).toBeVisible()
+    expect(screen.queryByText(/未知（selected）/)).not.toBeInTheDocument()
+  })
+
   it('组卷网逐题原图不依赖PDF和原页，合并图可供答案解析共同引用', async () => {
     const data = comparison({
       source_type: 'zjw_question', crop_pdf_path: null, crop_pdf_sha256: null,

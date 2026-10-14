@@ -82,7 +82,7 @@ export function fieldLabel(field: string): string {
 export function sourceStateLabel(state: string | null | undefined): string {
   if (state === 'source_absent') return '原卷没有'
   if (state === 'not_selected') return '未纳入'
-  if (state === 'linked' || state === 'obtained') return '已取得来源'
+  if (state === 'selected' || state === 'linked' || state === 'obtained') return '已取得来源'
   if (state === 'not_obtained') return '尚未取得'
   if (state === 'unknown' || state === 'unresolved') return '待核对'
   if (!state) return '未知'
