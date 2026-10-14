@@ -34,7 +34,7 @@ describe('NewImportDialog', () => {
     expect(screen.queryByText(/最多扫描 2 个列表页、新建 3 张试卷/)).toBeNull()
   })
 
-  it('submits the selected source edition and the current v4 route for both PDF and URL imports', async () => {
+  it('submits the selected source edition and single vision routes for PDF and ZJW', async () => {
     const submissions: Array<{ path: string; edition: unknown; recognition: unknown; pipeline: unknown }> = []
     server.use(
       http.post(`${BASE}/imports/file`, async ({ request }) => {
@@ -59,9 +59,9 @@ describe('NewImportDialog', () => {
     await user.click(screen.getByRole('radio', { name: /学生版无答案/ }))
     await user.type(screen.getByLabelText('组卷网链接'), detailUrl)
     await user.click(screen.getByRole('button', { name: '开始导入' }))
-    // 组卷网整卷（无逐题入口）默认走视觉识别 + 当前整卷 MinerU v4。
+    // 组卷网默认逐题视觉识别，不走已弃用整卷流程。
     await waitFor(() => expect(submissions).toEqual([
-      { path: 'urls', edition: 'student', recognition: 'vision_llm', pipeline: 'mineru-region-v1' },
+      { path: 'urls', edition: 'student', recognition: 'vision_llm', pipeline: 'zjw-question-llm-v1' },
     ]))
     unmount()
 
@@ -74,8 +74,8 @@ describe('NewImportDialog', () => {
     )
     await user.click(screen.getByRole('button', { name: '开始导入' }))
     await waitFor(() => expect(submissions).toEqual([
-      { path: 'urls', edition: 'student', recognition: 'vision_llm', pipeline: 'mineru-region-v1' },
-      { path: 'file', edition: 'annotated', recognition: 'mineru_llm', pipeline: 'mineru-region-v1' },
+      { path: 'urls', edition: 'student', recognition: 'vision_llm', pipeline: 'zjw-question-llm-v1' },
+      { path: 'file', edition: 'annotated', recognition: 'vision_llm', pipeline: 'mineru-region-v1' },
     ]))
   })
   it('lets users cancel an in-flight PDF upload and retry', async () => {

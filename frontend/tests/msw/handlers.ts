@@ -15,13 +15,11 @@ export const pdfUploadLimits = {
   max_layout_input_chars: 200_000,
 }
 
-// 2026-10-13 起旧定位执行退役：缺省夹具按“当前 MinerU v4 可用”返回，
-// PDF 按块角色程序组装（mineru_llm），组卷网整卷保持视觉识别（vision_llm）。
+// 当前新建默认单路视觉；旧整卷组卷网选项只保留弃用标记。
 export const mineruRegionOption = {
   pipeline_version: 'mineru-region-v1',
-  recognition_mode: 'mineru_llm',
-  reuse_policy: 'whole-mineru-reuse-v1',
-  reuse_extraction_version: 'confirmed-block-fields-v2',
+  recognition_mode: 'vision_llm',
+  recognition_strategy: 'single-vision-v1',
   review_policy: 'two-human-gates-v1',
   enabled: true,
   configured: true,
@@ -30,6 +28,8 @@ export const mineruRegionOption = {
 }
 
 export const zjwMineruRegionOption = {
+  deprecated: true,
+  deprecation_reason: '组卷网整卷已弃用，仅保留历史兼容',
   pipeline_version: 'mineru-region-v1',
   recognition_mode: 'vision_llm',
   review_policy: 'two-human-gates-v1',
@@ -37,6 +37,15 @@ export const zjwMineruRegionOption = {
   configured: true,
   available: true,
   reason: null,
+}
+
+export const zjwQuestionOption = {
+  pipeline_version: 'zjw-question-llm-v1',
+  recognition_mode: 'vision_llm',
+  available: true,
+  reason: null,
+  model_name: 'vision',
+  cookie_available: true,
 }
 
 const recognitionOptions = {
@@ -55,6 +64,7 @@ const recognitionOptions = {
   default_mode: 'mineru_llm',
   mineru_region: mineruRegionOption,
   zjw_mineru_region: zjwMineruRegionOption,
+  zjw_question: zjwQuestionOption,
 }
 
 export const handlers: RequestHandler[] = [

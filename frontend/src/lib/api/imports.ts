@@ -478,6 +478,9 @@ export interface RecognitionModeOptionDto {
 export interface MineruRegionOptionDto {
   pipeline_version: 'mineru-region-v1'
   recognition_mode: 'vision_llm' | 'mineru_llm'
+  recognition_strategy?: 'single-vision-v1'
+  deprecated?: boolean
+  deprecation_reason?: string | null
   reuse_policy?: 'whole-mineru-reuse-v1'
   reuse_extraction_version?: string | null
   review_policy: 'two-human-gates-v1'
@@ -507,6 +510,7 @@ export interface RecognitionOptionsDto {
   modes: RecognitionModeOptionDto[]
   default_mode: 'vision_llm' | 'mineru_llm' | null
   mineru_region?: MineruRegionOptionDto
+  /** @deprecated 组卷网整卷已弃用，仅兼容保留；后续优化不考虑。 */
   zjw_mineru_region?: MineruRegionOptionDto
   zjw_question?: {
     pipeline_version: 'zjw-question-llm-v1'

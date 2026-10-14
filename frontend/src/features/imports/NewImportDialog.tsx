@@ -13,7 +13,7 @@ import { toErrorView } from '@/lib/view-models/errors'
 import { classifyUrls } from './classifyUrls'
 import { PdfUploadForm } from './PdfUploadForm'
 import { ZjwUrlForm } from './ZjwUrlForm'
-import { MINERU_REGION_SELECTION, ZJW_MINERU_REGION_SELECTION, MineruRegionRoute, mineruRegionAvailable } from './MineruRegionChoice'
+import { MINERU_REGION_SELECTION, MineruRegionRoute, mineruRegionAvailable } from './MineruRegionChoice'
 import { pdfFileIssue, validPdfUploadLimits } from './pdfUploadPolicy'
 
 
@@ -102,11 +102,11 @@ function NewImportDialogContent({
   const fileError = localError ?? pdfFileIssue(file, uploadLimits)
   const zjwOption = recognitionOptions?.zjw_question
   const useZjwQuestion = mode === 'zjw' && zjwOption !== undefined
-  // 旧定位流程已退役：新 PDF 按已确认块角色程序组装字段，组卷网整卷保持视觉识别。
-  const regionOption = mode === 'pdf' ? recognitionOptions?.mineru_region : recognitionOptions?.zjw_mineru_region ?? recognitionOptions?.mineru_region
-  const modeReady = useZjwQuestion
-    ? zjwOption.available && (sourceEdition === 'student' || zjwOption.cookie_available)
-    : mineruRegionAvailable(regionOption, mode === 'pdf')
+  // 组卷网整卷已弃用：逐题配置缺失时禁止提交，不自动回退整卷。
+  const regionOption = recognitionOptions?.mineru_region
+  const modeReady = mode === 'zjw'
+    ? zjwOption?.available === true && (sourceEdition === 'student' || zjwOption.cookie_available)
+    : mineruRegionAvailable(regionOption)
   const canSubmit = modeReady && (mode === 'zjw'
     ? classification.acceptedUrls.length > 0 && classification.invalidCount === 0
     : uploadLimits !== null && file !== null && fileError === null)
@@ -144,11 +144,9 @@ function NewImportDialogContent({
           subject,
           auto_paginate: autoPaginate,
           source_edition: sourceEdition,
-          ...(useZjwQuestion ? {
-            pipeline_version: 'zjw-question-llm-v1' as const,
-            recognition_mode: 'vision_llm' as const,
-            review_mode: 'manual' as const,
-          } : { ...ZJW_MINERU_REGION_SELECTION, review_mode: 'manual' as const }),
+          pipeline_version: 'zjw-question-llm-v1',
+          recognition_mode: 'vision_llm',
+          review_mode: 'manual',
         })
         await onImported({ kind: 'zjw', result })
       } else if (file) {
@@ -274,11 +272,14 @@ function NewImportDialogContent({
           {recognitionOptions === null && !recognitionOptionsFailed ? (
             <p role="status" className="mb-5 text-xs text-slate-500">正在读取导入流程、识别模型和导入容量…</p>
           ) : null}
-          {!useZjwQuestion && recognitionOptions !== null ? <MineruRegionRoute reuseFirst={mode === 'pdf'} option={regionOption} /> : null}
-          {!useZjwQuestion && recognitionOptions !== null ? (
+          {mode === 'pdf' && recognitionOptions !== null ? <MineruRegionRoute option={regionOption} /> : null}
+          {mode === 'zjw' && recognitionOptions !== null && !zjwOption ? (
+            <p role="alert" className="mb-5 text-xs text-amber-800">组卷网逐题流程未就绪，暂不能提交；整卷流程已弃用，不会自动回退。</p>
+          ) : null}
+          {mode === 'pdf' && recognitionOptions !== null ? (
             <section aria-label="审核方式" className="mb-5 space-y-2 rounded-xl border border-slate-200 p-4">
               <h3 className="text-sm font-semibold text-slate-900">必须人工审核</h3>
-              <p className="text-xs leading-5 text-slate-600">{mode === 'pdf' ? '保留裁剪确认和最终题目人工审核；复用原文并按已确认块角色组装字段，不调用逐题文本或视觉模型。字段不确定时标记待审，来源或裁剪有误时退回裁剪，不自动重解析或批准。' : '保留裁剪确认和题目人工审核。双路识别一致或视觉复核完成只代表模型建议，不会自动批准或发布。'}</p>
+              <p className="text-xs leading-5 text-slate-600">保留裁剪确认和最终题目人工审核；确认后只用视觉 LLM 整理题目字段，不默认程序组装或双路比较。来源或裁剪有误时退回裁剪，不自动批准或发布。</p>
             </section>
           ) : null}
           {recognitionOptionsFailed || (mode === 'pdf' && recognitionOptions !== null && !uploadLimits) ? (
