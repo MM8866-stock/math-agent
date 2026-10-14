@@ -9,7 +9,7 @@ import { ImportList } from '@/features/imports/ImportList'
 import { NewImportDialog } from '@/features/imports/NewImportDialog'
 import type { ImportJobDto } from '@/lib/api/types'
 import { server } from '../msw/server'
-import { mineruRegionOption, pdfUploadLimits, zjwMineruRegionOption } from '../msw/handlers'
+import { mineruRegionOption, pdfUploadLimits, zjwQuestionOption } from '../msw/handlers'
 
 
 const BASE = 'http://localhost:3000/api/v1'
@@ -60,10 +60,10 @@ function serveOptions(recognitionEvaluation: Record<string, unknown>) {
   server.use(http.get(`${BASE}/imports/recognition-options`, () => HttpResponse.json({
     pdf_upload_limits: pdfUploadLimits,
     layout: { available: true, reason: null, model_name: null, shared: false },
-    modes: [{ value: 'vision_llm', label: '视觉 LLM', available: true, reason: null, model_name: 'vision', shared: false }],
-    default_mode: 'vision_llm',
+    modes: [{ value: 'vision_llm', label: '视觉 LLM', available: false, reason: '旧区域流程已退役', model_name: 'vision', shared: false }],
+    default_mode: null,
     mineru_region: mineruRegionOption,
-    zjw_mineru_region: zjwMineruRegionOption,
+    zjw_question: zjwQuestionOption,
     recognition_evaluation: recognitionEvaluation,
   })))
 }
@@ -98,7 +98,7 @@ describe('新建导入对话框的评估开关', () => {
     const user = userEvent.setup()
     render(<NewImportDialog open />)
 
-    expect(await screen.findByText('导入流程 · 新版整卷 MinerU 双审核')).toBeVisible()
+    expect(await screen.findByText('来源逐题 · 主识别＋AI 异常审核')).toBeVisible()
     expect(screen.queryByText(/识别对照评估模式/)).toBeNull()
     expect(screen.queryByText(/A 模型：/)).toBeNull()
     expect(screen.queryByText('逐题识别路径')).toBeNull()
@@ -107,8 +107,8 @@ describe('新建导入对话框的评估开关', () => {
     await user.click(screen.getByRole('button', { name: '开始导入' }))
     await waitFor(() => expect(payloads).toEqual([{
       urls: [ZJW_DETAIL], subject: 'math', auto_paginate: true,
-      recognition_mode: 'vision_llm', pipeline_version: 'mineru-region-v1',
-      review_mode: 'manual', source_edition: 'annotated',
+      recognition_mode: 'vision_llm', pipeline_version: 'zjw-question-llm-v1',
+      review_mode: 'automatic', source_edition: 'annotated',
     }]))
   })
 
@@ -116,7 +116,7 @@ describe('新建导入对话框的评估开关', () => {
     serveOptions({ enabled: false, available: false, reason: '识别对照实验未开启', a_model_name: null, b_model_name: null })
     render(<NewImportDialog open />)
 
-    expect(await screen.findByText('导入流程 · 新版整卷 MinerU 双审核')).toBeVisible()
+    expect(await screen.findByText('来源逐题 · 主识别＋AI 异常审核')).toBeVisible()
     expect(screen.queryByText(/识别对照评估模式/)).toBeNull()
     expect(screen.queryByText('逐题识别路径')).toBeNull()
   })

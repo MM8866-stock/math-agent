@@ -83,15 +83,15 @@ it('submits a Zujuan batch with mathematics and automatic pagination defaults', 
   )
   await user.click(screen.getByRole('button', { name: '开始导入' }))
 
-  // 旧定位执行退役后，组卷网整卷默认走视觉识别 + 当前整卷 MinerU v4。
+  // 组卷网入口固定走逐题新流程：主视觉识别 + 独立 AI 异常审核，不再有整卷 MinerU 路径。
   await waitFor(() =>
     expect(submittedPayload).toEqual({
       urls: ['https://zujuan.xkw.com/gzsx/shijuan/123p1.html'],
       subject: 'math',
       auto_paginate: true,
       recognition_mode: 'vision_llm',
-      pipeline_version: 'mineru-region-v1',
-      review_mode: 'manual',
+      pipeline_version: 'zjw-question-llm-v1',
+      review_mode: 'automatic',
       source_edition: 'annotated',
     }),
   )

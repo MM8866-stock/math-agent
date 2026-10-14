@@ -34,8 +34,8 @@ describe('NewImportDialog', () => {
     expect(screen.queryByText(/最多扫描 2 个列表页、新建 3 张试卷/)).toBeNull()
   })
 
-  it('submits the selected source edition and the current v4 route for both PDF and URL imports', async () => {
-    const submissions: Array<{ path: string; edition: unknown; recognition: unknown; pipeline: unknown }> = []
+  it('submits the selected source edition and the source-matched new route for both PDF and URL imports', async () => {
+    const submissions: Array<{ path: string; edition: unknown; recognition: unknown; pipeline: unknown; review: unknown }> = []
     server.use(
       http.post(`${BASE}/imports/file`, async ({ request }) => {
         const body = await request.text()
@@ -45,12 +45,13 @@ describe('NewImportDialog', () => {
           edition: field('source_edition'),
           recognition: field('recognition_mode'),
           pipeline: field('pipeline_version'),
+          review: field('review_mode'),
         })
         return HttpResponse.json({ job_id: 'job-1', paper_id: 'paper-1', batch_id: 'batch-1', job_status: 'queued' })
       }),
       http.post(`${BASE}/imports/zjw-batches`, async ({ request }) => {
-        const body = await request.json() as { source_edition?: string; recognition_mode?: string; pipeline_version?: string }
-        submissions.push({ path: 'urls', edition: body.source_edition, recognition: body.recognition_mode, pipeline: body.pipeline_version })
+        const body = await request.json() as { source_edition?: string; recognition_mode?: string; pipeline_version?: string; review_mode?: string }
+        submissions.push({ path: 'urls', edition: body.source_edition, recognition: body.recognition_mode, pipeline: body.pipeline_version, review: body.review_mode })
         return HttpResponse.json({ batch_id: 'batch-2', status: 'pending' })
       }),
     )
@@ -59,9 +60,9 @@ describe('NewImportDialog', () => {
     await user.click(screen.getByRole('radio', { name: /学生版无答案/ }))
     await user.type(screen.getByLabelText('组卷网链接'), detailUrl)
     await user.click(screen.getByRole('button', { name: '开始导入' }))
-    // 组卷网整卷（无逐题入口）默认走视觉识别 + 当前整卷 MinerU v4。
+    // 组卷网走逐题新流程，审核方式由前端固定为 automatic。
     await waitFor(() => expect(submissions).toEqual([
-      { path: 'urls', edition: 'student', recognition: 'vision_llm', pipeline: 'mineru-region-v1' },
+      { path: 'urls', edition: 'student', recognition: 'vision_llm', pipeline: 'zjw-question-llm-v1', review: 'automatic' },
     ]))
     unmount()
 
@@ -74,8 +75,8 @@ describe('NewImportDialog', () => {
     )
     await user.click(screen.getByRole('button', { name: '开始导入' }))
     await waitFor(() => expect(submissions).toEqual([
-      { path: 'urls', edition: 'student', recognition: 'vision_llm', pipeline: 'mineru-region-v1' },
-      { path: 'file', edition: 'annotated', recognition: 'mineru_llm', pipeline: 'mineru-region-v1' },
+      { path: 'urls', edition: 'student', recognition: 'vision_llm', pipeline: 'zjw-question-llm-v1', review: 'automatic' },
+      { path: 'file', edition: 'annotated', recognition: 'vision_llm', pipeline: 'mineru-region-v1', review: 'automatic' },
     ]))
   })
   it('lets users cancel an in-flight PDF upload and retry', async () => {

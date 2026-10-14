@@ -13,11 +13,12 @@ const summary = (value = '200000'): ExecutionConfigSummary => ({
   values: [{ key: 'process.question_layout.max_input_chars', label: '定位输入字符预算', value, source: 'process_policy:v3' }],
 })
 const preview = (): ReprocessConfigDto => ({ original: summary('24000'), current: summary(), can_inherit: true, inherit_reason: null, current_error: null })
-const options = { modes: [], layout: {}, mineru_region: { pipeline_version: 'mineru-region-v1', recognition_mode: 'mineru_llm', reuse_policy: 'whole-mineru-reuse-v1', reuse_extraction_version: 'confirmed-block-fields-v2', review_policy: 'two-human-gates-v1', enabled: true, available: true, configured: true } }
+const options = { modes: [], layout: {}, mineru_region: { pipeline_version: 'mineru-region-v1', recognition_mode: 'vision_llm', recognition_strategy: 'primary-with-ai-review-v1', review_policy: 'ai-exception-review-v1', review_mode: 'automatic', model_name: 'vision', review_model_name: 'review', enabled: true, available: true, configured: true } }
 const submitButton = () => screen.getByRole('button', { name: '确认重新解析' })
 const inherit = () => screen.getByRole('radio', { name: '沿用原配置（默认）' })
 const current = () => screen.getByRole('radio', { name: '使用当前配置' })
-function dialog() { render(<ReprocessDialog jobId="parent" mode="reparse" onClose={vi.fn()} onSubmitted={vi.fn()} />) }
+const newFlow = () => screen.getByRole('radio', { name: '主识别＋AI 异常审核（整卷 MinerU 定位）' })
+function dialog(parentSource = 'local_upload') { render(<ReprocessDialog jobId="parent" mode="reparse" parentSource={parentSource} onClose={vi.fn()} onSubmitted={vi.fn()} />) }
 function gate() {
   let resolve: () => void = () => undefined
   const promise = new Promise<void>((done) => { resolve = done })
@@ -56,7 +57,7 @@ it('lazily shows partial legacy values honestly, never substitutes current value
 })
 
 describe('independent reprocess configuration choice', () => {
-  it.each(['inherit', 'current'] as const)('keeps %s independent from pipeline selection and submits the explicit mode', async (configurationMode) => {
+  it('keeps the parameter source independent: current mode can explicitly switch pipeline and submits both', async () => {
     const post = vi.fn()
     server.use(http.post(`${BASE}/imports/parent/reprocess`, async ({ request }) => { post(await request.json()); return HttpResponse.json({ id: 'child' }) }))
     const user = userEvent.setup()
@@ -67,12 +68,46 @@ describe('independent reprocess configuration choice', () => {
     expect(comparison.getByText('24000')).toBeVisible()
     expect(comparison.getByText('200000')).toBeVisible()
     expect(comparison.getByText('不同')).toBeVisible()
-    if (configurationMode === 'current') await user.click(current())
-    await user.click(screen.getByRole('radio', { name: '新版整卷 MinerU 双审核' }))
-    expect(configurationMode === 'current' ? current() : inherit()).toBeChecked()
+    await user.click(current())
+    await user.click(newFlow())
+    expect(current()).toBeChecked()
     await waitFor(() => expect(submitButton()).toBeEnabled())
     await user.click(submitButton())
-    await waitFor(() => expect(post).toHaveBeenCalledWith({ mode: 'reparse', configuration_mode: configurationMode, recognition_mode: 'mineru_llm', pipeline_version: 'mineru-region-v1' }))
+    await waitFor(() => expect(post).toHaveBeenCalledWith({ mode: 'reparse', configuration_mode: 'current', recognition_mode: 'vision_llm', pipeline_version: 'mineru-region-v1' }))
+  })
+
+  it('显式选择新流程后不能声称沿用原配置：沿用被禁用且不提交', async () => {
+    const post = vi.fn()
+    server.use(http.post(`${BASE}/imports/parent/reprocess`, async ({ request }) => { post(await request.json()); return HttpResponse.json({ id: 'child' }) }))
+    const user = userEvent.setup()
+    dialog()
+    await waitFor(() => expect(submitButton()).toBeEnabled())
+    await user.click(newFlow())
+
+    // 新流程不会自动替你切换参数来源，也不会把原配置当成新流程配置提交。
+    expect(await screen.findByText(/已显式选择新流程，必须另选「使用当前配置」/)).toBeVisible()
+    expect(inherit()).toBeDisabled()
+    expect(inherit()).toBeChecked()
+    expect(submitButton()).toBeDisabled()
+    await user.click(submitButton())
+    expect(post).not.toHaveBeenCalled()
+
+    // 改回沿用父流程后恢复可提交，且不带任何流程覆盖。
+    await user.click(screen.getByRole('radio', { name: /沿用父任务流程/ }))
+    await waitFor(() => expect(submitButton()).toBeEnabled())
+    await user.click(submitButton())
+    await waitFor(() => expect(post).toHaveBeenCalledWith({ mode: 'reparse', configuration_mode: 'inherit' }))
+  })
+
+  it('keeps inherit independent from pipeline selection and submits the explicit mode', async () => {
+    const post = vi.fn()
+    server.use(http.post(`${BASE}/imports/parent/reprocess`, async ({ request }) => { post(await request.json()); return HttpResponse.json({ id: 'child' }) }))
+    const user = userEvent.setup()
+    dialog()
+    await waitFor(() => expect(submitButton()).toBeEnabled())
+    expect(inherit()).toBeChecked()
+    await user.click(submitButton())
+    await waitFor(() => expect(post).toHaveBeenCalledWith({ mode: 'reparse', configuration_mode: 'inherit' }))
   })
 
   it('blocks submission while preview is loading', async () => {
@@ -133,7 +168,7 @@ describe('independent reprocess configuration choice', () => {
     const user = userEvent.setup()
     dialog()
     await waitFor(() => expect(submitButton()).toBeEnabled())
-    await user.click(screen.getByRole('radio', { name: '新版整卷 MinerU 双审核' }))
+    await user.click(newFlow())
     expect(submitButton()).toBeDisabled()
     await waitFor(() => expect(reads).toBe(2))
     await user.click(screen.getByRole('radio', { name: /沿用父任务流程/ }))
