@@ -33,6 +33,8 @@ export const mineruRegionOption = {
 
 /** 旧整卷组卷网入口的冻结快照；新入口不读取，仅历史读取与兼容回归使用。 */
 export const zjwMineruRegionOption = {
+  deprecated: true,
+  deprecation_reason: '组卷网整卷已弃用，仅保留历史兼容',
   pipeline_version: 'mineru-region-v1',
   recognition_mode: 'vision_llm',
   review_policy: 'two-human-gates-v1',
@@ -66,6 +68,8 @@ const recognitionOptions = {
   ],
   default_mode: null,
   mineru_region: mineruRegionOption,
+  // 旧整卷组卷网选项仍由后端返回，前端新入口不再读取它。
+  zjw_mineru_region: zjwMineruRegionOption,
   zjw_question: zjwQuestionOption,
 }
 

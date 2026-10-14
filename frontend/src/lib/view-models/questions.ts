@@ -4,6 +4,7 @@
  */
 
 import type { QuestionDto } from '@/lib/api/types'
+import { formatLibraryDate, librarySourceLabel } from './library'
 import { questionPreview } from './question-preview'
 import { toStatusView, type StatusView } from './status'
 
@@ -16,7 +17,13 @@ const typeLabels: Record<string, string> = {
   unknown: '题型待确认',
 }
 
-/** 题目展示字段：题号、题型、题干与题干摘要。 */
+export interface QuestionSourceView {
+  paperId: string
+  paperTitle: string
+  providerLabel: string
+}
+
+/** 题目展示字段：题号、题型、题干、来源与入库时间。 */
 export interface QuestionView {
   id: string
   title: '题目详情'
@@ -26,6 +33,9 @@ export interface QuestionView {
   stemPreview: string
   status: StatusView
   paperCountLabel: string
+  sources: QuestionSourceView[]
+  sourceFallback: string
+  createdAtLabel: string
   difficultyLabel: string | null
   version: number
 }
@@ -41,6 +51,13 @@ export function toQuestionView(dto: QuestionDto): QuestionView {
     stemPreview: questionPreview(dto.stem_text),
     status: toStatusView(dto.quality_status),
     paperCountLabel: `${dto.paper_count} 张试卷引用`,
+    sources: (dto.sources ?? []).map((source) => ({
+      paperId: source.paper_id,
+      paperTitle: source.paper_title?.trim() || '—',
+      providerLabel: librarySourceLabel(source.source_provider),
+    })),
+    sourceFallback: dto.paper_count > 0 ? '来源信息暂缺' : '暂无来源',
+    createdAtLabel: formatLibraryDate(dto.created_at),
     difficultyLabel: dto.difficulty_label,
     version: dto.version,
   }

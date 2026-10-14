@@ -65,6 +65,7 @@ REGION_PIPELINES = {PIPELINE_REGION, PIPELINE_MINERU_REGION}
 MODE_VISION = "vision_llm"
 MODE_MINERU = "mineru_llm"
 RECOGNITION_MODES = {MODE_VISION, MODE_MINERU}
+ZJW_WHOLE_PAPER_DEPRECATION = "组卷网整卷流程已弃用，仅保留历史兼容；后续优化仅考虑组卷网逐题流程"
 REVIEW_MODE_MANUAL = "manual"
 REVIEW_MODE_AUTOMATIC = "automatic"
 REVIEW_MODES = {REVIEW_MODE_MANUAL, REVIEW_MODE_AUTOMATIC}
@@ -346,7 +347,11 @@ async def _freeze_region_selection(
     source_edition: str | None = None,
     reuse_strategy: bool = False,
 ) -> dict[str, object]:
-    """冻结新策略，或仅在显式内部复用参数下保留旧复用合同。"""
+    """冻结主视觉识别与独立 AI 审核；显式内部复用仅保留旧合同。
+
+    组卷网默认逐题；已弃用的整卷入口单独保留兼容，不纳入后续优化。
+    旧 region-v1 定位已退役，不接受新建。
+    """
 
     edition = source_edition_fields(source_edition)
     version = PIPELINE_MINERU_REGION if version is None else pipeline_version({"pipeline_version": version or "invalid"})
@@ -647,8 +652,8 @@ async def _active_binding(db: AsyncSession, purpose: str) -> ModelBinding | None
 async def describe_recognition_options(db: AsyncSession, user_id: uuid.UUID | None = None) -> dict[str, object]:
     """导入界面用：说明每条逐题识别路径是否可用、会用哪个模型、缺什么。
 
-    当前只有 MinerU v4 定位可执行（mineru_region / zjw_mineru_region）；layout 描述它使用的
-    定位模型（图片可选）。modes 是旧区域流程只选识别模式的入口，保留形状但一律不可用。
+    PDF 使用 MinerU v4 定位与主视觉识别；组卷网默认逐题视觉识别，均由独立 AI 审核。
+    zjw_mineru_region 已弃用，仅兼容保留；旧 modes 一律不可用。
     """
 
     label_layout, label_reason = await _resolve_binding(db, LAYOUT_PURPOSE, images=False)
@@ -700,7 +705,10 @@ async def describe_recognition_options(db: AsyncSession, user_id: uuid.UUID | No
         configured=bool(settings.MINERU_TOKEN),
         label_layout=label_layout,
         label_reason=label_reason,
-    ) or zjw_reason
+        vision=vision,
+        vision_reason=vision_reason,
+        embedding_reason=vector_reason,
+    ) or review_reason
     cookie = cookie_availability(user_id)
     return {
         "pdf_upload_limits": upload_limits,
@@ -725,10 +733,10 @@ async def describe_recognition_options(db: AsyncSession, user_id: uuid.UUID | No
             "cookie_available": cookie.available,
         },
         "zjw_mineru_region": {
+            "deprecated": True,
+            "deprecation_reason": ZJW_WHOLE_PAPER_DEPRECATION,
             "pipeline_version": PIPELINE_MINERU_REGION, "recognition_mode": MODE_VISION,
             "review_policy": "two-human-gates-v1", "review_mode": REVIEW_MODE_MANUAL,
-            "deprecated": True,
-            "deprecation_reason": "旧组卷网整卷入口仅为兼容保留；新建请使用逐题 AI 审核流程",
             "enabled": settings.MINERU_REGION_ENABLED,
             "configured": bool(settings.MINERU_TOKEN),
             "available": bool(settings.MINERU_REGION_ENABLED and settings.MINERU_TOKEN and label_layout is not None and vision is not None and vision.get("supports_images") is True),
@@ -751,14 +759,16 @@ async def describe_recognition_options(db: AsyncSession, user_id: uuid.UUID | No
     }
 
 
-def _mineru_region_reason(*, enabled, configured, label_layout, label_reason):
+def _mineru_region_reason(*, enabled, configured, label_layout, label_reason, vision, vision_reason, embedding_reason):
     if not enabled:
         return "整卷 MinerU 定位入口尚未开放"
     if not configured:
         return "整卷 MinerU 服务尚未配置"
     if label_layout is None:
         return label_reason or "题目定位模型尚未启用"
-    return None
+    if vision is None or vision.get("supports_images") is not True:
+        return vision_reason or "视觉识别模型尚未启用或不支持图片"
+    return embedding_reason
 
 
 

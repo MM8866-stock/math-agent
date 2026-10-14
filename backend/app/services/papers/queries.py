@@ -1,6 +1,8 @@
 """试卷资源查询投影。"""
 
 import uuid
+from datetime import datetime
+from typing import Literal
 
 from sqlalchemy import func, or_, select
 
@@ -37,10 +39,32 @@ async def list_papers(
     region=None,
     exam_type=None,
     source=None,
+    created_from: datetime | None = None,
+    created_to: datetime | None = None,
+    sort_by: Literal["name", "created_at"] = "created_at",
+    sort_order: Literal["asc", "desc"] = "desc",
     page=1,
     page_size=20,
 ):
-    """分页查询已有结果的试卷列表，并附带题目数量。"""
+    """按筛选与排序分页查询已入库试卷，时间范围含起点、不含终点。"""
+    for field_name, value in (("created_from", created_from), ("created_to", created_to)):
+        if value is not None and value.utcoffset() is None:
+            raise BusinessError(
+                ErrorCode.VALIDATION_ERROR, f"{field_name} must be timezone-aware"
+            )
+    if created_from is not None and created_to is not None and created_from >= created_to:
+        raise BusinessError(
+            ErrorCode.VALIDATION_ERROR, "created_from must be earlier than created_to"
+        )
+    sort_columns = {"name": Paper.paper_title, "created_at": Paper.created_at}
+    sort_column = sort_columns.get(sort_by)
+    if sort_column is None or sort_order not in ("asc", "desc"):
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "Invalid paper sort parameters")
+    ordering = (
+        (sort_column.asc(), Paper.id.asc())
+        if sort_order == "asc"
+        else (sort_column.desc(), Paper.id.desc())
+    )
     counts = (
         select(
             PaperQuestion.paper_id.label("paper_id"),
@@ -76,10 +100,14 @@ async def list_papers(
     for column, value in filters.items():
         if value is not None:
             statement = statement.where(column == value)
+    if created_from is not None:
+        statement = statement.where(Paper.created_at >= created_from)
+    if created_to is not None:
+        statement = statement.where(Paper.created_at < created_to)
     total = await db.scalar(select(func.count()).select_from(statement.subquery()))
     rows = (
         await db.execute(
-            statement.order_by(Paper.created_at.desc(), Paper.id.desc())
+            statement.order_by(*ordering)
             .offset((page - 1) * page_size)
             .limit(page_size)
         )
@@ -208,6 +236,8 @@ def serialize_paper(paper: Paper, *, detail=False, question_count=0):
         "id": paper.id,
         "paper_title": paper.paper_title,
         "source_provider": paper.source_provider,
+        "source_title": paper.source_title,
+        "original_filename": paper.original_filename,
         "subject": paper.subject,
         "stage": paper.stage,
         "grade": paper.grade,

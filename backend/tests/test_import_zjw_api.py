@@ -111,6 +111,7 @@ async def test_post_only_commits_pending_batch_then_dispatches_and_returns_202(
 
     batch = await db_session.get(ImportBatch, payload["batch_id"])
     assert batch is not None
+    # 未显式选择版本时，组卷网批次默认冻结 annotated 版本。
     assert batch.input_payload == {
         "urls": raw_urls,
         "subject": raw_subject,
@@ -118,6 +119,7 @@ async def test_post_only_commits_pending_batch_then_dispatches_and_returns_202(
         "limits": {"max_pages": None, "max_new_papers": None},
         "source_request_policy": {"min_seconds": 10, "max_seconds": 20},
         "pipeline_version": "legacy_markdown",
+        "source_edition": "annotated",
     }
     assert (
         await db_session.scalar(

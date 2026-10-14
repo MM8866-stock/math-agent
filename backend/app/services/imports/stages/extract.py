@@ -71,6 +71,9 @@ def run_extracting_questions(db: Session, job_id: uuid.UUID, *, extractor=None) 
     current = db.get(ImportJob, job_id, populate_existing=True)
     from app.services.imports.recognition_review import review_required
     from app.services.imports.recognition import reuse_enabled
+    from app.services.imports.recognition import single_vision_enabled
+    if current is not None:
+        single_vision_enabled(current.stage_inputs)
     if current is not None and reuse_enabled(current.stage_inputs):
         from app.services.imports.mineru_reuse import run_reuse_extract
         run_reuse_extract(db, job_id, extractor=extractor)

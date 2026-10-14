@@ -1,6 +1,7 @@
 """共享题库题目查询投影。"""
 
 import uuid
+from typing import Literal
 
 from sqlalchemy import exists, func, or_, select
 
@@ -48,10 +49,21 @@ async def list_questions(
     region=None,
     exam_type=None,
     quality_status=None,
+    sort_by: Literal["name", "created_at"] = "created_at",
+    sort_order: Literal["asc", "desc"] = "desc",
     page=1,
     page_size=20,
 ):
-    """分页查询正式题列表（支持关键词过滤），附带试卷数与展示题号。"""
+    """筛选、排序并分页查询正式题，附带试卷数、展示题号与来源列表。"""
+    sort_columns = {"name": Question.stem_text, "created_at": Question.created_at}
+    sort_column = sort_columns.get(sort_by)
+    if sort_column is None or sort_order not in ("asc", "desc"):
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "Invalid question sort parameters")
+    ordering = (
+        (sort_column.asc(), Question.id.asc())
+        if sort_order == "asc"
+        else (sort_column.desc(), Question.id.desc())
+    )
     paper_count = (
         select(func.count(PaperQuestion.id))
         .where(PaperQuestion.question_id == Question.id)
@@ -99,15 +111,25 @@ async def list_questions(
     total = await db.scalar(select(func.count()).select_from(statement.subquery()))
     rows = (
         await db.execute(
-            statement.order_by(Question.created_at.desc(), Question.id.desc())
+            statement.order_by(*ordering)
             .offset((page - 1) * page_size)
             .limit(page_size)
         )
     ).all()
-    display_numbers = await _paper_numbers(db, [question.id for question, _count in rows])
+    question_ids = [question.id for question, _count in rows]
+    display_numbers = await _paper_numbers(db, question_ids)
+    sources = await _paper_sources(db, question_ids)
     return {
         "items": [
-            serialize_question(question, paper_count=count, summary=True, question_no=display_numbers.get(question.id))
+            {
+                **serialize_question(
+                    question,
+                    paper_count=count,
+                    summary=True,
+                    question_no=display_numbers.get(question.id),
+                ),
+                "sources": sources.get(question.id, []),
+            }
             for question, count in rows
         ],
         "total": total or 0,
@@ -300,6 +322,38 @@ async def question_audit_events(db, question_id: uuid.UUID):
             for event in events
         ]
     }
+
+
+async def _paper_sources(
+    db, question_ids: list[uuid.UUID]
+) -> dict[uuid.UUID, list[dict[str, uuid.UUID | str]]]:
+    """批量读取当前页题目的来源；同题同卷去重，按试卷 ID 稳定排序。"""
+    if not question_ids:
+        return {}
+    rows = (
+        await db.execute(
+            select(
+                PaperQuestion.question_id,
+                Paper.id,
+                Paper.paper_title,
+                Paper.source_provider,
+            )
+            .join(Paper, Paper.id == PaperQuestion.paper_id)
+            .where(PaperQuestion.question_id.in_(question_ids))
+            .distinct()
+            .order_by(PaperQuestion.question_id, Paper.id)
+        )
+    ).all()
+    grouped: dict[uuid.UUID, list[dict[str, uuid.UUID | str]]] = {}
+    for question_id, paper_id, paper_title, source_provider in rows:
+        grouped.setdefault(question_id, []).append(
+            {
+                "paper_id": paper_id,
+                "paper_title": paper_title,
+                "source_provider": source_provider,
+            }
+        )
+    return grouped
 
 
 async def _paper_numbers(db, question_ids: list[uuid.UUID]) -> dict[uuid.UUID, str]:

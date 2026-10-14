@@ -1,6 +1,7 @@
 """共享题库题目资源接口。"""
 
 import uuid
+from typing import Literal
 
 from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -41,12 +42,14 @@ async def question_list(
     region: str | None = None,
     exam_type: str | None = None,
     quality_status: QuestionQuality | None = None,
+    sort_by: Literal["name", "created_at"] = "created_at",
+    sort_order: Literal["asc", "desc"] = "desc",
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
 ):
-    """按关键字、学科、题型、年级、年份、地区、类型与质量状态分页返回题目列表。"""
+    """按元数据筛选，按题干或创建时间排序分页返回题目及来源列表。"""
     del identity
     result = await list_questions(
         db,
@@ -58,6 +61,8 @@ async def question_list(
         region=region,
         exam_type=exam_type,
         quality_status=quality_status,
+        sort_by=sort_by,
+        sort_order=sort_order,
         page=page,
         page_size=page_size,
     )

@@ -279,18 +279,21 @@ async def test_upload_then_explicit_reprocess_preserves_full_config(
     )
     assert child.status_code == 202, child.text
     recorded = await db_session.get(ImportJob, uuid.UUID(child.json()["id"]))
-    assert "extract_binding" not in original  # 新策略不冻结未使用的文本绑定
+    # 新默认单路视觉：冻结识别策略标识与视觉 extract_binding，不再冻结复用/双路字段。
+    assert original["recognition_strategy"] == "single-vision-v1"
+    assert isinstance(original["extract_binding"], dict)
+    for absent in ("reuse_policy", "reuse_extraction_version", "recognition_review"):
+        assert absent not in original
     for key in (
         "layout_binding",
-        "reuse_policy",
-        "reuse_extraction_version",
+        "extract_binding",
+        "recognition_strategy",
         "review_policy_snapshot",
         "mineru_config",
         "embedding_binding_snapshot",
         "layout_config",
     ):
         assert recorded.stage_inputs[key] == original[key]
-    assert "extract_binding" not in recorded.stage_inputs
     assert recorded.stage_inputs["configuration_mode"] == "inherit"
     assert dispatched == [str(job.id), str(recorded.id)]
     assert recorded.stage_states == {}  # New task, never refunds parent counters.
@@ -407,8 +410,9 @@ async def test_preview_rejects_nested_missing_config_and_unavailable_ocr(
         ("review_policy_snapshot", {}),
     ):
         assert execution_summary({**original, key: value})["complete"] is False
-    # 历史 confirmed-spans-v1 仍要求冻结文本绑定；新组装版本不再冻结它。
-    assert "extract_binding" not in original
+    # 新单路视觉默认冻结 extract_binding；混入历史复用版本即不完整。
+    assert original["recognition_strategy"] == "single-vision-v1"
+    assert isinstance(original["extract_binding"], dict)
     assert execution_summary({**original, "reuse_extraction_version": REUSE_VERSION})["complete"] is False
     broken_ocr = {**original["mineru_config"], "max_submits": 0}
     assert (

@@ -620,9 +620,11 @@ async def create_zjw_batch(
     review_mode: str | None = None,
     source_edition: str | None = None,
 ) -> ImportBatch:
-    """Persist an immutable ZJW discovery request before collection starts."""
+    """新组卷网默认逐题 LLM；显式整卷入口已弃用，仅兼容保留。"""
 
     policy = policy or ZjwBatchPolicy()
+    # 仅新建来源入口沿用已部署的解析版默认；历史读取和重处理不得补版本。
+    source_edition = "annotated" if source_edition is None else source_edition
     if pipeline_version == PIPELINE_MINERU_REGION:
         selection = await freeze_zjw_whole_selection(
             db, recognition_mode, review_mode=review_mode, source_edition=source_edition,
@@ -634,7 +636,7 @@ async def create_zjw_batch(
             review_mode=review_mode, source_edition=source_edition,
         )
     if selection.get("pipeline_version") == PIPELINE_ZJW_QUESTION:
-        if source_edition == "annotated":
+        if selection.get("source_edition") == "annotated":
             from app.services.zjw.question_cookie import load_cookie_jar, ZjwCookieError
 
             try:

@@ -272,15 +272,18 @@ def test_explicit_reparse_request_id_outbox_and_new_pending_candidate(sessions, 
         assert len(deliveries) == 1
 
 
-def test_new_freeze_needs_only_layout_binding_and_block_fields_version(sessions, tmp_path, monkeypatch):
-    """新建 MinerU v4 任务不再冻结未使用的文本绑定，直接冻结按块角色组装版本。"""
+def test_legacy_reuse_freeze_needs_only_layout_binding_and_block_fields_version(sessions, tmp_path, monkeypatch):
+    """历史复用路线（reuse_strategy=True）只冻结定位绑定与块角色组装版本，不冻结文本绑定。
+
+    这是保留的兼容构造能力：新默认单路视觉已不再走这条路线（见 test_single_vision_defaults.py）。
+    """
     with sessions() as session:
         job, _, _, _ = ready(session, tmp_path, monkeypatch)
         monkeypatch.setattr(settings, "MINERU_REGION_ENABLED", True)
         monkeypatch.setattr(settings, "MINERU_TOKEN", "offline-test")
         async def freeze():
             async with TestSessionLocal() as db:
-                return await freeze_region_selection(db, "mineru_llm", version="mineru-region-v1", source_edition="student")
+                return await freeze_region_selection(db, "mineru_llm", version="mineru-region-v1", source_edition="student", reuse_strategy=True)
         selection = asyncio.run(freeze())
         assert selection["reuse_policy"] == REUSE_POLICY
         assert selection["reuse_extraction_version"] == BLOCK_FIELDS_VERSION

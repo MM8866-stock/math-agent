@@ -10,13 +10,15 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { FloatingBatchBar } from '@/components/FloatingBatchBar'
+import { LibrarySortSelect } from '@/components/LibrarySortSelect'
 import { Pagination } from '@/components/Pagination'
-import { CardGridSkeleton } from '@/components/Skeleton'
+import { TableSkeleton } from '@/components/Skeleton'
 import type { QuestionDto, QuestionListParams } from '@/lib/api'
 import { deleteQuestion, listQuestions } from '@/lib/api'
 import { useCurrentUser } from '@/lib/auth/useCurrentUser'
 import { toErrorView } from '@/lib/view-models/errors'
-import { QuestionLibraryCard } from './QuestionLibraryCard'
+import { DEFAULT_LIBRARY_SORT, toLibrarySort, type LibrarySort } from '@/lib/view-models/library'
+import { QUESTION_LIST_COLUMNS, QuestionLibraryCard } from './QuestionLibraryCard'
 import { MetadataBatchActions } from './MetadataBatchActions'
 
 
@@ -30,6 +32,10 @@ interface DeleteOutcome {
 export function QuestionLibrary() {
   const [questions, setQuestions] = useState<QuestionDto[]>([])
   const [filters, setFilters] = useState<QuestionListParams>({})
+  const [appliedFilters, setAppliedFilters] = useState<QuestionListParams>({ ...DEFAULT_LIBRARY_SORT })
+  const [sort, setSort] = useState<LibrarySort>(DEFAULT_LIBRARY_SORT)
+  const [hasLoaded, setHasLoaded] = useState(false)
+  const [listError, setListError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [searching, setSearching] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -42,22 +48,29 @@ export function QuestionLibrary() {
   const user = useCurrentUser()
   const admin = user.role === 'admin'
   const requestRef = useRef(0)
-  const appliedFiltersRef = useRef<QuestionListParams>({})
+  const appliedFiltersRef = useRef<QuestionListParams>({ ...DEFAULT_LIBRARY_SORT })
 
   const load = useCallback(async (params: QuestionListParams, initial = false) => {
     const request = ++requestRef.current
     if (!initial) setSearching(true)
     setError(null)
+    setListError(null)
     // 选择仅在当前页有效，不能把看不见的题目带进下一次操作。
     setSelectedIds([])
     try {
       const result = await listQuestions(params)
       if (request !== requestRef.current) return
-      appliedFiltersRef.current = { ...params }
+      const nextApplied = { ...params, page: result.page, page_size: result.page_size }
+      appliedFiltersRef.current = nextApplied
+      setAppliedFilters(nextApplied)
+      setSort(toLibrarySort(params))
       setQuestions(result.items)
       setPagination({ page: result.page, pageSize: result.page_size, total: result.total })
+      setHasLoaded(true)
     } catch (loadError) {
-      if (request === requestRef.current) setError(toErrorView(loadError).message)
+      if (request !== requestRef.current) return
+      setListError(toErrorView(loadError).message)
+      setSort(toLibrarySort(appliedFiltersRef.current))
     } finally {
       if (request === requestRef.current) {
         setLoading(false)
@@ -67,7 +80,7 @@ export function QuestionLibrary() {
   }, [])
 
   useEffect(() => {
-    const timer = window.setTimeout(() => void load({}, true), 0)
+    const timer = window.setTimeout(() => void load({ ...DEFAULT_LIBRARY_SORT, page: 1 }, true), 0)
     return () => {
       window.clearTimeout(timer)
       requestRef.current += 1
@@ -79,10 +92,28 @@ export function QuestionLibrary() {
   const selectedQuestions = questions.filter((question) => selected.has(question.id))
   const allOnPageSelected = questions.length > 0 && selectedQuestions.length === questions.length
 
+  const hasDraftChanges = (['q', 'question_type', 'quality_status'] as const).some(
+    (key) => (filters[key] || '') !== (appliedFilters[key] || ''),
+  )
+
   const search = async () => {
     if (busy) return
     setOutcome(null)
-    await load({ ...filters, page: 1 })
+    await load({ ...filters, ...toLibrarySort(appliedFiltersRef.current), page: 1 })
+  }
+
+  const changeSort = (nextSort: LibrarySort) => {
+    if (busy) return
+    setSort(nextSort)
+    setOutcome(null)
+    // 排序立即查询，但不应用尚未点击搜索的筛选草稿。
+    void load({ ...appliedFiltersRef.current, ...nextSort, page: 1 })
+  }
+
+  const clearSelection = () => { if (!busy) setSelectedIds([]) }
+
+  const requestDelete = (targets: QuestionDto[]) => {
+    if (!busy && admin && targets.length) setPendingDelete(targets)
   }
 
   const toggleSelectionMode = () => {
@@ -169,11 +200,11 @@ export function QuestionLibrary() {
           event.preventDefault()
           void search()
         }}
-        className="card-elevated grid gap-3 rounded-xl border border-slate-200/80 bg-white p-4 md:grid-cols-[1fr_160px_160px_auto]"
+        className="card-elevated grid min-w-0 gap-3 rounded-xl border border-slate-200/80 bg-white p-4 sm:grid-cols-2 xl:grid-cols-[minmax(0,1fr)_160px_160px_auto]"
       >
-        <label className="grid gap-1.5 text-xs font-medium text-slate-600">
+        <label className="grid min-w-0 gap-1.5 text-xs font-medium text-slate-600">
           题干或题目编号
-          <div className="relative">
+          <div className="relative min-w-0">
             <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-slate-400" />
             <input
               value={filters.q || ''}
@@ -184,7 +215,7 @@ export function QuestionLibrary() {
             />
           </div>
         </label>
-        <label className="grid gap-1.5 text-xs font-medium text-slate-600">
+        <label className="grid min-w-0 gap-1.5 text-xs font-medium text-slate-600">
           题型
           <select
             value={filters.question_type || ''}
@@ -199,7 +230,7 @@ export function QuestionLibrary() {
             <option value="proof">证明题</option>
           </select>
         </label>
-        <label className="grid gap-1.5 text-xs font-medium text-slate-600">
+        <label className="grid min-w-0 gap-1.5 text-xs font-medium text-slate-600">
           状态
           <select
             value={filters.quality_status || ''}
@@ -221,13 +252,21 @@ export function QuestionLibrary() {
         </button>
       </form>
 
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div className="min-w-0 flex-1 text-xs leading-5 text-slate-500">
+          <p>{hasLoaded ? `共 ${pagination.total} 道题目 · 入库时间为北京时间（Asia/Shanghai）` : loading || searching ? '正在获取题目列表' : '尚未加载题目列表'}</p>
+          {hasDraftChanges ? <p className="mt-1 text-amber-700">筛选有未应用的修改，点击“搜索”后生效；排序仅使用已应用条件。</p> : null}
+        </div>
+        <div className="w-full sm:w-52"><LibrarySortSelect value={sort} disabled={busy} onChange={changeSort} nameHint="名称按题干文本排序" /></div>
+      </div>
+
       {selecting ? (
         <section aria-label="题目多选操作" className="card-elevated flex flex-wrap items-center gap-3 rounded-xl border border-slate-200/80 bg-slate-50/80 p-4">
           <p role="status" className="text-sm font-medium text-slate-900">已选 {selectedQuestions.length} / 本页 {questions.length} 道</p>
           <button
             type="button"
             disabled={busy || !questions.length}
-            onClick={() => setSelectedIds(allOnPageSelected ? [] : questions.map((question) => question.id))}
+            onClick={() => { if (!busy) setSelectedIds(allOnPageSelected ? [] : questions.map((question) => question.id)) }}
             className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 shadow-2xs hover:bg-slate-50 disabled:opacity-50"
           >
             {allOnPageSelected ? '取消全选' : '全选本页'}
@@ -235,7 +274,7 @@ export function QuestionLibrary() {
           <button
             type="button"
             disabled={busy || !selectedQuestions.length}
-            onClick={() => setSelectedIds([])}
+            onClick={clearSelection}
             className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 shadow-2xs hover:bg-slate-50 disabled:opacity-50"
           >
             清空选择
@@ -244,7 +283,7 @@ export function QuestionLibrary() {
             <button
               type="button"
               disabled={busy || !selectedQuestions.length}
-              onClick={() => setPendingDelete(selectedQuestions)}
+              onClick={() => requestDelete(selectedQuestions)}
               className="ml-auto inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-4 py-2 text-sm font-medium text-white shadow-xs transition-all hover:bg-rose-700 active:scale-95 disabled:opacity-50"
             >
               <Trash2 className="size-3.5" />
@@ -270,9 +309,15 @@ export function QuestionLibrary() {
         </section>
       ) : null}
       {error ? <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50/80 px-4 py-3 text-sm text-rose-700 shadow-2xs">{error}</p> : null}
-      {loading ? (
-        <CardGridSkeleton aria-label="正在加载题目" count={6} />
-      ) : questions.length === 0 ? (
+      {listError ? (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50/80 px-4 py-3 text-sm text-rose-700">
+          <p>列表未更新：{listError}。{hasLoaded ? '仍显示上次成功加载的结果（已删除项已移除）。' : '尚未加载到题目列表。'}</p>
+          <button type="button" disabled={busy} onClick={() => { if (!busy) void load({ ...appliedFiltersRef.current, page: pagination.page }) }} className="rounded-lg border border-rose-300 px-3 py-1.5 font-medium disabled:opacity-50">重试当前列表</button>
+        </div>
+      ) : null}
+      {loading || searching ? (
+        <div className="min-w-0 overflow-hidden" aria-busy="true"><TableSkeleton aria-label="正在加载题目" rows={6} /></div>
+      ) : !hasLoaded ? null : questions.length === 0 ? (
         <section className="card-elevated rounded-2xl border border-dashed border-slate-300 bg-white px-6 py-16 text-center">
           <div className="mx-auto flex size-12 items-center justify-center rounded-xl bg-slate-100 text-slate-400">
             <HelpCircle className="size-6" />
@@ -281,26 +326,31 @@ export function QuestionLibrary() {
           <p className="mt-1 text-sm text-slate-500">可调整搜索词或筛选条件重试。</p>
         </section>
       ) : (
-        <section aria-label="题目列表" aria-busy={searching || deleting} className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-          {questions.map((question) => (
-            <QuestionLibraryCard
-              key={question.id}
-              question={question}
-              selecting={selecting}
-              selected={selected.has(question.id)}
-              disabled={busy}
-              onToggle={() => toggleSelection(question.id)}
-              onDelete={admin ? () => setPendingDelete([question]) : undefined}
-            />
-          ))}
+        <section aria-label="题目列表" aria-busy={deleting} className="card-elevated min-w-0 overflow-hidden rounded-xl border border-slate-200/80 bg-white">
+          <div aria-hidden="true" className={`hidden gap-x-4 border-b border-slate-200 bg-slate-50/80 px-4 py-3 text-xs font-medium text-slate-500 xl:grid ${QUESTION_LIST_COLUMNS}`}>
+            <span>题干名称 / 题号</span><span>题型 / 状态</span><span>来源</span><span>引用数量</span><span>入库时间</span><span>操作</span>
+          </div>
+          <div className="divide-y divide-slate-100">
+            {questions.map((question) => (
+              <QuestionLibraryCard
+                key={question.id}
+                question={question}
+                selecting={selecting}
+                selected={selected.has(question.id)}
+                disabled={busy}
+                onToggle={() => toggleSelection(question.id)}
+                onDelete={admin ? () => requestDelete([question]) : undefined}
+              />
+            ))}
+          </div>
         </section>
       )}
       <Pagination
         page={pagination.page}
         pageSize={pagination.pageSize}
         total={pagination.total}
-        disabled={busy}
-        onPageChange={(page) => void load({ ...appliedFiltersRef.current, page })}
+        disabled={busy || !hasLoaded}
+        onPageChange={(page) => { if (!busy) void load({ ...appliedFiltersRef.current, page }) }}
       />
       <ConfirmDialog
         open={pendingDelete.length > 0}
@@ -310,14 +360,14 @@ export function QuestionLibrary() {
         busyLabel="删除中"
         busy={deleting}
         danger
-        onCancel={() => setPendingDelete([])}
+        onCancel={() => { if (!deleting) setPendingDelete([]) }}
         onConfirm={confirmDelete}
       />
 
       <FloatingBatchBar
         selectedCount={selectedQuestions.length}
         itemLabel="道题目"
-        onClearSelection={() => setSelectedIds([])}
+        onClearSelection={clearSelection}
         disabled={busy}
       >
         {admin ? (
@@ -325,7 +375,7 @@ export function QuestionLibrary() {
             type="button"
             aria-label="悬浮删除所选"
             disabled={busy || !selectedQuestions.length}
-            onClick={() => setPendingDelete(selectedQuestions)}
+            onClick={() => requestDelete(selectedQuestions)}
             className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-xs transition-all hover:bg-rose-500 active:scale-95 disabled:opacity-50"
           >
             <Trash2 className="size-3.5" />

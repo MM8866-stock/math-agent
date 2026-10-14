@@ -9,7 +9,7 @@ import { ImportList } from '@/features/imports/ImportList'
 import { NewImportDialog } from '@/features/imports/NewImportDialog'
 import type { ImportJobDto } from '@/lib/api/types'
 import { server } from '../msw/server'
-import { mineruRegionOption, pdfUploadLimits, zjwQuestionOption } from '../msw/handlers'
+import { mineruRegionOption, pdfUploadLimits, zjwMineruRegionOption, zjwQuestionOption } from '../msw/handlers'
 
 
 const BASE = 'http://localhost:3000/api/v1'
@@ -63,6 +63,7 @@ function serveOptions(recognitionEvaluation: Record<string, unknown>) {
     modes: [{ value: 'vision_llm', label: '视觉 LLM', available: false, reason: '旧区域流程已退役', model_name: 'vision', shared: false }],
     default_mode: null,
     mineru_region: mineruRegionOption,
+    zjw_mineru_region: zjwMineruRegionOption,
     zjw_question: zjwQuestionOption,
     recognition_evaluation: recognitionEvaluation,
   })))

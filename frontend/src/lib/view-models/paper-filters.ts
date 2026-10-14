@@ -1,0 +1,62 @@
+/** 试卷库日期草稿校验与查询条件转换，日期固定采用上海时区。 */
+
+import type { PaperListParams } from '@/lib/api/types'
+import { formatLibraryDate, librarySourceLabel } from './library'
+
+export interface PaperFilters {
+  q: string
+  source: string
+  createdFrom: string
+  createdTo: string
+}
+
+export const EMPTY_PAPER_FILTERS: PaperFilters = { q: '', source: '', createdFrom: '', createdTo: '' }
+
+type PaperFilterResult =
+  | { params: PaperListParams; error: null }
+  | { params: null; error: string }
+
+function isCalendarDate(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || value.startsWith('0000')) return false
+  const date = new Date(`${value}T00:00:00.000Z`)
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value
+}
+
+/** 日期范围为 [开始日零点, 结束日次日零点)，结束日期包含整日。 */
+export function buildPaperFilters(filters: PaperFilters): PaperFilterResult {
+  const { createdFrom, createdTo } = filters
+  if ((createdFrom && !isCalendarDate(createdFrom)) || (createdTo && !isCalendarDate(createdTo))) {
+    return { params: null, error: '请输入有效的入库日期。' }
+  }
+  if (createdFrom && createdTo && createdFrom > createdTo) {
+    return { params: null, error: '入库开始日期不能晚于结束日期。' }
+  }
+  // 上海日历边界显式携带 +08:00，不能用浏览器本地的 Date 构造器。
+  const from = createdFrom ? new Date(`${createdFrom}T00:00:00+08:00`) : null
+  const to = createdTo ? new Date(`${createdTo}T00:00:00+08:00`) : null
+  if (to) to.setUTCDate(to.getUTCDate() + 1)
+  return {
+    params: {
+      q: filters.q.trim() || undefined,
+      source: filters.source || undefined,
+      created_from: from?.toISOString(),
+      created_to: to?.toISOString(),
+    },
+    error: null,
+  }
+}
+
+/** 显示成功应用的条件，让输入框中的草稿不会被误认作当前列表条件。 */
+export function describePaperFilters(params: PaperListParams): string {
+  const parts: string[] = []
+  if (params.q) parts.push(`关键词“${params.q}”`)
+  if (params.source) parts.push(librarySourceLabel(params.source))
+  const from = params.created_from ? formatLibraryDate(params.created_from).slice(0, 10) : ''
+  const to = params.created_to
+    ? formatLibraryDate(new Date(new Date(params.created_to).getTime() - 1).toISOString()).slice(0, 10)
+    : ''
+  if (from && to) parts.push(`入库日期 ${from} 至 ${to}`)
+  else if (from) parts.push(`入库日期 ${from} 起`)
+  else if (to) parts.push(`入库日期 ${to} 及以前`)
+  return parts.join(' · ') || '全部试卷'
+}

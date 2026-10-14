@@ -102,7 +102,7 @@ function NewImportDialogContent({
   const fileError = localError ?? pdfFileIssue(file, uploadLimits)
   const zjwOption = recognitionOptions?.zjw_question
   const regionOption = recognitionOptions?.mineru_region
-  // 两个入口均须完整的新策略及独立审核模型；组卷网配置缺失时绝不退回整卷路径。
+  // 两个入口均须完整的新策略及独立审核模型；组卷网整卷已弃用，逐题配置缺失时禁止提交。
   const modeReady = mode === 'zjw'
     ? zjwQuestionAvailable(zjwOption) && (sourceEdition === 'student' || zjwOption?.cookie_available === true)
     : mineruRegionAvailable(regionOption)
@@ -260,7 +260,7 @@ function NewImportDialogContent({
               <p className="text-xs leading-5 text-slate-600">AI 补全会标注来源；生成解析与已有答案不一致时转人工。自动审核不保证绝对正确，发布仍遵守已有门禁。</p>
               {zjwOption?.model_name ? <p className="text-xs text-slate-600">主识别模型：{zjwOption.model_name}</p> : null}
               {zjwOption?.review_model_name ? <p className="text-xs text-slate-600">审核模型：{zjwOption.review_model_name}</p> : null}
-              {!zjwQuestionAvailable(zjwOption) ? <p role="alert" className="text-xs text-amber-800">{zjwOption?.reason || '逐题流程、主识别模型或独立审核模型尚未就绪。'} 暂不能提交，不会退回整卷路径或改用其他审核模型。</p> : null}
+              {!zjwQuestionAvailable(zjwOption) ? <p role="alert" className="text-xs text-amber-800">{zjwOption?.reason || '逐题流程、主识别模型或独立审核模型尚未就绪。'} 暂不能提交；整卷流程已弃用，不会自动回退或改用其他审核模型。</p> : null}
               <p className="text-xs text-slate-600">{sourceEdition === 'student'
                 ? '学生版不主动获取来源答案解析；审核模型可生成并标注 AI 补全。'
                 : zjwOption?.cookie_available

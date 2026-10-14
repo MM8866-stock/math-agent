@@ -11,7 +11,7 @@ import { ImportCenter } from '@/features/imports/ImportCenter'
 import { NewImportDialog } from '@/features/imports/NewImportDialog'
 import { ReprocessDialog } from '@/features/imports/ReprocessDialog'
 import { server } from '../msw/server'
-import { mineruRegionOption, pdfUploadLimits, zjwQuestionOption } from '../msw/handlers'
+import { mineruRegionOption, pdfUploadLimits, zjwMineruRegionOption, zjwQuestionOption } from '../msw/handlers'
 
 const BASE = 'http://localhost:3000/api/v1'
 const ZJW_DETAIL = 'https://zujuan.xkw.com/gzsx/shijuan/123p1.html'
@@ -29,6 +29,8 @@ const options = {
   ],
   default_mode: null,
   mineru_region: mineruRegionOption,
+  // 旧整卷组卷网选项仍由后端返回，前端新入口不再读取它。
+  zjw_mineru_region: zjwMineruRegionOption,
   zjw_question: zjwQuestionOption,
 }
 
@@ -152,7 +154,7 @@ describe('新建导入的识别流程（主识别＋AI 异常审核）', () => {
 
     await screen.findByText('来源逐题 · 主识别＋AI 异常审核')
     expect(screen.getByRole('alert')).toHaveTextContent(/逐题流程、主识别模型或独立审核模型尚未就绪/)
-    expect(screen.getByRole('alert')).toHaveTextContent(/不会退回整卷路径或改用其他审核模型/)
+    expect(screen.getByRole('alert')).toHaveTextContent('整卷流程已弃用，不会自动回退')
     await user.type(screen.getByLabelText('组卷网链接'), ZJW_DETAIL)
     expect(screen.getByRole('button', { name: '开始导入' })).toBeDisabled()
     expect(screen.queryByText(ROUTE_HEADING)).not.toBeInTheDocument()
@@ -165,14 +167,19 @@ describe('新建导入的识别流程（主识别＋AI 异常审核）', () => {
     { case: '配置未就绪', patch: { configured: false } },
     { case: '缺策略标记', patch: { recognition_strategy: undefined } },
     { case: '策略标记为旧值', patch: { recognition_strategy: 'single-vision-v1' } },
+    { case: '未知策略标记', patch: { recognition_strategy: 'unknown' } },
     { case: '审核策略为旧双人工门禁', patch: { review_policy: 'two-human-gates-v1' } },
+    { case: '审核策略不合规', patch: { review_policy: 'auto' } },
     { case: '审核方式不是自动', patch: { review_mode: 'manual' } },
     { case: '缺主识别模型名', patch: { model_name: undefined } },
     { case: '主识别模型名为空白', patch: { model_name: '   ' } },
     { case: '缺独立审核模型名', patch: { review_model_name: undefined } },
     { case: '审核模型名为空白', patch: { review_model_name: '  ' } },
+    { case: '历史复用不能冒充单路', patch: { reuse_policy: 'whole-mineru-reuse-v1' } },
+    { case: '历史组装不能冒充单路', patch: { reuse_extraction_version: 'confirmed-block-fields-v2' } },
     { case: '识别模式不是视觉', patch: { recognition_mode: 'mineru_llm' } },
     { case: '缺整卷流程字段', patch: { pipeline_version: undefined } },
+    { case: '已弃用流程', patch: { deprecated: true } },
   ])('新流程不可用（$case）时不提交，也不回退旧流程', async ({ patch }) => {
     serveOptions({ reason: '当前流程尚未就绪', ...patch })
     const payloads: string[] = []
@@ -246,9 +253,12 @@ describe('新建导入的识别流程（主识别＋AI 异常审核）', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: '开始导入' })).toBeEnabled())
   })
 
-  it('新 PDF 不依赖旧逐题识别路径，审核与来源说明准确', async () => {
-    // modes 是历史区域流程的可用性；新 PDF 只依据独立的新流程配置。
-    serveOptions()
+  it('新 PDF 使用独立新流程配置，不依赖旧 modes，审核与来源说明准确', async () => {
+    // modes 是历史逐题路径的可用性；新 PDF 只依据独立的新流程配置，全部不可用也不影响。
+    serveOptions({}, {
+      modes: options.modes.map((item) => ({ ...item, available: false, reason: '逐题识别模型未配置', model_name: null })),
+      default_mode: null,
+    })
     const payloads: string[] = []
     server.use(http.post(`${BASE}/imports/file`, async ({ request }) => {
       payloads.push(await request.text())

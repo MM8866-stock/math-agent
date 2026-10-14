@@ -1,4 +1,5 @@
 // 新导入采用主视觉识别＋独立 AI 异常审核；历史块字段组装版本仍供裁剪页读取。
+// 旧复用、双路与单路任务按原快照继续，组卷网整卷已弃用，仅保留兼容标识。
 'use client'
 
 import { useId } from 'react'
@@ -8,6 +9,12 @@ import { isAiExceptionReview } from '@/lib/view-models/imports'
 export const BLOCK_FIELD_ASSEMBLY_VERSION = 'confirmed-block-fields-v2'
 
 export const MINERU_REGION_SELECTION = {
+  recognition_mode: 'vision_llm',
+  pipeline_version: 'mineru-region-v1',
+} as const
+
+/** @deprecated 组卷网整卷流程已弃用，仅保留兼容标识；新建与显式新流程不得使用。 */
+export const ZJW_MINERU_REGION_SELECTION = {
   recognition_mode: 'vision_llm',
   pipeline_version: 'mineru-region-v1',
 } as const
@@ -24,8 +31,10 @@ export function layoutPipelineRetired(pipeline: string | null | undefined): bool
 
 export function mineruRegionAvailable(option: MineruRegionOptionDto | null | undefined): boolean {
   return option?.enabled === true && option.available === true && option.configured === true
+    && option.deprecated !== true
     && option.pipeline_version === MINERU_REGION_SELECTION.pipeline_version
     && option.recognition_mode === 'vision_llm'
+    && !option.reuse_policy && !option.reuse_extraction_version
     && isAiExceptionReview(option)
     && Boolean(option.model_name?.trim()) && Boolean(option.review_model_name?.trim())
 }
@@ -102,7 +111,7 @@ export function MineruRegionChoice({ option, zjwOption, source, selected, onChan
         {zjwOption?.review_model_name ? <p className="text-xs text-slate-600">审核模型：{zjwOption.review_model_name}</p> : null}
       </> : null}
       {sourceKnown && !available ? <p className="text-xs text-amber-800">{activeOption?.reason || '当前流程、主识别模型或独立审核模型尚未就绪。'} 新流程暂不可选，不会回退其他流程。</p> : null}
-      <p className="text-xs text-slate-500">流程选择不决定配置来源；沿用原配置保留原审核策略，不升级历史快照。显式选择新流程必须另选「使用当前配置」，不会替你切换。新流程会重新识别并审核，正常自动通过，仅疑问转人工。</p>
+      <p className="text-xs text-slate-500">流程选择不决定配置来源；沿用原配置保留父任务已冻结的复用、双路、单路或 AI 审核策略，不升级历史快照。显式选择新流程必须另选「使用当前配置」，不会替你切换。上述 AI 审核说明仅适用于新流程：重新识别并审核，正常自动通过，仅疑问转人工。</p>
     </fieldset>
   )
 }

@@ -1,6 +1,6 @@
-// 模块职责：题目卡片组件单元测试（frontend/tests/unit/question-library-card.test.tsx）。
+// 模块职责：题目行组件单元测试（frontend/tests/unit/question-library-card.test.tsx）。
 
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
 import { QuestionLibraryCard } from '@/features/questions/QuestionLibraryCard'
@@ -21,22 +21,71 @@ const mockQuestion: QuestionDto = {
   version: 1,
   created_at: '2026-03-01T00:00:00Z',
   updated_at: '2026-03-01T00:00:00Z',
+  sources: [
+    { paper_id: 'paper-1', paper_title: '2026年徐汇期末', source_provider: 'zjw' },
+  ],
+}
+
+/** 渲染一行题目，默认非多选、未选中、可交互。 */
+function renderRow(overrides: Partial<QuestionDto> = {}, props: Partial<{
+  selecting: boolean
+  selected: boolean
+  disabled: boolean
+  onToggle: () => void
+  onDelete?: () => void
+}> = {}) {
+  const onToggle = props.onToggle ?? vi.fn()
+  render(
+    <QuestionLibraryCard
+      question={{ ...mockQuestion, ...overrides }}
+      selecting={props.selecting ?? false}
+      selected={props.selected ?? false}
+      disabled={props.disabled ?? false}
+      onToggle={onToggle}
+      onDelete={props.onDelete}
+    />
+  )
+  return { onToggle }
 }
 
 describe('QuestionLibraryCard', () => {
-  it('renders question details properly', () => {
-    render(
-      <QuestionLibraryCard
-        question={mockQuestion}
-        selecting={false}
-        selected={false}
-        disabled={false}
-        onToggle={vi.fn()}
-      />
-    )
+  it('renders the row fields: number, type, quality, citations and Shanghai entry time', () => {
+    renderRow()
+
     expect(screen.getByText('选择题')).toBeInTheDocument()
     expect(screen.getByText('题目编号 1')).toBeInTheDocument()
+    expect(screen.getByText('1 张试卷引用')).toBeInTheDocument()
+    // created_at 是 UTC 零点，上海时间应为同日 08:00。
+    expect(screen.getByText('2026-03-01 08:00')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '复制题目 1 题干' })).toBeInTheDocument()
+  })
+
+  it('shows each source paper with its own provider label', () => {
+    renderRow({
+      paper_count: 2,
+      sources: [
+        { paper_id: 'paper-1', paper_title: '2026年徐汇期末', source_provider: 'zjw' },
+        { paper_id: 'paper-2', paper_title: '常用逻辑用语讲义', source_provider: 'local_upload' },
+      ],
+    })
+
+    expect(screen.getByText('2026年徐汇期末')).toBeInTheDocument()
+    expect(screen.getByText('组卷网')).toBeInTheDocument()
+    expect(screen.getByText('常用逻辑用语讲义')).toBeInTheDocument()
+    expect(screen.getByText('PDF 上传')).toBeInTheDocument()
+  })
+
+  it('falls back to a readable label when the question has no source paper', () => {
+    renderRow({ paper_count: 0, sources: [] })
+
+    expect(screen.getByText('暂无来源')).toBeInTheDocument()
+    expect(screen.queryByText('undefined')).not.toBeInTheDocument()
+  })
+
+  it('shows a dash instead of a fabricated entry time', () => {
+    renderRow({ created_at: 'not-a-date' })
+
+    expect(screen.getByText('—')).toBeInTheDocument()
   })
 
   it('copies stem to clipboard when copy button is clicked', async () => {
@@ -47,7 +96,89 @@ describe('QuestionLibraryCard', () => {
       },
     })
 
-    render(
+    renderRow()
+
+    fireEvent.click(screen.getByRole('button', { name: '复制题目 1 题干' }))
+
+    expect(writeTextMock).toHaveBeenCalledWith(mockQuestion.stem_text)
+    await waitFor(() => {
+      expect(screen.getByText('已复制')).toBeInTheDocument()
+    })
+  })
+
+  it('disables copy and delete actions while the list is busy', () => {
+    const onDelete = vi.fn()
+    renderRow({}, { disabled: true, onDelete })
+
+    expect(screen.getByRole('button', { name: '复制题目 1 题干' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '删除题目 1' })).toBeDisabled()
+  })
+
+  it('renders a labelled checkbox and toggles it in multi-select mode', () => {
+    const { onToggle } = renderRow({}, { selecting: true })
+
+    const checkbox = screen.getByRole('checkbox', { name: '选择题目 1' })
+    expect(checkbox).not.toBeChecked()
+    fireEvent.click(checkbox)
+    expect(onToggle).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the detail link out of multi-select mode so clicking selects instead of navigating', () => {
+    const { container, rerender } = render(
+      <QuestionLibraryCard
+        question={mockQuestion}
+        selecting={false}
+        selected={false}
+        disabled={false}
+        onToggle={vi.fn()}
+      />
+    )
+    // 非多选态只有详情链接可点，不会误触发勾选。
+    expect(container.querySelector('a')).toHaveAttribute('href', '/questions/q-1')
+    expect(screen.queryByRole('checkbox')).not.toBeInTheDocument()
+
+    rerender(
+      <QuestionLibraryCard
+        question={mockQuestion}
+        selecting
+        selected={false}
+        disabled={false}
+        onToggle={vi.fn()}
+      />
+    )
+    expect(container.querySelector('a')).toBeNull()
+    expect(screen.getByRole('checkbox', { name: '选择题目 1' })).toBeVisible()
+  })
+
+  it('exposes the delete entry point only when a handler is provided', () => {
+    const onDelete = vi.fn()
+    const { rerender } = render(
+      <QuestionLibraryCard
+        question={mockQuestion}
+        selecting={false}
+        selected={false}
+        disabled={false}
+        onToggle={vi.fn()}
+      />
+    )
+    expect(screen.queryByRole('button', { name: '删除题目 1' })).not.toBeInTheDocument()
+
+    rerender(
+      <QuestionLibraryCard
+        question={mockQuestion}
+        selecting={false}
+        selected={false}
+        disabled={false}
+        onToggle={vi.fn()}
+        onDelete={onDelete}
+      />
+    )
+    fireEvent.click(screen.getByRole('button', { name: '删除题目 1' }))
+    expect(onDelete).toHaveBeenCalledTimes(1)
+  })
+
+  it('renders the row as a single article with the formula stem as a level-2 heading', () => {
+    const { container } = render(
       <QuestionLibraryCard
         question={mockQuestion}
         selecting={false}
@@ -57,12 +188,8 @@ describe('QuestionLibraryCard', () => {
       />
     )
 
-    const copyBtn = screen.getByRole('button', { name: '复制题目 1 题干' })
-    fireEvent.click(copyBtn)
-
-    expect(writeTextMock).toHaveBeenCalledWith(mockQuestion.stem_text)
-    await waitFor(() => {
-      expect(screen.getByText('已复制')).toBeInTheDocument()
-    })
+    expect(container.querySelectorAll('article')).toHaveLength(1)
+    expect(within(screen.getByRole('article')).getByRole('heading', { level: 2 })).toBeInTheDocument()
+    expect(container.querySelector('.katex')).not.toBeNull()
   })
 })

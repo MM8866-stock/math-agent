@@ -130,7 +130,7 @@ async def regenerate_candidate(
     candidate = await candidate_for_mutation(db, candidate_id, identity)
     assert_version(candidate, body.version)
     queued = await queue_regeneration(db, candidate, identity, bundle_hash=body.bundle_hash,
-                                      content_hash=body.content_hash, reason=body.reason, retry_only=True)
+                                      content_hash=body.content_hash, reason=body.reason)
     await db.commit()
     if queued:
         dispatch_regeneration(candidate.id, candidate.split_evidence["regeneration"]["id"])

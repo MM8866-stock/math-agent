@@ -61,12 +61,18 @@ async def test_explicit_pdf_current_preview_and_post_select_reuse(
     )
     assert uploaded.status_code == 202, uploaded.text
     parent = await db_session.get(ImportJob, uuid.UUID(uploaded.json()["job_id"]))
-    parent.stage_inputs = await recognition.freeze_region_selection(
-        db_session,
-        None if parent_pipeline == "legacy_markdown" else recognition.MODE_VISION,
-        version=parent_pipeline,
-        reuse_strategy=False,
-    )
+    if parent_pipeline == "legacy_markdown":
+        parent.stage_inputs = await recognition.freeze_region_selection(
+            db_session, None, version=parent_pipeline
+        )
+    else:
+        # 历史双路快照：新单路标识出现之前冻结的形态（有双路绑定、无识别策略标识）。
+        legacy_dual = await recognition.freeze_region_selection(
+            db_session, recognition.MODE_VISION, version=parent_pipeline
+        )
+        legacy_dual.pop("recognition_strategy")
+        legacy_dual["recognition_review"] = await recognition.freeze_recognition_review(db_session)
+        parent.stage_inputs = legacy_dual
     parent.status = ImportJobStatus.failed
     await db_session.commit()
     original = deepcopy(parent.stage_inputs)
@@ -75,53 +81,47 @@ async def test_explicit_pdf_current_preview_and_post_select_reuse(
         params={"mode": "reparse", "pipeline_version": "mineru-region-v1"},
     )
     assert preview.status_code == 200, preview.text
-    assert preview.json()["can_inherit"] is False
-    refused = await client.post(
-        f"/api/v1/imports/{parent.id}/reprocess",
-        json={
-            "mode": "reparse",
-            "pipeline_version": "mineru-region-v1",
-            "configuration_mode": "inherit",
-        },
-    )
-    assert refused.status_code == 400, refused.text
-    assert (
-        refused.json()["error"]["code"] == "VALIDATION_ERROR"
-        and "current" in refused.text
-    )
-    await db_session.refresh(
-        parent
-    )  # The refused request rolls back the shared test session.
+    # 同流水线的历史双路快照仍可原样继承；跨流水线必须显式选择 current。
+    assert preview.json()["can_inherit"] is (parent_pipeline == "mineru-region-v1")
+    if parent_pipeline == "legacy_markdown":
+        refused = await client.post(
+            f"/api/v1/imports/{parent.id}/reprocess",
+            json={
+                "mode": "reparse",
+                "pipeline_version": "mineru-region-v1",
+                "configuration_mode": "inherit",
+            },
+        )
+        assert refused.status_code == 400, refused.text
+        assert (
+            refused.json()["error"]["code"] == "VALIDATION_ERROR"
+            and "current" in refused.text
+        )
+        # The refused request rolls back the shared test session.
+        await db_session.refresh(parent)
     current = preview.json()["current"]
     assert current is not None, preview.text
-    assert (
-        next(
-            row["value"]
-            for row in current["values"]
-            if row["key"] == "recognition_mode"
-        )
-        == recognition.MODE_MINERU
-    )
+    values = {row["key"]: row["value"] for row in current["values"]}
+    # current 对老快照显式采用新单路，不按父任务的双路/复用路线预填识别模式。
+    assert values["recognition_mode"] == recognition.MODE_VISION
+    assert values["recognition_strategy"] == recognition.SINGLE_VISION_STRATEGY
     posted = await client.post(
         f"/api/v1/imports/{parent.id}/reprocess",
         json={
             "mode": "reparse",
             "pipeline_version": "mineru-region-v1",
             "configuration_mode": "current",
-            "recognition_mode": recognition.MODE_MINERU,
+            "recognition_mode": recognition.MODE_VISION,
         },
     )
     assert posted.status_code == 202, posted.text
     child = await db_session.get(ImportJob, uuid.UUID(posted.json()["id"]))
-    assert child.stage_inputs["recognition_mode"] == recognition.MODE_MINERU
-    assert child.stage_inputs["reuse_policy"] == recognition.REUSE_POLICY
-    # 新策略不冻结未使用的文本绑定，改为冻结按块角色组装版本。
-    assert "extract_binding" not in child.stage_inputs
-    assert (
-        child.stage_inputs["reuse_extraction_version"]
-        == recognition.BLOCK_FIELDS_VERSION
-    )
-    assert "recognition_review" not in child.stage_inputs
+    assert child.stage_inputs["recognition_mode"] == recognition.MODE_VISION
+    assert child.stage_inputs["recognition_strategy"] == recognition.SINGLE_VISION_STRATEGY
+    assert isinstance(child.stage_inputs["extract_binding"], dict)
+    for absent in ("reuse_policy", "reuse_extraction_version", "recognition_review"):
+        assert absent not in child.stage_inputs
+    assert execution_config.execution_summary(child.stage_inputs)["complete"] is True
     await db_session.refresh(parent)
     assert parent.stage_inputs == original
 
@@ -140,7 +140,9 @@ async def test_current_without_explicit_new_pdf_selection_preserves_parent_route
         pipeline,
     )
     assert freeze.call_args.args[1] == recognition.MODE_VISION
-    assert freeze.call_args.kwargs["reuse_strategy"] is False
+    assert freeze.call_args.kwargs["version"] == pipeline
+    # current 只声明新单路；不再向冻结入口请求复用策略，历史双路/复用快照由 inherit 原样复制。
+    assert "reuse_strategy" not in freeze.call_args.kwargs
 
 
 @pytest.mark.asyncio
@@ -280,8 +282,9 @@ async def test_persisted_review_policy_snapshot_round_trips_without_relaxing_req
     await db_session.commit()
     local_credentials(monkeypatch)
     frozen = await recognition.freeze_region_selection(
-        db_session, recognition.MODE_MINERU, version="mineru-region-v1"
+        db_session, None, version="mineru-region-v1"
     )
+    assert frozen["recognition_strategy"] == recognition.SINGLE_VISION_STRATEGY
     policy = frozen["review_policy_snapshot"]
     assert policy["version"] == 7 and isinstance(policy["random_sample_rate"], str)
     assert execution_config.execution_summary(frozen)["complete"] is True
