@@ -1,0 +1,28 @@
+/* 页内动效：行进入轻微回弹，抽屉从右侧进入；不改变共享设置页样式。 */
+.row {
+  animation: row-enter 240ms cubic-bezier(0.22, 1.18, 0.36, 1) backwards;
+  transition: background-color 120ms ease-out;
+}
+
+.drawer[open] {
+  animation: drawer-enter 220ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  overflow-y: auto;
+}
+
+@keyframes row-enter {
+  from { opacity: 0; transform: translateY(5px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes drawer-enter {
+  from { opacity: 0; transform: translateX(24px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .row,
+  .drawer[open] {
+    animation: none;
+    transition: none;
+  }
+}

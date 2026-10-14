@@ -1,10 +1,11 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { isAxiosError } from 'axios'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { getProcessPolicy, updateProcessPolicy, type ChatBindingPurpose, type ProcessPolicyDto } from '@/lib/api'
 import { toErrorView } from '@/lib/view-models/errors'
+import { SettingsHint } from './SettingsHint'
 
 const FIELDS: Record<string, { label: string; min?: number; max?: number; step?: number }> = {
   max_input_chars: { label: '输入字符预算（非 token）', min: 1000, max: 200000, step: 1 },
@@ -16,8 +17,19 @@ const FIELDS: Record<string, { label: string; min?: number; max?: number; step?:
   prompt_version: { label: '提示词版本' },
 }
 
+const FIELD_HINTS: Record<string, string> = {
+  max_input_chars: '按输入字符数计量，不是 token 数；与模型上下文窗口独立。',
+  timeout_seconds: '每次模型调用的超时时间，不是整个任务的时限。',
+  temperature: '控制生成结果的随机性；值越低，输出通常越稳定。',
+  top_p: '控制候选内容的采样范围。',
+  max_attempts: '只约束单次传输尝试次数，不代表整个任务仅调用一次。',
+  response_format: '用于可靠解析模型返回的结构化内容。',
+  prompt_version: '当前用途使用的提示词版本。',
+}
+
 /** 生命周期仅属于用途：模型列表刷新、启用或恢复继承均不重置此处草稿。 */
-export function ProcessPolicySettings({ purpose, title }: { purpose: ChatBindingPurpose; title: string }) {
+export function ProcessPolicySettings({ purpose, title, onDirtyChange }: { purpose: ChatBindingPurpose; title: string; onDirtyChange?: (dirty: boolean) => void }) {
+  const fieldId = useId()
   const [policy, setPolicy] = useState<ProcessPolicyDto | null>(null)
   const [draft, setDraft] = useState<Record<string, string>>({})
   const [loading, setLoading] = useState(true)
@@ -53,6 +65,14 @@ export function ProcessPolicySettings({ purpose, title }: { purpose: ChatBinding
   const editable = policy?.editable_fields.filter((key) => key !== 'max_output_tokens' && !(key in policy.fixed_parameters) && key in policy.parameters) || []
   const changed = editable.filter((key) => key in draft && draft[key] !== String(policy?.parameters[key]))
   const dirty = changed.length > 0
+  const reportedDirty = useRef<{ purpose: ChatBindingPurpose; dirty: boolean } | null>(null)
+  useEffect(() => {
+    if (!onDirtyChange) { reportedDirty.current = null; return }
+    if (reportedDirty.current?.purpose === purpose && reportedDirty.current.dirty === dirty) return
+    reportedDirty.current = { purpose, dirty }
+    onDirtyChange(dirty)
+  }, [dirty, onDirtyChange, purpose])
+
   const reloadPolicy = () => {
     setDiscardOpen(false)
     setPolicy(null)
@@ -84,7 +104,7 @@ export function ProcessPolicySettings({ purpose, title }: { purpose: ChatBinding
       if (!mounted.current) return
       setPolicy(saved)
       setDraft({})
-      setMessage('已保存流程设置，仅影响之后新建的任务；已有任务和普通重试保持原配置。')
+      setMessage('已保存，仅影响新任务。')
     } catch (cause) {
       if (!mounted.current) return
       const view = toErrorView(cause)
@@ -99,37 +119,47 @@ export function ProcessPolicySettings({ purpose, title }: { purpose: ChatBinding
     }
   }
 
-  return <section aria-label={`${title}流程设置`} className="space-y-3 rounded-xl border border-slate-200 bg-white p-4">
-    <h3 className="font-semibold text-slate-950">流程设置</h3>
-    <p className="text-xs text-slate-600">与模型选择独立，切换或继承模型不改变这些值。只影响之后新建的任务，不改变排队中、执行中任务或普通重试。</p>
-    <p className="text-xs text-slate-500">输入按字符计数；上下文窗口、最大输出 tokens 和默认思考级别统一使用服务商模型配置，保存后对后续调用生效。</p>
+  return <section aria-label={`${title}流程设置`} className="space-y-3 rounded-xl border border-slate-200 bg-white p-3">
+    <div className="flex items-center gap-1">
+      <h3 className="text-sm font-semibold text-slate-950">{title}</h3>
+      <SettingsHint label={`${title}流程设置说明`}>与模型选择独立，切换或继承模型不改变这些值。只影响之后新建的任务，不改变排队中、执行中任务或普通重试。</SettingsHint>
+    </div>
     {loading ? <p role="status">正在读取流程设置…</p> : null}
     {error ? <p role="alert" className="text-sm text-red-700">{error}</p> : null}
     {message ? <p role="status" className="text-sm text-emerald-800">{message}</p> : null}
-    {policy ? <>
-      <p className="text-xs text-slate-500">流程版本 {policy.version} · 初始化来源：{policy.initialization_source} · 版本创建时间：{policy.created_at}</p>
-      <div className="grid gap-3 sm:grid-cols-3">
-        {editable.map((key) => {
-          const field = FIELDS[key]
-          return <label key={key} className="grid gap-1 text-sm text-slate-700">{field?.label || key}
-            <input aria-label={field?.label || key} type={typeof policy.parameters[key] === 'number' ? 'number' : 'text'} min={field?.min} max={field?.max} step={field?.step || 'any'}
-              value={draft[key] ?? String(policy.parameters[key])} disabled={loading || saving}
-              onChange={(event) => { setDraft((current) => ({ ...current, [key]: event.target.value })); setMessage(null) }}
-              className="w-full rounded-lg border border-slate-300 px-3 py-2" />
-          </label>
-        })}
-      </div>
-      <div className="rounded-lg bg-slate-50 p-3 text-xs text-slate-600">
+    {policy ? <div className="grid gap-3 sm:grid-cols-3">
+      {editable.map((key) => {
+        const field = FIELDS[key]
+        const label = field?.label || key
+        return <div key={key} className="min-w-0 space-y-1 text-sm text-slate-700">
+          <div className="flex items-center gap-1">
+            <label htmlFor={`${fieldId}-${key}`}>{label}</label>
+            {FIELD_HINTS[key] ? <SettingsHint label={`${label}说明`}>{FIELD_HINTS[key]}</SettingsHint> : null}
+          </div>
+          <input id={`${fieldId}-${key}`} aria-label={label} type={typeof policy.parameters[key] === 'number' ? 'number' : 'text'} min={field?.min} max={field?.max} step={field?.step || 'any'}
+            value={draft[key] ?? String(policy.parameters[key])} disabled={loading || saving}
+            onChange={(event) => { setDraft((current) => ({ ...current, [key]: event.target.value })); setMessage(null) }}
+            className="w-full min-w-0 rounded-lg border border-slate-300 px-2.5 py-1.5" />
+        </div>
+      })}
+    </div> : null}
+    <div className="flex flex-wrap items-center gap-2">
+      {policy ? <button type="button" disabled={!dirty || saving || loading || conflict} onClick={() => void save()} className="rounded-lg bg-slate-950 px-3 py-1.5 text-sm text-white disabled:opacity-50">{saving ? '保存中' : '保存流程设置'}</button> : null}
+      <button type="button" disabled={saving || loading} onClick={() => dirty ? setDiscardOpen(true) : reloadPolicy()} className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm disabled:opacity-50">重新读取</button>
+      {dirty ? <p role="status" className="text-xs text-amber-800">有未保存修改</p> : null}
+    </div>
+    {policy ? <details className="border-t border-slate-100 pt-2 text-xs text-slate-600">
+      <summary className="w-fit cursor-pointer rounded font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-500">技术详情</summary>
+      <div className="mt-2 space-y-2 rounded-lg bg-slate-50 p-3">
+        <p className="break-words">流程版本 {policy.version} · 初始化来源：{policy.initialization_source} · 版本创建时间：{policy.created_at}</p>
+        <p>输入按字符计数；上下文窗口、最大输出 tokens 和默认思考级别统一使用服务商模型配置，保存后对后续调用生效。</p>
         <h4 className="font-medium">执行约束（只读）</h4>
         <dl>{Object.entries({ ...Object.fromEntries(Object.entries(policy.parameters).filter(([key]) => key !== 'max_output_tokens' && !editable.includes(key))), ...policy.fixed_parameters }).filter(([key]) => key !== 'max_output_tokens').map(([key, value]) =>
-          <div key={key} className="mt-1 flex flex-wrap gap-2"><dt>{FIELDS[key]?.label || key}（{key}）</dt><dd>{String(value)}</dd></div>,
+          <div key={key} className="mt-1 flex flex-wrap gap-2 break-words"><dt>{FIELDS[key]?.label || key}（{key}）</dt><dd className="min-w-0">{String(value)}</dd></div>,
         )}</dl>
-        <p className="mt-2">JSON 与提示词约束用于可靠解析；传输尝试上限只约束单次传输，不代表整任务仅调用一次。阶段操作预算另行记录在任务实际执行配置中。</p>
+        <p>JSON 与提示词约束用于可靠解析；传输尝试上限只约束单次传输，不代表整任务仅调用一次。阶段操作预算另行记录在任务实际执行配置中。</p>
       </div>
-      {dirty ? <p role="status" className="text-xs text-amber-800">有未保存修改</p> : null}
-      <button type="button" disabled={!dirty || saving || loading || conflict} onClick={() => void save()} className="rounded-lg bg-slate-950 px-3 py-2 text-sm text-white disabled:opacity-50">{saving ? '保存中' : '保存流程设置'}</button>
-    </> : null}
-    <button type="button" disabled={saving || loading} onClick={() => dirty ? setDiscardOpen(true) : reloadPolicy()} className="ml-2 rounded-lg border px-3 py-2 text-sm disabled:opacity-50">重新读取</button>
+    </details> : null}
     <ConfirmDialog open={discardOpen} title="放弃本地流程设置修改？" description="重新读取会用最新已保存版本替换本地草稿，不会保存当前编辑。" confirmLabel="放弃修改并重新读取" onCancel={() => setDiscardOpen(false)} onConfirm={reloadPolicy} />
   </section>
 }
