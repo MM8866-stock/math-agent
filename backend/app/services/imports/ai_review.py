@@ -47,7 +47,14 @@ logger = logging.getLogger(__name__)
 _NAMESPACE = "ai_review"
 _DIGEST = re.compile(r"^[0-9a-f]{64}$")
 _TERMINAL = {"passed", "needs_review", "failed"}
-_EMPTY_PROBLEMS = {"missing_answer": "answer_text", "missing_solution": "solution_text"}
+# “expected_missing” 只表示所选材料预期包含该字段，不证明原图实际有内容。
+# 仅在对应候选字段仍为空时交审核裁决；真图存在而漏识、材料不全仍由严格合同阻断。
+_EMPTY_PROBLEMS = {
+    "missing_answer": "answer_text",
+    "missing_solution": "solution_text",
+    "answer_expected_missing": "answer_text",
+    "solution_expected_missing": "solution_text",
+}
 
 
 @dataclass(frozen=True)
