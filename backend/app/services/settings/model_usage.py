@@ -47,7 +47,8 @@ _DELETED_PROVIDER_NAME = "已删除的服务商"
 _PURPOSE_LABELS = {
     "question_split": "切题模型",
     "question_layout": "题目定位模型",
-    "question_extract_vision": "视觉识别模型",
+    "question_extract_vision": "主识别模型（视觉）",
+    "question_review": "审核模型",
     "question_extract_text": "逐题文本识别模型",
     "question_recognize_independent": "独立视觉识别模型",
     "question_recognition_compare": "冲突比较模型",

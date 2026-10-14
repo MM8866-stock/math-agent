@@ -620,6 +620,15 @@ class QuestionLayoutParameters(QuestionSplitParameters):
     )
 
 
+class QuestionReviewParameters(QuestionSplitParameters):
+    """统一图片审核的流程默认值；输出容量仍由服务商模型配置决定。"""
+
+    max_input_chars: int = Field(default=64000, ge=1000, le=200000, strict=True)
+    max_attempts: int = Field(default=1, ge=1, le=1, strict=True)
+    response_format: Literal["json_object"] = "json_object"
+    prompt_version: Literal["question-ai-review-v1"] = "question-ai-review-v1"
+
+
 class LayoutCapacityVersionRequest(_StrictSettingsModel):
     version: int = Field(ge=1, strict=True)
     expected_max_input_chars: int = Field(ge=1000, le=MAX_LAYOUT_INPUT_CHARS, strict=True)

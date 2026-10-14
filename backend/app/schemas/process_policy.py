@@ -16,10 +16,12 @@ from app.clients.split_constants import (
     LAYOUT_PURPOSE,
     METADATA_PURPOSES,
     REGION_PURPOSES,
+    REVIEW_PURPOSE,
 )
 from app.schemas.settings import (
     MetadataChatParameters,
     QuestionLayoutParameters,
+    QuestionReviewParameters,
     QuestionSplitParameters,
 )
 from app.utils.errors import BusinessError, ErrorCode
@@ -46,14 +48,16 @@ class ProcessPolicyPatch(BaseModel):
 def fixed_parameters(purpose: str) -> dict:
     # Region transport is always single-attempt; stage budgets remain independent.
     prompt = (
-        "metadata-v1"
+        "question-ai-review-v1"
+        if purpose == REVIEW_PURPOSE
+        else "metadata-v1"
         if purpose in METADATA_PURPOSES
         else "pipeline-defined"
         if purpose in REGION_PURPOSES
         else "split-v3"
     )
     result = {"response_format": "json_object", "prompt_version": prompt}
-    if purpose in REGION_PURPOSES:
+    if purpose in REGION_PURPOSES or purpose == REVIEW_PURPOSE:
         result.update(temperature=0.0, top_p=1.0, max_attempts=1)
     return result
 
@@ -62,7 +66,9 @@ def parameter_defaults(purpose: str) -> dict:
     if purpose not in CHAT_CHANNEL_PURPOSES:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "流程用途不受支持")
     schema = (
-        MetadataChatParameters
+        QuestionReviewParameters
+        if purpose == REVIEW_PURPOSE
+        else MetadataChatParameters
         if purpose in METADATA_PURPOSES
         else QuestionLayoutParameters
         if purpose == LAYOUT_PURPOSE
@@ -87,7 +93,9 @@ def validate_parameters(purpose: str, values: dict) -> dict:
             ErrorCode.PROCESS_POLICY_INVALID, "存在未知字段或只读执行约束冲突"
         )
     schema = (
-        MetadataChatParameters
+        QuestionReviewParameters
+        if purpose == REVIEW_PURPOSE
+        else MetadataChatParameters
         if purpose in METADATA_PURPOSES
         else QuestionSplitParameters
     )

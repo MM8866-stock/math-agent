@@ -19,6 +19,7 @@ from app.clients.split_constants import (
     METADATA_PURPOSES,
     QUESTION_SPLIT_PURPOSE,
     REGION_PURPOSES,
+    REVIEW_PURPOSE,
 )
 from app.database import get_async_session
 from app.models.model_binding import ModelBinding
@@ -239,7 +240,7 @@ async def post_region_binding_draft(
     db: AsyncSession = Depends(get_async_session),
     actor: Identity = Depends(require_admin),
 ):
-    """对话补全用途草稿：题目定位 / 视觉识别 / 逐题文本识别 / 元数据分析。
+    """对话补全用途草稿：题目定位 / 视觉识别 / 逐题文本识别 / 元数据分析 / 独立审核。
 
     这些用途与切题模型同为对话补全用途，共用同一套参数契约，只是各自独立启停；
     元数据分析的 response_format 由 MetadataChatParameters 固定为 json_object。
@@ -260,7 +261,7 @@ async def post_region_binding_draft(
                 )
             }
         )
-    elif purpose not in _REGION_DRAFT_PURPOSES:
+    elif purpose not in _REGION_DRAFT_PURPOSES and purpose != REVIEW_PURPOSE:
         raise BusinessError(
             ErrorCode.RESOURCE_NOT_FOUND,
             "Model binding purpose is not supported",

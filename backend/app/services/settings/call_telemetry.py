@@ -13,6 +13,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.clients.split_constants import REVIEW_PURPOSE
 from app.models.model_call_attempt import ModelCallAttempt
 from app.models.model_call_outcome import ModelCallOutcome
 from app.utils.errors import BusinessError, ErrorCode
@@ -28,6 +29,7 @@ _KNOWN_PURPOSES = {
     "question_layout",
     "question_extract_vision",
     "question_extract_text",
+    REVIEW_PURPOSE,
 }
 _SAFE_IDENTIFIER = re.compile(r"[a-z][a-z0-9_:-]{0,63}\Z")
 _MAX_DURATION_MS = 86_400_000

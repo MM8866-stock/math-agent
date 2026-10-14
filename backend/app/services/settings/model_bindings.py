@@ -20,6 +20,7 @@ from app.clients.split_constants import (
     METADATA_REVIEW_PURPOSE,
     LAYOUT_PURPOSE,
     QUESTION_SPLIT_PURPOSE,
+    REVIEW_PURPOSE,
     TEXT_PURPOSE,
     VISION_PURPOSE,
 )
@@ -63,6 +64,7 @@ _CHAT_VERSION_LOCKS = {
     **{purpose: 6_210_024_006 + index for index, purpose in enumerate(RECOGNITION_REVIEW_PURPOSES)},
     METADATA_ANALYZE_PURPOSE: 6_210_024_009,
     METADATA_REVIEW_PURPOSE: 6_210_024_010,
+    REVIEW_PURPOSE: 6_210_024_011,
 }
 # 对话补全探测只验证「能否按 JSON 指令稳定返回结构化结果」，不校验业务正确性。
 # 切题、题目定位与逐题识别都要求结构化输出，因此共用一个探测输入。
@@ -430,7 +432,12 @@ async def create_chat_binding_draft(
         capability="chat",
     )
     if purpose in RECOGNITION_IMAGE_PURPOSES and model.supports_images is not True:
-        raise BusinessError(ErrorCode.VALIDATION_ERROR, "独立识别和视觉复核必须使用支持图片的模型")
+        raise BusinessError(
+            ErrorCode.VALIDATION_ERROR,
+            "审核模型必须使用支持图片的模型"
+            if purpose == REVIEW_PURPOSE
+            else "独立识别和视觉复核必须使用支持图片的模型",
+        )
     supplied = body.parameters.model_dump(exclude_unset=True)
     if set(supplied) - {"api_path"}:
         raise BusinessError(ErrorCode.PURPOSE_READ_ONLY, "业务参数已独立，请使用 /api/v1/settings/process-policies/{purpose} 修改；模型选择不会修改流程设置")
