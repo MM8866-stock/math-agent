@@ -1,0 +1,706 @@
+"""组卷网逐题真实材料 → AI 审核 → 自动批准 → 正式题来源，以及来源 API 只读与人工改签。
+
+材料用项目既有的真实 PNG 渲染/落库路径（`read_zjw_part_bytes` 校验真实字节与归属），
+只替换外部 HTTP（模型与取材）。审核结论与正式题来源全部走生产代码，不 mock 批准函数。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import uuid
+from copy import deepcopy
+
+import pytest
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import Session
+from sqlalchemy.pool import NullPool
+
+from app.api.dependencies import Identity, UserRole
+from app.config import settings
+from app.models import (
+    CandidateStatus,
+    ImportBatch,
+    ImportJob,
+    ImportJobStage,
+    ImportJobStatus,
+    ImportJobType,
+    ModelBinding,
+    ModelBindingStatus,
+    ModelProvider,
+    ModelProviderModel,
+    ModelProviderRevision,
+    Paper,
+    PaperQuestion,
+    Question,
+    QuestionCandidate,
+)
+from app.services.imports.ai_review import current_ai_review_passed, run_ai_review
+from app.services.imports.ai_review_config import (
+    AI_REVIEW_PROMPT_VERSION,
+    AI_REVIEW_SCHEMA,
+    RECOGNITION_STRATEGY,
+    REVIEW_POLICY,
+)
+from app.services.imports.ai_review_contract import CHECK_NAMES
+from app.services.imports.recognition import PIPELINE_ZJW_QUESTION
+from app.services.questions.content_provenance import field_content_hash
+from app.services.questions.source_review import content_hash_of
+from app.services.zjw import question_llm as pipeline
+from tests.conftest import TEST_DB_SYNC_URL, USER_ID
+
+URL = "https://zujuan.xkw.com/11p123.html"
+DETAIL = "https://zujuan.xkw.com/11q456.html"
+
+pytestmark = pytest.mark.usefixtures("clean_business_tables")
+
+
+@pytest.fixture
+def db(clean_business_tables, monkeypatch, tmp_path):
+    """绑定测试库的同步会话；存储根指向临时目录。"""
+
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path)
+    engine = create_engine(TEST_DB_SYNC_URL, poolclass=NullPool)
+    with Session(engine, expire_on_commit=False) as session:
+        yield session
+    engine.dispose()
+
+
+def png() -> bytes:
+    """生成一张真实 40×40 PNG，作为题目渲染与答案图替身。"""
+
+    import fitz
+
+    doc = fitz.open()
+    page = doc.new_page(width=40, height=40)
+    data = page.get_pixmap().tobytes("png")
+    doc.close()
+    return data
+
+
+# ------------------------------------------------------------------ 环境搭建
+
+
+def _next_config_version() -> int:
+    """绑定表对 (purpose, config_version) 唯一；每次登记取独立版本避免用例耦合。"""
+
+    return uuid.uuid4().int % 900_000 + 1_000
+
+
+def _seed_review_binding(db, job) -> dict:
+    """写入真实 question_review 绑定并把新策略冻结进任务。"""
+
+    from app.services.secrets import encrypt_secret
+
+    provider = ModelProvider(
+        display_name=f"zjw-review-{uuid.uuid4()}",
+        provider_type="custom",
+        api_base_url="https://example.invalid/v1",
+        api_key_ciphertext=encrypt_secret("sk-test-not-sent"),
+        api_key_mask="***-test",
+        is_enabled=True,
+        version=1,
+        created_by=USER_ID,
+        updated_by=USER_ID,
+    )
+    db.add(provider)
+    db.flush()
+    revision = ModelProviderRevision(
+        provider_id=provider.id,
+        provider_version=provider.version,
+        provider_type=provider.provider_type,
+        api_base_url=provider.api_base_url,
+        api_key_ciphertext=provider.api_key_ciphertext,
+        api_key_mask=provider.api_key_mask,
+        model_configs=[{"id": "test/question_review", "supports_images": True,
+                        "supports_chat": True, "max_output_tokens": 32768}],
+        created_by=USER_ID,
+    )
+    db.add(revision)
+    db.add(ModelProviderModel(
+        provider_id=provider.id, model_id="test/question_review",
+        display_name="test/question_review", context_window=128000,
+        max_output_tokens=32768, supports_images=True, supports_chat=True,
+    ))
+    db.flush()
+    binding = ModelBinding(
+        purpose="question_review", provider_id=provider.id, provider_revision_id=revision.id,
+        model_name="test/question_review",
+        parameters={"timeout_seconds": 30, "supports_images": True, "max_output_tokens": 4096},
+        config_version=_next_config_version(), status=ModelBindingStatus.active, is_enabled=True,
+        created_by=USER_ID, updated_by=USER_ID,
+    )
+    db.add(binding)
+    db.flush()
+    snapshot = {
+        "binding_id": str(binding.id), "config_version": binding.config_version,
+        "purpose": "question_review", "requested_purpose": "question_review",
+        "model_name": binding.model_name, "supports_images": True, "shared_from": None,
+        "provider_id": str(provider.id), "provider_version": provider.version,
+        "process_policy_version": 1,
+        "model_capabilities": {"supports_images": True, "max_output_tokens": 32768},
+        "request_parameters": {
+            "max_input_chars": 200000, "max_output_tokens": 4096, "max_attempts": 1,
+            "timeout_seconds": 30, "response_format": "json_object",
+            "prompt_version": AI_REVIEW_PROMPT_VERSION, "api_path": "/chat/completions",
+            "temperature": 0.0, "top_p": 1.0,
+        },
+    }
+    inputs = dict(job.stage_inputs or {})
+    inputs.update({
+        "recognition_strategy": RECOGNITION_STRATEGY,
+        "review_policy": REVIEW_POLICY,
+        "review_mode": "automatic",
+        "ai_review": {
+            "schema": AI_REVIEW_SCHEMA, "prompt_version": AI_REVIEW_PROMPT_VERSION,
+            "binding": deepcopy(snapshot),
+        },
+    })
+    job.stage_inputs = inputs
+    db.commit()
+    return snapshot
+
+
+def _seed_embedding_binding(db):
+    """写入真实 active 向量绑定；run_embedding 会按用途加锁读取它。"""
+
+    from app.clients.embedding_constants import EMBEDDING_DIMENSION, QUESTION_EMBEDDING_PURPOSE
+    from app.services.secrets import encrypt_secret
+
+    provider = ModelProvider(
+        display_name=f"zjw-embed-{uuid.uuid4()}", provider_type="custom",
+        api_base_url="https://example.invalid/v1",
+        api_key_ciphertext=encrypt_secret("sk-test-not-sent"),
+        api_key_mask="***-test", is_enabled=True, version=1,
+        created_by=USER_ID, updated_by=USER_ID,
+    )
+    db.add(provider)
+    db.flush()
+    revision = ModelProviderRevision(
+        provider_id=provider.id, provider_version=provider.version,
+        provider_type=provider.provider_type, api_base_url=provider.api_base_url,
+        api_key_ciphertext=provider.api_key_ciphertext, api_key_mask=provider.api_key_mask,
+        model_configs=[{"id": "test/embed", "supports_embeddings": True,
+                        "supports_chat": False, "max_output_tokens": 8192}],
+        created_by=USER_ID,
+    )
+    db.add(revision)
+    db.add(ModelProviderModel(
+        provider_id=provider.id, model_id="test/embed", display_name="test/embed",
+        context_window=8192, max_output_tokens=8192, supports_embeddings=True,
+        supports_chat=False,
+    ))
+    db.flush()
+    binding = ModelBinding(
+        purpose=QUESTION_EMBEDDING_PURPOSE, provider_id=provider.id,
+        provider_revision_id=revision.id, model_name="test/embed",
+        parameters={
+            "dimension": EMBEDDING_DIMENSION, "encoding_format": "float",
+            "vector_text_version": "question-v1", "api_path": "/embeddings",
+            "max_input_tokens": 8192, "batch_token_budget": 16384,
+            "batch_size": 16, "max_concurrency": 1,
+            "timeout_seconds": 30, "max_attempts": 1,
+        },
+        embedding_version=f"question-v1:test:{uuid.uuid4()}",
+        config_version=_next_config_version(), status=ModelBindingStatus.active, is_enabled=True,
+        created_by=USER_ID, updated_by=USER_ID,
+    )
+    db.add(binding)
+    db.flush()
+    return binding
+
+
+def _extract_zjw(db, monkeypatch, *, edition: str = "student", question_count: int = 1):
+    """走真实逐题取材/落库，返回 (job, paper, 候选行)。"""
+
+    batch = ImportBatch(created_by=USER_ID, source="zjw", input_payload={})
+    paper = Paper(paper_title="zjw", subject="math", source_provider="zjw", source_url=URL)
+    db.add_all([batch, paper])
+    db.flush()
+    job = ImportJob(
+        batch_id=batch.id, paper_id=paper.id, job_type=ImportJobType.initial_import,
+        current_stage=ImportJobStage.extracting_questions, status=ImportJobStatus.queued,
+        stage_inputs={
+            "pipeline_version": PIPELINE_ZJW_QUESTION, "recognition_mode": "vision_llm",
+            "review_mode": "manual", "extract_binding": {"id": "frozen"},
+            "source_edition": edition, "source_url": URL,
+        },
+        stage_states={}, stage_outputs={},
+    )
+    db.add(job)
+    db.commit()
+
+    questions = [
+        {
+            "question_key": f"q{index:04d}", "question_no": str(index), "source_order": index,
+            "content_html": f'<p>{index}. test stem</p><img src="https://staticzujuan.xkw.com/f.png">',
+            "content_hash": str(index), "detail_url": DETAIL,
+        }
+        for index in range(1, question_count + 1)
+    ]
+    monkeypatch.setattr(pipeline, "_questions", lambda *_: questions)
+    if edition == "annotated":
+        # 解析版按设计需要授权 Cookie；这里注入合法 jar，仍走生产的归属与校验路径。
+        from app.services.zjw.question_cookie import ZjwCookieJar
+
+        monkeypatch.setattr(
+            pipeline, "_cookie_for",
+            lambda _db, _job: ZjwCookieJar({"zujuan.xkw.com": "user_token=fake"}),
+        )
+
+    class Fetcher:
+        def fetch_html(self, url, header):
+            return "<html>mock</html>"
+
+        def fetch_image(self, url, header):
+            return png()
+
+        def fetch_answer(self, *_args):
+            if edition == "student":
+                raise AssertionError("学生版不得请求答案页；未取答案不绕权限")
+            return png()
+
+    def extractor(bundle, images):
+        assert all(image.startswith(b"\x89PNG") for image in images)
+        return {
+            "question_key": bundle["question_key"],
+            "stem_markdown": f"第 {bundle['question_no']} 题题干",
+            "answer": "", "solution": "",
+            "figure_refs": [{
+                "figure_id": bundle["figure_assets"][0]["figure_id"],
+                "source_part_id": "stem", "role": "stem",
+            }],
+            "asset_decisions": [{
+                "figure_id": bundle["figure_assets"][0]["figure_id"], "kind": "figure",
+            }],
+            "source_refs": {"stem_markdown": ["stem"], "answer": [], "solution": []},
+        }
+
+    _seed_embedding_binding(db)
+    pipeline.run_zjw_question_extract(
+        db, job.id, extractor=extractor, fetcher=Fetcher(),
+        renderer=lambda *_a, **_k: png(), sleeper=lambda _: None,
+    )
+    db.refresh(job)
+    assert job.status is not ImportJobStatus.failed, job.error_detail
+    assert job.current_stage is ImportJobStage.embedding
+    candidates = list(db.scalars(
+        select(QuestionCandidate)
+        .where(QuestionCandidate.import_job_id == job.id)
+        .order_by(QuestionCandidate.source_order)
+    ))
+    return job, paper, candidates
+
+
+def _review_response(request: dict, **overrides) -> dict:
+    image_ids = [image["image_id"] for image in request["images"]]
+    payload = {
+        "schema": AI_REVIEW_SCHEMA,
+        "candidate_id": request["candidate_id"],
+        "bundle_hash": request["bundle_hash"],
+        "input_content_hash": request["input_content_hash"],
+        "status": "passed",
+        "checks": {
+            name: {"status": "passed", "evidence": f"{name} 已核对", "image_ids": image_ids}
+            for name in CHECK_NAMES
+        },
+        "source_answer": "absent", "source_solution": "absent",
+        "inspected_image_ids": image_ids,
+        "generated_answer": None, "generated_solution": None,
+        "issues": [],
+    }
+    payload.update(overrides)
+    return payload
+
+
+# ------------------------------------------- ZJW 真实材料 → 审核 → 自动批准
+
+
+def test_zjw_student_review_fills_and_publishes_with_ai_provenance(db, monkeypatch):
+    """学生版无答案材料：审核补空 → 自动发布 → 正式题保留 AI 来源。"""
+
+    from app.services.imports.stages.route import run_route
+
+    job, paper, candidates = _extract_zjw(db, monkeypatch, edition="student")
+    snapshot = _seed_review_binding(db, job)
+    # 学生版按用户所选版本送审：材料明确 answer/solution 都是 not_selected。
+    bundle = job.stage_outputs["zjw_questions"]["questions"]["q0001"]["bundle"]
+    assert bundle["answer_state"] == "not_selected"
+    assert bundle["solution_state"] == "not_selected"
+    assert [part["role"] for part in bundle["parts"]] == ["question"]
+
+    seen: list[dict] = []
+
+    def reviewer(request):
+        seen.append(request)
+        assert request["source_context"]["pipeline_version"] == PIPELINE_ZJW_QUESTION
+        assert request["source_context"]["source_edition"] == "student"
+        # 来源图片包含全部 part 与配图素材；审核必须覆盖它们，而不是只覆盖 part。
+        part_ids = {f"part:{part['part_id']}" for part in request["bundle"]["parts"]}
+        figure_ids = {f"figure:{figure['figure_id']}" for figure in request["bundle"]["figure_assets"]}
+        assert {image["image_id"] for image in request["images"]} == part_ids | figure_ids
+        assert part_ids <= {image["image_id"] for image in request["images"]}
+        return _review_response(
+            request, generated_answer="42", generated_solution="因为 6×7=42"
+        )
+
+    run_ai_review(db, job.id, reviewer=reviewer)
+    assert len(seen) == 1
+    db.expire_all()
+    candidate = db.get(QuestionCandidate, candidates[0].id)
+    assert candidate.answer_text == "42"
+    assert candidate.solution_text == "因为 6×7=42"
+    provenance = candidate.split_evidence["content_provenance"]
+    assert provenance["answer"]["source"] == "ai_generated"
+    assert provenance["answer"]["model_name"] == snapshot["model_name"]
+    assert provenance["answer"]["review_schema"] == AI_REVIEW_SCHEMA
+    assert current_ai_review_passed(candidate, db.get(ImportJob, job.id)) is True
+
+    # 真实路由：无疑问题自动批准并发布，正式题保留来源。
+    _embed_and_route(db, job.id)
+    db.expire_all()
+    candidate = db.get(QuestionCandidate, candidates[0].id)
+    assert candidate.status is CandidateStatus.approved
+    question = db.scalar(select(Question).where(Question.created_by_job_id == job.id))
+    assert question is not None
+    assert question.answer_text == "42" and question.solution_text == "因为 6×7=42"
+    assert question.content_provenance["answer"]["source"] == "ai_generated"
+    assert question.content_provenance["solution"]["source"] == "ai_generated"
+    assert question.content_provenance["answer"]["content_hash"] == field_content_hash("42")
+    assert db.scalar(
+        select(PaperQuestion).where(PaperQuestion.paper_id == paper.id)
+    ) is not None
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "契约冲突（已上报主 agent）：brief 补空规则 4 要求「ZJW annotated 完整所选图缺解析、"
+        "已有答案无误时可补解析」，但 extract.py:749-767 对 annotated 只要识别没产出解析文本"
+        "就无条件写 solution_expected_missing，ai_review.py:185 的 _EMPTY_PROBLEMS 不含该码，"
+        "于是它作为结构门禁阻止补写。产品修好后本用例应变绿。"
+    ),
+)
+def test_zjw_annotated_fills_missing_solution_per_brief_rule(db, monkeypatch):
+    """解析版合并图：已有答案逐字保留，完整所选图缺解析时应可补解析。"""
+
+    job, _paper, candidates = _extract_zjw(db, monkeypatch, edition="annotated")
+    _seed_review_binding(db, job)
+    bundle = job.stage_outputs["zjw_questions"]["questions"]["q0001"]["bundle"]
+    assert bundle["answer_state"] == "selected" and bundle["solution_state"] == "selected"
+    assert [part["role"] for part in bundle["parts"]] == ["question", "answer_solution"]
+
+    candidate = db.get(QuestionCandidate, candidates[0].id)
+    candidate.answer_text = "原答案 7"
+    candidate.split_evidence = {**candidate.split_evidence, "content_hash": content_hash_of(candidate)}
+    db.commit()
+
+    def reviewer(request):
+        return _review_response(
+            request, source_answer="present", generated_solution="推导过程"
+        )
+
+    run_ai_review(db, job.id, reviewer=reviewer)
+    db.expire_all()
+    candidate = db.get(QuestionCandidate, candidates[0].id)
+    assert candidate.answer_text == "原答案 7", "已有答案不得被 AI 覆盖"
+    assert candidate.solution_text == "推导过程", "完整所选图缺解析应允许补解析"
+    provenance = candidate.split_evidence["content_provenance"]
+    assert provenance["solution"]["source"] == "ai_generated"
+
+
+def test_zjw_annotated_recognized_answer_is_never_overwritten(db, monkeypatch):
+    """解析版已有答案逐字保留；AI 覆盖企图只转人工。"""
+
+    job, _paper, candidates = _extract_zjw(db, monkeypatch, edition="annotated")
+    _seed_review_binding(db, job)
+    candidate = db.get(QuestionCandidate, candidates[0].id)
+    candidate.answer_text = "原答案 7"
+    candidate.split_evidence = {**candidate.split_evidence, "content_hash": content_hash_of(candidate)}
+    db.commit()
+
+    def reviewer(request):
+        # 已有答案却回传 generated_answer：覆盖企图，必须转人工。
+        return _review_response(request, source_answer="present", generated_answer="43")
+
+    run_ai_review(db, job.id, reviewer=reviewer)
+    db.expire_all()
+    candidate = db.get(QuestionCandidate, candidates[0].id)
+    assert candidate.answer_text == "原答案 7"
+    record = candidate.split_evidence["ai_review"]
+    assert record["status"] == "needs_review"
+    assert "ai_review_existing_answer" in {i["code"] for i in record["issues"]}
+    assert candidate.status is CandidateStatus.review_required
+
+
+def test_zjw_model_reports_present_but_candidate_empty_is_missed_recognition(db, monkeypatch):
+    """模型报原图含答案而候选为空 = 主识别遗漏，不得生成掩盖。
+
+    annotated 合并图 selected 只表示「该字段区已送审」，不代表字段存在；
+    但模型明确报 source_answer=present 时，说明原图有答案而主识别漏了。
+    """
+
+    job, _paper, candidates = _extract_zjw(db, monkeypatch, edition="annotated")
+    _seed_review_binding(db, job)
+
+    def reviewer(request):
+        return _review_response(
+            request, source_answer="present", generated_answer="42", generated_solution="推导"
+        )
+
+    run_ai_review(db, job.id, reviewer=reviewer)
+    db.expire_all()
+    candidate = db.get(QuestionCandidate, candidates[0].id)
+    assert candidate.answer_text in (None, ""), "主识别遗漏不能靠生成掩盖"
+    record = candidate.split_evidence["ai_review"]
+    assert record["status"] == "needs_review"
+    assert "ai_review_missing_source_answer" in {i["code"] for i in record["issues"]}
+    assert candidate.status is CandidateStatus.review_required
+
+
+def test_zjw_corrupted_part_bytes_fail_closed(db, monkeypatch):
+    """来源片段字节被破坏时审核失败关闭，不按「字段缺失」放行。"""
+
+    job, _paper, candidates = _extract_zjw(db, monkeypatch, edition="student")
+    _seed_review_binding(db, job)
+    # 篡改真实落库的片段文件：摘要不再匹配。
+    from app.models import File, ProcessingArtifact
+
+    bundle = job.stage_outputs["zjw_questions"]["questions"]["q0001"]["bundle"]
+    artifact = db.get(ProcessingArtifact, uuid.UUID(bundle["parts"][0]["image_artifact_id"]))
+    file_rec = db.get(File, artifact.file_id)
+    path = settings.STORAGE_ROOT / file_rec.storage_key
+    path.write_bytes(path.read_bytes() + b"tamper")
+
+    calls = []
+    run_ai_review(db, job.id, reviewer=lambda request: calls.append(request))
+    db.expire_all()
+    assert calls == [], "来源字节损坏时不得调用模型"
+    candidate = db.get(QuestionCandidate, candidates[0].id)
+    assert candidate.split_evidence["ai_review"]["status"] == "failed"
+    assert candidate.answer_text in (None, "")
+
+
+# --------------------------------------------------------- 来源 API 只读
+
+
+def test_candidate_and_question_provenance_are_read_only_projections(db, monkeypatch):
+    """候选与正式题的来源投影只读且不泄露内部字段。"""
+
+    from app.api.reviews import _candidate, _question
+    from app.services.questions.content_provenance import (
+        candidate_content_provenance,
+        question_content_provenance,
+    )
+
+    job, _paper, candidates = _extract_zjw(db, monkeypatch)
+    _seed_review_binding(db, job)
+    run_ai_review(
+        db, job.id,
+        reviewer=lambda request: _review_response(
+            request, generated_answer="42", generated_solution="推导"
+        ),
+    )
+    db.expire_all()
+    candidate = db.get(QuestionCandidate, candidates[0].id)
+
+    # 候选投影：只有 source/content_hash 与 AI 元数据，没有凭证或原始请求。
+    payload = _candidate(candidate, detail=True)
+    provenance = payload["content_provenance"]
+    assert set(provenance) <= {"answer", "solution"}
+    assert provenance["answer"]["source"] == "ai_generated"
+    assert set(provenance["answer"]) == {
+        "source", "content_hash", "model_name", "provider_id", "generated_at", "review_schema",
+    }
+    dumped = str(payload)
+    assert "api_key" not in dumped and "api_url" not in dumped and "messages" not in dumped
+    # AI 审核公开投影不含私有原文与图片字节。
+    assert set(payload["ai_review"]) <= {
+        "schema", "status", "bundle_hash", "input_content_hash", "content_hash",
+        "reviewed_at", "candidate_version", "result_version", "issues", "model", "checks",
+    }
+    assert "_validated_response" not in dumped and "_image_manifest" not in dumped
+
+    # 伪造来源：客户端写入未知 source 或过期 hash 时投影为空，不推测补齐。
+    forged = deepcopy(candidate.split_evidence)
+    forged["content_provenance"] = {"answer": {"source": "client_claimed", "content_hash": "0" * 64}}
+    candidate.split_evidence = forged
+    db.flush()
+    assert candidate_content_provenance(candidate) == {}
+
+    stale = deepcopy(candidate.split_evidence)
+    stale["content_provenance"] = {
+        "answer": {"source": "ai_generated", "content_hash": "0" * 64, "model_name": "m"}
+    }
+    candidate.split_evidence = stale
+    db.flush()
+    assert candidate_content_provenance(candidate) == {}
+
+
+def test_question_provenance_survives_publication_and_api(db, monkeypatch):
+    """正式题来源经 API 序列化后仍可读，且旧题 NULL 来源返回空对象。"""
+
+    from app.services.questions.queries import serialize_question
+
+    job, _paper, candidates = _extract_zjw(db, monkeypatch)
+    _seed_review_binding(db, job)
+    run_ai_review(
+        db, job.id,
+        reviewer=lambda request: _review_response(
+            request, generated_answer="42", generated_solution="推导"
+        ),
+    )
+    _embed_and_route(db, job.id)
+    db.expire_all()
+    question = db.scalar(select(Question).where(Question.created_by_job_id == job.id))
+    assert question is not None
+    serialized = serialize_question(question)
+    assert serialized["content_provenance"]["answer"]["source"] == "ai_generated"
+    assert serialized["content_provenance"]["solution"]["source"] == "ai_generated"
+
+    # 旧题无来源：返回空对象，不推断成 AI 生成。
+    legacy = Question(
+        question_type=question.question_type, stem_text="旧题",
+        answer_text="旧答案", content_fingerprint="f" * 64,
+    )
+    db.add(legacy)
+    db.flush()
+    assert legacy.content_provenance is None
+    assert serialize_question(legacy)["content_provenance"] == {}
+
+
+# ------------------------------------------------- 人工改签与失效
+
+
+def test_human_edit_replaces_only_edited_field_provenance(db, monkeypatch):
+    """人工只改一个字段时，只有该字段变 human，另一字段仍保持 AI 来源。"""
+
+    job, _paper, candidates = _extract_zjw(db, monkeypatch)
+    _seed_review_binding(db, job)
+    run_ai_review(
+        db, job.id,
+        reviewer=lambda request: _review_response(
+            request, generated_answer="42", generated_solution="推导"
+        ),
+    )
+    db.expire_all()
+    candidate = db.get(QuestionCandidate, candidates[0].id)
+    assert candidate.split_evidence["content_provenance"]["answer"]["source"] == "ai_generated"
+
+    _edit_candidate(candidate.id, {"answer_text": "人工改成 43"})
+    db.rollback()
+    db.expire_all()
+    candidate = db.get(QuestionCandidate, candidates[0].id)
+    provenance = candidate.split_evidence["content_provenance"]
+    assert provenance["answer"]["source"] == "human"
+    assert provenance["answer"]["content_hash"] == field_content_hash("人工改成 43")
+    # 未改动的解析仍保持 AI 来源，不被连带改成人工。
+    assert provenance["solution"]["source"] == "ai_generated"
+    # 人工改动即作废 AI 审核结论。
+    assert current_ai_review_passed(candidate, db.get(ImportJob, job.id)) is False
+    assert candidate.split_evidence["ai_review"]["status"] == "stale"
+
+
+def test_human_clearing_field_removes_provenance(db, monkeypatch):
+    """人工清空字段时移除对应来源，不留过期 AI 标记。"""
+
+    job, _paper, candidates = _extract_zjw(db, monkeypatch)
+    _seed_review_binding(db, job)
+    run_ai_review(
+        db, job.id,
+        reviewer=lambda request: _review_response(
+            request, generated_answer="42", generated_solution="推导"
+        ),
+    )
+    db.expire_all()
+    candidate = db.get(QuestionCandidate, candidates[0].id)
+
+    _edit_candidate(candidate.id, {"answer_text": ""})
+    db.rollback()
+    db.expire_all()
+    candidate = db.get(QuestionCandidate, candidates[0].id)
+    provenance = candidate.split_evidence["content_provenance"]
+    assert "answer" not in provenance
+    assert provenance["solution"]["source"] == "ai_generated"
+
+
+# ------------------------------------------------------------------ 辅助
+
+
+def _edit_candidate(candidate_id, values: dict) -> None:
+    """经生产 update_candidate 入口做人工编辑。
+
+    `update_candidate` 只接受 AsyncSession，所以用独立异步会话完成编辑并提交；
+    调用方随后用同步会话重新读取（先结束旧事务快照）。
+    """
+
+    import asyncio
+
+    from app.services.questions.review import update_candidate
+    from tests.conftest import TestSessionLocal
+
+    async def run():
+        async with TestSessionLocal() as session:
+            candidate = await session.get(QuestionCandidate, candidate_id)
+            await update_candidate(
+                session, candidate=candidate, values=values,
+                identity=Identity(user_id=USER_ID, role=UserRole.admin),
+            )
+            await session.commit()
+
+    asyncio.run(run())
+
+
+class _FakeEmbeddingClient:
+    """离线向量替身：签名与生产 EmbeddingClient 一致，只替代向量 HTTP。"""
+
+    def __init__(self, config):
+        self.config = config
+
+    async def embed(self, inputs, **_kwargs):
+        from app.clients.embedding_constants import EMBEDDING_DIMENSION
+
+        vectors = []
+        for index, _text in enumerate(inputs):
+            vector = [0.0] * EMBEDDING_DIMENSION
+            vector[index % EMBEDDING_DIMENSION] = 1.0
+            vectors.append(vector)
+        return vectors
+
+
+def _embed_and_route(db, job_id) -> None:
+    """真实向量化 + 真实阶段推进 + 生产路由；只替换向量 HTTP 与相似检索。"""
+
+    from app.services.imports.stages.embed import run_embedding
+    from app.services.imports.stages.route import run_route
+    from app.tasks.import_pipeline.dispatcher import run_import_job
+
+    # 路由需要任务自己冻结的审核策略；这里补上与生产冻结同形的快照。
+    job = db.get(ImportJob, job_id)
+    job.stage_inputs = {
+        **(job.stage_inputs or {}),
+        "review_policy_snapshot": {
+            "version": 1, "auto_approve_enabled": True, "auto_approve_min_confidence": 0.1,
+            "provisional_min_confidence": 0.1, "random_sample_rate": 0,
+            "similar_candidate_threshold": 0.9, "auto_duplicate_threshold": 0.98,
+        },
+    }
+    db.commit()
+
+    run_embedding(db, job_id, client_factory=_FakeEmbeddingClient)
+    db.expire_all()
+    assert db.get(ImportJob, job_id).current_stage is ImportJobStage.deduplicating
+
+    import app.services.imports.stages.route as route
+
+    original_assert = route.assert_embedding_namespace_readable
+    original_matches = route._matches
+    route.assert_embedding_namespace_readable = lambda *_a, **_k: None
+    route._matches = lambda *_a, **_k: []
+    try:
+        assert run_import_job(db, job_id) is True  # deduplicating → routing
+        db.expire_all()
+        assert db.get(ImportJob, job_id).current_stage is ImportJobStage.routing
+        run_route(db, job_id)
+    finally:
+        route.assert_embedding_namespace_readable = original_assert
+        route._matches = original_matches
