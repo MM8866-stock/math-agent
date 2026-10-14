@@ -79,9 +79,9 @@ def test_dispatch_failure_is_deferred_to_reconciliation():
 
 
 def test_reconciler_dispatches_queued_and_recoverable_running_jobs(
-    sync_session_factory,
+    clean_business_tables, sync_session_factory,
 ):
-    """校验对账只派发排队中与可恢复的运行中任务。"""
+    """校验对账只派发排队中与可恢复的运行中任务；全库扫描前后隔离已提交数据。"""
     with sync_session_factory() as session:
         batch = ImportBatch(
             created_by=USER_ID,

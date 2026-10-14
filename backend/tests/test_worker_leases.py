@@ -36,7 +36,10 @@ def test_unknown_registry_and_live_owner_are_conservative(tmp_path):
     assert leases.dead_instances(tmp_path) == [owner]
 
 
-def test_recovery_preserves_results_and_fences_old_attempt(sync_session_factory, tmp_path):  # noqa: F811
+def test_recovery_preserves_results_and_fences_old_attempt(
+    clean_business_tables, sync_session_factory, tmp_path,  # noqa: F811
+):
+    """对账会扫描全库，已提交的恢复任务必须在用例前后清理。"""
     owner, fd = leases.register_instance(tmp_path)
     with sync_session_factory() as db:
         batch = ImportBatch(created_by=USER_ID, source='local_upload', input_payload={})
@@ -294,16 +297,17 @@ def test_all_new_stage_lease_tokens_record_owner():
 
 
 def test_recovered_job_resumes_through_task_without_reextracting_completed_question(
-    sync_session_factory, tmp_path, monkeypatch,  # noqa: F811
+    clean_business_tables, sync_session_factory, tmp_path, monkeypatch,  # noqa: F811
 ):
-    """恢复提交 → 正式 task/阶段重领 → 只抽取剩余题 → 发布候选并排下一阶段。"""
+    """历史定位已完成：恢复提交 → 正式 task 重领 → 只抽剩余题 → 发布并派发下一阶段。"""
+    from copy import deepcopy
     import pytest
     from sqlalchemy import select
     from app.models import QuestionCandidate
     from app.services.imports.stages import extract
     from app.tasks import parse_tasks
     from app.tasks.import_pipeline import dispatcher
-    from tests.test_region_pipeline import ADMIN, _manifest, _seed, confirm_regions, run_locating_questions
+    from tests.test_region_history_regressions import _confirmed_history
 
     owner, fd = leases.register_instance(tmp_path / 'leases')
     os.close(fd)
@@ -323,9 +327,10 @@ def test_recovered_job_resumes_through_task_without_reextracting_completed_quest
         lambda db, job_id: extract.run_extracting_questions(db, job_id, extractor=extractor),
     )
     with sync_session_factory() as db:
-        job = _seed(db, tmp_path, monkeypatch)
-        run_locating_questions(db, job.id, locator=lambda _pdf: _manifest())
-        confirm_regions(db, job.id, 1, ['q0002:low_confidence'], ADMIN)
+        # 直接持久化并确认已有历史材料，不调用已退役的 locator= 定位入口。
+        job = _confirmed_history(db, tmp_path, monkeypatch)
+        assert next_tasks == []
+        frozen_inputs = deepcopy(job.stage_inputs)
         regions = job.stage_outputs['regions']
         first = extract._manifest(db, regions)['questions'][0]
         saved = extract._validated_result(
@@ -346,6 +351,11 @@ def test_recovered_job_resumes_through_task_without_reextracting_completed_quest
         dispatches = []
         assert leases.recover_dead_leases(db, directory=tmp_path / 'leases', dispatcher=dispatches.append) == 1
         assert dispatches == [str(job_id)]
+        db.refresh(job)
+        state = job.stage_states['extracting_questions']
+        assert state['attempt_token'] != 'old'
+        assert state['questions']['q0001']['result'] == saved
+        assert job.stage_inputs == frozen_inputs
         with pytest.raises(extract.ImportStageSuperseded):
             extract._record_progress(db, {'job_id': job_id, 'token': 'old'}, {}, 0, 2)
 
@@ -358,6 +368,8 @@ def test_recovered_job_resumes_through_task_without_reextracting_completed_quest
         assert job.status is ImportJobStatus.running
         assert job.current_stage is ImportJobStage.embedding
         assert job.stage_states['extracting_questions']['status'] == 'succeeded'
+        assert job.stage_states['extracting_questions']['finished_count'] == 2
+        assert job.stage_inputs == frozen_inputs
         assert job.stage_outputs['human'] == {'note': '保留人工内容'}
         assert job.stage_outputs['regions'] == regions
         rows = db.scalars(
