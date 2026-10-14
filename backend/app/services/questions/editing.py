@@ -10,6 +10,7 @@ from app.services.metadata.application import (
     assert_legacy_write_allowed,
     mark_metadata_stale,
 )
+from app.services.questions.content_provenance import mark_human_content_provenance
 from app.services.questions.figure_references import (
     replace_question_figure_references,
     validate_question_figures,
@@ -97,6 +98,7 @@ async def update_question(
     # 全部脏列放进同一条 UPDATE，一次编辑只让 version_id_col 递增一次；若把
     # updated_by 留到 DELETE 之后，第二次 flush 会再递增一个版本。
     question.updated_by = identity.user_id
+    mark_human_content_provenance(question, changes)
     vector_content_changed = bool(
         changes.keys() & {"question_type", "stem_text", "options_json", "formulas"}
     )

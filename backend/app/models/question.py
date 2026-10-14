@@ -101,6 +101,7 @@ class Question(Base):
     options_json: Mapped[dict | None] = mapped_column(JSONB)
     answer_text: Mapped[str | None] = mapped_column(Text)
     solution_text: Mapped[str | None] = mapped_column(Text)
+    content_provenance: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     formulas: Mapped[dict | None] = mapped_column(JSONB)
     figures: Mapped[dict | None] = mapped_column(JSONB)
     content_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)

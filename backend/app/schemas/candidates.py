@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.schemas.figures import QuestionFigure
 
@@ -16,6 +16,8 @@ class CandidatePatch(BaseModel):
     bundle_hash/content_hash 仅在改动图像选项关联（MinerU 候选配图带
     option_label）时必填；常规旧文本编辑不带摘要保持兼容。
     """
+    model_config = ConfigDict(extra="forbid")
+
     version: int = Field(ge=1)
     question_type: str | None = None
     stem_text: str | None = None

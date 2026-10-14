@@ -31,6 +31,10 @@ from app.schemas.candidates import (
 )
 from app.schemas.candidates import PaperApproval, RegenerateCandidate, RejectionPatch
 from app.schemas.candidates import ReparseCandidate
+from app.services.questions.content_provenance import (
+    candidate_content_provenance,
+    serialize_ai_review,
+)
 from app.services.questions.paper_review import approve_paper, list_papers, paper_candidates
 from app.services.questions.regeneration import (
     queue_regeneration, regeneration_fields, saved_advice, store_rejection_advice,
@@ -697,6 +701,7 @@ def _review_item(candidate, paper, relation, question):
         and candidate.status is CandidateStatus.approved
     )
     presented = _presentation(candidate)
+    evidence = candidate.split_evidence if isinstance(candidate.split_evidence, dict) else {}
     return {
         "id": candidate.id,
         "review_route": "provisional" if provisional else "required",
@@ -710,7 +715,9 @@ def _review_item(candidate, paper, relation, question):
         "quality_status": question.quality_status.value if question is not None else None,
         "question_version": question.version if question is not None else None,
         "version": candidate.version,
-        "recognition_review": (candidate.split_evidence or {}).get("recognition_review"),
+        "content_provenance": candidate_content_provenance(candidate),
+        "ai_review": serialize_ai_review(evidence.get("ai_review")),
+        "recognition_review": evidence.get("recognition_review"),
     }
 
 
@@ -728,6 +735,9 @@ def _presentation(candidate: QuestionCandidate) -> dict:
 
 
 def _candidate(candidate, *, detail=False):
+    evidence = candidate.split_evidence if isinstance(candidate.split_evidence, dict) else {}
+    provenance = candidate_content_provenance(candidate)
+    ai_review = serialize_ai_review(evidence.get("ai_review"))
     data = {
         "id": candidate.id,
         "status": candidate.status.value,
@@ -743,18 +753,25 @@ def _candidate(candidate, *, detail=False):
         "version": candidate.version,
         "hard_gate_failed": candidate.hard_gate_failed,
         "duplicate_of_question_id": candidate.duplicate_of_question_id,
-        "recognition_review": (candidate.split_evidence or {}).get("recognition_review"),
+        "content_provenance": provenance,
+        "ai_review": ai_review,
+        "recognition_review": evidence.get("recognition_review"),
     }
     data.update(regeneration_fields(candidate))
     if detail:
-        evidence = candidate.split_evidence if isinstance(candidate.split_evidence, dict) else {}
+        # 保留旧审核对照的 evidence ABI，只过滤本次新增的来源与 AI 审核数据。
+        public_evidence = dict(evidence)
+        if "content_provenance" in public_evidence:
+            public_evidence["content_provenance"] = provenance
+        if "ai_review" in public_evidence:
+            public_evidence["ai_review"] = ai_review
         data.update(
             {
                 "question_no": candidate.question_no,
                 "page_range": candidate.page_range,
                 "markdown_span": candidate.markdown_span,
                 "block_ids": candidate.block_ids,
-                "split_evidence": candidate.split_evidence,
+                "split_evidence": public_evidence if isinstance(candidate.split_evidence, dict) else None,
                 "duplicate_evidence": candidate.duplicate_evidence,
                 "bundle_hash": evidence.get("bundle_hash"),
                 "content_hash": evidence.get("content_hash"),

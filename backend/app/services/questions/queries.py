@@ -20,6 +20,7 @@ from app.services.questions.embeddings import (
     TRUSTED_EMBEDDING_NAMESPACE,
 )
 from app.services.papers.queries import source_citation
+from app.services.questions.content_provenance import question_content_provenance
 from app.services.questions.figure_references import question_figure_values
 from app.services.questions.normalization import strip_original_question_no
 from app.utils.errors import BusinessError, ErrorCode
@@ -340,6 +341,7 @@ def serialize_question(
         "question_type": question.question_type.value,
         "stem_text": strip_original_question_no(question.stem_text, question_no),
         "quality_status": question.quality_status.value,
+        "content_provenance": question_content_provenance(question),
         "subject": question.subject,
         "stage": question.stage,
         "grade": question.grade,

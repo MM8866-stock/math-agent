@@ -20,6 +20,10 @@ from app.models import (
     QuestionQuality,
     QuestionType,
 )
+from app.services.questions.content_provenance import (
+    candidate_content_provenance,
+    mark_human_content_provenance,
+)
 from app.services.questions.fingerprint import question_fingerprint
 from app.services.questions.figure_references import (
     replace_question_figure_references,
@@ -196,6 +200,7 @@ async def update_candidate(
             assert_option_labels_referenced(candidate.options_json, candidate.figures)
         except BusinessError as exc:
             raise BusinessError(ErrorCode.VALIDATION_ERROR, exc.message) from exc
+    mark_human_content_provenance(candidate, changes, candidate=True)
     vector_fields = {"question_type", "stem_text", "options_json", "formulas"}
     vector_content_changed = bool(set(changes) & vector_fields)
     if is_mineru_region_candidate(candidate) and structural:
@@ -560,6 +565,7 @@ def _copy_candidate_content(candidate, question, *, figures):
         if field == "options_json":
             value = options_for_question(candidate, figures)
         setattr(question, field, value)
+    question.content_provenance = candidate_content_provenance(candidate)
     question.figures = figures
 
 
