@@ -31,17 +31,16 @@ from app.services.imports.recognition import (
     EVALUATION_FLAG,
     EVALUATION_TEXT_BINDING,
     MODE_MINERU,
-    MODE_VISION,
     PIPELINE_LEGACY,
     PIPELINE_MINERU_REGION,
     PIPELINE_REGION,
     PIPELINE_ZJW_QUESTION,
     REUSE_POLICY,
-    REUSE_VERSION,
     evaluation_enabled,
     freeze_region_selection,
     recognition_fields,
 )
+from app.services.imports.reuse_versions import BLOCK_FIELDS_VERSION
 from app.services.imports.stages import extract as extract_stage
 from app.services.imports.stages.prepare_pdf import ImportStageError
 from app.utils.errors import BusinessError
@@ -383,11 +382,10 @@ async def test_freeze_keeps_normal_selection_when_switch_is_off(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("version", [None, PIPELINE_REGION])
-async def test_new_pdf_freezes_formal_dual_route_even_with_historical_eval_switch(
-    clean_business_tables, db_session, active_embedding_binding, monkeypatch, version
+async def test_default_pdf_resolves_to_mineru_v4_and_retired_region_pipeline_is_refused(
+    clean_business_tables, db_session, active_embedding_binding, monkeypatch
 ):
-    """旧实验开关不再创建实验；新 PDF 冻结正式双路用途。"""
+    """旧实验开关不再创建实验；缺省解析为当前 MinerU v4，已退役的 region-v1 不再冻结。"""
     monkeypatch.setattr(settings, "MINERU_REGION_ENABLED", True)
     monkeypatch.setattr(settings, "RECOGNITION_EVAL_ENABLED", True)
     monkeypatch.setattr(settings, "MINERU_TOKEN", "token")
@@ -397,19 +395,20 @@ async def test_new_pdf_freezes_formal_dual_route_even_with_historical_eval_switc
 
     monkeypatch.setattr("app.services.imports.recognition._freeze_binding", _binding_for)
 
-    selection = await freeze_region_selection(
-        db_session, None, version=version, source_edition="student"
-    )
-    assert selection["pipeline_version"] == (version or PIPELINE_REGION)
-    assert selection["recognition_mode"] == MODE_VISION
+    with pytest.raises(BusinessError, match="已退役"):
+        await freeze_region_selection(db_session, None, version=PIPELINE_REGION, source_edition="student")
+
+    selection = await freeze_region_selection(db_session, None, version=None, source_edition="student")
+    assert selection["pipeline_version"] == PIPELINE_MINERU_REGION
+    assert selection["recognition_mode"] == MODE_MINERU
+    assert selection["reuse_extraction_version"] == BLOCK_FIELDS_VERSION
+    assert "extract_binding" not in selection
     assert EVALUATION_FLAG not in selection
-    frozen = selection["recognition_review"]
-    assert frozen["schema"] == "recognition-review-v1"
-    assert frozen["bindings"]["question_extract_text"]["model_name"] == "question_extract_text"
-    assert frozen["bindings"]["question_recognize_independent"]["model_name"] == "question_recognize_independent"
+    assert "recognition_review" not in selection
     assert selection["layout_binding"]["model_name"] == "question_layout"
-    assert frozen["mineru_config"]["config_ref"] == "application_mineru"
+    assert selection["mineru_config"]["config_ref"] == "application_mineru"
     assert selection["source_edition"] == "student"
+
 
 
 @pytest.mark.asyncio
@@ -432,7 +431,8 @@ async def test_new_whole_mineru_pdf_freezes_reuse_route(
     assert selection["pipeline_version"] == PIPELINE_MINERU_REGION
     assert selection["recognition_mode"] == MODE_MINERU
     assert selection["reuse_policy"] == REUSE_POLICY
-    assert selection["reuse_extraction_version"] == REUSE_VERSION
+    assert selection["reuse_extraction_version"] == BLOCK_FIELDS_VERSION
+    assert "extract_binding" not in selection
     assert EVALUATION_FLAG not in selection
     # d7db5fcb 起，复用路线由 recognition.py 的 reuse_enabled 分支跳过双路识别快照。
     assert "recognition_review" not in selection

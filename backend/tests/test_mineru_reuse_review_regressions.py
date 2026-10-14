@@ -9,6 +9,7 @@ import pytest
 from app.models import CandidateStatus
 from app.services.imports.mineru_reuse_content import ReuseUnavailable, extract_content, prepare_layout
 from app.services.imports.recognition import REUSE_POLICY
+from app.services.imports.reuse_versions import BLOCK_FIELDS_VERSION, REUSE_VERSION
 from app.services.questions import regeneration
 from app.services.questions.source_review import content_hash_of
 from app.utils.errors import BusinessError
@@ -47,15 +48,17 @@ def _candidate():
     )
 
 
-def _job():
-    return SimpleNamespace(stage_inputs={"pipeline_version": "mineru-region-v1", "reuse_policy": REUSE_POLICY})
+def _job(version):
+    return SimpleNamespace(stage_inputs={"pipeline_version": "mineru-region-v1", "reuse_policy": REUSE_POLICY,
+                                         "reuse_extraction_version": version})
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("version", [REUSE_VERSION, BLOCK_FIELDS_VERSION])
 @pytest.mark.parametrize("operation", [None, uuid.UUID(int=1)])
-async def test_all_regeneration_entrypoints_reject_known_incomplete_crop(monkeypatch, operation):
+async def test_all_regeneration_entrypoints_reject_known_incomplete_crop(monkeypatch, operation, version):
     candidate = _candidate()
-    db = SimpleNamespace(get=AsyncMock(return_value=_job()))
+    db = SimpleNamespace(get=AsyncMock(return_value=_job(version)))
     monkeypatch.setattr(regeneration, "is_active_candidate", lambda row: True)
     def later_validation(*args):
         pytest.fail("known incomplete crop passed the source guard")
@@ -65,14 +68,31 @@ async def test_all_regeneration_entrypoints_reject_known_incomplete_crop(monkeyp
     assert "regeneration" not in candidate.split_evidence
 
 
-def test_already_queued_repair_cannot_parse_incomplete_crop(monkeypatch):
+@pytest.mark.parametrize("version", [REUSE_VERSION, BLOCK_FIELDS_VERSION])
+def test_already_queued_repair_cannot_parse_incomplete_crop(monkeypatch, version):
     from app.services.imports import mineru_reuse
     candidate = _candidate()
     def forbidden(*args, **kwargs):
         pytest.fail("known incomplete crop reached MinerU")
     monkeypatch.setattr(mineru_reuse, "reparse_content", forbidden)
     with pytest.raises(BusinessError, match="须先退回裁剪"):
-        regeneration.recognize_repair(SimpleNamespace(), _job(), {}, 1, "补全题干", candidate)
+        regeneration.recognize_repair(SimpleNamespace(), _job(version), {}, 1, "补全题干", candidate)
+
+
+def test_historical_mineru_reparse_operation_cannot_switch_to_block_assembly(monkeypatch):
+    """历史 mineru_reparse 操作来自旧单题 MinerU 兜底；v2 组装必须显式拒绝执行它。"""
+    from app.services.imports import mineru_reuse
+    candidate = _candidate()
+    candidate.split_evidence = {
+        "reuse": {"status": "whole_reused"},
+        "regeneration": {"kind": "mineru_reparse", "id": str(uuid.uuid4())},
+    }
+    monkeypatch.setattr(mineru_reuse, "reparse_content",
+                        lambda *args, **kwargs: pytest.fail("v2 组装不得回退单题 MinerU"))
+    with pytest.raises(BusinessError, match="历史 MinerU 重解析操作不能切换为程序组装"):
+        regeneration.recognize_repair(
+            SimpleNamespace(), _job(BLOCK_FIELDS_VERSION), {}, 1, "补全题干", candidate
+        )
 
 
 @pytest.mark.parametrize("invalid", [None, "version", "actor", "content"])

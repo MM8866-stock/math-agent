@@ -341,7 +341,8 @@ def test_recovery_wrong_state_rejected(sessions, tmp_path, monkeypatch, change):
         db.commit()
     with pytest.raises(BusinessError) as error:
         asyncio.run(recover(seeded["job_id"], body))
-    assert error.value.code == ErrorCode.VERSION_CONFLICT
+    # 未知/损坏的复用标记现在由版本解析器显式拒绝（不再静默落入"状态不符"分支）。
+    assert error.value.code in {ErrorCode.VERSION_CONFLICT, ErrorCode.VALIDATION_ERROR}
 
 
 @pytest.mark.parametrize("kind", ["pdf", "layout", "fingerprint"])

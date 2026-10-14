@@ -15,6 +15,7 @@ from app.services.imports.stages.extract import run_extracting_questions
 from app.services.imports.stages.embed import run_embedding
 from app.services.imports.stages.route import run_route
 from app.services.questions import regeneration
+from app.services.questions.visual_reparse import check_snapshot, digest
 from tests.conftest import TestSessionLocal
 from tests.mineru_region_fixtures import ADMIN, _binding
 from tests.test_mineru_reuse_integration import sessions as _reuse_sessions, ready, active
@@ -184,7 +185,7 @@ def test_preview_http_authorization_unavailable_hash_conflict_and_replay(session
 
 @pytest.mark.parametrize('unavailable', ['disabled', 'provider', 'revoked', 'images', 'output', 'attempts', 'missing'])
 def test_preview_and_outbound_reject_unavailable_model_or_budget(sessions, tmp_path, monkeypatch, unavailable):
-    from app.models import ModelProvider, ProcessPolicy, ModelBindingStatus
+    from app.models import ModelProvider, ModelProviderModel, ProcessPolicy, ModelBindingStatus
     from datetime import datetime, timezone
     with sessions() as db:
         job, row, gateway, vision = prepared(db, tmp_path, monkeypatch)
@@ -200,7 +201,15 @@ def test_preview_and_outbound_reject_unavailable_model_or_budget(sessions, tmp_p
         elif unavailable == 'images':
             revision.model_configs = [{**v, 'supports_images': False} for v in revision.model_configs]
         elif unavailable == 'output':
-            revision.model_configs = [{**v, 'max_output_tokens': 1} for v in revision.model_configs]
+            # 输出上限按模型热读取：唯一来源是提供方模型条目；旧绑定/版本里的值不参与决策，
+            # 这里刻意把它设成合法值，确保失败只可能来自热读取的容量。
+            revision.model_configs = [{**v, 'max_output_tokens': 32768} for v in revision.model_configs]
+            runtime = db.scalar(select(ModelProviderModel).where(
+                ModelProviderModel.provider_id == vision.provider_id,
+                ModelProviderModel.model_id == vision.model_name,
+            ))
+            assert runtime is not None
+            runtime.max_output_tokens = 0
         elif unavailable == 'attempts':
             policy = db.scalar(select(ProcessPolicy).where(ProcessPolicy.purpose == VISION_PURPOSE, ProcessPolicy.is_current.is_(True)))
             policy.parameters = {**policy.parameters, 'max_attempts': 2}
@@ -212,6 +221,9 @@ def test_preview_and_outbound_reject_unavailable_model_or_budget(sessions, tmp_p
         p = preview(peer.id)
         assert p['available'] is False and p['reason']
         assert p['configuration_hash'] is None and p['parameters'] is None
+        if unavailable == 'output':
+            # 只有热读取的容量不可用，原因必须指向真实输出上限而不是旧绑定值。
+            assert '最大输出 tokens' in p['reason']
         body = dict(version=peer.version, bundle_hash=peer.split_evidence['bundle_hash'],
                     content_hash=peer.split_evidence['content_hash'], operation_id=str(uuid.uuid4()),
                     configuration_hash='0'*64)
@@ -621,3 +633,90 @@ def test_visual_figure_resource_failure_retains_original_candidate(sessions, tmp
         assert calls == ['vision']
         assert regeneration.run_regeneration(db, row.id, operation)['status'] == 'failed'
         assert calls == ['vision'] and gateway.vision_calls == 0
+
+
+def _vision_snapshot(**overrides):
+    """按产品冻结顺序造一份视觉用途快照：流程参数 + api_path + 热读取的运行期容量。"""
+    from app.schemas.process_policy import parameter_defaults
+    from app.services.settings.model_capabilities import RUNTIME_FIELDS
+
+    policy = parameter_defaults(VISION_PURPOSE)
+    parameters = {
+        **policy,
+        'api_path': '/chat/completions',
+        'context_window': 128000,
+        'max_output_tokens': 4096,
+        'default_thinking_level': None,
+        'thinking_levels': [],
+        'supports_reasoning': True,
+    }
+    assert set(parameters) == set(policy) | {'api_path'} | set(RUNTIME_FIELDS)
+    snapshot = {
+        'binding_id': str(uuid.uuid4()), 'config_version': 3, 'purpose': VISION_PURPOSE,
+        'requested_purpose': VISION_PURPOSE, 'model_name': 'test/question_extract_vision',
+        'supports_images': True, 'shared_from': None,
+        'provider_id': str(uuid.uuid4()), 'provider_version': 1,
+        'process_policy_version': 2, 'request_parameters': parameters,
+    }
+    snapshot.update(overrides)
+    return snapshot
+
+
+def test_snapshot_with_hot_read_capacity_previews_and_keeps_runtime_fields_hashed():
+    """运行期容量/思考参数随快照冻结：合法快照可预览，且仍然参与配置摘要。"""
+    snapshot = _vision_snapshot()
+    before = deepcopy(snapshot)
+    check_snapshot(snapshot)
+    assert snapshot == before  # 校验不改写（也不裁剪）输入快照
+    hash_value = digest(snapshot)
+    assert isinstance(hash_value, str) and len(hash_value) == 64
+    assert digest(snapshot) == hash_value  # 同一份快照哈希稳定
+    # 运行期字段仍在哈希里：容量、思考能力与默认思考级别变化都必须改变摘要。
+    for key, value in (
+        ('max_output_tokens', 8192),
+        ('context_window', 64000),
+        ('supports_reasoning', False),
+        ('default_thinking_level', 'high'),
+        ('thinking_levels', ['low', 'high']),
+    ):
+        changed = _vision_snapshot(
+            request_parameters={**snapshot['request_parameters'], key: value}
+        )
+        check_snapshot(changed)
+        assert digest(changed) != hash_value
+
+
+@pytest.mark.parametrize('broken, message', [
+    ({'extra_field': 1}, '存在未知字段或只读执行约束冲突'),
+    ({'temperature': 0.5}, '存在未知字段或只读执行约束冲突'),
+    ({'max_attempts': 2}, '存在未知字段或只读执行约束冲突'),
+    ({'prompt_version': 'split-v3'}, '存在未知字段或只读执行约束冲突'),
+    ({'timeout_seconds': 1}, '流程参数超出允许范围'),
+    ({'max_input_chars': None}, '流程参数超出允许范围'),
+])
+def test_snapshot_still_rejects_unknown_fields_and_readonly_constraints(broken, message):
+    """排除运行期字段不等于放宽流程参数校验：未知字段、只读约束与越界仍然拒绝。"""
+    from app.utils.errors import BusinessError
+
+    snapshot = _vision_snapshot()
+    snapshot['request_parameters'] = {**snapshot['request_parameters'], **broken}
+    with pytest.raises(BusinessError) as error:
+        check_snapshot(snapshot)
+    assert message in error.value.message
+
+
+def test_snapshot_still_rejects_incomplete_policy_or_model_boundary():
+    """流程参数缺失、图片能力或用途/版本不完整时仍然不可预览。"""
+    from app.utils.errors import BusinessError
+
+    parameters = dict(_vision_snapshot()['request_parameters'])
+    del parameters['timeout_seconds']
+    incomplete = _vision_snapshot(request_parameters=parameters)
+    with pytest.raises(BusinessError, match='视觉用途流程参数不完整'):
+        check_snapshot(incomplete)
+    with pytest.raises(BusinessError, match='视觉用途必须明确支持图片'):
+        check_snapshot(_vision_snapshot(supports_images=False))
+    with pytest.raises(BusinessError, match='视觉用途流程快照不完整'):
+        check_snapshot(_vision_snapshot(requested_purpose='question_extract_text'))
+    with pytest.raises(BusinessError, match='视觉用途流程快照不完整'):
+        check_snapshot(_vision_snapshot(process_policy_version=None))

@@ -682,8 +682,12 @@ def build_visual_request(bundle: dict, images: list[bytes]) -> list[dict]:
     return [{"role": "user", "content": content}]
 
 
-def validate_visual_result(bundle: dict, raw: object, *, source_order: int, source_edition: str | None = None) -> dict:
-    """校验模型逐题识别结果并补齐来源引用，字段不合法时抛可重试错误。"""
+def validate_visual_result(bundle: dict, raw: object, *, source_order: int, source_edition: str | None = None, preserve_source_text: bool = False) -> dict:
+    """共享结构/来源校验；程序组装可保留已取得原文，不做模型结果的简答改写。"""
+    if preserve_source_text:
+        from app.services.imports.reuse_versions import BLOCK_FIELDS_VERSION
+        if bundle.get("block_role_version") != BLOCK_FIELDS_VERSION or not isinstance(raw, dict) or (raw.get("assembly") or {}).get("version") != BLOCK_FIELDS_VERSION:
+            raise ImportStageError("QUESTION_EXTRACT_INVALID", "程序组装来源版本无效", retryable=False)
     if not isinstance(raw, dict):
         raise ImportStageError("QUESTION_EXTRACT_INVALID", "题目识别结果无效", retryable=True)
     if raw.get("question_key") not in (None, bundle.get("question_key")):
@@ -698,11 +702,11 @@ def validate_visual_result(bundle: dict, raw: object, *, source_order: int, sour
     formulas = _strict_formulas(raw.get("formulas", []))
     answer = _strict_text(raw, "answer")
     solution = _strict_text(raw, "solution")
-    if absent_source(bundle.get("answer_state")):
+    if not preserve_source_text and absent_source(bundle.get("answer_state")):
         answer = ""
     part_ids = [part["part_id"] for part in bundle["parts"]]
     source_refs = _strict_source_refs(raw.get("source_refs"), set(part_ids))
-    if absent_source(bundle.get("solution_state")) and not _solution_from_confirmed_answer(bundle, source_refs):
+    if not preserve_source_text and absent_source(bundle.get("solution_state")) and not _solution_from_confirmed_answer(bundle, source_refs):
         solution = ""
     figure_refs, missing_asset = _strict_figure_refs(
         raw.get("figure_refs", []),
@@ -710,9 +714,19 @@ def validate_visual_result(bundle: dict, raw: object, *, source_order: int, sour
         set(part_ids),
         source_refs,
         option_labels={option["label"] for option in options},
+        preserve_declared_roles=preserve_source_text,
     )
-    answer, solution = _concise_answer(answer, solution, figure_refs, bundle, stem)
+    if not preserve_source_text:
+        answer, solution = _concise_answer(answer, solution, figure_refs, bundle, stem)
     problems = _strict_problems(raw.get("problems", []))
+    source_states = {field: bundle.get(f"{field}_state") for field in ("answer", "solution")}
+    if preserve_source_text:
+        from app.services.imports.block_field_assembly import assembled_source_states
+        source_states = assembled_source_states(bundle, raw.get("assembly"), source_refs)
+    if preserve_source_text:
+        for field, value in (("answer", answer), ("solution", solution)):
+            if value.strip() and absent_source(source_states[field]):
+                problems.append(f"{field}_source_state_conflict")
     if missing_asset and "figure_asset_missing" not in problems:
         problems.append("figure_asset_missing")
     # 空文本选项必须绑定有效图（有产物且标签匹配）；未绑定的保持可见并明确待人工处理。
@@ -730,7 +744,7 @@ def validate_visual_result(bundle: dict, raw: object, *, source_order: int, sour
         if code not in problems:
             problems.append(code)
     if source_edition == "annotated":
-        for field, state in (("answer", bundle.get("answer_state")), ("solution", bundle.get("solution_state"))):
+        for field, state in source_states.items():
             if state not in {"selected", "not_selected"}:
                 continue
             value = answer if field == "answer" else solution
@@ -770,8 +784,8 @@ def validate_visual_result(bundle: dict, raw: object, *, source_order: int, sour
             "image_artifact_ids": list(bundle.get("image_artifact_ids") or []),
             "image_sha256": [part.get("image_sha256") for part in bundle["parts"]],
         },
-        "answer_state": bundle.get("answer_state"),
-        "solution_state": bundle.get("solution_state"),
+        "answer_state": source_states["answer"],
+        "solution_state": source_states["solution"],
     }
 
 
@@ -1385,6 +1399,7 @@ def _split_evidence(job, result: dict, figures: list[dict[str, str]], *, candida
     layout = (job.stage_inputs or {}).get("layout_config") if isinstance(job.stage_inputs, dict) else {}
     binding = binding if isinstance(binding, dict) else {}
     layout = layout if isinstance(layout, dict) else {}
+    assembly = result.get("assembly")
     return {
         "pipeline_version": PIPELINE_MINERU_REGION,
         "review_policy": "two-human-gates-v1",
@@ -1401,7 +1416,8 @@ def _split_evidence(job, result: dict, figures: list[dict[str, str]], *, candida
         "solution_state": result.get("solution_state"),
         "problems": result["problems"],
         **({"reuse": result["reuse"], "requires_human_review": True} if "reuse" in result else {}),
-        "model": {
+        **({"assembly": assembly, "extraction_method": "deterministic_block_roles"} if assembly else {}),
+        "model": {"kind": "program", "name": "deterministic_block_roles", "version": assembly["version"]} if assembly else {
             "binding_id": binding.get("binding_id"),
             "config_version": binding.get("config_version"),
             "prompt_version": layout.get("extract_prompt_version"),
@@ -1518,6 +1534,8 @@ def _strict_figure_refs(
     part_ids: set[str],
     source_refs: dict | None = None,
     option_labels: set[str] | None = None,
+    *,
+    preserve_declared_roles: bool = False,
 ) -> tuple[list[dict], bool]:
     if not isinstance(value, list):
         raise ImportStageError("QUESTION_EXTRACT_INVALID", "题目配图引用无效", retryable=True)
@@ -1533,7 +1551,7 @@ def _strict_figure_refs(
         if item.get("source_part_id") != asset.get("source_part_id") or item.get("source_part_id") not in part_ids:
             raise ImportStageError("QUESTION_EXTRACT_INVALID", "题目配图引用无效", retryable=True)
         declared = item.get("role")
-        role = _resolve_figure_role(item["source_part_id"], declared, parts, source_refs)
+        role = declared if preserve_declared_roles and declared in {"stem", "solution"} else _resolve_figure_role(item["source_part_id"], declared, parts, source_refs)
         option_label = item.get("option_label")
         if option_label is not None:
             # 选项关联只属于本题 stem 图，且必须指向实际存在的选项标签。

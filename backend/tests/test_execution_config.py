@@ -27,6 +27,7 @@ from app.services.imports.execution_config import (
     reprocess_preview,
 )
 from app.services.imports.recognition import freeze_region_selection
+from app.services.imports.reuse_versions import REUSE_VERSION
 from app.utils.errors import BusinessError
 from tests.conftest import USER_ID
 
@@ -278,15 +279,18 @@ async def test_upload_then_explicit_reprocess_preserves_full_config(
     )
     assert child.status_code == 202, child.text
     recorded = await db_session.get(ImportJob, uuid.UUID(child.json()["id"]))
+    assert "extract_binding" not in original  # 新策略不冻结未使用的文本绑定
     for key in (
         "layout_binding",
-        "extract_binding",
+        "reuse_policy",
+        "reuse_extraction_version",
         "review_policy_snapshot",
         "mineru_config",
         "embedding_binding_snapshot",
         "layout_config",
     ):
         assert recorded.stage_inputs[key] == original[key]
+    assert "extract_binding" not in recorded.stage_inputs
     assert recorded.stage_inputs["configuration_mode"] == "inherit"
     assert dispatched == [str(job.id), str(recorded.id)]
     assert recorded.stage_states == {}  # New task, never refunds parent counters.
@@ -399,11 +403,13 @@ async def test_preview_rejects_nested_missing_config_and_unavailable_ocr(
     for key, value in (
         ("layout_config", {}),
         ("layout_binding", {}),
-        ("extract_binding", {}),
         ("mineru_config", {}),
         ("review_policy_snapshot", {}),
     ):
         assert execution_summary({**original, key: value})["complete"] is False
+    # 历史 confirmed-spans-v1 仍要求冻结文本绑定；新组装版本不再冻结它。
+    assert "extract_binding" not in original
+    assert execution_summary({**original, "reuse_extraction_version": REUSE_VERSION})["complete"] is False
     broken_ocr = {**original["mineru_config"], "max_submits": 0}
     assert (
         execution_summary({**original, "mineru_config": broken_ocr})["complete"]

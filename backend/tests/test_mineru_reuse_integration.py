@@ -14,6 +14,7 @@ from app.models import CandidateStatus, ImportJob, ImportJobStatus, ModelBinding
 from app.pipeline.mineru_client import MinerUResult
 from app.services.imports import mineru_reuse as reuse
 from app.services.imports.recognition import REUSE_POLICY, REUSE_VERSION, freeze_region_selection
+from app.services.imports.reuse_versions import BLOCK_FIELDS_VERSION
 from app.services.imports.region_review import region_detail, confirm_regions, reopen_regions
 from app.services.imports.stages.extract import run_extracting_questions
 from app.services.imports.stages.layout import run_locating_questions
@@ -271,7 +272,8 @@ def test_explicit_reparse_request_id_outbox_and_new_pending_candidate(sessions, 
         assert len(deliveries) == 1
 
 
-def test_new_freeze_needs_only_layout_and_text_bindings(sessions, tmp_path, monkeypatch):
+def test_new_freeze_needs_only_layout_binding_and_block_fields_version(sessions, tmp_path, monkeypatch):
+    """新建 MinerU v4 任务不再冻结未使用的文本绑定，直接冻结按块角色组装版本。"""
     with sessions() as session:
         job, _, _, _ = ready(session, tmp_path, monkeypatch)
         monkeypatch.setattr(settings, "MINERU_REGION_ENABLED", True)
@@ -281,7 +283,8 @@ def test_new_freeze_needs_only_layout_and_text_bindings(sessions, tmp_path, monk
                 return await freeze_region_selection(db, "mineru_llm", version="mineru-region-v1", source_edition="student")
         selection = asyncio.run(freeze())
         assert selection["reuse_policy"] == REUSE_POLICY
-        assert selection["extract_binding"]["purpose"] == "question_extract_text"
+        assert selection["reuse_extraction_version"] == BLOCK_FIELDS_VERSION
+        assert "extract_binding" not in selection
         assert "recognition_review" not in selection
 
 def test_fallback_cannot_silently_drop_unavailable_figures(sessions, tmp_path, monkeypatch):

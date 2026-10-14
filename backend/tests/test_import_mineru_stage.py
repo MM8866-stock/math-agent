@@ -24,6 +24,7 @@ from app.models import (
     ImportJobType,
     ModelBinding,
     ModelBindingStatus,
+    ModelProviderModel,
     Paper,
     ProcessingArtifact,
 )
@@ -37,6 +38,7 @@ from app.services.imports.mineru_snapshot import (
 )
 from app.services.imports.recognition import PIPELINE_MINERU_REGION
 from app.services.imports.reprocessing import create_reprocess_job, reprocess_plan
+from app.services.imports.reuse_versions import BLOCK_FIELDS_VERSION
 from app.services.imports.stages.mineru import (
     _select_content_list,
     _Attempt,
@@ -1174,7 +1176,7 @@ async def test_reprocess_incomplete_legacy_requires_explicit_current(
 async def test_explicit_reprocess_freezes_new_config_without_changing_parent(
     active_embedding_binding, monkeypatch
 ):
-    """确认显式重跑冻结新的 MinerU 配置与提取绑定，且不改动父任务快照。"""
+    """确认显式重跑冻结新的 MinerU 配置与定位绑定，且不改动父任务快照。"""
     from cryptography.fernet import Fernet
     from app.services.secrets import encrypt_secret
     monkeypatch.setattr(settings, "MODEL_SECRET_ENCRYPTION_KEY", Fernet.generate_key().decode())
@@ -1185,6 +1187,15 @@ async def test_explicit_reprocess_freezes_new_config_without_changing_parent(
         revision = await session.get(ModelProviderRevision, embedding.provider_revision_id)
         revision.api_key_ciphertext = encrypt_secret("offline-placeholder")
         revision.model_configs = [{"id": "vision-current", "supports_images": True, "supports_chat": True, "max_output_tokens": 32768}]
+        session.add(
+            ModelProviderModel(
+                provider_id=embedding.provider_id,
+                model_id="vision-current",
+                display_name="vision-current",
+                supports_images=True,
+                max_output_tokens=32768,
+            )
+        )
         session.add(
             ModelBinding(
                 purpose="question_split",
@@ -1216,7 +1227,7 @@ async def test_explicit_reprocess_freezes_new_config_without_changing_parent(
         )
         await session.refresh(child)
         child_config = child.stage_inputs["mineru_config"]
-        child_binding = child.stage_inputs["extract_binding"]
+        child_layout = child.stage_inputs["layout_binding"]
     async with TestSessionLocal() as session:
         parent = await session.get(ImportJob, parent_id)
         assert parent.stage_inputs == parent_inputs
@@ -1225,7 +1236,10 @@ async def test_explicit_reprocess_freezes_new_config_without_changing_parent(
         assert child_config["max_polls"] == 8
         assert child_config["request_parameters"]["model_version"] == "vlm-current"
         assert child_config != parent.stage_inputs["mineru_config"]
-        assert child_binding["model_name"] == "vision-current"
+        # 按块角色组装版本不再冻结未使用的文本绑定：显式重跑冻结本次定位绑定与组装版本。
+        assert "extract_binding" not in child.stage_inputs
+        assert child.stage_inputs["reuse_extraction_version"] == BLOCK_FIELDS_VERSION
+        assert child_layout["model_name"] == "vision-current"
         assert parent.stage_inputs["extract_binding"]["binding_id"] == "parent-extract"
 
 

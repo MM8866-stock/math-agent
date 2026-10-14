@@ -466,10 +466,13 @@ def recognize_repair(db, job, bundle, order, advice, candidate, *, extractor=Non
         from app.services.questions.visual_reparse import recognize
         return recognize(db, job, bundle, order, advice, candidate, extractor=extractor)
     instruction = repair_instruction(candidate, advice)
-    from app.services.imports.recognition import reuse_enabled, REUSE_VERSION
+    from app.services.imports.reuse_versions import BLOCK_FIELDS_VERSION, reuse_enabled, reuse_extraction_version
     if reuse_enabled(job.stage_inputs):
         _assert_reparseable_source(candidate)
-        from app.services.imports.mineru_reuse import reparse_content, structure
+        from app.services.imports.mineru_reuse import _read_layout, assembled_reuse_evidence, reparse_content, structure
+        from app.services.imports.mineru_reuse_content import extract_content
+        from app.services.imports.mineru_reuse_labels import require_bundle_roles
+        version = reuse_extraction_version(job.stage_inputs)
         request = (candidate.split_evidence or {}).get("regeneration") or {}
 
         def gate():
@@ -481,11 +484,23 @@ def recognize_repair(db, job, bundle, order, advice, candidate, *, extractor=Non
             _assert_current(db, locked_candidate, locked_job, paper, request)
             db.rollback()
 
-        content = reparse_content(db, job, bundle, gate=gate)
+        if version == BLOCK_FIELDS_VERSION:
+            if request.get("kind") == "mineru_reparse":
+                raise BusinessError(ErrorCode.VALIDATION_ERROR, "历史 MinerU 重解析操作不能切换为程序组装")
+            prepared = _read_layout(db, job)
+            index = extract._bundle_index(db, job.stage_outputs["regions"])
+            bundles = [extract._load_confirmed_bundle(db, job, key, digest) for key, digest, _ in index]
+            content = extract_content(bundle, prepared, other_bundles=bundles,
+                                      block_roles=require_bundle_roles(bundle, prepared["label_context"]))
+        else:
+            content = reparse_content(db, job, bundle, gate=gate)
         gate()
-        result = structure(db, job, bundle, content, order, extractor=extractor, advice=advice)
+        result = structure(db, job, bundle, content, order, extractor=extractor, advice=advice, extraction_version=version)
         gate()
-        result["reuse"] = {"status": "reparse_completed", "reason": "人工仅重解析本题", "extraction_version": REUSE_VERSION}
+        if version == BLOCK_FIELDS_VERSION:
+            result["reuse"] = assembled_reuse_evidence(content, result, reason="按有效块角色重新组装；审核建议需人工核对")
+        else:
+            result["reuse"] = {"status": "reparse_completed", "reason": "人工仅重解析本题", "extraction_version": version}
         return result
     if "recognition_review" in (job.stage_inputs or {}):
         from app.services.imports import recognition_execution as recognition

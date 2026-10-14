@@ -1,0 +1,398 @@
+"""按有效块角色确定性组装题目字段：纯对象回归，不出站、不连库。
+
+合同来源 docs/delivery/specs/2026-10-14-按块角色组装题目字段.md：
+只移动已确认原文片段，不调用模型、不解题、不推断缺失内容；无法可靠分类时
+必须保留可读原文并留下 problems，不得静默漏文或串字段。
+"""
+import json
+
+import fitz
+import pytest
+
+from app.services.imports.block_field_assembly import assemble_fields
+from app.services.imports.mineru_reuse_content import ReuseUnavailable, extract_content, prepare_layout
+from app.services.imports.mineru_reuse_labels import validate_block_roles
+from app.services.imports.reuse_versions import (
+    BLOCK_FIELDS_VERSION,
+    REUSE_POLICY,
+    REUSE_VERSION,
+    block_fields_enabled,
+    reuse_enabled,
+    reuse_extraction_version,
+)
+from app.services.imports.stages.extract import validate_visual_result
+from app.utils.errors import BusinessError
+
+
+def span(start, end, *, atom, kind="text", figure_id=None, latex=None, rect=(0, 0, 10, 10)):
+    row = {"source_atom": atom, "source_locator": f"pdf_info[0].para_blocks[0].spans[{atom}]",
+           "type": kind, "rect": list(rect), "start": start, "end": end, "figure_id": figure_id}
+    if latex is not None:
+        row["latex"] = latex
+    return row
+
+
+def block(part_id, block_id, role, markdown, *, page_no=1, part_role="question", spans=None):
+    return {"part_id": part_id, "block_id": block_id, "role": role, "owner_type": "question",
+            "owner_key": "q1", "page_no": page_no, "part_role": part_role, "markdown": markdown,
+            "spans": spans if spans is not None else [span(0, len(markdown), atom=f"{block_id}:0")]}
+
+
+def asset(figure_id, part_id, *, block_ids=(), rect=(0, 0, 10, 10), path="/api/v1/figures/verified.png"):
+    return {"figure_id": figure_id, "source_part_id": part_id, "block_ids": list(block_ids),
+            "rect": list(rect), "path": path, "artifact_id": f"artifact-{figure_id}", "sha256": "f" * 64}
+
+
+def bundle(*part_ids, roles=(), figures=(), block_roles=()):
+    return {"question_key": "q1", "block_role_version": BLOCK_FIELDS_VERSION, "bundle_hash": "bundle-hash",
+            "parts": [{"part_id": pid, "role": dict(roles).get(pid, "question"), "page_no": 1,
+                       "rect": [0, 0, 100, 100], "block_ids": []} for pid in part_ids],
+            "figure_assets": list(figures), "block_roles": list(block_roles)}
+
+
+def content(blocks, *, issues=None):
+    return {"blocks": blocks, "parts": [], "source_atoms": [], "issues": list(issues or [])}
+
+
+def test_stem_keeps_question_and_shared_material_only():
+    blocks = [
+        block("p1", "b1", "question_start", "1. 已知集合 $A$"),
+        block("p1", "b2", "material", "材料：$x>0$"),
+        block("p2", "b3", "subquestion", "（1）求 $A\\cup B$"),
+        block("p2", "b4", "option", "A. 甲"),
+        block("p3", "b5", "answer", "42"),
+        block("p3", "b6", "solution", "因为 $x>0$"),
+    ]
+    out = assemble_fields(bundle("p1", "p2", "p3"), content(blocks))
+    assert out["stem_markdown"] == "1. 已知集合 $A$\n材料：$x>0$\n（1）求 $A\\cup B$"
+    assert out["options"] == [{"label": "A", "text": "甲"}]
+    assert out["answer"] == "42" and out["solution"] == "因为 $x>0$"
+    assert out["source_refs"]["stem_markdown"] == ["p1", "p2"]
+    assert out["problems"] == []
+    assert out["assembly"]["model_calls"] == 0
+    assert out["assembly"]["version"] == BLOCK_FIELDS_VERSION
+
+
+def test_options_span_blocks_lines_pages_and_continuations():
+    blocks = [
+        block("p0", "b0", "question_start", "1. 选择"),
+        block("p1", "b1", "option", "A. 甲 B. 乙\nC. 丙"),
+        block("p2", "b2", "option", "续文\nD. 丁\n戊", page_no=2),
+    ]
+    out = assemble_fields(bundle("p0", "p1", "p2"), content(blocks))
+    assert [(o["label"], o["text"]) for o in out["options"]] == [
+        ("A", "甲"), ("B", "乙"), ("C", "丙\n续文"), ("D", "丁\n戊")]
+    assert out["source_refs"]["options"] == ["p1", "p2"]
+    assert out["problems"] == []
+    labels = [m for m in out["assembly"]["field_sources"] if m.get("is_label")]
+    assert [m["option_label"] for m in labels] == ["A", "B", "C", "D"]
+
+
+def test_option_label_forms_are_recognized():
+    blocks = [
+        block("p0", "b0", "question_start", "1. 选择"),
+        block("p1", "b1", "option", "（A）甲\nB、乙\nC：丙\nD）丁"),
+    ]
+    out = assemble_fields(bundle("p0", "p1"), content(blocks))
+    assert [(o["label"], o["text"]) for o in out["options"]] == [
+        ("A", "甲"), ("B", "乙"), ("C", "丙"), ("D", "丁")]
+    assert out["problems"] == []
+
+
+def test_math_and_table_letters_never_open_a_choice():
+    table = "<table><tr><td>C</td><td>1</td></tr></table>"
+    blocks = [
+        block("p1", "b1", "question_start", "1. 已知 $A\\cup B$ 与 $\\mathrm{D}$ 的关系"),
+        block("p1", "b2", "subquestion", "（A）子问（B）另一子问"),
+        block("p1", "b3", "option", f"A. 集合 $A\\cup B$ 的元素\nB. 见下表\n{table}\nD. 以上都不对"),
+    ]
+    out = assemble_fields(bundle("p1"), content(blocks))
+    assert [o["label"] for o in out["options"]] == ["A", "B", "D"]
+    assert out["options"][0]["text"] == "集合 $A\\cup B$ 的元素"
+    assert table in out["options"][1]["text"]
+    # 表格里的 C 不是选项；缺 C 只标记待审，不凭空补一个选项。
+    assert "option_labels_incomplete" in out["problems"]
+    assert "C" not in [o["label"] for o in out["options"]]
+
+
+def test_explicit_answer_and_solution_boundaries_split_confirmed_source():
+    blocks = [
+        block("p1", "b1", "question_body", "1. 求值\n【答案】42\n【解析】由题意可得 $x=1$"),
+        block("p2", "b2", "answer", "另一段\n【解答】因为 $x>0$"),
+    ]
+    out = assemble_fields(bundle("p1", "p2"), content(blocks))
+    assert out["stem_markdown"] == "1. 求值"
+    assert [line.strip() for line in out["answer"].splitlines() if line.strip()] == ["42", "另一段"]
+    assert out["solution"] == "由题意可得 $x=1$\n因为 $x>0$"
+    assert out["source_refs"]["answer"] == ["p1", "p2"]
+
+
+def test_student_edition_hides_answers_without_inventing_them():
+    blocks = [
+        block("p1", "b1", "question_start", "1. 求值"),
+        block("p2", "b2", "answer", "42"),
+        block("p2", "b3", "solution", "因为 $x>0$"),
+    ]
+    figures = [asset("f1", "p2", block_ids=("b3",), rect=(0, 0, 10, 10))]
+    student = assemble_fields(bundle("p1", "p2", roles=(("p2", "answer"),), figures=figures),
+                              content(blocks), source_edition="student")
+    assert student["answer"] == "" and student["solution"] == ""
+    assert student["figure_refs"] == []
+    assert student["stem_markdown"] == "1. 求值"
+    annotated = assemble_fields(bundle("p1", "p2", roles=(("p2", "answer"),), figures=figures),
+                                content(blocks), source_edition="annotated")
+    assert annotated["answer"] == "42" and annotated["solution"] == "因为 $x>0$"
+
+
+def test_unresolved_role_and_options_stay_readable_with_problems():
+    blocks = [
+        block("p1", "b1", "question_start", "1. 求值"),
+        block("p1", "b2", "unknown_role", "未归类原文"),
+        block("p1", "b3", "option", "（图）见下"),
+    ]
+    out = assemble_fields(bundle("p1"), content(blocks))
+    assert out["stem_markdown"] == "1. 求值"
+    assert "block_role_unresolved" in out["problems"]
+    assert "option_labels_unresolved" in out["problems"]
+    readable = {row["block_id"]: row["markdown"] for row in out["assembly"]["unassigned_content"]}
+    assert readable == {"b2": "未归类原文", "b3": "（图）见下"}
+    assert "未归类原文" in out["assembly"]["review_note"]
+    assert out["options"] == []
+
+
+def test_missing_stem_is_visible_not_fabricated():
+    blocks = [block("p1", "b1", "option", "A. 甲")]
+    out = assemble_fields(bundle("p1"), content(blocks))
+    assert out["stem_markdown"] == "（题干未识别）"
+    assert "missing_stem" in out["problems"]
+    assert out["options"] == [{"label": "A", "text": "甲"}]
+
+
+def test_content_issues_surface_as_problems():
+    blocks = [block("p1", "b1", "question_body", "1. 求值")]
+    issues = [{"code": "REUSE_CROP_CUT", "message": "确认范围切断了源内容", "recrop": True},
+              {"code": "REUSE_CONTENT_MISSING", "message": "确认块缺少原始内容", "recrop": False}]
+    out = assemble_fields(bundle("p1"), content(blocks, issues=issues))
+    assert "source_crop_incomplete" in out["problems"]
+    assert "source_content_unavailable" in out["problems"]
+    assert out["assembly"]["issues"] == issues
+
+
+def test_pure_image_option_binds_by_source_identity():
+    markdown = "![f1](/api/v1/figures/verified.png)"
+    blocks = [
+        block("p1", "b1", "question_start", "1. 看图选择"),
+        block("p1", "b2", "option", "A. ", spans=[span(0, 3, atom="b2:0", rect=(10, 10, 30, 20))]),
+        block("p1", "b3", "figure", markdown,
+              spans=[span(0, len(markdown), atom="b3:0", figure_id="f1", rect=(12, 25, 60, 60))]),
+    ]
+    figures = [asset("f1", "p1", block_ids=("b3",), rect=(12, 25, 60, 60))]
+    out = assemble_fields(bundle("p1", figures=figures), content(blocks))
+    assert out["options"] == [{"label": "A", "text": ""}]
+    assert out["figure_refs"] == [{"figure_id": "f1", "source_part_id": "p1", "role": "stem", "option_label": "A"}]
+    assert "missing_stem" not in out["problems"]
+    assert out["stem_markdown"] == "1. 看图选择"
+    assert out["problems"] == []
+
+
+def test_figure_binding_follows_source_not_asset_order():
+    image = "![{0}](/api/v1/figures/{0}.png)"
+    blocks = [
+        block("p1", "b1", "question_start", "1. 题干"),
+        block("p1", "b2", "figure", image.format("f0"),
+              spans=[span(0, len(image.format("f0")), atom="b2:0", figure_id="f0", rect=(20, 60, 60, 90))]),
+        block("p1", "b3", "option", "A. 甲"),
+        block("p1", "b4", "option", "B. ", spans=[span(0, 3, atom="b4:0", rect=(10, 200, 30, 220))]),
+        block("p1", "b5", "figure", image.format("f1"),
+              spans=[span(0, len(image.format("f1")), atom="b5:0", figure_id="f1", rect=(12, 225, 60, 260))]),
+    ]
+    figures = [asset("f1", "p1", block_ids=("b5",), rect=(12, 225, 60, 260)),
+               asset("f0", "p1", block_ids=("b2",), rect=(20, 60, 60, 90))]
+    out = assemble_fields(bundle("p1", figures=figures), content(blocks))
+    assert [(ref["figure_id"], ref["role"], ref.get("option_label")) for ref in out["figure_refs"]] == [
+        ("f1", "stem", "B"), ("f0", "stem", None)]
+    assert [o["text"] for o in out["options"]] == ["甲", ""]
+    assert out["problems"] == []
+
+
+def test_unbound_figure_is_reported_not_silently_dropped():
+    markdown = "![f9](/api/v1/figures/f9.png)"
+    blocks = [
+        block("p1", "b1", "question_start", "1. 题干"),
+        block("p1", "b2", "figure", markdown,
+              spans=[span(0, len(markdown), atom="b2:0", figure_id="f9", rect=(20, 60, 60, 90))]),
+    ]
+    figures = [asset("f9", "p1", block_ids=("b2",), rect=(20, 60, 60, 90))]
+    roles = [{"part_id": "p1", "block_id": "b2", "owner_type": "question", "owner_key": "q1",
+              "role": "question_body"}]
+    out = assemble_fields(bundle("p1", figures=figures, block_roles=roles), content(blocks))
+    # 题干角色已确认到块级，但字段归属未唯一确定：图仍交付并标记待审。
+    assert [ref["figure_id"] for ref in out["figure_refs"]] == ["f9"]
+    assert out["assembly"]["unassigned_figures"] == []
+
+
+def test_formula_and_table_source_is_preserved_verbatim():
+    equation = "$x_{1} \\leq y$"
+    table = "<table><tr><td>1</td><td>2</td></tr></table>"
+    markdown = f"计算 {equation} 与 {equation}\n{table}\n重复 重复"
+    first = markdown.index(equation)
+    second = markdown.index(equation, first + 1)
+    table_at = markdown.index(table)
+    spans = [
+        span(0, first, atom="b1:0"),
+        span(first, first + len(equation), atom="b1:1", kind="inline_equation", latex="x_{1} \\leq y"),
+        span(first + len(equation), second, atom="b1:2"),
+        span(second, second + len(equation), atom="b1:3", kind="inline_equation", latex="x_{1} \\leq y"),
+        span(table_at, table_at + len(table), atom="b1:4", kind="table"),
+    ]
+    out = assemble_fields(bundle("p1"), content([block("p1", "b1", "question_body", markdown, spans=spans)]))
+    assert out["stem_markdown"] == markdown
+    assert out["formulas"] == ["x_{1} \\leq y", "x_{1} \\leq y"]
+    assert out["source_refs"]["formulas"] == ["p1"]
+    assert table in out["stem_markdown"]
+
+
+def test_assembly_evidence_maps_every_field_to_its_source():
+    blocks = [
+        block("p1", "b1", "question_start", "1. 求值"),
+        block("p2", "b2", "option", "A. 甲"),
+        block("p3", "b3", "answer", "42"),
+    ]
+    out = assemble_fields(bundle("p1", "p2", "p3"), content(blocks))
+    pairs = {(m["field"], m["option_label"]) for m in out["assembly"]["field_sources"]}
+    assert ("stem_markdown", None) in pairs and ("options", "A") in pairs and ("answer", None) in pairs
+    assert all(m["part_id"] and m["block_id"] for m in out["assembly"]["field_sources"])
+    assert out["assembly"]["unassigned_content"] == []
+
+
+def test_reuse_extraction_version_is_explicit_and_never_silently_upgraded():
+    base = {"pipeline_version": "mineru-region-v1", "reuse_policy": REUSE_POLICY}
+    assert reuse_extraction_version({**base, "reuse_extraction_version": REUSE_VERSION}) == REUSE_VERSION
+    assert reuse_extraction_version({**base, "reuse_extraction_version": BLOCK_FIELDS_VERSION}) == BLOCK_FIELDS_VERSION
+    assert block_fields_enabled({**base, "reuse_extraction_version": BLOCK_FIELDS_VERSION}) is True
+    assert reuse_enabled({**base, "reuse_extraction_version": REUSE_VERSION}) is True
+    assert reuse_extraction_version({"pipeline_version": "mineru-region-v1"}) is None
+    assert reuse_enabled({}) is False
+    for broken in ({**base},
+                   {**base, "reuse_extraction_version": "confirmed-block-fields-v3"},
+                   {**base, "reuse_extraction_version": REUSE_VERSION, "pipeline_version": "region-v1"},
+                   {**base, "reuse_extraction_version": None, "reuse_policy": "whole-mineru-reuse-v2"}):
+        with pytest.raises(BusinessError):
+            reuse_extraction_version(broken)
+
+
+def test_validate_block_roles_requires_exact_confirmed_coverage():
+    parts = [{"part_id": "p1", "block_ids": ["b1", "b2"]}, {"part_id": "p2", "block_ids": ["b3"]}]
+    good = [{"part_id": "p1", "block_id": "b1", "owner_type": "question", "owner_key": "q1", "role": "option"},
+            {"part_id": "p1", "block_id": "b2", "owner_type": "question", "owner_key": "q1", "role": "question_body"},
+            {"part_id": "p2", "block_id": "b3", "owner_type": "question", "owner_key": "q1", "role": "answer"}]
+    assert [row["block_id"] for row in validate_block_roles(list(reversed(good)), parts)] == ["b1", "b2", "b3"]
+    broken = [
+        [row for row in good if row["block_id"] != "b3"],  # 覆盖不全
+        good + [good[0]],  # 重复身份
+        [{**good[0], "role": "not_a_role"}, *good[1:]],
+        [{**good[0], "part_id": "p9"}, *good[1:]],
+        [{**good[0], "owner_key": None}, *good[1:]],
+        [{**good[0], "owner_type": "layout"}, *good[1:]],
+    ]
+    for rows in broken:
+        with pytest.raises(BusinessError):
+            validate_block_roles(rows, parts)
+
+
+def test_validate_visual_result_preserves_source_text_only_for_block_fields():
+    raw = {"question_key": "q1", "stem_markdown": "1. 求值", "options": [], "answer": "42",
+           "solution": "因为 $x>0$", "formulas": [], "figure_refs": [],
+           "source_refs": {"stem_markdown": ["p1"], "answer": ["p2"], "solution": ["p2"]},
+           "problems": [], "assembly": {"version": BLOCK_FIELDS_VERSION}}
+    target = bundle("p1", "p2")
+    target["parts"][1]["role"] = "answer"
+    target["answer_state"] = "source_absent"
+    target["solution_state"] = "source_absent"
+    result = validate_visual_result(target, raw, source_order=1, source_edition="annotated",
+                                    preserve_source_text=True)
+    assert result["answer"] == "42" and result["solution"] == "因为 $x>0$"
+    assert "answer_source_state_conflict" in result["problems"]
+    assert "solution_source_state_conflict" in result["problems"]
+    # 历史路线仍按原语义丢弃无来源声明的答案/解析。
+    legacy = {**target, "block_role_version": REUSE_VERSION}
+    legacy_raw = {**raw, "assembly": {"version": REUSE_VERSION}}
+    cleared = validate_visual_result(legacy, legacy_raw, source_order=1, source_edition="annotated")
+    assert cleared["answer"] == "" and cleared["solution"] == ""
+    # 组装证据版本必须与确认材料版本一致，不能拿旧材料伪装新组装。
+    with pytest.raises(Exception):
+        validate_visual_result(legacy, raw, source_order=1, preserve_source_text=True)
+
+
+def para(lines):
+    boxes = [box for line in lines for box, _text, _kind in line]
+    bbox = [min(b[0] for b in boxes), min(b[1] for b in boxes),
+            max(b[2] for b in boxes), max(b[3] for b in boxes)]
+    return {"type": "text", "bbox": bbox,
+            "lines": [{"spans": [{"bbox": box, "content": text, "type": kind} for box, text, kind in line]}
+                      for line in lines]}
+
+
+def prepared(*paragraphs):
+    doc = fitz.open()
+    doc.new_page(width=100, height=100)
+    pdf = doc.tobytes()
+    doc.close()
+    blocks = [para(lines) for lines in paragraphs]
+    raw = {"_version_name": "3.4.4", "_backend": "hybrid",
+           "pdf_info": [{"page_idx": 0, "page_size": [100, 100], "para_blocks": blocks,
+                         "preproc_blocks": blocks, "discarded_blocks": []}]}
+    return prepare_layout(json.loads(json.dumps(raw)), pdf)
+
+
+def role_rows(prepared_layout, *, role="question_body", part_id="p1"):
+    return [{"part_id": part_id, "block_id": key, "owner_type": "question", "owner_key": "q1",
+             "role": role} for key in prepared_layout["by_id"]]
+
+
+def role_bundle(prepared_layout, *, question_key="q1", part_id="p1", rect=(0, 0, 1000, 1000), role="question_body"):
+    return {"question_key": question_key, "figure_assets": [], "block_role_version": BLOCK_FIELDS_VERSION,
+            "bundle_hash": "bundle-hash",
+            "block_roles": role_rows(prepared_layout, role=role, part_id=part_id),
+            "parts": [{"part_id": part_id, "role": "question", "page_no": 1, "rect": list(rect),
+                       "block_ids": list(prepared_layout["by_id"])}]}
+
+
+def test_role_extraction_keeps_identical_text_from_distinct_sources():
+    layout = prepared([[[(10, 10, 60, 20), "求值", "text"]]], [[[(10, 60, 60, 70), "求值", "text"]]])
+    out = extract_content(role_bundle(layout), layout, block_roles=role_rows(layout))
+    atoms = [span["source_atom"] for row in out["blocks"] for span in row["spans"]]
+    assert len(set(atoms)) == 2
+    assert [row["markdown"] for row in out["blocks"]] == ["求值", "求值"]
+    assert out["issues"] == []
+
+
+def test_role_extraction_reports_cut_span_and_keeps_readable_part():
+    layout = prepared([[[(10, 10, 60, 20), "在框内", "text"]], [[(10, 55, 60, 70), "被切断", "text"]]])
+    out = extract_content(role_bundle(layout, rect=(0, 0, 1000, 600)), layout, block_roles=role_rows(layout))
+    # 被切断的块按原文缺失处理：两处都要求退回裁剪，框内原文照旧可读。
+    assert [issue["code"] for issue in out["issues"]] == ["REUSE_CROP_CUT", "REUSE_CONTENT_MISSING"]
+    assert all(issue["recrop"] is True for issue in out["issues"])
+    assert out["parts"][0]["markdown"] == "在框内"
+
+
+def test_role_extraction_refuses_cross_question_ownership_without_leaking_text():
+    layout = prepared([[[(10, 10, 60, 20), "共享原文", "text"]]])
+    rows = role_rows(layout)
+    other = {**role_bundle(layout, question_key="q2", part_id="p2"), "block_roles": rows}
+    out = extract_content(role_bundle(layout), layout, other_bundles=[other], block_roles=rows)
+    assert [issue["code"] for issue in out["issues"]] == ["REUSE_OWNER_CONFLICT"]
+    assert out["issues"][0]["recrop"] is True
+    assert out["parts"][0]["markdown"] == "" and out["blocks"] == []
+
+
+def test_role_extraction_requires_roles_for_block_field_bundles():
+    layout = prepared([[[(10, 10, 60, 20), "求值", "text"]]])
+    with pytest.raises(ReuseUnavailable) as error:
+        extract_content(role_bundle(layout), layout)
+    assert error.value.code == "REUSE_LABEL_MISSING" and error.value.recrop
+
+
+def test_assembly_output_is_json_serializable():
+    blocks = [block("p1", "b1", "question_body", "1. 求值")]
+    assert json.loads(json.dumps(assemble_fields(bundle("p1"), content(blocks)), ensure_ascii=False))

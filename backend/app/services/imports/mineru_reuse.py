@@ -11,7 +11,9 @@ from app.models import ImportJob
 from app.services.imports.mineru_snapshot import require_mineru_snapshot
 from app.services.imports.mineru_reuse_content import ReuseUnavailable, extract_content, prepare_layout
 from app.services.imports.question_source_bundle_io import read_verified_artifact, source_byte_limit
-from app.services.imports.recognition import REUSE_VERSION, load_frozen_model
+from app.services.imports.recognition import load_frozen_model
+from app.services.imports.reuse_versions import BLOCK_FIELDS_VERSION, REUSE_VERSION, reuse_extraction_version
+from app.services.imports.mineru_reuse_labels import read_label_context, require_bundle_roles
 from app.services.imports.stages import extract as e
 from app.services.imports.stages.prepare_pdf import ImportStageError, ImportStageSuperseded
 
@@ -40,11 +42,23 @@ def _read_layout(db, job):
     _, _, raw = read_verified_artifact(db, job, outputs["regions"]["source_artifact_id"],
         expected_types={"mineru_raw_json"}, expected_file_types={"mineru_raw_json"},
         max_bytes=source_byte_limit(), mime_types={"application/json"})
-    return prepare_layout(json.loads(raw), pdf)
+    prepared = prepare_layout(json.loads(raw), pdf)
+    if reuse_extraction_version(job.stage_inputs) == BLOCK_FIELDS_VERSION:
+        from app.services.imports.question_source_bundle_io import sha256_hex
+        if sha256_hex(pdf) != outputs["regions"].get("source_sha256") or prepared.get("artifact_hash") != outputs["regions"].get("artifact_hash"):
+            raise ReuseUnavailable("REUSE_LAYOUT_INVALID", "整卷版面与确认原件不一致", recrop=True)
+        prepared["label_context"] = read_label_context(db, job, outputs["regions"])
+        if set(prepared["by_id"]) != set(prepared["label_context"]["labels"]):
+            raise ReuseUnavailable("REUSE_LABEL_INVALID", "块标签未覆盖同源版面", recrop=True)
+        for block in prepared["label_context"]["blocks"]:
+            original = prepared["by_id"][block["id"]]
+            if any(block.get(field) != original.get(field) for field in ("page_no", "rect", "kind")):
+                raise ReuseUnavailable("REUSE_LABEL_INVALID", "定位块证据与同源整卷版面不一致", recrop=True)
+    return prepared
 
 
 def _reserve(db, attempt, progress, key, fingerprint, revision, hashes, phase):
-    """提交/文本调用之前预占。崩溃、恢复和迟到均不退还已占预算。"""
+    """付费操作或本题组装执行前预占；只有实际文本请求增加 model_calls。"""
     job = e._lock_mineru_job(db, attempt)
     if not e._mineru_attempt_current(db, job, attempt, revision=revision, bundle_hashes=hashes,
                                    fingerprints={key: fingerprint}):
@@ -57,13 +71,16 @@ def _reserve(db, attempt, progress, key, fingerprint, revision, hashes, phase):
     operations = dict(saved.get("reuse_operations") or {})
     calls = dict(operations.get(fingerprint) or {})
     if calls.get(phase):
+        if phase == "block_assembly":
+            db.rollback()
+            raise ReuseUnavailable("REUSE_ASSEMBLY_OCCUPIED", "本次程序组装已占用或中断，请人工处理或重新确认裁剪")
         db.rollback()
         raise ReuseUnavailable("REUSE_CALL_OCCUPIED", "本操作的单次调用已占用或已超时，请人工处理或显式仅重解析本题")
     calls[phase] = {"reserved_at": datetime.now(timezone.utc).isoformat(), "attempt_token": attempt["token"]}
     operations[fingerprint] = calls
     saved.update(reuse_operations=operations, status="running", input_fingerprint=fingerprint, bundle_hash=hashes[key])
     questions[key] = saved
-    count = int(state.get("model_calls") or 0) + (phase != "mineru_submit")
+    count = int(state.get("model_calls") or 0) + (phase in {"text_reuse", "text_fallback"})
     saved["reuse_status"] = "needs_reparse" if phase == "mineru_submit" else "reparse_running" if phase == "text_fallback" else "reusing"
     state.update(questions=questions, model_calls=count,
                  attempt_expires_at=(datetime.now(timezone.utc) + timedelta(seconds=e.ATTEMPT_LEASE_SECONDS)).isoformat())
@@ -74,7 +91,21 @@ def _reserve(db, attempt, progress, key, fingerprint, revision, hashes, phase):
     return count
 
 
-def structure(db, job, bundle, content, order, *, extractor=None, advice=""):
+def structure(db, job, bundle, content, order, *, extractor=None, advice="", extraction_version=None):
+    version = reuse_extraction_version(job.stage_inputs)
+    if version is None or (extraction_version is not None and extraction_version != version):
+        raise ReuseUnavailable("REUSE_VERSION_INVALID", "字段提取版本与冻结策略不一致")
+    if version == BLOCK_FIELDS_VERSION:
+        if content.get("version") != version or content.get("bundle_hash") != bundle.get("bundle_hash"):
+            raise ReuseUnavailable("REUSE_VERSION_INVALID", "组装原文与确认材料版本不一致", recrop=True)
+        from app.services.imports.block_field_assembly import assemble_fields
+        raw = assemble_fields(bundle, content, source_edition=job.stage_inputs.get("source_edition"))
+        result = e.validate_visual_result(
+            bundle, raw, source_order=order, source_edition=job.stage_inputs.get("source_edition"),
+            preserve_source_text=True,
+        )
+        result["assembly"] = raw["assembly"]
+        return result
     messages = [{"role": "system", "content": TEXT_PROMPT}, {"role": "user", "content": json.dumps({
         "question_key": bundle["question_key"], "question_no": bundle.get("question_no"),
         "parts": content["parts"], "figures": [{k: a.get(k) for k in ("figure_id", "source_part_id", "path")} for a in bundle.get("figure_assets") or []],
@@ -154,18 +185,66 @@ def _cancelled(gate):
     return False
 
 
-def placeholder(bundle, order, message, code, recrop=False):
-    # A blocked visible candidate, not a fabricated transcription. Keeping its
-    # verified materials permits manual correction/reopen without losing peers.
+def assembled_reuse_evidence(content, result, *, reason=None):
+    issues = content.get("issues") or []
+    notes = [reason] if reason else []
+    notes.extend(dict.fromkeys(issue["message"] for issue in issues))
+    note = (result.get("assembly") or {}).get("review_note")
+    if note:
+        notes.append(note)
+    if not notes:
+        notes.append("按有效块角色程序组装，未调用逐题文本或视觉模型")
+    if result["problems"]:
+        notes.append("待人工核对：" + "、".join(result["problems"]))
+    return {
+        "status": "needs_recrop" if any(issue.get("recrop") for issue in issues) else "assembly_review_required" if result["problems"] else "whole_reused",
+        "reason": "\n\n".join(notes),
+        "code": issues[0]["code"] if issues else result["problems"][0] if result["problems"] else None,
+        "extraction_version": BLOCK_FIELDS_VERSION, "source_atoms": content.get("source_atoms", []),
+        "content_parts": content["parts"], "content_blocks": content["blocks"],
+    }
+
+
+def placeholder(bundle, order, message, code, recrop=False, *, extraction_version=REUSE_VERSION, content=None, source_edition=None):
+    # Source-integrity failures have no usable text. If extraction already
+    # recovered verified spans, keep their fields even when figure validation or
+    # an interrupted assembly prevented normal completion. This is still blocked
+    # for review, not a retry of an external request or a fabricated success.
     raw = {"stem_markdown": "（题干未识别）", "options": [], "answer": "", "solution": "", "formulas": [], "figure_refs": [],
            "source_refs": {"stem_markdown": [p["part_id"] for p in bundle["parts"] if p["role"] in {"question", "shared"}], "answer": [], "solution": []},
            "problems": ["missing_stem", "source_crop_incomplete" if recrop else "recognition_failed"]}
     result = e.validate_visual_result(bundle, raw, source_order=order)
-    result["reuse"] = {"status": "needs_recrop" if recrop else "reparse_failed", "reason": message, "code": code, "extraction_version": REUSE_VERSION}
+    if extraction_version == BLOCK_FIELDS_VERSION:
+        result["assembly"] = {"version": extraction_version, "method": "deterministic_block_roles", "model_calls": 0,
+                              "field_sources": [], "unassigned_content": [], "issues": []}
+        if content is not None and content.get("version") == extraction_version and content.get("bundle_hash") == bundle.get("bundle_hash"):
+            from app.services.imports.block_field_assembly import assemble_fields
+            recovered = assemble_fields(bundle, content, source_edition=source_edition)
+            recovered["figure_refs"] = []
+            recovered["problems"].append("assembly_validation_failed")
+            if bundle.get("figure_assets"):
+                recovered["problems"].append("figure_binding_unresolved")
+                recovered["assembly"]["unassigned_figures"] = [
+                    {"figure_id": a["figure_id"], "source_part_id": a["source_part_id"], "reason": "assembly_validation_failed"}
+                    for a in bundle["figure_assets"]
+                ]
+            result = e.validate_visual_result(bundle, recovered, source_order=order, source_edition=source_edition, preserve_source_text=True)
+            result["assembly"] = recovered["assembly"]
+            result["reuse"] = assembled_reuse_evidence(content, result, reason=message)
+            recrop = recrop or any(issue.get("recrop") for issue in content.get("issues") or [])
+        result["assembly"]["issues"] = [*result["assembly"].get("issues", []), {"code": code, "message": message, "recrop": recrop}]
+    result["reuse"] = {**result.get("reuse", {}),
+                       "status": "needs_recrop" if recrop else "assembly_failed" if extraction_version == BLOCK_FIELDS_VERSION else "reparse_failed",
+                       "reason": result.get("reuse", {}).get("reason") or message, "code": code, "extraction_version": extraction_version}
     return result
 
 
 def run_reuse_extract(db, job_id, *, extractor=None, client=None):
+    current = db.get(ImportJob, job_id)
+    version = reuse_extraction_version(current.stage_inputs) if current is not None else None
+    if version is None:
+        raise ReuseUnavailable("REUSE_VERSION_INVALID", "字段提取缺少明确复用版本")
+    assembled = version == BLOCK_FIELDS_VERSION
     attempt = e._claim(db, job_id)
     if attempt is None:
         return
@@ -187,7 +266,9 @@ def run_reuse_extract(db, job_id, *, extractor=None, client=None):
         prepared = _read_layout(db, job)
         preparation_error = None
     except Exception as exc:
-        prepared, preparation_error = None, ReuseUnavailable("REUSE_LAYOUT_INVALID", e.safe_extract_error(exc))
+        from app.utils.errors import BusinessError
+        message = exc.message if assembled and isinstance(exc, BusinessError) else e.safe_extract_error(exc)
+        prepared, preparation_error = None, ReuseUnavailable("REUSE_LAYOUT_INVALID", message, recrop=assembled)
     for position, (bundle, (_, digest, order)) in enumerate(zip(bundles, index), 1):
         key = bundle["question_key"]
         fingerprint = e._input_fingerprint(bundle, job.stage_inputs)
@@ -196,39 +277,53 @@ def run_reuse_extract(db, job_id, *, extractor=None, client=None):
 
         gate()
         saved = progress.get(key) or {}
-        if saved.get("input_fingerprint") == fingerprint and saved.get("result") and saved.get("status") in {"succeeded", "manual_required"}:
+        roles, bundle_error = None, preparation_error
+        if assembled and not bundle_error:
+            try:
+                roles = require_bundle_roles(bundle, prepared["label_context"])
+            except Exception:
+                bundle_error = ReuseUnavailable("REUSE_LABEL_INVALID", "确认后的有效块角色无法核验，请重新确认裁剪", recrop=True)
+        if (not assembled or not bundle_error) and saved.get("input_fingerprint") == fingerprint and saved.get("result") and saved.get("status") in {"succeeded", "manual_required"}:
             result = {**saved["result"], "source_order": order, "region_revision": revision}
         else:
-            reuse_reason = None
+            reuse_reason, content = None, None
             try:
-                if preparation_error:
-                    raise preparation_error
-                content = extract_content(bundle, prepared, other_bundles=bundles)
-            except ReuseUnavailable as exc:
-                reuse_reason = exc
+                if bundle_error:
+                    raise bundle_error
+                content = extract_content(bundle, prepared, other_bundles=bundles, block_roles=roles)
+            except ImportStageSuperseded:
+                raise
+            except Exception as exc:
+                if not assembled and not isinstance(exc, ReuseUnavailable):
+                    raise
+                reuse_reason = exc if isinstance(exc, ReuseUnavailable) else ReuseUnavailable("REUSE_UNAVAILABLE", e.safe_extract_error(exc), recrop=assembled)
             try:
-                if reuse_reason and reuse_reason.recrop:
+                if reuse_reason and (assembled or reuse_reason.recrop):
                     raise reuse_reason
                 if reuse_reason:
                     count = _reserve(db, attempt, progress, key, fingerprint, revision, hashes, "mineru_submit")
                     content = reparse_content(db, job, bundle, client=client, gate=gate)
                     if reuse_reason.code == "REUSE_RESOURCE_MISSING" and not bundle.get("figure_assets"):
                         raise ReuseUnavailable("REPARSE_RESOURCE_MISSING", "本题确认配图仍缺失，重解析不能丢掉配图当成完整题")
-                phase = "text_fallback" if reuse_reason else "text_reuse"
+                phase = "block_assembly" if assembled else "text_fallback" if reuse_reason else "text_reuse"
                 count = _reserve(db, attempt, progress, key, fingerprint, revision, hashes, phase)
                 result = structure(db, job, bundle, content, order, extractor=extractor)
                 gate()
-                result["reuse"] = {"status": "reparse_completed" if reuse_reason else "whole_reused", "reason": reuse_reason.safe_message if reuse_reason else None,
-                                   "code": reuse_reason.code if reuse_reason else None, "extraction_version": REUSE_VERSION}
-                result["reuse"]["source_atoms"] = content.get("source_atoms", [])
-                result["reuse"]["content_parts"] = content["parts"]
+                if assembled:
+                    result["reuse"] = assembled_reuse_evidence(content, result)
+                else:
+                    result["reuse"] = {"status": "reparse_completed" if reuse_reason else "whole_reused",
+                                       "reason": reuse_reason.safe_message if reuse_reason else None,
+                                       "code": reuse_reason.code if reuse_reason else None, "extraction_version": version,
+                                       "source_atoms": content.get("source_atoms", []), "content_parts": content["parts"]}
             except ImportStageSuperseded:
                 raise
             except Exception as exc:
                 gate()
-                result = placeholder(bundle, order, e.safe_extract_error(exc), str(getattr(exc, "code", "REUSE_STRUCTURE_FAILED")), getattr(exc, "recrop", False))
+                result = placeholder(bundle, order, e.safe_extract_error(exc), str(getattr(exc, "code", "REUSE_STRUCTURE_FAILED")), getattr(exc, "recrop", False),
+                                     extraction_version=version, content=content if assembled else None, source_edition=job.stage_inputs.get("source_edition"))
             result["input_fingerprint"] = fingerprint
-            progress[key] = {**progress.get(key, {}), "status": "manual_required" if "missing_stem" in result["problems"] else "succeeded", "bundle_hash": digest,
+            progress[key] = {**progress.get(key, {}), "status": "manual_required" if (bool(result["problems"]) if assembled else "missing_stem" in result["problems"]) else "succeeded", "bundle_hash": digest,
                              "input_fingerprint": fingerprint, "region_revision": revision, "result": e._state_result(result)}
         results.append(result)
         e._record_mineru_progress(db, attempt, progress, position, len(index), count, revision, hashes, fingerprints={key: fingerprint})

@@ -708,7 +708,9 @@ def _attach_mineru_evidence(db, job, attempt: dict, manifest: dict, source_sha: 
         return
     labels = _store_payload(
         db, job,
-        {"schema_version": attempt["stage_inputs"]["layout_config"]["label_schema_version"], "payload": attempt.get("raw_labels"), "labels": attempt.get("verified_labels")},
+        {"schema_version": attempt["stage_inputs"]["layout_config"]["label_schema_version"],
+         "payload": attempt.get("raw_labels"), "labels": attempt.get("verified_labels"),
+         "artifact_hash": layout.get("artifact_hash"), "source_artifact_id": layout.get("source_artifact_id")},
         source_sha, artifact_type="question_block_labels", filename="block-labels.json", prefix="block-labels",
     )
     evidence = _store_payload(

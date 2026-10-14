@@ -27,6 +27,7 @@ from app.models import (
     ModelBindingStatus,
     ModelProvider,
     ModelProviderRevision,
+    ModelProviderModel,
     Paper,
     QuestionCandidate,
 )
@@ -211,6 +212,16 @@ async def active_split_binding(clean_business_tables):
             created_by=USER_ID,
         )
         session.add(revision)
+        await session.flush()
+        session.add(
+            ModelProviderModel(
+                provider_id=provider.id,
+                model_id="test/split-model",
+                display_name="test/split-model",
+                supports_images=True,
+                max_output_tokens=4096,
+            )
+        )
         await session.flush()
         binding = ModelBinding(
             purpose=QUESTION_SPLIT_PURPOSE,

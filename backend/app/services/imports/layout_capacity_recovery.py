@@ -17,7 +17,7 @@ from app.services.imports.layout_config import mineru_layout_config_recoverable
 from app.services.imports.limits import MAX_LAYOUT_INPUT_CHARS
 from app.services.imports.mineru_layout_adapter import MineruLayoutError, label_leaves, load_mineru_layout
 from app.services.imports.mineru_snapshot import mineru_fingerprint, require_mineru_snapshot
-from app.services.imports.recognition import REUSE_VERSION, locating_execution_error, reuse_enabled
+from app.services.imports.recognition import locating_execution_error, reuse_enabled
 from app.services.settings.layout_capacity import CAPACITY_VERSION_KIND, require_capacity_admin, validate_layout_capacity_activation
 from app.services.settings.model_bindings import _chat_version_lock
 from app.utils.errors import BusinessError, ErrorCode
@@ -140,7 +140,7 @@ async def recover_layout_capacity(db, *, job_id, body: LayoutCapacityRecoveryReq
         or located.get("status") != "failed"
         or (located.get("error") or {}).get("code") != "REGION_LAYOUT_TOO_LARGE"
         or type(located.get("external_calls")) is not int or located["external_calls"] != 0
-        or not reuse_enabled(inputs) or inputs.get("reuse_extraction_version") != REUSE_VERSION
+        or not reuse_enabled(inputs)
         or not mineru_layout_config_recoverable(inputs.get("layout_config"))
         or outputs.get("regions")
         or any(outputs.get(stage) for stage in _LATER_STAGES)

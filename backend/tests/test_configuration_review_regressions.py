@@ -21,7 +21,6 @@ from app.models import (
 from app.models.process_policy import ProcessPolicy
 from app.schemas.settings import ModelBindingResponse, QuestionLayoutParameters
 from app.services.imports import execution_config, recognition
-from app.utils.errors import BusinessError
 from tests.conftest import USER_ID
 from tests.test_crop_model_settings import CHAT_MODEL, _seed_provider
 from tests.test_execution_config import seed_chat
@@ -42,7 +41,8 @@ def local_credentials(monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "parent_pipeline", ["legacy_markdown", "region-v1", "mineru-region-v1"]
+    # region-v1 定位已退役、不再能冻结（拒绝行为由 test_recognition_eval 覆盖）。
+    "parent_pipeline", ["legacy_markdown", "mineru-region-v1"]
 )
 async def test_explicit_pdf_current_preview_and_post_select_reuse(
     parent_pipeline, active_embedding_binding, db_session, client, monkeypatch, tmp_path
@@ -115,9 +115,11 @@ async def test_explicit_pdf_current_preview_and_post_select_reuse(
     child = await db_session.get(ImportJob, uuid.UUID(posted.json()["id"]))
     assert child.stage_inputs["recognition_mode"] == recognition.MODE_MINERU
     assert child.stage_inputs["reuse_policy"] == recognition.REUSE_POLICY
+    # 新策略不冻结未使用的文本绑定，改为冻结按块角色组装版本。
+    assert "extract_binding" not in child.stage_inputs
     assert (
-        child.stage_inputs["extract_binding"]["requested_purpose"]
-        == "question_extract_text"
+        child.stage_inputs["reuse_extraction_version"]
+        == recognition.BLOCK_FIELDS_VERSION
     )
     assert "recognition_review" not in child.stage_inputs
     await db_session.refresh(parent)
@@ -181,6 +183,7 @@ async def test_options_use_model_output_limit_instead_of_legacy_policy_budget(
         )
     )
     policy.parameters = {**policy.parameters, "max_output_tokens": 32768}
+    legacy_policy_budget = policy.parameters["max_output_tokens"]
     await db_session.commit()
     local_credentials(monkeypatch)
     response = await client.get("/api/v1/imports/recognition-options")
@@ -196,9 +199,14 @@ async def test_options_use_model_output_limit_instead_of_legacy_policy_budget(
         if blocked == "question_extract_vision"
         else recognition.MODE_VISION
     )
-    assert modes[blocked_mode]["available"] is True
-    assert modes[other_mode]["available"] is True
+    # 旧区域流程的逐题模式选择已退役：不能再靠这两条路绕过下面的输出上限判定。
+    assert modes[blocked_mode]["available"] is False
+    assert modes[other_mode]["available"] is False
+    assert modes[blocked_mode]["reason"] == recognition.RETIRED_REGION_SELECTION_MESSAGE
+    assert modes[other_mode]["reason"] == recognition.RETIRED_REGION_SELECTION_MESSAGE
     assert response.json()["mineru_region"]["available"] is True
+    # 旧流程预算仍写着 32768，但冻结快照必须取模型真实输出上限 8192。
+    assert legacy_policy_budget == 32768
     snapshot = await recognition._freeze_binding(
             db_session, blocked, images=blocked == "question_extract_vision"
         )

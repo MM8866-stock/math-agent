@@ -41,6 +41,8 @@ def recompute_effective_regions(
     _ownership_issues(leaves, effective_labels, question_keys, referenced, diagnostics)
     shared = [{"material_key": key} for key in sorted(referenced)]
     built, extras = build_question_regions(questions, shared, effective_labels, leaves)
+    # 几何构造可能以唯一包含规则补归属；返回其实际用于裁剪的标签，而不是规则前副本。
+    effective_labels = extras["labels"]
     built["block_overrides"] = [dict(item) for item in manifest.get("block_overrides") or [] if isinstance(item, dict)]
     built["manual_regions"] = [dict(item) for item in manifest.get("manual_regions") or [] if isinstance(item, dict)]
     replaced_ids = _apply_user_geometry(built, manifest, previous_manifest, diagnostics)

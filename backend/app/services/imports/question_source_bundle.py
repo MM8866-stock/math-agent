@@ -44,6 +44,7 @@ import re
 import uuid
 
 from app.models import ImportJobStatus, ProcessingArtifact
+from app.services.imports.reuse_versions import BLOCK_FIELDS_VERSION, block_fields_enabled
 from app.services.imports.artifacts import get_or_create_artifact
 from app.services.imports.limits import MAX_PDF_PAGES, MAX_QUESTION_IMAGE_BYTES, MAX_QUESTIONS as MAX_QUESTIONS, MIB
 from app.services.imports.question_source_bundle_io import (
@@ -151,25 +152,32 @@ def read_bundle_materials(db, job, bundle: dict) -> tuple[bytes, list[bytes]]:
 
 
 def bundle_input_fingerprint(bundle: dict, stage_inputs: dict) -> str:
-    """材料摘要加冻结的精识别绑定、提示词、schema 和请求参数。"""
+    """材料与版本决定输入；新组装不读取、不哈希未使用的文本绑定或调用预算。"""
 
     if not isinstance(stage_inputs, dict):
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "精识别输入无效")
     digest = _require_hash(bundle) if isinstance(bundle, dict) else None
     if digest is None:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "确认材料无效")
+    assembled = block_fields_enabled(stage_inputs)  # 未知/不完整复用标记先拒绝。
     layout = stage_inputs.get("layout_config")
     layout = layout if isinstance(layout, dict) else {}
     payload = {
         "bundle_hash": digest,
-        "extract_binding": _public_binding(stage_inputs.get("extract_binding")),
-        "extract_prompt_version": _text_version(stage_inputs, layout, "extract_prompt_version"),
-        "extract_schema_version": _text_version(stage_inputs, layout, "extract_schema_version"),
         "pipeline_version": _optional_text(stage_inputs.get("pipeline_version")),
         "recognition_mode": _optional_text(stage_inputs.get("recognition_mode")),
-        "request_parameters": _public_parameters(_request_parameters(stage_inputs, layout)),
         "review_policy": _optional_text(stage_inputs.get("review_policy")),
     }
+    if assembled:
+        if bundle.get("block_role_version") != BLOCK_FIELDS_VERSION:
+            raise BusinessError(ErrorCode.VERSION_CONFLICT, "确认材料缺少有效块角色版本")
+    else:
+        payload.update(
+            extract_binding=_public_binding(stage_inputs.get("extract_binding")),
+            extract_prompt_version=_text_version(stage_inputs, layout, "extract_prompt_version"),
+            extract_schema_version=_text_version(stage_inputs, layout, "extract_schema_version"),
+            request_parameters=_public_parameters(_request_parameters(stage_inputs, layout)),
+        )
     if "reuse_policy" in stage_inputs:
         payload["reuse_policy"] = stage_inputs["reuse_policy"]
         payload["reuse_extraction_version"] = stage_inputs.get("reuse_extraction_version")
@@ -207,6 +215,7 @@ def build_draft_bundle(
     solution_state: str | None = None,
     answer_in_source: bool | None = None,
     solution_in_source: bool | None = None,
+    block_roles: list[dict] | None = None,
 ) -> dict:
     """由已有的有序裁剪件生成草稿。调用方给出的顺序原样保留。"""
 
@@ -234,6 +243,10 @@ def build_draft_bundle(
         "answer_state": _state(public_parts, "answer", answer_state, answer_in_source),
         "solution_state": _state(public_parts, "solution", solution_state, solution_in_source),
     }
+    if block_roles is not None:
+        from app.services.imports.mineru_reuse_labels import validate_block_roles
+        bundle["block_role_version"] = BLOCK_FIELDS_VERSION
+        bundle["block_roles"] = validate_block_roles(block_roles, public_parts)
     bundle["bundle_hash"] = compute_bundle_hash(bundle)
     return bundle
 
@@ -421,6 +434,7 @@ def confirm_question_source_bundles(
             solution_state=draft.get("solution_state"),
             answer_in_source=draft.get("answer_in_source"),
             solution_in_source=draft.get("solution_in_source"),
+            block_roles=draft.get("block_roles"),
         )
         if figure_requests is None or key not in figure_requests:
             claimed = draft.get("bundle_hash")
@@ -656,7 +670,7 @@ def _hash_payload(bundle: dict) -> dict:
     parts = [_part_material(part) for part in bundle.get("parts") or []]
     if not parts:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "题目没有可确认片段")
-    return {
+    payload = {
         "answer_state": _consistent_state(parts, "answer", bundle.get("answer_state")),
         "crop_dpi": _dpi(bundle.get("crop_dpi")),
         "crop_profile": _profile(bundle.get("crop_profile")),
@@ -672,6 +686,13 @@ def _hash_payload(bundle: dict) -> dict:
         "solution_state": _consistent_state(parts, "solution", bundle.get("solution_state")),
         "source_sha256": _digest(bundle.get("source_sha256"), "标准 PDF 摘要无效"),
     }
+    if "block_roles" in bundle or "block_role_version" in bundle:
+        from app.services.imports.mineru_reuse_labels import validate_block_roles
+        if bundle.get("block_role_version") != BLOCK_FIELDS_VERSION:
+            raise BusinessError(ErrorCode.VALIDATION_ERROR, "材料块角色版本不受支持")
+        payload["block_role_version"] = BLOCK_FIELDS_VERSION
+        payload["block_roles"] = validate_block_roles(bundle.get("block_roles"), parts)
+    return payload
 
 
 def _parts(question_key: str, raw: object) -> list[dict]:

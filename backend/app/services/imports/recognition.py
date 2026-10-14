@@ -34,6 +34,10 @@ from app.services.imports.layout_config import (
 )
 from app.services.imports.limits import MAX_LAYOUT_INPUT_CHARS
 from app.services.imports.mineru_snapshot import mineru_config_snapshot
+from app.services.imports.reuse_versions import (
+    BLOCK_FIELDS_VERSION, REUSE_POLICY as REUSE_POLICY, REUSE_VERSION as REUSE_VERSION,
+    block_fields_enabled, reuse_enabled as reuse_enabled, reuse_extraction_version,
+)
 from app.services.imports.pdf_admission import pdf_upload_limits
 from app.services.imports.llm_question_split import SplitModelCall, _decrypt_headers, _decrypt_text
 from app.services.settings.model_capabilities import (
@@ -51,12 +55,6 @@ REGION_PIPELINES = {PIPELINE_REGION, PIPELINE_MINERU_REGION}
 MODE_VISION = "vision_llm"
 MODE_MINERU = "mineru_llm"
 RECOGNITION_MODES = {MODE_VISION, MODE_MINERU}
-REUSE_POLICY = "whole-mineru-reuse-v1"
-REUSE_VERSION = "confirmed-spans-v1"
-
-
-def reuse_enabled(inputs: object) -> bool:
-    return isinstance(inputs, Mapping) and inputs.get("reuse_policy") == REUSE_POLICY and inputs.get("pipeline_version") == PIPELINE_MINERU_REGION
 REVIEW_MODE_MANUAL = "manual"
 REVIEW_MODE_AUTOMATIC = "automatic"
 REVIEW_MODES = {REVIEW_MODE_MANUAL, REVIEW_MODE_AUTOMATIC}
@@ -182,7 +180,8 @@ def stage_after_mineru(stage_inputs: Mapping[str, object] | None) -> ImportJobSt
 def recognition_fields(stage_inputs: Mapping[str, object] | None) -> dict[str, object]:
     fields = _recognition_fields(stage_inputs)
     payload = stage_inputs or {}
-    if "recognition_review" in payload:
+    assembled = block_fields_enabled(payload)
+    if "recognition_review" in payload and not assembled:
         frozen = payload["recognition_review"]
         if not isinstance(frozen, dict) or frozen.get("schema") != "recognition-review-v1" or not isinstance(frozen.get("bindings"), dict):
             raise BusinessError(ErrorCode.VALIDATION_ERROR, "双路识别冻结快照无效")
@@ -190,6 +189,8 @@ def recognition_fields(stage_inputs: Mapping[str, object] | None) -> dict[str, o
         fields["review_mode"] = REVIEW_MODE_MANUAL
     from app.services.imports.execution_config import CONFIG_KEYS
     for key in CONFIG_KEYS:
+        if assembled and key in {"extract_binding", "extract_prompt_version", "split_binding", "recognition_review"}:
+            continue
         if key in payload and key not in fields:
             fields[key] = deepcopy(payload[key])
     return fields
@@ -225,6 +226,7 @@ def _recognition_fields(stage_inputs: Mapping[str, object] | None) -> dict[str, 
 
     payload = dict(stage_inputs or {})
     version = pipeline_version(payload)
+    reuse_version = reuse_extraction_version(payload)
     edition = source_edition_fields(payload.get("source_edition"))
     if version == PIPELINE_LEGACY:
         return edition
@@ -232,9 +234,9 @@ def _recognition_fields(stage_inputs: Mapping[str, object] | None) -> dict[str, 
         reuse = reuse_enabled(payload)
         if payload.get("recognition_mode") != (MODE_MINERU if reuse else MODE_VISION) or payload.get("review_policy") != "two-human-gates-v1":
             raise BusinessError(ErrorCode.VALIDATION_ERROR, "新版导入识别快照与双人工审核策略不符")
-        if "reuse_policy" in payload and (not reuse or payload.get("reuse_extraction_version") != REUSE_VERSION):
-            raise BusinessError(ErrorCode.VALIDATION_ERROR, "整卷复用策略快照无效")
-        required = ("layout_binding", "extract_binding", "mineru_config", "layout_config")
+        required = ("layout_binding", "mineru_config", "layout_config")
+        if not block_fields_enabled(payload):
+            required += ("extract_binding",)
         if any(not isinstance(payload.get(key), dict) for key in required):
             raise BusinessError(ErrorCode.VALIDATION_ERROR, "新版导入缺少冻结快照")
         review_mode = payload.get("review_mode") or REVIEW_MODE_MANUAL
@@ -242,7 +244,7 @@ def _recognition_fields(stage_inputs: Mapping[str, object] | None) -> dict[str, 
             raise BusinessError(ErrorCode.VALIDATION_ERROR, "审核方式不受支持")
         fields = {key: payload[key] for key in ("pipeline_version", "recognition_mode", "review_policy", *required)}
         if reuse:
-            fields.update(reuse_policy=REUSE_POLICY, reuse_extraction_version=REUSE_VERSION)
+            fields.update(reuse_policy=REUSE_POLICY, reuse_extraction_version=reuse_version)
             review_mode = REVIEW_MODE_MANUAL
         # 旧快照没有审核方式：缺省仍是双人工门禁，旧任务不因此改变。
         fields["review_mode"] = review_mode
@@ -321,7 +323,7 @@ async def _freeze_region_selection(
         if not settings.MINERU_REGION_ENABLED:
             raise BusinessError(ErrorCode.VALIDATION_ERROR, "新版整卷 MinerU 双审核入口尚未开放")
         if mode not in {None, MODE_VISION, MODE_MINERU}:
-            raise BusinessError(ErrorCode.VALIDATION_ERROR, "新版导入只支持整卷复用后文本结构化")
+            raise BusinessError(ErrorCode.VALIDATION_ERROR, "新版导入只支持整卷复用后按块角色组装")
         layout = await _freeze_binding(db, LAYOUT_PURPOSE, images=False)
         if not reuse_strategy:
             if mode not in {None, MODE_VISION}:
@@ -331,15 +333,14 @@ async def _freeze_region_selection(
                     "review_policy": "two-human-gates-v1", "review_mode": review_mode,
                     "mineru_config": mineru_config_snapshot(), "layout_config": mineru_layout_config(),
                     "layout_binding": layout, "extract_binding": extract, **edition}
-        extract = await _freeze_binding(db, TEXT_PURPOSE, images=False)
         if not settings.MINERU_TOKEN:
             raise BusinessError(ErrorCode.VALIDATION_ERROR, "整卷 MinerU 服务尚未配置")
         return {
             "pipeline_version": PIPELINE_MINERU_REGION, "recognition_mode": MODE_MINERU,
-            "reuse_policy": REUSE_POLICY, "reuse_extraction_version": REUSE_VERSION,
+            "reuse_policy": REUSE_POLICY, "reuse_extraction_version": BLOCK_FIELDS_VERSION,
             "review_policy": "two-human-gates-v1", "review_mode": REVIEW_MODE_MANUAL,
             "mineru_config": mineru_config_snapshot(),
-            "layout_config": mineru_layout_config(), "layout_binding": layout, "extract_binding": extract,
+            "layout_config": mineru_layout_config(), "layout_binding": layout,
             **edition,
         }
     if version == PIPELINE_ZJW_QUESTION:
@@ -665,6 +666,7 @@ async def describe_recognition_options(db: AsyncSession, user_id: uuid.UUID | No
             "pipeline_version": PIPELINE_MINERU_REGION,
             "recognition_mode": MODE_MINERU,
             "reuse_policy": REUSE_POLICY,
+            "reuse_extraction_version": BLOCK_FIELDS_VERSION,
             "review_policy": "two-human-gates-v1",
             "enabled": settings.MINERU_REGION_ENABLED,
             "configured": bool(settings.MINERU_TOKEN),
@@ -672,38 +674,26 @@ async def describe_recognition_options(db: AsyncSession, user_id: uuid.UUID | No
                 settings.MINERU_REGION_ENABLED
                 and settings.MINERU_TOKEN
                 and label_layout is not None
-                and text is not None
             ),
             "reason": _mineru_region_reason(
                 enabled=settings.MINERU_REGION_ENABLED,
                 configured=bool(settings.MINERU_TOKEN),
                 label_layout=label_layout,
-                vision=text,
                 label_reason=label_reason,
-                extract_reason=text_reason,
             ),
         },
         "recognition_evaluation": _evaluation_option(vision, text, vision_reason, text_reason),
     }
 
 
-def _mineru_region_reason(*, enabled, configured, label_layout, vision, label_reason, extract_reason):
-    if (
-        enabled
-        and configured
-        and label_layout is not None
-        and vision is not None
-    ):
-        return None
+def _mineru_region_reason(*, enabled, configured, label_layout, label_reason):
     if not enabled:
         return "新版整卷 MinerU 双审核入口尚未开放"
     if not configured:
         return "整卷 MinerU 服务尚未配置"
     if label_layout is None:
         return label_reason or "题目定位模型尚未启用"
-    if vision is None:
-        return extract_reason or "逐题文本结构化模型尚未配置"
-    return "新版整卷 MinerU 双审核暂不可用"
+    return None
 
 
 

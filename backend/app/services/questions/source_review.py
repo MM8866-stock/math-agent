@@ -759,6 +759,8 @@ def _rejected_ancestor_relation(db, candidate, relation, job_id):
 def build_source_comparison(candidate, job_id: uuid.UUID, bundle: dict) -> dict:
     """构建来源对照：片段、字段引用与配图信息。"""
     evidence = candidate.split_evidence if isinstance(candidate.split_evidence, dict) else {}
+    from app.services.imports.block_field_assembly import assembled_source_states
+    source_states = assembled_source_states(bundle, evidence.get("assembly"), evidence.get("source_refs"))
     parts = []
     for part in bundle.get("parts") or []:
         if not isinstance(part, dict):
@@ -808,8 +810,8 @@ def build_source_comparison(candidate, job_id: uuid.UUID, bundle: dict) -> dict:
         "parts": parts,
         "field_refs": evidence.get("source_refs") if isinstance(evidence.get("source_refs"), dict) else {},
         "figure_assets": figures,
-        "answer_state": bundle.get("answer_state"),
-        "solution_state": bundle.get("solution_state"),
+        "answer_state": source_states["answer"],
+        "solution_state": source_states["solution"],
     }
 
 

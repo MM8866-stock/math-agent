@@ -18,6 +18,8 @@ from sqlalchemy import select
 from app.models import AuditEvent, ImportJobStage, ImportJobStatus, Paper, PaperQuestion, QuestionCandidate
 from app.services.imports.layout_config import CROP_PROFILE
 from app.services.imports.layout_evidence import recompute_effective_regions
+from app.services.imports.reuse_versions import BLOCK_FIELDS_VERSION, block_fields_enabled
+from app.services.imports.mineru_reuse_labels import read_label_context, question_block_roles, require_bundle_roles
 from app.services.imports.limits import CROP_DPI
 from app.services.imports.question_crops import CropError, QuestionCropper
 from app.services.imports.question_regions import (
@@ -99,6 +101,7 @@ def region_detail(db, job, identity) -> dict:
         "evidence_hash": evidence,
         "recognition_mode": (job.stage_inputs or {}).get("recognition_mode"),
         "reuse_policy": (job.stage_inputs or {}).get("reuse_policy"),
+        "reuse_extraction_version": (job.stage_inputs or {}).get("reuse_extraction_version"),
         "status": job.status.value,
         "route": regions.get("route"),
         "route_reason": regions.get("route_reason"),
@@ -165,6 +168,9 @@ def bootstrap_drafts(db, job, pdf_bytes: bytes) -> None:
         db, job, manifest, prepared, revision, regions.get("source_sha256"), profile, dpi,
         pdf_bytes, regions.get("block_evidence") or [], rendered,
     )
+    if block_fields_enabled(job.stage_inputs):
+        context = read_label_context(db, job, regions)
+        drafts = _bind_draft_roles(drafts, manifest, context["labels"])
     # 读产物摘要会触发自动 flush：草稿必须换成新对象写回。原地改已提交的那份不会
     # 再进 UPDATE，提交后草稿就没了。
     # PNG 摘要随草稿一起落回 crops：顺序与 preview_artifact_ids 对齐，缺了第一次
@@ -264,13 +270,14 @@ def confirm_regions(
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "裁剪有待确认警告，已转人工审核")
     if confirmation_mode != "system" and not set(required).issubset(set(accepted)):
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "裁剪警告尚未接受")
-    reason = frozen_binding_reason(
-        db,
-        (job.stage_inputs or {}).get("extract_binding"),
-        images=(job.stage_inputs or {}).get("recognition_mode") == MODE_VISION,
-    )
-    if reason:
-        raise BusinessError(ErrorCode.RECOGNITION_MODEL_UNAVAILABLE, reason)
+    if not block_fields_enabled(job.stage_inputs):
+        reason = frozen_binding_reason(
+            db,
+            (job.stage_inputs or {}).get("extract_binding"),
+            images=(job.stage_inputs or {}).get("recognition_mode") == MODE_VISION,
+        )
+        if reason:
+            raise BusinessError(ErrorCode.RECOGNITION_MODEL_UNAVAILABLE, reason)
     try:
         drafts = _sealed_drafts(db, job, regions, manifest)
         claimed = bundle_hashes or {item["question_key"]: item["bundle_hash"] for item in drafts}
@@ -518,6 +525,8 @@ def _assign(db, job, regions, manifest, diagnostics, recomputed, source_sha, pdf
             db, job, manifest, crops, revision, source_sha, profile, dpi, pdf_bytes,
             recomputed.get("evidence") or [], rendered,
         ))
+    if block_fields_enabled(job.stage_inputs):
+        drafts = _bind_draft_roles(drafts, manifest, recomputed["labels"])
     artifact = _store_json(db, job, manifest, revision, source_sha)
     outputs = dict(job.stage_outputs or {})
     outputs["regions"] = {
@@ -608,15 +617,32 @@ def _build_drafts(db, job, manifest, crops, revision, source_sha, profile, dpi, 
     return drafts
 
 
+def _bind_draft_roles(drafts, manifest, labels):
+    from app.services.imports.question_source_bundle import compute_bundle_hash
+    result = dict(drafts)
+    for question in manifest["questions"]:
+        key = question["question_key"]
+        if key not in result:
+            continue
+        draft = {**result[key], "block_role_version": BLOCK_FIELDS_VERSION}
+        draft["block_roles"] = question_block_roles(question, draft["parts"], labels, manifest)
+        draft["bundle_hash"] = compute_bundle_hash(draft)
+        result[key] = draft
+    return result
+
+
 def _sealed_drafts(db, job, regions, manifest) -> list[dict]:
     drafts = regions.get("draft_bundles") if isinstance(regions.get("draft_bundles"), dict) else {}
     sealed = []
+    context = read_label_context(db, job, regions) if block_fields_enabled(job.stage_inputs) else None
     for question in manifest["questions"]:
         draft = drafts.get(question["question_key"])
         if not isinstance(draft, dict) or draft.get("region_revision") != regions.get("revision"):
             raise BusinessError(ErrorCode.VALIDATION_ERROR, "确认材料尚未生成")
         if draft.get("problems"):
             raise BusinessError(ErrorCode.VALIDATION_ERROR, "配图尚未生成可靠资产")
+        if context is not None:
+            require_bundle_roles(draft, context)
         sealed.append(draft)
     if len(sealed) != len(manifest["questions"]):
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "确认材料尚未生成")
@@ -770,6 +796,7 @@ def _retarget(draft: dict, revision: int, source_order: int | None, question_no:
         problems=draft.get("problems"),
         answer_state=draft.get("answer_state"),
         solution_state=draft.get("solution_state"),
+        block_roles=draft.get("block_roles"),
     )
 
 
@@ -949,6 +976,9 @@ def _issue_key(issue: dict) -> str:
 
 
 def _layout_inputs(db, job, regions) -> tuple[list[dict], dict]:
+    if block_fields_enabled(job.stage_inputs):
+        context = read_label_context(db, job, regions)
+        return context["blocks"], context["original_labels"]
     try:
         labels_payload = read_json_artifact(db, job, regions.get("label_artifact_id"), expected_types={"question_block_labels"})
         evidence_payload = read_json_artifact(db, job, regions.get("evidence_artifact_id"), expected_types={"layout_evidence"})

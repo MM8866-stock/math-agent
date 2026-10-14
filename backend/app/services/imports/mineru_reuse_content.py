@@ -126,7 +126,16 @@ def _check_ownership(part, rect, keys, selected, other_selected):
                     raise ReuseUnavailable("REUSE_OWNER_CONFLICT", "确认内容同时归属多题且未声明共享材料")
 
 
-def extract_content(bundle: dict, prepared: dict, *, other_bundles=()) -> dict:
+def extract_content(bundle: dict, prepared: dict, *, other_bundles=(), block_roles=None) -> dict:
+    """旧快照保持片段原文；新快照显式携带已核验的本题有效细角色。"""
+    if block_roles is not None:
+        return _extract_role_content(bundle, prepared, other_bundles, block_roles)
+    if "block_role_version" in bundle:
+        raise ReuseUnavailable("REUSE_LABEL_MISSING", "组装缺少核验后的有效块角色，请重新确认裁剪", recrop=True)
+    return _extract_legacy_content(bundle, prepared, other_bundles=other_bundles)
+
+
+def _extract_legacy_content(bundle: dict, prepared: dict, *, other_bundles=()) -> dict:
     """根据最终矩形逐 span 选择。整块部分入框时不能夹带框外 span。"""
     by_id = prepared["by_id"]
     selected = _selected(bundle, by_id)
@@ -208,3 +217,182 @@ def extract_content(bundle: dict, prepared: dict, *, other_bundles=()) -> dict:
     if not any(p["markdown"].strip() for p in result_parts):
         raise ReuseUnavailable("REUSE_CONTENT_MISSING", "确认框内没有可可靠对应的整卷内容")
     return {"parts": result_parts, "source_atoms": claimed}
+
+
+def _extract_role_content(bundle, prepared, other_bundles, block_roles):
+    from app.services.imports.mineru_reuse_labels import validate_block_roles
+    from app.services.imports.reuse_versions import BLOCK_FIELDS_VERSION
+    normalized = validate_block_roles(block_roles, bundle["parts"])
+    if bundle.get("block_role_version") != BLOCK_FIELDS_VERSION or normalized != validate_block_roles(bundle.get("block_roles"), bundle["parts"]):
+        raise ReuseUnavailable("REUSE_LABEL_INVALID", "组装角色与确认材料不一致", recrop=True)
+    roles = {(r["part_id"], r["block_id"]): r for r in normalized}
+    by_id = prepared["by_id"]
+    aliases = _source_keys(by_id)
+    selected = {}
+    claims = {}
+    for current in [bundle, *(b for b in other_bundles if b["question_key"] != bundle["question_key"])]:
+        current_roles = roles if current is bundle else {
+            (r["part_id"], r["block_id"]): r for r in current.get("block_roles") or []
+        }
+        for part in current["parts"]:
+            for key in part.get("block_ids") or []:
+                if current is bundle:
+                    selected.setdefault(key, []).append(part)
+                claims.setdefault(key, []).append((current["question_key"], part, current_roles.get((part["part_id"], key))))
+    seen = set()
+    blocks, parts, issues, figure_sources = [], [], [], []
+
+    def problem(exc, part, key=None):
+        issues.append({"code": exc.code, "message": exc.safe_message, "recrop": exc.recrop,
+                       "part_id": part["part_id"], "block_id": key})
+
+    for part in bundle["parts"]:
+        chunks = []
+        keys = part.get("block_ids") or []
+        if not keys:
+            problem(ReuseUnavailable("REUSE_BLOCK_MISSING", "确认片段没有原始块引用，请重新裁剪或人工处理", recrop=True), part)
+        # Part order is confirmed by the user; inside a merged part use original
+        # reading order, not the lexically sorted block IDs of the bundle schema.
+        keys = sorted(keys, key=lambda key: (by_id.get(key, {}).get("reading_order", 0), key))
+        for key in keys:
+            rendered, spans = [], []
+            row = roles[(part["part_id"], key)]
+            try:
+                block = by_id.get(key)
+                if block is None or block["page_no"] != part["page_no"]:
+                    raise ReuseUnavailable("REUSE_BLOCK_MISSING", "确认块不在同源页版面中", recrop=True)
+                _require_role_owner(bundle, part, row)
+                if block.get("reuse_unmapped"):
+                    raise ReuseUnavailable("REUSE_CONTENT_UNMAPPED", "原始块内容无法可靠对应确认材料", recrop=True)
+                required = block.get("required_block_ids") or []
+                if block.get("merged_into"):
+                    required = [block["merged_into"], key]
+                for required_id in required:
+                    physical = by_id.get(required_id)
+                    matching = [p for p in selected.get(required_id, [])
+                                if physical and physical["page_no"] == p["page_no"]
+                                and _same_role(row, roles.get((p["part_id"], required_id)))
+                                and all(contains(bound, physical["rect"]) for bound in _selection_bounds(p, roles[(p["part_id"], required_id)]))]
+                    if not matching:
+                        raise ReuseUnavailable("REUSE_TABLE_INCOMPLETE", "跨页表有未确认、裁漏或角色冲突的片段，请退回裁剪", recrop=True)
+                    _check_role_claims(matching[0], row, physical["rect"], {required_id}, claims, bundle["question_key"])
+                if block.get("merged_into"):
+                    continue
+                original_spans = block.get("content_spans") or []
+                if not original_spans:
+                    raise ReuseUnavailable("REUSE_CONTENT_MISSING", "确认块缺少原始内容，请人工处理")
+                matched = False
+                previous_line = None
+                position = 0
+                for span in original_spans:
+                    try:
+                        rect = span.get("rect")
+                        if rect is None:
+                            raise ReuseUnavailable("REUSE_SPAN_UNMAPPED", "原始内容没有可靠坐标", recrop=True)
+                        bounds = _selection_bounds(part, row)
+                        if not all(contains(bound, rect) for bound in bounds):
+                            if all(overlaps(bound, rect) for bound in bounds):
+                                raise ReuseUnavailable("REUSE_CROP_CUT", "确认范围切断了源内容，请退回裁剪", recrop=True)
+                            continue
+                        matched = True
+                        identity = _span_identity(span)
+                        source = span["source_locator"]
+                        _check_role_claims(part, row, rect, aliases[source], claims, bundle["question_key"])
+                        if span.get("image_path") or span.get("type") == "table":
+                            # Preserve alias-to-source identity before deduplication;
+                            # otherwise a second crop of this source image could be
+                            # reintroduced later as an apparently unbound figure.
+                            figure_sources.extend(
+                                {"figure_id": a["figure_id"], "source_atom": identity,
+                                 "part_id": part["part_id"], "block_id": key}
+                                for a in _span_assets(span, bundle, part, key)
+                            )
+                        if identity in seen:
+                            continue
+                        text, figure_id = _render_source_span(span, bundle, part, key)
+                        line = source.rsplit(".spans[", 1)[0]
+                        if rendered and line != previous_line:
+                            rendered.append("\n")
+                            position += 1
+                        elif rendered and rendered[-1].endswith("$") and text.startswith("$"):
+                            rendered.append(" ")
+                            position += 1
+                        start = position
+                        rendered.append(text)
+                        position += len(text)
+                        spans.append({"source_atom": identity, "source_locator": source, "type": span.get("type"),
+                                      "rect": rect, "start": start, "end": start + len(text), "figure_id": figure_id,
+                                      **({"latex": span["content"]} if span.get("type") in {"inline_equation", "interline_equation"} else {})})
+                        previous_line = line
+                        seen.add(identity)
+                    except ReuseUnavailable as exc:
+                        problem(exc, part, key)
+                if not matched:
+                    raise ReuseUnavailable("REUSE_CONTENT_MISSING", "确认块在范围内没有可对应内容", recrop=True)
+            except ReuseUnavailable as exc:
+                problem(exc, part, key)
+            if rendered:
+                markdown = "".join(rendered)
+                chunks.append(markdown)
+                blocks.append({**row, "page_no": part["page_no"], "part_role": part["role"], "markdown": markdown, "spans": spans})
+        parts.append({"part_id": part["part_id"], "role": part["role"], "markdown": "\n".join(chunks)})
+    return {"version": BLOCK_FIELDS_VERSION, "bundle_hash": bundle["bundle_hash"], "parts": parts, "blocks": blocks,
+            "source_atoms": [s["source_atom"] for b in blocks for s in b["spans"]], "figure_sources": figure_sources, "issues": issues}
+
+
+def _same_role(left, right):
+    return isinstance(right, dict) and all(left.get(key) == right.get(key) for key in ("role", "owner_type", "owner_key"))
+
+
+def _selection_bounds(part, row):
+    return [part["rect"], *([row["selection_rect"]] if row and "selection_rect" in row else [])]
+
+
+def _check_role_claims(part, row, rect, keys, claims, question_key):
+    # Check every alias before deduplication. Use the final selection, including
+    # manual sub-block bounds, rather than a containing crop's coarse role.
+    for key in keys:
+        for owner, other_part, other_row in claims.get(key, []):
+            if other_part["page_no"] != part["page_no"]:
+                continue
+            if not all(overlaps(bound, rect) for bound in _selection_bounds(other_part, other_row)):
+                continue
+            shared = part["role"] == other_part["role"] == "shared" and row["owner_type"] == "shared_material"
+            if not _same_role(row, other_row) or (owner != question_key and not shared):
+                raise ReuseUnavailable("REUSE_OWNER_CONFLICT", "同一源内容的有效角色或题目归属冲突", recrop=True)
+
+
+def _require_role_owner(bundle, part, row):
+    if part["role"] == "shared":
+        allowed = [r["material_key"] for r in bundle.get("shared_material_refs") or [] if part["part_id"] in r["part_ids"]]
+        valid = row["owner_type"] == "shared_material" and row["owner_key"] in allowed and row["role"] in {"material", "figure", "table"}
+    else:
+        valid = row["owner_type"] == "question" and row["owner_key"] == bundle["question_key"]
+    if not valid:
+        raise ReuseUnavailable("REUSE_OWNER_CONFLICT", "有效块标签与确认题目/共享材料归属冲突", recrop=True)
+
+
+def _span_assets(span, bundle, part, key):
+    return [a for a in bundle.get("figure_assets") or [] if a["source_part_id"] == part["part_id"]
+            and contains(a.get("rect") or part["rect"], span["rect"])
+            and (not a.get("block_ids") or key in a["block_ids"])]
+
+
+def _render_source_span(span, bundle, part, key):
+    has_formula_text = span.get("type") in {"inline_equation", "interline_equation"} and isinstance(span.get("content"), str) and bool(span["content"])
+    if span.get("image_path") and span.get("type") != "table" and not has_formula_text:
+        assets = _span_assets(span, bundle, part, key)
+        if len(assets) != 1:
+            raise ReuseUnavailable("REUSE_RESOURCE_MISSING", "确认配图资源缺失或来源位置不唯一")
+        asset = assets[0]
+        path = asset.get("path")
+        if not asset.get("artifact_id") or not asset.get("sha256") or not isinstance(path, str) or not path.startswith("/api/v1/") or any(x in path for x in ("..", "\\", "://")):
+            raise ReuseUnavailable("REUSE_RESOURCE_MISSING", "确认配图资源未经核验")
+        return f"![{asset['figure_id']}]({path})", asset["figure_id"]
+    text = span.get("html") if span.get("type") == "table" else span.get("content")
+    if not isinstance(text, str) or not text:
+        raise ReuseUnavailable("REUSE_CONTENT_MISSING", "确认块没有可复用内容")
+    if span.get("type") in {"inline_equation", "interline_equation"}:
+        delimiter = "$$" if span["type"] == "interline_equation" else "$"
+        text = delimiter + text + delimiter
+    return text, None

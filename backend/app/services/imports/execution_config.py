@@ -6,6 +6,7 @@ from decimal import Decimal, InvalidOperation
 from sqlalchemy import select
 
 from app.models import ReviewPolicy
+from app.services.imports.reuse_versions import block_fields_enabled
 from app.services.questions.quality_router import ReviewPolicySnapshot
 from app.services.settings.review_policy import DEFAULT_REVIEW_POLICY
 from app.utils.errors import BusinessError, ErrorCode
@@ -85,9 +86,12 @@ def _locating_retired_reason(inputs):
 
 
 def snapshot_bindings(inputs):
-    for key in MODEL_KEYS:
+    assembled = block_fields_enabled(inputs)
+    for key in (("layout_binding",) if assembled else MODEL_KEYS):
         if isinstance(inputs.get(key), dict):
             yield key, inputs[key]
+    if assembled:
+        return
     review = _mapping(inputs.get("recognition_review"))
     for purpose, binding in _mapping(review.get("bindings")).items():
         if isinstance(binding, dict):
@@ -100,12 +104,18 @@ def incomplete_reason(inputs):
         or inputs.get("execution_config_schema") != "execution-config-v1"
     ):
         return "历史记录缺少完整执行配置，无法可靠继承；请选择 current（当前配置）创建新任务"
+    try:
+        assembled = block_fields_enabled(inputs)
+    except BusinessError as exc:
+        return exc.message
     required = ["review_policy_snapshot", "embedding_binding_snapshot", "mineru_config"]
     pipeline = inputs.get("pipeline_version")
     if pipeline == "legacy_markdown":
         required.append("split_binding")
     elif pipeline in {"region-v1", "mineru-region-v1"}:
-        required.extend(["layout_binding", "extract_binding", "layout_config"])
+        required.extend(["layout_binding", "layout_config"])
+        if not assembled:
+            required.append("extract_binding")
     elif pipeline == "zjw-question-llm-v1":
         required.append("extract_binding")
     else:
@@ -249,9 +259,18 @@ def execution_summary(inputs):
         "review_mode",
         "review_policy",
         "configuration_mode",
+        "reuse_policy",
+        "reuse_extraction_version",
     ):
         add(key, key, inputs.get(key))
-    for key, binding in snapshot_bindings(inputs):
+    try:
+        bindings = list(snapshot_bindings(inputs))
+    except BusinessError as exc:
+        # A read-only preview must still show the rejected version and its reason,
+        # without presenting any guessed route's models as effective configuration.
+        reason = exc.message
+        bindings = []
+    for key, binding in bindings:
         for field in (
             "model_name",
             "config_version",

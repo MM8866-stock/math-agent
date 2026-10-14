@@ -16,6 +16,7 @@ from app.services.imports.recognition import VISION_PURPOSE
 from app.services.imports.stages import extract
 from app.services.imports.stages.prepare_pdf import ImportStageError
 from app.services.questions.source_review import content_hash_of, is_active_candidate
+from app.services.settings.model_capabilities import RUNTIME_FIELDS
 from app.utils.errors import BusinessError, ErrorCode
 
 PROMPT_VERSION = "manual-vision-reparse-v1"
@@ -60,8 +61,9 @@ def check_snapshot(snapshot):
     if snapshot.get("requested_purpose") != VISION_PURPOSE or type(snapshot.get("process_policy_version")) is not int:
         raise BusinessError(ErrorCode.RECOGNITION_MODEL_UNAVAILABLE, "视觉用途流程快照不完整")
     parameters = snapshot.get("request_parameters") or {}
-    # Validate, never repair/reset a saved business budget or read-only constraint.
-    process = {k: v for k, v in parameters.items() if k != "api_path"}
+    # Model capabilities are validated by the model loader, not process policy.
+    # Keep them in the hashed snapshot; never repair saved business constraints.
+    process = {k: v for k, v in parameters.items() if k not in {"api_path", *RUNTIME_FIELDS}}
     checked = validate_parameters(VISION_PURPOSE, process)
     if checked != process:
         raise BusinessError(ErrorCode.RECOGNITION_MODEL_UNAVAILABLE, "视觉用途流程参数不完整")
