@@ -278,7 +278,7 @@ function NewImportDialogContent({
           {!useZjwQuestion && recognitionOptions !== null ? (
             <section aria-label="审核方式" className="mb-5 space-y-2 rounded-xl border border-slate-200 p-4">
               <h3 className="text-sm font-semibold text-slate-900">必须人工审核</h3>
-              <p className="text-xs leading-5 text-slate-600">{mode === 'pdf' ? '保留裁剪确认和题目人工审核；整卷结果复用后只调用一次文本模型整理，无需逐题视觉识别或双路比较。异常题自动重解析一次，仍失败供人工处理。' : '保留裁剪确认和题目人工审核。双路识别一致或视觉复核完成只代表模型建议，不会自动批准或发布。'}</p>
+              <p className="text-xs leading-5 text-slate-600">{mode === 'pdf' ? '保留裁剪确认和最终题目人工审核；复用原文并按已确认块角色组装字段，不调用逐题文本或视觉模型。字段不确定时标记待审，来源或裁剪有误时退回裁剪，不自动重解析或批准。' : '保留裁剪确认和题目人工审核。双路识别一致或视觉复核完成只代表模型建议，不会自动批准或发布。'}</p>
             </section>
           ) : null}
           {recognitionOptionsFailed || (mode === 'pdf' && recognitionOptions !== null && !uploadLimits) ? (

@@ -275,6 +275,8 @@ describe('新建导入的定位流程（旧协议已退役）', () => {
     expect(screen.getByText(/不再逐题调用文本或视觉 LLM/)).toBeVisible()
     expect(screen.getByText(/不会自动批准或用 LLM 兜底/)).toBeVisible()
     expect(screen.queryByText(/自动单题 MinerU 重解析/)).not.toBeInTheDocument()
+    expect(screen.getByRole('region', { name: '审核方式' })).toHaveTextContent('不调用逐题文本或视觉模型')
+    expect(screen.getByRole('region', { name: '审核方式' })).not.toHaveTextContent(/只调用一次文本模型|异常题自动重解析/)
     expect(screen.queryByText(/新建导入可选择人工或规则自动审核/)).not.toBeInTheDocument()
     expect(screen.queryByText(/规则自动审核/)).not.toBeInTheDocument()
 
