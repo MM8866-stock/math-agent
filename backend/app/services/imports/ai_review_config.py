@@ -8,6 +8,7 @@ from app.clients.split_constants import REVIEW_PURPOSE
 from app.utils.errors import BusinessError, ErrorCode
 
 RECOGNITION_STRATEGY = "primary-with-ai-review-v1"
+SINGLE_VISION_STRATEGY = "single-vision-v1"
 REVIEW_POLICY = "ai-exception-review-v1"
 AI_REVIEW_SCHEMA = "question-ai-review-v1"
 AI_REVIEW_PROMPT_VERSION = "question-ai-review-v1"
@@ -82,10 +83,29 @@ def _validate_binding(binding: object) -> None:
         raise _invalid("审核采样参数不完整或无效")
 
 
+def _validate_single_vision(inputs: Mapping[str, object]) -> None:
+    """只兼容已部署的单路人工快照，不接收新 AI 标记或旧双路/复用配置。"""
+
+    if "ai_review" in inputs or inputs.get("review_policy") == REVIEW_POLICY:
+        raise _invalid("历史单路视觉识别不能混用 AI 审核配置")
+    if (
+        inputs.get("pipeline_version") not in ("mineru-region-v1", "zjw-question-llm-v1")
+        or inputs.get("recognition_mode") != "vision_llm"
+        or inputs.get("review_mode") != "manual"
+        or (inputs.get("pipeline_version") == "mineru-region-v1"
+            and inputs.get("review_policy") != "two-human-gates-v1")
+        or any(key in inputs for key in ("reuse_policy", "reuse_extraction_version", "recognition_review"))
+    ):
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "单路视觉识别快照与冻结策略不符")
+
+
 def ai_review_enabled(inputs: object) -> bool:
-    """合法新策略为 True，无新标记为 False；损坏标记明确拒绝，绝不回退。"""
+    """合法 AI 为 True，合法历史单路或无标记为 False；损坏标记绝不回退。"""
 
     if not isinstance(inputs, Mapping):
+        return False
+    if inputs.get("recognition_strategy") == SINGLE_VISION_STRATEGY:
+        _validate_single_vision(inputs)
         return False
     if not (
         "ai_review" in inputs
@@ -114,7 +134,19 @@ def ai_review_enabled(inputs: object) -> bool:
     return True
 
 
-def requires_mineru(inputs: object) -> bool:
-    """只有新逐题 AI 路线不读取 OCR 配置；历史逐题双路仍依赖 MinerU。"""
+def single_vision_enabled(stage_inputs: Mapping[str, object] | None) -> bool:
+    """兼容历史调用方：统一校验策略后仅单路人工返回 True。"""
 
-    return not (ai_review_enabled(inputs) and inputs.get("pipeline_version") == "zjw-question-llm-v1")
+    ai_review_enabled(stage_inputs)
+    return isinstance(stage_inputs, Mapping) and stage_inputs.get("recognition_strategy") == SINGLE_VISION_STRATEGY
+
+
+def requires_mineru(inputs: object) -> bool:
+    """逐题 AI 和历史单路不读取 OCR 配置；历史逐题双路仍依赖 MinerU。"""
+
+    ai_review = ai_review_enabled(inputs)
+    return not (
+        isinstance(inputs, Mapping)
+        and inputs.get("pipeline_version") == "zjw-question-llm-v1"
+        and (ai_review or inputs.get("recognition_strategy") == SINGLE_VISION_STRATEGY)
+    )

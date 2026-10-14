@@ -6,7 +6,11 @@ from decimal import Decimal, InvalidOperation
 from sqlalchemy import select
 
 from app.models import ReviewPolicy
-from app.services.imports.ai_review_config import ai_review_enabled, requires_mineru
+from app.services.imports.ai_review_config import (
+    ai_review_enabled,
+    requires_mineru,
+    single_vision_enabled,
+)
 from app.services.imports.reuse_versions import block_fields_enabled
 from app.services.questions.quality_router import ReviewPolicySnapshot
 from app.services.settings.review_policy import DEFAULT_REVIEW_POLICY
@@ -108,6 +112,7 @@ def snapshot_bindings(inputs):
 def incomplete_reason(inputs):
     try:
         ai_review = ai_review_enabled(inputs)
+        single_vision = single_vision_enabled(inputs)
     except BusinessError as exc:
         return exc.message
     if (
@@ -175,7 +180,7 @@ def incomplete_reason(inputs):
             or not inputs["render_limits"]
         ):
             return "原任务布局或渲染配置不完整，请显式选择当前配置"
-    if pipeline != "legacy_markdown" and not inputs.get("reuse_policy") and not ai_review:
+    if pipeline != "legacy_markdown" and not inputs.get("reuse_policy") and not (ai_review or single_vision):
         from app.services.imports.recognition import (
             RECOGNITION_REVIEW_PURPOSES,
             TEXT_PURPOSE,
@@ -417,6 +422,7 @@ async def inherit_config(db, inputs, target_pipeline, *, requested_pipeline=None
         requested_pipeline == target_pipeline == "mineru-region-v1"
         and not inputs.get("reuse_policy")
         and not ai_review_enabled(inputs)
+        and not single_vision_enabled(inputs)
     ):
         raise BusinessError(
             ErrorCode.VALIDATION_ERROR, "所选整卷复用流程与原配置不兼容，请显式选择 current"

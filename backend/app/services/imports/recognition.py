@@ -32,7 +32,9 @@ from app.services.imports.ai_review_config import (
     AI_REVIEW_SCHEMA,
     RECOGNITION_STRATEGY,
     REVIEW_POLICY,
+    SINGLE_VISION_STRATEGY as SINGLE_VISION_STRATEGY,
     ai_review_enabled,
+    single_vision_enabled as single_vision_enabled,
 )
 from app.services.imports.layout_config import (
     LABEL_SCHEMA_VERSION_V4,
