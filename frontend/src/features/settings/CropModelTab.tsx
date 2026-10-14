@@ -162,7 +162,7 @@ export function CropModelTab({ purposes, providers, splitPurpose, onRefresh }: C
         <header className="flex flex-wrap items-start justify-between gap-3">
           <div className="flex items-center gap-2">
             <h2 ref={heading} tabIndex={-1} className="text-lg font-semibold text-slate-950">裁剪模型配置</h2>
-            <SettingsHint label="裁剪与元数据配置说明">六个裁剪用途与两个元数据用途在此独立管理。添加与编辑仅创建新配置；需要显式测试通过后启用。测试会发送真实请求，可能产生费用；启用不修改已有任务快照或用途流程设置。</SettingsHint>
+            <SettingsHint label="裁剪与元数据配置说明">为题目定位、内容识别和元数据分析选择模型。</SettingsHint>
           </div>
           <div className="flex gap-2">
             <button type="button" disabled={busy} className={cropSecondaryClass} onClick={() => void reload()}>重新读取</button>
@@ -213,7 +213,7 @@ export function CropModelTab({ purposes, providers, splitPurpose, onRefresh }: C
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             <h2 className="text-base font-semibold text-slate-950">流程设置</h2>
-            <SettingsHint label="用途流程设置说明">每个用途只有一组流程设置，与模型配置独立。切换用途、列表筛选、启停模型或重新读取模型列表不会丢弃本地流程草稿。</SettingsHint>
+            <SettingsHint label="用途流程设置说明">调整各用途的输入长度、生成方式和调用时限。</SettingsHint>
           </div>
           <label className="flex flex-wrap items-center gap-2 text-sm text-slate-600">流程用途
             <select value={policyPurpose} className={cropControlClass} onChange={(event) => setPolicyPurpose(event.target.value as CropPurpose)}>

@@ -18,13 +18,13 @@ const FIELDS: Record<string, { label: string; min?: number; max?: number; step?:
 }
 
 const FIELD_HINTS: Record<string, string> = {
-  max_input_chars: '按输入字符数计量，不是 token 数；与模型上下文窗口独立。',
-  timeout_seconds: '每次模型调用的超时时间，不是整个任务的时限。',
+  max_input_chars: '限制每次发送给模型的文本长度，按字符计数。',
+  timeout_seconds: '限制单次模型调用的最长等待时间。',
   temperature: '控制生成结果的随机性；值越低，输出通常越稳定。',
   top_p: '控制候选内容的采样范围。',
-  max_attempts: '只约束单次传输尝试次数，不代表整个任务仅调用一次。',
-  response_format: '用于可靠解析模型返回的结构化内容。',
-  prompt_version: '当前用途使用的提示词版本。',
+  max_attempts: '限制一次请求最多尝试发送的次数。',
+  response_format: '规定模型返回内容的结构。',
+  prompt_version: '标识当前用途使用的提示词模板。',
 }
 
 /** 生命周期仅属于用途：模型列表刷新、启用或恢复继承均不重置此处草稿。 */
@@ -122,7 +122,7 @@ export function ProcessPolicySettings({ purpose, title, onDirtyChange }: { purpo
   return <section aria-label={`${title}流程设置`} className="space-y-3 rounded-xl border border-slate-200 bg-white p-3">
     <div className="flex items-center gap-1">
       <h3 className="text-sm font-semibold text-slate-950">{title}</h3>
-      <SettingsHint label={`${title}流程设置说明`}>与模型选择独立，切换或继承模型不改变这些值。只影响之后新建的任务，不改变排队中、执行中任务或普通重试。</SettingsHint>
+      <SettingsHint label={`${title}流程设置说明`}>控制当前用途的输入长度、生成方式和调用时限。</SettingsHint>
     </div>
     {loading ? <p role="status">正在读取流程设置…</p> : null}
     {error ? <p role="alert" className="text-sm text-red-700">{error}</p> : null}

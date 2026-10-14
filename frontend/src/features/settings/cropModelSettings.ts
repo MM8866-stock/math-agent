@@ -21,10 +21,16 @@ export interface CropPurposeConfig {
   imageWarning?: string
 }
 
+const RECOGNITION_DESCRIPTIONS: Record<RecognitionPurpose, string> = {
+  question_recognize_independent: '独立读取题目原图，生成用于交叉核对的识别结果。',
+  question_recognition_compare: '对比不同来源的识别结果，分析不一致的内容。',
+  question_recognition_recheck: '结合题目原图，复核有争议的识别内容。',
+}
+
 function recognitionConfig(purpose: RecognitionPurpose, title: string, requiresImages: boolean): CropPurposeConfig {
   return {
     purpose, title, requiresImages,
-    description: '默认继承当前视觉配置，可独立配置；只影响以后创建的任务，不改变在途任务快照。冲突比较允许纯文本模型；复核职责不表示默认模型能力更强。',
+    description: RECOGNITION_DESCRIPTIONS[purpose],
     activateImpact: '启用独立配置，仅影响以后创建的任务；当前独立配置会转为已停用历史配置。',
     deactivateImpact: '停用独立配置不会恢复继承；请使用「恢复继承」。配置与历史记录保留。',
     deleteImpact: '删除当前独立覆盖后恢复继承，此配置版本与历史记录将删除；建议使用「恢复继承」保留历史版本。',
@@ -36,7 +42,7 @@ function recognitionConfig(purpose: RecognitionPurpose, title: string, requiresI
 export const CROP_PURPOSES: readonly CropPurposeConfig[] = [
   {
     purpose: 'question_layout', title: '题目定位', requiresImages: true,
-    description: '配置在整卷页面上定位题目的模型；启用后对后续导入任务生效。',
+    description: '在试卷页面上定位各道题目，确定题目区域。',
     activateImpact: '启用后立即对后续导入任务生效；当前生效版本会转为已停用历史配置。',
     deactivateImpact: '停用后题目定位会退回使用切题模型（若已启用）；配置与历史记录保留，随时可恢复。',
     deleteImpact: '删除后题目定位将退回使用切题模型（若已启用），此配置版本与历史记录会被删除，无法恢复。',
@@ -44,7 +50,7 @@ export const CROP_PURPOSES: readonly CropPurposeConfig[] = [
   },
   {
     purpose: 'question_extract_vision', title: '视觉识别', requiresImages: true,
-    description: '直接把题目图片识别成文本；只有「视觉 LLM」识别路径使用它。',
+    description: '将题目图片中的内容识别为文本。',
     activateImpact: '启用后立即对后续导入任务生效；当前生效版本会转为已停用历史配置。',
     deactivateImpact: '停用后「视觉 LLM」识别路径会退回使用切题模型（要求该模型能接收图片）；配置与历史记录保留，随时可恢复。',
     deleteImpact: '删除后「视觉 LLM」识别路径将退回使用切题模型（要求该模型能接收图片），此配置版本与历史记录会被删除，无法恢复。',
@@ -52,7 +58,7 @@ export const CROP_PURPOSES: readonly CropPurposeConfig[] = [
   },
   {
     purpose: 'question_extract_text', title: '逐题文本识别',
-    description: '供历史文本结构化等逐题文本识别流程使用；新 PDF 按已确认块角色程序组装字段，不需要此模型。',
+    description: '从已有文本中提取并整理每道题的题干、选项、答案和解析。',
     activateImpact: '启用后用于后续需要文本识别的任务；不改变已冻结任务或新 PDF 的程序字段组装。当前生效版本会转为已停用历史配置。',
     deactivateImpact: '停用后逐题文本识别会退回使用切题模型（若已启用）；配置与历史记录保留，随时可恢复。',
     deleteImpact: '删除后逐题文本识别将退回使用切题模型（若已启用），此配置版本与历史记录会被删除，无法恢复。',
@@ -62,7 +68,7 @@ export const CROP_PURPOSES: readonly CropPurposeConfig[] = [
   recognitionConfig('question_recognition_recheck', '一次视觉复核', true),
   {
     purpose: 'metadata_analyze', title: '元数据分析',
-    description: '为高中数学正式题生成知识点与难度建议，不自动应用结果。结构化输出固定为 JSON 对象，提示词版本为 metadata-v1。',
+    description: '分析题目内容，给出知识点与难度建议。',
     activateImpact: '启用后用于后续题目元数据分析任务，不改变切题配置或已有分析结果。',
     deactivateImpact: '停用后无法发起需要此用途的新分析任务；不会沿用切题模型，历史记录保留。',
     deleteImpact: '删除后无法发起需要此用途的新分析任务；不会沿用切题模型，此配置版本无法恢复。',
@@ -70,7 +76,7 @@ export const CROP_PURPOSES: readonly CropPurposeConfig[] = [
   },
   {
     purpose: 'metadata_review', title: '元数据复核',
-    description: '对分析建议进行定向模型复核，不代替人工确认。结构化输出固定为 JSON 对象，提示词版本为 metadata-v1。',
+    description: '复核题目的知识点与难度建议，检查是否准确、合理。',
     activateImpact: '启用后用于后续题目元数据复核调用，不改变切题配置或人工确认结果。',
     deactivateImpact: '停用后需要此用途的分析任务不可用；不会沿用切题模型，历史记录保留。',
     deleteImpact: '删除后需要此用途的分析任务不可用；不会沿用切题模型，此配置版本无法恢复。',

@@ -134,7 +134,7 @@ export function CropBindingDrawer({ editor, providers, busy, stale, onReload, er
           {configured.length === 0 ? <p role="status" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">暂无可选服务商。请先在「服务商连接」启用服务商，并配置声明聊天能力的模型。</p> : null}
           <div className="flex items-center gap-2 text-sm font-medium text-slate-800">
             模型连接
-            <SettingsHint label="模型连接说明">只列出已启用服务商中声明聊天能力的模型。模型协议与能力在「服务商连接」管理；用途的流程设置在列表下方独立保存。</SettingsHint>
+            <SettingsHint label="模型连接说明">选择处理当前用途的服务商和模型。</SettingsHint>
           </div>
           <label className="grid gap-2 text-sm font-medium text-slate-800">
             服务商
