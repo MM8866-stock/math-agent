@@ -1,9 +1,11 @@
 """试卷库与试卷详情接口。"""
 
 import uuid
+from typing import Literal
 
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import FileResponse
+from pydantic import AwareDatetime
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import Identity, get_current_identity, require_admin
@@ -36,12 +38,16 @@ async def paper_list(
     region: str | None = None,
     exam_type: str | None = None,
     source: str | None = None,
+    created_from: AwareDatetime | None = Query(None),
+    created_to: AwareDatetime | None = Query(None),
+    sort_by: Literal["name", "created_at"] = "created_at",
+    sort_order: Literal["asc", "desc"] = "desc",
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
 ):
-    """按关键字、学科、年级、年份、地区、题型与来源筛选分页返回试卷列表。"""
+    """按元数据与入库时间筛选，按名称或入库时间排序分页返回试卷列表。"""
     del identity
     result = await list_papers(
         db,
@@ -52,6 +58,10 @@ async def paper_list(
         region=region,
         exam_type=exam_type,
         source=source,
+        created_from=created_from,
+        created_to=created_to,
+        sort_by=sort_by,
+        sort_order=sort_order,
         page=page,
         page_size=page_size,
     )

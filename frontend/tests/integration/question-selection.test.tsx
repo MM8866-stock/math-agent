@@ -1,6 +1,6 @@
 // 模块职责：前端自动化测试（frontend/tests/integration/question-selection.test.tsx）。
 
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -267,6 +267,7 @@ describe('question cards and selection', () => {
     server.use(
       http.delete(`${BASE}/questions/q-1`, async () => {
         await gate.promise
+        deletedIds.push('q-1')
         items = items.filter((item) => item.id !== 'q-1')
         return HttpResponse.json({ detached_papers: 2, paper_ids: ['paper-1', 'paper-2'] })
       }),
@@ -289,6 +290,76 @@ describe('question cards and selection', () => {
       gate.resolve()
     }
     expect(await screen.findByRole('status', { name: '删除结果' })).toHaveTextContent('已删除 1 道题目')
+  })
+
+  it('returns to page 1 and clears the selection when the sort changes', async () => {
+    const requests: URLSearchParams[] = []
+    server.use(
+      http.get(`${BASE}/questions`, ({ request }) => {
+        const params = new URL(request.url).searchParams
+        requests.push(params)
+        const page = Number(params.get('page') || '1')
+        return HttpResponse.json({
+          items: items.slice((page - 1) * 20, page * 20),
+          total: items.length,
+          page,
+          page_size: 20,
+        })
+      }),
+    )
+    seedTwoPages()
+    const user = userEvent.setup()
+    render(<QuestionLibrary />)
+    await screen.findByRole('region', { name: '题目列表' })
+
+    await user.click(screen.getByRole('button', { name: '下一页' }))
+    await screen.findByText('第 21 道题')
+    await enterSelection(user)
+    await user.click(screen.getByRole('checkbox', { name: '选择题目 10251' }))
+    expect(screen.getByText('已选 1 / 本页 1 道')).toBeVisible()
+
+    await user.selectOptions(screen.getByRole('combobox', { name: /排序/ }), 'name:asc')
+
+    // 排序变化立即回到第 1 页并清空选择，不能只对当前页重排。
+    await screen.findByText('第 1 道题')
+    expect(requests[requests.length - 1].get('page')).toBe('1')
+    expect(requests[requests.length - 1].get('sort_by')).toBe('name')
+    expect(requests[requests.length - 1].get('sort_order')).toBe('asc')
+    expect(screen.getByText('已选 0 / 本页 20 道')).toBeVisible()
+    expect(screen.getByRole('checkbox', { name: '选择题目 10231' })).not.toBeChecked()
+  })
+
+  it('keeps the pending deletion and the selection when Escape is pressed', async () => {
+    const gate = Promise.withResolvers<void>()
+    server.use(
+      http.delete(`${BASE}/questions/q-1`, async () => {
+        await gate.promise
+        deletedIds.push('q-1')
+        items = items.filter((item) => item.id !== 'q-1')
+        return HttpResponse.json({ detached_papers: 2, paper_ids: ['paper-1', 'paper-2'] })
+      }),
+    )
+    const user = userEvent.setup()
+    render(<QuestionLibrary />)
+    await enterSelection(user)
+    await user.click(screen.getByRole('checkbox', { name: '选择题目 10231' }))
+    await user.click(screen.getByRole('button', { name: '删除所选（1）' }))
+    await user.click(screen.getByRole('button', { name: '确认删除题目' }))
+
+    try {
+      const dialog = screen.getByRole('dialog', { name: '删除这道题目？' })
+      await waitFor(() => expect(within(dialog).getByRole('button', { name: '删除中' })).toBeDisabled())
+      // 进行中的删除不能被 Escape 取消，选择也不能被悬浮栏清空。
+      fireEvent.keyDown(window, { key: 'Escape' })
+      expect(screen.getByRole('dialog', { name: '删除这道题目？' })).toBeVisible()
+      expect(screen.getByText('已选 1 / 本页 2 道')).toBeVisible()
+      expect(within(dialog).getByRole('button', { name: '删除中' })).toBeDisabled()
+      expect(within(dialog).getByRole('button', { name: '返回' })).toBeDisabled()
+    } finally {
+      gate.resolve()
+    }
+    expect(await screen.findByRole('status', { name: '删除结果' })).toHaveTextContent('已删除 1 道题目')
+    expect(deletedIds).toEqual(['q-1'])
   })
 
   it('removes a successful deletion while a later selected question is still pending', async () => {

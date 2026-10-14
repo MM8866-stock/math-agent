@@ -219,6 +219,9 @@ export interface PaperDto {
   id: UUID
   paper_title: string
   source_provider: string
+  /** 列表直接返回来源摘要，详情仍可通过 source_info 读取完整溯源信息。 */
+  source_title?: string | null
+  original_filename?: string | null
   subject: string | null
   stage: string | null
   grade: string | null
@@ -263,8 +266,14 @@ export interface PaperBatchDeleteResponseDto {
 }
 
 
-/** 试卷列表的查询条件（关键词、元数据筛选与分页）。 */
-export interface PaperListParams {
+/** 两库列表的服务器端排序；默认按入库时间由新到旧。 */
+export interface LibrarySortParams {
+  sort_by?: 'name' | 'created_at'
+  sort_order?: 'asc' | 'desc'
+}
+
+/** 试卷列表的查询条件（关键词、元数据筛选、入库时间与分页）。 */
+export interface PaperListParams extends LibrarySortParams {
   q?: string
   subject?: string
   grade?: string
@@ -272,6 +281,9 @@ export interface PaperListParams {
   region?: string
   exam_type?: string
   source?: string
+  /** 包含下界、不包含上界；必须携带时区的 ISO 时间。 */
+  created_from?: ISODateTime
+  created_to?: ISODateTime
   page?: number
   page_size?: number
 }
@@ -345,6 +357,13 @@ export interface QuestionFigureDto {
   option_label?: string | null
 }
 
+/** 题目列表的来源试卷摘要，同题可关联多份试卷。 */
+export interface QuestionSourceDto {
+  paper_id: UUID
+  paper_title: string
+  source_provider: string
+}
+
 /** 题目详情，用于题目列表、详情页与编辑器。 */
 export interface QuestionDto {
   id: UUID
@@ -358,6 +377,7 @@ export interface QuestionDto {
   difficulty_score: number | null
   difficulty_label: string | null
   paper_count: number
+  sources?: QuestionSourceDto[]
   version: number
   created_at: ISODateTime
   updated_at: ISODateTime
@@ -377,8 +397,8 @@ export interface QuestionDeletionResultDto {
   paper_ids: UUID[]
 }
 
-/** 题目列表的查询条件（关键词、类型、质量状态与分页）。 */
-export interface QuestionListParams {
+/** 题目列表的查询条件（关键词、类型、质量状态、排序与分页）。 */
+export interface QuestionListParams extends LibrarySortParams {
   q?: string
   subject?: string
   question_type?: QuestionType | string
