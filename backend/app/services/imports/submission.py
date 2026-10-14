@@ -36,10 +36,11 @@ from app.services.imports.files import (
     save_pdf_upload,
 )
 from app.services.imports.recognition import (
+    PIPELINE_MINERU_REGION,
     PIPELINE_ZJW_QUESTION,
-    REVIEW_MODE_MANUAL,
     REVIEW_MODES,
     freeze_region_selection,
+    freeze_zjw_whole_selection,
     recognition_fields,
 )
 
@@ -448,7 +449,7 @@ async def submit_local_pdf(
     identity: Identity,
     recognition_mode: str | None = None,
     pipeline_version: str | None = None,
-    review_mode: str = REVIEW_MODE_MANUAL,
+    review_mode: str | None = None,
     source_edition: str | None = None,
 ) -> FileImportResponse:
     """以 staging 文件协调去重、数据库事务和最终资产发布。"""
@@ -616,17 +617,22 @@ async def create_zjw_batch(
     policy: ZjwBatchPolicy | None = None,
     recognition_mode: str | None = None,
     pipeline_version: str | None = None,
-    review_mode: str = REVIEW_MODE_MANUAL,
+    review_mode: str | None = None,
     source_edition: str | None = None,
 ) -> ImportBatch:
     """Persist an immutable ZJW discovery request before collection starts."""
 
     policy = policy or ZjwBatchPolicy()
-    selection = await freeze_region_selection(
-        db, recognition_mode, version=pipeline_version, review_mode=review_mode,
-        source_edition=source_edition,
-        reuse_strategy=False,  # 组卷网入口不采样本次 PDF 复用策略。
-    )
+    if pipeline_version == PIPELINE_MINERU_REGION:
+        selection = await freeze_zjw_whole_selection(
+            db, recognition_mode, review_mode=review_mode, source_edition=source_edition,
+        )
+    else:
+        selection = await freeze_region_selection(
+            db, recognition_mode,
+            version=PIPELINE_ZJW_QUESTION if pipeline_version is None else pipeline_version,
+            review_mode=review_mode, source_edition=source_edition,
+        )
     if selection.get("pipeline_version") == PIPELINE_ZJW_QUESTION:
         if source_edition == "annotated":
             from app.services.zjw.question_cookie import load_cookie_jar, ZjwCookieError

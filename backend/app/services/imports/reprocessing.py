@@ -21,6 +21,7 @@ from app.services.imports.recognition import (
     PIPELINE_REGION,
     PIPELINE_ZJW_QUESTION,
     RETIRED_REGION_LOCATING_MESSAGE,
+    SOURCE_EDITIONS,
     evaluation_enabled,
     pipeline_version,
 )
@@ -35,15 +36,35 @@ def reprocess_plan(
     parent_inputs: Mapping[str, object] | None,
     requested: str | None,
     mode: str,
+    *,
+    source_provider: str | None = None,
 ) -> dict[str, object]:
-    """决定重新处理沿用的流水线。不读取当前模型，也不改历史任务。"""
+    """显式选择新版时核对真实来源；未选择仍允许继承原流水线。"""
 
     parent_version = pipeline_version(parent_inputs)
-    if parent_version == PIPELINE_ZJW_QUESTION or requested == PIPELINE_ZJW_QUESTION:
-        if parent_version != PIPELINE_ZJW_QUESTION or requested not in {None, PIPELINE_ZJW_QUESTION} or mode != "reparse":
-            raise BusinessError(ErrorCode.VALIDATION_ERROR, "组卷网逐题任务只支持原流水线重新取材识别")
-        return {"pipeline_version": PIPELINE_ZJW_QUESTION}
     effective = parent_version if requested is None else pipeline_version({"pipeline_version": requested or "invalid"})
+    if requested in {PIPELINE_MINERU_REGION, PIPELINE_ZJW_QUESTION} and source_provider is not None:
+        expected = {"local_upload": PIPELINE_MINERU_REGION, "zjw": PIPELINE_ZJW_QUESTION}.get(source_provider)
+        if requested != expected:
+            message = (
+                "组卷网来源不能切换为 PDF AI 流程；请显式选择组卷网逐题新版流程"
+                if source_provider == "zjw"
+                else "所选新版流程与原试卷来源不符；本地 PDF 请选整卷定位流程"
+            )
+            raise BusinessError(ErrorCode.VALIDATION_ERROR, message)
+    if parent_version == PIPELINE_ZJW_QUESTION and effective != PIPELINE_ZJW_QUESTION:
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "组卷网逐题任务只支持原流水线重新取材识别")
+    if effective == PIPELINE_ZJW_QUESTION:
+        if mode != "reparse":
+            raise BusinessError(ErrorCode.VALIDATION_ERROR, "组卷网逐题任务只支持重新取材识别，不复用 Markdown")
+        # 无来源参数的历史直接调用仍可规划原逐题路线，但不能凭 URL 猜测来源并跨流水线升级。
+        if parent_version != PIPELINE_ZJW_QUESTION and source_provider != "zjw":
+            raise BusinessError(ErrorCode.VALIDATION_ERROR, "切换逐题流程需要确认组卷网来源；请重新导入")
+        if source_provider is not None:
+            if source_provider != "zjw":
+                raise BusinessError(ErrorCode.VALIDATION_ERROR, "逐题流程与原试卷来源不符；请重新导入")
+            _zjw_reprocess_source(parent_inputs)
+        return {"pipeline_version": PIPELINE_ZJW_QUESTION}
     if effective == PIPELINE_MINERU_REGION and mode == "resplit":
         raise BusinessError(
             ErrorCode.VALIDATION_ERROR,
@@ -59,6 +80,23 @@ def reprocess_plan(
         raise BusinessError(ErrorCode.VALIDATION_ERROR, RETIRED_REGION_LOCATING_MESSAGE)
     return {"pipeline_version": effective}
 
+
+def _zjw_reprocess_source(parent_inputs: Mapping[str, object] | None) -> str:
+    """重新取材只能使用父任务明确记录的版本与有效详情 URL，不推断或补默认。"""
+
+    from app.services.zjw.url_rules import require_detail_url, UnsupportedSourceUrl
+
+    inputs = parent_inputs or {}
+    edition = inputs.get("source_edition")
+    if not isinstance(edition, str) or edition not in SOURCE_EDITIONS:
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "原任务缺少明确原卷版本，请新建组卷网逐题导入并选择学生版或解析版")
+    source = inputs.get("source_url")
+    if not isinstance(source, str) or not source.strip():
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "原任务缺少有效组卷网来源地址，请新建导入")
+    try:
+        return require_detail_url(source).normalized_url
+    except (UnsupportedSourceUrl, ValueError):
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "原任务组卷网来源地址无效，请新建导入") from None
 
 
 async def create_reprocess_job(
@@ -100,12 +138,21 @@ async def create_reprocess_job(
         raise BusinessError(ErrorCode.IDEMPOTENCY_CONFLICT, "Import job is not terminal")
     if mode not in {"reparse", "resplit"}:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "Unsupported reprocess mode")
-    plan = reprocess_plan(parent.stage_inputs, pipeline_version, mode)
+    plan = reprocess_plan(
+        parent.stage_inputs, pipeline_version, mode, source_provider=paper.source_provider,
+    )
     if configuration_mode not in {"inherit", "current"}:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "配置来源不受支持")
     from app.services.imports.execution_config import inherit_config, current_config
-    resolve = inherit_config if configuration_mode == "inherit" else current_config
-    selection = await resolve(db, parent.stage_inputs or {}, plan["pipeline_version"], requested_pipeline=pipeline_version)
+    if configuration_mode == "inherit":
+        selection = await inherit_config(
+            db, parent.stage_inputs or {}, plan["pipeline_version"], requested_pipeline=pipeline_version,
+        )
+    else:
+        selection = await current_config(
+            db, parent.stage_inputs or {}, plan["pipeline_version"],
+            requested_pipeline=pipeline_version, source_provider=paper.source_provider,
+        )
     if artifact_job is None or artifact_job.paper_id != paper.id:
         raise BusinessError(
             ErrorCode.VALIDATION_ERROR,
@@ -301,15 +348,9 @@ async def create_reprocess_job(
 
 async def _create_zjw_reprocess(db, *, parent, paper, identity, selection):
     """新子任务完整重新取材，不动父候选、人工内容或正式 current。"""
-    from app.services.zjw.url_rules import require_detail_url, UnsupportedSourceUrl
-
-    source = (parent.stage_inputs or {}).get("source_url")
-    if paper.source_provider != "zjw" or not isinstance(source, str):
-        raise BusinessError(ErrorCode.VALIDATION_ERROR, "逐题重新识别缺少有效来源地址")
-    try:
-        source = require_detail_url(source).normalized_url
-    except UnsupportedSourceUrl:
-        raise BusinessError(ErrorCode.VALIDATION_ERROR, "逐题重新识别来源地址无效") from None
+    if paper.source_provider != "zjw":
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "逐题流程与原试卷来源不符，请新建导入")
+    source = _zjw_reprocess_source(parent.stage_inputs)
     inputs = {**selection, "source_url": source, "reprocess_mode": "reparse"}
     policy = (parent.stage_inputs or {}).get("source_request_policy")
     if isinstance(policy, dict):

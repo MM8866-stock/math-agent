@@ -66,7 +66,7 @@ class ZjwBatchRequest(BaseModel):
     request_interval_max_seconds: int = Field(default=20, ge=10, le=20)
     recognition_mode: str | None = None
     pipeline_version: str | None = Field(default=None, max_length=64)
-    review_mode: Literal["manual", "automatic"] = "manual"
+    review_mode: Literal["manual", "automatic"] | None = None
     source_edition: Literal["student", "annotated"] | None = None
 
     @field_validator("urls")
@@ -271,7 +271,7 @@ async def import_local_pdf(
     exam_type: str | None = Form(None, max_length=128),
     recognition_mode: str | None = Form(None),
     pipeline_version: str | None = Form(None, max_length=64),
-    review_mode: Literal["manual", "automatic"] = Form("manual"),
+    review_mode: Literal["manual", "automatic"] | None = Form(None),
     source_edition: Literal["student", "annotated"] | None = Form(None),
     identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
@@ -728,8 +728,14 @@ async def get_execution_config(job_id: uuid.UUID, identity: Identity = Depends(g
 @router.get("/{job_id}/reprocess-config", response_model=ReprocessConfigPreview)
 async def get_reprocess_config(job_id: uuid.UUID, mode: Literal["reparse", "resplit"] = "reparse", pipeline_version: str | None = None,
                                identity: Identity = Depends(require_admin), db: AsyncSession = Depends(get_async_session)):
-    from app.models import ImportJob
+    from app.models import ImportJob, Paper
     from app.services.imports.execution_config import reprocess_preview
     await get_import_job(db, job_id, identity=identity)
     job = await db.get(ImportJob, job_id)
-    return await reprocess_preview(db, job.stage_inputs or {}, mode=mode, pipeline_version=pipeline_version)
+    paper = await db.get(Paper, job.paper_id)
+    if paper is None:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Paper not found")
+    return await reprocess_preview(
+        db, job.stage_inputs or {}, mode=mode, pipeline_version=pipeline_version,
+        source_provider=paper.source_provider,
+    )

@@ -1,0 +1,120 @@
+"""主视觉识别与独立 AI 审核的冻结合同；缺标记不升级历史任务。"""
+
+from collections.abc import Mapping
+from math import isfinite
+from uuid import UUID
+
+from app.clients.split_constants import REVIEW_PURPOSE
+from app.utils.errors import BusinessError, ErrorCode
+
+RECOGNITION_STRATEGY = "primary-with-ai-review-v1"
+REVIEW_POLICY = "ai-exception-review-v1"
+AI_REVIEW_SCHEMA = "question-ai-review-v1"
+AI_REVIEW_PROMPT_VERSION = "question-ai-review-v1"
+
+
+def _invalid(reason: str) -> BusinessError:
+    return BusinessError(
+        ErrorCode.VALIDATION_ERROR,
+        f"AI 审核冻结配置无效：{reason}；请显式选择新版流程及 current 重新处理，未回退到历史审核",
+    )
+
+
+def _positive_integer(value: object) -> bool:
+    return type(value) is int and value > 0
+
+
+def _finite_number(value: object) -> bool:
+    return type(value) is int or (type(value) is float and isfinite(value))
+
+
+def _valid_uuid(value: object) -> bool:
+    if not isinstance(value, (str, UUID)):
+        return False
+    try:
+        UUID(str(value))
+    except (TypeError, ValueError, AttributeError):
+        return False
+    return True
+
+
+def _validate_binding(binding: object) -> None:
+    if not isinstance(binding, Mapping):
+        raise _invalid("缺少独立审核模型快照")
+    if any(not _valid_uuid(binding.get(key)) for key in ("binding_id", "provider_id")):
+        raise _invalid("审核模型或服务商标识无效")
+    if any(
+        not _positive_integer(binding.get(key))
+        for key in ("config_version", "provider_version", "process_policy_version")
+    ):
+        raise _invalid("审核模型、服务商或流程版本无效")
+    if (
+        binding.get("purpose") != REVIEW_PURPOSE
+        or binding.get("requested_purpose") != REVIEW_PURPOSE
+        or binding.get("supports_images") is not True
+        or binding.get("shared_from") is not None
+    ):
+        raise _invalid("必须使用独立且支持图片的 question_review 用途")
+    model_name = binding.get("model_name")
+    if not isinstance(model_name, str) or not model_name.strip():
+        raise _invalid("缺少审核模型名称")
+    capabilities = binding.get("model_capabilities")
+    if not isinstance(capabilities, Mapping) or capabilities.get("supports_images") is not True:
+        raise _invalid("审核模型未记录图片能力")
+    parameters = binding.get("request_parameters")
+    if not isinstance(parameters, Mapping) or any(
+        not _positive_integer(parameters.get(key))
+        for key in ("max_input_chars", "max_output_tokens", "max_attempts")
+    ):
+        raise _invalid("审核请求预算不完整或无效")
+    # 输出容量是创建时的模型能力记录，并非流程预算；执行时继续遵循模型容量热读合同。
+    timeout = parameters.get("timeout_seconds")
+    if not _finite_number(timeout) or timeout <= 0:
+        raise _invalid("审核请求超时无效")
+    if (
+        parameters.get("response_format") != "json_object"
+        or parameters.get("prompt_version") != AI_REVIEW_PROMPT_VERSION
+        or not isinstance(parameters.get("api_path"), str)
+        or not parameters["api_path"].strip()
+    ):
+        raise _invalid("审核请求协议或提示词版本无效")
+    if any(not _finite_number(parameters.get(key)) for key in ("temperature", "top_p")):
+        raise _invalid("审核采样参数不完整或无效")
+
+
+def ai_review_enabled(inputs: object) -> bool:
+    """合法新策略为 True，无新标记为 False；损坏标记明确拒绝，绝不回退。"""
+
+    if not isinstance(inputs, Mapping):
+        return False
+    if not (
+        "ai_review" in inputs
+        or "recognition_strategy" in inputs
+        or inputs.get("review_policy") == REVIEW_POLICY
+    ):
+        return False
+    if (
+        inputs.get("recognition_strategy") != RECOGNITION_STRATEGY
+        or inputs.get("review_policy") != REVIEW_POLICY
+        or inputs.get("review_mode") != "automatic"
+        or inputs.get("recognition_mode") != "vision_llm"
+        or inputs.get("pipeline_version") not in ("mineru-region-v1", "zjw-question-llm-v1")
+    ):
+        raise _invalid("识别策略、流水线或审核方式不匹配")
+    if any(key in inputs for key in ("reuse_policy", "reuse_extraction_version", "recognition_review")):
+        raise _invalid("新策略不能混用历史复用或双路识别配置")
+    review = inputs.get("ai_review")
+    if (
+        not isinstance(review, Mapping)
+        or review.get("schema") != AI_REVIEW_SCHEMA
+        or review.get("prompt_version") != AI_REVIEW_PROMPT_VERSION
+    ):
+        raise _invalid("审核快照或提示词版本不受支持")
+    _validate_binding(review.get("binding"))
+    return True
+
+
+def requires_mineru(inputs: object) -> bool:
+    """只有新逐题 AI 路线不读取 OCR 配置；历史逐题双路仍依赖 MinerU。"""
+
+    return not (ai_review_enabled(inputs) and inputs.get("pipeline_version") == "zjw-question-llm-v1")

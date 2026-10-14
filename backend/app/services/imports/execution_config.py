@@ -6,6 +6,7 @@ from decimal import Decimal, InvalidOperation
 from sqlalchemy import select
 
 from app.models import ReviewPolicy
+from app.services.imports.ai_review_config import ai_review_enabled, requires_mineru
 from app.services.imports.reuse_versions import block_fields_enabled
 from app.services.questions.quality_router import ReviewPolicySnapshot
 from app.services.settings.review_policy import DEFAULT_REVIEW_POLICY
@@ -14,6 +15,8 @@ from app.utils.errors import BusinessError, ErrorCode
 CONFIG_KEYS = (
     "pipeline_version",
     "recognition_mode",
+    "recognition_strategy",
+    "ai_review",
     "review_mode",
     "review_policy",
     "source_edition",
@@ -53,7 +56,8 @@ async def freeze_execution_config(db, selection):
         review = ReviewPolicySnapshot.from_policy(policy).to_state()
     result["review_policy_snapshot"] = review
     result["embedding_binding_snapshot"] = await freeze_embedding_binding_snapshot(db)
-    result.setdefault("mineru_config", mineru_config_snapshot())
+    if requires_mineru(result):
+        result.setdefault("mineru_config", mineru_config_snapshot())
     if result.get("pipeline_version") == PIPELINE_LEGACY:
         result["split_binding"] = await _freeze_binding(
             db, "question_split", images=False
@@ -86,10 +90,13 @@ def _locating_retired_reason(inputs):
 
 
 def snapshot_bindings(inputs):
+    ai_review = ai_review_enabled(inputs)
     assembled = block_fields_enabled(inputs)
     for key in (("layout_binding",) if assembled else MODEL_KEYS):
         if isinstance(inputs.get(key), dict):
             yield key, inputs[key]
+    if ai_review:
+        yield "ai_review.binding", inputs["ai_review"]["binding"]
     if assembled:
         return
     review = _mapping(inputs.get("recognition_review"))
@@ -99,6 +106,10 @@ def snapshot_bindings(inputs):
 
 
 def incomplete_reason(inputs):
+    try:
+        ai_review = ai_review_enabled(inputs)
+    except BusinessError as exc:
+        return exc.message
     if (
         not isinstance(inputs, dict)
         or inputs.get("execution_config_schema") != "execution-config-v1"
@@ -108,7 +119,10 @@ def incomplete_reason(inputs):
         assembled = block_fields_enabled(inputs)
     except BusinessError as exc:
         return exc.message
-    required = ["review_policy_snapshot", "embedding_binding_snapshot", "mineru_config"]
+    required = ["review_policy_snapshot", "embedding_binding_snapshot"]
+    needs_ocr = requires_mineru(inputs)
+    if needs_ocr:
+        required.append("mineru_config")
     pipeline = inputs.get("pipeline_version")
     if pipeline == "legacy_markdown":
         required.append("split_binding")
@@ -118,6 +132,8 @@ def incomplete_reason(inputs):
             required.append("extract_binding")
     elif pipeline == "zjw-question-llm-v1":
         required.append("extract_binding")
+        if ai_review and inputs.get("source_edition") not in ("student", "annotated"):
+            return "原任务缺少明确原卷版本，请新建组卷网逐题导入并选择学生版或解析版"
     else:
         return "原流水线配置不受支持，请显式选择当前配置"
     if any(not isinstance(inputs.get(key), dict) for key in required):
@@ -159,7 +175,7 @@ def incomplete_reason(inputs):
             or not inputs["render_limits"]
         ):
             return "原任务布局或渲染配置不完整，请显式选择当前配置"
-    if pipeline != "legacy_markdown" and not inputs.get("reuse_policy"):
+    if pipeline != "legacy_markdown" and not inputs.get("reuse_policy") and not ai_review:
         from app.services.imports.recognition import (
             RECOGNITION_REVIEW_PURPOSES,
             TEXT_PURPOSE,
@@ -185,26 +201,27 @@ def incomplete_reason(inputs):
         EmbeddingBindingSnapshot.from_stage_state(inputs["embedding_binding_snapshot"])
     except (ValueError, TypeError, KeyError, EmbeddingRepositoryError):
         return "原任务向量快照不完整，请显式选择当前配置"
-    ocr = inputs["mineru_config"]
-    if not {
-        "config_ref",
-        "config_revision",
-        "request_parameters",
-        "max_submits",
-        "max_polls",
-        "artifact_schema_version",
-        "parser_version",
-    }.issubset(ocr):
-        return "原任务 OCR 快照不完整，请显式选择当前配置"
-    if (
-        any(
-            type(ocr.get(key)) is not int or ocr[key] < 1
-            for key in ("max_submits", "max_polls")
-        )
-        or not isinstance(ocr.get("request_parameters"), dict)
-        or not {"is_ocr", "model_version"}.issubset(ocr["request_parameters"])
-    ):
-        return "原任务 OCR 预算或请求快照无效，请显式选择当前配置"
+    if needs_ocr:
+        ocr = inputs["mineru_config"]
+        if not {
+            "config_ref",
+            "config_revision",
+            "request_parameters",
+            "max_submits",
+            "max_polls",
+            "artifact_schema_version",
+            "parser_version",
+        }.issubset(ocr):
+            return "原任务 OCR 快照不完整，请显式选择当前配置"
+        if (
+            any(
+                type(ocr.get(key)) is not int or ocr[key] < 1
+                for key in ("max_submits", "max_polls")
+            )
+            or not isinstance(ocr.get("request_parameters"), dict)
+            or not {"is_ocr", "model_version"}.issubset(ocr["request_parameters"])
+        ):
+            return "原任务 OCR 预算或请求快照无效，请显式选择当前配置"
     for _, binding in snapshot_bindings(inputs):
         parameters = binding.get("request_parameters")
         if (
@@ -256,6 +273,7 @@ def execution_summary(inputs):
     for key in (
         "pipeline_version",
         "recognition_mode",
+        "recognition_strategy",
         "review_mode",
         "review_policy",
         "configuration_mode",
@@ -263,6 +281,8 @@ def execution_summary(inputs):
         "reuse_extraction_version",
     ):
         add(key, key, inputs.get(key))
+    for field in ("schema", "prompt_version"):
+        add(f"ai_review.{field}", f"AI 审核 · {field}", _mapping(inputs.get("ai_review")).get(field))
     try:
         bindings = list(snapshot_bindings(inputs))
     except BusinessError as exc:
@@ -393,7 +413,11 @@ async def inherit_config(db, inputs, target_pipeline, *, requested_pipeline=None
         raise BusinessError(
             ErrorCode.VALIDATION_ERROR, "目标流水线与原配置不兼容，请显式选择 current"
         )
-    if requested_pipeline == target_pipeline == "mineru-region-v1" and not inputs.get("reuse_policy"):
+    if (
+        requested_pipeline == target_pipeline == "mineru-region-v1"
+        and not inputs.get("reuse_policy")
+        and not ai_review_enabled(inputs)
+    ):
         raise BusinessError(
             ErrorCode.VALIDATION_ERROR, "所选整卷复用流程与原配置不兼容，请显式选择 current"
         )
@@ -403,20 +427,23 @@ async def inherit_config(db, inputs, target_pipeline, *, requested_pipeline=None
     )
     from app.services.imports.mineru_snapshot import require_mineru_snapshot
 
-    require_mineru_snapshot(inputs["mineru_config"])
-    from app.config import settings
+    if requires_mineru(inputs):
+        require_mineru_snapshot(inputs["mineru_config"])
+        from app.config import settings
 
-    if not settings.MINERU_TOKEN:
-        raise BusinessError(
-            ErrorCode.MODEL_NOT_CONFIGURED, "原 OCR 凭证不可用，请配置后重试预览"
-        )
+        if not settings.MINERU_TOKEN:
+            raise BusinessError(
+                ErrorCode.MODEL_NOT_CONFIGURED, "原 OCR 凭证不可用，请配置后重试预览"
+            )
     from app.services.imports.llm_question_split import SplitModelError
 
+    ai_review = ai_review_enabled(inputs)
     try:
-        for _, binding in snapshot_bindings(inputs):
+        for key, binding in snapshot_bindings(inputs):
+            needs_images = ai_review and key in {"extract_binding", "ai_review.binding"}
             await db.run_sync(
-                lambda sync, frozen=binding: load_frozen_model(
-                    sync, frozen, images=False
+                lambda sync, frozen=binding, images=needs_images: load_frozen_model(
+                    sync, frozen, images=images
                 )
             )
     except SplitModelError:
@@ -442,34 +469,62 @@ async def inherit_config(db, inputs, target_pipeline, *, requested_pipeline=None
     }
 
 
-async def current_config(db, inputs, target_pipeline, *, requested_pipeline=None):
+async def current_config(
+    db, inputs, target_pipeline, *, requested_pipeline=None, source_provider=None,
+):
     from app.services.imports.recognition import (
         freeze_region_selection,
         MODE_VISION,
-        MODE_MINERU,
+        PIPELINE_LEGACY,
+        PIPELINE_MINERU_REGION,
+        PIPELINE_ZJW_QUESTION,
     )
 
-    mode = inputs.get("recognition_mode")
-    reuse = bool(inputs.get("reuse_policy")) or requested_pipeline == target_pipeline == "mineru-region-v1"
-    if target_pipeline == "legacy_markdown":
-        mode = None
-    elif target_pipeline == "mineru-region-v1":
-        mode = MODE_MINERU if reuse else MODE_VISION
-    else:
-        mode = mode or MODE_VISION
+    new_pipeline = target_pipeline in {PIPELINE_MINERU_REGION, PIPELINE_ZJW_QUESTION}
+    try:
+        already_ai = ai_review_enabled(inputs)
+    except BusinessError:
+        # 损坏合同只能在显式选择新版流程时重新冻结，不能把 current 当成隐式修复或旧流程。
+        if not new_pipeline or requested_pipeline != target_pipeline:
+            raise
+        already_ai = False
+    if new_pipeline:
+        if requested_pipeline is None and (
+            not already_ai or inputs.get("pipeline_version") != target_pipeline
+        ):
+            raise BusinessError(
+                ErrorCode.VALIDATION_ERROR,
+                "使用当前配置会改变原流程或审核策略；请显式选择新版流程并使用 current，未自动升级历史任务",
+            )
+        if requested_pipeline is not None and requested_pipeline != target_pipeline:
+            raise BusinessError(ErrorCode.VALIDATION_ERROR, "所选流水线与当前配置目标不一致")
+        if source_provider is not None:
+            expected = {"local_upload": PIPELINE_MINERU_REGION, "zjw": PIPELINE_ZJW_QUESTION}.get(source_provider)
+            if target_pipeline != expected:
+                message = (
+                    "组卷网来源不能使用 PDF AI 流程；请显式选择组卷网逐题新版流程并使用 current"
+                    if source_provider == "zjw"
+                    else "当前新版流程与原试卷来源不符，请重新选择"
+                )
+                raise BusinessError(ErrorCode.VALIDATION_ERROR, message)
+        if target_pipeline == PIPELINE_ZJW_QUESTION and source_provider is not None:
+            from app.services.imports.reprocessing import _zjw_reprocess_source
+
+            _zjw_reprocess_source(inputs)
     frozen = await freeze_region_selection(
         db,
-        mode,
+        None if target_pipeline == PIPELINE_LEGACY else MODE_VISION,
         version=target_pipeline,
         source_edition=inputs.get("source_edition"),
-        reuse_strategy=reuse,
     )
     # Same local availability checks as inherit; no probe, write, or dispatch.
     await inherit_config(db, frozen, target_pipeline)
     return frozen
 
 
-async def reprocess_preview(db, inputs, *, mode="reparse", pipeline_version=None):
+async def reprocess_preview(
+    db, inputs, *, mode="reparse", pipeline_version=None, source_provider=None,
+):
     from app.services.imports.reprocessing import reprocess_plan
 
     result = {
@@ -480,7 +535,9 @@ async def reprocess_preview(db, inputs, *, mode="reparse", pipeline_version=None
         "inherit_reason": None,
     }
     try:
-        target = reprocess_plan(inputs, pipeline_version, mode)["pipeline_version"]
+        target = reprocess_plan(
+            inputs, pipeline_version, mode, source_provider=source_provider,
+        )["pipeline_version"]
     except BusinessError as exc:
         result.update(current_error=exc.message, inherit_reason=exc.message)
         return result
@@ -490,7 +547,9 @@ async def reprocess_preview(db, inputs, *, mode="reparse", pipeline_version=None
     except BusinessError as exc:
         result["inherit_reason"] = exc.message
     try:
-        result["current"] = execution_summary(await current_config(db, inputs, target, requested_pipeline=pipeline_version))
+        result["current"] = execution_summary(await current_config(
+            db, inputs, target, requested_pipeline=pipeline_version, source_provider=source_provider,
+        ))
     except BusinessError as exc:
         result["current_error"] = exc.message
     return result
