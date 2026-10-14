@@ -9,7 +9,7 @@ import { describe, expect, it } from 'vitest'
 import { ContentProvenance } from '@/components/ContentProvenance'
 import { AiReviewStatus } from '@/features/reviews/AiReviewStatus'
 import { QuestionSourceField } from '@/features/reviews/QuestionSourceField'
-import type { AiReviewDto, ContentProvenanceEntryDto } from '@/lib/api'
+import type { AiReviewCheckDto, AiReviewDto, ContentProvenanceEntryDto } from '@/lib/api'
 
 
 function entry(overrides: Partial<ContentProvenanceEntryDto> = {}): ContentProvenanceEntryDto {
@@ -113,7 +113,8 @@ describe('AiReviewStatus', () => {
         answer_correctness: { status: 'failed', evidence: '与来源答案不一致' },
         solvable: { status: 'uncertain', evidence: '题干信息不足' },
         transcription: { status: 'passed' },
-        figure_correspondence: { status: 'weird' },
+        // 后端未来可能写入未知状态；展示端不能把它当成通过。
+        figure_correspondence: { status: 'weird' } as unknown as AiReviewCheckDto,
       },
     }} />)
     const panel = within(screen.getByRole('region', { name: 'AI审核' }))
