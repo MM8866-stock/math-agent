@@ -30,17 +30,16 @@ from app.services.imports import recognition_eval
 from app.services.imports.recognition import (
     EVALUATION_FLAG,
     EVALUATION_TEXT_BINDING,
-    MODE_MINERU,
+    MODE_VISION,
     PIPELINE_LEGACY,
     PIPELINE_MINERU_REGION,
     PIPELINE_REGION,
     PIPELINE_ZJW_QUESTION,
-    REUSE_POLICY,
+    SINGLE_VISION_STRATEGY,
     evaluation_enabled,
     freeze_region_selection,
     recognition_fields,
 )
-from app.services.imports.reuse_versions import BLOCK_FIELDS_VERSION
 from app.services.imports.stages import extract as extract_stage
 from app.services.imports.stages.prepare_pdf import ImportStageError
 from app.utils.errors import BusinessError
@@ -399,12 +398,13 @@ async def test_default_pdf_resolves_to_mineru_v4_and_retired_region_pipeline_is_
         await freeze_region_selection(db_session, None, version=PIPELINE_REGION, source_edition="student")
 
     selection = await freeze_region_selection(db_session, None, version=None, source_edition="student")
-    assert selection["pipeline_version"] == PIPELINE_MINERU_REGION
-    assert selection["recognition_mode"] == MODE_MINERU
-    assert selection["reuse_extraction_version"] == BLOCK_FIELDS_VERSION
-    assert "extract_binding" not in selection
+    # 新默认：单路视觉识别 + 视觉绑定，不再冻结复用策略或双路快照。
+    assert selection["recognition_mode"] == MODE_VISION
+    assert selection["recognition_strategy"] == SINGLE_VISION_STRATEGY
+    assert selection["extract_binding"]["model_name"] == "question_extract_vision"
+    for absent in ("reuse_policy", "reuse_extraction_version", "recognition_review"):
+        assert absent not in selection
     assert EVALUATION_FLAG not in selection
-    assert "recognition_review" not in selection
     assert selection["layout_binding"]["model_name"] == "question_layout"
     assert selection["mineru_config"]["config_ref"] == "application_mineru"
     assert selection["source_edition"] == "student"
@@ -412,10 +412,10 @@ async def test_default_pdf_resolves_to_mineru_v4_and_retired_region_pipeline_is_
 
 
 @pytest.mark.asyncio
-async def test_new_whole_mineru_pdf_freezes_reuse_route(
+async def test_new_whole_mineru_pdf_freezes_single_vision_route(
     clean_business_tables, db_session, active_embedding_binding, monkeypatch
 ):
-    """新版整卷 MinerU 的新 PDF 走「材料复用优先」路线，不拼装实验性双路快照。"""
+    """新版整卷 MinerU 的新 PDF 默认单路视觉识别，不冻结复用策略也不拼装双路快照。"""
     monkeypatch.setattr(settings, "MINERU_REGION_ENABLED", True)
     monkeypatch.setattr(settings, "RECOGNITION_EVAL_ENABLED", True)
     monkeypatch.setattr(settings, "MINERU_TOKEN", "token")
@@ -429,12 +429,13 @@ async def test_new_whole_mineru_pdf_freezes_reuse_route(
         db_session, None, version=PIPELINE_MINERU_REGION, source_edition="student"
     )
     assert selection["pipeline_version"] == PIPELINE_MINERU_REGION
-    assert selection["recognition_mode"] == MODE_MINERU
-    assert selection["reuse_policy"] == REUSE_POLICY
-    assert selection["reuse_extraction_version"] == BLOCK_FIELDS_VERSION
-    assert "extract_binding" not in selection
+    assert selection["recognition_mode"] == MODE_VISION
+    assert selection["recognition_strategy"] == SINGLE_VISION_STRATEGY
+    assert selection["review_policy"] == "two-human-gates-v1"
+    assert selection["review_mode"] == "manual"
+    assert selection["extract_binding"]["model_name"] == "question_extract_vision"
+    assert "reuse_policy" not in selection and "reuse_extraction_version" not in selection
     assert EVALUATION_FLAG not in selection
-    # d7db5fcb 起，复用路线由 recognition.py 的 reuse_enabled 分支跳过双路识别快照。
     assert "recognition_review" not in selection
     assert selection["layout_binding"]["model_name"] == "question_layout"
     assert selection["mineru_config"]["config_ref"] == "application_mineru"
@@ -442,12 +443,12 @@ async def test_new_whole_mineru_pdf_freezes_reuse_route(
 
 
 @pytest.mark.asyncio
-async def test_new_zjw_freezes_formal_dual_route(
+async def test_new_zjw_freezes_single_vision_route_without_mineru_token(
     clean_business_tables, db_session, active_embedding_binding, monkeypatch
 ):
-    """组卷网新任务不再创建历史实验，冻结正式双路配置。"""
+    """组卷网逐题默认单路视觉；冻结不需要 MinerU 凭证，也不拼装双路快照。"""
     monkeypatch.setattr(settings, "RECOGNITION_EVAL_ENABLED", True)
-    monkeypatch.setattr(settings, "MINERU_TOKEN", "token")
+    monkeypatch.setattr(settings, "MINERU_TOKEN", "")
 
     async def _binding_for(_db, purpose, *, images):
         return _binding(purpose)
@@ -458,8 +459,12 @@ async def test_new_zjw_freezes_formal_dual_route(
         db_session, None, version=PIPELINE_ZJW_QUESTION, source_edition="annotated"
     )
     assert selection["pipeline_version"] == PIPELINE_ZJW_QUESTION
+    assert selection["recognition_mode"] == MODE_VISION
+    assert selection["recognition_strategy"] == SINGLE_VISION_STRATEGY
+    assert selection["extract_binding"]["model_name"] == "question_extract_vision"
+    assert selection["source_edition"] == "annotated"
     assert EVALUATION_FLAG not in selection
-    assert selection["recognition_review"]["bindings"]["question_extract_text"]["model_name"] == "question_extract_text"
+    assert "recognition_review" not in selection
 
 
 @pytest.mark.asyncio

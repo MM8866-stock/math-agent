@@ -161,14 +161,20 @@ def test_availability_summary_and_freeze_do_not_require_a_text_model(sessions, t
         async def inspect():
             async with TestSessionLocal() as db:
                 options = await describe_recognition_options(db, USER_ID)
+                # 历史复用构造：reuse_strategy=True 只保留给已有历史合同，不再是生产默认。
                 selection = await freeze_region_selection(db, "mineru_llm", version="mineru-region-v1",
-                                                          source_edition="student")
+                                                          source_edition="student", reuse_strategy=True)
                 return options, selection
 
         options, selection = asyncio.run(inspect())
+    # 选项摘要描述新的默认路线：单路视觉，不再宣告复用策略。
     assert options["mineru_region"]["available"] is True
     assert options["mineru_region"]["reason"] is None
-    assert options["mineru_region"]["reuse_extraction_version"] == BLOCK_FIELDS_VERSION
+    assert options["mineru_region"]["recognition_mode"] == "vision_llm"
+    assert options["mineru_region"]["recognition_strategy"] == "single-vision-v1"
+    assert "reuse_policy" not in options["mineru_region"]
+    assert options["zjw_mineru_region"]["deprecated"] is True
+    assert options["zjw_mineru_region"]["deprecation_reason"]
     assert selection["reuse_extraction_version"] == BLOCK_FIELDS_VERSION
     assert "extract_binding" not in selection
     assert execution_summary(selection)["complete"] is True
@@ -187,7 +193,7 @@ def test_execution_config_requires_extract_binding_only_for_v1(sessions, tmp_pat
 
         async def freeze():
             async with TestSessionLocal() as db:
-                return await freeze_region_selection(db, "mineru_llm", version="mineru-region-v1")
+                return await freeze_region_selection(db, "mineru_llm", version="mineru-region-v1", reuse_strategy=True)
 
         selection = asyncio.run(freeze())
     v1 = {**selection, "reuse_extraction_version": REUSE_VERSION,

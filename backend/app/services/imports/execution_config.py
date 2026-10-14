@@ -14,6 +14,7 @@ from app.utils.errors import BusinessError, ErrorCode
 CONFIG_KEYS = (
     "pipeline_version",
     "recognition_mode",
+    "recognition_strategy",
     "review_mode",
     "review_policy",
     "source_edition",
@@ -105,6 +106,8 @@ def incomplete_reason(inputs):
     ):
         return "历史记录缺少完整执行配置，无法可靠继承；请选择 current（当前配置）创建新任务"
     try:
+        from app.services.imports.recognition import single_vision_enabled
+        single_vision = single_vision_enabled(inputs)
         assembled = block_fields_enabled(inputs)
     except BusinessError as exc:
         return exc.message
@@ -159,7 +162,7 @@ def incomplete_reason(inputs):
             or not inputs["render_limits"]
         ):
             return "原任务布局或渲染配置不完整，请显式选择当前配置"
-    if pipeline != "legacy_markdown" and not inputs.get("reuse_policy"):
+    if pipeline != "legacy_markdown" and not inputs.get("reuse_policy") and not single_vision:
         from app.services.imports.recognition import (
             RECOGNITION_REVIEW_PURPOSES,
             TEXT_PURPOSE,
@@ -256,6 +259,7 @@ def execution_summary(inputs):
     for key in (
         "pipeline_version",
         "recognition_mode",
+        "recognition_strategy",
         "review_mode",
         "review_policy",
         "configuration_mode",
@@ -393,23 +397,20 @@ async def inherit_config(db, inputs, target_pipeline, *, requested_pipeline=None
         raise BusinessError(
             ErrorCode.VALIDATION_ERROR, "目标流水线与原配置不兼容，请显式选择 current"
         )
-    if requested_pipeline == target_pipeline == "mineru-region-v1" and not inputs.get("reuse_policy"):
-        raise BusinessError(
-            ErrorCode.VALIDATION_ERROR, "所选整卷复用流程与原配置不兼容，请显式选择 current"
-        )
-    from app.services.imports.recognition import load_frozen_model
+    from app.services.imports.recognition import load_frozen_model, single_vision_enabled
     from app.services.imports.embedding_snapshot import (
         freeze_embedding_binding_snapshot,
     )
     from app.services.imports.mineru_snapshot import require_mineru_snapshot
 
-    require_mineru_snapshot(inputs["mineru_config"])
     from app.config import settings
 
-    if not settings.MINERU_TOKEN:
-        raise BusinessError(
-            ErrorCode.MODEL_NOT_CONFIGURED, "原 OCR 凭证不可用，请配置后重试预览"
-        )
+    if not (target_pipeline == "zjw-question-llm-v1" and single_vision_enabled(inputs)):
+        require_mineru_snapshot(inputs["mineru_config"])
+        if not settings.MINERU_TOKEN:
+            raise BusinessError(
+                ErrorCode.MODEL_NOT_CONFIGURED, "原 OCR 凭证不可用，请配置后重试预览"
+            )
     from app.services.imports.llm_question_split import SplitModelError
 
     try:
@@ -446,23 +447,14 @@ async def current_config(db, inputs, target_pipeline, *, requested_pipeline=None
     from app.services.imports.recognition import (
         freeze_region_selection,
         MODE_VISION,
-        MODE_MINERU,
     )
 
-    mode = inputs.get("recognition_mode")
-    reuse = bool(inputs.get("reuse_policy")) or requested_pipeline == target_pipeline == "mineru-region-v1"
-    if target_pipeline == "legacy_markdown":
-        mode = None
-    elif target_pipeline == "mineru-region-v1":
-        mode = MODE_MINERU if reuse else MODE_VISION
-    else:
-        mode = mode or MODE_VISION
+    mode = None if target_pipeline == "legacy_markdown" else MODE_VISION
     frozen = await freeze_region_selection(
         db,
         mode,
         version=target_pipeline,
         source_edition=inputs.get("source_edition"),
-        reuse_strategy=reuse,
     )
     # Same local availability checks as inherit; no probe, write, or dispatch.
     await inherit_config(db, frozen, target_pipeline)

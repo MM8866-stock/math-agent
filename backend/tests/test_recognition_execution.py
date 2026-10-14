@@ -354,23 +354,31 @@ async def test_creation_freeze_and_field_copy_do_not_follow_later_settings(monke
     from app.services.imports import recognition, submission, embedding_snapshot
     from unittest.mock import AsyncMock
     monkeypatch.setattr(recognition.settings, 'MINERU_TOKEN', 'offline-configured')
-    base = {'pipeline_version': 'region-v1', 'recognition_mode': 'vision_llm', 'layout_binding': {}, 'extract_binding': {}}
+    # 新单路默认的冻结形态：带识别策略标识与视觉绑定，不带双路/复用字段。
+    base = {
+        'pipeline_version': 'mineru-region-v1', 'recognition_mode': 'vision_llm',
+        'recognition_strategy': 'single-vision-v1', 'review_mode': 'manual',
+        'review_policy': 'two-human-gates-v1',
+        'layout_binding': {'model_name': 'frozen-layout'}, 'extract_binding': {'model_name': 'frozen-extract'},
+        'mineru_config': {'config_ref': 'application_mineru'}, 'layout_config': {'label_schema_version': 'question-block-labels-v4'},
+    }
     monkeypatch.setattr(recognition, '_freeze_region_selection', AsyncMock(return_value=base))
-    frozen = {'schema': review.SCHEMA, 'bindings': {'a': {'model_name': 'frozen'}}, 'mineru_config': {}}
-    monkeypatch.setattr(recognition, 'freeze_recognition_review', AsyncMock(return_value=frozen))
     db = SimpleNamespace(scalar=AsyncMock(return_value=None))
     embedding = {'model_name': 'frozen-embedding'}
     monkeypatch.setattr(embedding_snapshot, 'freeze_embedding_binding_snapshot', AsyncMock(return_value=embedding))
-    selected = await submission.freeze_region_selection(db, 'vision_llm', version='region-v1')
-    assert selected['recognition_review']['bindings']['a']['model_name'] == 'frozen'
+    selected = await submission.freeze_region_selection(db, 'vision_llm', version='mineru-region-v1')
+    # 新建入口不再拼装双路识别快照，识别策略标识原样保留。
+    assert 'recognition_review' not in selected
+    assert selected['recognition_strategy'] == 'single-vision-v1'
     assert selected['execution_config_schema'] == 'execution-config-v1'
     assert selected['review_policy_snapshot']['version'] == 0
     db.scalar.assert_awaited_once()
     copied = recognition.recognition_fields(selected)
-    frozen['bindings']['a']['model_name'] = 'later'
+    base['extract_binding']['model_name'] = 'later'
     embedding['model_name'] = 'later-embedding'
-    assert selected['recognition_review']['bindings']['a']['model_name'] == 'frozen'
-    assert copied['recognition_review']['bindings']['a']['model_name'] == 'frozen'
+    assert selected['extract_binding']['model_name'] == 'frozen-extract'
+    assert copied['extract_binding']['model_name'] == 'frozen-extract'
+    assert copied['recognition_strategy'] == 'single-vision-v1'
     assert copied['embedding_binding_snapshot']['model_name'] == 'frozen-embedding'
     assert copied['review_mode'] == 'manual'
     old = recognition.recognition_fields({'pipeline_version': 'region-v1', 'recognition_mode': 'vision_llm'})

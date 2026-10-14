@@ -619,16 +619,16 @@ async def create_zjw_batch(
     review_mode: str = REVIEW_MODE_MANUAL,
     source_edition: str | None = None,
 ) -> ImportBatch:
-    """Persist an immutable ZJW discovery request before collection starts."""
+    """新组卷网默认逐题 LLM；显式整卷入口已弃用，仅兼容保留。"""
 
     policy = policy or ZjwBatchPolicy()
     selection = await freeze_region_selection(
-        db, recognition_mode, version=pipeline_version, review_mode=review_mode,
-        source_edition=source_edition,
-        reuse_strategy=False,  # 组卷网入口不采样本次 PDF 复用策略。
+        db, recognition_mode, version=PIPELINE_ZJW_QUESTION if pipeline_version is None else pipeline_version, review_mode=review_mode,
+        source_edition="annotated" if source_edition is None else source_edition,
+        reuse_strategy=False,
     )
     if selection.get("pipeline_version") == PIPELINE_ZJW_QUESTION:
-        if source_edition == "annotated":
+        if selection.get("source_edition") == "annotated":
             from app.services.zjw.question_cookie import load_cookie_jar, ZjwCookieError
 
             try:
