@@ -64,6 +64,22 @@ if (typeof window !== 'undefined') {
   })
 }
 
+// jsdom 29 尚未实现 HTMLDialogElement 的 showModal/close；产品用原生 <dialog> 抽屉，
+// 这里补最小实现让「添加配置」等抽屉可被测试打开，不改变真实浏览器行为。
+if (typeof window !== 'undefined' && typeof window.HTMLDialogElement !== 'undefined') {
+  const proto = window.HTMLDialogElement.prototype as unknown as Record<string, unknown>
+  if (typeof proto.showModal !== 'function') {
+    proto.showModal = function showModal(this: HTMLDialogElement) {
+      this.setAttribute('open', '')
+    }
+  }
+  if (typeof proto.close !== 'function') {
+    proto.close = function close(this: HTMLDialogElement) {
+      this.removeAttribute('open')
+    }
+  }
+}
+
 beforeAll(() => server.listen({ onUnhandledRequest: 'error' }))
 afterEach(() => {
   server.resetHandlers()

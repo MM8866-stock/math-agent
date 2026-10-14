@@ -87,7 +87,7 @@ describe('组卷网逐题最小入口', () => {
     render(<NewImportDialog open />)
 
     expect(await screen.findByText('来源逐题 · 主识别＋AI 异常审核')).toBeVisible()
-    expect(screen.getByRole('alert')).toHaveTextContent(/暂不能提交，不会退回整卷路径或改用其他审核模型/)
+    expect(screen.getByRole('alert')).toHaveTextContent(/暂不能提交；整卷流程已弃用，不会自动回退或改用其他审核模型/)
     await user.type(screen.getByLabelText('组卷网链接'), URL)
     expect(screen.getByRole('button', { name: '开始导入' })).toBeDisabled()
     expect(screen.queryByRole('radio', { name: /旧流程/ })).not.toBeInTheDocument()

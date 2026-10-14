@@ -118,7 +118,13 @@ async function openCropTab() {
   return user
 }
 
+/** 用途分组是表格里的 tbody 行组；切题模型是独立标签页的 section。 */
 function panel(name: string) {
+  return screen.getByRole('rowgroup', { name })
+}
+
+/** 切题模型标签页仍是带 aria-label 的 section，不是表格行组。 */
+function tabPanel(name: string) {
   return screen.getByRole('region', { name })
 }
 
@@ -127,25 +133,27 @@ describe('crop model settings', () => {
     await openCropTab()
 
     expect(panel('题目定位模型配置')).toBeVisible()
-    expect(panel('视觉识别模型配置')).toBeVisible()
+    expect(panel('主识别（视觉）模型配置')).toBeVisible()
     expect(panel('逐题文本识别模型配置')).toBeVisible()
+    expect(panel('审核模型配置')).toBeVisible()
+    expect(panel('元数据分析模型配置')).toBeVisible()
+    expect(panel('元数据复核模型配置')).toBeVisible()
   })
 
   it('explains that unconfigured purposes fall back to the split model', async () => {
     await openCropTab()
 
     const layout = panel('题目定位模型配置')
-    expect(within(layout).getByText(/沿用切题模型/)).toBeVisible()
-    expect(within(layout).getByText('text-chat')).toBeVisible()
+    expect(within(layout).getByText(/沿用切题模型：text-chat/)).toBeVisible()
     // 切题模型不能接收图片，定位与视觉识别必须说清后果。
-    expect(within(layout).getByText(/该模型未声明图片能力/)).toBeVisible()
+    expect(within(layout).getByText(/来源模型未声明图片能力/)).toBeVisible()
   })
 
   it('does not warn about images on the text-only purpose', async () => {
     await openCropTab()
 
     const text = panel('逐题文本识别模型配置')
-    expect(within(text).getByText(/沿用切题模型/)).toBeVisible()
+    expect(within(text).getByText(/沿用切题模型：text-chat/)).toBeVisible()
     expect(within(text).queryByText(/未声明图片能力/)).not.toBeInTheDocument()
   })
 
@@ -153,15 +161,16 @@ describe('crop model settings', () => {
     const user = await openCropTab()
 
     const layout = panel('题目定位模型配置')
-    await user.click(within(layout).getByRole('button', { name: '添加配置' }))
+    await user.click(within(layout).getByRole('button', { name: '添加题目定位配置' }))
 
-    const select = within(layout).getByLabelText('题目定位模型')
+    const drawer = await screen.findByRole('dialog')
+    const select = within(drawer).getByLabelText('模型')
     expect(within(select).getByRole('option', { name: 'text-chat（未声明图片能力）' })).toBeInTheDocument()
     expect(within(select).getByRole('option', { name: 'vision-chat' })).toBeInTheDocument()
 
     // 选中不能接收图片的模型时给出提醒，但不阻断添加。
     await user.selectOptions(select, 'text-chat')
-    expect(within(layout).getByText(/导入会在定位阶段失败/)).toBeVisible()
+    expect(within(drawer).getByText(/题目定位需要能接收图片的模型/)).toBeVisible()
   })
 
   it('creates a crop draft through the purpose route', async () => {
@@ -177,9 +186,10 @@ describe('crop model settings', () => {
     const user = await openCropTab()
 
     const layout = panel('题目定位模型配置')
-    await user.click(within(layout).getByRole('button', { name: '添加配置' }))
-    await user.selectOptions(within(layout).getByLabelText('题目定位模型'), 'vision-chat')
-    await user.click(within(layout).getByRole('button', { name: '添加' }))
+    await user.click(within(layout).getByRole('button', { name: '添加题目定位配置' }))
+    const drawer = await screen.findByRole('dialog')
+    await user.selectOptions(within(drawer).getByLabelText('模型'), 'vision-chat')
+    await user.click(within(drawer).getByRole('button', { name: '添加配置' }))
 
     await waitFor(() => expect(draftPayload).toEqual({
       provider_id: 'provider-1',
@@ -215,7 +225,7 @@ describe('crop model settings', () => {
     render(<ModelServiceSettings />)
 
     await user.click(await screen.findByRole('button', { name: '切题模型' }))
-    const split = panel('切题模型配置')
+    const split = tabPanel('切题模型配置')
     await user.click(within(split).getByRole('button', { name: '添加配置' }))
     await user.selectOptions(within(split).getByLabelText('切题模型'), 'vision-chat')
     await user.click(within(split).getByRole('button', { name: '添加' }))
@@ -224,9 +234,9 @@ describe('crop model settings', () => {
   })
 
   it.each([
-    ['metadata_analyze', '元数据分析模型'],
-    ['metadata_review', '元数据复核模型'],
-  ])('creates and tests the independent %s binding', async (purpose, label) => {
+    ['metadata_analyze', '元数据分析', '元数据分析模型'],
+    ['metadata_review', '元数据复核', '元数据复核模型'],
+  ])('creates and tests the independent %s binding', async (purpose, title, label) => {
     let saved = false
     let tested = false
     let activated = false
@@ -250,70 +260,71 @@ describe('crop model settings', () => {
       }),
     )
     const user = await openCropTab()
-    const group = panel('题目元数据分析')
-    expect(within(group).queryByText(/当前未配置专用绑定，运行时沿用切题模型/)).toBeNull()
-    expect(within(group).getByText(/metadata-v1/)).toBeVisible()
-    const target = panel(`${label}配置`)
-    await user.click(within(target).getByRole('button', { name: '添加配置' }))
-    await user.selectOptions(within(target).getByLabelText(label), 'text-chat')
-    expect(within(target).getByText(/含关键附图的题目需要图片能力/)).toBeVisible()
-    await user.click(within(target).getByRole('button', { name: '添加' }))
-    await user.click(await within(target).findByRole('button', { name: '测试' }))
+    const group = panel(`${label}配置`)
+    // 元数据用途是独立绑定：没有专用配置时明确不沿用切题模型。
+    expect(within(group).queryByText(/沿用切题模型：/)).toBeNull()
+    expect(within(group).getByText(/尚无已启用的专用配置，此用途不可用；不沿用切题模型。/)).toBeVisible()
+    await user.click(within(group).getByRole('button', { name: `添加${title}配置` }))
+    const drawer = await screen.findByRole('dialog')
+    await user.selectOptions(within(drawer).getByLabelText('模型'), 'text-chat')
+    expect(within(drawer).getByText(/含关键附图的题目需要图片能力/)).toBeVisible()
+    await user.click(within(drawer).getByRole('button', { name: '添加配置' }))
+    // 测试会真实调用服务商，先经过计费确认框。
+    await user.click(await within(group).findByRole('button', { name: '测试' }))
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: /确认测试/ }))
     await waitFor(() => expect(tested).toBe(true))
-    await user.click(await within(target).findByRole('button', { name: '启用' }))
+    await user.click(await within(group).findByRole('button', { name: '启用' }))
     const dialog = screen.getByRole('dialog')
     expect(within(dialog).getByText(/不改变切题配置/)).toBeVisible()
     await user.click(within(dialog).getByRole('button', { name: /启用/ }))
     await waitFor(() => expect(activated).toBe(true))
-    expect(within(panel('题目定位模型配置')).getByText(/沿用切题模型/)).toBeVisible()
+    // 启用后表格按「已停用 + 当前用途」筛选，先恢复全部用途与已启用视图再看其它用途的来源提示。
+    await user.selectOptions(screen.getByLabelText('用途'), 'all')
+    await user.click(screen.getByRole('button', { name: /已启用/ }))
+    expect(within(panel('题目定位模型配置')).getByText(/沿用切题模型：text-chat/)).toBeVisible()
   })
 })
 
-it('shows three inherited purposes and permits text comparison only', async () => {
-  const user = await openCropTab()
+// 旧独立视觉识别/冲突比较/一次视觉复核已合并为「审核模型」：这三个用途只在后端保留历史读取，
+// 设置页不再提供它们的配置面板，也不提供恢复继承入口。
+it('offers only the six current purposes and no legacy recognition panel', async () => {
+  await openCropTab()
+
   for (const name of ['独立视觉识别模型配置', '冲突比较模型配置', '一次视觉复核模型配置']) {
-    expect(within(panel(name)).getByText(/继承当前视觉配置：/)).toBeVisible()
+    expect(screen.queryByRole('rowgroup', { name })).not.toBeInTheDocument()
   }
-  const vision = panel('独立视觉识别模型配置')
-  await user.click(within(vision).getByRole('button', { name: '添加配置' }))
-  await user.selectOptions(within(vision).getByLabelText('独立视觉识别模型'), 'text-chat')
-  await user.click(within(vision).getByRole('button', { name: '添加' }))
-  expect(within(vision).getByRole('alert')).toHaveTextContent('必须使用声明图片能力')
-  let payload: unknown
-  server.use(http.post(`${BASE}/settings/model-bindings/question_recognition_compare/drafts`, async ({ request }) => {
-    payload = await request.json()
-    return HttpResponse.json(binding('compare', 'question_recognition_compare', 'text-chat'))
-  }))
-  const compare = panel('冲突比较模型配置')
-  await user.click(within(compare).getByRole('button', { name: '添加配置' }))
-  await user.selectOptions(within(compare).getByLabelText('冲突比较模型'), 'text-chat')
-  await user.click(within(compare).getByRole('button', { name: '添加' }))
-  await waitFor(() => expect(payload).toEqual({ provider_id: 'provider-1', model_name: 'text-chat' }))
+  for (const name of [
+    '题目定位模型配置', '主识别（视觉）模型配置', '逐题文本识别模型配置',
+    '审核模型配置', '元数据分析模型配置', '元数据复核模型配置',
+  ]) {
+    expect(panel(name)).toBeVisible()
+  }
+  // 审核模型是独立配置：用途说明与来源提示都明确不回退到主视觉或切题模型。
+  expect(within(panel('审核模型配置')).getAllByText(/不回退到主视觉或切题模型/).length).toBeGreaterThan(0)
 })
 
-it.each([false, true])('restores inheritance with a version and handles conflict=%s', async (conflict) => {
-  let restored = false
-  let payload: unknown
-  const purpose = 'question_recognition_recheck'
-  const independent = binding('recheck', purpose, 'vision-chat', 7)
-  server.use(
-    http.get(`${BASE}/settings/model-bindings`, () => HttpResponse.json([
-      purposeDto('question_extract_vision', [binding('vision', 'question_extract_vision', 'vision-chat')]),
-      purposeDto(purpose, restored ? [] : [independent]),
-    ])),
-    http.post(`${BASE}/settings/model-bindings/${purpose}/inherit`, async ({ request }) => {
-      payload = await request.json()
-      if (conflict) return HttpResponse.json({ error: { code: 'VERSION_CONFLICT', message: 'version conflict' } }, { status: 409 })
-      restored = true
-      return HttpResponse.json({ purpose, inherited_from: 'question_extract_vision' })
-    }),
-  )
-  const user = await openCropTab()
-  const recheck = panel('一次视觉复核模型配置')
-  expect(within(recheck).getByText('独立配置')).toBeVisible()
-  await user.click(within(recheck).getByRole('button', { name: '恢复继承' }))
-  await user.click(screen.getByRole('button', { name: '确认恢复继承' }))
-  await waitFor(() => expect(payload).toEqual({ version: 7 }))
-  if (conflict) expect(await within(recheck).findByRole('alert')).toHaveTextContent('配置已被其他管理员更新')
-  else await waitFor(() => expect(within(recheck).getByText('继承当前视觉配置：vision-chat')).toBeVisible())
-})
+it.each(['question_recognize_independent', 'question_recognition_compare', 'question_recognition_recheck'])(
+  '历史用途 %s 只由后端保留，设置页不渲染也不提供恢复继承',
+  async (purpose) => {
+    const inherit = vi.fn()
+    server.use(
+      http.get(`${BASE}/settings/model-bindings`, () => HttpResponse.json([
+        purposeDto('question_extract_vision', [binding('vision', 'question_extract_vision', 'vision-chat')]),
+        purposeDto(purpose, [binding('legacy-binding', purpose, 'vision-chat', 7)]),
+      ])),
+      http.post(`${BASE}/settings/model-bindings/${purpose}/inherit`, inherit),
+    )
+    const user = await openCropTab()
+
+    expect(screen.queryByRole('button', { name: '恢复继承' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '确认恢复继承' })).not.toBeInTheDocument()
+    // 也不出现在用途筛选与流程设置的下拉里。
+    const purposeSelect = screen.getByLabelText('用途')
+    for (const option of Array.from(purposeSelect.querySelectorAll('option'))) {
+      expect(['all', 'question_layout', 'question_extract_vision', 'question_extract_text', 'question_review', 'metadata_analyze', 'metadata_review'])
+        .toContain(option.getAttribute('value'))
+    }
+    expect(inherit).not.toHaveBeenCalled()
+    expect(user).toBeTruthy()
+  },
+)
