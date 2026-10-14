@@ -479,7 +479,7 @@ def load_current_bundle(db: Session, job: ImportJob, candidate, *, expected_hash
 
 
 def finalize_reviewed_import(db: Session, job_id: uuid.UUID) -> dict:
-    """全部活动候选都有有效审核结论后才替换试卷关联；拒绝不会假装整卷入库。"""
+    """全部活动候选通过后才替换试卷关联；不以部分通过冒充整卷登记。"""
 
     from app.services.questions.automatic_review import valid_system_decision
     from app.services.imports.ai_review_config import ai_review_enabled
@@ -521,20 +521,33 @@ def finalize_reviewed_import(db: Session, job_id: uuid.UUID) -> dict:
     ]
     repaired = any((row.split_evidence or {}).get("generation_id") for row in candidates)
     zjw = (job.stage_inputs or {}).get("pipeline_version") == PIPELINE_ZJW_QUESTION
-    if not zjw and repaired and review.get("status") == "finalized":
+    # 只把真实登记过的历史结果交给增量补题；旧 publication_only 摘要不是登记凭证。
+    registered = bool(review.get("current_result_replaced")) or (
+        "current_result_replaced" not in review
+        and not review.get("publication_only")
+        and paper.current_result_job_id == job.id
+    )
+    if not zjw and repaired and registered and review.get("status") == "finalized":
         return finalize_repaired_import(db, job, paper, candidates, review)
     pending = sum(
         1
         for row in candidates
         if row.status not in {CandidateStatus.approved, CandidateStatus.duplicate, CandidateStatus.rejected}
+        or ((row.split_evidence or {}).get("regeneration") or {}).get("status") in {"queued", "running"}
         or (row.reviewed_by is None and not valid_system_decision(row, job))
     )
     if not candidates or pending:
         return {"status": "awaiting", "pending": pending}
+    rejected = sum(row.status is CandidateStatus.rejected for row in candidates)
+    if rejected and rejected < len(candidates):
+        # 保存建议或重生成会推进拒绝题的版本；整卷未就绪时不校验其旧批准证据，
+        # 也不能因此回滚另一题刚作出的有效审核结论。全拒绝保留下方兼容摘要。
+        return {"status": "awaiting", "pending": rejected}
     accepted = []
-    rejected = 0
     system_count = sum(valid_system_decision(row, job) for row in candidates)
     for candidate in candidates:
+        if candidate.status is CandidateStatus.rejected:
+            continue
         evidence = candidate.split_evidence or {}
         system_decision = valid_system_decision(candidate, job)
         approval = evidence.get("system_approval") if system_decision else evidence.get("human_approval") or {}
@@ -566,9 +579,6 @@ def finalize_reviewed_import(db: Session, job_id: uuid.UUID) -> dict:
                 _require_mineru_source(db, job, candidate)
             except PublishingError as exc:
                 raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, str(exc)) from exc
-        if candidate.status is CandidateStatus.rejected:
-            rejected += 1
-            continue
         if approval.get("content_hash") != evidence.get("content_hash") or approval.get("bundle_hash") != evidence.get("bundle_hash"):
             raise BusinessError(ErrorCode.VERSION_CONFLICT, "Question candidate content hash conflict")
         if candidate.status is CandidateStatus.duplicate:
@@ -594,7 +604,9 @@ def finalize_reviewed_import(db: Session, job_id: uuid.UUID) -> dict:
     if zjw:
         # 组卷网逐题导入和补题共用完整校验，全部通过后才登记正式关系。
         return _finalize_zjw_import(db, job, paper, review, accepted, rejected)
-    if review.get("status") in {"finalized", "rejected"} and not (repaired and accepted):
+    if (review.get("status") == "finalized" and registered) or (
+        review.get("status") == "rejected" and not accepted
+    ):
         _sync_question_review_state(job, review)
 
         return {

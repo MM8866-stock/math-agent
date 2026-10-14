@@ -205,6 +205,9 @@ async def test_twenty_questions_only_two_repairs_then_append_without_touching_ei
     client, db_session, materials
 ):
     paper, job, rows = await make_paper(db_session, materials)
+    # 新卷尚未登记：current_result_job_id 在最后一道完成项通过前必须保持为空。
+    paper.current_result_job_id = None
+    await db_session.commit()
     for row in rows[-2:]:
         await reject(client, db_session, row)
     body = {
@@ -215,19 +218,22 @@ async def test_twenty_questions_only_two_repairs_then_append_without_touching_ei
         f"/api/v1/reviews/papers/{paper.id}/approve", json=body
     )
     assert response.status_code == 200, response.text
-    assert response.json() == {"approved": 18, "regeneration_queued": 2, "paper_registered": True}
+    # 新语义：本卷还有拒绝题未修复，即使已通过 18 题也不登记试卷库。
+    assert response.json() == {"approved": 18, "regeneration_queued": 2, "paper_registered": False}
     _, deliveries = materials
     assert len(deliveries) == 2
     repeat = await client.post(f"/api/v1/reviews/papers/{paper.id}/approve", json=body)
     assert repeat.status_code == 200 and repeat.json() == response.json()
     assert len(deliveries) == 2
-    original = (
+    # 18 道通过题只有正式题目，没有任何 PaperQuestion 关联，也不切换当前结果。
+    await db_session.refresh(paper)
+    assert paper.current_result_job_id is None
+    assert (
         await db_session.scalars(
             select(PaperQuestion).where(PaperQuestion.paper_id == paper.id)
         )
-    ).all()
-    baseline = {row.source_order: (row.id, row.question_id) for row in original}
-    assert len(baseline) == 18
+    ).all() == []
+    assert len((await db_session.scalars(select(Question))).all()) == 18
     for cid, generation in deliveries:
         outcome = await db_session.run_sync(
             lambda sync: regeneration.run_regeneration(
@@ -291,28 +297,52 @@ async def test_twenty_questions_only_two_repairs_then_append_without_touching_ei
         )
         == 2
     )
-    for child in children:
-        approved = await client.post(
-            f"/api/v1/question-candidates/{child.id}/approve", json=snapshot(child)
+    # 新语义：最后一题通过后自动登记。第一道修复题通过时另一道仍在复审，不登记。
+    first_approved = await client.post(
+        f"/api/v1/question-candidates/{children[0].id}/approve", json=snapshot(children[0])
+    )
+    assert first_approved.status_code == 200, first_approved.text
+    await db_session.refresh(paper)
+    assert paper.current_result_job_id is None
+    assert (
+        await db_session.scalars(
+            select(PaperQuestion).where(PaperQuestion.paper_id == paper.id)
         )
-        assert approved.status_code == 200, approved.text
-        # Even the first approved repair is appended while the second is pending.
-        relations = (
-            await db_session.scalars(
-                select(PaperQuestion).where(PaperQuestion.paper_id == paper.id)
-            )
-        ).all()
-        assert all(
-            baseline[order] == (relation.id, relation.question_id)
-            for relation in relations
-            if (order := relation.source_order) in baseline
+    ).all() == []
+    # 最后一道完成项直接建立完整 PaperQuestion 与 current_result_job_id，无需整卷 API。
+    last_approved = await client.post(
+        f"/api/v1/question-candidates/{children[1].id}/approve", json=snapshot(children[1])
+    )
+    assert last_approved.status_code == 200, last_approved.text
+    await db_session.refresh(paper)
+    assert paper.current_result_job_id == job.id
+    relations = (
+        await db_session.scalars(
+            select(PaperQuestion)
+            .where(PaperQuestion.paper_id == paper.id)
+            .order_by(PaperQuestion.source_order)
         )
+    ).all()
     assert len(relations) == 20
+    assert [relation.source_order for relation in relations] == list(range(1, 21))
+    # 18 道原通过题按原题序保留各自题目；两道修复题落在被拒谱系的原题序上。
+    baseline = {relation.source_order: (relation.id, relation.question_id) for relation in relations}
+    assert all(baseline[order][1] is not None for order in range(1, 21))
     completed = await client.get(
         "/api/v1/reviews/papers", params={"status": "completed"}
     )
     assert completed.json()["items"][0]["approved_count"] == 20
-    # Rejection after publication replaces only that rejected lineage's slot.
+    # 重复定稿幂等：不抢回、不新增关系。
+    await db_session.run_sync(lambda sync: source_review.finalize_reviewed_import(sync, job.id))
+    await db_session.commit()
+    await db_session.refresh(paper)
+    assert paper.current_result_job_id == job.id
+    assert {
+        (relation.id, relation.question_id) for relation in await db_session.scalars(
+            select(PaperQuestion).where(PaperQuestion.paper_id == paper.id)
+        )
+    } == {value for value in baseline.values()}
+    # 已登记卷的后续修复只替换该谱系的原题序槽位，不动其他已通过题。
     child = children[0]
     await db_session.refresh(child)
     repair_relation = next(row for row in relations if row.candidate_id == child.id)
@@ -320,8 +350,7 @@ async def test_twenty_questions_only_two_repairs_then_append_without_touching_ei
     previous_question_version = (await db_session.get(Question, previous_question_id)).version
     await reject(client, db_session, child)
     retry = await client.post(
-        f"/api/v1/reviews/papers/{paper.id}/approve",
-        json={"items": [], "rejected_items": [{**snapshot(child), "question_version": previous_question_version}]},
+        f"/api/v1/question-candidates/{child.id}/regenerate", json=snapshot(child)
     )
     assert retry.status_code == 200, retry.text
     cid, generation = deliveries[-1]
@@ -334,9 +363,17 @@ async def test_twenty_questions_only_two_repairs_then_append_without_touching_ei
     assert relation.candidate_id == next_child.id
     assert (await db_session.get(Question, previous_question_id)).version == previous_question_version
     await db_session.refresh(paper)
+    assert paper.current_result_job_id == job.id
     relations = (await db_session.scalars(select(PaperQuestion).where(PaperQuestion.paper_id == paper.id))).all()
     assert len(relations) == 20
-    assert all(baseline[relation.source_order] == (relation.id, relation.question_id) for relation in relations if relation.source_order in baseline)
+    # 除被再次修复的那一题序外，其余关系（含另一道修复题）保持原关系与题目不变。
+    repaired_order = repair_relation.source_order
+    assert all(
+        baseline[relation.source_order] == (relation.id, relation.question_id)
+        for relation in relations
+        if relation.source_order in baseline and relation.source_order != repaired_order
+    )
+    # 被取代的旧拒绝候选不能再直接批准。
     old = rows[-1]
     await db_session.refresh(old)
     forbidden = await client.post(
@@ -584,10 +621,13 @@ async def test_zjw_paper_stays_publication_only_until_every_question_is_processe
             select(PaperQuestion).where(PaperQuestion.paper_id == paper.id)
         )
     ).all() == []
+    # 新语义：混合「通过 + 待修复拒绝」的新卷保持 awaiting，不写 publication_only 摘要、
+    # 也不登记正式关系；已通过的单题仍成功发布，等待最后一道完成项。
     review = job.stage_outputs["question_review"]
-    assert review["published_count"] == 1
-    assert review["publication_only"] is True
-    assert review["current_result_replaced"] is False
+    assert review["status"] == "awaiting"
+    assert "publication_only" not in review
+    assert review.get("current_result_replaced") is not True
+    assert len((await db_session.scalars(select(Question))).all()) == 1
 
 
 @pytest.mark.asyncio
@@ -966,19 +1006,13 @@ async def test_rejected_generated_candidate_can_start_next_round(
     child = await db_session.get(QuestionCandidate, uuid.UUID(result["candidate_id"]))
     await reject(client, db_session, child)
     assert regeneration.regeneration_fields(child)["regeneration_status"] is None
-    premature = await client.post(
+    # 新语义：首次单题重生成由显式确认触发，不需要先走整卷确认，也不多发请求。
+    explicit = await client.post(
         f"/api/v1/question-candidates/{child.id}/regenerate", json=snapshot(child)
     )
-    assert premature.status_code == 422, premature.text
-    assert len(materials[1]) == 1
-    await db_session.refresh(paper)
-    await db_session.refresh(child)
-    again = await client.post(
-        f"/api/v1/reviews/papers/{paper.id}/approve",
-        json={"items": [], "rejected_items": [snapshot(child)]},
-    )
-    assert again.status_code == 200, again.text
-    assert again.json() == {"approved": 0, "regeneration_queued": 1, "paper_registered": False}
+    assert explicit.status_code == 200, explicit.text
+    assert explicit.json()["regeneration_status"] == "queued"
+    assert len(materials[1]) == 2
     cid2, generation2 = materials[1][-1]
     result2 = await db_session.run_sync(
         lambda sync: regeneration.run_regeneration(
@@ -1183,9 +1217,10 @@ async def test_paper_rejected_snapshot_excludes_queued_and_includes_failed_retry
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("pipeline", [PIPELINE_MINERU_REGION, PIPELINE_ZJW_QUESTION])
-async def test_single_retry_cannot_start_unconfirmed_rejection(
+async def test_single_candidate_can_start_first_repair_with_explicit_confirmation(
     client, db_session, materials, pipeline, monkeypatch
 ):
+    """新语义：首次单题重生成不再被 retry_only 拦住，显式确认即可排队且仅当前题。"""
     from app.services.zjw import question_llm as zjw
 
     monkeypatch.setattr(zjw, "read_zjw_part_bytes", lambda *args, **kwargs: PNG)
@@ -1196,27 +1231,27 @@ async def test_single_retry_cannot_start_unconfirmed_rejection(
     response = await client.post(
         f"/api/v1/question-candidates/{rows[1].id}/regenerate", json=snapshot(rows[1])
     )
-    assert response.status_code == 422, response.text
-    assert response.json()["error"]["code"] == "TASK_NOT_RETRYABLE"
-    assert "通过试卷" in response.json()["error"]["message"]
+    assert response.status_code == 200, response.text
+    assert response.json()["regeneration_status"] == "queued"
+    # 首次单题修复只排队这一道题，另一道未受影响。
+    assert len(materials[1]) == 1
+    assert materials[1][0][0] == rows[1].id
     await db_session.refresh(rows[1])
-    assert rows[1].version == version
-    assert "regeneration" not in rows[1].split_evidence
-    assert materials[1] == []
+    assert rows[1].split_evidence["regeneration"]["status"] == "queued"
+    assert rows[1].split_evidence["regeneration"]["source_version"] == version
+    assert rows[1].split_evidence["rejection_reason"] == "修正分母识别"
+    assert rows[1].version != version
+    # 未通过单题入口发布正式题，也不登记试卷关系。
     assert (await db_session.scalars(select(Question))).all() == []
     await db_session.refresh(paper)
+    assert (
+        await db_session.scalars(
+            select(PaperQuestion).where(PaperQuestion.paper_id == paper.id)
+        )
+    ).all() == []
     await db_session.refresh(rows[0])
 
-    confirmed = await client.post(
-        f"/api/v1/reviews/papers/{paper.id}/approve",
-        json={"items": [snapshot(rows[0])], "rejected_items": [snapshot(rows[1])]},
-    )
-    assert confirmed.status_code == 200, confirmed.text
-    # 区域导入定稿即登记试卷结果；组卷网要等全部来源题处理完才登记。
-    assert confirmed.json() == {"approved": 1, "regeneration_queued": 1,
-                                "paper_registered": pipeline == PIPELINE_MINERU_REGION}
-    assert len(materials[1]) == 1
-    await db_session.refresh(rows[1])
+    # 已排队的同一轮请求幂等：重复调用不多发模型或 outbox。
     queued_version = rows[1].version
     repeated = await client.post(
         f"/api/v1/question-candidates/{rows[1].id}/regenerate", json=snapshot(rows[1])
@@ -1225,6 +1260,20 @@ async def test_single_retry_cannot_start_unconfirmed_rejection(
     await db_session.refresh(rows[1])
     assert rows[1].version == queued_version
     assert len(materials[1]) == 1
+
+    # 另一题通过单题入口审核成功，但本卷仍有排队中的拒绝题，不登记正式关系。
+    other = await client.post(
+        f"/api/v1/question-candidates/{rows[0].id}/approve", json=snapshot(rows[0])
+    )
+    assert other.status_code == 200, other.text
+    await db_session.refresh(paper)
+    assert (
+        await db_session.scalars(
+            select(PaperQuestion).where(PaperQuestion.paper_id == paper.id)
+        )
+    ).all() == []
+    await db_session.refresh(rows[1])
+    assert rows[1].split_evidence["regeneration"]["status"] == "queued"
 
 
 @pytest.mark.asyncio
@@ -1336,3 +1385,430 @@ async def test_zjw_repeated_old_finalization_does_not_switch_back_from_new_resul
         assert (await db_session.execute(
             select(PaperQuestion.__table__).where(PaperQuestion.paper_id == paper.id)
         )).all() == baseline
+
+
+async def _register_by_last_approval(db, paper, job, rows, client):
+    """通过真实单题 approve 逐个审完，返回最后一道的响应；不调用任何整卷 API。"""
+    responses = []
+    for row in rows:
+        await db.refresh(row)
+        response = await client.post(
+            f"/api/v1/question-candidates/{row.id}/approve", json=snapshot(row)
+        )
+        assert response.status_code == 200, response.text
+        responses.append(response)
+    return responses
+
+
+@pytest.mark.asyncio
+async def test_last_single_approval_registers_paper_without_whole_paper_api(
+    client, db_session, materials
+):
+    """最后一道单题 approve 直接建立完整 PaperQuestion 与 current_result_job_id，无需整卷 API。"""
+    paper, job, rows = await make_paper(db_session, materials, count=3)
+    paper.current_result_job_id = None
+    await db_session.commit()
+    await _register_by_last_approval(db_session, paper, job, rows, client)
+
+    # 只有最后一题触发登记；此前每题都不建立关系。
+    await db_session.refresh(paper)
+    assert paper.current_result_job_id == job.id
+    relations = (
+        await db_session.scalars(
+            select(PaperQuestion)
+            .where(PaperQuestion.paper_id == paper.id)
+            .order_by(PaperQuestion.source_order)
+        )
+    ).all()
+    assert [relation.source_order for relation in relations] == [1, 2, 3]
+    assert all(relation.linked_by_job_id == job.id for relation in relations)
+    assert all(relation.question_id is not None for relation in relations)
+    assert all(relation.source_evidence["review_mode"] == "human" for relation in relations)
+    # 重复批准最后一道仍幂等：关系集合不变、不抢回。
+    baseline = {(relation.id, relation.question_id) for relation in relations}
+    last = rows[-1]
+    await db_session.refresh(last)
+    repeated = await client.post(
+        f"/api/v1/question-candidates/{last.id}/approve", json=snapshot(last)
+    )
+    assert repeated.status_code == 200, repeated.text
+    await db_session.refresh(paper)
+    assert paper.current_result_job_id == job.id
+    assert {
+        (relation.id, relation.question_id)
+        for relation in await db_session.scalars(
+            select(PaperQuestion).where(PaperQuestion.paper_id == paper.id)
+        )
+    } == baseline
+
+
+@pytest.mark.asyncio
+async def test_last_single_approval_before_final_question_does_not_register(
+    client, db_session, materials
+):
+    """未到最后一题时单题 approve 不登记；最后一题才建立关系。"""
+    paper, job, rows = await make_paper(db_session, materials, count=3)
+    paper.current_result_job_id = None
+    await db_session.commit()
+    for row in rows[:-1]:
+        await db_session.refresh(row)
+        response = await client.post(
+            f"/api/v1/question-candidates/{row.id}/approve", json=snapshot(row)
+        )
+        assert response.status_code == 200, response.text
+        await db_session.refresh(paper)
+        assert paper.current_result_job_id is None
+        assert (
+            await db_session.scalars(
+                select(PaperQuestion).where(PaperQuestion.paper_id == paper.id)
+            )
+        ).all() == []
+    last = rows[-1]
+    await db_session.refresh(last)
+    final = await client.post(
+        f"/api/v1/question-candidates/{last.id}/approve", json=snapshot(last)
+    )
+    assert final.status_code == 200, final.text
+    await db_session.refresh(paper)
+    assert paper.current_result_job_id == job.id
+    assert len(
+        (await db_session.scalars(
+            select(PaperQuestion).where(PaperQuestion.paper_id == paper.id)
+        )).all()
+    ) == 3
+
+
+@pytest.mark.asyncio
+async def test_duplicate_link_can_be_the_last_completing_decision(
+    client, db_session, materials
+):
+    """duplicate 关联也能作为最后一个完成项触发登记。"""
+    paper, job, rows = await make_paper(db_session, materials, count=3)
+    paper.current_result_job_id = None
+    await db_session.commit()
+    # 先建立一道可被关联的正式题。
+    existing = Question(
+        question_type=QuestionType.subjective,
+        stem_text="已存在的正式题",
+        content_fingerprint="f" * 64,
+    )
+    db_session.add(existing)
+    await db_session.flush()
+    for row in rows[:-1]:
+        await db_session.refresh(row)
+        response = await client.post(
+            f"/api/v1/question-candidates/{row.id}/approve", json=snapshot(row)
+        )
+        assert response.status_code == 200, response.text
+        await db_session.refresh(paper)
+        assert paper.current_result_job_id is None
+    target = rows[-1]
+    await db_session.refresh(target)
+    linked = await client.post(
+        f"/api/v1/question-candidates/{target.id}/link-duplicate",
+        json={**snapshot(target), "question_id": str(existing.id)},
+    )
+    assert linked.status_code == 200, linked.text
+    await db_session.refresh(paper)
+    assert paper.current_result_job_id == job.id
+    relations = (
+        await db_session.scalars(
+            select(PaperQuestion)
+            .where(PaperQuestion.paper_id == paper.id)
+            .order_by(PaperQuestion.source_order)
+        )
+    ).all()
+    assert [relation.source_order for relation in relations] == [1, 2, 3]
+    assert relations[-1].question_id == existing.id
+    assert relations[-1].source_evidence["review_decision"] == "duplicate"
+
+
+@pytest.mark.asyncio
+async def test_mixed_pending_and_rejected_keeps_awaiting_and_old_relations(
+    client, db_session, materials
+):
+    """pending/rejected 混合时不新登记，且旧 PaperQuestion 与 current_result_job_id 保留。"""
+    paper, job, rows = await make_paper(db_session, materials, count=3)
+    old_job = ImportJob(
+        batch_id=job.batch_id, paper_id=paper.id, job_type=job.job_type,
+        status=job.status, created_at=datetime.now(timezone.utc) - timedelta(days=1),
+    )
+    db_session.add(old_job)
+    await db_session.flush()
+    old_question = Question(
+        question_type=QuestionType.subjective, stem_text="旧正式题",
+        content_fingerprint="d" * 64,
+    )
+    db_session.add(old_question)
+    await db_session.flush()
+    old_relation = PaperQuestion(
+        paper_id=paper.id, source_order=1, question_id=old_question.id,
+        linked_by_job_id=old_job.id,
+    )
+    db_session.add(old_relation)
+    paper.current_result_job_id = old_job.id
+    await db_session.commit()
+    old_relation_id, old_question_id = old_relation.id, old_question.id
+    # 只有「已通过 + 拒绝」两类结论：旧语义会把拒绝当成完成项而登记，
+    # 新语义必须继续等待拒绝题修复。
+    await reject(client, db_session, rows[1])
+    await reject(client, db_session, rows[2])
+    await db_session.refresh(rows[0])
+    approved = await client.post(
+        f"/api/v1/question-candidates/{rows[0].id}/approve", json=snapshot(rows[0])
+    )
+    assert approved.status_code == 200, approved.text
+    await db_session.refresh(paper)
+    await db_session.refresh(job)
+    assert paper.current_result_job_id == old_job.id
+    relation = await db_session.get(PaperQuestion, old_relation_id, populate_existing=True)
+    assert relation is not None and relation.question_id == old_question_id
+    assert (await db_session.get(Question, old_question_id)).stem_text == "旧正式题"
+    assert (
+        await db_session.scalars(
+            select(PaperQuestion).where(PaperQuestion.paper_id == paper.id)
+        )
+    ).all() != [] and len(
+        (await db_session.scalars(
+            select(PaperQuestion).where(PaperQuestion.paper_id == paper.id)
+        )).all()
+    ) == 1
+    review = job.stage_outputs["question_review"]
+    assert review["status"] == "awaiting"
+    # 被拒题排队重生成期间同样不登记。
+    queued = await client.post(
+        f"/api/v1/question-candidates/{rows[1].id}/regenerate", json=snapshot(rows[1])
+    )
+    assert queued.status_code == 200, queued.text
+    await db_session.refresh(paper)
+    assert paper.current_result_job_id == old_job.id
+    assert (await db_session.get(PaperQuestion, old_relation_id, populate_existing=True)) is not None
+
+
+@pytest.mark.asyncio
+async def test_failed_rejected_stale_result_version_does_not_block_other_approval(
+    client, db_session, materials
+):
+    """拒绝题重生成失败推进版本后，另一道题的合法 approve 不被其过期批准证据拖回滚。
+
+    定稿必须跳过 rejected 候选的批准证据校验：保存建议/重生成会推进版本，使旧
+    human_approval 相对当前候选过期；若仍校验，会把另一题刚作出的有效结论一并回滚。
+    """
+    paper, job, rows = await make_paper(db_session, materials, count=2)
+    paper.current_result_job_id = None
+    await db_session.commit()
+    await reject(client, db_session, rows[1])
+    # 制造过期批准证据：版本推进后旧 approval 的哈希与当前候选不再一致。
+    await db_session.refresh(rows[1])
+    stale = dict(rows[1].split_evidence)
+    stale["human_approval"] = {
+        **stale["human_approval"],
+        "content_hash": "0" * 64,
+        "result_version": rows[1].version + 1,
+    }
+    rows[1].split_evidence = stale
+    await db_session.commit()
+    queued = await client.post(
+        f"/api/v1/question-candidates/{rows[1].id}/regenerate", json=snapshot(rows[1])
+    )
+    assert queued.status_code == 200, queued.text
+    cid, generation = materials[1][-1]
+    failed = await db_session.run_sync(
+        lambda sync: regeneration.persist_failure(sync, cid, generation, "模型失败")
+    )
+    assert failed is not False
+    await db_session.refresh(rows[1])
+    assert rows[1].split_evidence["regeneration"]["status"] == "failed"
+    stale_version = rows[1].split_evidence["human_approval"]["result_version"]
+    assert stale_version != rows[1].version
+    # 另一道题的单题 approve 成功，且不被拒绝题的过期批准证据影响。
+    await db_session.refresh(rows[0])
+    approved = await client.post(
+        f"/api/v1/question-candidates/{rows[0].id}/approve", json=snapshot(rows[0])
+    )
+    assert approved.status_code == 200, approved.text
+    await db_session.refresh(rows[0])
+    assert rows[0].status is CandidateStatus.approved
+    # 再跑一次定稿：不得因拒绝题的过期证据抛冲突，也不得登记。
+    await db_session.run_sync(lambda sync: source_review.finalize_reviewed_import(sync, job.id))
+    await db_session.commit()
+    await db_session.refresh(paper)
+    await db_session.refresh(rows[0])
+    assert rows[0].status is CandidateStatus.approved
+    assert paper.current_result_job_id is None
+    assert len((await db_session.scalars(select(Question))).all()) == 1
+    assert (
+        await db_session.scalars(
+            select(PaperQuestion).where(PaperQuestion.paper_id == paper.id)
+        )
+    ).all() == []
+
+
+@pytest.mark.asyncio
+async def test_all_rejected_keeps_rejected_summary_without_registration(
+    client, db_session, materials
+):
+    """全拒绝保留 rejected 兼容摘要，绝不登记。"""
+    paper, job, rows = await make_paper(db_session, materials, count=2)
+    paper.current_result_job_id = None
+    await db_session.commit()
+    for row in rows:
+        await reject(client, db_session, row)
+    # 全拒绝时定稿保留 rejected 兼容摘要，且不建立任何关系。
+    result = await db_session.run_sync(
+        lambda sync: source_review.finalize_reviewed_import(sync, job.id)
+    )
+    await db_session.commit()
+    assert result == {
+        "status": "rejected",
+        "partial": True,
+        "published_count": 0,
+        "rejected_count": 2,
+    }
+    await db_session.refresh(paper)
+    await db_session.refresh(job)
+    assert paper.current_result_job_id is None
+    assert (
+        await db_session.scalars(
+            select(PaperQuestion).where(PaperQuestion.paper_id == paper.id)
+        )
+    ).all() == []
+    assert job.stage_outputs["question_review"]["status"] == "rejected"
+    assert job.stage_outputs["question_review"]["current_result_replaced"] is False
+    # 全拒绝后显式单题重生成仍不登记。
+    for row in rows:
+        await db_session.refresh(row)
+        response = await client.post(
+            f"/api/v1/question-candidates/{row.id}/regenerate", json=snapshot(row)
+        )
+        assert response.status_code == 200, response.text
+        await db_session.refresh(paper)
+        assert paper.current_result_job_id is None
+        assert (
+            await db_session.scalars(
+                select(PaperQuestion).where(PaperQuestion.paper_id == paper.id)
+            )
+        ).all() == []
+
+
+@pytest.mark.asyncio
+async def test_publication_only_legacy_can_register_when_all_approved(
+    client, db_session, materials, monkeypatch
+):
+    """旧 publication_only 摘要不是登记凭证；全通过后最后一道单题仍能正常登记。
+
+    真实旧 publication_only 摘要来自组卷网（ZJW）逐题导入，因此这里用 ZJW 流水线构造。
+    """
+    from app.services.questions import review
+    from app.services.zjw import question_llm as zjw
+
+    monkeypatch.setattr(zjw, "read_zjw_part_bytes", lambda *args, **kwargs: PNG)
+    paper, job, rows = await make_paper(
+        db_session, materials, count=2, pipeline=PIPELINE_ZJW_QUESTION
+    )
+    paper.current_result_job_id = None
+    await db_session.commit()
+    # 模拟旧版：单题已发布，但整卷只记 publication_only，没有正式关联。
+    with monkeypatch.context() as legacy:
+        legacy.setattr(review, "finalize_reviewed_import", lambda *args: {})
+        for row in rows[:-1]:
+            await db_session.refresh(row)
+            response = await client.post(
+                f"/api/v1/question-candidates/{row.id}/approve", json=snapshot(row)
+            )
+            assert response.status_code == 200, response.text
+    await db_session.refresh(job)
+    job.stage_outputs = {
+        **job.stage_outputs,
+        "question_review": {
+            "status": "finalized", "partial": False, "published_count": 1,
+            "rejected_count": 0, "publication_only": True, "current_result_replaced": False,
+        },
+    }
+    await db_session.commit()
+    await db_session.refresh(paper)
+    assert paper.current_result_job_id is None
+    assert (
+        await db_session.scalars(
+            select(PaperQuestion).where(PaperQuestion.paper_id == paper.id)
+        )
+    ).all() == []
+    # 最后一道通过 → 建立完整关系；旧 publication_only 摘要被改写为真实登记。
+    last = rows[-1]
+    await db_session.refresh(last)
+    final = await client.post(
+        f"/api/v1/question-candidates/{last.id}/approve", json=snapshot(last)
+    )
+    assert final.status_code == 200, final.text
+    await db_session.refresh(paper)
+    await db_session.refresh(job)
+    assert paper.current_result_job_id == job.id
+    relations = (
+        await db_session.scalars(
+            select(PaperQuestion)
+            .where(PaperQuestion.paper_id == paper.id)
+            .order_by(PaperQuestion.source_order)
+        )
+    ).all()
+    assert [relation.source_order for relation in relations] == [1, 2]
+    assert job.stage_outputs["question_review"]["current_result_replaced"] is True
+    assert job.stage_outputs["question_review"]["publication_only"] is False
+
+
+@pytest.mark.asyncio
+async def test_first_single_regeneration_requires_version_and_tokens_and_is_idempotent(
+    client, db_session, materials
+):
+    """首次单题重生成的版本/材料摘要校验与幂等。"""
+    paper, job, rows = await make_paper(db_session, materials, count=1)
+    await reject(client, db_session, rows[0])
+    target = rows[0]
+    await db_session.refresh(target)
+    target_id = target.id
+    # 版本过期必须拒绝且无副作用。API 的 rollback 会让共享会话对象过期，
+    # 因此每次预期 4xx 后显式 refresh 再取快照，避免 MissingGreenlet。
+    stale = await client.post(
+        f"/api/v1/question-candidates/{target_id}/regenerate",
+        json={**snapshot(target), "version": target.version + 5},
+    )
+    assert stale.status_code == 409, stale.text
+    assert materials[1] == []
+    await db_session.refresh(target)
+    # 材料摘要不符必须拒绝。
+    forged = await client.post(
+        f"/api/v1/question-candidates/{target_id}/regenerate",
+        json={**snapshot(target), "bundle_hash": "f" * 64},
+    )
+    assert forged.status_code == 409, forged.text
+    assert materials[1] == []
+    await db_session.refresh(target)
+    # 未授权用户不能绕过。
+    app.dependency_overrides[get_current_identity] = lambda: Identity(
+        user_id=uuid.uuid4(), role=UserRole.user
+    )
+    denied = await client.post(
+        f"/api/v1/question-candidates/{target_id}/regenerate", json=snapshot(target)
+    )
+    assert denied.status_code == 403, denied.text
+    assert materials[1] == []
+    app.dependency_overrides[get_current_identity] = lambda: Identity(
+        user_id=USER_ID, role=UserRole.admin
+    )
+    # 合法首次调用排队一次。
+    await db_session.refresh(target)
+    queued = await client.post(
+        f"/api/v1/question-candidates/{target_id}/regenerate", json=snapshot(target)
+    )
+    assert queued.status_code == 200, queued.text
+    assert len(materials[1]) == 1
+    # 重复调用幂等：不多发模型/outbox，版本不再推进。
+    await db_session.refresh(target)
+    version = target.version
+    repeat = await client.post(
+        f"/api/v1/question-candidates/{target_id}/regenerate", json=snapshot(target)
+    )
+    assert repeat.status_code == 200, repeat.text
+    await db_session.refresh(target)
+    assert target.version == version
+    assert len(materials[1]) == 1
+    assert target.split_evidence["regeneration"]["status"] == "queued"
