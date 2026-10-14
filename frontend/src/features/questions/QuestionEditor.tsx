@@ -8,6 +8,7 @@
 import { useState } from 'react'
 
 import type { QuestionDto, QuestionFigureDto, QuestionPatchDto } from '@/lib/api'
+import { ContentProvenance } from '@/components/ContentProvenance'
 import { isOptionLabel, storedOptions } from '@/lib/question-options'
 
 
@@ -92,12 +93,12 @@ export function QuestionEditor({ question, saving, onCancel, onSave }: QuestionE
         <textarea value={options} disabled={saving} onChange={(event) => setOptions(event.target.value)} rows={5} className="rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm font-normal" />
       </label>
       <label className="grid gap-1.5 text-sm font-medium text-slate-700">
-        答案
-        <textarea value={answer} disabled={saving} onChange={(event) => setAnswer(event.target.value)} rows={2} className="rounded-lg border border-slate-300 px-3 py-2 font-normal" />
+        <span className="flex flex-wrap items-center gap-2">答案<ContentProvenance provenance={question.content_provenance?.answer} modified={answer !== (question.answer_text ?? '')} /></span>
+        <textarea aria-label="答案" value={answer} disabled={saving} onChange={(event) => setAnswer(event.target.value)} rows={2} className="rounded-lg border border-slate-300 px-3 py-2 font-normal" />
       </label>
       <label className="grid gap-1.5 text-sm font-medium text-slate-700">
-        解析
-        <textarea value={solution} disabled={saving} onChange={(event) => setSolution(event.target.value)} rows={5} className="rounded-lg border border-slate-300 px-3 py-2 font-normal" />
+        <span className="flex flex-wrap items-center gap-2">解析<ContentProvenance provenance={question.content_provenance?.solution} modified={solution !== (question.solution_text ?? '')} /></span>
+        <textarea aria-label="解析" value={solution} disabled={saving} onChange={(event) => setSolution(event.target.value)} rows={5} className="rounded-lg border border-slate-300 px-3 py-2 font-normal" />
       </label>
       {figures.length ? <fieldset className="space-y-2 rounded-lg border border-slate-200 p-3">
         <legend className="text-sm font-medium">配图归属</legend>

@@ -8,6 +8,8 @@
 import { useEffect, useRef, useState } from 'react'
 
 import { QuestionContent } from '@/components/QuestionContent'
+import { ContentProvenance } from '@/components/ContentProvenance'
+import type { ContentProvenanceEntryDto } from '@/lib/api'
 
 interface QuestionSourceFieldProps {
   /** 字段名，用于可见标签、按钮可访问名（如「编辑题干源码」）。 */
@@ -21,6 +23,9 @@ interface QuestionSourceFieldProps {
   placeholder?: string
   /** 外层已经有同样的可见标签时（例如选项行的 A/B/C/D），只保留无障碍名，不再重复显示。 */
   hideVisibleLabel?: boolean
+  /** 只读字段来源；未保存的草稿变更不沿用原标签。 */
+  provenance?: ContentProvenanceEntryDto | null
+  modified?: boolean
 }
 
 const DEFAULT_ROWS = 4
@@ -48,6 +53,8 @@ export function QuestionSourceField({
   rows = DEFAULT_ROWS,
   placeholder = DEFAULT_PLACEHOLDER,
   hideVisibleLabel = false,
+  provenance,
+  modified = false,
 }: QuestionSourceFieldProps) {
   const [editing, setEditing] = useState(false)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
@@ -60,7 +67,7 @@ export function QuestionSourceField({
   return (
     <div className="grid gap-1.5 text-sm">
       <div className="flex items-center justify-between gap-3">
-        {hideVisibleLabel ? null : <span className="font-medium text-slate-700">{label}</span>}
+        {hideVisibleLabel ? null : <span className="flex flex-wrap items-center gap-2 font-medium text-slate-700">{label}<ContentProvenance provenance={provenance} modified={modified} /></span>}
         <button
           type="button"
           disabled={disabled}

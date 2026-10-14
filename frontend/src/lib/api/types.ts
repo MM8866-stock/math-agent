@@ -78,6 +78,9 @@ export interface ImportJobDto {
   cancel_requested: boolean
   stage_states: Record<string, JsonObject>
   recognition_mode?: 'vision_llm' | 'mineru_llm' | null
+  /** 只读策略快照；旧任务允许缺省或 null，未知新策略保留原值。 */
+  recognition_strategy?: string | null
+  review_policy?: string | null
   pipeline_version?: string
   /** 规则自动审核仅由新版导入显式选择；旧响应允许缺省。 */
   review_mode?: ReviewMode
@@ -107,7 +110,7 @@ export interface ReprocessImportRequest {
   configuration_mode?: 'inherit' | 'current'
   source_job_id?: UUID
   markdown_artifact_id?: UUID
-  pipeline_version?: 'mineru-region-v1'
+  pipeline_version?: 'mineru-region-v1' | 'zjw-question-llm-v1'
   /** 显式选择处理流程，不隐式切换参数来源。 */
   recognition_mode?: 'vision_llm' | 'mineru_llm'
 }
@@ -345,8 +348,69 @@ export interface QuestionFigureDto {
   option_label?: string | null
 }
 
+/** 后端核对内容哈希后的字段来源，仅供展示，不能提交到内容 PATCH。 */
+export interface ContentProvenanceEntryDto {
+  source: 'original' | 'ai_generated' | 'human'
+  content_hash: string
+  model_name?: string
+  provider_id?: string
+  generated_at?: ISODateTime
+  review_schema?: string
+}
+
+/** 缺省或空对象表示来源未知，不能推断为原文识别。 */
+export interface ContentProvenanceDto {
+  answer?: ContentProvenanceEntryDto | null
+  solution?: ContentProvenanceEntryDto | null
+}
+
+export type AiReviewCheckName =
+  | 'source_completeness'
+  | 'question_completeness'
+  | 'figure_correspondence'
+  | 'transcription'
+  | 'options_and_formulas'
+  | 'answer_presence'
+  | 'solution_presence'
+  | 'solvable'
+  | 'answer_correctness'
+  | 'solution_consistency'
+
+/** 历史审核记录经后端公开投影后可能缺少部分字段。 */
+export interface AiReviewCheckDto {
+  status?: 'passed' | 'failed' | 'uncertain'
+  evidence?: string
+  image_ids?: string[]
+}
+
+/** 只读 AI 审核摘要，不包含原始模型响应、提示词或凭证。 */
+export interface AiReviewDto {
+  schema?: string
+  /** 保留后端未来状态；展示端不能把未知值视为通过。 */
+  status?: 'passed' | 'needs_review' | 'failed' | 'stale' | string
+  bundle_hash?: string
+  input_content_hash?: string
+  content_hash?: string
+  reviewed_at?: ISODateTime
+  candidate_version?: number
+  result_version?: number
+  issues?: { code?: string; message?: string }[]
+  model?: {
+    binding_id?: string | number
+    config_version?: string | number
+    purpose?: string | number
+    model_name?: string | number
+    provider_id?: string | number
+    provider_version?: string | number
+    process_policy_version?: string | number
+  }
+  /** 后端兼容旧版简单值；读取方须先判断形状，不推测布尔/数值的含义。 */
+  checks?: Partial<Record<AiReviewCheckName, AiReviewCheckDto | string | number | boolean | null>>
+}
+
 /** 题目详情，用于题目列表、详情页与编辑器。 */
 export interface QuestionDto {
+  content_provenance?: ContentProvenanceDto | null
   id: UUID
   question_number: number
   question_type: QuestionType | string
@@ -503,6 +567,8 @@ export interface RecognitionReviewDetailDto {
 
 export interface ReviewItemDto {
   recognition_review?: RecognitionReviewSummaryDto | null
+  content_provenance?: ContentProvenanceDto | null
+  ai_review?: AiReviewDto | null
   id: UUID
   review_route: 'required' | 'provisional'
   status: string
@@ -537,6 +603,8 @@ export interface ReviewBatchDto {
 /** 候选项详情，用于审核工作台的编辑与判定。 */
 export interface CandidateDto {
   recognition_review?: RecognitionReviewSummaryDto | null
+  content_provenance?: ContentProvenanceDto | null
+  ai_review?: AiReviewDto | null
   id: UUID
   status: string
   question_type: string
@@ -568,6 +636,7 @@ export interface CandidateDto {
 
 /** 候选项通过审核后落库的正式题目。 */
 export interface ReviewQuestionDto {
+  content_provenance?: ContentProvenanceDto | null
   id: UUID
   question_number: number
   question_type: QuestionType | string

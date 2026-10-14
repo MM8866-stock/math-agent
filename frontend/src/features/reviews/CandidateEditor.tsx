@@ -11,12 +11,14 @@ import { isAxiosError } from 'axios'
 import type { QuestionFigureDto, ReviewContextDto } from '@/lib/api'
 import { getCandidateFigure } from '@/lib/api'
 import { figureCaption, QuestionContent, QuestionFigures } from '@/components/QuestionContent'
+import { ContentProvenance } from '@/components/ContentProvenance'
 import { isOptionLabel, optionBindingProblem, type OptionDraft } from '@/lib/question-options'
 import { toErrorView } from '@/lib/view-models/errors'
 
 import { probeImageDecodes } from './sourceReview'
 import { reuseEvidence } from './MineruReuseStatus'
 import { RecognitionReview } from './RecognitionReview'
+import { AiReviewStatus } from './AiReviewStatus'
 import { QuestionSourceField } from './QuestionSourceField'
 
 /** 候选题编辑草稿：题型、题干、选项（含标签与空文本纯图选项）、答案、解析与配图。 */
@@ -71,6 +73,8 @@ export function CandidateEditor({
   const reasons = hardGateReasons(context.candidate.split_evidence)
   const reuse = reuseEvidence(context.candidate.split_evidence)
   const recognitionFailed = reuse?.status === 'reparse_failed' || reuse?.status === 'needs_recrop'
+  const answerModified = draft.answer !== (context.candidate.answer_text ?? '')
+  const solutionModified = draft.solution !== (context.candidate.solution_text ?? '')
 
   const optionProblem = optionBindingProblem(draft.options, draft.figures)
   // 实际存在的选项标签是配图关联的唯一合法目标；不按图数量或顺序猜标签。
@@ -129,6 +133,7 @@ export function CandidateEditor({
       </div>
 
       {context.candidate.recognition_review ? <RecognitionReview key={`${context.candidate.id}:${context.candidate.version}`} candidateId={context.candidate.id} version={context.candidate.version} review={context.candidate.recognition_review} /> : null}
+      <AiReviewStatus review={context.candidate.ai_review} />
       {recognitionFailed ? (
         <div role="alert" className="mt-4 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
           <p className="font-medium">上次识别未完成</p>
@@ -157,7 +162,16 @@ export function CandidateEditor({
         <CandidateFigures candidateId={context.candidate.id} value={draft.figures} preview={{ stem: draft.stem, options: draft.options }} optionLabels={optionLabels} disabled={disabled} editing={editing} onRoleChange={changeFigureRole} onOptionLabelChange={changeFigureOption} />
         <details>
           <summary className="cursor-pointer text-sm text-slate-600">答案与解析</summary>
-          <div className="mt-3 space-y-3 text-sm"><QuestionContent text={draft.answer || '暂无答案'} /><QuestionContent text={draft.solution || '暂无解析'} /></div>
+          <div className="mt-3 space-y-3 text-sm">
+            <div>
+              <h3 className="mb-2 flex flex-wrap items-center gap-2 font-medium">答案<ContentProvenance provenance={context.candidate.content_provenance?.answer} modified={answerModified} /></h3>
+              <QuestionContent text={draft.answer || '暂无答案'} />
+            </div>
+            <div>
+              <h3 className="mb-2 flex flex-wrap items-center gap-2 font-medium">解析<ContentProvenance provenance={context.candidate.content_provenance?.solution} modified={solutionModified} /></h3>
+              <QuestionContent text={draft.solution || '暂无解析'} />
+            </div>
+          </div>
         </details>
         <button type="button" aria-expanded={editing} aria-controls="question-editor-fields" onClick={() => setEditing((value) => !value)} className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium">{editing ? '收起编辑' : '编辑题目'}</button>
         <div id="question-editor-fields" hidden={!editing} className="space-y-4">
@@ -208,8 +222,8 @@ export function CandidateEditor({
         <button type="button" onClick={() => setExpanded((value) => !value)} className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium">{expanded ? '收起答案与解析' : '展开答案与解析'}</button>
         {expanded ? (
           <div className="space-y-4">
-            <QuestionSourceField label="答案" value={draft.answer} onChange={(next) => change({ answer: next })} disabled={disabled} rows={2} placeholder="暂无答案" />
-            <QuestionSourceField label="解析" value={draft.solution} onChange={(next) => change({ solution: next })} disabled={disabled} rows={5} placeholder="暂无解析" />
+            <QuestionSourceField label="答案" value={draft.answer} onChange={(next) => change({ answer: next })} disabled={disabled} rows={2} placeholder="暂无答案" provenance={context.candidate.content_provenance?.answer} modified={answerModified} />
+            <QuestionSourceField label="解析" value={draft.solution} onChange={(next) => change({ solution: next })} disabled={disabled} rows={5} placeholder="暂无解析" provenance={context.candidate.content_provenance?.solution} modified={solutionModified} />
           </div>
         ) : null}
         </div>

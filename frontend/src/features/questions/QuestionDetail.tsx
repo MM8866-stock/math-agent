@@ -9,6 +9,7 @@ import Link from 'next/link'
 import { useCallback, useEffect, useState } from 'react'
 
 import { ConfirmDialog } from '@/components/ConfirmDialog'
+import { ContentProvenance } from '@/components/ContentProvenance'
 import { QuestionContent, QuestionFigures, QuestionOptions } from '@/components/QuestionContent'
 import { DetailSkeleton } from '@/components/Skeleton'
 import type { DuplicateCandidateDto, QuestionDto, QuestionPaperDto, QuestionPatchDto } from '@/lib/api'
@@ -223,8 +224,8 @@ export function QuestionDetail({ questionId, fromPaperId }: QuestionDetailProps)
           </button>
           {expanded ? (
             <div className="mt-4 grid gap-4 md:grid-cols-2">
-              <div className="rounded-lg bg-slate-50 p-4"><h2 className="text-sm font-semibold">答案</h2><QuestionContent text={question.answer_text || '暂无答案'} className="mt-2 text-sm" /></div>
-              <div className="rounded-lg bg-slate-50 p-4"><h2 className="text-sm font-semibold">解析</h2><QuestionContent text={question.solution_text || '暂无解析'} className="mt-2 text-sm" /><QuestionFigures value={question.figures} role="solution" label="解析配图" resolveUrl={(figure) => `${API_BASE_URL}/questions/${questionId}/figures/${figure.artifactId}`} /></div>
+              <div className="rounded-lg bg-slate-50 p-4"><h2 className="flex flex-wrap items-center gap-2 text-sm font-semibold">答案<ContentProvenance provenance={question.content_provenance?.answer} /></h2><QuestionContent text={question.answer_text || '暂无答案'} className="mt-2 text-sm" /></div>
+              <div className="rounded-lg bg-slate-50 p-4"><h2 className="flex flex-wrap items-center gap-2 text-sm font-semibold">解析<ContentProvenance provenance={question.content_provenance?.solution} /></h2><QuestionContent text={question.solution_text || '暂无解析'} className="mt-2 text-sm" /><QuestionFigures value={question.figures} role="solution" label="解析配图" resolveUrl={(figure) => `${API_BASE_URL}/questions/${questionId}/figures/${figure.artifactId}`} /></div>
             </div>
           ) : null}
         </section>

@@ -3,6 +3,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { QuestionContent } from '@/components/QuestionContent'
+import { ContentProvenance } from '@/components/ContentProvenance'
+import { AiReviewStatus } from './AiReviewStatus'
 import { getReviewContext, type ReviewContextDto } from '@/lib/api'
 import { regenerateCandidate, saveRejectionSuggestion, type PaperCandidateDto } from '@/lib/api/paper-reviews'
 import { PaperReviewProblem, paperReviewError } from './paperReviewErrors'
@@ -92,8 +94,9 @@ export function CandidateReviewRecord({ item, history, onClose, onChanged }: Pro
         <QuestionContent text={candidate?.stem_text || item.stem_text || '暂无题干'} className="text-sm leading-7" />
         {/* 空文本纯图选项保留标签并明确待核对，不因空文本隐藏；配图请在审核工作台核对。 */}
         {options.length ? <ul aria-label="题目选项" className="space-y-2 text-sm">{options.map((option, index) => <li key={index}><QuestionContent text={`${option.label ? `${option.label}. ` : ''}${option.text || '（纯图选项，配图请在审核工作台核对）'}`} /></li>)}</ul> : null}
-        {candidate?.answer_text ? <div><h2 className="text-sm font-semibold">答案</h2><QuestionContent text={candidate.answer_text} className="mt-2 text-sm" /></div> : null}
-        {candidate?.solution_text ? <div><h2 className="text-sm font-semibold">解析</h2><QuestionContent text={candidate.solution_text} className="mt-2 text-sm" /></div> : null}
+        <AiReviewStatus review={candidate?.ai_review} />
+        {candidate?.answer_text ? <div><h2 className="flex flex-wrap items-center gap-2 text-sm font-semibold">答案<ContentProvenance provenance={candidate.content_provenance?.answer} /></h2><QuestionContent text={candidate.answer_text} className="mt-2 text-sm" /></div> : null}
+        {candidate?.solution_text ? <div><h2 className="flex flex-wrap items-center gap-2 text-sm font-semibold">解析<ContentProvenance provenance={candidate.content_provenance?.solution} /></h2><QuestionContent text={candidate.solution_text} className="mt-2 text-sm" /></div> : null}
         {rejected || item.rejection_reason ? <div className="space-y-3 rounded-xl bg-rose-50 p-4">
           <label className="grid gap-2 text-sm font-semibold text-rose-900">修改建议
             <textarea value={reason} maxLength={4000} readOnly={!editable} disabled={busy || loading} onChange={(event) => setReason(event.target.value)} rows={4} className="rounded-lg border border-rose-200 bg-white p-3 font-normal text-slate-900" />
