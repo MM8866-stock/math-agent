@@ -7,8 +7,11 @@
 from __future__ import annotations
 
 import asyncio
+import logging
+import os
 import re
 import uuid
+from contextlib import ExitStack
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -27,7 +30,10 @@ from app.services.imports.ai_review_materials import (
 )
 from app.services.imports.recognition import PIPELINE_ZJW_QUESTION, load_frozen_model
 from app.services.imports.stages.prepare_pdf import ImportStageError, ImportStageSuperseded
-from app.services.imports.worker_leases import attempt_owner, dead_instances
+from app.services.imports.worker_leases import (
+    attempt_owner, dead_ai_review_executors, dead_instances,
+    register_ai_review_executor, release_ai_review_attempt,
+)
 from app.services.questions.content_provenance import candidate_content_provenance, field_content_hash
 from app.services.questions.fingerprint import question_fingerprint
 from app.services.questions.source_review import (
@@ -37,6 +43,7 @@ from app.services.settings.model_providers import get_model_http_gateway
 from app.services.settings.usage_accounting import ChatUsageContext
 from app.utils.errors import BusinessError
 
+logger = logging.getLogger(__name__)
 _NAMESPACE = "ai_review"
 _DIGEST = re.compile(r"^[0-9a-f]{64}$")
 _TERMINAL = {"passed", "needs_review", "failed"}
@@ -47,6 +54,8 @@ _EMPTY_PROBLEMS = {"missing_answer": "answer_text", "missing_solution": "solutio
 class _Run:
     job_id: uuid.UUID
     token: str
+    owner: str | None
+    executor: str
     config_fingerprint: str
     source_fingerprint: str
     binding: dict
@@ -298,6 +307,7 @@ def _lock_run(db, run: _Run):
     _assert_job(job)
     state = _state(job)
     if (state.get("status") != "running" or state.get("attempt_token") != run.token
+            or state.get("attempt_owner") != run.owner or state.get("attempt_executor") != run.executor
             or _configuration(job.stage_inputs) != run.config_fingerprint or _job_source(job) != run.source_fingerprint):
         raise _superseded()
     return job, state
@@ -310,7 +320,7 @@ def _cached(candidate, job) -> bool:
     return record["status"] != "passed" or current_ai_review_passed(candidate, job)
 
 
-def _claim_run(db, job_id) -> _Run | None:
+def _claim_run(db, job_id, *, lifetime: ExitStack) -> _Run | None:
     job = db.get(ImportJob, job_id, with_for_update=True, populate_existing=True)
     if job is None:
         raise _superseded()
@@ -323,9 +333,14 @@ def _claim_run(db, job_id) -> _Run | None:
     _assert_job(job)
     state = _state(job)
     if state.get("status") == "running":
-        owner = state.get("attempt_owner")
-        if not owner or owner not in dead_instances():
-            # 绝不因慢请求超过租约时间而重复消费预算；仅本机死亡凭据可自动恢复。
+        if "attempt_executor" in state:
+            executor = state.get("attempt_executor")
+            dead = isinstance(executor, str) and executor in dead_ai_review_executors()
+        else:
+            owner = state.get("attempt_owner")
+            dead = isinstance(owner, str) and owner in dead_instances()
+        if not dead:
+            # 新 run 必须证明执行者死亡；tree 死亡、超时或未知 executor 都不够。
             raise _superseded()
     candidates = [candidate for candidate in db.scalars(
         select(QuestionCandidate).where(QuestionCandidate.import_job_id == job.id)
@@ -340,16 +355,22 @@ def _claim_run(db, job_id) -> _Run | None:
     if _mapping(_mapping(job.stage_states).get("embedding")).get("status") == "running":
         raise _superseded()
     binding = deepcopy(job.stage_inputs[_NAMESPACE]["binding"])
-    now, token = _now(), str(uuid.uuid4())
+    executor, fd = register_ai_review_executor()
+    lifetime.callback(_close_executor, fd)
+    now, token, owner = _now(), str(uuid.uuid4()), attempt_owner()
     state.update(
-        schema=SCHEMA, status="running", attempt_token=token, attempt_owner=attempt_owner(),
+        schema=SCHEMA, status="running", attempt_token=token, attempt_owner=owner, attempt_executor=executor,
         attempt_expires_at=(now + timedelta(seconds=float(binding["request_parameters"]["timeout_seconds"]) + 30)).isoformat(),
         started_at=now.isoformat(), finished_at=None,
         config_fingerprint=_configuration(job.stage_inputs), source_fingerprint=_job_source(job),
         questions=deepcopy(_mapping(state.get("questions"))), question_count=len(candidates), finished_count=0,
     )
     _set_state(job, state)
-    run = _Run(job.id, token, state["config_fingerprint"], state["source_fingerprint"], binding, tuple(row.id for row in candidates))
+    run = _Run(job.id, token, owner, executor, state["config_fingerprint"], state["source_fingerprint"],
+               binding, tuple(row.id for row in candidates))
+    # Register before commit: a connection failure may follow a successful DB commit.
+    # ExitStack unwinds CAS cleanup before closing the executor's lifetime fd.
+    lifetime.push(lambda *error: _cleanup_run(db, run, *error))
     db.commit()
     return run
 
@@ -642,24 +663,63 @@ def _finish(db, run: _Run) -> None:
     statuses = [_mapping(_mapping(state.get("questions")).get(str(candidate_id))).get("status") for candidate_id in run.candidate_ids]
     if any(status not in {*_TERMINAL, "stale"} for status in statuses):
         raise _superseded()
-    state.update(status="succeeded", finished_at=_now().isoformat(), attempt_owner=None, attempt_expires_at=None,
+    state.update(status="succeeded", finished_at=_now().isoformat(), attempt_owner=None, attempt_executor=None, attempt_expires_at=None,
                  finished_count=len(statuses), passed_count=statuses.count("passed"), failed_count=statuses.count("failed"),
                  needs_review_count=statuses.count("needs_review"), stale_count=statuses.count("stale"))
     _set_state(job, state)
     db.commit()
 
 
+def _close_executor(fd: int) -> None:
+    try:
+        # Never LOCK_UN: another forked executor may still own the shared fd.
+        os.close(fd)
+    except BaseException:
+        # Resource cleanup must not replace an exception already leaving the run.
+        logger.warning("AI review executor credential could not be closed")
+
+
+def _rollback_quietly(db) -> None:
+    try:
+        db.rollback()
+    except BaseException:
+        # The original exception remains visible; the closed executor credential
+        # permits reconciliation even when the database cannot currently be used.
+        logger.warning("AI review rollback unavailable; preserving the original error")
+
+
+def _cleanup_run(db, run: _Run, exc_type, exc_value, traceback) -> bool:
+    if exc_type is None:
+        return False
+    try:
+        db.rollback()
+        job, _ = _lock_run(db, run)
+        if release_ai_review_attempt(job, run.owner, run.token, run.executor):
+            db.commit()
+        else:
+            db.rollback()
+    except ImportStageSuperseded:
+        # Cancellation, recrop, a new token or a terminal job belongs to its new
+        # owner. In particular, never resurrect or rewrite a human decision.
+        _rollback_quietly(db)
+    except BaseException:
+        _rollback_quietly(db)
+        logger.warning("AI review lease cleanup unavailable; executor recovery remains deferred")
+    return False
+
+
 def run_ai_review(db, job_id, *, reviewer=None) -> None:
     """仅对新冻结策略逐题审核；单题错误落记录，取消/重开/并行占用抛 Superseded。"""
     try:
-        run = _claim_run(db, job_id)
-        if run is None:
-            return
-        for candidate_id in run.candidate_ids:
-            claim = _claim_candidate(db, run, candidate_id)
-            if claim is not None:
-                _run_candidate(db, run, claim, reviewer)
-        _finish(db, run)
+        with ExitStack() as lifetime:
+            run = _claim_run(db, job_id, lifetime=lifetime)
+            if run is None:
+                return
+            for candidate_id in run.candidate_ids:
+                claim = _claim_candidate(db, run, candidate_id)
+                if claim is not None:
+                    _run_candidate(db, run, claim, reviewer)
+            _finish(db, run)
     except BaseException:
-        db.rollback()
+        _rollback_quietly(db)
         raise
