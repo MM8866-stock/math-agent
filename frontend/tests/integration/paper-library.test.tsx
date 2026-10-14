@@ -51,14 +51,36 @@ function pageOf(items: unknown[], total = items.length, page = 1): Record<string
   return { items, total, page, page_size: 20 }
 }
 
-/** 找到排序下拉框；两库的排序控件都以「排序」为可访问名。 */
-function sortSelect() {
-  return screen.getByRole('combobox', { name: /排序/ })
+/**
+ * 等待列表真正就绪：region 现在始终渲染，必须等 aria-busy 落地后才能交互或断言行内容。
+ */
+async function waitForListReady(name: '试卷列表' | '题目列表' = '试卷列表') {
+  const list = await screen.findByRole('region', { name })
+  await waitFor(() => expect(list).toHaveAttribute('aria-busy', 'false'))
+  return list
 }
 
-/** 按选项值选择排序，避免依赖选项文案。 */
-async function selectSort(user: ReturnType<typeof userEvent.setup>, value: string) {
-  await user.selectOptions(sortSelect(), value)
+/** 排序改为字段按钮：桌面列头与小屏列表顶端渲染同名按钮。 */
+function sortFieldButton(label: '名称' | '入库时间') {
+  return screen.getByRole('button', { name: new RegExp(label) })
+}
+
+/** 点击字段按钮触发排序；默认用鼠标点击，键盘路径另有专门用例。 */
+async function clickSortField(user: ReturnType<typeof userEvent.setup>, label: '名称' | '入库时间') {
+  await user.click(sortFieldButton(label))
+}
+
+/** 读取字段按钮的可访问名，其中同时承载当前方向与下一方向。 */
+function sortState(label: '名称' | '入库时间') {
+  const name = sortFieldButton(label).getAttribute('aria-label') || ''
+  const current = /当前升序/.test(name) ? 'asc' : /当前降序/.test(name) ? 'desc' : 'none'
+  const next = /点击按升序排序/.test(name) ? 'asc' : /点击按降序排序/.test(name) ? 'desc' : null
+  return { current, next }
+}
+
+/** 当前方向；字段未激活时返回 none。 */
+function sortDirection(label: '名称' | '入库时间') {
+  return sortState(label).current
 }
 
 /** 找到试卷库的来源筛选下拉框。 */
@@ -100,10 +122,9 @@ describe('paper library listing', () => {
   it('renders one detailed row per paper with source, metadata, question count and Shanghai entry time', async () => {
     render(<PaperLibrary />)
 
-    const list = await screen.findByRole('region', { name: '试卷列表' })
+    const list = await waitForListReady()
     expect(within(list).getByRole('heading', { name: '2026年徐汇期末' })).toBeVisible()
     expect(list).toHaveTextContent('组卷网')
-    expect(list).toHaveTextContent(/source-file\.pdf|组卷网页面标题/)
     // 已有考试元数据仍然可见：年份、地区、考试类型。
     expect(list).toHaveTextContent('2026年')
     expect(list).toHaveTextContent('徐汇')
@@ -114,40 +135,54 @@ describe('paper library listing', () => {
     expect(list.textContent).not.toContain('00:00')
   })
 
-  it('keeps long titles and source labels inside the page without breaking the layout', async () => {
-    const longTitle = `2026年上海市徐汇区高三数学期末质量抽查试卷${'（完整版）'.repeat(20)}`
-    const longSource = `source-${'a'.repeat(200)}.pdf`
+  it('never renders the uploaded file name or the source page title', async () => {
+    const pastedUuid = '8f14e45f-ceea-467a-9c1e-1b7c3a5d9e02'
     server.use(
       http.get(`${BASE}/papers`, () =>
-        HttpResponse.json(pageOf([{ ...paper, paper_title: longTitle, source_title: null, original_filename: longSource }])),
+        HttpResponse.json(pageOf([{
+          ...paper,
+          paper_title: '本地上传试卷',
+          source_provider: 'local_upload',
+          source_title: '组卷网页面标题',
+          original_filename: `${pastedUuid}.pdf`,
+        }])),
       ),
     )
-    render(<PaperLibrary />)
+    const { container } = render(<PaperLibrary />)
 
-    const list = await screen.findByRole('region', { name: '试卷列表' })
-    expect(list).toHaveTextContent(longTitle)
-    expect(list).toHaveTextContent(longSource)
-    // 长文本必须允许换行，不能靠撑宽容器显示。
-    const wrappable = Array.from(list.querySelectorAll('h2, p')).filter(
-      (node) => (node.textContent || '').includes('（完整版）') || (node.textContent || '').includes('source-'),
-    )
-    expect(wrappable.length).toBeGreaterThan(0)
-    for (const node of wrappable) {
-      expect(node.className).toMatch(/break-words|overflow-wrap|anywhere/)
-    }
+    const list = await waitForListReady()
+    expect(list).toHaveTextContent('PDF 上传')
+    // 文件名与来源标题都不得出现在可见文本或 title 属性里。
+    expect(list).not.toHaveTextContent(pastedUuid)
+    expect(list).not.toHaveTextContent('组卷网页面标题')
+    expect(container.innerHTML).not.toContain(pastedUuid)
+    expect(container.innerHTML).not.toContain('组卷网页面标题')
   })
 
-  it('falls back to the source title when the uploaded file name is absent', async () => {
+  it('labels a provider outside the two known channels as 其他来源', async () => {
     server.use(
       http.get(`${BASE}/papers`, () =>
-        HttpResponse.json(pageOf([{ ...paper, source_provider: 'local_upload', original_filename: null }])),
+        HttpResponse.json(pageOf([{ ...paper, source_provider: 'future_channel' }])),
       ),
     )
     render(<PaperLibrary />)
 
-    const list = await screen.findByRole('region', { name: '试卷列表' })
-    expect(list).toHaveTextContent('组卷网页面标题')
-    expect(list).toHaveTextContent('PDF 上传')
+    const list = await waitForListReady()
+    expect(list).toHaveTextContent('其他来源')
+  })
+
+  it('keeps a long paper title inside the row without breaking the layout', async () => {
+    const longTitle = `2026年上海市徐汇区高三数学期末质量抽查试卷${'（完整版）'.repeat(20)}`
+    server.use(
+      http.get(`${BASE}/papers`, () => HttpResponse.json(pageOf([{ ...paper, paper_title: longTitle }]))),
+    )
+    render(<PaperLibrary />)
+
+    const list = await waitForListReady()
+    expect(list).toHaveTextContent(longTitle)
+    // 长标题必须允许换行，不能靠撑宽容器显示。
+    const heading = within(list).getByRole('heading', { name: longTitle })
+    expect(heading.className).toMatch(/break-words|overflow-wrap|anywhere/)
   })
 
   it('shows a dash instead of an invalid or missing entry time', async () => {
@@ -158,7 +193,7 @@ describe('paper library listing', () => {
     )
     render(<PaperLibrary />)
 
-    const list = await screen.findByRole('region', { name: '试卷列表' })
+    const list = await waitForListReady()
     expect(list).toHaveTextContent('—')
   })
 
@@ -166,40 +201,101 @@ describe('paper library listing', () => {
     const requests = trackListRequests(() => pageOf([paper]))
     render(<PaperLibrary />)
 
-    await screen.findByRole('region', { name: '试卷列表' })
+    await waitForListReady()
     expect(requests[0].get('sort_by')).toBe('created_at')
     expect(requests[0].get('sort_order')).toBe('desc')
     expect(requests[0].get('page')).toBe('1')
   })
 
-  it('maps the four sort options to the fixed sort_by/sort_order contract', async () => {
+  it('exposes the current and next direction of both sort fields accessibly', async () => {
+    trackListRequests(() => pageOf([paper]))
+    render(<PaperLibrary />)
+    await waitForListReady()
+
+    // 默认入库时间由新到旧：当前字段标记方向，另一字段标记为可升序。
+    expect(sortDirection('入库时间')).toBe('desc')
+    expect(sortState('入库时间').next).toBe('asc')
+    expect(sortState('名称').current).toBe('none')
+    expect(sortState('名称').next).toBe('asc')
+    expect(sortFieldButton('名称')).toBeEnabled()
+  })
+
+  it('switches field with the documented default direction and toggles on repeat clicks', async () => {
     const requests = trackListRequests(() => pageOf([paper]))
     const user = userEvent.setup()
     render(<PaperLibrary />)
-    await screen.findByRole('region', { name: '试卷列表' })
+    await waitForListReady()
 
-    const select = sortSelect()
-    const options = within(select).getAllByRole('option')
-    expect(options).toHaveLength(4)
+    // 切到名称默认升序。
+    await clickSortField(user, '名称')
+    await waitFor(() => expect(requests[requests.length - 1].get('sort_by')).toBe('name'))
+    expect(requests[requests.length - 1].get('sort_order')).toBe('asc')
+    expect(requests[requests.length - 1].get('page')).toBe('1')
+    expect(sortDirection('名称')).toBe('asc')
 
-    const combos = new Set<string>()
-    for (const option of options) {
-      const before = requests.length
-      await user.selectOptions(select, option)
-      await waitFor(() => expect(requests.length).toBeGreaterThan(before))
-      const params = requests[requests.length - 1]
-      combos.add(`${params.get('sort_by')}:${params.get('sort_order')}`)
-      // 排序变化必须回到第 1 页重新请求。
-      expect(params.get('page')).toBe('1')
-    }
-    expect(combos).toEqual(new Set(['created_at:desc', 'created_at:asc', 'name:asc', 'name:desc']))
+    // 再点同一字段翻转方向。
+    await clickSortField(user, '名称')
+    await waitFor(() => expect(requests[requests.length - 1].get('sort_order')).toBe('desc'))
+    expect(requests[requests.length - 1].get('sort_by')).toBe('name')
+    expect(requests[requests.length - 1].get('page')).toBe('1')
+    expect(sortDirection('名称')).toBe('desc')
+
+    // 切回入库时间默认降序，而不是沿用名称的方向。
+    await clickSortField(user, '入库时间')
+    await waitFor(() => expect(requests[requests.length - 1].get('sort_by')).toBe('created_at'))
+    expect(requests[requests.length - 1].get('sort_order')).toBe('desc')
+    expect(requests[requests.length - 1].get('page')).toBe('1')
+    expect(sortDirection('入库时间')).toBe('desc')
+
+    // 同一字段再点一次得到升序，四向组合齐备。
+    await clickSortField(user, '入库时间')
+    await waitFor(() => expect(requests[requests.length - 1].get('sort_order')).toBe('asc'))
+    expect(requests[requests.length - 1].get('sort_by')).toBe('created_at')
+  })
+
+  it('activates sorting from the keyboard with Enter and Space', async () => {
+    const requests = trackListRequests(() => pageOf([paper]))
+    const user = userEvent.setup()
+    render(<PaperLibrary />)
+    await waitForListReady()
+
+    sortFieldButton('名称').focus()
+    await user.keyboard('{Enter}')
+    await waitFor(() => expect(requests[requests.length - 1].get('sort_by')).toBe('name'))
+    expect(requests[requests.length - 1].get('sort_order')).toBe('asc')
+
+    sortFieldButton('入库时间').focus()
+    await user.keyboard(' ')
+    await waitFor(() => expect(requests[requests.length - 1].get('sort_by')).toBe('created_at'))
+    expect(requests[requests.length - 1].get('sort_order')).toBe('desc')
+  })
+
+  it('still allows switching sort fields when the list is empty or the request failed', async () => {
+    let fail = false
+    const requests = trackListRequests(() => (fail
+      ? HttpResponse.json({ error: { code: 'INTERNAL_ERROR', message: 'list failed' } }, { status: 500 })
+      : pageOf([])))
+    const user = userEvent.setup()
+    render(<PaperLibrary />)
+    await screen.findByText('还没有试卷')
+
+    await clickSortField(user, '名称')
+    await waitFor(() => expect(requests[requests.length - 1].get('sort_by')).toBe('name'))
+    expect(requests[requests.length - 1].get('sort_order')).toBe('asc')
+
+    fail = true
+    await clickSortField(user, '入库时间')
+    expect(await screen.findByRole('alert')).toHaveTextContent('列表未更新')
+    // 失败后仍可继续切换排序字段。
+    expect(sortFieldButton('名称')).toBeEnabled()
+    expect(requests[requests.length - 1].get('sort_by')).toBe('created_at')
   })
 
   it('applies keyword, source and Shanghai closed-open day range filters', async () => {
     const requests = trackListRequests(() => pageOf([paper]))
     const user = userEvent.setup()
     const { container } = render(<PaperLibrary />)
-    await screen.findByRole('region', { name: '试卷列表' })
+    await waitForListReady()
 
     const dates = dateInputs(container)
     expect(dates).toHaveLength(2)
@@ -222,7 +318,7 @@ describe('paper library listing', () => {
     const requests = trackListRequests(() => pageOf([paper]))
     const user = userEvent.setup()
     const { container } = render(<PaperLibrary />)
-    await screen.findByRole('region', { name: '试卷列表' })
+    await waitForListReady()
 
     const dates = dateInputs(container)
     expect(dates).toHaveLength(2)
@@ -239,7 +335,7 @@ describe('paper library listing', () => {
     const requests = trackListRequests(() => pageOf([paper]))
     const user = userEvent.setup()
     const { container } = render(<PaperLibrary />)
-    await screen.findByRole('region', { name: '试卷列表' })
+    await waitForListReady()
     const before = requests.length
 
     const dates = dateInputs(container)
@@ -252,13 +348,60 @@ describe('paper library listing', () => {
     expect(requests).toHaveLength(before)
   })
 
+  it('shows no timezone or end-day-inclusive explanatory copy', async () => {
+    trackListRequests(() => pageOf([paper]))
+    const { container } = render(<PaperLibrary />)
+    await waitForListReady()
+
+    const text = container.textContent || ''
+    expect(text).not.toContain('北京时间')
+    expect(text).not.toContain('Asia/Shanghai')
+    expect(text).not.toContain('结束日期包含当天')
+  })
+
+  it('keeps the date error description wired to a real element and the range logic unchanged', async () => {
+    const requests = trackListRequests(() => pageOf([paper]))
+    const user = userEvent.setup()
+    const { container } = render(<PaperLibrary />)
+    await waitForListReady()
+    const before = requests.length
+
+    const dates = dateInputs(container)
+    expect(dates).toHaveLength(2)
+    // 未出错时 aria-describedby 不能指向不存在的元素。
+    for (const input of dates) {
+      const describedBy = input.getAttribute('aria-describedby')
+      if (describedBy) {
+        for (const id of describedBy.split(/\s+/)) {
+          expect(container.querySelector(`#${id}`), `aria-describedby 指向不存在的 #${id}`).not.toBeNull()
+        }
+      }
+    }
+
+    fireEvent.change(dates[0], { target: { value: '2026-10-05' } })
+    fireEvent.change(dates[1], { target: { value: '2026-10-01' } })
+    await user.click(screen.getByRole('button', { name: '搜索' }))
+
+    const alert = await screen.findByRole('alert')
+    expect(requests).toHaveLength(before)
+    // 出错时 aria-describedby 必须指向真实存在的错误元素。
+    for (const input of dateInputs(container)) {
+      const describedBy = input.getAttribute('aria-describedby')
+      expect(describedBy).toBeTruthy()
+      for (const id of describedBy!.split(/\s+/)) {
+        expect(container.querySelector(`#${id}`), `aria-describedby 指向不存在的 #${id}`).not.toBeNull()
+      }
+    }
+    expect(alert.id).toBeTruthy()
+  })
+
   it('clears filters immediately while keeping the current sort', async () => {
     const requests = trackListRequests(() => pageOf([paper]))
     const user = userEvent.setup()
     const { container } = render(<PaperLibrary />)
-    await screen.findByRole('region', { name: '试卷列表' })
+    await waitForListReady()
 
-    await selectSort(user, 'name:asc')
+    await clickSortField(user, '名称')
     await waitFor(() => expect(requests[requests.length - 1].get('sort_by')).toBe('name'))
     await user.type(screen.getByLabelText('搜索试卷'), '徐汇')
     await user.click(screen.getByRole('button', { name: '搜索' }))
@@ -306,7 +449,7 @@ describe('paper library listing', () => {
     trackListRequests(() => pageOf([paper]))
     const user = userEvent.setup()
     render(<PaperLibrary />)
-    await screen.findByRole('region', { name: '试卷列表' })
+    await waitForListReady()
 
     expect(screen.getByText(/已应用：全部试卷/)).toBeVisible()
     expect(screen.queryByText(/未应用的修改/)).not.toBeInTheDocument()
@@ -326,7 +469,7 @@ describe('paper library listing', () => {
     await screen.findByText('2026年徐汇期末')
 
     await user.type(screen.getByLabelText('搜索试卷'), '尚未提交')
-    await selectSort(user, 'name:asc')
+    await clickSortField(user, '名称')
 
     await waitFor(() => expect(requests[requests.length - 1].get('sort_by')).toBe('name'))
     expect(requests[requests.length - 1].get('q')).toBeNull()
@@ -347,7 +490,7 @@ describe('paper library listing', () => {
     await user.click(screen.getByRole('checkbox', { name: '选择试卷 第 21 张试卷' }))
     expect(screen.getByText('已选 1 / 本页 1 张')).toBeVisible()
 
-    await selectSort(user, 'name:asc')
+    await clickSortField(user, '名称')
 
     expect(await screen.findByText('2026年徐汇期末')).toBeVisible()
     expect(screen.getByText('已选 0 / 本页 1 张')).toBeVisible()
@@ -439,9 +582,10 @@ describe('paper library listing', () => {
 
     // 在途期间所有会改变列表条件的入口都被禁用，无法产生第二次请求。
     expect(screen.getByRole('button', { name: /搜索/ })).toBeDisabled()
-    expect(sortSelect()).toBeDisabled()
+    expect(sortFieldButton('入库时间')).toBeDisabled()
+    expect(sortFieldButton('名称')).toBeDisabled()
     expect(screen.getByLabelText('搜索试卷')).toBeDisabled()
-    await user.click(sortSelect())
+    await user.click(sortFieldButton('名称'))
     await user.click(screen.getByRole('button', { name: /搜索/ }))
     expect(requests).toHaveLength(1)
 
@@ -461,14 +605,14 @@ describe('paper library listing', () => {
     const { container } = render(<PaperLibrary />)
 
     try {
-      await waitFor(() => expect(sortSelect()).toBeDisabled())
+      await waitFor(() => expect(sortFieldButton('入库时间')).toBeDisabled())
       expect(sourceSelect()).toBeDisabled()
       expect(screen.getByLabelText('搜索试卷')).toBeDisabled()
       expect(screen.getByRole('button', { name: '搜索' })).toBeDisabled()
       expect(dateInputs(container).every((input) => input.disabled)).toBe(true)
       // 加载中不允许切换排序，避免用未就绪的数据触发新请求。
-      expect(sortSelect()).toHaveValue('created_at:desc')
-      expect(screen.getByLabelText('正在加载试卷')).toBeVisible()
+      expect(sortFieldButton('名称')).toBeDisabled()
+      expect(sortDirection('入库时间')).toBe('desc')
     } finally {
       gate.resolve()
     }

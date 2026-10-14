@@ -8,7 +8,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { FloatingBatchBar } from '@/components/FloatingBatchBar'
-import { LibrarySortSelect } from '@/components/LibrarySortSelect'
+import { LibrarySortHeader } from '@/components/LibrarySortHeader'
 import { Pagination } from '@/components/Pagination'
 import { TableSkeleton } from '@/components/Skeleton'
 import type { PaperDeletionResultDto, PaperDto, PaperListParams } from '@/lib/api'
@@ -243,28 +243,22 @@ export function PaperLibrary() {
         </label>
         <label className="grid min-w-0 gap-1.5 text-xs font-medium text-slate-600">
           入库开始日期
-          <input type="date" value={filters.createdFrom} disabled={busy} aria-invalid={Boolean(filterError)} aria-describedby={filterError ? 'paper-filter-error' : 'paper-timezone-hint'} onChange={(event) => updateFilter('createdFrom', event.target.value)} className={filterInputClass} />
+          <input type="date" value={filters.createdFrom} disabled={busy} aria-invalid={Boolean(filterError)} aria-describedby={filterError ? 'paper-filter-error' : undefined} onChange={(event) => updateFilter('createdFrom', event.target.value)} className={filterInputClass} />
         </label>
         <label className="grid min-w-0 gap-1.5 text-xs font-medium text-slate-600">
           入库结束日期
-          <input type="date" value={filters.createdTo} disabled={busy} aria-invalid={Boolean(filterError)} aria-describedby={filterError ? 'paper-filter-error' : 'paper-timezone-hint'} onChange={(event) => updateFilter('createdTo', event.target.value)} className={filterInputClass} />
+          <input type="date" value={filters.createdTo} disabled={busy} aria-invalid={Boolean(filterError)} aria-describedby={filterError ? 'paper-filter-error' : undefined} onChange={(event) => updateFilter('createdTo', event.target.value)} className={filterInputClass} />
         </label>
-        <div className="flex flex-wrap items-center justify-between gap-3 sm:col-span-2 lg:col-span-4">
-          <p id="paper-timezone-hint" className="text-xs leading-5 text-slate-500">日期及时间均为北京时间（Asia/Shanghai），结束日期包含当天。</p>
-          <div className="flex items-center gap-2">
-            <button type="button" disabled={busy} onClick={resetFilters} className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-50">清空筛选</button>
-            <button type="submit" disabled={busy} className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50">{searching ? '搜索中' : '搜索'}</button>
-          </div>
+        <div className="flex flex-wrap items-center justify-end gap-2 sm:col-span-2 lg:col-span-4">
+          <button type="button" disabled={busy} onClick={resetFilters} className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-50">清空筛选</button>
+          <button type="submit" disabled={busy} className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50">{searching ? '搜索中' : '搜索'}</button>
         </div>
         {filterError ? <p id="paper-filter-error" role="alert" className="text-sm text-rose-700 sm:col-span-2 lg:col-span-4">{filterError}</p> : null}
       </form>
 
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div className="min-w-0 flex-1 text-xs leading-5 text-slate-500">
-          <p className="break-words [overflow-wrap:anywhere]">{hasLoaded ? <>已应用：{describePaperFilters(applied)} · 共 {pagination.total} 张试卷</> : loading || searching ? '正在获取试卷列表' : '尚未加载试卷列表'}</p>
-          {hasDraftChanges ? <p className="mt-1 text-amber-700">筛选有未应用的修改，点击“搜索”后生效；排序仅使用已应用条件。</p> : null}
-        </div>
-        <div className="w-full sm:w-52"><LibrarySortSelect value={sort} disabled={busy} onChange={changeSort} /></div>
+      <div className="min-w-0 text-xs leading-5 text-slate-500">
+        <p className="break-words [overflow-wrap:anywhere]">{hasLoaded ? <>已应用：{describePaperFilters(applied)} · 共 {pagination.total} 张试卷</> : loading || searching ? '正在获取试卷列表' : '尚未加载试卷列表'}</p>
+        {hasDraftChanges ? <p className="mt-1 text-amber-700">筛选有未应用的修改，点击“搜索”后生效；排序仅使用已应用条件。</p> : null}
       </div>
 
       {selecting ? (
@@ -290,22 +284,26 @@ export function PaperLibrary() {
         </section>
       ) : null}
 
-      {loading || searching ? (
-        <div className="min-w-0 overflow-hidden" aria-busy="true"><TableSkeleton aria-label="正在加载试卷" rows={6} /></div>
-      ) : !hasLoaded ? null : papers.length === 0 ? (
-        <section className="card-elevated rounded-xl border border-dashed border-slate-300 bg-white px-6 py-14 text-center">
-          <FileText className="mx-auto size-8 text-slate-400" />
-          <h2 className="mt-3 text-lg font-semibold text-slate-900">{hasAppliedFilters ? '没有符合条件的试卷' : '还没有试卷'}</h2>
-          <p className="mt-1 text-sm text-slate-500">{hasAppliedFilters ? '可调整搜索词、来源或入库日期，或清空筛选重试。' : '在导入中心提交解析任务后，完成的试卷会收录在这里。'}</p>
-        </section>
-      ) : (
-        <section aria-label="试卷列表" aria-busy={deleting} className="card-elevated min-w-0 overflow-hidden rounded-xl border border-slate-200/80 bg-white">
-          <div aria-hidden="true" className={`hidden gap-x-5 border-b border-slate-200 bg-slate-50/80 px-4 py-3 text-xs font-medium text-slate-500 lg:grid ${PAPER_LIST_COLUMNS}`}>
-            <span>试卷名称 / 考试信息</span><span>来源 / 原文件名或来源标题</span><span>题数</span><span>入库时间</span><span className="text-right">操作</span>
+      <section aria-label="试卷列表" aria-busy={loading || searching || deleting} className="card-elevated min-w-0 overflow-hidden rounded-xl border border-slate-200/80 bg-white">
+        <div className={`flex flex-wrap items-center justify-between gap-x-5 border-b border-slate-200 bg-slate-50/80 px-4 py-2 text-xs font-medium text-slate-500 lg:grid ${PAPER_LIST_COLUMNS}`}>
+          <LibrarySortHeader field="name" value={sort} disabled={busy} onChange={changeSort} />
+          <span className="hidden lg:block">来源</span>
+          <span className="hidden lg:block">题数</span>
+          <LibrarySortHeader field="created_at" value={sort} disabled={busy} onChange={changeSort} />
+          <span className="hidden text-right lg:block">操作</span>
+        </div>
+        {loading || searching ? (
+          <div className="min-w-0 overflow-hidden" aria-busy="true"><TableSkeleton aria-label="正在加载试卷" rows={6} /></div>
+        ) : !hasLoaded ? null : papers.length === 0 ? (
+          <div className="px-6 py-14 text-center">
+            <FileText className="mx-auto size-8 text-slate-400" />
+            <h2 className="mt-3 text-lg font-semibold text-slate-900">{hasAppliedFilters ? '没有符合条件的试卷' : '还没有试卷'}</h2>
+            <p className="mt-1 text-sm text-slate-500">{hasAppliedFilters ? '可调整搜索词、来源或入库日期，或清空筛选重试。' : '在导入中心提交解析任务后，完成的试卷会收录在这里。'}</p>
           </div>
+        ) : (
           <div className="divide-y divide-slate-100">{papers.map((paper) => <PaperLibraryRow key={paper.id} paper={paper} selecting={selecting} selected={selected.has(paper.id)} disabled={busy} onToggle={() => toggleSelection(paper.id)} />)}</div>
-        </section>
-      )}
+        )}
+      </section>
       <Pagination page={pagination.page} pageSize={pagination.pageSize} total={pagination.total} disabled={busy || !hasLoaded} onPageChange={(page) => { if (!busy) void load({ ...appliedFiltersRef.current, page }) }} />
 
       <ConfirmDialog
