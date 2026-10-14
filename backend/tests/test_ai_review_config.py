@@ -1,0 +1,523 @@
+"""新识别策略的冻结合同与入口验收：合法新策略、损坏标记失败关闭、历史任务不升级。
+
+纯配置判据部分不连接数据库；冻结/继承/current 部分使用真实测试库与真实绑定行。
+"""
+
+from __future__ import annotations
+
+import uuid
+
+import pytest
+from sqlalchemy import select
+
+from app.config import settings
+from app.models import (
+    ModelBinding,
+    ModelBindingStatus,
+    ModelProvider,
+    ModelProviderModel,
+    ModelProviderRevision,
+)
+from app.services.imports.recognition import (
+    RECOGNITION_IMAGE_PURPOSES,
+    RECOGNITION_REVIEW_PURPOSES,
+    TEXT_PURPOSE,
+)
+from app.services.imports.ai_review_config import (
+    AI_REVIEW_PROMPT_VERSION,
+    AI_REVIEW_SCHEMA,
+    RECOGNITION_STRATEGY,
+    REVIEW_POLICY,
+    ai_review_enabled,
+    requires_mineru,
+)
+from app.services.imports.review_mode import automatic_review_enabled
+from app.utils.errors import BusinessError
+from tests.conftest import USER_ID
+
+pytestmark = pytest.mark.usefixtures("clean_business_tables")
+
+
+def _binding(**overrides) -> dict:
+    binding = {
+        "binding_id": str(uuid.uuid4()),
+        "provider_id": str(uuid.uuid4()),
+        "config_version": 1,
+        "provider_version": 1,
+        "process_policy_version": 1,
+        "purpose": "question_review",
+        "requested_purpose": "question_review",
+        "supports_images": True,
+        "shared_from": None,
+        "model_name": "review-model",
+        "model_capabilities": {"supports_images": True},
+        "request_parameters": {
+            "max_input_chars": 64000,
+            "max_output_tokens": 4096,
+            "max_attempts": 1,
+            "timeout_seconds": 120,
+            "response_format": "json_object",
+            "prompt_version": AI_REVIEW_PROMPT_VERSION,
+            "api_path": "/chat/completions",
+            "temperature": 0.0,
+            "top_p": 1.0,
+        },
+    }
+    binding.update(overrides)
+    return binding
+
+
+def _inputs(pipeline_version: str = "mineru-region-v1", **overrides) -> dict:
+    inputs = {
+        "pipeline_version": pipeline_version,
+        "recognition_mode": "vision_llm",
+        "recognition_strategy": RECOGNITION_STRATEGY,
+        "review_policy": REVIEW_POLICY,
+        "review_mode": "automatic",
+        "ai_review": {
+            "schema": AI_REVIEW_SCHEMA,
+            "prompt_version": AI_REVIEW_PROMPT_VERSION,
+            "binding": _binding(),
+        },
+    }
+    inputs.update(overrides)
+    return inputs
+
+
+# ------------------------------------------------------------ 纯判据（无数据库）
+
+
+def test_history_without_any_marker_is_not_enabled():
+    """无任何新标记的历史任务不启用新审核，也不被隐式升级。"""
+
+    for inputs in ({}, None, {"pipeline_version": "mineru-region-v1"}, {"review_mode": "manual"}):
+        assert ai_review_enabled(inputs) is False
+
+
+def test_valid_new_policy_is_enabled_for_both_pipelines():
+    """PDF 与组卷网两条新流水线的合法冻结都能启用。"""
+
+    assert ai_review_enabled(_inputs()) is True
+    assert ai_review_enabled(_inputs("zjw-question-llm-v1")) is True
+
+
+@pytest.mark.parametrize(
+    "overrides,reason",
+    [
+        ({"recognition_strategy": "other-v1"}, "识别策略"),
+        ({"review_policy": "two-human-gates-v1"}, "识别策略"),
+        ({"review_mode": "manual"}, "识别策略"),
+        ({"recognition_mode": "mineru"}, "识别策略"),
+        ({"pipeline_version": "region-v1"}, "识别策略"),
+        ({"pipeline_version": "legacy_markdown"}, "识别策略"),
+        ({"reuse_policy": "whole-v1"}, "历史复用"),
+        ({"recognition_review": {"schema": "recognition-review-v1"}}, "历史复用"),
+    ],
+)
+def test_corrupted_policy_markers_fail_closed(overrides, reason):
+    """标记存在但内容不匹配时明确拒绝，绝不回退到旧流程或跳过审核。"""
+
+    with pytest.raises(BusinessError, match=reason):
+        ai_review_enabled(_inputs(**overrides))
+
+
+@pytest.mark.parametrize(
+    "review",
+    [
+        None,
+        "not-a-mapping",
+        {},
+        {"schema": "other", "prompt_version": AI_REVIEW_PROMPT_VERSION, "binding": _binding()},
+        {"schema": AI_REVIEW_SCHEMA, "prompt_version": "other", "binding": _binding()},
+        {"schema": AI_REVIEW_SCHEMA, "prompt_version": AI_REVIEW_PROMPT_VERSION},
+    ],
+)
+def test_broken_review_snapshot_is_rejected(review):
+    """审核快照缺失、版本未知或没有绑定时都不静默跳过审核。"""
+
+    with pytest.raises(BusinessError):
+        ai_review_enabled(_inputs(ai_review=review))
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"purpose": "question_extract_vision"},
+        {"requested_purpose": "question_extract_vision"},
+        {"supports_images": False},
+        {"shared_from": "question_extract_vision"},
+        {"binding_id": "not-a-uuid"},
+        {"provider_id": "not-a-uuid"},
+        {"config_version": 0},
+        {"provider_version": "1"},
+        {"process_policy_version": None},
+        {"model_name": "   "},
+        {"model_capabilities": {"supports_images": False}},
+        {"model_capabilities": None},
+        {"request_parameters": {}},
+        {"request_parameters": {**_binding()["request_parameters"], "max_attempts": 0}},
+        {"request_parameters": {**_binding()["request_parameters"], "timeout_seconds": 0}},
+        {"request_parameters": {**_binding()["request_parameters"], "response_format": "text"}},
+        {"request_parameters": {**_binding()["request_parameters"], "prompt_version": "other"}},
+        {"request_parameters": {**_binding()["request_parameters"], "api_path": "  "}},
+        {"request_parameters": {**_binding()["request_parameters"], "temperature": None}},
+    ],
+)
+def test_invalid_binding_fields_are_rejected(overrides):
+    """审核必须使用独立且支持图片的 question_review 用途，任何一项不符即拒绝。"""
+
+    with pytest.raises(BusinessError, match="AI 审核冻结配置无效"):
+        ai_review_enabled(_inputs(ai_review={
+            "schema": AI_REVIEW_SCHEMA, "prompt_version": AI_REVIEW_PROMPT_VERSION,
+            "binding": _binding(**overrides),
+        }))
+
+
+def test_missing_binding_is_rejected():
+    """缺少独立审核模型快照时明确不可创建，不回退主识别模型。"""
+
+    with pytest.raises(BusinessError, match="缺少独立审核模型快照"):
+        ai_review_enabled(_inputs(ai_review={
+            "schema": AI_REVIEW_SCHEMA, "prompt_version": AI_REVIEW_PROMPT_VERSION,
+        }))
+
+
+def test_only_mineru_and_zjw_question_pipelines_need_mineru():
+    """组卷网逐题新流程不依赖 MinerU；PDF 新流程与历史流程仍需要。"""
+
+    assert requires_mineru(_inputs("zjw-question-llm-v1")) is False
+    assert requires_mineru(_inputs()) is True
+    assert requires_mineru({"pipeline_version": "zjw-question-llm-v1"}) is True
+    assert requires_mineru({}) is True
+
+
+def test_automatic_review_enabled_accepts_new_policy_and_keeps_history():
+    """新策略任务开启自动审核；历史规则判据保持原样。"""
+
+    class Job:
+        def __init__(self, inputs):
+            self.stage_inputs = inputs
+
+    assert automatic_review_enabled(Job(_inputs("zjw-question-llm-v1"))) is True
+    assert automatic_review_enabled(Job(_inputs())) is True
+    assert automatic_review_enabled(
+        Job({"pipeline_version": "mineru-region-v1", "review_mode": "automatic"})
+    ) is True
+    assert automatic_review_enabled(Job({"pipeline_version": "mineru-region-v1"})) is False
+    assert automatic_review_enabled(Job({"recognition_review": {}, "review_mode": "automatic"})) is False
+
+
+# ------------------------------------------------- 真实数据库冻结与历史不升级
+
+
+async def _seed_models(db, *, with_review: bool = True):
+    """建立布局/视觉/历史复核/（可选）独立审核绑定，返回 provider。"""
+
+    purposes = [
+        "question_layout", "question_extract_vision", TEXT_PURPOSE,
+        *RECOGNITION_REVIEW_PURPOSES,
+    ]
+    if with_review:
+        purposes.append("question_review")
+    provider = ModelProvider(
+        display_name=f"ai-review-{uuid.uuid4()}",
+        provider_type="custom",
+        api_base_url="https://example.invalid/v1",
+        api_key_ciphertext=b"fake",
+        api_key_mask="***",
+        is_enabled=True,
+        created_by=USER_ID,
+        updated_by=USER_ID,
+    )
+    db.add(provider)
+    await db.flush()
+    model_ids = [f"test-{purpose}" for purpose in purposes]
+    revision = ModelProviderRevision(
+        provider_id=provider.id,
+        provider_version=provider.version,
+        provider_type="custom",
+        api_base_url=provider.api_base_url,
+        api_key_ciphertext=b"fake",
+        api_key_mask="***",
+        model_configs=[
+            {"id": model_id, "supports_images": True, "supports_chat": True, "max_output_tokens": 32768}
+            for model_id in model_ids
+        ],
+        created_by=USER_ID,
+    )
+    db.add(revision)
+    for model_id in model_ids:
+        db.add(ModelProviderModel(
+            provider_id=provider.id, model_id=model_id, display_name=model_id,
+            context_window=128000, max_output_tokens=32768, supports_images=True,
+        ))
+    await db.flush()
+    for index, purpose in enumerate(purposes, start=1):
+        db.add(ModelBinding(
+            purpose=purpose, provider_id=provider.id, provider_revision_id=revision.id,
+            model_name=f"test-{purpose}",
+            parameters={"timeout_seconds": 30, "supports_images": True, "max_output_tokens": 4096},
+            config_version=7100 + index, status=ModelBindingStatus.active, is_enabled=True,
+            created_by=USER_ID, updated_by=USER_ID,
+        ))
+    await db.flush()
+    return provider
+
+
+def _patch_credentials(monkeypatch):
+    monkeypatch.setattr(settings, "MINERU_TOKEN", "local-placeholder")
+    monkeypatch.setattr(settings, "MINERU_REGION_ENABLED", True)
+    monkeypatch.setattr("app.services.imports.recognition._decrypt_text", lambda _: "local-placeholder")
+    monkeypatch.setattr("app.services.imports.recognition._decrypt_headers", lambda _: {})
+    monkeypatch.setattr("app.services.imports.execution_config._check_vector_credentials", lambda *_: None)
+
+
+@pytest.mark.asyncio
+async def test_pdf_default_freezes_primary_vision_with_independent_review(
+    active_embedding_binding, db_session, monkeypatch
+):
+    """新 PDF 默认冻结主视觉识别 + 独立审核，不冻结旧复用/双路配置。"""
+
+    await _seed_models(db_session)
+    _patch_credentials(monkeypatch)
+    frozen = await _freeze(db_session, None, version="mineru-region-v1")
+    assert frozen["recognition_strategy"] == RECOGNITION_STRATEGY
+    assert frozen["review_policy"] == REVIEW_POLICY
+    assert frozen["review_mode"] == "automatic"
+    assert frozen["recognition_mode"] == "vision_llm"
+    assert frozen["ai_review"]["schema"] == AI_REVIEW_SCHEMA
+    assert frozen["ai_review"]["prompt_version"] == AI_REVIEW_PROMPT_VERSION
+    review_binding = frozen["ai_review"]["binding"]
+    assert review_binding["purpose"] == "question_review"
+    assert review_binding["binding_id"] != frozen["extract_binding"]["binding_id"]
+    assert "recognition_review" not in frozen
+    assert "reuse_policy" not in frozen
+    assert ai_review_enabled(frozen) is True
+    await db_session.rollback()
+
+
+@pytest.mark.asyncio
+async def test_zjw_question_default_freezes_ai_review_without_mineru(
+    active_embedding_binding, db_session, monkeypatch
+):
+    """组卷网逐题新流程不需要 MinerU 配置，也不冻结 OCR 快照。"""
+
+    await _seed_models(db_session)
+    _patch_credentials(monkeypatch)
+    # 显式证明不依赖 MinerU：即使凭证为空也必须冻结成功。
+    monkeypatch.setattr(settings, "MINERU_TOKEN", "")
+    monkeypatch.setattr(settings, "MINERU_REGION_ENABLED", False)
+    frozen = await _freeze(db_session, None, version="zjw-question-llm-v1", source_edition="student")
+    assert frozen["pipeline_version"] == "zjw-question-llm-v1"
+    assert frozen["source_edition"] == "student"
+    assert "mineru_config" not in frozen
+    assert "layout_config" not in frozen
+    assert frozen["recognition_strategy"] == RECOGNITION_STRATEGY
+    assert ai_review_enabled(frozen) is True
+    await db_session.rollback()
+
+
+@pytest.mark.asyncio
+async def test_zjw_question_requires_explicit_edition(active_embedding_binding, db_session, monkeypatch):
+    """组卷网逐题导入必须选择学生版或解析版。"""
+
+    await _seed_models(db_session)
+    _patch_credentials(monkeypatch)
+    with pytest.raises(BusinessError, match="学生版或解析版"):
+        await _freeze(db_session, None, version="zjw-question-llm-v1")
+    await db_session.rollback()
+
+
+@pytest.mark.asyncio
+async def test_missing_independent_review_binding_blocks_creation(
+    active_embedding_binding, db_session, monkeypatch
+):
+    """缺少独立审核模型时明确不可创建，不静默回退到视觉识别模型。"""
+
+    await _seed_models(db_session, with_review=False)
+    _patch_credentials(monkeypatch)
+    with pytest.raises(BusinessError, match="独立 AI 审核模型尚未配置"):
+        await _freeze(db_session, None, version="mineru-region-v1")
+    await db_session.rollback()
+
+
+@pytest.mark.asyncio
+async def test_manual_review_selection_is_rejected_not_rewritten(
+    active_embedding_binding, db_session, monkeypatch
+):
+    """新策略不接受显式人工审核选择，也不把它偷偷改写成自动。"""
+
+    await _seed_models(db_session)
+    _patch_credentials(monkeypatch)
+    with pytest.raises(BusinessError, match="仅支持 AI 自动审核"):
+        await _freeze(db_session, None, version="mineru-region-v1", review_mode="manual")
+    await db_session.rollback()
+
+
+@pytest.mark.asyncio
+async def test_inherit_keeps_history_and_current_requires_explicit_pipeline(
+    active_embedding_binding, db_session, monkeypatch
+):
+    """历史快照 inherit 原样保留；未显式选新流程时 current 拒绝隐式升级。"""
+
+    from app.services.imports.execution_config import current_config, inherit_config
+
+    await _seed_models(db_session)
+    _patch_credentials(monkeypatch)
+    # 历史快照按改造前的形态构造：无新策略标记，保留旧双路识别复核合同。
+    fresh = await _freeze(db_session, None, version="mineru-region-v1")
+    history = {
+        key: value for key, value in fresh.items()
+        if key not in {"ai_review", "recognition_strategy"}
+    }
+    history["review_policy"] = "two-human-gates-v1"
+    history["review_mode"] = "manual"
+    history["recognition_review"] = {
+        "schema": "recognition-review-v1",
+        "bindings": {
+            purpose: await _binding_snapshot(
+                db_session, purpose, images=purpose in RECOGNITION_IMAGE_PURPOSES
+            )
+            for purpose in (*RECOGNITION_REVIEW_PURPOSES, TEXT_PURPOSE)
+        },
+        "mineru_config": history["mineru_config"],
+    }
+    assert ai_review_enabled(history) is False
+    # 历史快照仍是人工双门禁，inherit 不得把它升级成新策略。
+    inherited = await inherit_config(db_session, history, "mineru-region-v1")
+    assert inherited["review_policy"] == "two-human-gates-v1"
+    assert "ai_review" not in inherited
+    assert ai_review_enabled(inherited) is False
+    # 未显式选新流程时，current 拒绝隐式升级。
+    with pytest.raises(BusinessError, match="未自动升级历史任务"):
+        await current_config(db_session, history, "mineru-region-v1")
+    # 显式选择同一新版流水线时 current 允许升级。
+    upgraded = await current_config(
+        db_session, history, "mineru-region-v1", requested_pipeline="mineru-region-v1"
+    )
+    assert ai_review_enabled(upgraded) is True
+    assert upgraded["review_policy"] == REVIEW_POLICY
+    # 原快照不被就地改写。
+    assert history["review_policy"] == "two-human-gates-v1"
+    await db_session.rollback()
+
+
+@pytest.mark.asyncio
+async def test_current_rejects_source_provider_mismatch(active_embedding_binding, db_session, monkeypatch):
+    """真实来源约束：组卷网不能用 PDF 流程，本地 PDF 不能用逐题流程。"""
+
+    from app.services.imports.execution_config import current_config
+
+    await _seed_models(db_session)
+    _patch_credentials(monkeypatch)
+    zjw_parent = {
+        "pipeline_version": "zjw-question-llm-v1",
+        "source_edition": "student",
+        "source_url": "https://zujuan.xkw.com/11p123.html",
+    }
+    with pytest.raises(BusinessError, match="组卷网来源不能使用 PDF AI 流程"):
+        await current_config(
+            db_session, zjw_parent, "mineru-region-v1",
+            requested_pipeline="mineru-region-v1", source_provider="zjw",
+        )
+    with pytest.raises(BusinessError, match="原试卷来源不符"):
+        await current_config(
+            db_session, {}, "zjw-question-llm-v1",
+            requested_pipeline="zjw-question-llm-v1", source_provider="local_upload",
+        )
+    await db_session.rollback()
+
+
+@pytest.mark.asyncio
+async def test_zjw_current_requires_edition_and_source_url(active_embedding_binding, db_session, monkeypatch):
+    """组卷网 current 升级必须来自带明确版本与有效来源地址的原任务。"""
+
+    from app.services.imports.execution_config import current_config
+
+    await _seed_models(db_session)
+    _patch_credentials(monkeypatch)
+    with pytest.raises(BusinessError, match="缺少明确原卷版本"):
+        await current_config(
+            db_session, {"pipeline_version": "zjw-question-llm-v1", "source_url": "https://zujuan.xkw.com/11p123.html"},
+            "zjw-question-llm-v1", requested_pipeline="zjw-question-llm-v1", source_provider="zjw",
+        )
+    with pytest.raises(BusinessError, match="缺少有效组卷网来源地址"):
+        await current_config(
+            db_session, {"pipeline_version": "zjw-question-llm-v1", "source_edition": "student"},
+            "zjw-question-llm-v1", requested_pipeline="zjw-question-llm-v1", source_provider="zjw",
+        )
+    await db_session.rollback()
+
+
+@pytest.mark.asyncio
+async def test_execution_summary_exposes_review_metadata_without_secrets(
+    active_embedding_binding, db_session, monkeypatch
+):
+    """执行配置摘要展示审核 schema/提示词版本与绑定，且不泄露凭证。"""
+
+    from app.services.imports.execution_config import execution_summary
+
+    await _seed_models(db_session)
+    _patch_credentials(monkeypatch)
+    frozen = await _freeze(db_session, None, version="mineru-region-v1")
+    summary = execution_summary(frozen)
+    assert summary["complete"] is True, summary
+    values = {row["key"]: row["value"] for row in summary["values"]}
+    assert values["recognition_strategy"] == RECOGNITION_STRATEGY
+    assert values["review_policy"] == REVIEW_POLICY
+    assert values["ai_review.schema"] == AI_REVIEW_SCHEMA
+    assert values["ai_review.prompt_version"] == AI_REVIEW_PROMPT_VERSION
+    assert any("AI 审核" in row["label"] for row in summary["values"])
+    assert "fake" not in str(summary) and "api_key" not in str(summary)
+    await db_session.rollback()
+
+
+@pytest.mark.asyncio
+async def test_ai_review_job_without_mineru_config_is_complete(
+    active_embedding_binding, db_session, monkeypatch
+):
+    """组卷网 AI 任务的完整性判据不要求 OCR 快照。"""
+
+    from app.services.imports.execution_config import execution_summary
+
+    await _seed_models(db_session)
+    _patch_credentials(monkeypatch)
+    frozen = await _freeze(db_session, None, version="zjw-question-llm-v1", source_edition="student")
+    assert "mineru_config" not in frozen
+    assert execution_summary(frozen)["complete"] is True, execution_summary(frozen)
+    await db_session.rollback()
+
+
+# ------------------------------------------------------------------ 测试辅助
+
+
+async def _freeze(db, mode, *, version, **kwargs):
+    from app.services.imports.recognition import freeze_region_selection
+
+    return await freeze_region_selection(db, mode, version=version, **kwargs)
+
+
+async def _binding_snapshot(db, purpose, *, images: bool = True):
+    from app.services.imports.recognition import _freeze_binding
+
+    return await _freeze_binding(db, purpose, images=images)
+
+
+def _mineru_snapshot():
+    from app.services.imports.mineru_snapshot import mineru_config_snapshot
+
+    return mineru_config_snapshot()
+
+
+def _layout_config():
+    from app.services.imports.layout_config import mineru_layout_config
+
+    return mineru_layout_config()
+
+
+def _policy_snapshot():
+    return {
+        "version": 1, "auto_approve_enabled": True, "auto_approve_min_confidence": 0.99,
+        "provisional_min_confidence": 0.8, "random_sample_rate": 0, "similar_candidate_threshold": 0.9,
+        "auto_duplicate_threshold": 0.98,
+    }
