@@ -29,7 +29,7 @@ from app.utils.errors import BusinessError, ErrorCode
 
 # 与 HTTP 的 ZjwBatchRequest 同默认值；proto 侧用 optional 表达「未设置」。
 SUBJECT_DEFAULT = "math"
-REVIEW_MODE_DEFAULT = "manual"
+REVIEW_MODE_DEFAULT = None
 REVIEW_MODES = ("manual", "automatic")
 SOURCE_EDITIONS = ("student", "annotated")
 MAX_SUBJECT_CHARS = 64
@@ -108,7 +108,7 @@ def _submit_parameters(request):
     if not subject.strip() or len(subject) > MAX_SUBJECT_CHARS:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "Invalid zjw batch request")
     review_mode = _optional(request, "review_mode", REVIEW_MODE_DEFAULT)
-    if review_mode not in REVIEW_MODES:
+    if review_mode is not None and review_mode not in REVIEW_MODES:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "Invalid zjw batch request")
     source_edition = _optional(request, "source_edition", None)
     if source_edition is not None and source_edition not in SOURCE_EDITIONS:

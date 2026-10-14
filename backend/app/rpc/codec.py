@@ -15,7 +15,10 @@ MAX_JSON_WIRE_BYTES = 512 * 1024
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 # 二进制响应（页面预览图）单独放宽：预览 PNG 本来就可能大于 2 MiB。
 MAX_BINARY_BYTES = 16 * 1024 * 1024
-NULLABLE = frozenset({"batch_id", "source", "stage", "error_code", "recognition_mode", "source_edition"})
+NULLABLE = frozenset({
+    "batch_id", "source", "stage", "error_code", "recognition_mode", "source_edition",
+    "recognition_strategy", "review_policy",
+})
 TIMES = frozenset({"created_at", "started_at", "finished_at"})
 UUIDS = frozenset({"id", "batch_id", "paper_id"})
 STRINGS = frozenset({"id", "paper_id", "paper_title", "status", "pipeline_version", "review_mode"})

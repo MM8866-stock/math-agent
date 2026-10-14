@@ -130,6 +130,10 @@ public final class RpcProjection {
     question.put("reason", nullable(zjw.getReason()));
     question.put("model_name", nullable(zjw.getModelName()));
     question.put("cookie_available", zjw.getCookieAvailable());
+    question.put("recognition_strategy", zjw.getRecognitionStrategy());
+    question.put("review_policy", zjw.getReviewPolicy());
+    question.put("review_mode", zjw.getReviewMode());
+    question.put("review_model_name", nullable(zjw.getReviewModelName()));
     out.put("zjw_question", question);
 
     MineruRegionOption region = options.getMineruRegion();
@@ -141,6 +145,10 @@ public final class RpcProjection {
     mineru.put("configured", region.getConfigured());
     mineru.put("available", region.getAvailable());
     mineru.put("reason", nullable(region.getReason()));
+    mineru.put("recognition_strategy", region.getRecognitionStrategy());
+    mineru.put("review_mode", region.getReviewMode());
+    mineru.put("model_name", nullable(region.getModelName()));
+    mineru.put("review_model_name", nullable(region.getReviewModelName()));
     out.put("mineru_region", mineru);
 
     RecognitionEvaluationOption evaluation = options.getRecognitionEvaluation();
@@ -289,7 +297,7 @@ public final class RpcProjection {
     return body;
   }
 
-  /** 20 字段完整投影；缺失字段不补默认值。 */
+  /** 导入任务完整投影；缺失字段不补默认值。 */
   public static Map<String, Object> job(ImportJobView view) {
     if (view.getSerializedSize() > MAX_RESPONSE_BYTES) {
       throw new IllegalArgumentException("RPC_RESPONSE_LIMIT");
@@ -317,6 +325,10 @@ public final class RpcProjection {
     if (view.hasRecognitionEvaluation()) {
       out.put("recognition_evaluation", view.getRecognitionEvaluation());
     }
+    if (view.hasRecognitionStrategy()) {
+      out.put("recognition_strategy", nullable(view.getRecognitionStrategy()));
+    }
+    if (view.hasReviewPolicy()) out.put("review_policy", nullable(view.getReviewPolicy()));
     return out;
   }
 

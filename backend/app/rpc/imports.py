@@ -107,6 +107,7 @@ async def reprocess_import_job(db, *, identity, request):
         source_job_id=_optional_uuid(request, "source_job_id"),
         markdown_artifact_id=_optional_uuid(request, "markdown_artifact_id"),
         pipeline_version=request.pipeline_version if request.HasField("pipeline_version") else None,
+        configuration_mode=request.configuration_mode if request.HasField("configuration_mode") else "inherit",
     )
     try_dispatch_import_job(job.id, dispatcher=dispatch_import_job.delay)
     return job_to_wire(await queries.get_import_job(db, job.id, identity=identity))

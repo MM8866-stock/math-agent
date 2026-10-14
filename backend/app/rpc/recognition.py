@@ -51,6 +51,10 @@ def recognition_options_to_wire(view):
     options.zjw_question.cookie_available = bool(zjw["cookie_available"])
     _nullable(options.zjw_question, "reason", zjw["reason"])
     _nullable(options.zjw_question, "model_name", zjw["model_name"])
+    options.zjw_question.recognition_strategy = zjw.get("recognition_strategy") or ""
+    options.zjw_question.review_policy = zjw.get("review_policy") or ""
+    options.zjw_question.review_mode = zjw.get("review_mode") or ""
+    _nullable(options.zjw_question, "review_model_name", zjw.get("review_model_name"))
 
     region = view["mineru_region"]
     options.mineru_region.pipeline_version = region["pipeline_version"]
@@ -60,6 +64,10 @@ def recognition_options_to_wire(view):
     options.mineru_region.configured = bool(region["configured"])
     options.mineru_region.available = bool(region["available"])
     _nullable(options.mineru_region, "reason", region["reason"])
+    options.mineru_region.recognition_strategy = region.get("recognition_strategy") or ""
+    options.mineru_region.review_mode = region.get("review_mode") or ""
+    _nullable(options.mineru_region, "model_name", region.get("model_name"))
+    _nullable(options.mineru_region, "review_model_name", region.get("review_model_name"))
 
     evaluation = view["recognition_evaluation"]
     options.recognition_evaluation.enabled = bool(evaluation["enabled"])

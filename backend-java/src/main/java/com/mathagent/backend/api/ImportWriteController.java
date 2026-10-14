@@ -118,6 +118,20 @@ public class ImportWriteController {
           null);
     }
     builder.setMode(text);
+    if (body.containsKey("configuration_mode")) {
+      Object configuration = body.get("configuration_mode");
+      if (!(configuration instanceof String value)
+          || !(value.equals("inherit") || value.equals("current"))) {
+        throw new RequestValidation(
+            "literal_error",
+            "body",
+            "configuration_mode",
+            "Input should be 'inherit' or 'current'",
+            configuration,
+            null);
+      }
+      builder.setConfigurationMode(value);
+    }
     optionalUuid(body, "source_job_id", builder::setSourceJobId);
     optionalUuid(body, "markdown_artifact_id", builder::setMarkdownArtifactId);
     Object pipeline = body.get("pipeline_version");

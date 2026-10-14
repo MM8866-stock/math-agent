@@ -66,6 +66,7 @@ message ReprocessImportJobRequest {
   optional string source_job_id = 3;
   optional string markdown_artifact_id = 4;
   optional string pipeline_version = 5;
+  optional string configuration_mode = 6;
 }
 message GetRecognitionOptionsRequest {}
 // 导入界面用：每条逐题识别路径是否可用、会用哪个模型、缺什么。
@@ -103,6 +104,10 @@ message ZjwQuestionOption {
   NullableString reason = 4;
   NullableString model_name = 5;
   bool cookie_available = 6;
+  string recognition_strategy = 7;
+  string review_policy = 8;
+  string review_mode = 9;
+  NullableString review_model_name = 10;
 }
 message MineruRegionOption {
   string pipeline_version = 1;
@@ -112,6 +117,10 @@ message MineruRegionOption {
   bool configured = 5;
   bool available = 6;
   NullableString reason = 7;
+  string recognition_strategy = 8;
+  string review_mode = 9;
+  NullableString model_name = 10;
+  NullableString review_model_name = 11;
 }
 message RecognitionEvaluationOption {
   bool enabled = 1;
@@ -257,6 +266,8 @@ message ImportJobView {
   optional string review_mode = 18;
   NullableString source_edition = 19;
   optional bool recognition_evaluation = 20;
+  NullableString recognition_strategy = 21;
+  NullableString review_policy = 22;
 }
 message ImportJobs { repeated ImportJobView values = 1; }
 message ListImportJobsResponse {

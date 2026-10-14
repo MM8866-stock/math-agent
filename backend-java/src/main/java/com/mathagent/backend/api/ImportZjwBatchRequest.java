@@ -16,11 +16,11 @@ import java.util.Map;
  * `list_parameters` 同口径。
  *
  * <p>默认值必须与 Python 一致：`subject=math`、`auto_paginate=true`、 访问间隔 `10..20`
- * 秒、`review_mode=manual`。proto 侧这些字段声明为 `optional`， 因此「未设置」与「显式设为默认值」不会混淆。
+ * 秒；`review_mode` 未设置时交由 Python 按显式流程决定。proto 侧这些字段声明为 `optional`，
+ * 因此「未设置」与「显式设为默认值」不会混淆。
  */
 final class ImportZjwBatchRequest {
   static final String SUBJECT_DEFAULT = "math";
-  static final String REVIEW_MODE_DEFAULT = "manual";
   private static final List<String> REVIEW_MODES = List.of("manual", "automatic");
   private static final List<String> SOURCE_EDITIONS = List.of("student", "annotated");
   private static final int MAX_SUBJECT_CHARS = 64;
@@ -85,8 +85,8 @@ final class ImportZjwBatchRequest {
     builder.setRequestIntervalMinSeconds(minimum).setRequestIntervalMaxSeconds(maximum);
     literal(builder, body, "recognition_mode", "setRecognitionMode", null);
     literal(builder, body, "pipeline_version", "setPipelineVersion", MAX_PIPELINE_VERSION_CHARS);
-    builder.setReviewMode(
-        literal(body.get("review_mode"), "review_mode", REVIEW_MODES, REVIEW_MODE_DEFAULT));
+    String reviewMode = literal(body.get("review_mode"), "review_mode", REVIEW_MODES, null);
+    if (reviewMode != null) builder.setReviewMode(reviewMode);
     literal(builder, body, "source_edition", "setSourceEdition", SOURCE_EDITIONS);
     return builder.build();
   }
