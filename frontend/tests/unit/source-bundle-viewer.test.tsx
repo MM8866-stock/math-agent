@@ -14,6 +14,16 @@ const BASE = 'http://localhost:3000/api/v1'
 const BUNDLE = 'a'.repeat(64)
 const CONTENT = 'b'.repeat(64)
 const OTHER = 'c'.repeat(64)
+/** 退回裁剪的任务 id 必须是规范 UUID，后端才认这条受控预览路径。 */
+const JOB = '3f1a6c2e-5b47-4c9d-9f0a-1c2d3e4f5a6b'
+
+/** 把默认片段的原页路径换成规范 UUID 任务，让退回裁剪入口能出现。 */
+function partsWithJob(jobId = JOB) {
+  return comparison().parts.map((part) => ({
+    ...part,
+    page_preview_path: `/api/v1/imports/${jobId}/pages/${part.page_no}/preview`,
+  }))
+}
 
 function comparison(overrides: Record<string, unknown> = {}) {
   return {
@@ -101,7 +111,7 @@ describe('确认材料对照', () => {
     vi.restoreAllMocks()
   })
 
-  it('按确认顺序展示片段、原页、逐题 PDF 和字段角色，且不叠加 API 前缀', async () => {
+  it('按确认顺序展示片段与逐题 PDF，不再露出材料哈希与字段映射，且不叠加 API 前缀', async () => {
     const readiness: SourceReadiness[] = []
     render(
       <SourceBundleViewer
@@ -113,16 +123,19 @@ describe('确认材料对照', () => {
     )
 
     expect(await screen.findByRole('img', { name: '原题 · 题面' })).toBeInTheDocument()
-    expect(screen.getByRole('img', { name: '第 2 页原页' })).toBeInTheDocument()
-    expect(screen.getByTitle('逐题材料 PDF')).toHaveAttribute('src', 'blob:source-0')
     expect(screen.getByRole('button', { name: /题面/ })).not.toHaveTextContent('stem-1')
     expect(screen.getByRole('button', { name: /答案/ })).toHaveTextContent('第 6 页')
-    expect(screen.getByText('题干：stem-1')).toBeInTheDocument()
-    expect(screen.getByText('答案：ans-1')).toBeInTheDocument()
     expect(screen.getByText('答案：原卷没有')).toBeInTheDocument()
     expect(screen.getByText('解析：未纳入')).toBeInTheDocument()
-    expect(screen.getByText('材料修订 v4')).toBeInTheDocument()
-    expect(screen.getByText(`材料：${BUNDLE}`, { exact: false })).not.toBeVisible()
+    // 材料哈希、片段 id、字段映射与修订号不再出现在界面上。
+    expect(screen.queryByText(`材料：${BUNDLE}`, { exact: false })).not.toBeInTheDocument()
+    expect(screen.queryByText('题干：stem-1')).not.toBeInTheDocument()
+    expect(screen.queryByText('答案：ans-1')).not.toBeInTheDocument()
+    expect(screen.queryByText(/材料修订/)).not.toBeInTheDocument()
+    expect(screen.queryByText('材料详情')).not.toBeInTheDocument()
+    // 原页不再作为对照内容展示，但仍按受控路径加载并参与就绪校验。
+    expect(screen.queryByRole('img', { name: '第 2 页原页' })).not.toBeInTheDocument()
+    expect(screen.getByText('逐题材料 PDF')).toBeInTheDocument()
     expect(calls.some((url) => url.includes('/api/v1/api/v1'))).toBe(false)
     expect(calls.some((url) => url.endsWith('/question-candidates/candidate-1/source-comparison'))).toBe(true)
     expect(calls.some((url) => url.endsWith('/imports/job-1/pages/2/preview'))).toBe(true)
@@ -159,19 +172,20 @@ describe('确认材料对照', () => {
     render(<SourceBundleViewer candidateId="candidate-1" bundleHash={BUNDLE} contentHash={CONTENT}
       onReadiness={(value) => readiness.push(value)} onReopenCrop={vi.fn()} />)
     expect(await screen.findByRole('img', { name: '原题 · 题面' })).toBeVisible()
-    expect(screen.getByText('答案：ans-1')).not.toBeVisible()
-    expect(screen.getByRole('img', { name: 'f0001' })).not.toBeVisible()
-    await userEvent.setup().click(screen.getByText('材料详情'))
+    // 组卷网题没有答案片段可切换：合并图要能直接切过去。
     expect(screen.getByRole('button', { name: /答案解析合并原图/ })).toBeVisible()
-    expect(screen.getByText('答案：ans-1')).toBeVisible()
-    expect(screen.getByText('解析：ans-1')).toBeVisible()
-    expect(screen.queryByTitle('逐题材料 PDF')).not.toBeInTheDocument()
+    // 配图资产不再逐张罗列在对照栏，但仍按受控路径加载并核对。
+    expect(screen.queryByRole('img', { name: 'f0001' })).not.toBeInTheDocument()
+    expect(screen.queryByText(/来源片段/)).not.toBeInTheDocument()
+    expect(screen.queryByText('配图资产')).not.toBeInTheDocument()
+    // 没有 PDF 时不留空详情栏。
+    expect(screen.queryByText('逐题材料 PDF')).not.toBeInTheDocument()
+    expect(document.querySelector('details')).toBeNull()
     expect(screen.queryByText(/对应原页/)).not.toBeInTheDocument()
-    expect(screen.queryByText('材料修订 v未知')).not.toBeInTheDocument()
+    expect(screen.queryByText(/材料修订/)).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '退回裁剪修改' })).not.toBeInTheDocument()
     expect(calls.filter((url) => /\/pdf$|\/preview$/.test(url))).toEqual([])
     expect(calls.filter((url) => url.endsWith('/parts/ans-1'))).toHaveLength(1)
-    expect(screen.getByRole('img', { name: 'f0001' })).toBeVisible()
     expect(calls.filter((url) => url.endsWith('/source-materials/figures/f0001'))).toHaveLength(1)
     expect(calls.some((url) => url.endsWith('/figures/artifact-1'))).toBe(false)
     await userEvent.setup().click(screen.getByRole('button', { name: /答案解析合并原图/ }))
@@ -324,12 +338,13 @@ describe('确认材料对照', () => {
       />,
     )
 
-    expect(await screen.findByRole('img', { name: 'f1' })).toBeInTheDocument()
-    expect(await screen.findByRole('img', { name: 'f2' })).toBeInTheDocument()
+    await waitFor(() => expect(readiness.at(-1)?.ready).toBe(true))
     expect(calls.some((url) => url.endsWith('/imports/job-1/question-source-bundles/q0001/figures/f1'))).toBe(true)
     expect(calls.some((url) => url.endsWith('/question-candidates/candidate-1/figures/artifact-2'))).toBe(true)
+    // 配图不再逐张显示在对照栏，但仍按受控路径加载并参与就绪校验。
+    expect(screen.queryByRole('img', { name: 'f1' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('img', { name: 'f2' })).not.toBeInTheDocument()
     expect(screen.queryByText('这张配图还没有可核对的图像。')).not.toBeInTheDocument()
-    await waitFor(() => expect(readiness.at(-1)?.ready).toBe(true))
   })
 
   it('原确认包配图加载失败时不能 ready', async () => {
@@ -387,7 +402,7 @@ describe('确认材料对照', () => {
     await waitFor(() => expect(readiness.at(-1)?.ready).toBe(true))
   })
 
-  it('候选补图按候选 figures 加载并显示，不依赖确认包', async () => {
+  it('候选补图按候选 figures 加载并参与就绪校验，不依赖确认包', async () => {
     server.use(
       http.get(`${BASE}/question-candidates/:id/figures/:artifactId`, ({ request }) => {
         calls.push(request.url)
@@ -405,8 +420,8 @@ describe('确认材料对照', () => {
       />,
     )
 
-    expect(await screen.findByRole('img', { name: '配图' })).toBeInTheDocument()
-    expect(screen.getByText('候选补图 artifact-9 · 来源片段 未知')).toBeInTheDocument()
+    expect(await screen.findByRole('img', { name: '原题 · 题面' })).toBeInTheDocument()
+    expect(screen.getByText('逐题材料 PDF')).toBeInTheDocument()
     expect(calls.some((url) => url.endsWith('/question-candidates/candidate-1/figures/artifact-9'))).toBe(true)
     expect(screen.queryByText('这张配图还没有可核对的图像。')).not.toBeInTheDocument()
     await waitFor(() => expect(readiness.at(-1)?.ready).toBe(true))
@@ -414,9 +429,10 @@ describe('确认材料对照', () => {
 
   it('候选补图加载失败时不能 ready', async () => {
     server.use(
-      http.get(`${BASE}/question-candidates/:id/figures/:artifactId`, () => (
-        HttpResponse.json({ error: { code: 'RESOURCE_NOT_FOUND', message: 'missing' } }, { status: 404 })
-      )),
+      http.get(`${BASE}/question-candidates/:id/figures/:artifactId`, ({ request }) => {
+        calls.push(request.url)
+        return HttpResponse.json({ error: { code: 'RESOURCE_NOT_FOUND', message: 'missing' } }, { status: 404 })
+      }),
     )
     const readiness: SourceReadiness[] = []
     render(
@@ -430,15 +446,16 @@ describe('确认材料对照', () => {
     )
 
     expect(await screen.findByText('配图 artifact-9 的图像没有加载，不能据此通过。')).toBeInTheDocument()
-    expect(screen.getByText('候选补图 artifact-9 · 来源片段 未知')).toBeInTheDocument()
+    expect(calls.some((url) => url.endsWith('/question-candidates/candidate-1/figures/artifact-9'))).toBe(true)
     await waitFor(() => expect(readiness.at(-1)?.ready).toBe(false))
   })
 
   it('候选补图解不出图像时不能 ready', async () => {
     server.use(
-      http.get(`${BASE}/question-candidates/:id/figures/:artifactId`, () => (
-        new HttpResponse(new Blob(['figure'], { type: 'image/png' }))
-      )),
+      http.get(`${BASE}/question-candidates/:id/figures/:artifactId`, ({ request }) => {
+        calls.push(request.url)
+        return new HttpResponse(new Blob(['figure'], { type: 'image/png' }))
+      }),
     )
     installFailedImageDecode()
     try {
@@ -454,7 +471,7 @@ describe('确认材料对照', () => {
       )
 
       expect((await screen.findAllByText('有配图图像没有解码成功，不能据此通过。')).length).toBeGreaterThan(0)
-      expect(screen.queryByText('这张配图还没有可核对的图像。')).not.toBeInTheDocument()
+      expect(calls.some((url) => url.endsWith('/question-candidates/candidate-1/figures/artifact-9'))).toBe(true)
       await waitFor(() => expect(readiness.at(-1)?.ready).toBe(false))
     } finally {
       restoreImageDecode()
@@ -559,8 +576,8 @@ describe('确认材料对照', () => {
       />,
     )
 
-    expect(await screen.findByRole('img', { name: '配图' })).toBeInTheDocument()
-    expect(calls.some((url) => url.endsWith('/question-candidates/candidate-1/figures/artifact-9'))).toBe(true)
+    await waitFor(() => expect(calls.some((url) => url.endsWith('/question-candidates/candidate-1/figures/artifact-9'))).toBe(true))
+    expect(screen.queryByRole('img', { name: '配图' })).not.toBeInTheDocument()
     await waitFor(() => expect(readiness.at(-1)?.ready).toBe(true))
   })
 
@@ -612,6 +629,218 @@ describe('确认材料对照', () => {
     expect(revoked.length).toBeGreaterThan(0)
     expect(calls.filter((url) => url.endsWith('/source-materials/pdf')).length).toBe(pdfCallsBefore + 1)
   })
+
+  it('重解析与退回裁剪在同一排，两个按钮都可点，且不出现常态说明卡片', async () => {
+    // 用显式闸门卡住对照响应：退回入口只能在材料加载完之后出现。
+    // 谁把它的等待写成同步 getByRole，就会在这里稳定失败，而不是偶尔绿。
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    server.use(http.get(`${BASE}/question-candidates/:id/source-comparison`, async () => {
+      await gate
+      return HttpResponse.json(comparison({ parts: partsWithJob() }))
+    }))
+    const onReparse = vi.fn()
+    const onReopenCrop = vi.fn()
+    render(
+      <SourceBundleViewer
+        candidateId="candidate-1"
+        bundleHash={BUNDLE}
+        contentHash={CONTENT}
+        evidence={{ reuse: { status: 'whole_reused', reason: '整卷复用' } }}
+        onReparse={onReparse}
+        onReopenCrop={onReopenCrop}
+      />,
+    )
+
+    const reparse = await screen.findByRole('button', { name: '重解析本题' })
+    // 重解析入口不依赖确认材料，此刻就该在；退回入口依赖材料，此刻还不该在。
+    expect(screen.queryByRole('button', { name: '退回裁剪修改' })).not.toBeInTheDocument()
+    release()
+    const reopen = await screen.findByRole('button', { name: '退回裁剪修改' })
+    // 同一排：两个按钮共用一个容器，容器里没有别的文字说明。
+    const row = reparse.parentElement
+    expect(row).toBe(reopen.parentElement)
+    expect(row).toHaveTextContent(/^重解析本题退回裁剪修改$/)
+    expect(reparse).toBeEnabled()
+    expect(reopen).toBeEnabled()
+
+    await userEvent.setup().click(reparse)
+    await userEvent.setup().click(reopen)
+    expect(onReparse).toHaveBeenCalledTimes(1)
+    expect(onReopenCrop).toHaveBeenCalledWith(JOB)
+
+    // 常态说明卡片、材料哈希与技术串都不再出现。
+    expect(screen.queryByLabelText('题目识别来源')).not.toBeInTheDocument()
+    expect(screen.queryByText(/识别来源：/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/结构化完成不是正确性证明/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/裁框漏内容请退回裁剪/)).not.toBeInTheDocument()
+    expect(screen.queryByText(`材料：${BUNDLE}`, { exact: false })).not.toBeInTheDocument()
+    expect(screen.queryByText('stem-1')).not.toBeInTheDocument()
+    expect(screen.queryByText('字段对应片段')).not.toBeInTheDocument()
+    expect(screen.queryByText('配图资产')).not.toBeInTheDocument()
+  })
+
+  it.each(['queued', 'running'])('重解析排队或执行中（%s）按钮禁用并显示重解析中…', async (status) => {
+    render(
+      <SourceBundleViewer
+        candidateId="candidate-1"
+        bundleHash={BUNDLE}
+        contentHash={CONTENT}
+        evidence={{ reuse: { status: 'whole_reused' } }}
+        onReparse={vi.fn()}
+        regenerationStatus={status}
+      />,
+    )
+
+    const reparse = await screen.findByRole('button', { name: '重解析本题' })
+    expect(reparse).toBeDisabled()
+    expect(reparse).toHaveAttribute('aria-busy', 'true')
+    expect(reparse).toHaveTextContent('重解析中…')
+  })
+
+  it.each(['needs_recrop', 'needs_reparse'])('reuse 状态为 %s 时重解析按钮按原规则禁用', async (status) => {
+    render(
+      <SourceBundleViewer
+        candidateId="candidate-1"
+        bundleHash={BUNDLE}
+        contentHash={CONTENT}
+        evidence={{ reuse: { status } }}
+        onReparse={vi.fn()}
+      />,
+    )
+
+    const reparse = await screen.findByRole('button', { name: '重解析本题' })
+    if (status === 'needs_recrop') {
+      expect(reparse).toBeDisabled()
+    } else {
+      expect(reparse).toBeEnabled()
+    }
+    expect(reparse).toHaveAttribute('aria-busy', 'false')
+  })
+
+  it('外部禁用重解析时按钮不可点，退回裁剪的禁用独立生效', async () => {
+    server.use(http.get(`${BASE}/question-candidates/:id/source-comparison`, () => HttpResponse.json(
+      comparison({ parts: partsWithJob() }),
+    )))
+    const onReparse = vi.fn()
+    const onReopenCrop = vi.fn()
+    render(
+      <SourceBundleViewer
+        candidateId="candidate-1"
+        bundleHash={BUNDLE}
+        contentHash={CONTENT}
+        evidence={{ reuse: { status: 'whole_reused' } }}
+        onReparse={onReparse}
+        reparseDisabled
+        onReopenCrop={onReopenCrop}
+        reopenDisabled
+      />,
+    )
+
+    const reparse = await screen.findByRole('button', { name: '重解析本题' })
+    const reopen = await screen.findByRole('button', { name: '退回裁剪修改' })
+    expect(reparse).toBeDisabled()
+    expect(reopen).toBeDisabled()
+    await userEvent.setup().click(reparse)
+    await userEvent.setup().click(reopen)
+    expect(onReparse).not.toHaveBeenCalled()
+    expect(onReopenCrop).not.toHaveBeenCalled()
+  })
+
+  it('没有 reuse 证据或没有重解析入口时不渲染这个按钮，退回裁剪照常', async () => {
+    server.use(http.get(`${BASE}/question-candidates/:id/source-comparison`, () => HttpResponse.json(
+      comparison({ parts: partsWithJob() }),
+    )))
+    const onReopenCrop = vi.fn()
+    const view = render(
+      <SourceBundleViewer
+        candidateId="candidate-1"
+        bundleHash={BUNDLE}
+        contentHash={CONTENT}
+        onReopenCrop={onReopenCrop}
+      />,
+    )
+    expect(await screen.findByRole('button', { name: '退回裁剪修改' })).toBeEnabled()
+    expect(screen.queryByRole('button', { name: '重解析本题' })).not.toBeInTheDocument()
+
+    view.rerender(
+      <SourceBundleViewer
+        candidateId="candidate-1"
+        bundleHash={BUNDLE}
+        contentHash={CONTENT}
+        evidence={{ reuse: { status: 'whole_reused' } }}
+        onReopenCrop={onReopenCrop}
+      />,
+    )
+    expect(screen.queryByRole('button', { name: '重解析本题' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '退回裁剪修改' })).toBeEnabled()
+  })
+
+  it('重解析失败的原因独立成 alert 显示在按钮排下面', async () => {
+    render(
+      <SourceBundleViewer
+        candidateId="candidate-1"
+        bundleHash={BUNDLE}
+        contentHash={CONTENT}
+        evidence={{ reuse: { status: 'reparse_failed', reason: '模型超时' } }}
+        onReparse={vi.fn()}
+        regenerationError="模型超时"
+      />,
+    )
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('重解析失败：模型超时')
+    // 错误提示不改变按钮的可用性，只把原因说清。
+    expect(screen.getByRole('button', { name: '重解析本题' })).toBeEnabled()
+    expect(screen.queryByText(/不会自动循环重试/)).not.toBeInTheDocument()
+    // 位置：错误提示在按钮排下面，不挤进按钮排，也不替代按钮。
+    const row = screen.getByRole('button', { name: '重解析本题' }).parentElement
+    expect(row).not.toContainElement(alert)
+    expect(row?.compareDocumentPosition(alert) ?? 0).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
+  })
+
+  it('没有重解析失败原因时不渲染失败提示', async () => {
+    render(
+      <SourceBundleViewer
+        candidateId="candidate-1"
+        bundleHash={BUNDLE}
+        contentHash={CONTENT}
+        evidence={{ reuse: { status: 'whole_reused' } }}
+        onReparse={vi.fn()}
+      />,
+    )
+
+    expect(await screen.findByRole('img', { name: '原题 · 题面' })).toBeInTheDocument()
+    expect(screen.queryByText(/重解析失败：/)).not.toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('逐题材料 PDF 默认折叠，展开后才显示内容', async () => {
+    const user = userEvent.setup()
+    render(<SourceBundleViewer candidateId="candidate-1" bundleHash={BUNDLE} contentHash={CONTENT} />)
+
+    expect(await screen.findByRole('img', { name: '原题 · 题面' })).toBeInTheDocument()
+    const summary = screen.getByText('逐题材料 PDF')
+    const details = summary.closest('details')
+    expect(details).not.toHaveAttribute('open')
+    expect(screen.getByTitle('逐题材料 PDF')).not.toBeVisible()
+
+    await user.click(summary)
+    expect(details).toHaveAttribute('open')
+    expect(screen.getByTitle('逐题材料 PDF')).toHaveAttribute('src', 'blob:source-0')
+    expect(screen.getByTitle('逐题材料 PDF')).toBeVisible()
+  })
+
+  it('原题图占满对照栏宽度，不再并排展示对应原页', async () => {
+    render(<SourceBundleViewer candidateId="candidate-1" bundleHash={BUNDLE} contentHash={CONTENT} />)
+
+    const part = await screen.findByRole('img', { name: '原题 · 题面' })
+    expect(part).toHaveClass('block', 'h-auto', 'w-full')
+    expect(screen.queryByText(/对应原页/)).not.toBeInTheDocument()
+    expect(screen.queryByRole('img', { name: /第 \d+ 页原页/ })).not.toBeInTheDocument()
+    // 原页不再并排，但受控路径仍要加载，否则就绪校验形同虚设。
+    expect(calls.some((url) => url.endsWith('/imports/job-1/pages/2/preview'))).toBe(true)
+  })
 })
 
 it('学生版单片段只显示原题，未采集不等于原卷没有答案', async () => {
@@ -631,7 +860,10 @@ it('学生版单片段只显示原题，未采集不等于原卷没有答案', a
     expect(await screen.findByRole('img', { name: '原题 · 题面' })).toBeVisible()
     expect(screen.getByText('答案：本次未采集')).toBeVisible()
     expect(screen.queryByRole('group', { name: '已确认片段' })).not.toBeInTheDocument()
-    expect(screen.getByText('材料详情').closest('details')).not.toHaveAttribute('open')
+    // 组卷网来源没有 PDF：不留空的详情栏，对照栏只留原题图。
+    expect(screen.queryByText('逐题材料 PDF')).not.toBeInTheDocument()
+    expect(document.querySelector('details')).toBeNull()
+    expect(screen.queryByText('材料详情')).not.toBeInTheDocument()
     await waitFor(() => expect(ready).toHaveBeenLastCalledWith(expect.objectContaining({ ready: true })))
   } finally { create.mockRestore() }
 })

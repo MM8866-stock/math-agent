@@ -7,23 +7,18 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react'
 
-import type { SourceComparisonDto, SourceComparisonPartDto } from '@/lib/api'
+import type { SourceComparisonPartDto } from '@/lib/api'
 import { toErrorView } from '@/lib/view-models/errors'
 import { MineruReuseStatus } from './MineruReuseStatus'
 import {
   candidateFigureAssets,
-  fieldLabel,
-  figureAssetKey,
-  FIGURE_IMAGE_PROBLEM,
   loadSourceMaterials,
-  PAGE_IMAGE_PROBLEM,
   pageRectFromImageBox,
   partRect,
   PART_IMAGE_PROBLEM,
   rectWithinPart,
   refreshSourceMaterials,
   roleLabel,
-  shortHash,
   sourceJobId,
   sourceStateLabel,
   type CandidateFigureSource,
@@ -231,21 +226,26 @@ export function SourceBundleViewer({
   }, [bundleHash, candidateId, contentHash, failure, imageProblem, loadedState, materialKey])
 
   const loaded = loadedState?.bundle ?? null
-
-
   const comparison = loaded?.comparison
   const isZjwQuestion = comparison?.source_type === 'zjw_question'
   const selected = comparison?.parts.find((part) => part.part_id === pickedPartId) ?? comparison?.parts[0]
-  const fieldGroups = comparison ? fieldGroupsFor(comparison) : []
   // 候选 DTO 不带裁剪任务 id，只能从确认材料的受控预览路径读回来；读不到就不给退回入口。
   const jobId = comparison ? sourceJobId(comparison) : null
 
   return (
     <section aria-label="确认材料对照" className="flex min-h-[42rem] min-w-0 flex-col rounded-xl border border-slate-200 bg-white p-4">
-      <div>
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 className="font-semibold text-slate-950">原题对照</h2>
+        <div className="flex items-center gap-2">
+          <MineruReuseStatus evidence={evidence} onReparse={onReparse} disabled={reparseDisabled} regenerationStatus={regenerationStatus} />
+          {onReopenCrop && jobId && !isZjwQuestion ? (
+            <button type="button" disabled={reopenDisabled} onClick={() => onReopenCrop(jobId)} className="whitespace-nowrap rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 disabled:opacity-50">退回裁剪修改</button>
+          ) : null}
+        </div>
       </div>
-      <MineruReuseStatus evidence={evidence} onReparse={onReparse} disabled={reparseDisabled} regenerationStatus={regenerationStatus} regenerationError={regenerationError} />
+      {regenerationError ? (
+        <p role="alert" className="mt-4 rounded-lg bg-red-50 p-3 text-sm text-red-700">重解析失败：{regenerationError}</p>
+      ) : null}
       {failure ? (
         <div role="alert" className="mt-4 rounded-lg bg-red-50 p-3 text-sm text-red-700">
           <p>{failure}</p>
@@ -281,21 +281,12 @@ export function SourceBundleViewer({
               </button>
             ))}
           </div> : null}
-          <div className={`grid gap-3 ${isZjwQuestion ? '' : 'lg:grid-cols-2'}`}>
-            <figure className="bg-white">
-              {loaded.partUrls[selected.part_id] ? (
-                // eslint-disable-next-line @next/next/no-img-element -- blob from the authenticated API cannot use the image optimizer.
-                <img src={loaded.partUrls[selected.part_id]} alt={`原题 · ${roleLabel(selected.role)}`} className="w-full object-contain" onError={() => noteImageProblem(PART_IMAGE_PROBLEM)} />
-              ) : <p className="text-sm text-red-700">这一片段的图像没有加载，不能用示意图代替。</p>}
-            </figure>
-            {!isZjwQuestion ? <figure className="rounded-lg border border-slate-200 bg-slate-50 p-3">
-              <figcaption className="mb-2 text-xs font-medium text-slate-700">对应原页 · 第 {selected.page_no ?? '未知'} 页</figcaption>
-              {selected.page_no !== null && loaded.pageUrls[selected.page_no] ? (
-                // eslint-disable-next-line @next/next/no-img-element -- blob from the authenticated API cannot use the image optimizer.
-                <img src={loaded.pageUrls[selected.page_no]} alt={`第 ${selected.page_no} 页原页`} className="max-h-80 w-full object-contain" onError={() => noteImageProblem(PAGE_IMAGE_PROBLEM)} />
-              ) : <p className="text-sm text-red-700">对应原页没有加载，不能用示意图代替。</p>}
-            </figure> : null}
-          </div>
+          <figure className="w-full bg-white">
+            {loaded.partUrls[selected.part_id] ? (
+              // eslint-disable-next-line @next/next/no-img-element -- blob from the authenticated API cannot use the image optimizer.
+              <img src={loaded.partUrls[selected.part_id]} alt={`原题 · ${roleLabel(selected.role)}`} className="block h-auto w-full object-contain" onError={() => noteImageProblem(PART_IMAGE_PROBLEM)} />
+            ) : <p className="text-sm text-red-700">这一片段的图像没有加载，不能用示意图代替。</p>}
+          </figure>
           {onSupplement && !isZjwQuestion ? (
             <PartSupplement
               key={selected.part_id}
@@ -306,65 +297,16 @@ export function SourceBundleViewer({
               onSubmit={onSupplement}
             />
           ) : null}
-          {onReopenCrop && jobId && !isZjwQuestion ? (
-            <section aria-label="退回裁剪" className="rounded-lg border border-amber-200 bg-amber-50 p-3">
-              <h3 className="text-sm font-medium text-amber-950">发现裁漏内容</h3>
-              <p className="mt-1 text-xs text-amber-900">退回裁剪会作废当前确认材料，已识别的候选必须重新生成：先回第一次裁剪审核重新确认材料，再显式重新识别。这里不会自动重跑 MinerU。</p>
-              <button type="button" disabled={reopenDisabled} onClick={() => onReopenCrop(jobId)} className="mt-3 rounded-lg border border-amber-300 bg-white px-3 py-2 text-sm font-medium text-amber-900 disabled:opacity-50">退回裁剪修改</button>
-            </section>
+          {loaded.pdfUrl ? (
+            <details className="rounded-lg border border-slate-200 p-3">
+              <summary className="cursor-pointer text-sm text-slate-600">逐题材料 PDF</summary>
+              <iframe title="逐题材料 PDF" src={loaded.pdfUrl} className="mt-3 h-72 w-full rounded-md bg-white" />
+            </details>
           ) : null}
-          <details className="rounded-lg border border-slate-200 p-3">
-            <summary className="cursor-pointer text-sm text-slate-600">材料详情</summary>
-            <div className="mt-3 space-y-4">
-              <p className="break-all text-xs text-slate-500">材料：{comparison.bundle_hash}<br />内容：{comparison.content_hash}</p>
-              {!isZjwQuestion ? <p className="text-xs text-slate-500">材料修订 v{comparison.region_revision ?? '未知'}</p> : null}
-              {comparison.parts.map((part) => <p key={part.part_id} className="text-xs text-slate-500">片段 · {roleLabel(part.role)}：{part.part_id}</p>)}
-          {loaded.pdfUrl ? <div className="rounded-lg border border-slate-200 p-3">
-            <h3 className="text-sm font-medium text-slate-800">逐题材料 PDF</h3>
-            <iframe title="逐题材料 PDF" src={loaded.pdfUrl} className="mt-2 h-72 w-full rounded-md bg-white" />
-          </div> : null}
-          <div className="space-y-2">
-            <h3 className="text-sm font-medium text-slate-800">字段对应片段</h3>
-            {fieldGroups.length ? fieldGroups.map((group) => (
-              <p key={group.field} className="text-xs text-slate-600">{fieldLabel(group.field)}：{group.partIds.join('、')}</p>
-            )) : <p className="text-xs text-slate-500">这份材料没有字段对应关系。</p>}
-          </div>
-          {loaded.figureAssets.length ? (
-            <div className="space-y-2">
-              <h3 className="text-sm font-medium text-slate-800">配图资产</h3>
-              {loaded.figureAssets.map(({ asset: figure, origin }) => {
-                const key = figureAssetKey(figure)
-                const url = loaded.figureUrls[key]
-                // 补图资产不在确认包里，要写清它来自候选当前 figures，不能冒充已确认材料。
-                const label = origin === 'candidate'
-                  ? `候选补图 ${shortHash(figure.artifact_id || '')}`
-                  : figure.figure_id || '未命名配图'
-                return (
-                  <figure key={`${origin}-${key}`} className="rounded-lg border border-slate-200 p-2">
-                    <figcaption className="text-xs text-slate-600">{label} · 来源片段 {figure.source_part_id || '未知'}</figcaption>
-                    {url ? (
-                      // eslint-disable-next-line @next/next/no-img-element -- blob from the authenticated API cannot use the image optimizer.
-                      <img src={url} alt={figure.figure_id || '配图'} className="mt-2 max-h-40 object-contain" onError={() => noteImageProblem(FIGURE_IMAGE_PROBLEM)} />
-                    ) : <p className="mt-2 text-xs text-amber-800">这张配图还没有可核对的图像。</p>}
-                  </figure>
-                )
-              })}
-            </div>
-          ) : null}
-            </div>
-          </details>
         </div>
       )}
     </section>
   )
-}
-
-function fieldGroupsFor(comparison: SourceComparisonDto): Array<{ field: string; partIds: string[] }> {
-  return Object.entries(comparison.field_refs).flatMap(([field, partIds]) => {
-    if (!Array.isArray(partIds)) return []
-    const ids = partIds.filter((item): item is string => typeof item === 'string' && item.length > 0)
-    return ids.length ? [{ field, partIds: ids }] : []
-  })
 }
 
 /** 按片段 ID 取出选中的来源片段，供材料对照定位使用；取不到时返回 undefined。 */

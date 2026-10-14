@@ -91,7 +91,30 @@ it('Escape允许取消预览，忙碌时不能取消', async () => {
   expect(onCancel).toHaveBeenCalledTimes(1)
 })
 
-it.each([['reparse_completed', 'MinerU 单题重解析完成'], ['vision_reparse_completed', '视觉 LLM 单题重解析完成']])('识别来源保留实际路线 %s', (status, label) => {
-  render(<MineruReuseStatus evidence={{ reuse: { status } }} />)
-  expect(screen.getByLabelText('题目识别来源')).toHaveTextContent(`识别来源：${label}`)
+it.each([['reparse_completed'], ['vision_reparse_completed'], ['whole_reused']])('已完成的识别路线（%s）仍可直接重解析本题，不再有常态说明卡片', (status) => {
+  const onReparse = vi.fn()
+  render(<MineruReuseStatus evidence={{ reuse: { status, reason: '人工单题重解析' } }} onReparse={onReparse} />)
+  const button = screen.getByRole('button', { name: '重解析本题' })
+  expect(button).toBeEnabled()
+  expect(button).toHaveAttribute('aria-busy', 'false')
+  expect(button).toHaveTextContent('重解析本题')
+  expect(screen.queryByLabelText('题目识别来源')).not.toBeInTheDocument()
+  expect(screen.queryByText(/识别来源：/)).not.toBeInTheDocument()
+  fireEvent.click(button)
+  expect(onReparse).toHaveBeenCalledTimes(1)
+})
+
+it.each([
+  ['没有 reuse 证据', {}],
+  ['reuse 不是对象', { reuse: 'whole_reused' }],
+  ['status 不是字符串', { reuse: { status: 1 } }],
+])('没有可用的识别来源证据（%s）时不渲染重解析入口', (_label, evidence) => {
+  render(<MineruReuseStatus evidence={evidence} onReparse={vi.fn()} />)
+  expect(screen.queryByRole('button', { name: '重解析本题' })).not.toBeInTheDocument()
+})
+
+it('调用方没给重解析入口时不渲染按钮，也不留下空的来源卡片', () => {
+  render(<MineruReuseStatus evidence={{ reuse: { status: 'needs_reparse', reason: '待重解析' } }} />)
+  expect(screen.queryByRole('button', { name: '重解析本题' })).not.toBeInTheDocument()
+  expect(screen.queryByLabelText('题目识别来源')).not.toBeInTheDocument()
 })

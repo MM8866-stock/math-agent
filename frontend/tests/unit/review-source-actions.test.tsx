@@ -267,15 +267,23 @@ describe('第二次审核动作', () => {
     render(<ReviewWorkbench />)
     await waitFor(() => expect(screen.getByRole('button', { name: '通过并保存' })).toBeEnabled())
     await user.click(screen.getByRole('button', { name: /^答案/ }))
-    await user.click(screen.getByText('材料详情'))
     const part = screen.getByRole('img', { name: '原题 · 答案' })
     const partUrl = part.getAttribute('src')
-    const pdf = screen.queryByTitle('逐题材料 PDF')
+    // 组卷网来源没有逐题材料 PDF：对照栏不该留空的详情栏。
+    const details = sourceType === 'paper' ? screen.getByText('逐题材料 PDF').closest('details') : null
+    const pdf = details ? screen.getByTitle('逐题材料 PDF') : null
     const pdfUrl = pdf?.getAttribute('src')
-    const originalPage = screen.queryByRole('img', { name: '第 3 页原页' })
-    const pageUrl = originalPage?.getAttribute('src')
-    const details = screen.getByText('材料详情').closest('details')
     const requestsBeforeSave = [...materialRequests]
+    if (sourceType === 'zjw_question') {
+      // 组卷网来源没有逐题材料 PDF：对照栏里不留空的详情栏（原来源对照区另有自己的 details，不算）。
+      expect(screen.queryByText('逐题材料 PDF')).not.toBeInTheDocument()
+      expect(screen.getByLabelText('确认材料对照').querySelector('details')).toBeNull()
+    } else {
+      // 展开逐题材料 PDF：保存后必须保持展开并复用同一个对象 URL。
+      expect(details).not.toHaveAttribute('open')
+      await user.click(screen.getByText('逐题材料 PDF'))
+      expect(details).toHaveAttribute('open')
+    }
 
     await user.click(screen.getByRole('button', { name: '编辑题目' }))
     await user.click(screen.getByRole('button', { name: '编辑题干源码' }))
@@ -286,18 +294,13 @@ describe('第二次审核动作', () => {
     expect(materialRequests).toEqual(requestsBeforeSave)
     expect(screen.getByRole('img', { name: '原题 · 答案' })).toBe(part)
     expect(part).toHaveAttribute('src', partUrl)
-    expect(details).toHaveAttribute('open')
-    expect(screen.getByText('材料详情').closest('details')).toBe(details)
-    if (pdf) {
+    if (details) {
+      expect(screen.getByText('逐题材料 PDF').closest('details')).toBe(details)
+      expect(details).toHaveAttribute('open')
       expect(screen.getByTitle('逐题材料 PDF')).toBe(pdf)
       expect(pdf).toHaveAttribute('src', pdfUrl)
     }
-    if (originalPage) {
-      expect(screen.getByRole('img', { name: '第 3 页原页' })).toBe(originalPage)
-      expect(originalPage).toHaveAttribute('src', pageUrl)
-    }
     expect(URL.revokeObjectURL).not.toHaveBeenCalled()
-    expect(screen.getByText(`材料：${BUNDLE}`, { exact: false })).toHaveTextContent(`内容：${NEXT}`)
   })
 
   it('保存正文不清除未恢复的图片错误', async () => {
@@ -659,6 +662,36 @@ describe('第二次审核动作', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 
+  it('退回裁剪确认弹窗取消后不发任何请求，入口仍可再次打开', async () => {
+    const user = userEvent.setup()
+    const reopened: string[] = []
+    server.use(
+      http.get(`${BASE}/imports/${JOB}/regions`, () => HttpResponse.json({ job_id: JOB, revision: 7, status: 'awaiting_region_review' })),
+      http.post(`${BASE}/imports/${JOB}/regions/reopen`, ({ request }) => {
+        reopened.push(request.url)
+        return HttpResponse.json({ job_id: JOB, revision: 8, status: 'awaiting_region_review' })
+      }),
+    )
+    render(<ReviewWorkbench />)
+
+    const reopen = await screen.findByRole('button', { name: '退回裁剪修改' })
+    await user.click(reopen)
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog).toHaveTextContent('当前确认材料会失效')
+
+    // ConfirmDialog 的取消按钮文案是「返回」。
+    await user.click(within(dialog).getByRole('button', { name: '返回' }))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    // 取消只关弹窗：不发退回请求，也不弹成功提示。
+    expect(reopened).toEqual([])
+    expect(screen.queryByText(/已退回裁剪审核/)).not.toBeInTheDocument()
+
+    // 取消不改状态，入口仍能再次打开同一个确认弹窗。
+    await user.click(screen.getByRole('button', { name: '退回裁剪修改' }))
+    expect(await screen.findByRole('dialog')).toHaveTextContent('当前确认材料会失效')
+    expect(reopened).toEqual([])
+  })
+
   it('服务端拒绝退回裁剪时显示服务端原因并引导显式重新处理', async () => {
     const user = userEvent.setup()
     server.use(
@@ -794,8 +827,13 @@ describe('第二次审核动作', () => {
       }),
     )
     render(<ReviewWorkbench />)
-    expect(await screen.findByText('识别来源：整卷结果复用')).toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: '仅重解析本题' }))
+    // 精简后不再有常态说明卡片：入口就是这个按钮本身。
+    const reparse = await screen.findByRole('button', { name: '重解析本题' })
+    expect(screen.queryByLabelText('题目识别来源')).not.toBeInTheDocument()
+    expect(screen.queryByText(/识别来源：/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/结构化完成不是正确性证明/)).not.toBeInTheDocument()
+    expect(reparse).toBeEnabled()
+    await user.click(reparse)
     const dialog = await screen.findByRole('dialog', { name: '仅重解析本题' })
     expect(await within(dialog).findByText('vision-model')).toBeInTheDocument()
     expect(dialog).toHaveTextContent('最多一次视觉 LLM 调用')
@@ -807,15 +845,68 @@ describe('第二次审核动作', () => {
     const payload = calls.find(c => c.url.endsWith('/reparse'))?.body
     expect(payload).toMatchObject({ version: 1, bundle_hash: BUNDLE, content_hash: CONTENT, configuration_hash: CONFIG })
     expect((payload as { operation_id: string }).operation_id).toMatch(/^[0-9a-f-]{36}$/)
-    expect(await screen.findByText('识别来源：单题重解析中')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '仅重解析本题' })).toBeDisabled()
+    // 排队后按钮自身表达进度，并挡住重复提交。
+    const pending = await screen.findByRole('button', { name: '重解析本题' })
+    expect(pending).toBeDisabled()
+    expect(pending).toHaveAttribute('aria-busy', 'true')
+    expect(pending).toHaveTextContent('重解析中…')
   })
 
   it('裁框漏源内容只提供退回裁剪，不允许通过重解析假装找回', async () => {
     server.use(http.get(`${BASE}/question-candidates/:id/review-context`, () => HttpResponse.json(reviewContext({ split_evidence: { problems: ['source_crop_incomplete'], reuse: { status: 'needs_recrop', reason: '确认框切断内容' } } }))))
     render(<ReviewWorkbench />)
-    expect(await screen.findByText('识别来源：源裁框漏内容，须退回裁剪')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '仅重解析本题' })).toBeDisabled()
+    const reparse = await screen.findByRole('button', { name: '重解析本题' })
+    expect(reparse).toBeDisabled()
+    expect(reparse).toHaveTextContent('重解析本题')
+    expect(reparse).not.toHaveAttribute('aria-busy', 'true')
+    // 退回裁剪入口仍然可用，这才是这道题该走的路。
+    expect(await screen.findByRole('button', { name: '退回裁剪修改' })).toBeEnabled()
+  })
+
+  it('后端给出的重解析失败原因由对照栏独立提示，按钮本身仍可再次发起', async () => {
+    server.use(http.get(`${BASE}/question-candidates/:id/review-context`, () => HttpResponse.json(reviewContext({
+      split_evidence: { problems: [], reuse: { status: 'reparse_failed', reason: '模型超时' } },
+      regeneration_status: 'failed',
+      regeneration_error: '模型超时',
+    }))))
+    render(<ReviewWorkbench />)
+
+    expect(await screen.findByText('重解析失败：模型超时')).toBeVisible()
+    const reparse = screen.getByRole('button', { name: '重解析本题' })
+    expect(reparse).toBeEnabled()
+    expect(reparse).not.toHaveAttribute('aria-busy', 'true')
+    // 失败提示不是说明卡片，也不改变入口；此时仍然没有任何提交动作。
+    expect(calls).toEqual([])
+  })
+
+  it('未保存编辑时重解析按钮禁用，保存后恢复可点', async () => {
+    const user = userEvent.setup()
+    const evidence = { problems: [], reuse: { status: 'whole_reused', reason: null } }
+    server.use(
+      http.get(`${BASE}/question-candidates/:id/review-context`, () => HttpResponse.json(reviewContext({ split_evidence: evidence }))),
+      // 保存后的候选仍带着来源证据：入口只随 dirty 变化，不因为一次保存就消失。
+      http.patch(`${BASE}/question-candidates/:id`, async ({ request }) => {
+        const body = await request.json() as { stem_text?: string; version?: number }
+        calls.push({ method: 'PATCH', url: request.url, body })
+        contentHash = NEXT
+        return HttpResponse.json(candidate({ version: (body.version ?? 1) + 1, stem_text: body.stem_text, content_hash: NEXT, split_evidence: evidence }))
+      }),
+    )
+    render(<ReviewWorkbench />)
+
+    const reparse = await screen.findByRole('button', { name: '重解析本题' })
+    expect(reparse).toBeEnabled()
+
+    await user.click(screen.getByRole('button', { name: '编辑题目' }))
+    await user.click(screen.getByRole('button', { name: '编辑题干源码' }))
+    await user.type(screen.getByLabelText('题干'), '已改')
+    expect(screen.getByRole('button', { name: '重解析本题' })).toBeDisabled()
+
+    await user.click(screen.getByRole('button', { name: '保存修改' }))
+    await waitFor(() => expect(calls.some((call) => call.method === 'PATCH')).toBe(true))
+    await waitFor(() => expect(screen.getByRole('button', { name: '重解析本题' })).toBeEnabled())
+    // 保存本身不发起重解析。
+    expect(calls.some((call) => call.url.endsWith('/reparse'))).toBe(false)
   })
 
   it('单题重解析完成轮询打开新的待审候选，不重复提交或自动批准', async () => {
@@ -835,12 +926,13 @@ describe('第二次审核动作', () => {
       }),
     )
     render(<ReviewWorkbench />)
-    await user.click(await screen.findByRole('button', { name: '仅重解析本题' }))
+    await user.click(await screen.findByRole('button', { name: '重解析本题' }))
     await screen.findByText('vision-model')
     await user.click(screen.getByRole('button', { name: '确认仅重解析本题' }))
-    expect(await screen.findByText('识别来源：单题重解析中')).toBeInTheDocument()
-    expect(await screen.findByText('识别来源：视觉 LLM 单题重解析完成', {}, { timeout: 4000 })).toBeInTheDocument()
-    expect(screen.getAllByText('重解析后的题干').length).toBeGreaterThan(0)
+    expect(await screen.findByText('重解析中…')).toBeInTheDocument()
+    // 轮询到完成后切到新的待审候选：题干换成重解析后的内容，按钮回到可再次重解析。
+    await waitFor(() => expect(screen.getAllByText('重解析后的题干').length).toBeGreaterThan(0), { timeout: 4000 })
+    await waitFor(() => expect(screen.getByRole('button', { name: '重解析本题' })).toBeEnabled(), { timeout: 4000 })
     expect(calls.filter(c => c.url.endsWith('/reparse'))).toHaveLength(1)
     expect(calls.filter(c => c.url.endsWith('/approve'))).toHaveLength(0)
   })
@@ -860,7 +952,7 @@ describe('第二次审核动作', () => {
       }),
     )
     render(<ReviewWorkbench />)
-    await user.click(await screen.findByRole('button', { name: '仅重解析本题' }))
+    await user.click(await screen.findByRole('button', { name: '重解析本题' }))
     await screen.findByText('vision-model')
     await user.click(screen.getByRole('button', { name: '确认仅重解析本题' }))
     const dialog = screen.getByRole('dialog', { name: '仅重解析本题' })
@@ -881,7 +973,7 @@ describe('第二次审核动作', () => {
     const user = userEvent.setup()
     server.use(http.get(`${BASE}/question-candidates/:id/review-context`, () => HttpResponse.json(reviewContext({ split_evidence: { reuse: { status: 'whole_reused' } } }))))
     render(<ReviewWorkbench />)
-    await user.click(await screen.findByRole('button', { name: '仅重解析本题' }))
+    await user.click(await screen.findByRole('button', { name: '重解析本题' }))
     await screen.findByText('vision-model')
     fireEvent.keyDown(window, { key: 'Enter', ctrlKey: true })
     fireEvent.keyDown(window, { key: 'j' })
