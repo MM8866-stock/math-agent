@@ -2,7 +2,7 @@
 
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { delay, http, HttpResponse } from 'msw'
+import { http, HttpResponse } from 'msw'
 import { describe, expect, it } from 'vitest'
 
 import { ReviewWorkbench } from '@/features/reviews/ReviewWorkbench'
@@ -26,9 +26,11 @@ const context = (index: number, paperId = 'paper-1') => ({
   formal_question: null, source: { page_range: null, markdown_span: null, block_ids: null }, relation_id: null,
 })
 
-function serve(count: number, failSecond = false) {
-  const submitted: { action: string; items: { id: string }[] }[] = []
+function serve(count: number) {
+  const submitted: { action: string; items: { id: string; version?: number }[] }[] = []
   const requested: string[] = []
+  // 卷级登记接口在新语义下不应再被前端调用；这里记录调用以便断言。
+  const paperWrites: unknown[] = []
   let approved = 0
   server.use(
     http.get(`${BASE}/reviews`, ({ request }) => {
@@ -48,77 +50,90 @@ function serve(count: number, failSecond = false) {
     http.post(`${BASE}/reviews/batch`, async ({ request }) => {
       const body = await request.json() as { action: string; items: { id: string }[] }
       submitted.push(body)
-      if (failSecond && submitted.length === 2) return HttpResponse.json({ error: { code: 'CONFLICT', message: '版本已变化' } }, { status: 409 })
       approved += body.items.length
       return HttpResponse.json({ action: body.action, processed: body.items.length })
     }),
+    // 单题通过走候选端点，不经过卷级接口。
+    http.post(`${BASE}/question-candidates/:candidateId/approve`, async ({ request, params }) => {
+      const body = await request.json() as { version: number }
+      submitted.push({ action: 'approve', items: [{ id: String(params.candidateId), version: body.version }] })
+      approved += 1
+      return HttpResponse.json({ question: { id: `question-${params.candidateId}`, version: body.version } })
+    }),
+    http.post(`${BASE}/reviews/papers/:paper/approve`, async ({ request }) => {
+      paperWrites.push(await request.json())
+      return HttpResponse.json({ approved: 0, regeneration_queued: 0, paper_registered: true })
+    }),
   )
-  return { submitted, requested }
+  return { submitted, requested, paperWrites }
 }
 
-describe('本卷全部通过', () => {
-  it('只按明确 paper_id 跨页读取并按 100 条分块提交，其他试卷不被包括', async () => {
+describe('逐题审核自动登记（无整卷动作）', () => {
+  it('不再提供「本卷全部通过」入口，也不预读整卷分页', async () => {
     const calls = serve(101)
     const user = userEvent.setup()
     render(<ReviewWorkbench initialPaperId="paper-1" />)
     await screen.findByLabelText('候选题编辑')
-    await user.click(screen.getByRole('button', { name: '本卷全部通过' }))
-    expect(await screen.findByText(/本卷共有 101 道待审题/)).toBeVisible()
-    expect(screen.getByRole('dialog')).toHaveTextContent('数学试卷')
-    expect(calls.requested).toEqual(expect.arrayContaining([expect.stringContaining('page=2&page_size=100&paper_id=paper-1')]))
+
+    expect(screen.queryByRole('button', { name: '本卷全部通过' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '通过试卷' })).toBeNull()
+    expect(screen.queryByRole('button', { name: /确认本卷全部通过/ })).toBeNull()
+
+    // 页面普通分页照常，但绝不为了「核对整卷」预读 100 条分页。
+    expect(calls.requested).not.toEqual(expect.arrayContaining([expect.stringContaining('page_size=100')]))
+    expect(calls.requested.every((query) => !query.includes('page_size=100'))).toBe(true)
     expect(calls.submitted).toHaveLength(0)
-    await user.click(screen.getByRole('button', { name: '确认本卷全部通过' }))
-    expect(await screen.findByRole('status')).toHaveTextContent('已通过 101 道题')
-    expect(calls.submitted.map((call) => call.items.length)).toEqual([100, 1])
-    expect(calls.submitted.every((call) => call.action === 'approve' && call.items.every((entry) => entry.id !== 'candidate-999'))).toBe(true)
+    expect(calls.paperWrites).toHaveLength(0)
+
+    // 翻页仍按普通页大小请求，不因翻页推断整卷完成或登记。
+    await user.click(screen.getByRole('button', { name: '选择题目 · 批量处理' }))
+    await screen.findByRole('button', { name: /第 1 题/ })
+    expect(screen.queryByText(/已登记|在试卷库可见/)).toBeNull()
+    expect(calls.paperWrites).toHaveLength(0)
   })
-  it('取消旧卷预检并切换试卷时忽略迟到响应', async () => {
-    const calls = serve(1)
-    server.use(http.get(`${BASE}/reviews`, async ({ request }) => {
-      const url = new URL(request.url)
-      if (url.searchParams.get('paper_id') === 'paper-1' && url.searchParams.get('page_size') === '100') await delay(120)
-      const paper = url.searchParams.get('paper_id')
-      const all = paper === 'paper-1' ? [item(1)] : paper === 'paper-2' ? [item(999, 'paper-2')] : [item(1), item(999, 'paper-2')]
-      return HttpResponse.json({ items: all, total: all.length, page: 1, page_size: Number(url.searchParams.get('page_size') || 20) })
-    }))
+
+  it('普通分页按 20 条请求，翻页不会伪报已入库', async () => {
+    const calls = serve(21)
     const user = userEvent.setup()
     render(<ReviewWorkbench initialPaperId="paper-1" />)
     await screen.findByLabelText('候选题编辑')
-    await user.click(screen.getByRole('button', { name: '本卷全部通过' }))
-    expect(screen.getByRole('dialog')).toHaveTextContent('正在读取')
-    await user.click(screen.getByRole('button', { name: '取消' }))
     await user.click(screen.getByRole('button', { name: '选择题目 · 批量处理' }))
-    await user.click(screen.getByRole('button', { name: '查看全部试卷' }))
-    await user.click(await screen.findByRole('button', { name: /其他试卷/ }))
-    await delay(180)
-    expect(screen.queryByRole('dialog', { name: /本卷全部通过/ })).not.toBeInTheDocument()
-    expect(calls.submitted).toHaveLength(0)
+    await screen.findByRole('button', { name: /第 1 题/ })
+    await user.click(screen.getByRole('button', { name: '下一页' }))
+    await screen.findByRole('button', { name: /第 21 题/ })
+
+    expect(calls.requested).toEqual(expect.arrayContaining([expect.stringContaining('paper_id=paper-1')]))
+    expect(calls.requested.filter((query) => query.includes('page_size=100'))).toHaveLength(0)
+    expect(calls.requested.some((query) => query.includes('page=2'))).toBe(true)
+    expect(calls.paperWrites).toHaveLength(0)
+    expect(screen.queryByText(/试卷已登记|在试卷库可见/)).toBeNull()
   })
 
-
-  it('当前题未保存时阻止预检和提交', async () => {
+  it('编辑当前题不会触发整卷核对弹窗或卷级请求', async () => {
     const calls = serve(2)
     const user = userEvent.setup()
     render(<ReviewWorkbench initialPaperId="paper-1" />)
     await user.click(await screen.findByRole('button', { name: '编辑题目' }))
     await user.click(await screen.findByRole('button', { name: '编辑题干源码' }))
     await user.type(screen.getByLabelText('题干'), '修改')
-    await user.click(screen.getByRole('button', { name: '本卷全部通过' }))
-    expect(screen.getByRole('alert')).toHaveTextContent('未保存的修改')
+
     expect(screen.queryByRole('dialog', { name: /本卷全部通过/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('dialog')).toBeNull()
     expect(calls.requested.filter((query) => query.includes('page_size=100'))).toHaveLength(0)
     expect(calls.submitted).toHaveLength(0)
+    expect(calls.paperWrites).toHaveLength(0)
   })
 
-  it('第二块失败时只承认已确认的 100 题，重新读取实际待审数且不重试', async () => {
-    const calls = serve(101, true)
+  it('通过当前题后自动打开下一道待审题，不发起卷级登记', async () => {
+    const calls = serve(2)
     const user = userEvent.setup()
     render(<ReviewWorkbench initialPaperId="paper-1" />)
     await screen.findByLabelText('候选题编辑')
-    await user.click(screen.getByRole('button', { name: '本卷全部通过' }))
-    await screen.findByText(/本卷共有 101 道待审题/)
-    await user.click(screen.getByRole('button', { name: '确认本卷全部通过' }))
-    await waitFor(() => expect(screen.getAllByRole('alert').some((node) => node.textContent?.includes('已确认成功至少 100 题；当前本卷仍有 1 道待审'))).toBe(true))
-    expect(calls.submitted.map((call) => call.items.length)).toEqual([100, 1])
+    await user.click(screen.getByRole('button', { name: '通过并保存' }))
+
+    await waitFor(() => expect(calls.submitted.map((call) => call.action)).toEqual(['approve']))
+    await waitFor(() => expect(screen.getByLabelText('候选题编辑')).toBeVisible())
+    expect(calls.submitted[0].items).toEqual([{ id: 'candidate-1', version: 1 }])
+    expect(calls.paperWrites).toHaveLength(0)
   })
 })

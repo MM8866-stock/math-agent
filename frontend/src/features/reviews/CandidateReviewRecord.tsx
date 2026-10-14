@@ -26,7 +26,7 @@ export function CandidateReviewRecord({ item, history, onClose, onChanged }: Pro
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [confirm, setConfirm] = useState<'leave' | 'retry' | null>(null)
+  const [confirm, setConfirm] = useState<'leave' | 'regenerate' | null>(null)
   const alive = useRef(true)
   const sending = useRef(false)
 
@@ -51,21 +51,21 @@ export function CandidateReviewRecord({ item, history, onClose, onChanged }: Pro
   const dirty = editable && reason !== baseline
   const close = () => { if (!sending.current) { if (dirty) setConfirm('leave'); else onClose() } }
 
-  const mutate = async (retry: boolean) => {
-    if (sending.current || !editable || !context || !reason.trim() || reason.trim().length > 4000 || (retry && dirty)) return
+  const mutate = async (regenerate: boolean) => {
+    if (sending.current || !editable || !context || !reason.trim() || reason.trim().length > 4000 || (regenerate && dirty)) return
     sending.current = true
     setBusy(true)
     setError(null)
     try {
       const candidate = context.candidate
-      if (retry) {
+      if (regenerate) {
         const tokens = reviewTokens(candidate)
         await regenerateCandidate(item.id, { version: candidate.version, reason: reason.trim(),
           ...(tokens.kind === 'confirmed' ? { bundle_hash: tokens.bundleHash, content_hash: tokens.contentHash } : {}) })
       } else {
         await saveRejectionSuggestion(item.id, { version: candidate.version, reason: reason.trim() })
       }
-      if (alive.current) onChanged(retry ? '已安排单题重生成；新结果仍需人工复审。' : '修改建议已保存。通过试卷时将按建议重生成，尚未调用模型。')
+      if (alive.current) onChanged(regenerate ? '已安排单题重生成；新结果仍需人工复审。' : '修改建议已保存，尚未调用模型。可在本题拒绝记录中确认按建议重新生成。')
     } catch (cause) {
       if (alive.current) {
         setConfirm(null)
@@ -102,7 +102,7 @@ export function CandidateReviewRecord({ item, history, onClose, onChanged }: Pro
           {(candidate?.regeneration_error || item.regeneration_error) ? <p className="text-sm text-red-800">失败原因：{candidate?.regeneration_error || item.regeneration_error}</p> : null}
           {editable ? <div className="flex flex-wrap gap-2">
             <button type="button" disabled={busy || loading || !context || !reason.trim() || !dirty} onClick={() => void mutate(false)} className="rounded-lg bg-slate-950 px-3 py-2 text-sm font-medium text-white disabled:opacity-50">保存修改建议</button>
-            {state === 'failed' ? <button type="button" disabled={busy || loading || !context || dirty || !reason.trim()} onClick={() => setConfirm('retry')} className="rounded-lg border border-rose-300 bg-white px-3 py-2 text-sm disabled:opacity-50">重试单题重生成</button> : null}
+            <button type="button" disabled={busy || loading || !context || dirty || !reason.trim()} onClick={() => setConfirm('regenerate')} className="rounded-lg border border-rose-300 bg-white px-3 py-2 text-sm disabled:opacity-50">{state === 'failed' ? '重试单题重生成' : '按建议重新生成本题'}</button>
           </div> : null}
         </div> : null}
       </section>
@@ -110,6 +110,6 @@ export function CandidateReviewRecord({ item, history, onClose, onChanged }: Pro
         : context ? <SourceViewer context={context} markdown={context.presentation?.markdown ?? null} /> : null}
     </div>
     <ConfirmDialog open={confirm === 'leave'} title="放弃未保存的建议？" description="当前建议尚未保存，返回后将丢弃本次编辑。" confirmLabel="放弃并返回" onCancel={() => setConfirm(null)} onConfirm={onClose} />
-    <ConfirmDialog open={confirm === 'retry'} title="重试这道拒绝题？" description="将按已保存的建议重新调用模型，仅处理这道题，不影响其他已通过题。生成结果需要再次审核。" confirmLabel="确认重试" busy={busy} onCancel={() => setConfirm(null)} onConfirm={() => mutate(true)} />
+    <ConfirmDialog open={confirm === 'regenerate'} title={state === 'failed' ? '重试这道拒绝题？' : '按建议重新生成本题？'} description="确认后将按已保存的建议调用模型，仅处理这道题，不影响其他已通过题。生成结果需要再次审核。" confirmLabel={state === 'failed' ? '确认重试' : '确认重新生成'} busy={busy} onCancel={() => setConfirm(null)} onConfirm={() => mutate(true)} />
   </main>
 }

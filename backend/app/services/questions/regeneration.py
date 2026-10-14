@@ -120,7 +120,7 @@ def _assert_reparseable_source(candidate):
 
 async def queue_regeneration(
     db, candidate, identity, *, bundle_hash=None, content_hash=None, reason=None,
-    retry_only=False, reparse_operation=None, configuration_hash=None,
+    reparse_operation=None, configuration_hash=None,
 ):
     from app.services.imports.recognition import reuse_enabled
     evidence = dict(candidate.split_evidence or {})
@@ -151,13 +151,7 @@ async def queue_regeneration(
         if reparse:
             raise BusinessError(ErrorCode.VERSION_CONFLICT, "本候选已有重解析操作，请等待或刷新")
         return False
-    # The single-candidate endpoint only retries an existing failed request.
-    # A new rejection round must be confirmed through the complete paper snapshot.
-    if retry_only and (not previous.get("id") or previous.get("status") != "failed"):
-        raise BusinessError(
-            ErrorCode.TASK_NOT_RETRYABLE,
-            "此题尚无失败的重生成任务，请通过试卷确认统一启动本轮拒绝题修复",
-        )
+    # 首次修复和失败重试都由显式确认触发；持久 outbox 仍拦截已排队的同一轮请求。
     advice = rejection_advice(
         reason if reason is not None else await saved_advice(db, candidate)
     )

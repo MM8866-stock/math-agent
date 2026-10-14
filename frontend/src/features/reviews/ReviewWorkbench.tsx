@@ -42,10 +42,6 @@ type BatchCheck =
   | { status: 'blocked'; reason: string }
   | { status: 'ready'; items: BatchSnapshotItem[] }
 
-type PaperCheck =
-  | { status: 'checking'; paperId: string; title: string }
-  | { status: 'blocked'; paperId: string; title: string; reason: string }
-  | { status: 'ready'; paperId: string; title: string; items: BatchSnapshotItem[] }
 /** 退回裁剪成功后的提示；也是「去第一次裁剪审核」入口的显示条件。 */
 const REOPEN_CROP_DONE = '已退回裁剪审核，需重新确认材料并重新识别'
 
@@ -82,8 +78,6 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
   const [sourceGate, setSourceGate] = useState<{ identity: string; ready: boolean; reason: string | null }>({ identity: '', ready: false, reason: null })
   const [batchCheck, setBatchCheck] = useState<BatchCheck | null>(null)
   const [reopenJobId, setReopenJobId] = useState<string | null>(null)
-  const [paperCheck, setPaperCheck] = useState<PaperCheck | null>(null)
-  const [paperSubmitting, setPaperSubmitting] = useState(false)
   const [reopenedJobId, setReopenedJobId] = useState<string | null>(null)
   const [showKeyboardHelp, setShowKeyboardHelp] = useState(false)
   const selectedIdRef = useRef<string | null>(null)
@@ -91,9 +85,6 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
   const contextRequestRef = useRef(0)
   const batchRequestRef = useRef(0)
   const batchControllerRef = useRef<AbortController | null>(null)
-  const paperRequestRef = useRef(0)
-  const paperControllerRef = useRef<AbortController | null>(null)
-  const paperBusyRef = useRef(false)
 
   const [reparseOpen, setReparseOpen] = useState<string | null>(null)
   const reparseOperation = useRef<{ key: string; id: string } | null>(null)
@@ -205,8 +196,6 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
       window.clearTimeout(timer)
       queueRequestRef.current += 1
       contextRequestRef.current += 1
-      paperRequestRef.current += 1
-      paperControllerRef.current?.abort()
     }
   }, [loadQueue, initialPaperId, initialCandidateId])
 
@@ -231,7 +220,7 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
   }
 
   const requestMove = (candidateId: string | null) => {
-    if (busy || paperBusyRef.current || paperCheck) return
+    if (busy) return
     if (candidateId === selectedId) return
     if (dirty) {
       setPendingId(candidateId)
@@ -300,7 +289,7 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
   }, [sourceIdentity])
 
   const beginBatch = (action: ReviewBatchDto['action']) => {
-    if (paperBusyRef.current || paperCheck) return
+    if (busy) return
     setBatchAction(action)
     setBatchReason('')
     setError(null)
@@ -736,10 +725,7 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
   }
 
   const changeFilters = (nextFilters: ReviewListParams) => {
-    if (paperBusyRef.current) return
-    paperRequestRef.current += 1
-    paperControllerRef.current?.abort()
-    setPaperCheck(null)
+    if (busy) return
     if (dirty) {
       setError('请先保存或放弃当前修改，再切换筛选条件。')
       return
@@ -751,122 +737,6 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
     setNotice(null)
     void loadQueue(pagedFilters)
   }
-  const paperId = context?.paper.id || (selectedId ? null : filters.paper_id) || null
-  const paperTitle = context?.paper.paper_title || (filters.paper_id ? items.find((item) => item.paper_id === filters.paper_id)?.paper_title : null) || '本试卷'
-  const closePaper = () => {
-    if (paperBusyRef.current) return
-    paperRequestRef.current += 1
-    paperControllerRef.current?.abort()
-    setPaperCheck(null)
-  }
-  const beginPaper = () => {
-    if (busy || paperBusyRef.current || paperCheck || !paperId) return
-    if (dirty) {
-      setError('当前题目有未保存的修改。请先保存或放弃，再审核本卷。')
-      return
-    }
-    const scope = paperId
-    const title = paperTitle
-    const ticket = ++paperRequestRef.current
-    paperControllerRef.current?.abort()
-    const controller = new AbortController()
-    paperControllerRef.current = controller
-    setError(null)
-    setPaperCheck({ status: 'checking', paperId: scope, title })
-    void (async () => {
-      const created: string[] = []
-      const current = () => ticket === paperRequestRef.current && !controller.signal.aborted
-      try {
-        const snapshot: ReviewItemDto[] = []
-        let page = 1
-        let total: number | null = null
-        do {
-          const result = await listReviews({ paper_id: scope, page, page_size: 100 })
-          if (!current()) return
-          if (total === null) total = result.total
-          if (result.total !== total || result.page !== page || result.items.length > 100 || (result.total > snapshot.length && !result.items.length)) throw new Error('待审列表在读取过程中发生变化，请重新核对。')
-          if (result.items.some((item) => item.paper_id !== scope || snapshot.some((seen) => seen.id === item.id))) throw new Error('待审列表范围或分页发生变化，请重新核对。')
-          snapshot.push(...result.items)
-          page += 1
-        } while (snapshot.length < (total ?? 0))
-        if (snapshot.length !== total) throw new Error('待审列表数量变化，请重新核对。')
-        if (!snapshot.length) {
-          setPaperCheck({ status: 'blocked', paperId: scope, title, reason: '本卷没有待审题目。' })
-          return
-        }
-        const ready: BatchSnapshotItem[] = []
-        for (const item of snapshot) {
-          const loaded = await getReviewContext(item.id)
-          if (!current()) return
-          const decision = reviewTokens(loaded.candidate)
-          const formalVersion = loaded.formal_question?.version
-          if (loaded.paper.id !== scope || loaded.candidate.id !== item.id || loaded.candidate.version !== item.version ||
-            (item.question_version != null && formalVersion !== item.question_version) || decision.kind === 'incomplete') {
-            throw new Error('题目所属试卷、版本或材料摘要发生变化；不会自动提交。请刷新后重试。')
-          }
-          if (decision.kind === 'confirmed') {
-            const problem = await batchMaterialProblem(item.id, decision, evidenceProblems(loaded.candidate.split_evidence), controller.signal, created, loaded.candidate)
-            if (!current()) return
-            if (problem) throw new Error(problem)
-          }
-          ready.push({ id: item.id, version: loaded.candidate.version,
-            ...(formalVersion !== undefined || item.question_version != null ? { question_version: formalVersion ?? item.question_version ?? undefined } : {}),
-            ...(decision.kind === 'confirmed' ? { bundle_hash: decision.bundleHash, content_hash: decision.contentHash, mode: 'confirmed' as const } : { mode: 'legacy' as const }),
-            label: item.stem_text })
-        }
-        if (current()) setPaperCheck({ status: 'ready', paperId: scope, title, items: ready })
-      } catch (cause) {
-        if (current()) setPaperCheck({ status: 'blocked', paperId: scope, title, reason: toErrorView(cause).message })
-      } finally {
-        created.forEach((url) => URL.revokeObjectURL(url))
-      }
-    })()
-  }
-
-  const submitPaper = async () => {
-    if (paperBusyRef.current || busy || dirty || paperCheck?.status !== 'ready' || paperCheck.paperId !== paperId) return
-    const { items: snapshot, title } = paperCheck
-    const ticket = paperRequestRef.current
-    paperBusyRef.current = true
-    setPaperSubmitting(true)
-    setError(null)
-    let processed = 0
-    try {
-      for (let offset = 0; offset < snapshot.length; offset += 100) {
-        if (ticket !== paperRequestRef.current) return
-        const chunk = snapshot.slice(offset, offset + 100)
-        const response = await batchReviews({ action: 'approve', items: chunk.map(({ id, version, question_version, bundle_hash, content_hash }) => ({
-          id, version,
-          ...(question_version !== undefined ? { question_version } : {}),
-          ...(bundle_hash && content_hash ? { bundle_hash, content_hash } : {}),
-        })) })
-        if (!Number.isInteger(response.processed) || response.processed < 0 || response.processed > chunk.length) throw new Error('服务端返回无效的处理数，结果不确定。')
-        processed += response.processed
-        if (response.processed !== chunk.length) throw new Error(`本批返回处理 ${response.processed} / ${chunk.length} 题，已停止。`)
-      }
-      if (ticket !== paperRequestRef.current) return
-      setPaperCheck(null)
-      setNotice(`《${title}》已通过 ${processed} 道题。`)
-    } catch (cause) {
-      if (ticket !== paperRequestRef.current) return
-      setPaperCheck(null)
-      const detail = toErrorView(cause).message
-      try {
-        const remaining = await listReviews({ paper_id: paperCheck.paperId, page: 1, page_size: 100 })
-        if (ticket === paperRequestRef.current) setError(`已确认成功至少 ${processed} 题；当前本卷仍有 ${remaining.total} 道待审（失败请求结果不确定，不会自动重试）。${detail}`)
-      } catch {
-        if (ticket === paperRequestRef.current) setError(`已确认成功至少 ${processed} 题；剩余待审数暂无法获取（失败请求结果不确定，不会自动重试）。${detail}`)
-      }
-    } finally {
-      paperBusyRef.current = false
-      if (ticket === paperRequestRef.current) {
-        setPaperSubmitting(false)
-        await loadQueue(filters, Boolean(selectedIdRef.current))
-      }
-    }
-  }
-
-
   const batchCopy = batchAction === 'delete'
     ? '将永久删除选中的未入库候选题，此操作不可撤销。'
     : batchCheck?.status === 'blocked'
@@ -892,8 +762,9 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
           </div>
           <h1 className="mt-1 text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">审核中心</h1>
           <p className="mt-1 text-sm text-slate-500">
-            {context?.candidate.regenerated_from_id ? '这是按修改建议重新生成的候选题，须再次核对并审核。' : selectedId ? '对照原卷材料核验题干与公式，修改后实时保存并归档。' : '浏览待审队列或进行整卷批量通过。'}
+            {context?.candidate.regenerated_from_id ? '这是按修改建议重新生成的候选题，须再次核对并审核。' : selectedId ? '对照原卷材料核验题干与公式，保存修改后再审核。' : '逐题核对，或明确选择题目后批量处理。'}
           </p>
+          <p className="mt-1 text-sm text-slate-500">全部题目审核通过后会自动登记到试卷库，无需再次确认。</p>
         </div>
         <div className="flex flex-wrap items-center gap-3">
           <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-medium text-slate-600 border border-slate-200/60">
@@ -910,14 +781,6 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
             <span className="hidden sm:inline">快捷键</span>
             <kbd className="rounded bg-slate-100 px-1 py-0.5 text-2xs text-slate-500 font-mono">?</kbd>
           </button>
-          {!onExit ? <button
-            type="button"
-            disabled={!paperId || busy || paperSubmitting || Boolean(paperCheck)}
-            onClick={beginPaper}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-sm font-medium text-white shadow-xs transition-all hover:bg-emerald-700 active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            本卷全部通过
-          </button> : null}
         </div>
       </header>
       {notice ? (
@@ -946,20 +809,6 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
           >
             {onExit ? '返回试卷概览' : '查看全部试卷'}
           </button>
-        </div>
-      ) : null}
-      {paperCheck ? (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4">
-          <section role="dialog" aria-modal="true" aria-labelledby="paper-approve-title" className="w-full max-w-md rounded-lg bg-white p-6 shadow-2xl">
-            <h2 id="paper-approve-title" className="text-lg font-semibold text-slate-950">本卷全部通过 · 《{paperCheck.title}》</h2>
-            <p className="mt-3 text-sm leading-6 text-slate-700" role={paperCheck.status === 'blocked' ? 'alert' : 'status'}>
-              {paperCheck.status === 'checking' ? '正在读取本卷全部分页并核对每道题的版本和材料。' : paperCheck.status === 'blocked' ? paperCheck.reason : `本卷共有 ${paperCheck.items.length} 道待审题。确认后将按当前核对的版本分批提交，不保存当前编辑内容。`}
-            </p>
-            <div className="mt-6 flex justify-end gap-2">
-              <button type="button" disabled={paperSubmitting} onClick={closePaper} className="rounded-lg border border-slate-300 px-3 py-2 text-sm focus-visible:outline-2 focus-visible:outline-offset-2 disabled:opacity-50">取消</button>
-              <button type="button" disabled={paperSubmitting || paperCheck.status !== 'ready'} onClick={() => void submitPaper()} className="rounded-lg bg-emerald-700 px-3 py-2 text-sm font-medium text-white focus-visible:outline-2 focus-visible:outline-offset-2 disabled:opacity-50">{paperSubmitting ? '提交中' : '确认本卷全部通过'}</button>
-            </div>
-          </section>
         </div>
       ) : null}
       {selectedId ? (
@@ -1029,10 +878,7 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
             total={pagination.total}
             onFiltersChange={changeFilters}
             onPageChange={(page) => {
-              if (paperBusyRef.current) return
-              paperRequestRef.current += 1
-              paperControllerRef.current?.abort()
-              setPaperCheck(null)
+              if (busy) return
               const nextFilters = { ...filters, page }
               setFilters(nextFilters)
               setError(null)

@@ -55,7 +55,7 @@ function PaperReviewList() {
       <div>
         <span className="text-xs font-semibold tracking-wider text-indigo-700">按卷审核</span>
         <h1 className="mt-1 text-3xl font-bold tracking-tight text-slate-950">审核中心</h1>
-        <p className="mt-2 text-sm text-slate-600">先选择试卷，再核对题目。拒绝题保留在原卷，通过试卷时按建议重生成。</p>
+        <p className="mt-2 text-sm text-slate-600">全部题目审核通过后会自动登记到试卷库，无需再次确认。拒绝题可单独按建议重新生成，新结果仍需人工复审。</p>
       </div>
       <button type="button" disabled={loading} onClick={() => void load(status, page)} className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm disabled:opacity-50">刷新试卷</button>
     </header>

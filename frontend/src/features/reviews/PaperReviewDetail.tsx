@@ -4,10 +4,9 @@ import Link from 'next/link'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Pagination } from '@/components/Pagination'
 import { QuestionContent } from '@/components/QuestionContent'
-import { listPaperCandidates, type PaperCandidateDto, type PaperCandidateFilter, type PaperApprovalResultDto } from '@/lib/api/paper-reviews'
+import { listPaperCandidates, type PaperCandidateDto, type PaperCandidateFilter } from '@/lib/api/paper-reviews'
 import { usePolling } from '@/lib/hooks/usePolling'
 import { PaperReviewProblem, paperReviewError } from './paperReviewErrors'
-import { PaperApprovalButton } from './PaperApprovalButton'
 import { CandidateReviewRecord } from './CandidateReviewRecord'
 import { ReviewWorkbench } from './ReviewWorkbench'
 import { candidateReviewLabel, isPendingReview } from './paperReviewModel'
@@ -26,7 +25,6 @@ export function PaperReviewDetail({ paperId }: { paperId: string }) {
   const [title, setTitle] = useState('本试卷')
   const [selected, setSelected] = useState<PaperCandidateDto | null>(null)
   const [loading, setLoading] = useState(true)
-  const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const controller = useRef<AbortController | null>(null)
@@ -60,21 +58,9 @@ export function PaperReviewDetail({ paperId }: { paperId: string }) {
     const timer = window.setTimeout(() => void load(filter, page), 0)
     return () => { window.clearTimeout(timer); controller.current?.abort() }
   }, [filter, load, page, revision])
-  usePolling(!selected && !loading && !busy && filter !== 'history', () => load(filter, page, true), { intervalMs: 5000 })
+  usePolling(!selected && !loading && filter !== 'history', () => load(filter, page, true), { intervalMs: 5000 })
 
   const returnToPaper = useCallback(() => { setSelected(null); setRevision((value) => value + 1) }, [])
-  const completed = (result: PaperApprovalResultDto) => {
-    if (result.paper_registered) {
-      const repairs = result.regeneration_queued
-        ? `已安排 ${result.regeneration_queued} 道拒绝题重生成，新结果仍需人工复审。` : ''
-      setNotice(`${result.approved ? `已通过 ${result.approved} 道题，` : ''}试卷已登记，在试卷库可见。${repairs}`)
-    } else {
-      const progress = result.approved || result.regeneration_queued
-        ? `已通过 ${result.approved} 道题，已安排 ${result.regeneration_queued} 道拒绝题重生成。` : ''
-      setNotice(`${progress}本卷尚未登记到试卷库，请查看剩余审核／重生成进度；生成结果仍需人工复审后再确认。`)
-    }
-    setRevision((value) => value + 1)
-  }
 
   if (selected && filter !== 'history' && isPendingReview(selected)) {
     return <ReviewWorkbench key={selected.id} initialPaperId={paperId} initialCandidateId={selected.id} onExit={returnToPaper} />
@@ -87,20 +73,21 @@ export function PaperReviewDetail({ paperId }: { paperId: string }) {
   return <main className="mx-auto w-full max-w-6xl space-y-5 p-4 sm:p-6 lg:p-8">
     <header className="flex flex-wrap items-start justify-between gap-4">
       <div>
-        <Link href="/reviews" onNavigate={(event) => { if (busy) event.preventDefault() }} aria-disabled={busy} className="text-sm font-medium text-indigo-700 hover:underline">← 返回试卷列表</Link>
+        <Link href="/reviews" className="text-sm font-medium text-indigo-700 hover:underline">← 返回试卷列表</Link>
         <h1 className="mt-2 text-2xl font-bold text-slate-950">{title}</h1>
-        <p className="mt-2 text-sm text-slate-600">拒绝题不会消失。通过试卷时仅重生成拒绝题，不影响其他已通过题。</p>
+        <p className="mt-2 text-sm text-slate-600">全部题目审核通过后会自动登记到试卷库，无需再次确认。</p>
+        <p className="mt-1 text-sm text-slate-500">待审、拒绝或重生成中的题目不会自动通过；拒绝题可在记录中按建议重新生成，新结果仍需人工复审。</p>
       </div>
       <div className="flex items-center gap-2">
-        <button type="button" disabled={busy || loading} onClick={() => setRevision((value) => value + 1)} className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm disabled:opacity-50">刷新题目</button>
-        <PaperApprovalButton paperId={paperId} title={title} disabled={loading} onBusy={setBusy} onCompleted={completed} onUncertain={() => setRevision((value) => value + 1)} />
+        <button type="button" disabled={loading} onClick={() => setRevision((value) => value + 1)} className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm disabled:opacity-50">刷新题目</button>
+        <Link href="/papers" className="rounded-xl bg-slate-950 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-800">前往试卷库</Link>
       </div>
     </header>
     {notice ? <p role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900">{notice}</p> : null}
     {error ? <p role="alert" className="rounded-xl bg-red-50 p-4 text-sm text-red-800">{error}</p> : null}
     <div className="flex flex-wrap items-center justify-between gap-3">
       <label className="flex items-center gap-2 text-sm font-medium">题目状态
-        <select value={filter} disabled={loading || busy} onChange={(event) => { setFilter(event.target.value as PaperCandidateFilter); setPage(1) }} className="rounded-lg border border-slate-300 bg-white px-3 py-2">
+        <select value={filter} disabled={loading} onChange={(event) => { setFilter(event.target.value as PaperCandidateFilter); setPage(1) }} className="rounded-lg border border-slate-300 bg-white px-3 py-2">
           {filters.map((entry) => <option key={entry.value} value={entry.value}>{entry.label}</option>)}
         </select>
       </label>
@@ -117,12 +104,12 @@ export function PaperReviewDetail({ paperId }: { paperId: string }) {
             {item.rejection_reason ? <p className="mt-2 whitespace-pre-wrap break-words text-sm text-rose-800">修改建议：{item.rejection_reason}</p> : null}
             {item.regeneration_error ? <p className="mt-2 text-sm text-red-700">失败原因：{item.regeneration_error}</p> : null}
           </div>
-          <button type="button" disabled={loading || busy} onClick={() => setSelected(item)} className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium disabled:opacity-50">
+          <button type="button" disabled={loading} onClick={() => setSelected(item)} className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium disabled:opacity-50">
             {filter !== 'history' && isPendingReview(item) ? '审核题目' : item.status === 'rejected' ? '查看拒绝记录' : '查看题目'}
           </button>
         </div>
       </li>)}
     </ol>
-    <Pagination page={page} pageSize={data.page_size} total={data.total} disabled={loading || busy} onPageChange={setPage} />
+    <Pagination page={page} pageSize={data.page_size} total={data.total} disabled={loading} onPageChange={setPage} />
   </main>
 }
