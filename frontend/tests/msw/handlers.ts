@@ -15,20 +15,23 @@ export const pdfUploadLimits = {
   max_layout_input_chars: 200_000,
 }
 
-// 2026-10-13 起旧定位执行退役：缺省夹具按“当前 MinerU v4 可用”返回，
-// PDF 按块角色程序组装（mineru_llm），组卷网整卷保持视觉识别（vision_llm）。
+// 新识别策略缺省夹具：主视觉识别 + 独立审核模型，两个入口都要求完整策略与两个模型名。
+// 旧整卷组卷网选项只保留历史兼容字段，新入口不再读取它。
 export const mineruRegionOption = {
   pipeline_version: 'mineru-region-v1',
-  recognition_mode: 'mineru_llm',
-  reuse_policy: 'whole-mineru-reuse-v1',
-  reuse_extraction_version: 'confirmed-block-fields-v2',
-  review_policy: 'two-human-gates-v1',
+  recognition_mode: 'vision_llm',
+  recognition_strategy: 'primary-with-ai-review-v1',
+  review_policy: 'ai-exception-review-v1',
+  review_mode: 'automatic',
+  model_name: 'vision',
+  review_model_name: 'review',
   enabled: true,
   configured: true,
   available: true,
   reason: null,
 }
 
+/** 旧整卷组卷网入口的冻结快照；新入口不读取，仅历史读取与兼容回归使用。 */
 export const zjwMineruRegionOption = {
   pipeline_version: 'mineru-region-v1',
   recognition_mode: 'vision_llm',
@@ -39,22 +42,31 @@ export const zjwMineruRegionOption = {
   reason: null,
 }
 
+/** 组卷网逐题入口的新策略夹具；缺任一项都应判定不可用。 */
+export const zjwQuestionOption = {
+  pipeline_version: 'zjw-question-llm-v1',
+  recognition_mode: 'vision_llm',
+  recognition_strategy: 'primary-with-ai-review-v1',
+  review_policy: 'ai-exception-review-v1',
+  review_mode: 'automatic',
+  available: true,
+  reason: null,
+  model_name: 'vision',
+  review_model_name: 'review',
+  cookie_available: true,
+}
+
 const recognitionOptions = {
   pdf_upload_limits: pdfUploadLimits,
   layout: { available: true, reason: null, model_name: null, shared: false },
+  // modes 是旧区域流程只选识别模式的入口，后端保留形状但一律不可用；新入口不读取它。
   modes: [
-    {
-      value: 'mineru_llm',
-      label: 'MinerU + LLM',
-      available: true,
-      reason: null,
-      model_name: null,
-      shared: false,
-    },
+    { value: 'mineru_llm', label: 'MinerU + LLM', available: false, reason: '旧区域流程已退役', model_name: 'text', shared: false },
+    { value: 'vision_llm', label: '视觉 LLM', available: false, reason: '旧区域流程已退役', model_name: 'vision', shared: false },
   ],
-  default_mode: 'mineru_llm',
+  default_mode: null,
   mineru_region: mineruRegionOption,
-  zjw_mineru_region: zjwMineruRegionOption,
+  zjw_question: zjwQuestionOption,
 }
 
 export const handlers: RequestHandler[] = [
