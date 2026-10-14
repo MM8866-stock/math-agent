@@ -14,10 +14,11 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models import AuditEvent, ImportJob, ImportJobStage, ImportJobStatus, ImportJobType, Question, QuestionCandidate, QuestionEmbedding
+from app.services.imports.ai_review_config import REVIEW_POLICY as AI_REVIEW_POLICY, ai_review_enabled
 from app.services.imports.recognition import PIPELINE_MINERU_REGION, PIPELINE_ZJW_QUESTION, pipeline_version
 from app.services.imports.review_mode import automatic_review_enabled
 from app.services.imports.stages.mineru import _lease_expired
-from app.services.imports.stages.prepare_pdf import ImportStageError
+from app.services.imports.stages.prepare_pdf import ImportStageError, ImportStageSuperseded
 from app.services.questions.duplicate_matcher import DuplicateMatch, decide_duplicate
 from app.services.questions.embeddings import (
     EmbeddingRepositoryError,
@@ -27,7 +28,7 @@ from app.services.questions.embeddings import (
 from app.services.questions.publishing import PublishingError, publish_candidate
 from app.services.questions.automatic_review import approve_automatically, automatic_candidate_problem, valid_system_decision
 from app.services.questions.source_review import finalize_reviewed_import, manual_content_missing
-from app.utils.errors import BusinessError
+from app.utils.errors import BusinessError, ErrorCode
 from app.services.questions.quality_router import ReviewPolicySnapshot, route_quality
 
 ATTEMPT_LEASE_SECONDS = 300
@@ -46,6 +47,9 @@ def run_route(db: Session, job_id: uuid.UUID) -> list[QuestionCandidate]:
     """领取后做去重和质量分流。新版不在这里挂试卷；未自动通过的题只留下审核建议。"""
     try:
         claimed = _claim(db, job_id)
+    except ImportStageSuperseded:
+        db.rollback()
+        raise
     except ImportStageError as error:
         if error.code not in {"ROUTING_IN_PROGRESS", "ROUTING_CANCELLED"}:
             _fail_claim(db, job_id, error)
@@ -54,6 +58,9 @@ def run_route(db: Session, job_id: uuid.UUID) -> list[QuestionCandidate]:
         return claimed
     try:
         return _publish(db, claimed)
+    except ImportStageSuperseded:
+        db.rollback()
+        raise
     except ImportStageError as error:
         _fail_current(db, claimed, error)
         raise
@@ -77,6 +84,12 @@ def _claim(db: Session, job_id: uuid.UUID) -> _Attempt | list[QuestionCandidate]
     if state.get("status") in {"succeeded", "awaiting_human_review"}:
         db.commit()
         return candidates
+    if ai_review_enabled(job.stage_inputs) and (
+        job.cancel_requested
+        or job.status not in {ImportJobStatus.queued, ImportJobStatus.running}
+        or job.current_stage != ImportJobStage.routing
+    ):
+        raise ImportStageSuperseded("ROUTING_ATTEMPT_STALE", "题目分流已不再适用", retryable=False)
     if state.get("status") == "running" and state.get("attempt_token") and not _lease_expired(state):
         db.commit()
         raise _error("ROUTING_IN_PROGRESS", "题目分流阶段仍在处理中")
@@ -111,6 +124,7 @@ def _publish(db: Session, attempt: _Attempt) -> list[QuestionCandidate]:
     candidates = _candidates(db, attempt.job_id)
     mineru_gate = "recognition_review" in (job.stage_inputs or {}) or pipeline_version(job.stage_inputs) in {PIPELINE_MINERU_REGION, PIPELINE_ZJW_QUESTION}
     automatic = automatic_review_enabled(job)
+    ai_review = ai_review_enabled(job.stage_inputs)
     if mineru_gate:
         from app.services.questions.source_review import is_active_candidate
 
@@ -151,19 +165,21 @@ def _publish(db: Session, attempt: _Attempt) -> list[QuestionCandidate]:
         )
         duplicate = decide_duplicate(candidate, matches, policy=attempt.policy)
         if mineru_gate:
-            quality = None if duplicate.kind in {"must_review", "duplicate"} else route_quality(candidate, attempt.policy)
+            quality = None if ai_review or duplicate.kind in {"must_review", "duplicate"} else route_quality(candidate, attempt.policy)
             _kind, evidence = mineru_route_decision(duplicate, quality)
             if automatic:
-                problem = automatic_candidate_problem(candidate, duplicate, quality)
+                problem = automatic_candidate_problem(candidate, duplicate, quality, job=job)
                 if problem is None:
                     try:
                         with db.begin_nested():
                             approve_automatically(
                                 db, job, candidate, embedding_version=attempt.embedding_version,
-                                policy_version=attempt.policy.version,
+                                policy_version=attempt.policy.version, duplicate=duplicate,
                             )
-                    except (BusinessError, PublishingError):
-                        # 保存点撤回该题的部分发布；材料问题转人工，不吞掉基础设施异常。
+                    except (BusinessError, PublishingError) as exc:
+                        # 旧规则保持原分流；新 AI 不能把包装后的存储/数据库故障当成单题疑问。
+                        if ai_review and not _candidate_review_error(exc):
+                            raise
                         problem = "source_requires_review"
                     else:
                         continue
@@ -218,19 +234,28 @@ def _publish(db: Session, attempt: _Attempt) -> list[QuestionCandidate]:
         routing_output["release"] = "pending_question_review"
         review_status = pending_question_review_status(outputs.get("question_review"))
         if review_status == "pending":
-            outputs["question_review"] = {"status": "pending", "policy": "manual-content-v1" if pipeline_version(job.stage_inputs) == PIPELINE_ZJW_QUESTION else "two-human-gates-v1"}
+            outputs["question_review"] = {
+                "status": "pending",
+                "policy": AI_REVIEW_POLICY if ai_review else "manual-content-v1" if pipeline_version(job.stage_inputs) == PIPELINE_ZJW_QUESTION else "two-human-gates-v1",
+            }
         job.status = ImportJobStatus.succeeded
     outputs["routing"] = routing_output
     job.stage_outputs = outputs
     job.stage_states = states
     if automatic:
-        finalize_reviewed_import(db, job.id)
+        finalization = finalize_reviewed_import(db, job.id)
         if pending_question_review_status((job.stage_outputs or {}).get("question_review")) == "pending":
             automatic_count = sum(valid_system_decision(row, job) for row in candidates)
-            pending_count = routing_counts["review_required_count"]
-            summary = f"系统规则已通过 {automatic_count} 题，{pending_count} 题需人工审核"
+            pending_count = (
+                finalization["pending"]
+                if ai_review and finalization.get("status") == "awaiting"
+                else routing_counts["review_required_count"]
+            )
+            reviewer = "AI " if ai_review else "系统规则"
+            summary = f"{reviewer}已通过 {automatic_count} 题，{pending_count} 题需人工审核"
             outputs = dict(job.stage_outputs or {})
             outputs["question_review"] = {
+                **dict(outputs.get("question_review") or {}),
                 "status": "pending", "summary": summary,
                 "automatic_count": automatic_count, "pending_count": pending_count,
             }
@@ -254,6 +279,32 @@ def _publish(db: Session, attempt: _Attempt) -> list[QuestionCandidate]:
     )
     db.commit()
     return candidates
+
+
+def _candidate_review_error(error: Exception) -> bool:
+    """只有完整异常链均为候选材料校验错误时才转人工，不能吞掉包装后的基础设施错误。"""
+    pending = [error]
+    seen = set()
+    candidate_codes = {
+        ErrorCode.VALIDATION_ERROR, ErrorCode.RESOURCE_NOT_FOUND,
+        ErrorCode.VERSION_CONFLICT, ErrorCode.DRAFT_NOT_PUBLISHABLE,
+    }
+    while pending:
+        current = pending.pop()
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        if isinstance(current, BusinessError):
+            if current.code not in candidate_codes:
+                return False
+        elif isinstance(current, ImportStageError):
+            if current.retryable or current.code not in {"QUESTION_BUNDLE_INVALID", "UNSAFE_STORAGE_KEY"}:
+                return False
+        elif not isinstance(current, (PublishingError, KeyError, TypeError, ValueError, AttributeError)):
+            # 包含 OSError、SQLAlchemyError、ImportError，以及未分类的运行异常。
+            return False
+        pending.extend(cause for cause in (current.__cause__, current.__context__) if cause is not None)
+    return True
 
 
 def _routing_counts(candidates: list[QuestionCandidate]) -> dict[str, int]:
@@ -331,6 +382,14 @@ def _has_current_human_decision(candidate: QuestionCandidate) -> bool:
 
 def _assert_current(job: ImportJob | None, attempt: _Attempt) -> None:
     state = dict((job.stage_states or {}).get("routing") or {}) if job else {}
+    if job is not None and ai_review_enabled(job.stage_inputs) and (
+        state.get("attempt_token") != attempt.token
+        or state.get("status") != "running"
+        or job.cancel_requested
+        or job.status != ImportJobStatus.running
+        or job.current_stage != ImportJobStage.routing
+    ):
+        raise ImportStageSuperseded("ROUTING_ATTEMPT_STALE", "题目分流尝试已失效", retryable=False)
     if job is None or state.get("attempt_token") != attempt.token:
         raise _error("ROUTING_ATTEMPT_STALE", "题目分流尝试已失效")
     if job.cancel_requested:

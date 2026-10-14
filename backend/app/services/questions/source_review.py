@@ -29,6 +29,7 @@ from app.models import (
     ProcessingArtifact,
     Question,
     QuestionCandidate,
+    QuestionQuality,
 )
 from app.services.imports.artifacts import get_or_create_artifact, store_binary_asset
 from app.services.imports.question_crops import MAX_IMAGE_BYTES
@@ -309,8 +310,20 @@ def revoke_content_approval(candidate, *, invalidate_embedding: bool = True) -> 
         return False
     evidence = dict(candidate.split_evidence or {})
     evidence["content_hash"] = content_hash_of(candidate)
-    if evidence.get("pipeline_version") == PIPELINE_ZJW_QUESTION or "recognition_review" in evidence:
+    if (
+        evidence.get("pipeline_version") in {PIPELINE_MINERU_REGION, PIPELINE_ZJW_QUESTION}
+        or "recognition_review" in evidence
+        or "ai_review" in evidence
+    ):
         evidence["human_content_edited"] = True
+    ai_review = evidence.get("ai_review")
+    if isinstance(ai_review, dict):
+        evidence["ai_review"] = {
+            **ai_review,
+            "status": "stale",
+            "stale_reason": "content_changed",
+            "stale_at": datetime.now(timezone.utc).isoformat(),
+        }
     evidence.pop("human_approval", None)
     evidence.pop("system_approval", None)
     evidence.pop("published_question_id", None)
@@ -458,7 +471,7 @@ def load_current_bundle(db: Session, job: ImportJob, candidate, *, expected_hash
         bundle = bundle_api.load_confirmed_bundle(db, job, question_key, expected_hash=expected_hash)
     except BusinessError:
         raise
-    except Exception as exc:
+    except (KeyError, TypeError, ValueError, AttributeError) as exc:
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "Question candidate source bundle conflict") from exc
     if not isinstance(bundle, dict) or bundle.get("bundle_hash") != expected_hash:
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "Question candidate source bundle conflict")
@@ -469,6 +482,7 @@ def finalize_reviewed_import(db: Session, job_id: uuid.UUID) -> dict:
     """全部活动候选都有有效审核结论后才替换试卷关联；拒绝不会假装整卷入库。"""
 
     from app.services.questions.automatic_review import valid_system_decision
+    from app.services.imports.ai_review_config import ai_review_enabled
     from app.services.imports.review_mode import recognition_requires_human
 
     job = db.get(ImportJob, job_id, with_for_update=True, populate_existing=True)
@@ -480,6 +494,22 @@ def finalize_reviewed_import(db: Session, job_id: uuid.UUID) -> dict:
     if paper is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Paper not found")
     review = dict(((job.stage_outputs or {}).get("question_review") or {}))
+    ai_review = ai_review_enabled(job.stage_inputs)
+    if ai_review and job.status not in {ImportJobStatus.running, ImportJobStatus.succeeded}:
+        raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, "AI review import is no longer reviewable")
+    if ai_review and not review.get("current_result_replaced"):
+        # 只拦截迟到的首次关系切换；已登记结果的重入不覆盖后来的正式结果。
+        newer_job = db.scalar(
+            select(ImportJob.id).where(
+                ImportJob.paper_id == job.paper_id,
+                or_(
+                    ImportJob.created_at > job.created_at,
+                    and_(ImportJob.created_at == job.created_at, ImportJob.id > job.id),
+                ),
+            ).limit(1)
+        )
+        if newer_job is not None:
+            raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, "Import job was superseded by a newer result")
     candidates = [
         row
         for row in db.scalars(
@@ -506,7 +536,16 @@ def finalize_reviewed_import(db: Session, job_id: uuid.UUID) -> dict:
     system_count = sum(valid_system_decision(row, job) for row in candidates)
     for candidate in candidates:
         evidence = candidate.split_evidence or {}
-        approval = evidence.get("system_approval") if valid_system_decision(candidate, job) else evidence.get("human_approval") or {}
+        system_decision = valid_system_decision(candidate, job)
+        approval = evidence.get("system_approval") if system_decision else evidence.get("human_approval") or {}
+        if ai_review and system_decision:
+            # AI 凭证不代替当前资产读取；终审再次核验 PDF/PNG/配图及内容哈希。
+            from app.services.questions.publishing import PublishingError, _require_mineru_source
+
+            try:
+                _require_mineru_source(db, job, candidate)
+            except PublishingError as exc:
+                raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, str(exc)) from exc
         if recognition_requires_human(job.stage_inputs):
             actor = str(approval.get("actor_user_id") or "")
             # result_version 只在候选确实经过识别复核命名空间时由 remember_human_decision 记录；
@@ -543,6 +582,12 @@ def finalize_reviewed_import(db: Session, job_id: uuid.UUID) -> dict:
         question = db.get(Question, question_id, with_for_update=True, populate_existing=True)
         if question is None:
             raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, "Approved question is unavailable")
+        if ai_review and system_decision and (
+            approval.get("published_question_id") != str(question.id)
+            or question.created_by_job_id != job.id
+            or question.quality_status is not QuestionQuality.active
+        ):
+            raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, "AI approved question no longer matches its publication")
         if candidate.status is CandidateStatus.approved and comparable_content_hash(question, source=candidate) != comparable_content_hash(candidate):
             raise BusinessError(ErrorCode.VERSION_CONFLICT, "Published question content hash conflict")
         accepted.append((candidate, question))
@@ -681,6 +726,9 @@ def _finalize_zjw_import(db, job, paper, review, accepted, rejected):
     if accepted and not rejected and not registered:
         _switch_zjw_paper_result(db, job, paper, accepted)
         registered = True
+    from app.services.imports.ai_review_config import ai_review_enabled
+    from app.services.questions.automatic_review import valid_system_decision
+
     summary = {
         "status": "finalized" if accepted else "rejected",
         "partial": rejected > 0,
@@ -689,6 +737,8 @@ def _finalize_zjw_import(db, job, paper, review, accepted, rejected):
         "current_result_replaced": registered,
         "publication_only": not registered,
     }
+    if ai_review_enabled(job.stage_inputs):
+        summary["automatic_count"] = sum(valid_system_decision(candidate, job) for candidate, _ in accepted)
     _store_question_review(job, summary)
     db.flush()
     return summary
@@ -1111,7 +1161,10 @@ def _sync_question_review_state(job, review: dict) -> None:
         summary = f"审核定稿：{published_count} 题入库"
         automatic_count = review.get("automatic_count", 0)
         if automatic_count:
-            summary += f"（系统规则通过 {automatic_count} 题）"
+            from app.services.imports.ai_review_config import ai_review_enabled
+
+            reviewer = "AI " if ai_review_enabled(getattr(job, "stage_inputs", None)) else "系统规则"
+            summary += f"（{reviewer}通过 {automatic_count} 题）"
         state["automatic_count"] = automatic_count
         if partial:
             summary += f"（含 {rejected_count} 题被拒绝）"
@@ -1128,6 +1181,10 @@ def _sync_question_review_state(job, review: dict) -> None:
 
 
 def _store_question_review(job: ImportJob, review: dict) -> None:
+    from app.services.imports.ai_review_config import REVIEW_POLICY as AI_REVIEW_POLICY, ai_review_enabled
+
+    if ai_review_enabled(getattr(job, "stage_inputs", None)):
+        review = {**review, "policy": AI_REVIEW_POLICY}
     outputs = dict(job.stage_outputs or {})
     outputs["question_review"] = review
     job.stage_outputs = outputs

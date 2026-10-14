@@ -10,10 +10,13 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models import AuditEvent, CandidateStatus, File, ImportJob, PaperQuestion, ProcessingArtifact, Question, QuestionEmbedding, QuestionQuality
+from app.services.imports.ai_review_config import ai_review_enabled
 from app.services.imports.question_crops import MAX_IMAGE_BYTES
 from app.services.imports.review_mode import RULES_POLICY, automatic_review_enabled, recognition_requires_human
+from app.services.imports.stages.prepare_pdf import ImportStageError
 from app.services.questions.quality_router import route_quality
-from app.services.questions.automatic_review import requires_human_review
+from app.services.questions.automatic_review import _valid_ai_system_approval, requires_human_review
+from app.services.questions.content_provenance import candidate_content_provenance
 from app.services.questions.figure_references import (
     replace_question_figure_references_sync,
     validate_question_figures_sync,
@@ -98,6 +101,9 @@ def publish_candidate(
     if system_approval is not None and requires_human_review(candidate):
         raise PublishingError("regenerated candidates require human review")
     job = _publish_job(db, job_id)
+    ai_review = ai_review_enabled(getattr(job, "stage_inputs", None))
+    if ai_review and (candidate.import_job_id != job.id or paper_id != job.paper_id):
+        raise PublishingError("system review candidate does not belong to this import")
     if recognition_requires_human(getattr(job, "stage_inputs", None)) and kind != "review_required":
         if system_approval is not None or kind == "provisional":
             raise PublishingError("recognition review always requires human approval")
@@ -176,6 +182,7 @@ def publish_candidate(
         options_json=options_for_question(candidate, figures),
         answer_text=candidate.answer_text,
         solution_text=candidate.solution_text,
+        content_provenance=candidate_content_provenance(candidate),
         formulas=candidate.formulas,
         figures=figures,
         content_fingerprint=candidate.content_fingerprint,
@@ -269,6 +276,10 @@ def _require_system_approval(job, candidate, kind: str, approval: dict) -> None:
         raise PublishingError("regenerated candidates require human review")
     if not automatic_review_enabled(job) or kind != "active":
         raise PublishingError("system approval requires an automatic import")
+    if ai_review_enabled(getattr(job, "stage_inputs", None)):
+        if not _valid_ai_system_approval(candidate, job, approval, published=False):
+            raise PublishingError("current AI review and system approval are required")
+        return
     if approval.get("actor_role") != "system" or approval.get("policy") != RULES_POLICY or approval.get("decision") != "approve":
         raise PublishingError("system approval policy is invalid")
     policy = (job.stage_inputs or {}).get("review_policy_snapshot")
@@ -332,6 +343,8 @@ def _require_mineru_source(db, job, candidate) -> None:
             bundle = load_current_bundle(db, job, candidate, expected_hash=evidence.get("bundle_hash"))
             for part in bundle["parts"]:
                 read_zjw_part_bytes(db, job, bundle, part["part_id"])
+            for asset in bundle.get("figure_assets") or []:
+                read_zjw_part_bytes(db, job, bundle, asset["figure_id"], figure=True)
             figures = validate_question_figures_sync(db, candidate.figures, import_job_id=job.id)
             owned = {item["artifact_id"] for item in figures or []}
             assets = {str(item.get("artifact_id")) for item in bundle.get("figure_assets") or []}
@@ -339,9 +352,21 @@ def _require_mineru_source(db, job, candidate) -> None:
                 if str(ref.get("artifact_id")) not in owned & assets:
                     raise ValueError
                 _assert_source_asset(db, candidate, ref, evidence.get("bundle_hash"))
-        except Exception:
-            raise PublishingError("human approval does not match source materials") from None
+        except ImportStageError as exc:
+            if exc.retryable:
+                raise
+            raise PublishingError("human approval does not match source materials") from exc
+        except (KeyError, TypeError, ValueError, AttributeError) as exc:
+            raise PublishingError("human approval does not match source materials") from exc
         return
+    if ai_review_enabled(getattr(job, "stage_inputs", None)):
+        from app.services.imports.question_source_bundle import read_bundle_materials
+        from app.services.questions.source_review import load_current_bundle
+
+        if evidence.get("content_hash") != content_hash_of(candidate):
+            raise PublishingError("system approval does not match current content")
+        bundle = load_current_bundle(db, job, candidate, expected_hash=evidence.get("bundle_hash"))
+        read_bundle_materials(db, job, bundle)
     regions = job.stage_outputs.get("regions") if isinstance(getattr(job, "stage_outputs", None), dict) else None
     if not isinstance(regions, dict) or regions.get("confirmed_revision") != regions.get("revision"):
         raise PublishingError("human approval does not match confirmed source")
