@@ -209,8 +209,21 @@ def _seed_embedding_binding(db):
     return binding
 
 
-def _extract_zjw(db, monkeypatch, *, edition: str = "student", question_count: int = 1):
-    """走真实逐题取材/落库，返回 (job, paper, 候选行)。"""
+def _extract_zjw(
+    db,
+    monkeypatch,
+    *,
+    edition: str = "student",
+    question_count: int = 1,
+    recognized_answer: str = "",
+    recognized_solution: str = "",
+):
+    """走真实逐题取材/落库，返回 (job, paper, 候选行)。
+
+    ``recognized_answer`` / ``recognized_solution`` 模拟主识别从真实图片读到的内容，
+    并按解析版契约带上对应 ``source_refs``；这样候选落库形态与生产一致，
+    不会残留与实际识别结果矛盾的 ``*_expected_missing``。
+    """
 
     batch = ImportBatch(created_by=USER_ID, source="zjw", input_payload={})
     paper = Paper(paper_title="zjw", subject="math", source_provider="zjw", source_url=URL)
@@ -261,10 +274,14 @@ def _extract_zjw(db, monkeypatch, *, edition: str = "student", question_count: i
 
     def extractor(bundle, images):
         assert all(image.startswith(b"\x89PNG") for image in images)
+        # 解析版的答案区来自合并 answer_solution 图；识别到内容就必须给出对应来源引用。
+        answer_refs = ["answer"] if recognized_answer and edition == "annotated" else []
+        solution_refs = ["answer"] if recognized_solution and edition == "annotated" else []
         return {
             "question_key": bundle["question_key"],
             "stem_markdown": f"第 {bundle['question_no']} 题题干",
-            "answer": "", "solution": "",
+            "answer": recognized_answer,
+            "solution": recognized_solution,
             "figure_refs": [{
                 "figure_id": bundle["figure_assets"][0]["figure_id"],
                 "source_part_id": "stem", "role": "stem",
@@ -272,7 +289,9 @@ def _extract_zjw(db, monkeypatch, *, edition: str = "student", question_count: i
             "asset_decisions": [{
                 "figure_id": bundle["figure_assets"][0]["figure_id"], "kind": "figure",
             }],
-            "source_refs": {"stem_markdown": ["stem"], "answer": [], "solution": []},
+            "source_refs": {
+                "stem_markdown": ["stem"], "answer": answer_refs, "solution": solution_refs,
+            },
         }
 
     _seed_embedding_binding(db)
@@ -371,28 +390,28 @@ def test_zjw_student_review_fills_and_publishes_with_ai_provenance(db, monkeypat
     ) is not None
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "契约冲突（已上报主 agent）：brief 补空规则 4 要求「ZJW annotated 完整所选图缺解析、"
-        "已有答案无误时可补解析」，但 extract.py:749-767 对 annotated 只要识别没产出解析文本"
-        "就无条件写 solution_expected_missing，ai_review.py:185 的 _EMPTY_PROBLEMS 不含该码，"
-        "于是它作为结构门禁阻止补写。产品修好后本用例应变绿。"
-    ),
-)
 def test_zjw_annotated_fills_missing_solution_per_brief_rule(db, monkeypatch):
-    """解析版合并图：已有答案逐字保留，完整所选图缺解析时应可补解析。"""
+    """解析版合并图：已有答案逐字保留，完整所选图缺解析时应可补解析。
 
-    job, _paper, candidates = _extract_zjw(db, monkeypatch, edition="annotated")
+    回归 brief 补空规则 4。修复前 extract.py:749-767 对 annotated 只要识别没产出解析文本
+    就无条件写 solution_expected_missing，该码不在 ai_review.py 的 _EMPTY_PROBLEMS 里，
+    于是作为结构门禁阻止补写；本用例即为该缺陷的回归。
+    """
+
+    job, _paper, candidates = _extract_zjw(
+        db, monkeypatch, edition="annotated", recognized_answer="原答案 7"
+    )
     _seed_review_binding(db, job)
     bundle = job.stage_outputs["zjw_questions"]["questions"]["q0001"]["bundle"]
     assert bundle["answer_state"] == "selected" and bundle["solution_state"] == "selected"
     assert [part["role"] for part in bundle["parts"]] == ["question", "answer_solution"]
 
+    # 生产形态：主识别真实读到答案并带 source_refs，只有解析仍缺。
     candidate = db.get(QuestionCandidate, candidates[0].id)
-    candidate.answer_text = "原答案 7"
-    candidate.split_evidence = {**candidate.split_evidence, "content_hash": content_hash_of(candidate)}
-    db.commit()
+    assert candidate.answer_text == "原答案 7"
+    problems = candidate.split_evidence.get("problems") or []
+    assert "answer_expected_missing" not in problems, "已识别答案不得残留该缺失码"
+    assert "solution_expected_missing" in problems
 
     def reviewer(request):
         return _review_response(
@@ -405,18 +424,36 @@ def test_zjw_annotated_fills_missing_solution_per_brief_rule(db, monkeypatch):
     assert candidate.answer_text == "原答案 7", "已有答案不得被 AI 覆盖"
     assert candidate.solution_text == "推导过程", "完整所选图缺解析应允许补解析"
     provenance = candidate.split_evidence["content_provenance"]
+    assert provenance["answer"]["source"] == "original"
     assert provenance["solution"]["source"] == "ai_generated"
+    # 补上后该缺失码必须移除，硬门禁重算复位，审核结论可复验。
+    problems = candidate.split_evidence.get("problems") or []
+    assert "solution_expected_missing" not in problems, "补上后缺失码必须移除"
+    assert candidate.hard_gate_failed is False, "缺失码是唯一问题时硬门禁应复位"
+    assert current_ai_review_passed(candidate, db.get(ImportJob, job.id)) is True
+
+    # 仅填充不算通过：继续走真实向量化与路由，确认自动批准与正式题来源。
+    _embed_and_route(db, job.id)
+    db.expire_all()
+    candidate = db.get(QuestionCandidate, candidates[0].id)
+    assert candidate.status is CandidateStatus.approved, "无疑问题的解析版应自动批准"
+    question = db.scalar(select(Question).where(Question.created_by_job_id == job.id))
+    assert question is not None
+    assert question.answer_text == "原答案 7", "正式题保留原答案"
+    assert question.solution_text == "推导过程"
+    assert question.content_provenance["answer"]["source"] == "original"
+    assert question.content_provenance["solution"]["source"] == "ai_generated"
 
 
 def test_zjw_annotated_recognized_answer_is_never_overwritten(db, monkeypatch):
     """解析版已有答案逐字保留；AI 覆盖企图只转人工。"""
 
-    job, _paper, candidates = _extract_zjw(db, monkeypatch, edition="annotated")
+    job, _paper, candidates = _extract_zjw(
+        db, monkeypatch, edition="annotated", recognized_answer="原答案 7"
+    )
     _seed_review_binding(db, job)
     candidate = db.get(QuestionCandidate, candidates[0].id)
-    candidate.answer_text = "原答案 7"
-    candidate.split_evidence = {**candidate.split_evidence, "content_hash": content_hash_of(candidate)}
-    db.commit()
+    assert candidate.answer_text == "原答案 7", "主识别必须真实读到答案，而非事后改字段"
 
     def reviewer(request):
         # 已有答案却回传 generated_answer：覆盖企图，必须转人工。

@@ -559,6 +559,86 @@ def test_frozen_binding_must_stay_current_and_enabled(sessions, tmp_path, monkey
 # --------------------------------------------------------- 门禁与发布（B/C）
 
 
+def test_ai_system_approval_credentials_survive_publish_and_reject_tampering(
+    sessions, tmp_path, monkeypatch
+):
+    """真实发布后系统凭证有效；篡改版本/凭证即失效。
+
+    复用真实发布 fixture（注入 reviewer，不 mock 批准函数）：
+    发布把候选版本从 N 推到 N+1，凭证同时记录 candidate_version=N、result_version=N+1；
+    随后任何版本漂移或凭证字段改动都必须判为无效。
+    """
+
+    from app.services.imports.stages.embed import run_embedding
+    from app.services.imports.stages.route import run_route
+    from app.services.questions.automatic_review import valid_system_decision
+    from app.tasks.import_pipeline.dispatcher import run_import_job
+
+    with sessions() as session:
+        seeded, job_id, candidates, _gateway = _confirmed_candidates(session, tmp_path, monkeypatch)
+        _seed_review_binding(session, session.get(ImportJob, job_id))
+        run_ai_review(
+            session, job_id,
+            reviewer=lambda request: _review_response(request, generated_answer="1", generated_solution="2"),
+        )
+        run_embedding(session, job_id, client_factory=_FakeEmbeddingClient)
+        assert run_import_job(session, job_id) is True
+        session.expire_all()
+        run_route(session, job_id)
+        session.expire_all()
+
+        job = session.get(ImportJob, job_id)
+        row = session.get(QuestionCandidate, candidates[0].id)
+        assert row.status is CandidateStatus.approved
+        approval = row.split_evidence["system_approval"]
+        # N→N+1：输入版本与批准结果版本严格相差 1，且当前版本等于结果版本。
+        assert type(approval["candidate_version"]) is int
+        assert approval["result_version"] == approval["candidate_version"] + 1
+        assert row.version == approval["result_version"]
+        assert approval["policy"] == REVIEW_POLICY
+        assert approval["published_question_id"] == row.split_evidence["published_question_id"]
+        assert valid_system_decision(row, job) is True
+
+        # 版本漂移：把结果版本改成不再等于输入版本 +1 即失效。
+        # 注意候选使用 version_id_col，flush 会自动升版，因此这里只在内存里改并直接判定。
+        tampered = dict(row.split_evidence)
+        tampered["system_approval"] = {**approval, "result_version": approval["result_version"] + 1}
+        row.split_evidence = tampered
+        assert valid_system_decision(row, job) is False
+
+        # 篡改内容摘要同样失效。
+        tampered["system_approval"] = {**approval, "content_hash": "0" * 64}
+        row.split_evidence = tampered
+        assert valid_system_decision(row, job) is False
+
+        # 篡改审核快照 hash（AI 结论已变）也失效。
+        tampered["system_approval"] = {**approval, "ai_review_hash": "0" * 64}
+        row.split_evidence = tampered
+        assert valid_system_decision(row, job) is False
+
+        # 篡改审核绑定/策略 hash 同样失效。
+        for key in ("review_binding_hash", "review_policy_hash"):
+            tampered["system_approval"] = {**approval, key: "0" * 64}
+            row.split_evidence = tampered
+            assert valid_system_decision(row, job) is False
+
+        # 凭证自称非 system 或 decision 非 approve 也不能冒充。
+        for key, value in (("actor_role", "user"), ("decision", "reject"), ("policy", "rules-v1")):
+            tampered["system_approval"] = {**approval, key: value}
+            row.split_evidence = tampered
+            assert valid_system_decision(row, job) is False
+
+        # 发布后凭证绑定的是批准结果版本；候选版本漂移即失效。
+        tampered["system_approval"] = approval
+        row.split_evidence = tampered
+        row.version = approval["result_version"] + 1
+        assert valid_system_decision(row, job) is False
+
+        # 复原后仍然有效，证明前面每次失效都来自被篡改的那一项。
+        row.version = approval["result_version"]
+        assert valid_system_decision(row, job) is True
+
+
 def test_passed_review_is_required_for_automatic_publish(sessions, tmp_path, monkeypatch):
     """真实向量化+路由后，无疑问题自动发布并保留来源；有疑问的题留人工。"""
 
@@ -641,6 +721,118 @@ def test_publish_requires_current_ai_review(sessions, tmp_path, monkeypatch):
         assert current_ai_review_passed(row, job) is False
         assert ai_review_problem(row, job) == "ai_review_stale"
         assert row.split_evidence["ai_review"]["status"] == "stale"
+
+
+def test_fill_clears_expected_missing_and_recomputes_hard_gate(sessions, tmp_path, monkeypatch):
+    """只有缺失码时补空成功：移除该码并重算硬门禁。"""
+
+    with sessions() as session:
+        seeded, job_id, candidates, _gateway = _confirmed_candidates(session, tmp_path, monkeypatch)
+        _seed_review_binding(session, session.get(ImportJob, job_id))
+        target = candidates[0]
+        # 生产形态：材料预期含解析但识别没产出，候选字段仍为空 → 可交审核裁决。
+        evidence = dict(target.split_evidence)
+        evidence["problems"] = ["solution_expected_missing"]
+        evidence["content_hash"] = content_hash_of(target)
+        target.split_evidence = evidence
+        target.hard_gate_failed = True
+        session.commit()
+
+        run_ai_review(
+            session, job_id,
+            reviewer=lambda request: _review_response(request, generated_answer="1", generated_solution="2"),
+        )
+        session.expire_all()
+        row = session.get(QuestionCandidate, target.id)
+        assert row.solution_text == "2", "允许补的缺失字段应被补上"
+        problems = row.split_evidence.get("problems") or []
+        assert "solution_expected_missing" not in problems, "补上后该缺失码必须移除"
+        assert row.hard_gate_failed is False, "缺失码是唯一问题时硬门禁应重算复位"
+
+
+def test_real_problem_is_never_cleared_by_fill(sessions, tmp_path, monkeypatch):
+    """真实结构问题（来源引用缺失）存在时不得补写，且该码必须保留。
+
+    非缺失码进入 `_blockers` 后结论为 needs_review，因此根本不会发生补写；
+    这里同时验证「不补写」与「真实问题保留、硬门禁不复位」两件事。
+    """
+
+    with sessions() as session:
+        seeded, job_id, candidates, _gateway = _confirmed_candidates(session, tmp_path, monkeypatch)
+        _seed_review_binding(session, session.get(ImportJob, job_id))
+        target = candidates[0]
+        evidence = dict(target.split_evidence)
+        evidence["problems"] = ["solution_expected_missing", "solution_source_ref_missing"]
+        evidence["content_hash"] = content_hash_of(target)
+        target.split_evidence = evidence
+        target.hard_gate_failed = True
+        session.commit()
+
+        run_ai_review(
+            session, job_id,
+            reviewer=lambda request: _review_response(request, generated_answer="1", generated_solution="2"),
+        )
+        session.expire_all()
+        row = session.get(QuestionCandidate, target.id)
+        assert row.solution_text in (None, ""), "仍有真实结构问题时不得补写"
+        problems = row.split_evidence.get("problems") or []
+        assert "solution_source_ref_missing" in problems, "真实结构问题不能因补解析被清除"
+        assert "solution_expected_missing" in problems, "未发生补写时缺失码也必须保留"
+        assert row.hard_gate_failed is True, "仍有真实结构问题，硬门禁不能复位"
+        assert row.split_evidence["ai_review"]["status"] == "needs_review"
+
+
+def test_expected_missing_without_fill_stays_blocking(sessions, tmp_path, monkeypatch):
+    """模型没补该字段时，expected_missing 必须保留并继续阻止通过。"""
+
+    with sessions() as session:
+        seeded, job_id, candidates, _gateway = _confirmed_candidates(session, tmp_path, monkeypatch)
+        _seed_review_binding(session, session.get(ImportJob, job_id))
+        target = candidates[0]
+        evidence = dict(target.split_evidence)
+        evidence["problems"] = ["solution_expected_missing"]
+        evidence["content_hash"] = content_hash_of(target)
+        target.split_evidence = evidence
+        session.commit()
+
+        # 模型返回 passed 但不给解析：不得通过，也不得清掉缺失码。
+        run_ai_review(
+            session, job_id,
+            reviewer=lambda request: _review_response(request, generated_answer="1", generated_solution=None),
+        )
+        session.expire_all()
+        row = session.get(QuestionCandidate, target.id)
+        assert row.solution_text in (None, "")
+        assert row.split_evidence["ai_review"]["status"] == "needs_review"
+        assert "solution_expected_missing" in (row.split_evidence.get("problems") or [])
+
+
+def test_expected_missing_with_nonempty_field_stays_blocking(sessions, tmp_path, monkeypatch):
+    """字段已非空却残留 expected_missing 时仍失败关闭，不被当成可补缺失。"""
+
+    with sessions() as session:
+        seeded, job_id, candidates, _gateway = _confirmed_candidates(session, tmp_path, monkeypatch)
+        _seed_review_binding(session, session.get(ImportJob, job_id))
+        target = candidates[0]
+        evidence = dict(target.split_evidence)
+        evidence["problems"] = ["answer_expected_missing"]
+        target.answer_text = "已识别到的原答案"
+        evidence["content_hash"] = content_hash_of(target)
+        target.split_evidence = evidence
+        target.hard_gate_failed = True
+        session.commit()
+
+        run_ai_review(
+            session, job_id,
+            reviewer=lambda request: _review_response(request, generated_answer="1", generated_solution="2"),
+        )
+        session.expire_all()
+        row = session.get(QuestionCandidate, target.id)
+        assert row.answer_text == "已识别到的原答案", "已有内容不得被覆盖"
+        assert row.split_evidence["ai_review"]["status"] == "needs_review"
+        assert "answer_expected_missing" in (row.split_evidence.get("problems") or []), (
+            "字段非空说明该缺失码与实际不符，必须保留并转人工"
+        )
 
 
 def test_repeat_run_does_not_consume_completed_review(sessions, tmp_path, monkeypatch):

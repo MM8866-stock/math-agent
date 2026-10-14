@@ -269,12 +269,14 @@ async def test_submission_freezes_new_version_and_dispatch_skips_pdf(
 
 @pytest.mark.asyncio
 async def test_options_only_need_vision_embedding_not_layout_or_cookie(monkeypatch):
-    """验证逐题模式只依赖视觉模型与嵌入绑定，不要求版面或 cookie 可用。"""
+    """验证逐题模式只依赖视觉模型、独立审核模型与嵌入绑定，不要求版面或 cookie 可用。"""
     from app.services.imports import recognition, embedding_snapshot
     from app.services.zjw import question_cookie
     async def resolve(_db, purpose, **_kwargs):
         if purpose == recognition.VISION_PURPOSE:
             return {"supports_images": True, "model_name": "mock-vision"}, None
+        if purpose == recognition.REVIEW_PURPOSE:
+            return {"supports_images": True, "model_name": "mock-review"}, None
         return None, "not configured"
     async def embedding(_db):
         return {"binding_id": "frozen"}
@@ -282,8 +284,26 @@ async def test_options_only_need_vision_embedding_not_layout_or_cookie(monkeypat
     monkeypatch.setattr(embedding_snapshot, "freeze_embedding_binding_snapshot", embedding)
     monkeypatch.setattr(question_cookie, "cookie_availability", lambda _: question_cookie.CookieAvailability(False, "absent"))
     options = (await recognition.describe_recognition_options(None, USER_ID))["zjw_question"]
-    assert options == {"pipeline_version": "zjw-question-llm-v1", "recognition_mode": "vision_llm",
-                       "available": True, "reason": None, "model_name": "mock-vision", "cookie_available": False}
+    # 新策略冻结字段与两个模型名是本次新增的投影；版面与 cookie 仍不参与可用性判定。
+    assert options == {
+        "pipeline_version": "zjw-question-llm-v1", "recognition_mode": "vision_llm",
+        "recognition_strategy": recognition.RECOGNITION_STRATEGY,
+        "review_policy": recognition.REVIEW_POLICY,
+        "review_mode": "automatic",
+        "available": True, "reason": None,
+        "model_name": "mock-vision", "review_model_name": "mock-review",
+        "cookie_available": False,
+    }
+    # 缺独立审核模型时逐题入口必须不可用，而不是回退视觉模型。
+    async def vision_only(_db, purpose, **_kwargs):
+        if purpose == recognition.VISION_PURPOSE:
+            return {"supports_images": True, "model_name": "mock-vision"}, None
+        return None, "not configured"
+    monkeypatch.setattr(recognition, "_resolve_binding", vision_only)
+    without_review = (await recognition.describe_recognition_options(None, USER_ID))["zjw_question"]
+    assert without_review["available"] is False
+    assert without_review["reason"] == "not configured"
+    assert without_review["review_model_name"] is None
 
 
 def test_annotated_materials_are_local_images(monkeypatch):
