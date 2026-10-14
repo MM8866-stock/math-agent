@@ -76,7 +76,13 @@ def run_embedding(
     *,
     client_factory=None,
 ) -> list[QuestionCandidate]:
-    """领取后按冻结绑定生成候选题向量。已经完成的尝试直接返回，不重复调用模型。"""
+    """审核完成后领取向量阶段；同一输入的审核和向量尝试均可幂等恢复。"""
+    from app.services.imports.ai_review import run_ai_review
+
+    # 审核可能补全答案或解析，必须在冻结向量输入之前完成。审核阶段自行用短事务
+    # 领取/保存；取消、重开或并发领取的 Superseded 不能降级为跳过审核继续向量化。
+    # 无新策略标记的历史任务由审核入口原样跳过，不改变其既有执行语义。
+    run_ai_review(db, job_id)
     try:
         claimed = _claim(db, job_id)
     except ImportStageError as error:

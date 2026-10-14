@@ -86,11 +86,20 @@ def dead_instances(directory: Path = DIRECTORY) -> list[str]:
     return dead
 
 
+def active_attempt_stage(job) -> str | None:
+    """AI 审核在向量化前独立领租约；恢复时不能误释放后续 embedding。"""
+    stage = job.current_stage.value if job.current_stage else None
+    review = (job.stage_states or {}).get('ai_review')
+    if stage == 'embedding' and isinstance(review, dict) and review.get('status') == 'running':
+        return 'ai_review'
+    return stage
+
+
 def release_attempt(job, owner: str, token: str) -> bool:
     """Caller holds row lock; compare identity and token again before changing JSON."""
     if job.status not in (ImportJobStatus.running, ImportJobStatus.queued) or job.cancel_requested or job.current_stage is None:
         return False
-    stage = job.current_stage.value
+    stage = active_attempt_stage(job)
     states = deepcopy(job.stage_states or {})
     state = states.get(stage) or {}
     if (state.get('status') != 'running' or not token or not owner
@@ -119,10 +128,10 @@ def recover_dead_leases(db, *, directory: Path = DIRECTORY, owner: str | None = 
         ImportJob.cancel_requested.is_(False),
         or_(*(ImportJob.stage_states[stage]['attempt_owner'].astext.in_(dead)
               for stage in ('preparing_pdf', 'mineru', 'splitting', 'embedding',
-                            'routing', 'locating_questions', 'extracting_questions'))),
+                            'routing', 'locating_questions', 'extracting_questions', 'ai_review'))),
     ).with_for_update(skip_locked=True).execution_options(populate_existing=True)).all()
     for job in jobs:
-        stage = job.current_stage.value if job.current_stage else None
+        stage = active_attempt_stage(job)
         state = (job.stage_states or {}).get(stage) or {}
         owner, token = state.get('attempt_owner'), state.get('attempt_token')
         if owner in dead and release_attempt(job, owner, token):

@@ -129,9 +129,14 @@ def reconcile_import_jobs(
 
 
 def _job_requires_dispatch(job: ImportJob, *, now: datetime) -> bool:
+    stage = job.current_stage.value if job.current_stage is not None else None
+    review = (job.stage_states or {}).get("ai_review")
+    if stage == "embedding" and isinstance(review, dict) and review.get("status") == "running":
+        # 先前的 recover_dead_leases 只会释放本机已证实死亡的 owner；超时、
+        # 无 owner 或异机 owner 都不是死亡证据，不反复派发同一次模型审核。
+        return bool(job.cancel_requested)
     if job.status is ImportJobStatus.queued:
         return True
-    stage = job.current_stage.value if job.current_stage is not None else None
     state = dict((job.stage_states or {}).get(stage) or {}) if stage else {}
     if state.get("status") != "running":
         return True

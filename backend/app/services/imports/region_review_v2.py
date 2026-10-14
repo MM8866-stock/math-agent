@@ -383,12 +383,17 @@ def reopen_regions(db, job, expected_revision: int, identity) -> dict:
         "questions": previous.get("questions") if isinstance(previous.get("questions"), dict) else {},
         "superseded_reason": "region_review_reopened",
     }
-    for name in ("embedding", "deduplicating", "routing"):
+    downstream = ["embedding", "deduplicating", "routing"]
+    if "ai_review" in (job.stage_inputs or {}):
+        downstream.insert(0, "ai_review")
+        _invalidate_ai_reviews_for_recrop(db, job)
+    for name in downstream:
         states[name] = {
             **dict(states.get(name) or {}),
             "status": "superseded",
             "applicable": False,
             "attempt_token": str(uuid.uuid4()),
+            "attempt_owner": None,
             "attempt_expires_at": None,
             "superseded_reason": "region_review_reopened",
         }
@@ -400,6 +405,38 @@ def reopen_regions(db, job, expected_revision: int, identity) -> dict:
     job.error_detail = None
     db.commit()
     return region_detail(db, job, identity)
+
+
+def _invalidate_ai_reviews_for_recrop(db, job) -> None:
+    """撤销裁剪材料上的 AI 结论，不把重裁错误标记成人工正文编辑。"""
+    from app.services.questions.source_review import is_active_candidate
+
+    candidates = db.scalars(
+        select(QuestionCandidate)
+        .where(QuestionCandidate.import_job_id == job.id)
+        .order_by(QuestionCandidate.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    ).all()
+    for candidate in candidates:
+        if not is_active_candidate(candidate):
+            continue
+        evidence = deepcopy(candidate.split_evidence or {})
+        review = evidence.get("ai_review")
+        if not isinstance(review, dict):
+            continue
+        review["status"] = "stale"
+        review["stale_reason"] = "region_review_reopened"
+        review["issues"] = [{
+            "code": "ai_review_recrop_required",
+            "message": "裁剪已重开，原 AI 审核结论失效，需按新材料重新审核",
+        }]
+        for key in ("human_approval", "system_approval", "published_question_id"):
+            evidence.pop(key, None)
+        candidate.split_evidence = evidence
+        candidate.reviewed_by = None
+        candidate.reviewed_at = None
+        candidate.embedding_status = "stale"
 
 
 def _reopen_question_review(job) -> None:
