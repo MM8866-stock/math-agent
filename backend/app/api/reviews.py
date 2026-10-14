@@ -33,6 +33,7 @@ from app.schemas.candidates import PaperApproval, RegenerateCandidate, Rejection
 from app.schemas.candidates import ReparseCandidate
 from app.services.questions.content_provenance import (
     candidate_content_provenance,
+    question_content_provenance,
     serialize_ai_review,
 )
 from app.services.questions.paper_review import approve_paper, list_papers, paper_candidates
@@ -789,6 +790,7 @@ def _question(question):
         "options_json": question.options_json,
         "answer_text": question.answer_text,
         "solution_text": question.solution_text,
+        "content_provenance": question_content_provenance(question),
         "quality_status": question.quality_status.value,
         "version": question.version,
     }
