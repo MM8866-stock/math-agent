@@ -487,4 +487,41 @@ describe('question library and detail', () => {
 
     expect(await screen.findByText('学科未填写')).toBeVisible()
   })
+
+  it('shows answer and solution provenance from the backend, and infers nothing when absent', async () => {
+    server.use(
+      http.get(`${BASE}/questions/:questionId`, () => HttpResponse.json({
+        ...question,
+        answer_text: 'A',
+        solution_text: '解析正文',
+        content_provenance: {
+          answer: { source: 'ai_generated', content_hash: 'a'.repeat(64), model_name: 'review-model' },
+          solution: { source: 'human', content_hash: 'b'.repeat(64) },
+        },
+      })),
+    )
+    const user = userEvent.setup()
+    render(<QuestionDetail questionId="q-1" />)
+
+    await user.click(await screen.findByRole('button', { name: /展开答案与解析|答案与解析/ }))
+    expect(await screen.findByText('AI 自动生成')).toBeVisible()
+    expect(screen.getByText('人工编辑')).toBeVisible()
+    expect(screen.queryByText('原文识别')).not.toBeInTheDocument()
+  })
+
+  it('does not fabricate provenance when the backend has no record', async () => {
+    server.use(
+      http.get(`${BASE}/questions/:questionId`, () => HttpResponse.json({
+        ...question, answer_text: 'A', solution_text: '解析正文', content_provenance: null,
+      })),
+    )
+    const user = userEvent.setup()
+    render(<QuestionDetail questionId="q-1" />)
+
+    await user.click(await screen.findByRole('button', { name: /展开答案与解析|答案与解析/ }))
+    expect(await screen.findByText('解析正文')).toBeVisible()
+    for (const label of ['原文识别', 'AI 自动生成', '人工编辑', '未保存修改']) {
+      expect(screen.queryByText(label)).not.toBeInTheDocument()
+    }
+  })
 })

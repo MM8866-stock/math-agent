@@ -306,3 +306,48 @@ it('retains manually edited content when recognition evidence arrives late and s
   expect(await screen.findByText('候选题已被其他操作更新')).toBeVisible()
   expect(field).toHaveValue('人工修订应保留')
 })
+
+it('keeps content provenance read-only: editing a draft never sends provenance in the PATCH', async () => {
+  // 来源由后端按内容哈希冻结；前端只展示，草稿修改不得把它写回内容补丁。
+  const provenance = {
+    answer: { source: 'ai_generated', content_hash: 'a'.repeat(64), model_name: 'review-model' },
+    solution: { source: 'original', content_hash: 'b'.repeat(64) },
+  }
+  let patch: Record<string, unknown> | null = null
+  server.use(
+    http.get(`${BASE}/question-candidates/:candidateId/review-context`, () => HttpResponse.json({
+      ...reviewContext,
+      candidate: { ...reviewContext.candidate, content_provenance: provenance },
+    })),
+    http.patch(`${BASE}/question-candidates/:candidateId`, async ({ request }) => {
+      patch = await request.json() as Record<string, unknown>
+      return HttpResponse.json({ ...reviewContext.candidate, content_provenance: provenance })
+    }),
+  )
+  const user = userEvent.setup()
+  render(<ReviewWorkbench />)
+
+  // 来源标签在「答案与解析」折叠区里，先展开再看。
+  await user.click(await screen.findByText('答案与解析'))
+  expect(await screen.findByText('AI 自动生成')).toBeVisible()
+  expect(screen.getByText('原文识别')).toBeVisible()
+
+  await user.click(screen.getByRole('button', { name: '编辑题目' }))
+  await user.click(screen.getByRole('button', { name: '展开答案与解析' }))
+  await user.click(screen.getByRole('button', { name: '编辑答案源码' }))
+  const answer = screen.getByRole('textbox', { name: '答案' })
+  await user.clear(answer)
+  await user.type(answer, '人工改写的答案')
+
+  // 草稿一改，旧 AI 标签必须让位给「未保存修改」，不能继续冒充 AI 生成。
+  expect(screen.queryByText('AI 自动生成')).not.toBeInTheDocument()
+  expect(screen.getAllByText('未保存修改').length).toBeGreaterThan(0)
+
+  await user.click(screen.getByRole('button', { name: '保存修改' }))
+  await waitFor(() => expect(patch).not.toBeNull())
+  const sent = patch as unknown as Record<string, unknown>
+  expect(sent).not.toHaveProperty('content_provenance')
+  expect(JSON.stringify(sent)).not.toContain('content_hash')
+  expect(JSON.stringify(sent)).not.toContain('ai_generated')
+  expect(sent.answer_text).toBe('人工改写的答案')
+})
