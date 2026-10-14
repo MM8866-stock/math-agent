@@ -173,6 +173,47 @@ def test_existing_answer_with_generated_replacement_needs_review():
     assert "ai_review_existing_answer" in _codes(decision)
 
 
+def test_existing_answer_but_null_generated_solution_must_go_human():
+    """已有答案、缺解析，模型却回传 generated_solution=null：不得通过。
+
+    这是真实模型烟测里出现的形态（10 项 checks 全 passed、source_solution=absent、
+    generated_solution=null）。逐字段补全义务要求必须补出非空解析，补不出就转人工，
+    不能因为「已有答案」就跳过缺失解析而仍宣称 passed。
+    """
+
+    request = _request(
+        answer_text="42", solution_text=None,
+        parts=(("stem", "question"), ("answer", "answer")),
+        answer_state="selected", solution_state="source_absent",
+    )
+    decision = evaluate_response(
+        _response(request, source_answer="present", generated_solution=None),
+        request, blockers=[],
+    )
+    assert decision.status == "needs_review", "缺解析却返回 null 不能算通过"
+    assert decision.additions == {}
+    assert "ai_review_missing_solution" in _codes(decision)
+    # 已有答案不产生任何覆盖企图，问题只落在缺失的解析字段上。
+    assert "ai_review_existing_answer" not in _codes(decision)
+
+
+def test_existing_answer_with_solution_generated_is_the_required_shape():
+    """同一场景下正确形态：generated_answer=null、generated_solution 非空且通过。"""
+
+    request = _request(
+        answer_text="42", solution_text=None,
+        parts=(("stem", "question"), ("answer", "answer")),
+        answer_state="selected", solution_state="source_absent",
+    )
+    decision = evaluate_response(
+        _response(request, source_answer="present", generated_answer=None,
+                  generated_solution="因为 6×7=42"),
+        request, blockers=[],
+    )
+    assert decision.status == "passed"
+    assert decision.additions == {"solution_text": "因为 6×7=42"}
+
+
 def test_blank_existing_answer_is_not_treated_as_present():
     """空白答案等于缺失，不能因非 None 就当成已有内容。"""
 
