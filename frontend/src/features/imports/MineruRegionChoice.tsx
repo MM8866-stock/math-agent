@@ -5,6 +5,8 @@
 import { useId } from 'react'
 import type { MineruRegionOptionDto } from '@/lib/api'
 
+export const BLOCK_FIELD_ASSEMBLY_VERSION = 'confirmed-block-fields-v2'
+
 export const MINERU_REGION_SELECTION = {
   recognition_mode: 'mineru_llm',
   pipeline_version: 'mineru-region-v1',
@@ -27,17 +29,18 @@ export function mineruRegionAvailable(option: MineruRegionOptionDto | null | und
   return option?.enabled === true && option.available === true && option.configured === true
     && option.pipeline_version === MINERU_REGION_SELECTION.pipeline_version
     && option.recognition_mode === (reuseFirst ? 'mineru_llm' : 'vision_llm')
-    && (!reuseFirst || option.reuse_policy === 'whole-mineru-reuse-v1')
+    && (!reuseFirst || (option.reuse_policy === 'whole-mineru-reuse-v1'
+      && option.reuse_extraction_version === BLOCK_FIELD_ASSEMBLY_VERSION))
     && option.review_policy === 'two-human-gates-v1'
 }
 
 function RouteDescription({ reuseFirst }: { reuseFirst: boolean }) {
   return <>
     <p className="text-xs text-slate-600">{reuseFirst
-      ? '整卷 MinerU → 裁剪人工确认 → 整卷结果复用与文本结构化 → 题目人工审核。'
+      ? '整卷 MinerU → 定位与裁剪人工确认 → 按块角色组装题目字段 → 题目人工审核。'
       : '整卷 MinerU → 裁剪确认 → 视觉精识别 → 题目审核。'}</p>
     <p className="text-xs text-amber-800">{reuseFirst
-      ? '双审核指两次人工审核，不能自动批准。无法可靠复用的题自动单题 MinerU 重解析一次，仍失败转人工；裁漏内容须退回裁剪。'
+      ? '复用已确认的块角色与原文，不再逐题调用文本或视觉 LLM。字段不确定时保留原文并标记待审，来源或裁剪有误须退回裁剪；不会自动批准或用 LLM 兜底。'
       : '有异常的题目仍进入人工审核，模型一致或复核完成不会自动批准或发布。'}</p>
   </>
 }

@@ -12,6 +12,7 @@ import {
   confirmImportRegions, getImportRegions, isRegionDetailV2, reopenImportRegions, saveImportRegions,
   type RegionDetailDto, type RegionDetailV2Dto, type RegionManifestV2Dto, type RegionPartRole,
 } from '@/lib/api'
+import { BLOCK_FIELD_ASSEMBLY_VERSION } from '../MineruRegionChoice'
 import type { CropNotice } from './CropReviewWorkspace'
 import { RegionEvidencePanel } from './RegionEvidencePanel'
 import { RegionManifestEditor } from './RegionManifestEditor'
@@ -36,6 +37,14 @@ const HISTORY_LIMIT = 50
 export function MineruRegionReview({ initialDetail }: { initialDetail: RegionDetailV2Dto }) {
   const [detail, setDetail] = useState(initialDetail)
   const reuseFirst = detail.reuse_policy === 'whole-mineru-reuse-v1'
+  const blockFields = reuseFirst && detail.reuse_extraction_version === BLOCK_FIELD_ASSEMBLY_VERSION
+  const confirmationNotice = !reuseFirst
+    ? '已确认裁剪，进入视觉精识别；识别完成后进入题目人工审核。'
+    : blockFields
+      ? '已确认裁剪，按有效块角色与原文组装题目字段，不调用逐题字段 LLM；完成后进入最终题目审核。'
+      : detail.reuse_extraction_version === 'confirmed-spans-v1'
+        ? '已确认裁剪，进入整卷结果复用与文本结构化；无法复用的题自动单题重解析一次，完成后进入第二次人工审核。'
+        : '已确认裁剪，将按任务已冻结的配置继续处理；完成后仍需题目人工审核。'
   const [draft, setDraft] = useState(() => v2DraftFromDetail(initialDetail))
   const [savedSnapshot, setSavedSnapshot] = useState(() => snapshot(v2DraftFromDetail(initialDetail)))
   const [history, setHistory] = useState<RegionManifestV2Dto[]>([])
@@ -304,7 +313,7 @@ export function MineruRegionReview({ initialDetail }: { initialDetail: RegionDet
         const next = await getImportRegions(detail.job_id)
         if (!isCurrent(ticket)) return
         applyDetail(next)
-        setNotice({ kind: 'success', text: result.dispatched ? (reuseFirst ? '已确认裁剪，进入整卷结果复用与文本结构化；无法复用的题自动单题重解析一次，完成后进入第二次人工审核。' : '已确认裁剪，进入视觉精识别；识别完成后进入题目人工审核。') : '该修订已经确认过，无需重复提交。' })
+        setNotice({ kind: 'success', text: result.dispatched ? confirmationNotice : '该修订已经确认过，无需重复提交。' })
       } catch (cause) {
         if (isCurrent(ticket)) setNotice({ kind: 'error', text: `确认已提交，详情刷新失败，页面保持只读。${regionReviewError(cause)}` })
       }
@@ -454,12 +463,12 @@ export function MineruRegionReview({ initialDetail }: { initialDetail: RegionDet
             <button type="button" disabled={operation !== null || commonBlockers.length > 0} onClick={() => setDialog('bulk')}
               className="rounded border border-emerald-600 px-3 py-2 text-sm text-emerald-800 disabled:opacity-40">一键确认全部裁剪</button>
             <button type="button" disabled={operation !== null || blockers.length > 0} onClick={() => void confirm()}
-              className="rounded bg-slate-950 px-4 py-2 text-sm text-white disabled:opacity-40">{reuseFirst ? '确认裁剪并开始整卷结果复用' : '确认裁剪并开始视觉精识别'}</button>
+              className="rounded bg-slate-950 px-4 py-2 text-sm text-white disabled:opacity-40">{blockFields ? '确认裁剪并组装题目字段' : reuseFirst ? '确认裁剪并开始整卷结果复用' : '确认裁剪并开始视觉精识别'}</button>
           </>}
       </div>
     </footer>
     <ConfirmDialog open={dialog !== null} title={dialog === 'reopen' ? '重开裁剪？' : dialog === 'bulk' ? '一键确认全部裁剪？' : '放弃未保存修改并刷新？'}
-      description={dialog === 'reopen' ? '重开会撤销旧的材料确认与识别租约并载入新修订；不会重跑 MinerU，也不会直接开始识别。已正式批准的任务需要在导入中心显式重新处理。' : dialog === 'bulk' ? `当前试卷共 ${detail.questions.length} 题。确认后接受本次全部非硬性警告，不要求逐页或逐题预览记录；服务端仍会校验实际素材并继续精识别。` : '会丢弃本地未保存的修改和警告说明，读取服务器最新修订。'}
+      description={dialog === 'reopen' ? '重开会撤销旧的材料确认与识别租约并载入新修订；不会重跑 MinerU，也不会直接开始识别。已正式批准的任务需要在导入中心显式重新处理。' : dialog === 'bulk' ? `当前试卷共 ${detail.questions.length} 题。确认后接受本次全部非硬性警告，不要求逐页或逐题预览记录；服务端仍会校验实际素材并按任务配置继续处理。` : '会丢弃本地未保存的修改和警告说明，读取服务器最新修订。'}
       confirmLabel={dialog === 'reopen' ? '确认重开裁剪' : dialog === 'bulk' ? '确认全部裁剪' : '放弃修改并刷新'} busy={operation !== null}
       onCancel={() => setDialog(null)} onConfirm={dialog === 'reopen' ? reopen : dialog === 'bulk' ? async () => { setDialog(null); await confirm('bulk') } : refresh} />
   </main>

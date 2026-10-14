@@ -221,6 +221,8 @@ export interface RegionDetailDto {
   confirmed_revision: number | null
   recognition_mode: string | null
   reuse_policy?: 'whole-mineru-reuse-v1' | null
+  /** 已冻结的复用提取版本；旧任务不能按当前默认版本解释。 */
+  reuse_extraction_version?: string | null
   status: string
   /** 区域来源：vision_labels / text_labels / text_anchor_rules / text_llm_blocks / vision_llm / injected_locator。 */
   route: string | null
@@ -477,6 +479,7 @@ export interface MineruRegionOptionDto {
   pipeline_version: 'mineru-region-v1'
   recognition_mode: 'vision_llm' | 'mineru_llm'
   reuse_policy?: 'whole-mineru-reuse-v1'
+  reuse_extraction_version?: string | null
   review_policy: 'two-human-gates-v1'
   enabled: boolean
   configured: boolean

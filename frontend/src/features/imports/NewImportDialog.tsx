@@ -102,7 +102,7 @@ function NewImportDialogContent({
   const fileError = localError ?? pdfFileIssue(file, uploadLimits)
   const zjwOption = recognitionOptions?.zjw_question
   const useZjwQuestion = mode === 'zjw' && zjwOption !== undefined
-  // 旧定位流程已退役：组卷网逐题之外，新建只走当前整卷 MinerU；PDF 复用文本结构化，组卷网整卷保持视觉识别。
+  // 旧定位流程已退役：新 PDF 按已确认块角色程序组装字段，组卷网整卷保持视觉识别。
   const regionOption = mode === 'pdf' ? recognitionOptions?.mineru_region : recognitionOptions?.zjw_mineru_region ?? recognitionOptions?.mineru_region
   const modeReady = useZjwQuestion
     ? zjwOption.available && (sourceEdition === 'student' || zjwOption.cookie_available)

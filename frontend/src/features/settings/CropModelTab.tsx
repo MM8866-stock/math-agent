@@ -55,10 +55,10 @@ const COPIES: Record<RegionPurpose, ChatBindingCopy> = {
   question_extract_text: {
     noun: '逐题文本识别模型',
     heading: '逐题文本识别模型配置',
-    description: '配置按文本逐题识别题目的模型；「MinerU + LLM」识别路径使用它。',
+    description: '供历史文本结构化等仍使用逐题文本识别的流程使用；新 PDF 按已确认块角色程序组装字段，不需要此模型。',
     empty: '尚未添加逐题文本识别模型配置',
     modelField: '逐题文本识别模型',
-    activateImpact: '启用后立即对后续导入任务生效；当前生效版本会转为已停用历史配置。',
+    activateImpact: '启用后用于后续需要文本识别的任务；不改变已冻结任务或新 PDF 的程序字段组装。当前生效版本会转为已停用历史配置。',
     deactivateImpact: '停用后逐题文本识别会退回使用切题模型（若已启用）；配置与历史记录保留，随时可恢复。',
     deleteImpact: '该配置正在使用中；删除后逐题文本识别将退回使用切题模型（若已启用），配置版本与历史记录会被删除，无法恢复。',
   },

@@ -173,6 +173,9 @@ describe('新建导入的定位流程（旧协议已退役）', () => {
     { case: '后端判定不可用', patch: { available: false } },
     { case: '配置未就绪', patch: { configured: false } },
     { case: '缺少复用策略字段', patch: { reuse_policy: undefined } },
+    { case: '缺少组装版本', patch: { reuse_extraction_version: undefined } },
+    { case: '未知组装版本', patch: { reuse_extraction_version: 'unknown' } },
+    { case: '历史文本结构化不能冒充新入口', patch: { reuse_extraction_version: 'confirmed-spans-v1' } },
     { case: '审核策略不合规', patch: { review_policy: 'auto' } },
     { case: '识别模式与 PDF 复用不匹配', patch: { recognition_mode: 'vision_llm' } },
     { case: '缺整卷流程字段', patch: { pipeline_version: undefined } },
@@ -248,10 +251,11 @@ describe('新建导入的定位流程（旧协议已退役）', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: '开始导入' })).toBeEnabled())
   })
 
-  it('PDF 复用路线只依赖文本绑定：旧视觉路径不可用不影响 v4 默认，人工审核与复用说明仍在', async () => {
-    // 旧逐题视觉/ MinerU 选择入口已退役，视觉模型不可用不应阻止 PDF 走当前整卷 MinerU v4。
+  it('新 PDF 不依赖逐题文本或视觉绑定，程序组装与最终人工审核说明准确', async () => {
+    // modes 是历史逐题路径的可用性；新 PDF 只依据独立的新流程配置。
     serveOptions({}, {
-      modes: options.modes.map((item) => item.value === 'vision_llm' ? { ...item, available: false, reason: '视觉模型未就绪' } : item),
+      modes: options.modes.map((item) => ({ ...item, available: false, reason: '逐题识别模型未配置', model_name: null })),
+      default_mode: null,
     })
     const payloads: string[] = []
     server.use(http.post(`${BASE}/imports/file`, async ({ request }) => {
@@ -267,8 +271,10 @@ describe('新建导入的定位流程（旧协议已退役）', () => {
     expect(screen.queryByRole('radio', { name: /新版整卷 MinerU 双审核/ })).not.toBeInTheDocument()
     expect(screen.queryByText('逐题识别路径')).not.toBeInTheDocument()
     expect(screen.getByText('必须人工审核')).toBeVisible()
-    expect(screen.getByText(/整卷结果复用与文本结构化/)).toBeVisible()
-    expect(screen.getByText(/无法可靠复用的题自动单题 MinerU 重解析一次/)).toBeVisible()
+    expect(screen.getByText(/按块角色组装题目字段/)).toBeVisible()
+    expect(screen.getByText(/不再逐题调用文本或视觉 LLM/)).toBeVisible()
+    expect(screen.getByText(/不会自动批准或用 LLM 兜底/)).toBeVisible()
+    expect(screen.queryByText(/自动单题 MinerU 重解析/)).not.toBeInTheDocument()
     expect(screen.queryByText(/新建导入可选择人工或规则自动审核/)).not.toBeInTheDocument()
     expect(screen.queryByText(/规则自动审核/)).not.toBeInTheDocument()
 

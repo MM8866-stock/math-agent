@@ -16,11 +16,12 @@ export const pdfUploadLimits = {
 }
 
 // 2026-10-13 起旧定位执行退役：缺省夹具按“当前 MinerU v4 可用”返回，
-// PDF 复用文本结构化（mineru_llm），组卷网整卷保持视觉识别（vision_llm）。
+// PDF 按块角色程序组装（mineru_llm），组卷网整卷保持视觉识别（vision_llm）。
 export const mineruRegionOption = {
   pipeline_version: 'mineru-region-v1',
   recognition_mode: 'mineru_llm',
   reuse_policy: 'whole-mineru-reuse-v1',
+  reuse_extraction_version: 'confirmed-block-fields-v2',
   review_policy: 'two-human-gates-v1',
   enabled: true,
   configured: true,

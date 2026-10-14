@@ -517,11 +517,16 @@ describe('第一次人工裁剪审核', () => {
   })
 })
 
-it('新复用策略仍须人工裁剪确认，确认后不再提示视觉精识别', async () => {
-  const calls = serve(regionV2Detail({ reuse_policy: 'whole-mineru-reuse-v1', recognition_mode: 'mineru_llm' }))
+it.each([
+  { version: 'confirmed-block-fields-v2', button: '确认裁剪并组装题目字段', notice: /按有效块角色与原文组装题目字段，不调用逐题字段 LLM/ },
+  { version: 'confirmed-spans-v1', button: '确认裁剪并开始整卷结果复用', notice: /进入整卷结果复用与文本结构化；无法复用的题自动单题重解析一次/ },
+])('复用任务 $version 按冻结版本展示确认操作，仍须裁剪确认', async ({ version, button, notice }) => {
+  const calls = serve(regionV2Detail({
+    reuse_policy: 'whole-mineru-reuse-v1', reuse_extraction_version: version, recognition_mode: 'mineru_llm',
+  }))
   const user = userEvent.setup()
   render(<CropReviewJob jobId="v2-job" />)
-  const confirm = await screen.findByRole('button', { name: '确认裁剪并开始整卷结果复用' })
+  const confirm = await screen.findByRole('button', { name: button })
   expect(confirm).toBeDisabled()
   await viewMaterial()
   await reviewPage(user, 1)
@@ -529,6 +534,7 @@ it('新复用策略仍须人工裁剪确认，确认后不再提示视觉精识�
   expect(confirm).toBeEnabled()
   await user.click(confirm)
   await waitFor(() => expect(calls.confirms).toHaveLength(1))
-  expect(await screen.findByText(/已确认裁剪，进入整卷结果复用与文本结构化/)).toBeInTheDocument()
+  expect(await screen.findByText(notice)).toBeInTheDocument()
   expect(screen.queryByText(/按任务审核方式/)).not.toBeInTheDocument()
+  expect(screen.queryByText(/已确认裁剪，进入视觉精识别/)).not.toBeInTheDocument()
 })
