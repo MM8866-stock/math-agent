@@ -60,7 +60,7 @@ describe('QuestionLibraryCard', () => {
     expect(screen.getByRole('button', { name: '复制题目 1 题干' })).toBeInTheDocument()
   })
 
-  it('shows each source paper with its own provider label', () => {
+  it('shows source paper titles without any provider channel label', () => {
     renderRow({
       paper_count: 2,
       sources: [
@@ -70,9 +70,20 @@ describe('QuestionLibraryCard', () => {
     })
 
     expect(screen.getByText('2026年徐汇期末')).toBeInTheDocument()
-    expect(screen.getByText('组卷网')).toBeInTheDocument()
-    expect(screen.getByText('常用逻辑用语讲义')).toBeInTheDocument()
-    expect(screen.getByText('PDF 上传')).toBeInTheDocument()
+    // 多来源仍可展开。
+    expect(screen.getByText(/另有 1 个来源/)).toBeInTheDocument()
+    // 渠道标签不再显示。
+    expect(screen.queryByText('组卷网')).not.toBeInTheDocument()
+    expect(screen.queryByText('PDF 上传')).not.toBeInTheDocument()
+  })
+
+  it('renders the full source paper title without clamping', () => {
+    const longTitle = `2026年上海市徐汇区高三数学期末质量抽查试卷${'（含详细解析版）'.repeat(12)}`
+    renderRow({ sources: [{ paper_id: 'paper-1', paper_title: longTitle, source_provider: 'zjw' }] })
+
+    const source = screen.getByText(longTitle)
+    expect(source.className).not.toMatch(/line-clamp|truncate/)
+    expect(source.className).toMatch(/break-words|overflow-wrap|anywhere/)
   })
 
   it('falls back to a readable label when the question has no source paper', () => {

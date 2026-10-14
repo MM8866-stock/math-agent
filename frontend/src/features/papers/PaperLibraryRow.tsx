@@ -5,7 +5,7 @@ import Link from 'next/link'
 import type { PaperDto } from '@/lib/api'
 import { toPaperView } from '@/lib/view-models/papers'
 
-export const PAPER_LIST_COLUMNS = 'lg:grid-cols-[minmax(0,2fr)_minmax(0,1.6fr)_5rem_9rem_4rem]'
+export const PAPER_LIST_COLUMNS = 'lg:grid-cols-[minmax(0,1fr)_6rem_5rem_9rem_4rem]'
 
 interface PaperLibraryRowProps {
   paper: PaperDto
@@ -40,7 +40,6 @@ export function PaperLibraryRow({ paper, selecting, selected, disabled, onToggle
       <div className="min-w-0 text-xs sm:col-span-2 lg:col-span-1">
         <span className="mb-1 mr-2 inline-block text-slate-500 lg:hidden">来源</span>
         <span className="inline-flex rounded-md bg-slate-100 px-2 py-0.5 font-medium text-slate-700">{view.sourceProviderLabel}</span>
-        <p title={view.sourceDetail} className="mt-1 line-clamp-2 break-words leading-5 text-slate-500 [overflow-wrap:anywhere]">{view.sourceDetail}</p>
       </div>
       <p className="text-xs leading-6 text-slate-700">
         <span className="mr-2 text-slate-500 lg:hidden">题数</span>{view.questionCountLabel}

@@ -58,14 +58,36 @@ function pageOf(items: unknown[], total = items.length, page = 1): Record<string
   return { items, total, page, page_size: 20 }
 }
 
-/** 按选项值选择排序，避免依赖选项文案。 */
-async function selectSort(user: ReturnType<typeof userEvent.setup>, value: string) {
-  await user.selectOptions(sortSelect(), value)
+/**
+ * 等待列表真正就绪：region 现在始终渲染，必须等 aria-busy 落地后才能交互或断言行内容。
+ */
+async function waitForListReady(name: '试卷列表' | '题目列表' = '试卷列表') {
+  const list = await screen.findByRole('region', { name })
+  await waitFor(() => expect(list).toHaveAttribute('aria-busy', 'false'))
+  return list
 }
 
-/** 找到排序下拉框；两库的排序控件都以「排序」为可访问名。 */
-function sortSelect() {
-  return screen.getByRole('combobox', { name: /排序/ })
+/** 排序改为字段按钮：桌面列头与小屏列表顶端渲染同名按钮。 */
+function sortFieldButton(label: '名称' | '入库时间') {
+  return screen.getByRole('button', { name: new RegExp(label) })
+}
+
+/** 点击字段按钮触发排序。 */
+async function clickSortField(user: ReturnType<typeof userEvent.setup>, label: '名称' | '入库时间') {
+  await user.click(sortFieldButton(label))
+}
+
+/** 读取字段按钮的可访问名，其中同时承载当前方向与下一方向。 */
+function sortState(label: '名称' | '入库时间') {
+  const name = sortFieldButton(label).getAttribute('aria-label') || ''
+  const current = /当前升序/.test(name) ? 'asc' : /当前降序/.test(name) ? 'desc' : 'none'
+  const next = /点击按升序排序/.test(name) ? 'asc' : /点击按降序排序/.test(name) ? 'desc' : null
+  return { current, next }
+}
+
+/** 当前方向；字段未激活时返回 none。 */
+function sortDirection(label: '名称' | '入库时间') {
+  return sortState(label).current
 }
 
 beforeEach(() => {
@@ -98,7 +120,7 @@ describe('question library listing', () => {
   it('renders one compact row with number, type, quality, citations and Shanghai entry time', async () => {
     render(<QuestionLibrary />)
 
-    const list = await screen.findByRole('region', { name: '题目列表' })
+    const list = await waitForListReady('题目列表')
     expect(within(list).getByText('已知集合 A…')).toBeVisible()
     expect(list).toHaveTextContent('10231')
     expect(list).toHaveTextContent('选择题')
@@ -116,19 +138,42 @@ describe('question library listing', () => {
     )
     const { container } = render(<QuestionLibrary />)
 
-    const list = await screen.findByRole('region', { name: '题目列表' })
+    const list = await waitForListReady('题目列表')
     expect(list.querySelector('.katex')).not.toBeNull()
     expect(container.querySelector('annotation')?.textContent).toBe('x^2+1')
   })
 
-  it('lists every source paper with its own provider for a shared question', async () => {
+  it('lists every source paper title without any provider channel label', async () => {
     render(<QuestionLibrary />)
 
-    const list = await screen.findByRole('region', { name: '题目列表' })
+    const list = await waitForListReady('题目列表')
     expect(list).toHaveTextContent('2026年徐汇期末')
-    expect(list).toHaveTextContent('常用逻辑用语讲义')
-    expect(list).toHaveTextContent('组卷网')
-    expect(list).toHaveTextContent('PDF 上传')
+    // 多来源仍可展开查看其余来源。
+    const more = within(list).getByText(/另有 1 个来源/)
+    expect(more).toBeVisible()
+    // 题目来源不再显示渠道标签。
+    expect(list).not.toHaveTextContent('组卷网')
+    expect(list).not.toHaveTextContent('PDF 上传')
+  })
+
+  it('shows the full source paper title without clamping or truncation', async () => {
+    const longPaperTitle = `2026年上海市徐汇区高三数学期末质量抽查试卷${'（含详细解析版）'.repeat(12)}`
+    server.use(
+      http.get(`${BASE}/questions`, () =>
+        HttpResponse.json(pageOf([{
+          ...question,
+          sources: [{ paper_id: 'paper-1', paper_title: longPaperTitle, source_provider: 'zjw' }],
+        }])),
+      ),
+    )
+    render(<QuestionLibrary />)
+
+    const list = await waitForListReady('题目列表')
+    // 完整试卷名必须出现在文本中，且不能带截断样式。
+    const source = within(list).getByText(longPaperTitle)
+    expect(source).toBeVisible()
+    expect(source.className).not.toMatch(/line-clamp|truncate/)
+    expect(source.className).toMatch(/break-words|overflow-wrap|anywhere/)
   })
 
   it('falls back visibly when a question has no source paper', async () => {
@@ -139,7 +184,7 @@ describe('question library listing', () => {
     )
     render(<QuestionLibrary />)
 
-    const list = await screen.findByRole('region', { name: '题目列表' })
+    const list = await waitForListReady('题目列表')
     expect(list).toHaveTextContent(/—|无来源/)
     expect(list.textContent).not.toMatch(/undefined|null/)
   })
@@ -152,7 +197,7 @@ describe('question library listing', () => {
     )
     render(<QuestionLibrary />)
 
-    const list = await screen.findByRole('region', { name: '题目列表' })
+    const list = await waitForListReady('题目列表')
     expect(list).toHaveTextContent('—')
   })
 
@@ -160,39 +205,63 @@ describe('question library listing', () => {
     const requests = trackListRequests(() => pageOf([question]))
     render(<QuestionLibrary />)
 
-    await screen.findByRole('region', { name: '题目列表' })
+    await waitForListReady('题目列表')
     expect(requests[0].get('sort_by')).toBe('created_at')
     expect(requests[0].get('sort_order')).toBe('desc')
     expect(requests[0].get('page')).toBe('1')
   })
 
-  it('explains that the name sort uses the stem text', async () => {
+  it('exposes the current and next direction of both sort fields accessibly', async () => {
+    trackListRequests(() => pageOf([question]))
     render(<QuestionLibrary />)
-    await screen.findByRole('region', { name: '题目列表' })
+    await waitForListReady('题目列表')
 
-    // 名称排序对应后端的 stem_text，界面上必须说明，避免被理解成题号或编号。
-    expect(screen.getByText(/名称按题干文本排序/)).toBeVisible()
+    expect(sortDirection('入库时间')).toBe('desc')
+    expect(sortState('入库时间').next).toBe('asc')
+    expect(sortState('名称').current).toBe('none')
+    expect(sortState('名称').next).toBe('asc')
   })
 
-  it('maps the four sort options to the fixed sort_by/sort_order contract', async () => {
+  it('switches field with the documented default direction and toggles on repeat clicks', async () => {
     const requests = trackListRequests(() => pageOf([question]))
     const user = userEvent.setup()
     render(<QuestionLibrary />)
-    await screen.findByRole('region', { name: '题目列表' })
+    await waitForListReady('题目列表')
 
-    const select = sortSelect()
-    expect(within(select).getAllByRole('option')).toHaveLength(4)
+    await clickSortField(user, '名称')
+    await waitFor(() => expect(requests[requests.length - 1].get('sort_by')).toBe('name'))
+    expect(requests[requests.length - 1].get('sort_order')).toBe('asc')
+    expect(requests[requests.length - 1].get('page')).toBe('1')
+    expect(sortDirection('名称')).toBe('asc')
 
-    const combos = new Set<string>()
-    for (const option of within(select).getAllByRole('option')) {
-      const before = requests.length
-      await user.selectOptions(select, option)
-      await waitFor(() => expect(requests.length).toBeGreaterThan(before))
-      const params = requests[requests.length - 1]
-      combos.add(`${params.get('sort_by')}:${params.get('sort_order')}`)
-      expect(params.get('page')).toBe('1')
-    }
-    expect(combos).toEqual(new Set(['created_at:desc', 'created_at:asc', 'name:asc', 'name:desc']))
+    await clickSortField(user, '名称')
+    await waitFor(() => expect(requests[requests.length - 1].get('sort_order')).toBe('desc'))
+    expect(sortDirection('名称')).toBe('desc')
+
+    await clickSortField(user, '入库时间')
+    await waitFor(() => expect(requests[requests.length - 1].get('sort_by')).toBe('created_at'))
+    expect(requests[requests.length - 1].get('sort_order')).toBe('desc')
+    expect(requests[requests.length - 1].get('page')).toBe('1')
+
+    await clickSortField(user, '入库时间')
+    await waitFor(() => expect(requests[requests.length - 1].get('sort_order')).toBe('asc'))
+  })
+
+  it('activates sorting from the keyboard with Enter and Space', async () => {
+    const requests = trackListRequests(() => pageOf([question]))
+    const user = userEvent.setup()
+    render(<QuestionLibrary />)
+    await waitForListReady('题目列表')
+
+    sortFieldButton('名称').focus()
+    await user.keyboard('{Enter}')
+    await waitFor(() => expect(requests[requests.length - 1].get('sort_by')).toBe('name'))
+    expect(requests[requests.length - 1].get('sort_order')).toBe('asc')
+
+    sortFieldButton('入库时间').focus()
+    await user.keyboard(' ')
+    await waitFor(() => expect(requests[requests.length - 1].get('sort_by')).toBe('created_at'))
+    expect(requests[requests.length - 1].get('sort_order')).toBe('desc')
   })
 
   it('keeps the applied type and quality filters when paging', async () => {
@@ -202,7 +271,7 @@ describe('question library listing', () => {
     })
     const user = userEvent.setup()
     render(<QuestionLibrary />)
-    await screen.findByRole('region', { name: '题目列表' })
+    await waitForListReady('题目列表')
 
     await user.selectOptions(screen.getByLabelText('题型'), 'fill_blank')
     await user.selectOptions(screen.getByLabelText('状态'), 'provisional')
@@ -222,10 +291,10 @@ describe('question library listing', () => {
     const requests = trackListRequests(() => pageOf([question]))
     const user = userEvent.setup()
     render(<QuestionLibrary />)
-    await screen.findByRole('region', { name: '题目列表' })
+    await waitForListReady('题目列表')
 
     await user.type(screen.getByLabelText('题干或题目编号'), '尚未提交')
-    await selectSort(user, 'name:asc')
+    await clickSortField(user, '名称')
 
     await waitFor(() => expect(requests[requests.length - 1].get('sort_by')).toBe('name'))
     expect(requests[requests.length - 1].get('q')).toBeNull()
@@ -280,9 +349,9 @@ describe('question library listing', () => {
       : pageOf([question])))
     const user = userEvent.setup()
     render(<QuestionLibrary />)
-    await screen.findByRole('region', { name: '题目列表' })
+    await waitForListReady('题目列表')
 
-    await selectSort(user, 'name:asc')
+    await clickSortField(user, '名称')
     await waitFor(() => expect(requests[requests.length - 1].get('sort_by')).toBe('name'))
 
     fail = true
@@ -312,9 +381,10 @@ describe('question library listing', () => {
     await waitFor(() => expect(requests).toHaveLength(1))
 
     expect(screen.getByRole('button', { name: /搜索/ })).toBeDisabled()
-    expect(sortSelect()).toBeDisabled()
+    expect(sortFieldButton('入库时间')).toBeDisabled()
+    expect(sortFieldButton('名称')).toBeDisabled()
     expect(screen.getByLabelText('题干或题目编号')).toBeDisabled()
-    await user.click(sortSelect())
+    await user.click(sortFieldButton('名称'))
     await user.click(screen.getByRole('button', { name: /搜索/ }))
     expect(requests).toHaveLength(1)
 
@@ -328,7 +398,7 @@ describe('question library and detail', () => {
   it('does not use the business number as the row title', async () => {
     render(<QuestionLibrary />)
 
-    const list = await screen.findByRole('region', { name: '题目列表' })
+    const list = await waitForListReady('题目列表')
     expect(within(list).getByText('已知集合 A…')).toBeVisible()
     expect(within(list).queryByRole('heading', { name: '#10231' })).not.toBeInTheDocument()
   })

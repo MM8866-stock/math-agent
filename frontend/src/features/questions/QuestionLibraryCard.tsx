@@ -145,9 +145,6 @@ export function QuestionLibraryCard({ question, selecting, selected, disabled, o
 
 function SourceSummary({ source }: { source: QuestionSourceView }) {
   return (
-    <div className="min-w-0">
-      <span className="inline-flex rounded-md bg-slate-100 px-1.5 py-0.5 font-medium text-slate-700">{source.providerLabel}</span>
-      <p title={source.paperTitle} className="mt-1 line-clamp-2 break-words leading-5 text-slate-600 [overflow-wrap:anywhere]">{source.paperTitle}</p>
-    </div>
+    <p className="min-w-0 break-words leading-5 text-slate-600 [overflow-wrap:anywhere]">{source.paperTitle}</p>
   )
 }

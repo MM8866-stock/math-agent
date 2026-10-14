@@ -18,7 +18,7 @@ const papers: PaperDto[] = [
   },
   {
     id: 'paper-2', paper_title: longTitle, source_provider: 'local_upload',
-    source_title: null, original_filename: 'source-file-with-a-very-long-name-that-must-wrap.pdf',
+    source_title: '组卷网抓取页面标题', original_filename: '8f14e45f-ceea-467a-9c1e-1b7c3a5d9e02.pdf',
     subject: null, stage: null, grade: null, semester: null,
     exam_year: null, region: null, exam_type: null, source_citation: null,
     question_count: 0, current_result_job_id: 'job-2', version: 1,
@@ -88,6 +88,14 @@ async function mockLibraries(context: BrowserContext): Promise<Recorded> {
   return recorded
 }
 
+/** 等待列表就绪：region 现在始终渲染，必须等 aria-busy 落地后再断言或交互。 */
+async function expectListReady(page: Page, name: '试卷列表' | '题目列表') {
+  const list = page.getByRole('region', { name })
+  await expect(list).toBeVisible()
+  await expect(list).toHaveAttribute('aria-busy', 'false')
+  return list
+}
+
 /** 断言页面没有横向溢出，且关键文本块允许换行。 */
 async function expectNoHorizontalOverflow(page: Page) {
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true)
@@ -98,29 +106,38 @@ test.describe('library detailed listing', () => {
     const recorded = await mockLibraries(context)
     await page.goto('/papers')
 
-    const list = page.getByRole('region', { name: '试卷列表' })
+    const list = await expectListReady(page, '试卷列表')
     await expect(list.getByRole('heading', { name: '2026年徐汇期末' })).toBeVisible()
-    // 详细字段：来源、原文件名/来源标题、考试元数据、题数、上海入库时间。
+    // 详细字段：来源渠道、考试元数据、题数、上海入库时间。
     await expect(list).toContainText('组卷网')
-    await expect(list).toContainText('组卷网页面标题')
     await expect(list).toContainText('2026年')
     await expect(list).toContainText('20 道题')
     await expect(list).toContainText('2026-07-12 08:00')
+    // 文件名与来源标题都不再显示。
+    await expect(list).not.toContainText('组卷网页面标题')
+    await expect(list).not.toContainText('8f14e45f-ceea-467a-9c1e-1b7c3a5d9e02')
+    // 页面上不再出现时区说明。
+    await expect(page.locator('body')).not.toContainText('Asia/Shanghai')
+    await expect(page.locator('body')).not.toContainText('结束日期包含当天')
 
     expect(recorded.papers[0].get('sort_by')).toBe('created_at')
     expect(recorded.papers[0].get('sort_order')).toBe('desc')
 
-    const sort = page.getByRole('combobox', { name: /排序/ })
-    for (const [value, sortBy, order] of [
-      ['created_at:asc', 'created_at', 'asc'],
-      ['name:asc', 'name', 'asc'],
-      ['name:desc', 'name', 'desc'],
-    ] as const) {
-      await sort.selectOption(value)
-      await expect.poll(() => recorded.papers[recorded.papers.length - 1].get('sort_by')).toBe(sortBy)
-      expect(recorded.papers[recorded.papers.length - 1].get('sort_order')).toBe(order)
-      expect(recorded.papers[recorded.papers.length - 1].get('page')).toBe('1')
-    }
+    // 字段按钮：入库时间默认降序，点击翻转；名称默认升序，点击再翻转。
+    const lastPaper = () => recorded.papers[recorded.papers.length - 1]
+    await page.getByRole('button', { name: /^入库时间/ }).click()
+    await expect.poll(() => lastPaper().get('sort_order')).toBe('asc')
+    expect(lastPaper().get('sort_by')).toBe('created_at')
+    expect(lastPaper().get('page')).toBe('1')
+
+    await page.getByRole('button', { name: /^名称/ }).click()
+    await expect.poll(() => lastPaper().get('sort_by')).toBe('name')
+    expect(lastPaper().get('sort_order')).toBe('asc')
+    expect(lastPaper().get('page')).toBe('1')
+
+    await page.getByRole('button', { name: /^名称/ }).click()
+    await expect.poll(() => lastPaper().get('sort_order')).toBe('desc')
+    expect(lastPaper().get('sort_by')).toBe('name')
 
     await page.getByLabel('搜索试卷').fill('徐汇')
     await page.getByRole('combobox', { name: /来源/ }).selectOption('local_upload')
@@ -140,7 +157,8 @@ test.describe('library detailed listing', () => {
   test('paper library rejects a reversed day range without issuing a request', async ({ context, page }) => {
     const recorded = await mockLibraries(context)
     await page.goto('/papers')
-    await expect(page.getByRole('region', { name: '试卷列表' })).toBeVisible()
+    // 先等首次加载完成，否则「未新增请求」的计数基线会被在途请求污染。
+    await expectListReady(page, '试卷列表')
     const before = recorded.papers.length
 
     await page.getByLabel('入库开始日期').fill('2026-10-05')
@@ -155,9 +173,9 @@ test.describe('library detailed listing', () => {
   test('paper library clears filters immediately and keeps the applied sort', async ({ context, page }) => {
     const recorded = await mockLibraries(context)
     await page.goto('/papers')
-    await expect(page.getByRole('region', { name: '试卷列表' })).toBeVisible()
+    await expectListReady(page, '试卷列表')
 
-    await page.getByRole('combobox', { name: /排序/ }).selectOption('name:asc')
+    await page.getByRole('button', { name: /^名称/ }).click()
     await expect.poll(() => recorded.papers[recorded.papers.length - 1].get('sort_by')).toBe('name')
     await page.getByLabel('搜索试卷').fill('徐汇')
     await page.getByRole('button', { name: '搜索' }).click()
@@ -175,26 +193,28 @@ test.describe('library detailed listing', () => {
     const recorded = await mockLibraries(context)
     await page.goto('/questions')
 
-    const list = page.getByRole('region', { name: '题目列表' })
+    const list = await expectListReady(page, '题目列表')
     await expect(list).toContainText('10231')
     await expect(list).toContainText('选择题')
     await expect(list).toContainText('已入库')
     await expect(list).toContainText('2 张试卷引用')
     await expect(list).toContainText('2026-07-12 08:00')
-    // 同题多卷：每个来源带自己的 provider。
+    // 同题多卷：只显示完整试卷名，不再显示渠道标签。
     await expect(list).toContainText('2026年徐汇期末')
-    await expect(list).toContainText('组卷网')
-    await expect(list).toContainText('常用逻辑用语讲义')
-    await expect(list).toContainText('PDF 上传')
+    await expect(list).toContainText('另有 1 个来源')
+    await expect(list).not.toContainText('组卷网')
+    await expect(list).not.toContainText('PDF 上传')
     // 无来源题目回退为可读文案，而不是 undefined。
     await expect(list).toContainText('暂无来源')
     await expect(list).not.toContainText('undefined')
+    // 页面上不再出现时区说明与题干排序说明。
+    await expect(page.locator('body')).not.toContainText('Asia/Shanghai')
+    await expect(page.locator('body')).not.toContainText('名称按题干文本排序')
 
     expect(recorded.questions[0].get('sort_by')).toBe('created_at')
     expect(recorded.questions[0].get('sort_order')).toBe('desc')
 
-    const sort = page.getByRole('combobox', { name: /排序/ })
-    await sort.selectOption('name:asc')
+    await page.getByRole('button', { name: /^名称/ }).click()
     await expect.poll(() => recorded.questions[recorded.questions.length - 1].get('sort_by')).toBe('name')
     expect(recorded.questions[recorded.questions.length - 1].get('sort_order')).toBe('asc')
     expect(recorded.unexpected).toEqual([])
@@ -205,20 +225,32 @@ test.describe('library detailed listing', () => {
     await page.setViewportSize({ width: 1280, height: 720 })
 
     await page.goto('/papers')
-    const paperList = page.getByRole('region', { name: '试卷列表' })
+    const paperList = await expectListReady(page, '试卷列表')
     await expect(paperList).toContainText('（完整版）')
-    await expect(paperList).toContainText('source-file-with-a-very-long-name-that-must-wrap.pdf')
+    // 文件名与来源标题都不再显示，长标题必须允许换行。
+    await expect(paperList).not.toContainText('8f14e45f-ceea-467a-9c1e-1b7c3a5d9e02')
+    await expect(paperList).not.toContainText('组卷网抓取页面标题')
     await expectNoHorizontalOverflow(page)
-    // 长标题所在行必须允许换行，而不是撑宽容器。
     const titleWrap = await paperList.locator('h2', { hasText: '（完整版）' }).first()
       .evaluate((node) => getComputedStyle(node).overflowWrap)
     expect(['anywhere', 'break-word']).toContain(titleWrap)
+    // 桌面列头可见，排序按钮在 1280 宽下可点。
+    for (const field of ['名称', '入库时间']) {
+      const button = page.getByRole('button', { name: new RegExp(`^${field}`) })
+      await expect(button).toBeVisible()
+      await expect(button).toBeEnabled()
+    }
     await page.screenshot({ path: testInfo.outputPath('paper-library.png'), fullPage: true })
 
     await page.goto('/questions')
-    const questionList = page.getByRole('region', { name: '题目列表' })
+    const questionList = await expectListReady(page, '题目列表')
     await expect(questionList).toContainText('已知函数')
     await expectNoHorizontalOverflow(page)
+    for (const field of ['名称', '入库时间']) {
+      const button = page.getByRole('button', { name: new RegExp(`^${field}`) })
+      await expect(button).toBeVisible()
+      await expect(button).toBeEnabled()
+    }
     await page.screenshot({ path: testInfo.outputPath('question-library.png'), fullPage: true })
     expect(recorded.unexpected).toEqual([])
   })
@@ -229,7 +261,18 @@ test.describe('library detailed listing', () => {
     await page.setViewportSize({ width: 390, height: 844 })
 
     await page.goto('/papers')
-    await expect(page.getByRole('region', { name: '试卷列表' })).toBeVisible()
+    await expectListReady(page, '试卷列表')
+    await expectNoHorizontalOverflow(page)
+    // 小屏在列表顶端也提供同一组排序字段按钮，且可点。
+    for (const field of ['名称', '入库时间']) {
+      const button = page.getByRole('button', { name: new RegExp(`^${field}`) })
+      await expect(button).toBeVisible()
+      await expect(button).toBeEnabled()
+    }
+    const beforeSort = recorded.papers.length
+    await page.getByRole('button', { name: /^名称/ }).click()
+    await expect.poll(() => recorded.papers[recorded.papers.length - 1].get('sort_by')).toBe('name')
+    expect(recorded.papers).toHaveLength(beforeSort + 1)
     await expectNoHorizontalOverflow(page)
 
     await page.getByRole('button', { name: '批量删除' }).click()
@@ -238,8 +281,13 @@ test.describe('library detailed listing', () => {
     await expectNoHorizontalOverflow(page)
 
     await page.goto('/questions')
-    await expect(page.getByRole('region', { name: '题目列表' })).toBeVisible()
+    await expectListReady(page, '题目列表')
     await expectNoHorizontalOverflow(page)
+    for (const field of ['名称', '入库时间']) {
+      const button = page.getByRole('button', { name: new RegExp(`^${field}`) })
+      await expect(button).toBeVisible()
+      await expect(button).toBeEnabled()
+    }
     await page.getByRole('button', { name: '多选' }).click()
     await page.getByRole('checkbox', { name: '选择题目 10231' }).check()
     await expect(page.getByText('已选 1 / 本页 2 道')).toBeVisible()

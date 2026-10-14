@@ -10,7 +10,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { FloatingBatchBar } from '@/components/FloatingBatchBar'
-import { LibrarySortSelect } from '@/components/LibrarySortSelect'
+import { LibrarySortHeader } from '@/components/LibrarySortHeader'
 import { Pagination } from '@/components/Pagination'
 import { TableSkeleton } from '@/components/Skeleton'
 import type { QuestionDto, QuestionListParams } from '@/lib/api'
@@ -252,12 +252,9 @@ export function QuestionLibrary() {
         </button>
       </form>
 
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div className="min-w-0 flex-1 text-xs leading-5 text-slate-500">
-          <p>{hasLoaded ? `共 ${pagination.total} 道题目 · 入库时间为北京时间（Asia/Shanghai）` : loading || searching ? '正在获取题目列表' : '尚未加载题目列表'}</p>
-          {hasDraftChanges ? <p className="mt-1 text-amber-700">筛选有未应用的修改，点击“搜索”后生效；排序仅使用已应用条件。</p> : null}
-        </div>
-        <div className="w-full sm:w-52"><LibrarySortSelect value={sort} disabled={busy} onChange={changeSort} nameHint="名称按题干文本排序" /></div>
+      <div className="min-w-0 text-xs leading-5 text-slate-500">
+        <p>{hasLoaded ? `共 ${pagination.total} 道题目` : loading || searching ? '正在获取题目列表' : '尚未加载题目列表'}</p>
+        {hasDraftChanges ? <p className="mt-1 text-amber-700">筛选有未应用的修改，点击“搜索”后生效；排序仅使用已应用条件。</p> : null}
       </div>
 
       {selecting ? (
@@ -315,21 +312,26 @@ export function QuestionLibrary() {
           <button type="button" disabled={busy} onClick={() => { if (!busy) void load({ ...appliedFiltersRef.current, page: pagination.page }) }} className="rounded-lg border border-rose-300 px-3 py-1.5 font-medium disabled:opacity-50">重试当前列表</button>
         </div>
       ) : null}
-      {loading || searching ? (
-        <div className="min-w-0 overflow-hidden" aria-busy="true"><TableSkeleton aria-label="正在加载题目" rows={6} /></div>
-      ) : !hasLoaded ? null : questions.length === 0 ? (
-        <section className="card-elevated rounded-2xl border border-dashed border-slate-300 bg-white px-6 py-16 text-center">
-          <div className="mx-auto flex size-12 items-center justify-center rounded-xl bg-slate-100 text-slate-400">
-            <HelpCircle className="size-6" />
+      <section aria-label="题目列表" aria-busy={loading || searching || deleting} className="card-elevated min-w-0 overflow-hidden rounded-xl border border-slate-200/80 bg-white">
+        <div className={`flex flex-wrap items-center justify-between gap-x-4 border-b border-slate-200 bg-slate-50/80 px-4 py-2 text-xs font-medium text-slate-500 xl:grid ${QUESTION_LIST_COLUMNS}`}>
+          <LibrarySortHeader field="name" value={sort} disabled={busy} onChange={changeSort} />
+          <span className="hidden xl:block">题型 / 状态</span>
+          <span className="hidden xl:block">来源</span>
+          <span className="hidden xl:block">引用数量</span>
+          <LibrarySortHeader field="created_at" value={sort} disabled={busy} onChange={changeSort} />
+          <span className="hidden xl:block">操作</span>
+        </div>
+        {loading || searching ? (
+          <div className="min-w-0 overflow-hidden" aria-busy="true"><TableSkeleton aria-label="正在加载题目" rows={6} /></div>
+        ) : !hasLoaded ? null : questions.length === 0 ? (
+          <div className="px-6 py-16 text-center">
+            <div className="mx-auto flex size-12 items-center justify-center rounded-xl bg-slate-100 text-slate-400">
+              <HelpCircle className="size-6" />
+            </div>
+            <h2 className="mt-3 text-lg font-semibold text-slate-900">没有符合条件的题目</h2>
+            <p className="mt-1 text-sm text-slate-500">可调整搜索词或筛选条件重试。</p>
           </div>
-          <h2 className="mt-3 text-lg font-semibold text-slate-900">没有符合条件的题目</h2>
-          <p className="mt-1 text-sm text-slate-500">可调整搜索词或筛选条件重试。</p>
-        </section>
-      ) : (
-        <section aria-label="题目列表" aria-busy={deleting} className="card-elevated min-w-0 overflow-hidden rounded-xl border border-slate-200/80 bg-white">
-          <div aria-hidden="true" className={`hidden gap-x-4 border-b border-slate-200 bg-slate-50/80 px-4 py-3 text-xs font-medium text-slate-500 xl:grid ${QUESTION_LIST_COLUMNS}`}>
-            <span>题干名称 / 题号</span><span>题型 / 状态</span><span>来源</span><span>引用数量</span><span>入库时间</span><span>操作</span>
-          </div>
+        ) : (
           <div className="divide-y divide-slate-100">
             {questions.map((question) => (
               <QuestionLibraryCard
@@ -343,8 +345,8 @@ export function QuestionLibrary() {
               />
             ))}
           </div>
-        </section>
-      )}
+        )}
+      </section>
       <Pagination
         page={pagination.page}
         pageSize={pagination.pageSize}

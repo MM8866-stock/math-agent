@@ -72,8 +72,17 @@ beforeEach(() => {
 
 afterEach(() => vi.unstubAllEnvs())
 
+/**
+ * 等待列表真正就绪：region 现在始终渲染，必须等 aria-busy 落地后才能交互。
+ */
+async function waitForListReady() {
+  const list = await screen.findByRole('region', { name: '题目列表' })
+  await waitFor(() => expect(list).toHaveAttribute('aria-busy', 'false'))
+  return list
+}
+
 async function enterSelection(user: ReturnType<typeof userEvent.setup>) {
-  await screen.findByRole('region', { name: '题目列表' })
+  await waitForListReady()
   await user.click(screen.getByRole('button', { name: '多选' }))
 }
 
@@ -91,7 +100,7 @@ describe('question cards and selection', () => {
     items = [{ ...firstQuestion, stem_text: '求 $x^2+1$ 的值。' }]
     const { container } = render(<QuestionLibrary />)
 
-    const list = await screen.findByRole('region', { name: '题目列表' })
+    const list = await waitForListReady()
     expect(within(list).queryByRole('heading', { level: 2 })).toBeInTheDocument()
     expect(within(list).getByRole('link')).toHaveAttribute('href', '/questions/q-1')
     expect(container.querySelector('.katex')).not.toBeNull()
@@ -246,7 +255,7 @@ describe('question cards and selection', () => {
     seedTwoPages()
     const user = userEvent.setup()
     render(<QuestionLibrary />)
-    await screen.findByRole('region', { name: '题目列表' })
+    await waitForListReady()
     await user.click(screen.getByRole('button', { name: '下一页' }))
     await screen.findByText('第 21 道题')
     await enterSelection(user)
@@ -310,7 +319,7 @@ describe('question cards and selection', () => {
     seedTwoPages()
     const user = userEvent.setup()
     render(<QuestionLibrary />)
-    await screen.findByRole('region', { name: '题目列表' })
+    await waitForListReady()
 
     await user.click(screen.getByRole('button', { name: '下一页' }))
     await screen.findByText('第 21 道题')
@@ -318,7 +327,8 @@ describe('question cards and selection', () => {
     await user.click(screen.getByRole('checkbox', { name: '选择题目 10251' }))
     expect(screen.getByText('已选 1 / 本页 1 道')).toBeVisible()
 
-    await user.selectOptions(screen.getByRole('combobox', { name: /排序/ }), 'name:asc')
+    // 排序字段按钮：切到名称默认升序。
+    await user.click(screen.getByRole('button', { name: /名称/ }))
 
     // 排序变化立即回到第 1 页并清空选择，不能只对当前页重排。
     await screen.findByText('第 1 道题')
