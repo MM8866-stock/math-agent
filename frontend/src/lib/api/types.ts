@@ -87,10 +87,14 @@ export interface ImportJobDto {
   recognition_evaluation?: boolean
 }
 
-/** 导入任务列表的查询条件（状态、来源、标题与分页）。 */
+export type ImportSource = 'zjw' | 'local_upload'
+export type ImportCompletion = 'other' | 'completed'
+
+/** 导入任务列表的查询条件；不传完成分组时保留全部状态。 */
 export interface ImportListParams {
   status?: string
   source?: string
+  completion?: ImportCompletion
   title?: string
   page?: number
   page_size?: number

@@ -3,7 +3,7 @@
  * 模块职责：把导入任务 DTO 转成界面视图，集中处理阶段、状态与失败文案。
  */
 
-import type { ImportJobDto, JsonObject } from '@/lib/api/types'
+import type { ImportCompletion, ImportJobDto, JsonObject } from '@/lib/api/types'
 import { toStatusView, type StatusView } from './status'
 
 
@@ -22,7 +22,7 @@ const stageLabels: Record<string, string> = {
 
 const sourceLabels: Record<string, string> = {
   zjw: '组卷网',
-  local_upload: '本地文件',
+  local_upload: 'PDF 导入',
 }
 
 /** 导入列表与详情共用的展示字段：来源、阶段、进度与可执行动作。 */
@@ -45,8 +45,10 @@ export function toImportView(dto: ImportJobDto): ImportView {
     id: dto.id,
     title: dto.paper_title,
     sourceLabel: sourceLabels[dto.source] || '其他来源',
-    status: toStatusView(dto.status),
-    stageLabel: (dto.stage && stageLabels[dto.stage]) || '尚未开始',
+    status: importStatusView(dto),
+    stageLabel: dto.recognition_evaluation && dto.stage === 'extracting_questions'
+      ? '双路识别评估'
+      : (dto.stage && stageLabels[dto.stage]) || '尚未开始',
     progressLabel: `${Math.round(dto.progress * 100)}%`,
     stageDetail: questionProgressLabel(dto),
     canCancel: dto.status === 'queued' || dto.status === 'running' || dto.status === 'awaiting_region_review',
@@ -83,9 +85,17 @@ export function questionReviewLabel(job: ImportJobDto): string | null {
   return typeof summary === 'string' && summary.trim() ? summary.trim() : '识别完成，待题目审核'
 }
 
+/** 与导入列表服务端筛选保持一致，待题目审核仍属于其他任务。 */
+export function importCompletionGroup(job: ImportJobDto): ImportCompletion {
+  return job.status === 'succeeded' && !questionReviewPending(job) ? 'completed' : 'other'
+}
+
 
 /** 列表与详情共用：新版等人审时不能显示成「已完成」，否则用户以为已入库。 */
 export function importStatusView(job: ImportJobDto): StatusView {
+  if (job.recognition_evaluation && job.status === 'succeeded') return {
+    label: '评估已结束（未入库）', tone: 'neutral',
+  }
   if (questionReviewPending(job)) return {
     label: job.pipeline_version === 'zjw-question-llm-v1' ? '待内容审核' : '待第二次审核', tone: 'warning',
   }

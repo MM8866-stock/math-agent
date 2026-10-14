@@ -13,7 +13,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { Pagination } from '@/components/Pagination'
 import { TableSkeleton } from '@/components/Skeleton'
-import type { ImportJobDto, ImportListParams, ZjwBatchDto } from '@/lib/api'
+import type { ImportCompletion, ImportJobDto, ImportListParams, ImportSource, ZjwBatchDto } from '@/lib/api'
 import {
   cancelZjwDiscovery,
   startZjwBatch,
@@ -32,11 +32,13 @@ import { useCurrentUser } from '@/lib/auth/useCurrentUser'
 import { useLatestRequest } from '@/lib/hooks/useLatestRequest'
 import { usePolling } from '@/lib/hooks/usePolling'
 import { toErrorView } from '@/lib/view-models/errors'
+import { importCompletionGroup } from '@/lib/view-models/imports'
 import { type ImportAction } from './ImportActions'
 import { BatchManifest } from './BatchManifest'
 import { BatchList } from './BatchList'
 import { ImportFilters } from './ImportFilters'
 import { ImportList } from './ImportList'
+import { ImportSections } from './ImportSections'
 import { ImportSummary } from './ImportSummary'
 import {
   NewImportDialog,
@@ -91,6 +93,8 @@ interface BatchResult {
   failures: BatchFailure[]
 }
 
+const DEFAULT_FILTERS: ImportListParams = { source: 'zjw', completion: 'other' }
+
 /** 渲染导入中心：筛选、汇总、任务列表、采集进度与各类操作确认弹窗。 */
 export function ImportCenter({ initialJobId = null }: { initialJobId?: string | null }) {
   const router = useRouter()
@@ -101,7 +105,7 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
   const batchStateKey = useRef<string | null>(null)
   const user = useCurrentUser()
   const isAdmin = user.role === 'admin'
-  const [filters, setFilters] = useState<ImportListParams>({})
+  const [filters, setFilters] = useState<ImportListParams>(DEFAULT_FILTERS)
   const [jobs, setJobs] = useState<ImportJobDto[]>([])
   // selectedId 代表当前展开的详情行；勾选集合独立保存批量操作选择。
   const [selectedId, setSelectedId] = useState<string | null>(null)
@@ -135,6 +139,7 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
   const listRequests = useLatestRequest()
   const detailRequests = useLatestRequest()
   const discoveryRequests = useLatestRequest()
+  const standaloneRequests = useLatestRequest()
 
   useEffect(() => {
     filtersRef.current = filters
@@ -152,6 +157,18 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
     setDetailLoading(false)
     setDetailError(null)
   }, [detailRequests, selectId])
+
+  const clearSelection = useCallback(() => {
+    setBatchResult(null)
+    setSelectedIds((current) => (current.size === 0 ? current : new Set()))
+  }, [])
+
+  const clearStandalone = useCallback(() => {
+    standaloneRequests.invalidate()
+    setStandaloneDetail(null)
+    setStandaloneLoading(false)
+    setStandaloneError(null)
+  }, [standaloneRequests])
 
   const loadDetail = useCallback(async (jobId: string) => {
     const request = detailRequests.next()
@@ -247,8 +264,20 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
     }
   }, [detailRequests, listRequests, loadDetail, selectId])
 
+  const applyFilters = useCallback((nextFilters: ImportListParams, preferredId: string | null = null) => {
+    filtersRef.current = nextFilters
+    setFilters(nextFilters)
+    clearSelection()
+    closeDetail()
+    clearStandalone()
+    setJobs([])
+    setPagination({ page: nextFilters.page ?? 1, pageSize: nextFilters.page_size ?? 20, total: 0 })
+    setLoading(true)
+    return load(nextFilters, true, preferredId)
+  }, [clearSelection, closeDetail, clearStandalone, load])
+
   useEffect(() => {
-    const timer = window.setTimeout(() => void load({}), 0)
+    const timer = window.setTimeout(() => void load(DEFAULT_FILTERS), 0)
     return () => {
       window.clearTimeout(timer)
       listRequests.invalidate()
@@ -266,6 +295,7 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
       setCancellingDiscovery(false)
       batchStateKey.current = null
       if (!batchId) return
+      if (filtersRef.current.source !== 'zjw') void applyFilters(DEFAULT_FILTERS)
       void getZjwBatch(batchId).then((result) => {
         if (scope === batchScope.current) setDiscovery(result)
       }).catch((cause) => {
@@ -273,7 +303,7 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
       })
     }, 0)
     return () => { window.clearTimeout(timer); batchScope.current = scope + 1; discoveryRequests.invalidate() }
-  }, [batchId, batchReload, discoveryRequests])
+  }, [batchId, batchReload, discoveryRequests, applyFilters])
 
   const openBatch = (id: string) => {
     if (id === batchId && discovery) return
@@ -394,23 +424,38 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
   // 带 ?job= 进入时直接加载该任务详情；即使它不在当前页也单独展示一行。
   useEffect(() => {
     if (!initialJobId) return
-    let cancelled = false
-    void getImport(initialJobId)
-      .then((job) => {
-        if (cancelled) return
-        setStandaloneDetail(job)
-        setStandaloneError(null)
-      })
-      .catch((loadError) => {
-        if (cancelled) return
-        setStandaloneDetail(null)
-        setStandaloneError(toErrorView(loadError).message)
-      })
-      .finally(() => {
-        if (!cancelled) setStandaloneLoading(false)
-      })
-    return () => { cancelled = true }
-  }, [initialJobId])
+    const request = standaloneRequests.next()
+    const timer = window.setTimeout(() => {
+      setStandaloneLoading(true)
+      setStandaloneDetail(null)
+      setStandaloneError(null)
+      void getImport(initialJobId)
+        .then((job) => {
+          if (!request.isCurrent()) return
+          const nextFilters: ImportListParams = {
+            source: job.source, completion: importCompletionGroup(job), page: 1,
+          }
+          filtersRef.current = nextFilters
+          setFilters(nextFilters)
+          clearSelection()
+          closeDetail()
+          setJobs([])
+          setLoading(true)
+          setStandaloneDetail(job)
+          void load(nextFilters, true, null)
+        })
+        .catch((loadError) => {
+          if (request.isCurrent()) setStandaloneError(toErrorView(loadError).message)
+        })
+        .finally(() => {
+          if (request.isCurrent()) setStandaloneLoading(false)
+        })
+    }, 0)
+    return () => {
+      window.clearTimeout(timer)
+      standaloneRequests.invalidate()
+    }
+  }, [initialJobId, standaloneRequests, clearSelection, closeDetail, load])
 
   const toggleSelected = useCallback((jobId: string) => {
     setBatchResult(null)
@@ -439,10 +484,6 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
     })
   }
 
-  const clearSelection = useCallback(() => {
-    setBatchResult(null)
-    setSelectedIds((current) => (current.size === 0 ? current : new Set()))
-  }, [])
 
   const runSingleAction = async (singleConfirmation: SingleConfirmation) => {
     const action = singleConfirmation.action
@@ -560,6 +601,7 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
   const imported = async (submission: ImportSubmissionResult) => {
     setDuplicatePaper(null)
     if (submission.kind === 'zjw') {
+      void applyFilters({ ...DEFAULT_FILTERS, page: 1 })
       setSuccess('已提交组卷网采集任务。')
       discoveryRequests.invalidate()
       setDiscovery(submission.result)
@@ -567,6 +609,7 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
       return
     }
     if (submission.result.duplicate) {
+      void applyFilters({ source: 'local_upload', completion: 'other', page: 1 })
       setSuccess('检测到重复试卷，本次未重复导入。')
       setDuplicatePaper({
         id: submission.result.paper_id,
@@ -575,7 +618,7 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
       return
     }
     setSuccess('PDF 已提交，任务将在后台继续处理。')
-    await load(filters, true, submission.result.job_id)
+    await applyFilters({ source: 'local_upload', completion: 'other', page: 1 }, submission.result.job_id)
   }
 
   const cancelDiscovery = async () => {
@@ -596,6 +639,28 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
   }
 
   const selectedCount = selectedIds.size
+  const source: ImportSource = filters.source === 'local_upload' ? 'local_upload' : 'zjw'
+  const completion = filters.completion ?? 'other'
+  const visibleJobs = standaloneDetail && !jobs.some((job) => job.id === standaloneDetail.id)
+    ? [standaloneDetail, ...jobs] : jobs
+
+  const switchSection = (nextSource: ImportSource, nextCompletion: ImportCompletion) => {
+    if (source === nextSource && completion === nextCompletion) return
+    setSuccess(null)
+    setDuplicatePaper(null)
+    if (source !== nextSource) {
+      ++batchScope.current
+      discoveryRequests.invalidate()
+      setDiscovery(null)
+      setExecutionBusy(false)
+      setCancellingDiscovery(false)
+      if (nextSource !== 'zjw' && batchId) router.replace('/imports')
+    }
+    void applyFilters({
+      ...filtersRef.current, source: nextSource, completion: nextCompletion,
+      status: undefined, page: 1,
+    })
+  }
   const actionBusy = busyAction !== null || batchAction !== null
   const controlsDisabled = refreshing || actionBusy || confirmation !== null
   const confirmationBusyLabel = batchAction && batchProgress
@@ -621,7 +686,7 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2.5">
-          <BatchList onSelect={openBatch} />
+          {source === 'zjw' ? <BatchList onSelect={openBatch} /> : null}
           <Link
             href="/imports/crop-review"
             className="inline-flex items-center gap-2 rounded-xl border border-blue-200 bg-blue-50/70 px-3.5 py-2 text-sm font-medium text-blue-700 transition-colors hover:bg-blue-100"
@@ -655,6 +720,8 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
         </div>
       </header>
 
+      <ImportSections source={source} completion={completion} disabled={controlsDisabled || loading} onChange={switchSection} />
+
       {loading && jobs.length === 0 ? (
         <TableSkeleton aria-label="正在加载导入任务" rows={6} />
       ) : (
@@ -668,17 +735,17 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
               clearSelection()
               closeDetail()
             }}
-            onSubmit={() => {
-              const nextFilters = { ...filters, page: 1 }
-              setFilters(nextFilters)
-              clearSelection()
-              closeDetail()
-              void load(nextFilters, true, null)
-            }}
+            onSubmit={(submitted) => void applyFilters({ ...submitted, page: 1 })}
           />
           {error ? (
             <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50/80 px-4 py-3 text-sm text-rose-700 shadow-2xs">
               {error}
+            </p>
+          ) : null}
+          {standaloneLoading ? <p role="status" className="text-sm text-slate-500">正在定位任务…</p> : null}
+          {standaloneError ? (
+            <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50/80 px-4 py-3 text-sm text-rose-700">
+              定位任务失败：{standaloneError}
             </p>
           ) : null}
           {success ? (
@@ -687,7 +754,7 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
             </p>
           ) : null}
           {batchResult ? <BatchResultNotice result={batchResult} /> : null}
-          {discovery ? <BatchManifest batch={discovery} cancelling={cancellingDiscovery} busy={controlsDisabled || executionBusy || cancellingDiscovery} onCancelDiscovery={() => void cancelDiscovery()} onAction={(action, itemId) => void executeBatch(action, itemId)} onClose={closeBatch} /> : null}
+          {source === 'zjw' && discovery ? <BatchManifest batch={discovery} cancelling={cancellingDiscovery} busy={controlsDisabled || executionBusy || cancellingDiscovery} onCancelDiscovery={() => void cancelDiscovery()} onAction={(action, itemId) => void executeBatch(action, itemId)} onClose={closeBatch} /> : null}
           {duplicatePaper ? (
             <p className="rounded-xl border border-blue-200 bg-blue-50/80 px-4 py-3 text-sm text-blue-800 shadow-2xs">
               已有试卷：
@@ -697,13 +764,15 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
             </p>
           ) : null}
 
-          {pagination.total === 0 && !listFailed ? (
+          {pagination.total === 0 && !listFailed && !standaloneDetail && !standaloneLoading ? (
             <section className="rounded-xl border border-dashed border-slate-300 bg-white px-6 py-16 text-center">
-              <h2 className="text-lg font-semibold text-slate-950">还没有导入任务</h2>
-              <p className="mt-2 text-sm text-slate-500">新建导入后，处理进度会显示在这里。</p>
+              <h2 className="text-lg font-semibold text-slate-950">
+                {filters.title || filters.status ? '没有匹配的任务' : `暂无${source === 'zjw' ? '组卷网' : 'PDF 导入'}的${completion === 'other' ? '其他任务' : '已完成任务'}`}
+              </h2>
+              <p className="mt-2 text-sm text-slate-500">可以切换来源或完成分组，也可以调整筛选条件。</p>
             </section>
           ) : null}
-          {pagination.total > 0 ? (
+          {pagination.total > 0 || standaloneDetail ? (
             <div className="space-y-3">
               {selectedCount > 0 ? (
                 <section aria-label="批量操作" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4">
@@ -743,9 +812,7 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
                 </section>
               ) : null}
               <ImportList
-                jobs={standaloneDetail && !jobs.some((job) => job.id === standaloneDetail.id)
-                  ? [standaloneDetail, ...jobs]
-                  : jobs}
+                jobs={visibleJobs}
                 expandedId={standaloneDetail ? standaloneDetail.id : selectedId}
                 selectedIds={selectedIds}
                 detail={standaloneDetail ?? detail}
@@ -755,10 +822,13 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
                 busyAction={busyAction}
                 disabled={controlsDisabled}
                 onToggleExpanded={(jobId) => {
-                  // 展开列表内其他任务时先放下跳转进来的独立详情，避免两行同时展开。
-                  if (jobId !== standaloneDetail?.id) {
-                    setStandaloneDetail(null)
-                    setStandaloneError(null)
+                  if (standaloneDetail) {
+                    const wasStandalone = jobId === standaloneDetail.id
+                    clearStandalone()
+                    if (wasStandalone) {
+                      closeDetail()
+                      return
+                    }
                   }
                   void toggleJob(jobId)
                 }}
@@ -771,13 +841,7 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
                 pageSize={pagination.pageSize}
                 total={pagination.total}
                 disabled={controlsDisabled}
-                onPageChange={(page) => {
-                  const nextFilters = { ...filters, page }
-                  setFilters(nextFilters)
-                  clearSelection()
-                  closeDetail()
-                  void load(nextFilters, true, null)
-                }}
+                onPageChange={(page) => void applyFilters({ ...filtersRef.current, page })}
               />
             </div>
           ) : null}
@@ -800,7 +864,7 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
               return next
             })
             setBatchResult(null)
-            await load(filters, true, child.id)
+            await applyFilters({ source: child.source, completion: importCompletionGroup(child), page: 1 }, child.id)
             setSuccess(successMessage(confirmation.action))
           }}
         />

@@ -152,13 +152,17 @@ async def list_jobs(
     status: str | None = None,
     source: str | None = None,
     title: str | None = None,
+    completion: Literal["other", "completed"] | None = None,
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
 ):
-    """按状态、来源与标题分页返回导入任务列表。"""
-    result = await list_import_jobs(db, identity=identity, status=status, source=source, title=title, page=page, page_size=page_size)
+    """按来源、完成分组、状态与标题分页返回导入任务列表。"""
+    result = await list_import_jobs(
+        db, identity=identity, status=status, source=source, title=title,
+        completion=completion, page=page, page_size=page_size,
+    )
     return {**result, "page": page, "page_size": page_size}
 
 

@@ -1,8 +1,10 @@
 """导入中心的安全查询投影。"""
 
-from sqlalchemy import func, or_, select
+from typing import Literal
 
-from app.models import ImportBatch, ImportJob, Paper
+from sqlalchemy import and_, func, not_, or_, select
+
+from app.models import ImportBatch, ImportJob, ImportJobStatus, Paper
 from app.services.questions.source_review import (
     assert_mineru_actor,
     is_mineru_region_job,
@@ -11,8 +13,12 @@ from app.services.questions.source_review import (
 from app.utils.errors import BusinessError, ErrorCode
 
 
-async def list_import_jobs(db, *, identity, status=None, source=None, title=None, page=1, page_size=20):
-    """分页查询导入任务列表（可按状态、来源、标题过滤），返回条目与总数。"""
+async def list_import_jobs(
+    db, *, identity, status=None, source=None, title=None,
+    completion: Literal["other", "completed"] | None = None,
+    page=1, page_size=20,
+):
+    """按来源、完成分组、状态和标题过滤后分页，保留原有可见范围。"""
     statement = (
         select(ImportJob, Paper)
         .join(Paper, Paper.id == ImportJob.paper_id)
@@ -25,6 +31,15 @@ async def list_import_jobs(db, *, identity, status=None, source=None, title=None
         statement = statement.where(Paper.source_provider == source)
     if title:
         statement = statement.where(Paper.paper_title.ilike(f"%{title}%"))
+    if completion is not None:
+        review_pending = func.coalesce(and_(
+            ImportJob.stage_inputs["pipeline_version"].astext.in_(
+                ("mineru-region-v1", "zjw-question-llm-v1")
+            ),
+            ImportJob.stage_states["question_review"]["status"].astext == "pending",
+        ), False)
+        completed = and_(ImportJob.status == ImportJobStatus.succeeded, not_(review_pending))
+        statement = statement.where(completed if completion == "completed" else not_(completed))
     total = await db.scalar(select(func.count()).select_from(statement.subquery()))
     rows = (await db.execute(statement.order_by(ImportJob.created_at.desc(), ImportJob.id).offset((page - 1) * page_size).limit(page_size))).all()
     return {"items": [_serialize(job, paper) for job, paper in rows], "total": total or 0}

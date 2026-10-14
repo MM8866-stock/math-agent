@@ -56,10 +56,13 @@ const zjwQuestionStages = [
 
 // 不同流水线的阶段清单不同，按任务上的 pipeline_version 选择。
 function stagesFor(job: ImportJobDto) {
-  if (job.pipeline_version === 'zjw-question-llm-v1') return zjwQuestionStages
-  if (job.pipeline_version === 'mineru-region-v1') return mineruRegionStages
-  if (job.pipeline_version === 'region-v1') return regionStages
-  return stages
+  const pipelineStages = job.pipeline_version === 'zjw-question-llm-v1' ? zjwQuestionStages
+    : job.pipeline_version === 'mineru-region-v1' ? mineruRegionStages
+    : job.pipeline_version === 'region-v1' ? regionStages
+    : stages
+  return job.recognition_evaluation
+    ? pipelineStages.filter(([key]) => !['embedding', 'deduplicating', 'routing', 'question_review'].includes(key))
+    : pipelineStages
 }
 
 const laterStages = ['extracting_questions', 'embedding', 'deduplicating', 'routing']
@@ -109,7 +112,9 @@ export function JobTimeline({ job }: { job: ImportJobDto }) {
         const duration = stageDurationLabel(state, now)
         return (
           <li key={key} className="flex items-center justify-between rounded-lg border border-slate-200 px-3 py-2">
-            <span className="text-sm font-medium text-slate-800">{label}</span>
+            <span className="text-sm font-medium text-slate-800">
+              {job.recognition_evaluation && key === 'extracting_questions' ? '双路识别评估' : label}
+            </span>
             <span className="text-xs text-slate-500 tabular-nums">
               {status.label}
               {duration ? ` · ${duration}` : ''}

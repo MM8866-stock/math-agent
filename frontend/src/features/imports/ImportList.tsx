@@ -214,6 +214,9 @@ function ImportRow({
           >
             {title}
           </button>
+          {job.recognition_evaluation ? (
+            <span className="mt-1.5 inline-flex rounded-md bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600">仅识别评估</span>
+          ) : null}
         </td>
         <td className="whitespace-nowrap px-4 py-4 text-slate-600">{sourceLabel}</td>
         <td className="whitespace-nowrap px-4 py-4">
@@ -236,10 +239,18 @@ function ImportRow({
                     <h2 className="mt-1 break-words text-xl font-semibold text-slate-950">{detail.paper_title}</h2>
                     <p className="mt-1 text-sm text-slate-500">
                       {importStatusView(detail).label} · {toImportView(detail).progressLabel}
-                      {detail.recognition_mode === 'vision_llm' ? ' · 视觉 LLM' : detail.recognition_mode === 'mineru_llm' ? ' · MinerU + LLM' : ''}
+                      {detail.recognition_evaluation ? ' · 双路识别评估' : detail.recognition_mode === 'vision_llm' ? ' · 视觉 LLM' : detail.recognition_mode === 'mineru_llm' ? ' · MinerU + LLM' : ''}
                       {detail.source_edition === 'student' ? ' · 学生版无答案' : detail.source_edition === 'annotated' ? ' · 解析版有答案' : ''}
-                      {detail.review_mode === 'automatic' ? ' · 规则自动审核' : detail.review_mode === 'manual' ? ' · 人工审核' : ''}
+                      {!detail.recognition_evaluation && (detail.review_mode === 'automatic' ? ' · 规则自动审核' : detail.review_mode === 'manual' ? ' · 人工审核' : '')}
                     </p>
+                    {detail.recognition_evaluation ? (
+                      <p className="mt-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700">
+                        仅用于识别对比，不生成候选题或正式试卷。进度表示已处理题数，不代表两路全部成功。
+                        <Link href={`/imports/recognition-comparison?job=${detail.id}`} className="ml-1 font-medium text-indigo-700 underline">
+                          查看识别对比
+                        </Link>
+                      </p>
+                    ) : null}
                     {detail.status === 'awaiting_region_review' || (detail.pipeline_version === 'mineru-region-v1' && (detail.status === 'succeeded' || ['awaiting_region_review', 'extracting_questions', 'embedding', 'deduplicating', 'routing'].includes(detail.stage ?? ''))) ? (
                       <Link href={`/imports/crop-review?job=${detail.id}`} className="mt-2 inline-flex text-sm font-medium text-blue-700 underline">
                         {detail.status === 'awaiting_region_review' ? '打开裁剪校对' : '查看裁剪清单 / 重开'}

@@ -1,6 +1,6 @@
 // 模块职责：前端业务功能模块（frontend/src/features/imports/ImportFilters.tsx）。
 /**
- * 模块职责：导入列表的筛选表单（标题、状态、来源）。
+ * 模块职责：当前导入分区的标题与状态筛选。
  */
 
 'use client'
@@ -15,27 +15,26 @@ interface ImportFiltersProps {
   value: ImportListParams
   disabled?: boolean
   onChange: (value: ImportListParams) => void
-  onSubmit: () => void
+  onSubmit: (value: ImportListParams) => void
 }
 
 /** 渲染导入筛选表单，值变更即时回传，提交时触发查询。 */
 export function ImportFilters({ value, disabled, onChange, onSubmit }: ImportFiltersProps) {
   const submit = (event: FormEvent) => {
     event.preventDefault()
-    onSubmit()
+    onSubmit(value)
   }
 
-  const hasFilters = Boolean(value.title || value.status || value.source)
+  const hasFilters = Boolean(value.title || value.status)
 
   const handleReset = () => {
-    onChange({})
-    onSubmit()
+    onSubmit({ ...value, title: undefined, status: undefined, page: 1 })
   }
 
   return (
     <form
       onSubmit={submit}
-      className="card-elevated grid gap-3 rounded-xl border border-slate-200/80 bg-white p-4 md:grid-cols-[1fr_160px_160px_auto]"
+      className={`card-elevated grid gap-3 rounded-xl border border-slate-200/80 bg-white p-4 ${value.completion === 'completed' ? 'md:grid-cols-[1fr_auto]' : 'md:grid-cols-[1fr_180px_auto]'}`}
     >
       <label className="grid gap-1.5 text-xs font-medium text-slate-600">
         试卷标题或文件名
@@ -50,34 +49,25 @@ export function ImportFilters({ value, disabled, onChange, onSubmit }: ImportFil
           />
         </div>
       </label>
-      <label className="grid gap-1.5 text-xs font-medium text-slate-600">
-        状态
-        <select
-          value={value.status || ''}
-          disabled={disabled}
-          onChange={(event) => onChange({ ...value, status: event.target.value })}
-          className="rounded-lg border border-slate-300 bg-slate-50/50 px-3 py-2 text-sm text-slate-900 outline-none transition-colors focus:border-indigo-500 focus:bg-white focus:ring-2 focus:ring-indigo-500/20 disabled:cursor-not-allowed disabled:opacity-60"
-        >
-          <option value="">全部状态</option>
-          <option value="running">处理中</option>
-          <option value="failed">处理失败</option>
-          <option value="succeeded">已完成</option>
-          <option value="cancelled">已取消</option>
-        </select>
-      </label>
-      <label className="grid gap-1.5 text-xs font-medium text-slate-600">
-        来源
-        <select
-          value={value.source || ''}
-          disabled={disabled}
-          onChange={(event) => onChange({ ...value, source: event.target.value })}
-          className="rounded-lg border border-slate-300 bg-slate-50/50 px-3 py-2 text-sm text-slate-900 outline-none transition-colors focus:border-indigo-500 focus:bg-white focus:ring-2 focus:ring-indigo-500/20 disabled:cursor-not-allowed disabled:opacity-60"
-        >
-          <option value="">全部来源</option>
-          <option value="zjw">组卷网</option>
-          <option value="local_upload">本地文件</option>
-        </select>
-      </label>
+      {value.completion !== 'completed' ? (
+        <label className="grid gap-1.5 text-xs font-medium text-slate-600">
+          状态
+          <select
+            value={value.status || ''}
+            disabled={disabled}
+            onChange={(event) => onChange({ ...value, status: event.target.value })}
+            className="rounded-lg border border-slate-300 bg-slate-50/50 px-3 py-2 text-sm text-slate-900 outline-none transition-colors focus:border-indigo-500 focus:bg-white focus:ring-2 focus:ring-indigo-500/20 disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            <option value="">全部状态</option>
+            <option value="queued">排队中</option>
+            <option value="running">处理中</option>
+            {value.source !== 'zjw' ? <option value="awaiting_region_review">待裁剪校对</option> : null}
+            <option value="succeeded">{value.completion === 'other' ? '待题目审核' : '已完成'}</option>
+            <option value="failed">处理失败</option>
+            <option value="cancelled">已取消</option>
+          </select>
+        </label>
+      ) : null}
       <div className="flex items-end gap-2">
         <button
           type="submit"
@@ -92,7 +82,8 @@ export function ImportFilters({ value, disabled, onChange, onSubmit }: ImportFil
             type="button"
             disabled={disabled}
             onClick={handleReset}
-            title="重置全部筛选条件"
+            title="重置标题和状态"
+            aria-label="重置标题和状态"
             className="inline-flex items-center rounded-lg border border-slate-300 bg-white p-2 text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-50"
           >
             <RotateCcw className="size-4" />
