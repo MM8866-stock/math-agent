@@ -74,7 +74,7 @@ beforeEach(() => {
 it('submits a Zujuan batch with mathematics and automatic pagination defaults', async () => {
   const user = userEvent.setup()
   render(<ImportCenter />)
-  await screen.findByText('还没有导入任务')
+  await screen.findByText('暂无组卷网的其他任务')
 
   await user.click(screen.getByRole('button', { name: '新建导入' }))
   await user.type(
@@ -102,13 +102,16 @@ it('submits a Zujuan batch with mathematics and automatic pagination defaults', 
 it('retries a failed task refresh before committing terminal discovery state', async () => {
   let listRequests = 0
   let batchPollRequests = 0
+  let terminalRefreshFailures = 0
   server.use(
     http.get(`${BASE}/imports`, () => {
       listRequests += 1
-      if (listRequests === 1) {
+      // 分组切换也会刷新列表；故障只注入终态轮询后的首次刷新。
+      if (batchPollRequests < 2) {
         return HttpResponse.json({ items: [], total: 0, page: 1, page_size: 20 })
       }
-      if (listRequests === 2) {
+      if (terminalRefreshFailures === 0) {
+        terminalRefreshFailures += 1
         return HttpResponse.json(
           { error: { code: 'IMPORT_LIST_UNAVAILABLE', message: 'list unavailable' } },
           { status: 503 },
@@ -141,7 +144,7 @@ it('retries a failed task refresh before committing terminal discovery state', a
   )
   const user = userEvent.setup()
   render(<ImportCenter />)
-  await screen.findByText('还没有导入任务')
+  await screen.findByText('暂无组卷网的其他任务')
 
   await user.click(screen.getByRole('button', { name: '新建导入' }))
   await user.type(
@@ -151,10 +154,11 @@ it('retries a failed task refresh before committing terminal discovery state', a
   await user.click(screen.getByRole('button', { name: '开始导入' }))
 
   expect(await screen.findByText('已提交组卷网采集任务。')).toBeVisible()
-  await waitFor(() => expect(listRequests).toBeGreaterThanOrEqual(3), {
-    timeout: 8_000,
-  })
-  expect(batchPollRequests).toBe(3)
-  expect(screen.getByText('自动采集已完成')).toBeVisible()
-  expect(screen.getByRole('button', { name: /退避后出现的试卷/ })).toBeVisible()
+  await waitFor(() => {
+    expect(listRequests).toBeGreaterThanOrEqual(3)
+    expect(terminalRefreshFailures).toBe(1)
+    expect(batchPollRequests).toBe(3)
+    expect(screen.getByText('自动采集已完成')).toBeVisible()
+    expect(screen.getByRole('button', { name: /退避后出现的试卷/ })).toBeVisible()
+  }, { timeout: 8_000 })
 }, 10_000)
