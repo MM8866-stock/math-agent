@@ -28,7 +28,7 @@ interface CropModelTabProps {
   onRefresh: () => Promise<void>
 }
 
-/** 八用途配置表与独立流程区；模型列表刷新只更新数据，不重建任何用途表单。 */
+/** 当前用途配置表与独立流程区；模型列表刷新只更新数据，不重建任何用途表单。 */
 export function CropModelTab({ purposes, providers, splitPurpose, onRefresh }: CropModelTabProps) {
   const [purposeFilter, setPurposeFilter] = useState<CropPurpose | 'all'>('all')
   const [status, setStatus] = useState<CropBindingStatus>('enabled')
@@ -162,7 +162,7 @@ export function CropModelTab({ purposes, providers, splitPurpose, onRefresh }: C
         <header className="flex flex-wrap items-start justify-between gap-3">
           <div className="flex items-center gap-2">
             <h2 ref={heading} tabIndex={-1} className="text-lg font-semibold text-slate-950">裁剪模型配置</h2>
-            <SettingsHint label="裁剪与元数据配置说明">为题目定位、内容识别和元数据分析选择模型。</SettingsHint>
+            <SettingsHint label="裁剪与元数据配置说明">为题目定位、主识别、自动审核和元数据分析选择模型。</SettingsHint>
           </div>
           <div className="flex gap-2">
             <button type="button" disabled={busy} className={cropSecondaryClass} onClick={() => void reload()}>重新读取</button>
@@ -223,7 +223,7 @@ export function CropModelTab({ purposes, providers, splitPurpose, onRefresh }: C
         </div>
         {dirtyCount > 0 ? <p role="status" className="text-xs text-amber-800">{dirtyCount} 个用途有未保存修改：{CROP_PURPOSES.filter((config) => dirtyPolicies[config.purpose]).map((config) => config.title).join('、')}</p> : null}
         {CROP_PURPOSES.map((config) => <div key={config.purpose} hidden={policyPurpose !== config.purpose}>
-          <ProcessPolicySettings purpose={config.purpose} title={`${config.title}模型`} onDirtyChange={dirtyCallbacks[config.purpose]} />
+          <ProcessPolicySettings purpose={config.purpose} title={config.title.endsWith('模型') ? config.title : `${config.title}模型`} onDirtyChange={dirtyCallbacks[config.purpose]} />
         </div>)}
       </section>
     </div>

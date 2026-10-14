@@ -95,6 +95,7 @@ export const PURPOSE_ORDER = [
   'question_layout',
   'question_extract_vision',
   'question_extract_text',
+  'question_review',
   'metadata_analyze',
   'metadata_review',
 ] as const
@@ -105,6 +106,10 @@ const PURPOSE_LABELS: Record<string, string> = {
   question_layout: '题目定位模型',
   question_extract_vision: '视觉识别模型',
   question_extract_text: '逐题文本识别模型',
+  question_review: '审核模型',
+  question_recognize_independent: '独立视觉识别',
+  question_recognition_compare: '冲突比较',
+  question_recognition_recheck: '一次视觉复核',
   metadata_analyze: '元数据分析模型',
   metadata_review: '元数据复核模型',
 }

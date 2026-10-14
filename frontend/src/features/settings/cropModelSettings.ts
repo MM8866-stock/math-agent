@@ -21,24 +21,7 @@ export interface CropPurposeConfig {
   imageWarning?: string
 }
 
-const RECOGNITION_DESCRIPTIONS: Record<RecognitionPurpose, string> = {
-  question_recognize_independent: '独立读取题目原图，生成用于交叉核对的识别结果。',
-  question_recognition_compare: '对比不同来源的识别结果，分析不一致的内容。',
-  question_recognition_recheck: '结合题目原图，复核有争议的识别内容。',
-}
-
-function recognitionConfig(purpose: RecognitionPurpose, title: string, requiresImages: boolean): CropPurposeConfig {
-  return {
-    purpose, title, requiresImages,
-    description: RECOGNITION_DESCRIPTIONS[purpose],
-    activateImpact: '启用独立配置，仅影响以后创建的任务；当前独立配置会转为已停用历史配置。',
-    deactivateImpact: '停用独立配置不会恢复继承；请使用「恢复继承」。配置与历史记录保留。',
-    deleteImpact: '删除当前独立覆盖后恢复继承，此配置版本与历史记录将删除；建议使用「恢复继承」保留历史版本。',
-    ...(requiresImages ? { imageWarning: '此用途必须使用声明图片能力的模型，请在「服务商连接」中确认图像输入能力。' } : {}),
-  }
-}
-
-/** 固定的八个用途共用一张表；流程设置仍以用途为唯一生命周期。 */
+/** 当前六个用途共用一张表；旧识别用途仅保留历史兼容，流程设置仍以用途为唯一生命周期。 */
 export const CROP_PURPOSES: readonly CropPurposeConfig[] = [
   {
     purpose: 'question_layout', title: '题目定位', requiresImages: true,
@@ -49,8 +32,8 @@ export const CROP_PURPOSES: readonly CropPurposeConfig[] = [
     imageWarning: '题目定位需要能接收图片的模型；所选模型未声明图片能力。请到「服务商连接」确认图像输入能力。',
   },
   {
-    purpose: 'question_extract_vision', title: '视觉识别', requiresImages: true,
-    description: '将题目图片中的内容识别为文本。',
+    purpose: 'question_extract_vision', title: '主识别（视觉）', requiresImages: true,
+    description: '忠实逐题识别图片中的内容；随后由审核模型看图核对并补全缺失的答案和解析，仅疑问交人工处理。',
     activateImpact: '启用后立即对后续导入任务生效；当前生效版本会转为已停用历史配置。',
     deactivateImpact: '停用后「视觉 LLM」识别路径会退回使用切题模型（要求该模型能接收图片）；配置与历史记录保留，随时可恢复。',
     deleteImpact: '删除后「视觉 LLM」识别路径将退回使用切题模型（要求该模型能接收图片），此配置版本与历史记录会被删除，无法恢复。',
@@ -63,9 +46,14 @@ export const CROP_PURPOSES: readonly CropPurposeConfig[] = [
     deactivateImpact: '停用后逐题文本识别会退回使用切题模型（若已启用）；配置与历史记录保留，随时可恢复。',
     deleteImpact: '删除后逐题文本识别将退回使用切题模型（若已启用），此配置版本与历史记录会被删除，无法恢复。',
   },
-  recognitionConfig('question_recognize_independent', '独立视觉识别', true),
-  recognitionConfig('question_recognition_compare', '冲突比较', false),
-  recognitionConfig('question_recognition_recheck', '一次视觉复核', true),
+  {
+    purpose: 'question_review', title: '审核模型', requiresImages: true,
+    description: '在主识别后看图核对题目内容，并补全缺失的答案和解析；仅疑问交人工处理。独立配置，不回退到主视觉或切题模型。',
+    activateImpact: '启用后仅用于后续新自动审核任务；已有任务继续使用自身冻结配置，当前生效版本转为已停用历史配置。',
+    deactivateImpact: '停用后无法发起需要此用途的新自动审核任务；不回退到主视觉或切题模型，配置与历史记录保留。已有任务不改写冻结配置，绑定可用性仍由后端校验。',
+    deleteImpact: '删除后无法发起需要此用途的新自动审核任务；不回退到主视觉或切题模型，此配置版本无法恢复。已有任务不改写冻结配置，绑定可用性仍由后端校验。',
+    imageWarning: '审核模型必须使用能接收图片的模型；所选模型未声明图片能力。请到「服务商连接」确认图像输入能力。',
+  },
   {
     purpose: 'metadata_analyze', title: '元数据分析',
     description: '分析题目内容，给出知识点与难度建议。',
@@ -116,7 +104,7 @@ export function cropModelInfo(binding: ModelBindingDto, providers: ModelProvider
 
 export interface CropPurposeNote { message: string; warning: boolean }
 
-/** 展示实际来源：独立识别停用不继承，元数据无 fallback，其余沿用启用的切题配置。 */
+/** 展示实际来源：旧独立识别停用不继承，审核与元数据无 fallback，其余沿用启用的切题配置。 */
 export function cropPurposeNote(
   config: CropPurposeConfig,
   dto: ModelBindingPurposeDto | null,
@@ -129,6 +117,9 @@ export function cropPurposeNote(
     const model = cropModelInfo(active, providers)
     const issue = model.issue || (config.requiresImages && !model.imagesOk ? '模型未声明图片能力' : null)
     return issue ? { message: `当前专用配置不可用：${issue}。`, warning: true } : null
+  }
+  if (config.purpose === 'question_review') {
+    return { message: `${active ? '审核配置已停用' : '尚无已启用的审核配置'}，后续新自动审核任务不可用；不回退到主视觉或切题模型。`, warning: true }
   }
   if (isRecognitionPurpose(config.purpose) && active) {
     return { message: '独立配置已停用，此用途不可用；不会自动继承。可启用配置或恢复继承。', warning: true }
@@ -162,6 +153,7 @@ export interface CropBindingAction {
 export function cropConfirmation(action: CropBindingAction) {
   const { kind, config, binding, isCurrent } = action
   const target = `${config.title} · ${binding.model_name}`
+  const modelTitle = config.title.endsWith('模型') ? config.title : `${config.title}模型`
   if (kind === 'test') return {
     title: '测试此配置？', description: `${target}。测试会向服务商发送真实请求，可能产生费用；仅更新测试结果，不会启用配置或改变当前模型。`,
     confirmLabel: '确认测试（可能计费）', busyLabel: '测试中…', danger: false,
@@ -175,11 +167,11 @@ export function cropConfirmation(action: CropBindingAction) {
     confirmLabel: '确认删除', busyLabel: '删除中…', danger: true,
   }
   if (kind === 'deactivate') return {
-    title: `停用此${config.title}模型？`, description: `${target}。${config.deactivateImpact}`,
+    title: `停用此${modelTitle}？`, description: `${target}。${config.deactivateImpact}`,
     confirmLabel: '确认停用', busyLabel: '停用中…', danger: true,
   }
   return {
-    title: `启用此${config.title}模型？`, description: `${target}。${config.activateImpact} 不改变该用途的流程设置。`,
+    title: `启用此${modelTitle}？`, description: `${target}。${config.activateImpact} 不改变该用途的流程设置。`,
     confirmLabel: '确认启用', busyLabel: '启用中…', danger: false,
   }
 }

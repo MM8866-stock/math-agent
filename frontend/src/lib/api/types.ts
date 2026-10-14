@@ -911,20 +911,22 @@ export interface ModelBindingDto {
   updated_at: ISODateTime
 }
 
-/** 先裁题流水线的三个裁剪用途：题目定位、视觉识别、逐题文本识别。 */
+/** 旧识别流程的三个用途，保留历史兼容与显式恢复继承；不包含独立审核用途。 */
 export type RecognitionPurpose =
   | 'question_recognize_independent'
   | 'question_recognition_compare'
   | 'question_recognition_recheck'
 
+/** 裁题、识别与审核用途；question_review 独立配置，不继承视觉或切题绑定。 */
 export type RegionPurpose = RecognitionPurpose
   | 'question_layout'
   | 'question_extract_vision'
   | 'question_extract_text'
+  | 'question_review'
 
 export type MetadataPurpose = 'metadata_analyze' | 'metadata_review'
 
-/** 生产对话补全用途；元数据用途不回退到切题绑定。 */
+/** 生产对话补全用途；审核与元数据用途不回退到切题绑定。 */
 export type ChatBindingPurpose = 'question_split' | RegionPurpose | MetadataPurpose
 
 /** 按用途聚合的绑定视图：生效/就绪/草稿版本与向量重建进度。 */

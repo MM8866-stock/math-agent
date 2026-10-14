@@ -40,7 +40,7 @@ export function CropBindingTable({ configs, entries, purposes, splitPurpose, pro
           const note = cropPurposeNote(config, dto, purposes, splitPurpose, providers)
           const bindings = cropBindings(dto)
           if (rows.length === 0 && !note && bindings.length > 0) return null
-          return <tbody key={config.purpose} aria-label={`${config.title}模型配置`}>
+          return <tbody key={config.purpose} aria-label={`${config.title.endsWith('模型') ? config.title : `${config.title}模型`}配置`}>
             <tr className="border-t border-slate-200 bg-slate-50/70">
               <th scope="rowgroup" colSpan={5} className="px-4 py-2.5 font-normal">
                 <div className="flex items-start justify-between gap-4">
