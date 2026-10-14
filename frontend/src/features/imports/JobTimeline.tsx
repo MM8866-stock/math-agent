@@ -8,7 +8,7 @@
 import { useEffect, useState } from 'react'
 
 import type { ImportJobDto } from '@/lib/api'
-import { questionProgressLabel, stageDurationLabel } from '@/lib/view-models/imports'
+import { isAiExceptionReview, questionProgressLabel, stageDurationLabel } from '@/lib/view-models/imports'
 import { toStatusView } from '@/lib/view-models/status'
 
 
@@ -54,15 +54,25 @@ const zjwQuestionStages = [
   ['question_review', '内容审核（人工）'],
 ] as const
 
-// 不同流水线的阶段清单不同，按任务上的 pipeline_version 选择。
-function stagesFor(job: ImportJobDto) {
+// 流水线决定阶段，明确的新策略快照才改变审核文案并展示独立 AI 审核子阶段。
+function stagesFor(job: ImportJobDto): ReadonlyArray<readonly [string, string]> {
   const pipelineStages = job.pipeline_version === 'zjw-question-llm-v1' ? zjwQuestionStages
     : job.pipeline_version === 'mineru-region-v1' ? mineruRegionStages
     : job.pipeline_version === 'region-v1' ? regionStages
     : stages
-  return job.recognition_evaluation
-    ? pipelineStages.filter(([key]) => !['embedding', 'deduplicating', 'routing', 'question_review'].includes(key))
-    : pipelineStages
+  if (job.recognition_evaluation) {
+    return pipelineStages.filter(([key]) => !['embedding', 'deduplicating', 'routing', 'question_review'].includes(key))
+  }
+  if (!isAiExceptionReview(job)) return pipelineStages
+  return pipelineStages.flatMap(([key, label]): Array<readonly [string, string]> => {
+    if (key === 'extracting_questions') return [
+      [key, job.pipeline_version === 'zjw-question-llm-v1' ? '逐题获取与主视觉识别' : '主视觉模型逐题识别'],
+      ['ai_review', '独立 AI 审核'],
+    ]
+    if (key === 'awaiting_region_review') return [[key, '裁剪检查（正常默认通过）']]
+    if (key === 'question_review') return [[key, '疑问处理／审核定稿']]
+    return [[key, label]]
+  })
 }
 
 const laterStages = ['extracting_questions', 'embedding', 'deduplicating', 'routing']
@@ -73,8 +83,18 @@ const laterStages = ['extracting_questions', 'embedding', 'deduplicating', 'rout
  */
 function reviewGateStatus(job: ImportJobDto, key: string, rawStatus: string | null) {
   if (rawStatus || key !== 'awaiting_region_review') return null
-  if (job.status === 'awaiting_region_review') return { label: '待校对裁剪', tone: 'warning' as const }
+  if (job.status === 'awaiting_region_review') return { label: isAiExceptionReview(job) ? '异常或重开，待校对裁剪' : '待校对裁剪', tone: 'warning' as const }
   if (laterStages.some((stage) => job.stage_states[stage])) return { label: '已完成', tone: 'success' as const }
+  return null
+}
+
+/** AI 审核是 embedding 调度中的真实子阶段，仅实际状态可说明审核已发生。 */
+function aiReviewStatus(job: ImportJobDto, key: string, rawStatus: string | null) {
+  if (key !== 'ai_review') return null
+  if (rawStatus === 'superseded') return { label: '已失效，等待重做', tone: 'warning' as const }
+  if (rawStatus === 'pending' || (!rawStatus && job.stage_states.extracting_questions?.status === 'succeeded')) {
+    return { label: '待 AI 审核', tone: 'neutral' as const }
+  }
   return null
 }
 
@@ -106,7 +126,8 @@ export function JobTimeline({ job }: { job: ImportJobDto }) {
       {visible.map(([key, label]) => {
         const state = job.stage_states[key]
         const rawStatus = typeof state?.status === 'string' ? state.status : null
-        const status = reviewGateStatus(job, key, rawStatus) ?? (rawStatus ? toStatusView(rawStatus) : { label: '未开始', tone: 'neutral' as const })
+        const status = aiReviewStatus(job, key, rawStatus) ?? reviewGateStatus(job, key, rawStatus)
+          ?? (rawStatus ? toStatusView(rawStatus) : { label: '未开始', tone: 'neutral' as const })
         // 逐题识别期间 job.progress 是固定值，只能靠逐题计数看出还在推进。
         const detail = key === 'extracting_questions' && rawStatus === 'running' ? questionProgress : ''
         const duration = stageDurationLabel(state, now)

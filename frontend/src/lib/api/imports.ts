@@ -480,7 +480,12 @@ export interface MineruRegionOptionDto {
   recognition_mode: 'vision_llm' | 'mineru_llm'
   reuse_policy?: 'whole-mineru-reuse-v1'
   reuse_extraction_version?: string | null
-  review_policy: 'two-human-gates-v1'
+  /** 旧响应可能缺少新策略字段；新入口须检查完整策略，不回退旧流程。 */
+  recognition_strategy?: 'primary-with-ai-review-v1'
+  review_policy: 'two-human-gates-v1' | 'ai-exception-review-v1'
+  review_mode?: 'manual' | 'automatic'
+  model_name?: string | null
+  review_model_name?: string | null
   enabled: boolean
   configured: boolean
   available: boolean
@@ -511,9 +516,13 @@ export interface RecognitionOptionsDto {
   zjw_question?: {
     pipeline_version: 'zjw-question-llm-v1'
     recognition_mode: 'vision_llm'
+    recognition_strategy?: 'primary-with-ai-review-v1'
+    review_policy?: 'ai-exception-review-v1'
+    review_mode?: 'automatic'
     available: boolean
     reason: string | null
     model_name: string | null
+    review_model_name?: string | null
     cookie_available: boolean
   }
   pdf_upload_limits?: PdfUploadLimitsDto

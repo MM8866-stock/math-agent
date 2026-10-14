@@ -13,7 +13,7 @@ import { toErrorView } from '@/lib/view-models/errors'
 import { classifyUrls } from './classifyUrls'
 import { PdfUploadForm } from './PdfUploadForm'
 import { ZjwUrlForm } from './ZjwUrlForm'
-import { MINERU_REGION_SELECTION, ZJW_MINERU_REGION_SELECTION, MineruRegionRoute, mineruRegionAvailable } from './MineruRegionChoice'
+import { MINERU_REGION_SELECTION, ZJW_QUESTION_SELECTION, MineruRegionRoute, mineruRegionAvailable, zjwQuestionAvailable } from './MineruRegionChoice'
 import { pdfFileIssue, validPdfUploadLimits } from './pdfUploadPolicy'
 
 
@@ -101,12 +101,11 @@ function NewImportDialogContent({
   const uploadLimits = validPdfUploadLimits(candidateLimits) ? candidateLimits : null
   const fileError = localError ?? pdfFileIssue(file, uploadLimits)
   const zjwOption = recognitionOptions?.zjw_question
-  const useZjwQuestion = mode === 'zjw' && zjwOption !== undefined
-  // 旧定位流程已退役：新 PDF 按已确认块角色程序组装字段，组卷网整卷保持视觉识别。
-  const regionOption = mode === 'pdf' ? recognitionOptions?.mineru_region : recognitionOptions?.zjw_mineru_region ?? recognitionOptions?.mineru_region
-  const modeReady = useZjwQuestion
-    ? zjwOption.available && (sourceEdition === 'student' || zjwOption.cookie_available)
-    : mineruRegionAvailable(regionOption, mode === 'pdf')
+  const regionOption = recognitionOptions?.mineru_region
+  // 两个入口均须完整的新策略及独立审核模型；组卷网配置缺失时绝不退回整卷路径。
+  const modeReady = mode === 'zjw'
+    ? zjwQuestionAvailable(zjwOption) && (sourceEdition === 'student' || zjwOption?.cookie_available === true)
+    : mineruRegionAvailable(regionOption)
   const canSubmit = modeReady && (mode === 'zjw'
     ? classification.acceptedUrls.length > 0 && classification.invalidCount === 0
     : uploadLimits !== null && file !== null && fileError === null)
@@ -144,11 +143,8 @@ function NewImportDialogContent({
           subject,
           auto_paginate: autoPaginate,
           source_edition: sourceEdition,
-          ...(useZjwQuestion ? {
-            pipeline_version: 'zjw-question-llm-v1' as const,
-            recognition_mode: 'vision_llm' as const,
-            review_mode: 'manual' as const,
-          } : { ...ZJW_MINERU_REGION_SELECTION, review_mode: 'manual' as const }),
+          ...ZJW_QUESTION_SELECTION,
+          review_mode: 'automatic',
         })
         await onImported({ kind: 'zjw', result })
       } else if (file) {
@@ -162,7 +158,7 @@ function NewImportDialogContent({
             subject,
             source_edition: sourceEdition,
             ...MINERU_REGION_SELECTION,
-            review_mode: 'manual',
+            review_mode: 'automatic',
           },
           {
             signal: uploadController.signal,
@@ -247,25 +243,27 @@ function NewImportDialogContent({
           </div>
           <fieldset className="mb-5 space-y-2 rounded-xl border border-slate-200 p-4">
             <legend className="px-1 text-sm font-semibold text-slate-900">原卷版本</legend>
-            <p className="text-xs leading-5 text-slate-600">按来源选择，和识别路径、审核方式分别设置。</p>
+            <p className="text-xs leading-5 text-slate-600">按来源选择，不改变识别路径与审核策略。</p>
             <label className="flex items-start gap-2 rounded-lg border border-slate-200 p-2 text-sm">
               <input type="radio" name="source-edition" value="student" checked={sourceEdition === 'student'} disabled={submitting} onChange={() => setSourceEdition('student')} className="mt-0.5" />
-              <span><strong className="block text-slate-800">学生版无答案</strong><span className="text-xs text-slate-500">以题干、公式和题图识别为准，不要求答案与解析。</span></span>
+              <span><strong className="block text-slate-800">学生版无答案</strong><span className="text-xs text-slate-500">来源没有答案；审核模型可生成答案与解析，并标注为 AI 补全。</span></span>
             </label>
             <label className="flex items-start gap-2 rounded-lg border border-slate-200 p-2 text-sm">
               <input type="radio" name="source-edition" value="annotated" checked={sourceEdition === 'annotated'} disabled={submitting} onChange={() => setSourceEdition('annotated')} className="mt-0.5" />
-              <span><strong className="block text-slate-800">解析版有答案（默认）</strong><span className="text-xs text-slate-500">来源确认有答案或解析时，识别缺失将转人工核对。</span></span>
+              <span><strong className="block text-slate-800">解析版有答案（默认）</strong><span className="text-xs text-slate-500">来源已有却识别漏失时转人工；确认来源确实没有的答案或解析可由 AI 补全并标注。</span></span>
             </label>
           </fieldset>
-          {useZjwQuestion ? (
+          {mode === 'zjw' && recognitionOptions !== null ? (
             <section aria-label="组卷网逐题识别" className="mb-5 space-y-2 rounded-xl border border-blue-200 bg-blue-50 p-4">
-              <h3 className="text-sm font-semibold text-slate-900">来源逐题 · 视觉 LLM</h3>
-              <p className="text-xs leading-5 text-slate-600">按题获取来源图片并识别，随后进入人工内容审核。不生成整卷 PDF，不需要裁剪校对。</p>
-              {zjwOption.model_name ? <p className="text-xs text-slate-600">识别模型：{zjwOption.model_name}</p> : null}
-              {!zjwOption.available ? <p role="alert" className="text-xs text-amber-800">{zjwOption.reason || '视觉识别模型尚未就绪，请先完成模型配置。'}</p> : null}
+              <h3 className="text-sm font-semibold text-slate-900">来源逐题 · 主识别＋AI 异常审核</h3>
+              <p className="text-xs leading-5 text-slate-600">直接获取来源逐题图片，由主视觉模型识别，再由独立审核模型核对完整性、题图对应、答案与解析。正常题目自动通过，仅疑问进入人工队列；不生成整卷 PDF，不使用 MinerU，也不需要裁剪校对。</p>
+              <p className="text-xs leading-5 text-slate-600">AI 补全会标注来源；生成解析与已有答案不一致时转人工。自动审核不保证绝对正确，发布仍遵守已有门禁。</p>
+              {zjwOption?.model_name ? <p className="text-xs text-slate-600">主识别模型：{zjwOption.model_name}</p> : null}
+              {zjwOption?.review_model_name ? <p className="text-xs text-slate-600">审核模型：{zjwOption.review_model_name}</p> : null}
+              {!zjwQuestionAvailable(zjwOption) ? <p role="alert" className="text-xs text-amber-800">{zjwOption?.reason || '逐题流程、主识别模型或独立审核模型尚未就绪。'} 暂不能提交，不会退回整卷路径或改用其他审核模型。</p> : null}
               <p className="text-xs text-slate-600">{sourceEdition === 'student'
-                ? '学生版只识别题面，不主动获取答案解析。'
-                : zjwOption.cookie_available
+                ? '学生版不主动获取来源答案解析；审核模型可生成并标注 AI 补全。'
+                : zjwOption?.cookie_available
                   ? '已配置登录态；实际访问权限以采集结果为准。'
                   : '解析版需要登录态，请先在服务器配置本账号的 Cookie 文件。'}</p>
             </section>
@@ -274,13 +272,7 @@ function NewImportDialogContent({
           {recognitionOptions === null && !recognitionOptionsFailed ? (
             <p role="status" className="mb-5 text-xs text-slate-500">正在读取导入流程、识别模型和导入容量…</p>
           ) : null}
-          {!useZjwQuestion && recognitionOptions !== null ? <MineruRegionRoute reuseFirst={mode === 'pdf'} option={regionOption} /> : null}
-          {!useZjwQuestion && recognitionOptions !== null ? (
-            <section aria-label="审核方式" className="mb-5 space-y-2 rounded-xl border border-slate-200 p-4">
-              <h3 className="text-sm font-semibold text-slate-900">必须人工审核</h3>
-              <p className="text-xs leading-5 text-slate-600">{mode === 'pdf' ? '保留裁剪确认和最终题目人工审核；复用原文并按已确认块角色组装字段，不调用逐题文本或视觉模型。字段不确定时标记待审，来源或裁剪有误时退回裁剪，不自动重解析或批准。' : '保留裁剪确认和题目人工审核。双路识别一致或视觉复核完成只代表模型建议，不会自动批准或发布。'}</p>
-            </section>
-          ) : null}
+          {mode === 'pdf' && recognitionOptions !== null ? <MineruRegionRoute option={regionOption} /> : null}
           {recognitionOptionsFailed || (mode === 'pdf' && recognitionOptions !== null && !uploadLimits) ? (
             <div role="alert" className="mb-4 flex items-center justify-between gap-3 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
               <span>{recognitionOptionsFailed ? '读取导入流程配置失败，无法确认当前导入流程与容量，暂不能提交；尚未接纳任何任务。' : '无法确认当前导入容量，暂不能提交。'}</span>

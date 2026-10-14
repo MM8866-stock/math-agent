@@ -9,7 +9,7 @@ import Link from 'next/link'
 import { useEffect, useRef } from 'react'
 
 import type { ImportJobDto } from '@/lib/api'
-import { importStatusView, questionReviewLabel, questionReviewPending, stageFailureMessage, toImportView } from '@/lib/view-models/imports'
+import { importStatusView, isAiExceptionReview, questionReviewLabel, questionReviewPending, stageFailureMessage, toImportView } from '@/lib/view-models/imports'
 import type { StatusTone } from '@/lib/view-models/status'
 import { ImportActions, type ImportAction } from './ImportActions'
 import { JobTimeline } from './JobTimeline'
@@ -241,7 +241,7 @@ function ImportRow({
                       {importStatusView(detail).label} · {toImportView(detail).progressLabel}
                       {detail.recognition_evaluation ? ' · 双路识别评估' : detail.recognition_mode === 'vision_llm' ? ' · 视觉 LLM' : detail.recognition_mode === 'mineru_llm' ? ' · MinerU + LLM' : ''}
                       {detail.source_edition === 'student' ? ' · 学生版无答案' : detail.source_edition === 'annotated' ? ' · 解析版有答案' : ''}
-                      {!detail.recognition_evaluation && (detail.review_mode === 'automatic' ? ' · 规则自动审核' : detail.review_mode === 'manual' ? ' · 人工审核' : '')}
+                      {!detail.recognition_evaluation && (isAiExceptionReview(detail) ? ' · 主识别＋AI 异常审核' : detail.review_mode === 'automatic' ? ' · 规则自动审核' : detail.review_mode === 'manual' ? ' · 人工审核' : '')}
                     </p>
                     {detail.recognition_evaluation ? (
                       <p className="mt-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700">
@@ -258,7 +258,7 @@ function ImportRow({
                     ) : null}
                     {questionReviewPending(detail) ? (
                       <p className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
-                        {questionReviewLabel(detail)}：自动处理已结束，试卷要等题目审核定稿后才进入试卷库。
+                        {questionReviewLabel(detail)}：{isAiExceptionReview(detail) ? '正常题目已自动通过，仅疑问待人工处理；试卷仍须审核定稿后进入试卷库。' : '自动处理已结束，试卷要等题目审核定稿后才进入试卷库。'}
                         <Link href={`/reviews?paper=${detail.paper_id}`} className="ml-1 font-medium underline">
                           去审核
                         </Link>

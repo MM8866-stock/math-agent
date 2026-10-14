@@ -7,6 +7,22 @@ import type { ImportCompletion, ImportJobDto, JsonObject } from '@/lib/api/types
 import { toStatusView, type StatusView } from './status'
 
 
+export const AI_RECOGNITION_STRATEGY = 'primary-with-ai-review-v1'
+export const AI_REVIEW_POLICY = 'ai-exception-review-v1'
+
+/** 只使用明确的新策略快照，不能将历史手动或规则自动审核解释为 AI 审核。 */
+export function isAiExceptionReview(value: {
+  recognition_strategy?: string | null
+  review_policy?: string | null
+  review_mode?: string | null
+  recognition_evaluation?: boolean
+}): boolean {
+  return !value.recognition_evaluation
+    && value.recognition_strategy === AI_RECOGNITION_STRATEGY
+    && value.review_policy === AI_REVIEW_POLICY
+    && value.review_mode === 'automatic'
+}
+
 const stageLabels: Record<string, string> = {
   preparing_pdf: '标准 PDF',
   mineru: 'MinerU 解析',
@@ -70,8 +86,8 @@ export function questionProgressLabel(job: ImportJobDto): string {
 }
 
 /**
- * 新版双门禁流程自动跑完后停在第二次人工审核；在审核定稿前不会写入正式试卷关系，
- * 因此这套试卷此时还不会出现在试卷库，界面要说清楚去哪儿接着做。
+ * 保留后端 question_review 门禁事实：历史双门禁等待人工，新策略仅疑问等待人工。
+ * 审核定稿前不会写入正式试卷关系，界面须说明仍待处理。
  */
 export function questionReviewPending(job: ImportJobDto): boolean {
   return ['mineru-region-v1', 'zjw-question-llm-v1'].includes(job.pipeline_version ?? '')
@@ -82,7 +98,8 @@ export function questionReviewPending(job: ImportJobDto): boolean {
 export function questionReviewLabel(job: ImportJobDto): string | null {
   if (!questionReviewPending(job)) return null
   const summary = job.stage_states?.question_review?.summary
-  return typeof summary === 'string' && summary.trim() ? summary.trim() : '识别完成，待题目审核'
+  return typeof summary === 'string' && summary.trim() ? summary.trim()
+    : isAiExceptionReview(job) ? 'AI 审核发现疑问，待人工处理' : '识别完成，待题目审核'
 }
 
 /** 与导入列表服务端筛选保持一致，待题目审核仍属于其他任务。 */
@@ -97,7 +114,8 @@ export function importStatusView(job: ImportJobDto): StatusView {
     label: '评估已结束（未入库）', tone: 'neutral',
   }
   if (questionReviewPending(job)) return {
-    label: job.pipeline_version === 'zjw-question-llm-v1' ? '待内容审核' : '待第二次审核', tone: 'warning',
+    label: isAiExceptionReview(job) ? '待疑问审核'
+      : job.pipeline_version === 'zjw-question-llm-v1' ? '待内容审核' : '待第二次审核', tone: 'warning',
   }
   return toStatusView(job.status)
 }
