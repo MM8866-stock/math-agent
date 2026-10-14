@@ -1,0 +1,665 @@
+"""主识别后的逐题 AI 审核；独立命名空间，不领取或推进 embedding 阶段。
+
+``reviewer(request: dict) -> dict | str`` 是同步离线注入。请求只有候选快照、
+公开材料描述、全部图片字节、消息及公开冻结标识，没有 Session、ORM 或凭证。
+本入口拥有短事务边界；调用方须先提交主识别产物，再在向量化领取之前调用。
+"""
+from __future__ import annotations
+
+import asyncio
+import re
+import uuid
+from copy import deepcopy
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+
+from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
+
+from app.models import CandidateStatus, ImportJob, ImportJobStage, ImportJobStatus, ModelBinding, QuestionCandidate
+from app.services.imports.ai_review_config import REVIEW_PURPOSE, ai_review_enabled
+from app.services.imports.ai_review_contract import (
+    SCHEMA, Decision, ReviewFailure, canonical_hash, evaluate_response,
+    failure_decision, private_raw_result, public_model,
+)
+from app.services.imports.ai_review_materials import (
+    content_snapshot, image_manifest, prepare_request, recheck_materials, source_context,
+)
+from app.services.imports.recognition import PIPELINE_ZJW_QUESTION, load_frozen_model
+from app.services.imports.stages.prepare_pdf import ImportStageError, ImportStageSuperseded
+from app.services.imports.worker_leases import attempt_owner, dead_instances
+from app.services.questions.content_provenance import candidate_content_provenance, field_content_hash
+from app.services.questions.fingerprint import question_fingerprint
+from app.services.questions.source_review import (
+    approval_blockers, candidate_content_hash, content_hash_of, is_active_candidate,
+)
+from app.services.settings.model_providers import get_model_http_gateway
+from app.services.settings.usage_accounting import ChatUsageContext
+from app.utils.errors import BusinessError
+
+_NAMESPACE = "ai_review"
+_DIGEST = re.compile(r"^[0-9a-f]{64}$")
+_TERMINAL = {"passed", "needs_review", "failed"}
+_EMPTY_PROBLEMS = {"missing_answer": "answer_text", "missing_solution": "solution_text"}
+
+
+@dataclass(frozen=True)
+class _Run:
+    job_id: uuid.UUID
+    token: str
+    config_fingerprint: str
+    source_fingerprint: str
+    binding: dict
+    candidate_ids: tuple[uuid.UUID, ...]
+
+
+@dataclass(frozen=True)
+class _Claim:
+    candidate_id: uuid.UUID
+    version: int
+    content_hash: str
+    bundle_hash: str | None
+    question_key: str | None
+    source_fingerprint: str | None
+    input_fingerprint: str
+    original: dict
+    blockers: tuple[str, ...]
+
+
+class _CandidateChanged(Exception):
+    pass
+
+
+def _mapping(value: object) -> dict:
+    return value if isinstance(value, dict) else {}
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _digest(value: object) -> bool:
+    return isinstance(value, str) and _DIGEST.fullmatch(value) is not None
+
+
+def _superseded() -> ImportStageSuperseded:
+    return ImportStageSuperseded("AI_REVIEW_SUPERSEDED", "逐题审核执行权或来源已变化，本次执行停止", retryable=False)
+
+
+def _configuration(inputs: dict) -> str:
+    return canonical_hash({key: inputs.get(key) for key in (
+        "ai_review", "recognition_strategy", "review_policy", "review_mode",
+        "recognition_mode", "pipeline_version", "source_edition",
+    )})
+
+
+def _job_source(job) -> str:
+    inputs = _mapping(job.stage_inputs)
+    outputs = _mapping(job.stage_outputs)
+    if inputs.get("pipeline_version") == PIPELINE_ZJW_QUESTION:
+        return canonical_hash({key: inputs.get(key) for key in ("pipeline_version", "source_url", "source_edition")})
+    regions = _mapping(outputs.get("regions"))
+    return canonical_hash({
+        "regions": {key: regions.get(key) for key in ("revision", "confirmed_revision", "bundles", "source_artifact_id")},
+        "pdf": outputs.get("preparing_pdf"),
+        "mineru": outputs.get("mineru"),
+    })
+
+
+def _material_pointer(candidate, job) -> str | None:
+    """无 IO 的当前指针校验；真实字节由执行时及发布前的材料读取器校验。"""
+    evidence = _mapping(candidate.split_evidence)
+    digest, key = evidence.get("bundle_hash"), evidence.get("question_key")
+    if not _digest(digest) or not isinstance(key, str) or not key:
+        return None
+    outputs = _mapping(job.stage_outputs)
+    if _mapping(job.stage_inputs).get("pipeline_version") == PIPELINE_ZJW_QUESTION:
+        from app.services.zjw.question_llm import zjw_bundle_hash
+
+        entry = _mapping(_mapping(_mapping(outputs.get("zjw_questions")).get("questions")).get(key))
+        bundle = _mapping(entry.get("bundle"))
+        try:
+            parts = bundle["parts"]
+            if (bundle.get("source_type") != "zjw_question" or bundle.get("question_key") != key
+                    or bundle.get("bundle_hash") != digest or zjw_bundle_hash(bundle) != digest
+                    or not parts or any(part.get("role") not in {"question", "shared", "answer", "solution", "answer_solution"}
+                                        or part.get("page_no") is not None or part.get("rect") is not None for part in parts)
+                    or _mapping(evidence.get("materials")).get("image_sha256") != [part["image_sha256"] for part in parts]):
+                return None
+        except (KeyError, TypeError, ValueError, AttributeError):
+            return None
+        return canonical_hash({"bundle": bundle, "source": _job_source(job)})
+    regions = _mapping(outputs.get("regions"))
+    bundles = _mapping(regions.get("bundles"))
+    entry = _mapping(_mapping(bundles.get("questions")).get(key))
+    revision = regions.get("confirmed_revision")
+    if (bundles.get("active") is not True or type(revision) is not int
+            or revision != regions.get("revision") or revision != bundles.get("confirmed_revision")
+            or entry.get("region_revision") != revision or entry.get("bundle_hash") != digest
+            or evidence.get("bound_region_revision", evidence.get("region_revision")) != revision):
+        return None
+    return canonical_hash({"pointer": entry, "source": _job_source(job)})
+
+
+def _human_touched(candidate) -> bool:
+    evidence = _mapping(candidate.split_evidence)
+    provenance = _mapping(evidence.get("content_provenance"))
+    return bool(
+        evidence.get("human_content_edited") or evidence.get("human_approval")
+        or evidence.get("generation_id") or evidence.get("regenerated_from_id")
+        or getattr(candidate, "reviewed_by", None)
+        or (getattr(candidate, "reviewed_at", None) and not evidence.get("system_approval"))
+        or any(_mapping(item).get("source") == "human" for item in provenance.values())
+        or _mapping(evidence.get("regeneration")).get("status") in {"queued", "running", "completed"}
+    )
+
+
+def _write_protected(candidate) -> bool:
+    return bool(
+        not is_active_candidate(candidate) or _human_touched(candidate)
+        or candidate.status in {CandidateStatus.approved, CandidateStatus.duplicate, CandidateStatus.rejected}
+        or _mapping(candidate.split_evidence).get("published_question_id")
+    )
+
+
+def _problem_code(value: object) -> str:
+    value = value.get("code") if isinstance(value, dict) else value
+    return value if isinstance(value, str) and re.fullmatch(r"[a-z][a-z0-9_:-]{0,100}", value) else "unknown_structural_issue"
+
+
+def _blockers(candidate) -> list[str]:
+    evidence = _mapping(candidate.split_evidence)
+    problems = evidence.get("problems") or []
+    if not isinstance(problems, list):
+        return ["invalid_structural_problems"]
+    codes = [_problem_code(value) for value in problems]
+    remaining = [code for code in codes if code not in _EMPTY_PROBLEMS
+                 or bool(str(getattr(candidate, _EMPTY_PROBLEMS[code], None) or "").strip())]
+    remaining.extend(approval_blockers(candidate))
+    declared = _mapping(evidence.get("content_provenance"))
+    valid = candidate_content_provenance(candidate)
+    if any(_mapping(entry).get("source") == "ai_generated" and field not in valid for field, entry in declared.items()):
+        remaining.append("ai_generated_provenance_invalid")
+    if candidate.hard_gate_failed and not codes:
+        remaining.append("unresolved_hard_gate")
+    return sorted(set(remaining))
+
+
+def _record_matches(candidate, job, record: dict) -> bool:
+    evidence = _mapping(candidate.split_evidence)
+    return bool(
+        record.get("schema") == SCHEMA
+        and record.get("candidate_id") == str(candidate.id)
+        and record.get("job_id") == str(job.id)
+        and getattr(candidate, "import_job_id", None) == job.id
+        and record.get("config_fingerprint") == _configuration(job.stage_inputs)
+        and record.get("content_hash") == evidence.get("content_hash") == content_hash_of(candidate)
+        and record.get("bundle_hash") == evidence.get("bundle_hash")
+        and record.get("source_fingerprint") == _material_pointer(candidate, job)
+    )
+
+
+def current_ai_review_passed(candidate, job) -> bool:
+    """验证当前内容/材料/冻结配置，不把合法系统增版误判为人工修改。
+
+    candidate_version/result_version 只作飞行响应与审计凭据；embedding/status/系统批准
+    会合法增加 ORM version。人工编辑标志、内容摘要、来源指针则必须一直保持有效。
+    本函数不递归读取系统批准凭证，也不读取图片文件。
+    """
+    try:
+        if (not ai_review_enabled(getattr(job, "stage_inputs", None))
+                or getattr(job, "cancel_requested", False) or job.status == ImportJobStatus.cancelled
+                or not is_active_candidate(candidate) or _human_touched(candidate)
+                or candidate.status in {CandidateStatus.rejected, CandidateStatus.superseded}):
+            return False
+        record = _mapping(_mapping(candidate.split_evidence).get(_NAMESPACE))
+        if (record.get("status") != "passed" or not _record_matches(candidate, job, record)
+                or not _digest(record.get("bundle_hash")) or not record.get("source_fingerprint")
+                or record.get("model") != public_model(job.stage_inputs[_NAMESPACE]["binding"])
+                or type(record.get("candidate_version")) is not int or record["candidate_version"] < 1
+                or type(record.get("result_version")) is not int
+                or record["result_version"] != record["candidate_version"] + 1
+                or int(candidate.version) < record["result_version"]
+                or record.get("_source_context") != source_context(job)):
+            return False
+        original = record["_original_content"]
+        if candidate_content_hash(**original) != record.get("input_content_hash"):
+            return False
+        request = {
+            "candidate_id": str(candidate.id), "bundle_hash": record["bundle_hash"],
+            "input_content_hash": record["input_content_hash"], "candidate": original,
+            "bundle": record["_bundle"], "images": record["_image_manifest"],
+            "source_context": record["_source_context"], "content_provenance": record["_input_provenance"],
+        }
+        decision = evaluate_response(record["_validated_response"], request, blockers=[
+            *_blockers(candidate), *(_problem_code(item) for item in request["bundle"].get("problems") or []),
+        ])
+        if (decision.status != "passed" or record.get("checks") != decision.checks or record.get("issues")
+                or candidate_content_hash(**{**original, **decision.additions}) != content_hash_of(candidate)):
+            return False
+        provenance = candidate_content_provenance(candidate)
+        for field, entry in _mapping(record["_input_provenance"]).items():
+            if entry.get("source") == "ai_generated" and provenance.get(field) != entry:
+                return False
+        for field, value in decision.additions.items():
+            entry = provenance.get(field.removesuffix("_text")) or {}
+            if (entry.get("source") != "ai_generated" or entry.get("content_hash") != field_content_hash(value)
+                    or entry.get("review_schema") != SCHEMA
+                    or entry.get("model_name") != record["model"]["model_name"]
+                    or entry.get("provider_id") != record["model"]["provider_id"]):
+                return False
+        return True
+    except (BusinessError, ReviewFailure, KeyError, TypeError, ValueError, AttributeError, RecursionError):
+        return False
+
+
+def ai_review_problem(candidate, job) -> str | None:
+    """历史任务无新配置不加门禁；损坏配置、缺结论及过期结论均失败关闭。"""
+    try:
+        if not ai_review_enabled(getattr(job, "stage_inputs", None)):
+            return None
+    except (BusinessError, TypeError, ValueError):
+        return "ai_review_config_invalid"
+    if current_ai_review_passed(candidate, job):
+        return None
+    record = _mapping(_mapping(candidate.split_evidence).get(_NAMESPACE))
+    if not record:
+        return "ai_review_missing"
+    if record.get("status") == "stale" or _human_touched(candidate):
+        return "ai_review_stale"
+    try:
+        if not _record_matches(candidate, job, record):
+            return "ai_review_stale"
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return "ai_review_stale"
+    return {"failed": "ai_review_failed", "needs_review": "ai_review_needs_review"}.get(record.get("status"), "ai_review_invalid")
+
+
+def _state(job) -> dict:
+    return deepcopy(_mapping(_mapping(job.stage_states).get(_NAMESPACE)))
+
+
+def _set_state(job, state: dict) -> None:
+    states = dict(job.stage_states or {})
+    states[_NAMESPACE] = state
+    job.stage_states = states
+
+
+def _assert_job(job) -> None:
+    if (job is None or job.cancel_requested
+            or job.status not in {ImportJobStatus.running, ImportJobStatus.queued}
+            or job.current_stage != ImportJobStage.embedding
+            or _mapping(_mapping(job.stage_states).get("extracting_questions")).get("status") != "succeeded"):
+        raise _superseded()
+
+
+def _lock_run(db, run: _Run):
+    job = db.get(ImportJob, run.job_id, with_for_update=True, populate_existing=True)
+    _assert_job(job)
+    state = _state(job)
+    if (state.get("status") != "running" or state.get("attempt_token") != run.token
+            or _configuration(job.stage_inputs) != run.config_fingerprint or _job_source(job) != run.source_fingerprint):
+        raise _superseded()
+    return job, state
+
+
+def _cached(candidate, job) -> bool:
+    record = _mapping(_mapping(candidate.split_evidence).get(_NAMESPACE))
+    if record.get("status") not in _TERMINAL or not _record_matches(candidate, job, record):
+        return False
+    return record["status"] != "passed" or current_ai_review_passed(candidate, job)
+
+
+def _claim_run(db, job_id) -> _Run | None:
+    job = db.get(ImportJob, job_id, with_for_update=True, populate_existing=True)
+    if job is None:
+        raise _superseded()
+    try:
+        if not ai_review_enabled(job.stage_inputs):
+            db.commit()
+            return None
+    except BusinessError as exc:
+        raise ImportStageError("AI_REVIEW_CONFIG_INVALID", "AI 审核冻结配置损坏，未回退到其他模型或审核方式", retryable=False) from exc
+    _assert_job(job)
+    state = _state(job)
+    if state.get("status") == "running":
+        owner = state.get("attempt_owner")
+        if not owner or owner not in dead_instances():
+            # 绝不因慢请求超过租约时间而重复消费预算；仅本机死亡凭据可自动恢复。
+            raise _superseded()
+    candidates = [candidate for candidate in db.scalars(
+        select(QuestionCandidate).where(QuestionCandidate.import_job_id == job.id)
+        .order_by(QuestionCandidate.source_order, QuestionCandidate.id)
+        .execution_options(populate_existing=True)
+    ).all() if is_active_candidate(candidate)]
+    if (state.get("status") == "succeeded" and state.get("config_fingerprint") == _configuration(job.stage_inputs)
+            and state.get("source_fingerprint") == _job_source(job)
+            and all(_write_protected(candidate) or _cached(candidate, job) for candidate in candidates)):
+        db.commit()
+        return None
+    if _mapping(_mapping(job.stage_states).get("embedding")).get("status") == "running":
+        raise _superseded()
+    binding = deepcopy(job.stage_inputs[_NAMESPACE]["binding"])
+    now, token = _now(), str(uuid.uuid4())
+    state.update(
+        schema=SCHEMA, status="running", attempt_token=token, attempt_owner=attempt_owner(),
+        attempt_expires_at=(now + timedelta(seconds=float(binding["request_parameters"]["timeout_seconds"]) + 30)).isoformat(),
+        started_at=now.isoformat(), finished_at=None,
+        config_fingerprint=_configuration(job.stage_inputs), source_fingerprint=_job_source(job),
+        questions=deepcopy(_mapping(state.get("questions"))), question_count=len(candidates), finished_count=0,
+    )
+    _set_state(job, state)
+    run = _Run(job.id, token, state["config_fingerprint"], state["source_fingerprint"], binding, tuple(row.id for row in candidates))
+    db.commit()
+    return run
+
+
+def _mark_progress(state: dict, candidate_id, *, status: str, reason: str | None = None) -> None:
+    questions = _mapping(state.get("questions"))
+    entry = dict(_mapping(questions.get(str(candidate_id))))
+    entry.update(status=status, finished_at=_now().isoformat())
+    if reason:
+        entry["reason"] = reason
+    questions[str(candidate_id)] = entry
+    state["questions"] = questions
+    state["finished_count"] = int(state.get("finished_count", 0)) + 1
+
+
+def _claim_candidate(db, run: _Run, candidate_id) -> _Claim | None:
+    job, state = _lock_run(db, run)
+    candidate = db.get(QuestionCandidate, candidate_id, with_for_update=True, populate_existing=True)
+    if candidate is None or candidate.import_job_id != run.job_id or _write_protected(candidate):
+        _mark_progress(state, candidate_id, status="stale", reason="candidate_protected")
+        _set_state(job, state)
+        db.commit()
+        return None
+    if _cached(candidate, job):
+        _mark_progress(state, candidate_id, status=candidate.split_evidence[_NAMESPACE]["status"])
+        _set_state(job, state)
+        db.commit()
+        return None
+    evidence = _mapping(candidate.split_evidence)
+    content_hash, source = content_hash_of(candidate), _material_pointer(candidate, job)
+    fingerprint = canonical_hash({"config": run.config_fingerprint, "source": source,
+                                  "bundle": evidence.get("bundle_hash"), "content": content_hash})
+    questions = _mapping(state.get("questions"))
+    previous = _mapping(questions.get(str(candidate.id)))
+    reused = previous.get("input_fingerprint") == fingerprint
+    entry = {
+        "candidate_version": int(candidate.version), "input_content_hash": content_hash,
+        "bundle_hash": evidence.get("bundle_hash"), "config_fingerprint": run.config_fingerprint,
+        "input_fingerprint": fingerprint, "status": "running", "attempt_token": run.token,
+        "model_calls": int(previous.get("model_calls", 0)) if reused else 0,
+        "logical_call_id": previous.get("logical_call_id") if reused else str(uuid.uuid4()),
+        "started_at": _now().isoformat(),
+    }
+    if not entry["logical_call_id"]:
+        entry["logical_call_id"] = str(uuid.uuid4())
+    questions[str(candidate.id)] = entry
+    state["questions"] = questions
+    _set_state(job, state)
+    claim = _Claim(candidate.id, int(candidate.version), content_hash, evidence.get("bundle_hash"),
+                   evidence.get("question_key"), source, fingerprint, content_snapshot(candidate), tuple(_blockers(candidate)))
+    db.commit()
+    return claim
+
+
+def _matches_claim(candidate, job, claim: _Claim) -> bool:
+    evidence = _mapping(candidate.split_evidence) if candidate is not None else {}
+    return bool(
+        candidate is not None and candidate.import_job_id == job.id and not _write_protected(candidate)
+        and int(candidate.version) == claim.version and content_hash_of(candidate) == claim.content_hash
+        and evidence.get("bundle_hash") == claim.bundle_hash and evidence.get("question_key") == claim.question_key
+        and _material_pointer(candidate, job) == claim.source_fingerprint
+    )
+
+
+def _prepare(db, run: _Run, claim: _Claim, *, injected: bool):
+    # 已释放领取锁；文件校验/模型加载只有独立读事务，不在行锁里进行。
+    job = db.get(ImportJob, run.job_id, populate_existing=True)
+    _assert_job(job)
+    candidate = db.get(QuestionCandidate, claim.candidate_id, populate_existing=True)
+    if not _matches_claim(candidate, job, claim):
+        raise _CandidateChanged
+    if not claim.source_fingerprint:
+        raise ReviewFailure("ai_review_source_invalid", "本题当前来源材料或确认版本无效")
+    request = prepare_request(db, job, candidate, binding=run.binding)
+    binding = db.get(ModelBinding, uuid.UUID(str(run.binding["binding_id"])), populate_existing=True)
+    if binding is None or not binding.is_enabled:
+        raise ReviewFailure("ai_review_model_unavailable", "冻结的独立审核模型已不存在或停用")
+    if (binding.purpose != REVIEW_PURPOSE or binding.config_version != run.binding["config_version"]
+            or str(binding.provider_id) != str(run.binding["provider_id"])
+            or binding.model_name != run.binding["model_name"]):
+        raise ReviewFailure("ai_review_model_mismatch", "冻结快照与真实独立审核用途不一致，未使用替代模型")
+    # retired 但未停用的绑定仍是合法历史快照，不要求当前 active。
+    model = None
+    if not injected:
+        try:
+            model = load_frozen_model(db, run.binding, images=True)
+        except BusinessError as exc:
+            raise ReviewFailure("ai_review_model_unavailable", "冻结的审核模型或凭证不可用，请检查配置后显式重新处理") from exc
+        if (str(model.binding_id) != run.binding["binding_id"] or model.config_version != run.binding["config_version"]
+                or str(model.provider_id) != run.binding["provider_id"] or model.model_name != run.binding["model_name"]):
+            raise ReviewFailure("ai_review_model_mismatch", "冻结的审核模型标识不一致，未使用替代模型")
+    db.commit()
+    return request, model
+
+
+def _reserve(db, run: _Run, claim: _Claim) -> tuple[int, uuid.UUID]:
+    job, state = _lock_run(db, run)
+    candidate = db.get(QuestionCandidate, claim.candidate_id, with_for_update=True, populate_existing=True)
+    if not _matches_claim(candidate, job, claim):
+        raise _CandidateChanged
+    entry = state["questions"][str(claim.candidate_id)]
+    if entry.get("attempt_token") != run.token or entry.get("input_fingerprint") != claim.input_fingerprint:
+        raise _superseded()
+    calls = int(entry.get("model_calls", 0))
+    if calls >= run.binding["request_parameters"]["max_attempts"]:
+        raise ReviewFailure("ai_review_budget_exhausted", "本题冻结审核调用次数已用尽，请人工核对或显式重新处理")
+    entry["model_calls"] = calls + 1
+    state["attempt_expires_at"] = (_now() + timedelta(seconds=float(run.binding["request_parameters"]["timeout_seconds"]) + 30)).isoformat()
+    _set_state(job, state)
+    logical_call_id = uuid.UUID(entry["logical_call_id"])
+    db.commit()
+    return calls + 1, logical_call_id
+
+
+def _network_review(run: _Run, model, request: dict, logical_call_id: uuid.UUID):
+    async def invoke():
+        payload = await get_model_http_gateway().chat(
+            api_url=model.api_url, api_key=model.api_key, model=model.model_name, messages=request["messages"],
+            temperature=model.temperature, top_p=model.top_p, max_output_tokens=model.max_output_tokens,
+            response_format="json_object", api_path=model.api_path,
+            timeout_seconds=float(run.binding["request_parameters"]["timeout_seconds"]),
+            api_style=model.api_style, custom_headers=model.custom_headers,
+            default_thinking_level=model.default_thinking_level,
+            usage=ChatUsageContext(purpose=REVIEW_PURPOSE, provider_id=model.provider_id, binding_id=model.binding_id,
+                                   revision_id=model.revision_id, task_id=run.job_id, logical_call_id=logical_call_id),
+        )
+        try:
+            choices = payload["choices"]
+            if (not isinstance(choices, list) or len(choices) != 1
+                    or choices[0].get("finish_reason") not in (None, "stop")
+                    or payload.get("status") in {"incomplete", "failed"}):
+                raise ValueError
+            content = choices[0]["message"]["content"]
+            if not isinstance(content, (str, dict)):
+                raise ValueError
+            return content
+        except (KeyError, TypeError, ValueError, AttributeError) as exc:
+            raise ReviewFailure("ai_review_invalid_response", "AI 审核响应为空、被截断或格式无效，请人工核对") from exc
+
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(invoke())
+    raise ReviewFailure("ai_review_call_failed", "同步审核入口不能在事件循环内执行")
+
+
+def _mark_changed(db, run: _Run, claim: _Claim) -> None:
+    db.rollback()
+    job, state = _lock_run(db, run)
+    _mark_progress(state, claim.candidate_id, status="stale", reason="candidate_changed")
+    _set_state(job, state)
+    db.commit()
+
+
+def _original_provenance(candidate, original: dict) -> dict:
+    # 失效来源也保留原声明供人工核对；不能丢失后在下一次审核中重签成 original。
+    provenance = deepcopy(_mapping(_mapping(candidate.split_evidence).get("content_provenance")))
+    provenance.update(candidate_content_provenance(candidate))
+    for field in ("answer", "solution"):
+        value = original.get(f"{field}_text")
+        prior = _mapping(_mapping(candidate.split_evidence).get("content_provenance")).get(field)
+        if isinstance(value, str) and value and field not in provenance and prior is None:
+            provenance[field] = {"source": "original", "content_hash": field_content_hash(value)}
+    return provenance
+
+
+def _save(db, run: _Run, claim: _Claim, request: dict | None, decision: Decision, attempts: list[dict]) -> None:
+    job, state = _lock_run(db, run)
+    candidate = db.get(QuestionCandidate, claim.candidate_id, with_for_update=True, populate_existing=True)
+    if not _matches_claim(candidate, job, claim):
+        _mark_progress(state, claim.candidate_id, status="stale", reason="candidate_changed")
+        _set_state(job, state)
+        db.commit()
+        return
+    if decision.status == "passed":
+        try:
+            # 最后一道真实材料校验；ZJW 的 bundle loader 仅核元数据，必须再读真图。
+            if request is None:
+                raise ReviewFailure("ai_review_source_invalid", "审核来源请求缺失")
+            recheck_materials(db, job, candidate, request)
+        except (ReviewFailure, BusinessError, ImportStageError, ValueError, KeyError, TypeError, OSError):
+            decision = failure_decision(ReviewFailure("ai_review_source_invalid", "审核来源材料无法重新核验，请人工核对"))
+    evidence = deepcopy(_mapping(candidate.split_evidence))
+    old_record = deepcopy(_mapping(evidence.get(_NAMESPACE)))
+    provenance = _original_provenance(candidate, claim.original)
+    stamp = _now().isoformat()
+    changed_fields = set(decision.additions) if decision.status == "passed" else set()
+    if changed_fields:
+        next_content = {**claim.original, **decision.additions}
+        fingerprint = question_fingerprint(next_content)
+        for field in changed_fields:
+            # _matches_claim 已锁定版本；仍显式禁止覆盖非空字段。
+            if str(getattr(candidate, field) or "").strip():
+                raise _CandidateChanged
+            value = decision.additions[field]
+            setattr(candidate, field, value)
+            provenance[field.removesuffix("_text")] = {
+                "source": "ai_generated", "content_hash": field_content_hash(value),
+                "model_name": run.binding["model_name"], "provider_id": run.binding["provider_id"],
+                "generated_at": stamp, "review_schema": SCHEMA,
+            }
+        candidate.content_fingerprint = fingerprint
+        candidate.embedding_status = "stale"
+        candidate.duplicate_of_question_id = None
+        candidate.duplicate_similarity = None
+        candidate.duplicate_evidence = None
+        previous_problems = evidence.get("problems") or []
+        removable = {code for code, field in _EMPTY_PROBLEMS.items() if field in changed_fields}
+        evidence["problems"] = [item for item in previous_problems if _problem_code(item) not in removable]
+        if (candidate.hard_gate_failed and previous_problems
+                and all(_problem_code(item) in removable for item in previous_problems)):
+            candidate.hard_gate_failed = bool(approval_blockers(candidate))
+    evidence.pop("system_approval", None)
+    evidence["content_hash"] = content_hash_of(candidate)
+    evidence["content_provenance"] = provenance
+    entry = state["questions"][str(claim.candidate_id)]
+    record = {
+        "schema": SCHEMA, "status": decision.status, "issues": decision.issues, "checks": decision.checks,
+        "bundle_hash": claim.bundle_hash, "input_content_hash": claim.content_hash,
+        "content_hash": evidence["content_hash"], "model": public_model(run.binding), "reviewed_at": stamp,
+        "candidate_id": str(candidate.id), "job_id": str(job.id),
+        "candidate_version": claim.version, "result_version": int(candidate.version) + 1,
+        "config_fingerprint": run.config_fingerprint, "source_fingerprint": claim.source_fingerprint,
+        "input_fingerprint": claim.input_fingerprint, "attempt_token": run.token,
+        "model_calls": entry.get("model_calls", 0), "logical_call_id": entry.get("logical_call_id"),
+        "_original_content": claim.original,
+        "_primary_content": old_record.get("_primary_content", old_record.get("_original_content", claim.original)),
+        "_validated_response": decision.response, "_attempts": attempts,
+        "_source_context": deepcopy(request["source_context"]) if request else source_context(job),
+        "_input_provenance": deepcopy(request["content_provenance"]) if request else candidate_content_provenance(candidate),
+        "_bundle": deepcopy(request["bundle"]) if request else None,
+        "_image_manifest": image_manifest(request) if request else [],
+    }
+    if old_record:
+        history = old_record.pop("_history", [])
+        record["_history"] = [*(history if isinstance(history, list) else []), old_record]
+    evidence[_NAMESPACE] = record
+    candidate.split_evidence = evidence
+    if decision.status != "passed":
+        candidate.status = CandidateStatus.review_required
+    _mark_progress(state, candidate.id, status=decision.status)
+    state["questions"][str(candidate.id)].update(result_content_hash=evidence["content_hash"], result_version=record["result_version"])
+    _set_state(job, state)
+    db.commit()
+
+
+def _run_candidate(db, run: _Run, claim: _Claim, reviewer) -> None:
+    request, attempts = None, []
+    try:
+        try:
+            request, model = _prepare(db, run, claim, injected=reviewer is not None)
+        except (BusinessError, ImportStageError, ValueError, KeyError, TypeError, OSError) as exc:
+            if isinstance(exc, ImportStageSuperseded):
+                raise
+            raise ReviewFailure("ai_review_source_invalid", "审核来源图片或输入无法完整核验，请人工核对") from exc
+        while True:
+            number, logical_id = _reserve(db, run, claim)
+            try:
+                # 领取/输入读取/计费预留事务均已提交。网络及离线钩子拿不到 ORM/Session。
+                raw = reviewer(deepcopy(request)) if reviewer is not None else _network_review(run, model, request, logical_id)
+            except ReviewFailure as exc:
+                attempts.append({"number": number, "status": "failed", "code": exc.code})
+                raise
+            except Exception as exc:
+                if isinstance(exc, (SQLAlchemyError, ImportStageSuperseded)):
+                    raise
+                code = "ai_review_timeout" if isinstance(exc, (TimeoutError, asyncio.TimeoutError)) else "ai_review_call_failed"
+                attempts.append({"number": number, "status": "failed", "code": code})
+                if number < run.binding["request_parameters"]["max_attempts"]:
+                    continue
+                raise ReviewFailure(code, "AI 审核调用超时或失败，请人工核对；其他题目继续审核") from exc
+            attempts.append({"number": number, "status": "received", "raw_result": private_raw_result(raw)})
+            blockers = [*claim.blockers, *(_problem_code(item) for item in request["bundle"].get("problems") or [])]
+            decision = evaluate_response(raw, request, blockers=blockers)
+            break
+    except _CandidateChanged:
+        _mark_changed(db, run, claim)
+        return
+    except ReviewFailure as exc:
+        db.rollback()
+        decision = failure_decision(exc)
+    try:
+        _save(db, run, claim, request, decision, attempts)
+    except _CandidateChanged:
+        _mark_changed(db, run, claim)
+
+
+def _finish(db, run: _Run) -> None:
+    job, state = _lock_run(db, run)
+    statuses = [_mapping(_mapping(state.get("questions")).get(str(candidate_id))).get("status") for candidate_id in run.candidate_ids]
+    if any(status not in {*_TERMINAL, "stale"} for status in statuses):
+        raise _superseded()
+    state.update(status="succeeded", finished_at=_now().isoformat(), attempt_owner=None, attempt_expires_at=None,
+                 finished_count=len(statuses), passed_count=statuses.count("passed"), failed_count=statuses.count("failed"),
+                 needs_review_count=statuses.count("needs_review"), stale_count=statuses.count("stale"))
+    _set_state(job, state)
+    db.commit()
+
+
+def run_ai_review(db, job_id, *, reviewer=None) -> None:
+    """仅对新冻结策略逐题审核；单题错误落记录，取消/重开/并行占用抛 Superseded。"""
+    try:
+        run = _claim_run(db, job_id)
+        if run is None:
+            return
+        for candidate_id in run.candidate_ids:
+            claim = _claim_candidate(db, run, candidate_id)
+            if claim is not None:
+                _run_candidate(db, run, claim, reviewer)
+        _finish(db, run)
+    except BaseException:
+        db.rollback()
+        raise

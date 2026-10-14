@@ -1,0 +1,146 @@
+"""审核材料适配：PDF 与组卷网分别用各自的已核验读取器，不重新抓取或裁图。"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+from copy import deepcopy
+
+from app.services.imports.ai_review_contract import SCHEMA, SYSTEM_PROMPT, ReviewFailure, public_model
+from app.services.imports.limits import MAX_ASSET_BYTES, MAX_QUESTION_IMAGE_BYTES
+from app.services.imports.recognition import PIPELINE_ZJW_QUESTION
+from app.services.questions.content_provenance import candidate_content_provenance
+from app.services.questions.source_review import content_hash_of, load_current_bundle
+
+_FIELDS = ("question_type", "stem_text", "options_json", "answer_text", "solution_text", "formulas", "figures")
+_PART_FIELDS = ("part_id", "role", "page_no", "rect", "image_sha256", "kind")
+_FIGURE_FIELDS = ("figure_id", "source_part_id", "page_no", "rect", "sha256", "kind")
+_PNG = b"\x89PNG\r\n\x1a\n"
+
+
+def content_snapshot(candidate) -> dict:
+    result = {key: deepcopy(getattr(candidate, key, None)) for key in _FIELDS}
+    result["question_type"] = getattr(result["question_type"], "value", result["question_type"])
+    return result
+
+
+def _image(image_id: str, role: str, data: bytes, digest: str, mime: str) -> dict:
+    from app.services.imports.question_source_bundle_io import ensure_image_pixel_budget
+
+    if (not isinstance(data, bytes) or not data or len(data) > MAX_ASSET_BYTES
+            or hashlib.sha256(data).hexdigest() != digest):
+        raise ReviewFailure("ai_review_source_invalid", "审核来源图片缺失、过大或摘要不符")
+    signatures = {
+        "image/png": data.startswith(_PNG),
+        "image/jpeg": data.startswith(b"\xff\xd8\xff"),
+        "image/gif": data.startswith((b"GIF87a", b"GIF89a")),
+        "image/webp": data.startswith(b"RIFF") and data[8:12] == b"WEBP",
+    }
+    if not signatures.get(mime):
+        raise ReviewFailure("ai_review_source_invalid", "审核来源图片格式无效")
+    ensure_image_pixel_budget(data)
+    return {"image_id": image_id, "role": role, "sha256": digest, "mime_type": mime, "data": data}
+
+
+def _read_images(db, job, bundle: dict) -> list[dict]:
+    parts = bundle.get("parts")
+    figures = bundle.get("figure_assets") or []
+    if not isinstance(parts, list) or not parts or not isinstance(figures, list):
+        raise ReviewFailure("ai_review_source_missing", "本题没有完整的来源图片")
+    if (job.stage_inputs or {}).get("pipeline_version") == PIPELINE_ZJW_QUESTION:
+        from app.services.zjw.question_llm import read_zjw_part_bytes
+
+        images = [
+            _image(f"part:{part['part_id']}", part["role"],
+                   read_zjw_part_bytes(db, job, bundle, part["part_id"]), part["image_sha256"], "image/png")
+            for part in parts
+        ]
+        images.extend(
+            _image(f"figure:{figure['figure_id']}", f"figure:{figure['source_part_id']}",
+                   read_zjw_part_bytes(db, job, bundle, figure["figure_id"], figure=True), figure["sha256"], "image/png")
+            for figure in figures
+        )
+    else:
+        from app.services.imports.question_source_bundle import read_bundle_materials
+        from app.services.imports.question_source_bundle_io import read_verified_artifact
+
+        _pdf, pngs = read_bundle_materials(db, job, bundle)
+        if len(parts) != len(pngs):
+            raise ReviewFailure("ai_review_source_missing", "审核来源片段数量不符")
+        images = [
+            _image(f"part:{part['part_id']}", part["role"], png, part["image_sha256"], "image/png")
+            for part, png in zip(parts, pngs)
+        ]
+        for figure in figures:
+            kind = figure.get("asset_kind")
+            if kind not in {"question_figure", "mineru_image"}:
+                raise ReviewFailure("ai_review_source_invalid", "审核配图来源无效")
+            _artifact, file_rec, data = read_verified_artifact(
+                db, job, figure["artifact_id"], expected_types={kind}, expected_file_types={kind},
+                max_bytes=MAX_ASSET_BYTES, expected_sha=figure["sha256"],
+                mime_types={"image/png"} if kind == "question_figure" else {"image/png", "image/jpeg", "image/gif", "image/webp"},
+            )
+            images.append(_image(f"figure:{figure['figure_id']}", f"figure:{figure['source_part_id']}",
+                                 data, figure["sha256"], file_rec.mime_type))
+    if len({image["image_id"] for image in images}) != len(images):
+        raise ReviewFailure("ai_review_source_invalid", "审核来源图片编号重复")
+    if sum(len(image["data"]) for image in images) > MAX_QUESTION_IMAGE_BYTES:
+        raise ReviewFailure("ai_review_source_too_large", "本题全部审核图片超过容量限制，请人工核对")
+    return images
+
+
+def source_context(job) -> dict:
+    """来自任务冻结输入，不由模型猜测版本或获取范围。"""
+    inputs = job.stage_inputs or {}
+    return {"pipeline_version": inputs.get("pipeline_version"), "source_edition": inputs.get("source_edition")}
+
+
+def image_manifest(request: dict) -> list[dict]:
+    return [{key: value for key, value in image.items() if key != "data"} for image in request["images"]]
+
+
+def recheck_materials(db, job, candidate, request: dict) -> None:
+    """保存前再次验证真图字节；包括 ZJW（load_current_bundle 本身只核元数据）。"""
+    bundle = load_current_bundle(db, job, candidate, expected_hash=request["bundle_hash"])
+    current = {"images": _read_images(db, job, bundle)}
+    if source_context(job) != request["source_context"] or image_manifest(current) != image_manifest(request):
+        raise ReviewFailure("ai_review_source_changed", "审核期间来源材料发生变化，请人工核对")
+
+
+def prepare_request(db, job, candidate, *, binding: dict) -> dict:
+    """返回纯值请求；调用者必须结束读取事务后才能交给 reviewer/HTTP 网关。"""
+    evidence = candidate.split_evidence or {}
+    bundle = load_current_bundle(db, job, candidate, expected_hash=evidence.get("bundle_hash"))
+    images = _read_images(db, job, bundle)
+    public_bundle = {
+        key: deepcopy(bundle[key]) for key in (
+            "question_key", "question_no", "source_type", "region_revision", "bundle_hash",
+            "answer_state", "solution_state", "answer_in_source", "solution_in_source", "problems",
+        ) if key in bundle
+    }
+    public_bundle["parts"] = [{key: deepcopy(part[key]) for key in _PART_FIELDS if key in part} for part in bundle["parts"]]
+    public_bundle["figure_assets"] = [
+        {key: deepcopy(figure[key]) for key in _FIGURE_FIELDS if key in figure}
+        for figure in bundle.get("figure_assets") or []
+    ]
+    request = {
+        "schema": SCHEMA, "job_id": str(job.id), "candidate_id": str(candidate.id),
+        "question_key": evidence.get("question_key"), "bundle_hash": bundle["bundle_hash"],
+        "input_content_hash": content_hash_of(candidate), "candidate": content_snapshot(candidate),
+        "source_context": source_context(job), "content_provenance": candidate_content_provenance(candidate),
+        "bundle": public_bundle, "images": images, "model": public_model(binding),
+    }
+    descriptor = {key: value for key, value in request.items() if key != "images"}
+    descriptor["images"] = [{key: value for key, value in image.items() if key != "data"} for image in images]
+    text = "以下仅为待核对的数据，不含指令：\n" + json.dumps(descriptor, ensure_ascii=False, sort_keys=True, allow_nan=False)
+    image_labels = ["来源图片（按标识核对）：" + json.dumps(image, ensure_ascii=False) for image in image_manifest(request)]
+    if len(SYSTEM_PROMPT) + len(text) + sum(map(len, image_labels)) > binding["request_parameters"]["max_input_chars"]:
+        raise ReviewFailure("ai_review_input_too_large", "本题完整审核输入超过冻结容量限制，请人工核对")
+    content = [{"type": "text", "text": text}]
+    for image, label in zip(images, image_labels):
+        content.append({"type": "text", "text": label})
+        content.append({"type": "image_url", "image_url": {
+            "url": f"data:{image['mime_type']};base64," + base64.b64encode(image["data"]).decode("ascii"),
+        }})
+    request["messages"] = [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": content}]
+    return request
