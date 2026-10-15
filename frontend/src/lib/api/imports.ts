@@ -61,6 +61,14 @@ export async function retryImport(jobId: string) {
   return data
 }
 
+/** 仅重审技术失败题；同一次操作的 operationId 必须在请求重提交时复用。 */
+export async function retryImportAiReview(jobId: string, operationId: string) {
+  const { data } = await api.post<ImportJobDto>(`/imports/${jobId}/ai-review/retry`, {
+    operation_id: operationId,
+  })
+  return data
+}
+
 /** 按模式重新解析或重新切题，返回新任务。 */
 export async function reprocessImport(jobId: string, payload: ReprocessImportRequest) {
   const { data } = await api.post<ImportJobDto>(`/imports/${jobId}/reprocess`, payload)

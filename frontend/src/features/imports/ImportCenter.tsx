@@ -27,6 +27,7 @@ import {
   getImport,
   listImports,
   retryImport,
+  retryImportAiReview,
 } from '@/lib/api'
 import { useCurrentUser } from '@/lib/auth/useCurrentUser'
 import { useLatestRequest } from '@/lib/hooks/useLatestRequest'
@@ -140,6 +141,9 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
   const detailRequests = useLatestRequest()
   const discoveryRequests = useLatestRequest()
   const standaloneRequests = useLatestRequest()
+  // 收到成功响应前保留操作标识；请求失败后即使关闭并重开确认，也不能刷新调用预算。
+  const reviewRetryOperations = useRef(new Map<string, string>())
+  const singleActionInFlight = useRef(false)
 
   useEffect(() => {
     filtersRef.current = filters
@@ -407,6 +411,28 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
     { intervalMs: 2000 },
   )
 
+  // 独立定位的任务可能不在当前列表页，重审后也需持续更新其详情。
+  const standaloneActive = Boolean(standaloneDetail && ['queued', 'running'].includes(standaloneDetail.status))
+  usePolling(
+    standaloneActive,
+    useCallback(async () => {
+      if (!standaloneDetail) return false
+      const request = standaloneRequests.next()
+      try {
+        const result = await getImport(standaloneDetail.id)
+        if (request.isCurrent()) {
+          setStandaloneDetail(result)
+          setStandaloneError(null)
+        }
+        return true
+      } catch (pollError) {
+        if (request.isCurrent()) setStandaloneError(toErrorView(pollError).message)
+        return false
+      }
+    }, [standaloneDetail, standaloneRequests]),
+    { intervalMs: 2000 },
+  )
+
   const toggleJob = async (jobId: string) => {
     if (selectedIdRef.current === jobId) {
       closeDetail()
@@ -486,6 +512,8 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
 
 
   const runSingleAction = async (singleConfirmation: SingleConfirmation) => {
+    if (singleActionInFlight.current) return
+    singleActionInFlight.current = true
     const action = singleConfirmation.action
     const jobId = singleConfirmation.jobId
     const selectedAtStart = selectedIdRef.current
@@ -497,14 +525,34 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
       let updated: ImportJobDto | null = null
       if (action === 'cancel') updated = await cancelImport(jobId)
       if (action === 'retry') updated = await retryImport(jobId)
+      if (action === 'retry-ai-review') {
+        let operationId = reviewRetryOperations.current.get(jobId)
+        if (!operationId) {
+          operationId = crypto.randomUUID()
+          reviewRetryOperations.current.set(jobId, operationId)
+        }
+        updated = await retryImportAiReview(jobId, operationId)
+        reviewRetryOperations.current.delete(jobId)
+      }
       if (action === 'delete-result') await deleteImportResult(jobId)
       if (action === 'delete-import') await deleteImport(jobId)
 
       if (updated) {
         setJobs((current) => current.map((job) => (job.id === jobId ? updated : job)))
+        if (standaloneDetail?.id === jobId) {
+          standaloneRequests.invalidate()
+          setStandaloneDetail(updated)
+          setStandaloneError(null)
+        }
         if (selectedIdRef.current === jobId) {
+          detailRequests.invalidate()
           setDetail(updated)
+          setDetailLoading(false)
           selectId(updated.id)
+        }
+        if (action === 'retry-ai-review') {
+          // 以接纳响应立即启用轮询，再刷新列表；刷新失败不再重提交付费操作。
+          await load(filtersRef.current, true, selectedIdRef.current)
         }
       } else if (action === 'delete-import' || action === 'delete-result') {
         const preferred =
@@ -524,6 +572,7 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
     } catch (actionError) {
       setError(toErrorView(actionError).message)
     } finally {
+      singleActionInFlight.current = false
       setBusyAction(null)
     }
   }
@@ -933,6 +982,12 @@ function confirmAction(action: ImportAction, jobId: string): SingleConfirmation 
       description: '系统将从失败阶段继续处理，并保留已有有效产物。',
       confirmLabel: '确认重试',
     },
+    'retry-ai-review': {
+      action,
+      title: '重新审核失败题？',
+      description: '仅重新审核网络、超时或返回格式等技术失败题，不重审正常通过题或语义疑问题。保留已有裁剪、主识别结果和人工结论，不重新调用 MinerU，沿用本任务原审核模型。本次每题最多尝试 5 次（含首次），每次调用失败后等待 10 秒再试，单次调用超时沿用任务原设置。可能产生模型调用费用。',
+      confirmLabel: '重新审核失败题',
+    },
     reparse: {
       action,
       title: '重新解析试卷？',
@@ -979,6 +1034,7 @@ function confirmBatchAction(action: BatchAction, items: BatchItem[]): BatchConfi
 function successMessage(action: ImportAction) {
   if (action === 'cancel') return '任务已取消。'
   if (action === 'retry') return '任务已重新提交。'
+  if (action === 'retry-ai-review') return '技术失败题已提交重新审核，将自动刷新任务状态。'
   if (action === 'reparse') return '已创建重新解析任务。'
   if (action === 'resplit') return '已创建重新切题任务。'
   return '删除操作已完成。'

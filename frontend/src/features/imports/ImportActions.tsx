@@ -7,7 +7,7 @@ import type { ImportJobDto } from '@/lib/api'
 
 
 /** 导入任务可执行的动作标识。 */
-export type ImportAction = 'cancel' | 'retry' | 'reparse' | 'resplit' | 'delete-result' | 'delete-import'
+export type ImportAction = 'cancel' | 'retry' | 'retry-ai-review' | 'reparse' | 'resplit' | 'delete-result' | 'delete-import'
 
 interface ImportActionsProps {
   job: ImportJobDto
@@ -31,6 +31,9 @@ export function ImportActions({
   const buttons: Array<{ action: ImportAction; label: string; danger?: boolean }> = []
   if (running) buttons.push({ action: 'cancel', label: '取消任务', danger: true })
   if (job.status === 'failed') buttons.push({ action: 'retry', label: '重试失败阶段' })
+  if (terminal && job.status !== 'cancelled' && job.status !== 'result_deleted' && (job.ai_review_retryable_count ?? 0) > 0) {
+    buttons.push({ action: 'retry-ai-review', label: '重新审核失败题' })
+  }
   if (admin && terminal) {
     buttons.push({ action: 'reparse', label: '重新解析' })
     buttons.push({ action: 'resplit', label: '重新切题' })

@@ -75,6 +75,8 @@ export interface ImportJobDto {
   started_at: ISODateTime | null
   finished_at: ISODateTime | null
   retry_count: number
+  /** 服务端按可恢复技术失败题计数；旧响应缺省按 0 处理。 */
+  ai_review_retryable_count?: number
   cancel_requested: boolean
   stage_states: Record<string, JsonObject>
   recognition_mode?: 'vision_llm' | 'mineru_llm' | null
