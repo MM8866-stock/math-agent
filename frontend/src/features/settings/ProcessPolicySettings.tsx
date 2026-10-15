@@ -12,7 +12,8 @@ const FIELDS: Record<string, { label: string; min?: number; max?: number; step?:
   timeout_seconds: { label: '单次调用超时（秒）', min: 5, max: 600, step: 1 },
   temperature: { label: '温度', min: 0, max: 2, step: 0.01 },
   top_p: { label: 'Top P', min: 0, max: 1, step: 0.01 },
-  max_attempts: { label: '单次传输尝试上限', step: 1 },
+  max_attempts: { label: '单次传输尝试上限（含首次）', step: 1 },
+  retry_delay_seconds: { label: '失败重试间隔（秒）', min: 0, max: 60, step: 1 },
   response_format: { label: '结构化响应格式' },
   prompt_version: { label: '提示词版本' },
 }
@@ -22,7 +23,8 @@ const FIELD_HINTS: Record<string, string> = {
   timeout_seconds: '限制单次模型调用的最长等待时间。',
   temperature: '控制生成结果的随机性；值越低，输出通常越稳定。',
   top_p: '控制候选内容的采样范围。',
-  max_attempts: '限制一次请求最多尝试发送的次数。',
+  max_attempts: '限制一次请求最多尝试发送的次数，包含首次调用。',
+  retry_delay_seconds: '调用失败后、下一次重试前等待的秒数；不是单次调用超时，0 表示不等待。',
   response_format: '规定模型返回内容的结构。',
   prompt_version: '标识当前用途使用的提示词模板。',
 }
@@ -61,6 +63,10 @@ export function ProcessPolicySettings({ purpose, title, onDirtyChange }: { purpo
     return () => { cancelled = true }
   }, [purpose, reload])
 
+  const fieldConfig = (key: string) => key === 'max_attempts' && purpose === 'question_review'
+    ? { ...FIELDS.max_attempts, label: '审核尝试上限（含首次）', min: 1, max: 5 }
+    : FIELDS[key]
+
   // 服务端声明可调字段是权威，固定字段即使误出现在 editable_fields 也不提交。
   const editable = policy?.editable_fields.filter((key) => key !== 'max_output_tokens' && !(key in policy.fixed_parameters) && key in policy.parameters) || []
   const changed = editable.filter((key) => key in draft && draft[key] !== String(policy?.parameters[key]))
@@ -88,7 +94,7 @@ export function ProcessPolicySettings({ purpose, title, onDirtyChange }: { purpo
       const raw = draft[key]
       const numeric = typeof policy.parameters[key] === 'number'
       const value = numeric ? Number(raw) : raw
-      const bounds = FIELDS[key]
+      const bounds = fieldConfig(key)
       if (numeric && (!raw.trim() || !Number.isFinite(value) || (bounds?.min !== undefined && Number(value) < bounds.min) || (bounds?.max !== undefined && Number(value) > bounds.max) || (bounds?.step === 1 && !Number.isInteger(value)))) {
         setError(`${bounds?.label || key}的值无效，请检查范围。`)
         return
@@ -129,7 +135,7 @@ export function ProcessPolicySettings({ purpose, title, onDirtyChange }: { purpo
     {message ? <p role="status" className="text-sm text-emerald-800">{message}</p> : null}
     {policy ? <div className="grid gap-3 sm:grid-cols-3">
       {editable.map((key) => {
-        const field = FIELDS[key]
+        const field = fieldConfig(key)
         const label = field?.label || key
         return <div key={key} className="min-w-0 space-y-1 text-sm text-slate-700">
           <div className="flex items-center gap-1">
@@ -155,9 +161,11 @@ export function ProcessPolicySettings({ purpose, title, onDirtyChange }: { purpo
         <p>输入按字符计数；上下文窗口、最大输出 tokens 和默认思考级别统一使用服务商模型配置，保存后对后续调用生效。</p>
         <h4 className="font-medium">执行约束（只读）</h4>
         <dl>{Object.entries({ ...Object.fromEntries(Object.entries(policy.parameters).filter(([key]) => key !== 'max_output_tokens' && !editable.includes(key))), ...policy.fixed_parameters }).filter(([key]) => key !== 'max_output_tokens').map(([key, value]) =>
-          <div key={key} className="mt-1 flex flex-wrap gap-2 break-words"><dt>{FIELDS[key]?.label || key}（{key}）</dt><dd className="min-w-0">{String(value)}</dd></div>,
+          <div key={key} className="mt-1 flex flex-wrap gap-2 break-words"><dt>{fieldConfig(key)?.label || key}（{key}）</dt><dd className="min-w-0">{String(value)}</dd></div>,
         )}</dl>
-        <p>JSON 与提示词约束用于可靠解析；传输尝试上限只约束单次传输，不代表整任务仅调用一次。阶段操作预算另行记录在任务实际执行配置中。</p>
+        <p>{purpose === 'question_review'
+          ? '审核尝试上限包含首次调用，每题最多 5 次；失败重试间隔只控制调用失败后的等待，不改变单次调用超时。保存仅影响新任务，不改变旧任务的冻结配置。'
+          : 'JSON 与提示词约束用于可靠解析；传输尝试上限只约束单次传输，不代表整任务仅调用一次。阶段操作预算另行记录在任务实际执行配置中。'}</p>
       </div>
     </details> : null}
     <ConfirmDialog open={discardOpen} title="放弃本地流程设置修改？" description="重新读取会用最新已保存版本替换本地草稿，不会保存当前编辑。" confirmLabel="放弃修改并重新读取" onCancel={() => setDiscardOpen(false)} onConfirm={reloadPolicy} />
