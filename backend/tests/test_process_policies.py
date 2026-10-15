@@ -104,13 +104,15 @@ async def test_policy_read_partial_version_history_audit(db_session, http_client
 async def test_policy_rejects_fixed_unknown_and_invalid(
     db_session, http_client, parameters
 ):
+    before_count = await db_session.scalar(select(func.count()).select_from(ProcessPolicy))
     response = await http_client.patch(
         URL + "/question_layout",
         headers=_authorization(ADMIN_ID, "admin"),
         json={"version": 1, "parameters": parameters},
     )
     assert response.status_code == 422, response.text
-    assert await db_session.scalar(select(func.count()).select_from(ProcessPolicy)) == 9
+    assert before_count == len(CHAT_CHANNEL_PURPOSES)
+    assert await db_session.scalar(select(func.count()).select_from(ProcessPolicy)) == before_count
 
 
 @pytest.mark.asyncio
@@ -150,7 +152,9 @@ def test_migration_seed_each_purpose_and_effective_reasoning():
             "supports_reasoning": True,
         },
     }
-    for purpose in CHAT_CHANNEL_PURPOSES:
+    # 0040 has a frozen historical purpose set; question_review was added by 0043.
+    assert set(module.PURPOSES) == set(CHAT_CHANNEL_PURPOSES) - {"question_review"}
+    for purpose in module.PURPOSES:
         defaults, source = module.seed_values(purpose, {})
         policy_defaults = {key: value for key, value in defaults.items() if key != "max_output_tokens"}
         assert policy_defaults == parameter_defaults(purpose)
