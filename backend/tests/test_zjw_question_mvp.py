@@ -399,9 +399,11 @@ def test_labeled_string_options_are_converted_without_guessing():
 
 
 def test_visual_prompt_declares_option_element_fields():
-    """验证视觉提示词声明选项元素的字段结构。"""
+    """验证视觉提示词声明选项字段结构，且不向模型示范不存在的选项条目。"""
     prompt = pipeline._vision_prompt({"question_key": "q0013", "question_no": "13", "parts": [], "figure_assets": []})
-    assert '{"label":"A","text":"选项原文"}' in prompt
+    assert "options 为对象数组，每项 label 和 text 均为字符串" in prompt
+    assert '"options":[]' in prompt
+    assert '"label":"A"' not in prompt
 
 
 def test_model_figure_ids_use_server_owned_source_mapping():
@@ -414,10 +416,12 @@ def test_model_figure_ids_use_server_owned_source_mapping():
 
 
 def test_visual_prompt_declares_figure_element_fields():
-    """验证视觉提示词声明图形元素的字段结构与角色取值。"""
+    """验证视觉提示词声明配图字段与角色取值，且不示范不存在的 figure_id。"""
     prompt = pipeline._vision_prompt({"question_key": "q0014", "question_no": "14", "parts": [], "figure_assets": []})
-    assert '{"figure_id":"f0001","source_part_id":"stem","role":"stem"}' in prompt
-    assert "role 只能是 stem 或 solution" in prompt
+    assert "figure_refs 为对象数组，每项 figure_id 和 source_part_id 均为字符串" in prompt
+    assert "配图角色词只用 stem 或 solution" in prompt
+    assert '"figure_id":"f0001"' not in prompt
+    assert '"figure_refs":[]' in prompt
 
 
 @pytest.mark.parametrize("recovers", [True, False])
