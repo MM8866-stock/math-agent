@@ -22,6 +22,7 @@ import httpx
 
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm.exc import StaleDataError
 
 from app.models import CandidateStatus, ImportJob, ImportJobStage, ImportJobStatus, ModelBinding, QuestionCandidate
 from app.services.imports.ai_review_config import REVIEW_PURPOSE, ai_review_enabled
@@ -556,7 +557,11 @@ def _prepare(db, run: _Run, claim: _Claim, *, injected: bool):
     # 已释放领取锁；文件校验/模型加载只有独立读事务，不在行锁里进行。
     job = db.get(ImportJob, run.job_id, populate_existing=True)
     _assert_job(job)
-    candidate = db.get(QuestionCandidate, claim.candidate_id, populate_existing=True)
+    try:
+        candidate = db.get(QuestionCandidate, claim.candidate_id, populate_existing=True)
+    except StaleDataError as exc:
+        # 重读时 ORM 也可能先于显式 version 比较发现并发人工修改。
+        raise _CandidateChanged from exc
     if not _matches_claim(candidate, job, claim):
         raise _CandidateChanged
     if not claim.source_fingerprint:
@@ -585,7 +590,10 @@ def _prepare(db, run: _Run, claim: _Claim, *, injected: bool):
 
 def _locked_claim(db, run: _Run, claim: _Claim):
     job, state = _lock_run(db, run)
-    candidate = db.get(QuestionCandidate, claim.candidate_id, with_for_update=True, populate_existing=True)
+    try:
+        candidate = db.get(QuestionCandidate, claim.candidate_id, with_for_update=True, populate_existing=True)
+    except StaleDataError as exc:
+        raise _CandidateChanged from exc
     if not _matches_claim(candidate, job, claim):
         raise _CandidateChanged
     entry = state["questions"][str(claim.candidate_id)]
@@ -700,7 +708,10 @@ def _original_provenance(candidate, original: dict) -> dict:
 
 def _save(db, run: _Run, claim: _Claim, request: dict | None, decision: Decision, attempts: list[dict]) -> None:
     job, state = _lock_run(db, run)
-    candidate = db.get(QuestionCandidate, claim.candidate_id, with_for_update=True, populate_existing=True)
+    try:
+        candidate = db.get(QuestionCandidate, claim.candidate_id, with_for_update=True, populate_existing=True)
+    except StaleDataError as exc:
+        raise _CandidateChanged from exc
     if not _matches_claim(candidate, job, claim):
         _mark_progress(state, claim.candidate_id, status="stale", reason="candidate_changed")
         _set_state(job, state)
