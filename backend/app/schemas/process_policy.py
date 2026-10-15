@@ -58,7 +58,9 @@ def fixed_parameters(purpose: str) -> dict:
     )
     result = {"response_format": "json_object", "prompt_version": prompt}
     if purpose in REGION_PURPOSES or purpose == REVIEW_PURPOSE:
-        result.update(temperature=0.0, top_p=1.0, max_attempts=1)
+        result.update(temperature=0.0, top_p=1.0)
+    if purpose in REGION_PURPOSES:
+        result["max_attempts"] = 1
     return result
 
 

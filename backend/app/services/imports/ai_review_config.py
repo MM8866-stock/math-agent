@@ -68,6 +68,12 @@ def _validate_binding(binding: object) -> None:
         for key in ("max_input_chars", "max_output_tokens", "max_attempts")
     ):
         raise _invalid("审核请求预算不完整或无效")
+    if parameters["max_attempts"] > 5:
+        raise _invalid("审核调用次数超出允许范围")
+    # 缺字段只表示历史任务没有等待间隔，不用新默认值升级已经冻结的任务。
+    delay = parameters.get("retry_delay_seconds", 0)
+    if type(delay) is not int or not 0 <= delay <= 60:
+        raise _invalid("审核失败重试间隔无效")
     # 输出容量是创建时的模型能力记录，并非流程预算；执行时继续遵循模型容量热读合同。
     timeout = parameters.get("timeout_seconds")
     if not _finite_number(timeout) or timeout <= 0:

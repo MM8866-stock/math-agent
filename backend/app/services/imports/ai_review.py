@@ -7,7 +7,9 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import time
 import os
 import re
 import uuid
@@ -15,6 +17,8 @@ from contextlib import ExitStack
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+
+import httpx
 
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
@@ -47,6 +51,9 @@ logger = logging.getLogger(__name__)
 _NAMESPACE = "ai_review"
 _DIGEST = re.compile(r"^[0-9a-f]{64}$")
 _TERMINAL = {"passed", "needs_review", "failed"}
+_RECOVERY_NAMESPACE = "ai_review_recovery"
+_RETRYABLE_FAILURES = {"ai_review_timeout", "ai_review_call_failed", "ai_review_invalid_response"}
+_RECOVERABLE_FAILURES = {*_RETRYABLE_FAILURES, "ai_review_budget_exhausted"}
 # “expected_missing” 只表示所选材料预期包含该字段，不证明原图实际有内容。
 # 仅在对应候选字段仍为空时交审核裁决；真图存在而漏识、材料不全仍由严格合同阻断。
 _EMPTY_PROBLEMS = {
@@ -67,6 +74,9 @@ class _Run:
     source_fingerprint: str
     binding: dict
     candidate_ids: tuple[uuid.UUID, ...]
+    recovery_operation_id: str | None = None
+    recovery_candidate_ids: tuple[uuid.UUID, ...] = ()
+    recovery_parameters: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -291,6 +301,67 @@ def ai_review_problem(candidate, job) -> str | None:
     return {"failed": "ai_review_failed", "needs_review": "ai_review_needs_review"}.get(record.get("status"), "ai_review_invalid")
 
 
+def is_ai_review_retryable(candidate, job) -> bool:
+    """端点、计数和执行器共用真实候选条件；语义/身份/来源失败不能恢复。"""
+    try:
+        record = _mapping(_mapping(candidate.split_evidence).get(_NAMESPACE))
+        issues = record.get("issues")
+        return bool(
+            ai_review_enabled(job.stage_inputs) and not _write_protected(candidate)
+            and record.get("status") == "failed" and _record_matches(candidate, job, record)
+            and isinstance(issues, list) and issues
+            and all(_problem_code(issue) in _RECOVERABLE_FAILURES for issue in issues)
+        )
+    except (BusinessError, KeyError, TypeError, ValueError, AttributeError):
+        return False
+
+
+def _recovery_state(job) -> dict:
+    return deepcopy(_mapping(_mapping(job.stage_states).get(_RECOVERY_NAMESPACE)))
+
+
+def _set_recovery_state(job, state: dict) -> None:
+    states = dict(job.stage_states or {})
+    states[_RECOVERY_NAMESPACE] = state
+    job.stage_states = states
+
+
+def _active_recovery(job) -> dict | None:
+    recovery = _recovery_state(job)
+    if recovery.get("status") not in {"pending", "running"}:
+        return None
+    try:
+        operation = str(uuid.UUID(recovery["operation_id"]))
+        candidates = recovery["candidate_ids"]
+        if (not isinstance(candidates, list) or not candidates
+                or any(not isinstance(item, str) or str(uuid.UUID(item)) != item for item in candidates)
+                or len(set(candidates)) != len(candidates)
+                or recovery.get("request_parameters") != {"max_attempts": 5, "retry_delay_seconds": 10}):
+            raise ValueError
+    except (KeyError, TypeError, ValueError, AttributeError) as exc:
+        raise ImportStageError("AI_REVIEW_RECOVERY_INVALID", "显式重审状态无效，未刷新任何调用预算", retryable=False) from exc
+    recovery["operation_id"] = operation
+    return recovery
+
+
+def _assert_recovery_current(db, job) -> None:
+    # 对接恢复端点的同一防护；调用者已锁 job，此处再锁 paper，之后才锁候选。
+    from app.services.imports.ai_review_recovery import assert_recovery_current_sync
+
+    assert_recovery_current_sync(db, job)
+
+
+def _recovery_target(run: _Run, candidate_id) -> bool:
+    return candidate_id in run.recovery_candidate_ids
+
+
+def _effective_parameters(run: _Run, candidate_id) -> dict:
+    parameters = dict(run.binding["request_parameters"])
+    if _recovery_target(run, candidate_id):
+        parameters.update(run.recovery_parameters or {})
+    return parameters
+
+
 def _state(job) -> dict:
     return deepcopy(_mapping(_mapping(job.stage_states).get(_NAMESPACE)))
 
@@ -317,6 +388,13 @@ def _lock_run(db, run: _Run):
             or state.get("attempt_owner") != run.owner or state.get("attempt_executor") != run.executor
             or _configuration(job.stage_inputs) != run.config_fingerprint or _job_source(job) != run.source_fingerprint):
         raise _superseded()
+    if run.recovery_operation_id is not None:
+        recovery = _active_recovery(job)
+        if (recovery is None or recovery["operation_id"] != run.recovery_operation_id
+                or tuple(uuid.UUID(item) for item in recovery["candidate_ids"]) != run.recovery_candidate_ids
+                or recovery["request_parameters"] != run.recovery_parameters):
+            raise _superseded()
+        _assert_recovery_current(db, job)
     return job, state
 
 
@@ -349,12 +427,15 @@ def _claim_run(db, job_id, *, lifetime: ExitStack) -> _Run | None:
         if not dead:
             # 新 run 必须证明执行者死亡；tree 死亡、超时或未知 executor 都不够。
             raise _superseded()
+    recovery = _active_recovery(job)
+    if recovery is not None:
+        _assert_recovery_current(db, job)
     candidates = [candidate for candidate in db.scalars(
         select(QuestionCandidate).where(QuestionCandidate.import_job_id == job.id)
         .order_by(QuestionCandidate.source_order, QuestionCandidate.id)
         .execution_options(populate_existing=True)
     ).all() if is_active_candidate(candidate)]
-    if (state.get("status") == "succeeded" and state.get("config_fingerprint") == _configuration(job.stage_inputs)
+    if (recovery is None and state.get("status") == "succeeded" and state.get("config_fingerprint") == _configuration(job.stage_inputs)
             and state.get("source_fingerprint") == _job_source(job)
             and all(_write_protected(candidate) or _cached(candidate, job) for candidate in candidates)):
         db.commit()
@@ -373,8 +454,15 @@ def _claim_run(db, job_id, *, lifetime: ExitStack) -> _Run | None:
         questions=deepcopy(_mapping(state.get("questions"))), question_count=len(candidates), finished_count=0,
     )
     _set_state(job, state)
+    if recovery is not None:
+        recovery.update(status="running", started_at=recovery.get("started_at") or now.isoformat(),
+                        attempt_token=token, finished_at=None)
+        _set_recovery_state(job, recovery)
     run = _Run(job.id, token, owner, executor, state["config_fingerprint"], state["source_fingerprint"],
-               binding, tuple(row.id for row in candidates))
+               binding, tuple(row.id for row in candidates),
+               recovery["operation_id"] if recovery else None,
+               tuple(uuid.UUID(item) for item in recovery["candidate_ids"]) if recovery else (),
+               deepcopy(recovery["request_parameters"]) if recovery else None)
     # Register before commit: a connection failure may follow a successful DB commit.
     # ExitStack unwinds CAS cleanup before closing the executor's lifetime fd.
     lifetime.push(lambda *error: _cleanup_run(db, run, *error))
@@ -401,26 +489,48 @@ def _claim_candidate(db, run: _Run, candidate_id) -> _Claim | None:
         _set_state(job, state)
         db.commit()
         return None
-    if _cached(candidate, job):
-        _mark_progress(state, candidate_id, status=candidate.split_evidence[_NAMESPACE]["status"])
+    evidence = _mapping(candidate.split_evidence)
+    record = _mapping(evidence.get(_NAMESPACE))
+    target = _recovery_target(run, candidate_id)
+    same_operation = target and record.get("_recovery_operation_id") == run.recovery_operation_id
+    if _cached(candidate, job) and (not target or same_operation or record.get("status") != "failed"):
+        _mark_progress(state, candidate_id, status=record["status"])
         _set_state(job, state)
         db.commit()
         return None
-    evidence = _mapping(candidate.split_evidence)
+    if run.recovery_operation_id is not None and (not target or not is_ai_review_retryable(candidate, job)):
+        # 显式恢复不能顺带重审原来 passed/needs_review 或新出现的未选中候选。
+        _mark_progress(state, candidate_id, status="stale", reason="not_recovery_target")
+        _set_state(job, state)
+        db.commit()
+        return None
     content_hash, source = content_hash_of(candidate), _material_pointer(candidate, job)
-    fingerprint = canonical_hash({"config": run.config_fingerprint, "source": source,
-                                  "bundle": evidence.get("bundle_hash"), "content": content_hash})
+    fingerprint_input = {"config": run.config_fingerprint, "source": source,
+                         "bundle": evidence.get("bundle_hash"), "content": content_hash}
+    if target:
+        fingerprint_input["_recovery_operation_id"] = run.recovery_operation_id
+    fingerprint = canonical_hash(fingerprint_input)
     questions = _mapping(state.get("questions"))
     previous = _mapping(questions.get(str(candidate.id)))
     reused = previous.get("input_fingerprint") == fingerprint
+    if (target and previous.get("_recovery_operation_id") == run.recovery_operation_id and not reused):
+        _mark_progress(state, candidate_id, status="stale", reason="recovery_input_changed")
+        _set_state(job, state)
+        db.commit()
+        return None
     entry = {
         "candidate_version": int(candidate.version), "input_content_hash": content_hash,
         "bundle_hash": evidence.get("bundle_hash"), "config_fingerprint": run.config_fingerprint,
         "input_fingerprint": fingerprint, "status": "running", "attempt_token": run.token,
         "model_calls": int(previous.get("model_calls", 0)) if reused else 0,
         "logical_call_id": previous.get("logical_call_id") if reused else str(uuid.uuid4()),
-        "started_at": _now().isoformat(),
+        "started_at": previous.get("started_at", _now().isoformat()) if reused else _now().isoformat(),
+        "_attempts": deepcopy(previous.get("_attempts", [])) if reused else [],
+        "retry_not_before": previous.get("retry_not_before") if reused else None,
     }
+    if target:
+        entry["_recovery_operation_id"] = run.recovery_operation_id
+        entry["request_parameters"] = deepcopy(run.recovery_parameters)
     if not entry["logical_call_id"]:
         entry["logical_call_id"] = str(uuid.uuid4())
     questions[str(candidate.id)] = entry
@@ -473,7 +583,7 @@ def _prepare(db, run: _Run, claim: _Claim, *, injected: bool):
     return request, model
 
 
-def _reserve(db, run: _Run, claim: _Claim) -> tuple[int, uuid.UUID]:
+def _locked_claim(db, run: _Run, claim: _Claim):
     job, state = _lock_run(db, run)
     candidate = db.get(QuestionCandidate, claim.candidate_id, with_for_update=True, populate_existing=True)
     if not _matches_claim(candidate, job, claim):
@@ -481,10 +591,38 @@ def _reserve(db, run: _Run, claim: _Claim) -> tuple[int, uuid.UUID]:
     entry = state["questions"][str(claim.candidate_id)]
     if entry.get("attempt_token") != run.token or entry.get("input_fingerprint") != claim.input_fingerprint:
         raise _superseded()
+    return job, state, entry
+
+
+def _wait_to_retry(db, run: _Run, claim: _Claim) -> None:
+    _, _, entry = _locked_claim(db, run, claim)
+    deadline = entry.get("retry_not_before")
+    seconds = max(0.0, (datetime.fromisoformat(deadline) - _now()).total_seconds()) if deadline else 0.0
+    # 等待不持有任何行锁/读取事务；恢复时沿用已持久化的失败后时间点。
+    db.commit()
+    if seconds:
+        time.sleep(seconds)
+    # 随后的 _reserve 会重新锁定 job/paper/candidate，并复核取消、token、素材和 version。
+
+
+def _note_attempt(db, run: _Run, claim: _Claim, attempt: dict, *, retry: bool) -> None:
+    job, state, entry = _locked_claim(db, run, claim)
+    # run 状态经 DTO 公开，只保存固定码；模型原文仅留在候选 record 的私有 _attempts。
+    entry["_attempts"] = [*entry.get("_attempts", []), {key: value for key, value in attempt.items() if key != "raw_result"}]
+    delay = _effective_parameters(run, claim.candidate_id).get("retry_delay_seconds", 0)
+    entry["retry_not_before"] = (_now() + timedelta(seconds=delay)).isoformat() if retry and delay else None
+    _set_state(job, state)
+    db.commit()
+
+
+def _reserve(db, run: _Run, claim: _Claim) -> tuple[int, uuid.UUID]:
+    _wait_to_retry(db, run, claim)
+    job, state, entry = _locked_claim(db, run, claim)
     calls = int(entry.get("model_calls", 0))
-    if calls >= run.binding["request_parameters"]["max_attempts"]:
-        raise ReviewFailure("ai_review_budget_exhausted", "本题冻结审核调用次数已用尽，请人工核对或显式重新处理")
+    if calls >= _effective_parameters(run, claim.candidate_id)["max_attempts"]:
+        raise ReviewFailure("ai_review_budget_exhausted", "本题审核调用次数已用尽，请人工核对或显式重新审核")
     entry["model_calls"] = calls + 1
+    entry["retry_not_before"] = None
     state["attempt_expires_at"] = (_now() + timedelta(seconds=float(run.binding["request_parameters"]["timeout_seconds"]) + 30)).isoformat()
     _set_state(job, state)
     logical_call_id = uuid.UUID(entry["logical_call_id"])
@@ -521,7 +659,23 @@ def _network_review(run: _Run, model, request: dict, logical_call_id: uuid.UUID)
         asyncio.get_running_loop()
     except RuntimeError:
         return asyncio.run(invoke())
-    raise ReviewFailure("ai_review_call_failed", "同步审核入口不能在事件循环内执行")
+    raise ReviewFailure("ai_review_config_invalid", "同步审核入口不能在事件循环内执行")
+
+
+def _call_failure(exc: Exception) -> ReviewFailure:
+    if isinstance(exc, (TimeoutError, httpx.TimeoutException)):
+        return ReviewFailure("ai_review_timeout", "AI 审核调用超时，请人工核对；其他题目继续审核")
+    if isinstance(exc, (json.JSONDecodeError, UnicodeDecodeError)) or (
+        isinstance(exc, ValueError) and str(exc) == "response_too_large"
+    ):
+        return ReviewFailure("ai_review_invalid_response", "AI 审核响应格式无效，请人工核对")
+    if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in {400, 401, 403, 404, 405, 422}:
+        return ReviewFailure("ai_review_model_unavailable", "冻结的审核模型请求或认证不可用，请检查配置")
+    if isinstance(exc, (httpx.HTTPError, OSError)):
+        return ReviewFailure("ai_review_call_failed", "AI 审核网络调用失败，请人工核对；其他题目继续审核")
+    if isinstance(exc, (BusinessError, ValueError, TypeError, KeyError)):
+        return ReviewFailure("ai_review_config_invalid", "AI 审核调用配置无效，请检查配置")
+    return ReviewFailure("ai_review_internal_error", "AI 审核执行异常，请人工核对并检查服务")
 
 
 def _mark_changed(db, run: _Run, claim: _Claim) -> None:
@@ -605,12 +759,16 @@ def _save(db, run: _Run, claim: _Claim, request: dict | None, decision: Decision
         "model_calls": entry.get("model_calls", 0), "logical_call_id": entry.get("logical_call_id"),
         "_original_content": claim.original,
         "_primary_content": old_record.get("_primary_content", old_record.get("_original_content", claim.original)),
-        "_validated_response": decision.response, "_attempts": attempts,
+        "_validated_response": decision.response,
+        "_attempts": list({item["number"]: item for item in [*entry.get("_attempts", []), *attempts]}.values()),
         "_source_context": deepcopy(request["source_context"]) if request else source_context(job),
         "_input_provenance": deepcopy(request["content_provenance"]) if request else candidate_content_provenance(candidate),
         "_bundle": deepcopy(request["bundle"]) if request else None,
         "_image_manifest": image_manifest(request) if request else [],
     }
+    if _recovery_target(run, claim.candidate_id):
+        record["_recovery_operation_id"] = run.recovery_operation_id
+        record["_effective_request_parameters"] = deepcopy(run.recovery_parameters)
     if old_record:
         history = old_record.pop("_history", [])
         record["_history"] = [*(history if isinstance(history, list) else []), old_record]
@@ -635,24 +793,31 @@ def _run_candidate(db, run: _Run, claim: _Claim, reviewer) -> None:
             raise ReviewFailure("ai_review_source_invalid", "审核来源图片或输入无法完整核验，请人工核对") from exc
         while True:
             number, logical_id = _reserve(db, run, claim)
+            attempt = {"number": number, "status": "failed"}
+            error = None
             try:
                 # 领取/输入读取/计费预留事务均已提交。网络及离线钩子拿不到 ORM/Session。
                 raw = reviewer(deepcopy(request)) if reviewer is not None else _network_review(run, model, request, logical_id)
+                attempt["raw_result"] = private_raw_result(raw)
+                blockers = [*claim.blockers, *(_problem_code(item) for item in request["bundle"].get("problems") or [])]
+                decision = evaluate_response(raw, request, blockers=blockers)
             except ReviewFailure as exc:
-                attempts.append({"number": number, "status": "failed", "code": exc.code})
-                raise
+                error = exc
             except Exception as exc:
                 if isinstance(exc, (SQLAlchemyError, ImportStageSuperseded)):
                     raise
-                code = "ai_review_timeout" if isinstance(exc, (TimeoutError, asyncio.TimeoutError)) else "ai_review_call_failed"
-                attempts.append({"number": number, "status": "failed", "code": code})
-                if number < run.binding["request_parameters"]["max_attempts"]:
-                    continue
-                raise ReviewFailure(code, "AI 审核调用超时或失败，请人工核对；其他题目继续审核") from exc
-            attempts.append({"number": number, "status": "received", "raw_result": private_raw_result(raw)})
-            blockers = [*claim.blockers, *(_problem_code(item) for item in request["bundle"].get("problems") or [])]
-            decision = evaluate_response(raw, request, blockers=blockers)
-            break
+                error = _call_failure(exc)
+            if error is None:
+                attempt["status"] = "received"
+                attempts.append(attempt)
+                _note_attempt(db, run, claim, attempt, retry=False)
+                break
+            attempt["code"] = error.code
+            attempts.append(attempt)
+            retry = error.code in _RETRYABLE_FAILURES and number < _effective_parameters(run, claim.candidate_id)["max_attempts"]
+            _note_attempt(db, run, claim, attempt, retry=retry)
+            if not retry:
+                raise error
     except _CandidateChanged:
         _mark_changed(db, run, claim)
         return
@@ -674,6 +839,15 @@ def _finish(db, run: _Run) -> None:
                  finished_count=len(statuses), passed_count=statuses.count("passed"), failed_count=statuses.count("failed"),
                  needs_review_count=statuses.count("needs_review"), stale_count=statuses.count("stale"))
     _set_state(job, state)
+    if run.recovery_operation_id is not None:
+        recovery = _recovery_state(job)
+        recovery.update(status="succeeded", finished_at=state["finished_at"], attempt_token=run.token,
+                        results={str(candidate_id): {
+                            key: value for key, value in _mapping(_mapping(state.get("questions")).get(str(candidate_id))).items()
+                            if key in {"status", "model_calls", "logical_call_id", "input_fingerprint", "result_content_hash",
+                                       "result_version", "_recovery_operation_id", "reason"}
+                        } for candidate_id in run.recovery_candidate_ids})
+        _set_recovery_state(job, recovery)
     db.commit()
 
 
