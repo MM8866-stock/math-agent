@@ -46,6 +46,17 @@ NEW_STEM = "1. 求 $x+2$ 的值"
 OLD_VECTOR = [0.25, 0.5, 0.75]
 
 
+@pytest.fixture(autouse=True)
+def _isolate_embedding_stage(monkeypatch):
+    """此文件只验向量写回围栏；审核和恢复配置锁由真实数据库套件覆盖。"""
+    monkeypatch.setattr(embedding_stage, "run_ai_review", lambda db, job_id: None)
+    monkeypatch.setattr(
+        embedding_stage,
+        "_locked_embedding_job",
+        lambda db, job_id: embedding_stage._locked_job(db, job_id),
+    )
+
+
 class _MemorySession:
     """只承接事务与审计写入的会话替身：用来断言“什么都没有落库”。"""
 

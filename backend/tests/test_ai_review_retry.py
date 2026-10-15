@@ -1,0 +1,559 @@
+"""AI 审核失败重试的独立验收：真实失败间隔、真实调用次数与严格解析。
+
+按本轮已确认合同编写：
+- 单个候选最多 5 次真实调用（含首次），每次技术失败后在**未耗尽**时等待
+  ``retry_delay_seconds`` 再重试；10 秒是失败间隔，不是单次超时。
+- 历史快照缺 ``retry_delay_seconds`` 按 0 解释，不能被新默认值隐式升级。
+- 只有网络/超时/无效输出格式可重试；``needs_review`` 语义疑问、身份不符、
+  图片覆盖不足、配置问题都不技术重试。
+- 严格 JSON 解析：LaTeX 反斜杠未转义即非法，不宽松解析、不自动修复。
+- 等待期间不持事务与行锁；``logical_call_id``、冻结模型与审计计数保持真实。
+
+复用 ``tests.test_ai_review_engine`` 的真实数据库 fixture（真图、真候选、
+真绑定行、真发布门禁），只注入 ``reviewer`` 替换外部模型 HTTP。
+"""
+
+from __future__ import annotations
+
+import json
+import time as real_time
+import uuid
+
+import pytest
+from sqlalchemy import text
+
+from app.models import ImportJob, ImportJobStatus, QuestionCandidate
+from app.services.imports import ai_review as ai_review_module
+from app.services.imports.ai_review import is_ai_review_retryable, run_ai_review
+from app.services.imports.ai_review_config import AI_REVIEW_PROMPT_VERSION
+from app.services.imports.ai_review_contract import SYSTEM_PROMPT
+from tests.test_ai_review_engine import (  # noqa: F401 — sessions 是 pytest fixture
+    _confirmed_candidates,
+    _review_response,
+    _seed_review_binding,
+    sessions,
+)
+
+# 数据库用例由 ``sessions`` fixture 自行依赖 ``clean_business_tables``；纯提示词
+# 契约用例不连库，因此这里不放模块级 usefixtures，避免把不依赖数据库的断言也拖进
+# 迁移引导。
+
+RETRY_DELAY = 10
+MAX_ATTEMPTS = 5
+
+
+class _RecordingClock:
+    """替换 ``ai_review.time``：记录真实等待秒数，不真的睡。
+
+    ``probe`` 在每次「等待」发生时被调用，用来在同一时刻检查是否有事务/行锁。
+    """
+
+    def __init__(self, probe=None):
+        self.waits: list[float] = []
+        self.probe = probe
+
+    def sleep(self, seconds: float) -> None:
+        self.waits.append(seconds)
+        if self.probe is not None:
+            self.probe(seconds)
+
+    def __getattr__(self, name):
+        return getattr(real_time, name)
+
+
+def _set_review_parameters(session, job, **parameters) -> dict:
+    """改写冻结快照的请求预算；返回写入后的快照。"""
+
+    inputs = dict(job.stage_inputs or {})
+    review = dict(inputs["ai_review"])
+    binding = dict(review["binding"])
+    binding["request_parameters"] = {**binding["request_parameters"], **parameters}
+    review["binding"] = binding
+    inputs["ai_review"] = review
+    job.stage_inputs = inputs
+    session.commit()
+    return binding
+
+
+def _review_failure(request, *, code: str):
+    """构造一个映射到给定问题码的注入失败。
+
+    注入点与生产 ``_call_failure`` 的分类保持一致：``TimeoutError`` → 超时，
+    ``OSError`` → 网络调用失败，非 JSON 文本 → 无效输出格式。
+    """
+
+    if code == "ai_review_timeout":
+        raise TimeoutError("injected timeout")
+    if code == "ai_review_call_failed":
+        raise OSError("injected transport failure")
+    if code == "ai_review_invalid_response":
+        return "not json"
+    raise AssertionError(f"unsupported injected code {code}")
+
+
+def _assert_delays(waits: list[float], expected_count: int, *, delay: int = RETRY_DELAY) -> None:
+    """断言等待次数与间隔长度；实际等待是 deadline 减去已流逝时间，故留毫秒级容差。"""
+
+    assert len(waits) == expected_count, waits
+    for value in waits:
+        assert delay - 0.5 <= value <= delay, value
+
+
+# --------------------------------------------------------------- 失败间隔与次数
+
+
+def test_failure_waits_ten_seconds_between_calls_and_recovers(sessions, tmp_path, monkeypatch):
+    """前四次超时各等待 10 秒，第五次成功；总调用 5 次、等待 4 次。"""
+
+    clock = _RecordingClock()
+    monkeypatch.setattr(ai_review_module, "time", clock)
+
+    with sessions() as session:
+        seeded, job_id, candidates, _gateway = _confirmed_candidates(session, tmp_path, monkeypatch)
+        _seed_review_binding(session, session.get(ImportJob, job_id))
+        job = session.get(ImportJob, job_id)
+        _set_review_parameters(
+            session, job, max_attempts=MAX_ATTEMPTS, retry_delay_seconds=RETRY_DELAY
+        )
+
+        # 每个候选各自前四次超时、第五次成功；逐题计数，避免把两个候选混在一起。
+        calls: dict[str, int] = {}
+
+        def reviewer(request):
+            key = request["candidate_id"]
+            calls[key] = calls.get(key, 0) + 1
+            if calls[key] <= 4:
+                return _review_failure(request, code="ai_review_timeout")
+            return _review_response(request, generated_answer="42", generated_solution="因为 6×7=42")
+
+        run_ai_review(session, job_id, reviewer=reviewer)
+        session.expire_all()
+
+        # 每题 4 次失败 + 1 次成功 = 5 次真实调用；未耗尽的失败后各等待 10 秒。
+        assert sorted(calls.values()) == [5, 5]
+        _assert_delays(clock.waits, 8)
+        for row in candidates:
+            session.refresh(row)
+            assert row.answer_text == "42"
+            record = row.split_evidence["ai_review"]
+            assert record["status"] == "passed"
+            # 审计计数是真实调用次数，不是「1 次尝试」。
+            assert record["model_calls"] == 5
+        state = session.get(ImportJob, job_id).stage_states["ai_review"]
+        assert state["status"] == "succeeded" and state["passed_count"] == 2
+
+
+def test_exhausted_budget_stops_after_five_calls_and_fails_closed(sessions, tmp_path, monkeypatch):
+    """一直超时时恰好 5 次真实调用、4 次等待，耗尽后失败关闭且不自动通过。"""
+
+    clock = _RecordingClock()
+    monkeypatch.setattr(ai_review_module, "time", clock)
+
+    with sessions() as session:
+        seeded, job_id, candidates, _gateway = _confirmed_candidates(session, tmp_path, monkeypatch)
+        _seed_review_binding(session, session.get(ImportJob, job_id))
+        job = session.get(ImportJob, job_id)
+        _seed = _set_review_parameters(
+            session, job, max_attempts=MAX_ATTEMPTS, retry_delay_seconds=RETRY_DELAY
+        )
+        calls: list[str] = []
+
+        def reviewer(request):
+            calls.append(request["candidate_id"])
+            raise TimeoutError("injected timeout")
+
+        run_ai_review(session, job_id, reviewer=reviewer)
+        session.expire_all()
+
+        # 两个候选各 5 次真实调用；每个候选各 4 次失败间隔等待。
+        assert len(calls) == 2 * MAX_ATTEMPTS
+        _assert_delays(clock.waits, 4 * 2)
+        for row in candidates:
+            session.refresh(row)
+            assert row.answer_text in (None, "")
+            record = row.split_evidence["ai_review"]
+            assert record["status"] == "failed"
+            assert {issue["code"] for issue in record["issues"]} == {"ai_review_timeout"}
+            assert record["model_calls"] == MAX_ATTEMPTS
+            assert len(record["_attempts"]) == MAX_ATTEMPTS
+            assert [item["status"] for item in record["_attempts"]] == ["failed"] * MAX_ATTEMPTS
+        job = session.get(ImportJob, job_id)
+        assert job.status is not ImportJobStatus.succeeded
+        assert job.stage_states["ai_review"]["failed_count"] == 2
+
+
+def test_retry_delay_defaults_to_zero_for_historical_snapshot(sessions, tmp_path, monkeypatch):
+    """冻结快照缺 retry_delay_seconds 的历史任务不等待，也不被新默认值升级。"""
+
+    clock = _RecordingClock()
+    monkeypatch.setattr(ai_review_module, "time", clock)
+
+    with sessions() as session:
+        seeded, job_id, candidates, _gateway = _confirmed_candidates(session, tmp_path, monkeypatch)
+        _seed_review_binding(session, session.get(ImportJob, job_id))
+        job = session.get(ImportJob, job_id)
+        binding = _set_review_parameters(session, job, max_attempts=2)
+        # 显式删除该键，模拟 0043 冻结的历史任务。
+        inputs = dict(job.stage_inputs)
+        review = dict(inputs["ai_review"])
+        snapshot = dict(review["binding"])
+        parameters = dict(snapshot["request_parameters"])
+        parameters.pop("retry_delay_seconds", None)
+        snapshot["request_parameters"] = parameters
+        review["binding"] = snapshot
+        inputs["ai_review"] = review
+        job.stage_inputs = inputs
+        session.commit()
+        assert "retry_delay_seconds" not in snapshot["request_parameters"]
+
+        calls: list[str] = []
+
+        def reviewer(request):
+            calls.append(request["candidate_id"])
+            raise TimeoutError("injected timeout")
+
+        run_ai_review(session, job_id, reviewer=reviewer)
+        session.expire_all()
+
+        assert len(calls) == 2 * 2
+        assert clock.waits == [], "历史快照缺 delay 时必须按 0 解释，不等待"
+        assert binding["request_parameters"]["max_attempts"] == 2
+
+
+def test_wait_releases_transaction_and_row_lock(sessions, tmp_path, monkeypatch):
+    """等待发生在事务与行锁之外：同一时刻另一个会话能立刻锁住同一任务行。"""
+
+    probe_results: list[str] = []
+    with sessions() as session:
+        seeded, job_id, candidates, _gateway = _confirmed_candidates(session, tmp_path, monkeypatch)
+        _seed_review_binding(session, session.get(ImportJob, job_id))
+        job = session.get(ImportJob, job_id)
+        _set_review_parameters(
+            session, job, max_attempts=MAX_ATTEMPTS, retry_delay_seconds=RETRY_DELAY
+        )
+
+        def probe(seconds):
+            # 主会话此刻不得持有打开的事务。
+            probe_results.append("in_transaction" if session.in_transaction() else "clean")
+            with sessions() as other:
+                # NOWAIT：若主会话仍持锁则立刻抛错，而不是阻塞。
+                other.execute(
+                    text("SELECT id FROM import_jobs WHERE id = :job FOR UPDATE NOWAIT"),
+                    {"job": str(job_id)},
+                )
+                probe_results.append("lock_free")
+                other.rollback()
+
+        clock = _RecordingClock(probe=probe)
+        monkeypatch.setattr(ai_review_module, "time", clock)
+        calls: list[str] = []
+
+        def reviewer(request):
+            calls.append(request["candidate_id"])
+            if len(calls) == 1:
+                raise TimeoutError("injected timeout")
+            return _review_response(request, generated_answer="1", generated_solution="2")
+
+        run_ai_review(session, job_id, reviewer=reviewer)
+
+        assert probe_results, "至少应发生一次失败间隔等待"
+        assert set(probe_results) == {"clean", "lock_free"}
+
+
+def test_logical_call_id_and_frozen_model_stay_stable_across_retries(sessions, tmp_path, monkeypatch):
+    """重试复用同一 logical_call_id 与同一冻结模型，不换模型、不重置计费身份。"""
+
+    clock = _RecordingClock()
+    monkeypatch.setattr(ai_review_module, "time", clock)
+
+    with sessions() as session:
+        seeded, job_id, candidates, _gateway = _confirmed_candidates(session, tmp_path, monkeypatch)
+        snapshot = _seed_review_binding(session, session.get(ImportJob, job_id))
+        job = session.get(ImportJob, job_id)
+        _set_review_parameters(
+            session, job, max_attempts=3, retry_delay_seconds=RETRY_DELAY
+        )
+        seen: list[dict] = []
+
+        def reviewer(request):
+            seen.append(request["model"])
+            if len(seen) < 3:
+                raise TimeoutError("injected timeout")
+            return _review_response(request, generated_answer="1", generated_solution="2")
+
+        run_ai_review(session, job_id, reviewer=reviewer)
+        session.expire_all()
+
+        assert len({item["binding_id"] for item in seen}) == 1
+        assert {item["binding_id"] for item in seen} == {snapshot["binding_id"]}
+        target = session.get(QuestionCandidate, candidates[0].id)
+        record = target.split_evidence["ai_review"]
+        entry = session.get(ImportJob, job_id).stage_states["ai_review"]["questions"][str(target.id)]
+        assert record["logical_call_id"] == entry["logical_call_id"]
+        assert uuid.UUID(record["logical_call_id"])
+
+
+# ------------------------------------------------------------- 可重试与不可重试
+
+
+@pytest.mark.parametrize("code", ["ai_review_timeout", "ai_review_invalid_response"])
+def test_technical_failures_are_retried(sessions, tmp_path, monkeypatch, code):
+    """超时与无效输出格式属于可重试技术失败。"""
+
+    clock = _RecordingClock()
+    monkeypatch.setattr(ai_review_module, "time", clock)
+
+    with sessions() as session:
+        seeded, job_id, candidates, _gateway = _confirmed_candidates(session, tmp_path, monkeypatch)
+        _seed_review_binding(session, session.get(ImportJob, job_id))
+        job = session.get(ImportJob, job_id)
+        _set_review_parameters(
+            session, job, max_attempts=MAX_ATTEMPTS, retry_delay_seconds=RETRY_DELAY
+        )
+        calls: list[str] = []
+
+        def reviewer(request):
+            calls.append(request["candidate_id"])
+            return _review_failure(request, code=code)
+
+        run_ai_review(session, job_id, reviewer=reviewer)
+        session.expire_all()
+        assert len(calls) == 2 * MAX_ATTEMPTS
+        _assert_delays(clock.waits, (MAX_ATTEMPTS - 1) * 2)
+        for row in candidates:
+            session.refresh(row)
+            record = row.split_evidence["ai_review"]
+            assert {issue["code"] for issue in record["issues"]} == {code}
+            assert record["model_calls"] == MAX_ATTEMPTS
+            assert is_ai_review_retryable(row, session.get(ImportJob, job_id)) is True
+
+
+def test_semantic_needs_review_is_not_technically_retried(sessions, tmp_path, monkeypatch):
+    """模型给出合法的 needs_review 语义疑问时只调用一次，不按技术失败重试。"""
+
+    clock = _RecordingClock()
+    monkeypatch.setattr(ai_review_module, "time", clock)
+
+    with sessions() as session:
+        seeded, job_id, candidates, _gateway = _confirmed_candidates(session, tmp_path, monkeypatch)
+        _seed_review_binding(session, session.get(ImportJob, job_id))
+        job = session.get(ImportJob, job_id)
+        _set_review_parameters(
+            session, job, max_attempts=MAX_ATTEMPTS, retry_delay_seconds=RETRY_DELAY
+        )
+        calls: list[str] = []
+
+        def reviewer(request):
+            calls.append(request["candidate_id"])
+            # 合法响应但结论是疑问：source 存在而候选为空 -> needs_review。
+            return _review_response(request, source_answer="present", generated_answer=None)
+
+        run_ai_review(session, job_id, reviewer=reviewer)
+        session.expire_all()
+
+        assert len(calls) == 2, "语义疑问不得触发技术重试"
+        assert clock.waits == []
+        for row in candidates:
+            session.refresh(row)
+            record = row.split_evidence["ai_review"]
+            assert record["status"] == "needs_review"
+            assert record["model_calls"] == 1
+            assert is_ai_review_retryable(row, session.get(ImportJob, job_id)) is False
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("bundle_hash", "0" * 64),
+        ("inspected_image_ids", ["unknown-image"]),
+    ],
+)
+def test_identity_and_image_coverage_failures_are_not_retried(
+    sessions, tmp_path, monkeypatch, field, value
+):
+    """身份不符与图片覆盖不足是可判定的协议错误，不消耗剩余调用次数。"""
+
+    clock = _RecordingClock()
+    monkeypatch.setattr(ai_review_module, "time", clock)
+
+    with sessions() as session:
+        seeded, job_id, candidates, _gateway = _confirmed_candidates(session, tmp_path, monkeypatch)
+        _seed_review_binding(session, session.get(ImportJob, job_id))
+        job = session.get(ImportJob, job_id)
+        _set_review_parameters(
+            session, job, max_attempts=MAX_ATTEMPTS, retry_delay_seconds=RETRY_DELAY
+        )
+        calls: list[str] = []
+
+        def reviewer(request):
+            calls.append(request["candidate_id"])
+            return _review_response(request, **{field: value})
+
+        run_ai_review(session, job_id, reviewer=reviewer)
+        session.expire_all()
+
+        assert len(calls) == 2, f"{field} 不符不得重试"
+        assert clock.waits == []
+        for row in candidates:
+            session.refresh(row)
+            record = row.split_evidence["ai_review"]
+            assert record["status"] == "failed"
+            assert record["model_calls"] == 1
+            assert is_ai_review_retryable(row, session.get(ImportJob, job_id)) is False
+
+
+def test_configuration_failure_is_not_retried_and_calls_nothing(sessions, tmp_path, monkeypatch):
+    """冻结绑定不可用时 0 次真实调用、0 次等待，直接失败关闭。"""
+
+    from app.models import ModelBinding
+
+    clock = _RecordingClock()
+    monkeypatch.setattr(ai_review_module, "time", clock)
+
+    with sessions() as session:
+        seeded, job_id, candidates, _gateway = _confirmed_candidates(session, tmp_path, monkeypatch)
+        snapshot = _seed_review_binding(session, session.get(ImportJob, job_id))
+        job = session.get(ImportJob, job_id)
+        _set_review_parameters(
+            session, job, max_attempts=MAX_ATTEMPTS, retry_delay_seconds=RETRY_DELAY
+        )
+        binding = session.get(ModelBinding, uuid.UUID(snapshot["binding_id"]))
+        binding.is_enabled = False
+        session.commit()
+        calls: list[str] = []
+
+        run_ai_review(
+            session, job_id,
+            reviewer=lambda request: calls.append(request["candidate_id"]),
+        )
+        session.expire_all()
+
+        assert calls == [] and clock.waits == []
+        for row in candidates:
+            session.refresh(row)
+            assert row.split_evidence["ai_review"]["status"] == "failed"
+            assert is_ai_review_retryable(row, session.get(ImportJob, job_id)) is False
+
+
+def test_retryable_helper_selects_only_unexhausted_technical_failures(sessions, tmp_path, monkeypatch):
+    """``is_ai_review_retryable`` 只认技术失败码，且要求冻结记录仍然有效。"""
+
+    clock = _RecordingClock()
+    monkeypatch.setattr(ai_review_module, "time", clock)
+
+    with sessions() as session:
+        seeded, job_id, candidates, _gateway = _confirmed_candidates(session, tmp_path, monkeypatch)
+        _seed_review_binding(session, session.get(ImportJob, job_id))
+        job = session.get(ImportJob, job_id)
+        _set_review_parameters(session, job, max_attempts=2, retry_delay_seconds=0)
+        run_ai_review(
+            session, job_id,
+            reviewer=lambda request: _review_failure(request, code="ai_review_call_failed")
+            if request["candidate_id"] == str(candidates[0].id)
+            else _review_response(request, generated_answer="1", generated_solution="2"),
+        )
+        session.expire_all()
+        job = session.get(ImportJob, job_id)
+        failed, passed = session.get(QuestionCandidate, candidates[0].id), session.get(QuestionCandidate, candidates[1].id)
+
+        assert is_ai_review_retryable(failed, job) is True
+        assert is_ai_review_retryable(passed, job) is False
+
+        # 耗尽预算的失败仍属于可恢复目标（显式重审重新给独立预算）。
+        evidence = dict(failed.split_evidence)
+        record = dict(evidence["ai_review"])
+        record["issues"] = [{"code": "ai_review_budget_exhausted", "message": "用尽"}]
+        evidence["ai_review"] = record
+        failed.split_evidence = evidence
+        session.commit()
+        assert is_ai_review_retryable(failed, session.get(ImportJob, job_id)) is True
+
+        # 非技术问题码（来源/素材/配置）不得冒充可恢复的技术失败。
+        for code in (
+            "ai_review_source_invalid", "ai_review_model_unavailable",
+            "ai_review_model_mismatch", "ai_review_structural_gate",
+        ):
+            evidence = dict(failed.split_evidence)
+            record = dict(evidence["ai_review"])
+            record["issues"] = [{"code": code, "message": "非技术"}]
+            evidence["ai_review"] = record
+            failed.split_evidence = evidence
+            session.commit()
+            assert is_ai_review_retryable(failed, session.get(ImportJob, job_id)) is False, code
+
+
+# ------------------------------------------------------------------ 严格解析
+
+
+def test_unescaped_latex_backslash_is_strictly_rejected_without_repair(sessions, tmp_path, monkeypatch):
+    """LaTeX 反斜杠未按 JSON 转义即非法：严格失败，不自动补反斜杠。"""
+
+    clock = _RecordingClock()
+    monkeypatch.setattr(ai_review_module, "time", clock)
+
+    with sessions() as session:
+        seeded, job_id, candidates, _gateway = _confirmed_candidates(session, tmp_path, monkeypatch)
+        _seed_review_binding(session, session.get(ImportJob, job_id))
+        job = session.get(ImportJob, job_id)
+        _set_review_parameters(session, job, max_attempts=2, retry_delay_seconds=0)
+
+        def reviewer(request):
+            payload = _review_response(request, generated_answer=r"\cdot", generated_solution=r"a\cdot b")
+            text = json.dumps(payload, ensure_ascii=False)
+            # 把合法的 "\\cdot" 改写成非法的 "\cdot"，制造严格 JSON 非法转义。
+            assert '"\\\\cdot"' in text
+            return text.replace('"\\\\cdot"', '"\\cdot"')
+
+        run_ai_review(session, job_id, reviewer=reviewer)
+        session.expire_all()
+        for row in candidates:
+            session.refresh(row)
+            record = row.split_evidence["ai_review"]
+            assert record["status"] == "failed"
+            assert {issue["code"] for issue in record["issues"]} == {"ai_review_invalid_response"}
+            # 严格解析不得修补出内容。
+            assert row.answer_text in (None, "")
+            assert row.solution_text in (None, "")
+            # 非法输出属于可重试技术失败：恰好用满 2 次。
+            assert record["model_calls"] == 2
+
+
+def test_correctly_escaped_latex_backslash_is_accepted_verbatim(sessions, tmp_path, monkeypatch):
+    """正确转义的 LaTeX 文本按原意解析并逐字保存。"""
+
+    with sessions() as session:
+        seeded, job_id, candidates, _gateway = _confirmed_candidates(session, tmp_path, monkeypatch)
+        _seed_review_binding(session, session.get(ImportJob, job_id))
+        job = session.get(ImportJob, job_id)
+        _set_review_parameters(session, job, max_attempts=5, retry_delay_seconds=0)
+
+        run_ai_review(
+            session, job_id,
+            reviewer=lambda request: json.dumps(
+                _review_response(
+                    request,
+                    generated_answer=r"$\frac{1}{2}\cdot 6$",
+                    generated_solution=r"由 $6\cdot 7$ 得",
+                ),
+                ensure_ascii=False,
+            ),
+        )
+        session.expire_all()
+        for row in candidates:
+            session.refresh(row)
+            assert row.answer_text == r"$\frac{1}{2}\cdot 6$"
+            assert row.solution_text == r"由 $6\cdot 7$ 得"
+            assert row.split_evidence["ai_review"]["status"] == "passed"
+
+
+def test_prompt_requires_latex_and_strict_json_self_check():
+    """系统提示词同时包含 LaTeX 语法自检与严格 JSON 转义自检，且禁止接收端修复。"""
+
+    assert r"\cdot" in SYSTEM_PROMPT
+    assert "LaTeX" in SYSTEM_PROMPT
+    # 两个独立自检必须都在。
+    assert "数学表达与序列化自检" in SYSTEM_PROMPT
+    assert "严格 JSON 转义" in SYSTEM_PROMPT
+    assert "不允许依赖接收端宽松解析" in SYSTEM_PROMPT
+    assert "自动补反斜杠" in SYSTEM_PROMPT
+    assert AI_REVIEW_PROMPT_VERSION == "question-ai-review-v1"

@@ -274,7 +274,11 @@ def test_recovery_reembeds_only_content_changed_candidates(sessions, tmp_path, m
         after = _embeddings_for(session, [stale, untouched])
         assert after[untouched] == before_rows[untouched], "未变更的候选向量保持原样"
         assert after[stale][1] == current_hash, "重算后落库摘要与当前正文一致"
-        assert after[stale] != before_rows[stale]
+        # 该题确实被重写：陈旧摘要 "0"*64 已被真实摘要替换。这里不对向量内容做断言，
+        # 因为向量替身按「输入在批次中的位置」生成固定向量（第 0 条恒为 e0），单题
+        # 重算得到的向量与它作为批次首条时的旧向量相同，比较向量只会锁死替身实现。
+        assert after[stale][1] != "0" * 64
+        assert after[stale][0] == before_rows[stale][0], "重算沿用冻结的向量命名空间"
 
 
 # ------------------------------------------------------------- 保护候选与选择集
