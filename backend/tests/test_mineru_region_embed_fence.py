@@ -49,7 +49,11 @@ OLD_VECTOR = [0.25, 0.5, 0.75]
 @pytest.fixture(autouse=True)
 def _isolate_embedding_stage(monkeypatch):
     """此文件只验向量写回围栏；审核和恢复配置锁由真实数据库套件覆盖。"""
-    monkeypatch.setattr(embedding_stage, "run_ai_review", lambda db, job_id: None)
+    # run_embedding 在函数体内 ``from ... import run_ai_review``，模块属性不在此处，
+    # 只能按来源模块打桩。
+    monkeypatch.setattr(
+        "app.services.imports.ai_review.run_ai_review", lambda db, job_id: None
+    )
     monkeypatch.setattr(
         embedding_stage,
         "_locked_embedding_job",
