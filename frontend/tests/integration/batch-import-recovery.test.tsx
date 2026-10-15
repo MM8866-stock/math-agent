@@ -93,15 +93,25 @@ async function runBatchPollTick() {
   })
 }
 
-// ImportCenter 每次渲染按固定顺序注册三个轮询：批次(1000ms) / 列表(2000ms) / 详情(2000ms)。
+// ImportCenter 按固定顺序注册轮询：批次(1000ms) / 列表(2000ms) / 详情(2000ms) /
+// 独立定位详情(2000ms)。按间隔定位批次轮询，再取紧随其后的列表轮询，
+// 避免新增轮询时按位置硬编码取错。
+function listPollerIndex() {
+  const calls = vi.mocked(usePolling).mock.calls
+  const batchIndex = calls.findLastIndex(([, , options]) => options?.intervalMs === 1000)
+  expect(batchIndex).toBeGreaterThanOrEqual(0)
+  expect(calls[batchIndex + 1]?.[2]?.intervalMs).toBe(2000)
+  return batchIndex + 1
+}
+
 function latestPollers() {
-  const calls = vi.mocked(usePolling).mock.calls.slice(-3)
-  expect(calls.map(([, , options]) => options?.intervalMs)).toEqual([1000, 2000, 2000])
-  return { batch: Boolean(calls[0][0]), list: Boolean(calls[1][0]), detail: Boolean(calls[2][0]) }
+  const calls = vi.mocked(usePolling).mock.calls
+  const listIndex = listPollerIndex()
+  return { batch: Boolean(calls[listIndex - 1][0]), list: Boolean(calls[listIndex][0]) }
 }
 
 async function runListPollTick() {
-  const tick = vi.mocked(usePolling).mock.calls.slice(-3)[1]?.[1]
+  const tick = vi.mocked(usePolling).mock.calls[listPollerIndex()]?.[1]
   expect(tick).toBeDefined()
   await act(async () => {
     await tick!()
