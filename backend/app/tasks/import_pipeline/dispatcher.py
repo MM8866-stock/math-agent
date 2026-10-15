@@ -22,6 +22,7 @@ from app.services.imports.recognition import (
     locating_pending_error,
     pipeline_version,
 )
+from app.services.imports.ai_review_recovery import assert_recovery_current_sync
 from app.services.imports.stages.embed import run_embedding
 from app.services.imports.stages.extract import run_extracting_questions
 from app.services.imports.stages.layout import run_locating_questions
@@ -153,6 +154,11 @@ def run_import_job(db, job_id: uuid.UUID) -> bool:
     except BusinessError:
         version = None
     if stage == "deduplicating":
+        try:
+            assert_recovery_current_sync(db, job)
+        except ImportStageSuperseded:
+            db.rollback()
+            return False
         _complete_deduplicating(db, job)
         db.commit()
         return True

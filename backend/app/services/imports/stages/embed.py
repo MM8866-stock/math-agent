@@ -14,7 +14,8 @@ import uuid
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.clients.embedding import EmbeddingClient, EmbeddingError
+from app.clients.embedding import EmbeddingClient, EmbeddingError, EMBEDDING_ENCODING_FORMAT
+from app.clients.embedding_constants import EMBEDDING_DIMENSION
 from app.models import (
     AuditEvent,
     ImportJob,
@@ -24,6 +25,11 @@ from app.models import (
     QuestionEmbedding,
 )
 from app.services.imports.embedding_snapshot import replace_embedding_binding_snapshot
+from app.services.imports.ai_review_recovery import (
+    assert_recovery_current_sync,
+    recovery_pipeline_state,
+    recovery_route_candidates,
+)
 from app.services.imports.recognition import REGION_PIPELINES, PIPELINE_ZJW_QUESTION, pipeline_version
 from app.services.imports.stages.mineru import _lease_expired
 from app.services.imports.stages.prepare_pdf import (
@@ -85,6 +91,9 @@ def run_embedding(
     run_ai_review(db, job_id)
     try:
         claimed = _claim(db, job_id)
+    except ImportStageSuperseded:
+        db.rollback()
+        raise
     except ImportStageError as error:
         # NOT_APPLICABLE 表示任务已由别的执行推进或定稿，本次领取本身就是迟到的，
         # 不能把已完成/已取消的任务标成失败。
@@ -99,6 +108,8 @@ def run_embedding(
         return claimed
     attempt = claimed
     try:
+        if not attempt.candidates:
+            return _publish(db, attempt, [])
         factory = client_factory or _default_client
         client = factory(attempt.binding.client_config)
         texts = [build_embedding_text(candidate.content) for candidate in attempt.candidates]
@@ -110,6 +121,9 @@ def run_embedding(
             )
         )
         return _publish(db, attempt, vectors)
+    except ImportStageSuperseded:
+        db.rollback()
+        raise
     except ImportStageError as error:
         _fail_if_current(db, attempt, error)
         raise
@@ -163,8 +177,10 @@ def _claim(db: Session, job_id: uuid.UUID) -> _Attempt | list[QuestionCandidate]
     if job is None:
         db.rollback()
         raise _error("IMPORT_JOB_NOT_FOUND", "导入任务不存在", retryable=False)
+    assert_recovery_current_sync(db, job)
     state = dict((job.stage_states or {}).get("embedding") or {})
-    candidates = _candidate_rows(db, job.id)
+    recovery = recovery_pipeline_state(job)
+    candidates = recovery_route_candidates(job, _candidate_rows(db, job.id))
     if state.get("status") == "running" and state.get("attempt_token") and not _lease_expired(state):
         db.commit()
         raise _error("EMBEDDING_IN_PROGRESS", "题目向量阶段仍在处理中")
@@ -193,7 +209,7 @@ def _claim(db: Session, job_id: uuid.UUID) -> _Attempt | list[QuestionCandidate]
         db.rollback()
         raise _error("SPLIT_OUTPUT_INCOMPLETE", "当前任务缺少已验证候选题", retryable=False)
     if not candidates:
-        if "recognition_review" in (job.stage_inputs or {}) or "reuse_policy" in (job.stage_inputs or {}):
+        if recovery is not None or "recognition_review" in (job.stage_inputs or {}) or "reuse_policy" in (job.stage_inputs or {}):
             job.stage_states = {**(job.stage_states or {}), 'embedding': {'status': 'succeeded', 'candidate_count': 0, 'reason': 'awaiting_manual_content'}}
             job.current_stage = ImportJobStage.deduplicating
             db.commit()
@@ -201,13 +217,20 @@ def _claim(db: Session, job_id: uuid.UUID) -> _Attempt | list[QuestionCandidate]
         db.rollback()
         raise _error("EMBEDDING_INPUT_EMPTY", "当前任务没有可向量化的候选题", retryable=False)
     try:
-        # 每次领取（包括重试/租约过期接管）使用当前配置，而非历史任务快照。
-        snapshot = active_embedding_snapshot(db, for_update=True)
-        saved_snapshot = snapshot.to_stage_state()
-        replace_embedding_binding_snapshot(job, saved_snapshot)
+        # 普通向量重试仍沿用原行为；显式审核恢复不得修改冻结输入，避免让已通过
+        # 或已批准题的凭证失效，也不能顺便切换这轮向量命名空间。
+        if recovery is not None:
+            saved_snapshot = (job.stage_inputs or {}).get("embedding_binding_snapshot")
+            if not isinstance(saved_snapshot, dict):
+                raise EmbeddingRepositoryError("显式重审缺少冻结向量配置", code="EMBEDDING_SNAPSHOT_MISSING")
+        else:
+            snapshot = active_embedding_snapshot(db, for_update=True)
+            saved_snapshot = snapshot.to_stage_state()
+            replace_embedding_binding_snapshot(job, saved_snapshot)
         state = dict((job.stage_states or {}).get("embedding") or {})
         if (
-            state.get("status") == "succeeded"
+            recovery is None
+            and state.get("status") == "succeeded"
             and state.get("binding_snapshot") == saved_snapshot
             and _has_all_embeddings(db, candidates, state)
         ):
@@ -216,6 +239,9 @@ def _claim(db: Session, job_id: uuid.UUID) -> _Attempt | list[QuestionCandidate]
             db.commit()
             return candidates
         binding = resolve_embedding_binding(db, saved_snapshot=saved_snapshot)
+        if recovery is not None:
+            # 仅内容/冻结命名空间真实匹配时复用；AI 只补答案不改变向量正文则无需付费重算。
+            candidates = _missing_recovery_embeddings(db, candidates, binding.snapshot)
     except EmbeddingRepositoryError as exc:
         db.rollback()
         raise _error(exc.code, str(exc), retryable=exc.retryable) from exc
@@ -263,8 +289,9 @@ def _publish(
     db.rollback()
     job = _locked_job(db, attempt.job_id)
     _assert_current(job, attempt)
+    assert_recovery_current_sync(db, job)
     candidates = _assert_candidates_match_attempt(
-        _candidate_rows(db, attempt.job_id), attempt.candidates
+        recovery_route_candidates(job, _candidate_rows(db, attempt.job_id)), attempt.candidates
     )
     upsert_candidate_embeddings(db, candidates, vectors, attempt.binding.snapshot)
     for candidate in candidates:
@@ -369,6 +396,25 @@ def _assert_candidates_match_attempt(
             )
         matched.append(candidate)
     return matched
+
+
+def _missing_recovery_embeddings(db, candidates, snapshot) -> list[QuestionCandidate]:
+    rows = list(db.scalars(select(QuestionEmbedding).where(
+        QuestionEmbedding.candidate_id.in_([row.id for row in candidates]),
+        QuestionEmbedding.embedding_version == snapshot.embedding_version,
+    )).all())
+    by_id = {row.candidate_id: row for row in rows}
+    missing = []
+    for candidate in candidates:
+        row = by_id.get(candidate.id)
+        if (row is None or row.content_hash != embedding_content_hash(_vector_content(candidate))
+                or row.embedding_model != snapshot.model_name
+                or row.embedding_dimension != EMBEDDING_DIMENSION
+                or row.output_dtype != EMBEDDING_ENCODING_FORMAT):
+            missing.append(candidate)
+        elif candidate.embedding_status != "succeeded":
+            candidate.embedding_status = "succeeded"
+    return missing
 
 
 def _has_all_embeddings(

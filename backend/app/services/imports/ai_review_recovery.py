@@ -1,0 +1,248 @@
+"""显式技术失败重审：持久操作准入、真实候选计数与原管线恢复保护。"""
+from __future__ import annotations
+
+from copy import deepcopy
+from datetime import datetime, timezone
+from decimal import Decimal
+import uuid
+
+from sqlalchemy import select
+
+from app.models import (
+    AuditEvent, ImportBatchItem, ImportBatchItemStatus, ImportJob, ImportJobStage, ImportJobStatus,
+    ImportJobType, Paper, PaperQuestion, QuestionCandidate,
+)
+from app.services.imports.ai_review_config import ai_review_enabled
+from app.services.imports.ai_review_contract import canonical_hash
+from app.services.imports.control import _assert_control_permission
+from app.services.imports.stages.prepare_pdf import ImportStageSuperseded
+from app.utils.errors import BusinessError, ErrorCode
+
+RECOVERY_STATE = "ai_review_recovery"
+_DOWNSTREAM = {ImportJobStage.embedding, ImportJobStage.deduplicating, ImportJobStage.routing}
+_TERMINAL = {ImportJobStatus.succeeded, ImportJobStatus.failed}
+
+
+def _mapping(value: object) -> dict:
+    return value if isinstance(value, dict) else {}
+
+
+def recovery_pipeline_state(job) -> dict | None:
+    """审核 succeeded 后仍保留本轮范围，直到原管线 routing 真正收尾。"""
+    marker = _mapping(_mapping(job.stage_states).get(RECOVERY_STATE))
+    if (marker.get("operation_id") and marker.get("status") in {"pending", "running", "succeeded"}
+            and not marker.get("pipeline_finished_at") and job.current_stage in _DOWNSTREAM):
+        return marker
+    return None
+
+
+def recovery_candidate_ids(job) -> frozenset[uuid.UUID]:
+    marker = recovery_pipeline_state(job)
+    if marker is None:
+        return frozenset()
+    try:
+        return frozenset(uuid.UUID(value) for value in marker["candidate_ids"])
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return frozenset()
+
+
+def recovery_candidate_protected(candidate) -> bool:
+    # 函数内导入：AI 执行器也调用本模块 guard，避免模块加载时循环依赖。
+    from app.services.imports.ai_review import _write_protected
+
+    return _write_protected(candidate)
+
+
+def recovery_route_candidates(job, candidates) -> list:
+    """已路由的非目标不重写；中断管线仅补未路由且未受保护的候选。"""
+    if recovery_pipeline_state(job) is None:
+        return candidates
+    selected = recovery_candidate_ids(job)
+    return [row for row in candidates if not recovery_candidate_protected(row)
+            and (row.id in selected or row.duplicate_evidence is None)]
+
+
+def _latest_job_id(db, job):
+    return db.scalar(select(ImportJob.id).where(ImportJob.paper_id == job.paper_id)
+                     .order_by(ImportJob.created_at.desc(), ImportJob.id.desc()).limit(1))
+
+
+def _manifest_items(db, job):
+    if job.job_type != ImportJobType.initial_import:
+        return []
+    return list(db.scalars(select(ImportBatchItem).where(ImportBatchItem.batch_id == job.batch_id)).all())
+
+
+def _current_manifest_item(job, items):
+    if not items:
+        return None
+    return next((item for item in items if item.job_id == job.id and item.paper_id == job.paper_id
+                 and item.status in {ImportBatchItemStatus.failed, ImportBatchItemStatus.awaiting_review}), None)
+
+
+def _review_finalized(job) -> bool:
+    for document in (job.stage_states, job.stage_outputs):
+        review = _mapping(_mapping(document).get("question_review"))
+        if review.get("status") in {"finalized", "rejected"} or review.get("current_result_replaced"):
+            return True
+    return False
+
+
+def _can_recover(job, paper, latest_id, items) -> bool:
+    if (job.status not in _TERMINAL or job.cancel_requested or latest_id != job.id
+            or job.current_stage not in _DOWNSTREAM or _review_finalized(job)
+            or _mapping(_mapping(job.stage_states).get("extracting_questions")).get("status") != "succeeded"
+            or (items and _current_manifest_item(job, items) is None)):
+        return False
+    marker = _mapping(_mapping(job.stage_states).get(RECOVERY_STATE))
+    if marker.get("status") in {"pending", "running"}:
+        return False
+    if any(_mapping(_mapping(job.stage_states).get(stage)).get("status") == "running"
+           for stage in ("ai_review", "embedding", "routing")):
+        return False
+    # 当前正式结果若比本任务更新，latest 判据已经拒绝；旧结果指针不阻碍新待审结果。
+    if paper is None:
+        return False
+    try:
+        return ai_review_enabled(job.stage_inputs)
+    except (BusinessError, TypeError, ValueError):
+        return False
+
+
+def _eligible_candidates(db, job, *, lock: bool = False) -> list[QuestionCandidate]:
+    from app.services.imports.ai_review import _material_pointer, is_ai_review_retryable
+
+    statement = (select(QuestionCandidate).where(QuestionCandidate.import_job_id == job.id)
+                 .order_by(QuestionCandidate.source_order, QuestionCandidate.id)
+                 .execution_options(populate_existing=True))
+    if lock:
+        statement = statement.with_for_update()
+    candidates = list(db.scalars(statement).all())
+    linked_ids = set(db.scalars(select(PaperQuestion.candidate_id).where(
+        PaperQuestion.candidate_id.in_([row.id for row in candidates]),
+    )).all()) if candidates else set()
+    return [row for row in candidates if row.id not in linked_ids
+            and is_ai_review_retryable(row, job) and _material_pointer(row, job) is not None]
+
+
+async def ai_review_retryable_counts(db, rows, *, identity) -> dict[uuid.UUID, int]:
+    """详情/列表共用与提交一致的权限、任务和候选真值，不读 failed_count。"""
+    counts = {}
+    for job, paper in rows:
+        counts[job.id] = 0
+        if job.status not in _TERMINAL:
+            continue
+        try:
+            await _assert_control_permission(db, job, identity)
+        except BusinessError as exc:
+            if exc.code == ErrorCode.PERMISSION_DENIED:
+                continue
+            raise
+        def count(sync):
+            if not _can_recover(job, paper, _latest_job_id(sync, job), _manifest_items(sync, job)):
+                return 0
+            return len(_eligible_candidates(sync, job))
+        counts[job.id] = await db.run_sync(count)
+    return counts
+
+
+def assert_recovery_current_sync(db, job, *, allow_failed: bool = False) -> None:
+    """调用方持 job 锁；失败续跑仅在同事务中验证，不刷新 operation 或预算。"""
+    marker = recovery_pipeline_state(job)
+    if marker is None:
+        return
+    paper = db.get(Paper, job.paper_id, with_for_update=True, populate_existing=True)
+    items = _manifest_items(db, job)
+    item = _current_manifest_item(job, items)
+    expected_result = marker.get("paper_result_job_id")
+    actual_result = str(paper.current_result_job_id) if paper and paper.current_result_job_id else None
+    valid_ids = recovery_candidate_ids(job)
+    statuses = {ImportJobStatus.queued, ImportJobStatus.running}
+    if allow_failed:
+        statuses.add(ImportJobStatus.failed)
+    if (paper is None or job.cancel_requested
+            or job.status not in statuses
+            or _latest_job_id(db, job) != job.id or _review_finalized(job)
+            or actual_result != expected_result
+            or canonical_hash(job.stage_inputs) != marker.get("input_fingerprint")
+            or not valid_ids or len(valid_ids) != len(marker.get("candidate_ids", []))
+            or (items and (item is None or str(item.id) != marker.get("manifest_item_id")))):
+        raise ImportStageSuperseded("AI_REVIEW_RECOVERY_STALE", "重审任务、来源或当前试卷结果已变更", retryable=False)
+    actual_ids = set(db.scalars(select(QuestionCandidate.id).where(
+        QuestionCandidate.import_job_id == job.id, QuestionCandidate.id.in_(valid_ids),
+    )).all())
+    if actual_ids != valid_ids:
+        raise ImportStageSuperseded("AI_REVIEW_RECOVERY_STALE", "重审目标已不属于当前导入任务", retryable=False)
+
+
+def finish_recovery_pipeline(job) -> None:
+    marker = recovery_pipeline_state(job)
+    if marker is not None:
+        job.stage_states = {**job.stage_states, RECOVERY_STATE: {
+            **marker, "pipeline_finished_at": datetime.now(timezone.utc).isoformat(),
+        }}
+
+
+async def retry_ai_review(db, *, job_id, operation_id: uuid.UUID, identity):
+    """提交 pending 后返回 (job, should_dispatch)；任何已见 operation 都不刷新预算。"""
+    job = await db.scalar(select(ImportJob).where(ImportJob.id == job_id).with_for_update()
+                          .execution_options(populate_existing=True))
+    if job is None:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Import job not found")
+    await _assert_control_permission(db, job, identity)
+    previous = deepcopy(_mapping(_mapping(job.stage_states).get(RECOVERY_STATE)))
+    history = previous.get("_history") if isinstance(previous.get("_history"), list) else []
+    if any(_mapping(item).get("operation_id") == str(operation_id) for item in [previous, *history]):
+        await db.commit()
+        return job, False
+    if previous.get("status") in {"pending", "running"} or job.status in {ImportJobStatus.queued, ImportJobStatus.running}:
+        raise BusinessError(ErrorCode.IDEMPOTENCY_CONFLICT, "An AI review recovery is already active")
+    paper = await db.scalar(select(Paper).where(Paper.id == job.paper_id).with_for_update()
+                            .execution_options(populate_existing=True))
+    latest_id, items = await db.run_sync(lambda sync: (_latest_job_id(sync, job), _manifest_items(sync, job)))
+    if not _can_recover(job, paper, latest_id, items):
+        raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, "Only current unfinished technical AI review failures may be retried")
+    candidates = await db.run_sync(lambda sync: _eligible_candidates(sync, job, lock=True))
+    if not candidates:
+        raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, "No untouched technical AI review failures are retryable")
+    now = datetime.now(timezone.utc).isoformat()
+    item = _current_manifest_item(job, items)
+    marker = {
+        "operation_id": str(operation_id), "status": "pending",
+        "candidate_ids": [str(row.id) for row in candidates],
+        "request_parameters": {"max_attempts": 5, "retry_delay_seconds": 10},
+        "requested_at": now, "actor_user_id": str(identity.user_id),
+        "paper_result_job_id": str(paper.current_result_job_id) if paper.current_result_job_id else None,
+        "input_fingerprint": canonical_hash(job.stage_inputs),
+        "manifest_item_id": str(item.id) if item else None,
+    }
+    if previous:
+        previous.pop("_history", None)
+        marker["_history"] = [*history, previous]
+    states, outputs = deepcopy(job.stage_states or {}), deepcopy(job.stage_outputs or {})
+    # 只解除 run 级终态；逐题 questions/model_calls 和候选旧 record 留给执行器按 operation 接管。
+    states["ai_review"] = {**_mapping(states.get("ai_review")), "status": "pending",
+                           "attempt_token": None, "attempt_owner": None, "attempt_executor": None,
+                           "attempt_expires_at": None, "finished_at": None}
+    states[RECOVERY_STATE] = marker
+    for stage in ("embedding", "deduplicating", "routing"):
+        states[stage] = {"status": "pending", "recovery_operation_id": str(operation_id)}
+        outputs.pop(stage, None)
+    job.stage_states, job.stage_outputs = states, outputs
+    old_status = job.status.value
+    job.status = ImportJobStatus.queued
+    job.current_stage = ImportJobStage.embedding
+    job.progress = min(job.progress or Decimal("0"), Decimal("0.5000"))
+    job.finished_at = None
+    job.celery_task_id = None
+    job.error_code = None
+    job.error_detail = None
+    db.add(AuditEvent(
+        entity_type="import_job", entity_id=job.id, action="import.ai_review_retry_requested",
+        actor_user_id=identity.user_id, actor_role=identity.role.value,
+        import_job_id=job.id, paper_id=job.paper_id,
+        changes={"status": {"old": old_status, "new": "queued"}},
+        evidence={key: value for key, value in marker.items() if key != "_history"},
+    ))
+    await db.commit()
+    return job, True

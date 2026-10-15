@@ -48,7 +48,17 @@ async def retry_job(db, *, job_id, identity):
     await _assert_control_permission(db, job, identity)
     # Also reject superseded attempts whose item now points to a newer job.
     if job.job_type is ImportJobType.initial_import and await db.scalar(select(ImportBatchItem.id).where(ImportBatchItem.batch_id == job.batch_id).limit(1)):
-        raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, "Use the batch item retry endpoint for manifest jobs")
+        from app.services.imports.ai_review_recovery import assert_recovery_current_sync, recovery_pipeline_state
+        from app.services.imports.stages.prepare_pdf import ImportStageSuperseded
+
+        # 显式重审的下游失败只续原 job；常规 manifest retry 仍用原端点新建任务。
+        # 先在 failed 状态原子验证，再排队；不清逐题账本、不换 operation/配置。
+        if recovery_pipeline_state(job) is None:
+            raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, "Use the batch item retry endpoint for manifest jobs")
+        try:
+            await db.run_sync(lambda sync: assert_recovery_current_sync(sync, job, allow_failed=True))
+        except ImportStageSuperseded as exc:
+            raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, "AI review recovery no longer belongs to the current result") from exc
     # 普通重试从当前阶段续跑：仍需重新定位而冻结的是已退役定位协议时，排队前拒绝；
     # 定位已完成后的下游续跑不受父版本影响。
     retired = locating_pending_error(job.stage_inputs, job.current_stage.value if job.current_stage else None)

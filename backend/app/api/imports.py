@@ -36,6 +36,7 @@ from app.tasks.discovery_tasks import (
 from app.services.zjw.url_rules import contains_sensitive_query
 from app.utils.errors import BusinessError, ErrorCode
 from app.services.imports.control import cancel_job, retry_job
+from app.services.imports.ai_review_recovery import retry_ai_review
 from app.schemas.layout_capacity import LayoutCapacityRecoveryRequest
 from app.services.imports.layout_capacity_recovery import recover_layout_capacity
 from app.services.imports.limits import MAX_LAYOUT_INPUT_CHARS
@@ -208,6 +209,29 @@ async def retry_import_job(job_id: uuid.UUID, identity: Identity = Depends(get_c
     """重试导入任务并投递 Celery 执行，返回任务详情。"""
     job = await retry_job(db, job_id=job_id, identity=identity)
     try_dispatch_import_job(job.id, dispatcher=dispatch_import_job.delay)
+    return await get_import_job(db, job.id, identity=identity)
+
+
+class AiReviewRetryRequest(BaseModel):
+    """技术失败显式重审；操作标识用于跨终态幂等，不接收配置覆盖。"""
+
+    model_config = {"extra": "forbid"}
+    operation_id: uuid.UUID
+
+
+@router.post("/{job_id}/ai-review/retry", status_code=202)
+async def retry_import_ai_review(
+    job_id: uuid.UUID,
+    body: AiReviewRetryRequest,
+    identity: Identity = Depends(get_current_identity),
+    db: AsyncSession = Depends(get_async_session),
+):
+    """只恢复未人工触碰的技术失败，复用原审核模型与持久导入调度。"""
+    job, dispatch = await retry_ai_review(
+        db, job_id=job_id, operation_id=body.operation_id, identity=identity,
+    )
+    if dispatch:
+        try_dispatch_import_job(job.id, dispatcher=dispatch_import_job.delay)
     return await get_import_job(db, job.id, identity=identity)
 
 

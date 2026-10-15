@@ -15,6 +15,11 @@ from sqlalchemy.orm import Session
 
 from app.models import AuditEvent, ImportJob, ImportJobStage, ImportJobStatus, ImportJobType, Question, QuestionCandidate, QuestionEmbedding
 from app.services.imports.ai_review_config import REVIEW_POLICY as AI_REVIEW_POLICY, ai_review_enabled
+from app.services.imports.ai_review_recovery import (
+    assert_recovery_current_sync,
+    finish_recovery_pipeline,
+    recovery_route_candidates,
+)
 from app.services.imports.recognition import PIPELINE_MINERU_REGION, PIPELINE_ZJW_QUESTION, pipeline_version
 from app.services.imports.review_mode import automatic_review_enabled
 from app.services.imports.stages.mineru import _lease_expired
@@ -79,6 +84,7 @@ def _claim(db: Session, job_id: uuid.UUID) -> _Attempt | list[QuestionCandidate]
     if job is None:
         db.rollback()
         raise _error("IMPORT_JOB_NOT_FOUND", "导入任务不存在", retryable=False)
+    assert_recovery_current_sync(db, job)
     state = dict((job.stage_states or {}).get("routing") or {})
     candidates = _candidates(db, job.id)
     if state.get("status") in {"succeeded", "awaiting_human_review"}:
@@ -121,6 +127,7 @@ def _claim(db: Session, job_id: uuid.UUID) -> _Attempt | list[QuestionCandidate]
 def _publish(db: Session, attempt: _Attempt) -> list[QuestionCandidate]:
     job = db.get(ImportJob, attempt.job_id, with_for_update=True, populate_existing=True)
     _assert_current(job, attempt)
+    assert_recovery_current_sync(db, job)
     candidates = _candidates(db, attempt.job_id)
     mineru_gate = "recognition_review" in (job.stage_inputs or {}) or pipeline_version(job.stage_inputs) in {PIPELINE_MINERU_REGION, PIPELINE_ZJW_QUESTION}
     automatic = automatic_review_enabled(job)
@@ -129,24 +136,26 @@ def _publish(db: Session, attempt: _Attempt) -> list[QuestionCandidate]:
         from app.services.questions.source_review import is_active_candidate
 
         candidates = [candidate for candidate in candidates if is_active_candidate(candidate)]
+    # 恢复只重算本轮目标或中断前未路由的候选；统计、终审仍使用完整活动集。
+    route_candidates = recovery_route_candidates(job, candidates)
     # 一次取出本 job 全部候选向量，避免循环内 N 次主键查询。
     embeddings_by_candidate = {
         row.candidate_id: row
         for row in db.scalars(
             select(QuestionEmbedding).where(
-                QuestionEmbedding.candidate_id.in_([c.id for c in candidates]),
+                QuestionEmbedding.candidate_id.in_([c.id for c in route_candidates]),
                 QuestionEmbedding.embedding_version == attempt.embedding_version,
             )
         ).all()
         if row.candidate_id is not None
     }
     # 命名空间可读性只校验一次；循环内 ANN 不再重复查 ModelBinding。
-    if any(not manual_content_missing(c) for c in candidates):
+    if any(not manual_content_missing(c) for c in route_candidates):
         assert_embedding_namespace_readable(db, attempt.embedding_version)
     question_cache: dict[uuid.UUID, Question] = {}
     defer_relations = job.job_type is not ImportJobType.initial_import
     pending_relations = []
-    for candidate in candidates:
+    for candidate in route_candidates:
         # 识别完成后即可人工审核，迟到的分流不能撤销当前材料与内容的结论。
         if mineru_gate and (_has_current_human_decision(candidate) or valid_system_decision(candidate, job)):
             continue
@@ -263,6 +272,7 @@ def _publish(db: Session, attempt: _Attempt) -> list[QuestionCandidate]:
             states["question_review"] = {**outputs["question_review"], "finished_at": now.isoformat()}
             job.stage_outputs = outputs
             job.stage_states = states
+    finish_recovery_pipeline(job)
     job.progress = max(job.progress or Decimal("0"), ROUTE_PROGRESS)
     db.add(
         AuditEvent(

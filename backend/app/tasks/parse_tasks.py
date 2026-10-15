@@ -38,7 +38,22 @@ def dispatch_import_job(job_id: str):
             )
             is not None
         )
-        admitted = not manifest_job or (
+        # 显式审核恢复复用当前 manifest job，但不把已完成/failed 的 item 改回
+        # running（该状态参与整批串行调度）。原管线 guard 再锁 paper 校验当前性。
+        from app.services.imports.ai_review_recovery import recovery_pipeline_state
+
+        recovery = recovery_pipeline_state(job) if job is not None else None
+        recovery_admitted = bool(
+            manifest_job and recovery is not None
+            and job.status in (ImportJobStatus.queued, ImportJobStatus.running)
+            and session.scalar(select(ImportBatchItem.id).where(
+                ImportBatchItem.batch_id == job.batch_id,
+                ImportBatchItem.job_id == job.id,
+                ImportBatchItem.paper_id == job.paper_id,
+                ImportBatchItem.status.in_((ImportBatchItemStatus.failed, ImportBatchItemStatus.awaiting_review)),
+            )) is not None
+        )
+        admitted = recovery_admitted or not manifest_job or (
             job.status in (ImportJobStatus.queued, ImportJobStatus.running)
             and session.scalar(
                 select(ImportBatchItem.id).where(

@@ -192,6 +192,23 @@ def sync_item_from_job(session, job: ImportJob) -> tuple[uuid.UUID | None, bool]
     )
     if batch is None:
         return None, False
+    recovery = (job.stage_states or {}).get("ai_review_recovery")
+    if isinstance(recovery, dict) and recovery.get("operation_id"):
+        # 重审不占用整批 running 名额，也不自动恢复整批；只同步本 marker
+        # 所属的当前 item。继续沿用 batch→item 锁序，不在此额外领取 job 锁。
+        item = session.scalar(select(ImportBatchItem).where(
+            ImportBatchItem.batch_id == job.batch_id,
+            ImportBatchItem.job_id == job.id,
+            ImportBatchItem.paper_id == job.paper_id,
+        ).with_for_update())
+        if item is not None and str(item.id) == recovery.get("manifest_item_id"):
+            if job.status == ImportJobStatus.succeeded and item.status == ItemStatus.failed:
+                item.status = ItemStatus.awaiting_review
+                item.error_code, item.error_detail = None, None
+            elif job.status == ImportJobStatus.failed and item.status in {ItemStatus.failed, ItemStatus.awaiting_review}:
+                item.status = ItemStatus.failed
+                item.error_code, item.error_detail = job.error_code, job.error_detail
+            return batch.id, False
     item = session.scalar(
         select(ImportBatchItem)
         .where(
