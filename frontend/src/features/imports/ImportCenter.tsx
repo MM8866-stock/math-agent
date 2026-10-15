@@ -979,7 +979,7 @@ function confirmAction(action: ImportAction, jobId: string): SingleConfirmation 
     retry: {
       action,
       title: '重试失败阶段？',
-      description: '系统将从失败阶段继续处理，并保留已有有效产物。',
+      description: '系统将从失败阶段继续处理，并保留已有有效产物。若失败发生在 PDF 逐题主识别，将清零失败题本轮已用调用次数，沿用原任务模型、超时和每题调用上限；保留已确认裁剪、成功题结果和历史调用记录，不重置 AI 审核预算。重试可能产生模型调用费用。',
       confirmLabel: '确认重试',
     },
     'retry-ai-review': {
