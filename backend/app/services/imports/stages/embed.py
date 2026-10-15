@@ -45,6 +45,7 @@ from app.services.questions.embeddings import (
     upsert_candidate_embeddings,
 )
 from app.services.questions.source_review import is_active_candidate, manual_content_missing
+from app.services.settings.binding_references import lock_import_job_scope
 from app.services.settings.model_providers import get_model_http_gateway
 
 ATTEMPT_LEASE_SECONDS = 300
@@ -173,7 +174,7 @@ def _region_review_reopened(job: ImportJob) -> bool:
 
 
 def _claim(db: Session, job_id: uuid.UUID) -> _Attempt | list[QuestionCandidate]:
-    job = _locked_job(db, job_id)
+    job = _locked_embedding_job(db, job_id)
     if job is None:
         db.rollback()
         raise _error("IMPORT_JOB_NOT_FOUND", "导入任务不存在", retryable=False)
@@ -287,7 +288,7 @@ def _publish(
     # 候选并逐题比对请求发出时记录的内容摘要。审核允许在请求飞行期间改题干，
     # 摘要不一致就说明这批向量属于旧正文，不能落库，也不能把候选标成 succeeded。
     db.rollback()
-    job = _locked_job(db, attempt.job_id)
+    job = _locked_embedding_job(db, attempt.job_id)
     _assert_current(job, attempt)
     assert_recovery_current_sync(db, job)
     candidates = _assert_candidates_match_attempt(
@@ -599,6 +600,25 @@ def _audit(
 def _embedding_version(state: dict) -> str | None:
     snapshot = state.get("binding_snapshot")
     return snapshot.get("embedding_version") if isinstance(snapshot, dict) else None
+
+
+def _locked_embedding_job(db: Session, job_id: uuid.UUID) -> ImportJob | None:
+    """恢复短事务先锁冻结配置，再锁 job；调用方不得携带上一阶段的行锁。"""
+    # run_ai_review 正常返回前已经提交，_publish 也先回滚：这里尚未持 job/paper。
+    # 只读列探测不刷新或替换 stage_inputs，普通向量流程仍按原路径领取。
+    with db.no_autoflush:
+        scope = db.execute(select(ImportJob.stage_states, ImportJob.current_stage).where(
+            ImportJob.id == job_id,
+        )).one_or_none()
+    if scope is not None and recovery_pipeline_state(scope) is not None:
+        return lock_import_job_scope(db, job_id)
+    job = _locked_job(db, job_id)
+    if job is not None and recovery_pipeline_state(job) is not None:
+        # 无 marker 的探测与 job 行锁之间可能刚提交显式重审。不能持 job 再
+        # 补配置锁；先释放，再沿 purpose→binding→job→paper→candidate 重领。
+        db.rollback()
+        return lock_import_job_scope(db, job_id)
+    return job
 
 
 def _locked_job(db: Session, job_id: uuid.UUID) -> ImportJob | None:
