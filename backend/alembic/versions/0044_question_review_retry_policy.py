@@ -7,7 +7,7 @@ from alembic import op
 import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql
 
-revision = "0044_question_review_retry_policy"
+revision = "0044_question_review_retry"
 down_revision = "0043_question_review_policy"
 branch_labels = None
 depends_on = None
