@@ -1,6 +1,8 @@
 """ImportJob 取消与重试控制。"""
 
 from datetime import datetime, timezone
+import re
+import uuid
 
 from sqlalchemy import select
 
@@ -9,10 +11,12 @@ from app.models import (
     ImportBatchItem,
     ImportBatch,
     ImportJob,
+    ImportJobStage,
     ImportJobStatus,
     ImportJobType,
 )
-from app.services.imports.recognition import locating_pending_error
+from app.services.imports.recognition import PIPELINE_MINERU_REGION, locating_pending_error
+from app.services.imports.recognition_review import review_required
 from app.utils.errors import BusinessError, ErrorCode
 
 
@@ -40,7 +44,8 @@ async def cancel_job(db, *, job_id, identity):
 
 async def retry_job(db, *, job_id, identity):
     """只重试失败任务，并重新排队。分流已成功时不再重跑候选发布。"""
-    job = await db.scalar(select(ImportJob).where(ImportJob.id == job_id).with_for_update())
+    job = await db.scalar(select(ImportJob).where(ImportJob.id == job_id).with_for_update()
+                          .execution_options(populate_existing=True))
     if job is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Import job not found")
     if job.status is not ImportJobStatus.failed:
@@ -64,8 +69,9 @@ async def retry_job(db, *, job_id, identity):
     retired = locating_pending_error(job.stage_inputs, job.current_stage.value if job.current_stage else None)
     if retired:
         raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, retired)
-    # Ordinary retry keeps all recorded values, stage progress and remaining budgets.
-    # A configuration change requires explicit reprocessing; never refresh here.
+    # 只有显式重试主识别失败阶段才开启新一轮逐题预算；配置与累计调用保持不变。
+    # 其他阶段（包括 AI 审核恢复）仍保留原 operation 的剩余预算。
+    budget_reset = _reset_failed_extract_budget(job)
     job.status = ImportJobStatus.queued
     job.cancel_requested = False
     job.retry_count += 1
@@ -73,9 +79,57 @@ async def retry_job(db, *, job_id, identity):
     job.celery_task_id = None
     job.error_code = None
     job.error_detail = None
-    db.add(AuditEvent(entity_type="import_job", entity_id=job.id, action="import.retry_requested", actor_user_id=identity.user_id, actor_role=identity.role.value, import_job_id=job.id, paper_id=job.paper_id))
+    db.add(AuditEvent(entity_type="import_job", entity_id=job.id, action="import.retry_requested", actor_user_id=identity.user_id, actor_role=identity.role.value, import_job_id=job.id, paper_id=job.paper_id, evidence=budget_reset))
     await db.commit()
     return job
+
+
+def _reset_failed_extract_budget(job) -> dict | None:
+    """仅供已持行锁且通过全部重试准入的用户操作调用；不参与 worker 恢复。"""
+    inputs, states = job.stage_inputs, job.stage_states
+    if (job.current_stage is not ImportJobStage.extracting_questions
+            or not isinstance(inputs, dict) or inputs.get("pipeline_version") != PIPELINE_MINERU_REGION
+            or "reuse_policy" in inputs or "reuse_extraction_version" in inputs
+            or review_required(inputs) or not isinstance(states, dict)):
+        return None
+    state = states.get("extracting_questions")
+    if not isinstance(state, dict) or state.get("status") != "failed":
+        return None
+    questions = state.get("questions")
+    if not isinstance(questions, dict):
+        return None
+    updated_questions = dict(questions)
+    resets = []
+    for key, question in questions.items():
+        if (not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", key)
+                or not isinstance(question, dict) or question.get("status") != "failed"):
+            continue
+        used = question.get("attempt_count")
+        # bool、负数和异常计数都不修复；0 本就有完整预算，无需记一次清零。
+        if type(used) is not int or used <= 0:
+            continue
+        evidence = {"question_key": key, "previous_attempt_count": used, "attempt_count": 0}
+        for field in ("input_fingerprint", "bundle_hash"):
+            value = question.get(field)
+            # 只复制摘要白名单，不把错误消息、原始输出或任意字符串带入审计。
+            evidence[field] = value if isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) else None
+        revision = question.get("region_revision")
+        if type(revision) is int and revision >= 0:
+            evidence["region_revision"] = revision
+        resets.append(evidence)
+        updated_questions[key] = {**question, "attempt_count": 0}
+    if not resets:
+        return None
+    # 不删除 token：显式换代使迟到响应失效；下次 claim 会再生成本轮执行 token。
+    job.stage_states = {**states, "extracting_questions": {
+        **state, "questions": updated_questions, "attempt_token": str(uuid.uuid4()),
+        "attempt_owner": None, "attempt_expires_at": None,
+    }}
+    # 历史放 append-only 审计，不放会被 reserve/fail 覆盖的逐题 namespace。
+    return {"extract_budget_reset": {
+        "stage": "extracting_questions", "pipeline_version": PIPELINE_MINERU_REGION,
+        "retry_count": job.retry_count + 1, "questions": resets,
+    }}
 
 
 async def _assert_control_permission(db, job, identity):
