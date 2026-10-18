@@ -554,6 +554,7 @@ def test_prompt_requires_latex_and_strict_json_self_check():
     # 两个独立自检必须都在。
     assert "数学表达与序列化自检" in SYSTEM_PROMPT
     assert "严格 JSON 转义" in SYSTEM_PROMPT
-    assert "不允许依赖接收端宽松解析" in SYSTEM_PROMPT
-    assert "自动补反斜杠" in SYSTEM_PROMPT
+    # 精简提示词后保留同义约束：不得依赖接收端宽松解析或代为修复 JSON。
+    assert "不依赖宽松解析" in SYSTEM_PROMPT
+    assert "修复JSON" in SYSTEM_PROMPT
     assert AI_REVIEW_PROMPT_VERSION == "question-ai-review-v1"

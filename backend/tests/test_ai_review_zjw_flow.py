@@ -529,6 +529,18 @@ def test_candidate_and_question_provenance_are_read_only_projections(db, monkeyp
         question_content_provenance,
     )
 
+    # 该用例验证的是本次简化之前已保存的 v1 记录（无 result 字段）仍可读取；
+    # 新 wire 已强制 compact，故此处显式去掉送审 marker 以复现旧缓存场景。
+    from app.services.imports import ai_review as review_module
+
+    original_prepare = review_module.prepare_request
+
+    def legacy_prepare(db_session, job_row, candidate_row, *, binding):
+        request = original_prepare(db_session, job_row, candidate_row, binding=binding)
+        request.pop("response_schema", None)
+        return request
+
+    monkeypatch.setattr(review_module, "prepare_request", legacy_prepare)
     job, _paper, candidates = _extract_zjw(db, monkeypatch)
     _seed_review_binding(db, job)
     run_ai_review(
@@ -578,6 +590,18 @@ def test_question_provenance_survives_publication_and_api(db, monkeypatch):
 
     from app.services.questions.queries import serialize_question
 
+    # 该用例验证的是本次简化之前已保存的 v1 记录（无 result 字段）仍可读取；
+    # 新 wire 已强制 compact，故此处显式去掉送审 marker 以复现旧缓存场景。
+    from app.services.imports import ai_review as review_module
+
+    original_prepare = review_module.prepare_request
+
+    def legacy_prepare(db_session, job_row, candidate_row, *, binding):
+        request = original_prepare(db_session, job_row, candidate_row, binding=binding)
+        request.pop("response_schema", None)
+        return request
+
+    monkeypatch.setattr(review_module, "prepare_request", legacy_prepare)
     job, _paper, candidates = _extract_zjw(db, monkeypatch)
     _seed_review_binding(db, job)
     run_ai_review(
@@ -611,6 +635,18 @@ def test_question_provenance_survives_publication_and_api(db, monkeypatch):
 def test_human_edit_replaces_only_edited_field_provenance(db, monkeypatch):
     """人工只改一个字段时，只有该字段变 human，另一字段仍保持 AI 来源。"""
 
+    # 该用例验证的是本次简化之前已保存的 v1 记录（无 result 字段）仍可读取；
+    # 新 wire 已强制 compact，故此处显式去掉送审 marker 以复现旧缓存场景。
+    from app.services.imports import ai_review as review_module
+
+    original_prepare = review_module.prepare_request
+
+    def legacy_prepare(db_session, job_row, candidate_row, *, binding):
+        request = original_prepare(db_session, job_row, candidate_row, binding=binding)
+        request.pop("response_schema", None)
+        return request
+
+    monkeypatch.setattr(review_module, "prepare_request", legacy_prepare)
     job, _paper, candidates = _extract_zjw(db, monkeypatch)
     _seed_review_binding(db, job)
     run_ai_review(
@@ -640,6 +676,18 @@ def test_human_edit_replaces_only_edited_field_provenance(db, monkeypatch):
 def test_human_clearing_field_removes_provenance(db, monkeypatch):
     """人工清空字段时移除对应来源，不留过期 AI 标记。"""
 
+    # 该用例验证的是本次简化之前已保存的 v1 记录（无 result 字段）仍可读取；
+    # 新 wire 已强制 compact，故此处显式去掉送审 marker 以复现旧缓存场景。
+    from app.services.imports import ai_review as review_module
+
+    original_prepare = review_module.prepare_request
+
+    def legacy_prepare(db_session, job_row, candidate_row, *, binding):
+        request = original_prepare(db_session, job_row, candidate_row, binding=binding)
+        request.pop("response_schema", None)
+        return request
+
+    monkeypatch.setattr(review_module, "prepare_request", legacy_prepare)
     job, _paper, candidates = _extract_zjw(db, monkeypatch)
     _seed_review_binding(db, job)
     run_ai_review(
