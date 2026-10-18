@@ -397,6 +397,66 @@ export interface AiReviewCheckDto {
   image_ids?: string[]
 }
 
+export type AiReviewFieldName = 'stem_text' | 'options_json' | 'answer_text' | 'solution_text' | 'figures'
+export type AiReviewFieldState = 'ok' | 'missing' | 'misplaced' | 'incorrect' | 'uncertain' | 'not_applicable'
+export type AiReviewSourceContentState = 'present' | 'absent' | 'uncertain'
+
+export interface AiReviewEvidenceDto {
+  image_ids: string[]
+  observation: string
+}
+
+/** 原文转录/归位建议；文本字段与结构化字段的值类型分别限定，不表示已应用。 */
+export type AiReviewCorrectionDto = {
+  source: 'original'
+  reason: string
+  evidence: AiReviewEvidenceDto
+} & (
+  | { field: 'stem_text' | 'answer_text' | 'solution_text'; value: string }
+  | { field: 'options_json' | 'figures'; value: JsonObject }
+)
+
+export interface AiReviewSourceConflictDto {
+  field: 'bundle.answer_state' | 'bundle.solution_state'
+  declared: 'selected' | 'source_absent' | 'not_selected' | 'unknown'
+  observed: AiReviewSourceContentState
+  evidence: AiReviewEvidenceDto
+}
+
+export interface AiReviewIssueDto {
+  code: string
+  field: string
+  certainty: 'confirmed' | 'uncertain'
+  message: string
+  evidence: AiReviewEvidenceDto
+}
+
+export interface AiReviewGeneratedContentDto {
+  text: string
+  source: 'ai_generated'
+  reason: string
+}
+
+/** compact v2 经后端严格校验并白名单公开的七组结果，无独立整体状态。 */
+export interface AiReviewResultDto {
+  content_checks: {
+    source_completeness: 'complete' | 'incomplete' | 'uncertain'
+    transcription: 'consistent' | 'needs_correction' | 'uncertain'
+    figure_correspondence: 'matched' | 'mismatched' | 'not_applicable' | 'uncertain'
+    answer_correctness: 'correct' | 'incorrect' | 'uncertain' | 'not_checked'
+    solution_consistency: 'consistent' | 'inconsistent' | 'uncertain' | 'not_checked'
+  }
+  source_content: { answer: AiReviewSourceContentState; solution: AiReviewSourceContentState }
+  field_checks: Record<AiReviewFieldName, AiReviewFieldState>
+  corrections: AiReviewCorrectionDto[]
+  source_conflicts: AiReviewSourceConflictDto[]
+  issues: AiReviewIssueDto[]
+  generated_content: {
+    answer_text: AiReviewGeneratedContentDto | null
+    solution_text: AiReviewGeneratedContentDto | null
+  }
+}
+
 /** 只读 AI 审核摘要，不包含原始模型响应、提示词或凭证。 */
 export interface AiReviewDto {
   schema?: string
@@ -409,6 +469,8 @@ export interface AiReviewDto {
   candidate_version?: number
   result_version?: number
   issues?: { code?: string; message?: string }[]
+  /** 仅 compact v2 提供；缺省或 null 时仍读取历史 checks/issues。 */
+  result?: AiReviewResultDto | null
   model?: {
     binding_id?: string | number
     config_version?: string | number
