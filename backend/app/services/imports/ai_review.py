@@ -262,6 +262,7 @@ def current_ai_review_passed(candidate, job) -> bool:
             *_blockers(candidate), *(_problem_code(item) for item in request["bundle"].get("problems") or []),
         ])
         if (decision.status != "passed" or record.get("checks") != decision.checks or record.get("issues")
+                or (decision.result is not None and record.get("result") != decision.result)
                 or candidate_content_hash(**{**original, **decision.additions}) != content_hash_of(candidate)):
             return False
         provenance = candidate_content_provenance(candidate)
@@ -777,6 +778,8 @@ def _save(db, run: _Run, claim: _Claim, request: dict | None, decision: Decision
         "_bundle": deepcopy(request["bundle"]) if request else None,
         "_image_manifest": image_manifest(request) if request else [],
     }
+    if decision.result is not None:
+        record["result"] = deepcopy(decision.result)
     if _recovery_target(run, claim.candidate_id):
         record["_recovery_operation_id"] = run.recovery_operation_id
         record["_effective_request_parameters"] = deepcopy(run.recovery_parameters)

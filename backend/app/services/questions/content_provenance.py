@@ -148,4 +148,10 @@ def serialize_ai_review(value: object) -> dict | None:
             elif type(check) in (str, int, bool):
                 public_checks[key] = check
         result["checks"] = public_checks
+    if value.get("result") is not None:
+        from app.services.imports.ai_review_compact import serialize_compact_result
+
+        compact = serialize_compact_result(value["result"])
+        if compact is not None:
+            result["result"] = compact
     return result
