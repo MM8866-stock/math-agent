@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 from sqlalchemy import select
 
 from app.models import AuditEvent, ImportJobStage, ImportJobStatus, Paper, PaperQuestion, QuestionCandidate
+from app.services.imports.ai_review_config import ai_review_enabled
 from app.services.imports.layout_config import CROP_PROFILE
 from app.services.imports.layout_evidence import recompute_effective_regions
 from app.services.imports.reuse_versions import BLOCK_FIELDS_VERSION, block_fields_enabled
@@ -267,7 +268,9 @@ def confirm_regions(
     reasons = _reasons(accepted_warning_reasons)
     required = _required_tokens(manifest, diagnostics, regions.get("revision"), current_hash)
     if confirmation_mode == "system" and required:
-        raise BusinessError(ErrorCode.VALIDATION_ERROR, "裁剪有待确认警告，已转人工审核")
+        if not ai_review_enabled(job.stage_inputs):
+            raise BusinessError(ErrorCode.VALIDATION_ERROR, "裁剪有待确认警告，已转人工审核")
+        reasons = {token: "自动策略默认接受" for token in required}
     if confirmation_mode != "system" and not set(required).issubset(set(accepted)):
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "裁剪警告尚未接受")
     if not block_fields_enabled(job.stage_inputs):
