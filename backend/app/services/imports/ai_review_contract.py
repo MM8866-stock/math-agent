@@ -4,7 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 from copy import deepcopy
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field as dataclass_field
 from typing import TYPE_CHECKING, Annotated, Literal
 
 if TYPE_CHECKING:
@@ -99,7 +99,7 @@ class Decision:
     additions: dict[str, str]
     response: dict | None = None
     result: dict | None = None
-    corrections: dict[str, object] = field(default_factory=dict)
+    corrections: dict[str, object] = dataclass_field(default_factory=dict)
 
 
 def canonical_hash(value: object) -> str:
