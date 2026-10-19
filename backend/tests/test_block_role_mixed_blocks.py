@@ -71,14 +71,19 @@ def test_math_and_table_option_like_letters_remain_in_the_stem():
 
 
 def test_teacher_annotations_do_not_leak_into_answer_after_explicit_boundary():
+    """教师备注独立成 notes_text：不进答案、也不混进解析正文。"""
+
     text = "【备注】量词说明。\n【答案】（1）假命题；（2）真命题。\n【标注】【知识点】命题的真假判断"
     result = assemble_fields(bundle("p1", "p2"), content([
         block("p1", "b1", "question_start", "13. 判断命题"),
         block("p2", "b2", "solution", text, part_role="solution"),
     ]))
     assert result["answer"] == "（1）假命题；（2）真命题。"
-    assert "【备注】量词说明。" in result["solution"]
-    assert "【标注】【知识点】命题的真假判断" in result["solution"]
+    assert result["solution"] == ""
+    assert result["notes_text"] == "【备注】量词说明。\n\n【标注】【知识点】命题的真假判断"
+    assert "【备注】量词说明。" not in result["solution"]
+    assert result["assembly"]["notes_source_refs"] == ["p2"]
+    assert "notes_text" not in result["source_refs"]
     assert result["problems"] == []
 
 
