@@ -7,7 +7,7 @@ import json
 from copy import deepcopy
 
 from app.services.imports.ai_review_contract import SCHEMA, ReviewFailure, public_model
-from app.services.imports.ai_review_transcription import SYSTEM_PROMPT, TRANSCRIPTION_SCHEMA
+from app.services.imports.ai_review_transcription_v4 import SYSTEM_PROMPT, TRANSCRIPTION_V4_SCHEMA
 from app.services.imports.limits import MAX_ASSET_BYTES, MAX_QUESTION_IMAGE_BYTES
 from app.services.imports.recognition import PIPELINE_ZJW_QUESTION
 from app.services.questions.content_provenance import candidate_content_provenance
@@ -22,6 +22,9 @@ _PNG = b"\x89PNG\r\n\x1a\n"
 def content_snapshot(candidate) -> dict:
     result = {key: deepcopy(getattr(candidate, key, None)) for key in _FIELDS}
     result["question_type"] = getattr(result["question_type"], "value", result["question_type"])
+    # 空备注不改变旧快照形状及其摘要，非空原文备注纳入新审核。
+    if getattr(candidate, "notes_text", None):
+        result["notes_text"] = deepcopy(candidate.notes_text)
     return result
 
 
@@ -125,7 +128,7 @@ def prepare_request(db, job, candidate, *, binding: dict) -> dict:
         for figure in bundle.get("figure_assets") or []
     ]
     request = {
-        "schema": SCHEMA, "response_schema": TRANSCRIPTION_SCHEMA,
+        "schema": SCHEMA, "response_schema": TRANSCRIPTION_V4_SCHEMA,
         "job_id": str(job.id), "candidate_id": str(candidate.id),
         "question_key": evidence.get("question_key"), "bundle_hash": bundle["bundle_hash"],
         "input_content_hash": content_hash_of(candidate), "candidate": content_snapshot(candidate),

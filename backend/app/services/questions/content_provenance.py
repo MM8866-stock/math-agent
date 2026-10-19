@@ -1,4 +1,4 @@
-"""答案与解析的字段级来源及审核元数据公开投影。"""
+"""题目内容的字段级来源及审核元数据公开投影。"""
 
 from __future__ import annotations
 
@@ -11,7 +11,10 @@ if TYPE_CHECKING:
     from app.models import Question, QuestionCandidate
 
 
-_CONTENT_FIELDS = {"answer_text": "answer", "solution_text": "solution"}
+_CONTENT_FIELDS = {
+    "answer_text": "answer", "solution_text": "solution", "notes_text": "notes",
+    "stem_text": "stem", "options_json": "options", "formulas": "formulas",
+}
 _SOURCES = frozenset({"original", "ai_generated", "human"})
 _AI_PROVENANCE_FIELDS = ("model_name", "provider_id", "generated_at", "review_schema")
 _REVIEW_MODEL_FIELDS = (
@@ -37,12 +40,20 @@ def _clean_content_provenance(subject: object, provenance: object) -> dict:
     for field, key in _CONTENT_FIELDS.items():
         value = getattr(subject, field, None)
         entry = provenance.get(key)
-        if not isinstance(value, str) or not value or not isinstance(entry, dict):
+        structured = field in {"options_json", "formulas"}
+        if not value or not isinstance(entry, dict) or (not structured and not isinstance(value, str)):
             continue
         source = entry.get("source")
         if not isinstance(source, str) or source not in _SOURCES:
             continue
-        content_hash = field_content_hash(value)
+        if source == "ai_generated" and field not in {"answer_text", "solution_text"}:
+            continue
+        if structured:
+            from app.services.imports.ai_review_contract import canonical_hash
+
+            content_hash = canonical_hash(value)
+        else:
+            content_hash = field_content_hash(value)
         if entry.get("content_hash") != content_hash:
             # 不用当前内容重签旧来源，尤其不能把旧 AI 标记套到新文本上。
             continue
@@ -97,7 +108,13 @@ def mark_human_content_provenance(
         if value is None or value == "":
             provenance.pop(key, None)
         else:
-            provenance[key] = {"source": "human", "content_hash": field_content_hash(value)}
+            if field in {"options_json", "formulas"}:
+                from app.services.imports.ai_review_contract import canonical_hash
+
+                content_hash = canonical_hash(value)
+            else:
+                content_hash = field_content_hash(value)
+            provenance[key] = {"source": "human", "content_hash": content_hash}
     if candidate:
         original = getattr(subject, "split_evidence", None)
         evidence = deepcopy(original) if isinstance(original, dict) else {}
@@ -134,12 +151,14 @@ def serialize_ai_review(value: object) -> dict | None:
     checks = value.get("checks")
     if isinstance(checks, dict):
         from app.services.imports.ai_review_transcription import TRANSCRIPTION_CHECK_NAMES, TRANSCRIPTION_SCHEMA
+        from app.services.imports.ai_review_transcription_v4 import TRANSCRIPTION_V4_CHECK_NAMES, TRANSCRIPTION_V4_SCHEMA
 
         nested = value.get("result")
-        transcription = value.get("response_schema") == TRANSCRIPTION_SCHEMA or (
-            isinstance(nested, dict) and nested.get("schema_version") == TRANSCRIPTION_SCHEMA
-        )
-        check_names = TRANSCRIPTION_CHECK_NAMES if transcription else _REVIEW_CHECKS
+        wire = value.get("response_schema") or (nested.get("schema_version") if isinstance(nested, dict) else None)
+        if wire == TRANSCRIPTION_V4_SCHEMA:
+            check_names = TRANSCRIPTION_V4_CHECK_NAMES
+        else:
+            check_names = TRANSCRIPTION_CHECK_NAMES if wire == TRANSCRIPTION_SCHEMA else _REVIEW_CHECKS
         public_checks = {}
         for key in check_names:
             check = checks.get(key)
@@ -158,9 +177,12 @@ def serialize_ai_review(value: object) -> dict | None:
     if value.get("result") is not None:
         from app.services.imports.ai_review_compact import serialize_compact_result
         from app.services.imports.ai_review_transcription import TRANSCRIPTION_SCHEMA, serialize_transcription_result
+        from app.services.imports.ai_review_transcription_v4 import TRANSCRIPTION_V4_SCHEMA, serialize_transcription_v4_result
 
         nested = value["result"]
-        if isinstance(nested, dict) and nested.get("schema_version") == TRANSCRIPTION_SCHEMA:
+        if isinstance(nested, dict) and nested.get("schema_version") == TRANSCRIPTION_V4_SCHEMA:
+            public_result = serialize_transcription_v4_result(nested)
+        elif isinstance(nested, dict) and nested.get("schema_version") == TRANSCRIPTION_SCHEMA:
             public_result = serialize_transcription_result(nested)
         else:
             public_result = serialize_compact_result(nested)

@@ -20,11 +20,14 @@ from datetime import datetime, timedelta, timezone
 
 import httpx
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm.exc import StaleDataError
 
-from app.models import CandidateStatus, ImportJob, ImportJobStage, ImportJobStatus, ModelBinding, QuestionCandidate
+from app.models import (
+    CandidateStatus, ImportJob, ImportJobStage, ImportJobStatus, ModelBinding,
+    QuestionCandidate, QuestionEmbedding,
+)
 from app.services.imports.ai_review_config import REVIEW_PURPOSE, ai_review_enabled
 from app.services.imports.ai_review_contract import (
     SCHEMA, Decision, ReviewFailure, canonical_hash, evaluate_response,
@@ -34,6 +37,9 @@ from app.services.imports.ai_review_materials import (
     content_snapshot, image_manifest, prepare_request, recheck_materials, source_context,
 )
 from app.services.imports.ai_review_transcription import TRANSCRIPTION_SCHEMA
+from app.services.imports.ai_review_transcription_v4 import (
+    TRANSCRIPTION_V4_SCHEMA, correction_provenance, resolved_problem_codes,
+)
 from app.services.imports.recognition import PIPELINE_ZJW_QUESTION, load_frozen_model
 from app.services.imports.stages.prepare_pdf import ImportStageError, ImportStageSuperseded
 from app.services.imports.worker_leases import (
@@ -257,6 +263,7 @@ def current_ai_review_passed(candidate, job) -> bool:
             "input_content_hash": record["input_content_hash"], "candidate": original,
             "bundle": record["_bundle"], "images": record["_image_manifest"],
             "source_context": record["_source_context"], "content_provenance": record["_input_provenance"],
+            "model": record["model"],
         }
         if "response_schema" in record:
             request["response_schema"] = record["response_schema"]
@@ -265,11 +272,20 @@ def current_ai_review_passed(candidate, job) -> bool:
         ])
         if (decision.status != "passed" or record.get("checks") != decision.checks or record.get("issues")
                 or (decision.result is not None and record.get("result") != decision.result)
-                or candidate_content_hash(**{**original, **decision.additions}) != content_hash_of(candidate)):
+                or candidate_content_hash(**{**original, **decision.additions, **decision.corrections}) != content_hash_of(candidate)):
             return False
         provenance = candidate_content_provenance(candidate)
+        for field, value in decision.corrections.items():
+            key = _correction_provenance_key(field)
+            expected = correction_provenance(field, value)
+            if provenance.get(key) != expected:
+                return False
+            # 清空时也不能遗留伪造来源；公开投影会略去空字段，故额外核对原始记录。
+            if expected is None and key in _mapping(_mapping(candidate.split_evidence).get("content_provenance")):
+                return False
+        replaced = {_correction_provenance_key(name) for name in decision.corrections}
         for field, entry in _mapping(record["_input_provenance"]).items():
-            if entry.get("source") == "ai_generated" and provenance.get(field) != entry:
+            if field not in replaced and entry.get("source") == "ai_generated" and provenance.get(field) != entry:
                 return False
         for field, value in decision.additions.items():
             entry = provenance.get(field.removesuffix("_text")) or {}
@@ -701,12 +717,46 @@ def _original_provenance(candidate, original: dict) -> dict:
     # 失效来源也保留原声明供人工核对；不能丢失后在下一次审核中重签成 original。
     provenance = deepcopy(_mapping(_mapping(candidate.split_evidence).get("content_provenance")))
     provenance.update(candidate_content_provenance(candidate))
-    for field in ("answer", "solution"):
+    for field in ("answer", "solution", "notes"):
         value = original.get(f"{field}_text")
         prior = _mapping(_mapping(candidate.split_evidence).get("content_provenance")).get(field)
         if isinstance(value, str) and value and field not in provenance and prior is None:
             provenance[field] = {"source": "original", "content_hash": field_content_hash(value)}
     return provenance
+
+
+def _correction_provenance_key(field: str) -> str:
+    return "options" if field == "options_json" else field.removesuffix("_text")
+
+
+def _apply_transcription_corrections(db, candidate, evidence: dict, provenance: dict, decision: Decision) -> None:
+    """只在保存事务围栏内写入服务端已经裁决的完整替换；不创建生成/人工凭证。"""
+    for field, value in decision.corrections.items():
+        setattr(candidate, field, deepcopy(value))
+        key = _correction_provenance_key(field)
+        entry = correction_provenance(field, value)
+        if entry is None:
+            provenance.pop(key, None)
+        else:
+            provenance[key] = entry
+    final = content_snapshot(candidate)
+    removable = resolved_problem_codes(decision.result or {}, final, decision.corrections)
+    previous = evidence.get("problems") or []
+    if isinstance(previous, list):
+        evidence["problems"] = [item for item in previous if _problem_code(item) not in removable]
+        # approval_blockers 还会读取 evidence 中的 missing_stem，必须给它修后的证据。
+        candidate.split_evidence = evidence
+        if candidate.hard_gate_failed and previous and all(_problem_code(item) in removable for item in previous):
+            candidate.hard_gate_failed = bool(approval_blockers(candidate))
+    if set(decision.corrections) & {"stem_text", "options_json", "formulas"}:
+        from app.services.questions.fingerprint import question_fingerprint
+
+        # question_fingerprint 内部走统一的确定性规范化；备注不影响向量/同题身份。
+        candidate.content_fingerprint = question_fingerprint(final)
+        candidate.embedding_status = "stale"
+        # 不提前 flush 修正字段：审核记录与内容必须共享一次 ORM version 增版。
+        with db.no_autoflush:
+            db.execute(delete(QuestionEmbedding).where(QuestionEmbedding.candidate_id == candidate.id))
 
 
 def _save(db, run: _Run, claim: _Claim, request: dict | None, decision: Decision, attempts: list[dict]) -> None:
@@ -720,9 +770,19 @@ def _save(db, run: _Run, claim: _Claim, request: dict | None, decision: Decision
         _set_state(job, state)
         db.commit()
         return
-    if decision.status == "passed":
+    entry = state["questions"][str(claim.candidate_id)]
+    if entry.get("attempt_token") != run.token or entry.get("input_fingerprint") != claim.input_fingerprint:
+        raise _superseded()
+    # 新执行绝不把生成 additions 当成原文修正，也不应用历史 wire 的建议。
+    if decision.additions:
+        decision = failure_decision(ReviewFailure("ai_review_generation_forbidden", "图文审核不能自动生成答案或解析，请人工核对"))
+    is_v4 = bool(request is not None and request.get("response_schema") == TRANSCRIPTION_V4_SCHEMA
+                 and _mapping(decision.result).get("schema_version") == TRANSCRIPTION_V4_SCHEMA)
+    if decision.corrections and not is_v4:
+        decision = failure_decision(ReviewFailure("ai_review_invalid_response", "旧版审核建议不能自动应用，请人工核对"))
+    if decision.status == "passed" or decision.corrections:
         try:
-            # 最后一道真实材料校验；ZJW 的 bundle loader 仅核元数据，必须再读真图。
+            # 最后一道真实材料校验；确定修正即便仍需人工也必须再读全部真图。
             if request is None:
                 raise ReviewFailure("ai_review_source_invalid", "审核来源请求缺失")
             recheck_materials(db, job, candidate, request)
@@ -732,9 +792,8 @@ def _save(db, run: _Run, claim: _Claim, request: dict | None, decision: Decision
     old_record = deepcopy(_mapping(evidence.get(_NAMESPACE)))
     provenance = _original_provenance(candidate, claim.original)
     stamp = _now().isoformat()
-    # 新执行只记录图文裁决，绝不补写内容；v1/v2 additions 仅供旧缓存验证重放。
-    if decision.additions:
-        decision = failure_decision(ReviewFailure("ai_review_generation_forbidden", "图文审核不能自动生成答案或解析，请人工核对"))
+    if is_v4 and decision.status in {"passed", "needs_review"}:
+        _apply_transcription_corrections(db, candidate, evidence, provenance, decision)
     if (decision.status == "passed" and request is not None
             and request.get("response_schema") == TRANSCRIPTION_SCHEMA
             and _mapping(decision.result).get("schema_version") == TRANSCRIPTION_SCHEMA):
