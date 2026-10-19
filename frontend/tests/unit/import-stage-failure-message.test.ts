@@ -102,6 +102,21 @@ describe('定位失败原因', () => {
     expect(message).not.toContain('上游正文')
   })
 
+  it('错误对象缺 code 时按任务 error_code 识别旧尝试上限记录', () => {
+    const message = stageFailureMessage(job({
+      error_code: 'REGION_LAYOUT_BUDGET',
+      stage_states: {
+        locating_questions: {
+          status: 'failed',
+          error: { message: '定位已达尝试次数上限，请显式重新处理' },
+          route_history: [{ route: 'mineru_block_labels', status: 'failed', reason: 'TimeoutError: 定位请求未完成' }],
+        },
+      },
+    }))
+    expect(message).toContain('超时')
+    expect(message).not.toMatch(/尝试次数上限|HTTP \d{3}/)
+  })
+
   it('投影展示不改写传入的任务快照', () => {
     const input = legacyBudgetJob('ProviderHttpStatusError: 定位请求未完成')
     const before = JSON.stringify(input)
