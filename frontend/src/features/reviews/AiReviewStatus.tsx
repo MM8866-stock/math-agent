@@ -185,6 +185,73 @@ function StructuredReviewResult({ result, passed, hasOtherIssues }: { result: Re
   </div>
 }
 
+interface ReviewHighlight {
+  field: string
+  message: string
+  uncertain?: boolean
+}
+
+/** 只提取已保存的具体问题，不改写模型结论，也不把关联检查当成新问题。 */
+function reviewHighlights(result: Record<string, unknown> | null, issues: { code: string; message: string }[], concerns: { label: string; status: string; evidence: string }[]): ReviewHighlight[] {
+  const highlights: ReviewHighlight[] = []
+  const coveredFields = new Set<string>()
+  const add = (item: ReviewHighlight) => {
+    if (!highlights.some((existing) => existing.field === item.field && existing.message === item.message)) highlights.push(item)
+  }
+  const label = (value: unknown) => {
+    const field = text(value)
+    if (Object.prototype.hasOwnProperty.call(FIELD_LABELS, field)) return FIELD_LABELS[field as AiReviewFieldName].replace('字段', '')
+    if (Object.prototype.hasOwnProperty.call(CHECK_LABELS, field)) return CHECK_LABELS[field as AiReviewCheckName]
+    return '识别内容'
+  }
+
+  if (result) {
+    for (const issue of records(result.issues)) {
+      const message = text(issue.message)
+      if (!message) continue
+      coveredFields.add(text(issue.field))
+      add({ field: label(issue.field), message, uncertain: issue.certainty !== 'confirmed' })
+    }
+    for (const correction of records(result.corrections)) {
+      const field = text(correction.field)
+      if (coveredFields.has(field)) continue
+      const message = text(correction.reason) || '请对照原图核对修正建议。'
+      add({ field: label(field), message })
+      coveredFields.add(field)
+    }
+    const fields = record(result.field_checks)
+    const source = record(result.source_content)
+    for (const field of Object.keys(FIELD_LABELS) as AiReviewFieldName[]) {
+      const state = text(fields?.[field])
+      const absentOriginal = result.schema_version === TRANSCRIPTION_SCHEMA
+        && ((field === 'answer_text' && source?.answer === 'absent') || (field === 'solution_text' && source?.solution === 'absent'))
+      if (coveredFields.has(field) || !state || state === 'ok' || state === 'not_applicable' || (state === 'missing' && absentOriginal)) continue
+      add({ field: label(field), message: FIELD_STATES[state as AiReviewFieldState] || '请对照原图核对。', uncertain: state === 'uncertain' })
+      coveredFields.add(field)
+    }
+    const content = record(result.content_checks)
+    if (content?.source_completeness === 'incomplete' || content?.source_completeness === 'uncertain') {
+      if (!coveredFields.has('source_completeness')) add({ field: '来源材料', message: content.source_completeness === 'incomplete' ? '不完整，请核对裁图。' : '完整性待确认。' })
+    }
+    if (content?.figure_correspondence === 'mismatched' || content?.figure_correspondence === 'uncertain') {
+      if (!coveredFields.has('figures') && !coveredFields.has('figure_correspondence')) add({ field: '配图', message: content.figure_correspondence === 'mismatched' ? '与题目不对应。' : '对应关系待确认。' })
+    }
+    if (!highlights.length && (content?.transcription === 'needs_correction' || content?.transcription === 'uncertain')) {
+      add({ field: '识别内容', message: content.transcription === 'needs_correction' ? '与原图有差异，请核对。' : '与原图是否一致尚待确认。' })
+    }
+  }
+
+  const projectionCodes = new Set([...Object.keys(CHECK_LABELS).map((name) => `ai_review_${name}`), 'ai_review_correction_pending'])
+  for (const issue of issues) {
+    if (result && highlights.length && projectionCodes.has(issue.code)) continue
+    add({ field: '', message: issue.message })
+  }
+  if (!highlights.length) {
+    for (const concern of concerns) add({ field: concern.label, message: concern.evidence || concern.status })
+  }
+  return highlights
+}
+
 function statusLabel(status: unknown): string {
   switch (status) {
     case 'passed': return 'AI审核通过'
@@ -230,6 +297,29 @@ export function AiReviewStatus({ review }: AiReviewStatusProps) {
   const reviewedAt = text(data.reviewed_at)
   const metadata = [modelName ? `模型：${modelName}` : '', reviewedAt ? `审核时间：${reviewedAt}` : ''].filter(Boolean).join(' · ')
   const passed = data.status === 'passed'
+
+  if (transcription) {
+    const highlights = reviewHighlights(result, issues, concerns)
+    const hasSuggestions = records(result.corrections).length > 0
+    return <section aria-label="AI审核" className={`mt-4 rounded-lg border p-3 text-sm ${passed ? 'border-emerald-200 bg-emerald-50 text-emerald-950' : 'border-amber-200 bg-amber-50 text-amber-950'}`}>
+      <h3 className="font-semibold">{passed ? 'AI审核通过' : data.status === 'needs_review' ? '发现识别差异，请核对' : statusLabel(data.status)}</h3>
+      {highlights.length ? <ul aria-label="需要核对的问题" className="mt-2 space-y-2">
+        {highlights.map((item, index) => <li key={`${item.field}:${index}`} className="break-words">
+          {item.field ? <span className="font-medium">{item.field}：{item.uncertain ? '待确认 · ' : ''}</span> : null}{item.message}
+        </li>)}
+      </ul> : !passed ? <p className="mt-2">未提供具体疑问，请对照原图核对。</p> : null}
+      {hasSuggestions ? <p className="mt-2 text-xs">修正建议尚未应用，请核对后编辑。</p> : null}
+      <details className="mt-2">
+        <summary className="cursor-pointer text-xs">审核详情</summary>
+        <p className="mt-2 text-xs">以下是已保存内容的图文一致性审核记录，不包含未保存修改。</p>
+        {metadata ? <p className="mt-1 break-words text-xs">{metadata}</p> : null}
+        <StructuredReviewResult result={result} passed={passed} hasOtherIssues={issues.length > 0} />
+        {issues.length ? <ul aria-label="其他审核疑问" className="mt-2 list-disc space-y-1 pl-5">
+          {issues.map((issue, index) => <li key={`${issue.code}:${index}`} className="break-words">{issue.message}{issue.code ? <span className="ml-2 font-mono text-xs">（{issue.code}）</span> : null}</li>)}
+        </ul> : null}
+      </details>
+    </section>
+  }
 
   return (
     <section aria-label="AI审核" className={`mt-4 rounded-lg border p-3 text-sm ${passed ? 'border-emerald-200 bg-emerald-50 text-emerald-950' : 'border-amber-200 bg-amber-50 text-amber-950'}`}>
