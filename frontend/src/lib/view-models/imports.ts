@@ -135,7 +135,34 @@ export function stageFailureMessage(job: ImportJobDto): string | null {
   const error = state?.error
   if (!error || typeof error !== 'object' || Array.isArray(error)) return null
   const message = (error as { message?: unknown }).message
-  return typeof message === 'string' && message.trim() ? message : null
+  if (typeof message !== 'string' || !message.trim()) return null
+  // 旧任务把上游失败覆盖成调用上限；仅投影已保存的安全分类，不改历史记录或猜测 HTTP 状态。
+  const code = (error as { code?: unknown }).code ?? job.error_code
+  if (job.status === 'failed' && job.stage === 'locating_questions'
+      && code === 'REGION_LAYOUT_BUDGET' && /预算|尝试次数上限/.test(message)) {
+    return legacyLocatingFailureMessage(state?.route_history)
+  }
+  return message
+}
+
+function legacyLocatingFailureMessage(history: unknown): string {
+  const lastFailure = Array.isArray(history) ? [...history].reverse().find((item: unknown) =>
+    item && typeof item === 'object' && !Array.isArray(item) && (item as { status?: unknown }).status === 'failed') : undefined
+  const reason = lastFailure && typeof lastFailure === 'object' ? (lastFailure as { reason?: unknown }).reason : null
+  const action = '已停止自动调用；请核查后重新处理。'
+  // 仅匹配历史版本固定模板，绝不回显任意网关错误正文、URL 或令牌。
+  if (typeof reason === 'string') {
+    if (/^(?:ProviderHttpStatusError|HTTPStatusError): 定位请求未完成$/.test(reason)) {
+      return '定位模型请求失败（旧记录未保存 HTTP 状态码）。请检查模型网关和模型服务状态，确认恢复后重新处理。'
+    }
+    if (/^(?:TimeoutError|TimeoutException|ReadTimeout|ConnectTimeout|WriteTimeout|PoolTimeout): 定位请求未完成$/.test(reason)) {
+      return `定位模型请求超时。请检查模型服务响应和网络连接；${action}`
+    }
+    if (/^(?:ConnectError|ReadError|WriteError|NetworkError|ProxyError|RemoteProtocolError): 定位请求未完成$/.test(reason)) {
+      return `定位模型连接失败。请检查模型网关和网络连接；${action}`
+    }
+  }
+  return `题目定位未完成，旧记录未保存可确认的具体原因。${action}`
 }
 
 /** 解析阶段状态里的 ISO 时间戳；缺失或非法返回 null。 */
