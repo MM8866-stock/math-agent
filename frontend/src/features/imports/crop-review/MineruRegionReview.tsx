@@ -12,6 +12,7 @@ import {
   confirmImportRegions, getImportRegions, isRegionDetailV2, reopenImportRegions, saveImportRegions,
   type RegionDetailDto, type RegionDetailV2Dto, type RegionManifestV2Dto, type RegionPartRole,
 } from '@/lib/api'
+import { isAiExceptionReview, RULE_ASSEMBLY_STRATEGY } from '@/lib/view-models/imports'
 import { BLOCK_FIELD_ASSEMBLY_VERSION } from '../MineruRegionChoice'
 import type { CropNotice } from './CropReviewWorkspace'
 import { RegionEvidencePanel } from './RegionEvidencePanel'
@@ -37,8 +38,11 @@ const HISTORY_LIMIT = 50
 export function MineruRegionReview({ initialDetail }: { initialDetail: RegionDetailV2Dto }) {
   const [detail, setDetail] = useState(initialDetail)
   const reuseFirst = detail.reuse_policy === 'whole-mineru-reuse-v1'
-  const blockFields = reuseFirst && detail.reuse_extraction_version === BLOCK_FIELD_ASSEMBLY_VERSION
-  const confirmationNotice = !reuseFirst
+  const ruleAssembly = isAiExceptionReview(detail) && detail.recognition_strategy === RULE_ASSEMBLY_STRATEGY
+  const blockFields = (reuseFirst || ruleAssembly) && detail.reuse_extraction_version === BLOCK_FIELD_ASSEMBLY_VERSION
+  const confirmationNotice = ruleAssembly
+    ? '已确认裁剪，按有效块角色与原文规则组装题目字段，再由 AI 仅核对与原图是否一致；正常自动通过，仅疑问转人工。不解题、不判断数学正确性、不生成答案或解析，原图没有时可留空。'
+    : !reuseFirst
     ? '已确认裁剪，进入视觉精识别；识别完成后进入题目人工审核。'
     : blockFields
       ? '已确认裁剪，按有效块角色与原文组装题目字段，不调用逐题字段 LLM；完成后进入最终题目审核。'
@@ -360,11 +364,12 @@ export function MineruRegionReview({ initialDetail }: { initialDetail: RegionDet
   return <main className="mx-auto max-w-[1680px] space-y-3 p-4 pb-28 sm:px-6">
     <header className="flex flex-wrap items-center gap-x-4 gap-y-1">
       <Link href="/imports" className="text-sm text-blue-700">← 导入中心</Link>
-      <h1 className="text-xl font-semibold">第一次裁剪审核</h1>
+      <h1 className="text-xl font-semibold">{ruleAssembly ? '裁剪校对（异常或重开）' : '第一次裁剪审核'}</h1>
       <span className="text-xs text-slate-500">{detail.questions.length} 道题 · {detail.page_count} 页 · 修订 v{detail.revision}{locked ? ' · 只读' : ''}</span>
       <button type="button" onClick={() => setAdvanced((value) => !value)} aria-expanded={advanced}
         className="ml-auto rounded border px-3 py-1 text-xs text-slate-600">{advanced ? '收起高级' : '高级'}</button>
     </header>
+    {ruleAssembly ? <p className="rounded-lg bg-blue-50 p-3 text-sm text-blue-900">MinerU 整卷提取 → 定位裁剪 → 规则字段组装 → AI 仅图文核对；正常裁剪默认通过，此处用于异常处理或重开校对。原图没有答案或解析时可正常留空，不生成内容、不判断数学正确性。</p> : null}
     {notice ? <p role={notice.kind === 'error' ? 'alert' : 'status'} className={`rounded-lg p-3 text-sm ${notice.kind === 'error' ? 'bg-red-50 text-red-700' : 'bg-emerald-50 text-emerald-800'}`}>{notice.text}</p> : null}
     {locked ? <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">该裁剪已确认或正在处理，不能直接修改。需要修改时请点底部“重开裁剪”。</p> : null}
 
@@ -463,7 +468,7 @@ export function MineruRegionReview({ initialDetail }: { initialDetail: RegionDet
             <button type="button" disabled={operation !== null || commonBlockers.length > 0} onClick={() => setDialog('bulk')}
               className="rounded border border-emerald-600 px-3 py-2 text-sm text-emerald-800 disabled:opacity-40">一键确认全部裁剪</button>
             <button type="button" disabled={operation !== null || blockers.length > 0} onClick={() => void confirm()}
-              className="rounded bg-slate-950 px-4 py-2 text-sm text-white disabled:opacity-40">{blockFields ? '确认裁剪并组装题目字段' : reuseFirst ? '确认裁剪并开始整卷结果复用' : '确认裁剪并开始视觉精识别'}</button>
+              className="rounded bg-slate-950 px-4 py-2 text-sm text-white disabled:opacity-40">{ruleAssembly ? '确认裁剪并规则组装、图文审核' : blockFields ? '确认裁剪并组装题目字段' : reuseFirst ? '确认裁剪并开始整卷结果复用' : '确认裁剪并开始视觉精识别'}</button>
           </>}
       </div>
     </footer>

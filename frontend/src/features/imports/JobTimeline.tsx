@@ -8,7 +8,7 @@
 import { useEffect, useState } from 'react'
 
 import type { ImportJobDto } from '@/lib/api'
-import { isAiExceptionReview, questionProgressLabel, stageDurationLabel } from '@/lib/view-models/imports'
+import { isAiExceptionReview, RULE_ASSEMBLY_STRATEGY, questionProgressLabel, stageDurationLabel } from '@/lib/view-models/imports'
 import { toStatusView } from '@/lib/view-models/status'
 
 
@@ -64,10 +64,11 @@ function stagesFor(job: ImportJobDto): ReadonlyArray<readonly [string, string]> 
     return pipelineStages.filter(([key]) => !['embedding', 'deduplicating', 'routing', 'question_review'].includes(key))
   }
   if (!isAiExceptionReview(job)) return pipelineStages
+  const ruleAssembly = job.recognition_strategy === RULE_ASSEMBLY_STRATEGY
   return pipelineStages.flatMap(([key, label]): Array<readonly [string, string]> => {
     if (key === 'extracting_questions') return [
-      [key, job.pipeline_version === 'zjw-question-llm-v1' ? '逐题获取与主视觉识别' : '主视觉模型逐题识别'],
-      ['ai_review', '独立 AI 审核'],
+      [key, ruleAssembly ? '规则字段组装' : job.pipeline_version === 'zjw-question-llm-v1' ? '逐题获取与主视觉识别' : '主视觉模型逐题识别'],
+      ['ai_review', ruleAssembly ? 'AI 图文一致性审核' : '独立 AI 审核'],
     ]
     if (key === 'awaiting_region_review') return [[key, '裁剪检查（正常默认通过）']]
     if (key === 'question_review') return [[key, '疑问处理／审核定稿']]

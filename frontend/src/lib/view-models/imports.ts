@@ -8,6 +8,7 @@ import { toStatusView, type StatusView } from './status'
 
 
 export const AI_RECOGNITION_STRATEGY = 'primary-with-ai-review-v1'
+export const RULE_ASSEMBLY_STRATEGY = 'rule-assembly-ai-review-v1'
 export const AI_REVIEW_POLICY = 'ai-exception-review-v1'
 
 /** 只使用明确的新策略快照，不能将历史手动或规则自动审核解释为 AI 审核。 */
@@ -18,7 +19,7 @@ export function isAiExceptionReview(value: {
   recognition_evaluation?: boolean
 }): boolean {
   return !value.recognition_evaluation
-    && value.recognition_strategy === AI_RECOGNITION_STRATEGY
+    && (value.recognition_strategy === AI_RECOGNITION_STRATEGY || value.recognition_strategy === RULE_ASSEMBLY_STRATEGY)
     && value.review_policy === AI_REVIEW_POLICY
     && value.review_mode === 'automatic'
 }
@@ -64,7 +65,9 @@ export function toImportView(dto: ImportJobDto): ImportView {
     status: importStatusView(dto),
     stageLabel: dto.recognition_evaluation && dto.stage === 'extracting_questions'
       ? '双路识别评估'
-      : (dto.stage && stageLabels[dto.stage]) || '尚未开始',
+      : dto.stage === 'extracting_questions' && isAiExceptionReview(dto) && dto.recognition_strategy === RULE_ASSEMBLY_STRATEGY
+        ? '规则字段组装'
+        : (dto.stage && stageLabels[dto.stage]) || '尚未开始',
     progressLabel: `${Math.round(dto.progress * 100)}%`,
     stageDetail: questionProgressLabel(dto),
     canCancel: dto.status === 'queued' || dto.status === 'running' || dto.status === 'awaiting_region_review',

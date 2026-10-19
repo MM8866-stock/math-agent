@@ -7,7 +7,7 @@ import { isAxiosError } from 'axios'
 import { getRecognitionOptions, getReprocessConfig, reprocessImport, type ImportJobDto, type RecognitionOptionsDto, type ReprocessConfigDto } from '@/lib/api'
 import { toErrorView } from '@/lib/view-models/errors'
 import { ExecutionConfigComparison } from './ExecutionConfig'
-import { AI_RECOGNITION_STRATEGY, AI_REVIEW_POLICY } from '@/lib/view-models/imports'
+import { AI_RECOGNITION_STRATEGY, RULE_ASSEMBLY_STRATEGY, AI_REVIEW_POLICY } from '@/lib/view-models/imports'
 import { MINERU_REGION_SELECTION, ZJW_QUESTION_SELECTION, MineruRegionChoice, layoutPipelineRetired, mineruRegionAvailable, zjwQuestionAvailable } from './MineruRegionChoice'
 
 type PreviewState = { key: string; data: ReprocessConfigDto | null; error: string | null }
@@ -42,11 +42,12 @@ export function ReprocessDialog({ jobId, mode, parentPipeline, parentSource, onC
   const preview = activePreview?.data
   const originalValue = (key: string) => preview?.original.values.find((item) => item.key === key)?.value
   const currentValue = (key: string) => preview?.current?.values.find((item) => item.key === key)?.value
-  const currentUsesAiReview = currentValue('recognition_strategy') === AI_RECOGNITION_STRATEGY
+  const currentStrategy = currentValue('recognition_strategy')
+  const currentUsesAiReview = (currentStrategy === AI_RECOGNITION_STRATEGY || currentStrategy === RULE_ASSEMBLY_STRATEGY)
     && currentValue('review_policy') === AI_REVIEW_POLICY
   // 即便 pipeline 名称相同，旧策略切到新策略也必须显式选新流程，不能声称仍沿用父流程。
   const currentChangesStrategy = !useNewFlow && configurationMode === 'current' && currentUsesAiReview
-    && (originalValue('recognition_strategy') !== AI_RECOGNITION_STRATEGY || originalValue('review_policy') !== AI_REVIEW_POLICY)
+    && (originalValue('recognition_strategy') !== currentStrategy || originalValue('review_policy') !== currentValue('review_policy'))
   const canInherit = preview?.can_inherit === true && !useNewFlow
   const selectedAvailable = configurationMode === 'inherit' ? canInherit : Boolean(preview?.current)
   const newFlowAvailable = parentSource === 'zjw' ? zjwQuestionAvailable(options?.zjw_question)
@@ -111,8 +112,8 @@ export function ReprocessDialog({ jobId, mode, parentPipeline, parentSource, onC
         {preview && !preview.current ? <p className="text-xs text-amber-800">当前配置不可用：{preview.current_error || '没有可用的当前配置预览。'}</p> : null}
         <p className="text-xs text-slate-500">包含模型及能力、流程预算、审核/去重、向量与 OCR 配置。新操作预算遵守任务上限；不恢复旧预算，不修改历史任务。普通重试仍保留原配置。</p>
       </fieldset>
-      {currentChangesStrategy ? <p role="alert" className="text-sm text-amber-800">当前配置会将原审核策略改为主识别＋AI 异常审核，即使流程版本号相同也不是沿用父流程。请在上方显式选择新流程，或改回沿用原配置；不会静默升级。</p> : null}
-      {awaitingFlow ? <p role="status" className="text-sm text-amber-800">父任务的旧定位流程已退役。请先在上方显式选择来源对应的「主识别＋AI 异常审核」，再读取并确认参数来源；未选择前不能提交。</p>
+      {currentChangesStrategy ? <p role="alert" className="text-sm text-amber-800">当前配置会将原策略改为{currentStrategy === RULE_ASSEMBLY_STRATEGY ? '规则字段组装＋AI 图文审核' : '逐题视觉识别＋AI 图文审核'}，即使流程版本号相同也不是沿用父流程。请在上方显式选择新流程，或改回沿用原配置；不会静默升级。</p> : null}
+      {awaitingFlow ? <p role="status" className="text-sm text-amber-800">父任务的旧定位流程已退役。请先在上方显式选择来源对应的新流程，再读取并确认参数来源；未选择前不能提交。</p>
         : !activePreview ? <p role="status" className="text-sm text-slate-500">正在读取重处理配置预览…</p> : null}
       {activePreview?.error ? <p role="alert" className="text-sm text-red-700">{activePreview.error}</p> : null}
       {optionsError ? <p role="alert" className="text-sm text-red-700">{optionsError}</p> : null}

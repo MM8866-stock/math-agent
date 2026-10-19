@@ -246,23 +246,23 @@ function NewImportDialogContent({
             <p className="text-xs leading-5 text-slate-600">按来源选择，不改变识别路径与审核策略。</p>
             <label className="flex items-start gap-2 rounded-lg border border-slate-200 p-2 text-sm">
               <input type="radio" name="source-edition" value="student" checked={sourceEdition === 'student'} disabled={submitting} onChange={() => setSourceEdition('student')} className="mt-0.5" />
-              <span><strong className="block text-slate-800">学生版无答案</strong><span className="text-xs text-slate-500">来源没有答案；审核模型可生成答案与解析，并标注为 AI 补全。</span></span>
+              <span><strong className="block text-slate-800">学生版无答案</strong><span className="text-xs text-slate-500">来源没有答案；原图无答案或解析时可正常留空，不自动生成。</span></span>
             </label>
             <label className="flex items-start gap-2 rounded-lg border border-slate-200 p-2 text-sm">
               <input type="radio" name="source-edition" value="annotated" checked={sourceEdition === 'annotated'} disabled={submitting} onChange={() => setSourceEdition('annotated')} className="mt-0.5" />
-              <span><strong className="block text-slate-800">解析版有答案（默认）</strong><span className="text-xs text-slate-500">来源已有却识别漏失时转人工；确认来源确实没有的答案或解析可由 AI 补全并标注。</span></span>
+              <span><strong className="block text-slate-800">解析版有答案（默认）</strong><span className="text-xs text-slate-500">仅转录原图已有的答案与解析；图文不一致或漏失时转人工，原图没有时可留空。</span></span>
             </label>
           </fieldset>
           {mode === 'zjw' && recognitionOptions !== null ? (
             <section aria-label="组卷网逐题识别" className="mb-5 space-y-2 rounded-xl border border-blue-200 bg-blue-50 p-4">
-              <h3 className="text-sm font-semibold text-slate-900">来源逐题 · 主识别＋AI 异常审核</h3>
-              <p className="text-xs leading-5 text-slate-600">直接获取来源逐题图片，由主视觉模型识别，再由独立审核模型核对完整性、题图对应、答案与解析。正常题目自动通过，仅疑问进入人工队列；不生成整卷 PDF，不使用 MinerU，也不需要裁剪校对。</p>
-              <p className="text-xs leading-5 text-slate-600">AI 补全会标注来源；生成解析与已有答案不一致时转人工。自动审核不保证绝对正确，发布仍遵守已有门禁。</p>
+              <h3 className="text-sm font-semibold text-slate-900">来源逐题 · 视觉识别＋AI 图文审核</h3>
+              <p className="text-xs leading-5 text-slate-600">直接获取来源逐题图片，由主视觉模型识别，再由 AI 仅核对题干、选项、配图、答案与解析是否与原图一致。正常题目自动通过，仅疑问进入人工队列；不生成整卷 PDF，不使用 MinerU、裁剪或规则字段组装。</p>
+              <p className="text-xs leading-5 text-slate-600">不解题、不判断数学正确性、不生成答案或解析；原图没有答案或解析时可正常留空。自动审核不保证绝对正确，发布仍遵守已有门禁。</p>
               {zjwOption?.model_name ? <p className="text-xs text-slate-600">主识别模型：{zjwOption.model_name}</p> : null}
               {zjwOption?.review_model_name ? <p className="text-xs text-slate-600">审核模型：{zjwOption.review_model_name}</p> : null}
               {!zjwQuestionAvailable(zjwOption) ? <p role="alert" className="text-xs text-amber-800">{zjwOption?.reason || '逐题流程、主识别模型或独立审核模型尚未就绪。'} 暂不能提交；整卷流程已弃用，不会自动回退或改用其他审核模型。</p> : null}
               <p className="text-xs text-slate-600">{sourceEdition === 'student'
-                ? '学生版不主动获取来源答案解析；审核模型可生成并标注 AI 补全。'
+                ? '学生版不主动获取来源答案解析；缺省内容保持留空，不自动生成。'
                 : zjwOption?.cookie_available
                   ? '已配置登录态；实际访问权限以采集结果为准。'
                   : '解析版需要登录态，请先在服务器配置本账号的 Cookie 文件。'}</p>

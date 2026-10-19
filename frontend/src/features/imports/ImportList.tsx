@@ -9,7 +9,7 @@ import Link from 'next/link'
 import { useEffect, useRef } from 'react'
 
 import type { ImportJobDto } from '@/lib/api'
-import { importStatusView, isAiExceptionReview, questionReviewLabel, questionReviewPending, stageFailureMessage, toImportView } from '@/lib/view-models/imports'
+import { importStatusView, isAiExceptionReview, RULE_ASSEMBLY_STRATEGY, questionReviewLabel, questionReviewPending, stageFailureMessage, toImportView } from '@/lib/view-models/imports'
 import type { StatusTone } from '@/lib/view-models/status'
 import { ImportActions, type ImportAction } from './ImportActions'
 import { JobTimeline } from './JobTimeline'
@@ -239,10 +239,11 @@ function ImportRow({
                     <h2 className="mt-1 break-words text-xl font-semibold text-slate-950">{detail.paper_title}</h2>
                     <p className="mt-1 text-sm text-slate-500">
                       {importStatusView(detail).label} · {toImportView(detail).progressLabel}
-                      {detail.recognition_evaluation ? ' · 双路识别评估' : detail.recognition_mode === 'vision_llm' ? ' · 视觉 LLM' : detail.recognition_mode === 'mineru_llm' ? ' · MinerU + LLM' : ''}
+                      {detail.recognition_evaluation ? ' · 双路识别评估' : detail.recognition_mode === 'vision_llm' ? ' · 视觉 LLM' : detail.recognition_mode === 'mineru_llm' ? ' · MinerU + LLM' : detail.recognition_mode === 'mineru' ? ' · MinerU 规则组装' : ''}
                       {detail.source_edition === 'student' ? ' · 学生版无答案' : detail.source_edition === 'annotated' ? ' · 解析版有答案' : ''}
-                      {!detail.recognition_evaluation && (isAiExceptionReview(detail) ? ' · 主识别＋AI 异常审核' : detail.review_mode === 'automatic' ? ' · 规则自动审核' : detail.review_mode === 'manual' ? ' · 人工审核' : '')}
+                      {!detail.recognition_evaluation && (isAiExceptionReview(detail) ? detail.recognition_strategy === RULE_ASSEMBLY_STRATEGY ? ' · 规则字段组装＋AI 图文审核' : ' · 主识别＋AI 异常审核' : detail.review_mode === 'automatic' ? ' · 规则自动审核' : detail.review_mode === 'manual' ? ' · 人工审核' : '')}
                     </p>
+                    {isAiExceptionReview(detail) && detail.recognition_strategy === RULE_ASSEMBLY_STRATEGY ? <p className="mt-2 text-sm text-slate-600">MinerU 整卷提取 → 定位裁剪 → 规则字段组装 → AI 仅图文核对；不解题、不判断数学正确性、不生成答案或解析，原图没有时可正常留空。</p> : null}
                     {detail.recognition_evaluation ? (
                       <p className="mt-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700">
                         仅用于识别对比，不生成候选题或正式试卷。进度表示已处理题数，不代表两路全部成功。

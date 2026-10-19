@@ -79,7 +79,7 @@ export interface ImportJobDto {
   ai_review_retryable_count?: number
   cancel_requested: boolean
   stage_states: Record<string, JsonObject>
-  recognition_mode?: 'vision_llm' | 'mineru_llm' | null
+  recognition_mode?: 'vision_llm' | 'mineru_llm' | 'mineru' | null
   /** 只读策略快照；旧任务允许缺省或 null，未知新策略保留原值。 */
   recognition_strategy?: string | null
   review_policy?: string | null
@@ -114,7 +114,7 @@ export interface ReprocessImportRequest {
   markdown_artifact_id?: UUID
   pipeline_version?: 'mineru-region-v1' | 'zjw-question-llm-v1'
   /** 显式选择处理流程，不隐式切换参数来源。 */
-  recognition_mode?: 'vision_llm' | 'mineru_llm'
+  recognition_mode?: 'vision_llm' | 'mineru_llm' | 'mineru'
 }
 
 /** 上传 PDF 时随表单提交的本地元数据，用于预填试卷信息与识别配置。 */
@@ -127,7 +127,7 @@ export interface LocalPdfMetadata {
   exam_year?: number
   region?: string
   exam_type?: string
-  recognition_mode?: 'vision_llm' | 'mineru_llm'
+  recognition_mode?: 'vision_llm' | 'mineru_llm' | 'mineru'
   pipeline_version?: 'mineru-region-v1'
   review_mode?: ReviewMode
   source_edition?: SourceEdition

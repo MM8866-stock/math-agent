@@ -228,6 +228,10 @@ export interface RegionDetailDto {
   revision: number
   confirmed_revision: number | null
   recognition_mode: string | null
+  /** 只读任务策略快照；旧区域响应允许缺省，不按当前默认解释。 */
+  recognition_strategy?: string | null
+  review_policy?: string | null
+  review_mode?: 'manual' | 'automatic' | null
   reuse_policy?: 'whole-mineru-reuse-v1' | null
   /** 已冻结的复用提取版本；旧任务不能按当前默认版本解释。 */
   reuse_extraction_version?: string | null
@@ -485,13 +489,13 @@ export interface RecognitionModeOptionDto {
 /** 先裁题流水线（mineru-region-v1）的开关与可用性状态。 */
 export interface MineruRegionOptionDto {
   pipeline_version: 'mineru-region-v1'
-  recognition_mode: 'vision_llm' | 'mineru_llm'
+  recognition_mode: 'vision_llm' | 'mineru_llm' | 'mineru'
   deprecated?: boolean
   deprecation_reason?: string | null
   reuse_policy?: 'whole-mineru-reuse-v1'
   reuse_extraction_version?: string | null
   /** 旧响应可能缺少新策略字段；新入口须检查完整策略，不回退旧流程。 */
-  recognition_strategy?: 'single-vision-v1' | 'primary-with-ai-review-v1'
+  recognition_strategy?: 'single-vision-v1' | 'primary-with-ai-review-v1' | 'rule-assembly-ai-review-v1'
   review_policy: 'two-human-gates-v1' | 'ai-exception-review-v1'
   review_mode?: 'manual' | 'automatic'
   model_name?: string | null
