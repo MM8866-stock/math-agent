@@ -1,0 +1,196 @@
+"""定位失败保留真实分类：安全中文错误文本、最后真实原因与不泄上游敏感信息。
+
+本轮目标是「失败显示真实分类而非预算耗尽」：
+- `_safe_error` 只按 HTTP 状态码 / 已知异常类型分类，原始 URL、凭证与响应正文不得进入状态；
+- `_locate_mineru` 用尽调用次数后抛出最后一次真实失败（typed code + 安全文本），而不是统一改写为
+  `REGION_LAYOUT_BUDGET`；
+- 完全没有任何可保留的失败时，只给中性停止说明，不编造原因。
+"""
+
+from __future__ import annotations
+
+import json
+
+import httpx
+import pytest
+
+from app.clients.provider_gateway import ProviderHttpStatusError
+from app.services.imports.stages.layout import _safe_error
+from app.services.imports.stages.prepare_pdf import ImportStageError
+from tests.test_region_layout_labels import _label_gateway, _locate_env, v4_sample
+
+_SECRET = "sk-secret-should-not-leak"
+
+
+def _raw_status_error(status: int) -> httpx.HTTPStatusError:
+    """真实 httpx 错误会携带请求 URL、响应正文；安全分类只能读状态码。"""
+
+    request = httpx.Request("POST", f"https://user:{_SECRET}@models.example.invalid/v1/chat?token={_SECRET}")
+    response = httpx.Response(status, request=request, text=f"upstream body {_SECRET}")
+    return httpx.HTTPStatusError(f"HTTP {status} for {request.url}", request=request, response=response)
+
+
+class _FailingGateway:
+    """按调用顺序抛出异常的标签网关替身，记录真实调用次数。"""
+
+    def __init__(self, *errors: Exception | dict):
+        self.calls = 0
+        self.errors = list(errors)
+
+    async def chat(self, **kwargs):
+        item = self.errors[min(self.calls, len(self.errors) - 1)]
+        self.calls += 1
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+
+def _response(content: str) -> dict:
+    return {"choices": [{"finish_reason": "stop", "message": {"content": content}}]}
+
+
+@pytest.mark.parametrize(
+    ("status", "expected"),
+    [(503, "HTTP 503"), (429, "HTTP 429"), (401, "HTTP 401"), (403, "HTTP 403"), (408, "HTTP 408"), (418, "HTTP 418")],
+)
+def test_http_status_is_classified_without_leaking_request_details(status, expected):
+    """HTTP 状态失败按状态码给出中文分类，不带 URL、令牌或响应正文。"""
+
+    text = _safe_error(_raw_status_error(status))
+
+    assert expected in text
+    for leaked in (_SECRET, "https://", "upstream body"):
+        assert leaked not in text
+    assert "定位请求未完成" not in text
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (TimeoutError(f"upstream timeout {_SECRET}"), "定位请求超时"),
+        (httpx.ReadTimeout(f"read timeout {_SECRET}"), "定位请求超时"),
+        (httpx.ConnectError(f"connect failed {_SECRET}"), "连接或网络异常"),
+        (ConnectionError(f"network down {_SECRET}"), "连接或网络异常"),
+    ],
+    ids=["builtin-timeout", "httpx-timeout", "httpx-connect", "builtin-network"],
+)
+def test_timeout_and_network_failures_are_translated_without_raw_text(error, expected):
+    """超时与网络失败给出可操作中文说明，不回显异常原文。"""
+
+    text = _safe_error(error)
+
+    assert expected in text
+    assert _SECRET not in text
+    assert "https://" not in text
+
+
+def test_unknown_exception_keeps_only_its_type_and_does_not_invent_a_cause():
+    """未知异常只保留类型名，不把原文或 URL 拼进状态，也不编造具体故障。"""
+
+    text = _safe_error(RuntimeError(f"boom https://upstream.invalid?token={_SECRET}"))
+
+    assert text == "RuntimeError: 定位请求未完成"
+    assert _SECRET not in text and "https://" not in text
+
+
+def test_three_503_calls_end_with_the_real_status_not_a_budget(monkeypatch):
+    """3 次调用均 503：保持 3 次真实调用，最终报 REGION_LAYOUT_FAILED + 中文 HTTP 503，不是预算。"""
+
+    blocks, _payload = v4_sample()
+    gateway = _FailingGateway(_raw_status_error(503))
+    layout, attempt = _locate_env(monkeypatch, blocks, gateway, label_attempts=3)
+
+    with pytest.raises(ImportStageError) as caught:
+        layout._locate_mineru(None, attempt, b"pdf")
+
+    assert gateway.calls == 3
+    assert attempt["external_calls"] == 3
+    assert caught.value.code == "REGION_LAYOUT_FAILED"
+    assert "HTTP 503" in caught.value.safe_message
+    assert "预算" not in caught.value.safe_message
+    assert caught.value.retryable is False
+    failed = [item["reason"] for item in attempt["route_history"] if item["status"] == "failed"]
+    assert len(failed) == 3
+    assert all("HTTP 503" in reason for reason in failed)
+    assert all(_SECRET not in reason for reason in failed)
+
+
+@pytest.mark.parametrize(
+    ("content", "expected_code", "expected_text"),
+    [
+        ("not-json " + _SECRET, "REGION_LAYOUT_INVALID", "无法解析"),
+        (
+            json.dumps(
+                {"schema_version": "question-block-labels-v3", "questions": [], "shared_materials": [],
+                 "excluded": [], "unresolved": []},
+                ensure_ascii=False,
+            ),
+            "REGION_LABELS_INVALID",
+            "标签协议版本不受支持",
+        ),
+    ],
+    ids=["invalid-json", "invalid-labels"],
+)
+def test_parse_and_label_failures_keep_their_typed_code(monkeypatch, content, expected_code, expected_text):
+    """JSON 解析失败与标签无效保留各自 typed code，不改成预算耗尽。"""
+
+    blocks, _payload = v4_sample()
+    gateway = _label_gateway(content)
+    layout, attempt = _locate_env(monkeypatch, blocks, gateway)
+
+    with pytest.raises(ImportStageError) as caught:
+        layout._locate_mineru(None, attempt, b"pdf")
+
+    assert caught.value.code == expected_code
+    assert expected_text in caught.value.safe_message
+    assert "预算" not in caught.value.safe_message
+    assert _SECRET not in caught.value.safe_message
+    assert caught.value.retryable is False
+
+
+def test_last_real_failure_wins_over_an_earlier_transport_error(monkeypatch):
+    """先 503 后解析失败：最终分类以最后一次真实原因为准，不混入前面的状态码。"""
+
+    blocks, _payload = v4_sample()
+    gateway = _FailingGateway(_raw_status_error(503), _response("not-json " + _SECRET))
+    layout, attempt = _locate_env(monkeypatch, blocks, gateway, label_attempts=2)
+
+    with pytest.raises(ImportStageError) as caught:
+        layout._locate_mineru(None, attempt, b"pdf")
+
+    assert gateway.calls == 2
+    assert caught.value.code == "REGION_LAYOUT_INVALID"
+    assert "无法解析" in caught.value.safe_message
+    assert "HTTP 503" not in caught.value.safe_message
+    assert "预算" not in caught.value.safe_message
+    assert _SECRET not in caught.value.safe_message
+
+
+def test_no_call_and_no_saved_error_reports_a_neutral_stop_without_inventing_a_cause(monkeypatch):
+    """预算已用尽且没有任何可保留的失败时，只说明自动调用已停止，不编造具体原因。"""
+
+    blocks, _payload = v4_sample()
+    gateway = _label_gateway("{}")
+    layout, attempt = _locate_env(monkeypatch, blocks, gateway)
+    attempt["external_calls"] = 1
+
+    with pytest.raises(ImportStageError) as caught:
+        layout._locate_mineru(None, attempt, b"pdf")
+
+    assert gateway.instructions == []
+    assert caught.value.code == "REGION_LAYOUT_BUDGET"
+    assert caught.value.safe_message == "定位未完成，已停止自动调用；请人工核查后显式重新处理"
+    assert "HTTP" not in caught.value.safe_message
+    assert caught.value.retryable is False
+
+
+def test_provider_status_error_keeps_status_and_hides_endpoint():
+    """网关合成异常只保留状态码；即便异常文本含端点，也不会进入状态。"""
+
+    error = ProviderHttpStatusError(503, method="POST", retry_after_seconds=None)
+
+    text = _safe_error(error)
+
+    assert "HTTP 503" in text
+    assert "model-provider.invalid" not in text
+    assert "https://" not in text

@@ -759,7 +759,11 @@ def test_v4_prompt_is_used_and_a_retired_v3_response_is_rejected(monkeypatch):
     layout, attempt = _locate_env(monkeypatch, blocks, wrong)
     with pytest.raises(ImportStageError) as caught:
         layout._locate_mineru(None, attempt, b"pdf")
-    assert caught.value.code == "REGION_LAYOUT_BUDGET"
+    # 失败原因是最后一次真实标签校验失败，而不是统一改写成调用预算耗尽。
+    assert caught.value.code == "REGION_LABELS_INVALID"
+    assert caught.value.retryable is False
+    assert "标签协议版本不受支持" in caught.value.safe_message
+    assert "预算" not in caught.value.safe_message
     assert wrong.instructions == [V4_INSTRUCTION]
     assert "raw_labels" not in attempt and "verified_labels" not in attempt
 

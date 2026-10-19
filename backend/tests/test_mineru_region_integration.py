@@ -536,7 +536,10 @@ def test_retired_v3_label_response_never_publishes_a_manifest(sessions, tmp_path
         run_locating_questions(session, job_id)
         session.refresh(job)
         assert job.status is ImportJobStatus.failed
-        assert job.error_code == "REGION_LAYOUT_BUDGET"
+        # 真实原因是响应标签协议不受支持；预算用完只是停止条件，不再覆盖成预算耗尽。
+        assert job.error_code == "REGION_LABELS_INVALID"
+        assert "标签协议版本不受支持" in job.error_detail["message"]
+        assert job.error_detail["retryable"] is False
         assert "regions" not in (job.stage_outputs or {})
         assert session.scalars(
             select(ProcessingArtifact).where(
