@@ -18,6 +18,7 @@ import os
 import uuid
 from contextvars import ContextVar
 
+import httpx
 from sqlalchemy.orm import Session
 
 from app.models import AuditEvent, File, ImportJob, ImportJobStage, ImportJobStatus, ProcessingArtifact
@@ -118,7 +119,7 @@ def _claim(db: Session, job_id: uuid.UUID):
     if not isinstance(attempts, int) or isinstance(attempts, bool) or attempts < 0:
         budget_error = "定位尝试记录无效，请显式重新处理"
     elif recovery is None and attempts >= _MAX_LABEL_ATTEMPTS:
-        budget_error = "定位已达尝试次数上限，请显式重新处理"
+        budget_error = "定位未完成，已停止自动调用；请人工核查后显式重新处理"
     if recovery is not None and (
         not isinstance(recovery, dict) or recovery.get("max_calls") != 1
         or type(recovery.get("used_calls")) is not int or recovery["used_calls"] != 0
@@ -190,7 +191,43 @@ def _safe_error(exc: Exception) -> str:
         return str(exc.message)[:300]
     if isinstance(exc, (CropError, RegionManifestError)):
         return str(exc)[:300]
-    # 不把端点返回的 URL、凭证或请求正文拼进状态。
+    # 只按状态码和已知错误标识分类，不读取端点 URL、凭证、响应正文或原始异常文本。
+    if isinstance(exc, httpx.HTTPStatusError):
+        status = exc.response.status_code
+        if type(status) is int:
+            if status == 429:
+                return "定位服务请求受限（HTTP 429）；请检查网关限流配置，稍后重试"
+            if status == 401:
+                return "定位服务认证失败（HTTP 401）；请检查网关与模型认证配置"
+            if status == 403:
+                return "定位服务访问被拒绝（HTTP 403）；请检查网关与模型访问权限配置"
+            if status == 408:
+                return "定位服务请求超时（HTTP 408）；请检查网关服务状态，稍后重试"
+            if 500 <= status <= 599:
+                return f"定位服务暂不可用（HTTP {status}）；请检查网关服务状态，稍后重试"
+            if 400 <= status <= 499:
+                return f"定位服务拒绝请求（HTTP {status}）；请检查网关与模型请求配置"
+        return "定位服务返回异常状态；请检查网关与模型配置"
+    if isinstance(exc, (TimeoutError, httpx.TimeoutException)):
+        return "定位请求超时；请检查网络与网关服务状态，稍后重试"
+    if isinstance(exc, (ConnectionError, httpx.NetworkError)):
+        return "定位请求连接或网络异常；请检查网络连接与网关配置，稍后重试"
+    if isinstance(exc, httpx.TransportError):
+        return "定位请求传输失败；请检查网络与网关服务状态，稍后重试"
+    if isinstance(exc, ValueError) and len(exc.args) == 1 and isinstance(exc.args[0], str):
+        gateway_messages = {
+            "invalid_json_response": "定位服务返回的 JSON 无效；请检查网关响应格式与模型配置",
+            "response_too_large": "定位服务响应过大，未接受结果；请检查网关响应限制与模型输出配置",
+            "tls_error": "定位请求 TLS 校验失败；请检查网关证书与 TLS 配置",
+            "unsupported_response_encoding": "定位服务响应编码不受支持；请检查网关响应编码配置",
+            "invalid_compressed_response": "定位服务压缩响应无效；请检查网关响应压缩配置",
+            "redirect_not_allowed": "定位请求重定向被拒绝；请检查网关地址配置",
+            "request_too_large": "定位请求过大，未发送；请检查网关请求限制与定位输入",
+            "invalid_request_payload": "定位请求内容无效；请检查网关与模型请求配置",
+        }
+        message = gateway_messages.get(exc.args[0])
+        if message:
+            return message
     return f"{type(exc).__name__}: 定位请求未完成"
 
 
@@ -209,7 +246,7 @@ def _call(attempt: dict, factory, *, db: Session | None = None):
         _reserve_label_call(db, attempt)
     else:
         if attempt.get("external_calls", 0) >= _attempt_budget(attempt):
-            raise ImportStageError("REGION_LAYOUT_BUDGET", "定位调用预算已用完", retryable=True)
+            raise ImportStageError("REGION_LAYOUT_BUDGET", "定位未完成，已停止自动调用；请人工核查后显式重新处理", retryable=True)
         attempt["external_calls"] = attempt.get("external_calls", 0) + 1
     job_id = attempt.get("job_id")
     token = _LAYOUT_TASK_ID.set(job_id if isinstance(job_id, uuid.UUID) else None)
@@ -247,7 +284,7 @@ def _reserve_label_call(db: Session, attempt: dict) -> None:
     used = state.get("external_calls", 0)
     if not isinstance(used, int) or isinstance(used, bool) or used < 0 or used >= _attempt_budget(attempt):
         db.rollback()
-        raise ImportStageError("REGION_LAYOUT_BUDGET", "定位调用预算已用完，请显式重新处理", retryable=False)
+        raise ImportStageError("REGION_LAYOUT_BUDGET", "定位未完成，已停止自动调用；请人工核查后显式重新处理", retryable=False)
     recovery = (job.stage_states or {}).get(RECOVERY_STATE)
     if RECOVERY_STATE in attempt:
         expected = attempt[RECOVERY_STATE]
@@ -653,9 +690,18 @@ def _locate_mineru(db: Session, attempt: dict, pdf_bytes: bytes) -> dict:
                 raise
             if use_images:
                 pages = []
+    if last_error is not None:
+        code = (last_error.code or "REGION_LAYOUT_FAILED") if isinstance(last_error, ImportStageError) else "REGION_LAYOUT_FAILED"
+        raise ImportStageError(
+            code,
+            f"{_safe_error(last_error)[:240]}；已停止自动重试，请人工核查后显式重新处理",
+            retryable=False,
+        ) from last_error
     raise ImportStageError(
-        "REGION_LAYOUT_BUDGET", "定位调用预算已用完，请显式重新处理", retryable=False
-    ) from last_error
+        "REGION_LAYOUT_BUDGET",
+        "定位未完成，已停止自动调用；请人工核查后显式重新处理",
+        retryable=False,
+    )
 
 
 def _label_blocks_payload(blocks: list[dict], *, max_chars: int) -> str:
