@@ -75,6 +75,13 @@ export function CandidateEditor({
   const reasons = hardGateReasons(context.candidate.split_evidence)
   const reuse = reuseEvidence(context.candidate.split_evidence)
   const recognitionFailed = reuse?.status === 'reparse_failed' || reuse?.status === 'needs_recrop'
+  const duplicateLabel = pendingDuplicateLabel(context.candidate.status, context.candidate.duplicate_evidence)
+  const reviewLabel = context.candidate.recognition_review ? '必须人工审核'
+    : context.candidate.hard_gate_failed ? '必须审核'
+      : duplicateLabel ?? '建议复核'
+  const explainDuplicateReview = duplicateLabel !== null
+    && !context.candidate.recognition_review && !context.candidate.hard_gate_failed
+    && context.candidate.ai_review?.status === 'passed'
   const answerModified = draft.answer !== (context.candidate.answer_text ?? '')
   const solutionModified = draft.solution !== (context.candidate.solution_text ?? '')
 
@@ -131,8 +138,9 @@ export function CandidateEditor({
           <h2 className="font-semibold text-slate-950">题目预览</h2>
           <p className="mt-1 text-xs text-slate-500">{context.candidate.question_no ? `原卷题号 ${context.candidate.question_no}` : '原卷题号未知'}</p>
         </div>
-        <span className="rounded-full bg-red-50 px-2 py-1 text-xs text-red-700">{context.candidate.recognition_review ? '必须人工审核' : context.candidate.hard_gate_failed ? '必须审核' : '建议复核'}</span>
+        <span className="rounded-full bg-red-50 px-2 py-1 text-xs text-red-700">{reviewLabel}</span>
       </div>
+      {explainDuplicateReview ? <p className="mt-2 text-xs text-slate-600">图文审核已通过；发现题库相似题，请确认是否重复。</p> : null}
 
       {context.candidate.recognition_review ? <RecognitionReview key={`${context.candidate.id}:${context.candidate.version}`} candidateId={context.candidate.id} version={context.candidate.version} review={context.candidate.recognition_review} /> : null}
       <AiReviewStatus review={context.candidate.ai_review} />
@@ -501,6 +509,26 @@ function CandidateFigures({ candidateId, value, preview, optionLabels, disabled,
       ) : null}
     </div>
   )
+}
+
+/** 只解释仍待审候选的明确查重证据，不改变批准规则。 */
+function pendingDuplicateLabel(status: string, value: unknown): string | null {
+  if (status !== 'review_required' || !value || typeof value !== 'object' || Array.isArray(value)) return null
+  const evidence = value as Record<string, unknown>
+  if (typeof evidence.reason === 'string'
+    && ['duplicate', 'duplicate_suggestion', 'structural_conflict', 'known_answer_conflict', 'multiple_structural_targets'].includes(evidence.reason)) {
+    return '疑似重复，待确认'
+  }
+  const automatic = evidence.automatic_review
+  const automaticReview = automatic && typeof automatic === 'object' && !Array.isArray(automatic)
+    ? automatic as Record<string, unknown>
+    : null
+  if (evidence.reason === 'similar'
+    || (Array.isArray(evidence.similar_matches) && evidence.similar_matches.length > 0)
+    || (automaticReview?.status === 'needs_review' && automaticReview.reason === 'duplicate_requires_review')) {
+    return '发现相似题，待确认'
+  }
+  return null
 }
 
 function hardGateReasons(value: unknown) {
