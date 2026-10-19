@@ -1,6 +1,6 @@
 // 模块职责：前端业务功能模块（frontend/src/features/questions/QuestionEditor.tsx）。
 /**
- * 模块职责：题目编辑表单（题型、题干、选项 JSON、答案与解析）。
+ * 模块职责：题目编辑表单（题型、题干、选项 JSON、答案、解析与原文备注）。
  */
 
 'use client'
@@ -44,6 +44,7 @@ export function QuestionEditor({ question, saving, onCancel, onSave }: QuestionE
   )
   const [answer, setAnswer] = useState(question.answer_text || '')
   const [solution, setSolution] = useState(question.solution_text || '')
+  const [notes, setNotes] = useState(question.notes_text ?? '')
   const [figures, setFigures] = useState<QuestionFigureDto[]>(question.figures || [])
   const [error, setError] = useState<string | null>(null)
 
@@ -66,6 +67,7 @@ export function QuestionEditor({ question, saving, onCancel, onSave }: QuestionE
       options_json: parsedOptions,
       answer_text: answer || null,
       solution_text: solution || null,
+      notes_text: notes || null,
       figures,
     })
   }
@@ -99,6 +101,11 @@ export function QuestionEditor({ question, saving, onCancel, onSave }: QuestionE
       <label className="grid gap-1.5 text-sm font-medium text-slate-700">
         <span className="flex flex-wrap items-center gap-2">解析<ContentProvenance provenance={question.content_provenance?.solution} modified={solution !== (question.solution_text ?? '')} /></span>
         <textarea aria-label="解析" value={solution} disabled={saving} onChange={(event) => setSolution(event.target.value)} rows={5} className="rounded-lg border border-slate-300 px-3 py-2 font-normal" />
+      </label>
+      <label className="grid gap-1.5 text-sm font-medium text-slate-700">
+        备注
+        <textarea aria-label="备注" value={notes} disabled={saving} onChange={(event) => setNotes(event.target.value)} rows={3} placeholder="仅录入原文【备注】或【标注】，不填写审核理由" className="rounded-lg border border-slate-300 px-3 py-2 font-normal" />
+        <span className="text-xs font-normal text-slate-500">与解析独立保存；清空后保存即可移除备注。</span>
       </label>
       {figures.length ? <fieldset className="space-y-2 rounded-lg border border-slate-200 p-3">
         <legend className="text-sm font-medium">配图归属</legend>

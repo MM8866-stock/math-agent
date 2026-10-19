@@ -219,6 +219,12 @@ export function QuestionDetail({ questionId, fromPaperId }: QuestionDetailProps)
           />
           {question.figures?.some((figure) => !figure.role) ? <p className="mt-4 text-sm text-amber-800">以下配图归属未分类，请对照来源确认。</p> : null}
           <QuestionFigures value={question.figures} role="unclassified" label="未分类配图" resolveUrl={(figure) => `${API_BASE_URL}/questions/${questionId}/figures/${figure.artifactId}`} />
+          {question.notes_text?.trim() ? (
+            <div className="rounded-lg bg-slate-50 p-4">
+              <h2 className="text-sm font-semibold">备注</h2>
+              <QuestionContent text={question.notes_text} className="mt-2 text-sm" />
+            </div>
+          ) : null}
           <button type="button" onClick={() => setExpanded((value) => !value)} className="mt-5 rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium">
             {expanded ? '收起答案与解析' : '展开答案与解析'}
           </button>
