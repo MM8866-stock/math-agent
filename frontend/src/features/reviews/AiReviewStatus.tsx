@@ -252,6 +252,67 @@ function reviewHighlights(result: Record<string, unknown> | null, issues: { code
   return highlights
 }
 
+/** 图文审核只展示能帮助核对的依据和建议，不重复服务端投影或内部错误码。 */
+function TranscriptionReviewDetails({ result, metadata, hasConcerns }: { result: Record<string, unknown>; metadata: string; hasConcerns: boolean }) {
+  const corrections = records(result.corrections)
+  const conflicts = records(result.source_conflicts)
+  const evidence: { field: string; observation: string }[] = []
+  const addEvidence = (item: Record<string, unknown>) => {
+    const observation = text(record(item.evidence)?.observation)
+    const field = text(item.field)
+    if (observation && !evidence.some((entry) => entry.field === field && entry.observation === observation)) {
+      evidence.push({ field, observation })
+    }
+  }
+  for (const issue of records(result.issues)) addEvidence(issue)
+  // 同一字段已有具体问题的依据时，不再重复其修正建议中的同义依据。
+  for (const correction of corrections) {
+    if (!evidence.some((entry) => entry.field === text(correction.field))) addEvidence(correction)
+  }
+  const shortField = (value: unknown) => {
+    const field = text(value)
+    if (Object.prototype.hasOwnProperty.call(FIELD_LABELS, field)) return FIELD_LABELS[field as AiReviewFieldName].replace('字段', '')
+    if (Object.prototype.hasOwnProperty.call(CHECK_LABELS, field)) return CHECK_LABELS[field as AiReviewCheckName]
+    return '识别内容'
+  }
+  const source = record(result.source_content)
+  const absent = ['answer', 'solution'].filter((field) => source?.[field] === 'absent')
+
+  return <div className="mt-3 space-y-3">
+    {absent.length ? <p className="text-xs">原图没有{absent.map((field) => field === 'answer' ? '答案' : '解析').join('、')}，对应内容留空正常。</p> : null}
+    {evidence.length ? <section aria-label="原图依据">
+      <h4 className="font-medium">原图依据</h4>
+      <ul className="mt-1 space-y-2">{evidence.map((entry, index) => <li key={`${entry.field}:${index}`} className="whitespace-pre-wrap break-words">
+        <span className="font-medium">{shortField(entry.field)}：</span>{entry.observation}
+      </li>)}</ul>
+    </section> : hasConcerns ? <p>未提供具体原图依据，请对照来源图片核对。</p> : null}
+    {corrections.length ? <section aria-label="修正建议">
+      <h4 className="font-medium">修正建议</h4>
+      <ul className="mt-1 space-y-2">{corrections.map((correction, index) => <li key={`${text(correction.field)}:${index}`}>
+        <p className="break-words">{shortField(correction.field)}：{text(correction.reason) || '请按原图核对下方建议文本。'}</p>
+        <details className="mt-1">
+          <summary className="cursor-pointer text-xs">查看建议文本（尚未应用）</summary>
+          <pre className="mt-1 whitespace-pre-wrap break-words text-xs">{correctionValue(correction.value)}</pre>
+        </details>
+      </li>)}</ul>
+    </section> : hasConcerns ? <p className="text-xs">请对照原图核对上述差异，确认后再编辑；系统未自动修改内容。</p> : null}
+    {conflicts.length ? <section aria-label="来源记录提示">
+      <h4 className="font-medium">来源记录提示</h4>
+      <p className="mt-1 text-xs">仅提示来源记录与图片不同，不代表题目内容有错，也未自动修改。</p>
+      <ul className="mt-1 space-y-2">{conflicts.map((conflict, index) => <li key={`${text(conflict.field)}:${index}`} className="break-words">
+        {conflict.field === 'bundle.answer_state' ? '答案' : conflict.field === 'bundle.solution_state' ? '解析' : '来源'}：记录为“{SOURCE_STATES[text(conflict.declared)] || '未知'}”，原图为“{SOURCE_STATES[text(conflict.observed)] || '待确认'}”。
+        {text(record(conflict.evidence)?.observation) ? <p className="mt-1 text-xs">{text(record(conflict.evidence)?.observation)}</p> : null}
+      </li>)}</ul>
+    </section> : null}
+    {!hasConcerns && !conflicts.length ? <p className="text-xs">未发现需要核对的图文差异。</p> : null}
+    <details className="text-xs">
+      <summary className="cursor-pointer">审核记录信息</summary>
+      <p className="mt-1">仅对照原图核对已保存内容，不含未保存修改；不验算、不生成答案或解析。</p>
+      {metadata ? <p className="mt-1 break-words">{metadata}</p> : null}
+    </details>
+  </div>
+}
+
 function statusLabel(status: unknown): string {
   switch (status) {
     case 'passed': return 'AI审核通过'
@@ -311,12 +372,7 @@ export function AiReviewStatus({ review }: AiReviewStatusProps) {
       {hasSuggestions ? <p className="mt-2 text-xs">修正建议尚未应用，请核对后编辑。</p> : null}
       <details className="mt-2">
         <summary className="cursor-pointer text-xs">审核详情</summary>
-        <p className="mt-2 text-xs">以下是已保存内容的图文一致性审核记录，不包含未保存修改。</p>
-        {metadata ? <p className="mt-1 break-words text-xs">{metadata}</p> : null}
-        <StructuredReviewResult result={result} passed={passed} hasOtherIssues={issues.length > 0} />
-        {issues.length ? <ul aria-label="其他审核疑问" className="mt-2 list-disc space-y-1 pl-5">
-          {issues.map((issue, index) => <li key={`${issue.code}:${index}`} className="break-words">{issue.message}{issue.code ? <span className="ml-2 font-mono text-xs">（{issue.code}）</span> : null}</li>)}
-        </ul> : null}
+        <TranscriptionReviewDetails result={result} metadata={metadata} hasConcerns={highlights.length > 0} />
       </details>
     </section>
   }
