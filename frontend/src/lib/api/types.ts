@@ -531,6 +531,8 @@ export interface QuestionDto {
   options_json?: unknown
   answer_text?: string | null
   solution_text?: string | null
+  /** 原文【备注】/【标注】，独立于解析与审核意见；历史响应可能缺失。 */
+  notes_text?: string | null
   formulas?: unknown
   figures?: QuestionFigureDto[] | null
   content_fingerprint?: string
@@ -566,6 +568,8 @@ export interface QuestionPatchDto {
   options_json?: unknown
   answer_text?: string | null
   solution_text?: string | null
+  /** 原文【备注】/【标注】；省略保留原值，null 清空。 */
+  notes_text?: string | null
   formulas?: unknown
   figures?: QuestionFigureDto[] | null
   subject?: string | null
@@ -715,6 +719,8 @@ export interface CandidateDto {
   options_json: unknown
   answer_text: string | null
   solution_text: string | null
+  /** 原文【备注】/【标注】，独立于解析与审核意见；历史响应可能缺失。 */
+  notes_text?: string | null
   formulas: unknown
   figures: QuestionFigureDto[] | null
   content_fingerprint: string
@@ -747,6 +753,8 @@ export interface ReviewQuestionDto {
   options_json: unknown
   answer_text: string | null
   solution_text: string | null
+  /** 原文【备注】/【标注】，独立于解析与审核意见；历史响应可能缺失。 */
+  notes_text?: string | null
   quality_status: QuestionQuality | string
   version: number
 }
@@ -795,6 +803,8 @@ export interface CandidatePatchDto {
   options_json?: unknown
   answer_text?: string | null
   solution_text?: string | null
+  /** 原文【备注】/【标注】；省略保留原值，null 清空。 */
+  notes_text?: string | null
   formulas?: unknown
   figures?: QuestionFigureDto[] | null
   /** MinerU 候选绑定编辑的当前材料摘要；两份都带才与保存时材料核对。 */

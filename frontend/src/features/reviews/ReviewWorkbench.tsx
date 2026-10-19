@@ -1037,6 +1037,7 @@ function toDraft(candidate: CandidateDto, presentation?: ReviewPresentationDto |
     options: draftOptions(candidate, presentation),
     answer: candidate.answer_text || '',
     solution: candidate.solution_text || '',
+    notes: candidate.notes_text ?? '',
     figures: candidate.figures ?? [],
   }
 }
@@ -1086,6 +1087,7 @@ function toPatch(draft: CandidateDraft, candidate: CandidateDto): CandidatePatch
     options_json: draft.options.length ? (anyLabeled || legacyTexts.length ? optionsJson : null) : null,
     answer_text: draft.answer || null,
     solution_text: draft.solution || null,
+    ...(draft.notes !== undefined ? { notes_text: draft.notes || null } : {}),
     ...(JSON.stringify(draft.figures) !== JSON.stringify(candidate.figures ?? []) ? { figures: draft.figures } : {}),
     // MinerU 候选的绑定编辑带当前两份材料摘要：保存时与材料核对，不绕过原流程门禁；
     // 保存响应按原流程刷新版本与摘要后再批准。

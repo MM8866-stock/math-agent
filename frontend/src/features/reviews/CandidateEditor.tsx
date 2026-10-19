@@ -21,13 +21,15 @@ import { RecognitionReview } from './RecognitionReview'
 import { AiReviewStatus } from './AiReviewStatus'
 import { QuestionSourceField } from './QuestionSourceField'
 
-/** 候选题编辑草稿：题型、题干、选项（含标签与空文本纯图选项）、答案、解析与配图。 */
+/** 候选题编辑草稿：题型、题干、选项（含标签与空文本纯图选项）、答案、解析、原文备注与配图。 */
 export interface CandidateDraft {
   questionType: string
   stem: string
   options: OptionDraft[]
   answer: string
   solution: string
+  /** 可选以兼容旧调用；工作台草稿始终读取已保存的原文备注。 */
+  notes?: string
   figures: QuestionFigureDto[]
 }
 
@@ -173,6 +175,12 @@ export function CandidateEditor({
             </div>
           </div>
         </details>
+        {draft.notes?.trim() ? (
+          <div className="text-sm">
+            <h3 className="mb-2 font-medium">备注</h3>
+            <QuestionContent text={draft.notes} />
+          </div>
+        ) : null}
         <button type="button" aria-expanded={editing} aria-controls="question-editor-fields" onClick={() => setEditing((value) => !value)} className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium">{editing ? '收起编辑' : '编辑题目'}</button>
         <div id="question-editor-fields" hidden={!editing} className="space-y-4">
         <label className="grid gap-1.5 text-sm font-medium text-slate-700">
@@ -226,6 +234,11 @@ export function CandidateEditor({
             <QuestionSourceField label="解析" value={draft.solution} onChange={(next) => change({ solution: next })} disabled={disabled} rows={5} placeholder="暂无解析" provenance={context.candidate.content_provenance?.solution} modified={solutionModified} />
           </div>
         ) : null}
+        <label className="grid gap-1.5 text-sm font-medium text-slate-700">
+          备注
+          <textarea aria-label="备注" value={draft.notes ?? ''} disabled={disabled} onChange={(event) => change({ notes: event.target.value })} rows={3} placeholder="仅录入原文【备注】或【标注】，不填写审核理由" className="rounded-lg border border-slate-300 px-3 py-2 font-normal" />
+          <span className="text-xs font-normal text-slate-500">与解析独立保存；清空后保存即可移除备注。</span>
+        </label>
         </div>
       </div>
 

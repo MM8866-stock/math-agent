@@ -97,6 +97,7 @@ export function CandidateReviewRecord({ item, history, onClose, onChanged }: Pro
         <AiReviewStatus review={candidate?.ai_review} />
         {candidate?.answer_text ? <div><h2 className="flex flex-wrap items-center gap-2 text-sm font-semibold">答案<ContentProvenance provenance={candidate.content_provenance?.answer} /></h2><QuestionContent text={candidate.answer_text} className="mt-2 text-sm" /></div> : null}
         {candidate?.solution_text ? <div><h2 className="flex flex-wrap items-center gap-2 text-sm font-semibold">解析<ContentProvenance provenance={candidate.content_provenance?.solution} /></h2><QuestionContent text={candidate.solution_text} className="mt-2 text-sm" /></div> : null}
+        {candidate?.notes_text?.trim() ? <div><h2 className="text-sm font-semibold">备注</h2><QuestionContent text={candidate.notes_text} className="mt-2 text-sm" /></div> : null}
         {rejected || item.rejection_reason ? <div className="space-y-3 rounded-xl bg-rose-50 p-4">
           <label className="grid gap-2 text-sm font-semibold text-rose-900">修改建议
             <textarea value={reason} maxLength={4000} readOnly={!editable} disabled={busy || loading} onChange={(event) => setReason(event.target.value)} rows={4} className="rounded-lg border border-rose-200 bg-white p-3 font-normal text-slate-900" />
