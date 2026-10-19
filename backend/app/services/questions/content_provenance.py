@@ -112,7 +112,7 @@ def serialize_ai_review(value: object) -> dict | None:
     if not isinstance(value, dict):
         return None
     result = {}
-    for key in ("schema", "status", "bundle_hash", "input_content_hash", "content_hash", "reviewed_at"):
+    for key in ("schema", "response_schema", "status", "bundle_hash", "input_content_hash", "content_hash", "reviewed_at"):
         if isinstance(value.get(key), str):
             result[key] = value[key]
     for key in ("candidate_version", "result_version"):
@@ -133,8 +133,15 @@ def serialize_ai_review(value: object) -> dict | None:
         }
     checks = value.get("checks")
     if isinstance(checks, dict):
+        from app.services.imports.ai_review_transcription import TRANSCRIPTION_CHECK_NAMES, TRANSCRIPTION_SCHEMA
+
+        nested = value.get("result")
+        transcription = value.get("response_schema") == TRANSCRIPTION_SCHEMA or (
+            isinstance(nested, dict) and nested.get("schema_version") == TRANSCRIPTION_SCHEMA
+        )
+        check_names = TRANSCRIPTION_CHECK_NAMES if transcription else _REVIEW_CHECKS
         public_checks = {}
-        for key in _REVIEW_CHECKS:
+        for key in check_names:
             check = checks.get(key)
             if isinstance(check, dict):
                 public_check = {}
@@ -150,8 +157,13 @@ def serialize_ai_review(value: object) -> dict | None:
         result["checks"] = public_checks
     if value.get("result") is not None:
         from app.services.imports.ai_review_compact import serialize_compact_result
+        from app.services.imports.ai_review_transcription import TRANSCRIPTION_SCHEMA, serialize_transcription_result
 
-        compact = serialize_compact_result(value["result"])
-        if compact is not None:
-            result["result"] = compact
+        nested = value["result"]
+        if isinstance(nested, dict) and nested.get("schema_version") == TRANSCRIPTION_SCHEMA:
+            public_result = serialize_transcription_result(nested)
+        else:
+            public_result = serialize_compact_result(nested)
+        if public_result is not None:
+            result["result"] = public_result
     return result

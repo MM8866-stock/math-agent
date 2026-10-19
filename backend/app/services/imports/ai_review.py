@@ -33,6 +33,7 @@ from app.services.imports.ai_review_contract import (
 from app.services.imports.ai_review_materials import (
     content_snapshot, image_manifest, prepare_request, recheck_materials, source_context,
 )
+from app.services.imports.ai_review_transcription import TRANSCRIPTION_SCHEMA
 from app.services.imports.recognition import PIPELINE_ZJW_QUESTION, load_frozen_model
 from app.services.imports.stages.prepare_pdf import ImportStageError, ImportStageSuperseded
 from app.services.imports.worker_leases import (
@@ -40,7 +41,6 @@ from app.services.imports.worker_leases import (
     register_ai_review_executor, release_ai_review_attempt,
 )
 from app.services.questions.content_provenance import candidate_content_provenance, field_content_hash
-from app.services.questions.fingerprint import question_fingerprint
 from app.services.questions.source_review import (
     approval_blockers, candidate_content_hash, content_hash_of, is_active_candidate,
 )
@@ -258,6 +258,8 @@ def current_ai_review_passed(candidate, job) -> bool:
             "bundle": record["_bundle"], "images": record["_image_manifest"],
             "source_context": record["_source_context"], "content_provenance": record["_input_provenance"],
         }
+        if "response_schema" in record:
+            request["response_schema"] = record["response_schema"]
         decision = evaluate_response(record["_validated_response"], request, blockers=[
             *_blockers(candidate), *(_problem_code(item) for item in request["bundle"].get("problems") or []),
         ])
@@ -730,32 +732,25 @@ def _save(db, run: _Run, claim: _Claim, request: dict | None, decision: Decision
     old_record = deepcopy(_mapping(evidence.get(_NAMESPACE)))
     provenance = _original_provenance(candidate, claim.original)
     stamp = _now().isoformat()
-    changed_fields = set(decision.additions) if decision.status == "passed" else set()
-    if changed_fields:
-        next_content = {**claim.original, **decision.additions}
-        fingerprint = question_fingerprint(next_content)
-        for field in changed_fields:
-            # _matches_claim 已锁定版本；仍显式禁止覆盖非空字段。
-            if str(getattr(candidate, field) or "").strip():
-                raise _CandidateChanged
-            value = decision.additions[field]
-            setattr(candidate, field, value)
-            provenance[field.removesuffix("_text")] = {
-                "source": "ai_generated", "content_hash": field_content_hash(value),
-                "model_name": run.binding["model_name"], "provider_id": run.binding["provider_id"],
-                "generated_at": stamp, "review_schema": SCHEMA,
-            }
-        candidate.content_fingerprint = fingerprint
-        candidate.embedding_status = "stale"
-        candidate.duplicate_of_question_id = None
-        candidate.duplicate_similarity = None
-        candidate.duplicate_evidence = None
+    # 新执行只记录图文裁决，绝不补写内容；v1/v2 additions 仅供旧缓存验证重放。
+    if decision.additions:
+        decision = failure_decision(ReviewFailure("ai_review_generation_forbidden", "图文审核不能自动生成答案或解析，请人工核对"))
+    if (decision.status == "passed" and request is not None
+            and request.get("response_schema") == TRANSCRIPTION_SCHEMA
+            and _mapping(decision.result).get("schema_version") == TRANSCRIPTION_SCHEMA):
+        source = _mapping(_mapping(decision.result).get("source_content"))
+        removable = {
+            code for code, field in _EMPTY_PROBLEMS.items()
+            if source.get(field.removesuffix("_text")) == "absent"
+            and not str(getattr(candidate, field) or "").strip()
+        }
         previous_problems = evidence.get("problems") or []
-        removable = {code for code, field in _EMPTY_PROBLEMS.items() if field in changed_fields}
-        evidence["problems"] = [item for item in previous_problems if _problem_code(item) not in removable]
-        if (candidate.hard_gate_failed and previous_problems
-                and all(_problem_code(item) in removable for item in previous_problems)):
-            candidate.hard_gate_failed = bool(approval_blockers(candidate))
+        if isinstance(previous_problems, list):
+            evidence["problems"] = [item for item in previous_problems if _problem_code(item) not in removable]
+            # 只撤销已被真图 absent 解释的旧空字段门禁，不动其他未知硬门禁。
+            if (candidate.hard_gate_failed and previous_problems
+                    and all(_problem_code(item) in removable for item in previous_problems)):
+                candidate.hard_gate_failed = bool(approval_blockers(candidate))
     evidence.pop("system_approval", None)
     evidence["content_hash"] = content_hash_of(candidate)
     evidence["content_provenance"] = provenance
@@ -778,6 +773,8 @@ def _save(db, run: _Run, claim: _Claim, request: dict | None, decision: Decision
         "_bundle": deepcopy(request["bundle"]) if request else None,
         "_image_manifest": image_manifest(request) if request else [],
     }
+    if request is not None and request.get("response_schema") is not None:
+        record["response_schema"] = request["response_schema"]
     if decision.result is not None:
         record["result"] = deepcopy(decision.result)
     if _recovery_target(run, claim.candidate_id):

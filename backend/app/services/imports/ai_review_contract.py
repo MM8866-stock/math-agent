@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Annotated, Literal
 
 if TYPE_CHECKING:
     from app.services.imports.ai_review_compact import CompactResponse
+    from app.services.imports.ai_review_transcription import TranscriptionResponse
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
@@ -127,9 +128,12 @@ def _not_finite(value: str):
     raise ValueError("non-finite JSON value")
 
 
-def parse_response(raw: object, *, response_schema: str | None = None) -> ReviewResponse | CompactResponse:
-    # 延迟导入，v1 策略命名空间不依赖 compact 的 wire 版本。
+def parse_response(
+    raw: object, *, response_schema: str | None = None,
+) -> ReviewResponse | CompactResponse | TranscriptionResponse:
+    # 延迟导入，v1 策略命名空间不依赖新 wire；旧无 marker 缓存按自身形状重放。
     from app.services.imports.ai_review_compact import COMPACT_SCHEMA, CompactResponse
+    from app.services.imports.ai_review_transcription import TRANSCRIPTION_SCHEMA, TranscriptionResponse
 
     try:
         if isinstance(raw, str):
@@ -140,9 +144,15 @@ def parse_response(raw: object, *, response_schema: str | None = None) -> Review
             raise ValueError("review must be an object")
         if len(json.dumps(raw, ensure_ascii=False, allow_nan=False)) > MAX_RESPONSE_CHARS:
             raise ValueError("oversized review")
-        if response_schema not in (None, COMPACT_SCHEMA):
+        if response_schema not in (None, COMPACT_SCHEMA, TRANSCRIPTION_SCHEMA):
             raise ValueError("unsupported review response schema")
-        if response_schema == COMPACT_SCHEMA or "schema_version" in raw:
+        if response_schema == TRANSCRIPTION_SCHEMA:
+            return TranscriptionResponse.model_validate(raw)
+        if response_schema == COMPACT_SCHEMA:
+            return CompactResponse.model_validate(raw)
+        if "schema_version" in raw:
+            if raw["schema_version"] == TRANSCRIPTION_SCHEMA:
+                return TranscriptionResponse.model_validate(raw)
             return CompactResponse.model_validate(raw)
         return ReviewResponse.model_validate(raw)
     except (ValidationError, ValueError, TypeError, RecursionError) as exc:
@@ -201,8 +211,11 @@ def generation_allowed(request: dict, field: str) -> bool:
 
 def evaluate_response(raw: object, request: dict, *, blockers: list[str]) -> Decision:
     from app.services.imports.ai_review_compact import CompactResponse, evaluate_compact_response
+    from app.services.imports.ai_review_transcription import TranscriptionResponse, evaluate_transcription_response
 
     response = parse_response(raw, response_schema=request.get("response_schema"))
+    if isinstance(response, TranscriptionResponse):
+        return evaluate_transcription_response(response, request, blockers=blockers)
     if isinstance(response, CompactResponse):
         return evaluate_compact_response(response, request, blockers=blockers)
     if (response.candidate_id != request["candidate_id"]

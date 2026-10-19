@@ -6,8 +6,8 @@ import hashlib
 import json
 from copy import deepcopy
 
-from app.services.imports.ai_review_compact import COMPACT_SCHEMA
-from app.services.imports.ai_review_contract import SCHEMA, SYSTEM_PROMPT, ReviewFailure, public_model
+from app.services.imports.ai_review_contract import SCHEMA, ReviewFailure, public_model
+from app.services.imports.ai_review_transcription import SYSTEM_PROMPT, TRANSCRIPTION_SCHEMA
 from app.services.imports.limits import MAX_ASSET_BYTES, MAX_QUESTION_IMAGE_BYTES
 from app.services.imports.recognition import PIPELINE_ZJW_QUESTION
 from app.services.questions.content_provenance import candidate_content_provenance
@@ -125,7 +125,7 @@ def prepare_request(db, job, candidate, *, binding: dict) -> dict:
         for figure in bundle.get("figure_assets") or []
     ]
     request = {
-        "schema": SCHEMA, "response_schema": COMPACT_SCHEMA,
+        "schema": SCHEMA, "response_schema": TRANSCRIPTION_SCHEMA,
         "job_id": str(job.id), "candidate_id": str(candidate.id),
         "question_key": evidence.get("question_key"), "bundle_hash": bundle["bundle_hash"],
         "input_content_hash": content_hash_of(candidate), "candidate": content_snapshot(candidate),
