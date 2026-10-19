@@ -11,7 +11,8 @@ import json
 import uuid
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
+from sqlalchemy.orm.attributes import set_committed_value
 
 from app.models import (
     AuditEvent,
@@ -30,6 +31,7 @@ from app.services.questions.source_review import (
     reviewable_job_clause,
 )
 from app.utils.errors import BusinessError, ErrorCode
+from app.utils.tracing import get_trace_id, new_trace_id, normalize_trace_id, trace_context
 
 RUN_LEASE_SECONDS = 1800
 
@@ -181,6 +183,7 @@ async def queue_regeneration(
         **({"operation_snapshot": snapshot, "configuration_hash": configuration_hash,
             "reason": advice, "outbound": {"used": False}} if reparse else {}),
         "id": token,
+        "trace_id": get_trace_id() or new_trace_id(),
         "status": "queued",
         "error": None,
         "source_version": candidate.version,
@@ -210,6 +213,8 @@ async def queue_regeneration(
             entity_type="question_candidate",
             entity_id=candidate.id,
             action="review.regeneration_queued",
+            trace_id=evidence["regeneration"]["trace_id"],
+            request_id=evidence["regeneration"]["trace_id"],
             candidate_id=candidate.id,
             actor_user_id=identity.user_id,
             actor_role=identity.role.value,
@@ -283,6 +288,49 @@ def _save_request(candidate, request):
     }
 
 
+def _ensure_request_trace(db, candidate, request):
+    """调用方持有原候选行锁；补关联信息不能推进 candidate.version。
+
+    旧 generation 用自身 ID 作确定性兜底，而非恢复请求／对账消息的 trace。
+    Core 更新仅补 JSON trace，保留 updated_at；事务仍由原业务入口提交。
+    """
+    trace_id = normalize_trace_id(request.get("trace_id"))
+    if trace_id is not None:
+        return trace_id
+    try:
+        trace_id = uuid.UUID(str(request["id"])).hex
+    except (KeyError, TypeError, ValueError, AttributeError):
+        trace_id = _digest({"generation_id": request.get("id")})[:32]
+    trace_id = normalize_trace_id(trace_id) or _digest({"generation_id": request.get("id")})[:32]
+    request["trace_id"] = trace_id
+    evidence = {**(candidate.split_evidence or {}), "regeneration": dict(request)}
+    table = QuestionCandidate.__table__
+    with db.no_autoflush:
+        db.execute(
+            update(table)
+            .where(table.c.id == candidate.id)
+            .values(split_evidence=evidence, updated_at=table.c.updated_at)
+        )
+    set_committed_value(candidate, "split_evidence", evidence)
+    return trace_id
+
+
+def regeneration_dispatch_trace(db, candidate_id, generation_id):
+    """实际发送前核对当前 generation，旧消息不得借用新一轮 trace。"""
+    locked = _locked(db, candidate_id)
+    if locked is None:
+        db.rollback()
+        return None
+    candidate, _, _ = locked
+    request = dict((candidate.split_evidence or {}).get("regeneration") or {})
+    if request.get("id") != generation_id or request.get("status") != "queued":
+        db.rollback()
+        return None
+    trace_id = _ensure_request_trace(db, candidate, request)
+    db.commit()  # 兼容旧记录：补值落库后再发送，不在外部网络操作中持锁。
+    return trace_id
+
+
 def run_regeneration(db, candidate_id, generation_id, *, extractor=None):
     """Each delivery is fenced by its generation ID. No job-level reprocess calls."""
     locked = _locked(db, candidate_id)
@@ -293,6 +341,15 @@ def run_regeneration(db, candidate_id, generation_id, *, extractor=None):
     if request.get("id") != generation_id or request.get("status") != "queued":
         db.rollback()
         return {"status": request.get("status", "stale")}
+    trace_id = _ensure_request_trace(db, candidate, request)
+    with trace_context(trace_id, stage="question_regeneration.execute"):
+        return _run_regeneration(
+            db, candidate, job, paper, request, generation_id, extractor=extractor
+        )
+
+
+def _run_regeneration(db, candidate, job, paper, request, generation_id, *, extractor):
+    candidate_id = candidate.id
     try:
         if candidate.version != request["source_version"] + 1:
             raise BusinessError(ErrorCode.VERSION_CONFLICT, "原候选版本已变更")
@@ -386,7 +443,7 @@ def run_regeneration(db, candidate_id, generation_id, *, extractor=None):
             "regenerated_from_id": str(candidate.id),
             "generation_id": generation_id,
             "requires_human_review": True,
-            "regeneration": {"status": "completed", "error": None},
+            "regeneration": {"status": "completed", "error": None, "trace_id": request["trace_id"]},
             **({"reparse_operations": list((candidate.split_evidence or {}).get("reparse_operations") or [])} if reuse_enabled(job.stage_inputs) else {}),
         }
         if reuse_enabled(job.stage_inputs):
@@ -426,11 +483,13 @@ def persist_failure(db, candidate_id, generation_id, message, *, result_evidence
         "queued",
         "running",
     }:
-        current.update(status="failed", error=message)
-        if result_evidence is not None and current.get("kind") == "vision_reparse":
-            current["result_evidence"] = result_evidence
-        _save_request(candidate, current)
-        db.commit()
+        trace_id = _ensure_request_trace(db, candidate, current)
+        with trace_context(trace_id, stage="question_regeneration.failure"):
+            current.update(status="failed", error=message)
+            if result_evidence is not None and current.get("kind") == "vision_reparse":
+                current["result_evidence"] = result_evidence
+            _save_request(candidate, current)
+            db.commit()
     else:
         db.rollback()
 
@@ -594,17 +653,38 @@ def recoverable_requests(db):
         .order_by(QuestionCandidate.updated_at, QuestionCandidate.id)
         .limit(200)
     ).all()
+    # 后续每个候选分别结束原有事务；先取标识快照，避免 commit 使其余 ORM 行过期。
+    deliveries = [(row.id, (row.split_evidence or {})["regeneration"]["id"]) for row in rows]
+    db.rollback()
     queued = []
     now = datetime.now(timezone.utc)
-    for row in rows:
-        request = (row.split_evidence or {})["regeneration"]
-        if request["status"] == "queued":
-            queued.append((str(row.id), request["id"]))
-        elif now - datetime.fromisoformat(request["started_at"]) > timedelta(
-            seconds=RUN_LEASE_SECONDS
-        ):
-            persist_failure(
-                db, row.id, request["id"], "重生成执行中断或超时，请显式重试"
-            )
-    db.rollback()
+    for candidate_id, generation_id in deliveries:
+        locked = _locked(db, candidate_id)
+        if locked is None:
+            db.rollback()
+            continue
+        candidate, _, _ = locked
+        request = dict((candidate.split_evidence or {}).get("regeneration") or {})
+        if request.get("id") != generation_id or request.get("status") not in {"queued", "running"}:
+            db.rollback()
+            continue
+        missing_trace = normalize_trace_id(request.get("trace_id")) is None
+        trace_id = _ensure_request_trace(db, candidate, request)
+        with trace_context(trace_id, stage="question_regeneration.reconcile"):
+            if request["status"] == "queued":
+                if missing_trace:
+                    db.commit()
+                else:
+                    db.rollback()
+                queued.append((str(candidate_id), generation_id))
+            elif now - datetime.fromisoformat(request["started_at"]) > timedelta(
+                seconds=RUN_LEASE_SECONDS
+            ):
+                persist_failure(
+                    db, candidate_id, generation_id, "重生成执行中断或超时，请显式重试"
+                )
+            elif missing_trace:
+                db.commit()
+            else:
+                db.rollback()
     return queued

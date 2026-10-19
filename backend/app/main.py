@@ -1,9 +1,15 @@
 """FastAPI application entrypoint during the shared-bank cutover."""
 
+import json
 import logging
 
 from fastapi import FastAPI, Request
+from fastapi.exception_handlers import http_exception_handler, request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException
+from starlette.types import ASGIApp
 
 from app.api import imports as imports_api
 from app.api import papers as papers_api
@@ -13,24 +19,34 @@ from app.api import questions as questions_api
 from app.api import reviews as reviews_api
 from app.api import settings as settings_api
 from app.config import settings
-from app.utils.errors import BusinessError, error_response
+from app.utils.errors import BusinessError, ErrorCode, error_response
+from app.utils.tracing_logging import install_trace_logging
+from app.utils.tracing_middleware import TraceMiddleware
 
-# httpx 在 INFO 级别会原样记录预签名上传 URL 的查询参数。
-logging.getLogger("httpx").setLevel(logging.WARNING)
+# API 模块日志沿用现有文本风格；Uvicorn 的独立 handler 会单独包装。
+logging.basicConfig(level=logging.INFO)
+install_trace_logging()
 
-app = FastAPI(
+
+class TracedFastAPI(FastAPI):
+    def build_middleware_stack(self) -> ASGIApp:
+        # Starlette 的 ServerErrorMiddleware 位于普通 user middleware 外层。
+        # trace 必须再包一层，才能为其生成的 500 响应可靠追加 header。
+        return TraceMiddleware(CORSMiddleware(
+            super().build_middleware_stack(),
+            allow_origins=settings.CORS_ORIGINS,
+            allow_credentials=True,
+            allow_methods=["*"],
+            allow_headers=["*"],
+            expose_headers=["X-Trace-ID", "X-Request-ID"],
+        ))
+
+
+app = TracedFastAPI(
     title=settings.APP_NAME,
     version="0.1.0",
     docs_url="/api/docs",
     openapi_url="/api/openapi.json",
-)
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=settings.CORS_ORIGINS,
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
 )
 
 app.include_router(settings_api.router, prefix="/api/v1")
@@ -52,6 +68,37 @@ async def business_error_handler(request: Request, exc: BusinessError):
         message=exc.message,
         details=exc.details,
     )
+
+
+def _numbered_error_response(request: Request, response: JSONResponse) -> JSONResponse:
+    """保留 FastAPI 的 detail/status/headers，只补齐兼容编号。"""
+    body = json.loads(response.body)
+    trace_id = request.state.trace_id
+    body.update(trace_id=trace_id, request_id=trace_id)
+    return JSONResponse(
+        body, status_code=response.status_code,
+        headers={key: value for key, value in response.headers.items() if key.lower() != "content-length"},
+    )
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error_handler(request: Request, exc: RequestValidationError):
+    response = await request_validation_exception_handler(request, exc)
+    return _numbered_error_response(request, response)
+
+
+@app.exception_handler(HTTPException)
+async def http_error_handler(request: Request, exc: HTTPException):
+    response = await http_exception_handler(request, exc)
+    if isinstance(response, JSONResponse):
+        return _numbered_error_response(request, response)
+    return response
+
+
+@app.exception_handler(Exception)
+async def internal_error_handler(request: Request, exc: Exception):
+    # ServerErrorMiddleware 仍重新抛出供服务端处理；安全日志由外层 trace 边界统一记录。
+    return error_response(request, ErrorCode.INTERNAL_ERROR, "Request could not be completed")
 
 
 @app.get("/api/v1/health")

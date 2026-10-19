@@ -55,6 +55,7 @@ MODEL_KEYS = {
 }
 TASK_KEYS = {
     "task_id",
+    "trace_id",
     "title",
     "task_exists",
     "status",
@@ -76,6 +77,7 @@ CALL_KEYS = {
     "status",
     "attempt_id",
     "logical_call_id",
+    "trace_id",
     "attempt",
     "duration_ms",
     "input_tokens",
@@ -121,7 +123,9 @@ async def _seed_provider_model(db_session, *, priced: bool = True):
     return provider.id, row.id
 
 
-async def _seed_job(db_session, *, title: str, source_title: str | None = None):
+async def _seed_job(
+    db_session, *, title: str, source_title: str | None = None, trace_id=None
+):
     """建一个导入任务，返回任务 id。"""
 
     batch = ImportBatch(created_by=USER_ID, source="local_upload", input_payload={})
@@ -142,6 +146,7 @@ async def _seed_job(db_session, *, title: str, source_title: str | None = None):
         stage_inputs={},
         stage_states={},
         stage_outputs={},
+        trace_id=trace_id,
     )
     db_session.add(job)
     await db_session.commit()
@@ -161,6 +166,7 @@ def _attempt(
     purpose: str = "question_split",
     logical_call_id=None,
     model: str = MODEL,
+    trace_id=None,
 ):
     return ModelCallAttempt(
         attempt_id=uuid.uuid4(),
@@ -177,6 +183,7 @@ def _attempt(
         cost_micros=cost_micros,
         provider_id=provider_id,
         task_id=task_id,
+        trace_id=trace_id,
         created_at=created_at,
     )
 
@@ -306,7 +313,7 @@ async def test_summary_groups_by_purpose_and_model_with_counts(client, db_sessio
     assert {item["label"] for item in body["by_purpose"]} == {
         "切题模型",
         "题目定位模型",
-        "视觉识别模型",
+        "主识别模型（视觉）",
     }
 
     assert len(body["by_model"]) == 1
@@ -625,3 +632,80 @@ async def test_usage_endpoints_require_admin(client, db_session):
     ):
         response = await client.get(path)
         assert response.status_code == 403
+
+
+async def test_task_and_call_rows_expose_trace_identifiers(client, db_session):
+    """需求：任务与明细都输出 trace；任务行优先用持久化的 job trace。
+
+    任务被删除或 job trace 为空时，回退到已存 attempt 的 trace，绝不新生成。
+    """
+
+    job_trace = "a" * 32
+    attempt_trace = "b" * 32
+    provider_id, _ = await _seed_provider_model(db_session)
+    job_id = await _seed_job(db_session, title="带 trace 的任务", trace_id=job_trace)
+    deleted_task_id = uuid.uuid4()
+    await _add(
+        db_session,
+        [
+            _attempt(
+                provider_id=provider_id,
+                task_id=job_id,
+                created_at=NOW - timedelta(minutes=5),
+                trace_id=attempt_trace,
+            ),
+            _attempt(
+                provider_id=provider_id,
+                task_id=deleted_task_id,
+                created_at=NOW - timedelta(minutes=4),
+                trace_id=attempt_trace,
+            ),
+        ],
+    )
+
+    listing = await _tasks(client, window="today", sort="recent")
+    by_task = {item["task_id"]: item for item in listing["items"]}
+    assert set(listing["items"][0]) == TASK_KEYS
+    # 导入任务行：持久化 trace 权威，覆盖 attempt 上的观测值。
+    assert by_task[str(job_id)]["trace_id"] == job_trace
+    # 任务已删除：仍能凭 attempt 记录给出当时的 trace。
+    assert by_task[str(deleted_task_id)]["trace_id"] == attempt_trace
+
+    detail = (
+        await client.get(f"/api/v1/settings/model-usage/tasks/{job_id}")
+    ).json()
+    assert detail["task"]["trace_id"] == job_trace
+    assert detail["calls"][0]["trace_id"] == attempt_trace
+
+    missing = (
+        await client.get(f"/api/v1/settings/model-usage/tasks/{uuid.uuid4()}")
+    ).json()
+    assert missing["task"]["task_exists"] is False
+    assert missing["task"]["trace_id"] is None
+
+
+async def test_task_trace_falls_back_to_attempt_when_job_trace_is_null(
+    client, db_session
+):
+    """历史 job 没有 trace 时，任务行用已存 attempt 的 trace 兜底（不新生成）。"""
+
+    attempt_trace = "c" * 32
+    provider_id, _ = await _seed_provider_model(db_session)
+    job_id = await _seed_job(db_session, title="旧任务", trace_id=None)
+    await _add(
+        db_session,
+        [
+            _attempt(
+                provider_id=provider_id,
+                task_id=job_id,
+                created_at=NOW - timedelta(minutes=3),
+                trace_id=attempt_trace,
+            ),
+        ],
+    )
+
+    body = (
+        await client.get(f"/api/v1/settings/model-usage/tasks/{job_id}")
+    ).json()
+    assert body["task"]["trace_id"] == attempt_trace
+    assert body["calls"][0]["trace_id"] == attempt_trace

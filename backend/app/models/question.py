@@ -27,6 +27,7 @@ from app.models.question_metadata import (
     REVIEW_STATUSES,
     in_values_clause,
 )
+from app.utils.tracing import get_trace_id
 
 
 class QuestionType(str, enum.Enum):
@@ -105,6 +106,9 @@ class Question(Base):
     content_provenance: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     formulas: Mapped[dict | None] = mapped_column(JSONB)
     figures: Mapped[dict | None] = mapped_column(JSONB)
+    embedding_trace_id: Mapped[str | None] = mapped_column(
+        String(32), nullable=True, default=get_trace_id
+    )
     content_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
     subject: Mapped[str] = mapped_column(
         String(64), nullable=False, server_default="math"

@@ -18,6 +18,8 @@ from app.models import (
 from app.services.imports.recognition import PIPELINE_MINERU_REGION, locating_pending_error
 from app.services.imports.recognition_review import review_required
 from app.utils.errors import BusinessError, ErrorCode
+from app.services.imports.worker_leases import restore_import_trace
+from app.utils.tracing import trace_context
 
 
 
@@ -27,19 +29,21 @@ async def cancel_job(db, *, job_id, identity):
     if job is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Import job not found")
     await _assert_control_permission(db, job, identity)
-    if job.status in {ImportJobStatus.succeeded, ImportJobStatus.failed, ImportJobStatus.cancelled, ImportJobStatus.skipped_duplicate}:
-        return job
-    if job.status is ImportJobStatus.awaiting_region_review:
+    trace_id = await db.run_sync(lambda sync: restore_import_trace(sync, job))
+    with trace_context(trace_id):
+        if job.status in {ImportJobStatus.succeeded, ImportJobStatus.failed, ImportJobStatus.cancelled, ImportJobStatus.skipped_duplicate}:
+            return job
+        if job.status is ImportJobStatus.awaiting_region_review:
+            job.cancel_requested = True
+            job.status = ImportJobStatus.cancelled
+            job.finished_at = datetime.now(timezone.utc)
+            db.add(AuditEvent(entity_type="import_job", entity_id=job.id, action="import.cancelled", actor_user_id=identity.user_id, actor_role=identity.role.value, import_job_id=job.id, paper_id=job.paper_id))
+            await db.commit()
+            return job
         job.cancel_requested = True
-        job.status = ImportJobStatus.cancelled
-        job.finished_at = datetime.now(timezone.utc)
-        db.add(AuditEvent(entity_type="import_job", entity_id=job.id, action="import.cancelled", actor_user_id=identity.user_id, actor_role=identity.role.value, import_job_id=job.id, paper_id=job.paper_id))
+        db.add(AuditEvent(entity_type="import_job", entity_id=job.id, action="import.cancel_requested", actor_user_id=identity.user_id, actor_role=identity.role.value, import_job_id=job.id, paper_id=job.paper_id))
         await db.commit()
         return job
-    job.cancel_requested = True
-    db.add(AuditEvent(entity_type="import_job", entity_id=job.id, action="import.cancel_requested", actor_user_id=identity.user_id, actor_role=identity.role.value, import_job_id=job.id, paper_id=job.paper_id))
-    await db.commit()
-    return job
 
 
 async def retry_job(db, *, job_id, identity):
@@ -71,17 +75,19 @@ async def retry_job(db, *, job_id, identity):
         raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, retired)
     # 只有显式重试主识别失败阶段才开启新一轮逐题预算；配置与累计调用保持不变。
     # 其他阶段（包括 AI 审核恢复）仍保留原 operation 的剩余预算。
-    budget_reset = _reset_failed_extract_budget(job)
-    job.status = ImportJobStatus.queued
-    job.cancel_requested = False
-    job.retry_count += 1
-    job.finished_at = None
-    job.celery_task_id = None
-    job.error_code = None
-    job.error_detail = None
-    db.add(AuditEvent(entity_type="import_job", entity_id=job.id, action="import.retry_requested", actor_user_id=identity.user_id, actor_role=identity.role.value, import_job_id=job.id, paper_id=job.paper_id, evidence=budget_reset))
-    await db.commit()
-    return job
+    trace_id = await db.run_sync(lambda sync: restore_import_trace(sync, job))
+    with trace_context(trace_id):
+        budget_reset = _reset_failed_extract_budget(job)
+        job.status = ImportJobStatus.queued
+        job.cancel_requested = False
+        job.retry_count += 1
+        job.finished_at = None
+        job.celery_task_id = None
+        job.error_code = None
+        job.error_detail = None
+        db.add(AuditEvent(entity_type="import_job", entity_id=job.id, action="import.retry_requested", actor_user_id=identity.user_id, actor_role=identity.role.value, import_job_id=job.id, paper_id=job.paper_id, evidence=budget_reset))
+        await db.commit()
+        return job
 
 
 def _reset_failed_extract_budget(job) -> dict | None:

@@ -89,6 +89,7 @@ from app.services.settings.embedding_rebuilds import (
 )
 from app.tasks.embedding_rebuild_tasks import dispatch_embedding_rebuild
 from app.utils.errors import BusinessError, ErrorCode, error_response
+from app.utils.tracing import normalize_trace_id, trace_context
 
 router = APIRouter(prefix="/settings", tags=["settings"])
 SettingsBody = TypeVar("SettingsBody", bound=BaseModel)
@@ -376,7 +377,8 @@ async def activate_model_binding(
     )
     if rebuild is None:
         return {"binding_id": binding_id, "activated": True, "rebuild": None}
-    _try_dispatch_embedding_rebuild(rebuild.id)
+    with trace_context(normalize_trace_id(getattr(rebuild, "trace_id", None)) or rebuild.id.hex):
+        _try_dispatch_embedding_rebuild(rebuild.id)
     return {
         "binding_id": binding_id,
         "activated": False,
@@ -449,7 +451,8 @@ async def cancel_embedding_rebuild_route(
             actor=actor,
         )
     )
-    _try_dispatch_embedding_rebuild(rebuild.id)
+    with trace_context(normalize_trace_id(getattr(rebuild, "trace_id", None)) or rebuild.id.hex):
+        _try_dispatch_embedding_rebuild(rebuild.id)
     return serialize_rebuild(rebuild)
 
 
@@ -467,7 +470,8 @@ async def retry_embedding_rebuild_route(
             actor=actor,
         )
     )
-    _try_dispatch_embedding_rebuild(rebuild.id)
+    with trace_context(normalize_trace_id(getattr(rebuild, "trace_id", None)) or rebuild.id.hex):
+        _try_dispatch_embedding_rebuild(rebuild.id)
     return serialize_rebuild(rebuild)
 
 

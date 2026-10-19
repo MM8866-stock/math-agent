@@ -17,3 +17,4 @@ class FileImportResponse(BaseModel):
     paper_title: str
     job_status: ImportJobStatus
     polling_url: str
+    trace_id: str | None = None

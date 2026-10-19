@@ -46,6 +46,7 @@ from app.services.imports.recognition import (
 
 from app.services.imports.zjw_discovery import DiscoveredPaper
 from app.utils.errors import BusinessError, ErrorCode
+from app.utils.tracing import ensure_entity_trace, trace_context
 
 
 @dataclass(frozen=True)
@@ -155,43 +156,46 @@ async def _create_duplicate_submission(
         discovered_count=1,
         duplicate_skipped_count=1,
     )
-    db.add(batch)
-    await db.flush()
-    existing_job = await _existing_job(db, paper.id)
-    skip_job = ImportJob(
-        batch_id=batch.id,
-        paper_id=paper.id,
-        job_type=ImportJobType.initial_import,
-        status=ImportJobStatus.skipped_duplicate,
-        current_stage=None,
-        stage_states={},
-        stage_inputs=_duplicate_stage_inputs(existing_job, selection),
-        stage_outputs={
-            "duplicate_of_paper_id": str(paper.id),
-            "duplicate_of_job_id": str(existing_job.id) if existing_job else None,
-        },
-    )
-    db.add(skip_job)
-    await db.flush()
-    await append_audit_event(
-        db,
-        entity_type="import_batch",
-        entity_id=batch.id,
-        action="import.duplicate_skipped",
-        actor=identity,
-        changes={"content_hash": paper.content_hash},
-        evidence={"existing_paper_id": str(paper.id)},
-        context={"paper_id": paper.id, "import_job_id": skip_job.id},
-    )
-    return FileImportResponse(
-        duplicate=True,
-        batch_id=batch.id,
-        paper_id=paper.id,
-        job_id=skip_job.id,
-        paper_title=paper.paper_title,
-        job_status=skip_job.status,
-        polling_url=f"/api/v1/imports/{skip_job.id}",
-    )
+    with trace_context(ensure_entity_trace(batch)):
+        db.add(batch)
+        await db.flush()
+        existing_job = await _existing_job(db, paper.id)
+        skip_job = ImportJob(
+            batch_id=batch.id,
+            paper_id=paper.id,
+            job_type=ImportJobType.initial_import,
+            status=ImportJobStatus.skipped_duplicate,
+            current_stage=None,
+            stage_states={},
+            stage_inputs=_duplicate_stage_inputs(existing_job, selection),
+            stage_outputs={
+                "duplicate_of_paper_id": str(paper.id),
+                "duplicate_of_job_id": str(existing_job.id) if existing_job else None,
+            },
+        )
+        ensure_entity_trace(skip_job, inherited_trace_id=batch.trace_id)
+        db.add(skip_job)
+        await db.flush()
+        await append_audit_event(
+            db,
+            entity_type="import_batch",
+            entity_id=batch.id,
+            action="import.duplicate_skipped",
+            actor=identity,
+            changes={"content_hash": paper.content_hash},
+            evidence={"existing_paper_id": str(paper.id)},
+            context={"paper_id": paper.id, "import_job_id": skip_job.id},
+        )
+        return FileImportResponse(
+            duplicate=True,
+            batch_id=batch.id,
+            paper_id=paper.id,
+            job_id=skip_job.id,
+            trace_id=skip_job.trace_id,
+            paper_title=paper.paper_title,
+            job_status=skip_job.status,
+            polling_url=f"/api/v1/imports/{skip_job.id}",
+        )
 
 
 async def persist_local_pdf_submission(
@@ -216,78 +220,81 @@ async def persist_local_pdf_submission(
         discovered_count=1,
         created_count=1,
     )
-    file_rec = File(
-        storage_key=upload.storage_key,
-        original_filename=upload.original_filename,
-        mime_type=upload.mime_type,
-        size_bytes=upload.size_bytes,
-        sha256=upload.sha256,
-        file_type="standard_pdf",
-    )
-    paper = Paper(
-        paper_title=paper_title,
-        source_provider="local_upload",
-        original_filename=upload.original_filename,
-        content_hash=upload.sha256,
-        subject=metadata.subject,
-        stage=metadata.stage,
-        grade=metadata.grade,
-        semester=metadata.semester,
-        exam_year=metadata.exam_year,
-        region=metadata.region,
-        exam_type=metadata.exam_type,
-    )
-    db.add_all([batch, file_rec, paper])
-    await db.flush()
-    paper.standard_file_id = file_rec.id
-    job = ImportJob(
-        batch_id=batch.id,
-        paper_id=paper.id,
-        job_type=ImportJobType.initial_import,
-        status=ImportJobStatus.queued,
-        current_stage=ImportJobStage.preparing_pdf,
-        stage_states={},
-        stage_inputs={
-            "standard_file_id": str(file_rec.id),
-            "embedding_binding_snapshot": snapshot,
-            **selection,
-        },
-        stage_outputs={},
-    )
-    db.add(job)
-    await db.flush()
-    paper.created_by_job_id = job.id
-    db.add(
-        ProcessingArtifact(
-            import_job_id=job.id,
-            file_id=file_rec.id,
-            stage=ImportJobStage.preparing_pdf,
-            artifact_type="standard_pdf",
-            artifact_version=STANDARD_PDF_ARTIFACT_VERSION,
-            checksum=upload.sha256,
-            artifact_metadata={"size_bytes": upload.size_bytes},
+    with trace_context(ensure_entity_trace(batch)):
+        file_rec = File(
+            storage_key=upload.storage_key,
+            original_filename=upload.original_filename,
+            mime_type=upload.mime_type,
+            size_bytes=upload.size_bytes,
+            sha256=upload.sha256,
+            file_type="standard_pdf",
         )
-    )
-    await append_audit_event(
-        db,
-        entity_type="import_batch",
-        entity_id=batch.id,
-        action="import.created",
-        actor=identity,
-        changes={"content_hash": upload.sha256},
-        evidence={"file_id": str(file_rec.id)},
-        context={"paper_id": paper.id, "import_job_id": job.id},
-    )
-    await db.flush()
-    return FileImportResponse(
-        duplicate=False,
-        batch_id=batch.id,
-        paper_id=paper.id,
-        job_id=job.id,
-        paper_title=paper.paper_title,
-        job_status=job.status,
-        polling_url=f"/api/v1/imports/{job.id}",
-    )
+        paper = Paper(
+            paper_title=paper_title,
+            source_provider="local_upload",
+            original_filename=upload.original_filename,
+            content_hash=upload.sha256,
+            subject=metadata.subject,
+            stage=metadata.stage,
+            grade=metadata.grade,
+            semester=metadata.semester,
+            exam_year=metadata.exam_year,
+            region=metadata.region,
+            exam_type=metadata.exam_type,
+        )
+        db.add_all([batch, file_rec, paper])
+        await db.flush()
+        paper.standard_file_id = file_rec.id
+        job = ImportJob(
+            batch_id=batch.id,
+            paper_id=paper.id,
+            job_type=ImportJobType.initial_import,
+            status=ImportJobStatus.queued,
+            current_stage=ImportJobStage.preparing_pdf,
+            stage_states={},
+            stage_inputs={
+                "standard_file_id": str(file_rec.id),
+                "embedding_binding_snapshot": snapshot,
+                **selection,
+            },
+            stage_outputs={},
+        )
+        ensure_entity_trace(job, inherited_trace_id=batch.trace_id)
+        db.add(job)
+        await db.flush()
+        paper.created_by_job_id = job.id
+        db.add(
+            ProcessingArtifact(
+                import_job_id=job.id,
+                file_id=file_rec.id,
+                stage=ImportJobStage.preparing_pdf,
+                artifact_type="standard_pdf",
+                artifact_version=STANDARD_PDF_ARTIFACT_VERSION,
+                checksum=upload.sha256,
+                artifact_metadata={"size_bytes": upload.size_bytes},
+            )
+        )
+        await append_audit_event(
+            db,
+            entity_type="import_batch",
+            entity_id=batch.id,
+            action="import.created",
+            actor=identity,
+            changes={"content_hash": upload.sha256},
+            evidence={"file_id": str(file_rec.id)},
+            context={"paper_id": paper.id, "import_job_id": job.id},
+        )
+        await db.flush()
+        return FileImportResponse(
+            duplicate=False,
+            batch_id=batch.id,
+            paper_id=paper.id,
+            job_id=job.id,
+            trace_id=job.trace_id,
+            paper_title=paper.paper_title,
+            job_status=job.status,
+            polling_url=f"/api/v1/imports/{job.id}",
+        )
 
 
 async def _paper_has_results(db: AsyncSession, paper: Paper) -> bool:
@@ -344,65 +351,68 @@ async def reimport_into_existing_paper(
         discovered_count=1,
         created_count=1,
     )
-    file_rec = File(
-        storage_key=upload.storage_key,
-        original_filename=upload.original_filename,
-        mime_type=upload.mime_type,
-        size_bytes=upload.size_bytes,
-        sha256=upload.sha256,
-        file_type="standard_pdf",
-    )
-    db.add_all([batch, file_rec])
-    await db.flush()
-    job = ImportJob(
-        batch_id=batch.id,
-        paper_id=paper.id,
-        job_type=ImportJobType.initial_import,
-        status=ImportJobStatus.queued,
-        current_stage=ImportJobStage.preparing_pdf,
-        stage_states={},
-        stage_inputs={
-            "standard_file_id": str(file_rec.id),
-            "embedding_binding_snapshot": snapshot,
-            **selection,
-        },
-        stage_outputs={},
-    )
-    db.add(job)
-    await db.flush()
-    paper.standard_file_id = file_rec.id
-    paper.created_by_job_id = paper.created_by_job_id or job.id
-    db.add(
-        ProcessingArtifact(
-            import_job_id=job.id,
-            file_id=file_rec.id,
-            stage=ImportJobStage.preparing_pdf,
-            artifact_type="standard_pdf",
-            artifact_version=STANDARD_PDF_ARTIFACT_VERSION,
-            checksum=upload.sha256,
-            artifact_metadata={"size_bytes": upload.size_bytes},
+    with trace_context(ensure_entity_trace(batch)):
+        file_rec = File(
+            storage_key=upload.storage_key,
+            original_filename=upload.original_filename,
+            mime_type=upload.mime_type,
+            size_bytes=upload.size_bytes,
+            sha256=upload.sha256,
+            file_type="standard_pdf",
         )
-    )
-    await append_audit_event(
-        db,
-        entity_type="import_batch",
-        entity_id=batch.id,
-        action="import.reimported_empty_paper",
-        actor=identity,
-        changes={"content_hash": upload.sha256},
-        evidence={"file_id": str(file_rec.id), "paper_id": str(paper.id)},
-        context={"paper_id": paper.id, "import_job_id": job.id},
-    )
-    await db.flush()
-    return FileImportResponse(
-        duplicate=False,
-        batch_id=batch.id,
-        paper_id=paper.id,
-        job_id=job.id,
-        paper_title=paper.paper_title,
-        job_status=job.status,
-        polling_url=f"/api/v1/imports/{job.id}",
-    )
+        db.add_all([batch, file_rec])
+        await db.flush()
+        job = ImportJob(
+            batch_id=batch.id,
+            paper_id=paper.id,
+            job_type=ImportJobType.initial_import,
+            status=ImportJobStatus.queued,
+            current_stage=ImportJobStage.preparing_pdf,
+            stage_states={},
+            stage_inputs={
+                "standard_file_id": str(file_rec.id),
+                "embedding_binding_snapshot": snapshot,
+                **selection,
+            },
+            stage_outputs={},
+        )
+        ensure_entity_trace(job, inherited_trace_id=batch.trace_id)
+        db.add(job)
+        await db.flush()
+        paper.standard_file_id = file_rec.id
+        paper.created_by_job_id = paper.created_by_job_id or job.id
+        db.add(
+            ProcessingArtifact(
+                import_job_id=job.id,
+                file_id=file_rec.id,
+                stage=ImportJobStage.preparing_pdf,
+                artifact_type="standard_pdf",
+                artifact_version=STANDARD_PDF_ARTIFACT_VERSION,
+                checksum=upload.sha256,
+                artifact_metadata={"size_bytes": upload.size_bytes},
+            )
+        )
+        await append_audit_event(
+            db,
+            entity_type="import_batch",
+            entity_id=batch.id,
+            action="import.reimported_empty_paper",
+            actor=identity,
+            changes={"content_hash": upload.sha256},
+            evidence={"file_id": str(file_rec.id), "paper_id": str(paper.id)},
+            context={"paper_id": paper.id, "import_job_id": job.id},
+        )
+        await db.flush()
+        return FileImportResponse(
+            duplicate=False,
+            batch_id=batch.id,
+            paper_id=paper.id,
+            job_id=job.id,
+            trace_id=job.trace_id,
+            paper_title=paper.paper_title,
+            job_status=job.status,
+            polling_url=f"/api/v1/imports/{job.id}",
+        )
 
 
 async def _discard_duplicate_staging(upload: StoredUpload) -> None:
@@ -659,26 +669,27 @@ async def create_zjw_batch(
         },
         discovery_status=ImportBatchDiscoveryStatus.pending,
     )
-    db.add(batch)
-    await db.flush()
-    await append_audit_event(
-        db,
-        entity_type="import_batch",
-        entity_id=batch.id,
-        action="import.zjw_batch_created",
-        actor=identity,
-        changes={
-            "source": "zjw",
-            "normalized_subject": normalized_subject,
-            "auto_paginate": auto_paginate,
-        },
-        evidence={
-            "limits": limits,
-            "source_request_policy": source_request_policy,
-        },
-    )
-    await db.commit()
-    return batch
+    with trace_context(ensure_entity_trace(batch)):
+        db.add(batch)
+        await db.flush()
+        await append_audit_event(
+            db,
+            entity_type="import_batch",
+            entity_id=batch.id,
+            action="import.zjw_batch_created",
+            actor=identity,
+            changes={
+                "source": "zjw",
+                "normalized_subject": normalized_subject,
+                "auto_paginate": auto_paginate,
+            },
+            evidence={
+                "limits": limits,
+                "source_request_policy": source_request_policy,
+            },
+        )
+        await db.commit()
+        return batch
 
 
 async def persist_zjw_discovered_papers(

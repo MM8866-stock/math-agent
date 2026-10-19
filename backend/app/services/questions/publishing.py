@@ -36,6 +36,7 @@ from app.services.questions.source_review import (
     option_figure_gate_applies,
 )
 from app.utils.errors import BusinessError
+from app.utils.tracing import get_trace_id, new_trace_id, normalize_trace_id
 
 
 class PublishingError(RuntimeError):
@@ -187,6 +188,11 @@ def publish_candidate(
         formulas=candidate.formulas,
         figures=figures,
         content_fingerprint=candidate.content_fingerprint,
+        # 复制已有向量时保留其来源；需要新生成时沿当前发布执行的 trace。
+        embedding_trace_id=(
+            normalize_trace_id(getattr(candidate, "embedding_trace_id", None))
+            if copy_embedding else None
+        ) or get_trace_id() or new_trace_id(),
         quality_status=QuestionQuality(kind),
         created_by_job_id=job_id,
     )

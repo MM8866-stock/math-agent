@@ -20,6 +20,8 @@ from app.models import (
 )
 from app.services.audit import append_audit_event
 from app.utils.errors import BusinessError, ErrorCode
+from app.services.imports.worker_leases import restore_import_trace
+from app.utils.tracing import trace_context
 
 # 发现仍在推进的状态；不在这三个里的批次已经终态，取消没有意义。
 ACTIVE_DISCOVERY_STATUSES = frozenset({"pending", "running", "paused"})
@@ -46,6 +48,7 @@ def batch_view(batch: ImportBatch, *, dispatch_pending: bool = False) -> dict[st
     reason = batch.error_summary.get("reason") if batch.error_summary else None
     return {
         "batch_id": batch.id,
+        "trace_id": batch.trace_id,
         # 两阶段串行导入新增的执行态字段：HTTP 与 RPC 都要投影，否则切换后前端拿不到。
         "execution_status": batch.execution_status.value,
         "started_at": batch.started_at,
@@ -117,65 +120,68 @@ async def request_discovery_cancel(
             ErrorCode.IDEMPOTENCY_CONFLICT,
             f"Discovery is already terminal: {row.discovery_status.value}",
         )
-    now = datetime.now(timezone.utc)
-    if row.discovery_status is ImportBatchDiscoveryStatus.paused:
-        batch = await db.scalar(
-            update(ImportBatch)
-            .where(
-                ImportBatch.id == batch_id,
-                ImportBatch.discovery_status == ImportBatchDiscoveryStatus.paused,
+    authority = await db.scalar(select(ImportBatch).where(ImportBatch.id == batch_id))
+    trace_id = await db.run_sync(lambda sync: restore_import_trace(sync, authority))
+    with trace_context(trace_id):
+        now = datetime.now(timezone.utc)
+        if row.discovery_status is ImportBatchDiscoveryStatus.paused:
+            batch = await db.scalar(
+                update(ImportBatch)
+                .where(
+                    ImportBatch.id == batch_id,
+                    ImportBatch.discovery_status == ImportBatchDiscoveryStatus.paused,
+                )
+                .values(
+                    cancel_requested=True,
+                    discovery_status=ImportBatchDiscoveryStatus.cancelled,
+                    discovery_run_token=None,
+                    discovery_lease_expires_at=None,
+                    error_summary={
+                        "reason": "cancel_requested",
+                        "cancelled_at": now.isoformat(),
+                    },
+                    updated_at=now,
+                    version=ImportBatch.version + 1,
+                )
+                .returning(ImportBatch)
             )
-            .values(
-                cancel_requested=True,
-                discovery_status=ImportBatchDiscoveryStatus.cancelled,
-                discovery_run_token=None,
-                discovery_lease_expires_at=None,
-                error_summary={
-                    "reason": "cancel_requested",
-                    "cancelled_at": now.isoformat(),
-                },
-                updated_at=now,
-                version=ImportBatch.version + 1,
+            if batch is not None:
+                await append_audit_event(
+                    db,
+                    entity_type="import_batch",
+                    entity_id=batch_id,
+                    action="import.zjw_discovery_cancelled",
+                    actor=identity,
+                    reason="cancel_requested",
+                    evidence={"previous_status": "paused", "completed_at": now},
+                )
+        else:
+            batch = await db.scalar(
+                update(ImportBatch)
+                .where(
+                    ImportBatch.id == batch_id,
+                    ImportBatch.discovery_status.in_({
+                        ImportBatchDiscoveryStatus.pending,
+                        ImportBatchDiscoveryStatus.running,
+                    }),
+                )
+                .values(
+                    cancel_requested=True,
+                    updated_at=now,
+                    version=ImportBatch.version + 1,
+                )
+                .returning(ImportBatch)
             )
-            .returning(ImportBatch)
-        )
-        if batch is not None:
-            await append_audit_event(
-                db,
-                entity_type="import_batch",
-                entity_id=batch_id,
-                action="import.zjw_discovery_cancelled",
-                actor=identity,
-                reason="cancel_requested",
-                evidence={"previous_status": "paused", "completed_at": now},
+        if batch is None:
+            current_status = await db.scalar(
+                select(ImportBatch.discovery_status).where(ImportBatch.id == batch_id)
             )
-    else:
-        batch = await db.scalar(
-            update(ImportBatch)
-            .where(
-                ImportBatch.id == batch_id,
-                ImportBatch.discovery_status.in_({
-                    ImportBatchDiscoveryStatus.pending,
-                    ImportBatchDiscoveryStatus.running,
-                }),
+            raise BusinessError(
+                ErrorCode.IDEMPOTENCY_CONFLICT,
+                f"Discovery is already terminal: {current_status.value}",
             )
-            .values(
-                cancel_requested=True,
-                updated_at=now,
-                version=ImportBatch.version + 1,
-            )
-            .returning(ImportBatch)
-        )
-    if batch is None:
-        current_status = await db.scalar(
-            select(ImportBatch.discovery_status).where(ImportBatch.id == batch_id)
-        )
-        raise BusinessError(
-            ErrorCode.IDEMPOTENCY_CONFLICT,
-            f"Discovery is already terminal: {current_status.value}",
-        )
-    await db.commit()
-    return batch
+        await db.commit()
+        return batch
 
 
 def item_view(item: ImportBatchItem) -> dict[str, object]:
@@ -291,6 +297,7 @@ async def list_batches(
         items.append(
             {
                 "batch_id": batch.id,
+                "trace_id": batch.trace_id,
                 "status": batch.discovery_status.value,
                 "execution_status": batch.execution_status.value,
                 "created_at": batch.created_at,

@@ -4,22 +4,39 @@ import logging
 import uuid
 
 from app.database import SyncSessionLocal
-from app.services.questions.regeneration import recoverable_requests, run_regeneration
+from app.services.questions.regeneration import (
+    recoverable_requests,
+    regeneration_dispatch_trace,
+    run_regeneration,
+)
 from app.tasks.celery_app import celery_app
+from app.utils.tracing import trace_context
 
 logger = logging.getLogger(__name__)
 
 
 def dispatch_regeneration(candidate_id, generation_id):
     try:
-        regenerate_question.delay(str(candidate_id), generation_id)
-        return True
-    except Exception:
+        with SyncSessionLocal() as db:
+            trace_id = regeneration_dispatch_trace(db, uuid.UUID(str(candidate_id)), generation_id)
+    except Exception as exc:
         logger.warning(
             "Repair dispatch deferred to outbox reconciliation",
-            extra={"candidate_id": str(candidate_id)},
+            extra={"candidate_id": str(candidate_id), "error_type": type(exc).__name__},
         )
         return False
+    if trace_id is None:
+        return False
+    with trace_context(trace_id, stage="question_regeneration.dispatch"):
+        try:
+            regenerate_question.delay(str(candidate_id), generation_id)
+            return True
+        except Exception as exc:
+            logger.warning(
+                "Repair dispatch deferred to outbox reconciliation",
+                extra={"candidate_id": str(candidate_id), "error_type": type(exc).__name__},
+            )
+            return False
 
 
 @celery_app.task(name="app.tasks.regenerate_question", acks_late=True)

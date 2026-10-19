@@ -31,6 +31,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
+from app.utils.tracing import get_trace_id
 
 # 取值必须与 app/services/metadata/catalog.py 的种子校验保持一致；状态集合与
 # 设计文档第 7 节（执行状态、审核状态、适用性）一一对应。
@@ -224,6 +225,9 @@ class QuestionMetadataRun(Base):
         PG_UUID(as_uuid=True),
         ForeignKey("questions.id", ondelete="CASCADE"),
         nullable=False,
+    )
+    trace_id: Mapped[str | None] = mapped_column(
+        String(32), nullable=True, default=get_trace_id
     )
     question_version: Mapped[int] = mapped_column(Integer, nullable=False)
     course_scope: Mapped[str] = mapped_column(String(32), nullable=False)

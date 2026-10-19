@@ -8,12 +8,14 @@ from enum import Enum
 import os
 import re
 import stat
+import uuid
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models import File
 from app.services.imports.files import _open_uploads_directory
+from app.utils.tracing import trace_context
 
 
 _UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
@@ -86,66 +88,70 @@ def reconcile_import_storage(
             if storage_key is None:
                 ignored_count += 1
                 continue
-            try:
-                file_stat = os.stat(name, dir_fd=uploads_fd, follow_symlinks=False)
-            except FileNotFoundError:
-                continue
-            if not (stat.S_ISREG(file_stat.st_mode) or stat.S_ISLNK(file_stat.st_mode)):
-                ignored_count += 1
-                continue
-            if recovered is not None:
-                # 隔离名：仍被引用就改回原名。恢复不删字节，因此不受宽限期限制，写入者
-                # 在隔离之后提交的引用能在下一轮就换回字节。
-                if storage_key in referenced_keys or _is_currently_referenced(
-                    db, storage_key
-                ):
-                    # 原名已被另一份字节占用时不得覆盖，两份字节都保持原样。
-                    _move_upload_entry(uploads_fd, name, target_name)
-                    protected_count += 1
+            # Orphans have no import row to restore. Their storage UUID is an
+            # object-specific deterministic context, never the scanner task trace.
+            candidate = _FINAL_PATTERN.fullmatch(target_name) or _STAGING_PATTERN.fullmatch(target_name)
+            with trace_context(uuid.UUID(candidate.group("id")).hex):
+                try:
+                    file_stat = os.stat(name, dir_fd=uploads_fd, follow_symlinks=False)
+                except FileNotFoundError:
                     continue
-                # 无引用才删，且要等隔离年龄超过宽限期：mtime 是隔离时记下的那一轮时间，
-                # 所以本轮刚隔离出来的条目一定落在宽限期内，删除只能发生在更晚的某一轮。
+                if not (stat.S_ISREG(file_stat.st_mode) or stat.S_ISLNK(file_stat.st_mode)):
+                    ignored_count += 1
+                    continue
+                if recovered is not None:
+                    # 隔离名：仍被引用就改回原名。恢复不删字节，因此不受宽限期限制，写入者
+                    # 在隔离之后提交的引用能在下一轮就换回字节。
+                    if storage_key in referenced_keys or _is_currently_referenced(
+                        db, storage_key
+                    ):
+                        # 原名已被另一份字节占用时不得覆盖，两份字节都保持原样。
+                        _move_upload_entry(uploads_fd, name, target_name)
+                        protected_count += 1
+                        continue
+                    # 无引用才删，且要等隔离年龄超过宽限期：mtime 是隔离时记下的那一轮时间，
+                    # 所以本轮刚隔离出来的条目一定落在宽限期内，删除只能发生在更晚的某一轮。
+                    if active_now.timestamp() - file_stat.st_mtime < grace_seconds:
+                        protected_count += 1
+                        continue
+                    # 残余窗口：上面这次引用查询与下面的 unlink 之间还有一个系统调用级的间
+                    # 隙。写入者恰好在这两者之间提交 File 行时，字节仍会被删成悬空行；对账
+                    # 侧无法单独消除这个窗口，只能靠"隔离 + 隔一整轮 + 删除前复查"把它从
+                    # "随时可能命中"压到"必须精确落在两次查询之间"。
+                    try:
+                        os.unlink(name, dir_fd=uploads_fd)
+                    except FileNotFoundError:
+                        continue
+                    removed.append(target_name)
+                    continue
+                # 候选在宽限期内不动：mtime 未超过宽限期的字节不参与隔离与回收。
                 if active_now.timestamp() - file_stat.st_mtime < grace_seconds:
                     protected_count += 1
                     continue
-                # 残余窗口：上面这次引用查询与下面的 unlink 之间还有一个系统调用级的间
-                # 隙。写入者恰好在这两者之间提交 File 行时，字节仍会被删成悬空行；对账
-                # 侧无法单独消除这个窗口，只能靠"隔离 + 隔一整轮 + 删除前复查"把它从
-                # "随时可能命中"压到"必须精确落在两次查询之间"。
-                try:
-                    os.unlink(name, dir_fd=uploads_fd)
-                except FileNotFoundError:
+                if storage_key in referenced_keys or _is_currently_referenced(db, storage_key):
+                    protected_count += 1
                     continue
-                removed.append(target_name)
-                continue
-            # 候选在宽限期内不动：mtime 未超过宽限期的字节不参与隔离与回收。
-            if active_now.timestamp() - file_stat.st_mtime < grace_seconds:
+                # 新候选：本轮只隔离，不删除。隔离内部先盖时间戳再删原名，所以隔离名一旦
+                # 顶替了原名，它必定带着这一轮的时间戳。
+                quarantine_name = _reclaiming_name(name)
+                outcome = _isolate_upload_entry(
+                    uploads_fd,
+                    name,
+                    quarantine_name,
+                    file_stat,
+                    active_now,
+                )
+                if outcome is _MoveOutcome.MISSING:
+                    continue
+                if outcome is _MoveOutcome.TARGET_EXISTS:
+                    # 隔离名已被另一份字节占用：不得覆盖，两份字节都保持原样。
+                    protected_count += 1
+                    continue
                 protected_count += 1
-                continue
-            if storage_key in referenced_keys or _is_currently_referenced(db, storage_key):
-                protected_count += 1
-                continue
-            # 新候选：本轮只隔离，不删除。隔离内部先盖时间戳再删原名，所以隔离名一旦
-            # 顶替了原名，它必定带着这一轮的时间戳。
-            quarantine_name = _reclaiming_name(name)
-            outcome = _isolate_upload_entry(
-                uploads_fd,
-                name,
-                quarantine_name,
-                file_stat,
-                active_now,
-            )
-            if outcome is _MoveOutcome.MISSING:
-                continue
-            if outcome is _MoveOutcome.TARGET_EXISTS:
-                # 隔离名已被另一份字节占用：不得覆盖，两份字节都保持原样。
-                protected_count += 1
-                continue
-            protected_count += 1
-            if _is_currently_referenced(db, storage_key):
-                # 隔离之后才提交的引用：立刻把字节放回原名（同样不得覆盖）。
-                _move_upload_entry(uploads_fd, quarantine_name, name)
-                continue
+                if _is_currently_referenced(db, storage_key):
+                    # 隔离之后才提交的引用：立刻把字节放回原名（同样不得覆盖）。
+                    _move_upload_entry(uploads_fd, quarantine_name, name)
+                    continue
         if removed:
             os.fsync(uploads_fd)
     finally:

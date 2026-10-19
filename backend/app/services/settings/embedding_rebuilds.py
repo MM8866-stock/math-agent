@@ -5,10 +5,11 @@ import uuid
 from datetime import datetime, timezone
 from decimal import Decimal
 
-from sqlalchemy import and_, delete, func, or_, select, text
+from sqlalchemy import and_, delete, func, inspect, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.engine import Connection
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm.attributes import set_committed_value
 
 from app.api.dependencies import Identity, UserRole
 from app.clients.embedding_constants import EMBEDDING_DIMENSION
@@ -28,8 +29,31 @@ from app.services.questions.embedding_text import (
     embedding_content_hash,
 )
 from app.utils.errors import BusinessError, ErrorCode
+from app.utils.tracing import ensure_entity_trace, normalize_trace_id, trace_context
 
 MAX_FINAL_CATCH_UP_ROUNDS = 5
+
+
+def ensure_rebuild_trace(rebuild) -> str:
+    """历史任务确定性补值，保留 updated_at；由调用方原事务提交。"""
+    trace_id = normalize_trace_id(getattr(rebuild, "trace_id", None))
+    if trace_id is None:
+        trace_id = uuid.UUID(str(rebuild.id)).hex
+        state = inspect(rebuild, raiseerr=False)
+        if state is not None and state.persistent and state.session is not None:
+            table = state.mapper.local_table
+            # Keep a trace-only restore from invoking ORM/onupdate bookkeeping.
+            # Reuse the caller's session without adding locks or commits.
+            set_committed_value(rebuild, "trace_id", trace_id)
+            state.session.execute(
+                update(table)
+                .where(table.c.id == rebuild.id)
+                .values(trace_id=trace_id, updated_at=table.c.updated_at)
+            )
+        else:
+            # Transient entities and lightweight service fakes have no stored row.
+            rebuild.trace_id = trace_id
+    return trace_id
 
 
 def create_embedding_rebuild(
@@ -99,6 +123,7 @@ def create_embedding_rebuild(
         )
     )
     if existing is not None:
+        ensure_rebuild_trace(existing)
         return existing
     rebuild = EmbeddingRebuildJob(
         old_binding_id=old_binding.id,
@@ -107,6 +132,7 @@ def create_embedding_rebuild(
         total_count=total,
         created_by=actor.user_id,
     )
+    ensure_entity_trace(rebuild)
     new_binding.status = ModelBindingStatus.rebuilding
     new_binding.updated_by = actor.user_id
     db.add_all(
@@ -184,187 +210,188 @@ def _run_embedding_rebuild(db, rebuild_id: uuid.UUID, *, embed, embed_many):
     )
     if rebuild is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Embedding rebuild not found")
-    if rebuild.status in {
-        EmbeddingRebuildStatus.completed,
-        EmbeddingRebuildStatus.cancelled,
-    }:
-        return rebuild
-    new_binding = db.scalar(
-        select(ModelBinding)
-        .where(ModelBinding.id == rebuild.new_binding_id)
-        .with_for_update()
-    )
-    old_binding = db.scalar(
-        select(ModelBinding)
-        .where(ModelBinding.id == rebuild.old_binding_id)
-        .with_for_update()
-    )
-    if old_binding is None or new_binding is None:
-        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Embedding binding not found")
-    if rebuild.cancel_requested:
-        _cancel(db, rebuild, new_binding)
-        return rebuild
-    if rebuild.status is EmbeddingRebuildStatus.failed:
-        return rebuild
-    if not _rebuild_owns_binding(db, rebuild):
-        rebuild.status = EmbeddingRebuildStatus.failed
-        rebuild.failed_count = max(rebuild.failed_count, 1)
-        rebuild.current_error = "embedding rebuild was superseded"
-        db.commit()
-        return rebuild
-    if (
-        old_binding.status is not ModelBindingStatus.active
-        or new_binding.status is ModelBindingStatus.active
-    ):
-        rebuild.status = EmbeddingRebuildStatus.failed
-        rebuild.failed_count = max(rebuild.failed_count, 1)
-        rebuild.current_error = "active embedding binding changed"
-        db.commit()
-        return rebuild
-    if rebuild.status is EmbeddingRebuildStatus.running:
-        rebuild.processed_count = 0
-        rebuild.progress = Decimal("0")
-    rebuild.status = EmbeddingRebuildStatus.running
-    rebuild.started_at = rebuild.started_at or datetime.now(timezone.utc)
-    new_binding.status = ModelBindingStatus.rebuilding
-    db.commit()
-    question_ids = _target_question_ids(db, rebuild)
-    minimum_total = rebuild.processed_count + len(question_ids)
-    if rebuild.total_count < minimum_total:
-        rebuild.total_count = minimum_total
-        db.commit()
-    window_size = _embedding_window_size(new_binding) if embed_many is not None else 1
-    failures: list[str] = []
-    for question_id_window in _chunks(question_ids, window_size):
-        db.expire_all()
-        rebuild = db.get(EmbeddingRebuildJob, rebuild_id)
+    with trace_context(ensure_rebuild_trace(rebuild), stage="embedding_rebuild"):
         if rebuild.status in {
             EmbeddingRebuildStatus.completed,
             EmbeddingRebuildStatus.cancelled,
         }:
             return rebuild
+        new_binding = db.scalar(
+            select(ModelBinding)
+            .where(ModelBinding.id == rebuild.new_binding_id)
+            .with_for_update()
+        )
+        old_binding = db.scalar(
+            select(ModelBinding)
+            .where(ModelBinding.id == rebuild.old_binding_id)
+            .with_for_update()
+        )
+        if old_binding is None or new_binding is None:
+            raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Embedding binding not found")
         if rebuild.cancel_requested:
-            new_binding = db.get(ModelBinding, rebuild.new_binding_id)
             _cancel(db, rebuild, new_binding)
             return rebuild
-        questions_by_id = {
-            question.id: question
-            for question in db.scalars(
-                select(Question).where(Question.id.in_(question_id_window))
-            ).all()
-        }
-        questions = [
-            questions_by_id[question_id]
-            for question_id in question_id_window
-            if question_id in questions_by_id
-        ]
-        if not questions:
-            continue
-        # 断点续跑/重投递时跳过已按当前内容嵌入过的题目：命中
-        # (embedding_version, content_hash) 的直接计入进度，不再重调 API，
-        # 避免 worker 重启后把全库 token 重新花一遍。
-        stored_hashes = dict(
-            db.execute(
-                select(
-                    QuestionEmbedding.question_id,
-                    QuestionEmbedding.content_hash,
-                ).where(
-                    QuestionEmbedding.question_id.in_(
-                        [question.id for question in questions]
-                    ),
-                    QuestionEmbedding.embedding_version
-                    == _embedding_version(new_binding),
-                )
-            ).all()
-        )
-        pending_questions = [
-            question
-            for question in questions
-            if stored_hashes.get(question.id)
-            != embedding_content_hash(_question_embedding_content(question))
-        ]
-        pending_question_ids = [question.id for question in pending_questions]
-        try:
-            if pending_questions:
-                vectors = _embed_questions(
-                    pending_questions,
-                    embed=embed,
-                    embed_many=embed_many,
-                    cancel_requested=lambda: _rebuild_cancel_requested(db, rebuild_id),
-                    heartbeat=lambda: _rebuild_heartbeat(db, rebuild_id),
-                )
-                for question, vector in zip(pending_questions, vectors, strict=True):
-                    _upsert_question_embedding(db, question, new_binding, vector)
-            rebuild.processed_count += len(questions)
-            rebuild.progress = Decimal(rebuild.processed_count) / Decimal(
-                rebuild.total_count
-            )
+        if rebuild.status is EmbeddingRebuildStatus.failed:
+            return rebuild
+        if not _rebuild_owns_binding(db, rebuild):
+            rebuild.status = EmbeddingRebuildStatus.failed
+            rebuild.failed_count = max(rebuild.failed_count, 1)
+            rebuild.current_error = "embedding rebuild was superseded"
             db.commit()
-        except Exception as exc:
-            db.rollback()
-            if isinstance(exc, IntegrityError) and _deleted_question_ids(
-                db, pending_question_ids
-            ):
-                db.commit()
-                continue
-            db.rollback()
-            failures.extend(str(question_id) for question_id in pending_question_ids)
-    rebuild = db.scalar(
-        select(EmbeddingRebuildJob)
-        .where(EmbeddingRebuildJob.id == rebuild_id)
-        .with_for_update()
-    )
-    if rebuild.status in {
-        EmbeddingRebuildStatus.completed,
-        EmbeddingRebuildStatus.cancelled,
-    }:
-        return rebuild
-    new_binding = db.scalar(
-        select(ModelBinding)
-        .where(ModelBinding.id == rebuild.new_binding_id)
-        .with_for_update()
-    )
-    if rebuild.cancel_requested:
-        _cancel(db, rebuild, new_binding)
-        return rebuild
-    if failures:
-        rebuild.status = EmbeddingRebuildStatus.failed
-        rebuild.failed_count = len(failures)
-        rebuild.current_error = json.dumps(
-            {"failed_question_ids": failures},
-            ensure_ascii=False,
-        )
+            return rebuild
         if (
-            _rebuild_owns_binding(db, rebuild)
-            and new_binding.status is not ModelBindingStatus.active
+            old_binding.status is not ModelBindingStatus.active
+            or new_binding.status is ModelBindingStatus.active
         ):
-            new_binding.status = ModelBindingStatus.failed
+            rebuild.status = EmbeddingRebuildStatus.failed
+            rebuild.failed_count = max(rebuild.failed_count, 1)
+            rebuild.current_error = "active embedding binding changed"
+            db.commit()
+            return rebuild
+        if rebuild.status is EmbeddingRebuildStatus.running:
+            rebuild.processed_count = 0
+            rebuild.progress = Decimal("0")
+        rebuild.status = EmbeddingRebuildStatus.running
+        rebuild.started_at = rebuild.started_at or datetime.now(timezone.utc)
+        new_binding.status = ModelBindingStatus.rebuilding
         db.commit()
-        return rebuild
-    db.commit()
-    for _round in range(MAX_FINAL_CATCH_UP_ROUNDS):
-        final_failures = _complete_current_question_set(
-            db,
-            rebuild_id=rebuild_id,
-            binding_id=new_binding.id,
-            embed=embed,
-            embed_many=embed_many,
-        )
-        if final_failures:
-            return _finish_failed_or_cancelled(
-                db,
-                rebuild_id,
-                failed_question_ids=final_failures,
+        question_ids = _target_question_ids(db, rebuild)
+        minimum_total = rebuild.processed_count + len(question_ids)
+        if rebuild.total_count < minimum_total:
+            rebuild.total_count = minimum_total
+            db.commit()
+        window_size = _embedding_window_size(new_binding) if embed_many is not None else 1
+        failures: list[str] = []
+        for question_id_window in _chunks(question_ids, window_size):
+            db.expire_all()
+            rebuild = db.get(EmbeddingRebuildJob, rebuild_id)
+            if rebuild.status in {
+                EmbeddingRebuildStatus.completed,
+                EmbeddingRebuildStatus.cancelled,
+            }:
+                return rebuild
+            if rebuild.cancel_requested:
+                new_binding = db.get(ModelBinding, rebuild.new_binding_id)
+                _cancel(db, rebuild, new_binding)
+                return rebuild
+            questions_by_id = {
+                question.id: question
+                for question in db.scalars(
+                    select(Question).where(Question.id.in_(question_id_window))
+                ).all()
+            }
+            questions = [
+                questions_by_id[question_id]
+                for question_id in question_id_window
+                if question_id in questions_by_id
+            ]
+            if not questions:
+                continue
+            # 断点续跑/重投递时跳过已按当前内容嵌入过的题目：命中
+            # (embedding_version, content_hash) 的直接计入进度，不再重调 API，
+            # 避免 worker 重启后把全库 token 重新花一遍。
+            stored_hashes = dict(
+                db.execute(
+                    select(
+                        QuestionEmbedding.question_id,
+                        QuestionEmbedding.content_hash,
+                    ).where(
+                        QuestionEmbedding.question_id.in_(
+                            [question.id for question in questions]
+                        ),
+                        QuestionEmbedding.embedding_version
+                        == _embedding_version(new_binding),
+                    )
+                ).all()
             )
-        switched = _try_atomic_switch(db, rebuild_id)
-        if switched is not None:
-            return switched
-    return _finish_failed_or_cancelled(
-        db,
-        rebuild_id,
-        failed_question_ids=[],
-        failure_reason="embedding rebuild could not reach a stable question set",
-    )
+            pending_questions = [
+                question
+                for question in questions
+                if stored_hashes.get(question.id)
+                != embedding_content_hash(_question_embedding_content(question))
+            ]
+            pending_question_ids = [question.id for question in pending_questions]
+            try:
+                if pending_questions:
+                    vectors = _embed_questions(
+                        pending_questions,
+                        embed=embed,
+                        embed_many=embed_many,
+                        cancel_requested=lambda: _rebuild_cancel_requested(db, rebuild_id),
+                        heartbeat=lambda: _rebuild_heartbeat(db, rebuild_id),
+                    )
+                    for question, vector in zip(pending_questions, vectors, strict=True):
+                        _upsert_question_embedding(db, question, new_binding, vector)
+                rebuild.processed_count += len(questions)
+                rebuild.progress = Decimal(rebuild.processed_count) / Decimal(
+                    rebuild.total_count
+                )
+                db.commit()
+            except Exception as exc:
+                db.rollback()
+                if isinstance(exc, IntegrityError) and _deleted_question_ids(
+                    db, pending_question_ids
+                ):
+                    db.commit()
+                    continue
+                db.rollback()
+                failures.extend(str(question_id) for question_id in pending_question_ids)
+        rebuild = db.scalar(
+            select(EmbeddingRebuildJob)
+            .where(EmbeddingRebuildJob.id == rebuild_id)
+            .with_for_update()
+        )
+        if rebuild.status in {
+            EmbeddingRebuildStatus.completed,
+            EmbeddingRebuildStatus.cancelled,
+        }:
+            return rebuild
+        new_binding = db.scalar(
+            select(ModelBinding)
+            .where(ModelBinding.id == rebuild.new_binding_id)
+            .with_for_update()
+        )
+        if rebuild.cancel_requested:
+            _cancel(db, rebuild, new_binding)
+            return rebuild
+        if failures:
+            rebuild.status = EmbeddingRebuildStatus.failed
+            rebuild.failed_count = len(failures)
+            rebuild.current_error = json.dumps(
+                {"failed_question_ids": failures},
+                ensure_ascii=False,
+            )
+            if (
+                _rebuild_owns_binding(db, rebuild)
+                and new_binding.status is not ModelBindingStatus.active
+            ):
+                new_binding.status = ModelBindingStatus.failed
+            db.commit()
+            return rebuild
+        db.commit()
+        for _round in range(MAX_FINAL_CATCH_UP_ROUNDS):
+            final_failures = _complete_current_question_set(
+                db,
+                rebuild_id=rebuild_id,
+                binding_id=new_binding.id,
+                embed=embed,
+                embed_many=embed_many,
+            )
+            if final_failures:
+                return _finish_failed_or_cancelled(
+                    db,
+                    rebuild_id,
+                    failed_question_ids=final_failures,
+                )
+            switched = _try_atomic_switch(db, rebuild_id)
+            if switched is not None:
+                return switched
+        return _finish_failed_or_cancelled(
+            db,
+            rebuild_id,
+            failed_question_ids=[],
+            failure_reason="embedding rebuild could not reach a stable question set",
+        )
 
 
 def cancel_embedding_rebuild(db, rebuild_id: uuid.UUID, *, actor: Identity):
@@ -382,12 +409,14 @@ def cancel_embedding_rebuild(db, rebuild_id: uuid.UUID, *, actor: Identity):
         EmbeddingRebuildStatus.cancelled,
     }:
         return rebuild
+    ensure_rebuild_trace(rebuild)
     rebuild.cancel_requested = True
     db.add(
         AuditEvent(
             entity_type="embedding_rebuild_job",
             entity_id=rebuild.id,
             action="embedding_rebuild.cancel_requested",
+            trace_id=ensure_rebuild_trace(rebuild),
             actor_user_id=actor.user_id,
             actor_role=actor.role.value,
         )
@@ -444,6 +473,7 @@ def retry_embedding_rebuild(db, rebuild_id: uuid.UUID, *, actor: Identity):
             ErrorCode.TASK_NOT_RETRYABLE,
             "Embedding rebuild is no longer retryable",
         )
+    ensure_rebuild_trace(rebuild)
     binding.status = ModelBindingStatus.rebuilding
     rebuild.status = EmbeddingRebuildStatus.queued
     rebuild.cancel_requested = False
@@ -530,6 +560,7 @@ def serialize_rebuild(rebuild):
     """把重建任务序列化为接口返回结构。"""
     return {
         "id": rebuild.id,
+        "trace_id": normalize_trace_id(getattr(rebuild, "trace_id", None)),
         "old_binding_id": rebuild.old_binding_id,
         "new_binding_id": rebuild.new_binding_id,
         "status": rebuild.status.value,

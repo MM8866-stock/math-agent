@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Callable, Mapping, Sequence
 import uuid
 
-from sqlalchemy import String, cast, select, text
+from sqlalchemy import String, cast, select, text, update
+from sqlalchemy.orm.attributes import set_committed_value
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -39,6 +40,8 @@ from app.services.secrets import (
     decrypt_secret_with_rotation,
 )
 
+from app.utils.tracing import get_trace_id, new_trace_id, normalize_trace_id, trace_context
+
 MAX_SIMILAR_QUESTIONS = 20
 TRUSTED_EMBEDDING_NAMESPACE = "trusted"
 QUARANTINED_EMBEDDING_NAMESPACE = "quarantined"
@@ -59,6 +62,7 @@ class EmbeddingRepositoryError(RuntimeError):
         self.code = code
         self.retryable = retryable
         self.scope = scope
+        self.trace_id = get_trace_id()
 
 
 @dataclass(frozen=True)
@@ -70,6 +74,8 @@ class EmbeddingRefreshScope:
     content_fingerprint: str
     question_id: uuid.UUID | None = None
     candidate_id: uuid.UUID | None = None
+    # Observability only: never changes the fingerprint/equality used for failures.
+    trace_id: str | None = field(default=None, compare=False)
 
     def __post_init__(self) -> None:
         if (self.question_id is None) == (self.candidate_id is None):
@@ -276,6 +282,64 @@ def active_embedding_snapshot(
     return EmbeddingBindingSnapshot.from_models(binding, revision)
 
 
+def mark_embedding_content_changed(entity) -> str:
+    """在内容变更的原业务事务内赋新 trace；不 flush/commit。"""
+    trace_id = get_trace_id() or new_trace_id()
+    entity.embedding_trace_id = trace_id
+    return trace_id
+
+
+def embedding_trace_id(entity) -> str:
+    """只读实体权威 trace，旧值回退稳定 ID；不使 ORM 对象变脏。"""
+    return normalize_trace_id(getattr(entity, "embedding_trace_id", None)) or uuid.UUID(str(entity.id)).hex
+
+
+def ensure_embedding_trace(entity) -> str:
+    """在已有业务变更事务中补旧值；不继承补偿任务上下文。"""
+    trace_id = embedding_trace_id(entity)
+    entity.embedding_trace_id = trace_id
+    return trace_id
+
+
+def _persist_embedding_trace(db: Session, entity) -> str:
+    """锁内只补追踪列，保留审核版本/updated_at；由调用方原事务提交。"""
+    previous = getattr(entity, "embedding_trace_id", None)
+    trace_id = ensure_embedding_trace(entity)
+    if previous != trace_id:
+        model = type(entity)
+        table = model.__table__
+        # Core UPDATE bypasses version_id_col and explicitly preserves onupdate.
+        # Clear the ORM dirty flag first so autoflush cannot increment version.
+        set_committed_value(entity, "embedding_trace_id", trace_id)
+        db.execute(
+            update(table)
+            .where(table.c.id == entity.id)
+            .values(embedding_trace_id=trace_id, updated_at=table.c.updated_at)
+        )
+    return trace_id
+
+
+def load_embedding_refresh_trace(
+    db: Session, entity_id: uuid.UUID, *, candidate: bool = False
+) -> str | None:
+    """投递/执行前锁内恢复权威 trace；只提交历史缺值的追踪列。"""
+    model = QuestionCandidate if candidate else Question
+    entity = db.scalar(
+        select(model).where(model.id == entity_id).with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if entity is None:
+        db.rollback()
+        return None
+    previous = getattr(entity, "embedding_trace_id", None)
+    trace_id = _persist_embedding_trace(db, entity)
+    if previous != trace_id:
+        db.commit()
+    else:
+        db.rollback()
+    return trace_id
+
+
 def refresh_question_embedding(
     db: Session,
     question_id: uuid.UUID,
@@ -285,76 +349,80 @@ def refresh_question_embedding(
     """为正式题重新生成向量并在成功后提交，内容未变时返回 False。"""
     question = db.scalar(
         select(Question).where(Question.id == question_id).with_for_update()
+        .execution_options(populate_existing=True)
     )
     if question is None:
         return False
-    snapshot = active_embedding_snapshot(db)
-    content = _question_content(question)
-    content_hash = embedding_content_hash(content)
-    scope = EmbeddingRefreshScope(
-        question_id=question.id,
-        binding_id=snapshot.binding_id,
-        provider_revision_id=snapshot.provider_revision_id,
-        embedding_version=snapshot.embedding_version,
-        content_fingerprint=question.content_fingerprint,
-    )
-    existing = db.scalar(
-        select(QuestionEmbedding).where(
-            QuestionEmbedding.question_id == question.id,
-            QuestionEmbedding.embedding_version == snapshot.embedding_version,
-            QuestionEmbedding.content_hash == content_hash,
+    trace_id = _persist_embedding_trace(db, question)
+    with trace_context(trace_id, stage="embedding_refresh"):
+        snapshot = active_embedding_snapshot(db)
+        content = _question_content(question)
+        content_hash = embedding_content_hash(content)
+        scope = EmbeddingRefreshScope(
+            question_id=question.id,
+            binding_id=snapshot.binding_id,
+            provider_revision_id=snapshot.provider_revision_id,
+            embedding_version=snapshot.embedding_version,
+            content_fingerprint=question.content_fingerprint,
+            trace_id=embedding_trace_id(question),
         )
-    )
-    if existing is not None:
-        resolved = _resolve_embedding_failure(db, scope)
-        if resolved:
-            db.commit()
-        else:
-            db.rollback()
-        return False
-    try:
-        vector = embed(build_embedding_text(content), snapshot)
-        _validate_vector(vector)
-    except EmbeddingError as exc:
-        raise EmbeddingRepositoryError(
-            str(exc),
-            code=exc.code,
-            retryable=exc.retryable,
-            scope=scope,
-        ) from exc
-    except EmbeddingRepositoryError as exc:
-        raise EmbeddingRepositoryError(
-            str(exc),
-            code=exc.code,
-            retryable=exc.retryable,
-            scope=exc.scope or scope,
-        ) from exc
-    _assert_embedding_snapshot_binding(db, snapshot, for_update=True)
-    statement = insert(QuestionEmbedding).values(
-        question_id=question.id,
-        embedding_model=snapshot.model_name,
-        embedding_dimension=EMBEDDING_DIMENSION,
-        output_dtype=EMBEDDING_ENCODING_FORMAT,
-        embedding_version=snapshot.embedding_version,
-        content_hash=content_hash,
-        embedding=vector,
-    )
-    db.execute(
-        statement.on_conflict_do_update(
-            index_elements=["question_id", "embedding_version"],
-            index_where=QuestionEmbedding.question_id.is_not(None),
-            set_={
-                "embedding_model": statement.excluded.embedding_model,
-                "embedding_dimension": statement.excluded.embedding_dimension,
-                "output_dtype": statement.excluded.output_dtype,
-                "content_hash": statement.excluded.content_hash,
-                "embedding": statement.excluded.embedding,
-            },
+        existing = db.scalar(
+            select(QuestionEmbedding).where(
+                QuestionEmbedding.question_id == question.id,
+                QuestionEmbedding.embedding_version == snapshot.embedding_version,
+                QuestionEmbedding.content_hash == content_hash,
+            )
         )
-    )
-    _resolve_embedding_failure(db, scope)
-    db.commit()
-    return True
+        if existing is not None:
+            resolved = _resolve_embedding_failure(db, scope)
+            if resolved:
+                db.commit()
+            else:
+                db.rollback()
+            return False
+        try:
+            vector = embed(build_embedding_text(content), snapshot)
+            _validate_vector(vector)
+        except EmbeddingError as exc:
+            raise EmbeddingRepositoryError(
+                str(exc),
+                code=exc.code,
+                retryable=exc.retryable,
+                scope=scope,
+            ) from exc
+        except EmbeddingRepositoryError as exc:
+            raise EmbeddingRepositoryError(
+                str(exc),
+                code=exc.code,
+                retryable=exc.retryable,
+                scope=exc.scope or scope,
+            ) from exc
+        _assert_embedding_snapshot_binding(db, snapshot, for_update=True)
+        statement = insert(QuestionEmbedding).values(
+            question_id=question.id,
+            embedding_model=snapshot.model_name,
+            embedding_dimension=EMBEDDING_DIMENSION,
+            output_dtype=EMBEDDING_ENCODING_FORMAT,
+            embedding_version=snapshot.embedding_version,
+            content_hash=content_hash,
+            embedding=vector,
+        )
+        db.execute(
+            statement.on_conflict_do_update(
+                index_elements=["question_id", "embedding_version"],
+                index_where=QuestionEmbedding.question_id.is_not(None),
+                set_={
+                    "embedding_model": statement.excluded.embedding_model,
+                    "embedding_dimension": statement.excluded.embedding_dimension,
+                    "output_dtype": statement.excluded.output_dtype,
+                    "content_hash": statement.excluded.content_hash,
+                    "embedding": statement.excluded.embedding,
+                },
+            )
+        )
+        _resolve_embedding_failure(db, scope)
+        db.commit()
+        return True
 
 
 def refresh_candidate_embedding(
@@ -368,60 +436,64 @@ def refresh_candidate_embedding(
         select(QuestionCandidate)
         .where(QuestionCandidate.id == candidate_id)
         .with_for_update()
+        .execution_options(populate_existing=True)
     )
     if candidate is None:
         return False
-    job = db.get(ImportJob, candidate.import_job_id)
-    raw_snapshot = (
-        (job.stage_inputs or {}).get("embedding_binding_snapshot") if job else None
-    )
-    if not isinstance(raw_snapshot, Mapping):
-        raise EmbeddingRepositoryError("candidate embedding snapshot is unavailable")
-    snapshot = EmbeddingBindingSnapshot.from_stage_state(raw_snapshot)
-    _assert_embedding_snapshot_binding(db, snapshot)
-    scope = EmbeddingRefreshScope(
-        candidate_id=candidate.id,
-        binding_id=snapshot.binding_id,
-        provider_revision_id=snapshot.provider_revision_id,
-        embedding_version=snapshot.embedding_version,
-        content_fingerprint=candidate.content_fingerprint,
-    )
-    content = _candidate_content(candidate)
-    content_hash = embedding_content_hash(content)
-    existing = db.scalar(
-        select(QuestionEmbedding).where(
-            QuestionEmbedding.candidate_id == candidate.id,
-            QuestionEmbedding.embedding_version == snapshot.embedding_version,
-            QuestionEmbedding.content_hash == content_hash,
+    trace_id = _persist_embedding_trace(db, candidate)
+    with trace_context(trace_id, stage="embedding_refresh"):
+        job = db.get(ImportJob, candidate.import_job_id)
+        raw_snapshot = (
+            (job.stage_inputs or {}).get("embedding_binding_snapshot") if job else None
         )
-    )
-    if existing is not None:
+        if not isinstance(raw_snapshot, Mapping):
+            raise EmbeddingRepositoryError("candidate embedding snapshot is unavailable")
+        snapshot = EmbeddingBindingSnapshot.from_stage_state(raw_snapshot)
+        _assert_embedding_snapshot_binding(db, snapshot)
+        scope = EmbeddingRefreshScope(
+            candidate_id=candidate.id,
+            binding_id=snapshot.binding_id,
+            provider_revision_id=snapshot.provider_revision_id,
+            embedding_version=snapshot.embedding_version,
+            content_fingerprint=candidate.content_fingerprint,
+            trace_id=embedding_trace_id(candidate),
+        )
+        content = _candidate_content(candidate)
+        content_hash = embedding_content_hash(content)
+        existing = db.scalar(
+            select(QuestionEmbedding).where(
+                QuestionEmbedding.candidate_id == candidate.id,
+                QuestionEmbedding.embedding_version == snapshot.embedding_version,
+                QuestionEmbedding.content_hash == content_hash,
+            )
+        )
+        if existing is not None:
+            candidate.embedding_status = "succeeded"
+            _resolve_embedding_failure(db, scope)
+            db.commit()
+            return False
+        try:
+            vector = embed(build_embedding_text(content), snapshot)
+            _validate_vector(vector)
+        except EmbeddingError as exc:
+            raise EmbeddingRepositoryError(
+                str(exc),
+                code=exc.code,
+                retryable=exc.retryable,
+                scope=scope,
+            ) from exc
+        except EmbeddingRepositoryError as exc:
+            raise EmbeddingRepositoryError(
+                str(exc),
+                code=exc.code,
+                retryable=exc.retryable,
+                scope=exc.scope or scope,
+            ) from exc
+        upsert_candidate_embeddings(db, [candidate], [vector], snapshot)
         candidate.embedding_status = "succeeded"
         _resolve_embedding_failure(db, scope)
         db.commit()
-        return False
-    try:
-        vector = embed(build_embedding_text(content), snapshot)
-        _validate_vector(vector)
-    except EmbeddingError as exc:
-        raise EmbeddingRepositoryError(
-            str(exc),
-            code=exc.code,
-            retryable=exc.retryable,
-            scope=scope,
-        ) from exc
-    except EmbeddingRepositoryError as exc:
-        raise EmbeddingRepositoryError(
-            str(exc),
-            code=exc.code,
-            retryable=exc.retryable,
-            scope=exc.scope or scope,
-        ) from exc
-    upsert_candidate_embeddings(db, [candidate], [vector], snapshot)
-    candidate.embedding_status = "succeeded"
-    _resolve_embedding_failure(db, scope)
-    db.commit()
-    return True
+        return True
 
 
 def question_embedding_refresh_scope(
@@ -459,6 +531,7 @@ def question_embedding_refresh_scope(
                 provider_revision_id=revision.id,
                 embedding_version=binding.embedding_version,
                 content_fingerprint=question.content_fingerprint,
+                trace_id=embedding_trace_id(question),
             )
             if binding is not None
             and revision is not None
@@ -478,6 +551,7 @@ def question_embedding_refresh_scope(
         provider_revision_id=snapshot.provider_revision_id,
         embedding_version=snapshot.embedding_version,
         content_fingerprint=question.content_fingerprint,
+        trace_id=embedding_trace_id(question),
     )
 
 
@@ -514,6 +588,7 @@ def candidate_embedding_refresh_scope(
         provider_revision_id=snapshot.provider_revision_id,
         embedding_version=snapshot.embedding_version,
         content_fingerprint=candidate.content_fingerprint,
+        trace_id=embedding_trace_id(candidate),
     )
 
 
@@ -535,6 +610,7 @@ def _candidate_scope_from_raw_snapshot(
         provider_revision_id=provider_revision_id,
         embedding_version=embedding_version,
         content_fingerprint=candidate.content_fingerprint,
+        trace_id=embedding_trace_id(candidate),
     )
 
 
@@ -550,86 +626,88 @@ def record_embedding_refresh_failure(
     if owner is None or owner.content_fingerprint != scope.content_fingerprint:
         db.rollback()
         return None
-    content = (
-        _question_content(owner)
-        if scope.question_id is not None
-        else _candidate_content(owner)
-    )
-    content_hash = embedding_content_hash(content)
-    current_embedding = db.scalar(
-        select(QuestionEmbedding.id).where(
-            (
-                QuestionEmbedding.question_id == scope.question_id
-                if scope.question_id is not None
-                else QuestionEmbedding.candidate_id == scope.candidate_id
-            ),
-            QuestionEmbedding.embedding_version == scope.embedding_version,
-            QuestionEmbedding.content_hash == content_hash,
+    trace_id = _persist_embedding_trace(db, owner)
+    with trace_context(trace_id, stage="embedding_refresh"):
+        content = (
+            _question_content(owner)
+            if scope.question_id is not None
+            else _candidate_content(owner)
         )
-    )
-    if current_embedding is not None:
-        resolved = _resolve_embedding_failure(db, scope)
-        if resolved:
-            db.commit()
+        content_hash = embedding_content_hash(content)
+        current_embedding = db.scalar(
+            select(QuestionEmbedding.id).where(
+                (
+                    QuestionEmbedding.question_id == scope.question_id
+                    if scope.question_id is not None
+                    else QuestionEmbedding.candidate_id == scope.candidate_id
+                ),
+                QuestionEmbedding.embedding_version == scope.embedding_version,
+                QuestionEmbedding.content_hash == content_hash,
+            )
+        )
+        if current_embedding is not None:
+            resolved = _resolve_embedding_failure(db, scope)
+            if resolved:
+                db.commit()
+            else:
+                db.rollback()
+            return None
+        now = datetime.now(timezone.utc)
+        values = {
+            "question_id": scope.question_id,
+            "candidate_id": scope.candidate_id,
+            "binding_id": scope.binding_id,
+            "provider_revision_id": scope.provider_revision_id,
+            "content_fingerprint": scope.content_fingerprint,
+            "embedding_version": scope.embedding_version,
+            "error_code": error_code[:64],
+            "error_detail": error_detail,
+            "failed_at": now,
+        }
+        statement = insert(EmbeddingRefreshFailure).values(**values)
+        updates = {
+            "embedding_version": statement.excluded.embedding_version,
+            "error_code": statement.excluded.error_code,
+            "error_detail": statement.excluded.error_detail,
+            "failed_at": statement.excluded.failed_at,
+        }
+        if scope.question_id is not None:
+            statement = statement.on_conflict_do_update(
+                index_elements=[
+                    "question_id",
+                    "binding_id",
+                    "provider_revision_id",
+                    "content_fingerprint",
+                    "embedding_version",
+                ],
+                index_where=text("question_id IS NOT NULL AND resolved_at IS NULL"),
+                set_=updates,
+            )
         else:
-            db.rollback()
-        return None
-    now = datetime.now(timezone.utc)
-    values = {
-        "question_id": scope.question_id,
-        "candidate_id": scope.candidate_id,
-        "binding_id": scope.binding_id,
-        "provider_revision_id": scope.provider_revision_id,
-        "content_fingerprint": scope.content_fingerprint,
-        "embedding_version": scope.embedding_version,
-        "error_code": error_code[:64],
-        "error_detail": error_detail,
-        "failed_at": now,
-    }
-    statement = insert(EmbeddingRefreshFailure).values(**values)
-    updates = {
-        "embedding_version": statement.excluded.embedding_version,
-        "error_code": statement.excluded.error_code,
-        "error_detail": statement.excluded.error_detail,
-        "failed_at": statement.excluded.failed_at,
-    }
-    if scope.question_id is not None:
-        statement = statement.on_conflict_do_update(
-            index_elements=[
-                "question_id",
-                "binding_id",
-                "provider_revision_id",
-                "content_fingerprint",
-                "embedding_version",
-            ],
-            index_where=text("question_id IS NOT NULL AND resolved_at IS NULL"),
-            set_=updates,
+            statement = statement.on_conflict_do_update(
+                index_elements=[
+                    "candidate_id",
+                    "binding_id",
+                    "provider_revision_id",
+                    "content_fingerprint",
+                    "embedding_version",
+                ],
+                index_where=text("candidate_id IS NOT NULL AND resolved_at IS NULL"),
+                set_=updates,
+            )
+        failure = db.scalar(
+            statement.returning(EmbeddingRefreshFailure).execution_options(
+                populate_existing=True
+            )
         )
-    else:
-        statement = statement.on_conflict_do_update(
-            index_elements=[
-                "candidate_id",
-                "binding_id",
-                "provider_revision_id",
-                "content_fingerprint",
-                "embedding_version",
-            ],
-            index_where=text("candidate_id IS NOT NULL AND resolved_at IS NULL"),
-            set_=updates,
-        )
-    failure = db.scalar(
-        statement.returning(EmbeddingRefreshFailure).execution_options(
-            populate_existing=True
-        )
-    )
-    db.commit()
-    if failure is None:
-        raise EmbeddingRepositoryError(
-            "embedding refresh failure could not be persisted",
-            code="EMBEDDING_FAILURE_PERSISTENCE_ERROR",
-            retryable=True,
-        )
-    return failure
+        db.commit()
+        if failure is None:
+            raise EmbeddingRepositoryError(
+                "embedding refresh failure could not be persisted",
+                code="EMBEDDING_FAILURE_PERSISTENCE_ERROR",
+                retryable=True,
+            )
+        return failure
 
 
 def _lock_refresh_owner(

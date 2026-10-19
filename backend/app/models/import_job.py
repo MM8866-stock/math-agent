@@ -11,6 +11,7 @@ from sqlalchemy.dialects.postgresql import JSONB, UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
+from app.utils.tracing import get_trace_id
 
 
 class ImportJobType(str, enum.Enum):
@@ -67,6 +68,9 @@ class ImportJob(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(
         PG_UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    trace_id: Mapped[str | None] = mapped_column(
+        String(32), nullable=True, default=get_trace_id
     )
     batch_id: Mapped[uuid.UUID] = mapped_column(
         PG_UUID(as_uuid=True),

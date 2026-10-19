@@ -5,12 +5,13 @@ import uuid
 from datetime import datetime
 from decimal import Decimal
 
-from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Index, Integer, Numeric, Text, func
+from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Index, Integer, Numeric, String, Text, func
 from sqlalchemy.dialects.postgresql import ENUM as PGEnum
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
+from app.utils.tracing import get_trace_id
 
 
 class EmbeddingRebuildStatus(str, enum.Enum):
@@ -48,6 +49,9 @@ class EmbeddingRebuildJob(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(
         PG_UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    trace_id: Mapped[str | None] = mapped_column(
+        String(32), nullable=True, default=get_trace_id
     )
     old_binding_id: Mapped[uuid.UUID] = mapped_column(
         PG_UUID(as_uuid=True),

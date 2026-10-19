@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
@@ -10,6 +11,10 @@ from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
 
 from app.models.model_hub_outbox import ModelHubOutbox
+from app.models.embedding_rebuild_job import EmbeddingRebuildJob
+from app.utils.tracing import normalize_trace_id, trace_context
+
+logger = logging.getLogger(__name__)
 
 DISPATCH_EVENT = "dispatch"
 DEFAULT_LEASE_SECONDS = 60
@@ -21,6 +26,7 @@ class OutboxClaim:
     id: uuid.UUID
     rebuild_id: uuid.UUID
     claim_token: uuid.UUID
+    trace_id: str | None = None
 
 
 def utcnow() -> datetime:
@@ -138,7 +144,11 @@ def claim_rebuild_outbox(
     row.lease_until = current + timedelta(seconds=lease_seconds)
     row.attempt_count = int(row.attempt_count) + 1
     row.next_attempt_at = row.lease_until
-    claim = OutboxClaim(row.id, row.rebuild_id, row.claim_token)
+    # Read the job, never lock it after the outbox row: retry locks job -> outbox.
+    # Legacy NULL is deterministic and is persisted by the job execution entry.
+    rebuild = db.get(EmbeddingRebuildJob, row.rebuild_id, populate_existing=True)
+    trace_id = normalize_trace_id(getattr(rebuild, "trace_id", None)) or row.rebuild_id.hex
+    claim = OutboxClaim(row.id, row.rebuild_id, row.claim_token, trace_id)
     db.commit()
     return claim
 
@@ -185,18 +195,23 @@ def drain_rebuild_outbox(
         )
         if item is None:
             break
-        try:
-            dispatcher(str(item.rebuild_id))
-        except Exception:
-            # The claim is intentionally retained until its lease expires. If the
-            # process died after handing work to Celery, redelivery is safe because
-            # the rebuild consumer fences ownership by rebuild id.
-            continue
-        if mark_rebuild_outbox_sent(
-            db,
-            outbox_id=item.id,
-            claim_token=item.claim_token,
-            now=current,
-        ):
-            sent += 1
+        with trace_context(item.trace_id or item.rebuild_id.hex, stage="embedding_rebuild_dispatch"):
+            try:
+                dispatcher(str(item.rebuild_id))
+            except Exception as exc:
+                # The claim is intentionally retained until its lease expires. If the
+                # process died after handing work to Celery, redelivery is safe because
+                # the rebuild consumer fences ownership by rebuild id.
+                logger.warning(
+                    "embedding rebuild dispatch failed; reconciliation will retry",
+                    extra={"rebuild_id": str(item.rebuild_id), "error_type": type(exc).__name__},
+                )
+                continue
+            if mark_rebuild_outbox_sent(
+                db,
+                outbox_id=item.id,
+                claim_token=item.claim_token,
+                now=current,
+            ):
+                sent += 1
     return sent

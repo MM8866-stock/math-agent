@@ -299,6 +299,13 @@ def _task_statement(conditions):
     return (
         select(
             a.task_id.label("task_id"),
+            # 任务持久化 trace 优先；删除/旧任务用已存 attempt 的稳定代表值。
+            # 不按 trace 分组，避免多 trace 任务被拆行并改变分页和统计口径。
+            func.coalesce(
+                func.min(job.trace_id),
+                func.min(run.trace_id),
+                func.min(a.trace_id),
+            ).label("trace_id"),
             *_aggregates(),
             func.min(a.created_at).label("first_call_at"),
             func.max(a.created_at).label("last_call_at"),
@@ -346,6 +353,7 @@ def _task_item(row) -> dict:
         title = _DELETED_TASK_TITLE
     return {
         "task_id": row.task_id,
+        "trace_id": row.trace_id,
         "title": title,
         "task_exists": exists,
         "status": (
@@ -639,6 +647,7 @@ async def get_usage_task_detail(
         if summary_row is not None
         else {
             "task_id": task_id,
+            "trace_id": None,
             "title": _DELETED_TASK_TITLE,
             "task_exists": False,
             "status": None,
@@ -673,6 +682,7 @@ def _call_item(attempt: ModelCallAttempt, number: int) -> dict:
     return {
         "attempt_id": attempt.attempt_id,
         "logical_call_id": attempt.logical_call_id,
+        "trace_id": attempt.trace_id,
         "created_at": attempt.created_at,
         "purpose": purpose,
         "label": purpose_label(purpose),

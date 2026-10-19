@@ -30,6 +30,7 @@ from app.services.imports.artifact_versions import (
     STANDARD_PDF_ARTIFACT_VERSION,
 )
 from app.utils.errors import BusinessError, ErrorCode
+from app.utils.tracing import ensure_entity_trace, trace_context
 
 
 def reprocess_plan(
@@ -237,113 +238,115 @@ async def create_reprocess_job(
         stage_states=states,
         stage_outputs={},
     )
-    db.add(child)
-    await db.flush()
-    if mode == "reparse":
-        if rerender_zjw:
-            copied_source = _copy_artifact(
-                child.id,
-                source_html,
-                artifact_version=STANDARD_PDF_ARTIFACT_VERSION,
-            )
-            db.add(copied_source)
-            await db.flush()
-            inputs["render_upgrade_source_html_artifact_id"] = str(copied_source.id)
-        else:
-            copied_standard = _copy_artifact(
-                child.id,
-                standard,
-                artifact_version=STANDARD_PDF_ARTIFACT_VERSION,
-            )
-            db.add(copied_standard)
-            await db.flush()
-            inputs["standard_file_id"] = str(copied_standard.file_id)
-            # 复用 PDF 也要写入子任务的准备产物引用，供定位和材料包核验。
-            outputs = dict(child.stage_outputs or {})
-            outputs["preparing_pdf"] = {
-                "artifact_id": str(copied_standard.id),
-                "file_id": str(copied_standard.file_id),
-                "artifact_version": copied_standard.artifact_version,
-                "checksum": copied_standard.checksum,
-            }
-            child.stage_outputs = outputs
-    else:
-        copied_markdown = _copy_artifact(
-            child.id, markdown, artifact_version=MINERU_ARTIFACT_VERSION
-        )
-        copied_content = _copy_artifact(
-            child.id, content, artifact_version=MINERU_ARTIFACT_VERSION
-        )
-        copied_raw = _copy_artifact(
-            child.id, raw, artifact_version=f"{MINERU_ARTIFACT_VERSION}:raw"
-        )
-        db.add_all([copied_markdown, copied_content, copied_raw])
-        source_base_version = markdown.artifact_version
-        images = (
-            await db.scalars(
-                select(ProcessingArtifact).where(
-                    ProcessingArtifact.import_job_id == artifact_job.id,
-                    ProcessingArtifact.artifact_type == "mineru_image",
-                    ProcessingArtifact.artifact_version.like(f"{source_base_version}:%"),
-                )
-            )
-        ).all()
-        for index, image in enumerate(images, start=1):
-            db.add(
-                _copy_artifact(
-                    child.id,
-                    image,
-                    artifact_version=f"{MINERU_ARTIFACT_VERSION}:image:{index}",
-                )
-            )
+    # Explicit reprocessing is a new execution, not an automatic batch child.
+    with trace_context(ensure_entity_trace(child)):
+        db.add(child)
         await db.flush()
-        source = {
-            "source_job_id": str(artifact_job.id),
-            **_artifact_reference("source_markdown", markdown),
-            **_artifact_reference("source_content_list", content),
-            **_artifact_reference("source_raw_json", raw),
-            **_artifact_reference("copied_markdown", copied_markdown),
-            **_artifact_reference("copied_content_list", copied_content),
-            **_artifact_reference("copied_raw_json", copied_raw),
+        if mode == "reparse":
+            if rerender_zjw:
+                copied_source = _copy_artifact(
+                    child.id,
+                    source_html,
+                    artifact_version=STANDARD_PDF_ARTIFACT_VERSION,
+                )
+                db.add(copied_source)
+                await db.flush()
+                inputs["render_upgrade_source_html_artifact_id"] = str(copied_source.id)
+            else:
+                copied_standard = _copy_artifact(
+                    child.id,
+                    standard,
+                    artifact_version=STANDARD_PDF_ARTIFACT_VERSION,
+                )
+                db.add(copied_standard)
+                await db.flush()
+                inputs["standard_file_id"] = str(copied_standard.file_id)
+                # 复用 PDF 也要写入子任务的准备产物引用，供定位和材料包核验。
+                outputs = dict(child.stage_outputs or {})
+                outputs["preparing_pdf"] = {
+                    "artifact_id": str(copied_standard.id),
+                    "file_id": str(copied_standard.file_id),
+                    "artifact_version": copied_standard.artifact_version,
+                    "checksum": copied_standard.checksum,
+                }
+                child.stage_outputs = outputs
+        else:
+            copied_markdown = _copy_artifact(
+                child.id, markdown, artifact_version=MINERU_ARTIFACT_VERSION
+            )
+            copied_content = _copy_artifact(
+                child.id, content, artifact_version=MINERU_ARTIFACT_VERSION
+            )
+            copied_raw = _copy_artifact(
+                child.id, raw, artifact_version=f"{MINERU_ARTIFACT_VERSION}:raw"
+            )
+            db.add_all([copied_markdown, copied_content, copied_raw])
+            source_base_version = markdown.artifact_version
+            images = (
+                await db.scalars(
+                    select(ProcessingArtifact).where(
+                        ProcessingArtifact.import_job_id == artifact_job.id,
+                        ProcessingArtifact.artifact_type == "mineru_image",
+                        ProcessingArtifact.artifact_version.like(f"{source_base_version}:%"),
+                    )
+                )
+            ).all()
+            for index, image in enumerate(images, start=1):
+                db.add(
+                    _copy_artifact(
+                        child.id,
+                        image,
+                        artifact_version=f"{MINERU_ARTIFACT_VERSION}:image:{index}",
+                    )
+                )
+            await db.flush()
+            source = {
+                "source_job_id": str(artifact_job.id),
+                **_artifact_reference("source_markdown", markdown),
+                **_artifact_reference("source_content_list", content),
+                **_artifact_reference("source_raw_json", raw),
+                **_artifact_reference("copied_markdown", copied_markdown),
+                **_artifact_reference("copied_content_list", copied_content),
+                **_artifact_reference("copied_raw_json", copied_raw),
+            }
+            inputs.update(
+                {
+                    "source_job_id": str(artifact_job.id),
+                    "source_mineru_artifact_version": markdown.artifact_version,
+                    "resplit_source": source,
+                    "mineru_markdown_artifact_id": str(copied_markdown.id),
+                    "mineru_content_list_artifact_id": str(copied_content.id),
+                    "mineru_raw_json_artifact_id": str(copied_raw.id),
+                }
+            )
+        child.stage_inputs = dict(inputs)
+        audit_evidence = {
+            "mode": mode,
+            "parent_job_id": str(parent.id),
+            "configuration_mode": configuration_mode,
+            "rerender_zjw_formula_assets": rerender_zjw,
         }
-        inputs.update(
-            {
-                "source_job_id": str(artifact_job.id),
-                "source_mineru_artifact_version": markdown.artifact_version,
-                "resplit_source": source,
-                "mineru_markdown_artifact_id": str(copied_markdown.id),
-                "mineru_content_list_artifact_id": str(copied_content.id),
-                "mineru_raw_json_artifact_id": str(copied_raw.id),
-            }
+        if mode == "resplit":
+            audit_evidence.update(
+                {
+                    "source_job_id": str(artifact_job.id),
+                    "source_mineru_artifact_version": markdown.artifact_version,
+                }
+            )
+        db.add(
+            AuditEvent(
+                entity_type="import_job",
+                entity_id=child.id,
+                action="import.reprocess_created",
+                actor_user_id=identity.user_id,
+                actor_role=identity.role.value,
+                import_job_id=child.id,
+                paper_id=child.paper_id,
+                evidence=audit_evidence,
+            )
         )
-    child.stage_inputs = dict(inputs)
-    audit_evidence = {
-        "mode": mode,
-        "parent_job_id": str(parent.id),
-        "configuration_mode": configuration_mode,
-        "rerender_zjw_formula_assets": rerender_zjw,
-    }
-    if mode == "resplit":
-        audit_evidence.update(
-            {
-                "source_job_id": str(artifact_job.id),
-                "source_mineru_artifact_version": markdown.artifact_version,
-            }
-        )
-    db.add(
-        AuditEvent(
-            entity_type="import_job",
-            entity_id=child.id,
-            action="import.reprocess_created",
-            actor_user_id=identity.user_id,
-            actor_role=identity.role.value,
-            import_job_id=child.id,
-            paper_id=child.paper_id,
-            evidence=audit_evidence,
-        )
-    )
-    await db.commit()
-    return child
+        await db.commit()
+        return child
 
 
 async def _create_zjw_reprocess(db, *, parent, paper, identity, selection):
@@ -359,15 +362,17 @@ async def _create_zjw_reprocess(db, *, parent, paper, identity, selection):
                       job_type=ImportJobType.reparse, parent_job_id=parent.id,
                       status=ImportJobStatus.queued, current_stage=ImportJobStage.extracting_questions,
                       stage_inputs=inputs, stage_states={}, stage_outputs={})
-    db.add(child)
-    await db.flush()
-    db.add(AuditEvent(entity_type="import_job", entity_id=child.id, action="import.reprocess_created",
-                      actor_user_id=identity.user_id, actor_role=identity.role.value,
-                      import_job_id=child.id, paper_id=paper.id,
-                      evidence={"mode": "reparse", "parent_job_id": str(parent.id),
-                                "pipeline_version": PIPELINE_ZJW_QUESTION, "fresh_materials": True}))
-    await db.commit()
-    return child
+    # Explicit reprocessing is a new execution, not an automatic batch child.
+    with trace_context(ensure_entity_trace(child)):
+        db.add(child)
+        await db.flush()
+        db.add(AuditEvent(entity_type="import_job", entity_id=child.id, action="import.reprocess_created",
+                          actor_user_id=identity.user_id, actor_role=identity.role.value,
+                          import_job_id=child.id, paper_id=paper.id,
+                          evidence={"mode": "reparse", "parent_job_id": str(parent.id),
+                                    "pipeline_version": PIPELINE_ZJW_QUESTION, "fresh_materials": True}))
+        await db.commit()
+        return child
 
 
 async def _lock_reprocess_jobs(db, *, parent_job_id, artifact_job_id):

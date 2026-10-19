@@ -12,13 +12,14 @@ import uuid
 from dataclasses import dataclass, field
 from decimal import Decimal
 
-from sqlalchemy import select
+from sqlalchemy import null, select
 from sqlalchemy.orm import Session
 
 from app.clients.split_constants import METADATA_PURPOSES, REVIEW_PURPOSE
 from app.database import SyncSessionLocal
 from app.models.model_call_attempt import ModelCallAttempt
 from app.models.model_provider_model import ModelProviderModel
+from app.utils.tracing import get_trace_id, normalize_trace_id
 
 logger = logging.getLogger(__name__)
 
@@ -64,8 +65,10 @@ class ChatUsageContext:
     revision_id: uuid.UUID | None = None
     task_id: uuid.UUID | None = None
     logical_call_id: uuid.UUID = field(default_factory=uuid.uuid4)
+    trace_id: str | None = field(default_factory=get_trace_id)
 
     def __post_init__(self) -> None:
+        object.__setattr__(self, "trace_id", normalize_trace_id(self.trace_id))
         if self.purpose not in PRODUCTION_PURPOSES:
             raise ValueError("chat usage purpose is invalid")
         if not isinstance(self.logical_call_id, uuid.UUID):
@@ -210,6 +213,9 @@ def _write_chat_attempt(
             ModelCallAttempt(
                 attempt_id=uuid.uuid4(),
                 logical_call_id=context.logical_call_id,
+                # ORM None may trigger the column default at flush. A captured
+                # absence must remain SQL NULL rather than borrow a later trace.
+                trace_id=context.trace_id if context.trace_id is not None else null(),
                 purpose=context.purpose,
                 binding_id=context.binding_id,
                 revision_id=context.revision_id,

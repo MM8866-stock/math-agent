@@ -443,6 +443,10 @@ def _invalidate_ai_reviews_for_recrop(db, job) -> None:
         candidate.reviewed_by = None
         candidate.reviewed_at = None
         candidate.embedding_status = "stale"
+        # Recrop invalidates review material, not vector content: retain its trace.
+        from app.services.questions.embeddings import ensure_embedding_trace
+
+        ensure_embedding_trace(candidate)
 
 
 def _reopen_question_review(job) -> None:

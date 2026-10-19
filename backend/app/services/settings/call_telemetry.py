@@ -17,6 +17,7 @@ from app.clients.split_constants import REVIEW_PURPOSE
 from app.models.model_call_attempt import ModelCallAttempt
 from app.models.model_call_outcome import ModelCallOutcome
 from app.utils.errors import BusinessError, ErrorCode
+from app.utils.tracing import get_trace_id, normalize_trace_id
 
 
 _KNOWN_PURPOSES = {
@@ -53,6 +54,10 @@ class CallAttemptRecord:
     usage_estimated: bool = True
     fallback_reason: str | None = None
     task_id: uuid.UUID | None = None
+    trace_id: str | None = field(default_factory=get_trace_id)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "trace_id", normalize_trace_id(self.trace_id))
 
 
 @dataclass(frozen=True)
@@ -83,6 +88,7 @@ class CallTelemetryContext:
     revision_id: uuid.UUID | None = None
     fallback_reason: str | None = None
     task_id: uuid.UUID | None = None
+    trace_id: str | None = field(default_factory=get_trace_id)
     _records: list[CallAttemptRecord] = field(
         default_factory=list,
         init=False,
@@ -93,6 +99,8 @@ class CallTelemetryContext:
     outcome: CallOutcomeRecord | None = field(default=None, init=False)
 
     def __post_init__(self) -> None:
+        # Keep the logical call's authority even if recording/persistence happens later.
+        self.trace_id = normalize_trace_id(self.trace_id)
         _require_uuid(self.logical_call_id, "logical_call_id", optional=False)
         _require_uuid(self.binding_id, "binding_id", optional=True)
         _require_uuid(self.revision_id, "revision_id", optional=True)
@@ -127,6 +135,7 @@ class CallTelemetryContext:
             usage_estimated=usage_estimated,
             fallback_reason=self.fallback_reason,
             task_id=self.task_id,
+            trace_id=self.trace_id,
         )
         _validate_record(record)
         self._records.append(record)
@@ -231,6 +240,7 @@ def _record_values(record: CallAttemptRecord) -> dict[str, object]:
         "usage_estimated": record.usage_estimated,
         "fallback_reason": record.fallback_reason,
         "task_id": record.task_id,
+        "trace_id": record.trace_id,
     }
 
 
@@ -238,6 +248,8 @@ def _matches_record(stored: ModelCallAttempt, record: CallAttemptRecord) -> bool
     return all(
         getattr(stored, field_name) == value
         for field_name, value in _record_values(record).items()
+        # Observation context must never turn a replay into a metadata conflict.
+        if field_name != "trace_id"
     )
 
 
@@ -296,7 +308,8 @@ async def persist_attempt_records(
 def _validate_outcome(record: CallOutcomeRecord) -> None:
     values = asdict(record)
     error_code = values.pop("error_code")
-    _validate_record(CallAttemptRecord(attempt_id=record.logical_call_id, **values))
+    # Validation-only attempt: outcomes have no trace column or ambient capture.
+    _validate_record(CallAttemptRecord(attempt_id=record.logical_call_id, trace_id=None, **values))
     if record.status not in {"succeeded", "failed", "cancelled", "rejected"}:
         raise ValueError("Logical call outcome is invalid")
     if error_code is not None and error_code not in {code.value for code in ErrorCode}:
