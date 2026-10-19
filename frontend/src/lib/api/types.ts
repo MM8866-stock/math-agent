@@ -437,8 +437,9 @@ export interface AiReviewGeneratedContentDto {
   reason: string
 }
 
-/** compact v2 经后端严格校验并白名单公开的七组结果，无独立整体状态。 */
-export interface AiReviewResultDto {
+/** 历史 compact v2 结果保留数学结论与生成摘要；旧公开记录可能没有 schema_version。 */
+export interface AiReviewCompactResultDto {
+  schema_version?: 'question-ai-review-compact-v2'
   content_checks: {
     source_completeness: 'complete' | 'incomplete' | 'uncertain'
     transcription: 'consistent' | 'needs_correction' | 'uncertain'
@@ -457,6 +458,24 @@ export interface AiReviewResultDto {
   }
 }
 
+/** 图文一致性 v3 仅核对原图转录，不解题、不判断数学正确性、不生成答案解析。 */
+export interface AiReviewTranscriptionResultDto {
+  schema_version: 'question-ai-review-transcription-v3'
+  content_checks: {
+    source_completeness: 'complete' | 'incomplete' | 'uncertain'
+    transcription: 'consistent' | 'needs_correction' | 'uncertain'
+    figure_correspondence: 'matched' | 'mismatched' | 'not_applicable' | 'uncertain'
+  }
+  source_content: { answer: AiReviewSourceContentState; solution: AiReviewSourceContentState }
+  field_checks: Record<AiReviewFieldName, AiReviewFieldState>
+  corrections: AiReviewCorrectionDto[]
+  source_conflicts: AiReviewSourceConflictDto[]
+  issues: AiReviewIssueDto[]
+}
+
+/** 新旧审核结果按实际记录解释，不把历史数学审核重标为图文一致性审核。 */
+export type AiReviewResultDto = AiReviewCompactResultDto | AiReviewTranscriptionResultDto
+
 /** 只读 AI 审核摘要，不包含原始模型响应、提示词或凭证。 */
 export interface AiReviewDto {
   schema?: string
@@ -469,7 +488,7 @@ export interface AiReviewDto {
   candidate_version?: number
   result_version?: number
   issues?: { code?: string; message?: string }[]
-  /** 仅 compact v2 提供；缺省或 null 时仍读取历史 checks/issues。 */
+  /** v3 图文结果与历史 compact v2；缺省或 null 时仍读取历史 checks/issues。 */
   result?: AiReviewResultDto | null
   model?: {
     binding_id?: string | number

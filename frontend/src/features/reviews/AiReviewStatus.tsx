@@ -86,27 +86,49 @@ function correctionValue(value: unknown): string {
   return record(value) ? JSON.stringify(value, null, 2) : '未提供可读建议值'
 }
 
-function compactResult(value: unknown): Record<string, unknown> | null {
+const TRANSCRIPTION_SCHEMA = 'question-ai-review-transcription-v3'
+const TRANSCRIPTION_CHECKS = ['source_completeness', 'transcription', 'figure_correspondence'] as const
+
+function structuredResult(value: unknown): Record<string, unknown> | null {
   const result = record(value)
-  return result && record(result.content_checks) && record(result.source_content) && record(result.field_checks)
-    && Array.isArray(result.corrections) && Array.isArray(result.source_conflicts) && Array.isArray(result.issues)
-    && record(result.generated_content) ? result : null
+  if (!result || !record(result.content_checks) || !record(result.source_content) || !record(result.field_checks)
+    || !Array.isArray(result.corrections) || !Array.isArray(result.source_conflicts) || !Array.isArray(result.issues)) return null
+
+  const content = record(result.content_checks)
+  const source = record(result.source_content)
+  const fields = record(result.field_checks)
+  if (!Object.keys(FIELD_LABELS).every((field) => Object.prototype.hasOwnProperty.call(FIELD_STATES, text(fields?.[field])))
+    || !['answer', 'solution'].every((field) => ['present', 'absent', 'uncertain'].includes(text(source?.[field])))
+    || !['complete', 'incomplete', 'uncertain'].includes(text(content?.source_completeness))
+    || !['consistent', 'needs_correction', 'uncertain'].includes(text(content?.transcription))
+    || !['matched', 'mismatched', 'not_applicable', 'uncertain'].includes(text(content?.figure_correspondence))) return null
+
+  if (result.schema_version === TRANSCRIPTION_SCHEMA) return result
+  if (result.schema_version !== undefined && result.schema_version !== 'question-ai-review-compact-v2') return null
+  return record(result.generated_content)
+    && ['correct', 'incorrect', 'uncertain', 'not_checked'].includes(text(content?.answer_correctness))
+    && ['consistent', 'inconsistent', 'uncertain', 'not_checked'].includes(text(content?.solution_consistency)) ? result : null
 }
 
-function CompactReviewResult({ result, passed, hasOtherIssues }: { result: Record<string, unknown>; passed: boolean; hasOtherIssues: boolean }) {
+function StructuredReviewResult({ result, passed, hasOtherIssues }: { result: Record<string, unknown>; passed: boolean; hasOtherIssues: boolean }) {
+  const transcription = result.schema_version === TRANSCRIPTION_SCHEMA
   const fields = record(result.field_checks)
+  const sourceContent = record(result.source_content)
+  const absentSources = ['answer', 'solution'].filter((field) => sourceContent?.[field] === 'absent')
   const fieldConcerns = (Object.keys(FIELD_LABELS) as AiReviewFieldName[]).flatMap((field) => {
     const state = text(fields?.[field])
-    return state && state !== 'ok' && state !== 'not_applicable'
+    const absentOriginal = transcription && state === 'missing'
+      && ((field === 'answer_text' && sourceContent?.answer === 'absent') || (field === 'solution_text' && sourceContent?.solution === 'absent'))
+    return state && state !== 'ok' && state !== 'not_applicable' && !absentOriginal
       ? [{ field, state: FIELD_STATES[state as AiReviewFieldState] || '状态待确认' }]
       : []
   })
   const content = record(result.content_checks)
   const contentConcerns = Object.entries(CONTENT_CONCERNS).flatMap(([name, states]) => {
+    if (transcription && !TRANSCRIPTION_CHECKS.some((check) => check === name)) return []
     const label = (states as Record<string, string>)[text(content?.[name])]
     return label ? [label] : []
   })
-  const sourceContent = record(result.source_content)
   const uncertainSources = ['answer', 'solution'].filter((field) => sourceContent?.[field] === 'uncertain')
   const corrections = records(result.corrections)
   const conflicts = records(result.source_conflicts)
@@ -114,17 +136,20 @@ function CompactReviewResult({ result, passed, hasOtherIssues }: { result: Recor
   const confirmed = issues.filter((issue) => issue.certainty === 'confirmed')
   const uncertain = issues.filter((issue) => issue.certainty !== 'confirmed')
   const generated = record(result.generated_content)
-  const generatedFields = (['answer_text', 'solution_text'] as const).filter((field) => record(generated?.[field])?.source === 'ai_generated')
-  const hasConcerns = fieldConcerns.length || contentConcerns.length || uncertainSources.length || corrections.length || conflicts.length || issues.length
+  const generatedFields = transcription ? [] : (['answer_text', 'solution_text'] as const).filter((field) => record(generated?.[field])?.source === 'ai_generated')
+  const hasConcerns = fieldConcerns.length || contentConcerns.length || uncertainSources.length || corrections.length || (!transcription && conflicts.length) || issues.length
 
   return <div className="mt-2 space-y-3">
-    <p className="text-xs">内容正确性与字段是否齐全分别核对；原文修正建议不代表已修复，来源冲突不代表已更新来源状态。</p>
+    <p className="text-xs">{transcription
+      ? '仅核对题干、选项、配图、答案和解析与原图是否一致；不解题、不判断数学正确性、不自动生成答案或解析。原图没有答案或解析时，留空属于正常的不适用情形。'
+      : '历史审核记录（compact v2）：保留当时的内容正确性、字段检查与生成摘要，不代表新版图文一致性审核；原文修正建议不代表已修复，来源冲突不代表已更新来源状态。'}</p>
+    {transcription && absentSources.length ? <p className="text-xs">原图无{absentSources.map((field) => field === 'answer' ? '答案' : '解析').join('、')}：对应字段留空不适用，不视为缺失；原图有而漏录或误录才属于图文异常。</p> : null}
     {fieldConcerns.length ? <section aria-label="字段检查异常">
       <h4 className="font-medium">字段缺失、错位与其他异常</h4>
       <ul className="mt-1 list-disc pl-5">{fieldConcerns.map(({ field, state }) => <li key={field}>{FIELD_LABELS[field]}：{state}</li>)}</ul>
     </section> : null}
     {contentConcerns.length ? <section aria-label="内容检查异常">
-      <h4 className="font-medium">内容检查异常与未检查项</h4>
+      <h4 className="font-medium">{transcription ? '图文一致性检查疑问' : '内容检查异常与未检查项'}</h4>
       <ul className="mt-1 list-disc pl-5">{contentConcerns.map((label) => <li key={label}>{label}</li>)}</ul>
     </section> : null}
     {uncertainSources.length ? <p>来源内容待确认：{uncertainSources.map((field) => field === 'answer' ? '答案' : '解析').join('、')}</p> : null}
@@ -140,13 +165,14 @@ function CompactReviewResult({ result, passed, hasOtherIssues }: { result: Recor
         </details>
       </li>)}</ul>
     </section> : null}
-    {conflicts.length ? <section aria-label="来源状态冲突">
-      <h4 className="font-medium">来源状态冲突（未自动修改）</h4>
+    {conflicts.length ? <details aria-label="来源状态冲突" open={transcription ? undefined : true}>
+      <summary className="cursor-pointer font-medium">来源状态冲突（{transcription ? '元数据提示，未自动修改' : '未自动修改'}）</summary>
+      {transcription ? <p className="mt-1 text-xs">以下仅提示声明的来源状态与原图观察不同，不会自动修改来源状态，也不会单独阻断图文一致的题目。</p> : null}
       <ul className="mt-1 space-y-2">{conflicts.map((conflict, index) => <li key={`${text(conflict.field)}:${index}`}>
         <p className="break-words">{conflict.field === 'bundle.answer_state' ? '答案来源' : conflict.field === 'bundle.solution_state' ? '解析来源' : fieldLabel(conflict.field)}：声明为“{SOURCE_STATES[text(conflict.declared)] || '未知'}”，原图观察为“{SOURCE_STATES[text(conflict.observed)] || '待确认'}”</p>
         <Evidence value={conflict.evidence} />
       </li>)}</ul>
-    </section> : null}
+    </details> : null}
     {([{ label: '已确认问题', items: confirmed }, { label: '待人工确认', items: uncertain }]).map(({ label, items }) => items.length ? <section key={label} aria-label={label}>
       <h4 className="font-medium">{label}</h4>
       <ul className="mt-1 space-y-2">{items.map((issue, index) => <li key={`${text(issue.code)}:${index}`}>
@@ -174,14 +200,15 @@ export function AiReviewStatus({ review }: AiReviewStatusProps) {
   const data = record(review)
   if (!data) return null
 
-  const result = compactResult(data.result)
-  const compactIssues = records(result?.issues)
+  const result = structuredResult(data.result)
+  const transcription = result?.schema_version === TRANSCRIPTION_SCHEMA
+  const resultIssues = records(result?.issues)
   const issues = Array.isArray(data.issues) ? data.issues.flatMap((value) => {
     const issue = record(value)
     if (!issue) return []
     const code = text(issue.code)
     const message = text(issue.message)
-    if (result && compactIssues.some((item) => text(item.code) === code && text(item.message) === message)) return []
+    if (result && resultIssues.some((item) => text(item.code) === code && text(item.message) === message)) return []
     return code || message ? [{ code, message: message || '此项存在疑问，请对照来源材料核对。' }] : []
   }) : []
   const checks = record(data.checks)
@@ -207,9 +234,13 @@ export function AiReviewStatus({ review }: AiReviewStatusProps) {
   return (
     <section aria-label="AI审核" className={`mt-4 rounded-lg border p-3 text-sm ${passed ? 'border-emerald-200 bg-emerald-50 text-emerald-950' : 'border-amber-200 bg-amber-50 text-amber-950'}`}>
       <h3 className="font-semibold">{statusLabel(data.status)}</h3>
-      <p className="mt-1 text-xs">以下是已保存内容的AI审核记录，不包含未保存修改；审核状态与答案、解析的生成来源分别展示。</p>
+      <p className="mt-1 text-xs">{transcription
+        ? '以下是已保存内容的图文一致性审核记录，不包含未保存修改。'
+        : result
+          ? '以下是已保存内容的历史AI审核记录，不包含未保存修改；历史审核状态与答案、解析的生成来源分别展示。'
+          : '以下展示已保存的历史或兼容审核摘要，不包含未保存修改；保留原检查结论，不代表新版图文一致性审核。'}</p>
       {metadata ? <p className="mt-1 break-words text-xs">{metadata}</p> : null}
-      {result ? <CompactReviewResult result={result} passed={passed} hasOtherIssues={issues.length > 0} /> : null}
+      {result ? <StructuredReviewResult result={result} passed={passed} hasOtherIssues={issues.length > 0} /> : null}
       {issues.length ? <ul aria-label={result ? '其他审核疑问' : 'AI审核疑问'} className="mt-2 list-disc space-y-1 pl-5">
         {issues.map((issue, index) => <li key={`${issue.code}:${index}`} className="break-words">{issue.message}{issue.code ? <span className="ml-2 font-mono text-xs">（{issue.code}）</span> : null}</li>)}
       </ul> : null}
