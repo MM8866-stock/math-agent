@@ -7,11 +7,12 @@ import userEvent from '@testing-library/user-event'
 import { describe, expect, it } from 'vitest'
 
 import { AiReviewStatus } from '@/features/reviews/AiReviewStatus'
-import type { AiReviewDto, AiReviewResultDto } from '@/lib/api'
+import type { AiReviewCompactResultDto, AiReviewDto, AiReviewResultDto } from '@/lib/api'
 
 const IMAGE = 'part:stem'
 
-function compactResult(overrides: Partial<AiReviewResultDto> = {}): AiReviewResultDto {
+// 只构造 compact v2 历史记录；v3 图文结果见 transcription-review.test.tsx。
+function compactResult(overrides: Partial<AiReviewCompactResultDto> = {}): AiReviewCompactResultDto {
   return {
     content_checks: {
       source_completeness: 'complete',
@@ -50,11 +51,14 @@ describe('AiReviewStatus compact v2 正常路径', () => {
 
     const region = panel()
     expect(region.getByText('AI审核通过')).toBeVisible()
-    expect(region.getByText(/内容正确性与字段是否齐全分别核对/)).toBeVisible()
+    // compact v2 只作为历史审核记录展示，不得伪装成新版图文一致性审核。
+    expect(region.getByText(/历史审核记录（compact v2）/)).toBeVisible()
+    expect(region.getByText(/不代表新版图文一致性审核/)).toBeVisible()
+    expect(region.queryByText(/图文一致性审核记录/)).not.toBeInTheDocument()
     expect(region.queryByRole('region', { name: '字段检查异常' })).not.toBeInTheDocument()
     expect(region.queryByRole('region', { name: '内容检查异常' })).not.toBeInTheDocument()
     expect(region.queryByRole('region', { name: '原文修正建议' })).not.toBeInTheDocument()
-    expect(region.queryByRole('region', { name: '来源状态冲突' })).not.toBeInTheDocument()
+    expect(region.queryByRole('group', { name: '来源状态冲突' })).not.toBeInTheDocument()
     expect(region.queryByText(/检查疑问与证据/)).not.toBeInTheDocument()
     // 正常项不列出字段名，避免把「无异常」误读成逐项证据。
     expect(region.queryByText(/答案字段/)).not.toBeInTheDocument()
@@ -126,7 +130,7 @@ describe('AiReviewStatus compact v2 正常路径', () => {
       }),
     })} />)
 
-    const conflicts = within(panel().getByRole('region', { name: '来源状态冲突' }))
+    const conflicts = within(panel().getByRole('group', { name: '来源状态冲突' }))
     expect(conflicts.getByText('来源状态冲突（未自动修改）')).toBeVisible()
     expect(conflicts.getByText(/答案来源：声明为“标记原文无此内容”，原图观察为“原图有此内容”/)).toBeVisible()
     expect(conflicts.getByText(/解析裁图内含答案 C/)).toBeVisible()
@@ -241,7 +245,7 @@ describe('AiReviewStatus compact v2 安全与兼容', () => {
     expect(within(malformed.container).getByText('未提供具体疑问，请对照来源材料核对。')).toBeVisible()
   })
 
-  it('未知字段状态不会显示为正常', () => {
+  it('未知字段状态不会被当作正常，结构校验拒绝后保守回退兼容展示', () => {
     render(<AiReviewStatus review={review({
       status: 'needs_review',
       result: compactResult({
@@ -252,8 +256,12 @@ describe('AiReviewStatus compact v2 安全与兼容', () => {
       }),
     })} />)
 
-    const fields = within(panel().getByRole('region', { name: '字段检查异常' }))
-    expect(fields.getByText('答案字段：状态待确认')).toBeVisible()
-    expect(fields.queryByText(/答案字段：正常/)).not.toBeInTheDocument()
+    const region = panel()
+    // 未知枚举使整条结构化结果不再可信：不展示字段分组，更不能显示为正常或通过。
+    expect(region.queryByRole('region', { name: '字段检查异常' })).not.toBeInTheDocument()
+    expect(region.queryByText(/答案字段：正常/)).not.toBeInTheDocument()
+    expect(region.queryByText('AI审核通过')).not.toBeInTheDocument()
+    expect(region.getByText(/历史或兼容审核摘要/)).toBeVisible()
+    expect(region.getByText('未提供具体疑问，请对照来源材料核对。')).toBeVisible()
   })
 })
