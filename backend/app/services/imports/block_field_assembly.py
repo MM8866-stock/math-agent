@@ -1,6 +1,7 @@
 """确认块角色的确定性字段组装。只移动原文片段，不解题、不补文、不调用模型。"""
 from __future__ import annotations
 
+import math
 import re
 
 from app.services.imports.reuse_versions import BLOCK_FIELDS_VERSION
@@ -150,20 +151,22 @@ def _graphic_is_adjacent(anchor, graphic):
     height, width = a[3] - a[1], a[2] - a[0]
     if height <= 0 or width <= 0:
         return False
-    for span in graphic_spans:
-        b = span["rect"]
-        if b[3] <= b[1] or b[2] <= b[0]:
-            return False
-        overlap_y = min(a[3], b[3]) - max(a[1], b[1])
-        overlap_x = min(a[2], b[2]) - max(a[0], b[0])
-        beside = overlap_y >= min(height, b[3] - b[1]) / 2 and -height / 4 <= b[0] - a[2] <= 2 * height
-        below = overlap_x >= min(width, b[2] - b[0]) / 2 and -height / 4 <= b[1] - a[3] <= 2 * height
-        if not (beside or below):
-            return False
-    return True
+    return all(_adjacent_rects(a, span["rect"]) for span in graphic_spans)
 
 
-def _graphic_option_segments(segments, problems):
+def _adjacent_rects(a, b):
+    """旧通道与补充通道共用同一方向、距离和重叠阈值。"""
+    height, width = a[3] - a[1], a[2] - a[0]
+    if height <= 0 or width <= 0 or b[3] <= b[1] or b[2] <= b[0]:
+        return False
+    overlap_y = min(a[3], b[3]) - max(a[1], b[1])
+    overlap_x = min(a[2], b[2]) - max(a[0], b[0])
+    beside = overlap_y >= min(height, b[3] - b[1]) / 2 and -height / 4 <= b[0] - a[2] <= 2 * height
+    below = overlap_x >= min(width, b[2] - b[0]) / 2 and -height / 4 <= b[1] - a[3] <= 2 * height
+    return beside or below
+
+
+def _graphic_option_segments(segments, problems, *, unresolved=None):
     """只有独立原文标签与紧随图形的有界、唯一邻接关系才能补入选项流。"""
     labels = [piece for field, piece in segments if field == "options" and _OPTION.fullmatch(_text(piece).strip())]
     graphics = [piece for field, piece in segments if field == "stem_markdown" and piece["block"]["role"] in {"figure", "table"}]
@@ -179,6 +182,8 @@ def _graphic_option_segments(segments, problems):
             else:
                 # 保持原图可读，但不把距离不明或多重候选关系伪装成已确认选项。
                 problems.append("figure_binding_unresolved")
+                if unresolved is not None:
+                    unresolved.append(piece)
             anchor = None
         else:
             anchor = None
@@ -235,12 +240,188 @@ def _asset_rows(bundle, asset, content):
     return rows, bool(keys) and len(rows) == len(keys)
 
 
+def _binding_rect(rect):
+    return (isinstance(rect, (list, tuple)) and len(rect) == 4
+            and all(type(x) in {int, float} and 0 <= x <= 1000 and math.isfinite(x) for x in rect)
+            and rect[0] < rect[2] and rect[1] < rect[3])
+
+
+def _cross_part_graphic_bindings(bundle, content, segments, choices, anchors):
+    """只补已验证、跨片、双向唯一的纯图关系；不改变原文选项流。"""
+    if (not anchors or not bundle.get("block_roles") or not content.get("figure_sources")
+            or content.get("issues")
+            or any(field is None or piece["block"].get("part_role") == "shared"
+                   for field, piece in segments)):
+        return []
+    from app.services.imports.mineru_reuse_content import contains
+
+    parts = {p["part_id"]: p for p in bundle.get("parts") or []}
+    sealed = {}
+    for row in bundle.get("block_roles") or []:
+        sealed.setdefault((row["part_id"], row["block_id"]), []).append(row)
+    issues = content.get("issues") or []
+
+    def verified_row(row, part):
+        matches = sealed.get((part["part_id"], row["block_id"]), [])
+        if (len(matches) != 1 or row["block_id"] not in (part.get("block_ids") or [])
+                or part.get("role") not in {"question", "continuation", "figure", "table"}
+                or not _binding_rect(part.get("rect")) or type(part.get("page_no")) is not int
+                or part["page_no"] < 1):
+            return False
+        confirmed = matches[0]
+        if (any(row.get(key) != confirmed.get(key) for key in ("role", "owner_type", "owner_key"))
+                or confirmed.get("owner_type") != "question" or confirmed.get("owner_key") != bundle.get("question_key")
+                or confirmed.get("role") not in _STEM_ROLES | {"option", "figure", "table"}
+                or any(issue.get("part_id") == part["part_id"]
+                       and (not issue.get("block_id") or issue["block_id"] == row["block_id"]) for issue in issues)):
+            return False
+        return "selection_rect" not in confirmed or _binding_rect(confirmed["selection_rect"])
+
+    def verified_span(span, part, row):
+        locator = span.get("source_locator")
+        source_page = re.match(r"^pdf_info\[(\d+)\]\.", locator) if isinstance(locator, str) else None
+        bounds = [part["rect"], *([row["selection_rect"]] if "selection_rect" in row else [])]
+        return (isinstance(span.get("source_atom"), str) and bool(span["source_atom"])
+                and source_page is not None and int(source_page.group(1)) + 1 == part["page_no"]
+                and _binding_rect(span.get("rect")) and all(contains(bound, span["rect"]) for bound in bounds))
+
+    labels, independent = {}, set()
+    for label, pieces in anchors.items():
+        if len(pieces) != 1:
+            return []
+        piece = pieces[0]
+        block, spans = piece["block"], _spans(piece)
+        part = parts.get(block["part_id"])
+        if (not part or block.get("page_no") != part.get("page_no") or not verified_row(block, part)
+                or not spans or any(s.get("figure_id") for s in spans)):
+            return []
+        row = sealed[(part["part_id"], block["block_id"])][0]
+        if not all(verified_span(s, part, row) for s in spans):
+            return []
+        labels[label] = piece
+        if block["role"] == "option" and _OPTION.fullmatch(block["markdown"].strip()):
+            independent.add(label)
+    if not independent:
+        return []
+
+    source_spans, source_parts = {}, {}
+    assets = bundle.get("figure_assets") or []
+    asset_parts = {asset["figure_id"]: asset["source_part_id"] for asset in assets}
+    asset_ids = set(asset_parts)
+    if len(asset_ids) != len(assets):
+        return []
+    for field, piece in segments:
+        for span in _spans(piece):
+            if span.get("figure_id") and (span["figure_id"] not in asset_ids or field not in {"stem_markdown", "options"}):
+                return []
+    for block in content.get("blocks") or []:
+        for span in block.get("spans") or []:
+            source_spans.setdefault(span["source_atom"], []).append((span, block))
+    figure_atoms = {}
+    for item in content.get("figure_sources") or []:
+        figure_atoms.setdefault(item["figure_id"], set()).add(item["source_atom"])
+        source_parts.setdefault(item["figure_id"], []).append(item)
+    claimed = {}
+    for label, pieces in choices.items():
+        for piece in pieces:
+            for span in _spans(piece):
+                ids = [span["figure_id"]] if span.get("figure_id") else []
+                if span.get("type") == "table":
+                    ids += [a["figure_id"] for a in assets if a["source_part_id"] == piece["block"]["part_id"]
+                            and piece["block"]["block_id"] in (a.get("block_ids") or [])]
+                for figure_id in ids:
+                    claimed.setdefault(figure_id, set()).add(label)
+
+    figures = {}
+    for asset in bundle.get("figure_assets") or []:
+        figure_id = asset["figure_id"]
+        atoms = frozenset(figure_atoms.get(figure_id, ()))
+        part = parts.get(asset["source_part_id"])
+        rows, covered = _asset_rows(bundle, asset, content)
+        path = asset.get("path")
+        valid = (bool(atoms) and part is not None and covered and bool(rows)
+                 and _binding_rect(asset.get("rect")) and bool(asset.get("artifact_id")) and bool(asset.get("sha256"))
+                 and isinstance(path, str) and path.startswith("/api/v1/") and not any(x in path for x in ("..", "\\", "://"))
+                 and ("page_no" not in asset or asset["page_no"] == part["page_no"]))
+        rects = []
+        if valid:
+            valid = all(verified_row(row, part) and contains(part["rect"], asset["rect"])
+                        and ("selection_rect" not in row or contains(row["selection_rect"], asset["rect"])) for row in rows)
+        if valid:
+            row_keys = {row["block_id"] for row in rows}
+            valid = all(item["part_id"] == part["part_id"] and item["block_id"] in row_keys
+                        for item in source_parts[figure_id])
+        if valid:
+            for atom in atoms:
+                occurrences = source_spans.get(atom, [])
+                if len(occurrences) != 1:
+                    valid = False
+                    break
+                for span, block in occurrences:
+                    source_part = parts.get(block["part_id"])
+                    if (not source_part or not verified_row(block, source_part) or block.get("page_no") != part["page_no"]
+                            or not verified_span(span, source_part, sealed[(block["part_id"], block["block_id"])][0])
+                            or not contains(asset["rect"], span["rect"])):
+                        valid = False
+                        break
+                    rects.append(span["rect"])
+        if not valid:
+            # 不把证据不足的竞争源过滤成“唯一”；仅关闭补充通道，旧结果不变。
+            return []
+        node = figures.setdefault(atoms, {"ids": set(), "page_no": part["page_no"], "rects": [], "claimed": set()})
+        node["ids"].add(figure_id)
+        node["rects"].extend(rects)
+        node["claimed"].update(claimed.get(figure_id, ()))
+
+    if any(left != right and left & right for left in figures for right in figures):
+        return []
+    # 不能先滤掉已绑定或同片候选再判唯一；原有明确关系也作为冲突边。
+    label_edges = {label: set() for label in labels}
+    figure_edges = {identity: set() for identity in figures}
+    for label, piece in labels.items():
+        a = _spans(piece)[-1]["rect"]
+        for identity, node in figures.items():
+            if (label in node["claimed"] or node["page_no"] == piece["block"]["page_no"]
+                    and all(_adjacent_rects(a, rect) for rect in node["rects"])):
+                label_edges[label].add(identity)
+                figure_edges[identity].add(label)
+
+    result = []
+    for field, piece in segments:
+        block, spans = piece["block"], _spans(piece)
+        ids = {s["figure_id"] for s in spans if s.get("figure_id")}
+        if (field != "stem_markdown" or block["role"] != "figure" or len(ids) != 1
+                or not spans or any(not s.get("figure_id") for s in spans) or _text(piece, omit_images=True).strip()):
+            continue
+        figure_id = next(iter(ids))
+        identity = frozenset(figure_atoms.get(figure_id, ()))
+        node = figures.get(identity)
+        if (not node or node["claimed"] or len(figure_edges[identity]) != 1
+                or asset_parts.get(figure_id) != block["part_id"]
+                or {s["source_atom"] for s in spans} != identity):
+            continue
+        label = next(iter(figure_edges[identity]))
+        if (label not in independent or len(label_edges[label]) != 1 or labels[label]["block"]["part_id"] == block["part_id"]
+                or _join(choices[label], omit_images=True).strip()
+                or any(s.get("figure_id") or s.get("type") == "table" for p in choices[label] for s in _spans(p))):
+            continue
+        # 只移动完整、单一纯图源块；相同源的别名仍交给原有 source_atoms 去重。
+        if (piece["start"] == 0 and piece["end"] == len(block["markdown"])
+                and verified_row(block, parts[block["part_id"]]) and figure_id in node["ids"]):
+            result.append((label, piece))
+    return result
+
+
 def assemble_fields(bundle: dict, content: dict, *, source_edition=None) -> dict:
     fields = {key: [] for key in ("stem_markdown", "answer", "solution", "notes_text")}
     option_stream, unassigned, problems = [], [], []
     mappings, figure_targets, hidden_figures = [], {}, set()
     student = source_edition == "student"
-    segments = _graphic_option_segments(_mixed_option_segments(_segments(content), problems), problems)
+    graphic_problems, unresolved_graphics = [], []
+    segments = _graphic_option_segments(_mixed_option_segments(_segments(content), problems), graphic_problems,
+                                        unresolved=unresolved_graphics)
+    graphic_problem_offset = len(problems)
+    problems.extend(graphic_problems)
     visible = []
     for issue in content.get("issues") or []:
         problems.append("source_crop_incomplete" if issue.get("recrop") else "source_content_unavailable")
@@ -257,6 +438,14 @@ def assemble_fields(bundle: dict, content: dict, *, source_edition=None) -> dict
         else:
             fields[field].append(piece)
     choices, anchors = _split_options(option_stream, problems, unassigned)
+    direct_bindings = _cross_part_graphic_bindings(bundle, content, segments, choices, anchors)
+    bound_pieces = {id(piece) for _, piece in direct_bindings}
+    if bound_pieces:
+        fields["stem_markdown"] = [piece for piece in fields["stem_markdown"] if id(piece) not in bound_pieces]
+        # 只消解本次确证图的旧邻接告警；后续资产安全检查仍可产生自己的门禁。
+        problems[graphic_problem_offset:graphic_problem_offset + len(graphic_problems)] = [
+            "figure_binding_unresolved" for piece in unresolved_graphics if id(piece) not in bound_pieces
+        ]
     source_refs = {key: [] for key in ("stem_markdown", "options", "answer", "solution", "formulas")}
     notes_source_refs = []
     assets = bundle.get("figure_assets") or []
@@ -286,6 +475,8 @@ def assemble_fields(bundle: dict, content: dict, *, source_edition=None) -> dict
     for label, pieces in choices.items():
         record(anchors[label], "options", label, is_label=True)
         record(pieces, "options", label)
+    for label, piece in direct_bindings:
+        record([piece], "options", label)
     record(unassigned, "unassigned")
 
     # Formula ordering follows confirmed source occurrences, never output-field
