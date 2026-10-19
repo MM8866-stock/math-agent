@@ -146,7 +146,8 @@ def _validate_semantics(response: TranscriptionV4Response, request: dict) -> Non
     for item in response.corrections:
         if (fields[item.field] not in {"missing", "misplaced", "incorrect", "uncertain"}
                 or not _valid_value(item.field, item.value)
-                or _same_value(item.field, candidate.get(item.field), item.value)
+                or _same_value(item.field, candidate.get(item.field),
+                               _option_identity_value(item.value) if item.field == "options_json" else item.value)
                 or (item.field == "stem_text" and not _nonblank(item.value))):
             _invalid()
         if item.field in {"answer_text", "solution_text", "notes_text"}:
@@ -207,10 +208,11 @@ def _validate_semantics(response: TranscriptionV4Response, request: dict) -> Non
 
 
 def _option_identity_value(value: object) -> object:
-    """旧 key 结构只在本次安全检查中映射 label，不改候选值或历史展示约定。"""
+    """仅新 v4 修正把兼容 key 规范为 label，校验、保存及审计使用同一结构。"""
     items = value.get("options") if isinstance(value, dict) else value
     if isinstance(items, list) and items and all(isinstance(item, dict) for item in items):
-        return [{"label": item.get("label", item.get("key")), "text": item.get("text")} for item in items]
+        normalized = [{"label": item.get("label", item.get("key")), "text": item.get("text")} for item in items]
+        return {"options": normalized} if isinstance(value, dict) else normalized
     return value
 
 
@@ -249,9 +251,10 @@ def _safe_corrections(response: TranscriptionV4Response, request: dict) -> dict:
                 continue
         if any(issue.certainty == "uncertain" and issue.field in related for issue in response.issues):
             continue
-        if item.field == "options_json" and not _options_safe(item.value, request["candidate"]):
+        value = _option_identity_value(item.value) if item.field == "options_json" else item.value
+        if item.field == "options_json" and not _options_safe(value, request["candidate"]):
             continue
-        result[item.field] = deepcopy(item.value)
+        result[item.field] = deepcopy(value)
     return result
 
 
