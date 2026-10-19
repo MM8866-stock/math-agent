@@ -386,6 +386,7 @@ export type AiReviewCheckName =
   | 'options_and_formulas'
   | 'answer_presence'
   | 'solution_presence'
+  | 'notes_presence'
   | 'solvable'
   | 'answer_correctness'
   | 'solution_consistency'
@@ -473,8 +474,42 @@ export interface AiReviewTranscriptionResultDto {
   issues: AiReviewIssueDto[]
 }
 
-/** 新旧审核结果按实际记录解释，不把历史数学审核重标为图文一致性审核。 */
-export type AiReviewResultDto = AiReviewCompactResultDto | AiReviewTranscriptionResultDto
+export type AiReviewV4FieldName = AiReviewFieldName | 'notes_text' | 'formulas'
+
+/** v4 原图转录建议；certainty 不代表已应用，必须另有服务端应用记录。 */
+export interface AiReviewV4CorrectionDto {
+  field: AiReviewV4FieldName
+  value: string | null | JsonObject | unknown[]
+  source: 'original'
+  certainty: 'confirmed' | 'uncertain'
+  reason: string
+  evidence: AiReviewEvidenceDto
+}
+
+/** 仅由服务端生成的实际保存审计，不是模型建议或 AI 生成内容。 */
+export interface AiReviewAppliedCorrectionDto {
+  field: Exclude<AiReviewV4FieldName, 'figures'>
+  before: string | null | JsonObject | unknown[]
+  after: string | null | JsonObject | unknown[]
+  source: 'original'
+  reason: string
+  evidence: AiReviewEvidenceDto
+  model: Record<string, string | number>
+}
+
+export interface AiReviewTranscriptionV4ResultDto {
+  schema_version: 'question-ai-review-transcription-v4'
+  content_checks: AiReviewTranscriptionResultDto['content_checks']
+  source_content: AiReviewTranscriptionResultDto['source_content'] & { notes: AiReviewSourceContentState }
+  field_checks: Record<AiReviewV4FieldName, AiReviewFieldState>
+  corrections: AiReviewV4CorrectionDto[]
+  source_conflicts: AiReviewSourceConflictDto[]
+  issues: AiReviewIssueDto[]
+  applied_corrections: AiReviewAppliedCorrectionDto[]
+}
+
+/** 新旧审核结果按实际记录解释，不把历史数学审核或建议重标为已修正。 */
+export type AiReviewResultDto = AiReviewCompactResultDto | AiReviewTranscriptionResultDto | AiReviewTranscriptionV4ResultDto
 
 /** 只读 AI 审核摘要，不包含原始模型响应、提示词或凭证。 */
 export interface AiReviewDto {
@@ -488,7 +523,7 @@ export interface AiReviewDto {
   candidate_version?: number
   result_version?: number
   issues?: { code?: string; message?: string }[]
-  /** v3 图文结果与历史 compact v2；缺省或 null 时仍读取历史 checks/issues。 */
+  /** v4 已修正结果、v3 建议及历史 compact v2；缺省时仍读取 checks/issues。 */
   result?: AiReviewResultDto | null
   model?: {
     binding_id?: string | number
