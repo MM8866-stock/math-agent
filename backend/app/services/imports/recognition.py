@@ -31,6 +31,8 @@ from app.services.imports.ai_review_config import (
     AI_REVIEW_PROMPT_VERSION,
     AI_REVIEW_SCHEMA,
     RECOGNITION_STRATEGY,
+    RULE_ASSEMBLY_MODE,
+    RULE_ASSEMBLY_STRATEGY,
     REVIEW_POLICY,
     SINGLE_VISION_STRATEGY as SINGLE_VISION_STRATEGY,
     ai_review_enabled,
@@ -63,7 +65,8 @@ PIPELINE_MINERU_REGION = "mineru-region-v1"
 PIPELINE_ZJW_QUESTION = "zjw-question-llm-v1"
 REGION_PIPELINES = {PIPELINE_REGION, PIPELINE_MINERU_REGION}
 MODE_VISION = "vision_llm"
-MODE_MINERU = "mineru_llm"
+MODE_MINERU = "mineru_llm"  # 历史文本识别模式，不改变旧快照含义。
+MODE_RULE_ASSEMBLY = RULE_ASSEMBLY_MODE
 RECOGNITION_MODES = {MODE_VISION, MODE_MINERU}
 ZJW_WHOLE_PAPER_DEPRECATION = "组卷网整卷流程已弃用，仅保留历史兼容；后续优化仅考虑组卷网逐题流程"
 REVIEW_MODE_MANUAL = "manual"
@@ -210,7 +213,7 @@ def recognition_fields(stage_inputs: Mapping[str, object] | None) -> dict[str, o
 async def freeze_region_selection(db: AsyncSession, mode: str | None, *, version: str | None = None,
                                   review_mode: str | None = None, source_edition: str | None = None,
                                   reuse_strategy: bool = False) -> dict[str, object]:
-    """新建默认主视觉识别与独立 AI 审核；旧快照只通过读取/继承入口复制。"""
+    """PDF 新建默认规则组装与独立 AI 审核；旧快照只通过读取/继承入口复制。"""
 
     if version is not None:
         pipeline_version({"pipeline_version": version or "invalid"})
@@ -261,7 +264,8 @@ def _recognition_fields(stage_inputs: Mapping[str, object] | None) -> dict[str, 
     reuse_version = reuse_extraction_version(payload)
     edition = source_edition_fields(payload.get("source_edition"))
     if ai_review:
-        required = ("extract_binding",)
+        assembled = payload.get("recognition_strategy") == RULE_ASSEMBLY_STRATEGY
+        required = () if assembled else ("extract_binding",)
         if version == PIPELINE_MINERU_REGION:
             required += ("layout_binding", "mineru_config", "layout_config")
         elif "source_edition" not in edition:
@@ -269,6 +273,8 @@ def _recognition_fields(stage_inputs: Mapping[str, object] | None) -> dict[str, 
         if any(not isinstance(payload.get(key), dict) for key in required):
             raise BusinessError(ErrorCode.VALIDATION_ERROR, "AI 审核导入缺少冻结的识别或定位配置")
         keys = ("pipeline_version", "recognition_mode", "recognition_strategy", "review_mode", "review_policy", "ai_review", *required)
+        if assembled:
+            keys += ("reuse_policy", "reuse_extraction_version")
         return deepcopy({**{key: payload[key] for key in keys}, **edition})
     if version == PIPELINE_LEGACY:
         return edition
@@ -347,7 +353,7 @@ async def _freeze_region_selection(
     source_edition: str | None = None,
     reuse_strategy: bool = False,
 ) -> dict[str, object]:
-    """冻结主视觉识别与独立 AI 审核；显式内部复用仅保留旧合同。
+    """冻结 PDF 规则组装或组卷网视觉识别及 AI 审核；显式内部复用保留旧合同。
 
     组卷网默认逐题；已弃用的整卷入口单独保留兼容，不纳入后续优化。
     旧 region-v1 定位已退役，不接受新建。
@@ -381,19 +387,25 @@ async def _freeze_region_selection(
         }
     if review_mode == REVIEW_MODE_MANUAL:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "新识别策略仅支持 AI 自动审核；未将人工审核选择自动改写")
-    if mode not in (None, "", MODE_VISION):
-        raise BusinessError(ErrorCode.VALIDATION_ERROR, "新识别策略仅支持主视觉 LLM 识别")
+    assembled = version == PIPELINE_MINERU_REGION
+    if assembled:
+        # 当前 PDF 选择兼容旧客户端的识别值，最终快照明确记录规则组装，不加载视觉模型。
+        if mode not in (None, "", MODE_RULE_ASSEMBLY, MODE_VISION, MODE_MINERU):
+            raise BusinessError(ErrorCode.VALIDATION_ERROR, "PDF 新识别策略仅支持已确认块角色的规则组装")
+    elif mode not in (None, "", MODE_VISION):
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "组卷网逐题策略仅支持主视觉 LLM 识别，不支持 PDF 规则组装")
     fields = {
         "pipeline_version": version,
-        "recognition_mode": MODE_VISION,
-        "recognition_strategy": RECOGNITION_STRATEGY,
+        "recognition_mode": MODE_RULE_ASSEMBLY if assembled else MODE_VISION,
+        "recognition_strategy": RULE_ASSEMBLY_STRATEGY if assembled else RECOGNITION_STRATEGY,
         "review_policy": REVIEW_POLICY,
         "review_mode": REVIEW_MODE_AUTOMATIC,
         **edition,
     }
-    if version == PIPELINE_MINERU_REGION:
+    if assembled:
         _require_mineru_region()
         fields.update(
+            reuse_policy=REUSE_POLICY, reuse_extraction_version=BLOCK_FIELDS_VERSION,
             mineru_config=mineru_config_snapshot(), layout_config=mineru_layout_config(),
             layout_binding=await _freeze_binding(db, LAYOUT_PURPOSE, images=False),
         )
@@ -401,10 +413,10 @@ async def _freeze_region_selection(
         if "source_edition" not in edition:
             raise BusinessError(ErrorCode.VALIDATION_ERROR, "组卷网逐题导入必须选择学生版或解析版")
         fields["extract_prompt_version"] = "zjw-question-vision-v3"
-    extract = await _freeze_binding(db, VISION_PURPOSE, images=True)
-    if extract.get("supports_images") is not True:
-        raise _recognition_unavailable(VISION_PURPOSE, "必须支持图片")
-    fields["extract_binding"] = extract
+        extract = await _freeze_binding(db, VISION_PURPOSE, images=True)
+        if extract.get("supports_images") is not True:
+            raise _recognition_unavailable(VISION_PURPOSE, "必须支持图片")
+        fields["extract_binding"] = extract
     fields["ai_review"] = {
         "schema": AI_REVIEW_SCHEMA,
         "binding": await _freeze_binding(db, REVIEW_PURPOSE, images=True),
@@ -652,7 +664,7 @@ async def _active_binding(db: AsyncSession, purpose: str) -> ModelBinding | None
 async def describe_recognition_options(db: AsyncSession, user_id: uuid.UUID | None = None) -> dict[str, object]:
     """导入界面用：说明每条逐题识别路径是否可用、会用哪个模型、缺什么。
 
-    PDF 使用 MinerU v4 定位与主视觉识别；组卷网默认逐题视觉识别，均由独立 AI 审核。
+    PDF 使用 MinerU v4 定位与块角色规则组装；组卷网默认逐题视觉识别，均由独立 AI 审核。
     zjw_mineru_region 已弃用，仅兼容保留；旧 modes 一律不可用。
     """
 
@@ -705,8 +717,6 @@ async def describe_recognition_options(db: AsyncSession, user_id: uuid.UUID | No
         configured=bool(settings.MINERU_TOKEN),
         label_layout=label_layout,
         label_reason=label_reason,
-        vision=vision,
-        vision_reason=vision_reason,
         embedding_reason=vector_reason,
     ) or review_reason
     cookie = cookie_availability(user_id)
@@ -744,11 +754,13 @@ async def describe_recognition_options(db: AsyncSession, user_id: uuid.UUID | No
         },
         "mineru_region": {
             "pipeline_version": PIPELINE_MINERU_REGION,
-            "recognition_mode": MODE_VISION,
-            "recognition_strategy": RECOGNITION_STRATEGY,
+            "recognition_mode": MODE_RULE_ASSEMBLY,
+            "recognition_strategy": RULE_ASSEMBLY_STRATEGY,
+            "reuse_policy": REUSE_POLICY,
+            "reuse_extraction_version": BLOCK_FIELDS_VERSION,
             "review_policy": REVIEW_POLICY,
             "review_mode": REVIEW_MODE_AUTOMATIC,
-            "model_name": (vision or {}).get("model_name"),
+            "model_name": None,
             "review_model_name": (review or {}).get("model_name"),
             "enabled": settings.MINERU_REGION_ENABLED,
             "configured": bool(settings.MINERU_TOKEN),
@@ -759,15 +771,13 @@ async def describe_recognition_options(db: AsyncSession, user_id: uuid.UUID | No
     }
 
 
-def _mineru_region_reason(*, enabled, configured, label_layout, label_reason, vision, vision_reason, embedding_reason):
+def _mineru_region_reason(*, enabled, configured, label_layout, label_reason, embedding_reason):
     if not enabled:
         return "整卷 MinerU 定位入口尚未开放"
     if not configured:
         return "整卷 MinerU 服务尚未配置"
     if label_layout is None:
         return label_reason or "题目定位模型尚未启用"
-    if vision is None or vision.get("supports_images") is not True:
-        return vision_reason or "视觉识别模型尚未启用或不支持图片"
     return embedding_reason
 
 

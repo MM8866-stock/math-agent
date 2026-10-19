@@ -1426,14 +1426,18 @@ def _figure_values(result: dict, candidate_id) -> list[dict[str, str]]:
 
 
 def _split_evidence(job, result: dict, figures: list[dict[str, str]], *, candidate_id) -> dict:
-    binding = (job.stage_inputs or {}).get("extract_binding") if isinstance(job.stage_inputs, dict) else {}
-    layout = (job.stage_inputs or {}).get("layout_config") if isinstance(job.stage_inputs, dict) else {}
+    from app.services.imports.ai_review_config import rule_assembly_enabled
+
+    inputs = job.stage_inputs if isinstance(job.stage_inputs, dict) else {}
+    rule_assembly = rule_assembly_enabled(inputs)
+    binding = inputs.get("extract_binding")
+    layout = inputs.get("layout_config")
     binding = binding if isinstance(binding, dict) else {}
     layout = layout if isinstance(layout, dict) else {}
     assembly = result.get("assembly")
     return {
         "pipeline_version": PIPELINE_MINERU_REGION,
-        "review_policy": "two-human-gates-v1",
+        "review_policy": inputs.get("review_policy") or "two-human-gates-v1",
         "question_key": result["question_key"],
         "region_revision": result.get("region_revision"),
         "bound_region_revision": result.get("region_revision"),
@@ -1446,7 +1450,9 @@ def _split_evidence(job, result: dict, figures: list[dict[str, str]], *, candida
         "answer_state": result.get("answer_state"),
         "solution_state": result.get("solution_state"),
         "problems": result["problems"],
-        **({"reuse": result["reuse"], "requires_human_review": True} if "reuse" in result else {}),
+        **({"reuse": result["reuse"]} if "reuse" in result else {}),
+        # 新规则任务的正常复用不等于人工异常；真实 problems 与来源硬门禁继续独立生效。
+        **({"requires_human_review": True} if "reuse" in result and not rule_assembly else {}),
         **({"assembly": assembly, "extraction_method": "deterministic_block_roles"} if assembly else {}),
         "model": {"kind": "program", "name": "deterministic_block_roles", "version": assembly["version"]} if assembly else {
             "binding_id": binding.get("binding_id"),

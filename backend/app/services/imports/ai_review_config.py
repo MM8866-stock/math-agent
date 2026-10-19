@@ -1,13 +1,16 @@
-"""主视觉识别与独立 AI 审核的冻结合同；缺标记不升级历史任务。"""
+"""规则组装、历史主视觉识别与独立 AI 审核的冻结合同；缺标记不升级历史任务。"""
 
 from collections.abc import Mapping
 from math import isfinite
 from uuid import UUID
 
 from app.clients.split_constants import REVIEW_PURPOSE
+from app.services.imports.reuse_versions import BLOCK_FIELDS_VERSION, REUSE_POLICY
 from app.utils.errors import BusinessError, ErrorCode
 
 RECOGNITION_STRATEGY = "primary-with-ai-review-v1"
+RULE_ASSEMBLY_STRATEGY = "rule-assembly-ai-review-v1"
+RULE_ASSEMBLY_MODE = "mineru"
 SINGLE_VISION_STRATEGY = "single-vision-v1"
 REVIEW_POLICY = "ai-exception-review-v1"
 AI_REVIEW_SCHEMA = "question-ai-review-v1"
@@ -105,6 +108,28 @@ def _validate_single_vision(inputs: Mapping[str, object]) -> None:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "单路视觉识别快照与冻结策略不符")
 
 
+def _validate_rule_assembly(inputs: Mapping[str, object]) -> None:
+    """规则识别是独立 PDF 合同，不放宽历史主视觉或人工复用快照。"""
+
+    if (
+        inputs.get("pipeline_version") != "mineru-region-v1"
+        or inputs.get("recognition_mode") != RULE_ASSEMBLY_MODE
+        or inputs.get("reuse_policy") != REUSE_POLICY
+        or inputs.get("reuse_extraction_version") != BLOCK_FIELDS_VERSION
+        or inputs.get("review_policy") != REVIEW_POLICY
+        or inputs.get("review_mode") != "automatic"
+    ):
+        raise _invalid("规则组装的流水线、提取版本或审核方式不匹配")
+    if any(key in inputs for key in (
+        "extract_binding", "extract_prompt_version", "split_binding", "recognition_review",
+    )):
+        raise _invalid("规则组装不能混用逐题识别或双路识别配置")
+    if any(not isinstance(inputs.get(key), Mapping) for key in (
+        "layout_binding", "mineru_config", "layout_config",
+    )):
+        raise _invalid("规则组装缺少冻结的定位或 MinerU 配置")
+
+
 def ai_review_enabled(inputs: object) -> bool:
     """合法 AI 为 True，合法历史单路或无标记为 False；损坏标记绝不回退。"""
 
@@ -119,16 +144,19 @@ def ai_review_enabled(inputs: object) -> bool:
         or inputs.get("review_policy") == REVIEW_POLICY
     ):
         return False
-    if (
-        inputs.get("recognition_strategy") != RECOGNITION_STRATEGY
-        or inputs.get("review_policy") != REVIEW_POLICY
-        or inputs.get("review_mode") != "automatic"
-        or inputs.get("recognition_mode") != "vision_llm"
-        or inputs.get("pipeline_version") not in ("mineru-region-v1", "zjw-question-llm-v1")
-    ):
-        raise _invalid("识别策略、流水线或审核方式不匹配")
-    if any(key in inputs for key in ("reuse_policy", "reuse_extraction_version", "recognition_review")):
-        raise _invalid("新策略不能混用历史复用或双路识别配置")
+    if inputs.get("recognition_strategy") == RULE_ASSEMBLY_STRATEGY:
+        _validate_rule_assembly(inputs)
+    else:
+        if (
+            inputs.get("recognition_strategy") != RECOGNITION_STRATEGY
+            or inputs.get("review_policy") != REVIEW_POLICY
+            or inputs.get("review_mode") != "automatic"
+            or inputs.get("recognition_mode") != "vision_llm"
+            or inputs.get("pipeline_version") not in ("mineru-region-v1", "zjw-question-llm-v1")
+        ):
+            raise _invalid("识别策略、流水线或审核方式不匹配")
+        if any(key in inputs for key in ("reuse_policy", "reuse_extraction_version", "recognition_review")):
+            raise _invalid("新策略不能混用历史复用或双路识别配置")
     review = inputs.get("ai_review")
     if (
         not isinstance(review, Mapping)
@@ -138,6 +166,13 @@ def ai_review_enabled(inputs: object) -> bool:
         raise _invalid("审核快照或提示词版本不受支持")
     _validate_binding(review.get("binding"))
     return True
+
+
+def rule_assembly_enabled(inputs: object) -> bool:
+    """仅合法规则组装快照返回 True；损坏或混用的 AI 标记不能回退。"""
+
+    ai_review_enabled(inputs)
+    return isinstance(inputs, Mapping) and inputs.get("recognition_strategy") == RULE_ASSEMBLY_STRATEGY
 
 
 def single_vision_enabled(stage_inputs: Mapping[str, object] | None) -> bool:
