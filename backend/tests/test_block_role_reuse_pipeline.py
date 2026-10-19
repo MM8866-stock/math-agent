@@ -133,6 +133,8 @@ def test_block_fields_confirm_and_extract_need_no_text_binding_and_no_model_call
             assert evidence["reuse"]["status"] == "whole_reused"
             assert evidence["reuse"]["extraction_version"] == BLOCK_FIELDS_VERSION
             assert evidence["reuse"]["content_blocks"], "组装证据必须保留块级原文"
+            # 旧人工复用（无规则 marker）仍强制人工审核，不被新默认升级。
+            assert evidence["requires_human_review"] is True
         session.refresh(job)
         state = job.stage_states["extracting_questions"]
         assert state["model_calls"] == 0
@@ -155,6 +157,10 @@ def test_availability_summary_and_freeze_do_not_require_a_text_model(sessions, t
     with sessions() as session:
         job, _, _, _, _ = seed(session, tmp_path, monkeypatch)
         assert session.scalar(select(ModelBinding).where(ModelBinding.purpose == "question_extract_text")) is None
+        # PDF 规则默认需要独立的 question_review 绑定，但不需要逐题文本/视觉模型。
+        from tests.test_ai_review_engine import _seed_review_binding
+
+        _seed_review_binding(session, session.get(ImportJob, job.id))
         monkeypatch.setattr(settings, "MINERU_REGION_ENABLED", True)
         monkeypatch.setattr(settings, "MINERU_TOKEN", "offline-test")
 
@@ -167,12 +173,14 @@ def test_availability_summary_and_freeze_do_not_require_a_text_model(sessions, t
                 return options, selection
 
         options, selection = asyncio.run(inspect())
-    # 选项摘要描述新的默认路线：单路视觉，不再宣告复用策略。
+    # 选项摘要描述新的默认路线：PDF 块角色规则组装，不再要求视觉识别模型。
     assert options["mineru_region"]["available"] is True
     assert options["mineru_region"]["reason"] is None
-    assert options["mineru_region"]["recognition_mode"] == "vision_llm"
-    assert options["mineru_region"]["recognition_strategy"] == "single-vision-v1"
-    assert "reuse_policy" not in options["mineru_region"]
+    assert options["mineru_region"]["recognition_mode"] == "mineru"
+    assert options["mineru_region"]["recognition_strategy"] == "rule-assembly-ai-review-v1"
+    assert options["mineru_region"]["reuse_policy"] == REUSE_POLICY
+    assert options["mineru_region"]["reuse_extraction_version"] == BLOCK_FIELDS_VERSION
+    assert options["mineru_region"]["model_name"] is None
     assert options["zjw_mineru_region"]["deprecated"] is True
     assert options["zjw_mineru_region"]["deprecation_reason"]
     assert selection["reuse_extraction_version"] == BLOCK_FIELDS_VERSION

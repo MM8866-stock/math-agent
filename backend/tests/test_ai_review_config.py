@@ -8,7 +8,6 @@ from __future__ import annotations
 import uuid
 
 import pytest
-from sqlalchemy import select
 
 from app.config import settings
 from app.models import (
@@ -273,25 +272,31 @@ def _patch_credentials(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_pdf_default_freezes_primary_vision_with_independent_review(
+async def test_pdf_default_freezes_rule_assembly_with_independent_review(
     active_embedding_binding, db_session, monkeypatch
 ):
-    """新 PDF 默认冻结主视觉识别 + 独立审核，不冻结旧复用/双路配置。"""
+    """新 PDF 默认冻结块角色规则组装 + 独立审核，不冻结逐题识别/双路配置。"""
+
+    from app.services.imports.ai_review_config import RULE_ASSEMBLY_STRATEGY
+    from app.services.imports.reuse_versions import BLOCK_FIELDS_VERSION, REUSE_POLICY
 
     await _seed_models(db_session)
     _patch_credentials(monkeypatch)
     frozen = await _freeze(db_session, None, version="mineru-region-v1")
-    assert frozen["recognition_strategy"] == RECOGNITION_STRATEGY
+    assert frozen["recognition_strategy"] == RULE_ASSEMBLY_STRATEGY
     assert frozen["review_policy"] == REVIEW_POLICY
     assert frozen["review_mode"] == "automatic"
-    assert frozen["recognition_mode"] == "vision_llm"
+    assert frozen["recognition_mode"] == "mineru"
+    assert frozen["reuse_policy"] == REUSE_POLICY
+    assert frozen["reuse_extraction_version"] == BLOCK_FIELDS_VERSION
     assert frozen["ai_review"]["schema"] == AI_REVIEW_SCHEMA
     assert frozen["ai_review"]["prompt_version"] == AI_REVIEW_PROMPT_VERSION
     review_binding = frozen["ai_review"]["binding"]
     assert review_binding["purpose"] == "question_review"
-    assert review_binding["binding_id"] != frozen["extract_binding"]["binding_id"]
+    # 规则组装不加载逐题识别模型，审核绑定必须独立于定位绑定。
+    assert "extract_binding" not in frozen
+    assert review_binding["binding_id"] != frozen["layout_binding"]["binding_id"]
     assert "recognition_review" not in frozen
-    assert "reuse_policy" not in frozen
     assert ai_review_enabled(frozen) is True
     await db_session.rollback()
 
@@ -391,12 +396,18 @@ async def test_inherit_keeps_history_and_current_requires_explicit_pipeline(
     # 未显式选新流程时，current 拒绝隐式升级。
     with pytest.raises(BusinessError, match="未自动升级历史任务"):
         await current_config(db_session, history, "mineru-region-v1")
-    # 显式选择同一新版流水线时 current 允许升级。
+    # 显式选择同一新版流水线时 current 允许升级，并跟随当前默认规则组装。
     upgraded = await current_config(
         db_session, history, "mineru-region-v1", requested_pipeline="mineru-region-v1"
     )
+    from app.services.imports.ai_review_config import RULE_ASSEMBLY_STRATEGY
+
     assert ai_review_enabled(upgraded) is True
     assert upgraded["review_policy"] == REVIEW_POLICY
+    assert upgraded["recognition_strategy"] == RULE_ASSEMBLY_STRATEGY
+    assert upgraded["recognition_mode"] == "mineru"
+    assert upgraded["reuse_extraction_version"] == "confirmed-block-fields-v2"
+    assert "extract_binding" not in upgraded
     # 原快照不被就地改写。
     assert history["review_policy"] == "two-human-gates-v1"
     await db_session.rollback()
@@ -462,8 +473,10 @@ async def test_execution_summary_exposes_review_metadata_without_secrets(
     frozen = await _freeze(db_session, None, version="mineru-region-v1")
     summary = execution_summary(frozen)
     assert summary["complete"] is True, summary
+    from app.services.imports.ai_review_config import RULE_ASSEMBLY_STRATEGY
+
     values = {row["key"]: row["value"] for row in summary["values"]}
-    assert values["recognition_strategy"] == RECOGNITION_STRATEGY
+    assert values["recognition_strategy"] == RULE_ASSEMBLY_STRATEGY
     assert values["review_policy"] == REVIEW_POLICY
     assert values["ai_review.schema"] == AI_REVIEW_SCHEMA
     assert values["ai_review.prompt_version"] == AI_REVIEW_PROMPT_VERSION
