@@ -416,6 +416,7 @@ def serialize_question(
                 "options_json": question.options_json,
                 "answer_text": question.answer_text,
                 "solution_text": question.solution_text,
+                "notes_text": getattr(question, "notes_text", None),
                 "formulas": question.formulas,
                 "figures": (
                     question.figures

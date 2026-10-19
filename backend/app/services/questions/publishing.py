@@ -182,6 +182,7 @@ def publish_candidate(
         options_json=options_for_question(candidate, figures),
         answer_text=candidate.answer_text,
         solution_text=candidate.solution_text,
+        notes_text=getattr(candidate, "notes_text", None),
         content_provenance=candidate_content_provenance(candidate),
         formulas=candidate.formulas,
         figures=figures,

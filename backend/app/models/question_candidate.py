@@ -72,6 +72,7 @@ class QuestionCandidate(Base):
     options_json: Mapped[dict | None] = mapped_column(JSONB)
     answer_text: Mapped[str | None] = mapped_column(Text)
     solution_text: Mapped[str | None] = mapped_column(Text)
+    notes_text: Mapped[str | None] = mapped_column(Text)
     formulas: Mapped[dict | None] = mapped_column(JSONB)
     figures: Mapped[dict | None] = mapped_column(JSONB)
     content_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)

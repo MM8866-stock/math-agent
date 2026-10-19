@@ -17,6 +17,7 @@ class QuestionPatch(BaseModel):
     options_json: Any | None = None
     answer_text: str | None = None
     solution_text: str | None = None
+    notes_text: str | None = None
     formulas: Any | None = None
     figures: list[QuestionFigure] | None = None
     subject: str | None = Field(default=None, max_length=64)

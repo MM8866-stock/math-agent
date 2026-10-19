@@ -50,6 +50,7 @@ _STRUCTURAL_FIELDS = frozenset(
         "options_json",
         "answer_text",
         "solution_text",
+        "notes_text",
         "formulas",
         "figures",
     }
@@ -147,8 +148,9 @@ def candidate_content_hash(
     solution_text: object,
     formulas: object,
     figures: object,
+    notes_text: object = None,
 ) -> str:
-    """覆盖题型、题干、选项、答案、解析、公式和配图，不是向量指纹。"""
+    """覆盖题目内容及非空原文备注；空备注保持历史摘要，不是向量指纹。"""
 
     import json
 
@@ -162,6 +164,10 @@ def candidate_content_hash(
         "formulas": formulas,
         "figures": list(figures or []),
     }
+    # Do not add an empty key: existing approvals and legacy review caches bind
+    # to the exact old payload bytes when there is no independent note.
+    if notes_text:
+        payload["notes_text"] = notes_text
     encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
@@ -174,6 +180,7 @@ def content_hash_of(candidate: object) -> str:
         options_json=getattr(candidate, "options_json", None),
         answer_text=getattr(candidate, "answer_text", None),
         solution_text=getattr(candidate, "solution_text", None),
+        notes_text=getattr(candidate, "notes_text", None),
         formulas=getattr(candidate, "formulas", None),
         figures=getattr(candidate, "figures", None),
     )
@@ -194,6 +201,7 @@ def comparable_content_hash(subject: object, *, source: object | None = None) ->
         options_json=normalize_options_json(getattr(subject, "options_json", None)),
         answer_text=getattr(subject, "answer_text", None),
         solution_text=getattr(subject, "solution_text", None),
+        notes_text=getattr(subject, "notes_text", None),
         formulas=getattr(subject, "formulas", None),
         figures=figures,
     )

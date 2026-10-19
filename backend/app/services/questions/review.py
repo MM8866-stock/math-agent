@@ -558,10 +558,11 @@ def _copy_candidate_content(candidate, question, *, figures):
         "options_json",
         "answer_text",
         "solution_text",
+        "notes_text",
         "formulas",
         "content_fingerprint",
     ):
-        value = getattr(candidate, field)
+        value = getattr(candidate, field, None) if field == "notes_text" else getattr(candidate, field)
         if field == "options_json":
             value = options_for_question(candidate, figures)
         setattr(question, field, value)

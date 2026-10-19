@@ -24,6 +24,7 @@ class CandidatePatch(BaseModel):
     options_json: Any | None = None
     answer_text: str | None = None
     solution_text: str | None = None
+    notes_text: str | None = None
     formulas: Any | None = None
     figures: list[QuestionFigure] | None = None
     bundle_hash: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")

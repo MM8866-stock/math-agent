@@ -70,23 +70,38 @@ def _initial_field(block):
 def _segments(content):
     segments = []
     answer_continuation = False
+    notes_continuation = None
     for block in content.get("blocks") or []:
         initial, start = _initial_field(block), 0
-        # An explicit 解析 heading in an answer section also owns its following
-        # answer-block continuation (including a heading-only block/page break).
-        # Other effective roles reset this state; no carry into question bodies.
+        # Explicit notes headings own their following content, even when a
+        # heading-only block/page break changes the coarse answer/solution role.
+        # Structural starts/options and unresolved roles remain real boundaries.
         field = "solution" if initial == "answer" and answer_continuation else initial
+        notes_role = "solution" if initial in {"answer", "solution"} else "stem"
+        if notes_continuation is not None and block["role"] in {"question_body", "answer", "solution", "figure", "table"}:
+            field = "notes_text"
+            if notes_role != "solution":
+                notes_role = notes_continuation
+
+        def append_segment(end):
+            piece = _slice(block, start, end)
+            if field == "notes_text":
+                piece["notes_role"] = notes_role
+            segments.append((field, piece))
+
         for marker in _BOUNDARY.finditer(_mask(block)):
             annotation = marker.group(1) in {"备注", "标注"}
-            if annotation and initial not in {"answer", "solution"}:
-                continue
             if marker.start() > start:
-                segments.append((field, _slice(block, start, marker.start())))
-            field = "answer" if marker.group(1) == "答案" else "solution"
+                append_segment(marker.start())
+            if annotation and field != "notes_text":
+                notes_role = "solution" if field in {"answer", "solution"} else "stem"
+            field = "notes_text" if annotation else "answer" if marker.group(1) == "答案" else "solution"
+            # Keep the original notes label, unlike pure answer/solution labels.
             start = marker.start() if annotation else marker.end()
         if start < len(block["markdown"]):
-            segments.append((field, _slice(block, start)))
+            append_segment(len(block["markdown"]))
         answer_continuation = initial == "answer" and field == "solution"
+        notes_continuation = notes_role if field == "notes_text" else None
     return segments
 
 
@@ -221,7 +236,7 @@ def _asset_rows(bundle, asset, content):
 
 
 def assemble_fields(bundle: dict, content: dict, *, source_edition=None) -> dict:
-    fields = {key: [] for key in ("stem_markdown", "answer", "solution")}
+    fields = {key: [] for key in ("stem_markdown", "answer", "solution", "notes_text")}
     option_stream, unassigned, problems = [], [], []
     mappings, figure_targets, hidden_figures = [], {}, set()
     student = source_edition == "student"
@@ -230,7 +245,7 @@ def assemble_fields(bundle: dict, content: dict, *, source_edition=None) -> dict
     for issue in content.get("issues") or []:
         problems.append("source_crop_incomplete" if issue.get("recrop") else "source_content_unavailable")
     for field, piece in segments:
-        if student and field in {"answer", "solution"}:
+        if student and (field in {"answer", "solution"} or field == "notes_text" and piece["notes_role"] == "solution"):
             hidden_figures.update(s["figure_id"] for s in _spans(piece) if s.get("figure_id"))
             continue
         visible.append(piece)
@@ -243,6 +258,7 @@ def assemble_fields(bundle: dict, content: dict, *, source_edition=None) -> dict
             fields[field].append(piece)
     choices, anchors = _split_options(option_stream, problems, unassigned)
     source_refs = {key: [] for key in ("stem_markdown", "options", "answer", "solution", "formulas")}
+    notes_source_refs = []
     assets = bundle.get("figure_assets") or []
 
     def record(pieces, field, option_label=None, *, is_label=False):
@@ -250,16 +266,20 @@ def assemble_fields(bundle: dict, content: dict, *, source_edition=None) -> dict
             block, part_id = piece["block"], piece["block"]["part_id"]
             if field in source_refs and part_id not in source_refs[field]:
                 source_refs[field].append(part_id)
+            if field == "notes_text" and part_id not in notes_source_refs:
+                notes_source_refs.append(part_id)
             spans = _spans(piece)
             for span in spans:
                 ids = [span["figure_id"]] if span.get("figure_id") else []
                 if span.get("type") == "table":
                     ids += [a["figure_id"] for a in assets if a["source_part_id"] == part_id and block["block_id"] in (a.get("block_ids") or [])]
                 for figure_id in ids:
-                    figure_targets.setdefault(figure_id, set()).add(("solution" if field in {"answer", "solution"} else "stem", option_label))
+                    role = piece["notes_role"] if field == "notes_text" else "solution" if field in {"answer", "solution"} else "stem"
+                    figure_targets.setdefault(figure_id, set()).add((role, option_label))
             mappings.append({"field": field, "option_label": option_label, "part_id": part_id,
                              "block_id": block["block_id"], "source_atoms": [s["source_atom"] for s in spans],
-                             "start": piece["start"], "end": piece["end"], **({"is_label": True} if is_label else {})})
+                             "start": piece["start"], "end": piece["end"], **({"is_label": True} if is_label else {}),
+                             **({"notes_role": piece["notes_role"]} if field == "notes_text" else {})})
 
     for field, pieces in fields.items():
         record(pieces, field)
@@ -380,10 +400,11 @@ def assemble_fields(bundle: dict, content: dict, *, source_edition=None) -> dict
         "options": [{"label": label, "text": _join(pieces, omit_images=True).strip()} for label, pieces in choices.items()],
         "answer": _join(fields["answer"], omit_images=True).strip(),
         "solution": _join(fields["solution"], omit_images=True).strip(),
+        "notes_text": _join(fields["notes_text"], omit_images=True).strip(),
         "formulas": formulas, "figure_refs": refs, "source_refs": source_refs,
         "problems": list(dict.fromkeys(problems)),
         "assembly": {"version": BLOCK_FIELDS_VERSION, "method": "deterministic_block_roles", "model_calls": 0,
-                     "field_sources": mappings, "unassigned_content": unassigned_content,
+                     "field_sources": mappings, "notes_source_refs": notes_source_refs, "unassigned_content": unassigned_content,
                      "figure_sources": content.get("figure_sources") or [], "deduplicated_figures": deduplicated_figures,
                      "unassigned_figures": unassigned_figures, "review_note": review_note, "issues": content.get("issues") or []},
     }

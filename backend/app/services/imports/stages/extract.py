@@ -733,6 +733,7 @@ def validate_visual_result(bundle: dict, raw: object, *, source_order: int, sour
     formulas = _strict_formulas(raw.get("formulas", []))
     answer = _strict_text(raw, "answer")
     solution = _strict_text(raw, "solution")
+    notes_text = _strict_text(raw, "notes_text")
     if not preserve_source_text and absent_source(bundle.get("answer_state")):
         answer = ""
     part_ids = [part["part_id"] for part in bundle["parts"]]
@@ -799,6 +800,7 @@ def validate_visual_result(bundle: dict, raw: object, *, source_order: int, sour
         "options": options,
         "answer": answer,
         "solution": solution,
+        **({"notes_text": notes_text} if "notes_text" in raw else {}),
         "formulas": formulas,
         "figure_refs": figure_refs,
         "source_refs": source_refs,
@@ -1368,6 +1370,7 @@ def _insert_mineru_candidate(db, job, result: dict):
         options_json=options_json,
         answer_text=result["answer"] or None,
         solution_text=result["solution"] or None,
+        notes_text=result.get("notes_text") or None,
         formulas=formulas,
         figures=None,
         content_fingerprint=question_fingerprint(
@@ -1394,6 +1397,7 @@ def _insert_mineru_candidate(db, job, result: dict):
         options_json=options_json,
         answer_text=candidate.answer_text,
         solution_text=candidate.solution_text,
+        notes_text=candidate.notes_text,
         formulas=formulas,
         figures=figures,
     )
