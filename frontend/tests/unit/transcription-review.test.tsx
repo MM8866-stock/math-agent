@@ -54,11 +54,13 @@ describe('AiReviewStatus 图文一致性 v3', () => {
 
     const region = panel()
     expect(region.getByText('AI审核通过')).toBeVisible()
-    // v3 默认只显示摘要，长声明与细节折进默认关闭的审核详情。
-    expect(region.queryByText(/图文一致性审核记录/)).not.toBeVisible()
+    // v3 默认只显示摘要，核对范围与记录细节折进默认关闭的审核详情。
+    expect(region.queryByText(/仅对照原图核对已保存内容/)).not.toBeVisible()
     await user.click(region.getByText('审核详情'))
-    expect(region.getByText(/图文一致性审核记录/)).toBeVisible()
-    expect(region.getByText(/不解题、不判断数学正确性、不自动生成答案或解析/)).toBeVisible()
+    expect(region.getByText('未发现需要核对的图文差异。')).toBeVisible()
+    expect(region.queryByText('未提供具体原图依据，请对照来源图片核对。')).not.toBeInTheDocument()
+    await user.click(region.getByText('审核记录信息'))
+    expect(region.getByText(/仅对照原图核对已保存内容，不含未保存修改；不验算、不生成答案或解析/)).toBeVisible()
     // v3 没有数学检查与生成内容，旧展示中的这些文案不能出现。
     expect(region.queryByText(/答案正确性/)).not.toBeInTheDocument()
     expect(region.queryByText(/解析一致性/)).not.toBeInTheDocument()
@@ -80,13 +82,14 @@ describe('AiReviewStatus 图文一致性 v3', () => {
     const region = panel()
     expect(region.getByText('AI审核通过')).toBeVisible()
     await user.click(region.getByText('审核详情'))
-    expect(region.getByText(/原图无答案、解析：对应字段留空不适用，不视为缺失/)).toBeVisible()
+    expect(region.getByText('原图没有答案、解析，对应内容留空正常。')).toBeVisible()
+    expect(region.getByText('未发现需要核对的图文差异。')).toBeVisible()
     expect(region.queryByRole('region', { name: '字段检查异常' })).not.toBeInTheDocument()
     expect(region.queryByText(/答案字段：缺失/)).not.toBeInTheDocument()
     expect(region.queryByText(/解析字段：缺失/)).not.toBeInTheDocument()
   })
 
-  it('原图有内容而字段漏录或内容有误时列为字段异常并进入人工审核', async () => {
+  it('原图有内容而字段漏录或内容有误时摘要列出字段差异并进入人工审核', async () => {
     const user = userEvent.setup()
     render(<AiReviewStatus review={review(transcriptionResult({
       source_content: { answer: 'present', solution: 'present' },
@@ -102,10 +105,12 @@ describe('AiReviewStatus 图文一致性 v3', () => {
     expect(region.getByRole('list', { name: '需要核对的问题' }).textContent).toContain('答案：缺失')
     expect(region.getByRole('list', { name: '需要核对的问题' }).textContent).toContain('解析：内容有误')
     await user.click(region.getByText('审核详情'))
-    const fields = within(region.getByRole('region', { name: '字段检查异常' }))
-    expect(fields.getByText('答案字段：缺失')).toBeVisible()
-    expect(fields.getByText('解析字段：内容有误')).toBeVisible()
-    expect(region.queryByText(/原图无答案/)).not.toBeInTheDocument()
+    // 详情不再复述字段检查表，只提示未给具体依据、以原图为准。
+    expect(region.queryByRole('region', { name: '字段检查异常' })).not.toBeInTheDocument()
+    expect(region.queryByText(/答案字段：缺失/)).not.toBeInTheDocument()
+    expect(region.getByText('未提供具体原图依据，请对照来源图片核对。')).toBeVisible()
+    expect(region.getByText('请对照原图核对上述差异，确认后再编辑；系统未自动修改内容。')).toBeVisible()
+    expect(region.queryByText(/原图没有答案/)).not.toBeInTheDocument()
   })
 
   it('原文修正建议只读展示，明确不会自动应用', async () => {
@@ -122,16 +127,16 @@ describe('AiReviewStatus 图文一致性 v3', () => {
     // 有具体问题时摘要只列该问题，同时提示修正建议尚未应用。
     expect(region.getByText('修正建议尚未应用，请核对后编辑。')).toBeVisible()
     await user.click(region.getByText('审核详情'))
-    expect(region.getByText('原文修正建议（建议，未自动应用）')).toBeVisible()
-    expect(region.getByText(/不会自动修改已保存内容/)).toBeVisible()
-    await user.click(region.getByText(/建议内容与原图证据（未自动应用）/))
-    const corrections = within(region.getByRole('region', { name: '原文修正建议' }))
+    // 建议作为「尚未应用」的折叠正文展示，依据单独列在原图依据里。
+    expect(region.getByText(/图中印有【答案】C/)).toBeVisible()
+    await user.click(region.getByText(/查看建议文本（尚未应用）/))
+    const corrections = within(region.getByRole('region', { name: '修正建议' }))
+    expect(corrections.getByText('答案：原图答案未录入，应归位')).toBeVisible()
     expect(corrections.getByText('C')).toBeVisible()
-    expect(corrections.getByText(/图中印有【答案】C/)).toBeVisible()
     expect(region.queryByRole('button')).not.toBeInTheDocument()
   })
 
-  it('来源状态冲突只作元数据提示，折叠展示且不暗示已修改或单独阻断', async () => {
+  it('来源状态冲突只作元数据提示，不暗示已修改或单独阻断', async () => {
     const user = userEvent.setup()
     render(<AiReviewStatus review={review(transcriptionResult({
       source_conflicts: [{
@@ -141,14 +146,16 @@ describe('AiReviewStatus 图文一致性 v3', () => {
     }))} />)
 
     const region = panel()
-    // v3 冲突在外层审核详情内仍默认折叠，避免把元数据提示铺成阻断项。
+    // v3 冲突提示仍在审核详情内默认折叠，避免把元数据提示铺成阻断项。
     expect(region.queryByText(/解析裁图内含答案 C/)).not.toBeVisible()
     await user.click(region.getByText('审核详情'))
-    expect(region.queryByText(/解析裁图内含答案 C/)).not.toBeVisible()
-    await user.click(region.getByText('来源状态冲突（元数据提示，未自动修改）'))
-    expect(region.getByText(/以下仅提示声明的来源状态与原图观察不同/)).toBeVisible()
-    expect(region.getByText(/不会单独阻断图文一致的题目/)).toBeVisible()
-    expect(region.getByText(/解析裁图内含答案 C/)).toBeVisible()
+    const conflicts = within(region.getByRole('region', { name: '来源记录提示' }))
+    expect(conflicts.getByText('来源记录提示')).toBeVisible()
+    expect(conflicts.getByText('仅提示来源记录与图片不同，不代表题目内容有错，也未自动修改。')).toBeVisible()
+    expect(conflicts.getByText(/解析裁图内含答案 C/)).toBeVisible()
+    expect(conflicts.getByText(/答案：记录为“标记原文无此内容”，原图为“原图有此内容”/)).toBeVisible()
+    expect(region.queryByText(/不会单独阻断图文一致的题目/)).not.toBeInTheDocument()
+    expect(region.queryByText(/来源状态冲突/)).not.toBeInTheDocument()
     expect(region.queryByRole('button')).not.toBeInTheDocument()
   })
 
@@ -169,10 +176,11 @@ describe('AiReviewStatus 图文一致性 v3', () => {
     // 摘要已给出可读结论，细节仍在审核详情内。
     expect(region.getByRole('list', { name: '需要核对的问题' }).textContent).toContain('配图：与题目不对应。')
     await user.click(region.getByText('审核详情'))
-    const content = within(region.getByRole('region', { name: '内容检查异常' }))
-    expect(content.getByText('图文一致性检查疑问')).toBeVisible()
-    expect(content.getByText('原文转写需修正')).toBeVisible()
-    expect(content.getByText('题图不对应')).toBeVisible()
+    // 内容检查表属于旧展示，v3 详情不再重复成第二遍通用疑问。
+    expect(region.queryByRole('region', { name: '内容检查异常' })).not.toBeInTheDocument()
+    expect(region.queryByText('图文一致性检查疑问')).not.toBeInTheDocument()
+    expect(region.queryByText('原文转写需修正')).not.toBeInTheDocument()
+    expect(region.queryByText('题图不对应')).not.toBeInTheDocument()
     expect(region.queryByText(/答案正确性未检查/)).not.toBeInTheDocument()
     expect(region.queryByText(/解析一致性未检查/)).not.toBeInTheDocument()
   })

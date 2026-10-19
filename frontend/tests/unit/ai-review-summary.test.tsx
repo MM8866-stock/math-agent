@@ -1,6 +1,7 @@
 // 模块职责：前端自动化测试（frontend/tests/unit/ai-review-summary.test.tsx）。
-// v3 图文审核默认只展示具体问题摘要：模型时间、英文 code、来源图 ID、证据与长声明
-// 折进默认关闭的「审核详情」；投影 issue 去重、同字段 correction 不重复但保留未应用提示；
+// v3 图文审核默认只展示具体问题摘要：模型时间、英文 code、来源图 ID、通用投影与长声明
+// 折进默认关闭的「审核详情」；展开后详情只给原图依据与尚未应用的修正建议，不再复述
+// 字段/内容检查通用文案；投影 issue 去重、同字段 correction 不重复但保留未应用提示；
 // 不同字段问题与结构/素材门禁仍默认可见；无具体 issue 时按 correction.reason 与字段状态兜底；
 // 原图 absent 的留空不误警；模型文本按纯文本渲染；历史 v1/v2 保持旧展示。
 
@@ -45,6 +46,11 @@ function panel() {
   return within(screen.getByRole('region', { name: 'AI审核' }))
 }
 
+/** 整个 AI 审核面板元素，用于断言可见文案里不含英文 code 或来源图 ID。 */
+function panelElement() {
+  return screen.getByRole('region', { name: 'AI审核' })
+}
+
 /** 默认摘要区（审核详情之外）可见的问题文本。 */
 function summaryItems(region: ReturnType<typeof panel>): string[] {
   const list = region.queryByRole('list', { name: '需要核对的问题' })
@@ -52,8 +58,9 @@ function summaryItems(region: ReturnType<typeof panel>): string[] {
 }
 
 describe('AiReviewStatus v3 摘要重点', () => {
-  it('截图结构下只保留具体识别问题，投影与 pending 重复项不铺到摘要', async () => {
+  it('截图结构下只保留具体识别问题，投影与 pending 重复项不铺到摘要也不再回到详情', async () => {
     const user = userEvent.setup()
+    const genericMessages = ['原文转写检查未通过', '选项与公式检查未通过', '解析字段检查未通过', '原文修正建议待处理']
     render(<AiReviewStatus review={review(transcriptionResult({
       issues: [{
         code: 'y_subscript_misread', field: 'solution_text', certainty: 'confirmed',
@@ -64,10 +71,10 @@ describe('AiReviewStatus v3 摘要重点', () => {
       // 后端投影的通用结论：有具体问题时不能再作为独立重点重复展示。
       issues: [
         { code: 'y_subscript_misread', message: '解析中的 y 被识别为 y_i，请核对原图。' },
-        { code: 'ai_review_transcription', message: '原文转写检查未通过' },
-        { code: 'ai_review_options_and_formulas', message: '选项与公式检查未通过' },
-        { code: 'ai_review_solution_presence', message: '解析字段检查未通过' },
-        { code: 'ai_review_correction_pending', message: '原文修正建议待处理' },
+        { code: 'ai_review_transcription', message: genericMessages[0] },
+        { code: 'ai_review_options_and_formulas', message: genericMessages[1] },
+        { code: 'ai_review_solution_presence', message: genericMessages[2] },
+        { code: 'ai_review_correction_pending', message: genericMessages[3] },
       ],
     })} />)
 
@@ -78,21 +85,25 @@ describe('AiReviewStatus v3 摘要重点', () => {
     expect(items[0]).toContain('解析：')
     expect(items[0]).toContain('y 被识别为 y_i')
     expect(items[0]).not.toContain('ai_review')
-    for (const generic of ['原文转写检查未通过', '选项与公式检查未通过', '解析字段检查未通过', '原文修正建议待处理']) {
+    for (const generic of genericMessages) {
       expect(items.join(' ')).not.toContain(generic)
     }
     // 详情默认关闭，通用投影只可能留在折叠区；默认可读摘要只有具体问题一条。
     const details = region.getByText('审核详情').closest('details')
     expect(details).not.toHaveAttribute('open')
 
-    // 展开后投影信息仍可追溯，不是被丢弃。
+    // 展开详情只给原图依据，不再把通用投影或英文 code 铺成第二遍问题。
     await user.click(region.getByText('审核详情'))
-    const others = within(region.getByRole('list', { name: '其他审核疑问' })).getByText(/原文转写检查未通过/)
-    expect(others).toBeVisible()
-    expect(within(region.getByRole('region', { name: '已确认问题' })).getByText(/y 被识别为 y_i/)).toBeVisible()
+    expect(within(region.getByRole('region', { name: '原图依据' })).getByText(/原图解析中为 y/)).toBeVisible()
+    for (const generic of genericMessages) {
+      expect(region.queryByText(generic)).not.toBeInTheDocument()
+    }
+    expect(region.queryByRole('list', { name: '其他审核疑问' })).not.toBeInTheDocument()
+    expect(region.queryByRole('region', { name: '已确认问题' })).not.toBeInTheDocument()
+    expect(panelElement().textContent).not.toContain('ai_review_')
   })
 
-  it('模型名、审核时间、英文 code、来源图 ID 与证据默认折叠，展开后才可见', async () => {
+  it('模型名、审核时间、英文 code、来源图 ID 与证据默认折叠；展开后只留依据与记录信息', async () => {
     const user = userEvent.setup()
     render(<AiReviewStatus review={review(transcriptionResult({
       issues: [{
@@ -107,22 +118,29 @@ describe('AiReviewStatus v3 摘要重点', () => {
 
     const region = panel()
     // 长声明、元数据与技术细节都在关闭的「审核详情」里。
-    expect(region.queryByText(/仅核对题干、选项、配图、答案和解析与原图是否一致/)).not.toBeVisible()
+    expect(region.queryByText(/仅对照原图核对已保存内容/)).not.toBeVisible()
     expect(region.queryByText(/模型：review-model/)).not.toBeVisible()
     expect(region.queryByText(/审核时间：2026-10-15T02:00:00Z/)).not.toBeVisible()
-    expect(region.queryByText(/y_subscript_misread/)).not.toBeVisible()
-    expect(region.queryByText(/来源图：part:stem/)).not.toBeVisible()
+    // 英文 code 与来源图 part ID 在新详情中完全不渲染，不再只是折叠。
+    expect(region.queryByText(/y_subscript_misread/)).not.toBeInTheDocument()
+    expect(region.queryByText(/来源图：part:stem/)).not.toBeInTheDocument()
     expect(region.queryByText(/原图解析中写的是 y/)).not.toBeVisible()
     expect(summaryItems(region).join(' ')).not.toContain('y_subscript_misread')
     expect(summaryItems(region).join(' ')).not.toContain('part:stem')
 
     await user.click(region.getByText('审核详情'))
-    expect(region.getByText(/仅核对题干、选项、配图、答案和解析与原图是否一致/)).toBeVisible()
+    // 原图依据给可读观察，不暴露来源图 part ID 与英文 code。
+    expect(within(region.getByRole('region', { name: '原图依据' })).getByText(/原图解析中写的是 y/)).toBeVisible()
+    expect(region.queryByText(/来源图：part:stem/)).not.toBeInTheDocument()
+    expect(region.queryByText(/y_subscript_misread/)).not.toBeInTheDocument()
+    // 审核记录信息（模型与时间）再折叠一层，默认仍不铺开。
+    const record = region.getByText('审核记录信息').closest('details')
+    expect(record).not.toHaveAttribute('open')
+    expect(region.queryByText(/模型：review-model/)).not.toBeVisible()
+    await user.click(region.getByText('审核记录信息'))
+    expect(region.getByText('仅对照原图核对已保存内容，不含未保存修改；不验算、不生成答案或解析。')).toBeVisible()
     expect(region.getByText(/模型：review-model/)).toBeVisible()
     expect(region.getByText(/审核时间：2026-10-15T02:00:00Z/)).toBeVisible()
-    expect(region.getByText(/y_subscript_misread/)).toBeVisible()
-    expect(region.getByText(/原图解析中写的是 y/)).toBeVisible()
-    expect(region.getByText(/来源图：part:stem/)).toBeVisible()
   })
 
   it('同一字段已有具体问题时 correction 不重复，但保留建议未应用提醒', async () => {
@@ -148,11 +166,14 @@ describe('AiReviewStatus v3 摘要重点', () => {
     expect(region.getByText('修正建议尚未应用，请核对后编辑。')).toBeVisible()
 
     await user.click(region.getByText('审核详情'))
-    // 建议与证据仍可展开核对，只是不在摘要重复成第二条问题。
-    expect(region.getByText('原文修正建议（建议，未自动应用）')).toBeVisible()
-    expect(region.getByText(/原图答案未录入，应归位/)).toBeVisible()
-    await user.click(region.getByText(/建议内容与原图证据（未自动应用）/))
-    expect(region.getByText('C')).toBeVisible()
+    // 建议正文与证据仍可展开核对，只是不在摘要重复成第二条问题。
+    const corrections = within(region.getByRole('region', { name: '修正建议' }))
+    expect(corrections.getByText('答案：原图答案未录入，应归位')).toBeVisible()
+    const suggestion = corrections.getByText('查看建议文本（尚未应用）').closest('details')
+    expect(suggestion).not.toHaveAttribute('open')
+    await user.click(corrections.getByText('查看建议文本（尚未应用）'))
+    expect(corrections.getByText('C')).toBeVisible()
+    expect(region.queryByRole('button')).not.toBeInTheDocument()
   })
 
   it('不同字段问题、配图问题与结构/素材门禁仍默认可见，不被具体问题隐藏', () => {
@@ -189,6 +210,86 @@ describe('AiReviewStatus v3 摘要重点', () => {
     expect(panel().getByText('发现识别差异，请核对')).toBeVisible()
   })
 
+  it('用户原例：原图有【解析】标题而保存内容漏标题，只显示一条具体问题，详情给依据与未应用建议', async () => {
+    const user = userEvent.setup()
+    const message = '原图解析带【解析】标题，保存内容漏了标题，请核对。'
+    render(<AiReviewStatus review={review(transcriptionResult({
+      issues: [{
+        code: 'solution_label_missing', field: 'solution_text', certainty: 'confirmed',
+        message,
+        evidence: { image_ids: [IMAGE], observation: '原图解析位置印有【解析】标题，正文以“解：”开头' },
+      }],
+      corrections: [{
+        field: 'solution_text', value: '【解析】\n解：由题意得 x=1。', source: 'original',
+        reason: '原图解析带【解析】标题，保存内容漏了标题，建议补上标题后再核对',
+        evidence: { image_ids: [IMAGE], observation: '原图解析位置印有【解析】标题，正文以“解：”开头' },
+      }],
+      field_checks: {
+        stem_text: 'ok', options_json: 'not_applicable', answer_text: 'ok',
+        solution_text: 'missing', figures: 'not_applicable',
+      },
+    }), 'needs_review', {
+      // 服务端七项门禁投影与 correction pending：有具体问题时不能重复铺成通用警告。
+      issues: [
+        { code: 'solution_label_missing', message },
+        { code: 'ai_review_transcription', message: 'AI 图文审核检查 transcription 尚未确认无误' },
+        { code: 'ai_review_solution_presence', message: 'AI 图文审核检查 solution_presence 尚未确认无误' },
+        { code: 'ai_review_correction_pending', message: '原文修正仅为建议，尚未自动应用，请人工核对' },
+      ],
+    })} />)
+
+    const region = panel()
+    expect(region.getByText('发现识别差异，请核对')).toBeVisible()
+    const items = summaryItems(region)
+    expect(items).toHaveLength(1)
+    expect(items[0]).toBe(`解析：${message}`)
+    expect(region.getByText('修正建议尚未应用，请核对后编辑。')).toBeVisible()
+    const closed = panelElement().textContent ?? ''
+    for (const raw of ['ai_review_', 'part:stem', '原文修正仅为建议，尚未自动应用，请人工核对']) {
+      expect(closed).not.toContain(raw)
+    }
+
+    await user.click(region.getByText('审核详情'))
+    // 详情只留可读的原图依据与建议，不再有重复通用警告/英文 code/原图 part ID。
+    const evidence = within(region.getByRole('region', { name: '原图依据' }))
+    const evidenceItem = evidence.getByText(/原图解析位置印有【解析】标题，正文以“解：”开头/)
+    expect(evidenceItem).toBeVisible()
+    expect(evidenceItem.textContent).toContain('解析：')
+    expect(evidence.queryByText(/来源图/)).not.toBeInTheDocument()
+    const corrections = within(region.getByRole('region', { name: '修正建议' }))
+    expect(corrections.getByText('解析：原图解析带【解析】标题，保存内容漏了标题，建议补上标题后再核对')).toBeVisible()
+    const suggestion = corrections.getByText('查看建议文本（尚未应用）').closest('details')
+    expect(suggestion).not.toHaveAttribute('open')
+    const pre = suggestion?.querySelector('pre')
+    expect(pre?.textContent).toContain('【解析】')
+    expect(pre).not.toBeVisible()
+    await user.click(corrections.getByText('查看建议文本（尚未应用）'))
+    expect(pre).toBeVisible()
+    expect(pre?.textContent).toContain('解：由题意得 x=1。')
+    expect(region.queryByText('AI 图文审核检查 transcription 尚未确认无误')).not.toBeInTheDocument()
+    expect(region.queryByText('AI 图文审核检查 solution_presence 尚未确认无误')).not.toBeInTheDocument()
+    expect(region.queryByRole('region', { name: '字段检查异常' })).not.toBeInTheDocument()
+    expect(region.queryByRole('region', { name: '内容检查异常' })).not.toBeInTheDocument()
+    expect(region.queryByRole('region', { name: '已确认问题' })).not.toBeInTheDocument()
+    expect(region.queryByRole('list', { name: '其他审核疑问' })).not.toBeInTheDocument()
+    expect(panelElement().textContent).not.toContain('ai_review_')
+    expect(panelElement().textContent).not.toContain('part:stem')
+    expect(region.queryByRole('button')).not.toBeInTheDocument()
+  })
+
+  it('未通过但没有具体问题时详情不说未发现差异', async () => {
+    const user = userEvent.setup()
+    render(<AiReviewStatus review={review(transcriptionResult(), 'failed')} />)
+
+    const region = panel()
+    expect(region.getByText('AI审核失败，未确认通过')).toBeVisible()
+    expect(region.getByText('未提供具体疑问，请对照原图核对。')).toBeVisible()
+    await user.click(region.getByText('审核详情'))
+    expect(region.getByText('未提供具体原图依据，请对照来源图片核对。')).toBeVisible()
+    expect(region.getByText('请对照原图核对上述差异，确认后再编辑；系统未自动修改内容。')).toBeVisible()
+    expect(region.queryByText('未发现需要核对的图文差异。')).not.toBeInTheDocument()
+  })
+
   it('没有具体 issue 时按 correction.reason 与字段状态兜底，并保留未应用提醒', () => {
     const first = render(<AiReviewStatus review={review(transcriptionResult({
       corrections: [{
@@ -219,7 +320,8 @@ describe('AiReviewStatus v3 摘要重点', () => {
     expect(second.queryByText('修正建议尚未应用，请核对后编辑。')).not.toBeInTheDocument()
   })
 
-  it('原图无答案、解析时留空不误报，也不显示具体疑问兜底', () => {
+  it('原图无答案、解析时留空不误报，也不显示具体疑问兜底', async () => {
+    const user = userEvent.setup()
     render(<AiReviewStatus review={review(transcriptionResult({
       source_content: { answer: 'absent', solution: 'absent' },
       field_checks: {
@@ -235,7 +337,10 @@ describe('AiReviewStatus v3 摘要重点', () => {
     expect(region.queryByRole('region', { name: '字段检查异常' })).not.toBeInTheDocument()
     expect(region.queryByText(/答案字段：缺失/)).not.toBeInTheDocument()
     // 不适用说明本身折在详情里，不默认占据摘要。
-    expect(region.queryByText(/原图无答案、解析/)).not.toBeVisible()
+    expect(region.queryByText(/原图没有答案、解析/)).not.toBeVisible()
+    await user.click(region.getByText('审核详情'))
+    expect(region.getByText('原图没有答案、解析，对应内容留空正常。')).toBeVisible()
+    expect(region.getByText('未发现需要核对的图文差异。')).toBeVisible()
   })
 
   it('问题与证据中的 HTML 只按纯文本渲染，脚本不执行', async () => {
