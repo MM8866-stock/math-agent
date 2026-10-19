@@ -372,7 +372,7 @@ export function AiReviewStatus({ review }: AiReviewStatusProps) {
       {hasSuggestions ? <p className="mt-2 text-xs">修正建议尚未应用，请核对后编辑。</p> : null}
       <details className="mt-2">
         <summary className="cursor-pointer text-xs">审核详情</summary>
-        <TranscriptionReviewDetails result={result} metadata={metadata} hasConcerns={highlights.length > 0} />
+        <TranscriptionReviewDetails result={result} metadata={metadata} hasConcerns={!passed || highlights.length > 0} />
       </details>
     </section>
   }
