@@ -6,6 +6,8 @@ from typing import Any
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
+from app.utils.tracing import get_trace_id, normalize_trace_id
+
 
 class ErrorCode(str, enum.Enum):
     """业务错误码枚举。
@@ -276,18 +278,19 @@ def error_response(
     返回:
         FastAPI 可直接返回的 JSONResponse。
     """
-    # 每个错误响应都带 request_id，方便用户截图后按日志链路排查；测试或部分中间件链路可能没有写入该字段。
-    request_id = None
+    # HTTP state 是响应编号的权威；脱离 HTTP 的调用兼容当前任务上下文。
+    trace_id = None
     if request is not None:
         state = getattr(request, "state", None)
-        request_id_value = getattr(state, "request_id", None) if state is not None else None
-        if isinstance(request_id_value, str):
-            request_id = request_id_value
+        trace_id = normalize_trace_id(getattr(state, "trace_id", None))
+        trace_id = trace_id or normalize_trace_id(getattr(state, "request_id", None))
+    trace_id = trace_id or get_trace_id()
     body = {
         "error": {
             "code": code.value if isinstance(code, ErrorCode) else code,
             "message": message,
-            "request_id": request_id,
+            "request_id": trace_id,
+            "trace_id": trace_id,
         }
     }
     if details is not None:

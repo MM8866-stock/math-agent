@@ -713,6 +713,7 @@ class ModelBindingTestResponse(ModelBindingResponse):
 class EmbeddingRebuildResponse(_StrictSettingsModel):
     """向量重建任务的状态响应：进度计数、错误信息与时间戳。"""
     id: uuid.UUID
+    trace_id: str | None = None
     old_binding_id: uuid.UUID
     new_binding_id: uuid.UUID
     status: str

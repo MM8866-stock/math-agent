@@ -1,6 +1,7 @@
 """Embedding 全量重建 Celery 任务。"""
 
 import asyncio
+import logging
 import uuid
 
 from app.clients.embedding import EmbeddingClient
@@ -19,6 +20,7 @@ from app.services.questions.embeddings import (
 from app.services.settings.embedding_rebuilds import (
     _rebuild_owns_binding,
     embedding_text,
+    ensure_rebuild_trace,
     recoverable_embedding_rebuild_ids,
     run_embedding_rebuild,
 )
@@ -29,6 +31,9 @@ from app.services.settings.rebuild_outbox import (
 )
 from app.services.settings.model_providers import get_model_http_gateway
 from app.tasks.celery_app import celery_app
+from app.utils.tracing import trace_context
+
+logger = logging.getLogger(__name__)
 
 
 @celery_app.task(name="app.tasks.dispatch_embedding_rebuild")
@@ -36,78 +41,87 @@ def dispatch_embedding_rebuild(rebuild_id: str):
     """推进一次向量重建。已完成或已取消的任务直接跳过；已请求取消则只做收尾。"""
     parsed_id = uuid.UUID(rebuild_id)
     with SyncSessionLocal() as session:
-        rebuild = session.get(EmbeddingRebuildJob, parsed_id)
+        rebuild = session.get(EmbeddingRebuildJob, parsed_id, with_for_update=True, populate_existing=True)
         if rebuild is None or rebuild.status in {
             EmbeddingRebuildStatus.completed,
             EmbeddingRebuildStatus.cancelled,
         }:
             return
-        if rebuild.cancel_requested:
-            run_embedding_rebuild(
-                session,
-                parsed_id,
-                embed=lambda question: [],
-            )
-            return
-        try:
-            client = None
-
-            def embed_many(questions, *, cancel_requested, heartbeat):
-                nonlocal client
-                if client is None:
-                    client = _rebuild_embedding_client(parsed_id)
-                return asyncio.run(
-                    client.embed(
-                        [embedding_text(question) for question in questions],
-                        cancel_requested=cancel_requested,
-                        heartbeat=heartbeat,
-                    )
-                )
-
-            run_embedding_rebuild(
-                session,
-                parsed_id,
-                embed_many=embed_many,
-            )
-        except Exception:
-            session.rollback()
-            rebuild = session.get(EmbeddingRebuildJob, parsed_id, with_for_update=True)
-            if rebuild is None or rebuild.status in {
-                EmbeddingRebuildStatus.completed,
-                EmbeddingRebuildStatus.cancelled,
-            }:
-                return
-            binding = session.get(
-                ModelBinding, rebuild.new_binding_id, with_for_update=True
-            )
-            old_binding = session.get(
-                ModelBinding, rebuild.old_binding_id, with_for_update=True
-            )
-            if rebuild.status is EmbeddingRebuildStatus.failed:
-                session.rollback()
-                return
-            owns_binding = _rebuild_owns_binding(session, rebuild)
-            if (
-                not owns_binding
-                or old_binding is None
-                or old_binding.status is not ModelBindingStatus.active
-                or (binding is not None and binding.status is ModelBindingStatus.active)
-            ):
-                rebuild.status = EmbeddingRebuildStatus.failed
-                rebuild.failed_count = max(rebuild.failed_count, 1)
-                rebuild.current_error = (
-                    "embedding rebuild was superseded"
-                    if not owns_binding
-                    else "active embedding binding changed"
-                )
-                session.commit()
-                return
-            rebuild.status = EmbeddingRebuildStatus.failed
-            rebuild.current_error = "embedding rebuild worker failed"
-            rebuild.failed_count = max(rebuild.failed_count, 1)
-            if binding is not None:
-                binding.status = ModelBindingStatus.failed
+        previous_trace = getattr(rebuild, "trace_id", None)
+        trace_id = ensure_rebuild_trace(rebuild)
+        if previous_trace != trace_id:
             session.commit()
+        with trace_context(trace_id, stage="embedding_rebuild"):
+            if rebuild.cancel_requested:
+                run_embedding_rebuild(
+                    session,
+                    parsed_id,
+                    embed=lambda question: [],
+                )
+                return
+            try:
+                client = None
+
+                def embed_many(questions, *, cancel_requested, heartbeat):
+                    nonlocal client
+                    if client is None:
+                        client = _rebuild_embedding_client(parsed_id)
+                    return asyncio.run(
+                        client.embed(
+                            [embedding_text(question) for question in questions],
+                            cancel_requested=cancel_requested,
+                            heartbeat=heartbeat,
+                        )
+                    )
+
+                run_embedding_rebuild(
+                    session,
+                    parsed_id,
+                    embed_many=embed_many,
+                )
+            except Exception as exc:
+                logger.warning(
+                    "embedding rebuild worker failed",
+                    extra={"rebuild_id": str(parsed_id), "error_type": type(exc).__name__},
+                )
+                session.rollback()
+                rebuild = session.get(EmbeddingRebuildJob, parsed_id, with_for_update=True)
+                if rebuild is None or rebuild.status in {
+                    EmbeddingRebuildStatus.completed,
+                    EmbeddingRebuildStatus.cancelled,
+                }:
+                    return
+                binding = session.get(
+                    ModelBinding, rebuild.new_binding_id, with_for_update=True
+                )
+                old_binding = session.get(
+                    ModelBinding, rebuild.old_binding_id, with_for_update=True
+                )
+                if rebuild.status is EmbeddingRebuildStatus.failed:
+                    session.rollback()
+                    return
+                owns_binding = _rebuild_owns_binding(session, rebuild)
+                if (
+                    not owns_binding
+                    or old_binding is None
+                    or old_binding.status is not ModelBindingStatus.active
+                    or (binding is not None and binding.status is ModelBindingStatus.active)
+                ):
+                    rebuild.status = EmbeddingRebuildStatus.failed
+                    rebuild.failed_count = max(rebuild.failed_count, 1)
+                    rebuild.current_error = (
+                        "embedding rebuild was superseded"
+                        if not owns_binding
+                        else "active embedding binding changed"
+                    )
+                    session.commit()
+                    return
+                rebuild.status = EmbeddingRebuildStatus.failed
+                rebuild.current_error = "embedding rebuild worker failed"
+                rebuild.failed_count = max(rebuild.failed_count, 1)
+                if binding is not None:
+                    binding.status = ModelBindingStatus.failed
+                session.commit()
 
 
 def _rebuild_embedding_client(rebuild_id: uuid.UUID) -> EmbeddingClient:

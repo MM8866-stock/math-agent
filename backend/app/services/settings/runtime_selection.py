@@ -15,6 +15,7 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from contextvars import copy_context
 from typing import Any, Protocol
 
 from app.config import settings
@@ -96,7 +97,7 @@ class RuntimeSelectionCache:
         started_at = self._clock()
         try:
             self._ensure_executor()
-            future = self._executor.submit(self._loader, purpose)
+            future = self._executor.submit(copy_context().run, self._loader, purpose)
             selection = future.result(timeout=self._db_deadline_seconds)
         except concurrent.futures.TimeoutError as exc:
             raise BusinessError(

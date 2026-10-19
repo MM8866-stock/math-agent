@@ -16,9 +16,40 @@ from pathlib import Path
 import stat
 import uuid
 
-from sqlalchemy import or_, select
+from sqlalchemy import or_, select, update
+from sqlalchemy.orm.attributes import set_committed_value
 
 from app.models import ImportJob, ImportJobStatus
+from app.utils.tracing import normalize_trace_id, trace_context
+
+
+def restore_import_trace(db, entity) -> str:
+    """Restore a persisted import's authority without borrowing a scanner/message trace.
+
+    Legacy rows use their own UUID, never a reconciliation task's ambient context.
+    The conditional Core update neither invokes mapper versioning nor onupdate, and
+    deliberately leaves commit/rollback to the caller's original transaction.
+    """
+    existing = normalize_trace_id(entity.trace_id)
+    if existing is not None:
+        return existing
+    table = entity.__table__
+    fallback = entity.id.hex
+    previous = entity.trace_id
+    condition = table.c.trace_id.is_(None) if previous is None else table.c.trace_id == previous
+    with db.no_autoflush:
+        restored = db.execute(
+            update(table)
+            .where(table.c.id == entity.id, condition)
+            .values(trace_id=fallback, updated_at=table.c.updated_at)
+            .returning(table.c.trace_id)
+        ).scalar_one_or_none()
+        if restored is None:
+            restored = db.scalar(select(table.c.trace_id).where(table.c.id == entity.id))
+    authority = normalize_trace_id(restored) or fallback
+    # Do not mark trace as an ORM business update (notably ImportBatch.version).
+    set_committed_value(entity, "trace_id", authority)
+    return authority
 
 logger = logging.getLogger(__name__)
 DIRECTORY = Path(__file__).resolve().parents[4] / '.runtime' / 'worker-leases'
@@ -186,20 +217,23 @@ def recover_dead_leases(db, *, directory: Path = DIRECTORY, owner: str | None = 
         or_(*owner_filters, executor_filter),
     ).with_for_update(skip_locked=True).execution_options(populate_existing=True)).all()
     for job in jobs:
-        stage = active_attempt_stage(job)
-        state = (job.stage_states or {}).get(stage) or {}
-        current_owner, token = state.get('attempt_owner'), state.get('attempt_token')
-        if stage == 'ai_review' and 'attempt_executor' in state:
-            executor = state.get('attempt_executor')
-            if (isinstance(executor, str) and executor in dead_executors
-                    and (owner is None or current_owner == owner)
-                    and release_ai_review_attempt(job, current_owner, token, executor)):
-                recovered.append(job.id)
-        elif current_owner in dead and release_attempt(job, current_owner, token):
-            recovered.append(job.id)
+        trace_id = restore_import_trace(db, job)
+        with trace_context(trace_id):
+            stage = active_attempt_stage(job)
+            state = (job.stage_states or {}).get(stage) or {}
+            current_owner, token = state.get('attempt_owner'), state.get('attempt_token')
+            if stage == 'ai_review' and 'attempt_executor' in state:
+                executor = state.get('attempt_executor')
+                if (isinstance(executor, str) and executor in dead_executors
+                        and (owner is None or current_owner == owner)
+                        and release_ai_review_attempt(job, current_owner, token, executor)):
+                    recovered.append((job.id, trace_id))
+            elif current_owner in dead and release_attempt(job, current_owner, token):
+                recovered.append((job.id, trace_id))
     db.commit()
-    for job_id in recovered:
-        try_dispatch_import_job(job_id, dispatcher=dispatcher)
+    for job_id, trace_id in recovered:
+        with trace_context(trace_id):
+            try_dispatch_import_job(job_id, dispatcher=dispatcher)
     return len(recovered)
 
 

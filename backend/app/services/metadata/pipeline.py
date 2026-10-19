@@ -9,6 +9,7 @@ consumed／unknown 保守记账；预约拿不到时 run 失败并记录明确 e
 from __future__ import annotations
 
 import asyncio
+import logging
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -46,6 +47,9 @@ from app.services.metadata.snapshot import (
 from app.services.settings.model_providers import get_model_http_gateway
 from app.services.settings.usage_accounting import ChatUsageContext
 from app.utils.errors import BusinessError, ErrorCode
+from app.utils.tracing import trace_context
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_WORKER_ID = "metadata-worker"
 USAGE_RECORDING_FAILED = "usage_recording_failed"
@@ -459,8 +463,34 @@ async def run_metadata_pipeline(
     gateway=None,
     call_loader=None,
 ) -> PipelineResult:
-    """领取并执行一次元数据分析；未领取到时返回 ``not_claimed``。"""
+    """按数据库 run 恢复 trace；上下文覆盖领取、出站与失败结算。"""
 
+    run = await db.get(QuestionMetadataRun, run_id, populate_existing=True)
+    if run is None:
+        return PipelineResult(status="not_claimed", run_id=run_id)
+    trace_id = await jobs.ensure_run_trace(db, run)
+    with trace_context(trace_id, stage="metadata.execute"):
+        try:
+            return await _run_metadata_pipeline(
+                db, run_id=run_id, worker_id=worker_id, gateway=gateway, call_loader=call_loader
+            )
+        except Exception as exc:
+            # 异常消息可能含上游内容，只记内部 ID 与异常类型。
+            logger.error(
+                "metadata run execution failed",
+                extra={"run_id": str(run_id), "error_type": type(exc).__name__},
+            )
+            raise
+
+
+async def _run_metadata_pipeline(
+    db,
+    *,
+    run_id: uuid.UUID,
+    worker_id: str,
+    gateway,
+    call_loader,
+) -> PipelineResult:
     claim = await jobs.claim_run(db, worker_id=worker_id, run_id=run_id)
     await db.commit()  # 首次 deadline、领取代次与 running 状态不能随网络失败回滚。
     if claim is None:

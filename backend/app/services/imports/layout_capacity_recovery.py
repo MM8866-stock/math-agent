@@ -21,6 +21,8 @@ from app.services.imports.recognition import locating_execution_error, reuse_ena
 from app.services.settings.layout_capacity import CAPACITY_VERSION_KIND, require_capacity_admin, validate_layout_capacity_activation
 from app.services.settings.model_bindings import _chat_version_lock
 from app.utils.errors import BusinessError, ErrorCode
+from app.services.imports.worker_leases import restore_import_trace
+from app.utils.tracing import trace_context
 
 RECOVERY_STATE = "layout_capacity_recovery"
 _LATER_STAGES = (
@@ -120,93 +122,95 @@ async def recover_layout_capacity(db, *, job_id, body: LayoutCapacityRecoveryReq
     job = await db.scalar(select(ImportJob).where(ImportJob.id == job_id).with_for_update().execution_options(populate_existing=True))
     if job is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Import job not found")
-    request = body.model_dump(mode="json")
-    states, inputs, outputs = job.stage_states or {}, job.stage_inputs or {}, job.stage_outputs or {}
-    previous = states.get(RECOVERY_STATE)
-    if previous is not None:
-        if previous.get("operation_id") != str(body.operation_id) or previous.get("request") != request:
-            _conflict("This job already has a capacity recovery operation")
+    trace_id = await db.run_sync(lambda sync: restore_import_trace(sync, job))
+    with trace_context(trace_id):
+        request = body.model_dump(mode="json")
+        states, inputs, outputs = job.stage_states or {}, job.stage_inputs or {}, job.stage_outputs or {}
+        previous = states.get(RECOVERY_STATE)
+        if previous is not None:
+            if previous.get("operation_id") != str(body.operation_id) or previous.get("request") != request:
+                _conflict("This job already has a capacity recovery operation")
+            await db.commit()
+            return job, False
+        # 容量恢复会重新执行定位：旧协议快照在改写绑定、预占调用或排队前就拒绝，不刷新历史协议。
+        retired = locating_execution_error(inputs)
+        if retired:
+            raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, retired)
+        located = states.get("locating_questions") or {}
+        if (
+            job.status is not ImportJobStatus.failed or job.cancel_requested
+            or job.current_stage != ImportJobStage.locating_questions
+            or job.error_code != "REGION_LAYOUT_TOO_LARGE"
+            or located.get("status") != "failed"
+            or (located.get("error") or {}).get("code") != "REGION_LAYOUT_TOO_LARGE"
+            or type(located.get("external_calls")) is not int or located["external_calls"] != 0
+            or not reuse_enabled(inputs)
+            or not mineru_layout_config_recoverable(inputs.get("layout_config"))
+            or outputs.get("regions")
+            or any(outputs.get(stage) for stage in _LATER_STAGES)
+            or any(states.get(stage) not in (None, {}, {"status": "pending"}) for stage in _LATER_STAGES)
+        ):
+            _conflict("Only untouched zero-call locating capacity failures on the new reuse pipeline may be recovered")
+        if await db.scalar(select(QuestionCandidate.id).where(QuestionCandidate.import_job_id == job.id).limit(1)):
+            _conflict("Job already has question candidates")
+        if await db.scalar(select(ProcessingArtifact.id).where(
+            ProcessingArtifact.import_job_id == job.id,
+            ProcessingArtifact.stage.not_in((ImportJobStage.preparing_pdf, ImportJobStage.mineru)),
+        ).limit(1)):
+            _conflict("Job already has layout or downstream artifacts")
+        snapshot = inputs.get("layout_binding") or {}
+        parameters = snapshot.get("request_parameters") or {}
+        if (
+            snapshot.get("binding_id") != str(body.expected_binding_id)
+            or snapshot.get("config_version") != body.expected_config_version
+            or snapshot.get("purpose") != LAYOUT_PURPOSE or snapshot.get("shared_from")
+            or parameters.get("max_input_chars") != body.expected_max_input_chars
+        ):
+            _conflict("Frozen dedicated layout binding or capacity changed")
+        source = await db.get(ModelBinding, body.expected_binding_id)
+        target = await db.scalar(select(ModelBinding).where(ModelBinding.id == body.target_binding_id).with_for_update().execution_options(populate_existing=True))
+        provenance = (target.migration_evidence or {}) if target else {}
+        if (
+            source is None or source.config_version != body.expected_config_version or source.purpose != LAYOUT_PURPOSE
+            or target is None or target.config_version != body.target_config_version
+            or target.status is not ModelBindingStatus.active or not target.is_enabled or target.purpose != LAYOUT_PURPOSE
+            or provenance.get("kind") != CAPACITY_VERSION_KIND
+            or provenance.get("source_binding_id") != str(source.id)
+            or provenance.get("source_config_version") != source.config_version
+            or target.provider_revision_id != source.provider_revision_id
+            or target.provider_id != source.provider_id or target.model_name != source.model_name
+            or {**source.parameters, "max_input_chars": MAX_LAYOUT_INPUT_CHARS} != target.parameters
+            or snapshot.get("provider_version") != provenance.get("provider_version")
+            or snapshot.get("provider_id") != str(source.provider_id)
+            or snapshot.get("model_name") != source.model_name
+            or any(value != source.parameters.get(key) for key, value in parameters.items())
+        ):
+            _conflict("Target is not an active same-connection capacity-only version of the frozen binding")
+        await validate_layout_capacity_activation(db, target)
+        checked = await db.run_sync(lambda session: _validate_source(session, job, body))
+        after = deepcopy(snapshot)
+        after.update(binding_id=str(target.id), config_version=target.config_version)
+        after["request_parameters"] = {**parameters, "max_input_chars": MAX_LAYOUT_INPUT_CHARS}
+        marker = {
+            "operation_id": str(body.operation_id), "request": request, **checked,
+            "max_calls": 1, "used_calls": 0, "created_at": datetime.now(timezone.utc).isoformat(),
+            "actor_user_id": str(actor.user_id), "before_snapshot": deepcopy(snapshot),
+            "after_snapshot": deepcopy(after), "before_locating_state": deepcopy(located),
+        }
+        job.stage_inputs = {**inputs, "layout_binding": after}
+        job.stage_states = {**states, RECOVERY_STATE: marker}
+        job.status = ImportJobStatus.queued
+        job.finished_at = None
+        job.celery_task_id = None
+        job.error_code = None
+        job.error_detail = None
+        db.add(AuditEvent(
+            entity_type="import_job", entity_id=job.id, action="import.layout_capacity_recovered",
+            actor_user_id=actor.user_id, actor_role=actor.role.value,
+            import_job_id=job.id, paper_id=job.paper_id,
+            changes={"layout_binding": {"old": snapshot, "new": after},
+                     "status": {"old": "failed", "new": "queued"}},
+            evidence=marker,
+        ))
         await db.commit()
-        return job, False
-    # 容量恢复会重新执行定位：旧协议快照在改写绑定、预占调用或排队前就拒绝，不刷新历史协议。
-    retired = locating_execution_error(inputs)
-    if retired:
-        raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, retired)
-    located = states.get("locating_questions") or {}
-    if (
-        job.status is not ImportJobStatus.failed or job.cancel_requested
-        or job.current_stage != ImportJobStage.locating_questions
-        or job.error_code != "REGION_LAYOUT_TOO_LARGE"
-        or located.get("status") != "failed"
-        or (located.get("error") or {}).get("code") != "REGION_LAYOUT_TOO_LARGE"
-        or type(located.get("external_calls")) is not int or located["external_calls"] != 0
-        or not reuse_enabled(inputs)
-        or not mineru_layout_config_recoverable(inputs.get("layout_config"))
-        or outputs.get("regions")
-        or any(outputs.get(stage) for stage in _LATER_STAGES)
-        or any(states.get(stage) not in (None, {}, {"status": "pending"}) for stage in _LATER_STAGES)
-    ):
-        _conflict("Only untouched zero-call locating capacity failures on the new reuse pipeline may be recovered")
-    if await db.scalar(select(QuestionCandidate.id).where(QuestionCandidate.import_job_id == job.id).limit(1)):
-        _conflict("Job already has question candidates")
-    if await db.scalar(select(ProcessingArtifact.id).where(
-        ProcessingArtifact.import_job_id == job.id,
-        ProcessingArtifact.stage.not_in((ImportJobStage.preparing_pdf, ImportJobStage.mineru)),
-    ).limit(1)):
-        _conflict("Job already has layout or downstream artifacts")
-    snapshot = inputs.get("layout_binding") or {}
-    parameters = snapshot.get("request_parameters") or {}
-    if (
-        snapshot.get("binding_id") != str(body.expected_binding_id)
-        or snapshot.get("config_version") != body.expected_config_version
-        or snapshot.get("purpose") != LAYOUT_PURPOSE or snapshot.get("shared_from")
-        or parameters.get("max_input_chars") != body.expected_max_input_chars
-    ):
-        _conflict("Frozen dedicated layout binding or capacity changed")
-    source = await db.get(ModelBinding, body.expected_binding_id)
-    target = await db.scalar(select(ModelBinding).where(ModelBinding.id == body.target_binding_id).with_for_update().execution_options(populate_existing=True))
-    provenance = (target.migration_evidence or {}) if target else {}
-    if (
-        source is None or source.config_version != body.expected_config_version or source.purpose != LAYOUT_PURPOSE
-        or target is None or target.config_version != body.target_config_version
-        or target.status is not ModelBindingStatus.active or not target.is_enabled or target.purpose != LAYOUT_PURPOSE
-        or provenance.get("kind") != CAPACITY_VERSION_KIND
-        or provenance.get("source_binding_id") != str(source.id)
-        or provenance.get("source_config_version") != source.config_version
-        or target.provider_revision_id != source.provider_revision_id
-        or target.provider_id != source.provider_id or target.model_name != source.model_name
-        or {**source.parameters, "max_input_chars": MAX_LAYOUT_INPUT_CHARS} != target.parameters
-        or snapshot.get("provider_version") != provenance.get("provider_version")
-        or snapshot.get("provider_id") != str(source.provider_id)
-        or snapshot.get("model_name") != source.model_name
-        or any(value != source.parameters.get(key) for key, value in parameters.items())
-    ):
-        _conflict("Target is not an active same-connection capacity-only version of the frozen binding")
-    await validate_layout_capacity_activation(db, target)
-    checked = await db.run_sync(lambda session: _validate_source(session, job, body))
-    after = deepcopy(snapshot)
-    after.update(binding_id=str(target.id), config_version=target.config_version)
-    after["request_parameters"] = {**parameters, "max_input_chars": MAX_LAYOUT_INPUT_CHARS}
-    marker = {
-        "operation_id": str(body.operation_id), "request": request, **checked,
-        "max_calls": 1, "used_calls": 0, "created_at": datetime.now(timezone.utc).isoformat(),
-        "actor_user_id": str(actor.user_id), "before_snapshot": deepcopy(snapshot),
-        "after_snapshot": deepcopy(after), "before_locating_state": deepcopy(located),
-    }
-    job.stage_inputs = {**inputs, "layout_binding": after}
-    job.stage_states = {**states, RECOVERY_STATE: marker}
-    job.status = ImportJobStatus.queued
-    job.finished_at = None
-    job.celery_task_id = None
-    job.error_code = None
-    job.error_detail = None
-    db.add(AuditEvent(
-        entity_type="import_job", entity_id=job.id, action="import.layout_capacity_recovered",
-        actor_user_id=actor.user_id, actor_role=actor.role.value,
-        import_job_id=job.id, paper_id=job.paper_id,
-        changes={"layout_binding": {"old": snapshot, "new": after},
-                 "status": {"old": "failed", "new": "queued"}},
-        evidence=marker,
-    ))
-    await db.commit()
-    return job, True
+        return job, True

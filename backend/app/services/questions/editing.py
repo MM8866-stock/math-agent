@@ -17,6 +17,7 @@ from app.services.questions.figure_references import (
 )
 from app.services.questions.fingerprint import question_fingerprint
 from app.utils.errors import BusinessError, ErrorCode, coerce_enum
+from app.utils.tracing import get_trace_id, new_trace_id
 
 # 会改变分析输入（快照 hash）的字段；stage/grade 不是分析输入，课程范围由用户显式选择。
 STALE_TRIGGER_FIELDS = frozenset(
@@ -103,6 +104,8 @@ async def update_question(
         changes.keys() & {"question_type", "stem_text", "options_json", "formulas"}
     )
     if vector_content_changed:
+        # 与内容和向量失效一起提交；放在 DELETE 的 autoflush 前，避免额外递增版本。
+        question.embedding_trace_id = get_trace_id() or new_trace_id()
         question.content_fingerprint = question_fingerprint(
             {
                 "question_type": question.question_type,

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
+from contextvars import copy_context
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import time
@@ -57,7 +58,8 @@ def independent_sides(*, a_call, a_input, b_call, b_input, saved=None) -> dict:
         futures = {}
         for name, call, value in (("a", a_call, a_input), ("b", b_call, b_input)):
             if (results.get(name) or {}).get("status") != "succeeded":
-                futures[name] = pool.submit(_side, call, value)
+                # 每次提交独立快照，不能让并发的 a/b 共用同一个 Context。
+                futures[name] = pool.submit(copy_context().run, _side, call, value)
         for name, future in futures.items():
             results[name] = future.result()
     return results

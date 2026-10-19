@@ -160,6 +160,7 @@ def _to_rebuild_response(
         return None
     return EmbeddingRebuildResponse(
         id=rebuild.id,
+        trace_id=getattr(rebuild, "trace_id", None),
         old_binding_id=rebuild.old_binding_id,
         new_binding_id=rebuild.new_binding_id,
         status=rebuild.status.value,

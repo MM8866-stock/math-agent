@@ -12,7 +12,8 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, update
+from sqlalchemy.orm.attributes import set_committed_value
 
 from app.config import settings
 from app.models import Question
@@ -29,6 +30,7 @@ from app.services.metadata.snapshot import (
     resolve_course_scope,
 )
 from app.utils.errors import ErrorCode
+from app.utils.tracing import get_trace_id, new_trace_id, normalize_trace_id, trace_context
 
 ACTIVE_RUN_STATUSES = ("queued", "running")
 TERMINAL_RUN_STATUSES = ("succeeded", "failed", "cancelled")
@@ -52,6 +54,33 @@ class RunClaim:
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+async def ensure_run_trace(db, run: QuestionMetadataRun) -> str:
+    """触达旧 run 时只补 trace，不推进更新时间、租约、代次或事务边界。
+
+    旧行用 run UUID 作确定性兜底，不能继承此次查询／对账／消息的上下文。
+    条件更新避免无行锁读取时覆盖并发先写入的 trace；调用方沿用原事务提交。
+    """
+
+    stored = run.trace_id
+    trace_id = normalize_trace_id(stored)
+    if trace_id is not None:
+        return trace_id
+    fallback = run.id.hex
+    table = QuestionMetadataRun.__table__
+    with db.no_autoflush:
+        trace_id = await db.scalar(
+            update(table)
+            .where(table.c.id == run.id, table.c.trace_id == stored)
+            .values(trace_id=fallback, updated_at=table.c.updated_at)
+            .returning(table.c.trace_id)
+        )
+        if trace_id is None:
+            trace_id = await db.scalar(select(table.c.trace_id).where(table.c.id == run.id))
+    trace_id = normalize_trace_id(trace_id) or fallback
+    set_committed_value(run, "trace_id", trace_id)
+    return trace_id
 
 
 def run_deadline_seconds() -> int:
@@ -138,6 +167,7 @@ async def create_run(
             and existing.input_hash == snapshot.input_hash
             and existing.course_scope == scope
         ):
+            await ensure_run_trace(db, existing)
             return existing, True
         raise metadata_error(ErrorCode.IDEMPOTENCY_CONFLICT, "幂等键与已有请求内容不一致")
 
@@ -154,6 +184,7 @@ async def create_run(
         .with_for_update()
     )
     if active is not None:
+        await ensure_run_trace(db, active)
         return active, True
     from app.services.metadata.pipeline import freeze_run_models
     model_config = await freeze_run_models(db, snapshot.payload)
@@ -170,6 +201,7 @@ async def create_run(
 
     run = QuestionMetadataRun(
         question_id=question.id,
+        trace_id=get_trace_id() or new_trace_id(),
         question_version=question.version,
         course_scope=scope,
         input_snapshot=snapshot.payload,
@@ -243,6 +275,7 @@ async def claim_run(
     run = (await db.scalars(statement)).first()
     if run is None:
         return None
+    await ensure_run_trace(db, run)
     await lock_global_concurrency(db)
     if await _other_active_runs(db, exclude_run_id=run.id, now=moment) >= global_concurrency():
         return None
@@ -285,7 +318,10 @@ async def renew_lease(
     run = await db.get(
         QuestionMetadataRun, run_id, with_for_update=True, populate_existing=True
     )
-    if run is None or run.status != "running":
+    if run is None:
+        return False
+    await ensure_run_trace(db, run)
+    if run.status != "running":
         return False
     if run.generation != generation or run.lease_owner != worker_id:
         return False
@@ -321,6 +357,7 @@ async def finish_run(
     )
     if run is None:
         return False
+    await ensure_run_trace(db, run)
     if run.generation != generation:
         return False
     if run.status == status:
@@ -349,6 +386,7 @@ async def cancel_run(db, *, run_id: uuid.UUID, actor=None, now: datetime | None 
     )
     if run is None:
         raise metadata_error(ErrorCode.RESOURCE_NOT_FOUND, "元数据任务不存在")
+    trace_id = await ensure_run_trace(db, run)
     if run.status == "succeeded":
         raise metadata_error(ErrorCode.METADATA_RUN_NOT_CANCELLABLE, "任务已完成，无法取消")
     if run.status == "cancelled":
@@ -362,16 +400,17 @@ async def cancel_run(db, *, run_id: uuid.UUID, actor=None, now: datetime | None 
     if actor is not None:
         from app.services.audit import append_audit_event
 
-        await append_audit_event(
-            db,
-            entity_type="question_metadata_run",
-            entity_id=run.id,
-            action="question_metadata.run.cancelled",
-            actor=actor,
-            reason="用户取消",
-            context={"question_id": run.question_id},
-            evidence={"previous_status": previous},
-        )
+        with trace_context(trace_id, stage="metadata.cancel"):
+            await append_audit_event(
+                db,
+                entity_type="question_metadata_run",
+                entity_id=run.id,
+                action="question_metadata.run.cancelled",
+                actor=actor,
+                reason="用户取消",
+                context={"question_id": run.question_id},
+                evidence={"previous_status": previous},
+            )
     await db.flush()
     return run
 
@@ -449,15 +488,16 @@ async def fail_deadline_exceeded_runs(
         )
     ).all()
     for run in runs:
-        run.status = "failed"
-        run.error_code = "metadata_deadline_exceeded"
-        run.error_message = "任务超过总执行时限"
-        run.stop_reason = "deadline_exceeded"
-        run.finished_at = moment
-        run.lease_owner = None
-        run.lease_expires_at = None
-    if runs:
-        await db.flush()
+        trace_id = await ensure_run_trace(db, run)
+        with trace_context(trace_id, stage="metadata.deadline"):
+            run.status = "failed"
+            run.error_code = "metadata_deadline_exceeded"
+            run.error_message = "任务超过总执行时限"
+            run.stop_reason = "deadline_exceeded"
+            run.finished_at = moment
+            run.lease_owner = None
+            run.lease_expires_at = None
+            await db.flush([run])
     return len(runs)
 
 

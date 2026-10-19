@@ -754,6 +754,9 @@ def _apply_transcription_corrections(db, candidate, evidence: dict, provenance: 
         # question_fingerprint 内部走统一的确定性规范化；备注不影响向量/同题身份。
         candidate.content_fingerprint = question_fingerprint(final)
         candidate.embedding_status = "stale"
+        from app.services.questions.embeddings import mark_embedding_content_changed
+
+        mark_embedding_content_changed(candidate)
         # 不提前 flush 修正字段：审核记录与内容必须共享一次 ORM version 增版。
         with db.no_autoflush:
             db.execute(delete(QuestionEmbedding).where(QuestionEmbedding.candidate_id == candidate.id))

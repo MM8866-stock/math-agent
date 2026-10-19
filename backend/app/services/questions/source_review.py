@@ -37,6 +37,7 @@ from app.services.imports.recognition import PIPELINE_MINERU_REGION, PIPELINE_ZJ
 from app.services.questions.figure_roles import figures_with_source_roles, source_figure_role
 from app.services.questions.option_figures import unbound_option_labels
 from app.utils.errors import BusinessError, ErrorCode
+from app.services.questions.embeddings import ensure_embedding_trace, mark_embedding_content_changed
 
 REVIEW_POLICY = "two-human-gates-v1"
 SUPERSEDED_SOURCE_ORDER_BASE = 1_000_000_000
@@ -311,7 +312,9 @@ def remember_human_decision(candidate, approval: dict, *, published_question_id:
     candidate.split_evidence = evidence
 
 
-def revoke_content_approval(candidate, *, invalidate_embedding: bool = True) -> bool:
+def revoke_content_approval(
+    candidate, *, invalidate_embedding: bool = True, embedding_content_changed: bool = True
+) -> bool:
     """内容变化后撤销旧批准和依赖内容的去重建议，但保留用户刚写入的正文。"""
 
     if not is_mineru_region_candidate(candidate):
@@ -365,6 +368,10 @@ def revoke_content_approval(candidate, *, invalidate_embedding: bool = True) -> 
     candidate.duplicate_evidence = None
     if invalidate_embedding:
         candidate.embedding_status = "stale"
+        if embedding_content_changed:
+            mark_embedding_content_changed(candidate)
+        else:
+            ensure_embedding_trace(candidate)
     return True
 
 
@@ -1052,7 +1059,8 @@ def supplement_candidate_figure(
         if _figures_cover_refs(candidate, evidence):
             evidence["problems"] = [item for item in evidence.get("problems") or [] if item != "figure_asset_missing"]
         candidate.split_evidence = evidence
-        revoke_content_approval(candidate)
+        # The vector text is unchanged by adding a confirmed figure crop.
+        revoke_content_approval(candidate, embedding_content_changed=False)
     db.flush()
     return {
         "artifact_id": existing.id,

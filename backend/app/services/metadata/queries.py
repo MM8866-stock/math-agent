@@ -22,6 +22,7 @@ from app.services.metadata.application import (
     _CURRENT_FIELD,
     _STATUS_FIELD,
 )
+from app.utils.tracing import normalize_trace_id
 
 RUN_SUMMARY_FIELDS = (
     "id",
@@ -41,7 +42,10 @@ RUN_SUMMARY_FIELDS = (
 def _run_summary(run: QuestionMetadataRun | None) -> dict | None:
     if run is None:
         return None
-    return {field: getattr(run, field) for field in RUN_SUMMARY_FIELDS}
+    return {
+        **{field: getattr(run, field) for field in RUN_SUMMARY_FIELDS},
+        "trace_id": normalize_trace_id(getattr(run, "trace_id", None)),
+    }
 
 
 def _assessment_summary(assessment: QuestionMetadataAssessment | None) -> dict | None:

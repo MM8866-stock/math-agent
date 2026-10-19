@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable, Sequence
 from copy import deepcopy
+from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import logging
@@ -44,6 +45,8 @@ from app.services.zjw.collector import (
 )
 from app.services.zjw.restrictions import RESTRICTED_STATUS_REASONS
 from app.services.zjw.url_rules import extract_source_external_id
+from app.services.imports.worker_leases import restore_import_trace
+from app.utils.tracing import normalize_trace_id, trace_context
 from app.tasks.celery_app import celery_app
 
 
@@ -67,6 +70,7 @@ class WorkerBatch:
     input_payload: dict
     checkpoint: dict
     run_token: uuid.UUID
+    trace_id: str | None = None
 
 
 class ZjwDiscoveryDispatcher:
@@ -109,44 +113,52 @@ async def reconcile_discovery_batches(
             )
         )
         for batch_id in expired_ids:
-            await append_audit_event(
-                session,
-                entity_type="import_batch",
-                entity_id=batch_id,
-                action="import.zjw_dispatch_recovered",
-                actor=None,
-                reason="discovery_lease_expired",
-            )
-        pending_ids = list(
-            await session.scalars(
-                select(ImportBatch.id).where(
-                    ImportBatch.discovery_status == ImportBatchDiscoveryStatus.pending,
-                    ImportBatch.cancel_requested.is_(False),
-                )
-            )
-        )
-    for batch_id in pending_ids:
-        try:
-            await dispatcher.dispatch(batch_id)
-            async with session_factory() as session, session.begin():
+            batch = await session.get(ImportBatch, batch_id)
+            trace_id = await session.run_sync(lambda db: restore_import_trace(db, batch))
+            with trace_context(trace_id):
                 await append_audit_event(
                     session,
                     entity_type="import_batch",
                     entity_id=batch_id,
                     action="import.zjw_dispatch_recovered",
                     actor=None,
-                    reason="pending_outbox_reconciled",
+                    reason="discovery_lease_expired",
                 )
-        except Exception:
-            async with session_factory() as session, session.begin():
-                await append_audit_event(
-                    session,
-                    entity_type="import_batch",
-                    entity_id=batch_id,
-                    action="import.zjw_dispatch_failed",
-                    actor=None,
-                    evidence={"retryable": True},
+        pending = list(
+            await session.scalars(
+                select(ImportBatch).where(
+                    ImportBatch.discovery_status == ImportBatchDiscoveryStatus.pending,
+                    ImportBatch.cancel_requested.is_(False),
                 )
+            )
+        )
+        ready = []
+        for batch in pending:
+            trace_id = await session.run_sync(lambda db: restore_import_trace(db, batch))
+            ready.append((batch.id, trace_id))
+    for batch_id, trace_id in ready:
+        with trace_context(trace_id):
+            try:
+                await dispatcher.dispatch(batch_id)
+                async with session_factory() as session, session.begin():
+                    await append_audit_event(
+                        session,
+                        entity_type="import_batch",
+                        entity_id=batch_id,
+                        action="import.zjw_dispatch_recovered",
+                        actor=None,
+                        reason="pending_outbox_reconciled",
+                    )
+            except Exception:
+                async with session_factory() as session, session.begin():
+                    await append_audit_event(
+                        session,
+                        entity_type="import_batch",
+                        entity_id=batch_id,
+                        action="import.zjw_dispatch_failed",
+                        actor=None,
+                        evidence={"retryable": True},
+                    )
 
 
 @celery_app.task(bind=True, name="app.tasks.discover_zjw_batch")
@@ -207,106 +219,139 @@ async def run_zjw_discovery_worker(
 
     del dispatch  # Legacy test/caller hook retained; discovery never dispatches recognition.
 
-    try:
-        claimed = await claim_discovery_batch(batch_id, session_factory)
-        if claimed is None:
-            return
-        classified = classify_submitted_urls(claimed.input_payload["urls"])
-        direct_papers = _direct_papers(classified)
-        list_urls = [
-            item.canonical_url
-            for item in classified
-            if item.category == "list" and item.canonical_url
-        ]
-        normalized_subject = str(
-            claimed.input_payload.get("normalized_subject")
-            or str(claimed.input_payload.get("subject") or "math").strip()
-            or "math"
-        )
-        # 从不可变快照恢复策略；历史批次保留冻结预算，新批次可无限自然翻页。
-        policy = restore_zjw_batch_policy(claimed.input_payload)
-        checkpoint = _normalize_checkpoint(claimed.checkpoint, list_urls)
-
-        if not direct_papers and not list_urls:
-            await _mark_terminal(
-                batch_id,
-                ImportBatchDiscoveryStatus.failed,
-                "no_valid_urls",
-                session_factory,
-                run_token=claimed.run_token,
-                checkpoint=checkpoint,
-                audit_action="import.zjw_discovery_failed",
+    with ExitStack() as trace_stack:
+        trace_stack.enter_context(trace_context(batch_id.hex))
+        try:
+            # Read DB authority even when admission fails (cancelled/already running).
+            # A legacy NULL only receives a value inside the original claim/update
+            # transaction below, never through this preliminary read.
+            async with session_factory() as session:
+                persisted_trace = await session.scalar(
+                    select(ImportBatch.trace_id).where(ImportBatch.id == batch_id)
+                )
+            trace_stack.enter_context(trace_context(normalize_trace_id(persisted_trace) or batch_id.hex))
+            claimed = await claim_discovery_batch(batch_id, session_factory)
+            if claimed is None:
+                return
+            trace_stack.enter_context(trace_context(claimed.trace_id or batch_id.hex))
+            classified = classify_submitted_urls(claimed.input_payload["urls"])
+            direct_papers = _direct_papers(classified)
+            list_urls = [
+                item.canonical_url
+                for item in classified
+                if item.category == "list" and item.canonical_url
+            ]
+            normalized_subject = str(
+                claimed.input_payload.get("normalized_subject")
+                or str(claimed.input_payload.get("subject") or "math").strip()
+                or "math"
             )
-            return
+            # 从不可变快照恢复策略；历史批次保留冻结预算，新批次可无限自然翻页。
+            policy = restore_zjw_batch_policy(claimed.input_payload)
+            checkpoint = _normalize_checkpoint(claimed.checkpoint, list_urls)
 
-        if direct_papers:
-            continued, _created_item_ids = await _persist_detail_batch(
-                batch_id,
-                direct_papers,
-                normalized_subject,
-                checkpoint,
-                session_factory,
-                claimed.run_token,
-                policy,
-            )
-            if not continued:
+            if not direct_papers and not list_urls:
+                await _mark_terminal(
+                    batch_id,
+                    ImportBatchDiscoveryStatus.failed,
+                    "no_valid_urls",
+                    session_factory,
+                    run_token=claimed.run_token,
+                    checkpoint=checkpoint,
+                    audit_action="import.zjw_discovery_failed",
+                )
                 return
 
-        wait_seconds = random_wait or (
-            lambda: random.uniform(
-                float(policy.request_interval_min_seconds),
-                float(policy.request_interval_max_seconds),
-            )
-        )
-        while checkpoint.get("next_url"):
-            if not await _continue_or_cancel(batch_id, session_factory, claimed.run_token):
-                return
-            if checkpoint.get("has_fetched"):
-                await _resolve(sleeper(wait_seconds()))
-                if not await _continue_or_cancel(batch_id, session_factory, claimed.run_token):
+            if direct_papers:
+                continued, _created_item_ids = await _persist_detail_batch(
+                    batch_id,
+                    direct_papers,
+                    normalized_subject,
+                    checkpoint,
+                    session_factory,
+                    claimed.run_token,
+                    policy,
+                )
+                if not continued:
                     return
 
-            current_url = str(checkpoint["next_url"])
-            if current_url in checkpoint["visited_page_urls"]:
-                await _mark_terminal(
-                    batch_id,
-                    ImportBatchDiscoveryStatus.paused,
-                    "page_url_cycle",
-                    session_factory,
-                    run_token=claimed.run_token,
-                    checkpoint=checkpoint,
-                    audit_action="import.zjw_discovery_paused",
+            wait_seconds = random_wait or (
+                lambda: random.uniform(
+                    float(policy.request_interval_min_seconds),
+                    float(policy.request_interval_max_seconds),
                 )
-                return
-            snapshot = await _read_batch(batch_id, session_factory, claimed.run_token)
-            if snapshot is None or snapshot.discovery_status in TERMINAL_STATUSES:
-                return
-            if policy.max_pages is not None and snapshot.pages_scanned >= policy.max_pages:
-                await _mark_terminal(
-                    batch_id,
-                    ImportBatchDiscoveryStatus.paused,
-                    "page_limit_reached",
-                    session_factory,
-                    run_token=claimed.run_token,
-                    checkpoint=checkpoint,
-                    audit_action="import.zjw_discovery_paused",
-                )
-                return
+            )
+            while checkpoint.get("next_url"):
+                if not await _continue_or_cancel(batch_id, session_factory, claimed.run_token):
+                    return
+                if checkpoint.get("has_fetched"):
+                    await _resolve(sleeper(wait_seconds()))
+                    if not await _continue_or_cancel(batch_id, session_factory, claimed.run_token):
+                        return
 
-            try:
-                fetched = await fetch(current_url)
-            except httpx.HTTPStatusError as exc:
-                reason = _http_pause_reason(exc.response.status_code)
-                if reason:
-                    checkpoint["has_fetched"] = True
-                    await _pause_restricted(
+                current_url = str(checkpoint["next_url"])
+                if current_url in checkpoint["visited_page_urls"]:
+                    await _mark_terminal(
                         batch_id,
-                        reason,
-                        checkpoint,
+                        ImportBatchDiscoveryStatus.paused,
+                        "page_url_cycle",
                         session_factory,
                         run_token=claimed.run_token,
+                        checkpoint=checkpoint,
+                        audit_action="import.zjw_discovery_paused",
                     )
-                else:
+                    return
+                snapshot = await _read_batch(batch_id, session_factory, claimed.run_token)
+                if snapshot is None or snapshot.discovery_status in TERMINAL_STATUSES:
+                    return
+                if policy.max_pages is not None and snapshot.pages_scanned >= policy.max_pages:
+                    await _mark_terminal(
+                        batch_id,
+                        ImportBatchDiscoveryStatus.paused,
+                        "page_limit_reached",
+                        session_factory,
+                        run_token=claimed.run_token,
+                        checkpoint=checkpoint,
+                        audit_action="import.zjw_discovery_paused",
+                    )
+                    return
+
+                try:
+                    fetched = await fetch(current_url)
+                except httpx.HTTPStatusError as exc:
+                    reason = _http_pause_reason(exc.response.status_code)
+                    if reason:
+                        checkpoint["has_fetched"] = True
+                        await _pause_restricted(
+                            batch_id,
+                            reason,
+                            checkpoint,
+                            session_factory,
+                            run_token=claimed.run_token,
+                        )
+                    else:
+                        await _mark_terminal(
+                            batch_id,
+                            ImportBatchDiscoveryStatus.failed,
+                            "fetch_failed",
+                            session_factory,
+                            run_token=claimed.run_token,
+                            checkpoint=checkpoint,
+                            audit_action="import.zjw_discovery_failed",
+                        )
+                    return
+                except httpx.TimeoutException:
+                    await _mark_terminal(
+                        batch_id,
+                        ImportBatchDiscoveryStatus.failed,
+                        "fetch_timeout",
+                        session_factory,
+                        run_token=claimed.run_token,
+                        checkpoint=checkpoint,
+                        audit_action="import.zjw_discovery_failed",
+                    )
+                    return
+                except (CollectorFetchError, httpx.HTTPError):
                     await _mark_terminal(
                         batch_id,
                         ImportBatchDiscoveryStatus.failed,
@@ -316,88 +361,68 @@ async def run_zjw_discovery_worker(
                         checkpoint=checkpoint,
                         audit_action="import.zjw_discovery_failed",
                     )
-                return
-            except httpx.TimeoutException:
-                await _mark_terminal(
-                    batch_id,
-                    ImportBatchDiscoveryStatus.failed,
-                    "fetch_timeout",
-                    session_factory,
-                    run_token=claimed.run_token,
-                    checkpoint=checkpoint,
-                    audit_action="import.zjw_discovery_failed",
-                )
-                return
-            except (CollectorFetchError, httpx.HTTPError):
-                await _mark_terminal(
-                    batch_id,
-                    ImportBatchDiscoveryStatus.failed,
-                    "fetch_failed",
-                    session_factory,
-                    run_token=claimed.run_token,
-                    checkpoint=checkpoint,
-                    audit_action="import.zjw_discovery_failed",
-                )
-                return
+                    return
 
-            try:
-                parsed = parse_list_page(fetched.html, fetched.url)
-            except UnsafeRedirect:
-                await _mark_terminal(
-                    batch_id,
-                    ImportBatchDiscoveryStatus.failed,
-                    "unsafe_redirect_or_next_link",
-                    session_factory,
-                    run_token=claimed.run_token,
-                    checkpoint=checkpoint,
-                    audit_action="import.zjw_discovery_failed",
-                )
-                return
+                try:
+                    parsed = parse_list_page(fetched.html, fetched.url)
+                except UnsafeRedirect:
+                    await _mark_terminal(
+                        batch_id,
+                        ImportBatchDiscoveryStatus.failed,
+                        "unsafe_redirect_or_next_link",
+                        session_factory,
+                        run_token=claimed.run_token,
+                        checkpoint=checkpoint,
+                        audit_action="import.zjw_discovery_failed",
+                    )
+                    return
 
-            outcome, next_checkpoint, _page_item_ids = await _persist_page(
+                outcome, next_checkpoint, _page_item_ids = await _persist_page(
+                    batch_id,
+                    current_url=current_url,
+                    parsed=parsed,
+                    list_urls=list_urls,
+                    checkpoint=checkpoint,
+                    normalized_subject=normalized_subject,
+                    auto_paginate=bool(claimed.input_payload.get("auto_paginate", True)),
+                    session_factory=session_factory,
+                    run_token=claimed.run_token,
+                    policy=policy,
+                )
+                checkpoint = next_checkpoint
+                if outcome != "continue":
+                    return
+
+            await _mark_terminal(
                 batch_id,
-                current_url=current_url,
-                parsed=parsed,
-                list_urls=list_urls,
-                checkpoint=checkpoint,
-                normalized_subject=normalized_subject,
-                auto_paginate=bool(claimed.input_payload.get("auto_paginate", True)),
-                session_factory=session_factory,
+                ImportBatchDiscoveryStatus.completed,
+                None,
+                session_factory,
                 run_token=claimed.run_token,
-                policy=policy,
+                checkpoint=None,
             )
-            checkpoint = next_checkpoint
-            if outcome != "continue":
-                return
-
-        await _mark_terminal(
-            batch_id,
-            ImportBatchDiscoveryStatus.completed,
-            None,
-            session_factory,
-            run_token=claimed.run_token,
-            checkpoint=None,
-        )
-    except Exception:
-        logger.exception("ZJW discovery worker failed for batch %s", batch_id)
-        await _mark_terminal(
-            batch_id,
-            ImportBatchDiscoveryStatus.failed,
-            "worker_exception",
-            session_factory,
-            run_token=claimed.run_token if 'claimed' in locals() and claimed else uuid.UUID(int=0),
-            checkpoint=None,
-            audit_action="import.zjw_discovery_failed",
-        )
-    finally:
-        # Release only the discovery owner's reference, after its final state
-        # commits; child references (including retryable failures) remain intact.
-        async with session_factory() as session, session.begin():
-            await session.run_sync(lambda db: lock_owner_configuration(db, owner_type="import_batch", owner_id=batch_id))
-            batch = await session.get(ImportBatch, batch_id, with_for_update=True)
-            if batch is not None and batch.discovery_status in TERMINAL_STATUSES:
-                await session.run_sync(lambda db: release_owner_reference(db,
-                    owner_type="import_batch", owner_id=batch_id, reason="discovery_finished"))
+        except Exception as exc:
+            logger.error("ZJW discovery worker failed for batch %s (%s)", batch_id, type(exc).__name__)
+            await _mark_terminal(
+                batch_id,
+                ImportBatchDiscoveryStatus.failed,
+                "worker_exception",
+                session_factory,
+                run_token=claimed.run_token if 'claimed' in locals() and claimed else uuid.UUID(int=0),
+                checkpoint=None,
+                audit_action="import.zjw_discovery_failed",
+            )
+        finally:
+            # Release only the discovery owner's reference, after its final state
+            # commits; child references (including retryable failures) remain intact.
+            async with session_factory() as session, session.begin():
+                await session.run_sync(lambda db: lock_owner_configuration(db, owner_type="import_batch", owner_id=batch_id))
+                batch = await session.get(ImportBatch, batch_id, with_for_update=True)
+                if batch is not None and batch.discovery_status in TERMINAL_STATUSES:
+                    authority = await session.run_sync(lambda db: restore_import_trace(db, batch))
+                    with trace_context(authority):
+                        await session.run_sync(lambda db: release_owner_reference(db,
+                            owner_type="import_batch", owner_id=batch_id, reason="discovery_finished"))
 
 
 async def claim_discovery_batch(
@@ -434,8 +459,10 @@ async def claim_discovery_batch(
         ).one_or_none()
         if row is None:
             return None
+        batch = await session.get(ImportBatch, batch_id)
+        trace_id = await session.run_sync(lambda db: restore_import_trace(db, batch))
         checkpoint = (row.error_summary or {}).get("checkpoint") or {}
-        return WorkerBatch(dict(row.input_payload), dict(checkpoint), token)
+        return WorkerBatch(dict(row.input_payload), dict(checkpoint), token, trace_id)
 
 
 async def _read_batch(

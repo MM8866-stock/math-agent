@@ -1,24 +1,149 @@
 """Celery 应用配置。"""
 
 import logging
+import uuid
+from collections.abc import Mapping
+from typing import Any
 
-from celery import Celery
+from celery import Celery, Task
 from celery.schedules import crontab
-from celery.signals import worker_init, worker_process_init, worker_process_shutdown
+from celery.signals import (
+    after_setup_logger,
+    after_setup_task_logger,
+    before_task_publish,
+    task_postrun,
+    task_prerun,
+    worker_init,
+    worker_process_init,
+    worker_process_shutdown,
+)
 
 from app.services.imports.worker_leases import initialize_worker
 
 from app.config import settings
 from app.services.settings.runtime_selection import runtime_selection_cache
+from app.utils.tracing import get_trace_id, new_trace_id, normalize_trace_id, trace_context
+from app.utils.tracing_logging import install_trace_logging
 
+logger = logging.getLogger(__name__)
 worker_init.connect(initialize_worker, weak=False)
+install_trace_logging()
 
-# Worker 与 API 进程一致禁用出站 SDK 的正文/URL 调试日志。
-for _outbound_logger in ("httpx", "httpcore", "openai", "openai._base_client"):
-    logging.getLogger(_outbound_logger).setLevel(logging.WARNING)
+
+def _trace_headers(headers: Mapping[str, Any] | None) -> dict[str, Any]:
+    selected = dict(headers or {})
+    explicit = selected.get("trace_id")
+    selected["trace_id"] = (
+        normalize_trace_id(explicit)
+        or (new_trace_id() if "trace_id" in selected else (get_trace_id() or new_trace_id()))
+    )
+    return selected
+
+
+class TraceTask(Task):
+    """统一发送/eager/直接调用边界；保留 Celery 本身的重试和异常语义。"""
+    abstract = True
+
+    def apply_async(
+        self, args=None, kwargs=None, task_id=None, producer=None,
+        link=None, link_error=None, shadow=None, **options,
+    ):
+        headers = _trace_headers(options.pop("headers", None))
+        task_id = task_id or str(uuid.uuid4())
+        with trace_context(headers["trace_id"], task_id=task_id, stage="celery.publish"):
+            try:
+                return super().apply_async(
+                    args=args, kwargs=kwargs, task_id=task_id, producer=producer,
+                    link=link, link_error=link_error, shadow=shadow, headers=headers, **options,
+                )
+            except Exception:
+                logger.error("Celery task publish failed", exc_info=True)
+                raise
+
+    def apply(
+        self, args=None, kwargs=None, link=None, link_error=None,
+        task_id=None, retries=None, throw=None, logfile=None, loglevel=None,
+        headers=None, **options,
+    ):
+        headers = _trace_headers(headers)
+        task_id = task_id or str(uuid.uuid4())
+        # task_postrun 并非进程异常时的通用 finally；eager 额外用词法上下文保护。
+        with trace_context(headers["trace_id"], task_id=task_id, stage=self.name):
+            try:
+                return super().apply(
+                    args=args, kwargs=kwargs, link=link, link_error=link_error,
+                    task_id=task_id, retries=retries, throw=throw,
+                    logfile=logfile, loglevel=loglevel, headers=headers, **options,
+                )
+            except BaseException:
+                logger.error("Celery eager task raised", exc_info=True)
+                raise
+
+    def __call__(self, *args, **kwargs):
+        # tracer 已准备真实 request 时不能调用未保护的 Task.__call__，否则会覆盖 header/id。
+        request = self.request
+        if not request.called_directly and not getattr(request, "_dsh_trace_call_active", False):
+            request._dsh_trace_call_active = True
+            protected = request._protected
+            request._protected = True
+            try:
+                return self.run(*args, **kwargs)
+            finally:
+                request._protected = protected
+                del request._dsh_trace_call_active
+        with trace_context(task_id=str(uuid.uuid4()), stage=self.name):
+            return super().__call__(*args, **kwargs)
+
+
+@before_task_publish.connect(weak=False)
+def _inject_trace_header(headers=None, **_: Any) -> None:
+    # send_task / beat / canvas 和标准 .delay 都经过此信号；不依赖业务入口改签名。
+    if headers is not None:
+        headers.update(_trace_headers(headers))
+        with trace_context(headers["trace_id"], task_id=headers.get("id"), stage="celery.publish"):
+            logger.info("Celery task publishing")
+
+
+@task_prerun.connect(weak=False)
+def _enter_task_trace(task=None, task_id=None, **_: Any) -> None:
+    if task is None:
+        return
+    install_trace_logging()
+    request = task.request
+    headers = dict(getattr(request, "headers", None) or {})
+    # 执行入口不能将缺失 header 误当当前进程遗留上下文；无消息编号即新独立执行。
+    headers["trace_id"] = normalize_trace_id(headers.get("trace_id")) or new_trace_id()
+    request.headers = headers
+    context = trace_context(headers["trace_id"], task_id=task_id, stage=task.name)
+    context.__enter__()
+    request._dsh_trace_context = context
+    logger.info("Celery task started")
+
+
+@task_postrun.connect(weak=False)
+def _exit_task_trace(task=None, state=None, **_: Any) -> None:
+    if task is None:
+        return
+    request = task.request
+    context = getattr(request, "_dsh_trace_context", None)
+    try:
+        logger.info("Celery task finished state=%s", state or "-")
+    finally:
+        if context is not None:
+            del request._dsh_trace_context
+            context.__exit__(None, None, None)
+
+
+@after_setup_logger.connect(weak=False)
+@after_setup_task_logger.connect(weak=False)
+@worker_process_init.connect(weak=False)
+def _setup_trace_logging(**_: Any) -> None:
+    # Celery 会清空并重建 root/task handler；fork 后继承同一幂等安装器。
+    install_trace_logging()
 
 celery_app = Celery(
     "questionbank",
+    task_cls=TraceTask,
     broker=settings.REDIS_URL,
     backend=settings.REDIS_URL,
     include=[

@@ -85,6 +85,26 @@ cd backend && .venv/bin/python -m celery -A app.tasks.celery_app inspect ping --
 手工运行，并统一使用 `python -m uvicorn` / `python -m celery`，避免虚拟环境迁移后包装
 脚本的 shebang 指向旧路径。
 
+### 通过 trace 定位错误
+
+Python API 为每个请求返回 `X-Trace-ID` 和同值的 `X-Request-ID` 响应头。调用方可传入
+32 位非全零十六进制 `X-Trace-ID`；未提供时兼容 `X-Request-ID`，非法值会重新生成，
+合法值统一转为小写。业务错误体包含 `error.trace_id` / `error.request_id`；FastAPI
+校验错误和 HTTP 错误保留原 `detail`，在顶层补上这两个字段。
+
+API、Celery 及其应用日志保留原文本格式，末尾增加
+`[trace=<编号> task=<任务编号或-> stage=<阶段或->]`。例如拿到编号后可在本地查询：
+
+```bash
+rg -F 'trace=0123456789abcdef0123456789abcdef' .runtime/logs/api.log .runtime/logs/worker.log
+```
+
+导入批次/任务、元数据分析 run、单题重生成及向量工作保存各自的 trace；同任务重试、
+续跑和重启恢复使用已保存编号，独立执行产生新编号。历史空值在实际恢复时按对象补值，
+没有全量回填。查询任务的 HTTP 响应头标识本次查询，请使用任务详情返回的 `trace_id`
+定位历史执行，而不是把查询请求编号当作任务编号。模型调用 attempt 和审计记录也保存
+trace 供关联；本次未接日志平台、span 追踪或前端 trace 展示。
+
 ### Worker 导入执行租约的重启恢复
 
 导入阶段新领取的租约会记录 `attempt_owner`（本次 worker 启动的 UUID）。本机 POSIX

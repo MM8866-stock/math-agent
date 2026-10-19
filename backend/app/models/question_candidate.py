@@ -12,6 +12,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
 from app.models.question import QuestionType
+from app.utils.tracing import get_trace_id
 
 
 class CandidateStatus(str, enum.Enum):
@@ -84,6 +85,9 @@ class QuestionCandidate(Base):
         Boolean, nullable=False, server_default="false"
     )
     embedding_status: Mapped[str | None] = mapped_column(String(32))
+    embedding_trace_id: Mapped[str | None] = mapped_column(
+        String(32), nullable=True, default=get_trace_id
+    )
     status: Mapped[CandidateStatus] = mapped_column(
         PGEnum(
             CandidateStatus,

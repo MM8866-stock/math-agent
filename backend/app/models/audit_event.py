@@ -8,6 +8,7 @@ from sqlalchemy.dialects.postgresql import JSONB, UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
+from app.utils.tracing import get_trace_id
 
 
 class AuditEvent(Base):
@@ -19,6 +20,14 @@ class AuditEvent(Base):
         Index("idx_audit_events_actor_created", "actor_user_id", "created_at"),
         Index("idx_audit_events_action_created", "action", "created_at"),
     )
+
+    def __init__(self, **kwargs) -> None:
+        # Capture while the event is created, not when its transaction later flushes.
+        # Explicit values (including None and legacy correlation IDs) remain authoritative.
+        trace_id = get_trace_id()
+        kwargs.setdefault("request_id", trace_id)
+        kwargs.setdefault("trace_id", trace_id)
+        super().__init__(**kwargs)
 
     id: Mapped[uuid.UUID] = mapped_column(
         PG_UUID(as_uuid=True), primary_key=True, default=uuid.uuid4

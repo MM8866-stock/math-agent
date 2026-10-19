@@ -30,6 +30,8 @@ from app.services.imports.stages.mineru import run_mineru
 from app.services.imports.stages.prepare_pdf import ImportStageSuperseded, prepare_standard_pdf
 from app.services.imports.stages.route import run_route
 from app.services.imports.stages.split import run_split
+from app.services.imports.worker_leases import restore_import_trace
+from app.utils.tracing import trace_context
 from app.utils.errors import BusinessError
 
 logger = logging.getLogger(__name__)
@@ -123,8 +125,28 @@ def dispatch_decision(stage: str | None, stage_inputs, status: str | None) -> st
 
 def run_import_job(db, job_id: uuid.UUID) -> bool:
     """最多推进一个阶段。True 表示调用方应再排一次；False 表示暂停、失败、收尾或本次已过期。"""
-    job = db.get(ImportJob, job_id, with_for_update=True)
-    if job is None or job.status in {ImportJobStatus.succeeded, ImportJobStatus.cancelled, ImportJobStatus.skipped_duplicate}:
+    job = db.get(ImportJob, job_id, with_for_update=True, populate_existing=True)
+    if job is None:
+        db.commit()
+        return False
+    trace_id = restore_import_trace(db, job)
+    stage = job.current_stage.value if job.current_stage else "preparing_pdf"
+    with trace_context(trace_id, stage=stage):
+        logger.info("import job %s stage %s started", job_id, stage,
+                    extra={"job_id": str(job_id), "stage": stage})
+        try:
+            queue_next = _run_import_job_locked(db, job_id, job)
+        except Exception as exc:
+            logger.error("import job %s stage %s failed (%s)", job_id, stage, type(exc).__name__,
+                         extra={"job_id": str(job_id), "stage": stage})
+            raise
+        logger.info("import job %s stage %s finished; continue=%s", job_id, stage, queue_next,
+                    extra={"job_id": str(job_id), "stage": stage})
+        return queue_next
+
+
+def _run_import_job_locked(db, job_id: uuid.UUID, job: ImportJob) -> bool:
+    if job.status in {ImportJobStatus.succeeded, ImportJobStatus.cancelled, ImportJobStatus.skipped_duplicate}:
         db.commit()
         return False
     if job.cancel_requested:
@@ -137,6 +159,8 @@ def run_import_job(db, job_id: uuid.UUID) -> bool:
         db.commit()
         return False
     if decision == "fail":
+        logger.warning("import job %s stage %s failed: unsupported pipeline stage", job_id, stage,
+                       extra={"job_id": str(job_id), "stage": stage})
         _fail_route(db, job)
         db.commit()
         return False
@@ -144,6 +168,8 @@ def run_import_job(db, job_id: uuid.UUID) -> bool:
     # 执行前失败关闭，不静默返回、不发外部请求；定位已完成的下游续跑照常推进。
     retired = locating_pending_error(job.stage_inputs, stage)
     if retired and job.status in {ImportJobStatus.queued, ImportJobStatus.running}:
+        logger.warning("import job %s stage %s failed: retired locating protocol", job_id, stage,
+                       extra={"job_id": str(job_id), "stage": stage})
         _fail_retired_locating(db, job, stage, retired)
         db.commit()
         return False
@@ -183,7 +209,8 @@ def run_import_job(db, job_id: uuid.UUID) -> bool:
         # 阶段抛出未归类异常：必须落成可见失败。否则任务停在 running，阶段租约到期后由
         # 对账重投，同一个异常无限重复，界面既不报错也不推进。置 failed 后可按既有的
         # 「重试失败阶段」入口从本阶段续跑。
-        logger.exception("import job %s stage %s raised an unexpected error", job_id, stage)
+        logger.error("import job %s stage %s raised an unexpected error (%s)", job_id, stage, type(exc).__name__,
+                     extra={"job_id": str(job_id), "stage": stage})
         db.rollback()
         job = db.get(ImportJob, job_id, with_for_update=True, populate_existing=True)
         if job is not None and not _cancel_if_requested(db, job):
@@ -192,6 +219,9 @@ def run_import_job(db, job_id: uuid.UUID) -> bool:
         return False
     job = db.get(ImportJob, job_id, with_for_update=True, populate_existing=True)
     if job is None or job.status in {ImportJobStatus.failed, ImportJobStatus.cancelled}:
+        if job is not None and job.status == ImportJobStatus.failed:
+            logger.warning("import job %s stage %s failed", job_id, stage,
+                           extra={"job_id": str(job_id), "stage": stage})
         db.commit()
         return False
     if _cancel_if_requested(db, job):

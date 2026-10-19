@@ -9,14 +9,19 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
+from collections import Counter
+from datetime import datetime, timezone
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
 from app.config import settings
+from app.models.question_metadata import MetadataCallReservation, QuestionMetadataRun
 from app.services.metadata import budget, jobs
 from app.services.metadata.pipeline import DEFAULT_WORKER_ID, execute_metadata_run
 from app.tasks.celery_app import celery_app
+from app.utils.tracing import trace_context
 
 logger = logging.getLogger(__name__)
 
@@ -53,11 +58,10 @@ def _dispatch(run_id: uuid.UUID, *, reason: str) -> bool:
     try:
         dispatch_metadata_run.delay(str(run_id))
         return True
-    except Exception:  # noqa: BLE001 - 派发失败不影响 API 返回
+    except Exception as exc:  # noqa: BLE001 - 派发失败不影响 API 返回
         logger.warning(
             "metadata run dispatch failed; reconciliation will retry",
-            extra={"run_id": str(run_id), "reason": reason},
-            exc_info=True,
+            extra={"run_id": str(run_id), "reason": reason, "error_type": type(exc).__name__},
         )
         return False
 
@@ -79,8 +83,7 @@ def dispatch_metadata_run(run_id: str) -> str:
                 )
             )
         )
-    except Exception:  # noqa: BLE001 - 失败已写入 run 状态，这里只记日志
-        logger.exception("metadata run execution failed", extra={"run_id": str(identifier)})
+    except Exception:  # noqa: BLE001 - pipeline 在持久 trace 作用域内记录安全摘要
         return "failed"
     return result.status
 
@@ -88,23 +91,56 @@ def dispatch_metadata_run(run_id: str) -> str:
 async def _reconcile(session) -> dict:
     dispatched_queued = 0
     for run in await jobs.queued_runs_for_dispatch(session, limit=_RECONCILE_DISPATCH_LIMIT):
-        if _dispatch(run.id, reason="queued"):
-            dispatched_queued += 1
+        trace_id = await jobs.ensure_run_trace(session, run)
+        with trace_context(trace_id, stage="metadata.reconcile.dispatch"):
+            if _dispatch(run.id, reason="queued"):
+                dispatched_queued += 1
 
     redispatched_expired = 0
     for run in await jobs.expired_lease_runs(session, limit=_RECONCILE_DISPATCH_LIMIT):
         # 过期租约重新排队：重新领取会生成新代次，旧代次的迟到写入已被拒绝。
-        if _dispatch(run.id, reason="expired_lease"):
-            redispatched_expired += 1
+        trace_id = await jobs.ensure_run_trace(session, run)
+        with trace_context(trace_id, stage="metadata.reconcile.dispatch"):
+            if _dispatch(run.id, reason="expired_lease"):
+                redispatched_expired += 1
 
     deadline_failed = await jobs.fail_deadline_exceeded_runs(session)
-    unknown_reservations = await budget.expire_stale_reservations(session)
+    unknown_reservations = await _expire_stale_reservations(session)
     return {
         "dispatched_queued": dispatched_queued,
         "redispatched_expired": redispatched_expired,
         "deadline_failed": deadline_failed,
         "unknown_reservations": unknown_reservations,
     }
+
+
+async def _expire_stale_reservations(session) -> int:
+    """保留全局最多 200 条预约的扫描边界，逐 run 恢复上下文后结算。"""
+
+    now = datetime.now(timezone.utc)
+    reservations = (
+        await session.scalars(
+            select(MetadataCallReservation)
+            .where(
+                MetadataCallReservation.status == "reserved",
+                MetadataCallReservation.lease_expires_at.is_not(None),
+                MetadataCallReservation.lease_expires_at <= now,
+            )
+            .order_by(MetadataCallReservation.reserved_at)
+            .limit(200)
+        )
+    ).all()
+    expired = 0
+    for run_id, count in Counter(item.run_id for item in reservations).items():
+        run = await session.get(QuestionMetadataRun, run_id)
+        if run is None:
+            continue
+        trace_id = await jobs.ensure_run_trace(session, run)
+        with trace_context(trace_id, stage="metadata.reconcile.reservations"):
+            expired += await budget.expire_stale_reservations(
+                session, run_id=run_id, now=now, limit=count
+            )
+    return expired
 
 
 @celery_app.task(name="app.tasks.reconcile_metadata_runs", acks_late=False)

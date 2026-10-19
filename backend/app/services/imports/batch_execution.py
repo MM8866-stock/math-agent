@@ -25,6 +25,8 @@ from app.services.imports.submission import (
 )
 from app.services.settings.binding_references import lock_owner_configuration
 from app.utils.errors import BusinessError, ErrorCode
+from app.services.imports.worker_leases import restore_import_trace
+from app.utils.tracing import ensure_entity_trace, trace_context
 
 _RETIRED_BATCH_LOCATING_MESSAGE = (
     "批次冻结的旧定位流程已退役，不能再为它创建定位任务；请新建导入批次并选择当前 MinerU v4 流程"
@@ -67,9 +69,17 @@ def advance_batch(session, batch_id: uuid.UUID) -> uuid.UUID | None:
     batch = session.get(
         ImportBatch, batch_id, with_for_update=True, populate_existing=True
     )
+    if batch is None:
+        session.commit()
+        return None
+    trace_id = restore_import_trace(session, batch)
+    with trace_context(trace_id):
+        return _advance_locked_batch(session, batch_id, batch)
+
+
+def _advance_locked_batch(session, batch_id: uuid.UUID, batch: ImportBatch) -> uuid.UUID | None:
     if (
-        batch is None
-        or batch.source != "zjw"
+        batch.source != "zjw"
         or batch.execution_status != Execution.running
     ):
         session.commit()
@@ -154,6 +164,7 @@ def advance_batch(session, batch_id: uuid.UUID) -> uuid.UUID | None:
         stage_states={},
         stage_outputs={},
     )
+    ensure_entity_trace(job, inherited_trace_id=batch.trace_id)
     session.add(job)
     session.flush()
     paper.created_by_job_id = job.id
@@ -192,6 +203,7 @@ def sync_item_from_job(session, job: ImportJob) -> tuple[uuid.UUID | None, bool]
     )
     if batch is None:
         return None, False
+    restore_import_trace(session, batch)
     recovery = (job.stage_states or {}).get("ai_review_recovery")
     if isinstance(recovery, dict) and recovery.get("operation_id"):
         # 重审不占用整批 running 名额，也不自动恢复整批；只同步本 marker
@@ -241,6 +253,7 @@ async def _batch(db, batch_id, identity):
             ErrorCode.PERMISSION_DENIED,
             "Only the owner or administrator may control this batch",
         )
+    await db.run_sync(lambda sync: restore_import_trace(sync, batch))
     return batch
 
 
@@ -249,15 +262,16 @@ def _conflict(message):
 
 
 async def _audit(db, batch, identity, action, item=None):
-    await append_audit_event(
-        db,
-        entity_type="import_batch_item" if item else "import_batch",
-        entity_id=item.id if item else batch.id,
-        actor=identity,
-        action=action,
-    )
-    await db.commit()
-    await db.refresh(item if item else batch)
+    with trace_context(batch.trace_id):
+        await append_audit_event(
+            db,
+            entity_type="import_batch_item" if item else "import_batch",
+            entity_id=item.id if item else batch.id,
+            actor=identity,
+            action=action,
+        )
+        await db.commit()
+        await db.refresh(item if item else batch)
 
 
 async def _reject_retired_pending_locating(db, batch) -> None:
@@ -375,17 +389,20 @@ async def finish_batch_cancellation(db, batch_id):
     )
     ended = []
     for job in jobs:
-        job.cancel_requested = True
-        if job.status == ImportJobStatus.awaiting_region_review:
-            job.status = ImportJobStatus.cancelled
-            job.finished_at = _now()
-        if job.status not in (ImportJobStatus.queued, ImportJobStatus.running):
-            ended.append(job.id)
+        trace_id = await db.run_sync(lambda sync: restore_import_trace(sync, job))
+        with trace_context(trace_id):
+            job.cancel_requested = True
+            if job.status == ImportJobStatus.awaiting_region_review:
+                job.status = ImportJobStatus.cancelled
+                job.finished_at = _now()
+            if job.status not in (ImportJobStatus.queued, ImportJobStatus.running):
+                ended.append(job.id)
     await db.commit()  # no job lock is held while syncing the batch/item
     for job_id in ended:
         job = await db.get(ImportJob, job_id)
         if job is not None:
-            await db.run_sync(lambda session: sync_item_from_job(session, job))
+            with trace_context(job.trace_id or job.id.hex):
+                await db.run_sync(lambda session: sync_item_from_job(session, job))
     await db.commit()
 
 

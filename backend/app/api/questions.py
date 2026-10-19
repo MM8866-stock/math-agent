@@ -28,6 +28,7 @@ from app.tasks.question_embedding_tasks import (
     dispatch_question_embedding_refresh,
     try_dispatch_embedding_refresh,
 )
+from app.utils.tracing import normalize_trace_id, trace_context
 
 router = APIRouter(prefix="/questions", tags=["questions"])
 
@@ -101,10 +102,11 @@ async def patch_question(
     figures = await question_figure_values(db, question.id)
     await db.commit()
     if vector_content_changed:
-        try_dispatch_embedding_refresh(
-            question.id,
-            dispatcher=dispatch_question_embedding_refresh.delay,
-        )
+        with trace_context(normalize_trace_id(getattr(question, "embedding_trace_id", None)) or question.id.hex):
+            try_dispatch_embedding_refresh(
+                question.id,
+                dispatcher=dispatch_question_embedding_refresh.delay,
+            )
     return serialize_question(
         question,
         paper_count=paper_count,
@@ -131,11 +133,12 @@ async def refresh_question_vector(
 ):
     """确认题目存在后异步投递向量刷新任务，返回是否已入队。"""
     del identity
-    await question_or_404(db, question_id)
-    queued = try_dispatch_embedding_refresh(
-        question_id,
-        dispatcher=dispatch_question_embedding_refresh.delay,
-    )
+    question = await question_or_404(db, question_id)
+    with trace_context(normalize_trace_id(getattr(question, "embedding_trace_id", None)) or question_id.hex):
+        queued = try_dispatch_embedding_refresh(
+            question_id,
+            dispatcher=dispatch_question_embedding_refresh.delay,
+        )
     return {
         "question_id": question_id,
         "queued": queued,

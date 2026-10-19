@@ -71,8 +71,25 @@ from app.tasks.question_embedding_tasks import (
     try_dispatch_embedding_refresh,
 )
 from app.utils.errors import BusinessError, ErrorCode
+from app.utils.tracing import normalize_trace_id, trace_context
 
 router = APIRouter(tags=["reviews"])
+
+
+async def _dispatch_question_refreshes(db: AsyncSession, question_ids: list[uuid.UUID]) -> None:
+    """批量发布后逐题恢复持久 trace，不继承整个审核请求的上下文。"""
+    if not question_ids:
+        return
+    rows = await db.execute(
+        select(Question.id, Question.embedding_trace_id).where(Question.id.in_(question_ids))
+    )
+    traces = dict(rows.all())
+    for question_id in question_ids:
+        with trace_context(normalize_trace_id(traces.get(question_id)) or question_id.hex):
+            try_dispatch_embedding_refresh(
+                question_id,
+                dispatcher=dispatch_question_embedding_refresh.delay,
+            )
 
 
 @router.get("/reviews/papers")
@@ -103,8 +120,7 @@ async def approve_review_paper(
     await db.commit()
     for candidate_id, generation_id in queued:
         dispatch_regeneration(candidate_id, generation_id)
-    for question_id in refresh:
-        try_dispatch_embedding_refresh(question_id, dispatcher=dispatch_question_embedding_refresh.delay)
+    await _dispatch_question_refreshes(db, refresh)
     return result
 
 
@@ -291,11 +307,7 @@ async def batch_reviews(
             await db.delete(candidate)
 
     await db.commit()
-    for question_id in refresh_ids:
-        try_dispatch_embedding_refresh(
-            question_id,
-            dispatcher=dispatch_question_embedding_refresh.delay,
-        )
+    await _dispatch_question_refreshes(db, refresh_ids)
     return {"action": body.action, "processed": len(candidates)}
 
 
@@ -363,10 +375,11 @@ async def patch_candidate(
     )
     await db.commit()
     if vector_content_changed:
-        try_dispatch_embedding_refresh(
-            candidate.id,
-            dispatcher=dispatch_candidate_embedding_refresh.delay,
-        )
+        with trace_context(normalize_trace_id(getattr(candidate, "embedding_trace_id", None)) or candidate.id.hex):
+            try_dispatch_embedding_refresh(
+                candidate.id,
+                dispatcher=dispatch_candidate_embedding_refresh.delay,
+            )
     return _candidate(candidate, detail=True)
 
 
@@ -390,10 +403,11 @@ async def approve(
     )
     await db.commit()
     if needs_embedding_refresh:
-        try_dispatch_embedding_refresh(
-            question.id,
-            dispatcher=dispatch_question_embedding_refresh.delay,
-        )
+        with trace_context(normalize_trace_id(getattr(question, "embedding_trace_id", None)) or question.id.hex):
+            try_dispatch_embedding_refresh(
+                question.id,
+                dispatcher=dispatch_question_embedding_refresh.delay,
+            )
     return _question(question)
 
 
@@ -407,11 +421,12 @@ async def refresh_candidate_vector(
     db: AsyncSession = Depends(get_async_session),
 ):
     """确认候选可修改后异步投递候选向量刷新，返回是否已入队。"""
-    await candidate_for_mutation(db, candidate_id, identity)
-    queued = try_dispatch_embedding_refresh(
-        candidate_id,
-        dispatcher=dispatch_candidate_embedding_refresh.delay,
-    )
+    candidate = await candidate_for_mutation(db, candidate_id, identity)
+    with trace_context(normalize_trace_id(getattr(candidate, "embedding_trace_id", None)) or candidate_id.hex):
+        queued = try_dispatch_embedding_refresh(
+            candidate_id,
+            dispatcher=dispatch_candidate_embedding_refresh.delay,
+        )
     return {
         "candidate_id": candidate_id,
         "queued": queued,

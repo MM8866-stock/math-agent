@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import Identity, get_current_identity, require_admin
 from app.database import get_async_session
-from app.models import ImportBatch
+from app.models import ImportBatch, ImportJob
 from app.services.imports.batch_execution import start_batch_execution, resume_batch_execution, cancel_batch_execution, retry_batch_item
 from app.tasks.batch_tasks import try_advance_batch
 from app.schemas.imports import FileImportResponse
@@ -44,6 +44,7 @@ from app.services.imports.deletion import delete_import, delete_job_result
 from app.services.imports.queries import get_import_job, list_import_jobs
 from app.services.imports.reprocessing import create_reprocess_job
 from app.tasks.parse_tasks import dispatch_import_job, try_dispatch_import_job
+from app.utils.tracing import normalize_trace_id, trace_context
 
 router = APIRouter(prefix="/imports", tags=["imports"])
 result_router = APIRouter(prefix="/import-jobs", tags=["imports"])
@@ -119,6 +120,7 @@ class ZjwBatchResponse(BaseModel):
     """Current ZJW discovery state and counters."""
 
     batch_id: uuid.UUID
+    trace_id: str | None = None
     status: str
     scanned_pages: int
     discovered: int
@@ -208,7 +210,8 @@ async def cancel_import_job(job_id: uuid.UUID, identity: Identity = Depends(get_
 async def retry_import_job(job_id: uuid.UUID, identity: Identity = Depends(get_current_identity), db: AsyncSession = Depends(get_async_session)):
     """重试导入任务并投递 Celery 执行，返回任务详情。"""
     job = await retry_job(db, job_id=job_id, identity=identity)
-    try_dispatch_import_job(job.id, dispatcher=dispatch_import_job.delay)
+    with trace_context(normalize_trace_id(getattr(job, "trace_id", None)) or job.id.hex):
+        try_dispatch_import_job(job.id, dispatcher=dispatch_import_job.delay)
     return await get_import_job(db, job.id, identity=identity)
 
 
@@ -231,7 +234,8 @@ async def retry_import_ai_review(
         db, job_id=job_id, operation_id=body.operation_id, identity=identity,
     )
     if dispatch:
-        try_dispatch_import_job(job.id, dispatcher=dispatch_import_job.delay)
+        with trace_context(normalize_trace_id(getattr(job, "trace_id", None)) or job.id.hex):
+            try_dispatch_import_job(job.id, dispatcher=dispatch_import_job.delay)
     return await get_import_job(db, job.id, identity=identity)
 
 
@@ -245,7 +249,8 @@ async def recover_import_layout_capacity(
     """显式恢复同源零调用容量失败；重投由持久单次预算守住，不重新 OCR。"""
     job, dispatch = await recover_layout_capacity(db, job_id=job_id, body=body, actor=identity)
     if dispatch:
-        dispatch = try_dispatch_import_job(job.id, dispatcher=dispatch_import_job.delay)
+        with trace_context(normalize_trace_id(getattr(job, "trace_id", None)) or job.id.hex):
+            dispatch = try_dispatch_import_job(job.id, dispatcher=dispatch_import_job.delay)
     return {"job_id": str(job.id), "status": job.status.value,
             "operation_id": str(body.operation_id), "dispatched": dispatch,
             "max_input_chars": MAX_LAYOUT_INPUT_CHARS, "max_layout_calls": 1}
@@ -255,7 +260,8 @@ async def recover_import_layout_capacity(
 async def reprocess_import_job(job_id: uuid.UUID, body: ReprocessRequest, identity: Identity = Depends(get_current_identity), db: AsyncSession = Depends(get_async_session)):
     """按指定模式创建重处理任务并投递执行，返回新任务详情。"""
     job = await create_reprocess_job(db, job_id=job_id, mode=body.mode, identity=identity, source_job_id=body.source_job_id, markdown_artifact_id=body.markdown_artifact_id, pipeline_version=body.pipeline_version, configuration_mode=body.configuration_mode)
-    try_dispatch_import_job(job.id, dispatcher=dispatch_import_job.delay)
+    with trace_context(normalize_trace_id(getattr(job, "trace_id", None)) or job.id.hex):
+        try_dispatch_import_job(job.id, dispatcher=dispatch_import_job.delay)
     return await get_import_job(db, job.id, identity=identity)
 
 
@@ -331,7 +337,8 @@ async def import_local_pdf(
             "File import could not be created",
         ) from exc
     if not result.duplicate:
-        try_dispatch_import_job(result.job_id, dispatcher=dispatch_import_job.delay)
+        with trace_context(normalize_trace_id(result.trace_id) or result.job_id.hex):
+            try_dispatch_import_job(result.job_id, dispatcher=dispatch_import_job.delay)
     response.status_code = 200 if result.duplicate else 202
     return result
 
@@ -372,7 +379,8 @@ async def import_zjw_batch(
         )
         dispatch_pending = False
         try:
-            await dispatcher.dispatch(batch.id)
+            with trace_context(normalize_trace_id(getattr(batch, "trace_id", None)) or batch.id.hex):
+                await dispatcher.dispatch(batch.id)
         except Exception:
             dispatch_pending = True
             await append_audit_event(
@@ -436,14 +444,16 @@ async def _batch_manifest(db, batch) -> ZjwBatchResponse:
 @router.post("/batches/{batch_id}/start", response_model=ZjwBatchResponse, status_code=202)
 async def start_import_batch(batch_id: uuid.UUID, identity: Identity = Depends(get_current_identity), db: AsyncSession = Depends(get_async_session)):
     batch = await start_batch_execution(db, batch_id=batch_id, identity=identity)
-    try_advance_batch(batch.id)
+    with trace_context(normalize_trace_id(getattr(batch, "trace_id", None)) or batch.id.hex):
+        try_advance_batch(batch.id)
     return await _batch_manifest(db, batch)
 
 
 @router.post("/batches/{batch_id}/resume", response_model=ZjwBatchResponse, status_code=202)
 async def resume_import_batch(batch_id: uuid.UUID, identity: Identity = Depends(get_current_identity), db: AsyncSession = Depends(get_async_session)):
     batch = await resume_batch_execution(db, batch_id=batch_id, identity=identity)
-    try_advance_batch(batch.id)
+    with trace_context(normalize_trace_id(getattr(batch, "trace_id", None)) or batch.id.hex):
+        try_advance_batch(batch.id)
     return await _batch_manifest(db, batch)
 
 
@@ -456,8 +466,10 @@ async def cancel_import_batch_execution(batch_id: uuid.UUID, identity: Identity 
 @router.post("/batch-items/{item_id}/retry", response_model=ZjwBatchResponse, status_code=202)
 async def retry_import_batch_item(item_id: uuid.UUID, identity: Identity = Depends(get_current_identity), db: AsyncSession = Depends(get_async_session)):
     item = await retry_batch_item(db, item_id=item_id, identity=identity)
-    try_advance_batch(item.batch_id)
-    return await _batch_manifest(db, await db.get(ImportBatch, item.batch_id))
+    batch = await db.get(ImportBatch, item.batch_id)
+    with trace_context(normalize_trace_id(getattr(batch, "trace_id", None)) or item.batch_id.hex):
+        try_advance_batch(item.batch_id)
+    return await _batch_manifest(db, batch)
 
 
 class RegionManifestUpdate(BaseModel):
@@ -576,7 +588,9 @@ async def confirm_import_regions(
         )
     )
     if result.get("dispatched"):
-        try_dispatch_import_job(job_id, dispatcher=dispatch_import_job.delay)
+        job = await db.get(ImportJob, job_id)
+        with trace_context(normalize_trace_id(getattr(job, "trace_id", None)) or job_id.hex):
+            try_dispatch_import_job(job_id, dispatcher=dispatch_import_job.delay)
     return result
 
 

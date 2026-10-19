@@ -32,25 +32,26 @@ from app.services.metadata.application import apply_decisions
 from app.services.questions.queries import question_or_404
 from app.tasks.question_metadata_tasks import dispatch_metadata_run
 from app.utils.errors import BusinessError, ErrorCode
+from app.utils.tracing import normalize_trace_id, trace_context
 
 router = APIRouter(tags=["question-metadata"])
 
 
-def _try_dispatch(run_id: uuid.UUID) -> bool:
+def _try_dispatch(run_id: uuid.UUID, *, trace_id: str) -> bool:
     """尽力即时派发；失败不影响 202，由 beat 对账补派。"""
 
-    try:
-        dispatch_metadata_run.delay(str(run_id))
-        return True
-    except Exception:  # noqa: BLE001 - 派发失败交给对账
-        import logging
+    with trace_context(trace_id, stage="metadata.dispatch"):
+        try:
+            dispatch_metadata_run.delay(str(run_id))
+            return True
+        except Exception as exc:  # noqa: BLE001 - 派发失败交给对账
+            import logging
 
-        logging.getLogger(__name__).warning(
-            "metadata run dispatch failed; reconciliation will retry",
-            extra={"run_id": str(run_id)},
-            exc_info=True,
-        )
-        return False
+            logging.getLogger(__name__).warning(
+                "metadata run dispatch failed; reconciliation will retry",
+                extra={"run_id": str(run_id), "error_type": type(exc).__name__},
+            )
+            return False
 
 
 async def _published_taxonomy(db: AsyncSession) -> MetadataTaxonomyVersion:
@@ -176,10 +177,11 @@ async def create_metadata_run(
         requested_by=identity.user_id,
     )
     await db.commit()
-    dispatched = _try_dispatch(run.id)
+    dispatched = _try_dispatch(run.id, trace_id=run.trace_id)
     return {
         "question_id": question.id,
         "run_id": run.id,
+        "trace_id": normalize_trace_id(run.trace_id),
         "status": run.status,
         "reused": reused,
         "dispatched": dispatched,
@@ -250,13 +252,14 @@ async def create_metadata_batch(
                 "index": index,
                 "result": "reused" if reused else "accepted",
                 "run_id": run.id,
+                "trace_id": normalize_trace_id(run.trace_id),
                 "status": run.status,
             }
         )
     await db.commit()
     for item in accepted:
         if item["result"] in {"accepted", "reused"}:
-            _try_dispatch(item["run_id"])
+            _try_dispatch(item["run_id"], trace_id=item["trace_id"])
     return {
         "limit": limit,
         "items": accepted,
@@ -301,6 +304,7 @@ async def get_metadata_run(
     )
     return {
         "run_id": run.id,
+        "trace_id": normalize_trace_id(run.trace_id),
         "question_id": run.question_id,
         "status": run.status,
         "course_scope": run.course_scope,
@@ -396,6 +400,7 @@ async def cancel_metadata_run(
     await db.commit()
     return {
         "run_id": cancelled.id,
+        "trace_id": normalize_trace_id(cancelled.trace_id),
         "question_id": cancelled.question_id,
         "status": cancelled.status,
         "cancelled": True,

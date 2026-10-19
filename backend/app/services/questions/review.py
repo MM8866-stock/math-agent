@@ -25,6 +25,7 @@ from app.services.questions.content_provenance import (
     mark_human_content_provenance,
 )
 from app.services.questions.fingerprint import question_fingerprint
+from app.services.questions.embeddings import mark_embedding_content_changed
 from app.services.questions.figure_references import (
     replace_question_figure_references,
     validate_question_figures,
@@ -50,6 +51,7 @@ from app.services.questions.source_review import (
     structural_fields,
 )
 from app.utils.errors import BusinessError, ErrorCode, coerce_enum
+from app.utils.tracing import ensure_entity_trace
 from app.services.questions.regeneration import rejection_advice
 
 
@@ -230,6 +232,7 @@ async def update_candidate(
             }
         )
         candidate.embedding_status = "stale"
+        mark_embedding_content_changed(candidate)
         await db.execute(
             delete(QuestionEmbedding).where(
                 QuestionEmbedding.candidate_id == candidate.id
@@ -280,6 +283,7 @@ async def approve_candidate(
             )
         content_changed = existing.content_fingerprint != candidate.content_fingerprint
         if content_changed:
+            mark_embedding_content_changed(existing)
             await db.execute(
                 delete(QuestionEmbedding).where(
                     QuestionEmbedding.question_id == existing.id
@@ -354,6 +358,7 @@ async def approve_candidate(
     question = await db.get(Question, publication.question_id)
     if question is None:
         raise BusinessError(ErrorCode.INTERNAL_ERROR, "Published question not found")
+    ensure_entity_trace(question, attribute="embedding_trace_id")
     now = datetime.now(timezone.utc)
     question.created_by = identity.user_id
     question.reviewed_by = identity.user_id
@@ -632,6 +637,7 @@ async def _approve_mineru_candidate(db, *, candidate, job, identity, bundle_hash
         candidate.reviewed_by = identity.user_id
         candidate.reviewed_at = now
         question = sync.get(Question, publication.question_id)
+        ensure_entity_trace(question, attribute="embedding_trace_id")
         question.created_by = identity.user_id
         question.reviewed_by = identity.user_id
         question.reviewed_at = now

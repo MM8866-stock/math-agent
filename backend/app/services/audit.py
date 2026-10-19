@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.audit_event import AuditEvent
+from app.utils.tracing import get_trace_id
 
 if TYPE_CHECKING:
     from app.api.dependencies import Identity
@@ -39,6 +40,12 @@ _SENSITIVE_PARTS = {
     "token",
 }
 _MISSING = object()
+
+
+class _UnsetCorrelationId(enum.Enum):
+    UNSET = "unset"
+
+
 _CONTEXT_FIELDS = {
     "import_job_id",
     "candidate_id",
@@ -297,13 +304,19 @@ async def append_audit_event(
     changes: Mapping[str, Any] | None = None,
     summary: Mapping[str, Any] | None = None,
     context: Mapping[str, Any] | None = None,
-    request_id: str | None = None,
-    trace_id: str | None = None,
+    request_id: str | None | _UnsetCorrelationId = _UnsetCorrelationId.UNSET,
+    trace_id: str | None | _UnsetCorrelationId = _UnsetCorrelationId.UNSET,
     reason: str | None = None,
     evidence: Mapping[str, Any] | None = None,
 ) -> AuditEvent:
     """Append one audit event and flush it without committing the transaction."""
 
+    # Preserve explicit legacy IDs/None, and capture omitted IDs before any flush.
+    current_trace = get_trace_id()
+    if request_id is _UnsetCorrelationId.UNSET:
+        request_id = current_trace
+    if trace_id is _UnsetCorrelationId.UNSET:
+        trace_id = current_trace
     sanitized_changes = _sanitize_mapping(changes, path="changes")
     sanitized_summary = _sanitize_mapping(summary, path="summary")
     sanitized_evidence = _sanitize_mapping(evidence, path="evidence")
@@ -354,8 +367,8 @@ async def append_model_configuration_audit_event(
     changes: Mapping[str, Any] | None = None,
     summary: Mapping[str, Any] | None = None,
     context: Mapping[str, Any] | None = None,
-    request_id: str | None = None,
-    trace_id: str | None = None,
+    request_id: str | None | _UnsetCorrelationId = _UnsetCorrelationId.UNSET,
+    trace_id: str | None | _UnsetCorrelationId = _UnsetCorrelationId.UNSET,
     reason: str | None = None,
     evidence: Mapping[str, Any] | None = None,
 ) -> AuditEvent:
