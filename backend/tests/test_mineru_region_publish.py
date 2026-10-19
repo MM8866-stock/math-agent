@@ -94,6 +94,7 @@ def _candidate():
         options_json=None,
         answer_text=None,
         solution_text=None,
+        notes_text=None,
         formulas=None,
         figures=None,
         content_fingerprint="f" * 64,
