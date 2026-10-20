@@ -16,6 +16,7 @@ from app.services.questions.source_review import content_hash_of, load_current_b
 _FIELDS = ("question_type", "stem_text", "options_json", "answer_text", "solution_text", "formulas", "figures")
 _PART_FIELDS = ("part_id", "role", "page_no", "rect", "image_sha256", "kind")
 _FIGURE_FIELDS = ("figure_id", "source_part_id", "page_no", "rect", "sha256", "kind")
+_GRAPHIC_BINDING_FIELDS = ("part_id", "block_id", "role", "owner_type", "owner_key", "graphic_field", "option_label")
 _PNG = b"\x89PNG\r\n\x1a\n"
 
 
@@ -127,6 +128,14 @@ def prepare_request(db, job, candidate, *, binding: dict) -> dict:
         {key: deepcopy(figure[key]) for key in _FIGURE_FIELDS if key in figure}
         for figure in bundle.get("figure_assets") or []
     ]
+    from app.services.imports.layout_graphic_semantics import GRAPHIC_SEMANTICS_VERSION
+
+    if bundle.get("graphic_semantics_version") == GRAPHIC_SEMANTICS_VERSION:
+        public_bundle["graphic_semantics_version"] = GRAPHIC_SEMANTICS_VERSION
+        public_bundle["block_roles"] = [
+            {key: deepcopy(row[key]) for key in _GRAPHIC_BINDING_FIELDS if key in row}
+            for row in bundle.get("block_roles") or [] if "graphic_field" in row
+        ]
     request = {
         "schema": SCHEMA, "response_schema": TRANSCRIPTION_V4_SCHEMA,
         "job_id": str(job.id), "candidate_id": str(candidate.id),

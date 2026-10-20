@@ -398,6 +398,7 @@ answer/solution/notes各自判断present/absent/uncertain。present且候选空�
 correction仅为原图转录，source必须original，certainty必须confirmed/uncertain，field唯一且非no-op，value是完整替换而非patch。confirmed须有明确真图短证据；疑问用uncertain，不能冒充确定。确定且安全的白名单字段由服务端直接应用；其他疑问仍人工。figures仅建议不自动应用。
 文本value为原文字符串；原图absent可用空串或null清除错误答案/解析/备注，题干绝不可清空。选项value只能null、字符串数组、{options:字符串数组}或{options:[{label:A至H唯一,text:原文}]}（兼容key替代label），保留真实标签和配图身份，不杜撰图资产。formulas只能null、原文字符串数组或{items:原文字符串数组}，不接受任意对象。空结构仅用于明确删除不存在的错误字段。
 bundle.answer_state/solution_state及图片role只是元数据，source_conflicts只报告元数据提示，不改bundle，不将纯元数据冲突伪报真实图文问题。
+若bundle携带graphic_semantics_version=llm-graphic-bindings-v1，block_roles的graphic_field/option_label是上游明确的图片字段/选项关系，unknown仍需对照真图确认，不按邻接、part或资产顺序补猜。块role=figure/table只是内容类型，不等于属于题干。候选配图role=stem且带合法option_label是选项图的正常表示；对应选项text为空也可合法，不因此误报漏文字或要求转为解析图。同一选项可有多图，仍只核原图与字段/标签是否一致，不推导数学结论。
 题干不能not_applicable；有选项/公式/配图不能not_applicable绕过。missing/misplaced/incorrect字段须correction或issue，uncertain须issue。异常content_checks须相关issue（transcription needs_correction也可给correction）。只写短图证据，不写数学论证。
 严格JSON，不含status、生成字段、数学检查、applied_corrections或额外键。身份与hash照抄，inspected_image_ids包含全部图ID且无重复。以下/枚举任选，F/S/E展开：
 {"schema_version":"question-ai-review-transcription-v4","candidate_id":"输入","bundle_hash":"输入","input_content_hash":"输入","inspected_image_ids":["全部真图ID"],

@@ -68,11 +68,18 @@ def _initial_field(block):
     return None
 
 
-def _segments(content):
+def _is_graphic_block(block):
+    return "graphic_field" in block or block.get("role") in {"figure", "table"}
+
+
+def _segments(content, *, explicit_graphics=False):
     segments = []
     answer_continuation = False
     notes_continuation = None
     for block in content.get("blocks") or []:
+        if explicit_graphics and _is_graphic_block(block):
+            # 图片字段只由封存绑定决定，不消费标题、邻接或前块的延续状态。
+            continue
         initial, start = _initial_field(block), 0
         # Explicit notes headings own their following content, even when a
         # heading-only block/page break changes the coarse answer/solution role.
@@ -487,28 +494,123 @@ def _cross_part_graphic_bindings(bundle, content, segments, choices, anchors):
     return result
 
 
+def _explicit_graphic_segments(bundle, content):
+    """直接消费绑定，仅校验身份、源与有效选择；坐标从不决定所属字段。"""
+    from app.services.imports.explicit_graphic_semantics import graphic_binding
+    from app.services.imports.mineru_reuse_content import contains
+
+    parts = {p["part_id"]: p for p in bundle.get("parts") or []}
+    sealed = {}
+    for row in bundle.get("block_roles") or []:
+        sealed.setdefault((row["part_id"], row["block_id"]), []).append(row)
+    result = []
+    for block in content.get("blocks") or []:
+        if not _is_graphic_block(block):
+            continue
+        piece = _slice(block)
+        rows = sealed.get((block["part_id"], block["block_id"]), [])
+        part = parts.get(block["part_id"])
+        row = rows[0] if len(rows) == 1 else {}
+        binding = graphic_binding(row)
+        spans = _spans(piece)
+        source_atoms = {span.get("source_atom") for span in spans}
+        alias_rows = [match for item in content.get("figure_sources") or [] if item["source_atom"] in source_atoms
+                      for match in sealed.get((item["part_id"], item["block_id"]), [])]
+        piece["source_solution"] = (block.get("part_role") in {"answer", "solution"}
+                                    or any(r.get("role") in {"answer", "solution"} or r.get("graphic_field") == "solution"
+                                           for r in [row, *alias_rows]))
+        allowed_shared = {r["material_key"] for r in bundle.get("shared_material_refs") or []
+                          if block["part_id"] in r["part_ids"]}
+        owner_valid = (row.get("owner_type") == "question" and row.get("owner_key") == bundle.get("question_key")
+                       and part is not None and part.get("role") != "shared") or (
+                           row.get("owner_type") == "shared_material" and row.get("owner_key") in allowed_shared
+                           and part is not None and part.get("role") == "shared")
+        valid = (binding is not None and part is not None and owner_valid and spans
+                 and block["block_id"] in (part.get("block_ids") or [])
+                 and all(block.get(key) == row.get(key) for key in (
+                     "role", "owner_type", "owner_key", "role_locked", "selection_rect", "graphic_field", "option_label"))
+                 and block.get("page_no") == part.get("page_no") and block.get("part_role") == part.get("role")
+                 and _binding_rect(part.get("rect"))
+                 and ("selection_rect" not in row or _binding_rect(row["selection_rect"]))
+                 and not any(issue.get("part_id") == block["part_id"]
+                             and (not issue.get("block_id") or issue["block_id"] == block["block_id"])
+                             for issue in content.get("issues") or []))
+        if valid:
+            aliases = [sealed.get((item["part_id"], item["block_id"]), [])
+                       for item in content.get("figure_sources") or [] if item["source_atom"] in source_atoms]
+            valid = all(len(matches) == 1 and graphic_binding(matches[0]) == binding
+                        and all(matches[0].get(k) == row.get(k) for k in ("role", "owner_type", "owner_key"))
+                        for matches in aliases)
+        if valid:
+            for span in spans:
+                locator = span.get("source_locator")
+                page = re.match(r"^pdf_info\[(\d+)\]\.", locator) if isinstance(locator, str) else None
+                if (not isinstance(span.get("source_atom"), str) or not span["source_atom"]
+                        or not page or int(page[1]) + 1 != part["page_no"] or not _binding_rect(span.get("rect"))
+                        or not contains(part["rect"], span["rect"])
+                        or "selection_rect" in row and not contains(row["selection_rect"], span["rect"])):
+                    valid = False
+                    break
+        field, label = binding if valid else (None, None)
+        piece["graphic_binding"] = binding if valid else None
+        result.append(({"stem": "stem_markdown", "option": "options", "solution": "solution"}.get(field), piece))
+    return result
+
+
+def _explicit_asset_binding(bundle, content, asset, rows, covered, source_identity):
+    from app.services.imports.explicit_graphic_semantics import graphic_binding
+
+    if not covered or not rows:
+        return None
+    bindings = [graphic_binding(row) for row in rows]
+    sealed = {(r["part_id"], r["block_id"]): r for r in bundle.get("block_roles") or []}
+    # 全部同源别名共同约束关系；不能先去重后让第一个资产的标签胜出。
+    for item in content.get("figure_sources") or []:
+        if item["source_atom"] in source_identity:
+            bindings.append(graphic_binding(sealed.get((item["part_id"], item["block_id"]), {})))
+    return bindings[0] if bindings[0] is not None and all(b == bindings[0] for b in bindings) else None
+
+
 def assemble_fields(bundle: dict, content: dict, *, source_edition=None) -> dict:
+    from app.services.imports.explicit_graphic_semantics import GRAPHIC_SEMANTICS_VERSION, graphic_channel
+
+    explicit = graphic_channel(bundle, content)
     fields = {key: [] for key in ("stem_markdown", "answer", "solution", "notes_text")}
     unassigned, problems = [], []
     mappings, figure_targets, hidden_figures = [], {}, set()
     student = source_edition == "student"
     graphic_problems, unresolved_graphics = [], []
-    segments = _graphic_option_segments(_mixed_option_segments(_segments(content), problems), graphic_problems,
-                                        unresolved=unresolved_graphics)
+    segments = _mixed_option_segments(_segments(content, explicit_graphics=explicit), problems)
+    if not explicit:
+        segments = _graphic_option_segments(segments, graphic_problems, unresolved=unresolved_graphics)
     graphic_problem_offset = len(problems)
     problems.extend(graphic_problems)
     option_stream = [piece for field, piece in segments if field == "options"]
     option_problems, option_unassigned = [], []
     choices, anchors = _split_options(option_stream, option_problems, option_unassigned)
-    # 先保留原有纯图选项确证；其严格门禁不因另一个新确证解析图而改变。
-    direct_bindings = _cross_part_graphic_bindings(bundle, content, segments, choices, anchors)
-    bound_pieces = {id(piece) for _, piece in direct_bindings}
-    segments = _solution_graphic_segments(bundle, content, segments, bound_pieces=bound_pieces)
+    if explicit:
+        graphics = _explicit_graphic_segments(bundle, content)
+        direct_bindings = [(piece["graphic_binding"][1], piece) for field, piece in graphics if field == "options"]
+        for label, piece in direct_bindings:
+            choices.setdefault(label, []).append(piece)
+            anchors.setdefault(label, [])
+        choices = dict(sorted(choices.items()))
+        labels = list(choices)
+        if labels and labels != [chr(ord("A") + index) for index in range(len(labels))]:
+            option_problems.append("option_labels_incomplete")
+        segments.extend(graphics)
+        bound_pieces = set()
+    else:
+        # 旧材料保留完整旧图语义；新 marker 绝不进入这三个猜测 helper。
+        direct_bindings = _cross_part_graphic_bindings(bundle, content, segments, choices, anchors)
+        bound_pieces = {id(piece) for _, piece in direct_bindings}
+        segments = _solution_graphic_segments(bundle, content, segments, bound_pieces=bound_pieces)
     visible = []
     for issue in content.get("issues") or []:
         problems.append("source_crop_incomplete" if issue.get("recrop") else "source_content_unavailable")
     for field, piece in segments:
-        if student and (field in {"answer", "solution"} or field == "notes_text" and piece["notes_role"] == "solution"):
+        if student and (field in {"answer", "solution"} or field == "notes_text" and piece["notes_role"] == "solution"
+                        or explicit and piece.get("source_solution")):
             hidden_figures.update(s["figure_id"] for s in _spans(piece) if s.get("figure_id"))
             if any(s.get("type") == "table" for s in _spans(piece)):
                 hidden_figures.update(a["figure_id"] for a in bundle.get("figure_assets") or []
@@ -521,8 +623,13 @@ def assemble_fields(bundle: dict, content: dict, *, source_edition=None) -> dict
         if field is None:
             unassigned.append(piece)
             problems.append("block_role_unresolved")
+            if explicit and _is_graphic_block(piece["block"]):
+                problems.append("figure_binding_unresolved")
         else:
             fields[field].append(piece)
+    if explicit and student:
+        choices = {label: [piece for piece in pieces if not piece.get("source_solution")]
+                   for label, pieces in choices.items()}
     problems.extend(option_problems)
     unassigned.extend(option_unassigned)
     if bound_pieces:
@@ -548,6 +655,8 @@ def assemble_fields(bundle: dict, content: dict, *, source_edition=None) -> dict
                 if span.get("type") == "table":
                     ids += [a["figure_id"] for a in assets if a["source_part_id"] == part_id and block["block_id"] in (a.get("block_ids") or [])]
                 for figure_id in ids:
+                    if explicit and field == "unassigned":
+                        continue
                     role = piece["notes_role"] if field == "notes_text" else "solution" if field in {"answer", "solution"} else "stem"
                     figure_targets.setdefault(figure_id, set()).add((role, option_label))
             mappings.append({"field": field, "option_label": option_label, "part_id": part_id,
@@ -560,8 +669,9 @@ def assemble_fields(bundle: dict, content: dict, *, source_edition=None) -> dict
     for label, pieces in choices.items():
         record(anchors[label], "options", label, is_label=True)
         record(pieces, "options", label)
-    for label, piece in direct_bindings:
-        record([piece], "options", label)
+    if not explicit:
+        for label, piece in direct_bindings:
+            record([piece], "options", label)
     record(unassigned, "unassigned")
 
     # Formula ordering follows confirmed source occurrences, never output-field
@@ -588,6 +698,12 @@ def assemble_fields(bundle: dict, content: dict, *, source_edition=None) -> dict
         atom = item["source_atom"]
         atom_order.setdefault(atom, len(atom_order))
         figure_atoms.setdefault(item["figure_id"], set()).add(atom)
+    if explicit and student:
+        # 即使同源去重未渲染该块，封存 solution 及其别名仍不可进入学生题面。
+        for asset in assets:
+            rows, _ = _asset_rows(bundle, asset, content)
+            if any(r.get("graphic_field") == "solution" or r.get("role") in {"answer", "solution"} for r in rows):
+                hidden_figures.add(asset["figure_id"])
     hidden_atoms = {atom for figure_id in hidden_figures for atom in figure_atoms.get(figure_id, ())}
     # Prefer the figure actually reached from the source text when several
     # confirmed crops alias one occurrence. Equal bytes from distinct occurrences
@@ -622,6 +738,19 @@ def assemble_fields(bundle: dict, content: dict, *, source_edition=None) -> dict
             unassigned_figures.append({"figure_id": figure_id, "source_part_id": part["part_id"], "reason": "source_owner_conflict"})
             problems.append("figure_binding_unresolved")
             continue
+        if explicit:
+            from app.services.imports.mineru_reuse_content import contains
+            path = asset.get("path")
+            safe_asset = (source_identity and _binding_rect(asset.get("rect"))
+                          and _binding_rect(part.get("rect")) and contains(part["rect"], asset["rect"])
+                          and asset.get("artifact_id") and asset.get("sha256")
+                          and isinstance(path, str) and path.startswith("/api/v1/")
+                          and not any(x in path for x in ("..", "\\", "://"))
+                          and ("page_no" not in asset or asset["page_no"] == part.get("page_no")))
+            if not safe_asset:
+                unassigned_figures.append({"figure_id": figure_id, "source_part_id": part["part_id"], "reason": "source_asset_unverified"})
+                problems.append("figure_binding_unresolved")
+                continue
         if rows:
             from app.services.imports.mineru_reuse_content import contains
             allowed_shared = {ref["material_key"] for ref in bundle.get("shared_material_refs") or [] if part["part_id"] in ref["part_ids"]}
@@ -636,24 +765,39 @@ def assemble_fields(bundle: dict, content: dict, *, source_edition=None) -> dict
                 unassigned_figures.append({"figure_id": figure_id, "source_part_id": part["part_id"], "reason": "outside_effective_selection"})
                 problems.append("figure_binding_unresolved")
                 continue
-        source_roles = {"solution" if r["role"] in {"answer", "solution"} else "stem" for r in rows}
-        if len(source_roles) > 1:
-            unassigned_figures.append({"figure_id": figure_id, "source_part_id": part["part_id"], "reason": "source_role_conflict"})
-            problems.append("figure_binding_unresolved")
-            continue
+        if explicit:
+            binding = _explicit_asset_binding(bundle, content, asset, rows, covered, source_identity)
+            expected = (("solution" if binding[0] == "solution" else "stem"), binding[1]) if binding else None
+            targets = {target for source_id, atoms in figure_atoms.items() if source_identity & atoms
+                       for target in figure_targets.get(source_id, ())}
+            if expected is None or targets != {expected}:
+                unassigned_figures.append({"figure_id": figure_id, "source_part_id": part["part_id"], "reason": "field_or_label_unresolved"})
+                problems.append("figure_binding_unresolved")
+                continue
+            role, label = expected
+        else:
+            source_roles = {"solution" if r["role"] in {"answer", "solution"} else "stem" for r in rows}
+            if len(source_roles) > 1:
+                unassigned_figures.append({"figure_id": figure_id, "source_part_id": part["part_id"], "reason": "source_role_conflict"})
+                problems.append("figure_binding_unresolved")
+                continue
+            if source_identity and source_identity in represented_figures:
+                deduplicated_figures.append({"figure_id": figure_id, "kept_figure_id": represented_figures[source_identity],
+                                             "source_atoms": sorted(source_identity)})
+                continue
+            default_role = next(iter(source_roles)) if len(source_roles) == 1 else "solution" if part["role"] in {"answer", "solution"} else "stem"
+            role, label = next(iter(targets)) if len(targets) == 1 else (default_role, None)
+            if len(targets) != 1:
+                unassigned_figures.append({"figure_id": figure_id, "source_part_id": part["part_id"], "reason": "field_or_label_unresolved"})
+                problems.append("figure_binding_unresolved")
+                if len({target[0] for target in targets}) > 1:
+                    # One source image contains conflicting fields. Keep its asset in
+                    # confirmed materials instead of displaying answers in the stem.
+                    continue
         if source_identity and source_identity in represented_figures:
             deduplicated_figures.append({"figure_id": figure_id, "kept_figure_id": represented_figures[source_identity],
                                          "source_atoms": sorted(source_identity)})
             continue
-        default_role = next(iter(source_roles)) if len(source_roles) == 1 else "solution" if part["role"] in {"answer", "solution"} else "stem"
-        role, label = next(iter(targets)) if len(targets) == 1 else (default_role, None)
-        if len(targets) != 1:
-            unassigned_figures.append({"figure_id": figure_id, "source_part_id": part["part_id"], "reason": "field_or_label_unresolved"})
-            problems.append("figure_binding_unresolved")
-            if len({target[0] for target in targets}) > 1:
-                # One source image contains conflicting fields. Keep its asset in
-                # confirmed materials instead of displaying answers in the stem.
-                continue
         refs.append({"figure_id": figure_id, "source_part_id": part["part_id"], "role": role,
                      **({"option_label": label} if label else {})})
         if source_identity:
@@ -680,6 +824,7 @@ def assemble_fields(bundle: dict, content: dict, *, source_edition=None) -> dict
         "formulas": formulas, "figure_refs": refs, "source_refs": source_refs,
         "problems": list(dict.fromkeys(problems)),
         "assembly": {"version": BLOCK_FIELDS_VERSION, "method": "deterministic_block_roles", "model_calls": 0,
+                     **({"graphic_semantics_version": GRAPHIC_SEMANTICS_VERSION, "bundle_hash": bundle["bundle_hash"]} if explicit else {}),
                      "field_sources": mappings, "notes_source_refs": notes_source_refs, "unassigned_content": unassigned_content,
                      "figure_sources": content.get("figure_sources") or [], "deduplicated_figures": deduplicated_figures,
                      "unassigned_figures": unassigned_figures, "review_note": review_note, "issues": content.get("issues") or []},
@@ -698,6 +843,30 @@ def assembled_source_states(bundle, assembly, source_refs):
         return states
     parts = {p["part_id"]: p for p in bundle.get("parts") or []}
     roles = {(r["part_id"], r["block_id"]): r for r in bundle.get("block_roles") or []}
+    from app.services.imports.explicit_graphic_semantics import GRAPHIC_SEMANTICS_VERSION, graphic_binding, graphic_channel
+
+    if (graphic_channel(bundle) and assembly.get("graphic_semantics_version") == GRAPHIC_SEMANTICS_VERSION
+            and assembly.get("bundle_hash") == bundle.get("bundle_hash")
+            and states["solution"] in {"source_absent", "unknown"}):
+        # 粗 figure part 不代表解析缺失；只提升有封存 solution 图及完整来源映射的状态。
+        rows = [row for row in mappings if row.get("field") == "solution"]
+        refs = source_refs.get("solution")
+        verified, has_graphic = set(), False
+        for row in rows:
+            part_id, block_id = row.get("part_id"), row.get("block_id")
+            role, part = roles.get((part_id, block_id), {}), parts.get(part_id, {})
+            atoms = row.get("source_atoms")
+            if (block_id not in (part.get("block_ids") or []) or role.get("owner_type") != "question"
+                    or role.get("owner_key") != bundle.get("question_key")
+                    or not isinstance(atoms, list) or not atoms or not all(isinstance(a, str) and a for a in atoms)
+                    or type(row.get("start")) is not int or type(row.get("end")) is not int
+                    or not 0 <= row["start"] < row["end"]):
+                break
+            verified.add(part_id)
+            has_graphic = has_graphic or graphic_binding(role) == ("solution", None)
+        else:
+            if has_graphic and isinstance(refs, list) and verified == set(refs):
+                states["solution"] = "selected"
     for field in states:
         opposite = "solution" if field == "answer" else "answer"
         # not_selected is an explicit exclusion, never a coarse-label inference.

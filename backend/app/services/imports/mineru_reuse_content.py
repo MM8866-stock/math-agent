@@ -128,6 +128,9 @@ def _check_ownership(part, rect, keys, selected, other_selected):
 
 def extract_content(bundle: dict, prepared: dict, *, other_bundles=(), block_roles=None) -> dict:
     """旧快照保持片段原文；新快照显式携带已核验的本题有效细角色。"""
+    from app.services.imports.explicit_graphic_semantics import graphic_channel
+
+    graphic_channel(bundle)
     if block_roles is not None:
         return _extract_role_content(bundle, prepared, other_bundles, block_roles)
     if "block_role_version" in bundle:
@@ -222,6 +225,9 @@ def _extract_legacy_content(bundle: dict, prepared: dict, *, other_bundles=()) -
 def _extract_role_content(bundle, prepared, other_bundles, block_roles):
     from app.services.imports.mineru_reuse_labels import validate_block_roles
     from app.services.imports.reuse_versions import BLOCK_FIELDS_VERSION
+    from app.services.imports.explicit_graphic_semantics import GRAPHIC_SEMANTICS_VERSION, graphic_channel
+
+    explicit = graphic_channel(bundle)
     normalized = validate_block_roles(block_roles, bundle["parts"])
     if bundle.get("block_role_version") != BLOCK_FIELDS_VERSION or normalized != validate_block_roles(bundle.get("block_roles"), bundle["parts"]):
         raise ReuseUnavailable("REUSE_LABEL_INVALID", "组装角色与确认材料不一致", recrop=True)
@@ -337,11 +343,13 @@ def _extract_role_content(bundle, prepared, other_bundles, block_roles):
                 blocks.append({**row, "page_no": part["page_no"], "part_role": part["role"], "markdown": markdown, "spans": spans})
         parts.append({"part_id": part["part_id"], "role": part["role"], "markdown": "\n".join(chunks)})
     return {"version": BLOCK_FIELDS_VERSION, "bundle_hash": bundle["bundle_hash"], "parts": parts, "blocks": blocks,
+            **({"graphic_semantics_version": GRAPHIC_SEMANTICS_VERSION} if explicit else {}),
             "source_atoms": [s["source_atom"] for b in blocks for s in b["spans"]], "figure_sources": figure_sources, "issues": issues}
 
 
 def _same_role(left, right):
-    return isinstance(right, dict) and all(left.get(key) == right.get(key) for key in ("role", "owner_type", "owner_key"))
+    return isinstance(right, dict) and all(left.get(key) == right.get(key) for key in (
+        "role", "owner_type", "owner_key", "graphic_field", "option_label"))
 
 
 def _selection_bounds(part, row):
