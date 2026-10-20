@@ -1,0 +1,83 @@
+{
+  "uid": "math-agent-local-logs",
+  "title": "Math Agent — 本机安全日志",
+  "description": "只包含启用后追加且命中允许列表的安全摘要；原文、SQL、参数、正文、未知 Web 日志均不采集。7 天保留由 Loki 异步清理，并非准点删除。",
+  "tags": ["math-agent", "local", "logs"],
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": false,
+  "graphTooltip": 0,
+  "timezone": "browser",
+  "refresh": "10s",
+  "time": {"from": "now-1h", "to": "now"},
+  "templating": {
+    "list": [
+      {
+        "name": "service",
+        "label": "服务",
+        "type": "custom",
+        "query": "api,worker,beat,web",
+        "current": {"selected": true, "text": "All", "value": "$__all"},
+        "options": [
+          {"text": "All", "value": "$__all", "selected": true},
+          {"text": "api", "value": "api", "selected": false},
+          {"text": "worker", "value": "worker", "selected": false},
+          {"text": "beat", "value": "beat", "selected": false},
+          {"text": "web", "value": "web", "selected": false}
+        ],
+        "includeAll": true,
+        "allValue": ".*",
+        "multi": true,
+        "hide": 0
+      },
+      {
+        "name": "trace",
+        "label": "Trace ID（空值=全部）",
+        "type": "textbox",
+        "query": "",
+        "current": {"selected": false, "text": "", "value": ""},
+        "options": [{"text": "", "value": "", "selected": true}],
+        "hide": 0
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "logs",
+      "title": "安全事件 · service + trace",
+      "description": "Trace 通过 JSON 字段过滤，不建立高基数索引；输入完整的 32 位 Trace ID 精确匹配，留空显示全部安全事件。",
+      "datasource": {"type": "loki", "uid": "math-agent-loki"},
+      "gridPos": {"h": 14, "w": 24, "x": 0, "y": 0},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {"type": "loki", "uid": "math-agent-loki"},
+          "editorMode": "code",
+          "queryType": "range",
+          "expr": "{app=\"math-agent\",service=~\"${service:regex}\"} | json | __error__=\"\" | trace=~\"^${trace:regex}([0-9a-f]{32}|-)?$\"",
+          "maxLines": 1000
+        }
+      ],
+      "options": {"showTime": true, "showLabels": false, "showCommonLabels": false, "wrapLogMessage": true, "prettifyLogMessage": true, "enableLogDetails": true, "sortOrder": "Descending", "dedupStrategy": "none"}
+    },
+    {
+      "id": 2,
+      "type": "logs",
+      "title": "错误摘要（同一 service / trace 筛选）",
+      "datasource": {"type": "loki", "uid": "math-agent-loki"},
+      "gridPos": {"h": 11, "w": 24, "x": 0, "y": 14},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {"type": "loki", "uid": "math-agent-loki"},
+          "editorMode": "code",
+          "queryType": "range",
+          "expr": "{app=\"math-agent\",service=~\"${service:regex}\"} | json | __error__=\"\" | trace=~\"^${trace:regex}([0-9a-f]{32}|-)?$\" | level=\"error\" or status>=400 or event=\"celery_task_raised\" or state=\"FAILURE\"",
+          "maxLines": 500
+        }
+      ],
+      "options": {"showTime": true, "showLabels": false, "wrapLogMessage": true, "prettifyLogMessage": true, "enableLogDetails": true, "sortOrder": "Descending", "dedupStrategy": "none"}
+    }
+  ]
+}

@@ -6,6 +6,7 @@
 
 - [macOS部署指南.md](macOS部署指南.md)：宿主四进程（api、worker、beat、web）的部署、重启、日志与常见失败排查。
 - [Mac-Docker-Compose运行指南.md](Mac-Docker-Compose运行指南.md)：全应用容器入口与 Compose 运行方式。
+- [本机日志平台使用指南](<本机日志平台使用指南.md>)：独立 Alloy/Loki/Grafana 启停、认证与服务/Trace 查询，以及安全投影、读取位置和 7 天保留边界。
 
 ## 联调与验证
 

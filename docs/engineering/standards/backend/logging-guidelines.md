@@ -4,7 +4,7 @@
 
 ## 概览
 
-后端使用 Python 标准库 `logging`，模块按 `logging.getLogger(__name__)` 创建记录器。API 由 Uvicorn/ASGI 运行，后台任务由 Celery 运行；沿用文本日志，不接集中日志平台。HTTP trace 中间件记录方法、路由模板、状态和耗时，日志适配器追加 trace/task/stage；日志写入宿主运行日志，macOS 服务入口的日志目录见 `.runtime/logs/`。
+后端使用 Python 标准库 `logging`，模块按 `logging.getLogger(__name__)` 创建记录器。API 由 Uvicorn/ASGI 运行，后台任务由 Celery 运行；应用沿用文本日志。可选的独立[本机日志平台](<../../../guides/本机日志平台使用指南.md>)由 Alloy 将允许的安全事件投影为 JSON 后写入 Loki，再由 Grafana 查询，不直接采集原始自由文本。HTTP trace 中间件记录方法、路由模板、状态和耗时，日志适配器追加 trace/task/stage；日志写入宿主运行日志，macOS 服务入口的日志目录见 `.runtime/logs/`。
 
 ## 日志级别
 

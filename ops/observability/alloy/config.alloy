@@ -1,0 +1,93 @@
+// This is an allow-list projection, NOT a raw-log shipper. No original line,
+// free-form message, URL, SQL, exception text, arguments or return value is sent.
+logging {
+  level  = "warn"
+  format = "json"
+}
+
+loki.source.file "application" {
+  targets = [
+    {__path__ = "/var/log/math-agent/api.log", app = "math-agent", service = "api"},
+    {__path__ = "/var/log/math-agent/worker.log", app = "math-agent", service = "worker"},
+    {__path__ = "/var/log/math-agent/beat.log", app = "math-agent", service = "beat"},
+    {__path__ = "/var/log/math-agent/web.log", app = "math-agent", service = "web"},
+  ]
+  file_match { enabled = true }
+  tail_from_end            = true
+  on_positions_file_error  = "restart_from_end"
+  forward_to               = [loki.process.safe_events.receiver]
+}
+
+loki.process "safe_events" {
+  forward_to = [loki.write.local.receiver]
+
+  // Bound work before parsing. Multiline traceback continuations never match.
+  stage.drop {
+    longer_than         = "4KB"
+    drop_counter_reason = "oversize"
+  }
+
+  // Parse only recognised Python/Celery envelopes and bounded identifiers.
+  // A trace suffix alone is deliberately insufficient for admission.
+  stage.regex {
+    expression = `^(?:(?P<python_level>INFO|ERROR):(?:app\.utils\.tracing_middleware|app\.tasks\.import_pipeline\.dispatcher|app\.tasks\.celery_app|celery\.worker\.strategy|celery\.app\.trace):|\[[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2},[0-9]{3}: (?P<celery_level>INFO|ERROR)/(?:MainProcess|ForkPoolWorker-[0-9]{1,5})\] )(?P<message>[^\r\n]+) \[trace=(?P<trace>(?:[0-9a-f]{32}|-)) task=(?P<task>(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|-)) stage=(?P<stage>(?:-|preparing_pdf|mineru|splitting|embedding|deduplicating|routing|locating_questions|cropping_questions|awaiting_region_review|extracting_questions|celery\.publish|app\.tasks\.(?:dispatch_import_job|reconcile_import_jobs|discover_zjw_batch|reconcile_discovery_batches|regenerate_question|reconcile_question_regenerations|maintain_model_metrics|execute_metadata_run|reconcile_metadata_runs|reconcile_import_storage|refresh_question_embedding|refresh_candidate_embedding|reconcile_stale_embeddings|dispatch_embedding_rebuild|reconcile_embedding_rebuilds|advance_import_batch|reconcile_import_batch_executions)))\]$`
+  }
+
+  // Route values must be static templates, not merely URL-looking safe text.
+  // Deliberately narrow: newly introduced routes require a reviewed addition.
+  // Both prefix forms exist across FastAPI/mounted-router logging versions.
+  stage.regex {
+    source = "message"
+    expression = `^HTTP request completed method=(?P<http_method>GET|POST|PATCH|PUT|DELETE|HEAD|OPTIONS) path=(?P<http_route>(?:/api/v1)?(?:/health|/imports(?:/recognition-options|/file|/zjw-batches|/batches(?:/\{batch_id\}(?:/cancel-discovery|/start|/resume|/cancel-execution)?)?|/batch-items/\{item_id\}/retry|/\{job_id\}(?:/cancel|/retry|/ai-review/retry|/layout-capacity-recovery|/reprocess|/regions(?:/confirm|/reopen|/\{question_key\}/preview)?|/pages/\{page_no\}/preview|/bundles/\{question_key\}/(?:pdf|images/\{part_id\}|figures/\{figure_id\})|/question-source-bundles/\{question_key\}/figures/\{figure_id\}|/recognition-evaluation(?:/\{question_key\}/(?:assets/\{asset_key\}|evaluation))?|/execution-config|/reprocess-config)?)?|/import-jobs/\{job_id\}/result|/questions(?:/\{question_id\}(?:/papers|/embedding/refresh|/duplicate-candidates|/similar|/audit-events|/metadata|/metadata-runs/\{run_id\}(?:/cancel)?|/metadata-decisions|/figures/\{artifact_id\})?)?|/papers(?:/batch-delete|/\{paper_id\}(?:/standard-pdf|/questions|/processing-history|/audit-events|/historical-results)?)?|/reviews(?:/batch|/papers(?:/\{paper_id\}/(?:candidates|approve))?)?|/question-candidates/\{candidate_id\}(?:/rejection|/regenerate|/reparse-preview|/reparse|/review-context|/approve|/link-duplicate|/reject|/source-comparison|/recognition-review|/figures)?|/settings/(?:model-providers|review-policy|model-usage/(?:summary|tasks)|process-policies))|/<unmatched>|/api/(?:docs|openapi\.json)) status=(?P<http_status>[1-5][0-9]{2}) duration_ms=(?P<http_duration>(?:0|[1-9][0-9]{0,8})\.[0-9]{2})$`
+  }
+  stage.regex {
+    source     = "message"
+    expression = `^(?P<http_failed>HTTP request failed)$`
+  }
+  stage.regex {
+    source = "message"
+    expression = `^import job (?P<job>[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}) stage (?P<import_stage>preparing_pdf|mineru|splitting|embedding|deduplicating|routing|locating_questions|cropping_questions|awaiting_region_review|extracting_questions) (?:(?P<import_started>started)|(?P<import_finished>finished); continue=(?P<continue>True|False)|(?P<import_failed>failed) \((?P<error_type>[A-Za-z_][A-Za-z0-9_]{0,79})\))$`
+  }
+  stage.regex {
+    source = "message"
+    expression = `^Task (?P<task_name>app\.tasks\.(?:dispatch_import_job|reconcile_import_jobs|discover_zjw_batch|reconcile_discovery_batches|regenerate_question|reconcile_question_regenerations|maintain_model_metrics|execute_metadata_run|reconcile_metadata_runs|reconcile_import_storage|refresh_question_embedding|refresh_candidate_embedding|reconcile_stale_embeddings|dispatch_embedding_rebuild|reconcile_embedding_rebuilds|advance_import_batch|reconcile_import_batch_executions))\[(?P<celery_task>[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\] (?:(?P<task_received>received)|(?P<task_succeeded>succeeded) in (?P<runtime>(?:0|[1-9][0-9]{0,8})(?:\.[0-9]{1,18})?(?:e[+-]?[0-9]{1,3})?)s: <omitted>|(?P<task_raised>raised (?:expected|unexpected)): <omitted>)$`
+  }
+  // Native Celery received is logged before entering trace_context. The local
+  // started/finished events close that trace boundary without collecting args.
+  stage.regex {
+    source = "message"
+    expression = `^Celery (?:task (?:(?P<task_started>started)|(?P<task_finished>finished) state=(?P<task_state>SUCCESS|FAILURE|RETRY|REVOKED|IGNORED|REJECTED|PENDING|STARTED)|(?P<task_publishing>publishing)|(?P<task_publish_failed>publish failed))|(?P<task_eager_raised>eager task raised))$`
+  }
+
+  stage.template {
+    source = "level"
+    template = `{{ if .python_level }}{{ ToLower .python_level }}{{ else if .celery_level }}{{ ToLower .celery_level }}{{ else }}invalid{{ end }}`
+  }
+  // A single final projection always executes, replacing the raw entry. All
+  // interpolated values above are anchored enum/UUID/hex/numeric captures.
+  // No template uses .Entry or .message. Unknown events stay a DROP sentinel.
+  // Keep the sentinel even if a later template unexpectedly fails: output must
+  // never fall back to an unprojected input when a transformation errors.
+  stage.template {
+    source   = "safe_json"
+    template = "__DROP__"
+  }
+  stage.template {
+    source = "safe_json"
+    template = `{{ if .http_method }}{"event":"http_completed","level":"{{ .level }}","trace":"{{ .trace }}","task":"{{ .task }}","stage":"{{ .stage }}","method":"{{ .http_method }}","route":"{{ .http_route }}","status":{{ .http_status }},"duration_ms":{{ .http_duration }}}{{ else if .http_failed }}{"event":"http_failed","level":"error","trace":"{{ .trace }}","task":"{{ .task }}","stage":"{{ .stage }}"}{{ else if and .job (eq .import_stage .stage) }}{"event":"import_stage_{{ if .import_started }}started{{ else if .import_finished }}finished{{ else }}failed{{ end }}","level":"{{ .level }}","trace":"{{ .trace }}","task":"{{ .task }}","job":"{{ .job }}","stage":"{{ .import_stage }}"{{ if .error_type }},"error_type":"{{ .error_type }}"{{ end }}{{ if .import_finished }},"continue":{{ if eq .continue "True" }}true{{ else }}false{{ end }}{{ end }}}{{ else if .celery_task }}{"event":"celery_task_{{ if .task_received }}received{{ else if .task_succeeded }}succeeded{{ else }}raised{{ end }}","level":"{{ .level }}","trace":"{{ .trace }}","task":"{{ .celery_task }}","stage":"{{ .stage }}","task_name":"{{ .task_name }}"{{ if .runtime }},"duration_seconds":{{ .runtime }}{{ end }}}{{ else if and (ne .task "-") (or .task_started .task_finished .task_publishing .task_publish_failed .task_eager_raised) }}{"event":"celery_task_{{ if .task_started }}started{{ else if .task_finished }}finished{{ else if .task_publishing }}publishing{{ else if .task_publish_failed }}publish_failed{{ else }}eager_raised{{ end }}","level":"{{ .level }}","trace":"{{ .trace }}","task":"{{ .task }}","stage":"{{ .stage }}"{{ if .task_state }},"state":"{{ .task_state }}"{{ end }}}{{ else }}__DROP__{{ end }}`
+  }
+  stage.drop {
+    source              = "safe_json"
+    expression          = `^__DROP__$`
+    drop_counter_reason = "not_allowlisted"
+  }
+  stage.output { source = "safe_json" }
+  // Derive level from the projected JSON, including forced http_failed=error.
+  stage.json { expressions = {level = "level"} }
+  stage.labels { values = {level = ""} }
+  stage.label_keep { values = ["app", "service", "level"] }
+}
+
+loki.write "local" {
+  endpoint { url = "http://loki:3100/loki/api/v1/push" }
+}

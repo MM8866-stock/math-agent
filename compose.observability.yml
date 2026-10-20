@@ -1,0 +1,120 @@
+# Independent, opt-in stack: never merge this file with the business Compose file.
+name: math-agent-observability
+
+x-restricted: &restricted
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  networks: [observability]
+  logging:
+    driver: json-file
+    options:
+      max-size: 10m
+      max-file: "3"
+
+services:
+  loki:
+    <<: *restricted
+    image: grafana/loki:3.7.8
+    command: [-config.file=/etc/loki/config.yml, -target=all]
+    volumes:
+      - type: bind
+        source: ./ops/observability/loki/config.yml
+        target: /etc/loki/config.yml
+        read_only: true
+        bind: {create_host_path: false}
+      - loki-data:/loki
+    tmpfs: [/tmp]
+
+  alloy:
+    <<: *restricted
+    image: grafana/alloy:v1.21.0
+    command:
+      - run
+      - --disable-reporting
+      - --storage.path=/alloy-data
+      - --server.http.listen-addr=0.0.0.0:12345
+      - --server.http.enable-pprof=false
+      - --server.http.disable-support-bundle
+      - /etc/alloy/config.alloy
+    depends_on: [loki]
+    volumes:
+      - type: bind
+        source: ./ops/observability/alloy/config.alloy
+        target: /etc/alloy/config.alloy
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./.runtime/logs
+        target: /var/log/math-agent
+        read_only: true
+        bind: {create_host_path: false}
+      - alloy-positions:/alloy-data
+    tmpfs: [/tmp]
+    stop_grace_period: 30s
+
+  grafana:
+    <<: *restricted
+    image: grafana/grafana:13.2.4
+    # Docker Desktop presents 0600 file secrets as root-owned. Run as restricted
+    # root, with no capabilities and a read-only rootfs, rather than weaken the
+    # host secret permissions. Only the data volume and tmpfs remain writable.
+    user: "0:0"
+    # Docker 29 needs a non-internal bridge for host port publication. Only
+    # Grafana joins this access network; Loki/Alloy stay internal-only.
+    networks: [observability, grafana-access]
+    ports: ["127.0.0.1:3001:3000"]
+    environment:
+      GF_SERVER_ROOT_URL: http://127.0.0.1:3001
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/grafana_admin_password
+      GF_SECURITY_COOKIE_SAMESITE: strict
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_USERS_ALLOW_ORG_CREATE: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_AUTH_DISABLE_LOGIN_FORM: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_ANALYTICS_FEEDBACK_LINKS_ENABLED: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      GF_LOG_MODE: console
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/dashboards/math-agent-logs.json
+    secrets: [grafana_admin_password]
+    depends_on: [loki]
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - type: bind
+        source: ./ops/observability/grafana/provisioning
+        target: /etc/grafana/provisioning
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./ops/observability/grafana/dashboards
+        target: /etc/grafana/dashboards
+        read_only: true
+        bind: {create_host_path: false}
+    tmpfs: [/tmp]
+    healthcheck:
+      test: [CMD, curl, --fail, --silent, http://127.0.0.1:3000/api/health]
+      interval: 5s
+      timeout: 3s
+      retries: 24
+      start_period: 15s
+
+secrets:
+  grafana_admin_password:
+    file: ./.runtime/observability/grafana-admin-password
+
+networks:
+  observability:
+    internal: true
+  grafana-access:
+    driver: bridge
+
+volumes:
+  loki-data:
+  alloy-positions:
+  grafana-data:
