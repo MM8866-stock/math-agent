@@ -18,7 +18,7 @@ const filters: { value: PaperCandidateFilter; label: string }[] = [
 ]
 
 export function PaperReviewDetail({ paperId }: { paperId: string }) {
-  const [filter, setFilter] = useState<PaperCandidateFilter>('all')
+  const [filter, setFilter] = useState<PaperCandidateFilter>('pending')
   const [page, setPage] = useState(1)
   const [revision, setRevision] = useState(0)
   const [data, setData] = useState<{ items: PaperCandidateDto[]; total: number; page_size: number }>({ items: [], total: 0, page_size: 20 })
