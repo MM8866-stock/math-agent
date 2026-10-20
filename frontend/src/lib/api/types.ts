@@ -508,8 +508,70 @@ export interface AiReviewTranscriptionV4ResultDto {
   applied_corrections: AiReviewAppliedCorrectionDto[]
 }
 
+export type AiReviewV5FieldName = AiReviewV4FieldName
+export type AiReviewV5UnresolvedFieldName = AiReviewV5FieldName | 'source_completeness' | 'transcription' | 'figure_correspondence'
+export type AiReviewV5UnresolvedCode = 'source_incomplete' | 'source_unreadable' | 'ambiguous' | 'asset_unavailable'
+export type AiReviewV5OptionLabel = 'A' | 'B' | 'C' | 'D' | 'E' | 'F' | 'G' | 'H'
+
+/** v5 公开配图映射不包含资产路径、产物标识或源材料；修前归属可为空。 */
+export interface AiReviewV5FigureBindingDto {
+  figure_id: string
+  role: 'stem' | 'solution' | null
+  option_label: AiReviewV5OptionLabel | null
+}
+
+/** 修后归属必须明确；解析配图不能关联选项。 */
+export type AiReviewV5FigureCorrectionBindingDto = { figure_id: string } & (
+  | { role: 'stem'; option_label: AiReviewV5OptionLabel | null }
+  | { role: 'solution'; option_label: null }
+)
+
+/** 模型仅提出完整原文替换；不以 certainty 或提案本身推断已保存。 */
+export type AiReviewV5CorrectionDto = Omit<AiReviewV4CorrectionDto, 'field' | 'value'> & (
+  | { field: Exclude<AiReviewV5FieldName, 'figures'>; value: AiReviewV4CorrectionDto['value'] }
+  | { field: 'figures'; value: AiReviewV5FigureCorrectionBindingDto[] }
+)
+
+export interface AiReviewV5UnresolvedDto {
+  field: AiReviewV5UnresolvedFieldName
+  code: AiReviewV5UnresolvedCode
+  message: string
+  evidence: AiReviewEvidenceDto
+}
+
+/** 只有服务器生成的实际保存审计可显示为修复；figures 前后仅含安全映射。 */
+export type AiReviewV5AppliedCorrectionDto = AiReviewAppliedCorrectionDto | (
+  Omit<AiReviewAppliedCorrectionDto, 'field' | 'before' | 'after'> & {
+    field: 'figures'
+    before: AiReviewV5FigureBindingDto[]
+    after: AiReviewV5FigureCorrectionBindingDto[]
+  }
+)
+
+export interface AiReviewV5RepairOutcomeDto {
+  field: AiReviewV5UnresolvedFieldName
+  status: 'applied' | 'unresolved' | 'blocked'
+  /** 服务端原因码（包括材料/结构门禁），展示时以 message 为准。 */
+  code: string
+  message: string
+}
+
+/** v5 的 content_checks/field_checks 已是服务端修后结论，不再套用历史 v4 前端投影。 */
+export interface AiReviewTranscriptionV5ResultDto {
+  schema_version: 'question-ai-review-transcription-v5'
+  content_checks: AiReviewTranscriptionResultDto['content_checks']
+  source_content: AiReviewTranscriptionV4ResultDto['source_content']
+  field_checks: Record<AiReviewV5FieldName, AiReviewFieldState>
+  corrections: AiReviewV5CorrectionDto[]
+  unresolved: AiReviewV5UnresolvedDto[]
+  source_conflicts: AiReviewSourceConflictDto[]
+  issues: AiReviewIssueDto[]
+  applied_corrections: AiReviewV5AppliedCorrectionDto[]
+  repair_outcomes: AiReviewV5RepairOutcomeDto[]
+}
+
 /** 新旧审核结果按实际记录解释，不把历史数学审核或建议重标为已修正。 */
-export type AiReviewResultDto = AiReviewCompactResultDto | AiReviewTranscriptionResultDto | AiReviewTranscriptionV4ResultDto
+export type AiReviewResultDto = AiReviewCompactResultDto | AiReviewTranscriptionResultDto | AiReviewTranscriptionV4ResultDto | AiReviewTranscriptionV5ResultDto
 
 /** 只读 AI 审核摘要，不包含原始模型响应、提示词或凭证。 */
 export interface AiReviewDto {
@@ -523,7 +585,7 @@ export interface AiReviewDto {
   candidate_version?: number
   result_version?: number
   issues?: { code?: string; message?: string }[]
-  /** v4 已修正结果、v3 建议及历史 compact v2；缺省时仍读取 checks/issues。 */
+  /** v5 服务端修后结论、v4 已修正结果、v3 建议及历史 compact v2；缺省时仍读取 checks/issues。 */
   result?: AiReviewResultDto | null
   model?: {
     binding_id?: string | number
