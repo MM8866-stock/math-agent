@@ -21,6 +21,7 @@ from app.services.imports.ai_review_transcription_v4 import (
 TRANSCRIPTION_V5_SCHEMA = "question-ai-review-transcription-v5"
 TRANSCRIPTION_V5_CHECK_NAMES = TRANSCRIPTION_V4_CHECK_NAMES
 _FIELDS = frozenset(FieldChecks.model_fields)
+_CONTENT_FIELDS = frozenset(ContentChecks.model_fields)
 _PROBLEMS = frozenset({"missing", "misplaced", "incorrect"})
 _MATERIAL_BLOCKERS = frozenset({"source_crop_incomplete", "source_content_unavailable", "figure_asset_missing",
                                 "missing_local_image_artifact"})
@@ -42,6 +43,17 @@ class Unresolved(_Strict):
         return value
 
 
+class V5Issue(CompactIssue):
+    resolved_by: list[FieldName] = Field(default_factory=list, max_length=7)
+
+    @field_validator("resolved_by")
+    @classmethod
+    def unique_resolved_fields(cls, value: list[FieldName]) -> list[FieldName]:
+        if len(value) != len(set(value)):
+            raise ValueError("resolved_by fields must be unique")
+        return value
+
+
 class TranscriptionV5Result(_Strict):
     schema_version: Literal["question-ai-review-transcription-v5"]
     content_checks: ContentChecks
@@ -50,7 +62,7 @@ class TranscriptionV5Result(_Strict):
     corrections: list[Correction] = Field(max_length=20)
     unresolved: list[Unresolved] = Field(max_length=20)
     source_conflicts: list[SourceConflict] = Field(max_length=10)
-    issues: list[CompactIssue] = Field(max_length=20)
+    issues: list[V5Issue] = Field(max_length=20)
 
 
 class TranscriptionV5Response(TranscriptionV5Result):
@@ -98,8 +110,8 @@ def _validate(response: TranscriptionV5Response, request: dict) -> None:
         state = (getattr(response.field_checks, item.field) if item.field in _FIELDS
                  else getattr(response.content_checks, item.field))
         if state in _PROBLEMS | {"incomplete", "needs_correction", "mismatched"}:
-            explained.issues.append(CompactIssue(code=item.code, field=item.field, certainty="confirmed",
-                                                  message=item.message, evidence=item.evidence))
+            explained.issues.append(V5Issue(code=item.code, field=item.field, certainty="confirmed",
+                                            message=item.message, evidence=item.evidence))
     _validate_semantics(explained, request)
     unresolved = {item.field for item in response.unresolved}
     if len(unresolved) != len(response.unresolved):
@@ -118,11 +130,20 @@ def _validate(response: TranscriptionV5Response, request: dict) -> None:
             _invalid()
     for issue in response.issues:
         field = _target(issue.field)
-        if field in _FIELDS:
-            if issue.certainty == "confirmed" and field not in confirmed | unresolved:
+        linked = set(issue.resolved_by)
+        if linked:
+            if issue.certainty != "confirmed" or not linked.issubset(confirmed) or field in unresolved:
                 _invalid()
+            if field in _FIELDS and linked != {field}:
+                _invalid()  # 字段级问题不能用其他字段的修正冒充已解决。
+        if field in _FIELDS | _CONTENT_FIELDS:
             if issue.certainty == "uncertain" and field not in unresolved:
                 _invalid()
+            if issue.certainty == "confirmed":
+                if field in _CONTENT_FIELDS and not linked and field not in unresolved:
+                    _invalid()  # 内容级问题必须由模型明确关联完整修复，或说明同域不可修原因。
+                if field in _FIELDS and field not in confirmed | unresolved:
+                    _invalid()
     for item in response.corrections:
         if item.certainty == "uncertain" and (item.field not in unresolved or not any(
                 _target(issue.field) == item.field and issue.certainty == "uncertain" for issue in response.issues)):
@@ -138,6 +159,15 @@ def _validate(response: TranscriptionV5Response, request: dict) -> None:
                 continue  # 明确 blocked，而不是静默丢弃或猜资产。
             if _same_value("figures", request["candidate"].get("figures") or [], value):
                 _invalid()
+
+
+def _issue_resolved(issue: V5Issue, corrections: dict) -> bool:
+    field = _target(issue.field)
+    if issue.certainty != "confirmed" or field not in _FIELDS | _CONTENT_FIELDS:
+        return False  # 未知问题域不凭链接或其他字段修正顺带清除。
+    if issue.resolved_by:
+        return set(issue.resolved_by).issubset(corrections)
+    return field in _FIELDS and field in corrections  # 旧字段级 issue 仍由同字段实际修正解释。
 
 
 def _select_corrections(response: TranscriptionV5Response, request: dict, blockers: list[str]) -> tuple[dict, list[dict]]:
@@ -277,8 +307,7 @@ def evaluate_transcription_v5_response(response: TranscriptionV5Response, reques
             raise ReviewFailure("ai_review_image_coverage", "AI 审核引用了无效或重复的来源图片")
     _validate(response, request)
     corrections, outcomes = _select_corrections(response, request, blockers)
-    remaining = [item.model_dump() for item in response.issues if not (
-        item.certainty == "confirmed" and _target(item.field) in corrections)]
+    remaining = [item.model_dump() for item in response.issues if not _issue_resolved(item, corrections)]
     content, fields, checks = _project(response, corrections, remaining)
     dumped = response.model_dump()
     result = {name: deepcopy(dumped[name]) for name in TranscriptionV5Result.model_fields}
@@ -360,10 +389,11 @@ SYSTEM_PROMPT = r"""仅审核候选与全部送审图片的图文一致性，并
 notes_text仅存原文备注/标注，不是审核意见；可把混在解析中的原文备注分离，给两个完整字段替换且不丢正文。答案解析备注以所有真图为准，不被图片role或bundle提示限制。
 answer/solution/notes独立判断present/absent/uncertain。present但字段空须missing；absent但字段非空须incorrect/misplaced/uncertain。absent且字段空可not_applicable/ok。uncertain必须相关issue和同字段unresolved，不能写入不确定值。
 闭环：missing/misplaced/incorrect字段、confirmed字段issue，必须给同字段confirmed correction或同字段unresolved。只报issue不提供精确修复或具体不可修原因，是无效响应。确定修复不要同时unresolved；不确定correction必须issue+unresolved。unresolved只能是原文缺失、不清楚、歧义或真资产不可用，message说明具体缺失或疑点为何妨碍精确修复，不能泛化为请人工修改。不得为满足格式伪造原文。
+每个issue的resolved_by为七候选字段中的不重复数组（最多7项，省略等于[]），声明哪些实际提供的confirmed correction共同完整解决该修前诊断；仅confirmed issue可非空，所有列出的修正都不可缺，不能填没有correction或uncertain correction的字段。字段级issue只能关联自身字段，不能借不相关修正掩盖。source_completeness/transcription/figure_correspondence这三个内容级confirmed issue必须有非空有效resolved_by，或同域具体unresolved；uncertain issue必须同域unresolved且resolved_by=[]。同域已有unresolved的issue不得再声称resolved_by；独立疑问分别保留，不因别处修正而消失。resolved_by只是模型的修前诊断与修复关联，不是应用结果或服务器审计，是否实际安全应用由服务器裁决。
 correction为完整字段替换而非patch，field唯一、非no-op、source=original，certainty=confirmed/uncertain，reason和evidence为短图文观察。文本为原文字符串，absent可空串/null清除错误答案/解析/备注，题干不能清空。选项只能null、字符串数组、{options:字符串数组}或{options:[{label:A至H唯一,text:原文}]}，兼容key；保留真实标签，纯图选项text允许空，但须与对应配图明确关联，不得按位置生成标签。formulas只能null、原文字符串数组或{items:原文字符串数组}。
 figures只允许已有真实资产的role/option_label全量修正。candidate.figures是服务端安全映射；figure_mapping_error非空表示当前不能完整绑定，不得猜测或编造ID，应unresolved。value严格为[{figure_id:已有ID,role:stem或solution,option_label:A至H或null}]，精确覆盖当前全部引用，不增删换资产。solution必须null标签。stem+option_label表示选项配图，同一选项可有多图；不按数量、邻接、坐标、列表顺序推断。若选项与配图都错，给两字段联合完整修正，服务端按修后关联检查。证据须支持每项真正改变的归属。
 bundle状态及图片role只是元数据；source_conflicts只报告元数据冲突，不改bundle、不伪报图文错误。graphic_semantics_version=llm-graphic-bindings-v1时block_roles的graphic_field/option_label是上游明确关系，unknown须对照真图确认，块figure/table类型不等于题干归属。
-题干不能not_applicable；已有选项/公式/图不能not_applicable。uncertain字段必须issue+unresolved。异常content_checks须相关issue（transcription needs_correction也可精确correction）。不要把精确correction已解释的问题另标为泛化content issue，否则仍留人工。
+题干不能not_applicable；已有选项/公式/图不能not_applicable。uncertain字段必须issue+unresolved。异常content_checks须相关issue（transcription needs_correction也可精确correction）。issue和checks均描述修前状态；内容级issue若被精确修正完整解释，用resolved_by明确关联，例如配图归属错误由figures correction完整修复时，figure_correspondence issue写resolved_by:["figures"]；不要把同一可修问题改报为无关联的泛化疑问，也不要把独立疑问错误关联到已有修正。
 严格JSON，不含status、生成字段、applied_corrections、repair_outcomes等服务器字段或额外键。身份hash照抄，inspected_image_ids包含全部图ID无重复。以下斜线枚举任选，F/S/E展开：
 {"schema_version":"question-ai-review-transcription-v5","candidate_id":"输入","bundle_hash":"输入","input_content_hash":"输入","inspected_image_ids":["全部真图ID"],
 "content_checks":{"source_completeness":"complete/incomplete/uncertain","transcription":"consistent/needs_correction/uncertain","figure_correspondence":"matched/mismatched/not_applicable/uncertain"},
@@ -373,7 +403,8 @@ S=present/absent/uncertain；F=ok/missing/misplaced/incorrect/uncertain/not_appl
 corrections元素:{"field":"七字段之一","value":"文本/合法结构/null","source":"original","certainty":"confirmed/uncertain","reason":"短因","evidence":E}
 unresolved元素:{"field":"七字段或source_completeness/transcription/figure_correspondence","code":"source_incomplete/source_unreadable/ambiguous/asset_unavailable","message":"具体无法精确修复原因","evidence":E}
 source_conflicts元素:{"field":"bundle.answer_state/bundle.solution_state","declared":"selected/source_absent/not_selected/unknown","observed":"S","evidence":E}
-issues元素:{"code":"小写下划线码","field":"字段/检查名","certainty":"confirmed/uncertain","message":"图文问题","evidence":E}
+issues元素:{"code":"小写下划线码","field":"字段/检查名","certainty":"confirmed/uncertain","message":"图文问题","evidence":E,"resolved_by":[]}
+内容级关联示例:{"code":"figure_label_mismatch","field":"figure_correspondence","certainty":"confirmed","message":"候选的选项配图标签与原图不符","evidence":E,"resolved_by":["figures"]}，必须同时给完整confirmed figures correction；若还需options_json correction共同解决，应把它也列入resolved_by。若同域另有独立无法辨认的疑问，须保留该域具体unresolved与相关issues，且该域全部issues的resolved_by=[]；仍可提供能够确定的字段修正，但不能声称整个问题域已经修复。
 E={"image_ids":["真图ID，非空无重复"],"observation":"非空短观察"}。只写图文证据，不写数学论证。
 序列化自检：LaTeX闭合，严格JSON转义，反斜杠双写，禁止重复键/NaN/尾逗号/围栏/漏字段，不依赖宽松解析或修复JSON。
 """
