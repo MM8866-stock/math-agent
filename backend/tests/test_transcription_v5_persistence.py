@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from datetime import timedelta
 
 import pytest
 from sqlalchemy import select
@@ -50,6 +51,9 @@ def setup_text(session, tmp_path, monkeypatch):
 
 def setup_figure(session, tmp_path, monkeypatch):
     job = _seed(session, tmp_path, monkeypatch, gateway=V5FigureGateway(), layout_config=mineru_layout_config())
+    # seed_region_job 的旧任务与新任务可能同一时间戳；明确先后，避免随机 UUID 判为被新结果取代。
+    for previous in session.scalars(select(ImportJob).where(ImportJob.paper_id == job.paper_id, ImportJob.id != job.id)):
+        previous.created_at = job.created_at - timedelta(seconds=1)
     from tests.test_rule_assembly_review import _rule_inputs
     _seed_review_binding(session, job)
     job.stage_inputs = _rule_inputs(job)
@@ -130,8 +134,9 @@ def test_figure_role_repair_keeps_identity_through_save_replay_and_publication(s
                 result["corrections"] = [correction(req, "figures", [{
                     "figure_id": asset["figure_id"], "role": "solution", "option_label": None
                 } for asset in req["bundle"]["figure_assets"]])]
-                result["issues"] = [{"code": "figure_misplaced", "field": "figures", "certainty": "confirmed",
-                                      "message": "原图中的图属于解析，不是题干", "evidence": correction(req, "figures", []) ["evidence"]}]
+                result["issues"] = [{"code": "figure_misplaced", "field": "figure_correspondence", "certainty": "confirmed",
+                                      "message": "原图中的图属于解析，不是题干", "resolved_by": ["figures"],
+                                      "evidence": correction(req, "figures", []) ["evidence"]}]
             return result
         run_ai_review(session, job.id, reviewer=reviewer)
         session.expire_all()
@@ -140,7 +145,11 @@ def test_figure_role_repair_keeps_identity_through_save_replay_and_publication(s
                               for figure in old_figures]
         assert not row.hard_gate_failed and "figure_binding_unresolved" not in row.split_evidence["problems"]
         assert not approval_blockers(row) and current_ai_review_passed(row, job)
-        public = serialize_ai_review(row.split_evidence["ai_review"])
+        record = row.split_evidence["ai_review"]
+        assert record["_validated_response"]["issues"][0]["resolved_by"] == ["figures"]
+        assert record["result"]["issues"] == []
+        assert record["result"]["content_checks"]["figure_correspondence"] == "matched"
+        public = serialize_ai_review(record)
         audit = public["result"]["applied_corrections"][0]
         assert audit["field"] == "figures" and audit["after"][0]["role"] == "solution"
         assert "artifact_id" not in str(audit) and "path" not in str(audit)

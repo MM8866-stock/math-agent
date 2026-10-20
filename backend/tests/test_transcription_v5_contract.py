@@ -264,6 +264,98 @@ def test_generation_and_wrong_schema_are_not_a_repair():
         evaluate(_v4(req), req)
 
 
+def test_explicit_content_issue_link_is_cleared_only_after_actual_repair():
+    req = figure_request()
+    data = figure_response(req)
+    data["issues"] = [issue("figure_correspondence", resolved_by=["figures"])]
+    decision = evaluate(data, req, blockers=["figure_binding_unresolved"])
+    assert decision.status == "passed", decision.issues
+    assert decision.result["issues"] == []
+    assert decision.result["content_checks"]["figure_correspondence"] == "matched"
+    assert decision.checks["figure_correspondence"]["status"] == "passed"
+    assert decision.response["issues"][0]["resolved_by"] == ["figures"]
+
+
+def test_explicit_content_issue_link_survives_when_the_correction_is_blocked():
+    req = figure_request()
+    req["bundle"]["figure_assets"][0]["artifact_id"] = "different-asset"
+    data = figure_response(req)
+    data["issues"] = [issue("figure_correspondence", resolved_by=["figures"])]
+    decision = evaluate(data, req)
+    assert decision.status == "needs_review" and "figures" not in decision.corrections
+    assert decision.result["issues"][0]["field"] == "figure_correspondence"
+    assert decision.checks["figure_correspondence"]["status"] != "passed"
+
+
+@pytest.mark.parametrize("variant", ["missing_link", "missing_correction", "duplicate", "uncertain_link", "wrong_direct_field"])
+def test_invalid_or_unrelated_issue_link_cannot_hide_an_error(variant):
+    req = figure_request()
+    data = figure_response(req)
+    data["issues"] = [issue("figure_correspondence", resolved_by=["figures"])]
+    if variant == "missing_link":
+        data["issues"][0].pop("resolved_by")
+    elif variant == "missing_correction":
+        data["issues"][0]["resolved_by"] = ["options_json"]
+    elif variant == "duplicate":
+        data["issues"][0]["resolved_by"] = ["figures", "figures"]
+    elif variant == "uncertain_link":
+        data["issues"][0]["certainty"] = "uncertain"
+        data["unresolved"] = [unresolved("figure_correspondence", "ambiguous")]
+    else:
+        data["issues"][0]["field"] = "solution_text"
+    with pytest.raises(ReviewFailure):
+        evaluate(data, req)
+
+
+def test_successful_linked_repair_does_not_clear_an_independent_uncertainty():
+    req = figure_request()
+    data = figure_response(req)
+    data["field_checks"]["answer_text"] = "uncertain"
+    data["source_content"]["answer"] = "uncertain"
+    data["issues"] = [issue("figure_correspondence", resolved_by=["figures"]),
+                      issue("answer_text", certainty="uncertain")]
+    data["unresolved"] = [unresolved("answer_text", "ambiguous")]
+    decision = evaluate(data, req)
+    assert decision.status == "needs_review" and "figures" in decision.corrections
+    assert [entry["field"] for entry in decision.result["issues"]] == ["answer_text"]
+    assert decision.result["content_checks"]["figure_correspondence"] == "matched"
+    assert any(row["status"] == "unresolved" for row in decision.result["repair_outcomes"])
+
+
+@pytest.mark.parametrize("blocked_asset", [False, True])
+def test_multi_field_link_requires_every_actual_repair(blocked_asset):
+    req = figure_request()
+    if blocked_asset:
+        req["bundle"]["figure_assets"][0]["artifact_id"] = "different-asset"
+    data = figure_response(req)
+    data["field_checks"]["stem_text"] = "incorrect"
+    data["content_checks"]["transcription"] = "needs_correction"
+    data["corrections"].append(correction("stem_text", "补回原文的题干。"))
+    data["issues"] = [issue("figures"), issue("transcription", resolved_by=["stem_text", "figures"])]
+    decision = evaluate(data, req)
+    assert "stem_text" in decision.corrections
+    assert bool(decision.result["issues"]) == blocked_asset
+    assert decision.status == ("needs_review" if blocked_asset else "passed")
+
+
+def test_unknown_issue_domain_is_not_erased_by_a_valid_link():
+    req = figure_request()
+    data = figure_response(req)
+    data["issues"] = [issue("figures"), issue("unrecognized_check", resolved_by=["figures"])]
+    decision = evaluate(data, req)
+    assert "figures" in decision.corrections and decision.status == "needs_review"
+    assert decision.result["issues"][0]["field"] == "unrecognized_check"
+
+
+@pytest.mark.parametrize("field,value", [("answer", "A"), ("solution", "原图解析正文"), ("notes", "【标注】原文")])
+def test_source_presence_enums_never_accept_actual_content(field, value):
+    req = request()
+    data = response(req)
+    data["source_content"][field] = value
+    with pytest.raises(ReviewFailure):
+        evaluate(data, req)
+
+
 def test_v4_issue_only_saved_semantics_remain_compatible():
     req = _v4_request()
     data = _v4(req)
