@@ -203,7 +203,7 @@ export function QuestionLibrary() {
         className="card-elevated grid min-w-0 gap-3 rounded-xl border border-slate-200/80 bg-white p-4 sm:grid-cols-2 xl:grid-cols-[minmax(0,1fr)_160px_160px_auto]"
       >
         <label className="grid min-w-0 gap-1.5 text-xs font-medium text-slate-600">
-          题干或题目编号
+          题干关键词
           <div className="relative min-w-0">
             <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-slate-400" />
             <input
@@ -211,7 +211,7 @@ export function QuestionLibrary() {
               disabled={busy}
               onChange={(event) => setFilters({ ...filters, q: event.target.value })}
               className="w-full rounded-lg border border-slate-300 bg-slate-50/50 py-2 pl-9 pr-3 text-sm text-slate-900 outline-none transition-colors placeholder:text-slate-400 focus:border-indigo-500 focus:bg-white focus:ring-2 focus:ring-indigo-500/20"
-              placeholder="输入题干关键词或编号"
+              placeholder="输入题干关键词"
             />
           </div>
         </label>

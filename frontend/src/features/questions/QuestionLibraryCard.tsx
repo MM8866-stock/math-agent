@@ -84,7 +84,6 @@ export function QuestionLibraryCard({ question, selecting, selected, disabled, o
             <span className="mt-1 inline-block text-xs font-normal text-indigo-700">查看详情</span>
           </Link>
         )}
-        <p className="mt-1 text-xs leading-5 text-slate-500">{view.numberLabel}</p>
       </div>
       <div className="flex flex-wrap content-start items-start gap-1.5 xl:flex-col">
         <span className="rounded-md bg-indigo-50 px-2 py-0.5 text-xs font-medium text-indigo-700">{view.typeLabel}</span>
