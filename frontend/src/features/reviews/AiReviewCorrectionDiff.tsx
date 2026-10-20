@@ -1,4 +1,25 @@
-/** 只读修复审计展示：结构值转为可读条目，文本以纯文本差异呈现，不解释审核结论。 */
+/** 只读修复审计展示：沿用题目公式渲染，完整公式作为差异单元，不解释审核结论。 */
+
+import { QuestionContent } from '@/components/QuestionContent'
+
+/** 公式清单存的是裸 LaTeX，正文则保留其已有分隔符。 */
+function formulaText(value: string): string {
+  return /\$|\\[[(]/.test(value) ? value : `$${value}$`
+}
+
+/** 与 QuestionContent 的四种数学分隔符一致，不能在差异或摘要中截断公式。 */
+function textUnits(value: string): string[] {
+  const pattern = /(\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)|\$[^$\n]+?\$)/g
+  const units: string[] = []
+  let cursor = 0
+  for (const match of value.matchAll(pattern)) {
+    const index = match.index ?? 0
+    units.push(...Array.from(value.slice(cursor, index)), match[0])
+    cursor = index + match[0].length
+  }
+  units.push(...Array.from(value.slice(cursor)))
+  return units
+}
 
 function record(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -34,7 +55,7 @@ export function readableCorrectionValue(field: string, value: unknown): string {
     const formulas = items(value, 'items')
     if (!formulas) return '（旧公式格式，无法逐项展示）'
     if (!formulas.length) return '（清空）'
-    return formulas.map((formula, index) => `公式${index + 1}：${typeof formula === 'string' ? formula : '（未提供可读公式）'}`).join('\n')
+    return formulas.map((formula, index) => `公式${index + 1}：${typeof formula === 'string' ? formulaText(formula) : '（未提供可读公式）'}`).join('\n')
   }
   return typeof value === 'string' ? value : '（未提供可读文本）'
 }
@@ -43,8 +64,8 @@ type DiffPart = { kind: 'same' | 'removed' | 'added'; value: string }
 
 /** 先剥离相同首尾；局部字符 LCS 有固定空间上限，长段替换退回首尾差异，不阻塞页面。 */
 function textDiff(before: string, after: string): DiffPart[] {
-  const left = Array.from(before)
-  const right = Array.from(after)
+  const left = textUnits(before)
+  const right = textUnits(after)
   let start = 0
   while (start < left.length && start < right.length && left[start] === right[start]) start++
   let end = 0
@@ -89,7 +110,7 @@ function textDiff(before: string, after: string): DiffPart[] {
 function excerpt(parts: DiffPart[], index: number, compact: boolean): string {
   const part = parts[index]
   if (!compact) return part.value
-  const chars = Array.from(part.value)
+  const chars = textUnits(part.value)
   if (part.kind !== 'same') return chars.length > 160 ? `${chars.slice(0, 80).join('')}…${chars.slice(-80).join('')}` : part.value
   if (chars.length <= 64) return part.value
   if (index === 0) return `…${chars.slice(-32).join('')}`
@@ -98,13 +119,13 @@ function excerpt(parts: DiffPart[], index: number, compact: boolean): string {
 }
 
 function DiffSide({ parts, side, compact }: { parts: DiffPart[]; side: 'before' | 'after'; compact: boolean }) {
-  return <pre className="whitespace-pre-wrap break-words font-sans text-xs leading-6">{parts.map((part, index) => {
+  return <div data-diff-side={side} className="whitespace-pre-wrap break-words font-sans text-xs leading-6 [&_.katex-display]:max-w-full [&_.katex-display]:overflow-x-auto">{parts.map((part, index) => {
     if ((side === 'before' && part.kind === 'added') || (side === 'after' && part.kind === 'removed')) return null
-    const value = excerpt(parts, index, compact)
-    if (part.kind === 'removed') return <del key={index} className="rounded bg-rose-100 text-rose-950 decoration-rose-700">{value}</del>
-    if (part.kind === 'added') return <ins key={index} className="rounded bg-emerald-100 text-emerald-950 decoration-emerald-700">{value}</ins>
-    return <span key={index}>{value}</span>
-  })}</pre>
+    const content = <QuestionContent text={excerpt(parts, index, compact)} className="inline" />
+    if (part.kind === 'removed') return <div key={index} className="inline rounded bg-rose-100 text-rose-950"><del className="decoration-rose-700">{content}</del></div>
+    if (part.kind === 'added') return <div key={index} className="inline rounded bg-emerald-100 text-emerald-950"><ins className="decoration-emerald-700">{content}</ins></div>
+    return <div key={index} className="inline">{content}</div>
+  })}</div>
 }
 
 function figureRole(value: Record<string, unknown> | undefined): string {
@@ -157,8 +178,8 @@ export function AiReviewCorrectionDiff({ field, before, after, historical = fals
     </div>
     {compact ? <details className="text-xs">
       <summary className="cursor-pointer">展开完整修改前后内容</summary>
-      <p className="mt-2 font-medium">{beforeLabel}（完整）</p><pre className="whitespace-pre-wrap break-words font-sans leading-6">{previous}</pre>
-      <p className="mt-2 font-medium">{afterLabel}（完整）</p><pre className="whitespace-pre-wrap break-words font-sans leading-6">{next}</pre>
+      <p className="mt-2 font-medium">{beforeLabel}（完整）</p><QuestionContent text={previous} className="break-words leading-6 [&_.katex-display]:max-w-full [&_.katex-display]:overflow-x-auto" />
+      <p className="mt-2 font-medium">{afterLabel}（完整）</p><QuestionContent text={next} className="break-words leading-6 [&_.katex-display]:max-w-full [&_.katex-display]:overflow-x-auto" />
     </details> : null}
   </div>
 }
