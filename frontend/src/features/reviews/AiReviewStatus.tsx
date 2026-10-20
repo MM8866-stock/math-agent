@@ -1,4 +1,5 @@
 import type { AiReviewCheckName, AiReviewDto, AiReviewFieldName, AiReviewFieldState, AiReviewV4FieldName } from '@/lib/api'
+import { AiReviewCorrectionDiff } from './AiReviewCorrectionDiff'
 
 interface AiReviewStatusProps {
   review?: AiReviewDto | null
@@ -92,17 +93,19 @@ function correctionValue(value: unknown): string {
 
 const TRANSCRIPTION_SCHEMA = 'question-ai-review-transcription-v3'
 const TRANSCRIPTION_V4_SCHEMA = 'question-ai-review-transcription-v4'
+const TRANSCRIPTION_V5_SCHEMA = 'question-ai-review-transcription-v5'
 
 function isTranscription(result: Record<string, unknown> | null): boolean {
-  return result?.schema_version === TRANSCRIPTION_SCHEMA || result?.schema_version === TRANSCRIPTION_V4_SCHEMA
+  return result?.schema_version === TRANSCRIPTION_SCHEMA || result?.schema_version === TRANSCRIPTION_V4_SCHEMA || result?.schema_version === TRANSCRIPTION_V5_SCHEMA
 }
 
 /** Only actual server audit records can make a suggestion appear applied. */
 function appliedCorrections(result: Record<string, unknown> | null): Record<string, unknown>[] {
-  if (result?.schema_version !== TRANSCRIPTION_V4_SCHEMA) return []
+  const v5 = result?.schema_version === TRANSCRIPTION_V5_SCHEMA
+  if (!result || (!v5 && result.schema_version !== TRANSCRIPTION_V4_SCHEMA)) return []
   return records(result.applied_corrections).filter((item) => {
     const evidence = record(item.evidence)
-    return item.source === 'original' && item.field !== 'figures'
+    return item.source === 'original' && (v5 || item.field !== 'figures')
       && Object.prototype.hasOwnProperty.call(V4_FIELD_LABELS, text(item.field))
       && Object.prototype.hasOwnProperty.call(item, 'before') && Object.prototype.hasOwnProperty.call(item, 'after')
       && !!text(item.reason) && !!text(evidence?.observation) && !!record(item.model)
@@ -110,8 +113,9 @@ function appliedCorrections(result: Record<string, unknown> | null): Record<stri
   })
 }
 
-/** Display post-save state without rewriting the original audit result. */
+/** 历史 v4 使用原有展示投影；v5 已由服务端保存修后结论，前端不再次裁决。 */
 function postCorrectionResult(result: Record<string, unknown>): Record<string, unknown> {
+  if (result.schema_version !== TRANSCRIPTION_V4_SCHEMA) return result
   const applied = appliedCorrections(result)
   if (!applied.length) return result
   const fields = { ...record(result.field_checks) }
@@ -141,9 +145,10 @@ function structuredResult(value: unknown): Record<string, unknown> | null {
     || !['consistent', 'needs_correction', 'uncertain'].includes(text(content?.transcription))
     || !['matched', 'mismatched', 'not_applicable', 'uncertain'].includes(text(content?.figure_correspondence))) return null
 
-  if (result.schema_version === TRANSCRIPTION_V4_SCHEMA) {
+  if (result.schema_version === TRANSCRIPTION_V4_SCHEMA || result.schema_version === TRANSCRIPTION_V5_SCHEMA) {
     if (!['notes_text', 'formulas'].every((field) => Object.prototype.hasOwnProperty.call(FIELD_STATES, text(fields?.[field])))
       || !['present', 'absent', 'uncertain'].includes(text(source?.notes)) || !Array.isArray(result.applied_corrections)) return null
+    if (result.schema_version === TRANSCRIPTION_V5_SCHEMA && (!Array.isArray(result.unresolved) || !Array.isArray(result.repair_outcomes))) return null
     return result
   }
   if (result.schema_version === TRANSCRIPTION_SCHEMA) return result
@@ -235,9 +240,9 @@ interface ReviewHighlight {
 }
 
 /** 只提取已保存的具体问题，不改写模型结论，也不把关联检查当成新问题。 */
-function reviewHighlights(result: Record<string, unknown> | null, issues: { code: string; message: string }[], concerns: { label: string; status: string; evidence: string }[]): ReviewHighlight[] {
+function reviewHighlights(result: Record<string, unknown> | null, issues: { code: string; message: string }[], concerns: { label: string; status: string; evidence: string }[], includeSuggestions = true, explainedFields: string[] = []): ReviewHighlight[] {
   const highlights: ReviewHighlight[] = []
-  const coveredFields = new Set<string>()
+  const coveredFields = new Set(explainedFields)
   const add = (item: ReviewHighlight) => {
     if (!highlights.some((existing) => existing.field === item.field && existing.message === item.message)) highlights.push(item)
   }
@@ -252,10 +257,11 @@ function reviewHighlights(result: Record<string, unknown> | null, issues: { code
     for (const issue of records(result.issues)) {
       const message = text(issue.message)
       if (!message) continue
-      coveredFields.add(text(issue.field))
-      add({ field: label(issue.field), message, uncertain: issue.certainty !== 'confirmed' })
+      const field = result.schema_version === TRANSCRIPTION_V5_SCHEMA ? text(issue.field).replace(/^(field_checks|content_checks)\./, '') : text(issue.field)
+      coveredFields.add(field)
+      add({ field: label(field), message, uncertain: issue.certainty !== 'confirmed' })
     }
-    for (const correction of records(result.corrections)) {
+    for (const correction of includeSuggestions ? records(result.corrections) : []) {
       const field = text(correction.field)
       if (coveredFields.has(field)) continue
       const message = text(correction.reason) || '请对照原图核对修正建议。'
@@ -264,7 +270,7 @@ function reviewHighlights(result: Record<string, unknown> | null, issues: { code
     }
     const fields = record(result.field_checks)
     const source = record(result.source_content)
-    for (const field of Object.keys(result.schema_version === TRANSCRIPTION_V4_SCHEMA ? V4_FIELD_LABELS : FIELD_LABELS) as AiReviewV4FieldName[]) {
+    for (const field of Object.keys(result.schema_version === TRANSCRIPTION_V4_SCHEMA || result.schema_version === TRANSCRIPTION_V5_SCHEMA ? V4_FIELD_LABELS : FIELD_LABELS) as AiReviewV4FieldName[]) {
       const state = text(fields?.[field])
       const absentOriginal = isTranscription(result)
         && ((field === 'answer_text' && source?.answer === 'absent') || (field === 'solution_text' && source?.solution === 'absent') || (field === 'notes_text' && source?.notes === 'absent'))
@@ -279,25 +285,27 @@ function reviewHighlights(result: Record<string, unknown> | null, issues: { code
     if (content?.figure_correspondence === 'mismatched' || content?.figure_correspondence === 'uncertain') {
       if (!coveredFields.has('figures') && !coveredFields.has('figure_correspondence')) add({ field: '配图', message: content.figure_correspondence === 'mismatched' ? '与题目不对应。' : '对应关系待确认。' })
     }
-    if (!highlights.length && (content?.transcription === 'needs_correction' || content?.transcription === 'uncertain')) {
+    if (!highlights.length && !explainedFields.length && (content?.transcription === 'needs_correction' || content?.transcription === 'uncertain')) {
       add({ field: '识别内容', message: content.transcription === 'needs_correction' ? '与原图有差异，请核对。' : '与原图是否一致尚待确认。' })
     }
   }
 
   const projectionCodes = new Set([...Object.keys(CHECK_LABELS).map((name) => `ai_review_${name}`), 'ai_review_correction_pending'])
   for (const issue of issues) {
-    if (result && highlights.length && projectionCodes.has(issue.code)) continue
+    if (result && (highlights.length || explainedFields.length) && projectionCodes.has(issue.code)) continue
     add({ field: '', message: issue.message })
   }
-  if (!highlights.length) {
+  if (!highlights.length && !explainedFields.length) {
     for (const concern of concerns) add({ field: concern.label, message: concern.evidence || concern.status })
   }
   return highlights
 }
 
 /** 图文审核只展示能帮助核对的依据和建议，不重复服务端投影或内部错误码。 */
-function TranscriptionReviewDetails({ result, metadata, hasConcerns, applied }: { result: Record<string, unknown>; metadata: string; hasConcerns: boolean; applied: Record<string, unknown>[] }) {
-  const corrections = records(result.corrections)
+function TranscriptionReviewDetails({ result, metadata, hasConcerns, applied, historical }: { result: Record<string, unknown>; metadata: string; hasConcerns: boolean; applied: Record<string, unknown>[]; historical: boolean }) {
+  const v5 = result.schema_version === TRANSCRIPTION_V5_SCHEMA
+  // v5 corrections 是原始模型提案留档，不是当前待应用列表；执行结果由服务端审计和 outcomes 表达。
+  const corrections = v5 ? [] : records(result.corrections)
   const conflicts = records(result.source_conflicts)
   const evidence: { field: string; observation: string }[] = []
   const addEvidence = (item: Record<string, unknown>) => {
@@ -308,6 +316,10 @@ function TranscriptionReviewDetails({ result, metadata, hasConcerns, applied }: 
     }
   }
   for (const issue of records(result.issues)) addEvidence(issue)
+  if (v5) {
+    for (const unresolved of records(result.unresolved)) addEvidence(unresolved)
+  }
+  for (const item of applied) addEvidence(item)
   // 同一字段已有具体问题的依据时，不再重复其修正建议中的同义依据。
   for (const correction of corrections) {
     if (!evidence.some((entry) => entry.field === text(correction.field))) addEvidence(correction)
@@ -322,17 +334,6 @@ function TranscriptionReviewDetails({ result, metadata, hasConcerns, applied }: 
   const absent = ['answer', 'solution'].filter((field) => source?.[field] === 'absent')
 
   return <div className="mt-3 space-y-3">
-    {applied.length ? <section aria-label="已应用的原文修正">
-      <h4 className="font-medium">已按原图修正</h4>
-      <ul className="mt-1 space-y-2">{applied.map((item, index) => <li key={`${text(item.field)}:${index}`}>
-        <p>{shortField(item.field)}：{text(item.reason)}</p>
-        <details className="mt-1"><summary className="cursor-pointer text-xs">查看修正前后</summary>
-          <p className="mt-1 text-xs">修正前</p><pre className="whitespace-pre-wrap break-words text-xs">{correctionValue(item.before)}</pre>
-          <p className="mt-1 text-xs">已保存</p><pre className="whitespace-pre-wrap break-words text-xs">{correctionValue(item.after)}</pre>
-          <p className="mt-1 text-xs">{text(record(item.evidence)?.observation)}</p>
-        </details>
-      </li>)}</ul>
-    </section> : null}
     {absent.length ? <p className="text-xs">原图没有{absent.map((field) => field === 'answer' ? '答案' : '解析').join('、')}，对应内容留空正常。</p> : null}
     {evidence.length ? <section aria-label="原图依据">
       <h4 className="font-medium">原图依据</h4>
@@ -349,7 +350,7 @@ function TranscriptionReviewDetails({ result, metadata, hasConcerns, applied }: 
           <pre className="mt-1 whitespace-pre-wrap break-words text-xs">{correctionValue(correction.value)}</pre>
         </details>
       </li>)}</ul>
-    </section> : hasConcerns ? <p className="text-xs">{applied.length ? '确定的原文修正已保存，剩余疑问请对照原图核对。' : '请对照原图核对上述差异，确认后再编辑；系统未自动修改内容。'}</p> : null}
+    </section> : hasConcerns && !v5 && !historical ? <p className="text-xs">{applied.length ? '确定的原文修正已保存，剩余疑问请对照原图核对。' : '请对照原图核对上述差异，确认后再编辑；系统未自动修改内容。'}</p> : null}
     {conflicts.length ? <section aria-label="来源记录提示">
       <h4 className="font-medium">来源记录提示</h4>
       <p className="mt-1 text-xs">仅提示来源记录与图片不同，不代表题目内容有错，也未自动修改。</p>
@@ -358,13 +359,48 @@ function TranscriptionReviewDetails({ result, metadata, hasConcerns, applied }: 
         {text(record(conflict.evidence)?.observation) ? <p className="mt-1 text-xs">{text(record(conflict.evidence)?.observation)}</p> : null}
       </li>)}</ul>
     </section> : null}
-    {!hasConcerns && !conflicts.length ? <p className="text-xs">{applied.length ? '上述修正已保存，未发现其他需要核对的图文差异。' : '未发现需要核对的图文差异。'}</p> : null}
+    {!hasConcerns && !conflicts.length && !historical ? <p className="text-xs">{applied.length ? '上述修正已保存，未发现其他需要核对的图文差异。' : '未发现需要核对的图文差异。'}</p> : null}
     <details className="text-xs">
       <summary className="cursor-pointer">审核记录信息</summary>
       <p className="mt-1">仅对照原图核对已保存内容，不含未保存修改；不验算、不生成答案或解析。</p>
       {metadata ? <p className="mt-1 break-words">{metadata}</p> : null}
     </details>
   </div>
+}
+
+function AppliedRepairSummary({ applied, historical }: { applied: Record<string, unknown>[]; historical: boolean }) {
+  if (!applied.length) return null
+  return <section aria-label={historical ? '历史已应用的原文修正' : '已应用的原文修正'} className="mt-3 space-y-3">
+    <h4 className="font-medium">{historical ? '历史修复记录' : '已保存的原文修复'}</h4>
+    <ul className="space-y-3">{applied.map((item, index) => <li key={`${text(item.field)}:${index}`} className="min-w-0 rounded border border-current/15 p-2">
+      <p className="whitespace-pre-wrap break-words font-medium">{fieldLabel(item.field).replace('字段', '')}：{text(item.reason)}</p>
+      <AiReviewCorrectionDiff field={text(item.field)} before={item.before} after={item.after} historical={historical} />
+    </li>)}</ul>
+  </section>
+}
+
+interface PendingRepair {
+  field: string
+  message: string
+  code: string
+}
+
+/** v5 直接展示服务端无法应用的结果；不从 corrections 或 field_checks 重新推导应用状态。 */
+function pendingRepairs(result: Record<string, unknown>): PendingRepair[] {
+  const pending = records(result.repair_outcomes)
+    .filter((item) => item.status === 'unresolved' || item.status === 'blocked')
+    .map((item) => ({ field: text(item.field), message: text(item.message), code: text(item.code) }))
+  for (const item of records(result.unresolved)) {
+    const field = text(item.field)
+    const code = text(item.code)
+    const message = text(item.message)
+    if (!pending.some((entry) => entry.field === field && (entry.code === code || entry.message === message))) pending.push({ field, code, message })
+  }
+  return pending.filter((item, index) => pending.findIndex((entry) => entry.field === item.field && entry.code === item.code && entry.message === item.message) === index)
+}
+
+function pendingFieldLabel(field: string): string {
+  return Object.prototype.hasOwnProperty.call(CHECK_LABELS, field) ? CHECK_LABELS[field as AiReviewCheckName] : fieldLabel(field)
 }
 
 function statusLabel(status: unknown): string {
@@ -383,7 +419,9 @@ export function AiReviewStatus({ review }: AiReviewStatusProps) {
   if (!data) return null
 
   const savedResult = structuredResult(data.result)
-  const applied = appliedCorrections(savedResult)
+  // 失败/未知状态即使夹带旧审计，也不能宣称本次内容已修复。
+  const historical = data.status === 'stale'
+  const applied = historical || data.status === 'passed' || data.status === 'needs_review' ? appliedCorrections(savedResult) : []
   const result = savedResult ? postCorrectionResult(savedResult) : null
   const transcription = isTranscription(result)
   const resultIssues = records(result?.issues)
@@ -416,20 +454,35 @@ export function AiReviewStatus({ review }: AiReviewStatusProps) {
   const passed = data.status === 'passed'
 
   if (transcription && result) {
-    const highlights = reviewHighlights(result, issues, concerns)
-    const hasSuggestions = records(result.corrections).length > 0
+    const v5 = result.schema_version === TRANSCRIPTION_V5_SCHEMA
+    const pending = v5 ? pendingRepairs(result) : []
+    const otherIssues = v5 ? issues.filter((item) => !pending.some((entry) => entry.message === item.message)) : issues
+    const highlights = reviewHighlights(result, otherIssues, concerns, !v5, pending.map((item) => item.field))
+      .filter((item) => !pending.some((entry) => pendingFieldLabel(entry.field).replace('字段', '') === item.field && entry.message === item.message))
+    const hasSuggestions = !v5 && records(result.corrections).length > 0
+    const summary = historical
+      ? `历史记录：当时已修复${applied.length}项${pending.length ? `，另有${pending.length}项未自动修复` : ''}；不代表当前内容。`
+      : `已修复${applied.length}项${pending.length ? `，剩${pending.length}项无法自动修复` : ''}${applied.length ? '，修复内容已保存。' : '。'}`
     return <section aria-label="AI审核" className={`mt-4 rounded-lg border p-3 text-sm ${passed ? 'border-emerald-200 bg-emerald-50 text-emerald-950' : 'border-amber-200 bg-amber-50 text-amber-950'}`}>
       <h3 className="font-semibold">{passed ? 'AI审核通过' : data.status === 'needs_review' ? '发现识别差异，请核对' : statusLabel(data.status)}</h3>
-      {applied.length ? <p className="mt-2">已按原图修正：{applied.map((item) => fieldLabel(item.field).replace('字段', '')).join('、')}。</p> : null}
-      {highlights.length ? <ul aria-label="需要核对的问题" className="mt-2 space-y-2">
+      {applied.length || pending.length ? <p className="mt-2 font-medium">{summary}</p> : null}
+      {historical && !applied.length && !pending.length ? <p className="mt-2">以下仅为历史审核记录，不能代表当前内容已修复或当前审核结论。</p> : null}
+      <AppliedRepairSummary applied={applied} historical={historical} />
+      {pending.length ? <section aria-label={historical ? '历史无法自动修复原因' : '无法自动修复原因'} className="mt-3">
+        <h4 className="font-medium">{historical ? '当时未自动修复的原因' : '剩余无法自动修复的原因'}</h4>
+        <ul className="mt-1 space-y-2">{pending.map((item, index) => <li key={`${item.field}:${item.code}:${index}`} className="whitespace-pre-wrap break-words">
+          <span className="font-medium">{pendingFieldLabel(item.field)}：</span>{item.message || '审核记录未提供具体原因，未确认自动修复。'}
+        </li>)}</ul>
+      </section> : null}
+      {highlights.length ? <ul aria-label={historical ? '历史审核疑问' : '需要核对的问题'} className="mt-2 space-y-2">
         {highlights.map((item, index) => <li key={`${item.field}:${index}`} className="break-words">
           {item.field ? <span className="font-medium">{item.field}：{item.uncertain ? '待确认 · ' : ''}</span> : null}{item.message}
         </li>)}
-      </ul> : !passed ? <p className="mt-2">未提供具体疑问，请对照原图核对。</p> : null}
-      {hasSuggestions ? <p className="mt-2 text-xs">修正建议尚未应用，请核对后编辑。</p> : null}
+      </ul> : !passed && !historical && !pending.length ? <p className="mt-2">未提供具体疑问，请对照原图核对。</p> : null}
+      {hasSuggestions ? <p className="mt-2 text-xs">{historical ? '历史建议不代表已保存或当前待应用的修复。' : '修正建议尚未应用，请核对后编辑。'}</p> : null}
       <details className="mt-2">
         <summary className="cursor-pointer text-xs">审核详情</summary>
-        <TranscriptionReviewDetails result={result} metadata={metadata} hasConcerns={!passed || highlights.length > 0} applied={applied} />
+        <TranscriptionReviewDetails result={result} metadata={metadata} hasConcerns={!passed || highlights.length > 0 || pending.length > 0} applied={applied} historical={historical} />
       </details>
     </section>
   }
