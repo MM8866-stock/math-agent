@@ -41,17 +41,22 @@ V4_INSTRUCTION = (
 
 
 def manifest_from_block_labels(payload: object, blocks: list[dict], stats: dict | None = None, *, label_schema_version: str = LABEL_SCHEMA_VERSION_V4):
-    """按任务冻结的 v4 协议校验并生成 question-regions-v2。失败时不返回半份区域。
+    """按任务冻结的 v4/v5 协议校验并生成 question-regions-v2。失败时不返回半份区域。
 
-    只有 v4 可执行：调用方给的冻结协议不是 v4 时直接拒绝；旧逐块响应也不会被转义成 v4。
+    只执行调用方明确冻结的 v4/v5；旧逐块响应不会被转义成新协议。
     响应里的 schema_version 只用于匹配，不用于选择协议。
     """
 
     stats = stats if stats is not None else {}
-    if label_schema_version != LABEL_SCHEMA_VERSION_V4:
-        labels, questions, shared, error = None, None, None, "任务冻结的标签协议不受支持"
-    else:
+    from app.services.imports.layout_graphic_semantics import LABEL_SCHEMA_VERSION_V5
+
+    if label_schema_version == LABEL_SCHEMA_VERSION_V5:
+        from app.services.imports.layout_labels_v5 import validate_block_labels_v5
+        labels, questions, shared, error = validate_block_labels_v5(payload, blocks)
+    elif label_schema_version == LABEL_SCHEMA_VERSION_V4:
         labels, questions, shared, error = validate_block_labels_v4(payload, blocks)
+    else:
+        labels, questions, shared, error = None, None, None, "任务冻结的标签协议不受支持"
     if labels is None:
         stats["invalid_reason"] = error
         return None, {"invalid_reason": error, "stats": stats}

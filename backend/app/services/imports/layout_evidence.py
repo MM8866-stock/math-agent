@@ -121,9 +121,12 @@ def _effective_inputs(blocks, labels, manifest, question_keys, referenced):
                 "question_keys": [],
             })
             continue
+        from app.services.imports.layout_graphic_semantics import revise_manual_graphic_binding
+        previous = dict(label)
         if override.get("suppressed") is True:
             label.update(owner_type="excluded", owner_key=None, role="page_furniture", reason=override.get("reason"))
             label["assignment_source"] = "manual_revision"
+            revise_manual_graphic_binding(label, previous, graphic=block.get("kind") in {"figure", "table"})
             continue
         if isinstance(override.get("rect"), list):
             block["rect"] = list(override["rect"])
@@ -149,6 +152,7 @@ def _effective_inputs(blocks, labels, manifest, question_keys, referenced):
             reason=override.get("reason", label.get("reason")),
             assignment_source="manual_revision",
         )
+        revise_manual_graphic_binding(label, previous, graphic=block.get("kind") in {"figure", "table"})
     return leaves, effective, diagnostics
 
 

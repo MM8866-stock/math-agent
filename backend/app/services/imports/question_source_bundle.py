@@ -216,6 +216,7 @@ def build_draft_bundle(
     answer_in_source: bool | None = None,
     solution_in_source: bool | None = None,
     block_roles: list[dict] | None = None,
+    graphic_semantics_version: str | None = None,
 ) -> dict:
     """由已有的有序裁剪件生成草稿。调用方给出的顺序原样保留。"""
 
@@ -247,6 +248,8 @@ def build_draft_bundle(
         from app.services.imports.mineru_reuse_labels import validate_block_roles
         bundle["block_role_version"] = BLOCK_FIELDS_VERSION
         bundle["block_roles"] = validate_block_roles(block_roles, public_parts)
+    if graphic_semantics_version is not None:
+        bundle["graphic_semantics_version"] = graphic_semantics_version
     bundle["bundle_hash"] = compute_bundle_hash(bundle)
     return bundle
 
@@ -414,6 +417,7 @@ def confirm_question_source_bundles(
                 pdf_bytes=source_pdf,
                 crop_dpi=draft.get("crop_dpi"),
             )
+        _validate_graphic_semantics(draft)
         bundle = build_draft_bundle(
             question_key=key,
             question_no=draft.get("question_no"),
@@ -435,6 +439,7 @@ def confirm_question_source_bundles(
             answer_in_source=draft.get("answer_in_source"),
             solution_in_source=draft.get("solution_in_source"),
             block_roles=draft.get("block_roles"),
+            graphic_semantics_version=draft.get("graphic_semantics_version"),
         )
         if figure_requests is None or key not in figure_requests:
             claimed = draft.get("bundle_hash")
@@ -692,7 +697,32 @@ def _hash_payload(bundle: dict) -> dict:
             raise BusinessError(ErrorCode.VALIDATION_ERROR, "材料块角色版本不受支持")
         payload["block_role_version"] = BLOCK_FIELDS_VERSION
         payload["block_roles"] = validate_block_roles(bundle.get("block_roles"), parts)
+    _validate_graphic_semantics(bundle)
+    if "graphic_semantics_version" in bundle:
+        payload["graphic_semantics_version"] = bundle["graphic_semantics_version"]
     return payload
+
+
+def _validate_graphic_semantics(bundle: dict) -> None:
+    """显式版本是 fail-closed 边界；旧包不补键，旧 hash 原样保留。"""
+    from app.services.imports.layout_graphic_semantics import GRAPHIC_KEYS, GRAPHIC_SEMANTICS_VERSION
+
+    rows = bundle.get("block_roles")
+    has_fields = isinstance(rows, list) and any(
+        isinstance(row, dict) and GRAPHIC_KEYS & row.keys() for row in rows
+    )
+    if "graphic_semantics_version" not in bundle:
+        if has_fields:
+            raise BusinessError(ErrorCode.VALIDATION_ERROR, "图片绑定缺少语义版本")
+        return
+    if (
+        bundle["graphic_semantics_version"] != GRAPHIC_SEMANTICS_VERSION
+        or bundle.get("block_role_version") != BLOCK_FIELDS_VERSION
+        or not isinstance(rows, list)
+    ):
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "材料图片语义版本不受支持")
+    if any(not isinstance(row, dict) or row.get("role") in {"figure", "table"} and "graphic_field" not in row for row in rows):
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "材料图片绑定版本混合或缺失")
 
 
 def _parts(question_key: str, raw: object) -> list[dict]:

@@ -44,6 +44,7 @@ from app.services.imports.layout_config import (
     new_layout_config,
     supported_mineru_layout_config,
 )
+from app.services.imports.layout_graphic_semantics import LABEL_SCHEMA_VERSION_V5
 from app.services.imports.limits import MAX_LAYOUT_INPUT_CHARS
 from app.services.imports.mineru_snapshot import mineru_config_snapshot
 from app.services.imports.reuse_versions import (
@@ -117,21 +118,21 @@ def stage_after_prepare(stage_inputs: Mapping[str, object] | None) -> ImportJobS
     return ImportJobStage.mineru
 
 
-# 定位执行退役（2026-10-13 批准）：只有当前 MinerU v4 冻结配置可以发出定位请求。
-# 旧 region-v1 与非 v4 的 MinerU 快照只保留读取、审核与已完成定位后的下游续跑。
+# 定位执行只接受 current MinerU v5 或完整冻结 v4 模板。
+# 旧 region-v1 与退休 MinerU 协议仅保留读取、审核与已完成定位后的下游续跑。
 RETIRED_REGION_LOCATING_MESSAGE = (
     "旧区域定位流程（region-v1）已退役，不能再执行定位；"
-    "需要重新定位时请显式重新处理并选择当前 MinerU v4 流程（mineru-region-v1，配置来源 current）"
+    "需要重新定位时请显式重新处理并选择当前 MinerU v5 流程（mineru-region-v1，配置来源 current）"
 )
 RETIRED_LABEL_PROTOCOL_MESSAGE = (
     "任务冻结的旧定位协议已退役，不能再执行定位；"
-    "需要重新定位时请显式重新处理并选择当前配置（current），采用当前 MinerU v4 流程"
+    "需要重新定位时请显式重新处理并选择当前配置（current），采用当前 MinerU v5 流程"
 )
 RETIRED_REGION_SELECTION_MESSAGE = (
-    "旧区域定位流程（region-v1）已退役；请显式选择当前 MinerU v4 流程（mineru-region-v1）"
+    "旧区域定位流程（region-v1）已退役；请显式选择当前 MinerU v5 流程（mineru-region-v1）"
 )
 UNSUPPORTED_LAYOUT_CONFIG_MESSAGE = (
-    "任务冻结的定位参数与当前 MinerU v4 执行模板不一致，不能执行定位；"
+    "任务冻结的定位参数不匹配 MinerU v5 或冻结 v4 执行模板，不能执行定位；"
     "请显式重新处理并选择当前配置（current）"
 )
 # 每条区域流水线里仍需（重新）执行定位的阶段；之后的阶段属于定位完成后的下游续跑。
@@ -144,7 +145,7 @@ _LOCATING_PREREQUISITES = {
 def locating_execution_error(stage_inputs: Mapping[str, object] | None) -> str | None:
     """冻结快照能否执行定位；返回拒绝原因，None 表示可执行或不属于区域定位流水线。
 
-    只有完整的当前 v4 快照可执行；未知流水线由既有版本校验拒绝。
+    只有完整 current v5 或冻结 v4 快照可执行；未知流水线由既有版本校验拒绝。
     """
 
     try:
@@ -158,7 +159,7 @@ def locating_execution_error(stage_inputs: Mapping[str, object] | None) -> str |
     config = (stage_inputs or {}).get("layout_config")
     if supported_mineru_layout_config(config):
         return None
-    if isinstance(config, Mapping) and config.get("label_schema_version") != LABEL_SCHEMA_VERSION_V4:
+    if isinstance(config, Mapping) and config.get("label_schema_version") not in {LABEL_SCHEMA_VERSION_V4, LABEL_SCHEMA_VERSION_V5}:
         return RETIRED_LABEL_PROTOCOL_MESSAGE
     return UNSUPPORTED_LAYOUT_CONFIG_MESSAGE
 
@@ -664,7 +665,7 @@ async def _active_binding(db: AsyncSession, purpose: str) -> ModelBinding | None
 async def describe_recognition_options(db: AsyncSession, user_id: uuid.UUID | None = None) -> dict[str, object]:
     """导入界面用：说明每条逐题识别路径是否可用、会用哪个模型、缺什么。
 
-    PDF 使用 MinerU v4 定位与块角色规则组装；组卷网默认逐题视觉识别，均由独立 AI 审核。
+    PDF 使用 MinerU v5 定位与块角色规则组装；组卷网默认逐题视觉识别，均由独立 AI 审核。
     zjw_mineru_region 已弃用，仅兼容保留；旧 modes 一律不可用。
     """
 

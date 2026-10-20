@@ -1,6 +1,6 @@
 """冻结在任务中的布局与裁剪版本；历史清单的默认值在读取方显式处理。
 
-定位执行只接受当前 MinerU v4 模板。旧 region-v1 / 逐块 v3 的冻结配置仍保存在历史任务里，
+定位执行只接受 current MinerU v5 或完整冻结 v4 模板。旧 region-v1 / 逐块 v3 的冻结配置仍保存在历史任务里，
 仅供读取、来源追溯和人工审核，不能再被当作可执行模板。
 """
 
@@ -38,8 +38,8 @@ def new_layout_config() -> dict:
     return deepcopy(_DEFAULTS)
 
 
-def mineru_layout_config() -> dict:
-    """新建任务冻结、且唯一可执行的定位配置：MinerU 块 + v4 分组标签协议。"""
+def mineru_layout_config_v4() -> dict:
+    """冻结 v4 整模板；历史任务继续按原值执行，不随 current 升级。"""
 
     return {
         "crop_profile": CROP_PROFILE,
@@ -65,13 +65,19 @@ def mineru_layout_config() -> dict:
     }
 
 
-def supported_mineru_layout_config(config: object) -> bool:
-    """执行白名单：只接受与当前 v4 模板整份一致的冻结配置，旧协议或手改配置一律不可执行。"""
+def mineru_layout_config() -> dict:
+    """current 只升级标签协议；其余冻结参数与 v4 整模板完全一致。"""
+    from app.services.imports.layout_graphic_semantics import LABEL_SCHEMA_VERSION_V5
+    return {**mineru_layout_config_v4(), "label_schema_version": LABEL_SCHEMA_VERSION_V5}
 
-    return isinstance(config, dict) and config == mineru_layout_config()
+
+def supported_mineru_layout_config(config: object) -> bool:
+    """执行白名单：只接受完整 v5 current 或冻结 v4 模板。"""
+
+    return isinstance(config, dict) and config in (mineru_layout_config(), mineru_layout_config_v4())
 
 
 def mineru_layout_config_recoverable(config: object) -> bool:
-    """显式容量恢复只认当前 v4 模板；旧协议、旧字符或旧块上限都不能恢复执行。"""
+    """显式容量恢复只认受支持的完整冻结模板；退休协议或手改上限不能恢复。"""
 
     return supported_mineru_layout_config(config)

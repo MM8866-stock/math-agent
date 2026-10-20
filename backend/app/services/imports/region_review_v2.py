@@ -63,6 +63,12 @@ _PUBLISHED = "已正式发布或已建立正式关联的候选不能重开裁剪
 _ISSUE_KEYS = ("code", "severity", "block_id", "page_no", "rect", "question_keys")
 
 
+def _needs_block_roles(stage_inputs: dict | None) -> bool:
+    from app.services.imports.layout_graphic_semantics import LABEL_SCHEMA_VERSION_V5
+    frozen = stage_inputs or {}
+    return block_fields_enabled(frozen) or (frozen.get("layout_config") or {}).get("label_schema_version") == LABEL_SCHEMA_VERSION_V5
+
+
 def is_mineru_region(job) -> bool:
     """判断任务是否使用 MinerU 区域流水线。"""
     return (getattr(job, "stage_inputs", None) or {}).get("pipeline_version") == PIPELINE_MINERU_REGION
@@ -172,7 +178,7 @@ def bootstrap_drafts(db, job, pdf_bytes: bytes) -> None:
         db, job, manifest, prepared, revision, regions.get("source_sha256"), profile, dpi,
         pdf_bytes, regions.get("block_evidence") or [], rendered,
     )
-    if block_fields_enabled(job.stage_inputs):
+    if _needs_block_roles(job.stage_inputs):
         context = read_label_context(db, job, regions)
         drafts = _bind_draft_roles(drafts, manifest, context["labels"])
     # 读产物摘要会触发自动 flush：草稿必须换成新对象写回。原地改已提交的那份不会
@@ -572,7 +578,7 @@ def _assign(db, job, regions, manifest, diagnostics, recomputed, source_sha, pdf
             db, job, manifest, crops, revision, source_sha, profile, dpi, pdf_bytes,
             recomputed.get("evidence") or [], rendered,
         ))
-    if block_fields_enabled(job.stage_inputs):
+    if _needs_block_roles(job.stage_inputs):
         drafts = _bind_draft_roles(drafts, manifest, recomputed["labels"])
     artifact = _store_json(db, job, manifest, revision, source_sha)
     outputs = dict(job.stage_outputs or {})
@@ -671,8 +677,16 @@ def _bind_draft_roles(drafts, manifest, labels):
         key = question["question_key"]
         if key not in result:
             continue
+        from app.services.imports.question_source_bundle import _validate_graphic_semantics
+        _validate_graphic_semantics(result[key])
         draft = {**result[key], "block_role_version": BLOCK_FIELDS_VERSION}
         draft["block_roles"] = question_block_roles(question, draft["parts"], labels, manifest)
+        from app.services.imports.layout_graphic_semantics import labels_graphic_semantics_version
+        semantics = labels_graphic_semantics_version(labels)
+        if semantics is not None:
+            draft["graphic_semantics_version"] = semantics
+        else:
+            draft.pop("graphic_semantics_version", None)
         draft["bundle_hash"] = compute_bundle_hash(draft)
         result[key] = draft
     return result
@@ -681,7 +695,7 @@ def _bind_draft_roles(drafts, manifest, labels):
 def _sealed_drafts(db, job, regions, manifest) -> list[dict]:
     drafts = regions.get("draft_bundles") if isinstance(regions.get("draft_bundles"), dict) else {}
     sealed = []
-    context = read_label_context(db, job, regions) if block_fields_enabled(job.stage_inputs) else None
+    context = read_label_context(db, job, regions) if _needs_block_roles(job.stage_inputs) else None
     for question in manifest["questions"]:
         draft = drafts.get(question["question_key"])
         if not isinstance(draft, dict) or draft.get("region_revision") != regions.get("revision"):
@@ -825,6 +839,8 @@ def _state(question: dict, parts: list[dict], role: str) -> str:
 
 
 def _retarget(draft: dict, revision: int, source_order: int | None, question_no: str | None) -> dict:
+    from app.services.imports.question_source_bundle import _validate_graphic_semantics
+    _validate_graphic_semantics(draft)
     return build_draft_bundle(
         question_key=draft["question_key"],
         question_no=question_no,
@@ -844,6 +860,7 @@ def _retarget(draft: dict, revision: int, source_order: int | None, question_no:
         answer_state=draft.get("answer_state"),
         solution_state=draft.get("solution_state"),
         block_roles=draft.get("block_roles"),
+        graphic_semantics_version=draft.get("graphic_semantics_version"),
     )
 
 
@@ -1023,7 +1040,7 @@ def _issue_key(issue: dict) -> str:
 
 
 def _layout_inputs(db, job, regions) -> tuple[list[dict], dict]:
-    if block_fields_enabled(job.stage_inputs):
+    if _needs_block_roles(job.stage_inputs):
         context = read_label_context(db, job, regions)
         return context["blocks"], context["original_labels"]
     try:

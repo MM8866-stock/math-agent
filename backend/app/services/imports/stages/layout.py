@@ -26,6 +26,8 @@ from app.services.imports.artifacts import get_or_create_artifact, store_binary_
 from app.services.imports.layout_config import CROP_PROFILE
 from app.services.imports.layout_geometry import content_diagnostics
 from app.services.imports.layout_labels import LABEL_SCHEMA_VERSION_V4, V4_INSTRUCTION, manifest_from_block_labels
+from app.services.imports.layout_graphic_semantics import LABEL_SCHEMA_VERSION_V5
+from app.services.imports.layout_labels_v5 import V5_INSTRUCTION
 from app.services.imports.limits import MAX_ASSET_BYTES, MAX_LAYOUT_BLOCKS, MAX_LAYOUT_INPUT_CHARS, MAX_PDF_PAGES
 from app.services.imports.layout_capacity_recovery import RECOVERY_STATE
 from app.services.imports.mineru_layout_adapter import MineruLayoutError, label_leaves, load_mineru_layout
@@ -600,7 +602,7 @@ def _locate_mineru(db: Session, attempt: dict, pdf_bytes: bytes) -> dict:
     config = attempt["stage_inputs"]["layout_config"]
     # 协议由任务冻结的配置决定：既不按响应自选，也不在这里刷新到新协议；旧协议不再执行。
     label_schema_version = config.get("label_schema_version")
-    if label_schema_version != LABEL_SCHEMA_VERSION_V4:
+    if label_schema_version not in {LABEL_SCHEMA_VERSION_V4, LABEL_SCHEMA_VERSION_V5}:
         raise ImportStageError("REGION_LAYOUT_VERSION", "任务冻结的标签协议不受支持", retryable=False)
     budgets = config.get("budgets") or {}
     try:
@@ -737,15 +739,16 @@ def _label_blocks_payload(blocks: list[dict], *, max_chars: int) -> str:
 
 
 async def _request_labels(model, blocks: list[dict], pages: list[bytes], *, max_chars: int, label_schema_version: str) -> dict:
-    """按任务冻结的 v4 协议发请求；协议由调用方指定，不按响应自证，非 v4 一律不发送。"""
+    """按任务冻结的 v4/v5 协议发请求；不按响应自证，退休协议不发送。"""
 
-    if label_schema_version != LABEL_SCHEMA_VERSION_V4:
+    if label_schema_version not in {LABEL_SCHEMA_VERSION_V4, LABEL_SCHEMA_VERSION_V5}:
         raise ImportStageError("REGION_LAYOUT_VERSION", "任务冻结的标签协议不受支持", retryable=False)
     text = _label_blocks_payload(blocks, max_chars=min(max_chars, model.max_input_chars))
     block_pages = sorted({block["page_no"] for block in blocks})
     page_numbers = block_pages if len(block_pages) == len(pages) else list(range(1, len(pages) + 1))
     content = [{"type": "text", "text": text}, *_layout_content(pages, page_numbers=page_numbers)] if pages else text
-    return await _chat(model, V4_INSTRUCTION, content, reject_duplicate_keys=True)
+    instruction = V5_INSTRUCTION if label_schema_version == LABEL_SCHEMA_VERSION_V5 else V4_INSTRUCTION
+    return await _chat(model, instruction, content, reject_duplicate_keys=True)
 
 
 def _attach_mineru_evidence(db, job, attempt: dict, manifest: dict, source_sha: str, regions: dict) -> None:

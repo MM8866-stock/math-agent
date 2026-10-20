@@ -5,13 +5,18 @@ import json
 from app.services.imports.layout_geometry import finite_rect
 
 from app.services.imports.layout_evidence import recompute_effective_regions
-from app.services.imports.layout_labels import LABEL_ROLES, OWNER_TYPES, manifest_from_block_labels
+from app.services.imports.layout_labels import LABEL_ROLES, OWNER_TYPES, LABEL_SCHEMA_VERSION_V4, manifest_from_block_labels
+from app.services.imports.layout_graphic_semantics import (
+    GRAPHIC_KEYS, LABEL_SCHEMA_VERSION_V5, graphic_binding_error,
+    labels_graphic_semantics_version, revise_manual_graphic_binding,
+)
 from app.services.imports.question_source_bundle_io import read_verified_artifact, source_byte_limit
 from app.services.imports.reuse_versions import BLOCK_FIELDS_VERSION
 from app.utils.errors import BusinessError, ErrorCode
 
 _LABEL_FIELDS = ("block_id", "owner_type", "owner_key", "role", "reason")
-_ROLE_FIELDS = {"part_id", "block_id", "owner_type", "owner_key", "role", "selection_rect", "role_locked"}
+_SEMANTIC_LABEL_FIELDS = ("label_schema_version", "graphic_field", "option_label")
+_ROLE_FIELDS = {"part_id", "block_id", "owner_type", "owner_key", "role", "selection_rect", "role_locked"} | GRAPHIC_KEYS
 _MANUAL = {"manual_override", "manual_region"}
 
 
@@ -49,7 +54,7 @@ def read_label_context(db, job, regions):
         ):
             raise _invalid("块标签与当前整卷版面不一致")
     schema = (job.stage_inputs.get("layout_config") or {}).get("label_schema_version")
-    if labels_payload.get("schema_version") != schema or schema != "question-block-labels-v4":
+    if labels_payload.get("schema_version") != schema or schema not in {LABEL_SCHEMA_VERSION_V4, LABEL_SCHEMA_VERSION_V5}:
         raise _invalid("块标签版本与冻结定位协议不一致")
     raw, labels = labels_payload.get("payload"), labels_payload.get("labels")
     if not isinstance(raw, dict) or not isinstance(labels, dict):
@@ -79,7 +84,9 @@ def read_label_context(db, job, regions):
         raise _invalid("整卷块标签校验失败")
     expected = extras["labels"]
     if set(labels) != set(expected) or any(
-        not isinstance(row, dict) or any(row.get(k) != expected[key].get(k) for k in _LABEL_FIELDS)
+        not isinstance(row, dict)
+        or any(row.get(k) != expected[key].get(k) for k in _LABEL_FIELDS)
+        or any((k in row) != (k in expected[key]) or row.get(k) != expected[key].get(k) for k in _SEMANTIC_LABEL_FIELDS)
         for key, row in labels.items()
     ):
         raise _invalid("标签原文与已验证归属不一致")
@@ -100,6 +107,7 @@ def question_block_roles(question, parts, labels, manifest):
     """
     if len(parts) != len(question.get("parts") or []):
         raise _invalid()
+    labels_graphic_semantics_version(labels)  # 禁止混合或无版本的新语义静默落回旧流程。
     overrides = {row["block_id"]: row for row in manifest.get("block_overrides") or []}
     materials = {m["material_key"]: m for m in manifest.get("shared_materials") or []}
     rows = []
@@ -131,9 +139,15 @@ def question_block_roles(question, parts, labels, manifest):
                         "question_start", "question_body", "option", "subquestion", "figure", "table",
                     }:
                         role = "question_body"
+            semantic_label = {**label, "owner_type": owner_type, "owner_key": owner_key, "role": role}
+            revise_manual_graphic_binding(semantic_label, label)
             row = {"part_id": part["part_id"], "block_id": key, "owner_type": owner_type,
                    "owner_key": owner_key, "role": role}
-            if "role" in override:
+            row.update({key: semantic_label[key] for key in GRAPHIC_KEYS if key in semantic_label})
+            if "role" in override or (
+                label.get("label_schema_version") == LABEL_SCHEMA_VERSION_V5
+                and (manual or {"owner_type", "owner_key"} & override.keys())
+            ):
                 row["role_locked"] = True
             if isinstance(override.get("rect"), list):
                 row["selection_rect"] = list(override["rect"])
@@ -166,6 +180,13 @@ def validate_block_roles(rows, parts):
         if "selection_rect" in row:
             if finite_rect(row["selection_rect"]) is None:
                 raise _invalid()
+        if GRAPHIC_KEYS & row.keys():
+            if graphic_binding_error(row):
+                raise _invalid("有效块图片绑定无效")
+            if row["owner_type"] == "shared_material" and row["graphic_field"] not in {"stem", "unknown"}:
+                raise _invalid("共享材料图片绑定无效")
+            if row["owner_type"] in {"excluded", "unresolved"} and row["graphic_field"] != "unknown":
+                raise _invalid("未归属图片必须保留未知语义")
         result.append(dict(row))
     if seen != expected:
         raise _invalid()
@@ -188,6 +209,11 @@ def require_bundle_roles(bundle, context):
     ):
         raise _invalid()
     expected = question_block_roles(question, parts, context["labels"], context["manifest"])
-    if bundle.get("block_role_version") != BLOCK_FIELDS_VERSION or bundle.get("block_roles") != expected:
+    semantics = labels_graphic_semantics_version(context["labels"])
+    if (
+        bundle.get("block_role_version") != BLOCK_FIELDS_VERSION or bundle.get("block_roles") != expected
+        or ("graphic_semantics_version" in bundle) != (semantics is not None)
+        or bundle.get("graphic_semantics_version") != semantics
+    ):
         raise _invalid("确认后的有效块角色已变化，请重新确认裁剪")
     return expected
