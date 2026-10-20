@@ -88,7 +88,7 @@ export function QuestionOptions({
           <li key={`${label}-${index}`} className="grid grid-cols-[2rem_1fr] gap-2">
             <span className="font-medium">{label}</span>
             <div className="min-w-0 space-y-2">
-              <QuestionContent text={content || '空选项'} />
+              {content.trim() ? <QuestionContent text={content} /> : !bound.length ? <span className="text-amber-800">选项内容缺失</span> : null}
               {bound.length ? (
                 <div className="grid gap-3 sm:grid-cols-2">
                   {bound.map((figure) => (

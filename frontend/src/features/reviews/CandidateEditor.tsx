@@ -441,7 +441,7 @@ function CandidateFigures({ candidateId, value, preview, optionLabels, disabled,
               <li key={`${displayLabel}-${index}`} className="grid grid-cols-[2rem_minmax(0,1fr)] gap-2">
                 <span className="font-medium">{displayLabel}</span>
                 <div className="min-w-0 space-y-2">
-                  <QuestionContent text={option.text || '空选项'} />
+                  {option.text.trim() ? <QuestionContent text={option.text} /> : null}
                   {bound.map((entry) => {
                     const url = current?.urls[entry.artifactId]
                     return url ? (
