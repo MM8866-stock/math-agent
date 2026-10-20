@@ -145,7 +145,7 @@ export function SourceBundleViewer({
       const urls: string[] = []
       urlsRef.current = urls
       // 补图资产只在候选当前 figures/figure_refs 里；确认包看不到它们，但要和确认包配图一起核对。
-      const result = await loadSourceMaterials(expected, currentProblems, controller.signal, urls, figureSourceRef.current)
+      const result = await loadSourceMaterials(expected, currentProblems, controller.signal, urls, figureSourceRef.current, attempt > 0)
       if (!active) {
         urls.forEach((url) => URL.revokeObjectURL(url))
         if (urlsRef.current === urls) urlsRef.current = []

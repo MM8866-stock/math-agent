@@ -7,6 +7,7 @@ import { isAxiosError } from 'axios'
 import type { CandidateDto, SourceComparisonDto, SourceComparisonPartDto, SourceFigureAssetDto } from '@/lib/api'
 import { api, getCandidateFigure, getCandidateSourceFigure, getCandidateSourcePart, getCandidateSourcePdf, getImportPagePreview, getSourceComparison } from '@/lib/api'
 import { toErrorView } from '@/lib/view-models/errors'
+import { cachedSourceBlob, clearSourceMaterialCache } from './sourceMaterialCache'
 
 const HASH_RE = /^[0-9a-f]{64}$/
 const PAGE_PREVIEW_RE = /^\/api\/v1\/imports\/([^/]{1,80})\/pages\/([1-9]\d*)\/preview$/
@@ -487,40 +488,56 @@ export async function loadSourceMaterials(
   signal: AbortSignal,
   urls: string[],
   candidateFigures?: CandidateFigureSource | null,
+  bypassCache = false,
 ): Promise<SourceMaterialsResult> {
-  const comparison = await getSourceComparison(expected.candidateId, signal)
+  // 每次仍向服务端核对授权、材料版本与正文摘要；不能以缓存替代审核门禁。
+  let comparison: SourceComparisonDto
+  try { comparison = await getSourceComparison(expected.candidateId, signal) } catch (cause) {
+    if (!signal.aborted) clearSourceMaterialCache()
+    throw cause
+  }
   if (!comparisonAgrees(comparison, expected)) {
+    clearSourceMaterialCache()
     return { kind: 'failed', message: '确认材料与当前题目不一致，不能据此通过。' }
+  }
+  const blob = (identity: unknown, load: () => Promise<Blob>) => cachedSourceBlob(
+    JSON.stringify([expected.candidateId, materialSignature(comparison), identity]), load, signal, bypassCache,
+  )
+  const parallel = async (tasks: Promise<void>[]) => {
+    // 等已启动的同批下载全部结束才报错，避免失败清理后还有请求创建泄漏的对象 URL。
+    const results = await Promise.allSettled(tasks)
+    const failed = results.find((item): item is PromiseRejectedResult => item.status === 'rejected')
+    if (failed) throw failed.reason
   }
   const partIds = new Set(comparison.parts.map((part) => part.part_id))
   const issues = materialIssues(comparison, problems, partIds)
   try {
     let pdfUrl: string | null = null
     if (comparison.source_type !== 'zjw_question') {
-      const pdf = await getCandidateSourcePdf(expected.candidateId, signal)
+      const pdf = await blob(['pdf', comparison.crop_pdf_sha256], () => getCandidateSourcePdf(expected.candidateId, signal))
       pdfUrl = URL.createObjectURL(pdf)
       urls.push(pdfUrl)
     }
     if (comparison.parts.length === 0) return { kind: 'failed', message: '没有可供核对的来源图片。' }
     const partUrls: Record<string, string> = {}
-    for (const part of comparison.parts) {
-      const blob = await getCandidateSourcePart(expected.candidateId, part.part_id, signal)
-      const url = URL.createObjectURL(blob)
+    await parallel(comparison.parts.map(async (part) => {
+      const image = await blob(['part', part.part_id, part.image_sha256, part.image_path], () => getCandidateSourcePart(expected.candidateId, part.part_id, signal))
+      const url = URL.createObjectURL(image)
       urls.push(url)
       partUrls[part.part_id] = url
-    }
+    }))
     const pageUrls: Record<number, string> = {}
     const pages = new Map<number, string>()
     comparison.parts.forEach((part) => {
       const located = parseOriginalPage(part.page_preview_path)
       if (located && part.page_no === located.page) pages.set(located.page, located.jobId)
     })
-    for (const [page, jobId] of pages) {
-      const blob = await getImportPagePreview(jobId, page, signal)
-      const url = URL.createObjectURL(blob)
+    await parallel([...pages].map(async ([page, jobId]) => {
+      const image = await blob(['page', jobId, page], () => getImportPagePreview(jobId, page, signal))
+      const url = URL.createObjectURL(image)
       urls.push(url)
       pageUrls[page] = url
-    }
+    }))
     // 确认包里的配图 + 候选当前的补图：后者只在候选 figures/figure_refs 里，确认包看不到。
     const figureAssets: LoadedFigureAsset[] = comparison.figure_assets.map((asset) => ({ asset, origin: 'confirmed' as const }))
     const seenFigureKeys = new Set(comparison.figure_assets.map((asset) => figureIdentity(asset)))
@@ -540,15 +557,12 @@ export async function loadSourceMaterials(
         continue
       }
       try {
-        let blob: Blob
-        if (target.kind === 'source') {
-          blob = await getCandidateSourceFigure(target.candidateId, target.figureId, signal)
-        } else if (target.kind === 'candidate') {
-          blob = await getCandidateFigure(target.candidateId, target.artifactId, signal)
-        } else {
-          blob = await loadConfirmedFigure(target.jobId, target.questionKey, target.figureId, signal)
-        }
-        const url = URL.createObjectURL(blob)
+        const image = await blob(['figure', figureIdentity(figure), figure.sha256, target], () => {
+          if (target.kind === 'source') return getCandidateSourceFigure(target.candidateId, target.figureId, signal)
+          if (target.kind === 'candidate') return getCandidateFigure(target.candidateId, target.artifactId, signal)
+          return loadConfirmedFigure(target.jobId, target.questionKey, target.figureId, signal)
+        })
+        const url = URL.createObjectURL(image)
         urls.push(url)
         figureUrls[figureAssetKey(figure)] = url
       } catch (figureError) {
