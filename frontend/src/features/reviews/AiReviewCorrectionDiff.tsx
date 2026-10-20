@@ -62,7 +62,43 @@ export function readableCorrectionValue(field: string, value: unknown): string {
 
 type DiffPart = { kind: 'same' | 'removed' | 'added'; value: string }
 
-/** 先剥离相同首尾；局部字符 LCS 有固定空间上限，长段替换退回首尾差异，不阻塞页面。 */
+/** Myers 以编辑距离而非全文乘积计费；多处分散小改不会退化为整段删除/新增。 */
+function middleDiff(a: string[], b: string[]): DiffPart[] {
+  const trace: Map<number, number>[] = []
+  let frontier = new Map<number, number>([[1, 0]])
+  let work = 0
+  for (let d = 0; d <= Math.min(a.length + b.length, 512); d++) {
+    trace.push(new Map(frontier))
+    for (let k = -d; k <= d; k += 2) {
+      if (++work > 300_000) break
+      let x = k === -d || (k !== d && (frontier.get(k - 1) ?? -1) < (frontier.get(k + 1) ?? -1))
+        ? frontier.get(k + 1) ?? 0 : (frontier.get(k - 1) ?? 0) + 1
+      let y = x - k
+      while (x < a.length && y < b.length && a[x] === b[y]) { x++; y++; work++ }
+      frontier.set(k, x)
+      if (x < a.length || y < b.length) continue
+      const reversed: DiffPart[] = []
+      for (let depth = d; depth >= 0; depth--) {
+        const previous = trace[depth]
+        const diagonal = x - y
+        const from = diagonal === -depth || (diagonal !== depth && (previous.get(diagonal - 1) ?? -1) < (previous.get(diagonal + 1) ?? -1))
+          ? diagonal + 1 : diagonal - 1
+        const px = previous.get(from) ?? 0
+        const py = px - from
+        while (x > px && y > py) reversed.push({ kind: 'same', value: a[--x] }), y--
+        if (depth === 0) break
+        if (x === px) reversed.push({ kind: 'added', value: b[--y] })
+        else reversed.push({ kind: 'removed', value: a[--x] })
+      }
+      return reversed.reverse()
+    }
+    if (work > 300_000) break
+  }
+  // 完全重写的超长文本也只展示有限局部，全文保留在显式展开中。
+  return [{ kind: 'removed', value: a.join('') }, { kind: 'added', value: b.join('') }]
+}
+
+/** 保留完整数学单元；纯排版空白不挤占默认差异窗口，原文仍可完整展开核对。 */
 function textDiff(before: string, after: string): DiffPart[] {
   const left = textUnits(before)
   const right = textUnits(after)
@@ -80,31 +116,26 @@ function textDiff(before: string, after: string): DiffPart[] {
     else parts.push({ kind, value })
   }
   add('same', left.slice(0, start).join(''))
-  if ((a.length + 1) * (b.length + 1) <= 40_000) {
-    const width = b.length + 1
-    const lengths = new Uint32Array((a.length + 1) * width)
-    for (let i = a.length - 1; i >= 0; i--) {
-      for (let j = b.length - 1; j >= 0; j--) {
-        lengths[i * width + j] = a[i] === b[j]
-          ? 1 + lengths[(i + 1) * width + j + 1]
-          : Math.max(lengths[(i + 1) * width + j], lengths[i * width + j + 1])
-      }
-    }
-    let i = 0
-    let j = 0
-    while (i < a.length || j < b.length) {
-      if (i < a.length && j < b.length && a[i] === b[j]) {
-        add('same', a[i++]); j++
-      } else if (i < a.length && (j === b.length || lengths[(i + 1) * width + j] >= lengths[i * width + j + 1])) {
-        add('removed', a[i++])
-      } else add('added', b[j++])
-    }
-  } else {
-    add('removed', a.join(''))
-    add('added', b.join(''))
-  }
+  for (const part of middleDiff(a, b)) add(part.kind, part.value)
   add('same', end ? left.slice(left.length - end).join('') : '')
   return parts
+}
+
+/** 默认最多四处变化；忽略纯空白编辑，全文仍按需展开，不宣称省略部分未修改。 */
+function localParts(parts: DiffPart[]): DiffPart[] {
+  const cleaned: DiffPart[] = []
+  for (const part of parts) {
+    if (part.kind !== 'same' && !part.value.trim()) continue
+    const last = cleaned.at(-1)
+    if (last?.kind === part.kind) last.value += part.value
+    else cleaned.push({ ...part })
+  }
+  let groups = 0
+  for (let index = 0; index < cleaned.length; index++) {
+    if (cleaned[index].kind !== 'same' && (index === 0 || cleaned[index - 1].kind === 'same')) groups++
+    if (groups > 4) return [...cleaned.slice(0, index), { kind: 'same', value: '…（其余修改见完整内容）' }]
+  }
+  return cleaned
 }
 
 function excerpt(parts: DiffPart[], index: number, compact: boolean): string {
@@ -164,8 +195,8 @@ export function AiReviewCorrectionDiff({ field, before, after, historical = fals
   const figures = field === 'figures' ? figureValues(before, after) : null
   const previous = figures?.before ?? readableCorrectionValue(field, before)
   const next = figures?.after ?? readableCorrectionValue(field, after)
-  const parts = textDiff(previous, next)
-  const compact = previous.length > 240 || next.length > 240
+  const parts = localParts(textDiff(previous, next))
+  const compact = previous.length > 160 || next.length > 160
   const beforeLabel = historical ? '当时修改前' : '修改前'
   const afterLabel = historical ? '当时修改后' : '修改后'
   return <div className="mt-2 space-y-2">
