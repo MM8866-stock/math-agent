@@ -38,7 +38,7 @@ from app.models import (
 )
 from app.pipeline.mineru_client import MinerUResult
 from app.services.imports.artifact_versions import STANDARD_PDF_ARTIFACT_VERSION
-from app.services.imports.layout_config import mineru_layout_config
+from app.services.imports.layout_config import mineru_layout_config_v4
 from app.services.imports.mineru_snapshot import mineru_config_snapshot
 from app.services.imports.question_regions import _V2_PART_KEYS, _V2_QUESTION_KEYS
 from app.services.secrets import encrypt_secret
@@ -345,7 +345,8 @@ def seed_region_job(session: Session, storage_root: Path) -> dict:
             "recognition_mode": "vision_llm",
             "review_policy": "two-human-gates-v1",
             "mineru_config": mineru_config_snapshot(),
-            "layout_config": mineru_layout_config(),
+            # 历史回归夹具：只模拟 v4 冻结任务，current v5 由专门的新纵切覆盖。
+            "layout_config": mineru_layout_config_v4(),
             "layout_binding": _snapshot(layout, images=True),
             "extract_binding": _snapshot(vision, images=True),
         },

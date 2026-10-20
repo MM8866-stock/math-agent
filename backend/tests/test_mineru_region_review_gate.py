@@ -22,7 +22,7 @@ from app.services.imports import question_source_bundle_io as bundle_io
 from app.services.imports.mineru_snapshot import canonical_hash
 from app.services.imports import region_review
 from app.services.imports import region_review_v2 as review_v2
-from app.services.imports.layout_config import mineru_layout_config
+from app.services.imports.layout_config import mineru_layout_config_v4
 from app.services.imports.layout_labels import manifest_from_block_labels
 from app.services.imports.question_crops import QuestionCropper
 from app.services.imports.question_regions import parse_region_manifest
@@ -732,7 +732,7 @@ def _ready_job(db, *, shared=True):
     job.stage_inputs = {
         "pipeline_version": PIPELINE_MINERU_REGION,
         "recognition_mode": "vision_llm",
-        "layout_config": mineru_layout_config(),
+        "layout_config": mineru_layout_config_v4(),
         "extract_binding": {"binding_id": str(uuid.uuid4()), "config_version": 1, "supports_images": True},
     }
     job.stage_outputs = {
@@ -744,7 +744,7 @@ def _ready_job(db, *, shared=True):
             "evidence_artifact_id": str(evidence.id), "source_artifact_id": str(layout.id),
             "coordinate_space": "mineru-page-points-3.4.4", "artifact_hash": canonical_hash(layout_payload),
             "crops": {}, "draft_bundles": {}, "original_manifest": manifest,
-            "crop_profile": mineru_layout_config()["crop_profile"], "layout_config": mineru_layout_config(),
+            "crop_profile": mineru_layout_config_v4()["crop_profile"], "layout_config": mineru_layout_config_v4(),
             "page_count": 1, "pages": [{"page_no": 1, "width": 420, "height": 640}], "diagnostics": [],
         },
     }

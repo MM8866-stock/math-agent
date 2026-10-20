@@ -27,7 +27,7 @@ from app.models import (
     Paper,
     ProcessingArtifact,
 )
-from app.services.imports.layout_config import mineru_layout_config
+from app.services.imports.layout_config import mineru_layout_config_v4
 from app.services.imports.question_crops import crop_question
 from app.services.imports.stages import layout as layout_module
 from app.services.imports.stages.layout import run_locating_questions
@@ -229,7 +229,7 @@ def _seed(session, tmp_path, monkeypatch) -> ImportJob:
             # 定位执行只保留当前 MinerU v4：旧 region-v1 快照在领取与排队前就被拒绝。
             "pipeline_version": "mineru-region-v1",
             "recognition_mode": "mineru_llm",
-            "layout_config": mineru_layout_config(),
+            "layout_config": mineru_layout_config_v4(),
             "extract_binding": {
                 "binding_id": str(binding.id),
                 "config_version": config_version,
@@ -523,7 +523,7 @@ def test_dispatcher_fails_closed_before_any_stage_for_a_retired_region_snapshot(
 
 def test_dispatcher_fails_closed_for_a_frozen_v3_snapshot_before_mineru(sessions, tmp_path, monkeypatch):
     """v3 冻结的 MinerU 快照连整卷 OCR 都不执行：任何阶段前失败关闭，不刷新协议。"""
-    frozen = {**mineru_layout_config(), "label_schema_version": "question-block-labels-v3"}
+    frozen = {**mineru_layout_config_v4(), "label_schema_version": "question-block-labels-v3"}
     with sessions() as session:
         job = _retired_job(
             session, tmp_path, monkeypatch,

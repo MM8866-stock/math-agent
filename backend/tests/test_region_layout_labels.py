@@ -318,7 +318,7 @@ def test_recompute_uses_manual_geometry_and_preserves_part_ids():
 
 def test_mineru_image_failure_retries_the_same_binding_and_keeps_figures(monkeypatch):
     """验证图片标签失败后按同一绑定重试文本标签，图形块仍被保留。"""
-    from app.services.imports.layout_config import mineru_layout_config
+    from app.services.imports.layout_config import mineru_layout_config_v4
     from app.services.imports.stages import layout
 
     blocks = [leaf("a", [60, 100, 700, 180], "1."), leaf("g", [80, 190, 200, 280], "", kind="figure")]
@@ -346,7 +346,7 @@ def test_mineru_image_failure_retries_the_same_binding_and_keeps_figures(monkeyp
     monkeypatch.setattr(layout, "_request_labels", fake_request)
     attempt = {
         "job_id": "job", "external_calls": 0, "route_history": [],
-        "stage_inputs": {"layout_config": mineru_layout_config(), "layout_binding": {"id": "same"}},
+        "stage_inputs": {"layout_config": mineru_layout_config_v4(), "layout_binding": {"id": "same"}},
     }
     manifest = layout._locate_mineru(None, attempt, b"pdf")
     assert calls == [
@@ -361,7 +361,7 @@ def test_mineru_image_failure_retries_the_same_binding_and_keeps_figures(monkeyp
 
 def test_mineru_label_budget_stops_at_three_without_coordinate_fallback(monkeypatch):
     """验证标签重试上限为三次，且不会退回坐标或视觉矩形方案。"""
-    from app.services.imports.layout_config import mineru_layout_config
+    from app.services.imports.layout_config import mineru_layout_config_v4
     from app.services.imports.stages import layout
 
     async def always_fail(model, sent, pages, *, max_chars, label_schema_version):
@@ -378,7 +378,7 @@ def test_mineru_label_budget_stops_at_three_without_coordinate_fallback(monkeypa
     monkeypatch.setattr(layout, "_request_labels", always_fail)
     attempt = {
         "job_id": "job", "external_calls": 0, "route_history": [],
-        "stage_inputs": {"layout_config": mineru_layout_config(), "layout_binding": {}},
+        "stage_inputs": {"layout_config": mineru_layout_config_v4(), "layout_binding": {}},
     }
     with pytest.raises(ImportStageError):
         layout._locate_mineru(None, attempt, b"pdf")
@@ -390,7 +390,7 @@ def test_mineru_label_budget_stops_at_three_without_coordinate_fallback(monkeypa
 
 def test_scanned_pdf_without_text_layer_still_uses_mineru_block_labels(monkeypatch):
     """T-01：无文本层扫描件也必须走整卷 MinerU 块标签，不退回视觉矩形或文本切分。"""
-    from app.services.imports.layout_config import mineru_layout_config
+    from app.services.imports.layout_config import mineru_layout_config_v4
     from app.services.imports.stages import layout
 
     leaves = [
@@ -410,7 +410,7 @@ def test_scanned_pdf_without_text_layer_still_uses_mineru_block_labels(monkeypat
             "job_id": str(job_id), "token": "token", "external_calls": 0, "route_history": [],
             "stage_inputs": {
                 "pipeline_version": "mineru-region-v1",
-                "layout_config": mineru_layout_config(),
+                "layout_config": mineru_layout_config_v4(),
             },
         }
 
@@ -693,10 +693,10 @@ def _label_gateway(content: str, *, finish_reason: str = "stop"):
 def _locate_env(monkeypatch, blocks, gateway, *, label_attempts: int = 1):
     """搭好只替换外部网关与 MinerU 读取的 v4 定位环境，返回 (layout, attempt)。"""
 
-    from app.services.imports.layout_config import mineru_layout_config
+    from app.services.imports.layout_config import mineru_layout_config_v4
     from app.services.imports.stages import layout
 
-    config = mineru_layout_config()
+    config = mineru_layout_config_v4()
     config = {**config, "budgets": {**config["budgets"], "label_attempts": label_attempts}}
     monkeypatch.setattr(layout, "load_mineru_layout", lambda *args, **kwargs: {
         "ok": True, "blocks": blocks, "diagnostics": [], "pages": [{"page_no": 1}, {"page_no": 2}],
