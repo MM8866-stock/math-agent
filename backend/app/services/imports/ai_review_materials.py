@@ -7,7 +7,7 @@ import json
 from copy import deepcopy
 
 from app.services.imports.ai_review_contract import SCHEMA, ReviewFailure, public_model
-from app.services.imports.ai_review_transcription_v5 import SYSTEM_PROMPT, TRANSCRIPTION_V5_SCHEMA
+from app.services.imports.ai_review_transcription_v6 import SYSTEM_PROMPT, TRANSCRIPTION_V6_SCHEMA
 from app.services.imports.ai_review_figure_safety import FigureBindingError, figure_mapping
 from app.services.imports.limits import MAX_ASSET_BYTES, MAX_QUESTION_IMAGE_BYTES
 from app.services.imports.recognition import PIPELINE_ZJW_QUESTION
@@ -139,7 +139,7 @@ def prepare_request(db, job, candidate, *, binding: dict) -> dict:
             for row in bundle.get("block_roles") or [] if "graphic_field" in row
         ]
     request = {
-        "schema": SCHEMA, "response_schema": TRANSCRIPTION_V5_SCHEMA,
+        "schema": SCHEMA, "response_schema": TRANSCRIPTION_V6_SCHEMA,
         "job_id": str(job.id), "candidate_id": str(candidate.id),
         "question_key": evidence.get("question_key"), "bundle_hash": bundle["bundle_hash"],
         "input_content_hash": content_hash_of(candidate), "candidate": content_snapshot(candidate),

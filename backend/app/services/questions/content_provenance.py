@@ -63,6 +63,14 @@ def _clean_content_provenance(subject: object, provenance: object) -> dict:
                 if isinstance(entry.get(name), str):
                     cleaned[name] = entry[name]
         result[key] = cleaned
+    # 后续解析重生成是独立工作标记，不是正文来源；空解析也必须能携带。
+    from app.services.imports.ai_review_transcription_v6 import (
+        SOLUTION_REGENERATION_KEY, serialize_solution_regeneration_marker,
+    )
+
+    marker = serialize_solution_regeneration_marker(provenance.get(SOLUTION_REGENERATION_KEY))
+    if marker is not None and marker["solution_content_hash"] == field_content_hash(getattr(subject, "solution_text", None)):
+        result[SOLUTION_REGENERATION_KEY] = marker
     return result
 
 
@@ -102,6 +110,9 @@ def mark_human_content_provenance(
     else:
         original_provenance = getattr(subject, "content_provenance", None)
     provenance = deepcopy(original_provenance) if isinstance(original_provenance, dict) else {}
+    if "solution_text" in changed:
+        # 只清除针对旧解析的任务标记；修改其他字段不能冒充解析已修。
+        provenance.pop("solution_regeneration_required", None)
     for field in changed:
         key = _CONTENT_FIELDS[field]
         value = getattr(subject, field, None)
@@ -153,10 +164,13 @@ def serialize_ai_review(value: object) -> dict | None:
         from app.services.imports.ai_review_transcription import TRANSCRIPTION_CHECK_NAMES, TRANSCRIPTION_SCHEMA
         from app.services.imports.ai_review_transcription_v4 import TRANSCRIPTION_V4_CHECK_NAMES, TRANSCRIPTION_V4_SCHEMA
         from app.services.imports.ai_review_transcription_v5 import TRANSCRIPTION_V5_CHECK_NAMES, TRANSCRIPTION_V5_SCHEMA
+        from app.services.imports.ai_review_transcription_v6 import TRANSCRIPTION_V6_CHECK_NAMES, TRANSCRIPTION_V6_SCHEMA
 
         nested = value.get("result")
         wire = value.get("response_schema") or (nested.get("schema_version") if isinstance(nested, dict) else None)
-        if wire == TRANSCRIPTION_V5_SCHEMA:
+        if wire == TRANSCRIPTION_V6_SCHEMA:
+            check_names = TRANSCRIPTION_V6_CHECK_NAMES
+        elif wire == TRANSCRIPTION_V5_SCHEMA:
             check_names = TRANSCRIPTION_V5_CHECK_NAMES
         elif wire == TRANSCRIPTION_V4_SCHEMA:
             check_names = TRANSCRIPTION_V4_CHECK_NAMES
@@ -167,7 +181,8 @@ def serialize_ai_review(value: object) -> dict | None:
             check = checks.get(key)
             if isinstance(check, dict):
                 public_check = {}
-                if check.get("status") in ("passed", "failed", "uncertain"):
+                if check.get("status") in (("passed", "failed", "uncertain", "deferred") if wire == TRANSCRIPTION_V6_SCHEMA
+                                           else ("passed", "failed", "uncertain")):
                     public_check["status"] = check["status"]
                 if isinstance(check.get("evidence"), str):
                     public_check["evidence"] = check["evidence"]
@@ -182,9 +197,12 @@ def serialize_ai_review(value: object) -> dict | None:
         from app.services.imports.ai_review_transcription import TRANSCRIPTION_SCHEMA, serialize_transcription_result
         from app.services.imports.ai_review_transcription_v4 import TRANSCRIPTION_V4_SCHEMA, serialize_transcription_v4_result
         from app.services.imports.ai_review_transcription_v5 import TRANSCRIPTION_V5_SCHEMA, serialize_transcription_v5_result
+        from app.services.imports.ai_review_transcription_v6 import TRANSCRIPTION_V6_SCHEMA, serialize_transcription_v6_result
 
         nested = value["result"]
-        if isinstance(nested, dict) and nested.get("schema_version") == TRANSCRIPTION_V5_SCHEMA:
+        if isinstance(nested, dict) and nested.get("schema_version") == TRANSCRIPTION_V6_SCHEMA:
+            public_result = serialize_transcription_v6_result(nested)
+        elif isinstance(nested, dict) and nested.get("schema_version") == TRANSCRIPTION_V5_SCHEMA:
             public_result = serialize_transcription_v5_result(nested)
         elif isinstance(nested, dict) and nested.get("schema_version") == TRANSCRIPTION_V4_SCHEMA:
             public_result = serialize_transcription_v4_result(nested)

@@ -43,6 +43,10 @@ from app.services.imports.ai_review_transcription_v4 import (
 from app.services.imports.ai_review_transcription_v5 import (
     TRANSCRIPTION_V5_SCHEMA, resolved_problem_codes as v5_resolved_problem_codes,
 )
+from app.services.imports.ai_review_transcription_v6 import (
+    SOLUTION_REGENERATION_KEY, TRANSCRIPTION_V6_SCHEMA,
+    resolved_problem_codes as v6_resolved_problem_codes,
+)
 from app.services.imports.recognition import PIPELINE_ZJW_QUESTION, load_frozen_model
 from app.services.imports.stages.prepare_pdf import ImportStageError, ImportStageSuperseded
 from app.services.imports.worker_leases import (
@@ -248,7 +252,8 @@ def current_ai_review_passed(candidate, job) -> bool:
                 or not is_active_candidate(candidate) or _human_touched(candidate)
                 or candidate.status in {CandidateStatus.rejected, CandidateStatus.superseded}):
             return False
-        record = _mapping(_mapping(candidate.split_evidence).get(_NAMESPACE))
+        evidence = _mapping(candidate.split_evidence)
+        record = _mapping(evidence.get(_NAMESPACE))
         if (record.get("status") != "passed" or not _record_matches(candidate, job, record)
                 or not _digest(record.get("bundle_hash")) or not record.get("source_fingerprint")
                 or record.get("model") != public_model(job.stage_inputs[_NAMESPACE]["binding"])
@@ -278,6 +283,12 @@ def current_ai_review_passed(candidate, job) -> bool:
                 or candidate_content_hash(**{**original, **decision.additions, **decision.corrections}) != content_hash_of(candidate)):
             return False
         provenance = candidate_content_provenance(candidate)
+        if request.get("response_schema") == TRANSCRIPTION_V6_SCHEMA:
+            # 标记与批准是同一份服务器裁决；不能删标记后仍重放 passed 凭证。
+            marker = _mapping(decision.result).get(SOLUTION_REGENERATION_KEY)
+            declared = _mapping(evidence.get("content_provenance"))
+            if provenance.get(SOLUTION_REGENERATION_KEY) != marker or declared.get(SOLUTION_REGENERATION_KEY) != marker:
+                return False
         for field, value in decision.corrections.items():
             key = _correction_provenance_key(field)
             expected = correction_provenance(field, value)
@@ -745,7 +756,10 @@ def _apply_transcription_corrections(
         else:
             provenance[key] = entry
     final = content_snapshot(candidate)
-    if request.get("response_schema") == TRANSCRIPTION_V5_SCHEMA:
+    if request.get("response_schema") == TRANSCRIPTION_V6_SCHEMA:
+        removable = v6_resolved_problem_codes(decision.result or {}, final, decision.corrections,
+                                             bundle=request["bundle"], images=request["images"])
+    elif request.get("response_schema") == TRANSCRIPTION_V5_SCHEMA:
         removable = v5_resolved_problem_codes(decision.result or {}, final, decision.corrections,
                                              bundle=request["bundle"], images=request["images"])
     else:
@@ -789,11 +803,11 @@ def _save(db, run: _Run, claim: _Claim, request: dict | None, decision: Decision
     if decision.additions:
         decision = failure_decision(ReviewFailure("ai_review_generation_forbidden", "图文审核不能自动生成答案或解析，请人工核对"))
     is_repair = bool(request is not None
-                     and request.get("response_schema") in {TRANSCRIPTION_V4_SCHEMA, TRANSCRIPTION_V5_SCHEMA}
+                     and request.get("response_schema") in {TRANSCRIPTION_V4_SCHEMA, TRANSCRIPTION_V5_SCHEMA, TRANSCRIPTION_V6_SCHEMA}
                      and _mapping(decision.result).get("schema_version") == request.get("response_schema"))
     if decision.corrections and not is_repair:
         decision = failure_decision(ReviewFailure("ai_review_invalid_response", "旧版审核建议不能自动应用，请人工核对"))
-    if decision.status == "passed" or decision.corrections:
+    if decision.status == "passed" or decision.corrections or _mapping(decision.result).get(SOLUTION_REGENERATION_KEY):
         try:
             # 最后一道真实材料校验；确定修正即便仍需人工也必须再读全部真图。
             if request is None:
@@ -807,6 +821,12 @@ def _save(db, run: _Run, claim: _Claim, request: dict | None, decision: Decision
     stamp = _now().isoformat()
     if is_repair and decision.status in {"passed", "needs_review"}:
         _apply_transcription_corrections(db, candidate, evidence, provenance, decision, request=request)
+        if request["response_schema"] == TRANSCRIPTION_V6_SCHEMA:
+            marker = _mapping(decision.result).get(SOLUTION_REGENERATION_KEY)
+            if marker is None:
+                provenance.pop(SOLUTION_REGENERATION_KEY, None)
+            else:
+                provenance[SOLUTION_REGENERATION_KEY] = deepcopy(marker)
     if (decision.status == "passed" and request is not None
             and request.get("response_schema") == TRANSCRIPTION_SCHEMA
             and _mapping(decision.result).get("schema_version") == TRANSCRIPTION_SCHEMA):

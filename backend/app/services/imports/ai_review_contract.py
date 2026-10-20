@@ -12,6 +12,7 @@ if TYPE_CHECKING:
     from app.services.imports.ai_review_transcription import TranscriptionResponse
     from app.services.imports.ai_review_transcription_v4 import TranscriptionV4Response
     from app.services.imports.ai_review_transcription_v5 import TranscriptionV5Response
+    from app.services.imports.ai_review_transcription_v6 import TranscriptionV6Response
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
@@ -133,12 +134,13 @@ def _not_finite(value: str):
 
 def parse_response(
     raw: object, *, response_schema: str | None = None,
-) -> ReviewResponse | CompactResponse | TranscriptionResponse | TranscriptionV4Response | TranscriptionV5Response:
+) -> ReviewResponse | CompactResponse | TranscriptionResponse | TranscriptionV4Response | TranscriptionV5Response | TranscriptionV6Response:
     # 延迟导入，v1 策略命名空间不依赖新 wire；旧无 marker 缓存按自身形状重放。
     from app.services.imports.ai_review_compact import COMPACT_SCHEMA, CompactResponse
     from app.services.imports.ai_review_transcription import TRANSCRIPTION_SCHEMA, TranscriptionResponse
     from app.services.imports.ai_review_transcription_v4 import TRANSCRIPTION_V4_SCHEMA, TranscriptionV4Response
     from app.services.imports.ai_review_transcription_v5 import TRANSCRIPTION_V5_SCHEMA, TranscriptionV5Response
+    from app.services.imports.ai_review_transcription_v6 import TRANSCRIPTION_V6_SCHEMA, TranscriptionV6Response
 
     try:
         if isinstance(raw, str):
@@ -149,8 +151,11 @@ def parse_response(
             raise ValueError("review must be an object")
         if len(json.dumps(raw, ensure_ascii=False, allow_nan=False)) > MAX_RESPONSE_CHARS:
             raise ValueError("oversized review")
-        if response_schema not in (None, COMPACT_SCHEMA, TRANSCRIPTION_SCHEMA, TRANSCRIPTION_V4_SCHEMA, TRANSCRIPTION_V5_SCHEMA):
+        if response_schema not in (None, COMPACT_SCHEMA, TRANSCRIPTION_SCHEMA, TRANSCRIPTION_V4_SCHEMA,
+                                    TRANSCRIPTION_V5_SCHEMA, TRANSCRIPTION_V6_SCHEMA):
             raise ValueError("unsupported review response schema")
+        if response_schema == TRANSCRIPTION_V6_SCHEMA:
+            return TranscriptionV6Response.model_validate(raw)
         if response_schema == TRANSCRIPTION_V5_SCHEMA:
             return TranscriptionV5Response.model_validate(raw)
         if response_schema == TRANSCRIPTION_V4_SCHEMA:
@@ -160,6 +165,8 @@ def parse_response(
         if response_schema == COMPACT_SCHEMA:
             return CompactResponse.model_validate(raw)
         if "schema_version" in raw:
+            if raw["schema_version"] == TRANSCRIPTION_V6_SCHEMA:
+                return TranscriptionV6Response.model_validate(raw)
             if raw["schema_version"] == TRANSCRIPTION_V5_SCHEMA:
                 return TranscriptionV5Response.model_validate(raw)
             if raw["schema_version"] == TRANSCRIPTION_V4_SCHEMA:
@@ -227,8 +234,11 @@ def evaluate_response(raw: object, request: dict, *, blockers: list[str]) -> Dec
     from app.services.imports.ai_review_transcription import TranscriptionResponse, evaluate_transcription_response
     from app.services.imports.ai_review_transcription_v4 import TranscriptionV4Response, evaluate_transcription_v4_response
     from app.services.imports.ai_review_transcription_v5 import TranscriptionV5Response, evaluate_transcription_v5_response
+    from app.services.imports.ai_review_transcription_v6 import TranscriptionV6Response, evaluate_transcription_v6_response
 
     response = parse_response(raw, response_schema=request.get("response_schema"))
+    if isinstance(response, TranscriptionV6Response):
+        return evaluate_transcription_v6_response(response, request, blockers=blockers)
     if isinstance(response, TranscriptionV5Response):
         return evaluate_transcription_v5_response(response, request, blockers=blockers)
     if isinstance(response, TranscriptionV4Response):
