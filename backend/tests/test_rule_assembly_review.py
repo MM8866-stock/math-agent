@@ -140,11 +140,12 @@ def _seed_rule_region(session, tmp_path, monkeypatch):
     return job, seeded, gateway, whole, detail
 
 
-def _v4_for_request(request: dict) -> dict:
-    """按真实请求构造 v4 响应：原图无答案解析备注、候选留空不适用。"""
+def _review_for_request(request: dict) -> dict:
+    """按新执行的冻结 wire 构造响应，不把 v4 替身冒充当前协议。"""
 
     return {
-        "schema_version": "question-ai-review-transcription-v4",
+        **({"unresolved": []} if request["response_schema"] == "question-ai-review-transcription-v5" else {}),
+        "schema_version": request["response_schema"],
         "candidate_id": request["candidate_id"],
         "bundle_hash": request["bundle_hash"],
         "input_content_hash": request["input_content_hash"],
@@ -342,7 +343,7 @@ def test_rule_reuse_with_real_problem_still_needs_human(sessions, tmp_path, monk
         session.commit()
         row_id = row.id
 
-        run_ai_review(session, job.id, reviewer=_v4_for_request)
+        run_ai_review(session, job.id, reviewer=_review_for_request)
         session.expire_all()
         job = session.get(ImportJob, job.id)
         row = session.get(QuestionCandidate, row_id)
@@ -358,7 +359,7 @@ def test_rule_job_v4_pass_reaches_automatic_approval_and_publication(sessions, t
     with sessions() as session:
         job, _seeded, gateway, _whole, _detail = _seed_rule_region(session, tmp_path, monkeypatch)
         run_extracting_questions(session, job.id)
-        run_ai_review(session, job.id, reviewer=_v4_for_request)
+        run_ai_review(session, job.id, reviewer=_review_for_request)
         session.expire_all()
         job = session.get(ImportJob, job.id)
         rows = list(session.scalars(
