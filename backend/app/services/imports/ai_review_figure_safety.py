@@ -1,0 +1,92 @@
+"""审核配图引用的确定性身份映射；不推断字段、标签或版面语义。"""
+from __future__ import annotations
+
+from copy import deepcopy
+
+from app.services.questions.option_figures import OPTION_LABELS
+
+
+class FigureBindingError(ValueError):
+    """只包含可公开的固定原因，不携带路径或资产凭证。"""
+
+    def __init__(self, code: str, message: str):
+        self.code = code
+        self.message = message
+        super().__init__(message)
+
+
+def bound_figures(candidate: dict, bundle: dict, images: list[dict]) -> list[tuple[dict, dict]]:
+    """仅以现有引用 artifact_id 与本题 bundle 资产一一绑定，并核对送审摘要。"""
+    refs = candidate.get("figures")
+    assets = bundle.get("figure_assets")
+    refs = [] if refs is None else refs
+    assets = [] if assets is None else assets
+    if not isinstance(refs, list) or not isinstance(assets, list):
+        raise FigureBindingError("figure_mapping_incomplete", "当前配图引用结构无法完整绑定，不能自动改变归属")
+    manifest = {image.get("image_id"): image for image in images}
+    bound, seen = [], set()
+    for ref in refs:
+        if not isinstance(ref, dict) or not isinstance(ref.get("artifact_id"), str) or not ref["artifact_id"]:
+            raise FigureBindingError("figure_mapping_incomplete", "当前配图缺少可核验的既有资产身份，不能自动改变归属")
+        matches = [asset for asset in assets if isinstance(asset, dict)
+                   and asset.get("artifact_id") == ref["artifact_id"]]
+        if len(matches) != 1:
+            raise FigureBindingError("figure_mapping_incomplete", "当前配图不能唯一绑定本题封存材料，不能自动改变归属")
+        asset = matches[0]
+        figure_id = asset.get("figure_id")
+        if (not isinstance(figure_id, str) or not figure_id or figure_id in seen
+                or sum(isinstance(item, dict) and item.get("figure_id") == figure_id for item in assets) != 1
+                or (ref.get("figure_id") is not None and ref["figure_id"] != figure_id)
+                or (ref.get("sha256") is not None and ref["sha256"] != asset.get("sha256"))):
+            raise FigureBindingError("figure_mapping_incomplete", "当前配图身份存在重复或冲突，不能自动改变归属")
+        image = manifest.get(f"figure:{figure_id}") or {}
+        if (not isinstance(asset.get("sha256"), str) or not asset["sha256"]
+                or image.get("sha256") != asset["sha256"]
+                or image.get("role") != f"figure:{asset.get('source_part_id')}"):
+            raise FigureBindingError("asset_unavailable", "当前配图的真实材料未完整送审或摘要不符，不能自动改变归属")
+        seen.add(figure_id)
+        bound.append((ref, asset))
+    return bound
+
+
+def figure_mapping(candidate: dict, bundle: dict, images: list[dict]) -> list[dict]:
+    """供模型与公开审计读取的安全身份/归属，不暴露存储引用。"""
+    return [{"figure_id": asset["figure_id"],
+             "role": ref.get("role") if ref.get("role") in ("stem", "solution") else None,
+             "option_label": ref.get("option_label") if isinstance(ref.get("option_label"), str)
+             and ref["option_label"] in OPTION_LABELS else None}
+            for ref, asset in bound_figures(candidate, bundle, images)]
+
+
+def valid_figure_value(value: object) -> bool:
+    if not isinstance(value, list) or len(value) > 200:
+        return False
+    seen = set()
+    for row in value:
+        if (not isinstance(row, dict) or set(row) != {"figure_id", "role", "option_label"}
+                or not isinstance(row["figure_id"], str) or not row["figure_id"] or len(row["figure_id"]) > 160
+                or row["figure_id"] in seen or row["role"] not in ("stem", "solution")
+                or (row["option_label"] is not None and (not isinstance(row["option_label"], str)
+                                                        or row["option_label"] not in OPTION_LABELS))
+                or (row["role"] == "solution" and row["option_label"] is not None)):
+            return False
+        seen.add(row["figure_id"])
+    return True
+
+
+def corrected_figures(value: list[dict], candidate: dict, bundle: dict, images: list[dict]) -> list[dict]:
+    """全量安全映射换回原引用深拷贝；仅 role/option_label 可以改变。"""
+    bound = bound_figures(candidate, bundle, images)
+    rows = {row["figure_id"]: row for row in value}
+    if set(rows) != {asset["figure_id"] for _, asset in bound}:
+        raise FigureBindingError("figure_mapping_incomplete", "配图修正未精确覆盖全部现有引用，不能增删或更换资产")
+    result = []
+    for ref, asset in bound:
+        row = rows[asset["figure_id"]]
+        updated = deepcopy(ref)
+        updated["role"] = row["role"]
+        # 缺省与显式 null 的含义一致；不制造仅新增 null 的虚假修复。
+        if row["option_label"] is not None or "option_label" in updated:
+            updated["option_label"] = row["option_label"]
+        result.append(updated)
+    return result

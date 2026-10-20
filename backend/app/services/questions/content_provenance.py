@@ -13,7 +13,7 @@ if TYPE_CHECKING:
 
 _CONTENT_FIELDS = {
     "answer_text": "answer", "solution_text": "solution", "notes_text": "notes",
-    "stem_text": "stem", "options_json": "options", "formulas": "formulas",
+    "stem_text": "stem", "options_json": "options", "formulas": "formulas", "figures": "figures",
 }
 _SOURCES = frozenset({"original", "ai_generated", "human"})
 _AI_PROVENANCE_FIELDS = ("model_name", "provider_id", "generated_at", "review_schema")
@@ -40,7 +40,7 @@ def _clean_content_provenance(subject: object, provenance: object) -> dict:
     for field, key in _CONTENT_FIELDS.items():
         value = getattr(subject, field, None)
         entry = provenance.get(key)
-        structured = field in {"options_json", "formulas"}
+        structured = field in {"options_json", "formulas", "figures"}
         if not value or not isinstance(entry, dict) or (not structured and not isinstance(value, str)):
             continue
         source = entry.get("source")
@@ -108,7 +108,7 @@ def mark_human_content_provenance(
         if value is None or value == "":
             provenance.pop(key, None)
         else:
-            if field in {"options_json", "formulas"}:
+            if field in {"options_json", "formulas", "figures"}:
                 from app.services.imports.ai_review_contract import canonical_hash
 
                 content_hash = canonical_hash(value)
@@ -152,10 +152,13 @@ def serialize_ai_review(value: object) -> dict | None:
     if isinstance(checks, dict):
         from app.services.imports.ai_review_transcription import TRANSCRIPTION_CHECK_NAMES, TRANSCRIPTION_SCHEMA
         from app.services.imports.ai_review_transcription_v4 import TRANSCRIPTION_V4_CHECK_NAMES, TRANSCRIPTION_V4_SCHEMA
+        from app.services.imports.ai_review_transcription_v5 import TRANSCRIPTION_V5_CHECK_NAMES, TRANSCRIPTION_V5_SCHEMA
 
         nested = value.get("result")
         wire = value.get("response_schema") or (nested.get("schema_version") if isinstance(nested, dict) else None)
-        if wire == TRANSCRIPTION_V4_SCHEMA:
+        if wire == TRANSCRIPTION_V5_SCHEMA:
+            check_names = TRANSCRIPTION_V5_CHECK_NAMES
+        elif wire == TRANSCRIPTION_V4_SCHEMA:
             check_names = TRANSCRIPTION_V4_CHECK_NAMES
         else:
             check_names = TRANSCRIPTION_CHECK_NAMES if wire == TRANSCRIPTION_SCHEMA else _REVIEW_CHECKS
@@ -178,9 +181,12 @@ def serialize_ai_review(value: object) -> dict | None:
         from app.services.imports.ai_review_compact import serialize_compact_result
         from app.services.imports.ai_review_transcription import TRANSCRIPTION_SCHEMA, serialize_transcription_result
         from app.services.imports.ai_review_transcription_v4 import TRANSCRIPTION_V4_SCHEMA, serialize_transcription_v4_result
+        from app.services.imports.ai_review_transcription_v5 import TRANSCRIPTION_V5_SCHEMA, serialize_transcription_v5_result
 
         nested = value["result"]
-        if isinstance(nested, dict) and nested.get("schema_version") == TRANSCRIPTION_V4_SCHEMA:
+        if isinstance(nested, dict) and nested.get("schema_version") == TRANSCRIPTION_V5_SCHEMA:
+            public_result = serialize_transcription_v5_result(nested)
+        elif isinstance(nested, dict) and nested.get("schema_version") == TRANSCRIPTION_V4_SCHEMA:
             public_result = serialize_transcription_v4_result(nested)
         elif isinstance(nested, dict) and nested.get("schema_version") == TRANSCRIPTION_SCHEMA:
             public_result = serialize_transcription_result(nested)
