@@ -128,9 +128,13 @@ def build_question_regions(questions: list[dict], shared: list[dict], labels: di
     leaves = [dict(block) for block in blocks if block.get("label_input", True)]
     labels = {key: dict(value) for key, value in labels.items()}
     _refresh_channels(leaves, labels)
-    from app.services.imports.layout_graphic_semantics import labels_graphic_semantics_version
+    from app.services.imports.layout_graphic_semantics import GraphicSemanticsVersionError, labels_graphic_semantics_version
+    from app.utils.errors import BusinessError, ErrorCode
     # 新协议只构造已声明 owner 的几何，不再给 unresolved 图片猜归属。
-    explicit_graphics = labels_graphic_semantics_version(labels) is not None
+    try:
+        explicit_graphics = labels_graphic_semantics_version(labels) is not None
+    except GraphicSemanticsVersionError as exc:
+        raise BusinessError(ErrorCode.VERSION_CONFLICT, str(exc)) from exc
     rule_assigned = set() if explicit_graphics else _assign_unique_figures(leaves, labels)
     shared_parts = {
         item["material_key"]: _owner_parts(item["material_key"], "shared_material", "material", leaves, labels)

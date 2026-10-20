@@ -7,7 +7,7 @@ from app.services.imports.layout_geometry import finite_rect
 from app.services.imports.layout_evidence import recompute_effective_regions
 from app.services.imports.layout_labels import LABEL_ROLES, OWNER_TYPES, LABEL_SCHEMA_VERSION_V4, manifest_from_block_labels
 from app.services.imports.layout_graphic_semantics import (
-    GRAPHIC_KEYS, LABEL_SCHEMA_VERSION_V5, graphic_binding_error,
+    GRAPHIC_KEYS, LABEL_SCHEMA_VERSION_V5, GraphicSemanticsVersionError, graphic_binding_error,
     labels_graphic_semantics_version, revise_manual_graphic_binding,
 )
 from app.services.imports.question_source_bundle_io import read_verified_artifact, source_byte_limit
@@ -107,7 +107,10 @@ def question_block_roles(question, parts, labels, manifest):
     """
     if len(parts) != len(question.get("parts") or []):
         raise _invalid()
-    labels_graphic_semantics_version(labels)  # 禁止混合或无版本的新语义静默落回旧流程。
+    try:
+        labels_graphic_semantics_version(labels)  # 禁止混合或无版本的新语义静默落回旧流程。
+    except GraphicSemanticsVersionError as exc:
+        raise _invalid(str(exc)) from exc
     overrides = {row["block_id"]: row for row in manifest.get("block_overrides") or []}
     materials = {m["material_key"]: m for m in manifest.get("shared_materials") or []}
     rows = []
@@ -124,14 +127,22 @@ def question_block_roles(question, parts, labels, manifest):
             role, owner_type, owner_key = label.get("role"), label.get("owner_type"), label.get("owner_key")
             coarse = part["role"]
             override = overrides.get(key) or {}
-            if manual and not override.get("suppressed"):
+            manual_role = (
+                label.get("label_schema_version") == LABEL_SCHEMA_VERSION_V5
+                and source_part.get("manual_role") == source_part.get("role")
+                and source_part.get("manual_role") is not None
+                and "role" not in override
+            )
+            if (manual or manual_role) and not override.get("suppressed"):
                 if not ({"owner_type", "owner_key"} & override.keys()):
                     owner_type = "shared_material" if coarse == "shared" else "question"
                     owner_key = material_key if coarse == "shared" else question["question_key"]
                 # A later fine-role edit must not be undone merely because this
                 # fragment already has a geometry-only manual mark.
                 if "role" not in override:
-                    if coarse in {"answer", "solution"}:
+                    if manual_role:
+                        role = {"question": "question_body", "continuation": "question_body", "shared": "material"}.get(coarse, coarse)
+                    elif coarse in {"answer", "solution"}:
                         role = coarse
                     elif coarse == "shared" and role not in {"material", "figure", "table"}:
                         role = "material"
@@ -140,13 +151,13 @@ def question_block_roles(question, parts, labels, manifest):
                     }:
                         role = "question_body"
             semantic_label = {**label, "owner_type": owner_type, "owner_key": owner_key, "role": role}
-            revise_manual_graphic_binding(semantic_label, label)
+            revise_manual_graphic_binding(semantic_label, label, role_changed=manual_role)
             row = {"part_id": part["part_id"], "block_id": key, "owner_type": owner_type,
                    "owner_key": owner_key, "role": role}
             row.update({key: semantic_label[key] for key in GRAPHIC_KEYS if key in semantic_label})
             if "role" in override or (
                 label.get("label_schema_version") == LABEL_SCHEMA_VERSION_V5
-                and (manual or {"owner_type", "owner_key"} & override.keys())
+                and (manual or manual_role or {"owner_type", "owner_key"} & override.keys())
             ):
                 row["role_locked"] = True
             if isinstance(override.get("rect"), list):
@@ -209,7 +220,10 @@ def require_bundle_roles(bundle, context):
     ):
         raise _invalid()
     expected = question_block_roles(question, parts, context["labels"], context["manifest"])
-    semantics = labels_graphic_semantics_version(context["labels"])
+    try:
+        semantics = labels_graphic_semantics_version(context["labels"])
+    except GraphicSemanticsVersionError as exc:
+        raise _invalid(str(exc)) from exc
     if (
         bundle.get("block_role_version") != BLOCK_FIELDS_VERSION or bundle.get("block_roles") != expected
         or ("graphic_semantics_version" in bundle) != (semantics is not None)

@@ -357,7 +357,7 @@ async def _chat(model, instruction: str, content, *, reject_duplicate_keys: bool
     )
     choices = payload.get("choices") if isinstance(payload, dict) else None
     # 标签请求的截断保护：finish_reason=length 一律拒收，不再补一次请求。
-    if (instruction == V4_INSTRUCTION and isinstance(choices, list) and choices
+    if (instruction in (V4_INSTRUCTION, V5_INSTRUCTION) and isinstance(choices, list) and choices
         and isinstance(choices[0], dict) and choices[0].get("finish_reason") == "length"):
         raise ImportStageError(
             "REGION_LAYOUT_OUTPUT_TOO_LARGE",

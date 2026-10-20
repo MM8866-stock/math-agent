@@ -201,6 +201,18 @@ def save_regions(db, job, expected_revision: int, payload: dict, identity) -> di
     page_count = _page_count(pdf_bytes)
     if payload.get("schema_version") != SCHEMA_VERSION_V2:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "新版裁剪必须显式使用 question-regions-v2")
+    # manual_role 只从可信的已存修订派生，客户端不能新造或删除该证据。
+    payload = {**payload}
+    for field in ("questions", "shared_materials"):
+        if isinstance(payload.get(field), list):
+            payload[field] = [
+                {**owner, "parts": [
+                    {key: value for key, value in part.items() if key != "manual_role"}
+                    if isinstance(part, dict) else part for part in owner["parts"]
+                ]}
+                if isinstance(owner, dict) and isinstance(owner.get("parts"), list) else owner
+                for owner in payload[field]
+            ]
     try:
         requested = parse_region_manifest(payload, page_count=page_count)
     except RegionManifestError as exc:
@@ -681,8 +693,11 @@ def _bind_draft_roles(drafts, manifest, labels):
         _validate_graphic_semantics(result[key])
         draft = {**result[key], "block_role_version": BLOCK_FIELDS_VERSION}
         draft["block_roles"] = question_block_roles(question, draft["parts"], labels, manifest)
-        from app.services.imports.layout_graphic_semantics import labels_graphic_semantics_version
-        semantics = labels_graphic_semantics_version(labels)
+        from app.services.imports.layout_graphic_semantics import GraphicSemanticsVersionError, labels_graphic_semantics_version
+        try:
+            semantics = labels_graphic_semantics_version(labels)
+        except GraphicSemanticsVersionError as exc:
+            raise BusinessError(ErrorCode.VERSION_CONFLICT, str(exc)) from exc
         if semantics is not None:
             draft["graphic_semantics_version"] = semantics
         else:

@@ -23,23 +23,27 @@ def graphic_binding_error(row: dict, *, field_key: str = "graphic_field") -> str
     return None
 
 
+class GraphicSemanticsVersionError(ValueError):
+    """有效标签中的图片语义版本不一致，调用边界须拒绝读取。"""
+
+
 def labels_graphic_semantics_version(labels: dict[str, dict]) -> str | None:
     """v4 不加键；新旧混合、未知版本、无版本语义字段一律拒绝。"""
     versions = {row.get("label_schema_version") for row in labels.values()}
     if versions == {LABEL_SCHEMA_VERSION_V5}:
         return GRAPHIC_SEMANTICS_VERSION
     if versions - {None} or any(GRAPHIC_KEYS & row.keys() for row in labels.values()):
-        raise ValueError("块标签图片语义版本混合或不受支持")
+        raise GraphicSemanticsVersionError("块标签图片语义版本混合或不受支持")
     return None
 
 
-def revise_manual_graphic_binding(label: dict, previous: dict, *, graphic: bool = False) -> None:
+def revise_manual_graphic_binding(label: dict, previous: dict, *, graphic: bool = False, role_changed: bool = False) -> None:
     """只在人工改变 owner/role 时清除过期绑定；几何修订保留原映射。"""
     if label.get("label_schema_version") != LABEL_SCHEMA_VERSION_V5:
         return
     if not graphic and "graphic_field" not in previous and label.get("role") not in {"figure", "table"}:
         return
-    changed = any(label.get(key) != previous.get(key) for key in ("owner_type", "owner_key", "role"))
+    changed = role_changed or any(label.get(key) != previous.get(key) for key in ("owner_type", "owner_key", "role"))
     if not changed and "graphic_field" in previous:
         return
     field = "unknown"

@@ -45,7 +45,15 @@ def recompute_effective_regions(
     effective_labels = extras["labels"]
     built["block_overrides"] = [dict(item) for item in manifest.get("block_overrides") or [] if isinstance(item, dict)]
     built["manual_regions"] = [dict(item) for item in manifest.get("manual_regions") or [] if isinstance(item, dict)]
-    replaced_ids = _apply_user_geometry(built, manifest, previous_manifest, diagnostics)
+    # Work on a copy so sanitizing client evidence cannot mutate the trusted previous revision.
+    revised = {**manifest, **{
+        field: [{**owner, "parts": [dict(part) for part in owner.get("parts") or []]}
+                for owner in manifest.get(field) or []]
+        for field in ("questions", "shared_materials")
+    }}
+    _retain_manual_roles(revised, previous_manifest, effective_labels)
+    replaced_ids = _apply_user_geometry(built, revised, previous_manifest, diagnostics)
+    _retain_manual_roles(built, revised, effective_labels, derive_changes=False)
     _exclusive_pollution(leaves, labels, effective_labels, replaced_ids, diagnostics)
     _apply_explicit_statuses(built, manifest)
     _keep_review_marks(built, manifest)
@@ -167,6 +175,38 @@ def _ownership_issues(leaves, effective, question_keys, referenced, diagnostics)
         elif owner_type == "shared_material" and owner_key not in referenced:
             keys = [owner_key] if isinstance(owner_key, str) else []
             diagnostics.append(_issue("undisposed_block", "error", block, question_keys=keys))
+
+
+def _retain_manual_roles(built, previous_manifest, labels, *, derive_changes=True):
+    """片段级角色证据仅由可信前修订派生；不把分框角色写回全局块覆盖。"""
+    from app.services.imports.layout_graphic_semantics import LABEL_SCHEMA_VERSION_V5
+
+    previous_manifest = previous_manifest or {}
+    for field, owner_key in (("questions", "question_key"), ("shared_materials", "material_key")):
+        previous_owners = {owner[owner_key]: owner for owner in previous_manifest.get(field) or []}
+        for owner in built.get(field) or []:
+            previous_parts = (previous_owners.get(owner[owner_key]) or {}).get("parts") or []
+            for part in owner.get("parts") or []:
+                # Ignore any evidence copied from an untrusted requested part.
+                part.pop("manual_role", None)
+                if not any(
+                    (labels.get(key) or {}).get("label_schema_version") == LABEL_SCHEMA_VERSION_V5
+                    and "graphic_field" in labels[key]
+                    for key in part.get("block_ids") or []
+                ):
+                    continue
+                matches = [p for p in previous_parts if p.get("part_id") == part.get("part_id")
+                           and p.get("block_ids") == part.get("block_ids")]
+                if not matches and part.get("block_ids"):
+                    matches = [p for p in previous_parts if p.get("block_ids") == part["block_ids"]]
+                if len(matches) != 1:
+                    continue
+                previous = matches[0]
+                if (
+                    derive_changes and part.get("role") != previous.get("role")
+                    or previous.get("manual_role") == part.get("role")
+                ):
+                    part["manual_role"] = part["role"]
 
 
 def _exclusive_pollution(leaves, original_labels, effective, replaced_ids, diagnostics):
@@ -429,7 +469,7 @@ def _apply_explicit_statuses(built, manifest):
             if explicit in {"source_absent", "not_selected"}:
                 question["parts"] = [
                     part for part in question["parts"]
-                    if part.get("role") != role or part.get("source") in _MANUAL_SOURCES
+                    if part.get("role") != role or part.get("source") in _MANUAL_SOURCES or part.get("manual_role") is not None
                 ]
             has_role = any(part.get("role") == role for part in question["parts"])
             question[field] = explicit if explicit is not None else ("linked" if has_role else "source_absent")
@@ -652,7 +692,7 @@ def _copy_part(part: dict) -> dict:
         copied["reason"] = "人工调整裁剪片段"
     if part.get("replaces_block_ids"):
         copied["replaces_block_ids"] = list(part["replaces_block_ids"])
-    for key in ("material_key", "shared_part_id"):
+    for key in ("material_key", "shared_part_id", "manual_role"):
         if part.get(key):
             copied[key] = part[key]
     return copied
@@ -698,7 +738,7 @@ def _geometry_locked(part, previous_part, order_changed) -> bool:
 def _marked_manual(part) -> bool:
     if not isinstance(part, dict):
         return False
-    return part.get("source") in _MANUAL_SOURCES or bool(part.get("manual_id"))
+    return part.get("source") in _MANUAL_SOURCES or bool(part.get("manual_id")) or part.get("manual_role") is not None
 
 
 def _justified(part) -> bool:

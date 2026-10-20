@@ -34,7 +34,7 @@ _V2_QUESTION_KEYS = _V1_QUESTION_KEYS | {
 }
 _V2_PART_KEYS = _V1_PART_KEYS | {
     "part_id", "block_ids", "source", "column", "material_key", "shared_part_id",
-    "reason", "replaces_block_ids",
+    "reason", "replaces_block_ids", "manual_role",
 }
 _ANSWER_STATES = {"linked", "source_absent", "not_selected", "unresolved"}
 _PART_SOURCES = {"blocks", "manual_region", "manual_override", "shared_material"}
@@ -401,6 +401,8 @@ def _normalize_parts_v2(
         if role not in _ROLES_V2:
             errors.append("invalid_role")
             continue
+        if "manual_role" in item and item["manual_role"] != role:
+            raise RegionManifestError("人工片段角色证据与当前角色不一致")
         part_id = item.get("part_id") or f"{owner_key}p{index:02d}"
         if not isinstance(part_id, str) or not _valid_key(part_id) or part_id in seen_ids:
             errors.append("invalid_part_id")
@@ -430,6 +432,8 @@ def _normalize_parts_v2(
             "source": source,
             "column": column,
         }
+        if "manual_role" in item:
+            part["manual_role"] = role
         reason, replaces, extra_errors = _part_revision(item, source)
         errors.extend(extra_errors)
         if reason is not None:
