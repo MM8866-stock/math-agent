@@ -67,7 +67,8 @@ describe('v5 真实修复差异', () => {
     const audit = panel().getByRole('region', { name: '已应用的原文修正' })
     expect(audit).toHaveTextContent('A：0')
     expect(audit).toHaveTextContent('A：1')
-    expect(audit).toHaveTextContent('公式1：x')
+    expect(audit).toHaveTextContent('公式1：')
+    expect(audit.querySelectorAll('.katex')).toHaveLength(2)
     expect(audit).not.toHaveTextContent('"options"')
   })
 

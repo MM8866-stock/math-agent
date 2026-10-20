@@ -1,0 +1,63 @@
+import { render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { describe, expect, it } from 'vitest'
+
+import { AiReviewCorrectionDiff } from '@/features/reviews/AiReviewCorrectionDiff'
+
+const sources = (node: Element) => [...node.querySelectorAll('.katex-mathml annotation')].map((item) => item.textContent)
+
+// 不 mock QuestionContent/KaTeX：验证真实公式 DOM 与完整公式差异。
+describe('修复前后渲染内容', () => {
+  it('截图中的分数和区间渲染，符号差异保留且不拆公式', () => {
+    const formula = String.raw`$y=x+\frac{1}{x}$`
+    const interval = String.raw`$\left[\frac{1}{2},3\right]$`
+    const { container } = render(<AiReviewCorrectionDiff field="solution_text" before={`由题意，${formula}在区间${interval}上的图象。\n：此时函数`} after={`由题意，${formula}在区间${interval}上的图象。\n∴此时函数`} />)
+    const before = container.querySelector('[data-diff-side="before"]')!
+    const after = container.querySelector('[data-diff-side="after"]')!
+    expect(sources(before)).toEqual([String.raw`y=x+\frac{1}{x}`, String.raw`\left[\frac{1}{2},3\right]`])
+    expect(sources(after)).toEqual(sources(before))
+    expect(before.querySelector('del')).toHaveTextContent('：')
+    expect(after.querySelector('ins')).toHaveTextContent('∴')
+    expect(container.querySelector('pre,code')).toBeNull()
+  })
+
+  it.each([
+    [String.raw`$x_1$`, String.raw`$x$`, 'x_1', 'x'],
+    [String.raw`$$\frac{1}{2}$$`, String.raw`$$\frac{2}{3}$$`, String.raw`\frac{1}{2}`, String.raw`\frac{2}{3}`],
+    [String.raw`\(x<1\)`, String.raw`\(x\leq1\)`, 'x<1', String.raw`x\leq1`],
+    [String.raw`\[x^2\]`, String.raw`\[x^3\]`, 'x^2', 'x^3'],
+  ])('公式替换以完整数学单元高亮：%s', (before, after, left, right) => {
+    const { container } = render(<AiReviewCorrectionDiff field="solution_text" before={`公式${before}。`} after={`公式${after}。`} />)
+    expect(sources(container.querySelector('del')!)).toEqual([left])
+    expect(sources(container.querySelector('ins')!)).toEqual([right])
+    expect(container.querySelector('code')).toBeNull()
+  })
+
+  it('长文摘要不从中间切断公式，完整展开同样渲染', async () => {
+    const user = userEvent.setup()
+    const formula = String.raw`$\frac{x+1}{x-1}$`
+    const { container } = render(<AiReviewCorrectionDiff field="solution_text" before={'前'.repeat(300) + formula + '：结论'} after={'前'.repeat(300) + formula + '∴结论'} />)
+    expect(sources(container.querySelector('[data-diff-side="before"]')!)).toEqual([String.raw`\frac{x+1}{x-1}`])
+    await user.click(screen.getByText('展开完整修改前后内容'))
+    const details = container.querySelector('details')!
+    expect(within(details).getByText('修改前（完整）')).toBeVisible()
+    expect(sources(details)).toEqual([String.raw`\frac{x+1}{x-1}`, String.raw`\frac{x+1}{x-1}`])
+    expect(details.querySelector('pre,code')).toBeNull()
+  })
+
+  it('选项内公式及裸公式清单均渲染', () => {
+    const { container, rerender } = render(<AiReviewCorrectionDiff field="options_json" before={[{ label: 'A', text: '$x_1$' }]} after={[{ label: 'A', text: '$x$' }]} />)
+    expect(sources(container)).toEqual(['x_1', 'x'])
+    rerender(<AiReviewCorrectionDiff field="formulas" before={[String.raw`\frac{1}{2}`]} after={{ items: [String.raw`\frac{2}{3}`] }} />)
+    expect(sources(container)).toEqual([String.raw`\frac{1}{2}`, String.raw`\frac{2}{3}`])
+    expect(container.querySelector('code')).toBeNull()
+  })
+
+  it('无效公式安全回退，恶意文本及 KaTeX 指令不产生图片或脚本', () => {
+    const malicious = String.raw`<img src=x onerror="alert(1)"> $\htmlClass{evil}{x}$`
+    const { container } = render(<AiReviewCorrectionDiff field="notes_text" before={String.raw`$\frac{$`} after={malicious} />)
+    expect(container.querySelector('script,img,.evil')).toBeNull()
+    expect(container).toHaveTextContent('<img src=x')
+    expect(container.querySelector('code')).not.toBeNull()
+  })
+})

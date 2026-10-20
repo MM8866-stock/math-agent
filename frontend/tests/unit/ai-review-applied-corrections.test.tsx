@@ -44,7 +44,7 @@ describe('服务端已应用的原文修正', () => {
     const region = panel().getByRole('region', { name: '已应用的原文修正' })
     expect(region).toBeVisible()
     expect(within(region).getByText(`解析：${correction.reason}`)).toBeVisible()
-    const texts = region.querySelectorAll('pre')
+    const texts = region.querySelectorAll('[data-diff-side]')
     expect(texts[0]).toHaveTextContent(applied.before)
     expect(texts[1]).toHaveTextContent(applied.after)
     expect(region.querySelector('del')).toHaveTextContent('_i')
@@ -96,7 +96,9 @@ describe('服务端已应用的原文修正', () => {
     const audit = within(panel().getByRole('region', { name: '已应用的原文修正' }))
     expect(audit.getByText('【备注】原文注释')).toBeVisible()
     expect(audit.getAllByText('（清空）').length).toBeGreaterThan(0)
-    expect(audit.getByText(/公式1：y=x/)).toBeVisible()
+    const formula = audit.getByText('公式1：', { exact: false })
+    expect(formula).toBeVisible()
+    expect(formula.querySelector('.katex')).not.toBeNull()
   })
 
   it('仍保留独立材料门禁，不因同次有修正而隐藏', () => {
@@ -109,7 +111,7 @@ describe('服务端已应用的原文修正', () => {
     const html = '<img src=x onerror="alert(1)">'
     show(result({ applied_corrections: [{ ...applied, after: html }] }))
     const audit = panel().getByRole('region', { name: '已应用的原文修正' })
-    expect(audit.querySelectorAll('pre')[1]).toHaveTextContent(html)
+    expect(audit.querySelectorAll('[data-diff-side]')[1]).toHaveTextContent(html)
     expect(screen.getByRole('region', { name: 'AI审核' }).querySelector('img')).toBeNull()
   })
 
