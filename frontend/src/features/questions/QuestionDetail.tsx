@@ -48,7 +48,6 @@ export function QuestionDetail({ questionId, fromPaperId }: QuestionDetailProps)
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [deleted, setDeleted] = useState(false)
-  const [copied, setCopied] = useState(false)
   const [stemCopied, setStemCopied] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -92,15 +91,6 @@ export function QuestionDetail({ questionId, fromPaperId }: QuestionDetailProps)
       setError(toErrorView(saveError).message)
     } finally {
       setSaving(false)
-    }
-  }
-
-  const copyNumber = async () => {
-    if (!question) return
-    try {
-      await navigator.clipboard?.writeText(String(question.question_number))
-    } finally {
-      setCopied(true)
     }
   }
 
@@ -169,10 +159,6 @@ export function QuestionDetail({ questionId, fromPaperId }: QuestionDetailProps)
           <div>
             <h1 className="text-3xl font-semibold text-slate-950">{view.title}</h1>
             <div className="mt-2 flex flex-wrap items-center gap-2 text-sm text-slate-500">
-              <span>{view.numberLabel}</span>
-              <button type="button" aria-label="复制题目编号" onClick={() => void copyNumber()} className="rounded-md border border-slate-300 px-2 py-1 text-xs">
-                {copied ? '已复制' : '复制'}
-              </button>
               <span>{view.status.label}</span>
               <span>{view.typeLabel}</span>
               <span>{subjectLabel(question.subject)}</span>

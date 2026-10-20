@@ -66,7 +66,6 @@ export function DuplicateDialog({ open, context, stem, busy, onCancel, onConfirm
           <article className="rounded-xl border border-slate-200 p-4">
             <h3 className="text-sm font-semibold text-slate-700">目标正式题</h3>
             <QuestionContent text={target ? target.stem_text : '输入目标题目 UUID 并查询后确认关联。'} className="mt-3 text-sm leading-7 text-slate-700" />
-            {target ? <p className="mt-3 text-xs text-slate-500">题目编号 {target.question_number}</p> : null}
           </article>
         </div>
         <label className="mt-5 grid gap-1.5 text-sm font-medium text-slate-700">
