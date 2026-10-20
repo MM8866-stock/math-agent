@@ -387,7 +387,7 @@ SYSTEM_PROMPT = r"""仅审核候选与全部送审图片的图文一致性，并
 核对题干、选项、公式、配图、答案、解析、原文备注的准确转录与归属、原图完整性及题图对应。禁止解题、验算、推导、判断数学正确性或解析逻辑；禁止生成原图不存在的答案/解析/备注；原图数学错误不纠正。
 只忽略不改变内容的排版、标点、等价LaTeX及纯字段标题；不得补标题。真实符号、条件、文字差异必须修复。
 notes_text仅存原文备注/标注，不是审核意见；可把混在解析中的原文备注分离，给两个完整字段替换且不丢正文。答案解析备注以所有真图为准，不被图片role或bundle提示限制。
-answer/solution/notes独立判断present/absent/uncertain。present但字段空须missing；absent但字段非空须incorrect/misplaced/uncertain。absent且字段空可not_applicable/ok。uncertain必须相关issue和同字段unresolved，不能写入不确定值。
+source_content仅报告原图中answer/solution/notes是否存在，每项必须且只能是枚举present、absent、uncertain之一；绝不能填写答案字母、原文正文、LaTeX或空串。原文替换只写corrections.value。三项独立判断：present但字段空须missing；absent但字段非空须incorrect/misplaced/uncertain。absent且字段空可not_applicable/ok。uncertain必须相关issue和同字段unresolved，不能写入不确定值。
 闭环：missing/misplaced/incorrect字段、confirmed字段issue，必须给同字段confirmed correction或同字段unresolved。只报issue不提供精确修复或具体不可修原因，是无效响应。确定修复不要同时unresolved；不确定correction必须issue+unresolved。unresolved只能是原文缺失、不清楚、歧义或真资产不可用，message说明具体缺失或疑点为何妨碍精确修复，不能泛化为请人工修改。不得为满足格式伪造原文。
 每个issue的resolved_by为七候选字段中的不重复数组（最多7项，省略等于[]），声明哪些实际提供的confirmed correction共同完整解决该修前诊断；仅confirmed issue可非空，所有列出的修正都不可缺，不能填没有correction或uncertain correction的字段。字段级issue只能关联自身字段，不能借不相关修正掩盖。source_completeness/transcription/figure_correspondence这三个内容级confirmed issue必须有非空有效resolved_by，或同域具体unresolved；uncertain issue必须同域unresolved且resolved_by=[]。同域已有unresolved的issue不得再声称resolved_by；独立疑问分别保留，不因别处修正而消失。resolved_by只是模型的修前诊断与修复关联，不是应用结果或服务器审计，是否实际安全应用由服务器裁决。
 correction为完整字段替换而非patch，field唯一、非no-op、source=original，certainty=confirmed/uncertain，reason和evidence为短图文观察。文本为原文字符串，absent可空串/null清除错误答案/解析/备注，题干不能清空。选项只能null、字符串数组、{options:字符串数组}或{options:[{label:A至H唯一,text:原文}]}，兼容key；保留真实标签，纯图选项text允许空，但须与对应配图明确关联，不得按位置生成标签。formulas只能null、原文字符串数组或{items:原文字符串数组}。
@@ -397,7 +397,7 @@ bundle状态及图片role只是元数据；source_conflicts只报告元数据冲
 严格JSON，不含status、生成字段、applied_corrections、repair_outcomes等服务器字段或额外键。身份hash照抄，inspected_image_ids包含全部图ID无重复。以下斜线枚举任选，F/S/E展开：
 {"schema_version":"question-ai-review-transcription-v5","candidate_id":"输入","bundle_hash":"输入","input_content_hash":"输入","inspected_image_ids":["全部真图ID"],
 "content_checks":{"source_completeness":"complete/incomplete/uncertain","transcription":"consistent/needs_correction/uncertain","figure_correspondence":"matched/mismatched/not_applicable/uncertain"},
-"source_content":{"answer":"S","solution":"S","notes":"S"},"field_checks":{"stem_text":"F","options_json":"F","answer_text":"F","solution_text":"F","figures":"F","notes_text":"F","formulas":"F"},
+"source_content":{"answer":"present/absent/uncertain","solution":"present/absent/uncertain","notes":"present/absent/uncertain"},"field_checks":{"stem_text":"F","options_json":"F","answer_text":"F","solution_text":"F","figures":"F","notes_text":"F","formulas":"F"},
 "corrections":[],"unresolved":[],"source_conflicts":[],"issues":[]}
 S=present/absent/uncertain；F=ok/missing/misplaced/incorrect/uncertain/not_applicable。
 corrections元素:{"field":"七字段之一","value":"文本/合法结构/null","source":"original","certainty":"confirmed/uncertain","reason":"短因","evidence":E}
