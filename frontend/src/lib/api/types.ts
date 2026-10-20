@@ -376,6 +376,7 @@ export interface ContentProvenanceEntryDto {
 export interface ContentProvenanceDto {
   answer?: ContentProvenanceEntryDto | null
   solution?: ContentProvenanceEntryDto | null
+  solution_regeneration_required?: SolutionRegenerationMarkerDto | null
 }
 
 export type AiReviewCheckName =
@@ -393,7 +394,7 @@ export type AiReviewCheckName =
 
 /** 历史审核记录经后端公开投影后可能缺少部分字段。 */
 export interface AiReviewCheckDto {
-  status?: 'passed' | 'failed' | 'uncertain'
+  status?: 'passed' | 'failed' | 'uncertain' | 'deferred'
   evidence?: string
   image_ids?: string[]
 }
@@ -570,8 +571,32 @@ export interface AiReviewTranscriptionV5ResultDto {
   repair_outcomes: AiReviewV5RepairOutcomeDto[]
 }
 
+export interface SolutionRegenerationMarkerDto {
+  required: true
+  field: 'solution_text'
+  reason: string
+  evidence: AiReviewEvidenceDto
+  review_schema: 'question-ai-review-transcription-v6'
+  candidate_id: string
+  bundle_hash: string
+  input_content_hash: string
+  solution_content_hash: string
+  images: { image_id: string; sha256: string }[]
+  model: Record<string, string | number>
+}
+
+export interface AiReviewTranscriptionV6ResultDto extends Omit<AiReviewTranscriptionV5ResultDto, 'schema_version' | 'issues' | 'unresolved' | 'repair_outcomes'> {
+  schema_version: 'question-ai-review-transcription-v6'
+  issues: (AiReviewIssueDto & { affected_fields: AiReviewV5FieldName[] })[]
+  unresolved: (AiReviewV5UnresolvedDto & { affected_fields: AiReviewV5FieldName[] })[]
+  repair_outcomes: (Omit<AiReviewV5RepairOutcomeDto, 'status'> & { status: 'applied' | 'unresolved' | 'blocked' | 'deferred' })[]
+  deferred_issues: (AiReviewIssueDto & { affected_fields: AiReviewV5FieldName[] })[]
+  solution_regeneration: { field: 'solution_text'; reason: string; evidence: AiReviewEvidenceDto } | null
+  solution_regeneration_required: SolutionRegenerationMarkerDto | null
+}
+
 /** 新旧审核结果按实际记录解释，不把历史数学审核或建议重标为已修正。 */
-export type AiReviewResultDto = AiReviewCompactResultDto | AiReviewTranscriptionResultDto | AiReviewTranscriptionV4ResultDto | AiReviewTranscriptionV5ResultDto
+export type AiReviewResultDto = AiReviewCompactResultDto | AiReviewTranscriptionResultDto | AiReviewTranscriptionV4ResultDto | AiReviewTranscriptionV5ResultDto | AiReviewTranscriptionV6ResultDto
 
 /** 只读 AI 审核摘要，不包含原始模型响应、提示词或凭证。 */
 export interface AiReviewDto {

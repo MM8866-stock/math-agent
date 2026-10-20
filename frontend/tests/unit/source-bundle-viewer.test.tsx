@@ -6,6 +6,7 @@ import { delay, http, HttpResponse } from 'msw'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { SourceBundleViewer } from '@/features/reviews/SourceBundleViewer'
+import { clearSourceMaterialCache } from '@/features/reviews/sourceMaterialCache'
 import type { SourceReadiness } from '@/features/reviews/SourceBundleViewer'
 import { installFailedImageDecode, restoreImageDecode } from '../helpers/image-decode'
 import { server } from '../msw/server'
@@ -70,6 +71,7 @@ describe('确认材料对照', () => {
   const revoked: string[] = []
 
   beforeEach(() => {
+    clearSourceMaterialCache()
     calls.length = 0
     revoked.length = 0
     if (typeof URL.createObjectURL !== 'function') URL.createObjectURL = () => ''

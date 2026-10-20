@@ -29,7 +29,8 @@ describe('选项配图展示', () => {
     expect(markup).toContain('选项 A 配图</figcaption>')
     // 选项 B 没有关联配图，不渲染图片。
     expect(markup).not.toContain('blob:option-a2')
-    expect(markup).toContain('空选项')
+    expect(markup).not.toContain('空选项')
+    expect(markup).not.toContain('选项内容缺失')
   })
 
   it('一个选项可以关联多张配图', () => {

@@ -65,7 +65,7 @@ type DiffPart = { kind: 'same' | 'removed' | 'added'; value: string }
 /** Myers 以编辑距离而非全文乘积计费；多处分散小改不会退化为整段删除/新增。 */
 function middleDiff(a: string[], b: string[]): DiffPart[] {
   const trace: Map<number, number>[] = []
-  let frontier = new Map<number, number>([[1, 0]])
+  const frontier = new Map<number, number>([[1, 0]])
   let work = 0
   for (let d = 0; d <= Math.min(a.length + b.length, 512); d++) {
     trace.push(new Map(frontier))
@@ -85,7 +85,10 @@ function middleDiff(a: string[], b: string[]): DiffPart[] {
           ? diagonal + 1 : diagonal - 1
         const px = previous.get(from) ?? 0
         const py = px - from
-        while (x > px && y > py) reversed.push({ kind: 'same', value: a[--x] }), y--
+        while (x > px && y > py) {
+          reversed.push({ kind: 'same', value: a[--x] })
+          y--
+        }
         if (depth === 0) break
         if (x === px) reversed.push({ kind: 'added', value: b[--y] })
         else reversed.push({ kind: 'removed', value: a[--x] })

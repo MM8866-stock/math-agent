@@ -191,7 +191,7 @@ export function SourceBundleViewer({
       active = false
       controller.abort()
     }
-  }, [bundleHash, candidateId, contentHash, materialKey, problemKey])
+  }, [attempt, bundleHash, candidateId, contentHash, materialKey, problemKey])
 
   // 只有整窗卸载才释放当前材料；保存后的刷新复用不释放。
   useEffect(() => () => {

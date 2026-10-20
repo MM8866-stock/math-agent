@@ -185,7 +185,10 @@ describe('图像选项身份全链路', () => {
     const options = within(await screen.findByLabelText('选项预览')).getAllByRole('listitem')
     expect(options).toHaveLength(4)
     expect(options.map((item) => item.textContent?.slice(0, 1))).toEqual(['A', 'B', 'C', 'D'])
-    for (const item of options) expect(item).toHaveTextContent('空选项')
+    for (const item of options) {
+      expect(item).not.toHaveTextContent('空选项')
+      expect(item).toHaveTextContent('纯图选项尚未关联配图')
+    }
 
     // 四张 stem 图未关联选项：按普通题干图显示题图 1–4，不标 A–D。
     expect(await screen.findByRole('img', { name: '题图 1' })).toBeInTheDocument()

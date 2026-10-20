@@ -94,14 +94,26 @@ function correctionValue(value: unknown): string {
 const TRANSCRIPTION_SCHEMA = 'question-ai-review-transcription-v3'
 const TRANSCRIPTION_V4_SCHEMA = 'question-ai-review-transcription-v4'
 const TRANSCRIPTION_V5_SCHEMA = 'question-ai-review-transcription-v5'
+const TRANSCRIPTION_V6_SCHEMA = 'question-ai-review-transcription-v6'
+
+function savedRepairSchema(result: Record<string, unknown> | null): boolean {
+  return result?.schema_version === TRANSCRIPTION_V5_SCHEMA || result?.schema_version === TRANSCRIPTION_V6_SCHEMA
+}
+
+function deferredSolution(result: Record<string, unknown> | null): Record<string, unknown> | null {
+  const marker = record(result?.solution_regeneration_required)
+  return result?.schema_version === TRANSCRIPTION_V6_SCHEMA && marker?.required === true
+    && marker.field === 'solution_text' && marker.review_schema === TRANSCRIPTION_V6_SCHEMA
+    && !!text(marker.reason) ? marker : null
+}
 
 function isTranscription(result: Record<string, unknown> | null): boolean {
-  return result?.schema_version === TRANSCRIPTION_SCHEMA || result?.schema_version === TRANSCRIPTION_V4_SCHEMA || result?.schema_version === TRANSCRIPTION_V5_SCHEMA
+  return result?.schema_version === TRANSCRIPTION_SCHEMA || result?.schema_version === TRANSCRIPTION_V4_SCHEMA || savedRepairSchema(result)
 }
 
 /** Only actual server audit records can make a suggestion appear applied. */
 function appliedCorrections(result: Record<string, unknown> | null): Record<string, unknown>[] {
-  const v5 = result?.schema_version === TRANSCRIPTION_V5_SCHEMA
+  const v5 = savedRepairSchema(result)
   if (!result || (!v5 && result.schema_version !== TRANSCRIPTION_V4_SCHEMA)) return []
   return records(result.applied_corrections).filter((item) => {
     const evidence = record(item.evidence)
@@ -145,10 +157,10 @@ function structuredResult(value: unknown): Record<string, unknown> | null {
     || !['consistent', 'needs_correction', 'uncertain'].includes(text(content?.transcription))
     || !['matched', 'mismatched', 'not_applicable', 'uncertain'].includes(text(content?.figure_correspondence))) return null
 
-  if (result.schema_version === TRANSCRIPTION_V4_SCHEMA || result.schema_version === TRANSCRIPTION_V5_SCHEMA) {
+  if (result.schema_version === TRANSCRIPTION_V4_SCHEMA || savedRepairSchema(result)) {
     if (!['notes_text', 'formulas'].every((field) => Object.prototype.hasOwnProperty.call(FIELD_STATES, text(fields?.[field])))
       || !['present', 'absent', 'uncertain'].includes(text(source?.notes)) || !Array.isArray(result.applied_corrections)) return null
-    if (result.schema_version === TRANSCRIPTION_V5_SCHEMA && (!Array.isArray(result.unresolved) || !Array.isArray(result.repair_outcomes))) return null
+    if (savedRepairSchema(result) && (!Array.isArray(result.unresolved) || !Array.isArray(result.repair_outcomes))) return null
     return result
   }
   if (result.schema_version === TRANSCRIPTION_SCHEMA) return result
@@ -257,7 +269,7 @@ function reviewHighlights(result: Record<string, unknown> | null, issues: { code
     for (const issue of records(result.issues)) {
       const message = text(issue.message)
       if (!message) continue
-      const field = result.schema_version === TRANSCRIPTION_V5_SCHEMA ? text(issue.field).replace(/^(field_checks|content_checks)\./, '') : text(issue.field)
+      const field = savedRepairSchema(result) ? text(issue.field).replace(/^(field_checks|content_checks)\./, '') : text(issue.field)
       coveredFields.add(field)
       add({ field: label(field), message, uncertain: issue.certainty !== 'confirmed' })
     }
@@ -270,7 +282,7 @@ function reviewHighlights(result: Record<string, unknown> | null, issues: { code
     }
     const fields = record(result.field_checks)
     const source = record(result.source_content)
-    for (const field of Object.keys(result.schema_version === TRANSCRIPTION_V4_SCHEMA || result.schema_version === TRANSCRIPTION_V5_SCHEMA ? V4_FIELD_LABELS : FIELD_LABELS) as AiReviewV4FieldName[]) {
+    for (const field of Object.keys(result.schema_version === TRANSCRIPTION_V4_SCHEMA || savedRepairSchema(result) ? V4_FIELD_LABELS : FIELD_LABELS) as AiReviewV4FieldName[]) {
       const state = text(fields?.[field])
       const absentOriginal = isTranscription(result)
         && ((field === 'answer_text' && source?.answer === 'absent') || (field === 'solution_text' && source?.solution === 'absent') || (field === 'notes_text' && source?.notes === 'absent'))
@@ -303,7 +315,7 @@ function reviewHighlights(result: Record<string, unknown> | null, issues: { code
 
 /** 图文审核只展示能帮助核对的依据和建议，不重复服务端投影或内部错误码。 */
 function TranscriptionReviewDetails({ result, metadata, hasConcerns, applied, historical }: { result: Record<string, unknown>; metadata: string; hasConcerns: boolean; applied: Record<string, unknown>[]; historical: boolean }) {
-  const v5 = result.schema_version === TRANSCRIPTION_V5_SCHEMA
+  const v5 = savedRepairSchema(result)
   // v5 corrections 是原始模型提案留档，不是当前待应用列表；执行结果由服务端审计和 outcomes 表达。
   const corrections = v5 ? [] : records(result.corrections)
   const conflicts = records(result.source_conflicts)
@@ -394,6 +406,8 @@ function pendingRepairs(result: Record<string, unknown>): PendingRepair[] {
     const field = text(item.field)
     const code = text(item.code)
     const message = text(item.message)
+    const deferred = records(result.repair_outcomes).some((outcome) => outcome.status === 'deferred' && outcome.field === field && outcome.code === code && outcome.message === message)
+    if (deferred && deferredSolution(result)) continue
     if (!pending.some((entry) => entry.field === field && (entry.code === code || entry.message === message))) pending.push({ field, code, message })
   }
   return pending.filter((item, index) => pending.findIndex((entry) => entry.field === item.field && entry.code === item.code && entry.message === item.message) === index)
@@ -439,7 +453,7 @@ export function AiReviewStatus({ review }: AiReviewStatusProps) {
     if (value === undefined || value === null) return []
     const check = record(value)
     const status = check ? text(check.status) : text(value)
-    if (status === 'passed') return []
+    if (status === 'passed' || (status === 'deferred' && deferredSolution(result))) return []
     return [{
       code,
       label: CHECK_LABELS[code],
@@ -454,19 +468,25 @@ export function AiReviewStatus({ review }: AiReviewStatusProps) {
   const passed = data.status === 'passed'
 
   if (transcription && result) {
-    const v5 = result.schema_version === TRANSCRIPTION_V5_SCHEMA
+    const v5 = savedRepairSchema(result)
+    const regeneration = deferredSolution(result)
     const pending = v5 ? pendingRepairs(result) : []
     const otherIssues = v5 ? issues.filter((item) => !pending.some((entry) => entry.message === item.message)) : issues
-    const highlights = reviewHighlights(result, otherIssues, concerns, !v5, pending.map((item) => item.field))
+    const highlights = reviewHighlights(result, otherIssues, concerns, !v5, [...pending.map((item) => item.field), ...(regeneration ? ['solution_text', 'transcription'] : [])])
       .filter((item) => !pending.some((entry) => pendingFieldLabel(entry.field).replace('字段', '') === item.field && entry.message === item.message))
     const hasSuggestions = !v5 && records(result.corrections).length > 0
     const summary = historical
       ? `历史记录：当时已修复${applied.length}项${pending.length ? `，另有${pending.length}项未自动修复` : ''}；不代表当前内容。`
       : `已修复${applied.length}项${pending.length ? `，剩${pending.length}项无法自动修复` : ''}${applied.length ? '，修复内容已保存。' : '。'}`
     return <section aria-label="AI审核" className={`mt-4 rounded-lg border p-3 text-sm ${passed ? 'border-emerald-200 bg-emerald-50 text-emerald-950' : 'border-amber-200 bg-amber-50 text-amber-950'}`}>
-      <h3 className="font-semibold">{passed ? 'AI审核通过' : data.status === 'needs_review' ? '发现识别差异，请核对' : statusLabel(data.status)}</h3>
+      <h3 className="font-semibold">{passed ? regeneration ? 'AI审核通过，解析待重生成' : 'AI审核通过' : data.status === 'needs_review' ? '发现识别差异，请核对' : statusLabel(data.status)}</h3>
       {applied.length || pending.length ? <p className="mt-2 font-medium">{summary}</p> : null}
       {historical && !applied.length && !pending.length ? <p className="mt-2">以下仅为历史审核记录，不能代表当前内容已修复或当前审核结论。</p> : null}
+      {regeneration ? <section aria-label={historical ? '历史解析重生成标记' : '解析待重生成'} className="mt-2 rounded border border-amber-300 bg-amber-50 p-2 text-amber-950">
+        <p className="font-medium">{historical ? '历史标记：解析待重生成（不代表当前内容）' : '解析已标记，留待后续 AI 重生成'}</p>
+        <p className="mt-1 whitespace-pre-wrap break-words">{text(regeneration.reason)}</p>
+        <p className="mt-1 text-xs">仅记录后续处理需求；本次未生成、未修复解析，也不代表解析已验证正确。</p>
+      </section> : null}
       <AppliedRepairSummary applied={applied} historical={historical} />
       {pending.length ? <section aria-label={historical ? '历史无法自动修复原因' : '无法自动修复原因'} className="mt-3">
         <h4 className="font-medium">{historical ? '当时未自动修复的原因' : '剩余无法自动修复的原因'}</h4>

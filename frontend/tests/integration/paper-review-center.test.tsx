@@ -2,6 +2,17 @@ import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { describe, expect, it } from 'vitest'
+import type { ReactElement } from 'react'
+
+// 历史详情/拒绝/全量分页用例显式切“全部”；产品默认仍验证为“待审”。
+async function renderAll(ui: ReactElement) {
+  const result = render(ui)
+  const select = await screen.findByLabelText('题目状态')
+  await waitFor(() => expect(select).toBeEnabled())
+  await userEvent.setup().selectOptions(select, 'all')
+  await waitFor(() => expect(select).toBeEnabled())
+  return result
+}
 import { PaperReviewCenter } from '@/features/reviews/PaperReviewCenter'
 import type { ReviewContextDto } from '@/lib/api'
 import type { PaperCandidateDto } from '@/lib/api/paper-reviews'
@@ -89,6 +100,17 @@ function serve(initial: PaperCandidateDto[], history: PaperCandidateDto[] = []) 
 }
 
 describe('按卷审核与拒绝题重生成', () => {
+  it('进入试卷默认只请求待审核题，主动切换才查看全部', async () => {
+    const state = serve([row(1), row(2, { status: 'approved', review_route: 'approved' }), rejected(3)])
+    render(<PaperReviewCenter initialPaperId={PAPER} />)
+    await screen.findByText(/当前筛选 1 题/)
+    expect(screen.getByLabelText('题目状态')).toHaveValue('pending')
+    expect(state.reads.every((read) => read.includes('status=pending'))).toBe(true)
+    expect(within(screen.getByLabelText('本卷题目')).getAllByRole('listitem')).toHaveLength(1)
+    await userEvent.setup().selectOptions(screen.getByLabelText('题目状态'), 'all')
+    await screen.findByText(/当前筛选 3 题/)
+  })
+
   it('审核中心按服务端试卷分页，拒绝和复审数可见，链接保留试卷身份', async () => {
     const requests: string[] = []
     server.use(http.get(`${BASE}/reviews/papers`, ({ request }) => {
@@ -116,7 +138,7 @@ describe('按卷审核与拒绝题重生成', () => {
 
   it('审核中心说明自动登记与单题重生成，不再有整卷确认动作', async () => {
     const state = serve([row(1), rejected(2)])
-    render(<PaperReviewCenter initialPaperId={PAPER} />)
+    await renderAll(<PaperReviewCenter initialPaperId={PAPER} />)
     expect(await screen.findByText(/全部题目审核通过后会自动登记到试卷库，无需再次确认/)).toBeVisible()
     expect(screen.getByRole('link', { name: '前往试卷库' })).toHaveAttribute('href', '/papers')
     expect(screen.queryByRole('button', { name: '通过试卷' })).toBeNull()
@@ -128,7 +150,7 @@ describe('按卷审核与拒绝题重生成', () => {
   it('逐题拒绝必须填写建议，拒绝后返回本卷且不立即生成', async () => {
     const state = serve([row(1)])
     const user = userEvent.setup()
-    render(<PaperReviewCenter initialPaperId={PAPER} />)
+    await renderAll(<PaperReviewCenter initialPaperId={PAPER} />)
     await user.click(await screen.findByRole('button', { name: '审核题目' }))
     await user.click(await screen.findByRole('button', { name: '拒绝候选' }))
     expect(screen.getByRole('button', { name: '确认拒绝' })).toBeDisabled()
@@ -143,7 +165,7 @@ describe('按卷审核与拒绝题重生成', () => {
   it('试卷模式下通过一题后自动打开下一道待审题', async () => {
     const state = serve([row(1), row(2)])
     const user = userEvent.setup()
-    render(<PaperReviewCenter initialPaperId={PAPER} />)
+    await renderAll(<PaperReviewCenter initialPaperId={PAPER} />)
     await user.click((await screen.findAllByRole('button', { name: '审核题目' }))[0])
     expect(await screen.findByLabelText('候选题编辑')).toBeVisible()
     await user.click(screen.getByRole('button', { name: '通过并保存' }))
@@ -158,7 +180,7 @@ describe('按卷审核与拒绝题重生成', () => {
   it('通过本卷最后一道待审题后回到概览，只给自动登记提示与试卷库链接', async () => {
     const state = serve([row(1)])
     const user = userEvent.setup()
-    render(<PaperReviewCenter initialPaperId={PAPER} />)
+    await renderAll(<PaperReviewCenter initialPaperId={PAPER} />)
     await user.click(await screen.findByRole('button', { name: '审核题目' }))
     await user.click(await screen.findByRole('button', { name: '通过并保存' }))
     await waitFor(() => expect(state.writes.map((write) => write.action)).toEqual(['approve']))
@@ -177,7 +199,7 @@ describe('按卷审核与拒绝题重生成', () => {
 
   it('全部已通过时也不预加载整卷 101 题，只按当前页分页', async () => {
     const state = serve(Array.from({ length: 101 }, (_, index) => row(index + 1, { status: 'approved', review_route: 'approved' })))
-    render(<PaperReviewCenter initialPaperId={PAPER} />)
+    await renderAll(<PaperReviewCenter initialPaperId={PAPER} />)
     await screen.findByText(/全部题目审核通过后会自动登记到试卷库/)
     expect(screen.getByRole('link', { name: '前往试卷库' })).toHaveAttribute('href', '/papers')
     expect(state.reads.some((query) => query.includes('page_size=100'))).toBe(false)
@@ -193,7 +215,7 @@ describe('按卷审核与拒绝题重生成', () => {
   it('普通分页翻页不推断整卷完成、不伪报已入库', async () => {
     const state = serve(Array.from({ length: 21 }, (_, index) => index === 20 ? rejected(index + 1) : row(index + 1)))
     const user = userEvent.setup()
-    render(<PaperReviewCenter initialPaperId={PAPER} />)
+    await renderAll(<PaperReviewCenter initialPaperId={PAPER} />)
     await waitFor(() => expect(screen.getByText(/当前筛选 21 题/)).toBeVisible())
     expect(screen.getAllByRole('button', { name: '审核题目' }).length).toBeGreaterThan(0)
     expect(screen.queryByText(/在试卷库可见|试卷已登记/)).toBeNull()
@@ -211,7 +233,7 @@ describe('按卷审核与拒绝题重生成', () => {
     ])
     const label = regeneration_status === 'queued' ? '等待重生成' : '重生成中'
     const user = userEvent.setup()
-    render(<PaperReviewCenter initialPaperId={PAPER} />)
+    await renderAll(<PaperReviewCenter initialPaperId={PAPER} />)
     // 第一页全是通过的题：仍然不能据此声称整卷已入库。
     await waitFor(() => expect(screen.getByText(/当前筛选 21 题/)).toBeVisible())
     expect(screen.queryByText(/在试卷库可见|试卷已登记/)).toBeNull()
@@ -230,7 +252,7 @@ describe('按卷审核与拒绝题重生成', () => {
 
   it('空卷不给任何入库成功提示，也不提供卷级登记入口', async () => {
     const state = serve([])
-    render(<PaperReviewCenter initialPaperId={PAPER} />)
+    await renderAll(<PaperReviewCenter initialPaperId={PAPER} />)
     expect(await screen.findByText('当前筛选下没有题目。可切换到全部当前题目或历史版本。')).toBeVisible()
     expect(screen.queryByRole('button', { name: '通过试卷' })).toBeNull()
     expect(screen.queryByText(/在试卷库可见|试卷已登记/)).toBeNull()
@@ -240,7 +262,7 @@ describe('按卷审核与拒绝题重生成', () => {
 
   it('duplicate 关联作为最后一个完成项时同样不需要卷级动作', async () => {
     const state = serve([row(1, { status: 'duplicate', review_route: 'approved' }), row(2, { status: 'approved', review_route: 'approved' })])
-    render(<PaperReviewCenter initialPaperId={PAPER} />)
+    await renderAll(<PaperReviewCenter initialPaperId={PAPER} />)
     expect(await screen.findByText('已关联相似题')).toBeVisible()
     expect(screen.getByText(/全部题目审核通过后会自动登记到试卷库/)).toBeVisible()
     expect(screen.getByRole('link', { name: '前往试卷库' })).toHaveAttribute('href', '/papers')
@@ -251,7 +273,7 @@ describe('按卷审核与拒绝题重生成', () => {
 
   it('PDF 部分通过且拒绝题生成中时只显示进度，不声称已登记', async () => {
     const state = serve([row(1, { status: 'approved', review_route: 'approved' }), rejected(2, { regeneration_status: 'queued' })])
-    render(<PaperReviewCenter initialPaperId={PAPER} />)
+    await renderAll(<PaperReviewCenter initialPaperId={PAPER} />)
     expect(await screen.findByText('等待重生成')).toBeVisible()
     expect(screen.getByText('修改建议：请修正分母识别')).toBeVisible()
     expect(screen.queryByText(/在试卷库可见|试卷已登记/)).toBeNull()
@@ -266,7 +288,7 @@ describe('按卷审核与拒绝题重生成', () => {
     payload.formal_question = { id: 'question-1', version: 1, quality_status: 'provisional' } as ReviewContextDto['formal_question']
     server.use(http.get(`${BASE}/question-candidates/${provisional.id}/review-context`, () => HttpResponse.json(payload)))
     const user = userEvent.setup()
-    render(<PaperReviewCenter initialPaperId={PAPER} />)
+    await renderAll(<PaperReviewCenter initialPaperId={PAPER} />)
     expect(await screen.findByText('建议复核')).toBeVisible()
     await user.click(screen.getByRole('button', { name: '审核题目' }))
     expect(await screen.findByLabelText('候选题编辑')).toBeVisible()
@@ -278,7 +300,7 @@ describe('按卷审核与拒绝题重生成', () => {
   it('仍有生成中题目时通过待审题不声称已登记', async () => {
     const state = serve([row(1), rejected(2, { regeneration_status: 'running' })])
     const user = userEvent.setup()
-    render(<PaperReviewCenter initialPaperId={PAPER} />)
+    await renderAll(<PaperReviewCenter initialPaperId={PAPER} />)
     await user.click((await screen.findAllByRole('button', { name: '审核题目' }))[0])
     await user.click(await screen.findByRole('button', { name: '通过并保存' }))
     await waitFor(() => expect(state.writes.map((write) => write.action)).toEqual(['approve']))
@@ -290,7 +312,7 @@ describe('按卷审核与拒绝题重生成', () => {
   it('拒绝一题后也自动打开下一道待审题', async () => {
     const state = serve([row(1), row(2)])
     const user = userEvent.setup()
-    render(<PaperReviewCenter initialPaperId={PAPER} />)
+    await renderAll(<PaperReviewCenter initialPaperId={PAPER} />)
     await user.click((await screen.findAllByRole('button', { name: '审核题目' }))[0])
     await user.click(await screen.findByRole('button', { name: '拒绝候选' }))
     await user.type(screen.getByLabelText('拒绝原因'), '修正分母识别')
@@ -304,7 +326,7 @@ describe('按卷审核与拒绝题重生成', () => {
   it('补充建议仅保存，刷新后保留；旧候选没有批准按钮', async () => {
     const state = serve([rejected(2, { rejection_reason: null })])
     const user = userEvent.setup()
-    const view = render(<PaperReviewCenter initialPaperId={PAPER} />)
+    const view = await renderAll(<PaperReviewCenter initialPaperId={PAPER} />)
     await user.click(await screen.findByRole('button', { name: '查看拒绝记录' }))
     await waitFor(() => expect(screen.getByLabelText('修改建议')).toBeEnabled())
     expect(screen.getByRole('button', { name: '保存修改建议' })).toBeDisabled()
@@ -314,7 +336,7 @@ describe('按卷审核与拒绝题重生成', () => {
     expect(await screen.findByText('修改建议：请保留根号范围')).toBeVisible()
     expect(state.writes.map((write) => write.action)).toEqual(['suggestion'])
     view.unmount()
-    render(<PaperReviewCenter initialPaperId={PAPER} />)
+    await renderAll(<PaperReviewCenter initialPaperId={PAPER} />)
     expect(await screen.findByText('修改建议：请保留根号范围')).toBeVisible()
   })
 
@@ -330,7 +352,7 @@ describe('按卷审核与拒绝题重生成', () => {
       payload.candidate.options_json = options
       server.use(http.get(`${BASE}/question-candidates/${item.id}/review-context`, () => HttpResponse.json(payload)))
       const user = userEvent.setup()
-      render(<PaperReviewCenter initialPaperId={PAPER} />)
+      await renderAll(<PaperReviewCenter initialPaperId={PAPER} />)
       if (history) {
         await waitFor(() => expect(screen.getByLabelText('题目状态')).toBeEnabled())
         await user.selectOptions(screen.getByLabelText('题目状态'), 'history')
@@ -354,7 +376,7 @@ describe('按卷审核与拒绝题重生成', () => {
   it('历史拒绝版本只读，不可修改建议或重复生成', async () => {
     serve([row(10, { regenerated_from_id: 'candidate-2' })], [rejected(2, { regeneration_status: 'completed' })])
     const user = userEvent.setup()
-    render(<PaperReviewCenter initialPaperId={PAPER} />)
+    await renderAll(<PaperReviewCenter initialPaperId={PAPER} />)
     await screen.findByText('重生成完成，待复审')
     await user.selectOptions(screen.getByLabelText('题目状态'), 'history')
     await user.click(await screen.findByRole('button', { name: '查看拒绝记录' }))
@@ -368,7 +390,7 @@ describe('按卷审核与拒绝题重生成', () => {
   it('新生成题回到原工作台复审，不继承整卷通过', async () => {
     const state = serve([row(10, { regenerated_from_id: 'candidate-2' })])
     const user = userEvent.setup()
-    render(<PaperReviewCenter initialPaperId={PAPER} />)
+    await renderAll(<PaperReviewCenter initialPaperId={PAPER} />)
     await user.click(await screen.findByRole('button', { name: '审核题目' }))
     expect(await screen.findByText(/这是按修改建议重新生成的候选题/)).toBeVisible()
     expect(screen.getByRole('button', { name: '通过并保存' })).toBeVisible()
@@ -381,7 +403,7 @@ describe('按卷审核与拒绝题重生成', () => {
   it('拒绝题首次按建议重生成需要显式确认，仅提交当前题', async () => {
     const state = serve([rejected(2)])
     const user = userEvent.setup()
-    render(<PaperReviewCenter initialPaperId={PAPER} />)
+    await renderAll(<PaperReviewCenter initialPaperId={PAPER} />)
     await user.click(await screen.findByRole('button', { name: '查看拒绝记录' }))
     const regenerate = await screen.findByRole('button', { name: '按建议重新生成本题' })
     await waitFor(() => expect(regenerate).toBeEnabled())
@@ -411,7 +433,7 @@ describe('按卷审核与拒绝题重生成', () => {
     payload.candidate.content_hash = contentHash
     server.use(http.get(`${BASE}/question-candidates/${item.id}/review-context`, () => HttpResponse.json(payload)))
     const user = userEvent.setup()
-    render(<PaperReviewCenter initialPaperId={PAPER} />)
+    await renderAll(<PaperReviewCenter initialPaperId={PAPER} />)
     await user.click(await screen.findByRole('button', { name: '查看拒绝记录' }))
     const regenerate = await screen.findByRole('button', { name: '按建议重新生成本题' })
     await waitFor(() => expect(regenerate).toBeEnabled())
@@ -427,7 +449,7 @@ describe('按卷审核与拒绝题重生成', () => {
   it('建议未保存（dirty）时禁止重生成，保存后可确认重生成', async () => {
     const state = serve([rejected(2)])
     const user = userEvent.setup()
-    render(<PaperReviewCenter initialPaperId={PAPER} />)
+    await renderAll(<PaperReviewCenter initialPaperId={PAPER} />)
     await user.click(await screen.findByRole('button', { name: '查看拒绝记录' }))
     const regenerate = await screen.findByRole('button', { name: '按建议重新生成本题' })
     await waitFor(() => expect(regenerate).toBeEnabled())
@@ -454,7 +476,7 @@ describe('按卷审核与拒绝题重生成', () => {
   it('失败后仍可显式重试单题，并提交当前版本和保存的建议', async () => {
     const state = serve([rejected(2, { regeneration_status: 'failed', regeneration_error: '模型超时' })])
     const user = userEvent.setup()
-    render(<PaperReviewCenter initialPaperId={PAPER} />)
+    await renderAll(<PaperReviewCenter initialPaperId={PAPER} />)
     await user.click(await screen.findByRole('button', { name: '查看拒绝记录' }))
     await waitFor(() => expect(screen.getByRole('button', { name: '重试单题重生成' })).toBeEnabled())
     expect(screen.getByText('失败原因：模型超时')).toBeVisible()
@@ -470,7 +492,7 @@ describe('按卷审核与拒绝题重生成', () => {
 
   it('已排队或重生成中的拒绝题冻结建议，不提供重复生成入口', async () => {
     const state = serve([rejected(2, { regeneration_status: 'queued' })])
-    render(<PaperReviewCenter initialPaperId={PAPER} />)
+    await renderAll(<PaperReviewCenter initialPaperId={PAPER} />)
     await screen.findByText('等待重生成')
     const user = userEvent.setup()
     await user.click(screen.getByRole('button', { name: '查看拒绝记录' }))
@@ -484,7 +506,7 @@ describe('按卷审核与拒绝题重生成', () => {
   it('缺少修改建议时不能重生成，不把拒绝当通过', async () => {
     const state = serve([row(1), rejected(2, { rejection_reason: ' ' })])
     const user = userEvent.setup()
-    render(<PaperReviewCenter initialPaperId={PAPER} />)
+    await renderAll(<PaperReviewCenter initialPaperId={PAPER} />)
     await user.click((await screen.findAllByRole('button', { name: /查看拒绝记录/ }))[0])
     await waitFor(() => expect(screen.getByLabelText('修改建议')).toBeEnabled())
     expect(screen.getByRole('button', { name: '按建议重新生成本题' })).toBeDisabled()
@@ -497,7 +519,7 @@ describe('按卷审核与拒绝题重生成', () => {
   it('未保存建议返回时需确认，不静默丢失编辑', async () => {
     serve([rejected(2)])
     const user = userEvent.setup()
-    render(<PaperReviewCenter initialPaperId={PAPER} />)
+    await renderAll(<PaperReviewCenter initialPaperId={PAPER} />)
     await user.click(await screen.findByRole('button', { name: '查看拒绝记录' }))
     await waitFor(() => expect(screen.getByLabelText('修改建议')).toBeEnabled())
     await user.type(screen.getByLabelText('修改建议'), '，保留原题号')
@@ -522,7 +544,7 @@ describe('按卷进入指定候选，不把未在第一页误判为已处理', (
       return HttpResponse.json({ items: ordered.slice((page - 1) * 20, page * 20), total: 21, page, page_size: 20 })
     }))
     const user = userEvent.setup()
-    render(<PaperReviewCenter initialPaperId={PAPER} />)
+    await renderAll(<PaperReviewCenter initialPaperId={PAPER} />)
     await user.click(await screen.findByRole('button', { name: '下一页' }))
     await user.click(await screen.findByRole('button', { name: '审核题目' }))
     await waitFor(() => expect(state.contexts).toContain('candidate-21'))

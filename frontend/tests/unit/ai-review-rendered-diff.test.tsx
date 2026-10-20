@@ -8,6 +8,16 @@ const sources = (node: Element) => [...node.querySelectorAll('.katex-mathml anno
 
 // 不 mock QuestionContent/KaTeX：验证真实公式 DOM 与完整公式差异。
 describe('修复前后渲染内容', () => {
+  it('长文多处分散小改仅展示邻近内容，不整段红绿或展示全文', () => {
+    const middle = '这段解释保持原样并且不需要审核员重复阅读。'.repeat(35)
+    const { container } = render(<AiReviewCorrectionDiff field="solution_text" before={'首段'.repeat(100) + '：第一个结论。' + middle + '原符号错误。' + '末段'.repeat(100)} after={'首段'.repeat(100) + '∴第一个结论。' + middle + '新符号正确。' + '末段'.repeat(100)} />)
+    const preview = container.querySelector('[data-diff-side="before"]')!
+    expect(preview.textContent!.length).toBeLessThan(250)
+    expect([...preview.querySelectorAll('del')].map((x) => x.textContent).join('').length).toBeLessThan(20)
+    expect(preview).not.toHaveTextContent(middle)
+    expect(container.querySelector('details')).not.toHaveAttribute('open')
+  })
+
   it('截图中的分数和区间渲染，符号差异保留且不拆公式', () => {
     const formula = String.raw`$y=x+\frac{1}{x}$`
     const interval = String.raw`$\left[\frac{1}{2},3\right]$`
