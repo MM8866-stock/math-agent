@@ -13,11 +13,11 @@ const summary = (value = '200000'): ExecutionConfigSummary => ({
   values: [{ key: 'process.question_layout.max_input_chars', label: '定位输入字符预算', value, source: 'process_policy:v3' }],
 })
 const preview = (): ReprocessConfigDto => ({ original: summary('24000'), current: summary(), can_inherit: true, inherit_reason: null, current_error: null })
-const options = { modes: [], layout: {}, mineru_region: { pipeline_version: 'mineru-region-v1', recognition_mode: 'vision_llm', recognition_strategy: 'primary-with-ai-review-v1', review_policy: 'ai-exception-review-v1', review_mode: 'automatic', model_name: 'vision', review_model_name: 'review', enabled: true, available: true, configured: true } }
+const options = { modes: [], layout: {}, mineru_region: { pipeline_version: 'mineru-region-v1', recognition_mode: 'mineru', recognition_strategy: 'rule-assembly-ai-review-v1', review_policy: 'ai-exception-review-v1', review_mode: 'automatic', model_name: null, review_model_name: 'review', enabled: true, available: true, configured: true } }
 const submitButton = () => screen.getByRole('button', { name: '确认重新解析' })
 const inherit = () => screen.getByRole('radio', { name: '沿用原配置（默认）' })
 const current = () => screen.getByRole('radio', { name: '使用当前配置' })
-const newFlow = () => screen.getByRole('radio', { name: '主识别＋AI 异常审核（整卷 MinerU 定位）' })
+const newFlow = () => screen.getByRole('radio', { name: '规则字段组装＋AI 图文审核（整卷 MinerU 定位）' })
 function dialog(parentSource = 'local_upload') { render(<ReprocessDialog jobId="parent" mode="reparse" parentSource={parentSource} onClose={vi.fn()} onSubmitted={vi.fn()} />) }
 function gate() {
   let resolve: () => void = () => undefined
@@ -73,7 +73,7 @@ describe('independent reprocess configuration choice', () => {
     expect(current()).toBeChecked()
     await waitFor(() => expect(submitButton()).toBeEnabled())
     await user.click(submitButton())
-    await waitFor(() => expect(post).toHaveBeenCalledWith({ mode: 'reparse', configuration_mode: 'current', recognition_mode: 'vision_llm', pipeline_version: 'mineru-region-v1' }))
+    await waitFor(() => expect(post).toHaveBeenCalledWith({ mode: 'reparse', configuration_mode: 'current', recognition_mode: 'mineru', pipeline_version: 'mineru-region-v1' }))
   })
 
   it('显式选择新流程后不能声称沿用原配置：沿用被禁用且不提交', async () => {

@@ -657,17 +657,28 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
       router.replace(`/imports?batch=${encodeURIComponent(submission.result.batch_id)}`)
       return
     }
+    if (submission.kind === 'pdf-batch') {
+      setSuccess(`PDF 批量提交：新建 ${submission.successCount}，重复 ${submission.duplicateCount}，失败 ${submission.failedCount}，取消 ${submission.cancelledCount}。已接纳的任务将在后台继续处理。`)
+      // 一轮结束后只刷新一次；不逐文件重筛，也不自动展开任一任务。
+      if (!await applyFilters({ source: 'local_upload', completion: 'other', page: 1 })) {
+        throw new Error('PDF 任务列表未能刷新，请重新刷新列表；无需重新上传已接纳的文件。')
+      }
+      return
+    }
     if (submission.result.duplicate) {
-      void applyFilters({ source: 'local_upload', completion: 'other', page: 1 })
+      const refreshed = await applyFilters({ source: 'local_upload', completion: 'other', page: 1 })
       setSuccess('检测到重复试卷，本次未重复导入。')
       setDuplicatePaper({
         id: submission.result.paper_id,
         title: submission.result.paper_title,
       })
+      if (!refreshed) throw new Error('PDF 任务列表未能刷新，请重新刷新列表；无需重新上传。')
       return
     }
     setSuccess('PDF 已提交，任务将在后台继续处理。')
-    await applyFilters({ source: 'local_upload', completion: 'other', page: 1 }, submission.result.job_id)
+    if (!await applyFilters({ source: 'local_upload', completion: 'other', page: 1 }, submission.result.job_id)) {
+      throw new Error('PDF 任务列表或详情未能刷新，请重新刷新列表；无需重新上传。')
+    }
   }
 
   const cancelDiscovery = async () => {

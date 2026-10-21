@@ -7,38 +7,37 @@ import { PdfUploadForm } from '@/features/imports/PdfUploadForm'
 import { ZjwUrlForm } from '@/features/imports/ZjwUrlForm'
 
 describe('PdfUploadForm drag & drop', () => {
-  it('handles drop event and propagates file', () => {
-    const onFileChange = vi.fn()
-    const onPaperTitleChange = vi.fn()
-
+  it('propagates every dropped file and exposes multi-file and directory pickers', () => {
+    const onFilesChange = vi.fn()
     render(
       <PdfUploadForm
-        file={null}
+        items={[]}
+        skippedCount={0}
         paperTitle=""
         subject="math"
         disabled={false}
-        localError={null}
-        onFileChange={onFileChange}
-        onPaperTitleChange={onPaperTitleChange}
+        started={false}
+        limits={null}
+        onFilesChange={onFilesChange}
+        onRemoveFile={vi.fn()}
+        onClear={vi.fn()}
+        onPaperTitleChange={vi.fn()}
         onSubjectChange={vi.fn()}
-      />
+      />,
     )
-
-    const label = screen.getByText('选择 PDF 文件').closest('label')
-    expect(label).toBeInTheDocument()
-
-    const dummyFile = new File(['dummy-content'], '2026年期末数学.pdf', { type: 'application/pdf' })
-
-    fireEvent.dragOver(label!)
-    expect(screen.getByText('松开鼠标即可上传 PDF 文件')).toBeInTheDocument()
-
-    fireEvent.drop(label!, {
-      dataTransfer: {
-        files: [dummyFile],
-      },
-    })
-
-    expect(onFileChange).toHaveBeenCalledWith(dummyFile)
+    const picker = screen.getByLabelText('选择 PDF 文件')
+    const directory = screen.getByLabelText('选择文件夹')
+    expect(picker).toHaveAttribute('multiple')
+    expect(picker).toHaveAttribute('accept', '.pdf,application/pdf')
+    expect(directory).toHaveAttribute('webkitdirectory')
+    const dropTarget = screen.getByText(/支持多选或拖放多个 PDF/).parentElement
+    if (!dropTarget) throw new Error('Missing PDF drop target')
+    const files = ['one.pdf', 'two.pdf'].map((name) => new File(['%PDF-test'], name, { type: 'application/pdf' }))
+    fireEvent.dragOver(dropTarget)
+    fireEvent.drop(dropTarget, { dataTransfer: { files } })
+    expect(onFilesChange).toHaveBeenCalledWith(files)
+    fireEvent.change(directory, { target: { files } })
+    expect(onFilesChange).toHaveBeenLastCalledWith(files)
   })
 })
 

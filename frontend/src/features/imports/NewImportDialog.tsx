@@ -1,27 +1,23 @@
-// 模块职责：前端业务功能模块（frontend/src/features/imports/NewImportDialog.tsx）。
-/**
- * 模块职责：新建导入弹窗，支持组卷网链接与 PDF 两条入口并处理提交。
- */
-
+// 新建导入弹窗：组卷网链接与 PDF 串行批量上传。
 'use client'
 
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 
 import type { FileImportDto, RecognitionOptionsDto, SourceEdition, ZjwBatchDto } from '@/lib/api'
-import { createZjwBatch, getRecognitionOptions, uploadPdf } from '@/lib/api'
+import { createZjwBatch, getRecognitionOptions } from '@/lib/api'
 import { toErrorView } from '@/lib/view-models/errors'
 import { classifyUrls } from './classifyUrls'
 import { PdfUploadForm } from './PdfUploadForm'
 import { ZjwUrlForm } from './ZjwUrlForm'
 import { MINERU_REGION_SELECTION, ZJW_QUESTION_SELECTION, MineruRegionRoute, mineruRegionAvailable, zjwQuestionAvailable } from './MineruRegionChoice'
-import { pdfFileIssue, validPdfUploadLimits } from './pdfUploadPolicy'
+import { validPdfUploadLimits } from './pdfUploadPolicy'
+import { usePdfBatchUpload, type PdfBatchSummary } from './usePdfBatchUpload'
 
-
-/** 新建导入的提交结果：区分组卷网采集批次与 PDF 文件导入。 */
+/** 单文件保留旧合同；批量结果是当前清单的累计接纳结果，不是后台解析结果。 */
 export type ImportSubmissionResult =
   | { kind: 'zjw'; result: ZjwBatchDto }
   | { kind: 'pdf'; result: FileImportDto }
-
+  | ({ kind: 'pdf-batch' } & PdfBatchSummary)
 
 interface NewImportDialogProps {
   open: boolean
@@ -29,7 +25,6 @@ interface NewImportDialogProps {
   onImported?: (result: ImportSubmissionResult) => void | Promise<void>
 }
 
-/** 新建导入弹窗入口：未打开时返回 null，打开时挂载带状态的表单内容。 */
 export function NewImportDialog(props: NewImportDialogProps) {
   return props.open ? <NewImportDialogContent {...props} /> : null
 }
@@ -39,323 +34,260 @@ function NewImportDialogContent({
   onImported = () => undefined,
 }: NewImportDialogProps) {
   const titleId = useId()
+  const editionName = useId()
   const [mode, setMode] = useState<'zjw' | 'pdf'>('zjw')
   const [urls, setUrls] = useState('')
   const [autoPaginate, setAutoPaginate] = useState(true)
   const [subject, setSubject] = useState(lastSubject)
-  const [file, setFile] = useState<File | null>(null)
   const [paperTitle, setPaperTitle] = useState('')
-  const [localError, setLocalError] = useState<string | null>(null)
+  const [sourceEdition, setSourceEdition] = useState<SourceEdition>('annotated')
   const [submitError, setSubmitError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
-  const [uploading, setUploading] = useState(false)
-  const [uploadProgress, setUploadProgress] = useState<number | null>(null)
-  const [sourceEdition, setSourceEdition] = useState<SourceEdition>('annotated')
+  const [acceptedZjw, setAcceptedZjw] = useState<ZjwBatchDto | null>(null)
+  const [zjwRefreshError, setZjwRefreshError] = useState<string | null>(null)
   const [recognitionOptions, setRecognitionOptions] = useState<RecognitionOptionsDto | null>(null)
   const [recognitionOptionsFailed, setRecognitionOptionsFailed] = useState(false)
   const [optionsAttempt, setOptionsAttempt] = useState(0)
-  const uploadAbortRef = useRef<AbortController | null>(null)
+  const mountedRef = useRef(false)
+  const closedRef = useRef(false)
+  const generationRef = useRef(0)
+  const submittingRef = useRef(false)
   const classification = useMemo(() => classifyUrls(urls), [urls])
+  const candidateLimits = recognitionOptions?.pdf_upload_limits
+  const uploadLimits = validPdfUploadLimits(candidateLimits) ? candidateLimits : null
+  const pdf = usePdfBatchUpload(uploadLimits)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      generationRef.current += 1
+    }
+  }, [])
 
   useEffect(() => {
     let cancelled = false
     getRecognitionOptions()
       .then((result) => {
-        if (cancelled) return
+        if (cancelled || closedRef.current) return
         setRecognitionOptions(result)
         setRecognitionOptionsFailed(false)
       })
       .catch(() => {
-        if (cancelled) return
-        // 读取失败时不猜测任何流程：保持未就绪并禁止提交。
+        if (cancelled || closedRef.current) return
         setRecognitionOptions(null)
         setRecognitionOptionsFailed(true)
       })
-    return () => {
-      cancelled = true
-      uploadAbortRef.current?.abort()
-    }
+    return () => { cancelled = true }
   }, [optionsAttempt])
 
   const updateSubject = (value: string) => {
     setSubject(value)
     if (typeof window !== 'undefined') localStorage.setItem('question-bank:last-subject', value)
   }
-
-  const selectFile = (nextFile: File | null) => {
-    setSubmitError(null)
-    if (
-      nextFile &&
-      (!nextFile.name.toLowerCase().endsWith('.pdf') ||
-        (nextFile.type !== '' && nextFile.type !== 'application/pdf'))
-    ) {
-      setFile(null)
-      setLocalError('当前仅支持 PDF 文件。')
-      return
-    }
-    setFile(nextFile)
-    setLocalError(null)
+  const closeDialog = () => {
+    closedRef.current = true
+    generationRef.current += 1
+    pdf.dispose()
+    onClose()
   }
-
-  const candidateLimits = recognitionOptions?.pdf_upload_limits
-  const uploadLimits = validPdfUploadLimits(candidateLimits) ? candidateLimits : null
-  const fileError = localError ?? pdfFileIssue(file, uploadLimits)
   const zjwOption = recognitionOptions?.zjw_question
   const regionOption = recognitionOptions?.mineru_region
-  // 两个入口均须完整的新策略及独立审核模型；组卷网整卷已弃用，逐题配置缺失时禁止提交。
+  const displayedEdition = mode === 'pdf' ? pdf.submission?.metadata.source_edition ?? sourceEdition : sourceEdition
+  const busy = submitting || pdf.busy
   const modeReady = mode === 'zjw'
     ? zjwQuestionAvailable(zjwOption) && (sourceEdition === 'student' || zjwOption?.cookie_available === true)
     : mineruRegionAvailable(regionOption)
   const canSubmit = modeReady && (mode === 'zjw'
-    ? classification.acceptedUrls.length > 0 && classification.invalidCount === 0
-    : uploadLimits !== null && file !== null && fileError === null)
+    ? acceptedZjw === null && classification.acceptedUrls.length > 0 && classification.invalidCount === 0
+    : pdf.canSubmit)
 
-  const resetForm = () => {
-    setUrls('')
-    setAutoPaginate(true)
-    setFile(null)
-    setPaperTitle('')
-    setLocalError(null)
-    setSubmitError(null)
-    setUploadProgress(null)
-    setSourceEdition('annotated')
-    setRecognitionOptions(null)
-    setRecognitionOptionsFailed(false)
-  }
-
-  const closeDialog = () => {
-    setRecognitionOptions(null)
-    setSourceEdition('annotated')
-    setRecognitionOptionsFailed(false)
-    onClose()
-  }
-
-  const submit = async () => {
-    if (!canSubmit || submitting) return
-    let uploadController: AbortController | null = null
-    setSubmitting(true)
-    setSubmitError(null)
-    setUploadProgress(null)
-    try {
-      if (mode === 'zjw') {
-        const result = await createZjwBatch({
-          urls: classification.acceptedUrls,
-          subject,
-          auto_paginate: autoPaginate,
-          source_edition: sourceEdition,
-          ...ZJW_QUESTION_SELECTION,
-          review_mode: 'automatic',
-        })
-        await onImported({ kind: 'zjw', result })
-      } else if (file) {
-        uploadController = new AbortController()
-        uploadAbortRef.current = uploadController
-        setUploading(true)
-        const result = await uploadPdf(
-          file,
-          {
-            paper_title: paperTitle.trim() || undefined,
-            subject,
-            source_edition: sourceEdition,
-            ...MINERU_REGION_SELECTION,
-            review_mode: 'automatic',
-          },
-          {
-            signal: uploadController.signal,
-            onUploadProgress: (event) => {
-              if (!event.total) {
-                setUploadProgress(null)
-                return
-              }
-              setUploadProgress(Math.min(100, Math.round((event.loaded / event.total) * 100)))
-            },
-          },
-        )
-        if (uploadAbortRef.current === uploadController) {
-          uploadAbortRef.current = null
-        }
-        setUploading(false)
-        await onImported({ kind: 'pdf', result })
-      }
-      resetForm()
-      onClose()
-    } catch (error) {
-      setSubmitError(
-        uploadController?.signal.aborted
-          ? '上传已取消，可重新提交。'
-          : toErrorView(error).message,
-      )
-    } finally {
-      if (uploadAbortRef.current === uploadController) {
-        uploadAbortRef.current = null
-      }
-      setSubmitting(false)
-      setUploading(false)
-      setUploadProgress(null)
+  const notifyPdfImported = async (summary: PdfBatchSummary) => {
+    const generation = generationRef.current
+    const single = (pdf.submission?.count ?? pdf.items.length) === 1
+    const result = summary.results[0]
+    await onImported(single && result ? { kind: 'pdf', result } : { kind: 'pdf-batch', ...summary })
+    if (mountedRef.current && !closedRef.current && generation === generationRef.current
+      && single && result && summary.failedCount === 0 && summary.cancelledCount === 0) {
+      closeDialog()
     }
   }
 
-  const cancelUpload = () => {
-    uploadAbortRef.current?.abort()
+  const notifyZjwImported = async (result: ZjwBatchDto, generation: number) => {
+    try {
+      await onImported({ kind: 'zjw', result })
+      if (!mountedRef.current || closedRef.current || generation !== generationRef.current) return
+      setUrls('')
+      setAutoPaginate(true)
+      setSourceEdition('annotated')
+      setAcceptedZjw(null)
+      closeDialog()
+    } catch (error) {
+      if (mountedRef.current && !closedRef.current && generation === generationRef.current) {
+        setZjwRefreshError(`采集任务已提交，但列表刷新失败：${toErrorView(error).message}`)
+      }
+    }
+  }
+
+  const submit = async () => {
+    if (!canSubmit || busy || submittingRef.current || closedRef.current) return
+    setSubmitError(null)
+    if (mode === 'pdf') {
+      await pdf.submit({
+        paper_title: paperTitle.trim() || undefined,
+        subject,
+        source_edition: sourceEdition,
+        ...MINERU_REGION_SELECTION,
+        review_mode: 'automatic',
+      }, notifyPdfImported)
+      return
+    }
+    submittingRef.current = true
+    setSubmitting(true)
+    setZjwRefreshError(null)
+    const generation = generationRef.current
+    try {
+      const result = await createZjwBatch({
+        urls: classification.acceptedUrls,
+        subject,
+        auto_paginate: autoPaginate,
+        source_edition: sourceEdition,
+        ...ZJW_QUESTION_SELECTION,
+        review_mode: 'automatic',
+      })
+      if (!mountedRef.current || closedRef.current || generation !== generationRef.current) return
+      setAcceptedZjw(result)
+      await notifyZjwImported(result, generation)
+    } catch (error) {
+      if (mountedRef.current && !closedRef.current && generation === generationRef.current) {
+        setSubmitError(toErrorView(error).message)
+      }
+    } finally {
+      submittingRef.current = false
+      if (mountedRef.current && generation === generationRef.current) setSubmitting(false)
+    }
+  }
+
+  const refreshZjw = async () => {
+    if (!acceptedZjw || submittingRef.current || closedRef.current) return
+    submittingRef.current = true
+    setSubmitting(true)
+    setZjwRefreshError(null)
+    const generation = generationRef.current
+    try {
+      await notifyZjwImported(acceptedZjw, generation)
+    } finally {
+      submittingRef.current = false
+      if (mountedRef.current && generation === generationRef.current) setSubmitting(false)
+    }
   }
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-4">
-      <section
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        className="max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-2xl bg-white shadow-2xl"
-      >
-        <header className="flex items-start justify-between border-b border-slate-200 px-6 py-5">
+      <section role="dialog" aria-modal="true" aria-labelledby={titleId} className="max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-2xl bg-white shadow-2xl">
+        <header className="flex items-start justify-between gap-3 border-b border-slate-200 px-6 py-5">
           <div>
             <h2 id={titleId} className="text-xl font-semibold text-slate-950">新建导入</h2>
-            <p className="mt-1 text-sm text-slate-500">提交后任务会在后台继续运行。</p>
+            <p className="mt-1 text-sm text-slate-500">支持组卷网链接、多份 PDF 或文件夹，提交后后台处理。</p>
           </div>
-          <button
-            type="button"
-            disabled={submitting}
-            onClick={closeDialog}
-            className="rounded-lg px-3 py-2 text-sm font-medium text-slate-600 hover:bg-slate-100 disabled:opacity-50"
-          >
-            关闭
-          </button>
+          <button type="button" disabled={submitting} onClick={closeDialog} className="rounded-lg px-3 py-2 text-sm font-medium text-slate-600 hover:bg-slate-100 disabled:opacity-50">关闭</button>
         </header>
 
-        <div className="px-6 py-5">
-          <div className="mb-5 grid grid-cols-2 rounded-lg bg-slate-100 p-1">
-            <button
-              type="button"
-              disabled={submitting}
-              onClick={() => { setMode('zjw') }}
-              className={`rounded-md px-3 py-2 text-sm font-medium ${mode === 'zjw' ? 'bg-white text-slate-950 shadow-sm' : 'text-slate-600'}`}
-            >
-              组卷网链接
-            </button>
-            <button
-              type="button"
-              disabled={submitting}
-              onClick={() => { setMode('pdf') }}
-              className={`rounded-md px-3 py-2 text-sm font-medium ${mode === 'pdf' ? 'bg-white text-slate-950 shadow-sm' : 'text-slate-600'}`}
-            >
-              PDF 文件
-            </button>
+        <div className="space-y-5 px-6 py-5">
+          <div aria-label="导入来源" className="grid grid-cols-2 rounded-lg bg-slate-100 p-1">
+            <button type="button" aria-pressed={mode === 'zjw'} disabled={busy} onClick={() => setMode('zjw')} className={`rounded-md px-3 py-2 text-sm font-medium ${mode === 'zjw' ? 'bg-white text-slate-950 shadow-sm' : 'text-slate-600'}`}>组卷网链接</button>
+            <button type="button" aria-pressed={mode === 'pdf'} disabled={busy} onClick={() => setMode('pdf')} className={`rounded-md px-3 py-2 text-sm font-medium ${mode === 'pdf' ? 'bg-white text-slate-950 shadow-sm' : 'text-slate-600'}`}>PDF 文件</button>
           </div>
-          <fieldset className="mb-5 space-y-2 rounded-xl border border-slate-200 p-4">
-            <legend className="px-1 text-sm font-semibold text-slate-900">原卷版本</legend>
-            <p className="text-xs leading-5 text-slate-600">按来源选择，不改变识别路径与审核策略。</p>
-            <label className="flex items-start gap-2 rounded-lg border border-slate-200 p-2 text-sm">
-              <input type="radio" name="source-edition" value="student" checked={sourceEdition === 'student'} disabled={submitting} onChange={() => setSourceEdition('student')} className="mt-0.5" />
-              <span><strong className="block text-slate-800">学生版无答案</strong><span className="text-xs text-slate-500">来源没有答案；原图无答案或解析时可正常留空，不自动生成。</span></span>
-            </label>
-            <label className="flex items-start gap-2 rounded-lg border border-slate-200 p-2 text-sm">
-              <input type="radio" name="source-edition" value="annotated" checked={sourceEdition === 'annotated'} disabled={submitting} onChange={() => setSourceEdition('annotated')} className="mt-0.5" />
-              <span><strong className="block text-slate-800">解析版有答案（默认）</strong><span className="text-xs text-slate-500">仅转录原图已有的答案与解析；图文不一致或漏失时转人工，原图没有时可留空。</span></span>
-            </label>
-          </fieldset>
-          {mode === 'zjw' && recognitionOptions !== null ? (
-            <section aria-label="组卷网逐题识别" className="mb-5 space-y-2 rounded-xl border border-blue-200 bg-blue-50 p-4">
-              <h3 className="text-sm font-semibold text-slate-900">来源逐题 · 视觉识别＋AI 图文审核</h3>
-              <p className="text-xs leading-5 text-slate-600">直接获取来源逐题图片，由主视觉模型识别，再由 AI 仅核对题干、选项、配图、答案与解析是否与原图一致。正常题目自动通过，仅疑问进入人工队列；不生成整卷 PDF，不使用 MinerU、裁剪或规则字段组装。</p>
-              <p className="text-xs leading-5 text-slate-600">不解题、不判断数学正确性、不生成答案或解析；原图没有答案或解析时可正常留空。自动审核不保证绝对正确，发布仍遵守已有门禁。</p>
-              {zjwOption?.model_name ? <p className="text-xs text-slate-600">主识别模型：{zjwOption.model_name}</p> : null}
-              {zjwOption?.review_model_name ? <p className="text-xs text-slate-600">审核模型：{zjwOption.review_model_name}</p> : null}
-              {!zjwQuestionAvailable(zjwOption) ? <p role="alert" className="text-xs text-amber-800">{zjwOption?.reason || '逐题流程、主识别模型或独立审核模型尚未就绪。'} 暂不能提交；整卷流程已弃用，不会自动回退或改用其他审核模型。</p> : null}
-              <p className="text-xs text-slate-600">{sourceEdition === 'student'
-                ? '学生版不主动获取来源答案解析；缺省内容保持留空，不自动生成。'
-                : zjwOption?.cookie_available
-                  ? '已配置登录态；实际访问权限以采集结果为准。'
-                  : '解析版需要登录态，请先在服务器配置本账号的 Cookie 文件。'}</p>
-            </section>
-          ) : null}
-          {/* 配置读取完成前不渲染流程可用性，避免把“读取中”误报成不可用；读取失败时保持禁止提交。 */}
-          {recognitionOptions === null && !recognitionOptionsFailed ? (
-            <p role="status" className="mb-5 text-xs text-slate-500">正在读取导入流程、识别模型和导入容量…</p>
-          ) : null}
-          {mode === 'pdf' && recognitionOptions !== null ? <MineruRegionRoute option={regionOption} /> : null}
-          {recognitionOptionsFailed || (mode === 'pdf' && recognitionOptions !== null && !uploadLimits) ? (
-            <div role="alert" className="mb-4 flex items-center justify-between gap-3 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
-              <span>{recognitionOptionsFailed ? '读取导入流程配置失败，无法确认当前导入流程与容量，暂不能提交；尚未接纳任何任务。' : '无法确认当前导入容量，暂不能提交。'}</span>
-              <button type="button" disabled={submitting} onClick={() => {
-                setRecognitionOptions(null)
-                setRecognitionOptionsFailed(false)
-                setOptionsAttempt((value) => value + 1)
-              }} className="shrink-0 rounded border border-amber-300 px-3 py-1">重新读取配置</button>
-            </div>
-          ) : null}
 
-          {mode === 'zjw' ? (
-            <ZjwUrlForm
-              urls={urls}
-              subject={subject}
-              autoPaginate={autoPaginate}
-              classification={classification}
-              disabled={submitting}
-              onUrlsChange={(value) => {
-                setUrls(value)
-                setSubmitError(null)
-              }}
-              onSubjectChange={updateSubject}
-              onAutoPaginateChange={setAutoPaginate}
-            />
-          ) : (
+          {mode === 'pdf' ? (
             <PdfUploadForm
-              file={file}
-              paperTitle={paperTitle}
-              subject={subject}
-              disabled={submitting}
-              localError={fileError}
+              items={pdf.items}
+              skippedCount={pdf.skippedCount}
+              paperTitle={pdf.submission ? pdf.submission.metadata.paper_title ?? '' : paperTitle}
+              subject={pdf.submission?.metadata.subject ?? subject}
+              disabled={busy}
+              started={pdf.started}
               limits={uploadLimits}
-              mineruRegion
-              onFileChange={selectFile}
+              onFilesChange={pdf.addFiles}
+              onRemoveFile={pdf.removeFile}
+              onClear={() => { pdf.clear(); setPaperTitle('') }}
               onPaperTitleChange={setPaperTitle}
               onSubjectChange={updateSubject}
             />
+          ) : (
+            <ZjwUrlForm
+              urls={urls} subject={subject} autoPaginate={autoPaginate} classification={classification}
+              disabled={busy || acceptedZjw !== null}
+              onUrlsChange={(value) => { setUrls(value); setSubmitError(null) }}
+              onSubjectChange={updateSubject} onAutoPaginateChange={setAutoPaginate}
+            />
           )}
-          {submitError ? <p role="alert" className="mt-4 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{submitError}</p> : null}
-          {uploadProgress !== null ? (
-            <div className="mt-4" aria-label="上传进度">
-              <div className="mb-1 flex justify-between text-xs text-slate-600">
-                <span>{uploadProgress >= 100 ? '文件已传输，正在检查页数与页面容量；通过后才创建任务' : '正在上传 PDF'}</span>
-                <span>{uploadProgress}%</span>
-              </div>
-              <div className="h-2 overflow-hidden rounded-full bg-slate-200">
-                <div className="h-full bg-slate-950 transition-[width]" style={{ width: `${uploadProgress}%` }} />
-              </div>
+
+          <fieldset disabled={busy || (mode === 'pdf' ? pdf.started : acceptedZjw !== null)} className="space-y-2">
+            <legend className="mb-2 text-sm font-semibold text-slate-900">原卷版本</legend>
+            <div className="flex flex-wrap gap-x-5 gap-y-2">
+              <label className="flex items-center gap-2 text-sm text-slate-700"><input type="radio" name={editionName} value="student" checked={displayedEdition === 'student'} onChange={() => setSourceEdition('student')} />学生版无答案</label>
+              <label className="flex items-center gap-2 text-sm text-slate-700"><input type="radio" name={editionName} value="annotated" checked={displayedEdition === 'annotated'} onChange={() => setSourceEdition('annotated')} />解析版有答案（默认）</label>
             </div>
+            <p className="text-xs text-slate-500">按原文件选择；答案与解析仅转录，不自动生成。</p>
+          </fieldset>
+
+          {recognitionOptions === null && !recognitionOptionsFailed ? <p role="status" className="text-xs text-slate-500">正在读取导入流程、识别模型和导入容量…</p> : null}
+          {mode === 'pdf' && recognitionOptions !== null ? <MineruRegionRoute option={regionOption} /> : null}
+          {mode === 'zjw' && recognitionOptions !== null ? (
+            <section aria-label="组卷网逐题识别" className="space-y-2 rounded-xl bg-slate-50 p-3">
+              <p className="text-sm font-medium text-slate-800">自动提取与图文核对，仅疑问需人工处理</p>
+              {!zjwQuestionAvailable(zjwOption) ? <p role="alert" className="rounded-lg bg-amber-50 p-2 text-sm text-amber-900">{zjwOption?.reason || '逐题流程、主识别模型或独立审核模型尚未就绪。'} 暂不能提交；整卷流程已弃用，不会自动回退或改用其他审核模型。</p> : null}
+              {sourceEdition === 'annotated' && !zjwOption?.cookie_available ? <p role="alert" className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">解析版需要登录态，请先在服务器配置本账号的 Cookie 文件。</p> : null}
+              <details className="text-xs leading-5 text-slate-600">
+                <summary className="cursor-pointer py-1 font-medium">流程与责任说明</summary>
+                <div className="mt-2 space-y-1">
+                  <p>来源逐题图片 → 主视觉模型识别 → AI 仅图文核对。正常题目自动通过，仅疑问进入人工队列；不生成整卷 PDF，不使用 MinerU、裁剪或规则字段组装。</p>
+                  <p>不解题、不判断数学正确性、不生成答案或解析；原图没有答案或解析时可正常留空。自动审核不保证绝对正确，发布仍遵守已有门禁。</p>
+                  {zjwOption?.model_name ? <p>主识别模型：{zjwOption.model_name}</p> : null}
+                  {zjwOption?.review_model_name ? <p>审核模型：{zjwOption.review_model_name}</p> : null}
+                  <p>{sourceEdition === 'student' ? '学生版不主动获取来源答案解析；缺省内容保持留空，不自动生成。' : zjwOption?.cookie_available ? '已配置登录态；实际访问权限以采集结果为准。' : '未配置登录态，解析版暂不能提交。'}</p>
+                </div>
+              </details>
+            </section>
+          ) : null}
+          {recognitionOptionsFailed || (mode === 'pdf' && recognitionOptions !== null && !uploadLimits) ? (
+            <div role="alert" className="flex items-center justify-between gap-3 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
+              <span>{recognitionOptionsFailed ? '读取导入流程配置失败，无法确认当前导入流程与容量，暂不能提交。' : '无法确认当前导入容量，暂不能提交。'}</span>
+              <button type="button" disabled={busy} onClick={() => { setRecognitionOptions(null); setRecognitionOptionsFailed(false); setOptionsAttempt((value) => value + 1) }} className="shrink-0 rounded border border-amber-300 px-3 py-1">重新读取配置</button>
+            </div>
+          ) : null}
+
+          {submitError ? <p role="alert" className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{submitError}</p> : null}
+          {mode === 'pdf' && pdf.progress ? (
+            <div role="status" aria-label="上传进度" className="space-y-2">
+              <p className="break-all text-sm font-medium text-slate-800">当前 {pdf.progress.current}/{pdf.progress.total} · {pdf.progress.fileName}</p>
+              <p className="text-xs text-slate-600">{pdf.progress.percent === 100 ? '文件已传输，正在检查页数与页面容量；通过后才创建任务' : `正在上传 PDF${pdf.progress.percent === null ? '…' : ` · ${pdf.progress.percent}%`}`}</p>
+              {pdf.progress.percent !== null ? <progress aria-label="当前文件传输进度" value={pdf.progress.percent} max={100} className="h-2 w-full accent-indigo-600" /> : null}
+            </div>
+          ) : null}
+          {mode === 'pdf' && pdf.started ? (
+            <div role="status" className="space-y-1 rounded-lg bg-slate-50 px-3 py-2 text-sm text-slate-700">
+              <p>本批 {pdf.summary.totalCount} 份：新建 {pdf.summary.successCount} · 重复 {pdf.summary.duplicateCount} · 失败 {pdf.summary.failedCount} · 取消 {pdf.summary.cancelledCount}</p>
+              <p className="text-xs text-slate-500">已接纳的任务会在后台继续处理；取消上传或关闭不会撤销这些任务。</p>
+            </div>
+          ) : null}
+          {mode === 'pdf' && pdf.refreshError ? (
+            <div role="alert" className="space-y-2 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
+              <p>{pdf.refreshError}</p>
+              <button type="button" disabled={busy} onClick={() => void pdf.refresh(notifyPdfImported)} className="rounded border border-amber-300 px-3 py-1 disabled:opacity-50">重新刷新列表</button>
+            </div>
+          ) : null}
+          {mode === 'zjw' && zjwRefreshError ? (
+            <div role="alert" className="space-y-2 rounded-lg bg-amber-50 p-3 text-sm text-amber-900"><p>{zjwRefreshError}</p><button type="button" disabled={busy} onClick={() => void refreshZjw()} className="rounded border border-amber-300 px-3 py-1">重新刷新列表</button></div>
           ) : null}
         </div>
 
-        <footer className="flex justify-end gap-3 border-t border-slate-200 px-6 py-4">
-          {uploading ? (
-            <button
-              type="button"
-              onClick={cancelUpload}
-              className="rounded-lg border border-red-300 px-4 py-2 text-sm font-medium text-red-700 hover:bg-red-50"
-            >
-              取消上传
-            </button>
-          ) : (
-            <button
-              type="button"
-              disabled={submitting}
-              onClick={closeDialog}
-              className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-            >
-              返回
-            </button>
-          )}
-          <button
-            type="button"
-            disabled={!canSubmit || submitting}
-            onClick={() => void submit()}
-            className="rounded-lg bg-slate-950 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            {submitting
-              ? uploadProgress !== null
-                ? uploadProgress >= 100 ? '预检中…' : `上传中 ${uploadProgress}%`
-                : '提交中'
-              : '开始导入'}
+        <footer className="flex flex-wrap justify-end gap-3 border-t border-slate-200 px-6 py-4">
+          {mode === 'pdf' && pdf.running ? <button type="button" onClick={pdf.cancel} className="rounded-lg border border-red-300 px-4 py-2 text-sm font-medium text-red-700 hover:bg-red-50">取消上传</button> : null}
+          <button type="button" disabled={submitting} onClick={closeDialog} className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50">{mode === 'pdf' && pdf.started && !pdf.busy ? '完成' : '返回'}</button>
+          <button type="button" disabled={!canSubmit || busy} onClick={() => void submit()} className="rounded-lg bg-slate-950 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50">
+            {pdf.refreshing ? '刷新列表中…' : busy ? '提交中' : mode === 'pdf' && pdf.started ? '重试失败文件' : '开始导入'}
           </button>
         </footer>
       </section>

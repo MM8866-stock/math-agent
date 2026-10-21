@@ -76,7 +76,7 @@ describe('NewImportDialog', () => {
     await user.click(screen.getByRole('button', { name: '开始导入' }))
     await waitFor(() => expect(submissions).toEqual([
       { path: 'urls', edition: 'student', recognition: 'vision_llm', pipeline: 'zjw-question-llm-v1', review: 'automatic' },
-      { path: 'file', edition: 'annotated', recognition: 'vision_llm', pipeline: 'mineru-region-v1', review: 'automatic' },
+      { path: 'file', edition: 'annotated', recognition: 'mineru', pipeline: 'mineru-region-v1', review: 'automatic' },
     ]))
   })
   it('lets users cancel an in-flight PDF upload and retry', async () => {
@@ -106,12 +106,12 @@ describe('NewImportDialog', () => {
     await user.click(screen.getByRole('button', { name: '开始导入' }))
 
     expect(screen.getByRole('button', { name: '提交中' })).toBeDisabled()
-    expect(screen.getByRole('button', { name: '关闭' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '关闭' })).toBeEnabled()
     await user.click(screen.getByRole('button', { name: '取消上传' }))
 
-    expect(await screen.findByRole('alert')).toHaveTextContent('上传已取消，可重新提交。')
+    expect(await screen.findByText(/上传已取消；若服务端已接纳/)).toBeVisible()
     expect(screen.getByRole('button', { name: '关闭' })).toBeEnabled()
-    expect(screen.getByRole('button', { name: '开始导入' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: '重试失败文件' })).toBeEnabled()
     expect(onImported).not.toHaveBeenCalled()
   })
 
@@ -125,7 +125,7 @@ describe('NewImportDialog', () => {
       new File(['not-a-pdf'], '伪装文件.txt', { type: 'application/pdf' }),
     )
 
-    expect(screen.getByText('当前仅支持 PDF 文件。')).toBeVisible()
+    expect(screen.getByText('已略过 1 个非 PDF 文件，仅支持 PDF。')).toBeVisible()
     expect(screen.getByRole('button', { name: '开始导入' })).toBeDisabled()
   })
 

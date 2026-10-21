@@ -99,7 +99,7 @@ describe('新建导入对话框的评估开关', () => {
     const user = userEvent.setup()
     render(<NewImportDialog open />)
 
-    expect(await screen.findByText('来源逐题 · 主识别＋AI 异常审核')).toBeVisible()
+    expect(await screen.findByRole('region', { name: '组卷网逐题识别' })).toBeVisible()
     expect(screen.queryByText(/识别对照评估模式/)).toBeNull()
     expect(screen.queryByText(/A 模型：/)).toBeNull()
     expect(screen.queryByText('逐题识别路径')).toBeNull()
@@ -117,7 +117,7 @@ describe('新建导入对话框的评估开关', () => {
     serveOptions({ enabled: false, available: false, reason: '识别对照实验未开启', a_model_name: null, b_model_name: null })
     render(<NewImportDialog open />)
 
-    expect(await screen.findByText('来源逐题 · 主识别＋AI 异常审核')).toBeVisible()
+    expect(await screen.findByRole('region', { name: '组卷网逐题识别' })).toBeVisible()
     expect(screen.queryByText(/识别对照评估模式/)).toBeNull()
     expect(screen.queryByText('逐题识别路径')).toBeNull()
   })

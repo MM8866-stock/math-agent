@@ -19,8 +19,8 @@ export const pdfUploadLimits = {
 // 旧整卷组卷网选项只保留历史兼容字段，新入口不再读取它。
 export const mineruRegionOption = {
   pipeline_version: 'mineru-region-v1',
-  recognition_mode: 'vision_llm',
-  recognition_strategy: 'primary-with-ai-review-v1',
+  recognition_mode: 'mineru',
+  recognition_strategy: 'rule-assembly-ai-review-v1',
   review_policy: 'ai-exception-review-v1',
   review_mode: 'automatic',
   model_name: 'vision',

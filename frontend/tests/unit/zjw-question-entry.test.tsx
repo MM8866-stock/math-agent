@@ -50,7 +50,9 @@ describe('组卷网逐题最小入口', () => {
     }))
     const user = userEvent.setup()
     render(<NewImportDialog open />)
-    expect(await screen.findByText('来源逐题 · 主识别＋AI 异常审核')).toBeVisible()
+    expect(await screen.findByRole('region', { name: '组卷网逐题识别' })).toBeVisible()
+    expect(screen.getByText('流程与责任说明').closest('details')).not.toHaveAttribute('open')
+    await user.click(screen.getByText('流程与责任说明'))
     expect(screen.getByText('主识别模型：视觉模型')).toBeVisible()
     expect(screen.getByText('审核模型：审核模型')).toBeVisible()
     expect(screen.queryByRole('radio', { name: /新版整卷 MinerU/ })).not.toBeInTheDocument()
@@ -86,7 +88,7 @@ describe('组卷网逐题最小入口', () => {
     const user = userEvent.setup()
     render(<NewImportDialog open />)
 
-    expect(await screen.findByText('来源逐题 · 主识别＋AI 异常审核')).toBeVisible()
+    expect(await screen.findByRole('region', { name: '组卷网逐题识别' })).toBeVisible()
     expect(screen.getByRole('alert')).toHaveTextContent(/暂不能提交；整卷流程已弃用，不会自动回退或改用其他审核模型/)
     await user.type(screen.getByLabelText('组卷网链接'), URL)
     expect(screen.getByRole('button', { name: '开始导入' })).toBeDisabled()
@@ -99,7 +101,7 @@ describe('组卷网逐题最小入口', () => {
     serveOptions({}, false)
     const user = userEvent.setup()
     render(<NewImportDialog open />)
-    await screen.findByText('来源逐题 · 主识别＋AI 异常审核')
+    await screen.findByRole('region', { name: '组卷网逐题识别' })
     await user.type(screen.getByLabelText('组卷网链接'), URL)
     expect(screen.getByRole('button', { name: '开始导入' })).toBeDisabled()
     expect(screen.getByText(/请先在服务器配置本账号的 Cookie 文件/)).toBeVisible()
@@ -107,14 +109,15 @@ describe('组卷网逐题最小入口', () => {
     expect(screen.getByRole('button', { name: '开始导入' })).toBeEnabled()
   })
 
-  it('学生版说明审核模型可生成并标注 AI 补全，不声称不获取答案', async () => {
+  it('学生版保留无答案语义，不承诺生成答案或 AI 补全', async () => {
     serveOptions()
     const user = userEvent.setup()
     render(<NewImportDialog open />)
-    await screen.findByText('来源逐题 · 主识别＋AI 异常审核')
-    expect(screen.getByText(/来源没有答案；审核模型可生成答案与解析，并标注为 AI 补全/)).toBeVisible()
+    await screen.findByRole('region', { name: '组卷网逐题识别' })
     await user.click(screen.getByRole('radio', { name: /学生版无答案/ }))
-    expect(screen.getByText(/学生版不主动获取来源答案解析；审核模型可生成并标注 AI 补全/)).toBeVisible()
+    expect(screen.getAllByText(/不自动生成|不生成答案或解析/).length).toBeGreaterThan(0)
+    expect(screen.queryByText(/审核模型可生成/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/AI 补全/)).not.toBeInTheDocument()
   })
 
   it('新策略任务只展示实际阶段，AI 审核作为独立子阶段且不虚构完成', () => {

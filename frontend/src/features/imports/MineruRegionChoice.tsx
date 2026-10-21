@@ -60,9 +60,12 @@ function RouteDescription({ option }: { option?: MineruRegionOptionDto | null })
 export function MineruRegionRoute({ option }: { option?: MineruRegionOptionDto | null }) {
   const available = mineruRegionAvailable(option)
   return (
-    <section aria-label="导入流程" className="mb-5 space-y-3 rounded-xl border border-slate-200 p-4">
-      <h3 className="text-sm font-semibold text-slate-900">导入流程 · 规则字段组装＋AI 图文审核</h3>
-      <RouteDescription option={option} />
+    <section aria-label="导入流程" className="space-y-2 rounded-xl bg-slate-50 p-3">
+      <p className="text-sm font-medium text-slate-800">自动提取与图文核对，仅疑问需人工处理</p>
+      <details className="text-xs leading-5 text-slate-600">
+        <summary className="cursor-pointer py-1 font-medium">流程与责任说明</summary>
+        <div className="mt-2 space-y-2"><RouteDescription option={option} /></div>
+      </details>
       {!available ? (
         <p role="alert" className="text-xs text-amber-800">
           {option?.reason || '当前规则组装流程或独立审核模型尚未就绪。'} 暂不能提交，不会回退旧流程或改用其他审核模型。

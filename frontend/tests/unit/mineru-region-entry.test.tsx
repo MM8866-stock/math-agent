@@ -1,6 +1,6 @@
 // 模块职责：前端自动化测试（frontend/tests/unit/mineru-region-entry.test.tsx）。
-// 新策略：主视觉识别 + 独立 AI 异常审核。两个入口都要求完整策略标记与主/审核两个模型，
-// 缺任一项一律禁止提交且不退回旧流程；重新处理须按真实来源显式选择，不能静默升级。
+// 当前 PDF 使用规则字段组装＋独立 AI 图文审核，不依赖逐题主视觉模型；
+// 组卷网保留逐题视觉识别。重新处理须按真实来源显式选择，不能静默升级。
 
 import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -15,9 +15,9 @@ import { mineruRegionOption, pdfUploadLimits, zjwMineruRegionOption, zjwQuestion
 
 const BASE = 'http://localhost:3000/api/v1'
 const ZJW_DETAIL = 'https://zujuan.xkw.com/gzsx/shijuan/123p1.html'
-const ROUTE_HEADING = '导入流程 · 主识别＋AI 异常审核'
-const NEW_FLOW_PDF = '主识别＋AI 异常审核（整卷 MinerU 定位）'
-const NEW_FLOW_ZJW = '主识别＋AI 异常审核（来源逐题图片）'
+const ROUTE_HEADING = '导入流程'
+const NEW_FLOW_PDF = '规则字段组装＋AI 图文审核（整卷 MinerU 定位）'
+const NEW_FLOW_ZJW = '逐题视觉识别＋AI 图文审核（来源逐题图片）'
 const RETIRED_PARENT = 'region-v1'
 
 const options = {
@@ -91,8 +91,12 @@ describe('新建导入的识别流程（主识别＋AI 异常审核）', () => {
     render(<NewImportDialog open />)
 
     await user.click(screen.getByRole('button', { name: 'PDF 文件' }))
-    expect(await screen.findByText(ROUTE_HEADING)).toBeVisible()
-    expect(screen.getByText(/主视觉模型逐题识别/)).toBeVisible()
+    expect(await screen.findByRole('region', { name: ROUTE_HEADING })).toBeVisible()
+    expect(screen.getByText('自动提取与图文核对，仅疑问需人工处理')).toBeVisible()
+    const details = screen.getByText('流程与责任说明').closest('details')
+    expect(details).not.toHaveAttribute('open')
+    await user.click(screen.getByText('流程与责任说明'))
+    expect(screen.getByText(/不调用逐题字段识别 LLM/)).toBeVisible()
     expect(screen.getByText(/正常题目自动通过，仅疑问进入人工队列/)).toBeVisible()
     expect(screen.queryByRole('radio', { name: /旧流程/ })).not.toBeInTheDocument()
     expect(screen.queryByText(/双审核/)).not.toBeInTheDocument()
@@ -100,7 +104,7 @@ describe('新建导入的识别流程（主识别＋AI 异常审核）', () => {
 
     await choosePdfAndSubmit(user)
     await waitFor(() => expect(payloads).toHaveLength(1))
-    expect(payloads[0]).toContain('name="recognition_mode"\r\n\r\nvision_llm')
+    expect(payloads[0]).toContain('name="recognition_mode"\r\n\r\nmineru')
     expect(payloads[0]).toContain('name="pipeline_version"\r\n\r\nmineru-region-v1')
     expect(payloads[0]).toContain('name="review_mode"\r\n\r\nautomatic')
   })
@@ -131,9 +135,10 @@ describe('新建导入的识别流程（主识别＋AI 异常审核）', () => {
     const user = userEvent.setup()
     render(<NewImportDialog open />)
 
-    expect(await screen.findByText('来源逐题 · 主识别＋AI 异常审核')).toBeVisible()
-    expect(screen.getByText(/不使用 MinerU，也不需要裁剪校对/)).toBeVisible()
-    expect(screen.queryByText(ROUTE_HEADING)).not.toBeInTheDocument()
+    expect(await screen.findByRole('region', { name: '组卷网逐题识别' })).toBeVisible()
+    await user.click(screen.getByText('流程与责任说明'))
+    expect(screen.getByText(/不使用 MinerU、裁剪或规则字段组装/)).toBeVisible()
+    expect(screen.queryByRole('region', { name: ROUTE_HEADING })).not.toBeInTheDocument()
     expect(screen.queryByRole('radio', { name: /视觉 LLM$/ })).not.toBeInTheDocument()
 
     await user.type(screen.getByLabelText('组卷网链接'), ZJW_DETAIL)
@@ -152,12 +157,12 @@ describe('新建导入的识别流程（主识别＋AI 异常审核）', () => {
     const user = userEvent.setup()
     render(<NewImportDialog open />)
 
-    await screen.findByText('来源逐题 · 主识别＋AI 异常审核')
-    expect(screen.getByRole('alert')).toHaveTextContent(/逐题流程、主识别模型或独立审核模型尚未就绪/)
-    expect(screen.getByRole('alert')).toHaveTextContent('整卷流程已弃用，不会自动回退')
+    await screen.findByRole('region', { name: '组卷网逐题识别' })
+    expect(screen.getByText(/逐题流程、主识别模型或独立审核模型尚未就绪/)).toHaveAttribute('role', 'alert')
+    expect(screen.getByText(/整卷流程已弃用，不会自动回退/)).toBeVisible()
     await user.type(screen.getByLabelText('组卷网链接'), ZJW_DETAIL)
     expect(screen.getByRole('button', { name: '开始导入' })).toBeDisabled()
-    expect(screen.queryByText(ROUTE_HEADING)).not.toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: ROUTE_HEADING })).not.toBeInTheDocument()
     expect(payloads).toHaveLength(0)
   })
 
@@ -171,12 +176,8 @@ describe('新建导入的识别流程（主识别＋AI 异常审核）', () => {
     { case: '审核策略为旧双人工门禁', patch: { review_policy: 'two-human-gates-v1' } },
     { case: '审核策略不合规', patch: { review_policy: 'auto' } },
     { case: '审核方式不是自动', patch: { review_mode: 'manual' } },
-    { case: '缺主识别模型名', patch: { model_name: undefined } },
-    { case: '主识别模型名为空白', patch: { model_name: '   ' } },
     { case: '缺独立审核模型名', patch: { review_model_name: undefined } },
     { case: '审核模型名为空白', patch: { review_model_name: '  ' } },
-    { case: '历史复用不能冒充单路', patch: { reuse_policy: 'whole-mineru-reuse-v1' } },
-    { case: '历史组装不能冒充单路', patch: { reuse_extraction_version: 'confirmed-block-fields-v2' } },
     { case: '识别模式不是视觉', patch: { recognition_mode: 'mineru_llm' } },
     { case: '缺整卷流程字段', patch: { pipeline_version: undefined } },
     { case: '已弃用流程', patch: { deprecated: true } },
@@ -191,7 +192,7 @@ describe('新建导入的识别流程（主识别＋AI 异常审核）', () => {
     render(<NewImportDialog open />)
 
     await user.click(screen.getByRole('button', { name: 'PDF 文件' }))
-    expect(await screen.findByText(ROUTE_HEADING)).toBeVisible()
+    expect(await screen.findByRole('region', { name: ROUTE_HEADING })).toBeVisible()
     expect(screen.getByRole('alert')).toHaveTextContent(/暂不能提交，不会回退旧流程或改用其他审核模型/)
     expect(screen.queryByRole('radio', { name: /旧流程/ })).not.toBeInTheDocument()
 
@@ -205,7 +206,7 @@ describe('新建导入的识别流程（主识别＋AI 异常审核）', () => {
     const user = userEvent.setup()
     render(<NewImportDialog open />)
     await user.click(screen.getByRole('button', { name: 'PDF 文件' }))
-    expect(await screen.findByRole('alert')).toHaveTextContent(/当前流程、主识别模型或独立审核模型尚未就绪。 暂不能提交/)
+    expect(await screen.findByRole('alert')).toHaveTextContent(/当前规则组装流程或独立审核模型尚未就绪。 暂不能提交/)
   })
 
   it('识别配置读取失败（503）时禁止提交，重新读取后恢复为新流程默认', async () => {
@@ -219,14 +220,14 @@ describe('新建导入的识别流程（主识别＋AI 异常审核）', () => {
     render(<NewImportDialog open />)
 
     expect(await screen.findByRole('alert')).toHaveTextContent('读取导入流程配置失败，无法确认当前导入流程与容量，暂不能提交')
-    expect(screen.queryByText(ROUTE_HEADING)).not.toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: ROUTE_HEADING })).not.toBeInTheDocument()
     await choosePdfAndSubmit(user)
     expect(screen.getByRole('button', { name: '开始导入' })).toBeDisabled()
     expect(payloads).toHaveLength(0)
 
     serveOptions()
     await user.click(screen.getByRole('button', { name: '重新读取配置' }))
-    expect(await screen.findByText(ROUTE_HEADING)).toBeVisible()
+    expect(await screen.findByRole('region', { name: ROUTE_HEADING })).toBeVisible()
     await user.click(screen.getByRole('button', { name: '开始导入' }))
     await waitFor(() => expect(payloads).toHaveLength(1))
     expect(payloads[0]).toContain('name="pipeline_version"\r\n\r\nmineru-region-v1')
@@ -243,19 +244,19 @@ describe('新建导入的识别流程（主识别＋AI 异常审核）', () => {
 
     expect(screen.getByText('正在读取导入流程、识别模型和导入容量…')).toBeVisible()
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
-    expect(screen.queryByText(ROUTE_HEADING)).not.toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: ROUTE_HEADING })).not.toBeInTheDocument()
     await choosePdfAndSubmit(user)
     expect(screen.getByRole('button', { name: '开始导入' })).toBeDisabled()
 
     await act(async () => pending.resolve())
-    expect(await screen.findByText(ROUTE_HEADING)).toBeVisible()
+    expect(await screen.findByRole('region', { name: ROUTE_HEADING })).toBeVisible()
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     await waitFor(() => expect(screen.getByRole('button', { name: '开始导入' })).toBeEnabled())
   })
 
   it('新 PDF 使用独立新流程配置，不依赖旧 modes，审核与来源说明准确', async () => {
     // modes 是历史逐题路径的可用性；新 PDF 只依据独立的新流程配置，全部不可用也不影响。
-    serveOptions({}, {
+    serveOptions({ model_name: null }, {
       modes: options.modes.map((item) => ({ ...item, available: false, reason: '逐题识别模型未配置', model_name: null })),
       default_mode: null,
     })
@@ -268,23 +269,24 @@ describe('新建导入的识别流程（主识别＋AI 异常审核）', () => {
     render(<NewImportDialog open />)
 
     await user.click(await screen.findByRole('button', { name: 'PDF 文件' }))
-    expect(await screen.findByText(ROUTE_HEADING)).toBeVisible()
+    expect(await screen.findByRole('region', { name: ROUTE_HEADING })).toBeVisible()
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     expect(screen.queryByText('逐题识别路径')).not.toBeInTheDocument()
+    await user.click(screen.getByText('流程与责任说明'))
     expect(screen.getByText(/异常裁剪保留人工处理/)).toBeVisible()
-    expect(screen.getByText(/AI 补全会标注来源/)).toBeVisible()
+    expect(screen.getByText(/不生成答案或解析/)).toBeVisible()
     expect(screen.getByText(/自动审核不保证绝对正确，发布仍遵守已有门禁/)).toBeVisible()
-    expect(screen.getByText('主识别模型：vision')).toBeVisible()
+    expect(screen.queryByText(/主识别模型：/)).not.toBeInTheDocument()
     expect(screen.getByText('审核模型：review')).toBeVisible()
     expect(screen.queryByText(/必须人工审核/)).not.toBeInTheDocument()
     expect(screen.queryByText(/规则自动审核/)).not.toBeInTheDocument()
-    expect(screen.queryByText(/按块角色组装题目字段/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/AI 补全会标注来源/)).not.toBeInTheDocument()
 
     await user.upload(screen.getByLabelText('选择 PDF 文件'), new File(['%PDF-test'], 'paper.pdf', { type: 'application/pdf' }))
     await waitFor(() => expect(screen.getByRole('button', { name: '开始导入' })).toBeEnabled())
     await user.click(screen.getByRole('button', { name: '开始导入' }))
     await waitFor(() => expect(payloads).toHaveLength(1))
-    expect(payloads[0]).toContain('name="recognition_mode"\r\n\r\nvision_llm')
+    expect(payloads[0]).toContain('name="recognition_mode"\r\n\r\nmineru')
     expect(payloads[0]).toContain('name="pipeline_version"\r\n\r\nmineru-region-v1')
     expect(payloads[0]).toContain('name="review_mode"\r\n\r\nautomatic')
   })
@@ -352,7 +354,7 @@ describe('重新处理的流程选择', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: '确认重新解析' })).toBeEnabled())
     await user.click(screen.getByRole('button', { name: '确认重新解析' }))
     await waitFor(() => expect(posts).toEqual([{
-      mode: 'reparse', configuration_mode: 'current', recognition_mode: 'vision_llm', pipeline_version: 'mineru-region-v1',
+      mode: 'reparse', configuration_mode: 'current', recognition_mode: 'mineru', pipeline_version: 'mineru-region-v1',
     }]))
   })
 
@@ -442,7 +444,7 @@ describe('重新处理的流程选择', () => {
 
     await waitFor(() => expect(screen.getByRole('button', { name: '确认重新解析' })).toBeEnabled())
     await user.click(screen.getByRole('radio', { name: '使用当前配置' }))
-    expect(await screen.findByRole('alert')).toHaveTextContent(/当前配置会将原审核策略改为主识别＋AI 异常审核/)
+    expect(await screen.findByRole('alert')).toHaveTextContent(/当前配置会将原策略改为逐题视觉识别＋AI 图文审核/)
     expect(screen.getByRole('button', { name: '确认重新解析' })).toBeDisabled()
     await user.click(screen.getByRole('button', { name: '确认重新解析' }))
     expect(posts).toHaveLength(0)
@@ -581,7 +583,7 @@ describe('导入中心的重新处理入口', () => {
     await user.click(screen.getByRole('radio', { name: '使用当前配置' }))
     await waitFor(() => expect(screen.getByRole('button', { name: '确认重新解析' })).toBeEnabled())
     await user.click(screen.getByRole('button', { name: '确认重新解析' }))
-    await waitFor(() => expect(payloads).toEqual([{ mode: 'reparse', configuration_mode: 'current', recognition_mode: 'vision_llm', pipeline_version: 'mineru-region-v1' }]))
+    await waitFor(() => expect(payloads).toEqual([{ mode: 'reparse', configuration_mode: 'current', recognition_mode: 'mineru', pipeline_version: 'mineru-region-v1' }]))
     expect(await screen.findByText('已创建重新解析任务。')).toBeInTheDocument()
   })
 
