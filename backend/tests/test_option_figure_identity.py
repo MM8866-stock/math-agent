@@ -664,6 +664,7 @@ def test_full_chain_keeps_option_figure_identity(
             reason="另一题补图", bundle_hash=foreign_candidate.split_evidence["bundle_hash"], identity=ADMIN)
         session.commit()
     candidate_id = option_row.id
+    other_candidate_id = foreign_candidate.id
     # 乱序 + 同选项多图（A 两张）+ 非连续标签 A/B/D；C 为文字选项无需绑定。
     bound_figures = [
         {
@@ -851,7 +852,29 @@ def test_full_chain_keeps_option_figure_identity(
                     },
                 )
                 assert approved.status_code == 200, approved.text
-                question_id = approved.json()["id"]
+                # 新语义：整卷还有另一题未审，单题通过只记录结论，不再提前建正式题。
+                assert approved.json()["formal_question"] is None
+
+                # 另一题也通过后，整卷定稿才一次性建题并登记试卷关系。
+                other = (
+                    await client.get(
+                        f"/api/v1/question-candidates/{other_candidate_id}/review-context"
+                    )
+                ).json()["candidate"]
+                other_approved = await client.post(
+                    f"/api/v1/question-candidates/{other_candidate_id}/approve",
+                    json={
+                        "version": other["version"],
+                        "bundle_hash": other["bundle_hash"],
+                        "content_hash": other["content_hash"],
+                    },
+                )
+                assert other_approved.status_code == 200, other_approved.text
+                mine = await client.get(
+                    f"/api/v1/question-candidates/{candidate_id}/review-context"
+                )
+                assert mine.status_code == 200, mine.text
+                question_id = mine.json()["formal_question"]["id"]
 
                 # 正式题详情保留关联与结构化选项。
                 formal = (await client.get(f"/api/v1/questions/{question_id}")).json()

@@ -225,7 +225,7 @@ async def test_twenty_questions_only_two_repairs_then_append_without_touching_ei
     repeat = await client.post(f"/api/v1/reviews/papers/{paper.id}/approve", json=body)
     assert repeat.status_code == 200 and repeat.json() == response.json()
     assert len(deliveries) == 2
-    # 18 道通过题只有正式题目，没有任何 PaperQuestion 关联，也不切换当前结果。
+    # 新语义：单题通过只记录审核结论，整卷还剩两道修复题未完成，因此还没有正式题目。
     await db_session.refresh(paper)
     assert paper.current_result_job_id is None
     assert (
@@ -233,7 +233,7 @@ async def test_twenty_questions_only_two_repairs_then_append_without_touching_ei
             select(PaperQuestion).where(PaperQuestion.paper_id == paper.id)
         )
     ).all() == []
-    assert len((await db_session.scalars(select(Question))).all()) == 18
+    assert len((await db_session.scalars(select(Question))).all()) == 0
     for cid, generation in deliveries:
         outcome = await db_session.run_sync(
             lambda sync: regeneration.run_regeneration(
@@ -627,7 +627,8 @@ async def test_zjw_paper_stays_publication_only_until_every_question_is_processe
     assert review["status"] == "awaiting"
     assert "publication_only" not in review
     assert review.get("current_result_replaced") is not True
-    assert len((await db_session.scalars(select(Question))).all()) == 1
+    # 新语义：整卷还有两道拒绝待修复，已通过的那道题也不提前建正式题。
+    assert len((await db_session.scalars(select(Question))).all()) == 0
 
 
 @pytest.mark.asyncio
@@ -1115,7 +1116,8 @@ async def test_regeneration_finishes_before_original_automatic_routing_and_stays
     assert children[0].status is CandidateStatus.approved
     assert (children[0].version, children[0].reviewed_by, children[0].split_evidence) == human_snapshot
     assert not valid_system_decision(children[0], job)
-    assert len((await db_session.scalars(select(Question))).all()) == 1
+    # 新语义：另一道修复题仍未审完，单题通过不建正式题。
+    assert len((await db_session.scalars(select(Question))).all()) == 0
 
 
 @pytest.mark.parametrize("marker", ["requires_human_review", "generation_id", "regenerated_from_id"])
@@ -1295,6 +1297,18 @@ async def test_zjw_empty_confirmation_backfills_legacy_publication_without_editi
                 f"/api/v1/question-candidates/{row.id}/approve", json=snapshot(row)
             )
             assert approved.status_code == 200, approved.text
+            # 旧版单题通过即建题，这里补上当时会写下的 published_question_id 证据。
+            await db_session.refresh(row)
+            published = await db_session.run_sync(
+                lambda sync, candidate=row: source_review.publish_approved_candidate(
+                    sync, sync.get(ImportJob, candidate.import_job_id), candidate
+                )
+            )
+            row.split_evidence = {
+                **row.split_evidence,
+                "published_question_id": str(published.id),
+            }
+            await db_session.commit()
     await db_session.refresh(job)
     job.stage_outputs = {
         **job.stage_outputs,
@@ -1636,7 +1650,8 @@ async def test_failed_rejected_stale_result_version_does_not_block_other_approva
     await db_session.refresh(rows[0])
     assert rows[0].status is CandidateStatus.approved
     assert paper.current_result_job_id is None
-    assert len((await db_session.scalars(select(Question))).all()) == 1
+    # 新语义：另一道题仍因重生成失败待处理，单题 approve 不提前建正式题。
+    assert len((await db_session.scalars(select(Question))).all()) == 0
     assert (
         await db_session.scalars(
             select(PaperQuestion).where(PaperQuestion.paper_id == paper.id)
