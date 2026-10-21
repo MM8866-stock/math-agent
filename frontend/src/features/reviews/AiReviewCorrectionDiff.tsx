@@ -60,10 +60,34 @@ export function readableCorrectionValue(field: string, value: unknown): string {
   return typeof value === 'string' ? value : '（未提供可读文本）'
 }
 
-type DiffPart = { kind: 'same' | 'removed' | 'added'; value: string }
+type DiffPart = { kind: 'same' | 'removed' | 'added'; value: string; next?: string }
+type DiffUnit = { key: string; value: string }
+
+/** 只忽略排版：不计算数学等价，也不去掉 text/operatorname 内有意义的空白。 */
+function alignmentUnits(value: string): DiffUnit[] {
+  const units: DiffUnit[] = []
+  const raw = textUnits(value)
+  for (const [index, valuePart] of raw.entries()) {
+    if (/^\s+$/.test(valuePart)) {
+      if (/[A-Za-z0-9]$/.test(raw[index - 1] ?? '') && /^[A-Za-z0-9]/.test(raw[index + 1] ?? '')) {
+        units.push({ key: ' ', value: valuePart })
+      } else if (units.length) units[units.length - 1].value += valuePart
+      continue
+    }
+    const math = /^(?:\$|\\[[(])/.test(valuePart)
+    let key = valuePart
+    if (math) {
+      key = key.replace(/\\(?:pmb|mathbf|boldsymbol)\{([^{}]*)\}/g, '$1')
+      // 文本命令里的空格是正文，不应把 a b 和 ab 当成一样。
+      if (!/\\(?:text|operatorname|mbox)\b/.test(key)) key = JSON.stringify(key.match(/\\[A-Za-z]+|\\[\s\S]|[^\s]/g))
+    }
+    units.push({ key, value: valuePart })
+  }
+  return units
+}
 
 /** Myers 以编辑距离而非全文乘积计费；多处分散小改不会退化为整段删除/新增。 */
-function middleDiff(a: string[], b: string[]): DiffPart[] {
+function middleDiff(a: DiffUnit[], b: DiffUnit[]): DiffPart[] | null {
   const trace: Map<number, number>[] = []
   const frontier = new Map<number, number>([[1, 0]])
   let work = 0
@@ -74,7 +98,7 @@ function middleDiff(a: string[], b: string[]): DiffPart[] {
       let x = k === -d || (k !== d && (frontier.get(k - 1) ?? -1) < (frontier.get(k + 1) ?? -1))
         ? frontier.get(k + 1) ?? 0 : (frontier.get(k - 1) ?? 0) + 1
       let y = x - k
-      while (x < a.length && y < b.length && a[x] === b[y]) { x++; y++; work++ }
+      while (x < a.length && y < b.length && a[x].key === b[y].key) { x++; y++; work++ }
       frontier.set(k, x)
       if (x < a.length || y < b.length) continue
       const reversed: DiffPart[] = []
@@ -86,63 +110,50 @@ function middleDiff(a: string[], b: string[]): DiffPart[] {
         const px = previous.get(from) ?? 0
         const py = px - from
         while (x > px && y > py) {
-          reversed.push({ kind: 'same', value: a[--x] })
-          y--
+          reversed.push({ kind: 'same', value: a[--x].value, next: b[--y].value })
         }
         if (depth === 0) break
-        if (x === px) reversed.push({ kind: 'added', value: b[--y] })
-        else reversed.push({ kind: 'removed', value: a[--x] })
+        if (x === px) reversed.push({ kind: 'added', value: b[--y].value })
+        else reversed.push({ kind: 'removed', value: a[--x].value })
       }
       return reversed.reverse()
     }
     if (work > 300_000) break
   }
-  // 完全重写的超长文本也只展示有限局部，全文保留在显式展开中。
-  return [{ kind: 'removed', value: a.join('') }, { kind: 'added', value: b.join('') }]
+  // 不确定的对齐不能伪装成整段差异。
+  return null
 }
 
 /** 保留完整数学单元；纯排版空白不挤占默认差异窗口，原文仍可完整展开核对。 */
-function textDiff(before: string, after: string): DiffPart[] {
-  const left = textUnits(before)
-  const right = textUnits(after)
+function textDiff(before: string, after: string): DiffPart[] | null {
+  const left = alignmentUnits(before)
+  const right = alignmentUnits(after)
   let start = 0
-  while (start < left.length && start < right.length && left[start] === right[start]) start++
+  while (start < left.length && start < right.length && left[start].key === right[start].key) start++
   let end = 0
-  while (end < left.length - start && end < right.length - start && left[left.length - end - 1] === right[right.length - end - 1]) end++
+  while (end < left.length - start && end < right.length - start && left[left.length - end - 1].key === right[right.length - end - 1].key) end++
   const a = left.slice(start, left.length - end)
   const b = right.slice(start, right.length - end)
   const parts: DiffPart[] = []
-  const add = (kind: DiffPart['kind'], value: string) => {
+  const add = (kind: DiffPart['kind'], value: string, next?: string) => {
     if (!value) return
     const last = parts[parts.length - 1]
-    if (last?.kind === kind) last.value += value
-    else parts.push({ kind, value })
+    if (last?.kind === kind) {
+      last.value += value
+      if (kind === 'same') last.next = (last.next ?? '') + (next ?? value)
+    } else parts.push({ kind, value, ...(kind === 'same' ? { next: next ?? value } : {}) })
   }
-  add('same', left.slice(0, start).join(''))
-  for (const part of middleDiff(a, b)) add(part.kind, part.value)
-  add('same', end ? left.slice(left.length - end).join('') : '')
+  const middle = middleDiff(a, b)
+  if (!middle) return null
+  add('same', left.slice(0, start).map((unit) => unit.value).join(''), right.slice(0, start).map((unit) => unit.value).join(''))
+  for (const part of middle) add(part.kind, part.value, part.next)
+  add('same', end ? left.slice(left.length - end).map((unit) => unit.value).join('') : '', end ? right.slice(right.length - end).map((unit) => unit.value).join('') : '')
   return parts
 }
 
-/** 默认最多四处变化；忽略纯空白编辑，全文仍按需展开，不宣称省略部分未修改。 */
-function localParts(parts: DiffPart[]): DiffPart[] {
-  const cleaned: DiffPart[] = []
-  for (const part of parts) {
-    if (part.kind !== 'same' && !part.value.trim()) continue
-    const last = cleaned.at(-1)
-    if (last?.kind === part.kind) last.value += part.value
-    else cleaned.push({ ...part })
-  }
-  let groups = 0
-  for (let index = 0; index < cleaned.length; index++) {
-    if (cleaned[index].kind !== 'same' && (index === 0 || cleaned[index - 1].kind === 'same')) groups++
-    if (groups > 4) return [...cleaned.slice(0, index), { kind: 'same', value: '…（其余修改见完整内容）' }]
-  }
-  return cleaned
-}
-
-function excerpt(parts: DiffPart[], index: number, compact: boolean): string {
-  const part = parts[index]
+function excerpt(parts: DiffPart[], index: number, compact: boolean, side: 'before' | 'after'): string {
+  const original = parts[index]
+  const part = { ...original, value: side === 'after' && original.kind === 'same' ? original.next ?? original.value : original.value }
   if (!compact) return part.value
   const chars = textUnits(part.value)
   if (part.kind !== 'same') return chars.length > 160 ? `${chars.slice(0, 80).join('')}…${chars.slice(-80).join('')}` : part.value
@@ -155,7 +166,7 @@ function excerpt(parts: DiffPart[], index: number, compact: boolean): string {
 function DiffSide({ parts, side, compact }: { parts: DiffPart[]; side: 'before' | 'after'; compact: boolean }) {
   return <div data-diff-side={side} className="whitespace-pre-wrap break-words font-sans text-xs leading-6 [&_.katex-display]:max-w-full [&_.katex-display]:overflow-x-auto">{parts.map((part, index) => {
     if ((side === 'before' && part.kind === 'added') || (side === 'after' && part.kind === 'removed')) return null
-    const content = <QuestionContent text={excerpt(parts, index, compact)} className="inline" />
+    const content = <QuestionContent text={excerpt(parts, index, compact, side)} className="inline" />
     if (part.kind === 'removed') return <div key={index} className="inline rounded bg-rose-100 text-rose-950"><del className="decoration-rose-700">{content}</del></div>
     if (part.kind === 'added') return <div key={index} className="inline rounded bg-emerald-100 text-emerald-950"><ins className="decoration-emerald-700">{content}</ins></div>
     return <div key={index} className="inline">{content}</div>
@@ -198,19 +209,22 @@ export function AiReviewCorrectionDiff({ field, before, after, historical = fals
   const figures = field === 'figures' ? figureValues(before, after) : null
   const previous = figures?.before ?? readableCorrectionValue(field, before)
   const next = figures?.after ?? readableCorrectionValue(field, after)
-  const parts = localParts(textDiff(previous, next))
+  const parts = textDiff(previous, next)
   const compact = previous.length > 160 || next.length > 160
+  const hasChanges = parts?.some((part) => part.kind !== 'same')
   const beforeLabel = historical ? '当时修改前' : '修改前'
   const afterLabel = historical ? '当时修改后' : '修改后'
   return <div className="mt-2 space-y-2">
     {figures?.changes.length ? <ul aria-label="配图归属变化" className="space-y-1 text-xs">{figures.changes.map((item) => <li key={item.label}>
       {item.label}：<del className="bg-rose-100 text-rose-950">{item.before}</del> → <ins className="bg-emerald-100 text-emerald-950">{item.after}</ins>
     </li>)}</ul> : null}
-    <div className="grid min-w-0 gap-2 sm:grid-cols-2">
+    <p className="text-xs text-slate-600">仅高亮文字和数学符号变化；公式空格、加粗等排版差异不标色，原始内容见完整记录。</p>
+    {!parts ? <p className="text-xs text-amber-800">内容变化较大，无法可靠逐处对齐；请展开完整记录核对，未将整段标为修改。</p> : !hasChanges ? <p className="text-xs">无文字或数学符号变化，仅有排版调整。</p> : null}
+    {parts && hasChanges ? <div className="grid min-w-0 gap-2 sm:grid-cols-2">
       <div className="min-w-0 rounded border border-rose-200 bg-white/80 p-2"><p className="mb-1 text-xs font-medium">{beforeLabel}</p><DiffSide parts={parts} side="before" compact={compact} /></div>
       <div className="min-w-0 rounded border border-emerald-200 bg-white/80 p-2"><p className="mb-1 text-xs font-medium">{afterLabel}</p><DiffSide parts={parts} side="after" compact={compact} /></div>
-    </div>
-    {compact ? <details className="text-xs">
+    </div> : null}
+    {compact || !parts || !hasChanges ? <details className="text-xs">
       <summary className="cursor-pointer">展开完整修改前后内容</summary>
       <p className="mt-2 font-medium">{beforeLabel}（完整）</p><QuestionContent text={previous} className="break-words leading-6 [&_.katex-display]:max-w-full [&_.katex-display]:overflow-x-auto" />
       <p className="mt-2 font-medium">{afterLabel}（完整）</p><QuestionContent text={next} className="break-words leading-6 [&_.katex-display]:max-w-full [&_.katex-display]:overflow-x-auto" />

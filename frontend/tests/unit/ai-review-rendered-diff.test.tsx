@@ -18,6 +18,52 @@ describe('修复前后渲染内容', () => {
     expect(container.querySelector('details')).not.toHaveAttribute('open')
   })
 
+  it('截图同类排版变化不占差异，后面的冒号改因此符号必须默认可见', () => {
+    const same = '不变的解释文字。'.repeat(30)
+    const before = String.raw`关于 $\pmb{x}$，区间 $\left[\frac{1}{2},3\right]$，函数 $f(x)=|x+\frac{1}{x} +a|$；` + same + String.raw`函数 $f(x)=|x+\frac{1}{x} +a|$，式 $\frac{10}{3} -t$，解得 $t=\frac{8}{3}$ ：此时函数。`
+    const after = String.raw`关于 $x$，区间 $\left[\frac{1}{2}, 3\right]$，函数 $f(x)=|x+\frac{1}{x} + a|$；` + same + String.raw`函数 $f(x)=|x+\frac{1}{x} + a|$，式 $\frac{10}{3} - t$，解得 $t=\frac{8}{3}$．$\therefore$此时函数。`
+    const { container } = render(<AiReviewCorrectionDiff field="solution_text" before={before} after={after} />)
+    const left = container.querySelector('[data-diff-side="before"]')!
+    const right = container.querySelector('[data-diff-side="after"]')!
+    expect([...left.querySelectorAll('del')].map((node) => node.textContent).join('')).toBe('：')
+    expect(sources(right.querySelector('ins')!)).toContain(String.raw`\therefore`)
+    expect(right.querySelector('ins')).toHaveTextContent('．')
+    expect(left.querySelector('del .katex')).toBeNull()
+    expect(container).not.toHaveTextContent('其余修改')
+  })
+
+  it('不再截掉第五处及更后的真正修改', () => {
+    const before = Array.from({ length: 7 }, (_, i) => `第${i}段：${'保持内容'.repeat(25)}`).join('')
+    const after = before.replaceAll('：', '∴')
+    const { container } = render(<AiReviewCorrectionDiff field="solution_text" before={before} after={after} />)
+    expect(container.querySelectorAll('del')).toHaveLength(7)
+    expect(container.querySelectorAll('ins')).toHaveLength(7)
+  })
+
+  it('仅排版差异不标色，原始两侧仍可完整查看', () => {
+    const { container } = render(<AiReviewCorrectionDiff field="solution_text" before={String.raw`式 $\pmb{x} + a$。`} after={'式$x+a$。'} />)
+    expect(container.querySelector('del,ins')).toBeNull()
+    expect(container).toHaveTextContent('仅有排版调整')
+    expect(sources(container.querySelector('details')!)).toEqual([String.raw`\pmb{x} + a`, 'x+a'])
+  })
+
+  it.each([
+    [String.raw`$\sin x$`, String.raw`$\sinx$`],
+    [String.raw`$\text{a b}$`, String.raw`$\text{ab}$`],
+    ['$x<1$', '$x>1$'],
+  ])('不把命令边界、文本空格或数学符号变化抹掉：%s', (before, after) => {
+    const { container } = render(<AiReviewCorrectionDiff field="solution_text" before={before} after={after} />)
+    expect(container.querySelector('del')).not.toBeNull()
+    expect(container.querySelector('ins')).not.toBeNull()
+  })
+
+  it('无法可靠对齐时提示核对全文，不伪造整段红绿', () => {
+    const { container } = render(<AiReviewCorrectionDiff field="solution_text" before={'甲'.repeat(1000)} after={'乙'.repeat(1000)} />)
+    expect(container.querySelector('del,ins')).toBeNull()
+    expect(container).toHaveTextContent('无法可靠逐处对齐')
+    expect(container.querySelector('details')).not.toBeNull()
+  })
+
   it('截图中的分数和区间渲染，符号差异保留且不拆公式', () => {
     const formula = String.raw`$y=x+\frac{1}{x}$`
     const interval = String.raw`$\left[\frac{1}{2},3\right]$`
