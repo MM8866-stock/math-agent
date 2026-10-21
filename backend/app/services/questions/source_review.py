@@ -29,6 +29,7 @@ from app.models import (
     ProcessingArtifact,
     Question,
     QuestionCandidate,
+    QuestionEmbedding,
     QuestionQuality,
 )
 from app.services.imports.artifacts import get_or_create_artifact, store_binary_asset
@@ -37,6 +38,7 @@ from app.services.imports.recognition import PIPELINE_MINERU_REGION, PIPELINE_ZJ
 from app.services.questions.figure_roles import figures_with_source_roles, source_figure_role
 from app.services.questions.option_figures import unbound_option_labels
 from app.utils.errors import BusinessError, ErrorCode
+from app.utils.tracing import ensure_entity_trace
 from app.services.questions.embeddings import ensure_embedding_trace, mark_embedding_content_changed
 
 REVIEW_POLICY = "two-human-gates-v1"
@@ -493,6 +495,83 @@ def load_current_bundle(db: Session, job: ImportJob, candidate, *, expected_hash
     return bundle
 
 
+def publish_approved_candidate(db: Session, job, candidate) -> Question:
+    """整卷定稿时为已通过候选创建正式题；单题通过阶段不再提前入库。
+
+    依赖候选上已写入的 human_approval / system_approval 凭证；终审时用当前候选版本
+    重建令牌，避免 remember_human_decision 落库时 version_id_col 自增导致的版本漂移。
+    """
+
+    from app.services.questions.automatic_review import valid_system_decision
+    from app.services.questions.publishing import PublishingError, publish_candidate
+
+    evidence = dict(candidate.split_evidence or {})
+    system_decision = valid_system_decision(candidate, job)
+    approval = dict((evidence.get("system_approval") if system_decision else evidence.get("human_approval")) or {})
+    if approval.get("decision") != "approve":
+        raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, "Approval is incomplete")
+    if not system_decision or "result_version" not in approval:
+        # 人工凭证与 rules-v1 系统凭证记录的是批准瞬间的候选版本，落库后 version_id_col 会自增；
+        # 终审建题按当前版本重建令牌，只改版本号，不动材料与内容摘要。
+        # AI 凭证自带 input/result 双版本，保持不变。
+        approval["candidate_version"] = int(candidate.version)
+    embedding_version = db.scalar(
+        select(QuestionEmbedding.embedding_version)
+        .where(QuestionEmbedding.candidate_id == candidate.id)
+        .order_by(QuestionEmbedding.created_at.desc())
+        .limit(1)
+    )
+    try:
+        publication = publish_candidate(
+            db,
+            candidate=candidate,
+            paper_id=job.paper_id,
+            job_id=job.id,
+            kind="active",
+            embedding_version=embedding_version,
+            copy_embedding=embedding_version is not None,
+            human_approval=None if system_decision else approval,
+            system_approval=approval if system_decision else None,
+            link_relation=False,
+        )
+    except PublishingError as exc:
+        raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, str(exc)) from exc
+    question = db.get(Question, publication.question_id)
+    if question is None:
+        raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, "Approved question is unavailable")
+    # 不把正式题 ID 写回候选证据：写入会让 version_id_col 再自增，
+    # 使 AI/人工凭证的结果版本与当前版本失配；建题幂等改由试卷关系表承担。
+    if candidate.reviewed_by is not None:
+        question.created_by = candidate.reviewed_by
+        question.reviewed_by = candidate.reviewed_by
+    ensure_entity_trace(question, attribute="embedding_trace_id")
+    question.reviewed_at = question.reviewed_at or datetime.now(timezone.utc)
+    return question
+
+
+def _accepted_question(db: Session, job, candidate) -> Question:
+    """取已通过候选的正式题；本任务尚未建题的在此一次创建。
+
+    单题通过不再写 published_question_id，因此建题幂等以「候选是否已登记试卷关系」
+    为准；同时保留旧数据里的 published_question_id 兼容读取。
+    """
+
+    evidence = candidate.split_evidence or {}
+    question_id = evidence.get("published_question_id")
+    if question_id:
+        question = db.get(Question, uuid.UUID(str(question_id)), with_for_update=True, populate_existing=True)
+        if question is not None:
+            return question
+    relation = db.scalar(
+        select(PaperQuestion).where(PaperQuestion.candidate_id == candidate.id).with_for_update()
+    )
+    if relation is not None:
+        question = db.get(Question, relation.question_id, with_for_update=True, populate_existing=True)
+        if question is not None:
+            return question
+    return publish_approved_candidate(db, job, candidate)
+
+
 def finalize_reviewed_import(db: Session, job_id: uuid.UUID) -> dict:
     """全部活动候选通过后才替换试卷关联；不以部分通过冒充整卷登记。"""
 
@@ -599,16 +678,20 @@ def finalize_reviewed_import(db: Session, job_id: uuid.UUID) -> dict:
         if candidate.status is CandidateStatus.duplicate:
             if approval.get("decision") != "duplicate" or candidate.duplicate_of_question_id is None:
                 raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, "Duplicate review decision is incomplete")
-            question_id = candidate.duplicate_of_question_id
+            question = db.get(
+                Question, candidate.duplicate_of_question_id, with_for_update=True, populate_existing=True
+            )
         else:
-            if approval.get("decision") != "approve" or not evidence.get("published_question_id"):
+            if approval.get("decision") != "approve":
                 raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, "Approval is incomplete")
-            question_id = uuid.UUID(str(evidence["published_question_id"]))
-        question = db.get(Question, question_id, with_for_update=True, populate_existing=True)
+            # 单题通过只记录结论；整卷到这里才一次性建正式题。
+            question = _accepted_question(db, job, candidate)
         if question is None:
             raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, "Approved question is unavailable")
         if ai_review and system_decision and (
-            approval.get("published_question_id") != str(question.id)
+            (
+                (candidate.split_evidence or {}).get("published_question_id") not in (None, str(question.id))
+            )
             or question.created_by_job_id != job.id
             or question.quality_status is not QuestionQuality.active
         ):
@@ -785,8 +868,11 @@ def finalize_repaired_import(db, job, paper, candidates, review):
         if (approval.get("decision") != decision or approval.get("bundle_hash") != evidence.get("bundle_hash")
                 or approval.get("content_hash") != evidence.get("content_hash")):
             raise BusinessError(ErrorCode.VERSION_CONFLICT, "修复题审核摘要冲突")
-        question_id = candidate.duplicate_of_question_id if decision == "duplicate" else evidence.get("published_question_id")
+        question_id = candidate.duplicate_of_question_id if decision == "duplicate" else None
         question = db.get(Question, uuid.UUID(str(question_id))) if question_id else None
+        if question is None and decision != "duplicate":
+            # 补题也只在此刻建正式题，之前单题通过没有提前入库。
+            question = publish_approved_candidate(db, job, candidate)
         if question is None or (decision == "approve" and comparable_content_hash(question, source=candidate) != comparable_content_hash(candidate)):
             raise BusinessError(ErrorCode.VERSION_CONFLICT, "修复题发布内容冲突")
         relation = db.scalar(select(PaperQuestion).where(PaperQuestion.paper_id == paper.id,

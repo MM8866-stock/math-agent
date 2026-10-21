@@ -15,7 +15,7 @@ from app.services.imports.question_crops import MAX_IMAGE_BYTES
 from app.services.imports.review_mode import RULES_POLICY, automatic_review_enabled, recognition_requires_human
 from app.services.imports.stages.prepare_pdf import ImportStageError
 from app.services.questions.quality_router import route_quality
-from app.services.questions.automatic_review import _valid_ai_system_approval, requires_human_review
+from app.services.questions.automatic_review import _valid_ai_system_approval, recorded_ai_system_decision, requires_human_review
 from app.services.questions.content_provenance import candidate_content_provenance
 from app.services.questions.figure_references import (
     replace_question_figure_references_sync,
@@ -278,13 +278,19 @@ _HASH_RE = re.compile(r"^[0-9a-f]{64}$")
 
 def _require_system_approval(job, candidate, kind: str, approval: dict) -> None:
     from app.services.questions.quality_router import ReviewPolicySnapshot
+    from app.services.questions.source_review import content_hash_of
 
     if requires_human_review(candidate):
         raise PublishingError("regenerated candidates require human review")
     if not automatic_review_enabled(job) or kind != "active":
         raise PublishingError("system approval requires an automatic import")
     if ai_review_enabled(getattr(job, "stage_inputs", None)):
-        if not _valid_ai_system_approval(candidate, job, approval, published=False):
+        # 终审建题时候选已置为 approved，按“已记录批准”形态校验凭证；
+        # AI 凭证自带 input/result 双版本，不能用 candidate_version 令牌再比一次。
+        if not (
+            recorded_ai_system_decision(candidate, job)
+            or _valid_ai_system_approval(candidate, job, approval, stage="input")
+        ):
             raise PublishingError("current AI review and system approval are required")
         return
     if approval.get("actor_role") != "system" or approval.get("policy") != RULES_POLICY or approval.get("decision") != "approve":

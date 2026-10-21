@@ -881,6 +881,16 @@ export interface ReviewQuestionDto {
   version: number
 }
 
+/**
+ * 单题审核结论：新管线通过后只记录结论，正式题目在整卷定稿时才生成。
+ * `formal_question` 为空表示尚未建题（等待整卷其他题目审完）。
+ */
+export interface ReviewApprovalDto {
+  formal_question?: ReviewQuestionDto | null
+  candidate_id?: UUID
+  status?: string
+}
+
 /** 展示稿里的结构化选项条目：保留标签与空文本（纯图选项）。 */
 export interface ReviewPresentationOptionEntryDto {
   label: string

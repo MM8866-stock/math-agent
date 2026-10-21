@@ -13,6 +13,8 @@ manifest 里带来源和理由的 ``manual_override`` / ``manual_region``。返�
 
 from __future__ import annotations
 
+from app.services.imports.layout_text_semantics import LABEL_SCHEMA_VERSION_V6
+
 from app.services.imports.layout_geometry import build_question_regions, contains, content_diagnostics, intersects
 from app.services.imports.question_regions import parse_region_manifest
 
@@ -190,8 +192,8 @@ def _retain_manual_roles(built, previous_manifest, labels, *, derive_changes=Tru
                 # Ignore any evidence copied from an untrusted requested part.
                 part.pop("manual_role", None)
                 if not any(
-                    (labels.get(key) or {}).get("label_schema_version") == LABEL_SCHEMA_VERSION_V5
-                    and "graphic_field" in labels[key]
+                    (labels.get(key) or {}).get("label_schema_version") in {LABEL_SCHEMA_VERSION_V5, LABEL_SCHEMA_VERSION_V6}
+                    and ("graphic_field" in labels[key] or "text_segments" in labels[key])
                     for key in part.get("block_ids") or []
                 ):
                     continue

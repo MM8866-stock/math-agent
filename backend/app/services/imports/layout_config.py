@@ -1,6 +1,6 @@
 """冻结在任务中的布局与裁剪版本；历史清单的默认值在读取方显式处理。
 
-定位执行只接受 current MinerU v5 或完整冻结 v4 模板。旧 region-v1 / 逐块 v3 的冻结配置仍保存在历史任务里，
+定位执行只接受 current MinerU v6 或完整冻结 v4/v5 模板。旧 region-v1 / 逐块 v3 的冻结配置仍保存在历史任务里，
 仅供读取、来源追溯和人工审核，不能再被当作可执行模板。
 """
 
@@ -65,16 +65,22 @@ def mineru_layout_config_v4() -> dict:
     }
 
 
-def mineru_layout_config() -> dict:
-    """current 只升级标签协议；其余冻结参数与 v4 整模板完全一致。"""
+def mineru_layout_config_v5() -> dict:
+    """历史 v5 冻结模板，不随新协议升级。"""
     from app.services.imports.layout_graphic_semantics import LABEL_SCHEMA_VERSION_V5
     return {**mineru_layout_config_v4(), "label_schema_version": LABEL_SCHEMA_VERSION_V5}
 
 
-def supported_mineru_layout_config(config: object) -> bool:
-    """执行白名单：只接受完整 v5 current 或冻结 v4 模板。"""
+def mineru_layout_config() -> dict:
+    """新任务使用 v6 文字绑定；不改变模型、容量或重试参数。"""
+    from app.services.imports.layout_text_semantics import LABEL_SCHEMA_VERSION_V6
+    return {**mineru_layout_config_v4(), "label_schema_version": LABEL_SCHEMA_VERSION_V6}
 
-    return isinstance(config, dict) and config in (mineru_layout_config(), mineru_layout_config_v4())
+
+def supported_mineru_layout_config(config: object) -> bool:
+    """执行白名单：只接受完整 v6 current 或冻结 v4/v5 模板。"""
+
+    return isinstance(config, dict) and config in (mineru_layout_config(), mineru_layout_config_v5(), mineru_layout_config_v4())
 
 
 def mineru_layout_config_recoverable(config: object) -> bool:

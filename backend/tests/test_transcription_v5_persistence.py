@@ -10,7 +10,7 @@ from sqlalchemy import select
 from app.models import CandidateStatus, ImportJob, Question, QuestionCandidate
 from app.services.imports.ai_review import current_ai_review_passed, run_ai_review
 from app.services.imports.ai_review_materials import prepare_request
-from app.services.imports.layout_config import mineru_layout_config
+from app.services.imports.layout_config import mineru_layout_config_v5 as mineru_layout_config
 from app.services.imports.question_source_bundle import load_confirmed_bundle
 from app.services.imports.region_review import confirm_regions, region_detail
 from app.services.imports.stages.embed import run_embedding

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from app.services.imports.layout_text_semantics import LABEL_SCHEMA_VERSION_V6
+
 from copy import deepcopy
 from typing import Mapping
 
@@ -159,7 +161,7 @@ def locating_execution_error(stage_inputs: Mapping[str, object] | None) -> str |
     config = (stage_inputs or {}).get("layout_config")
     if supported_mineru_layout_config(config):
         return None
-    if isinstance(config, Mapping) and config.get("label_schema_version") not in {LABEL_SCHEMA_VERSION_V4, LABEL_SCHEMA_VERSION_V5}:
+    if isinstance(config, Mapping) and config.get("label_schema_version") not in {LABEL_SCHEMA_VERSION_V4, LABEL_SCHEMA_VERSION_V5, LABEL_SCHEMA_VERSION_V6}:
         return RETIRED_LABEL_PROTOCOL_MESSAGE
     return UNSUPPORTED_LAYOUT_CONFIG_MESSAGE
 

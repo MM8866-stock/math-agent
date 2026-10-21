@@ -38,7 +38,6 @@ from app.services.imports.mineru_snapshot import (
 )
 from app.services.imports.recognition import PIPELINE_MINERU_REGION
 from app.services.imports.reprocessing import create_reprocess_job, reprocess_plan
-from app.services.imports.reuse_versions import BLOCK_FIELDS_VERSION
 from app.services.imports.stages.mineru import (
     _select_content_list,
     _Attempt,
@@ -1236,9 +1235,10 @@ async def test_explicit_reprocess_freezes_new_config_without_changing_parent(
         assert child_config["max_polls"] == 8
         assert child_config["request_parameters"]["model_version"] == "vlm-current"
         assert child_config != parent.stage_inputs["mineru_config"]
-        # 按块角色组装版本不再冻结未使用的文本绑定：显式重跑冻结本次定位绑定与组装版本。
-        assert "extract_binding" not in child.stage_inputs
-        assert child.stage_inputs["reuse_extraction_version"] == BLOCK_FIELDS_VERSION
+        # 新默认单路视觉：显式重跑冻结本次定位绑定、视觉绑定与识别策略，不再冻结复用版本。
+        assert child.stage_inputs["recognition_strategy"] == "single-vision-v1"
+        assert isinstance(child.stage_inputs["extract_binding"], dict)
+        assert "reuse_extraction_version" not in child.stage_inputs
         assert child_layout["model_name"] == "vision-current"
         assert parent.stage_inputs["extract_binding"]["binding_id"] == "parent-extract"
 

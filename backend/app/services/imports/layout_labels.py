@@ -50,7 +50,12 @@ def manifest_from_block_labels(payload: object, blocks: list[dict], stats: dict 
     stats = stats if stats is not None else {}
     from app.services.imports.layout_graphic_semantics import LABEL_SCHEMA_VERSION_V5
 
-    if label_schema_version == LABEL_SCHEMA_VERSION_V5:
+    from app.services.imports.layout_text_semantics import LABEL_SCHEMA_VERSION_V6
+
+    if label_schema_version == LABEL_SCHEMA_VERSION_V6:
+        from app.services.imports.layout_labels_v6 import validate_block_labels_v6
+        labels, questions, shared, error = validate_block_labels_v6(payload, blocks)
+    elif label_schema_version == LABEL_SCHEMA_VERSION_V5:
         from app.services.imports.layout_labels_v5 import validate_block_labels_v5
         labels, questions, shared, error = validate_block_labels_v5(payload, blocks)
     elif label_schema_version == LABEL_SCHEMA_VERSION_V4:

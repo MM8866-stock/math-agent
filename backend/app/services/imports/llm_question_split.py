@@ -181,7 +181,10 @@ def load_active_split_model(db: Session) -> SplitModelCall:
     from app.services.settings.model_capabilities import runtime_capabilities_sync, model_request_parameters
     policy = current_policy_sync(db, QUESTION_SPLIT_PURPOSE)
     parameters = {**policy.parameters, "api_path": (binding.parameters or {}).get("api_path", "/chat/completions")}
-    parameters = model_request_parameters(parameters, runtime_capabilities_sync(db, provider.id, binding.model_name))
+    parameters = model_request_parameters(
+        parameters,
+        runtime_capabilities_sync(db, provider.id, binding.model_name, configured_only=True),
+    )
     output_tokens = parameters["max_output_tokens"]
     return SplitModelCall(
         binding_id=binding.id,

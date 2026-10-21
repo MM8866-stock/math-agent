@@ -13,7 +13,7 @@ import type {
   ReviewContextDto,
   ReviewItemDto,
   ReviewListParams,
-  ReviewQuestionDto,
+  ReviewApprovalDto,
 } from './types'
 
 
@@ -51,9 +51,9 @@ export async function updateCandidate(candidateId: string, payload: CandidatePat
   return data
 }
 
-/** 通过候选项并落库为正式题目，返回生成的题目。 */
+/** 通过候选项：新管线只记录审核结论，正式题目在整卷定稿时统一生成。 */
 export async function approveCandidate(candidateId: string, payload: ReviewActionDto) {
-  const { data } = await api.post<ReviewQuestionDto>(
+  const { data } = await api.post<ReviewApprovalDto>(
     `/question-candidates/${candidateId}/approve`,
     payload,
   )

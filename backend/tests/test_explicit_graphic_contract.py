@@ -58,7 +58,7 @@ def no_legacy_guesses(monkeypatch):
 
 def test_current_only_changes_schema_and_keeps_frozen_v4_parameters():
     old, current = mineru_layout_config_v4(), mineru_layout_config()
-    assert current == {**old, "label_schema_version": V5}
+    assert current == {**old, "label_schema_version": "question-block-labels-v6"}
     assert old["label_schema_version"] == "question-block-labels-v4"
     assert supported_mineru_layout_config(old) and supported_mineru_layout_config(current)
     changed = deepcopy(current)

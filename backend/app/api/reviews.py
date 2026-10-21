@@ -285,7 +285,7 @@ async def batch_reviews(
                 bundle_hash=item.bundle_hash,
                 content_hash=item.content_hash,
             )
-            if needs_refresh:
+            if needs_refresh and question is not None:
                 refresh_ids.append(question.id)
         elif body.action == "reject":
             await reject_candidate(
@@ -390,7 +390,7 @@ async def approve(
     identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
 ):
-    """通过单条候选题并生成正式题，必要时投递题目向量刷新。"""
+    """通过单条候选题；新管线只记录审核结论，正式题在整卷定稿时统一生成。"""
     candidate = await candidate_for_mutation(db, candidate_id, identity)
     assert_version(candidate, body.version)
     question, needs_embedding_refresh = await approve_candidate(
@@ -402,6 +402,8 @@ async def approve(
         content_hash=body.content_hash,
     )
     await db.commit()
+    if question is None:
+        return {"candidate_id": str(candidate.id), "status": candidate.status.value, "formal_question": None}
     if needs_embedding_refresh:
         with trace_context(normalize_trace_id(getattr(question, "embedding_trace_id", None)) or question.id.hex):
             try_dispatch_embedding_refresh(

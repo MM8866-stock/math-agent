@@ -478,7 +478,9 @@ def _block_evidence(blocks: list[dict], labels: dict[str, dict], questions: list
             disposition = "assigned"
         else:
             disposition = "unassigned"
+        from app.services.imports.layout_text_semantics import LABEL_SCHEMA_VERSION_V6, binding_text
         evidence.append({
+            **({"binding_text": binding_text(block)} if label.get("label_schema_version") == LABEL_SCHEMA_VERSION_V6 else {}),
             "block_id": block["id"], "page_no": block["page_no"], "rect": block["rect"],
             "kind": block.get("kind", "text" if is_text(block) else "image"),
             "question_key": question_keys[0] if label["owner_type"] == "question" and question_keys else None,

@@ -23,7 +23,7 @@ from sqlalchemy.pool import NullPool
 from app.config import settings
 from app.models import File, ImportJob, ImportJobStatus, ProcessingArtifact
 from app.pipeline.mineru_client import MinerUResult
-from app.services.imports.layout_config import mineru_layout_config, mineru_layout_config_v4
+from app.services.imports.layout_config import mineru_layout_config_v5 as mineru_layout_config, mineru_layout_config_v4
 from app.services.imports.mineru_reuse_labels import question_block_roles, read_label_context
 from app.services.imports.question_source_bundle import (
     build_draft_bundle,

@@ -349,7 +349,7 @@ def _extract_role_content(bundle, prepared, other_bundles, block_roles):
 
 def _same_role(left, right):
     return isinstance(right, dict) and all(left.get(key) == right.get(key) for key in (
-        "role", "owner_type", "owner_key", "graphic_field", "option_label"))
+        "role", "owner_type", "owner_key", "graphic_field", "option_label", "label_schema_version", "text_segments"))
 
 
 def _selection_bounds(part, row):

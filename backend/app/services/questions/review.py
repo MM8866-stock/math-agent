@@ -257,8 +257,11 @@ async def approve_candidate(
     question_version: int | None = None,
     bundle_hash: str | None = None,
     content_hash: str | None = None,
-) -> tuple[Question, bool]:
-    """批准候选题并发布为正式题，返回正式题与向量是否需要生成。"""
+) -> tuple[Question | None, bool]:
+    """批准候选题；新管线只记录审核结论，正式题在整卷定稿时统一生成。
+
+    返回 (正式题或 None, 是否需要生成向量)；None 表示整卷还有题未审完。
+    """
     await authorize_review_candidate(db, candidate, identity)
     if candidate.status is CandidateStatus.rejected:
         raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, "Rejected candidates must be regenerated before approval")
@@ -594,14 +597,15 @@ async def _approve_mineru_candidate(db, *, candidate, job, identity, bundle_hash
         candidate.status is CandidateStatus.approved
         and approval.get("decision") == "approve"
         and approval.get("content_hash") == content_hash
-        and evidence.get("published_question_id")
     ):
-        question = await db.get(Question, uuid.UUID(str(evidence["published_question_id"])))
-        if question is not None:
-            if comparable_content_hash(question) != comparable_content_hash(candidate):
+        # 已通过的单题不再提前建题；重复提交只复核整卷是否可以定稿。
+        published_id = evidence.get("published_question_id")
+        if published_id:
+            question = await db.get(Question, uuid.UUID(str(published_id)))
+            if question is not None and comparable_content_hash(question) != comparable_content_hash(candidate):
                 raise BusinessError(ErrorCode.VERSION_CONFLICT, "Published question content hash conflict")
-            await db.run_sync(lambda sync: finalize_reviewed_import(sync, job.id))
-            return question, False
+        await db.run_sync(lambda sync: finalize_reviewed_import(sync, job.id))
+        return await linked_question(db, candidate.id), False
     granted = human_approval_payload(
         candidate,
         actor_user_id=identity.user_id,
@@ -609,55 +613,31 @@ async def _approve_mineru_candidate(db, *, candidate, job, identity, bundle_hash
         bundle_hash=bundle_hash,
         content_hash=content_hash,
     )
-    embedding_version = await db.scalar(
-        select(QuestionEmbedding.embedding_version)
-        .where(QuestionEmbedding.candidate_id == candidate.id)
-        .order_by(QuestionEmbedding.created_at.desc())
-        .limit(1)
-    )
 
-    def _publish(sync):
+    def _approve(sync):
         fresh = locked_review_job(sync, job.id)
-        try:
-            publication = publish_candidate(
-                sync,
-                candidate=candidate,
-                paper_id=fresh.paper_id,
-                job_id=fresh.id,
-                kind="active",
-                embedding_version=embedding_version,
-                copy_embedding=embedding_version is not None,
-                human_approval=granted,
-                link_relation=False,
-            )
-        except PublishingError as exc:
-            raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, str(exc)) from exc
-        remember_human_decision(candidate, granted, published_question_id=publication.question_id)
+        remember_human_decision(candidate, granted)
         now = datetime.now(timezone.utc)
+        candidate.status = CandidateStatus.approved
         candidate.reviewed_by = identity.user_id
         candidate.reviewed_at = now
-        question = sync.get(Question, publication.question_id)
-        ensure_entity_trace(question, attribute="embedding_trace_id")
-        question.created_by = identity.user_id
-        question.reviewed_by = identity.user_id
-        question.reviewed_at = now
-        question.updated_by = identity.user_id
+        sync.flush()
+        # 整卷全部活动题通过后，由终审一次性建题并登记试卷关系。
         finalize_reviewed_import(sync, fresh.id)
-        return publication.question_id, embedding_version is None
 
-    question_id, needs_refresh = await db.run_sync(_publish)
-    question = await db.get(Question, question_id)
+    await db.run_sync(_approve)
+    question = await linked_question(db, candidate.id)
     await append_review_audit(
         db,
         candidate=candidate,
         identity=identity,
         action="review.approved",
-        question_id=question.id,
+        question_id=question.id if question is not None else None,
         paper_id=job.paper_id,
         evidence={"route": "human", "bundle_hash": bundle_hash, "content_hash": content_hash},
     )
     await db.flush()
-    return question, needs_refresh
+    return question, False
 
 
 async def _link_mineru_duplicate(db, *, candidate, question_id, identity, bundle_hash, content_hash):

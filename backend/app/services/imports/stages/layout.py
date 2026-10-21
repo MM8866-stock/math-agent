@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+from app.services.imports.layout_text_semantics import LABEL_SCHEMA_VERSION_V6
+
 from app.services.imports.worker_leases import attempt_owner
 
 import asyncio
@@ -28,6 +30,8 @@ from app.services.imports.layout_geometry import content_diagnostics
 from app.services.imports.layout_labels import LABEL_SCHEMA_VERSION_V4, V4_INSTRUCTION, manifest_from_block_labels
 from app.services.imports.layout_graphic_semantics import LABEL_SCHEMA_VERSION_V5
 from app.services.imports.layout_labels_v5 import V5_INSTRUCTION
+from app.services.imports.layout_labels_v6 import V6_INSTRUCTION
+from app.services.imports.layout_text_semantics import binding_text
 from app.services.imports.limits import MAX_ASSET_BYTES, MAX_LAYOUT_BLOCKS, MAX_LAYOUT_INPUT_CHARS, MAX_PDF_PAGES
 from app.services.imports.layout_capacity_recovery import RECOVERY_STATE
 from app.services.imports.mineru_layout_adapter import MineruLayoutError, label_leaves, load_mineru_layout
@@ -357,7 +361,7 @@ async def _chat(model, instruction: str, content, *, reject_duplicate_keys: bool
     )
     choices = payload.get("choices") if isinstance(payload, dict) else None
     # 标签请求的截断保护：finish_reason=length 一律拒收，不再补一次请求。
-    if (instruction in (V4_INSTRUCTION, V5_INSTRUCTION) and isinstance(choices, list) and choices
+    if (instruction in (V4_INSTRUCTION, V5_INSTRUCTION, V6_INSTRUCTION) and isinstance(choices, list) and choices
         and isinstance(choices[0], dict) and choices[0].get("finish_reason") == "length"):
         raise ImportStageError(
             "REGION_LAYOUT_OUTPUT_TOO_LARGE",
@@ -597,12 +601,12 @@ def _fail(db: Session, attempt: dict, exc: Exception) -> None:
 
 
 def _locate_mineru(db: Session, attempt: dict, pdf_bytes: bytes) -> dict:
-    """只读已验证 MinerU 块并按冻结的 v4 协议归题，不回退原生 PDF 块或视觉矩形。"""
+    """只读已验证 MinerU 块并按任务冻结协议归题，不回退原生 PDF 块或视觉矩形。"""
 
     config = attempt["stage_inputs"]["layout_config"]
     # 协议由任务冻结的配置决定：既不按响应自选，也不在这里刷新到新协议；旧协议不再执行。
     label_schema_version = config.get("label_schema_version")
-    if label_schema_version not in {LABEL_SCHEMA_VERSION_V4, LABEL_SCHEMA_VERSION_V5}:
+    if label_schema_version not in {LABEL_SCHEMA_VERSION_V4, LABEL_SCHEMA_VERSION_V5, LABEL_SCHEMA_VERSION_V6}:
         raise ImportStageError("REGION_LAYOUT_VERSION", "任务冻结的标签协议不受支持", retryable=False)
     budgets = config.get("budgets") or {}
     try:
@@ -638,7 +642,7 @@ def _locate_mineru(db: Session, attempt: dict, pdf_bytes: bytes) -> dict:
     model_limit = load_frozen_model(db, snapshot, images=False).max_input_chars
     max_chars = min(int(budgets.get("max_input_chars", MAX_LAYOUT_INPUT_CHARS)), model_limit)
     # 单文件只做完整定位；预算检查先于参考图渲染和任何模型调用，禁止截断或分批。
-    _label_blocks_payload(leaves, max_chars=max_chars)
+    _label_blocks_payload(leaves, max_chars=max_chars, text_bindings=label_schema_version == LABEL_SCHEMA_VERSION_V6)
     images_ok, images_reason = frozen_binding_images_ok(db, snapshot)
     pages: list[bytes] = []
     if images_ok:
@@ -706,7 +710,7 @@ def _locate_mineru(db: Session, attempt: dict, pdf_bytes: bytes) -> dict:
     )
 
 
-def _label_blocks_payload(blocks: list[dict], *, max_chars: int) -> str:
+def _label_blocks_payload(blocks: list[dict], *, max_chars: int, text_bindings: bool = False) -> str:
     """定位模型的完整块输入：全部块与全文，先用易读对象，超限再用列名 + 数据行无损压缩。
 
     与线协议无关；不截断任何块或文本，压缩后仍超限即拒绝。容量恢复也用它证明超限原因。
@@ -722,6 +726,10 @@ def _label_blocks_payload(blocks: list[dict], *, max_chars: int) -> str:
         "rect": [round(float(value), 2) for value in block["rect"]],
         "text": str(block.get("text") or ""),
     } for block in blocks]
+    if text_bindings:
+        columns.append("binding_text")
+        for row, block in zip(rows, blocks, strict=True):
+            row["binding_text"] = binding_text(block)
     representations = (
         {"blocks": rows},
         {"columns": columns, "blocks": [[row[column] for column in columns] for row in rows]},
@@ -741,13 +749,15 @@ def _label_blocks_payload(blocks: list[dict], *, max_chars: int) -> str:
 async def _request_labels(model, blocks: list[dict], pages: list[bytes], *, max_chars: int, label_schema_version: str) -> dict:
     """按任务冻结的 v4/v5 协议发请求；不按响应自证，退休协议不发送。"""
 
-    if label_schema_version not in {LABEL_SCHEMA_VERSION_V4, LABEL_SCHEMA_VERSION_V5}:
+    if label_schema_version not in {LABEL_SCHEMA_VERSION_V4, LABEL_SCHEMA_VERSION_V5, LABEL_SCHEMA_VERSION_V6}:
         raise ImportStageError("REGION_LAYOUT_VERSION", "任务冻结的标签协议不受支持", retryable=False)
-    text = _label_blocks_payload(blocks, max_chars=min(max_chars, model.max_input_chars))
+    text = _label_blocks_payload(blocks, max_chars=min(max_chars, model.max_input_chars),
+                                 text_bindings=label_schema_version == LABEL_SCHEMA_VERSION_V6)
     block_pages = sorted({block["page_no"] for block in blocks})
     page_numbers = block_pages if len(block_pages) == len(pages) else list(range(1, len(pages) + 1))
     content = [{"type": "text", "text": text}, *_layout_content(pages, page_numbers=page_numbers)] if pages else text
-    instruction = V5_INSTRUCTION if label_schema_version == LABEL_SCHEMA_VERSION_V5 else V4_INSTRUCTION
+    instruction = {LABEL_SCHEMA_VERSION_V4: V4_INSTRUCTION, LABEL_SCHEMA_VERSION_V5: V5_INSTRUCTION,
+                   LABEL_SCHEMA_VERSION_V6: V6_INSTRUCTION}[label_schema_version]
     return await _chat(model, instruction, content, reject_duplicate_keys=True)
 
 

@@ -267,6 +267,7 @@ def _explicit_options(candidate: dict) -> bool:
     value = candidate.get("options_json")
     items = value.get("options") if isinstance(value, dict) else value
     return bool(isinstance(items, list) and items and all(isinstance(item, dict) and "label" in item for item in items)
+                and [item["label"] for item in items] == list("ABCDEFGH"[:len(items)])
                 and _valid_value("options_json", value) and _options_safe(value, candidate))
 
 
@@ -276,8 +277,13 @@ def resolved_problem_codes(result: dict, candidate: dict, corrections: dict, *, 
     if not complete:
         return set()
     resolved = v4_resolved_problem_codes(result, candidate, corrections) - {"option_identity_invalid"}
-    if "options_json" in corrections and _explicit_options(candidate):
-        resolved.update({"option_identity_invalid", "option_labels_incomplete", "option_prefix_unresolved", "option_labels_unresolved"})
+    content, fields = result.get("content_checks", {}), result.get("field_checks", {})
+    options_confirmed = (fields.get("options_json") == "ok" and content.get("transcription") == "consistent")
+    if _explicit_options(candidate) and ("options_json" in corrections or options_confirmed):
+        resolved.update({"option_identity_invalid", "option_labels_incomplete", "option_labels_unresolved"})
+        # 前缀可能包含题干末句，不能仅凭补齐选项消解；两字段都须经原图核对。
+        if (fields.get("stem_text") == "ok" or "stem_text" in corrections) and _nonblank(candidate.get("stem_text")):
+            resolved.add("option_prefix_unresolved")
     if ("figures" in corrections and _options_safe(candidate.get("options_json"), candidate)
             and result.get("content_checks", {}).get("figure_correspondence") == "matched"
             and result.get("field_checks", {}).get("figures") == "ok"):

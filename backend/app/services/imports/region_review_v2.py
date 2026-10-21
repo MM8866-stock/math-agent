@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+from app.services.imports.layout_text_semantics import LABEL_SCHEMA_VERSION_V6
+
 import hashlib
 import inspect
 import json
@@ -66,7 +68,7 @@ _ISSUE_KEYS = ("code", "severity", "block_id", "page_no", "rect", "question_keys
 def _needs_block_roles(stage_inputs: dict | None) -> bool:
     from app.services.imports.layout_graphic_semantics import LABEL_SCHEMA_VERSION_V5
     frozen = stage_inputs or {}
-    return block_fields_enabled(frozen) or (frozen.get("layout_config") or {}).get("label_schema_version") == LABEL_SCHEMA_VERSION_V5
+    return block_fields_enabled(frozen) or (frozen.get("layout_config") or {}).get("label_schema_version") in {LABEL_SCHEMA_VERSION_V5, LABEL_SCHEMA_VERSION_V6}
 
 
 def is_mineru_region(job) -> bool:
@@ -1078,6 +1080,7 @@ def _block_from_evidence(item: dict) -> dict:
         "rect": item.get("rect"),
         "kind": item.get("kind") or "text",
         "text": item.get("text") or "",
+        **({"binding_text": item["binding_text"]} if "binding_text" in item else {}),
         "column": item.get("column") or 0,
         "reading_order": item.get("reading_order") or 0,
         # 版面证据的原因码决定多问块警告（multi_question_atom），重建块不能丢。

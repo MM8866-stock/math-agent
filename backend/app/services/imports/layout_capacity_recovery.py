@@ -93,15 +93,18 @@ def _validate_source(db, job, body):
         leaves = label_leaves(adapted)
         if digest != body.expected_source_sha256 or not adapted.get("ok") or not leaves:
             _conflict("Complete same-source MinerU layout is unavailable")
+        # 容量证明必须使用本任务协议的完整输入，不得漏掉 v6 原文绑定。
+        from app.services.imports.layout_text_semantics import LABEL_SCHEMA_VERSION_V6
+        text_bindings = (job.stage_inputs.get("layout_config") or {}).get("label_schema_version") == LABEL_SCHEMA_VERSION_V6
         # 证明此次错误确实由旧字符容量造成，而不是缺页/超块数等其他容量。
         try:
-            _label_blocks_payload(leaves, max_chars=body.expected_max_input_chars)
+            _label_blocks_payload(leaves, max_chars=body.expected_max_input_chars, text_bindings=text_bindings)
         except ImportStageError as exc:
             if exc.code != "REGION_LAYOUT_TOO_LARGE":
                 raise
         else:
             _conflict("Complete payload already fits the old capacity")
-        payload = _label_blocks_payload(leaves, max_chars=MAX_LAYOUT_INPUT_CHARS)
+        payload = _label_blocks_payload(leaves, max_chars=MAX_LAYOUT_INPUT_CHARS, text_bindings=text_bindings)
     except (ImportStageError, MineruLayoutError) as exc:
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "Source integrity or complete layout capacity check failed") from exc
     return {

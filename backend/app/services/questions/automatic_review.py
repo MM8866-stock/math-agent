@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 import hashlib
 import json
 
-from app.models import AuditEvent, CandidateStatus, ImportJobStatus, Question
+from app.models import AuditEvent, CandidateStatus, ImportJobStatus
 from app.services.imports.ai_review_config import REVIEW_POLICY as AI_REVIEW_POLICY, ai_review_enabled
 from app.services.imports.review_mode import RULES_POLICY, automatic_review_enabled
 from app.services.questions.source_review import approval_blockers, content_hash_of, load_current_bundle
@@ -80,8 +80,12 @@ def system_approval_payload(candidate, *, policy_version: int, job=None) -> dict
     return approval
 
 
-def _valid_ai_system_approval(candidate, job, approval: dict, *, published: bool) -> bool:
-    """同一凭证在发布前校验输入版本，落库/终审时严格校验批准结果版本。"""
+def _valid_ai_system_approval(candidate, job, approval: dict, *, stage: str = "input") -> bool:
+    """同一凭证在发布前校验输入版本，批准后校验结果版本，落库/终审时再校验题目绑定。
+
+    stage: input=发布前（processing/review_required）；recorded=已批准但整卷未定稿；
+    published=已建正式题。延迟发布后批准与建题分两步，不能再用单一 published 布尔。
+    """
     from app.services.imports.ai_review import current_ai_review_passed
 
     if not ai_review_enabled(getattr(job, "stage_inputs", None)) or requires_human_review(candidate):
@@ -108,15 +112,18 @@ def _valid_ai_system_approval(candidate, job, approval: dict, *, published: bool
     if (
         type(input_version) is not int or input_version < 1
         or type(result_version) is not int or result_version != input_version + 1
-        or candidate.version != (result_version if published else input_version)
+        or candidate.version != (input_version if stage == "input" else result_version)
     ):
         return False
-    if published:
+    if stage == "published":
         if (
             candidate.status is not CandidateStatus.approved
             or not evidence.get("published_question_id")
             or approval.get("published_question_id") != evidence.get("published_question_id")
         ):
+            return False
+    elif stage == "recorded":
+        if candidate.status is not CandidateStatus.approved or evidence.get("published_question_id"):
             return False
     elif candidate.status not in {CandidateStatus.processing, CandidateStatus.review_required}:
         return False
@@ -141,8 +148,33 @@ def _valid_ai_system_approval(candidate, job, approval: dict, *, published: bool
     )
 
 
+def recorded_ai_system_decision(candidate, job) -> bool:
+    """判断已批准候选是否仍持有有效的 AI 系统凭证；整卷定稿前不要求正式题。"""
+    if requires_human_review(candidate):
+        return False
+    if not automatic_review_enabled(job) or candidate.status is not CandidateStatus.approved:
+        return False
+    approval = (candidate.split_evidence or {}).get("system_approval")
+    if not isinstance(approval, dict):
+        return False
+    if not ai_review_enabled(getattr(job, "stage_inputs", None)):
+        evidence = candidate.split_evidence or {}
+        return (
+            approval.get("actor_role") == "system"
+            and approval.get("policy") == RULES_POLICY
+            and approval.get("decision") == "approve"
+            and bool(evidence.get("bundle_hash"))
+            and approval.get("bundle_hash") == evidence.get("bundle_hash")
+            and approval.get("content_hash") == evidence.get("content_hash") == content_hash_of(candidate)
+        )
+    return _valid_ai_system_approval(candidate, job, approval, stage="recorded")
+
+
 def valid_system_decision(candidate, job) -> bool:
-    """内容变化即失效；旧/人工任务即便携带同名 JSON 也不能冒充系统结论。"""
+    """内容变化即失效；旧/人工任务即便携带同名 JSON 也不能冒充系统结论。
+
+    已批准但整卷未定稿的候选同样返回 True，避免分流与终审把它当作待人工审核。
+    """
     if requires_human_review(candidate):
         return False
     if not automatic_review_enabled(job) or candidate.status is not CandidateStatus.approved:
@@ -151,13 +183,14 @@ def valid_system_decision(candidate, job) -> bool:
     approval = evidence.get("system_approval")
     if not isinstance(approval, dict):
         return False
+    if not evidence.get("published_question_id"):
+        return recorded_ai_system_decision(candidate, job)
     if ai_review_enabled(getattr(job, "stage_inputs", None)):
-        return _valid_ai_system_approval(candidate, job, approval, published=True)
+        return _valid_ai_system_approval(candidate, job, approval, stage="published")
     return (
         approval.get("actor_role") == "system"
         and approval.get("policy") == RULES_POLICY
         and approval.get("decision") == "approve"
-        and bool(evidence.get("published_question_id"))
         and bool(evidence.get("bundle_hash"))
         and approval.get("bundle_hash") == evidence.get("bundle_hash")
         and approval.get("content_hash") == evidence.get("content_hash") == content_hash_of(candidate)
@@ -165,14 +198,14 @@ def valid_system_decision(candidate, job) -> bool:
 
 
 def approve_automatically(db, job, candidate, *, embedding_version: str, policy_version: int, duplicate=None) -> None:
-    """在调用方保存点内发布；不提交，不将导入者填写为人工审核人。"""
-    from app.services.questions.publishing import publish_candidate
-
+    """只记录系统批准结论；正式题在整卷定稿时统一创建，不提前入库。"""
     if not automatic_review_enabled(job):
         raise BusinessError(ErrorCode.PERMISSION_DENIED, "当前任务未开启自动审核")
     if requires_human_review(candidate):
         raise BusinessError(ErrorCode.PERMISSION_DENIED, "重生成候选必须人工复审")
     ai_review = ai_review_enabled(job.stage_inputs)
+    # embedding_version 保留在签名里供调用方复用；建题时会重新读取候选当前向量。
+    del embedding_version
     if valid_system_decision(candidate, job):
         return
     if ai_review:
@@ -186,28 +219,18 @@ def approve_automatically(db, job, candidate, *, embedding_version: str, policy_
 
         bundle = load_current_bundle(db, job, candidate, expected_hash=approval["bundle_hash"])
         read_bundle_materials(db, job, bundle)
-    with db.no_autoflush:
-        result = publish_candidate(
-            db, candidate=candidate, paper_id=job.paper_id, job_id=job.id,
-            kind="active", embedding_version=embedding_version,
-            review_policy_version=policy_version, link_relation=False, system_approval=approval,
-        )
-        if ai_review:
-            approval["published_question_id"] = str(result.question_id)
-        evidence = dict(candidate.split_evidence or {})
-        evidence["system_approval"] = approval
-        evidence["published_question_id"] = str(result.question_id)
-        candidate.split_evidence = evidence
-        candidate.reviewed_by = None
-        candidate.reviewed_at = datetime.now(timezone.utc)
-        question = db.get(Question, result.question_id)
-        question.reviewed_at = candidate.reviewed_at
-        db.add(AuditEvent(
-            entity_type="question_candidate", entity_id=candidate.id,
-            action="review.auto_approved", actor_role="system", rule_version=approval["policy"],
-            import_job_id=job.id, paper_id=job.paper_id, candidate_id=candidate.id,
-            question_id=result.question_id, review_policy_version=policy_version, evidence=approval,
-        ))
+    evidence = dict(candidate.split_evidence or {})
+    evidence["system_approval"] = approval
+    candidate.split_evidence = evidence
+    candidate.status = CandidateStatus.approved
+    candidate.reviewed_by = None
+    candidate.reviewed_at = datetime.now(timezone.utc)
+    db.add(AuditEvent(
+        entity_type="question_candidate", entity_id=candidate.id,
+        action="review.auto_approved", actor_role="system", rule_version=approval["policy"],
+        import_job_id=job.id, paper_id=job.paper_id, candidate_id=candidate.id,
+        review_policy_version=policy_version, evidence=approval,
+    ))
     db.flush()
-    if ai_review and not valid_system_decision(candidate, job):
+    if ai_review and not recorded_ai_system_decision(candidate, job):
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "AI 自动批准后的候选版本或凭证已失效")

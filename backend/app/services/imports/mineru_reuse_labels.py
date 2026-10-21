@@ -1,6 +1,8 @@
 """把同源定位标签与最终确认片段绑定；不把合框后的 question 当细角色。"""
 from __future__ import annotations
 
+from app.services.imports.layout_text_semantics import LABEL_SCHEMA_VERSION_V6
+
 import json
 from app.services.imports.layout_geometry import finite_rect
 
@@ -15,8 +17,8 @@ from app.services.imports.reuse_versions import BLOCK_FIELDS_VERSION
 from app.utils.errors import BusinessError, ErrorCode
 
 _LABEL_FIELDS = ("block_id", "owner_type", "owner_key", "role", "reason")
-_SEMANTIC_LABEL_FIELDS = ("label_schema_version", "graphic_field", "option_label")
-_ROLE_FIELDS = {"part_id", "block_id", "owner_type", "owner_key", "role", "selection_rect", "role_locked"} | GRAPHIC_KEYS
+_SEMANTIC_LABEL_FIELDS = ("label_schema_version", "graphic_field", "option_label", "text_segments")
+_ROLE_FIELDS = {"part_id", "block_id", "owner_type", "owner_key", "role", "selection_rect", "role_locked"} | GRAPHIC_KEYS | {"text_segments", "label_schema_version"}
 _MANUAL = {"manual_override", "manual_region"}
 
 
@@ -54,7 +56,7 @@ def read_label_context(db, job, regions):
         ):
             raise _invalid("块标签与当前整卷版面不一致")
     schema = (job.stage_inputs.get("layout_config") or {}).get("label_schema_version")
-    if labels_payload.get("schema_version") != schema or schema not in {LABEL_SCHEMA_VERSION_V4, LABEL_SCHEMA_VERSION_V5}:
+    if labels_payload.get("schema_version") != schema or schema not in {LABEL_SCHEMA_VERSION_V4, LABEL_SCHEMA_VERSION_V5, LABEL_SCHEMA_VERSION_V6}:
         raise _invalid("块标签版本与冻结定位协议不一致")
     raw, labels = labels_payload.get("payload"), labels_payload.get("labels")
     if not isinstance(raw, dict) or not isinstance(labels, dict):
@@ -128,7 +130,7 @@ def question_block_roles(question, parts, labels, manifest):
             coarse = part["role"]
             override = overrides.get(key) or {}
             manual_role = (
-                label.get("label_schema_version") == LABEL_SCHEMA_VERSION_V5
+                label.get("label_schema_version") in {LABEL_SCHEMA_VERSION_V5, LABEL_SCHEMA_VERSION_V6}
                 and source_part.get("manual_role") == source_part.get("role")
                 and source_part.get("manual_role") is not None
                 and "role" not in override
@@ -154,9 +156,9 @@ def question_block_roles(question, parts, labels, manifest):
             revise_manual_graphic_binding(semantic_label, label, role_changed=manual_role)
             row = {"part_id": part["part_id"], "block_id": key, "owner_type": owner_type,
                    "owner_key": owner_key, "role": role}
-            row.update({key: semantic_label[key] for key in GRAPHIC_KEYS if key in semantic_label})
+            row.update({key: semantic_label[key] for key in GRAPHIC_KEYS | {"text_segments", "label_schema_version"} if key in semantic_label and (key != "label_schema_version" or semantic_label[key] == LABEL_SCHEMA_VERSION_V6)})
             if "role" in override or (
-                label.get("label_schema_version") == LABEL_SCHEMA_VERSION_V5
+                label.get("label_schema_version") in {LABEL_SCHEMA_VERSION_V5, LABEL_SCHEMA_VERSION_V6}
                 and (manual or manual_role or {"owner_type", "owner_key"} & override.keys())
             ):
                 row["role_locked"] = True
@@ -198,9 +200,27 @@ def validate_block_roles(rows, parts):
                 raise _invalid("共享材料图片绑定无效")
             if row["owner_type"] in {"excluded", "unresolved"} and row["graphic_field"] != "unknown":
                 raise _invalid("未归属图片必须保留未知语义")
+        if "label_schema_version" in row or "text_segments" in row:
+            from app.services.imports.layout_text_semantics import segment_ranges
+            if row.get("label_schema_version") != LABEL_SCHEMA_VERSION_V6:
+                raise _invalid("文字绑定缺少受支持的协议版本")
+            if "graphic_field" not in row and row["owner_type"] in {"question", "shared_material"}:
+                if "text_segments" not in row:
+                    raise _invalid("文字块缺少显式字段绑定")
+                segments = row["text_segments"]
+                if segments is not None:
+                    try:
+                        segment_ranges("".join(s.get("source_text", "") for s in segments), segments)
+                    except (TypeError, AttributeError, ValueError) as exc:
+                        raise _invalid("文字绑定结构无效") from exc
+                    if row["owner_type"] == "shared_material" and any(s["field"] not in {"stem", "unknown"} for s in segments):
+                        raise _invalid("共享材料文字绑定无效")
         result.append(dict(row))
     if seen != expected:
         raise _invalid()
+    versions = {row.get("label_schema_version") for row in result}
+    if LABEL_SCHEMA_VERSION_V6 in versions and versions != {LABEL_SCHEMA_VERSION_V6}:
+        raise _invalid("文字绑定协议版本混合")
     rank = {p["part_id"]: index for index, p in enumerate(parts)}
     result.sort(key=lambda row: (rank[row["part_id"]], row["block_id"]))
     return result

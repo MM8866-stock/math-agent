@@ -571,6 +571,49 @@ def _explicit_asset_binding(bundle, content, asset, rows, covered, source_identi
     return bindings[0] if bindings[0] is not None and all(b == bindings[0] for b in bindings) else None
 
 
+def _explicit_text_segments(bundle, content, problems):
+    """v6 直接消费封存原文绑定；失配保留未分配原文，不回退关键词/正则猜测。"""
+    from app.services.imports.layout_text_semantics import segment_ranges
+
+    sealed = {(r["part_id"], r["block_id"]): r for r in bundle.get("block_roles") or []}
+    result, choices, anchors = [], {}, {}
+    for block in content.get("blocks") or []:
+        if _is_graphic_block(block):
+            continue
+        row = sealed.get((block["part_id"], block["block_id"]))
+        segments = block.get("text_segments")
+        valid = (row is not None and all(block.get(k) == row.get(k) for k in (
+            "role", "owner_type", "owner_key", "role_locked", "selection_rect", "text_segments", "label_schema_version"
+        )) and segments is not None and not any(
+            i.get("part_id") == block["part_id"] and (not i.get("block_id") or i["block_id"] == block["block_id"])
+            for i in content.get("issues") or []
+        ))
+        try:
+            ranges = segment_ranges(block["markdown"], segments) if valid else None
+        except ValueError:
+            ranges = None
+        if ranges is None:
+            result.append((None, _slice(block)))
+            problems.append("text_binding_unresolved")
+            continue
+        for segment, start, end in ranges:
+            field = {"stem": "stem_markdown", "option": "options", "notes": "notes_text"}.get(segment["field"], segment["field"])
+            field = None if field == "unknown" else field
+            prefix_end = start + len(segment.get("source_prefix", ""))
+            piece = _slice(block, prefix_end, end)
+            piece["source_solution"] = block.get("part_role") in {"answer", "solution"}
+            if field == "notes_text":
+                piece["notes_role"] = segment["notes_role"]
+            if field == "options":
+                label = segment["option_label"]
+                choices.setdefault(label, []).append(piece)
+                anchors.setdefault(label, [])
+                if prefix_end > start:
+                    anchors[label].append(_slice(block, start, prefix_end))
+            result.append((field, piece))
+    return result, choices, anchors
+
+
 def assemble_fields(bundle: dict, content: dict, *, source_edition=None) -> dict:
     from app.services.imports.explicit_graphic_semantics import GRAPHIC_SEMANTICS_VERSION, graphic_channel
 
@@ -580,14 +623,20 @@ def assemble_fields(bundle: dict, content: dict, *, source_edition=None) -> dict
     mappings, figure_targets, hidden_figures = [], {}, set()
     student = source_edition == "student"
     graphic_problems, unresolved_graphics = [], []
-    segments = _mixed_option_segments(_segments(content, explicit_graphics=explicit), problems)
-    if not explicit:
-        segments = _graphic_option_segments(segments, graphic_problems, unresolved=unresolved_graphics)
+    from app.services.imports.layout_text_semantics import LABEL_SCHEMA_VERSION_V6, TEXT_SEMANTICS_VERSION
+    text_explicit = any(r.get("label_schema_version") == LABEL_SCHEMA_VERSION_V6 for r in bundle.get("block_roles") or [])
+    option_problems, option_unassigned = [], []
+    if text_explicit:
+        segments, choices, anchors = _explicit_text_segments(bundle, content, problems)
+    else:
+        # 冻结 v4/v5 数据仍保留原行为；v6 绝不进入文字归属推断。
+        segments = _mixed_option_segments(_segments(content, explicit_graphics=explicit), problems)
+        if not explicit:
+            segments = _graphic_option_segments(segments, graphic_problems, unresolved=unresolved_graphics)
+        option_stream = [piece for field, piece in segments if field == "options"]
+        choices, anchors = _split_options(option_stream, option_problems, option_unassigned)
     graphic_problem_offset = len(problems)
     problems.extend(graphic_problems)
-    option_stream = [piece for field, piece in segments if field == "options"]
-    option_problems, option_unassigned = [], []
-    choices, anchors = _split_options(option_stream, option_problems, option_unassigned)
     if explicit:
         graphics = _explicit_graphic_segments(bundle, content)
         direct_bindings = [(piece["graphic_binding"][1], piece) for field, piece in graphics if field == "options"]
@@ -824,6 +873,7 @@ def assemble_fields(bundle: dict, content: dict, *, source_edition=None) -> dict
         "formulas": formulas, "figure_refs": refs, "source_refs": source_refs,
         "problems": list(dict.fromkeys(problems)),
         "assembly": {"version": BLOCK_FIELDS_VERSION, "method": "deterministic_block_roles", "model_calls": 0,
+                     **({"text_semantics_version": TEXT_SEMANTICS_VERSION} if text_explicit else {}),
                      **({"graphic_semantics_version": GRAPHIC_SEMANTICS_VERSION, "bundle_hash": bundle["bundle_hash"]} if explicit else {}),
                      "field_sources": mappings, "notes_source_refs": notes_source_refs, "unassigned_content": unassigned_content,
                      "figure_sources": content.get("figure_sources") or [], "deduplicated_figures": deduplicated_figures,
