@@ -9,10 +9,11 @@ import hashlib
 import math
 import re
 import uuid
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 
 import pymupdf
-from sqlalchemy import and_, or_, select, true
+from sqlalchemy import and_, event, false, func, inspect, or_, select, true
 from sqlalchemy.orm import Session
 
 from app.models import (
@@ -81,7 +82,10 @@ def private_review_candidate(candidate: object, job: object) -> bool:
     return is_mineru_region_job(stage_inputs) or is_mineru_region_candidate(candidate)
 
 
-def assert_mineru_actor(db: Session, job, identity) -> None:
+_BATCH_NOT_LOADED = object()
+
+
+def assert_mineru_actor(db: Session, job, identity, *, batch=_BATCH_NOT_LOADED) -> None:
     """未发布新版材料只给管理员，或初次导入批次的创建者。重处理只给管理员。"""
 
     role = getattr(getattr(identity, "role", None), "value", getattr(identity, "role", None))
@@ -91,7 +95,8 @@ def assert_mineru_actor(db: Session, job, identity) -> None:
     job_type_value = getattr(job_type, "value", job_type)
     if job_type_value != ImportJobType.initial_import.value:
         raise BusinessError(ErrorCode.PERMISSION_DENIED, "无权访问该导入任务的未发布材料")
-    batch = db.get(ImportBatch, getattr(job, "batch_id", None))
+    if batch is _BATCH_NOT_LOADED:
+        batch = db.get(ImportBatch, getattr(job, "batch_id", None))
     if batch is None or batch.created_by != getattr(identity, "user_id", None):
         raise BusinessError(ErrorCode.PERMISSION_DENIED, "无权访问该导入任务的未发布材料")
 
@@ -128,6 +133,95 @@ def locked_review_job(db: Session, job_id: uuid.UUID) -> ImportJob:
         raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, "Import job is no longer reviewable")
     return job
 
+
+
+_LOCKED_REVIEWS = "question_review_locked_entities"
+
+
+@event.listens_for(Session, "after_transaction_end")
+def _forget_locked_reviews(db, transaction) -> None:
+    contexts = db.info.get(_LOCKED_REVIEWS)
+    if contexts and any(
+        context.transaction is transaction or context.nested_transaction is transaction
+        for context in contexts.values()
+    ):
+        db.info.pop(_LOCKED_REVIEWS, None)
+
+
+@event.listens_for(Session, "do_orm_execute")
+def _forget_locked_reviews_on_statement(execution) -> None:
+    # bulk DML 可绕过 identity map（synchronize_session=False），不能沿用旧快照。
+    if not execution.is_select:
+        execution.session.info.pop(_LOCKED_REVIEWS, None)
+
+
+def _entity_snapshot(entity) -> dict:
+    # JSON 字段原地修改也应失效；字符串正文不复制底层内容。
+    from copy import deepcopy
+
+    state = inspect(entity)
+    return deepcopy({key: state.dict[key] for key in state.mapper.column_attrs.keys() if key in state.dict})
+
+
+@dataclass(frozen=True)
+class _LockedReviewContext:
+    """只由写入口在 job -> paper -> candidate 锁链完成后登记的事务内凭证。"""
+
+    session: Session
+    transaction: object
+    nested_transaction: object
+    job: ImportJob
+    paper: Paper
+    candidate: QuestionCandidate
+    identity: object
+    snapshots: tuple[dict, dict, dict]
+
+    def matches(self, db: Session, job_id, *, identity=None, check_candidate=True) -> bool:
+        candidate_state = inspect(self.candidate)
+        if (
+            not candidate_state.identity
+            or db is not self.session
+            or db.get_transaction() is not self.transaction
+            or not self.transaction.is_active
+            or db.get_nested_transaction() is not self.nested_transaction
+            or db.info.get(_LOCKED_REVIEWS, {}).get(candidate_state.identity[0]) is not self
+            or inspect(self.job).identity != (job_id,)
+            or (identity is not None and self.identity != identity)
+        ):
+            return False
+        entities = (self.job, self.paper, self.candidate)
+        for entity, snapshot in zip(entities if check_candidate else entities[:2], self.snapshots):
+            state = inspect(entity)
+            if (state.session is not db or not state.persistent or state.expired_attributes
+                    or state.modified or entity in db.deleted
+                    or snapshot != {key: state.dict[key] for key in snapshot if key in state.dict}):
+                return False
+        return (
+            self.candidate.import_job_id == self.job.id
+            and self.job.paper_id == self.paper.id
+            and (not is_mineru_region_candidate(self.candidate) or is_active_candidate(self.candidate))
+        )
+
+    def after_candidate_write(self, db: Session):
+        # 仅批准实现自身的同步写入之后调用；任务/试卷变化仍必须退回完整锁取。
+        if not self.matches(db, self.job.id, check_candidate=False):
+            return None
+        context = replace(self, snapshots=(*self.snapshots[:2], _entity_snapshot(self.candidate)))
+        db.info[_LOCKED_REVIEWS][self.candidate.id] = context
+        return context
+
+
+def _remember_locked_review(db: Session, job, paper, candidate, identity) -> _LockedReviewContext:
+    context = _LockedReviewContext(
+        db, db.get_transaction(), db.get_nested_transaction(), job, paper, candidate, identity,
+        tuple(_entity_snapshot(entity) for entity in (job, paper, candidate)),
+    )
+    contexts = db.info.setdefault(_LOCKED_REVIEWS, {})
+    # 提交/回滚后旧凭证绝不沿用，包括 expire_on_commit=False 的会话。
+    if contexts and next(iter(contexts.values())).transaction is not context.transaction:
+        contexts.clear()
+    contexts[candidate.id] = context
+    return context
 
 
 def is_active_candidate(candidate: object) -> bool:
@@ -453,14 +547,14 @@ def assert_job_reviewable(job: ImportJob, paper: Paper, latest_pending_id: uuid.
     raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, "Candidate belongs to a historical import result")
 
 
-def load_current_bundle(db: Session, job: ImportJob, candidate, *, expected_hash: str):
+def load_current_bundle(db: Session, job: ImportJob, candidate, *, expected_hash: str, context=None):
     """读取候选当前材料包并校验摘要，不一致时抛版本冲突。"""
     evidence = candidate.split_evidence or {}
     question_key = evidence.get("question_key")
     if "recognition_review" in (job.stage_inputs or {}):
         from app.services.imports.recognition_execution import current_material
         try:
-            material = current_material(db, job, question_key)
+            material = current_material(db, job, question_key, **({"context": context} if context is not None else {}))
             if material['bundle_hash'] != expected_hash:
                 raise ValueError('source changed')
             return material
@@ -485,7 +579,7 @@ def load_current_bundle(db: Session, job: ImportJob, candidate, *, expected_hash
             raise BusinessError(ErrorCode.VERSION_CONFLICT, "Question candidate source bundle conflict") from None
     bundle_api = _bundle_api()
     try:
-        bundle = bundle_api.load_confirmed_bundle(db, job, question_key, expected_hash=expected_hash)
+        bundle = bundle_api.load_confirmed_bundle(db, job, question_key, expected_hash=expected_hash, **({"context": context} if context is not None else {}))
     except BusinessError:
         raise
     except (KeyError, TypeError, ValueError, AttributeError) as exc:
@@ -572,19 +666,64 @@ def _accepted_question(db: Session, job, candidate) -> Question:
     return publish_approved_candidate(db, job, candidate)
 
 
-def finalize_reviewed_import(db: Session, job_id: uuid.UUID) -> dict:
+def _definite_review_pending(db: Session, job_id: uuid.UUID) -> int | None:
+    """仅在 pending 可精确计算时提前返回；系统凭证有效性仍由完整流程核验。"""
+    # no_autoflush 等直接调用保留 identity map 中尚未落库的候选行为。
+    if any(
+        isinstance(row, QuestionCandidate) and row.import_job_id == job_id
+        for collection in (db.new, db.dirty, db.deleted) for row in collection
+    ):
+        return None
+    regeneration = func.coalesce(
+        QuestionCandidate.split_evidence["regeneration"]["status"].astext.in_(("queued", "running")),
+        false(),
+    )
+    terminal = (CandidateStatus.approved, CandidateStatus.duplicate, CandidateStatus.rejected)
+    definite_pending = or_(
+        QuestionCandidate.status.notin_(terminal),
+        regeneration,
+        and_(QuestionCandidate.reviewed_by.is_(None), QuestionCandidate.status != CandidateStatus.approved),
+    )
+    # valid_system_decision 首先要求 approved；其余状态不可能凭系统结论免审。
+    uncertain = and_(
+        QuestionCandidate.status == CandidateStatus.approved,
+        QuestionCandidate.reviewed_by.is_(None),
+        ~regeneration,
+    )
+    result = db.execute(
+        select(func.count().filter(definite_pending), func.count().filter(uncertain))
+        .select_from(QuestionCandidate)
+        .where(
+            QuestionCandidate.import_job_id == job_id,
+            QuestionCandidate.status != CandidateStatus.superseded,
+            QuestionCandidate.source_order > 0,
+            QuestionCandidate.source_order < SUPERSEDED_SOURCE_ORDER_BASE,
+        )
+    ).one()
+    pending, unknown = result
+    return pending if pending and not unknown else None
+
+
+def finalize_reviewed_import(
+    db: Session, job_id: uuid.UUID, *, _locked: _LockedReviewContext | None = None,
+) -> dict:
     """全部活动候选通过后才替换试卷关联；不以部分通过冒充整卷登记。"""
 
     from app.services.questions.automatic_review import valid_system_decision
     from app.services.imports.ai_review_config import ai_review_enabled
     from app.services.imports.review_mode import recognition_requires_human
 
-    job = db.get(ImportJob, job_id, with_for_update=True, populate_existing=True)
+    locked = _locked if _locked is not None and _locked.matches(db, job_id) else None
+    job = locked.job if locked is not None else db.get(
+        ImportJob, job_id, with_for_update=True, populate_existing=True,
+    )
     if job is None or not is_mineru_region_job(job.stage_inputs):
         return {"status": "not_applicable"}
     if getattr(job, "cancel_requested", False) or job.status == ImportJobStatus.cancelled:
         raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, "Import job is no longer reviewable")
-    paper = db.get(Paper, job.paper_id, with_for_update=True, populate_existing=True)
+    paper = locked.paper if locked is not None else db.get(
+        Paper, job.paper_id, with_for_update=True, populate_existing=True,
+    )
     if paper is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Paper not found")
     review = dict(((job.stage_outputs or {}).get("question_review") or {}))
@@ -604,6 +743,18 @@ def finalize_reviewed_import(db: Session, job_id: uuid.UUID) -> dict:
         )
         if newer_job is not None:
             raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, "Import job was superseded by a newer result")
+    zjw = (job.stage_inputs or {}).get("pipeline_version") == PIPELINE_ZJW_QUESTION
+    # 只把真实登记过的历史结果交给增量补题；旧 publication_only 摘要不是登记凭证。
+    registered = bool(review.get("current_result_replaced")) or (
+        "current_result_replaced" not in review
+        and not review.get("publication_only")
+        and paper.current_result_job_id == job.id
+    )
+    # 已登记定稿卷可能走增量修复，必须先保留其原有整卷分支。
+    if not (not zjw and registered and review.get("status") == "finalized"):
+        pending = _definite_review_pending(db, job.id)
+        if pending is not None:
+            return {"status": "awaiting", "pending": pending}
     candidates = [
         row
         for row in db.scalars(
@@ -614,13 +765,6 @@ def finalize_reviewed_import(db: Session, job_id: uuid.UUID) -> dict:
         if is_active_candidate(row)
     ]
     repaired = any((row.split_evidence or {}).get("generation_id") for row in candidates)
-    zjw = (job.stage_inputs or {}).get("pipeline_version") == PIPELINE_ZJW_QUESTION
-    # 只把真实登记过的历史结果交给增量补题；旧 publication_only 摘要不是登记凭证。
-    registered = bool(review.get("current_result_replaced")) or (
-        "current_result_replaced" not in review
-        and not review.get("publication_only")
-        and paper.current_result_job_id == job.id
-    )
     if not zjw and repaired and registered and review.get("status") == "finalized":
         return finalize_repaired_import(db, job, paper, candidates, review)
     pending = sum(
@@ -978,20 +1122,25 @@ def build_source_comparison(candidate, job_id: uuid.UUID, bundle: dict) -> dict:
     }
 
 
-def read_source_material(db: Session, job: ImportJob, candidate, *, kind: str, part_id: str | None = None) -> tuple[bytes, str]:
+def read_source_material(db: Session, job: ImportJob, candidate, *, kind: str, part_id: str | None = None, context=None) -> tuple[bytes, str]:
     """读取候选来源材料（片段图片或原 PDF），校验归属与摘要。"""
+    # 只有显式材料 GET context 才复用请求证据；旧内部/写调用保持无缓存强校验。
     evidence = candidate.split_evidence or {}
-    bundle = load_current_bundle(db, job, candidate, expected_hash=evidence.get("bundle_hash"))
+    bundle = load_current_bundle(db, job, candidate, expected_hash=evidence.get("bundle_hash"), context=context)
     if "recognition_review" in (job.stage_inputs or {}):
+        from app.services.imports.question_source_bundle_io import prefetch_artifacts
+        refs = [part.get('asset', {}).get('artifact_id') for part in bundle['parts']]
+        refs.extend(figure.get('artifact_id') for figure in bundle.get('figure_assets', []))
+        prefetch_artifacts(db, refs, context=context)
         from app.services.imports.recognition_execution import read_asset
         from app.services.imports.recognition_eval import _question_pdf
         if kind == "pdf":
-            return _question_pdf([read_asset(db, job, part['asset']) for part in bundle['parts']]), "application/pdf"
+            return _question_pdf([read_asset(db, job, part['asset'], context=context) for part in bundle['parts']]), "application/pdf"
         rows = bundle.get('figure_assets', []) if kind == 'figure' else bundle['parts']
         for part in rows:
             if part.get('figure_id' if kind == 'figure' else 'part_id') == part_id:
                 ref = {'artifact_id': part['artifact_id'], 'sha256': part['sha256']} if kind == 'figure' else part['asset']
-                return read_asset(db, job, ref), 'image/png'
+                return read_asset(db, job, ref, context=context), 'image/png'
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Recognition source part not found")
     if bundle.get("source_type") == "zjw_question":
         if kind not in {"part", "figure"}:
@@ -1006,7 +1155,7 @@ def read_source_material(db: Session, job: ImportJob, candidate, *, kind: str, p
             raise BusinessError(ErrorCode.VERSION_CONFLICT, "Source evidence verification failed") from None
     if kind == "figure":
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Candidate source figure not found")
-    pdf, images = _read_materials(db, job, bundle)
+    pdf, images = _read_materials(db, job, bundle, context=context)
     if kind == "pdf":
         _verify_bytes(pdf, bundle.get("crop_pdf_sha256"))
         return pdf, "application/pdf"
@@ -1313,14 +1462,14 @@ def _bundle_api():
     return bundle_api
 
 
-def _read_materials(db: Session, job: ImportJob, bundle: dict):
+def _read_materials(db: Session, job: ImportJob, bundle: dict, *, context=None):
     if "recognition_review" in (job.stage_inputs or {}):
         from app.services.imports.recognition_execution import read_asset
         from app.services.imports.recognition_eval import _question_pdf
         images = [read_asset(db, job, part['asset']) for part in bundle['parts']]
         return _question_pdf(images), images
     try:
-        pdf, images = _bundle_api().read_bundle_materials(db, job, bundle)
+        pdf, images = _bundle_api().read_bundle_materials(db, job, bundle, **({"context": context} if context is not None else {}))
     except BusinessError:
         raise
     except Exception as exc:

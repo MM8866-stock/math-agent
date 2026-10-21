@@ -31,6 +31,7 @@ def read_job_bytes(
     mime_types: set[str] | None = None,
     magic: tuple[bytes, ...] = (),
     max_bytes: int = MAX_ASSET_BYTES,
+    context=None,
 ) -> tuple[object, bytes]:
     """产物必须属于本任务。跨任务、坏摘要和错误类型都当作不存在或冲突。"""
 
@@ -38,6 +39,7 @@ def read_job_bytes(
         db,
         job,
         artifact_id,
+        context=context,
         expected_types=expected_types,
         expected_file_types=expected_types,
         max_bytes=max_bytes,
@@ -71,12 +73,13 @@ def read_json_artifact(db, job, artifact_id, *, expected_types: set[str]) -> dic
     return payload
 
 
-def preview_bytes(db, job, artifact_id, *, revision: int | None, current_revision: int | None = None) -> bytes:
+def preview_bytes(db, job, artifact_id, *, revision: int | None, current_revision: int | None = None, context=None) -> bytes:
     """读取题目裁剪预览 PNG，并校验产物修订号。"""
     artifact, content = read_job_bytes(
         db,
         job,
         artifact_id,
+        context=context,
         expected_types={"question_crop_preview"},
         mime_types={PNG_MIME},
         magic=(_PNG_MAGIC,),
@@ -93,12 +96,14 @@ def crop_pdf_bytes(
     revision: int | None,
     expected_sha: str | None,
     current_revision: int | None = None,
+    context=None,
 ) -> bytes:
     """读取题目裁剪 PDF，校验摘要与修订号后返回字节。"""
     artifact, content = read_job_bytes(
         db,
         job,
         artifact_id,
+        context=context,
         expected_types={"question_crop_pdf"},
         expected_sha=expected_sha,
         mime_types={PDF_MIME},

@@ -30,7 +30,7 @@ from sqlalchemy.ext.asyncio import (
 )
 
 from app.config import settings
-from app.database import get_async_session
+from app.database import get_async_session, get_source_material_session
 from app.models import (
     ModelBinding,
     ModelBindingStatus,
@@ -332,6 +332,7 @@ async def client(db_session: AsyncSession) -> AsyncGenerator[AsyncClient, None]:
         return Identity(user_id=USER_ID, role=UserRole.admin)
 
     app.dependency_overrides[get_async_session] = _make_session_override(db_session)
+    app.dependency_overrides[get_source_material_session] = _make_session_override(db_session)
     app.dependency_overrides[get_current_identity] = override_get_current_identity
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
@@ -350,6 +351,7 @@ async def unauthenticated_client(
     from app.main import app
 
     app.dependency_overrides[get_async_session] = _make_session_override(db_session)
+    app.dependency_overrides[get_source_material_session] = _make_session_override(db_session)
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
         yield ac

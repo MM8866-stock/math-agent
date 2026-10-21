@@ -42,6 +42,7 @@ from __future__ import annotations
 import json
 import re
 import uuid
+from copy import deepcopy
 
 from app.models import ImportJobStatus, ProcessingArtifact
 from app.services.imports.reuse_versions import BLOCK_FIELDS_VERSION, block_fields_enabled
@@ -49,8 +50,13 @@ from app.services.imports.artifacts import get_or_create_artifact
 from app.services.imports.limits import MAX_PDF_PAGES, MAX_QUESTION_IMAGE_BYTES, MAX_QUESTIONS as MAX_QUESTIONS, MIB
 from app.services.imports.question_source_bundle_io import (
     JSON_MIME,
+    SourceMaterialReadContext,
+    prefetch_artifacts,
+    current_dependency_ids,
+    artifact_evidence,
     MAX_ASSET_BYTES,
     MAX_BUNDLE_BYTES,
+    MAX_PIXELS,
     PDF_MIME,
     PNG_MIME,
     assert_pdf_matches_pngs,
@@ -127,15 +133,15 @@ _DEFAULT_RENDER = {
 }
 
 
-def load_confirmed_bundle(db, job, question_key: str, *, expected_hash: str | None = None) -> dict:
+def load_confirmed_bundle(db, job, question_key: str, *, expected_hash: str | None = None, context: SourceMaterialReadContext | None = None) -> dict:
     """读取当前有效确认。任务已成功待二审时仍可读；取消、重开和旧确认拒绝。"""
 
-    bundle = _load_confirmed_document(db, job, question_key, expected_hash)
-    _read_material_bytes(db, job, bundle)
+    bundle = _load_confirmed_document(db, job, question_key, expected_hash, context=context)
+    _read_material_bytes(db, job, bundle, context=context)
     return bundle
 
 
-def read_bundle_materials(db, job, bundle: dict) -> tuple[bytes, list[bytes]]:
+def read_bundle_materials(db, job, bundle: dict, *, context: SourceMaterialReadContext | None = None) -> tuple[bytes, list[bytes]]:
     """返回已确认的逐题 PDF 和按 parts 顺序的 PNG。缺件或校验失败时不重裁。"""
 
     if not isinstance(bundle, dict):
@@ -147,8 +153,8 @@ def read_bundle_materials(db, job, bundle: dict) -> tuple[bytes, list[bytes]]:
     if entry is None or entry.get("bundle_hash") != bundle.get("bundle_hash"):
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "裁剪确认已过期")
     _require_hash(bundle)
-    _require_current_digests(db, job, bundle)
-    return _read_material_bytes(db, job, bundle)
+    _require_current_digests(db, job, bundle, context=context)
+    return _read_material_bytes(db, job, bundle, context=context)
 
 
 def bundle_input_fingerprint(bundle: dict, stage_inputs: dict) -> str:
@@ -542,12 +548,31 @@ def reopen_question_source_bundles(db, job) -> dict:
     return state
 
 
-def _load_confirmed_document(db, job, question_key: str, expected_hash: str | None) -> dict:
+def _load_confirmed_document(db, job, question_key: str, expected_hash: str | None, *, context: SourceMaterialReadContext | None = None) -> dict:
     if not isinstance(question_key, str):
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "题目确认材料不存在")
     _reject_unreadable(job)
     state = _active_bundles(_regions(job))
     entry = _entry(state, question_key)
+    prefetch_artifacts(db, [entry.get("artifact_id"), *current_dependency_ids(job)], context=context)
+    document_key = None
+    if context is not None:
+        try:
+            metadata = context.metadata.get(uuid.UUID(str(entry.get("artifact_id"))))
+        except (TypeError, ValueError, AttributeError):
+            metadata = None  # 交给下面的受控读取保持原错误语义。
+        document_key = (str(job.id), question_key, sha256_hex(canonical_json({
+            "confirmation": _confirmation_evidence(job, question_key),
+            "metadata": artifact_evidence(*metadata) if metadata is not None else None,
+        })))
+        if document_key in context.confirmed_documents:
+            saved_bundle, document_evidence = context.confirmed_documents[document_key]
+            bundle = deepcopy(saved_bundle)
+            if expected_hash is not None and bundle.get("bundle_hash") != expected_hash:
+                raise BusinessError(ErrorCode.VERSION_CONFLICT, "裁剪确认已过期")
+            _require_current_digests(db, job, bundle, context=context)
+            context.documents[(str(job.id), question_key)] = document_evidence
+            return bundle
     artifact, _file_rec, content = read_verified_artifact(
         db,
         job,
@@ -555,6 +580,7 @@ def _load_confirmed_document(db, job, question_key: str, expected_hash: str | No
         expected_types={BUNDLE_ARTIFACT_TYPE},
         expected_file_types={BUNDLE_ARTIFACT_TYPE},
         max_bytes=MAX_BUNDLE_BYTES,
+        context=context,
         expected_sha=entry.get("artifact_version") if isinstance(entry.get("artifact_version"), str) else None,
         mime_types={JSON_MIME},
     )
@@ -562,7 +588,7 @@ def _load_confirmed_document(db, job, question_key: str, expected_hash: str | No
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "确认材料已损坏")
     try:
         bundle = json.loads(content)
-    except json.JSONDecodeError as exc:
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "确认材料已损坏") from exc
     if not isinstance(bundle, dict):
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "确认材料已损坏")
@@ -575,11 +601,63 @@ def _load_confirmed_document(db, job, question_key: str, expected_hash: str | No
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "裁剪确认已过期")
     if bundle.get("confirmed_by") != entry.get("confirmed_by") or bundle.get("confirmed_at") != entry.get("confirmed_at"):
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "确认材料已损坏")
-    _require_current_digests(db, job, bundle)
+    _require_current_digests(db, job, bundle, context=context)
+    if context is not None:
+        document_evidence = {
+            "json_sha": sha256_hex(content), "metadata": artifact_evidence(artifact, _file_rec),
+        }
+        context.documents[(str(job.id), question_key)] = document_evidence
+        context.confirmed_documents[document_key] = (deepcopy(bundle), document_evidence)
+        context.discard_artifact_bytes(artifact.id)
     return bundle
 
 
-def _read_material_bytes(db, job, bundle: dict) -> tuple[bytes, list[bytes]]:
+def _confirmation_evidence(job, question_key: str) -> dict:
+    regions = _regions(job)
+    state = regions.get("bundles") or {}
+    return {
+        "revision": regions.get("revision"),
+        "confirmed_revision": regions.get("confirmed_revision"),
+        "pointer": {key: value for key, value in state.items() if key != "questions"},
+        "entry": (state.get("questions") or {}).get(question_key),
+    }
+
+
+def _material_evidence(job, bundle: dict, context: SourceMaterialReadContext, ids: list) -> dict:
+    from app.services.imports.layout_graphic_semantics import GRAPHIC_SEMANTICS_VERSION
+
+    assets = []
+    for item in ids:
+        try:
+            metadata = context.metadata.get(uuid.UUID(str(item)), (None, None))
+        except (TypeError, ValueError, AttributeError):
+            metadata = (None, None)  # 无效 ID 仍由受控读取产生原有业务错误。
+        assets.append(artifact_evidence(*metadata))
+    return {
+        "kind": "confirmed-material", "job_id": str(job.id),
+        "schema": {"bundle": SCHEMA_VERSION, "block_roles": BLOCK_FIELDS_VERSION,
+                   "graphic_semantics": GRAPHIC_SEMANTICS_VERSION},
+        "limits": {"pixels": MAX_PIXELS, "asset_bytes": MAX_ASSET_BYTES,
+                   "question_image_bytes": MAX_QUESTION_IMAGE_BYTES},
+        # 完整输入而不是 bundle_hash：产物 ID、PDF 容器、确认人和所有有序记录都参与。
+        "bundle": bundle,
+        "document": context.documents.get((str(job.id), bundle["question_key"])),
+        "confirmation": _confirmation_evidence(job, bundle["question_key"]),
+        "dependencies": context.digest_evidence.get(str(job.id)),
+        "caller_identity": context.identity_evidence,
+        "assets": assets,
+    }
+
+
+def _read_material_bytes(db, job, bundle: dict, *, context: SourceMaterialReadContext | None = None) -> tuple[bytes, list[bytes]]:
+    ids = [part["image_artifact_id"] for part in bundle["parts"]]
+    ids += [bundle["crop_pdf_artifact_id"], *[figure["artifact_id"] for figure in bundle["figure_assets"]]]
+    prefetch_artifacts(db, ids, context=context)
+    evidence = _material_evidence(job, bundle, context, ids) if context is not None else None
+    material_key = sha256_hex(canonical_json(evidence)) if evidence is not None else None
+    if context is not None and material_key in context.materials:
+        pdf, pngs = context.materials[material_key]
+        return pdf, list(pngs)
     pngs: list[bytes] = []
     total_image_bytes = 0
     for part in bundle["parts"]:
@@ -587,6 +665,7 @@ def _read_material_bytes(db, job, bundle: dict) -> tuple[bytes, list[bytes]]:
             db,
             job,
             part["image_artifact_id"],
+            context=context,
             expected_types={"question_crop_preview"},
             expected_file_types={"question_crop_preview"},
             max_bytes=MAX_ASSET_BYTES,
@@ -607,6 +686,7 @@ def _read_material_bytes(db, job, bundle: dict) -> tuple[bytes, list[bytes]]:
         db,
         job,
         bundle["crop_pdf_artifact_id"],
+        context=context,
         expected_types={"question_crop_pdf"},
         expected_file_types={"question_crop_pdf"},
         max_bytes=MAX_ASSET_BYTES,
@@ -614,12 +694,24 @@ def _read_material_bytes(db, job, bundle: dict) -> tuple[bytes, list[bytes]]:
         mime_types={PDF_MIME},
         magic=(_PDF_MAGIC,),
     )
-    assert_pdf_matches_pngs(pdf, pngs)
-    _verify_figures(db, job, bundle)
+    # 获取所有真实依赖后，才允许复用纯计算；结构/归属/sha 每请求执行。
+    figures = _verify_figures(db, job, bundle, context=context, check_pixels=False)
+    def verify():
+        assert_pdf_matches_pngs(pdf, pngs)
+        for content in figures:
+            ensure_image_pixel_budget(content)
+    if context is None:
+        verify()
+    else:
+        from app.services.imports.source_material_verification_cache import cached_verification
+        cached_verification(evidence, verify, enabled=context.cache_enabled)
+        # bytes 不可变，外部调用方拿到的 images 列表不能反写已验证事实。
+        context.materials[material_key] = (pdf, tuple(pngs))
     return pdf, pngs
 
 
-def _verify_figures(db, job, bundle: dict) -> None:
+def _verify_figures(db, job, bundle: dict, *, context: SourceMaterialReadContext | None = None, check_pixels: bool = True) -> list[bytes]:
+    contents = []
     parts = {part["part_id"]: part for part in bundle["parts"]}
     part_shas = {part["image_sha256"] for part in bundle["parts"]}
     for figure in bundle["figure_assets"]:
@@ -640,6 +732,7 @@ def _verify_figures(db, job, bundle: dict) -> None:
             db,
             job,
             figure["artifact_id"],
+            context=context,
             expected_types=expected_types,
             expected_file_types=expected_types,
             max_bytes=MAX_ASSET_BYTES,
@@ -650,7 +743,10 @@ def _verify_figures(db, job, bundle: dict) -> None:
         if figure["asset_kind"] == "mineru_image" and not _image_magic_ok(file_rec.mime_type, content):
             raise BusinessError(ErrorCode.VERSION_CONFLICT, "材料产物校验失败")
 
-        ensure_image_pixel_budget(content)
+        if check_pixels:
+            ensure_image_pixel_budget(content)
+        contents.append(content)
+    return contents
 
 def _require_hash(bundle: dict) -> str:
     try:
@@ -662,10 +758,10 @@ def _require_hash(bundle: dict) -> str:
     return digest
 
 
-def _require_current_digests(db, job, bundle: dict) -> None:
-    if bundle.get("source_sha256") != current_source_sha256(db, job):
+def _require_current_digests(db, job, bundle: dict, *, context: SourceMaterialReadContext | None = None) -> None:
+    if bundle.get("source_sha256") != current_source_sha256(db, job, context=context):
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "标准 PDF 与确认材料不一致")
-    if bundle.get("mineru_artifact_hash") != current_mineru_artifact_hash(db, job):
+    if bundle.get("mineru_artifact_hash") != current_mineru_artifact_hash(db, job, context=context):
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "解析产物与确认材料不一致")
 
 

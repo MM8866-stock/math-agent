@@ -994,9 +994,9 @@ def _bundle_module():
     return module
 
 
-def _load_confirmed_bundle(db, job, question_key: str, bundle_hash: str) -> dict:
+def _load_confirmed_bundle(db, job, question_key: str, bundle_hash: str, *, context=None) -> dict:
     try:
-        bundle = _bundle_module().load_confirmed_bundle(db, job, question_key, expected_hash=bundle_hash)
+        bundle = _bundle_module().load_confirmed_bundle(db, job, question_key, expected_hash=bundle_hash, **({"context": context} if context is not None else {}))
     except ImportStageError:
         raise
     except Exception as exc:

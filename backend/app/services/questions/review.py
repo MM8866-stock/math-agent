@@ -3,7 +3,7 @@
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, inspect, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import Identity
@@ -34,6 +34,8 @@ from app.services.questions.figure_roles import figures_with_source_roles
 from app.services.questions.publishing import PublishingError, options_for_question, publish_candidate
 from app.services.questions.automatic_review import valid_system_decision
 from app.services.questions.source_review import (
+    _LOCKED_REVIEWS,
+    _remember_locked_review,
     approval_blockers,
     assert_mineru_actor,
     assert_review_tokens,
@@ -73,9 +75,10 @@ async def candidate_or_404(
     return candidate
 
 
-async def authorize_review_candidate(db: AsyncSession, candidate, identity: Identity | None) -> None:
+async def authorize_review_candidate(db: AsyncSession, candidate, identity: Identity | None, *, job=None) -> None:
     """校验当前身份能否访问该候选题（未发布材料需要 MinerU 权限）。"""
-    job = await db.get(ImportJob, candidate.import_job_id, populate_existing=True)
+    if job is None:
+        job = await db.get(ImportJob, candidate.import_job_id, populate_existing=True)
     if job is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Import job not found")
     if not private_review_candidate(candidate, job):
@@ -85,6 +88,33 @@ async def authorize_review_candidate(db: AsyncSession, candidate, identity: Iden
     await db.run_sync(lambda sync: assert_mineru_actor(sync, job, identity))
     if getattr(job, "cancel_requested", False) or job.status == ImportJobStatus.cancelled:
         raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, "Import job is no longer reviewable")
+
+
+async def candidate_for_read(
+    db: AsyncSession,
+    candidate_id: uuid.UUID,
+    identity: Identity | None = None,
+) -> QuestionCandidate:
+    """与写入口相同权限/可见性，单次联查，不获取任何写锁。"""
+    result = await db.execute(
+        select(QuestionCandidate, ImportJob, Paper, reviewable_job_clause().label("visible"))
+        .outerjoin(ImportJob, ImportJob.id == QuestionCandidate.import_job_id)
+        .outerjoin(Paper, Paper.id == ImportJob.paper_id)
+        .where(QuestionCandidate.id == candidate_id)
+        .execution_options(populate_existing=True)
+    )
+    row = result.first()
+    if row is None:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Question candidate not found")
+    candidate, job, paper, visible = row
+    if job is None:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Import job not found")
+    await authorize_review_candidate(db, candidate, identity, job=job)
+    if paper is None:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Paper not found")
+    if is_mineru_region_candidate(candidate) and not is_active_candidate(candidate) or not visible:
+        raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, "Candidate belongs to a historical import result")
+    return candidate
 
 
 async def candidate_for_mutation(
@@ -102,7 +132,8 @@ async def candidate_for_mutation(
     )
     if job is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Import job not found")
-    await authorize_review_candidate(db, candidate, identity)
+    authorized_private = private_review_candidate(candidate, job)
+    await authorize_review_candidate(db, candidate, identity, job=job)
     paper = await db.scalar(
         select(Paper)
         .where(Paper.id == job.paper_id)
@@ -126,8 +157,37 @@ async def candidate_for_mutation(
             ErrorCode.DRAFT_NOT_PUBLISHABLE,
             "Candidate belongs to a historical import result",
         )
-    return await candidate_or_404(db, candidate_id, for_update=True)
+    candidate = await candidate_or_404(db, candidate_id, for_update=True)
+    if candidate.import_job_id != job.id or (
+        is_mineru_region_candidate(candidate) and not is_active_candidate(candidate)
+    ):
+        raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, "Candidate belongs to a historical import result")
+    if not authorized_private and private_review_candidate(candidate, job):
+        await authorize_review_candidate(db, candidate, identity, job=job)
+    _remember_locked_review(db.sync_session, job, paper, candidate, identity)
+    return candidate
 
+
+def _locked_candidate_context(db, candidate, identity):
+    sync = getattr(db, "sync_session", None)
+    if sync is None:
+        return None
+    state = inspect(candidate, raiseerr=False)
+    if state is None or not state.identity or state.expired_attributes:
+        return None
+    context = sync.info.get(_LOCKED_REVIEWS, {}).get(state.identity[0])
+    if (context is not None and context.candidate is candidate
+            and context.identity == identity and context.matches(sync, candidate.import_job_id)):
+        return context
+    return None
+
+
+async def _authorize_candidate_write(db, candidate, identity):
+    context = _locked_candidate_context(db, candidate, identity)
+    if context is None:
+        # 公开服务函数可独立调用；没有确实持锁的写入口凭证就完整重新授权。
+        await authorize_review_candidate(db, candidate, identity)
+    return context
 
 
 def assert_version(candidate: QuestionCandidate, version: int) -> None:
@@ -149,7 +209,7 @@ async def update_candidate(
     content_hash: str | None = None,
 ) -> tuple[QuestionCandidate, bool]:
     """更新候选题字段（含配图校验）并记录审核审计，返回是否影响向量内容。"""
-    await authorize_review_candidate(db, candidate, identity)
+    await _authorize_candidate_write(db, candidate, identity)
     changes: dict[str, dict[str, object]] = {}
     if "options_json" in values:
         from app.services.questions.option_figures import assert_option_identity
@@ -262,10 +322,12 @@ async def approve_candidate(
 
     返回 (正式题或 None, 是否需要生成向量)；None 表示整卷还有题未审完。
     """
-    await authorize_review_candidate(db, candidate, identity)
+    locked = await _authorize_candidate_write(db, candidate, identity)
     if candidate.status is CandidateStatus.rejected:
         raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, "Rejected candidates must be regenerated before approval")
-    job = await db.get(ImportJob, candidate.import_job_id, populate_existing=True)
+    job = locked.job if locked is not None else await db.get(
+        ImportJob, candidate.import_job_id, populate_existing=True,
+    )
     if job is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Import job not found")
     if is_mineru_region_candidate(candidate):
@@ -276,6 +338,7 @@ async def approve_candidate(
             identity=identity,
             bundle_hash=bundle_hash,
             content_hash=content_hash,
+            locked=locked,
         )
     existing = await linked_question(db, candidate.id, for_update=True)
     if existing is not None:
@@ -578,7 +641,7 @@ def _copy_candidate_content(candidate, question, *, figures):
     question.figures = figures
 
 
-async def _approve_mineru_candidate(db, *, candidate, job, identity, bundle_hash, content_hash):
+async def _approve_mineru_candidate(db, *, candidate, job, identity, bundle_hash, content_hash, locked=None):
     assert_review_tokens(candidate, bundle_hash, content_hash)
     blockers = approval_blockers(candidate)
     if blockers:
@@ -586,11 +649,12 @@ async def _approve_mineru_candidate(db, *, candidate, job, identity, bundle_hash
             ErrorCode.VALIDATION_ERROR,
             "Candidate content is not ready for approval: " + ", ".join(blockers),
         )
-    await db.run_sync(
-        lambda sync: load_current_bundle(
-            sync, sync.get(ImportJob, job.id, populate_existing=True), candidate, expected_hash=bundle_hash
-        )
-    )
+    def _load_bundle(sync):
+        current = locked if locked is not None and locked.matches(sync, job.id, identity=identity) else None
+        fresh = current.job if current is not None else sync.get(ImportJob, job.id, populate_existing=True)
+        return load_current_bundle(sync, fresh, candidate, expected_hash=bundle_hash)
+
+    await db.run_sync(_load_bundle)
     evidence = candidate.split_evidence or {}
     approval = evidence.get("system_approval") if valid_system_decision(candidate, job) else evidence.get("human_approval") or {}
     if (
@@ -604,7 +668,7 @@ async def _approve_mineru_candidate(db, *, candidate, job, identity, bundle_hash
             question = await db.get(Question, uuid.UUID(str(published_id)))
             if question is not None and comparable_content_hash(question) != comparable_content_hash(candidate):
                 raise BusinessError(ErrorCode.VERSION_CONFLICT, "Published question content hash conflict")
-        await db.run_sync(lambda sync: finalize_reviewed_import(sync, job.id))
+        await db.run_sync(lambda sync: finalize_reviewed_import(sync, job.id, _locked=locked))
         return await linked_question(db, candidate.id), False
     granted = human_approval_payload(
         candidate,
@@ -615,7 +679,10 @@ async def _approve_mineru_candidate(db, *, candidate, job, identity, bundle_hash
     )
 
     def _approve(sync):
-        fresh = locked_review_job(sync, job.id)
+        current = locked if locked is not None and locked.matches(sync, job.id, identity=identity) else None
+        fresh = current.job if current is not None else locked_review_job(sync, job.id)
+        if getattr(fresh, "cancel_requested", False) or fresh.status == ImportJobStatus.cancelled:
+            raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, "Import job is no longer reviewable")
         remember_human_decision(candidate, granted)
         now = datetime.now(timezone.utc)
         candidate.status = CandidateStatus.approved
@@ -623,7 +690,8 @@ async def _approve_mineru_candidate(db, *, candidate, job, identity, bundle_hash
         candidate.reviewed_at = now
         sync.flush()
         # 整卷全部活动题通过后，由终审一次性建题并登记试卷关系。
-        finalize_reviewed_import(sync, fresh.id)
+        finalization_lock = current.after_candidate_write(sync) if current is not None else None
+        finalize_reviewed_import(sync, fresh.id, _locked=finalization_lock)
 
     await db.run_sync(_approve)
     question = await linked_question(db, candidate.id)

@@ -11,7 +11,12 @@ import math
 import os
 import re
 import uuid
+from copy import deepcopy
 from pathlib import PurePosixPath
+from dataclasses import dataclass, field
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 import pymupdf
 
@@ -160,6 +165,91 @@ def persist_bytes(
     return artifact
 
 
+@dataclass
+class ArtifactReadMemo:
+    """局部批读 memo；阶段 1 可独立使用，不依赖跨请求证明缓存。"""
+
+    cache_enabled: bool = False
+    metadata: dict = field(default_factory=dict)
+    artifact_bytes: dict = field(default_factory=dict)
+    artifact_provenance: dict = field(default_factory=dict)
+    digests: dict = field(default_factory=dict)
+    documents: dict = field(default_factory=dict)
+    confirmed_documents: dict = field(default_factory=dict)
+    materials: dict = field(default_factory=dict)
+    digest_evidence: dict = field(default_factory=dict)
+    identity_evidence: dict = field(default_factory=dict)
+
+    def clear(self) -> None:
+        for value in (self.metadata, self.artifact_bytes, self.artifact_provenance,
+                      self.digests, self.documents, self.confirmed_documents,
+                      self.materials, self.digest_evidence, self.identity_evidence):
+            value.clear()
+
+    def discard_artifact_bytes(self, artifact_id) -> None:
+        self.artifact_bytes.pop(artifact_id, None)
+        self.artifact_provenance.pop(artifact_id, None)
+
+
+@dataclass
+class SourceMaterialReadContext(ArtifactReadMemo):
+    """只读 GET 的请求局部证据，响应冻结后释放；可整体关闭跨请求缓存。"""
+
+    cache_enabled: bool = True
+
+
+def prefetch_artifacts(db, artifact_ids, *, context: ArtifactReadMemo | None) -> None:
+    """限 ID 批量 JOIN，不扫描产物表；缺失也 memo，逐资源约束仍在读取时核对。"""
+    if context is None:
+        return
+    ids = set()
+    for raw in artifact_ids:
+        try:
+            parsed = uuid.UUID(str(raw))
+        except (TypeError, ValueError, AttributeError):
+            continue
+        if parsed not in context.metadata:
+            ids.add(parsed)
+    if not ids:
+        return
+    if isinstance(db, Session):
+        ordered = sorted(ids, key=str)
+        for start in range(0, len(ordered), 500):
+            batch = ordered[start:start + 500]
+            rows = db.execute(select(ProcessingArtifact, File).outerjoin(
+                File, File.id == ProcessingArtifact.file_id,
+            ).where(ProcessingArtifact.id.in_(batch))).all()
+            for artifact_id in batch:
+                context.metadata[artifact_id] = (None, None)
+            for artifact, file_rec in rows:
+                context.metadata[artifact.id] = (artifact, file_rec)
+    else:
+        # 非 ORM 的旧调用/局部 fake 不改变其读取协议。
+        for artifact_id in ids:
+            artifact = db.get(ProcessingArtifact, artifact_id)
+            file_rec = db.get(File, artifact.file_id) if artifact is not None else None
+            context.metadata[artifact_id] = (artifact, file_rec)
+
+
+def current_dependency_ids(job) -> list:
+    outputs = job.stage_outputs or {}
+    preparing = outputs.get("preparing_pdf") or {}
+    mineru = outputs.get("mineru") or {}
+    regions = outputs.get("regions") or {}
+    return [preparing.get("artifact_id"), mineru.get("content_list"), regions.get("source_artifact_id")]
+
+
+def artifact_evidence(artifact, file_rec) -> dict:
+    """仅标量，用于证明键；不跨请求保存此字典。"""
+    return {
+        "artifact": {key: str(getattr(artifact, key, None)) for key in
+                     ("id", "import_job_id", "stage", "artifact_type", "artifact_version", "file_id", "checksum")},
+        "file": {key: str(getattr(file_rec, key, None)) for key in
+                 ("id", "storage_key", "original_filename", "file_type", "mime_type", "size_bytes", "sha256")},
+        "artifact_metadata": deepcopy(getattr(artifact, "artifact_metadata", None)),
+    }
+
+
 def read_verified_artifact(
     db,
     job,
@@ -171,6 +261,7 @@ def read_verified_artifact(
     expected_sha: str | None = None,
     mime_types: set[str] | None = None,
     magic: tuple[bytes, ...] = (),
+    context: ArtifactReadMemo | None = None,
 ) -> tuple[ProcessingArtifact, File, bytes]:
     """UUID 只用来定位。任务、类型、摘要和真实字节都必须同时成立。"""
 
@@ -178,11 +269,17 @@ def read_verified_artifact(
         parsed_id = uuid.UUID(str(artifact_id))
     except (TypeError, ValueError, AttributeError) as exc:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "材料产物不存在") from exc
-    artifact = db.get(ProcessingArtifact, parsed_id)
-    file_rec = db.get(File, artifact.file_id) if artifact is not None else None
+    if context is not None:
+        prefetch_artifacts(db, [parsed_id], context=context)
+        artifact, file_rec = context.metadata[parsed_id]
+    else:
+        artifact = db.get(ProcessingArtifact, parsed_id)
+        file_rec = db.get(File, artifact.file_id) if artifact is not None else None
     if (
         artifact is None
         or file_rec is None
+        or artifact.id != parsed_id
+        or artifact.file_id != file_rec.id
         or artifact.import_job_id != job.id
         or artifact.artifact_type not in expected_types
         or file_rec.file_type not in expected_file_types
@@ -199,26 +296,51 @@ def read_verified_artifact(
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "材料产物校验失败")
     if expected_sha is not None and expected_sha != file_rec.sha256:
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "材料产物校验失败")
-    try:
-        file_fd = _open_file_record(file_rec)
+    # ID 只定位局部 bytes；安全元数据或真实摘要变化必须重新走受控路径。
+    # 类型、MIME、大小、expected_sha 和 magic 每次核对，宽松读取不能扩大后续信任。
+    provenance = sha256_hex(canonical_json(artifact_evidence(artifact, file_rec))) if context is not None else None
+    content = None
+    if context is not None and context.artifact_provenance.get(parsed_id) == provenance:
+        content = context.artifact_bytes.get(parsed_id)
+    if content is None:
         try:
-            content = read_fd_bytes(file_fd, max_bytes=max_bytes)
-        finally:
-            os.close(file_fd)
-    except (ImportStageError, FileDescriptorValidationError, OSError) as exc:
-        raise BusinessError(ErrorCode.VERSION_CONFLICT, "材料产物无法读取") from exc
-    if len(content) != file_rec.size_bytes or sha256_hex(content) != file_rec.sha256:
+            file_fd = _open_file_record(file_rec)
+            try:
+                content = read_fd_bytes(file_fd, max_bytes=max_bytes)
+            finally:
+                os.close(file_fd)
+        except (ImportStageError, FileDescriptorValidationError, OSError) as exc:
+            raise BusinessError(ErrorCode.VERSION_CONFLICT, "材料产物无法读取") from exc
+    if (
+        not isinstance(content, bytes)
+        or len(content) != file_rec.size_bytes
+        or len(content) > max_bytes
+        or sha256_hex(content) != file_rec.sha256
+        or magic and not any(content.startswith(prefix) for prefix in magic)
+    ):
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "材料产物校验失败")
-    if magic and not any(content.startswith(prefix) for prefix in magic):
-        raise BusinessError(ErrorCode.VERSION_CONFLICT, "材料产物校验失败")
+    if context is not None:
+        context.artifact_bytes[parsed_id] = content
+        context.artifact_provenance[parsed_id] = provenance
     return artifact, file_rec, content
 
 
-def current_source_sha256(db, job) -> str:
+def current_source_sha256(db, job, *, context: SourceMaterialReadContext | None = None) -> str:
     """读取并核验任务当前的标准 PDF 产物，返回其 SHA-256；无法核验时抛错。"""
     outputs = (job.stage_outputs or {}).get("preparing_pdf")
     if not isinstance(outputs, dict) or "artifact_id" not in outputs:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "当前标准 PDF 无法核验")
+    snapshot = {"pointer": outputs}
+    if context is not None:
+        prefetch_artifacts(db, [outputs["artifact_id"]], context=context)
+        artifact_id = _uuid_text(outputs["artifact_id"])
+        metadata = context.metadata.get(uuid.UUID(artifact_id)) if artifact_id is not None else None
+        snapshot["metadata"] = artifact_evidence(*metadata) if metadata is not None else None
+    memo_key = (str(job.id), "source", sha256_hex(canonical_json(snapshot)))
+    if context is not None and memo_key in context.digests:
+        digest, evidence = context.digests[memo_key]
+        context.digest_evidence.setdefault(str(job.id), {})["source"] = evidence
+        return digest
     _artifact, file_rec, _content = read_verified_artifact(
         db,
         job,
@@ -228,14 +350,23 @@ def current_source_sha256(db, job) -> str:
         max_bytes=source_byte_limit(),
         mime_types={PDF_MIME},
         magic=(_PDF_MAGIC,),
+        context=context,
     )
     recorded = outputs.get("checksum")
     if isinstance(recorded, str) and recorded != file_rec.sha256:
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "当前标准 PDF 无法核验")
+    if context is not None:
+        evidence = {
+            "sha256": sha256_hex(_content), "pointer": deepcopy(outputs),
+            "metadata": artifact_evidence(_artifact, file_rec),
+        }
+        context.digests[memo_key] = (file_rec.sha256, evidence)
+        context.digest_evidence.setdefault(str(job.id), {})["source"] = evidence
+        context.discard_artifact_bytes(_artifact.id)
     return file_rec.sha256
 
 
-def current_mineru_artifact_hash(db, job) -> str:
+def current_mineru_artifact_hash(db, job, *, context: SourceMaterialReadContext | None = None) -> str:
     """当前解析摘要覆盖 content_list 与选中 layout.json 的内容，不含产物 ID。
 
     layout 只认 ``regions.source_artifact_id``，且该 ID 必须出现在当前
@@ -254,6 +385,19 @@ def current_mineru_artifact_hash(db, job) -> str:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "当前解析产物无法核验")
     if regions.get("coordinate_space") != _COORDINATE_SPACE:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "当前解析产物无法核验")
+    snapshot = {"outputs": outputs, "regions": {
+        key: regions.get(key) for key in ("source_artifact_id", "coordinate_space", "artifact_hash", "artifact_sha256")
+    }}
+    if context is not None:
+        prefetch_artifacts(db, [content_id, source_id], context=context)
+        snapshot["metadata"] = [
+            artifact_evidence(*context.metadata[uuid.UUID(item)]) for item in (content_id, source_id)
+        ]
+    memo_key = (str(job.id), "mineru", sha256_hex(canonical_json(snapshot)))
+    if context is not None and memo_key in context.digests:
+        digest, evidence = context.digests[memo_key]
+        context.digest_evidence.setdefault(str(job.id), {})["mineru"] = evidence
+        return digest
     _content_artifact, _content_file, content_bytes = read_verified_artifact(
         db,
         job,
@@ -262,6 +406,7 @@ def current_mineru_artifact_hash(db, job) -> str:
         expected_file_types={"mineru_content_list"},
         max_bytes=source_byte_limit(),
         mime_types={JSON_MIME},
+        context=context,
     )
     layout_artifact, layout_file, layout_bytes = read_verified_artifact(
         db,
@@ -271,19 +416,38 @@ def current_mineru_artifact_hash(db, job) -> str:
         expected_file_types={"mineru_raw_json"},
         max_bytes=source_byte_limit(),
         mime_types={JSON_MIME},
+        context=context,
     )
     _require_layout_name(layout_artifact, layout_file)
-    canonical = _layout_canonical(layout_bytes)
+    from app.services.imports.source_material_verification_cache import cached_verification
+    canonical = cached_verification({
+        "kind": "layout-canonical", "raw_sha": sha256_hex(layout_bytes),
+        "schema": {"layout_version": _LAYOUT_VERSION, "coordinate_space": _COORDINATE_SPACE,
+                   "backends": sorted(_LAYOUT_BACKENDS), "filename": _LAYOUT_FILENAME},
+        "metadata": artifact_evidence(layout_artifact, layout_file),
+    }, lambda: _layout_canonical(layout_bytes), enabled=context is not None and context.cache_enabled)
     if regions.get("artifact_hash") != canonical:
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "当前解析产物无法核验")
     recorded_sha = regions.get("artifact_sha256")
     if recorded_sha is not None and recorded_sha != sha256_hex(layout_bytes):
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "当前解析产物无法核验")
-    return sha256_hex(canonical_json({
+    evidence = {
         "content_list_sha256": sha256_hex(content_bytes),
         "layout_canonical_sha256": canonical,
         "layout_sha256": sha256_hex(layout_bytes),
-    }))
+    }
+    digest = sha256_hex(canonical_json(evidence))
+    if context is not None:
+        dependency_evidence = {
+            **evidence, "pointer": deepcopy(outputs), "regions": deepcopy(snapshot["regions"]),
+            "content": artifact_evidence(_content_artifact, _content_file),
+            "layout": artifact_evidence(layout_artifact, layout_file),
+        }
+        context.digests[memo_key] = (digest, dependency_evidence)
+        context.digest_evidence.setdefault(str(job.id), {})["mineru"] = dependency_evidence
+        context.discard_artifact_bytes(_content_artifact.id)
+        context.discard_artifact_bytes(layout_artifact.id)
+    return digest
 
 
 def crop_exact_png(pdf_bytes: bytes, page_no: int, rect: list[float], dpi: int) -> bytes:

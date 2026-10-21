@@ -79,6 +79,12 @@ jobs:
             tests/test_chat_usage_recording.py \
             tests/test_discovery_tasks.py \
             tests/test_question_source_bundle.py \
+            tests/test_source_material_verification_cache.py \
+            tests/test_source_material_integrity.py \
+            tests/test_source_material_figure_scope.py \
+            tests/test_source_material_read_path.py \
+            tests/test_source_material_route_guards.py \
+            tests/test_source_material_read_concurrency.py \
             tests/test_security.py \
             tests/test_recognition_eval.py \
             tests/test_import_zjw_api.py \

@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import Identity, get_current_identity, require_admin
-from app.database import get_async_session
+from app.database import (get_async_session, get_source_material_session, finish_source_material_read, source_material_context)
 from app.models import ImportBatch, ImportJob
 from app.services.imports.batch_execution import start_batch_execution, resume_batch_execution, cancel_batch_execution, retry_batch_item
 from app.tasks.batch_tasks import try_advance_batch
@@ -516,7 +516,7 @@ async def get_import_page_preview(
     page_no: int,
     source_sha256: str | None = Query(default=None, min_length=64, max_length=64),
     identity: Identity = Depends(get_current_identity),
-    db: AsyncSession = Depends(get_async_session),
+    db: AsyncSession = Depends(get_source_material_session),
 ):
     """返回指定页的原图 PNG，可用源文件摘要做一致性校验。"""
     from app.services.imports.region_review import page_preview
@@ -524,7 +524,10 @@ async def get_import_page_preview(
     content = await db.run_sync(
         lambda sync: page_preview(sync, job_id, page_no, identity, source_sha256=source_sha256)
     )
-    return Response(content=content, media_type="image/png")
+    response = Response(content=bytes(content), media_type="image/png")
+    del content
+    await finish_source_material_read(db, job_id=job_id, identity=identity)
+    return response
 
 
 @router.get("/{job_id}/regions/{question_key}/preview")
@@ -535,7 +538,7 @@ async def get_question_crop_preview(
     revision: int | None = Query(default=None, ge=1),
     bundle_hash: str | None = Query(default=None, min_length=64, max_length=64),
     identity: Identity = Depends(get_current_identity),
-    db: AsyncSession = Depends(get_async_session),
+    db: AsyncSession = Depends(get_source_material_session),
 ):
     """返回某题某个裁剪分块的预览 PNG，可用修订号与包哈希校验。"""
     from app.services.imports.region_review import question_preview
@@ -545,7 +548,10 @@ async def get_question_crop_preview(
             sync, job_id, question_key, part, identity, revision=revision, bundle_hash=bundle_hash,
         )
     )
-    return Response(content=content, media_type="image/png")
+    response = Response(content=bytes(content), media_type="image/png")
+    del content
+    await finish_source_material_read(db, job_id=job_id, identity=identity)
+    return response
 
 
 @router.put("/{job_id}/regions")
@@ -614,15 +620,18 @@ async def get_bundle_pdf(
     bundle_hash: str = Query(min_length=64, max_length=64),
     revision: int | None = Query(default=None, ge=1),
     identity: Identity = Depends(get_current_identity),
-    db: AsyncSession = Depends(get_async_session),
+    db: AsyncSession = Depends(get_source_material_session),
 ):
     """返回该题来源包的 PDF，需带包哈希与可选修订号。"""
     from app.services.imports.region_review import bundle_pdf
 
     content = await db.run_sync(
-        lambda sync: bundle_pdf(sync, job_id, question_key, identity, bundle_hash=bundle_hash, revision=revision)
+        lambda sync: bundle_pdf(sync, job_id, question_key, identity, bundle_hash=bundle_hash, revision=revision, context=source_material_context(db))
     )
-    return Response(content=content, media_type="application/pdf")
+    response = Response(content=bytes(content), media_type="application/pdf")
+    del content
+    await finish_source_material_read(db, job_id=job_id, identity=identity)
+    return response
 
 
 @router.get("/{job_id}/bundles/{question_key}/images/{part_id}")
@@ -633,17 +642,20 @@ async def get_bundle_image(
     bundle_hash: str = Query(min_length=64, max_length=64),
     revision: int | None = Query(default=None, ge=1),
     identity: Identity = Depends(get_current_identity),
-    db: AsyncSession = Depends(get_async_session),
+    db: AsyncSession = Depends(get_source_material_session),
 ):
     """返回来源包中某个图片分块的 PNG。"""
     from app.services.imports.region_review import bundle_image
 
     content = await db.run_sync(
         lambda sync: bundle_image(
-            sync, job_id, question_key, part_id, identity, bundle_hash=bundle_hash, revision=revision,
+            sync, job_id, question_key, part_id, identity, bundle_hash=bundle_hash, revision=revision, context=source_material_context(db),
         )
     )
-    return Response(content=content, media_type="image/png")
+    response = Response(content=bytes(content), media_type="image/png")
+    del content
+    await finish_source_material_read(db, job_id=job_id, identity=identity)
+    return response
 
 
 @router.get("/{job_id}/bundles/{question_key}/figures/{figure_id}")
@@ -654,7 +666,7 @@ async def get_bundle_figure(
     bundle_hash: str = Query(min_length=64, max_length=64),
     revision: int | None = Query(default=None, ge=1),
     identity: Identity = Depends(get_current_identity),
-    db: AsyncSession = Depends(get_async_session),
+    db: AsyncSession = Depends(get_source_material_session),
 ):
     """返回来源包中某张配图，媒体类型按内容魔数判断。"""
     return await _figure_response(db, job_id, question_key, figure_id, identity, bundle_hash, revision)
@@ -668,7 +680,7 @@ async def get_confirmed_bundle_figure(
     bundle_hash: str | None = Query(default=None, min_length=64, max_length=64),
     revision: int | None = Query(default=None, ge=1),
     identity: Identity = Depends(get_current_identity),
-    db: AsyncSession = Depends(get_async_session),
+    db: AsyncSession = Depends(get_source_material_session),
 ):
     """C1 写入的配图路径没有摘要。省略摘要时只读当前确认，带上则再核对摘要。"""
 
@@ -680,7 +692,7 @@ async def _figure_response(db, job_id, question_key, figure_id, identity, bundle
 
     content = await db.run_sync(
         lambda sync: bundle_figure(
-            sync, job_id, question_key, figure_id, identity, bundle_hash=bundle_hash, revision=revision,
+            sync, job_id, question_key, figure_id, identity, bundle_hash=bundle_hash, revision=revision, context=source_material_context(db),
         )
     )
     if content.startswith(b"\x89PNG\r\n\x1a\n"):
@@ -693,7 +705,10 @@ async def _figure_response(db, job_id, question_key, figure_id, identity, bundle
         media = "image/webp"
     else:
         media = "application/octet-stream"
-    return Response(content=content, media_type=media)
+    response = Response(content=bytes(content), media_type=media)
+    del content
+    await finish_source_material_read(db, job_id=job_id, identity=identity)
+    return response
 
 
 class RecognitionEvaluationVerdict(BaseModel):

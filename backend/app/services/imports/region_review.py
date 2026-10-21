@@ -242,42 +242,50 @@ def reopen_regions(db: Session, job_id: uuid.UUID, expected_revision: int, ident
     return reopen_v2(db, job, expected_revision, identity)
 
 
-def bundle_pdf(db: Session, job_id: uuid.UUID, question_key: str, identity, *, bundle_hash: str, revision: int | None = None) -> bytes:
+def bundle_pdf(db: Session, job_id: uuid.UUID, question_key: str, identity, *, bundle_hash: str, revision: int | None = None, context=None) -> bytes:
     """下载指定题目的裁剪 PDF 材料。"""
     job = _job_for_actor(db, job_id, identity)
     from app.services.imports.region_review_v2 import bundle_pdf as pdf_v2
 
-    return pdf_v2(db, job, question_key, bundle_hash=bundle_hash, revision=revision)
+    return pdf_v2(db, job, question_key, bundle_hash=bundle_hash, revision=revision, context=context)
 
 
 def bundle_image(
-    db: Session, job_id: uuid.UUID, question_key: str, part_id: str, identity, *, bundle_hash: str, revision: int | None = None,
+    db: Session, job_id: uuid.UUID, question_key: str, part_id: str, identity, *, bundle_hash: str, revision: int | None = None, context=None,
 ) -> bytes:
     """下载指定题目某个片段的裁剪图片材料。"""
     job = _job_for_actor(db, job_id, identity)
     from app.services.imports.region_review_v2 import bundle_image as image_v2
 
-    return image_v2(db, job, question_key, part_id, bundle_hash=bundle_hash, revision=revision)
+    return image_v2(db, job, question_key, part_id, bundle_hash=bundle_hash, revision=revision, context=context)
 
 
 def bundle_figure(
-    db: Session, job_id: uuid.UUID, question_key: str, figure_id: str, identity, *, bundle_hash: str | None = None, revision: int | None = None,
+    db: Session, job_id: uuid.UUID, question_key: str, figure_id: str, identity, *, bundle_hash: str | None = None, revision: int | None = None, context=None,
 ) -> bytes:
     """下载指定题目的配图材料，MinerU 区域任务转新版实现。"""
     job = _job_for_actor(db, job_id, identity)
     from app.services.imports.region_review_v2 import bundle_figure as figure_v2
 
-    return figure_v2(db, job, question_key, figure_id, bundle_hash=bundle_hash, revision=revision)
+    return figure_v2(db, job, question_key, figure_id, bundle_hash=bundle_hash, revision=revision, context=context)
+
+
+_BATCH_NOT_LOADED = object()
+
+
+def _assert_job_actor(db, job, identity, *, batch=_BATCH_NOT_LOADED) -> None:
+    if identity.role.value != "admin":
+        if batch is _BATCH_NOT_LOADED:
+            batch = db.get(ImportBatch, job.batch_id)
+        if job.job_type is not ImportJobType.initial_import or batch is None or batch.created_by != identity.user_id:
+            raise BusinessError(ErrorCode.PERMISSION_DENIED, "无权访问该导入任务的裁剪")
 
 
 def _job_for_actor(db: Session, job_id: uuid.UUID, identity, *, lock: bool = False) -> ImportJob:
     job = db.get(ImportJob, job_id, with_for_update=lock)
     if job is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Import job not found")
-    if identity.role.value != "admin":
-        batch = db.get(ImportBatch, job.batch_id)
-        if job.job_type is not ImportJobType.initial_import or batch is None or batch.created_by != identity.user_id:
-            raise BusinessError(ErrorCode.PERMISSION_DENIED, "无权访问该导入任务的裁剪")
+    _assert_job_actor(db, job, identity)
     if (job.stage_outputs or {}).get("regions") is None and lock:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "任务还没有裁剪清单")
     return job

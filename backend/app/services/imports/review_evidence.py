@@ -41,6 +41,9 @@ async def _read_verified(db, artifact, *, maximum):
         )
         if snapshot.size_bytes > maximum:
             raise ValueError
+        if "source_material_rows" in db.info:
+            # 材料 GET 仍在原只读快照里取证，统一由返回前 fence 结束事务。
+            return _read_artifact(snapshot)
         await db.rollback()
         return await asyncio.to_thread(_read_artifact, snapshot)
     except (ImportStageError, ValueError, OSError):

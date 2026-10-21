@@ -111,14 +111,27 @@ def persist(db, job, key, name, content: bytes, suffix: str) -> dict:
     return ref
 
 
-def read_asset(db, job, ref):
+def read_asset(db, job, ref, *, context=None):
     from app.services.imports.stages.extract import _artifact_bytes
     from app.utils.errors import BusinessError, ErrorCode
     try:
-        artifact = db.get(ProcessingArtifact, uuid.UUID(ref['artifact_id']))
-        if artifact is None or artifact.import_job_id != job.id:
-            raise ValueError('source artifact owner mismatch')
-        content = _artifact_bytes(db, artifact.id)
+        artifact_id = uuid.UUID(ref['artifact_id'])
+        if context is not None:
+            from app.services.imports.question_source_bundle_io import prefetch_artifacts, read_verified_artifact
+            prefetch_artifacts(db, [artifact_id], context=context)
+            artifact, file_rec = context.metadata[artifact_id]
+            if artifact is None or artifact.import_job_id != job.id or file_rec is None:
+                raise ValueError('source artifact owner mismatch')
+            _artifact, _file, content = read_verified_artifact(
+                db, job, artifact_id, expected_types={artifact.artifact_type},
+                expected_file_types={file_rec.file_type}, max_bytes=MAX_BYTES,
+                expected_sha=ref['sha256'], context=context,
+            )
+        else:
+            artifact = db.get(ProcessingArtifact, artifact_id)
+            if artifact is None or artifact.import_job_id != job.id:
+                raise ValueError('source artifact owner mismatch')
+            content = _artifact_bytes(db, artifact.id)
         if len(content) > MAX_BYTES or hashlib.sha256(content).hexdigest() != ref['sha256']:
             raise ValueError('source artifact digest mismatch')
         return content
@@ -204,7 +217,7 @@ def lock_job(db, job_id, token):
     return job
 
 
-def current_material(db, job, key):
+def current_material(db, job, key, *, context=None):
     entry = ((job.stage_outputs or {}).get(NAMESPACE) or {}).get('questions', {}).get(key) or {}
     material = entry.get('material')
     if not isinstance(material, dict) or canonical_hash({k: v for k, v in material.items() if k != 'bundle_hash'}) != material.get('bundle_hash'):
@@ -219,7 +232,16 @@ def current_material(db, job, key):
             raise ValueError('recognition source revision changed')
         if material['origin'] == 'mineru':
             from app.services.imports.stages.extract import _load_confirmed_bundle
-            _load_confirmed_bundle(db, job, key, material['origin_hash'])
+            if context is not None:
+                # recognition 冻结身份参与纯证明键；不缓存材料正文或用户身份。
+                context.identity_evidence['recognition'] = {
+                    'material_sha': canonical_hash(material),
+                    'origin': material['origin'], 'origin_hash': material['origin_hash'],
+                    'model_snapshot_hash': entry.get('model_snapshot_hash'),
+                    'source_edition': material.get('source_edition'),
+                    'source_url': material.get('source_url'),
+                }
+            _load_confirmed_bundle(db, job, key, material['origin_hash'], **({'context': context} if context is not None else {}))
         elif (regions.get('crops') or {}).get(key) != material['origin_crop']:
             raise ValueError('recognition source crop changed')
     return material

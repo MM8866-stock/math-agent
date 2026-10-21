@@ -4,12 +4,13 @@ import uuid
 
 from typing import Literal
 from fastapi import APIRouter, Depends, Query, status
-from fastapi.responses import Response
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import JSONResponse, Response
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import Identity, UserRole, get_current_identity
-from app.database import get_async_session
+from app.database import (get_async_session, get_source_material_session, finish_source_material_read, source_material_context)
 from app.models import (
     CandidateStatus,
     ImportBatch,
@@ -47,6 +48,7 @@ from app.services.questions.review import (
     approve_candidate,
     assert_version,
     candidate_for_mutation,
+    candidate_for_read,
     candidate_or_404,
     authorize_review_candidate,
     link_duplicate,
@@ -484,22 +486,27 @@ async def reject(
 async def source_comparison(
     candidate_id: uuid.UUID,
     identity: Identity = Depends(get_current_identity),
-    db: AsyncSession = Depends(get_async_session),
+    db: AsyncSession = Depends(get_source_material_session),
 ):
     """返回候选题的原文对照：当前拆分证据与来源包的比对结果。"""
-    candidate = await candidate_for_mutation(db, candidate_id, identity)
-
+    candidate = await candidate_for_read(db, candidate_id, identity)
+    job_id = candidate.import_job_id
+    del candidate
 
     def _compare(sync):
-        current = sync.get(QuestionCandidate, candidate.id)
-        job = sync.get(ImportJob, candidate.import_job_id) if current is not None else None
+        current = sync.get(QuestionCandidate, candidate_id)
+        job = sync.get(ImportJob, job_id) if current is not None else None
         if current is None or job is None:
             raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Candidate source evidence not found")
         evidence = current.split_evidence if isinstance(current.split_evidence, dict) else {}
-        bundle = load_current_bundle(sync, job, current, expected_hash=evidence.get("bundle_hash"))
+        bundle = load_current_bundle(sync, job, current, expected_hash=evidence.get("bundle_hash"), context=source_material_context(db))
         return build_source_comparison(current, job.id, bundle)
 
-    return await db.run_sync(_compare)
+    # 在快照释放前编码实际 body/headers，不让序列化阶段再读取 ORM/可变证据。
+    response = JSONResponse(content=jsonable_encoder(await db.run_sync(_compare)))
+    del _compare
+    await finish_source_material_read(db, candidate_id=candidate_id, identity=identity)
+    return response
 
 
 @router.get("/question-candidates/{candidate_id}/recognition-review")
@@ -583,7 +590,7 @@ async def recognition_review_asset(
 async def source_pdf(
     candidate_id: uuid.UUID,
     identity: Identity = Depends(get_current_identity),
-    db: AsyncSession = Depends(get_async_session),
+    db: AsyncSession = Depends(get_source_material_session),
 ):
     """返回候选来源材料中的原始 PDF。"""
     return await _source_material_response(db, candidate_id, identity, kind="pdf")
@@ -595,7 +602,7 @@ async def source_part(
     candidate_id: uuid.UUID,
     part_id: str,
     identity: Identity = Depends(get_current_identity),
-    db: AsyncSession = Depends(get_async_session),
+    db: AsyncSession = Depends(get_source_material_session),
 ):
     """返回候选来源材料中的某个分块文件。"""
     return await _source_material_response(db, candidate_id, identity, kind="part", part_id=part_id)
@@ -606,7 +613,7 @@ async def source_figure(
     candidate_id: uuid.UUID,
     figure_id: str,
     identity: Identity = Depends(get_current_identity),
-    db: AsyncSession = Depends(get_async_session),
+    db: AsyncSession = Depends(get_source_material_session),
 ):
     """返回候选来源材料中的某张配图。"""
     return await _source_material_response(db, candidate_id, identity, kind="figure", part_id=figure_id)
@@ -618,11 +625,14 @@ async def candidate_figure(
     candidate_id: uuid.UUID,
     artifact_id: uuid.UUID,
     identity: Identity = Depends(get_current_identity),
-    db: AsyncSession = Depends(get_async_session),
+    db: AsyncSession = Depends(get_source_material_session),
 ):
     """返回候选题目已保存的配图，媒体类型由读取层给出。"""
     content, mime = await read_candidate_figure(db, candidate_id, artifact_id, identity=identity)
-    return Response(content=content, media_type=mime)
+    response = Response(content=bytes(content), media_type=mime)
+    del content
+    await finish_source_material_read(db, candidate_id=candidate_id, identity=identity, figure_artifact_id=artifact_id)
+    return response
 
 
 @router.post("/question-candidates/{candidate_id}/figures")
@@ -657,17 +667,22 @@ async def add_candidate_figure(
 
 
 async def _source_material_response(db, candidate_id, identity, *, kind, part_id=None):
-    candidate = await candidate_for_mutation(db, candidate_id, identity)
+    candidate = await candidate_for_read(db, candidate_id, identity)
+    job_id = candidate.import_job_id
+    del candidate
 
     def _read(sync):
-        current = sync.get(QuestionCandidate, candidate.id)
-        job = sync.get(ImportJob, candidate.import_job_id) if current is not None else None
+        current = sync.get(QuestionCandidate, candidate_id)
+        job = sync.get(ImportJob, job_id) if current is not None else None
         if current is None or job is None:
             raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Candidate source evidence not found")
-        return read_source_material(sync, job, current, kind=kind, part_id=part_id)
+        return read_source_material(sync, job, current, kind=kind, part_id=part_id, context=source_material_context(db))
 
     content, mime = await db.run_sync(_read)
-    return Response(content=content, media_type=mime)
+    response = Response(content=bytes(content), media_type=mime)
+    del content, _read
+    await finish_source_material_read(db, candidate_id=candidate_id, identity=identity)
+    return response
 
 
 def batch_repairs_unchecked_content(candidate: QuestionCandidate) -> bool:

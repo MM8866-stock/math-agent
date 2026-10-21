@@ -36,9 +36,12 @@ from app.services.imports.question_source_bundle import (
     build_figure_assets,
     confirm_question_source_bundles,
     load_confirmed_bundle,
+    _load_confirmed_document,
     reopen_question_source_bundles,
 )
 from app.services.imports.question_source_bundle_io import (
+    prefetch_artifacts,
+    current_dependency_ids,
     current_mineru_artifact_hash,
     current_source_sha256,
     sha256_hex,
@@ -506,37 +509,38 @@ def question_preview(db, job, question_key: str, part: int, *, revision: int | N
     return preview_bytes(db, job, ids[part], revision=revision, current_revision=regions.get("revision"))
 
 
-def bundle_pdf(db, job, question_key: str, *, bundle_hash: str, revision: int | None) -> bytes:
+def bundle_pdf(db, job, question_key: str, *, bundle_hash: str, revision: int | None, context=None) -> bytes:
     """下载指定题目的裁剪 PDF 材料。"""
-    bundle = _authorized_bundle(db, job, question_key, bundle_hash, revision)
+    bundle = _authorized_bundle(db, job, question_key, bundle_hash, revision, context=context)
     return crop_pdf_bytes(
-        db, job, bundle["crop_pdf_artifact_id"], revision=revision,
+        db, job, bundle["crop_pdf_artifact_id"], revision=revision, context=context,
         expected_sha=bundle["crop_pdf_sha256"], current_revision=bundle.get("region_revision"),
     )
 
 
-def bundle_image(db, job, question_key: str, part_id: str, *, bundle_hash: str, revision: int | None) -> bytes:
+def bundle_image(db, job, question_key: str, part_id: str, *, bundle_hash: str, revision: int | None, context=None) -> bytes:
     """下载指定题目某片段的裁剪图片材料。"""
-    bundle = _authorized_bundle(db, job, question_key, bundle_hash, revision)
+    bundle = _authorized_bundle(db, job, question_key, bundle_hash, revision, context=context)
     part = bundle_part(bundle, part_id)
-    return preview_bytes(db, job, part["image_artifact_id"], revision=revision, current_revision=bundle.get("region_revision"))
+    return preview_bytes(db, job, part["image_artifact_id"], revision=revision, current_revision=bundle.get("region_revision"), context=context)
 
 
-def bundle_figure(db, job, question_key: str, figure_id: str, *, bundle_hash: str | None, revision: int | None) -> bytes:
+def bundle_figure(db, job, question_key: str, figure_id: str, *, bundle_hash: str | None, revision: int | None, context=None) -> bytes:
     """下载指定题目的配图，并校验其在当前材料包中唯一。"""
     if bundle_hash is None:
-        bundle = _current_confirmed(db, job, question_key)
+        bundle = _current_confirmed(db, job, question_key, context=context)
         if revision is not None and bundle.get("region_revision") != revision:
             raise BusinessError(ErrorCode.VERSION_CONFLICT, "材料修订已过期")
     else:
-        bundle = _authorized_bundle(db, job, question_key, bundle_hash, revision)
-    figure_is_unique(_current_bundles(db, job, bundle), figure_id)
+        bundle = _authorized_bundle(db, job, question_key, bundle_hash, revision, context=context)
+    figure_is_unique(_current_bundles(db, job, bundle, figure_id, context=context), figure_id)
     figure = figure_record(bundle, figure_id)
     expected = {"question_figure"} if figure.get("asset_kind") != "mineru_image" else {"mineru_image"}
     _artifact, content = read_job_bytes(
         db,
         job,
         figure["artifact_id"],
+        context=context,
         expected_types=expected,
         expected_sha=figure["sha256"],
         mime_types={"image/png", "image/jpeg", "image/gif", "image/webp"},
@@ -1232,8 +1236,8 @@ def _already_confirmed(job, regions, expected_revision, evidence_hash) -> bool:
     return True
 
 
-def _authorized_bundle(db, job, question_key: str, bundle_hash: str, revision: int | None) -> dict:
-    confirmed = _confirmed_or_none(db, job, question_key, bundle_hash)
+def _authorized_bundle(db, job, question_key: str, bundle_hash: str, revision: int | None, *, context=None) -> dict:
+    confirmed = _confirmed_or_none(db, job, question_key, bundle_hash, context=context)
     draft = (_regions(job).get("draft_bundles") or {}).get(question_key)
     bundle = confirmed
     if bundle is None and isinstance(draft, dict) and draft.get("bundle_hash") == bundle_hash:
@@ -1245,35 +1249,80 @@ def _authorized_bundle(db, job, question_key: str, bundle_hash: str, revision: i
     return bundle
 
 
-def _current_confirmed(db, job, question_key: str) -> dict:
+def _current_confirmed(db, job, question_key: str, *, context=None) -> dict:
     try:
-        return load_confirmed_bundle(db, job, question_key)
+        return load_confirmed_bundle(db, job, question_key, context=context)
     except BusinessError as exc:
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "材料不是当前确认版本") from exc
 
 
-def _confirmed_or_none(db, job, question_key: str, bundle_hash: str):
+def _confirmed_or_none(db, job, question_key: str, bundle_hash: str, *, context=None):
     try:
-        return load_confirmed_bundle(db, job, question_key, expected_hash=bundle_hash)
+        return load_confirmed_bundle(db, job, question_key, expected_hash=bundle_hash, context=context)
     except BusinessError:
         return None
 
 
-def _current_bundles(db, job, selected: dict) -> list[dict]:
+def _current_bundles(db, job, selected: dict, figure_id: str | None = None, *, context=None) -> list[dict]:
+    # draft → 完整有效 confirmed → selected；任何 confirmed 失败均保留 draft。
+    # 即使 confirmed 不含该图，只要 draft 含图也必须完整取证，才能决定是否覆盖。
     by_key = {}
     drafts = _regions(job).get("draft_bundles") or {}
     if isinstance(drafts, dict):
-        for key, item in drafts.items():
-            if isinstance(item, dict):
-                by_key[key] = item
+        by_key.update((key, item) for key, item in drafts.items() if isinstance(item, dict))
     state = (_regions(job).get("bundles") or {}).get("questions") or {}
+    selected_key = selected.get("question_key")
+    if context is None:
+        # 写入/旧调用没有只读快照，不启用请求局部事实或 GET 的证明复用。
+        if isinstance(state, dict) and (_regions(job).get("bundles") or {}).get("active") is True:
+            for key in state:
+                if key == selected_key:
+                    continue
+                try:
+                    by_key[key] = load_confirmed_bundle(db, job, key)
+                except BusinessError:
+                    continue
+        by_key[selected_key] = selected
+        return list(by_key.values())
+    memo = context
+
+    def mentions(bundle):
+        return any(item.get("figure_id") == figure_id for item in bundle.get("figure_assets") or [])
     if isinstance(state, dict) and (_regions(job).get("bundles") or {}).get("active") is True:
+        ids = [entry.get("artifact_id") for entry in state.values() if isinstance(entry, dict)]
+        prefetch_artifacts(db, [*ids, *current_dependency_ids(job)], context=memo)
+        related = []
         for key in state:
+            if key == selected_key:
+                continue  # selected 在旧流程中无条件最后覆盖。
             try:
-                by_key[key] = load_confirmed_bundle(db, job, key)
+                document = _load_confirmed_document(db, job, key, None, context=memo)
+                if figure_id is None or mentions(document) or mentions(by_key.get(key, {})):
+                    related.append((key, document))
+                # 两者均不包含目标 ID，完整有效与损坏回退的计数贡献都严格为 0。
             except BusinessError:
                 continue
-    by_key[selected.get("question_key")] = selected
+        # 所有相关题的二进制元数据同批读取；不能退回每相关题一组 SQL。
+        binary_ids = []
+        for _key, document in related:
+            binary_ids.extend(part["image_artifact_id"] for part in document["parts"])
+            binary_ids.append(document["crop_pdf_artifact_id"])
+            binary_ids.extend(item["artifact_id"] for item in document["figure_assets"])
+        prefetch_artifacts(db, binary_ids, context=memo)
+        for key, document in related:
+            retained_bytes = set(memo.artifact_bytes)
+            retained_materials = set(memo.materials)
+            try:
+                by_key[key] = load_confirmed_bundle(db, job, key, context=memo)
+            except BusinessError:
+                continue
+            finally:
+                # 唯一性只需要有效清单，不把相关题 PNG/PDF 沿整卷累积驻留。
+                for item in set(memo.artifact_bytes) - retained_bytes:
+                    memo.discard_artifact_bytes(item)
+                for item in set(memo.materials) - retained_materials:
+                    memo.materials.pop(item, None)
+    by_key[selected_key] = selected
     return list(by_key.values())
 
 
