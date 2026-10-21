@@ -21,7 +21,7 @@ import {
 
 
 /** 渲染任务用量抽屉；打开期间按 Esc 关闭，关闭后焦点交回触发元素。 */
-export function TaskUsageDrawer({ taskId, onClose }: { taskId: string; onClose: () => void }) {
+export function TaskUsageDrawer({ taskId, taskTitle, onClose }: { taskId: string; taskTitle?: string; onClose: () => void }) {
   const [detail, setDetail] = useState<ModelUsageTaskDetailDto | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -60,6 +60,8 @@ export function TaskUsageDrawer({ taskId, onClose }: { taskId: string; onClose: 
 
   const task = detail?.task ?? null
   const metadataTask = detail ? isMetadataUsage(detail.by_purpose) : false
+  // 导入列表可直接打开尚无调用的任务；用量接口此时无法区分未调用与已删除。
+  const emptyImportUsage = taskTitle !== undefined && task?.calls === 0
 
   return (
     <div className="fixed inset-0 z-40 flex justify-end bg-slate-950/30" role="presentation">
@@ -72,7 +74,7 @@ export function TaskUsageDrawer({ taskId, onClose }: { taskId: string; onClose: 
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <h2 id="task-usage-title" className="text-lg font-semibold text-slate-950">
-              {task ? task.title : '任务用量明细'}
+              {taskTitle ?? task?.title ?? '任务用量明细'}
             </h2>
             <p className="mt-1 break-all text-xs text-slate-500">{metadataTask ? '分析运行 ID：' : '任务 ID：'}{taskId}</p>
           </div>
@@ -117,7 +119,9 @@ export function TaskUsageDrawer({ taskId, onClose }: { taskId: string; onClose: 
               </div>
             </dl>
 
-            {task.task_exists && metadataTask ? (
+            {emptyImportUsage ? (
+              <p role="status" className="mt-3 text-sm text-slate-500">该任务暂无模型调用记录。</p>
+            ) : task.task_exists && metadataTask ? (
               <p className="mt-3 text-sm text-slate-600">题目元数据分析用量，按上方题号与分析运行 ID 追溯。</p>
             ) : task.task_exists ? (
               <p className="mt-3">

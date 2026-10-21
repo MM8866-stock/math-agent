@@ -8,7 +8,7 @@
 import { useEffect, useState } from 'react'
 
 import type { ImportJobDto } from '@/lib/api'
-import { isAiExceptionReview, RULE_ASSEMBLY_STRATEGY, questionProgressLabel, stageDurationLabel } from '@/lib/view-models/imports'
+import { aiReviewProgress, isAiExceptionReview, RULE_ASSEMBLY_STRATEGY, questionProgressLabel, stageTimeLabel } from '@/lib/view-models/imports'
 import { toStatusView } from '@/lib/view-models/status'
 
 
@@ -119,6 +119,7 @@ function useStageClock(active: boolean): number {
 export function JobTimeline({ job }: { job: ImportJobDto }) {
   const visible = stagesFor(job)
   const questionProgress = questionProgressLabel(job)
+  const reviewProgress = aiReviewProgress(job)
   // 只在有阶段真正在跑时计时，否则每秒重渲染没有意义。
   const ticking = visible.some(([key]) => job.stage_states[key]?.status === 'running')
   const now = useStageClock(ticking)
@@ -129,19 +130,25 @@ export function JobTimeline({ job }: { job: ImportJobDto }) {
         const rawStatus = typeof state?.status === 'string' ? state.status : null
         const status = aiReviewStatus(job, key, rawStatus) ?? reviewGateStatus(job, key, rawStatus)
           ?? (rawStatus ? toStatusView(rawStatus) : { label: '未开始', tone: 'neutral' as const })
-        // 逐题识别期间 job.progress 是固定值，只能靠逐题计数看出还在推进。
-        const detail = key === 'extracting_questions' && rawStatus === 'running' ? questionProgress : ''
-        const duration = stageDurationLabel(state, now)
+        // 审核在 embedding 调度内执行，但有独立真实计数，不能继续显示整卷固定百分比。
+        const reviewing = key === 'ai_review' && rawStatus === 'running'
+        const detail = reviewing
+          ? reviewProgress ? `已审核 ${reviewProgress.finished}/${reviewProgress.total}（${reviewProgress.percent}%）` : '正在获取审核进度'
+          : key === 'extracting_questions' && rawStatus === 'running' ? questionProgress : ''
+        const time = stageTimeLabel(state, now) || (status.label === '已完成' ? '耗时未记录' : '')
         return (
-          <li key={key} className="flex items-center justify-between rounded-lg border border-slate-200 px-3 py-2">
-            <span className="text-sm font-medium text-slate-800">
-              {job.recognition_evaluation && key === 'extracting_questions' ? '双路识别评估' : label}
-            </span>
-            <span className="text-xs text-slate-500 tabular-nums">
-              {status.label}
-              {duration ? ` · ${duration}` : ''}
-              {detail ? ` · ${detail}` : ''}
-            </span>
+          <li key={key} className="rounded-lg border border-slate-200 px-3 py-2">
+            <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+              <span className="text-sm font-medium text-slate-800">
+                {job.recognition_evaluation && key === 'extracting_questions' ? '双路识别评估' : label}
+              </span>
+              <span className="text-xs text-slate-500 tabular-nums">
+                {status.label}
+                {time ? ` · ${time}` : ''}
+                {detail ? ` · ${detail}` : ''}
+              </span>
+            </div>
+            {reviewing ? <progress aria-label="AI 图文一致性审核进度" value={reviewProgress?.percent} max={100} className="mt-2 h-2 w-full accent-indigo-600" /> : null}
           </li>
         )
       })}

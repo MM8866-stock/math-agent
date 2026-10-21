@@ -146,7 +146,7 @@ describe('ImportCenter', () => {
     const user = userEvent.setup()
     render(<ImportCenter />)
 
-    await user.click(await screen.findByRole('button', { name: /2026年黄浦期末/ }))
+    await user.click(await screen.findByRole('button', { name: '展开试卷 2026年黄浦期末 的任务详情' }))
     expect(screen.queryByRole('heading', { name: '2026年徐汇期末' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '取消任务' })).not.toBeInTheDocument()
     expect(await screen.findByRole('heading', { name: '2026年黄浦期末' })).toBeVisible()
@@ -203,7 +203,7 @@ describe('ImportCenter', () => {
     expect(screen.getByText('当前页重复复用')).toBeVisible()
     await user.click(screen.getByRole('button', { name: '下一页' }))
 
-    expect(await screen.findByRole('button', { name: /2026年黄浦期末/ })).toBeVisible()
+    expect(await screen.findByRole('button', { name: '展开试卷 2026年黄浦期末 的任务详情' })).toBeVisible()
     expect(screen.getByText('第 2 / 2 页 · 共 21 条')).toBeVisible()
   })
 

@@ -58,18 +58,22 @@ export interface ImportView {
 
 /** 把导入任务 DTO 转成视图模型，并按状态推导可取消/可重试。 */
 export function toImportView(dto: ImportJobDto): ImportView {
+  const reviewing = isAiExceptionReview(dto) && dto.stage_states.ai_review?.status === 'running'
+  const reviewProgress = reviewing ? aiReviewProgress(dto) : null
   return {
     id: dto.id,
     title: dto.paper_title,
     sourceLabel: sourceLabels[dto.source] || '其他来源',
     status: importStatusView(dto),
-    stageLabel: dto.recognition_evaluation && dto.stage === 'extracting_questions'
+    stageLabel: reviewing ? 'AI 图文一致性审核' : dto.recognition_evaluation && dto.stage === 'extracting_questions'
       ? '双路识别评估'
       : dto.stage === 'extracting_questions' && isAiExceptionReview(dto) && dto.recognition_strategy === RULE_ASSEMBLY_STRATEGY
         ? '规则字段组装'
         : (dto.stage && stageLabels[dto.stage]) || '尚未开始',
-    progressLabel: `${Math.round(dto.progress * 100)}%`,
-    stageDetail: questionProgressLabel(dto),
+    progressLabel: reviewing ? reviewProgress ? `${reviewProgress.percent}%` : '审核中' : `${Math.round(dto.progress * 100)}%`,
+    stageDetail: reviewing
+      ? reviewProgress ? `已审核 ${reviewProgress.finished}/${reviewProgress.total}` : '正在获取审核进度'
+      : dto.stage === 'extracting_questions' ? questionProgressLabel(dto) : '',
     canCancel: dto.status === 'queued' || dto.status === 'running' || dto.status === 'awaiting_region_review',
     canRetry: dto.status === 'failed' || dto.status === 'cancelled',
   }
@@ -86,6 +90,17 @@ export function questionProgressLabel(job: ImportJobDto): string {
   const total = typeof state.question_count === 'number' ? state.question_count : null
   if (finished === null || total === null || total <= 0 || finished < 0) return ''
   return `${Math.min(finished, total)}/${total}`
+}
+
+/** AI 审核进度来自服务端已落库的逐题计数，不用整卷固定进度模拟。 */
+export function aiReviewProgress(job: ImportJobDto): { finished: number; total: number; percent: number } | null {
+  const state = job.stage_states.ai_review
+  const finished = state?.finished_count
+  const total = state?.question_count
+  if (typeof finished !== 'number' || !Number.isSafeInteger(finished) || finished < 0
+    || typeof total !== 'number' || !Number.isSafeInteger(total) || total <= 0) return null
+  const bounded = Math.min(finished, total)
+  return { finished: bounded, total, percent: Math.floor(bounded / total * 100) }
 }
 
 /**
@@ -203,4 +218,17 @@ export function stageDurationLabel(state: JsonObject | undefined, now: number): 
   if (finish !== null) return finish < start ? '' : formatDuration(finish - start)
   if (state?.status !== 'running' || now < start) return ''
   return formatDuration(now - start)
+}
+
+/** 缺少完整计时时展示已有时间点并明示缺失，不用相邻阶段或整卷时间伪造耗时。 */
+export function stageTimeLabel(state: JsonObject | undefined, now: number): string {
+  const start = parseStageTime(state?.started_at)
+  const finish = parseStageTime(state?.finished_at)
+  if (start !== null && finish !== null && finish < start) return '耗时记录异常'
+  const duration = stageDurationLabel(state, now)
+  if (duration) return duration
+  const formatTime = (time: number) => new Date(time).toLocaleString('zh-CN', { hour12: false })
+  if (finish !== null) return `记录于 ${formatTime(finish)}（耗时未记录）`
+  if (start !== null) return `开始于 ${formatTime(start)}（耗时未记录）`
+  return state?.status && !['pending', 'queued'].includes(String(state.status)) ? '耗时未记录' : ''
 }

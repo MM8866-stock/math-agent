@@ -630,7 +630,7 @@ describe('清单窗口与执行轮询开销', () => {
     // 执行开始：状态变化后再次刷新列表，派发的新任务出现在列表里。
     await runBatchPollTick()
 
-    expect(await screen.findByRole('button', { name: /新派发试卷/ })).toBeVisible()
+    expect(await screen.findByRole('button', { name: '展开试卷 新派发试卷 的任务详情' })).toBeVisible()
   })
 })
 

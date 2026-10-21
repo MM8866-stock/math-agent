@@ -6,7 +6,9 @@
 'use client'
 
 import Link from 'next/link'
-import { useEffect, useRef } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+
+import { TaskUsageDrawer } from '@/features/settings/TaskUsageDrawer'
 
 import type { ImportJobDto } from '@/lib/api'
 import { importStatusView, isAiExceptionReview, RULE_ASSEMBLY_STRATEGY, questionReviewLabel, questionReviewPending, stageFailureMessage, toImportView } from '@/lib/view-models/imports'
@@ -49,6 +51,16 @@ export function ImportList({
   onAction,
 }: ImportListProps) {
   const selectAllRef = useRef<HTMLInputElement>(null)
+  const [usageTask, setUsageTask] = useState<{ id: string; title: string } | null>(null)
+  const usageTrigger = useRef<HTMLElement | null>(null)
+  const openUsage = (job: ImportJobDto, trigger: HTMLElement) => {
+    usageTrigger.current = trigger
+    setUsageTask({ id: job.id, title: job.paper_title })
+  }
+  const closeUsage = useCallback(() => {
+    setUsageTask(null)
+    if (usageTrigger.current?.isConnected) usageTrigger.current.focus()
+  }, [])
   const allSelected = jobs.length > 0 && jobs.every((job) => selectedIds.has(job.id))
   const partiallySelected = !allSelected && jobs.some((job) => selectedIds.has(job.id))
 
@@ -58,6 +70,7 @@ export function ImportList({
   }, [partiallySelected])
 
   return (
+    <>
     <section aria-label="导入任务列表" className="card-elevated overflow-x-auto rounded-xl border border-slate-200/80 bg-white">
       <table className="min-w-[760px] w-full border-collapse text-left text-sm">
         <thead className="border-b border-slate-200/80 bg-slate-50/70 text-xs font-semibold text-slate-500">
@@ -104,8 +117,7 @@ export function ImportList({
                 sourceLabel={view.sourceLabel}
                 stageLabel={view.stageLabel}
                 progressLabel={view.progressLabel}
-                // 逐题计数只在该阶段进行时有意义，阶段结束后不再展示。
-                stageDetail={job.stage === 'extracting_questions' ? view.stageDetail : ''}
+                stageDetail={view.stageDetail}
                 statusLabel={status.label}
                 statusTone={status.tone}
                 selected={selectedIds.has(job.id)}
@@ -120,12 +132,15 @@ export function ImportList({
                 onToggleExpanded={onToggleExpanded}
                 onToggleSelected={onToggleSelected}
                 onAction={onAction}
+                onViewUsage={openUsage}
               />
             )
           })}
         </tbody>
       </table>
     </section>
+    {admin && usageTask ? <TaskUsageDrawer key={usageTask.id} taskId={usageTask.id} taskTitle={usageTask.title} onClose={closeUsage} /> : null}
+    </>
   )
 }
 
@@ -147,6 +162,7 @@ interface ImportRowProps {
   admin: boolean
   busyAction: ImportAction | null
   disabled: boolean
+  onViewUsage: (job: ImportJobDto, trigger: HTMLElement) => void
   onToggleExpanded: (jobId: string) => void
   onToggleSelected: (jobId: string) => void
   onAction: (action: ImportAction, jobId: string) => void
@@ -173,6 +189,7 @@ function ImportRow({
   onToggleExpanded,
   onToggleSelected,
   onAction,
+  onViewUsage,
 }: ImportRowProps) {
   const toggleExpanded = () => {
     if (!disabled) onToggleExpanded(job.id)
@@ -214,6 +231,18 @@ function ImportRow({
           >
             {title}
           </button>
+          {admin ? (
+            <button
+              type="button"
+              disabled={disabled}
+              aria-label={`查看 ${title} 的消耗明细`}
+              onClick={(event) => { event.stopPropagation(); onViewUsage(job, event.currentTarget) }}
+              onKeyDown={(event) => event.stopPropagation()}
+              className="mt-1 inline-flex rounded text-xs font-medium text-indigo-700 underline underline-offset-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 disabled:opacity-50"
+            >
+              消耗明细
+            </button>
+          ) : null}
           {job.recognition_evaluation ? (
             <span className="mt-1.5 inline-flex rounded-md bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600">仅识别评估</span>
           ) : null}

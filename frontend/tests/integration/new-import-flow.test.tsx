@@ -159,6 +159,6 @@ it('retries a failed task refresh before committing terminal discovery state', a
     expect(terminalRefreshFailures).toBe(1)
     expect(batchPollRequests).toBe(3)
     expect(screen.getByText('自动采集已完成')).toBeVisible()
-    expect(screen.getByRole('button', { name: /退避后出现的试卷/ })).toBeVisible()
+    expect(screen.getByRole('button', { name: '展开试卷 退避后出现的试卷 的任务详情' })).toBeVisible()
   }, { timeout: 8_000 })
 }, 10_000)
