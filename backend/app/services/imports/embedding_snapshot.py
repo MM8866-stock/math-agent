@@ -12,6 +12,7 @@ from app.models import (
     ModelBinding,
     ModelBindingStatus,
     ModelProvider,
+    ModelProviderModel,
     ModelProviderRevision,
 )
 from app.services.questions.embeddings import (
@@ -47,11 +48,19 @@ def replace_embedding_binding_snapshot(
     return True
 
 
-async def freeze_embedding_binding_snapshot(db: AsyncSession) -> dict[str, object]:
-    return await db.run_sync(freeze_embedding_binding_snapshot_sync)
+async def freeze_embedding_binding_snapshot(
+    db: AsyncSession, *, require_configured_model: bool = True
+) -> dict[str, object]:
+    return await db.run_sync(
+        lambda sync: freeze_embedding_binding_snapshot_sync(
+            sync, require_configured_model=require_configured_model
+        )
+    )
 
 
-def freeze_embedding_binding_snapshot_sync(db) -> dict[str, object]:
+def freeze_embedding_binding_snapshot_sync(
+    db, *, require_configured_model: bool = True
+) -> dict[str, object]:
     """记录当前可用配置；这是准入/执行记录，不是后续重试的配置来源。"""
     binding = db.scalar(
         select(ModelBinding)
@@ -79,6 +88,19 @@ def freeze_embedding_binding_snapshot_sync(db) -> dict[str, object]:
             ErrorCode.MODEL_NOT_CONFIGURED,
             "Active question embedding provider is unavailable",
         )
+    if require_configured_model:
+        configured = db.scalar(
+            select(ModelProviderModel.is_configured).where(
+                ModelProviderModel.provider_id == provider.id,
+                ModelProviderModel.model_id == binding.model_name,
+            )
+        )
+        # 老绑定可能没有清单行；只拒绝明确移除的历史条目，保持旧准入兼容。
+        if configured is False:
+            raise BusinessError(
+                ErrorCode.MODEL_NOT_CONFIGURED,
+                "Active question embedding model is no longer configured",
+            )
     provider_revision = db.scalar(
         select(ModelProviderRevision)
         .where(

@@ -25,6 +25,7 @@ from app.models import (
     ModelBinding,
     ModelBindingStatus,
     ModelProvider,
+    ModelProviderModel,
     ModelProviderRevision,
     Question,
     QuestionCandidate,
@@ -277,6 +278,19 @@ def active_embedding_snapshot(
         raise EmbeddingRepositoryError(
             "embedding provider revision is unavailable",
             code="EMBEDDING_PROVIDER_REVISION_UNAVAILABLE",
+            retryable=False,
+        )
+    configured = db.scalar(
+        select(ModelProviderModel.is_configured).where(
+            ModelProviderModel.provider_id == provider.id,
+            ModelProviderModel.model_id == binding.model_name,
+        )
+    )
+    # 无清单的旧绑定保持兼容；显式移除的模型不能拼接当前连接发起新请求。
+    if configured is False:
+        raise EmbeddingRepositoryError(
+            "active embedding model is no longer configured",
+            code="EMBEDDING_MODEL_UNAVAILABLE",
             retryable=False,
         )
     return EmbeddingBindingSnapshot.from_models(binding, revision)

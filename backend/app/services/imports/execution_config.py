@@ -456,7 +456,11 @@ async def inherit_config(db, inputs, target_pipeline, *, requested_pipeline=None
         raise BusinessError(
             ErrorCode.MODEL_NOT_CONFIGURED, "冻结模型凭证不可用，请检查配置后显式重处理"
         ) from None
-    current_vector = await freeze_embedding_binding_snapshot(db)
+    # 此处只核对命名空间，凭据随后按原任务的冻结 revision 单独校验；
+    # 当前清单移除模型不能阻断仍可使用历史连接的 inherit 任务。
+    current_vector = await freeze_embedding_binding_snapshot(
+        db, require_configured_model=False
+    )
     if current_vector.get("embedding_version") != inputs[
         "embedding_binding_snapshot"
     ].get("embedding_version"):

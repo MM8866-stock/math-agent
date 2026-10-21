@@ -370,20 +370,48 @@ async def test_capacities_update_live_while_credentials_and_image_capability_kee
 
 
 @pytest.mark.asyncio
-async def test_model_removal_reports_all_active_purposes_without_changes(db_session):
+async def test_model_removal_keeps_referenced_rows_and_active_bindings(db_session):
+    """移除仍被 active 绑定引用的模型不阻断保存：只改可用性，引用与历史修订不变。"""
+
     from app.schemas.settings import ModelProviderModelInput
     from app.services.settings.model_providers import _replace_provider_models
 
     binding = await seed_chat(db_session)
-    with pytest.raises(BusinessError) as captured:
-        await _replace_provider_models(
-            db_session,
-            binding.provider_id,
-            [ModelProviderModelInput(id="other", supports_chat=True)],
-        )
-    assert captured.value.details == {"purposes": ["question_split"]}
-    assert binding.status is ModelBindingStatus.active
     revision = await db_session.get(ModelProviderRevision, binding.provider_revision_id)
+    removed = await db_session.scalar(
+        select(ModelProviderModel).where(
+            ModelProviderModel.provider_id == binding.provider_id,
+            ModelProviderModel.model_id == "test-chat",
+        )
+    )
+    removed_id = removed.id
+
+    await _replace_provider_models(
+        db_session,
+        binding.provider_id,
+        [ModelProviderModelInput(id="other", supports_chat=True)],
+    )
+    await db_session.flush()
+
+    # 被移除的模型保留历史行，只标记为不可再选；新模型正常可用。
+    rows = {
+        row.model_id: row
+        for row in (
+            await db_session.scalars(
+                select(ModelProviderModel).where(
+                    ModelProviderModel.provider_id == binding.provider_id
+                )
+            )
+        ).all()
+    }
+    assert rows["test-chat"].id == removed_id
+    assert rows["test-chat"].is_configured is False
+    assert rows["other"].is_configured is True
+    # 已生效绑定与其历史修订都不受移除影响。
+    await db_session.refresh(binding)
+    assert binding.status is ModelBindingStatus.active
+    assert binding.model_name == "test-chat"
+    await db_session.refresh(revision)
     assert revision.model_configs[0]["id"] == "test-chat"
 
 
@@ -436,18 +464,25 @@ async def test_preview_rejects_nested_missing_config_and_unavailable_ocr(
     )
 
 
-def test_execution_whitelist_only_accepts_the_current_v4_template():
-    """执行白名单只认与当前 v4 模板整份一致的冻结配置；旧协议、旧容量与手改配置都拒绝执行。"""
+def test_execution_whitelist_accepts_current_v6_and_frozen_v4_v5_templates():
+    """新执行使用 v6，完整冻结 v4/v5 继续兼容；退役协议与手改配置拒绝执行。"""
     from app.services.imports.layout_config import (
         mineru_layout_config,
         supported_mineru_layout_config,
     )
     from app.services.imports.limits import MAX_LAYOUT_BLOCKS
 
+    from app.services.imports.layout_config import mineru_layout_config_v4, mineru_layout_config_v5
+
     current = mineru_layout_config()
-    assert current["label_schema_version"] == "question-block-labels-v4"
+    assert current["label_schema_version"] == "question-block-labels-v6"
     assert current["budgets"]["max_blocks"] == MAX_LAYOUT_BLOCKS
     assert supported_mineru_layout_config(current) is True
+    for frozen in (mineru_layout_config_v4(), mineru_layout_config_v5()):
+        assert supported_mineru_layout_config(frozen) is True
+        assert {k: v for k, v in frozen.items() if k != "label_schema_version"} == {
+            k: v for k, v in current.items() if k != "label_schema_version"
+        }
 
     frozen_v3 = _frozen_v3_layout_config()
     # 除协议标识外与 v4 逐字段相同：这正是退役前的 v3 冻结模板。

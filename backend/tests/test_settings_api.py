@@ -1691,7 +1691,9 @@ async def test_provider_connection_test_uses_backend_key_and_validates_1024_vect
     assert response.status_code == 200
     assert response.json()["status"] == "success"
     assert response.json()["probe_kind"] == "embedding"
-    assert response.json()["purpose"] == "question_embedding"
+    # 已保存配置的测试以当前配置的模型为准，不再借用业务绑定的用途；
+    # 探测方式、模型与请求体仍必须与保存的配置一致。
+    assert response.json()["purpose"] is None
     assert response.json()["model_name"] == "Qwen/Qwen3-Embedding-8B"
     assert captured == {
         "url": "https://api.siliconflow.cn/v1/embeddings",

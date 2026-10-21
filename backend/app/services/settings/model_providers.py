@@ -8,6 +8,7 @@ import socket
 import ssl
 import time
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Literal, Protocol
@@ -113,10 +114,9 @@ ProviderProbeKind = Literal["embedding", "chat", "models"]
 class ProviderProbeTarget:
     """连接测试与换钥探测实际使用的能力、模型与请求参数。
 
-    provider 级测试没有统一口径：模型只存在于 binding 上，而同一个服务商可能
-    只支持对话、只支持向量，或两者都支持。保存前探测用表单里的模型；保存后必须
-    按该 provider 真实存在的用途绑定选择探测方式，否则纯切题服务商会被硬套向量
-    口径而永远失败。完全没有绑定时退到 /models 通用发现，不假定任何模型。
+    提交模型列表或测试已保存配置时，只从该配置的模型能力决定探测方式，
+    不把历史业务绑定的模型、路径或格式限制拼到新连接上。旧 API 未提交模型列表
+    的换钥操作保留绑定探测契约；完全没有可用配置或绑定时退到 /models 通用发现。
     """
 
     kind: ProviderProbeKind = "models"
@@ -145,6 +145,7 @@ class ModelProviderSnapshot:
     api_style: str
     headers_ciphertext: bytes
     version: int
+    models: tuple[ModelProviderModelResponse, ...] = ()
     probe_target: ProviderProbeTarget = _DEFAULT_PROBE_TARGET
 
 
@@ -1578,6 +1579,31 @@ def _header_masks(headers: dict[str, str]) -> dict[str, str]:
     return {key: "****" for key in headers}
 
 
+def _updated_provider_headers(
+    snapshot: ModelProviderSnapshot,
+    body: ModelProviderUpdate,
+) -> dict[str, str]:
+    """一次归一化更新后的请求头，供探测与持久化共用。"""
+    if body.clear_headers:
+        return {}
+    previous = decrypt_provider_headers(snapshot.headers_ciphertext)
+    if body.headers is None:
+        return previous
+    # HTTP 字段名不区分大小写；掩码只表示保留既有值，不能成为新的上游凭据。
+    previous_by_name = {key.casefold(): value for key, value in previous.items()}
+    headers: dict[str, str] = {}
+    for key, value in body.headers.items():
+        if value == "****":
+            if key.casefold() not in previous_by_name:
+                raise BusinessError(
+                    ErrorCode.VALIDATION_ERROR,
+                    "Masked header has no saved value; provide a value or remove it",
+                )
+            value = previous_by_name[key.casefold()]
+        headers[key] = value
+    return headers
+
+
 def _model_response(row: ModelProviderModel, *, source: str | None = None) -> ModelProviderModelResponse:
     return ModelProviderModelResponse(
         id=row.model_id,
@@ -1610,7 +1636,10 @@ async def _provider_model_rows(
     rows = (
         await db.scalars(
             select(ModelProviderModel)
-            .where(ModelProviderModel.provider_id == provider_id)
+            .where(
+                ModelProviderModel.provider_id == provider_id,
+                ModelProviderModel.is_configured.is_(True),
+            )
             .order_by(ModelProviderModel.created_at, ModelProviderModel.id)
         )
     ).all()
@@ -1707,22 +1736,18 @@ async def _replace_provider_models(
     provider_id: uuid.UUID,
     models: list[ModelProviderModelInput],
 ) -> None:
-    from app.models.model_binding import ModelBinding, ModelBindingStatus
-    retained_names = {model.id for model in models}
-    used = (await db.scalars(select(ModelBinding).where(
-        ModelBinding.provider_id == provider_id, ModelBinding.status == ModelBindingStatus.active,
-        ModelBinding.model_name.not_in(retained_names)))).all()
-    if used:
-        raise BusinessError(ErrorCode.VALIDATION_ERROR, "不能删除现用绑定引用的模型，请先调整对应用途", details={"purposes": sorted({row.purpose for row in used})})
+    # 模型清单的保存不迁移业务用途。移除条目仍保留历史元数据，供不可变 revision
+    # 和已冻结任务读取；只有 is_configured=True 的条目可供当前配置与新绑定选择。
     existing = (
         await db.scalars(
             select(ModelProviderModel).where(ModelProviderModel.provider_id == provider_id)
         )
     ).all()
-    by_id = {row.model_id.casefold(): row for row in existing}
+    # 上游模型标识按原值匹配：仅大小写变化也不能重命名历史绑定引用的行。
+    by_id = {row.model_id: row for row in existing}
     retained: set[uuid.UUID] = set()
     for config in models:
-        row = by_id.get(config.id.casefold())
+        row = by_id.get(config.id)
         if row is None:
             row = _model_from_input(provider_id, config)
             db.add(row)
@@ -1750,7 +1775,7 @@ async def _replace_provider_models(
         retained.add(row.id)
     for row in existing:
         if row.id not in retained:
-            await db.delete(row)
+            row.is_configured = False
 
 
 async def create_model_provider(
@@ -1869,20 +1894,54 @@ _PROBE_BINDING_PRIORITY = (
 _PROBE_PURPOSE_PRIORITY = (QUESTION_EMBEDDING_PURPOSE, *CHAT_CHANNEL_PURPOSES)
 
 
+def _probe_target_from_models(
+    models: Sequence[ModelProviderModelInput],
+) -> ProviderProbeTarget:
+    """服务配置验证只选本次配置中的模型，不推断历史用途到新模型的映射。
+
+    优先选可对话模型，否则选向量模型；同能力按模型标识稳定排序。一次探测只验证
+    被选中的代表模型，不声称已验证整个列表，也不继承业务用途的路径和格式约束。
+    """
+    if not models:
+        raise BusinessError(
+            ErrorCode.VALIDATION_ERROR,
+            "At least one configured model is required",
+        )
+    model = min(
+        models,
+        key=lambda item: (not item.supports_chat, item.id.casefold(), item.id),
+    )
+    if model.supports_chat:
+        return ProviderProbeTarget(
+            kind="chat",
+            model_name=model.id,
+            api_path="/chat/completions",
+            response_format="text",
+            timeout_seconds=_PROVIDER_PROBE_TIMEOUT_SECONDS,
+        )
+    return ProviderProbeTarget(
+        kind="embedding",
+        model_name=model.id,
+        api_path="/embeddings",
+        timeout_seconds=_PROVIDER_PROBE_TIMEOUT_SECONDS,
+    )
+
+
 async def _resolve_probe_target(
     db: AsyncSession,
     provider_id: uuid.UUID,
+    *,
+    prefer_configured_models: bool = True,
 ) -> ProviderProbeTarget:
-    """选出该 provider 连接测试应使用的能力、模型与请求参数。
+    """已保存配置优先验证当前模型；旧换钥 API 可显式保留绑定探测契约。
 
-    规则：先按状态优先级取 active，无 active 时依次退到 ready/switching/
-    rebuilding/testing/draft，再退到 failed/retired 这类恢复来源；状态相同时
-    按用途优先级，再取 config_version 最大的一条。命中哪个用途就用哪种探测：
-    对话补全用途（切题与裁剪）走对话补全，question_embedding 走 /embeddings。
-
-    该 provider 完全没有绑定时不能假定向量模型——纯切题服务商没有 embedding
-    能力，硬套向量口径会永远失败。此时退到 /models 通用发现，只验证地址与密钥。
+    无当前配置或兼容旧 API 时，按状态、用途与配置版本选择绑定；完全没有绑定
+    才退到 /models 通用发现。移除的历史模型不能参与已保存配置测试。
     """
+    if prefer_configured_models:
+        models = await _provider_model_rows(db, provider_id)
+        if models:
+            return _probe_target_from_models(models)
 
     bindings = (
         await db.scalars(
@@ -2048,6 +2107,8 @@ async def _get_provider_snapshot(
     provider_id: uuid.UUID,
     *,
     expected_version: int,
+    submitted_models: list[ModelProviderModelInput] | None = None,
+    prefer_configured_models: bool = True,
 ) -> ModelProviderSnapshot:
     provider = await db.get(ModelProvider, provider_id)
     if provider is None:
@@ -2058,8 +2119,16 @@ async def _get_provider_snapshot(
             "Model provider version conflict",
             details={"current_version": provider.version},
         )
-    # 探测口径必须在提交前读出：外部 HTTP 期间不持有数据库事务。
-    probe_target = await _resolve_probe_target(db, provider.id)
+    # 外部 HTTP 期间不持有数据库事务；提交模型时不读取业务绑定作为探测目标。
+    models = tuple(await _provider_model_rows(db, provider.id))
+    if submitted_models is not None:
+        probe_target = _probe_target_from_models(submitted_models)
+    elif prefer_configured_models and models:
+        probe_target = _probe_target_from_models(models)
+    else:
+        probe_target = await _resolve_probe_target(
+            db, provider.id, prefer_configured_models=False
+        )
     snapshot = ModelProviderSnapshot(
         id=provider.id,
         api_base_url=provider.api_base_url,
@@ -2068,6 +2137,7 @@ async def _get_provider_snapshot(
         api_style=provider.api_style,
         headers_ciphertext=provider.headers_ciphertext,
         version=provider.version,
+        models=models,
         probe_target=probe_target,
     )
     await db.commit()
@@ -2196,6 +2266,8 @@ async def _append_connection_test_audit(
     key_mask: str,
     changes: dict,
     target: ProviderProbeTarget = _DEFAULT_PROBE_TARGET,
+    api_url: str | None = None,
+    api_style: str | None = None,
 ) -> None:
     # 审计记录本次实际验证的能力与模型，便于排查「探测成功但导入失败」这类偏差。
     evidence: dict[str, object] = {
@@ -2204,6 +2276,8 @@ async def _append_connection_test_audit(
         "failure_reason": probe.failure_reason,
         "key_mask": key_mask,
         "probe_kind": target.kind,
+        "api_url": api_url if api_url is not None else provider.api_base_url,
+        "api_style": api_style if api_style is not None else provider.api_style,
     }
     if target.purpose is not None:
         evidence["purpose"] = target.purpose
@@ -2438,24 +2512,32 @@ async def update_model_provider(
         db,
         provider_id,
         expected_version=body.version,
+        submitted_models=body.models,
+        # 未提交 models 的旧换钥 API 保留原来的绑定模型、参数与返回字段契约。
+        prefer_configured_models=False,
     )
+    effective_url = body.api_url if body.api_url is not None else snapshot.api_base_url
+    effective_style = body.api_style if body.api_style is not None else snapshot.api_style
+    effective_models = body.models if body.models is not None else snapshot.models
+    request_headers = _updated_provider_headers(snapshot, body)
+    if effective_style in {"responses", "anthropic_messages"} and any(
+        model.supports_embeddings for model in effective_models
+    ):
+        raise BusinessError(
+            ErrorCode.VALIDATION_ERROR,
+            f"{effective_style} does not support embedding models",
+        )
     decrypted = _decrypt_provider_secret(snapshot.api_key_ciphertext)
     probe = None
     if body.replace_api_key:
         assert body.api_key is not None
-        # 换钥同样按该 provider 实际关联的模型探测：用错模型会让新密钥
-        # 被误判为无效，从而保留旧密钥。密钥只发往本 provider 的地址。
-        snapshot_headers = decrypt_provider_headers(snapshot.headers_ciphertext)
-        request_headers = {
-            key: snapshot_headers.get(key, value) if value == "****" else value
-            for key, value in (body.headers or snapshot_headers).items()
-        }
+        # URL、协议、请求头和模型来自同一份有效配置；新密钥只发送到该有效 URL。
         probe = await _probe_with_target(
             gateway,
-            api_url=body.api_url or snapshot.api_base_url,
+            api_url=effective_url,
             api_key=body.api_key,
             target=snapshot.probe_target,
-            api_style=body.api_style or snapshot.api_style,
+            api_style=effective_style,
             custom_headers=request_headers,
         )
     elif body.api_url is not None:
@@ -2491,6 +2573,8 @@ async def update_model_provider(
             key_mask=mask_secret(body.api_key or decrypted.plaintext),
             changes=changes,
             target=snapshot.probe_target,
+            api_url=effective_url,
+            api_style=effective_style,
         )
         await db.refresh(provider)
         return ProviderUpdateResult(
@@ -2505,27 +2589,12 @@ async def update_model_provider(
     if body.name is not None:
         provider.display_name = body.name
     if body.api_url is not None:
-        provider.api_base_url = body.api_url
+        provider.api_base_url = effective_url
     if body.api_style is not None:
-        provider.api_style = body.api_style
-    if body.clear_headers:
-        provider.headers_ciphertext = _encrypt_headers({})
-    elif body.headers is not None:
-        previous_headers = decrypt_provider_headers(provider.headers_ciphertext)
-        merged_headers = {
-            key: previous_headers.get(key, value) if value == "****" else value
-            for key, value in body.headers.items()
-        }
-        provider.headers_ciphertext = _encrypt_headers(merged_headers)
+        provider.api_style = effective_style
+    if body.clear_headers or body.headers is not None:
+        provider.headers_ciphertext = _encrypt_headers(request_headers)
     if body.models is not None:
-        effective_style = body.api_style or provider.api_style
-        if effective_style in {"responses", "anthropic_messages"} and any(
-            model.supports_embeddings for model in body.models
-        ):
-            raise BusinessError(
-                ErrorCode.VALIDATION_ERROR,
-                f"{effective_style} does not support embedding models",
-            )
         await _replace_provider_models(db, provider.id, body.models)
         # 模型配置在子表中；显式触碰父行以递增乐观锁版本，令 revision 版本唯一。
         provider.updated_at = datetime.now(timezone.utc)
@@ -2561,6 +2630,8 @@ async def update_model_provider(
             key_mask=provider.api_key_mask,
             changes=build_changes(old_values, _auditable_values(provider)),
             target=snapshot.probe_target,
+            api_url=effective_url,
+            api_style=effective_style,
         )
     db.add(await _record_provider_revision(db, provider))
     await db.flush()

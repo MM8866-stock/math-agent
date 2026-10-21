@@ -409,7 +409,7 @@ async def test_region_binding_test_uses_chat_probe(db_session, provider):
 
 
 async def test_provider_probe_prefers_chat_for_region_bindings(db_session, provider):
-    """校验供应商探针在裁剪绑定下优先选择 chat 目标。"""
+    """校验供应商探针的目标选择：已保存配置优先，旧绑定契约按用途优先级。"""
     await _seed_binding(
         db_session,
         provider,
@@ -426,12 +426,30 @@ async def test_provider_probe_prefers_chat_for_region_bindings(db_session, provi
         config_version=1,
     )
 
+    # 默认口径（连接测试已保存配置）：只从当前配置的模型选目标，不借用绑定用途。
     chat_target = await _resolve_probe_target(db_session, provider.id)
     embedding_target = await _resolve_probe_target(db_session, embedding_provider.id)
+    assert (chat_target.kind, chat_target.purpose, chat_target.model_name) == (
+        "chat",
+        None,
+        CHAT_MODEL,
+    )
+    assert (embedding_target.kind, embedding_target.purpose, embedding_target.model_name) == (
+        "chat",
+        None,
+        CHAT_MODEL,
+    )
 
-    assert (chat_target.kind, chat_target.purpose) == ("chat", VISION_PURPOSE)
+    # 旧换钥契约（显式 prefer_configured_models=False）：按绑定状态与用途优先级。
+    legacy_chat = await _resolve_probe_target(
+        db_session, provider.id, prefer_configured_models=False
+    )
+    legacy_embedding = await _resolve_probe_target(
+        db_session, embedding_provider.id, prefer_configured_models=False
+    )
+    assert (legacy_chat.kind, legacy_chat.purpose) == ("chat", VISION_PURPOSE)
     # 只有裁剪/切题绑定的服务商也走 chat，但向量用途的优先级不受影响。
-    assert (embedding_target.kind, embedding_target.purpose) == (
+    assert (legacy_embedding.kind, legacy_embedding.purpose) == (
         "embedding",
         QUESTION_EMBEDDING_PURPOSE,
     )

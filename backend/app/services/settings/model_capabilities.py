@@ -20,12 +20,16 @@ RUNTIME_FIELDS = (
 )
 
 
-def _runtime_statement(provider_id, model_name):
-    return select(ModelProviderModel).where(
+def _runtime_statement(provider_id, model_name, *, configured_only=False):
+    statement = select(ModelProviderModel).where(
         ModelProviderModel.provider_id == provider_id,
         ModelProviderModel.model_id == model_name,
-        ModelProviderModel.is_configured.is_(True),
-    ).execution_options(populate_existing=True)
+    )
+    if configured_only:
+        statement = statement.where(ModelProviderModel.is_configured.is_(True))
+    # 已移除的模型保留容量记录，供沿历史连接版本执行的冻结任务读取；
+    # 新任务的能力解析则必须显式限定当前配置，不能拼接旧模型与新端点。
+    return statement.execution_options(populate_existing=True)
 
 
 def _runtime_values(model):
@@ -34,12 +38,16 @@ def _runtime_values(model):
     return {key: getattr(model, key) for key in RUNTIME_FIELDS}
 
 
-def runtime_capabilities_sync(db, provider_id, model_name):
-    return _runtime_values(db.scalar(_runtime_statement(provider_id, model_name)))
+def runtime_capabilities_sync(db, provider_id, model_name, *, configured_only=False):
+    return _runtime_values(db.scalar(
+        _runtime_statement(provider_id, model_name, configured_only=configured_only)
+    ))
 
 
-async def runtime_capabilities(db, provider_id, model_name):
-    return _runtime_values(await db.scalar(_runtime_statement(provider_id, model_name)))
+async def runtime_capabilities(db, provider_id, model_name, *, configured_only=False):
+    return _runtime_values(await db.scalar(
+        _runtime_statement(provider_id, model_name, configured_only=configured_only)
+    ))
 
 
 def model_request_parameters(parameters, capabilities):
@@ -80,5 +88,8 @@ async def current_capabilities(db, binding):
     )
     if revision is None or revision.revoked_at is not None:
         raise BusinessError(ErrorCode.MODEL_NOT_CONFIGURED, "模型版本不可用或已吊销")
+    model = await db.scalar(
+        _runtime_statement(binding.provider_id, binding.model_name, configured_only=True)
+    )
     return {**revision_capabilities(revision, binding.model_name),
-            **await runtime_capabilities(db, binding.provider_id, binding.model_name)}
+            **_runtime_values(model)}
