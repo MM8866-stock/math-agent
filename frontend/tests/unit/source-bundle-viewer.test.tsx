@@ -215,13 +215,18 @@ describe('确认材料对照', () => {
   it('未标记为组卷网来源时仍要求PDF，不能因空路径绕过旧材料加载', async () => {
     server.use(
       http.get(`${BASE}/question-candidates/:id/source-comparison`, () => HttpResponse.json(comparison({ crop_pdf_path: null }))),
-      http.get(`${BASE}/question-candidates/:id/source-materials/pdf`, () => HttpResponse.json({ error: { code: 'RESOURCE_NOT_FOUND' } }, { status: 404 })),
+      http.get(`${BASE}/question-candidates/:id/source-materials/pdf`, ({ request }) => {
+        calls.push(request.url)
+        return HttpResponse.json({ error: { code: 'RESOURCE_NOT_FOUND' } }, { status: 404 })
+      }),
     )
     const readiness: SourceReadiness[] = []
     render(<SourceBundleViewer candidateId="candidate-1" bundleHash={BUNDLE} contentHash={CONTENT}
       onReadiness={(value) => readiness.push(value)} />)
     await waitFor(() => expect(readiness.at(-1)?.ready).toBe(false))
     expect(screen.getByText('确认材料没有加载完成，不能据此通过。')).toBeVisible()
+    // 普通来源仍会尝试逐题 PDF；拿不到就不就绪，而不是当作辅助资源忽略。
+    expect(calls.some((url) => url.endsWith('/source-materials/pdf'))).toBe(true)
   })
 
   it('片段图像失败时给出重试，并且不能通过', async () => {
@@ -501,8 +506,11 @@ describe('确认材料对照', () => {
       <SourceBundleViewer candidateId="candidate-1" bundleHash={BUNDLE} contentHash={OTHER} onReadiness={(value) => readiness.push(value)} />,
     )
 
-    await waitFor(() => expect(readiness.at(-1)?.contentHash).toBe(OTHER))
-    expect(readiness.at(-1)?.ready).toBe(true)
+    // 等待新摘要与新就绪同时到达：先满足摘要再断言 ready 会撞上中间态的 ready:false。
+    await waitFor(() => {
+      expect(readiness.at(-1)?.contentHash).toBe(OTHER)
+      expect(readiness.at(-1)?.ready).toBe(true)
+    })
     expect(materialCalls().length).toBe(materialsBefore)
     expect(calls.filter((url) => url.endsWith('/source-comparison')).length).toBe(comparisonsBefore + 1)
     expect(revoked).toEqual([])
@@ -626,9 +634,12 @@ describe('确认材料对照', () => {
       <SourceBundleViewer candidateId="candidate-1" bundleHash={BUNDLE} contentHash={OTHER} onReadiness={(value) => readiness.push(value)} />,
     )
 
-    await waitFor(() => expect(readiness.at(-1)?.contentHash).toBe(OTHER))
-    expect(readiness.at(-1)?.ready).toBe(true)
+    await waitFor(() => {
+      expect(readiness.at(-1)?.contentHash).toBe(OTHER)
+      expect(readiness.at(-1)?.ready).toBe(true)
+    })
     expect(revoked.length).toBeGreaterThan(0)
+    // PDF 描述变化 → 签名变化 → 整包重载，重下 PDF。
     expect(calls.filter((url) => url.endsWith('/source-materials/pdf')).length).toBe(pdfCallsBefore + 1)
   })
 
@@ -817,6 +828,20 @@ describe('确认材料对照', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 
+  it('逐题 PDF 下载失败时撤销就绪，普通来源不能靠裁片绕过', async () => {
+    const readiness: SourceReadiness[] = []
+    server.use(http.get(`${BASE}/question-candidates/:id/source-materials/pdf`, ({ request }) => {
+      calls.push(request.url)
+      return HttpResponse.json({ error: { code: 'RESOURCE_NOT_FOUND', message: 'missing pdf' } }, { status: 404 })
+    }))
+    render(<SourceBundleViewer candidateId="candidate-1" bundleHash={BUNDLE} contentHash={CONTENT}
+      onReadiness={(value) => readiness.push(value)} />)
+    await waitFor(() => expect(readiness.at(-1)?.ready).toBe(false))
+    expect(screen.getByText('确认材料没有加载完成，不能据此通过。')).toBeVisible()
+    // PDF 是普通来源的必需材料，不是可选附件。
+    expect(calls.some((url) => url.endsWith('/source-materials/pdf'))).toBe(true)
+  })
+
   it('逐题材料 PDF 默认折叠，展开后才显示内容', async () => {
     const user = userEvent.setup()
     render(<SourceBundleViewer candidateId="candidate-1" bundleHash={BUNDLE} contentHash={CONTENT} />)
@@ -825,12 +850,15 @@ describe('确认材料对照', () => {
     const summary = screen.getByText('逐题材料 PDF')
     const details = summary.closest('details')
     expect(details).not.toHaveAttribute('open')
-    expect(screen.getByTitle('逐题材料 PDF')).not.toBeVisible()
+    expect(screen.queryByTitle('逐题材料 PDF')).not.toBeInTheDocument()
+    // PDF 是必需材料：完整加载时就已下载，折叠只是不渲染 iframe。
+    expect(calls.filter((url) => url.endsWith('/source-materials/pdf'))).toHaveLength(1)
 
     await user.click(summary)
     expect(details).toHaveAttribute('open')
-    expect(screen.getByTitle('逐题材料 PDF')).toHaveAttribute('src', 'blob:source-0')
-    expect(screen.getByTitle('逐题材料 PDF')).toBeVisible()
+    expect(await screen.findByTitle('逐题材料 PDF')).toHaveAttribute('src', expect.stringContaining('blob:source-'))
+    // 展开不触发第二次下载。
+    expect(calls.filter((url) => url.endsWith('/source-materials/pdf'))).toHaveLength(1)
   })
 
   it('原题图占满对照栏宽度，不再并排展示对应原页', async () => {

@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { SourceComparisonPartDto } from '@/lib/api'
 import { ReviewWorkbench } from '@/features/reviews/ReviewWorkbench'
+import { clearSourceMaterialCache } from '@/features/reviews/sourceMaterialCache'
 import { reviewTokens, sourceJobId } from '@/features/reviews/sourceReview'
 import { installFailedImageDecode, restoreImageDecode } from '../helpers/image-decode'
 import { server } from '../msw/server'
@@ -120,6 +121,9 @@ describe('第二次审核动作', () => {
   beforeEach(() => {
     contentHash = CONTENT
     calls.length = 0
+    // 材料缓存是模块级单例：用例之间必须从冷缓存开始，否则前一条缓存的同 sha 材料
+    // 会让本条用 server.use() 覆盖的失败响应根本不被请求（用例内部的暖缓存复用语义不受影响）。
+    clearSourceMaterialCache()
     if (typeof URL.createObjectURL !== 'function') URL.createObjectURL = () => ''
     if (typeof URL.revokeObjectURL !== 'function') URL.revokeObjectURL = () => {}
     let serial = 0
@@ -189,6 +193,99 @@ describe('第二次审核动作', () => {
 
   afterEach(() => {
     vi.restoreAllMocks()
+  })
+
+  it('批准后迟到列表不含当前题时，用户在新题上的编辑不能被静默清空', async () => {
+    const user = userEvent.setup()
+    let approved = false
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    const item = (id: string) => ({ ...candidate({ id }), paper_id: 'paper-1', paper_title: '2026年徐汇期末',
+      review_route: 'required', question_id: null, quality_status: null })
+    server.use(
+      // 批准后这条延迟响应只含 candidate-3：B 已被别的会话处理或翻页移走。
+      http.get(`${BASE}/reviews`, async () => {
+        if (approved) await gate
+        return HttpResponse.json({ items: approved ? [item('candidate-3')] : [item('candidate-1'), item('candidate-2')],
+          total: approved ? 1 : 2, page: 1, page_size: 20 })
+      }),
+      http.get(`${BASE}/question-candidates/:id/review-context`, ({ params }) => {
+        const id = String(params.id)
+        return HttpResponse.json(reviewContext({ id, question_no: id === 'candidate-2' ? '13' : id === 'candidate-3' ? '14' : '12',
+          stem_text: id === 'candidate-2' ? '下一题无需等待列表' : id === 'candidate-3' ? '第三方会话移入' : '已知集合 A…' }))
+      }),
+      http.get(`${BASE}/question-candidates/:id/source-comparison`, ({ params }) => (
+        HttpResponse.json({ ...comparison(), candidate_id: String(params.id) })
+      )),
+      http.post(`${BASE}/question-candidates/:id/approve`, () => {
+        approved = true
+        return HttpResponse.json({ candidate_id: 'candidate-1', status: 'approved', formal_question: null })
+      }),
+    )
+    render(<ReviewWorkbench initialPaperId="paper-1" onExit={vi.fn()} />)
+    try {
+      const approve = await screen.findByRole('button', { name: '通过并保存' })
+      await waitFor(() => expect(approve).toBeEnabled())
+      await user.click(approve)
+      // 上下文先到：B 已经打开，用户开始改。
+      expect(await screen.findByText('原卷题号 13')).toBeVisible()
+      await user.click(screen.getByRole('button', { name: '编辑题目' }))
+      await user.click(screen.getByRole('button', { name: '编辑题干源码' }))
+      await user.type(screen.getByLabelText('题干'), '用户正在改的草稿')
+      expect(screen.getByLabelText('题干')).toHaveValue('下一题无需等待列表用户正在改的草稿')
+    } finally {
+      release()
+    }
+    // 迟到列表不含 B：既不能切到 candidate-3，也不能把 B 的未保存草稿清空。
+    // 队列已变但用户有未保存编辑时，只提示并保留当前题目，不静默换题。
+    expect(await screen.findByText(
+      '待审队列已变化，当前题目已不在最新队列中；已保留当前题目及编辑内容，请核对后手动返回队列。',
+    )).toBeVisible()
+    expect(screen.getByLabelText('题干')).toHaveValue('下一题无需等待列表用户正在改的草稿')
+    expect(screen.queryByText('第三方会话移入')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '保存并继续' })).not.toBeInTheDocument()
+  })
+
+  it('通过后下一题不等待列表刷新，迟到列表不重复加载上下文', async () => {
+    const user = userEvent.setup()
+    let approved = false
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    const contexts: string[] = []
+    const item = (id: string) => ({ ...candidate({ id }), paper_id: 'paper-1', paper_title: '2026年徐汇期末',
+      review_route: 'required', question_id: null, quality_status: null })
+    server.use(
+      http.get(`${BASE}/reviews`, async () => {
+        if (approved) await gate
+        return HttpResponse.json({ items: approved ? [item('candidate-2')] : [item('candidate-1'), item('candidate-2')],
+          total: approved ? 1 : 2, page: 1, page_size: 20 })
+      }),
+      http.get(`${BASE}/question-candidates/:id/review-context`, ({ params }) => {
+        const id = String(params.id)
+        contexts.push(id)
+        return HttpResponse.json(reviewContext({ id, question_no: id === 'candidate-2' ? '13' : '12',
+          stem_text: id === 'candidate-2' ? '下一题无需等待列表' : '已知集合 A…' }))
+      }),
+      http.get(`${BASE}/question-candidates/:id/source-comparison`, ({ params }) => (
+        HttpResponse.json({ ...comparison(), candidate_id: String(params.id) })
+      )),
+      http.post(`${BASE}/question-candidates/:id/approve`, () => {
+        approved = true
+        return HttpResponse.json({ candidate_id: 'candidate-1', status: 'approved', formal_question: null })
+      }),
+    )
+    render(<ReviewWorkbench initialPaperId="paper-1" onExit={vi.fn()} />)
+    try {
+      const approve = await screen.findByRole('button', { name: '通过并保存' })
+      await waitFor(() => expect(approve).toBeEnabled())
+      await user.click(approve)
+      expect(await screen.findByText('原卷题号 13')).toBeVisible()
+      expect(contexts.filter((id) => id === 'candidate-2')).toHaveLength(1)
+    } finally {
+      release()
+    }
+    await waitFor(() => expect(screen.getByText('本页第 1 / 1 题')).toBeVisible())
+    expect(contexts.filter((id) => id === 'candidate-2')).toHaveLength(1)
   })
 
   it('区分摘要齐全、缺失和历史题目', () => {
@@ -271,8 +368,7 @@ describe('第二次审核动作', () => {
     const partUrl = part.getAttribute('src')
     // 组卷网来源没有逐题材料 PDF：对照栏不该留空的详情栏。
     const details = sourceType === 'paper' ? screen.getByText('逐题材料 PDF').closest('details') : null
-    const pdf = details ? screen.getByTitle('逐题材料 PDF') : null
-    const pdfUrl = pdf?.getAttribute('src')
+    // 基线：展开 PDF 之前就记一次，展开本身也不该再下载。
     const requestsBeforeSave = [...materialRequests]
     if (sourceType === 'zjw_question') {
       // 组卷网来源没有逐题材料 PDF：对照栏里不留空的详情栏（原来源对照区另有自己的 details，不算）。
@@ -284,6 +380,8 @@ describe('第二次审核动作', () => {
       await user.click(screen.getByText('逐题材料 PDF'))
       expect(details).toHaveAttribute('open')
     }
+    const pdf = details ? await screen.findByTitle('逐题材料 PDF') : null
+    const pdfUrl = pdf?.getAttribute('src')
 
     await user.click(screen.getByRole('button', { name: '编辑题目' }))
     await user.click(screen.getByRole('button', { name: '编辑题干源码' }))
@@ -514,7 +612,9 @@ describe('第二次审核动作', () => {
     }
     // 「选项 A」这个字段名仍然指向该字段：只读容器与编辑态 textarea 都被它标住。
     expect(within(editor).getByLabelText('选项 A')).toHaveValue('$0$')
-    const optionFields = within(editor).getAllByRole('textbox')
+    // 同区域另有「备注」textarea（aria-label="备注"），按选项名精确取四个，不靠数量兜底。
+    const optionFields = ['选项 A', '选项 B', '选项 C', '选项 D']
+      .map((label) => within(editor).getByLabelText(label))
     expect(optionFields).toHaveLength(4)
     expect(optionFields.map((field) => (field as HTMLTextAreaElement).value)).toEqual([
       '$0$',
@@ -547,6 +647,203 @@ describe('第二次审核动作', () => {
     expect(patchIndex).toBeLessThan(approveIndex)
     expect(calls[patchIndex]?.body).toMatchObject({ version: 1, stem_text: '已按来源原文整理的题干' })
     expect(calls[approveIndex]?.body).toMatchObject({ version: 2, bundle_hash: BUNDLE, content_hash: NEXT })
+  })
+
+  it('保存后新材料仍不一致时不自动批准', async () => {
+    const user = userEvent.setup()
+    server.use(
+      http.get(`${BASE}/question-candidates/:id/review-context`, () => HttpResponse.json({
+        ...reviewContext(),
+        presentation: { markdown: '', stem_text: '已按来源原文整理的题干', options: ['1', '2'], question_type: 'choice' },
+      })),
+      // 首次对照与候选摘要一致（门禁就绪）；保存后（contentHash 已变）回到的对照仍不一致。
+      http.get(`${BASE}/question-candidates/:id/source-comparison`, () =>
+        HttpResponse.json(comparison(contentHash === NEXT ? 'd'.repeat(64) : CONTENT))),
+    )
+    render(<ReviewWorkbench />)
+
+    const approve = await screen.findByRole('button', { name: '通过并保存' })
+    await waitFor(() => expect(approve).toBeEnabled())
+    await user.click(approve)
+
+    await waitFor(() => expect(calls.some((call) => call.method === 'PATCH')).toBe(true))
+    // 必须先观察到「门禁重新收紧」，否则不能只凭「还没发请求」断定拦截成立。
+    await waitFor(() => expect(screen.getByRole('button', { name: '通过并保存' })).toBeDisabled(), { timeout: 5000 })
+    expect(calls.some((call) => call.url.endsWith('/approve'))).toBe(false)
+  })
+
+  it('保存后新材料加载失败时不自动批准', async () => {
+    const user = userEvent.setup()
+    server.use(
+      http.get(`${BASE}/question-candidates/:id/review-context`, () => HttpResponse.json({
+        ...reviewContext(),
+        presentation: { markdown: '', stem_text: '已按来源原文整理的题干', options: ['1', '2'], question_type: 'choice' },
+      })),
+      http.get(`${BASE}/question-candidates/:id/source-comparison`, () => (contentHash === NEXT
+        ? HttpResponse.json({ error: { code: 'INTERNAL_ERROR', message: 'boom' } }, { status: 500 })
+        : HttpResponse.json(comparison(CONTENT)))),
+    )
+    render(<ReviewWorkbench />)
+
+    const approve = await screen.findByRole('button', { name: '通过并保存' })
+    await waitFor(() => expect(approve).toBeEnabled())
+    await user.click(approve)
+
+    await waitFor(() => expect(calls.some((call) => call.method === 'PATCH')).toBe(true))
+    await waitFor(() => expect(screen.getByRole('button', { name: '通过并保存' })).toBeDisabled(), { timeout: 5000 })
+    expect(calls.some((call) => call.url.endsWith('/approve'))).toBe(false)
+  })
+
+  it('保存后材料门禁未就绪时切题，不补发批准', async () => {
+    const user = userEvent.setup()
+    let releaseComparison!: () => void
+    const comparisonGate = new Promise<void>((resolve) => { releaseComparison = resolve })
+    const item = (id: string, no: string) => ({ id, review_route: 'required', status: 'review_required',
+      question_type: 'choice', stem_text: '已知集合 A…', question_no: no, paper_id: 'paper-1',
+      paper_title: '2026年徐汇期末', question_id: null, quality_status: null, version: 1 })
+    server.use(
+      // 队列里放两道题，切题按钮才有去处。
+      http.get(`${BASE}/reviews`, () => HttpResponse.json({
+        items: [item('candidate-1', '12'), item('candidate-2', '13')], total: 2, page: 1, page_size: 20,
+      })),
+      http.get(`${BASE}/question-candidates/:id/review-context`, ({ params }) => HttpResponse.json(
+        String(params.id) === 'candidate-2'
+          ? reviewContext({ id: 'candidate-2', question_no: '13', stem_text: '下一题' })
+          : {
+            ...reviewContext(),
+            presentation: { markdown: '', stem_text: '已按来源原文整理的题干', options: ['1', '2'], question_type: 'choice' },
+          },
+      )),
+      http.get(`${BASE}/question-candidates/:id/source-comparison`, async ({ params }) => {
+        // 只有保存后（contentHash 已是 NEXT）才挂起，首次加载必须正常就绪。
+        if (contentHash === NEXT && String(params.id) === 'candidate-1') await comparisonGate
+        return HttpResponse.json({ ...comparison(contentHash), candidate_id: String(params.id) })
+      }),
+    )
+    render(<ReviewWorkbench />)
+
+    const approve = await screen.findByRole('button', { name: '通过并保存' })
+    await waitFor(() => expect(approve).toBeEnabled())
+    await user.click(approve)
+    await waitFor(() => expect(calls.some((call) => call.method === 'PATCH')).toBe(true))
+
+    // 新材料还在路上时用户切到下一题：迟到的就绪结果不能替用户补发批准。
+    await user.click(await screen.findByRole('button', { name: '下一题' }))
+    expect(await screen.findByText('原卷题号 13')).toBeVisible()
+    releaseComparison()
+    await waitFor(() => expect(screen.getByText('原卷题号 13')).toBeVisible())
+    expect(calls.some((call) => call.url.endsWith('/approve'))).toBe(false)
+  })
+
+  it('保存后挂起新材料时点开拒绝候选并填写原因，迟到的合法同签名材料不能自动批准', async () => {
+    const user = userEvent.setup()
+    let releaseComparison!: () => void
+    const comparisonGate = new Promise<void>((resolve) => { releaseComparison = resolve })
+    let signalLateComparison!: () => void
+    const lateComparisonRequested = new Promise<void>((resolve) => { signalLateComparison = resolve })
+    server.use(
+      http.get(`${BASE}/question-candidates/:id/review-context`, () => HttpResponse.json({
+        ...reviewContext({ content_hash: contentHash, version: contentHash === NEXT ? 2 : 1 }),
+        presentation: { markdown: '', stem_text: '已按来源原文整理的题干', options: ['1', '2'], question_type: 'choice' },
+      })),
+      // 保存后的新材料完全合法：身份/version/摘要自洽，签名与点击前一致（不是「材料变了」而是「用户开始别的操作」）。
+      // 只在保存后挂起，保证首次门禁正常就绪，挂起的是这次自动批准正在等的新比较。
+      http.get(`${BASE}/question-candidates/:id/source-comparison`, async () => {
+        if (contentHash === NEXT) {
+          signalLateComparison()
+          await comparisonGate
+        }
+        return HttpResponse.json(comparison(contentHash))
+      }),
+    )
+    render(<ReviewWorkbench />)
+
+    const approve = await screen.findByRole('button', { name: '通过并保存' })
+    await waitFor(() => expect(approve).toBeEnabled())
+    await user.click(approve)
+    await waitFor(() => expect(calls.some((call) => call.method === 'PATCH')).toBe(true))
+    // 自动批准正等在门禁上：此时按钮消失/禁用，提示也在核对中。
+    await lateComparisonRequested
+    expect(calls.some((call) => call.url.endsWith('/approve'))).toBe(false)
+
+    // 用户在等待期间显式发起另一个交互：打开本地的「拒绝候选」并填写理由。
+    // fireEvent.click 不产生 pointerdown，所以不能靠伪造的 capture 顺序；这里走真实 click 激活。
+    fireEvent.click(screen.getByRole('button', { name: '拒绝候选' }))
+    const reason = await screen.findByLabelText('拒绝原因')
+    fireEvent.change(reason, { target: { value: '题干与来源不一致，需要重新生成' } })
+    expect(reason).toHaveValue('题干与来源不一致，需要重新生成')
+
+    // 释放这份合法且签名未变的新材料：门禁会重新完整 ready。
+    releaseComparison()
+    // 门禁必须真的重新就绪（按钮回到可点），否则「没有 approve」可能只是还没加载完。
+    await waitFor(() => expect(screen.getByRole('button', { name: '通过并保存' })).toBeEnabled(), { timeout: 5000 })
+    // 但用户已经开始拒绝流程，迟到的就绪结果不能替他自动提交批准。
+    expect(calls.some((call) => call.url.endsWith('/approve'))).toBe(false)
+    // 用户显式点击确认拒绝时，提交的只有拒绝，不会有批准。
+    fireEvent.click(screen.getByRole('button', { name: '确认拒绝' }))
+    await waitFor(() => expect(calls.some((call) => call.url.endsWith('/reject'))).toBe(true))
+    expect(calls.some((call) => call.url.endsWith('/approve'))).toBe(false)
+  })
+
+  it('保存后的新材料合法就绪但签名已变时，仍需用户重新确认才批准', async () => {
+    const user = userEvent.setup()
+    let releasePage!: () => void
+    const pageGate = new Promise<void>((resolve) => { releasePage = resolve })
+    let signalPageRequest!: () => void
+    const pageRequested = new Promise<void>((resolve) => { signalPageRequest = resolve })
+    server.use(
+      http.get(`${BASE}/question-candidates/:id/review-context`, () => HttpResponse.json({
+        ...reviewContext({ content_hash: contentHash, version: contentHash === NEXT ? 2 : 1 }),
+        presentation: { markdown: '', stem_text: '已按来源原文整理的题干', options: ['1', '2'], question_type: 'choice' },
+      })),
+      // 保存后重新裁剪：候选身份、version、contentHash 全部自洽，材料也都取得到。
+      // 只把首张片段的原页从第 2 页挪到第 3 页（同一次裁剪任务），片段 id/sha/path、逐题 PDF sha 与响应字节都不变：
+      // 片段身份没变，正确的暖缓存应当复用、不该重下；原页是真新增的请求。
+      // materialSignature 含 page_no 与 page_preview_path，签名因此真实变化。
+      http.get(`${BASE}/question-candidates/:id/source-comparison`, () => {
+        const base = comparison(contentHash)
+        if (contentHash !== NEXT) return HttpResponse.json(base)
+        return HttpResponse.json({
+          ...base,
+          parts: [{
+            ...base.parts[0],
+            page_no: 3,
+            page_preview_path: `/api/v1/imports/${JOB}/pages/3/preview`,
+          }],
+        })
+      }),
+      // 新原页给正常 200：新材料本身合法可读，红-绿差异只来自签名变化，不来自资源缺失。
+      http.get(`${BASE}/imports/${JOB}/pages/3/preview`, async () => {
+        signalPageRequest()
+        await pageGate
+        return new HttpResponse(new Uint8Array(64).fill(66), { headers: { 'Content-Type': 'image/png' } })
+      }),
+    )
+    render(<ReviewWorkbench />)
+
+    const approve = await screen.findByRole('button', { name: '通过并保存' })
+    await waitFor(() => expect(approve).toBeEnabled())
+    const partCallsBefore = calls.filter((call) => call.url.includes('/source-materials/parts/')).length
+    await user.click(approve)
+
+    // 保存后门禁必须重新收紧：新材料确实在重新取，而不是沿用旧就绪状态。
+    await waitFor(() => expect(calls.some((call) => call.method === 'PATCH')).toBe(true))
+    await pageRequested
+    expect(screen.getByRole('button', { name: '通过并保存' })).toBeDisabled()
+    expect(calls.some((call) => call.url.endsWith('/approve'))).toBe(false)
+    // 片段身份没变，正确的暖缓存不该被这次签名变化牵着重下。
+    expect(calls.filter((call) => call.url.includes('/source-materials/parts/')).length).toBe(partCallsBefore)
+
+    releasePage()
+    // 新材料全部取回、门禁重新合法就绪——但签名与点击前不同，不能替用户自动提交。
+    await waitFor(() => expect(screen.getByRole('button', { name: '通过并保存' })).toBeEnabled(), { timeout: 5000 })
+    expect(calls.some((call) => call.url.endsWith('/approve'))).toBe(false)
+
+    // 用户重新确认后仍可正常批准，提交的是保存后的版本与新摘要。
+    await user.click(screen.getByRole('button', { name: '通过并保存' }))
+    await waitFor(() => expect(calls.some((call) => call.url.endsWith('/approve'))).toBe(true))
+    const approveCall = calls.find((call) => call.url.endsWith('/approve'))
+    expect(approveCall?.body).toMatchObject({ version: 2, content_hash: NEXT })
   })
 
   it('展示稿保存失败时不批准', async () => {
@@ -832,7 +1129,8 @@ describe('第二次审核动作', () => {
     expect(screen.queryByLabelText('题目识别来源')).not.toBeInTheDocument()
     expect(screen.queryByText(/识别来源：/)).not.toBeInTheDocument()
     expect(screen.queryByText(/结构化完成不是正确性证明/)).not.toBeInTheDocument()
-    expect(reparse).toBeEnabled()
+    // 材料未就绪前会禁用这些动作，加载完成后才可点。
+    await waitFor(() => expect(reparse).toBeEnabled())
     await user.click(reparse)
     const dialog = await screen.findByRole('dialog', { name: '仅重解析本题' })
     expect(await within(dialog).findByText('vision-model')).toBeInTheDocument()
@@ -873,7 +1171,8 @@ describe('第二次审核动作', () => {
 
     expect(await screen.findByText('重解析失败：模型超时')).toBeVisible()
     const reparse = screen.getByRole('button', { name: '重解析本题' })
-    expect(reparse).toBeEnabled()
+    // 材料就绪后才解除 pending 禁用；失败提示本身不改变入口。
+    await waitFor(() => expect(reparse).toBeEnabled())
     expect(reparse).not.toHaveAttribute('aria-busy', 'true')
     // 失败提示不是说明卡片，也不改变入口；此时仍然没有任何提交动作。
     expect(calls).toEqual([])
@@ -895,7 +1194,8 @@ describe('第二次审核动作', () => {
     render(<ReviewWorkbench />)
 
     const reparse = await screen.findByRole('button', { name: '重解析本题' })
-    expect(reparse).toBeEnabled()
+    // 材料 pending 期间禁用；加载完成后可点，再改 dirty 才重新禁用。
+    await waitFor(() => expect(reparse).toBeEnabled())
 
     await user.click(screen.getByRole('button', { name: '编辑题目' }))
     await user.click(screen.getByRole('button', { name: '编辑题干源码' }))
@@ -924,6 +1224,10 @@ describe('第二次审核动作', () => {
         submitted = true
         return HttpResponse.json(candidate({ version: 2, split_evidence: evidence, regeneration_status: 'queued' }))
       }),
+      // 切到重解析产出的新候选后，对照必须跟着新候选 id，否则材料会因身份不一致而一直不就绪。
+      http.get(`${BASE}/question-candidates/:id/source-comparison`, ({ params }) => (
+        HttpResponse.json({ ...comparison(), candidate_id: String(params.id) })
+      )),
     )
     render(<ReviewWorkbench />)
     await user.click(await screen.findByRole('button', { name: '重解析本题' }))

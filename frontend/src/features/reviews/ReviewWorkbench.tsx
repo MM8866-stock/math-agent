@@ -19,11 +19,12 @@ import { CandidateEditor, type CandidateDraft } from './CandidateEditor'
 import { DuplicateDialog } from './DuplicateDialog'
 import { ReviewQueue } from './ReviewQueue'
 import { SourceViewer } from './SourceViewer'
-import { SourceBundleViewer, type SourceReadiness } from './SourceBundleViewer'
+import { SourceBundleViewer, type SourceMaterialVerification, type SourceReadiness } from './SourceBundleViewer'
 import { evidenceProblems, reopenCropFailure, reviewTokens, sourceReviewMode } from './sourceReview'
 import { reuseEvidence, completedReparseCandidateId } from './MineruReuseStatus'
 import { reparseCandidate } from '@/lib/api/paper-reviews'
 import { batchMaterialProblem } from './reviewMaterialGate'
+import { sourceMaterialCacheGeneration, subscribeSourceMaterialInvalidation } from './sourceMaterialCache'
 import { isOptionLabel, optionBindingProblem, storedOptions, type OptionDraft } from '@/lib/question-options'
 
 import { SingleQuestionReparseDialog } from './SingleQuestionReparseDialog'
@@ -40,7 +41,13 @@ interface BatchSnapshotItem {
 type BatchCheck =
   | { status: 'checking' }
   | { status: 'blocked'; reason: string }
-  | { status: 'ready'; items: BatchSnapshotItem[] }
+  | { status: 'ready'; items: BatchSnapshotItem[]; generation: number }
+
+/** 只等待当前操作保存后的完整门禁；不保存授权，也不持有材料 URL。 */
+interface ApprovalMaterialWait extends SourceMaterialVerification {
+  operation: number
+  resolve: (problem: string | null) => void
+}
 
 /** 退回裁剪成功后的提示；也是「去第一次裁剪审核」入口的显示条件。 */
 const REOPEN_CROP_DONE = '已退回裁剪审核，需重新确认材料并重新识别'
@@ -67,7 +74,7 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
   const [storedBaseline, setStoredBaseline] = useState('')
   const [queueLoading, setQueueLoading] = useState(true)
   const [contextLoading, setContextLoading] = useState(false)
-  const [busy, setBusy] = useState(false)
+  const [busy, setBusyState] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [duplicateOpen, setDuplicateOpen] = useState(false)
   const [leaveOpen, setLeaveOpen] = useState(false)
@@ -75,7 +82,8 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
   const [conflictOpen, setConflictOpen] = useState(false)
   const [submissionDisabled, setSubmissionDisabled] = useState(false)
   const [pagination, setPagination] = useState({ page: 1, pageSize: 20, total: 0 })
-  const [sourceGate, setSourceGate] = useState<{ identity: string; ready: boolean; reason: string | null }>({ identity: '', ready: false, reason: null })
+  const [sourceGate, setSourceGate] = useState<{ identity: string; ready: boolean; reason: string | null; generation: number }>({ identity: '', ready: false, reason: null, generation: sourceMaterialCacheGeneration() })
+  const [approvalChecking, setApprovalChecking] = useState(false)
   const [batchCheck, setBatchCheck] = useState<BatchCheck | null>(null)
   const [reopenJobId, setReopenJobId] = useState<string | null>(null)
   const [reopenedJobId, setReopenedJobId] = useState<string | null>(null)
@@ -85,6 +93,55 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
   const contextRequestRef = useRef(0)
   const batchRequestRef = useRef(0)
   const batchControllerRef = useRef<AbortController | null>(null)
+  const materialVerificationRef = useRef<SourceMaterialVerification | null>(null)
+  const materialReadinessRef = useRef<{ candidateId: string; version: number; readiness: SourceReadiness } | null>(null)
+  const approvalOperationRef = useRef(0)
+  const approvalWaitRef = useRef<ApprovalMaterialWait | null>(null)
+  const cancelApproval = useCallback((reason: string) => {
+    approvalOperationRef.current += 1
+    const waiting = approvalWaitRef.current
+    approvalWaitRef.current = null
+    waiting?.resolve(reason)
+    setApprovalChecking(false)
+  }, [])
+  const settleApprovalMaterial = useCallback(() => {
+    const waiting = approvalWaitRef.current
+    const current = materialReadinessRef.current
+    if (!waiting || !current || waiting.operation !== approvalOperationRef.current
+      || waiting.candidateId !== selectedIdRef.current || waiting.candidateId !== current.candidateId
+      || waiting.version !== current.version
+      || waiting.bundleHash !== current.readiness.bundleHash || waiting.contentHash !== current.readiness.contentHash) return
+    const { readiness } = current
+    const verification = materialVerificationRef.current
+    let problem = readiness.reason
+    if (readiness.ready) {
+      problem = !verification || verification.candidateId !== waiting.candidateId
+        || verification.bundleHash !== waiting.bundleHash || verification.contentHash !== waiting.contentHash
+        || verification.version !== waiting.version || verification.version !== readiness.version
+        || verification.generation !== waiting.generation || verification.generation !== sourceMaterialCacheGeneration()
+        ? '确认材料与保存后的题目版本不一致，本次自动批准已取消。'
+        : verification.signature !== waiting.signature
+          ? '确认材料已变化，请重新核对后再通过。本次不会自动批准新材料。'
+          : null
+    } else if (!problem) return
+    approvalWaitRef.current = null
+    waiting.resolve(problem)
+  }, [])
+  // 后台队列只能自动离开尚未开始操作的下一题；序号同步更新，不读取上一题闭包中的 dirty。
+  const currentWorkRef = useRef(0)
+  const setBusy = useCallback((nextBusy: boolean) => {
+    if (nextBusy) {
+      currentWorkRef.current += 1
+      if (approvalWaitRef.current) cancelApproval('已开始其他操作，本次自动批准已取消。')
+    }
+    setBusyState(nextBusy)
+  }, [cancelApproval])
+  const noteCurrentInteraction = () => {
+    currentWorkRef.current += 1
+    // 包括子组件本地的拒绝理由与纯 click 激活；不等提交或草稿回调才撤销。
+    // 材料加载/ready 更新不经过这些 DOM 交互入口，仍可正常衔接本次批准。
+    if (approvalWaitRef.current || approvalChecking) cancelApproval('已开始新的交互，本次自动批准已取消。')
+  }
 
   const [reparseOpen, setReparseOpen] = useState<string | null>(null)
   const reparseOperation = useRef<{ key: string; id: string } | null>(null)
@@ -93,10 +150,13 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
   const reparseKey = context ? `${context.candidate.id}:${context.candidate.version}:${context.candidate.bundle_hash}:${context.candidate.content_hash}` : null
 
   const selectId = useCallback((candidateId: string | null) => {
+    cancelApproval('已切换题目，本次自动批准已取消。')
+    materialVerificationRef.current = null
+    materialReadinessRef.current = null
     setReparseOpen(null)
     selectedIdRef.current = candidateId
     setSelectedId(candidateId)
-  }, [])
+  }, [cancelApproval])
 
   const applyCandidate = useCallback((candidate: CandidateDto, presentation?: ReviewPresentationDto | null) => {
     const nextDraft = toDraft(candidate, presentation)
@@ -137,7 +197,7 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
   }, [onExit, initialPaperId, selectId])
 
   // 返回本次加载到的题目；被更新的请求取代或加载失败时返回 null，调用方据此决定是否还要留在工作台。
-  const loadQueue = useCallback(async (nextFilters: ReviewListParams, openFirst = false, preferredId: string | null = null, requirePreferred = false): Promise<ReviewItemDto[] | null> => {
+  const loadQueue = useCallback(async (nextFilters: ReviewListParams, openFirst = false, preferredId: string | null = null, requirePreferred = false, preserveSelection = false): Promise<ReviewItemDto[] | null> => {
     const request = ++queueRequestRef.current
     setQueueLoading(true)
     setSelectedIds(new Set())
@@ -171,6 +231,8 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
       if (effectiveFilters !== nextFilters) setFilters(effectiveFilters)
       setItems(result.items)
       setPagination({ page: result.page, pageSize: result.page_size, total: result.total })
+      // 批准后的列表同步不能清掉已经并行打开的下一题，也不重复请求其上下文。
+      if (preserveSelection) return result.items
       // 指定的下一题可能已被其他会话处理掉，这时落到本页第一题，不为已消失的题目请求上下文。
       const firstId = openFirst
         ? (preferredId && result.items.some((item) => item.id === preferredId) ? preferredId : result.items[0]?.id ?? null)
@@ -243,6 +305,7 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
   const selectedItems = useMemo(() => items.filter((item) => selectedIds.has(item.id)), [items, selectedIds])
   const sourceIdentity = `${context?.candidate.id ?? ''}:${context?.candidate.bundle_hash ?? ''}:${context?.candidate.content_hash ?? ''}`
   const sourceReady = sourceGate.identity === sourceIdentity && sourceGate.ready
+    && sourceGate.generation === sourceMaterialCacheGeneration()
   const sourceBlockReason = sourceGate.identity === sourceIdentity ? sourceGate.reason : null
   const reviewDecision = context ? reviewTokens(context.candidate) : null
   const approveBlockedReason = !reviewDecision || reviewDecision.kind === 'legacy'
@@ -251,9 +314,11 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
       ? '材料摘要不完整，不能用整卷文本代替已确认材料，也不能据此通过。'
       : dirty
         ? '还有未保存的修改，不能批准。请先保存；保存后会重新加载当前内容摘要，并保留你的编辑。'
-        : sourceReady
-          ? null
-          : (sourceBlockReason || '确认材料没有加载完成，不能据此通过。')
+        : approvalChecking
+          ? '正在核对保存后的确认材料；可切换题目取消本次批准。'
+          : sourceReady
+            ? null
+            : (sourceBlockReason || '确认材料没有加载完成，不能据此通过。')
   const reparsePending = context?.candidate.regeneration_status === 'queued' || context?.candidate.regeneration_status === 'running'
 
   // Poll status only; never replay a submitted operation or replace an unsaved draft.
@@ -284,23 +349,76 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
     return () => { active = false; clearTimeout(timer) }
   }, [reparsePending, dirty, busy, context, filters, loadQueue, applyCandidate])
 
+  const onMaterialVerification = useCallback((verification: SourceMaterialVerification | null) => {
+    if (verification && verification.candidateId !== selectedIdRef.current) return
+    materialVerificationRef.current = verification
+  }, [])
+
   const onSourceReadiness = useCallback((readiness: SourceReadiness) => {
-    setSourceGate({ identity: sourceIdentity, ready: readiness.ready, reason: readiness.reason })
-  }, [sourceIdentity])
+    // 旧视图的 cleanup/迟到回调不能给当前内容摘要重新授予 ready。
+    if (readiness.bundleHash !== context?.candidate.bundle_hash || readiness.contentHash !== context?.candidate.content_hash) return
+    materialReadinessRef.current = context ? { candidateId: context.candidate.id, version: context.candidate.version, readiness } : null
+    const verification = materialVerificationRef.current
+    const verified = readiness.ready && verification !== null
+      && verification.candidateId === context?.candidate.id
+      && verification.bundleHash === readiness.bundleHash && verification.contentHash === readiness.contentHash
+      && verification.version === context?.candidate.version && verification.version === readiness.version
+      && verification.generation === sourceMaterialCacheGeneration()
+    setSourceGate({ identity: sourceIdentity, ready: verified, reason: readiness.reason, generation: sourceMaterialCacheGeneration() })
+    settleApprovalMaterial()
+  }, [context, sourceIdentity, settleApprovalMaterial])
+
+  useEffect(() => {
+    const unsubscribe = subscribeSourceMaterialInvalidation((failure) => {
+      const reason = '确认材料缓存已失效，请重新加载。'
+      materialVerificationRef.current = null
+      materialReadinessRef.current = null
+      cancelApproval(failure?.message ?? reason)
+      const failedIdentity = failure
+        ? `${failure.expected.candidateId}:${failure.expected.bundleHash}:${failure.expected.contentHash}`
+        : null
+      const batchReason = failure && failure.signal === batchControllerRef.current?.signal
+        ? `有题目的确认材料没有就绪：${failure.message} 不能批量通过，请逐题审核，不会自动提交。`
+        : reason
+      batchRequestRef.current += 1
+      batchControllerRef.current?.abort()
+      setSourceGate((current) => ({
+        ...current,
+        ready: false,
+        reason: current.identity === failedIdentity && failure ? failure.message : reason,
+        generation: sourceMaterialCacheGeneration(),
+      }))
+      setBatchCheck((current) => current ? { status: 'blocked', reason: batchReason } : current)
+    })
+    return () => {
+      unsubscribe()
+      batchRequestRef.current += 1
+      batchControllerRef.current?.abort()
+      materialVerificationRef.current = null
+      materialReadinessRef.current = null
+      // 卸载不再调 state；只结算等待，后续 async continuation 由操作序号挡住。
+      approvalOperationRef.current += 1
+      const waiting = approvalWaitRef.current
+      approvalWaitRef.current = null
+      waiting?.resolve('审核工作台已关闭，本次自动批准已取消。')
+    }
+  }, [cancelApproval])
 
   const beginBatch = (action: ReviewBatchDto['action']) => {
     if (busy) return
+    cancelApproval('已开始批量操作，本次自动批准已取消。')
     setBatchAction(action)
     setBatchReason('')
     setError(null)
     const request = ++batchRequestRef.current
+    const generation = sourceMaterialCacheGeneration()
+    batchControllerRef.current?.abort()
     if (action === 'delete') {
       setBatchCheck(null)
       return
     }
     setBatchCheck({ status: 'checking' })
     const currentItems = selectedItems
-    batchControllerRef.current?.abort()
     const controller = new AbortController()
     batchControllerRef.current = controller
     void (async () => {
@@ -348,7 +466,9 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
             label: item.stem_text,
           })
         }
-        if (request === batchRequestRef.current) setBatchCheck({ status: 'ready', items: ready })
+        if (request === batchRequestRef.current && generation === sourceMaterialCacheGeneration() && !controller.signal.aborted) {
+          setBatchCheck({ status: 'ready', items: ready, generation })
+        }
       } catch (checkError) {
         if (request === batchRequestRef.current) {
           setBatchCheck({
@@ -380,6 +500,10 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
     if (!batchAction || !selectedItems.length) return
     if (batchAction === 'delete' && selectedItems.some((item) => item.review_route !== 'required')) return
     if ((batchAction === 'approve' || batchAction === 'reject') && batchCheck?.status !== 'ready') return
+    if (batchCheck?.status === 'ready' && batchCheck.generation !== sourceMaterialCacheGeneration()) {
+      setBatchCheck({ status: 'blocked', reason: '确认材料缓存已失效，请重新加载。' })
+      return
+    }
     const action = batchAction
     const payloadItems = action === 'delete'
       ? selectedItems.map((item) => ({
@@ -443,8 +567,9 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
     setStoredBaseline(serializeDraft(storedDraft(candidate)))
   }
 
-  const save = async () => {
+  const save = async (approvalOperation?: number) => {
     if (!context || !draft) return null
+    if (approvalOperation === undefined) cancelApproval('已开始保存，本次自动批准已取消。')
     const candidateId = context.candidate.id
     const snapshot = draft
     const before = reviewTokens(context.candidate)
@@ -467,10 +592,10 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
     }
   }
 
-  const persistIfNeeded = async () => {
+  const persistIfNeeded = async (approvalOperation: number) => {
     if (!context || !draft) return null
     if (serializeDraft(draft) === storedBaseline) return context.candidate
-    return save()
+    return save(approvalOperation)
   }
 
   const saveAndContinue = async () => {
@@ -486,13 +611,33 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
   }
 
   const finishCurrent = async () => {
-    // 试卷模式下继续自动下一题：还有待审题就打开下一道，本卷再没有待审题时才退回试卷概览。
-    const remaining = onExit ? await loadQueue(filters, true, nextPendingId()) : await loadQueue(filters, true)
+    const preferredId = nextPendingId()
+    if (preferredId) {
+      // 已知下一题时立即请求其新上下文，队列同步不再成为切题的前置等待。
+      moveTo(preferredId)
+      const navigation = contextRequestRef.current
+      const work = currentWorkRef.current
+      void loadQueue(filters, false, null, false, true).then((remaining) => {
+        if (!remaining || navigation !== contextRequestRef.current) return
+        // 其他会话可能已处理这题；以最新队列为准回退，但不打断用户后来切走的题。
+        if (selectedIdRef.current !== preferredId) return
+        if (remaining.some((item) => item.id === preferredId)) return
+        if (work !== currentWorkRef.current) {
+          setNotice('待审队列已变化，当前题目已不在最新队列中；已保留当前题目及编辑内容，请核对后手动返回队列。')
+          return
+        }
+        if (onExit && remaining.length === 0) moveTo(null)
+        else moveTo(remaining[0]?.id ?? null)
+      })
+      return
+    }
+    // 列表末尾且没有本地下一题时，仍向后端确认剩余页，不凭本地空列表认定整卷完成。
+    const remaining = await loadQueue(filters, true)
     if (onExit && remaining && remaining.length === 0) onExit()
   }
 
   const approve = async () => {
-    if (!context || !draft) return
+    if (!context || !draft || busy || approvalChecking) return
     const candidateId = context.candidate.id
     const decision = reviewTokens(context.candidate)
     if (decision.kind === 'incomplete') {
@@ -514,15 +659,61 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
       return
     }
     const questionVersion = context.formal_question?.version
-    // 展示稿可能与候选原值不同（例如已按来源原文整理），批准前必须先把它保存成当前候选，
-    // 再按保存后的版本和两份摘要提交，否则批准的是用户看不到的旧内容。
-    const candidate = await persistIfNeeded()
+    const materialGeneration = sourceMaterialCacheGeneration()
+    const seenMaterials = materialVerificationRef.current
+    if (decision.kind === 'confirmed' && (!seenMaterials
+      || seenMaterials.candidateId !== candidateId || seenMaterials.version !== context.candidate.version
+      || seenMaterials.bundleHash !== decision.bundleHash || seenMaterials.contentHash !== decision.contentHash
+      || seenMaterials.generation !== materialGeneration)) {
+      setError('确认材料没有加载完成，不能据此通过。')
+      return
+    }
+    cancelApproval('已开始新的审核操作，本次自动批准已取消。')
+    const operation = approvalOperationRef.current
+    // 展示稿先写回当前候选。自动衔接只等待本次保存后的完整 viewer 门禁，不能重标旧 ready。
+    const candidate = await persistIfNeeded(operation)
     if (!candidate || candidate.id !== candidateId) return
-    if (selectedIdRef.current !== candidateId) return
+    if (selectedIdRef.current !== candidateId || operation !== approvalOperationRef.current) return
     const approved = reviewTokens(candidate)
-    if (approved.kind === 'incomplete') {
+    if (approved.kind === 'incomplete' || (decision.kind === 'confirmed' && approved.kind !== 'confirmed')) {
       setError('材料摘要不完整，不能据此通过。')
       return
+    }
+    if (approved.kind === 'confirmed') {
+      if (decision.kind !== 'confirmed' || !seenMaterials || approved.bundleHash !== decision.bundleHash
+        || materialGeneration !== sourceMaterialCacheGeneration()) {
+        setError('确认材料已变化，请重新核对后再通过。本次不会自动批准新材料。')
+        return
+      }
+      if (approved.contentHash !== decision.contentHash || candidate.version !== context.candidate.version) {
+        setApprovalChecking(true)
+        const problem = await new Promise<string | null>((resolve) => {
+          approvalWaitRef.current = {
+            ...seenMaterials,
+            contentHash: approved.contentHash,
+            version: candidate.version,
+            operation,
+            resolve,
+          }
+          // 新比较可能已在 PATCH 的 React 提交期间完成；只检查已记录的新身份，不等旧闭包。
+          settleApprovalMaterial()
+        })
+        if (operation !== approvalOperationRef.current || selectedIdRef.current !== candidateId) return
+        setApprovalChecking(false)
+        if (problem) {
+          setError(problem)
+          return
+        }
+      }
+      // Promise 结算到实际 POST 之间也不能被 clear、切题或新操作撤销后继续。
+      const current = materialVerificationRef.current
+      if (operation !== approvalOperationRef.current || materialGeneration !== sourceMaterialCacheGeneration()
+        || !current || current.candidateId !== candidateId || current.version !== candidate.version
+        || current.bundleHash !== approved.bundleHash || current.contentHash !== approved.contentHash
+        || current.generation !== materialGeneration || current.signature !== seenMaterials.signature) {
+        setError('确认材料已失效或变化，本次自动批准已取消，请重新核对。')
+        return
+      }
     }
     setBusy(true)
     setError(null)
@@ -667,6 +858,7 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
    */
   const askReopenCrop = (jobId: string) => {
     if (busy) return
+    cancelApproval('已开始退回裁剪，本次自动批准已取消。')
     if (dirty) {
       setError('还有未保存的修改。请先保存或放弃，再退回裁剪修改。')
       return
@@ -817,7 +1009,14 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
             <button type="button" onClick={() => requestMove(null)} className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium">{onExit ? '返回本卷' : '选择题目 · 批量处理'}</button>
             <span className="text-xs text-slate-500">本页第 {items.findIndex((item) => item.id === selectedId) + 1} / {items.length} 题</span>
           </div>
-          <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)] xl:items-start">
+          <div
+            className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)] xl:items-start"
+            onFocusCapture={noteCurrentInteraction}
+            onPointerDownCapture={noteCurrentInteraction}
+            onClickCapture={noteCurrentInteraction}
+            onKeyDownCapture={noteCurrentInteraction}
+            onChangeCapture={noteCurrentInteraction}
+          >
             {context && draft ? (
               <CandidateEditor
                 key={`editor-${context.candidate.id}`}
@@ -828,10 +1027,17 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
                 submissionDisabled={submissionDisabled}
                 error={error}
                 approveBlockedReason={approveBlockedReason}
-                onDraftChange={setDraft}
+                onDraftChange={(nextDraft) => {
+                  currentWorkRef.current += 1
+                  cancelApproval('草稿已变化，本次自动批准已取消。')
+                  setDraft(nextDraft)
+                }}
                 onSave={() => void save()}
                 onApprove={() => void approve()}
-                onDuplicate={() => setDuplicateOpen(true)}
+                onDuplicate={() => {
+                  cancelApproval('已开始关联相似题，本次自动批准已取消。')
+                  setDuplicateOpen(true)
+                }}
                 onReject={(reason) => void reject(reason)}
                 onNext={() => requestMove(nextId)}
               />
@@ -840,16 +1046,19 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
               <SourceBundleViewer
                 key={context.candidate.id}
                 candidateId={context.candidate.id}
+                candidateVersion={context.candidate.version}
                 bundleHash={context.candidate.bundle_hash}
                 contentHash={context.candidate.content_hash}
                 problems={evidenceProblems(context.candidate.split_evidence)}
                 figures={context.candidate.figures}
                 evidence={context.candidate.split_evidence}
                 onReadiness={onSourceReadiness}
+                onMaterialVerification={onMaterialVerification}
                 onReopenCrop={askReopenCrop}
                 reopenDisabled={busy || submissionDisabled}
                 onReparse={reuseEvidence(context.candidate.split_evidence) && context.candidate.status !== 'approved' ? () => {
                   if (!reparseKey) return
+                  cancelApproval('已开始重新解析，本次自动批准已取消。')
                   if (reparseOperation.current?.key !== reparseKey) reparseOperation.current = { key: reparseKey, id: crypto.randomUUID() }
                   setReparseOpen(reparseKey)
                 } : undefined}

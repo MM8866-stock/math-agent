@@ -7,7 +7,7 @@ import { isAxiosError } from 'axios'
 import type { CandidateDto, SourceComparisonDto, SourceComparisonPartDto, SourceFigureAssetDto } from '@/lib/api'
 import { api, getCandidateFigure, getCandidateSourceFigure, getCandidateSourcePart, getCandidateSourcePdf, getImportPagePreview, getSourceComparison } from '@/lib/api'
 import { toErrorView } from '@/lib/view-models/errors'
-import { cachedSourceBlob, clearSourceMaterialCache } from './sourceMaterialCache'
+import { cachedSourceBlob, clearSourceMaterialCache, sourceMaterialCacheGeneration } from './sourceMaterialCache'
 
 const HASH_RE = /^[0-9a-f]{64}$/
 const PAGE_PREVIEW_RE = /^\/api\/v1\/imports\/([^/]{1,80})\/pages\/([1-9]\d*)\/preview$/
@@ -306,6 +306,12 @@ export interface LoadedSourceMaterials {
   issues: string[]
 }
 
+/** 首张片段已由 Image.decode 确认可显示；其余材料仍在加载，不构成审核就绪。 */
+export interface SourceMaterialsPreview {
+  comparison: SourceComparisonDto
+  partUrls: Record<string, string>
+}
+
 /** 来源材料加载结果：成功时给出材料集合，失败时给出原因。 */
 export type SourceMaterialsResult =
   | { kind: 'ok'; bundle: LoadedSourceMaterials }
@@ -423,10 +429,49 @@ export const PAGE_IMAGE_PROBLEM = '有原页图像没有解码成功，不能据
 /** 配图图像解码失败时的统一提示文案。 */
 export const FIGURE_IMAGE_PROBLEM = '有配图图像没有解码成功，不能据此通过。'
 
-async function imagesDecode(urls: readonly string[]): Promise<boolean> {
-  if (!urls.length) return true
-  const outcomes = await Promise.all(urls.map((url) => probeImageDecodes(url)))
-  return !outcomes.includes('failed')
+const MATERIAL_DOWNLOAD_CONCURRENCY = 8
+const MATERIAL_DECODE_CONCURRENCY = 4
+
+/** 原生 decode 不接收 signal；取消只结束本批等待，不改变探测结果或添加兼容回退。 */
+function decodeMaterialImage(url: string, signal: AbortSignal): Promise<ImageDecodeOutcome> {
+  signal.throwIfAborted()
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(signal.reason)
+    signal.addEventListener('abort', onAbort, { once: true })
+    void probeImageDecodes(url).then((decoded) => {
+      signal.removeEventListener('abort', onAbort)
+      resolve(decoded)
+    }, (reason: unknown) => {
+      signal.removeEventListener('abort', onAbort)
+      reject(reason)
+    })
+  })
+}
+
+/** 两个独立的 FIFO 队列分别限制下载和解码；解码不能占着网络槽位等待。 */
+function materialTaskQueue(limit: number, checkCurrent: () => void) {
+  let active = 0
+  const waiting: Array<() => void> = []
+  return async <T>(task: () => Promise<T>): Promise<T> => {
+    if (active >= limit) await new Promise<void>((resolve) => waiting.push(resolve))
+    else active += 1
+    try {
+      checkCurrent()
+      return await task()
+    } finally {
+      // 有等待者时直接移交已占的槽位，防止新任务插队或突破并发上限。
+      const next = waiting.shift()
+      if (next) next()
+      else active -= 1
+    }
+  }
+}
+
+function checkMaterialLoad(signal: AbortSignal, generation: number): void {
+  signal.throwIfAborted()
+  if (generation !== sourceMaterialCacheGeneration()) {
+    throw new Error('确认材料缓存已失效，请重新加载。')
+  }
 }
 
 /**
@@ -470,7 +515,7 @@ export function figureLoadTarget(candidateId: string, figure: SourceFigureAssetD
 }
 
 /**
- * 加载一份确认材料：逐题 PDF、每段图像、对应原页和两类配图。
+ * 加载一份完整确认材料：普通来源 PDF、裁片、去重原页与两类配图，同批下载并逐图解码。
  *
  * 参数:
  * expected: 当前候选题 id 与两份摘要，用来拒绝加载到别的材料。
@@ -478,6 +523,7 @@ export function figureLoadTarget(candidateId: string, figure: SourceFigureAssetD
  * signal: 切换候选题或重试时用来中止旧请求。
  * urls: 收集本次创建的对象 URL，调用方负责释放。
  * candidateFigures: 候选当前 figures 与 split_evidence；补图资产不在确认包里，必须从这里读。
+ * onPreview: 首张片段明确解码成功时的只读预览；URL 所有权仍在 urls，不可据此批准。
  *
  * 返回:
  * 必需资源全部拿到 → ok；任何必需资源没拿到 → failed，调用方必须保持不可批准。
@@ -489,55 +535,77 @@ export async function loadSourceMaterials(
   urls: string[],
   candidateFigures?: CandidateFigureSource | null,
   bypassCache = false,
+  onPreview?: (preview: SourceMaterialsPreview) => void,
 ): Promise<SourceMaterialsResult> {
+  const generation = sourceMaterialCacheGeneration()
+  const checkCurrent = () => checkMaterialLoad(signal, generation)
+  checkCurrent()
   // 每次仍向服务端核对授权、材料版本与正文摘要；不能以缓存替代审核门禁。
   let comparison: SourceComparisonDto
   try { comparison = await getSourceComparison(expected.candidateId, signal) } catch (cause) {
-    if (!signal.aborted) clearSourceMaterialCache()
+    if (!signal.aborted && generation === sourceMaterialCacheGeneration()) {
+      clearSourceMaterialCache({ signal, expected, message: toErrorView(cause).message })
+    }
     throw cause
   }
+  checkCurrent()
   if (!comparisonAgrees(comparison, expected)) {
-    clearSourceMaterialCache()
-    return { kind: 'failed', message: '确认材料与当前题目不一致，不能据此通过。' }
+    const message = '确认材料与当前题目不一致，不能据此通过。'
+    clearSourceMaterialCache({ signal, expected, message })
+    return { kind: 'failed', message }
   }
+  if (comparison.parts.length === 0) return { kind: 'failed', message: '没有可供核对的来源图片。' }
+  const signature = materialSignature(comparison)
   const blob = (identity: unknown, load: () => Promise<Blob>) => cachedSourceBlob(
-    JSON.stringify([expected.candidateId, materialSignature(comparison), identity]), load, signal, bypassCache,
+    JSON.stringify([expected.candidateId, signature, identity]), load, signal, bypassCache,
   )
-  const parallel = async (tasks: Promise<void>[]) => {
-    // 等已启动的同批下载全部结束才报错，避免失败清理后还有请求创建泄漏的对象 URL。
-    const results = await Promise.allSettled(tasks)
-    const failed = results.find((item): item is PromiseRejectedResult => item.status === 'rejected')
-    if (failed) throw failed.reason
-  }
   const partIds = new Set(comparison.parts.map((part) => part.part_id))
   const issues = materialIssues(comparison, problems, partIds)
   try {
     let pdfUrl: string | null = null
-    if (comparison.source_type !== 'zjw_question') {
-      const pdf = await blob(['pdf', comparison.crop_pdf_sha256], () => getCandidateSourcePdf(expected.candidateId, signal))
-      pdfUrl = URL.createObjectURL(pdf)
-      urls.push(pdfUrl)
-    }
-    if (comparison.parts.length === 0) return { kind: 'failed', message: '没有可供核对的来源图片。' }
     const partUrls: Record<string, string> = {}
-    await parallel(comparison.parts.map(async (part) => {
-      const image = await blob(['part', part.part_id, part.image_sha256, part.image_path], () => getCandidateSourcePart(expected.candidateId, part.part_id, signal))
-      const url = URL.createObjectURL(image)
-      urls.push(url)
-      partUrls[part.part_id] = url
-    }))
     const pageUrls: Record<number, string> = {}
+    const figureUrls: Record<string, string> = {}
+    const downloadedFigureUrls: string[] = []
+    const figureProblems: string[] = []
+    const decodeProblems = new Set<string>()
+    type MaterialTask = {
+      identity: unknown
+      load: () => Promise<Blob>
+      publish: (url: string) => void
+      decodeProblem?: string
+      downloadProblem?: () => void
+      decoded?: (url: string) => void
+    }
+    // 先把各类任务完整放入同一张表，再开始调度；首张片段优先，PDF 不阻塞其他类别。
+    const partTasks: MaterialTask[] = comparison.parts.map((part, index) => ({
+      identity: ['part', part.part_id, part.image_sha256, part.image_path],
+      load: () => getCandidateSourcePart(expected.candidateId, part.part_id, signal),
+      publish: (url) => { partUrls[part.part_id] = url },
+      decodeProblem: PART_IMAGE_PROBLEM,
+      decoded: index === 0 ? (url) => onPreview?.({ comparison, partUrls: { [part.part_id]: url } }) : undefined,
+    }))
+    const tasks: MaterialTask[] = []
+    const firstPart = partTasks[0]
+    if (firstPart) tasks.push(firstPart)
+    // 普通来源沿用逐题 PDF 必须成功的条件；zjw_question 没有逐题 PDF/原页，不额外请求。
+    if (comparison.source_type !== 'zjw_question') tasks.push({
+      identity: ['pdf', comparison.crop_pdf_sha256, comparison.crop_pdf_path],
+      load: () => getCandidateSourcePdf(expected.candidateId, signal),
+      publish: (url) => { pdfUrl = url },
+    })
+    tasks.push(...partTasks.slice(1))
     const pages = new Map<number, string>()
-    comparison.parts.forEach((part) => {
+    if (comparison.source_type !== 'zjw_question') comparison.parts.forEach((part) => {
       const located = parseOriginalPage(part.page_preview_path)
       if (located && part.page_no === located.page) pages.set(located.page, located.jobId)
     })
-    await parallel([...pages].map(async ([page, jobId]) => {
-      const image = await blob(['page', jobId, page], () => getImportPagePreview(jobId, page, signal))
-      const url = URL.createObjectURL(image)
-      urls.push(url)
-      pageUrls[page] = url
-    }))
+    for (const [page, jobId] of pages) tasks.push({
+      identity: ['page', jobId, page],
+      load: () => getImportPagePreview(jobId, page, signal),
+      publish: (url) => { pageUrls[page] = url },
+      decodeProblem: PAGE_IMAGE_PROBLEM,
+    })
     // 确认包里的配图 + 候选当前的补图：后者只在候选 figures/figure_refs 里，确认包看不到。
     const figureAssets: LoadedFigureAsset[] = comparison.figure_assets.map((asset) => ({ asset, origin: 'confirmed' as const }))
     const seenFigureKeys = new Set(comparison.figure_assets.map((asset) => figureIdentity(asset)))
@@ -547,42 +615,70 @@ export async function loadSourceMaterials(
       seenFigureKeys.add(key)
       figureAssets.push({ asset, origin: 'candidate' })
     }
-    const figureUrls: Record<string, string> = {}
-    for (const { asset: figure } of figureAssets) {
+    figureAssets.forEach(({ asset: figure }, index) => {
       const target = figureLoadTarget(expected.candidateId, figure)
       if (!target) {
         // 没有路径的配图本来就没有图像；有路径却读不到的必须算作材料未就绪。
-        if (!figure.path) continue
-        issues.push(`配图 ${figureLabel(figure)} 的路径无法核对，不能据此通过。`)
-        continue
+        if (figure.path) figureProblems[index] = `配图 ${figureLabel(figure)} 的路径无法核对，不能据此通过。`
+        return
       }
-      try {
-        const image = await blob(['figure', figureIdentity(figure), figure.sha256, target], () => {
+      tasks.push({
+        identity: ['figure', figureIdentity(figure), figure.sha256, target],
+        load: () => {
           if (target.kind === 'source') return getCandidateSourceFigure(target.candidateId, target.figureId, signal)
           if (target.kind === 'candidate') return getCandidateFigure(target.candidateId, target.artifactId, signal)
           return loadConfirmedFigure(target.jobId, target.questionKey, target.figureId, signal)
+        },
+        publish: (url) => { downloadedFigureUrls[index] = url },
+        decodeProblem: FIGURE_IMAGE_PROBLEM,
+        downloadProblem: () => {
+          // 单张配图失败保留其余材料，但仍阻止批准；按资产顺序报告，不取决于返回顺序。
+          figureProblems[index] = `配图 ${figureLabel(figure)} 的图像没有加载，不能据此通过。`
+        },
+      })
+    })
+    const download = materialTaskQueue(MATERIAL_DOWNLOAD_CONCURRENCY, checkCurrent)
+    const decode = materialTaskQueue(MATERIAL_DECODE_CONCURRENCY, checkCurrent)
+    const results = await Promise.allSettled(tasks.map(async (task) => {
+      let url: string
+      try {
+        url = await download(async () => {
+          const data = await blob(task.identity, task.load)
+          checkCurrent()
+          const objectUrl = URL.createObjectURL(data)
+          urls.push(objectUrl)
+          task.publish(objectUrl)
+          return objectUrl
         })
-        const url = URL.createObjectURL(image)
-        urls.push(url)
-        figureUrls[figureAssetKey(figure)] = url
-      } catch (figureError) {
-        // 一张配图没加载不丢弃整份材料，但必须让它不能通过。
-        if (signal.aborted) throw figureError
-        issues.push(`配图 ${figureLabel(figure)} 的图像没有加载，不能据此通过。`)
+      } catch (reason) {
+        checkCurrent()
+        if (!task.downloadProblem) throw reason
+        task.downloadProblem()
+        return
       }
+      if (!task.decodeProblem) return
+      // 每张图取回就排队解码，不等其他下载；网络槽已经释放。unsupported 的语义不变。
+      const decoded = await decode(() => decodeMaterialImage(url, signal))
+      checkCurrent()
+      if (decoded === 'failed') decodeProblems.add(task.decodeProblem)
+      else if (decoded === 'decoded') task.decoded?.(url)
+    }))
+    // 包括解码在内的整批任务全部收尾后才返回，失败清理之后不会再创建对象 URL。
+    checkCurrent()
+    const failed = results.find((item): item is PromiseRejectedResult => item.status === 'rejected')
+    if (failed) throw failed.reason
+    figureAssets.forEach(({ asset }, index) => {
+      const url = downloadedFigureUrls[index]
+      if (url) figureUrls[figureAssetKey(asset)] = url
+    })
+    issues.push(...figureProblems.filter(Boolean))
+    for (const message of [PART_IMAGE_PROBLEM, PAGE_IMAGE_PROBLEM, FIGURE_IMAGE_PROBLEM]) {
+      if (decodeProblems.has(message)) issues.push(message)
     }
-    // 光有 HTTP 200 不够：同一个 Blob 要让浏览器真的解出图像，才有资格批准。
-    const decodeChecks: Array<{ urls: readonly string[]; message: string }> = [
-      { urls: Object.values(partUrls), message: PART_IMAGE_PROBLEM },
-      { urls: Object.values(pageUrls), message: PAGE_IMAGE_PROBLEM },
-      { urls: Object.values(figureUrls), message: FIGURE_IMAGE_PROBLEM },
-    ]
-    for (const check of decodeChecks) {
-      if (await imagesDecode(check.urls)) continue
-      issues.push(check.message)
+    if (comparison.source_type !== 'zjw_question'
+      && comparison.parts.some((part) => typeof part.page_no === 'number' && !pageUrls[part.page_no])) {
+      issues.push('有确认片段缺少对应原页，不能据此通过。')
     }
-    const missingPage = comparison.parts.some((part) => typeof part.page_no === 'number' && !pageUrls[part.page_no])
-    if (missingPage) issues.push('有确认片段缺少对应原页，不能据此通过。')
     return { kind: 'ok', bundle: { comparison, pdfUrl, partUrls, pageUrls, figureUrls, figureAssets, issues } }
   } catch (reason) {
     if (signal.aborted) throw reason
@@ -614,10 +710,15 @@ export async function refreshSourceMaterials(
   previous: LoadedSourceMaterials,
   signal: AbortSignal,
 ): Promise<SourceMaterialsRefresh> {
+  const generation = sourceMaterialCacheGeneration()
   try {
+    checkMaterialLoad(signal, generation)
     const comparison = await getSourceComparison(expected.candidateId, signal)
+    checkMaterialLoad(signal, generation)
     if (!comparisonAgrees(comparison, expected)) {
-      return { kind: 'failed', message: '确认材料与当前题目不一致，不能据此通过。' }
+      const message = '确认材料与当前题目不一致，不能据此通过。'
+      clearSourceMaterialCache({ signal, expected, message })
+      return { kind: 'failed', message }
     }
     if (materialSignature(comparison) !== materialSignature(previous.comparison)) {
       return { kind: 'changed' }
@@ -625,7 +726,9 @@ export async function refreshSourceMaterials(
     return { kind: 'ok', bundle: { ...previous, comparison } }
   } catch (reason) {
     if (signal.aborted) throw reason
-    return { kind: 'failed', message: toErrorView(reason).message }
+    const message = toErrorView(reason).message
+    if (generation === sourceMaterialCacheGeneration()) clearSourceMaterialCache({ signal, expected, message })
+    return { kind: 'failed', message }
   }
 }
 

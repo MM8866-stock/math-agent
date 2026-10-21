@@ -10,9 +10,12 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { SourceComparisonPartDto } from '@/lib/api'
 import { toErrorView } from '@/lib/view-models/errors'
 import { MineruReuseStatus } from './MineruReuseStatus'
+import { SourcePdfPreview } from './SourcePdfPreview'
+import { sourceMaterialCacheGeneration, subscribeSourceMaterialInvalidation } from './sourceMaterialCache'
 import {
   candidateFigureAssets,
   loadSourceMaterials,
+  materialSignature,
   pageRectFromImageBox,
   partRect,
   PART_IMAGE_PROBLEM,
@@ -23,6 +26,7 @@ import {
   sourceStateLabel,
   type CandidateFigureSource,
   type LoadedSourceMaterials,
+  type SourceMaterialsPreview,
 } from './sourceReview'
 
 /** 材料可审状态：是否就绪、绑定的版本与哈希，以及不就绪的原因。 */
@@ -32,6 +36,16 @@ export interface SourceReadiness {
   bundleHash: string | null
   contentHash: string | null
   reason: string | null
+}
+
+/** 仅供工作台衔接同一次自动保存/批准；不改变公开 readiness，也不移交 URL 或缓存授权。 */
+export interface SourceMaterialVerification {
+  candidateId: string
+  bundleHash: string
+  contentHash: string
+  version: number
+  generation: number
+  signature: string
 }
 
 interface SupplementRequest {
@@ -44,12 +58,15 @@ interface SourceBundleViewerProps {
   candidateId: string
   bundleHash: string
   contentHash: string
+  /** 工作台保存后可能只变版本；仍须重新获取 comparison，不把旧 ready 重标为新版本。 */
+  candidateVersion?: number
   problems?: readonly string[]
   /** 候选当前的补图资产（候选 DTO 的 figures），确认包里没有这些图。 */
   figures?: unknown
   /** 候选的 split_evidence，用来读取补图后的 figure_refs。 */
   evidence?: unknown
   onReadiness?: (readiness: SourceReadiness) => void
+  onMaterialVerification?: (verification: SourceMaterialVerification | null) => void
   onSupplement?: (request: SupplementRequest) => void
   supplementDisabled?: boolean
   supplementNote?: string | null
@@ -66,9 +83,25 @@ interface SourceBundleViewerProps {
 interface LoadedState {
   /** 材料身份（不含内容摘要）：候选、材料包、问题与候选补图。 */
   materialKey: string
+  /** 加载与发布必须处于同一缓存清理代次。 */
+  generation: number
   /** 加载时核对过的候选 id 与两份摘要。 */
   expected: { candidateId: string; bundleHash: string; contentHash: string }
   bundle: LoadedSourceMaterials
+  urls: string[]
+}
+
+interface PreviewState {
+  materialKey: string
+  generation: number
+  expected: LoadedState['expected']
+  preview: SourceMaterialsPreview
+  urls: string[]
+}
+
+/** 清空原批次的所有权列表，取消与迟到收尾走到同一列表时也只释放一次。 */
+function releaseMaterialUrls(urls: string[]): void {
+  urls.splice(0).forEach((url) => URL.revokeObjectURL(url))
 }
 
 /** 渲染确认材料对照：逐题材料、解码校验结果与补图/退回裁剪入口。 */
@@ -76,10 +109,12 @@ export function SourceBundleViewer({
   candidateId,
   bundleHash,
   contentHash,
+  candidateVersion,
   problems = [],
   figures,
   evidence,
   onReadiness,
+  onMaterialVerification,
   onSupplement,
   supplementDisabled = false,
   supplementNote = null,
@@ -91,18 +126,28 @@ export function SourceBundleViewer({
   regenerationError,
 }: SourceBundleViewerProps) {
   const [attempt, setAttempt] = useState(0)
-  const [failure, setFailure] = useState<string | null>(null)
+  const [failureState, setFailureState] = useState<{ identity: string; message: string } | null>(null)
   const [loadedState, setLoadedState] = useState<LoadedState | null>(null)
+  const [previewState, setPreviewState] = useState<PreviewState | null>(null)
+  // 渲染消费响应式所有权，异步清理仍用 ref 保证不碰后续批次。
+  const [urlOwner, setUrlOwner] = useState<string[] | null>(null)
+  const [verifiedIdentity, setVerifiedIdentity] = useState<string | null>(null)
+  const [, setRetiredEpoch] = useState(0)
   const [imageFailure, setImageFailure] = useState<{ identity: string; message: string } | null>(null)
   const [pickedPartId, setPickedPartId] = useState<string | null>(null)
   const readinessRef = useRef(onReadiness)
+  const verificationRef = useRef(onMaterialVerification)
   const loadedRef = useRef<LoadedState | null>(null)
+  const verifiedIdentityRef = useRef<string | null>(null)
   const urlsRef = useRef<string[]>([])
+  const retiredUrlsRef = useRef<string[][]>([])
+  const mountedRef = useRef(true)
   const figureSourceRef = useRef<CandidateFigureSource>({ figures, evidence })
 
   useEffect(() => {
     readinessRef.current = onReadiness
-  }, [onReadiness])
+    verificationRef.current = onMaterialVerification
+  }, [onMaterialVerification, onReadiness])
 
   const problemKey = problems.join('\0')
   // 候选补图只在候选当前 figures/split_evidence 里；按内容归一化，引用变化不算材料变化。
@@ -117,6 +162,8 @@ export function SourceBundleViewer({
   // 材料身份：只随候选、材料包、问题与候选补图变化，不含内容摘要。
   // 保存正文只改内容摘要，这里不变，所以不会重下材料，也不会清掉未恢复的图片错误。
   const materialKey = `${attempt}:${candidateId}:${bundleHash}:${problemKey}:${figureSignature}`
+  const loadIdentity = `${materialKey}:${contentHash}:${candidateVersion ?? ''}`
+  const failure = failureState?.identity === loadIdentity ? failureState.message : null
   const imageProblem = imageFailure?.identity === materialKey ? imageFailure.message : null
   const noteImageProblem = (message: string) => {
     setImageFailure((current) => current?.identity === materialKey ? current : { identity: materialKey, message })
@@ -124,43 +171,101 @@ export function SourceBundleViewer({
 
   useEffect(() => {
     const controller = new AbortController()
+    const generation = sourceMaterialCacheGeneration()
     let active = true
+    let pendingUrls: string[] | null = null
     const expected = { candidateId, bundleHash, contentHash }
     const currentProblems = problemKey ? problemKey.split('\0') : []
-    const apply = (bundle: LoadedSourceMaterials) => {
-      const state: LoadedState = { materialKey, expected, bundle }
-      loadedRef.current = state
-      setLoadedState(state)
-    }
     const discard = (message: string) => {
-      urlsRef.current.forEach((url) => URL.revokeObjectURL(url))
+      // 在途批次要等自己的 allSettled 收尾才移交 URL；已完成材料可直接退役。
+      if (urlsRef.current !== pendingUrls) retiredUrlsRef.current.push(urlsRef.current)
       urlsRef.current = []
+      setUrlOwner(null)
       loadedRef.current = null
+      verifiedIdentityRef.current = null
       setLoadedState(null)
-      setFailure(message)
+      setPreviewState(null)
+      setVerifiedIdentity(null)
+      setFailureState({ identity: loadIdentity, message })
+    }
+    // clear/pagehide（以及调用 clear 的授权失败入口）即时撤销预览和 ready，停止在途等待。
+    // loader 仍会 allSettled 收尾，不能从 abort 旁路提前回收正在解码的本批 URL。
+    const unsubscribe = subscribeSourceMaterialInvalidation((failure) => {
+      if (!active) return
+      // 自己的 comparison 失败必须保留准确原因；其他批次只能使本视图泛化失效。
+      const reason = failure?.signal === controller.signal ? failure.message : '确认材料缓存已失效，请重新加载。'
+      discard(reason)
+      controller.abort()
+      verificationRef.current?.(null)
+      readinessRef.current?.({ ready: false, version: null, bundleHash, contentHash, reason })
+    })
+    const apply = (bundle: LoadedSourceMaterials) => {
+      if (!active || controller.signal.aborted) return
+      if (generation !== sourceMaterialCacheGeneration()) {
+        discard('确认材料缓存已失效，请重新加载。')
+        return
+      }
+      if (candidateVersion !== undefined && bundle.comparison.version !== candidateVersion) {
+        discard('确认材料与当前题目版本不一致，不能据此通过。')
+        return
+      }
+      const state: LoadedState = { materialKey, generation, expected, bundle, urls: urlsRef.current }
+      loadedRef.current = state
+      verifiedIdentityRef.current = loadIdentity
+      setLoadedState(state)
+      setPreviewState(null)
+      setVerifiedIdentity(loadIdentity)
+      setFailureState(null)
     }
     const fullLoad = async () => {
-      // 整包重载前释放上一份材料；这是「不再使用」的释放点，保存后的刷新复用不在这里。
-      urlsRef.current.forEach((url) => URL.revokeObjectURL(url))
+      // 同摘要保存或签名变化时也必须先撤销旧 ready；不能等新预览到达才撤销。
+      verificationRef.current?.(null)
+      readinessRef.current?.({ ready: false, version: null, bundleHash, contentHash, reason: null })
+      // 先移交旧 URL，等 React 不再渲染其引用后统一释放；签名不变刷新不会走这里。
+      retiredUrlsRef.current.push(urlsRef.current)
+      // 旧材料不能在快速切回原题时误走「只换正文摘要」的 URL 复用。
+      loadedRef.current = null
+      verifiedIdentityRef.current = null
+      setLoadedState(null)
+      setPreviewState(null)
+      setVerifiedIdentity(null)
+      // 只有真正重载资源才重置 img 兜底；签名不变的正文保存绝不洗掉旧错误。
+      setImageFailure(null)
       const urls: string[] = []
+      pendingUrls = urls
       urlsRef.current = urls
-      // 补图资产只在候选当前 figures/figure_refs 里；确认包看不到它们，但要和确认包配图一起核对。
-      const result = await loadSourceMaterials(expected, currentProblems, controller.signal, urls, figureSourceRef.current, attempt > 0)
-      if (!active) {
-        urls.forEach((url) => URL.revokeObjectURL(url))
-        if (urlsRef.current === urls) urlsRef.current = []
-        return
+      setUrlOwner(urls)
+      try {
+        // 补图资产只在候选当前 figures/figure_refs 里；确认包看不到它们，但要和确认包配图一起核对。
+        const result = await loadSourceMaterials(
+          expected, currentProblems, controller.signal, urls, figureSourceRef.current, attempt > 0,
+          (preview) => {
+            if (!active || controller.signal.aborted || generation !== sourceMaterialCacheGeneration()) return
+            setPreviewState({ materialKey, generation, expected, preview, urls })
+          },
+        )
+        if (!active || controller.signal.aborted) return
+        if (result.kind === 'failed') {
+          discard(result.message)
+          return
+        }
+        apply(result.bundle)
+      } finally {
+        // 迟到收尾只碰本批 URL，不能释放后续新批次持有的材料。
+        if (urlsRef.current !== urls || !active || controller.signal.aborted) {
+          if (mountedRef.current) {
+            retiredUrlsRef.current.push(urls)
+            // 此时已全批收尾，安排一次提交后清理，不依赖后续用户交互触发渲染。
+            setRetiredEpoch((value) => value + 1)
+          } else releaseMaterialUrls(urls)
+          if (urlsRef.current === urls) urlsRef.current = []
+        }
+        pendingUrls = null
       }
-      if (result.kind === 'failed') {
-        discard(result.message)
-        return
-      }
-      setFailure(null)
-      apply(result.bundle)
     }
     const refresh = async (previous: LoadedState) => {
       const result = await refreshSourceMaterials(expected, previous.bundle, controller.signal)
-      if (!active) return
+      if (!active || controller.signal.aborted) return
       if (result.kind === 'failed') {
         discard(result.message)
         return
@@ -169,17 +274,22 @@ export function SourceBundleViewer({
         await fullLoad()
         return
       }
-      setFailure(null)
       apply(result.bundle)
     }
     const run = async () => {
+      await Promise.resolve()
+      if (!active || controller.signal.aborted) return
+      verifiedIdentityRef.current = null
+      verificationRef.current?.(null)
+      readinessRef.current?.({ ready: false, version: null, bundleHash, contentHash, reason: null })
       const previous = loadedRef.current
       // 只换内容摘要时走轻量刷新：重取对照并重新核对，材料对象 URL 原样复用。
       const reusable = previous !== null
+        && previous.generation === generation
         && previous.materialKey === materialKey
         && previous.expected.candidateId === candidateId
         && previous.expected.bundleHash === bundleHash
-        && previous.expected.contentHash !== contentHash
+        && (previous.expected.contentHash !== contentHash || previous.bundle.comparison.version !== candidateVersion)
       if (reusable) await refresh(previous)
       else await fullLoad()
     }
@@ -189,19 +299,41 @@ export function SourceBundleViewer({
     })
     return () => {
       active = false
+      unsubscribe()
       controller.abort()
+      verifiedIdentityRef.current = null
+      verificationRef.current?.(null)
+      readinessRef.current?.({ ready: false, version: null, bundleHash, contentHash, reason: null })
+      // 取消在途整包后停止所有新 URL 创建；已有预览等 DOM 移除后回收，完成材料可供轻量刷新复用。
+      if (pendingUrls && urlsRef.current === pendingUrls) urlsRef.current = []
     }
-  }, [attempt, bundleHash, candidateId, contentHash, materialKey, problemKey])
+  }, [attempt, bundleHash, candidateId, candidateVersion, contentHash, loadIdentity, materialKey, problemKey])
 
-  // 只有整窗卸载才释放当前材料；保存后的刷新复用不释放。
-  useEffect(() => () => {
-    urlsRef.current.forEach((url) => URL.revokeObjectURL(url))
-    urlsRef.current = []
+  // 只在新画面提交、旧 img/iframe 已不再引用时回收。预览和最终材料共用同一份所有权列表。
+  useEffect(() => {
+    const retired = retiredUrlsRef.current.splice(0)
+    retired.forEach(releaseMaterialUrls)
+  })
+
+  // 整窗卸载时 DOM 已移除，回收当前与尚未来得及提交清理的退休批次。
+  useEffect(() => {
+    mountedRef.current = true
+    // 容器本身不替换；只 splice 其内容，卸载清理持有与各批次相同的退休队列。
+    const retiredUrls = retiredUrlsRef.current
+    return () => {
+      mountedRef.current = false
+      releaseMaterialUrls(urlsRef.current)
+      urlsRef.current = []
+      retiredUrls.splice(0).forEach(releaseMaterialUrls)
+    }
   }, [])
 
   // 就绪只在这里上报：失败、图片错误，或已按当前摘要核对的材料。
   useEffect(() => {
-    const report = (readiness: SourceReadiness) => readinessRef.current?.(readiness)
+    const report = (readiness: SourceReadiness, verification: SourceMaterialVerification | null = null) => {
+      verificationRef.current?.(verification)
+      readinessRef.current?.(readiness)
+    }
     if (failure) {
       report({ ready: false, version: null, bundleHash, contentHash, reason: failure })
       return
@@ -211,10 +343,21 @@ export function SourceBundleViewer({
       return
     }
     if (!loadedState
+      || verifiedIdentity !== loadIdentity
+      || verifiedIdentityRef.current !== loadIdentity
+      || loadedState.urls !== urlsRef.current
       || loadedState.materialKey !== materialKey
       || loadedState.expected.candidateId !== candidateId
       || loadedState.expected.bundleHash !== bundleHash
-      || loadedState.expected.contentHash !== contentHash) return
+      || loadedState.expected.contentHash !== contentHash
+      || (candidateVersion !== undefined && loadedState.bundle.comparison.version !== candidateVersion)) {
+      report({ ready: false, version: null, bundleHash, contentHash, reason: null })
+      return
+    }
+    if (loadedState.generation !== sourceMaterialCacheGeneration()) {
+      report({ ready: false, version: null, bundleHash, contentHash, reason: '确认材料缓存已失效，请重新加载。' })
+      return
+    }
     const blocked = loadedState.bundle.issues[0] ?? null
     report({
       ready: blocked === null,
@@ -222,13 +365,30 @@ export function SourceBundleViewer({
       bundleHash: loadedState.bundle.comparison.bundle_hash,
       contentHash: loadedState.bundle.comparison.content_hash,
       reason: blocked,
-    })
-  }, [bundleHash, candidateId, contentHash, failure, imageProblem, loadedState, materialKey])
+    }, blocked === null ? {
+      candidateId,
+      bundleHash,
+      contentHash,
+      version: loadedState.bundle.comparison.version,
+      generation: loadedState.generation,
+      signature: JSON.stringify([materialSignature(loadedState.bundle.comparison), figureSignature, problemKey]),
+    } : null)
+  }, [bundleHash, candidateId, candidateVersion, contentHash, failure, figureSignature, imageProblem, loadIdentity, loadedState, materialKey, problemKey, verifiedIdentity])
 
-  const loaded = loadedState?.bundle ?? null
-  const comparison = loaded?.comparison
+  const currentGeneration = sourceMaterialCacheGeneration()
+  const loaded = !failure && loadedState?.materialKey === materialKey
+    && loadedState.generation === currentGeneration && loadedState.urls === urlOwner
+    ? loadedState.bundle : null
+  const preview = !failure && previewState?.materialKey === materialKey
+    && previewState.generation === currentGeneration && previewState.urls === urlOwner
+    && previewState.expected.contentHash === contentHash ? previewState.preview : null
+  const display = loaded ?? preview
+  const comparison = display?.comparison
+  const pending = !loaded || loadedState?.expected.contentHash !== contentHash || verifiedIdentity !== loadIdentity
   const isZjwQuestion = comparison?.source_type === 'zjw_question'
-  const selected = comparison?.parts.find((part) => part.part_id === pickedPartId) ?? comparison?.parts[0]
+  const selected = loaded
+    ? comparison?.parts.find((part) => part.part_id === pickedPartId) ?? comparison?.parts[0]
+    : comparison?.parts[0]
   // 候选 DTO 不带裁剪任务 id，只能从确认材料的受控预览路径读回来；读不到就不给退回入口。
   const jobId = comparison ? sourceJobId(comparison) : null
 
@@ -237,9 +397,9 @@ export function SourceBundleViewer({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 className="font-semibold text-slate-950">原题对照</h2>
         <div className="flex items-center gap-2">
-          <MineruReuseStatus evidence={evidence} onReparse={onReparse} disabled={reparseDisabled} regenerationStatus={regenerationStatus} />
+          <MineruReuseStatus evidence={evidence} onReparse={onReparse} disabled={pending || reparseDisabled} regenerationStatus={regenerationStatus} />
           {onReopenCrop && jobId && !isZjwQuestion ? (
-            <button type="button" disabled={reopenDisabled} onClick={() => onReopenCrop(jobId)} className="whitespace-nowrap rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 disabled:opacity-50">退回裁剪修改</button>
+            <button type="button" disabled={pending || reopenDisabled} onClick={() => onReopenCrop(jobId)} className="whitespace-nowrap rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 disabled:opacity-50">退回裁剪修改</button>
           ) : null}
         </div>
       </div>
@@ -253,15 +413,16 @@ export function SourceBundleViewer({
           <button type="button" onClick={() => setAttempt((value) => value + 1)} className="mt-3 rounded-lg border border-red-300 bg-white px-3 py-1.5 text-xs font-medium">重试加载确认材料</button>
         </div>
       ) : null}
-      {!comparison || !loaded || !selected ? (
+      {!comparison || !display || !selected ? (
         failure ? null : <p role="status" className="mt-4 text-sm text-slate-600">正在加载确认材料…</p>
       ) : (
         <div className="mt-4 space-y-4">
+          {pending ? <p role="status" className="text-sm text-slate-600">正在加载确认材料…当前仅供只读预览，尚不能通过。</p> : null}
           <div className="flex flex-wrap gap-2 text-xs text-slate-600">
             <span>答案：{isZjwQuestion && comparison.answer_state === 'not_selected' ? '本次未采集' : sourceStateLabel(comparison.answer_state)}</span>
             <span>解析：{isZjwQuestion && comparison.solution_state === 'not_selected' ? '本次未采集' : sourceStateLabel(comparison.solution_state)}</span>
           </div>
-          {loaded.issues.map((issue) => <p key={issue} role="alert" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">{issue}</p>)}
+          {loaded?.issues.map((issue) => <p key={issue} role="alert" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">{issue}</p>)}
           {imageProblem ? (
             <p role="alert" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
               {imageProblem}
@@ -274,6 +435,7 @@ export function SourceBundleViewer({
                 key={part.part_id}
                 type="button"
                 aria-pressed={part.part_id === selected.part_id}
+                disabled={pending}
                 onClick={() => setPickedPartId(part.part_id)}
                 className={`rounded-lg border px-3 py-2 text-left text-xs ${part.part_id === selected.part_id ? 'border-blue-500 bg-blue-50 text-blue-800' : 'border-slate-200 text-slate-600'}`}
               >
@@ -282,26 +444,23 @@ export function SourceBundleViewer({
             ))}
           </div> : null}
           <figure className="w-full bg-white">
-            {loaded.partUrls[selected.part_id] ? (
+            {display.partUrls[selected.part_id] ? (
               // eslint-disable-next-line @next/next/no-img-element -- blob from the authenticated API cannot use the image optimizer.
-              <img src={loaded.partUrls[selected.part_id]} alt={`原题 · ${roleLabel(selected.role)}`} className="block h-auto w-full object-contain" onError={() => noteImageProblem(PART_IMAGE_PROBLEM)} />
+              <img src={display.partUrls[selected.part_id]} alt={`原题 · ${roleLabel(selected.role)}`} className="block h-auto w-full object-contain" onError={() => noteImageProblem(PART_IMAGE_PROBLEM)} />
             ) : <p className="text-sm text-red-700">这一片段的图像没有加载，不能用示意图代替。</p>}
           </figure>
           {onSupplement && !isZjwQuestion ? (
             <PartSupplement
               key={selected.part_id}
               part={selected}
-              imageUrl={loaded.partUrls[selected.part_id]}
-              disabled={supplementDisabled}
+              imageUrl={display.partUrls[selected.part_id]}
+              disabled={pending || supplementDisabled}
               note={supplementNote}
               onSubmit={onSupplement}
             />
           ) : null}
-          {loaded.pdfUrl ? (
-            <details className="rounded-lg border border-slate-200 p-3">
-              <summary className="cursor-pointer text-sm text-slate-600">逐题材料 PDF</summary>
-              <iframe title="逐题材料 PDF" src={loaded.pdfUrl} className="mt-3 h-72 w-full rounded-md bg-white" />
-            </details>
+          {!isZjwQuestion && comparison.crop_pdf_path ? (
+            <SourcePdfPreview key={`${candidateId}:${bundleHash}:${comparison.crop_pdf_sha256}`} pdfUrl={loaded?.pdfUrl ?? null} />
           ) : null}
         </div>
       )}
