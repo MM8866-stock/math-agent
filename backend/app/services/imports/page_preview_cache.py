@@ -210,7 +210,7 @@ def _publish(directory_fd: int, key: str, preview: bytes) -> None:
     try:
         lock_fd = _open_file(directory_fd, ".maintenance.lock", os.O_RDWR | os.O_CREAT)
         try:
-            fcntl.flock(lock_fd, fcntl.LOCK_EX)
+            fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             _discard(directory_fd, f"{key}.cache")
             _prune(directory_fd, reserve_bytes=_HEADER_BYTES + len(preview), reserve_entries=1)
             file_fd = _open_file(directory_fd, temporary_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL)
@@ -255,7 +255,7 @@ def cached_page_preview(
             shard = int(key[:2], 16) % _LOCK_SHARDS
             lock_fd = _open_file(directory_fd, f".render-{shard:02x}.lock", os.O_RDWR | os.O_CREAT)
             try:
-                fcntl.flock(lock_fd, fcntl.LOCK_EX)
+                fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BaseException:
                 os.close(lock_fd)
                 raise
