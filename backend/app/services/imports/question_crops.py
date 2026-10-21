@@ -16,6 +16,7 @@ from app.services.imports.limits import (
     MIB,
     PAGE_PREVIEW_DPI as PAGE_PREVIEW_DPI,
 )
+from app.services.imports.page_preview_cache import cached_page_preview
 from app.services.imports.question_regions import question_geometry
 
 PADDING = 14.0  # 仅历史 crop-v2 使用，不得在新清单上再次扩边。
@@ -119,7 +120,21 @@ def crop_question(
 
 
 def render_page_preview(pdf_bytes: bytes, page_no: int) -> bytes:
-    """把指定页渲染为限定像素与大小的 PNG 预览图。"""
+    """把指定页渲染为限定像素与大小的 PNG，复用同源同参数的本地缓存。"""
+    if not isinstance(page_no, int) or isinstance(page_no, bool) or page_no < 1:
+        raise CropError("预览页码无效")
+    return cached_page_preview(
+        pdf_bytes,
+        page_no,
+        dpi=PAGE_PREVIEW_DPI,
+        max_pixels=MAX_PIXELS,
+        max_image_bytes=MAX_IMAGE_BYTES,
+        render=lambda: _render_page_preview(pdf_bytes, page_no),
+    )
+
+
+def _render_page_preview(pdf_bytes: bytes, page_no: int) -> bytes:
+    """缓存失败时也走原有 PDF 打开、页码、像素和字节上限检查。"""
     try:
         source = pymupdf.open(stream=pdf_bytes, filetype="pdf")
     except Exception as exc:
