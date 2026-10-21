@@ -121,6 +121,44 @@ describe('审核差异统一过滤可确认的格式噪声', () => {
     expect(container).toHaveTextContent('仅有排版调整')
   })
 
+  it.each([
+    ['中文结论.', '中文结论．'],
+    ['说明: 条件, 结论;', '说明： 条件， 结论；'],
+    ['(结论)[注]!', '（结论）［注］！'],
+  ])('正文 ASCII 标点的全半角字宽不标色且完整记录保真：%s', (before, after) => {
+    const { container } = render(<AiReviewCorrectionDiff field="solution_text" before={before} after={after} />)
+    expect(container.querySelector('del,ins')).toBeNull()
+    const original = container.querySelectorAll('details > div')
+    expect([...original].map((node) => node.textContent)).toEqual([before, after])
+  })
+
+  it.each([
+    ['结论.', '结论。'],
+    ['条件：结论', '条件，结论'],
+    ['条件：结论', '条件∴结论'],
+    ['结论', '结论．'],
+    ['x²', 'x2'],
+    ['①', '1'],
+    [String.raw`$\text{a,b}$`, String.raw`$\text{a，b}$`],
+  ])('不同标点、标点增删、数学原文和非字宽兼容字符仍标色：%s', (before, after) => {
+    const { container } = render(<AiReviewCorrectionDiff field="solution_text" before={before} after={after} />)
+    expect(container.querySelector('del,ins')).not.toBeNull()
+  })
+
+  it('标点和数学改动只用底色标记，不用线条覆盖字形', () => {
+    const { container } = render(<AiReviewCorrectionDiff field="solution_text" before="结论：错误." after={String.raw`结论$\therefore$正确．`} />)
+    expect(highlighted(container, 'del')).toBe('：错误')
+    expect(highlighted(container, 'ins')).not.toContain('．')
+    expect(container.querySelector('ins .katex')).not.toBeNull()
+    for (const node of container.querySelectorAll('del,ins')) expect(node).toHaveClass('no-underline')
+  })
+
+  it('配图归属变更也不画穿过字形的线条', () => {
+    const { container } = render(<AiReviewCorrectionDiff field="figures" before={[{ figure_id: 'f1', role: 'stem' }]} after={[{ figure_id: 'f1', role: 'solution' }]} />)
+    for (const node of container.querySelectorAll('del,ins')) expect(node).toHaveClass('no-underline')
+    expect(container).toHaveTextContent('配图1：题干 → 解析')
+  })
+
   it('插入和删除真实内容不要求两侧同时有标色', () => {
     const { container, rerender } = render(<AiReviewCorrectionDiff field="solution_text" before="中文结论。" after="中文新结论。" />)
     expect(highlighted(container, 'ins')).toBe('新')

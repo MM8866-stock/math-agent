@@ -168,6 +168,15 @@ function mathComparisonKey(source: string): string | null {
   return JSON.stringify(result.map((token) => [token.kind, token.value]))
 }
 
+/**
+ * 仅折叠 Unicode <wide> 对应的 ASCII 标点字宽，不做全文 NFKC。
+ * “。”与“.”、冒号与 ∴、上下标/圈号等不同符号不等价；数学源码不走此分支。
+ * 只生成比较键，原始字形与两侧全文始终保留。
+ */
+function textComparisonKey(value: string): string {
+  return value.replace(/[！-／：-＠［-｀｛-～]/gu, (point) => String.fromCharCode(point.charCodeAt(0) - 0xFEE0))
+}
+
 /** 被忽略的空白独立挂在下一单元前，不能跟真实修改一起落进 del/ins。 */
 export function correctionComparisonUnits(value: string): CorrectionComparisonUnit[] {
   const raw = correctionTextSegments(value).flatMap<CorrectionTextSegment>((segment) => segment.kind === 'math' ? [segment] : (segment.value.match(/\s+|[^\s]/gu) ?? []).map((value) => ({ kind: 'text' as const, value })))
@@ -183,7 +192,8 @@ export function correctionComparisonUnits(value: string): CorrectionComparisonUn
       units.push({ key: 'word-space', value: segment.value, leading })
     } else {
       const math = segment.kind === 'math' ? mathComparisonKey(segment.source) : null
-      units.push({ key: math === null ? `raw:${segment.value}` : `math:${math}`, value: segment.value, leading })
+      const text = segment.kind === 'text' ? textComparisonKey(segment.value) : segment.value
+      units.push({ key: math === null ? `raw:${text}` : `math:${math}`, value: segment.value, leading })
     }
     leading = ''
   }

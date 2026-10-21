@@ -154,8 +154,8 @@ function DiffSide({ parts, side, compact }: { parts: DiffPart[]; side: 'before' 
   return <div data-diff-side={side} className="whitespace-pre-wrap break-words font-sans text-xs leading-6 [&_.katex-display]:max-w-full [&_.katex-display]:overflow-x-auto">{parts.map((part, index) => {
     if ((side === 'before' && part.kind === 'added') || (side === 'after' && part.kind === 'removed')) return null
     const content = <CorrectionContent text={excerpt(parts, index, compact, side)} className="inline" />
-    if (part.kind === 'removed') return <div key={index} className="inline rounded bg-rose-100 text-rose-950"><del className="decoration-rose-700">{content}</del></div>
-    if (part.kind === 'added') return <div key={index} className="inline rounded bg-emerald-100 text-emerald-950"><ins className="decoration-emerald-700">{content}</ins></div>
+    if (part.kind === 'removed') return <div key={index} className="inline rounded bg-rose-100 text-rose-950"><del className="no-underline">{content}</del></div>
+    if (part.kind === 'added') return <div key={index} className="inline rounded bg-emerald-100 text-emerald-950"><ins className="no-underline">{content}</ins></div>
     return <div key={index} className="inline">{content}</div>
   })}</div>
 }
@@ -203,9 +203,9 @@ export function AiReviewCorrectionDiff({ field, before, after, historical = fals
   const afterLabel = historical ? '当时修改后' : '修改后'
   return <div className="mt-2 space-y-2">
     {figures?.changes.length ? <ul aria-label="配图归属变化" className="space-y-1 text-xs">{figures.changes.map((item) => <li key={item.label}>
-      {item.label}：<del className="bg-rose-100 text-rose-950">{item.before}</del> → <ins className="bg-emerald-100 text-emerald-950">{item.after}</ins>
+      {item.label}：<del className="bg-rose-100 text-rose-950 no-underline">{item.before}</del> → <ins className="bg-emerald-100 text-emerald-950 no-underline">{item.after}</ins>
     </li>)}</ul> : null}
-    <p className="text-xs text-slate-600">仅高亮文字和数学符号变化；可确认的空白和公式排版差异不标色，原始内容见完整记录。</p>
+    <p className="text-xs text-slate-600">仅高亮实际文字、符号和标点增删；空白、标点字宽和可确认的公式排版差异不标色，原始内容见完整记录。</p>
     {!parts ? <p className="text-xs text-amber-800">内容变化较大，无法可靠逐处对齐；请展开完整记录核对，未将整段标为修改。</p> : !hasChanges ? <p className="text-xs">无文字或数学符号变化，仅有排版调整。</p> : null}
     {parts && hasChanges ? <div className="grid min-w-0 gap-2 sm:grid-cols-2">
       <div className="min-w-0 rounded border border-rose-200 bg-white/80 p-2"><p className="mb-1 text-xs font-medium">{beforeLabel}</p><DiffSide parts={parts} side="before" compact={compact} /></div>
