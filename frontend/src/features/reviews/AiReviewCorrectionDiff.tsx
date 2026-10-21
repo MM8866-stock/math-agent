@@ -1,24 +1,23 @@
 /** 只读修复审计展示：沿用题目公式渲染，完整公式作为差异单元，不解释审核结论。 */
 
+import { InlineMath } from 'react-katex'
+
 import { QuestionContent } from '@/components/QuestionContent'
+
+import { correctionComparisonUnits, correctionTextSegments, correctionTextUnits, type CorrectionComparisonUnit } from './correction-comparison'
 
 /** 公式清单存的是裸 LaTeX，正文则保留其已有分隔符。 */
 function formulaText(value: string): string {
   return /\$|\\[[(]/.test(value) ? value : `$${value}$`
 }
 
-/** 与 QuestionContent 的四种数学分隔符一致，不能在差异或摘要中截断公式。 */
-function textUnits(value: string): string[] {
-  const pattern = /(\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)|\$[^$\n]+?\$)/g
-  const units: string[] = []
-  let cursor = 0
-  for (const match of value.matchAll(pattern)) {
-    const index = match.index ?? 0
-    units.push(...(value.slice(cursor, index).match(/\s+|[^\s]/gu) ?? []), match[0])
-    cursor = index + match[0].length
-  }
-  units.push(...(value.slice(cursor).match(/\s+|[^\s]/gu) ?? []))
-  return units
+/** 仅补齐当前差异的跨行美元渲染；普通内容继续沿用 QuestionContent，不改写原始字符串。 */
+function CorrectionContent({ text, className = '' }: { text: string; className?: string }) {
+  const segments = correctionTextSegments(text)
+  if (!segments.some((segment) => segment.kind === 'math' && segment.multilineDollar)) return <QuestionContent text={text} className={className} />
+  return <div className={`min-w-0 whitespace-pre-wrap ${className}`}>{segments.map((segment, index) => segment.kind === 'math' && segment.multilineDollar
+    ? <InlineMath key={index} math={segment.source} renderError={() => <code>{segment.value}</code>} />
+    : <QuestionContent key={index} text={segment.value} className="inline" />)}</div>
 }
 
 function record(value: unknown): Record<string, unknown> | null {
@@ -61,40 +60,17 @@ export function readableCorrectionValue(field: string, value: unknown): string {
 }
 
 type DiffPart = { kind: 'same' | 'removed' | 'added'; value: string; next?: string }
-type DiffUnit = { key: string; value: string }
+type DiffUnit = CorrectionComparisonUnit
 
-/** 只忽略排版：不计算数学等价，也不去掉 text/operatorname 内有意义的空白。 */
-function alignmentUnits(value: string): DiffUnit[] {
-  const units: DiffUnit[] = []
-  const raw = textUnits(value)
-  for (const [index, valuePart] of raw.entries()) {
-    if (/^\s+$/.test(valuePart)) {
-      if (/[A-Za-z0-9]$/.test(raw[index - 1] ?? '') && /^[A-Za-z0-9]/.test(raw[index + 1] ?? '')) {
-        units.push({ key: ' ', value: valuePart })
-      } else if (units.length) units[units.length - 1].value += valuePart
-      continue
-    }
-    const math = /^(?:\$|\\[[(])/.test(valuePart)
-    let key = valuePart
-    if (math) {
-      const tokens = key.match(/\\[A-Za-z]+|\\[\s\S]|[^\s]/g) ?? []
-      const commands = tokens.filter((token) => token.startsWith('\\'))
-      const safe = new Set(['\\frac', '\\dfrac', '\\tfrac', '\\left', '\\right', '\\leq', '\\geq', '\\leqslant', '\\geqslant', '\\le', '\\ge', '\\infty', '\\therefore', '\\sqrt', '\\cdot', '\\times', '\\div', '\\pm', '\\mp'])
-      // 仅在已知数学命令环境内消除单原子叠印，不合并命令 token 或复合组。
-      const normalized: string[] = []
-      let atomicOnly = true
-      for (let i = 0; i < tokens.length; i++) {
-        if (tokens[i] !== '\\pmb') normalized.push(tokens[i])
-        else if (tokens[i + 1] === '{' && /^[A-Za-z0-9]$/.test(tokens[i + 2] ?? '') && tokens[i + 3] === '}') {
-          normalized.push(tokens[i + 2]); i += 3
-        } else atomicOnly = false
-      }
-      if (!valuePart.includes('%') && atomicOnly && commands.every((command) => command === '\\pmb' || safe.has(command))) key = JSON.stringify(normalized)
-      // 文本、宏和未知命令保留原 key，宁可提示排版差异也不吞真实语义。
-    }
-    units.push({ key, value: valuePart })
-  }
-  return units
+/** 格式空白与内容分开回放，既保真也不让空白进入删除/新增高亮。 */
+function unitParts(unit: DiffUnit, next?: DiffUnit, kind: 'removed' | 'added' = 'removed'): DiffPart[] {
+  const leading: DiffPart = { kind: 'same', value: kind === 'removed' ? unit.leading : '', next: kind === 'added' ? unit.leading : '' }
+  return next ? [{ kind: 'same', value: unit.leading + unit.value, next: next.leading + next.value }]
+    : [leading, { kind, value: unit.value }]
+}
+
+function originalUnits(units: DiffUnit[]): string {
+  return units.map((unit) => unit.leading + unit.value).join('')
 }
 
 /** Myers 以编辑距离而非全文乘积计费；多处分散小改不会退化为整段删除/新增。 */
@@ -121,11 +97,11 @@ function middleDiff(a: DiffUnit[], b: DiffUnit[]): DiffPart[] | null {
         const px = previous.get(from) ?? 0
         const py = px - from
         while (x > px && y > py) {
-          reversed.push({ kind: 'same', value: a[--x].value, next: b[--y].value })
+          reversed.push(...unitParts(a[--x], b[--y]).reverse())
         }
         if (depth === 0) break
-        if (x === px) reversed.push({ kind: 'added', value: b[--y].value })
-        else reversed.push({ kind: 'removed', value: a[--x].value })
+        if (x === px) reversed.push(...unitParts(b[--y], undefined, 'added').reverse())
+        else reversed.push(...unitParts(a[--x]).reverse())
       }
       return reversed.reverse()
     }
@@ -137,8 +113,8 @@ function middleDiff(a: DiffUnit[], b: DiffUnit[]): DiffPart[] | null {
 
 /** 保留完整数学单元；纯排版空白不挤占默认差异窗口，原文仍可完整展开核对。 */
 function textDiff(before: string, after: string): DiffPart[] | null {
-  const left = alignmentUnits(before)
-  const right = alignmentUnits(after)
+  const left = correctionComparisonUnits(before)
+  const right = correctionComparisonUnits(after)
   let start = 0
   while (start < left.length && start < right.length && left[start].key === right[start].key) start++
   let end = 0
@@ -147,7 +123,7 @@ function textDiff(before: string, after: string): DiffPart[] | null {
   const b = right.slice(start, right.length - end)
   const parts: DiffPart[] = []
   const add = (kind: DiffPart['kind'], value: string, next?: string) => {
-    if (!value) return
+    if (!value && !(kind === 'same' && next)) return
     const last = parts[parts.length - 1]
     if (last?.kind === kind) {
       last.value += value
@@ -156,9 +132,9 @@ function textDiff(before: string, after: string): DiffPart[] | null {
   }
   const middle = middleDiff(a, b)
   if (!middle) return null
-  add('same', left.slice(0, start).map((unit) => unit.value).join(''), right.slice(0, start).map((unit) => unit.value).join(''))
+  add('same', originalUnits(left.slice(0, start)), originalUnits(right.slice(0, start)))
   for (const part of middle) add(part.kind, part.value, part.next)
-  add('same', end ? left.slice(left.length - end).map((unit) => unit.value).join('') : '', end ? right.slice(right.length - end).map((unit) => unit.value).join('') : '')
+  add('same', end ? originalUnits(left.slice(left.length - end)) : '', end ? originalUnits(right.slice(right.length - end)) : '')
   return parts
 }
 
@@ -166,7 +142,7 @@ function excerpt(parts: DiffPart[], index: number, compact: boolean, side: 'befo
   const original = parts[index]
   const part = { ...original, value: side === 'after' && original.kind === 'same' ? original.next ?? original.value : original.value }
   if (!compact) return part.value
-  const chars = textUnits(part.value)
+  const chars = correctionTextUnits(part.value)
   if (part.kind !== 'same') return chars.length > 160 ? `${chars.slice(0, 80).join('')}…${chars.slice(-80).join('')}` : part.value
   if (chars.length <= 64) return part.value
   if (index === 0) return `…${chars.slice(-32).join('')}`
@@ -177,7 +153,7 @@ function excerpt(parts: DiffPart[], index: number, compact: boolean, side: 'befo
 function DiffSide({ parts, side, compact }: { parts: DiffPart[]; side: 'before' | 'after'; compact: boolean }) {
   return <div data-diff-side={side} className="whitespace-pre-wrap break-words font-sans text-xs leading-6 [&_.katex-display]:max-w-full [&_.katex-display]:overflow-x-auto">{parts.map((part, index) => {
     if ((side === 'before' && part.kind === 'added') || (side === 'after' && part.kind === 'removed')) return null
-    const content = <QuestionContent text={excerpt(parts, index, compact, side)} className="inline" />
+    const content = <CorrectionContent text={excerpt(parts, index, compact, side)} className="inline" />
     if (part.kind === 'removed') return <div key={index} className="inline rounded bg-rose-100 text-rose-950"><del className="decoration-rose-700">{content}</del></div>
     if (part.kind === 'added') return <div key={index} className="inline rounded bg-emerald-100 text-emerald-950"><ins className="decoration-emerald-700">{content}</ins></div>
     return <div key={index} className="inline">{content}</div>
@@ -229,7 +205,7 @@ export function AiReviewCorrectionDiff({ field, before, after, historical = fals
     {figures?.changes.length ? <ul aria-label="配图归属变化" className="space-y-1 text-xs">{figures.changes.map((item) => <li key={item.label}>
       {item.label}：<del className="bg-rose-100 text-rose-950">{item.before}</del> → <ins className="bg-emerald-100 text-emerald-950">{item.after}</ins>
     </li>)}</ul> : null}
-    <p className="text-xs text-slate-600">仅高亮文字和数学符号变化；公式空格、加粗等排版差异不标色，原始内容见完整记录。</p>
+    <p className="text-xs text-slate-600">仅高亮文字和数学符号变化；可确认的空白和公式排版差异不标色，原始内容见完整记录。</p>
     {!parts ? <p className="text-xs text-amber-800">内容变化较大，无法可靠逐处对齐；请展开完整记录核对，未将整段标为修改。</p> : !hasChanges ? <p className="text-xs">无文字或数学符号变化，仅有排版调整。</p> : null}
     {parts && hasChanges ? <div className="grid min-w-0 gap-2 sm:grid-cols-2">
       <div className="min-w-0 rounded border border-rose-200 bg-white/80 p-2"><p className="mb-1 text-xs font-medium">{beforeLabel}</p><DiffSide parts={parts} side="before" compact={compact} /></div>
@@ -237,8 +213,8 @@ export function AiReviewCorrectionDiff({ field, before, after, historical = fals
     </div> : null}
     {compact || !parts || !hasChanges ? <details className="text-xs">
       <summary className="cursor-pointer">展开完整修改前后内容</summary>
-      <p className="mt-2 font-medium">{beforeLabel}（完整）</p><QuestionContent text={previous} className="break-words leading-6 [&_.katex-display]:max-w-full [&_.katex-display]:overflow-x-auto" />
-      <p className="mt-2 font-medium">{afterLabel}（完整）</p><QuestionContent text={next} className="break-words leading-6 [&_.katex-display]:max-w-full [&_.katex-display]:overflow-x-auto" />
+      <p className="mt-2 font-medium">{beforeLabel}（完整）</p><CorrectionContent text={previous} className="break-words leading-6 [&_.katex-display]:max-w-full [&_.katex-display]:overflow-x-auto" />
+      <p className="mt-2 font-medium">{afterLabel}（完整）</p><CorrectionContent text={next} className="break-words leading-6 [&_.katex-display]:max-w-full [&_.katex-display]:overflow-x-auto" />
     </details> : null}
   </div>
 }

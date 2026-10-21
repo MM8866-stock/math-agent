@@ -1,0 +1,193 @@
+/** 审核差异专用的只读比较表示；任何规范化结果都不能用作保存正文。 */
+import katex from 'katex'
+
+export type CorrectionTextSegment =
+  | { kind: 'text'; value: string }
+  | { kind: 'math'; value: string; source: string; multilineDollar: boolean }
+
+export type CorrectionComparisonUnit = { key: string; value: string; leading: string }
+
+/** 只识别词法分隔符，不在转义字符或 verb 的字面内容中结束数学单元。 */
+export function correctionTextSegments(value: string): CorrectionTextSegment[] {
+  const segments: CorrectionTextSegment[] = []
+  let plainStart = 0
+  let cursor = 0
+  while (cursor < value.length) {
+    const opener = value[cursor] === '$' ? (value[cursor + 1] === '$' ? '$$' : '$')
+      : value[cursor] === '\\' && /[[(]/.test(value[cursor + 1] ?? '') ? value.slice(cursor, cursor + 2) : ''
+    if (!opener) { cursor += value[cursor] === '\\' ? 2 : 1; continue }
+    const closer = opener === '\\[' ? '\\]' : opener === '\\(' ? '\\)' : opener
+    let end = cursor + opener.length
+    while (end < value.length && !value.startsWith(closer, end)) {
+      const verb = value[end] === '\\' ? /^\\verb\*?([^A-Za-z\s])/.exec(value.slice(end)) : null
+      if (verb) {
+        const close = value.indexOf(verb[1], end + verb[0].length)
+        if (close !== -1) { end = close + 1; continue }
+      }
+      end += value[end] === '\\' ? 2 : 1
+    }
+    if (end >= value.length || end === cursor + opener.length) { cursor += opener.length; continue }
+    if (cursor > plainStart) segments.push({ kind: 'text', value: value.slice(plainStart, cursor) })
+    const source = value.slice(cursor + opener.length, end)
+    segments.push({ kind: 'math', value: value.slice(cursor, end + closer.length), source, multilineDollar: opener === '$' && /[\r\n]/.test(source) })
+    cursor = end + closer.length
+    plainStart = cursor
+  }
+  if (plainStart < value.length) segments.push({ kind: 'text', value: value.slice(plainStart) })
+  return segments
+}
+
+/** 摘要与对齐使用同一个分段器，跨行美元公式仍是完整单元。 */
+export function correctionTextUnits(value: string): string[] {
+  return correctionTextSegments(value).flatMap((segment) => segment.kind === 'math' ? [segment.value] : segment.value.match(/\s+|[^\s]/gu) ?? [])
+}
+
+type MathToken = { kind: 'word' | 'symbol' | 'opaque'; value: string }
+
+// 这些语法会定义/展开用户宏，或消费非数学原始字符串；不能凭渲染结果猜测其语义。
+const RAW_SYNTAX = /^\\(?:[egx]?def|let|futurelet|global|long|outer|newcommand|renewcommand|providecommand|newenvironment|renewenvironment|catcode|csname|endcsname|expandafter|noexpand|html[A-Za-z]*|href|url|includegraphics|tag|label|ref|colorbox|fcolorbox|mathchoice|mathpalette)$/
+const TEXT_ARGUMENT = /^\\(?:text[A-Za-z]*|operatorname|mbox|hbox|fbox)$/
+const FIXED_SPACING = new Set(['\\,', '\\:', '\\;', '\\!', '\\>', '\\ ', '\\space', '\\nobreakspace', '\\thinspace', '\\medspace', '\\thickspace', '\\negthinspace', '\\negmedspace', '\\negthickspace', '\\enspace', '\\enskip', '\\quad', '\\qquad', '~'])
+const DIMENSION_SPACING = new Set(['\\hspace', '\\kern', '\\mkern', '\\hskip', '\\mskip'])
+const DELIMITER_SIZE = /^\\(?:left|right|middle|[bB]ig{1,2}[lrm]?)$/
+const VISIBLE_DELIMITER = /^(?:[()[\]|/<>]|\\(?:[{}|]|langle|rangle|lbrace|rbrace|lvert|rvert|lVert|rVert|vert|Vert|lfloor|rfloor|lceil|rceil|backslash|uparrow|downarrow|updownarrow|Uparrow|Downarrow|Updownarrow))$/
+
+function groupEnd(source: string, start: number): number {
+  if (source[start] !== '{') return -1
+  let depth = 0
+  for (let cursor = start; cursor < source.length; cursor++) {
+    if (source[cursor] === '\\') { cursor++; continue }
+    if (source[cursor] === '{') depth++
+    if (source[cursor] === '}' && --depth === 0) return cursor + 1
+  }
+  return -1
+}
+
+/** 控制序列先分词再丢数学空白；绝不把 sin + x 拼成 sinx。文本组逐字保留。 */
+function mathTokens(source: string): MathToken[] | null {
+  const tokens: MathToken[] = []
+  let cursor = 0
+  while (cursor < source.length) {
+    if (/\s/.test(source[cursor])) { cursor++; continue }
+    if (source[cursor] === '%') return null
+    if (source[cursor] !== '\\') {
+      const point = String.fromCodePoint(source.codePointAt(cursor) ?? 0)
+      tokens.push({ kind: 'symbol', value: point }); cursor += point.length; continue
+    }
+    const match = /^\\(?:[A-Za-z]+|[\s\S])/.exec(source.slice(cursor))
+    if (!match || RAW_SYNTAX.test(match[0])) return null
+    const command = match[0]
+    cursor += command.length
+    if (command === '\\verb') {
+      if (source[cursor] === '*') cursor++
+      const delimiter = source[cursor]
+      if (!delimiter || /[A-Za-z\s]/.test(delimiter)) return null
+      const end = source.indexOf(delimiter, cursor + 1)
+      if (end === -1) return null
+      tokens.push({ kind: 'opaque', value: source.slice(cursor - command.length - (source[cursor - 1] === '*' ? 1 : 0), end + 1) })
+      cursor = end + 1
+      continue
+    }
+    tokens.push({ kind: /^[\\][A-Za-z]+$/.test(command) ? 'word' : 'symbol', value: command })
+    if (TEXT_ARGUMENT.test(command) || command === '\\color' || command === '\\textcolor') {
+      while (/\s/.test(source[cursor] ?? '') && cursor < source.length) cursor++
+      if (command === '\\operatorname' && source[cursor] === '*') { tokens.push({ kind: 'symbol', value: '*' }); cursor++ }
+      while (/\s/.test(source[cursor] ?? '') && cursor < source.length) cursor++
+      const end = groupEnd(source, cursor)
+      if (end === -1) return null
+      tokens.push({ kind: 'opaque', value: source.slice(cursor, end) })
+      cursor = end
+    }
+  }
+  return tokens
+}
+
+/** 可解析的标准数学命令无需再维护符号白名单；未知命令/无效式始终原样比较。 */
+function mathml(source: string): string | null {
+  try {
+    return katex.renderToString(source, { output: 'mathml', throwOnError: true, trust: false, strict: 'ignore', maxExpand: 1000 })
+      .replace(/<annotation encoding="application\/x-tex">[\s\S]*?<\/annotation>/g, '')
+  } catch { return null }
+}
+
+function tokenSource(tokens: MathToken[]): string {
+  return tokens.map((token) => token.value + (token.kind === 'word' ? ' ' : '')).join('')
+}
+
+/** 仅用于确认 spacing 删除未改变参数/上下标绑定，不作为公式内容的比较 key。 */
+function withoutMathmlSpacing(value: string): string {
+  return value.replace(/<mspace width="[^"]*"\s*\/>/g, '').replace(/<mtext>[\s\u00a0\u2000-\u200b\u2060-\u2064]*<\/mtext>/g, '')
+}
+
+function spacingEnd(tokens: MathToken[], index: number): number {
+  const token = tokens[index].value
+  if (FIXED_SPACING.has(token)) return index + 1
+  if (!DIMENSION_SPACING.has(token)) return index
+  // 只消费标准数值长度，不展开宏、不解析伸缩胶或其他未确认的参数语法。
+  let end = index + 1
+  const braced = tokens[end]?.value === '{'
+  if (braced) end++
+  let dimension = ''
+  while (end < tokens.length && /^[+\-\d.a-z]$/.test(tokens[end].value)) {
+    dimension += tokens[end++].value
+    if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:em|ex|mu|pt|mm|cm|in|bp|pc|dd|cc|sp)$/.test(dimension)) continue
+    return !braced ? end : tokens[end]?.value === '}' ? end + 1 : index
+  }
+  return index
+}
+
+function mathComparisonKey(source: string): string | null {
+  const tokens = mathTokens(source)
+  if (!tokens) return null
+  const original = mathml(source)
+  // 同时防止漏认的字符串参数在去空白时改变含义；text/operatorname/verb 仍由词法原样保护。
+  if (!original || original !== mathml(tokenSource(tokens))) return null
+  const spaced: MathToken[] = []
+  for (let index = 0; index < tokens.length;) {
+    const end = spacingEnd(tokens, index)
+    if (end > index) index = end
+    else spaced.push(tokens[index++])
+  }
+  let normalized = tokens
+  if (spaced.length !== tokens.length) {
+    const candidate = mathml(tokenSource(spaced))
+    if (candidate && withoutMathmlSpacing(original) === withoutMathmlSpacing(candidate)) normalized = spaced
+  }
+  const result: MathToken[] = []
+  for (let index = 0; index < normalized.length; index++) {
+    const token = normalized[index]
+    // 保留实际括号；不可见的 left./right.、未知尺寸参数不作猜测。
+    if (DELIMITER_SIZE.test(token.value) && VISIBLE_DELIMITER.test(normalized[index + 1]?.value ?? '')) continue
+    if (token.value === '\\dfrac' || token.value === '\\tfrac') { result.push({ kind: 'word', value: '\\frac' }); continue }
+    // 仅兼容已有的单原子叠印噪声；复合组、mathbf/boldsymbol 的向量语义不动。
+    if (token.value === '\\pmb' && normalized[index + 1]?.value === '{' && /^[A-Za-z0-9]$/.test(normalized[index + 2]?.value ?? '') && normalized[index + 3]?.value === '}') {
+      result.push(normalized[index + 2]); index += 3; continue
+    }
+    result.push(token)
+  }
+  return JSON.stringify(result.map((token) => [token.kind, token.value]))
+}
+
+/** 被忽略的空白独立挂在下一单元前，不能跟真实修改一起落进 del/ins。 */
+export function correctionComparisonUnits(value: string): CorrectionComparisonUnit[] {
+  const raw = correctionTextSegments(value).flatMap<CorrectionTextSegment>((segment) => segment.kind === 'math' ? [segment] : (segment.value.match(/\s+|[^\s]/gu) ?? []).map((value) => ({ kind: 'text' as const, value })))
+  const units: CorrectionComparisonUnit[] = []
+  let leading = ''
+  for (const [index, segment] of raw.entries()) {
+    if (segment.kind === 'text' && /^\s+$/.test(segment.value)) {
+      const previous = raw[index - 1]
+      const next = raw[index + 1]
+      const wordEnd = previous?.kind === 'text' && /[\p{L}\p{N}\p{M}]$/u.test(previous.value) && !/\p{Script=Han}$/u.test(previous.value)
+      const wordStart = next?.kind === 'text' && /^[\p{L}\p{N}\p{M}]/u.test(next.value) && !/^\p{Script=Han}/u.test(next.value)
+      if (!wordEnd || !wordStart) { leading += segment.value; continue }
+      units.push({ key: 'word-space', value: segment.value, leading })
+    } else {
+      const math = segment.kind === 'math' ? mathComparisonKey(segment.source) : null
+      units.push({ key: math === null ? `raw:${segment.value}` : `math:${math}`, value: segment.value, leading })
+    }
+    leading = ''
+  }
+  // 尾部空白也保真，并为纯空白内容提供一个可配对的无内容单元。
+  units.push({ key: 'end', value: '', leading })
+  return units
+}
