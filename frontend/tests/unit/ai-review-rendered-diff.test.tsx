@@ -51,10 +51,24 @@ describe('修复前后渲染内容', () => {
     [String.raw`$\sin x$`, String.raw`$\sinx$`],
     [String.raw`$\text{a b}$`, String.raw`$\text{ab}$`],
     ['$x<1$', '$x>1$'],
+    [String.raw`$\mathbf{x}$`, '$x$'],
+    [String.raw`$\pmb{a+b}^2$`, '$a+b^2$'],
+    [String.raw`$\sin\pmb{x}$`, String.raw`$\sinx$`],
+    [String.raw`$\textbf{a b}$`, String.raw`$\textbf{ab}$`],
+    [String.raw`$\textnormal{a b}$`, String.raw`$\textnormal{ab}$`],
+    [String.raw`$\verb|a b|$`, String.raw`$\verb|ab|$`],
+    [String.raw`$\verb|\pmb{x}|$`, String.raw`$\verb|{x}|$`],
+    [String.raw`$\def\f{a}\f$`, String.raw`$\def\f a\f$`],
+    ['$$x%omit\n+y$$', '$$x%omit+y$$'],
   ])('不把命令边界、文本空格或数学符号变化抹掉：%s', (before, after) => {
     const { container } = render(<AiReviewCorrectionDiff field="solution_text" before={before} after={after} />)
     expect(container.querySelector('del')).not.toBeNull()
     expect(container.querySelector('ins')).not.toBeNull()
+  })
+
+  it('正文多空格仍保留英文单词边界', () => {
+    const { container } = render(<AiReviewCorrectionDiff field="solution_text" before="not  equal" after="notequal" />)
+    expect(container.querySelector('del')).not.toBeNull()
   })
 
   it('无法可靠对齐时提示核对全文，不伪造整段红绿', () => {

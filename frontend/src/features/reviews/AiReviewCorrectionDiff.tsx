@@ -14,10 +14,10 @@ function textUnits(value: string): string[] {
   let cursor = 0
   for (const match of value.matchAll(pattern)) {
     const index = match.index ?? 0
-    units.push(...Array.from(value.slice(cursor, index)), match[0])
+    units.push(...(value.slice(cursor, index).match(/\s+|[^\s]/gu) ?? []), match[0])
     cursor = index + match[0].length
   }
-  units.push(...Array.from(value.slice(cursor)))
+  units.push(...(value.slice(cursor).match(/\s+|[^\s]/gu) ?? []))
   return units
 }
 
@@ -77,9 +77,20 @@ function alignmentUnits(value: string): DiffUnit[] {
     const math = /^(?:\$|\\[[(])/.test(valuePart)
     let key = valuePart
     if (math) {
-      key = key.replace(/\\(?:pmb|mathbf|boldsymbol)\{([^{}]*)\}/g, '$1')
-      // 文本命令里的空格是正文，不应把 a b 和 ab 当成一样。
-      if (!/\\(?:text|operatorname|mbox)\b/.test(key)) key = JSON.stringify(key.match(/\\[A-Za-z]+|\\[\s\S]|[^\s]/g))
+      const tokens = key.match(/\\[A-Za-z]+|\\[\s\S]|[^\s]/g) ?? []
+      const commands = tokens.filter((token) => token.startsWith('\\'))
+      const safe = new Set(['\\frac', '\\dfrac', '\\tfrac', '\\left', '\\right', '\\leq', '\\geq', '\\leqslant', '\\geqslant', '\\le', '\\ge', '\\infty', '\\therefore', '\\sqrt', '\\cdot', '\\times', '\\div', '\\pm', '\\mp'])
+      // 仅在已知数学命令环境内消除单原子叠印，不合并命令 token 或复合组。
+      const normalized: string[] = []
+      let atomicOnly = true
+      for (let i = 0; i < tokens.length; i++) {
+        if (tokens[i] !== '\\pmb') normalized.push(tokens[i])
+        else if (tokens[i + 1] === '{' && /^[A-Za-z0-9]$/.test(tokens[i + 2] ?? '') && tokens[i + 3] === '}') {
+          normalized.push(tokens[i + 2]); i += 3
+        } else atomicOnly = false
+      }
+      if (!valuePart.includes('%') && atomicOnly && commands.every((command) => command === '\\pmb' || safe.has(command))) key = JSON.stringify(normalized)
+      // 文本、宏和未知命令保留原 key，宁可提示排版差异也不吞真实语义。
     }
     units.push({ key, value: valuePart })
   }
