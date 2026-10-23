@@ -37,6 +37,7 @@ from app.services.imports.recognition import binding_images_ok
 from app.services.metadata import budget, jobs, prompts
 from app.services.metadata.application import _resolve_rubric, save_model_assessment
 from app.services.metadata.catalog import load_catalog_seed
+from app.services.metadata.import_config import validate_import_model_config
 from app.services.metadata.schemas import validate_analysis_payload, validate_review_payload
 from app.services.metadata.snapshot import (
     MetadataRunFailure,
@@ -585,6 +586,8 @@ async def _execute_pipeline(db, *, state: _RunState, call_loader, gateway) -> No
     await db.refresh(run, with_for_update=True)
     if run.generation != state.generation or run.status != "running":
         raise metadata_error(ErrorCode.METADATA_RESULT_STALE, "执行代次已过期或任务已终止")
+    if "import_origin" in (run.config_snapshot or {}):
+        validate_import_model_config(run.config_snapshot)
 
     snapshot = await build_question_snapshot(db, question, course_scope=run.course_scope)
     figures = await figure_snapshot_entries(db, question.id)

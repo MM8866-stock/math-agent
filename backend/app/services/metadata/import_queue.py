@@ -11,6 +11,7 @@ from app.config import settings
 from app.models import AuditEvent, ImportBatch, Paper
 from app.models.question_metadata import QuestionMetadataRun
 from app.services.imports.metadata_analysis import NAMESPACE, SCHEMA, selected_course_scope
+from app.services.metadata.import_config import validate_import_model_config
 from app.services.metadata.pipeline import recorded_run_model
 from app.services.metadata.snapshot import (
     MetadataRunFailure,
@@ -58,8 +59,7 @@ def enqueue_import_metadata_sync(db, *, question, job) -> QuestionMetadataRun | 
             raise MetadataRunFailure("metadata_config_disabled", "正式题发布时元数据分析功能未开启，未发起模型调用")
         if frozen.get("creation_error"):
             raise MetadataRunFailure("metadata_config_disabled", "创建导入时元数据分析功能未开启，请显式新建分析")
-        if config.get("model_config_schema") != "metadata-model-config-v1":
-            raise MetadataRunFailure("metadata_import_config_invalid", "导入缺少可信的元数据模型快照，请显式新建分析")
+        validate_import_model_config(config)
         recorded_run_model(SimpleNamespace(config_snapshot=config), "model")
         assert_question_supported(question)
         paper = db.get(Paper, job.paper_id)
