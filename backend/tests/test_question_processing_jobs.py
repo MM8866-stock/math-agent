@@ -12,7 +12,7 @@ import uuid
 import pytest
 from sqlalchemy import select
 
-from app.models import Question, QuestionQuality, QuestionType
+from app.models import Question, QuestionCandidate, QuestionQuality, QuestionType
 from app.models.question_metadata import MetadataTaxonomyEntry, MetadataTaxonomyVersion
 from app.models.question_processing import QuestionProcessingResult, QuestionProcessingRun
 from app.services.question_processing import jobs
@@ -20,6 +20,7 @@ from app.utils.errors import BusinessError, ErrorCode
 
 pytestmark = pytest.mark.usefixtures("clean_business_tables")
 
+OPERATOR_ID = uuid.UUID("00000000-0000-0000-0000-0000000000aa")
 SCOPE = "hs_required"
 CATALOG_ENTRY = {
     "stable_id": "hs.set.membership",
@@ -140,6 +141,121 @@ async def test_publishing_enqueues_one_run_per_question(db_session):
         select(QuestionProcessingRun.id).where(QuestionProcessingRun.question_id == question.id)
     )
     assert total == first.id
+
+
+def test_publish_candidate_leaves_persistent_todo_in_same_transaction(
+    clean_business_tables, sync_session_factory,
+):
+    """走真实发布路径：新正式题在同一事务内留下 queued 待办，不接触 broker。"""
+
+    from app.models import ImportBatch, ImportJob, ImportJobStatus, ImportJobType, Paper
+    from app.models.question_candidate import CandidateStatus
+    from app.services.questions.publishing import publish_candidate
+
+    with sync_session_factory() as session:
+        batch = ImportBatch(created_by=OPERATOR_ID, source="local_upload", input_payload={})
+        paper = Paper(paper_title="发布留待办试卷", source_provider="local_upload")
+        session.add_all([batch, paper])
+        session.flush()
+        job = ImportJob(
+            batch_id=batch.id,
+            paper_id=paper.id,
+            job_type=ImportJobType.initial_import,
+            status=ImportJobStatus.running,
+            stage_inputs={},
+        )
+        session.add(job)
+        session.flush()
+        candidate = QuestionCandidate(
+            import_job_id=job.id,
+            source_order=1,
+            question_no="1",
+            question_type=QuestionType.subjective,
+            stem_text="已知集合 A={1,2}，B={2,3}，求 A∩B。",
+            answer_text="A",
+            solution_text="由交集定义直接列举公共元素。",
+            content_fingerprint="3" * 64,
+            status=CandidateStatus.processing,
+        )
+        session.add(candidate)
+        session.flush()
+
+        publication = publish_candidate(
+            session,
+            candidate=candidate,
+            paper_id=paper.id,
+            job_id=job.id,
+            kind="active",
+            embedding_version=None,
+            link_relation=False,
+            copy_embedding=False,
+        )
+        session.commit()
+
+        run = session.scalar(
+            select(QuestionProcessingRun).where(
+                QuestionProcessingRun.question_id == publication.question_id
+            )
+        )
+        assert run is not None, "正式发布必须留下初加工待办"
+        assert run.status == "queued"
+        assert run.idempotency_key == f"publish:{publication.question_id}"
+        assert run.lease_expires_at is None
+        assert run.attempts == 0
+        assert run.input_snapshot["stem_text"] == candidate.stem_text
+        assert run.input_hash
+
+
+def test_publish_rollback_leaves_no_todo(clean_business_tables, sync_session_factory):
+    """发布事务回滚时待办一并回滚，不遗留孤儿任务。"""
+
+    from app.models import ImportBatch, ImportJob, ImportJobStatus, ImportJobType, Paper
+    from app.models.question_candidate import CandidateStatus
+    from app.services.questions.publishing import publish_candidate
+
+    with sync_session_factory() as session:
+        batch = ImportBatch(created_by=OPERATOR_ID, source="local_upload", input_payload={})
+        paper = Paper(paper_title="回滚试卷", source_provider="local_upload")
+        session.add_all([batch, paper])
+        session.flush()
+        job = ImportJob(
+            batch_id=batch.id,
+            paper_id=paper.id,
+            job_type=ImportJobType.initial_import,
+            status=ImportJobStatus.running,
+            stage_inputs={},
+        )
+        session.add(job)
+        session.flush()
+        candidate = QuestionCandidate(
+            import_job_id=job.id,
+            source_order=1,
+            question_no="1",
+            question_type=QuestionType.subjective,
+            stem_text="回滚候选",
+            answer_text="A",
+            solution_text="解析",
+            content_fingerprint="4" * 64,
+            status=CandidateStatus.processing,
+        )
+        session.add(candidate)
+        session.flush()
+
+        publish_candidate(
+            session,
+            candidate=candidate,
+            paper_id=paper.id,
+            job_id=job.id,
+            kind="active",
+            embedding_version=None,
+            link_relation=False,
+            copy_embedding=False,
+        )
+        session.rollback()
+
+    with sync_session_factory() as session:
+        assert session.scalars(select(QuestionProcessingRun)).all() == []
+        assert session.scalars(select(Question)).all() == []
 
 
 # --- 幂等与并发 -------------------------------------------------------------
