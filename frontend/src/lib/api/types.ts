@@ -3,6 +3,8 @@
  * 模块职责：前后端共享的 DTO 类型定义（导入、试卷、题目、审核与模型服务设置）。
  */
 
+import type { MetadataCourseScope } from './question-metadata'
+
 /** 后端实体主键，前端统一按字符串传递。 */
 export type UUID = string
 /** ISO 8601 时间字符串，由后端直接返回。 */
@@ -116,9 +118,6 @@ export interface ReprocessImportRequest {
   /** 显式选择处理流程，不隐式切换参数来源。 */
   recognition_mode?: 'vision_llm' | 'mineru_llm' | 'mineru'
 }
-
-/** 显式选择导入后高中数学知识点与难度建议；null/缺失关闭。 */
-export type MetadataCourseScope = 'hs_required' | 'hs_required_plus_selective'
 
 /** 上传 PDF 时随表单提交的本地元数据，用于预填试卷信息与识别配置。 */
 export interface LocalPdfMetadata {
