@@ -157,21 +157,17 @@ async def resolve_course_scope(db, question_id: uuid.UUID) -> str | None:
     )
 
 
-async def figure_snapshot_entries(db, question_id: uuid.UUID) -> list[dict]:
-    """规范化附图引用 + artifact 元数据白名单 + 内容摘要（不读图像字节）。"""
+def _figure_snapshot_query(question_id: uuid.UUID):
+    return (
+        select(QuestionFigureReference, ProcessingArtifact, File.mime_type)
+        .join(ProcessingArtifact, ProcessingArtifact.id == QuestionFigureReference.artifact_id)
+        .join(File, File.id == ProcessingArtifact.file_id)
+        .where(QuestionFigureReference.question_id == question_id)
+        .order_by(QuestionFigureReference.position)
+    )
 
-    rows = (
-        await db.execute(
-            select(QuestionFigureReference, ProcessingArtifact, File.mime_type)
-            .join(
-                ProcessingArtifact,
-                ProcessingArtifact.id == QuestionFigureReference.artifact_id,
-            )
-            .join(File, File.id == ProcessingArtifact.file_id)
-            .where(QuestionFigureReference.question_id == question_id)
-            .order_by(QuestionFigureReference.position)
-        )
-    ).all()
+
+def _serialize_figure_entries(rows) -> list[dict]:
     entries: list[dict] = []
     for reference, artifact, mime_type in rows:
         metadata = artifact.artifact_metadata if isinstance(artifact.artifact_metadata, dict) else {}
@@ -191,14 +187,13 @@ async def figure_snapshot_entries(db, question_id: uuid.UUID) -> list[dict]:
     return entries
 
 
-async def build_question_snapshot(
-    db,
-    question: Question,
-    *,
-    course_scope: str,
-) -> QuestionSnapshot:
-    """构建快照；同一内容与范围必须得到同一个 input_hash。"""
+async def figure_snapshot_entries(db, question_id: uuid.UUID) -> list[dict]:
+    """规范化附图引用 + artifact 元数据白名单 + 内容摘要（不读图像字节）。"""
+    return _serialize_figure_entries((await db.execute(_figure_snapshot_query(question_id))).all())
 
+
+def _question_snapshot(question: Question, *, course_scope: str, figures: list[dict]) -> QuestionSnapshot:
+    """同步发布与异步手动分析共用唯一序列化和 hash 算法。"""
     scope = normalize_course_scope(course_scope)
     payload = {
         "schema_version": SNAPSHOT_SCHEMA_VERSION,
@@ -211,7 +206,7 @@ async def build_question_snapshot(
         "answer_text": question.answer_text,
         "solution_text": question.solution_text,
         "formulas": question.formulas,
-        "figures": await figure_snapshot_entries(db, question.id),
+        "figures": figures,
     }
     return QuestionSnapshot(
         question_id=question.id,
@@ -219,6 +214,17 @@ async def build_question_snapshot(
         payload=payload,
         input_hash=canonical_hash(payload),
     )
+
+
+async def build_question_snapshot(db, question: Question, *, course_scope: str) -> QuestionSnapshot:
+    """构建快照；同一内容与范围必须得到同一个 input_hash。"""
+    return _question_snapshot(question, course_scope=course_scope, figures=await figure_snapshot_entries(db, question.id))
+
+
+def build_question_snapshot_sync(db, question: Question, *, course_scope: str) -> QuestionSnapshot:
+    """发布事务内只读 SQL，不读取图片或访问网络。"""
+    figures = _serialize_figure_entries(db.execute(_figure_snapshot_query(question.id)).all())
+    return _question_snapshot(question, course_scope=course_scope, figures=figures)
 
 
 async def current_snapshot_hash(

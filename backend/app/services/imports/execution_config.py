@@ -38,6 +38,7 @@ CONFIG_KEYS = (
     "extract_prompt_version",
     "execution_config_schema",
     "configuration_mode",
+    "metadata_analysis",
 )
 MODEL_KEYS = ("layout_binding", "extract_binding", "split_binding")
 
@@ -286,6 +287,13 @@ def execution_summary(inputs):
         "reuse_extraction_version",
     ):
         add(key, key, inputs.get(key))
+    metadata = _mapping(inputs.get("metadata_analysis"))
+    add("metadata_analysis.enabled", "发布后知识点与难度建议", metadata.get("enabled") is True)
+    add("metadata_analysis.course_scope", "分析课程范围", metadata.get("course_scope"))
+    for key, label in (("model", "分析模型"), ("review_model", "定向复核模型")):
+        binding = _mapping(_mapping(metadata.get("model_config")).get(key))
+        for field in ("model_name", "config_version", "provider_version", "process_policy_version"):
+            add(f"metadata_analysis.{key}.{field}", f"{label} · {field}", binding.get(field))
     for field in ("schema", "prompt_version"):
         add(f"ai_review.{field}", f"AI 审核 · {field}", _mapping(inputs.get("ai_review")).get(field))
     try:
@@ -527,6 +535,10 @@ async def current_config(
         version=target_pipeline,
         source_edition=inputs.get("source_edition"),
     )
+    from app.services.imports.metadata_analysis import freeze_metadata_analysis, selected_course_scope
+
+    # current 只刷新原先明确选择的独立分析模型，历史任务仍关闭，不扩大付费范围。
+    frozen["metadata_analysis"] = await freeze_metadata_analysis(db, selected_course_scope(inputs))
     # Same local availability checks as inherit; no probe, write, or dispatch.
     await inherit_config(db, frozen, target_pipeline)
     return frozen

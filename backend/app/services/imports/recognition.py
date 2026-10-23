@@ -723,7 +723,11 @@ async def describe_recognition_options(db: AsyncSession, user_id: uuid.UUID | No
         embedding_reason=vector_reason,
     ) or review_reason
     cookie = cookie_availability(user_id)
+    from app.services.imports.metadata_analysis import describe_metadata_analysis
+
+    metadata_analysis = await describe_metadata_analysis(db)
     return {
+        "metadata_analysis": metadata_analysis,
         "pdf_upload_limits": upload_limits,
         "layout": {
             "available": label_layout is not None,

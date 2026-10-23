@@ -44,6 +44,7 @@ from app.services.imports.recognition import (
     recognition_fields,
 )
 
+from app.services.imports.metadata_analysis import NAMESPACE as METADATA_NAMESPACE, freeze_metadata_analysis
 from app.services.imports.zjw_discovery import DiscoveredPaper
 from app.utils.errors import BusinessError, ErrorCode
 from app.utils.tracing import ensure_entity_trace, trace_context
@@ -461,6 +462,7 @@ async def submit_local_pdf(
     pipeline_version: str | None = None,
     review_mode: str | None = None,
     source_edition: str | None = None,
+    metadata_course_scope: str | None = None,
 ) -> FileImportResponse:
     """以 staging 文件协调去重、数据库事务和最终资产发布。"""
 
@@ -470,6 +472,7 @@ async def submit_local_pdf(
         db, recognition_mode, version=pipeline_version, review_mode=review_mode,
         source_edition=source_edition,
     )
+    selection[METADATA_NAMESPACE] = await freeze_metadata_analysis(db, metadata_course_scope)
     upload = await save_pdf_upload(file)
     existing = await _find_existing_paper(db, upload.sha256)
     if existing is not None:
@@ -629,6 +632,7 @@ async def create_zjw_batch(
     pipeline_version: str | None = None,
     review_mode: str | None = None,
     source_edition: str | None = None,
+    metadata_course_scope: str | None = None,
 ) -> ImportBatch:
     """新组卷网默认逐题 LLM；显式整卷入口已弃用，仅兼容保留。"""
 
@@ -645,6 +649,7 @@ async def create_zjw_batch(
             version=PIPELINE_ZJW_QUESTION if pipeline_version is None else pipeline_version,
             review_mode=review_mode, source_edition=source_edition,
         )
+    selection[METADATA_NAMESPACE] = await freeze_metadata_analysis(db, metadata_course_scope)
     if selection.get("pipeline_version") == PIPELINE_ZJW_QUESTION:
         if selection.get("source_edition") == "annotated":
             from app.services.zjw.question_cookie import load_cookie_jar, ZjwCookieError

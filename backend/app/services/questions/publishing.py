@@ -221,6 +221,9 @@ def publish_candidate(
         if link_relation
         else None
     )
+    from app.services.metadata.import_queue import enqueue_import_metadata_sync
+
+    enqueue_import_metadata_sync(db, question=question, job=job)
     _audit(db, candidate, paper_id, job_id, "question.published", review_policy_version, {"route": kind}, question.id)
     return Publication(question.id, relation)
 

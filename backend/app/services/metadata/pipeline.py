@@ -302,6 +302,14 @@ async def _note_usage(db, *, run_id: uuid.UUID, logical_call_id: uuid.UUID) -> b
     return bool(recorded)
 
 
+def _assert_import_analysis_enabled(run) -> None:
+    """导入自动分析遵守执行时安全开关；不改变既有手动任务的生命周期。"""
+    if (run.config_snapshot or {}).get("import_origin") and not settings.METADATA_ANALYSIS_ENABLED:
+        raise MetadataRunFailure(
+            "metadata_config_disabled", "元数据分析功能已关闭，未发起新的模型调用"
+        )
+
+
 async def _call_once(
     db,
     state: _RunState,
@@ -316,6 +324,7 @@ async def _call_once(
 
     if kind not in budget.RESERVATION_KINDS:
         raise metadata_error(ErrorCode.VALIDATION_ERROR, "调用类型不合法", kind=kind)
+    _assert_import_analysis_enabled(state.run)
     reservation = await budget.reserve_call(
         db, run=state.run, kind=kind, generation=state.generation
     )
@@ -444,6 +453,7 @@ async def _call_with_transport_retries(
         except MetadataRunFailure as exc:
             if exc.error_code in {
                 "metadata_budget_exhausted",
+                "metadata_config_disabled",
                 "metadata_concurrency_unavailable",
                 "metadata_deadline_exceeded",
                 "metadata_model_unavailable",
@@ -564,6 +574,7 @@ async def _run_metadata_pipeline(
 
 async def _execute_pipeline(db, *, state: _RunState, call_loader, gateway) -> None:
     run = state.run
+    _assert_import_analysis_enabled(run)
     question = await db.scalar(
         select(Question).where(Question.id == run.question_id)
         .with_for_update().execution_options(populate_existing=True)
