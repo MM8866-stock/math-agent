@@ -332,6 +332,8 @@ async def create_question_embedding_draft(
     """创建独立的向量用途草稿，不复制或启用其他用途。"""
     if purpose not in (QUESTION_EMBEDDING_PURPOSE, QUESTION_RETRIEVAL_EMBEDDING_PURPOSE):
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "向量用途不受支持")
+    if purpose == QUESTION_RETRIEVAL_EMBEDDING_PURPOSE and body.parameters.max_attempts != 1:
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "派生检索向量第一版固定单次传输，max_attempts 必须为 1")
     lock = _QUESTION_EMBEDDING_VERSION_LOCK if purpose == QUESTION_EMBEDDING_PURPOSE else _chat_version_lock(purpose)
     await db.execute(select(func.pg_advisory_xact_lock(lock)))
     provider = await db.scalar(

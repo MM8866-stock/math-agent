@@ -1,6 +1,6 @@
 """派生检索只消费当前有效投影，向量查询严格使用同一当前空间。"""
 
-from sqlalchemy import select, func
+from sqlalchemy import select, func, case, and_
 
 from app.clients.split_constants import QUESTION_RETRIEVAL_EMBEDDING_PURPOSE
 from app.models.question_processing import QuestionProcessingRun, QuestionProcessingResult
@@ -11,7 +11,13 @@ from app.utils.errors import BusinessError, ErrorCode
 
 
 def latest_status(question_id):
-    return (select(QuestionProcessingRun.status).where(QuestionProcessingRun.question_id == question_id)
+    # 历史 run 保留执行结论；正文编辑撤销投影时，列表与详情一致显示过期。
+    invalid_projection = (select(QuestionProcessingResult.question_id).where(
+        QuestionProcessingResult.question_id == QuestionProcessingRun.question_id,
+        QuestionProcessingResult.valid.is_(False)).correlate(QuestionProcessingRun).exists())
+    status = case((and_(QuestionProcessingRun.status.in_(("ready", "needs_review")), invalid_projection), "stale"),
+                  else_=QuestionProcessingRun.status)
+    return (select(status).where(QuestionProcessingRun.question_id == question_id)
         .order_by(QuestionProcessingRun.created_at.desc(), QuestionProcessingRun.id.desc()).limit(1)
         .correlate_except(QuestionProcessingRun).scalar_subquery())
 

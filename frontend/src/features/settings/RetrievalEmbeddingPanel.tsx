@@ -44,7 +44,7 @@ export function RetrievalEmbeddingPanel({ purpose, providers, onRefresh }: {
   }
   return <section aria-label="派生检索向量配置" className="space-y-4 border-t border-slate-200 pt-6">
     <div className="flex flex-wrap items-center justify-between gap-3">
-      <div><h2 className="text-lg font-semibold">派生检索向量</h2><p className="mt-1 text-sm text-slate-600">独立的 1024 维摘要向量，不参与原题去重。切换只影响后续分析与语义查询，不自动重建存量；旧空间不会混合检索。</p></div>
+      <div><h2 className="text-lg font-semibold">派生检索向量</h2><p className="mt-1 text-sm text-slate-600">独立的 1024 维摘要向量，不参与原题去重。切换只影响后续分析与语义查询，不自动重建存量；旧空间不会混合检索。第一版固定单次传输（含首次共 1 次），失败不透明重试。</p></div>
       <button className={BUTTON} disabled={busy || !choices.length} onClick={() => {
         const first = choices[0]; setProviderId(first?.id || ''); setModelName(first?.models.find((m) => m.supports_embeddings)?.id || ''); setEditing(true)
       }}>添加检索向量配置</button>

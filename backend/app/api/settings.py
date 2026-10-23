@@ -42,6 +42,7 @@ from app.schemas.settings import (
     ModelProviderUpdate,
     ModelProviderVersionRequest,
     QuestionEmbeddingDraftCreate,
+    QuestionRetrievalEmbeddingDraftCreate,
     QuestionSplitDraftCreate,
     ReviewPolicyResponse,
     ReviewPolicyRestore,
@@ -149,6 +150,12 @@ def parse_question_embedding_draft(
     return _validate_sensitive_body(QuestionEmbeddingDraftCreate, payload)
 
 
+def parse_retrieval_embedding_draft(
+    payload: Any = Body(...),
+) -> QuestionRetrievalEmbeddingDraftCreate:
+    return _validate_sensitive_body(QuestionRetrievalEmbeddingDraftCreate, payload)
+
+
 def parse_question_split_draft(
     payload: Any = Body(...),
 ) -> QuestionSplitDraftCreate:
@@ -215,7 +222,7 @@ async def post_question_embedding_draft(
 
 @router.post("/model-bindings/question-retrieval-embedding/drafts", response_model=ModelBindingResponse, status_code=201)
 async def post_retrieval_embedding_draft(
-    body: QuestionEmbeddingDraftCreate = Depends(parse_question_embedding_draft),
+    body: QuestionRetrievalEmbeddingDraftCreate = Depends(parse_retrieval_embedding_draft),
     db: AsyncSession = Depends(get_async_session),
     actor: Identity = Depends(require_admin),
 ):

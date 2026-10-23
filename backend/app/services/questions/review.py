@@ -347,6 +347,13 @@ async def approve_candidate(
                 ErrorCode.VERSION_CONFLICT,
                 "Formal question version conflict",
             )
+        # 初加工输入还包括答案、解析和规范附图，不能借用去重指纹判断失效。
+        from app.services.metadata.snapshot import canonical_hash
+        from app.services.question_processing.jobs import invalidate, snapshot_sync
+
+        processing_input_hash = await db.run_sync(
+            lambda sync: canonical_hash(snapshot_sync(sync, existing))
+        )
         content_changed = existing.content_fingerprint != candidate.content_fingerprint
         if content_changed:
             mark_embedding_content_changed(existing)
@@ -378,6 +385,11 @@ async def approve_candidate(
             question_id=existing.id,
             figures=figures,
         )
+        refreshed_processing_input_hash = await db.run_sync(
+            lambda sync: canonical_hash(snapshot_sync(sync, existing))
+        )
+        if refreshed_processing_input_hash != processing_input_hash:
+            await invalidate(db, existing.id)
         if existing.quality_status is QuestionQuality.provisional:
             existing.quality_status = QuestionQuality.active
         existing.reviewed_by = identity.user_id

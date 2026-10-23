@@ -40,6 +40,16 @@ class QuestionProcessingRun(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
 
+class QuestionProcessingIdempotencyKey(Base):
+    """每个已接受请求键固定指向一次执行，包括合并进活跃任务的请求。"""
+
+    __tablename__ = "question_processing_idempotency_keys"
+
+    idempotency_key: Mapped[str] = mapped_column(String(128), primary_key=True)
+    run_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("question_processing_runs.id", ondelete="CASCADE"), nullable=False, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
 class QuestionProcessingResult(Base):
     __tablename__ = "question_processing_results"
     __table_args__ = (Index("ix_processing_search_trgm", "search_text", postgresql_using="gin",

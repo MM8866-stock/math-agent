@@ -38,6 +38,11 @@ def upgrade():
     op.create_index("ix_processing_question_created", "question_processing_runs", ["question_id", "created_at"])
     op.create_index("uq_processing_active", "question_processing_runs", ["question_id"], unique=True,
                     postgresql_where=sa.text("status IN ('queued', 'running')"))
+    op.create_table("question_processing_idempotency_keys",
+        sa.Column("idempotency_key", sa.String(128), primary_key=True),
+        sa.Column("run_id", pg.UUID(as_uuid=True), sa.ForeignKey("question_processing_runs.id", ondelete="CASCADE"), nullable=False),
+        sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False))
+    op.create_index("ix_question_processing_idempotency_keys_run_id", "question_processing_idempotency_keys", ["run_id"])
     op.create_table("question_processing_results",
         sa.Column("question_id", pg.UUID(as_uuid=True), sa.ForeignKey("questions.id", ondelete="CASCADE"), primary_key=True),
         sa.Column("run_id", pg.UUID(as_uuid=True), sa.ForeignKey("question_processing_runs.id", ondelete="CASCADE"), nullable=False),
@@ -62,4 +67,5 @@ def upgrade():
 def downgrade():
     op.execute("DELETE FROM process_policies WHERE purpose='question_enrichment'")
     op.drop_table("question_processing_results")
+    op.drop_table("question_processing_idempotency_keys")
     op.drop_table("question_processing_runs")

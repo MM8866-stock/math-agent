@@ -185,4 +185,4 @@ async def execute_run(db, *, run_id, gateway=None):
         except Exception as exc:
             await db.rollback()
             failure = exc if isinstance(exc, MetadataRunFailure) else MetadataRunFailure("processing_failed", "初加工执行失败，请检查模型连接后重新分析")
-            return await finish_run(db, run.id, generation, failure=failure)
+            return await finish_run(db, run_id, generation, failure=failure)

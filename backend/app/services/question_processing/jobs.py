@@ -1,16 +1,17 @@
 """初加工持久任务：发布事务留待办；配置与输入一次冻结；读操作无副作用。"""
 
+import hashlib
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import select
+from sqlalchemy import select, func
 
 from app.models import (File, ModelBinding, ModelBindingStatus, ModelProvider,
                         ModelProviderModel, ModelProviderRevision, ProcessingArtifact,
                         Question, QuestionFigureReference)
 from app.models.process_policy import ProcessPolicy
 from app.models.question_metadata import MetadataTaxonomyVersion, MetadataTaxonomyEntry
-from app.models.question_processing import QuestionProcessingRun, QuestionProcessingResult
+from app.models.question_processing import QuestionProcessingRun, QuestionProcessingResult, QuestionProcessingIdempotencyKey
 from app.clients.split_constants import QUESTION_ENRICHMENT_PURPOSE, QUESTION_RETRIEVAL_EMBEDDING_PURPOSE
 from app.services.metadata.snapshot import canonical_hash
 from app.services.settings.model_capabilities import revision_capabilities, model_request_parameters
@@ -97,20 +98,32 @@ def freeze_config_sync(db):
 def enqueue_sync(db, question, *, idempotency_key, requested_by=None):
     """调用者先锁题目；发布的新题尚无竞争。同事务持久化，不接触 broker。"""
     payload = snapshot_sync(db, question)
-    previous = db.scalar(select(QuestionProcessingRun).where(QuestionProcessingRun.idempotency_key == idempotency_key))
+    input_hash = canonical_hash(payload)
+    # 同题由 Question 锁串行；独立键锁把跨题抢用同一键也变为稳定冲突，而非唯一约束500。
+    key_lock = int.from_bytes(hashlib.sha256(f"question-processing-key:{idempotency_key}".encode()).digest()[:8],
+                              byteorder="big", signed=True)
+    db.execute(select(func.pg_advisory_xact_lock(key_lock)))
+    accepted_key = db.get(QuestionProcessingIdempotencyKey, idempotency_key)
+    previous = db.get(QuestionProcessingRun, accepted_key.run_id) if accepted_key else None
     if previous:
-        if previous.question_id != question.id or previous.input_hash != canonical_hash(payload):
+        if previous.question_id != question.id or previous.input_hash != input_hash:
             raise BusinessError(ErrorCode.VERSION_CONFLICT, "幂等键已用于不同题目或输入")
         return previous
     active = db.scalar(select(QuestionProcessingRun).where(QuestionProcessingRun.question_id == question.id,
                                                          QuestionProcessingRun.status.in_(ACTIVE)))
     if active:
+        if active.input_hash != input_hash:
+            raise BusinessError(ErrorCode.VERSION_CONFLICT, "活跃任务属于旧输入，请刷新后重新分析")
+        db.add(QuestionProcessingIdempotencyKey(idempotency_key=idempotency_key, run_id=active.id))
+        db.flush()
         return active
     config = freeze_config_sync(db)
     run = QuestionProcessingRun(id=uuid.uuid4(), question_id=question.id, idempotency_key=idempotency_key,
-        trace_id=get_trace_id() or new_trace_id(), input_hash=canonical_hash(payload), input_snapshot=payload,
+        trace_id=get_trace_id() or new_trace_id(), input_hash=input_hash, input_snapshot=payload,
         config_snapshot=config, status="queued", generation=0, attempts=0, requested_by=requested_by)
     db.add(run)
+    db.flush()
+    db.add(QuestionProcessingIdempotencyKey(idempotency_key=idempotency_key, run_id=run.id))
     projection = db.get(QuestionProcessingResult, question.id)
     if projection:
         projection.valid = False
@@ -157,8 +170,19 @@ async def detail(db, question):
         state = "stale"
     if projection and not projection.valid and state in ("ready", "needs_review"):
         state = "stale"
+    index_status, index_error = "unavailable", projection.index_error if projection else None
+    if projection and projection.embedding is not None:
+        if not projection.valid or projection.input_hash != current_hash:
+            index_error = "题目内容或加工任务已变化，旧索引已退出有效检索，请显式重新分析"
+        else:
+            current_embedding = await db.run_sync(lambda sync: freeze_binding_sync(sync, QUESTION_RETRIEVAL_EMBEDDING_PURPOSE))
+            if current_embedding is None:
+                index_error = "当前独立检索向量模型不可用，请检查模型服务中心配置"
+            elif not projection.embedding_space or projection.embedding_space != current_embedding["embedding_space"]:
+                index_error = "索引与当前检索模型空间不匹配，请显式重新分析；不会自动回填"
+            else:
+                index_status, index_error = "ready", None
     return {"question_id": str(question.id), "version": question.version, "input_hash": current_hash,
             "status": state, "run": run_view(run),
-            "index_status": "ready" if projection and projection.valid and projection.embedding is not None else "unavailable",
-            "index_error": projection.index_error if projection else None,
+            "index_status": index_status, "index_error": index_error,
             "settings_url": "/settings/models"}
