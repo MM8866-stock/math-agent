@@ -8,7 +8,7 @@ from sqlalchemy import select, func
 
 from app.models import (File, ModelBinding, ModelBindingStatus, ModelProvider,
                         ModelProviderModel, ModelProviderRevision, ProcessingArtifact,
-                        Question, QuestionFigureReference)
+                        QuestionFigureReference)
 from app.models.process_policy import ProcessPolicy
 from app.models.question_metadata import MetadataTaxonomyVersion, MetadataTaxonomyEntry
 from app.models.question_processing import QuestionProcessingRun, QuestionProcessingResult, QuestionProcessingIdempotencyKey
