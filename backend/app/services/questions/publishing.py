@@ -203,6 +203,9 @@ def publish_candidate(
         question_id=question.id,
         figures=figures,
     )
+    # 只留数据库待办；同一发布事务回滚时一并回滚，不在事务里投递 broker。
+    from app.services.question_processing.jobs import enqueue_sync
+    enqueue_sync(db, question, idempotency_key=f"publish:{question.id}")
     if copy_embedding:
         if embedding_version is None:
             raise PublishingError("candidate embedding is unavailable")

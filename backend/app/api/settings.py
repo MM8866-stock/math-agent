@@ -15,6 +15,8 @@ from app.services.settings.process_policies import current_policy, list_policies
 from app.api.dependencies import Identity, require_admin
 from app.clients.split_constants import (
     CHAT_CHANNEL_PURPOSES,
+    QUESTION_ENRICHMENT_PURPOSE,
+    QUESTION_RETRIEVAL_EMBEDDING_PURPOSE,
     LAYOUT_PURPOSE,
     METADATA_PURPOSES,
     QUESTION_SPLIT_PURPOSE,
@@ -98,7 +100,7 @@ logger = logging.getLogger(__name__)
 # 先裁题流水线的三个用途：题目定位、视觉识别、逐题文本识别。
 _REGION_DRAFT_PURPOSES = frozenset(REGION_PURPOSES)
 # 元数据分析用途：与裁剪用途共用草稿接口，但输出格式强制 json_object。
-_METADATA_DRAFT_PURPOSES = frozenset(METADATA_PURPOSES)
+_METADATA_DRAFT_PURPOSES = frozenset((*METADATA_PURPOSES, QUESTION_ENRICHMENT_PURPOSE))
 
 
 def _try_dispatch_embedding_rebuild(rebuild_id: uuid.UUID) -> None:
@@ -209,6 +211,15 @@ async def post_question_embedding_draft(
 ):
     """为题目向量用途创建草稿绑定。"""
     return await create_question_embedding_draft(db, body=body, actor=actor)
+
+
+@router.post("/model-bindings/question-retrieval-embedding/drafts", response_model=ModelBindingResponse, status_code=201)
+async def post_retrieval_embedding_draft(
+    body: QuestionEmbeddingDraftCreate = Depends(parse_question_embedding_draft),
+    db: AsyncSession = Depends(get_async_session),
+    actor: Identity = Depends(require_admin),
+):
+    return await create_question_embedding_draft(db, body=body, actor=actor, purpose=QUESTION_RETRIEVAL_EMBEDDING_PURPOSE)
 
 
 @router.post(
@@ -359,7 +370,7 @@ async def activate_model_binding(
     )
     if purpose is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Model binding not found")
-    if purpose in CHAT_CHANNEL_PURPOSES:
+    if purpose in (*CHAT_CHANNEL_PURPOSES, QUESTION_RETRIEVAL_EMBEDDING_PURPOSE):
         binding = await activate_chat_binding(
             db,
             binding_id=binding_id,

@@ -10,6 +10,10 @@ from app.api.dependencies import Identity, get_current_identity, require_admin
 from app.database import get_async_session
 from app.models import QuestionQuality, QuestionType
 from app.schemas.question import QuestionPatch
+from pydantic import BaseModel, ConfigDict, Field
+from app.services.question_processing import jobs as processing_jobs
+from app.tasks.question_processing_tasks import try_dispatch
+from app.utils.errors import BusinessError, ErrorCode
 from app.services.questions.editing import assert_version, update_question
 from app.services.questions.deletion import delete_question
 from app.services.questions.publication import lock_question_embedding_purpose
@@ -43,6 +47,8 @@ async def question_list(
     region: str | None = None,
     exam_type: str | None = None,
     quality_status: QuestionQuality | None = None,
+    processing_status: Literal["pending", "queued", "running", "ready", "needs_review", "failed", "stale"] | None = None,
+    search_mode: Literal["keyword", "semantic"] = "keyword",
     sort_by: Literal["name", "created_at"] = "created_at",
     sort_order: Literal["asc", "desc"] = "desc",
     page: int = Query(1, ge=1),
@@ -62,6 +68,8 @@ async def question_list(
         region=region,
         exam_type=exam_type,
         quality_status=quality_status,
+        processing_status=processing_status,
+        search_mode=search_mode,
         sort_by=sort_by,
         sort_order=sort_order,
         page=page,
@@ -112,6 +120,35 @@ async def patch_question(
         paper_count=paper_count,
         figures=figures,
     )
+
+
+class ProcessingRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    version: int = Field(ge=1, strict=True)
+    input_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
+    idempotency_key: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9:_-]+$")
+
+
+@router.get("/{question_id}/processing")
+async def get_processing(question_id: uuid.UUID,
+    identity: Identity = Depends(get_current_identity), db: AsyncSession = Depends(get_async_session)):
+    question = await question_or_404(db, question_id)
+    return await processing_jobs.detail(db, question)
+
+
+@router.post("/{question_id}/processing", status_code=202)
+async def post_processing(question_id: uuid.UUID, body: ProcessingRequest,
+    identity: Identity = Depends(get_current_identity), db: AsyncSession = Depends(get_async_session)):
+    question = await question_or_404(db, question_id, for_update=True)
+    assert_version(question, body.version)
+    state = await processing_jobs.detail(db, question)
+    if state["input_hash"] != body.input_hash:
+        raise BusinessError(ErrorCode.VERSION_CONFLICT, "题目内容已变化，请刷新后重试")
+    run = await db.run_sync(lambda sync: processing_jobs.enqueue_sync(sync, question,
+        idempotency_key=body.idempotency_key, requested_by=identity.user_id))
+    await db.commit()
+    queued = try_dispatch(run.id, run.trace_id) if run.status == "queued" else False
+    return {**await processing_jobs.detail(db, question), "dispatch_pending": run.status == "queued" and not queued}
 
 
 @router.get("/{question_id}/papers")

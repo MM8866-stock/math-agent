@@ -36,6 +36,8 @@ PRODUCTION_PURPOSES = (
     "question_recognition_recheck",
     *METADATA_PURPOSES,
     REVIEW_PURPOSE,
+    "question_enrichment",
+    "question_retrieval_embedding",
 )
 _PRICE_PATTERN = re.compile(r"\d{1,4}(?:\.\d{1,6})?\Z")
 _SAFE_IDENTIFIER = re.compile(r"[a-z][a-z0-9_:-]{0,63}\Z")

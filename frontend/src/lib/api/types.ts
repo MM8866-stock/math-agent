@@ -1241,7 +1241,7 @@ export type RegionPurpose = RecognitionPurpose
 export type MetadataPurpose = 'metadata_analyze' | 'metadata_review'
 
 /** 生产对话补全用途；审核与元数据用途不回退到切题绑定。 */
-export type ChatBindingPurpose = 'question_split' | RegionPurpose | MetadataPurpose
+export type ChatBindingPurpose = 'question_split' | 'question_enrichment' | RegionPurpose | MetadataPurpose
 
 /** 按用途聚合的绑定视图：生效/就绪/草稿版本与向量重建进度。 */
 export interface ModelBindingPurposeDto {

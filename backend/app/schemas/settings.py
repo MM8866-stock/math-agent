@@ -692,7 +692,7 @@ class ModelBindingResponse(_StrictSettingsModel):
             values = dict(values)
             purpose = values.get("purpose", "")
             schema = (
-                QuestionEmbeddingParameters if purpose == "question_embedding"
+                QuestionEmbeddingParameters if purpose in {"question_embedding", "question_retrieval_embedding"}
                 else QuestionLayoutParameters if purpose == "question_layout"
                 else MetadataChatParameters if purpose in {"metadata_analyze", "metadata_review"}
                 else QuestionSplitParameters

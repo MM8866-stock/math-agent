@@ -126,6 +126,8 @@ async def update_question(
             figures=values["figures"],
         )
     if figures_provided or changes.keys() & STALE_TRIGGER_FIELDS:
+        from app.services.question_processing.jobs import invalidate
+        await invalidate(db, question.id)
         # 分析输入变化：先失效旧投影（保存 legacy 历史），再写本次的兼容字段。
         await mark_metadata_stale(
             db,
