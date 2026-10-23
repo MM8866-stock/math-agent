@@ -111,7 +111,8 @@ async def test_post_only_commits_pending_batch_then_dispatches_and_returns_202(
 
     batch = await db_session.get(ImportBatch, payload["batch_id"])
     assert batch is not None
-    # 未显式选择版本时，组卷网批次默认冻结 annotated 版本。
+    # 未显式选择版本时，组卷网批次默认冻结 annotated 版本；未选课程范围时
+    # 一并写入显式关闭的元数据分析快照（见 submission.create_zjw_batch 的 **selection）。
     assert batch.input_payload == {
         "urls": raw_urls,
         "subject": raw_subject,
@@ -120,6 +121,12 @@ async def test_post_only_commits_pending_batch_then_dispatches_and_returns_202(
         "source_request_policy": {"min_seconds": 10, "max_seconds": 20},
         "pipeline_version": "legacy_markdown",
         "source_edition": "annotated",
+        "metadata_analysis": {
+            "schema": "import-metadata-analysis-v1",
+            "enabled": False,
+            "course_scope": None,
+            "model_config": {},
+        },
     }
     assert (
         await db_session.scalar(
