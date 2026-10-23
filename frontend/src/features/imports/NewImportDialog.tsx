@@ -3,7 +3,7 @@
 
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 
-import type { FileImportDto, RecognitionOptionsDto, SourceEdition, ZjwBatchDto } from '@/lib/api'
+import type { FileImportDto, MetadataCourseScope, RecognitionOptionsDto, SourceEdition, ZjwBatchDto } from '@/lib/api'
 import { createZjwBatch, getRecognitionOptions } from '@/lib/api'
 import { toErrorView } from '@/lib/view-models/errors'
 import { classifyUrls } from './classifyUrls'
@@ -35,12 +35,14 @@ function NewImportDialogContent({
 }: NewImportDialogProps) {
   const titleId = useId()
   const editionName = useId()
+  const metadataName = useId()
   const [mode, setMode] = useState<'zjw' | 'pdf'>('zjw')
   const [urls, setUrls] = useState('')
   const [autoPaginate, setAutoPaginate] = useState(true)
   const [subject, setSubject] = useState(lastSubject)
   const [paperTitle, setPaperTitle] = useState('')
   const [sourceEdition, setSourceEdition] = useState<SourceEdition>('annotated')
+  const [metadataScope, setMetadataScope] = useState<MetadataCourseScope | null>(null)
   const [submitError, setSubmitError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const [acceptedZjw, setAcceptedZjw] = useState<ZjwBatchDto | null>(null)
@@ -94,6 +96,10 @@ function NewImportDialogContent({
   const zjwOption = recognitionOptions?.zjw_question
   const regionOption = recognitionOptions?.mineru_region
   const displayedEdition = mode === 'pdf' ? pdf.submission?.metadata.source_edition ?? sourceEdition : sourceEdition
+  const metadataOption = recognitionOptions?.metadata_analysis
+  const displayedMetadataScope = mode === 'pdf' && pdf.submission
+    ? pdf.submission.metadata.metadata_course_scope ?? null
+    : metadataScope
   const busy = submitting || pdf.busy
   const modeReady = mode === 'zjw'
     ? zjwQuestionAvailable(zjwOption) && (sourceEdition === 'student' || zjwOption?.cookie_available === true)
@@ -137,6 +143,7 @@ function NewImportDialogContent({
         paper_title: paperTitle.trim() || undefined,
         subject,
         source_edition: sourceEdition,
+        metadata_course_scope: metadataScope,
         ...MINERU_REGION_SELECTION,
         review_mode: 'automatic',
       }, notifyPdfImported)
@@ -152,6 +159,7 @@ function NewImportDialogContent({
         subject,
         auto_paginate: autoPaginate,
         source_edition: sourceEdition,
+        metadata_course_scope: metadataScope,
         ...ZJW_QUESTION_SELECTION,
         review_mode: 'automatic',
       })
@@ -230,6 +238,23 @@ function NewImportDialogContent({
               <label className="flex items-center gap-2 text-sm text-slate-700"><input type="radio" name={editionName} value="annotated" checked={displayedEdition === 'annotated'} onChange={() => setSourceEdition('annotated')} />解析版有答案（默认）</label>
             </div>
             <p className="text-xs text-slate-500">按原文件选择；答案与解析仅转录，不自动生成。</p>
+          </fieldset>
+
+          <fieldset disabled={busy || (mode === 'pdf' ? pdf.started : acceptedZjw !== null)} className="space-y-2 rounded-xl border border-slate-200 p-3">
+            <legend className="px-1 text-sm font-semibold text-slate-900">发布后知识点与难度建议（可选）</legend>
+            <div className="flex flex-wrap gap-x-5 gap-y-2">
+              <label className="flex items-center gap-2 text-sm text-slate-700"><input type="radio" name={metadataName} value="off" checked={displayedMetadataScope === null} onChange={() => setMetadataScope(null)} />不自动分析（默认）</label>
+              {(metadataOption?.scopes ?? [
+                { value: 'hs_required' as const, label: '高中必修' },
+                { value: 'hs_required_plus_selective' as const, label: '高中必修＋选择性必修' },
+              ]).map((scope) => (
+                <label key={scope.value} className="flex items-center gap-2 text-sm text-slate-700"><input type="radio" name={metadataName} value={scope.value} disabled={metadataOption?.available !== true} checked={displayedMetadataScope === scope.value} onChange={() => setMetadataScope(scope.value)} />{scope.label}</label>
+              ))}
+            </div>
+            <p className="text-xs leading-5 text-slate-500">启用会新增付费模型调用；只在新正式题发布后异步生成建议，不阻断入库。知识点与难度须在题目详情人工确认；不对重复关联的旧题补跑。</p>
+            {metadataOption?.available !== true ? <p className="text-xs text-amber-800">{metadataOption?.reason || '暂未取得可用的元数据分析配置；仍可选择不分析并正常导入。'}</p> : (
+              <p className="text-xs text-slate-500">分析模型：{metadataOption.model_name}；定向复核模型：{metadataOption.review_model_name}。提交时冻结所选配置，重试不自动换模型。</p>
+            )}
           </fieldset>
 
           {recognitionOptions === null && !recognitionOptionsFailed ? <p role="status" className="text-xs text-slate-500">正在读取导入流程、识别模型和导入容量…</p> : null}

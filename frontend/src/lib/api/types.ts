@@ -117,6 +117,9 @@ export interface ReprocessImportRequest {
   recognition_mode?: 'vision_llm' | 'mineru_llm' | 'mineru'
 }
 
+/** 显式选择导入后高中数学知识点与难度建议；null/缺失关闭。 */
+export type MetadataCourseScope = 'hs_required' | 'hs_required_plus_selective'
+
 /** 上传 PDF 时随表单提交的本地元数据，用于预填试卷信息与识别配置。 */
 export interface LocalPdfMetadata {
   paper_title?: string
@@ -131,6 +134,7 @@ export interface LocalPdfMetadata {
   pipeline_version?: 'mineru-region-v1'
   review_mode?: ReviewMode
   source_edition?: SourceEdition
+  metadata_course_scope?: MetadataCourseScope | null
 }
 
 /** PDF 上传接口的返回：是否命中重复以及新建的任务标识。 */
@@ -153,6 +157,7 @@ export interface ZjwBatchRequest {
   pipeline_version?: 'mineru-region-v1' | 'zjw-question-llm-v1'
   review_mode?: ReviewMode
   source_edition?: SourceEdition
+  metadata_course_scope?: MetadataCourseScope | null
 }
 
 /** 组卷网采集批次的进度快照，用于采集进度视图轮询。 */

@@ -540,6 +540,13 @@ export interface RecognitionOptionsDto {
     review_model_name?: string | null
     cookie_available: boolean
   }
+  metadata_analysis?: {
+    available: boolean
+    reason: string | null
+    scopes: { value: 'hs_required' | 'hs_required_plus_selective'; label: string }[]
+    model_name: string | null
+    review_model_name: string | null
+  }
   pdf_upload_limits?: PdfUploadLimitsDto
   /** 临时双路识别对照开关状态；缺省表示后端未提供该字段。 */
   recognition_evaluation?: {
