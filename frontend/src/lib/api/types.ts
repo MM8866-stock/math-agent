@@ -659,6 +659,33 @@ export interface QuestionDto {
   figures?: QuestionFigureDto[] | null
   content_fingerprint?: string
   knowledge_points?: unknown
+  processing_status?: ProcessingStatus
+}
+
+export type ProcessingStatus = 'pending' | 'queued' | 'running' | 'ready' | 'needs_review' | 'failed' | 'stale'
+export interface ProcessingFeatureCardDto {
+  completeness: { status: 'analyzable' | 'missing' | 'needs_review'; reasons: string[]; missing: string[]; conflicts: string[] }
+  meaning: { objects: string[]; representations: string[]; variables: string[]; quantifiers: string[]; conditions: string[]; goal: string; fixed_relations: string[]; varying_relations: string[] }
+  steps: { id: string; action: string; depends_on: string[]; prerequisites: string[]; evidence_type: 'source' | 'derived'; evidence_refs: string[] }[]
+  turning_points: { description: string; step_id: string; evidence_refs: string[] }[]
+  knowledge: { stable_id: string; name: string; role: 'core' | 'auxiliary' | 'tool'; course_scope: string; evidence_refs: string[] }[]
+  methods: { stable_id: string; name: string; course_scope: string; evidence_refs: string[] }[]
+  unmapped_concepts: { name: string; evidence_refs: string[] }[]
+  course_scope: { applicable: string[]; uncertain: boolean; explanation: string }
+  uncertainties: string[]
+  retrieval_summary: string
+  input_missing_fields: string[]
+}
+export interface QuestionProcessingDto {
+  question_id: string; version: number; input_hash: string; status: ProcessingStatus
+  index_status: 'ready' | 'unavailable'; index_error: string | null; settings_url: string
+  dispatch_pending?: boolean
+  run: {
+    id: string; status: ProcessingStatus; input_hash: string; created_at: string; started_at: string | null; finished_at: string | null
+    attempts: number; error_code: string | null; error_message: string | null; protocol_version: string; catalog_version: string | null
+    model: { model_name: string; config_version: number; process_policy_version: number } | null
+    result: ProcessingFeatureCardDto | null
+  } | null
 }
 
 /** 删除题目的结果：被解除引用的试卷数量与试卷 ID。 */
@@ -671,6 +698,8 @@ export interface QuestionDeletionResultDto {
 /** 题目列表的查询条件（关键词、类型、质量状态、排序与分页）。 */
 export interface QuestionListParams extends LibrarySortParams {
   q?: string
+  search_mode?: 'keyword' | 'semantic'
+  processing_status?: ProcessingStatus | ''
   subject?: string
   question_type?: QuestionType | string
   grade?: string

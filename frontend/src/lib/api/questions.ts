@@ -13,6 +13,7 @@ import type {
   QuestionListParams,
   QuestionPaperDto,
   QuestionPatchDto,
+  QuestionProcessingDto,
   SimilarQuestionsResponse,
 } from './types'
 
@@ -34,6 +35,20 @@ export async function getQuestion(questionId: string) {
 /** 更新题目字段，返回更新后的题目。 */
 export async function updateQuestion(questionId: string, payload: QuestionPatchDto) {
   const { data } = await api.patch<QuestionDto>(`/questions/${questionId}`, payload)
+  return data
+}
+
+/** 只读取初加工结果；打开页面不会生成任务。 */
+export async function getQuestionProcessing(questionId: string, signal?: AbortSignal) {
+  const { data } = await api.get<QuestionProcessingDto>(`/questions/${questionId}/processing`, { signal })
+  return data
+}
+
+/** 用户显式分析/重分析；同一请求键重复提交不会重复排队。 */
+export async function requestQuestionProcessing(questionId: string, payload: {
+  version: number; input_hash: string; idempotency_key: string
+}, signal?: AbortSignal) {
+  const { data } = await api.post<QuestionProcessingDto>(`/questions/${questionId}/processing`, payload, { signal })
   return data
 }
 
