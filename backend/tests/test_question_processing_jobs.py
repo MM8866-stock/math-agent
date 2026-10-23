@@ -1,0 +1,364 @@
+"""初加工持久待办：发布留待办、幂等复用、输入失效与状态读取。
+
+验收依据：`docs/delivery/specs/2026-10-23-题库后台初加工第一版.md` 验收条件
+1、4，以及「数据与加工合同」中「任务应在正式入库事务内留下持久待办」「重复发布/
+任务重复投递不得重复建活跃任务」「内容编辑后旧结果明确过期」。
+
+全部使用 conftest 的 questionbank_test 专用库；不连接 broker，不调用模型。
+"""
+
+import uuid
+
+import pytest
+from sqlalchemy import select
+
+from app.models import Question, QuestionQuality, QuestionType
+from app.models.question_metadata import MetadataTaxonomyEntry, MetadataTaxonomyVersion
+from app.models.question_processing import QuestionProcessingResult, QuestionProcessingRun
+from app.services.question_processing import jobs
+from app.utils.errors import BusinessError, ErrorCode
+
+pytestmark = pytest.mark.usefixtures("clean_business_tables")
+
+SCOPE = "hs_required"
+CATALOG_ENTRY = {
+    "stable_id": "hs.set.membership",
+    "name": "集合的运算",
+    "category": "knowledge",
+    "course_scope": SCOPE,
+}
+
+
+async def make_question(db, *, subject="math", **values):
+    """构造一条正式题；默认字段满足初加工快照的全部读取需求。"""
+
+    question = Question(
+        question_type=QuestionType.subjective,
+        stem_text="已知集合 A={1,2}，B={2,3}，求 A∩B。",
+        options_json={"A": "{2}", "B": "{1,3}"},
+        answer_text="A",
+        solution_text="由交集定义直接列举公共元素。",
+        content_fingerprint=uuid.uuid4().hex.ljust(64, "0"),
+        subject=subject,
+        quality_status=QuestionQuality.active,
+        **values,
+    )
+    db.add(question)
+    await db.flush()
+    return question
+
+
+async def publish_catalog(db, *, status="published", entry=CATALOG_ENTRY):
+    version = MetadataTaxonomyVersion(
+        version_key=f"hs_math_{uuid.uuid4().hex[:8]}",
+        subject="math",
+        title="高中数学目录（测试）",
+        status=status,
+        course_scopes=[SCOPE],
+        source_manifest={"title": "测试目录", "version": "v1", "fetched_at": "2026-10-05"},
+        content_hash="a" * 64,
+        published_at=jobs.now() if status == "published" else None,
+    )
+    db.add(version)
+    await db.flush()
+    db.add(
+        MetadataTaxonomyEntry(
+            taxonomy_version_id=version.id,
+            stable_id=entry["stable_id"],
+            name=entry["name"],
+            category=entry["category"],
+            course_scope=entry["course_scope"],
+            aliases=[],
+            source_refs=["test"],
+            description=entry["name"],
+            sort_order=0,
+        )
+    )
+    await db.flush()
+    return version
+
+
+async def enqueue(db, question, *, key=None, requested_by=None):
+    return await db.run_sync(
+        lambda sync: jobs.enqueue_sync(
+            sync,
+            question,
+            idempotency_key=key or uuid.uuid4().hex,
+            requested_by=requested_by,
+        )
+    )
+
+
+# --- 发布即留待办 -----------------------------------------------------------
+
+
+async def test_enqueue_freezes_input_and_config_without_dispatching(db_session):
+    """发布事务内只留持久待办：状态 queued、无租约、不接触 broker。"""
+
+    await publish_catalog(db_session)
+    question = await make_question(db_session)
+
+    run = await enqueue(db_session, question)
+
+    assert run.status == "queued"
+    assert run.generation == 0 and run.attempts == 0
+    assert run.lease_expires_at is None and run.started_at is None
+    assert len(run.input_hash) == 64
+    assert run.input_snapshot["schema_version"] == jobs.SCHEMA_VERSION
+    assert run.input_snapshot["question_id"] == str(question.id)
+    assert run.input_snapshot["stem_text"] == question.stem_text
+    assert run.config_snapshot["protocol_version"] == jobs.SCHEMA_VERSION
+    # 目录一次冻结：后续换目录不改这份快照。
+    assert run.config_snapshot["catalog"][CATALOG_ENTRY["stable_id"]]["name"] == CATALOG_ENTRY["name"]
+    assert run.config_snapshot["catalog_version"]
+    assert run.trace_id
+
+
+async def test_snapshot_marks_absent_catalog(db_session):
+    """未配置模型/目录时仍要留下待办，把不可用留给执行与读取路径解释。"""
+
+    question = await make_question(db_session)
+
+    run = await enqueue(db_session, question)
+
+    assert run.config_snapshot["catalog"] is None
+    assert run.config_snapshot["model"] is None
+    assert run.config_snapshot["embedding"] is None
+
+
+async def test_publishing_enqueues_one_run_per_question(db_session):
+    """重复发布同一题不得产生第二条活跃待办。"""
+
+    await publish_catalog(db_session)
+    question = await make_question(db_session)
+
+    first = await enqueue(db_session, question, key=f"publish:{question.id}")
+    second = await enqueue(db_session, question, key=f"publish:{question.id}")
+
+    assert first.id == second.id
+    total = await db_session.scalar(
+        select(QuestionProcessingRun.id).where(QuestionProcessingRun.question_id == question.id)
+    )
+    assert total == first.id
+
+
+# --- 幂等与并发 -------------------------------------------------------------
+
+
+async def test_same_idempotency_key_for_other_question_is_rejected(db_session):
+    await publish_catalog(db_session)
+    question = await make_question(db_session)
+    other = await make_question(db_session)
+
+    key = uuid.uuid4().hex
+    await enqueue(db_session, question, key=key)
+
+    with pytest.raises(BusinessError) as excinfo:
+        await enqueue(db_session, other, key=key)
+
+    assert excinfo.value.code == ErrorCode.VERSION_CONFLICT
+
+
+async def test_active_run_is_reused_for_new_key(db_session):
+    """同题已有活跃任务时复用，不重复建活跃任务。"""
+
+    await publish_catalog(db_session)
+    question = await make_question(db_session)
+
+    first = await enqueue(db_session, question, key=uuid.uuid4().hex)
+    second = await enqueue(db_session, question, key=uuid.uuid4().hex)
+
+    assert second.id == first.id
+
+
+async def test_terminal_run_allows_a_new_run(db_session):
+    await publish_catalog(db_session)
+    question = await make_question(db_session)
+
+    first = await enqueue(db_session, question, key=uuid.uuid4().hex)
+    first.status = "ready"
+    await db_session.flush()
+
+    second = await enqueue(db_session, question, key=uuid.uuid4().hex)
+
+    assert second.id != first.id
+    assert second.status == "queued"
+
+
+async def test_enqueue_invalidates_existing_projection(db_session):
+    """重新分析时旧投影立即失效，不能继续作为检索依据。"""
+
+    await publish_catalog(db_session)
+    question = await make_question(db_session)
+    first = await enqueue(db_session, question, key=uuid.uuid4().hex)
+    first.status = "ready"
+    db_session.add(
+        QuestionProcessingResult(
+            question_id=question.id,
+            run_id=first.id,
+            input_hash=first.input_hash,
+            valid=True,
+            search_text="旧摘要",
+            content_hash="b" * 64,
+        )
+    )
+    await db_session.flush()
+
+    second = await enqueue(db_session, question, key=uuid.uuid4().hex)
+
+    assert second.id != first.id
+    projection = await db_session.get(QuestionProcessingResult, question.id)
+    assert projection.valid is False
+
+
+# --- 输入变化后的失效 -------------------------------------------------------
+
+
+async def test_invalidate_marks_projection_and_active_runs_stale(db_session):
+    await publish_catalog(db_session)
+    question = await make_question(db_session)
+    run = await enqueue(db_session, question, key=uuid.uuid4().hex)
+    run.status = "running"
+    run.generation = 1
+    db_session.add(
+        QuestionProcessingResult(
+            question_id=question.id,
+            run_id=run.id,
+            input_hash=run.input_hash,
+            valid=True,
+            search_text="旧摘要",
+            content_hash="b" * 64,
+        )
+    )
+    await db_session.flush()
+    before = run.generation
+
+    await jobs.invalidate(db_session, question.id)
+
+    projection = await db_session.get(QuestionProcessingResult, question.id)
+    assert projection.valid is False
+    refreshed = await db_session.get(QuestionProcessingRun, run.id)
+    assert refreshed.status == "stale"
+    assert refreshed.generation == before + 1
+    assert refreshed.error_code == "input_changed"
+    assert refreshed.lease_expires_at is None
+    assert refreshed.finished_at is not None
+
+
+async def test_invalidate_is_noop_without_projection_or_run(db_session):
+    question = await make_question(db_session)
+
+    await jobs.invalidate(db_session, question.id)
+
+    assert await db_session.get(QuestionProcessingResult, question.id) is None
+
+
+async def test_invalidate_keeps_terminal_runs_untouched(db_session):
+    await publish_catalog(db_session)
+    question = await make_question(db_session)
+    run = await enqueue(db_session, question, key=uuid.uuid4().hex)
+    run.status = "ready"
+    await db_session.flush()
+
+    await jobs.invalidate(db_session, question.id)
+
+    refreshed = await db_session.get(QuestionProcessingRun, run.id)
+    assert refreshed.status == "ready"
+
+
+# --- 读取状态 ---------------------------------------------------------------
+
+
+async def test_detail_reports_pending_without_any_run(db_session):
+    await publish_catalog(db_session)
+    question = await make_question(db_session)
+
+    state = await jobs.detail(db_session, question)
+
+    assert state["status"] == "pending"
+    assert state["run"] is None
+    assert state["index_status"] == "unavailable"
+    assert state["index_error"] is None
+    assert state["version"] == question.version
+    assert state["question_id"] == str(question.id)
+    assert state["settings_url"] == "/settings/models"
+
+
+async def test_detail_is_stale_when_question_text_changed(db_session):
+    await publish_catalog(db_session)
+    question = await make_question(db_session)
+    run = await enqueue(db_session, question, key=uuid.uuid4().hex)
+    run.status = "ready"
+    await db_session.flush()
+
+    question.answer_text = "B"
+    await db_session.flush()
+
+    state = await jobs.detail(db_session, question)
+
+    assert state["status"] == "stale"
+    assert state["input_hash"] != run.input_hash
+
+
+async def test_detail_is_stale_when_projection_invalidated(db_session):
+    await publish_catalog(db_session)
+    question = await make_question(db_session)
+    run = await enqueue(db_session, question, key=uuid.uuid4().hex)
+    run.status = "ready"
+    db_session.add(
+        QuestionProcessingResult(
+            question_id=question.id,
+            run_id=run.id,
+            input_hash=run.input_hash,
+            valid=False,
+            search_text="旧摘要",
+            content_hash="b" * 64,
+        )
+    )
+    await db_session.flush()
+
+    state = await jobs.detail(db_session, question)
+
+    assert state["status"] == "stale"
+
+
+async def test_detail_exposes_run_and_index_state(db_session):
+    await publish_catalog(db_session)
+    question = await make_question(db_session)
+    run = await enqueue(db_session, question, key=uuid.uuid4().hex)
+    run.status = "needs_review"
+    run.result = {"retrieval_summary": "摘要"}
+    db_session.add(
+        QuestionProcessingResult(
+            question_id=question.id,
+            run_id=run.id,
+            input_hash=run.input_hash,
+            valid=True,
+            search_text="摘要",
+            content_hash="b" * 64,
+            index_error="派生向量索引失败",
+        )
+    )
+    await db_session.flush()
+
+    state = await jobs.detail(db_session, question)
+
+    assert state["status"] == "needs_review"
+    assert state["run"]["id"] == str(run.id)
+    assert state["run"]["result"] == {"retrieval_summary": "摘要"}
+    assert state["run"]["protocol_version"] == jobs.SCHEMA_VERSION
+    assert state["index_status"] == "unavailable"
+    assert state["index_error"] == "派生向量索引失败"
+
+
+async def test_run_view_includes_frozen_model_identity(db_session):
+    await publish_catalog(db_session)
+    question = await make_question(db_session)
+    run = await enqueue(db_session, question, key=uuid.uuid4().hex)
+
+    view = jobs.run_view(run)
+
+    assert view["status"] == "queued"
+    assert view["input_hash"] == run.input_hash
+    assert view["model"] is None
+    assert jobs.run_view(None) is None
