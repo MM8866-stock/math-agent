@@ -152,8 +152,12 @@ def test_migration_seed_each_purpose_and_effective_reasoning():
             "supports_reasoning": True,
         },
     }
-    # 0040 has a frozen historical purpose set; question_review was added by 0043.
-    assert set(module.PURPOSES) == set(CHAT_CHANNEL_PURPOSES) - {"question_review"}
+    # 0040 has a frozen historical purpose set; question_review was added by 0043,
+    # question_enrichment by 0047 (each seeds its own policy, not through this migration).
+    assert set(module.PURPOSES) == set(CHAT_CHANNEL_PURPOSES) - {
+        "question_review",
+        "question_enrichment",
+    }
     for purpose in module.PURPOSES:
         defaults, source = module.seed_values(purpose, {})
         policy_defaults = {key: value for key, value in defaults.items() if key != "max_output_tokens"}
