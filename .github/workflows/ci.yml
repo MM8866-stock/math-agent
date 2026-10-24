@@ -89,6 +89,7 @@ jobs:
             tests/test_security.py \
             tests/test_recognition_eval.py \
             tests/test_import_zjw_api.py \
+            tests/test_import_zjw_placeholder_lifecycle.py \
             tests/test_zjw_paper_renderer.py \
             tests/test_zjw_reprocessing.py \
             tests/test_question_figure_deletion.py \

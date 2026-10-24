@@ -19,6 +19,7 @@ from app.models import (
     ImportJob,
 )
 from app.services.audit import append_audit_event
+from app.services.imports.manifest_reservations import release_unexecuted_cancelled_discovery_items
 from app.utils.errors import BusinessError, ErrorCode
 from app.services.imports.worker_leases import restore_import_trace
 from app.utils.tracing import trace_context
@@ -92,8 +93,8 @@ async def request_discovery_cancel(
     HTTP 与 RPC 共用这一份实现：取消是写操作，两端的权限判定、终态判定与乐观并发处理
     必须完全一致，否则同一个批次会因入口不同而得到不同结果。
 
-    `paused` 与 `pending`/`running` 分支不同：暂停中的批次直接转终态 `cancelled`，
-    运行中的只置 `cancel_requested`，由发现任务自己收尾。
+    `paused` 或尚未被领取的 `pending` 直接转终态 `cancelled`；若并发已被
+    worker 领取成 `running`，只置 `cancel_requested`，由 worker 或过期租约收尾。
     """
 
     row = (
@@ -120,16 +121,33 @@ async def request_discovery_cancel(
             ErrorCode.IDEMPOTENCY_CONFLICT,
             f"Discovery is already terminal: {row.discovery_status.value}",
         )
-    authority = await db.scalar(select(ImportBatch).where(ImportBatch.id == batch_id))
+    # Serialize against claim/reconciliation before choosing terminal vs request-only
+    # cancellation; an initial running snapshot may have become pending meanwhile.
+    authority = await db.scalar(
+        select(ImportBatch).where(ImportBatch.id == batch_id)
+        .with_for_update().execution_options(populate_existing=True)
+    )
+    if authority is None:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Import batch not found")
+    previous_status = authority.discovery_status
+    if previous_status not in active_statuses:
+        raise BusinessError(
+            ErrorCode.IDEMPOTENCY_CONFLICT,
+            f"Discovery is already terminal: {previous_status.value}",
+        )
     trace_id = await db.run_sync(lambda sync: restore_import_trace(sync, authority))
     with trace_context(trace_id):
         now = datetime.now(timezone.utc)
-        if row.discovery_status is ImportBatchDiscoveryStatus.paused:
+        batch = None
+        if previous_status in {
+            ImportBatchDiscoveryStatus.paused,
+            ImportBatchDiscoveryStatus.pending,
+        }:
             batch = await db.scalar(
                 update(ImportBatch)
                 .where(
                     ImportBatch.id == batch_id,
-                    ImportBatch.discovery_status == ImportBatchDiscoveryStatus.paused,
+                    ImportBatch.discovery_status == previous_status,
                 )
                 .values(
                     cancel_requested=True,
@@ -146,6 +164,9 @@ async def request_discovery_cancel(
                 .returning(ImportBatch)
             )
             if batch is not None:
+                await db.run_sync(
+                    lambda sync: release_unexecuted_cancelled_discovery_items(sync, batch_id)
+                )
                 await append_audit_event(
                     db,
                     entity_type="import_batch",
@@ -153,17 +174,14 @@ async def request_discovery_cancel(
                     action="import.zjw_discovery_cancelled",
                     actor=identity,
                     reason="cancel_requested",
-                    evidence={"previous_status": "paused", "completed_at": now},
+                    evidence={"previous_status": previous_status.value, "completed_at": now},
                 )
-        else:
+        if batch is None:
             batch = await db.scalar(
                 update(ImportBatch)
                 .where(
                     ImportBatch.id == batch_id,
-                    ImportBatch.discovery_status.in_({
-                        ImportBatchDiscoveryStatus.pending,
-                        ImportBatchDiscoveryStatus.running,
-                    }),
+                    ImportBatch.discovery_status == ImportBatchDiscoveryStatus.running,
                 )
                 .values(
                     cancel_requested=True,

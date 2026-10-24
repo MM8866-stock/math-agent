@@ -25,6 +25,7 @@ from sqlalchemy.pool import NullPool
 from app.config import settings
 from app.models import ImportBatch, ImportBatchDiscoveryStatus, ImportBatchExecutionStatus, ImportBatchItem, ImportBatchItemStatus
 from app.services.audit import append_audit_event
+from app.services.imports.manifest_reservations import release_unexecuted_cancelled_discovery_items
 from app.services.settings.binding_references import lock_owner_configuration, release_owner_reference
 from app.services.imports.submission import (
     ZjwBatchPolicy,
@@ -92,9 +93,51 @@ async def reconcile_discovery_batches(
     session_factory: async_sessionmaker[AsyncSession],
     dispatcher: ZjwDiscoveryDispatcher,
 ) -> None:
-    """租约过期的运行中批次退回待发现，再重新派发所有未取消的待发现批次。派发失败只记审计。"""
+    """收尾未领取/租约过期的取消请求，再恢复和派发未取消的待发现批次。"""
     now = datetime.now(timezone.utc)
     async with session_factory() as session, session.begin():
+        cancelled_ids = list(
+            await session.scalars(
+                update(ImportBatch)
+                .where(
+                    ImportBatch.source == "zjw",
+                    ImportBatch.cancel_requested.is_(True),
+                    or_(
+                        ImportBatch.discovery_status == ImportBatchDiscoveryStatus.pending,
+                        (
+                            ImportBatch.discovery_status == ImportBatchDiscoveryStatus.running
+                        ) & (ImportBatch.discovery_lease_expires_at < now),
+                    ),
+                )
+                .values(
+                    discovery_status=ImportBatchDiscoveryStatus.cancelled,
+                    discovery_run_token=None,
+                    discovery_lease_expires_at=None,
+                    error_summary={"reason": "cancel_requested"},
+                    updated_at=now,
+                    version=ImportBatch.version + 1,
+                )
+                .returning(ImportBatch.id)
+            )
+        )
+        for batch_id in cancelled_ids:
+            # The conditional UPDATE owns the batch lock and fences the old token
+            # before release; running batches with a renewed/NULL lease never match.
+            await session.run_sync(
+                lambda db: release_unexecuted_cancelled_discovery_items(db, batch_id)
+            )
+            batch = await session.get(ImportBatch, batch_id)
+            trace_id = await session.run_sync(lambda db: restore_import_trace(db, batch))
+            with trace_context(trace_id):
+                await append_audit_event(
+                    session,
+                    entity_type="import_batch",
+                    entity_id=batch_id,
+                    action="import.zjw_discovery_cancelled",
+                    actor=None,
+                    reason="cancel_requested",
+                    evidence={"recovery": "unclaimed_or_expired_cancel_request"},
+                )
         expired_ids = list(
             await session.scalars(
                 update(ImportBatch)
@@ -537,6 +580,9 @@ async def _persist_detail_batch(
             batch.discovery_run_token = None
             batch.discovery_lease_expires_at = None
             batch.error_summary = {"reason": "cancel_requested"}
+            await session.run_sync(
+                lambda db: release_unexecuted_cancelled_discovery_items(db, batch_id)
+            )
             return False, ()
         # 旧批次仍按冻结的新卷预算计；新批次不传预算。
         remaining = None if policy.max_new_papers is None else max(0, policy.max_new_papers - batch.created_count)
@@ -594,6 +640,9 @@ async def _persist_page(
             batch.discovery_run_token = None
             batch.discovery_lease_expires_at = None
             batch.error_summary = {"reason": "cancel_requested"}
+            await session.run_sync(
+                lambda db: release_unexecuted_cancelled_discovery_items(db, batch_id)
+            )
             await append_audit_event(
                 session,
                 entity_type="import_batch",
@@ -707,6 +756,9 @@ async def _pause_restricted(
             batch.discovery_run_token = None
             batch.discovery_lease_expires_at = None
             batch.error_summary = {"reason": "cancel_requested"}
+            await session.run_sync(
+                lambda db: release_unexecuted_cancelled_discovery_items(db, batch_id)
+            )
             return
         batch.discovery_status = ImportBatchDiscoveryStatus.paused
         batch.discovery_run_token = None
@@ -755,6 +807,10 @@ async def _mark_terminal(
             )
             .values(**values)
         )
+        if result.rowcount and status == ImportBatchDiscoveryStatus.cancelled:
+            await session.run_sync(
+                lambda db: release_unexecuted_cancelled_discovery_items(db, batch_id)
+            )
         if result.rowcount and status == ImportBatchDiscoveryStatus.completed:
             await session.execute(update(ImportBatch).where(
                 ImportBatch.id == batch_id,

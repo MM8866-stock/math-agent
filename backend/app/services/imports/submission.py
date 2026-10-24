@@ -29,6 +29,7 @@ from app.models import (
 from app.schemas.imports import FileImportResponse
 from app.services.audit import append_audit_event
 from app.services.imports.artifact_versions import STANDARD_PDF_ARTIFACT_VERSION
+from app.services.imports.manifest_reservations import zjw_item_blocks_admission_clause
 from app.services.imports.files import (
     StoredUpload,
     promote_stored_upload,
@@ -878,10 +879,7 @@ def zjw_paper_blocks_admission(session, paper_id, *, exclude_item_id=None) -> bo
         return True
     pending = select(ImportBatchItem.id).where(
         ImportBatchItem.paper_id == paper_id,
-        ImportBatchItem.status.in_((
-            ImportBatchItemStatus.discovered, ImportBatchItemStatus.queued,
-            ImportBatchItemStatus.running,
-        )),
+        zjw_item_blocks_admission_clause(),
     )
     if exclude_item_id is not None:
         pending = pending.where(ImportBatchItem.id != exclude_item_id)
