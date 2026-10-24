@@ -344,6 +344,13 @@ def test_mineru_image_failure_retries_the_same_binding_and_keeps_figures(monkeyp
     monkeypatch.setattr(layout, "load_frozen_model", lambda db, snapshot, images: SimpleNamespace(images=images, binding=snapshot, max_input_chars=32000))
     monkeypatch.setattr(layout, "_reference_pages", lambda *args, **kwargs: [b"png"])
     monkeypatch.setattr(layout, "_request_labels", fake_request)
+    def fake_record(db, attempt, observation, stats, *, code):
+        attempt.setdefault("label_attempt_diagnostics", []).append(
+            {"code": code, "observation": observation,
+             "diagnostic": stats.get("label_diagnostic") or {"code": code, "issues": []}}
+        )
+
+    monkeypatch.setattr(layout, "_record_label_diagnostic", fake_record)
     attempt = {
         "job_id": "job", "external_calls": 0, "route_history": [],
         "stage_inputs": {"layout_config": mineru_layout_config_v4(), "layout_binding": {"id": "same"}},
@@ -376,6 +383,13 @@ def test_mineru_label_budget_stops_at_three_without_coordinate_fallback(monkeypa
     monkeypatch.setattr(layout, "frozen_binding_images_ok", lambda *args, **kwargs: (False, "no images"))
     monkeypatch.setattr(layout, "load_frozen_model", lambda *args, **kwargs: SimpleNamespace(images=False, max_input_chars=32000))
     monkeypatch.setattr(layout, "_request_labels", always_fail)
+    def fake_record(db, attempt, observation, stats, *, code):
+        attempt.setdefault("label_attempt_diagnostics", []).append(
+            {"code": code, "observation": observation,
+             "diagnostic": stats.get("label_diagnostic") or {"code": code, "issues": []}}
+        )
+
+    monkeypatch.setattr(layout, "_record_label_diagnostic", fake_record)
     attempt = {
         "job_id": "job", "external_calls": 0, "route_history": [],
         "stage_inputs": {"layout_config": mineru_layout_config_v4(), "layout_binding": {}},
@@ -438,6 +452,13 @@ def test_scanned_pdf_without_text_layer_still_uses_mineru_block_labels(monkeypat
     monkeypatch.setattr(layout, "load_frozen_model", lambda db, snapshot, images: SimpleNamespace(images=images, binding=snapshot, max_input_chars=32000))
     monkeypatch.setattr(layout, "_reference_pages", lambda *args, **kwargs: [b"png-1", b"png-2"])
     monkeypatch.setattr(layout, "_request_labels", fake_labels)
+    def fake_record(db, attempt, observation, stats, *, code):
+        attempt.setdefault("label_attempt_diagnostics", []).append(
+            {"code": code, "observation": observation,
+             "diagnostic": stats.get("label_diagnostic") or {"code": code, "issues": []}}
+        )
+
+    monkeypatch.setattr(layout, "_record_label_diagnostic", fake_record)
     layout.run_locating_questions(None, "job")
     assert len(published) == 1 and not isinstance(published[0], Exception)
     attempt, manifest = published[0]
@@ -708,6 +729,14 @@ def _locate_env(monkeypatch, blocks, gateway, *, label_attempts: int = 1):
     monkeypatch.setattr(layout, "load_frozen_model", lambda db, snapshot, images: _Model(images=images))
     monkeypatch.setattr(layout, "_reference_pages", lambda *args, **kwargs: [b"png-1", b"png-2"])
     monkeypatch.setattr(layout, "get_model_http_gateway", lambda: gateway)
+
+    def fake_record(db, attempt, observation, stats, *, code):
+        attempt.setdefault("label_attempt_diagnostics", []).append(
+            {"code": code, "observation": observation,
+             "diagnostic": stats.get("label_diagnostic") or {"code": code, "issues": []}}
+        )
+
+    monkeypatch.setattr(layout, "_record_label_diagnostic", fake_record)
     attempt = {
         "job_id": "job", "external_calls": 0, "route_history": [],
         "stage_inputs": {"layout_config": config, "layout_binding": {"id": "same"}},

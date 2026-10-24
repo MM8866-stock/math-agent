@@ -3,7 +3,9 @@ from __future__ import annotations
 
 from app.services.imports.layout_graphic_semantics import LABEL_SCHEMA_VERSION_V5
 from app.services.imports.layout_labels_v5 import V5_INSTRUCTION, validate_block_labels_v5
-from app.services.imports.layout_text_semantics import LABEL_SCHEMA_VERSION_V6, binding_text, segment_ranges
+from app.services.imports.layout_text_semantics import (
+    LABEL_CONTRACT_SOURCE_COMPLETE, LABEL_SCHEMA_VERSION_V6, binding_text, label_contract_supported, segment_ranges,
+)
 
 V6_INSTRUCTION = (
     V5_INSTRUCTION.split("只输出 ", 1)[0]
@@ -22,10 +24,30 @@ V6_INSTRUCTION = (
 )
 
 
-def validate_block_labels_v6(payload: object, blocks: list[dict]):
+# 原提示保留给历史冻结任务；新契约改变的是定位交付要求，不改变 V6 线结构。
+V6_SOURCE_COMPLETE_INSTRUCTION = V6_INSTRUCTION.replace(
+    "若 binding_text 为空必须返回该块 segments:null 表示未知。",
+    "只有 binding_text 全为空白或为空（来源不可用）才必须返回该块 segments:null；"
+    "binding_text 含非空白原文时禁止 null 或空数组，必须提交精确覆盖原文的非空 segments。",
+).replace(
+    "每条含 block_id、segments。",
+    "一次完整定位必须同时交付全部块的唯一归属、全部图片绑定及全部有来源文字的字段/原文绑定，不能只做归题。"
+    "blocks 是粗角色分组，每个输入 id 在所有粗分组中仅出现一次；同块含答案和解析也不能同时列在 answer/solution。"
+    "块内不同语义必须在该块唯一 text_bindings 条目的 segments 中分为多个 field，不要重复粗分组来表达多字段。"
+    "文字字段无法确定时用 field=unknown 并精确保留全部原文，不得用 null 跳过，也不得强猜语义。"
+    "question_key、material_key 以及非 null 的 section_key 均为稳定 ID：总长 1–24 个字符，"
+    "以 ASCII 字母开头，仅含 ASCII 字母、数字、下划线或连字符；章节未知时 section_key 用 null，不得把章节标题当作 ID。"
+    "每条含 block_id、segments。",
+)
+
+
+def validate_block_labels_v6(payload: object, blocks: list[dict], *, label_contract_version: str | None = None):
     def invalid(message):
         return None, None, None, message
 
+    if not label_contract_supported(LABEL_SCHEMA_VERSION_V6, label_contract_version):
+        return invalid("任务冻结的定位契约不受支持")
+    source_complete = label_contract_version == LABEL_CONTRACT_SOURCE_COMPLETE
     if not isinstance(payload, dict) or payload.get("schema_version") != LABEL_SCHEMA_VERSION_V6:
         return invalid("标签协议版本不受支持")
     legacy = {**payload, "schema_version": LABEL_SCHEMA_VERSION_V5}
@@ -59,9 +81,12 @@ def validate_block_labels_v6(payload: object, blocks: list[dict]):
                 return invalid("文字绑定未知、重复、越题或指向图片块")
             text, segments = binding_text(by_id[key]), binding["segments"]
             if segments is None:
-                # 显式未知不走旧正则；人工或后续原图审核处理。
-                pass
+                # 仅新任务的模型初次交付收紧；历史读取和人工改归属失效仍可保留 null。
+                if source_complete and text.strip():
+                    return invalid("非空文字来源必须提供非空片段，语义不明请用 unknown 保留原文")
             else:
+                if source_complete and not text.strip():
+                    return invalid("无可用文字来源必须显式返回 segments:null")
                 try:
                     segment_ranges(text, segments)
                 except ValueError as exc:

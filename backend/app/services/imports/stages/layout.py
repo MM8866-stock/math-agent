@@ -17,6 +17,7 @@ from decimal import Decimal
 import hashlib
 import json
 import os
+import re
 import uuid
 from contextvars import ContextVar
 
@@ -30,8 +31,11 @@ from app.services.imports.layout_geometry import content_diagnostics
 from app.services.imports.layout_labels import LABEL_SCHEMA_VERSION_V4, V4_INSTRUCTION, manifest_from_block_labels
 from app.services.imports.layout_graphic_semantics import LABEL_SCHEMA_VERSION_V5
 from app.services.imports.layout_labels_v5 import V5_INSTRUCTION
-from app.services.imports.layout_labels_v6 import V6_INSTRUCTION
-from app.services.imports.layout_text_semantics import binding_text
+from app.services.imports.layout_labels_v6 import V6_INSTRUCTION, V6_SOURCE_COMPLETE_INSTRUCTION
+from app.services.imports.layout_label_diagnostics import correction_feedback
+from app.services.imports.layout_text_semantics import (
+    LABEL_CONTRACT_SOURCE_COMPLETE, binding_text, label_contract_supported,
+)
 from app.services.imports.limits import MAX_ASSET_BYTES, MAX_LAYOUT_BLOCKS, MAX_LAYOUT_INPUT_CHARS, MAX_PDF_PAGES
 from app.services.imports.layout_capacity_recovery import RECOVERY_STATE
 from app.services.imports.mineru_layout_adapter import MineruLayoutError, label_leaves, load_mineru_layout
@@ -62,6 +66,8 @@ _MAX_REFERENCE_BYTES = 24 * 1024 * 1024
 _LAYOUT_TASK_ID: ContextVar[uuid.UUID | None] = ContextVar(
     "layout_task_id", default=None
 )
+# 仅接收本调用生成的摘要，不把上游响应或私有 reasoning 存进任务状态。
+_LABEL_CALL_OBSERVATION: ContextVar[dict | None] = ContextVar("label_call_observation", default=None)
 
 
 def run_locating_questions(db: Session, job_id: uuid.UUID) -> None:
@@ -320,6 +326,57 @@ def _reserve_label_call(db: Session, attempt: dict) -> None:
     db.commit()
 
 
+def _label_hash(payload: object) -> str:
+    return hashlib.sha256(json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def _label_failure_code(exc: Exception) -> str:
+    # 只允许本层已知代码，不能把供应商异常文本当诊断保存。
+    allowed = {
+        "REGION_LABELS_INVALID", "REGION_LAYOUT_INVALID", "REGION_LAYOUT_OUTPUT_TOO_LARGE",
+        "REGION_LAYOUT_TOO_LARGE", "REGION_LAYOUT_BUDGET",
+    }
+    if isinstance(exc, ImportStageError) and exc.code in allowed:
+        return exc.code
+    return "LABEL_REQUEST_FAILED"
+
+
+def _record_label_diagnostic(db: Session, attempt: dict, observation: dict, stats: dict, *, code: str) -> None:
+    """围栏内单次提交诊断；审计故障先回滚，不让数据库异常成为可重试的模型错误。"""
+    try:
+        diagnostic = stats.get("label_diagnostic") or {"code": code, "issues": []}
+        config = attempt["stage_inputs"]["layout_config"]
+        record = {
+            "call": attempt["external_calls"], "code": code,
+            "label_schema_version": config["label_schema_version"],
+            "label_contract_version": config.get("label_contract_version"),
+            "artifact_hash": (attempt.get("mineru_layout") or {}).get("artifact_hash"),
+            **observation, "diagnostic": diagnostic,
+        }
+        job, state = _current_label_attempt(db, attempt)
+        records = [*attempt.get("label_attempt_diagnostics", []), record][-_LAYOUT_ATTEMPTS:]
+        states = dict(job.stage_states or {})
+        states["locating_questions"] = {**state, "label_attempt_diagnostics": records}
+        job.stage_states = states
+        db.commit()
+    except ImportStageSuperseded:
+        raise
+    except Exception as exc:
+        failure = ImportStageError(
+            "REGION_LABEL_DIAGNOSTIC_FAILED",
+            "定位诊断保存失败；已停止自动调用，请人工核查后显式重新处理",
+            retryable=False,
+        )
+        try:
+            db.rollback()
+        except ImportStageSuperseded:
+            raise
+        except Exception as rollback_exc:
+            raise failure from rollback_exc
+        raise failure from exc
+    attempt["label_attempt_diagnostics"] = records
+
+
 def _reference_pages(pdf_bytes: bytes, *, max_bytes: int = _MAX_REFERENCE_BYTES) -> list[bytes]:
     pages: list[bytes] = []
     total = 0
@@ -350,7 +407,9 @@ def _layout_usage_context(model) -> ChatUsageContext | None:
     )
 
 
-async def _chat(model, instruction: str, content, *, reject_duplicate_keys: bool = False) -> dict:
+async def _chat(
+    model, instruction: str, content, *, reject_duplicate_keys: bool = False, label_call: bool = False,
+) -> dict:
     payload = await get_model_http_gateway().chat(
         api_url=model.api_url, api_key=model.api_key, model=model.model_name,
         messages=[{"role": "system", "content": instruction}, {"role": "user", "content": content}],
@@ -360,8 +419,25 @@ async def _chat(model, instruction: str, content, *, reject_duplicate_keys: bool
         usage=_layout_usage_context(model),
     )
     choices = payload.get("choices") if isinstance(payload, dict) else None
-    # 标签请求的截断保护：finish_reason=length 一律拒收，不再补一次请求。
-    if (instruction in (V4_INSTRUCTION, V5_INSTRUCTION, V6_INSTRUCTION) and isinstance(choices, list) and choices
+    observation = _LABEL_CALL_OBSERVATION.get()
+    if label_call and observation is not None:
+        response_id = payload.get("id") if isinstance(payload, dict) else None
+        if isinstance(response_id, str) and re.fullmatch(
+            r"(?:chatcmpl-|resp_|msg_)[A-Za-z0-9_-]{1,120}|[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}", response_id,
+        ):
+            observation["response_id"] = response_id
+        first = choices[0] if isinstance(choices, list) and choices and isinstance(choices[0], dict) else {}
+        message = first.get("message")
+        raw_content = message.get("content") if isinstance(message, dict) else None
+        if isinstance(raw_content, str):
+            observation["response_sha256"] = hashlib.sha256(raw_content.encode()).hexdigest()
+        elif isinstance(raw_content, dict):
+            observation["response_sha256"] = _label_hash(raw_content)
+        finish = first.get("finish_reason")
+        if isinstance(finish, str) and finish in {"stop", "length", "content_filter", "tool_calls", "function_call"}:
+            observation["finish_reason"] = finish
+    # 显式标签调用标识不受提示词版本或纠错内容影响。length 一律拒收，不再补请求。
+    if (label_call and isinstance(choices, list) and choices
         and isinstance(choices[0], dict) and choices[0].get("finish_reason") == "length"):
         raise ImportStageError(
             "REGION_LAYOUT_OUTPUT_TOO_LARGE",
@@ -398,6 +474,7 @@ def _route_state(attempt: dict) -> dict:
     return {
         "route": attempt.get("route"), "route_history": attempt.get("route_history", []),
         "external_calls": attempt.get("external_calls", 0),
+        **({"label_attempt_diagnostics": attempt["label_attempt_diagnostics"]} if "label_attempt_diagnostics" in attempt else {}),
         **({"fallback": attempt["fallback_reason"]} if attempt.get("fallback_reason") else {}),
         **({"route_note": attempt["route_note"]} if attempt.get("route_note") else {}),
     }
@@ -606,6 +683,10 @@ def _locate_mineru(db: Session, attempt: dict, pdf_bytes: bytes) -> dict:
     config = attempt["stage_inputs"]["layout_config"]
     # 协议由任务冻结的配置决定：既不按响应自选，也不在这里刷新到新协议；旧协议不再执行。
     label_schema_version = config.get("label_schema_version")
+    contract = config.get("label_contract_version")
+    if not label_contract_supported(label_schema_version, contract):
+        raise ImportStageError("REGION_LAYOUT_VERSION", "任务冻结的定位契约不受支持", retryable=False)
+    source_complete = contract == LABEL_CONTRACT_SOURCE_COMPLETE
     if label_schema_version not in {LABEL_SCHEMA_VERSION_V4, LABEL_SCHEMA_VERSION_V5, LABEL_SCHEMA_VERSION_V6}:
         raise ImportStageError("REGION_LAYOUT_VERSION", "任务冻结的标签协议不受支持", retryable=False)
     budgets = config.get("budgets") or {}
@@ -653,37 +734,61 @@ def _locate_mineru(db: Session, attempt: dict, pdf_bytes: bytes) -> dict:
     else:
         _route_result(attempt, "mineru_block_labels", "unavailable", images_reason or "冻结的模型不能接收图片")
     last_error: Exception | None = None
+    feedback = None
     while attempt.get("external_calls", 0) < _attempt_budget(attempt):
         use_images = bool(pages)
         route = "mineru_block_labels" if use_images else "mineru_text_labels"
         before = attempt.get("external_calls", 0)
+        stats: dict = {}
+        observation: dict = {}
+        observation_token = _LABEL_CALL_OBSERVATION.set(observation)
         try:
             model = load_frozen_model(db, snapshot, images=use_images)
+            # 完整输入与反馈合计预检先于预占和请求；空间不足只缩反馈，不截断块。
+            request_text = _label_request_text(
+                leaves, max_chars=min(max_chars, model.max_input_chars),
+                text_bindings=label_schema_version == LABEL_SCHEMA_VERSION_V6, feedback=feedback,
+            )
+            instruction = _label_instruction(label_schema_version, contract)
+            observation.update({
+                "input_sha256": hashlib.sha256(request_text.encode()).hexdigest(),
+                "input_chars": len(request_text), "prompt_sha256": hashlib.sha256(instruction.encode()).hexdigest(),
+                "reference_images": len(pages) if use_images else 0,
+            })
+            request_options = {"label_contract_version": contract, "feedback": feedback} if source_complete else {}
             payload = _call(
                 attempt,
                 lambda: _request_labels(
                     model, leaves, pages if use_images else [], max_chars=max_chars,
-                    label_schema_version=label_schema_version,
+                    label_schema_version=label_schema_version, **request_options,
                 ),
                 db=db,
             )
-            stats: dict = {}
-            manifest, extras = manifest_from_block_labels(payload, leaves, stats, label_schema_version=label_schema_version)
+            observation.setdefault("response_sha256", _label_hash(payload))
+            manifest, extras = manifest_from_block_labels(
+                payload, leaves, stats, label_schema_version=label_schema_version, label_contract_version=contract,
+            )
             if manifest is None:
                 raise ImportStageError("REGION_LABELS_INVALID", stats.get("invalid_reason") or "标签结果无法用于切题")
-            attempt["raw_labels"] = payload
-            attempt["verified_labels"] = extras.get("labels")
-            attempt["part_evidence"] = extras.get("part_evidence", [])
-            attempt["layout_stats"] = {**stats, **extras.get("stats", {})}
-            attempt["layout_diagnostics"] = [*(adapted.get("diagnostics") or []), *(extras.get("diagnostics") or [])]
-            attempt["route_note"] = _label_note(attempt["layout_stats"])
-            _route_result(attempt, route, "succeeded")
-            return manifest
         except ImportStageSuperseded:
             raise
         except Exception as exc:
             last_error = exc
             _route_result(attempt, route, "failed", _safe_error(exc))
+            if attempt.get("external_calls", 0) > before:
+                try:
+                    _record_label_diagnostic(db, attempt, observation, stats, code=_label_failure_code(exc))
+                except ImportStageSuperseded:
+                    raise
+                except ImportStageError:
+                    # 审计已回滚；保留模型/校验主错误及因果链，不能因审计故障再发请求。
+                    code = exc.code if isinstance(exc, (ImportStageError, BusinessError)) else "REGION_LAYOUT_FAILED"
+                    code = str(getattr(code, "value", code))
+                    raise ImportStageError(
+                        code,
+                        f"{_safe_error(exc)}；定位诊断未能保存，已停止自动调用，请人工核查后显式重新处理",
+                        retryable=False,
+                    ) from exc
             if RECOVERY_STATE in attempt:
                 code = getattr(exc, "code", None) or "REGION_LAYOUT_FAILED"
                 code = str(getattr(code, "value", code))
@@ -694,8 +799,26 @@ def _locate_mineru(db: Session, attempt: dict, pdf_bytes: bytes) -> dict:
                 or (isinstance(exc, ImportStageError) and not exc.retryable)
             ):
                 raise
-            if use_images:
+            content_invalid = isinstance(exc, ImportStageError) and exc.code in {"REGION_LABELS_INVALID", "REGION_LAYOUT_INVALID"}
+            if source_complete and content_invalid:
+                diagnostic = stats.get("label_diagnostic") or {"code": _label_failure_code(exc), "issues": []}
+                feedback = correction_feedback(diagnostic)
+            elif use_images and not source_complete:
+                # 历史任务维持原降级；新契约不把内容或网络失败当作图片不可用。
                 pages = []
+        else:
+            # 成功结果只有在诊断提交后才可发布；此处失败不能再进入上面的模型纠错分支。
+            _record_label_diagnostic(db, attempt, observation, stats, code="LABELS_ACCEPTED")
+            attempt["raw_labels"] = payload
+            attempt["verified_labels"] = extras.get("labels")
+            attempt["part_evidence"] = extras.get("part_evidence", [])
+            attempt["layout_stats"] = {**stats, **extras.get("stats", {})}
+            attempt["layout_diagnostics"] = [*(adapted.get("diagnostics") or []), *(extras.get("diagnostics") or [])]
+            attempt["route_note"] = _label_note(attempt["layout_stats"])
+            _route_result(attempt, route, "succeeded")
+            return manifest
+        finally:
+            _LABEL_CALL_OBSERVATION.reset(observation_token)
     if last_error is not None:
         code = (last_error.code or "REGION_LAYOUT_FAILED") if isinstance(last_error, ImportStageError) else "REGION_LAYOUT_FAILED"
         raise ImportStageError(
@@ -746,19 +869,58 @@ def _label_blocks_payload(blocks: list[dict], *, max_chars: int, text_bindings: 
     )
 
 
-async def _request_labels(model, blocks: list[dict], pages: list[bytes], *, max_chars: int, label_schema_version: str) -> dict:
-    """按任务冻结的 v4/v5 协议发请求；不按响应自证，退休协议不发送。"""
+def _label_request_text(
+    blocks: list[dict], *, max_chars: int, text_bindings: bool = False, feedback: dict | None = None,
+) -> str:
+    """反馈与整卷共用原字符限额；可压缩反馈示例，不截断块或原文。"""
+    if feedback is None:
+        return _label_blocks_payload(blocks, max_chars=max_chars, text_bindings=text_bindings)
+    reduced = {"code": feedback["code"], "issues": [
+        {"code": issue["code"], **({"count": issue["count"]} if type(issue.get("count")) is int and issue["count"] >= 0 else {})}
+        for issue in feedback.get("issues", [])
+    ]}
+    variants = (feedback, reduced, {"code": feedback["code"]})
+    for value in variants:
+        encoded = json.dumps({"action": "correct_and_reemit_full_document", **value}, ensure_ascii=False, separators=(",", ":"))
+        prefix = '{"label_correction":' + encoded + ','
+        try:
+            text = _label_blocks_payload(blocks, max_chars=max_chars - len(prefix) + 1, text_bindings=text_bindings)
+        except ImportStageError as exc:
+            if exc.code != "REGION_LAYOUT_TOO_LARGE":
+                raise
+            continue
+        return prefix + text[1:]
+    raise ImportStageError(
+        "REGION_LAYOUT_TOO_LARGE", "完整块与最小纠错反馈超过本任务定位输入上限；未增加预算或截断原文，请人工核查后重新处理", retryable=False,
+    )
 
-    if label_schema_version not in {LABEL_SCHEMA_VERSION_V4, LABEL_SCHEMA_VERSION_V5, LABEL_SCHEMA_VERSION_V6}:
+
+def _label_instruction(label_schema_version: str, label_contract_version: str | None) -> str:
+    if not label_contract_supported(label_schema_version, label_contract_version):
+        raise ImportStageError("REGION_LAYOUT_VERSION", "任务冻结的定位契约不受支持", retryable=False)
+    instructions = {
+        LABEL_SCHEMA_VERSION_V4: V4_INSTRUCTION, LABEL_SCHEMA_VERSION_V5: V5_INSTRUCTION,
+        LABEL_SCHEMA_VERSION_V6: V6_SOURCE_COMPLETE_INSTRUCTION if label_contract_version else V6_INSTRUCTION,
+    }
+    if label_schema_version not in instructions:
         raise ImportStageError("REGION_LAYOUT_VERSION", "任务冻结的标签协议不受支持", retryable=False)
-    text = _label_blocks_payload(blocks, max_chars=min(max_chars, model.max_input_chars),
-                                 text_bindings=label_schema_version == LABEL_SCHEMA_VERSION_V6)
+    return instructions[label_schema_version]
+
+
+async def _request_labels(
+    model, blocks: list[dict], pages: list[bytes], *, max_chars: int, label_schema_version: str,
+    label_contract_version: str | None = None, feedback: dict | None = None,
+) -> dict:
+    """仅执行冻结协议/契约；纠错仍重发同一完整块清单与参考图。"""
+    instruction = _label_instruction(label_schema_version, label_contract_version)
+    text = _label_request_text(
+        blocks, max_chars=min(max_chars, model.max_input_chars),
+        text_bindings=label_schema_version == LABEL_SCHEMA_VERSION_V6, feedback=feedback,
+    )
     block_pages = sorted({block["page_no"] for block in blocks})
     page_numbers = block_pages if len(block_pages) == len(pages) else list(range(1, len(pages) + 1))
     content = [{"type": "text", "text": text}, *_layout_content(pages, page_numbers=page_numbers)] if pages else text
-    instruction = {LABEL_SCHEMA_VERSION_V4: V4_INSTRUCTION, LABEL_SCHEMA_VERSION_V5: V5_INSTRUCTION,
-                   LABEL_SCHEMA_VERSION_V6: V6_INSTRUCTION}[label_schema_version]
-    return await _chat(model, instruction, content, reject_duplicate_keys=True)
+    return await _chat(model, instruction, content, reject_duplicate_keys=True, label_call=True)
 
 
 def _attach_mineru_evidence(db, job, attempt: dict, manifest: dict, source_sha: str, regions: dict) -> None:
@@ -768,7 +930,9 @@ def _attach_mineru_evidence(db, job, attempt: dict, manifest: dict, source_sha: 
     labels = _store_payload(
         db, job,
         {"schema_version": attempt["stage_inputs"]["layout_config"]["label_schema_version"],
-         "payload": attempt.get("raw_labels"), "labels": attempt.get("verified_labels"),
+         **({"label_contract_version": attempt["stage_inputs"]["layout_config"]["label_contract_version"]}
+             if "label_contract_version" in attempt["stage_inputs"]["layout_config"] else {}),
+          "payload": attempt.get("raw_labels"), "labels": attempt.get("verified_labels"),
          "artifact_hash": layout.get("artifact_hash"), "source_artifact_id": layout.get("source_artifact_id")},
         source_sha, artifact_type="question_block_labels", filename="block-labels.json", prefix="block-labels",
     )

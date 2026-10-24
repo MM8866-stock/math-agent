@@ -80,9 +80,10 @@ def _mapping(value):
 def _mineru_layout_record_complete(layout) -> bool:
     """MinerU 布局快照的字段是否齐全（含历史协议快照）；不代表仍可执行。"""
 
-    from app.services.imports.layout_config import mineru_layout_config
+    from app.services.imports.layout_config import mineru_layout_config_v4
 
-    template = mineru_layout_config()
+    # 完整性按历史基础字段判断；新契约是否可执行由完整模板白名单另行判断。
+    template = mineru_layout_config_v4()
     budgets = layout.get("budgets") if isinstance(layout, dict) else None
     required = set(template) - {"label_schema_version", "budgets"}
     return isinstance(budgets, dict) and required <= set(layout) and set(template["budgets"]) <= set(budgets)
@@ -377,6 +378,8 @@ def execution_summary(inputs):
                 _mapping(inputs.get("mineru_config")).get("request_parameters")
             ).get(field),
         )
+    for field in ("label_schema_version", "label_contract_version"):
+        add(f"layout_config.{field}", f"定位契约 · {field}", _mapping(inputs.get("layout_config")).get(field))
     for field in (
         "max_pages",
         "max_questions",

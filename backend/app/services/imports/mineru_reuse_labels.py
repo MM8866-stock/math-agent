@@ -55,7 +55,11 @@ def read_label_context(db, job, regions):
             or payload.get("source_artifact_id") != regions.get("source_artifact_id")
         ):
             raise _invalid("块标签与当前整卷版面不一致")
-    schema = (job.stage_inputs.get("layout_config") or {}).get("label_schema_version")
+    config = job.stage_inputs.get("layout_config") or {}
+    schema = config.get("label_schema_version")
+    contract = config.get("label_contract_version")
+    if labels_payload.get("label_contract_version") != contract:
+        raise _invalid("块标签契约与冻结定位配置不一致")
     if labels_payload.get("schema_version") != schema or schema not in {LABEL_SCHEMA_VERSION_V4, LABEL_SCHEMA_VERSION_V5, LABEL_SCHEMA_VERSION_V6}:
         raise _invalid("块标签版本与冻结定位协议不一致")
     raw, labels = labels_payload.get("payload"), labels_payload.get("labels")
@@ -81,7 +85,9 @@ def read_label_context(db, job, regions):
         ):
             raise _invalid("定位输入块证据无效")
         seen.add(block["id"])
-    original, extras = manifest_from_block_labels(raw, blocks, label_schema_version=schema)
+    original, extras = manifest_from_block_labels(
+        raw, blocks, label_schema_version=schema, label_contract_version=contract,
+    )
     if original is None:
         raise _invalid("整卷块标签校验失败")
     expected = extras["labels"]

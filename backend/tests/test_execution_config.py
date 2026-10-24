@@ -36,12 +36,13 @@ pytestmark = pytest.mark.usefixtures("clean_business_tables")
 def _frozen_v3_layout_config() -> dict:
     """历史 `question-block-labels-v3` 冻结快照：产品已删除该模板，按历史字段构造字面量。
 
-    退役前 `mineru_layout_config_v3()` 除 `label_schema_version` 外与当前 v4 模板逐字段相同。
+    退役前 `mineru_layout_config_v3()` 除 `label_schema_version` 外与 v4 模板逐字段相同；
+    历史快照没有 `label_contract_version`，不继承当前任务的冻结契约。
     """
 
-    from app.services.imports.layout_config import mineru_layout_config
+    from app.services.imports.layout_config import mineru_layout_config_v4
 
-    return {**mineru_layout_config(), "label_schema_version": "question-block-labels-v3"}
+    return {**mineru_layout_config_v4(), "label_schema_version": "question-block-labels-v3"}
 
 
 async def seed_chat(db):
@@ -472,23 +473,35 @@ def test_execution_whitelist_accepts_current_v6_and_frozen_v4_v5_templates():
     )
     from app.services.imports.limits import MAX_LAYOUT_BLOCKS
 
-    from app.services.imports.layout_config import mineru_layout_config_v4, mineru_layout_config_v5
+    from app.services.imports.layout_config import (
+        mineru_layout_config_v4,
+        mineru_layout_config_v5,
+        mineru_layout_config_v6,
+    )
+
+    def without_contract(config):
+        return {k: v for k, v in config.items() if k != "label_contract_version"}
 
     current = mineru_layout_config()
     assert current["label_schema_version"] == "question-block-labels-v6"
+    assert current["label_contract_version"] == "source-complete-v1"
     assert current["budgets"]["max_blocks"] == MAX_LAYOUT_BLOCKS
     assert supported_mineru_layout_config(current) is True
-    for frozen in (mineru_layout_config_v4(), mineru_layout_config_v5()):
+    for frozen in (mineru_layout_config_v4(), mineru_layout_config_v5(), mineru_layout_config_v6()):
         assert supported_mineru_layout_config(frozen) is True
+        # 历史完整模板没有当前任务的冻结契约字段，仍按原值精确匹配。
+        assert "label_contract_version" not in frozen
         assert {k: v for k, v in frozen.items() if k != "label_schema_version"} == {
-            k: v for k, v in current.items() if k != "label_schema_version"
+            k: v
+            for k, v in current.items()
+            if k not in ("label_schema_version", "label_contract_version")
         }
 
     frozen_v3 = _frozen_v3_layout_config()
     # 除协议标识外与 v4 逐字段相同：这正是退役前的 v3 冻结模板。
-    assert {key: value for key, value in current.items() if key != "label_schema_version"} == {
-        key: value for key, value in frozen_v3.items() if key != "label_schema_version"
-    }
+    assert {
+        key: value for key, value in without_contract(current).items() if key != "label_schema_version"
+    } == {key: value for key, value in frozen_v3.items() if key != "label_schema_version"}
     previous_blocks = deepcopy(current)
     previous_blocks["budgets"]["max_blocks"] = 400  # 2026-10-12 提高块上限前的冻结值
     legacy_protocol = deepcopy(frozen_v3)
@@ -505,6 +518,35 @@ def test_execution_whitelist_accepts_current_v6_and_frozen_v4_v5_templates():
         tampered, tampered_budget, "bad", None,
     ):
         assert supported_mineru_layout_config(config) is False
+
+
+def test_historical_layout_record_completeness_ignores_the_new_contract_field():
+    """历史完整快照不因缺少新 current 的契约字段被判不完整；真正缺历史字段才不完整。"""
+    from app.services.imports.execution_config import _mineru_layout_record_complete
+    from app.services.imports.layout_config import (
+        mineru_layout_config,
+        mineru_layout_config_v4,
+        mineru_layout_config_v5,
+        mineru_layout_config_v6,
+    )
+
+    for frozen in (
+        mineru_layout_config_v4(),
+        mineru_layout_config_v5(),
+        mineru_layout_config_v6(),
+        mineru_layout_config(),
+        _frozen_v3_layout_config(),
+    ):
+        assert _mineru_layout_record_complete(frozen) is True
+    missing_geometry = {
+        key: value
+        for key, value in mineru_layout_config_v4().items()
+        if key != "geometry_version"
+    }
+    assert _mineru_layout_record_complete(missing_geometry) is False
+    assert _mineru_layout_record_complete(
+        {**mineru_layout_config_v4(), "budgets": {"max_pages": 1}}
+    ) is False
 
 
 def test_historical_v3_snapshot_keeps_recorded_values_and_reports_retirement():
@@ -532,6 +574,12 @@ def test_historical_v3_snapshot_keeps_recorded_values_and_reports_retirement():
         {"pipeline_version": "mineru-region-v1", "layout_config": mineru_layout_config()}
     )
     assert RETIRED_LABEL_PROTOCOL_MESSAGE not in current["warnings"]
+    # 摘要能区分新旧契约：历史快照没有该字段，新 current 明确显示冻结契约。
+    summary_keys = {row["key"] for row in summary["values"]}
+    assert "layout_config.label_contract_version" not in summary_keys
+    current_values = {row["key"]: row["value"] for row in current["values"]}
+    assert current_values["layout_config.label_contract_version"] == "source-complete-v1"
+    assert current_values["layout_config.label_schema_version"] == "question-block-labels-v6"
 
 
 

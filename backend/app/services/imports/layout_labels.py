@@ -40,21 +40,30 @@ V4_INSTRUCTION = (
 )
 
 
-def manifest_from_block_labels(payload: object, blocks: list[dict], stats: dict | None = None, *, label_schema_version: str = LABEL_SCHEMA_VERSION_V4):
-    """按任务冻结的 v4/v5 协议校验并生成 question-regions-v2。失败时不返回半份区域。
+def manifest_from_block_labels(
+    payload: object, blocks: list[dict], stats: dict | None = None, *,
+    label_schema_version: str = LABEL_SCHEMA_VERSION_V4, label_contract_version: str | None = None,
+):
+    """按任务冻结的 v4/v5/v6 与定位契约校验，失败时不返回半份区域。
 
-    只执行调用方明确冻结的 v4/v5；旧逐块响应不会被转义成新协议。
+    只执行调用方明确冻结的版本；旧逐块响应不会被转义成新协议。
     响应里的 schema_version 只用于匹配，不用于选择协议。
     """
 
     stats = stats if stats is not None else {}
     from app.services.imports.layout_graphic_semantics import LABEL_SCHEMA_VERSION_V5
 
-    from app.services.imports.layout_text_semantics import LABEL_SCHEMA_VERSION_V6
+    from app.services.imports.layout_text_semantics import LABEL_SCHEMA_VERSION_V6, label_contract_supported
+    from app.services.imports.layout_label_diagnostics import label_result_diagnostics
 
+    if not label_contract_supported(label_schema_version, label_contract_version):
+        stats["invalid_reason"] = "任务冻结的定位契约不受支持"
+        return None, {"invalid_reason": stats["invalid_reason"], "stats": stats}
     if label_schema_version == LABEL_SCHEMA_VERSION_V6:
         from app.services.imports.layout_labels_v6 import validate_block_labels_v6
-        labels, questions, shared, error = validate_block_labels_v6(payload, blocks)
+        labels, questions, shared, error = validate_block_labels_v6(
+            payload, blocks, label_contract_version=label_contract_version,
+        )
     elif label_schema_version == LABEL_SCHEMA_VERSION_V5:
         from app.services.imports.layout_labels_v5 import validate_block_labels_v5
         labels, questions, shared, error = validate_block_labels_v5(payload, blocks)
@@ -62,6 +71,10 @@ def manifest_from_block_labels(payload: object, blocks: list[dict], stats: dict 
         labels, questions, shared, error = validate_block_labels_v4(payload, blocks)
     else:
         labels, questions, shared, error = None, None, None, "任务冻结的标签协议不受支持"
+    diagnostic = label_result_diagnostics(payload, blocks, valid=labels is not None)
+    stats["label_diagnostic"] = diagnostic
+    if label_schema_version == LABEL_SCHEMA_VERSION_V6:
+        stats["text_binding_coverage"] = diagnostic["coverage"]
     if labels is None:
         stats["invalid_reason"] = error
         return None, {"invalid_reason": error, "stats": stats}

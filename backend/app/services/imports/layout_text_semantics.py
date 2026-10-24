@@ -4,6 +4,13 @@ from __future__ import annotations
 import re
 
 LABEL_SCHEMA_VERSION_V6 = "question-block-labels-v6"
+LABEL_CONTRACT_SOURCE_COMPLETE = "source-complete-v1"
+
+
+def label_contract_supported(schema: str, version: object) -> bool:
+    """缺省是冻结旧契约，非空版本必须精确匹配其线协议；不能静默升级。"""
+    return version is None or (schema == LABEL_SCHEMA_VERSION_V6 and version == LABEL_CONTRACT_SOURCE_COMPLETE)
+
 TEXT_SEMANTICS_VERSION = "llm-text-bindings-v1"
 TEXT_FIELDS = {"stem", "option", "answer", "solution", "notes", "unknown"}
 TEXT_KEYS = {"text_segments"}
