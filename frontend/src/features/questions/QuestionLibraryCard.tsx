@@ -11,6 +11,7 @@ import { QuestionContent } from '@/components/QuestionContent'
 import type { QuestionDto } from '@/lib/api'
 import { toQuestionView, type QuestionSourceView } from '@/lib/view-models/questions'
 import type { StatusTone } from '@/lib/view-models/status'
+import { processingLabel } from '@/lib/view-models/question-processing'
 
 export const QUESTION_LIST_COLUMNS = 'xl:grid-cols-[minmax(0,2.2fr)_7rem_minmax(0,1.2fr)_6.5rem_9rem_7.5rem]'
 
@@ -88,6 +89,7 @@ export function QuestionLibraryCard({ question, selecting, selected, disabled, o
       <div className="flex flex-wrap content-start items-start gap-1.5 xl:flex-col">
         <span className="rounded-md bg-indigo-50 px-2 py-0.5 text-xs font-medium text-indigo-700">{view.typeLabel}</span>
         <span className={`rounded-full border px-2 py-0.5 text-xs font-medium ${statusClasses[view.status.tone]}`}>{view.status.label}</span>
+        <span className="rounded-full border border-slate-200 px-2 py-0.5 text-xs text-slate-600">初加工：{processingLabel(question.processing_status || 'pending')}</span>
       </div>
       <div className="min-w-0 text-xs">
         <p className="mb-1 text-slate-500 xl:hidden">来源</p>

@@ -23,6 +23,7 @@ from app.clients.split_constants import (
     LAYOUT_PURPOSE,
     METADATA_ANALYZE_PURPOSE,
     METADATA_REVIEW_PURPOSE,
+    QUESTION_RETRIEVAL_EMBEDDING_PURPOSE,
     QUESTION_SPLIT_PURPOSE,
     TEXT_PURPOSE,
     VISION_PURPOSE,
@@ -210,6 +211,7 @@ async def test_list_model_bindings_reports_region_purposes(http_client):
     assert [item["purpose"] for item in response.json()] == [
         QUESTION_EMBEDDING_PURPOSE,
         *CHAT_CHANNEL_PURPOSES,
+        QUESTION_RETRIEVAL_EMBEDDING_PURPOSE,
     ]
     assert all(item["versions"] == [] for item in response.json())
 
@@ -1101,9 +1103,12 @@ async def test_concurrent_pause_and_switch_leave_a_consistent_state(
 def test_chat_channel_locks_are_complete_and_distinct():
     """新增用途必须登记独占锁，且不得占用向量或已有识别用途的锁号。"""
     locks = model_bindings._CHAT_VERSION_LOCKS
-    assert set(locks) == set(CHAT_CHANNEL_PURPOSES)
+    # 派生检索向量用途同样复用对话参数锁表，但用途本身不属于对话通道。
+    assert QUESTION_RETRIEVAL_EMBEDDING_PURPOSE not in CHAT_CHANNEL_PURPOSES
+    assert set(locks) == set(CHAT_CHANNEL_PURPOSES) | {QUESTION_RETRIEVAL_EMBEDDING_PURPOSE}
     assert len(set(locks.values())) == len(locks)
     assert model_bindings._QUESTION_EMBEDDING_VERSION_LOCK not in locks.values()
+    assert locks[QUESTION_RETRIEVAL_EMBEDDING_PURPOSE] == 6_210_024_013
 
 
 @pytest.mark.parametrize("purpose", [METADATA_ANALYZE_PURPOSE, METADATA_REVIEW_PURPOSE])

@@ -1,0 +1,791 @@
+"""初加工 HTTP 契约：显式触发、乐观锁、列表状态筛选与语义检索入口。
+
+验收依据：`docs/delivery/specs/2026-10-23-题库后台初加工第一版.md` 验收条件
+1、2、5、6。所有 dispatcher 均以替身替换，不连 broker，不出站模型。
+"""
+
+import json
+import uuid
+
+import pytest
+from sqlalchemy import select
+
+from app.api import questions as questions_api
+from app.clients.split_constants import (
+    QUESTION_ENRICHMENT_PURPOSE,
+    QUESTION_RETRIEVAL_EMBEDDING_PURPOSE,
+)
+from app.models import ModelBinding, Question
+from app.models.question_processing import QuestionProcessingResult, QuestionProcessingRun
+from app.services.question_processing import jobs
+from tests.test_question_processing_pipeline import (
+    FakeGateway,
+    make_question,
+    prepare,
+    seed_binding,
+    seed_catalog,
+    vector,
+)
+
+pytestmark = pytest.mark.usefixtures("clean_business_tables")
+
+BASE = "/api/v1/questions"
+
+
+@pytest.fixture
+def dispatched(monkeypatch):
+    """替换 dispatcher：记录调用，绝不接触 broker。"""
+
+    calls: list[str] = []
+
+    def fake_dispatch(run_id, trace_id=None):
+        calls.append(str(run_id))
+        return True
+
+    monkeypatch.setattr(questions_api, "try_dispatch", fake_dispatch)
+    return calls
+
+
+def error_code(response):
+    return response.json().get("error", {}).get("code")
+
+
+def error_message(response):
+    """统一错误体：业务错误在 error.message，参数校验在 detail。"""
+
+    body = response.json()
+    return body.get("error", {}).get("message") or str(body.get("detail"))
+
+
+async def switch_embedding_space(db, *, version="question-retrieval-v2:switched"):
+    """把生效的检索向量绑定切到另一个空间（不新增行，避免唯一约束冲突）。"""
+
+    binding = await db.scalar(
+        select(ModelBinding).where(ModelBinding.purpose == QUESTION_RETRIEVAL_EMBEDDING_PURPOSE)
+    )
+    assert binding is not None, "检索向量用途必须已配置"
+    binding.embedding_version = version
+    await db.flush()
+    return binding
+
+
+async def state_of(client, question_id):
+    response = await client.get(f"{BASE}/{question_id}/processing")
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+async def trigger(client, question_id, *, state=None, key=None, version=1):
+    state = state or await state_of(client, question_id)
+    body = {
+        "version": version,
+        "input_hash": state["input_hash"],
+        "idempotency_key": key or uuid.uuid4().hex,
+    }
+    return await client.post(f"{BASE}/{question_id}/processing", json=body)
+
+
+# --- 显式触发 ---------------------------------------------------------------
+
+
+async def test_get_processing_returns_pending_before_any_run(client, db_session):
+    question = await make_question(db_session)
+    await db_session.commit()
+
+    state = await state_of(client, question.id)
+
+    assert state["status"] == "pending"
+    assert state["run"] is None
+    assert state["index_status"] == "unavailable"
+    assert state["input_hash"] == state["input_hash"].lower()
+    assert len(state["input_hash"]) == 64
+    assert state["settings_url"] == "/settings/models"
+
+
+async def test_post_processing_enqueues_and_dispatches(client, db_session, dispatched):
+    await prepare(db_session)
+    question = await make_question(db_session)
+    await db_session.commit()
+
+    response = await trigger(client, question.id)
+
+    assert response.status_code == 202, response.text
+    body = response.json()
+    assert body["status"] == "queued"
+    assert body["dispatch_pending"] is False
+    assert dispatched, "入队后必须尝试派发"
+    run = await db_session.scalar(
+        select(QuestionProcessingRun).where(QuestionProcessingRun.question_id == question.id)
+    )
+    assert run.status == "queued"
+    assert run.requested_by is not None
+
+
+async def test_post_processing_is_idempotent_for_same_key(client, db_session, dispatched):
+    await prepare(db_session)
+    question = await make_question(db_session)
+    await db_session.commit()
+    state = await state_of(client, question.id)
+    key = f"manual:{uuid.uuid4().hex}"
+
+    first = await trigger(client, question.id, state=state, key=key)
+    second = await trigger(client, question.id, state=state, key=key)
+
+    assert first.status_code == second.status_code == 202
+    runs = (
+        await db_session.scalars(
+            select(QuestionProcessingRun).where(QuestionProcessingRun.question_id == question.id)
+        )
+    ).all()
+    assert len(runs) == 1, "同幂等键不得重复建任务"
+    # 重复派发同一 queued run 是允许的（领取阶段幂等）；关键是不能多建任务。
+    assert set(dispatched) == {str(runs[0].id)}
+
+
+async def test_post_processing_rejects_mismatched_input_hash(client, db_session, dispatched):
+    """版本对但摘要不符：必须拒绝，防止基于陈旧内容重复收费。"""
+
+    await prepare(db_session)
+    question = await make_question(db_session)
+    await db_session.commit()
+    question_id = question.id
+    state = await state_of(client, question_id)
+
+    response = await client.post(
+        f"{BASE}/{question_id}/processing",
+        json={"version": state["version"], "input_hash": "b" * 64, "idempotency_key": "k-hash"},
+    )
+
+    assert response.status_code == 409, response.text
+    assert error_code(response) == "VERSION_CONFLICT"
+    assert dispatched == []
+    runs = (
+        await db_session.scalars(
+            select(QuestionProcessingRun).where(QuestionProcessingRun.question_id == question_id)
+        )
+    ).all()
+    assert runs == [], "摘要不符不得留下任务"
+
+
+async def test_post_processing_rejects_stale_version_after_edit(client, db_session, dispatched):
+    """正文被改过（版本前进）后，旧版本+旧摘要的请求必须 409。"""
+
+    await prepare(db_session)
+    question = await make_question(db_session)
+    await db_session.commit()
+    state = await state_of(client, question.id)
+    question.answer_text = "改写后的答案"
+    await db_session.commit()
+
+    response = await trigger(client, question.id, state=state)
+
+    assert response.status_code == 409, response.text
+    assert error_code(response) == "VERSION_CONFLICT"
+    assert dispatched == []
+
+
+async def test_post_processing_rejects_stale_version(client, db_session, dispatched):
+    await prepare(db_session)
+    question = await make_question(db_session)
+    await db_session.commit()
+    state = await state_of(client, question.id)
+
+    response = await trigger(client, question.id, state=state, version=question.version + 5)
+
+    assert response.status_code == 409, response.text
+    assert dispatched == []
+
+
+async def test_post_processing_validates_body_strictly(client, db_session):
+    await prepare(db_session)
+    question = await make_question(db_session)
+    await db_session.commit()
+    state = await state_of(client, question.id)
+
+    bad_hash = await client.post(
+        f"{BASE}/{question.id}/processing",
+        json={"version": 1, "input_hash": "NOT-A-HASH", "idempotency_key": "k"},
+    )
+    bad_key = await client.post(
+        f"{BASE}/{question.id}/processing",
+        json={"version": 1, "input_hash": state["input_hash"], "idempotency_key": "非法 键"},
+    )
+    extra = await client.post(
+        f"{BASE}/{question.id}/processing",
+        json={
+            "version": 1,
+            "input_hash": state["input_hash"],
+            "idempotency_key": "k",
+            "force": True,
+        },
+    )
+
+    assert bad_hash.status_code == 422
+    assert bad_key.status_code == 422
+    assert extra.status_code == 422, "多余字段必须被拒绝"
+
+
+async def test_post_processing_404_for_unknown_question(client, db_session):
+    response = await client.post(
+        f"{BASE}/{uuid.uuid4()}/processing",
+        json={"version": 1, "input_hash": "a" * 64, "idempotency_key": "k"},
+    )
+
+    assert response.status_code == 404
+
+
+async def test_dispatch_failure_is_reported_but_run_persists(client, db_session, monkeypatch):
+    """broker 不可用不得回滚待办，只标记派发待补。"""
+
+    await prepare(db_session)
+    question = await make_question(db_session)
+    await db_session.commit()
+    monkeypatch.setattr(questions_api, "try_dispatch", lambda run_id, trace_id=None: False)
+
+    response = await trigger(client, question.id)
+
+    assert response.status_code == 202, response.text
+    assert response.json()["dispatch_pending"] is True
+    run = await db_session.scalar(
+        select(QuestionProcessingRun).where(QuestionProcessingRun.question_id == question.id)
+    )
+    assert run.status == "queued", "派发失败也必须留下持久待办"
+
+
+# --- 列表状态筛选 -----------------------------------------------------------
+
+
+async def test_list_exposes_pending_for_unprocessed_questions(client, db_session):
+    question = await make_question(db_session)
+    await db_session.commit()
+
+    response = await client.get(BASE)
+
+    assert response.status_code == 200
+    item = next(entry for entry in response.json()["items"] if entry["id"] == str(question.id))
+    assert item["processing_status"] == "pending"
+    assert response.json()["search_mode"] == "keyword"
+
+
+async def test_list_filters_by_processing_status(client, db_session, dispatched):
+    await prepare(db_session)
+    pending = await make_question(db_session)
+    queued = await make_question(db_session)
+    await db_session.commit()
+    await trigger(client, queued.id)
+
+    response = await client.get(BASE, params={"processing_status": "queued"})
+
+    assert response.status_code == 200
+    ids = {entry["id"] for entry in response.json()["items"]}
+    assert str(queued.id) in ids
+    assert str(pending.id) not in ids
+
+
+async def test_list_reflects_ready_and_needs_review_states(client, db_session):
+    await prepare(db_session)
+    ready = await make_question(db_session)
+    review = await make_question(db_session)
+    await db_session.commit()
+    from app.services.question_processing.pipeline import execute_run
+
+    gateway = FakeGateway(
+        chat=[VALID_CARD_FOR_API, REVIEW_CARD_FOR_API],
+        embed=[vector(), vector()],
+    )
+    for question in (ready, review):
+        run = await db_session.run_sync(
+            lambda sync, q=question: jobs.enqueue_sync(sync, q, idempotency_key=uuid.uuid4().hex)
+        )
+        await db_session.commit()
+        await execute_run(db_session, run_id=run.id, gateway=gateway)
+    await db_session.commit()
+
+    ready_list = await client.get(BASE, params={"processing_status": "ready"})
+    review_list = await client.get(BASE, params={"processing_status": "needs_review"})
+
+    assert {entry["id"] for entry in ready_list.json()["items"]} == {str(ready.id)}
+    assert {entry["id"] for entry in review_list.json()["items"]} == {str(review.id)}
+
+
+async def test_list_rejects_unknown_processing_status(client, db_session):
+    response = await client.get(BASE, params={"processing_status": "done"})
+
+    assert response.status_code == 422
+
+
+# --- 关键词命中中文方法摘要（验收条件 4） -----------------------------------
+
+
+async def test_keyword_search_hits_chinese_method_summary(client, db_session):
+    """中文摘要命中：关键词检索必须覆盖派生全文，而不只看题干。"""
+
+    await prepare(db_session)
+    question = await make_question(db_session)
+    question.stem_text = "已知两个集合，求公共元素。"
+    await db_session.commit()
+    from app.services.question_processing.pipeline import execute_run
+
+    run = await db_session.run_sync(
+        lambda sync: jobs.enqueue_sync(sync, question, idempotency_key=uuid.uuid4().hex)
+    )
+    await db_session.commit()
+    await execute_run(db_session, run_id=run.id, gateway=FakeGateway(chat=[VALID_CARD_FOR_API], embed=[vector()]))
+    await db_session.commit()
+
+    response = await client.get(BASE, params={"q": "列举法"})
+
+    assert response.status_code == 200
+    assert str(question.id) in {entry["id"] for entry in response.json()["items"]}
+
+
+async def test_keyword_search_ignores_invalidated_projection(client, db_session):
+    """投影失效后不得再被关键词命中。"""
+
+    await prepare(db_session)
+    question = await make_question(db_session)
+    await db_session.commit()
+    from app.services.question_processing.pipeline import execute_run
+
+    run = await db_session.run_sync(
+        lambda sync: jobs.enqueue_sync(sync, question, idempotency_key=uuid.uuid4().hex)
+    )
+    await db_session.commit()
+    await execute_run(db_session, run_id=run.id, gateway=FakeGateway(chat=[VALID_CARD_FOR_API], embed=[vector()]))
+    await db_session.commit()
+    await jobs.invalidate(db_session, question.id)
+    await db_session.commit()
+
+    response = await client.get(BASE, params={"q": "列举法"})
+
+    assert response.status_code == 200
+    assert str(question.id) not in {entry["id"] for entry in response.json()["items"]}
+
+
+# --- 语义检索入口（验收条件 4、5） ------------------------------------------
+
+
+async def test_semantic_search_requires_query(client, db_session):
+    await prepare(db_session)
+
+    response = await client.get(BASE, params={"search_mode": "semantic"})
+
+    assert response.status_code == 400, response.text
+
+
+async def test_semantic_search_without_binding_fails_explicitly(client, db_session):
+    """未配置独立检索向量用途时明确失败，绝不静默回退关键词。"""
+
+    await seed_catalog(db_session)
+    await seed_binding(db_session, QUESTION_ENRICHMENT_PURPOSE)
+    await db_session.commit()
+
+    response = await client.get(BASE, params={"search_mode": "semantic", "q": "求交集"})
+
+    assert response.status_code == 400, response.text
+    assert "配置" in error_message(response)
+
+
+async def test_semantic_search_ranks_by_derived_vector(client, db_session, monkeypatch):
+    """语义检索只走独立派生向量空间，且不触发任何模型出站。"""
+
+    await prepare(db_session)
+    question = await make_question(db_session)
+    await db_session.commit()
+    from app.services.question_processing.pipeline import execute_run
+
+    run = await db_session.run_sync(
+        lambda sync: jobs.enqueue_sync(sync, question, idempotency_key=uuid.uuid4().hex)
+    )
+    await db_session.commit()
+    await execute_run(db_session, run_id=run.id, gateway=FakeGateway(chat=[VALID_CARD_FOR_API], embed=[vector()]))
+    await db_session.commit()
+
+    calls: list[dict] = []
+
+    class QueryGateway:
+        async def embed(self, **kwargs):
+            calls.append(kwargs)
+            return {"data": [{"embedding": vector()}]}
+
+    monkeypatch.setattr(
+        "app.services.question_processing.pipeline.get_model_http_gateway",
+        lambda: QueryGateway(),
+    )
+
+    response = await client.get(BASE, params={"search_mode": "semantic", "q": "求交集"})
+
+    assert response.status_code == 200, response.text
+    assert response.json()["search_mode"] == "semantic"
+    assert str(question.id) in {entry["id"] for entry in response.json()["items"]}
+    assert len(calls) == 1, "一次查询只做一次向量出站"
+
+
+async def test_semantic_search_excludes_other_embedding_space(client, db_session, monkeypatch):
+    """向量空间隔离：切到新检索模型后旧空间索引不得被召回（验收条件 4）。"""
+
+    await prepare(db_session)
+    question = await make_question(db_session)
+    await db_session.commit()
+    from app.services.question_processing.pipeline import execute_run
+
+    run = await db_session.run_sync(
+        lambda sync: jobs.enqueue_sync(sync, question, idempotency_key=uuid.uuid4().hex)
+    )
+    await db_session.commit()
+    await execute_run(db_session, run_id=run.id, gateway=FakeGateway(chat=[VALID_CARD_FOR_API], embed=[vector()]))
+    await db_session.commit()
+
+    class QueryGateway:
+        async def embed(self, **kwargs):
+            return {"data": [{"embedding": vector()}]}
+
+    monkeypatch.setattr(
+        "app.services.question_processing.pipeline.get_model_http_gateway",
+        lambda: QueryGateway(),
+    )
+    # 换绑一个新的检索向量空间：旧投影必须退出召回。
+    await switch_embedding_space(db_session)
+    await db_session.commit()
+
+    response = await client.get(BASE, params={"search_mode": "semantic", "q": "求交集"})
+
+    assert response.status_code == 400, response.text
+    assert "没有可用索引" in error_message(response)
+    assert "关键词" in error_message(response)
+
+
+async def test_semantic_search_does_not_write_projection(client, db_session, monkeypatch):
+    """GET 语义检索必须零写入：不得顺手回填或改动投影行。"""
+
+    await prepare(db_session)
+    question = await make_question(db_session)
+    await db_session.commit()
+    from app.services.question_processing.pipeline import execute_run
+
+    run = await db_session.run_sync(
+        lambda sync: jobs.enqueue_sync(sync, question, idempotency_key=uuid.uuid4().hex)
+    )
+    await db_session.commit()
+    await execute_run(db_session, run_id=run.id, gateway=FakeGateway(chat=[VALID_CARD_FOR_API], embed=[vector()]))
+    await db_session.commit()
+    before = await db_session.get(QuestionProcessingResult, question.id)
+    snapshot = (before.valid, before.content_hash, before.embedding_space)
+
+    class QueryGateway:
+        async def embed(self, **kwargs):
+            return {"data": [{"embedding": vector()}]}
+
+    monkeypatch.setattr(
+        "app.services.question_processing.pipeline.get_model_http_gateway",
+        lambda: QueryGateway(),
+    )
+    response = await client.get(BASE, params={"search_mode": "semantic", "q": "求交集"})
+    assert response.status_code == 200, response.text
+
+    await db_session.rollback()
+    after = await db_session.get(QuestionProcessingResult, question.id)
+    assert (after.valid, after.content_hash, after.embedding_space) == snapshot
+
+
+# --- 详情状态一致性（验收条件 6） -------------------------------------------
+
+
+async def test_detail_reports_index_ready_only_in_matching_space(client, db_session):
+    """切空间后详情不得误报索引可用，且 GET 零写入零模型调用。"""
+
+    await prepare(db_session)
+    question = await make_question(db_session)
+    await db_session.commit()
+    from app.services.question_processing.pipeline import execute_run
+
+    run = await db_session.run_sync(
+        lambda sync: jobs.enqueue_sync(sync, question, idempotency_key=uuid.uuid4().hex)
+    )
+    await db_session.commit()
+    await execute_run(db_session, run_id=run.id, gateway=FakeGateway(chat=[VALID_CARD_FOR_API], embed=[vector()]))
+    await db_session.commit()
+
+    ready = await state_of(client, question.id)
+    assert ready["index_status"] == "ready"
+
+    # 切换到新的检索向量空间后，旧索引必须退出可用状态。
+    await switch_embedding_space(db_session)
+    await db_session.commit()
+    projection = await db_session.get(QuestionProcessingResult, question.id)
+    snapshot = (projection.valid, projection.embedding_space, projection.content_hash)
+
+    switched = await state_of(client, question.id)
+
+    assert switched["index_status"] == "unavailable", "旧空间索引不得继续报告可用"
+    assert switched["index_error"] and "空间" in switched["index_error"]
+    await db_session.rollback()
+    after = await db_session.get(QuestionProcessingResult, question.id)
+    assert (after.valid, after.embedding_space, after.content_hash) == snapshot, "GET 不得写投影"
+
+
+async def test_detail_reports_index_unavailable_when_purpose_disabled(client, db_session):
+    """检索用途被停用后详情如实报不可用，且不改数据。"""
+
+    await prepare(db_session)
+    question = await make_question(db_session)
+    await db_session.commit()
+    from app.services.question_processing.pipeline import execute_run
+
+    run = await db_session.run_sync(
+        lambda sync: jobs.enqueue_sync(sync, question, idempotency_key=uuid.uuid4().hex)
+    )
+    await db_session.commit()
+    await execute_run(db_session, run_id=run.id, gateway=FakeGateway(chat=[VALID_CARD_FOR_API], embed=[vector()]))
+    await db_session.commit()
+    binding = await db_session.scalar(
+        select(ModelBinding).where(ModelBinding.purpose == QUESTION_RETRIEVAL_EMBEDDING_PURPOSE)
+    )
+    binding.is_enabled = False
+    await db_session.commit()
+
+    state = await state_of(client, question.id)
+
+    assert state["index_status"] == "unavailable"
+    assert state["index_error"]
+
+
+async def test_detail_get_does_not_dispatch_or_call_models(client, db_session, dispatched, monkeypatch):
+    """GET 详情是纯读：不派发、不出站。"""
+
+    await prepare(db_session)
+    question = await make_question(db_session)
+    await db_session.commit()
+
+    def explode(*args, **kwargs):
+        raise AssertionError("GET must not call models")
+
+    monkeypatch.setattr(
+        "app.services.question_processing.pipeline.get_model_http_gateway", explode
+    )
+
+    await state_of(client, question.id)
+
+    assert dispatched == []
+
+
+async def test_detail_status_is_stale_after_edit(client, db_session, dispatched):
+    await prepare(db_session)
+    question = await make_question(db_session)
+    await db_session.commit()
+    await trigger(client, question.id)
+    await db_session.commit()
+
+    question.stem_text = "题干已改写。"
+    await db_session.commit()
+
+    state = await state_of(client, question.id)
+
+    assert state["status"] == "stale"
+
+
+async def test_detail_404_for_unknown_question(client, db_session):
+    response = await client.get(f"{BASE}/{uuid.uuid4()}/processing")
+
+    assert response.status_code == 404
+
+
+VALID_CARD_FOR_API = {
+    "completeness": {"status": "analyzable", "reasons": [], "missing": [], "conflicts": []},
+    "meaning": {
+        "objects": ["集合"],
+        "representations": ["列举"],
+        "variables": [],
+        "quantifiers": [],
+        "conditions": ["A={1,2}", "B={2,3}"],
+        "goal": "求交集",
+        "fixed_relations": ["A∩B⊆A"],
+        "varying_relations": [],
+    },
+    "steps": [
+        {
+            "id": "step:1",
+            "action": "列举公共元素",
+            "depends_on": [],
+            "prerequisites": [],
+            "evidence_type": "source",
+            "evidence_refs": ["solution"],
+        }
+    ],
+    "turning_points": [],
+    "knowledge": [{"stable_id": "hs.set.membership", "role": "core", "evidence_refs": ["stem"]}],
+    "methods": [{"stable_id": "hs.methods.enumeration", "evidence_refs": ["solution"]}],
+    "unmapped_concepts": [],
+    "course_scope": {"applicable": ["hs_required"], "uncertain": False, "explanation": "必修范围"},
+    "uncertainties": [],
+    "retrieval_summary": "已知两集合并求交集，用列举法找出公共元素。",
+}
+
+REVIEW_CARD_FOR_API = json.loads(json.dumps(VALID_CARD_FOR_API))
+REVIEW_CARD_FOR_API["uncertainties"] = ["题干存在歧义"]
+
+# --- 已接受幂等键的终态重放（跨题、跨输入与并发） ---------------------------
+
+
+async def test_accepted_key_replays_after_terminal_state(client, db_session, dispatched):
+    """任务进入终态后，同一请求键重放必须返回原任务，不得重复收费。"""
+
+    await prepare(db_session)
+    question = await make_question(db_session)
+    await db_session.commit()
+    key = f"manual:{uuid.uuid4().hex}"
+
+    first = await trigger(client, question.id, key=key)
+    assert first.status_code == 202, first.text
+    run = await db_session.scalar(
+        select(QuestionProcessingRun).where(QuestionProcessingRun.question_id == question.id)
+    )
+    run.status = "ready"
+    run.finished_at = run.created_at
+    await db_session.commit()
+    before = (
+        await db_session.scalars(
+            select(QuestionProcessingRun).where(QuestionProcessingRun.question_id == question.id)
+        )
+    ).all()
+    assert len(before) == 1
+
+    replay = await trigger(client, question.id, key=key)
+
+    assert replay.status_code == 202, replay.text
+    assert replay.json()["run"]["id"] == str(run.id), "重放必须返回原任务"
+    after = (
+        await db_session.scalars(
+            select(QuestionProcessingRun).where(QuestionProcessingRun.question_id == question.id)
+        )
+    ).all()
+    assert len(after) == 1, "终态重放不得新建任务"
+
+
+async def test_accepted_key_replay_is_rejected_for_other_question(client, db_session, dispatched):
+    """已接受键换到别的题目必须冲突，不得借键改写他人任务。"""
+
+    await prepare(db_session)
+    first = await make_question(db_session)
+    second = await make_question(db_session)
+    await db_session.commit()
+    first_id, second_id = first.id, second.id
+    key = f"manual:{uuid.uuid4().hex}"
+    assert (await trigger(client, first_id, key=key)).status_code == 202
+    run = await db_session.scalar(
+        select(QuestionProcessingRun).where(QuestionProcessingRun.question_id == first_id)
+    )
+    run.status = "ready"
+    await db_session.commit()
+
+    response = await trigger(client, second_id, key=key)
+
+    assert response.status_code == 409, response.text
+    assert error_code(response) == "VERSION_CONFLICT"
+    assert (
+        await db_session.scalars(
+            select(QuestionProcessingRun).where(QuestionProcessingRun.question_id == second_id)
+        )
+    ).all() == []
+
+
+async def test_accepted_key_replay_is_rejected_after_input_change(client, db_session, dispatched):
+    """已接受键重放时输入已变化必须冲突，避免把旧结论贴到新内容。"""
+
+    await prepare(db_session)
+    question = await make_question(db_session)
+    await db_session.commit()
+    key = f"manual:{uuid.uuid4().hex}"
+    assert (await trigger(client, question.id, key=key)).status_code == 202
+    run = await db_session.scalar(
+        select(QuestionProcessingRun).where(QuestionProcessingRun.question_id == question.id)
+    )
+    run.status = "ready"
+    await db_session.commit()
+    question.answer_text = "改写后的答案"
+    await db_session.commit()
+    state = await state_of(client, question.id)
+
+    response = await client.post(
+        f"{BASE}/{question.id}/processing",
+        json={"version": state["version"], "input_hash": state["input_hash"], "idempotency_key": key},
+    )
+
+    assert response.status_code == 409, response.text
+    assert error_code(response) == "VERSION_CONFLICT"
+
+
+async def test_distinct_keys_join_active_run_and_both_replay(client, db_session, dispatched):
+    """活跃任务期间第二个键合并进同一任务；两个键在终态后都必须重放原任务。"""
+
+    await prepare(db_session)
+    question = await make_question(db_session)
+    await db_session.commit()
+    state = await state_of(client, question.id)
+    key_a = f"a:{uuid.uuid4().hex}"
+    key_b = f"b:{uuid.uuid4().hex}"
+
+    first = await trigger(client, question.id, state=state, key=key_a)
+    second = await trigger(client, question.id, state=state, key=key_b)
+
+    assert first.status_code == second.status_code == 202
+    runs = (
+        await db_session.scalars(
+            select(QuestionProcessingRun).where(QuestionProcessingRun.question_id == question.id)
+        )
+    ).all()
+    assert len(runs) == 1, "第二个键必须合并进活跃任务"
+    assert second.json()["run"]["id"] == first.json()["run"]["id"]
+    run = runs[0]
+    run.status = "needs_review"
+    await db_session.commit()
+
+    for key in (key_a, key_b):
+        replay = await trigger(client, question.id, key=key)
+        assert replay.status_code == 202, replay.text
+        assert replay.json()["run"]["id"] == str(run.id)
+    assert len(
+        (await db_session.scalars(
+            select(QuestionProcessingRun).where(QuestionProcessingRun.question_id == question.id)
+        )).all()
+    ) == 1, "两个已接受键都不得在终态后新建任务"
+
+
+async def test_same_key_concurrently_creates_single_run(clean_business_tables, dispatched):
+    """并发同键（各自独立会话）只能产生一个任务，另一个复用同一任务。"""
+
+    import asyncio
+
+    from app.models.question_processing import QuestionProcessingIdempotencyKey
+    from tests.conftest import TestSessionLocal
+
+    async with TestSessionLocal() as setup:
+        await prepare(setup)
+        question = await make_question(setup)
+        await setup.commit()
+        question_id = question.id
+    key = f"race:{uuid.uuid4().hex}"
+
+    async def accept():
+        async with TestSessionLocal() as session:
+            locked = await session.get(Question, question_id, with_for_update=True)
+            run = await session.run_sync(
+                lambda sync: jobs.enqueue_sync(sync, locked, idempotency_key=key)
+            )
+            await session.commit()
+            return run
+
+    outcomes = await asyncio.gather(accept(), accept(), return_exceptions=True)
+    errors = [item for item in outcomes if isinstance(item, Exception)]
+    assert errors == [], f"并发同键不应报错：{errors}"
+    run_ids = {str(item.id) for item in outcomes}
+    assert len(run_ids) == 1, "并发同键必须收敛到同一任务"
+    async with TestSessionLocal() as check:
+        mapping = await check.get(QuestionProcessingIdempotencyKey, key)
+        runs = (
+            await check.scalars(
+                select(QuestionProcessingRun).where(QuestionProcessingRun.question_id == question_id)
+            )
+        ).all()
+    assert mapping is not None and str(mapping.run_id) in run_ids
+    assert len(runs) == 1, "并发同键不得多建任务"

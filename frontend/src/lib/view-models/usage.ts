@@ -69,6 +69,8 @@ const USAGE_PURPOSE_LABELS: Record<string, string> = {
   question_recognition_recheck: '一次视觉复核',
   metadata_analyze: '元数据分析模型',
   metadata_review: '元数据复核模型',
+  question_enrichment: '题目初加工模型',
+  question_retrieval_embedding: '派生检索向量',
   tests: '连接测试',
 }
 

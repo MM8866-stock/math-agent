@@ -170,6 +170,14 @@ export async function createEmbeddingDraft(payload: {
   return data
 }
 
+/** 独立检索向量配置：不复用去重配置，也不发起全库重建。 */
+export async function createRetrievalEmbeddingDraft(payload: { provider_id: string; model_name: string }) {
+  const { data } = await api.post<ModelBindingDto>(
+    '/settings/model-bindings/question-retrieval-embedding/drafts', payload,
+  )
+  return data
+}
+
 /** 为对话类用途创建绑定草稿：切题走独立路由，其余走通用路由。 */
 export async function createChatBindingDraft(
   purpose: ChatBindingPurpose,

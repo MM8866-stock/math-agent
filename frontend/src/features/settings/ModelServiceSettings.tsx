@@ -15,13 +15,23 @@ import { toProviderView } from '@/lib/view-models/settings'
 import { ChatBindingPanel, type ChatBindingCopy } from './ChatBindingPanel'
 import { CropModelTab } from './CropModelTab'
 import { EmbeddingTab } from './EmbeddingTab'
+import { RetrievalEmbeddingPanel } from './RetrievalEmbeddingPanel'
 import { ModelAuditTab } from './ModelAuditTab'
 import { ProviderTab } from './ProviderTab'
 import { AccessDenied } from './ReviewPolicySettings'
 import { UsageTab } from './UsageTab'
 
 
-type SettingsTab = 'purpose' | 'split' | 'crop' | 'provider' | 'usage' | 'audit'
+type SettingsTab = 'purpose' | 'split' | 'crop' | 'processing' | 'provider' | 'usage' | 'audit'
+
+const PROCESSING_COPY: ChatBindingCopy = {
+  noun: '题目初加工模型', heading: '题目初加工模型配置',
+  description: '为正式题生成完整性结论、数学题意、解法骨架、知识与方法特征卡。独立配置，不回退到审核、元数据或切题模型。',
+  empty: '尚未添加题目初加工模型配置', modelField: '初加工模型',
+  activateImpact: '仅影响后续新发布题与显式重新分析；已有任务保留冻结配置，不自动处理存量。',
+  deactivateImpact: '新分析会明确记录配置不可用；不影响入库与审核结论，已有任务不改写快照。',
+  deleteImpact: '配置版本删除后不可恢复；后续新分析可能不可用，已有任务不改写快照。',
+}
 
 /** 切题模型的文案只有一处用途，直接写在这里，不跟随裁剪用途复用。 */
 const SPLIT_COPY: ChatBindingCopy = {
@@ -114,6 +124,7 @@ export function ModelServiceSettings({ user }: { user?: CurrentUser }) {
               ['purpose', '题目向量'],
               ['split', '切题模型'],
               ['crop', '裁剪模型'],
+              ['processing', '题目初加工'],
               ['provider', '服务商连接'],
               ['usage', '用量统计'],
               ['audit', '变更记录'],
@@ -137,6 +148,10 @@ export function ModelServiceSettings({ user }: { user?: CurrentUser }) {
           {tab === 'purpose' ? <EmbeddingTab purpose={purpose} providers={providers} onRefresh={refresh} /> : null}
           {tab === 'split' ? <ChatBindingPanel purpose="question_split" purposeDto={splitPurpose} providers={providers} copy={SPLIT_COPY} onRefresh={refresh} /> : null}
           {tab === 'crop' ? <CropModelTab purposes={purposes} providers={providers} splitPurpose={splitPurpose} onRefresh={refresh} /> : null}
+          {tab === 'processing' ? <div className="space-y-8">
+            <ChatBindingPanel purpose="question_enrichment" purposeDto={purposes.find((p) => p.purpose === 'question_enrichment') || null} providers={providers} copy={PROCESSING_COPY} onRefresh={refresh} />
+            <RetrievalEmbeddingPanel purpose={purposes.find((p) => p.purpose === 'question_retrieval_embedding') || null} providers={providers} onRefresh={refresh} />
+          </div> : null}
           {tab === 'provider' ? <ProviderTab providers={providers} boundProviderIds={boundProviderIds} protectedProviderIds={protectedProviderIds} onRefresh={refresh} /> : null}
           {tab === 'usage' ? <UsageTab /> : null}
           {tab === 'audit' ? <ModelAuditTab providers={providers} purposes={purposes} /> : null}

@@ -14,6 +14,8 @@ from app.api.dependencies import Identity
 from app.clients.embedding_constants import QUESTION_EMBEDDING_PURPOSE
 from app.clients.split_constants import (
     CHAT_CHANNEL_PURPOSES,
+    QUESTION_ENRICHMENT_PURPOSE,
+    QUESTION_RETRIEVAL_EMBEDDING_PURPOSE,
     RECOGNITION_REVIEW_PURPOSES,
     RECOGNITION_IMAGE_PURPOSES,
     METADATA_ANALYZE_PURPOSE,
@@ -65,6 +67,8 @@ _CHAT_VERSION_LOCKS = {
     METADATA_ANALYZE_PURPOSE: 6_210_024_009,
     METADATA_REVIEW_PURPOSE: 6_210_024_010,
     REVIEW_PURPOSE: 6_210_024_011,
+    QUESTION_ENRICHMENT_PURPOSE: 6_210_024_012,
+    QUESTION_RETRIEVAL_EMBEDDING_PURPOSE: 6_210_024_013,
 }
 # 对话补全探测只验证「能否按 JSON 指令稳定返回结构化结果」，不校验业务正确性。
 # 切题、题目定位与逐题识别都要求结构化输出，因此共用一个探测输入。
@@ -181,7 +185,7 @@ async def list_model_bindings(
 ) -> list[ModelBindingPurposeResponse]:
     """返回每个已接入用途的当前状态；向量用途附带最近一次重建。"""
 
-    purposes = [QUESTION_EMBEDDING_PURPOSE, *CHAT_CHANNEL_PURPOSES]
+    purposes = [QUESTION_EMBEDDING_PURPOSE, *CHAT_CHANNEL_PURPOSES, QUESTION_RETRIEVAL_EMBEDDING_PURPOSE]
     bindings = (
         await db.scalars(
             select(ModelBinding)
@@ -323,9 +327,15 @@ async def create_question_embedding_draft(
     *,
     body: QuestionEmbeddingDraftCreate,
     actor: Identity,
+    purpose: str = QUESTION_EMBEDDING_PURPOSE,
 ) -> ModelBindingResponse:
-    """创建题目向量绑定草稿：校验提供方与模型后写入绑定。"""
-    await db.execute(select(func.pg_advisory_xact_lock(_QUESTION_EMBEDDING_VERSION_LOCK)))
+    """创建独立的向量用途草稿，不复制或启用其他用途。"""
+    if purpose not in (QUESTION_EMBEDDING_PURPOSE, QUESTION_RETRIEVAL_EMBEDDING_PURPOSE):
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "向量用途不受支持")
+    if purpose == QUESTION_RETRIEVAL_EMBEDDING_PURPOSE and body.parameters.max_attempts != 1:
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "派生检索向量第一版固定单次传输，max_attempts 必须为 1")
+    lock = _QUESTION_EMBEDDING_VERSION_LOCK if purpose == QUESTION_EMBEDDING_PURPOSE else _chat_version_lock(purpose)
+    await db.execute(select(func.pg_advisory_xact_lock(lock)))
     provider = await db.scalar(
         select(ModelProvider)
         .where(ModelProvider.id == body.provider_id)
@@ -355,19 +365,19 @@ async def create_question_embedding_draft(
     }
     latest_version = await db.scalar(
         select(func.max(ModelBinding.config_version)).where(
-            ModelBinding.purpose == QUESTION_EMBEDDING_PURPOSE
+            ModelBinding.purpose == purpose
         )
     )
     binding_id = uuid.uuid4()
     binding = ModelBinding(
         id=binding_id,
-        purpose=QUESTION_EMBEDDING_PURPOSE,
+        purpose=purpose,
         provider_id=provider.id,
         provider_revision_id=await _current_provider_revision_id(db, provider),
         model_name=body.model_name,
         parameters=parameters,
         embedding_version=(
-            f"{body.parameters.vector_text_version}:binding:{binding_id}"
+            f"{body.parameters.vector_text_version if purpose == QUESTION_EMBEDDING_PURPOSE else 'retrieval-v1'}:binding:{binding_id}"
         ),
         config_version=(latest_version or 0) + 1,
         status=ModelBindingStatus.draft,
@@ -520,7 +530,7 @@ async def _lock_chat_purpose(db: AsyncSession, binding_id: uuid.UUID) -> str:
     )
     if purpose is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Model binding not found")
-    if purpose in CHAT_CHANNEL_PURPOSES:
+    if purpose in (*CHAT_CHANNEL_PURPOSES, QUESTION_RETRIEVAL_EMBEDDING_PURPOSE):
         await db.execute(select(func.pg_advisory_xact_lock(_chat_version_lock(purpose))))
     return purpose
 
@@ -545,7 +555,7 @@ async def activate_chat_binding(
 
     # 先取用途锁（对话补全用途）再按行锁重读目标配置；purpose 不随配置版本变化。
     purpose = await _lock_chat_purpose(db, binding_id)
-    if purpose not in CHAT_CHANNEL_PURPOSES:
+    if purpose not in (*CHAT_CHANNEL_PURPOSES, QUESTION_RETRIEVAL_EMBEDDING_PURPOSE):
         raise BusinessError(
             ErrorCode.VERSION_CONFLICT,
             "Model binding purpose mismatch",

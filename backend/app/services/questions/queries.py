@@ -25,6 +25,8 @@ from app.services.questions.content_provenance import question_content_provenanc
 from app.services.questions.figure_references import question_figure_values
 from app.services.questions.normalization import strip_original_question_no
 from app.utils.errors import BusinessError, ErrorCode
+from app.models.question_processing import QuestionProcessingResult
+from app.services.question_processing.search import latest_status, semantic_query
 
 
 async def question_or_404(db, question_id: uuid.UUID, *, for_update=False) -> Question:
@@ -49,6 +51,8 @@ async def list_questions(
     region=None,
     exam_type=None,
     quality_status=None,
+    processing_status=None,
+    search_mode="keyword",
     sort_by: Literal["name", "created_at"] = "created_at",
     sort_order: Literal["asc", "desc"] = "desc",
     page=1,
@@ -70,13 +74,30 @@ async def list_questions(
         .correlate(Question)
         .scalar_subquery()
     )
-    statement = select(Question, paper_count.label("paper_count"))
-    if q:
+    processing = func.coalesce(latest_status(Question.id), "pending")
+    statement = select(Question, paper_count.label("paper_count"), processing.label("processing_status"))
+    if processing_status:
+        statement = statement.where(processing == processing_status)
+    if search_mode not in ("keyword", "semantic"):
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "检索模式不受支持")
+    if search_mode == "semantic":
+        if not q or not q.strip():
+            raise BusinessError(ErrorCode.VALIDATION_ERROR, "语义检索需要输入查询内容")
+        vector, space = await semantic_query(db, q)
+        statement = statement.join(QuestionProcessingResult, QuestionProcessingResult.question_id == Question.id).where(
+            QuestionProcessingResult.valid.is_(True), QuestionProcessingResult.embedding.is_not(None),
+            QuestionProcessingResult.embedding_space == space)
+        ordering = (QuestionProcessingResult.embedding.cosine_distance(vector).asc(), Question.id.asc())
+    elif q:
         escaped = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         pattern = f"%{escaped}%"
         predicates = [
             Question.stem_text.ilike(pattern, escape="\\"),
             Question.answer_text.ilike(pattern, escape="\\"),
+            exists(select(QuestionProcessingResult.question_id).where(
+                QuestionProcessingResult.question_id == Question.id,
+                QuestionProcessingResult.valid.is_(True),
+                QuestionProcessingResult.search_text.ilike(pattern, escape="\\"))),
         ]
         if q.isdigit():
             predicates.append(Question.question_number == int(q))
@@ -116,7 +137,7 @@ async def list_questions(
             .limit(page_size)
         )
     ).all()
-    question_ids = [question.id for question, _count in rows]
+    question_ids = [question.id for question, _count, _state in rows]
     display_numbers = await _paper_numbers(db, question_ids)
     sources = await _paper_sources(db, question_ids)
     return {
@@ -129,10 +150,12 @@ async def list_questions(
                     question_no=display_numbers.get(question.id),
                 ),
                 "sources": sources.get(question.id, []),
+                "processing_status": state,
             }
-            for question, count in rows
+            for question, count, state in rows
         ],
         "total": total or 0,
+        "search_mode": search_mode,
     }
 
 

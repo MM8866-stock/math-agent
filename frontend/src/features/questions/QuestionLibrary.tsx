@@ -13,13 +13,14 @@ import { FloatingBatchBar } from '@/components/FloatingBatchBar'
 import { LibrarySortHeader } from '@/components/LibrarySortHeader'
 import { Pagination } from '@/components/Pagination'
 import { TableSkeleton } from '@/components/Skeleton'
-import type { QuestionDto, QuestionListParams } from '@/lib/api'
+import type { ProcessingStatus, QuestionDto, QuestionListParams } from '@/lib/api'
 import { deleteQuestion, listQuestions } from '@/lib/api'
 import { useCurrentUser } from '@/lib/auth/useCurrentUser'
 import { toErrorView } from '@/lib/view-models/errors'
 import { DEFAULT_LIBRARY_SORT, toLibrarySort, type LibrarySort } from '@/lib/view-models/library'
 import { QUESTION_LIST_COLUMNS, QuestionLibraryCard } from './QuestionLibraryCard'
 import { MetadataBatchActions } from './MetadataBatchActions'
+import { PROCESSING_LABELS } from '@/lib/view-models/question-processing'
 
 
 interface DeleteOutcome {
@@ -92,8 +93,8 @@ export function QuestionLibrary() {
   const selectedQuestions = questions.filter((question) => selected.has(question.id))
   const allOnPageSelected = questions.length > 0 && selectedQuestions.length === questions.length
 
-  const hasDraftChanges = (['q', 'question_type', 'quality_status'] as const).some(
-    (key) => (filters[key] || '') !== (appliedFilters[key] || ''),
+  const hasDraftChanges = (['q', 'question_type', 'quality_status', 'processing_status', 'search_mode'] as const).some(
+    (key) => (filters[key] || (key === 'search_mode' ? 'keyword' : '')) !== (appliedFilters[key] || (key === 'search_mode' ? 'keyword' : '')),
   )
 
   const search = async () => {
@@ -200,10 +201,10 @@ export function QuestionLibrary() {
           event.preventDefault()
           void search()
         }}
-        className="card-elevated grid min-w-0 gap-3 rounded-xl border border-slate-200/80 bg-white p-4 sm:grid-cols-2 xl:grid-cols-[minmax(0,1fr)_160px_160px_auto]"
+        className="card-elevated grid min-w-0 gap-3 rounded-xl border border-slate-200/80 bg-white p-4 sm:grid-cols-2 xl:grid-cols-[minmax(0,1fr)_130px_130px_130px_130px_auto]"
       >
         <label className="grid min-w-0 gap-1.5 text-xs font-medium text-slate-600">
-          题干关键词
+          题干、知识与方法
           <div className="relative min-w-0">
             <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-slate-400" />
             <input
@@ -211,9 +212,21 @@ export function QuestionLibrary() {
               disabled={busy}
               onChange={(event) => setFilters({ ...filters, q: event.target.value })}
               className="w-full rounded-lg border border-slate-300 bg-slate-50/50 py-2 pl-9 pr-3 text-sm text-slate-900 outline-none transition-colors placeholder:text-slate-400 focus:border-indigo-500 focus:bg-white focus:ring-2 focus:ring-indigo-500/20"
-              placeholder="输入题干关键词"
+              placeholder={filters.search_mode === 'semantic' ? '描述要找的题意或解题方法' : '输入题干、知识点或方法关键词'}
             />
           </div>
+        </label>
+        <label className="grid min-w-0 gap-1.5 text-xs font-medium text-slate-600">
+          检索模式
+          <select aria-label="检索模式" value={filters.search_mode || 'keyword'} disabled={busy} onChange={(event) => setFilters({ ...filters, search_mode: event.target.value as 'keyword' | 'semantic' })} className="rounded-lg border border-slate-300 bg-slate-50/50 px-3 py-2 text-sm">
+            <option value="keyword">关键词</option><option value="semantic">语义（独立向量）</option>
+          </select>
+        </label>
+        <label className="grid min-w-0 gap-1.5 text-xs font-medium text-slate-600">
+          初加工状态
+          <select aria-label="初加工状态" value={filters.processing_status || ''} disabled={busy} onChange={(event) => setFilters({ ...filters, processing_status: event.target.value as ProcessingStatus | '' })} className="rounded-lg border border-slate-300 bg-slate-50/50 px-3 py-2 text-sm">
+            <option value="">全部加工状态</option>{Object.entries(PROCESSING_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+          </select>
         </label>
         <label className="grid min-w-0 gap-1.5 text-xs font-medium text-slate-600">
           题型
@@ -253,7 +266,8 @@ export function QuestionLibrary() {
       </form>
 
       <div className="min-w-0 text-xs leading-5 text-slate-500">
-        <p>{hasLoaded ? `共 ${pagination.total} 道题目` : loading || searching ? '正在获取题目列表' : '尚未加载题目列表'}</p>
+        <p>{hasLoaded ? `共 ${pagination.total} 道题目 · ${appliedFilters.search_mode === 'semantic' ? '语义检索（按相似度排序）' : '关键词检索'}` : loading || searching ? '正在获取题目列表' : '尚未加载题目列表'}</p>
+        <p className="mt-1">关键词覆盖原题与有效特征卡；语义检索仅查当前独立向量空间，始终按相似度排序，模型或索引不可用会明确报错，不会自动回退。</p>
         {hasDraftChanges ? <p className="mt-1 text-amber-700">筛选有未应用的修改，点击“搜索”后生效；排序仅使用已应用条件。</p> : null}
       </div>
 
@@ -314,11 +328,11 @@ export function QuestionLibrary() {
       ) : null}
       <section aria-label="题目列表" aria-busy={loading || searching || deleting} className="card-elevated min-w-0 overflow-hidden rounded-xl border border-slate-200/80 bg-white">
         <div className={`flex flex-wrap items-center justify-between gap-x-4 border-b border-slate-200 bg-slate-50/80 px-4 py-2 text-xs font-medium text-slate-500 xl:grid ${QUESTION_LIST_COLUMNS}`}>
-          <LibrarySortHeader field="name" value={sort} disabled={busy} onChange={changeSort} />
+          <LibrarySortHeader field="name" value={sort} disabled={busy || appliedFilters.search_mode === 'semantic'} onChange={changeSort} />
           <span className="hidden xl:block">题型 / 状态</span>
           <span className="hidden xl:block">来源</span>
           <span className="hidden xl:block">引用数量</span>
-          <LibrarySortHeader field="created_at" value={sort} disabled={busy} onChange={changeSort} />
+          <LibrarySortHeader field="created_at" value={sort} disabled={busy || appliedFilters.search_mode === 'semantic'} onChange={changeSort} />
           <span className="hidden xl:block">操作</span>
         </div>
         {loading || searching ? (

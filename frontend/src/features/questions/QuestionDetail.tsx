@@ -27,6 +27,7 @@ import { toQuestionView } from '@/lib/view-models/questions'
 import { QuestionEditor } from './QuestionEditor'
 import { SimilarQuestions } from './SimilarQuestions'
 import { QuestionMetadataPanel } from './QuestionMetadataPanel'
+import { QuestionProcessingPanel } from './QuestionProcessingPanel'
 
 
 /** 题目详情入参：题目 ID 与可选的来源试卷 ID（用于返回跳转）。 */
@@ -222,6 +223,8 @@ export function QuestionDetail({ questionId, fromPaperId }: QuestionDetailProps)
           ) : null}
         </section>
       )}
+
+      {question.id === questionId ? <QuestionProcessingPanel key={`${question.id}:${question.version}`} question={question} /> : null}
 
       {question.id === questionId ? <QuestionMetadataPanel key={question.id} question={question} onQuestionChanged={refreshQuestion} /> : null}
 

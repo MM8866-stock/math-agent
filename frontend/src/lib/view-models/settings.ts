@@ -98,6 +98,8 @@ export const PURPOSE_ORDER = [
   'question_review',
   'metadata_analyze',
   'metadata_review',
+  'question_enrichment',
+  'question_retrieval_embedding',
 ] as const
 
 const PURPOSE_LABELS: Record<string, string> = {
@@ -112,6 +114,8 @@ const PURPOSE_LABELS: Record<string, string> = {
   question_recognition_recheck: '一次视觉复核',
   metadata_analyze: '元数据分析模型',
   metadata_review: '元数据复核模型',
+  question_enrichment: '题目初加工模型',
+  question_retrieval_embedding: '派生检索向量',
 }
 
 /** 把模型用途枚举翻成中文标签，未知用途给通用兜底文案。 */

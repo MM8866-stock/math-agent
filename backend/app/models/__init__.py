@@ -39,6 +39,7 @@ from app.models.import_split_window import ImportSplitWindow as ImportSplitWindo
 from app.models.question import Question, QuestionQuality, QuestionType
 from app.models.question_candidate import CandidateStatus, QuestionCandidate
 from app.models.question_embedding import QuestionEmbedding
+from app.models.question_processing import QuestionProcessingRun, QuestionProcessingResult, QuestionProcessingIdempotencyKey
 from app.models.question_figure_reference import QuestionFigureReference
 from app.models.question_metadata import (
     MetadataCallReservation,
@@ -99,6 +100,9 @@ __all__ = [
     "Question",
     "QuestionCandidate",
     "QuestionEmbedding",
+    "QuestionProcessingRun",
+    "QuestionProcessingResult",
+    "QuestionProcessingIdempotencyKey",
     "QuestionFigureReference",
     "QuestionMetadataAssessment",
     "QuestionMetadataDecision",

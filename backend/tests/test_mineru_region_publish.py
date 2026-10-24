@@ -43,6 +43,22 @@ from app.utils.errors import BusinessError
 HASH = "ab" * 32
 
 
+@pytest.fixture(autouse=True)
+def _isolate_processing_outbox(monkeypatch):
+    """只隔离发布路径新增的初加工待办边界。
+
+    正式发布会在同一事务里调用 `enqueue_sync` 写持久待办，而本文件用的是纯内存假
+    会话（`Database` / `PublishedDatabase` / `FigureDatabase`），没有真实 SQL 语义。
+    这里只把 outbox 落库边界换成空实现，批准凭证、角色投影与规范图等业务断言保持
+    原样；真实 PG 上的「同事务落待办」与「回滚不遗留孤儿」由
+    `tests/test_question_processing_jobs.py` 的集成用例覆盖。
+    """
+    monkeypatch.setattr(
+        "app.services.question_processing.jobs.enqueue_sync",
+        lambda *_args, **_kwargs: None,
+    )
+
+
 class Database:
     """内存假会话：收集新增对象，并返回预置的已确认任务或占位行。"""
     def __init__(self):

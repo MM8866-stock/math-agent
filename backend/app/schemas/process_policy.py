@@ -17,6 +17,7 @@ from app.clients.split_constants import (
     METADATA_PURPOSES,
     REGION_PURPOSES,
     REVIEW_PURPOSE,
+    QUESTION_ENRICHMENT_PURPOSE,
 )
 from app.schemas.settings import (
     MetadataChatParameters,
@@ -54,12 +55,14 @@ def fixed_parameters(purpose: str) -> dict:
         if purpose in METADATA_PURPOSES
         else "pipeline-defined"
         if purpose in REGION_PURPOSES
+        else "question-enrichment-v1"
+        if purpose == QUESTION_ENRICHMENT_PURPOSE
         else "split-v3"
     )
     result = {"response_format": "json_object", "prompt_version": prompt}
     if purpose in REGION_PURPOSES or purpose == REVIEW_PURPOSE:
         result.update(temperature=0.0, top_p=1.0)
-    if purpose in REGION_PURPOSES:
+    if purpose in REGION_PURPOSES or purpose == QUESTION_ENRICHMENT_PURPOSE:
         result["max_attempts"] = 1
     return result
 
@@ -71,7 +74,7 @@ def parameter_defaults(purpose: str) -> dict:
         QuestionReviewParameters
         if purpose == REVIEW_PURPOSE
         else MetadataChatParameters
-        if purpose in METADATA_PURPOSES
+        if purpose in (*METADATA_PURPOSES, QUESTION_ENRICHMENT_PURPOSE)
         else QuestionLayoutParameters
         if purpose == LAYOUT_PURPOSE
         else QuestionSplitParameters
@@ -98,7 +101,7 @@ def validate_parameters(purpose: str, values: dict) -> dict:
         QuestionReviewParameters
         if purpose == REVIEW_PURPOSE
         else MetadataChatParameters
-        if purpose in METADATA_PURPOSES
+        if purpose in (*METADATA_PURPOSES, QUESTION_ENRICHMENT_PURPOSE)
         else QuestionSplitParameters
     )
     try:

@@ -579,6 +579,18 @@ class QuestionEmbeddingDraftCreate(_StrictSettingsModel):
 
 
 
+class QuestionRetrievalEmbeddingParameters(QuestionEmbeddingParameters):
+    """派生检索 v1 每次仅发送一次，不做可能重复收费的透明重试。"""
+
+    max_attempts: int = Field(default=1, ge=1, le=1, strict=True)
+
+
+class QuestionRetrievalEmbeddingDraftCreate(QuestionEmbeddingDraftCreate):
+    parameters: QuestionRetrievalEmbeddingParameters = Field(
+        default_factory=QuestionRetrievalEmbeddingParameters
+    )
+
+
 class QuestionSplitParameters(_StrictSettingsModel):
     """切题大模型调用参数；不含密钥，密钥始终来自服务商密文。"""
 
@@ -692,7 +704,7 @@ class ModelBindingResponse(_StrictSettingsModel):
             values = dict(values)
             purpose = values.get("purpose", "")
             schema = (
-                QuestionEmbeddingParameters if purpose == "question_embedding"
+                QuestionEmbeddingParameters if purpose in {"question_embedding", "question_retrieval_embedding"}
                 else QuestionLayoutParameters if purpose == "question_layout"
                 else MetadataChatParameters if purpose in {"metadata_analyze", "metadata_review"}
                 else QuestionSplitParameters
