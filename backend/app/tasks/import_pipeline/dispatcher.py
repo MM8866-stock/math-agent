@@ -27,7 +27,7 @@ from app.services.imports.stages.embed import run_embedding
 from app.services.imports.stages.extract import run_extracting_questions
 from app.services.imports.stages.layout import run_locating_questions
 from app.services.imports.stages.mineru import run_mineru
-from app.services.imports.stages.prepare_pdf import ImportStageSuperseded, prepare_standard_pdf
+from app.services.imports.stages.prepare_pdf import ImportStageError, ImportStageSuperseded, prepare_standard_pdf
 from app.services.imports.stages.route import run_route
 from app.services.imports.stages.split import run_split
 from app.services.imports.worker_leases import restore_import_trace
@@ -214,12 +214,26 @@ def _run_import_job_locked(db, job_id: uuid.UUID, job: ImportJob) -> bool:
         db.rollback()
         job = db.get(ImportJob, job_id, with_for_update=True, populate_existing=True)
         if job is not None and not _cancel_if_requested(db, job):
-            _fail_unexpected(db, job, stage, exc)
+            # A late worker must not overwrite a replacement/manual recovery result.
+            if job.current_stage is not None and job.current_stage.value == stage:
+                if job.status is ImportJobStatus.running:
+                    _fail_unexpected(db, job, stage, exc)
+                elif job.status is ImportJobStatus.failed and isinstance(exc, ImportStageError):
+                    # MinerU commits its classified failure before raising. Only the
+                    # exact snapshot committed by this invocation may be recovered.
+                    failure = getattr(exc, "crop_recovery_failure", None)
+                    current = (job.stage_states or {}).get(stage) or {}
+                    if (stage == "mineru" and failure and current == failure and current.get("status") == "failed"
+                            and (current.get("error") or {}).get("code") == exc.code == job.error_code):
+                        from app.services.imports.crop_recovery import try_automatic
+                        try_automatic(db, job, stage)
         db.commit()
         return False
     job = db.get(ImportJob, job_id, with_for_update=True, populate_existing=True)
     if job is None or job.status in {ImportJobStatus.failed, ImportJobStatus.cancelled}:
         if job is not None and job.status == ImportJobStatus.failed:
+            from app.services.imports.crop_recovery import try_automatic
+            try_automatic(db, job, stage)
             logger.warning("import job %s stage %s failed", job_id, stage,
                            extra={"job_id": str(job_id), "stage": stage})
         db.commit()

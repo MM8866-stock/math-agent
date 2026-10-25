@@ -72,7 +72,11 @@ def region_detail(db: Session, job_id: uuid.UUID, identity) -> dict:
 def page_preview(db: Session, job_id: uuid.UUID, page_no: int, identity, *, source_sha256: str | None = None) -> bytes:
     """渲染原页预览图，并校验源文件摘要与当前标准 PDF 一致。"""
     job = _job_for_actor(db, job_id, identity)
-    pdf_bytes, sha = _read_standard_pdf(db, {"job_id": job.id})
+    from app.services.imports import crop_recovery
+    if crop_recovery.is_recovery(job):
+        pdf_bytes, sha, _artifact_id, _pages = crop_recovery.source_pdf(db, job, render=False)
+    else:
+        pdf_bytes, sha = _read_standard_pdf(db, {"job_id": job.id})
     if source_sha256 is not None and source_sha256 != sha:
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "原页与当前标准 PDF 不一致")
     try:

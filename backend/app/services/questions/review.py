@@ -209,7 +209,21 @@ async def update_candidate(
     content_hash: str | None = None,
 ) -> tuple[QuestionCandidate, bool]:
     """更新候选题字段（含配图校验）并记录审核审计，返回是否影响向量内容。"""
-    await _authorize_candidate_write(db, candidate, identity)
+    locked = await _authorize_candidate_write(db, candidate, identity)
+    if (candidate.split_evidence or {}).get("source_type") == "pdf_manual":
+        if locked is None:
+            # Public service calls must acquire the same job -> paper -> candidate
+            # locks as HTTP writes, not merely authorize an unlocked identity map.
+            current = await candidate_for_mutation(db, candidate.id, identity)
+            if current is not candidate:
+                raise BusinessError(ErrorCode.VERSION_CONFLICT, "Question candidate snapshot changed")
+            locked = _locked_candidate_context(db, candidate, identity)
+        if locked is None:
+            raise BusinessError(ErrorCode.VERSION_CONFLICT, "Question candidate write lock changed")
+        assert_review_tokens(candidate, bundle_hash, content_hash)
+        # Strong-read every typed source asset before setattr, approval revocation,
+        # audit, provenance or embedding mutation; text-only edits are not exempt.
+        await db.run_sync(lambda sync: load_current_bundle(sync, locked.job, candidate, expected_hash=bundle_hash))
     changes: dict[str, dict[str, object]] = {}
     if "options_json" in values:
         from app.services.questions.option_figures import assert_option_identity

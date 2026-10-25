@@ -386,6 +386,7 @@ export function SourceBundleViewer({
   const comparison = display?.comparison
   const pending = !loaded || loadedState?.expected.contentHash !== contentHash || verifiedIdentity !== loadIdentity
   const isZjwQuestion = comparison?.source_type === 'zjw_question'
+  const isManualSource = comparison?.source_type === 'pdf_manual'
   const selected = loaded
     ? comparison?.parts.find((part) => part.part_id === pickedPartId) ?? comparison?.parts[0]
     : comparison?.parts[0]
@@ -403,6 +404,7 @@ export function SourceBundleViewer({
           ) : null}
         </div>
       </div>
+      {isManualSource ? <p className="mt-3 rounded-lg bg-amber-50 p-3 text-sm text-amber-950">人工确认的 PDF 裁片来源（不是 MinerU 识别结果）。确认仅证明裁片范围，文字与题型仍需补录、核对；来源加载失败时不能通过审核。</p> : null}
       {regenerationError ? (
         <p role="alert" className="mt-4 rounded-lg bg-red-50 p-3 text-sm text-red-700">重解析失败：{regenerationError}</p>
       ) : null}

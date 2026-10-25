@@ -32,6 +32,7 @@ from app.services.questions.source_review import (
     assert_review_tokens,
     finalize_reviewed_import,
     mineru_review_visibility,
+    review_job_order,
     reviewable_job_clause,
 )
 from app.utils.errors import BusinessError, ErrorCode
@@ -46,7 +47,7 @@ def current_jobs(identity):
             func.row_number()
             .over(
                 partition_by=ImportJob.paper_id,
-                order_by=(ImportJob.created_at.desc(), ImportJob.id.desc()),
+                order_by=review_job_order(),
             )
             .label("rank"),
         )

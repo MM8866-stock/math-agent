@@ -5,6 +5,7 @@ from __future__ import annotations
 from app.services.imports.worker_leases import attempt_owner
 
 import asyncio
+from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -1160,21 +1161,36 @@ def _fail_if_current(db: Session, attempt: _Attempt, error: ImportStageError) ->
     db.rollback()
     job = db.get(ImportJob, attempt.job_id, with_for_update=True)
     state = dict((job.stage_states or {}).get("mineru") or {}) if job else {}
-    if job is None or state.get("attempt_token") != attempt.token:
+    if (job is None or state.get("attempt_token") != attempt.token or job.current_stage is not ImportJobStage.mineru
+            or job.cancel_requested and error.code != "MINERU_CANCELLED"):
         db.rollback()
         return
     _mark_failed(db, job, error)
+    failure = deepcopy((job.stage_states or {}).get("mineru") or {})
     db.commit()
+    error.crop_recovery_failure = failure
 
 
 def _fail_claim(db: Session, job_id: uuid.UUID, error: ImportStageError) -> None:
     db.rollback()
-    job = db.get(ImportJob, job_id, with_for_update=True)
-    if job is None:
+    job = db.get(ImportJob, job_id, with_for_update=True, populate_existing=True)
+    if (job is None or job.current_stage is not ImportJobStage.mineru
+            or job.cancel_requested and error.code != "MINERU_CANCELLED"):
         db.rollback()
         return
-    _mark_failed(db, job, error)
+    state = (job.stage_states or {}).get("mineru") or {}
+    failure = getattr(error, "crop_recovery_failure", None)
+    if failure is not None:
+        # A classified claim failure was already committed. Never re-fail a newer
+        # attempt that happened to raise the same code.
+        if job.status is not ImportJobStatus.failed or state != failure:
+            db.rollback()
+            return
+    else:
+        _mark_failed(db, job, error)
+        failure = deepcopy((job.stage_states or {}).get("mineru") or {})
     db.commit()
+    error.crop_recovery_failure = failure
 
 
 def _mark_failed(db: Session, job: ImportJob, error: ImportStageError) -> None:
@@ -1197,6 +1213,7 @@ def _mark_failed(db: Session, job: ImportJob, error: ImportStageError) -> None:
     job.error_detail = {"message": error.safe_message, "retryable": error.retryable}
     _audit(db, job, "import.mineru_cancelled" if error.code == "MINERU_CANCELLED" else "import.mineru_failed", reason=error.code, evidence={"retryable": error.retryable})
     db.flush()
+    error.crop_recovery_failure = deepcopy(state)
 
 
 def _audit(db: Session, job: ImportJob, action: str, *, reason=None, evidence=None) -> None:

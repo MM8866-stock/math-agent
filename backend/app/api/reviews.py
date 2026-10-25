@@ -751,6 +751,8 @@ def _review_item(candidate, paper, relation, question):
         "content_provenance": candidate_content_provenance(candidate),
         "ai_review": serialize_ai_review(evidence.get("ai_review")),
         "recognition_review": evidence.get("recognition_review"),
+        "source_type": evidence.get("source_type"),
+        "manual_content_required": evidence.get("source_type") == "pdf_manual" and not bool(str(candidate.stem_text or "").strip()),
     }
 
 
@@ -790,6 +792,8 @@ def _candidate(candidate, *, detail=False):
         "content_provenance": provenance,
         "ai_review": ai_review,
         "recognition_review": evidence.get("recognition_review"),
+        "source_type": evidence.get("source_type"),
+        "manual_content_required": evidence.get("source_type") == "pdf_manual" and not bool(str(candidate.stem_text or "").strip()),
     }
     data.update(regeneration_fields(candidate))
     if detail:

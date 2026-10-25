@@ -60,6 +60,9 @@ function stagesFor(job: ImportJobDto): ReadonlyArray<readonly [string, string]> 
     : job.pipeline_version === 'mineru-region-v1' ? mineruRegionStages
     : job.pipeline_version === 'region-v1' ? regionStages
     : stages
+  if (job.workflow?.phase === 'manual_content_required') {
+    return pipelineStages.map(([key, label]) => [key, key === 'question_review' ? '人工内容补录与审核' : label] as const)
+  }
   if (job.recognition_evaluation) {
     return pipelineStages.filter(([key]) => !['embedding', 'deduplicating', 'routing', 'question_review'].includes(key))
   }
@@ -83,6 +86,10 @@ const laterStages = ['extracting_questions', 'embedding', 'deduplicating', 'rout
  * 后面的阶段已经出现就说明这道门已经过了，不能一直显示「未开始」。
  */
 function reviewGateStatus(job: ImportJobDto, key: string, rawStatus: string | null) {
+  if (job.workflow?.phase === 'manual_content_required' || job.workflow?.phase === 'question_review') {
+    if (key === 'awaiting_region_review') return { label: '裁片已确认', tone: 'success' as const }
+    if (key === 'question_review') return { label: job.workflow.phase === 'manual_content_required' ? '待人工补录' : '待人工审核', tone: 'warning' as const }
+  }
   if (rawStatus || key !== 'awaiting_region_review') return null
   if (job.status === 'awaiting_region_review') return { label: isAiExceptionReview(job) ? '异常或重开，待校对裁剪' : '待校对裁剪', tone: 'warning' as const }
   if (laterStages.some((stage) => job.stage_states[stage])) return { label: '已完成', tone: 'success' as const }

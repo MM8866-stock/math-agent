@@ -58,20 +58,22 @@ export interface ImportView {
 
 /** 把导入任务 DTO 转成视图模型，并按状态推导可取消/可重试。 */
 export function toImportView(dto: ImportJobDto): ImportView {
-  const reviewing = isAiExceptionReview(dto) && dto.stage_states.ai_review?.status === 'running'
+  const manual = dto.workflow?.phase === 'manual_content_required'
+  const humanReview = dto.workflow?.phase === 'question_review'
+  const reviewing = !manual && !humanReview && isAiExceptionReview(dto) && dto.stage_states.ai_review?.status === 'running'
   const reviewProgress = reviewing ? aiReviewProgress(dto) : null
   return {
     id: dto.id,
     title: dto.paper_title,
     sourceLabel: sourceLabels[dto.source] || '其他来源',
     status: importStatusView(dto),
-    stageLabel: reviewing ? 'AI 图文一致性审核' : dto.recognition_evaluation && dto.stage === 'extracting_questions'
+    stageLabel: manual ? '人工内容补录' : humanReview ? '题目人工审核' : dto.workflow?.phase === 'crop_review' ? '人工裁剪核对' : reviewing ? 'AI 图文一致性审核' : dto.recognition_evaluation && dto.stage === 'extracting_questions'
       ? '双路识别评估'
       : dto.stage === 'extracting_questions' && isAiExceptionReview(dto) && dto.recognition_strategy === RULE_ASSEMBLY_STRATEGY
         ? '规则字段组装'
         : (dto.stage && stageLabels[dto.stage]) || '尚未开始',
-    progressLabel: reviewing ? reviewProgress ? `${reviewProgress.percent}%` : '审核中' : `${Math.round(dto.progress * 100)}%`,
-    stageDetail: reviewing
+    progressLabel: manual ? '待人工补录' : humanReview ? '待人工审核' : reviewing ? reviewProgress ? `${reviewProgress.percent}%` : '审核中' : `${Math.round(dto.progress * 100)}%`,
+    stageDetail: manual ? '不会自动识别或批准' : humanReview ? '' : reviewing
       ? reviewProgress ? `已审核 ${reviewProgress.finished}/${reviewProgress.total}` : '正在获取审核进度'
       : dto.stage === 'extracting_questions' ? questionProgressLabel(dto) : '',
     canCancel: dto.status === 'queued' || dto.status === 'running' || dto.status === 'awaiting_region_review',
@@ -108,12 +110,16 @@ export function aiReviewProgress(job: ImportJobDto): { finished: number; total: 
  * 审核定稿前不会写入正式试卷关系，界面须说明仍待处理。
  */
 export function questionReviewPending(job: ImportJobDto): boolean {
+  if (job.workflow?.phase === 'manual_content_required' || job.workflow?.phase === 'question_review') return true
+  if (job.workflow?.phase === 'crop_review' || job.workflow?.phase === 'finalized') return false
   return ['mineru-region-v1', 'zjw-question-llm-v1'].includes(job.pipeline_version ?? '')
     && job.stage_states?.question_review?.status === 'pending'
 }
 
 /** 待审核或规则异常转人工时优先展示后端阶段摘要。 */
 export function questionReviewLabel(job: ImportJobDto): string | null {
+  if (job.workflow?.phase === 'manual_content_required') return '裁片已确认，待人工补录'
+  if (job.workflow?.phase === 'question_review') return '待题目人工审核'
   if (!questionReviewPending(job)) return null
   const summary = job.stage_states?.question_review?.summary
   return typeof summary === 'string' && summary.trim() ? summary.trim()
@@ -128,6 +134,9 @@ export function importCompletionGroup(job: ImportJobDto): ImportCompletion {
 
 /** 列表与详情共用：新版等人审时不能显示成「已完成」，否则用户以为已入库。 */
 export function importStatusView(job: ImportJobDto): StatusView {
+  if (job.workflow?.phase === 'manual_content_required') return { label: '待人工补录', tone: 'warning' }
+  if (job.workflow?.phase === 'question_review') return { label: '待题目人工审核', tone: 'warning' }
+  if (job.workflow?.phase === 'crop_review') return { label: '待人工裁剪核对', tone: 'warning' }
   if (job.recognition_evaluation && job.status === 'succeeded') return {
     label: '评估已结束（未入库）', tone: 'neutral',
   }

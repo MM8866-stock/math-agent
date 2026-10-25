@@ -19,6 +19,7 @@ import json
 import os
 import re
 import uuid
+from copy import deepcopy
 from contextvars import ContextVar
 
 import httpx
@@ -495,7 +496,19 @@ def _publish(db: Session, attempt: dict, pdf_bytes: bytes, source_sha: str, mani
         for question in manifest["questions"]:
             if not question["valid"]:
                 continue
-            pdf, previews = cropper.crop(question["parts"])
+            try:
+                pdf, previews = cropper.crop(question["parts"])
+            except CropError:
+                from app.services.imports.crop_recovery import enabled
+                if not enabled(job):
+                    raise
+                # Accepted ownership remains accepted; only this crop is invalid.
+                # Other rendered questions survive for the existing manual editor.
+                question["valid"] = False
+                question["errors"] = [*question.get("errors", []), "crop_render_failed"]
+                attempt.setdefault("diagnostics", []).append({"code": "crop_render_failed", "severity": "error",
+                    "block_id": question["question_key"], "question_keys": [question["question_key"]]})
+                continue
             crops[question["question_key"]] = _store_question(db, job, question, pdf, previews, source_sha, 1, crop_profile=config["crop_profile"], dpi=config["crop_dpi"])
     manifest_artifact = _store_json(db, job, manifest, 1, source_sha)
     now = datetime.now(timezone.utc)
@@ -661,6 +674,18 @@ def _fail(db: Session, attempt: dict, exc: Exception) -> None:
         return
     code = getattr(exc, "code", None) or "REGION_LAYOUT_FAILED"
     code = str(getattr(code, "value", code))[:64]
+    # Only known model transport/serialization errors qualify for a manual draft;
+    # do not turn programming, persistence, TLS or redirect-policy failures into recovery.
+    cause = exc
+    while isinstance(cause, ImportStageError) and cause.code == "REGION_LAYOUT_FAILED" and cause.__cause__ is not None:
+        cause = cause.__cause__
+    if code == "REGION_LAYOUT_FAILED":
+        if isinstance(cause, (httpx.HTTPStatusError, httpx.TransportError, TimeoutError, ConnectionError)):
+            code = "REGION_LAYOUT_TRANSPORT_FAILED"
+        elif isinstance(cause, ValueError) and cause.args == ("invalid_json_response",):
+            code = "REGION_LAYOUT_INVALID"
+        elif isinstance(cause, ValueError) and cause.args in (("response_too_large",), ("request_too_large",)):
+            code = "REGION_LAYOUT_OUTPUT_TOO_LARGE"
     message = _safe_error(exc)
     retryable = exc.retryable if isinstance(exc, ImportStageError) else not isinstance(exc, (BusinessError, CropError, RegionManifestError))
     error = {"code": code, "message": message, "retryable": retryable}
@@ -674,6 +699,8 @@ def _fail(db: Session, attempt: dict, exc: Exception) -> None:
     job.error_code = code
     job.error_detail = {"message": message, "retryable": retryable}
     job.finished_at = datetime.now(timezone.utc)
+    from app.services.imports.crop_recovery import try_automatic
+    try_automatic(db, job, "locating_questions", evidence=attempt.get("crop_recovery_evidence"))
     db.commit()
 
 
@@ -716,6 +743,10 @@ def _locate_mineru(db: Session, attempt: dict, pdf_bytes: bytes) -> dict:
             retryable=False,
         )
     leaves = label_leaves(adapted)
+    # Recovery is evidence from this exact verified source/input and one response;
+    # never merge rounds or persist rejected raw as accepted labels.
+    attempt["crop_recovery_evidence"] = {"blocks": deepcopy(leaves), "projection": {}, "source_sha256": attempt.get("source_sha256"),
+        "parser_artifact_hash": adapted.get("artifact_hash")}
     if not leaves:
         attempt["diagnostics"] = attempt["layout_diagnostics"]
         raise ImportStageError("REGION_LAYOUT_EMPTY", "MinerU 没有可归题的内容块", retryable=False)
@@ -765,6 +796,10 @@ def _locate_mineru(db: Session, attempt: dict, pdf_bytes: bytes) -> dict:
                 db=db,
             )
             observation.setdefault("response_sha256", _label_hash(payload))
+            from app.services.imports.crop_recovery_projection import project_response
+            attempt["crop_recovery_evidence"] = {"blocks": deepcopy(leaves), "projection": project_response(payload, leaves),
+                "response_sha256": observation["response_sha256"], "source_sha256": attempt.get("source_sha256"),
+                "parser_artifact_hash": adapted.get("artifact_hash"), "input_sha256": observation.get("input_sha256")}
             manifest, extras = manifest_from_block_labels(
                 payload, leaves, stats, label_schema_version=label_schema_version, label_contract_version=contract,
             )
@@ -781,11 +816,9 @@ def _locate_mineru(db: Session, attempt: dict, pdf_bytes: bytes) -> dict:
                 except ImportStageSuperseded:
                     raise
                 except ImportStageError:
-                    # 审计已回滚；保留模型/校验主错误及因果链，不能因审计故障再发请求。
-                    code = exc.code if isinstance(exc, (ImportStageError, BusinessError)) else "REGION_LAYOUT_FAILED"
-                    code = str(getattr(code, "value", code))
+                    # 主错误保留在信息/因果链；持久化故障必须阻断，不能伪装成可恢复标签失败。
                     raise ImportStageError(
-                        code,
+                        "REGION_LABEL_DIAGNOSTIC_FAILED",
                         f"{_safe_error(exc)}；定位诊断未能保存，已停止自动调用，请人工核查后显式重新处理",
                         retryable=False,
                     ) from exc

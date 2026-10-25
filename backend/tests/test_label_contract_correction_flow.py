@@ -476,7 +476,10 @@ def test_diagnostic_query_failure_keeps_primary_length_error_and_rolls_back(monk
     with pytest.raises(ImportStageError) as info:
         layout._locate_mineru(db, attempt, b"pdf")
 
-    assert info.value.code == "REGION_LAYOUT_OUTPUT_TOO_LARGE"
+    # 诊断持久化失败是本轮有意的阻断分类；主错误文案必须保留在因果信息里。
+    assert info.value.code == "REGION_LABEL_DIAGNOSTIC_FAILED"
+    assert "完整块标签超出定位模型输出预算" in info.value.safe_message
+    assert "定位诊断未能保存" in info.value.safe_message
     assert info.value.retryable is False
     assert len(calls) == 1
     assert db.rollback_calls >= 1
@@ -500,7 +503,9 @@ def test_diagnostic_commit_failure_never_masks_the_last_budget_protocol_error(mo
     with pytest.raises(ImportStageError) as info:
         layout._locate_mineru(db, attempt, b"pdf")
 
-    assert info.value.code == "REGION_LABELS_INVALID"
+    assert info.value.code == "REGION_LABEL_DIAGNOSTIC_FAILED"
+    assert "标签结果无法用于切题" in info.value.safe_message
+    assert "定位诊断未能保存" in info.value.safe_message
     assert info.value.retryable is False
     assert 1 <= len(calls) <= 3
     assert db.commit_calls <= 6
@@ -528,7 +533,9 @@ def test_diagnostic_failure_keeps_single_recovery_call_and_its_error(monkeypatch
     with pytest.raises(ImportStageError) as info:
         layout._locate_mineru(db, attempt, b"pdf")
 
-    assert info.value.code == "REGION_LABELS_INVALID"
+    assert info.value.code == "REGION_LABEL_DIAGNOSTIC_FAILED"
+    assert "标签结果无法用于切题" in info.value.safe_message
+    assert "定位诊断未能保存" in info.value.safe_message
     assert info.value.retryable is False
     assert len(calls) == 1
     assert attempt["external_calls"] == 1
@@ -599,7 +606,9 @@ def test_rollback_failure_still_fails_closed_without_leaking_db_details(monkeypa
     with pytest.raises(ImportStageError) as info:
         layout._locate_mineru(db, attempt, b"pdf")
 
-    assert info.value.code == "REGION_LABELS_INVALID"
+    assert info.value.code == "REGION_LABEL_DIAGNOSTIC_FAILED"
+    assert "标签结果无法用于切题" in info.value.safe_message
+    assert "定位诊断未能保存" in info.value.safe_message
     assert info.value.retryable is False
     assert not isinstance(info.value, OperationalError)
     for leak in ("SELECT", "api_key", "sk-live-secret", "driver exploded", START_TEXT):

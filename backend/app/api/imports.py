@@ -496,6 +496,26 @@ class RegionConfirmRequest(BaseModel):
     confirmation_mode: Literal["individual", "bulk"] = "individual"
 
 
+class RegionRecoverRequest(BaseModel):
+    """Explicit, source-bound takeover; never dispatches or spends model budget."""
+    model_config = {"extra": "forbid"}
+    operation_id: uuid.UUID
+    expected_source_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    expected_revision: int | None = Field(default=None, ge=1)
+    expected_evidence_hash: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+
+
+@router.post("/{job_id}/regions/recover")
+async def recover_import_regions(
+    job_id: uuid.UUID,
+    body: RegionRecoverRequest,
+    identity: Identity = Depends(get_current_identity),
+    db: AsyncSession = Depends(get_async_session),
+):
+    from app.services.imports.crop_recovery import recover
+    return await db.run_sync(lambda sync: recover(sync, job_id, identity, **body.model_dump()))
+
+
 class RegionReopenRequest(BaseModel):
     """重新打开区域审核的请求，只带期望修订号。"""
     model_config = {"extra": "forbid"}

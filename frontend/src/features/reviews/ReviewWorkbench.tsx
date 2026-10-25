@@ -308,7 +308,9 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
     && sourceGate.generation === sourceMaterialCacheGeneration()
   const sourceBlockReason = sourceGate.identity === sourceIdentity ? sourceGate.reason : null
   const reviewDecision = context ? reviewTokens(context.candidate) : null
-  const approveBlockedReason = !reviewDecision || reviewDecision.kind === 'legacy'
+  const approveBlockedReason = context?.candidate.split_evidence?.source_type === 'pdf_manual' && draft?.questionType === 'unknown'
+    ? '人工恢复题的题型尚未确认，请补录并保存后再审核。'
+    : !reviewDecision || reviewDecision.kind === 'legacy'
     ? null
     : reviewDecision.kind === 'incomplete'
       ? '材料摘要不完整，不能用整卷文本代替已确认材料，也不能据此通过。'
@@ -440,6 +442,10 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
                 reason: '有题目无法安全核对当前版本或确认材料。请逐题审核。不会自动改正文稿，也不会改用未经你确认的新版本。',
               })
             }
+            return
+          }
+          if (action === 'approve' && loaded.candidate.split_evidence?.source_type === 'pdf_manual' && loaded.candidate.question_type === 'unknown') {
+            setBatchCheck({ status: 'blocked', reason: '人工恢复题的题型尚未确认，请先逐题补录并保存。不会自动批准。' })
             return
           }
           if (action === 'approve' && decision.kind === 'confirmed') {
@@ -638,6 +644,10 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
 
   const approve = async () => {
     if (!context || !draft || busy || approvalChecking) return
+    if (context.candidate.split_evidence?.source_type === 'pdf_manual' && draft.questionType === 'unknown') {
+      setError('人工恢复题的题型尚未确认，请补录并保存后再审核。')
+      return
+    }
     const candidateId = context.candidate.id
     const decision = reviewTokens(context.candidate)
     if (decision.kind === 'incomplete') {
@@ -1056,7 +1066,7 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
                 onMaterialVerification={onMaterialVerification}
                 onReopenCrop={askReopenCrop}
                 reopenDisabled={busy || submissionDisabled}
-                onReparse={reuseEvidence(context.candidate.split_evidence) && context.candidate.status !== 'approved' ? () => {
+                onReparse={context.candidate.split_evidence?.source_type !== 'pdf_manual' && reuseEvidence(context.candidate.split_evidence) && context.candidate.status !== 'approved' ? () => {
                   if (!reparseKey) return
                   cancelApproval('已开始重新解析，本次自动批准已取消。')
                   if (reparseOperation.current?.key !== reparseKey) reparseOperation.current = { key: reparseKey, id: crypto.randomUUID() }

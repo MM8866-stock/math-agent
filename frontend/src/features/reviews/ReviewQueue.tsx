@@ -175,8 +175,8 @@ export function ReviewQueue({
                       />
                       <button type="button" disabled={loading || busy} onClick={() => onSelect(item.id)} className="min-w-0 flex-1 text-left disabled:opacity-60">
                         <span className="text-xs font-medium text-slate-500">{view.paperTitle}{view.questionNumberText ? ` · ${view.questionNumberText}` : ''}</span>
-                        <span className="mt-1 block"><RecognitionStatus review={item.recognition_review} /></span>
-                        <QuestionContent text={view.stem || '暂无题干'} className="mt-1 line-clamp-3 text-sm font-medium leading-6 text-slate-900" />
+                        <span className="mt-1 block">{item.manual_content_required ? <span className="text-xs font-medium text-amber-800">待人工补录 · 题型与内容未确认</span> : <RecognitionStatus review={item.recognition_review} />}</span>
+                        <QuestionContent text={view.stem || (item.manual_content_required ? '待补录：请打开原图对照录入题干' : '暂无题干')} className="mt-1 line-clamp-3 text-sm font-medium leading-6 text-slate-900" />
                       </button>
                     </div>
                   )

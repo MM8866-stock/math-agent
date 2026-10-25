@@ -67,7 +67,9 @@ export function CandidateEditor({
   onNext,
   approveBlockedReason = null,
 }: CandidateEditorProps) {
-  const [editing, setEditing] = useState(false)
+  const manualSource = context.candidate.split_evidence?.source_type === 'pdf_manual'
+  const manualRequired = context.candidate.manual_content_required === true || context.candidate.split_evidence?.manual_content_required === true
+  const [editing, setEditing] = useState(manualRequired)
   const [expanded, setExpanded] = useState(false)
   const [rejecting, setRejecting] = useState(false)
   const [reason, setReason] = useState('')
@@ -76,7 +78,7 @@ export function CandidateEditor({
   const reuse = reuseEvidence(context.candidate.split_evidence)
   const recognitionFailed = reuse?.status === 'reparse_failed' || reuse?.status === 'needs_recrop'
   const duplicateLabel = pendingDuplicateLabel(context.candidate.status, context.candidate.duplicate_evidence)
-  const reviewLabel = context.candidate.recognition_review ? '必须人工审核'
+  const reviewLabel = manualRequired ? '待人工补录' : manualSource ? '必须人工审核' : context.candidate.recognition_review ? '必须人工审核'
     : context.candidate.hard_gate_failed ? '必须审核'
       : duplicateLabel ?? '建议复核'
   const explainDuplicateReview = duplicateLabel !== null
@@ -140,6 +142,11 @@ export function CandidateEditor({
         </div>
         <span className="rounded-full bg-red-50 px-2 py-1 text-xs text-red-700">{reviewLabel}</span>
       </div>
+      {manualSource ? <div role="status" className="mt-3 space-y-1 rounded-lg bg-amber-50 p-3 text-sm text-amber-950">
+        <p className="font-medium">{manualRequired ? '裁片已确认，文字与题型待人工补录' : '人工来源草稿，内容仍须逐题人工审核'}</p>
+        <p>请对照右侧真实来源录入；题型未知、空正文或缺图不能当作已识别内容。不自动调用视觉解析、不自动批准，保存内容不等于审核通过。</p>
+        <p className="text-xs">保存题干、题型、选项等变更会沿用已有候选保存流程，可能触发向量刷新模型调用；修改会撤销旧批准，仍须来源核验与整卷定稿。</p>
+      </div> : null}
       {explainDuplicateReview ? <p className="mt-2 text-xs text-slate-600">图文审核已通过；发现题库相似题，请确认是否重复。</p> : null}
 
       {context.candidate.recognition_review ? <RecognitionReview key={`${context.candidate.id}:${context.candidate.version}`} candidateId={context.candidate.id} version={context.candidate.version} review={context.candidate.recognition_review} /> : null}
@@ -264,7 +271,7 @@ export function CandidateEditor({
       <div className="mt-6 grid gap-2 sm:grid-cols-2">
         {approveBlockedReason ? <p role="status" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-950 sm:col-span-2">{approveBlockedReason}</p> : null}
         <button type="button" disabled={disabled || !draft.stem.trim()} onClick={onSave} className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium disabled:opacity-50">{busy ? '处理中' : '保存修改'}</button>
-        <button type="button" disabled={disabled || !draft.stem.trim() || Boolean(approveBlockedReason) || optionProblem !== null} onClick={onApprove} className="rounded-lg bg-slate-950 px-3 py-2 text-sm font-medium text-white disabled:opacity-50">通过并保存</button>
+        <button type="button" disabled={disabled || !draft.stem.trim() || (manualSource && draft.questionType === 'unknown') || Boolean(approveBlockedReason) || optionProblem !== null} onClick={onApprove} className="rounded-lg bg-slate-950 px-3 py-2 text-sm font-medium text-white disabled:opacity-50">通过并保存</button>
         <button type="button" disabled={disabled} onClick={onDuplicate} className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium disabled:opacity-50">关联相似题</button>
         <button type="button" disabled={disabled} onClick={() => setRejecting(true)} className="rounded-lg border border-red-200 px-3 py-2 text-sm font-medium text-red-700 disabled:opacity-50">拒绝候选</button>
         <button type="button" disabled={busy} onClick={onNext} className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium sm:col-span-2">下一题</button>
