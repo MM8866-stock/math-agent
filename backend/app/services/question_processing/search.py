@@ -25,14 +25,14 @@ def latest_status(question_id):
 async def semantic_query(db, text):
     config = await db.run_sync(lambda sync: freeze_binding_sync(sync, QUESTION_RETRIEVAL_EMBEDDING_PURPOSE))
     if not config:
-        raise BusinessError(ErrorCode.VALIDATION_ERROR, "语义检索尚未配置独立检索向量模型，请到模型服务中心配置")
+        raise BusinessError(ErrorCode.QUESTION_RETRIEVAL_MODEL_UNAVAILABLE, "语义检索尚未配置独立检索向量模型，请到模型服务中心配置")
     count = await db.scalar(select(func.count()).select_from(QuestionProcessingResult).where(
         QuestionProcessingResult.valid.is_(True), QuestionProcessingResult.embedding.is_not(None),
         QuestionProcessingResult.embedding_space == config["embedding_space"]))
     if not count:
-        raise BusinessError(ErrorCode.VALIDATION_ERROR, "当前检索模型空间没有可用索引；请显式分析题目，不会回退为关键词检索")
+        raise BusinessError(ErrorCode.QUESTION_RETRIEVAL_INDEX_UNAVAILABLE, "当前检索模型空间没有可用索引；请显式分析题目，不会回退为关键词检索")
     try:
         return await embed_text(db, text, config), config["embedding_space"]
     except Exception as exc:
         message = exc.message if isinstance(exc, MetadataRunFailure) else "语义查询模型暂不可用，未回退为关键词检索"
-        raise BusinessError(ErrorCode.VALIDATION_ERROR, message) from exc
+        raise BusinessError(ErrorCode.QUESTION_RETRIEVAL_QUERY_FAILED, message) from exc
