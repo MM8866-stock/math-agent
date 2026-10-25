@@ -335,6 +335,27 @@ def _require_mineru_source(db, job, candidate) -> None:
             validate_candidate_figure_sources_sync(db, candidate, candidate.figures)
         except BusinessError as exc:
             raise PublishingError("option figure does not match current question source") from exc
+    if evidence.get("source_type") == "pdf_manual":
+        from app.services.questions.source_review import load_current_bundle
+        try:
+            if evidence.get("content_hash") != content_hash_of(candidate):
+                raise ValueError("content changed")
+            bundle = load_current_bundle(db, job, candidate, expected_hash=evidence.get("bundle_hash"))
+            if (evidence.get("materials") or {}).get("crop_pdf_sha256") != bundle["crop_pdf_sha256"]:
+                raise ValueError("source changed")
+            if candidate.status is not CandidateStatus.rejected and approval_blockers(candidate):
+                raise ValueError("incomplete candidate")
+            figures = validate_question_figures_sync(db, candidate.figures, import_job_id=job.id)
+            owned = {item["artifact_id"] for item in figures or []}
+            for ref in evidence.get("figure_refs") or []:
+                if str(ref.get("artifact_id")) not in owned:
+                    raise ValueError("figure missing")
+                _assert_source_asset(db, candidate, ref, evidence.get("bundle_hash"))
+            if option_figure_gate_applies(candidate):
+                require_option_figure_binding(candidate.options_json, figures)
+        except (BusinessError, KeyError, TypeError, ValueError, AttributeError) as exc:
+            raise PublishingError("human approval does not match manual PDF source") from exc
+        return
     # 整卷复用任务（whole-mineru-reuse-v1）只冻结复用策略，不写识别材料命名空间；
     # 它们没有识别材料可比对，必须按已确认裁剪来源校验，不能因为「需要人工审核」
     # 就落进识别材料分支并被误判为源不匹配。

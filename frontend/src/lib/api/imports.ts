@@ -11,6 +11,8 @@ import type {
   FileImportDto,
   ImportJobDto,
   ImportListParams,
+  ImportWorkflowDto,
+  RecoverImportRegionsRequest,
   LocalPdfMetadata,
   PaginatedResponse,
   ReprocessImportRequest,
@@ -351,8 +353,26 @@ export interface RegionManifestV2Dto {
   block_overrides: RegionBlockOverrideDto[]
 }
 
+/** 独立人工恢复元数据；不作为可写 manifest 字段提交。 */
+export interface CropRecoveryDto {
+  schema_version: 'crop-review-draft-v1'
+  policy: 'pdf-draft-v1'
+  source_mode: 'mineru_verified' | 'pdf_only'
+  reason_code: string
+  operation_id: string
+  source_sha256: string
+  requires_manual_confirmation: true
+  manual_content_required: true
+  issues: Array<{ code: string; severity: 'warning' | 'error'; block_id?: string; question_keys?: string[]; path?: string }>
+  unassigned_block_ids: string[]
+  conflicting_block_ids: string[]
+}
+
 /** 区域详情 v2：在清单之外附上页面、块、诊断与确认状态。 */
 export interface RegionDetailV2Dto extends RegionDetailDto, RegionManifestV2Dto {
+  workflow?: ImportWorkflowDto
+  recovery?: CropRecoveryDto
+  capabilities?: { create_question: boolean; draw_regions: boolean; assign_blocks: boolean; confirm: boolean; manual_content: boolean }
   schema_version: 'question-regions-v2'
   pipeline_version: 'mineru-region-v1'
   questions: RegionQuestionV2Dto[]
@@ -410,7 +430,13 @@ export async function getImportRegions(jobId: string, signal?: AbortSignal) {
   return data
 }
 
-/** 确认区域清单：提交接受的警告与证据，触发后续处理。 */
+/** 免费人工接管：只消费已有来源，operation_id 与来源快照保证幂等。 */
+export async function recoverImportRegions(jobId: string, request: RecoverImportRegionsRequest) {
+  const { data } = await api.post<RegionDetailV2Dto>(`/imports/${jobId}/regions/recover`, request)
+  return data
+}
+
+/** 确认区域清单：普通任务继续后续处理，恢复任务仅生成待补录草稿。 */
 export async function confirmImportRegions(
   jobId: string,
   expectedRevision: number,
@@ -418,7 +444,7 @@ export async function confirmImportRegions(
   evidence?: RegionConfirmationEvidence,
   options: RegionConfirmationOptions = {},
 ) {
-  const { data } = await api.post<{ confirmed: boolean; dispatched: boolean; revision: number }>(
+  const { data } = await api.post<{ confirmed: boolean; dispatched: boolean; revision: number; evidence_hash?: string; workflow?: ImportWorkflowDto; candidate_count?: number }>(
     `/imports/${jobId}/regions/confirm`,
     {
       expected_revision: expectedRevision,

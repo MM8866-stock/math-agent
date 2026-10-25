@@ -197,6 +197,10 @@ def stage_after_mineru(stage_inputs: Mapping[str, object] | None) -> ImportJobSt
 def recognition_fields(stage_inputs: Mapping[str, object] | None) -> dict[str, object]:
     fields = _recognition_fields(stage_inputs)
     payload = stage_inputs or {}
+    if "crop_recovery_policy" in payload:
+        if payload["crop_recovery_policy"] != "pdf-draft-v1":
+            raise BusinessError(ErrorCode.VALIDATION_ERROR, "裁剪恢复策略版本不受支持")
+        fields["crop_recovery_policy"] = payload["crop_recovery_policy"]
     assembled = block_fields_enabled(payload)
     if "recognition_review" in payload and not assembled:
         frozen = payload["recognition_review"]
@@ -227,7 +231,10 @@ async def freeze_region_selection(db: AsyncSession, mode: str | None, *, version
         review_mode=review_mode, source_edition=source_edition, reuse_strategy=reuse_strategy,
     )
     from app.services.imports.execution_config import freeze_execution_config
-    return await freeze_execution_config(db, fields)
+    fields = await freeze_execution_config(db, fields)
+    if fields.get("pipeline_version") == PIPELINE_MINERU_REGION:
+        fields["crop_recovery_policy"] = "pdf-draft-v1"
+    return fields
 
 
 async def freeze_zjw_whole_selection(

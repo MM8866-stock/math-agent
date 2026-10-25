@@ -321,6 +321,7 @@ async def test_import_job_detail_visibility(
     }[current_result]
     db = SimpleNamespace(
         execute=AsyncMock(return_value=SimpleNamespace(one_or_none=lambda: (job, paper))),
+        scalars=AsyncMock(return_value=SimpleNamespace(all=lambda: [batch])),
         run_sync=AsyncMock(side_effect=lambda callback: callback(_batch_session(batch))),
     )
     monkeypatch.setitem(app.dependency_overrides, get_current_identity, lambda: identity)

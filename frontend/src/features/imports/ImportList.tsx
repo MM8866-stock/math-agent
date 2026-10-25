@@ -272,7 +272,7 @@ function ImportRow({
                       {detail.source_edition === 'student' ? ' · 学生版无答案' : detail.source_edition === 'annotated' ? ' · 解析版有答案' : ''}
                       {!detail.recognition_evaluation && (isAiExceptionReview(detail) ? detail.recognition_strategy === RULE_ASSEMBLY_STRATEGY ? ' · 规则字段组装＋AI 图文审核' : ' · 主识别＋AI 异常审核' : detail.review_mode === 'automatic' ? ' · 规则自动审核' : detail.review_mode === 'manual' ? ' · 人工审核' : '')}
                     </p>
-                    {isAiExceptionReview(detail) && detail.recognition_strategy === RULE_ASSEMBLY_STRATEGY ? <p className="mt-2 text-sm text-slate-600">MinerU 整卷提取 → 定位裁剪 → 规则字段组装 → AI 仅图文核对；不解题、不判断数学正确性、不生成答案或解析，原图没有时可正常留空。</p> : null}
+                    {!detail.workflow && isAiExceptionReview(detail) && detail.recognition_strategy === RULE_ASSEMBLY_STRATEGY ? <p className="mt-2 text-sm text-slate-600">MinerU 整卷提取 → 定位裁剪 → 规则字段组装 → AI 仅图文核对；不解题、不判断数学正确性、不生成答案或解析，原图没有时可正常留空。</p> : null}
                     {detail.recognition_evaluation ? (
                       <p className="mt-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700">
                         仅用于识别对比，不生成候选题或正式试卷。进度表示已处理题数，不代表两路全部成功。
@@ -283,14 +283,14 @@ function ImportRow({
                     ) : null}
                     {detail.status === 'awaiting_region_review' || (detail.pipeline_version === 'mineru-region-v1' && (detail.status === 'succeeded' || ['awaiting_region_review', 'extracting_questions', 'embedding', 'deduplicating', 'routing'].includes(detail.stage ?? ''))) ? (
                       <Link href={`/imports/crop-review?job=${detail.id}`} className="mt-2 inline-flex text-sm font-medium text-blue-700 underline">
-                        {detail.status === 'awaiting_region_review' ? '打开裁剪校对' : '查看裁剪清单 / 重开'}
+                        {detail.workflow?.phase === 'manual_content_required' || detail.workflow?.phase === 'question_review' ? '查看已确认裁片 / 重开' : detail.status === 'awaiting_region_review' ? '打开裁剪校对' : '查看裁剪清单 / 重开'}
                       </Link>
                     ) : null}
                     {questionReviewPending(detail) ? (
                       <p className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
-                        {questionReviewLabel(detail)}：{isAiExceptionReview(detail) ? '正常题目已自动通过，仅疑问待人工处理；试卷仍须审核定稿后进入试卷库。' : '自动处理已结束，试卷要等题目审核定稿后才进入试卷库。'}
+                        {questionReviewLabel(detail)}：{detail.workflow?.phase === 'manual_content_required' ? '确认裁片不代表文字已识别；请对照原图补录正文与题型，再逐题人工审核。不会自动调用模型或批准。' : detail.workflow?.phase === 'question_review' ? '人工补录不等于审核通过；仍须逐题审核及整卷定稿。' : isAiExceptionReview(detail) ? '正常题目已自动通过，仅疑问待人工处理；试卷仍须审核定稿后进入试卷库。' : '自动处理已结束，试卷要等题目审核定稿后才进入试卷库。'}
                         <Link href={`/reviews?paper=${detail.paper_id}`} className="ml-1 font-medium underline">
-                          去审核
+                          {detail.workflow?.phase === 'manual_content_required' ? '打开待补录题目' : '去审核'}
                         </Link>
                       </p>
                     ) : null}

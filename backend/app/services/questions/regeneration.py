@@ -126,6 +126,8 @@ async def queue_regeneration(
 ):
     from app.services.imports.recognition import reuse_enabled
     evidence = dict(candidate.split_evidence or {})
+    if evidence.get("source_type") == "pdf_manual":
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "人工恢复材料请补录或重开裁剪，不能调用模型重生成")
     if reparse_operation is not None and str(reparse_operation) in (evidence.get("reparse_operations") or []):
         return False
     job = await db.get(ImportJob, candidate.import_job_id)

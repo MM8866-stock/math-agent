@@ -62,8 +62,32 @@ export type ReviewMode = 'manual' | 'automatic'
 /** 来源版本：student 为学生版，annotated 为带答案或批注的教师版。 */
 export type SourceEdition = 'student' | 'annotated'
 
+/** 人工业务阶段独立于调度暂停状态；旧响应允许缺省。 */
+export interface ImportWorkflowDto {
+  phase: 'crop_review' | 'manual_content_required' | 'question_review' | 'finalized'
+  manual_content_required: boolean
+}
+
+/** 服务端给出的免费人工接管资格及并发来源快照。 */
+export interface CropRecoveryAvailabilityDto {
+  available: boolean
+  reason_code: string | null
+  expected_source_sha256: string | null
+  expected_revision: number | null
+  expected_evidence_hash: string | null
+}
+
+export interface RecoverImportRegionsRequest {
+  operation_id: string
+  expected_source_sha256: string
+  expected_revision: number | null
+  expected_evidence_hash: string | null
+}
+
 /** 单个导入任务的详情，用于导入列表与任务详情视图。 */
 export interface ImportJobDto {
+  workflow?: ImportWorkflowDto
+  crop_recovery?: CropRecoveryAvailabilityDto
   id: UUID
   batch_id: UUID
   paper_id: UUID
@@ -828,6 +852,7 @@ export interface RecognitionReviewDetailDto {
 }
 
 export interface ReviewItemDto {
+  manual_content_required?: boolean
   recognition_review?: RecognitionReviewSummaryDto | null
   content_provenance?: ContentProvenanceDto | null
   ai_review?: AiReviewDto | null
@@ -864,6 +889,7 @@ export interface ReviewBatchDto {
 
 /** 候选项详情，用于审核工作台的编辑与判定。 */
 export interface CandidateDto {
+  manual_content_required?: boolean
   recognition_review?: RecognitionReviewSummaryDto | null
   content_provenance?: ContentProvenanceDto | null
   ai_review?: AiReviewDto | null
@@ -1009,7 +1035,7 @@ export interface SourceFigureAssetDto {
 
 /** 候选项的原文对照数据，用于审核工作台的来源材料视图。 */
 export interface SourceComparisonDto {
-  source_type?: 'zjw_question'
+  source_type?: 'zjw_question' | 'pdf_manual'
   candidate_id: UUID
   version: number
   question_key: string | null

@@ -13,7 +13,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 
 import pymupdf
-from sqlalchemy import and_, event, false, func, inspect, or_, select, true
+from sqlalchemy import and_, case, event, false, func, inspect, or_, select, true
 from sqlalchemy.orm import Session
 
 from app.models import (
@@ -328,6 +328,8 @@ def assert_review_tokens(candidate: object, bundle_hash: str | None, content_has
 
 def manual_content_missing(candidate) -> bool:
     evidence = candidate.split_evidence or {}
+    if evidence.get("source_type") == "pdf_manual":
+        return not str(candidate.stem_text or "").strip()
     return ("recognition_review" in evidence and not (candidate.stem_text or "").strip()) or (
         "reuse" in evidence and "missing_stem" in (evidence.get("problems") or [])
     )
@@ -351,6 +353,8 @@ def approval_blockers(candidate: object) -> list[str]:
     except BusinessError:
         blockers.append("option_identity_invalid")
     stem = getattr(candidate, "stem_text", None) or ""
+    if evidence.get("source_type") == "pdf_manual" and getattr(candidate, "question_type", None) == "unknown":
+        blockers.append("unknown_question_type")
     if (evidence.get("regeneration") or {}).get("status") in {"queued", "running"}:
         blockers.append("reparse_in_progress")
     if "source_crop_incomplete" in problems:
@@ -453,6 +457,9 @@ def revoke_content_approval(
         else:
             problems = [item for item in problems if item != "option_figure_missing"]
     evidence["problems"] = problems
+    if evidence.get("source_type") == "pdf_manual":
+        evidence["manual_content_required"] = not bool(str(candidate.stem_text or "").strip())
+        evidence["requires_human_review"] = True
     candidate.split_evidence = evidence
     candidate.hard_gate_failed = bool(approval_blockers(candidate))
     if candidate.status in {CandidateStatus.approved, CandidateStatus.duplicate}:
@@ -506,6 +513,12 @@ def plan_candidate_release(existing: list, results: list[dict]) -> list[dict]:
     return actions
 
 
+def review_job_order():
+    """A currently authorized takeover precedes older published/pending results."""
+    from app.services.imports.crop_recovery_authority import manual_review_clause
+    return (case((manual_review_clause(), 1), else_=0).desc(), ImportJob.created_at.desc(), ImportJob.id.desc())
+
+
 def reviewable_job_clause():
     """当前正式结果，或最新一份尚未替换正式关联的新版待审结果。"""
 
@@ -527,11 +540,15 @@ def reviewable_job_clause():
             )),
         ),
     )
+    from app.services.imports.crop_recovery_authority import manual_review_clause
+    manual = manual_review_clause()
     latest = (
         select(ImportJob.id)
-        .where(pending)
+        .join(Paper, Paper.id == ImportJob.paper_id)
+        .where(or_(pending, manual))
         .distinct(ImportJob.paper_id)
-        .order_by(ImportJob.paper_id, ImportJob.created_at.desc(), ImportJob.id.desc())
+        .order_by(ImportJob.paper_id, *review_job_order())
+        .correlate(None)
     )
     return or_(ImportJob.id == Paper.current_result_job_id, ImportJob.id.in_(latest))
 
@@ -551,6 +568,13 @@ def load_current_bundle(db: Session, job: ImportJob, candidate, *, expected_hash
     """读取候选当前材料包并校验摘要，不一致时抛版本冲突。"""
     evidence = candidate.split_evidence or {}
     question_key = evidence.get("question_key")
+    if evidence.get("source_type") == "pdf_manual":
+        from app.services.imports.manual_source_bundle import load
+        bundle = load(db, job, question_key, expected_hash=expected_hash, context=context)
+        if (evidence.get("region_revision") != bundle["region_revision"]
+                or (evidence.get("materials") or {}).get("image_sha256") != [part["image_sha256"] for part in bundle["parts"]]):
+            raise BusinessError(ErrorCode.VERSION_CONFLICT, "人工来源候选与当前材料不一致")
+        return bundle
     if "recognition_review" in (job.stage_inputs or {}):
         from app.services.imports.recognition_execution import current_material
         try:
@@ -727,9 +751,22 @@ def finalize_reviewed_import(
     if paper is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Paper not found")
     review = dict(((job.stage_outputs or {}).get("question_review") or {}))
-    ai_review = ai_review_enabled(job.stage_inputs)
+    from app.services.imports.crop_recovery import is_recovery
+    manual_recovery = is_recovery(job)
+    ai_review = ai_review_enabled(job.stage_inputs) and not manual_recovery
+    if manual_recovery:
+        from app.services.imports.crop_recovery import recovery_state
+        regions, _recovery = recovery_state(job)
+        if (regions.get("confirmed_revision") != regions.get("revision")
+                or (regions.get("manual_bundles") or {}).get("active") is not True):
+            raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, "人工裁剪来源尚未确认")
     if ai_review and job.status not in {ImportJobStatus.running, ImportJobStatus.succeeded}:
         raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, "AI review import is no longer reviewable")
+    if manual_recovery and not review.get("current_result_replaced"):
+        # A historical takeover may replace an already-known newer result, but
+        # never one produced or retried after its server-captured authority.
+        from app.services.imports.crop_recovery_authority import assert_current
+        assert_current(db, job, confirmed=True)
     if ai_review and not review.get("current_result_replaced"):
         # 只拦截迟到的首次关系切换；已登记结果的重入不覆盖后来的正式结果。
         newer_job = db.scalar(
@@ -797,7 +834,7 @@ def finalize_reviewed_import(
                 _require_mineru_source(db, job, candidate)
             except PublishingError as exc:
                 raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, str(exc)) from exc
-        if recognition_requires_human(job.stage_inputs):
+        if manual_recovery or recognition_requires_human(job.stage_inputs):
             actor = str(approval.get("actor_user_id") or "")
             # result_version 只在候选确实经过识别复核命名空间时由 remember_human_decision 记录；
             # 整卷复用等没有该标记的候选改由状态、材料摘要与内容摘要校验，不要求不存在的字段。
@@ -881,6 +918,10 @@ def finalize_reviewed_import(
         )
         db.flush()
         return {"status": "rejected", "partial": True, "published_count": 0, "rejected_count": rejected}
+    if manual_recovery and not review.get("current_result_replaced"):
+        # Recheck immediately before the irreversible result-link switch. The
+        # caller still holds job -> paper locks throughout human finalization.
+        assert_current(db, job, confirmed=True)
     existing = list(db.scalars(select(PaperQuestion).where(PaperQuestion.paper_id == paper.id).with_for_update()).all())
     for relation in existing:
         db.delete(relation)
@@ -1102,10 +1143,12 @@ def build_source_comparison(candidate, job_id: uuid.UUID, bundle: dict) -> dict:
             }
         )
     zjw = bundle.get("source_type") == "zjw_question"
+    manual = bundle.get("source_type") == "pdf_manual"
     return {
         "candidate_id": candidate.id,
         "version": candidate.version,
-        "source_type": "zjw_question" if zjw else "pdf_region",
+        "source_type": "pdf_manual" if manual else "zjw_question" if zjw else "pdf_region",
+        "manual_content_required": manual_content_missing(candidate) if manual else False,
         "question_key": evidence.get("question_key"),
         "bundle_hash": evidence.get("bundle_hash"),
         "content_hash": evidence.get("content_hash"),
@@ -1127,7 +1170,7 @@ def read_source_material(db: Session, job: ImportJob, candidate, *, kind: str, p
     # 只有显式材料 GET context 才复用请求证据；旧内部/写调用保持无缓存强校验。
     evidence = candidate.split_evidence or {}
     bundle = load_current_bundle(db, job, candidate, expected_hash=evidence.get("bundle_hash"), context=context)
-    if "recognition_review" in (job.stage_inputs or {}):
+    if bundle.get("source_type") != "pdf_manual" and "recognition_review" in (job.stage_inputs or {}):
         from app.services.imports.question_source_bundle_io import prefetch_artifacts
         refs = [part.get('asset', {}).get('artifact_id') for part in bundle['parts']]
         refs.extend(figure.get('artifact_id') for figure in bundle.get('figure_assets', []))
@@ -1441,6 +1484,12 @@ def _sync_question_review_state(job, review: dict) -> None:
     state["finished_at"] = datetime.now(timezone.utc).isoformat()
     states["question_review"] = state
     job.stage_states = states
+    from app.services.imports.crop_recovery import is_recovery
+    if is_recovery(job):
+        job.stage_outputs = {**(job.stage_outputs or {}), "workflow": {"phase": "finalized", "manual_content_required": False}}
+        job.status = ImportJobStatus.succeeded
+        job.finished_at = datetime.now(timezone.utc)
+        job.progress = 1
 
 
 def _store_question_review(job: ImportJob, review: dict) -> None:
@@ -1463,6 +1512,9 @@ def _bundle_api():
 
 
 def _read_materials(db: Session, job: ImportJob, bundle: dict, *, context=None):
+    if bundle.get("source_type") == "pdf_manual":
+        from app.services.imports.manual_source_bundle import read_materials
+        return read_materials(db, job, bundle, context=context)
     if "recognition_review" in (job.stage_inputs or {}):
         from app.services.imports.recognition_execution import read_asset
         from app.services.imports.recognition_eval import _question_pdf

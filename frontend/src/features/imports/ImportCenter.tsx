@@ -13,7 +13,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { Pagination } from '@/components/Pagination'
 import { TableSkeleton } from '@/components/Skeleton'
-import type { ImportCompletion, ImportJobDto, ImportListParams, ImportSource, ZjwBatchDto } from '@/lib/api'
+import type { ImportCompletion, ImportJobDto, ImportListParams, ImportSource, RecoverImportRegionsRequest, ZjwBatchDto } from '@/lib/api'
 import {
   cancelZjwDiscovery,
   startZjwBatch,
@@ -28,6 +28,7 @@ import {
   listImports,
   retryImport,
   retryImportAiReview,
+  recoverImportRegions,
 } from '@/lib/api'
 import { useCurrentUser } from '@/lib/auth/useCurrentUser'
 import { useLatestRequest } from '@/lib/hooks/useLatestRequest'
@@ -58,6 +59,7 @@ interface SingleConfirmation {
   description: string
   confirmLabel: string
   danger?: boolean
+  recovery?: RecoverImportRegionsRequest
 }
 
 interface BatchItem {
@@ -522,6 +524,21 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
     setError(null)
     setSuccess(null)
     try {
+      if (action === 'recover-crop') {
+        if (!singleConfirmation.recovery) {
+          setError('缺少当前来源快照，请刷新任务详情后重新选择人工接管。')
+          return
+        }
+        const recovered = await recoverImportRegions(jobId, singleConfirmation.recovery)
+        if (recovered.job_id !== jobId || recovered.recovery?.schema_version !== 'crop-review-draft-v1') {
+          setError('接管结果与当前任务不匹配，请刷新详情核对；无需重试失败阶段。')
+          setConfirmation(null)
+          return
+        }
+        setConfirmation(null)
+        router.push(`/imports/crop-review?job=${encodeURIComponent(jobId)}`)
+        return
+      }
       let updated: ImportJobDto | null = null
       if (action === 'cancel') updated = await cancelImport(jobId)
       if (action === 'retry') updated = await retryImport(jobId)
@@ -894,7 +911,10 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
                 }}
                 onToggleSelected={toggleSelected}
                 onToggleAll={toggleAll}
-                onAction={(action, jobId) => setConfirmation(confirmAction(action, jobId))}
+                onAction={(action, jobId) => {
+                  const job = detail?.id === jobId ? detail : standaloneDetail?.id === jobId ? standaloneDetail : jobs.find((item) => item.id === jobId)
+                  setConfirmation(confirmAction(action, jobId, job))
+                }}
               />
               <Pagination
                 page={pagination.page}
@@ -978,7 +998,7 @@ function BatchResultNotice({ result }: { result: BatchResult }) {
   )
 }
 
-function confirmAction(action: ImportAction, jobId: string): SingleConfirmation {
+function confirmAction(action: ImportAction, jobId: string, job?: ImportJobDto): SingleConfirmation {
   const configurations: Record<ImportAction, Omit<SingleConfirmation, 'kind' | 'jobId'>> = {
     cancel: {
       action,
@@ -992,6 +1012,12 @@ function confirmAction(action: ImportAction, jobId: string): SingleConfirmation 
       title: '重试失败阶段？',
       description: '系统将从失败阶段继续处理，并保留已有有效产物。若失败发生在 PDF 逐题主识别，将清零失败题本轮已用调用次数，沿用原任务模型、超时和每题调用上限；保留已确认裁剪、成功题结果和历史调用记录，不重置 AI 审核预算。重试可能产生模型调用费用。',
       confirmLabel: '确认重试',
+    },
+    'recover-crop': {
+      action,
+      title: '人工接管裁剪？',
+      description: '只核验和使用已有 PDF 与来源产物，不重试失败阶段、不调用模型、不产生模型费用。原失败原因与调用记录保留；进入未确认草稿后需人工画框、处置来源并逐页核对。确认裁片后仅生成待补录题目，不自动识别或批准。',
+      confirmLabel: '人工接管裁剪（不调用模型）',
     },
     'retry-ai-review': {
       action,
@@ -1026,7 +1052,11 @@ function confirmAction(action: ImportAction, jobId: string): SingleConfirmation 
       danger: true,
     },
   }
-  return { kind: 'single', ...configurations[action], jobId }
+  const source = job?.crop_recovery
+  const recovery: RecoverImportRegionsRequest | undefined = action === 'recover-crop' && source?.available && source.expected_source_sha256
+    ? { operation_id: crypto.randomUUID(), expected_source_sha256: source.expected_source_sha256, expected_revision: source.expected_revision, expected_evidence_hash: source.expected_evidence_hash }
+    : undefined
+  return { kind: 'single', ...configurations[action], jobId, recovery }
 }
 
 function confirmBatchAction(action: BatchAction, items: BatchItem[]): BatchConfirmation {

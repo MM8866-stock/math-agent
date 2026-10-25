@@ -81,6 +81,9 @@ def is_mineru_region(job) -> bool:
 
 def region_detail(db, job, identity) -> dict:
     """返回新版裁剪审核详情：题目、材料摘要、诊断与低置信提示。"""
+    from app.services.imports import crop_recovery
+    if crop_recovery.is_recovery(job):
+        return crop_recovery.detail(db, job, identity)
     regions = _regions(job)
     manifest = _stored_manifest(db, job, regions)
     pages = _pages(regions, manifest)
@@ -199,6 +202,9 @@ def bootstrap_drafts(db, job, pdf_bytes: bytes) -> None:
 def save_regions(db, job, expected_revision: int, payload: dict, identity) -> dict:
     """保存 v2 裁剪清单并重建裁剪与诊断，要求显式使用 question-regions-v2。"""
     _refresh(db, job)
+    from app.services.imports import crop_recovery
+    if crop_recovery.is_recovery(job):
+        return crop_recovery.save(db, job, expected_revision, payload, identity)
     regions = _require_revision(job, expected_revision)
     if job.status is not ImportJobStatus.awaiting_region_review:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "当前任务不能修改裁剪")
@@ -264,6 +270,12 @@ def confirm_regions(
     commit: bool = True,
 ) -> dict:
     """确认裁剪：校验证据摘要、原页覆盖与警告处置后推进逐题识别。"""
+    _refresh(db, job)
+    from app.services.imports import crop_recovery
+    if crop_recovery.is_recovery(job):
+        return crop_recovery.confirm(db, job, expected_revision, accepted, identity, evidence_hash=evidence_hash,
+            page_reviewed=page_reviewed, accepted_warning_reasons=accepted_warning_reasons, bundle_hashes=bundle_hashes,
+            confirmation_mode=confirmation_mode, commit=commit)
     if confirmation_mode not in {"individual", "bulk", "system"}:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "裁剪确认方式无效")
     if confirmation_mode == "system" and (identity is not None or not automatic_review_enabled(job)):
@@ -395,6 +407,9 @@ def auto_confirm_regions(db, job) -> bool:
 def reopen_regions(db, job, expected_revision: int, identity) -> dict:
     """重开已确认的裁剪审核，废弃逐题识别结果并回到裁剪阶段。"""
     _refresh(db, job)
+    from app.services.imports import crop_recovery
+    if crop_recovery.is_recovery(job):
+        return crop_recovery.reopen(db, job, expected_revision, identity)
     _require_revision(job, expected_revision)
     if job.status is ImportJobStatus.cancelled:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "已取消的任务不能重开裁剪")
@@ -1061,6 +1076,9 @@ def _issue_key(issue: dict) -> str:
 
 
 def _layout_inputs(db, job, regions) -> tuple[list[dict], dict]:
+    from app.services.imports import crop_recovery
+    if crop_recovery.is_recovery(job):
+        return crop_recovery.layout_inputs(db, job, regions)
     if _needs_block_roles(job.stage_inputs):
         context = read_label_context(db, job, regions)
         return context["blocks"], context["original_labels"]
@@ -1246,10 +1264,16 @@ def _authorized_bundle(db, job, question_key: str, bundle_hash: str, revision: i
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "材料摘要与当前版本不一致")
     if revision is not None and bundle.get("region_revision") != revision:
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "材料修订已过期")
+    if bundle.get("source_type") == "pdf_manual":
+        from app.services.imports.manual_source_bundle import read_materials
+        read_materials(db, job, bundle, context=context)
     return bundle
 
 
 def _current_confirmed(db, job, question_key: str, *, context=None) -> dict:
+    from app.services.imports import crop_recovery, manual_source_bundle
+    if crop_recovery.is_recovery(job):
+        return manual_source_bundle.load(db, job, question_key, context=context)
     try:
         return load_confirmed_bundle(db, job, question_key, context=context)
     except BusinessError as exc:
@@ -1257,7 +1281,10 @@ def _current_confirmed(db, job, question_key: str, *, context=None) -> dict:
 
 
 def _confirmed_or_none(db, job, question_key: str, bundle_hash: str, *, context=None):
+    from app.services.imports import crop_recovery, manual_source_bundle
     try:
+        if crop_recovery.is_recovery(job):
+            return manual_source_bundle.load(db, job, question_key, expected_hash=bundle_hash, context=context)
         return load_confirmed_bundle(db, job, question_key, expected_hash=bundle_hash, context=context)
     except BusinessError:
         return None
