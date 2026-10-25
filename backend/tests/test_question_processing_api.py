@@ -366,24 +366,37 @@ async def test_keyword_search_ignores_invalidated_projection(client, db_session)
 
 
 async def test_semantic_search_requires_query(client, db_session):
+    """缺少查询词仍按参数校验失败（400 VALIDATION_ERROR），不混入检索不可用码。"""
+
     await prepare(db_session)
 
     response = await client.get(BASE, params={"search_mode": "semantic"})
 
     assert response.status_code == 400, response.text
+    assert error_code(response) == "VALIDATION_ERROR"
 
 
-async def test_semantic_search_without_binding_fails_explicitly(client, db_session):
-    """未配置独立检索向量用途时明确失败，绝不静默回退关键词。"""
+async def test_semantic_search_without_binding_fails_explicitly(client, db_session, monkeypatch):
+    """未配置独立检索向量用途时明确失败（503），且零模型出站、绝不静默回退关键词。"""
 
     await seed_catalog(db_session)
     await seed_binding(db_session, QUESTION_ENRICHMENT_PURPOSE)
     await db_session.commit()
+    calls: list[str] = []
+
+    async def must_not_embed(*args, **kwargs):
+        calls.append("embed")
+        raise AssertionError("未配置检索向量模型时不得调用模型")
+
+    monkeypatch.setattr("app.services.question_processing.search.embed_text", must_not_embed)
 
     response = await client.get(BASE, params={"search_mode": "semantic", "q": "求交集"})
 
-    assert response.status_code == 400, response.text
+    assert response.status_code == 503, response.text
+    assert error_code(response) == "QUESTION_RETRIEVAL_MODEL_UNAVAILABLE"
     assert "配置" in error_message(response)
+    assert "模型服务中心" in error_message(response)
+    assert calls == []
 
 
 async def test_semantic_search_ranks_by_derived_vector(client, db_session, monkeypatch):
@@ -448,11 +461,63 @@ async def test_semantic_search_excludes_other_embedding_space(client, db_session
     await switch_embedding_space(db_session)
     await db_session.commit()
 
+    embed_calls: list[str] = []
+
+    async def must_not_embed(*args, **kwargs):
+        embed_calls.append("embed")
+        raise AssertionError("当前空间无索引时不得调用模型")
+
+    monkeypatch.setattr("app.services.question_processing.search.embed_text", must_not_embed)
+
     response = await client.get(BASE, params={"search_mode": "semantic", "q": "求交集"})
 
-    assert response.status_code == 400, response.text
+    assert response.status_code == 503, response.text
+    assert error_code(response) == "QUESTION_RETRIEVAL_INDEX_UNAVAILABLE"
     assert "没有可用索引" in error_message(response)
     assert "关键词" in error_message(response)
+    assert embed_calls == []
+
+
+async def test_semantic_search_model_failure_returns_query_failed(client, db_session, monkeypatch):
+    """当前空间有索引但查询模型失败时返回 503 QUERY_FAILED，且不透传上游原始文本。"""
+
+    await prepare(db_session)
+    question = await make_question(db_session)
+    await db_session.commit()
+    from app.services.question_processing.pipeline import execute_run
+
+    run = await db_session.run_sync(
+        lambda sync: jobs.enqueue_sync(sync, question, idempotency_key=uuid.uuid4().hex)
+    )
+    await db_session.commit()
+    await execute_run(db_session, run_id=run.id, gateway=FakeGateway(chat=[VALID_CARD_FOR_API], embed=[vector()]))
+    await db_session.commit()
+
+    async def failing_embed(*args, **kwargs):
+        raise RuntimeError("upstream 401 invalid api key sk-live-secret-123")
+
+    monkeypatch.setattr("app.services.question_processing.search.embed_text", failing_embed)
+
+    response = await client.get(BASE, params={"search_mode": "semantic", "q": "求交集"})
+
+    assert response.status_code == 503, response.text
+    assert error_code(response) == "QUESTION_RETRIEVAL_QUERY_FAILED"
+    assert "关键词" in error_message(response)
+    assert "sk-live-secret-123" not in response.text
+
+
+def test_retrieval_error_codes_map_to_503():
+    """三个检索不可用码统一映射 503；全局 VALIDATION_ERROR 仍是 400。"""
+
+    from app.utils.errors import ErrorCode, http_status_for
+
+    for code in (
+        ErrorCode.QUESTION_RETRIEVAL_MODEL_UNAVAILABLE,
+        ErrorCode.QUESTION_RETRIEVAL_INDEX_UNAVAILABLE,
+        ErrorCode.QUESTION_RETRIEVAL_QUERY_FAILED,
+    ):
+        assert http_status_for(code) == 503
+    assert http_status_for(ErrorCode.VALIDATION_ERROR) == 400
 
 
 async def test_semantic_search_does_not_write_projection(client, db_session, monkeypatch):

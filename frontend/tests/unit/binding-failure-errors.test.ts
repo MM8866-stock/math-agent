@@ -57,6 +57,42 @@ describe('connection failure reasons', () => {
   })
 })
 
+describe('retrieval unavailable errors', () => {
+  it.each([
+    [
+      'QUESTION_RETRIEVAL_MODEL_UNAVAILABLE',
+      '尚未启用可用的独立检索向量模型，请到模型服务中心的“题目初加工”中配置；不会回退为关键词检索。',
+    ],
+    [
+      'QUESTION_RETRIEVAL_INDEX_UNAVAILABLE',
+      '当前独立检索空间没有可用索引，请显式分析题目后重试；不会回退为关键词检索。',
+    ],
+    [
+      'QUESTION_RETRIEVAL_QUERY_FAILED',
+      '独立语义查询暂不可用，请检查检索模型连接后重试；不会回退为关键词检索。',
+    ],
+  ])('maps %s to safe actionable Chinese without echoing upstream text', (code, text) => {
+    const view = toErrorView({
+      response: {
+        data: {
+          error: {
+            code,
+            message: 'upstream 502 sk-live-secret http://internal-llm.invalid:9999',
+            details: { secret: 'sk-live-secret' },
+          },
+        },
+      },
+    })
+
+    expect(view.message).toBe(text)
+    expect(view.message).not.toContain('sk-live-secret')
+    expect(view.message).not.toContain('internal-llm')
+    expect(view.message).not.toContain('upstream 502')
+    expect(view.validation).toBe(false)
+    expect(view.fields).toEqual({})
+  })
+})
+
 describe('failure version adoption', () => {
   it('reads only a positive integer version from provider test details', () => {
     expect(versionFromFailureDetails({ version: 7 })).toBe(7)

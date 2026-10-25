@@ -275,24 +275,59 @@ describe('QuestionLibrary 初加工筛选与语义检索', () => {
     expect(screen.getByRole('button', { name: /入库时间/ })).toBeDisabled()
   })
 
-  it('语义检索不可用时如实报错，不静默回退关键词', async () => {
+  it.each([
+    {
+      code: 'QUESTION_RETRIEVAL_INDEX_UNAVAILABLE',
+      upstream: '当前检索模型空间没有可用索引 upstream 401 sk-live-secret-index',
+      expected: /当前独立检索空间没有可用索引/,
+      actionable: /显式分析题目/,
+    },
+    {
+      code: 'QUESTION_RETRIEVAL_MODEL_UNAVAILABLE',
+      upstream: 'http://internal-llm.invalid:9999/v1/embeddings 401 invalid api key',
+      expected: /尚未启用可用的独立检索向量模型/,
+      actionable: /模型服务中心/,
+    },
+    {
+      code: 'QUESTION_RETRIEVAL_QUERY_FAILED',
+      upstream: 'upstream 502 gateway error sk-live-secret-query',
+      expected: /独立语义查询暂不可用/,
+      actionable: /检查检索模型连接/,
+    },
+  ])('语义检索不可用 $code 时展示固定可操作中文，不回显上游原文、不静默回退关键词', async ({ code, upstream, expected, actionable }) => {
     const user = userEvent.setup()
-    server.use(http.get(`${BASE}/questions`, () => HttpResponse.json(
-      { error: { code: 'VALIDATION_ERROR', message: '当前检索模型空间没有可用索引', request_id: 'r', trace_id: 'r' } },
-      { status: 400 },
-    )))
+    const queries: string[] = []
+    server.use(http.get(`${BASE}/questions`, ({ request }) => {
+      queries.push(new URL(request.url).search)
+      return HttpResponse.json(
+        { error: { code, message: upstream, request_id: 'r', trace_id: 'r' } },
+        { status: 503 },
+      )
+    }))
 
     render(<QuestionLibrary />)
     await screen.findByText(/关键词覆盖原题与有效特征卡/)
 
     await user.selectOptions(screen.getByLabelText('检索模式'), 'semantic')
     await user.type(screen.getByPlaceholderText(/描述要找的题意或解题方法/), '求交集')
+    const sentBeforeSearch = queries.length
     await user.click(screen.getByRole('button', { name: '搜索' }))
 
     const alert = await screen.findByRole('alert')
-    // 明确失败：出现错误提示，且不得伪装成"没有符合条件的题目"或关键词结果。
-    expect(alert).toHaveTextContent('提交的内容不符合要求')
+    // 专用码展示安全固定中文与可操作指引，不回显上游 message 原文。
+    expect(alert).toHaveTextContent(expected)
+    expect(alert).toHaveTextContent(actionable)
+    expect(alert).toHaveTextContent(/不会回退为关键词检索/)
+    expect(alert).not.toHaveTextContent('提交的内容不符合要求')
+    expect(alert.textContent).not.toContain('sk-live-secret')
+    expect(alert.textContent).not.toContain('internal-llm.invalid')
+    expect(alert.textContent).not.toContain('upstream 502')
+    // 明确失败：不得伪装成"没有符合条件的题目"，也不得静默改发关键词检索。
     expect(screen.queryByText('没有符合条件的题目')).not.toBeInTheDocument()
+    // 搜索后不得静默改发关键词检索（初始加载请求不计入）。
+    const searchQueries = queries.slice(sentBeforeSearch)
+    expect(searchQueries.length).toBeGreaterThan(0)
+    expect(searchQueries.every((query) => query.includes('search_mode=semantic'))).toBe(true)
   })
 
   it('列表行展示初加工状态标签', async () => {
