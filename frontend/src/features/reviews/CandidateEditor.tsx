@@ -15,7 +15,7 @@ import { ContentProvenance } from '@/components/ContentProvenance'
 import { isOptionLabel, optionBindingProblem, type OptionDraft } from '@/lib/question-options'
 import { toErrorView } from '@/lib/view-models/errors'
 
-import { probeImageDecodes } from './sourceReview'
+import { manualSourceCandidate, probeImageDecodes } from './sourceReview'
 import { reuseEvidence } from './MineruReuseStatus'
 import { RecognitionReview } from './RecognitionReview'
 import { AiReviewStatus } from './AiReviewStatus'
@@ -67,7 +67,8 @@ export function CandidateEditor({
   onNext,
   approveBlockedReason = null,
 }: CandidateEditorProps) {
-  const manualSource = context.candidate.split_evidence?.source_type === 'pdf_manual'
+  const manualSource = manualSourceCandidate(context.candidate)
+  const pdfManualSource = context.candidate.split_evidence?.source_type === 'pdf_manual'
   const manualRequired = context.candidate.manual_content_required === true || context.candidate.split_evidence?.manual_content_required === true
   const [editing, setEditing] = useState(manualRequired)
   const [expanded, setExpanded] = useState(false)
@@ -143,7 +144,7 @@ export function CandidateEditor({
         <span className="rounded-full bg-red-50 px-2 py-1 text-xs text-red-700">{reviewLabel}</span>
       </div>
       {manualSource ? <div role="status" className="mt-3 space-y-1 rounded-lg bg-amber-50 p-3 text-sm text-amber-950">
-        <p className="font-medium">{manualRequired ? '裁片已确认，文字与题型待人工补录' : '人工来源草稿，内容仍须逐题人工审核'}</p>
+        <p className="font-medium">{manualRequired ? pdfManualSource ? '裁片已确认，文字与题型待人工补录' : '本题识别未完成，原材料已保留，文字与题型待人工补录' : '人工来源草稿，内容仍须逐题人工审核'}</p>
         <p>请对照右侧真实来源录入；题型未知、空正文或缺图不能当作已识别内容。不自动调用视觉解析、不自动批准，保存内容不等于审核通过。</p>
         <p className="text-xs">保存题干、题型、选项等变更会沿用已有候选保存流程，可能触发向量刷新模型调用；修改会撤销旧批准，仍须来源核验与整卷定稿。</p>
       </div> : null}

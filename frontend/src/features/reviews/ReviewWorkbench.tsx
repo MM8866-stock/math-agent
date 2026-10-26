@@ -20,7 +20,7 @@ import { DuplicateDialog } from './DuplicateDialog'
 import { ReviewQueue } from './ReviewQueue'
 import { SourceViewer } from './SourceViewer'
 import { SourceBundleViewer, type SourceMaterialVerification, type SourceReadiness } from './SourceBundleViewer'
-import { evidenceProblems, reopenCropFailure, reviewTokens, sourceReviewMode } from './sourceReview'
+import { evidenceProblems, manualFigureRolesPending, manualSourceCandidate, reopenCropFailure, reviewTokens, sourceReviewMode } from './sourceReview'
 import { reuseEvidence, completedReparseCandidateId } from './MineruReuseStatus'
 import { reparseCandidate } from '@/lib/api/paper-reviews'
 import { batchMaterialProblem } from './reviewMaterialGate'
@@ -308,8 +308,10 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
     && sourceGate.generation === sourceMaterialCacheGeneration()
   const sourceBlockReason = sourceGate.identity === sourceIdentity ? sourceGate.reason : null
   const reviewDecision = context ? reviewTokens(context.candidate) : null
-  const approveBlockedReason = context?.candidate.split_evidence?.source_type === 'pdf_manual' && draft?.questionType === 'unknown'
+  const approveBlockedReason = context && manualSourceCandidate(context.candidate) && draft?.questionType === 'unknown'
     ? '人工恢复题的题型尚未确认，请补录并保存后再审核。'
+    : context && draft && manualFigureRolesPending(context.candidate, draft.figures)
+      ? '请先在配图归属中确认题干图或解析图，保存后再审核。'
     : !reviewDecision || reviewDecision.kind === 'legacy'
     ? null
     : reviewDecision.kind === 'incomplete'
@@ -444,8 +446,12 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
             }
             return
           }
-          if (action === 'approve' && loaded.candidate.split_evidence?.source_type === 'pdf_manual' && loaded.candidate.question_type === 'unknown') {
+          if (action === 'approve' && manualSourceCandidate(loaded.candidate) && loaded.candidate.question_type === 'unknown') {
             setBatchCheck({ status: 'blocked', reason: '人工恢复题的题型尚未确认，请先逐题补录并保存。不会自动批准。' })
+            return
+          }
+          if (action === 'approve' && manualFigureRolesPending(loaded.candidate, loaded.candidate.figures ?? [])) {
+            setBatchCheck({ status: 'blocked', reason: '有待补录题的配图归属尚未确认，请逐题保存后再审核。' })
             return
           }
           if (action === 'approve' && decision.kind === 'confirmed') {
@@ -644,8 +650,12 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
 
   const approve = async () => {
     if (!context || !draft || busy || approvalChecking) return
-    if (context.candidate.split_evidence?.source_type === 'pdf_manual' && draft.questionType === 'unknown') {
+    if (manualSourceCandidate(context.candidate) && draft.questionType === 'unknown') {
       setError('人工恢复题的题型尚未确认，请补录并保存后再审核。')
+      return
+    }
+    if (manualFigureRolesPending(context.candidate, draft.figures)) {
+      setError('请先在配图归属中确认题干图或解析图，保存后再审核。')
       return
     }
     const candidateId = context.candidate.id
@@ -1066,7 +1076,7 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
                 onMaterialVerification={onMaterialVerification}
                 onReopenCrop={askReopenCrop}
                 reopenDisabled={busy || submissionDisabled}
-                onReparse={context.candidate.split_evidence?.source_type !== 'pdf_manual' && reuseEvidence(context.candidate.split_evidence) && context.candidate.status !== 'approved' ? () => {
+                onReparse={!manualSourceCandidate(context.candidate) && reuseEvidence(context.candidate.split_evidence) && context.candidate.status !== 'approved' ? () => {
                   if (!reparseKey) return
                   cancelApproval('已开始重新解析，本次自动批准已取消。')
                   if (reparseOperation.current?.key !== reparseKey) reparseOperation.current = { key: reparseKey, id: crypto.randomUUID() }

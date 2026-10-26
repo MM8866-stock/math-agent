@@ -18,11 +18,10 @@ async def test_vision_passes_extended_budget_to_gateway(monkeypatch, configured,
         max_output_tokens=4096, api_style="chat_completions", custom_headers={},
     )
     job = SimpleNamespace(stage_inputs={"extract_binding": {}}, cancel_requested=False, status="running")
-    db = SimpleNamespace(get=lambda *_: job)
-    gateway = SimpleNamespace(chat=AsyncMock(return_value={"ok": True}))
+    db = SimpleNamespace(get=lambda *_args, **_kwargs: job)
+    gateway = SimpleNamespace(chat=AsyncMock(return_value={"choices": [{"finish_reason": "stop", "message": {"content": '{"ok": true}'}}]}))
     monkeypatch.setattr(pipeline, "load_frozen_model", lambda *_args, **_kwargs: model)
     monkeypatch.setattr(pipeline, "get_model_http_gateway", lambda: gateway)
-    monkeypatch.setattr(pipeline, "_json_content", lambda payload: payload)
     prepared = {"bundle": {"question_key": "q0021", "parts": [], "figure_assets": []}, "images": [], "assets": []}
 
     assert await pipeline._vision(db, "job", prepared) == {"ok": True}

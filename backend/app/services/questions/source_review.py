@@ -326,9 +326,16 @@ def assert_review_tokens(candidate: object, bundle_hash: str | None, content_has
 
 
 
+def is_zjw_manual_candidate(candidate) -> bool:
+    evidence = getattr(candidate, "split_evidence", None) or {}
+    failure = evidence.get("recognition_failure")
+    return (evidence.get("pipeline_version") == PIPELINE_ZJW_QUESTION
+            and isinstance(failure, dict) and failure.get("schema") == "zjw-question-response-v1")
+
+
 def manual_content_missing(candidate) -> bool:
     evidence = candidate.split_evidence or {}
-    if evidence.get("source_type") == "pdf_manual":
+    if evidence.get("source_type") == "pdf_manual" or is_zjw_manual_candidate(candidate):
         return not str(candidate.stem_text or "").strip()
     return ("recognition_review" in evidence and not (candidate.stem_text or "").strip()) or (
         "reuse" in evidence and "missing_stem" in (evidence.get("problems") or [])
@@ -353,7 +360,7 @@ def approval_blockers(candidate: object) -> list[str]:
     except BusinessError:
         blockers.append("option_identity_invalid")
     stem = getattr(candidate, "stem_text", None) or ""
-    if evidence.get("source_type") == "pdf_manual" and getattr(candidate, "question_type", None) == "unknown":
+    if (evidence.get("source_type") == "pdf_manual" or is_zjw_manual_candidate(candidate)) and getattr(candidate, "question_type", None) == "unknown":
         blockers.append("unknown_question_type")
     if (evidence.get("regeneration") or {}).get("status") in {"queued", "running"}:
         blockers.append("reparse_in_progress")
@@ -361,8 +368,14 @@ def approval_blockers(candidate: object) -> list[str]:
         blockers.append("source_crop_incomplete")
     if not str(stem).strip() or stem == "（题干未识别）" or "missing_stem" in problems:
         blockers.append("missing_stem")
-    if "figure_asset_missing" in problems and not _figures_cover_refs(candidate):
+    figures_unassigned = is_zjw_manual_candidate(candidate) and any(
+        isinstance(item, dict) and item.get("role") not in {"stem", "solution"}
+        for item in (getattr(candidate, "figures", None) or [])
+    )
+    if "figure_asset_missing" in problems and (not _figures_cover_refs(candidate) or figures_unassigned):
         blockers.append("figure_asset_missing")
+    if figures_unassigned:
+        blockers.append("figure_role_unresolved")
     if (
         option_figure_gate_applies(candidate)
         and unbound_option_labels(getattr(candidate, "options_json", None), getattr(candidate, "figures", None))
@@ -457,7 +470,7 @@ def revoke_content_approval(
         else:
             problems = [item for item in problems if item != "option_figure_missing"]
     evidence["problems"] = problems
-    if evidence.get("source_type") == "pdf_manual":
+    if evidence.get("source_type") == "pdf_manual" or is_zjw_manual_candidate(candidate):
         evidence["manual_content_required"] = not bool(str(candidate.stem_text or "").strip())
         evidence["requires_human_review"] = True
     candidate.split_evidence = evidence

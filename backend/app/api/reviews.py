@@ -60,6 +60,8 @@ from app.services.imports.review_evidence import read_candidate_figure
 from app.services.questions.source_review import (
     build_source_comparison,
     is_mineru_region_candidate,
+    is_zjw_manual_candidate,
+    manual_content_missing,
     load_current_bundle,
     read_source_material,
     reviewable_job_clause,
@@ -752,7 +754,7 @@ def _review_item(candidate, paper, relation, question):
         "ai_review": serialize_ai_review(evidence.get("ai_review")),
         "recognition_review": evidence.get("recognition_review"),
         "source_type": evidence.get("source_type"),
-        "manual_content_required": evidence.get("source_type") == "pdf_manual" and not bool(str(candidate.stem_text or "").strip()),
+        "manual_content_required": (evidence.get("source_type") == "pdf_manual" or is_zjw_manual_candidate(candidate)) and manual_content_missing(candidate),
     }
 
 
@@ -793,7 +795,7 @@ def _candidate(candidate, *, detail=False):
         "ai_review": ai_review,
         "recognition_review": evidence.get("recognition_review"),
         "source_type": evidence.get("source_type"),
-        "manual_content_required": evidence.get("source_type") == "pdf_manual" and not bool(str(candidate.stem_text or "").strip()),
+        "manual_content_required": (evidence.get("source_type") == "pdf_manual" or is_zjw_manual_candidate(candidate)) and manual_content_missing(candidate),
     }
     data.update(regeneration_fields(candidate))
     if detail:
