@@ -15,7 +15,7 @@ import re
 import uuid
 from contextlib import ExitStack
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 
 import httpx
@@ -56,6 +56,7 @@ from app.services.imports.worker_leases import (
 from app.services.questions.content_provenance import candidate_content_provenance, field_content_hash
 from app.services.questions.source_review import (
     approval_blockers, candidate_content_hash, content_hash_of, is_active_candidate,
+    is_zjw_manual_candidate, manual_content_missing,
 )
 from app.services.settings.model_providers import get_model_http_gateway
 from app.services.settings.usage_accounting import ChatUsageContext
@@ -600,6 +601,10 @@ def _prepare(db, run: _Run, claim: _Claim, *, injected: bool):
     if not claim.source_fingerprint:
         raise ReviewFailure("ai_review_source_invalid", "本题当前来源材料或确认版本无效")
     request = prepare_request(db, job, candidate, binding=run.binding)
+    if is_zjw_manual_candidate(candidate) and manual_content_missing(candidate):
+        request["manual_content_required"] = True
+        db.commit()
+        return request, None
     binding = db.get(ModelBinding, uuid.UUID(str(run.binding["binding_id"])), populate_existing=True)
     if binding is None or not binding.is_enabled:
         raise ReviewFailure("ai_review_model_unavailable", "冻结的独立审核模型已不存在或停用")
@@ -710,8 +715,11 @@ def _call_failure(exc: Exception) -> ReviewFailure:
         isinstance(exc, ValueError) and str(exc) == "response_too_large"
     ):
         return ReviewFailure("ai_review_invalid_response", "AI 审核响应格式无效，请人工核对")
-    if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in {400, 401, 403, 404, 405, 422}:
-        return ReviewFailure("ai_review_model_unavailable", "冻结的审核模型请求或认证不可用，请检查配置")
+    if isinstance(exc, httpx.HTTPStatusError):
+        status = exc.response.status_code
+        if status in {400, 401, 403, 404, 405, 422}:
+            return ReviewFailure("ai_review_model_unavailable", f"冻结的审核模型返回 HTTP {status}，请求或认证不可用，请检查配置")
+        return ReviewFailure("ai_review_call_failed", f"独立审核上游返回 HTTP {status}，本题待人工核对；不会切换其他模型")
     if isinstance(exc, (httpx.HTTPError, OSError)):
         return ReviewFailure("ai_review_call_failed", "AI 审核网络调用失败，请人工核对；其他题目继续审核")
     if isinstance(exc, (BusinessError, ValueError, TypeError, KeyError)):
@@ -894,6 +902,12 @@ def _run_candidate(db, run: _Run, claim: _Claim, reviewer) -> None:
             if isinstance(exc, ImportStageSuperseded):
                 raise
             raise ReviewFailure("ai_review_source_invalid", "审核来源图片或输入无法完整核验，请人工核对") from exc
+        if request.get("manual_content_required") is True:
+            decision = replace(failure_decision(ReviewFailure(
+                "ai_review_manual_content_required", "本题主识别未交付正文，已保留来源待人工补录；未调用审核模型",
+            )), status="needs_review")
+            _save(db, run, claim, request, decision, [])
+            return
         while True:
             number, logical_id = _reserve(db, run, claim)
             attempt = {"number": number, "status": "failed"}

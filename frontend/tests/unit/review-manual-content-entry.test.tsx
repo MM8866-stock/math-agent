@@ -15,7 +15,9 @@ const CONTENT = 'b'.repeat(64)
 const NEXT = 'c'.repeat(64)
 const JOB = '3f1a6c2e-5b47-4c9d-9f0a-1c2d3e4f5a6b'
 
-function candidate(overrides: Record<string, unknown> = {}) {
+type SourceType = 'pdf_manual' | 'zjw_question'
+
+function candidate(overrides: Record<string, unknown> = {}, sourceType: SourceType = 'pdf_manual') {
   return {
     id: 'candidate-manual-1',
     status: 'review_required',
@@ -36,7 +38,9 @@ function candidate(overrides: Record<string, unknown> = {}) {
     markdown_span: null,
     block_ids: null,
     split_evidence: {
-      source_type: 'pdf_manual',
+      source_type: sourceType,
+      pipeline_version: sourceType === 'zjw_question' ? 'zjw-question-llm-v1' : 'mineru-region-v1',
+      ...(sourceType === 'zjw_question' ? { recognition_failure: { schema: 'zjw-question-response-v1', code: 'ZJW_QUESTION_RESPONSE_INVALID' } } : {}),
       manual_content_required: true,
       requires_human_review: true,
       problems: ['missing_stem'],
@@ -49,9 +53,9 @@ function candidate(overrides: Record<string, unknown> = {}) {
   }
 }
 
-function context(contentHash = CONTENT, overrides: Record<string, unknown> = {}) {
+function context(contentHash = CONTENT, overrides: Record<string, unknown> = {}, sourceType: SourceType = 'pdf_manual') {
   return {
-    candidate: candidate({ content_hash: contentHash, ...overrides }),
+    candidate: candidate({ content_hash: contentHash, ...overrides }, sourceType),
     paper: { id: 'paper-1', paper_title: '2026年徐汇期末', standard_file_id: null },
     formal_question: null,
     source: { page_range: { start: 1, end: 1 }, markdown_span: null, block_ids: null },
@@ -59,26 +63,28 @@ function context(contentHash = CONTENT, overrides: Record<string, unknown> = {})
   }
 }
 
-function comparison(contentHash = CONTENT, version = contentHash === NEXT ? 2 : 1) {
+function comparison(contentHash = CONTENT, version = contentHash === NEXT ? 2 : 1, sourceType: SourceType = 'pdf_manual') {
+  const localPdf = sourceType === 'pdf_manual'
   return {
+    source_type: sourceType,
     candidate_id: 'candidate-manual-1',
     version,
     question_key: 'manualq1',
     bundle_hash: BUNDLE,
     content_hash: contentHash,
     input_fingerprint: 'f'.repeat(64),
-    region_revision: 2,
-    bound_region_revision: 2,
-    crop_pdf_path: '/api/v1/question-candidates/candidate-manual-1/source-materials/pdf',
-    crop_pdf_sha256: 'e'.repeat(64),
+    region_revision: localPdf ? 2 : null,
+    bound_region_revision: localPdf ? 2 : null,
+    crop_pdf_path: localPdf ? '/api/v1/question-candidates/candidate-manual-1/source-materials/pdf' : null,
+    crop_pdf_sha256: localPdf ? 'e'.repeat(64) : null,
     parts: [{
       part_id: 'manualpart1',
-      role: 'question',
-      page_no: 1,
-      rect: [80, 100, 700, 250],
+      role: localPdf ? 'question' : 'stem',
+      page_no: localPdf ? 1 : null,
+      rect: localPdf ? [80, 100, 700, 250] : null,
       image_sha256: '1'.repeat(64),
       image_path: '/api/v1/question-candidates/candidate-manual-1/source-materials/parts/manualpart1',
-      page_preview_path: `/api/v1/imports/${JOB}/pages/1/preview`,
+      page_preview_path: localPdf ? `/api/v1/imports/${JOB}/pages/1/preview` : null,
     }],
     field_refs: { stem_markdown: ['manualpart1'], answer: [], solution: [] },
     figure_assets: [],
@@ -87,7 +93,7 @@ function comparison(contentHash = CONTENT, version = contentHash === NEXT ? 2 : 
   }
 }
 
-describe('pdf_manual 待补录候选的编辑与批准门禁', () => {
+describe.each<SourceType>(['pdf_manual', 'zjw_question'])('%s 待补录候选的编辑与批准门禁', (sourceType) => {
   const calls: Array<{ method: string; url: string; body: unknown }> = []
   let contentHash = CONTENT
   let version = 1
@@ -123,9 +129,9 @@ describe('pdf_manual 待补录候选的编辑与批准门禁', () => {
         page_size: 20,
       })),
       http.get(`${BASE}/question-candidates/:id/review-context`, () => HttpResponse.json(
-        context(contentHash, { version, stem_text: version > 1 ? '人工补录的题干' : '', question_type: version > 1 ? 'choice' : 'unknown' }),
+        context(contentHash, { version, stem_text: version > 1 ? '人工补录的题干' : '', question_type: version > 1 ? 'choice' : 'unknown' }, sourceType),
       )),
-      http.get(`${BASE}/question-candidates/:id/source-comparison`, () => HttpResponse.json(comparison(contentHash, version))),
+      http.get(`${BASE}/question-candidates/:id/source-comparison`, () => HttpResponse.json(comparison(contentHash, version, sourceType))),
       http.get(`${BASE}/question-candidates/:id/source-materials/pdf`, () => new HttpResponse(new Blob(['pdf']))),
       http.get(`${BASE}/question-candidates/:id/source-materials/parts/:partId`, () => new HttpResponse(new Blob(['png']))),
       http.get(`${BASE}/imports/:jobId/pages/:page/preview`, () => new HttpResponse(new Blob(['page']))),
@@ -140,10 +146,10 @@ describe('pdf_manual 待补录候选的编辑与批准门禁', () => {
           stem_text: body.stem_text ?? '',
           question_type: body.question_type ?? 'unknown',
           split_evidence: {
-            ...candidate().split_evidence,
+            ...candidate({}, sourceType).split_evidence,
             manual_content_required: false,
           },
-        }))
+        }, sourceType))
       }),
       http.post(`${BASE}/question-candidates/:id/approve`, async ({ request }) => {
         calls.push({ method: 'POST', url: request.url, body: await request.json() })

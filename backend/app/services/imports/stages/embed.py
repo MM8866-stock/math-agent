@@ -44,7 +44,7 @@ from app.services.questions.embeddings import (
     resolve_embedding_binding,
     upsert_candidate_embeddings,
 )
-from app.services.questions.source_review import is_active_candidate, manual_content_missing
+from app.services.questions.source_review import is_active_candidate, is_zjw_manual_candidate, manual_content_missing
 from app.services.settings.binding_references import lock_import_job_scope
 from app.services.settings.model_providers import get_model_http_gateway
 
@@ -210,7 +210,9 @@ def _claim(db: Session, job_id: uuid.UUID) -> _Attempt | list[QuestionCandidate]
         db.rollback()
         raise _error("SPLIT_OUTPUT_INCOMPLETE", "当前任务缺少已验证候选题", retryable=False)
     if not candidates:
-        if recovery is not None or "recognition_review" in (job.stage_inputs or {}) or "reuse_policy" in (job.stage_inputs or {}):
+        all_candidates = list(db.scalars(select(QuestionCandidate).where(QuestionCandidate.import_job_id == job_id)))
+        zjw_manual = bool(all_candidates) and all(is_zjw_manual_candidate(item) and manual_content_missing(item) for item in all_candidates)
+        if recovery is not None or "recognition_review" in (job.stage_inputs or {}) or "reuse_policy" in (job.stage_inputs or {}) or zjw_manual:
             job.stage_states = {**(job.stage_states or {}), 'embedding': {'status': 'succeeded', 'candidate_count': 0, 'reason': 'awaiting_manual_content'}}
             job.current_stage = ImportJobStage.deduplicating
             db.commit()

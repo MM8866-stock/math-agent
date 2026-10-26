@@ -4,7 +4,7 @@
  */
 
 import { isAxiosError } from 'axios'
-import type { CandidateDto, SourceComparisonDto, SourceComparisonPartDto, SourceFigureAssetDto } from '@/lib/api'
+import type { CandidateDto, QuestionFigureDto, SourceComparisonDto, SourceComparisonPartDto, SourceFigureAssetDto } from '@/lib/api'
 import { api, getCandidateFigure, getCandidateSourceFigure, getCandidateSourcePart, getCandidateSourcePdf, getImportPagePreview, getSourceComparison } from '@/lib/api'
 import { toErrorView } from '@/lib/view-models/errors'
 import { cachedSourceBlob, clearSourceMaterialCache, sourceMaterialCacheGeneration } from './sourceMaterialCache'
@@ -30,6 +30,23 @@ export type SourceReviewMode = 'legacy' | 'confirmed' | 'incomplete'
 export interface ConfirmedSourceHashes {
   bundleHash: string
   contentHash: string
+}
+
+/** 人工来源或明确识别失败的受控草稿；标记不随正文补录消失。 */
+export function manualSourceCandidate(candidate: Pick<CandidateDto, 'split_evidence'>): boolean {
+  const evidence = candidate.split_evidence
+  const failure = evidence?.recognition_failure
+  return evidence?.source_type === 'pdf_manual' || (
+    evidence?.pipeline_version === 'zjw-question-llm-v1'
+    && typeof failure === 'object' && failure !== null && 'schema' in failure
+    && failure.schema === 'zjw-question-response-v1'
+  )
+}
+
+/** 识别失败时只有可信资产身份，不替人判断题干图/解析图。 */
+export function manualFigureRolesPending(candidate: Pick<CandidateDto, 'split_evidence'>, figures: readonly QuestionFigureDto[]): boolean {
+  return candidate.split_evidence?.source_type === 'zjw_question' && manualSourceCandidate(candidate)
+    && figures.some((figure) => figure.role !== 'stem' && figure.role !== 'solution')
 }
 
 /** 判断来源审核模式：两个哈希都缺为旧版，都合法为已确认，其余为不完整。 */

@@ -5,6 +5,7 @@ from __future__ import annotations
 from app.services.imports.worker_leases import attempt_owner
 
 from datetime import datetime, timedelta, timezone
+from copy import deepcopy
 from decimal import Decimal
 import hashlib
 import json
@@ -16,6 +17,7 @@ from urllib.parse import urljoin, urlsplit
 import fitz
 from bs4 import BeautifulSoup
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.models import (
@@ -36,7 +38,8 @@ from app.services.imports.stages.extract import (
     build_extract_schema,
     validate_visual_result,
 )
-from app.services.imports.stages.layout import _json_content, _run_async
+from app.services.imports.stages.layout import _run_async
+from app.services.zjw.question_response import parse_question_response
 from app.services.imports.stages.prepare_pdf import ImportStageError, ImportStageSuperseded, _open_file_record
 from app.services.questions.fingerprint import question_fingerprint
 from app.services.questions.normalization import strip_original_question_no
@@ -127,8 +130,9 @@ def merge_pngs(images: list[bytes]) -> bytes:
 
 def _run(db, job_id, token, *, extractor, fetcher, renderer, sleeper) -> None:
     job = _locked(db, job_id, token)
-    edition = (job.stage_inputs or {}).get("source_edition")
-    source_url = (job.stage_inputs or {}).get("source_url")
+    frozen_inputs = deepcopy(job.stage_inputs or {})
+    edition = frozen_inputs.get("source_edition")
+    source_url = frozen_inputs.get("source_url")
     if edition not in {"student", "annotated"} or not isinstance(source_url, str):
         raise ImportStageError("ZJW_SOURCE_INVALID", "逐题导入缺少原卷版本或地址", retryable=False)
     fetcher = fetcher or QuestionFetcher()
@@ -144,6 +148,8 @@ def _run(db, job_id, token, *, extractor, fetcher, renderer, sleeper) -> None:
     calls = 0
     for index, question in enumerate(questions, start=1):
         job = _locked(db, job_id, token)
+        if job.stage_inputs != frozen_inputs:
+            raise ImportStageSuperseded("EXTRACT_SUPERSEDED", "本次识别输入快照已变化", retryable=False)
         cached = _cached(job, question)
         if cached is not None:
             results.append(cached)
@@ -157,23 +163,37 @@ def _run(db, job_id, token, *, extractor, fetcher, renderer, sleeper) -> None:
             _pause(policy, sleeper, first=False)
         prepared = _prepare_question(question, edition=edition, jar=jar, fetcher=fetcher, renderer=renderer or render_question_png, cancel_requested=lambda: _cancel_requested(db, job_id))
         job = _locked(db, job_id, token)
+        if job.stage_inputs != frozen_inputs:
+            raise ImportStageSuperseded("EXTRACT_SUPERSEDED", "本次识别输入快照已变化", retryable=False)
         _set_substage(db, job, token, "recognizing")
+        fingerprint = _input_fingerprint(prepared["bundle"], prepared["content_hash"], frozen_inputs)
         db.commit()
+        def before_call():
+            _reserve_question_call(db, job_id, token, question["question_key"], fingerprint, frozen_inputs)
+        def invoke(correction):
+            if extractor is not None:
+                before_call()
+                return extractor(prepared["bundle"], prepared["images"])
+            return _run_async(_vision(db, job_id, prepared, correction=correction, before_call=before_call))
         try:
             result = _recognize_prepared(
-                prepared["bundle"],
-                lambda correction: extractor(prepared["bundle"], prepared["images"]) if extractor is not None else _run_async(_vision(db, job_id, prepared, correction=correction)),
+                prepared["bundle"], invoke,
                 source_order=question["source_order"], edition=edition,
+                on_error=lambda error, number: _record_question_error(db, job_id, token, question["question_key"], fingerprint, frozen_inputs, error, number),
             )
-        except ImportStageError:
+        except ImportStageSuperseded:
             raise
+        except ImportStageError as exc:
+            if exc.code not in _RECOVERABLE_RESPONSE_CODES:
+                raise
+            result = _manual_result(prepared["bundle"], question["source_order"], exc)
         except Exception as exc:
             raise ImportStageError("QUESTION_EXTRACT_INVALID", "题目识别结果无效", retryable=True) from exc
-        result = _with_fingerprint(result, prepared, job.stage_inputs or {})
+        result = _with_fingerprint(result, prepared, frozen_inputs)
         calls += 1
-        _save_question(db, job_id, token, question["question_key"], prepared, result)
+        _save_question(db, job_id, token, question["question_key"], prepared, result, frozen_inputs)
         results.append(result)
-    _publish(db, job_id, token, results, calls)
+    _publish(db, job_id, token, results, calls, frozen_inputs)
 
 
 def _questions(html: str, source_url: str) -> list[dict]:
@@ -397,24 +417,58 @@ def _vision_prompt(bundle: dict) -> str:
     )
 
 
-def _recognize_prepared(bundle, invoke, *, source_order, edition):
-    """同一份材料最多纠正一次输出格式，成功缓存仍在调用方统一保存。"""
+_RECOVERABLE_RESPONSE_CODES = frozenset({
+    "ZJW_QUESTION_RESPONSE_INVALID", "ZJW_QUESTION_RESPONSE_TRUNCATED",
+    "QUESTION_EXTRACT_INVALID", "QUESTION_EXTRACT_EMPTY_STEM", "ZJW_FIGURE_UNCERTAIN",
+    "ZJW_QUESTION_BUDGET_EXHAUSTED",
+})
+
+
+def _manual_result(bundle: dict, source_order: int, error: ImportStageError) -> dict:
+    """仅来源已核验时保全空草稿；不采用坏响应中的任何字段或推断图片角色。"""
+    figures = [{"figure_id": asset["figure_id"], "source_part_id": asset["source_part_id"]}
+               for asset in bundle["figure_assets"] if asset.get("kind") != "formula_asset"]
+    return {
+        "question_key": bundle["question_key"], "question_no": bundle.get("question_no"),
+        "source_order": source_order, "stem_markdown": "", "options": [], "answer": "", "solution": "",
+        "formulas": [], "figure_refs": figures,
+        "source_refs": {key: [] for key in ("stem_markdown", "options", "answer", "solution", "formulas")},
+        "part_refs": [{"part_id": part["part_id"], "role": part["role"], "page_no": None} for part in bundle["parts"]],
+        "materials": {}, "bundle_hash": bundle["bundle_hash"], "region_revision": None,
+        "answer_state": bundle["answer_state"], "solution_state": bundle["solution_state"],
+        "problems": ["missing_stem", *(["figure_asset_missing"] if figures else [])],
+        "asset_decisions": [{"figure_id": ref["figure_id"], "kind": "uncertain"} for ref in figures],
+        "recognition_failure": {"schema": "zjw-question-response-v1", "code": error.code,
+                                "diagnostics": dict(getattr(error, "diagnostics", {}))},
+    }
+
+
+def _recognize_prepared(bundle, invoke, *, source_order, edition, on_error=None):
+    """同一份材料最多纠正一次输出格式；网络/取消/来源错误不额外进入格式重试。"""
     correction = None
     for attempt in range(2):
-        raw = _normalize_model_figures(_normalize_model_options(invoke(correction)), bundle)
         try:
-            if has_duplicate_option_table(raw):
-                raise ImportStageError("QUESTION_EXTRACT_INVALID", "stem_markdown 重复包含选项表格；选择项只写入 options，保留真正的题干数据表格", retryable=True)
-            result = validate_visual_result(bundle, raw, source_order=source_order, source_edition=edition)
-            result["asset_decisions"] = validate_asset_decisions(bundle, raw)
+            raw = invoke(correction)
+            try:
+                raw = _normalize_model_figures(_normalize_model_options(raw), bundle)
+                if has_duplicate_option_table(raw):
+                    raise ImportStageError("QUESTION_EXTRACT_INVALID", "stem_markdown 重复包含选项表格；选择项只写入 options，保留真正的题干数据表格", retryable=True)
+                result = validate_visual_result(bundle, raw, source_order=source_order, source_edition=edition)
+                result["asset_decisions"] = validate_asset_decisions(bundle, raw)
+            except (TypeError, KeyError, ValueError) as exc:
+                raise ImportStageError("QUESTION_EXTRACT_INVALID", "单题响应字段类型无效", retryable=True) from exc
             return result
         except ImportStageError as exc:
+            if isinstance(exc, ImportStageSuperseded) or exc.code not in _RECOVERABLE_RESPONSE_CODES:
+                raise
+            if on_error is not None:
+                on_error(exc, attempt + 1)
             if attempt or not exc.retryable:
                 raise
             correction = safe_extract_error(exc)
 
 
-async def _vision(db, job_id, prepared, *, correction=None) -> dict:
+async def _vision(db, job_id, prepared, *, correction=None, before_call=None) -> dict:
     job = db.get(ImportJob, job_id)
     model = load_frozen_model(db, (job.stage_inputs or {}).get("extract_binding"), images=True)
     prompt = _vision_prompt(prepared["bundle"]) + prepared.get("repair_instruction", "")
@@ -434,7 +488,7 @@ async def _vision(db, job_id, prepared, *, correction=None) -> dict:
         else None
     )
     payload = await _chat_with_retry(
-        get_model_http_gateway(), cancelled=lambda: _cancel_requested(db, job_id),
+        get_model_http_gateway(), cancelled=lambda: _cancel_requested(db, job_id), before_call=before_call,
         api_url=model.api_url, api_key=model.api_key, model=model.model_name,
         messages=[{"role": "user", "content": content}], temperature=0, top_p=1,
         max_output_tokens=model.max_output_tokens, response_format="json_object",
@@ -442,10 +496,10 @@ async def _vision(db, job_id, prepared, *, correction=None) -> dict:
         api_style=model.api_style, custom_headers=model.custom_headers,
         usage=usage,
     )
-    return _json_content(payload)
+    return parse_question_response(payload)
 
 
-async def _chat_with_retry(gateway, *, cancelled, **kwargs):
+async def _chat_with_retry(gateway, *, cancelled, before_call=None, **kwargs):
     """仅瞬时网络或上游 5xx 补试一次，不重试权限错误或内容校验。"""
     import asyncio
     import httpx
@@ -453,6 +507,8 @@ async def _chat_with_retry(gateway, *, cancelled, **kwargs):
     for attempt in range(2):
         if cancelled():
             raise ImportStageSuperseded("EXTRACT_CANCELLED", "逐题识别已取消", retryable=False)
+        if before_call is not None:
+            before_call()
         try:
             return await gateway.chat(**kwargs)
         except httpx.HTTPStatusError as exc:
@@ -468,8 +524,10 @@ async def _chat_with_retry(gateway, *, cancelled, **kwargs):
             raise ImportStageError("QUESTION_EXTRACT_FAILED", "视觉模型网络请求失败或超时", retryable=True) from None
 
 
-def _publish(db, job_id, token, results, calls) -> None:
+def _publish(db, job_id, token, results, calls, frozen_inputs) -> None:
     job = _locked(db, job_id, token)
+    if job.stage_inputs != frozen_inputs:
+        raise ImportStageSuperseded("EXTRACT_SUPERSEDED", "本次识别输入快照已变化", retryable=False)
     existing = list(db.scalars(select(QuestionCandidate).where(QuestionCandidate.import_job_id == job.id).order_by(QuestionCandidate.source_order)).all())
     actions = plan_candidate_release(existing, results)
     if any(action["op"] == "supersede" and _protected(action["candidate"]) for action in actions):
@@ -492,7 +550,10 @@ def _publish(db, job_id, token, results, calls) -> None:
     changed = any(action["op"] != "keep" for action in actions)
     state = dict((job.stage_states or {}).get("extracting_questions") or {})
     states = dict(job.stage_states or {})
-    states["extracting_questions"] = {**state, "status": "succeeded", "substage": "recognized", "progress": 1, "question_count": len(results), "error": None}
+    states["extracting_questions"] = {**state, "status": "succeeded", "substage": "recognized", "progress": 1,
+                                     "question_count": len(results), "finished_count": len(results),
+                                     "manual_content_count": sum(bool(result.get("recognition_failure")) for result in results),
+                                     "finished_at": datetime.now(timezone.utc).isoformat(), "error": None}
     for stale in ("embedding", "deduplicating", "routing"):
         if changed:
             states.pop(stale, None)
@@ -502,12 +563,12 @@ def _publish(db, job_id, token, results, calls) -> None:
     job.progress = max(job.progress or Decimal("0"), Decimal("0.5500"))
     job.error_code = None
     job.error_detail = None
-    db.add(AuditEvent(entity_type="import_job", entity_id=job.id, action="import.questions_extracted", actor_role="system", import_job_id=job.id, paper_id=job.paper_id, evidence={"question_count": len(results), "pipeline_version": PIPELINE_ZJW_QUESTION, "model_calls": calls}))
+    db.add(AuditEvent(entity_type="import_job", entity_id=job.id, action="import.questions_extracted", actor_role="system", import_job_id=job.id, paper_id=job.paper_id, evidence={"question_count": len(results), "pipeline_version": PIPELINE_ZJW_QUESTION, "model_calls": int(state.get("model_calls") or 0), "processed_question_count": calls}))
     db.commit()
 
 
 def _insert_candidate(db, job, result: dict) -> None:
-    question_type = QuestionType.choice if result["options"] else QuestionType.subjective
+    question_type = QuestionType.unknown if result.get("recognition_failure") else (QuestionType.choice if result["options"] else QuestionType.subjective)
     options_json = {"options": result["options"]} if result["options"] else None
     formulas = {"items": result["formulas"]} if result["formulas"] else None
     stem = strip_original_question_no(result["stem_markdown"], result["question_no"])
@@ -526,7 +587,8 @@ def _insert_candidate(db, job, result: dict) -> None:
     figures = []
     for ref in result["figure_refs"]:
         if ref.get("artifact_id") and ref.get("kind") != "question_render":
-            figures.append({"artifact_id": str(ref["artifact_id"]), "path": f"/api/v1/question-candidates/{candidate.id}/figures/{ref['artifact_id']}", "role": ref.get("role") or "stem"})
+            role = None if result.get("recognition_failure") else (ref.get("role") or "stem")
+            figures.append({"artifact_id": str(ref["artifact_id"]), "path": f"/api/v1/question-candidates/{candidate.id}/figures/{ref['artifact_id']}", "role": role})
     candidate.figures = figures or None
     evidence = {
         "pipeline_version": PIPELINE_ZJW_QUESTION,
@@ -547,13 +609,68 @@ def _insert_candidate(db, job, result: dict) -> None:
         "region_revision": None,
         "bound_region_revision": None,
     }
+    if result.get("recognition_failure"):
+        evidence.update(recognition_failure=result["recognition_failure"], manual_content_required=True, requires_human_review=True)
     candidate.split_evidence = evidence
 
 
-
-
-def _save_question(db, job_id, token, key, prepared, result) -> None:
+def _reserve_question_call(db, job_id, token, key, fingerprint, frozen_inputs) -> None:
+    """每次外发前持久化；自动恢复不能突破原两轮×两次的请求上限。"""
+    db.rollback()
     job = _locked(db, job_id, token)
+    states = dict(job.stage_states or {})
+    state = dict(states["extracting_questions"])
+    progress = dict(state.get("questions") or {})
+    entry = dict(progress.get(key) or {})
+    generation = int(job.retry_count or 0)
+    if (entry.get("retry_generation") == generation and int(entry.get("model_calls") or 0) > 0
+            and entry.get("input_fingerprint") != fingerprint):
+        raise ImportStageError("ZJW_SOURCE_CHANGED", "本题来源已变化，未刷新识别调用预算，请显式重新处理", retryable=False)
+    if entry.get("input_fingerprint") != fingerprint or entry.get("retry_generation") != generation:
+        entry = {"input_fingerprint": fingerprint, "retry_generation": generation, "model_calls": 0}
+    if job.stage_inputs != frozen_inputs:
+        raise ImportStageSuperseded("EXTRACT_SUPERSEDED", "本题识别输入已变化", retryable=False)
+    used = int(entry.get("model_calls") or 0)
+    if used >= 4:
+        db.commit()
+        raise ImportStageError("ZJW_QUESTION_BUDGET_EXHAUSTED", "本题识别调用次数已用尽，请人工补录或显式重新识别", retryable=False)
+    entry.update(status="running", substage="recognizing", model_calls=used + 1)
+    progress[key] = entry
+    state.update(questions=progress, model_calls=int(state.get("model_calls") or 0) + 1,
+                 attempt_expires_at=_expiry(inputs=job.stage_inputs))
+    states["extracting_questions"] = state
+    job.stage_states = states
+    db.commit()
+
+
+def _record_question_error(db, job_id, token, key, fingerprint, frozen_inputs, error, number) -> None:
+    try:
+        db.rollback()
+        job = _locked(db, job_id, token)
+        states = dict(job.stage_states or {})
+        state = dict(states["extracting_questions"])
+        progress = dict(state.get("questions") or {})
+        entry = dict(progress.get(key) or {})
+        if entry.get("input_fingerprint") != fingerprint or job.stage_inputs != frozen_inputs:
+            raise ImportStageSuperseded("EXTRACT_SUPERSEDED", "本题识别输入已变化", retryable=False)
+        diagnostic = {"code": error.code, "format_attempt": number, **dict(getattr(error, "diagnostics", {}))}
+        entry["response_diagnostics"] = [*entry.get("response_diagnostics", []), diagnostic][-4:]
+        progress[key] = entry
+        state["questions"] = progress
+        states["extracting_questions"] = state
+        job.stage_states = states
+        db.commit()
+    except SQLAlchemyError as exc:
+        db.rollback()
+        raise ImportStageError("ZJW_QUESTION_DIAGNOSTIC_FAILED", "单题识别诊断保存失败，已停止自动调用", retryable=False) from exc
+
+
+def _save_question(db, job_id, token, key, prepared, result, frozen_inputs) -> None:
+    job = _locked(db, job_id, token)
+    if job.stage_inputs != frozen_inputs:
+        raise ImportStageSuperseded("EXTRACT_SUPERSEDED", "本次识别输入快照已变化", retryable=False)
+    if result["input_fingerprint"] != _input_fingerprint(prepared["bundle"], prepared["content_hash"], job.stage_inputs or {}):
+        raise ImportStageSuperseded("EXTRACT_SUPERSEDED", "本题识别输入已变化", retryable=False)
     bundle = json.loads(json.dumps(prepared["bundle"]))
     image_ids = []
     for part, content in zip(bundle["parts"], prepared["images"]):
@@ -567,7 +684,7 @@ def _save_question(db, job_id, token, key, prepared, result) -> None:
         for ref in result["figure_refs"]:
             if ref.get("figure_id") == asset["figure_id"]:
                 ref["artifact_id"] = str(artifact.id)
-    if all(ref.get("artifact_id") for ref in result["figure_refs"]):
+    if not result.get("recognition_failure") and all(ref.get("artifact_id") for ref in result["figure_refs"]):
         result["problems"] = [p for p in result["problems"] if p != "figure_asset_missing"]
     result["materials"] = {"crop_pdf_sha256": None, "image_artifact_ids": image_ids, "image_sha256": [part["image_sha256"] for part in bundle["parts"]]}
     outputs = dict(job.stage_outputs or {})
@@ -579,8 +696,13 @@ def _save_question(db, job_id, token, key, prepared, result) -> None:
     states = dict(job.stage_states or {})
     state = dict(states.get("extracting_questions") or {})
     progress = dict(state.get("questions") or {})
-    progress[key] = {"status": "succeeded", "substage": "recognized", "bundle_hash": bundle["bundle_hash"], "input_fingerprint": result["input_fingerprint"], "content_hash": prepared["content_hash"]}
-    state.update({"status": "running", "substage": "recognizing", "questions": progress, "model_calls": int(state.get("model_calls") or 0) + 1, "attempt_token": token, "attempt_expires_at": _expiry(inputs=job.stage_inputs)})
+    progress[key] = {**dict(progress.get(key) or {}),
+                     "status": "needs_review" if result.get("recognition_failure") else "succeeded",
+                     "substage": "manual_content_required" if result.get("recognition_failure") else "recognized",
+                     "bundle_hash": bundle["bundle_hash"], "input_fingerprint": result["input_fingerprint"], "content_hash": prepared["content_hash"]}
+    state.update({"status": "running", "substage": "recognizing", "questions": progress,
+                  "finished_count": sum(item.get("status") in {"succeeded", "needs_review"} for item in progress.values()),
+                  "attempt_token": token, "attempt_expires_at": _expiry(inputs=job.stage_inputs)})
     states["extracting_questions"] = state
     job.stage_states = states
     db.commit()
@@ -628,7 +750,7 @@ def _cached(job, question) -> dict | None:
     progress = ((job.stage_states or {}).get("extracting_questions") or {}).get("questions") or {}
     saved = progress.get(question["question_key"]) or {}
     entry = (((job.stage_outputs or {}).get("zjw_questions") or {}).get("questions") or {}).get(question["question_key"]) or {}
-    if saved.get("status") != "succeeded" or saved.get("content_hash") != question["content_hash"]:
+    if saved.get("status") not in {"succeeded", "needs_review"} or saved.get("content_hash") != question["content_hash"]:
         return None
     result = entry.get("result")
     bundle = entry.get("bundle")
@@ -650,7 +772,7 @@ def _claim(db, job_id):
     if job is None or (job.stage_inputs or {}).get("pipeline_version") != PIPELINE_ZJW_QUESTION:
         db.commit()
         return None
-    if job.cancel_requested:
+    if job.cancel_requested or job.status == ImportJobStatus.cancelled:
         job.status = ImportJobStatus.cancelled
         job.finished_at = datetime.now(timezone.utc)
         db.commit()
@@ -665,7 +787,7 @@ def _claim(db, job_id):
         db.commit()
         return None
     token = str(uuid.uuid4())
-    states["extracting_questions"] = {**current, "status": "running", "substage": "collecting", "attempt_owner": attempt_owner(), "attempt_token": token, "attempt_expires_at": _expiry(now, inputs=job.stage_inputs), "error": None}
+    states["extracting_questions"] = {**current, "status": "running", "substage": "collecting", "attempt_owner": attempt_owner(), "attempt_token": token, "attempt_expires_at": _expiry(now, inputs=job.stage_inputs), "error": None, "started_at": now.isoformat(), "finished_at": None}
     job.stage_states = states
     job.status = ImportJobStatus.running
     db.commit()
@@ -675,18 +797,22 @@ def _claim(db, job_id):
 def _locked(db, job_id, token):
     job = db.get(ImportJob, job_id, with_for_update=True, populate_existing=True)
     state = dict((job.stage_states or {}).get("extracting_questions") or {}) if job is not None else {}
-    if job is None or state.get("attempt_token") != token:
+    if (job is None or state.get("attempt_token") != token
+            or job.current_stage != ImportJobStage.extracting_questions
+            or job.status not in {ImportJobStatus.running, ImportJobStatus.cancelled}):
         raise ImportStageSuperseded("EXTRACT_SUPERSEDED", "逐题识别已由另一次执行接管", retryable=False)
     if job.cancel_requested or job.status == ImportJobStatus.cancelled:
         job.status = ImportJobStatus.cancelled
         job.finished_at = datetime.now(timezone.utc)
         db.commit()
         raise ImportStageSuperseded("EXTRACT_CANCELLED", "逐题识别已取消", retryable=False)
+    if _lease_expired(state, datetime.now(timezone.utc)):
+        raise ImportStageSuperseded("EXTRACT_SUPERSEDED", "逐题识别执行租约已过期", retryable=False)
     return job
 
 
 def _cancel_requested(db, job_id) -> bool:
-    job = db.get(ImportJob, job_id)
+    job = db.get(ImportJob, job_id, populate_existing=True)
     return bool(job is not None and (job.cancel_requested or job.status == ImportJobStatus.cancelled))
 
 
@@ -705,11 +831,19 @@ def _fail(db, job_id, token, code, message, retryable) -> None:
     db.rollback()
     job = db.get(ImportJob, job_id, with_for_update=True, populate_existing=True)
     state = dict((job.stage_states or {}).get("extracting_questions") or {}) if job is not None else {}
-    if job is None or state.get("attempt_token") != token:
+    if (job is None or state.get("attempt_token") != token
+            or job.current_stage != ImportJobStage.extracting_questions
+            or job.status not in {ImportJobStatus.running, ImportJobStatus.cancelled}
+            or _lease_expired(state, datetime.now(timezone.utc))):
         db.rollback()
         return
+    if job.cancel_requested or job.status == ImportJobStatus.cancelled:
+        job.status = ImportJobStatus.cancelled
+        job.finished_at = datetime.now(timezone.utc)
+        db.commit()
+        return
     states = dict(job.stage_states or {})
-    states["extracting_questions"] = {**state, "status": "failed", "error": {"code": code, "message": message, "retryable": retryable}}
+    states["extracting_questions"] = {**state, "status": "failed", "finished_at": datetime.now(timezone.utc).isoformat(), "error": {"code": code, "message": message, "retryable": retryable}}
     job.stage_states = states
     job.status = ImportJobStatus.failed
     job.current_stage = ImportJobStage.extracting_questions
