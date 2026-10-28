@@ -823,6 +823,7 @@ async def _reuse_or_skip_zjw_paper(
 ) -> tuple[Literal["created", "skipped", "budget_exhausted"], uuid.UUID | None]:
     """失败历史可重采集；发现阶段只登记清单，开始执行后才创建串行任务。"""
     existing = await _lock_existing_paper(db, existing.id)
+    refresh_zjw_source_title(existing, paper)
     if await _zjw_paper_blocks_recollection(db, existing):
         await _create_zjw_item(
             db, batch_id=batch_id, paper=paper, existing=existing,
@@ -938,6 +939,22 @@ async def _lock_existing_paper(db: AsyncSession, paper_id: uuid.UUID) -> Paper:
     if paper is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Paper not found")
     return paper
+
+
+def refresh_zjw_source_title(existing: Paper, paper: DiscoveredPaper) -> None:
+    """更新真实来源标题；仅跟随来源的默认标题同步，不覆盖独立人工命名。"""
+    # These exact values are historical badge artifacts, not source titles.
+    # A missing heading/fallback must never downgrade a known title.
+    if not paper.source_title or paper.source_title in {
+        "高考真题", "一模", "模拟预测", "三模", _safe_zjw_title(paper),
+    }:
+        return
+    follows_source = not existing.paper_title or existing.paper_title in (
+        existing.source_title, _safe_zjw_title(paper),
+    )
+    if follows_source:
+        existing.paper_title = paper.source_title
+    existing.source_title = paper.source_title
 
 
 def _safe_zjw_title(paper: DiscoveredPaper) -> str:

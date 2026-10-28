@@ -128,11 +128,17 @@ def _advance_locked_batch(session, batch_id: uuid.UUID, batch: ImportBatch) -> u
         item.error_code = item.error_detail = item.job_id = None
         session.commit()
         return None
-    payload = batch.input_payload or {}
     try:
+        from app.services.imports.batch_config_refresh import item_execution_payload
+
+        payload = item_execution_payload(batch.input_payload or {}, item.id)
         snapshot = payload.get("embedding_binding_snapshot")
         if not isinstance(snapshot, dict):
             raise BusinessError(ErrorCode.VALIDATION_ERROR, "批次缺少冻结向量配置，请显式创建当前配置的新批次")
+        from app.services.settings.binding_references import lock_snapshot_scopes
+
+        # 只在选中具体条目后检查其历史快照，失效只暂停该条目而非阻塞有效条目。
+        lock_snapshot_scopes(session, [snapshot])
         stage_inputs = build_zjw_stage_inputs(
             payload,
             paper=item,

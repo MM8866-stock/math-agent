@@ -79,6 +79,7 @@ def lock_snapshot_scopes(
     snapshots: Sequence[Mapping[str, object]],
     *,
     extra_purposes: Sequence[str] = (),
+    allow_missing_batch_snapshots: bool = False,
 ) -> None:
     """Lock every purpose before any binding, then let callers lock owners.
 
@@ -99,6 +100,8 @@ def lock_snapshot_scopes(
     for binding_id in binding_ids:
         purpose = db.scalar(select(ModelBinding.purpose).where(ModelBinding.id == binding_id))
         if purpose is None:
+            if allow_missing_batch_snapshots:
+                continue
             raise BusinessError(ErrorCode.SNAPSHOT_EXPIRED, "Task snapshot binding is missing", details={"retryable": False})
         purposes.add(purpose)
     for purpose in sorted(purposes):
@@ -106,7 +109,11 @@ def lock_snapshot_scopes(
         if purpose in extra_purposes and control.active_binding_id is not None:
             binding_ids.add(control.active_binding_id)
     for binding_id in sorted(binding_ids):
-        _lock_binding(db, binding_id)
+        try:
+            _lock_binding(db, binding_id)
+        except BusinessError as exc:
+            if not (allow_missing_batch_snapshots and exc.code == ErrorCode.RESOURCE_NOT_FOUND):
+                raise
 
 
 def lock_owner_configuration(
@@ -117,13 +124,14 @@ def lock_owner_configuration(
     model = ImportJob if owner_type == "import_job" else ImportBatch
     column = ImportJob.stage_inputs if owner_type == "import_job" else ImportBatch.input_payload
     inputs = db.scalar(select(column).where(model.id == owner_id)) or {}
-    snapshots = [inputs[key] for key in _IMPORT_SNAPSHOT_KEYS if isinstance(inputs.get(key), dict)]
+    snapshots = list(_import_snapshots(inputs))
     refs = db.scalars(select(ModelBindingReference.binding_id).where(
         ModelBindingReference.owner_type == owner_type,
         ModelBindingReference.owner_id == owner_id,
     ))
     snapshots.extend({"binding_id": str(binding_id)} for binding_id in refs)
-    lock_snapshot_scopes(db, snapshots, extra_purposes=extra_purposes)
+    lock_snapshot_scopes(db, snapshots, extra_purposes=extra_purposes,
+                         allow_missing_batch_snapshots=owner_type == "import_batch")
 
 
 def lock_import_job_scope(db: Session, job_id: uuid.UUID) -> ImportJob | None:
@@ -168,11 +176,26 @@ def _snapshot_for_binding(inputs: dict, binding_id: uuid.UUID) -> dict:
     worse, validate against the wrong provider revision.
     """
 
-    for key in _IMPORT_SNAPSHOT_KEYS:
-        snapshot = inputs.get(key)
-        if isinstance(snapshot, dict) and snapshot.get("binding_id") == str(binding_id):
+    for snapshot in _import_snapshots(inputs):
+        if snapshot.get("binding_id") == str(binding_id):
             return snapshot
     return {}
+
+
+def _import_snapshots(inputs: dict):
+    """包含显式分配给尚未开始清单项的快照，锁序不能只覆盖原批次配置。"""
+    for key in _IMPORT_SNAPSHOT_KEYS:
+        if isinstance(inputs.get(key), dict):
+            yield inputs[key]
+    registry = inputs.get("pending_execution_configs") or {}
+    snapshots = registry.get("snapshots", {})
+    # 被后续刷新替代、已无条目引用的修订仅是历史，不应阻塞实际配置。
+    for revision in set(registry.get("items", {}).values()):
+        selection = snapshots.get(revision)
+        if isinstance(selection, dict):
+            for key in _IMPORT_SNAPSHOT_KEYS:
+                if isinstance(selection.get(key), dict):
+                    yield selection[key]
 
 
 def _lock_reference(db: Session, reference_id: uuid.UUID) -> ModelBindingReference:

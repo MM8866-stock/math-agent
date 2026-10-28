@@ -1,0 +1,123 @@
+"""显式刷新未开始条目的配置；不改变历史任务、失败重试或执行状态。"""
+
+import hashlib
+import hmac
+import json
+from copy import deepcopy
+from datetime import datetime, timezone
+
+from sqlalchemy import select
+
+from app.models import (
+    ImportBatch, ImportBatchDiscoveryStatus, ImportBatchExecutionStatus,
+    ImportBatchItem, ImportBatchItemStatus, ImportJob, ModelPurposeControl, ReviewPolicy,
+)
+from app.services.audit import append_audit_event
+from app.services.imports.batches import visible_batch
+from app.services.imports.execution_config import CONFIG_KEYS, current_config, execution_summary
+from app.services.settings.binding_references import lock_owner_configuration
+from app.utils.errors import BusinessError, ErrorCode
+
+REFRESHES_KEY = "pending_execution_configs"
+
+
+def item_execution_payload(payload, item_id):
+    """按明确的清单分配读取快照；没有分配的历史/重试项仍用原批次配置。"""
+    registry = payload.get(REFRESHES_KEY) or {}
+    revision = registry.get("items", {}).get(str(item_id))
+    if revision is None:
+        return payload
+    selection = registry.get("snapshots", {}).get(revision)
+    if not isinstance(selection, dict):
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "条目配置刷新记录缺失，未回退到其它配置")
+    return {**{key: value for key, value in payload.items() if key not in CONFIG_KEYS}, **deepcopy(selection)}
+
+
+def _check_state(batch):
+    if batch.source != "zjw":
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "ZJW batch not found")
+    if (batch.discovery_status != ImportBatchDiscoveryStatus.completed
+            or batch.execution_status not in (ImportBatchExecutionStatus.idle, ImportBatchExecutionStatus.paused)):
+        raise BusinessError(ErrorCode.VERSION_CONFLICT, "仅清单发现完成且未开始或已暂停的批次可刷新配置")
+
+
+async def _eligible_items(db, batch):
+    # retry 会清空 item.job_id；既有任务历史仍证明该项已经开始过，不能悄悄换配置。
+    history = select(ImportJob.id).where(
+        ImportJob.batch_id == batch.id, ImportJob.paper_id == ImportBatchItem.paper_id,
+    ).exists()
+    return list(await db.scalars(select(ImportBatchItem).where(
+        ImportBatchItem.batch_id == batch.id,
+        ImportBatchItem.status.in_((ImportBatchItemStatus.discovered, ImportBatchItemStatus.queued)),
+        ImportBatchItem.job_id.is_(None), ~history,
+    ).order_by(ImportBatchItem.source_order)))
+
+
+def _token(batch, items, selection):
+    record = {"batch_id": str(batch.id), "version": batch.version,
+              "items": [str(item.id) for item in items], "selection": selection}
+    return hashlib.sha256(json.dumps(record, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
+
+
+async def _selection(db, batch, items):
+    if not items:
+        raise BusinessError(ErrorCode.VERSION_CONFLICT, "没有尚未开始的排队条目可刷新；失败任务需显式重新处理")
+    original = item_execution_payload(batch.input_payload or {}, items[0].id)
+    selection = await current_config(db, original, original.get("pipeline_version"))
+    # current 不是改变流程、学生/解析版或审核职责的入口。
+    for key in ("pipeline_version", "recognition_strategy", "review_mode", "review_policy", "source_edition"):
+        if original.get(key) != selection.get(key):
+            raise BusinessError(ErrorCode.VALIDATION_ERROR, "刷新会改变原流程或审核方式，请显式创建新批次")
+    return original, selection
+
+
+async def preview_batch_config_refresh(db, *, batch_id, identity):
+    batch = await visible_batch(db, batch_id, identity=identity)
+    _check_state(batch)
+    items = await _eligible_items(db, batch)
+    original = item_execution_payload(batch.input_payload or {}, items[0].id) if items else batch.input_payload or {}
+    result = {"version": batch.version, "eligible_count": len(items),
+              "original": execution_summary(original), "current": None,
+              "current_error": None, "confirmation_token": None}
+    try:
+        _, selection = await _selection(db, batch, items)
+        result.update(current=execution_summary(selection), confirmation_token=_token(batch, items, selection))
+    except BusinessError as exc:
+        result["current_error"] = exc.message
+    return result
+
+
+async def refresh_batch_execution_config(db, *, batch_id, identity, version, confirmation_token):
+    await visible_batch(db, batch_id, identity=identity)
+    # 与设置写入及 advance 一致：purpose -> binding -> owner，不能先锁 batch 再取配置锁。
+    purposes = list(await db.scalars(select(ModelPurposeControl.purpose).order_by(ModelPurposeControl.purpose)))
+    await db.run_sync(lambda session: lock_owner_configuration(
+        session, owner_type="import_batch", owner_id=batch_id, extra_purposes=purposes,
+    ))
+    await db.scalars(select(ReviewPolicy).where(ReviewPolicy.is_current.is_(True)).with_for_update())
+    batch = await db.scalar(select(ImportBatch).where(ImportBatch.id == batch_id)
+                            .with_for_update().execution_options(populate_existing=True))
+    if batch is None:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Import batch not found")
+    _check_state(batch)
+    if batch.version != version:
+        raise BusinessError(ErrorCode.VERSION_CONFLICT, "批次已变化，请重新读取预览并确认")
+    items = await _eligible_items(db, batch)
+    original, selection = await _selection(db, batch, items)
+    if not hmac.compare_digest(confirmation_token, _token(batch, items, selection)):
+        raise BusinessError(ErrorCode.VERSION_CONFLICT, "当前配置或待处理清单已变化，请重新读取预览并确认")
+    payload = deepcopy(batch.input_payload or {})
+    registry = payload.setdefault(REFRESHES_KEY, {"snapshots": {}, "items": {}})
+    revision = str(batch.version + 1)
+    registry["snapshots"][revision] = {key: deepcopy(selection[key]) for key in CONFIG_KEYS if key in selection}
+    registry["items"].update({str(item.id): revision for item in items})
+    batch.input_payload = payload
+    await append_audit_event(
+        db, entity_type="import_batch", entity_id=batch.id, actor=identity,
+        action="import.batch_execution_config_refreshed",
+        evidence={"old_config": execution_summary(original), "new_config": execution_summary(selection),
+                  "eligible_count": len(items), "refreshed_at": datetime.now(timezone.utc).isoformat()},
+    )
+    await db.commit()
+    await db.refresh(batch)
+    return batch

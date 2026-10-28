@@ -143,6 +143,21 @@ class ZjwBatchResponse(BaseModel):
     current_item: ZjwBatchItemDto | None = None
 
 
+class BatchConfigRefreshPreview(BaseModel):
+    version: int
+    eligible_count: int
+    original: ExecutionConfigSummary
+    current: ExecutionConfigSummary | None
+    current_error: str | None
+    confirmation_token: str | None
+
+
+class BatchConfigRefreshRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+    version: int = Field(ge=1)
+    confirmation_token: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
 class ReprocessRequest(BaseModel):
     """重处理请求：指定模式，可选引用源任务、Markdown 产物与流水线版本。"""
     mode: str
@@ -443,6 +458,28 @@ async def _batch_manifest(db, batch) -> ZjwBatchResponse:
     """批次清单的唯一实现放在 services，HTTP 与 RPC 共用，避免两端字段分叉。"""
 
     return ZjwBatchResponse(**await batch_manifest(db, batch))
+
+
+@router.get("/batches/{batch_id}/execution-config-refresh", response_model=BatchConfigRefreshPreview)
+async def preview_batch_execution_config(
+    batch_id: uuid.UUID, identity: Identity = Depends(get_current_identity),
+    db: AsyncSession = Depends(get_async_session),
+):
+    from app.services.imports.batch_config_refresh import preview_batch_config_refresh
+
+    return await preview_batch_config_refresh(db, batch_id=batch_id, identity=identity)
+
+
+@router.post("/batches/{batch_id}/execution-config-refresh", response_model=ZjwBatchResponse)
+async def refresh_batch_execution_config(
+    batch_id: uuid.UUID, payload: BatchConfigRefreshRequest,
+    identity: Identity = Depends(get_current_identity), db: AsyncSession = Depends(get_async_session),
+):
+    from app.services.imports.batch_config_refresh import refresh_batch_execution_config as refresh
+
+    batch = await refresh(db, batch_id=batch_id, identity=identity,
+                          version=payload.version, confirmation_token=payload.confirmation_token)
+    return await _batch_manifest(db, batch)
 
 
 @router.post("/batches/{batch_id}/start", response_model=ZjwBatchResponse, status_code=202)
