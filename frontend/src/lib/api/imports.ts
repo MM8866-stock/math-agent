@@ -134,6 +134,30 @@ export async function getZjwBatch(batchId: string) {
   return data
 }
 
+export interface BatchConfigRefreshPreview {
+  version: number
+  eligible_count: number
+  original: ExecutionConfigSummary
+  current: ExecutionConfigSummary | null
+  current_error: string | null
+  confirmation_token: string | null
+}
+
+/** 只读预览未开始条目的配置变化，不发起模型调用。 */
+export async function previewZjwBatchConfigRefresh(id: string) {
+  const { data } = await api.get<BatchConfigRefreshPreview>(`/imports/batches/${id}/execution-config-refresh`)
+  return data
+}
+
+/** 仅保存明确确认的配置，不开始或继续执行批次。 */
+export async function refreshZjwBatchConfig(id: string, preview: BatchConfigRefreshPreview) {
+  const { data } = await api.post<ZjwBatchDto>(`/imports/batches/${id}/execution-config-refresh`, {
+    version: preview.version,
+    confirmation_token: preview.confirmation_token,
+  })
+  return data
+}
+
 /** 取消组卷网自动采集，返回最新批次状态。 */
 export async function cancelZjwDiscovery(batchId: string) {
   const { data } = await api.post<ZjwBatchDto>(

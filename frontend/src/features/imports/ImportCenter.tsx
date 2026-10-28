@@ -831,7 +831,7 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
             </p>
           ) : null}
           {batchResult ? <BatchResultNotice result={batchResult} /> : null}
-          {source === 'zjw' && discovery ? <BatchManifest batch={discovery} cancelling={cancellingDiscovery} busy={controlsDisabled || executionBusy || cancellingDiscovery} onCancelDiscovery={() => void cancelDiscovery()} onAction={(action, itemId) => void executeBatch(action, itemId)} onClose={closeBatch} /> : null}
+          {source === 'zjw' && discovery ? <BatchManifest key={discovery.batch_id} batch={discovery} onUpdated={(next) => { setDiscovery((value) => value?.batch_id === next.batch_id ? next : value); setSuccess('未开始条目的配置已刷新，批次未自动继续。') }} cancelling={cancellingDiscovery} busy={controlsDisabled || executionBusy || cancellingDiscovery} onCancelDiscovery={() => void cancelDiscovery()} onAction={(action, itemId) => void executeBatch(action, itemId)} onClose={closeBatch} /> : null}
           {duplicatePaper ? (
             <p className="rounded-xl border border-blue-200 bg-blue-50/80 px-4 py-3 text-sm text-blue-800 shadow-2xs">
               已有试卷：
