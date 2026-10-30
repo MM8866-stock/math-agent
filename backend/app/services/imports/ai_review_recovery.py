@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 import uuid
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.models import (
     AuditEvent, ImportBatchItem, ImportBatchItemStatus, ImportJob, ImportJobStage, ImportJobStatus,
@@ -326,10 +326,16 @@ async def recover_with_current_model(db, *, job_id, operation_id: uuid.UUID, ide
     """显式冻结当前审核模型，仅重审模型不可用或调用失败的未触碰候选。"""
     from app.services.imports.recognition import _freeze_binding
     from app.services.imports.ai_review_config import REVIEW_PURPOSE, _validate_binding
-    from app.services.settings.binding_references import lock_snapshot_scopes
+    from app.models import ModelBinding
+    from app.models.model_binding import ModelBindingStatus
+    from app.services.settings.model_bindings import _chat_version_lock
 
-    # 配置修改也先锁 purpose/binding；绝不能持 job 后补此锁。
-    await db.run_sync(lambda sync: lock_snapshot_scopes(sync, [], extra_purposes=[REVIEW_PURPOSE]))
+    # 与该用途的激活、停用同用咨询锁；删除绑定不取咨询锁，故还需先锁当前行。
+    # 配置锁均先于 job/paper/candidate，避免和既有配置事务发生锁序反转。
+    await db.execute(select(func.pg_advisory_xact_lock(_chat_version_lock(REVIEW_PURPOSE))))
+    await db.scalar(select(ModelBinding).where(
+        ModelBinding.purpose == REVIEW_PURPOSE, ModelBinding.status == ModelBindingStatus.active,
+    ).with_for_update().execution_options(populate_existing=True))
     job = await db.scalar(select(ImportJob).where(ImportJob.id == job_id).with_for_update()
                           .execution_options(populate_existing=True))
     if job is None:

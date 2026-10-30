@@ -19,12 +19,13 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+import threading
 import time
 import uuid
 from datetime import UTC, datetime
 
 import pytest
-from sqlalchemy import create_engine, func, select
+from sqlalchemy import create_engine, func, select, text
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import NullPool
 
@@ -57,6 +58,9 @@ from app.services.imports.batch_execution import sync_item_from_job
 from app.services.imports.embedding_snapshot import freeze_embedding_binding_snapshot_sync
 from app.services.imports.ai_review_contract import _nonblank, canonical_hash
 from app.services.imports.ai_review_transcription_v6 import TRANSCRIPTION_V6_SCHEMA
+from app.services.imports.ai_review_config import REVIEW_PURPOSE
+from app.services.settings.model_bindings import _chat_version_lock
+from app.models.model_purpose_control import ModelPurposeControl
 from app.services.imports.stages.prepare_pdf import ImportStageError
 from app.services.questions.review import candidate_for_mutation, candidate_for_read
 from app.services.questions.source_review import _store_question_review
@@ -133,7 +137,8 @@ def _mark_awaiting_review(session, job_id) -> None:
     session.commit()
 
 
-def _add_review_binding(session, *, model_name="test/question_review_b", config_version=9002) -> ModelBinding:
+def _add_review_binding(session, *, model_name="test/question_review_b", config_version=9002,
+                        commit=True) -> ModelBinding:
     provider = ModelProvider(
         display_name=f"ai-review-current-{uuid.uuid4()}",
         provider_type="custom",
@@ -180,18 +185,24 @@ def _add_review_binding(session, *, model_name="test/question_review_b", config_
         updated_by=USER_ID,
     )
     session.add(binding)
-    session.commit()
+    if commit:
+        session.commit()
+    else:
+        session.flush()
     return binding
 
 
-def _ensure_review_purpose_control(session) -> None:
-    """迁移 0043 会补 question_review 用途控制行；测试库截断后按同一内容补种。"""
+def _set_review_purpose_control(session, present: bool) -> None:
+    """测试库截断后按迁移基线处理 question_review 用途控制行（生产缺失该行）。"""
 
-    from app.models.model_purpose_control import ModelPurposeControl
-
-    if session.scalar(select(ModelPurposeControl).where(ModelPurposeControl.purpose == "question_review")) is None:
-        session.add(ModelPurposeControl(purpose="question_review", mode="legacy", generation=0, corpus_revision=0))
-        session.commit()
+    existing = session.scalar(
+        select(ModelPurposeControl).where(ModelPurposeControl.purpose == REVIEW_PURPOSE)
+    )
+    if present and existing is None:
+        session.add(ModelPurposeControl(purpose=REVIEW_PURPOSE, mode="legacy", generation=0, corpus_revision=0))
+    elif not present and existing is not None:
+        session.delete(existing)
+    session.commit()
 
 
 def _forbidden_reviewer(request):  # pragma: no cover - 触发即测试失败
@@ -262,14 +273,15 @@ def _v6_correction(request, *, field="stem_text", value="（模型建议的题�
 
 
 def _build(session, tmp_path, monkeypatch, *, variant="succeeded",
-           codes=(MODEL_UNAVAILABLE,), human_touched=False, system_approval=False):
+           codes=(MODEL_UNAVAILABLE,), human_touched=False, system_approval=False,
+           seed_control=True):
     """构造「原审核模型不可用、待人工审核」的真实任务，并切换当前绑定。
 
     variant="succeeded" 对应生产（原任务 succeeded/routing、question_review pending）；
     variant="failed" 对应向量阶段失败的任务。返回跨会话可用的纯值。
     """
 
-    _ensure_review_purpose_control(session)
+    _set_review_purpose_control(session, seed_control)
     seeded, job_id, candidates, _gateway = _confirmed_candidates(session, tmp_path, monkeypatch)
     _seed_review_binding(session, session.get(ImportJob, job_id))
     job = session.get(ImportJob, job_id, populate_existing=True)
@@ -1586,3 +1598,206 @@ def test_technical_retry_syncs_only_its_manifest_item_on_failure(sessions, tmp_p
             assert item.error_code == CALL_FAILED
     finally:
         engine.dispose()
+
+
+# ------------------------------------------------------------------ 配置锁串行（生产无 control 行）
+
+
+def _advisory_session():
+    """开一个持有 question_review 咨询锁的事务会话（模拟配置切换/停用）。"""
+
+    engine = create_engine(TEST_DB_SYNC_URL, poolclass=NullPool)
+    session = sessionmaker(bind=engine, expire_on_commit=False)()
+    key = _chat_version_lock(REVIEW_PURPOSE)
+    assert session.scalar(text("SELECT pg_try_advisory_xact_lock(:key)"), {"key": key}) is True
+    return engine, session
+
+
+def _start_submit(job_id, operation):
+    result: dict = {}
+
+    def run():
+        try:
+            result["value"] = asyncio.run(_submit(job_id, operation))
+        except BaseException as exc:  # noqa: BLE001 - 需要观察真实异常
+            result["error"] = exc
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    return thread, result
+
+
+def _wait_blocked(thread, *, seconds=2.5):
+    thread.join(seconds)
+    assert thread.is_alive(), "恢复请求未被预期的锁阻塞，锁未生效"
+
+
+def test_recovery_freezes_active_binding_without_purpose_control_row(sessions, tmp_path, monkeypatch):
+    """生产真实基线：question_review 无 model_purpose_controls 行也要能冻结现有绑定。"""
+
+    with sessions() as session:
+        data = _build(session, tmp_path, monkeypatch, seed_control=False)
+        assert session.scalar(
+            select(func.count()).select_from(ModelPurposeControl)
+            .where(ModelPurposeControl.purpose == REVIEW_PURPOSE)
+        ) == 0
+
+    job, dispatch = asyncio.run(_submit(data["job_id"], uuid.uuid4()))
+    assert dispatch is True
+    assert job.status is ImportJobStatus.queued and job.current_stage is ImportJobStage.embedding
+    marker = _marker(data["job_id"])
+    assert marker["status"] == "pending"
+    assert marker["binding"]["binding_id"] == str(data["new_binding_id"])
+    assert marker["binding"]["config_version"] == data["new_config_version"]
+    assert marker["binding"]["model_name"] == data["new_model_name"]
+    assert marker["binding_fingerprint"] == canonical_hash(marker["binding"])
+    assert _audit(data["job_id"], "import.ai_review_current_model_recovery_requested")
+
+
+def test_recovery_takes_same_advisory_lock_as_binding_activation(sessions, tmp_path, monkeypatch):
+    """配置切换持咨询锁期间，恢复请求必须等待同一把锁，不能读到半切换状态。"""
+
+    with sessions() as session:
+        data = _build(session, tmp_path, monkeypatch, seed_control=False)
+
+    engine, holder = _advisory_session()
+    thread = None
+    try:
+        thread, result = _start_submit(data["job_id"], uuid.uuid4())
+        _wait_blocked(thread)
+        assert _marker(data["job_id"]).get("status") != "pending", "阻塞期间不得先写 marker"
+    finally:
+        holder.rollback()
+        holder.close()
+        engine.dispose()
+    thread.join(90)
+    assert not thread.is_alive()
+    assert "error" not in result, result.get("error")
+    assert _marker(data["job_id"])["status"] == "pending"
+
+
+def test_recovery_after_switch_freezes_new_active_binding(sessions, tmp_path, monkeypatch):
+    """切换竞态：恢复等到配置事务提交后，必须冻结切换后的新 active 绑定。"""
+
+    with sessions() as session:
+        data = _build(session, tmp_path, monkeypatch, seed_control=False)
+
+    engine, holder = _advisory_session()
+    thread = None
+    new_binding = None
+    try:
+        thread, result = _start_submit(data["job_id"], uuid.uuid4())
+        _wait_blocked(thread)
+        old = holder.get(ModelBinding, data["new_binding_id"], populate_existing=True)
+        old.status = ModelBindingStatus.retired
+        old.is_enabled = False
+        holder.flush()
+        new_binding = _add_review_binding(
+            holder, model_name="test/question_review_c", config_version=9003, commit=False,
+        )
+        holder.commit()
+    finally:
+        if thread is not None and thread.is_alive():
+            holder.rollback()
+        holder.close()
+        engine.dispose()
+    thread.join(90)
+    assert "error" not in result, result.get("error")
+    marker = _marker(data["job_id"])
+    assert marker["status"] == "pending"
+    assert marker["binding"]["binding_id"] == str(new_binding.id)
+    assert marker["binding"]["config_version"] == 9003
+
+
+def test_recovery_after_disable_fails_safe(sessions, tmp_path, monkeypatch):
+    """停用竞态：配置事务提交停用后，恢复必须安全失败，不得回落旧模型或写 marker。"""
+
+    with sessions() as session:
+        data = _build(session, tmp_path, monkeypatch, seed_control=False)
+    before = _marker(data["job_id"])
+    _job, before_candidates = _read(data["job_id"])
+
+    engine, holder = _advisory_session()
+    thread = None
+    try:
+        thread, result = _start_submit(data["job_id"], uuid.uuid4())
+        _wait_blocked(thread)
+        active = holder.get(ModelBinding, data["new_binding_id"], populate_existing=True)
+        active.status = ModelBindingStatus.retired
+        active.is_enabled = False
+        holder.commit()
+    finally:
+        if thread is not None and thread.is_alive():
+            holder.rollback()
+        holder.close()
+        engine.dispose()
+    thread.join(90)
+    error = result.get("error")
+    assert isinstance(error, BusinessError), error
+    assert error.code is ErrorCode.RECOGNITION_MODEL_UNAVAILABLE, error.code
+    assert _marker(data["job_id"]) == before
+    job, candidates = _read(data["job_id"])
+    assert job.status is ImportJobStatus(data["original"]["status"])
+    assert not _audit(data["job_id"], "import.ai_review_current_model_recovery_requested")
+    assert [(row.id, row.answer_text) for row in candidates] == [
+        (row.id, row.answer_text) for row in before_candidates
+    ]
+
+
+def test_recovery_waits_for_binding_row_lock_delete(sessions, tmp_path, monkeypatch):
+    """删除只锁 binding 行：删除事务未提交时恢复必须等待行锁，回滚后可正常冻结。"""
+
+    with sessions() as session:
+        data = _build(session, tmp_path, monkeypatch, seed_control=False)
+
+    engine = create_engine(TEST_DB_SYNC_URL, poolclass=NullPool)
+    connection = engine.connect()
+    transaction = connection.begin()
+    connection.execute(
+        text("SELECT id FROM model_bindings WHERE id = :id FOR UPDATE"),
+        {"id": data["new_binding_id"]},
+    )
+    thread = None
+    try:
+        thread, result = _start_submit(data["job_id"], uuid.uuid4())
+        _wait_blocked(thread)
+    finally:
+        transaction.rollback()
+        connection.close()
+        engine.dispose()
+    thread.join(90)
+    assert "error" not in result, result.get("error")
+    marker = _marker(data["job_id"])
+    assert marker["status"] == "pending"
+    assert marker["binding"]["binding_id"] == str(data["new_binding_id"])
+
+
+def test_recovery_after_binding_delete_fails_safe(sessions, tmp_path, monkeypatch):
+    """删除提交后：恢复必须安全失败，不冻结已删除绑定、不写 marker。"""
+
+    with sessions() as session:
+        data = _build(session, tmp_path, monkeypatch, seed_control=False)
+    before = _marker(data["job_id"])
+
+    engine = create_engine(TEST_DB_SYNC_URL, poolclass=NullPool)
+    connection = engine.connect()
+    transaction = connection.begin()
+    connection.execute(
+        text("DELETE FROM model_bindings WHERE id = :id"), {"id": data["new_binding_id"]},
+    )
+    thread = None
+    try:
+        thread, result = _start_submit(data["job_id"], uuid.uuid4())
+        _wait_blocked(thread)
+        transaction.commit()
+    finally:
+        if transaction.is_active:
+            transaction.rollback()
+        connection.close()
+        engine.dispose()
+    thread.join(90)
+    error = result.get("error")
+    assert isinstance(error, BusinessError), error
+    assert error.code is ErrorCode.RECOGNITION_MODEL_UNAVAILABLE, error.code
+    assert _marker(data["job_id"]) == before
+    assert not _audit(data["job_id"], "import.ai_review_current_model_recovery_requested")
