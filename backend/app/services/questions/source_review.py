@@ -532,12 +532,39 @@ def review_job_order():
     return (case((manual_review_clause(), 1), else_=0).desc(), ImportJob.created_at.desc(), ImportJob.id.desc())
 
 
+def review_only_originally_succeeded(job) -> bool:
+    """仅恢复执行期间继承原有 succeeded 资格，不提升 failed 或历史任务。"""
+    states = getattr(job, "stage_states", None) or {}
+    marker = states.get("ai_review_recovery") if isinstance(states, dict) else None
+    original = marker.get("original_job") if isinstance(marker, dict) else None
+    return bool(
+        job.status == ImportJobStatus.queued and job.current_stage == ImportJobStage.embedding
+        and isinstance(marker, dict) and marker.get("mode") == "current_model_review_only"
+        and marker.get("status") in {"pending", "running"} and not marker.get("pipeline_finished_at")
+        and isinstance(original, dict) and original.get("status") == "succeeded"
+        and not getattr(job, "cancel_requested", False)
+    )
+
+
 def reviewable_job_clause():
     """当前正式结果，或最新一份尚未替换正式关联的新版待审结果。"""
 
     pending = and_(
         or_(ImportJob.stage_inputs.has_key("recognition_review"), ImportJob.stage_inputs["pipeline_version"].astext.in_((PIPELINE_MINERU_REGION, PIPELINE_ZJW_QUESTION))),
-        ImportJob.status.in_((ImportJobStatus.running, ImportJobStatus.succeeded)),
+        or_(
+            ImportJob.status.in_((ImportJobStatus.running, ImportJobStatus.succeeded)),
+            # 仅审核恢复临时排队不应让原本可见的待审结果消失；不能使原本
+            # failed 的历史结果变为可见，其他最新结果与审核状态围栏照常生效。
+            and_(
+                ImportJob.status == ImportJobStatus.queued,
+                ImportJob.cancel_requested.is_(False),
+                ImportJob.current_stage == ImportJobStage.embedding,
+                ImportJob.stage_states["ai_review_recovery"]["mode"].astext == "current_model_review_only",
+                ImportJob.stage_states["ai_review_recovery"]["status"].astext.in_(("pending", "running")),
+                ImportJob.stage_states["ai_review_recovery"]["original_job"]["status"].astext == "succeeded",
+                ImportJob.stage_states["ai_review_recovery"]["pipeline_finished_at"].astext.is_(None),
+            ),
+        ),
         or_(
             ImportJob.stage_states["routing"]["status"].astext.in_(("awaiting_human_review", "succeeded")),
             ImportJob.stage_states["extracting_questions"]["status"].astext == "succeeded",
@@ -773,7 +800,8 @@ def finalize_reviewed_import(
         if (regions.get("confirmed_revision") != regions.get("revision")
                 or (regions.get("manual_bundles") or {}).get("active") is not True):
             raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, "人工裁剪来源尚未确认")
-    if ai_review and job.status not in {ImportJobStatus.running, ImportJobStatus.succeeded}:
+    if (ai_review and job.status not in {ImportJobStatus.running, ImportJobStatus.succeeded}
+            and not review_only_originally_succeeded(job)):
         raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, "AI review import is no longer reviewable")
     if manual_recovery and not review.get("current_result_replaced"):
         # A historical takeover may replace an already-known newer result, but
@@ -1510,6 +1538,10 @@ def _store_question_review(job: ImportJob, review: dict) -> None:
 
     if ai_review_enabled(getattr(job, "stage_inputs", None)):
         review = {**review, "policy": AI_REVIEW_POLICY}
+    if review.get("status") in {"finalized", "rejected"} and review_only_originally_succeeded(job):
+        # 人工终审先于飞行中的重审：在同一 job 锁内结束恢复，令迟到响应失效。
+        from app.services.imports.ai_review_recovery import stop_review_only_for_finalization
+        stop_review_only_for_finalization(job)
     outputs = dict(job.stage_outputs or {})
     outputs["question_review"] = review
     job.stage_outputs = outputs

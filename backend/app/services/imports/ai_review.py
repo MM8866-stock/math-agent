@@ -17,6 +17,7 @@ from contextlib import ExitStack
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 
 import httpx
 
@@ -25,8 +26,8 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm.exc import StaleDataError
 
 from app.models import (
-    CandidateStatus, ImportJob, ImportJobStage, ImportJobStatus, ModelBinding,
-    QuestionCandidate, QuestionEmbedding,
+    AuditEvent, CandidateStatus, ImportJob, ImportJobStage, ImportJobStatus, ModelBinding,
+    PaperQuestion, QuestionCandidate, QuestionEmbedding,
 )
 from app.services.imports.ai_review_config import REVIEW_PURPOSE, ai_review_enabled
 from app.services.imports.ai_review_contract import (
@@ -92,6 +93,7 @@ class _Run:
     recovery_operation_id: str | None = None
     recovery_candidate_ids: tuple[uuid.UUID, ...] = ()
     recovery_parameters: dict | None = None
+    review_only: bool = False
 
 
 @dataclass(frozen=True)
@@ -240,6 +242,25 @@ def _record_matches(candidate, job, record: dict) -> bool:
     )
 
 
+def _record_binding(candidate, job, record: dict) -> dict:
+    """仅接受与持久恢复操作及目标绑定的独立当前模型快照。"""
+    operation = record.get("_recovery_operation_id")
+    marker = _recovery_state(job)
+    history = marker.get("_history") if isinstance(marker.get("_history"), list) else []
+    for item in [marker, *history]:
+        if (isinstance(item, dict) and item.get("mode") == "current_model_review_only"
+                and item.get("operation_id") == operation
+                and str(candidate.id) in item.get("candidate_ids", [])
+                and item.get("input_fingerprint") == canonical_hash(job.stage_inputs)):
+            binding = item.get("binding")
+            from app.services.imports.ai_review_config import _validate_binding
+            _validate_binding(binding)
+            if item.get("binding_fingerprint") == canonical_hash(binding):
+                return binding
+            raise ValueError("invalid recovery binding fingerprint")
+    return job.stage_inputs[_NAMESPACE]["binding"]
+
+
 def current_ai_review_passed(candidate, job) -> bool:
     """验证当前内容/材料/冻结配置，不把合法系统增版误判为人工修改。
 
@@ -257,7 +278,7 @@ def current_ai_review_passed(candidate, job) -> bool:
         record = _mapping(evidence.get(_NAMESPACE))
         if (record.get("status") != "passed" or not _record_matches(candidate, job, record)
                 or not _digest(record.get("bundle_hash")) or not record.get("source_fingerprint")
-                or record.get("model") != public_model(job.stage_inputs[_NAMESPACE]["binding"])
+                or record.get("model") != public_model(_record_binding(candidate, job, record))
                 or type(record.get("candidate_version")) is not int or record["candidate_version"] < 1
                 or type(record.get("result_version")) is not int
                 or record["result_version"] != record["candidate_version"] + 1
@@ -336,7 +357,7 @@ def ai_review_problem(candidate, job) -> str | None:
     return {"failed": "ai_review_failed", "needs_review": "ai_review_needs_review"}.get(record.get("status"), "ai_review_invalid")
 
 
-def is_ai_review_retryable(candidate, job) -> bool:
+def is_ai_review_retryable(candidate, job, *, current_model: bool = False) -> bool:
     """端点、计数和执行器共用真实候选条件；语义/身份/来源失败不能恢复。"""
     try:
         record = _mapping(_mapping(candidate.split_evidence).get(_NAMESPACE))
@@ -345,7 +366,8 @@ def is_ai_review_retryable(candidate, job) -> bool:
             ai_review_enabled(job.stage_inputs) and not _write_protected(candidate)
             and record.get("status") == "failed" and _record_matches(candidate, job, record)
             and isinstance(issues, list) and issues
-            and all(_problem_code(issue) in _RECOVERABLE_FAILURES for issue in issues)
+            and all(_problem_code(issue) in ({"ai_review_model_unavailable", "ai_review_call_failed"}
+                                             if current_model else _RECOVERABLE_FAILURES) for issue in issues)
         )
     except (BusinessError, KeyError, TypeError, ValueError, AttributeError):
         return False
@@ -375,6 +397,14 @@ def _active_recovery(job) -> dict | None:
             raise ValueError
     except (KeyError, TypeError, ValueError, AttributeError) as exc:
         raise ImportStageError("AI_REVIEW_RECOVERY_INVALID", "显式重审状态无效，未刷新任何调用预算", retryable=False) from exc
+    if recovery.get("mode") == "current_model_review_only":
+        from app.services.imports.ai_review_config import _validate_binding
+        try:
+            _validate_binding(recovery.get("binding"))
+            if recovery.get("binding_fingerprint") != canonical_hash(recovery["binding"]):
+                raise ValueError
+        except (BusinessError, KeyError, TypeError, ValueError) as exc:
+            raise ImportStageError("AI_REVIEW_RECOVERY_INVALID", "重审模型快照无效", retryable=False) from exc
     recovery["operation_id"] = operation
     return recovery
 
@@ -427,7 +457,9 @@ def _lock_run(db, run: _Run):
         recovery = _active_recovery(job)
         if (recovery is None or recovery["operation_id"] != run.recovery_operation_id
                 or tuple(uuid.UUID(item) for item in recovery["candidate_ids"]) != run.recovery_candidate_ids
-                or recovery["request_parameters"] != run.recovery_parameters):
+                or recovery["request_parameters"] != run.recovery_parameters
+                or (recovery.get("mode") == "current_model_review_only") != run.review_only
+                or (run.review_only and recovery.get("binding") != run.binding)):
             raise _superseded()
         _assert_recovery_current(db, job)
     return job, state
@@ -477,7 +509,8 @@ def _claim_run(db, job_id, *, lifetime: ExitStack) -> _Run | None:
         return None
     if _mapping(_mapping(job.stage_states).get("embedding")).get("status") == "running":
         raise _superseded()
-    binding = deepcopy(job.stage_inputs[_NAMESPACE]["binding"])
+    binding = deepcopy(recovery["binding"] if recovery and recovery.get("mode") == "current_model_review_only"
+                       else job.stage_inputs[_NAMESPACE]["binding"])
     executor, fd = register_ai_review_executor()
     lifetime.callback(_close_executor, fd)
     now, token, owner = _now(), str(uuid.uuid4()), attempt_owner()
@@ -497,7 +530,8 @@ def _claim_run(db, job_id, *, lifetime: ExitStack) -> _Run | None:
                binding, tuple(row.id for row in candidates),
                recovery["operation_id"] if recovery else None,
                tuple(uuid.UUID(item) for item in recovery["candidate_ids"]) if recovery else (),
-               deepcopy(recovery["request_parameters"]) if recovery else None)
+               deepcopy(recovery["request_parameters"]) if recovery else None,
+               bool(recovery and recovery.get("mode") == "current_model_review_only"))
     # Register before commit: a connection failure may follow a successful DB commit.
     # ExitStack unwinds CAS cleanup before closing the executor's lifetime fd.
     lifetime.push(lambda *error: _cleanup_run(db, run, *error))
@@ -519,7 +553,9 @@ def _mark_progress(state: dict, candidate_id, *, status: str, reason: str | None
 def _claim_candidate(db, run: _Run, candidate_id) -> _Claim | None:
     job, state = _lock_run(db, run)
     candidate = db.get(QuestionCandidate, candidate_id, with_for_update=True, populate_existing=True)
-    if candidate is None or candidate.import_job_id != run.job_id or _write_protected(candidate):
+    if (candidate is None or candidate.import_job_id != run.job_id or _write_protected(candidate)
+            or (run.review_only and db.scalar(select(PaperQuestion.id).where(
+                PaperQuestion.candidate_id == candidate_id).limit(1)) is not None)):
         _mark_progress(state, candidate_id, status="stale", reason="candidate_protected")
         _set_state(job, state)
         db.commit()
@@ -533,7 +569,7 @@ def _claim_candidate(db, run: _Run, candidate_id) -> _Claim | None:
         _set_state(job, state)
         db.commit()
         return None
-    if run.recovery_operation_id is not None and (not target or not is_ai_review_retryable(candidate, job)):
+    if run.recovery_operation_id is not None and (not target or not is_ai_review_retryable(candidate, job, current_model=run.review_only)):
         # 显式恢复不能顺带重审原来 passed/needs_review 或新出现的未选中候选。
         _mark_progress(state, candidate_id, status="stale", reason="not_recovery_target")
         _set_state(job, state)
@@ -799,7 +835,9 @@ def _save(db, run: _Run, claim: _Claim, request: dict | None, decision: Decision
         candidate = db.get(QuestionCandidate, claim.candidate_id, with_for_update=True, populate_existing=True)
     except StaleDataError as exc:
         raise _CandidateChanged from exc
-    if not _matches_claim(candidate, job, claim):
+    if (not _matches_claim(candidate, job, claim)
+            or (run.review_only and db.scalar(select(PaperQuestion.id).where(
+                PaperQuestion.candidate_id == claim.candidate_id).limit(1)) is not None)):
         _mark_progress(state, claim.candidate_id, status="stale", reason="candidate_changed")
         _set_state(job, state)
         db.commit()
@@ -807,6 +845,12 @@ def _save(db, run: _Run, claim: _Claim, request: dict | None, decision: Decision
     entry = state["questions"][str(claim.candidate_id)]
     if entry.get("attempt_token") != run.token or entry.get("input_fingerprint") != claim.input_fingerprint:
         raise _superseded()
+    # 仅审核模式不重跑向量：任何建议改动内容均保留供人工处理，不能修改候选正文。
+    if run.review_only and (decision.corrections or decision.additions
+                            or _mapping(decision.result).get(SOLUTION_REGENERATION_KEY)):
+        decision = replace(decision, status="needs_review", corrections={}, additions={},
+                           issues=[*decision.issues, {"code": "ai_review_correction_requires_human",
+                                   "message": "审核建议修改内容；仅审核恢复不改原始结果，请人工核对"}])
     # 新执行绝不把生成 additions 当成原文修正，也不应用历史 wire 的建议。
     if decision.additions:
         decision = failure_decision(ReviewFailure("ai_review_generation_forbidden", "图文审核不能自动生成答案或解析，请人工核对"))
@@ -827,7 +871,7 @@ def _save(db, run: _Run, claim: _Claim, request: dict | None, decision: Decision
     old_record = deepcopy(_mapping(evidence.get(_NAMESPACE)))
     provenance = _original_provenance(candidate, claim.original)
     stamp = _now().isoformat()
-    if is_repair and decision.status in {"passed", "needs_review"}:
+    if is_repair and not run.review_only and decision.status in {"passed", "needs_review"}:
         _apply_transcription_corrections(db, candidate, evidence, provenance, decision, request=request)
         if request["response_schema"] == TRANSCRIPTION_V6_SCHEMA:
             marker = _mapping(decision.result).get(SOLUTION_REGENERATION_KEY)
@@ -835,7 +879,7 @@ def _save(db, run: _Run, claim: _Claim, request: dict | None, decision: Decision
                 provenance.pop(SOLUTION_REGENERATION_KEY, None)
             else:
                 provenance[SOLUTION_REGENERATION_KEY] = deepcopy(marker)
-    if (decision.status == "passed" and request is not None
+    if (not run.review_only and decision.status == "passed" and request is not None
             and request.get("response_schema") == TRANSCRIPTION_SCHEMA
             and _mapping(decision.result).get("schema_version") == TRANSCRIPTION_SCHEMA):
         source = _mapping(_mapping(decision.result).get("source_content"))
@@ -964,6 +1008,20 @@ def _finish(db, run: _Run) -> None:
                             if key in {"status", "model_calls", "logical_call_id", "input_fingerprint", "result_content_hash",
                                        "result_version", "_recovery_operation_id", "reason"}
                         } for candidate_id in run.recovery_candidate_ids})
+        if run.review_only:
+            original = recovery["original_job"]
+            job.status = ImportJobStatus(original["status"])
+            job.current_stage = ImportJobStage(original["current_stage"])
+            job.progress = Decimal(original["progress"]) if original["progress"] is not None else None
+            job.finished_at = datetime.fromisoformat(original["finished_at"]) if original["finished_at"] else None
+            job.error_code = original["error_code"]
+            job.error_detail = deepcopy(original["error_detail"])
+            job.celery_task_id = original["celery_task_id"]
+            recovery["pipeline_finished_at"] = state["finished_at"]
+            db.add(AuditEvent(entity_type="import_job", entity_id=job.id,
+                              action="import.ai_review_current_model_recovery_finished", actor_role="system",
+                              import_job_id=job.id, paper_id=job.paper_id,
+                              evidence={"operation_id": run.recovery_operation_id, "results": recovery["results"]}))
         _set_recovery_state(job, recovery)
     db.commit()
 

@@ -97,7 +97,8 @@ def _can_recover(job, paper, latest_id, items) -> bool:
             or (items and _current_manifest_item(job, items) is None)):
         return False
     marker = _mapping(_mapping(job.stage_states).get(RECOVERY_STATE))
-    if marker.get("status") in {"pending", "running"}:
+    if marker.get("status") in {"pending", "running"} or (marker.get("mode") == "current_model_review_only"
+            and not marker.get("pipeline_finished_at")):
         return False
     if any(_mapping(_mapping(job.stage_states).get(stage)).get("status") == "running"
            for stage in ("ai_review", "embedding", "routing")):
@@ -111,7 +112,7 @@ def _can_recover(job, paper, latest_id, items) -> bool:
         return False
 
 
-def _eligible_candidates(db, job, *, lock: bool = False) -> list[QuestionCandidate]:
+def _eligible_candidates(db, job, *, lock: bool = False, current_model: bool = False) -> list[QuestionCandidate]:
     from app.services.imports.ai_review import _material_pointer, is_ai_review_retryable
 
     statement = (select(QuestionCandidate).where(QuestionCandidate.import_job_id == job.id)
@@ -124,7 +125,7 @@ def _eligible_candidates(db, job, *, lock: bool = False) -> list[QuestionCandida
         PaperQuestion.candidate_id.in_([row.id for row in candidates]),
     )).all()) if candidates else set()
     return [row for row in candidates if row.id not in linked_ids
-            and is_ai_review_retryable(row, job) and _material_pointer(row, job) is not None]
+            and is_ai_review_retryable(row, job, current_model=current_model) and _material_pointer(row, job) is not None]
 
 
 async def ai_review_retryable_counts(db, rows, *, identity) -> dict[uuid.UUID, int]:
@@ -148,8 +149,27 @@ async def ai_review_retryable_counts(db, rows, *, identity) -> dict[uuid.UUID, i
     return counts
 
 
+def assert_recrop_handoff_current_sync(db, job) -> None:
+    """重裁续跑在每次写回持 job→paper 锁核验来源，不改变普通识别流程。"""
+    marker = _mapping(_mapping(job.stage_states).get(RECOVERY_STATE))
+    handoff = _mapping(marker.get("recrop_handoff"))
+    if marker.get("mode") != "current_model_review_only" or handoff.get("status") != "active":
+        return
+    paper = db.get(Paper, job.paper_id, with_for_update=True, populate_existing=True)
+    items = _manifest_items(db, job)
+    item = _current_manifest_item(job, items)
+    actual_result = str(paper.current_result_job_id) if paper and paper.current_result_job_id else None
+    if (paper is None or job.cancel_requested or _latest_job_id(db, job) != job.id
+            or actual_result != handoff.get("paper_result_job_id")
+            or canonical_hash(job.stage_inputs) != handoff.get("input_fingerprint")
+            or (items and (item is None or str(item.id) != handoff.get("manifest_item_id")
+                           or handoff.get("manifest_item_id") != marker.get("manifest_item_id")))):
+        raise ImportStageSuperseded("AI_REVIEW_RECROP_STALE", "重裁任务或来源已变化", retryable=False)
+
+
 def assert_recovery_current_sync(db, job, *, allow_failed: bool = False) -> None:
     """调用方持 job 锁；失败续跑仅在同事务中验证，不刷新 operation 或预算。"""
+    assert_recrop_handoff_current_sync(db, job)
     marker = recovery_pipeline_state(job)
     if marker is None:
         return
@@ -177,12 +197,198 @@ def assert_recovery_current_sync(db, job, *, allow_failed: bool = False) -> None
         raise ImportStageSuperseded("AI_REVIEW_RECOVERY_STALE", "重审目标已不属于当前导入任务", retryable=False)
 
 
+def finish_recrop_handoff(job) -> None:
+    states = deepcopy(job.stage_states or {})
+    marker = _mapping(states.get(RECOVERY_STATE))
+    handoff = _mapping(marker.get("recrop_handoff"))
+    if handoff.get("status") == "active":
+        handoff.update(status="finished", finished_at=datetime.now(timezone.utc).isoformat())
+        marker["recrop_handoff"] = handoff
+        states[RECOVERY_STATE] = marker
+        job.stage_states = states
+
+
 def finish_recovery_pipeline(job) -> None:
     marker = recovery_pipeline_state(job)
     if marker is not None:
         job.stage_states = {**job.stage_states, RECOVERY_STATE: {
             **marker, "pipeline_finished_at": datetime.now(timezone.utc).isoformat(),
         }}
+
+
+def handoff_review_only_for_recrop(db, job, identity) -> None:
+    """持 job 锁撤销重审并交给显式重裁；不恢复原状态或改变候选。"""
+    states = deepcopy(job.stage_states or {})
+    marker = _mapping(states.get(RECOVERY_STATE))
+    if marker.get("mode") != "current_model_review_only" or not marker.get("operation_id"):
+        return
+    paper = db.get(Paper, job.paper_id, with_for_update=True, populate_existing=True)
+    items = _manifest_items(db, job)
+    item = _current_manifest_item(job, items)
+    if (paper is None or _latest_job_id(db, job) != job.id
+            or (items and (item is None or str(item.id) != marker.get("manifest_item_id")))):
+        raise BusinessError(ErrorCode.VERSION_CONFLICT, "重裁来源已变化，请刷新后重新处理")
+    now = datetime.now(timezone.utc).isoformat()
+    active = marker.get("status") in {"pending", "running"} and not marker.get("pipeline_finished_at")
+    if active:
+        marker.update(status="failed", finished_at=now, pipeline_finished_at=now,
+                      stop_reason="region_review_reopened")
+    marker["recrop_handoff"] = {
+        "status": "active", "manifest_item_id": marker.get("manifest_item_id"), "started_at": now,
+        "paper_result_job_id": str(paper.current_result_job_id) if paper.current_result_job_id else None,
+        "input_fingerprint": canonical_hash(job.stage_inputs),
+    }
+    states[RECOVERY_STATE] = marker
+    job.stage_states = states
+    db.add(AuditEvent(entity_type="import_job", entity_id=job.id,
+                      action="import.ai_review_current_model_recovery_recrop_handoff",
+                      actor_user_id=identity.user_id, actor_role=identity.role.value,
+                      import_job_id=job.id, paper_id=job.paper_id, reason="region_review_reopened",
+                      evidence={"operation_id": marker.get("operation_id"), "stopped_active_recovery": active}))
+
+
+def stop_review_only_for_finalization(job) -> None:
+    """人工定稿持 job 锁，原子废止重审；由调用方提交定稿和审计。"""
+    from sqlalchemy.orm import object_session
+
+    states = deepcopy(job.stage_states or {})
+    marker = _mapping(states.get(RECOVERY_STATE))
+    original = marker["original_job"]
+    job.status = ImportJobStatus(original["status"])
+    job.current_stage = ImportJobStage(original["current_stage"])
+    job.progress = Decimal(original["progress"]) if original["progress"] is not None else None
+    job.finished_at = datetime.fromisoformat(original["finished_at"]) if original["finished_at"] else None
+    job.error_code, job.error_detail = original["error_code"], deepcopy(original["error_detail"])
+    job.celery_task_id = original["celery_task_id"]
+    now = datetime.now(timezone.utc).isoformat()
+    marker.update(status="failed", finished_at=now, pipeline_finished_at=now, stop_reason="human_finalized")
+    review = _mapping(states.get("ai_review"))
+    if review.get("status") in {"pending", "running"}:
+        states["ai_review"] = {**review, "status": "failed", "attempt_token": None,
+                               "attempt_owner": None, "attempt_executor": None, "attempt_expires_at": None}
+    states[RECOVERY_STATE] = marker
+    job.stage_states = states
+    object_session(job).add(AuditEvent(
+        entity_type="import_job", entity_id=job.id,
+        action="import.ai_review_current_model_recovery_stopped", actor_role="system",
+        import_job_id=job.id, paper_id=job.paper_id, reason="human_finalized",
+        evidence={"operation_id": marker["operation_id"]},
+    ))
+
+
+def stop_review_only(db, job_id, operation_id: str, *, reason: str, invalid_only: bool = False) -> None:
+    """仅在本操作仍持有 job 时安全结束；不覆盖后继任务及人工状态。"""
+    db.rollback()
+    job = db.get(ImportJob, job_id, with_for_update=True, populate_existing=True)
+    marker = deepcopy(_mapping(_mapping(job.stage_states).get(RECOVERY_STATE))) if job else {}
+    if (job is None or marker.get("mode") != "current_model_review_only"
+            or marker.get("operation_id") != operation_id or marker.get("status") not in {"pending", "running"}
+            or job.status not in {ImportJobStatus.queued, ImportJobStatus.running}):
+        db.rollback()
+        return
+    if invalid_only:
+        try:
+            assert_recovery_current_sync(db, job)
+        except ImportStageSuperseded:
+            pass
+        else:
+            db.rollback()
+            return
+    elif _mapping(_mapping(job.stage_states).get("ai_review")).get("status") == "running":
+        # 不能因另一个重复投递的异常而终止存活执行者。
+        db.rollback()
+        return
+    original = marker["original_job"]
+    job.status = ImportJobStatus(original["status"])
+    job.current_stage = ImportJobStage(original["current_stage"])
+    job.progress = Decimal(original["progress"]) if original["progress"] is not None else None
+    job.finished_at = datetime.fromisoformat(original["finished_at"]) if original["finished_at"] else None
+    job.error_code, job.error_detail = original["error_code"], deepcopy(original["error_detail"])
+    job.celery_task_id = original["celery_task_id"]
+    job.cancel_requested = False
+    now = datetime.now(timezone.utc).isoformat()
+    marker.update(status="failed", finished_at=now, pipeline_finished_at=now, stop_reason=reason)
+    states = deepcopy(job.stage_states or {})
+    review = _mapping(states.get("ai_review"))
+    if review.get("status") in {"pending", "running"}:
+        states["ai_review"] = {**review, "status": "failed", "attempt_token": None,
+                               "attempt_owner": None, "attempt_executor": None, "attempt_expires_at": None}
+    states[RECOVERY_STATE] = marker
+    job.stage_states = states
+    db.add(AuditEvent(entity_type="import_job", entity_id=job.id,
+                      action="import.ai_review_current_model_recovery_stopped", actor_role="system",
+                      import_job_id=job.id, paper_id=job.paper_id,
+                      reason=reason, evidence={"operation_id": operation_id}))
+    db.commit()
+
+
+async def recover_with_current_model(db, *, job_id, operation_id: uuid.UUID, identity):
+    """显式冻结当前审核模型，仅重审模型不可用或调用失败的未触碰候选。"""
+    from app.services.imports.recognition import _freeze_binding
+    from app.services.imports.ai_review_config import REVIEW_PURPOSE, _validate_binding
+    from app.services.settings.binding_references import lock_snapshot_scopes
+
+    # 配置修改也先锁 purpose/binding；绝不能持 job 后补此锁。
+    await db.run_sync(lambda sync: lock_snapshot_scopes(sync, [], extra_purposes=[REVIEW_PURPOSE]))
+    job = await db.scalar(select(ImportJob).where(ImportJob.id == job_id).with_for_update()
+                          .execution_options(populate_existing=True))
+    if job is None:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Import job not found")
+    await _assert_control_permission(db, job, identity)
+    await db.run_sync(lambda sync: restore_import_trace(sync, job))
+    previous = deepcopy(_mapping(_mapping(job.stage_states).get(RECOVERY_STATE)))
+    history = previous.get("_history") if isinstance(previous.get("_history"), list) else []
+    if any(_mapping(item).get("operation_id") == str(operation_id) for item in [previous, *history]):
+        await db.commit()
+        return job, False
+    if previous.get("status") in {"pending", "running"} or job.status in {ImportJobStatus.queued, ImportJobStatus.running}:
+        raise BusinessError(ErrorCode.IDEMPOTENCY_CONFLICT, "An AI review recovery is already active")
+    paper = await db.scalar(select(Paper).where(Paper.id == job.paper_id).with_for_update()
+                            .execution_options(populate_existing=True))
+    latest_id, items = await db.run_sync(lambda sync: (_latest_job_id(sync, job), _manifest_items(sync, job)))
+    if not _can_recover(job, paper, latest_id, items):
+        raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, "Only current unfinished AI review failures may be recovered")
+    candidates = await db.run_sync(lambda sync: _eligible_candidates(sync, job, lock=True, current_model=True))
+    if not candidates:
+        raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, "No untouched model-unavailable or call-failed AI reviews")
+    binding = await _freeze_binding(db, REVIEW_PURPOSE, images=True)
+    _validate_binding(binding)
+    now = datetime.now(timezone.utc).isoformat()
+    item = _current_manifest_item(job, items)
+    marker = {
+        "mode": "current_model_review_only", "operation_id": str(operation_id), "status": "pending",
+        "candidate_ids": [str(row.id) for row in candidates],
+        "request_parameters": {"max_attempts": 5, "retry_delay_seconds": 10},
+        "binding": binding, "binding_fingerprint": canonical_hash(binding),
+        "requested_at": now, "actor_user_id": str(identity.user_id),
+        "paper_result_job_id": str(paper.current_result_job_id) if paper.current_result_job_id else None,
+        "input_fingerprint": canonical_hash(job.stage_inputs),
+        "manifest_item_id": str(item.id) if item else None,
+        "original_job": {"status": job.status.value, "current_stage": job.current_stage.value,
+                         "progress": str(job.progress) if job.progress is not None else None,
+                         "finished_at": job.finished_at.isoformat() if job.finished_at else None,
+                         "error_code": job.error_code, "error_detail": deepcopy(job.error_detail),
+                         "celery_task_id": job.celery_task_id},
+    }
+    if previous:
+        previous.pop("_history", None)
+        marker["_history"] = [*history, previous]
+    states = deepcopy(job.stage_states or {})
+    states["ai_review"] = {**_mapping(states.get("ai_review")), "status": "pending",
+                           "attempt_token": None, "attempt_owner": None, "attempt_executor": None,
+                           "attempt_expires_at": None, "finished_at": None}
+    states[RECOVERY_STATE] = marker
+    job.stage_states = states
+    job.status, job.current_stage = ImportJobStatus.queued, ImportJobStage.embedding
+    job.finished_at = None
+    job.celery_task_id = None
+    db.add(AuditEvent(entity_type="import_job", entity_id=job.id,
+                      action="import.ai_review_current_model_recovery_requested",
+                      actor_user_id=identity.user_id, actor_role=identity.role.value,
+                      import_job_id=job.id, paper_id=job.paper_id,
+                      evidence={key: value for key, value in marker.items() if key != "_history"}))
+    await db.commit()
+    return job, True
 
 
 async def retry_ai_review(db, *, job_id, operation_id: uuid.UUID, identity):
@@ -199,7 +405,9 @@ async def retry_ai_review(db, *, job_id, operation_id: uuid.UUID, identity):
         if any(_mapping(item).get("operation_id") == str(operation_id) for item in [previous, *history]):
             await db.commit()
             return job, False
-        if previous.get("status") in {"pending", "running"} or job.status in {ImportJobStatus.queued, ImportJobStatus.running}:
+        if (previous.get("status") in {"pending", "running"}
+                or (previous.get("mode") == "current_model_review_only" and not previous.get("pipeline_finished_at"))
+                or job.status in {ImportJobStatus.queued, ImportJobStatus.running}):
             raise BusinessError(ErrorCode.IDEMPOTENCY_CONFLICT, "An AI review recovery is already active")
         paper = await db.scalar(select(Paper).where(Paper.id == job.paper_id).with_for_update()
                                 .execution_options(populate_existing=True))

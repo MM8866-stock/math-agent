@@ -36,7 +36,7 @@ from app.tasks.discovery_tasks import (
 from app.services.zjw.url_rules import contains_sensitive_query
 from app.utils.errors import BusinessError, ErrorCode
 from app.services.imports.control import cancel_job, retry_job
-from app.services.imports.ai_review_recovery import retry_ai_review
+from app.services.imports.ai_review_recovery import recover_with_current_model, retry_ai_review
 from app.schemas.layout_capacity import LayoutCapacityRecoveryRequest
 from app.services.imports.layout_capacity_recovery import recover_layout_capacity
 from app.services.imports.limits import MAX_LAYOUT_INPUT_CHARS
@@ -249,6 +249,21 @@ async def retry_import_ai_review(
     job, dispatch = await retry_ai_review(
         db, job_id=job_id, operation_id=body.operation_id, identity=identity,
     )
+    if dispatch:
+        with trace_context(normalize_trace_id(getattr(job, "trace_id", None)) or job.id.hex):
+            try_dispatch_import_job(job.id, dispatcher=dispatch_import_job.delay)
+    return await get_import_job(db, job.id, identity=identity)
+
+
+@router.post("/{job_id}/ai-review/recover-current-model", status_code=202)
+async def recover_import_ai_review_current_model(
+    job_id: uuid.UUID,
+    body: AiReviewRetryRequest,
+    identity: Identity = Depends(get_current_identity),
+    db: AsyncSession = Depends(get_async_session),
+):
+    """使用当前独立审核模型，仅重审旧模型不可用或调用失败且未人工处理的候选。"""
+    job, dispatch = await recover_with_current_model(db, job_id=job_id, operation_id=body.operation_id, identity=identity)
     if dispatch:
         with trace_context(normalize_trace_id(getattr(job, "trace_id", None)) or job.id.hex):
             try_dispatch_import_job(job.id, dispatcher=dispatch_import_job.delay)

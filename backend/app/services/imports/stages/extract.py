@@ -1063,6 +1063,11 @@ def _mineru_attempt_current(db, job, attempt, *, revision=None, bundle_hashes=No
         return False
     if getattr(job, "current_stage", None) != ImportJobStage.extracting_questions:
         return False
+    from app.services.imports.ai_review_recovery import assert_recrop_handoff_current_sync
+    try:
+        assert_recrop_handoff_current_sync(db, job)
+    except ImportStageSuperseded:
+        return False
     if revision is None and bundle_hashes is None and not fingerprints:
         return True
     regions = (job.stage_outputs or {}).get("regions") if isinstance(job.stage_outputs, dict) else None

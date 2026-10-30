@@ -7,7 +7,7 @@ import json
 from app.models import AuditEvent, CandidateStatus, ImportJobStatus
 from app.services.imports.ai_review_config import REVIEW_POLICY as AI_REVIEW_POLICY, ai_review_enabled
 from app.services.imports.review_mode import RULES_POLICY, automatic_review_enabled
-from app.services.questions.source_review import approval_blockers, content_hash_of, load_current_bundle
+from app.services.questions.source_review import approval_blockers, content_hash_of, load_current_bundle, review_only_originally_succeeded
 from app.utils.errors import BusinessError, ErrorCode
 
 
@@ -93,7 +93,8 @@ def _valid_ai_system_approval(candidate, job, approval: dict, *, stage: str = "i
     evidence = candidate.split_evidence or {}
     if (
         getattr(job, "cancel_requested", False)
-        or getattr(job, "status", None) not in {ImportJobStatus.running, ImportJobStatus.succeeded}
+        or (getattr(job, "status", None) not in {ImportJobStatus.running, ImportJobStatus.succeeded}
+            and not review_only_originally_succeeded(job))
         or getattr(candidate, "reviewed_by", None) is not None
         or evidence.get("human_approval")
         or evidence.get("human_content_edited")

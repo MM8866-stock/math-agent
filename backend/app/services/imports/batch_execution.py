@@ -212,20 +212,23 @@ def sync_item_from_job(session, job: ImportJob) -> tuple[uuid.UUID | None, bool]
     restore_import_trace(session, batch)
     recovery = (job.stage_states or {}).get("ai_review_recovery")
     if isinstance(recovery, dict) and recovery.get("operation_id"):
-        # 重审不占用整批 running 名额，也不自动恢复整批；只同步本 marker
-        # 所属的当前 item。继续沿用 batch→item 锁序，不在此额外领取 job 锁。
+        # 只同步原 marker 明确绑定且仍属于本 job/paper 的未终结 item；
+        # 不领取整批 running 名额，也绝不推进批次。继续沿用 batch→item 锁序。
         item = session.scalar(select(ImportBatchItem).where(
             ImportBatchItem.batch_id == job.batch_id,
             ImportBatchItem.job_id == job.id,
             ImportBatchItem.paper_id == job.paper_id,
         ).with_for_update())
-        if item is not None and str(item.id) == recovery.get("manifest_item_id"):
-            if job.status == ImportJobStatus.succeeded and item.status == ItemStatus.failed:
+        if (item is not None and str(item.id) == recovery.get("manifest_item_id")
+                and item.status in {ItemStatus.failed, ItemStatus.awaiting_review}):
+            if job.status == ImportJobStatus.succeeded:
                 item.status = ItemStatus.awaiting_review
                 item.error_code, item.error_detail = None, None
-            elif job.status == ImportJobStatus.failed and item.status in {ItemStatus.failed, ItemStatus.awaiting_review}:
+            elif job.status == ImportJobStatus.failed:
                 item.status = ItemStatus.failed
                 item.error_code, item.error_detail = job.error_code, job.error_detail
+            elif job.status == ImportJobStatus.cancelled:
+                item.status = ItemStatus.cancelled
             return batch.id, False
     item = session.scalar(
         select(ImportBatchItem)

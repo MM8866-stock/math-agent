@@ -57,7 +57,39 @@ def dispatch_import_job(job_id: str):
                     ImportBatchItem.status.in_((ImportBatchItemStatus.failed, ImportBatchItemStatus.awaiting_review)),
                 )) is not None
             )
-            admitted = recovery_admitted or not manifest_job or (
+            marker = (job.stage_states or {}).get("ai_review_recovery") if job is not None else None
+            handoff = marker.get("recrop_handoff") if isinstance(marker, dict) else None
+            try:
+                handoff_item_id = uuid.UUID(handoff["manifest_item_id"]) if isinstance(handoff, dict) else None
+            except (KeyError, TypeError, ValueError, AttributeError):
+                handoff_item_id = None
+            handoff_current = True
+            if isinstance(handoff, dict) and handoff.get("status") == "active" and job.status in (ImportJobStatus.queued, ImportJobStatus.running) and not job.cancel_requested:
+                from app.services.imports.ai_review_recovery import assert_recrop_handoff_current_sync
+                from app.services.imports.stages.prepare_pdf import ImportStageSuperseded
+                try:
+                    assert_recrop_handoff_current_sync(session, job)
+                except ImportStageSuperseded:
+                    handoff_current = False
+            if not handoff_current:
+                # 来源已被后续操作取代，不修改后继状态，也不反复派发旧阶段。
+                session.commit()
+                return
+            handoff_admitted = bool(
+                manifest_job and handoff_current and handoff_item_id is not None and handoff.get("status") == "active"
+                and marker.get("manifest_item_id") == str(handoff_item_id)
+                and job.status in (ImportJobStatus.queued, ImportJobStatus.running)
+                and job.current_stage is not None and job.current_stage.value in
+                    {"extracting_questions", "embedding", "deduplicating", "routing"}
+                and session.scalar(select(ImportBatchItem.id).where(
+                    ImportBatchItem.batch_id == job.batch_id,
+                    ImportBatchItem.job_id == job.id,
+                    ImportBatchItem.paper_id == job.paper_id,
+                    ImportBatchItem.status.in_((ImportBatchItemStatus.failed, ImportBatchItemStatus.awaiting_review)),
+                    ImportBatchItem.id == handoff_item_id,
+                )) is not None
+            )
+            admitted = handoff_current and (recovery_admitted or handoff_admitted or not manifest_job or (
                 job.status in (ImportJobStatus.queued, ImportJobStatus.running)
                 and session.scalar(
                     select(ImportBatchItem.id).where(
@@ -67,16 +99,62 @@ def dispatch_import_job(job_id: str):
                     )
                 )
                 is not None
-            )
-            queue_next = run_import_job(session, uuid.UUID(job_id)) if admitted else False
+            ))
+            marker = (job.stage_states or {}).get("ai_review_recovery") if job is not None else None
+            if (isinstance(marker, dict) and marker.get("mode") == "current_model_review_only"
+                    and not marker.get("pipeline_finished_at")):
+                # 重复投递包括操作结束后的迟到消息，都不能进入原下游管线。
+                active = (marker.get("status") in {"pending", "running"}
+                          and job.status in (ImportJobStatus.queued, ImportJobStatus.running))
+                session.commit()
+                if active:
+                    from app.services.imports.ai_review import run_ai_review
+                    from app.services.imports.ai_review_recovery import stop_review_only
+                    from app.services.imports.stages.prepare_pdf import ImportStageSuperseded
+                    operation_id = marker.get("operation_id")
+                    try:
+                        if admitted and not job.cancel_requested:
+                            run_ai_review(session, uuid.UUID(job_id))
+                        else:
+                            stop_review_only(session, uuid.UUID(job_id), operation_id, reason="manifest_changed", invalid_only=True)
+                    except ImportStageSuperseded:
+                        # 其他存活执行者可能持有租约；只有取消或来源失效才能结束本操作。
+                        session.rollback()
+                        current = session.get(ImportJob, uuid.UUID(job_id), with_for_update=True, populate_existing=True)
+                        from app.services.imports.ai_review_recovery import assert_recovery_current_sync
+                        try:
+                            if current is not None:
+                                assert_recovery_current_sync(session, current)
+                        except ImportStageSuperseded:
+                            stop_review_only(session, uuid.UUID(job_id), operation_id, reason="recovery_stale", invalid_only=True)
+                        else:
+                            session.rollback()
+                    except Exception:
+                        logger.error("review-only recovery failed for job %s", job_id)
+                        stop_review_only(session, uuid.UUID(job_id), operation_id, reason="execution_failed")
+                return
+            if (isinstance(marker, dict) and marker.get("mode") == "current_model_review_only"
+                    and not (isinstance(handoff, dict) and handoff.get("status") == "active")
+                    and job.status in (ImportJobStatus.succeeded, ImportJobStatus.failed)):
+                session.commit()
+                return
+            # 重裁已结束的迟到消息只同步结果，不能把 failed 主流程当成重试重新执行。
+            handoff_terminal = (isinstance(handoff, dict) and handoff.get("status") == "active"
+                                and job.status in (ImportJobStatus.succeeded, ImportJobStatus.failed,
+                                                   ImportJobStatus.cancelled, ImportJobStatus.skipped_duplicate))
+            queue_next = run_import_job(session, uuid.UUID(job_id)) if admitted and not handoff_terminal else False
             from app.services.imports.batch_execution import sync_item_from_job
 
-            job = session.get(ImportJob, uuid.UUID(job_id), populate_existing=True)
+            job = session.get(ImportJob, uuid.UUID(job_id), with_for_update=True, populate_existing=True)
             if job is not None:
                 restore_import_trace(session, job)
             batch_id, should_advance = (
                 sync_item_from_job(session, job) if job else (None, False)
             )
+            if job is not None and job.status in (ImportJobStatus.succeeded, ImportJobStatus.failed,
+                                                   ImportJobStatus.cancelled, ImportJobStatus.skipped_duplicate):
+                from app.services.imports.ai_review_recovery import finish_recrop_handoff
+                finish_recrop_handoff(job)
             batch_trace = None
             if batch_id is not None:
                 from app.models import ImportBatch

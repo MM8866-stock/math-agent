@@ -415,6 +415,8 @@ def reopen_regions(db, job, expected_revision: int, identity) -> dict:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "已取消的任务不能重开裁剪")
     _reject_published(db, job)
     reopen_question_source_bundles(db, job)
+    from app.services.imports.ai_review_recovery import handoff_review_only_for_recrop
+    handoff_review_only_for_recrop(db, job, identity)
     states = dict(job.stage_states or {})
     previous = dict(states.get("extracting_questions") or {})
     # 下游只按 attempt_token 核对执行权：重开必须换掉令牌，已领取的执行才不能
