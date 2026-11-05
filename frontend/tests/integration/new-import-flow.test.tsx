@@ -1,6 +1,7 @@
 // 模块职责：前端自动化测试（frontend/tests/integration/new-import-flow.test.tsx）。
 
-import { render, screen, waitFor } from '@testing-library/react'
+import { screen, waitFor } from '@testing-library/react'
+import { renderAsAdministrator as render } from '../helpers/authenticated-component-fixture'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { beforeEach, expect, it } from 'vitest'
@@ -93,6 +94,7 @@ it('submits a Zujuan batch with mathematics and automatic pagination defaults', 
       pipeline_version: 'zjw-question-llm-v1',
       review_mode: 'automatic',
       source_edition: 'annotated',
+      metadata_course_scope: null,
     }),
   )
   expect(await screen.findByText('已提交组卷网采集任务。')).toBeVisible()

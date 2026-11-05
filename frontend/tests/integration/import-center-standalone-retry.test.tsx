@@ -4,7 +4,8 @@
  * 入口按该任务自身计数显示、提交后可继续轮询该任务详情，且不误用列表页其他任务的数据。
  */
 
-import { act, render, screen, waitFor, within } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
+import { renderAsAdministrator as render } from '../helpers/authenticated-component-fixture'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
