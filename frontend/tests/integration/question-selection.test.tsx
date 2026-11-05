@@ -1,9 +1,10 @@
 // 模块职责：前端自动化测试（frontend/tests/integration/question-selection.test.tsx）。
 
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it } from 'vitest'
+import { renderAsAdministrator as render, renderWithAuth, testRegularUser } from '../helpers/authenticated-component-fixture'
 
 import { QuestionLibrary } from '@/features/questions/QuestionLibrary'
 import type { QuestionDto } from '@/lib/api'
@@ -43,7 +44,6 @@ let items: QuestionDto[]
 let deletedIds: string[]
 
 beforeEach(() => {
-  vi.stubEnv('NEXT_PUBLIC_CURRENT_USER_ROLE', 'admin')
   items = [firstQuestion, secondQuestion]
   deletedIds = []
   server.use(
@@ -69,8 +69,6 @@ beforeEach(() => {
     }),
   )
 })
-
-afterEach(() => vi.unstubAllEnvs())
 
 /**
  * 等待列表真正就绪：region 现在始终渲染，必须等 aria-busy 落地后才能交互。
@@ -104,7 +102,7 @@ describe('question cards and selection', () => {
     expect(within(list).queryByRole('heading', { level: 2 })).toBeInTheDocument()
     expect(within(list).getByRole('link')).toHaveAttribute('href', '/questions/q-1')
     expect(container.querySelector('.katex')).not.toBeNull()
-    expect(within(list).getByText('题目编号 10231')).toBeVisible()
+    expect(within(list).getByRole('button', { name: '复制题目 10231 题干' })).toBeVisible()
     expect(screen.queryByText('选项正文')).not.toBeInTheDocument()
     expect(screen.queryByText('正确答案')).not.toBeInTheDocument()
     expect(screen.queryByText('完整解析')).not.toBeInTheDocument()
@@ -169,7 +167,7 @@ describe('question cards and selection', () => {
     render(<QuestionLibrary />)
     await enterSelection(user)
     await user.click(screen.getByRole('button', { name: '全选本页' }))
-    await user.type(screen.getByLabelText('题干或题目编号'), '第二道题')
+    await user.type(screen.getByLabelText('题干、知识与方法'), '第二道题')
     await user.click(screen.getByRole('button', { name: '搜索' }))
 
     await waitFor(() => expect(screen.queryByText(firstQuestion.stem_text)).not.toBeInTheDocument())
@@ -228,14 +226,14 @@ describe('question cards and selection', () => {
     render(<QuestionLibrary />)
     await enterSelection(user)
     await user.click(screen.getByRole('checkbox', { name: '选择题目 10231' }))
-    await user.type(screen.getByLabelText('题干或题目编号'), '尚未提交的筛选')
+    await user.type(screen.getByLabelText('题干、知识与方法'), '尚未提交的筛选')
     await user.click(screen.getByRole('button', { name: '删除所选（1）' }))
     await user.click(screen.getByRole('button', { name: '确认删除题目' }))
 
     await screen.findByRole('status', { name: '删除结果' })
     expect(await screen.findByText(secondQuestion.stem_text)).toBeVisible()
     expect(screen.queryByText(firstQuestion.stem_text)).not.toBeInTheDocument()
-    expect(screen.getByLabelText('题干或题目编号')).toHaveValue('尚未提交的筛选')
+    expect(screen.getByLabelText('题干、知识与方法')).toHaveValue('尚未提交的筛选')
     expect(deletedIds).toEqual(['q-1'])
   })
 
@@ -294,7 +292,7 @@ describe('question cards and selection', () => {
       expect(screen.getByRole('button', { name: '全选本页' })).toBeDisabled()
       expect(screen.getByRole('button', { name: '下一页' })).toBeDisabled()
       expect(screen.getByRole('button', { name: '搜索' })).toBeDisabled()
-      expect(screen.getByLabelText('题干或题目编号')).toBeDisabled()
+      expect(screen.getByLabelText('题干、知识与方法')).toBeDisabled()
     } finally {
       gate.resolve()
     }
@@ -422,9 +420,8 @@ describe('question cards and selection', () => {
   })
 
   it('allows selection but hides all deletion controls from a regular user', async () => {
-    vi.stubEnv('NEXT_PUBLIC_CURRENT_USER_ROLE', 'user')
     const user = userEvent.setup()
-    render(<QuestionLibrary />)
+    renderWithAuth(<QuestionLibrary />, testRegularUser)
     await enterSelection(user)
     await user.click(screen.getByRole('button', { name: '全选本页' }))
 
