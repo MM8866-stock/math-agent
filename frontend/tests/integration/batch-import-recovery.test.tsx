@@ -1,5 +1,6 @@
 // 模块职责：组卷网批次两阶段串行导入前端验收——刷新恢复、重新进入与请求竞争。
-import { act, configure, render, screen, waitFor } from '@testing-library/react'
+import { act, configure, screen, waitFor } from '@testing-library/react'
+import { renderAsAdministrator as render } from '../helpers/authenticated-component-fixture'
 import userEvent from '@testing-library/user-event'
 import { delay, http, HttpResponse } from 'msw'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
