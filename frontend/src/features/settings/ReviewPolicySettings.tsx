@@ -9,15 +9,13 @@ import { useEffect, useState } from 'react'
 
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { getReviewPolicy, restoreReviewPolicy, type ReviewPolicyDto, updateReviewPolicy } from '@/lib/api'
-import type { CurrentUser } from '@/lib/auth/types'
 import { useCurrentUser } from '@/lib/auth/useCurrentUser'
 import { toErrorView } from '@/lib/view-models/errors'
 
 
 /** 渲染审核策略表单；非管理员显示无权访问，保存与恢复默认都走确认流程。 */
-export function ReviewPolicySettings({ user }: { user?: CurrentUser }) {
-  const detectedUser = useCurrentUser()
-  const currentUser = user ?? detectedUser
+export function ReviewPolicySettings() {
+  const currentUser = useCurrentUser()
   const [policy, setPolicy] = useState<ReviewPolicyDto | null>(null)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)

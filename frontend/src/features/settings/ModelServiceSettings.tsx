@@ -8,7 +8,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 
 import { getModelBindings, getModelProviders, type ModelBindingPurposeDto, type ModelProviderDto } from '@/lib/api'
-import type { CurrentUser } from '@/lib/auth/types'
 import { useCurrentUser } from '@/lib/auth/useCurrentUser'
 import { toErrorView } from '@/lib/view-models/errors'
 import { toProviderView } from '@/lib/view-models/settings'
@@ -54,9 +53,8 @@ const PROTECTED_BINDING_STATUSES = new Set([
 ])
 
 /** 渲染模型服务设置：非管理员显示无权访问，否则按页签展示用途、服务商与变更记录。 */
-export function ModelServiceSettings({ user }: { user?: CurrentUser }) {
-  const detectedUser = useCurrentUser()
-  const currentUser = user ?? detectedUser
+export function ModelServiceSettings() {
+  const currentUser = useCurrentUser()
   const [providers, setProviders] = useState<ModelProviderDto[]>([])
   const [purposes, setPurposes] = useState<ModelBindingPurposeDto[]>([])
   const [loading, setLoading] = useState(true)

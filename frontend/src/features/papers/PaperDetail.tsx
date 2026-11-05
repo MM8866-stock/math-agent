@@ -28,7 +28,6 @@ import {
   getPaperQuestions,
   updatePaper,
 } from '@/lib/api'
-import type { CurrentUser } from '@/lib/auth/types'
 import { useCurrentUser } from '@/lib/auth/useCurrentUser'
 import { useAuth } from '@/lib/auth/AuthProvider'
 import { toErrorView } from '@/lib/view-models/errors'
@@ -42,9 +41,8 @@ import { ProcessingHistory } from './ProcessingHistory'
 type DetailTab = 'questions' | 'source' | 'history' | 'audit'
 
 /** 渲染试卷详情：元数据表单、各标签页内容与删除/重跑等操作。 */
-export function PaperDetail({ paperId, user }: { paperId: string; user?: CurrentUser }) {
-  const detectedUser = useCurrentUser()
-  const currentUser = user ?? detectedUser
+export function PaperDetail({ paperId }: { paperId: string }) {
+  const currentUser = useCurrentUser()
   const [paper, setPaper] = useState<PaperDto | null>(null)
   const [draft, setDraft] = useState<PaperPatchDto | null>(null)
   const [questions, setQuestions] = useState<PaperQuestionDto[]>([])
