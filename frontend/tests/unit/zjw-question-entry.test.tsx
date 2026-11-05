@@ -63,7 +63,7 @@ describe('组卷网逐题最小入口', () => {
     await user.type(screen.getByLabelText('组卷网链接'), URL)
     await user.click(screen.getByRole('button', { name: '开始导入' }))
     await waitFor(() => expect(payloads).toEqual([{
-      urls: [URL], subject: 'math', auto_paginate: true,
+      urls: [URL], subject: 'math', auto_paginate: true, metadata_course_scope: null,
       pipeline_version: 'zjw-question-llm-v1', recognition_mode: 'vision_llm',
       review_mode: 'automatic', source_edition: 'annotated',
     }]))

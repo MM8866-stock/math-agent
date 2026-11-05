@@ -10,6 +10,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { ImportCenter } from '@/features/imports/ImportCenter'
 import { NewImportDialog } from '@/features/imports/NewImportDialog'
 import { ReprocessDialog } from '@/features/imports/ReprocessDialog'
+import { renderAsAdministrator } from '../helpers/authenticated-component-fixture'
 import { server } from '../msw/server'
 import { mineruRegionOption, pdfUploadLimits, zjwMineruRegionOption, zjwQuestionOption } from '../msw/handlers'
 
@@ -144,7 +145,7 @@ describe('新建导入的识别流程（主识别＋AI 异常审核）', () => {
     await user.type(screen.getByLabelText('组卷网链接'), ZJW_DETAIL)
     await user.click(screen.getByRole('button', { name: '开始导入' }))
     await waitFor(() => expect(payloads).toEqual([{
-      urls: [ZJW_DETAIL], subject: 'math', auto_paginate: true,
+      urls: [ZJW_DETAIL], subject: 'math', auto_paginate: true, metadata_course_scope: null,
       recognition_mode: 'vision_llm', pipeline_version: 'zjw-question-llm-v1',
       review_mode: 'automatic', source_edition: 'annotated',
     }]))
@@ -572,7 +573,7 @@ describe('导入中心的重新处理入口', () => {
       }),
     )
     const user = userEvent.setup()
-    render(<ImportCenter />)
+    renderAsAdministrator(<ImportCenter />)
     await user.click(await screen.findByRole('button', { name: '展开试卷 测试试卷 的任务详情' }))
     await user.click(await screen.findByRole('button', { name: '实际执行配置' }))
     expect(await screen.findByText('120 秒')).toBeVisible()
@@ -600,7 +601,7 @@ describe('导入中心的重新处理入口', () => {
       }),
     )
     const user = userEvent.setup()
-    render(<ImportCenter />)
+    renderAsAdministrator(<ImportCenter />)
     await user.click(await screen.findByRole('button', { name: '展开试卷 测试试卷 的任务详情' }))
     await user.click(await screen.findByRole('button', { name: '重新解析' }))
     await waitFor(() => expect(screen.getByRole('radio', { name: NEW_FLOW_ZJW })).toBeEnabled())
@@ -635,7 +636,7 @@ describe('导入中心的重新处理入口', () => {
       }),
     )
     const user = userEvent.setup()
-    render(<ImportCenter initialJobId="import-9" />)
+    renderAsAdministrator(<ImportCenter initialJobId="import-9" />)
 
     expect(await screen.findByRole('button', { name: '收起试卷 旧定位历史任务 的任务详情' })).toBeVisible()
     await waitFor(() => expect(screen.getByRole('button', { name: '重新解析' })).toBeEnabled())
@@ -654,7 +655,7 @@ describe('导入中心的重新处理入口', () => {
       http.get(`${BASE}/imports/parent`, () => HttpResponse.json(recognizing)),
     )
     const user = userEvent.setup()
-    render(<ImportCenter />)
+    renderAsAdministrator(<ImportCenter />)
     await user.click(await screen.findByRole('button', { name: '展开试卷 测试试卷 的任务详情' }))
     expect(await screen.findByRole('link', { name: '查看裁剪清单 / 重开' })).toHaveAttribute('href', '/imports/crop-review?job=parent')
   })
