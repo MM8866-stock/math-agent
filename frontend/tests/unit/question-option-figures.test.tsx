@@ -1,6 +1,6 @@
 // 模块职责：前端自动化测试（frontend/tests/unit/question-option-figures.test.tsx）。
 
-import { renderToStaticMarkup } from 'react-dom/server'
+import { renderStaticAsAdministrator as renderToStaticMarkup } from '../helpers/authenticated-component-fixture'
 import { describe, expect, it } from 'vitest'
 
 import { QuestionFigures, QuestionOptions } from '@/components/QuestionContent'
