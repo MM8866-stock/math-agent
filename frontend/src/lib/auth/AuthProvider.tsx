@@ -125,6 +125,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }
 
   useEffect(() => {
+    // Capture the ref object, not its current value: cleanup must invalidate
+    // every request started during the effect's entire lifetime.
+    const epochRef = epoch
     setAuthFailureHandler({ currentEpoch: () => epoch.current, onUnauthorized: invalidate })
     void revalidate()
     const onFocus = () => { if (document.visibilityState === 'visible') void revalidate() }
@@ -133,7 +136,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     document.addEventListener('visibilitychange', onFocus)
     window.addEventListener('storage', onStorage)
     return () => {
-      ++epoch.current
+      ++epochRef.current
       resourcePending.current = null
       if (resourceTimer.current !== null) clearTimeout(resourceTimer.current)
       resourceTimer.current = null
