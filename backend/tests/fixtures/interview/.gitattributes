@@ -1,0 +1,2 @@
+# PDFs are binary assets; their xref entries intentionally end with whitespace.
+*.pdf binary
