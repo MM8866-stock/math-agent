@@ -1,0 +1,216 @@
+'use client'
+
+import axios from 'axios'
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
+import { api, setAuthFailureHandler } from '@/lib/api/client'
+import { clearSourceMaterialCache } from '@/features/reviews/sourceMaterialCache'
+import type { CurrentUser, UserRole } from './types'
+
+type SessionResponse = { id: string; display_name: string; role: UserRole; expires_at: string }
+type AuthState =
+  | { status: 'loading' }
+  | { status: 'authenticated'; user: CurrentUser }
+  | { status: 'unauthenticated' }
+  | { status: 'error' }
+
+export type AuthContextValue = {
+  state: AuthState
+  login: (username: string, password: string) => Promise<void>
+  logout: () => Promise<void>
+  revalidate: () => Promise<void>
+  checkResourceSession: () => void
+}
+
+export const AuthContext = createContext<AuthContextValue | null>(null)
+const channelKey = 'mathagent-auth-event'
+
+function asUser(value: SessionResponse): CurrentUser {
+  if (!value || typeof value.id !== 'string' || typeof value.display_name !== 'string' ||
+      (value.role !== 'admin' && value.role !== 'user') || typeof value.expires_at !== 'string') {
+    throw new Error('无效的身份响应')
+  }
+  return { id: value.id, name: value.display_name, role: value.role, expiresAt: value.expires_at }
+}
+
+/** 仅返回相对站内路径，拒绝协议相对地址、反斜杠及控制字符。 */
+export function safeReturnPath(path: string | null): string {
+  if (!path || !path.startsWith('/') || path.startsWith('//') || /[\\\u0000-\u001f\u007f]/.test(path)) return '/imports'
+  try {
+    const url = new URL(path, window.location.origin)
+    if (url.origin !== window.location.origin || url.pathname.startsWith('//') || /%2f|%5c/i.test(url.pathname) || url.pathname === '/login') return '/imports'
+    return `${url.pathname}${url.search}${url.hash}`
+  } catch {
+    return '/imports'
+  }
+}
+
+export function AuthProvider({ children }: { children: ReactNode }) {
+  const [state, setState] = useState<AuthState>({ status: 'loading' })
+  const epoch = useRef(0)
+  const navigating = useRef(false)
+  const mutation = useRef(false)
+  const flight = useRef<{ epoch: number; promise: Promise<void> } | null>(null)
+  const resourcePending = useRef<number | null>(null)
+  const resourceTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  // 保留上次身份用于比较：验证网络错误不代表账户已退出或身份已改变。
+  const identity = useRef<Pick<CurrentUser, 'id' | 'role'> | null>(null)
+
+  const navigateToLogin = useCallback(() => {
+    if (typeof window === 'undefined' || window.location.pathname === '/login' || navigating.current) return
+    navigating.current = true
+    const path = safeReturnPath(window.location.pathname + window.location.search + window.location.hash)
+    window.location.replace(`/login?returnTo=${encodeURIComponent(path)}`)
+  }, [])
+
+  const invalidate = useCallback(() => {
+    ++epoch.current
+    identity.current = null
+    clearSourceMaterialCache()
+    setState({ status: 'unauthenticated' })
+    navigateToLogin()
+  }, [navigateToLogin])
+
+  const revalidate = useCallback((): Promise<void> => {
+    if (mutation.current) return Promise.resolve()
+    const requestEpoch = epoch.current
+    if (flight.current?.epoch === requestEpoch) return flight.current.promise
+    const promise = (async () => {
+      try {
+        const response = await api.get<SessionResponse>('/auth/me')
+        const user = asUser(response.data)
+        if (requestEpoch !== epoch.current) return
+        if (identity.current && (identity.current.id !== user.id || identity.current.role !== user.role)) {
+          ++epoch.current
+          clearSourceMaterialCache()
+        }
+        identity.current = { id: user.id, role: user.role }
+        setState({ status: 'authenticated', user })
+      } catch (error) {
+        if (requestEpoch !== epoch.current) return
+        if (axios.isAxiosError(error) && error.response?.status === 401) invalidate()
+        else setState({ status: 'error' })
+      }
+    })()
+    flight.current = { epoch: requestEpoch, promise }
+    void promise.finally(() => {
+      if (flight.current?.promise === promise) flight.current = null
+    })
+    return promise
+  }, [invalidate])
+
+  // 资源事件最多合并为一项待执行检查；飞行中的 /me 不能代表之后发生的事件。
+  const scheduleResourceCheck = useCallback(() => {
+    if (resourceTimer.current !== null) return
+    resourceTimer.current = setTimeout(function run() {
+      resourceTimer.current = null
+      const pendingEpoch = resourcePending.current
+      if (pendingEpoch === null || pendingEpoch !== epoch.current || mutation.current) {
+        resourcePending.current = null
+        return
+      }
+      if (flight.current?.epoch === pendingEpoch) {
+        resourceTimer.current = setTimeout(run, 1000)
+        return
+      }
+      resourcePending.current = null
+      void revalidate()
+    }, 1000)
+  }, [revalidate])
+
+  const renderedEpoch = epoch.current
+  const checkResourceSession = () => {
+    if (mutation.current || renderedEpoch !== epoch.current || !identity.current) return
+    resourcePending.current = renderedEpoch
+    scheduleResourceCheck()
+  }
+
+  useEffect(() => {
+    setAuthFailureHandler({ currentEpoch: () => epoch.current, onUnauthorized: invalidate })
+    void revalidate()
+    const onFocus = () => { if (document.visibilityState === 'visible') void revalidate() }
+    const onStorage = (event: StorageEvent) => { if (event.key === channelKey && event.newValue) invalidate() }
+    window.addEventListener('focus', onFocus)
+    document.addEventListener('visibilitychange', onFocus)
+    window.addEventListener('storage', onStorage)
+    return () => {
+      ++epoch.current
+      resourcePending.current = null
+      if (resourceTimer.current !== null) clearTimeout(resourceTimer.current)
+      resourceTimer.current = null
+      setAuthFailureHandler(null)
+      window.removeEventListener('focus', onFocus)
+      document.removeEventListener('visibilitychange', onFocus)
+      window.removeEventListener('storage', onStorage)
+    }
+  }, [invalidate, revalidate])
+
+  // 可见页面定期确认会话；到期时额外确认。隐藏页面由 focus/visibility 恢复检查。
+  const expiresAt = state.status === 'authenticated' ? state.user.expiresAt : null
+  useEffect(() => {
+    if (state.status !== 'authenticated' && !(state.status === 'error' && identity.current)) return
+    const check = () => { if (document.visibilityState === 'visible') void revalidate() }
+    const interval = setInterval(check, 30_000)
+    const expires = expiresAt ? Date.parse(expiresAt) : NaN
+    const remaining = expires - Date.now()
+    const expiryTimer = Number.isFinite(remaining) && remaining > 0 && remaining < 2_147_483_647
+      ? setTimeout(check, remaining + 100) : null
+    return () => {
+      clearInterval(interval)
+      if (expiryTimer !== null) clearTimeout(expiryTimer)
+    }
+  }, [state.status, expiresAt, revalidate])
+
+  const login = useCallback(async (username: string, password: string) => {
+    if (mutation.current) throw new Error('认证操作正在进行')
+    mutation.current = true
+    const requestEpoch = ++epoch.current
+    identity.current = null
+    clearSourceMaterialCache()
+    setState({ status: 'loading' })
+    try {
+      const response = await api.post<SessionResponse>('/auth/login', { username, password })
+      const user = asUser(response.data)
+      if (requestEpoch !== epoch.current) throw new Error('登录状态已变化，请重试')
+      navigating.current = false
+      // Cookie 跨标签共享；通知其他标签撤销旧身份和已授权材料。
+      try { localStorage.setItem(channelKey, String(Date.now()) + Math.random()) } catch { /* storage may be unavailable */ }
+      identity.current = { id: user.id, role: user.role }
+      setState({ status: 'authenticated', user })
+    } catch (error) {
+      if (requestEpoch === epoch.current) {
+        setState(axios.isAxiosError(error) && error.response?.status === 401
+          ? { status: 'unauthenticated' } : { status: 'error' })
+      }
+      throw error
+    } finally {
+      mutation.current = false
+    }
+  }, [])
+
+  const logout = useCallback(async () => {
+    if (mutation.current) return
+    mutation.current = true
+    const requestEpoch = ++epoch.current
+    clearSourceMaterialCache()
+    setState({ status: 'loading' })
+    try {
+      await api.post('/auth/logout')
+      if (requestEpoch !== epoch.current) return
+      try { localStorage.setItem(channelKey, String(Date.now()) + Math.random()) } catch { /* storage may be unavailable */ }
+      invalidate()
+    } catch (error) {
+      if (requestEpoch === epoch.current) setState({ status: 'error' })
+      throw error
+    } finally {
+      mutation.current = false
+    }
+  }, [invalidate])
+
+  return <AuthContext.Provider value={{ state, login, logout, revalidate, checkResourceSession }}>{children}</AuthContext.Provider>
+}
+
+export function useAuth() {
+  const value = useContext(AuthContext)
+  if (!value) throw new Error('AuthProvider 缺失')
+  return value
+}

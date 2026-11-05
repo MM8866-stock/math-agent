@@ -19,8 +19,8 @@ import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import type { ReactNode } from 'react'
 
-import type { CurrentUser } from '@/lib/auth/types'
 import { useCurrentUser } from '@/lib/auth/useCurrentUser'
+import { useAuth } from '@/lib/auth/AuthProvider'
 
 const navigation = [
   { href: '/imports', label: '导入中心', icon: UploadCloud },
@@ -32,14 +32,22 @@ const navigation = [
 
 interface AppShellProps {
   children: ReactNode
-  user?: CurrentUser
 }
 
 /** 渲染控制台外壳：左侧主导航（系统设置仅管理员可见）加右侧页面内容。 */
-export function AppShell({ children, user }: AppShellProps) {
+export function AppShell({ children }: AppShellProps) {
   const pathname = usePathname() || ''
-  const detectedUser = useCurrentUser()
-  const currentUser = user ?? detectedUser
+  const { state, revalidate } = useAuth()
+  if (pathname === '/login') return <>{children}</>
+  if (state.status === 'error') return <main className="p-8" role="alert">无法验证登录状态，请检查网络或稍后重试。 <button className="underline" onClick={() => void revalidate()}>重试</button></main>
+  if (state.status !== 'authenticated') return <main className="p-8" aria-live="polite">{state.status === 'loading' ? '正在验证登录状态…' : '正在跳转至登录页…'}</main>
+  return <AuthenticatedShell key={`${state.user.id}:${state.user.role}`}>{children}</AuthenticatedShell>
+}
+
+function AuthenticatedShell({ children }: AppShellProps) {
+  const pathname = usePathname() || ''
+  const { logout } = useAuth()
+  const currentUser = useCurrentUser()
   const visibleNavigation = navigation.filter(
     (item) => !item.adminOnly || currentUser.role === 'admin',
   )
@@ -105,6 +113,7 @@ export function AppShell({ children, user }: AppShellProps) {
             )
           })}
         </nav>
+        <button type="button" className="mx-4 mb-3 rounded-lg px-3 py-2 text-left text-sm text-slate-300 hover:bg-slate-800" onClick={() => { void logout().catch(() => {}) }}>退出登录</button>
 
         {/* 底部用户信息卡片 */}
         <div className="hidden border-t border-slate-800/80 p-4 md:block">
@@ -114,7 +123,7 @@ export function AppShell({ children, user }: AppShellProps) {
             </div>
             <div className="min-w-0 flex-1">
               <p className="truncate text-xs font-medium text-slate-200">
-                {currentUser.role === 'admin' ? '系统管理员' : '题库专员'}
+                {currentUser.name || (currentUser.role === 'admin' ? '系统管理员' : '题库专员')}
               </p>
               <p className="text-[11px] text-slate-400">
                 {currentUser.role === 'admin' ? '全功能权限' : '标准权限'}

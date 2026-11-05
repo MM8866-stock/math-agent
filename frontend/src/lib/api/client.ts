@@ -4,6 +4,7 @@
  */
 
 import axios from 'axios'
+import { toast } from 'sonner'
 
 import { BROWSER_API_BASE_URL } from './runtime'
 
@@ -14,6 +15,34 @@ export const API_BASE_URL = BROWSER_API_BASE_URL
 export const api = axios.create({
   baseURL: API_BASE_URL,
   timeout: 30000,
+})
+
+let authFailureHandler: { currentEpoch: () => number; onUnauthorized: () => void } | null = null
+
+/** 身份失效由 provider 统一处理；只处理同一身份周期发出的业务请求。 */
+export function setAuthFailureHandler(handler: typeof authFailureHandler) {
+  authFailureHandler = handler
+}
+
+const requestEpochs = new WeakMap<object, number>()
+api.interceptors.request.use((config) => {
+  if (/^\/?auth\/(login|me|logout)(?:\?|$)/.test(config.url || '')) config.headers.delete('Authorization')
+  if (!['get', 'head', 'options'].includes((config.method || 'get').toLowerCase())) {
+    config.headers.set('X-CSRF-Request', '1')
+  }
+  if (authFailureHandler) requestEpochs.set(config, authFailureHandler.currentEpoch())
+  return config
+})
+api.interceptors.response.use(undefined, (error) => {
+  if (axios.isAxiosError(error) && error.response?.status === 401 && error.config &&
+      !/^\/?auth\/(login|me|logout)(?:\?|$)/.test(error.config.url || '') &&
+      authFailureHandler && requestEpochs.get(error.config) === authFailureHandler.currentEpoch()) {
+    authFailureHandler.onUnauthorized()
+  } else if (axios.isAxiosError(error) && error.response?.status === 403 &&
+             !/^\/?auth\/(login|me|logout)(?:\?|$)/.test(error.config?.url || '')) {
+    toast.error('无权执行此操作')
+  }
+  return Promise.reject(error)
 })
 
 /**

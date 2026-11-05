@@ -9,6 +9,7 @@ import './globals.css'
 import '../features/settings/provider-setup.css'
 import { AppShell } from '@/components/AppShell'
 import { ToastProvider } from '@/components/ToastProvider'
+import { AuthProvider } from '@/lib/auth/AuthProvider'
 
 /** 全站默认页面标题与描述，具体页面可自行覆盖。 */
 export const metadata: Metadata = {
@@ -33,7 +34,7 @@ export default function RootLayout({
   return (
     <html lang="zh-CN" className="h-full antialiased">
       <body className="min-h-full flex flex-col bg-slate-50 text-slate-800 font-sans selection:bg-blue-200 selection:text-blue-900">
-        <AppShell>{children}</AppShell>
+        <AuthProvider><AppShell>{children}</AppShell></AuthProvider>
         <ToastProvider />
       </body>
     </html>
