@@ -1,0 +1,123 @@
+"""离线评分工具的无数据库契约测试；仅使用合成数据及临时目录。"""
+
+import copy
+import hashlib
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "interview_score_offline.py"
+FIELDS = {"stem": "correct", "options": "unknown", "answer": "incorrect", "explanation": "unknown", "figures": "unknown"}
+
+
+def inputs():
+    manifest = {"version": 1, "samples": [{"id": "s1", "question_count": 2}, {"id": "s2", "question_count": 1}]}
+    expected = {"version": 1, "samples": [
+        {"id": "s1", "questions": [{"id": "q1", "stem": "one", "answer": "a"}, {"id": "q2", "stem": "two"}]},
+        {"id": "s2", "questions": [{"id": "q3", "stem": "three"}]},
+    ]}
+    review = {"version": 1, "samples": [
+        {"id": "s1", "reviewed": True, "duration_seconds": 2, "cost_cny": None, "recognized": [
+            {"id": "r1", "question_id": "q1", "fields": dict(FIELDS)},
+            {"id": "r2", "question_id": None, "fields": {}},
+        ]},
+        {"id": "s2", "reviewed": False, "duration_seconds": None, "cost_cny": 0, "recognized": []},
+    ]}
+    return manifest, expected, review
+
+
+class OfflineScoreTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="interview-score-test-")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.paths = {name: self.root / f"{name}.json" for name in ("manifest", "expected", "review", "output")}
+
+    def write_inputs(self, documents):
+        for name, value in zip(("manifest", "expected", "review"), documents, strict=True):
+            self.paths[name].write_text(json.dumps(value), encoding="utf-8")
+
+    def run_cli(self):
+        args = [sys.executable, str(SCRIPT)]
+        for name, path in self.paths.items():
+            args.extend([f"--{name}", str(path)])
+        return subprocess.run(args, capture_output=True, text=True, check=False)
+
+    def test_counts_unknowns_and_input_hashes(self):
+        self.write_inputs(inputs())
+        result = self.run_cli()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        output = json.loads(self.paths["output"].read_text(encoding="utf-8"))
+        self.assertEqual(output["segmentation"], {"tp": 1, "fp": 1, "fn": 2, "precision": 0.5, "recall": 1 / 3})
+        self.assertEqual(output["fields"]["stem"], {"correct": 1, "incorrect": 0, "unknown": 2, "not_applicable": 0})
+        self.assertEqual(output["fields"]["answer"]["incorrect"], 1)
+        self.assertEqual(output["fields"]["answer"]["not_applicable"], 2)
+        self.assertEqual(output["human_reviewed_samples"], 1)
+        self.assertEqual(output["duration_seconds"]["known_count"], 1)
+        self.assertIsNone(output["duration_seconds"]["p95"])
+        self.assertEqual(output["cost_cny"]["values"], [None, 0])
+        for name in ("manifest", "expected", "review"):
+            self.assertEqual(output["input_sha256"][name], hashlib.sha256(self.paths[name].read_bytes()).hexdigest())
+
+    def test_invalid_human_mapping_does_not_create_output(self):
+        original = inputs()
+        for case in ("duplicate", "cross_sample", "absent_field", "bad_fp", "nan", "bad_count"):
+            with self.subTest(case=case):
+                manifest, expected, review = copy.deepcopy(original)
+                recognized = review["samples"][0]["recognized"]
+                if case == "duplicate":
+                    recognized.append({"id": "r3", "question_id": "q1", "fields": dict(FIELDS)})
+                elif case == "cross_sample":
+                    recognized[0]["question_id"] = "q3"
+                elif case == "absent_field":
+                    recognized[0]["fields"]["options"] = "correct"
+                elif case == "bad_fp":
+                    recognized[1]["fields"] = {"stem": "correct"}
+                elif case == "nan":
+                    review["samples"][0]["cost_cny"] = float("nan")
+                else:
+                    manifest["samples"][0]["question_count"] = 3
+                self.write_inputs((manifest, expected, review))
+                result = self.run_cli()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse(self.paths["output"].exists())
+
+    def test_p95_requires_twenty_known_measurements(self):
+        manifest = {"version": 1, "samples": []}
+        expected = {"version": 1, "samples": []}
+        review = {"version": 1, "samples": []}
+        for number in range(1, 21):
+            sample_id = f"s{number}"
+            manifest["samples"].append({"id": sample_id, "question_count": 0})
+            expected["samples"].append({"id": sample_id, "questions": []})
+            review["samples"].append({"id": sample_id, "reviewed": False, "recognized": [],
+                                      "duration_seconds": number, "cost_cny": None if number == 20 else number})
+        self.write_inputs((manifest, expected, review))
+        result = self.run_cli()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        output = json.loads(self.paths["output"].read_text(encoding="utf-8"))
+        self.assertEqual(output["duration_seconds"]["p95"], 19)
+        self.assertIsNone(output["cost_cny"]["p95"])
+        self.assertIsNone(output["segmentation"]["precision"])
+        self.assertIsNone(output["segmentation"]["recall"])
+
+    def test_duplicate_json_key_is_rejected(self):
+        self.write_inputs(inputs())
+        self.paths["review"].write_text('{"version":1,"version":1,"samples":[]}', encoding="utf-8")
+        result = self.run_cli()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("duplicate JSON key", result.stderr)
+        self.assertFalse(self.paths["output"].exists())
+
+    def test_existing_output_is_never_overwritten(self):
+        self.write_inputs(inputs())
+        self.paths["output"].write_text("preserve", encoding="utf-8")
+        self.assertNotEqual(self.run_cli().returncode, 0)
+        self.assertEqual(self.paths["output"].read_text(encoding="utf-8"), "preserve")
+
+
+if __name__ == "__main__":
+    unittest.main()
