@@ -1,6 +1,7 @@
 // 模块职责：前端自动化测试（frontend/tests/integration/image-option-identity.test.tsx）。
 
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { screen, waitFor, within } from '@testing-library/react'
+import { renderAsAdministrator as render } from '../helpers/authenticated-component-fixture'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -417,6 +418,9 @@ describe('图像选项身份全链路', () => {
   })
 
   it('缺资产的题图保留占位并禁用关联，不伪造成成功', async () => {
+    server.use(http.get(`${BASE}/imports/${JOB}/question-source-bundles/q0002/figures/f2`, () =>
+      new HttpResponse(null, { status: 404 }),
+    ))
     savedCandidate = candidate({
       figures: [
         ...stemFigures('candidate-1', 1),
