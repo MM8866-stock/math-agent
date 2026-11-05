@@ -1,6 +1,7 @@
 // 模块职责：审核中心键盘快捷键单元测试（frontend/tests/unit/review-keyboard-shortcuts.test.tsx）。
 
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, screen } from '@testing-library/react'
+import { renderAsAdministrator as render } from '../helpers/authenticated-component-fixture'
 import { describe, expect, it } from 'vitest'
 
 import { ReviewWorkbench } from '@/features/reviews/ReviewWorkbench'
