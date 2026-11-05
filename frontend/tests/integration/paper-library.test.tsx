@@ -1,6 +1,7 @@
 // 模块职责：前端自动化测试（frontend/tests/integration/paper-library.test.tsx）。
 
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { renderAsAdministrator as render, renderWithAuth, testRegularUser } from '../helpers/authenticated-component-fixture'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse, type JsonBodyType } from 'msw'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -803,7 +804,7 @@ describe('paper library and detail', () => {
       }),
     )
     const user = userEvent.setup()
-    render(<PaperDetail paperId="paper-1" user={{ name: '管理员', role: 'admin' }} />)
+    render(<PaperDetail paperId="paper-1" />)
 
     expect(await screen.findByRole('link', { name: '可跳转题目' })).toHaveAttribute('href', '/questions/question-1?fromPaper=paper-1')
     expect(screen.getByRole('link', { name: '打开标准 PDF' })).toHaveAttribute('href', '/api/v1/papers/paper-1/standard-pdf')
@@ -827,7 +828,7 @@ describe('paper library and detail', () => {
       }] })),
     )
     const user = userEvent.setup()
-    render(<PaperDetail paperId="paper-1" user={{ name: '普通用户', role: 'user' }} />)
+    renderWithAuth(<PaperDetail paperId="paper-1" />, testRegularUser)
 
     await user.click(await screen.findByRole('tab', { name: '处理记录' }))
     expect(screen.queryByRole('button', { name: '删除结果' })).not.toBeInTheDocument()
