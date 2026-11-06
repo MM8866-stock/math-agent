@@ -11,7 +11,7 @@ type AuthState =
   | { status: 'loading' }
   | { status: 'authenticated'; user: CurrentUser }
   | { status: 'unauthenticated' }
-  | { status: 'error' }
+  | { status: 'error'; message?: string }
 
 export type AuthContextValue = {
   state: AuthState
@@ -19,6 +19,10 @@ export type AuthContextValue = {
   logout: () => Promise<void>
   revalidate: () => Promise<void>
   checkResourceSession: () => void
+  loginReady: boolean
+  preparationError: string | null
+  prepareLogin: () => Promise<void>
+  logoutPending: boolean
 }
 
 export const AuthContext = createContext<AuthContextValue | null>(null)
@@ -46,6 +50,12 @@ export function safeReturnPath(path: string | null): string {
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<AuthState>({ status: 'loading' })
+  const [loginReady, setLoginReady] = useState(false)
+  const [preparationError, setPreparationError] = useState<string | null>(null)
+  const [logoutPending, setLogoutPending] = useState(false)
+  const generation = useRef<string | null>(null)
+  const pendingLogout = useRef<string | null>(null)
+  const preparation = useRef<{ epoch: number; promise: Promise<void> } | null>(null)
   const epoch = useRef(0)
   const navigating = useRef(false)
   const mutation = useRef(false)
@@ -64,14 +74,45 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const invalidate = useCallback(() => {
     ++epoch.current
+    generation.current = null
+    setLoginReady(false)
     identity.current = null
     clearSourceMaterialCache()
+    if (pendingLogout.current) {
+      setState({ status: 'error', message: '退出结果尚未确认，请重试退出。' })
+      return
+    }
     setState({ status: 'unauthenticated' })
     navigateToLogin()
   }, [navigateToLogin])
 
+  const prepareLogin = useCallback((): Promise<void> => {
+    if (mutation.current || pendingLogout.current) return Promise.resolve()
+    const requestEpoch = epoch.current
+    if (preparation.current?.epoch === requestEpoch) return preparation.current.promise
+    const promise = (async () => {
+      generation.current = null
+      setLoginReady(false)
+      setPreparationError(null)
+      try {
+        await api.post('/auth/bootstrap')
+        if (requestEpoch !== epoch.current || mutation.current || pendingLogout.current) return
+        const response = await api.get<{ generation: string }>('/auth/context')
+        if (typeof response.data?.generation !== 'string' || !/^(0|[1-9][0-9]{0,18})$/.test(response.data.generation) || (response.data.generation.length === 19 && response.data.generation > '9223372036854775807')) throw new Error('无效的认证上下文')
+        if (requestEpoch !== epoch.current || mutation.current || pendingLogout.current) return
+        generation.current = response.data.generation
+        setLoginReady(true)
+      } catch {
+        if (requestEpoch === epoch.current) setPreparationError('无法准备安全登录。请检查浏览器是否允许 IndexedDB 和 Cookie，或重试。')
+      }
+    })()
+    preparation.current = { epoch: requestEpoch, promise }
+    void promise.finally(() => { if (preparation.current?.promise === promise) preparation.current = null })
+    return promise
+  }, [])
+
   const revalidate = useCallback((): Promise<void> => {
-    if (mutation.current) return Promise.resolve()
+    if (mutation.current || pendingLogout.current) return Promise.resolve()
     const requestEpoch = epoch.current
     if (flight.current?.epoch === requestEpoch) return flight.current.promise
     const promise = (async () => {
@@ -147,6 +188,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, [invalidate, revalidate])
 
+  useEffect(() => {
+    if (state.status === 'unauthenticated' && !pendingLogout.current) void prepareLogin()
+  }, [state, prepareLogin])
+
   // 可见页面定期确认会话；到期时额外确认。隐藏页面由 focus/visibility 恢复检查。
   const expiresAt = state.status === 'authenticated' ? state.user.expiresAt : null
   useEffect(() => {
@@ -164,52 +209,74 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [state.status, expiresAt, revalidate])
 
   const login = useCallback(async (username: string, password: string) => {
-    if (mutation.current) throw new Error('认证操作正在进行')
+    if (mutation.current || pendingLogout.current) throw new Error('认证操作正在进行或退出尚未确认')
+    const snapshot = generation.current
+    if (!snapshot) throw new Error('登录上下文尚未准备好，请重试')
     mutation.current = true
     const requestEpoch = ++epoch.current
+    generation.current = null
+    setLoginReady(false)
+    identity.current = null
+    clearSourceMaterialCache()
+    setState({ status: 'loading' })
+    let succeeded = false
+    // 请求结果未知也可能已设置 Cookie；使并发身份结果失效。
+    let mayHaveChangedCookie = true
+    try {
+      const response = await api.post<SessionResponse>('/auth/login', { username, password, generation: snapshot })
+      const user = asUser(response.data)
+      if (requestEpoch !== epoch.current) throw new Error('登录状态已变化，请重试')
+      navigating.current = false
+      identity.current = { id: user.id, role: user.role }
+      succeeded = true
+      setState({ status: 'authenticated', user })
+    } catch (error) {
+      if (axios.isAxiosError(error) && error.response) mayHaveChangedCookie = false
+      if (requestEpoch === epoch.current) setState({ status: 'unauthenticated' })
+      throw error
+    } finally {
+      mutation.current = false
+      if (mayHaveChangedCookie) {
+        try { localStorage.setItem(channelKey, String(Date.now()) + Math.random()) } catch { /* storage may be unavailable */ }
+      }
+      if (mayHaveChangedCookie && !succeeded && requestEpoch !== epoch.current && !pendingLogout.current) invalidate()
+      if (!succeeded && requestEpoch === epoch.current) void prepareLogin()
+    }
+  }, [invalidate, prepareLogin])
+
+  const logout = useCallback(async () => {
+    if (mutation.current) return
+    if (!pendingLogout.current) {
+      if (typeof crypto === 'undefined' || typeof crypto.randomUUID !== 'function') {
+        setState({ status: 'error', message: '浏览器安全随机数不可用，无法退出。' })
+        throw new Error('浏览器安全随机数不可用')
+      }
+      pendingLogout.current = crypto.randomUUID()
+      setLogoutPending(true)
+    }
+    const requestId = pendingLogout.current
+    mutation.current = true
+    ++epoch.current
+    generation.current = null
+    setLoginReady(false)
     identity.current = null
     clearSourceMaterialCache()
     setState({ status: 'loading' })
     try {
-      const response = await api.post<SessionResponse>('/auth/login', { username, password })
-      const user = asUser(response.data)
-      if (requestEpoch !== epoch.current) throw new Error('登录状态已变化，请重试')
-      navigating.current = false
-      // Cookie 跨标签共享；通知其他标签撤销旧身份和已授权材料。
-      try { localStorage.setItem(channelKey, String(Date.now()) + Math.random()) } catch { /* storage may be unavailable */ }
-      identity.current = { id: user.id, role: user.role }
-      setState({ status: 'authenticated', user })
-    } catch (error) {
-      if (requestEpoch === epoch.current) {
-        setState(axios.isAxiosError(error) && error.response?.status === 401
-          ? { status: 'unauthenticated' } : { status: 'error' })
-      }
-      throw error
-    } finally {
-      mutation.current = false
-    }
-  }, [])
-
-  const logout = useCallback(async () => {
-    if (mutation.current) return
-    mutation.current = true
-    const requestEpoch = ++epoch.current
-    clearSourceMaterialCache()
-    setState({ status: 'loading' })
-    try {
-      await api.post('/auth/logout')
-      if (requestEpoch !== epoch.current) return
+      await api.post('/auth/logout', { request_id: requestId })
+      pendingLogout.current = null
+      setLogoutPending(false)
       try { localStorage.setItem(channelKey, String(Date.now()) + Math.random()) } catch { /* storage may be unavailable */ }
       invalidate()
     } catch (error) {
-      if (requestEpoch === epoch.current) setState({ status: 'error' })
+      setState({ status: 'error', message: '退出结果尚未确认，请重试退出。' })
       throw error
     } finally {
       mutation.current = false
     }
   }, [invalidate])
 
-  return <AuthContext.Provider value={{ state, login, logout, revalidate, checkResourceSession }}>{children}</AuthContext.Provider>
+  return <AuthContext.Provider value={{ state, login, logout, revalidate, checkResourceSession, loginReady, preparationError, prepareLogin, logoutPending }}>{children}</AuthContext.Provider>
 }
 
 export function useAuth() {

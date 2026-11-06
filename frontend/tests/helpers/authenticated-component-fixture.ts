@@ -17,6 +17,8 @@ export const testRegularUser: CurrentUser = {
 function makeAuth(user: CurrentUser): AuthContextValue {
   return {
     state: { status: 'authenticated', user },
+    loginReady: true, preparationError: null, logoutPending: false,
+    prepareLogin: vi.fn(async () => {}),
     login: vi.fn(async () => {}), logout: vi.fn(async () => {}),
     revalidate: vi.fn(async () => {}), checkResourceSession: vi.fn(),
   }

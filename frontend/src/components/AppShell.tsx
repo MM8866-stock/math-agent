@@ -37,9 +37,10 @@ interface AppShellProps {
 /** 渲染控制台外壳：左侧主导航（系统设置仅管理员可见）加右侧页面内容。 */
 export function AppShell({ children }: AppShellProps) {
   const pathname = usePathname() || ''
-  const { state, revalidate } = useAuth()
+  const { state, revalidate, logout, logoutPending } = useAuth()
+  if (logoutPending) return <main className="p-8" role="alert">退出结果未确认，请在此页重试；刷新或关闭后将重新核验会话，不能据此认为已退出。 <button className="underline" onClick={() => void logout().catch(() => {})}>重试退出</button></main>
   if (pathname === '/login') return <>{children}</>
-  if (state.status === 'error') return <main className="p-8" role="alert">无法验证登录状态，请检查网络或稍后重试。 <button className="underline" onClick={() => void revalidate()}>重试</button></main>
+  if (state.status === 'error') return <main className="p-8" role="alert">{state.message || '无法验证登录状态，请检查浏览器安全存储、网络或稍后重试。'} <button className="underline" onClick={() => void revalidate()}>重试</button></main>
   if (state.status !== 'authenticated') return <main className="p-8" aria-live="polite">{state.status === 'loading' ? '正在验证登录状态…' : '正在跳转至登录页…'}</main>
   return <AuthenticatedShell key={`${state.user.id}:${state.user.role}`}>{children}</AuthenticatedShell>
 }

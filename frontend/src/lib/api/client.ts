@@ -7,6 +7,7 @@ import axios from 'axios'
 import { toast } from 'sonner'
 
 import { BROWSER_API_BASE_URL } from './runtime'
+import { getBrowserInstallation } from '@/lib/auth/installation'
 
 /** 浏览器侧统一使用的 API 基址，始终是 Next.js 的同源前缀。 */
 export const API_BASE_URL = BROWSER_API_BASE_URL
@@ -25,8 +26,19 @@ export function setAuthFailureHandler(handler: typeof authFailureHandler) {
 }
 
 const requestEpochs = new WeakMap<object, number>()
-api.interceptors.request.use((config) => {
-  if (/^\/?auth\/(login|me|logout)(?:\?|$)/.test(config.url || '')) config.headers.delete('Authorization')
+function isAuthRequest(url: string | undefined, baseURL: string | undefined): boolean {
+  try {
+    const target = new URL(axios.getUri({ baseURL: baseURL || API_BASE_URL, url }), window.location.origin)
+    return target.origin === window.location.origin && (target.pathname === '/api/v1/auth' || target.pathname.startsWith('/api/v1/auth/'))
+  } catch { return false }
+}
+api.interceptors.request.use(async (config) => {
+  if (isAuthRequest(config.url, config.baseURL)) {
+    config.headers.delete('Authorization')
+    config.headers.set('X-Browser-Installation', await getBrowserInstallation())
+  } else {
+    config.headers.delete('X-Browser-Installation')
+  }
   if (!['get', 'head', 'options'].includes((config.method || 'get').toLowerCase())) {
     config.headers.set('X-CSRF-Request', '1')
   }
@@ -35,11 +47,11 @@ api.interceptors.request.use((config) => {
 })
 api.interceptors.response.use(undefined, (error) => {
   if (axios.isAxiosError(error) && error.response?.status === 401 && error.config &&
-      !/^\/?auth\/(login|me|logout)(?:\?|$)/.test(error.config.url || '') &&
+      !isAuthRequest(error.config.url, error.config.baseURL) &&
       authFailureHandler && requestEpochs.get(error.config) === authFailureHandler.currentEpoch()) {
     authFailureHandler.onUnauthorized()
   } else if (axios.isAxiosError(error) && error.response?.status === 403 &&
-             !/^\/?auth\/(login|me|logout)(?:\?|$)/.test(error.config?.url || '')) {
+             !isAuthRequest(error.config?.url, error.config?.baseURL)) {
     toast.error('无权执行此操作')
   }
   return Promise.reject(error)
