@@ -1,9 +1,12 @@
 """Trusted E2E child bootstrap; invoked with -I -B, before importing app.config."""
 from __future__ import annotations
 
+import json
+import logging
 import os
 from pathlib import Path
 import socket
+import stat
 import sys
 import re
 from urllib.parse import quote
@@ -73,8 +76,8 @@ def _backend_context(response: dict, purpose: str) -> dict:
                      redis=f'redis://default:{quote(redis["password"], safe="")}@{redis_client.host}:{redis_client.port}/{REDIS_DATABASE}',
                      redis_host=redis_client.host, redis_port=redis_client.port)
         # Keep client publication and independently observed server identities
-        # separate in capability. U3d must consume them in SQL/Redis guards; this
-        # protocol slice deliberately does not relax those still-strict guards.
+        # separate. DB/Redis creators consume both: a NAT publication is never
+        # substituted for the independently verified internal server identity.
         return _private_response(grant)
     except (KeyError, TypeError, ValueError):
         raise RuntimeError('E2E_CONTROL: invalid private backend capability') from None
@@ -197,54 +200,246 @@ def _storage_guard(grant):
     sys.addaudithook(audit)
 
 
+_DATABASE_IDENTITY_SQL = (
+    'SELECT host(inet_server_addr()), inet_server_port(), current_database(), '
+    "current_user, current_setting('e2e.run_nonce')"
+)
+
+
 def _database_guards(grant, purpose):
+    """Return only verified DBAPI connections, before dialect initialization SQL.
+
+    Client publication (127.0.0.1:random) is NOT the server's NAT identity. No
+    admin target, caller creator/options, or ambient libpq service is granted.
+    The probe owns only its own read transaction, never Alembic's transaction.
+    """
+    import asyncio
+    from contextlib import suppress
+    from functools import wraps
+    import importlib
+    import inspect
+    import asyncpg
+    import psycopg2
+    import sqlalchemy
     from sqlalchemy import event
     from sqlalchemy.engine import Engine, make_url
+    from sqlalchemy.pool import Pool, NullPool, QueuePool, AsyncAdaptedQueuePool
+    from sqlalchemy.dialects.postgresql.asyncpg import PGDialect_asyncpg, AsyncAdapt_asyncpg_dbapi
+    from sqlalchemy.dialects.postgresql.psycopg2 import PGDialect_psycopg2
+    create_module = importlib.import_module('sqlalchemy.engine.create')
+    async_engine_module = importlib.import_module('sqlalchemy.ext.asyncio.engine')
+    original_create = create_module.create_engine
+    original_init = Engine.__init__
+    from sqlalchemy.pool.base import _ConnectionRecord
+    contracts = (
+        (original_create, ('url', 'kwargs')),
+        (original_init, ('self', 'pool', 'dialect', 'url', 'logging_name', 'echo',
+                         'query_cache_size', 'execution_options', 'hide_parameters')),
+        (_ConnectionRecord._ConnectionRecord__connect, ('self',)),
+        (AsyncAdapt_asyncpg_dbapi.connect, ('self', 'arg', 'kw')),
+        (asyncpg.connect, ('dsn', 'host', 'port', 'user', 'password', 'passfile', 'service',
+                          'servicefile', 'database', 'loop', 'timeout', 'statement_cache_size',
+                          'max_cached_statement_lifetime', 'max_cacheable_statement_size',
+                          'command_timeout', 'ssl', 'direct_tls', 'connection_class',
+                          'record_class', 'server_settings', 'target_session_attrs',
+                          'krbsrvname', 'gsslib')),
+    )
+    if (asyncpg.__version__ != '0.31.0' or sqlalchemy.__version__ != '2.0.51'
+            or not psycopg2.__version__.startswith('2.9.12 ')
+            or any(tuple(inspect.signature(function).parameters) != names
+                   for function, names in contracts)
+            or getattr(original_create, '_e2e_controlled', False)
+            or getattr(original_init, '_e2e_controlled', False)
+            or sqlalchemy.create_engine is not original_create
+            or sqlalchemy.engine.create_engine is not original_create
+            or async_engine_module._create_engine is not original_create):
+        raise RuntimeError('E2E_CONTROL: unreviewed database driver/SQLAlchemy guard contract')
     expected = {make_url(grant['database_sync']), make_url(grant['database_async'])}
-    if purpose == 'setup':
-        expected.add(make_url(grant['database_sync']).set(database='postgres'))
-    # psycopg's C connection bypasses Python's socket audit. Validate the final
-    # dialect kwargs BEFORE connecting; query/hostaddr/service/options cannot
-    # smuggle a different endpoint, database or session configuration through.
+    binding = grant['capability']['postgres']
+    server = PostgresServerIdentity(**binding['server'])
+    identity = (server.address, server.port, server.database_name, server.user, server.instance_nonce)
+    proof_key = object()
+
+    def live():
+        require_backend_context()
+        if any(name.upper().startswith('PG') for name in os.environ):
+            raise RuntimeError('E2E_CONTROL: ambient PostgreSQL configuration is forbidden')
+
+    # SQLAlchemy runs dialect on-connect/initialization before checkout. Gate
+    # construction before URL plugins/DBAPI/pool hooks, and require our creator's
+    # private connection proof in parent Pool events before instance listeners.
+    # The explicit Engine signature is load-bearing: SQLAlchemy inspects its
+    # __code__ (not __wrapped__) when consuming create_engine keyword arguments.
+    from contextvars import ContextVar
+    construction = ContextVar('e2e_database_construction', default=None)
+    construction_key = object()
+    pool_types = (NullPool, QueuePool, AsyncAdaptedQueuePool)
+
+    def exact_url(value):
+        live()
+        if type(value) not in (str, sqlalchemy.engine.URL):
+            raise RuntimeError('E2E_CONTROL: DB URL is not a trusted value type')
+        try:
+            url = make_url(value)
+        except Exception:
+            raise RuntimeError('E2E_CONTROL: DB URL is invalid') from None
+        if url.query or url not in expected:
+            raise RuntimeError('E2E_CONTROL: DB engine is not an exact granted target')
+        return url
+
+    @wraps(original_create)
+    def controlled_create(url, **kwargs):
+        exact_url(url)
+        allowed = {'echo', 'hide_parameters', 'poolclass', 'pool_size', 'max_overflow',
+                   'pool_timeout', 'pool_recycle', 'pool_pre_ping', '_is_async', '_coerce_config'}
+        if set(kwargs) - allowed:
+            raise RuntimeError('E2E_CONTROL: unsupported DB engine construction option')
+        for name, value in kwargs.items():
+            if name == 'poolclass':
+                valid = any(value is candidate for candidate in pool_types)
+            elif name in ('pool_size', 'max_overflow', 'pool_timeout', 'pool_recycle'):
+                valid = type(value) is int
+            else:
+                valid = type(value) is bool
+            if not valid or name == 'echo' and value is not False:
+                raise RuntimeError('E2E_CONTROL: DB engine option differs from reviewed contract')
+        kwargs['hide_parameters'] = True
+        token = construction.set(construction_key)
+        try:
+            return original_create(url, **kwargs)
+        finally:
+            construction.reset(token)
+
+    @wraps(original_init)
+    def controlled_init(self, pool, dialect, url, logging_name=None, echo=None,
+                        query_cache_size=500, execution_options=None, hide_parameters=False):
+        exact_url(url)
+        if (construction.get() is not construction_key or type(pool) not in pool_types
+                or type(dialect) not in (PGDialect_asyncpg, PGDialect_psycopg2)):
+            raise RuntimeError('E2E_CONTROL: DB engine bypassed controlled construction')
+        original_init(self, pool, dialect, url, logging_name=logging_name, echo=echo,
+                      query_cache_size=query_cache_size, execution_options=execution_options,
+                      hide_parameters=True)
+
+    controlled_create._e2e_controlled = True
+    controlled_init._e2e_controlled = True
+    sqlalchemy.create_engine = controlled_create
+    sqlalchemy.engine.create_engine = controlled_create
+    create_module.create_engine = controlled_create
+    async_engine_module._create_engine = controlled_create
+    Engine.__init__ = controlled_init
+
+    def verify(row):
+        if (type(row) is not tuple or len(row) != len(identity)
+                or any(type(value) is not type(wanted) or value != wanted
+                       for value, wanted in zip(row, identity))):
+            raise RuntimeError('E2E_CONTROL: actual PostgreSQL identity differs from private binding')
+        live()
+
+    def sync_connect():
+        connection = None
+        try:
+            live()
+            fixed = dict(host=grant['db_host'], hostaddr=grant['db_host'], port=grant['db_port'],
+                         dbname=server.database_name, user=server.user, password=binding['password'],
+                         connect_timeout=5, options='-c statement_timeout=5000 -c lock_timeout=1000',
+                         sslmode='disable', gssencmode='disable', channel_binding='disable',
+                         target_session_attrs='any', application_name='e2e-controlled-backend',
+                         client_encoding='UTF8', passfile=os.devnull)
+            connection = psycopg2.connect(**fixed)
+            actual = connection.info.dsn_parameters
+            if type(actual) is not dict or any(actual.get(key) != str(value)
+                    for key, value in fixed.items() if key != 'password'):
+                raise RuntimeError('E2E_CONTROL: final libpq parameters differ from private binding')
+            with connection.cursor() as cursor:
+                cursor.execute(_DATABASE_IDENTITY_SQL)
+                verify(cursor.fetchone())
+            connection.rollback()
+            return connection
+        except BaseException as exc:
+            if connection is not None:
+                with suppress(Exception):
+                    connection.close()
+            if isinstance(exc, (KeyboardInterrupt, SystemExit, asyncio.CancelledError)):
+                raise
+            raise RuntimeError('E2E_CONTROL: PostgreSQL connection was not verified') from None
+
+    async def async_connect():
+        connection = None
+        try:
+            live()
+            settings = {'application_name': 'e2e-controlled-backend',
+                        'statement_timeout': '5000', 'lock_timeout': '1000'}
+            connection = await asyncpg.connect(
+                dsn=None, host=grant['db_host'], port=grant['db_port'], user=server.user,
+                password=binding['password'], database=server.database_name,
+                passfile=os.devnull, service=None, servicefile=None, ssl=False, direct_tls=False,
+                timeout=5, command_timeout=5, target_session_attrs='any',
+                statement_cache_size=0, server_settings=settings)
+            # Pinned asyncpg records the chosen endpoint separately from parsed
+            # final parameters. Check both before even our identity SELECT.
+            actual = connection._params
+            if (connection._addr != (grant['db_host'], grant['db_port'])
+                    or actual.user != server.user or actual.database != server.database_name
+                    or actual.password != binding['password'] or actual.ssl is not False
+                    or actual.server_settings != settings):
+                raise RuntimeError('E2E_CONTROL: final asyncpg parameters differ from private binding')
+            row = await connection.fetchrow(_DATABASE_IDENTITY_SQL, timeout=5)
+            verify(tuple(row) if row is not None else None)
+            if connection.is_in_transaction():
+                raise RuntimeError('E2E_CONTROL: async identity probe did not return an idle connection')
+            return connection
+        except BaseException as exc:
+            if connection is not None:
+                with suppress(Exception):
+                    connection.terminate()
+            if isinstance(exc, (KeyboardInterrupt, SystemExit, asyncio.CancelledError)):
+                raise
+            raise RuntimeError('E2E_CONTROL: async PostgreSQL connection was not verified') from None
+
     @event.listens_for(Engine, 'do_connect')
     def connecting(dialect, record, args, params):
-        require_backend_context()
-        from sqlalchemy.dialects.postgresql.asyncpg import PGDialect_asyncpg
-        from sqlalchemy.dialects.postgresql.psycopg2 import PGDialect_psycopg2
+        live()
+        record.info.pop(proof_key, None)
         if type(dialect) not in (PGDialect_asyncpg, PGDialect_psycopg2) or args:
             raise RuntimeError('E2E_CONTROL: ungranted DB dialect/connect arguments')
-        for url in expected:
-            driver = 'asyncpg' if type(dialect) is PGDialect_asyncpg else 'psycopg2'
-            if url.drivername != 'postgresql+' + driver:
-                continue
-            wanted = {'host': url.host, 'port': url.port, 'user': url.username,
-                      'password': url.password,
-                      ('database' if driver == 'asyncpg' else 'dbname'): url.database}
-            # A URL with no password omits the kwarg (an explicit empty password
-            # is retained). Ambient libpq variables/HOME have already been shut.
-            wanted = {key: value for key, value in wanted.items() if value is not None}
-            if params == wanted:
-                return
-        raise RuntimeError('E2E_CONTROL: DB connect kwargs differ from exact grant')
+        driver = 'asyncpg' if type(dialect) is PGDialect_asyncpg else 'psycopg2'
+        url = next(url for url in expected if url.drivername == 'postgresql+' + driver)
+        wanted = {'host': url.host, 'port': url.port, 'user': url.username,
+                  'password': url.password, ('database' if driver == 'asyncpg' else 'dbname'): url.database}
+        if params != wanted or url.query:
+            raise RuntimeError('E2E_CONTROL: DB connect kwargs differ from exact grant')
+        if driver == 'psycopg2':
+            connection = sync_connect()
+        else:
+            if type(dialect.loaded_dbapi) is not AsyncAdapt_asyncpg_dbapi:
+                raise RuntimeError('E2E_CONTROL: unreviewed SQLAlchemy asyncpg adapter')
+            # Internally supplied ONLY after exact final caller kwargs validation.
+            # The adapter awaits and wraps our verified, idle native connection.
+            connection = dialect.loaded_dbapi.connect(async_creator_fn=async_connect)
+        record.info[proof_key] = connection
+        return connection
+
+    @event.listens_for(Pool, 'first_connect', insert=True)
+    @event.listens_for(Pool, 'connect', insert=True)
+    def before_pool_initialization(dbapi_connection, record):
+        live()
+        if record.info.get(proof_key) is not dbapi_connection:
+            raise RuntimeError('E2E_CONTROL: DB connection lacks pre-initialization verification proof')
+
+    @event.listens_for(Pool, 'checkout')
+    def checked_out(dbapi_connection, record, proxy):
+        before_pool_initialization(dbapi_connection, record)
 
     @event.listens_for(Engine, 'engine_connect')
     def connected(connection):
-        require_backend_context()
-        url = connection.engine.url
-        if url.query or url not in expected:
+        live()
+        if connection.engine.url.query or connection.engine.url not in expected:
             raise RuntimeError('E2E_CONTROL: DB engine is not an exact granted target')
-        actual = connection.exec_driver_sql('SELECT current_database(), inet_server_addr()::text, inet_server_port(), current_user').one()
-        if tuple(actual) != (url.database, grant['db_host'], grant['db_port'], grant['db_user']):
-            raise RuntimeError('E2E_CONTROL: actual PostgreSQL identity differs from grant')
-        # Identity SELECT begins a transaction. End only that read transaction
-        # before caller enters engine.begin()/Alembic; no mutation has occurred.
-        connection.rollback()
 
     @event.listens_for(Engine, 'before_cursor_execute')
     def before_statement(connection, cursor, statement, parameters, context, executemany):
-        # A retained lease blocks new owners, but a dead supervisor must also
-        # revoke new side effects in surviving trusted backend children.
-        require_backend_context()
+        live()
 
 
 def _redis_maintenance_guard(sync):
@@ -354,38 +549,136 @@ def _redis_maintenance_guard(sync):
 
 def _redis_guards(grant):
     """Every Redis reconnect selects only DB15; global pubsub is run-owned too."""
+    import inspect
     from redis import connection as sync
     from redis.asyncio import connection as asynchronous
+    contracts = (('on_connect_check_health', ('self', 'check_health')),
+                 ('send_packed_command', ('self', 'command', 'check_health')),
+                 ('connect_check_health', ('self', 'check_health', 'retry_socket_connect')),
+                 ('check_health', ('self',)))
+    if any(tuple(inspect.signature(getattr(module.AbstractConnection, name)).parameters) != parameters
+           for module in (sync, asynchronous) for name, parameters in contracts):
+        raise RuntimeError('E2E_CONTROL: unreviewed Redis handshake/wire contract')
     maintenance_disabled = _redis_maintenance_guard(sync)
+    binding = grant['capability']['redis']
+    server_identity = RedisServerIdentity(**binding['server'])
+    state_key = object()
+
+    def transport(connection):
+        return connection._sock if isinstance(connection, sync.AbstractConnection) else connection._writer
+
     def validate(connection):
         require_backend_context()
         if isinstance(connection, sync.MaintNotificationsAbstractConnection):
             maintenance_disabled(connection)
-        if (connection.host != grant['redis_host'] or int(connection.port) != grant['redis_port']
-                or int(connection.db) != 15):
-            raise RuntimeError('E2E_CONTROL: Redis connection is not the exact DB15 grant')
+        if (connection.host != grant['redis_host'] or type(connection.port) is not int
+                or connection.port != grant['redis_port'] or type(connection.db) is not int
+                or connection.db != REDIS_DATABASE or connection.password != binding['password']
+                or connection.username not in (None, 'default')
+                or connection.credential_provider is not None
+                or connection.redis_connect_func is not None
+                or connection.protocol not in (2, 3)):
+            raise RuntimeError('E2E_CONTROL: Redis connection differs from exact private DB15 binding')
+
+    def fields(payload, *, client):
+        if isinstance(payload, bytes):
+            payload = payload.decode('ascii', errors='strict')
+        if type(payload) is not str or not payload or not payload.isascii() or len(payload) > 65536:
+            raise RuntimeError('E2E_CONTROL: invalid Redis identity observation')
+        result = {}
+        for item in (payload.split() if client else payload.splitlines()):
+            if not item or (not client and item.startswith('#')):
+                continue
+            key, separator, value = item.partition('=' if client else ':')
+            if not key or not separator or key in result:
+                raise RuntimeError('E2E_CONTROL: ambiguous Redis identity observation')
+            result[key] = value
+        return result
+
+    def verify_server(payload):
+        actual = fields(payload, client=False)
+        if (actual.get('run_id') != server_identity.instance_id
+                or re.fullmatch(r'7\.[0-9]+\.[0-9]+', actual.get('redis_version', '')) is None):
+            raise RuntimeError('E2E_CONTROL: actual Redis server differs from private binding')
+
+    def verify_client(payload):
+        if fields(payload, client=True).get('db') != '15':
+            raise RuntimeError('E2E_CONTROL: Redis actual selected DB is not 15')
+
+    def actor(connection):
+        if isinstance(connection, sync.AbstractConnection):
+            import threading
+            return threading.get_ident()
+        import asyncio
+        return asyncio.current_task()
+
+    def handshake_state(connection):
+        password = binding['password'].encode('ascii')
+        pending = ([[b'HELLO', b'3', b'AUTH', b'default', password]] if connection.protocol == 3
+                   else [[b'AUTH', *([b'default'] if connection.username else []), password]])
+        if connection.client_name:
+            pending.append([b'CLIENT', b'SETNAME', connection.encoder.encode(connection.client_name)])
+        driver = connection.driver_info
+        if driver and driver.formatted_name:
+            pending.append([b'CLIENT', b'SETINFO', b'LIB-NAME', connection.encoder.encode(driver.formatted_name)])
+        if driver and driver.lib_version:
+            pending.append([b'CLIENT', b'SETINFO', b'LIB-VER', connection.encoder.encode(driver.lib_version)])
+        pending.append([b'SELECT', b'15'])
+        return {'phase': 'handshake', 'transport': transport(connection),
+                'actor': actor(connection), 'pending': pending}
+
+    def probe(state, phase, args):
+        if state['pending']:
+            raise RuntimeError('E2E_CONTROL: incomplete Redis private handshake')
+        state.update(phase=phase, pending=[args])
+
     original_sync = sync.AbstractConnection.on_connect_check_health
     def guarded_sync(connection, check_health=True):
         validate(connection)
-        original_sync(connection, check_health=check_health)
-        # CLIENT INFO reports this actual connection's selected logical DB.
-        connection.send_command('CLIENT', 'INFO', check_health=False)
-        info = connection.read_response()
-        if isinstance(info, bytes):
-            info = info.decode('ascii')
-        if 'db=15' not in info.split():
-            raise RuntimeError('E2E_CONTROL: Redis actual selected DB is not 15')
+        state = handshake_state(connection)
+        connection.__dict__[state_key] = state
+        try:
+            original_sync(connection, check_health=False)
+            probe(state, 'server-probe', [b'INFO', b'server'])
+            connection.send_command('INFO', 'server', check_health=False)
+            verify_server(connection.read_response())
+            probe(state, 'client-probe', [b'CLIENT', b'INFO'])
+            connection.send_command('CLIENT', 'INFO', check_health=False)
+            verify_client(connection.read_response())
+            validate(connection)
+            if state['transport'] is None or state['transport'] is not transport(connection):
+                raise RuntimeError('E2E_CONTROL: Redis transport changed during identity verification')
+            if state['pending']:
+                raise RuntimeError('E2E_CONTROL: incomplete Redis identity probes')
+            state['phase'] = 'ready'
+        except BaseException:
+            connection.__dict__.pop(state_key, None)
+            connection.disconnect()
+            raise
     sync.AbstractConnection.on_connect_check_health = guarded_sync
     original_async = asynchronous.AbstractConnection.on_connect_check_health
     async def guarded_async(connection, check_health=True):
         validate(connection)
-        await original_async(connection, check_health=check_health)
-        await connection.send_command('CLIENT', 'INFO', check_health=False)
-        info = await connection.read_response()
-        if isinstance(info, bytes):
-            info = info.decode('ascii')
-        if 'db=15' not in info.split():
-            raise RuntimeError('E2E_CONTROL: Redis actual selected DB is not 15')
+        state = handshake_state(connection)
+        connection.__dict__[state_key] = state
+        try:
+            await original_async(connection, check_health=False)
+            probe(state, 'server-probe', [b'INFO', b'server'])
+            await connection.send_command('INFO', 'server', check_health=False)
+            verify_server(await connection.read_response())
+            probe(state, 'client-probe', [b'CLIENT', b'INFO'])
+            await connection.send_command('CLIENT', 'INFO', check_health=False)
+            verify_client(await connection.read_response())
+            validate(connection)
+            if state['transport'] is None or state['transport'] is not transport(connection):
+                raise RuntimeError('E2E_CONTROL: Redis transport changed during identity verification')
+            if state['pending']:
+                raise RuntimeError('E2E_CONTROL: incomplete Redis identity probes')
+            state['phase'] = 'ready'
+        except BaseException:
+            connection.__dict__.pop(state_key, None)
+            await connection.disconnect()
+            raise
     asynchronous.AbstractConnection.on_connect_check_health = guarded_async
     # Check the actual RESP stream, not send_command alone: pipelines and Kombu
     # can call send_packed_command directly. Unknown commands fail closed.
@@ -393,8 +686,8 @@ def _redis_guards(grant):
     from redis.lock import Lock
     from app.services.settings import diagnostic_limits as diagnostic
     from app.services.imports import split_permits as split
-    from app.auth.login_limits import _SCRIPT as login_script
-    scripts = [login_script, Lock.LUA_RELEASE_SCRIPT, Lock.LUA_EXTEND_SCRIPT, Lock.LUA_REACQUIRE_SCRIPT,
+    from app.auth.login_limits import _SCRIPT as login_script, _WRITE_SCRIPT as write_script
+    scripts = [login_script, write_script, Lock.LUA_RELEASE_SCRIPT, Lock.LUA_EXTEND_SCRIPT, Lock.LUA_REACQUIRE_SCRIPT,
                diagnostic._PERMIT_ACQUIRE_SCRIPT, diagnostic._PERMIT_REFRESH_SCRIPT,
                diagnostic._PERMIT_RELEASE_SCRIPT, diagnostic._RATE_LIMIT_SCRIPT,
                split._ACQUIRE, split._REFRESH, split._RELEASE]
@@ -404,15 +697,17 @@ def _redis_guards(grant):
     def key(value):
         if not value.startswith(prefix):
             raise RuntimeError('E2E_CONTROL: Redis key/channel is not owned by this exact run')
+    auth_scripts = {script.encode() for script in (login_script, write_script)}
+    auth_hashes = {sha1(script, usedforsecurity=False).hexdigest().encode() for script in auth_scripts}
     def command(args):
         name = args[0].upper()
-        if name in {b'AUTH', b'HELLO', b'PING', b'ECHO', b'MULTI', b'EXEC', b'DISCARD', b'UNWATCH', b'QUIT'}:
-            return
-        if name == b'SELECT' and args[1:] == [b'15']:
-            return
-        if name == b'CLIENT' and args[1].upper() in {b'INFO', b'SETINFO', b'SETNAME'}:
+        # Handshake-only commands are never a business escape hatch. In ready
+        # phase even exact INFO/CLIENT INFO/AUTH/HELLO/SELECT remain forbidden.
+        if name in {b'PING', b'MULTI', b'EXEC', b'DISCARD', b'UNWATCH', b'QUIT'} and len(args) == 1:
             return
         if name in {b'EVAL', b'EVALSHA'}:
+            if name == b'EVALSHA' and args[1] in auth_hashes:
+                raise RuntimeError('E2E_CONTROL: auth Lua requires exact text and exact raw-key adaptation')
             if args[1] not in (script_bytes if name == b'EVAL' else script_hashes):
                 raise RuntimeError('E2E_CONTROL: Redis script is not an exact reviewed application script')
             count = int(args[2])
@@ -447,7 +742,7 @@ def _redis_guards(grant):
         parts = [packed] if isinstance(packed, (str, bytes, memoryview)) else list(packed)
         wire = b''.join(part.encode() if isinstance(part, str) else bytes(part) for part in parts)
         offset = 0
-        commands = []
+        commands, parsed = [], []
         def line():
             nonlocal offset
             end = wire.find(b'\r\n', offset)
@@ -472,26 +767,65 @@ def _redis_guards(grant):
                     raise RuntimeError('E2E_CONTROL: truncated Redis RESP argument')
                 offset += 2
                 args.append(value)
-            # Prefix ONLY exact legacy login keys, and only for the exact login
-            # script. Other accidental/non-owned keys remain a hard refusal.
-            if args[0].upper() == b'EVAL' and args[1] == login_script.encode():
-                if args[2] != b'2' or len(args) != 5:
-                    raise RuntimeError('E2E_CONTROL: invalid login script arity')
-                import re
-                for index, kind in ((3, b'ip'), (4, b'pair')):
-                    if re.fullmatch(b'math-agent:login:' + kind + b':[0-9a-f]{64}', args[index]) is None:
-                        raise RuntimeError('E2E_CONTROL: invalid login limiter key')
-                    args[index] = prefix + args[index]
-            command(args)
+            if not args:
+                raise RuntimeError('E2E_CONTROL: empty Redis command')
+            parsed.append(args)
+        if not parsed:
+            raise RuntimeError('E2E_CONTROL: empty Redis wire payload')
+        state = connection.__dict__.get(state_key)
+        if state is None or state['transport'] is None or state['transport'] is not transport(connection):
+            raise RuntimeError('E2E_CONTROL: Redis transport lacks current identity proof')
+        if state['phase'] != 'ready':
+            # redis.asyncio pipelines the exact SETINFO/SELECT tail. Validate
+            # the WHOLE submitted prefix before consuming any pending command.
+            if (state['actor'] != actor(connection) or len(parsed) > len(state['pending'])
+                    or parsed != state['pending'][:len(parsed)]):
+                raise RuntimeError('E2E_CONTROL: command is not the exact private Redis handshake/probe')
+            del state['pending'][:len(parsed)]
+        else:
+            for args in parsed:
+                # Only the two exact product scripts may translate their exact
+                # raw SHA256 keys. No ARGV, pre-prefixed key, or SHA alias admits
+                # a wider auth-script surface.
+                if args[0].upper() == b'EVAL' and args[1] in auth_scripts:
+                    login = args[1] == login_script.encode()
+                    shapes = ([b'math-agent:login:ip:', b'math-agent:login:pair:'] if login
+                              else [b'math-agent:auth-write:ip:'])
+                    if args[2] != str(len(shapes)).encode() or len(args) != 3 + len(shapes):
+                        raise RuntimeError('E2E_CONTROL: invalid exact auth script arity')
+                    for index, pattern in enumerate(shapes, 3):
+                        if re.fullmatch(pattern + b'[0-9a-f]{64}', args[index]) is None:
+                            raise RuntimeError('E2E_CONTROL: invalid exact auth limiter key')
+                        args[index] = prefix + args[index]
+                command(args)
+        for args in parsed:
             commands.extend(connection.pack_command(*args))
         return commands
     original_send = sync.AbstractConnection.send_packed_command
     def send(connection, packed, check_health=True):
-        return original_send(connection, checked_wire(connection, packed), check_health=check_health)
+        validate(connection)
+        if transport(connection) is None:
+            connection.__dict__.pop(state_key, None)
+            connection.connect_check_health(check_health=False)
+        if check_health:
+            state = connection.__dict__.get(state_key)
+            if state is not None and state['phase'] == 'ready':
+                connection.check_health()
+        # Health checking can disconnect/reconnect. Revalidate AFTER it and stop
+        # the original sender from opening a post-proof reconnect window.
+        return original_send(connection, checked_wire(connection, packed), check_health=False)
     sync.AbstractConnection.send_packed_command = send
     original_async_send = asynchronous.AbstractConnection.send_packed_command
     async def async_send(connection, packed, check_health=True):
-        return await original_async_send(connection, checked_wire(connection, packed), check_health=check_health)
+        validate(connection)
+        if transport(connection) is None:
+            connection.__dict__.pop(state_key, None)
+            await connection.connect_check_health(check_health=False)
+        if check_health:
+            state = connection.__dict__.get(state_key)
+            if state is not None and state['phase'] == 'ready':
+                await connection.check_health()
+        return await original_async_send(connection, checked_wire(connection, packed), check_health=False)
     asynchronous.AbstractConnection.send_packed_command = async_send
 
 
@@ -531,6 +865,7 @@ def run_worker(celery_app, grant):
         try:
             worker_leases.require_isolated_worker_lifetime()
         except Exception as exc:
+            _record_failure_evidence(exc)
             # Consumer.start may classify OSError/EBADF as a recoverable broker
             # error, clear its one-shot init callback, then resume without it.
             # A failed credential must stop the worker, never enter that retry.
@@ -546,14 +881,27 @@ def run_worker(celery_app, grant):
             signals.worker_ready.send(sender=consumer)
             require_ready_lifetime()
             logger.info('%s ready.', safe_str(self.hostname))
+            # Log formatters may append trace fields. Emit a separate exact,
+            # non-secret lifecycle marker only AFTER both live-FD checks and
+            # the real consumer-ready signal; never infer ready from loose logs.
+            # Celery replaces sys.stdout with LoggingProxy before this callback.
+            # The original owner-provided pipe is not a logger or message sink.
+            print('e2e-' + grant['run_id'] + '@localhost ready.', file=sys.__stdout__, flush=True)
+    from celery import signals
+    signals.after_setup_logger.connect(_attach_failure_evidence_logger, weak=False)
+    signals.after_setup_task_logger.connect(_attach_failure_evidence_logger, weak=False)
     celery_app.Worker = ControlledWorker
     try:
         worker_leases.require_isolated_worker_lifetime()
-        celery_app.worker_main(['worker', '-Q', grant['queue'], '--concurrency=1', '--pool=solo',
+        # The banner invokes platform.platform(), which can spawn uname on
+        # Python/macOS. Suppress only that banner; never permit extra subprocesses.
+        celery_app.worker_main(['--quiet', 'worker', '-Q', grant['queue'], '--concurrency=1', '--pool=solo',
                                '--loglevel=INFO', '--without-gossip', '--without-mingle', '--without-heartbeat',
                                '-n', 'e2e-' + grant['run_id'] + '@localhost'])
     finally:
         celery_app.Worker = original_worker
+        signals.after_setup_logger.disconnect(_attach_failure_evidence_logger)
+        signals.after_setup_task_logger.disconnect(_attach_failure_evidence_logger)
     # Keep both credential descriptors held until process exit, even on failure;
     # never LOCK_UN or remove the evidence used by crash recovery.
 
@@ -583,12 +931,25 @@ def _queue_configuration(grant):
 
 
 def _settings(grant):
+    # These are TEST-ONLY derived signing domains, not production configuration
+    # coupling. All three purposes receive the same private resource credentials;
+    # neither the role token nor any host environment contributes to the keys.
+    import base64
+    import hashlib
+    import hmac
+    capability = grant['capability']
+    material = bytes.fromhex(capability['postgres']['password']) + bytes.fromhex(capability['redis']['password'])
+    scope = (grant['run_id'] + ':' + capability['ownership_nonce']).encode('ascii')
+    def signing_key(domain):
+        return hmac.new(material, b'math-agent:e2e-signing:v1:' + domain + b'\0' + scope, hashlib.sha256).digest()
+    family_key = base64.urlsafe_b64encode(signing_key(b'browser-family')).rstrip(b'=').decode('ascii')
+    jwt_key = signing_key(b'jwt-access-token').hex()
     return {'POSTGRES_USER': grant['db_user'], 'POSTGRES_PASSWORD': '', 'POSTGRES_DB': 'questionbank_e2e',
             'DATABASE_URL_ASYNC': grant['database_async'], 'DATABASE_URL_SYNC': grant['database_sync'],
             'REDIS_URL': grant['redis'], 'STORAGE_ROOT': grant['storage'],
-            'ENV': 'testing', 'AUTH_BYPASS_FOR_TEST': grant['auth_bypass'],
-            'BROWSER_AUTH_ORIGIN': 'http://localhost:3000', 'BROWSER_AUTH_ALLOW_LOCAL_HTTP': True,
-            'JWT_SECRET': 'e2e-only-signing-secret-not-a-host-credential',
+            'ENV': 'testing', 'DEBUG': False, 'AUTH_BYPASS_FOR_TEST': grant['auth_bypass'],
+            'BROWSER_AUTH_ORIGIN': 'http://127.0.0.1:3000', 'BROWSER_AUTH_ALLOW_LOCAL_HTTP': True,
+            'BROWSER_AUTH_FAMILY_KEY': family_key, 'JWT_SECRET': jwt_key,
             'MODEL_SECRET_ENCRYPTION_KEY': FERNET_KEY, 'MODEL_SECRET_PREVIOUS_ENCRYPTION_KEYS': [],
             'MODEL_HUB_TEST_REDIS_URL': '', 'MODEL_HUB_DIAGNOSTIC_REDIS_URL': '',
             'MODEL_HUB_SPLIT_REDIS_URL': '', 'MODEL_HUB_SPLIT_REDIS_PREFIX': 'e2e:' + grant['run_id'],
@@ -614,6 +975,8 @@ def bootstrap(purpose: str):
         response = claim_backend(purpose)
     try:
         grant = _backend_context(response, purpose)
+        if grant['metadata']:
+            raise RuntimeError('E2E_CONTROL: metadata runtime is disabled until its owned lifecycle is implemented')
         _PURPOSE = purpose
         _SETUP_TICKET = response.get('setup_ticket')
         # Replace even direct os.environ consumers. Preserve ONLY this backend's
@@ -626,10 +989,19 @@ def bootstrap(purpose: str):
                           REDIS_URL=grant['redis'], STORAGE_ROOT=grant['storage'],
                           MODEL_SECRET_ENCRYPTION_KEY=FERNET_KEY)
         _CONTEXT = grant
-        os.chdir(REPO / 'backend')
-        sys.path.insert(0, str(REPO / 'backend'))
+        validate_owned_paths(grant)
         _network_guard(grant)
         _storage_guard(grant)
+        # Exclusive per-purpose cwd: no source .env, preexisting artifact, or
+        # writable code directory can become an implicit configuration source.
+        from e2e_control import _owned_directory
+        cwd = Path(grant['root']) / 'tmp' / ('backend-cwd-' + purpose)
+        cwd.mkdir(mode=0o700)
+        _owned_directory(cwd)
+        if any(cwd.iterdir()):
+            raise RuntimeError('E2E_CONTROL: backend cwd must be a fresh private empty directory')
+        os.chdir(cwd)
+        sys.path.insert(0, str(REPO / 'backend'))
         from app._isolated_settings import arm_e2e
         arm_e2e(_settings(grant))
         _database_guards(grant, purpose)
@@ -650,6 +1022,8 @@ def run_api() -> None:
             raise RuntimeError('E2E_CONTROL: API listener no longer matches supervisor custody')
         import uvicorn
         from app.main import app
+        from e2e_login_response_barrier import wrap_login_response_barrier
+        app = wrap_login_response_barrier(app, grant, check_live=require_backend_context)
         config = uvicorn.Config(app, host='127.0.0.1', port=8000, log_level='info',
                                 proxy_headers=False, loop='asyncio')
         # Uvicorn adopts this socket object directly; there is no fresh bind,
@@ -657,6 +1031,79 @@ def run_api() -> None:
         uvicorn.Server(config).run(sockets=[_API_LISTENER])
     finally:
         _close_api_listener()
+
+
+def _record_failure_evidence(error: BaseException) -> None:
+    """Best-effort private metadata; never retain raw child output or error values."""
+    try:
+        if (not isinstance(_CONTEXT, dict) or _PURPOSE not in ('setup', 'api', 'worker')
+                or re.fullmatch(r'[0-9a-f]{32}', _CONTEXT.get('run_id', '')) is None):
+            return
+        root, storage = Path(_CONTEXT['root']), Path(_CONTEXT['storage'])
+        if (not root.is_absolute() or root.resolve() != root or storage != root / 'storage'
+                or root.name != 'math-agent-e2e-' + _CONTEXT['run_id']):
+            return
+        for directory in (root, storage):
+            info = directory.lstat()
+            if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
+                    or stat.S_IMODE(info.st_mode) != 0o700):
+                return
+        frames, frame = [], error.__traceback__
+        while frame is not None:
+            name = Path(frame.tb_frame.f_code.co_filename).name
+            function = frame.tb_frame.f_code.co_name
+            frames.append({
+                'file': name if re.fullmatch(r'[A-Za-z0-9_.-]{1,96}', name) else 'unknown',
+                'function': function if re.fullmatch(r'[A-Za-z_<>][A-Za-z0-9_<>]{0,79}', function) else 'unknown',
+                'line': frame.tb_lineno,
+            })
+            frame = frame.tb_next
+        name = type(error).__name__
+        value = {'protocol': 1, 'run_id': _CONTEXT['run_id'], 'purpose': _PURPOSE,
+                 'error_type': name if re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]{0,79}', name) else 'Exception',
+                 'frames': frames[-12:]}
+        encoded = json.dumps(value, ensure_ascii=True).encode('ascii')
+        if len(encoded) > 8192:
+            return
+        path = storage / ('backend-' + _PURPOSE + '-failure.json')
+        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        try:
+            offset = 0
+            while offset < len(encoded):
+                written = os.write(descriptor, encoded[offset:])
+                if written <= 0:
+                    raise OSError('diagnostic write incomplete')
+                offset += written
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
+    except BaseException:
+        # Diagnostics may not bypass revoked capability, replace prior evidence,
+        # alter the original exit status, or prevent the owner's teardown.
+        pass
+
+
+class _FailureMetadataHandler(logging.Handler):
+    def emit(self, record):
+        information = record.exc_info
+        if (isinstance(information, tuple) and len(information) == 3
+                and isinstance(information[1], BaseException)):
+            _record_failure_evidence(information[1])
+        elif isinstance(error := sys.exception(), BaseException):
+            # Broker retry errbacks log ERROR without exc_info while handling
+            # their exception. Read only thread-local exception metadata, never
+            # record.args, getMessage(), message text, or formatted values.
+            _record_failure_evidence(error)
+
+
+def _attach_failure_evidence_logger(logger=None, **_kwargs):
+    # Celery can catch a boot failure and return normally from worker_main.
+    # Capture only exception metadata after its logger configuration, never a
+    # formatted log message, arguments, traceback source, or child output.
+    if isinstance(logger, logging.Logger) and not any(
+        isinstance(handler, _FailureMetadataHandler) for handler in logger.handlers
+    ):
+        logger.addHandler(_FailureMetadataHandler(level=logging.ERROR))
 
 
 def main():
@@ -681,4 +1128,9 @@ def main():
 if __name__ == '__main__':
     # Imports of e2e_backend by reset/seed modules must share the one armed module.
     sys.modules['e2e_backend'] = sys.modules[__name__]
-    main()
+    try:
+        main()
+    except BaseException as error:
+        if not isinstance(error, SystemExit) or error.code not in (None, 0):
+            _record_failure_evidence(error)
+        raise

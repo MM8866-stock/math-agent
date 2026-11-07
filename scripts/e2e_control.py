@@ -25,7 +25,6 @@ import stat
 import sys
 import threading
 from types import MappingProxyType
-from urllib.parse import unquote, urlsplit, urlunsplit
 
 from e2e_capability import CAPABILITY_PROTOCOL, LiveInfraAuthority
 
@@ -36,7 +35,9 @@ SOCKET_PATH = LEASE_ROOT / 'control.sock'
 # Supervisor transport v2 is deliberately incompatible with the former shared
 # token protocol. The independent authority DTO retains its own version 1.
 PROTOCOL = 2
-RUNTIME_READY = False
+# Enabled after scoped U3 security review, fail-first bootstrap regression and
+# complete offline contract validation; real application acceptance is separate.
+RUNTIME_READY = True
 FAKE_KEY = 'e2e-placeholder-key'
 FERNET_KEY = 'MNLwmhLx5-s7kItK60wnwDi1PQMyMhX3PPhz4wbI4ZU='
 CAPABILITY_KEYS = ('E2E_FRONTEND_TOKEN', 'E2E_BACKEND_TOKEN', 'E2E_BACKEND_PURPOSE')
@@ -93,13 +94,27 @@ def _read_record() -> dict:
     return json.loads(path.read_text(encoding='utf-8'))
 
 
+def _socket_is_listening(listener: socket.socket) -> bool:
+    try:
+        return listener.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN) == 1
+    except OSError as error:
+        if (sys.platform != 'darwin' or error.errno != errno.ENOPROTOOPT
+                or not hasattr(socket, 'TCP_CONNECTION_INFO')):
+            raise
+        # Darwin defines SO_ACCEPTCONN but rejects querying it. Its native
+        # netinet/tcp.h TCP_CONNECTION_INFO starts with uint8 tcpi_state;
+        # netinet/tcp_fsm.h defines TCPS_LISTEN=1. Query the SAME held FD,
+        # never infer listening from bind success or probe another endpoint.
+        return listener.getsockopt(socket.IPPROTO_TCP, socket.TCP_CONNECTION_INFO, 1) == b'\x01'
+
+
 def _api_listener_identity(listener: socket.socket) -> dict:
     """Validate custody of the exact listening endpoint, never a bind precheck."""
     info = os.fstat(listener.fileno())
     if (not stat.S_ISSOCK(info.st_mode) or listener.family != socket.AF_INET
             or listener.getsockopt(socket.SOL_SOCKET, socket.SO_TYPE) != socket.SOCK_STREAM
             or listener.getsockname() != ('127.0.0.1', 8000)
-            or listener.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN) != 1):
+            or not _socket_is_listening(listener)):
         _fail('API descriptor is not the exact owned IPv4 listener')
     return {'device': info.st_dev, 'inode': info.st_ino}
 
@@ -281,50 +296,6 @@ def validate_owned_paths(grant: dict) -> None:
         _fail('storage ownership mismatch')
     if grant.get('queue') != 'metadata-analysis-e2e-' + run_id:
         _fail('queue is not owned by this exact run')
-
-
-def _database_url(value: str, driver: str) -> tuple[str, tuple]:
-    # No query at all: psycopg dialect merges query into connect kwargs and can
-    # override host/dbname. No libpq service, hostaddr, options or multi-host URL.
-    if not value or any(c in value for c in ('?', '#', '\\', '\n', '\r', '\x00')):
-        _fail('database URL must be explicit and have no query/fragment')
-    parsed = urlsplit(value)
-    if (parsed.scheme != 'postgresql+' + driver or parsed.hostname not in ('127.0.0.1', 'localhost', '::1')
-            or unquote(parsed.path) != '/questionbank_e2e' or not parsed.username
-            or not parsed.port or parsed.port < 1024):
-        _fail('database URL must target an explicit loopback port and questionbank_e2e with the required driver')
-    # Pin localhost to a numeric address; no DNS rebinding or ambient resolution.
-    host = '::1' if parsed.hostname == '::1' else '127.0.0.1'
-    user, password = unquote(parsed.username), unquote(parsed.password or '')
-    if any(ord(c) < 32 or ord(c) == 127 for c in user + password):
-        _fail('invalid database credential syntax')
-    authority = parsed.netloc.rsplit('@', 1)[0] + '@' + (f'[{host}]' if ':' in host else host) + ':' + str(parsed.port)
-    return urlunsplit((parsed.scheme, authority, '/questionbank_e2e', '', '')), (host, parsed.port, user, password)
-
-
-def _configuration(args) -> dict:
-    async_url, async_target = _database_url(args.database_async, 'asyncpg')
-    sync_url, sync_target = _database_url(args.database_sync, 'psycopg2')
-    if async_target != sync_target:
-        _fail('async and sync database targets/credentials must match')
-    raw = args.redis
-    if not raw or any(c in raw for c in ('?', '#', '\\', '\n', '\r', '\x00')):
-        _fail('Redis URL must have no query or fragment')
-    redis = urlsplit(raw)
-    if (redis.scheme != 'redis' or redis.hostname not in ('127.0.0.1', 'localhost', '::1')
-            or redis.path != '/15' or not redis.port or redis.port < 1024):
-        _fail('Redis must target an explicit loopback redis:// port and DB 15')
-    redis_host = '::1' if redis.hostname == '::1' else '127.0.0.1'
-    redis_auth = redis.netloc.rsplit('@', 1)[0] + '@' if '@' in redis.netloc else ''
-    redis_url = f'redis://{redis_auth}{"[::1]" if redis_host == "::1" else redis_host}:{redis.port}/15'
-    if args.fake_port in (3000, 8000, async_target[1], redis.port) or not 1024 <= args.fake_port <= 65535:
-        _fail('fake-model port must be distinct from other controlled endpoints')
-    return {'database_async': async_url, 'database_sync': sync_url,
-            'db_host': sync_target[0], 'db_port': sync_target[1], 'db_user': sync_target[2],
-            'redis': redis_url, 'redis_host': redis_host, 'redis_port': redis.port,
-            'auth_bypass': args.auth_bypass, 'metadata': args.metadata,
-            'fake_url': f'http://127.0.0.1:{args.fake_port}/v1', 'fake_port': args.fake_port,
-            'fake_cases': args.fake_cases}
 
 
 def _write_new(path: Path, value: dict) -> None:
@@ -537,7 +508,9 @@ class _Supervisor:
             self.server.close()
         finally:
             if self.thread.ident is not None:
-                self.thread.join()
+                self.thread.join(timeout=3.0)
+                if self.thread.is_alive():
+                    _fail('supervisor service thread did not stop within its bound')
         # Retain original API listener custody, lease and socket evidence until
         # their owner unwinds. Process disappearance never releases the lease.
 
@@ -613,26 +586,29 @@ def _lifecycle_gate():
 
 
 def _run(args) -> int:
+    from e2e_round import validate_options
+    # Pure argument/path validation precedes even the lifecycle guard file. In
+    # particular, unsupported metadata cannot allocate anything and then fall
+    # back to real models. The runtime gate below remains deliberately closed.
+    validate_options(args, repo=REPO)
+    if not RUNTIME_READY:
+        _fail('controlled runtime is not enabled until all boundaries are wired')
     with _lifecycle_gate():
-        # The fence is installed inside _run_owned after durable acquisition.
         return _run_owned(args)
 
 
 def _run_owned(args) -> int:
     if not RUNTIME_READY:
         _fail('controlled runtime is not enabled until all boundaries are wired')
-    # Even changing the gate cannot resurrect the former host-URL/shared-token
-    # launcher. U3c must acquire the durable lease BEFORE effects, create the
-    # dedicated resources, retain their SAME live owner and privately spawn each
-    # backend purpose. CLI URLs and snapshots cannot establish that authority.
-    _fail('dedicated live-owner acquisition and Python child lifecycle are not wired')
+    from e2e_round import run_owned
+    return run_owned(args, control=sys.modules[__name__])
 
 
 def _launch_round(context, args, tokens, api_listener: socket.socket, *,
-                  authority: LiveInfraAuthority) -> int:
-    # Deliberately sealed until U3c owns setup/API/worker spawn and teardown.
-    # In particular, Playwright/Next must never inherit the backend token map.
-    _fail('Python-owned backend lifecycle is not wired; legacy Playwright spawn is closed')
+                  authority: LiveInfraAuthority, frontend_reservation: socket.socket) -> int:
+    from e2e_round import launch_round
+    return launch_round(context, args, tokens, api_listener, authority=authority,
+                        frontend_reservation=frontend_reservation, control=sys.modules[__name__])
 
 
 def _recover(args) -> int:
@@ -668,13 +644,27 @@ def _recover_owned(args) -> int:
     return 0
 
 
+class _ArgumentParser(argparse.ArgumentParser):
+    """Reject ambiguous options and never echo untrusted argument values."""
+
+    def __init__(self, *args, **kwargs):
+        kwargs['allow_abbrev'] = False
+        super().__init__(*args, **kwargs)
+
+    def error(self, message):
+        # argparse's default message includes invalid choices, conversions and
+        # unknown arguments verbatim; SystemExit bypasses the outer redaction.
+        self.exit(2, 'E2E_CONTROL refused invalid command-line arguments; use --help.\n')
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = _ArgumentParser(prog='e2e_control.py', description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
     run = commands.add_parser('run')
-    run.add_argument('--database-async', default=os.environ.get('E2E_DATABASE_URL_ASYNC', ''))
-    run.add_argument('--database-sync', default=os.environ.get('E2E_DATABASE_URL_SYNC', ''))
-    run.add_argument('--redis', default=os.environ.get('E2E_REDIS_URL', ''))
+    run.add_argument('--docker-socket', required=True)
+    run.add_argument('--platform', required=True, choices=('linux/amd64', 'linux/arm64'))
+    run.add_argument('--postgres-image', required=True)
+    run.add_argument('--redis-image', required=True)
     run.add_argument('--python', required=True)
     run.add_argument('--node', required=True)
     run.add_argument('--auth-bypass', choices=('0', '1'), default='0')

@@ -93,6 +93,96 @@ expect_failure(leases.initialize_worker, (SystemExit,))
 assert os.fstat(witness).st_ino == identity[1]
 ''')
 
+    def test_controlled_worker_disables_banner_without_allowing_platform_subprocesses(self):
+        self.run_case('''
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+from celery.apps.worker import Worker
+from celery.bin.celery import celery as command
+from celery import signals
+sys.path.insert(0, str(Path(sys.argv[1]).parent / 'scripts'))
+import e2e_backend as backend
+grant = {'run_id': 'a' * 32, 'queue': 'e2e-unit-only'}
+backend._PURPOSE = 'worker'
+backend.require_backend_context = lambda: grant
+observed = []
+app = SimpleNamespace(Worker=Worker)
+def capture(argv):
+    observed.append(argv)
+    with command.make_context('celery', list(argv), resilient_parsing=True) as context:
+        worker = object.__new__(app.Worker)
+        worker.app = SimpleNamespace(_config_source=None,
+            conf=SimpleNamespace(maybe_warn_deprecated_settings=lambda: False))
+        worker.pidfile = None
+        worker.hostname = 'unit@localhost'
+        worker.quiet = context.params['quiet']
+        worker.purge = False
+        worker._custom_logging = True
+        worker.redirect_stdouts = False
+        worker.emit_banner = Mock(side_effect=AssertionError('platform subprocess probe forbidden'))
+        worker.set_process_status = Mock()
+        worker.install_platform_tweaks = Mock()
+        with patch.object(signals.celeryd_after_setup, 'send'):
+            worker.on_start()
+        worker.emit_banner.assert_not_called()
+app.worker_main = capture
+backend.run_worker(app, grant)
+assert app.Worker is Worker
+assert len(observed) == 1 and observed[0][:2] == ['--quiet', 'worker']
+''')
+
+    def test_ready_callback_emits_owned_marker_independent_of_trace_log_format(self):
+        self.run_case('''
+import io
+import logging
+from unittest.mock import Mock, patch
+from celery import Celery, signals
+from celery.utils.log import LoggingProxy
+from celery.apps.worker import logger
+from app.utils.tracing_logging import TraceFormatter
+sys.path.insert(0, str(Path(sys.argv[1]).parent / 'scripts'))
+import e2e_backend as backend
+grant = {'run_id': 'a' * 32, 'queue': 'e2e-unit-only'}
+backend._PURPOSE = 'worker'
+backend.require_backend_context = lambda: grant
+marker = 'e2e-' + grant['run_id'] + '@localhost ready.'
+output, decorated = io.StringIO(), io.StringIO()
+handler = logging.StreamHandler(decorated)
+handler.setFormatter(TraceFormatter(logging.Formatter('%(message)s')))
+app = Celery('isolated-marker-unit', set_as_current=False, broker='memory://', backend='cache+memory://')
+redirected = logging.getLogger('celery.redirected')
+def capture(argv):
+    worker = object.__new__(app.Worker)
+    worker.app = app
+    worker.pidfile = None
+    worker.hostname = 'e2e-' + grant['run_id'] + '@localhost'
+    worker.quiet = True
+    worker.purge = False
+    worker._custom_logging = False
+    worker.redirect_stdouts = True
+    worker.redirect_stdouts_level = 'WARNING'
+    worker.set_process_status = Mock()
+    worker.install_platform_tweaks = Mock()
+    with patch.object(signals.celeryd_after_setup, 'send'), patch.object(signals.worker_ready, 'send'):
+        # Retain the PINNED real Worker.on_start -> app.log.redirect_stdouts
+        # path, not a mock stream swap or an object-only ready callback.
+        worker.on_start()
+        assert isinstance(sys.stdout, LoggingProxy)
+        worker.on_consumer_ready(object())
+app.worker_main = capture
+with (
+    patch.object(sys, '__stdout__', output), patch.object(sys, 'stdout', output), patch.object(sys, 'stderr', output),
+    patch.object(logger, 'handlers', [handler]), patch.object(logger, 'level', logging.INFO),
+    patch.object(logger, 'propagate', False), patch.object(redirected, 'handlers', [handler]),
+    patch.object(redirected, 'level', logging.WARNING), patch.object(redirected, 'propagate', False),
+):
+    backend.run_worker(app, grant)
+assert marker + ' [trace=' in decorated.getvalue()
+assert not decorated.getvalue().strip().endswith(marker)
+assert output.getvalue() == marker + '\\n'
+leases.require_isolated_worker_lifetime()
+''')
+
     def test_changed_permissions_and_pid_are_rejected(self):
         self.run_case('''
 leases.initialize_worker()

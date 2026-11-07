@@ -87,6 +87,12 @@ jobs:
             tests/test_e2e_supervisor_protocol_offline.py \
             tests/test_e2e_fd_transfer_offline.py \
             tests/test_e2e_backend_context_offline.py \
+            tests/test_e2e_backend_failure_evidence_offline.py \
+            tests/test_e2e_login_response_barrier_offline.py \
+            tests/test_e2e_round_offline.py \
+            tests/test_e2e_setup.py \
+            tests/test_e2e_sealed_auth_settings_offline.py \
+            tests/test_e2e_database_guard_offline.py \
             tests/test_e2e_redis_maintenance_offline.py \
             tests/test_e2e_worker_lifetime_offline.py \
             tests/test_owned_auth_runner_offline.py \
