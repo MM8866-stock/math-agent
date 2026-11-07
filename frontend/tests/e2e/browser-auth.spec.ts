@@ -67,7 +67,7 @@ test.describe('owned browser authentication (Chromium desktop)', () => {
     await expect(page.getByRole('button', { name: '登录', exact: true })).toBeEnabled()
 
     await submitCredentials(page, accounts.admin, true)
-    await expect(page.getByRole('alert')).toHaveText('用户名或密码错误')
+    await expect(page.locator('form').getByRole('alert')).toHaveText('用户名或密码错误')
     await expect(page.getByRole('navigation', { name: '控制台主导航' })).toHaveCount(0)
     await expect(page.getByRole('button', { name: '登录', exact: true })).toBeEnabled()
     await submitCredentials(page, accounts.admin)

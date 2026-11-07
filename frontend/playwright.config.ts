@@ -12,6 +12,9 @@ export default defineConfig({
   // The controlled frontend itself is an owned fresh temporary copy. Next's
   // .next, Playwright outputs and dotenv discovery never touch the host tree.
   outputDir: `${grant.root}/frontend/test-results`,
+  // Do not retain Playwright's automatic DOM/error-context artifacts. The
+  // separate private reporter keeps only bounded, allowlisted source metadata.
+  preserveOutput: 'never',
   timeout: 30_000,
   expect: {
     timeout: 5_000,

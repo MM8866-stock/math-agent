@@ -1,7 +1,42 @@
 // Uses pinned Playwright's real FixturePool plus a TypeScript AST of the spec.
 // No Playwright CLI/config load, test execution, browser, server or owned round.
 import { spawnSync } from 'node:child_process'
+import fs from 'node:fs'
+import { getByRole, within } from '@testing-library/react'
+import ts from 'typescript'
 import { expect, it } from 'vitest'
+
+it('scopes declared login feedback to its form rather than the Next route announcer', () => {
+  // Semantic DOM fixture, not the real application or browser authorization.
+  const container = document.createElement('div')
+  container.innerHTML = '<form><p role="alert">用户名或密码错误</p></form><div role="alert" id="__next-route-announcer__"></div>'
+  expect(() => getByRole(container, 'alert')).toThrow(/multiple elements/i)
+  const form = container.querySelector('form')
+  if (!form) throw new Error('Expected explicit form fixture')
+  expect(within(form).getByRole('alert')).toHaveTextContent('用户名或密码错误')
+  const source = ts.createSourceFile('browser-auth.spec.ts',
+    fs.readFileSync('tests/e2e/browser-auth.spec.ts', 'utf8'), ts.ScriptTarget.Latest, true)
+  const hosts: ts.Expression[] = []
+  function visit(node: ts.Node): void {
+    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)
+        && node.expression.name.text === 'getByRole') {
+      const first = node.arguments[0]
+      if (first && ts.isStringLiteral(first) && first.text === 'alert') hosts.push(node.expression.expression)
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(source)
+  expect(hosts.length).toBeGreaterThan(0)
+  for (const host of hosts) {
+    if (!ts.isCallExpression(host) || !ts.isPropertyAccessExpression(host.expression)) {
+      throw new Error('Declared feedback locator must start at an explicit form')
+    }
+    expect(host.expression.name.text).toBe('locator')
+    const first = host.arguments[0]
+    if (!first || !ts.isStringLiteral(first)) throw new Error('Expected fixed form selector')
+    expect(first.text).toBe('form')
+  }
+})
 
 it('keeps worker-scoped privacy options at file scope while the suite remains serial', () => {
   const program = String.raw`
