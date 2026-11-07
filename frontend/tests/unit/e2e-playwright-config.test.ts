@@ -27,6 +27,7 @@ describe('controlled Playwright declared launcher', () => {
     expect(server.env).toEqual({ BACKEND_INTERNAL_URL: 'http://127.0.0.1:8000' })
     expect(config.outputDir).toBe('/private/owned-test/frontend/test-results')
     expect(config.use?.baseURL).toBe('http://127.0.0.1:3000')
+    expect(config.reporter).toEqual([['list'], ['./tests/e2e/failure-metadata-reporter.ts']])
     expect(controlled).toHaveBeenCalledOnce()
   })
 

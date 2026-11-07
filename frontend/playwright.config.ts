@@ -17,7 +17,7 @@ export default defineConfig({
     timeout: 5_000,
   },
   fullyParallel: false,
-  reporter: [['list']],
+  reporter: [['list'], ['./tests/e2e/failure-metadata-reporter.ts']],
   globalSetup: './tests/e2e/global-setup.ts',
   globalTeardown: './tests/e2e/global-teardown.ts',
   use: {
