@@ -92,6 +92,7 @@ jobs:
             tests/test_e2e_fake_model_app_offline.py \
             tests/test_e2e_fake_mineru_offline.py \
             tests/test_e2e_import_fixture_offline.py \
+            tests/test_e2e_import_transports_offline.py \
             tests/test_e2e_round_offline.py \
             tests/test_e2e_setup.py \
             tests/test_e2e_sealed_auth_settings_offline.py \
