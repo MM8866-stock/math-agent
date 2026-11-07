@@ -7,8 +7,10 @@ import sys
 import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
 
+# Package import must also work when unittest discovery starts at backend/tests.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'scripts'))
-from test_e2e_infra_docker_offline import FakeEngine, MemoryJournal, intent  # noqa: E402
+from tests.test_e2e_infra_docker_offline import FakeEngine, MemoryJournal, intent  # noqa: E402
 from e2e_infra_docker import DockerInfraAdapter  # noqa: E402
 import e2e_owned_connections as guard  # noqa: E402
 

@@ -61,6 +61,27 @@ jobs:
       - name: Run lint
         working-directory: backend
         run: ruff check app/
+      # 此层禁止加载会重置数据库的全局 conftest；只测离线契约，不创建容器、
+      # 不执行 owned runner，不代表真实浏览器／数据库 E2E 门禁已完成。
+      - name: Test browser auth and owned-resource offline contracts
+        working-directory: backend
+        env:
+          ENV: testing
+          AUTH_BYPASS_FOR_TEST: '0'
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          python -m pytest --noconftest -p no:cacheprovider -q \
+            tests/test_api_auth.py \
+            tests/test_browser_auth_http_unit.py \
+            tests/test_browser_security_unit.py \
+            tests/test_browser_passwords_unit.py \
+            tests/test_cli_auth_security_unit.py \
+            tests/test_login_limits_unit.py \
+            tests/test_e2e_infra_contract_offline.py \
+            tests/test_e2e_infra_docker_offline.py \
+            tests/test_e2e_docker_transport_offline.py \
+            tests/test_e2e_owned_connections_offline.py \
+            tests/test_owned_auth_runner_offline.py
       - name: Check Alembic migration and metadata
         working-directory: backend
         run: |
