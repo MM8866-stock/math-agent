@@ -25,7 +25,10 @@ export default defineConfig({
     trace: 'on-first-retry',
   },
   webServer: {
-    command: `${shellQuote(grant.node)} node_modules/next/dist/bin/next dev --hostname 127.0.0.1 --port 3000`,
+    // The owned source copy shares only read-only dependencies via an external
+    // symlink. Turbopack rejects that root boundary; supported Webpack resolves it
+    // without broadening the owned filesystem or loading the host application's env.
+    command: `${shellQuote(grant.node)} node_modules/next/dist/bin/next dev --webpack --hostname 127.0.0.1 --port 3000`,
     url: 'http://127.0.0.1:3000',
     env: { BACKEND_INTERNAL_URL: 'http://127.0.0.1:8000' },
     reuseExistingServer: false,
