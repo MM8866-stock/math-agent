@@ -39,17 +39,20 @@ interface PausedResponse {
   responseHeaders?: Array<{ name: string; value: string }>
 }
 
+// Artifact options are worker-scoped in pinned Playwright: configure at file
+// scope, never inside describe. They stay disabled even for collection failures.
+test.use({
+  baseURL: ORIGIN,
+  storageState: { cookies: [], origins: [] },
+  trace: 'off', video: 'off', screenshot: 'off', serviceWorkers: 'block',
+})
+
 test.describe('owned browser authentication (Chromium desktop)', () => {
   // A retry must be a NEW owned round with fresh accounts; replaying this suite
   // against the same seeds can exhaust the real five-attempt login limit.
   test.describe.configure({ mode: 'serial', retries: 0 })
   test.skip(({ browserName, isMobile }) => browserName !== 'chromium' || isMobile,
     'First owned auth slice explicitly covers desktop Chromium only')
-  test.use({
-    baseURL: ORIGIN,
-    storageState: { cookies: [], origins: [] },
-    trace: 'off', video: 'off', screenshot: 'off', serviceWorkers: 'block',
-  })
   test.beforeAll(() => {
     accounts = readBrowserAccounts(requireControlledE2E())
   })
