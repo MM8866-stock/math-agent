@@ -144,6 +144,8 @@ def main():
     parser.add_argument('--platform', required=True, choices=['linux/amd64', 'linux/arm64'])
     parser.add_argument('--postgres-image', required=True)
     parser.add_argument('--redis-image', required=True)
+    parser.add_argument('--full-history', action='store_true',
+                        help='also check the entire revision graph in the same newly owned database')
     args = parser.parse_args()
     socket_path = os.path.abspath(args.docker_socket)
     if socket_path != args.docker_socket:
@@ -208,11 +210,22 @@ def main():
             _schema(engine, migration.upgrade)
             assert _table_names(engine) == expected
             _check_schema(engine)
+            history_scenarios = []
+            if args.full_history:
+                stage = 'full-versioned-migration-history'
+                from owned_migration_history_scenarios import run_migration_history
+                # Remove ONLY the four auth tables this runner just created;
+                # the guarded newly owned DB must be empty before full history.
+                _schema(engine, migration.downgrade)
+                assert _table_names(engine) == before
+                history_scenarios = run_migration_history(engine, live)
+            uncovered = ['HTTP network', 'browser cookies/IndexedDB', 'full E2E supervisor', 'model quality']
+            if not args.full_history:
+                uncovered.insert(0, 'full migration history')
             _emit(store_scenarios=completed, scenario_count=len(completed),
                   asgi_and_redis_scenarios=http_completed, asgi_and_redis_scenario_count=len(http_completed),
                   migration_0048='upgrade/downgrade/re-upgrade via Alembic Operations',
-                  not_covered=['full migration history', 'HTTP network', 'browser cookies/IndexedDB',
-                               'full E2E supervisor', 'model quality'])
+                  full_history_scenarios=history_scenarios, not_covered=uncovered)
             engine.dispose()
             engine = None
             live()

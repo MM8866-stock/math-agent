@@ -14,6 +14,7 @@ class OwnedRunnerOfflineTests(unittest.TestCase):
                                 capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('--postgres-image', result.stdout)
+        self.assertIn('--full-history', result.stdout)
         self.assertNotIn('run_id', result.stdout)
 
     def test_sealed_process_discards_host_config_and_rejects_foreign_network(self):

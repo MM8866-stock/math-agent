@@ -81,7 +81,8 @@ jobs:
             tests/test_e2e_infra_docker_offline.py \
             tests/test_e2e_docker_transport_offline.py \
             tests/test_e2e_owned_connections_offline.py \
-            tests/test_owned_auth_runner_offline.py
+            tests/test_owned_auth_runner_offline.py \
+            tests/test_owned_migration_history_offline.py
       - name: Check Alembic migration and metadata
         working-directory: backend
         run: |
