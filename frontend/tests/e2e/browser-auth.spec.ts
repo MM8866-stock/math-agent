@@ -40,7 +40,9 @@ interface PausedResponse {
 }
 
 test.describe('owned browser authentication (Chromium desktop)', () => {
-  test.describe.configure({ mode: 'serial' })
+  // A retry must be a NEW owned round with fresh accounts; replaying this suite
+  // against the same seeds can exhaust the real five-attempt login limit.
+  test.describe.configure({ mode: 'serial', retries: 0 })
   test.skip(({ browserName, isMobile }) => browserName !== 'chromium' || isMobile,
     'First owned auth slice explicitly covers desktop Chromium only')
   test.use({
