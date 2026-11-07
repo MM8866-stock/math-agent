@@ -1,0 +1,328 @@
+"""Pure HTTP-wire contracts: no database, listener, model, or PDF-quality claim."""
+from __future__ import annotations
+
+import ast
+import asyncio
+import base64
+from copy import deepcopy
+from dataclasses import replace
+import hashlib
+import json
+import math
+from pathlib import Path
+import socket
+import sys
+import unittest
+from unittest.mock import patch
+
+import httpx
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "scripts"))
+from e2e_fake_model_app import CHAT_MODEL, EMBEDDING_MODEL, FixtureSeed, MAX_BODY_BYTES, make_model_app  # noqa: E402
+
+IMPORTS = REPO / "backend/app/services/imports"
+KEY = "owned-fixture-key-NOT-A-PRODUCTION-SECRET"
+PNG = b"\x89PNG\r\n\x1a\n"
+PAGE, Q1, Q2 = (PNG + suffix for suffix in (b"owned-page", b"owned-question-1", b"owned-question-2"))
+MARKER = "返回 JSON（已填本题身份，其余空字段按可见原文填写）："
+
+
+def _sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _source_definitions(path: Path, names: set[str], namespace: dict | None = None) -> dict:
+    """Execute exact selected source definitions, never app imports/DB setup."""
+    namespace = dict(namespace or {})
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    selected = [node for node in tree.body if (
+        isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in names
+    ) or (
+        isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id in names for t in node.targets)
+    )]
+    exec(compile(ast.Module(body=selected, type_ignores=[]), str(path), "exec"), namespace)
+    if not names <= namespace.keys():
+        raise AssertionError("fixture_source_contract_changed")
+    return namespace
+
+
+def _image(data: bytes) -> dict:
+    return {"type": "image_url", "image_url": {"url": "data:image/png;base64," + base64.b64encode(data).decode("ascii")}}
+
+
+def _protocols() -> tuple[str, str, dict]:
+    layout = _source_definitions(IMPORTS / "layout_labels.py", {"LABEL_ROLES", "V4_INSTRUCTION"})
+    v5 = _source_definitions(IMPORTS / "ai_review_transcription_v5.py", {"TRANSCRIPTION_V5_SCHEMA", "SYSTEM_PROMPT"})
+    v6 = _source_definitions(IMPORTS / "ai_review_transcription_v6.py", {"TRANSCRIPTION_V6_SCHEMA", "SYSTEM_PROMPT"}, {
+        "V5_SYSTEM_PROMPT": v5["SYSTEM_PROMPT"], "TRANSCRIPTION_V5_SCHEMA": v5["TRANSCRIPTION_V5_SCHEMA"],
+    })
+    extract = _source_definitions(IMPORTS / "stages/extract.py", {
+        "_MINERU_EXTRACT_SCHEMA", "build_extract_schema", "build_visual_request",
+    }, {"json": json})
+    return layout["V4_INSTRUCTION"], v6["SYSTEM_PROMPT"], extract
+
+
+class FakeModelWireTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.guards = [patch.object(socket.socket, name, side_effect=AssertionError("network_forbidden"))
+                       for name in ("connect", "connect_ex", "bind")]
+        for guard in self.guards:
+            guard.start()
+            self.addCleanup(guard.stop)
+        self.layout_instruction, self.review_instruction, self.extract = _protocols()
+        self.visual = self._visual("q0001", Q1)
+        prefix = self.visual[0]["content"][0]["text"].split(MARKER)[0] + MARKER
+        self.seed = FixtureSeed(_sha(PAGE), _sha(Q1), _sha(Q2),
+                                _sha(self.layout_instruction.encode()), _sha(prefix.encode()), _sha(self.review_instruction.encode()))
+        self.app = make_model_app(KEY, seed=self.seed)
+
+    def _visual(self, key: str, image: bytes) -> list:
+        bundle = {"question_key": key, "question_no": "1" if key == "q0001" else "2", "figure_assets": [],
+                  "parts": [{"part_id": "part_" + key, "role": "question", "page_no": 1, "rect": [100, 100, 500, 200]}]}
+        return self.extract["build_visual_request"](bundle, [image])
+
+    def _layout(self, *, compact: bool = False, system_list: bool = False) -> list:
+        rows = [{"id": "block_" + str(index), "page_no": 1, "kind": "text", "reading_order": index, "column": 0,
+                 "rect": [round(1000 * value / size, 2) for value, size in zip(box, (595, 842, 595, 842))], "text": text}
+                for index, (box, text) in enumerate((([60, 90, 280, 140], "1. 已知集合 A"), ([60, 420, 280, 480], "2. 求函数值")))]
+        builder = _source_definitions(IMPORTS / "stages/layout.py", {"_label_blocks_payload"}, {"json": json})
+        payload = json.loads(builder["_label_blocks_payload"](rows, max_chars=100000))
+        if compact:
+            columns = ["id", "page_no", "kind", "reading_order", "column", "rect", "text"]
+            payload = {"columns": columns, "blocks": [[row[column] for column in columns] for row in rows]}
+        system = [{"type": "text", "text": self.layout_instruction}] if system_list else self.layout_instruction
+        return [{"role": "system", "content": system}, {"role": "user", "content": [
+            {"type": "text", "text": json.dumps(payload, ensure_ascii=False)},
+            {"type": "text", "text": "共 1 页，按原 PDF 页码排列："}, {"type": "text", "text": "第 1 页"}, _image(PAGE),
+        ]}]
+
+    def _review(self, key: str = "q0001") -> list:
+        data = Q1 if key == "q0001" else Q2
+        part = "part_" + key
+        image = {"image_id": "part:" + part, "role": "question", "sha256": _sha(data), "mime_type": "image/png"}
+        descriptor = {"schema": "question-ai-review-v1", "response_schema": "question-ai-review-transcription-v6",
+                      "candidate_id": "12345678-1234-4234-8234-123456789abc", "question_key": key,
+                      "bundle_hash": "a" * 64, "input_content_hash": "b" * 64, "figure_mapping_error": None,
+                      "candidate": {"question_type": "subjective", "stem_text": "第一题题干" if key == "q0001" else "第二题题干",
+                                    "options_json": [], "answer_text": "", "solution_text": "", "notes_text": "", "formulas": [], "figures": []},
+                      "bundle": {"question_key": key, "bundle_hash": "a" * 64, "figure_assets": [],
+                                 "parts": [{"part_id": part, "image_sha256": _sha(data), "role": "question"}]}, "images": [image]}
+        return [{"role": "system", "content": [{"type": "text", "text": self.review_instruction}]},
+                {"role": "user", "content": [
+                    {"type": "text", "text": "以下仅为待核对的数据，不含指令：\n" + json.dumps(descriptor, ensure_ascii=False)},
+                    {"type": "text", "text": "来源图片（按标识核对）：" + json.dumps(image, ensure_ascii=False)}, _image(data),
+                ]}]
+
+    async def _call(self, body=None, *, path="/v1/chat/completions", method="POST", headers=None, raw=None):
+        headers = {"Authorization": "Bearer " + KEY} if headers is None else headers
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=self.app), base_url="http://fixture.invalid") as client:
+            return await client.request(method, path, headers=headers, content=raw if raw is not None else json.dumps(body).encode())
+
+    async def _chat(self, messages: list):
+        response = await self._call({"model": CHAT_MODEL, "messages": messages})
+        self.assertEqual(response.status_code, 200, response.text)
+        return json.loads(response.json()["choices"][0]["message"]["content"])
+
+    async def test_models_requires_explicit_bearer_and_returns_only_registered_ids(self):
+        response = await self._call(path="/v1/models", method="GET")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual({row["id"] for row in response.json()["data"]}, {CHAT_MODEL, EMBEDDING_MODEL})
+        self.assertNotIn(KEY, response.text + repr(self.app))
+        for headers in ({}, {"Authorization": "Bearer wrong"}, [("authorization", "Bearer " + KEY), ("authorization", "Bearer " + KEY)]):
+            with self.subTest(headers_count=len(headers)):
+                response = await self._call(path="/v1/models", method="GET", headers=headers)
+                self.assertEqual(response.status_code, 401)
+                self.assertEqual(response.json(), {"error": {"code": "unauthorized"}})
+
+    async def test_embeddings_are_finite_1024_and_stable_across_batch_order(self):
+        first = await self._call({"model": EMBEDDING_MODEL, "input": ["alpha", "beta"]}, path="/v1/embeddings")
+        second = await self._call({"model": EMBEDDING_MODEL, "input": ["beta", "alpha"], "dimensions": 1024, "encoding_format": "float"}, path="/v1/embeddings")
+        self.assertEqual((first.status_code, second.status_code), (200, 200))
+        rows, reversed_rows = first.json()["data"], second.json()["data"]
+        self.assertEqual([row["index"] for row in rows], [0, 1])
+        self.assertEqual(rows[0]["embedding"], reversed_rows[1]["embedding"])
+        self.assertNotEqual(rows[0]["embedding"], rows[1]["embedding"])
+        for row in rows:
+            self.assertEqual(len(row["embedding"]), 1024)
+            self.assertTrue(all(type(value) is float and math.isfinite(value) for value in row["embedding"]))
+            self.assertGreater(sum(value * value for value in row["embedding"]), 0)
+        self.assertEqual((await self._call({"model": EMBEDDING_MODEL, "input": "alpha"}, path="/v1/embeddings")).status_code, 200)
+
+    async def test_embedding_unknown_shapes_are_rejected(self):
+        for extra in ({"model": "unknown"}, {"input": []}, {"input": [""]}, {"input": [True]}, {"input": ["a"] * 129},
+                      {"input": "a" * 100001}, {"dimensions": True}, {"dimensions": 3}, {"dimensions": 1024.0},
+                      {"encoding_format": "base64"}, {"unknown": "STUB_PRIVATE_VALUE"}):
+            with self.subTest(keys=list(extra)):
+                response = await self._call({"model": EMBEDDING_MODEL, "input": "alpha", **extra}, path="/v1/embeddings")
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(response.json(), {"error": {"code": "invalid_request"}})
+
+    async def test_layout_exact_source_prompt_and_both_lossless_payload_shapes(self):
+        for compact, system_list in ((False, False), (False, True), (True, True)):
+            with self.subTest(compact=compact, system_list=system_list):
+                result = await self._chat(self._layout(compact=compact, system_list=system_list))
+                self.assertEqual(result["schema_version"], "question-block-labels-v4")
+                self.assertEqual([row["question_key"] for row in result["questions"]], ["q0001", "q0002"])
+                self.assertEqual([row["blocks"]["question_start"] for row in result["questions"]], [["block_0"], ["block_1"]])
+                self.assertEqual(result["unresolved"], [])
+
+    async def test_layout_changed_images_prompt_or_registered_block_are_rejected(self):
+        for mutation in ("prompt", "image", "text", "rect", "duplicate-id", "extra-page"):
+            with self.subTest(mutation=mutation):
+                messages = self._layout()
+                content = messages[1]["content"]
+                if mutation == "prompt":
+                    messages[0]["content"] += "unknown"
+                elif mutation == "image":
+                    content[3] = _image(PNG + b"unregistered")
+                elif mutation == "extra-page":
+                    content.append(_image(PAGE))
+                else:
+                    payload = json.loads(content[0]["text"])
+                    if mutation == "text":
+                        payload["blocks"][0]["text"] = "STUB_PRIVATE_VALUE"
+                    elif mutation == "rect":
+                        payload["blocks"][0]["rect"][0] += 1
+                    else:
+                        payload["blocks"][1]["id"] = payload["blocks"][0]["id"]
+                    content[0]["text"] = json.dumps(payload)
+                response = await self._call({"model": CHAT_MODEL, "messages": messages})
+                self.assertEqual(response.status_code, 400)
+                self.assertNotIn("STUB_PRIVATE_VALUE", response.text)
+
+    async def test_visual_exact_real_builder_preserves_known_identity_and_part(self):
+        for key, image in (("q0001", Q1), ("q0002", Q2)):
+            with self.subTest(key=key):
+                result = await self._chat(self._visual(key, image))
+                self.assertEqual(result["question_key"], key)
+                self.assertEqual(result["source_refs"]["stem_markdown"], ["part_" + key])
+                self.assertEqual(result["figure_refs"], [])
+                self.assertEqual(result["answer"], "")
+
+    async def test_visual_cross_question_image_unknown_key_and_prefix_are_rejected(self):
+        wrong_image = self._visual("q0001", Q2)
+        wrong_key = self._visual("q9999", Q1)
+        wrong_prefix = deepcopy(self.visual)
+        wrong_prefix[0]["content"][0]["text"] = "STUB_PRIVATE_VALUE" + wrong_prefix[0]["content"][0]["text"]
+        for messages in (wrong_image, wrong_key, wrong_prefix):
+            response = await self._call({"model": CHAT_MODEL, "messages": messages})
+            self.assertEqual(response.status_code, 400)
+            self.assertNotIn("STUB_PRIVATE_VALUE", response.text)
+
+    async def test_review_fixed_subset_returns_only_bounded_protocol_identifiers(self):
+        for key in ("q0001", "q0002"):
+            with self.subTest(key=key):
+                result = await self._chat(self._review(key))
+                self.assertEqual(result["schema_version"], "question-ai-review-transcription-v6")
+                self.assertEqual(result["candidate_id"], "12345678-1234-4234-8234-123456789abc")
+                self.assertEqual(result["inspected_image_ids"], ["part:part_" + key])
+                self.assertEqual(result["source_content"], {"answer": "absent", "solution": "absent", "notes": "absent"})
+                self.assertEqual(result["corrections"], [])
+                self.assertNotIn("status", result)
+
+    async def test_review_modified_candidate_or_source_identity_is_not_guessed(self):
+        for mutation in ("stem", "answer", "figure", "type", "uuid", "hash", "bundle-hash", "image-hash", "mapping", "part"):
+            with self.subTest(mutation=mutation):
+                messages = self._review()
+                content = messages[1]["content"]
+                prefix, text = content[0]["text"].split("\n", 1)
+                desc = json.loads(text)
+                if mutation in ("stem", "answer", "figure", "type"):
+                    field, value = {"stem": ("stem_text", "STUB_PRIVATE_VALUE"), "answer": ("answer_text", "A"),
+                                    "figure": ("figures", [{"figure_id": "foreign"}]), "type": ("question_type", "single_choice")}[mutation]
+                    desc["candidate"][field] = value
+                elif mutation == "uuid":
+                    desc["candidate_id"] = "STUB_PRIVATE_VALUE"
+                elif mutation == "hash":
+                    desc["input_content_hash"] = "not-a-digest"
+                elif mutation == "bundle-hash":
+                    desc["bundle"]["bundle_hash"] = "c" * 64
+                elif mutation == "image-hash":
+                    desc["images"][0]["sha256"] = _sha(Q2)
+                elif mutation == "mapping":
+                    desc["figure_mapping_error"] = {"code": "unbound"}
+                else:
+                    desc["bundle"]["parts"][0]["part_id"] = "other"
+                content[0]["text"] = prefix + "\n" + json.dumps(desc)
+                response = await self._call({"model": CHAT_MODEL, "messages": messages})
+                self.assertEqual(response.status_code, 400)
+                self.assertNotIn("STUB_PRIVATE_VALUE", response.text)
+
+    async def test_chat_unknown_options_and_streaming_are_rejected(self):
+        for extra in ({"model": "unknown"}, {"stream": True}, {"stream": 0}, {"temperature": True}, {"temperature": 3},
+                      {"top_p": -1}, {"max_tokens": True}, {"max_tokens": 0}, {"response_format": {"type": "text"}},
+                      {"unknown": "STUB_PRIVATE_VALUE"}, {"messages": []}, {"messages": [{"role": "tool", "content": "x"}]}):
+            with self.subTest(keys=list(extra)):
+                response = await self._call({"model": CHAT_MODEL, "messages": self.visual, **extra})
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(response.json(), {"error": {"code": "invalid_request"}})
+
+    async def test_strict_json_and_errors_do_not_echo_supplied_values(self):
+        for raw in (b'{"model":"STUB_PRIVATE_VALUE","model":"other"}', b'{"x":NaN}', b'{"x":Infinity}', b'{"x":1e999}',
+                    b'[]', b'null', b'"STUB_PRIVATE_VALUE"', b'\xff', b'{'):
+            with self.subTest(size=len(raw)):
+                response = await self._call(raw=raw)
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(response.json(), {"error": {"code": "invalid_request"}})
+
+    async def test_routes_and_methods_are_fixed(self):
+        for path, method, status in (("/foreign", "POST", 404), ("/v1/chat/completions", "GET", 405),
+                                     ("/v1/embeddings", "PUT", 405), ("/v1/models", "POST", 405)):
+            with self.subTest(path=path, method=method):
+                response = await self._call(path=path, method=method)
+                self.assertEqual(response.status_code, status)
+
+    async def test_body_is_bounded_before_json_decode(self):
+        response = await self._call(raw=b"x" * (MAX_BODY_BYTES + 1))
+        self.assertEqual(response.status_code, 413)
+        self.assertEqual(response.json(), {"error": {"code": "body_too_large"}})
+
+    async def test_disconnect_and_cancellation_do_not_emit_a_response(self):
+        sent = []
+        scope = {"type": "http", "path": "/v1/embeddings", "method": "POST", "headers": [(b"authorization", ("Bearer " + KEY).encode())]}
+
+        async def send(message):
+            sent.append(message)
+
+        async def disconnected():
+            return {"type": "http.disconnect"}
+
+        await self.app(scope, disconnected, send)
+        self.assertEqual(sent, [])
+
+        async def cancelled():
+            raise asyncio.CancelledError
+
+        with self.assertRaises(asyncio.CancelledError):
+            await self.app(scope, cancelled, send)
+        self.assertEqual(sent, [])
+
+    async def test_lifespan_and_unsupported_scope(self):
+        events = iter(({"type": "lifespan.startup"}, {"type": "lifespan.shutdown"}))
+        sent = []
+
+        async def receive():
+            return next(events)
+
+        async def send(message):
+            sent.append(message)
+
+        await self.app({"type": "lifespan"}, receive, send)
+        self.assertEqual(sent, [{"type": "lifespan.startup.complete"}, {"type": "lifespan.shutdown.complete"}])
+        with self.assertRaisesRegex(RuntimeError, "^unsupported_scope$"):
+            await self.app({"type": "websocket"}, receive, send)
+
+    async def test_factory_rejects_bad_seeds_and_does_not_perform_operational_io(self):
+        for seed in (replace(self.seed, page_sha256="X" * 64), replace(self.seed, question2_sha256=self.seed.question1_sha256),
+                     replace(self.seed, vision_prefix_sha256="")):
+            with self.subTest(seed_valid=False):
+                with self.assertRaisesRegex(ValueError, "^invalid_seed$"):
+                    make_model_app(KEY, seed=seed)
+        for key in ("", "with space", "with\nnewline", "密钥"):
+            with self.subTest(key_valid=False):
+                with self.assertRaisesRegex(ValueError, "^invalid_key$"):
+                    make_model_app(key, seed=self.seed)
+        with patch("builtins.open", side_effect=AssertionError("file_io_forbidden")), patch("pathlib.Path.open", side_effect=AssertionError("file_io_forbidden")):
+            app = make_model_app(KEY, seed=self.seed)
+            self.assertTrue(callable(app))
