@@ -14,7 +14,7 @@ LOG_DIR="${RUNTIME_DIR}/logs"
 # 环境时的绝对路径，工作树改名或删除后就会失效，而 python 本身是符号链接，始终可用。
 VENV_PYTHON="${BACKEND_DIR}/.venv/bin/python"
 
-API_HOST="${MATH_AGENT_API_HOST:-127.0.0.1}"
+API_HOST="${MATH_AGENT_API_HOST-127.0.0.1}"
 API_PORT="${MATH_AGENT_API_PORT:-8000}"
 WEB_PORT="${MATH_AGENT_WEB_PORT:-3000}"
 DB_PORT="${MATH_AGENT_DB_PORT:-5432}"
@@ -156,7 +156,7 @@ start_service() {
     api)
       spawn_service api "${BACKEND_DIR}" \
         "${VENV_PYTHON}" -m uvicorn app.main:app \
-        --host "${API_HOST}" --port "${API_PORT}" --reload
+        --host "${API_HOST}" --port "${API_PORT}" --no-proxy-headers --reload
       ;;
     worker)
       spawn_service worker "${BACKEND_DIR}" \
@@ -168,7 +168,7 @@ start_service() {
         --loglevel=info --schedule "${RUNTIME_DIR}/celerybeat-schedule"
       ;;
     web)
-      spawn_service web "${FRONTEND_DIR}" env PORT="${WEB_PORT}" npm run dev
+      spawn_service web "${FRONTEND_DIR}" env PORT="${WEB_PORT}" npm run dev -- --hostname 127.0.0.1
       ;;
   esac
 
@@ -307,6 +307,15 @@ else
   services=(${ALL_SERVICES})
 fi
 
+# Validate before stopping services on restart; stop/status remain usable even
+# if an unrelated inherited API_HOST is unsafe or empty.
+if [[ "${command_name}" == "start" || "${command_name}" == "restart" ]]; then
+  if [[ "${API_HOST}" != "127.0.0.1" ]]; then
+    echo "MATH_AGENT_API_HOST 必须为 127.0.0.1（仅本机访问）" >&2
+    exit 64
+  fi
+fi
+
 mkdir -p -- "${PID_DIR}" "${LOG_DIR}"
 
 case "${command_name}" in
@@ -317,7 +326,7 @@ case "${command_name}" in
     for service in "${services[@]}"; do
       start_service "${service}" || failed=1
     done
-    printf '\n后端 http://%s:%s   前端 http://localhost:%s\n' \
+    printf '\n后端 http://%s:%s   前端 http://127.0.0.1:%s\n' \
       "${API_HOST}" "${API_PORT}" "${WEB_PORT}"
     exit "${failed}"
     ;;
@@ -338,7 +347,7 @@ case "${command_name}" in
     for service in "${services[@]}"; do
       start_service "${service}" || failed=1
     done
-    printf '\n后端 http://%s:%s   前端 http://localhost:%s\n' \
+    printf '\n后端 http://%s:%s   前端 http://127.0.0.1:%s\n' \
       "${API_HOST}" "${API_PORT}" "${WEB_PORT}"
     exit "${failed}"
     ;;

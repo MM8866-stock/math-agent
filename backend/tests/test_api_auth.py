@@ -8,6 +8,7 @@ import jwt
 import pytest
 from fastapi import Depends, FastAPI
 from httpx import ASGITransport, AsyncClient
+from starlette.datastructures import Headers
 
 from app.api.dependencies import (
     Identity,
@@ -25,9 +26,8 @@ TEST_JWT_SECRET = "test-jwt-secret-at-least-64-bytes-long-for-all-hmac-algorithm
 
 class _Request:
     def __init__(self, authorization: str | None = None) -> None:
-        self.headers = {}
-        if authorization is not None:
-            self.headers["Authorization"] = authorization
+        self.headers = Headers({"Authorization": authorization} if authorization is not None else {})
+        self.method = "GET"
 
 
 def _encode(claims: dict, secret: str = TEST_JWT_SECRET) -> str:
@@ -222,6 +222,21 @@ async def test_auth_bypass_other_values_do_not_enable(monkeypatch, value):
         await get_current_identity(_Request())
 
     assert exc_info.value.code == ErrorCode.INVALID_TOKEN
+
+
+@pytest.mark.asyncio
+async def test_explicit_invalid_or_ambiguous_authorization_never_falls_back(monkeypatch):
+    """显式无效或重复 Authorization 不能降级 Cookie 或测试旁路。"""
+    monkeypatch.setenv("AUTH_BYPASS_FOR_TEST", "1")
+    request = _Request()
+    for raw_headers in (
+        [(b"authorization", b"Token malformed"), (b"cookie", b"math_session=opaque")],
+        [(b"authorization", b"Bearer first"), (b"authorization", b"Bearer second")],
+    ):
+        request.headers = Headers(raw=raw_headers)
+        with pytest.raises(BusinessError) as exc_info:
+            await get_current_identity(request)
+        assert exc_info.value.code == ErrorCode.INVALID_TOKEN
 
 
 @pytest.fixture

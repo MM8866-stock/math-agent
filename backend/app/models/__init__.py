@@ -1,6 +1,7 @@
 """Register retained difficulty models and active shared-bank entities."""
 
 from app.models.audit_event import AuditEvent
+from app.models.browser_auth import BrowserSession, User
 from app.models.difficulty import (
     DifficultyDimension,
     DifficultyGradeMapping,
@@ -54,6 +55,8 @@ from app.models.process_policy import ProcessPolicy
 
 __all__ = [
     "AuditEvent",
+    "BrowserSession",
+    "User",
     "CandidateStatus",
     "DifficultyDimension",
     "DifficultyGradeMapping",

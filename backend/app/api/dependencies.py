@@ -7,6 +7,10 @@ from fastapi import Depends, Request
 from app.auth.identity import Identity as Identity, UserRole as UserRole, decode_identity
 
 from app.config import settings
+from app._isolated_settings import current as isolated_settings
+from app.auth.browser_security import ensure_browser_config, family_id_from_cookie, require_csrf, session_cookie, UNSAFE_METHODS
+from app.auth.store import get_session_user
+from app.database import AsyncSessionLocal
 from app.utils.errors import BusinessError, ErrorCode
 
 _BEARER_PREFIX = "Bearer "
@@ -25,10 +29,8 @@ def _auth_bypass_enabled() -> bool:
     """
 
     # 用严格值比对，避免 "0" / "false" 这类假值被 Python 真值判断误判为开启。
-    configured_value = os.environ.get(
-        _AUTH_BYPASS_ENV,
-        settings.AUTH_BYPASS_FOR_TEST,
-    )
+    configured_value = (settings.AUTH_BYPASS_FOR_TEST if isolated_settings() is not None else
+                        os.environ.get(_AUTH_BYPASS_ENV, settings.AUTH_BYPASS_FOR_TEST))
     return (
         configured_value == "1"
         and settings.ENV.strip().lower() != "production"
@@ -49,24 +51,36 @@ async def get_current_identity(request: Request) -> Identity:
         BusinessError: 缺少令牌、令牌格式错误或解析失败（INVALID_TOKEN → 401）。
     """
 
-    auth_header = request.headers.get("Authorization")
+    headers = request.headers.getlist("authorization")
+    if headers:
+        if len(headers) != 1 or not headers[0].startswith(_BEARER_PREFIX):
+            raise BusinessError(ErrorCode.INVALID_TOKEN, "Missing or malformed Authorization header")
+        token = headers[0][len(_BEARER_PREFIX):].strip()
+        if not token or any(c.isspace() for c in token):
+            raise BusinessError(ErrorCode.INVALID_TOKEN, "Missing or malformed bearer token")
+        return decode_identity(token)
 
-    # 测试环境没有真实登录态时，用固定管理员身份旁路鉴权。显式提供令牌的
-    # 请求仍必须经过正常解析，避免测试旁路掩盖角色/权限契约。
-    if _auth_bypass_enabled() and not auth_header:
+    # Any explicit Cookie header suppresses the test bypass, even if malformed.
+    if request.headers.getlist("cookie"):
+        ensure_browser_config(request)
+        token = session_cookie(request)
+        family_id = family_id_from_cookie(request)
+        if token is None or family_id is None:
+            raise BusinessError(ErrorCode.INVALID_TOKEN, "Invalid session")
+        if request.method.upper() in UNSAFE_METHODS:
+            require_csrf(request)
+        async with AsyncSessionLocal() as session:
+            result = await get_session_user(session, token, family_id)
+            if result is None:
+                raise BusinessError(ErrorCode.INVALID_TOKEN, "Invalid session")
+            user, _ = result
+            try:
+                return Identity(user_id=user.id, role=UserRole(user.role))
+            except ValueError:
+                raise BusinessError(ErrorCode.INVALID_TOKEN, "Invalid session") from None
+    if _auth_bypass_enabled():
         return Identity(user_id=_AUTH_BYPASS_USER_ID, role=UserRole.admin)
-
-    if not auth_header or not auth_header.startswith(_BEARER_PREFIX):
-        raise BusinessError(
-            ErrorCode.INVALID_TOKEN,
-            "Missing or malformed Authorization header",
-        )
-
-    token = auth_header[len(_BEARER_PREFIX):].strip()
-    if not token:
-        raise BusinessError(ErrorCode.INVALID_TOKEN, "Missing bearer token")
-
-    return decode_identity(token)
+    raise BusinessError(ErrorCode.INVALID_TOKEN, "Missing credentials")
 
 
 def require_admin(

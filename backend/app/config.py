@@ -60,6 +60,11 @@ class Settings(BaseSettings):
 
     # 本机开发的显式鉴权旁路；保持字符串以确保只有严格值 "1" 才开启。
     AUTH_BYPASS_FOR_TEST: str = "0"
+    # Empty disables browser sessions. HTTP requires an explicit loopback-only opt-in.
+    BROWSER_AUTH_ORIGIN: str = ""
+    BROWSER_AUTH_ALLOW_LOCAL_HTTP: bool = False
+    # Base64url of 32 independently generated random bytes; never reuse JWT_SECRET.
+    BROWSER_AUTH_FAMILY_KEY: str = Field(default="", repr=False)
 
     # MinerU 负责把上传资料解析成 Markdown、页面图片和结构化块。
     MINERU_BASE_URL: str = "https://mineru.net"

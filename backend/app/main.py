@@ -11,6 +11,7 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException
 from starlette.types import ASGIApp
 
+from app.api import browser_auth as browser_auth_api
 from app.api import imports as imports_api
 from app.api import papers as papers_api
 from app.api import question_metadata as question_metadata_api
@@ -34,7 +35,8 @@ class TracedFastAPI(FastAPI):
         # trace 必须再包一层，才能为其生成的 500 响应可靠追加 header。
         return TraceMiddleware(CORSMiddleware(
             super().build_middleware_stack(),
-            allow_origins=settings.CORS_ORIGINS,
+            # Credentialed CORS must never reflect arbitrary origins.
+            allow_origins=[origin for origin in settings.CORS_ORIGINS if origin != "*"],
             allow_credentials=True,
             allow_methods=["*"],
             allow_headers=["*"],
@@ -49,6 +51,7 @@ app = TracedFastAPI(
     openapi_url="/api/openapi.json",
 )
 
+app.include_router(browser_auth_api.router, prefix="/api/v1")
 app.include_router(settings_api.router, prefix="/api/v1")
 app.include_router(imports_api.router, prefix="/api/v1")
 app.include_router(imports_api.result_router, prefix="/api/v1")
@@ -83,6 +86,8 @@ def _numbered_error_response(request: Request, response: JSONResponse) -> JSONRe
 
 @app.exception_handler(RequestValidationError)
 async def validation_error_handler(request: Request, exc: RequestValidationError):
+    if request.url.path.startswith("/api/v1/auth/"):
+        return error_response(request, ErrorCode.VALIDATION_ERROR, "Invalid authentication request", status_code=422)
     response = await request_validation_exception_handler(request, exc)
     return _numbered_error_response(request, response)
 
