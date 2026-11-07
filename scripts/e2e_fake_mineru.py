@@ -44,11 +44,16 @@ def _invalid_constant(_value):
 
 
 class FixtureMinerU:
-    """One four-step fixture; transports share this instance's in-memory state."""
+    """Four-step fixture with explicit PDF or numeric FD basename contract.
+
+    The FD mode validates only the request basename; it does not access an FD.
+    Actual FD safety remains the responsibility of verified_fd_path.
+    """
 
     BASE_URL = BASE_URL
 
-    def __init__(self, expected_key: str, *, pdf_sha256: str, archive: bytes, model_version: str):
+    def __init__(self, expected_key: str, *, pdf_sha256: str, archive: bytes,
+                 model_version: str, filename_mode: str = "pdf_basename"):
         if not isinstance(expected_key, str) or not expected_key or any(
             not 32 <= ord(char) <= 126 for char in expected_key
         ):
@@ -61,6 +66,9 @@ class FixtureMinerU:
             not 33 <= ord(char) <= 126 for char in model_version
         ):
             _reject()
+        if type(filename_mode) is not str or filename_mode not in ("pdf_basename", "fd_basename"):
+            _reject()
+        self._filename_mode = filename_mode
         self._expected_key = expected_key
         self._pdf_sha256 = pdf_sha256
         self._archive = archive
@@ -125,8 +133,13 @@ class FixtureMinerU:
                         or set(files[0]) != {"name", "is_ocr"} or files[0]["is_ocr"] is not True):
                     _reject()
                 name = files[0]["name"]
-                if (not isinstance(name, str) or re.fullmatch(r"[\x20-\x7e]+\.pdf", name) is None
-                        or "/" in name or "\\" in name or name in (".pdf", "..pdf")):
+                if self._filename_mode == "pdf_basename":
+                    if (not isinstance(name, str) or re.fullmatch(r"[\x20-\x7e]+\.pdf", name) is None
+                            or "/" in name or "\\" in name or name in (".pdf", "..pdf")):
+                        _reject()
+                elif (type(name) is not str or len(name) > 10
+                      or re.fullmatch(r"0|[1-9][0-9]*", name) is None
+                      or int(name) > 2**31 - 1):
                     _reject()
                 self._stage = 1
                 return httpx.Response(200, json={"code": 0, "data": {

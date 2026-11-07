@@ -101,6 +101,23 @@ class FakeMinerUWireTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((result.asset_dir / "layout.json").read_text(), '{"pdf_info":[]}')
         self.assertNotIn(KEY, repr(fixture) + str(fixture))
 
+    async def test_real_client_accepts_production_verified_fd_path_and_fd_content_stream(self):
+        from app.utils.file_descriptors import iter_fd_chunks, verified_fd_path
+
+        fixture = _fixture(filename_mode="fd_basename")
+        client = self._client(fixture)
+        with self.pdf.open("rb") as source, verified_fd_path(source.fileno()) as descriptor_path:
+            self.assertEqual(descriptor_path.name, str(source.fileno()))
+
+            async def content():
+                for chunk in iter_fd_chunks(source.fileno()):
+                    yield chunk
+
+            batch = await client.submit_file(descriptor_path, content_factory=content)
+            result = await client.poll_result(batch, self.root / "fd-extracted")
+        self.assertEqual(batch, "e2e-fixture-batch")
+        self.assertEqual(result.markdown_path.read_text(encoding="utf-8"), "# owned fixture\n")
+
     async def test_real_client_keeps_private_address_and_http_scheme_rejection_before_transport(self):
         fixture = _fixture()
 
@@ -122,6 +139,39 @@ class FakeMinerUWireTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "^" + ERROR + "$"):
             await self._client(fixture).submit_file(self.pdf)
         self.assertFalse((self.root / "extracted").exists())
+
+    async def test_fd_filename_mode_is_only_a_bounded_canonical_basename_contract(self):
+        for name in ("0", "1", "2147483647"):
+            with self.subTest(valid_name=name):
+                response = await self._request(_fixture(filename_mode="fd_basename"), "POST", SUBMIT,
+                    body=json.dumps({"files": [{"name": name, "is_ocr": True}], "model_version": "pipeline"}).encode())
+                self.assertEqual(response.status_code, 200)
+        for name in ("", "00", "01", "-1", "+1", "2147483648", "12345678901", "1.0", " 1", "1 ",
+                     "owned.pdf", "/dev/fd/1", "/proc/self/fd/1", "１", "١", 1, True, None):
+            with self.subTest(invalid_name_type=type(name).__name__):
+                fixture = _fixture(filename_mode="fd_basename")
+                with self.assertRaisesRegex(ValueError, "^" + ERROR + "$"):
+                    await self._request(fixture, "POST", SUBMIT, body=json.dumps({
+                        "files": [{"name": name, "is_ocr": True}], "model_version": "pipeline"}).encode())
+                response = await self._request(fixture, "POST", SUBMIT, body=json.dumps({
+                    "files": [{"name": "1", "is_ocr": True}], "model_version": "pipeline"}).encode())
+                self.assertEqual(response.status_code, 200)
+
+    async def test_pdf_mode_remains_separate_and_invalid_mode_values_fail_closed(self):
+        class DerivedString(str):
+            pass
+
+        for mode in (None, True, 1, "", "fd", "PDF", [], {}, DerivedString("fd_basename")):
+            with self.subTest(mode_type=type(mode).__name__):
+                with self.assertRaisesRegex(ValueError, "^" + ERROR + "$"):
+                    _fixture(filename_mode=mode)
+        for name in ("0", "12", "2147483647"):
+            with self.subTest(numeric_pdf_name=name):
+                with self.assertRaisesRegex(ValueError, "^" + ERROR + "$"):
+                    await self._request(_fixture(), "POST", SUBMIT, body=json.dumps({
+                        "files": [{"name": name, "is_ocr": True}], "model_version": "pipeline"}).encode())
+        for fixture in (_fixture(), _fixture(filename_mode="pdf_basename")):
+            await self._submit(fixture)
 
     async def test_resolver_only_returns_global_address_for_fixed_hosts_and_port(self):
         fixture = _fixture()
