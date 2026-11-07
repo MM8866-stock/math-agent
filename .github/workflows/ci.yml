@@ -176,6 +176,13 @@ jobs:
       - name: Run unit tests
         working-directory: frontend
         run: npm run test
+      # 仅验证真实 IndexedDB 原语；不启动应用/DB，不冒充登录端到端门禁。
+      - name: Install Chromium for browser storage checks
+        working-directory: frontend
+        run: npm exec -- playwright install --with-deps chromium
+      - name: Test browser installation primitive
+        working-directory: frontend
+        run: node scripts/check-installation-browser.mjs
       - name: Build
         working-directory: frontend
         run: npm run build
