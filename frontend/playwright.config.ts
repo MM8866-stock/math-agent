@@ -1,28 +1,34 @@
 import { defineConfig, devices } from '@playwright/test'
+import { requireControlledE2E } from './tests/e2e/control'
 
-const shouldStartBackend = process.env.E2E_START_BACKEND === '1'
+// Every entry, including `playwright test` without E2E flags, must authenticate
+// while loading config: output cleanup and webServer run before globalSetup.
+const grant = requireControlledE2E()
+if (process.env.E2E_START_BACKEND !== '1') throw new Error('E2E_CONTROL: partial controlled mode is forbidden')
+const shellQuote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'"
 
 export default defineConfig({
   testDir: './tests/e2e',
+  // The controlled frontend itself is an owned fresh temporary copy. Next's
+  // .next, Playwright outputs and dotenv discovery never touch the host tree.
+  outputDir: `${grant.root}/frontend/test-results`,
   timeout: 30_000,
   expect: {
     timeout: 5_000,
   },
   fullyParallel: false,
   reporter: [['list']],
-  globalSetup: shouldStartBackend ? './tests/e2e/global-setup.ts' : undefined,
-  globalTeardown: shouldStartBackend ? './tests/e2e/global-teardown.ts' : undefined,
+  globalSetup: './tests/e2e/global-setup.ts',
+  globalTeardown: './tests/e2e/global-teardown.ts',
   use: {
     baseURL: 'http://localhost:3000',
     trace: 'on-first-retry',
   },
   webServer: {
-    command: 'npm run dev -- --port 3000',
-    url: 'http://localhost:3000',
-    env: shouldStartBackend
-      ? { BACKEND_INTERNAL_URL: 'http://127.0.0.1:8000' }
-      : undefined,
-    reuseExistingServer: !shouldStartBackend,
+    command: `${shellQuote(grant.node)} node_modules/next/dist/bin/next dev --hostname 127.0.0.1 --port 3000`,
+    url: 'http://127.0.0.1:3000',
+    env: { BACKEND_INTERNAL_URL: 'http://127.0.0.1:8000' },
+    reuseExistingServer: false,
     gracefulShutdown: { signal: 'SIGINT', timeout: 5_000 },
     timeout: 60_000,
   },

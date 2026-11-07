@@ -39,6 +39,21 @@ def arm(values, *, reference=False):
     _VALUES = MappingProxyType(dict(values))
 
 
+def arm_e2e(values):
+    """Freeze only the exact trusted E2E bootstrap mapping, before any app import.
+
+    This is a process-local bootstrap seam, NOT an env-selected configuration
+    mode. Standalone callers cannot arm it without the supervisor context.
+    """
+    global _VALUES
+    from e2e_backend import require_backend_context, _settings
+    grant = require_backend_context()
+    if (_VALUES is not None or 'app.config' in sys.modules or
+            type(values) is not dict or values != _settings(grant)):
+        raise RuntimeError('E2E_BOOTSTRAP_CONTEXT')
+    _VALUES = MappingProxyType(dict(values))
+
+
 def current():
     """返回已冻结的引导配置；未被 arm 时返回 None。"""
     return _VALUES

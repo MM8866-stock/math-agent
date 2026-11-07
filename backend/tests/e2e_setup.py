@@ -12,6 +12,12 @@ from sqlalchemy.engine import URL, make_url
 from sqlalchemy.exc import ArgumentError, ProgrammingError
 from sqlalchemy.pool import NullPool
 
+# Load the context gate without importing application settings. Every mutating
+# helper below requires the single claimed setup process before creating engines.
+_CONTROL_ROOT = Path(__file__).resolve().parents[2] / "scripts"
+sys.path.insert(0, str(_CONTROL_ROOT))
+from e2e_backend import require_setup_context as require_controlled_runtime  # noqa: E402
+
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
 E2E_DATABASE_NAME = "questionbank_e2e"
 _LOCAL_DATABASE_HOSTS = {"localhost", "127.0.0.1", "::1"}
@@ -36,6 +42,8 @@ def _require_e2e_database_url(variable: str) -> URL:
         url.get_backend_name() != "postgresql"
         or url.host not in _LOCAL_DATABASE_HOSTS
         or url.database != E2E_DATABASE_NAME
+        or url.query
+        or url.drivername not in {"postgresql+asyncpg", "postgresql+psycopg2"}
     ):
         raise RuntimeError(
             f"{variable} must target the local {E2E_DATABASE_NAME} database"
@@ -46,12 +54,15 @@ def _require_e2e_database_url(variable: str) -> URL:
 def _require_testing_environment() -> tuple[URL, URL]:
     """Refuse destructive setup unless all runtime guards are enabled."""
 
+    require_controlled_runtime()
     if os.environ.get("ENV", "").strip().lower() != "testing":
         raise RuntimeError("Browser E2E database setup requires ENV=testing")
-    if os.environ.get("AUTH_BYPASS_FOR_TEST") != "1":
-        raise RuntimeError(
-            "Browser E2E database setup requires AUTH_BYPASS_FOR_TEST=1"
-        )
+    if os.environ.get("E2E_ALLOW_RESET") != "1":
+        raise RuntimeError("Browser E2E database setup requires explicit E2E_ALLOW_RESET=1")
+    grant = require_controlled_runtime()
+    if (os.environ.get("DATABASE_URL_ASYNC") != grant["database_async"]
+            or os.environ.get("DATABASE_URL_SYNC") != grant["database_sync"]):
+        raise RuntimeError("E2E DB settings differ from supervisor grant")
     return (
         _require_e2e_database_url("DATABASE_URL_ASYNC"),
         _require_e2e_database_url("DATABASE_URL_SYNC"),
@@ -61,6 +72,10 @@ def _require_testing_environment() -> tuple[URL, URL]:
 def _ensure_e2e_database_exists(admin_url: URL) -> None:
     """Create the fixed E2E database if it does not already exist."""
 
+    grant = require_controlled_runtime()
+    expected = make_url(grant["database_sync"]).set(database="postgres")
+    if admin_url != expected or admin_url.query:
+        raise RuntimeError("Refusing ungranted E2E admin target")
     admin_engine = create_engine(
         admin_url,
         isolation_level="AUTOCOMMIT",
@@ -80,6 +95,9 @@ def _ensure_e2e_database_exists(admin_url: URL) -> None:
 def _reset_e2e_schema(database_url: URL) -> None:
     """Reset only the schema after verifying the exact connected database."""
 
+    grant = require_controlled_runtime()
+    if database_url != make_url(grant["database_sync"]) or database_url.query:
+        raise RuntimeError("Refusing ungranted E2E reset target")
     database_engine = create_engine(database_url, poolclass=NullPool)
     try:
         with database_engine.begin() as connection:
@@ -99,6 +117,9 @@ def _reset_e2e_schema(database_url: URL) -> None:
 def _upgrade_e2e_database(database_url: URL) -> None:
     """Build the empty E2E schema through the project migrations."""
 
+    grant = require_controlled_runtime()
+    if database_url != make_url(grant["database_sync"]) or database_url.query:
+        raise RuntimeError("Refusing ungranted E2E migration target")
     config = Config(str(BACKEND_ROOT / "alembic.ini"))
     config.set_main_option(
         "sqlalchemy.url",

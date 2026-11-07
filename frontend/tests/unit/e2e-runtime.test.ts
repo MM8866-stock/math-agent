@@ -1,74 +1,42 @@
-// 模块职责：前端自动化测试（frontend/tests/unit/e2e-runtime.test.ts）。
+// Only the Python owner may launch a backend. These tests do not start processes
+// or prove actual supervisor, database, Redis, or browser isolation.
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import os from 'node:os'
-import path from 'node:path'
-
-import { describe, expect, it } from 'vitest'
-
+import * as control from '../e2e/control'
 import { resolveE2EBackendEnvironment } from '../e2e/runtime'
 
+const closed = 'E2E_CONTROL: frontend backend spawning is closed; Python-owned lifecycle is not wired'
 
-const validEnvironment = {
-  E2E_DATABASE_URL_ASYNC: 'postgresql+asyncpg://e2e:password@127.0.0.1:15432/questionbank_e2e',
-  E2E_DATABASE_URL_SYNC: 'postgresql+psycopg2://e2e:password@127.0.0.1:15432/questionbank_e2e',
-  E2E_REDIS_URL: 'redis://127.0.0.1:16379/15',
-  E2E_STORAGE_ROOT: path.join(os.tmpdir(), 'math-agent-e2e-playwright-runtime-test'),
-  POSTGRES_PASSWORD: 'must-not-reach-the-test-backend',
-  MINERU_TOKEN: 'must-not-reach-the-test-backend',
-  SILICONFLOW_API_KEY: 'must-not-reach-the-test-backend',
-  MODEL_SECRET_ENCRYPTION_KEY: 'must-not-reach-the-test-backend',
-  MODEL_SECRET_PREVIOUS_ENCRYPTION_KEYS: '["must-not-reach-the-test-backend"]',
-  JWT_SECRET: 'must-not-reach-the-test-backend',
-}
-
+afterEach(() => {
+  vi.restoreAllMocks()
+  vi.unstubAllEnvs()
+})
 
 describe('resolveE2EBackendEnvironment', () => {
-  it('uses only dedicated E2E infrastructure and disables external providers', () => {
-    const result = resolveE2EBackendEnvironment({
-      ...validEnvironment,
-      NODE_ENV: 'production',
-    })
-
-    expect(result).toMatchObject({
-      NODE_ENV: 'test',
-      ENV: 'testing',
-      AUTH_BYPASS_FOR_TEST: '1',
-      DATABASE_URL_ASYNC: validEnvironment.E2E_DATABASE_URL_ASYNC,
-      DATABASE_URL_SYNC: validEnvironment.E2E_DATABASE_URL_SYNC,
-      REDIS_URL: validEnvironment.E2E_REDIS_URL,
-      STORAGE_ROOT: validEnvironment.E2E_STORAGE_ROOT,
-      POSTGRES_USER: 'e2e',
-      POSTGRES_PASSWORD: '',
-      MINERU_TOKEN: '',
-      SILICONFLOW_API_KEY: '',
-      LLM_API_KEY: '',
-      LLM_ANALYZER_API_KEY: '',
-      LLM_AUDITOR_API_KEY: '',
-      MODEL_SECRET_ENCRYPTION_KEY: '',
-      MODEL_SECRET_PREVIOUS_ENCRYPTION_KEYS: '[]',
-      JWT_SECRET: 'dev-secret-change-in-production',
-    })
+  it('refuses to construct a backend environment without an owner', () => {
+    const handshake = vi.spyOn(control, 'requireControlledE2E')
+    expect(() => resolveE2EBackendEnvironment({})).toThrow(closed)
+    expect(handshake).not.toHaveBeenCalled()
   })
 
-  it('accepts a conventional isolated directory under /tmp', () => {
-    const result = resolveE2EBackendEnvironment({
-      ...validEnvironment,
-      E2E_STORAGE_ROOT: '/tmp/math-agent-e2e-playwright-runtime-test',
-    })
-
-    expect(result.STORAGE_ROOT).toBe('/tmp/math-agent-e2e-playwright-runtime-test')
+  it('does not promote a valid frontend capability to a backend capability', () => {
+    vi.stubEnv('E2E_FRONTEND_TOKEN', 'a'.repeat(64))
+    const handshake = vi.spyOn(control, 'requireControlledE2E')
+    expect(() => resolveE2EBackendEnvironment({ ENV: 'testing', E2E_ALLOW_RESET: '1' })).toThrow(closed)
+    expect(handshake).not.toHaveBeenCalled()
   })
 
-  it.each([
-    ['missing async database URL', { ...validEnvironment, E2E_DATABASE_URL_ASYNC: '' }],
-    ['wrong async database name', { ...validEnvironment, E2E_DATABASE_URL_ASYNC: 'postgresql+asyncpg://e2e:password@127.0.0.1:15432/questionbank' }],
-    ['wrong sync database name', { ...validEnvironment, E2E_DATABASE_URL_SYNC: 'postgresql+psycopg2://e2e:password@127.0.0.1:15432/questionbank_test' }],
-    ['remote database host', { ...validEnvironment, E2E_DATABASE_URL_SYNC: 'postgresql+psycopg2://e2e:password@database.example.test:15432/questionbank_e2e' }],
-    ['missing Redis URL', { ...validEnvironment, E2E_REDIS_URL: '' }],
-    ['remote Redis host', { ...validEnvironment, E2E_REDIS_URL: 'redis://cache.example.test:16379/15' }],
-    ['default Redis database', { ...validEnvironment, E2E_REDIS_URL: 'redis://127.0.0.1:16379/0' }],
-    ['storage outside the temporary directory', { ...validEnvironment, E2E_STORAGE_ROOT: '/var/tmp/math-agent-e2e-playwright-runtime-test' }],
-  ])('rejects %s', (_description, environment) => {
-    expect(() => resolveE2EBackendEnvironment(environment)).toThrow(/E2E_/)
+  it('rejects even legacy backend-looking settings without reading or forwarding them', () => {
+    const hostile = {
+      NODE_ENV: 'production', AUTH_BYPASS_FOR_TEST: '1', DATABASE_URL_ASYNC: 'production',
+      E2E_DATABASE_URL_ASYNC: 'postgresql://remote/production', REDIS_URL: 'redis://remote/0',
+      E2E_CONTROL_TOKEN: 'b'.repeat(64), E2E_BACKEND_TOKEN: 'c'.repeat(64), E2E_BACKEND_PURPOSE: 'setup',
+      MINERU_TOKEN: 'STUB_SECRET', MODEL_HUB_TEST_REDIS_URL: 'redis://remote/0',
+      MODEL_SECRET_ENCRYPTION_KEY: 'STUB_SECRET', JWT_SECRET: 'STUB_SECRET',
+    }
+    Object.defineProperty(hostile, 'DATABASE_URL_SYNC', {
+      get() { throw new Error('caller configuration was read') },
+    })
+    expect(() => resolveE2EBackendEnvironment(hostile)).toThrow(closed)
   })
 })

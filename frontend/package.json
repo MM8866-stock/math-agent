@@ -14,7 +14,7 @@
     "typecheck": "next typegen && tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "test:e2e": "playwright test",
+    "test:e2e": "python3 -I -B ../scripts/e2e_control.py run",
     "test:bundle": "node scripts/assert-client-bundle.mjs"
   },
   "dependencies": {

@@ -56,10 +56,43 @@ DIRECTORY = Path(__file__).resolve().parents[4] / '.runtime' / 'worker-leases'
 _AI_EXECUTORS = 'ai-review-executors'
 _owner: str | None = None
 _lifetime_fd: int | None = None
+_isolated_armed = False
+_isolated_directory: Path | None = None
+_isolated_validate = None
+_isolated_lifetime = None
 
 
-def register_instance(directory: Path = DIRECTORY) -> tuple[str, int]:
+def arm_isolated_directory(directory: Path, *, validate) -> None:
+    """Trusted process-local seam, never selected from an environment variable.
+
+    The bootstrap supplies a live ownership check, before any worker is started.
+    Once armed, even explicit directory arguments cannot select another registry.
+    """
+    global _isolated_armed, _isolated_directory, _isolated_validate
+    if (_isolated_armed or _isolated_directory is not None or _owner is not None or _lifetime_fd is not None
+            or not isinstance(directory, Path) or not directory.is_absolute()
+            or not callable(validate) or validate() != directory):
+        raise RuntimeError('E2E_CONTROL: invalid worker lease directory bootstrap')
+    _isolated_directory, _isolated_validate = directory, validate
+    _isolated_armed = True
+
+
+def _lease_directory(directory: Path | None = None) -> Path:
+    if not _isolated_armed:
+        return DIRECTORY if directory is None else directory
+    if (not isinstance(_isolated_directory, Path) or not callable(_isolated_validate)
+            or _isolated_validate() != _isolated_directory):
+        raise RuntimeError('E2E_CONTROL: worker lease ownership changed')
+    selected = _isolated_directory if directory is None else directory
+    if selected not in (_isolated_directory, _isolated_directory / _AI_EXECUTORS):
+        raise RuntimeError('E2E_CONTROL: worker lease directory is outside this run')
+    return selected
+
+
+def register_instance(directory: Path | None = None) -> tuple[str, int]:
+    directory = _lease_directory(directory)
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    _lease_directory(directory)
     owner = str(uuid.uuid4())
     path = directory / owner
     fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
@@ -79,18 +112,80 @@ def register_ai_review_executor(directory: Path | None = None) -> tuple[str, int
     返回 fd 只在 run 退出时 close；不解锁、不删除。若 run 另 fork 出仍活的
     执行者，其继承的 fd 继续保护租约，直到最后一个持有者退出。
     """
-    return register_instance((DIRECTORY if directory is None else directory) / _AI_EXECUTORS)
+    return register_instance(_lease_directory(directory) / _AI_EXECUTORS)
 
 
 def dead_ai_review_executors(directory: Path | None = None) -> list[str]:
-    return dead_instances((DIRECTORY if directory is None else directory) / _AI_EXECUTORS)
+    return dead_instances(_lease_directory(directory) / _AI_EXECUTORS)
+
+
+def require_isolated_worker_lifetime() -> None:
+    """Fail closed on lost/replaced descriptors without unlocking the credential.
+
+    The private duplicate keeps the original open-file-description locked for the
+    process lifetime. A reopened descriptor, even for the same inode and fd number,
+    cannot masquerade as it: flock on that descriptor conflicts with the witness.
+    """
+    directory = _lease_directory()
+    if not _isolated_armed or _isolated_lifetime is None:
+        raise RuntimeError('E2E_CONTROL: controlled worker has no lifetime credential')
+    owner, fd, witness, identity = _isolated_lifetime
+    if (_owner != owner or _lifetime_fd != fd or fd == witness
+            or str(uuid.UUID(owner)) != owner):
+        raise RuntimeError('E2E_CONTROL: controlled worker lifetime identity changed')
+    path = directory / owner
+    for info in (os.fstat(fd), os.fstat(witness), path.lstat()):
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or info.st_nlink != 1 or stat.S_IMODE(info.st_mode) != 0o600
+                or (info.st_dev, info.st_ino) != identity):
+            raise RuntimeError('E2E_CONTROL: controlled worker lifetime file changed')
+    if os.pread(witness, 32, 0) != str(os.getpid()).encode('ascii'):
+        raise RuntimeError('E2E_CONTROL: controlled worker lifetime belongs to another process')
+    probe = os.open(path, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        try:
+            fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            pass
+        else:
+            raise RuntimeError('E2E_CONTROL: controlled worker lifetime lock was lost')
+    finally:
+        os.close(probe)
+    # A same-inode replacement is an independent open-file-description and must
+    # conflict with the continuously held witness. Do not reacquire a lost lock.
+    fcntl.flock(witness, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
 def initialize_worker(**kwargs) -> None:
-    """Only called by worker_init, never by API or beat imports."""
-    global _owner, _lifetime_fd
-    if _lifetime_fd is None:
-        _owner, _lifetime_fd = register_instance()
+    """Normal worker_init receiver; controlled startup also calls this directly."""
+    global _owner, _lifetime_fd, _isolated_lifetime
+    if not _isolated_armed:
+        if _lifetime_fd is None:
+            _owner, _lifetime_fd = register_instance()
+        return
+    try:
+        _lease_directory()
+        if _isolated_lifetime is None:
+            if _owner is not None or _lifetime_fd is not None:
+                raise RuntimeError('E2E_CONTROL: partial controlled worker lifetime')
+            owner, fd = register_instance()
+            witness = None
+            try:
+                witness = os.dup(fd)
+                info = os.fstat(fd)
+            except BaseException:
+                if witness is not None:
+                    os.close(witness)
+                os.close(fd)
+                raise
+            _owner, _lifetime_fd = owner, fd
+            _isolated_lifetime = owner, fd, witness, (info.st_dev, info.st_ino)
+        require_isolated_worker_lifetime()
+    except Exception as exc:
+        # Celery Signal.send catches Exception. SystemExit must escape that
+        # signal boundary so a failed registration cannot announce readiness.
+        raise SystemExit('E2E_CONTROL: controlled worker lifetime initialization failed') from exc
 
 
 def attempt_owner() -> str | None:
@@ -107,7 +202,8 @@ def _read_registered_pid(fd: int) -> str | None:
     return recorded_pid if recorded_pid.isdecimal() else None
 
 
-def dead_instances(directory: Path = DIRECTORY) -> list[str]:
+def dead_instances(directory: Path | None = None) -> list[str]:
+    directory = _lease_directory(directory)
     dead = []
     if not directory.is_dir():
         return dead
@@ -193,7 +289,8 @@ def release_attempt(job, owner: str, token: str) -> bool:
     return True
 
 
-def recover_dead_leases(db, *, directory: Path = DIRECTORY, owner: str | None = None, dispatcher=None) -> int:
+def recover_dead_leases(db, *, directory: Path | None = None, owner: str | None = None, dispatcher=None) -> int:
+    directory = _lease_directory(directory)
     from app.tasks.parse_tasks import try_dispatch_import_job
 
     dead = set(dead_instances(directory))
@@ -247,10 +344,11 @@ def main() -> None:
     parser.add_argument('--wait', type=float, default=15)
     args = parser.parse_args()
     if args.identify_pid is not None:
-        dead = set(dead_instances())
+        directory = _lease_directory()
+        dead = set(dead_instances(directory))
         matches = []
-        if DIRECTORY.is_dir():
-            for path in DIRECTORY.iterdir():
+        if directory.is_dir():
+            for path in directory.iterdir():
                 try:
                     if str(uuid.UUID(path.name)) != path.name or path.is_symlink():
                         continue

@@ -24,7 +24,7 @@ async function stopProcess(label: string, child: ChildProcess): Promise<void> {
       resolve()
     })
   })
-  console.log(`${label} process killed.`)
+  console.log(`${label} termination requested; durable ownership is retained until manual recovery.`)
 }
 
 export default async function globalTeardown() {
@@ -35,7 +35,9 @@ export default async function globalTeardown() {
   for (const child of scope.__E2E_CHILD_PROCESSES__ ?? []) children.add(child)
   if (scope.__BACKEND_PROCESS__) children.add(scope.__BACKEND_PROCESS__)
 
-  // 无论 setup 走到哪一步，已启动的子进程全部回收，不留下孤儿进程。
+  // Best effort for tracked direct children only. Neither these callbacks nor
+  // the supervisor's process-group kill prove escaped descendants are gone.
+  // Never release ownership here; the supervisor retains its durable lease.
   await Promise.all([...children].map((child) => stopProcess('E2E child', child)))
 
   const server = scope.__E2E_FAKE_MODEL_SERVER__
