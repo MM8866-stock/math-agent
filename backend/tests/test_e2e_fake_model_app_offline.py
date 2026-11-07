@@ -18,6 +18,7 @@ from unittest.mock import patch
 import httpx
 
 REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "backend"))
 sys.path.insert(0, str(REPO / "scripts"))
 from e2e_fake_model_app import CHAT_MODEL, EMBEDDING_MODEL, FixtureSeed, MAX_BODY_BYTES, make_model_app  # noqa: E402
 
@@ -85,7 +86,7 @@ class FakeModelWireTests(unittest.IsolatedAsyncioTestCase):
     def _layout(self, *, compact: bool = False, system_list: bool = False) -> list:
         rows = [{"id": "block_" + str(index), "page_no": 1, "kind": "text", "reading_order": index, "column": 0,
                  "rect": [round(1000 * value / size, 2) for value, size in zip(box, (595, 842, 595, 842))], "text": text}
-                for index, (box, text) in enumerate((([60, 90, 280, 140], "1. 已知集合 A"), ([60, 420, 280, 480], "2. 求函数值")))]
+                for index, (box, text) in enumerate((([60, 90, 280, 140], "1. 第一题题干"), ([60, 420, 280, 480], "2. 第二题题干")))]
         builder = _source_definitions(IMPORTS / "stages/layout.py", {"_label_blocks_payload"}, {"json": json})
         payload = json.loads(builder["_label_blocks_payload"](rows, max_chars=100000))
         if compact:
@@ -220,6 +221,79 @@ class FakeModelWireTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(result["source_content"], {"answer": "absent", "solution": "absent", "notes": "absent"})
                 self.assertEqual(result["corrections"], [])
                 self.assertNotIn("status", result)
+
+    async def test_registered_layout_text_survives_real_rule_assembly_and_number_stripping(self):
+        from app.services.imports.block_field_assembly import assemble_fields
+        from app.services.imports.ai_review_contract import evaluate_response
+        from app.services.questions.normalization import strip_original_question_no
+
+        messages = self._layout()
+        rows = json.loads(messages[1]["content"][0]["text"])["blocks"]
+        labelled = await self._chat(messages)
+        for index, labelled_question in enumerate(labelled["questions"]):
+            key = labelled_question["question_key"]
+            with self.subTest(question=key):
+                part = {"part_id": "part_" + key, "role": "question", "page_no": 1, "rect": rows[index]["rect"]}
+                bundle = {"question_key": key, "parts": [part], "figure_assets": []}
+                content = {"blocks": [{"block_id": rows[index]["id"], "markdown": rows[index]["text"],
+                                       "role": "question_start", "part_id": part["part_id"], "page_no": 1, "spans": []}]}
+                assembled = assemble_fields(bundle, content)
+                stem = strip_original_question_no(assembled["stem_markdown"], str(index + 1))
+                review_messages = self._review(key)
+                request = json.loads(review_messages[1]["content"][0]["text"].split("\n", 1)[1])
+                self.assertEqual(stem, request["candidate"]["stem_text"])
+                self.assertEqual(assembled["problems"], [])
+                request["candidate"]["stem_text"] = stem
+                response = await self._chat(review_messages)
+                decision = evaluate_response(response, request, blockers=[])
+                self.assertEqual(decision.status, "passed")
+                self.assertEqual(decision.corrections, {})
+
+    async def test_explicit_uncertain_scenario_is_decided_by_real_v6_gate_without_candidate_mutation(self):
+        from app.services.imports.ai_review_contract import evaluate_response
+
+        self.app = make_model_app(KEY, seed=self.seed, review_scenario="second_needs_review")
+        for key, expected in (("q0001", "passed"), ("q0002", "needs_review")):
+            with self.subTest(question=key):
+                messages = self._review(key)
+                request = json.loads(messages[1]["content"][0]["text"].split("\n", 1)[1])
+                before = deepcopy(request)
+                response = await self._chat(messages)
+                decision = evaluate_response(response, request, blockers=[])
+                self.assertEqual(decision.status, expected)
+                self.assertEqual(decision.corrections, {})
+                self.assertEqual(decision.additions, {})
+                self.assertEqual(request, before)
+                self.assertIsNone(response["solution_regeneration"])
+                if key == "q0002":
+                    self.assertEqual(response["field_checks"]["stem_text"], "uncertain")
+                    self.assertEqual({row["field"] for row in response["unresolved"]}, {"stem_text", "transcription"})
+                    self.assertTrue(decision.issues)
+                    self.assertEqual({row["status"] for row in decision.result["repair_outcomes"]}, {"unresolved"})
+                else:
+                    self.assertEqual(response["unresolved"], [])
+
+    async def test_uncertain_scenario_does_not_relax_material_or_candidate_validation(self):
+        self.app = make_model_app(KEY, seed=self.seed, review_scenario="second_needs_review")
+        for mutation in ("image", "stem"):
+            with self.subTest(mutation=mutation):
+                messages = self._review("q0002")
+                if mutation == "image":
+                    messages[1]["content"][2] = _image(Q1)
+                else:
+                    prefix, body = messages[1]["content"][0]["text"].split("\n", 1)
+                    descriptor = json.loads(body)
+                    descriptor["candidate"]["stem_text"] = "STUB_PRIVATE_VALUE"
+                    messages[1]["content"][0]["text"] = prefix + "\n" + json.dumps(descriptor)
+                response = await self._call({"model": CHAT_MODEL, "messages": messages})
+                self.assertEqual(response.status_code, 400)
+                self.assertNotIn("STUB_PRIVATE_VALUE", response.text)
+
+    async def test_factory_rejects_unknown_review_scenarios(self):
+        for scenario in (None, True, 0, [], {}, "unknown", "all_passed "):
+            with self.subTest(scenario_type=type(scenario).__name__):
+                with self.assertRaisesRegex(ValueError, "^invalid_review_scenario$"):
+                    make_model_app(KEY, seed=self.seed, review_scenario=scenario)
 
     async def test_review_modified_candidate_or_source_identity_is_not_guessed(self):
         for mutation in ("stem", "answer", "figure", "type", "uuid", "hash", "bundle-hash", "image-hash", "mapping", "part"):

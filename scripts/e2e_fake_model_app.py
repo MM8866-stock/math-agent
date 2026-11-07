@@ -18,6 +18,9 @@ from uuid import UUID
 
 CHAT_MODEL = "e2e-fixture-chat"
 EMBEDDING_MODEL = "e2e-fixture-embedding"
+FIXTURE_PAGE_SIZE = (595, 842)
+FIXTURE_TEXT_BLOCKS = (((60, 90, 280, 140), "1. 第一题题干"),
+                       ((60, 420, 280, 480), "2. 第二题题干"))
 MAX_BODY_BYTES = 4 * 1024 * 1024
 _HEX = re.compile(r"[0-9a-f]{64}\Z")
 _IDENTIFIER = re.compile(r"[A-Za-z0-9_-]{1,128}\Z")
@@ -89,7 +92,7 @@ def _image_hash(item: dict) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
-def _fixture_response(messages: list[dict], seed: FixtureSeed) -> dict[str, Any]:
+def _fixture_response(messages: list[dict], seed: FixtureSeed, review_scenario: str) -> dict[str, Any]:
     system = messages[0]["content"] if len(messages) == 2 and messages[0]["role"] == "system" else None
     if isinstance(system, list):
         if len(system) != 1 or system[0].get("type") != "text":
@@ -116,8 +119,8 @@ def _fixture_response(messages: list[dict], seed: FixtureSeed) -> dict[str, Any]
             rows = [dict(zip(columns, r)) for r in rows]
         if any(not isinstance(r, dict) or set(r) != set(columns) for r in rows):
             raise ValueError("unknown_scenario")
-        expected = [([round(1000 * x / size, 2) for x, size in zip(box, (595, 842, 595, 842))], fixture_text)
-                    for box, fixture_text in (([60, 90, 280, 140], "1. 已知集合 A"), ([60, 420, 280, 480], "2. 求函数值"))]
+        expected = [([round(1000 * x / size, 2) for x, size in zip(box, FIXTURE_PAGE_SIZE * 2)], fixture_text)
+                    for box, fixture_text in FIXTURE_TEXT_BLOCKS]
         for row, (rect, fixture_text) in zip(rows, expected):
             if (not _id(row["id"]) or type(row["page_no"]) is not int or row["page_no"] != 1 or row["kind"] != "text"
                     or row["rect"] != rect or row["text"] != fixture_text
@@ -196,16 +199,29 @@ def _fixture_response(messages: list[dict], seed: FixtureSeed) -> dict[str, Any]
         parts = bundle.get("parts")
         if not isinstance(parts, list) or len(parts) != 1 or not isinstance(parts[0], dict) or parts[0].get("part_id") != image_id[5:] or parts[0].get("image_sha256") != image["sha256"] or parts[0].get("role") != "question":
             raise ValueError("unknown_scenario")
-        return {"schema_version": "question-ai-review-transcription-v6", "candidate_id": cid,
-                "bundle_hash": desc["bundle_hash"], "input_content_hash": desc["input_content_hash"], "inspected_image_ids": [image_id],
-                "content_checks": {"source_completeness": "complete", "transcription": "consistent", "figure_correspondence": "not_applicable"},
-                "source_content": {"answer": "absent", "solution": "absent", "notes": "absent"},
-                "field_checks": {"stem_text": "ok", "options_json": "not_applicable", "answer_text": "not_applicable", "solution_text": "not_applicable", "figures": "not_applicable", "notes_text": "not_applicable", "formulas": "not_applicable"},
-                "corrections": [], "unresolved": [], "source_conflicts": [], "issues": [], "solution_regeneration": None}
+        response = {"schema_version": "question-ai-review-transcription-v6", "candidate_id": cid,
+                    "bundle_hash": desc["bundle_hash"], "input_content_hash": desc["input_content_hash"], "inspected_image_ids": [image_id],
+                    "content_checks": {"source_completeness": "complete", "transcription": "consistent", "figure_correspondence": "not_applicable"},
+                    "source_content": {"answer": "absent", "solution": "absent", "notes": "absent"},
+                    "field_checks": {"stem_text": "ok", "options_json": "not_applicable", "answer_text": "not_applicable", "solution_text": "not_applicable", "figures": "not_applicable", "notes_text": "not_applicable", "formulas": "not_applicable"},
+                    "corrections": [], "unresolved": [], "source_conflicts": [], "issues": [], "solution_regeneration": None}
+        if review_scenario == "second_needs_review" and key == "q0002":
+            evidence = {"image_ids": [image_id], "observation": "题干转录存在歧义"}
+            response["content_checks"]["transcription"] = "uncertain"
+            response["field_checks"]["stem_text"] = "uncertain"
+            response["unresolved"] = [
+                {"field": field, "code": "ambiguous", "message": "题干转录存在歧义",
+                 "evidence": evidence, "affected_fields": ["stem_text"]}
+                for field in ("stem_text", "transcription")
+            ]
+            response["issues"] = [{"code": "fixture_transcription_uncertain", "field": "stem_text",
+                                   "certainty": "uncertain", "message": "题干转录存在歧义",
+                                   "evidence": evidence, "resolved_by": [], "affected_fields": ["stem_text"]}]
+        return response
     raise ValueError("unknown_scenario")
 
 
-def _chat_request(body: Any, seed: FixtureSeed) -> dict[str, Any]:
+def _chat_request(body: Any, seed: FixtureSeed, review_scenario: str) -> dict[str, Any]:
     if not isinstance(body, dict) or set(body) - {"model", "messages", "temperature", "top_p", "max_tokens", "stream", "response_format"}:
         raise ValueError("invalid_request")
     if body.get("model") != CHAT_MODEL or body.get("stream", False) is not False:
@@ -239,7 +255,7 @@ def _chat_request(body: Any, seed: FixtureSeed) -> dict[str, Any]:
                     and isinstance(item["image_url"]["url"], str) and item["image_url"]["url"].startswith("data:image/png;base64,")):
                 continue
             raise ValueError("invalid_request")
-    response = _fixture_response(messages, seed)
+    response = _fixture_response(messages, seed, review_scenario)
     return {"choices": [{"message": {"role": "assistant", "content": _canonical(response).decode("utf-8")}, "finish_reason": "stop", "index": 0}]}
 
 
@@ -267,7 +283,7 @@ def _embedding_request(body: Any) -> dict[str, Any]:
     return {"object": "list", "data": data, "model": EMBEDDING_MODEL}
 
 
-def make_model_app(expected_key: str, *, seed: FixtureSeed) -> Callable[..., Awaitable[None]]:
+def make_model_app(expected_key: str, *, seed: FixtureSeed, review_scenario: str = "all_passed") -> Callable[..., Awaitable[None]]:
     """Build a pure ASGI app for the explicit two-question seed.
 
     Prompt hashes identify the owned protocol instructions, not whole requests:
@@ -276,6 +292,8 @@ def make_model_app(expected_key: str, *, seed: FixtureSeed) -> Callable[..., Awa
     those from known code and owned PNGs, not arbitrary user requests. Review
     covers only simple no-answer/no-options/no-figure candidates.
     """
+    if type(review_scenario) is not str or review_scenario not in ("all_passed", "second_needs_review"):
+        raise ValueError("invalid_review_scenario")
     if not isinstance(expected_key, str) or not expected_key or any(ord(c) < 33 or ord(c) > 126 for c in expected_key):
         raise ValueError("invalid_key")
     if not isinstance(seed, FixtureSeed) or any(not _digest(value) for value in (seed.page_sha256, seed.question1_sha256, seed.question2_sha256, seed.layout_instruction_sha256, seed.vision_prefix_sha256, seed.review_instruction_sha256)):
@@ -344,7 +362,7 @@ def make_model_app(expected_key: str, *, seed: FixtureSeed) -> Callable[..., Awa
                 break
         try:
             body = _decode(b"".join(chunks))
-            result = _chat_request(body, seed) if path.endswith("/chat/completions") else _embedding_request(body)
+            result = _chat_request(body, seed, review_scenario) if path.endswith("/chat/completions") else _embedding_request(body)
         except (ValueError, TypeError, UnicodeError, RecursionError, OverflowError, KeyError, binascii.Error):
             await respond(send, 400, {"error": {"code": "invalid_request"}})
             return
