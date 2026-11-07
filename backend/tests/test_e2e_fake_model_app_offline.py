@@ -98,6 +98,28 @@ class FakeModelWireTests(unittest.IsolatedAsyncioTestCase):
             {"type": "text", "text": "共 1 页，按原 PDF 页码排列："}, {"type": "text", "text": "第 1 页"}, _image(PAGE),
         ]}]
 
+    def _current_layout(self, *, compact: bool = False) -> tuple[list, list[dict]]:
+        from app.services.imports.layout_labels_v6 import V6_SOURCE_COMPLETE_INSTRUCTION
+        from app.services.imports.layout_text_semantics import binding_text
+
+        messages = self._layout()
+        rows = json.loads(messages[1]["content"][0]["text"])["blocks"]
+        for row in rows:
+            row["binding_text"] = row["text"]
+        builder = _source_definitions(IMPORTS / "stages/layout.py", {"_label_blocks_payload"},
+                                      {"json": json, "binding_text": binding_text})
+        payload = json.loads(builder["_label_blocks_payload"](rows, max_chars=100000, text_bindings=True))
+        if compact:
+            columns = ["id", "page_no", "kind", "reading_order", "column", "rect", "text", "binding_text"]
+            payload = {"columns": columns, "blocks": [[row[column] for column in columns] for row in rows]}
+        messages[0]["content"] = V6_SOURCE_COMPLETE_INSTRUCTION
+        messages[1]["content"][0]["text"] = json.dumps(payload, ensure_ascii=False)
+        return messages, rows
+
+    def _enable_current_layout(self, messages: list) -> None:
+        self.seed = replace(self.seed, current_layout_instruction_sha256=_sha(messages[0]["content"].encode()))
+        self.app = make_model_app(KEY, seed=self.seed)
+
     def _review(self, key: str = "q0001") -> list:
         data = Q1 if key == "q0001" else Q2
         part = "part_" + key
@@ -221,6 +243,71 @@ class FakeModelWireTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(result["source_content"], {"answer": "absent", "solution": "absent", "notes": "absent"})
                 self.assertEqual(result["corrections"], [])
                 self.assertNotIn("status", result)
+
+    async def test_current_v6_source_complete_layout_is_accepted_by_real_contract_validator(self):
+        from app.services.imports.layout_config import mineru_layout_config
+        from app.services.imports.layout_labels import manifest_from_block_labels
+        from app.services.imports.layout_labels_v6 import validate_block_labels_v6
+
+        config = mineru_layout_config()
+        for compact in (False, True):
+            with self.subTest(compact=compact):
+                messages, rows = self._current_layout(compact=compact)
+                self._enable_current_layout(messages)
+                response = await self._chat(messages)
+                self.assertEqual(response["schema_version"], config["label_schema_version"])
+                labels, questions, shared, error = validate_block_labels_v6(
+                    response, rows, label_contract_version=config["label_contract_version"])
+                self.assertIsNone(error)
+                self.assertEqual(len(questions), 2)
+                self.assertEqual(shared, [])
+                for row in rows:
+                    self.assertEqual(labels[row["id"]]["text_segments"], [{"field": "stem", "source_text": row["binding_text"]}])
+                manifest, extras = manifest_from_block_labels(response, rows,
+                    label_schema_version=config["label_schema_version"], label_contract_version=config["label_contract_version"])
+                self.assertIsNotNone(manifest)
+                self.assertEqual(len(manifest["questions"]), 2)
+                self.assertEqual(len(extras["labels"]), 2)
+
+    async def test_current_layout_rejects_unregistered_prompts_pages_and_text_bindings(self):
+        for mutation in ("not_enabled", "prompt", "page", "missing_binding", "changed_binding", "extra_block"):
+            with self.subTest(mutation=mutation):
+                messages, _ = self._current_layout()
+                if mutation == "not_enabled":
+                    self.app = make_model_app(KEY, seed=replace(self.seed, current_layout_instruction_sha256=None))
+                else:
+                    self._enable_current_layout(messages)
+                if mutation == "prompt":
+                    messages[0]["content"] += "\nSTUB_PRIVATE_VALUE"
+                elif mutation == "page":
+                    messages[1]["content"][3] = _image(PAGE + b"unknown")
+                elif mutation in {"missing_binding", "changed_binding", "extra_block"}:
+                    payload = json.loads(messages[1]["content"][0]["text"])
+                    if mutation == "missing_binding":
+                        payload["blocks"][0].pop("binding_text")
+                    elif mutation == "changed_binding":
+                        payload["blocks"][0]["binding_text"] = "STUB_PRIVATE_VALUE"
+                    else:
+                        payload["blocks"].append(deepcopy(payload["blocks"][0]))
+                    messages[1]["content"][0]["text"] = json.dumps(payload)
+                response = await self._call({"model": CHAT_MODEL, "messages": messages})
+                self.assertEqual(response.status_code, 400)
+                self.assertNotIn("STUB_PRIVATE_VALUE", response.text)
+
+    async def test_current_seed_keeps_legacy_layout_as_explicit_separate_wire_contract(self):
+        current, _ = self._current_layout()
+        self._enable_current_layout(current)
+        old = await self._chat(self._layout())
+        new = await self._chat(current)
+        self.assertEqual(old["schema_version"], "question-block-labels-v4")
+        self.assertEqual(new["schema_version"], "question-block-labels-v6")
+
+    async def test_current_layout_digest_is_optional_but_never_ambiguous_or_noncanonical(self):
+        for value in ("", "B" * 64, True, [], "not-a-digest", self.seed.layout_instruction_sha256):
+            with self.subTest(value_type=type(value).__name__):
+                with self.assertRaises(ValueError):
+                    make_model_app(KEY, seed=replace(self.seed, current_layout_instruction_sha256=value))
+        self.assertEqual(replace(self.seed, current_layout_instruction_sha256=None), self.seed)
 
     async def test_registered_layout_text_survives_real_rule_assembly_and_number_stripping(self):
         from app.services.imports.block_field_assembly import assemble_fields

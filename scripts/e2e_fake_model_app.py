@@ -47,6 +47,7 @@ class FixtureSeed:
     layout_instruction_sha256: str
     vision_prefix_sha256: str
     review_instruction_sha256: str
+    current_layout_instruction_sha256: str | None = None
 
 
 def _vision_response(key: str, part_id: str) -> dict[str, Any]:
@@ -103,7 +104,11 @@ def _fixture_response(messages: list[dict], seed: FixtureSeed, review_scenario: 
     if not isinstance(content, list) or not content or content[0].get("type") != "text":
         raise ValueError("unknown_scenario")
     text = content[0]["text"]
-    if isinstance(system, str) and "question-block-labels-v4" in system and _sha(system) == seed.layout_instruction_sha256:
+    legacy_layout = isinstance(system, str) and "question-block-labels-v4" in system and _sha(system) == seed.layout_instruction_sha256
+    current_layout = (isinstance(system, str) and "question-block-labels-v6" in system
+                      and seed.current_layout_instruction_sha256 is not None
+                      and _sha(system) == seed.current_layout_instruction_sha256)
+    if legacy_layout or current_layout:
         if len(content) != 4 or content[1] != {"type": "text", "text": "共 1 页，按原 PDF 页码排列："} or content[2] != {"type": "text", "text": "第 1 页"} or content[3].get("type") != "image_url" or _image_hash(content[3]) != seed.page_sha256:
             raise ValueError("unknown_scenario")
         payload = _decode(text.encode("utf-8"))
@@ -111,6 +116,8 @@ def _fixture_response(messages: list[dict], seed: FixtureSeed, review_scenario: 
             raise ValueError("unknown_scenario")
         rows = payload["blocks"]
         columns = ["id", "page_no", "kind", "reading_order", "column", "rect", "text"]
+        if current_layout:
+            columns.append("binding_text")
         if not isinstance(rows, list) or len(rows) != 2:
             raise ValueError("unknown_scenario")
         if "columns" in payload:
@@ -124,13 +131,22 @@ def _fixture_response(messages: list[dict], seed: FixtureSeed, review_scenario: 
         for row, (rect, fixture_text) in zip(rows, expected):
             if (not _id(row["id"]) or type(row["page_no"]) is not int or row["page_no"] != 1 or row["kind"] != "text"
                     or row["rect"] != rect or row["text"] != fixture_text
+                    or (current_layout and row["binding_text"] != fixture_text)
                     or type(row["reading_order"]) is not int or type(row["column"]) is not int):
                 raise ValueError("unknown_scenario")
         if rows[0]["id"] == rows[1]["id"]:
             raise ValueError("unknown_scenario")
-        return {"schema_version": "question-block-labels-v4", "questions": [
-            {"question_key": f"q000{n}", "question_no": str(n), "section_key": "s1", "blocks": {"question_start": [row["id"]]}}
-            for n, row in enumerate(rows, 1)], "shared_materials": [], "excluded": [], "unresolved": []}
+        questions = []
+        for n, row in enumerate(rows, 1):
+            question = {"question_key": f"q000{n}", "question_no": str(n), "section_key": "s1",
+                        "blocks": {"question_start": [row["id"]]}}
+            if current_layout:
+                question.update(shared_material_keys=[], graphic_bindings=[], text_bindings=[
+                    {"block_id": row["id"], "segments": [{"field": "stem", "source_text": row["binding_text"]}]}
+                ])
+            questions.append(question)
+        return {"schema_version": "question-block-labels-v6" if current_layout else "question-block-labels-v4",
+                "questions": questions, "shared_materials": [], "excluded": [], "unresolved": []}
     if system is None and len(messages) == 1 and len(content) == 2 and content[1].get("type") == "image_url":
         marker = "返回 JSON（已填本题身份，其余空字段按可见原文填写）："
         if text.count(marker) != 1:
@@ -298,7 +314,10 @@ def make_model_app(expected_key: str, *, seed: FixtureSeed, review_scenario: str
         raise ValueError("invalid_key")
     if not isinstance(seed, FixtureSeed) or any(not _digest(value) for value in (seed.page_sha256, seed.question1_sha256, seed.question2_sha256, seed.layout_instruction_sha256, seed.vision_prefix_sha256, seed.review_instruction_sha256)):
         raise ValueError("invalid_seed")
-    if seed.question1_sha256 == seed.question2_sha256:
+    if (seed.question1_sha256 == seed.question2_sha256
+            or (seed.current_layout_instruction_sha256 is not None
+                and (not _digest(seed.current_layout_instruction_sha256)
+                     or seed.current_layout_instruction_sha256 == seed.layout_instruction_sha256))):
         raise ValueError("invalid_seed")
     key = expected_key.encode("ascii")
 
