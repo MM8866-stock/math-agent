@@ -1,10 +1,12 @@
 // Application-level tests for the owned auth-only run. Every auth/API response
 // comes from the actual Next proxy/backend; no route.fulfill or identity mocks.
-// The delayed-response case uses Chromium Fetch only to pause a real response.
+// The delayed-response case withholds the real server's response start, never
+// fabricates a response or relies on CDP pausing after Cookie processing.
 import { expect, test, type BrowserContext, type Page } from '@playwright/test'
 
 import { readBrowserAccounts, type BrowserAccount, type BrowserAccounts } from './browser-auth-fixture'
 import { requireControlledE2E } from './control'
+import { readLoginBarrier, releaseLoginBarrier, waitForLoginHeld } from './browser-auth-barrier-fixture'
 
 const ORIGIN = 'http://127.0.0.1:3000'
 let accounts: BrowserAccounts
@@ -31,12 +33,6 @@ async function login(page: Page, account: BrowserAccount) {
 
 async function sessionCookie(context: BrowserContext) {
   return (await context.cookies(`${ORIGIN}/api/v1/auth/me`)).find((cookie) => cookie.name === 'math_session')
-}
-
-interface PausedResponse {
-  requestId: string
-  responseStatusCode?: number
-  responseHeaders?: Array<{ name: string; value: string }>
 }
 
 // Artifact options are worker-scoped in pinned Playwright: configure at file
@@ -135,31 +131,31 @@ test.describe('owned browser authentication (Chromium desktop)', () => {
     await login(page, accounts.admin)
     const oldCookie = (await sessionCookie(context))?.value
     const intent = await context.newPage()
-    const cdp = await context.newCDPSession(intent)
-    let held: PausedResponse | undefined
-    let timer: ReturnType<typeof setTimeout> | undefined
+    const barrier = readLoginBarrier(requireControlledE2E())
+    let held = false
     let released = false
     try {
       await intent.goto(`${ORIGIN}/login?returnTo=%2Fimports`)
       await expect(intent.getByRole('button', { name: '登录', exact: true })).toBeEnabled()
-      const paused = new Promise<PausedResponse>((resolve, reject) => {
-        timer = setTimeout(() => reject(new Error('BROWSER_AUTH: real login response was not paused')), 10_000)
-        cdp.on('Fetch.requestPaused', (event: PausedResponse) => {
-          held = event
-          if (timer) clearTimeout(timer)
-          resolve(event)
-        })
+      await intent.route(`${ORIGIN}/api/v1/auth/login`, async route => {
+        // Header-only timing control on a real request; no route.fulfill and no
+        // changed credentials, status, body, Cookie, or application identity.
+        try {
+          await route.continue({ headers: {
+            ...route.request().headers(), 'x-e2e-hold-login-response': barrier.token,
+          } })
+        } catch { throw new Error('BROWSER_AUTH: real response timing control failed') }
       })
-      await cdp.send('Fetch.enable', { patterns: [{
-        urlPattern: `${ORIGIN}/api/v1/auth/login`, requestStage: 'Response',
-      }] })
-      // Do not await the entire submit until the real server response is resumed.
+      const loginReply = intent.waitForResponse(reply =>
+        reply.url() === `${ORIGIN}/api/v1/auth/login` && reply.request().method() === 'POST')
+      void loginReply.catch(() => {})
       const submitting = submitCredentials(intent, accounts.user)
       void submitting.catch(() => {})
-      const response = await paused
-      expect(response.responseStatusCode).toBe(200)
-      expect(response.responseHeaders?.some((header) =>
-        header.name.toLowerCase() === 'set-cookie' && header.value.startsWith('math_session='))).toBe(true)
+      await waitForLoginHeld(barrier)
+      held = true
+      // The real transaction committed and prepared a session response, but not
+      // one response-start byte has been released to the browser yet.
+      expect((await sessionCookie(context))?.value === oldCookie).toBe(true)
 
       const loggedOut = page.waitForResponse((reply) =>
         reply.url() === `${ORIGIN}/api/v1/auth/logout` && reply.request().method() === 'POST')
@@ -168,14 +164,14 @@ test.describe('owned browser authentication (Chromium desktop)', () => {
       await page.getByRole('button', { name: '退出登录', exact: true }).evaluate((element: HTMLButtonElement) => element.click())
       expect((await loggedOut).status()).toBe(204)
       await expect(page).toHaveURL(/\/login(?:\?|$)/)
-      await cdp.send('Fetch.continueResponse', { requestId: response.requestId })
+      releaseLoginBarrier(barrier)
       released = true
+      expect((await loginReply).status()).toBe(200)
       await submitting
       await expect.poll(async () => {
         const cookie = await sessionCookie(context)
         return Boolean(cookie && cookie.value !== oldCookie)
       }).toBe(true) // Prove the late real Set-Cookie actually reached the browser.
-      await cdp.send('Fetch.disable')
       const unauthorized = intent.waitForResponse((reply) =>
         reply.url() === `${ORIGIN}/api/v1/auth/me` && reply.status() === 401)
       await intent.goto(`${ORIGIN}/imports`)
@@ -183,12 +179,9 @@ test.describe('owned browser authentication (Chromium desktop)', () => {
       await expect(intent).toHaveURL(/\/login(?:\?|$)/)
       await expect(intent.getByRole('navigation', { name: '控制台主导航' })).toHaveCount(0)
     } finally {
-      if (timer) clearTimeout(timer)
       if (held && !released) {
-        await cdp.send('Fetch.continueResponse', { requestId: held.requestId }).catch(() => {})
+        try { releaseLoginBarrier(barrier) } catch { /* Owner's bound still applies. */ }
       }
-      await cdp.send('Fetch.disable').catch(() => {})
-      await cdp.detach().catch(() => {})
       await intent.close()
     }
   })
