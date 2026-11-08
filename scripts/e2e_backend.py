@@ -110,8 +110,13 @@ def require_setup_context() -> dict:
 
 
 def _network_guard(grant):
-    allowed = {(grant['db_host'], grant['db_port']), (grant['redis_host'], grant['redis_port']),
-               ('127.0.0.1', grant['fake_port'])}
+    allowed = {(grant['db_host'], grant['db_port']), (grant['redis_host'], grant['redis_port'])}
+    fake_endpoint = ('127.0.0.1', grant['fake_port'])
+    if grant.get('fake_cases') == 'import_pipeline':
+        if fake_endpoint in allowed:
+            raise RuntimeError('E2E_CONTROL: fixture endpoint aliases a private resource')
+    else:
+        allowed.add(fake_endpoint)
     def audit(event, args):
         if event != 'socket.connect':
             return
@@ -944,7 +949,7 @@ def _settings(grant):
         return hmac.new(material, b'math-agent:e2e-signing:v1:' + domain + b'\0' + scope, hashlib.sha256).digest()
     family_key = base64.urlsafe_b64encode(signing_key(b'browser-family')).rstrip(b'=').decode('ascii')
     jwt_key = signing_key(b'jwt-access-token').hex()
-    return {'POSTGRES_USER': grant['db_user'], 'POSTGRES_PASSWORD': '', 'POSTGRES_DB': 'questionbank_e2e',
+    values = {'POSTGRES_USER': grant['db_user'], 'POSTGRES_PASSWORD': '', 'POSTGRES_DB': 'questionbank_e2e',
             'DATABASE_URL_ASYNC': grant['database_async'], 'DATABASE_URL_SYNC': grant['database_sync'],
             'REDIS_URL': grant['redis'], 'STORAGE_ROOT': grant['storage'],
             'ENV': 'testing', 'DEBUG': False, 'AUTH_BYPASS_FOR_TEST': grant['auth_bypass'],
@@ -963,6 +968,14 @@ def _settings(grant):
               'hostname': '127.0.0.1', 'port': grant['fake_port'], 'base_path': '/v1',
               'allowed_operations': ['chat'], 'resolver': 'system', 'allowed_addresses': ['127.0.0.1'],
               'auth_mode': 'bearer'}] if grant['metadata'] else [])}
+    if grant.get('fake_cases') == 'import_pipeline':
+        from e2e_import_transports import _derive_fixture_secrets
+        from e2e_fake_mineru import FixtureMinerU
+        secrets = _derive_fixture_secrets(grant)
+        values.update(MODEL_SECRET_ENCRYPTION_KEY=secrets.fernet_key,
+                      MINERU_BASE_URL=FixtureMinerU.BASE_URL, MINERU_TOKEN=secrets.mineru_token,
+                      MINERU_REGION_ENABLED=True)
+    return values
 
 
 def bootstrap(purpose: str):
@@ -1007,6 +1020,9 @@ def bootstrap(purpose: str):
         _database_guards(grant, purpose)
         _worker_lease_guard(grant)
         _redis_guards(grant)
+        if grant.get('fake_cases') == 'import_pipeline':
+            from e2e_import_transports import install_import_transports
+            install_import_transports()
         return grant
     except BaseException:
         _close_api_listener()

@@ -141,6 +141,12 @@ async def _create_auth_accounts(database_url: URL, run_id: str) -> dict:
                     raise RuntimeError("E2E auth fixture insertion was not fresh")
                 accounts[role.value] = dict(id=str(user_id), username=username,
                     display_name=display_name, role=role.value, password=password)
+            if grant.get("fake_cases") == "import_pipeline":
+                from app.auth.identity import Identity
+                from e2e_import_seed import seed_import_configuration
+                await seed_import_configuration(session, actor=Identity(
+                    user_id=uuid.UUID(accounts[UserRole.admin.value]["id"]), role=UserRole.admin,
+                ))
             require_controlled_runtime()
             await session.commit()
         return {"protocol": 1, "run_id": run_id, "accounts": accounts}
