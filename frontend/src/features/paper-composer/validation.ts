@@ -1,0 +1,194 @@
+// 模块职责：组卷状态、刷新存储和响应共用的运行时契约校验。
+
+import {
+  QUESTION_KINDS,
+  type ComposerConditions,
+  type CountRow,
+  type Counts,
+  type GenerationResult,
+  type PaperView,
+  type QuestionKind,
+  type SaveInput,
+} from './types'
+
+export function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+export function isUuid(value: unknown): value is string {
+  return typeof value === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value)
+}
+
+export function isPreviewHash(value: unknown): value is string {
+  return typeof value === 'string' && /^[0-9a-f]{64}$/.test(value)
+}
+
+function isNonnegativeInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+}
+
+function isCounts(value: unknown): value is Counts {
+  if (!isRecord(value)) return false
+  let total = 0
+  for (const kind of QUESTION_KINDS) {
+    const count = value[kind]
+    if (!isNonnegativeInteger(count) || count > 200) return false
+    total += count
+  }
+  return total >= 1 && total <= 200
+}
+
+export function isComposerConditions(value: unknown): value is ComposerConditions {
+  if (!isRecord(value) || !isCounts(value.counts) || value.difficulty !== 'any') return false
+  if (!Array.isArray(value.knowledge_ids)) return false
+  if (!value.knowledge_ids.every((id: unknown) => typeof id === 'string' && id.trim().length > 0)) {
+    return false
+  }
+  if (value.knowledge_mode === 'all') {
+    return value.taxonomy_version_id === null && value.knowledge_ids.length === 0
+  }
+  return value.knowledge_mode === 'selected'
+    && isUuid(value.taxonomy_version_id)
+    && value.knowledge_ids.length > 0
+}
+
+export function copyConditions(value: ComposerConditions): ComposerConditions {
+  return {
+    knowledge_mode: value.knowledge_mode,
+    taxonomy_version_id: value.taxonomy_version_id,
+    knowledge_ids: [...value.knowledge_ids],
+    difficulty: value.difficulty,
+    counts: {
+      choice: value.counts.choice,
+      fill_blank: value.counts.fill_blank,
+      subjective: value.counts.subjective,
+      proof: value.counts.proof,
+    },
+  }
+}
+
+export function isSaveInput(value: unknown): value is SaveInput {
+  return isRecord(value)
+    && typeof value.title === 'string'
+    && value.title.trim().length >= 1
+    && value.title.trim().length <= 120
+    && isPreviewHash(value.preview_hash)
+}
+
+export function copySaveInput(value: SaveInput): SaveInput {
+  return { title: value.title.trim(), preview_hash: value.preview_hash }
+}
+
+function isCountRow(value: unknown, requested: number): value is CountRow {
+  return isRecord(value)
+    && value.requested === requested
+    && isNonnegativeInteger(value.available)
+    && isNonnegativeInteger(value.actual)
+    && isNonnegativeInteger(value.shortfall)
+    && value.actual === Math.min(requested, value.available)
+    && value.shortfall === requested - value.actual
+}
+
+export function isCountRows(
+  value: unknown,
+  conditions: ComposerConditions,
+): value is Record<QuestionKind, CountRow> {
+  return isRecord(value)
+    && QUESTION_KINDS.every((kind) => isCountRow(value[kind], conditions.counts[kind]))
+}
+
+export function sameCountRows(
+  left: Record<QuestionKind, CountRow>,
+  right: Record<QuestionKind, CountRow>,
+): boolean {
+  return QUESTION_KINDS.every((kind) => (
+    left[kind].requested === right[kind].requested
+    && left[kind].available === right[kind].available
+    && left[kind].actual === right[kind].actual
+    && left[kind].shortfall === right[kind].shortfall
+  ))
+}
+
+function isTimestamp(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0 && Number.isFinite(Date.parse(value))
+}
+
+export function isFreshPreview(paper: PaperView, now = Date.now()): boolean {
+  return paper.state === 'preview'
+    && isTimestamp(paper.expires_at)
+    && Date.parse(paper.expires_at) > now
+}
+
+export function isPaperView(value: unknown): value is PaperView {
+  if (!isRecord(value)
+    || !isUuid(value.id)
+    || !isComposerConditions(value.conditions)
+    || !isCountRows(value.counts, value.conditions)
+    || !isPreviewHash(value.preview_hash)
+    || !isTimestamp(value.created_at)
+    || !Array.isArray(value.items)
+    || value.items.length === 0
+    || value.items.length > 200) return false
+
+  if (value.state === 'preview') {
+    if (!isTimestamp(value.expires_at) || value.saved_at !== null) return false
+    if (value.title !== null && (typeof value.title !== 'string' || value.title.trim().length > 120)) {
+      return false
+    }
+  } else if (value.state === 'saved') {
+    if (value.expires_at !== null
+      || !isTimestamp(value.saved_at)
+      || typeof value.title !== 'string'
+      || value.title.trim().length < 1
+      || value.title.trim().length > 120) return false
+  } else {
+    return false
+  }
+
+  const actual = { choice: 0, fill_blank: 0, subjective: 0, proof: 0 }
+  const ids = new Set<string>()
+  const snapshotIds = new Set<string>()
+  const sourceIds = new Set<string>()
+  for (let index = 0; index < value.items.length; index += 1) {
+    const item: unknown = value.items[index]
+    if (!isRecord(item)
+      || !isUuid(item.id)
+      || item.position !== index + 1
+      || !isUuid(item.snapshot_id)
+      || !isUuid(item.source_question_id)
+      || typeof item.source_available !== 'boolean'
+      || !isRecord(item.snapshot)) return false
+    const snapshot = item.snapshot
+    const kind = QUESTION_KINDS.find((candidate) => candidate === snapshot.question_type)
+    if (!kind) return false
+    const id = item.id.toLowerCase()
+    const snapshotId = item.snapshot_id.toLowerCase()
+    const sourceId = item.source_question_id.toLowerCase()
+    if (ids.has(id) || snapshotIds.has(snapshotId) || sourceIds.has(sourceId)) return false
+    ids.add(id)
+    snapshotIds.add(snapshotId)
+    sourceIds.add(sourceId)
+    actual[kind] += 1
+  }
+  let totalShortfall = 0
+  for (const kind of QUESTION_KINDS) {
+    if (actual[kind] !== value.counts[kind].actual) return false
+    totalShortfall += value.counts[kind].shortfall
+  }
+  return value.result_status === (totalShortfall === 0 ? 'complete' : 'partial')
+}
+
+export function isGenerationResult(
+  value: unknown,
+  conditions: ComposerConditions,
+): value is GenerationResult {
+  if (!isRecord(value) || !isCountRows(value.counts, conditions)) return false
+  const rows = value.counts
+  const actual = QUESTION_KINDS.reduce((total, kind) => total + rows[kind].actual, 0)
+  if (value.result_status === 'empty') return value.preview === null && actual === 0
+  return actual > 0
+    && isPaperView(value.preview)
+    && value.preview.state === 'preview'
+    && value.result_status === value.preview.result_status
+    && sameCountRows(value.counts, value.preview.counts)
+}
