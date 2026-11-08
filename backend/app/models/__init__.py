@@ -2,6 +2,7 @@
 
 from app.models.audit_event import AuditEvent
 from app.models.composer_snapshot import ComposerResource, ComposerSnapshot, ComposerSnapshotFigure
+from app.models.composed_paper import ComposedPaper, ComposedPaperItem, ComposerGenerationRequest
 from app.models.difficulty import (
     DifficultyDimension,
     DifficultyGradeMapping,
@@ -56,6 +57,9 @@ from app.models.process_policy import ProcessPolicy
 __all__ = [
     "AuditEvent",
     "CandidateStatus",
+    "ComposedPaper",
+    "ComposedPaperItem",
+    "ComposerGenerationRequest",
     "ComposerResource",
     "ComposerSnapshot",
     "ComposerSnapshotFigure",
