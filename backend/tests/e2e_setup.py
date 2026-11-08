@@ -181,6 +181,11 @@ def main() -> None:
     async_url, sync_url = _require_testing_environment()
     _upgrade_e2e_database(sync_url)
     _seed_auth_accounts(async_url)
+    # Supply only input, after the account/config transaction has returned. A
+    # source failure prevents setup readiness; it does not undo that transaction.
+    if require_controlled_runtime().get("fake_cases") == "import_pipeline":
+        from e2e_import_source import write_import_source
+        write_import_source()
     # No URL, credentials, private capability, or account fields enter the log.
     print("Owned browser E2E database initialization returned.")
 

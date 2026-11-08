@@ -199,3 +199,85 @@ def test_account_seed_accepts_native_uuid_contract_but_not_missing_or_non_uuid(
             asyncio.run(e2e_setup._create_auth_accounts(make_url(ASYNC_URL), '7' * 32))
         session.commit.assert_not_awaited()
     engine.dispose.assert_awaited_once_with()
+
+
+def _main_harness(monkeypatch, grant, calls, source):
+    """Patch main()'s database steps; never touch a real database or storage."""
+    monkeypatch.setattr(
+        e2e_setup, '_require_testing_environment',
+        lambda: (make_url(ASYNC_URL), make_url(SYNC_URL)),
+    )
+    monkeypatch.setattr(
+        e2e_setup, '_upgrade_e2e_database',
+        lambda url: calls.append(('upgrade', url)),
+    )
+    monkeypatch.setattr(
+        e2e_setup, '_seed_auth_accounts',
+        lambda url: calls.append(('seed', url)),
+    )
+    monkeypatch.setattr(e2e_setup, 'require_controlled_runtime', lambda: grant)
+    module = ModuleType('e2e_import_source')
+    module.write_import_source = source
+    monkeypatch.setitem(sys.modules, 'e2e_import_source', module)
+    return module
+
+
+def test_main_supplies_fixed_source_only_after_accounts_for_exact_case(monkeypatch, capsys):
+    calls = []
+    source = Mock(side_effect=lambda: calls.append(('source', None)))
+    _main_harness(monkeypatch, {'fake_cases': 'import_pipeline'}, calls, source)
+
+    e2e_setup.main()
+
+    assert calls == [
+        ('upgrade', make_url(SYNC_URL)),
+        ('seed', make_url(ASYNC_URL)),
+        ('source', None),
+    ]
+    source.assert_called_once_with()
+    assert capsys.readouterr().out == 'Owned browser E2E database initialization returned.\n'
+
+
+@pytest.mark.parametrize('grant', [
+    {}, {'fake_cases': None}, {'fake_cases': ''}, {'fake_cases': 'import'},
+    {'fake_cases': 'IMPORT_PIPELINE'}, {'fake_cases': 'import_pipeline '},
+    {'fake_cases': ['import_pipeline']},
+])
+def test_main_skips_fixed_source_for_every_other_case(monkeypatch, grant):
+    calls = []
+    source = Mock(side_effect=AssertionError('source must not be read'))
+    _main_harness(monkeypatch, grant, calls, source)
+
+    e2e_setup.main()
+
+    assert calls == [('upgrade', make_url(SYNC_URL)), ('seed', make_url(ASYNC_URL))]
+    source.assert_not_called()
+
+
+def test_main_does_not_supply_source_when_account_seeding_fails(monkeypatch):
+    calls = []
+    source = Mock(side_effect=AssertionError('source must not be read'))
+    _main_harness(monkeypatch, {'fake_cases': 'import_pipeline'}, calls, source)
+    monkeypatch.setattr(
+        e2e_setup, '_seed_auth_accounts',
+        Mock(side_effect=RuntimeError('SEED_FAILED')),
+    )
+
+    with pytest.raises(RuntimeError, match='SEED_FAILED'):
+        e2e_setup.main()
+
+    source.assert_not_called()
+
+
+def test_main_propagates_source_failure_and_reports_no_readiness(monkeypatch, capsys):
+    calls = []
+    source = Mock(side_effect=RuntimeError(
+        'E2E_IMPORT_SOURCE: invalid or changed owned source context',
+    ))
+    _main_harness(monkeypatch, {'fake_cases': 'import_pipeline'}, calls, source)
+
+    with pytest.raises(RuntimeError, match='E2E_IMPORT_SOURCE: invalid or changed owned source context'):
+        e2e_setup.main()
+
+    source.assert_called_once_with()
+    assert capsys.readouterr().out == ''
