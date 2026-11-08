@@ -1,0 +1,45 @@
+"""条件式组卷的纯类型，不依赖请求模型、数据库或模型服务。"""
+
+from dataclasses import dataclass
+from typing import Any, Literal
+from uuid import UUID
+
+QuestionKind = Literal["choice", "fill_blank", "subjective", "proof"]
+ResultStatus = Literal["complete", "partial", "empty"]
+
+QUESTION_KINDS: tuple[QuestionKind, ...] = (
+    "choice",
+    "fill_blank",
+    "subjective",
+    "proof",
+)
+
+
+@dataclass(frozen=True)
+class Candidate:
+    question_id: UUID
+    question_type: QuestionKind
+    content_fingerprint: str | None
+
+
+@dataclass(frozen=True)
+class CountRow:
+    requested: int
+    available: int
+    actual: int
+    shortfall: int
+
+
+@dataclass(frozen=True)
+class Selection:
+    question_ids: tuple[UUID, ...]
+    counts: dict[QuestionKind, CountRow]
+    result_status: ResultStatus
+
+
+@dataclass(frozen=True)
+class CandidatePool:
+    candidates: tuple[Candidate, ...]
+    expanded_scope: dict[str, Any]
+    matching_basis_by_question: dict[UUID, dict[str, Any]]
+    diagnostics: dict[str, int]

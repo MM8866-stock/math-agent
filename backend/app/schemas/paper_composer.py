@@ -1,0 +1,107 @@
+"""条件式智能组卷的严格输入和私有试卷响应结构。"""
+
+from datetime import datetime
+from typing import Any, Literal, Self
+from uuid import UUID
+
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictInt,
+    field_validator,
+    model_validator,
+)
+
+from app.services.paper_composer.types import CountRow, QuestionKind, ResultStatus
+
+
+class _ComposerInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class Counts(_ComposerInput):
+    choice: StrictInt = Field(default=5, ge=0, le=200)
+    fill_blank: StrictInt = Field(default=5, ge=0, le=200)
+    subjective: StrictInt = Field(default=2, ge=0, le=200)
+    proof: StrictInt = Field(default=0, ge=0, le=200)
+
+    @model_validator(mode="after")
+    def validate_total(self) -> Self:
+        total = self.choice + self.fill_blank + self.subjective + self.proof
+        if not 1 <= total <= 200:
+            raise ValueError("总题量必须为1～200")
+        return self
+
+
+class ComposerConditions(_ComposerInput):
+    knowledge_mode: Literal["all", "selected"] = "all"
+    taxonomy_version_id: UUID | None = None
+    knowledge_ids: list[str] = Field(default_factory=list)
+    difficulty: Literal["any"] = "any"
+    counts: Counts = Field(default_factory=Counts)
+
+    @model_validator(mode="after")
+    def validate_knowledge_scope(self) -> Self:
+        if self.knowledge_mode == "all":
+            if self.taxonomy_version_id is not None or self.knowledge_ids:
+                raise ValueError("全范围不接受目录或知识ID")
+        elif self.taxonomy_version_id is None or not self.knowledge_ids:
+            raise ValueError("指定范围必须选择目录与知识ID")
+        return self
+
+
+class GenerateInput(_ComposerInput):
+    request_key: UUID
+    conditions: ComposerConditions
+
+
+class SaveInput(_ComposerInput):
+    title: str = Field(min_length=1, max_length=120)
+    preview_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+    @field_validator("title", mode="before")
+    @classmethod
+    def trim_title(cls, value: Any) -> str:
+        if not isinstance(value, str):
+            raise ValueError("标题必须为文本")
+        return value.strip()
+
+
+class PaperItemView(BaseModel):
+    id: UUID
+    position: int
+    snapshot_id: UUID
+    source_question_id: UUID
+    source_available: bool
+    snapshot: dict[str, Any]
+
+
+class PaperSummaryView(BaseModel):
+    id: UUID
+    state: Literal["preview", "saved"]
+    result_status: Literal["complete", "partial"]
+    title: str | None
+    conditions: ComposerConditions
+    counts: dict[QuestionKind, CountRow]
+    preview_hash: str
+    created_at: datetime
+    expires_at: datetime | None
+    saved_at: datetime | None
+
+
+class PaperView(PaperSummaryView):
+    items: list[PaperItemView]
+
+
+class GenerationResult(BaseModel):
+    result_status: ResultStatus
+    counts: dict[QuestionKind, CountRow]
+    preview: PaperView | None
+
+
+class PaperListView(BaseModel):
+    items: list[PaperSummaryView]
+    total: int
+    page: int
+    page_size: int
