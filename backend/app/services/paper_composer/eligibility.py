@@ -75,7 +75,7 @@ def _valid_source_metadata(artifact: ProcessingArtifact, file_record: File) -> b
         return False
     if artifact.artifact_type == "mineru_image":
         return True
-    metadata = artifact.metadata_json
+    metadata = artifact.artifact_metadata
     return (
         artifact.artifact_type == "question_figure"
         and isinstance(metadata, dict)

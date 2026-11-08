@@ -157,6 +157,7 @@ celery_app = Celery(
         "app.tasks.model_metrics_tasks",
         "app.tasks.question_metadata_tasks",
         "app.tasks.question_processing_tasks",
+        "app.tasks.paper_composer_tasks",
     ],
 )
 
@@ -209,6 +210,10 @@ celery_app.conf.update(
         "reconcile-metadata-runs": {
             "task": "app.tasks.reconcile_metadata_runs",
             "schedule": 60.0,
+        },
+        "cleanup-expired-composer-previews": {
+            "task": "app.tasks.paper_composer_tasks.cleanup_expired_previews",
+            "schedule": 3600.0,
         },
     },
 )
