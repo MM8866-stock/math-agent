@@ -1,0 +1,250 @@
+// 模块职责：组卷详情（仅 saved）与快照题渲染契约（字段投影、配图 URL、来源、错误隔离）。
+
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { http, HttpResponse } from 'msw'
+import { beforeEach, describe, expect, it } from 'vitest'
+
+import { PaperDetail } from '@/features/paper-composer/PaperDetail'
+import { SnapshotQuestion } from '@/features/paper-composer/SnapshotQuestion'
+import type { PaperItemView, PaperView } from '@/features/paper-composer/types'
+import { server } from '../msw/server'
+import { previewRich, savedRich } from '../paper-composer-fixtures'
+
+const BASE = 'http://localhost:3000/api/v1'
+const STEM_TEXT = '测试题：1+1等于多少？'
+
+const oneCounts = {
+  choice: { requested: 1, available: 1, actual: 1, shortfall: 0 },
+  fill_blank: { requested: 0, available: 0, actual: 0, shortfall: 0 },
+  subjective: { requested: 0, available: 0, actual: 0, shortfall: 0 },
+  proof: { requested: 0, available: 0, actual: 0, shortfall: 0 },
+}
+
+const oneConditions = {
+  ...savedRich.conditions,
+  counts: { choice: 1, fill_blank: 0, subjective: 0, proof: 0 },
+}
+
+function savedWithItem(overrides: Partial<PaperItemView['snapshot']>): PaperView & { title: string } {
+  return {
+    ...savedRich,
+    conditions: oneConditions,
+    counts: oneCounts,
+    items: [
+      {
+        ...savedRich.items[0],
+        snapshot: { ...savedRich.items[0].snapshot, ...overrides },
+      },
+    ],
+  }
+}
+
+function serveSaved(paper: PaperView) {
+  server.use(http.get(`${BASE}/composed-papers/${paper.id}`, () => HttpResponse.json(paper)))
+}
+
+beforeEach(() => {
+  window.history.replaceState(null, '', `/paper-composer/${savedRich.id}`)
+})
+
+describe('PaperDetail (saved papers only)', () => {
+  it('renders the snapshot stem, options and an expandable answer/solution', async () => {
+    serveSaved(savedRich)
+    render(<PaperDetail paperId={savedRich.id} />)
+
+    expect(await screen.findByText(STEM_TEXT)).toBeInTheDocument()
+    expect(screen.getByText('选项甲')).toBeInTheDocument()
+    expect(screen.getByText('选项乙')).toBeInTheDocument()
+    expect(screen.getByText('第二题：2+2等于多少？')).toBeInTheDocument()
+
+    expect(screen.queryByText('按整数加法计算。')).not.toBeInTheDocument()
+    fireEvent.click(screen.getAllByText('答案与解析')[0])
+    expect(await screen.findByText('按整数加法计算。')).toBeInTheDocument()
+  })
+
+  it('shows explicit empty answer/solution placeholders instead of inventing content', async () => {
+    serveSaved(savedWithItem({ answer_text: null, solution_text: null }))
+    render(<PaperDetail paperId={savedRich.id} />)
+
+    await screen.findByText(STEM_TEXT)
+    fireEvent.click(screen.getByText('答案与解析'))
+    expect(await screen.findByText('暂无答案')).toBeInTheDocument()
+    expect(screen.getByText('暂无解析')).toBeInTheDocument()
+  })
+
+  it('links to the source only when source_available and marks deleted sources', async () => {
+    serveSaved(savedRich)
+    render(<PaperDetail paperId={savedRich.id} />)
+
+    await screen.findByText(STEM_TEXT)
+    const link = screen.getByRole('link', { name: /来源/ })
+    expect(link).toHaveAttribute('href', `/questions/${savedRich.items[0].source_question_id}`)
+    expect(screen.getByText('历史来源已删除')).toBeInTheDocument()
+  })
+
+  it('serves saved figure bytes from the composed-papers namespace', async () => {
+    serveSaved(savedRich)
+    render(<PaperDetail paperId={savedRich.id} />)
+    await screen.findByText(STEM_TEXT)
+
+    const item = savedRich.items[0]
+    const stemFigure = screen.getByRole('img', { name: /题图 1/ })
+    expect(stemFigure.getAttribute('src')).toBe(
+      `/api/v1/composed-papers/${savedRich.id}/items/${item.id}/figures/00000000-0000-0000-0000-0000000000f1`,
+    )
+  })
+
+  it('does not render a stale paper after 503 and recovers on retry', async () => {
+    let calls = 0
+    server.use(
+      http.get(`${BASE}/composed-papers/${savedRich.id}`, () => {
+        calls += 1
+        return calls === 1
+          ? HttpResponse.json({ error: { code: 'SERVICE_UNAVAILABLE', message: '稍后重试' } }, { status: 503 })
+          : HttpResponse.json(savedRich)
+      }),
+    )
+    render(<PaperDetail paperId={savedRich.id} />)
+
+    expect(await screen.findByText(/加载失败|稍后重试/)).toBeInTheDocument()
+    expect(screen.queryByText(STEM_TEXT)).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: /重试/ }))
+    expect(await screen.findByText(STEM_TEXT)).toBeInTheDocument()
+  })
+
+  it('ignores a late response from the previous paper id', async () => {
+    let resolveA: (value: Response) => void = () => {}
+    const pendingA = new Promise<Response>((resolve) => {
+      resolveA = resolve
+    })
+    const second: PaperView & { title: string } = {
+      ...savedRich,
+      id: '00000000-0000-0000-0000-000000000050',
+      title: '第二卷',
+      conditions: oneConditions,
+      counts: oneCounts,
+      items: [
+        {
+          ...savedRich.items[0],
+          snapshot: {
+            ...savedRich.items[0].snapshot,
+            stem_text: '第二卷的题面',
+            figures: [],
+          },
+        },
+      ],
+    }
+    server.use(
+      http.get(`${BASE}/composed-papers/:id`, ({ params }) => (
+        params.id === savedRich.id ? pendingA : HttpResponse.json(second)
+      )),
+    )
+    const { rerender } = render(<PaperDetail paperId={savedRich.id} />)
+    rerender(<PaperDetail paperId={second.id} />)
+
+    expect(await screen.findByText('第二卷的题面')).toBeInTheDocument()
+    resolveA(HttpResponse.json(savedRich) as unknown as Response)
+    await waitFor(() => expect(screen.queryByText(STEM_TEXT)).not.toBeInTheDocument())
+  })
+})
+
+describe('SnapshotQuestion (preview namespace)', () => {
+  const item = previewRich.items[0]
+
+  it('keeps option figures inside the option list and uses the private preview namespace', () => {
+    render(<SnapshotQuestion paperId={previewRich.id} item={item} state="preview" />)
+
+    const options = screen.getByRole('list', { name: '题目选项' })
+    expect(within(options).getByText('选项甲')).toBeInTheDocument()
+    const optionImages = within(options).getAllByRole('img')
+    expect(optionImages.map((img) => img.getAttribute('src'))).toEqual([
+      `/api/v1/paper-composer/previews/${previewRich.id}/items/${item.id}/figures/00000000-0000-0000-0000-0000000000f2`,
+      `/api/v1/paper-composer/previews/${previewRich.id}/items/${item.id}/figures/00000000-0000-0000-0000-0000000000f3`,
+    ])
+    expect(screen.getByRole('img', { name: /题图 1/ }).getAttribute('src')).toBe(
+      `/api/v1/paper-composer/previews/${previewRich.id}/items/${item.id}/figures/00000000-0000-0000-0000-0000000000f1`,
+    )
+  })
+
+  it('keeps pure-image A/B options only in the option list, never in the stem area', () => {
+    render(<SnapshotQuestion paperId={previewRich.id} item={item} state="preview" />)
+
+    const options = screen.getByRole('list', { name: '题目选项' })
+    const optionImages = within(options).getAllByRole('img')
+    expect(optionImages).toHaveLength(2)
+    expect(optionImages.map((img) => img.getAttribute('src'))).toEqual([
+      `/api/v1/paper-composer/previews/${previewRich.id}/items/${item.id}/figures/00000000-0000-0000-0000-0000000000f2`,
+      `/api/v1/paper-composer/previews/${previewRich.id}/items/${item.id}/figures/00000000-0000-0000-0000-0000000000f3`,
+    ])
+    const stemImage = screen.getByRole('img', { name: /题图 1/ })
+    expect(options.contains(stemImage)).toBe(false)
+    const optionASrc = `/api/v1/paper-composer/previews/${previewRich.id}/items/${item.id}/figures/00000000-0000-0000-0000-0000000000f2`
+    expect(screen.getAllByRole('img').filter((img) => img.getAttribute('src') === optionASrc)).toHaveLength(1)
+  })
+
+  it('reports illegal options_json instead of silently dropping an option', () => {
+    for (const optionsJson of [
+      { options: [{ label: 'A', text: '选项甲' }, { label: 'A', text: '重复标签' }] },
+      { options: [{ label: 'Z', text: '非法标签' }] },
+    ]) {
+      const badItem: PaperItemView = {
+        ...item,
+        snapshot: { ...item.snapshot, options_json: optionsJson },
+      }
+      const { unmount } = render(<SnapshotQuestion paperId={previewRich.id} item={badItem} state="preview" />)
+      expect(screen.getByRole('alert')).toHaveTextContent('快照格式异常')
+      expect(screen.queryByText('重复标签')).not.toBeInTheDocument()
+      expect(screen.queryByText('非法标签')).not.toBeInTheDocument()
+      unmount()
+    }
+  })
+
+  it('reports image load failures instead of showing a broken image as complete', () => {
+    render(<SnapshotQuestion paperId={previewRich.id} item={item} state="preview" />)
+
+    fireEvent.error(screen.getByRole('img', { name: /题图 1/ }))
+    expect(screen.getByRole('alert')).toHaveTextContent('题图加载失败')
+  })
+
+  it('rejects a projection with duplicate or wrongly bound figures', () => {
+    const badItem: PaperItemView = {
+      ...item,
+      snapshot: {
+        ...item.snapshot,
+        figures: [
+          {
+            artifact_id: '00000000-0000-0000-0000-0000000000f1',
+            path: '题图 1',
+            role: 'stem',
+            option_label: null,
+          },
+          {
+            artifact_id: '00000000-0000-0000-0000-0000000000f1',
+            path: '题图 2',
+            role: null,
+            option_label: 'A',
+          },
+        ],
+      },
+    }
+    render(<SnapshotQuestion paperId={previewRich.id} item={badItem} state="preview" />)
+
+    expect(screen.getByRole('alert')).toHaveTextContent('快照格式异常')
+  })
+
+  it('rejects an illegal role or option label instead of guessing a partition', () => {
+    for (const figures of [
+      [{ artifact_id: '00000000-0000-0000-0000-0000000000f1', path: '题图 1', role: 'other', option_label: null }],
+      [{ artifact_id: '00000000-0000-0000-0000-0000000000f1', path: '题图 1', role: null, option_label: 'Z' }],
+    ]) {
+      const badItem: PaperItemView = {
+        ...item,
+        snapshot: { ...item.snapshot, figures },
+      }
+      const { unmount } = render(<SnapshotQuestion paperId={previewRich.id} item={badItem} state="preview" />)
+      expect(screen.getByRole('alert')).toHaveTextContent('快照格式异常')
+      unmount()
+    }
+  })
+})

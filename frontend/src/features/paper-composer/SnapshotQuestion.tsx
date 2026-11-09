@@ -1,0 +1,115 @@
+// 模块职责：只渲染已验证的私有题目快照，按明确归属展示配图与答案，不回读原题。
+
+'use client'
+
+import { useState, type ReactElement } from 'react'
+import Link from 'next/link'
+
+import { QuestionContent, QuestionFigures, QuestionOptions, type QuestionFigure } from '@/components/QuestionContent'
+
+import { hasSnapshotFormulas, parseQuestionSnapshot, snapshotFigureUrl, type QuestionSnapshot } from './snapshot'
+import type { SnapshotQuestionProps } from './types'
+import { isUuid } from './validation'
+
+export const QUESTION_KIND_LABELS = {
+  choice: '选择题',
+  fill_blank: '填空题',
+  subjective: '解答题',
+  proof: '证明题',
+} as const
+
+export function SnapshotQuestion({ paperId, item, state }: SnapshotQuestionProps): ReactElement {
+  const snapshot = parseQuestionSnapshot(item.snapshot)
+  if (snapshot === null || !isUuid(paperId) || !isUuid(item.id) || !isUuid(item.source_question_id)) {
+    return (
+      <article className="min-w-0 rounded-xl border border-rose-200 bg-rose-50 p-5">
+        <p role="alert" className="text-sm text-rose-800">快照格式异常，未展示不完整题目，请重新加载确认。</p>
+      </article>
+    )
+  }
+  return (
+    <SnapshotContent
+      key={`${paperId}:${item.id}:${state}`}
+      paperId={paperId}
+      item={item}
+      state={state}
+      snapshot={snapshot}
+    />
+  )
+}
+
+function SnapshotContent({
+  paperId, item, state, snapshot,
+}: SnapshotQuestionProps & { snapshot: QuestionSnapshot }): ReactElement {
+  const [answerOpen, setAnswerOpen] = useState(false)
+  const [imageFailed, setImageFailed] = useState(false)
+  const unboundFigures = snapshot.figures.filter((figure) => figure.option_label === null)
+  const resolveUrl = (figure: QuestionFigure): string => snapshotFigureUrl(paperId, item.id, figure.artifactId, state)
+  const answerRegionId = `snapshot-answer-${item.id}`
+
+  return (
+    <article
+      aria-label={`第 ${item.position} 题`}
+      className="min-w-0 space-y-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6"
+      onErrorCapture={(event) => {
+        if (event.target instanceof HTMLImageElement) setImageFailed(true)
+      }}
+    >
+      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <h3 className="font-semibold text-slate-900">第 {item.position} 题</h3>
+          <span className="rounded-md bg-indigo-50 px-2 py-1 text-xs font-medium text-indigo-700">
+            {QUESTION_KIND_LABELS[snapshot.questionType]}
+          </span>
+          {snapshot.questionNumber !== null ? <span className="text-xs text-slate-500">原题号 {snapshot.questionNumber}</span> : null}
+        </div>
+        {item.source_available ? (
+          <Link href={`/questions/${encodeURIComponent(item.source_question_id)}`} className="text-sm text-indigo-700 underline underline-offset-4">查看来源</Link>
+        ) : <span className="text-xs text-slate-500">历史来源已删除</span>}
+      </header>
+
+      {imageFailed ? <p role="alert" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">题图加载失败，请重新加载确认；当前图片不能视为已完整展示。</p> : null}
+      {snapshot.stem?.trim() ? <QuestionContent text={snapshot.stem} /> : <p className="text-sm text-amber-800">题干缺失</p>}
+      <QuestionOptions value={snapshot.options} figures={snapshot.figures} resolveUrl={resolveUrl} />
+      <QuestionFigures value={unboundFigures} role="stem" label="题干配图" resolveUrl={resolveUrl} />
+      <QuestionFigures value={unboundFigures} role="unclassified" label="未分类配图" resolveUrl={resolveUrl} />
+
+      <div className="border-t border-slate-100 pt-3">
+        <button
+          type="button"
+          aria-expanded={answerOpen}
+          aria-controls={answerRegionId}
+          onClick={() => setAnswerOpen((open) => !open)}
+          className="rounded-lg px-3 py-2 text-sm font-medium text-indigo-700 hover:bg-indigo-50 focus-visible:outline-2 focus-visible:outline-indigo-600"
+        >
+          答案与解析
+        </button>
+        {answerOpen ? (
+          <div id={answerRegionId} className="mt-3 min-w-0 space-y-4 rounded-lg bg-slate-50 p-4">
+            <section aria-label="答案" className="min-w-0">
+              <h4 className="mb-2 text-sm font-semibold text-slate-700">答案</h4>
+              {snapshot.answer?.trim() ? <QuestionContent text={snapshot.answer} /> : <p className="text-sm text-slate-500">暂无答案</p>}
+            </section>
+            <section aria-label="解析" className="min-w-0">
+              <h4 className="mb-2 text-sm font-semibold text-slate-700">解析</h4>
+              {snapshot.solution?.trim() ? <QuestionContent text={snapshot.solution} /> : <p className="text-sm text-slate-500">暂无解析</p>}
+              <QuestionFigures value={unboundFigures} role="solution" label="解析配图" resolveUrl={resolveUrl} />
+            </section>
+            {snapshot.notes?.trim() ? (
+              <section aria-label="备注" className="min-w-0">
+                <h4 className="mb-2 text-sm font-semibold text-slate-700">备注</h4>
+                <QuestionContent text={snapshot.notes} />
+              </section>
+            ) : null}
+            {hasSnapshotFormulas(snapshot.formulas) ? (
+              <details className="min-w-0 text-sm text-slate-600">
+                <summary className="cursor-pointer">公式原始数据</summary>
+                <pre className="mt-2 max-w-full overflow-x-auto rounded-md bg-white p-3 text-xs">{JSON.stringify(snapshot.formulas, null, 2)}</pre>
+              </details>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+    </article>
+  )
+}

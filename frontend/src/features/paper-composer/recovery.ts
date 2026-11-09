@@ -1,5 +1,6 @@
 // 模块职责：按已验证 owner 隔离的最小刷新记录及原键恢复，不缓存题文或凭证。
 
+import { composerErrorCode, composerErrorStatus } from './errors'
 import type { ComposerRecovery, RecoveryClient, RecoveryResult } from './types'
 import {
   copyConditions,
@@ -96,17 +97,8 @@ export function clearRecovery(storage: Storage, ownerId: string): void {
   removeKey(storage, storageKey(ownerId))
 }
 
-function errorStatus(error: unknown): number | null {
-  if (!isRecord(error) || !isRecord(error.response)) return null
-  return typeof error.response.status === 'number' ? error.response.status : null
-}
-
 function expiredError(error: unknown): boolean {
-  return errorStatus(error) === 409
-    && isRecord(error)
-    && isRecord(error.response)
-    && isRecord(error.response.data)
-    && error.response.data.code === 'SNAPSHOT_EXPIRED'
+  return composerErrorStatus(error) === 409 && composerErrorCode(error) === 'SNAPSHOT_EXPIRED'
 }
 
 export async function recoverPreview(
@@ -137,7 +129,7 @@ export async function recoverPreview(
     try {
       paper = await client.getPaper(record.previewId, signal)
     } catch (error: unknown) {
-      if (errorStatus(error) !== 404) throw error
+      if (composerErrorStatus(error) !== 404) throw error
       expectedState = 'preview'
       paper = await client.getPreview(record.previewId, signal)
     }
@@ -156,7 +148,7 @@ export async function recoverPreview(
     return { status: 'restored', paper, record: restored }
   } catch (error: unknown) {
     if (signal?.aborted) return { status: 'network', record }
-    const status = errorStatus(error)
+    const status = composerErrorStatus(error)
     if (status === 401 || status === 403) return invalid('forbidden')
     if (expiredError(error)) return invalid('expired')
     if (status === 404) return invalid('missing')

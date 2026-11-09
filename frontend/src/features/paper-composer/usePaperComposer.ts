@@ -1,0 +1,326 @@
+// 模块职责：把已验证身份、最小刷新记录与组卷 reducer 接入真实 API，不自动重抽或重发保存。
+
+'use client'
+
+import { useCallback, useEffect, useRef, useState } from 'react'
+
+import { generatePreview, getComposerIdentity, getComposerOptions, getPaper, getPreview, savePreview } from '@/lib/api/paper-composer'
+
+import { canRetryComposerRequest, composerErrorMessage, ComposerProtocolError, isComposerAccessError, isComposerMissingPreview } from './errors'
+import { clearRecovery, recoverPreview, storeRecovery } from './recovery'
+import { parseQuestionSnapshot } from './snapshot'
+import { canSave, composerReducer, conditionKey, initialComposerState } from './state'
+import type { ComposerConditions, ComposerEvent, ComposerOptions, ComposerRecovery, GenerateInput, PaperView, SaveInput } from './types'
+import { copyConditions, copySaveInput, isComposerConditions, isComposerOptions, isFreshPreview, isGenerationResult, isPaperView, isSaveInput, sameCountRows } from './validation'
+
+function browserStorage(): Storage | null {
+  try {
+    return window.sessionStorage
+  } catch {
+    return null
+  }
+}
+
+function hasCompleteSnapshots(paper: PaperView): boolean {
+  return paper.items.every((item) => parseQuestionSnapshot(item.snapshot) !== null)
+}
+
+function selectedScopeExists(conditions: ComposerConditions, options: ComposerOptions): boolean {
+  if (conditions.knowledge_mode === 'all') return true
+  const tree = options.taxonomies.find((entry) => entry.taxonomy.version_id === conditions.taxonomy_version_id)
+  return tree !== undefined && conditions.knowledge_ids.every((id) => tree.entries.some((entry) => entry.stable_id === id))
+}
+
+export function usePaperComposer() {
+  const [state, setState] = useState(initialComposerState)
+  const stateRef = useRef(initialComposerState())
+  const [ownerId, setOwnerId] = useState<string | null>(null)
+  const ownerRef = useRef<string | null>(null)
+  const [options, setOptions] = useState<ComposerOptions | null>(null)
+  const optionsRef = useRef<ComposerOptions | null>(null)
+  const [ready, setReady] = useState(false)
+  const readyRef = useRef(false)
+  const [bootstrapError, setBootstrapError] = useState<string | null>(null)
+  const [bootstrapAttempt, setBootstrapAttempt] = useState(0)
+  const [notice, setNotice] = useState<string | null>(null)
+  const [title, setTitle] = useState('')
+  const [retryGenerationInput, setRetryGenerationInput] = useState<GenerateInput | null>(null)
+  const [retrySaveInput, setRetrySaveInput] = useState<ComposerRecovery['pendingSave']>(null)
+  const storageRef = useRef<Storage | null>(null)
+  const recordRef = useRef<ComposerRecovery | null>(null)
+  const requestRef = useRef<AbortController | null>(null)
+
+  // 同步 ref 与 reducer 转移，单次事件循环内的双击也不能排入第二个 POST。
+  const apply = useCallback((event: ComposerEvent) => {
+    const next = composerReducer(stateRef.current, event)
+    stateRef.current = next
+    setState(next)
+    return next
+  }, [])
+
+  const persist = useCallback((record: ComposerRecovery) => {
+    recordRef.current = record
+    const owner = ownerRef.current
+    const storage = storageRef.current
+    if (owner !== null && storage !== null) storeRecovery(storage, owner, record)
+  }, [])
+
+  const forgetRecord = useCallback(() => {
+    const owner = ownerRef.current
+    const storage = storageRef.current
+    if (owner !== null && storage !== null) clearRecovery(storage, owner)
+    recordRef.current = null
+    setRetryGenerationInput(null)
+    setRetrySaveInput(null)
+  }, [])
+
+  const accessLost = useCallback((error: unknown) => {
+    forgetRecord()
+    requestRef.current?.abort()
+    requestRef.current = null
+    ownerRef.current = null
+    readyRef.current = false
+    setOwnerId(null)
+    setReady(false)
+    const empty = initialComposerState()
+    stateRef.current = empty
+    setState(empty)
+    setBootstrapError(composerErrorMessage(error, '加载失败，无法确认当前登录身份。'))
+  }, [forgetRecord])
+
+  useEffect(() => {
+    const controller = new AbortController()
+    let active = true
+    readyRef.current = false
+    ownerRef.current = null
+    optionsRef.current = null
+    recordRef.current = null
+    const empty = initialComposerState()
+    stateRef.current = empty
+
+    async function initialize() {
+      setState(empty)
+      setReady(false)
+      setOwnerId(null)
+      setOptions(null)
+      setBootstrapError(null)
+      setNotice(null)
+      setRetryGenerationInput(null)
+      setRetrySaveInput(null)
+      setTitle('')
+      try {
+        const identity = await getComposerIdentity(controller.signal)
+        if (!active || controller.signal.aborted) return
+        // 只有 API 已验签的 user_id 可作为本页存储分区，不使用导航显示角色。
+        ownerRef.current = identity.user_id
+        storageRef.current = browserStorage()
+        const response: unknown = await getComposerOptions(controller.signal)
+        if (!active || controller.signal.aborted) return
+        if (!isComposerOptions(response)) throw new ComposerProtocolError('知识目录响应格式异常，请重新加载。')
+        const storage = storageRef.current
+        const result = storage === null ? null : await recoverPreview(storage, identity.user_id, { getPaper, getPreview }, controller.signal)
+        if (!active || controller.signal.aborted) return
+        optionsRef.current = response
+        setOptions(response)
+        setOwnerId(identity.user_id)
+        if (result !== null && (result.status === 'restored' || result.status === 'pending' || result.status === 'network')) {
+          recordRef.current = result.record
+          apply({ type: 'draftChanged', conditions: result.record.draft })
+          if (result.status === 'restored') {
+            if (!hasCompleteSnapshots(result.paper)) throw new ComposerProtocolError('快照格式异常，未恢复不完整试卷。')
+            apply({ type: 'previewRestored', conditionKey: conditionKey(result.paper.conditions), paper: result.paper })
+            apply({ type: 'draftChanged', conditions: result.record.draft })
+            setTitle(result.record.pendingSave?.body.title ?? result.paper.title ?? '')
+            setRetrySaveInput(result.record.pendingSave)
+          } else if (result.status === 'pending') {
+            setRetryGenerationInput(result.record.generation)
+            setNotice(result.record.generation === null ? null : '上次生成尚未确认，请显式重试原请求；不会自动抽题。')
+          } else {
+            setNotice('恢复失败，原请求已保留，请重试恢复；不会自动重新组卷。')
+          }
+        } else if (result?.status === 'invalid') {
+          setNotice(result.reason === 'expired' ? '预览已过期，恢复记录已清理，请明确重新组卷。' : '原预览不存在或无权访问，恢复记录已清理。')
+          if (result.reason === 'forbidden') throw { response: { status: 401, data: { error: { code: 'INVALID_TOKEN' } } } }
+        }
+        readyRef.current = true
+        setReady(true)
+      } catch (error: unknown) {
+        if (!active || controller.signal.aborted) return
+        if (isComposerAccessError(error)) {
+          const storage = storageRef.current
+          const owner = ownerRef.current
+          if (storage !== null && owner !== null) clearRecovery(storage, owner)
+        }
+        ownerRef.current = null
+        readyRef.current = false
+        setOwnerId(null)
+        const clean = initialComposerState()
+        stateRef.current = clean
+        setState(clean)
+        setBootstrapError(composerErrorMessage(error, '加载失败，请确认登录身份后重试。'))
+      }
+    }
+
+    void initialize()
+    return () => {
+      active = false
+      controller.abort()
+      requestRef.current?.abort()
+      requestRef.current = null
+      readyRef.current = false
+    }
+  }, [bootstrapAttempt, apply])
+
+  useEffect(() => {
+    const paper = state.preview
+    if (paper === null || paper.state !== 'preview' || paper.expires_at === null) return
+    const remaining = Math.max(0, Date.parse(paper.expires_at) - Date.now())
+    const timer = window.setTimeout(() => {
+      if (stateRef.current.preview?.id === paper.id && stateRef.current.preview.state === 'preview') {
+        apply({ type: 'previewInvalidated', paperId: paper.id, error: '组卷预览已过期，请明确重新组卷。' })
+      }
+    }, Math.min(remaining, 2_147_483_647))
+    return () => window.clearTimeout(timer)
+  }, [state.preview, apply])
+
+  function changeDraft(conditions: ComposerConditions) {
+    if (!readyRef.current || stateRef.current.save !== null || recordRef.current?.pendingSave) return
+    const next = apply({ type: 'draftChanged', conditions })
+    if (isComposerConditions(next.draft)) {
+      const record = recordRef.current
+      persist({
+        version: 1,
+        draft: copyConditions(next.draft),
+        generation: record?.generation ?? null,
+        previewId: record?.previewId ?? next.preview?.id ?? null,
+        pendingSave: record?.pendingSave ?? null,
+      })
+    }
+  }
+
+  async function runGeneration(original?: GenerateInput) {
+    const owner = ownerRef.current
+    const current = stateRef.current
+    const availableOptions = optionsRef.current
+    if (!readyRef.current || owner === null || availableOptions === null || requestRef.current !== null
+      || current.save !== null || recordRef.current?.pendingSave) return
+    const conditions = original?.conditions ?? current.draft
+    if (!isComposerConditions(conditions) || (original === undefined && !selectedScopeExists(conditions, availableOptions))) {
+      setNotice('请检查题量：每型必须为 0–200 的整数，总题量 1–200；指定范围需选择知识目录和知识点。')
+      return
+    }
+    const body: GenerateInput = { request_key: original?.request_key ?? crypto.randomUUID(), conditions: copyConditions(conditions) }
+    if (original !== undefined) apply({ type: 'draftChanged', conditions: body.conditions })
+    const seq = stateRef.current.requestSeq + 1
+    const key = conditionKey(body.conditions)
+    const next = apply({ type: 'generationStarted', seq, conditionKey: key, requestKey: body.request_key })
+    if (next.generation?.seq !== seq) return
+    const controller = new AbortController()
+    requestRef.current = controller
+    setNotice(null)
+    setRetryGenerationInput(null)
+    setRetrySaveInput(null)
+    persist({ version: 1, draft: copyConditions(next.draft), generation: body, previewId: null, pendingSave: null })
+    function isCurrent() {
+      return requestRef.current === controller && !controller.signal.aborted && ownerRef.current === owner
+    }
+    try {
+      const result: unknown = await generatePreview(body, controller.signal)
+      if (!isCurrent()) return
+      if (!isGenerationResult(result, body.conditions)
+        || (result.preview !== null && (conditionKey(result.preview.conditions) !== key
+          || !isFreshPreview(result.preview) || !hasCompleteSnapshots(result.preview)))) throw new ComposerProtocolError()
+      apply({ type: 'generationSucceeded', seq, conditionKey: key, result })
+      setTitle('')
+      const draft = isComposerConditions(stateRef.current.draft) ? stateRef.current.draft : body.conditions
+      persist({ version: 1, draft: copyConditions(draft), generation: body, previewId: result.preview?.id ?? null, pendingSave: null })
+    } catch (error: unknown) {
+      if (!isCurrent()) return
+      if (isComposerAccessError(error)) {
+        accessLost(error)
+        return
+      }
+      apply({ type: 'generationFailed', seq, error: composerErrorMessage(error, '生成失败，请稍后重试原请求。') })
+      if (canRetryComposerRequest(error)) setRetryGenerationInput(body)
+      else if (!(error instanceof ComposerProtocolError)) forgetRecord()
+      if (isComposerMissingPreview(error) && stateRef.current.preview !== null) {
+        apply({ type: 'previewInvalidated', paperId: stateRef.current.preview.id, error: composerErrorMessage(error, '预览已失效，请重新组卷。') })
+      }
+    } finally {
+      if (requestRef.current === controller) requestRef.current = null
+    }
+  }
+
+  async function runSave(original?: NonNullable<ComposerRecovery['pendingSave']>) {
+    const owner = ownerRef.current
+    if (!readyRef.current || owner === null || requestRef.current !== null) return
+    const paper = stateRef.current.preview
+    if (paper === null || paper.state !== 'preview' || !hasCompleteSnapshots(paper)) return
+    if (original !== undefined) {
+      if (original.paperId !== paper.id) return
+      apply({ type: 'draftChanged', conditions: paper.conditions })
+    }
+    if (!canSave(stateRef.current)) return
+    const body: SaveInput = copySaveInput(original?.body ?? { title, preview_hash: paper.preview_hash })
+    if (!isSaveInput(body)) {
+      setNotice('试卷标题需为 1–120 个字符，不能只包含空白。')
+      return
+    }
+    const seq = stateRef.current.saveSeq + 1
+    const next = apply({ type: 'saveStarted', seq, paperId: paper.id, body })
+    if (next.save?.seq !== seq) return
+    const pendingSave = { paperId: paper.id, body }
+    const controller = new AbortController()
+    requestRef.current = controller
+    setNotice(null)
+    setRetrySaveInput(null)
+    setTitle(body.title)
+    persist({ version: 1, draft: copyConditions(next.draft), generation: recordRef.current?.generation ?? null, previewId: paper.id, pendingSave })
+    function isCurrent() {
+      return requestRef.current === controller && !controller.signal.aborted && ownerRef.current === owner
+    }
+    try {
+      const saved: unknown = await savePreview(paper.id, body, controller.signal)
+      if (!isCurrent()) return
+      if (!isPaperView(saved) || saved.state !== 'saved' || saved.id !== paper.id
+        || saved.title !== body.title || saved.preview_hash !== body.preview_hash
+        || conditionKey(saved.conditions) !== conditionKey(paper.conditions)
+        || !sameCountRows(saved.counts, paper.counts) || !hasCompleteSnapshots(saved)) throw new ComposerProtocolError()
+      apply({ type: 'saveSucceeded', seq, paperId: paper.id, saved })
+      persist({ version: 1, draft: copyConditions(stateRef.current.draft), generation: recordRef.current?.generation ?? null, previewId: paper.id, pendingSave: null })
+    } catch (error: unknown) {
+      if (!isCurrent()) return
+      if (isComposerAccessError(error)) {
+        accessLost(error)
+        return
+      }
+      const message = composerErrorMessage(error, '保存失败，请稍后重试原请求。')
+      apply({ type: 'saveFailed', seq, paperId: paper.id, error: message })
+      if (canRetryComposerRequest(error)) setRetrySaveInput(pendingSave)
+      else if (!(error instanceof ComposerProtocolError)) {
+        forgetRecord()
+        apply({ type: 'previewInvalidated', paperId: paper.id, error: message })
+      } else setNotice('保存响应格式异常，原请求已保留，请重试恢复确认是否已保存。')
+    } finally {
+      if (requestRef.current === controller) requestRef.current = null
+    }
+  }
+
+  function editTitle(value: string) {
+    if (stateRef.current.save === null && !recordRef.current?.pendingSave) setTitle(value)
+  }
+
+  return {
+    state, ownerId, options, ready, bootstrapError, notice, title,
+    retryGenerationInput, retrySaveInput,
+    draftLocked: state.save !== null || retrySaveInput !== null,
+    canGenerate: ready && state.generation === null && state.save === null && retrySaveInput === null,
+    canSave: ready && canSave(state) && state.preview !== null && hasCompleteSnapshots(state.preview),
+    changeDraft, editTitle, accessLost,
+    generate: () => { void runGeneration() },
+    retryGeneration: () => { if (retryGenerationInput !== null) void runGeneration(retryGenerationInput) },
+    save: () => { void runSave() },
+    retrySave: () => { if (retrySaveInput !== null) void runSave(retrySaveInput) },
+    reload: () => setBootstrapAttempt((value) => value + 1),
+  }
+}

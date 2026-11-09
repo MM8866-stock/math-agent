@@ -3,6 +3,9 @@
 import {
   QUESTION_KINDS,
   type ComposerConditions,
+  type ComposerOptions,
+  type PaperListView,
+  type PaperSummaryView,
   type CountRow,
   type Counts,
   type GenerationResult,
@@ -119,31 +122,29 @@ export function isFreshPreview(paper: PaperView, now = Date.now()): boolean {
     && Date.parse(paper.expires_at) > now
 }
 
-export function isPaperView(value: unknown): value is PaperView {
+export function isPaperSummary(value: unknown): value is PaperSummaryView {
   if (!isRecord(value)
     || !isUuid(value.id)
     || !isComposerConditions(value.conditions)
     || !isCountRows(value.counts, value.conditions)
     || !isPreviewHash(value.preview_hash)
-    || !isTimestamp(value.created_at)
-    || !Array.isArray(value.items)
-    || value.items.length === 0
-    || value.items.length > 200) return false
-
+    || !isTimestamp(value.created_at)) return false
   if (value.state === 'preview') {
     if (!isTimestamp(value.expires_at) || value.saved_at !== null) return false
-    if (value.title !== null && (typeof value.title !== 'string' || value.title.trim().length > 120)) {
-      return false
-    }
+    if (value.title !== null && (typeof value.title !== 'string' || value.title.trim().length > 120)) return false
   } else if (value.state === 'saved') {
-    if (value.expires_at !== null
-      || !isTimestamp(value.saved_at)
-      || typeof value.title !== 'string'
-      || value.title.trim().length < 1
-      || value.title.trim().length > 120) return false
-  } else {
-    return false
-  }
+    if (value.expires_at !== null || !isTimestamp(value.saved_at)
+      || typeof value.title !== 'string' || value.title.trim().length < 1 || value.title.trim().length > 120) return false
+  } else return false
+  const rows = value.counts
+  const actual = QUESTION_KINDS.reduce((total, kind) => total + rows[kind].actual, 0)
+  const shortfall = QUESTION_KINDS.reduce((total, kind) => total + rows[kind].shortfall, 0)
+  return actual >= 1 && actual <= 200 && value.result_status === (shortfall === 0 ? 'complete' : 'partial')
+}
+
+export function isPaperView(value: unknown): value is PaperView {
+  if (!isPaperSummary(value) || !isRecord(value)
+    || !Array.isArray(value.items) || value.items.length === 0 || value.items.length > 200) return false
 
   const actual = { choice: 0, fill_blank: 0, subjective: 0, proof: 0 }
   const ids = new Set<string>()
@@ -176,6 +177,54 @@ export function isPaperView(value: unknown): value is PaperView {
     totalShortfall += value.counts[kind].shortfall
   }
   return value.result_status === (totalShortfall === 0 ? 'complete' : 'partial')
+}
+
+export function isPaperList(value: unknown, page: number, pageSize: number): value is PaperListView {
+  if (!isRecord(value) || value.page !== page || value.page_size !== pageSize
+    || !isNonnegativeInteger(value.total) || !Array.isArray(value.items)
+    || value.items.length > pageSize || value.items.length > value.total) return false
+  const ids = new Set<string>()
+  for (const item of value.items) {
+    if (!isPaperSummary(item) || item.state !== 'saved' || ids.has(item.id.toLowerCase())) return false
+    ids.add(item.id.toLowerCase())
+  }
+  return true
+}
+
+export function isComposerOptions(value: unknown): value is ComposerOptions {
+  if (!isRecord(value) || value.subject !== 'math' || value.stage !== 'high_school'
+    || !Array.isArray(value.question_types) || value.question_types.length !== QUESTION_KINDS.length
+    || !isRecord(value.limits) || value.limits.per_type_min !== 0 || value.limits.per_type_max !== 200
+    || value.limits.total_min !== 1 || value.limits.total_max !== 200
+    || !Array.isArray(value.difficulty_options) || value.difficulty_options.length !== 1 || value.difficulty_options[0] !== 'any'
+    || !Array.isArray(value.scales) || value.scales.length !== 0 || !Array.isArray(value.taxonomies)) return false
+  const questionTypes = value.question_types
+  if (!QUESTION_KINDS.every((kind, index) => questionTypes[index] === kind)) return false
+  const versionIds = new Set<string>()
+  for (const tree of value.taxonomies) {
+    if (!isRecord(tree) || !isRecord(tree.taxonomy) || !Array.isArray(tree.entries)) return false
+    const version = tree.taxonomy
+    if (!isUuid(version.version_id) || versionIds.has(version.version_id.toLowerCase())
+      || typeof version.version_key !== 'string' || !version.version_key.trim()
+      || typeof version.title !== 'string' || !version.title.trim()
+      || !isPreviewHash(version.content_hash) || version.status !== 'published' || !isTimestamp(version.published_at)
+      || !isNonnegativeInteger(version.entry_count) || version.entry_count < tree.entries.length
+      || !Array.isArray(version.course_scopes) || version.course_scopes.length === 0
+      || !version.course_scopes.every((scope: unknown) => scope === 'hs_required' || scope === 'hs_required_plus_selective')) return false
+    versionIds.add(version.version_id.toLowerCase())
+    const stableIds = new Set<string>()
+    for (const entry of tree.entries) {
+      if (!isRecord(entry) || typeof entry.stable_id !== 'string' || !entry.stable_id.trim()
+        || stableIds.has(entry.stable_id) || typeof entry.name !== 'string' || !entry.name.trim()
+        || entry.category !== 'knowledge'
+        || (entry.parent_stable_id !== null && typeof entry.parent_stable_id !== 'string')
+        || (entry.course_scope !== 'hs_required' && entry.course_scope !== 'hs_required_plus_selective' && entry.course_scope !== 'tool_prerequisite')
+        || (entry.aliases !== null && (!Array.isArray(entry.aliases) || !entry.aliases.every((alias: unknown) => typeof alias === 'string')))
+        || (entry.description !== null && typeof entry.description !== 'string')) return false
+      stableIds.add(entry.stable_id)
+    }
+  }
+  return true
 }
 
 export function isGenerationResult(

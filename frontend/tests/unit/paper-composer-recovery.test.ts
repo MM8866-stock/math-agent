@@ -427,6 +427,26 @@ describe('recoverPreview', () => {
     expect(loadRecovery(storage, ownerA)?.previewId).toBe(previewB.id)
   })
 
+  it('clears the record for the real nested 409 error envelope', async () => {
+    const storage = new MemoryStorage()
+    storeRecovery(storage, ownerA, recordA())
+    const result = await recoverPreview(
+      storage,
+      ownerA,
+      makeClient(async () => {
+        throw {
+          response: {
+            status: 409,
+            data: { error: { code: 'SNAPSHOT_EXPIRED', message: '组卷预览已过期' } },
+          },
+        }
+      }),
+    )
+    expect(result?.status).toBe('invalid')
+    if (result?.status === 'invalid') expect(result.reason).toBe('expired')
+    expect(loadRecovery(storage, ownerA)).toBeNull()
+  })
+
   it('does not leak another owner record when switching accounts', async () => {
     const storage = new MemoryStorage()
     storeRecovery(storage, ownerA, recordA())

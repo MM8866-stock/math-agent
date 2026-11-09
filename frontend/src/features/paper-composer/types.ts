@@ -64,6 +64,12 @@ export interface PaperView extends PaperSummaryView {
   items: PaperItemView[]
 }
 
+export interface SnapshotQuestionProps {
+  paperId: string
+  item: PaperItemView
+  state: 'preview' | 'saved'
+}
+
 export interface GenerationResult {
   result_status: ResultStatus
   counts: Record<QuestionKind, CountRow>
