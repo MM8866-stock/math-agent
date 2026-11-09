@@ -122,6 +122,12 @@ def _seed_metadata_analysis(sync_url: URL) -> None:
     print(f"Metadata analysis E2E seed ready for question {seed['question_id']}.")
 
 
+def _paper_composer_enabled() -> bool:
+    """组卷 E2E 的显式开关：只有 E2E_PAPER_COMPOSER=1 时才追加种子。"""
+
+    return os.environ.get("E2E_PAPER_COMPOSER", "").strip() == "1"
+
+
 def main() -> None:
     """Recreate the dedicated browser E2E schema without touching app data."""
 
@@ -131,6 +137,12 @@ def main() -> None:
     _upgrade_e2e_database(sync_url)
     if _metadata_analysis_enabled():
         _seed_metadata_analysis(sync_url)
+    if _paper_composer_enabled():
+        from app.config import settings
+        from tests.paper_composer_e2e_seed import seed_paper_composer_e2e
+
+        seed_paper_composer_e2e(sync_url, storage_root=settings.STORAGE_ROOT)
+        print("Isolated paper composer E2E seed is ready.")
     # Never log connection strings: they may include a local test password.
     print("Isolated questionbank_e2e schema is ready.")
 
