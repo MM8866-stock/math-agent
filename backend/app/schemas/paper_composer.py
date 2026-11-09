@@ -105,3 +105,51 @@ class PaperListView(BaseModel):
     total: int
     page: int
     page_size: int
+
+
+class ComposerTaxonomyView(BaseModel):
+    version_id: UUID
+    version_key: str
+    title: str
+    content_hash: str
+    course_scopes: list[str]
+    entry_count: int
+    status: str
+    published_at: datetime | None
+
+
+class ComposerTaxonomyEntryView(BaseModel):
+    stable_id: str
+    name: str
+    category: str
+    parent_stable_id: str | None
+    course_scope: str | None
+    aliases: list[str] | None
+    description: str | None
+
+
+class ComposerTaxonomyTreeView(BaseModel):
+    taxonomy: ComposerTaxonomyView
+    entries: list[ComposerTaxonomyEntryView]
+
+
+class ComposerLimits(BaseModel):
+    per_type_min: Literal[0] = 0
+    per_type_max: Literal[200] = 200
+    total_min: Literal[1] = 1
+    total_max: Literal[200] = 200
+
+
+class OptionsDTO(BaseModel):
+    subject: Literal["math"] = "math"
+    stage: Literal["high_school"] = "high_school"
+    question_types: list[QuestionKind]
+    limits: ComposerLimits = Field(default_factory=ComposerLimits)
+    taxonomies: list[ComposerTaxonomyTreeView]
+    difficulty_options: list[Literal["any"]] = Field(default_factory=lambda: ["any"])
+    scales: list[Any] = Field(default_factory=list)
+
+
+class ComposerIdentityView(BaseModel):
+    user_id: UUID
+    role: Literal["user", "admin"]

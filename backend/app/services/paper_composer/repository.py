@@ -35,20 +35,35 @@ def _invalid_scope() -> BusinessError:
     return BusinessError(ErrorCode.VALIDATION_ERROR, "请选择已发布高中数学目录中的有效知识点")
 
 
+def is_eligible_taxonomy(version: MetadataTaxonomyVersion | None) -> bool:
+    """选题和页面选项共用资格，不把发布状态当成课程范围的充分证据。"""
+    return (
+        version is not None
+        and normalized_text(version.subject) == "math"
+        and version.status == "published"
+        and version.published_at is not None
+        and valid_digest(version.content_hash)
+        and isinstance(version.course_scopes, list)
+        and bool(version.course_scopes)
+        and all(isinstance(scope, str) and scope in _COURSE_SCOPES for scope in version.course_scopes)
+    )
+
+
+def is_eligible_knowledge_entry(entry: MetadataTaxonomyEntry) -> bool:
+    """只允许有明确课程归属的正式知识点，方法和易错点不是选题范围。"""
+    return (
+        isinstance(entry.stable_id, str)
+        and bool(entry.stable_id.strip())
+        and entry.category == "knowledge"
+        and entry.course_scope in _ENTRY_SCOPES
+    )
+
+
 async def _selected_scope(
     db: AsyncSession, conditions: ComposerConditions,
 ) -> tuple[MetadataTaxonomyVersion, dict[str, MetadataTaxonomyEntry], set[str], dict[str, Any]]:
     version = await db.get(MetadataTaxonomyVersion, conditions.taxonomy_version_id)
-    if (
-        version is None
-        or normalized_text(version.subject) != "math"
-        or version.status != "published"
-        or version.published_at is None
-        or not valid_digest(version.content_hash)
-        or not isinstance(version.course_scopes, list)
-        or not version.course_scopes
-        or any(not isinstance(scope, str) or scope not in _COURSE_SCOPES for scope in version.course_scopes)
-    ):
+    if version is None or not is_eligible_taxonomy(version):
         raise _invalid_scope()
     rows = (await db.scalars(
         select(MetadataTaxonomyEntry)
@@ -61,7 +76,7 @@ async def _selected_scope(
         not isinstance(stable_id, str)
         or not stable_id.strip()
         or stable_id not in entries
-        or entries[stable_id].category != "knowledge"
+        or not is_eligible_knowledge_entry(entries[stable_id])
         for stable_id in requested
     ):
         raise _invalid_scope()
@@ -77,7 +92,7 @@ async def _selected_scope(
             continue
         visited.add(stable_id)
         pending.extend(children.get(stable_id, ()))
-    expanded = {stable_id for stable_id in visited if entries[stable_id].category == "knowledge"}
+    expanded = {stable_id for stable_id in visited if is_eligible_knowledge_entry(entries[stable_id])}
     return version, entries, expanded, {
         "subject": "math", "stage": "high_school", "knowledge_mode": "selected",
         "taxonomy_version_id": version.id, "taxonomy_version_key": version.version_key,

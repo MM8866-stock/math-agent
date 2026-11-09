@@ -368,3 +368,9 @@ from tests.paper_composer_support import (  # noqa: E402,F401
     composer_storage_root,
     generate_in_test_db,
 )
+
+# Task 6 的 HTTP 夹具同样集中放在 tests/paper_composer_api_support.py，这里只登记。
+from tests.paper_composer_api_support import (  # noqa: E402,F401
+    composer_client,
+    real_jwt,
+)
