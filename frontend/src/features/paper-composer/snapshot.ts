@@ -2,7 +2,7 @@
 
 import { isOptionLabel, storedOptions } from '@/lib/question-options'
 
-import { QUESTION_KINDS, type QuestionKind } from './types'
+import { QUESTION_KINDS, type PaperView, type QuestionKind } from './types'
 import { isRecord, isUuid } from './validation'
 
 export interface SnapshotFigure {
@@ -143,6 +143,10 @@ export function parseQuestionSnapshot(value: unknown): QuestionSnapshot | null {
     figures,
     formulas: value.formulas,
   }
+}
+
+export function hasCompleteSnapshots(paper: PaperView): boolean {
+  return paper.items.every((item) => parseQuestionSnapshot(item.snapshot) !== null)
 }
 
 export function snapshotFigureUrl(

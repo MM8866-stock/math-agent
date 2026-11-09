@@ -104,10 +104,13 @@ export interface GenerationOperation {
   requestKey: string
 }
 
-export interface SaveOperation {
-  seq: number
+export interface PendingSave {
   paperId: string
   body: SaveInput
+}
+
+export interface SaveOperation extends PendingSave {
+  seq: number
 }
 
 export interface ComposerState {
@@ -122,6 +125,7 @@ export interface ComposerState {
   counts: GenerationResult['counts'] | null
   saveSeq: number
   save: SaveOperation | null
+  pendingSave: PendingSave | null
   invalidPreviewId: string | null
   error: string | null
 }
@@ -132,9 +136,10 @@ export type ComposerEvent =
   | { type: 'generationSucceeded'; seq: number; conditionKey: string; result: GenerationResult }
   | { type: 'generationFailed'; seq: number; error: string }
   | { type: 'saveStarted'; seq: number; paperId: string; body: SaveInput }
+  | { type: 'saveRetryStarted'; seq: number; paperId: string; body: SaveInput }
   | { type: 'saveSucceeded'; seq: number; paperId: string; saved: PaperView }
   | { type: 'saveFailed'; seq: number; paperId: string; error: string }
-  | { type: 'previewRestored'; conditionKey: string; paper: PaperView }
+  | { type: 'previewRestored'; conditionKey: string; paper: PaperView; pendingSave?: PendingSave | null }
   | { type: 'previewInvalidated'; paperId: string; error: string }
 
 export interface ComposerRecovery {
@@ -142,7 +147,7 @@ export interface ComposerRecovery {
   draft: ComposerConditions
   generation: GenerateInput | null
   previewId: string | null
-  pendingSave: { paperId: string; body: SaveInput } | null
+  pendingSave: PendingSave | null
 }
 
 export interface RecoveryClient {
@@ -154,4 +159,5 @@ export type RecoveryResult =
   | { status: 'restored'; paper: PaperView; record: ComposerRecovery }
   | { status: 'pending'; record: ComposerRecovery }
   | { status: 'invalid'; reason: 'forbidden' | 'expired' | 'missing' }
+  | { status: 'unknown'; record: ComposerRecovery }
   | { status: 'network'; record: ComposerRecovery }

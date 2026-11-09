@@ -1,6 +1,7 @@
 // 模块职责：按已验证 owner 隔离的最小刷新记录及原键恢复，不缓存题文或凭证。
 
 import { composerErrorCode, composerErrorStatus } from './errors'
+import { hasCompleteSnapshots } from './snapshot'
 import type { ComposerRecovery, RecoveryClient, RecoveryResult } from './types'
 import {
   copyConditions,
@@ -134,13 +135,16 @@ export async function recoverPreview(
       paper = await client.getPreview(record.previewId, signal)
     }
     if (!stillCurrent()) return null
-    if (!isPaperView(paper) || paper.id !== record.previewId || paper.state !== expectedState) {
-      return invalid('missing')
+    if (!isPaperView(paper) || paper.id !== record.previewId || paper.state !== expectedState
+      || !hasCompleteSnapshots(paper)) {
+      // HTTP 成功不证明响应可用，更不证明原保存失败；保留原五字段记录，只允许显式读回。
+      return { status: 'unknown', record }
+    }
+    if (record.pendingSave !== null && (paper.preview_hash !== record.pendingSave.body.preview_hash
+      || (paper.state === 'saved' && paper.title !== record.pendingSave.body.title))) {
+      return { status: 'unknown', record }
     }
     if (paper.state === 'preview' && !isFreshPreview(paper)) return invalid('expired')
-    if (record.pendingSave !== null && paper.preview_hash !== record.pendingSave.body.preview_hash) {
-      return invalid('missing')
-    }
     const restored: ComposerRecovery = paper.state === 'saved'
       ? { ...record, pendingSave: null }
       : record

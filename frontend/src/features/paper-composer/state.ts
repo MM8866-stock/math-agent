@@ -1,6 +1,6 @@
 // 模块职责：组卷草稿、预览和保存的竞态隔离，不执行网络或存储操作。
 
-import type { ComposerConditions, ComposerEvent, ComposerState, GenerationOperation } from './types'
+import type { ComposerConditions, ComposerEvent, ComposerState, GenerationOperation, PaperView, PendingSave } from './types'
 import {
   copyConditions,
   copySaveInput,
@@ -50,6 +50,7 @@ export function initialComposerState(): ComposerState {
     counts: null,
     saveSeq: 0,
     save: null,
+    pendingSave: null,
     invalidPreviewId: null,
     error: null,
   }
@@ -69,7 +70,7 @@ function nextSequence(seq: number, previous: number): boolean {
   return Number.isSafeInteger(seq) && seq > previous
 }
 
-export function canSave(state: ComposerState): boolean {
+function saveContextValid(state: ComposerState): boolean {
   const paper = state.preview
   return state.generation === null
     && state.save === null
@@ -77,13 +78,24 @@ export function canSave(state: ComposerState): boolean {
     && state.draftConditionKey === conditionKey(state.draft)
     && isPaperView(paper)
     && paper.state === 'preview'
-    && isFreshPreview(paper)
     && state.resultStatus === paper.result_status
     && state.counts !== null
     && sameCountRows(state.counts, paper.counts)
     && state.invalidPreviewId !== paper.id
     && state.previewConditionKey === conditionKey(paper.conditions)
     && state.previewConditionKey === state.draftConditionKey
+}
+
+function matchesPendingSave(value: PendingSave | null, paper: PaperView): value is PendingSave {
+  return value !== null
+    && isUuid(value.paperId)
+    && value.paperId === paper.id
+    && isSaveInput(value.body)
+    && value.body.preview_hash === paper.preview_hash
+}
+
+export function canSave(state: ComposerState): boolean {
+  return saveContextValid(state) && state.preview !== null && isFreshPreview(state.preview)
 }
 
 export function composerReducer(state: ComposerState, event: ComposerEvent): ComposerState {
@@ -94,6 +106,7 @@ export function composerReducer(state: ComposerState, event: ComposerEvent): Com
     }
     case 'generationStarted': {
       if (state.save !== null
+        || state.pendingSave !== null
         || !nextSequence(event.seq, state.requestSeq)
         || !isComposerConditions(state.draft)
         || event.conditionKey !== state.draftConditionKey
@@ -129,6 +142,7 @@ export function composerReducer(state: ComposerState, event: ComposerEvent): Com
         previewConditionKey: paper === null ? null : operation.conditionKey,
         resultStatus: event.result.result_status,
         counts: event.result.counts,
+        pendingSave: null,
         invalidPreviewId: null,
         error: null,
       }
@@ -140,15 +154,37 @@ export function composerReducer(state: ComposerState, event: ComposerEvent): Com
     case 'saveStarted': {
       const paper = state.preview
       if (!canSave(state)
+        || state.pendingSave !== null
         || paper === null
         || !nextSequence(event.seq, state.saveSeq)
         || event.paperId !== paper.id
         || !isSaveInput(event.body)
         || event.body.preview_hash !== paper.preview_hash) return state
+      const pendingSave: PendingSave = { paperId: event.paperId, body: copySaveInput(event.body) }
       return {
         ...state,
         saveSeq: event.seq,
-        save: { seq: event.seq, paperId: event.paperId, body: copySaveInput(event.body) },
+        save: { ...pendingSave, seq: event.seq },
+        pendingSave,
+        error: null,
+      }
+    }
+    case 'saveRetryStarted': {
+      const paper = state.preview
+      const pendingSave = state.pendingSave
+      if (!saveContextValid(state)
+        || paper === null
+        || !matchesPendingSave(pendingSave, paper)
+        || !nextSequence(event.seq, state.saveSeq)
+        || event.paperId !== pendingSave.paperId
+        || !isSaveInput(event.body)
+        || event.body.preview_hash !== pendingSave.body.preview_hash
+        || copySaveInput(event.body).title !== pendingSave.body.title) return state
+      // 仅重放已发出的原 ID、标题和签名；期限不否定后端可能已经提交的保存。
+      return {
+        ...state,
+        saveSeq: event.seq,
+        save: { seq: event.seq, paperId: pendingSave.paperId, body: copySaveInput(pendingSave.body) },
         error: null,
       }
     }
@@ -170,6 +206,7 @@ export function composerReducer(state: ComposerState, event: ComposerEvent): Com
       return {
         ...state,
         save: null,
+        pendingSave: null,
         preview: event.saved,
         resultStatus: event.saved.result_status,
         counts: event.saved.counts,
@@ -189,6 +226,10 @@ export function composerReducer(state: ComposerState, event: ComposerEvent): Com
         || !isPaperView(event.paper)
         || event.conditionKey !== conditionKey(event.paper.conditions)) return state
       const draft = copyConditions(event.paper.conditions)
+      const witness = event.pendingSave ?? null
+      const pendingSave = event.paper.state === 'preview' && matchesPendingSave(witness, event.paper)
+        ? { paperId: witness.paperId, body: copySaveInput(witness.body) }
+        : null
       return {
         ...state,
         draft,
@@ -197,13 +238,14 @@ export function composerReducer(state: ComposerState, event: ComposerEvent): Com
         previewConditionKey: event.conditionKey,
         resultStatus: event.paper.result_status,
         counts: event.paper.counts,
+        pendingSave,
         invalidPreviewId: null,
         error: null,
       }
     }
     case 'previewInvalidated': {
       if (state.preview?.id !== event.paperId) return state
-      return { ...state, invalidPreviewId: event.paperId, error: event.error }
+      return { ...state, pendingSave: null, invalidPreviewId: event.paperId, error: event.error }
     }
   }
 }

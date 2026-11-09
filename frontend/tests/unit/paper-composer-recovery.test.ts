@@ -355,6 +355,20 @@ describe('recoverPreview', () => {
     expect(loadRecovery(storage, ownerA)).toBeNull()
   })
 
+  it('keeps the record when a same-id saved paper has a different hash or title', async () => {
+    const mismatches = [
+      { ...savedA, preview_hash: 'b'.repeat(64) },
+      { ...savedA, title: '另一个标题' },
+    ]
+    for (const paper of mismatches) {
+      const storage = new MemoryStorage()
+      storeRecovery(storage, ownerA, recordA())
+      const result = await recoverPreview(storage, ownerA, makeClient(async () => paper))
+      // 同一张卷但摘要或标题对不上：不能当作已确认保存，也不得丢弃原待保存输入。
+      expect(result?.status).toBe('unknown')
+      expect(loadRecovery(storage, ownerA)).toEqual(recordA())
+    }
+  })
   it('keeps the original pending save key on 503 and retries with the same input', async () => {
     const storage = new MemoryStorage()
     storeRecovery(storage, ownerA, recordA())
@@ -372,7 +386,7 @@ describe('recoverPreview', () => {
     expect(kept?.pendingSave?.body.title).toBe(savedA.title)
   })
 
-  it('treats a wrong paper id or an expired preview as invalid and clears', async () => {
+  it('treats a wrong paper id as unknown and keeps the record, but clears an expired preview', async () => {
     const wrong = new MemoryStorage()
     storeRecovery(wrong, ownerA, recordA())
     const wrongResult = await recoverPreview(
@@ -380,8 +394,9 @@ describe('recoverPreview', () => {
       ownerA,
       makeClient(async () => previewB),
     )
-    expect(wrongResult?.status).toBe('invalid')
-    expect(loadRecovery(wrong, ownerA)).toBeNull()
+    // HTTP 成功但卷不是记录里的那张：无法确认，保留原五字段记录供显式重试。
+    expect(wrongResult?.status).toBe('unknown')
+    expect(loadRecovery(wrong, ownerA)).toEqual(recordA())
 
     const expired = new MemoryStorage()
     storeRecovery(expired, ownerA, recordA())

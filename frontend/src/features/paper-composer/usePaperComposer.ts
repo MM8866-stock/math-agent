@@ -8,9 +8,9 @@ import { generatePreview, getComposerIdentity, getComposerOptions, getPaper, get
 
 import { canRetryComposerRequest, composerErrorMessage, ComposerProtocolError, isComposerAccessError, isComposerMissingPreview } from './errors'
 import { clearRecovery, recoverPreview, storeRecovery } from './recovery'
-import { parseQuestionSnapshot } from './snapshot'
+import { hasCompleteSnapshots } from './snapshot'
 import { canSave, composerReducer, conditionKey, initialComposerState } from './state'
-import type { ComposerConditions, ComposerEvent, ComposerOptions, ComposerRecovery, GenerateInput, PaperView, SaveInput } from './types'
+import type { ComposerConditions, ComposerEvent, ComposerOptions, ComposerRecovery, GenerateInput, SaveInput } from './types'
 import { copyConditions, copySaveInput, isComposerConditions, isComposerOptions, isFreshPreview, isGenerationResult, isPaperView, isSaveInput, sameCountRows } from './validation'
 
 function browserStorage(): Storage | null {
@@ -19,10 +19,6 @@ function browserStorage(): Storage | null {
   } catch {
     return null
   }
-}
-
-function hasCompleteSnapshots(paper: PaperView): boolean {
-  return paper.items.every((item) => parseQuestionSnapshot(item.snapshot) !== null)
 }
 
 function selectedScopeExists(conditions: ComposerConditions, options: ComposerOptions): boolean {
@@ -123,12 +119,13 @@ export function usePaperComposer() {
         optionsRef.current = response
         setOptions(response)
         setOwnerId(identity.user_id)
-        if (result !== null && (result.status === 'restored' || result.status === 'pending' || result.status === 'network')) {
+        if (result !== null && (result.status === 'restored' || result.status === 'pending'
+          || result.status === 'network' || result.status === 'unknown')) {
           recordRef.current = result.record
           apply({ type: 'draftChanged', conditions: result.record.draft })
           if (result.status === 'restored') {
             if (!hasCompleteSnapshots(result.paper)) throw new ComposerProtocolError('快照格式异常，未恢复不完整试卷。')
-            apply({ type: 'previewRestored', conditionKey: conditionKey(result.paper.conditions), paper: result.paper })
+            apply({ type: 'previewRestored', conditionKey: conditionKey(result.paper.conditions), paper: result.paper, pendingSave: result.record.pendingSave })
             apply({ type: 'draftChanged', conditions: result.record.draft })
             setTitle(result.record.pendingSave?.body.title ?? result.paper.title ?? '')
             setRetrySaveInput(result.record.pendingSave)
@@ -136,7 +133,11 @@ export function usePaperComposer() {
             setRetryGenerationInput(result.record.generation)
             setNotice(result.record.generation === null ? null : '上次生成尚未确认，请显式重试原请求；不会自动抽题。')
           } else {
-            setNotice('恢复失败，原请求已保留，请重试恢复；不会自动重新组卷。')
+            // 尚未确认旧保存结果时只允许读回恢复，不暴露被 pendingSave 拦住的表单。
+            setNotice(result.status === 'unknown'
+              ? '恢复响应格式异常，原请求已保留，请重试恢复；不会自动重新组卷。'
+              : '恢复失败，原请求已保留，请重试恢复；不会自动重新组卷。')
+            return
           }
         } else if (result?.status === 'invalid') {
           setNotice(result.reason === 'expired' ? '预览已过期，恢复记录已清理，请明确重新组卷。' : '原预览不存在或无权访问，恢复记录已清理。')
@@ -176,7 +177,9 @@ export function usePaperComposer() {
     if (paper === null || paper.state !== 'preview' || paper.expires_at === null) return
     const remaining = Math.max(0, Date.parse(paper.expires_at) - Date.now())
     const timer = window.setTimeout(() => {
-      if (stateRef.current.preview?.id === paper.id && stateRef.current.preview.state === 'preview') {
+      if (stateRef.current.preview?.id === paper.id && stateRef.current.preview.state === 'preview'
+        && stateRef.current.pendingSave === null) {
+        // 本地期限只拦新保存，不能否定已经发出且可能已提交的原保存；服务器失效仍会清见证。
         apply({ type: 'previewInvalidated', paperId: paper.id, error: '组卷预览已过期，请明确重新组卷。' })
       }
     }, Math.min(remaining, 2_147_483_647))
@@ -260,14 +263,14 @@ export function usePaperComposer() {
       if (original.paperId !== paper.id) return
       apply({ type: 'draftChanged', conditions: paper.conditions })
     }
-    if (!canSave(stateRef.current)) return
+    if (original === undefined && !canSave(stateRef.current)) return
     const body: SaveInput = copySaveInput(original?.body ?? { title, preview_hash: paper.preview_hash })
     if (!isSaveInput(body)) {
       setNotice('试卷标题需为 1–120 个字符，不能只包含空白。')
       return
     }
     const seq = stateRef.current.saveSeq + 1
-    const next = apply({ type: 'saveStarted', seq, paperId: paper.id, body })
+    const next = apply({ type: original === undefined ? 'saveStarted' : 'saveRetryStarted', seq, paperId: paper.id, body })
     if (next.save?.seq !== seq) return
     const pendingSave = { paperId: paper.id, body }
     const controller = new AbortController()
@@ -313,8 +316,8 @@ export function usePaperComposer() {
   return {
     state, ownerId, options, ready, bootstrapError, notice, title,
     retryGenerationInput, retrySaveInput,
-    draftLocked: state.save !== null || retrySaveInput !== null,
-    canGenerate: ready && state.generation === null && state.save === null && retrySaveInput === null,
+    draftLocked: state.save !== null || state.pendingSave !== null,
+    canGenerate: ready && state.generation === null && state.save === null && state.pendingSave === null,
     canSave: ready && canSave(state) && state.preview !== null && hasCompleteSnapshots(state.preview),
     changeDraft, editTitle, accessLost,
     generate: () => { void runGeneration() },
