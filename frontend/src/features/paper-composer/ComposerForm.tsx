@@ -1,0 +1,91 @@
+// 模块职责：编辑条件式组卷草稿，保留空输入与非法数值供严格校验，不自动放宽范围。
+
+'use client'
+
+import type { ReactElement } from 'react'
+
+import { QUESTION_KIND_LABELS } from './SnapshotQuestion'
+import { QUESTION_KINDS, type ComposerConditions, type ComposerOptions } from './types'
+
+interface ComposerFormProps {
+  draft: ComposerConditions
+  options: ComposerOptions
+  disabled: boolean
+  canGenerate: boolean
+  generating: boolean
+  onChange(conditions: ComposerConditions): void
+  onGenerate(): void
+}
+
+export function ComposerForm({ draft, options, disabled, canGenerate, generating, onChange, onGenerate }: ComposerFormProps): ReactElement {
+  const selected = options.taxonomies.find((tree) => tree.taxonomy.version_id === draft.taxonomy_version_id)
+  const inputClass = 'w-full min-w-0 rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 disabled:bg-slate-100'
+
+  return (
+    <form className="min-w-0 space-y-6 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6" noValidate onSubmit={(event) => { event.preventDefault(); onGenerate() }}>
+      <div>
+        <h2 className="text-lg font-semibold text-slate-900">组卷条件</h2>
+        <p className="mt-1 text-sm text-slate-500">从现有高中数学题库自动选题，不放宽条件补题。</p>
+      </div>
+      <fieldset disabled={disabled} className="min-w-0 space-y-3">
+        <legend className="mb-2 text-sm font-semibold text-slate-700">知识点范围</legend>
+        <div className="flex flex-wrap gap-4 text-sm text-slate-700">
+          <label className="inline-flex items-center gap-2">
+            <input type="radio" name="knowledge-mode" checked={draft.knowledge_mode === 'all'} onChange={() => onChange({ ...draft, knowledge_mode: 'all', taxonomy_version_id: null, knowledge_ids: [] })} className="accent-indigo-600" />
+            全部知识点
+          </label>
+          <label className="inline-flex items-center gap-2">
+            <input type="radio" name="knowledge-mode" checked={draft.knowledge_mode === 'selected'} onChange={() => onChange({ ...draft, knowledge_mode: 'selected', taxonomy_version_id: null, knowledge_ids: [] })} className="accent-indigo-600" />
+            指定知识点
+          </label>
+        </div>
+        {draft.knowledge_mode === 'selected' ? (
+          <div className="min-w-0 space-y-3 rounded-lg bg-slate-50 p-3">
+            <label className="block text-sm font-medium text-slate-700">
+              知识目录
+              <select value={draft.taxonomy_version_id ?? ''} onChange={(event) => onChange({ ...draft, taxonomy_version_id: event.target.value || null, knowledge_ids: [] })} className={`${inputClass} mt-2`}>
+                <option value="">请选择已发布知识目录</option>
+                {options.taxonomies.map((tree) => <option key={tree.taxonomy.version_id} value={tree.taxonomy.version_id}>{tree.taxonomy.title}</option>)}
+              </select>
+            </label>
+            {options.taxonomies.length === 0 ? <p className="text-sm text-amber-800">暂无可选知识目录，仍可使用全部知识点组卷。</p> : null}
+            {selected ? (
+              <div className="max-h-64 space-y-2 overflow-y-auto rounded-lg border border-slate-200 bg-white p-3">
+                {selected.entries.length === 0 ? <p className="text-sm text-slate-500">此目录暂无可选知识点。</p> : selected.entries.map((entry) => (
+                  <label key={entry.stable_id} className="flex items-start gap-2 text-sm text-slate-700">
+                    <input type="checkbox" className="mt-0.5 shrink-0 accent-indigo-600" checked={draft.knowledge_ids.includes(entry.stable_id)} onChange={(event) => onChange({ ...draft, knowledge_ids: event.target.checked ? [...draft.knowledge_ids, entry.stable_id] : draft.knowledge_ids.filter((id) => id !== entry.stable_id) })} />
+                    <span className="min-w-0 break-words">{entry.name}</span>
+                  </label>
+                ))}
+              </div>
+            ) : null}
+            <p className="text-xs text-slate-500">涉及任一所选知识点；包含该知识点的目录后代。</p>
+          </div>
+        ) : null}
+      </fieldset>
+      <section className="space-y-2">
+        <h3 className="text-sm font-semibold text-slate-700">难度</h3>
+        <p className="rounded-lg bg-slate-50 px-3 py-2.5 text-sm text-slate-700">不限（个人标尺未校准）</p>
+        <p className="text-xs leading-relaxed text-slate-500">尚未建立人工参考标尺，本阶段不将模型自评分数作为正式难度分档。</p>
+      </section>
+      <fieldset disabled={disabled} className="min-w-0">
+        <legend className="mb-3 text-sm font-semibold text-slate-700">题型与题量</legend>
+        <div className="grid min-w-0 grid-cols-2 gap-3">
+          {QUESTION_KINDS.map((kind) => (
+            <label key={kind} className="min-w-0 text-sm font-medium text-slate-700">
+              {QUESTION_KIND_LABELS[kind]}题量
+              <input type="number" inputMode="numeric" min={0} max={200} step={1} value={Number.isFinite(draft.counts[kind]) ? draft.counts[kind] : ''} className={`${inputClass} mt-2 tabular-nums`} onChange={(event) => {
+                const raw = event.target.value
+                onChange({ ...draft, counts: { ...draft.counts, [kind]: raw === '' ? Number.NaN : Number(raw) } })
+              }} />
+            </label>
+          ))}
+        </div>
+        <p className="mt-3 text-xs text-slate-500">每型 0–200 的整数，总题量 1–200。题量不足按实际数量成卷并列明缺口。</p>
+      </fieldset>
+      <button type="submit" disabled={!canGenerate} className="w-full rounded-lg bg-indigo-600 px-4 py-3 text-sm font-semibold text-white shadow-sm hover:bg-indigo-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 disabled:cursor-not-allowed disabled:bg-slate-300">
+        {generating ? '正在生成…' : '自动生成'}
+      </button>
+    </form>
+  )
+}

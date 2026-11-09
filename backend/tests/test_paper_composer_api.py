@@ -1,0 +1,661 @@
+"""Task 6 组卷 HTTP 契约的真实接口测试。
+
+这些用例只通过 ``httpx`` 打真实 app 路由，不直接调用 service：鉴权、状态码、响应头、
+错误码和快照内容都以线上行为为准。路由缺失时请求应得到真实 404，而不是导入错误。
+数据库是真实的 questionbank_test，夹具见 ``tests/paper_composer_api_support.py``。
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import timedelta
+
+import pytest
+from httpx import AsyncClient
+
+from app.auth.identity import UserRole
+from app.config import settings
+from tests.conftest import USER_ID
+from tests.paper_composer_api_support import (
+    ADMIN_USER_ID,
+    OTHER_USER_ID,
+    TITLE,
+    acting_as,
+    auth_headers,
+    delete_source_question,
+    error_code,
+    figure_ids,
+    generate,
+    save,
+    seed_catalog,
+    seed_two_source_question,
+    set_saved_at,
+    token_for,
+)
+from tests.paper_composer_support import (
+    build_body,
+    composer_state,
+    fetch_audits,
+    fetch_paper,
+    fetch_receipt,
+    mark_paper_expired,
+    now,
+    seed_question,
+)
+
+
+def assert_private_cache(response) -> None:
+    assert response.headers.get("cache-control") == "private, no-store"
+
+
+async def _saved_paper(client: AsyncClient) -> dict:
+    """生成并保存一卷，返回 saved 视图。"""
+
+    generated = (await generate(client, build_body(choice=1))).json()
+    paper = generated["preview"]
+    response = await save(client, paper["id"], paper["preview_hash"])
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+# --- 生成 -----------------------------------------------------------------
+
+
+async def test_generate_complete_returns_private_preview(composer_client: AsyncClient) -> None:
+    await seed_question()
+    response = await generate(composer_client, build_body(choice=1))
+
+    assert response.status_code == 200
+    assert_private_cache(response)
+    payload = response.json()
+    assert payload["result_status"] == "complete"
+    assert payload["preview"]["state"] == "preview"
+    assert len(payload["preview"]["items"]) == 1
+    assert payload["counts"]["choice"]["actual"] == 1
+    assert payload["counts"]["choice"]["shortfall"] == 0
+
+
+async def test_partial_generation_is_not_relaxed_and_can_be_saved(
+    composer_client: AsyncClient,
+) -> None:
+    await seed_question()
+    response = await generate(composer_client, build_body(choice=3))
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["result_status"] == "partial"
+    assert payload["counts"]["choice"]["requested"] == 3
+    assert payload["counts"]["choice"]["actual"] == 1
+    assert payload["counts"]["choice"]["shortfall"] == 2
+    assert len(payload["preview"]["items"]) == 1
+
+    saved = await save(
+        composer_client, payload["preview"]["id"], payload["preview"]["preview_hash"]
+    )
+    assert saved.status_code == 200
+    assert saved.json()["state"] == "saved"
+
+
+async def test_empty_generation_has_no_paper_and_replays_same_receipt(
+    composer_client: AsyncClient,
+) -> None:
+    body = build_body(choice=1)
+    first = await generate(composer_client, body)
+
+    assert first.status_code == 200
+    payload = first.json()
+    assert payload["result_status"] == "empty"
+    assert payload["preview"] is None
+    assert (await composer_state()).papers == 0
+
+    second = await generate(composer_client, body)
+    assert second.status_code == 200
+    assert second.json() == payload
+    state = await composer_state()
+    assert state.papers == 0
+    assert state.receipts == 1
+    receipt = await fetch_receipt(USER_ID, uuid.UUID(body["request_key"]))
+    assert receipt is not None and receipt["paper_id"] is None
+
+
+async def test_same_request_key_with_different_payload_conflicts(
+    composer_client: AsyncClient,
+) -> None:
+    await seed_question()
+    await seed_question()
+    body = build_body(choice=1)
+    assert (await generate(composer_client, body)).status_code == 200
+
+    conflicting = build_body(choice=2)
+    conflicting["request_key"] = body["request_key"]
+    response = await generate(composer_client, conflicting)
+
+    assert response.status_code == 409
+    assert error_code(response) == "IDEMPOTENCY_CONFLICT"
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        pytest.param(lambda body: body["conditions"]["counts"].update(choice=True), id="bool"),
+        pytest.param(lambda body: body["conditions"]["counts"].update(choice=1.5), id="float"),
+        pytest.param(
+            lambda body: body["conditions"]["counts"].update(
+                choice=0, fill_blank=0, subjective=0, proof=0
+            ),
+            id="total-zero",
+        ),
+        pytest.param(
+            lambda body: body["conditions"]["counts"].update(choice=200, fill_blank=1),
+            id="total-too-large",
+        ),
+        pytest.param(
+            lambda body: body["conditions"]["counts"].update(choice=-1), id="negative"
+        ),
+        pytest.param(
+            lambda body: body["conditions"].update(difficulty="easy"), id="difficulty"
+        ),
+        pytest.param(
+            lambda body: body["conditions"].update(owner_id=str(USER_ID)), id="extra-condition"
+        ),
+        pytest.param(lambda body: body.update(actor=str(USER_ID)), id="extra-top-level"),
+    ],
+)
+async def test_strict_generate_input_is_rejected(
+    composer_client: AsyncClient, mutate
+) -> None:
+    body = build_body(choice=1)
+    mutate(body)
+
+    response = await generate(composer_client, body)
+
+    assert response.status_code == 422
+    assert "detail" in response.json()
+
+
+# --- 身份 -----------------------------------------------------------------
+
+
+async def test_identity_projects_only_verified_identity(
+    composer_client: AsyncClient,
+) -> None:
+    response = await composer_client.get("/api/v1/paper-composer/identity")
+
+    assert response.status_code == 200
+    assert_private_cache(response)
+    payload = response.json()
+    assert set(payload) == {"user_id", "role"}
+    assert payload["user_id"] == str(USER_ID)
+    assert payload["role"] == "user"
+
+    with acting_as(ADMIN_USER_ID, UserRole.admin):
+        admin = await composer_client.get("/api/v1/paper-composer/identity")
+    assert admin.status_code == 200
+    assert admin.json() == {"user_id": str(ADMIN_USER_ID), "role": "admin"}
+
+
+async def test_anonymous_and_bad_signature_are_401(
+    composer_client: AsyncClient, real_jwt: None
+) -> None:
+    anonymous = await composer_client.get("/api/v1/paper-composer/identity")
+    assert anonymous.status_code == 401
+    assert error_code(anonymous) == "INVALID_TOKEN"
+
+    generated = await generate(composer_client, build_body(choice=1))
+    assert generated.status_code == 401
+
+    bad_token = token_for(USER_ID, secret="wrong-secret-0123456789abcdef0123456789")
+    bad = await composer_client.get(
+        "/api/v1/paper-composer/identity", headers=auth_headers(bad_token)
+    )
+    assert bad.status_code == 401
+    assert error_code(bad) == "INVALID_TOKEN"
+
+    good_token = token_for(USER_ID)
+    good = await composer_client.get(
+        "/api/v1/paper-composer/identity", headers=auth_headers(good_token)
+    )
+    assert good.status_code == 200
+    assert good.json()["user_id"] == str(USER_ID)
+
+
+async def test_admin_has_no_bypass_on_private_papers(
+    composer_client: AsyncClient,
+) -> None:
+    await seed_two_source_question(root=settings.STORAGE_ROOT)
+    generated = (await generate(composer_client, build_body(choice=1))).json()
+    paper = generated["preview"]
+    item_id = paper["items"][0]["id"]
+    figure_id = next(iter(figure_ids(paper)["stem"]))
+
+    with acting_as(ADMIN_USER_ID, UserRole.admin):
+        detail = await composer_client.get(
+            f"/api/v1/paper-composer/previews/{paper['id']}"
+        )
+        saved = await save(composer_client, paper["id"], paper["preview_hash"])
+        figure = await composer_client.get(
+            f"/api/v1/paper-composer/previews/{paper['id']}"
+            f"/items/{item_id}/figures/{figure_id}"
+        )
+
+    for response in (detail, saved, figure):
+        assert response.status_code == 404
+        assert error_code(response) == "RESOURCE_NOT_FOUND"
+
+
+# --- 保存 -----------------------------------------------------------------
+
+
+async def test_save_replay_returns_same_paper_and_single_audit(
+    composer_client: AsyncClient,
+) -> None:
+    await seed_question()
+    generated = (await generate(composer_client, build_body(choice=1))).json()
+    paper = generated["preview"]
+
+    first = await save(composer_client, paper["id"], paper["preview_hash"])
+    second = await save(composer_client, paper["id"], paper["preview_hash"])
+
+    assert first.status_code == second.status_code == 200
+    assert first.json() == second.json()
+    assert first.json()["state"] == "saved"
+    assert first.json()["title"] == TITLE
+
+    audits = [row for row in await fetch_audits(paper["id"]) if row["action"] == "saved"]
+    assert len(audits) == 1
+    assert set(audits[0]["summary"]) == {"preview_hash", "counts"}
+
+
+async def test_save_with_different_title_conflicts_without_rename(
+    composer_client: AsyncClient,
+) -> None:
+    await seed_question()
+    generated = (await generate(composer_client, build_body(choice=1))).json()
+    paper = generated["preview"]
+    assert (
+        await save(composer_client, paper["id"], paper["preview_hash"])
+    ).status_code == 200
+
+    response = await save(
+        composer_client, paper["id"], paper["preview_hash"], title="另一个标题"
+    )
+
+    assert response.status_code == 409
+    assert error_code(response) == "IDEMPOTENCY_CONFLICT"
+    row = await fetch_paper(paper["id"])
+    assert row is not None and row["title"] == TITLE
+
+
+async def test_preview_detail_returns_frozen_snapshot(
+    composer_client: AsyncClient,
+) -> None:
+    await seed_question()
+    generated = (await generate(composer_client, build_body(choice=1))).json()
+    paper = generated["preview"]
+
+    response = await composer_client.get(f"/api/v1/paper-composer/previews/{paper['id']}")
+
+    assert response.status_code == 200
+    assert_private_cache(response)
+    payload = response.json()
+    assert payload["state"] == "preview"
+    assert payload["items"][0]["snapshot"] == paper["items"][0]["snapshot"]
+
+
+# --- 列表与状态隔离 -------------------------------------------------------
+
+
+async def test_list_defaults_to_twenty_and_only_own_saved(
+    composer_client: AsyncClient,
+) -> None:
+    await seed_question()
+    saved_ids = []
+    for _ in range(3):
+        saved_ids.append((await _saved_paper(composer_client))["id"])
+    preview = (await generate(composer_client, build_body(choice=1))).json()["preview"]
+
+    base = now()
+    for offset, paper_id in enumerate(saved_ids):
+        await set_saved_at(paper_id, base - timedelta(minutes=offset))
+
+    response = await composer_client.get("/api/v1/composed-papers")
+
+    assert response.status_code == 200
+    assert_private_cache(response)
+    payload = response.json()
+    assert payload["total"] == 3
+    assert payload["page"] == 1
+    assert payload["page_size"] == 20
+    assert [item["id"] for item in payload["items"]] == saved_ids
+    assert all(item["state"] == "saved" for item in payload["items"])
+    assert preview["id"] not in {item["id"] for item in payload["items"]}
+
+    with acting_as(OTHER_USER_ID, UserRole.user):
+        other = await composer_client.get("/api/v1/composed-papers")
+    assert other.status_code == 200
+    assert other.json()["total"] == 0
+    assert other.json()["items"] == []
+
+
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        ("page=0", 422),
+        ("page_size=0", 422),
+        ("page_size=101", 422),
+        ("page_size=100", 200),
+    ],
+)
+async def test_list_rejects_out_of_range_pagination(
+    composer_client: AsyncClient, query: str, expected: int
+) -> None:
+    response = await composer_client.get(f"/api/v1/composed-papers?{query}")
+    assert response.status_code == expected
+
+
+async def test_detail_and_figures_respect_declared_state(
+    composer_client: AsyncClient,
+) -> None:
+    seeded = await seed_two_source_question(root=settings.STORAGE_ROOT)
+    generated = (await generate(composer_client, build_body(choice=1))).json()
+    paper = generated["preview"]
+    item_id = paper["items"][0]["id"]
+    stem_id = figure_ids(paper)["stem"][0]
+
+    # 预览卷不能被当作 saved 详情读取。
+    assert (
+        await composer_client.get(f"/api/v1/composed-papers/{paper['id']}")
+    ).status_code == 404
+    preview_figure = await composer_client.get(
+        f"/api/v1/paper-composer/previews/{paper['id']}"
+        f"/items/{item_id}/figures/{stem_id}"
+    )
+    assert preview_figure.status_code == 200
+    assert preview_figure.content == seeded.png_by_role["stem"]
+
+    assert (
+        await save(composer_client, paper["id"], paper["preview_hash"])
+    ).status_code == 200
+
+    # 保存后 preview 入口不再命中，saved 入口正常。
+    assert (
+        await composer_client.get(f"/api/v1/paper-composer/previews/{paper['id']}")
+    ).status_code == 404
+    saved_detail = await composer_client.get(f"/api/v1/composed-papers/{paper['id']}")
+    assert saved_detail.status_code == 200
+    assert saved_detail.json()["state"] == "saved"
+    assert (
+        await composer_client.get(
+            f"/api/v1/paper-composer/previews/{paper['id']}"
+            f"/items/{item_id}/figures/{stem_id}"
+        )
+    ).status_code == 404
+
+
+async def test_other_user_and_unknown_ids_are_404_everywhere(
+    composer_client: AsyncClient,
+) -> None:
+    await seed_two_source_question(root=settings.STORAGE_ROOT)
+    generated = (await generate(composer_client, build_body(choice=1))).json()
+    paper = generated["preview"]
+    item_id = paper["items"][0]["id"]
+    figure_id = figure_ids(paper)["stem"][0]
+
+    with acting_as(OTHER_USER_ID, UserRole.user):
+        detail = await composer_client.get(
+            f"/api/v1/paper-composer/previews/{paper['id']}"
+        )
+        save_attempt = await save(composer_client, paper["id"], paper["preview_hash"])
+        figure = await composer_client.get(
+            f"/api/v1/paper-composer/previews/{paper['id']}"
+            f"/items/{item_id}/figures/{figure_id}"
+        )
+
+    unknown = uuid.uuid4()
+    missing = await composer_client.get(
+        f"/api/v1/paper-composer/previews/{unknown}"
+    )
+
+    for response in (detail, save_attempt, figure, missing):
+        assert response.status_code == 404
+        assert error_code(response) == "RESOURCE_NOT_FOUND"
+
+
+async def test_item_and_figure_cannot_be_stitched_from_another_paper(
+    composer_client: AsyncClient,
+) -> None:
+    await seed_two_source_question(root=settings.STORAGE_ROOT)
+    first = (await generate(composer_client, build_body(choice=1))).json()["preview"]
+    second = (await generate(composer_client, build_body(choice=1))).json()["preview"]
+    first_item = first["items"][0]["id"]
+    second_item = second["items"][0]["id"]
+    first_figure = figure_ids(first)["stem"][0]
+    second_figure = figure_ids(second)["stem"][0]
+
+    foreign_item = await composer_client.get(
+        f"/api/v1/paper-composer/previews/{first['id']}"
+        f"/items/{second_item}/figures/{first_figure}"
+    )
+    foreign_figure = await composer_client.get(
+        f"/api/v1/paper-composer/previews/{first['id']}"
+        f"/items/{first_item}/figures/{second_figure}"
+    )
+
+    assert foreign_item.status_code == 404
+    assert foreign_figure.status_code == 404
+    assert error_code(foreign_item) == error_code(foreign_figure) == "RESOURCE_NOT_FOUND"
+
+
+# --- 图片与过期 -----------------------------------------------------------
+
+
+async def test_saved_figures_keep_real_bytes_and_survive_source_deletion(
+    composer_client: AsyncClient,
+) -> None:
+    seeded = await seed_two_source_question(root=settings.STORAGE_ROOT)
+    generated = (await generate(composer_client, build_body(choice=1))).json()
+    paper = generated["preview"]
+    item_id = paper["items"][0]["id"]
+    figures = figure_ids(paper)
+    assert set(figures) == {"stem", "solution"}
+
+    saved = (await save(composer_client, paper["id"], paper["preview_hash"])).json()
+
+    for role, ids in figures.items():
+        response = await composer_client.get(
+            f"/api/v1/composed-papers/{paper['id']}"
+            f"/items/{item_id}/figures/{ids[0]}"
+        )
+        assert response.status_code == 200
+        assert response.headers.get("content-type", "").startswith("image/png")
+        assert_private_cache(response)
+        assert response.headers.get("x-content-type-options") == "nosniff"
+        assert response.content == seeded.png_by_role[role]
+        assert response.content.startswith(b"\x89PNG\r\n\x1a\n")
+
+    await delete_source_question(seeded.question_id)
+
+    after = (await composer_client.get(
+        f"/api/v1/composed-papers/{paper['id']}"
+    )).json()
+    assert after["state"] == "saved"
+    assert after["items"][0]["snapshot"] == saved["items"][0]["snapshot"]
+    assert after["items"][0]["source_available"] is False
+    for role, ids in figures.items():
+        response = await composer_client.get(
+            f"/api/v1/composed-papers/{paper['id']}"
+            f"/items/{item_id}/figures/{ids[0]}"
+        )
+        assert response.status_code == 200
+        assert response.content == seeded.png_by_role[role]
+
+
+async def test_expired_preview_is_409_and_absent_from_list(
+    composer_client: AsyncClient,
+) -> None:
+    await seed_question()
+    generated = (await generate(composer_client, build_body(choice=1))).json()
+    paper = generated["preview"]
+    await mark_paper_expired(paper["id"])
+
+    detail = await composer_client.get(
+        f"/api/v1/paper-composer/previews/{paper['id']}"
+    )
+    save_attempt = await save(composer_client, paper["id"], paper["preview_hash"])
+    listing = await composer_client.get("/api/v1/composed-papers")
+
+    assert detail.status_code == 409
+    assert error_code(detail) == "SNAPSHOT_EXPIRED"
+    assert save_attempt.status_code == 409
+    assert error_code(save_attempt) == "SNAPSHOT_EXPIRED"
+    assert listing.json()["total"] == 0
+
+
+# --- Options --------------------------------------------------------------
+
+
+async def test_options_publishes_only_math_high_school_knowledge(
+    composer_client: AsyncClient,
+) -> None:
+    older = await seed_catalog(
+        published_at=now() - timedelta(days=2),
+        entries=[
+            {"stable_id": "kp-old", "course_scope": "hs_required", "sort_order": 0},
+        ],
+    )
+    valid = await seed_catalog(
+        published_at=now(),
+        course_scopes=("hs_required", "hs_required_plus_selective"),
+        entries=[
+            {"stable_id": "kp-required", "course_scope": "hs_required", "sort_order": 0},
+            {
+                "stable_id": "kp-plus",
+                "course_scope": "hs_required_plus_selective",
+                "sort_order": 1,
+            },
+            {
+                "stable_id": "kp-tool",
+                "course_scope": "tool_prerequisite",
+                "sort_order": 2,
+            },
+            {
+                "stable_id": "method-1",
+                "category": "method",
+                "course_scope": "hs_required",
+                "sort_order": 3,
+            },
+            {
+                "stable_id": "pitfall-1",
+                "category": "pitfall",
+                "course_scope": "hs_required",
+                "sort_order": 4,
+            },
+        ],
+    )
+    await seed_catalog(status="draft", entries=[{"stable_id": "kp-draft"}])
+    await seed_catalog(subject="physics", entries=[{"stable_id": "kp-physics"}])
+    await seed_catalog(course_scopes=("college",), entries=[{"stable_id": "kp-college"}])
+    await seed_catalog(
+        course_scopes=("hs_required", "college"), entries=[{"stable_id": "kp-mixed"}]
+    )
+    await seed_catalog(course_scopes=(), entries=[{"stable_id": "kp-empty-scope"}])
+    await seed_catalog(
+        content_hash="not-a-sha", entries=[{"stable_id": "kp-bad-hash"}]
+    )
+    await seed_catalog(
+        content_hash="z" * 64, entries=[{"stable_id": "kp-nonhex-hash"}]
+    )
+
+    response = await composer_client.get("/api/v1/paper-composer/options")
+
+    assert response.status_code == 200
+    assert_private_cache(response)
+    payload = response.json()
+    assert payload["subject"] == "math"
+    assert payload["stage"] == "high_school"
+    assert payload["question_types"] == [
+        "choice",
+        "fill_blank",
+        "subjective",
+        "proof",
+    ]
+    assert payload["limits"] == {
+        "per_type_min": 0,
+        "per_type_max": 200,
+        "total_min": 1,
+        "total_max": 200,
+    }
+    assert payload["difficulty_options"] == ["any"]
+    assert payload["scales"] == []
+
+    taxonomies = payload["taxonomies"]
+    assert [tree["taxonomy"]["version_id"] for tree in taxonomies] == [
+        str(valid),
+        str(older),
+    ]
+
+    primary = taxonomies[0]
+    assert set(primary["taxonomy"]) == {
+        "version_id",
+        "version_key",
+        "title",
+        "content_hash",
+        "course_scopes",
+        "entry_count",
+        "status",
+        "published_at",
+    }
+    assert primary["taxonomy"]["entry_count"] == 5
+    assert primary["taxonomy"]["status"] == "published"
+    assert primary["taxonomy"]["course_scopes"] == [
+        "hs_required",
+        "hs_required_plus_selective",
+    ]
+
+    entries = primary["entries"]
+    assert [entry["stable_id"] for entry in entries] == [
+        "kp-required",
+        "kp-plus",
+        "kp-tool",
+    ]
+    assert {entry["category"] for entry in entries} == {"knowledge"}
+    assert {entry["course_scope"] for entry in entries} == {
+        "hs_required",
+        "hs_required_plus_selective",
+        "tool_prerequisite",
+    }
+    assert set(entries[0]) == {
+        "stable_id",
+        "name",
+        "category",
+        "parent_stable_id",
+        "course_scope",
+        "aliases",
+        "description",
+    }
+
+
+async def test_options_without_catalogs_is_still_available(
+    composer_client: AsyncClient,
+) -> None:
+    response = await composer_client.get("/api/v1/paper-composer/options")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["taxonomies"] == []
+    assert payload["subject"] == "math"
+    assert payload["question_types"] == [
+        "choice",
+        "fill_blank",
+        "subjective",
+        "proof",
+    ]
+
+
+async def test_options_requires_identity(
+    composer_client: AsyncClient, real_jwt: None
+) -> None:
+    response = await composer_client.get("/api/v1/paper-composer/options")
+
+    assert response.status_code == 401
+    assert error_code(response) == "INVALID_TOKEN"

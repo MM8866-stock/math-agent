@@ -359,3 +359,18 @@ async def unauthenticated_client(
 
 
 USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
+
+
+# Task 4 的组卷服务夹具集中放在 tests/paper_composer_support.py，这里只做登记，
+# 避免与 support 里惰性取得的 TestSessionLocal/USER_ID 形成导入环。
+from tests.paper_composer_support import (  # noqa: E402,F401
+    composer_actor,
+    composer_storage_root,
+    generate_in_test_db,
+)
+
+# Task 6 的 HTTP 夹具同样集中放在 tests/paper_composer_api_support.py，这里只登记。
+from tests.paper_composer_api_support import (  # noqa: E402,F401
+    composer_client,
+    real_jwt,
+)

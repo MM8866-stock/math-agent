@@ -13,6 +13,7 @@ from starlette.types import ASGIApp
 
 from app.api import imports as imports_api
 from app.api import papers as papers_api
+from app.api import paper_composer as paper_composer_api
 from app.api import question_metadata as question_metadata_api
 from app.api import question_figures as question_figures_api
 from app.api import questions as questions_api
@@ -53,6 +54,7 @@ app.include_router(settings_api.router, prefix="/api/v1")
 app.include_router(imports_api.router, prefix="/api/v1")
 app.include_router(imports_api.result_router, prefix="/api/v1")
 app.include_router(papers_api.router, prefix="/api/v1")
+app.include_router(paper_composer_api.router, prefix="/api/v1")
 app.include_router(question_figures_api.router, prefix="/api/v1")
 app.include_router(questions_api.router, prefix="/api/v1")
 app.include_router(reviews_api.router, prefix="/api/v1")
