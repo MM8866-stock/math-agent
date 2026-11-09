@@ -131,6 +131,18 @@ async def _fixed_items(
     return rows
 
 
+async def _lock_source_papers(db: AsyncSession, question_ids: list[UUID]) -> None:
+    """Match source deletion: source Paper locks precede all source Question locks."""
+    paper_ids = set((await db.scalars(
+        select(PaperQuestion.paper_id).where(PaperQuestion.question_id.in_(question_ids)),
+    )).all())
+    if paper_ids:
+        await db.scalars(
+            select(Paper).where(Paper.id.in_(paper_ids)).order_by(Paper.id).with_for_update()
+            .execution_options(populate_existing=True),
+        )
+
+
 async def _lock_source_dependencies(
     db: AsyncSession, questions: list[Question], conditions: ComposerConditions,
 ) -> None:
@@ -190,14 +202,8 @@ async def _lock_source_dependencies(
             select(File).where(File.id.in_(file_ids)).order_by(File.id).with_for_update()
             .execution_options(populate_existing=True),
         )
-    paper_ids = set((await db.scalars(
-        select(PaperQuestion.paper_id).where(PaperQuestion.question_id.in_(question_ids)),
-    )).all())
-    if paper_ids:
-        await db.scalars(
-            select(Paper).where(Paper.id.in_(paper_ids)).order_by(Paper.id).with_for_update()
-            .execution_options(populate_existing=True),
-        )
+    # Source Papers are already locked before Questions. Never acquire a new
+    # Paper lock here: deletion holds Paper while it waits for Question.
     await db.scalars(
         select(PaperQuestion).where(PaperQuestion.question_id.in_(question_ids))
         .order_by(PaperQuestion.paper_id, PaperQuestion.source_order, PaperQuestion.id)
@@ -252,6 +258,10 @@ async def _verify_sources_and_resources(
 ) -> None:
     conditions = ComposerConditions.model_validate(paper.conditions)
     source_ids = [item.source_question_id for item, _ in rows]
+    # Paper -> Question -> input dependencies matches delete_papers. Under RR,
+    # a deletion committed while waiting raises 40001 and is rechecked in the
+    # existing bounded fresh-transaction retry, never hidden as a successful save.
+    await _lock_source_papers(db, source_ids)
     questions = list((await db.scalars(
         select(Question).where(Question.id.in_(source_ids)).order_by(Question.id)
         .with_for_update().execution_options(populate_existing=True),
