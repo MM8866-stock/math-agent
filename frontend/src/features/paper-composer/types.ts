@@ -1,5 +1,7 @@
 // 模块职责：私有条件组卷的固定 API 契约与独立操作状态。
 
+import type { MetadataTaxonomyDto, MetadataTaxonomyEntryDto } from '@/lib/api/question-metadata'
+
 export const QUESTION_KINDS = ['choice', 'fill_blank', 'subjective', 'proof'] as const
 export type QuestionKind = (typeof QUESTION_KINDS)[number]
 export type ResultStatus = 'complete' | 'partial' | 'empty'
@@ -73,6 +75,21 @@ export interface PaperListView {
   total: number
   page: number
   page_size: number
+}
+
+export interface ComposerOptions {
+  subject: 'math'
+  stage: 'high_school'
+  question_types: QuestionKind[]
+  limits: { per_type_min: number; per_type_max: number; total_min: number; total_max: number }
+  taxonomies: Array<{ taxonomy: MetadataTaxonomyDto; entries: MetadataTaxonomyEntryDto[] }>
+  difficulty_options: ['any']
+  scales: []
+}
+
+export interface ComposerIdentity {
+  user_id: string
+  role: 'user' | 'admin'
 }
 
 export interface GenerationOperation {
