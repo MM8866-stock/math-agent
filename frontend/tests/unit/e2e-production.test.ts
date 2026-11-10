@@ -9,7 +9,7 @@
 // the single start path. No browser, backend, Docker or network is used.
 import { spawnSync } from 'node:child_process'
 import { createRequire } from 'node:module'
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -23,6 +23,13 @@ const NODE = process.execPath
 const FIXED_ERROR = 'E2E_CONTROL: invalid or changed frontend production context'
 const MARKER = 'E2E_FRONTEND_PRODUCTION_BUILD_OK'
 const BUILD_TIMEOUT_MS = 30_000
+// Frozen BASE under test. The BASE helper is the pre-fix file that snapshotted
+// `.next` while pinned Next still held `.next/lock`.
+const BASE_COMMIT = 'c36f950460f0a51337ea46a53cb5317b94c56f7c'
+const BASE_HELPER_SHA = 'd24436e2e846f333148fdae35db64aab16e8da4df294d6327c5bba98d3086216'
+const REAL_NEXT = path.join(FRONTEND, 'node_modules', 'next')
+const REAL_LOCKFILE = path.join(REAL_NEXT, 'dist', 'build', 'lockfile.js')
+const REAL_SWC = path.join(REAL_NEXT, 'dist', 'build', 'swc')
 
 const created: string[] = []
 
@@ -47,7 +54,7 @@ interface Fixture {
   emptyCwd: string
 }
 
-function makeFixture(): Fixture {
+function makeFixture(options: { realLockfile?: boolean } = {}): Fixture {
   if (Number(process.versions.node.split('.')[0]) < 24) {
     throw new Error(`Node 24 or newer is required to load the TypeScript grant stub; got ${process.version}`)
   }
@@ -82,6 +89,8 @@ function makeFixture(): Fixture {
     JSON.stringify({ name: 'next', version: '16.2.6', main: 'dist/server/next.js' }))
   fs.writeFileSync(path.join(frontend, 'node_modules', 'next', 'dist', 'server', 'config.js'), CONFIG_STUB)
   fs.writeFileSync(path.join(frontend, 'node_modules', 'next', 'dist', 'build', 'index.js'), BUILD_STUB)
+  fs.writeFileSync(path.join(frontend, 'node_modules', 'next', 'dist', 'build', 'lockfile.js'),
+    options.realLockfile ? realLockfileBridge() : LOCKFILE_STUB)
   fs.writeFileSync(path.join(frontend, 'node_modules', 'next', 'dist', 'lib', 'bundler.js'), BUNDLER_STUB)
   fs.writeFileSync(path.join(frontend, 'node_modules', 'next', 'dist', 'shared', 'lib', 'constants.js'),
     "module.exports = { PHASE_PRODUCTION_BUILD: 'phase-production-build' }\n")
@@ -192,6 +201,20 @@ function loadConfigEvents(fixture: Fixture): string[] {
   return events(fixture).filter((line) => line.startsWith('loadConfig:'))
 }
 
+function lockEvents(fixture: Fixture): string[] {
+  return events(fixture).filter((line) => line.startsWith('lock:'))
+}
+
+function baseHelperSource(): string {
+  const result = spawnSync('git', ['show', `${BASE_COMMIT}:frontend/scripts/e2e-production.cjs`], {
+    cwd: FRONTEND, encoding: 'utf8', timeout: BUILD_TIMEOUT_MS,
+  })
+  expect(result.status, result.stderr ?? '').toBe(0)
+  const source = result.stdout
+  expect(createHash('sha256').update(source).digest('hex')).toBe(BASE_HELPER_SHA)
+  return source
+}
+
 function expectRefused(
   fixture: Fixture,
   result: { status: number | null; stdout?: string | null; stderr?: string | null },
@@ -210,17 +233,115 @@ const fs = require('node:fs')
 function note(event) {
   if (process.env.E2E_TEST_LOG) fs.appendFileSync(process.env.E2E_TEST_LOG, event + '\\n')
 }
+let handshakes = 0
 note('control-loaded')
 module.exports = {
   requireControlledE2E() {
+    handshakes += 1
     note('handshake')
     const grant = JSON.parse(fs.readFileSync(process.env.E2E_TEST_GRANT, 'utf8'))
     if (grant.refuse === true) throw new Error('E2E_CONTROL: live frontend capability was rejected')
+    if (typeof grant.refuse_after === 'number' && handshakes > grant.refuse_after) {
+      throw new Error('E2E_CONTROL: live frontend capability was rejected')
+    }
     delete grant.refuse
+    delete grant.refuse_after
     return grant
   },
 }
 `
+
+// Fixture provider for the pinned `Lockfile` contract. It creates a real file
+// with O_EXCL (mode 0600, empty), registers its own exit cleanup exactly like
+// pinned Next does, and can be told to fail, keep the file, or misbehave.
+const LOCKFILE_STUB = `'use strict'
+const fs = require('node:fs')
+function note(event) {
+  if (process.env.E2E_TEST_LOG) fs.appendFileSync(process.env.E2E_TEST_LOG, event + '\\n')
+}
+class Lockfile {
+  constructor(bindings, nativeLockfile, file) {
+    this.bindings = bindings
+    this.nativeLockfile = nativeLockfile
+    this.file = file
+    this.listener = undefined
+  }
+  static tryAcquire(file, unlockOnExit = true, content) {
+    if (process.env.E2E_TEST_LOCK_FAIL_ACQUIRE === '1') {
+      note('lock:acquire-throw')
+      const error = new Error('EIO: i/o error')
+      error.code = 'EIO'
+      throw error
+    }
+    let descriptor
+    try {
+      descriptor = fs.openSync(file, 'wx', 0o600)
+    } catch (error) {
+      if (error && error.code === 'EEXIST') return undefined
+      throw error
+    }
+    fs.closeSync(descriptor)
+    const lock = new Lockfile({ isWasm: false }, { fixture: true }, file)
+    if (unlockOnExit) {
+      const exitListener = () => {
+        note('lock:exit-unlock')
+        lock.unlockSync()
+      }
+      process.on('exit', exitListener)
+      lock.listener = exitListener
+    }
+    return lock
+  }
+  static async acquireWithRetriesOrExit(file, processName, unlockOnExit = true, content) {
+    const lock = Lockfile.tryAcquire(file, unlockOnExit, content)
+    if (lock === undefined) {
+      note('lock:unavailable:' + processName)
+      process.exit(1)
+    }
+    return lock
+  }
+  async unlock() {
+    if (process.env.E2E_TEST_LOCK_FAIL_UNLOCK === '1') {
+      note('lock:unlock-throw')
+      const error = new Error('EIO: unlock failed')
+      error.code = 'EIO'
+      throw error
+    }
+    note('lock:unlock')
+    if (this.listener !== undefined) process.off('exit', this.listener)
+    if (process.env.E2E_TEST_LOCK_KEEP_FILE !== '1' && this.file) {
+      try {
+        fs.rmSync(this.file)
+      } catch (error) {
+        if (!error || error.code !== 'ENOENT') throw error
+      }
+    }
+  }
+  unlockSync() {
+    if (this.listener !== undefined) process.off('exit', this.listener)
+    if (this.file) {
+      try {
+        fs.rmSync(this.file)
+      } catch {}
+    }
+  }
+}
+module.exports = { Lockfile }
+`
+
+// Bridges the fixture's `next` package to the actually installed pinned Next
+// and its native SWC binding. Test provider only: the helper under test still
+// requires the lock through its fixed fixture path.
+function realLockfileBridge(): string {
+  return [
+    "'use strict'",
+    `const swc = require(${JSON.stringify(REAL_SWC)})`,
+    `const real = require(${JSON.stringify(REAL_LOCKFILE)})`,
+    'module.exports = { Lockfile: real.Lockfile, __loadBindings: () => swc.loadBindings() }',
+    '',
+  ].join('\n')
+}
+
 
 const CONFIG_STUB = `'use strict'
 const fs = require('node:fs')
@@ -253,6 +374,41 @@ async function build(...args) {
   const dir = args[0]
   note('build:' + JSON.stringify({ dir, rest: args.slice(1), nodeEnv: process.env.NODE_ENV }))
   const dist = path.join(dir, '.next')
+  fs.mkdirSync(dist, { recursive: true })
+  const lockfile = require('./lockfile.js')
+  if (typeof lockfile.__loadBindings === 'function') await lockfile.__loadBindings()
+  const Lockfile = lockfile.Lockfile
+  const lockMode = process.env.E2E_TEST_LOCK_MODE || 'normal'
+  const lockPath = path.join(dist, 'lock')
+  if (lockMode === 'no-lock') {
+    note('lock:skipped')
+  } else if (lockMode === 'wrong-target') {
+    await Lockfile.acquireWithRetriesOrExit(path.join(dist, 'other.lock'), 'next build')
+  } else if (lockMode === 'wrong-name') {
+    await Lockfile.acquireWithRetriesOrExit(lockPath, 'next dev')
+  } else {
+    const lock = await Lockfile.acquireWithRetriesOrExit(lockPath, 'next build')
+    const info = fs.lstatSync(lockPath, { bigint: true })
+    note('lock:acquire:' + JSON.stringify({
+      instance: lock instanceof Lockfile,
+      native: lock.nativeLockfile !== undefined,
+      wasm: Boolean(lock.bindings && lock.bindings.isWasm === true),
+      nativeUnlock: Boolean(lock.bindings && typeof lock.bindings.lockfileUnlockSync === 'function'),
+      mode: Number(info.mode & 0o777n),
+      size: Number(info.size),
+      nlink: Number(info.nlink),
+    }))
+    if (lockMode === 'second-call') {
+      await Lockfile.acquireWithRetriesOrExit(lockPath, 'next build')
+    } else if (lockMode === 'tamper-descriptor') {
+      Lockfile.acquireWithRetriesOrExit = async function replaced() { throw new Error('descriptor replaced') }
+    } else if (lockMode === 'modify-lock') {
+      fs.appendFileSync(lockPath, 'x')
+    } else if (lockMode === 'replace-lock') {
+      fs.rmSync(lockPath)
+      fs.writeFileSync(lockPath, '', { mode: 0o600 })
+    }
+  }
   fs.mkdirSync(path.join(dist, 'server'), { recursive: true })
   fs.mkdirSync(path.join(dist, 'static', 'chunks'), { recursive: true })
   fs.writeFileSync(path.join(dist, 'BUILD_ID'), process.env.E2E_TEST_BUILD_ID || 'fixture-build-id')
@@ -295,6 +451,7 @@ async function build(...args) {
     "if (process.env.E2E_TEST_SERVER_LOG) fs.appendFileSync(process.env.E2E_TEST_SERVER_LOG, JSON.stringify({ pid: process.pid, cwd: process.cwd(), HOSTNAME: process.env.HOSTNAME, PORT: process.env.PORT, NODE_ENV: process.env.NODE_ENV }) + String.fromCharCode(10))",
     'module.exports = {}',
   ].join('\\n'))
+  if (lockMode === 'build-reject') throw new Error('fixture build failed after acquiring the lock')
 }
 module.exports = { default: build }
 `
@@ -907,6 +1064,286 @@ describe('e2e-production.cjs production context record', () => {
       const result = runCli(fixture, ['start'])
       expectRefused(fixture, result)
       expect(fs.existsSync(fixture.serverLogPath)).toBe(false)
+    }
+  })
+})
+
+describe('e2e-production.cjs build lock retirement', () => {
+  it('retires the real file lock before the record snapshot and while the build process is alive', () => {
+    const fixture = makeFixture()
+    const program = [
+      "'use strict'",
+      "const fs = require('node:fs')",
+      `const lockfile = require(${JSON.stringify(path.join(fixture.frontend, 'node_modules', 'next', 'dist', 'build', 'lockfile.js'))})`,
+      "const original = Object.getOwnPropertyDescriptor(lockfile.Lockfile, 'acquireWithRetriesOrExit')",
+      `const { runProduction } = require(${JSON.stringify(helperPath(fixture))})`,
+      "runProduction('build').then(() => {",
+      "  const current = Object.getOwnPropertyDescriptor(lockfile.Lockfile, 'acquireWithRetriesOrExit')",
+      "  console.log('ALIVE:' + JSON.stringify({",
+      "    lockAbsent: !fs.existsSync('.next/lock'),",
+      "    record: fs.existsSync('.next/e2e-production-context.json'),",
+      "    descriptorRestored: current.value === original.value && current.writable === original.writable && current.enumerable === original.enumerable && current.configurable === original.configurable,",
+      '  }))',
+      "}).catch((error) => { console.error(error && error.message); process.exit(1) })",
+    ].join('\n')
+    const result = runExport(fixture, program)
+    expect(result.status, result.stderr ?? '').toBe(0)
+    const aliveLine = (result.stdout ?? '').split('\n').find((line) => line.startsWith('ALIVE:'))
+    expect(aliveLine, result.stdout ?? '').toBeDefined()
+    expect(JSON.parse((aliveLine as string).slice('ALIVE:'.length))).toEqual({
+      lockAbsent: true, record: true, descriptorRestored: true,
+    })
+    const observed = lockEvents(fixture)
+    const acquireIndex = observed.findIndex((line) => line.startsWith('lock:acquire:'))
+    const unlockIndex = observed.indexOf('lock:unlock')
+    expect(observed.filter((line) => line.startsWith('lock:acquire:'))).toHaveLength(1)
+    expect(observed.filter((line) => line === 'lock:unlock')).toHaveLength(1)
+    expect(observed).not.toContain('lock:exit-unlock')
+    expect(acquireIndex).toBeGreaterThanOrEqual(0)
+    expect(unlockIndex).toBeGreaterThan(acquireIndex)
+    expect(JSON.parse(observed[acquireIndex].slice('lock:acquire:'.length))).toMatchObject({
+      instance: true, mode: 0o600, size: 0, nlink: 1,
+    })
+    // An independent start subprocess re-reads the record and agrees with the
+    // tree the retired lock left behind.
+    const start = runCli(fixture, ['start'])
+    expect(start.status, start.stderr ?? '').toBe(0)
+    expect(fs.readFileSync(fixture.serverLogPath, 'utf8')).toContain('"PORT":"3000"')
+    expect(fs.existsSync(path.join(fixture.frontend, '.next', 'lock'))).toBe(false)
+  })
+
+  it('makes BASE build records unverifiable while the new helper start still refuses them read-only', () => {
+    const fixture = makeFixture()
+    fs.writeFileSync(helperPath(fixture), baseHelperSource())
+    const program = [
+      "'use strict'",
+      "const fs = require('node:fs')",
+      `const { runProduction } = require(${JSON.stringify(helperPath(fixture))})`,
+      "runProduction('build').then(() => {",
+      "  const record = JSON.parse(fs.readFileSync('.next/e2e-production-context.json', 'utf8'))",
+      "  console.log('BASE:' + JSON.stringify({ lockPresentAtRecord: fs.existsSync('.next/lock'), keys: Object.keys(record).sort() }))",
+      "}).catch((error) => { console.error(error && error.message); process.exit(1) })",
+    ].join('\n')
+    const result = runExport(fixture, program)
+    expect(result.status, result.stderr ?? '').toBe(0)
+    expect(result.stdout).toContain(MARKER)
+    const baseLine = (result.stdout ?? '').split('\n').find((line) => line.startsWith('BASE:'))
+    expect(baseLine, result.stdout ?? '').toBeDefined()
+    expect(JSON.parse((baseLine as string).slice('BASE:'.length))).toEqual({
+      lockPresentAtRecord: true,
+      keys: ['build_id', 'output_digest', 'protocol', 'run_id', 'static_digest'],
+    })
+    // Pinned Next's own exit listener deletes the empty lock after the record.
+    expect(fs.existsSync(path.join(fixture.frontend, '.next', 'lock'))).toBe(false)
+    const baseStart = runCli(fixture, ['start'])
+    expectRefused(fixture, baseStart)
+    expect(fs.existsSync(fixture.serverLogPath)).toBe(false)
+    // The fixed helper refuses the stale BASE record too, and repairs nothing.
+    fs.copyFileSync(HELPER, helperPath(fixture))
+    const fixedStart = runCli(fixture, ['start'])
+    expectRefused(fixture, fixedStart)
+    expect(fs.existsSync(fixture.serverLogPath)).toBe(false)
+    expect(fs.existsSync(path.join(fixture.frontend, '.next', 'lock'))).toBe(false)
+  })
+})
+
+describe('e2e-production.cjs pinned Next Lockfile with the real native binding', () => {
+  it('retires a real pinned lock object and leaves no exit listener or descriptor change', () => {
+    expect(fs.existsSync(REAL_LOCKFILE), `missing pinned Next lockfile: ${REAL_LOCKFILE}`).toBe(true)
+    const fixture = makeFixture({ realLockfile: true })
+    const program = [
+      "'use strict'",
+      'process.umask(0o077)',
+      "const fs = require('node:fs')",
+      `const lockfile = require(${JSON.stringify(path.join(fixture.frontend, 'node_modules', 'next', 'dist', 'build', 'lockfile.js'))})`,
+      `const real = require(${JSON.stringify(REAL_LOCKFILE)})`,
+      "const before = process.listeners('exit')",
+      "const original = Object.getOwnPropertyDescriptor(lockfile.Lockfile, 'acquireWithRetriesOrExit')",
+      'let sentinelRan = false',
+      "process.on('exit', () => { sentinelRan = true; fs.writeFileSync('sentinel.txt', 'exit') })",
+      "const sentinel = process.listeners('exit')[process.listeners('exit').length - 1]",
+      `const { runProduction } = require(${JSON.stringify(helperPath(fixture))})`,
+      "runProduction('build').then(() => {",
+      "  const after = process.listeners('exit')",
+      "  const extra = after.filter((listener) => !before.includes(listener) && listener !== sentinel)",
+      "  const current = Object.getOwnPropertyDescriptor(lockfile.Lockfile, 'acquireWithRetriesOrExit')",
+      "  console.log('NATIVE:' + JSON.stringify({",
+      '    sameClass: lockfile.Lockfile === real.Lockfile,',
+      "    lockAbsent: !fs.existsSync('.next/lock'),",
+      "    record: fs.existsSync('.next/e2e-production-context.json'),",
+      '    extraExitListeners: extra.length,',
+      '    sentinelRanEarly: sentinelRan,',
+      '    descriptorRestored: current.value === original.value && current.writable === original.writable && current.enumerable === original.enumerable && current.configurable === original.configurable,',
+      '  }))',
+      "}).catch((error) => { console.error(error && error.message); process.exit(1) })",
+    ].join('\n')
+    const result = runExport(fixture, program)
+    expect(result.status, result.stderr ?? '').toBe(0)
+    const nativeLine = (result.stdout ?? '').split('\n').find((line) => line.startsWith('NATIVE:'))
+    expect(nativeLine, result.stdout ?? '').toBeDefined()
+    expect(JSON.parse((nativeLine as string).slice('NATIVE:'.length))).toEqual({
+      sameClass: true,
+      lockAbsent: true,
+      record: true,
+      extraExitListeners: 0,
+      sentinelRanEarly: false,
+      descriptorRestored: true,
+    })
+    const observed = lockEvents(fixture)
+    const acquireLine = observed.find((line) => line.startsWith('lock:acquire:'))
+    expect(acquireLine).toBeDefined()
+    expect(JSON.parse((acquireLine as string).slice('lock:acquire:'.length))).toEqual({
+      instance: true, native: true, wasm: false, nativeUnlock: true, mode: 0o600, size: 0, nlink: 1,
+    })
+    // Only the build stub's observation is recorded: the real pinned Lockfile
+    // never emits fixture events, so a fixture-stub fallback would show up here.
+    expect(observed).toHaveLength(1)
+    expect(observed[0].startsWith('lock:acquire:')).toBe(true)
+    // The sentinel only ran at process exit, after the build returned.
+    expect(fs.existsSync(path.join(fixture.frontend, 'sentinel.txt'))).toBe(true)
+    const start = runCli(fixture, ['start'])
+    expect(start.status, start.stderr ?? '').toBe(0)
+    expect(fs.readFileSync(fixture.serverLogPath, 'utf8')).toContain('"PORT":"3000"')
+  })
+})
+
+describe('e2e-production.cjs build lock failure and integrity handling', () => {
+  it('publishes nothing and lets pinned exit cleanup run when the build rejects after acquiring', () => {
+    const fixture = makeFixture()
+    const result = runCli(fixture, ['build'], { E2E_TEST_LOCK_MODE: 'build-reject' })
+    expectRefused(fixture, result)
+    expect(buildEvents(fixture)).toHaveLength(1)
+    const observed = lockEvents(fixture)
+    expect(observed.filter((line) => line.startsWith('lock:acquire:'))).toHaveLength(1)
+    expect(observed).not.toContain('lock:unlock')
+    expect(observed).toContain('lock:exit-unlock')
+    expect(fs.existsSync(contextRecord(fixture))).toBe(false)
+    expect(fs.existsSync(fixture.serverLogPath)).toBe(false)
+    expect(fs.existsSync(path.join(fixture.frontend, '.next', 'lock'))).toBe(false)
+  })
+
+  it('refuses when the pinned acquisition itself fails, before any record', () => {
+    const fixture = makeFixture()
+    const result = runCli(fixture, ['build'], { E2E_TEST_LOCK_FAIL_ACQUIRE: '1' })
+    expectRefused(fixture, result)
+    expect(lockEvents(fixture)).toContain('lock:acquire-throw')
+    expect(fs.existsSync(path.join(fixture.frontend, '.next', 'lock'))).toBe(false)
+    expect(fs.existsSync(contextRecord(fixture))).toBe(false)
+    expect(fs.existsSync(fixture.serverLogPath)).toBe(false)
+  })
+
+  it('refuses a second, non-fixed target or non-fixed process name acquisition', () => {
+    const second = makeFixture()
+    const secondResult = runCli(second, ['build'], { E2E_TEST_LOCK_MODE: 'second-call' })
+    expectRefused(second, secondResult)
+    expect(lockEvents(second).filter((line) => line.startsWith('lock:acquire:'))).toHaveLength(1)
+    expect(lockEvents(second)).not.toContain('lock:unlock')
+    expect(lockEvents(second)).toContain('lock:exit-unlock')
+    expect(fs.existsSync(contextRecord(second))).toBe(false)
+
+    const wrongTarget = makeFixture()
+    const wrongTargetResult = runCli(wrongTarget, ['build'], { E2E_TEST_LOCK_MODE: 'wrong-target' })
+    expectRefused(wrongTarget, wrongTargetResult)
+    expect(lockEvents(wrongTarget).filter((line) => line.startsWith('lock:acquire:'))).toHaveLength(0)
+    expect(fs.existsSync(path.join(wrongTarget.frontend, '.next', 'other.lock'))).toBe(false)
+    expect(fs.existsSync(contextRecord(wrongTarget))).toBe(false)
+
+    const wrongName = makeFixture()
+    const wrongNameResult = runCli(wrongName, ['build'], { E2E_TEST_LOCK_MODE: 'wrong-name' })
+    expectRefused(wrongName, wrongNameResult)
+    expect(lockEvents(wrongName).filter((line) => line.startsWith('lock:acquire:'))).toHaveLength(0)
+    expect(fs.existsSync(contextRecord(wrongName))).toBe(false)
+  })
+
+  it('refuses to publish when the pinned build never acquired the lock', () => {
+    const fixture = makeFixture()
+    const result = runCli(fixture, ['build'], { E2E_TEST_LOCK_MODE: 'no-lock' })
+    expectRefused(fixture, result)
+    expect(lockEvents(fixture)).toContain('lock:skipped')
+    expect(fs.existsSync(contextRecord(fixture))).toBe(false)
+    // The artifacts exist but were never certified.
+    expect(fs.existsSync(path.join(fixture.frontend, '.next', 'BUILD_ID'))).toBe(true)
+  })
+
+  it('does not retire or publish when the post-build handshake is revoked', () => {
+    const fixture = makeFixture()
+    writeGrant(fixture, fixture.runId, { refuse_after: 1 })
+    const result = runCli(fixture, ['build'])
+    expectRefused(fixture, result)
+    const observed = lockEvents(fixture)
+    expect(observed.filter((line) => line.startsWith('lock:acquire:'))).toHaveLength(1)
+    expect(observed).not.toContain('lock:unlock')
+    expect(observed).toContain('lock:exit-unlock')
+    expect(fs.existsSync(contextRecord(fixture))).toBe(false)
+    expect(fs.existsSync(fixture.serverLogPath)).toBe(false)
+  })
+
+  it('refuses and does not unlock a lock that changed after acquisition', () => {
+    for (const mode of ['modify-lock', 'replace-lock']) {
+      const fixture = makeFixture()
+      const result = runCli(fixture, ['build'], { E2E_TEST_LOCK_MODE: mode })
+      expectRefused(fixture, result)
+      expect(lockEvents(fixture)).not.toContain('lock:unlock')
+      expect(lockEvents(fixture), mode).toContain('lock:exit-unlock')
+      expect(fs.existsSync(contextRecord(fixture))).toBe(false)
+      expect(fs.existsSync(fixture.serverLogPath)).toBe(false)
+    }
+  })
+
+  it('refuses when the pinned acquisition descriptor changes during the build', () => {
+    const fixture = makeFixture()
+    const result = runCli(fixture, ['build'], { E2E_TEST_LOCK_MODE: 'tamper-descriptor' })
+    expectRefused(fixture, result)
+    expect(lockEvents(fixture)).not.toContain('lock:unlock')
+    expect(lockEvents(fixture)).toContain('lock:exit-unlock')
+    expect(fs.existsSync(contextRecord(fixture))).toBe(false)
+    expect(fs.existsSync(fixture.serverLogPath)).toBe(false)
+  })
+
+  it('refuses when the pinned unlock fails or leaves the lock behind', () => {
+    const throwing = makeFixture()
+    const failed = runCli(throwing, ['build'], { E2E_TEST_LOCK_FAIL_UNLOCK: '1' })
+    expectRefused(throwing, failed)
+    expect(lockEvents(throwing)).toContain('lock:unlock-throw')
+    expect(lockEvents(throwing)).toContain('lock:exit-unlock')
+    expect(fs.existsSync(path.join(throwing.frontend, '.next', 'lock'))).toBe(false)
+    expect(fs.existsSync(contextRecord(throwing))).toBe(false)
+
+    const keeping = makeFixture()
+    const kept = runCli(keeping, ['build'], { E2E_TEST_LOCK_KEEP_FILE: '1' })
+    expectRefused(keeping, kept)
+    expect(lockEvents(keeping)).toContain('lock:unlock')
+    expect(fs.existsSync(contextRecord(keeping))).toBe(false)
+    // The helper never unlinks the lock itself; the provider's exit cleanup was
+    // already detached by its own successful unlock.
+    expect(fs.existsSync(path.join(keeping.frontend, '.next', 'lock'))).toBe(true)
+  })
+})
+
+describe('e2e-production.cjs start digest coverage for lock and modes', () => {
+  it('refuses a mode-only change to a verified file or directory', () => {
+    const fileCase = builtFixture()
+    fs.chmodSync(path.join(fileCase.frontend, '.next', 'standalone', 'server.js'), 0o600)
+    const fileResult = runCli(fileCase, ['start'])
+    expectRefused(fileCase, fileResult)
+    expect(fs.existsSync(fileCase.serverLogPath)).toBe(false)
+
+    const directoryCase = builtFixture()
+    fs.chmodSync(path.join(directoryCase.frontend, '.next', 'static', 'chunks'), 0o700)
+    const directoryResult = runCli(directoryCase, ['start'])
+    expectRefused(directoryCase, directoryResult)
+    expect(fs.existsSync(directoryCase.serverLogPath)).toBe(false)
+  })
+
+  it('refuses a lock or any other output entry added after the build without removing it', () => {
+    for (const relative of ['.next/lock', '.next/extra-output.json']) {
+      const fixture = builtFixture()
+      const added = path.join(fixture.frontend, relative)
+      fs.writeFileSync(added, '', { mode: 0o600 })
+      const result = runCli(fixture, ['start'])
+      expectRefused(fixture, result)
+      expect(fs.existsSync(fixture.serverLogPath), relative).toBe(false)
+      expect(fs.existsSync(added), relative).toBe(true)
     }
   })
 })

@@ -420,6 +420,51 @@ function inspectArtifacts(files, copy) {
     server: files.absolute('.next/standalone/server.js') }
 }
 
+async function buildAndRetireLock(files, Lockfile, build, frontend, bundler, reauthenticate) {
+  // Pinned Next keeps this build lock until process exit. Capture the actual
+  // object returned by its unchanged acquisition, then retire it before either
+  // output snapshot. Never omit a lock entry or run unrelated exit listeners.
+  const descriptor = Object.getOwnPropertyDescriptor(Lockfile, 'acquireWithRetriesOrExit')
+  const unlock = Lockfile.prototype.unlock
+  requireCondition(descriptor && typeof descriptor.value === 'function' && descriptor.writable === true
+    && typeof unlock === 'function')
+  const acquire = descriptor.value
+  const target = files.absolute('.next/lock')
+  let attempted = false
+  let ownedLock
+  let acquiredEntry
+  const capture = async function (...args) {
+    requireCondition(this === Lockfile && !attempted && args.length === 2
+      && args[0] === target && args[1] === 'next build')
+    attempted = true
+    const lock = await acquire.apply(this, args)
+    requireCondition(lock instanceof Lockfile && lock.unlock === unlock)
+    // Keep Next's original exit cleanup on any failed build. No new record or
+    // marker is written on those paths, and only a successful build retires it.
+    ownedLock = lock
+    acquiredEntry = files.inspect('.next/lock', 'file')
+    return lock
+  }
+  Object.defineProperty(Lockfile, 'acquireWithRetriesOrExit', { ...descriptor, value: capture })
+  try {
+    await build(frontend, false, false, false, false, false, false, bundler)
+  } finally {
+    const current = Object.getOwnPropertyDescriptor(Lockfile, 'acquireWithRetriesOrExit')
+    requireCondition(current && current.value === capture && current.writable === descriptor.writable
+      && current.configurable === descriptor.configurable && current.enumerable === descriptor.enumerable)
+    Object.defineProperty(Lockfile, 'acquireWithRetriesOrExit', descriptor)
+  }
+  reauthenticate()
+  requireCondition(attempted && ownedLock && acquiredEntry)
+  const currentEntry = files.inspect('.next/lock', 'file')
+  requireCondition(sameInfo(currentEntry.info, acquiredEntry.info)
+    && currentEntry.parents.length === acquiredEntry.parents.length
+    && currentEntry.parents.every(([name, info], index) => name === acquiredEntry.parents[index][0]
+      && sameIdentity(info, acquiredEntry.parents[index][1])))
+  await unlock.call(ownedLock)
+  files.absent('.next/lock')
+}
+
 async function runProduction(mode) {
   requireCondition(mode === 'build' || mode === 'start')
   requireCondition(!running)
@@ -457,14 +502,17 @@ async function runProduction(mode) {
       const fixedEntries = [
         'node_modules/next/dist/server/config.js', 'node_modules/next/dist/shared/lib/constants.js',
         'node_modules/next/dist/lib/bundler.js', 'node_modules/next/dist/build/index.js',
+        'node_modules/next/dist/build/lockfile.js',
       ]
       for (const entry of fixedEntries) files.inspect(entry, 'file')
       const loadConfig = require(files.absolute(fixedEntries[0])).default
       const { PHASE_PRODUCTION_BUILD } = require(files.absolute(fixedEntries[1]))
       const { Bundler } = require(files.absolute(fixedEntries[2]))
       const build = require(files.absolute(fixedEntries[3])).default
+      const { Lockfile } = require(files.absolute(fixedEntries[4]))
       requireCondition(typeof loadConfig === 'function' && typeof build === 'function'
-        && Bundler && Bundler.Webpack !== undefined && PHASE_PRODUCTION_BUILD !== undefined)
+        && typeof Lockfile === 'function' && Bundler && Bundler.Webpack !== undefined
+        && PHASE_PRODUCTION_BUILD !== undefined)
       const config = await loadConfig(PHASE_PRODUCTION_BUILD, owned.frontend, {
         bundler: Bundler.Webpack, reactProductionProfiling: false, debugPrerender: false, silent: true,
       })
@@ -473,7 +521,7 @@ async function runProduction(mode) {
         && fs.realpathSync(config.outputFileTracingRoot) === owned.frontend)
       files.checkAnchors()
       files.absent('.next')
-      await build(owned.frontend, false, false, false, false, false, false, Bundler.Webpack)
+      await buildAndRetireLock(files, Lockfile, build, owned.frontend, Bundler.Webpack, reauthenticate)
       const copied = inspectArtifacts(files, true)
       files.inspect('scripts/assert-client-bundle.mjs', 'file')
       files.inspect('scripts/client-bundle-markers.mjs', 'file')
