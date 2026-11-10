@@ -202,6 +202,14 @@ class RoundPreflightOfflineTests(unittest.TestCase):
         with patch('builtins.print', side_effect=BrokenPipeError('STUB_PRIVATE_VALUE')):
             self.assertIsNone(owner_round._emit('fixed-stage', 'a' * 32))
 
+    def test_import_pipeline_case_is_reachable_from_the_fixed_cli_preflight(self):
+        exact = SimpleNamespace(**(vars(self.arguments) | {'fake_cases': 'import_pipeline'}))
+        self.assertEqual(owner_round.validate_options(exact, repo=self.repo).fake_cases, 'import_pipeline')
+        for near_miss in ('import-pipeline', 'Import_Pipeline', 'import_pipeline '):
+            with self.subTest(fake_cases=near_miss), self.assertRaises(owner_round.RoundError):
+                owner_round.validate_options(
+                    SimpleNamespace(**(vars(self.arguments) | {'fake_cases': near_miss})), repo=self.repo)
+
 
 class ChildOwnershipOfflineTests(unittest.TestCase):
     def setUp(self):
@@ -376,6 +384,123 @@ class LaunchFailureOfflineTests(unittest.TestCase):
         self.assertEqual(self.launch(), 1)
         self.assertEqual(self.events, ['revoke', 'supervisor-stop', 'children-stop', 'cleanup-failed'])
         self.assertEqual(sum(bool(call.kwargs.get('cleanup')) for call in self.authority.revoke.call_args_list), 1)
+
+
+class PlaywrightSpecSelectionOfflineTests(unittest.TestCase):
+    """Only the exact import_pipeline case selects its own fixed Playwright spec.
+
+    Every child, listener and resource is substituted, so the assertions cover
+    the real argv/cwd/env construction, the fixed production build child that
+    must precede Playwright, and the original revoke-stop-cleanup order without
+    spawning a process or opening a socket.
+    """
+
+    def setUp(self):
+        self.addCleanup(patch.stopall)
+        self.events = []
+        self.authority = Mock()
+        self.authority.public_snapshot.return_value = SimpleNamespace(run_id='a' * 32, active=True)
+
+        def revoke(*, cleanup=False):
+            self.events.append('cleanup' if cleanup else 'revoke')
+            return SimpleNamespace(state=ResourceState.REMOVED)
+
+        self.authority.revoke.side_effect = revoke
+        self.children = Mock()
+        self.children.spawn.return_value = SimpleNamespace(
+            process=SimpleNamespace(returncode=0), ready=True, eof=True, invalid_output=False,
+        )
+        self.children.stop.side_effect = lambda: self.events.append('children-stop') or True
+        self.supervisor = Mock()
+        self.supervisor._state_lock = threading.Lock()
+        self.supervisor.phase = 'ready'
+        self.supervisor.setup_ticket = None
+        self.supervisor.claimed = {'setup', 'worker', 'api'}
+        self.supervisor.close.side_effect = lambda: self.events.append('supervisor-stop')
+        self.environments = []
+
+        def environment(_context, _token, _node, _python, *, purpose):
+            self.environments.append(purpose)
+            return {'PURPOSE': purpose}
+
+        self.fake_control = SimpleNamespace(
+            REPO=Path('/offline/repo'), _Supervisor=Mock(return_value=self.supervisor),
+            _api_listener_identity=Mock(return_value={'unit': 'identity'}),
+            _environment=Mock(side_effect=environment),
+        )
+        self.context = {'root': '/offline/root', 'metadata': False, 'auth_bypass': '0',
+                        'node': '/not-executed/node', 'python': '/not-executed/python'}
+        self.tokens = {role: role + '-unit-proof' for role in ('frontend', 'setup', 'api', 'worker')}
+        self.frontend_reservation = Mock()
+        self.frontend_reservation.getsockname.return_value = ('127.0.0.1', 3000)
+        patch.object(owner_round, '_signals', side_effect=lambda: nullcontext({'teardown': False})).start()
+        patch.object(owner_round, '_cleanup_deadline', side_effect=lambda: nullcontext()).start()
+        self.emit = patch.object(owner_round, '_emit').start()
+        self.constructor = patch.object(owner_round, '_Children', return_value=self.children).start()
+        self.wait = patch.object(owner_round, '_wait').start()
+        patch.object(owner_round, '_api_health', return_value=True).start()
+        patch.object(socket.socket, 'connect', side_effect=AssertionError('network forbidden')).start()
+        patch.object(owner_round.subprocess, 'Popen', side_effect=AssertionError('real child forbidden')).start()
+
+    def launch(self, **changes):
+        return owner_round.launch_round(
+            {**self.context, **changes}, SimpleNamespace(metadata=False), self.tokens, object(),
+            authority=self.authority, frontend_reservation=self.frontend_reservation,
+            control=self.fake_control,
+        )
+
+    def build_spawn(self):
+        label, argv = self.children.spawn.call_args_list[4].args
+        self.assertEqual(label, 'frontend-build')
+        return argv, self.children.spawn.call_args_list[4].kwargs
+
+    def playwright_spawn(self):
+        self.assertEqual(self.children.spawn.call_count, 6)
+        label, argv = self.children.spawn.call_args_list[5].args
+        self.assertEqual(label, 'playwright')
+        return argv, self.children.spawn.call_args_list[5].kwargs
+
+    def test_exact_import_case_selects_only_the_import_spec_with_fixed_argv(self):
+        self.assertEqual(self.launch(fake_cases='import_pipeline'), 0)
+        frontend = Path('/offline/root') / 'frontend'
+        build_argv, build_kwargs = self.build_spawn()
+        self.assertEqual(build_argv, [
+            '/not-executed/node',
+            str(frontend / 'scripts' / 'e2e-production.cjs'), 'build',
+        ])
+        self.assertEqual(build_kwargs['cwd'], frontend)
+        self.assertEqual(build_kwargs['env'], {'PURPOSE': 'frontend'})
+        self.assertEqual(build_kwargs['marker'],
+                         ('E2E_FRONTEND_PRODUCTION_BUILD_OK:' + 'a' * 32).encode('ascii'))
+        argv, kwargs = self.playwright_spawn()
+        self.assertEqual(argv, [
+            '/not-executed/node',
+            str(frontend / 'node_modules' / '@playwright' / 'test' / 'cli.js'),
+            'test', 'import-pipeline.spec.ts', '--project=chromium',
+        ])
+        self.assertEqual(kwargs['cwd'], frontend)
+        self.assertEqual(kwargs['env'], {'PURPOSE': 'frontend'})
+        self.assertEqual(self.environments,
+                         ['frontend', 'setup', 'worker', 'api', 'frontend', 'frontend'])
+        self.assertEqual(self.events, ['revoke', 'supervisor-stop', 'children-stop', 'cleanup'])
+        self.frontend_reservation.close.assert_called_once_with()
+        spec = Path(owner_round.__file__).resolve().parents[1] / 'frontend' / 'tests' / 'e2e' / argv[3]
+        self.assertTrue(spec.is_file(), 'the selected spec must exist in this checkout')
+
+    def test_missing_other_or_approximate_cases_keep_the_auth_spec(self):
+        for case in (None, 'plain_with_source_tag', '', 'import-pipeline', 'Import_Pipeline',
+                     'import_pipeline ', 'import_pipelines', 'ximport_pipeline',
+                     'import_pipeline,plain_with_source_tag', ['import_pipeline']):
+            with self.subTest(fake_cases=case):
+                self.children.spawn.reset_mock()
+                self.events.clear()
+                changes = {} if case is None else {'fake_cases': case}
+                self.assertEqual(self.launch(**changes), 0)
+                argv, kwargs = self.playwright_spawn()
+                self.assertEqual(argv[3], 'browser-auth.spec.ts')
+                self.assertEqual(kwargs['cwd'], Path('/offline/root') / 'frontend')
+                self.assertEqual(kwargs['env'], {'PURPOSE': 'frontend'})
+                self.assertEqual(self.events, ['revoke', 'supervisor-stop', 'children-stop', 'cleanup'])
 
 
 if __name__ == '__main__':

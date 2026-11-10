@@ -28,6 +28,7 @@ from e2e_infra_docker import DockerInfraAdapter, FileJournal, UnixDockerEngine
 
 SETUP_TIMEOUT = 180.0
 READINESS_TIMEOUT = 60.0
+BUILD_TIMEOUT = 300.0
 PLAYWRIGHT_TIMEOUT = 300.0
 STOP_TIMEOUT = 5.0
 CLEANUP_TIMEOUT = 60.0
@@ -534,11 +535,12 @@ def launch_round(context, args, tokens, api_listener, *, authority: LiveInfraAut
     """Keep original listener+owner through revoke, bounded child stop and cleanup.
 
     This component intentionally does not bypass the frontend globalSetup seal.
-    A fixed browser-auth spec/project is the ONLY selection; no extra CLI args.
+    Exact import_pipeline selects its fixed spec; every other case keeps auth.
+    Both use the fixed Chromium project, with no extra caller CLI arguments.
     """
     children = None
     supervisor = None
-    worker = playwright = None
+    worker = frontend_build = playwright = None
     result = 1
     stage = 'supervisor'
     signal_state = {'teardown': False}
@@ -607,15 +609,26 @@ def launch_round(context, args, tokens, api_listener, *, authority: LiveInfraAut
                     return claimed and _api_health()
 
                 _wait(children, api_ready, timeout=READINESS_TIMEOUT, check=backend_check)
+                frontend = Path(context['root']) / 'frontend'
+                stage = 'frontend-build'
+                frontend_build = children.spawn(
+                    'frontend-build', [context['node'], str(frontend / 'scripts' / 'e2e-production.cjs'), 'build'],
+                    cwd=frontend, env=environment('frontend'),
+                    marker=('E2E_FRONTEND_PRODUCTION_BUILD_OK:' + run_id).encode('ascii'))
+                _wait(children, lambda: children.poll(frontend_build) is not None and frontend_build.eof,
+                      timeout=BUILD_TIMEOUT, check=backend_check)
+                _require(frontend_build.process.returncode == 0 and frontend_build.ready is True,
+                         'Controlled frontend production build refused or failed')
                 stage = 'playwright'
                 # Original API FD is NEVER closed/rebound. Port3000 alone has
                 # the explicit narrow release window required by Next's launcher.
                 _require(frontend_reservation.getsockname() == ('127.0.0.1', 3000))
                 frontend_reservation.close()
-                frontend = Path(context['root']) / 'frontend'
+                spec = ('import-pipeline.spec.ts' if context.get('fake_cases') == 'import_pipeline'
+                        else 'browser-auth.spec.ts')
                 playwright = children.spawn(
                     'playwright', [context['node'], str(frontend / 'node_modules' / '@playwright/test/cli.js'),
-                                   'test', 'browser-auth.spec.ts', '--project=chromium'],
+                                   'test', spec, '--project=chromium'],
                     cwd=frontend, env=environment('frontend'))
                 _wait(children, lambda: children.poll(playwright) is not None,
                       timeout=PLAYWRIGHT_TIMEOUT, check=backend_check)
@@ -641,6 +654,11 @@ def launch_round(context, args, tokens, api_listener, *, authority: LiveInfraAut
                                 supervisor._state_lock.release()
                     except BaseException:
                         facts = {'worker_observation': 'unavailable'}
+                if stage == 'frontend-build' and frontend_build is not None:
+                    code = frontend_build.process.returncode
+                    facts = {'frontend_build_exit_code': code if type(code) is int and -255 <= code <= 255 else None,
+                             'frontend_build_ready_marker': frontend_build.ready is True,
+                             'frontend_build_stdout_closed': frontend_build.eof is True}
                 if stage == 'playwright' and playwright is not None:
                     code = playwright.process.returncode
                     observed = getattr(playwright, 'failures', set())

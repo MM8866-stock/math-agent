@@ -83,6 +83,7 @@ jobs:
             tests/test_e2e_owned_connections_offline.py \
             tests/test_e2e_capability_offline.py \
             tests/test_e2e_control_offline.py \
+            tests/test_e2e_frontend_copy_offline.py \
             tests/test_e2e_supervisor_offline.py \
             tests/test_e2e_supervisor_protocol_offline.py \
             tests/test_e2e_fd_transfer_offline.py \
@@ -96,6 +97,9 @@ jobs:
             tests/test_e2e_import_bootstrap_offline.py \
             tests/test_e2e_import_seed_offline.py \
             tests/test_e2e_import_source_offline.py \
+            tests/test_e2e_storage_guard_offline.py \
+            tests/test_e2e_mineru_client_storage_offline.py \
+            tests/test_e2e_artifact_permissions_offline.py \
             tests/test_e2e_round_offline.py \
             tests/test_e2e_setup.py \
             tests/test_e2e_sealed_auth_settings_offline.py \

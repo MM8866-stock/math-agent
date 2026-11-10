@@ -15,6 +15,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:e2e": "python3 -I -B ../scripts/e2e_control.py run",
+    "test:e2e:p0": "npm run test:e2e --",
     "test:bundle": "node scripts/assert-client-bundle.mjs"
   },
   "dependencies": {

@@ -28,10 +28,12 @@ export default defineConfig({
     trace: 'on-first-retry',
   },
   webServer: {
-    // The owned source copy shares only read-only dependencies via an external
-    // symlink. Turbopack rejects that root boundary; supported Webpack resolves it
-    // without broadening the owned filesystem or loading the host application's env.
-    command: `${shellQuote(grant.node)} node_modules/next/dist/bin/next dev --webpack --hostname 127.0.0.1 --port 3000`,
+    // The owner already built this independent copy before releasing port3000.
+    // The fixed wrapper re-authenticates and validates the actual standalone;
+    // it cannot rebuild, use a host app, retry the port or start a dev server.
+    command: `exec ${shellQuote(grant.node)} scripts/e2e-production.cjs start`,
+    stdout: 'ignore',
+    stderr: 'ignore',
     url: 'http://127.0.0.1:3000',
     env: { BACKEND_INTERNAL_URL: 'http://127.0.0.1:8000' },
     reuseExistingServer: false,

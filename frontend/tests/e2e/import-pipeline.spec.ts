@@ -1,0 +1,343 @@
+// Fixed owned import_pipeline case. Every request below reaches the real Next
+// proxy and the real API/worker processes; the only substitute is the MinerU
+// and model transport already wired into the owned round. No route.fulfill,
+// identity mock, direct database write, hidden handler or approve-API shortcut
+// is used: the PDF is passed as in-memory bytes, progress is observed through
+// real GETs, and the review is approved through the rendered UI button.
+import { expect, test, type APIRequestContext, type APIResponse, type Page } from '@playwright/test'
+
+import { readBrowserAccounts, type BrowserAccount } from './browser-auth-fixture'
+import { requireControlledE2E } from './control'
+import { readImportSource } from './import-source-fixture'
+
+const ORIGIN = 'http://127.0.0.1:3000'
+const FAILURE = 'IMPORT_PIPELINE: '
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+const PIPELINE_VERSION = 'mineru-region-v1'
+const JOB_DEADLINE_MS = 150_000
+const APPROVAL_DEADLINE_MS = 60_000
+const POLL_INTERVAL_MS = 500
+
+type Json = Record<string, unknown>
+
+function asObject(value: unknown): Json | null {
+  return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Json : null
+}
+
+function asText(value: unknown): string | null {
+  return typeof value === 'string' ? value : null
+}
+
+function asCount(value: unknown): number | null {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : null
+}
+
+export function asItems(value: unknown): Json[] {
+  const items = asObject(value)?.items
+  return Array.isArray(items)
+    ? items.flatMap((item) => {
+        const entry = asObject(item)
+        return entry ? [entry] : []
+      })
+    : []
+}
+
+type FormalRow = { order: number | null; questionId: string; candidateId: string; approved: boolean }
+
+/**
+ * Matcher-facing projection of a formal PaperQuestion row: a count, a boolean
+ * and validated UUIDs only. Unverified API strings (stem text, quality status,
+ * malformed ids) never reach an assertion message.
+ */
+export function formalRow(item: Json): FormalRow {
+  const questionId = asText(item.question_id) ?? ''
+  const candidateId = asText(item.candidate_id) ?? ''
+  return {
+    order: asCount(item.source_order),
+    questionId: UUID.test(questionId) ? questionId : '',
+    candidateId: UUID.test(candidateId) ? candidateId : '',
+    approved: asText(item.candidate_status) === 'approved',
+  }
+}
+
+type JsonReply = { status: number; body: unknown }
+
+/**
+ * Fixed-error boundary for every real GET: a transport failure keeps no cause,
+ * stack or message of its own (Playwright call logs carry cookies and request
+ * headers), and an unreadable body is a fixed failure instead of a silent null.
+ */
+export async function readJson(request: APIRequestContext, path: string): Promise<JsonReply> {
+  let response: APIResponse
+  try {
+    response = await request.get(`${ORIGIN}${path}`)
+  } catch {
+    throw new Error(`${FAILURE}controlled request could not be read`)
+  }
+  let body: unknown
+  try {
+    body = await response.json()
+  } catch {
+    throw new Error(`${FAILURE}controlled response could not be read`)
+  }
+  return { status: response.status(), body }
+}
+
+type JobProjection = {
+  status: string
+  errorCode: string
+  pipelineVersion: string
+  reviewMode: string
+  routingSucceeded: boolean
+  reviewPending: boolean
+  pendingCount: number
+  extractionSucceeded: boolean
+  embeddingSucceeded: boolean
+}
+
+/** Reduce a job response to fixed booleans/counts; raw payload never escapes. */
+function projectJob(value: unknown): JobProjection | null {
+  const job = asObject(value)
+  if (!job) return null
+  const states = asObject(job.stage_states) ?? {}
+  const routing = asObject(states.routing)
+  const review = asObject(states.question_review)
+  const extraction = asObject(states.extracting_questions)
+  const embedding = asObject(states.embedding)
+  return {
+    status: asText(job.status) ?? '',
+    errorCode: asText(job.error_code) ?? '',
+    pipelineVersion: asText(job.pipeline_version) ?? '',
+    reviewMode: asText(job.review_mode) ?? '',
+    routingSucceeded: routing?.status === 'succeeded',
+    reviewPending: review?.status === 'pending',
+    pendingCount: asCount(review?.pending_count) ?? 0,
+    extractionSucceeded: extraction?.status === 'succeeded',
+    embeddingSucceeded: embedding?.status === 'succeeded',
+  }
+}
+
+type ImportReceipt = { jobId: string; paperId: string; paperTitle: string }
+
+function projectReceipt(value: unknown, status: number): ImportReceipt {
+  const body = asObject(value)
+  const jobId = asText(body?.job_id)
+  const paperId = asText(body?.paper_id)
+  const paperTitle = asText(body?.paper_title)
+  if (status !== 202 || body?.duplicate !== false || !jobId || !UUID.test(jobId)
+      || !paperId || !UUID.test(paperId) || !paperTitle) {
+    throw new Error(`${FAILURE}import submission was not accepted as a new job`)
+  }
+  return { jobId, paperId, paperTitle }
+}
+
+/**
+ * Bounded poll of the real job endpoint. It returns only after the routing
+ * stage succeeded and the question-review gate is pending; a failed or
+ * cancelled job ends the wait immediately with a fixed error.
+ */
+async function waitForQuestionReview(request: APIRequestContext, jobId: string): Promise<void> {
+  const deadline = Date.now() + JOB_DEADLINE_MS
+  for (;;) {
+    const reply = await readJson(request, `/api/v1/imports/${jobId}`)
+    if (reply.status !== 200) throw new Error(`${FAILURE}import progress could not be read`)
+    const job = projectJob(reply.body)
+    if (!job) throw new Error(`${FAILURE}import progress was not understood`)
+    if (job.status === 'failed' || job.status === 'cancelled' || job.errorCode) {
+      throw new Error(`${FAILURE}import job stopped before question review`)
+    }
+    if (job.routingSucceeded && job.reviewPending && job.pendingCount >= 1) {
+      if (job.pipelineVersion !== PIPELINE_VERSION || job.reviewMode !== 'automatic'
+          || !job.extractionSucceeded || !job.embeddingSucceeded) {
+        throw new Error(`${FAILURE}import pipeline contract was not satisfied`)
+      }
+      return
+    }
+    if (Date.now() >= deadline) throw new Error(`${FAILURE}question review was not reached in time`)
+    await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS))
+  }
+}
+
+/** Bounded poll until the real approval transaction is visible to the API. */
+async function waitForCandidateApproved(
+  request: APIRequestContext, paperId: string, candidateId: string,
+): Promise<void> {
+  const deadline = Date.now() + APPROVAL_DEADLINE_MS
+  const path = `/api/v1/reviews/papers/${paperId}/candidates?status=all&page=1&page_size=20`
+  for (;;) {
+    const reply = await readJson(request, path)
+    if (reply.status !== 200) throw new Error(`${FAILURE}review candidates could not be read`)
+    const item = asItems(reply.body).find((candidate) => asText(candidate.id) === candidateId)
+    const status = item ? asText(item.status) : null
+    if (status === 'approved' && item && !needsReview(item)) return
+    if (status === 'rejected' || status === 'superseded') {
+      throw new Error(`${FAILURE}approved candidate left the review queue unexpectedly`)
+    }
+    if (Date.now() >= deadline) throw new Error(`${FAILURE}candidate approval was not persisted in time`)
+    await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS))
+  }
+}
+
+function approvedCandidateId(url: string): string {
+  const match = /^\/api\/v1\/question-candidates\/([0-9a-f-]{36})\/approve$/.exec(new URL(url).pathname)
+  return match ? match[1] : ''
+}
+
+/** Mirrors the list UI: a provisional approval still needs the review gate. */
+function needsReview(item: Json): boolean {
+  const status = asText(item.status)
+  return status === 'review_required'
+    || (status === 'approved' && asText(item.review_route) === 'provisional')
+}
+
+async function login(page: Page, account: BrowserAccount): Promise<void> {
+  await page.goto(`${ORIGIN}/login?returnTo=%2Fimports`)
+  await expect(page.getByRole('button', { name: '登录', exact: true })).toBeEnabled()
+  await page.getByLabel('用户名', { exact: true }).fill(account.username)
+  // A failed action must not place the random test password in a reporter log.
+  try {
+    await page.getByLabel('密码', { exact: true }).fill(account.password)
+  } catch {
+    throw new Error(`${FAILURE}credential field could not be filled`)
+  }
+  await page.getByRole('button', { name: '登录', exact: true }).click()
+  await expect(page).toHaveURL(`${ORIGIN}/imports`)
+  await expect(page.getByRole('navigation', { name: '控制台主导航' })).toBeVisible()
+}
+
+// Artifact options are worker-scoped in pinned Playwright: file scope only.
+test.use({
+  baseURL: ORIGIN,
+  storageState: { cookies: [], origins: [] },
+  trace: 'off', video: 'off', screenshot: 'off', serviceWorkers: 'block',
+})
+
+test.describe('owned import pipeline (Chromium desktop)', () => {
+  // A retry must be a NEW owned round with a fresh database and source.
+  test.describe.configure({ mode: 'serial', retries: 0 })
+  test.skip(({ browserName, isMobile }) => browserName !== 'chromium' || isMobile,
+    'The owned import pipeline slice explicitly covers desktop Chromium only')
+
+  test('real PDF upload reaches reviewed formal paper questions', async ({ page, context }) => {
+    test.setTimeout(180_000)
+    const grant = requireControlledE2E()
+    const accounts = readBrowserAccounts(grant)
+    await login(page, accounts.user)
+
+    await page.getByRole('button', { name: '新建导入', exact: true }).click()
+    const dialog = page.getByRole('dialog', { name: '新建导入' })
+    await expect(dialog).toBeVisible()
+    await dialog.getByRole('button', { name: 'PDF 文件', exact: true }).click()
+
+    // Source integrity is not a controller capability: re-handshake for the
+    // exact fixed case immediately before selecting the in-memory payload.
+    const sourceGrant = requireControlledE2E()
+    if (sourceGrant.fake_cases !== 'import_pipeline' || sourceGrant.run_id !== grant.run_id) {
+      throw new Error(`${FAILURE}controlled import case changed`)
+    }
+    const source = readImportSource(sourceGrant)
+    try {
+      // The frozen payload goes straight to the input: Playwright reads the
+      // non-enumerable Buffer explicitly, so no enumerable copy of the bytes
+      // is built and no path is read.
+      await dialog.locator('input[aria-label="选择 PDF 文件"]').setInputFiles(source)
+    } catch {
+      throw new Error(`${FAILURE}owned source could not be selected`)
+    }
+    await expect(dialog.getByText('已选 1 份 PDF')).toBeVisible()
+
+    const submission = page.waitForResponse((response) =>
+      response.url() === `${ORIGIN}/api/v1/imports/file` && response.request().method() === 'POST')
+    const submit = dialog.getByRole('button', { name: '开始导入', exact: true })
+    await expect(submit).toBeEnabled()
+    await submit.click()
+    const reply = await submission
+    const receipt = projectReceipt(await reply.json().catch(() => null), reply.status())
+    await expect(dialog).toBeHidden({ timeout: 30_000 })
+
+    await waitForQuestionReview(context.request, receipt.jobId)
+
+    const row = page.getByRole('button', { name: `展开试卷 ${receipt.paperTitle} 的任务详情`, exact: true })
+    await expect(row).toBeVisible({ timeout: 30_000 })
+    await row.click()
+    const detail = page.getByRole('region', { name: '任务详情' })
+    await expect(detail).toBeVisible()
+    const reviewLink = detail.getByRole('link', { name: '去审核', exact: true })
+    await expect(reviewLink).toBeVisible({ timeout: 60_000 })
+    await reviewLink.click()
+    await expect(page).toHaveURL(`${ORIGIN}/reviews?paper=${receipt.paperId}`)
+
+    // Formal PaperQuestion↔Question rows must not exist before the review gate.
+    const before = await readJson(context.request, `/api/v1/papers/${receipt.paperId}/questions`)
+    expect(before.status).toBe(200)
+    expect(asItems(before.body).length).toBe(0)
+
+    const candidatesReply = await readJson(context.request,
+      `/api/v1/reviews/papers/${receipt.paperId}/candidates?status=all&page=1&page_size=20`)
+    expect(candidatesReply.status).toBe(200)
+    const candidates = asItems(candidatesReply.body)
+    expect(candidates.length).toBe(2)
+    expect(candidates.map((item) => asCount(item.source_order))).toEqual([1, 2])
+    const candidateIds = new Set(candidates.map((item) => {
+      const id = asText(item.id) ?? ''
+      return UUID.test(id) ? id : ''
+    }))
+    expect(candidateIds.size).toBe(2)
+    expect([...candidateIds].every((id) => UUID.test(id))).toBe(true)
+    const pendingIds = new Set(candidates.filter(needsReview).map((item) => {
+      const id = asText(item.id) ?? ''
+      return UUID.test(id) ? id : ''
+    }))
+    expect(pendingIds.size).toBeGreaterThanOrEqual(1)
+    const initialPending = pendingIds.size
+
+    let approvals = 0
+    while (pendingIds.size > 0) {
+      const open = page.getByRole('button', { name: '审核题目', exact: true }).first()
+      await expect(open).toBeVisible({ timeout: 60_000 })
+      await open.click()
+      // Readiness includes real image decode, bundle summary and sourceReady.
+      await expect(page.getByRole('region', { name: '确认材料对照' })).toBeVisible({ timeout: 60_000 })
+      const approve = page.getByRole('button', { name: '通过并保存', exact: true })
+      await expect(approve).toBeEnabled({ timeout: 120_000 })
+      const approval = page.waitForResponse((response) =>
+        response.request().method() === 'POST'
+        && /^\/api\/v1\/question-candidates\/[0-9a-f-]{36}\/approve$/.test(new URL(response.url()).pathname))
+      await approve.click()
+      const approved = await approval
+      expect(approved.status()).toBe(200)
+      const candidateId = approvedCandidateId(approved.url())
+      expect(UUID.test(candidateId)).toBe(true)
+      expect(pendingIds.delete(candidateId)).toBe(true)
+      approvals += 1
+      await waitForCandidateApproved(context.request, receipt.paperId, candidateId)
+      if (pendingIds.size > 0) await page.goto(`${ORIGIN}/reviews?paper=${receipt.paperId}`)
+    }
+    expect(approvals).toBe(initialPending)
+
+    const after = await readJson(context.request, `/api/v1/papers/${receipt.paperId}/questions`)
+    expect(after.status).toBe(200)
+    const questions = asItems(after.body)
+    expect(questions.length).toBe(2)
+    const rows = questions.map(formalRow)
+    expect(rows.map((row) => row.order)).toEqual([1, 2])
+    expect(rows.every((row) => row.questionId !== '' && row.candidateId !== '')).toBe(true)
+    expect(rows.every((row) => row.approved)).toBe(true)
+    expect(rows.every((row) => candidateIds.has(row.candidateId))).toBe(true)
+    const questionIds = rows.map((row) => row.questionId)
+    const linkedCandidateIds = rows.map((row) => row.candidateId)
+    expect(new Set(questionIds).size).toBe(2)
+    expect(new Set(linkedCandidateIds).size).toBe(2)
+
+    // An independent second GET must still expose the same formal rows.
+    const repeated = await readJson(context.request, `/api/v1/papers/${receipt.paperId}/questions`)
+    expect(repeated.status).toBe(200)
+    const repeatedRows = asItems(repeated.body).map(formalRow)
+    expect(repeatedRows.length).toBe(2)
+    expect(repeatedRows.map((row) => row.order)).toEqual([1, 2])
+    expect(repeatedRows.every((row) => row.questionId !== '' && row.candidateId !== '')).toBe(true)
+    expect(repeatedRows.every((row) => row.approved)).toBe(true)
+    expect(repeatedRows.map((row) => row.questionId)).toEqual(questionIds)
+    expect(repeatedRows.map((row) => row.candidateId)).toEqual(linkedCandidateIds)
+  })
+})
