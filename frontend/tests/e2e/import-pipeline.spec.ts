@@ -6,6 +6,15 @@
 // real GETs, and the review is approved through the rendered UI button.
 import { expect, test, type APIRequestContext, type APIResponse, type Page } from '@playwright/test'
 
+import {
+  IMPORT_DETAIL_REGION_NAME,
+  IMPORT_DETAIL_REVIEW_LINK_NAME,
+  IMPORT_LIST_REGION_NAME,
+  ensureImportDetailExpanded,
+  importDetailSectionSelector,
+  importDetailToggleSelector,
+  type ImportDetailProbe,
+} from '../unit/import-detail-expansion'
 import { readBrowserAccounts, type BrowserAccount } from './browser-auth-fixture'
 import { requireControlledE2E } from './control'
 import { readImportSource } from './import-source-fixture'
@@ -205,6 +214,55 @@ async function login(page: Page, account: BrowserAccount): Promise<void> {
   await expect(page.getByRole('navigation', { name: '控制台主导航' })).toBeVisible()
 }
 
+/** Drives the rendered list by its aria contract, never by the toggle label. */
+function importDetailProbe(page: Page): ImportDetailProbe {
+  const list = page.getByRole('region', { name: IMPORT_LIST_REGION_NAME })
+  const toggle = (jobId: string) => list.locator(importDetailToggleSelector(jobId))
+  const detail = (jobId: string) => page.locator(importDetailSectionSelector(jobId))
+  return {
+    async toggle(jobId) {
+      const target = toggle(jobId)
+      await expect(target.first()).toBeAttached({ timeout: 30_000 })
+      const first = target.first()
+      return {
+        count: await target.count(),
+        visible: await first.isVisible(),
+        expanded: await first.getAttribute('aria-expanded'),
+      }
+    },
+    async clickToggle(jobId) {
+      await toggle(jobId).first().click()
+    },
+    async waitExpanded(jobId) {
+      try {
+        await expect(toggle(jobId).first()).toHaveAttribute('aria-expanded', 'true', { timeout: 30_000 })
+        return true
+      } catch {
+        return false
+      }
+    },
+    async detailVisible(jobId) {
+      try {
+        // Expanding may fetch the detail; keep the bounded wait the old code had.
+        await expect(detail(jobId)).toBeVisible({ timeout: 30_000 })
+        return true
+      } catch {
+        return false
+      }
+    },
+    async reviewHref(jobId) {
+      const link = detail(jobId).getByRole('link', { name: IMPORT_DETAIL_REVIEW_LINK_NAME, exact: true })
+      try {
+        // Question review is reached asynchronously; keep the old 60s tolerance.
+        await expect(link).toHaveCount(1, { timeout: 60_000 })
+      } catch {
+        return null
+      }
+      return link.getAttribute('href')
+    },
+  }
+}
+
 // Artifact options are worker-scoped in pinned Playwright: file scope only.
 test.use({
   baseURL: ORIGIN,
@@ -257,13 +315,16 @@ test.describe('owned import pipeline (Chromium desktop)', () => {
 
     await waitForQuestionReview(context.request, receipt.jobId)
 
-    const row = page.getByRole('button', { name: `展开试卷 ${receipt.paperTitle} 的任务详情`, exact: true })
-    await expect(row).toBeVisible({ timeout: 30_000 })
-    await row.click()
-    const detail = page.getByRole('region', { name: '任务详情' })
-    await expect(detail).toBeVisible()
-    const reviewLink = detail.getByRole('link', { name: '去审核', exact: true })
-    await expect(reviewLink).toBeVisible({ timeout: 60_000 })
+    // A fresh submission selects the new job as preferred, so the row may
+    // already be expanded and its toggle may read 「收起」. Check the aria
+    // contract (aria-controls/aria-expanded) instead of assuming the label.
+    await ensureImportDetailExpanded(importDetailProbe(page), {
+      jobId: receipt.jobId, paperId: receipt.paperId,
+    }, ORIGIN)
+    const reviewLink = page.locator(importDetailSectionSelector(receipt.jobId))
+      .getByRole('link', { name: IMPORT_DETAIL_REVIEW_LINK_NAME, exact: true })
+    await expect(page.locator(importDetailSectionSelector(receipt.jobId)))
+      .toHaveAccessibleName(IMPORT_DETAIL_REGION_NAME)
     await reviewLink.click()
     await expect(page).toHaveURL(`${ORIGIN}/reviews?paper=${receipt.paperId}`)
 
