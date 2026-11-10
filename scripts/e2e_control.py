@@ -19,7 +19,6 @@ import os
 from pathlib import Path
 import re
 import secrets
-import shutil
 import socket
 import stat
 import sys
@@ -307,24 +306,11 @@ def _write_new(path: Path, value: dict) -> None:
 
 
 def _copy_frontend(destination: Path) -> None:
-    source = REPO / 'frontend'
-    excluded = {'node_modules', '.git', '.next', 'out', 'test-results', 'playwright-report', '.DS_Store'}
-    def ignore(directory, names):
-        return [name for name in names if name in excluded or name.startswith('.env')]
-    # Do not follow source symlinks into host files/secrets. Only the separately
-    # checked dependency tree below is shared, and its contents are not modified.
-    for directory, directories, files in os.walk(source, followlinks=False):
-        directories[:] = [name for name in directories if name not in excluded and not name.startswith('.env')]
-        for name in directories + [name for name in files if name not in excluded and not name.startswith('.env')]:
-            if (Path(directory) / name).is_symlink():
-                _fail('frontend source symlinks are not allowed in a controlled copy')
-    shutil.copytree(source, destination, ignore=ignore, dirs_exist_ok=True)
-    # copytree copies source directory metadata too; the run boundary stays0700.
-    destination.chmod(0o700)
-    dependencies = source / 'node_modules'
-    if not dependencies.is_dir():
-        _fail('install frontend dependencies before controlled E2E; no fallback to another checkout')
-    (destination / 'node_modules').symlink_to(dependencies.resolve(), target_is_directory=True)
+    # Cold until the controller has acquired its lease and owned directories.
+    # Source paths are fixed here, not new caller argv/environment authority.
+    from e2e_frontend_copy import copy_frontend
+
+    copy_frontend(source=REPO / 'frontend', destination=destination)
 
 
 class _Supervisor:

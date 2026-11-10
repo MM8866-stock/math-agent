@@ -235,5 +235,34 @@ class ListenerCustodyOfflineTests(unittest.TestCase):
         fake.__exit__.assert_called_once()
 
 
+class FrontendCopyWiringOfflineTests(unittest.TestCase):
+    """The controller wires the frozen copy lazily and pins the source root."""
+
+    def test_control_module_does_not_import_the_copy_at_import_time(self):
+        import subprocess
+        script = (
+            'import sys; sys.path.insert(0, {!r}); import e2e_control; '
+            "print('e2e_frontend_copy' in sys.modules)"
+        ).format(str(control.REPO / 'scripts'))
+        completed = subprocess.run(
+            [sys.executable, '-I', '-B', '-c', script],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr[-500:])
+        self.assertEqual(completed.stdout.strip(), 'False')
+
+    def test_copy_frontend_pins_the_repository_source_and_destination(self):
+        import e2e_frontend_copy
+        from unittest.mock import patch
+        destination = Path('/tmp/owned-frontend-destination')
+        with patch.object(e2e_frontend_copy, 'copy_frontend') as fake:
+            control._copy_frontend(destination)
+        fake.assert_called_once_with(
+            source=control.REPO / 'frontend', destination=destination
+        )
+
+
 if __name__ == '__main__':
     unittest.main()
