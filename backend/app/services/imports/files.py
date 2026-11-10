@@ -67,10 +67,11 @@ def _open_uploads_directory(*, create: bool) -> int:
 
     root_fd = os.open(root, _DIRECTORY_FLAGS)
     try:
-        try:
-            os.mkdir("uploads", mode=0o700, dir_fd=root_fd)
-        except FileExistsError:
-            pass
+        if create:
+            try:
+                os.mkdir("uploads", mode=0o700, dir_fd=root_fd)
+            except FileExistsError:
+                pass
         return os.open("uploads", _DIRECTORY_FLAGS, dir_fd=root_fd)
     finally:
         os.close(root_fd)

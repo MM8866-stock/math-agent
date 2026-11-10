@@ -132,77 +132,12 @@ def _network_guard(grant):
 
 
 def _storage_guard(grant):
-    """Confine Python-side mutations to owned storage/tmp; never clean host paths.
+    """Install the cold, process-local guard before loading application settings."""
+    from e2e_storage_guard import install_storage_guard
 
-    This is a cooperative harness guard, not an OS sandbox for arbitrary native
-    code. Backend subprocess creation is closed because a new executable would
-    otherwise lose these process-local guards.
-    """
-    import fcntl
-    import stat
-    roots = (Path(grant['storage']), Path(grant['root']) / 'tmp')
-    def fd_path(fd):
-        if sys.platform == 'darwin':
-            return Path(os.fsdecode(fcntl.fcntl(fd, 50, bytes(1024)).split(b'\0', 1)[0]))
-        if sys.platform.startswith('linux'):
-            return Path(os.readlink('/proc/self/fd/' + str(fd)))
-        raise RuntimeError('E2E_CONTROL: unsupported descriptor ownership platform')
-    def checked(value, directory_fd=-1):
-        if isinstance(value, int):
-            candidate = fd_path(value)
-        else:
-            candidate = Path(os.fsdecode(value))
-            if not candidate.is_absolute():
-                candidate = (fd_path(directory_fd) if directory_fd not in (-1, None) else Path.cwd()) / candidate
-        candidate = Path(os.path.abspath(candidate))
-        root = next((root for root in roots if candidate == root or candidate.is_relative_to(root)), None)
-        if root is None:
-            raise RuntimeError('E2E_CONTROL: storage mutation is outside owned storage/tmp')
-        # Refuse symlinks and multiply linked files at every existing component;
-        # lexical containment alone does not establish storage ownership.
-        current = root
-        for part in ('', *candidate.relative_to(root).parts):
-            current = current / part if part else current
-            try:
-                info = current.lstat()
-            except FileNotFoundError:
-                continue
-            if (stat.S_ISLNK(info.st_mode) or info.st_uid != os.getuid()
-                    or (stat.S_ISREG(info.st_mode) and info.st_nlink != 1)):
-                raise RuntimeError('E2E_CONTROL: storage target has unowned symlink/hardlink components')
-        return candidate
-    original_open = os.open
-    def guarded_open(path, flags, mode=0o777, *, dir_fd=None):
-        # Python's open audit event omits dir_fd. Resolve that information here,
-        # then feed the exact checked absolute path to the underlying syscall.
-        if flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND):
-            require_backend_context()
-            path = checked(path, dir_fd)
-            dir_fd = None
-            flags |= os.O_NOFOLLOW
-        return original_open(path, flags, mode, dir_fd=dir_fd)
-    os.open = guarded_open
-    def audit(event, args):
-        if event in ('subprocess.Popen', 'os.system', 'os.fork', 'os.forkpty', 'os.posix_spawn', 'os.exec'):
-            raise RuntimeError('E2E_CONTROL: backend child executables are not granted')
-        targets = []
-        if event == 'open':
-            flags = args[2]
-            if isinstance(flags, int) and flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND):
-                targets = [(args[0], -1)]
-        elif event in ('os.remove', 'os.rmdir', 'os.mkdir', 'os.chmod', 'os.chown', 'os.utime'):
-            targets = [(args[0], args[-1])]
-        elif event in ('os.rename', 'os.link'):
-            targets = [(args[0], args[2]), (args[1], args[3])]
-        elif event in ('os.symlink', 'os.truncate', 'os.ftruncate'):
-            # No symlink creation; truncate APIs vary in audit arity and are not
-            # needed by this harness. Ordinary checked open(..., 'w') is enough.
-            raise RuntimeError('E2E_CONTROL: unsupported storage mutation primitive')
-        if targets:
-            require_backend_context()
-            for value, directory_fd in targets:
-                checked(value, directory_fd)
-    sys.addaudithook(audit)
+    # Resolve callbacks at each operation: never freeze a cached grant or role.
+    install_storage_guard(grant, require_context=lambda: require_backend_context(),
+                          current_purpose=lambda: _PURPOSE)
 
 
 _DATABASE_IDENTITY_SQL = (
@@ -1023,6 +958,9 @@ def bootstrap(purpose: str):
         if grant.get('fake_cases') == 'import_pipeline':
             from e2e_import_transports import install_import_transports
             install_import_transports()
+            if purpose in ('api', 'worker'):
+                from e2e_artifact_permissions import install_artifact_permissions
+                install_artifact_permissions()
         return grant
     except BaseException:
         _close_api_listener()
