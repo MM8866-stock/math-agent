@@ -10,7 +10,7 @@
 
 ## 已有报告
 
-- [浏览器认证专用数据库阶段验收](<2026-11-07-浏览器认证专用数据库阶段验收.md>)：认证与完整迁移已有分层证据；新独占轮 `e81f0f4d897ffdff4bf76b1bee27730d` 通过真实 production build/start、UI PDF 上传、sourceReady 人工批准及两次正式关联 GET 的固定 Chromium desktop 单场景，串行零重试；证据为原强断言通过和保留产物，未独立读库、未保留 Playwright stdout。原 daemon 三完整 ID 404、53 条 journal／22 个已完成 pending 操作及无 owned 进程已另行核证，整 lease／journal 保全归档且 resource mutation 为 0。历史失败保留；重复／恢复／竞态、移动端、三轮干净复现、远端 CI、许可质量评测与主树部署未完，无收费调用。
+- [浏览器认证专用数据库阶段验收](<2026-11-07-浏览器认证专用数据库阶段验收.md>)：认证与完整迁移已有分层证据；最新独占轮 `8293f3cfca924782729528502d5fcede` 通过真实 production UI 上传／sourceReady 首次批准／两次正式关联 GET，并验证旧审核 version 409→fresh version 200 same formal ID、同 PDF 第二次 UI 上传 200 duplicate=true 新 skipped job 且关联不增。固定 Chromium desktop 单声明、串行零重试；未独立读库、未保留 Playwright stdout。原 daemon 三完整 ID 404、49 条 journal／20 个已完成 pending 操作和无 owned 进程已另行核证，整 lease／journal 保全归档、resource mutation 为 0。历史失败保留；外部失败恢复／worker 与重复会话竞态、移动端、三轮干净复现、远端 CI、许可质量评测与主树部署未完，无收费调用。
 
 - [组卷网单题识别失败恢复验收](<2026-10-26-组卷网单题识别失败恢复验收.md>)：已实施并主树四服务部署；预算内纠错、真实来源保全/待补录与终审门禁，后端 68、前端 4 项及标准构建/95 资源检查通过；旧任务/缓存/计费/暂停批次只读不变，既有失败及外部审核 5xx 边界另列。
 
