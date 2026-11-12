@@ -128,7 +128,8 @@ def install_import_transports() -> None:
 
     fixture = build_import_fixture()
     app = make_model_app(secrets.model_key, seed=fixture.model_seed,
-                         review_scenario='second_needs_review')
+                         review_scenario='second_needs_review',
+                         embedding_failures=1 if purpose == 'worker' else 0)
     routes = {endpoint + '/models': 'GET', endpoint + '/chat/completions': 'POST',
               endpoint + '/embeddings': 'POST'}
 

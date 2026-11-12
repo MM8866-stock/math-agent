@@ -475,3 +475,61 @@ assert not module._installed
 print(json.dumps({'second_assignment_rolled_back': True}))
 ''')
         self.assertEqual(result, {"second_assignment_rolled_back": True})
+
+    def test_worker_install_budgets_exactly_one_embedding_503_for_the_real_client(self):
+        result = _child(_SIMULATED_CONTEXT + "\nbackend._PURPOSE = 'worker'\n" + r'''
+module.install_import_transports()
+from app.clients.embedding import EmbeddingClient, EmbeddingClientConfig, EmbeddingError
+from app.services.settings import model_providers
+from e2e_fake_model_app import EMBEDDING_MODEL
+assert model_providers.PinnedAsyncHTTPTransport.__name__ == 'ModelTransport'
+client = EmbeddingClient(config=EmbeddingClientConfig(
+    api_url=_GRANT['fake_url'], api_key=secrets.model_key, model_name=EMBEDDING_MODEL,
+    api_path='/embeddings', max_input_tokens=4096, batch_token_budget=4096, batch_size=8,
+    max_concurrency=1, timeout_seconds=5.0, max_attempts=1),
+    gateway=model_providers.get_model_http_gateway())
+async def exercise():
+    try:
+        await client.embed(['owned retry unit input'])
+    except EmbeddingError as error:
+        failure = {'code': error.code, 'retryable': error.retryable, 'message': str(error)}
+    else:
+        raise AssertionError('single_attempt_client_did_not_fail')
+    vectors = await client.embed(['owned retry unit input'])
+    return failure, vectors
+failure, vectors = asyncio.run(exercise())
+assert failure == {'code': 'EMBEDDING_REQUEST_FAILED', 'retryable': True,
+                   'message': 'embedding HTTP 503'}, failure
+assert len(vectors) == 1 and len(vectors[0]) == 1024
+print(json.dumps({'code': failure['code'], 'retryable': failure['retryable'],
+                  'vectors': len(vectors), 'dimensions': len(vectors[0])}))
+''')
+        self.assertEqual(result, {"code": "EMBEDDING_REQUEST_FAILED", "retryable": True,
+                                  "vectors": 1, "dimensions": 1024})
+
+    def test_setup_and_api_installs_never_budget_an_embedding_failure(self):
+        body = r'''
+module.install_import_transports()
+from app.clients.embedding import EmbeddingClient, EmbeddingClientConfig, EmbeddingError
+from app.services.settings import model_providers
+from e2e_fake_model_app import EMBEDDING_MODEL
+assert model_providers.PinnedAsyncHTTPTransport.__name__ == 'ModelTransport'
+client = EmbeddingClient(config=EmbeddingClientConfig(
+    api_url=_GRANT['fake_url'], api_key=secrets.model_key, model_name=EMBEDDING_MODEL,
+    api_path='/embeddings', max_input_tokens=4096, batch_token_budget=4096, batch_size=8,
+    max_concurrency=1, timeout_seconds=5.0, max_attempts=1),
+    gateway=model_providers.get_model_http_gateway())
+async def exercise():
+    try:
+        vectors = await client.embed(['owned api unit input'])
+    except EmbeddingError as error:
+        raise AssertionError('unexpected embedding failure: ' + error.code)
+    return len(vectors), len(vectors[0])
+count, dimensions = asyncio.run(exercise())
+assert (count, dimensions) == (1, 1024), (count, dimensions)
+print(json.dumps({'vectors': count, 'dimensions': dimensions}))
+'''
+        for purpose in ("setup", "api"):
+            with self.subTest(purpose=purpose):
+                result = _child(_SIMULATED_CONTEXT + f"\nbackend._PURPOSE = {purpose!r}\n" + body)
+                self.assertEqual(result, {"vectors": 1, "dimensions": 1024})

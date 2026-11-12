@@ -28,7 +28,9 @@ import {
   projectConflict,
   projectDuplicateReceipt,
   projectFormalQuestion,
+  projectJob,
   projectReceipt,
+  projectRetryAccepted,
   projectReviewContext,
   projectSkippedJob,
   readJson,
@@ -45,6 +47,7 @@ const FIXED_CAPTURE = 'IMPORT_PIPELINE: approval payload did not match the revie
 const FIXED_CAPTURE_READ = 'IMPORT_PIPELINE: approval payload could not be read'
 const FIXED_DUPLICATE = 'IMPORT_PIPELINE: duplicate submission was not a skipped duplicate job'
 const FIXED_REPLAY = 'IMPORT_PIPELINE: approval replay did not return the formal question'
+const FIXED_RETRY = 'IMPORT_PIPELINE: retry of the failed import job was not accepted'
 
 const ORIGIN = 'http://127.0.0.1:3000'
 const BUNDLE = '1'.repeat(64)
@@ -506,5 +509,126 @@ describe('material comparison projection', () => {
       { bundleHash: capturedBundle, contentHash: capturedContent },
       { bundleHash: '', contentHash: '' },
     )).toEqual({ bundleHashMatches: false, contentHashMatches: false })
+  })
+})
+
+describe('embedding failure and retry projections', () => {
+  const failedJob = {
+    id: JOB,
+    status: 'failed',
+    stage: 'embedding',
+    error_code: 'EMBEDDING_REQUEST_FAILED',
+    retry_count: 0,
+    error_detail: { message: SECRET, retryable: true },
+    pipeline_version: 'mineru-region-v1',
+    review_mode: 'automatic',
+    stage_states: {
+      extracting_questions: {
+        status: 'succeeded',
+        attempt_token: QUESTION,
+        question_count: 2,
+        model_calls: 5,
+        questions: { q0001: { stem_text: SECRET } },
+      },
+      embedding: {
+        status: 'failed',
+        error: { code: 'EMBEDDING_REQUEST_FAILED', message: SECRET, retryable: true },
+      },
+    },
+  }
+
+  it('projects a failed embedding job to fixed scalars only', () => {
+    const job = projectJob(failedJob)
+
+    expect(job).not.toBeNull()
+    expect(job?.status).toBe('failed')
+    expect(job?.stage).toBe('embedding')
+    expect(job?.errorCode).toBe('EMBEDDING_REQUEST_FAILED')
+    expect(job?.retryCount).toBe(0)
+    expect(job?.embeddingFailed).toBe(true)
+    expect(job?.embeddingRetryable).toBe(true)
+    expect(job?.errorCleared).toBe(false)
+    expect(job?.extraction).toEqual({
+      status: 'succeeded', attemptToken: QUESTION, questionCount: 2, modelCalls: 5,
+    })
+    expectNoSentinel(JSON.stringify(job))
+  })
+
+  it('never keeps an unverified stage identity or a hostile count', () => {
+    const job = projectJob({
+      id: SENTINELS[0],
+      status: SECRET,
+      stage: SECRET,
+      error_code: SECRET,
+      retry_count: SECRET,
+      stage_states: {
+        extracting_questions: {
+          status: SECRET, attempt_token: SECRET, question_count: SECRET, model_calls: SECRET,
+        },
+      },
+    })
+
+    expect(job?.jobId).toBe('')
+    expect(job?.retryCount).toBe(-1)
+    expect(job?.extraction.attemptToken).toBe('')
+    expect(job?.extraction.questionCount).toBe(-1)
+    expect(job?.extraction.modelCalls).toBe(-1)
+    expect(job?.embeddingFailed).toBe(false)
+    expect(job?.embeddingRetryable).toBe(false)
+    expectNoSentinel(JSON.stringify(job))
+  })
+
+  it('reads a cleared failure only from an absent job error and stage error', () => {
+    const cleared = projectJob({
+      ...failedJob,
+      status: 'running',
+      error_code: null,
+      retry_count: 1,
+      stage_states: {
+        ...failedJob.stage_states,
+        embedding: { status: 'succeeded', error: null },
+      },
+    })
+
+    expect(cleared?.errorCleared).toBe(true)
+    expect(cleared?.retryCount).toBe(1)
+    expect(cleared?.embeddingSucceeded).toBe(true)
+    expect(cleared?.embeddingFailed).toBe(false)
+    expect(cleared?.extraction).toEqual({
+      status: 'succeeded', attemptToken: QUESTION, questionCount: 2, modelCalls: 5,
+    })
+    expectNoSentinel(JSON.stringify(cleared))
+  })
+
+  it('accepts only a 202 retry answer for the same job with exactly one retry', () => {
+    expect(projectRetryAccepted({ id: JOB, retry_count: 1 }, 202)).toEqual({ jobId: JOB, retryCount: 1 })
+
+    const rejected: [unknown, number][] = [
+      [{ id: JOB, retry_count: 1 }, 200],
+      [{ id: JOB, retry_count: 0 }, 202],
+      [{ id: JOB, retry_count: 2 }, 202],
+      [{ id: SENTINELS[0], retry_count: 1 }, 202],
+      [{ retry_count: 1 }, 202],
+      [null, 202],
+    ]
+    for (const [body, status] of rejected) {
+      const error = syncFailure(() => projectRetryAccepted(body, status))
+      expect(error.message).toBe(FIXED_RETRY)
+      expectNoSentinel(error.message)
+      expectNoSentinel(String(error.stack))
+      expect(error.cause).toBeUndefined()
+    }
+  })
+
+  it('keeps the raw retry payload out of the accepted projection', () => {
+    const accepted = projectRetryAccepted({
+      ...failedJob,
+      retry_count: 1,
+      error_code: null,
+      error_detail: { message: SECRET, retryable: true },
+    }, 202)
+
+    expect(accepted).toEqual({ jobId: JOB, retryCount: 1 })
+    expectNoSentinel(JSON.stringify(accepted))
   })
 })

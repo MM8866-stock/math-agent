@@ -299,7 +299,10 @@ def _embedding_request(body: Any) -> dict[str, Any]:
     return {"object": "list", "data": data, "model": EMBEDDING_MODEL}
 
 
-def make_model_app(expected_key: str, *, seed: FixtureSeed, review_scenario: str = "all_passed") -> Callable[..., Awaitable[None]]:
+def make_model_app(
+    expected_key: str, *, seed: FixtureSeed, review_scenario: str = "all_passed",
+    embedding_failures: int = 0,
+) -> Callable[..., Awaitable[None]]:
     """Build a pure ASGI app for the explicit two-question seed.
 
     Prompt hashes identify the owned protocol instructions, not whole requests:
@@ -310,6 +313,8 @@ def make_model_app(expected_key: str, *, seed: FixtureSeed, review_scenario: str
     """
     if type(review_scenario) is not str or review_scenario not in ("all_passed", "second_needs_review"):
         raise ValueError("invalid_review_scenario")
+    if type(embedding_failures) is not int or not 0 <= embedding_failures <= 4:
+        raise ValueError("invalid_embedding_failures")
     if not isinstance(expected_key, str) or not expected_key or any(ord(c) < 33 or ord(c) > 126 for c in expected_key):
         raise ValueError("invalid_key")
     if not isinstance(seed, FixtureSeed) or any(not _digest(value) for value in (seed.page_sha256, seed.question1_sha256, seed.question2_sha256, seed.layout_instruction_sha256, seed.vision_prefix_sha256, seed.review_instruction_sha256)):
@@ -320,6 +325,7 @@ def make_model_app(expected_key: str, *, seed: FixtureSeed, review_scenario: str
                      or seed.current_layout_instruction_sha256 == seed.layout_instruction_sha256))):
         raise ValueError("invalid_seed")
     key = expected_key.encode("ascii")
+    remaining_embedding_failures = embedding_failures
 
     async def respond(send: Callable[..., Awaitable[Any]], status: int, payload: dict[str, Any]) -> None:
         data = _canonical(payload)
@@ -327,6 +333,7 @@ def make_model_app(expected_key: str, *, seed: FixtureSeed, review_scenario: str
         await send({"type": "http.response.body", "body": data})
 
     async def app(scope: dict[str, Any], receive: Callable[..., Awaitable[Any]], send: Callable[..., Awaitable[Any]]) -> None:
+        nonlocal remaining_embedding_failures
         if scope.get("type") == "lifespan":
             while True:
                 event = await receive()
@@ -384,6 +391,11 @@ def make_model_app(expected_key: str, *, seed: FixtureSeed, review_scenario: str
             result = _chat_request(body, seed, review_scenario) if path.endswith("/chat/completions") else _embedding_request(body)
         except (ValueError, TypeError, UnicodeError, RecursionError, OverflowError, KeyError, binascii.Error):
             await respond(send, 400, {"error": {"code": "invalid_request"}})
+            return
+        if path == "/v1/embeddings" and remaining_embedding_failures > 0:
+            # Admission is complete; consume before yielding to another request.
+            remaining_embedding_failures -= 1
+            await respond(send, 503, {"error": {"code": "embedding_unavailable"}})
             return
         await respond(send, 200, result)
 

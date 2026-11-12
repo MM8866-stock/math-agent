@@ -487,3 +487,112 @@ class FakeModelWireTests(unittest.IsolatedAsyncioTestCase):
         with patch("builtins.open", side_effect=AssertionError("file_io_forbidden")), patch("pathlib.Path.open", side_effect=AssertionError("file_io_forbidden")):
             app = make_model_app(KEY, seed=self.seed)
             self.assertTrue(callable(app))
+
+
+class EmbeddingFailureBudgetTests(unittest.IsolatedAsyncioTestCase):
+    """The 503 budget is a closure counter with exact admission and consumption rules."""
+
+    def setUp(self):
+        self.guards = [patch.object(socket.socket, name, side_effect=AssertionError("network_forbidden"))
+                       for name in ("connect", "connect_ex", "bind")]
+        for guard in self.guards:
+            guard.start()
+            self.addCleanup(guard.stop)
+        layout_instruction, review_instruction, extract = _protocols()
+        self.visual = extract["build_visual_request"](
+            {"question_key": "q0001", "question_no": "1", "figure_assets": [],
+             "parts": [{"part_id": "part_q0001", "role": "question", "page_no": 1, "rect": [100, 100, 500, 200]}]},
+            [Q1])
+        prefix = self.visual[0]["content"][0]["text"].split(MARKER)[0] + MARKER
+        self.seed = FixtureSeed(_sha(PAGE), _sha(Q1), _sha(Q2), _sha(layout_instruction.encode()),
+                                _sha(prefix.encode()), _sha(review_instruction.encode()))
+
+    def _app(self, failures=0):
+        return make_model_app(KEY, seed=self.seed, embedding_failures=failures)
+
+    async def _post(self, app, body=None, *, path="/v1/embeddings", method="POST", headers=None, raw=None):
+        """Every call gets a fresh ASGITransport over the same app, like a new worker client."""
+        headers = {"Authorization": "Bearer " + KEY} if headers is None else headers
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://fixture.invalid") as client:
+            return await client.request(method, path, headers=headers,
+                                        content=raw if raw is not None else json.dumps(body).encode())
+
+    async def _embedding(self, app, values=("alpha",)):
+        return await self._post(app, {"model": EMBEDDING_MODEL, "input": list(values)})
+
+    async def test_default_budget_is_zero_and_the_success_payload_is_unchanged(self):
+        default, explicit_zero = self._app(), self._app(0)
+        first = await self._embedding(default)
+        self.assertEqual(first.status_code, 200, first.text)
+        reference = await self._embedding(explicit_zero)
+        self.assertEqual(reference.status_code, 200)
+        self.assertEqual(first.json(), reference.json())
+        for _ in range(3):
+            self.assertEqual((await self._embedding(default)).status_code, 200)
+
+    async def test_factory_accepts_only_exact_int_budgets_in_range(self):
+        for value in (0, 1, 2, 3, 4):
+            with self.subTest(accepted=value):
+                self.assertTrue(callable(make_model_app(KEY, seed=self.seed, embedding_failures=value)))
+        for value in (True, False, 1.0, 2.0, "1", -1, 5, None, [1]):
+            with self.subTest(rejected=repr(value)):
+                with self.assertRaisesRegex(ValueError, "^invalid_embedding_failures$") as caught:
+                    make_model_app(KEY, seed=self.seed, embedding_failures=value)
+                self.assertNotIn(repr(value), str(caught.exception))
+
+    async def test_one_admitted_embedding_fails_then_the_budget_is_spent(self):
+        app = self._app(1)
+        failed = await self._embedding(app)
+        self.assertEqual(failed.status_code, 503)
+        self.assertEqual(failed.json(), {"error": {"code": "embedding_unavailable"}})
+        resumed = await self._embedding(app, ("alpha", "beta"))
+        self.assertEqual(resumed.status_code, 200, resumed.text)
+        self.assertEqual(len(resumed.json()["data"]), 2)
+        self.assertEqual(resumed.json()["data"][0]["embedding"],
+                         (await self._embedding(self._app(0))).json()["data"][0]["embedding"])
+
+    async def test_the_whole_budget_is_exactly_that_many_failures(self):
+        app = self._app(4)
+        statuses = [(await self._embedding(app)).status_code for _ in range(5)]
+        self.assertEqual(statuses, [503, 503, 503, 503, 200])
+
+    async def test_rejected_requests_never_consume_the_budget(self):
+        app = self._app(1)
+        valid = {"model": EMBEDDING_MODEL, "input": "alpha"}
+        self.assertEqual((await self._post(app, valid, headers={})).status_code, 401)
+        self.assertEqual((await self._post(app, valid, headers={"Authorization": "Bearer wrong"})).status_code, 401)
+        self.assertEqual((await self._post(app, valid, path="/v1/unknown")).status_code, 404)
+        self.assertEqual((await self._post(app, valid, method="GET")).status_code, 405)
+        self.assertEqual((await self._post(app, None, raw=b"{")).status_code, 400)
+        self.assertEqual((await self._post(app, {"model": EMBEDDING_MODEL, "input": []})).status_code, 400)
+        self.assertEqual((await self._post(app, {**valid, "extra": 1})).status_code, 400)
+        self.assertEqual((await self._post(app, None, raw=b"x" * (MAX_BODY_BYTES + 1))).status_code, 413)
+        # Only admitted requests were counted, so the first valid one is still the single 503.
+        self.assertEqual((await self._embedding(app)).status_code, 503)
+        self.assertEqual((await self._embedding(app)).status_code, 200)
+
+    async def test_models_and_chat_requests_never_consume_the_budget(self):
+        app = self._app(1)
+        self.assertEqual((await self._post(app, None, path="/v1/models", method="GET")).status_code, 200)
+        for _ in range(2):
+            chat = await self._post(app, {"model": CHAT_MODEL, "messages": self.visual},
+                                    path="/v1/chat/completions")
+            self.assertEqual(chat.status_code, 200, chat.text)
+        self.assertEqual((await self._embedding(app)).status_code, 503)
+        self.assertEqual((await self._embedding(app)).status_code, 200)
+
+    async def test_fresh_transports_share_the_same_budget(self):
+        app = self._app(1)
+        first = await self._embedding(app)
+        second = await self._embedding(app)
+        self.assertEqual((first.status_code, second.status_code), (503, 200))
+
+    async def test_concurrent_admitted_requests_consume_the_budget_exactly_once(self):
+        app = self._app(1)
+        body = {"model": EMBEDDING_MODEL, "input": ["concurrent"]}
+        first = await asyncio.gather(*(self._post(app, body) for _ in range(2)))
+        self.assertEqual(sorted(response.status_code for response in first), [200, 503])
+        winner = next(response for response in first if response.status_code == 200)
+        self.assertEqual(len(winner.json()["data"][0]["embedding"]), 1024)
+        second = await asyncio.gather(*(self._post(app, body) for _ in range(2)))
+        self.assertEqual([response.status_code for response in second], [200, 200])

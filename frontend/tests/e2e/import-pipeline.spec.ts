@@ -67,6 +67,17 @@ function asHash(value: unknown): string | null {
   return typeof value === 'string' && HASH.test(value) ? value : null
 }
 
+const TOKEN = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/
+
+/**
+ * A fixed-alphabet protocol token (status, stage, error code, mode). Anything
+ * else collapses to the empty string so no server text reaches an assertion.
+ */
+function asToken(value: unknown): string {
+  const text = asText(value)
+  return text !== null && TOKEN.test(text) ? text : ''
+}
+
 export function asItems(value: unknown): Json[] {
   const items = asObject(value)?.items
   return Array.isArray(items)
@@ -145,38 +156,97 @@ export async function postJson(
   return { status: response.status(), body }
 }
 
-type JobProjection = {
+type StageIdentity = {
   status: string
+  attemptToken: string
+  questionCount: number
+  modelCalls: number
+}
+
+/**
+ * Identity of an already finished stage reduced to validated scalars: the
+ * status text, a validated UUID attempt token and two counts. Stage messages,
+ * payloads and hashes never reach an assertion.
+ */
+function stageIdentity(states: Json, key: string): StageIdentity {
+  const state = asObject(states[key]) ?? {}
+  const token = asText(state.attempt_token) ?? ''
+  return {
+    status: asToken(state.status),
+    attemptToken: UUID.test(token) ? token : '',
+    questionCount: asCount(state.question_count) ?? -1,
+    modelCalls: asCount(state.model_calls) ?? -1,
+  }
+}
+
+type JobProjection = {
+  jobId: string
+  status: string
+  stage: string
   errorCode: string
+  retryCount: number
   pipelineVersion: string
   reviewMode: string
   routingSucceeded: boolean
   reviewPending: boolean
   pendingCount: number
   extractionSucceeded: boolean
+  extraction: StageIdentity
   embeddingSucceeded: boolean
+  embeddingFailed: boolean
+  embeddingRetryable: boolean
+  errorCleared: boolean
 }
 
-/** Reduce a job response to fixed booleans/counts; raw payload never escapes. */
-function projectJob(value: unknown): JobProjection | null {
+/**
+ * Reduce a job response to fixed booleans/counts; raw payload never escapes.
+ * `errorCleared` is the failure-cleanup contract: no error code left on the job
+ * and no error object left on the embedding stage.
+ */
+export function projectJob(value: unknown): JobProjection | null {
   const job = asObject(value)
   if (!job) return null
+  const jobId = asText(job.id) ?? ''
   const states = asObject(job.stage_states) ?? {}
   const routing = asObject(states.routing)
   const review = asObject(states.question_review)
   const extraction = asObject(states.extracting_questions)
   const embedding = asObject(states.embedding)
+  const embeddingError = asObject(embedding?.error)
   return {
-    status: asText(job.status) ?? '',
-    errorCode: asText(job.error_code) ?? '',
-    pipelineVersion: asText(job.pipeline_version) ?? '',
-    reviewMode: asText(job.review_mode) ?? '',
+    jobId: UUID.test(jobId) ? jobId : '',
+    status: asToken(job.status),
+    stage: asToken(job.stage),
+    errorCode: asToken(job.error_code),
+    retryCount: asCount(job.retry_count) ?? -1,
+    pipelineVersion: asToken(job.pipeline_version),
+    reviewMode: asToken(job.review_mode),
     routingSucceeded: routing?.status === 'succeeded',
     reviewPending: review?.status === 'pending',
     pendingCount: asCount(review?.pending_count) ?? 0,
     extractionSucceeded: extraction?.status === 'succeeded',
+    extraction: stageIdentity(states, 'extracting_questions'),
     embeddingSucceeded: embedding?.status === 'succeeded',
+    embeddingFailed: embedding?.status === 'failed',
+    embeddingRetryable: embeddingError?.retryable === true,
+    errorCleared: !asText(job.error_code) && embeddingError === null,
   }
+}
+
+type RetryAcceptance = { jobId: string; retryCount: number }
+
+/**
+ * The real retry POST answers 202 for the same failed job and moves the retry
+ * counter to exactly one. The transient queued state is deliberately not
+ * asserted: the worker may already have resumed the job when the reply is
+ * serialised.
+ */
+export function projectRetryAccepted(value: unknown, status: number): RetryAcceptance {
+  const job = projectJob(value)
+  if (status !== 202 || !job || !job.jobId || job.retryCount !== 1) {
+    throw new Error(`${FAILURE}retry of the failed import job was not accepted`)
+  }
+  return { jobId: job.jobId, retryCount: job.retryCount }
 }
 
 type ImportReceipt = { jobId: string; paperId: string; batchId: string; paperTitle: string }
@@ -371,7 +441,7 @@ export function projectFormalQuestion(value: unknown, status: number): string {
  * stage succeeded and the question-review gate is pending; a failed or
  * cancelled job ends the wait immediately with a fixed error.
  */
-async function waitForQuestionReview(request: APIRequestContext, jobId: string): Promise<void> {
+async function waitForQuestionReview(request: APIRequestContext, jobId: string): Promise<JobProjection> {
   const deadline = Date.now() + JOB_DEADLINE_MS
   for (;;) {
     const reply = await readJson(request, `/api/v1/imports/${jobId}`)
@@ -386,9 +456,42 @@ async function waitForQuestionReview(request: APIRequestContext, jobId: string):
           || !job.extractionSucceeded || !job.embeddingSucceeded) {
         throw new Error(`${FAILURE}import pipeline contract was not satisfied`)
       }
-      return
+      return job
     }
     if (Date.now() >= deadline) throw new Error(`${FAILURE}question review was not reached in time`)
+    await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS))
+  }
+}
+
+/**
+ * Bounded poll for the exact embedding failure contract the owned worker
+ * produces for its single budgeted 503: the job is failed on the embedding
+ * stage, the error code is fixed, the stage error is retryable, the retry
+ * counter is still zero and extraction already succeeded. Routing has not run
+ * yet (route.py refuses to start it before embedding succeeded), so only
+ * extraction identity is carried out of this wait.
+ */
+async function waitForEmbeddingFailure(
+  request: APIRequestContext, jobId: string,
+): Promise<JobProjection> {
+  const deadline = Date.now() + JOB_DEADLINE_MS
+  for (;;) {
+    const reply = await readJson(request, `/api/v1/imports/${jobId}`)
+    if (reply.status !== 200) throw new Error(`${FAILURE}import progress could not be read`)
+    const job = projectJob(reply.body)
+    if (!job) throw new Error(`${FAILURE}import progress was not understood`)
+    if (job.status === 'failed') {
+      if (job.stage !== 'embedding' || job.errorCode !== 'EMBEDDING_REQUEST_FAILED'
+          || !job.embeddingFailed || !job.embeddingRetryable || job.retryCount !== 0
+          || job.embeddingSucceeded || !job.extractionSucceeded) {
+        throw new Error(`${FAILURE}embedding failure contract was not satisfied`)
+      }
+      return job
+    }
+    if (job.status === 'cancelled' || job.errorCode || job.routingSucceeded) {
+      throw new Error(`${FAILURE}import job did not stop at the embedding stage`)
+    }
+    if (Date.now() >= deadline) throw new Error(`${FAILURE}embedding failure was not observed in time`)
     await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS))
   }
 }
@@ -539,7 +642,46 @@ test.describe('owned import pipeline (Chromium desktop)', () => {
     const receipt = projectReceipt(await reply.json().catch(() => null), reply.status())
     await expect(dialog).toBeHidden({ timeout: 30_000 })
 
-    await waitForQuestionReview(context.request, receipt.jobId)
+    // The owned worker answers the first valid embedding request with one 503.
+    const failed = await waitForEmbeddingFailure(context.request, receipt.jobId)
+    // route.py refuses to start routing before embedding succeeded, so there is
+    // no prior routing success to preserve at this point; extraction already
+    // succeeded and its identity must survive the retry untouched.
+    expect(failed.routingSucceeded).toBe(false)
+    const extractionBefore = failed.extraction
+    expect(extractionBefore.attemptToken).not.toBe('')
+
+    // Real UI retry from the failed detail: no retry API call, no route.fulfill.
+    const probe = importDetailProbe(page)
+    const toggle = await probe.toggle(receipt.jobId)
+    expect(toggle.count).toBe(1)
+    expect(toggle.visible).toBe(true)
+    if (toggle.expanded === 'false') await probe.clickToggle(receipt.jobId)
+    expect(await probe.waitExpanded(receipt.jobId)).toBe(true)
+    expect(await probe.detailVisible(receipt.jobId)).toBe(true)
+    const detail = page.locator(importDetailSectionSelector(receipt.jobId))
+    const retryButton = detail.getByRole('button', { name: '重试失败阶段', exact: true })
+    // The list refreshes on its own poll cadence; wait for the failed detail.
+    await expect(retryButton).toBeVisible({ timeout: 60_000 })
+
+    const retryReply = page.waitForResponse((response) =>
+      response.url() === `${ORIGIN}/api/v1/imports/${receipt.jobId}/retry`
+      && response.request().method() === 'POST')
+    await retryButton.click()
+    const confirmation = page.getByRole('dialog', { name: '重试失败阶段？' })
+    await expect(confirmation).toBeVisible()
+    await confirmation.getByRole('button', { name: '确认重试', exact: true }).click()
+    const retried = await retryReply
+    const accepted = projectRetryAccepted(await retried.json().catch(() => null), retried.status())
+    expect(accepted.jobId).toBe(receipt.jobId)
+
+    const reviewed = await waitForQuestionReview(context.request, receipt.jobId)
+    // Same job, exactly one retry, the failure is cleared and the finished
+    // extraction stage keeps the identity it had before the retry.
+    expect(reviewed.jobId).toBe(receipt.jobId)
+    expect(reviewed.retryCount).toBe(1)
+    expect(reviewed.errorCleared).toBe(true)
+    expect(reviewed.extraction).toEqual(extractionBefore)
 
     // A fresh submission selects the new job as preferred, so the row may
     // already be expanded and its toggle may read 「收起」. Check the aria
