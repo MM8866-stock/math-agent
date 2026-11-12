@@ -1,10 +1,26 @@
 // Fixed owned import_pipeline case. Every request below reaches the real Next
 // proxy and the real API/worker processes; the only substitute is the MinerU
 // and model transport already wired into the owned round. No route.fulfill,
-// identity mock, direct database write, hidden handler or approve-API shortcut
-// is used: the PDF is passed as in-memory bytes, progress is observed through
-// real GETs, and the review is approved through the rendered UI button.
-import { expect, test, type APIRequestContext, type APIResponse, type Page } from '@playwright/test'
+// identity mock, direct database write or hidden handler is used: the PDF is
+// passed as in-memory bytes, progress is observed through real GETs, and the
+// first review is approved through the rendered UI button.
+//
+// After that real UI approval and the two formal relation GETs, this case
+// replays the captured approval payload through the same browser session: once
+// with the stale candidate version (expected 409 VERSION_CONFLICT) and once
+// with the fresh version read back from review-context (expected 200 and the
+// same formal question). Those replay POSTs are the only review writes issued
+// at API level; they never stand in for the UI approval that created the
+// formal relation. A second real upload of the same in-memory PDF follows and
+// must be answered as a skipped duplicate.
+import {
+  expect,
+  test,
+  type APIRequestContext,
+  type APIResponse,
+  type Page,
+  type Response as BrowserResponse,
+} from '@playwright/test'
 
 import {
   IMPORT_DETAIL_REGION_NAME,
@@ -39,6 +55,16 @@ function asText(value: unknown): string | null {
 
 function asCount(value: unknown): number | null {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : null
+}
+
+function asPositiveInt(value: unknown): number | null {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 1 ? value : null
+}
+
+const HASH = /^[0-9a-f]{64}$/
+
+function asHash(value: unknown): string | null {
+  return typeof value === 'string' && HASH.test(value) ? value : null
 }
 
 export function asItems(value: unknown): Json[] {
@@ -92,6 +118,33 @@ export async function readJson(request: APIRequestContext, path: string): Promis
   return { status: response.status(), body }
 }
 
+/**
+ * Fixed-error boundary for the controlled review POST, peer of readJson: only
+ * the real origin and the two CSRF headers are set, cookies come from the
+ * browser context, and neither a transport failure nor an unreadable body
+ * keeps the payload, headers or source of the failed call.
+ */
+export async function postJson(
+  request: APIRequestContext, path: string, payload: unknown,
+): Promise<JsonReply> {
+  let response: APIResponse
+  try {
+    response = await request.post(`${ORIGIN}${path}`, {
+      data: payload,
+      headers: { Origin: ORIGIN, 'X-CSRF-Request': '1' },
+    })
+  } catch {
+    throw new Error(`${FAILURE}controlled post could not be read`)
+  }
+  let body: unknown
+  try {
+    body = await response.json()
+  } catch {
+    throw new Error(`${FAILURE}controlled post response could not be read`)
+  }
+  return { status: response.status(), body }
+}
+
 type JobProjection = {
   status: string
   errorCode: string
@@ -126,18 +179,191 @@ function projectJob(value: unknown): JobProjection | null {
   }
 }
 
-type ImportReceipt = { jobId: string; paperId: string; paperTitle: string }
+type ImportReceipt = { jobId: string; paperId: string; batchId: string; paperTitle: string }
 
-function projectReceipt(value: unknown, status: number): ImportReceipt {
+/**
+ * The original new-job acceptance is unchanged: 202, duplicate=false, a valid
+ * job/paper id and a title. The batch id is added only as a validated UUID so
+ * the duplicate upload can be proven to land in a different batch.
+ */
+export function projectReceipt(value: unknown, status: number): ImportReceipt {
   const body = asObject(value)
   const jobId = asText(body?.job_id)
   const paperId = asText(body?.paper_id)
   const paperTitle = asText(body?.paper_title)
+  const batchId = asText(body?.batch_id)
   if (status !== 202 || body?.duplicate !== false || !jobId || !UUID.test(jobId)
-      || !paperId || !UUID.test(paperId) || !paperTitle) {
+      || !paperId || !UUID.test(paperId) || !batchId || !UUID.test(batchId) || !paperTitle) {
     throw new Error(`${FAILURE}import submission was not accepted as a new job`)
   }
-  return { jobId, paperId, paperTitle }
+  return { jobId, paperId, batchId, paperTitle }
+}
+
+type ApprovalCapture = {
+  candidateId: string
+  version: number
+  questionVersion: number | null
+  bundleHash: string
+  contentHash: string
+}
+
+/**
+ * Reads the payload the rendered approve button really sent and keeps only the
+ * four schema fields plus the candidate UUID taken from the request path.
+ * Nothing else from the request (headers, cookies, source text) is retained,
+ * and a payload that does not match the schema is a fixed failure.
+ */
+export function captureApproval(response: BrowserResponse, candidateId: string): ApprovalCapture {
+  let value: unknown
+  try {
+    value = response.request().postDataJSON()
+  } catch {
+    throw new Error(`${FAILURE}approval payload could not be read`)
+  }
+  const body = asObject(value)
+  const version = asPositiveInt(body?.version)
+  const rawQuestionVersion = body?.question_version
+  const questionVersion = rawQuestionVersion === undefined || rawQuestionVersion === null
+    ? null
+    : asPositiveInt(rawQuestionVersion)
+  const bundleHash = asHash(body?.bundle_hash)
+  const contentHash = asHash(body?.content_hash)
+  if (!UUID.test(candidateId) || version === null || bundleHash === null || contentHash === null
+      || (questionVersion === null && rawQuestionVersion !== undefined && rawQuestionVersion !== null)) {
+    throw new Error(`${FAILURE}approval payload did not match the review schema`)
+  }
+  return { candidateId, version, questionVersion, bundleHash, contentHash }
+}
+
+type ApprovalReplayBody = {
+  version: number
+  question_version?: number
+  bundle_hash: string
+  content_hash: string
+}
+
+/** Rebuilds the captured payload with only the candidate version replaced. */
+export function replayBody(capture: ApprovalCapture, version: number): ApprovalReplayBody {
+  return {
+    version,
+    ...(capture.questionVersion === null ? {} : { question_version: capture.questionVersion }),
+    bundle_hash: capture.bundleHash,
+    content_hash: capture.contentHash,
+  }
+}
+
+type ConflictProjection = { status: number; versionConflict: boolean }
+
+/** A stale replay is reduced to a status code and one boolean. */
+export function projectConflict(value: unknown, status: number): ConflictProjection {
+  const error = asObject(asObject(value)?.error)
+  return { status, versionConflict: status === 409 && asText(error?.code) === 'VERSION_CONFLICT' }
+}
+
+type DuplicateReceipt = { jobId: string; paperId: string; batchId: string }
+
+/**
+ * A duplicate upload must be a 200 skipped_duplicate receipt whose polling URL
+ * points at its own job; anything that still looks like a new job is a fixed
+ * failure. Only validated UUIDs survive the projection.
+ */
+export function projectDuplicateReceipt(value: unknown, status: number): DuplicateReceipt {
+  const body = asObject(value)
+  const jobId = asText(body?.job_id)
+  const paperId = asText(body?.paper_id)
+  const batchId = asText(body?.batch_id)
+  const pollingUrl = asText(body?.polling_url)
+  if (status !== 200 || body?.duplicate !== true || asText(body?.job_status) !== 'skipped_duplicate'
+      || !jobId || !UUID.test(jobId) || !paperId || !UUID.test(paperId)
+      || !batchId || !UUID.test(batchId) || pollingUrl !== `/api/v1/imports/${jobId}`) {
+    throw new Error(`${FAILURE}duplicate submission was not a skipped duplicate job`)
+  }
+  return { jobId, paperId, batchId }
+}
+
+type ReviewContext = {
+  candidateId: string
+  approved: boolean
+  version: number
+  bundleHash: string
+  contentHash: string
+  formalQuestionId: string
+}
+
+/** Total projection of review-context; malformed values become empty/zero. */
+export function projectReviewContext(value: unknown): ReviewContext {
+  const root = asObject(value) ?? {}
+  const candidate = asObject(root.candidate) ?? {}
+  const question = asObject(root.formal_question)
+  const candidateId = asText(candidate.id) ?? ''
+  const questionId = asText(question?.id) ?? ''
+  const version = asCount(candidate.version)
+  return {
+    candidateId: UUID.test(candidateId) ? candidateId : '',
+    approved: asText(candidate.status) === 'approved',
+    version: version !== null && version >= 1 ? version : 0,
+    bundleHash: asHash(asText(candidate.bundle_hash)) ?? '',
+    contentHash: asHash(asText(candidate.content_hash)) ?? '',
+    formalQuestionId: UUID.test(questionId) ? questionId : '',
+  }
+}
+
+type SkippedJob = {
+  id: string
+  batchId: string
+  paperId: string
+  statusSkipped: boolean
+  stageNull: boolean
+  stageStatesObject: boolean
+  stageStateCount: number | null
+}
+
+/** Counts keys only for a real plain object; null/missing/array is not zero keys. */
+function asKeyCount(value: unknown): number | null {
+  const object = asObject(value)
+  return object === null ? null : Object.keys(object).length
+}
+
+/** A skipped duplicate job is terminal: no stage and no stage state at all. */
+export function projectSkippedJob(value: unknown): SkippedJob {
+  const job = asObject(value) ?? {}
+  const id = asText(job.id) ?? ''
+  const batchId = asText(job.batch_id) ?? ''
+  const paperId = asText(job.paper_id) ?? ''
+  return {
+    id: UUID.test(id) ? id : '',
+    batchId: UUID.test(batchId) ? batchId : '',
+    paperId: UUID.test(paperId) ? paperId : '',
+    statusSkipped: asText(job.status) === 'skipped_duplicate',
+    stageNull: job.stage === null,
+    stageStatesObject: asObject(job.stage_states) !== null,
+    stageStateCount: asKeyCount(job.stage_states),
+  }
+}
+
+type MaterialMatch = { bundleHashMatches: boolean; contentHashMatches: boolean }
+
+/**
+ * Compares the captured material hashes with the review-context ones and
+ * returns only booleans, so a failed expectation can never print either hash.
+ */
+export function matchMaterial(
+  capture: { bundleHash: string; contentHash: string },
+  context: { bundleHash: string; contentHash: string },
+): MaterialMatch {
+  return {
+    bundleHashMatches: capture.bundleHash.length > 0 && context.bundleHash === capture.bundleHash,
+    contentHashMatches: capture.contentHash.length > 0 && context.contentHash === capture.contentHash,
+  }
+}
+
+/** The replay must answer 200 with the already published formal question id. */
+export function projectFormalQuestion(value: unknown, status: number): string {
+  const id = asText(asObject(value)?.id) ?? ''
+  if (status !== 200 || !UUID.test(id)) {
+    throw new Error(`${FAILURE}approval replay did not return the formal question`)
+  }
+  return id
 }
 
 /**
@@ -353,6 +579,7 @@ test.describe('owned import pipeline (Chromium desktop)', () => {
     const initialPending = pendingIds.size
 
     let approvals = 0
+    const captured: ApprovalCapture[] = []
     while (pendingIds.size > 0) {
       const open = page.getByRole('button', { name: '审核题目', exact: true }).first()
       await expect(open).toBeVisible({ timeout: 60_000 })
@@ -369,12 +596,15 @@ test.describe('owned import pipeline (Chromium desktop)', () => {
       expect(approved.status()).toBe(200)
       const candidateId = approvedCandidateId(approved.url())
       expect(UUID.test(candidateId)).toBe(true)
+      // Keep only the schema fields the rendered button really submitted.
+      captured.push(captureApproval(approved, candidateId))
       expect(pendingIds.delete(candidateId)).toBe(true)
       approvals += 1
       await waitForCandidateApproved(context.request, receipt.paperId, candidateId)
       if (pendingIds.size > 0) await page.goto(`${ORIGIN}/reviews?paper=${receipt.paperId}`)
     }
     expect(approvals).toBe(initialPending)
+    expect(captured.length).toBe(initialPending)
 
     const after = await readJson(context.request, `/api/v1/papers/${receipt.paperId}/questions`)
     expect(after.status).toBe(200)
@@ -400,5 +630,114 @@ test.describe('owned import pipeline (Chromium desktop)', () => {
     expect(repeatedRows.every((row) => row.approved)).toBe(true)
     expect(repeatedRows.map((row) => row.questionId)).toEqual(questionIds)
     expect(repeatedRows.map((row) => row.candidateId)).toEqual(linkedCandidateIds)
+
+    const expectFormalRowsUnchanged = async (): Promise<void> => {
+      const reply = await readJson(context.request, `/api/v1/papers/${receipt.paperId}/questions`)
+      expect(reply.status).toBe(200)
+      const current = asItems(reply.body).map(formalRow)
+      expect(current.length).toBe(2)
+      expect(current.map((row) => row.order)).toEqual([1, 2])
+      expect(current.map((row) => row.questionId)).toEqual(questionIds)
+      expect(current.map((row) => row.candidateId)).toEqual(linkedCandidateIds)
+      expect(current.every((row) => row.approved)).toBe(true)
+    }
+
+    // ---- replay of the captured approval now that the relation is formal ----
+    const formalByCandidate = new Map<string, string>()
+    for (const row of rows) formalByCandidate.set(row.candidateId, row.questionId)
+
+    for (const replay of captured) {
+      const linkedQuestionId = formalByCandidate.get(replay.candidateId) ?? ''
+      expect(UUID.test(linkedQuestionId)).toBe(true)
+
+      // The stale version is rejected before any idempotent content match.
+      const stale = await postJson(context.request,
+        `/api/v1/question-candidates/${replay.candidateId}/approve`,
+        replayBody(replay, replay.version))
+      expect(projectConflict(stale.body, stale.status)).toEqual({ status: 409, versionConflict: true })
+      await expectFormalRowsUnchanged()
+
+      const contextReply = await readJson(context.request,
+        `/api/v1/question-candidates/${replay.candidateId}/review-context`)
+      expect(contextReply.status).toBe(200)
+      const reviewContext = projectReviewContext(contextReply.body)
+      expect(reviewContext.candidateId).toBe(replay.candidateId)
+      expect(reviewContext.approved).toBe(true)
+      expect(reviewContext.version).toBeGreaterThan(replay.version)
+      // Only booleans reach the matcher; the two hashes stay in memory.
+      expect(matchMaterial(replay, reviewContext))
+        .toEqual({ bundleHashMatches: true, contentHashMatches: true })
+      expect(reviewContext.formalQuestionId).toBe(linkedQuestionId)
+
+      // Only the candidate version changes; the replay stays idempotent.
+      const replayReply = await postJson(context.request,
+        `/api/v1/question-candidates/${replay.candidateId}/approve`,
+        replayBody(replay, reviewContext.version))
+      expect(projectFormalQuestion(replayReply.body, replayReply.status)).toBe(linkedQuestionId)
+      await expectFormalRowsUnchanged()
+    }
+
+    // ---- a second real upload of the same PDF is a skipped duplicate ----
+    await page.getByRole('navigation', { name: '控制台主导航' })
+      .getByRole('link', { name: '导入中心', exact: true }).click()
+    await expect(page).toHaveURL(`${ORIGIN}/imports`)
+
+    await page.getByRole('button', { name: '新建导入', exact: true }).click()
+    const duplicateDialog = page.getByRole('dialog', { name: '新建导入' })
+    await expect(duplicateDialog).toBeVisible()
+    await duplicateDialog.getByRole('button', { name: 'PDF 文件', exact: true }).click()
+
+    // Same case, same run, same frozen in-memory payload: no host path and no
+    // upload API call stands in for the rendered form.
+    const duplicateGrant = requireControlledE2E()
+    if (duplicateGrant.fake_cases !== 'import_pipeline' || duplicateGrant.run_id !== grant.run_id) {
+      throw new Error(`${FAILURE}controlled import case changed`)
+    }
+    try {
+      await duplicateDialog.locator('input[aria-label="选择 PDF 文件"]').setInputFiles(source)
+    } catch {
+      throw new Error(`${FAILURE}owned source could not be selected`)
+    }
+    await expect(duplicateDialog.getByText('已选 1 份 PDF')).toBeVisible()
+
+    const duplicateSubmission = page.waitForResponse((response) =>
+      response.url() === `${ORIGIN}/api/v1/imports/file` && response.request().method() === 'POST')
+    const duplicateSubmit = duplicateDialog.getByRole('button', { name: '开始导入', exact: true })
+    await expect(duplicateSubmit).toBeEnabled()
+    await duplicateSubmit.click()
+    const duplicateReply = await duplicateSubmission
+    const duplicate = projectDuplicateReceipt(
+      await duplicateReply.json().catch(() => null), duplicateReply.status())
+    await expect(duplicateDialog).toBeHidden({ timeout: 30_000 })
+
+    expect(duplicate.paperId).toBe(receipt.paperId)
+    expect(duplicate.jobId).not.toBe(receipt.jobId)
+    expect(duplicate.batchId).not.toBe(receipt.batchId)
+
+    // The rendered notice and the real paper link the user can follow.
+    await expect(page.getByText('检测到重复试卷，本次未重复导入。', { exact: true })).toBeVisible()
+    const existingPaper = page.locator(`a[href="/papers/${duplicate.paperId}"]`)
+    await expect(existingPaper).toBeVisible()
+    expect((await existingPaper.innerText()).trim().length).toBeGreaterThan(0)
+
+    const skippedReply = await readJson(context.request, `/api/v1/imports/${duplicate.jobId}`)
+    expect(skippedReply.status).toBe(200)
+    const skipped = projectSkippedJob(skippedReply.body)
+    expect(skipped).toEqual({
+      id: duplicate.jobId,
+      batchId: duplicate.batchId,
+      paperId: duplicate.paperId,
+      statusSkipped: true,
+      stageNull: true,
+      stageStatesObject: true,
+      stageStateCount: 0,
+    })
+
+    await expectFormalRowsUnchanged()
+
+    // A second independent GET must show the same terminal skipped state.
+    const skippedAgain = await readJson(context.request, `/api/v1/imports/${duplicate.jobId}`)
+    expect(skippedAgain.status).toBe(200)
+    expect(projectSkippedJob(skippedAgain.body)).toEqual(skipped)
   })
 })
