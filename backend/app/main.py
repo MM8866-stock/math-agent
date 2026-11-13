@@ -11,6 +11,7 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException
 from starlette.types import ASGIApp
 
+from app.api import difficulty_calibration as difficulty_calibration_api
 from app.api import imports as imports_api
 from app.api import papers as papers_api
 from app.api import paper_composer as paper_composer_api
@@ -55,6 +56,7 @@ app.include_router(imports_api.router, prefix="/api/v1")
 app.include_router(imports_api.result_router, prefix="/api/v1")
 app.include_router(papers_api.router, prefix="/api/v1")
 app.include_router(paper_composer_api.router, prefix="/api/v1")
+app.include_router(difficulty_calibration_api.router, prefix="/api/v1")
 app.include_router(question_figures_api.router, prefix="/api/v1")
 app.include_router(questions_api.router, prefix="/api/v1")
 app.include_router(reviews_api.router, prefix="/api/v1")

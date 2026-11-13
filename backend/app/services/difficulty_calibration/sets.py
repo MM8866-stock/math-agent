@@ -514,13 +514,20 @@ async def read_reference_figure(
     )
     if resource is None:
         raise _not_found()
-    # Validate the immutable DB binding, never the deleted/edited original source.
-    await _reference_contents(db, reference)
+    # Authorize all three parents before touching bytes. Only this resource's
+    # server-generated private filename can be opened, even if its MIME changed.
+    if resource.storage_key not in {
+        f"composer/{resource.id.hex}.{suffix}" for suffix in _IMAGE_SUFFIXES.values()
+    }:
+        raise _invalid_reference()
     raw = read_storage_bytes(storage_root=storage_root, storage_key=resource.storage_key)
     validate_image(
         raw=raw, expected_sha256=resource.sha256, expected_size=resource.size_bytes,
         mime_type=resource.mime_type,
     )
+    # Specific byte/MIME failures take precedence, but no bytes are returned until
+    # the whole immutable binding is verified. Never read the original source.
+    await _reference_contents(db, reference)
     return raw, resource.mime_type
 
 
