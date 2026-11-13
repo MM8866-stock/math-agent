@@ -23,7 +23,6 @@ from app.models import (
 from app.schemas.difficulty_reference import (
     COVERAGE_AXES, BlindEntryView, CourseScope, CreateReferenceInput,
     CreateReferenceResult, LabelView, ReferenceList, ReferenceSummary, ReferenceView,
-    ReviewProgress,
 )
 from app.services.audit import append_audit_event
 from app.services.composer_snapshots.capture import capture_question
@@ -470,14 +469,11 @@ async def reference_detail(
     reference = await get_owned_reference_set(db, actor=actor, set_id=set_id)
     rows = await _reference_contents(db, reference)
     labels = await _latest_labels(db, reference, [entry for entry, _ in rows])
-    reviewed = len(labels)
-    review_required = sum(label.disposition == "review_required" for label in labels.values())
+    from app.services.difficulty_calibration.review import reference_progress
+
     return ReferenceView(
         reference_set=_summary(reference),
-        progress=ReviewProgress(
-            total=len(rows), reviewed=reviewed, unreviewed=len(rows) - reviewed,
-            usable_development=reviewed - review_required, review_required=review_required,
-        ),
+        progress=await reference_progress(db, set_id=reference.id),
         entries=[BlindEntryView(
             id=entry.id, position=entry.position,
             question=project_blind_question(snapshot.payload, course_scope=reference.course_scope),
