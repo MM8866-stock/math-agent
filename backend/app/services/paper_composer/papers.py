@@ -16,15 +16,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.auth.identity import Identity
 from app.models import (
     ComposerResource, ComposerSnapshot, ComposerSnapshotFigure, ComposedPaper,
-    ComposedPaperItem, File, MetadataTaxonomyEntry, MetadataTaxonomyVersion, Paper,
-    PaperQuestion, ProcessingArtifact, Question, QuestionFigureReference,
-    QuestionMetadataAssessment, QuestionMetadataRun,
+    ComposedPaperItem, File, ProcessingArtifact, Question,
+    QuestionFigureReference,
 )
 from app.schemas.paper_composer import (
     ComposerConditions, PaperListView, PaperSummaryView, PaperView, SaveInput,
 )
 from app.services.audit import append_audit_event
 from app.services.composer_snapshots.capture import current_source_hash
+from app.services.composer_snapshots.source_locks import (
+    SourceDependencyChanged, lock_source_dependencies, lock_source_papers,
+)
 from app.services.composer_snapshots.storage import (
     check_paper_image_budget, read_storage_bytes, validate_image,
 )
@@ -132,83 +134,19 @@ async def _fixed_items(
 
 
 async def _lock_source_papers(db: AsyncSession, question_ids: list[UUID]) -> None:
-    """Match source deletion: source Paper locks precede all source Question locks."""
-    paper_ids = set((await db.scalars(
-        select(PaperQuestion.paper_id).where(PaperQuestion.question_id.in_(question_ids)),
-    )).all())
-    if paper_ids:
-        await db.scalars(
-            select(Paper).where(Paper.id.in_(paper_ids)).order_by(Paper.id).with_for_update()
-            .execution_options(populate_existing=True),
-        )
+    """Retain the existing wrapper while sharing the deletion-safe lock order."""
+    await lock_source_papers(db, question_ids)
 
 
 async def _lock_source_dependencies(
     db: AsyncSession, questions: list[Question], conditions: ComposerConditions,
 ) -> None:
-    """Question locks prevent new child references; lock existing inputs in stable order."""
-    question_ids = [question.id for question in questions]
-    assessment_ids = {
-        assessment_id for question in questions
-        for assessment_id in (
-            question.current_knowledge_assessment_id, question.current_difficulty_assessment_id,
-        ) if assessment_id is not None
-    }
-    assessments = list((await db.scalars(
-        select(QuestionMetadataAssessment).where(QuestionMetadataAssessment.id.in_(assessment_ids))
-        .order_by(QuestionMetadataAssessment.id).with_for_update()
-        .execution_options(populate_existing=True),
-    )).all()) if assessment_ids else []
-    if {assessment.id for assessment in assessments} != assessment_ids:
-        raise _changed()
-    run_ids = {assessment.run_id for assessment in assessments if assessment.run_id is not None}
-    if run_ids:
-        await db.scalars(
-            select(QuestionMetadataRun).where(QuestionMetadataRun.id.in_(run_ids))
-            .order_by(QuestionMetadataRun.id).with_for_update()
-            .execution_options(populate_existing=True),
+    try:
+        await lock_source_dependencies(
+            db, questions, taxonomy_version_id=conditions.taxonomy_version_id,
         )
-    taxonomy_ids = {
-        assessment.taxonomy_version_id for assessment in assessments
-        if assessment.taxonomy_version_id is not None
-    }
-    if conditions.taxonomy_version_id is not None:
-        taxonomy_ids.add(conditions.taxonomy_version_id)
-    if taxonomy_ids:
-        await db.scalars(
-            select(MetadataTaxonomyVersion).where(MetadataTaxonomyVersion.id.in_(taxonomy_ids))
-            .order_by(MetadataTaxonomyVersion.id).with_for_update()
-            .execution_options(populate_existing=True),
-        )
-        await db.scalars(
-            select(MetadataTaxonomyEntry).where(MetadataTaxonomyEntry.taxonomy_version_id.in_(taxonomy_ids))
-            .order_by(MetadataTaxonomyEntry.id).with_for_update()
-            .execution_options(populate_existing=True),
-        )
-    references = list((await db.scalars(
-        select(QuestionFigureReference).where(QuestionFigureReference.question_id.in_(question_ids))
-        .order_by(QuestionFigureReference.question_id, QuestionFigureReference.position)
-        .with_for_update().execution_options(populate_existing=True),
-    )).all())
-    artifact_ids = {reference.artifact_id for reference in references}
-    artifacts = list((await db.scalars(
-        select(ProcessingArtifact).where(ProcessingArtifact.id.in_(artifact_ids))
-        .order_by(ProcessingArtifact.id).with_for_update()
-        .execution_options(populate_existing=True),
-    )).all()) if artifact_ids else []
-    file_ids = {artifact.file_id for artifact in artifacts}
-    if file_ids:
-        await db.scalars(
-            select(File).where(File.id.in_(file_ids)).order_by(File.id).with_for_update()
-            .execution_options(populate_existing=True),
-        )
-    # Source Papers are already locked before Questions. Never acquire a new
-    # Paper lock here: deletion holds Paper while it waits for Question.
-    await db.scalars(
-        select(PaperQuestion).where(PaperQuestion.question_id.in_(question_ids))
-        .order_by(PaperQuestion.paper_id, PaperQuestion.source_order, PaperQuestion.id)
-        .with_for_update().execution_options(populate_existing=True),
-    )
+    except SourceDependencyChanged as exc:
+        raise _changed() from exc
 
 
 async def _figure_rows(
