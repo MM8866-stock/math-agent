@@ -27,6 +27,7 @@ const navigation = [
   { href: '/imports', label: '导入中心', icon: UploadCloud },
   { href: '/papers', label: '试卷库', icon: FileStack },
   { href: '/paper-composer', label: '智能组卷', icon: ListChecks },
+  { href: '/difficulty-calibration', label: '难度校准', icon: ClipboardCheck },
   { href: '/questions', label: '题目库', icon: BookOpenCheck },
   { href: '/reviews', label: '审核中心', icon: ClipboardCheck },
   { href: '/settings', label: '系统设置', icon: Settings, adminOnly: true },
