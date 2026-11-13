@@ -9,6 +9,12 @@ from app.models.difficulty import (
     DifficultyLevel,
     DifficultyRubric,
 )
+from app.models.difficulty_reference import (
+    DifficultyReferenceEntry,
+    DifficultyReferenceLabel,
+    DifficultyReferenceRequest,
+    DifficultyReferenceSet,
+)
 from app.models.diagnostic_budget import DiagnosticBudgetAttempt, DiagnosticBudgetCounter
 from app.models.embedding_rebuild_job import (
     EmbeddingRebuildJob,
@@ -66,6 +72,10 @@ __all__ = [
     "DifficultyDimension",
     "DifficultyGradeMapping",
     "DifficultyLevel",
+    "DifficultyReferenceEntry",
+    "DifficultyReferenceLabel",
+    "DifficultyReferenceRequest",
+    "DifficultyReferenceSet",
     "DifficultyRubric",
     "DiagnosticBudgetAttempt",
     "DiagnosticBudgetCounter",

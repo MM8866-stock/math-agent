@@ -19,7 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import (
     ComposerResource, ComposerSnapshot, ComposerSnapshotFigure, ComposedPaper,
-    ComposedPaperItem, File,
+    ComposedPaperItem, DifficultyReferenceEntry, File,
 )
 from app.services.paper_composer.previews import lock_composer_resources
 from app.utils.errors import BusinessError, ErrorCode
@@ -120,16 +120,19 @@ async def _remove_expired_metadata(
     has_item = select(ComposedPaperItem.id).where(
         ComposedPaperItem.snapshot_id == ComposerSnapshot.id,
     ).exists()
+    has_reference_entry = select(DifficultyReferenceEntry.id).where(
+        DifficultyReferenceEntry.snapshot_id == ComposerSnapshot.id,
+    ).exists()
     snapshot_ids = list((await db.scalars(
         select(ComposerSnapshot.id).where(
-            ComposerSnapshot.created_at < cutoff, ~has_item,
+            ComposerSnapshot.created_at < cutoff, ~has_item, ~has_reference_entry,
         ).order_by(ComposerSnapshot.id).with_for_update(skip_locked=True),
     )).all())
     if snapshot_ids:
         removed = (await db.scalars(
             delete(ComposerSnapshot).where(
                 ComposerSnapshot.id.in_(snapshot_ids), ComposerSnapshot.created_at < cutoff,
-                ~has_item,
+                ~has_item, ~has_reference_entry,
             ).returning(ComposerSnapshot.id).execution_options(synchronize_session=False),
         )).all()
         counts["snapshots_removed"] = len(removed)
