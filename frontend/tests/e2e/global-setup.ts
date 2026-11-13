@@ -7,6 +7,7 @@ import path from 'path'
 
 import {
   isMetadataAnalysisE2EEnabled,
+  resolveE2EApplicationEnvironment,
   resolveE2EBackendEnvironment,
   resolveE2EMetadataFakeCases,
   resolveE2EMetadataQueue,
@@ -178,8 +179,9 @@ export default async function globalSetup() {
   console.log('Starting global setup for E2E tests...')
 
   const backendDir = path.resolve(__dirname, '../../../backend')
-  const pythonBin = process.env.PYTHON_BIN ?? (process.platform === 'win32' ? 'python.exe' : 'python')
   const setupEnv = resolveE2EBackendEnvironment(process.env)
+  const applicationEnv = resolveE2EApplicationEnvironment(process.env)
+  const pythonBin = setupEnv.PYTHON_BIN ?? (process.platform === 'win32' ? 'python.exe' : 'python')
   const metadataEnabled = isMetadataAnalysisE2EEnabled(process.env)
   const globalScope = globalThis as E2EGlobal
 
@@ -242,7 +244,7 @@ export default async function globalSetup() {
       : ['-m', 'uvicorn', 'app.main:app', '--host', '127.0.0.1', '--port', '8000']
     const backendProcess = spawnTracked('backend', pythonBin, backendArgs, {
       cwd: backendDir,
-      env: setupEnv,
+      env: applicationEnv,
       stdio: 'pipe',
     })
 
