@@ -94,6 +94,38 @@ class ImportStageError(RuntimeError):
         super().__init__(message)
 
 
+class ImportStageFailurePersisted(ImportStageError):
+    """本次阶段调用已在其所有权事务内提交了分类失败或取消。
+
+    它仍是可见的 ImportStageError，不是 superseded，也不是成功。调度器必须
+    停止本次派发，不用旧异常重新读取并改写可能已经重试的新任务。
+    仅在失败事务提交成功后才能抛出。
+    """
+
+
+@dataclass(frozen=True)
+class ImportStageFailureContext:
+    """未提交收尾的不可变归属：已领 attempt 或尚未领 attempt 的锁内基线。"""
+
+    job_id: uuid.UUID
+    stage: str
+    attempt_token: str | None = None
+    attempt_owner: str | None = None
+    claim_fingerprint: str | None = None
+
+
+class ImportStageFailurePending(ImportStageError):
+    """失败事务未能完成；最终写入必须重新锁定并核对此次调用的归属。
+
+    不是已提交失败，也不代表已经失权。原异常仅留在进程内，持久化仍使用安全文案。
+    """
+
+    def __init__(self, context: ImportStageFailureContext, cause: Exception) -> None:
+        self.context = context
+        self.cause = cause
+        super().__init__("IMPORT_STAGE_FAILURE_PENDING", "导入阶段失败收尾尚未提交")
+
+
 class ImportStageSuperseded(ImportStageError):
     """迟到执行发现任务已被别的 worker 推进或终结。
 

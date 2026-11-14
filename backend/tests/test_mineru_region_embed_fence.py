@@ -62,14 +62,21 @@ def _isolate_embedding_stage(monkeypatch):
 
 
 class _MemorySession:
-    """只承接事务与审计写入的会话替身：用来断言“什么都没有落库”。"""
+    """只承接事务与审计写入的会话替身：用来断言“什么都没有落库”。
+
+    ``commit`` 与 ``rollback`` 都会释放锁，但语义不同：失败收尾的 commit 发生在
+    仍持锁时（回调拿到 ``held=True``），随后 ``run_embedding`` 的 rollback 只是
+    释放本次会话。两个回调分别携带“释放前是否持锁”，调用方据此还原真实时序，
+    不能再用一次 rollback 充当“领取锁已释放、失败尚未写入”的旧窗口。
+    """
 
     def __init__(
         self,
         *,
         job: ImportJob,
         candidates: list[QuestionCandidate],
-        on_lock_released=None,
+        on_commit_release=None,
+        on_rollback_release=None,
     ) -> None:
         self.job = job
         self.candidates = list(candidates)
@@ -79,8 +86,8 @@ class _MemorySession:
         self.audits: list[object] = []
         self.lock_held = False
         self.lock_calls = 0
-        # 回滚即释放锁：这里正是“_claim 放弃领取之后、失败写回之前”的窗口。
-        self.on_lock_released = on_lock_released
+        self.on_commit_release = on_commit_release
+        self.on_rollback_release = on_rollback_release
 
     def lock_job(self) -> ImportJob:
         """加锁并返回任务，记录加锁次数。"""
@@ -89,16 +96,20 @@ class _MemorySession:
         return self.job
 
     def rollback(self) -> None:
-        """释放锁、累加回滚次数并触发锁释放回调。"""
+        """释放锁、累加回滚次数；回调在释放后触发。"""
+        held = self.lock_held
         self.lock_held = False
         self.rollbacks += 1
-        if self.on_lock_released is not None:
-            self.on_lock_released(self.rollbacks)
+        if self.on_rollback_release is not None:
+            self.on_rollback_release(self, held)
 
     def commit(self) -> None:
-        """释放锁并累加提交次数。"""
+        """释放锁并累加提交次数；回调携带提交时是否仍持锁。"""
+        held = self.lock_held
         self.lock_held = False
         self.commits += 1
+        if self.on_commit_release is not None:
+            self.on_commit_release(self, held)
 
     def flush(self) -> None:
         """累加 flush 次数。"""
@@ -471,7 +482,7 @@ def test_reopened_region_review_late_claim_never_fails_the_job(monkeypatch, stag
 
 
 def _install_unavailable_binding(monkeypatch: pytest.MonkeyPatch) -> None:
-    """让 _claim 走到“当前向量配置不可用”：这是领取失败前会回滚释放锁的路径。"""
+    """让 _claim 走到“当前向量配置不可用”：绑定解析失败仍在领取锁内收尾。"""
 
     snapshot = SimpleNamespace(
         to_stage_state=lambda: {"binding_id": "binding-1", "embedding_version": "question-v1"}
@@ -491,10 +502,19 @@ def _install_unavailable_binding(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _reopen_region_review(job: ImportJob) -> None:
-    """用户在锁外重开裁剪：撤销确认材料并把阶段指针退回裁剪审核。"""
+    """用户重开裁剪的**状态替身**：只复刻 reopen_regions 成功提交后写入的字段。
+
+    ``region_review_v2.reopen_regions``（448-452 行）在撤销下游身份后把任务退回
+    ``awaiting_region_review``，清空 ``error_code``/``error_detail``，但**不清**
+    ``finished_at``；下游 embedding 状态换 ``attempt_token``、清 ``attempt_owner``
+    与 ``attempt_expires_at`` 并标 superseded。这里不调用真实控制 API、不模拟 PG
+    事务，只用于“失败提交之后用户才动作”的状态替身，不宣称真实 reopen 已验。
+    """
 
     job.status = ImportJobStatus.awaiting_region_review
     job.current_stage = ImportJobStage.awaiting_region_review
+    job.error_code = None
+    job.error_detail = None
     states = dict(job.stage_states or {})
     states["extracting_questions"] = {
         "status": "superseded",
@@ -505,6 +525,8 @@ def _reopen_region_review(job: ImportJob) -> None:
         "status": "superseded",
         "applicable": False,
         "attempt_token": "reopened-token",
+        "attempt_owner": None,
+        "attempt_expires_at": None,
         "superseded_reason": "region_review_reopened",
     }
     job.stage_states = states
@@ -513,82 +535,248 @@ def _reopen_region_review(job: ImportJob) -> None:
     }
 
 
-def _cancel_job(job: ImportJob) -> None:
-    """用户在锁外取消：取消流程写下的终态与完成时间必须原样保留。"""
+def _job_state(job: ImportJob) -> dict:
+    """冻结一份可比较的任务快照，避免共享可变 JSON 引用。"""
 
-    job.cancel_requested = True
-    job.status = ImportJobStatus.cancelled
-    job.finished_at = datetime(2026, 1, 1, tzinfo=timezone.utc)
-    # 取消不改写阶段状态：留下的是本次领取之前已提交的那份（领取只回滚，没提交）。
-    states = dict(job.stage_states or {})
-    states["embedding"] = {
-        "status": "failed",
-        "attempt_token": ATTEMPT_TOKEN,
-        "error": {"code": "EMBEDDING_PROVIDER_UNAVAILABLE", "retryable": True},
+    return {
+        "status": job.status,
+        "stage": job.current_stage,
+        "cancel_requested": job.cancel_requested,
+        "error_code": job.error_code,
+        "error_detail": copy.deepcopy(job.error_detail),
+        "finished_at": job.finished_at,
+        "stage_inputs": copy.deepcopy(job.stage_inputs),
+        "stage_states": copy.deepcopy(job.stage_states),
+        "stage_outputs": copy.deepcopy(job.stage_outputs),
     }
-    job.stage_states = states
 
 
-@pytest.mark.parametrize(
-    "user_action",
-    [
-        pytest.param(_reopen_region_review, id="reopened"),
-        pytest.param(_cancel_job, id="cancelled"),
-    ],
-)
-def test_binding_failure_after_lock_release_never_overwrites_the_user_action(
-    monkeypatch, user_action
-):
-    """绑定不可用回滚释放锁后，用户重开裁剪或取消的结果不能被失败处理器覆盖。
+def test_binding_failure_commits_inside_the_claim_lock(monkeypatch):
+    """绑定不可用时失败在领取锁内提交，提交后旧执行器不再写任何东西。
 
-    领取在释放锁之后才抛出绑定错误；失败处理器重新加锁时必须重读当前任务：
-    只有仍停在本次 embedding 且未被取消/重开才允许写 failed，否则会把
-    awaiting_region_review / cancelled 覆盖成 failed/embedding。
+    真实时序（embed._claim -> _fail_claim -> _mark_failed -> commit）：
+    只加一次领取锁；失败与审计在同一事务提交，随后 run_embedding 才回滚会话。
     """
 
     candidate = _candidate(OLD_STEM)
     job = _job()
     job.stage_inputs = {"pipeline_version": PIPELINE_MINERU_REGION}
     session = _MemorySession(job=job, candidates=[candidate])
-    observed: dict[str, object] = {}
+    committed: dict[str, object] = {}
+    releases: list[tuple[str, bool]] = []
 
-    def user_acts(rollback_count: int) -> None:
-        # 第一次回滚就是 _claim 释放锁那一次；用户随后提交自己的改动。
-        if rollback_count != 1:
-            return
-        assert session.lock_held is False
-        user_action(job)
-        observed.update(
-            rollback_count=rollback_count,
-            status=job.status,
-            stage=job.current_stage,
-            states=copy.deepcopy(job.stage_states),
-            finished_at=job.finished_at,
+    def on_commit(session_: _MemorySession, held: bool) -> None:
+        committed.update(
+            held=held,
+            state=_job_state(job),
+            audits=[row.action for row in session_.audits],
+            flushes=session_.flushes,
+            commits=session_.commits,
         )
 
-    session.on_lock_released = user_acts
-    _install_memory_db(monkeypatch, session, written=[])
+    def on_rollback(session_: _MemorySession, held: bool) -> None:
+        releases.append(("rollback", held))
+        committed["rolled_back_after_commit"] = session_.commits == 1
+
+    session.on_commit_release = on_commit
+    session.on_rollback_release = on_rollback
+    written: list[dict] = []
+    _install_memory_db(monkeypatch, session, written=written)
+    _install_unavailable_binding(monkeypatch)
+
+    with pytest.raises(ImportStageError) as raised:
+        run_embedding(session, job.id, client_factory=pytest.fail)
+
+    # 领取只加一次锁，失败在仍持锁时提交。
+    assert session.lock_calls == 1
+    assert committed["held"] is True
+    assert committed["commits"] == 1
+    assert committed["flushes"] == 1
+    assert committed["audits"] == ["import.embedding_failed"]
+    state = committed["state"]
+    assert state["status"] is ImportJobStatus.failed
+    assert state["stage"] is ImportJobStage.embedding
+    # 未设置时 SQLAlchemy 默认值不落在瞬时实例上，按“未请求取消”断言。
+    assert not state["cancel_requested"]
+    assert state["error_code"] == "EMBEDDING_BINDING_UNAVAILABLE"
+    assert state["error_detail"] == {
+        "message": "active embedding binding is unavailable",
+        "retryable": True,
+    }
+    assert state["finished_at"] is not None
+    # 绑定解析失败发生在写回配置快照之前：失败事务不得提交 binding 快照。
+    assert state["stage_states"]["embedding"].get("binding_snapshot") is None
+    assert state["stage_inputs"].get("embedding_binding_snapshot") is None
+    assert releases == [("rollback", False)]
+    assert committed["rolled_back_after_commit"] is True
+    assert raised.value.code == "EMBEDDING_BINDING_UNAVAILABLE"
+    assert raised.value.retryable is True
+    # 没有模型调用，也没有向量写入；提交后旧执行器没有再 flush/commit/audit。
+    assert written == []
+    assert session.flushes == 1
+    assert session.commits == 1
+    assert [row.action for row in session.audits] == ["import.embedding_failed"]
+
+
+@pytest.mark.parametrize(
+    "user_action",
+    [
+        pytest.param("reopened", id="reopened"),
+        pytest.param("terminal-cancel-noop", id="terminal-cancel-noop"),
+    ],
+)
+def test_user_action_after_failure_commit_never_rewrites_the_failure(
+    monkeypatch, user_action
+):
+    """失败提交之后用户才动作：重开按真实字段重写，终态取消按真实 API 为 no-op。
+
+    ``reopen_regions`` 成功提交后任务退回 ``awaiting_region_review``、清空
+    ``error_code``/``error_detail``、保留 ``finished_at``，并撤销下游身份；这里用
+    同一组字段做状态替身，不冒充真实控制 API 或 PG 事务。终态（failed）上的
+    ``control.cancel_job`` 原样返回、不写任何字段，故 no-op 分支只断言已提交的
+    失败快照完全不变。
+    """
+
+    candidate = _candidate(OLD_STEM)
+    job = _job()
+    job.stage_inputs = {"pipeline_version": PIPELINE_MINERU_REGION}
+    session = _MemorySession(job=job, candidates=[candidate])
+    committed: dict[str, object] = {}
+
+    def on_commit(session_: _MemorySession, held: bool) -> None:
+        committed.update(
+            held=held,
+            state=_job_state(job),
+            audits=[row.action for row in session_.audits],
+            flushes=session_.flushes,
+            commits=session_.commits,
+        )
+
+    def on_rollback(session_: _MemorySession, held: bool) -> None:
+        # 失败已提交、领取锁已释放；用户的新事务此时才落地。
+        committed["before_user_action"] = _job_state(job)
+        if user_action == "reopened":
+            _reopen_region_review(job)
+        committed["after_user_action"] = _job_state(job)
+
+    session.on_commit_release = on_commit
+    session.on_rollback_release = on_rollback
+    written: list[dict] = []
+    _install_memory_db(monkeypatch, session, written=written)
     _install_unavailable_binding(monkeypatch)
 
     with pytest.raises(ImportStageError) as raised:
         run_embedding(session, job.id, client_factory=pytest.fail)
 
     assert raised.value.code == "EMBEDDING_BINDING_UNAVAILABLE"
-    assert raised.value.retryable is True
-    # 失败处理器确实重新加锁重读了任务，才看到用户在锁外写下的状态。
-    assert observed["rollback_count"] == 1
-    assert session.lock_calls == 2
-    assert job.status is observed["status"]
-    assert job.status is not ImportJobStatus.failed
-    assert job.current_stage is observed["stage"]
-    assert job.stage_states == observed["states"]
-    assert job.stage_states["embedding"].get("error", {}).get("code") != "EMBEDDING_BINDING_UNAVAILABLE"
-    assert job.finished_at == observed["finished_at"]
+    assert committed["held"] is True
+    # 失败快照在用户动作之前就已固定。
+    assert committed["before_user_action"] == committed["state"]
+    assert committed["state"]["status"] is ImportJobStatus.failed
+    assert committed["state"]["error_code"] == "EMBEDDING_BINDING_UNAVAILABLE"
+    assert committed["state"]["finished_at"] is not None
+
+    if user_action == "reopened":
+        # 真实 reopen_regions 提交后的字段：退回待审、清两处错误、保完成时间、
+        # 下游身份全部撤销。
+        assert job.status is ImportJobStatus.awaiting_region_review
+        assert job.current_stage is ImportJobStage.awaiting_region_review
+        assert job.error_code is None
+        assert job.error_detail is None
+        assert job.finished_at == committed["state"]["finished_at"]
+        assert job.stage_states["extracting_questions"]["status"] == "superseded"
+        embedding_state = job.stage_states["embedding"]
+        assert embedding_state["status"] == "superseded"
+        assert embedding_state["attempt_token"] != ATTEMPT_TOKEN
+        assert embedding_state["attempt_owner"] is None
+        assert embedding_state["attempt_expires_at"] is None
+        assert "binding_snapshot" not in embedding_state
+        assert job.stage_outputs["regions"]["bundles"]["active"] is False
+    else:
+        # 终态取消 no-op：状态、错误、完成时间与阶段快照全部原样。
+        assert _job_state(job) == committed["state"]
+
+    # 旧执行器在用户动作之后不得再写：逐字段等于用户动作后的快照。
+    assert _job_state(job) == committed["after_user_action"]
+
+    # 旧执行器在用户动作之后没有再写：审计、flush、commit 计数不变。
+    assert written == []
+    assert [row.action for row in session.audits] == committed["audits"]
+    assert session.flushes == committed["flushes"] == 1
+    assert session.commits == committed["commits"] == 1
+
+
+def test_cancel_requested_before_claim_cancels_without_model_or_binding_snapshot(
+    monkeypatch,
+):
+    """running 状态下已请求取消：按阶段取消分类收尾，不发模型、不写绑定快照。"""
+
+    candidate = _candidate(OLD_STEM)
+    job = _job()
+    job.stage_inputs = {"pipeline_version": PIPELINE_MINERU_REGION}
+    job.cancel_requested = True
+    session = _MemorySession(job=job, candidates=[candidate])
+    written: list[dict] = []
+    client_calls: list[object] = []
+
+    class NeverClient:
+        def __init__(self, config):
+            client_calls.append(config)
+
+    _install_memory_db(monkeypatch, session, written=written)
+    _install_unavailable_binding(monkeypatch)
+
+    with pytest.raises(ImportStageError) as raised:
+        run_embedding(session, job.id, client_factory=NeverClient)
+
+    assert raised.value.code == "EMBEDDING_CANCELLED"
+    assert raised.value.retryable is False
+    assert client_calls == []
+    assert written == []
+    assert session.lock_calls == 1
+    assert job.status is ImportJobStatus.cancelled
+    assert job.current_stage is ImportJobStage.embedding
+    assert job.stage_states["embedding"]["status"] == "cancelled"
+    assert job.stage_states["embedding"]["error"]["code"] == "EMBEDDING_CANCELLED"
+    assert "binding_snapshot" not in job.stage_states["embedding"]
+    assert job.stage_inputs.get("embedding_binding_snapshot") is None
+    assert [row.action for row in session.audits] == ["import.embedding_cancelled"]
+
+
+def test_terminal_cancel_before_claim_is_quietly_abandoned(monkeypatch):
+    """已提交的终态取消：迟到领取静默放弃，不发模型、不写绑定失败。"""
+
+    candidate = _candidate(OLD_STEM)
+    job = _job()
+    job.stage_inputs = {"pipeline_version": PIPELINE_MINERU_REGION}
+    job.status = ImportJobStatus.cancelled
+    job.finished_at = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    status_before, stage_before = job.status, job.current_stage
+    session = _MemorySession(job=job, candidates=[candidate])
+    written: list[dict] = []
+    client_calls: list[object] = []
+
+    class NeverClient:
+        def __init__(self, config):
+            client_calls.append(config)
+
+    _install_memory_db(monkeypatch, session, written=written)
+    _install_unavailable_binding(monkeypatch)
+
+    with pytest.raises(ImportStageSuperseded) as raised:
+        run_embedding(session, job.id, client_factory=NeverClient)
+
+    assert raised.value.code == "EMBEDDING_STAGE_NOT_APPLICABLE"
+    assert raised.value.retryable is False
+    assert client_calls == []
+    assert written == []
+    assert job.status is status_before
+    assert job.current_stage is stage_before
+    assert job.finished_at == datetime(2026, 1, 1, tzinfo=timezone.utc)
     assert job.error_code is None
-    assert job.error_detail is None
+    assert "error" not in job.stage_states["embedding"]
     assert session.audits == []
     assert session.flushes == 0
-    assert session.lock_held is False
 
 
 def test_binding_failure_still_fails_a_current_embedding_attempt(monkeypatch):

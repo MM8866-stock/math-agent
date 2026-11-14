@@ -23,11 +23,22 @@ from app.services.imports.recognition import (
     pipeline_version,
 )
 from app.services.imports.ai_review_recovery import assert_recovery_current_sync
-from app.services.imports.stages.embed import run_embedding
+from app.services.imports.stages.embed import (
+    cancel_embedding_if_requested,
+    embedding_claim_failure_context,
+    lock_embedding_failure_job,
+    run_embedding,
+)
 from app.services.imports.stages.extract import run_extracting_questions
 from app.services.imports.stages.layout import run_locating_questions
 from app.services.imports.stages.mineru import run_mineru
-from app.services.imports.stages.prepare_pdf import ImportStageError, ImportStageSuperseded, prepare_standard_pdf
+from app.services.imports.stages.prepare_pdf import (
+    ImportStageError,
+    ImportStageFailurePending,
+    ImportStageFailurePersisted,
+    ImportStageSuperseded,
+    prepare_standard_pdf,
+)
 from app.services.imports.stages.route import run_route
 from app.services.imports.stages.split import run_split
 from app.services.imports.worker_leases import restore_import_trace
@@ -188,10 +199,35 @@ def _run_import_job_locked(db, job_id: uuid.UUID, job: ImportJob) -> bool:
         _complete_deduplicating(db, job)
         db.commit()
         return True
+    # 无已领 attempt 的异常也只能写本次派发的精确基线，不能仅认同 stage/running。
+    dispatch_context = embedding_claim_failure_context(job) if stage == "embedding" else None
     # 先提交并放开行锁。阶段自己领取租约并调用外部服务，不能占着 ImportJob。
     db.commit()
     try:
         _run_stage(db, job_id, stage)
+    except ImportStageFailurePending as failure:
+        # 未完成的失败事务不是 persisted，也不能以普通 Exception 重领 B 写失败。
+        # 验归属与可见失败在同一个最终持锁事务完成；保留原异常的安全类型文案。
+        logger.error("import job %s stage %s failure persistence raised (%s)",
+                     job_id, stage, type(failure.cause).__name__,
+                     extra={"job_id": str(job_id), "stage": stage})
+        db.rollback()
+        if failure.context.job_id != job_id or failure.context.stage != stage:
+            raise
+        try:
+            job = lock_embedding_failure_job(db, failure.context)
+        except ImportStageSuperseded:
+            db.rollback()
+            return False
+        if not cancel_embedding_if_requested(db, job):
+            _fail_unexpected(db, job, stage, failure.cause)
+        db.commit()
+        return False
+    except ImportStageFailurePersisted:
+        # 阶段已经在自己的所有权事务中提交失败/取消。这里不重新认领任务：
+        # 提交与上抛之间用户可能已重试，同一阶段的 running 已属于新尝试。
+        db.rollback()
+        return False
     except ImportStageSuperseded:
         # 本次派发读到的阶段已被另一个执行推进或定稿。放弃这次执行即可：
         # 阶段自身没有改动任务，重新排队只会再抢一次同样过期的阶段。
@@ -212,7 +248,15 @@ def _run_import_job_locked(db, job_id: uuid.UUID, job: ImportJob) -> bool:
         logger.error("import job %s stage %s raised an unexpected error (%s)", job_id, stage, type(exc).__name__,
                      extra={"job_id": str(job_id), "stage": stage})
         db.rollback()
-        job = db.get(ImportJob, job_id, with_for_update=True, populate_existing=True)
+        if dispatch_context is not None:
+            # 尚未建立 attempt 的真实错误：最终事务仍须核最初派发的不可变基线。
+            try:
+                job = lock_embedding_failure_job(db, dispatch_context)
+            except ImportStageSuperseded:
+                db.rollback()
+                return False
+        else:
+            job = db.get(ImportJob, job_id, with_for_update=True, populate_existing=True)
         if job is not None and not _cancel_if_requested(db, job):
             # A late worker must not overwrite a replacement/manual recovery result.
             if job.current_stage is not None and job.current_stage.value == stage:
