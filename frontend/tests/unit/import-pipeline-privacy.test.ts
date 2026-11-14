@@ -1,23 +1,10 @@
-// Privacy counterexamples for the owned import pipeline spec. They exercise the
-// real readJson/postJson seams and the real matcher-facing projections of that
-// spec (formal rows, approval capture, duplicate receipt, review-context and
+// Privacy counterexamples for the owned import pipeline helpers. They exercise
+// the real readJson/postJson seams and the real matcher-facing projections
+// (formal rows, approval capture, duplicate receipt, review-context and
 // the skipped job); they never start a service, browser, database, Redis,
 // container or owner process.
 import type { APIRequestContext, Response as BrowserResponse } from '@playwright/test'
-import { describe, expect, it, vi } from 'vitest'
-
-// The spec registers its single owned test at module scope; importing it here
-// must not create a second Playwright test run.
-vi.mock('@playwright/test', () => {
-  const noop = (): void => {}
-  const test = Object.assign(noop, {
-    use: noop,
-    skip: noop,
-    setTimeout: noop,
-    describe: Object.assign(noop, { configure: noop }),
-  })
-  return { test, expect: noop }
-})
+import { describe, expect, it } from 'vitest'
 
 import {
   asItems,
@@ -35,7 +22,7 @@ import {
   projectSkippedJob,
   readJson,
   replayBody,
-} from '../e2e/import-pipeline.spec'
+} from '../e2e/import-pipeline-helpers'
 
 const SENTINELS = ['cookie=math_session', 'Bearer owned-test-token', '%PDF-1.7 source bytes']
 const SECRET = SENTINELS.join(' ')

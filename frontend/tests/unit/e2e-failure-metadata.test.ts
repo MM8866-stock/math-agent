@@ -44,6 +44,21 @@ describe('private controlled browser failure metadata', () => {
     expect(fs.statSync(output()).mode & 0o777).toBe(0o600)
   })
 
+  it('records the extracted helper frame but no unlisted sibling or foreign root', () => {
+    new FailureMetadataReporter().onError({
+      stack: 'Error: STUB_PRIVATE_VALUE\n'
+        + `    at helper (${root}/frontend/tests/e2e/import-pipeline-helpers.ts:12:34)\n`
+        + `    at sibling (${root}/frontend/tests/e2e/import-pipeline-other.ts:5:6)\n`
+        + '    at foreign (/elsewhere/frontend/tests/e2e/import-pipeline-helpers.ts:7:8)\n',
+    })
+    expect(read()).toEqual({ protocol: 1, run_id: runId, purpose: 'frontend', error_type: 'Error',
+      frames: [{ file: 'import-pipeline-helpers.ts', line: 12, column: 34 }] })
+    const text = fs.readFileSync(output(), 'utf8')
+    expect(text).not.toContain('STUB_PRIVATE_VALUE')
+    expect(text).not.toContain(root)
+    expect(fs.statSync(output()).mode & 0o777).toBe(0o600)
+  })
+
   it('keeps the first failure and never follows a preexisting final symlink', () => {
     const reporter = new FailureMetadataReporter()
     reporter.onError({ stack: 'TypeError: STUB_PRIVATE_VALUE' })
