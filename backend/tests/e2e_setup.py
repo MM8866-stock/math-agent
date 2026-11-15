@@ -141,7 +141,7 @@ async def _create_auth_accounts(database_url: URL, run_id: str) -> dict:
                     raise RuntimeError("E2E auth fixture insertion was not fresh")
                 accounts[role.value] = dict(id=str(user_id), username=username,
                     display_name=display_name, role=role.value, password=password)
-            if grant.get("fake_cases") == "import_pipeline":
+            if grant.get("fake_cases") in ("import_pipeline", "import_worker_takeover"):
                 from app.auth.identity import Identity
                 from e2e_import_seed import seed_import_configuration
                 await seed_import_configuration(session, actor=Identity(
@@ -183,7 +183,7 @@ def main() -> None:
     _seed_auth_accounts(async_url)
     # Supply only input, after the account/config transaction has returned. A
     # source failure prevents setup readiness; it does not undo that transaction.
-    if require_controlled_runtime().get("fake_cases") == "import_pipeline":
+    if require_controlled_runtime().get("fake_cases") in ("import_pipeline", "import_worker_takeover"):
         from e2e_import_source import write_import_source
         write_import_source()
     # No URL, credentials, private capability, or account fields enter the log.

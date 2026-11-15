@@ -109,7 +109,7 @@ GRANT = {
     "purpose": ROLE,
     "storage": str(STORAGE),
     "root": str(BASE),
-    "fake_cases": "import_pipeline",
+    "fake_cases": os.environ.get("ARTIFACT_TEST_CASE", "import_pipeline"),
     "metadata": False,
     "auth_bypass": "0",
     "lifecycle_phase": "running",
@@ -877,6 +877,273 @@ prod._write_chunk(fd, PDF_BYTES)
 prod._sync_and_close(fd)
 prod._promote_staging_file(STAGING, FINAL)
 """ + BINARY_BODY
+
+TAKEOVER_API_UPLOAD_BODY = r'''
+from app.models.file import File
+
+fd = prod._open_staging_file(STAGING)
+prod._write_chunk(fd, PDF_BYTES)
+prod._sync_and_close(fd)
+prod._promote_staging_file(STAGING, FINAL)
+final_stat = os.stat(UPLOADS / FINAL, follow_symlinks=False)
+record = File(
+    storage_key="uploads/" + FINAL,
+    original_filename=FINAL,
+    mime_type="application/pdf",
+    size_bytes=len(PDF_BYTES),
+    sha256=hashlib.sha256(PDF_BYTES).hexdigest(),
+    file_type="standard_pdf",
+)
+read_fd = prepare_pdf._open_file_record(record)
+try:
+    data = os.read(read_fd, 65536)
+    read_ino = os.fstat(read_fd).st_ino
+finally:
+    os.close(read_fd)
+prod._unlink_upload_names((STAGING, FINAL))
+report = {
+    "ok": True,
+    "case": GRANT["fake_cases"],
+    "read_sha": hashlib.sha256(data).hexdigest(),
+    "read_size": len(data),
+    "final_ino": final_stat.st_ino,
+    "read_ino": read_ino,
+    "mode": final_stat.st_mode & 0o777,
+    "nlink": final_stat.st_nlink,
+    "files": sorted(path.name for path in UPLOADS.iterdir()) if UPLOADS.exists() else [],
+    "uploads_exists": UPLOADS.exists(),
+    "storage_exists": STORAGE.exists(),
+    "open_fds": sorted(OPEN_FDS),
+}
+print(json.dumps(report))
+'''
+
+TAKEOVER_API_PRODUCER_BODY = r'''
+import asyncio
+
+from app.services.imports import artifacts as artifact_store
+
+fd = prod._open_staging_file(STAGING)
+prod._write_chunk(fd, PDF_BYTES)
+prod._sync_and_close(fd)
+prod._promote_staging_file(STAGING, FINAL)
+pdf_stat = os.stat(UPLOADS / FINAL, follow_symlinks=False)
+
+CASES = [
+    (b"%PDF-1.7\nGENERATED\n%%EOF\n", ".pdf", "generated.pdf", "application/pdf"),
+    (b"\x89PNG\r\n\x1a\nGENERATED", ".png", "generated.png", "image/png"),
+    (b'{"generated": true}\n', ".json", "generated.json", "application/json"),
+]
+created = []
+results = []
+for content, suffix, filename, mime in CASES:
+    upload = artifact_store.store_binary_asset(
+        content,
+        suffix=suffix,
+        filename=filename,
+        mime_type=mime,
+        max_bytes=1024 * 1024,
+    )
+    path = UPLOADS / upload.final_name
+    info = os.stat(path, follow_symlinks=False)
+    results.append(
+        {
+            "suffix": suffix,
+            "storage_key": upload.storage_key,
+            "final_name": upload.final_name,
+            "original_filename": upload.original_filename,
+            "mime_type": upload.mime_type,
+            "size_bytes": upload.size_bytes,
+            "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+            "expected_sha256": hashlib.sha256(content).hexdigest(),
+            "ino": info.st_ino,
+            "mode": info.st_mode & 0o777,
+            "nlink": info.st_nlink,
+            "staging_exists": (UPLOADS / upload.staging_name).exists(),
+        }
+    )
+    created.append(upload)
+
+before_cleanup = sorted(path.name for path in UPLOADS.iterdir())
+for upload in created:
+    asyncio.run(prod.remove_stored_upload(upload))
+report = {
+    "ok": True,
+    "case": GRANT["fake_cases"],
+    "results": results,
+    "pdf_sha": hashlib.sha256((UPLOADS / FINAL).read_bytes()).hexdigest(),
+    "pdf_ino": pdf_stat.st_ino,
+    "pdf_mode": pdf_stat.st_mode & 0o777,
+    "pdf_nlink": pdf_stat.st_nlink,
+    "before_cleanup": before_cleanup,
+    "files": sorted(path.name for path in UPLOADS.iterdir()) if UPLOADS.exists() else [],
+    "tmp_entries": sorted(path.name for path in TMP.iterdir()),
+    "open_fds": sorted(OPEN_FDS),
+}
+print(json.dumps(report))
+'''
+
+TAKEOVER_CASE_GATE_BODY = r'''
+import e2e_artifact_permissions as permissions
+import e2e_storage_guard as storage_guard
+
+VARIANTS = (
+    "import_worker_takeover_v2",
+    "import_worker_takeover,plain_with_source_tag",
+    "Import_Worker_Takeover",
+    "import_worker_takeover ",
+    "ximport_worker_takeover",
+    "import_worker_takeover/import_pipeline",
+    ["import_worker_takeover"],
+    None,
+)
+GUARD = storage_guard._INSTALLED
+BASE_GRANT = dict(GRANT)
+BASE_SETTINGS = backend._settings
+
+
+def listing():
+    return sorted(path.name for path in UPLOADS.iterdir()) if UPLOADS.exists() else []
+
+
+def attempt_case(value):
+    if value is None:
+        GRANT.pop("fake_cases", None)
+    else:
+        GRANT["fake_cases"] = value
+    error_type = None
+    leaked = False
+    try:
+        permissions.install_artifact_permissions()
+    except Exception as exc:
+        error_type = type(exc).__name__
+        text = str(exc)
+        leaked = any(marker in text for marker in (str(BASE), "b" * 64, "SENTINEL"))
+    finally:
+        GRANT.clear()
+        GRANT.update(BASE_GRANT)
+        backend._settings = BASE_SETTINGS
+    return {
+        "case": repr(value),
+        "error_type": error_type,
+        "leaked": leaked,
+        "installed": permissions._INSTALLED,
+        "authority": GUARD._artifact_live is not None,
+        "files": listing(),
+    }
+
+
+rejected = [attempt_case(value) for value in VARIANTS]
+GRANT["fake_cases"] = "import_worker_takeover"
+permissions.install_artifact_permissions()
+installed = {
+    "installed": permissions._INSTALLED,
+    "authority": GUARD._artifact_live is not None,
+}
+
+from app.services.imports import artifacts as artifact_store
+from app.services.imports import files as files_module
+from app.services.imports.stages import mineru, prepare_pdf
+
+SAVED = {
+    "store": artifact_store.store_binary_asset,
+    "persist": mineru._persist_bytes,
+    "promote": files_module._promote_staging_file,
+    "unlink": files_module._unlink_upload_names,
+    "promote_open": prepare_pdf._promote_open_asset,
+}
+
+
+def produce(content, filename):
+    result = {}
+    try:
+        upload = artifact_store.store_binary_asset(
+            content,
+            suffix=".json",
+            filename=filename,
+            mime_type="application/json",
+            max_bytes=1024 * 1024,
+        )
+    except BaseException as exc:
+        result["error_type"] = type(exc).__name__
+        result["error"] = str(exc)
+    else:
+        path = UPLOADS / upload.final_name
+        info = os.stat(path, follow_symlinks=False)
+        result["final_name"] = upload.final_name
+        result["sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+        result["expected_sha256"] = hashlib.sha256(content).hexdigest()
+        result["ino"] = info.st_ino
+        result["mode"] = info.st_mode & 0o777
+        result["nlink"] = info.st_nlink
+    result["files"] = listing()
+    return result
+
+
+first = produce(b'{"takeover": 1}\n', "first.json")
+GRANT["fake_cases"] = "import_worker_takeover_v2"
+revoked = produce(b'{"takeover": 2}\n', "second.json")
+GRANT["fake_cases"] = "import_worker_takeover"
+backend._settings = lambda supplied=None: {**VALUES, "JWT_SECRET": "k" * 64}
+seal_replaced = produce(b'{"takeover": 3}\n', "third.json")
+backend._settings = BASE_SETTINGS
+recovered = produce(b'{"takeover": 4}\n', "fourth.json")
+first_path = UPLOADS / first["final_name"]
+first_after_stat = os.stat(first_path, follow_symlinks=False)
+first_after = {
+    "ino": first_after_stat.st_ino,
+    "nlink": first_after_stat.st_nlink,
+    "mode": first_after_stat.st_mode & 0o777,
+    "sha256": hashlib.sha256(first_path.read_bytes()).hexdigest(),
+}
+
+identities = {
+    "store": artifact_store.store_binary_asset is SAVED["store"],
+    "persist": mineru._persist_bytes is SAVED["persist"],
+    "promote": files_module._promote_staging_file is SAVED["promote"],
+    "unlink": files_module._unlink_upload_names is SAVED["unlink"],
+    "promote_open": prepare_pdf._promote_open_asset is SAVED["promote_open"],
+}
+print(
+    json.dumps(
+        {
+            "ok": True,
+            "rejected": rejected,
+            "installed": installed,
+            "first": first,
+            "revoked": revoked,
+            "seal_replaced": seal_replaced,
+            "recovered": recovered,
+            "first_after": first_after,
+            "identities": identities,
+            "files": listing(),
+            "tmp_entries": sorted(path.name for path in TMP.iterdir()),
+            "open_fds": sorted(OPEN_FDS),
+        },
+        sort_keys=True,
+    )
+)
+'''
+
+TAKEOVER_INSTALL_CASE_ONLY_BODY = r'''
+import e2e_artifact_permissions as permissions
+import e2e_storage_guard as storage_guard
+
+GUARD = storage_guard._INSTALLED
+result = {}
+try:
+    permissions.install_artifact_permissions()
+except Exception as exc:
+    result["error_type"] = type(exc).__name__
+    result["error"] = str(exc)
+else:
+    result["ok"] = True
+result["installed"] = permissions._INSTALLED
+result["authority"] = GUARD._artifact_live is not None
+result["scope_matches"] = GUARD._scope == storage_guard._scope(GRANT)
+result["files"] = sorted(path.name for path in UPLOADS.iterdir()) if UPLOADS.exists() else []
+print(json.dumps(result))
+'''
 
 INSTALL_REJECT_BODY = r"""
 import app.services.imports.artifacts as artifact_store
@@ -1985,6 +2252,7 @@ class ArtifactPermissionsOfflineTests(unittest.TestCase):
         *,
         producer: bool = False,
         env: dict[str, str] | None = None,
+        case: str = "import_pipeline",
     ) -> dict:
         environment = {
             "PATH": os.environ["PATH"],
@@ -1996,6 +2264,7 @@ class ArtifactPermissionsOfflineTests(unittest.TestCase):
             "ARTIFACT_TEST_REPO": str(ROOT),
             "ARTIFACT_TEST_ROLE": role,
             "ARTIFACT_TEST_PRODUCER": "1" if producer else "0",
+            "ARTIFACT_TEST_CASE": case,
         }
         if env:
             environment.update(env)
@@ -2182,6 +2451,151 @@ class ArtifactPermissionsOfflineTests(unittest.TestCase):
             self.assertEqual(item["nlink"], 1)
             self.assertFalse(item["staging_exists"])
             self.assertIn(item["final_name"], names)
+
+    def test_takeover_case_promotes_reads_and_cleans_up_an_api_upload(self) -> None:
+        for case in ("import_pipeline", "import_worker_takeover"):
+            with self.subTest(case=case):
+                with tempfile.TemporaryDirectory(prefix="mathagent-artifact-") as directory:
+                    root = Path(os.path.realpath(directory))
+                    result = self._run_child(
+                        "api", TAKEOVER_API_UPLOAD_BODY, root, producer=True, case=case
+                    )
+
+                self.assertTrue(result["ok"], result)
+                self.assertEqual(result["case"], case, result)
+                self.assertEqual(
+                    result["read_sha"], hashlib.sha256(PDF_BYTES).hexdigest(), result
+                )
+                self.assertEqual(result["read_size"], len(PDF_BYTES), result)
+                self.assertEqual(result["final_ino"], result["read_ino"], result)
+                self.assertEqual(result["nlink"], 1, result)
+                self.assertEqual(result["mode"], 0o600, result)
+                self.assertEqual(result["files"], [], result)
+                self.assertFalse(result["uploads_exists"], result)
+                self.assertFalse(result["storage_exists"], result)
+                self.assertEqual(result["open_fds"], [], result)
+
+    def test_takeover_case_api_producer_writes_publishes_reads_and_cleans_up(self) -> None:
+        for case in ("import_pipeline", "import_worker_takeover"):
+            with self.subTest(case=case):
+                with tempfile.TemporaryDirectory(prefix="mathagent-artifact-") as directory:
+                    root = Path(os.path.realpath(directory))
+                    report = self._run_child(
+                        "api", TAKEOVER_API_PRODUCER_BODY, root, producer=True, case=case
+                    )
+
+                self.assertTrue(report["ok"], report)
+                self.assertEqual(report["case"], case, report)
+                self.assertEqual(
+                    report["pdf_sha"], hashlib.sha256(PDF_BYTES).hexdigest(), report
+                )
+                self.assertEqual(report["pdf_mode"], 0o600, report)
+                self.assertEqual(report["pdf_nlink"], 1, report)
+                results = report["results"]
+                self.assertEqual(
+                    [item["suffix"] for item in results], [".pdf", ".png", ".json"], report
+                )
+                self.assertEqual(
+                    [item["mime_type"] for item in results],
+                    ["application/pdf", "image/png", "application/json"],
+                    report,
+                )
+                finals = {item["final_name"] for item in results}
+                self.assertEqual(report["before_cleanup"], sorted(finals | {FINAL}), report)
+                self.assertEqual(report["files"], [FINAL], report)
+                self.assertEqual(report["tmp_entries"], [], report)
+                self.assertEqual(report["open_fds"], [], report)
+                inodes = {report["pdf_ino"]}
+                sizes = (
+                    len(b"%PDF-1.7\nGENERATED\n%%EOF\n"),
+                    len(b"\x89PNG\r\n\x1a\nGENERATED"),
+                    len(b'{"generated": true}\n'),
+                )
+                for item, size in zip(results, sizes):
+                    self.assertTrue(item["storage_key"].startswith("uploads/"), report)
+                    self.assertEqual(item["sha256"], item["expected_sha256"], report)
+                    self.assertEqual(item["size_bytes"], size, report)
+                    self.assertEqual(item["mode"], 0o600, report)
+                    self.assertEqual(item["nlink"], 1, report)
+                    self.assertFalse(item["staging_exists"], report)
+                    inodes.add(item["ino"])
+                self.assertEqual(len(inodes), 4, report)
+
+    def test_takeover_case_gate_rejects_approximate_cases_without_mutation(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="mathagent-artifact-") as directory:
+            root = Path(os.path.realpath(directory))
+            report = self._run_child(
+                "api",
+                TAKEOVER_CASE_GATE_BODY,
+                root,
+                case="import_worker_takeover",
+            )
+
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(len(report["rejected"]), 8, report)
+        for case in report["rejected"]:
+            with self.subTest(case=case["case"]):
+                self.assertEqual(case["error_type"], "RuntimeError", case)
+                self.assertFalse(case["leaked"], case)
+                self.assertFalse(case["installed"], case)
+                self.assertFalse(case["authority"], case)
+                self.assertEqual(case["files"], [], case)
+
+        self.assertTrue(report["installed"]["installed"], report)
+        self.assertTrue(report["installed"]["authority"], report)
+
+        first = report["first"]
+        self.assertEqual(first["sha256"], first["expected_sha256"], first)
+        self.assertEqual(first["nlink"], 1, first)
+        self.assertEqual(first["mode"], 0o600, first)
+        self.assertEqual(first["files"], [first["final_name"]], first)
+        for label in ("revoked", "seal_replaced"):
+            with self.subTest(rejection=label):
+                rejected = report[label]
+                self.assertEqual(rejected["error_type"], "RuntimeError", rejected)
+                self.assertEqual(
+                    rejected["error"],
+                    "E2E_ARTIFACT_PERMIT: unauthorized or changed context",
+                    rejected,
+                )
+                self.assertEqual(rejected["files"], first["files"], rejected)
+        recovered = report["recovered"]
+        self.assertEqual(recovered["sha256"], recovered["expected_sha256"], recovered)
+        self.assertEqual(recovered["nlink"], 1, recovered)
+        self.assertNotEqual(recovered["final_name"], first["final_name"], recovered)
+        first_after = report["first_after"]
+        self.assertEqual(first_after["ino"], first["ino"], first_after)
+        self.assertEqual(first_after["nlink"], 1, first_after)
+        self.assertEqual(first_after["mode"], 0o600, first_after)
+        self.assertEqual(first_after["sha256"], first["sha256"], first_after)
+        self.assertEqual(
+            report["files"], sorted({first["final_name"], recovered["final_name"]}), report
+        )
+        self.assertTrue(all(report["identities"].values()), report["identities"])
+        self.assertEqual(report["tmp_entries"], [], report)
+        self.assertEqual(report["open_fds"], [], report)
+
+    def test_takeover_case_gate_rejects_a_matching_scope_with_a_non_exact_case(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="mathagent-artifact-") as directory:
+            root = Path(os.path.realpath(directory))
+            report = self._run_child(
+                "api",
+                TAKEOVER_INSTALL_CASE_ONLY_BODY,
+                root,
+                case="import_worker_takeover_v2",
+            )
+
+        self.assertNotIn("ok", report, report)
+        self.assertTrue(report["scope_matches"], report)
+        self.assertEqual(report["error_type"], "RuntimeError", report)
+        self.assertEqual(
+            report["error"],
+            "E2E_ARTIFACT_PERMIT: unauthorized or changed context",
+            report,
+        )
+        self.assertFalse(report["installed"], report)
+        self.assertFalse(report["authority"], report)
+        self.assertEqual(report["files"], [], report)
 
     def test_installer_rejects_noncanonical_scope_and_stays_atomic(self) -> None:
         with tempfile.TemporaryDirectory(prefix="mathagent-artifact-") as directory:

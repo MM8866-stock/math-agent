@@ -281,7 +281,7 @@ class _StorageGuard:
             _deny()
         if publication and (self._current_purpose() != 'api'
                             or grant.get('purpose') != 'api'
-                            or grant.get('fake_cases') != 'import_pipeline'
+                            or grant.get('fake_cases') not in ('import_pipeline', 'import_worker_takeover')
                             or grant.get('metadata') is not False):
             _deny()
         return grant

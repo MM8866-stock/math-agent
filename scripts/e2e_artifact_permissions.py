@@ -53,7 +53,7 @@ def install_artifact_permissions() -> None:
         purpose = backend._PURPOSE
         guard = storage_guard._INSTALLED
         if (purpose not in ('api', 'worker') or grant.get('purpose') != purpose
-                or grant.get('fake_cases') != 'import_pipeline'
+                or grant.get('fake_cases') not in ('import_pipeline', 'import_worker_takeover')
                 or grant.get('metadata') is not False or grant.get('auth_bypass') != '0'
                 or type(guard) is not storage_guard._StorageGuard
                 or guard._scope != storage_guard._scope(grant)):
@@ -104,7 +104,7 @@ def install_artifact_permissions() -> None:
         def context() -> None:
             renewed = backend.require_backend_context()
             if (backend._PURPOSE != purpose or renewed.get('purpose') != purpose
-                    or renewed.get('fake_cases') != 'import_pipeline'
+                    or renewed.get('fake_cases') not in ('import_pipeline', 'import_worker_takeover')
                     or renewed.get('metadata') is not False or renewed.get('auth_bypass') != '0'
                     or storage_guard._scope(renewed) != scope
                     or _isolated_settings.current() is not sealed

@@ -624,8 +624,13 @@ def launch_round(context, args, tokens, api_listener, *, authority: LiveInfraAut
                 # the explicit narrow release window required by Next's launcher.
                 _require(frontend_reservation.getsockname() == ('127.0.0.1', 3000))
                 frontend_reservation.close()
-                spec = ('import-pipeline.spec.ts' if context.get('fake_cases') == 'import_pipeline'
-                        else 'browser-auth.spec.ts')
+                case = context.get('fake_cases')
+                spec = 'browser-auth.spec.ts'
+                if type(case) is str:
+                    spec = {
+                        'import_pipeline': 'import-pipeline.spec.ts',
+                        'import_worker_takeover': 'import-worker-takeover.spec.ts',
+                    }.get(case, spec)
                 playwright = children.spawn(
                     'playwright', [context['node'], str(frontend / 'node_modules' / '@playwright/test/cli.js'),
                                    'test', spec, '--project=chromium'],

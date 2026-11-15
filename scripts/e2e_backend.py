@@ -112,7 +112,7 @@ def require_setup_context() -> dict:
 def _network_guard(grant):
     allowed = {(grant['db_host'], grant['db_port']), (grant['redis_host'], grant['redis_port'])}
     fake_endpoint = ('127.0.0.1', grant['fake_port'])
-    if grant.get('fake_cases') == 'import_pipeline':
+    if grant.get('fake_cases') in ('import_pipeline', 'import_worker_takeover'):
         if fake_endpoint in allowed:
             raise RuntimeError('E2E_CONTROL: fixture endpoint aliases a private resource')
     else:
@@ -801,9 +801,15 @@ def run_worker(celery_app, grant):
     worker_leases.initialize_worker()
     worker_leases.require_isolated_worker_lifetime()
     original_worker = celery_app.Worker
+    takeover_case = grant.get('fake_cases') == 'import_worker_takeover'
+    pool_args = (['--concurrency=2', '--pool=threads'] if takeover_case
+                 else ['--concurrency=1', '--pool=solo'])
     def require_ready_lifetime():
         try:
             worker_leases.require_isolated_worker_lifetime()
+            if takeover_case:
+                from e2e_import_takeover import require_import_takeover
+                require_import_takeover()
         except Exception as exc:
             _record_failure_evidence(exc)
             # Consumer.start may classify OSError/EBADF as a recoverable broker
@@ -835,7 +841,8 @@ def run_worker(celery_app, grant):
         worker_leases.require_isolated_worker_lifetime()
         # The banner invokes platform.platform(), which can spawn uname on
         # Python/macOS. Suppress only that banner; never permit extra subprocesses.
-        celery_app.worker_main(['--quiet', 'worker', '-Q', grant['queue'], '--concurrency=1', '--pool=solo',
+        require_ready_lifetime()
+        celery_app.worker_main(['--quiet', 'worker', '-Q', grant['queue'], *pool_args,
                                '--loglevel=INFO', '--without-gossip', '--without-mingle', '--without-heartbeat',
                                '-n', 'e2e-' + grant['run_id'] + '@localhost'])
     finally:
@@ -903,7 +910,7 @@ def _settings(grant):
               'hostname': '127.0.0.1', 'port': grant['fake_port'], 'base_path': '/v1',
               'allowed_operations': ['chat'], 'resolver': 'system', 'allowed_addresses': ['127.0.0.1'],
               'auth_mode': 'bearer'}] if grant['metadata'] else [])}
-    if grant.get('fake_cases') == 'import_pipeline':
+    if grant.get('fake_cases') in ('import_pipeline', 'import_worker_takeover'):
         from e2e_import_transports import _derive_fixture_secrets
         from e2e_fake_mineru import FixtureMinerU
         secrets = _derive_fixture_secrets(grant)
@@ -955,7 +962,7 @@ def bootstrap(purpose: str):
         _database_guards(grant, purpose)
         _worker_lease_guard(grant)
         _redis_guards(grant)
-        if grant.get('fake_cases') == 'import_pipeline':
+        if grant.get('fake_cases') in ('import_pipeline', 'import_worker_takeover'):
             from e2e_import_transports import install_import_transports
             install_import_transports()
             if purpose in ('api', 'worker'):

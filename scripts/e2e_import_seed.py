@@ -19,7 +19,7 @@ async def seed_import_configuration(db, *, actor) -> None:
         raise RuntimeError('E2E_IMPORT_SEED: unauthorized or changed setup context') from None
 
     grant = backend.require_setup_context()
-    if (backend._PURPOSE != 'setup' or grant.get('fake_cases') != 'import_pipeline'
+    if (backend._PURPOSE != 'setup' or grant.get('fake_cases') not in ('import_pipeline', 'import_worker_takeover')
             or grant.get('metadata') is not False or grant.get('auth_bypass') != '0'):
         reject()
     from app import _isolated_settings

@@ -487,10 +487,31 @@ class PlaywrightSpecSelectionOfflineTests(unittest.TestCase):
         spec = Path(owner_round.__file__).resolve().parents[1] / 'frontend' / 'tests' / 'e2e' / argv[3]
         self.assertTrue(spec.is_file(), 'the selected spec must exist in this checkout')
 
+    def test_worker_takeover_case_selects_the_takeover_spec_with_fixed_argv(self):
+        self.assertEqual(self.launch(fake_cases='import_worker_takeover'), 0)
+        frontend = Path('/offline/root') / 'frontend'
+        argv, kwargs = self.playwright_spawn()
+        self.assertEqual(argv, [
+            '/not-executed/node',
+            str(frontend / 'node_modules' / '@playwright' / 'test' / 'cli.js'),
+            'test', 'import-worker-takeover.spec.ts', '--project=chromium',
+        ])
+        self.assertEqual(kwargs['cwd'], frontend)
+        self.assertEqual(kwargs['env'], {'PURPOSE': 'frontend'})
+        self.assertEqual(self.environments,
+                         ['frontend', 'setup', 'worker', 'api', 'frontend', 'frontend'])
+        self.assertEqual(self.events, ['revoke', 'supervisor-stop', 'children-stop', 'cleanup'])
+        spec = Path(owner_round.__file__).resolve().parents[1] / 'frontend' / 'tests' / 'e2e' / argv[3]
+        self.assertTrue(spec.is_file(), 'the selected spec must exist in this checkout')
+
     def test_missing_other_or_approximate_cases_keep_the_auth_spec(self):
         for case in (None, 'plain_with_source_tag', '', 'import-pipeline', 'Import_Pipeline',
                      'import_pipeline ', 'import_pipelines', 'ximport_pipeline',
-                     'import_pipeline,plain_with_source_tag', ['import_pipeline']):
+                     'import_pipeline,plain_with_source_tag', ['import_pipeline'],
+                     'import_worker_takeover ', 'Import_Worker_Takeover',
+                     'import_worker_takeover_v2', 'import_worker_takeovers',
+                     'ximport_worker_takeover', 'import_worker_takeover,plain_with_source_tag',
+                     ['import_worker_takeover']):
             with self.subTest(fake_cases=case):
                 self.children.spawn.reset_mock()
                 self.events.clear()

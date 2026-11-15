@@ -1382,6 +1382,101 @@ report(result)
                 summary = self._run_child(body)
                 self.assert_not_published(summary)
 
+    def test_exact_takeover_case_promotes_and_cleans_up_like_the_pipeline_case(self):
+        for case in ('import_pipeline', 'import_worker_takeover'):
+            with self.subTest(case=case):
+                body = (
+                    'make_staging()\n'
+                    "GRANT['fake_cases'] = " + repr(case) + '\n'
+                    'backend._storage_guard(GRANT)\n'
+                    'staging = snapshot()[STAGING]\n'
+                    'result = promote()\n'
+                    "result['staging'] = staging\n"
+                    'if result.get("ok"):\n'
+                    '    result["final"] = snapshot()[FINAL]\n'
+                    '    result["same_inode"] = result["final"]["ino"] == staging["ino"]\n'
+                    '    result.update(cleanup())\n'
+                    'report(result)\n'
+                )
+                summary = self._run_child(body)
+                self.assertIsNone(summary.get('error'), summary)
+                self.assertTrue(summary.get('ok'), summary)
+                self.assertTrue(summary.get('same_inode'), summary)
+                self.assertTrue(summary.get('cleanup_ok'), summary)
+                self.assertEqual(summary['staging']['nlink'], 1, summary)
+                final = summary['final']
+                self.assert_private_file(final)
+                self.assertEqual(final['nlink'], 1, summary)
+                self.assertEqual(final['size'], len(b'%PDF-1.7\n%%EOF\n'), summary)
+                self.assertEqual(summary['files'], {}, summary)
+                self.assertEqual(summary['open_fds'], [], summary)
+
+    def test_takeover_case_variants_are_not_published(self):
+        variants = (
+            'import_worker_takeover_v2',
+            'import_worker_takeover,plain_with_source_tag',
+            'Import_Worker_Takeover',
+            'import_worker_takeover ',
+            'ximport_worker_takeover',
+            'import_worker_takeover/import_pipeline',
+            ['import_worker_takeover'],
+        )
+        for variant in variants:
+            with self.subTest(case=repr(variant)):
+                body = (
+                    'make_staging()\n'
+                    "GRANT['fake_cases'] = " + repr(variant) + '\n'
+                    'backend._storage_guard(GRANT)\n'
+                    'before = snapshot()\n'
+                    'result = promote()\n'
+                    "result['before'] = before\n"
+                    'report(result)\n'
+                )
+                summary = self._run_child(body)
+                self.assert_not_published(summary)
+                self.assertEqual(summary['files'], summary['before'], summary)
+                self.assertEqual(summary['files'][STAGING]['nlink'], 1, summary)
+
+    def test_takeover_case_revocation_or_replaced_scope_denies_without_mutation(self):
+        scenarios = {
+            'case_revoked': (
+                "make_staging()\n"
+                "GRANT['fake_cases'] = 'import_worker_takeover'\n"
+                "backend._storage_guard(GRANT)\n"
+                "GRANT['fake_cases'] = 'import_worker_takeover_v2'\n"
+            ),
+            'scope_replaced': (
+                "make_staging()\n"
+                "GRANT['fake_cases'] = 'import_worker_takeover'\n"
+                "backend._storage_guard(GRANT)\n"
+                "REPLACED = dict(GRANT)\n"
+                "REPLACED['run_id'] = 'e' * 32\n"
+                "backend.require_backend_context = lambda: dict(REPLACED)\n"
+            ),
+            'live_revoked': (
+                "make_staging()\n"
+                "GRANT['fake_cases'] = 'import_worker_takeover'\n"
+                "backend._storage_guard(GRANT)\n"
+                "def deny():\n"
+                "    raise RuntimeError('E2E_CONTROL: live grant closed')\n"
+                "backend.require_backend_context = deny\n"
+            ),
+        }
+        for label, prefix in scenarios.items():
+            with self.subTest(label=label):
+                body = (
+                    prefix
+                    + 'before = snapshot()\n'
+                    'result = promote()\n'
+                    "result['before'] = before\n"
+                    'report(result)\n'
+                )
+                summary = self._run_child(body)
+                self.assertIsNot(summary.get('ok'), True, summary)
+                self.assertEqual(summary['files'], summary['before'], summary)
+                self.assertEqual(summary['files'][STAGING]['nlink'], 1, summary)
+                self.assertEqual(summary['open_fds'], [], summary)
+
     def test_revoked_live_authority_stops_before_the_staging_unlink(self):
         body = r'''
 make_staging()

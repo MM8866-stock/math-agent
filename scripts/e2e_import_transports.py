@@ -60,9 +60,11 @@ def install_import_transports() -> None:
     # building fixture materials, even when a second installation is attempted.
     grant = backend.require_backend_context()
     purpose = backend._PURPOSE
-    if (purpose not in ('setup', 'api', 'worker') or grant.get('fake_cases') != 'import_pipeline'
+    if (purpose not in ('setup', 'api', 'worker')
+            or grant.get('fake_cases') not in ('import_pipeline', 'import_worker_takeover')
             or grant.get('metadata') is not False or grant.get('auth_bypass') != '0'):
         reject()
+    case = grant['fake_cases']
     port = grant.get('fake_port')
     if (type(port) is not int or not 1 <= port <= 65535
             or grant.get('fake_url') != f'http://127.0.0.1:{port}/v1'
@@ -101,6 +103,7 @@ def install_import_transports() -> None:
     original_runner = None
     runner = None
     model_factory = None
+    takeover = None
 
     def live() -> None:
         renewed = backend.require_backend_context()
@@ -129,7 +132,7 @@ def install_import_transports() -> None:
     fixture = build_import_fixture()
     app = make_model_app(secrets.model_key, seed=fixture.model_seed,
                          review_scenario='second_needs_review',
-                         embedding_failures=1 if purpose == 'worker' else 0)
+                         embedding_failures=1 if purpose == 'worker' and case == 'import_pipeline' else 0)
     routes = {endpoint + '/models': 'GET', endpoint + '/chat/completions': 'POST',
               endpoint + '/embeddings': 'POST'}
 
@@ -145,7 +148,18 @@ def install_import_transports() -> None:
             check_target(self._target)
             if routes.get(str(request.url)) != request.method:
                 reject()
-            return await self._delegate.handle_async_request(request)
+            response = await self._delegate.handle_async_request(request)
+            if case == 'import_worker_takeover' and purpose == 'worker' and str(request.url) == endpoint + '/embeddings':
+                from e2e_import_takeover import embedding_payload, require_import_takeover
+                current = require_import_takeover()
+                if current is not takeover:
+                    reject()
+                encoded = await response.aread()
+                live()
+                # Synchronous by design: only A's own event loop is paused,
+                # after the real in-memory fixture produced and validated 200.
+                return current.embedding_response(request, response, embedding_payload(encoded))
+            return response
 
         async def aclose(self):
             await self._delegate.aclose()
@@ -205,10 +219,19 @@ def install_import_transports() -> None:
         if dispatcher is not None:
             dispatcher._RUNNERS['mineru'] = runner
         live()
+        if case == 'import_worker_takeover' and purpose == 'worker':
+            from e2e_import_takeover import install_import_takeover
+            takeover = install_import_takeover(live=live)
+        live()
         _installed = True
     except BaseException:
-        if dispatcher is not None and dispatcher._RUNNERS.get('mineru') is runner:
-            dispatcher._RUNNERS['mineru'] = original_runner
-        if model_providers.PinnedAsyncHTTPTransport is model_factory:
-            model_providers.PinnedAsyncHTTPTransport = original_model
+        try:
+            if takeover is not None:
+                from e2e_import_takeover import rollback_import_takeover
+                rollback_import_takeover(takeover)
+        finally:
+            if dispatcher is not None and dispatcher._RUNNERS.get('mineru') is runner:
+                dispatcher._RUNNERS['mineru'] = original_runner
+            if model_providers.PinnedAsyncHTTPTransport is model_factory:
+                model_providers.PinnedAsyncHTTPTransport = original_model
         raise
