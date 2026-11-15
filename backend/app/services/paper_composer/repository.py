@@ -15,6 +15,7 @@ from app.models import (
     QuestionMetadataAssessment,
     QuestionMetadataRun,
 )
+from app.schemas.difficulty_reference import CourseScope
 from app.schemas.paper_composer import ComposerConditions
 from app.services.metadata.snapshot import current_snapshot_hash
 from app.services.paper_composer.eligibility import (
@@ -189,6 +190,80 @@ async def _knowledge_basis(
             "course_scope": entry_scope,
         } for stable_id, role, entry_scope in sorted(matched)],
     }, None
+
+
+async def reference_knowledge_basis(
+    db: AsyncSession, *, question: Question, course_scope: CourseScope,
+) -> dict[str, Any] | None:
+    """Reuse verified knowledge evidence, retaining explicit sub-question identities.
+
+    The returned course is the assessment's verified course. A required-only
+    caller can therefore exclude a trusted selective assessment rather than
+    mistakenly treating the course conflict as unknown evidence.
+    """
+    if course_scope not in _COURSE_SCOPES:
+        raise _invalid_scope()
+    if (
+        question.knowledge_review_status != "confirmed"
+        or question.knowledge_applicability != "current"
+        or question.current_knowledge_assessment_id is None
+    ):
+        return None
+    assessment = await db.get(
+        QuestionMetadataAssessment, question.current_knowledge_assessment_id,
+    )
+    if (
+        assessment is None
+        or assessment.question_id != question.id
+        or assessment.taxonomy_version_id is None
+    ):
+        return None
+    version = await db.get(MetadataTaxonomyVersion, assessment.taxonomy_version_id)
+    if not is_eligible_taxonomy(version):
+        return None
+    rows = (await db.scalars(
+        select(MetadataTaxonomyEntry)
+        .where(MetadataTaxonomyEntry.taxonomy_version_id == version.id)
+        .order_by(MetadataTaxonomyEntry.stable_id),
+    )).all()
+    entries = {entry.stable_id: entry for entry in rows}
+    expanded = {
+        entry.stable_id for entry in rows if is_eligible_knowledge_entry(entry)
+    }
+    basis, _ = await _knowledge_basis(db, question, version, entries, expanded)
+    if basis is None:
+        return None
+    matched = {
+        (row["stable_id"], row["role"], row["course_scope"])
+        for row in basis["matched_knowledge"]
+    }
+    explicit: set[tuple[str, str, str, str | None]] = set()
+    sub_questions: set[str] = set()
+    for raw in assessment.knowledge_result["entries"]:
+        sub_question = raw.get("sub_question")
+        if sub_question is not None and (
+            not isinstance(sub_question, str) or len(sub_question) > 64
+        ):
+            return None
+        sub_question = (sub_question.strip() or None) if sub_question is not None else None
+        identity = (raw["stable_id"], raw.get("role"), entries[raw["stable_id"]].course_scope)
+        if identity not in matched:
+            continue
+        stable_id, role, entry_scope = identity
+        explicit.add((stable_id, role, entry_scope, sub_question))
+        if sub_question is not None:
+            sub_questions.add(sub_question)
+    return {
+        **basis,
+        "question_version": question.version,
+        "matched_knowledge": [{
+            "stable_id": stable_id, "category": "knowledge", "role": role,
+            "course_scope": entry_scope, "sub_question": sub_question,
+        } for stable_id, role, entry_scope, sub_question in sorted(
+            explicit, key=lambda row: (row[0], row[1], row[2], row[3] or ""),
+        )],
+        "sub_questions": sorted(sub_questions),
+    }
 
 
 async def eligible_candidates(db: AsyncSession, conditions: ComposerConditions) -> CandidatePool:

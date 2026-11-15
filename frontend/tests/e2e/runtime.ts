@@ -5,6 +5,8 @@ import path from 'node:path';
 
 
 export const E2E_DATABASE_NAME = 'questionbank_e2e'
+/** 参考批次测试独立于组卷/模型种子；必须显式开启并使用真实 JWT。 */
+export const E2E_DIFFICULTY_REFERENCE_FLAG = 'E2E_DIFFICULTY_REFERENCE'
 /** 显式开关：只有值为 1 时才启用「API + 独立 worker + 专用队列 + 本地假模型」链路。 */
 export const E2E_METADATA_ANALYSIS_FLAG = 'E2E_METADATA_ANALYSIS'
 /** 元数据任务的专用队列：普通应用 worker 不消费该队列。 */
@@ -182,29 +184,93 @@ export function resolveE2EMetadataEnvironment(environment: Environment): Record<
 }
 
 
-export function resolveE2EBackendEnvironment(environment: Environment): NodeJS.ProcessEnv {
-  const databaseUrlAsync = requireE2EDatabaseUrl(
-    'E2E_DATABASE_URL_ASYNC',
-    environment.E2E_DATABASE_URL_ASYNC,
-  )
-  const databaseUrlSync = requireE2EDatabaseUrl(
-    'E2E_DATABASE_URL_SYNC',
-    environment.E2E_DATABASE_URL_SYNC,
-  )
-  const redisUrl = requireE2ERedisUrl(environment.E2E_REDIS_URL)
-  const storageRoot = resolveE2EStorageRoot(environment.E2E_STORAGE_ROOT)
+function resolveE2EInfrastructureEnvironment(environment: Environment): Record<string, string> {
+  return {
+    POSTGRES_DB: E2E_DATABASE_NAME,
+    DATABASE_URL_ASYNC: requireE2EDatabaseUrl(
+      'E2E_DATABASE_URL_ASYNC', environment.E2E_DATABASE_URL_ASYNC,
+    ),
+    DATABASE_URL_SYNC: requireE2EDatabaseUrl(
+      'E2E_DATABASE_URL_SYNC', environment.E2E_DATABASE_URL_SYNC,
+    ),
+    REDIS_URL: requireE2ERedisUrl(environment.E2E_REDIS_URL),
+    STORAGE_ROOT: resolveE2EStorageRoot(environment.E2E_STORAGE_ROOT),
+  }
+}
 
+
+export function isDifficultyReferenceE2EEnabled(environment: Environment): boolean {
+  return environment[E2E_DIFFICULTY_REFERENCE_FLAG] === '1'
+}
+
+
+/**
+ * 参考批次的测试环境增量：真实 JWT、显式解释器和题池，不启动其他种子或模型。
+ * 独立调用也执行基础设施护栏；没有显式开关时不改变既有 E2E 行为。
+ */
+export function resolveE2EDifficultyReferenceEnvironment(environment: Environment): Record<string, string> {
+  if (!isDifficultyReferenceE2EEnabled(environment)) return {}
+  if (isMetadataAnalysisE2EEnabled(environment) || environment.E2E_PAPER_COMPOSER === '1') {
+    throw new Error('E2E_DIFFICULTY_REFERENCE must run without metadata or paper-composer seeds')
+  }
+
+  const secret = environment.JWT_SECRET
+  if (
+    !secret
+    || secret.trim() === isolatedEnvironmentOverrides.JWT_SECRET
+    || Buffer.byteLength(secret.replace(/\s/gu, ''), 'utf8') < 32
+  ) {
+    throw new Error('JWT_SECRET must be an explicit reference-E2E secret with at least 32 non-whitespace bytes')
+  }
+  const pythonBin = requireValue('PYTHON_BIN', environment.PYTHON_BIN)
+  if (!path.isAbsolute(pythonBin)) {
+    throw new Error('PYTHON_BIN must be an explicit absolute interpreter path for reference E2E')
+  }
+  const pool = requireValue('E2E_DIFFICULTY_REFERENCE_POOL', environment.E2E_DIFFICULTY_REFERENCE_POOL)
+  if (!['full', 'shortfall', 'empty'].includes(pool)) {
+    throw new Error('E2E_DIFFICULTY_REFERENCE_POOL must be full, shortfall or empty')
+  }
+  requireValue('E2E_STORAGE_ROOT', environment.E2E_STORAGE_ROOT)
+  const infrastructure = resolveE2EInfrastructureEnvironment(environment)
+  for (const [name, url] of [
+    ['E2E_DATABASE_URL_ASYNC', infrastructure.DATABASE_URL_ASYNC],
+    ['E2E_DATABASE_URL_SYNC', infrastructure.DATABASE_URL_SYNC],
+  ]) {
+    if (!/^postgresql(?:\+[a-z0-9_]+)?:$/u.test(new URL(url).protocol)) {
+      throw new Error(`${name} must be a local PostgreSQL URL for reference E2E`)
+    }
+  }
+
+  return {
+    ...infrastructure,
+    [E2E_DIFFICULTY_REFERENCE_FLAG]: '1',
+    E2E_DIFFICULTY_REFERENCE_POOL: pool,
+    PYTHON_BIN: pythonBin,
+    // 校验不改写签名密钥；浏览器测试和后端必须使用完全相同的字节。
+    JWT_SECRET: secret,
+  }
+}
+
+
+/** 初始化脚本保留原有显式 AUTH_BYPASS=1 护栏，不影响服务进程的鉴权设置。 */
+export function resolveE2EBackendEnvironment(environment: Environment): NodeJS.ProcessEnv {
+  const referenceEnvironment = resolveE2EDifficultyReferenceEnvironment(environment)
   return {
     ...environment,
     NODE_ENV: 'test',
     ENV: 'testing',
     AUTH_BYPASS_FOR_TEST: '1',
-    POSTGRES_DB: E2E_DATABASE_NAME,
-    DATABASE_URL_ASYNC: databaseUrlAsync,
-    DATABASE_URL_SYNC: databaseUrlSync,
-    REDIS_URL: redisUrl,
-    STORAGE_ROOT: storageRoot,
+    ...resolveE2EInfrastructureEnvironment(environment),
     ...isolatedEnvironmentOverrides,
     ...resolveE2EMetadataEnvironment(environment),
+    ...referenceEnvironment,
   }
+}
+
+
+/** 参考批次的真实 API 进程关闭无令牌旁路，所有写请求都必须验证显式 JWT。 */
+export function resolveE2EApplicationEnvironment(environment: Environment): NodeJS.ProcessEnv {
+  const application = resolveE2EBackendEnvironment(environment)
+  if (!isDifficultyReferenceE2EEnabled(environment)) return application
+  return { ...application, AUTH_BYPASS_FOR_TEST: '0' }
 }

@@ -128,10 +128,55 @@ def _paper_composer_enabled() -> bool:
     return os.environ.get("E2E_PAPER_COMPOSER", "").strip() == "1"
 
 
+def _difficulty_reference_enabled() -> bool:
+    """参考批次 E2E 的显式开关：只有 E2E_DIFFICULTY_REFERENCE=1 时才追加种子。"""
+
+    return os.environ.get("E2E_DIFFICULTY_REFERENCE", "").strip() == "1"
+
+
+def _require_reference_preflight(sync_url: URL) -> None:
+    """参考批次种子在任何建库/清 schema 前完成环境、路径与互斥校验。"""
+
+    if not _difficulty_reference_enabled():
+        return
+    if _metadata_analysis_enabled() or _paper_composer_enabled():
+        raise RuntimeError(
+            "E2E_DIFFICULTY_REFERENCE cannot be combined with metadata or "
+            "paper composer E2E seeds in one schema rebuild"
+        )
+    from app.config import settings
+    from tests.difficulty_reference_e2e_seed import require_seed_environment
+
+    engine = create_engine(sync_url, poolclass=NullPool)
+    try:
+        require_seed_environment(engine, settings.STORAGE_ROOT)
+    finally:
+        engine.dispose()
+
+
+def _seed_difficulty_reference(sync_url: URL, storage_root: Path) -> None:
+    """用独立引擎写入参考候选种子；失败时只释放引擎，不改其他种子。"""
+
+    from tests.difficulty_reference_e2e_seed import seed_difficulty_reference_e2e
+
+    engine = create_engine(sync_url, poolclass=NullPool)
+    try:
+        result = seed_difficulty_reference_e2e(engine, storage_root)
+    finally:
+        engine.dispose()
+    print(
+        "Difficulty reference E2E seed ready: "
+        f"{result['pool_mode']} pool, "
+        f"{result['hs_required_candidates']} required / "
+        f"{result['selective_candidates']} selective candidates."
+    )
+
+
 def main() -> None:
     """Recreate the dedicated browser E2E schema without touching app data."""
 
     _async_url, sync_url = _require_testing_environment()
+    _require_reference_preflight(sync_url)
     _ensure_e2e_database_exists(sync_url.set(database="postgres"))
     _reset_e2e_schema(sync_url)
     _upgrade_e2e_database(sync_url)
@@ -143,6 +188,10 @@ def main() -> None:
 
         seed_paper_composer_e2e(sync_url, storage_root=settings.STORAGE_ROOT)
         print("Isolated paper composer E2E seed is ready.")
+    if _difficulty_reference_enabled():
+        from app.config import settings
+
+        _seed_difficulty_reference(sync_url, settings.STORAGE_ROOT)
     # Never log connection strings: they may include a local test password.
     print("Isolated questionbank_e2e schema is ready.")
 
