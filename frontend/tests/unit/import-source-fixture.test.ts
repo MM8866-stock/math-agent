@@ -546,3 +546,63 @@ describe('readImportSource process isolation', () => {
     expect(result.stdout.trim()).toBe(`ERROR:${ERROR}`)
   })
 })
+
+describe('readImportSource exact takeover case', () => {
+  it('accepts the exact import_worker_takeover case', () => {
+    const storage = makeStorage()
+    const { pdf } = writeFixture(storage)
+    const payload = read(storage, { fake_cases: 'import_worker_takeover' })
+    expect(payload.buffer.equals(pdf)).toBe(true)
+    expect(Object.isFrozen(payload)).toBe(true)
+  })
+
+  it('holds and closes all three descriptors for the takeover case', () => {
+    const storage = makeStorage()
+    writeFixture(storage)
+    const { opened, closed } = trackDescriptors()
+    read(storage, { fake_cases: 'import_worker_takeover' })
+    expect(opened).toHaveLength(3)
+    expectAllClosed(opened, closed)
+  })
+
+  it.each([
+    ['prefix', 'import_worker_takeover_x'],
+    ['trailing space', 'import_worker_takeover '],
+    ['leading space', ' import_worker_takeover'],
+    ['uppercase', 'IMPORT_WORKER_TAKEOVER'],
+    ['mixed case', 'Import_worker_takeover'],
+    ['comma list', 'import_pipeline,import_worker_takeover'],
+    ['reverse comma list', 'import_worker_takeover,import_pipeline'],
+    ['space list', 'import_pipeline import_worker_takeover'],
+    ['newline', 'import_worker_takeover\n'],
+    ['empty', ''],
+    ['truncated', 'import_worker'],
+    ['path traversal', 'import_worker_takeover/../import_pipeline'],
+  ])('rejects a %s fake_cases variant before opening any file', (_label, fakeCases) => {
+    const storage = makeStorage()
+    writeFixture(storage)
+    const { opened } = trackDescriptors()
+    expectInvalid(() => read(storage, { fake_cases: fakeCases }))
+    expect(opened).toHaveLength(0)
+  })
+
+  it('rejects a list-shaped fake_cases value', () => {
+    const storage = makeStorage()
+    writeFixture(storage)
+    expectInvalid(() => read(storage, { fake_cases: ['import_pipeline', 'import_worker_takeover'] }))
+  })
+
+  it('still rejects a changed manifest digest for the takeover case', () => {
+    const storage = makeStorage()
+    const pdf = DEFAULT_PDF
+    writeFixture(storage, { pdf, manifest: manifestFor(pdf, { sha256: 'b'.repeat(64) }) })
+    expectInvalid(() => read(storage, { fake_cases: 'import_worker_takeover' }))
+  })
+
+  it('still rejects a changed PDF size for the takeover case', () => {
+    const storage = makeStorage()
+    const pdf = DEFAULT_PDF
+    writeFixture(storage, { pdf, manifest: manifestFor(pdf, { size_bytes: pdf.length + 1 }) })
+    expectInvalid(() => read(storage, { fake_cases: 'import_worker_takeover' }))
+  })
+})

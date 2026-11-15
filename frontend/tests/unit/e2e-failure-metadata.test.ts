@@ -96,4 +96,24 @@ describe('private controlled browser failure metadata', () => {
     expect(() => new FailureMetadataReporter()).toThrow('CONTROLLED_REFUSAL')
     expect(fs.existsSync(output())).toBe(false)
   })
+
+  it('allows exactly the two new takeover files and rejects their siblings and foreign roots', () => {
+    new FailureMetadataReporter().onError({
+      stack: 'TypeError: STUB_PRIVATE_VALUE\n'
+        + `    at proof (${root}/frontend/tests/e2e/import-takeover-proof.ts:12:34)\n`
+        + `    at spec (${root}/frontend/tests/e2e/import-worker-takeover.spec.ts:56:7)\n`
+        + `    at sibling (${root}/frontend/tests/e2e/import-takeover-proof-other.ts:1:1)\n`
+        + `    at siblingSpec (${root}/frontend/tests/e2e/import-worker-takeover.spec.other.ts:1:1)\n`
+        + '    at foreign (/elsewhere/frontend/tests/e2e/import-takeover-proof.ts:7:8)\n',
+    })
+    expect(read()).toEqual({ protocol: 1, run_id: runId, purpose: 'frontend', error_type: 'TypeError',
+      frames: [
+        { file: 'import-takeover-proof.ts', line: 12, column: 34 },
+        { file: 'import-worker-takeover.spec.ts', line: 56, column: 7 },
+      ] })
+    const text = fs.readFileSync(output(), 'utf8')
+    expect(text).not.toContain('STUB_PRIVATE_VALUE')
+    expect(text).not.toContain(root)
+    expect(fs.statSync(output()).mode & 0o777).toBe(0o600)
+  })
 })

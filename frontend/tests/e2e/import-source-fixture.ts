@@ -11,6 +11,9 @@ const MAX_PDF_BYTES = 2 * 1024 * 1024
 const MAX_MANIFEST_BYTES = 1024
 const MANIFEST_KEYS = ['protocol', 'run_id', 'filename', 'media_type', 'size_bytes', 'sha256'].sort()
 const ERROR = 'E2E_IMPORT_SOURCE: invalid or changed owned source context'
+// Exact owned cases that may read the fixed source. Membership is literal: no
+// prefix, case-insensitive, or list-shaped variant is accepted.
+const OWNED_CASES: readonly string[] = ['import_pipeline', 'import_worker_takeover']
 
 export interface ImportSourcePayload {
   readonly name: 'import-source.pdf'
@@ -36,7 +39,7 @@ export function readImportSource(context: {
 }): ImportSourcePayload {
   const descriptors: number[] = []
   try {
-    if (typeof process.getuid !== 'function' || context.fake_cases !== 'import_pipeline'
+    if (typeof process.getuid !== 'function' || !OWNED_CASES.includes(context.fake_cases)
       || typeof context.run_id !== 'string' || !/^[0-9a-f]{32}$/.test(context.run_id)
       || typeof context.storage !== 'string' || !path.isAbsolute(context.storage)
       || fs.realpathSync(context.storage) !== context.storage) return invalid()
