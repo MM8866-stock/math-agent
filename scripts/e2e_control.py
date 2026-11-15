@@ -26,6 +26,10 @@ import threading
 from types import MappingProxyType
 
 from e2e_capability import CAPABILITY_PROTOCOL, LiveInfraAuthority
+from e2e_takeover_protocol import (
+    TAKEOVER_CASE, TAKEOVER_READ_ACTION, TAKEOVER_REPORT_ACTION,
+    TakeoverEvidenceCache, validate_takeover_proof,
+)
 
 REPO = Path(__file__).resolve().parents[1]
 TEMP_ROOT = Path('/tmp').resolve()
@@ -145,6 +149,52 @@ def frontend_context() -> dict:
     return _request('frontend-context', _purpose='frontend')
 
 
+def report_import_takeover(proof: dict) -> None:
+    """Report a fixed DTO with the worker capability, never a caller target."""
+    accepted = validate_takeover_proof(proof)
+    _request(TAKEOVER_REPORT_ACTION, _purpose='worker', proof=accepted)
+
+
+def read_import_takeover() -> dict | None:
+    """Read the current run's evidence; None is pending, not success."""
+    return _request(TAKEOVER_READ_ACTION, _purpose='frontend')['proof']
+
+
+def _invalid_takeover_response() -> None:
+    raise RuntimeError('E2E_CONTROL: invalid takeover response') from None
+
+
+def _validate_takeover_response(value: object, *, action: str, run_id: str,
+                                sent_proof: dict | None) -> dict:
+    """Validate the new non-private wire branch without private-grant fallback."""
+    report = action == TAKEOVER_REPORT_ACTION
+    if action not in (TAKEOVER_REPORT_ACTION, TAKEOVER_READ_ACTION):
+        _invalid_takeover_response()
+    keys = _PUBLIC_KEYS | {'authorized_action', 'case'} | (
+        {'phase', 'job_id'} if report else {'proof'})
+    if (type(value) is not dict or len(value) != len(keys)
+            or any(type(key) is not str for key in value)):
+        _invalid_takeover_response()
+    value = value.copy()
+    if (set(value) != keys or type(value.get('protocol')) is not int
+            or value['protocol'] != PROTOCOL or type(value.get('active')) is not bool
+            or value['active'] is not True or type(run_id) is not str or len(run_id) != 32
+            or re.fullmatch(r'[0-9a-f]{32}', run_id) is None or run_id == '0' * 32
+            or type(value.get('run_id')) is not str or value['run_id'] != run_id
+            or type(value.get('authorized_action')) is not str or value['authorized_action'] != action
+            or type(value.get('case')) is not str or value['case'] != TAKEOVER_CASE):
+        _invalid_takeover_response()
+    if report:
+        expected = validate_takeover_proof(sent_proof)
+        if (type(value.get('phase')) is not str or value['phase'] != expected['phase']
+                or type(value.get('job_id')) is not str or value['job_id'] != expected['job_id']):
+            _invalid_takeover_response()
+    else:
+        proof = value['proof']
+        value['proof'] = None if proof is None else validate_takeover_proof(proof)
+    return value
+
+
 def _client_credentials(purpose=None) -> tuple[str, str]:
     if os.environ.get('E2E_CONTROL_TOKEN'):
         _fail('obsolete shared supervisor capability is not accepted')
@@ -166,6 +216,16 @@ def _request(action='inspect', *, _purpose=None, _receive_api_listener=False, **
     if _receive_api_listener != (action == 'claim-api'):
         _fail('API lifecycle claim requires descriptor custody')
     purpose, token = _client_credentials(_purpose)
+    takeover_action = action in (TAKEOVER_REPORT_ACTION, TAKEOVER_READ_ACTION)
+    sent_proof = None
+    if takeover_action:
+        report = action == TAKEOVER_REPORT_ACTION
+        if (purpose != ('worker' if report else 'frontend')
+                or set(proof) != ({'proof'} if report else set())):
+            raise RuntimeError('E2E_CONTROL: invalid takeover request') from None
+        if report:
+            sent_proof = validate_takeover_proof(proof['proof'])
+            proof = {'proof': sent_proof}
     record = _read_record()
     hashes = record.get('token_hashes')
     if (record.get('protocol') != PROTOCOL or record.get('repo') != str(REPO) or 'token_hash' in record
@@ -207,6 +267,15 @@ def _request(action='inspect', *, _purpose=None, _receive_api_listener=False, **
                 chunks.extend(block)
         if len(chunks) > 65536:
             _fail('oversized supervisor response')
+        if takeover_action:
+            try:
+                grant = json.loads(chunks)
+            except (ValueError, UnicodeError, TypeError):
+                _invalid_takeover_response()
+            # These exact non-private responses do not carry a runtime context
+            # or backend grant. Never fall through to those older branches.
+            return _validate_takeover_response(
+                grant, action=action, run_id=record.get('run_id'), sent_proof=sent_proof)
         grant = json.loads(chunks)
         if (type(grant) is not dict or type(grant.get('protocol')) is not int
                 or grant.get('protocol') != PROTOCOL or grant.get('run_id') != record.get('run_id')
@@ -349,6 +418,10 @@ class _Supervisor:
         self._check_lease()
         self.api_listener = api_listener
         self.api_identity = _api_listener_identity(api_listener)
+        # Other cases retain their existing lifecycle and public/private DTOs.
+        # Only this exact case gets a bounded, single-run evidence cache.
+        self._takeover_evidence = (TakeoverEvidenceCache(self.run_id)
+                                   if self._context['fake_cases'] == TAKEOVER_CASE else None)
         self.phase = 'allocated'
         self.setup_ticket = None
         self.claimed = set()
@@ -392,6 +465,8 @@ class _Supervisor:
                 _fail('purpose capability was refused')
             action = message['action']
             expected_keys = {'protocol', 'token', 'action'} | ({'ticket'} if action == 'finish-setup' else set())
+            if action == TAKEOVER_REPORT_ACTION:
+                expected_keys |= {'proof'}
             if set(message) != expected_keys:
                 _fail('unexpected protocol proof fields')
             self._check_lease()
@@ -410,6 +485,25 @@ class _Supervisor:
                 _fail('supervisor lost custody of the original API listener')
             if action == 'inspect':
                 return response  # EXACTLY three public keys, including for backend tokens.
+            if action in (TAKEOVER_REPORT_ACTION, TAKEOVER_READ_ACTION):
+                report = action == TAKEOVER_REPORT_ACTION
+                if (purpose != ('worker' if report else 'frontend')
+                        or self.phase != 'ready' or 'worker' not in self.claimed
+                        or self._context['fake_cases'] != TAKEOVER_CASE
+                        or self._context['metadata'] is not False
+                        or self._context['auth_bypass'] != '0'
+                        or any(type(key) is not str for key in message)
+                        or type(self._takeover_evidence) is not TakeoverEvidenceCache):
+                    raise RuntimeError('E2E_CONTROL: invalid takeover request') from None
+                # Identity/liveness/custody were checked above. This branch only
+                # stores or copies bounded statements; it never runs a task or
+                # database query under the supervisor's state lock.
+                if report:
+                    accepted = self._takeover_evidence.accept(message['proof'])
+                    return dict(response, authorized_action=action, case=TAKEOVER_CASE,
+                                phase=accepted['phase'], job_id=accepted['job_id'])
+                return dict(response, authorized_action=action, case=TAKEOVER_CASE,
+                            proof=self._takeover_evidence.snapshot())
             if action == 'frontend-context' and purpose == 'frontend':
                 return dict(response, **self._context, authorized_action=action)
             if purpose == 'frontend':
