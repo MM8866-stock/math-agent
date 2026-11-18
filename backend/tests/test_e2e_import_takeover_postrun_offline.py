@@ -82,6 +82,21 @@ NEW_HANDLER = """        except Exception as error:
                 pass
             self._abort()
 """
+OLD_TRANSPORT_HANDLER = """        except Exception:
+            self._abort()
+"""
+NEW_TRANSPORT_HANDLER = """        except Exception as error:
+            # Preserve the transport failure before postrun observes that A did not return.
+            try:
+                self._backend._record_failure_evidence(error)
+            except BaseException:
+                pass
+            self._abort()
+"""
+
+PRE_DISPATCH_GATE_SCENARIOS = {'gate_token', 'gate_recorder_missing',
+                               'gate_recorder_exception', 'gate_recorder_baseexception'}
+GATE_SCENARIOS = PRE_DISPATCH_GATE_SCENARIOS | {'gate_commit'}
 
 
 def method(name, source=TAKEOVER):
@@ -102,9 +117,10 @@ def reject_line(name, condition):
 
 
 def original_source():
-    """Reconstruct only the three pre-evidence blocks, never read a git/scratch baseline."""
+    """Reconstruct only the four pre-evidence blocks, never read a git/scratch baseline."""
     content = TAKEOVER.read_text(encoding='utf-8')
-    for new, old in ((NEW_POSTRUN, OLD_POSTRUN), (NEW_CANDIDATE, OLD_CANDIDATE), (NEW_HANDLER, OLD_HANDLER)):
+    for new, old in ((NEW_POSTRUN, OLD_POSTRUN), (NEW_CANDIDATE, OLD_CANDIDATE),
+                     (NEW_HANDLER, OLD_HANDLER), (NEW_TRANSPORT_HANDLER, OLD_TRANSPORT_HANDLER)):
         assert content.count(new) == 1
         content = content.replace(new, old, 1)
     return content
@@ -139,10 +155,25 @@ def probe(scenario, *, original=False):
         assert result.stderr == '', 'unexpected formatted child output'
         value = json.loads(result.stdout)
         assert value['scenario'] == scenario
-        assert value['reconcile_calls'] == [[0, 1]]
-        # The B completion must be ignored; only A may enter the observer.
-        assert len(value['signals']) == 2 and {row['is_a'] for row in value['signals']} == {True, False}
-        assert value['a_tail'] == -0.5 and value['b_tail'] == 0.5
+        if scenario in PRE_DISPATCH_GATE_SCENARIOS:
+            # A transport failure before dispatch: no reconciler, no B task, no
+            # second signal and no vector may be fabricated for the fixture.
+            assert value['reconcile_calls'] == []
+            assert [row['is_a'] for row in value['signals']] == [True]
+            assert 'a_tail' not in value and 'b_tail' not in value
+            assert len(value['run_trace_flags']) == 1
+        elif scenario == 'gate_commit':
+            # The gate dispatched and observed B, then refused to commit A.
+            assert value['reconcile_calls'] == [[0, 1]]
+            assert len(value['signals']) == 2 and {row['is_a'] for row in value['signals']} == {True, False}
+            assert 'a_tail' not in value and value['b_tail'] == 0.5
+            assert len(value['run_trace_flags']) == 2
+        else:
+            assert value['reconcile_calls'] == [[0, 1]]
+            # The B completion must be ignored; only A may enter the observer.
+            assert len(value['signals']) == 2 and {row['is_a'] for row in value['signals']} == {True, False}
+            assert value['a_tail'] == -0.5 and value['b_tail'] == 0.5
+            assert len(value['run_trace_flags']) == 2
         assert all(row['active'] and row['protected'] for row in value['run_trace_flags'])
         return value
 
@@ -186,6 +217,19 @@ def test_reconstructed_original_retains_combined_guards_and_plain_abort():
     loop = next(node for node in unchanged.body if isinstance(node, ast.For))
     assert len(loop.body) == 1 and isinstance(loop.body[0].test, ast.BoolOp)
     assert len(loop.body[0].test.values) == 5
+    transport = next(node for node in owner.body if isinstance(node, ast.FunctionDef)
+                     and node.name == 'embedding_response')
+    transport_handler = next(node for node in transport.body if isinstance(node, ast.Try)).handlers[0]
+    assert ast.unparse(transport_handler.type) == 'Exception' and transport_handler.name is None
+    assert len(transport_handler.body) == 1 and ast.unparse(transport_handler.body[0]) == 'self._abort()'
+
+
+def test_transport_handler_records_original_failure_before_plain_abort():
+    handler = next(node for node in method('embedding_response').body if isinstance(node, ast.Try)).handlers[0]
+    assert ast.unparse(handler.type) == 'Exception' and handler.name == 'error'
+    assert ast.unparse(handler.body[0].body[0]) == 'self._backend._record_failure_evidence(error)'
+    assert ast.unparse(handler.body[0].handlers[0].type) == 'BaseException'
+    assert ast.unparse(handler.body[-1]) == 'self._abort()'
 
 
 def test_ordered_conditions_preserve_whole_identity_and_candidate_versions():
@@ -347,3 +391,69 @@ def test_real_red_green_original_loses_site_repository_preserves_it(scenario):
         name = '_postrun' if scenario == 'state_failure' else '_unchanged'
         assert any(frame['function'] == name and frame['line'] == reject_line(name, condition)
                    for frame in improved['evidence']['frames'])
+
+
+TRANSPORT_GATE_CASES = [
+    ('gate_token', '_gate', 'snapshot.token != origin.token or snapshot.expiry != origin.expiry', 2),
+    ('gate_commit', '_b_commit', "snapshot.token != replacement.token or snapshot.embedding_status != 'succeeded' "
+     'or len(snapshot.vectors) != 2', 5),
+]
+
+
+@pytest.mark.parametrize('scenario,function,condition,reads', TRANSPORT_GATE_CASES)
+def test_transport_gate_failure_recorded_before_postrun_cannot_overwrite(scenario, function, condition, reads):
+    value = probe(scenario)
+    line = reject_line(function, condition)
+    assert_rejected(value, function, line, reads=reads)
+    # The transport's own error is the first thing the real recorder sees.
+    first = value['recorded'][0]
+    assert first['error_type'] == 'RuntimeError'
+    assert any(frame['function'] == function and frame['line'] == line for frame in first['frames'])
+    assert not any(frame['function'] == '_abort' for frame in first['frames'])
+    # Postrun then observes that A did not return, fails on its own guard and
+    # records that second error - but the write-once file keeps the gate error.
+    assert len(value['recorded']) == 3
+    assert value['recorded'][1]['error_type'] == 'RuntimeError'
+    assert any(frame['function'] == '_postrun' for frame in value['recorded'][1]['frames'])
+    assert any(frame['function'] == '_abort' for frame in value['recorded'][2]['frames'])
+    assert value['evidence']['frames'] == first['frames'][-12:]
+    assert value['evidence']['frames'] != value['recorded'][1]['frames'][-12:]
+    assert value['first_bytes_unchanged']
+
+
+@pytest.mark.parametrize('scenario', ['gate_recorder_missing', 'gate_recorder_exception',
+                                       'gate_recorder_baseexception'])
+def test_gate_recorder_failure_still_aborts_without_evidence(scenario):
+    value = probe(scenario)
+    assert value['failed'] and value['wake_set'] and value['observing']
+    assert value['proof_phases'] == [] and value['reads'] == 2
+    assert 'a_tracer_error_type' not in value
+    assert value['evidence_exists'] is False
+    assert len(value['abort_records']) == 1 and value['abort_records'][0]['error_type'] == 'RuntimeError'
+    assert any(frame['function'] == '_abort' for frame in value['abort_records'][0]['frames'])
+    line = reject_line('_gate', 'snapshot.token != origin.token or snapshot.expiry != origin.expiry')
+    if scenario == 'gate_recorder_missing':
+        assert value['recorded'] == []
+    else:
+        assert value['recorded'][0]['error_type'] == 'RuntimeError'
+        assert any(frame['function'] == '_gate' and frame['line'] == line
+                   for frame in value['recorded'][0]['frames'])
+
+
+@pytest.mark.parametrize('scenario,function', [('gate_token', '_gate'), ('gate_commit', '_b_commit')])
+def test_gate_failure_red_on_original_source_green_on_repository(scenario, function):
+    original = probe(scenario, original=True)
+    improved = probe(scenario)
+    assert original['failed'] and improved['failed']
+    assert original['proof_phases'] == improved['proof_phases'] == []
+    assert original['reads'] == improved['reads']
+    # Original transport handler: the gate error is replaced by the plain abort.
+    assert original['evidence']['error_type'] == 'RuntimeError'
+    assert any(frame['function'] == '_abort' for frame in original['evidence']['frames'])
+    assert not any(frame['function'] == function for frame in original['evidence']['frames'])
+    assert original['original_preserved'] is False
+    # Repository handler: the gate site itself is preserved.
+    assert improved['evidence']['error_type'] == 'RuntimeError'
+    assert any(frame['function'] == function for frame in improved['evidence']['frames'])
+    assert not any(frame['function'] == '_abort' for frame in improved['evidence']['frames'])
+    assert improved['original_preserved'] and improved['first_bytes_unchanged']

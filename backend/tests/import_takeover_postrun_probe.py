@@ -181,13 +181,24 @@ def snapshot_plan(version=2, *, formal=False):
 
 postrun_version = 3 if SCENARIO == 'candidate_version' else 2
 formal_version = 1 if SCENARIO == 'formal_rollback' else (2 if SCENARIO == 'formal_same' else 3)
+# Gate-failure scenarios alter only the plan the real gate observes; _gate and
+# _b_commit themselves still reject, and no target method is replaced.
+PRE_DISPATCH_GATE_SCENARIOS = {'gate_token', 'gate_recorder_missing',
+                               'gate_recorder_exception', 'gate_recorder_baseexception'}
+GATE_SCENARIOS = PRE_DISPATCH_GATE_SCENARIOS | {'gate_commit'}
+RECORDER_FAILURE_SCENARIOS = {'recorder_missing', 'recorder_exception', 'recorder_baseexception',
+                              'gate_recorder_missing', 'gate_recorder_exception',
+                              'gate_recorder_baseexception'}
+gate_plan_token = B_token if SCENARIO in PRE_DISPATCH_GATE_SCENARIOS else A_token
 plans = [
     [(ImportJob, job(ImportJobStatus.running, A_token)), (QuestionCandidate, candidates), (QuestionEmbedding, [])],
-    [(ImportJob, job(ImportJobStatus.running, A_token)), (QuestionCandidate, candidates),
+    [(ImportJob, job(ImportJobStatus.running, gate_plan_token)), (QuestionCandidate, candidates),
      (QuestionEmbedding, []), (ImportJob, [job(ImportJobStatus.running, A_token)])],
     [],
     [(ImportJob, job(ImportJobStatus.running, B_token)), (QuestionCandidate, candidates), (QuestionEmbedding, [])],
-    snapshot_plan(), snapshot_plan(postrun_version), snapshot_plan(formal_version, formal=True),
+    ([(ImportJob, job(ImportJobStatus.succeeded, B_token, True)), (QuestionCandidate, later_rows(2)),
+      (QuestionEmbedding, [])] if SCENARIO == 'gate_commit' else snapshot_plan()),
+    snapshot_plan(postrun_version), snapshot_plan(formal_version, formal=True),
 ]
 harness = Harness(plans)
 harness.owner = owner
@@ -218,9 +229,9 @@ def frames_of(error):
 def recording(error):
     error_objects.append(error)
     OUT['recorded'].append({'error_type': type(error).__name__, 'frames': frames_of(error)})
-    if SCENARIO == 'recorder_exception':
+    if SCENARIO.endswith('recorder_exception'):
         raise OSError(SECRET)
-    if SCENARIO == 'recorder_baseexception':
+    if SCENARIO.endswith('recorder_baseexception'):
         raise KeyboardInterrupt(SECRET)
     real_recorder(error)
     if evidence_path.exists():
@@ -236,7 +247,7 @@ class SafeSignalCapture(logging.Handler):
 
 
 signal_logger.addHandler(SafeSignalCapture())
-if SCENARIO not in ('recorder_missing', 'recorder_exception', 'recorder_baseexception'):
+if SCENARIO not in RECORDER_FAILURE_SCENARIOS:
     signal_logger.addHandler(backend._FailureMetadataHandler(level=logging.ERROR))
 backend._record_failure_evidence = recording
 
@@ -302,7 +313,7 @@ def dispatch_body(*_ignored):
 
 task.run = dispatch_body  # sole SQL/model fixture task body, installed before the target pins it
 coordinator = harness.install()
-if SCENARIO == 'recorder_missing':
+if SCENARIO.endswith('recorder_missing'):
     del backend._record_failure_evidence
 
 
@@ -339,7 +350,7 @@ vector_changes = {
     'vector_digest': ('digest', 'e' * 64),
 }
 native_scenarios = {'happy', 'state_failure', 'identity_thread_hop', 'candidate_version',
-                    'formal_same', 'formal_rollback', 'report_secret', 'report_baseexception'}
+                    'formal_same', 'formal_rollback', 'report_secret', 'report_baseexception'} | GATE_SCENARIOS
 
 
 def signal_input_seam(sender=None, task_id=None, task=None, args=None, kwargs=None, state=None, **extra):
@@ -434,23 +445,38 @@ def run_a():
 
 thread_a = threading.Thread(target=run_a, name='postrun-evidence-tracer-a')
 thread_a.start()
-assert harness.reconcile_event.wait(10), 'bounded_reconcile_fixture_was_not_called'
-try:
-    tracer()(B_task, [job_id], {}, request=request_for(B_task))
-except BaseException as error:
-    OUT['b_tracer_error_type'] = type(error).__name__
-thread_a.join(15)
-assert not thread_a.is_alive(), 'bounded_tracer_fixture_did_not_finish'
-assert 'b_tracer_error_type' not in OUT, 'b_tracer_fixture_failed'
-assert harness.reconcile_calls == [(0, 1)], 'reconcile_contract_changed'
-assert OUT['a_tail'] == -0.5 and OUT['b_tail'] == 0.5, 'fixture_vector_variants_changed'
-assert len(OUT['run_trace_flags']) == 2 and all(row['active'] and row['protected']
-                                               for row in OUT['run_trace_flags']), 'real_TraceTask_call_was_not_used'
-assert len(OUT['signals']) == 2 and all(row['is_real_current'] and row['sender_is_task']
-                                       and row['called_directly'] is False and row['is_eager'] is False
-                                       and row['request_id_equal'] and row['args_are_bound']
-                                       for row in OUT['signals']), 'real_tracer_signal_boundary_changed'
-assert len({row['thread'] for row in OUT['signals']}) == 2, 'two_fixture_task_threads_required'
+if SCENARIO in PRE_DISPATCH_GATE_SCENARIOS:
+    # The real gate rejects before dispatch, so A fails alone and no reconciler,
+    # B transport or second signal may be invented for this scenario.
+    thread_a.join(15)
+    assert not thread_a.is_alive(), 'bounded_gate_fixture_did_not_finish'
+    assert harness.reconcile_calls == [], 'pre_dispatch_gate_reconciled'
+    assert [row['is_a'] for row in OUT['signals']] == [True], 'only_A_may_reach_postrun'
+    assert 'a_tail' not in OUT and 'b_tail' not in OUT, 'failed_transport_returned_a_vector'
+    assert len(OUT['run_trace_flags']) == 1 and all(row['active'] and row['protected']
+                                                   for row in OUT['run_trace_flags']), 'real_TraceTask_call_was_not_used'
+else:
+    assert harness.reconcile_event.wait(10), 'bounded_reconcile_fixture_was_not_called'
+    try:
+        tracer()(B_task, [job_id], {}, request=request_for(B_task))
+    except BaseException as error:
+        OUT['b_tracer_error_type'] = type(error).__name__
+    thread_a.join(15)
+    assert not thread_a.is_alive(), 'bounded_tracer_fixture_did_not_finish'
+    assert 'b_tracer_error_type' not in OUT, 'b_tracer_fixture_failed'
+    assert harness.reconcile_calls == [(0, 1)], 'reconcile_contract_changed'
+    assert OUT['b_tail'] == 0.5, 'fixture_vector_variants_changed'
+    if SCENARIO == 'gate_commit':
+        assert 'a_tail' not in OUT, 'failed_transport_returned_a_vector'
+    else:
+        assert OUT['a_tail'] == -0.5, 'fixture_vector_variants_changed'
+    assert len(OUT['run_trace_flags']) == 2 and all(row['active'] and row['protected']
+                                                   for row in OUT['run_trace_flags']), 'real_TraceTask_call_was_not_used'
+    assert len(OUT['signals']) == 2 and all(row['is_real_current'] and row['sender_is_task']
+                                           and row['called_directly'] is False and row['is_eager'] is False
+                                           and row['request_id_equal'] and row['args_are_bound']
+                                           for row in OUT['signals']), 'real_tracer_signal_boundary_changed'
+    assert len({row['thread'] for row in OUT['signals']}) == 2, 'two_fixture_task_threads_required'
 OUT['proof_phases'] = [proof['phase'] for proof in harness.reports]
 if harness.reports:
     proof = harness.reports[0]

@@ -474,7 +474,12 @@ class _Coordinator:
                 with self._lock:
                     self._transport_returned = True
             return result
-        except Exception:
+        except Exception as error:
+            # Preserve the transport failure before postrun observes that A did not return.
+            try:
+                self._backend._record_failure_evidence(error)
+            except BaseException:
+                pass
             self._abort()
 
     def _gate(self, origin: _Origin, deadline: float) -> None:
