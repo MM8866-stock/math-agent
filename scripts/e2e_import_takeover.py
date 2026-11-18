@@ -519,9 +519,15 @@ class _Coordinator:
         if snapshot.vectors != committed.vectors:
             _reject()
         for current, before in zip(snapshot.candidates, committed.candidates):
-            if (current.id != before.id or current.order != before.order
-                    or current.fingerprint != before.fingerprint or current.content_hash != before.content_hash
-                    or (current.version < before.version if formal else current.version != before.version)):
+            if current.id != before.id:
+                _reject()
+            if current.order != before.order:
+                _reject()
+            if current.fingerprint != before.fingerprint:
+                _reject()
+            if current.content_hash != before.content_hash:
+                _reject()
+            if (current.version < before.version if formal else current.version != before.version):
                 _reject()
 
     def _formal(self, snapshot: _Snapshot, origin: _Origin) -> dict | None:
@@ -567,10 +573,27 @@ class _Coordinator:
             self._observing = True
         try:
             identity = self._request(task)
-            if (sender is not self._task or state != 'SUCCESS' or identity != origin.request
-                    or observing or not returned or committed is None or replacement is None
-                    or type(args) not in (tuple, list) or list(args) != [origin.request.job_id]
-                    or type(kwargs) is not dict or kwargs):
+            if sender is not self._task:
+                _reject()
+            if state != 'SUCCESS':
+                _reject()
+            if identity != origin.request:
+                _reject()
+            if observing:
+                _reject()
+            if not returned:
+                _reject()
+            if committed is None:
+                _reject()
+            if replacement is None:
+                _reject()
+            if type(args) not in (tuple, list):
+                _reject()
+            if list(args) != [origin.request.job_id]:
+                _reject()
+            if type(kwargs) is not dict:
+                _reject()
+            if kwargs:
                 _reject()
             deadline = time.monotonic() + FORMAL_SECONDS
             snapshot = self._snapshot(origin.request.job_id, deadline)
@@ -595,9 +618,13 @@ class _Coordinator:
                     self._check(deadline)
                     return
                 self._wake.wait(min(POLL_SECONDS, max(0.0, deadline - time.monotonic())))
-        except Exception:
+        except Exception as error:
             # Celery swallows ordinary signal exceptions. Fixed failure + no
             # proof is observable to the frontend; never fall back to success.
+            try:
+                self._backend._record_failure_evidence(error)
+            except BaseException:
+                pass
             self._abort()
 
 
