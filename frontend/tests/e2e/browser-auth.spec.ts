@@ -2,7 +2,9 @@
 // comes from the actual Next proxy/backend; no route.fulfill or identity mocks.
 // The delayed-response case withholds the real server's response start, never
 // fabricates a response or relies on CDP pausing after Cookie processing.
-import { expect, test, type BrowserContext, type Page } from '@playwright/test'
+import {
+  devices, expect, test, type BrowserContext, type BrowserContextOptions, type Page,
+} from '@playwright/test'
 
 import { readBrowserAccounts, type BrowserAccount, type BrowserAccounts } from './browser-auth-fixture'
 import { requireControlledE2E } from './control'
@@ -10,6 +12,23 @@ import { readLoginBarrier, releaseLoginBarrier, waitForLoginHeld } from './brows
 
 const ORIGIN = 'http://127.0.0.1:3000'
 let accounts: BrowserAccounts
+
+// The controlled runner pins --project=chromium, so the mobile smoke applies the
+// project's Pixel 7 descriptor by hand. defaultBrowserType only picks a launcher
+// and is not a BrowserContext option; everything else (viewport, screen, UA,
+// scale, touch) comes from the pinned descriptor. No trace/video/screenshots are
+// requested and service workers stay blocked, matching the file-scoped use block.
+function pixel7ContextOptions(): BrowserContextOptions {
+  const { defaultBrowserType, ...emulation } = devices['Pixel 7']
+  if (defaultBrowserType !== 'chromium') throw new Error('Pixel 7 emulation requires the pinned Chromium runner')
+  return {
+    ...emulation,
+    baseURL: ORIGIN,
+    serviceWorkers: 'block',
+    // A fresh context is already empty; state this explicitly so no session can leak in.
+    storageState: { cookies: [], origins: [] },
+  }
+}
 
 async function submitCredentials(page: Page, account: BrowserAccount, wrongPassword = false) {
   await page.getByLabel('用户名', { exact: true }).fill(account.username)
@@ -43,12 +62,12 @@ test.use({
   trace: 'off', video: 'off', screenshot: 'off', serviceWorkers: 'block',
 })
 
-test.describe('owned browser authentication (Chromium desktop)', () => {
+test.describe('owned browser authentication (Chromium desktop and emulated Pixel 7)', () => {
   // A retry must be a NEW owned round with fresh accounts; replaying this suite
   // against the same seeds can exhaust the real five-attempt login limit.
   test.describe.configure({ mode: 'serial', retries: 0 })
   test.skip(({ browserName, isMobile }) => browserName !== 'chromium' || isMobile,
-    'First owned auth slice explicitly covers desktop Chromium only')
+    'Runs in the controlled Chromium desktop project; the mobile smoke emulates Pixel 7 in its own context')
   test.beforeAll(() => {
     accounts = readBrowserAccounts(requireControlledE2E())
   })
@@ -107,10 +126,10 @@ test.describe('owned browser authentication (Chromium desktop)', () => {
     expect((await context.request.get(`${ORIGIN}/api/v1/imports`)).status()).toBe(401)
   })
 
-  test('ordinary user has real server 403 and another browser survives logout', async ({ page, browser }) => {
+  test('ordinary user has real server 403 on an emulated Pixel 7 and another browser survives logout', async ({ page, browser }) => {
     test.setTimeout(60_000)
     await login(page, accounts.admin)
-    const other = await browser.newContext({ baseURL: ORIGIN, serviceWorkers: 'block' })
+    const other = await browser.newContext(pixel7ContextOptions())
     try {
       const ordinary = await other.newPage()
       await login(ordinary, accounts.user)
@@ -118,6 +137,24 @@ test.describe('owned browser authentication (Chromium desktop)', () => {
       const status = await ordinary.evaluate(async () => (await fetch('/api/v1/settings/model-providers')).status)
       expect(status).toBe(403) // Actual require_admin dependency, not hidden navigation only.
       await expect(ordinary.getByRole('navigation', { name: '控制台主导航' })).toBeVisible()
+
+      // Main mobile interaction: open the real dialog, switch the source away
+      // from its actual default, then close it without selecting or uploading
+      // any file and without calling an external service.
+      const newImport = ordinary.getByRole('button', { name: '新建导入', exact: true })
+      await expect(newImport).toBeEnabled()
+      await newImport.click()
+      const dialog = ordinary.getByRole('dialog', { name: '新建导入' })
+      await expect(dialog).toBeVisible()
+      const zjwSource = dialog.getByRole('button', { name: '组卷网链接', exact: true })
+      const pdfSource = dialog.getByRole('button', { name: 'PDF 文件', exact: true })
+      await expect(zjwSource).toHaveAttribute('aria-pressed', 'true')
+      await pdfSource.click()
+      await expect(pdfSource).toHaveAttribute('aria-pressed', 'true')
+      await expect(zjwSource).toHaveAttribute('aria-pressed', 'false')
+      await dialog.getByRole('button', { name: '关闭', exact: true }).click()
+      await expect(dialog).toHaveCount(0)
+
       await page.getByRole('button', { name: '退出登录', exact: true }).click()
       await expect(page).toHaveURL(/\/login(?:\?|$)/)
       await ordinary.reload()
