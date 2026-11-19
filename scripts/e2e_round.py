@@ -630,6 +630,7 @@ def launch_round(context, args, tokens, api_listener, *, authority: LiveInfraAut
                     spec = {
                         'import_pipeline': 'import-pipeline.spec.ts',
                         'import_worker_takeover': 'import-worker-takeover.spec.ts',
+                        'browser_session_expiry': 'browser-session-expiry.spec.ts',
                     }.get(case, spec)
                 playwright = children.spawn(
                     'playwright', [context['node'], str(frontend / 'node_modules' / '@playwright/test/cli.js'),

@@ -112,7 +112,8 @@ jobs:
             tests/test_owned_migration_history_offline.py \
             tests/test_e2e_takeover_protocol_offline.py \
             tests/test_e2e_import_takeover_offline.py \
-            tests/test_e2e_import_takeover_postrun_offline.py
+            tests/test_e2e_import_takeover_postrun_offline.py \
+            tests/test_e2e_session_expiry_offline.py
       - name: Check Alembic migration and metadata
         working-directory: backend
         run: |

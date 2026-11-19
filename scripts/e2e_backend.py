@@ -974,6 +974,56 @@ def bootstrap(purpose: str):
         raise
 
 
+def _install_session_expiry_fixture(run_id: str) -> None:
+    """Shorten one test account's newly issued row before the real login commits."""
+    from dataclasses import replace
+    from datetime import timedelta
+
+    def check_scope():
+        live = require_backend_context()
+        if (_PURPOSE != 'api' or live.get('purpose') != 'api'
+                or live.get('fake_cases') != 'browser_session_expiry'
+                or type(run_id) is not str or re.fullmatch(r'[0-9a-f]{32}', run_id) is None
+                or live.get('run_id') != run_id or live.get('auth_bypass') != '0'
+                or live.get('metadata') is not False):
+            raise RuntimeError('E2E_CONTROL: session expiry fixture requires the exact owned API case')
+
+    check_scope()
+    from app.api import browser_auth
+    from app.auth import store
+    from app.models.browser_auth import BrowserSession
+
+    if browser_auth.authenticate_and_create_session is not store.authenticate_and_create_session:
+        raise RuntimeError('E2E_CONTROL: session expiry fixture requires the original store')
+    original = store.authenticate_and_create_session
+    # The owned setup derives the admin username from the same run ID. No HTTP
+    # switch, credential-file read, existing-row UPDATE, or production TTL override.
+    fixture_username = 'e2e_admin_' + run_id
+
+    async def issue(session, username, password, family_id, generation):
+        if username != fixture_username:
+            return await original(session, username, password, family_id, generation)
+        check_scope()
+        issued = await original(session, username, password, family_id, generation)
+        if issued is None:
+            return None
+        check_scope()
+        pending = tuple(session.new)
+        if len(pending) != 1:
+            raise RuntimeError('E2E_CONTROL: expected exactly one pending test session')
+        row = pending[0]
+        if (type(row) is not BrowserSession or issued.role != 'admin'
+                or row.user_id != issued.user_id or row.family_id != family_id
+                or row.generation != generation + 1 or row.expires_at != issued.expires_at
+                or row.token_digest != store.token_digest(issued.token)):
+            raise RuntimeError('E2E_CONTROL: pending test session did not match its issuance')
+        expiry = row.created_at + timedelta(seconds=15)
+        row.expires_at = expiry
+        return replace(issued, expires_at=expiry)
+
+    browser_auth.authenticate_and_create_session = issue
+
+
 def run_api() -> None:
     try:
         grant = require_backend_context()
@@ -983,6 +1033,8 @@ def run_api() -> None:
             raise RuntimeError('E2E_CONTROL: API listener no longer matches supervisor custody')
         import uvicorn
         from app.main import app
+        if grant.get('fake_cases') == 'browser_session_expiry':
+            _install_session_expiry_fixture(grant['run_id'])
         from e2e_login_response_barrier import wrap_login_response_barrier
         app = wrap_login_response_barrier(app, grant, check_live=require_backend_context)
         config = uvicorn.Config(app, host='127.0.0.1', port=8000, log_level='info',
