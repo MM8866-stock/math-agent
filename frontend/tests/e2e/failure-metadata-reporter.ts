@@ -6,7 +6,7 @@ import type { Reporter, TestError, TestResult } from '@playwright/test/reporter'
 import { requireControlledE2E } from './control'
 
 const FILES = new Set([
-  'browser-auth.spec.ts', 'browser-auth-fixture.ts', 'control.ts',
+  'browser-auth.spec.ts', 'browser-auth-fixture.ts', 'browser-session-expiry.spec.ts', 'control.ts',
   'import-pipeline.spec.ts', 'import-pipeline-helpers.ts', 'import-source-fixture.ts',
   'import-takeover-proof.ts', 'import-worker-takeover.spec.ts',
   'global-setup.ts', 'global-teardown.ts', 'playwright.config.ts',
