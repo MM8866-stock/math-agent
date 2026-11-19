@@ -1354,7 +1354,11 @@ describe('test:e2e:p0 package alias', () => {
       scripts: Record<string, string>
     }
     expect(manifest.scripts['test:e2e:p0']).toBe('npm run test:e2e --')
-    expect(manifest.scripts['test:e2e']).toBe('python3 -I -B ../scripts/e2e_control.py run')
+    // Isolated Python does not add the script directory to sys.path on its own.
+    expect(manifest.scripts['test:e2e']).toBe(
+      `python3 -I -B -c 'import runpy,sys; from pathlib import Path; scripts=Path("../scripts").resolve(); `
+      + `sys.path.insert(0,str(scripts)); runpy.run_path(str(scripts/"e2e_control.py"),run_name="__main__")' run`,
+    )
     const e2eScripts = Object.keys(manifest.scripts).filter((name) => name.startsWith('test:e2e'))
     expect(e2eScripts.sort()).toEqual(['test:e2e', 'test:e2e:p0'])
   })
