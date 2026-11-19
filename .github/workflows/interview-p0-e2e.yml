@@ -1,0 +1,84 @@
+name: Interview P0 owned E2E
+
+on:
+  workflow_dispatch:
+    inputs:
+      postgres_digest:
+        description: 'pgvector/pgvector PostgreSQL 16 digest (sha256:…, linux/amd64)'
+        required: true
+        type: string
+      redis_digest:
+        description: 'library/redis 7 digest (sha256:…, linux/amd64)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  import-pipeline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/frontend/node_modules/.cache/ms-playwright
+    steps:
+      - name: Validate image pins and runner prerequisites
+        env:
+          PG_DIGEST: ${{ inputs.postgres_digest }}
+          REDIS_DIGEST: ${{ inputs.redis_digest }}
+        run: |
+          digest_pattern='^sha256:[a-f0-9]{64}$'
+          if [[ ! "$PG_DIGEST" =~ $digest_pattern || ! "$REDIS_DIGEST" =~ $digest_pattern ]]; then
+            echo 'Both images require a lowercase sha256 digest.' >&2
+            exit 2
+          fi
+          test "$(uname -m)" = x86_64
+          test -S /var/run/docker.sock
+          api_version=$(docker --host unix:///var/run/docker.sock version --format '{{.Server.APIVersion}}')
+          if [[ ! "$api_version" =~ ^([0-9]+)\.([0-9]+)$ ]] ||
+             (( 10#${BASH_REMATCH[1]} < 1 || (10#${BASH_REMATCH[1]} == 1 && 10#${BASH_REMATCH[2]} < 47) )); then
+            echo 'Docker Engine API 1.47 or later is required.' >&2
+            exit 2
+          fi
+          {
+            printf 'P0_PG_IMAGE=docker.io/pgvector/pgvector@%s\n' "$PG_DIGEST"
+            printf 'P0_REDIS_IMAGE=docker.io/library/redis@%s\n' "$REDIS_DIGEST"
+          } >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install project dependencies
+        run: |
+          python3 -m pip install -r backend/requirements-dev.txt
+          npm --prefix frontend ci
+      - name: Install Chromium
+        working-directory: frontend
+        run: ./node_modules/.bin/playwright install --with-deps chromium
+      - name: Pull pinned images into the same Docker Engine
+        run: |
+          docker --host unix:///var/run/docker.sock pull --platform linux/amd64 "$P0_PG_IMAGE"
+          docker --host unix:///var/run/docker.sock pull --platform linux/amd64 "$P0_REDIS_IMAGE"
+      - name: Run owned production import pipeline
+        id: owned
+        run: |
+          python_path=$(command -v python3)
+          node_path=$(command -v node)
+          start=$SECONDS
+          code=0
+          # Do not log or upload raw controller, browser, backend or lease output.
+          npm --prefix frontend run test:e2e:p0 -- \
+            --docker-socket /var/run/docker.sock --platform linux/amd64 \
+            --postgres-image "$P0_PG_IMAGE" --redis-image "$P0_REDIS_IMAGE" \
+            --python "$python_path" --node "$node_path" --fake-cases import_pipeline \
+            > /dev/null 2>&1 || code=$?
+          printf 'case=import_pipeline\nexit_code=%d\nelapsed_seconds=%d\n' \
+            "$code" "$((SECONDS - start))" >> "$GITHUB_STEP_SUMMARY"
+          exit "$code"
+      # No runner-side lease deletion or broad resource cleanup. The controller
+      # owns exact resource teardown; the hosted runner is disposable.
