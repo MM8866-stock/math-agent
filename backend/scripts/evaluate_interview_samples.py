@@ -14,6 +14,8 @@ required output directory is neither checked nor written. Future execution must
 validate the output directory separately. Sample symlinks are rejected,
 including symlinks that would resolve inside the manifest directory. The
 same PDF bytes cannot be counted twice, even under different paths or IDs.
+Sample bytes must start with %PDF-; the signature is not a parse check or a
+verification of declared pages, provenance, or rights.
 """
 
 import argparse
@@ -99,7 +101,10 @@ def safe_pdf_hash(base_fd, filename, where):
         with os.fdopen(fd, "rb") as stream:
             if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
                 raise InputError(f"{where}.file: expected a regular PDF file")
-            digest = hashlib.sha256()
+            signature = stream.read(5)
+            if signature != b"%PDF-":
+                raise InputError(f"{where}.file: expected PDF signature at byte zero")
+            digest = hashlib.sha256(signature)
             while True:
                 chunk = stream.read(1024 * 1024)
                 if not chunk:

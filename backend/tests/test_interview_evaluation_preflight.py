@@ -66,6 +66,17 @@ class EvaluationPreflightTests(unittest.TestCase):
         code, _ = self.invoke("--dry-run")
         self.assertNotEqual(code, 0)
 
+    def test_rejects_non_pdf_bytes_even_with_matching_hash(self):
+        for content in (b"", b"<html>Download unavailable</html>", b"prefix\n%PDF-1.4\n"):
+            with self.subTest(content=content):
+                self.pdf.write_bytes(content)
+                self.data["samples"][0]["sha256"] = hashlib.sha256(content).hexdigest()
+                self.save()
+                code, result = self.invoke("--dry-run")
+                self.assertEqual(code, 1)
+                self.assertEqual(result["error"], "manifest.samples[0].file: expected PDF signature at byte zero")
+                self.assertFalse(self.out.exists())
+
     def test_rejects_traversal_and_symlink_even_when_target_is_inside(self):
         self.data["samples"][0]["file"] = "../sample.pdf"
         self.save()
