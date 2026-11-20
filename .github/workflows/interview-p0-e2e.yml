@@ -82,6 +82,12 @@ jobs:
             plain_with_source_tag|import_pipeline|import_worker_takeover|browser_session_expiry) ;;
             *) exit 2 ;;
           esac
+          # Only canonical repository@digest values may reach the command or summary.
+          if [[ ! "$P0_PG_IMAGE" =~ ^docker\.io/pgvector/pgvector@sha256:[a-f0-9]{64}$ ||
+                ! "$P0_REDIS_IMAGE" =~ ^docker\.io/library/redis@sha256:[a-f0-9]{64}$ ]]; then
+            echo 'The scenario requires validated, digest-pinned images.' >&2
+            exit 2
+          fi
           python_path=$(command -v python3)
           node_path=$(command -v node)
           start=$SECONDS
@@ -92,8 +98,8 @@ jobs:
             --postgres-image "$P0_PG_IMAGE" --redis-image "$P0_REDIS_IMAGE" \
             --python "$python_path" --node "$node_path" --fake-cases "$E2E_CASE" \
             > /dev/null 2>&1 || code=$?
-          printf 'case=%s\nexit_code=%d\nelapsed_seconds=%d\n' \
-            "$E2E_CASE" "$code" "$((SECONDS - start))" >> "$GITHUB_STEP_SUMMARY"
+          printf 'case=%s\nexit_code=%d\nelapsed_seconds=%d\npostgres_image_argument=%s\nredis_image_argument=%s\n' \
+            "$E2E_CASE" "$code" "$((SECONDS - start))" "$P0_PG_IMAGE" "$P0_REDIS_IMAGE" >> "$GITHUB_STEP_SUMMARY"
           exit "$code"
       # No runner-side lease deletion or broad resource cleanup. The controller
       # owns exact resource teardown; the hosted runner is disposable.
