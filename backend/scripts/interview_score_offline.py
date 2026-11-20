@@ -42,8 +42,8 @@ unmatched questions as false negatives. Resolve ambiguous mappings manually
 before using this tool. The
 reviewed boolean records whether the sample entered human review; mappings and
 judgments are nevertheless always supplied by a person. Optional nonnegative
-finite duration_seconds and cost_cny are independent observations; omit or use
-null for unknown, not zero. Duration is the explicitly supplied total and must
+finite duration_seconds and cost_cny within float range are independent
+observations; omit or use null for unknown, not zero. Duration is the explicitly supplied total and must
 not be interpreted as model time; costs must include failures/retries if known.
 
 Invalid JSON, duplicate object keys/IDs, absent or extra sample IDs, invalid
@@ -60,7 +60,6 @@ import argparse
 import hashlib
 import json
 import math
-import statistics
 import sys
 from pathlib import Path
 
@@ -108,8 +107,8 @@ def measurement(sample, key):
     value = sample.get(key)
     if value is None:
         return None
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
-        fail(f"{sample['id']}: {key} must be a nonnegative finite number or null")
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= sys.float_info.max:
+        fail(f"{sample['id']}: {key} must be a nonnegative finite number within float range or null")
     return value
 
 
@@ -121,8 +120,18 @@ def source_present(question, field):
 def summarize_values(values):
     known = [v for v in values if v is not None]
     ordered = sorted(known)
+    median = None
+    if ordered:
+        middle, odd = divmod(len(ordered), 2)
+        median = ordered[middle]
+        if not odd:
+            low, high = ordered[middle - 1], ordered[middle]
+            median = (low + high) / 2
+            if not math.isfinite(median):
+                # Nonnegative inputs are bounded; each half and their sum fit.
+                median = low / 2 + high / 2
     return {"values": values, "known_count": len(known), "unknown_count": len(values) - len(known),
-            "median": statistics.median(known) if known else None,
+            "median": median,
             "min": min(known) if known else None, "max": max(known) if known else None,
             "p95": ordered[math.ceil(0.95 * len(ordered)) - 1] if len(ordered) >= 20 else None}
 

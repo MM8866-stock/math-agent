@@ -131,6 +131,33 @@ class OfflineScoreTest(unittest.TestCase):
                 self.assertIn("recognition_observed", result.stderr)
                 self.assertFalse(self.paths["output"].exists())
 
+    def test_out_of_range_measurements_are_rejected_without_traceback(self):
+        for index, (key, value) in enumerate((("duration_seconds", 10**400), ("cost_cny", 10**400),
+                                              ("cost_cny", True), ("duration_seconds", -1))):
+            with self.subTest(key=key, index=index):
+                self.paths["output"] = self.root / f"invalid-measurement-{index}.json"
+                manifest, expected, review = inputs()
+                review["samples"][0][key] = value
+                self.write_inputs((manifest, expected, review))
+                result = self.run_cli()
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(f"s1: {key}", result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertFalse(self.paths["output"].exists())
+
+    def test_even_median_stays_finite_when_inputs_are_finite(self):
+        manifest, expected, review = inputs()
+        low, high = 2.0**1023, 1.5 * 2.0**1023
+        for sample, value in zip(review["samples"], (low, high), strict=True):
+            sample["cost_cny"] = value
+        self.write_inputs((manifest, expected, review))
+        result = self.run_cli()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        cost = json.loads(self.paths["output"].read_text(encoding="utf-8"))["cost_cny"]
+        self.assertEqual(cost["values"], [low, high])
+        self.assertEqual(cost["median"], 1.25 * 2.0**1023)
+        self.assertEqual(cost["known_count"], 2)
+
     def test_p95_requires_twenty_known_measurements(self):
         manifest = {"version": 1, "samples": []}
         expected = {"version": 1, "samples": []}
