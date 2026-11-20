@@ -85,6 +85,52 @@ class OfflineScoreTest(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertFalse(self.paths["output"].exists())
 
+    def test_unobserved_output_is_not_an_observed_empty_result(self):
+        manifest, expected, review = inputs()
+        manifest["samples"].append({"id": "s3", "question_count": 1})
+        expected["samples"].append({"id": "s3", "questions": [{"id": "q4", "stem": "four"}]})
+        review["samples"][1]["recognition_observed"] = True
+        review["samples"].append({"id": "s3", "reviewed": False, "recognition_observed": False,
+                                  "recognized": [], "duration_seconds": 3, "cost_cny": None})
+        self.write_inputs((manifest, expected, review))
+        result = self.run_cli()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        output = json.loads(self.paths["output"].read_text(encoding="utf-8"))
+        self.assertEqual(output["segmentation"], {"tp": 1, "fp": 1, "fn": 2, "precision": 0.5, "recall": 1 / 3})
+        self.assertEqual(output["recognition_coverage"], {"observed_samples": 2, "unobserved_samples": 1,
+                                                          "observed_questions": 3, "unobserved_questions": 1})
+        self.assertEqual(output["samples"][1]["fn"], 1)
+        unobserved = output["samples"][2]
+        self.assertIs(unobserved["recognition_observed"], False)
+        self.assertEqual([unobserved[k] for k in ("tp", "fp", "fn")], [None, None, None])
+        self.assertEqual(unobserved["questions"][0]["fields"]["stem"], "unknown")
+        self.assertEqual(output["fields"]["stem"]["unknown"], 3)
+        self.assertEqual(output["duration_seconds"]["values"], [2, None, 3])
+        self.assertEqual(output["cost_cny"]["values"], [None, 0, None])
+
+    def test_all_unobserved_has_no_precision_or_recall(self):
+        manifest, expected, review = inputs()
+        for sample in review["samples"]:
+            sample.update(recognition_observed=False, recognized=[])
+        self.write_inputs((manifest, expected, review))
+        result = self.run_cli()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        output = json.loads(self.paths["output"].read_text(encoding="utf-8"))
+        self.assertEqual(output["segmentation"], {"tp": 0, "fp": 0, "fn": 0, "precision": None, "recall": None})
+        self.assertEqual(output["recognition_coverage"]["unobserved_questions"], 3)
+
+    def test_invalid_observation_status_is_rejected(self):
+        for index, status in enumerate((False, None, 0, "false")):
+            with self.subTest(status=status):
+                self.paths["output"] = self.root / f"invalid-observation-{index}.json"
+                manifest, expected, review = inputs()
+                review["samples"][0]["recognition_observed"] = status
+                self.write_inputs((manifest, expected, review))
+                result = self.run_cli()
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("recognition_observed", result.stderr)
+                self.assertFalse(self.paths["output"].exists())
+
     def test_p95_requires_twenty_known_measurements(self):
         manifest = {"version": 1, "samples": []}
         expected = {"version": 1, "samples": []}

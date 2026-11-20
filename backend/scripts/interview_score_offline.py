@@ -14,7 +14,7 @@ null, empty string or empty list means absent in the source (not applicable).
 Review schema::
 
   {"version": 1, "samples": [
-    {"id": "sample-id", "reviewed": true,
+    {"id": "sample-id", "reviewed": true, "recognition_observed": true,
      "duration_seconds": null, "cost_cny": null,
      "recognized": [
        {"id": "recognition-id", "question_id": "expected-id-or-null",
@@ -31,8 +31,15 @@ human-confirmed false positive. Every mapped recognition has all five field
 judgments: correct, incorrect or unknown. For a source-absent field the only
 permitted judgment is unknown, and the aggregate records not_applicable. A
 false positive must have an empty fields object. Unmatched expected questions
-are false negatives; their present fields are unknown, never automatically
-incorrect. Resolve ambiguous mappings manually before using this tool. The
+are false negatives only for samples with observed recognition output; their
+present fields are unknown, never automatically incorrect. Set the optional
+recognition_observed boolean to false when output was not observed (e.g. not
+run or missing evidence), and supply an empty recognized array. Such samples
+have null per-sample segmentation counts and are tracked separately in
+recognition_coverage. Their field unknowns and cost/time observations remain.
+Omission means true for compatibility; observed empty output still counts
+unmatched questions as false negatives. Resolve ambiguous mappings manually
+before using this tool. The
 reviewed boolean records whether the sample entered human review; mappings and
 judgments are nevertheless always supplied by a person. Optional nonnegative
 finite duration_seconds and cost_cny are independent observations; omit or use
@@ -128,6 +135,7 @@ def aggregate(manifest, expected, review, hashes):
         fail("manifest, expected and review sample IDs must match exactly")
     fields = {field: {state: 0 for state in (*JUDGMENTS, "not_applicable")} for field in FIELDS}
     total_tp = total_fp = total_fn = reviewed_count = 0
+    observed_samples = observed_questions = unobserved_questions = 0
     durations, costs, details = [], [], []
     recognition_ids = set()
     question_ids = set()
@@ -146,7 +154,12 @@ def aggregate(manifest, expected, review, hashes):
         duration, cost = measurement(sample, "duration_seconds"), measurement(sample, "cost_cny")
         durations.append(duration)
         costs.append(cost)
+        observed = sample.get("recognition_observed", True)
+        if type(observed) is not bool:
+            fail(f"{sample_id}: recognition_observed must be boolean")
         recognized = items_by_id(sample.get("recognized"), f"{sample_id}.recognized")
+        if not observed and recognized:
+            fail(f"{sample_id}: recognition_observed=false requires an empty recognized array")
         matched = {}
         for rid, result in recognized.items():
             if rid in recognition_ids:
@@ -186,13 +199,20 @@ def aggregate(manifest, expected, review, hashes):
                 decisions[field] = state
             question_details.append({"question_id": qid, "recognition_id": match[0] if match else None,
                                      "fields": decisions})
-        tp = len(matched)
-        fp = len(recognized) - tp
-        fn = len(questions) - tp
-        total_tp += tp
-        total_fp += fp
-        total_fn += fn
+        if observed:
+            tp = len(matched)
+            fp = len(recognized) - tp
+            fn = len(questions) - tp
+            total_tp += tp
+            total_fp += fp
+            total_fn += fn
+            observed_samples += 1
+            observed_questions += len(questions)
+        else:
+            tp = fp = fn = None
+            unobserved_questions += len(questions)
         details.append({"sample_id": sample_id, "reviewed": sample["reviewed"],
+                        "recognition_observed": observed,
                         "tp": tp, "fp": fp, "fn": fn, "questions": question_details,
                         "false_positive_ids": [rid for rid, item in recognized.items() if item["question_id"] is None],
                         "duration_seconds": duration, "cost_cny": cost})
@@ -200,12 +220,16 @@ def aggregate(manifest, expected, review, hashes):
         "version": 1, "input_sha256": hashes,
         "methodology": {
             "scope": "Offline aggregation of human decisions; not a model quality conclusion. Synthetic data is not a real-world quality benchmark.",
-            "matching": "Manually confirmed one-to-one mappings; unmatched recognized=FP, unmatched expected=FN; ambiguous mappings must be resolved before scoring.",
+            "matching": "Manually confirmed one-to-one mappings; unmatched recognized=FP, unmatched expected=FN for observed samples only; unobserved samples are excluded and reported separately. Resolve ambiguous mappings before scoring.",
             "fields": "Human judgments only; absent source=not_applicable; unmatched expected present fields=unknown; no string similarity.",
             "review": "reviewed counts samples entering human review, not number of edits or review accuracy.",
             "measurements": "Caller-supplied sample total duration and cost; unknown is null; no inference of model time or completeness. P95 is nearest rank only with at least 20 known values.",
         },
         "samples_count": len(manifests), "human_reviewed_samples": reviewed_count,
+        "recognition_coverage": {"observed_samples": observed_samples,
+                                 "unobserved_samples": len(manifests) - observed_samples,
+                                 "observed_questions": observed_questions,
+                                 "unobserved_questions": unobserved_questions},
         "segmentation": {"tp": total_tp, "fp": total_fp, "fn": total_fn,
                          "precision": total_tp / (total_tp + total_fp) if total_tp + total_fp else None,
                          "recall": total_tp / (total_tp + total_fn) if total_tp + total_fn else None},
