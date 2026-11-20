@@ -114,6 +114,11 @@ jobs:
             tests/test_e2e_import_takeover_offline.py \
             tests/test_e2e_import_takeover_postrun_offline.py \
             tests/test_e2e_session_expiry_offline.py
+      - name: Test interview evaluation offline tools
+        working-directory: backend
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: python -m unittest discover -s tests -p 'test_interview_*.py' -v
       - name: Check Alembic migration and metadata
         working-directory: backend
         run: |

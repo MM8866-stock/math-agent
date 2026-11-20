@@ -78,6 +78,41 @@ class EvaluationPreflightTests(unittest.TestCase):
         code, _ = self.invoke("--dry-run")
         self.assertNotEqual(code, 0)
 
+    def test_rejects_relabelled_copies_that_would_inflate_quality_targets(self):
+        original = self.data["samples"][0]
+        original["question_count"] = 8
+        for index in range(1, 8):
+            copy = self.root / f"copy-{index}.pdf"
+            copy.write_bytes(self.pdf.read_bytes())
+            self.data["samples"].append(dict(
+                original, id=f"copy-{index}", file=copy.name, sha256=original["sha256"].upper(),
+            ))
+        self.save()
+
+        code, result = self.invoke("--dry-run")
+        self.assertEqual(code, 1)
+        self.assertEqual(result["error"], "manifest.samples[1].sha256: duplicate PDF content")
+        self.assertFalse(self.out.exists())
+
+    def test_distinct_pdf_digests_only_establish_declared_targets(self):
+        original = self.data["samples"].pop()
+        for index in range(8):
+            pdf = self.root / f"distinct-{index}.pdf"
+            content = b"%PDF-1.4\nsynthetic-test-only\n" + bytes([index])
+            pdf.write_bytes(content)
+            self.data["samples"].append(dict(
+                original, id=f"distinct-{index}", file=pdf.name,
+                sha256=hashlib.sha256(content).hexdigest(), question_count=8,
+            ))
+        self.save()
+
+        code, result = self.invoke("--dry-run")
+        self.assertEqual(code, 0)
+        self.assertEqual(result["sample_count"], 8)
+        self.assertEqual(result["declared_question_count"], 64)
+        self.assertTrue(result["targets"]["met"])
+        self.assertFalse(result["real_evaluation_ready"])
+
     def test_rejects_duplicate_json_keys_and_ids(self):
         self.manifest.write_text('{"version":1,"version":1,"samples":[]}', encoding="utf-8")
         code, _ = self.invoke("--dry-run")

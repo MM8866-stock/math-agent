@@ -12,7 +12,8 @@ both paid-call flags are present; future model integration requires separate
 approval and implementation. During dry-run, output_dir_checked is false: the
 required output directory is neither checked nor written. Future execution must
 validate the output directory separately. Sample symlinks are rejected,
-including symlinks that would resolve inside the manifest directory.
+including symlinks that would resolve inside the manifest directory. The
+same PDF bytes cannot be counted twice, even under different paths or IDs.
 """
 
 import argparse
@@ -122,6 +123,7 @@ def inspect(manifest, manifest_path):
     except (OSError, ValueError):
         raise InputError("manifest: cannot open parent directory") from None
     ids = set()
+    seen_digests = set()
     declared_questions = 0
     declared_synthetic = 0
     try:
@@ -144,8 +146,12 @@ def inspect(manifest, manifest_path):
                 required_text(sample, key, where)
             if "synthetic" in sample["source"].casefold() or sample_id.casefold().startswith("synthetic-"):
                 declared_synthetic += 1
-            if safe_pdf_hash(base_fd, filename, where) != expected_hash.lower():
+            verified_hash = safe_pdf_hash(base_fd, filename, where)
+            if verified_hash != expected_hash.lower():
                 raise InputError(f"{where}.sha256: PDF digest mismatch")
+            if verified_hash in seen_digests:
+                raise InputError(f"{where}.sha256: duplicate PDF content")
+            seen_digests.add(verified_hash)
             declared_questions += sample["question_count"]
     finally:
         os.close(base_fd)
