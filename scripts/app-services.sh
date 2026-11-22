@@ -277,8 +277,12 @@ show_status() {
       printf '%-7s 未运行%14s' "${name}" ''
     fi
     if [[ -n "${port}" ]]; then
-      occupant="$(port_listener "${port}")"
-      printf ' 端口 %s %s' "${port}" "${occupant:+(pid ${occupant})}"
+      # lsof exits nonzero when no listener matches; keep reporting the other services.
+      if occupant="$(port_listener "${port}")" && [[ -n "${occupant}" ]]; then
+        printf ' 端口 %s (pid %s)' "${port}" "${occupant}"
+      else
+        printf ' 端口 %s (未查到监听)' "${port}"
+      fi
     fi
     printf '\n'
   done
