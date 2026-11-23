@@ -96,6 +96,7 @@ jobs:
           from __future__ import annotations
 
           import json
+          import os
           import sys
 
           _MAX_LINE = 8192
@@ -155,9 +156,18 @@ jobs:
 
           def main():
               phase, tags, teardown = project(sys.stdin.buffer)
-              print(f'controller_failure_stage={phase}')
-              print(f'controller_playwright_tags={",".join(tags) if tags else "unavailable"}')
-              print(f'controller_teardown={teardown}')
+              fields = (
+                  f'controller_failure_stage={phase}',
+                  f'controller_playwright_tags={",".join(tags) if tags else "unavailable"}',
+                  f'controller_teardown={teardown}',
+              )
+              # Only fixed keys and allow-listed values reach the Actions command stream.
+              try:
+                  os.write(3, ('::notice file=.github/workflows/interview-p0-e2e.yml,'
+                               'title=Owned E2E diagnostics::' + ' '.join(fields) + '\n').encode('ascii'))
+              except OSError:
+                  pass
+              print(*fields, sep='\n')
 
 
           if __name__ == '__main__':
@@ -170,7 +180,7 @@ jobs:
             --docker-socket /var/run/docker.sock --platform linux/amd64 \
             --postgres-image "$P0_PG_IMAGE" --redis-image "$P0_REDIS_IMAGE" \
             --python "$python_path" --node "$node_path" --fake-cases "$E2E_CASE" 2>/dev/null |
-            { "$python_path" -I -B -c "$projector_source" >> "$GITHUB_STEP_SUMMARY" || /bin/cat >/dev/null; } 2>/dev/null; then
+            { "$python_path" -I -B -c "$projector_source" 3>&1 >> "$GITHUB_STEP_SUMMARY" || /bin/cat >/dev/null; } 2>/dev/null; then
             code=${PIPESTATUS[0]}
           else
             code=${PIPESTATUS[0]}
