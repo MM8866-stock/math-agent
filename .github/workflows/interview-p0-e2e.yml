@@ -91,16 +91,92 @@ jobs:
           fi
           python_path=$(command -v python3)
           node_path=$(command -v node)
+          IFS= read -r -d '' projector_source <<'PYTHON' || true
+          """Project the controlled E2E owner's stdout to a fixed CI vocabulary."""
+          from __future__ import annotations
+
+          import json
+          import sys
+
+          _MAX_LINE = 8192
+          _PROVISIONING_FAILURES = frozenset((
+              'lease-acquired', 'reserve-ipv6-loopback-endpoints', 'reserve-api-listener',
+              'reserve-frontend-endpoint', 'copy-controlled-frontend',
+              'create-dedicated-infrastructure', 'python-owned-children',
+          ))
+          _ROUND_FAILURES = frozenset((
+              'supervisor', 'node-version', 'setup', 'worker', 'api', 'frontend-build', 'playwright',
+          ))
+          _PLAYWRIGHT_TAGS = (
+              'takeover-evidence-timeout', 'takeover-evidence-invalid', 'control-refused',
+              'frontend-capability-rejected', 'frontend-context-mismatch', 'durable-lease-invalid',
+              'module-not-found', 'module-format', 'browser-not-installed', 'webserver-start-failed',
+          )
+
+
+          def _records(source):
+              while chunk := source.readline(_MAX_LINE + 1):
+                  if len(chunk) > _MAX_LINE:
+                      # Discard the entire physical line, including a possible JSON-looking suffix.
+                      while chunk and not chunk.endswith(b'\n'):
+                          chunk = source.readline(_MAX_LINE + 1)
+                      continue
+                  if not chunk.endswith(b'\n') or not chunk.startswith(b'{'):
+                      continue
+                  try:
+                      record = json.loads(chunk)
+                  except (ValueError, RecursionError):
+                      continue
+                  if type(record) is dict:
+                      yield record
+
+
+          def project(source):
+              phase = 'unavailable'
+              seen_tags = ()
+              teardown = 'unavailable'
+              for record in _records(source):
+                  event = record.get('stage')
+                  failed = record.get('failed_stage')
+                  if phase == 'unavailable' and type(failed) is str and (
+                      (event == 'retained-after-failure' and failed in _PROVISIONING_FAILURES)
+                      or (event == 'round-failed' and failed in _ROUND_FAILURES)
+                  ):
+                      phase = failed
+                      tags = record.get('playwright_failure_tags')
+                      if phase == 'playwright' and type(tags) is list:
+                          seen_tags = tuple(tag for tag in _PLAYWRIGHT_TAGS if tag in tags)
+                  if event == 'exact-infrastructure-removed' and teardown == 'unavailable':
+                      teardown = 'removed'
+                  elif event == 'infrastructure-retained' or event == 'supervisor-stop-uncertain':
+                      teardown = 'uncertain'
+              return phase, seen_tags, teardown
+
+
+          def main():
+              phase, tags, teardown = project(sys.stdin.buffer)
+              print(f'controller_failure_stage={phase}')
+              print(f'controller_playwright_tags={",".join(tags) if tags else "unavailable"}')
+              print(f'controller_teardown={teardown}')
+
+
+          if __name__ == '__main__':
+              main()
+          PYTHON
           start=$SECONDS
-          code=0
-          # Do not log or upload raw controller, browser, backend or lease output.
-          npm --prefix frontend run test:e2e:p0 -- \
+          # Keep raw stdout inside the pipe and discard stderr. If the projector
+          # cannot run or write its summary, still drain the producer to EOF.
+          if npm --prefix frontend run test:e2e:p0 -- \
             --docker-socket /var/run/docker.sock --platform linux/amd64 \
             --postgres-image "$P0_PG_IMAGE" --redis-image "$P0_REDIS_IMAGE" \
-            --python "$python_path" --node "$node_path" --fake-cases "$E2E_CASE" \
-            > /dev/null 2>&1 || code=$?
+            --python "$python_path" --node "$node_path" --fake-cases "$E2E_CASE" 2>/dev/null |
+            { "$python_path" -I -B -c "$projector_source" >> "$GITHUB_STEP_SUMMARY" || /bin/cat >/dev/null; } 2>/dev/null; then
+            code=${PIPESTATUS[0]}
+          else
+            code=${PIPESTATUS[0]}
+          fi
           printf 'case=%s\nexit_code=%d\nelapsed_seconds=%d\npostgres_image_argument=%s\nredis_image_argument=%s\n' \
-            "$E2E_CASE" "$code" "$((SECONDS - start))" "$P0_PG_IMAGE" "$P0_REDIS_IMAGE" >> "$GITHUB_STEP_SUMMARY"
+            "$E2E_CASE" "$code" "$((SECONDS - start))" "$P0_PG_IMAGE" "$P0_REDIS_IMAGE" 2>/dev/null >> "$GITHUB_STEP_SUMMARY" || true
           exit "$code"
       # No runner-side lease deletion or broad resource cleanup. The controller
       # owns exact resource teardown; the hosted runner is disposable.

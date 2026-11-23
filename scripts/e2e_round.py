@@ -36,6 +36,8 @@ _MAX_LINE = 8192
 # Only these immutable categories may survive bounded child-output consumption.
 # Neither the matching text nor an arbitrary child-provided value is retained.
 _PLAYWRIGHT_FAILURES = (
+    ('takeover-evidence-timeout', b'IMPORT_PIPELINE: takeover evidence did not reach the expected phase'),
+    ('takeover-evidence-invalid', b'E2E_CONTROL: invalid takeover evidence'),
     ('control-refused', b'E2E_CONTROL:'),
     ('frontend-capability-rejected', b'live frontend capability was rejected'),
     ('frontend-context-mismatch', b'frontend process does not match the exact non-private context'),

@@ -238,7 +238,19 @@ class ProductionBuildOfflineTests(unittest.TestCase):
     def test_build_failure_keeps_the_original_playwright_failure_categories(self):
         self.configure(build_spec=dict(returncode=1, ready=True, eof=True))
         self.assertEqual(self.launch(), 1)
-        self.assertEqual(len(owner_round._PLAYWRIGHT_FAILURES), 9)
+        self.assertEqual(owner_round._PLAYWRIGHT_FAILURES, (
+            ('takeover-evidence-timeout', b'IMPORT_PIPELINE: takeover evidence did not reach the expected phase'),
+            ('takeover-evidence-invalid', b'E2E_CONTROL: invalid takeover evidence'),
+            ('control-refused', b'E2E_CONTROL:'),
+            ('frontend-capability-rejected', b'live frontend capability was rejected'),
+            ('frontend-context-mismatch', b'frontend process does not match the exact non-private context'),
+            ('durable-lease-invalid', b'invalid durable lease'),
+            ('module-not-found', b'Cannot find module'),
+            ('module-not-found', b'ERR_MODULE_NOT_FOUND'),
+            ('module-format', b'ERR_REQUIRE_ESM'),
+            ('browser-not-installed', b"Executable doesn't exist"),
+            ('webserver-start-failed', b'Process from config.webServer'),
+        ))
         for tag, fragment in owner_round._PLAYWRIGHT_FAILURES:
             self.assertNotIn(b'build', fragment)
             self.assertNotIn('build', tag)
