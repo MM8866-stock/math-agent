@@ -269,6 +269,45 @@ class ProductionBuildOfflineTests(unittest.TestCase):
                 ])
                 self.assertEqual(spawn[3], FRONTEND)
 
+    def test_takeover_cache_observed_only_on_exact_playwright_stage_failure(self):
+        for case, code, expected in (
+            ('import_worker_takeover', 7, 'pending'),
+            ('import_worker_takeover', None, 'pending'),
+            ('import_pipeline', 7, None),
+            ('import_worker_takeover_extra', 7, None),
+            ('import_worker_takeover', 0, None),
+        ):
+            with self.subTest(case=case, code=code):
+                self.configure(fake_cases=case)
+                self.supervisor._takeover_evidence = owner_round.TakeoverEvidenceCache(RUN_ID)
+
+                def spawn(*args, **kwargs):
+                    child = self.spawn(*args, **kwargs)
+                    if child.label == 'playwright':
+                        child.process.returncode = code
+                    return child
+
+                self.children.spawn.side_effect = spawn
+                observed = owner_round._observe_takeover_cache
+
+                def observe(supervisor):
+                    self.assertNotIn('revoke', self.events)
+                    return observed(supervisor)
+
+                with patch.object(owner_round, '_observe_takeover_cache', side_effect=observe) as sample:
+                    self.assertEqual(self.launch(), int(code != 0))
+                if expected is None:
+                    sample.assert_not_called()
+                    if code != 0:
+                        self.assertNotIn('takeover_cache_phase', self.failed().kwargs)
+                else:
+                    sample.assert_called_once_with(self.supervisor)
+                    failure = self.failed().kwargs
+                    self.assertEqual(failure['failed_stage'], 'playwright')
+                    self.assertEqual(failure['playwright_exit_code'], code)
+                    self.assertEqual(failure['takeover_cache_phase'], expected)
+                self.assertEqual(self.events[-4:], ['revoke', 'supervisor-stop', 'children-stop', 'cleanup'])
+
     def test_successful_build_still_removes_exact_infrastructure(self):
         self.assertEqual(self.launch(), 0)
         stages = [call.args[0] for call in self.emit.call_args_list]

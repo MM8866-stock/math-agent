@@ -138,11 +138,15 @@ jobs:
           ))
 
 
+          _TAKEOVER_CACHE_PHASES = ('pending', 'takeover-complete', 'formal-complete')
+
+
           def project(source, case):
               phase = 'unavailable'
               seen_tags = ()
               teardown = 'unavailable'
               checkpoint = 'unavailable'
+              cache_phase = 'unavailable'
               for record in _records(source):
                   event = record.get('stage')
                   failed = record.get('failed_stage')
@@ -158,21 +162,27 @@ jobs:
                           observed = record.get('takeover_checkpoint')
                           if type(observed) is str and observed in _TAKEOVER_CHECKPOINTS:
                               checkpoint = observed
+                          observed_cache = record.get('takeover_cache_phase')
+                          if type(observed_cache) is str and observed_cache in _TAKEOVER_CACHE_PHASES:
+                              cache_phase = observed_cache
                   if event == 'exact-infrastructure-removed' and teardown == 'unavailable':
                       teardown = 'removed'
                   elif event == 'infrastructure-retained' or event == 'supervisor-stop-uncertain':
                       teardown = 'uncertain'
-              return phase, seen_tags, teardown, checkpoint
+              return phase, seen_tags, teardown, checkpoint, cache_phase
 
 
           def main():
-              phase, tags, teardown, checkpoint = project(sys.stdin.buffer, os.environ.get('E2E_CASE'))
+              case = os.environ.get('E2E_CASE')
+              phase, tags, teardown, checkpoint, cache_phase = project(sys.stdin.buffer, case)
               fields = (
                   f'controller_failure_stage={phase}',
                   f'controller_playwright_tags={",".join(tags) if tags else "unavailable"}',
                   f'controller_teardown={teardown}',
                   f'controller_takeover_checkpoint={checkpoint}',
               )
+              if case == 'import_worker_takeover':
+                  fields += (f'controller_takeover_cache_phase={cache_phase}',)
               # Only fixed keys and allow-listed values reach the Actions command stream.
               try:
                   os.write(3, ('::notice file=.github/workflows/interview-p0-e2e.yml,'

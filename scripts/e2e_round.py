@@ -25,6 +25,7 @@ import time
 from e2e_capability import LiveInfraAuthority
 from e2e_infra import ImagePin, Platform, ResourceIntent, ResourceState
 from e2e_infra_docker import DockerInfraAdapter, FileJournal, UnixDockerEngine
+from e2e_takeover_protocol import TakeoverEvidenceCache
 
 SETUP_TIMEOUT = 180.0
 READINESS_TIMEOUT = 60.0
@@ -55,6 +56,33 @@ _TAKEOVER_CHECKPOINTS = {
     for phase in ('sign-in', 'upload', 'review-pending', 'takeover-proof',
                   'review-approval', 'formal-proof', 'formal-read')
 }
+
+
+def _observe_takeover_cache(supervisor) -> str:
+    """Sample one fixed phase without waiting for a busy supervisor."""
+    try:
+        lock = supervisor._state_lock
+        if not lock.acquire(blocking=False):
+            return 'unavailable'
+        try:
+            cache = supervisor._takeover_evidence
+            if supervisor.phase == 'ready' and type(cache) is TakeoverEvidenceCache:
+                proof = cache.snapshot()
+                if proof is None:
+                    return 'pending'
+                phase = proof.get('phase') if type(proof) is dict else None
+                if type(phase) is not str:
+                    return 'unavailable'
+                if phase == 'takeover_complete':
+                    return 'takeover-complete'
+                if phase == 'formal_complete':
+                    return 'formal-complete'
+        finally:
+            lock.release()
+    except BaseException:
+        # Observation must not replace the existing failure or skip teardown.
+        pass
+    return 'unavailable'
 
 
 class RoundError(RuntimeError):
@@ -688,9 +716,11 @@ def launch_round(context, args, tokens, api_listener, *, authority: LiveInfraAut
                              'playwright_failure_tags': sorted({tag for tag, _ in _PLAYWRIGHT_FAILURES
                                                                if type(observed) is set and tag in observed})}
                     checkpoint = getattr(playwright, 'takeover_checkpoint', None)
-                    if (context.get('fake_cases') == 'import_worker_takeover' and type(checkpoint) is str
-                            and checkpoint in _TAKEOVER_CHECKPOINTS.values()):
-                        facts['takeover_checkpoint'] = checkpoint
+                    case = context.get('fake_cases')
+                    if type(case) is str and case == 'import_worker_takeover':
+                        if type(checkpoint) is str and checkpoint in _TAKEOVER_CHECKPOINTS.values():
+                            facts['takeover_checkpoint'] = checkpoint
+                        facts['takeover_cache_phase'] = _observe_takeover_cache(supervisor)
                 _emit('round-failed', run_id, failed_stage=stage, error_type=type(error).__name__, **facts)
                 result = 128 + error.signum if isinstance(error, _Interrupted) else 1
             finally:
