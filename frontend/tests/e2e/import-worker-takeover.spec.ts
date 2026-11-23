@@ -41,6 +41,15 @@ const CASE = 'import_worker_takeover'
 const POLL_INTERVAL_MS = 500
 const EVIDENCE_DEADLINE_MS = 60_000
 
+type TakeoverCheckpoint = 'sign-in' | 'upload' | 'review-pending' | 'takeover-proof' |
+  'review-approval' | 'formal-proof' | 'formal-read'
+
+function checkpoint(phase: TakeoverCheckpoint): Promise<void> {
+  // A native step lets the controlled reporter see this phase without exposing
+  // test errors, request contents, or application output.
+  return test.step(`OWNED_TAKEOVER_CHECKPOINT:${phase}`, async () => {})
+}
+
 // Only validated scalars reach assertion diagnostics; raw response fields stay
 // inside this projection even when a successful GET returns an invalid body.
 function projectQuestion(value: unknown): { id: string; paperCount: number | null; version: number | null } {
@@ -104,9 +113,11 @@ test.describe('owned import worker takeover (Chromium desktop)', () => {
     if (grant.fake_cases !== CASE || grant.metadata !== false || grant.auth_bypass !== '0') {
       throw new Error(`${FAILURE}controlled takeover case changed`)
     }
+    await checkpoint('sign-in')
     const accounts = readBrowserAccounts(grant)
     await login(page, accounts.user)
 
+    await checkpoint('upload')
     await page.getByRole('button', { name: '新建导入', exact: true }).click()
     const dialog = page.getByRole('dialog', { name: '新建导入' })
     await expect(dialog).toBeVisible()
@@ -133,6 +144,7 @@ test.describe('owned import worker takeover (Chromium desktop)', () => {
     const receipt = projectReceipt(await reply.json().catch(() => null), reply.status())
     await expect(dialog).toBeHidden({ timeout: 30_000 })
 
+    await checkpoint('review-pending')
     const reviewPending = await waitForQuestionReview(context.request, receipt.jobId)
     expect(reviewPending.jobId).toBe(receipt.jobId)
     expect(reviewPending.reviewPending).toBe(true)
@@ -140,9 +152,11 @@ test.describe('owned import worker takeover (Chromium desktop)', () => {
 
     // The worker's statement must arrive before any approval, and it must name
     // the real job plus the two real candidates in their real source order.
+    await checkpoint('takeover-proof')
     const takeover = await waitForTakeover('takeover_complete')
     expect(takeover.job_id).toBe(receipt.jobId)
 
+    await checkpoint('review-approval')
     const candidatesReply = await readJson(context.request,
       `/api/v1/reviews/papers/${receipt.paperId}/candidates?status=all&page=1&page_size=20`)
     expect(candidatesReply.status).toBe(200)
@@ -203,6 +217,7 @@ test.describe('owned import worker takeover (Chromium desktop)', () => {
     }
     expect(captured.length).toBe(initialPending)
 
+    await checkpoint('formal-proof')
     const formal = await waitForTakeover('formal_complete')
     if (formal.phase !== 'formal_complete') {
       throw new Error(`${FAILURE}takeover evidence had an unexpected phase`)
@@ -211,6 +226,7 @@ test.describe('owned import worker takeover (Chromium desktop)', () => {
     expect(baseline(formal)).toEqual(baseline(takeover))
     expect(formal.formal_vectors_match_b).toBe(true)
 
+    await checkpoint('formal-read')
     const after = await readJson(context.request, `/api/v1/papers/${receipt.paperId}/questions`)
     expect(after.status).toBe(200)
     const rows = asItems(after.body).map(formalRow)

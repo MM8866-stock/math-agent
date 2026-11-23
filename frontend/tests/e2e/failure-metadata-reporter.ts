@@ -2,7 +2,7 @@
 // titles, arbitrary filenames, screenshots, source snippets, stdout or stderr.
 import fs from 'node:fs'
 import path from 'node:path'
-import type { Reporter, TestError, TestResult } from '@playwright/test/reporter'
+import type { Reporter, TestCase, TestError, TestResult, TestStep } from '@playwright/test/reporter'
 import { requireControlledE2E } from './control'
 
 const FILES = new Set([
@@ -59,6 +59,18 @@ export default class FailureMetadataReporter implements Reporter {
         try { fs.closeSync(descriptor) } catch { /* Diagnostic-only descriptor. */ }
       }
     }
+  }
+
+  onStepBegin(test: TestCase, _result: TestResult, step: TestStep): void {
+    if (this.grant.fake_cases !== 'import_worker_takeover' || step.category !== 'test.step' ||
+        test.location.file !== path.join(this.grant.root, 'frontend/tests/e2e/import-worker-takeover.spec.ts')) return
+    const marker = /^OWNED_TAKEOVER_CHECKPOINT:(sign-in|upload|review-pending|takeover-proof|review-approval|formal-proof|formal-read)$/.exec(step.title)
+    if (marker === null || marker[0] !== step.title) return
+    try {
+      // Delimit from the list reporter's interactive progress. Only this exact
+      // enum can reach the owner's bounded child-output parser.
+      fs.writeSync(1, `\n${marker[0]}\n`)
+    } catch { /* Diagnostic delivery cannot change the test outcome. */ }
   }
 
   onError(error: TestError): void { this.record(error) }

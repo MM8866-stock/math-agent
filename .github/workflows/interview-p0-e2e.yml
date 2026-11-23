@@ -132,10 +132,17 @@ jobs:
                       yield record
 
 
-          def project(source):
+          _TAKEOVER_CHECKPOINTS = frozenset((
+              'sign-in', 'upload', 'review-pending', 'takeover-proof',
+              'review-approval', 'formal-proof', 'formal-read',
+          ))
+
+
+          def project(source, case):
               phase = 'unavailable'
               seen_tags = ()
               teardown = 'unavailable'
+              checkpoint = 'unavailable'
               for record in _records(source):
                   event = record.get('stage')
                   failed = record.get('failed_stage')
@@ -147,19 +154,24 @@ jobs:
                       tags = record.get('playwright_failure_tags')
                       if phase == 'playwright' and type(tags) is list:
                           seen_tags = tuple(tag for tag in _PLAYWRIGHT_TAGS if tag in tags)
+                      if case == 'import_worker_takeover' and phase == 'playwright':
+                          observed = record.get('takeover_checkpoint')
+                          if type(observed) is str and observed in _TAKEOVER_CHECKPOINTS:
+                              checkpoint = observed
                   if event == 'exact-infrastructure-removed' and teardown == 'unavailable':
                       teardown = 'removed'
                   elif event == 'infrastructure-retained' or event == 'supervisor-stop-uncertain':
                       teardown = 'uncertain'
-              return phase, seen_tags, teardown
+              return phase, seen_tags, teardown, checkpoint
 
 
           def main():
-              phase, tags, teardown = project(sys.stdin.buffer)
+              phase, tags, teardown, checkpoint = project(sys.stdin.buffer, os.environ.get('E2E_CASE'))
               fields = (
                   f'controller_failure_stage={phase}',
                   f'controller_playwright_tags={",".join(tags) if tags else "unavailable"}',
                   f'controller_teardown={teardown}',
+                  f'controller_takeover_checkpoint={checkpoint}',
               )
               # Only fixed keys and allow-listed values reach the Actions command stream.
               try:

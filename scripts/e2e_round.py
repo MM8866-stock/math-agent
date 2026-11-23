@@ -50,6 +50,13 @@ _PLAYWRIGHT_FAILURES = (
 )
 
 
+_TAKEOVER_CHECKPOINTS = {
+    b'OWNED_TAKEOVER_CHECKPOINT:' + phase.encode('ascii'): phase
+    for phase in ('sign-in', 'upload', 'review-pending', 'takeover-proof',
+                  'review-approval', 'formal-proof', 'formal-read')
+}
+
+
 class RoundError(RuntimeError):
     """Only fixed messages may cross the owner diagnostic boundary."""
 
@@ -301,6 +308,8 @@ class _Child:
     retired: bool = False
     group_absent: bool = False
     failures: set[str] = field(default_factory=set, repr=False)
+    takeover_diagnostics: bool = False
+    takeover_checkpoint: str | None = None
 
 
 class _Children:
@@ -362,6 +371,10 @@ class _Children:
                             line = bytes(child.line).rstrip(b'\r\n')
                             if child.label == 'playwright':
                                 child.failures.update(tag for tag, fragment in _PLAYWRIGHT_FAILURES if fragment in line)
+                                if child.takeover_diagnostics:
+                                    checkpoint = _TAKEOVER_CHECKPOINTS.get(bytes(child.line)[:-1])
+                                    if checkpoint is not None:
+                                        child.takeover_checkpoint = checkpoint
                             if child.marker is not None and (line == child.marker or line.endswith(b' ' + child.marker)):
                                 child.ready = True
                             if child.label == 'node-version':
@@ -638,6 +651,7 @@ def launch_round(context, args, tokens, api_listener, *, authority: LiveInfraAut
                     'playwright', [context['node'], str(frontend / 'node_modules' / '@playwright/test/cli.js'),
                                    'test', spec, '--project=chromium'],
                     cwd=frontend, env=environment('frontend'))
+                playwright.takeover_diagnostics = type(case) is str and case == 'import_worker_takeover'
                 _wait(children, lambda: children.poll(playwright) is not None,
                       timeout=PLAYWRIGHT_TIMEOUT, check=backend_check)
                 _require(playwright.process.returncode == 0, 'Controlled Playwright process refused or failed')
@@ -673,6 +687,10 @@ def launch_round(context, args, tokens, api_listener, *, authority: LiveInfraAut
                     facts = {'playwright_exit_code': code if type(code) is int and -255 <= code <= 255 else None,
                              'playwright_failure_tags': sorted({tag for tag, _ in _PLAYWRIGHT_FAILURES
                                                                if type(observed) is set and tag in observed})}
+                    checkpoint = getattr(playwright, 'takeover_checkpoint', None)
+                    if (context.get('fake_cases') == 'import_worker_takeover' and type(checkpoint) is str
+                            and checkpoint in _TAKEOVER_CHECKPOINTS.values()):
+                        facts['takeover_checkpoint'] = checkpoint
                 _emit('round-failed', run_id, failed_stage=stage, error_type=type(error).__name__, **facts)
                 result = 128 + error.signum if isinstance(error, _Interrupted) else 1
             finally:
