@@ -18,7 +18,8 @@ permissions:
 jobs:
   owned-e2e:
     name: Owned production E2E (${{ matrix.case }})
-    runs-on: ubuntu-latest
+    # This Playwright lock supports Ubuntu 24.04, not the newer ubuntu-latest image.
+    runs-on: ubuntu-24.04
     timeout-minutes: 35
     strategy:
       fail-fast: false
