@@ -52,7 +52,8 @@ class OfflineScoreTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         output = json.loads(self.paths["output"].read_text(encoding="utf-8"))
         self.assertEqual(output["segmentation"], {"tp": 1, "fp": 1, "fn": 2, "precision": 0.5, "recall": 1 / 3})
-        self.assertEqual(output["fields"]["stem"], {"correct": 1, "incorrect": 0, "unknown": 2, "not_applicable": 0})
+        self.assertEqual(output["fields"]["stem"], {"correct": 1, "incorrect": 0, "unknown": 2,
+                                                   "not_applicable": 0, "source_unassessed": 0})
         self.assertEqual(output["fields"]["answer"]["incorrect"], 1)
         self.assertEqual(output["fields"]["answer"]["not_applicable"], 2)
         self.assertEqual(output["human_reviewed_samples"], 1)
@@ -61,6 +62,39 @@ class OfflineScoreTest(unittest.TestCase):
         self.assertEqual(output["cost_cny"]["values"], [None, 0])
         for name in ("manifest", "expected", "review"):
             self.assertEqual(output["input_sha256"][name], hashlib.sha256(self.paths[name].read_bytes()).hexdigest())
+
+    def test_source_not_assessed_is_distinct_from_absent_and_unjudged(self):
+        manifest, expected, review = inputs()
+        questions = expected["samples"][0]["questions"]
+        questions[0]["unassessed_source_fields"] = ["figures"]
+        questions[1]["unassessed_source_fields"] = ["figures"]
+        questions[1]["options"] = ["from source"]
+        self.write_inputs((manifest, expected, review))
+        result = self.run_cli()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        output = json.loads(self.paths["output"].read_text(encoding="utf-8"))
+        self.assertEqual(output["fields"]["figures"]["source_unassessed"], 2)
+        self.assertEqual(output["fields"]["figures"]["not_applicable"], 1)
+        self.assertEqual(output["fields"]["options"]["unknown"], 1)
+        for entry in output["samples"][0]["questions"]:
+            self.assertEqual(entry["fields"]["figures"], "source_unassessed")
+        self.assertEqual(output["segmentation"]["fn"], 2)
+
+    def test_invalid_unassessed_source_fields_do_not_create_output(self):
+        cases = ((None, "unknown"), ("figures", "unknown"), ([[]], "unknown"),
+                 (["typo"], "unknown"), (["figures", "figures"], "unknown"),
+                 (["answer"], "unknown"), (["figures"], "correct"))
+        for index, (names, judgment) in enumerate(cases):
+            with self.subTest(names=names, judgment=judgment):
+                self.paths["output"] = self.root / f"invalid-unassessed-{index}.json"
+                manifest, expected, review = inputs()
+                expected["samples"][0]["questions"][0]["unassessed_source_fields"] = names
+                review["samples"][0]["recognized"][0]["fields"]["figures"] = judgment
+                self.write_inputs((manifest, expected, review))
+                result = self.run_cli()
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("unassessed", result.stderr)
+                self.assertFalse(self.paths["output"].exists())
 
     def test_invalid_human_mapping_does_not_create_output(self):
         original = inputs()

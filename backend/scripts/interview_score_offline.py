@@ -9,7 +9,10 @@ expected use the interview fixture shape: each has a samples array with unique
 nonempty id; expected questions and recognition IDs are globally unique.
 Manifest question_count, when present, must equal the number in expected.
 Question fields are stem, options, answer, explanation and figures: missing,
-null, empty string or empty list means absent in the source (not applicable).
+null, empty string or empty list means absent in the source (not applicable),
+except for fields explicitly listed in the optional per-question
+unassessed_source_fields array. Those fields must not have populated expected
+values, accept only unknown judgments and count separately as source_unassessed.
 
 Review schema::
 
@@ -117,6 +120,15 @@ def source_present(question, field):
     return value is not None and value != "" and value != []
 
 
+def unassessed_fields(question, where):
+    names = question.get("unassessed_source_fields", [])
+    if not isinstance(names, list) or any(not isinstance(name, str) or name not in FIELDS for name in names):
+        fail(f"{where}: unassessed_source_fields must be an array of known field names")
+    if len(set(names)) != len(names) or any(source_present(question, name) for name in names):
+        fail(f"{where}: unassessed_source_fields must be unique and unpopulated")
+    return set(names)
+
+
 def summarize_values(values):
     known = [v for v in values if v is not None]
     ordered = sorted(known)
@@ -142,7 +154,7 @@ def aggregate(manifest, expected, review, hashes):
     reviews = items_by_id(review.get("samples"), "review.samples")
     if manifests.keys() != expecteds.keys() or manifests.keys() != reviews.keys():
         fail("manifest, expected and review sample IDs must match exactly")
-    fields = {field: {state: 0 for state in (*JUDGMENTS, "not_applicable")} for field in FIELDS}
+    fields = {field: {state: 0 for state in (*JUDGMENTS, "not_applicable", "source_unassessed")} for field in FIELDS}
     total_tp = total_fp = total_fn = reviewed_count = 0
     observed_samples = observed_questions = unobserved_questions = 0
     durations, costs, details = [], [], []
@@ -153,6 +165,8 @@ def aggregate(manifest, expected, review, hashes):
         if question_ids.intersection(questions):
             fail(f"{sample_id}: duplicate question ID across samples")
         question_ids.update(questions)
+        unassessed = {qid: unassessed_fields(question, f"{sample_id}/{qid}")
+                      for qid, question in questions.items()}
         count = entry.get("question_count")
         if count is not None and (type(count) is not int or count != len(questions)):
             fail(f"{sample_id}: question_count does not match expected")
@@ -194,16 +208,23 @@ def aggregate(manifest, expected, review, hashes):
                 judgment = judgments[field]
                 if judgment not in JUDGMENTS:
                     fail(f"{sample_id}/{rid}: invalid {field} judgment")
-                if not source_present(questions[qid], field) and judgment != "unknown":
-                    fail(f"{sample_id}/{rid}: source-absent {field} must be unknown")
+                if judgment != "unknown":
+                    if field in unassessed[qid]:
+                        fail(f"{sample_id}/{rid}: source-unassessed {field} must be unknown")
+                    if not source_present(questions[qid], field):
+                        fail(f"{sample_id}/{rid}: source-absent {field} must be unknown")
             matched[qid] = (rid, judgments)
         question_details = []
         for qid, question in questions.items():
             match = matched.get(qid)
             decisions = {}
             for field in FIELDS:
-                state = ("not_applicable" if not source_present(question, field) else
-                         match[1][field] if match else "unknown")
+                if field in unassessed[qid]:
+                    state = "source_unassessed"
+                elif not source_present(question, field):
+                    state = "not_applicable"
+                else:
+                    state = match[1][field] if match else "unknown"
                 fields[field][state] += 1
                 decisions[field] = state
             question_details.append({"question_id": qid, "recognition_id": match[0] if match else None,
@@ -230,7 +251,7 @@ def aggregate(manifest, expected, review, hashes):
         "methodology": {
             "scope": "Offline aggregation of human decisions; not a model quality conclusion. Synthetic data is not a real-world quality benchmark.",
             "matching": "Manually confirmed one-to-one mappings; unmatched recognized=FP, unmatched expected=FN for observed samples only; unobserved samples are excluded and reported separately. Resolve ambiguous mappings before scoring.",
-            "fields": "Human judgments only; absent source=not_applicable; unmatched expected present fields=unknown; no string similarity.",
+            "fields": "Human judgments only; absent source=not_applicable; explicitly unassessed source=source_unassessed; unmatched expected present fields=unknown; no string similarity.",
             "review": "reviewed counts samples entering human review, not number of edits or review accuracy.",
             "measurements": "Caller-supplied sample total duration and cost; unknown is null; no inference of model time or completeness. P95 is nearest rank only with at least 20 known values.",
         },
