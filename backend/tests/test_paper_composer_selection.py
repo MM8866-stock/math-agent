@@ -214,9 +214,15 @@ def test_selected_scope_accepts_taxonomy_and_ids():
     assert conditions.knowledge_ids == ["kp:set", "kp:logic"]
 
 
-def test_conditions_only_accepts_any_difficulty():
-    assert ComposerConditions(difficulty="any").difficulty == "any"
-    for bad in ("easy", "medium", "hard", ""):
+def test_conditions_accepts_estimated_difficulty_enum_only():
+    for difficulty in (
+        "any",
+        "estimated_easy",
+        "estimated_medium",
+        "estimated_hard",
+    ):
+        assert ComposerConditions(difficulty=difficulty).difficulty == difficulty
+    for bad in ("easy", "medium", "hard", "estimated_extreme", ""):
         with pytest.raises(ValidationError):
             ComposerConditions(difficulty=bad)
 

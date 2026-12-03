@@ -24,6 +24,7 @@ from app.services.paper_composer.eligibility import (
     normalized_text,
     valid_digest,
 )
+from app.services.paper_composer.estimated_difficulty import estimated_difficulty_basis, estimated_rubric
 from app.services.paper_composer.types import Candidate, CandidatePool, QuestionKind
 from app.utils.errors import BusinessError, ErrorCode
 
@@ -267,7 +268,7 @@ async def reference_knowledge_basis(
 
 
 async def eligible_candidates(db: AsyncSession, conditions: ComposerConditions) -> CandidatePool:
-    """只读完整池；不预先抽样、不改原题、不调用模型、不使用未校准难度。"""
+    """只读完整池；只在显式估计模式下复核已存评估，不调用模型。"""
     diagnostics: Counter[str] = Counter()
     candidates: list[Candidate] = []
     matching_basis: dict = {}
@@ -278,6 +279,8 @@ async def eligible_candidates(db: AsyncSession, conditions: ComposerConditions) 
             expanded_scope = selected[3]
         else:
             expanded_scope = {"subject": "math", "stage": "high_school", "knowledge_mode": "all"}
+        requested_difficulty = conditions.difficulty
+        estimate_rule = await estimated_rubric(db) if requested_difficulty != "any" else None
         questions = (await db.scalars(select(Question).order_by(Question.id))).all()
         for question in questions:
             reason = base_exclusion_reason(question)
@@ -301,6 +304,14 @@ async def eligible_candidates(db: AsyncSession, conditions: ComposerConditions) 
                     diagnostics[reason or "knowledge_untrusted"] += 1
                     continue
                 basis.update(knowledge_basis)
+            if requested_difficulty != "any":
+                estimate_basis, reason = await estimated_difficulty_basis(
+                    db, question, requested=requested_difficulty, rubric=estimate_rule,
+                )
+                if estimate_basis is None:
+                    diagnostics[reason or "estimated_difficulty_untrusted"] += 1
+                    continue
+                basis["estimated_difficulty"] = estimate_basis
             if not await has_verified_stem(db, question):
                 diagnostics["stem_missing"] += 1
                 continue

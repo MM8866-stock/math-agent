@@ -13,7 +13,9 @@ from pydantic import (
     model_validator,
 )
 
-from app.services.paper_composer.types import CountRow, QuestionKind, ResultStatus
+from app.services.paper_composer.types import (
+    DIFFICULTY_OPTIONS, CountRow, DifficultyOption, QuestionKind, ResultStatus,
+)
 
 
 class _ComposerInput(BaseModel):
@@ -38,7 +40,7 @@ class ComposerConditions(_ComposerInput):
     knowledge_mode: Literal["all", "selected"] = "all"
     taxonomy_version_id: UUID | None = None
     knowledge_ids: list[str] = Field(default_factory=list)
-    difficulty: Literal["any"] = "any"
+    difficulty: DifficultyOption = "any"
     counts: Counts = Field(default_factory=Counts)
 
     @model_validator(mode="after")
@@ -146,7 +148,7 @@ class OptionsDTO(BaseModel):
     question_types: list[QuestionKind]
     limits: ComposerLimits = Field(default_factory=ComposerLimits)
     taxonomies: list[ComposerTaxonomyTreeView]
-    difficulty_options: list[Literal["any"]] = Field(default_factory=lambda: ["any"])
+    difficulty_options: list[DifficultyOption] = Field(default_factory=lambda: list(DIFFICULTY_OPTIONS))
     scales: list[Any] = Field(default_factory=list)
 
 
