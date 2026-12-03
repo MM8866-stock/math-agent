@@ -7,6 +7,7 @@ import { useState, type ReactElement } from 'react'
 
 import { ComposerForm } from './ComposerForm'
 import { CountTable, paperDate, totalActual, totalShortfall } from './CountTable'
+import { difficultyConditionText } from './difficulty'
 import { SavedPaperList } from './SavedPaperList'
 import { SnapshotQuestion } from './SnapshotQuestion'
 import { usePaperComposer } from './usePaperComposer'
@@ -26,7 +27,7 @@ export function ComposerPage(): ReactElement {
       <header className="flex min-w-0 flex-wrap items-start justify-between gap-4">
         <div className="min-w-0">
           <h1 className="text-2xl font-bold tracking-tight text-slate-900">智能组卷</h1>
-          <p className="mt-2 max-w-2xl text-sm leading-relaxed text-slate-600">按知识点与题型题量从真实题库自动成卷。试卷仅创建者可见，保存后的题目和配图不随原题删改。</p>
+          <p className="mt-2 max-w-2xl text-sm leading-relaxed text-slate-600">按知识点、估计难度与题型题量从真实题库自动成卷。试卷仅创建者可见，保存后的题目和配图不随原题删改。</p>
         </div>
         <nav aria-label="组卷视图" className="flex shrink-0 flex-wrap gap-2">
           <button type="button" aria-pressed={section === 'compose'} onClick={() => setSection('compose')} className={secondaryButton}>新建组卷</button>
@@ -86,6 +87,7 @@ export function ComposerPage(): ReactElement {
                     <strong>条件已更改</strong><p className="mt-1">下方仍为原条件的题目与计数；请重新生成后再保存。</p>
                   </div>
                 ) : null}
+                {paper !== null ? <p className="text-sm text-slate-600">难度条件：{difficultyConditionText(paper.conditions.difficulty)}</p> : null}
                 <CountTable counts={state.counts} />
                 {paper !== null ? <p className="text-sm text-slate-600">实际 {totalActual(paper.counts)} 题 · 缺口 {totalShortfall(paper.counts)} 题</p> : null}
                 {paper?.state === 'preview' ? (

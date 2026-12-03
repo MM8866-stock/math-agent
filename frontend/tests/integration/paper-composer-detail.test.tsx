@@ -62,6 +62,17 @@ describe('PaperDetail (saved papers only)', () => {
     expect(await screen.findByText('按整数加法计算。')).toBeInTheDocument()
   })
 
+  it('renders the frozen estimated difficulty stored on the saved paper', async () => {
+    const savedEstimated: PaperView & { title: string } = {
+      ...savedRich,
+      conditions: { ...savedRich.conditions, difficulty: 'estimated_hard' },
+    }
+    serveSaved(savedEstimated)
+    render(<PaperDetail paperId={savedEstimated.id} />)
+
+    expect(await screen.findByText('难度条件：估计较难（67–100 分） · 估计难度·未校准，非正式难度')).toBeInTheDocument()
+  })
+
   it('shows explicit empty answer/solution placeholders instead of inventing content', async () => {
     serveSaved(savedWithItem({ answer_text: null, solution_text: null }))
     render(<PaperDetail paperId={savedRich.id} />)
