@@ -1,6 +1,7 @@
 // 模块职责：参考批次页面与分次盲审的真实 HTTP 交互（MSW 局部覆盖，不依赖来源题 handler）。
 
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import type { ReactElement } from 'react'
+import { fireEvent, screen, waitFor } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
 import { beforeEach, expect, it, vi } from 'vitest'
 
@@ -16,12 +17,15 @@ import type {
   ReferenceView,
 } from '@/features/difficulty-reference/types'
 import { parseLabelInput } from '@/features/difficulty-reference/validation'
+import { renderWithAuth, testRegularUser } from '../helpers/authenticated-component-fixture'
 import { server } from '../msw/server'
 
 const BASE = 'http://localhost:3000/api/v1'
 const SETS = `${BASE}/difficulty-calibration/sets`
 const OWNER = '00000000-0000-0000-0000-0000000000a1'
 const OTHER_OWNER = '00000000-0000-0000-0000-0000000000a2'
+// Emulate the root layout; the live composer identity and its rechecks remain MSW-controlled.
+const render = (ui: ReactElement) => renderWithAuth(ui, { ...testRegularUser, id: OWNER })
 const SET_ID = '00000000-0000-0000-0000-0000000000c1'
 const OTHER_SET = '00000000-0000-0000-0000-0000000000c2'
 const ENTRY_ID = '00000000-0000-0000-0000-0000000000e1'

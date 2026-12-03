@@ -1,6 +1,7 @@
 // 模块职责：前端自动化测试（frontend/tests/unit/question-figures-caption.test.tsx）。
 
-import { render, screen } from '@testing-library/react'
+import { screen } from '@testing-library/react'
+import { renderAsAdministrator as render } from '../helpers/authenticated-component-fixture'
 import { describe, expect, it } from 'vitest'
 
 import { QuestionFigures } from '@/components/QuestionContent'

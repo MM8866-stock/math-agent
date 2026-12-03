@@ -2,7 +2,8 @@
 // 验收依据：docs/delivery/specs/2026-10-23-题库后台初加工第一版.md 验收条件 5、6。
 // 只覆盖界面契约与请求行为，不发起真实后端调用（全部经 MSW 替身）。
 
-import { render, screen, waitFor } from '@testing-library/react'
+import { screen, waitFor } from '@testing-library/react'
+import { renderAsAdministrator as render } from '../helpers/authenticated-component-fixture'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { describe, expect, it } from 'vitest'
@@ -306,13 +307,16 @@ describe('QuestionLibrary 初加工筛选与语义检索', () => {
     }))
 
     render(<QuestionLibrary />)
-    await screen.findByText(/关键词覆盖原题与有效特征卡/)
+    // Initial request also returns 503; wait for it to settle before changing a disabled filter.
+    await screen.findByRole('alert')
+    await waitFor(() => expect(screen.getByRole('button', { name: '搜索' })).toBeEnabled())
 
     await user.selectOptions(screen.getByLabelText('检索模式'), 'semantic')
     await user.type(screen.getByPlaceholderText(/描述要找的题意或解题方法/), '求交集')
     const sentBeforeSearch = queries.length
     await user.click(screen.getByRole('button', { name: '搜索' }))
 
+    await waitFor(() => expect(queries.length).toBeGreaterThan(sentBeforeSearch))
     const alert = await screen.findByRole('alert')
     // 专用码展示安全固定中文与可操作指引，不回显上游 message 原文。
     expect(alert).toHaveTextContent(expected)

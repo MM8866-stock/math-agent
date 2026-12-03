@@ -149,7 +149,7 @@ async def ai_review_retryable_counts(db, rows, *, identity) -> dict[uuid.UUID, i
     return counts
 
 
-def assert_recrop_handoff_current_sync(db, job) -> None:
+def assert_recrop_handoff_current_sync(db, job, *, allow_cancel: bool = False) -> None:
     """重裁续跑在每次写回持 job→paper 锁核验来源，不改变普通识别流程。"""
     marker = _mapping(_mapping(job.stage_states).get(RECOVERY_STATE))
     handoff = _mapping(marker.get("recrop_handoff"))
@@ -159,7 +159,7 @@ def assert_recrop_handoff_current_sync(db, job) -> None:
     items = _manifest_items(db, job)
     item = _current_manifest_item(job, items)
     actual_result = str(paper.current_result_job_id) if paper and paper.current_result_job_id else None
-    if (paper is None or job.cancel_requested or _latest_job_id(db, job) != job.id
+    if (paper is None or (job.cancel_requested and not allow_cancel) or _latest_job_id(db, job) != job.id
             or actual_result != handoff.get("paper_result_job_id")
             or canonical_hash(job.stage_inputs) != handoff.get("input_fingerprint")
             or (items and (item is None or str(item.id) != handoff.get("manifest_item_id")
@@ -167,9 +167,12 @@ def assert_recrop_handoff_current_sync(db, job) -> None:
         raise ImportStageSuperseded("AI_REVIEW_RECROP_STALE", "重裁任务或来源已变化", retryable=False)
 
 
-def assert_recovery_current_sync(db, job, *, allow_failed: bool = False) -> None:
+def assert_recovery_current_sync(
+    db, job, *, allow_failed: bool = False, allow_cancel: bool = False
+) -> None:
     """调用方持 job 锁；失败续跑仅在同事务中验证，不刷新 operation 或预算。"""
-    assert_recrop_handoff_current_sync(db, job)
+    # 仅已核权的取消收尾允许取消标记；来源和候选校验仍全部执行。
+    assert_recrop_handoff_current_sync(db, job, allow_cancel=allow_cancel)
     marker = recovery_pipeline_state(job)
     if marker is None:
         return
@@ -182,7 +185,7 @@ def assert_recovery_current_sync(db, job, *, allow_failed: bool = False) -> None
     statuses = {ImportJobStatus.queued, ImportJobStatus.running}
     if allow_failed:
         statuses.add(ImportJobStatus.failed)
-    if (paper is None or job.cancel_requested
+    if (paper is None or (job.cancel_requested and not allow_cancel)
             or job.status not in statuses
             or _latest_job_id(db, job) != job.id or _review_finalized(job)
             or actual_result != expected_result

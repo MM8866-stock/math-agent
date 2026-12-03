@@ -10,6 +10,7 @@ from app.config import settings
 async_engine = create_async_engine(
     settings.DATABASE_URL_ASYNC,
     echo=settings.DEBUG,
+    hide_parameters=True,  # Credentials and session digests must not enter SQL logs.
     pool_size=20,
     max_overflow=10,
 )
@@ -25,6 +26,7 @@ AsyncSessionLocal = async_sessionmaker(
 sync_engine = create_engine(
     settings.DATABASE_URL_SYNC,
     echo=settings.DEBUG,
+    hide_parameters=True,  # Credentials and session digests must not enter SQL logs.
     pool_size=10,
     max_overflow=5,
 )

@@ -1,12 +1,14 @@
 // 模块职责：前端自动化测试（frontend/tests/unit/recognition-comparison.test.tsx）。
 
-import { render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { describe, expect, it } from 'vitest'
+import { renderAsAdministrator as render, renderWithAuth, testAdministrator } from '../helpers/authenticated-component-fixture'
 
 import {
   RecognitionComparison,
+  MineruMarkdown,
   formatSeconds,
   splitMarkdownImages,
 } from '@/features/imports/recognition-eval/RecognitionComparison'
@@ -123,6 +125,34 @@ describe('formatSeconds / splitMarkdownImages', () => {
 })
 
 
+describe('MinerU image authorization boundary', () => {
+  const images = [{ asset_key: 'mineru-0', url: 'https://untrusted.example/ignored' }]
+  const canonical = '/api/v1/imports/job-1/recognition-evaluation/%E4%B8%AD%E6%96%87/assets/mineru-0'
+
+  it('only renders registered same-question assets, including Unicode keys', () => {
+    const view = renderWithAuth(<MineruMarkdown jobId="job-1" questionKey="中文" images={images}
+      markdown={'![图](/api/v1/imports/job-1/recognition-evaluation/中文/assets/mineru-0)'} />, testAdministrator)
+    expect(screen.getByRole('img')).toHaveAttribute('src', canonical)
+    fireEvent.error(screen.getByRole('img'))
+    expect(view.auth.checkResourceSession).toHaveBeenCalledOnce()
+    expect(screen.getByRole('alert')).toHaveTextContent('图片资源不可用')
+  })
+
+  it.each([
+    'https://untrusted.example/steal',
+    '//untrusted.example/a',
+    '/api/v1/imports/job-1/recognition-evaluation/other/assets/mineru-0',
+    '/api/v1/imports/job-1/recognition-evaluation/中文/assets/unknown',
+    '/api/v1/imports/job-1/recognition-evaluation/中文/assets/mineru-0?token=x',
+    '/api/v1/imports/job-1/recognition-evaluation/中文%2fother/assets/mineru-0',
+    '/api/v1/imports/job-1/recognition-evaluation/%ZZ/assets/mineru-0',
+  ])('does not request unregistered or unsafe image %s', (reference) => {
+    render(<MineruMarkdown jobId="job-1" questionKey="中文" images={images} markdown={`![图](${reference})`} />)
+    expect(screen.queryByRole('img')).not.toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent('图片资源不可用')
+  })
+})
+
 describe('RecognitionComparison', () => {
   it('显示题数、两路计数、耗时和逐题原图/A/B 结果', async () => {
     serve(payload())
@@ -134,7 +164,7 @@ describe('RecognitionComparison', () => {
     expect(screen.getByText('共用准备耗时').nextElementSibling).toHaveTextContent('10.0 秒')
     expect(screen.getByText('文档总等待（含人工）').nextElementSibling).toHaveTextContent('600.0 秒')
     expect(screen.getByText('识别对照（仅评估，不进入题库）')).toBeInTheDocument()
-    expect(screen.getAllByAltText('第 1 题 原图 1')[0]).toHaveAttribute('src', `${BASE}/q0001/assets/part-stem`)
+    expect(screen.getAllByAltText('第 1 题 原图 1')[0]).toHaveAttribute('src', '/api/v1/imports/job-1/recognition-evaluation/q0001/assets/part-stem')
     expect(screen.getAllByText(/视觉模型请求失败/).length).toBeGreaterThan(0)
     expect(screen.getAllByText(/MinerU 3.0 秒/).length).toBeGreaterThan(0)
     expect(screen.getAllByAltText('MinerU 原始配图 1')[0]).toHaveAttribute(

@@ -107,7 +107,7 @@ describe('新建导入对话框的评估开关', () => {
     await user.type(screen.getByLabelText('组卷网链接'), ZJW_DETAIL)
     await user.click(screen.getByRole('button', { name: '开始导入' }))
     await waitFor(() => expect(payloads).toEqual([{
-      urls: [ZJW_DETAIL], subject: 'math', auto_paginate: true,
+      urls: [ZJW_DETAIL], subject: 'math', auto_paginate: true, metadata_course_scope: null,
       recognition_mode: 'vision_llm', pipeline_version: 'zjw-question-llm-v1',
       review_mode: 'automatic', source_edition: 'annotated',
     }]))

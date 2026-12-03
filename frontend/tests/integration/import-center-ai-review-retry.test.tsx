@@ -4,7 +4,8 @@
  * 失败重提保持同一 UUID、成功后清空并刷新轮询、忙碌不可重复提交、不进入批量动作。
  */
 
-import { act, render, screen, waitFor, within } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
+import { renderAsAdministrator as render } from '../helpers/authenticated-component-fixture'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { beforeEach, describe, expect, it, vi } from 'vitest'

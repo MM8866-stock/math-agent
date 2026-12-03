@@ -13,11 +13,14 @@ import {
   RECOGNITION_EVALUATION_VERDICTS,
   getRecognitionEvaluation,
   saveRecognitionEvaluation,
+  type RecognitionEvaluationAssetDto,
   type RecognitionEvaluationDto,
   type RecognitionEvaluationQuestionDto,
   type RecognitionEvaluationSideDto,
   type RecognitionEvaluationVerdict,
 } from '@/lib/api'
+import { BROWSER_API_BASE_URL } from '@/lib/api/runtime'
+import { useAuth } from '@/lib/auth/AuthProvider'
 import { toErrorView } from '@/lib/view-models/errors'
 
 
@@ -43,19 +46,51 @@ export function splitMarkdownImages(markdown: string): Array<{ kind: 'text' | 'i
   return blocks
 }
 
-/** 渲染 MinerU 原始 Markdown：图片引用单独渲染为图片，其余按题干内容渲染。 */
-export function MineruMarkdown({ markdown }: { markdown: string }) {
+/** 题目键与后端 _valid_key 一致：Unicode 字母数字及下划线、连字符，按码点计长。 */
+function assetUrl(jobId: string, questionKey: string, assetKey: string): string | null {
+  if (typeof jobId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(jobId) ||
+      typeof questionKey !== 'string' || Array.from(questionKey).length < 1 || Array.from(questionKey).length > 24 ||
+      !/^[\p{L}\p{N}_-]+$/u.test(questionKey) ||
+      typeof assetKey !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(assetKey)) return null
+  return `${BROWSER_API_BASE_URL}/imports/${encodeURIComponent(jobId)}/recognition-evaluation/${encodeURIComponent(questionKey)}/assets/${encodeURIComponent(assetKey)}`
+}
+
+/** 原始 Unicode 或百分号编码均逐段解码并重建，绝不直接使用引用作为请求 URL。 */
+function registeredMarkdownAsset(reference: string, allowed: Set<string>): string | null {
+  const parts = reference.split('/')
+  if (parts.length !== 9 || parts[0] !== '' || parts[1] !== 'api' || parts[2] !== 'v1' ||
+      parts[3] !== 'imports' || parts[5] !== 'recognition-evaluation' || parts[7] !== 'assets') return null
+  try {
+    const url = assetUrl(decodeURIComponent(parts[4]), decodeURIComponent(parts[6]), decodeURIComponent(parts[8]))
+    return url && allowed.has(url) ? url : null
+  } catch {
+    return null
+  }
+}
+
+function AssetImage({ src, alt, className }: { src: string | null; alt: string; className: string }) {
+  const [failedSrc, setFailedSrc] = useState<string | null>(null)
+  const { checkResourceSession } = useAuth()
+  if (!src || failedSrc === src) return <p role="alert" className="text-xs text-amber-800">图片资源不可用。</p>
+  // eslint-disable-next-line @next/next/no-img-element -- 受控同源接口需要携带浏览器会话。
+  return <img src={src} alt={alt} className={className} onError={() => { setFailedSrc(src); checkResourceSession() }} />
+}
+
+/** 只匹配当前题已登记的图片对应的规范路径，不直接请求 Markdown 或 DTO 中的 URL。 */
+export function MineruMarkdown({ markdown, jobId, questionKey, images }: {
+  markdown: string
+  jobId: string
+  questionKey: string
+  images: RecognitionEvaluationAssetDto[]
+}) {
   const blocks = useMemo(() => splitMarkdownImages(markdown), [markdown])
+  const allowed = new Set(images.map((image) => assetUrl(jobId, questionKey, image.asset_key)).filter((url): url is string => url !== null))
   return (
     <div className="min-w-0 space-y-1">
       {blocks.map((block, index) => block.kind === 'image' ? (
-        // eslint-disable-next-line @next/next/no-img-element -- 同源受控产物不适合走图片优化器。
-        <img
-          key={`image-${index}`}
-          src={block.value}
+        <AssetImage key={`image-${index}`} src={registeredMarkdownAsset(block.value, allowed)}
           alt={`MinerU 原始配图 ${index + 1}`}
-          className="my-2 max-h-80 w-full rounded border border-slate-200 bg-white object-contain"
-        />
+          className="my-2 max-h-80 w-full rounded border border-slate-200 bg-white object-contain" />
       ) : (
         <QuestionContent key={`text-${index}`} text={block.value} className="text-sm leading-7 text-slate-800" />
       ))}
@@ -180,12 +215,8 @@ function QuestionRow({
             <div className="space-y-3">
               {question.images.map((image, index) => (
                 <figure key={image.asset_key || index} className="min-w-0">
-                  {image.url ? (
-                    // eslint-disable-next-line @next/next/no-img-element -- 同源受控产物不适合走图片优化器。
-                    <img src={image.url} alt={`${label} 原图 ${index + 1}`} className="w-full rounded border border-slate-200 bg-white object-contain" />
-                  ) : (
-                    <p className="text-xs text-amber-800">原图不可用。</p>
-                  )}
+                  <AssetImage src={assetUrl(jobId, question.question_key, image.asset_key)}
+                    alt={`${label} 原图 ${index + 1}`} className="w-full rounded border border-slate-200 bg-white object-contain" />
                   <figcaption className="mt-1 text-xs text-slate-500">{image.role || image.part_id || `片段 ${index + 1}`}</figcaption>
                 </figure>
               ))}
@@ -202,7 +233,7 @@ function QuestionRow({
             <details className="mt-3 rounded-lg border border-slate-200 bg-slate-50 p-3">
               <summary className="cursor-pointer text-xs font-medium text-slate-700">展开 B 的原始 MinerU 结果</summary>
               <div className="mt-2 max-h-96 overflow-auto">
-                <MineruMarkdown markdown={question.b.markdown} />
+                <MineruMarkdown markdown={question.b.markdown} jobId={jobId} questionKey={question.question_key} images={question.b.markdown_images ?? []} />
               </div>
             </details>
           ) : null}

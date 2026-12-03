@@ -546,8 +546,10 @@ describe('确认材料对照', () => {
 
     await waitFor(() => expect(calls.some((url) => url.endsWith('/parts/extra-1'))).toBe(true))
     expect(revoked.length).toBeGreaterThan(0)
-    await waitFor(() => expect(readiness.at(-1)?.contentHash).toBe(OTHER))
-    expect(readiness.at(-1)?.ready).toBe(true)
+    await waitFor(() => {
+      expect(readiness.at(-1)?.contentHash).toBe(OTHER)
+      expect(readiness.at(-1)?.ready).toBe(true)
+    })
   })
 
   it('内容摘要变化但对照没跟上时撤销 ready，不拿旧材料冒充新摘要', async () => {

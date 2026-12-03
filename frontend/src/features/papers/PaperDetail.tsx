@@ -28,8 +28,8 @@ import {
   getPaperQuestions,
   updatePaper,
 } from '@/lib/api'
-import type { CurrentUser } from '@/lib/auth/types'
 import { useCurrentUser } from '@/lib/auth/useCurrentUser'
+import { useAuth } from '@/lib/auth/AuthProvider'
 import { toErrorView } from '@/lib/view-models/errors'
 import { toPaperView } from '@/lib/view-models/papers'
 import { questionPreview } from '@/lib/view-models/question-preview'
@@ -41,9 +41,8 @@ import { ProcessingHistory } from './ProcessingHistory'
 type DetailTab = 'questions' | 'source' | 'history' | 'audit'
 
 /** 渲染试卷详情：元数据表单、各标签页内容与删除/重跑等操作。 */
-export function PaperDetail({ paperId, user }: { paperId: string; user?: CurrentUser }) {
-  const detectedUser = useCurrentUser()
-  const currentUser = user ?? detectedUser
+export function PaperDetail({ paperId }: { paperId: string }) {
+  const currentUser = useCurrentUser()
   const [paper, setPaper] = useState<PaperDto | null>(null)
   const [draft, setDraft] = useState<PaperPatchDto | null>(null)
   const [questions, setQuestions] = useState<PaperQuestionDto[]>([])
@@ -282,6 +281,8 @@ function QuestionRelations({ items, paperId }: { items: PaperQuestionDto[]; pape
 }
 
 function SourceInformation({ paper }: { paper: PaperDto }) {
+  const { checkResourceSession } = useAuth()
+  const [pdfKey, setPdfKey] = useState(0)
   const source = paper.source_info
   if (!source) return <p className="py-8 text-center text-sm text-slate-500">暂无可展示的来源信息</p>
   const rows = [
@@ -301,7 +302,10 @@ function SourceInformation({ paper }: { paper: PaperDto }) {
       ))}
     </dl>
     {source.standard_file_id ? (
-      <iframe title="标准试卷 PDF" src={`${API_BASE_URL}/papers/${paper.id}/standard-pdf`} className="h-[36rem] w-full rounded-lg border border-slate-200 bg-slate-50" />
+      <div>
+        <iframe key={pdfKey} title="标准试卷 PDF" src={`${API_BASE_URL}/papers/${paper.id}/standard-pdf`} onLoad={checkResourceSession} onError={checkResourceSession} className="h-[36rem] w-full rounded-lg border border-slate-200 bg-slate-50" />
+        <p className="mt-2 text-sm text-slate-600">PDF 无法显示？ <button type="button" className="underline" onClick={() => { checkResourceSession(); setPdfKey((value) => value + 1) }}>检查登录状态并重试</button></p>
+      </div>
     ) : null}
     </div>
   )

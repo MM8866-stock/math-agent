@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "note": "Source ground truth; missing fields are absent in the PDF, not recognition errors.",
+  "samples": [
+    {
+      "id": "synthetic-normal-01",
+      "questions": [
+        {
+          "id": "normal-q1",
+          "page": 1,
+          "stem": "Solve: 2x + 3 = 11.",
+          "answer": "x = 4",
+          "explanation": "Subtract 3 and divide by 2."
+        },
+        {
+          "id": "normal-q2",
+          "page": 1,
+          "stem": "Find the area of a rectangle with sides 3 and 5.",
+          "answer": "15",
+          "explanation": "Multiply 3 by 5."
+        }
+      ]
+    },
+    {
+      "id": "synthetic-missing-answer-01",
+      "questions": [
+        {
+          "id": "missing-q1",
+          "page": 1,
+          "stem": "Solve: x + 2 = 7.",
+          "answer": null,
+          "explanation": null
+        }
+      ]
+    }
+  ]
+}

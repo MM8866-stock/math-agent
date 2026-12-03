@@ -1,6 +1,7 @@
 // 模块职责：前端自动化测试（frontend/tests/integration/question-navigation.test.tsx）。
 
-import { render, screen } from '@testing-library/react'
+import { screen } from '@testing-library/react'
+import { renderAsAdministrator as render } from '../helpers/authenticated-component-fixture'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { beforeEach, describe, expect, it } from 'vitest'
@@ -46,6 +47,9 @@ const sourcePaper: QuestionPaperDto = {
 
 beforeEach(() => {
   server.use(
+    http.get(`${BASE}/questions/:questionId/processing`, () => HttpResponse.json({
+      detail: { code: 'PROCESSING_CONFIG_DISABLED', message: '初加工功能尚未开启' },
+    }, { status: 409 })),
     http.get(`${BASE}/questions/:questionId/metadata`, () => HttpResponse.json({
       detail: { code: 'METADATA_CONFIG_DISABLED', message: '元数据分析功能尚未开启' },
     }, { status: 409 })),

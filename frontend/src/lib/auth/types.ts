@@ -11,4 +11,5 @@ export interface CurrentUser {
   id?: string
   name?: string
   role: UserRole
+  expiresAt?: string
 }

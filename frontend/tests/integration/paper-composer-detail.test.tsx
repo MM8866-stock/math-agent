@@ -1,17 +1,20 @@
 // 模块职责：组卷详情（仅 saved）与快照题渲染契约（字段投影、配图 URL、来源、错误隔离）。
 
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import type { ReactElement } from 'react'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
 import { beforeEach, describe, expect, it } from 'vitest'
 
 import { PaperDetail } from '@/features/paper-composer/PaperDetail'
 import { SnapshotQuestion } from '@/features/paper-composer/SnapshotQuestion'
 import type { PaperItemView, PaperView } from '@/features/paper-composer/types'
+import { renderWithAuth, testRegularUser } from '../helpers/authenticated-component-fixture'
 import { server } from '../msw/server'
 import { previewRich, savedRich } from '../paper-composer-fixtures'
 
 const BASE = 'http://localhost:3000/api/v1'
 const STEM_TEXT = '测试题：1+1等于多少？'
+const render = (ui: ReactElement) => renderWithAuth(ui, testRegularUser)
 
 const oneCounts = {
   choice: { requested: 1, available: 1, actual: 1, shortfall: 0 },
@@ -212,10 +215,13 @@ describe('SnapshotQuestion (preview namespace)', () => {
   })
 
   it('reports image load failures instead of showing a broken image as complete', () => {
-    render(<SnapshotQuestion paperId={previewRich.id} item={item} state="preview" />)
+    const { auth } = render(<SnapshotQuestion paperId={previewRich.id} item={item} state="preview" />)
 
     fireEvent.error(screen.getByRole('img', { name: /题图 1/ }))
-    expect(screen.getByRole('alert')).toHaveTextContent('题图加载失败')
+    expect(screen.queryByRole('img', { name: /题图 1/ })).not.toBeInTheDocument()
+    expect(screen.getByText(/题图加载失败/)).toHaveAttribute('role', 'alert')
+    expect(screen.getByText('图片不可用。')).toHaveAttribute('role', 'alert')
+    expect(auth.checkResourceSession).toHaveBeenCalledOnce()
   })
 
   it('rejects a projection with duplicate or wrongly bound figures', () => {

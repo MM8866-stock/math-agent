@@ -5,11 +5,12 @@
 
 'use client'
 
-import { Fragment, memo, type ReactNode, useMemo, useSyncExternalStore } from 'react'
+import { Fragment, memo, type ReactNode, useMemo, useState, useSyncExternalStore } from 'react'
 import { BlockMath, InlineMath } from 'react-katex'
 
 import { mayContainQuestionTable, parseQuestionTables } from '@/lib/question-tables'
 import { isOptionLabel } from '@/lib/question-options'
+import { useAuth } from '@/lib/auth/AuthProvider'
 
 // 用 useSyncExternalStore 区分服务端与客户端首帧：服务端先输出纯文本，避免水合不一致。
 const subscribeToClient = () => () => {}
@@ -94,8 +95,7 @@ export function QuestionOptions({
                   {bound.map((figure) => (
                     <figure key={`${figure.artifactId}-${figure.path}`} className="overflow-hidden rounded-lg border border-slate-200 bg-white p-3">
                       {resolveUrl ? (
-                        // eslint-disable-next-line @next/next/no-img-element -- authenticated same-origin artifact is not compatible with the image optimizer.
-                        <img src={resolveUrl(figure)} alt={`选项 ${label} 配图`} className={imageClassName} />
+                        <FigureImage src={resolveUrl(figure)} alt={`选项 ${label} 配图`} className={imageClassName} />
                       ) : (
                         <div className="flex min-h-28 items-center justify-center text-sm text-slate-500">请在来源 PDF 中查看题图</div>
                       )}
@@ -110,6 +110,17 @@ export function QuestionOptions({
       })}
     </ol>
   )
+}
+
+function FigureImage({ src, alt, className }: { src: string; alt: string; className: string }) {
+  const { checkResourceSession } = useAuth()
+  const [failedSrc, setFailedSrc] = useState<string | null>(null)
+  if (!src || failedSrc === src) return <p role="alert" className="text-sm text-amber-800">图片不可用。</p>
+  // eslint-disable-next-line @next/next/no-img-element -- 同源受保护制品或已取得的 blob URL。
+  return <img src={src} alt={alt} className={className} onError={() => {
+    setFailedSrc(src)
+    if (src.startsWith('/api/v1/')) checkResourceSession()
+  }} />
 }
 
 /** 受控配图路径本身就是接口 URL，标题位置显示它等于给审核员看一串乱码；非 URL 路径（旧流程）原样保留。 */
@@ -175,8 +186,7 @@ export function QuestionFigures({
         return (
           <figure key={`${figure.artifactId}-${position}`} className="overflow-hidden rounded-lg border border-slate-200 bg-slate-50 p-3">
             {resolveUrl ? (
-              // eslint-disable-next-line @next/next/no-img-element -- authenticated same-origin artifact is not compatible with the image optimizer.
-              <img src={resolveUrl(figure)} alt={figureImageLabel(caption, figure.path)} className={imageClassName} />
+              <FigureImage src={resolveUrl(figure)} alt={figureImageLabel(caption, figure.path)} className={imageClassName} />
             ) : (
               <div className="flex min-h-28 items-center justify-center text-sm text-slate-500">请在来源 PDF 中查看题图</div>
             )}

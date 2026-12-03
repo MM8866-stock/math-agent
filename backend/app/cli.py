@@ -1,6 +1,6 @@
 """共享题库后端命令行入口。
 
-当前只提供数据库优先的临时向量模型初始化与只读状态查询，供 Mac 原生运维显式执行；
+提供本机账号管理和数据库优先的模型运维，供 Mac 原生运维显式执行；
 命令从项目 Settings 读取 `SILICONFLOW_API_KEY` / `SILICONFLOW_API_URL`，使用固定系统
 Identity 记录审计，成功只输出 action / binding id / dimension，失败输出稳定错误码并以
 非零退出。任何路径都不读出或打印明文密钥。
@@ -8,9 +8,11 @@ Identity 记录审计，成功只输出 action / binding id / dimension，失败
 
 import argparse
 import asyncio
+import getpass
 import json
 import sys
 import uuid
+import warnings
 
 from app.api.dependencies import Identity, UserRole
 from app.config import settings
@@ -82,8 +84,54 @@ async def _run_model_hub_preflight(*, check_network: bool) -> int:
     return 0 if report["status"] == "ready" else 1
 
 
+async def _run_account(args, password: str | None) -> int:
+    from app.auth.store import create_user, disable_user, set_password, set_role
+
+    async with AsyncSessionLocal() as session:
+        async with session.begin():
+            if args.command == "account-create":
+                assert password is not None
+                result = await create_user(session, args.username, args.display_name, UserRole(args.role), password)
+            elif args.command == "account-password":
+                assert password is not None
+                result = await set_password(session, args.username, password)
+            elif args.command == "account-disable":
+                result = await disable_user(session, args.username)
+            else:
+                result = await set_role(session, args.username, UserRole(args.role))
+            if not result:
+                print("error=account_exists" if args.command == "account-create" else "error=account_not_found", file=sys.stderr)
+                return 2
+    print(f"action={args.command} status=ok")
+    return 0
+
+
+def _read_new_password() -> str:
+    # getpass may otherwise fall back to echoing input on a redirected stream.
+    if not sys.stdin.isatty() or not sys.stderr.isatty():
+        raise ValueError("terminal required")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", getpass.GetPassWarning)
+        password = getpass.getpass("Password: ")
+        confirmation = getpass.getpass("Confirm password: ")
+    if password != confirmation:
+        raise ValueError("password confirmation mismatch")
+    return password
+
+
+class _ArgumentParser(argparse.ArgumentParser):
+    """Suppress user-supplied argument values in account-command errors."""
+
+    sensitive_errors = False
+
+    def error(self, message: str) -> None:
+        if self.sensitive_errors:
+            self.exit(2, "error=invalid_account_input\n")
+        super().error(message)
+
+
 def _build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+    parser = _ArgumentParser(
         prog="app.cli", description="共享题库后端运维命令。"
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -117,14 +165,45 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="只替换固定名称临时 provider 的密钥，不创建或激活绑定。",
     )
+    create = subparsers.add_parser("account-create", help="创建本机账号；密码从终端安全输入。")
+    create.sensitive_errors = True
+    create.add_argument("username")
+    create.add_argument("--display-name", required=True)
+    create.add_argument("--role", required=True, choices=[role.value for role in UserRole])
+
+    password = subparsers.add_parser("account-password", help="显式改密并撤销所有浏览器会话。")
+    password.sensitive_errors = True
+    password.add_argument("username")
+    disable = subparsers.add_parser("account-disable", help="禁用账号并撤销所有浏览器会话。")
+    disable.sensitive_errors = True
+    disable.add_argument("username")
+    role = subparsers.add_parser("account-role", help="修改账号角色。")
+    role.sensitive_errors = True
+    role.add_argument("username")
+    role.add_argument("--role", required=True, choices=[role.value for role in UserRole])
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     """解析参数并分发子命令；业务错误输出稳定错误码返回 2，未知命令返回 2。"""
     parser = _build_parser()
-    args = parser.parse_args(argv)
+    arguments = sys.argv[1:] if argv is None else argv
+    # Unknown arguments left by a subparser are reported by the *root* parser.
+    # Protect those errors as well as the account subparser's own errors.
+    command_index = 1 if arguments and arguments[0] == "--" else 0
+    if len(arguments) > command_index and arguments[command_index] in {
+        "account-create", "account-password", "account-disable", "account-role",
+    }:
+        parser.sensitive_errors = True
+    args = parser.parse_args(arguments)
     try:
+        if args.command in {"account-create", "account-password", "account-disable", "account-role"}:
+            try:
+                password = _read_new_password() if args.command in {"account-create", "account-password"} else None
+                return asyncio.run(_run_account(args, password))
+            except (ValueError, getpass.GetPassWarning):
+                print("error=invalid_account_input", file=sys.stderr)
+                return 2
         if args.command == "model-provider-presets":
             print(
                 json.dumps(

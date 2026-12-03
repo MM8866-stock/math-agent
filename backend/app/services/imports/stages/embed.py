@@ -24,6 +24,7 @@ from app.models import (
     QuestionCandidate,
     QuestionEmbedding,
 )
+from app.services.imports.ai_review_contract import canonical_hash
 from app.services.imports.embedding_snapshot import replace_embedding_binding_snapshot
 from app.services.imports.ai_review_recovery import (
     assert_recovery_current_sync,
@@ -34,6 +35,9 @@ from app.services.imports.recognition import REGION_PIPELINES, PIPELINE_ZJW_QUES
 from app.services.imports.stages.mineru import _lease_expired
 from app.services.imports.stages.prepare_pdf import (
     ImportStageError,
+    ImportStageFailureContext,
+    ImportStageFailurePending,
+    ImportStageFailurePersisted,
     ImportStageSuperseded,
 )
 from app.services.questions.embedding_text import build_embedding_text, embedding_content_hash
@@ -75,6 +79,7 @@ class _Attempt:
     token: str
     candidates: tuple[_CandidateSnapshot, ...]
     binding: ResolvedEmbeddingBinding
+    owner: str | None = None
 
 
 def run_embedding(
@@ -92,18 +97,9 @@ def run_embedding(
     run_ai_review(db, job_id)
     try:
         claimed = _claim(db, job_id)
-    except ImportStageSuperseded:
+    except (ImportStageSuperseded, ImportStageFailurePersisted, ImportStageFailurePending):
+        # 让位与已提交的失败都已由阶段决定；这里只释放本次会话，不重领任务写终态。
         db.rollback()
-        raise
-    except ImportStageError as error:
-        # NOT_APPLICABLE 表示任务已由别的执行推进或定稿，本次领取本身就是迟到的，
-        # 不能把已完成/已取消的任务标成失败。
-        if error.code not in {
-            "EMBEDDING_IN_PROGRESS",
-            "EMBEDDING_CANCELLED",
-            "EMBEDDING_STAGE_NOT_APPLICABLE",
-        }:
-            _fail_claim(db, job_id, error)
         raise
     if isinstance(claimed, list):
         return claimed
@@ -126,20 +122,16 @@ def run_embedding(
         db.rollback()
         raise
     except ImportStageError as error:
-        _fail_if_current(db, attempt, error)
-        raise
+        raise _fail_if_current(db, attempt, error) from error
     except EmbeddingError as error:
         stage_error = _error(error.code, str(error), retryable=error.retryable)
-        _fail_if_current(db, attempt, stage_error)
-        raise stage_error from error
+        raise _fail_if_current(db, attempt, stage_error) from error
     except EmbeddingRepositoryError as error:
         stage_error = _error(error.code, str(error), retryable=error.retryable)
-        _fail_if_current(db, attempt, stage_error)
-        raise stage_error from error
+        raise _fail_if_current(db, attempt, stage_error) from error
     except Exception as exc:
         stage_error = _error("EMBEDDING_FAILED", "题目向量生成失败")
-        _fail_if_current(db, attempt, stage_error)
-        raise stage_error from exc
+        raise _fail_if_current(db, attempt, stage_error) from exc
 
 
 
@@ -178,13 +170,13 @@ def _claim(db: Session, job_id: uuid.UUID) -> _Attempt | list[QuestionCandidate]
     if job is None:
         db.rollback()
         raise _error("IMPORT_JOB_NOT_FOUND", "导入任务不存在", retryable=False)
-    assert_recovery_current_sync(db, job)
+    assert_recovery_current_sync(db, job, allow_cancel=True)
     state = dict((job.stage_states or {}).get("embedding") or {})
     recovery = recovery_pipeline_state(job)
     candidates = recovery_route_candidates(job, _candidate_rows(db, job.id))
     if state.get("status") == "running" and state.get("attempt_token") and not _lease_expired(state):
-        db.commit()
-        raise _error("EMBEDDING_IN_PROGRESS", "题目向量阶段仍在处理中")
+        db.rollback()
+        raise ImportStageSuperseded("EMBEDDING_IN_PROGRESS", "题目向量阶段仍在处理中")
     # 调度器读取 current_stage 后会先提交再调用 runner，两者之间另一个 worker
     # 可能已经跑完整个任务，用户也可能重开裁剪（撤销确认材料、把本阶段标成
     # superseded）。显式重试会先把 current_stage 退回 embedding，所以阶段不是
@@ -203,12 +195,11 @@ def _claim(db: Session, job_id: uuid.UUID) -> _Attempt | list[QuestionCandidate]
         )
     if job.cancel_requested:
         error = _error("EMBEDDING_CANCELLED", "题目向量阶段已取消", retryable=False)
-        _mark_failed(db, job, error)
-        db.commit()
-        raise error
+        raise _fail_claim(db, job, error)
     if not candidates_ready(job):
-        db.rollback()
-        raise _error("SPLIT_OUTPUT_INCOMPLETE", "当前任务缺少已验证候选题", retryable=False)
+        raise _fail_claim(
+            db, job, _error("SPLIT_OUTPUT_INCOMPLETE", "当前任务缺少已验证候选题", retryable=False)
+        )
     if not candidates:
         all_candidates = list(db.scalars(select(QuestionCandidate).where(QuestionCandidate.import_job_id == job_id)))
         zjw_manual = bool(all_candidates) and all(is_zjw_manual_candidate(item) and manual_content_missing(item) for item in all_candidates)
@@ -217,8 +208,9 @@ def _claim(db: Session, job_id: uuid.UUID) -> _Attempt | list[QuestionCandidate]
             job.current_stage = ImportJobStage.deduplicating
             db.commit()
             return []
-        db.rollback()
-        raise _error("EMBEDDING_INPUT_EMPTY", "当前任务没有可向量化的候选题", retryable=False)
+        raise _fail_claim(
+            db, job, _error("EMBEDDING_INPUT_EMPTY", "当前任务没有可向量化的候选题", retryable=False)
+        )
     try:
         # 普通向量重试仍沿用原行为；显式审核恢复不得修改冻结输入，避免让已通过
         # 或已批准题的凭证失效，也不能顺便切换这轮向量命名空间。
@@ -229,10 +221,12 @@ def _claim(db: Session, job_id: uuid.UUID) -> _Attempt | list[QuestionCandidate]
         else:
             snapshot = active_embedding_snapshot(db, for_update=True)
             saved_snapshot = snapshot.to_stage_state()
-            replace_embedding_binding_snapshot(job, saved_snapshot)
+            # 绑定解析成功后才更新任务快照。绑定失败仍持有 job 行锁，不能靠回滚
+            # 后重领来写失败，也不能顺带提交原本应回滚的下游作废。
         state = dict((job.stage_states or {}).get("embedding") or {})
         if (
             recovery is None
+            and (job.stage_inputs or {}).get("embedding_binding_snapshot") == saved_snapshot
             and state.get("status") == "succeeded"
             and state.get("binding_snapshot") == saved_snapshot
             and _has_all_embeddings(db, candidates, state)
@@ -246,15 +240,19 @@ def _claim(db: Session, job_id: uuid.UUID) -> _Attempt | list[QuestionCandidate]
             # 仅内容/冻结命名空间真实匹配时复用；AI 只补答案不改变向量正文则无需付费重算。
             candidates = _missing_recovery_embeddings(db, candidates, binding.snapshot)
     except EmbeddingRepositoryError as exc:
-        db.rollback()
-        raise _error(exc.code, str(exc), retryable=exc.retryable) from exc
+        error = _error(exc.code, str(exc), retryable=exc.retryable)
+        raise _fail_claim(db, job, error) from exc
+    claim_context = embedding_claim_failure_context(job)
+    if recovery is None:
+        replace_embedding_binding_snapshot(job, saved_snapshot)
     now = datetime.now(timezone.utc)
     token = str(uuid.uuid4())
+    owner = attempt_owner()
     states = dict(job.stage_states or {})
     states["embedding"] = {
         "status": "running",
         "progress": 0.0,
-        "attempt_owner": attempt_owner(), "attempt_token": token,
+        "attempt_owner": owner, "attempt_token": token,
         "attempt_expires_at": datetime.fromtimestamp(
             now.timestamp() + ATTEMPT_LEASE_SECONDS, tz=timezone.utc
         ).isoformat(),
@@ -270,12 +268,16 @@ def _claim(db: Session, job_id: uuid.UUID) -> _Attempt | list[QuestionCandidate]
     job.error_code = None
     job.error_detail = None
     _audit(db, job, "import.embedding_started", embedding_version=binding.snapshot.embedding_version)
-    db.commit()
+    try:
+        db.commit()
+    except Exception as exc:
+        _raise_pending_failure(db, claim_context, exc)
     return _Attempt(
         job_id=job.id,
         token=token,
         candidates=tuple(_candidate_snapshot(candidate) for candidate in candidates),
         binding=binding,
+        owner=owner,
     )
 
 
@@ -440,10 +442,28 @@ def _has_all_embeddings(
     return count == len(candidates)
 
 
+def _attempt_matches(job, *, token: str, owner: str | None) -> bool:
+    """纯身份判定；锁内写路径与只读取消轮询消费同一组条件。"""
+    state = dict((job.stage_states or {}).get("embedding") or {}) if job is not None else {}
+    return (
+        job is not None
+        and state.get("attempt_token") == token
+        and state.get("attempt_owner") == owner
+        and state.get("status") == "running"
+        and job.status == ImportJobStatus.running
+        and job.current_stage == ImportJobStage.embedding
+        and not _region_review_reopened(job)
+    )
+
+
+def _assert_attempt_current(job: ImportJob | None, attempt: _Attempt) -> None:
+    """在已经持有的 job 行锁内校验尝试身份及当前阶段，不写任何状态。"""
+    if not _attempt_matches(job, token=attempt.token, owner=attempt.owner):
+        raise ImportStageSuperseded("EMBEDDING_ATTEMPT_STALE", "题目向量尝试已失效")
+
+
 def _assert_current(job: ImportJob | None, attempt: _Attempt) -> None:
-    state = dict((job.stage_states or {}).get("embedding") or {}) if job else {}
-    if job is None or state.get("attempt_token") != attempt.token:
-        raise _error("EMBEDDING_ATTEMPT_STALE", "题目向量尝试已失效")
+    _assert_attempt_current(job, attempt)
     if job.cancel_requested:
         raise _error("EMBEDDING_CANCELLED", "题目向量阶段已取消", retryable=False)
 
@@ -472,17 +492,18 @@ def _throttled_lease_heartbeat(db: Session, attempt: _Attempt):
 
 
 def renew_embedding_lease(db: Session, attempt: _Attempt) -> bool:
-    """续期向量阶段租约；任务已取消或尝试令牌不符时回滚并返回 False。"""
-    job = _locked_job(db, attempt.job_id)
-    state = dict((job.stage_states or {}).get("embedding") or {}) if job else {}
-    if (
-        job is None
-        or job.cancel_requested
-        or state.get("status") != "running"
-        or state.get("attempt_token") != attempt.token
-    ):
+    """行锁内核 token/owner/状态/阶段/来源；失权或取消不续写租约。"""
+    job = _locked_embedding_job(db, attempt.job_id)
+    try:
+        _assert_attempt_current(job, attempt)
+        assert_recovery_current_sync(db, job)
+    except ImportStageSuperseded:
         db.rollback()
         return False
+    if job.cancel_requested:
+        db.rollback()
+        return False
+    state = dict(job.stage_states["embedding"])
     now = datetime.now(timezone.utc)
     state["attempt_expires_at"] = datetime.fromtimestamp(
         now.timestamp() + ATTEMPT_LEASE_SECONDS, tz=timezone.utc
@@ -497,48 +518,131 @@ def renew_embedding_lease(db: Session, attempt: _Attempt) -> bool:
 
 def _cancel_requested(db: Session, attempt: _Attempt) -> bool:
     row = db.execute(
-        select(ImportJob.cancel_requested, ImportJob.stage_states).where(
-            ImportJob.id == attempt.job_id
-        )
+        select(
+            ImportJob.cancel_requested, ImportJob.status, ImportJob.current_stage,
+            ImportJob.stage_states, ImportJob.stage_outputs,
+        ).where(ImportJob.id == attempt.job_id)
     ).one_or_none()
     db.rollback()
-    if row is None:
-        return True
-    state = dict((row.stage_states or {}).get("embedding") or {})
-    return row.cancel_requested or state.get("attempt_token") != attempt.token
+    return (
+        row is None
+        or row.cancel_requested
+        or not _attempt_matches(row, token=attempt.token, owner=attempt.owner)
+    )
 
 
-def _fail_if_current(db: Session, attempt: _Attempt, error: ImportStageError) -> None:
-    db.rollback()
-    job = _locked_job(db, attempt.job_id)
-    state = dict((job.stage_states or {}).get("embedding") or {}) if job else {}
-    if job is None or state.get("attempt_token") != attempt.token:
+def _claim_failure_fingerprint(job: ImportJob) -> str:
+    """冻结尚未领取的新尝试基线，不把 ORM 对象或可变 JSON 带过回滚。"""
+    return canonical_hash({
+        "status": job.status.value if job.status is not None else None,
+        "current_stage": job.current_stage.value if job.current_stage is not None else None,
+        "retry_count": job.retry_count,
+        "progress": str(job.progress),
+        "stage_inputs": job.stage_inputs or {},
+        "stage_states": job.stage_states or {},
+        "stage_outputs": job.stage_outputs or {},
+        "error_code": job.error_code,
+        "error_detail": job.error_detail,
+    })
+
+
+def embedding_claim_failure_context(job: ImportJob) -> ImportStageFailureContext:
+    return ImportStageFailureContext(
+        job_id=job.id,
+        stage="embedding",
+        claim_fingerprint=_claim_failure_fingerprint(job),
+    )
+
+
+def lock_embedding_failure_job(
+    db: Session, context: ImportStageFailureContext
+) -> ImportJob:
+    """最终失败事务重新核权；在此返回之前调用方不得取消或写 unexpected。"""
+    if context.stage != "embedding":
+        raise ImportStageSuperseded("EMBEDDING_ATTEMPT_STALE", "题目向量尝试已失效")
+    job = _locked_embedding_job(db, context.job_id)
+    if context.claim_fingerprint is not None:
+        current = (
+            job is not None
+            and context.attempt_token is None
+            and context.attempt_owner is None
+            and job.current_stage == ImportJobStage.embedding
+            and job.status in {ImportJobStatus.queued, ImportJobStatus.running, ImportJobStatus.failed}
+            and not _region_review_reopened(job)
+            and _claim_failure_fingerprint(job) == context.claim_fingerprint
+        )
+    else:
+        current = (
+            isinstance(context.attempt_token, str)
+            and bool(context.attempt_token)
+            and _attempt_matches(job, token=context.attempt_token, owner=context.attempt_owner)
+        )
+    if not current:
+        raise ImportStageSuperseded("EMBEDDING_ATTEMPT_STALE", "题目向量尝试已失效")
+    assert_recovery_current_sync(
+        db, job, allow_failed=context.claim_fingerprint is not None, allow_cancel=True,
+    )
+    return job
+
+
+def cancel_embedding_if_requested(db: Session, job: ImportJob) -> bool:
+    """调用方已经持锁并核权；保留向量取消分类、finished_at 和阶段审计。"""
+    if not job.cancel_requested:
+        return False
+    _mark_failed(db, job, _error("EMBEDDING_CANCELLED", "题目向量阶段已取消", retryable=False))
+    return True
+
+
+def _raise_pending_failure(
+    db: Session, context: ImportStageFailureContext, cause: Exception
+) -> None:
+    try:
         db.rollback()
-        return
-    _mark_failed(db, job, error)
-    db.commit()
+    except Exception as rollback_error:
+        # 回滚也失败时仍保留归属；最终事务不可退回无身份的通用写分支。
+        raise ImportStageFailurePending(context, rollback_error) from cause
+    raise ImportStageFailurePending(context, cause) from cause
 
 
-def _fail_claim(db: Session, job_id: uuid.UUID, error: ImportStageError) -> None:
-    db.rollback()
-    job = _locked_job(db, job_id)
-    if job is None:
+def _fail_if_current(
+    db: Session, attempt: _Attempt, error: ImportStageError
+) -> ImportStageFailurePersisted:
+    """未完成的失败事务带不可变身份上抛，成功 commit 才返回 persisted 类型。"""
+    context = ImportStageFailureContext(
+        job_id=attempt.job_id, stage="embedding",
+        attempt_token=attempt.token, attempt_owner=attempt.owner,
+    )
+    try:
         db.rollback()
-        return
-    # 领取失败（例如向量绑定不可用）时 _claim 已经回滚并释放了锁：用户可能在这段
-    # 窗口里取消任务或重开裁剪，别的执行也可能推进了阶段指针。这里持锁重新读取
-    # 当前任务，只有仍停在本次 embedding 且未被取消/重开才写失败，否则原样放弃，
-    # 不改 status、stage 与 error。
-    if (
-        job.status in _TERMINAL_JOB_STATUSES
-        or job.cancel_requested
-        or job.current_stage != ImportJobStage.embedding
-        or _region_review_reopened(job)
-    ):
-        db.rollback()
-        return
-    _mark_failed(db, job, error)
-    db.commit()
+        job = _locked_embedding_job(db, attempt.job_id)
+        _assert_attempt_current(job, attempt)
+        assert_recovery_current_sync(db, job, allow_cancel=True)
+        if job.cancel_requested:
+            error = _error("EMBEDDING_CANCELLED", "题目向量阶段已取消", retryable=False)
+        _mark_failed(db, job, error)
+        db.commit()
+    except ImportStageSuperseded as exc:
+        try:
+            db.rollback()
+        except Exception as rollback_error:
+            raise ImportStageFailurePending(context, rollback_error) from exc
+        raise
+    except Exception as exc:
+        _raise_pending_failure(db, context, exc)
+    return ImportStageFailurePersisted(error.code, error.safe_message, retryable=error.retryable)
+
+
+def _fail_claim(
+    db: Session, job: ImportJob, error: ImportStageError
+) -> ImportStageFailurePersisted:
+    """领取失败保留原锁；异常收尾冻结修改前基线后才释放事务。"""
+    context = embedding_claim_failure_context(job)
+    try:
+        _mark_failed(db, job, error)
+        db.commit()
+    except Exception as exc:
+        _raise_pending_failure(db, context, exc)
+    return ImportStageFailurePersisted(error.code, error.safe_message, retryable=error.retryable)
 
 
 def _mark_failed(db: Session, job: ImportJob, error: ImportStageError) -> None:

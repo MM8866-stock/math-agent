@@ -1,6 +1,7 @@
 // 模块职责：前端自动化测试（frontend/tests/integration/question-library.test.tsx）。
 
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { screen, waitFor, within } from '@testing-library/react'
+import { renderAsAdministrator as render } from '../helpers/authenticated-component-fixture'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse, type JsonBodyType } from 'msw'
 import { beforeEach, describe, expect, it } from 'vitest'
@@ -94,6 +95,12 @@ beforeEach(() => {
   server.use(
     http.get(`${BASE}/questions`, () => HttpResponse.json(pageOf([question]))),
     http.get(`${BASE}/questions/:questionId`, () => HttpResponse.json(question)),
+    http.get(`${BASE}/questions/:questionId/metadata`, () => HttpResponse.json({
+      detail: { code: 'METADATA_CONFIG_DISABLED', message: '元数据分析功能尚未开启' },
+    }, { status: 409 })),
+    http.get(`${BASE}/questions/:questionId/processing`, () => HttpResponse.json({
+      detail: { code: 'PROCESSING_CONFIG_DISABLED', message: '题目初加工尚未开启' },
+    }, { status: 409 })),
     http.get(`${BASE}/questions/:questionId/papers`, () =>
       HttpResponse.json({
         items: [
@@ -117,12 +124,12 @@ beforeEach(() => {
 })
 
 describe('question library listing', () => {
-  it('renders one compact row with number, type, quality, citations and Shanghai entry time', async () => {
+  it('renders one compact row with type, quality, citations and Shanghai entry time', async () => {
     render(<QuestionLibrary />)
 
     const list = await waitForListReady('题目列表')
     expect(within(list).getByText('已知集合 A…')).toBeVisible()
-    expect(list).toHaveTextContent('10231')
+    expect(within(list).getByRole('button', { name: '复制题目 10231 题干' })).toBeVisible()
     expect(list).toHaveTextContent('选择题')
     expect(list).toHaveTextContent('已入库')
     expect(list).toHaveTextContent('2 张试卷引用')
@@ -293,7 +300,7 @@ describe('question library listing', () => {
     render(<QuestionLibrary />)
     await waitForListReady('题目列表')
 
-    await user.type(screen.getByLabelText('题干或题目编号'), '尚未提交')
+    await user.type(screen.getByLabelText('题干、知识与方法'), '尚未提交')
     await clickSortField(user, '名称')
 
     await waitFor(() => expect(requests[requests.length - 1].get('sort_by')).toBe('name'))
@@ -383,7 +390,7 @@ describe('question library listing', () => {
     expect(screen.getByRole('button', { name: /搜索/ })).toBeDisabled()
     expect(sortFieldButton('入库时间')).toBeDisabled()
     expect(sortFieldButton('名称')).toBeDisabled()
-    expect(screen.getByLabelText('题干或题目编号')).toBeDisabled()
+    expect(screen.getByLabelText('题干、知识与方法')).toBeDisabled()
     await user.click(sortFieldButton('名称'))
     await user.click(screen.getByRole('button', { name: /搜索/ }))
     expect(requests).toHaveLength(1)
@@ -403,12 +410,12 @@ describe('question library and detail', () => {
     expect(within(list).queryByRole('heading', { name: '#10231' })).not.toBeInTheDocument()
   })
 
-  it('uses a generic detail title and exposes number as copyable metadata', async () => {
+  it('uses a generic detail title without exposing the database number', async () => {
     render(<QuestionDetail questionId="q-1" />)
 
     expect(await screen.findByRole('heading', { name: '题目详情' })).toBeVisible()
-    expect(screen.getByText('题目编号 10231')).toBeVisible()
-    expect(screen.getByRole('button', { name: '复制题目编号' })).toBeVisible()
+    expect(screen.queryByText('题目编号 10231')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '复制题目编号' })).not.toBeInTheDocument()
     expect(screen.queryByText('解析正文')).not.toBeInTheDocument()
   })
 

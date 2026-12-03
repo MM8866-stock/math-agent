@@ -9,10 +9,12 @@ import Link from 'next/link'
 import { useState } from 'react'
 
 import { API_BASE_URL, type ReviewContextDto } from '@/lib/api'
+import { useAuth } from '@/lib/auth/AuthProvider'
 
 
 /** 渲染来源查看器：默认优先显示 PDF，加载失败时提示并可切到 Markdown。 */
 export function SourceViewer({ context, markdown }: { context: ReviewContextDto; markdown?: string | null }) {
+  const { checkResourceSession } = useAuth()
   const fileId = context.paper.standard_file_id
   const [tab, setTab] = useState<'pdf' | 'markdown'>(fileId ? 'pdf' : 'markdown')
   const [fullScreen, setFullScreen] = useState(false)
@@ -54,20 +56,22 @@ export function SourceViewer({ context, markdown }: { context: ReviewContextDto;
             key={pdfKey}
             title="试卷 PDF"
             src={pdfUrl}
-            onError={() => setPdfFailed(true)}
+            onLoad={checkResourceSession}
+            onError={() => { setPdfFailed(true); checkResourceSession() }}
             className="h-full min-h-[36rem] w-full rounded-md bg-white"
           />
         ) : (
           <div className="flex min-h-64 flex-col items-center justify-center gap-3 text-center">
             <p className="text-sm text-slate-600">{fileId ? 'PDF 加载失败，编辑内容已保留。' : '这份试卷暂时没有可查看的标准 PDF。'}</p>
             {fileId ? (
-              <button type="button" onClick={() => { setPdfFailed(false); setPdfKey((value) => value + 1) }} className="rounded-lg border border-slate-300 px-3 py-2 text-sm">重试来源</button>
+              <button type="button" onClick={() => { checkResourceSession(); setPdfFailed(false); setPdfKey((value) => value + 1) }} className="rounded-lg border border-slate-300 px-3 py-2 text-sm">重试来源</button>
             ) : null}
             <Link href={`/papers/${context.paper.id}`} className="text-sm font-medium text-slate-900 underline">查看任务详情</Link>
           </div>
         )}
       </div>
 
+      {tab === 'pdf' && fileId && !pdfFailed ? <p className="mt-2 text-xs text-slate-600">PDF 无法显示？ <button type="button" className="underline" onClick={() => { checkResourceSession(); setPdfKey((value) => value + 1) }}>检查登录状态并重试</button></p> : null}
       <div className="mt-3 flex flex-wrap gap-2 text-xs text-slate-500">
         {context.source.block_ids?.map((blockId) => <span key={blockId} className="rounded-full bg-amber-50 px-2 py-1 text-amber-800">证据块 {blockId}</span>)}
         {context.source.markdown_span ? <span className="rounded-full bg-slate-100 px-2 py-1">Markdown 区间已定位</span> : null}

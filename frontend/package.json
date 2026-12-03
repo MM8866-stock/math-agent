@@ -14,7 +14,8 @@
     "typecheck": "next typegen && tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "test:e2e": "playwright test",
+    "test:e2e": "python3 -I -B -c 'import runpy,sys; from pathlib import Path; scripts=Path(\"../scripts\").resolve(); sys.path.insert(0,str(scripts)); runpy.run_path(str(scripts/\"e2e_control.py\"),run_name=\"__main__\")' run",
+    "test:e2e:p0": "npm run test:e2e --",
     "test:bundle": "node scripts/assert-client-bundle.mjs"
   },
   "dependencies": {

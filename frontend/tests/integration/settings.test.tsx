@@ -1,6 +1,7 @@
 // 模块职责：前端自动化测试（frontend/tests/integration/settings.test.tsx）。
 
-import { render, screen, waitFor } from '@testing-library/react'
+import { screen, waitFor } from '@testing-library/react'
+import { renderAsAdministrator as render, renderWithAuth, testRegularUser } from '../helpers/authenticated-component-fixture'
 import userEvent from '@testing-library/user-event'
 import { delay, http, HttpResponse } from 'msw'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -243,7 +244,7 @@ describe('administrator settings', () => {
   })
 
   it('does not render review policy controls for a regular user', () => {
-    render(<ReviewPolicySettings user={{ name: '普通用户', role: 'user' }} />)
+    renderWithAuth(<ReviewPolicySettings />, testRegularUser)
 
     expect(screen.getByRole('heading', { name: '无权访问' })).toBeVisible()
     expect(screen.queryByLabelText('自动入库最低置信度')).not.toBeInTheDocument()
@@ -470,6 +471,7 @@ describe('administrator settings', () => {
   it('keeps the provider editor open when refresh fails after a successful save', async () => {
     let patched = false
     server.use(
+      http.post(`${BASE}/settings/model-providers/discover-models`, () => new HttpResponse(null, { status: 503 })),
       http.patch(`${BASE}/settings/model-providers/provider-1`, () => {
         patched = true
         return HttpResponse.json({ ...provider, name: '新名称', version: 3 })

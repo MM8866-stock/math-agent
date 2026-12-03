@@ -61,6 +61,64 @@ jobs:
       - name: Run lint
         working-directory: backend
         run: ruff check app/
+      # 此层禁止加载会重置数据库的全局 conftest；只测离线契约，不创建容器、
+      # 不执行 owned runner，不代表真实浏览器／数据库 E2E 门禁已完成。
+      - name: Test browser auth and owned-resource offline contracts
+        working-directory: backend
+        env:
+          ENV: testing
+          AUTH_BYPASS_FOR_TEST: '0'
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          python -m pytest --noconftest -p no:cacheprovider -q \
+            tests/test_api_auth.py \
+            tests/test_browser_auth_http_unit.py \
+            tests/test_browser_security_unit.py \
+            tests/test_browser_passwords_unit.py \
+            tests/test_cli_auth_security_unit.py \
+            tests/test_login_limits_unit.py \
+            tests/test_e2e_infra_contract_offline.py \
+            tests/test_e2e_infra_docker_offline.py \
+            tests/test_e2e_docker_transport_offline.py \
+            tests/test_e2e_owned_connections_offline.py \
+            tests/test_e2e_capability_offline.py \
+            tests/test_e2e_control_offline.py \
+            tests/test_e2e_frontend_copy_offline.py \
+            tests/test_e2e_supervisor_offline.py \
+            tests/test_e2e_supervisor_protocol_offline.py \
+            tests/test_e2e_fd_transfer_offline.py \
+            tests/test_e2e_backend_context_offline.py \
+            tests/test_e2e_backend_failure_evidence_offline.py \
+            tests/test_e2e_login_response_barrier_offline.py \
+            tests/test_e2e_fake_model_app_offline.py \
+            tests/test_e2e_fake_mineru_offline.py \
+            tests/test_e2e_import_fixture_offline.py \
+            tests/test_e2e_import_transports_offline.py \
+            tests/test_e2e_import_bootstrap_offline.py \
+            tests/test_e2e_import_seed_offline.py \
+            tests/test_e2e_import_source_offline.py \
+            tests/test_e2e_storage_guard_offline.py \
+            tests/test_e2e_mineru_client_storage_offline.py \
+            tests/test_e2e_artifact_permissions_offline.py \
+            tests/test_e2e_round_offline.py \
+            tests/test_e2e_setup.py \
+            tests/test_e2e_sealed_auth_settings_offline.py \
+            tests/test_e2e_database_guard_offline.py \
+            tests/test_e2e_redis_maintenance_offline.py \
+            tests/test_import_embedding_ownership_offline.py \
+            tests/test_mineru_region_embed_fence.py \
+            tests/test_e2e_worker_lifetime_offline.py \
+            tests/test_owned_auth_runner_offline.py \
+            tests/test_owned_migration_history_offline.py \
+            tests/test_e2e_takeover_protocol_offline.py \
+            tests/test_e2e_import_takeover_offline.py \
+            tests/test_e2e_import_takeover_postrun_offline.py \
+            tests/test_e2e_session_expiry_offline.py
+      - name: Test interview evaluation offline tools
+        working-directory: backend
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: python -m unittest discover -s tests -p 'test_interview_*.py' -v
       - name: Check Alembic migration and metadata
         working-directory: backend
         run: |
@@ -153,6 +211,13 @@ jobs:
       - name: Run unit tests
         working-directory: frontend
         run: npm run test
+      # 仅验证真实 IndexedDB 原语；不启动应用/DB，不冒充登录端到端门禁。
+      - name: Install Chromium for browser storage checks
+        working-directory: frontend
+        run: npm exec -- playwright install --with-deps chromium
+      - name: Test browser installation primitive
+        working-directory: frontend
+        run: node scripts/check-installation-browser.mjs
       - name: Build
         working-directory: frontend
         run: npm run build

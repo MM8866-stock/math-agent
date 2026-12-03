@@ -49,11 +49,11 @@ function renderRow(overrides: Partial<QuestionDto> = {}, props: Partial<{
 }
 
 describe('QuestionLibraryCard', () => {
-  it('renders the row fields: number, type, quality, citations and Shanghai entry time', () => {
+  it('renders the type, citations and Shanghai entry time without exposing the database number', () => {
     renderRow()
 
     expect(screen.getByText('选择题')).toBeInTheDocument()
-    expect(screen.getByText('题目编号 1')).toBeInTheDocument()
+    expect(screen.queryByText('题目编号 1')).not.toBeInTheDocument()
     expect(screen.getByText('1 张试卷引用')).toBeInTheDocument()
     // created_at 是 UTC 零点，上海时间应为同日 08:00。
     expect(screen.getByText('2026-03-01 08:00')).toBeInTheDocument()

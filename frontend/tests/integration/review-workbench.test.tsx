@@ -1,6 +1,7 @@
 // 模块职责：前端自动化测试（frontend/tests/integration/review-workbench.test.tsx）。
 
-import { render, screen, waitFor } from '@testing-library/react'
+import { screen, waitFor } from '@testing-library/react'
+import { renderAsAdministrator as render } from '../helpers/authenticated-component-fixture'
 import userEvent from '@testing-library/user-event'
 import { delay, http, HttpResponse } from 'msw'
 import { beforeEach, describe, expect, it } from 'vitest'
@@ -224,7 +225,7 @@ describe('review workbench', () => {
     await user.click(screen.getByRole('button', { name: '查询题目' }))
 
     expect(await screen.findByText('真正的重复目标题')).toBeVisible()
-    expect(screen.getByText('题目编号 99')).toBeVisible()
+    expect(screen.queryByText('题目编号 99')).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: '确认关联重复题' })).toBeEnabled()
   })
 

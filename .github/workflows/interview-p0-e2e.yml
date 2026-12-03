@@ -1,0 +1,214 @@
+name: Interview P0 owned E2E
+
+on:
+  workflow_dispatch:
+    inputs:
+      postgres_digest:
+        description: 'pgvector/pgvector PostgreSQL 16 digest (sha256:…, linux/amd64)'
+        required: true
+        type: string
+      redis_digest:
+        description: 'library/redis 7 digest (sha256:…, linux/amd64)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  owned-e2e:
+    name: Owned production E2E (${{ matrix.case }})
+    # This Playwright lock supports Ubuntu 24.04, not the newer ubuntu-latest image.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        case:
+          - plain_with_source_tag
+          - import_pipeline
+          - import_worker_takeover
+          - browser_session_expiry
+    env:
+      PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/frontend/node_modules/.cache/ms-playwright
+    steps:
+      - name: Validate image pins and runner prerequisites
+        env:
+          PG_DIGEST: ${{ inputs.postgres_digest }}
+          REDIS_DIGEST: ${{ inputs.redis_digest }}
+        run: |
+          digest_pattern='^sha256:[a-f0-9]{64}$'
+          if [[ ! "$PG_DIGEST" =~ $digest_pattern || ! "$REDIS_DIGEST" =~ $digest_pattern ]]; then
+            echo 'Both images require a lowercase sha256 digest.' >&2
+            exit 2
+          fi
+          test "$(uname -m)" = x86_64
+          test -S /var/run/docker.sock
+          api_version=$(docker --host unix:///var/run/docker.sock version --format '{{.Server.APIVersion}}')
+          if [[ ! "$api_version" =~ ^([0-9]+)\.([0-9]+)$ ]] ||
+             (( 10#${BASH_REMATCH[1]} < 1 || (10#${BASH_REMATCH[1]} == 1 && 10#${BASH_REMATCH[2]} < 47) )); then
+            echo 'Docker Engine API 1.47 or later is required.' >&2
+            exit 2
+          fi
+          {
+            printf 'P0_PG_IMAGE=docker.io/pgvector/pgvector@%s\n' "$PG_DIGEST"
+            printf 'P0_REDIS_IMAGE=docker.io/library/redis@%s\n' "$REDIS_DIGEST"
+          } >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install project dependencies
+        run: |
+          python3 -m pip install -r backend/requirements-dev.txt
+          npm --prefix frontend ci
+      - name: Install Chromium
+        working-directory: frontend
+        run: ./node_modules/.bin/playwright install --with-deps chromium
+      - name: Pull pinned images into the same Docker Engine
+        run: |
+          docker --host unix:///var/run/docker.sock pull --platform linux/amd64 "$P0_PG_IMAGE"
+          docker --host unix:///var/run/docker.sock pull --platform linux/amd64 "$P0_REDIS_IMAGE"
+      - name: Run owned production browser scenario
+        id: owned
+        env:
+          E2E_CASE: ${{ matrix.case }}
+        run: |
+          case "$E2E_CASE" in
+            plain_with_source_tag|import_pipeline|import_worker_takeover|browser_session_expiry) ;;
+            *) exit 2 ;;
+          esac
+          # Only canonical repository@digest values may reach the command or summary.
+          if [[ ! "$P0_PG_IMAGE" =~ ^docker\.io/pgvector/pgvector@sha256:[a-f0-9]{64}$ ||
+                ! "$P0_REDIS_IMAGE" =~ ^docker\.io/library/redis@sha256:[a-f0-9]{64}$ ]]; then
+            echo 'The scenario requires validated, digest-pinned images.' >&2
+            exit 2
+          fi
+          python_path=$(command -v python3)
+          node_path=$(command -v node)
+          IFS= read -r -d '' projector_source <<'PYTHON' || true
+          """Project the controlled E2E owner's stdout to a fixed CI vocabulary."""
+          from __future__ import annotations
+
+          import json
+          import os
+          import sys
+
+          _MAX_LINE = 8192
+          _PROVISIONING_FAILURES = frozenset((
+              'lease-acquired', 'reserve-ipv6-loopback-endpoints', 'reserve-api-listener',
+              'reserve-frontend-endpoint', 'copy-controlled-frontend',
+              'create-dedicated-infrastructure', 'python-owned-children',
+          ))
+          _ROUND_FAILURES = frozenset((
+              'supervisor', 'node-version', 'setup', 'worker', 'api', 'frontend-build', 'playwright',
+          ))
+          _PLAYWRIGHT_TAGS = (
+              'takeover-evidence-timeout', 'takeover-evidence-invalid', 'control-refused',
+              'frontend-capability-rejected', 'frontend-context-mismatch', 'durable-lease-invalid',
+              'module-not-found', 'module-format', 'browser-not-installed', 'webserver-start-failed',
+          )
+
+
+          def _records(source):
+              while chunk := source.readline(_MAX_LINE + 1):
+                  if len(chunk) > _MAX_LINE:
+                      # Discard the entire physical line, including a possible JSON-looking suffix.
+                      while chunk and not chunk.endswith(b'\n'):
+                          chunk = source.readline(_MAX_LINE + 1)
+                      continue
+                  if not chunk.endswith(b'\n') or not chunk.startswith(b'{'):
+                      continue
+                  try:
+                      record = json.loads(chunk)
+                  except (ValueError, RecursionError):
+                      continue
+                  if type(record) is dict:
+                      yield record
+
+
+          _TAKEOVER_CHECKPOINTS = frozenset((
+              'sign-in', 'upload', 'review-pending', 'takeover-proof',
+              'review-approval', 'formal-proof', 'formal-read',
+          ))
+
+
+          _TAKEOVER_CACHE_PHASES = ('pending', 'takeover-complete', 'formal-complete')
+
+
+          def project(source, case):
+              phase = 'unavailable'
+              seen_tags = ()
+              teardown = 'unavailable'
+              checkpoint = 'unavailable'
+              cache_phase = 'unavailable'
+              for record in _records(source):
+                  event = record.get('stage')
+                  failed = record.get('failed_stage')
+                  if phase == 'unavailable' and type(failed) is str and (
+                      (event == 'retained-after-failure' and failed in _PROVISIONING_FAILURES)
+                      or (event == 'round-failed' and failed in _ROUND_FAILURES)
+                  ):
+                      phase = failed
+                      tags = record.get('playwright_failure_tags')
+                      if phase == 'playwright' and type(tags) is list:
+                          seen_tags = tuple(tag for tag in _PLAYWRIGHT_TAGS if tag in tags)
+                      if case == 'import_worker_takeover' and phase == 'playwright':
+                          observed = record.get('takeover_checkpoint')
+                          if type(observed) is str and observed in _TAKEOVER_CHECKPOINTS:
+                              checkpoint = observed
+                          observed_cache = record.get('takeover_cache_phase')
+                          if type(observed_cache) is str and observed_cache in _TAKEOVER_CACHE_PHASES:
+                              cache_phase = observed_cache
+                  if event == 'exact-infrastructure-removed' and teardown == 'unavailable':
+                      teardown = 'removed'
+                  elif event == 'infrastructure-retained' or event == 'supervisor-stop-uncertain':
+                      teardown = 'uncertain'
+              return phase, seen_tags, teardown, checkpoint, cache_phase
+
+
+          def main():
+              case = os.environ.get('E2E_CASE')
+              phase, tags, teardown, checkpoint, cache_phase = project(sys.stdin.buffer, case)
+              fields = (
+                  f'controller_failure_stage={phase}',
+                  f'controller_playwright_tags={",".join(tags) if tags else "unavailable"}',
+                  f'controller_teardown={teardown}',
+                  f'controller_takeover_checkpoint={checkpoint}',
+              )
+              if case == 'import_worker_takeover':
+                  fields += (f'controller_takeover_cache_phase={cache_phase}',)
+              # Only fixed keys and allow-listed values reach the Actions command stream.
+              try:
+                  os.write(3, ('::notice file=.github/workflows/interview-p0-e2e.yml,'
+                               'title=Owned E2E diagnostics::' + ' '.join(fields) + '\n').encode('ascii'))
+              except OSError:
+                  pass
+              print(*fields, sep='\n')
+
+
+          if __name__ == '__main__':
+              main()
+          PYTHON
+          start=$SECONDS
+          # Keep raw stdout inside the pipe and discard stderr. If the projector
+          # cannot run or write its summary, still drain the producer to EOF.
+          if npm --prefix frontend run test:e2e:p0 -- \
+            --docker-socket /var/run/docker.sock --platform linux/amd64 \
+            --postgres-image "$P0_PG_IMAGE" --redis-image "$P0_REDIS_IMAGE" \
+            --python "$python_path" --node "$node_path" --fake-cases "$E2E_CASE" 2>/dev/null |
+            { "$python_path" -I -B -c "$projector_source" 3>&1 >> "$GITHUB_STEP_SUMMARY" || /bin/cat >/dev/null; } 2>/dev/null; then
+            code=${PIPESTATUS[0]}
+          else
+            code=${PIPESTATUS[0]}
+          fi
+          printf 'case=%s\nexit_code=%d\nelapsed_seconds=%d\npostgres_image_argument=%s\nredis_image_argument=%s\n' \
+            "$E2E_CASE" "$code" "$((SECONDS - start))" "$P0_PG_IMAGE" "$P0_REDIS_IMAGE" 2>/dev/null >> "$GITHUB_STEP_SUMMARY" || true
+          exit "$code"
+      # No runner-side lease deletion or broad resource cleanup. The controller
+      # owns exact resource teardown; the hosted runner is disposable.

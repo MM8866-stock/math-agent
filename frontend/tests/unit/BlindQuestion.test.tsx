@@ -1,10 +1,14 @@
 // 模块职责：盲审单题组件的可见行为（图归属、折叠、白名单），不依赖网络与来源题。
 
-import { fireEvent, render, screen } from '@testing-library/react'
+import type { ReactElement } from 'react'
+import { fireEvent, screen } from '@testing-library/react'
 import { expect, it } from 'vitest'
 
 import { BlindQuestion } from '@/features/difficulty-reference/BlindQuestion'
 import type { BlindEntryView } from '@/features/difficulty-reference/types'
+import { renderWithAuth, testRegularUser } from '../helpers/authenticated-component-fixture'
+
+const render = (ui: ReactElement) => renderWithAuth(ui, testRegularUser)
 
 const SET_ID = '00000000-0000-0000-0000-0000000000c1'
 const ENTRY_ID = '00000000-0000-0000-0000-0000000000e1'
