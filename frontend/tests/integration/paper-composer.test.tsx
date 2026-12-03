@@ -1,6 +1,6 @@
 // 模块职责：组卷页面契约测试（表单、生成/保存竞态、恢复、我的组卷）。
 
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -10,10 +10,13 @@ import type { ComposerConditions, GenerateInput } from '@/features/paper-compose
 import { server } from '../msw/server'
 import {
   composerOptions,
+  composerOptionsEstimated,
   conditionsA,
   conditionsB,
+  conditionsEstimatedMedium,
   emptyResult,
   generationResultA,
+  generationResultEstimatedMedium,
   identityA,
   ownerA,
   partialResult,
@@ -83,7 +86,10 @@ describe('ComposerPage form', () => {
     expect(screen.getByRole('spinbutton', { name: '解答题题量' })).toHaveValue(2)
     expect(screen.getByRole('spinbutton', { name: '证明题题量' })).toHaveValue(0)
     expect(screen.getByRole('radio', { name: '全部知识点' })).toBeChecked()
-    expect(screen.getByText('不限（个人标尺未校准）')).toBeInTheDocument()
+    const difficulty = screen.getByRole('combobox', { name: '难度' })
+    expect(difficulty).toHaveValue('any')
+    expect(within(difficulty).getByRole('option', { name: '难度不限' })).toBeInTheDocument()
+    expect(screen.getByText('当前服务仅支持难度不限。')).toBeInTheDocument()
     expect(screen.queryByText('测试题：1+1等于多少？')).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '保存试卷' })).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: '自动生成' })).toBeInTheDocument()
@@ -317,6 +323,87 @@ describe('ComposerPage form', () => {
     expect(requests[0].get('page_size')).toBe('20')
     expect(screen.getByText(/实际/)).toBeInTheDocument()
     expect(screen.getByText(/缺口/)).toBeInTheDocument()
+  })
+})
+
+describe('ComposerPage estimated difficulty', () => {
+  it('offers the four difficulties in contract order and sends the selected estimate', async () => {
+    const bodies: GenerateInput[] = []
+    server.use(
+      http.get(OPTIONS, () => HttpResponse.json(composerOptionsEstimated)),
+      http.post(GENERATE, async ({ request }) => {
+        bodies.push((await request.json()) as GenerateInput)
+        return HttpResponse.json(generationResultEstimatedMedium)
+      }),
+    )
+    render(<ComposerPage />)
+
+    const difficulty = await screen.findByRole('combobox', { name: '难度' })
+    expect(difficulty).toHaveValue('any')
+    expect(within(difficulty).getAllByRole('option').map((option) => (option as HTMLOptionElement).value)).toEqual([
+      'any',
+      'estimated_easy',
+      'estimated_medium',
+      'estimated_hard',
+    ])
+    expect(within(difficulty).getByRole('group', { name: '估计难度·未校准' })).toBeInTheDocument()
+
+    fireEvent.change(difficulty, { target: { value: 'estimated_medium' } })
+    expect(difficulty).toHaveValue('estimated_medium')
+    setOnlyChoice('1')
+    click('自动生成')
+
+    await waitFor(() => expect(bodies).toHaveLength(1))
+    expect(bodies[0].conditions.difficulty).toBe('estimated_medium')
+    expect(await screen.findByText('难度条件：估计中等（34–66 分） · 估计难度·未校准，非正式难度')).toBeInTheDocument()
+  })
+
+  it('keeps an unavailable estimated draft and refuses a new generation on a legacy any-only server', async () => {
+    const bodies = trackGenerations()
+    storeRecovery(sessionStorage, ownerA, {
+      version: 1 as const,
+      draft: conditionsEstimatedMedium,
+      generation: null,
+      previewId: null,
+      pendingSave: null,
+    })
+    render(<ComposerPage />)
+
+    const difficulty = await screen.findByRole('combobox', { name: '难度' })
+    expect(difficulty).toHaveValue('estimated_medium')
+    expect(within(difficulty).getByRole('option', { name: '估计中等（34–66 分）（当前服务不可用）' })).toBeInTheDocument()
+    expect(screen.getByText('当前服务仅支持难度不限。')).toBeInTheDocument()
+    expect(screen.getByText(/已保留原难度条件/)).toBeInTheDocument()
+
+    click('自动生成')
+
+    expect(await screen.findByText(/当前服务不提供所选估计难度/)).toBeInTheDocument()
+    expect(bodies).toHaveLength(0)
+  })
+
+  it('retries a pending estimated request with its original body even when options are any-only', async () => {
+    const bodies: GenerateInput[] = []
+    const generation: GenerateInput = { request_key: requestKeyA, conditions: conditionsEstimatedMedium }
+    storeRecovery(sessionStorage, ownerA, {
+      version: 1 as const,
+      draft: conditionsEstimatedMedium,
+      generation,
+      previewId: null,
+      pendingSave: null,
+    })
+    server.use(
+      http.post(GENERATE, async ({ request }) => {
+        bodies.push((await request.json()) as GenerateInput)
+        return HttpResponse.json(generationResultEstimatedMedium)
+      }),
+    )
+    render(<ComposerPage />)
+
+    fireEvent.click(await screen.findByRole('button', { name: '重试生成' }))
+
+    await waitFor(() => expect(bodies).toHaveLength(1))
+    expect(bodies[0]).toEqual(generation)
+    expect(await screen.findByText('难度条件：估计中等（34–66 分） · 估计难度·未校准，非正式难度')).toBeInTheDocument()
   })
 })
 

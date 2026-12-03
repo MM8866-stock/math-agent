@@ -1,8 +1,11 @@
 // 模块职责：组卷状态、刷新存储和响应共用的运行时契约校验。
 
 import {
+  COMPOSER_DIFFICULTIES,
   QUESTION_KINDS,
   type ComposerConditions,
+  type ComposerDifficulty,
+  type ComposerDifficultyOptions,
   type ComposerOptions,
   type PaperListView,
   type PaperSummaryView,
@@ -41,8 +44,20 @@ function isCounts(value: unknown): value is Counts {
   return total >= 1 && total <= 200
 }
 
+export function isComposerDifficulty(value: unknown): value is ComposerDifficulty {
+  return COMPOSER_DIFFICULTIES.some((difficulty) => difficulty === value)
+}
+
+function isDifficultyOptions(value: unknown): value is ComposerDifficultyOptions {
+  if (!Array.isArray(value)) return false
+  // 兼容旧服务端只提供不限；新契约的四档必须完整且按约定顺序返回。
+  return (value.length === 1 && value[0] === 'any')
+    || (value.length === COMPOSER_DIFFICULTIES.length
+      && COMPOSER_DIFFICULTIES.every((difficulty, index) => value[index] === difficulty))
+}
+
 export function isComposerConditions(value: unknown): value is ComposerConditions {
-  if (!isRecord(value) || !isCounts(value.counts) || value.difficulty !== 'any') return false
+  if (!isRecord(value) || !isCounts(value.counts) || !isComposerDifficulty(value.difficulty)) return false
   if (!Array.isArray(value.knowledge_ids)) return false
   if (!value.knowledge_ids.every((id: unknown) => typeof id === 'string' && id.trim().length > 0)) {
     return false
@@ -196,7 +211,7 @@ export function isComposerOptions(value: unknown): value is ComposerOptions {
     || !Array.isArray(value.question_types) || value.question_types.length !== QUESTION_KINDS.length
     || !isRecord(value.limits) || value.limits.per_type_min !== 0 || value.limits.per_type_max !== 200
     || value.limits.total_min !== 1 || value.limits.total_max !== 200
-    || !Array.isArray(value.difficulty_options) || value.difficulty_options.length !== 1 || value.difficulty_options[0] !== 'any'
+    || !isDifficultyOptions(value.difficulty_options)
     || !Array.isArray(value.scales) || value.scales.length !== 0 || !Array.isArray(value.taxonomies)) return false
   const questionTypes = value.question_types
   if (!QUESTION_KINDS.every((kind, index) => questionTypes[index] === kind)) return false

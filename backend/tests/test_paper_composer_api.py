@@ -585,7 +585,12 @@ async def test_options_publishes_only_math_high_school_knowledge(
         "total_min": 1,
         "total_max": 200,
     }
-    assert payload["difficulty_options"] == ["any"]
+    assert payload["difficulty_options"] == [
+        "any",
+        "estimated_easy",
+        "estimated_medium",
+        "estimated_hard",
+    ]
     assert payload["scales"] == []
 
     taxonomies = payload["taxonomies"]

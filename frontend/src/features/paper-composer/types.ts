@@ -4,6 +4,9 @@ import type { MetadataTaxonomyDto, MetadataTaxonomyEntryDto } from '@/lib/api/qu
 
 export const QUESTION_KINDS = ['choice', 'fill_blank', 'subjective', 'proof'] as const
 export type QuestionKind = (typeof QUESTION_KINDS)[number]
+export const COMPOSER_DIFFICULTIES = ['any', 'estimated_easy', 'estimated_medium', 'estimated_hard'] as const
+export type ComposerDifficulty = (typeof COMPOSER_DIFFICULTIES)[number]
+export type ComposerDifficultyOptions = ['any'] | [...typeof COMPOSER_DIFFICULTIES]
 export type ResultStatus = 'complete' | 'partial' | 'empty'
 
 export interface Counts {
@@ -17,7 +20,7 @@ export interface ComposerConditions {
   knowledge_mode: 'all' | 'selected'
   taxonomy_version_id: string | null
   knowledge_ids: string[]
-  difficulty: 'any'
+  difficulty: ComposerDifficulty
   counts: Counts
 }
 
@@ -89,7 +92,7 @@ export interface ComposerOptions {
   question_types: QuestionKind[]
   limits: { per_type_min: number; per_type_max: number; total_min: number; total_max: number }
   taxonomies: Array<{ taxonomy: MetadataTaxonomyDto; entries: MetadataTaxonomyEntryDto[] }>
-  difficulty_options: ['any']
+  difficulty_options: ComposerDifficultyOptions
   scales: []
 }
 

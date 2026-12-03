@@ -4,8 +4,10 @@
 
 import type { ReactElement } from 'react'
 
+import { COMPOSER_DIFFICULTY_LABELS } from './difficulty'
 import { QUESTION_KIND_LABELS } from './SnapshotQuestion'
 import { QUESTION_KINDS, type ComposerConditions, type ComposerOptions } from './types'
+import { isComposerDifficulty } from './validation'
 
 interface ComposerFormProps {
   draft: ComposerConditions
@@ -19,6 +21,8 @@ interface ComposerFormProps {
 
 export function ComposerForm({ draft, options, disabled, canGenerate, generating, onChange, onGenerate }: ComposerFormProps): ReactElement {
   const selected = options.taxonomies.find((tree) => tree.taxonomy.version_id === draft.taxonomy_version_id)
+  const difficultyAvailable = options.difficulty_options.some((difficulty) => difficulty === draft.difficulty)
+  const estimatedDifficulties = options.difficulty_options.filter((difficulty) => difficulty !== 'any')
   const inputClass = 'w-full min-w-0 rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 disabled:bg-slate-100'
 
   return (
@@ -63,11 +67,27 @@ export function ComposerForm({ draft, options, disabled, canGenerate, generating
           </div>
         ) : null}
       </fieldset>
-      <section className="space-y-2">
-        <h3 className="text-sm font-semibold text-slate-700">难度</h3>
-        <p className="rounded-lg bg-slate-50 px-3 py-2.5 text-sm text-slate-700">不限（个人标尺未校准）</p>
-        <p className="text-xs leading-relaxed text-slate-500">尚未建立人工参考标尺，本阶段不将模型自评分数作为正式难度分档。</p>
-      </section>
+      <fieldset disabled={disabled} className="min-w-0 space-y-2">
+        <legend className="mb-2 text-sm font-semibold text-slate-700">难度条件</legend>
+        <label className="block text-sm font-medium text-slate-700">
+          难度
+          <select value={draft.difficulty} aria-describedby="composer-difficulty-hint" className={`${inputClass} mt-2`} onChange={(event) => {
+            const difficulty = event.target.value
+            if (isComposerDifficulty(difficulty) && options.difficulty_options.some((option) => option === difficulty)) onChange({ ...draft, difficulty })
+          }}>
+            {!difficultyAvailable ? <option value={draft.difficulty} disabled>{COMPOSER_DIFFICULTY_LABELS[draft.difficulty]}（当前服务不可用）</option> : null}
+            {options.difficulty_options.filter((difficulty) => difficulty === 'any').map((difficulty) => <option key={difficulty} value={difficulty}>{COMPOSER_DIFFICULTY_LABELS[difficulty]}</option>)}
+            {estimatedDifficulties.length > 0 ? (
+              <optgroup label="估计难度·未校准">
+                {estimatedDifficulties.map((difficulty) => <option key={difficulty} value={difficulty}>{COMPOSER_DIFFICULTY_LABELS[difficulty]}</option>)}
+              </optgroup>
+            ) : null}
+          </select>
+        </label>
+        <p id="composer-difficulty-hint" className="text-xs leading-relaxed text-slate-500">估计难度·未校准，非正式难度。选择分档仅使用已有估计分，不会自动触发模型分析；缺失或当前不可靠的估计不纳入所选分档，题量不足时不放宽条件补题。</p>
+        {estimatedDifficulties.length === 0 ? <p className="text-xs text-slate-500">当前服务仅支持难度不限。</p> : null}
+        {!difficultyAvailable ? <p role="status" className="text-xs text-amber-800">已保留原难度条件；新生成前请明确选择当前服务提供的难度，不会自动改为难度不限。</p> : null}
+      </fieldset>
       <fieldset disabled={disabled} className="min-w-0">
         <legend className="mb-3 text-sm font-semibold text-slate-700">题型与题量</legend>
         <div className="grid min-w-0 grid-cols-2 gap-3">

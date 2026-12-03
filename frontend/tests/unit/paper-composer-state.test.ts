@@ -99,6 +99,12 @@ describe('conditionKey', () => {
     expect(conditionKey(canonical)).not.toContain('request_key')
     expect(conditionKey(conditionsA)).not.toBe(keyB)
   })
+
+  it('distinguishes estimated difficulty from any without changing the other fields', () => {
+    const estimated = { ...conditionsA, difficulty: 'estimated_medium' as const }
+    expect(conditionKey(estimated)).not.toBe(conditionKey(conditionsA))
+    expect(conditionKey(estimated)).toBe(conditionKey({ ...estimated, counts: { ...estimated.counts } }))
+  })
 })
 
 describe('initialComposerState', () => {

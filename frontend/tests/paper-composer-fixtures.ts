@@ -2,6 +2,7 @@
 
 import type {
   ComposerConditions,
+  ComposerOptions,
   CountRow,
   GenerationResult,
   PaperView,
@@ -130,7 +131,7 @@ export const identityA = { user_id: ownerA, role: 'user' as const }
 
 const taxonomyId = '11111111-1111-4111-8111-111111111111'
 
-export const composerOptions: import('@/features/paper-composer/types').ComposerOptions = {
+export const composerOptions: ComposerOptions = {
   subject: 'math',
   stage: 'high_school',
   question_types: ['choice', 'fill_blank', 'subjective', 'proof'],
@@ -171,6 +172,30 @@ export const composerOptions: import('@/features/paper-composer/types').Composer
   ],
   difficulty_options: ['any'],
   scales: [],
+}
+
+// 新服务端返回完整四档；旧服务端仅 any 的兼容路径继续由 composerOptions 覆盖。
+export const composerOptionsEstimated: ComposerOptions = {
+  ...composerOptions,
+  difficulty_options: ['any', 'estimated_easy', 'estimated_medium', 'estimated_hard'],
+}
+
+export const conditionsEstimatedMedium: ComposerConditions = {
+  ...conditionsA,
+  difficulty: 'estimated_medium',
+}
+
+export const previewEstimatedMedium: PaperView = {
+  ...previewA,
+  id: '00000000-0000-0000-0000-000000000030',
+  conditions: conditionsEstimatedMedium,
+  preview_hash: 'c'.repeat(64),
+}
+
+export const generationResultEstimatedMedium: GenerationResult = {
+  result_status: 'complete',
+  counts: countsA,
+  preview: previewEstimatedMedium,
 }
 
 const richSnapshot = {

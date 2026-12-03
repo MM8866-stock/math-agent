@@ -8,6 +8,7 @@ import { useEffect, useState, type ReactElement } from 'react'
 import { getPaper } from '@/lib/api/paper-composer'
 
 import { CountTable, paperDate, totalActual, totalShortfall } from './CountTable'
+import { difficultyConditionText } from './difficulty'
 import { composerErrorMessage, ComposerProtocolError } from './errors'
 import { SnapshotQuestion } from './SnapshotQuestion'
 import { parseQuestionSnapshot } from './snapshot'
@@ -68,6 +69,7 @@ export function PaperDetail({ paperId }: { paperId: string }): ReactElement {
               <span className="text-slate-500">仅创建者可见 · 独立持久快照</span>
             </div>
             <h1 className="break-words text-2xl font-bold tracking-tight text-slate-900">{paper.title}</h1>
+            <p className="text-sm text-slate-600">难度条件：{difficultyConditionText(paper.conditions.difficulty)}</p>
             <p className="text-sm text-slate-600">实际 {totalActual(paper.counts)} 题 · 缺口 {totalShortfall(paper.counts)} 题</p>
             <p className="text-xs text-slate-500">保存于 {paperDate(paper.saved_at)}</p>
             {paper.result_status === 'partial' ? <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">题量不足：已按原条件的实际匹配数量保存，未放宽范围。</p> : null}

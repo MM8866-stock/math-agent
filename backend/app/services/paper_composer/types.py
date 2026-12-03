@@ -6,6 +6,12 @@ from uuid import UUID
 
 QuestionKind = Literal["choice", "fill_blank", "subjective", "proof"]
 ResultStatus = Literal["complete", "partial", "empty"]
+EstimatedDifficulty = Literal["estimated_easy", "estimated_medium", "estimated_hard"]
+DifficultyOption = Literal["any", "estimated_easy", "estimated_medium", "estimated_hard"]
+
+DIFFICULTY_OPTIONS: tuple[DifficultyOption, ...] = (
+    "any", "estimated_easy", "estimated_medium", "estimated_hard",
+)
 
 QUESTION_KINDS: tuple[QuestionKind, ...] = (
     "choice",

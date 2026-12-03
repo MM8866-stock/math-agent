@@ -208,6 +208,10 @@ export function usePaperComposer() {
     if (!readyRef.current || owner === null || availableOptions === null || requestRef.current !== null
       || current.save !== null || recordRef.current?.pendingSave) return
     const conditions = original?.conditions ?? current.draft
+    if (original === undefined && !availableOptions.difficulty_options.some((difficulty) => difficulty === conditions.difficulty)) {
+      setNotice('当前服务不提供所选估计难度，请明确选择可用难度后再生成；不会自动改为难度不限。')
+      return
+    }
     if (!isComposerConditions(conditions) || (original === undefined && !selectedScopeExists(conditions, availableOptions))) {
       setNotice('请检查题量：每型必须为 0–200 的整数，总题量 1–200；指定范围需选择知识目录和知识点。')
       return

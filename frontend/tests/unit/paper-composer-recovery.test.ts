@@ -153,6 +153,19 @@ describe('recovery storage namespace', () => {
     expect(loadRecovery(storage, ownerA)?.draft).toEqual(conditionsA)
   })
 
+  it('round-trips an estimated difficulty draft and generation', () => {
+    const storage = new MemoryStorage()
+    const estimated = { ...conditionsA, difficulty: 'estimated_hard' as const }
+    const record = recordA({
+      draft: estimated,
+      generation: { request_key: requestKeyA, conditions: estimated },
+    })
+
+    storeRecovery(storage, ownerA, record)
+
+    expect(loadRecovery(storage, ownerA)).toEqual(record)
+  })
+
   it('clears its own key for corrupted or structurally invalid records', () => {
     const storage = new MemoryStorage()
     storage.setItem(`paper-composer:v1:${ownerA}`, '{not json')
@@ -187,6 +200,7 @@ describe('recovery storage namespace', () => {
       },
       { ...recordA(), draft: { ...conditionsA, counts: { ...conditionsA.counts, choice: 1.5 } } },
       { ...recordA(), draft: { ...conditionsA, counts: { ...conditionsA.counts, proof: -1 } } },
+      { ...recordA(), draft: { ...conditionsA, difficulty: 'estimated_extreme' } },
     ]
 
     for (const invalid of invalidRecords) {
