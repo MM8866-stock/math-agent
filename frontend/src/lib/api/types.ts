@@ -681,6 +681,9 @@ export interface QuestionDto {
   options_json?: unknown
   answer_text?: string | null
   solution_text?: string | null
+  /** 列表可返回正文是否含非空白字符；不检查配图，缺省表示未知。 */
+  has_answer_text?: boolean
+  has_solution_text?: boolean
   /** 原文【备注】/【标注】，独立于解析与审核意见；历史响应可能缺失。 */
   notes_text?: string | null
   formulas?: unknown
@@ -723,7 +726,10 @@ export interface QuestionDeletionResultDto {
   paper_ids: UUID[]
 }
 
-/** 题目列表的查询条件（关键词、类型、质量状态、排序与分页）。 */
+export type QuestionTextStatus = 'present' | 'missing'
+export type QuestionMetadataState = 'confirmed_current' | 'pending_review' | 'stale' | 'unrecorded'
+
+/** 题目列表的查询条件、排序与分页。 */
 export interface QuestionListParams extends LibrarySortParams {
   q?: string
   search_mode?: 'keyword' | 'semantic'
@@ -735,6 +741,11 @@ export interface QuestionListParams extends LibrarySortParams {
   region?: string
   exam_type?: string
   quality_status?: QuestionQuality | string
+  source_title?: string
+  answer_text_status?: QuestionTextStatus
+  solution_text_status?: QuestionTextStatus
+  knowledge_state?: QuestionMetadataState
+  difficulty_state?: QuestionMetadataState
   page?: number
   page_size?: number
 }
