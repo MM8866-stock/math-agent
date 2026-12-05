@@ -10,5 +10,5 @@ compare、销毁和更新记录；审批记录时间 `2026-09-29T12:56:22.878695
 显式使用本目录作为 `--baseline`；不能把 `0035` 的结果写成 `0036` 的验收。当时的隔离 compare
 为 9 PASS、1 PASS_WITH_EXCEPTION、0 DIFF／ERROR／SKIP／INCONCLUSIVE，退出码 0，
 `claims_full_dual=false`；本轮与后续 Java 侧及 V6 隔离矩阵的现行结论统一见
-[现阶段收尾与隔离验收](../../../../../docs/delivery/reports/2026-10-08-Java现阶段收尾与隔离验收.md)，
+[现阶段收尾与隔离验收](../../../../../docs/delivery/archive/reports/2026-10-08-Java现阶段收尾与隔离验收.md)，
 不在此重复过程计数。

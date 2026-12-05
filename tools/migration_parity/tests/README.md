@@ -3,8 +3,8 @@
 本目录只验证工具资产和机制，使用 Python 3.11+ 标准库 `unittest`。首批请求与预期的唯一事实源是 [python-smoke.json](../requests/python-smoke.json) 与 [scopes.json](../requests/scopes.json)，不在这里维护第二套生成脚本或业务断言副本。
 
 - [工具入口与运行命令](../README.md)
-- [测试优先级、五类重点失败场景及后续文件归属](../../../docs/delivery/plans/2026-09-28-双实现HTTP契约工具实施计划/README.md#review-focus--独立测试计划)
-- [跨批公共接口与格式](../../../docs/delivery/plans/2026-09-28-双实现HTTP契约工具实施计划/README.md#4-跨任务公共契约)
+- [测试优先级、五类重点失败场景及后续文件归属](../../../docs/delivery/archive/plans/2026-09-28-双实现HTTP契约工具实施计划/README.md#review-focus--独立测试计划)
+- [跨批公共接口与格式](../../../docs/delivery/archive/plans/2026-09-28-双实现HTTP契约工具实施计划/README.md#4-跨任务公共契约)
 
 ## 首批能力的复用来源
 
@@ -45,4 +45,4 @@
 | `test_runtime.py` | 0600 控制文件、无链接目录/锁、非阻塞互斥、PID 启动身份 | 跨主机锁或真实 Docker 生命周期 |
 | `test_environment.py` | 内存 Docker 替身验证 project/资源 ID/双标签、重置顺序、失败无票据、active/abandon/destroy 拦截 | 实际 Compose 配置、镜像构建、数据库迁移、真实资源清理 |
 
-隔离环境的静态与模拟检查、工作流/基线的评审修复，以及全量测试的现行计数统一见[现阶段收尾与隔离验收](../../../docs/delivery/reports/2026-10-08-Java现阶段收尾与隔离验收.md) §6–§7；不使用 `skip` / `expectedFailure` 掩盖缺失实现。本地回环和模拟 Docker 不算业务或真实资源验收。
+隔离环境的静态与模拟检查、工作流/基线的评审修复，以及全量测试的现行计数统一见[现阶段收尾与隔离验收](../../../docs/delivery/archive/reports/2026-10-08-Java现阶段收尾与隔离验收.md) §6–§7；不使用 `skip` / `expectedFailure` 掩盖缺失实现。本地回环和模拟 Docker 不算业务或真实资源验收。

@@ -41,10 +41,12 @@ def _build_minimal_valid_repo(root: Path) -> None:
                 "| specs | [README](delivery/specs/README.md) |",
                 "| plans | [README](delivery/plans/README.md) |",
                 "| reports | [README](delivery/reports/README.md) |",
+                "| archive | [README](delivery/archive/README.md) |",
                 "",
             ]
         ),
     )
+    _write(root, "docs/delivery/archive/README.md", "# 归档\n")
     _write(root, "docs/guides/README.md", "# 指南\n\n- [部署指南](<部署指南.md>)：说明。\n")
     _write(root, "docs/guides/部署指南.md", "# 部署指南\n\n查看 `backend/app/api/imports.py`。\n")
     _write(root, "docs/engineering/README.md", "# 工程文档\n")
@@ -232,6 +234,26 @@ class CheckDocsTest(unittest.TestCase):
             payload = json.loads(buf.getvalue())
             self.assertEqual(payload["status"], "PASS")
             self.assertEqual(payload["findings"], [])
+
+    def test_archive_dir_exempt_from_active_rules_but_checks_links(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _build_minimal_valid_repo(root)
+            _write(
+                root,
+                "docs/delivery/archive/plans/legacy-no-date.md",
+                "# 历史无状态计划\n\n无状态行但合法链接：[归档说明](../README.md)。\n",
+            )
+            findings, _ = check_docs.check_repository(root, use_baseline=False)
+            self.assertEqual(findings, [])
+
+            _write(
+                root,
+                "docs/delivery/archive/plans/legacy-broken.md",
+                "# 历史断链\n\n[缺失目标](../not-found.md)。\n",
+            )
+            findings2, _ = check_docs.check_repository(root, use_baseline=False)
+            self.assertEqual([f.rule for f in findings2], ["relative_link"])
 
     def test_actual_repository_passes_with_baseline(self) -> None:
         findings, stats = check_docs.check_repository(check_docs.REPO_ROOT, use_baseline=True)

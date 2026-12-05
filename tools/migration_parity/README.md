@@ -1,9 +1,9 @@
 # Java/Python HTTP 契约工具
 
-工具代码、套件编排与真实 Python 冒烟验收均已交付。**2026-09-29 完成真实隔离环境构建、迁移、样本恢复、10 用例 record/selfcheck 与反例检出；用户批准全部候选（含 `$.updated_at` 动态时间规则）后，正式基线已保存，compare 为 9 PASS＋1 PASS_WITH_EXCEPTION，退出码 0，隔离环境已销毁。**目录沿用 `migration_parity` 历史名称，目标是长期维护两套后端的共同契约，不是替换 Python；Java 侧 HTTP 契约对照（compare）与模式切换尚未验收（截至 2026-10-08 仍成立：迁移工作树 `feat/java-dual-backend` 收尾起点为 `a286e331`（dirty），正式切换未执行）。Java 侧的隔离集成矩阵已在冻结版本上整矩阵复跑全绿（见[现阶段收尾与隔离验收](../../docs/delivery/reports/2026-10-08-Java现阶段收尾与隔离验收.md)），但那是 `test_environment.py` 的 IT runner，不是本工具的 HTTP compare。
+工具代码、套件编排与真实 Python 冒烟验收均已交付。**2026-09-29 完成真实隔离环境构建、迁移、样本恢复、10 用例 record/selfcheck 与反例检出；用户批准全部候选（含 `$.updated_at` 动态时间规则）后，正式基线已保存，compare 为 9 PASS＋1 PASS_WITH_EXCEPTION，退出码 0，隔离环境已销毁。**目录沿用 `migration_parity` 历史名称，目标是长期维护两套后端的共同契约，不是替换 Python；Java 侧 HTTP 契约对照（compare）与模式切换尚未验收（截至 2026-10-08 仍成立：迁移工作树 `feat/java-dual-backend` 收尾起点为 `a286e331`（dirty），正式切换未执行）。Java 侧的隔离集成矩阵已在冻结版本上整矩阵复跑全绿（见[现阶段收尾与隔离验收](../../docs/delivery/archive/reports/2026-10-08-Java现阶段收尾与隔离验收.md)），但那是 `test_environment.py` 的 IT runner，不是本工具的 HTTP compare。
 
-- [实施总览](../../docs/delivery/plans/2026-09-28-双实现HTTP契约工具实施计划/README.md)
-- [设计依据](../../docs/delivery/specs/2026-09-27-Java迁移HTTP录制对比工具设计.md)
+- [实施总览](../../docs/delivery/archive/plans/2026-09-28-双实现HTTP契约工具实施计划/README.md)
+- [设计依据](../../docs/delivery/archive/specs/2026-09-27-Java迁移HTTP录制对比工具设计.md)
 - [测试复用清单](tests/README.md)
 - [人工批准基线](recordings/approved/README.md)
 
@@ -24,7 +24,7 @@
 - `compare.py`：路径选择、独立业务断言、四种快照模式、精确递归差异、逐字段例外及路径命中计数。
 - `workflow.py`：类型保持的变量解析、capture/alias、显式写读链与有界状态轮询；先独立断言再生成快照。
 - `evidence.py`、`runtime.py`：同目录有界 JSON、指纹/角色/有效期/准备号核对、排它 `.used` 消费；共享锁和带进程启动身份的 `.active` 阻止执行期重置，完成后保留消费记录。
-- `records.py`：安全排它候选写入、approved/candidate 校验、逐步骤比较；[人工批准目录](recordings/approved/README.md)的现行份数与逐档分布见[现阶段收尾与隔离验收](../../docs/delivery/reports/2026-10-08-Java现阶段收尾与隔离验收.md) §1，本文不重复计数。
+- `records.py`：安全排它候选写入、approved/candidate 校验、逐步骤比较；[人工批准目录](recordings/approved/README.md)的现行份数与逐档分布见[现阶段收尾与隔离验收](../../docs/delivery/archive/reports/2026-10-08-Java现阶段收尾与隔离验收.md) §1，本文不重复计数。
 - `environment.py`、`compose.parity.yml`、`prepare_environment.sh`：独立 Compose、随机 project/环境 ID、0600 专用凭据文件、完整资源 ID 与双标签核验；支持逐用例恢复、读回证据和五分钟一次性票据。默认 Python runtime 仍不接受 Java；Java 使用显式 `init --target java` 的独立 v2 runtime，见下方 S1-02.5。
 - `suite.py`、`run_suite.sh`：从固定 `requests/scopes.json` 装载范围，先核验目标/用例/基线，再按 target×case 逐次 prepare→单用例 CLI；仅向子进程注入 `runtime.env` 中的专用 JWT 键，记录独立的候选、报告和范围汇总；缺失/重复/额外 pair、SKIP、能力覆盖不足均退出 2，DIFF 退出 1，全部通过退出 0。`claims_full_dual` 恒为 false。
 
@@ -146,7 +146,7 @@ tools/migration_parity/prepare_environment.sh status --runtime "$RUN"
 
 ## 验证状态
 
-- 本地工具测试与静态检查的最终数字、全量测试基线与相关收尾子集统一见[现阶段收尾与隔离验收](../../docs/delivery/reports/2026-10-08-Java现阶段收尾与隔离验收.md) §6–§7；本文只引用、不重复过程计数。本地模拟不证明真实 Docker、数据库或业务 API。
+- 本地工具测试与静态检查的最终数字、全量测试基线与相关收尾子集统一见[现阶段收尾与隔离验收](../../docs/delivery/archive/reports/2026-10-08-Java现阶段收尾与隔离验收.md) §6–§7；本文只引用、不重复过程计数。本地模拟不证明真实 Docker、数据库或业务 API。
 - **`--baseline` 的两个坑（2026-10-06 实测）**：① 必须是**绝对路径**——
   `load_baseline` 内部按 `path.anchor` 逐段打开目录，相对路径的 anchor 是空串，
   于是任何相对写法都会以 `FILE_ACCESS_ERROR` 失败（README 上面那条示例就是相对路径，实际跑不通）。

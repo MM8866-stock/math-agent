@@ -102,52 +102,16 @@ REQUIRED_ROOT_INDEX_TARGETS: tuple[str, ...] = (
     "docs/delivery/specs/README.md",
     "docs/delivery/plans/README.md",
     "docs/delivery/reports/README.md",
+    "docs/delivery/archive/README.md",
 )
 
-# 2026-10-05 及之前的历史存量设计/计划（未写状态行，按 docs-guidelines 第 4 节下次实质更新时补）。
-LEGACY_MISSING_STATUS_BASELINE: frozenset[str] = frozenset(
-    {
-        "docs/delivery/specs/2026-07-01-通用题目结构化引擎设计.md",
-        "docs/delivery/specs/2026-07-11-组卷网refresh草稿自动匹配设计.md",
-        "docs/delivery/specs/2026-07-11-组卷网导入去重与容错增强设计.md",
-        "docs/delivery/specs/2026-07-11-组卷网题目内容查重研究.md",
-        "docs/delivery/specs/2026-07-14-共享题库V1后续加固清单.md",
-        "docs/delivery/specs/2026-09-14-模型服务与引用处理流程优化方案.md",
-        "docs/delivery/plans/2026-06-16-前端增强计划.md",
-        "docs/delivery/plans/2026-07-12-共享题库基础实施计划.md",
-        "docs/delivery/plans/2026-07-12-共享题库导入后端实施计划.md",
-        "docs/delivery/plans/2026-07-12-共享题库运营控制台前端实施计划.md",
-        "docs/delivery/plans/2026-07-14-共享题库导入重构V1执行规则.md",
-        "docs/delivery/plans/2026-07-17-共享题库Mac原生开发环境计划.md",
-        "docs/delivery/plans/2026-07-17-共享题库V1运行目标账本.md",
-        "docs/delivery/plans/2026-07-17-共享题库V1运行闭环验收计划.md",
-        "docs/delivery/plans/2026-07-17-共享题库受限组卷网导入计划.md",
-        "docs/delivery/plans/2026-07-17-共享题库同源API接入计划.md",
-        "docs/delivery/plans/2026-07-17-共享题库运行时Embedding初始化计划.md",
-        "docs/delivery/plans/2026-09-07-模型服务中心LLM纳管与切题计划.md",
-        "docs/delivery/plans/2026-09-07-模型服务中心一致性与安全向量沙盒计划.md",
-        "docs/delivery/plans/2026-09-07-模型服务中心调用监控与审计大盘计划.md",
-        "docs/delivery/plans/2026-09-23-Java后端迁移计划.md",
-        "docs/delivery/plans/2026-10-05-组卷网批次两阶段串行导入.md",
-    }
-)
-
-# 长期有效文档中已核实的历史旧路径说明或待第二批清理的存量漂移路径。
-# 按 (文档相对路径, 被引用路径) 精确登记：同一文件新增其他失效路径仍会被立即拦截；
-# 第二批清债完成后应同步删减本清单。
+# 长期有效文档中有意保留的历史目录名、教训反例原文或运行时动态输出目录。
 STALE_PATH_BASELINE: frozenset[tuple[str, str]] = frozenset(
     {
-        # 目录 README 中记录的 2026-09-28 历史迁移来源目录名（有意保留作历史对照）
-        ("docs/delivery/README.md", "docs/design/"),
-        ("docs/delivery/plans/README.md", "docs/planning/"),
-        ("docs/delivery/plans/README.md", "docs/roadmap/"),
-        ("docs/delivery/plans/README.md", "docs/runs/"),
-        ("docs/delivery/reports/README.md", "docs/reviews/"),
-        ("docs/delivery/specs/README.md", "docs/planning/"),
+        # 架构 README 中记录的 2026-09-28 历史迁入来源目录名
         ("docs/engineering/architecture/README.md", "docs/architecture/"),
         ("docs/engineering/architecture/README.md", "docs/design/"),
-        # 教训账本 L-0002 反例原文及历史目录说明
-        ("docs/教训账本.md", "docs/reports/"),
+        # 教训账本 L-0002 幽灵路径反例原文
         ("docs/教训账本.md", "docs/当前状态.md"),
         # 运行时动态生成的 gitignored 截图输出目录
         ("frontend/docs/screenshots/README.md", "frontend/test-results/screenshots/"),
@@ -355,9 +319,14 @@ def _collect_governed_docs(repo_root: Path, folder_rel: str, mode: str, index_re
     return governed
 
 
+def _is_archived_doc(rel: str) -> bool:
+    """只读历史归档区（docs/delivery/archive/）仍校验编码与相对链接，免检活跃区命名与状态行。"""
+    return rel.startswith("docs/delivery/archive/")
+
+
 def _check_naming(rel: str) -> list[Finding]:
-    """按 docs-guidelines 第 3、10 节校验 docs/ 下的文件名。"""
-    if not rel.startswith("docs/"):
+    """按 docs-guidelines 第 3、10 节校验活跃 docs/ 下的文件名。"""
+    if not rel.startswith("docs/") or _is_archived_doc(rel):
         return []
     findings: list[Finding] = []
     name = Path(rel).name
@@ -422,11 +391,9 @@ def _check_naming(rel: str) -> list[Finding]:
 def _check_heading_and_status(
     rel: str,
     raw_lines: list[str],
-    *,
-    use_baseline: bool,
 ) -> list[Finding]:
-    """检查 docs/ 文档首行单一 H1 标题与设计/计划状态行。"""
-    if not rel.startswith("docs/"):
+    """检查活跃 docs/ 文档首行单一 H1 标题与设计/计划状态行。"""
+    if not rel.startswith("docs/") or _is_archived_doc(rel):
         return []
     findings: list[Finding] = []
     body_start = _skip_frontmatter(raw_lines)
@@ -472,15 +439,14 @@ def _check_heading_and_status(
         head_window = body_lines[:40]
         has_status = any(_STATUS_LINE_RE.match(line) for line in head_window)
         if not has_status:
-            if not (use_baseline and rel in LEGACY_MISSING_STATUS_BASELINE):
-                findings.append(
-                    Finding(
-                        "missing_status",
-                        rel,
-                        body_start + 1,
-                        "设计与计划文档须在标题下注明状态行（如 '- 状态：…'）",
-                    )
+            findings.append(
+                Finding(
+                    "missing_status",
+                    rel,
+                    body_start + 1,
+                    "设计与计划文档须在标题下注明状态行（如 '- 状态：…'）",
                 )
+            )
 
     return findings
 
@@ -556,7 +522,7 @@ def check_repository(
                 )
 
         findings.extend(_check_naming(rel))
-        findings.extend(_check_heading_and_status(rel, raw_lines, use_baseline=use_baseline))
+        findings.extend(_check_heading_and_status(rel, raw_lines))
 
         stripped_lines = _strip_fenced_lines(raw_lines)
 

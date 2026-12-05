@@ -135,24 +135,24 @@
 - 三个归档目录（`specs/`、`plans/`、`reports/`）的文件命名统一为 `主题-YYYY-MM-DD.md`，取代此前的 `YYYY-MM-DD-<topic>[-design].md`。
 - 引用同步：分轮脚本改写共 183 处路径（相对链接、反引号裸路径、链接文字），另手工修正 1 处深度错误；同步本 ADR 之外的活跃事实源（`AGENTS.md`、根 `README.md`、三个目录 README、报告索引）。
 - 有意不改写：ADR-0008、本 ADR 上方 2026-09-21 实施记录表里的旧路径，它们记录的是当时的动作。`docs/delivery/reports/planning/2026-06-17-文档规划整理摘要.md` 已于 2026-09-29 删除，不再作为保留旧路径的载体。
-- 完整映射与验证证据见[文档目录归位与命名统一](../../delivery/reports/2026-09-28-文档目录归位与命名统一.md)。
+- 完整映射与验证证据见[文档目录归位与命名统一](../../delivery/archive/reports/2026-09-28-文档目录归位与命名统一.md)。
 
 同日按用户确认执行第二次归位，同样属“迁移另行确认”的例外：
 
 - `docs/superpowers/specs/`、`docs/superpowers/plans/`、`docs/superpowers/runs/` 上移为 `docs/specs/`、`docs/plans/`、`docs/runs/`，`docs/superpowers/` 目录不再存在。触发原因是本 ADR“方案 A”已知的缺点：目录名仍带插件名，与内容不匹配；内容与流程未变，设计与计划的按需使用约定不受影响。
 - 引用同步：40 处链接目标与 25 处反引号路径／front matter 路径改写，含相对深度重算；不改写 ADR-0007、0008、本 ADR 上文与实施记录表，以及 `docs/delivery/reports/2026-09-28-文档目录归位与命名统一.md` 里的映射内容，它们记录的是当时的路径。
-- 当前归档路径以[文档规范](../standards/docs-guidelines.md)为准。映射与验证见[文档目录第二次归位](../../delivery/reports/2026-09-28-文档目录第二次归位.md)。
+- 当前归档路径以[文档规范](../standards/docs-guidelines.md)为准。映射与验证见[文档目录第二次归位](../../delivery/archive/reports/2026-09-28-文档目录第二次归位.md)。
 
 同日按用户确认追加两项整理（同样属“迁移另行确认”的例外）：
 
 - `docs/planning/` 改名为 `docs/roadmap/`，因为它与实施计划目录 `docs/plans/` 只差几个字母、容易读错；目录内仍只放项目级路线图。
-- 清理历史工作树：7 个已并入 `main` 的工作树（`dev`、`feat/*`、`codex/*`、`claude/*`）与 3 个未注册残留目录一并删除，两个带未提交改动的工作树先存储备份（`git stash` 与补丁）再删；`~/.codex/worktrees/crop-review-ui` 的 HEAD 未并入 `main`，保留未动。详见[目录改名与工作树清理](../../delivery/reports/2026-09-28-目录改名与工作树清理.md)。
+- 清理历史工作树：7 个已并入 `main` 的工作树（`dev`、`feat/*`、`codex/*`、`claude/*`）与 3 个未注册残留目录一并删除，两个带未提交改动的工作树先存储备份（`git stash` 与补丁）再删；`~/.codex/worktrees/crop-review-ui` 的 HEAD 未并入 `main`，保留未动。详见[目录改名与工作树清理](../../delivery/archive/reports/2026-09-28-目录改名与工作树清理.md)。
 
 同日再按用户确认做第三次整理，同样属“迁移另行确认”的例外：
 
 - 目录两级化：`docs/` 顶层由 11 个目录合并为 `guides/`、`engineering/`（`standards/`、`architecture/`、`decisions/`）、`delivery/`（`specs/`、`plans/`、`reports/`）三类；原 `design/` 按参考型并入 `engineering/architecture/`、按归档型并入 `delivery/specs/`，`reviews/` 并入 `delivery/reports/`，`roadmap/`、`runs/` 并入 `delivery/plans/`。
 - 命名：归档型文件名由 `主题-YYYY-MM-DD.md` 改为 `YYYY-MM-DD-主题.md`（日期在前，便于排序），共 60 个文件；参考型、滚动记录、模板与 ADR 不变。
-- 索引与规范同步：新增 `engineering/README.md`、`delivery/README.md` 两级导航，重写 `docs/README.md`，更新《文档规范》第 2、3、7 节。映射与验证见[文档结构两级化与日期前置命名](../../delivery/reports/2026-09-28-文档结构两级化与日期前置命名.md)。
+- 索引与规范同步：新增 `engineering/README.md`、`delivery/README.md` 两级导航，重写 `docs/README.md`，更新《文档规范》第 2、3、7 节。映射与验证见[文档结构两级化与日期前置命名](../../delivery/archive/reports/2026-09-28-文档结构两级化与日期前置命名.md)。
 
 ## 后续评估
 

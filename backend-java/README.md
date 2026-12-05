@@ -1,6 +1,8 @@
 # Java 后端（双实现保留批次）
 
-本目录是 Java 侧后端的实现代码，覆盖从只读试卷首批到保留业务批次的多个切片，**不是已正式切换的日常后端**：主后端仍是 Python，Java 侧只经隔离环境验收，尚未执行正式切换，也未作为日常服务启动。基线：**JDK 21、Maven 3.9.9、Spring Boot parent 3.5.6**；Spring MVC、Spring Data JPA/Hibernate、Spring Security/OAuth2 JOSE、Jackson、JUnit/Mockito 的版本由 Boot BOM 管理。构建入口是 only-script Maven Wrapper（`mvnw`、`mvnw.cmd`、`.mvn/wrapper/maven-wrapper.properties`），不提交 wrapper jar；`distributionUrl` 指向官方 Maven 3.9.9 的 HTTPS zip，`distributionSha256Sum` 是对照官方 SHA-512 后独立计算的 SHA-256。本轮收尾与 V6 全新隔离验收的现行结论、计数与源码指纹统一见[现阶段收尾与隔离验收](../docs/delivery/reports/2026-10-08-Java现阶段收尾与隔离验收.md)，本文只引用、不重复过程计数。
+> **当前冻结口径**：本目录处于隔离冻结状态，schema 与契约基线停留在 `0038_import_batch_items`（2026-10-08）；Python 主后端已继续演进至 `0051_merge_auth_and_reference`（涵盖统一 AI 审核、后台初加工、条件式智能组卷、难度校准与本机浏览器认证），Java 侧尚未同步这些后续能力。
+
+本目录是 Java 侧后端的实现代码，覆盖从只读试卷首批到保留业务批次的多个切片，**不是已正式切换的日常后端**：主后端仍是 Python，Java 侧只经隔离环境验收，尚未执行正式切换，也未作为日常服务启动。基线：**JDK 21、Maven 3.9.9、Spring Boot parent 3.5.6**；Spring MVC、Spring Data JPA/Hibernate、Spring Security/OAuth2 JOSE、Jackson、JUnit/Mockito 的版本由 Boot BOM 管理。构建入口是 only-script Maven Wrapper（`mvnw`、`mvnw.cmd`、`.mvn/wrapper/maven-wrapper.properties`），不提交 wrapper jar；`distributionUrl` 指向官方 Maven 3.9.9 的 HTTPS zip，`distributionSha256Sum` 是对照官方 SHA-512 后独立计算的 SHA-256。本轮收尾与 V6 全新隔离验收的现行结论、计数与源码指纹统一见[现阶段收尾与隔离验收](../docs/delivery/archive/reports/2026-10-08-Java现阶段收尾与隔离验收.md)，本文只引用、不重复过程计数。
 
 ## 阅读顺序与 Python 对照
 
@@ -15,7 +17,7 @@
 
 Java 侧已映射保留批次的前端 HTTP 入口，覆盖（非完整清单，按业务域归纳）：匿名 `GET /api/v1/health`；试卷列表/详情/编辑/题目/处理历史/审计与批量删除；题目列表/详情/编辑/删除/试卷关联/审计/相似与重复候选；审核列表、批量操作、候选编辑/批准/驳回/关联；审核策略读写与恢复默认；模型提供方列表/试探测/发现/新建/更新/删除/停用/连接测试、模型定价、模型绑定列表/草稿/启停/激活、模型用量任务与总览；导入任务的只读列表/详情、写入（提交组卷网批次、取消/重试/重处理/删除、批次发现与执行控制、识别选项、原页预览）与资产读取（PDF、题图、bundle 文件）。
 
-- 路径与方法的覆盖口径、前端调用模板数与暂缓管线由切换就绪核对维护（其现行事实已并入[现阶段收尾与隔离验收](../docs/delivery/reports/2026-10-08-Java现阶段收尾与隔离验收.md)）；只读映射核对不等于运行验收。
+- 路径与方法的覆盖口径、前端调用模板数与暂缓管线由切换就绪核对维护（其现行事实已并入[现阶段收尾与隔离验收](../docs/delivery/archive/reports/2026-10-08-Java现阶段收尾与隔离验收.md)）；只读映射核对不等于运行验收。
 - **gRPC 接入的 R 链路是“Python 专属已接入”**：两个只读导入入口经 gRPC 转给 Python 侧，由 Python 独立鉴权后再查原库，结果与业务错误详情以 Python 为准，Java 侧只做请求映射与错误适配；这不是 A/B/C 双实现。
 - **其它未注册的路径与方法默认拒绝**；没有 Python HTTP 代理，没有模式切换，正式切换未执行。数据库结构仅由 Alembic 维护。
 
@@ -28,7 +30,7 @@ Java 侧已映射保留批次的前端 HTTP 入口，覆盖（非完整清单，
 
 ## 已验证范围与待验收项
 
-- 早期无数据库 `verify` 曾为 14 项通过、BUILD SUCCESS（未连 PostgreSQL、未起 Java HTTP、未跑共同 HTTP 契约）；此后隔离 PostgreSQL 上的映射/分页/排序/聚合、只读样本的 Java/Python 固定样本逐 case compare、两 R 的真实 gRPC 身份与错误映射均已读回。冻结版本的**完整隔离矩阵 V6 全绿**，现行计数、IT 类构成与构建身份见[现阶段收尾与隔离验收](../docs/delivery/reports/2026-10-08-Java现阶段收尾与隔离验收.md) §3–§6，本文不重复。
+- 早期无数据库 `verify` 曾为 14 项通过、BUILD SUCCESS（未连 PostgreSQL、未起 Java HTTP、未跑共同 HTTP 契约）；此后隔离 PostgreSQL 上的映射/分页/排序/聚合、只读样本的 Java/Python 固定样本逐 case compare、两 R 的真实 gRPC 身份与错误映射均已读回。冻结版本的**完整隔离矩阵 V6 全绿**，现行计数、IT 类构成与构建身份见[现阶段收尾与隔离验收](../docs/delivery/archive/reports/2026-10-08-Java现阶段收尾与隔离验收.md) §3–§6，本文不重复。
 - **Java IT 与 fixtures**：`-Ppostgres-it` 的 `PaperMappingIT`/`RequestContractIT`/`PaperQueriesIT` 走 `papers-read-v2`，题目/关联读组走 `questions-v1`，编辑/审核/资产/模型等各组各绑定其唯一前态夹具（登记见 `tools/migration_parity/test_env_policy.py` 的 `FIXTURES`）；两个 RPC 集成类 `PythonCapabilitiesIT`/`RpcAuthIT` 走 `-Ppostgres-it,rpc-it`，各自单独装夹具（`stage3-rpc-batches-v1` / `stage1-rpc-v1`），**不可混选**。两组 IT 只能经 `tools/migration_parity/test_environment.py` 的隔离 runner 调用（`-Dit.test` 精确白名单，只接受已登记类名），不在宿主直连数据库或 Docker。
 - **共同 HTTP 契约（Java 侧）**：`stage1-read-v1`、`stage1-rpc-v2`、`stage2-review-*` 等曾在人工批准基线上逐 case compare（`status=PASS`、`issue_count=0`），但那是 `0036`／`0037` 时期的历史；**当前 HEAD 的 Java parity compare 尚未通过**（已发布基线钉在 `0037`，现行 head 为 `0038`，`fingerprints` 逐字段严格比对）。`scopes.json` 15 个 scope 仍全部 `targets=["python"]`、`claims_full_dual=false`。
 - **隔离编排**：`tools/migration_parity/compose.parity-java.yml` 用只读 `python-rpc` 服务并以 `PYTHON_RPC_TARGET` 指向它；宿主 `backend/.venv` 未安装 gRPC 依赖，日常进程不导入 `app.rpc`。

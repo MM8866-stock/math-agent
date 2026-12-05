@@ -1,8 +1,8 @@
 # Mac 原生开发与 Docker 基础设施运行指南
 
-本指南是 Math Agent 在 Mac 上的日常开发事实源。FastAPI、Celery、Next.js 和 ZJW
-Playwright 在宿主运行；Docker Desktop 只提供 PostgreSQL 与 Redis。六服务 Compose
-仍可用于集成、交付和回退，但不承担日常源码开发。
+> **与部署指南的分工**：日常宿主四进程（api、worker、beat、web）的快速启动、重启、日志排查与 Trace 定位请优先看[macOS 部署指南](macOS部署指南.md)；本文聚焦底层运行拓扑、环境文件（`backend/.env` 与 `.env.runtime`）职责、存储导出及可选六服务全应用 Compose（`integration-services.sh`）。
+
+Math Agent 在 Mac 上默认由宿主运行 FastAPI、Celery、Next.js 和 ZJW Playwright，Docker Desktop 只提供 PostgreSQL 与 Redis。六服务 Compose 保留用于集成、交付和回退，但不承担日常源码开发。
 
 ## 1. 运行拓扑
 

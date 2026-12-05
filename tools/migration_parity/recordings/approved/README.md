@@ -6,7 +6,7 @@
 `0036_question_figure_role` 的另一次批准和基线保存在[版本目录](0036_question_figure_role/README.md)，
 不覆盖顶层文件。
 
-**目录现状（2026-10-08 核对）**：本目录的已批准 JSON 总数及逐档分布以[现阶段收尾与隔离验收](../../../../docs/delivery/reports/2026-10-08-Java现阶段收尾与隔离验收.md)
+**目录现状（2026-10-08 核对）**：本目录的已批准 JSON 总数及逐档分布以[现阶段收尾与隔离验收](../../../../docs/delivery/archive/reports/2026-10-08-Java现阶段收尾与隔离验收.md)
 §1 为准，此处不重复计数。按 `fingerprints.schema_heads` 分三档：`0035_region_pipeline`（顶层
 `python-smoke-v1`）、`0036_question_figure_role`、`0037_model_usage_cost`。其中 `0037` 那批是
 `a35a606c`（2026-10-07）按用户「过期了就用最新的」指示发布的 7 个 scope 重录基线
@@ -37,7 +37,7 @@ target 无关，因此 `compare` 仍未在任何一侧跑通。若要让 compare
 
 - 发布时逐份核对：与原候选相比只改变 `state` 与 `approval`，响应、规则与指纹未变；顶层 0035 十份与 `0036_question_figure_role/` 未被覆盖。
 - 批准范围仅三份正常 200 响应，无忽略字段或时间宽松规则。分页、字面过滤与错误分支只有真 HTTP IT 证据，不据此推断另有批准基线。
-- 当时的 compare 证据（Python scope 3 PASS；Java 逐 case 3 PASS）是 `0036` 时期的历史，不代表当前 HEAD 通过；现行结论见[现阶段收尾与隔离验收](../../../../docs/delivery/reports/2026-10-08-Java现阶段收尾与隔离验收.md)。
+- 当时的 compare 证据（Python scope 3 PASS；Java 逐 case 3 PASS）是 `0036` 时期的历史，不代表当前 HEAD 通过；现行结论见[现阶段收尾与隔离验收](../../../../docs/delivery/archive/reports/2026-10-08-Java现阶段收尾与隔离验收.md)。
 
 ## stage1-rpc-v1（2026-10-04 人工批准）
 
@@ -61,7 +61,7 @@ target 无关，因此 `compare` 仍未在任何一侧跑通。若要让 compare
 
 - 发布时逐份程序化核对：相对原候选**只改变** `state` 与 `approval`，响应、规则与指纹未变；既有 `0035`、`0036_question_figure_role`、`stage1-read-v1`／`stage1-rpc-v1`／`stage1-rpc-v2`、`stage2-query-v1` 均未被覆盖。
 - 批准范围 19 份全部使用默认比较规则（仅比较 `content-type`），无忽略字段、无数值容差、无时间宽松路径。
-- 当时的 Java 逐 case compare 17＋1＋1 全 `status=PASS`、`issue_count=0`；S2-03 落定后又在当前字节上复跑 Java 侧三份 scope 仍全 PASS。这些是 `0037` 时期的 Java 侧证据，不代表当前 HEAD 通过；现行结论见[现阶段收尾与隔离验收](../../../../docs/delivery/reports/2026-10-08-Java现阶段收尾与隔离验收.md)。
+- 当时的 Java 逐 case compare 17＋1＋1 全 `status=PASS`、`issue_count=0`；S2-03 落定后又在当前字节上复跑 Java 侧三份 scope 仍全 PASS。这些是 `0037` 时期的 Java 侧证据，不代表当前 HEAD 通过；现行结论见[现阶段收尾与隔离验收](../../../../docs/delivery/archive/reports/2026-10-08-Java现阶段收尾与隔离验收.md)。
 
 ## stage2-edit-v1（2026-10-05）
 
