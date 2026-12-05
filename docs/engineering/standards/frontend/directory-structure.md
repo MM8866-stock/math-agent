@@ -10,19 +10,21 @@
 
 ~~~text
 frontend/src/
-├── app/                 # 路由页面、根布局和全局样式
-├── components/          # 跨功能共享的界面组件
+├── app/                     # Next.js 路由页面、根布局与全局样式
+├── components/              # 跨功能共享的界面组件
 ├── features/
-│   ├── imports/         # 导入中心与导入表单
-│   ├── papers/          # 试卷列表和详情
-│   ├── questions/       # 题库和题目详情
-│   ├── reviews/         # 审核队列和工作台
-│   └── settings/        # 设置、模型服务与配置表单
+│   ├── difficulty-reference/# 难度参考批次与盲审标注
+│   ├── imports/             # 导入中心、区域裁剪审核与识别对比
+│   ├── paper-composer/      # 条件式智能组卷与成卷快照查看
+│   ├── papers/              # 试卷列表和详情
+│   ├── questions/           # 题库、题目详情、初加工与元数据分析
+│   ├── reviews/             # 审核队列与按卷/逐题审核工作台
+│   └── settings/            # 审核策略、模型服务与用量统计设置
 └── lib/
-    ├── api/             # Axios 客户端、接口函数和 DTO
-    ├── auth/            # 当前用户与角色类型
-    ├── hooks/           # 跨功能复用的 React 钩子
-    └── view-models/     # 接口数据到界面状态的转换
+    ├── api/                 # 分域 API 客户端、同源基址（runtime.ts）与 DTO
+    ├── auth/                # 浏览器认证状态（AuthProvider）与角色类型
+    ├── hooks/               # 跨功能复用的 React 钩子
+    └── view-models/         # 接口数据到界面状态的转换
 ~~~
 
 ## 模块组织

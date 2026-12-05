@@ -30,13 +30,13 @@
 - 原始文件名只用于显示元数据；清理路径片段和控制字符。磁盘文件名由服务端生成，文件操作必须限制在存储目录内。
 - 保持暂存、校验、提升为最终资产与失败清理的顺序；不要直接使用客户端提供的文件名拼接磁盘路径。
 
-### 2. 身份认证与 JWT
+### 2. 身份认证、浏览器会话与 JWT
 
-文件：`backend/app/utils/security.py`（`create_jwt_token` / `decode_jwt_token`）。
+文件：`backend/app/api/browser_auth.py`、`backend/app/auth/store.py`、`backend/app/api/dependencies.py`、`backend/app/utils/security.py`、`backend/app/cli.py`。
 
-- `JWT_SECRET` 不得硬编码，也不得设置弱默认值。
-- 签名算法不得被降级，必须拒绝 `alg=none`。
-- 必须完整执行且不可绕过过期时间与签名校验。
+- **浏览器会话与 CSRF**：必须校验精确 `BROWSER_AUTH_ORIGIN` 与 `X-CSRF-Request: 1`；会话只持久化随机令牌摘要，密码只通过 Argon2id 计算且经受控终端输入；登录/退出需在浏览器族事务锁与代次 CAS 下校验，退出保留永久请求去重且不通过删 Cookie 充当撤销机制。
+- **本机访问边界与限流**：首阶段仅支持 `127.0.0.1` 本机回环链，后端不信任客户端代理转发头；登录与认证写入限流依赖 Redis 且缺依赖时 fail-closed；`AUTH_BYPASS_FOR_TEST` 仅限非生产隔离测试，显式携带 `Authorization` 时不得降级为 Cookie 或旁路。
+- **兼容 JWT**：`JWT_SECRET` 与 `BROWSER_AUTH_FAMILY_KEY` 相互独立、不得硬编码或弱默认；签名算法不得降级，必须拒绝 `alg=none` 并完整校验过期时间与签名；旧 Bearer／RPC 离线 JWT 不可随浏览器退出即时撤销，变更不得混淆两者边界。
 
 ### 3. 对象授权与数据范围
 
@@ -52,7 +52,7 @@
 
 ### 5. 敏感数据泄漏
 
-- 日志、错误响应和 `llm_call_log` 不得写入秘密、令牌或用户个人信息。
+- 日志、错误响应、`model_call_attempts` 与 `audit_events` 不得写入秘密、令牌、Cookie 或用户隐私正文。
 - 不得将 `.env` 中的值读入可向外发送数据的代码路径。
 
 ### 6. 依赖

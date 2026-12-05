@@ -151,32 +151,6 @@ STALE_PATH_BASELINE: frozenset[tuple[str, str]] = frozenset(
         ("docs/教训账本.md", "docs/当前状态.md"),
         # 运行时动态生成的 gitignored 截图输出目录
         ("frontend/docs/screenshots/README.md", "frontend/test-results/screenshots/"),
-        # 待第二批清理的存量代码漂移（架构快照与旧组卷网验证指南）
-        (
-            "docs/engineering/architecture/2026-06-26-代码结构重构后目录说明与模块边界.md",
-            "backend/app/api/drafts.py",
-        ),
-        (
-            "docs/engineering/architecture/2026-06-26-代码结构重构后目录说明与模块边界.md",
-            "backend/app/api/files.py",
-        ),
-        (
-            "docs/engineering/architecture/2026-06-26-代码结构重构后目录说明与模块边界.md",
-            "backend/app/pipeline/llm_splitter.py",
-        ),
-        (
-            "docs/engineering/architecture/2026-06-26-代码结构重构后目录说明与模块边界.md",
-            "backend/app/services/classification_service.py",
-        ),
-        (
-            "docs/engineering/architecture/2026-06-26-代码结构重构后目录说明与模块边界.md",
-            "frontend/src/components/ImportStagePage.tsx",
-        ),
-        (
-            "docs/engineering/architecture/2026-06-26-代码结构重构后目录说明与模块边界.md",
-            "frontend/src/features/import-stage/",
-        ),
-        ("docs/guides/组卷网导入验证指南.md", "docs/reports/"),
     }
 )
 

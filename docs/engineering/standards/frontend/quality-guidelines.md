@@ -5,8 +5,8 @@
 ## 概览
 
 - TypeScript 开启严格模式；ESLint 使用 Next.js Core Web Vitals 和 TypeScript 配置。
-- CI 在 `frontend/` 执行 `npm run lint` 和 `npm run build`；构建命令还会检查客户端产物。
-- 项目协作默认不新增或运行自动化测试；按根 `AGENTS.md` 的要求执行类型检查、lint 和手工试用。用户明确要求时再执行测试。
+- CI 在 `frontend/` 执行 `npm run lint`、`npm run typecheck`（先 `next typegen` 再 `tsc`）、`npm run test`（Vitest）、浏览器安装标识原语检查（`node scripts/check-installation-browser.mjs`）与 `npm run build`（含客户端产物检查），并校验 `scripts/zjw` 锁定 Playwright `1.60.0`（以 `.github/workflows/ci.yml` 为准）。
+- 修改前端交互、状态流转或 API 客户端时，同步补充并运行相关单测/集成测试，并遵循根 `AGENTS.md` 的 Next.js 版本文档查阅与小步提交约定。
 - 功能实现遵循 Next.js 路由、`features` 业务分层和现有接口/界面模型边界；详见[前端目录结构](./directory-structure.md)。
 
 ## 禁止模式
@@ -65,7 +65,7 @@ useEffect(() => {
 
 ## 验证要求
 
-- 前端代码改动执行 `npm run lint` 和 `npm run build`；构建包含 TypeScript 编译与客户端构建产物检查。
+- 前端代码改动执行 `npm run lint`、`npm run typecheck`、`npm run test` 和 `npm run build`（Node 需 ≥24）；构建包含客户端构建产物检查。
 - 本地浏览器手工试用遵循根 `AGENTS.md` 的服务操作约定；开发工作树默认不启动服务。
 - 不用未经验证的宽泛 lint 忽略、TypeScript 配置放宽或构建跳过来消除错误。
 

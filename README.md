@@ -1,41 +1,35 @@
 # Math Agent 题库工作台
 
-Math Agent 是面向数学资料的题库工作台：导入 PDF 或提交组卷网来源，异步处理试卷并生成候选题，经区域和内容审核后关联正式题库。解析和模型结果可能有误，需要人工核对；不承诺适用于所有 PDF。
+Math Agent 是面向数学资料的全栈题库工作台：支持导入 PDF 或提交组卷网批次，经异步解析、题目定位、主视觉识别与统一 AI 审核生成候选题，经人工核对入库后可进一步开展题目后台初加工、知识点/难度分析、条件式智能组卷与难度参考盲审。外部解析和模型结果可能有误，需要人工核对；不承诺适用于所有 PDF。
 
 ## 当前能力与入口
 
-- **PDF 导入与任务**：支持选择文件或目录批量提交 PDF，服务端逐文件接纳、按内容识别重复；导入列表展示阶段、进度和错误，并提供相应控制操作。上传入口是 `POST /api/v1/imports/file`，只接受 PDF。代码见[导入接口](backend/app/api/imports.py)、[文件校验](backend/app/services/imports/files.py)和[批量上传](frontend/src/features/imports/usePdfBatchUpload.ts)。
-- **异步处理和区域审核**：Celery 推进持久化任务；MinerU 解析、题目区域定位、人工区域确认、内容提取与后续处理分别有状态。入口见[导入中心](frontend/src/features/imports/ImportCenter.tsx)、[阶段调度](backend/app/tasks/import_pipeline/dispatcher.py)和[区域审核](frontend/src/features/imports/crop-review/CropReviewJob.tsx)。
-- **候选审核与共享题库**：审核人员可查看来源、编辑和处理候选题；正式题与试卷通过关联记录组织，可检索和查看。入口见[审核接口](backend/app/api/reviews.py)、[题目接口](backend/app/api/questions.py)和[试卷接口](backend/app/api/papers.py)。
-- **组卷网与模型配置**：支持提交组卷网批次；模型服务中心管理用途绑定等设置。见[组卷网服务](backend/app/services/zjw/)和[模型服务中心使用手册](docs/guides/模型服务中心使用手册.md)。
+- **PDF 与组卷网异步导入**：支持本地 PDF 批量上传（`POST /api/v1/imports/file`）与组卷网两阶段串行逐题批次（`POST /api/v1/imports/zjw-batches`）；Celery 推进持久化阶段状态机，覆盖 MinerU 解析、题目定位、裁剪审核与故障恢复、主视觉识别、统一 AI 审核、向量化与查重分流。代码见[导入接口](backend/app/api/imports.py)、[阶段调度](backend/app/tasks/import_pipeline/dispatcher.py)和[导入中心](frontend/src/features/imports/ImportCenter.tsx)。
+- **按卷/逐题审核与共享题库**：审核工作台支持来源材料对照、配图归属编辑、拒绝题按建议重生成、批准入库与重复题关联；正式题与试卷通过 `paper_questions` 组织，可检索、编辑和刷新向量。入口见[审核接口](backend/app/api/reviews.py)、[题目接口](backend/app/api/questions.py)和[试卷接口](backend/app/api/papers.py)。
+- **题库后台初加工与元数据分析**：支持正式题后台初加工（特征卡与派生语义检索向量）及高中数学知识点目录与八维难度规则分析，默认只产出建议并由人工确认。入口见[元数据接口](backend/app/api/question_metadata.py)与[初加工服务](backend/app/services/question_processing/)。
+- **条件式智能组卷与难度校准**：支持按知识点、题型、学段、不限难度或估计难度生成预览卷并冻结不可变题目/配图快照，另提供独立难度参考批次与盲审标注入口。代码见[组卷接口](backend/app/api/paper_composer.py)、[难度校准接口](backend/app/api/difficulty_calibration.py)和[组卷界面](frontend/src/features/paper-composer/)。
+- **模型服务中心与可观测性**：独立管理服务商连接、用途绑定、流程预算策略、Token 用量与费用统计；全链路透传 `X-Trace-ID` 并提供独立本机日志平台。见[模型服务中心使用手册](docs/guides/模型服务中心使用手册.md)与[本机日志平台使用指南](docs/guides/本机日志平台使用指南.md)。
 
-前端为 Next.js / React / TypeScript，浏览器通过同源 `/api/v1` 访问 Python FastAPI；PostgreSQL、Redis 和 Celery 承担存储与异步调度。Python 是当前主后端，[Java 后端](backend-java/README.md)仍是迁移工作，尚未正式切换。组件、数据关系与外部模型边界见[系统完整架构](docs/engineering/architecture/系统完整架构.md)。
+前端为 Next.js / React / TypeScript，浏览器通过同源 `/api/v1` 访问 Python FastAPI；PostgreSQL（pgvector）、Redis 和 Celery 承担存储与异步调度。Python 是当前主后端，[Java 后端](backend-java/README.md)仍处于冻结的迁移隔离阶段，尚未正式切换。详细边界见[系统完整架构](docs/engineering/architecture/系统完整架构.md)。
 
-## 身份现状与限制
+## 身份认证与安全边界
 
-本分支已接入本机 CLI 账号管理、Argon2id 密码计算与服务端可撤销浏览器会话。浏览器通过真实 `/auth/me` 恢复身份，前端不再由构建变量默认认定管理员；Cookie、安装身份与浏览器族代次共同校验，退出使用永久请求去重防止旧操作撤销新登录。源码见[认证接口](<backend/app/api/browser_auth.py>)、[会话事务](<backend/app/auth/store.py>)与[前端认证状态](<frontend/src/lib/auth/AuthProvider.tsx>)。
+- 已接入本机 CLI 账号管理（Argon2id）、服务端可撤销浏览器会话与浏览器族代次 CAS 校验；前端经 `/api/v1/auth/me` 恢复身份，不再由构建变量默认认定管理员；退出使用永久请求去重防止旧操作撤销新登录。源码见[认证接口](<backend/app/api/browser_auth.py>)、[会话事务](<backend/app/auth/store.py>)与[前端认证状态](<frontend/src/lib/auth/AuthProvider.tsx>)。
+- 旧 Bearer／RPC 离线 JWT 保留兼容语义，不随浏览器退出、改密或禁用即时撤销。测试鉴权旁路（`AUTH_BYPASS_FOR_TEST`）仅用于非生产隔离测试，共享题库不是多租户隔离系统；首阶段浏览器认证仅支持本机 `127.0.0.1` 回环链。
 
-旧 Bearer／RPC 离线 JWT 保留原语义，不随浏览器退出、账号改密或禁用即时撤销。测试鉴权旁路不得作为正式登录方案；共享题库不是多租户隔离。
+## 当前验证与边界
 
-## P0 验收进展（2026-11-23）
-
-| 已通过的独立验证 | 证据边界 |
-| --- | --- |
-| [桌面认证与移动模拟](<docs/delivery/reports/2026-11-07-浏览器认证专用数据库阶段验收.md#L676-L680>) | 本机真实 Chromium 验证登录、角色权限和迟到登录响应；Pixel 7 模拟覆盖登录与导入对话框交互，不是移动真机或文件上传测试。 |
-| [会话自然过期与并发 401](<docs/delivery/reports/2026-11-07-浏览器认证专用数据库阶段验收.md#L708-L712>) | 真实服务判定会话过期；两个业务请求各收到 `401` 后只观察到一次安全登录导航。测试账号缩短会话期限，不修改生产策略。 |
-| [PDF 导入与失败恢复](<docs/delivery/reports/2026-11-07-浏览器认证专用数据库阶段验收.md#L754-L760>)、[worker 接管](<docs/delivery/reports/2026-11-07-浏览器认证专用数据库阶段验收.md#L663-L668>) | 真实浏览器、生产构建及专用 PostgreSQL／Redis／Celery 验证 `503` 后同任务 UI 重试、审核入库与重放、重复上传，以及旧 worker 返回后不覆盖接管者结果。MinerU 和模型使用固定替身；不是识别质量或任务恰好执行一次的证明。 |
-| [整合候选数据库迁移](<docs/delivery/reports/2026-11-07-浏览器认证专用数据库阶段验收.md#L768-L777>) | 空库和含合成历史记录的专用库分别通过迁移预演；未迁移日常业务数据库。 |
-
-**本机重复性已验证，P0 尚未整体验收。** [固定提交四场景矩阵](<docs/delivery/reports/2026-11-07-浏览器认证专用数据库阶段验收.md#L803-L816>)在同一宿主用新资源连续通过三批，共 12 次运行、21 个 Chromium 测试执行，零 Playwright 自动重试。同一套四场景也已在独立私有验证仓库的 GitHub Actions 上[同版连续通过三批](<docs/delivery/reports/2026-11-07-浏览器认证专用数据库阶段验收.md#L948>)（12 个作业，均为首次尝试）；与本机三批分开计数。远端失败按已确认的[固定字段诊断](<docs/delivery/reports/2026-11-07-浏览器认证专用数据库阶段验收.md#L963>)验收，不上传 trace、截图或应用日志附件。有许可样本的真实模型评测、主工作树整合部署及部署后的登录与业务烟测也未完成。演示口径和已知限制见[面试演示指南](<docs/guides/全栈面试项目演示指南.md>)。
+- **隔离认证与导入恢复矩阵**：桌面认证与移动模拟（[§2.34](<docs/delivery/reports/2026-11-07-浏览器认证专用数据库阶段验收.md#234-桌面认证与-pixel-7-模拟烟测2026-11-20>)）、会话自然过期与并发 `401`（[§2.39](<docs/delivery/reports/2026-11-07-浏览器认证专用数据库阶段验收.md#239-真实-chromium-并发业务-401-与自然过期回归2026-11-20>)）、PDF 导入 `503` 重试恢复（[§2.44](<docs/delivery/reports/2026-11-07-浏览器认证专用数据库阶段验收.md#244-当前提交的本机导入恢复轮2026-11-20>)）、Worker 租约接管（[§2.32](<docs/delivery/reports/2026-11-07-浏览器认证专用数据库阶段验收.md#232-真实-worker-接管与正式题库验收2026-11-19>)）及空库/合成历史库迁移预演（[§2.46](<docs/delivery/reports/2026-11-07-浏览器认证专用数据库阶段验收.md#246-主树整合候选的两次专用实库迁移预演2026-11-20>)）均已形成分层证据；同版四场景矩阵在本机与独立私有 GitHub Actions 上分别连续通过三批（零 Playwright 自动重试，见[§2.50](<docs/delivery/reports/2026-11-07-浏览器认证专用数据库阶段验收.md#250-同版四场景本机矩阵三批全绿2026-11-22>)与[§2.63](<docs/delivery/reports/2026-11-07-浏览器认证专用数据库阶段验收.md#263-同版本远端四场景连续三批通过2026-11-23>)）。上述轮次使用受控解析与模型替身，不代表真实模型识别质量。
+- **条件式组卷与估计难度试点**：首批组卷/私有快照与严格估计难度小批试点见[首批验收](<docs/delivery/reports/2026-11-09-条件式智能组卷首批实施与验收记录.md>)与[试点报告](<docs/delivery/reports/2026-12-03-估计难度组卷实施与试点.md>)；个人标尺人工校准与真实许可样本质量评测仍未完成。演示口径与已知限制见[面试项目演示指南](<docs/guides/全栈面试项目演示指南.md>)。
 
 ## 快速启动
 
-请按[macOS 部署指南](docs/guides/macOS部署指南.md)准备环境、启动及排障；应用服务只在主工作树部署，避免与开发工作树争用资源。其他运行方式见[指南索引](docs/guides/README.md)。
+请按[macOS 部署指南](docs/guides/macOS部署指南.md)准备环境、重启四服务（api、worker、beat、web）及排障；应用服务只在主工作树部署，避免与开发工作树争用资源。其他运行方式见[指南索引](docs/guides/README.md)。
 
 ## 代码与文档
 
-- [backend](backend/)：Python API、业务服务、数据模型、Celery 任务与迁移。
-- [frontend](frontend/)：页面、交互与同源 API 客户端。
-- [backend-java](backend-java/)：Java 迁移工作，不是当前主后端。
-- [docs](docs/README.md)：指南、工程事实源及交付文档。
+- [backend](backend/)：Python API、业务服务、数据模型、Celery 任务与 Alembic 迁移。
+- [frontend](frontend/)：Next.js 页面、交互与同源 API 客户端。
+- [backend-java](backend-java/)：Java 迁移工作（冻结隔离状态，非当前主后端）。
+- [docs](docs/README.md)：指南、工程事实源及交付文档（自动校验命令：`python3 -S scripts/check_docs.py`）。
 - [面试项目演示指南](docs/guides/全栈面试项目演示指南.md)：讲解提纲、技术故事和真实贡献填写位置。
