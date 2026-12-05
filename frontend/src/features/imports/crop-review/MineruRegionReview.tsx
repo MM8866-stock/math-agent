@@ -554,7 +554,7 @@ export function MineruRegionReview({ initialDetail }: { initialDetail: RegionDet
           className="rounded border border-blue-500 px-3 py-2 text-sm text-blue-800 disabled:opacity-40">{operation === 'save' ? '保存中…' : dirty ? '保存修改' : '重新校验并保存'}</button>
         <button type="button" disabled={operation !== null} onClick={() => dirty ? setDialog('refresh') : void refresh()} className="rounded border border-slate-300 px-3 py-2 text-sm text-slate-600 disabled:opacity-40">刷新</button>
         <p className="min-w-0 flex-1 text-xs text-slate-600" aria-live="polite">
-          {locked ? contentPhase ? '裁片已确认，等待人工补录或审核；不会继续自动识别。' : '当前裁剪只读。' : commonBlockers.length ? commonBlockers.join(' · ') : blockers.length ? `逐页确认还需：${blockers.filter((item) => !commonBlockers.includes(item)).join(' · ')}${recovery ? '。' : '；或一键确认全部裁剪。'}` : '全部就绪，可以确认。'}
+          {locked ? contentPhase ? '裁片已确认，等待人工补录或审核；不会继续自动识别。' : '当前裁剪只读。' : commonBlockers.length ? [...commonBlockers, ...(failedAssets.length && !dirty && !missingHashes && unviewed ? [`${unviewed} 道题的裁剪预览尚未显示过`] : [])].join(' · ') : blockers.length ? `逐页确认还需：${blockers.filter((item) => !commonBlockers.includes(item)).join(' · ')}${recovery ? '。' : '；或一键确认全部裁剪。'}` : '全部就绪，可以确认。'}
         </p>
         {locked ? <button type="button" disabled={operation !== null || detail.status === 'cancelled'} onClick={() => setDialog('reopen')}
           className="rounded border border-amber-400 px-3 py-2 text-sm text-amber-900 disabled:opacity-40">重开裁剪</button>
