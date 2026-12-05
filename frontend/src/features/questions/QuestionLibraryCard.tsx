@@ -86,10 +86,12 @@ export function QuestionLibraryCard({ question, selecting, selected, disabled, o
           </Link>
         )}
       </div>
-      <div className="flex flex-wrap content-start items-start gap-1.5 xl:flex-col">
+      <div className="flex min-w-0 flex-wrap content-start items-start gap-1.5 xl:flex-col">
         <span className="rounded-md bg-indigo-50 px-2 py-0.5 text-xs font-medium text-indigo-700">{view.typeLabel}</span>
         <span className={`rounded-full border px-2 py-0.5 text-xs font-medium ${statusClasses[view.status.tone]}`}>{view.status.label}</span>
         <span className="rounded-full border border-slate-200 px-2 py-0.5 text-xs text-slate-600">初加工：{processingLabel(question.processing_status || 'pending')}</span>
+        <TextPresenceBadge label="答案" hasText={question.has_answer_text} />
+        <TextPresenceBadge label="解析" hasText={question.has_solution_text} />
       </div>
       <div className="min-w-0 text-xs">
         <p className="mb-1 text-slate-500 xl:hidden">来源</p>
@@ -141,6 +143,15 @@ export function QuestionLibraryCard({ question, selecting, selected, disabled, o
         ) : <span className="text-xs leading-6 text-slate-400">{selected ? '已选' : '未选'}</span>}
       </div>
     </article>
+  )
+}
+
+function TextPresenceBadge({ label, hasText }: { label: '答案' | '解析'; hasText: boolean | undefined }) {
+  if (typeof hasText !== 'boolean') return null
+  return (
+    <span className={`rounded-full border px-2 py-0.5 text-xs ${statusClasses[hasText ? 'success' : 'neutral']}`}>
+      {label}：{hasText ? '有正文' : '无正文'}
+    </span>
   )
 }
 

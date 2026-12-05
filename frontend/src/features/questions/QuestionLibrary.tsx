@@ -6,14 +6,14 @@
 'use client'
 
 import { CheckSquare, HelpCircle, Search, Trash2 } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
 
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { FloatingBatchBar } from '@/components/FloatingBatchBar'
 import { LibrarySortHeader } from '@/components/LibrarySortHeader'
 import { Pagination } from '@/components/Pagination'
 import { TableSkeleton } from '@/components/Skeleton'
-import type { ProcessingStatus, QuestionDto, QuestionListParams } from '@/lib/api'
+import type { ProcessingStatus, QuestionDto, QuestionListParams, QuestionMetadataState, QuestionTextStatus } from '@/lib/api'
 import { deleteQuestion, listQuestions } from '@/lib/api'
 import { useCurrentUser } from '@/lib/auth/useCurrentUser'
 import { toErrorView } from '@/lib/view-models/errors'
@@ -22,6 +22,30 @@ import { QUESTION_LIST_COLUMNS, QuestionLibraryCard } from './QuestionLibraryCar
 import { MetadataBatchActions } from './MetadataBatchActions'
 import { PROCESSING_LABELS } from '@/lib/view-models/question-processing'
 
+const DRAFT_FILTER_KEYS = [
+  'q', 'question_type', 'quality_status', 'processing_status', 'search_mode', 'source_title',
+  'answer_text_status', 'solution_text_status', 'knowledge_state', 'difficulty_state',
+] as const
+interface FineFilterOption<Value extends string> {
+  value: Value
+  label: string
+}
+const TEXT_STATUS_OPTIONS: readonly FineFilterOption<QuestionTextStatus>[] = [
+  { value: 'present', label: '有正文' },
+  { value: 'missing', label: '无正文' },
+]
+const METADATA_STATE_OPTIONS: readonly FineFilterOption<QuestionMetadataState>[] = [
+  { value: 'confirmed_current', label: '已确认（当前有效）' },
+  { value: 'pending_review', label: '待人工复核' },
+  { value: 'stale', label: '已过期' },
+  { value: 'unrecorded', label: '未记录' },
+]
+const FILTER_CONTROL_CLASS = 'w-full min-w-0 rounded-lg border border-slate-300 bg-slate-50/50 px-3 py-2 text-sm text-slate-900 outline-none transition-colors focus:border-indigo-500 focus:bg-white focus:ring-2 focus:ring-indigo-500/20 disabled:opacity-50'
+
+function draftFilterValue(filters: QuestionListParams, key: typeof DRAFT_FILTER_KEYS[number]) {
+  if (key === 'source_title') return filters.source_title?.trim() ?? ''
+  return filters[key] || (key === 'search_mode' ? 'keyword' : '')
+}
 
 interface DeleteOutcome {
   deleted: number
@@ -50,6 +74,7 @@ export function QuestionLibrary() {
   const admin = user.role === 'admin'
   const requestRef = useRef(0)
   const appliedFiltersRef = useRef<QuestionListParams>({ ...DEFAULT_LIBRARY_SORT })
+  const fineFilterHintId = useId()
 
   const load = useCallback(async (params: QuestionListParams, initial = false) => {
     const request = ++requestRef.current
@@ -93,14 +118,25 @@ export function QuestionLibrary() {
   const selectedQuestions = questions.filter((question) => selected.has(question.id))
   const allOnPageSelected = questions.length > 0 && selectedQuestions.length === questions.length
 
-  const hasDraftChanges = (['q', 'question_type', 'quality_status', 'processing_status', 'search_mode'] as const).some(
-    (key) => (filters[key] || (key === 'search_mode' ? 'keyword' : '')) !== (appliedFilters[key] || (key === 'search_mode' ? 'keyword' : '')),
+  const hasDraftChanges = DRAFT_FILTER_KEYS.some(
+    (key) => draftFilterValue(filters, key) !== draftFilterValue(appliedFilters, key),
+  )
+  const hasAppliedFilters = DRAFT_FILTER_KEYS.some(
+    (key) => draftFilterValue(appliedFilters, key) !== draftFilterValue({}, key),
   )
 
   const search = async () => {
     if (busy) return
     setOutcome(null)
-    await load({ ...filters, ...toLibrarySort(appliedFiltersRef.current), page: 1 })
+    await load({ ...filters, source_title: filters.source_title?.trim() || undefined, ...toLibrarySort(appliedFiltersRef.current), page: 1 })
+  }
+
+  const resetFilters = () => {
+    if (busy) return
+    setFilters({})
+    if (!hasAppliedFilters && pagination.page === 1) return
+    setOutcome(null)
+    void load({ ...toLibrarySort(appliedFiltersRef.current), page: 1 })
   }
 
   const changeSort = (nextSort: LibrarySort) => {
@@ -201,74 +237,110 @@ export function QuestionLibrary() {
           event.preventDefault()
           void search()
         }}
-        className="card-elevated grid min-w-0 gap-3 rounded-xl border border-slate-200/80 bg-white p-4 sm:grid-cols-2 xl:grid-cols-[minmax(0,1fr)_130px_130px_130px_130px_auto]"
+        className="card-elevated grid min-w-0 gap-4 rounded-xl border border-slate-200/80 bg-white p-4"
       >
-        <label className="grid min-w-0 gap-1.5 text-xs font-medium text-slate-600">
-          题干、知识与方法
-          <div className="relative min-w-0">
-            <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-slate-400" />
-            <input
-              value={filters.q || ''}
+        <div className="grid min-w-0 gap-3 sm:grid-cols-2 xl:grid-cols-[minmax(0,2fr)_repeat(4,minmax(0,1fr))]">
+          <label className="grid min-w-0 gap-1.5 text-xs font-medium text-slate-600">
+            题干、知识与方法
+            <div className="relative min-w-0">
+              <Search aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-slate-400" />
+              <input
+                value={filters.q || ''}
+                disabled={busy}
+                onChange={(event) => setFilters({ ...filters, q: event.target.value })}
+                className="w-full rounded-lg border border-slate-300 bg-slate-50/50 py-2 pl-9 pr-3 text-sm text-slate-900 outline-none transition-colors placeholder:text-slate-400 focus:border-indigo-500 focus:bg-white focus:ring-2 focus:ring-indigo-500/20"
+                placeholder={filters.search_mode === 'semantic' ? '描述要找的题意或解题方法' : '输入题干、知识点或方法关键词'}
+              />
+            </div>
+          </label>
+          <label className="grid min-w-0 gap-1.5 text-xs font-medium text-slate-600">
+            检索模式
+            <select aria-label="检索模式" value={filters.search_mode || 'keyword'} disabled={busy} onChange={(event) => setFilters({ ...filters, search_mode: event.target.value as 'keyword' | 'semantic' })} className={FILTER_CONTROL_CLASS}>
+              <option value="keyword">关键词</option><option value="semantic">语义（独立向量）</option>
+            </select>
+          </label>
+          <label className="grid min-w-0 gap-1.5 text-xs font-medium text-slate-600">
+            初加工状态
+            <select aria-label="初加工状态" value={filters.processing_status || ''} disabled={busy} onChange={(event) => setFilters({ ...filters, processing_status: event.target.value as ProcessingStatus | '' })} className={FILTER_CONTROL_CLASS}>
+              <option value="">全部加工状态</option>{Object.entries(PROCESSING_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+            </select>
+          </label>
+          <label className="grid min-w-0 gap-1.5 text-xs font-medium text-slate-600">
+            题型
+            <select
+              value={filters.question_type || ''}
               disabled={busy}
-              onChange={(event) => setFilters({ ...filters, q: event.target.value })}
-              className="w-full rounded-lg border border-slate-300 bg-slate-50/50 py-2 pl-9 pr-3 text-sm text-slate-900 outline-none transition-colors placeholder:text-slate-400 focus:border-indigo-500 focus:bg-white focus:ring-2 focus:ring-indigo-500/20"
-              placeholder={filters.search_mode === 'semantic' ? '描述要找的题意或解题方法' : '输入题干、知识点或方法关键词'}
-            />
+              onChange={(event) => setFilters({ ...filters, question_type: event.target.value })}
+              className={FILTER_CONTROL_CLASS}
+            >
+              <option value="">全部题型</option>
+              <option value="choice">选择题</option>
+              <option value="fill_blank">填空题</option>
+              <option value="subjective">解答题</option>
+              <option value="proof">证明题</option>
+            </select>
+          </label>
+          <label className="grid min-w-0 gap-1.5 text-xs font-medium text-slate-600">
+            状态
+            <select
+              value={filters.quality_status || ''}
+              disabled={busy}
+              onChange={(event) => setFilters({ ...filters, quality_status: event.target.value })}
+              className={FILTER_CONTROL_CLASS}
+            >
+              <option value="">全部状态</option>
+              <option value="active">已入库</option>
+              <option value="provisional">建议复核</option>
+            </select>
+          </label>
+        </div>
+
+        <fieldset className="min-w-0 border-t border-slate-200" aria-describedby={fineFilterHintId} disabled={busy}>
+          <legend className="pr-2 text-sm font-medium text-slate-900">细筛选</legend>
+          <p id={fineFilterHintId} className="mt-2 text-xs leading-5 text-slate-500">答案与解析仅检查库内正文是否有非空白文字，不检查配图，也不判断原卷是否提供答案或解析。</p>
+          <div className="mt-2 grid min-w-0 gap-3 sm:grid-cols-2 xl:grid-cols-[minmax(0,2fr)_repeat(4,minmax(0,1fr))]">
+            <label className="grid min-w-0 gap-1.5 text-xs font-medium text-slate-600">
+              来源标题
+              <input
+                value={filters.source_title ?? ''}
+                maxLength={120}
+                onChange={(event) => setFilters({ ...filters, source_title: event.target.value })}
+                className={`${FILTER_CONTROL_CLASS} placeholder:text-slate-400`}
+                placeholder="输入试卷标题片段"
+              />
+            </label>
+            <FineFilterSelect label="答案正文" options={TEXT_STATUS_OPTIONS} value={filters.answer_text_status} onChange={(answer_text_status) => setFilters({ ...filters, answer_text_status })} />
+            <FineFilterSelect label="解析正文" options={TEXT_STATUS_OPTIONS} value={filters.solution_text_status} onChange={(solution_text_status) => setFilters({ ...filters, solution_text_status })} />
+            <FineFilterSelect label="知识点状态" options={METADATA_STATE_OPTIONS} value={filters.knowledge_state} onChange={(knowledge_state) => setFilters({ ...filters, knowledge_state })} />
+            <FineFilterSelect label="难度状态" options={METADATA_STATE_OPTIONS} value={filters.difficulty_state} onChange={(difficulty_state) => setFilters({ ...filters, difficulty_state })} />
           </div>
-        </label>
-        <label className="grid min-w-0 gap-1.5 text-xs font-medium text-slate-600">
-          检索模式
-          <select aria-label="检索模式" value={filters.search_mode || 'keyword'} disabled={busy} onChange={(event) => setFilters({ ...filters, search_mode: event.target.value as 'keyword' | 'semantic' })} className="rounded-lg border border-slate-300 bg-slate-50/50 px-3 py-2 text-sm">
-            <option value="keyword">关键词</option><option value="semantic">语义（独立向量）</option>
-          </select>
-        </label>
-        <label className="grid min-w-0 gap-1.5 text-xs font-medium text-slate-600">
-          初加工状态
-          <select aria-label="初加工状态" value={filters.processing_status || ''} disabled={busy} onChange={(event) => setFilters({ ...filters, processing_status: event.target.value as ProcessingStatus | '' })} className="rounded-lg border border-slate-300 bg-slate-50/50 px-3 py-2 text-sm">
-            <option value="">全部加工状态</option>{Object.entries(PROCESSING_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-          </select>
-        </label>
-        <label className="grid min-w-0 gap-1.5 text-xs font-medium text-slate-600">
-          题型
-          <select
-            value={filters.question_type || ''}
+        </fieldset>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="submit"
             disabled={busy}
-            onChange={(event) => setFilters({ ...filters, question_type: event.target.value })}
-            className="rounded-lg border border-slate-300 bg-slate-50/50 px-3 py-2 text-sm text-slate-900 outline-none transition-colors focus:border-indigo-500 focus:bg-white focus:ring-2 focus:ring-indigo-500/20"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white shadow-xs transition-all hover:bg-slate-800 active:scale-95 disabled:opacity-50"
           >
-            <option value="">全部题型</option>
-            <option value="choice">选择题</option>
-            <option value="fill_blank">填空题</option>
-            <option value="subjective">解答题</option>
-            <option value="proof">证明题</option>
-          </select>
-        </label>
-        <label className="grid min-w-0 gap-1.5 text-xs font-medium text-slate-600">
-          状态
-          <select
-            value={filters.quality_status || ''}
-            disabled={busy}
-            onChange={(event) => setFilters({ ...filters, quality_status: event.target.value })}
-            className="rounded-lg border border-slate-300 bg-slate-50/50 px-3 py-2 text-sm text-slate-900 outline-none transition-colors focus:border-indigo-500 focus:bg-white focus:ring-2 focus:ring-indigo-500/20"
+            {searching ? '搜索中' : '搜索'}
+          </button>
+          <button
+            type="button"
+            onClick={resetFilters}
+            disabled={busy || (!hasAppliedFilters && !hasDraftChanges && !filters.source_title && pagination.page === 1)}
+            className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 shadow-2xs hover:bg-slate-50 disabled:opacity-50"
           >
-            <option value="">全部状态</option>
-            <option value="active">已入库</option>
-            <option value="provisional">建议复核</option>
-          </select>
-        </label>
-        <button
-          type="submit"
-          disabled={busy}
-          className="inline-flex items-center gap-1.5 self-end rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white shadow-xs transition-all hover:bg-slate-800 active:scale-95 disabled:opacity-50"
-        >
-          {searching ? '搜索中' : '搜索'}
-        </button>
+            重置筛选
+          </button>
+        </div>
       </form>
 
       <div className="min-w-0 text-xs leading-5 text-slate-500">
         <p>{hasLoaded ? `共 ${pagination.total} 道题目 · ${appliedFilters.search_mode === 'semantic' ? '语义检索（按相似度排序）' : '关键词检索'}` : loading || searching ? '正在获取题目列表' : '尚未加载题目列表'}</p>
         <p className="mt-1">关键词覆盖原题与有效特征卡；语义检索仅查当前独立向量空间，始终按相似度排序，模型或索引不可用会明确报错，不会自动回退。</p>
-        {hasDraftChanges ? <p className="mt-1 text-amber-700">筛选有未应用的修改，点击“搜索”后生效；排序仅使用已应用条件。</p> : null}
+        <p role="status" className={hasDraftChanges ? 'mt-1 text-amber-700' : undefined}>
+          {hasDraftChanges ? '筛选有未应用的修改，点击“搜索”后生效；翻页和排序仅使用已应用条件。' : null}
+        </p>
       </div>
 
       {selecting ? (
@@ -403,6 +475,28 @@ export function QuestionLibrary() {
   )
 }
 
+interface FineFilterSelectProps<Value extends string> {
+  label: string
+  options: readonly FineFilterOption<Value>[]
+  value: Value | undefined
+  onChange: (value: Value | undefined) => void
+}
+
+function FineFilterSelect<Value extends string>({ label, options, value, onChange }: FineFilterSelectProps<Value>) {
+  return (
+    <label className="grid min-w-0 gap-1.5 text-xs font-medium text-slate-600">
+      {label}
+      <select
+        value={value ?? ''}
+        onChange={(event) => onChange(options.find((option) => option.value === event.target.value)?.value)}
+        className={FILTER_CONTROL_CLASS}
+      >
+        <option value="">不限</option>
+        {options.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+      </select>
+    </label>
+  )
+}
 
 function deleteDescription(questions: QuestionDto[]) {
   if (!questions.length) return ''

@@ -204,3 +204,42 @@ describe('QuestionLibraryCard', () => {
     expect(container.querySelector('.katex')).not.toBeNull()
   })
 })
+
+describe('QuestionLibraryCard body-presence flags', () => {
+  it('distinguishes explicit true and false body-only flags for answer and solution', () => {
+    renderRow({ has_answer_text: true, has_solution_text: false })
+
+    expect(screen.getByText('答案：有正文')).toBeVisible()
+    expect(screen.getByText('解析：无正文')).toBeVisible()
+  })
+
+  it('keeps answer and solution presence independent', () => {
+    renderRow({ has_answer_text: true })
+
+    expect(screen.getByText('答案：有正文')).toBeVisible()
+    expect(screen.queryByText(/解析：/)).not.toBeInTheDocument()
+  })
+
+  it('does not guess body presence when legacy responses omit the flags', () => {
+    renderRow({ answer_text: 'A', solution_text: '解析正文' })
+
+    expect(screen.queryByText(/答案：/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/解析：/)).not.toBeInTheDocument()
+  })
+
+  it('uses explicit false flags instead of inferring from text, figures or quality status', () => {
+    renderRow({
+      has_answer_text: false,
+      has_solution_text: false,
+      answer_text: 'A',
+      solution_text: '解析正文',
+      quality_status: 'active',
+      figures: [{ artifact_id: 'artifact-1', path: 'images/p1.png' }],
+    })
+
+    expect(screen.getByText('答案：无正文')).toBeVisible()
+    expect(screen.getByText('解析：无正文')).toBeVisible()
+    expect(screen.queryByText('答案：有正文')).not.toBeInTheDocument()
+    expect(screen.queryByText('解析：有正文')).not.toBeInTheDocument()
+  })
+})

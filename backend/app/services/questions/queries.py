@@ -3,7 +3,9 @@
 import uuid
 from typing import Literal
 
-from sqlalchemy import exists, func, or_, select
+from sqlalchemy import and_, exists, func, or_, select
+from sqlalchemy.orm import InstrumentedAttribute
+from sqlalchemy.sql.elements import ColumnElement
 
 from app.models import (
     AuditEvent,
@@ -29,6 +31,42 @@ from app.models.question_processing import QuestionProcessingResult
 from app.services.question_processing.search import latest_status, semantic_query
 
 
+TextPresence = Literal["present", "missing"]
+MetadataState = Literal["confirmed_current", "pending_review", "stale", "unrecorded"]
+
+# Match Python str.strip() whitespace (including U+3000) independently of the PostgreSQL locale.
+_TEXT_WHITESPACE = (
+    "\t\n\v\f\r\x1c\x1d\x1e\x1f \x85\xa0\u1680"
+    "\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a"
+    "\u2028\u2029\u202f\u205f\u3000"
+)
+
+
+def _has_text(column: InstrumentedAttribute[str | None]) -> ColumnElement[bool]:
+    return func.coalesce(func.length(func.btrim(column, _TEXT_WHITESPACE)), 0) > 0
+
+
+def _metadata_state_predicate(
+    state: MetadataState,
+    review_status: InstrumentedAttribute[str | None],
+    applicability: InstrumentedAttribute[str | None],
+) -> ColumnElement[bool]:
+    if state == "confirmed_current":
+        return and_(review_status == "confirmed", applicability == "current")
+    if state == "pending_review":
+        return and_(review_status.in_(("suggested", "needs_review")), applicability == "current")
+    if state == "stale":
+        return applicability == "stale"
+    if state == "unrecorded":
+        return and_(review_status.is_(None), applicability.is_(None))
+    raise BusinessError(ErrorCode.VALIDATION_ERROR, "Invalid question metadata state")
+
+
+def _literal_substring_pattern(value: str) -> str:
+    escaped = value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
 async def question_or_404(db, question_id: uuid.UUID, *, for_update=False) -> Question:
     """按 ID 取正式题，不存在抛 404；可选加行锁。"""
     statement = select(Question).where(Question.id == question_id)
@@ -50,6 +88,11 @@ async def list_questions(
     exam_year=None,
     region=None,
     exam_type=None,
+    source_title: str | None = None,
+    answer_text_status: TextPresence | None = None,
+    solution_text_status: TextPresence | None = None,
+    knowledge_state: MetadataState | None = None,
+    difficulty_state: MetadataState | None = None,
     quality_status=None,
     processing_status=None,
     search_mode="keyword",
@@ -75,7 +118,9 @@ async def list_questions(
         .scalar_subquery()
     )
     processing = func.coalesce(latest_status(Question.id), "pending")
-    statement = select(Question, paper_count.label("paper_count"), processing.label("processing_status"))
+    has_answer_text = _has_text(Question.answer_text)
+    has_solution_text = _has_text(Question.solution_text)
+    statement = select(Question)
     if processing_status:
         statement = statement.where(processing == processing_status)
     if search_mode not in ("keyword", "semantic"):
@@ -89,8 +134,7 @@ async def list_questions(
             QuestionProcessingResult.embedding_space == space)
         ordering = (QuestionProcessingResult.embedding.cosine_distance(vector).asc(), Question.id.asc())
     elif q:
-        escaped = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-        pattern = f"%{escaped}%"
+        pattern = _literal_substring_pattern(q)
         predicates = [
             Question.stem_text.ilike(pattern, escape="\\"),
             Question.answer_text.ilike(pattern, escape="\\"),
@@ -110,6 +154,24 @@ async def list_questions(
         statement = statement.where(Question.grade == grade)
     if quality_status is not None:
         statement = statement.where(Question.quality_status == quality_status)
+    for status, has_text in (
+        (answer_text_status, has_answer_text),
+        (solution_text_status, has_solution_text),
+    ):
+        if status is not None:
+            statement = statement.where(has_text if status == "present" else ~has_text)
+    if knowledge_state is not None:
+        statement = statement.where(
+            _metadata_state_predicate(
+                knowledge_state, Question.knowledge_review_status, Question.knowledge_applicability
+            )
+        )
+    if difficulty_state is not None:
+        statement = statement.where(
+            _metadata_state_predicate(
+                difficulty_state, Question.difficulty_review_status, Question.difficulty_applicability
+            )
+        )
     source_values = {
         Paper.exam_year: exam_year,
         Paper.region: region,
@@ -118,6 +180,11 @@ async def list_questions(
     source_predicates = [
         column == value for column, value in source_values.items() if value is not None
     ]
+    source_title = source_title.strip() if source_title else None
+    if source_title:
+        source_predicates.append(
+            Paper.paper_title.ilike(_literal_substring_pattern(source_title), escape="\\")
+        )
     if source_predicates:
         statement = statement.where(
             exists(
@@ -132,12 +199,18 @@ async def list_questions(
     total = await db.scalar(select(func.count()).select_from(statement.subquery()))
     rows = (
         await db.execute(
-            statement.order_by(*ordering)
+            statement.add_columns(
+                paper_count.label("paper_count"),
+                processing.label("processing_status"),
+                has_answer_text.label("has_answer_text"),
+                has_solution_text.label("has_solution_text"),
+            )
+            .order_by(*ordering)
             .offset((page - 1) * page_size)
             .limit(page_size)
         )
     ).all()
-    question_ids = [question.id for question, _count, _state in rows]
+    question_ids = [row[0].id for row in rows]
     display_numbers = await _paper_numbers(db, question_ids)
     sources = await _paper_sources(db, question_ids)
     return {
@@ -151,8 +224,10 @@ async def list_questions(
                 ),
                 "sources": sources.get(question.id, []),
                 "processing_status": state,
+                "has_answer_text": has_answer,
+                "has_solution_text": has_solution,
             }
-            for question, count, state in rows
+            for question, count, state, has_answer, has_solution in rows
         ],
         "total": total or 0,
         "search_mode": search_mode,

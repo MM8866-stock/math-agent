@@ -532,3 +532,220 @@ describe('question library and detail', () => {
     }
   })
 })
+
+describe('question library fine filters', () => {
+  const TEXT_OPTIONS = [
+    { value: '', label: '不限' },
+    { value: 'present', label: '有正文' },
+    { value: 'missing', label: '无正文' },
+  ]
+  const STATE_OPTIONS = [
+    { value: '', label: '不限' },
+    { value: 'confirmed_current', label: '已确认（当前有效）' },
+    { value: 'pending_review', label: '待人工复核' },
+    { value: 'stale', label: '已过期' },
+    { value: 'unrecorded', label: '未记录' },
+  ]
+
+  /** 读取 select 的 value 与可见文案，锁定后端枚举契约。 */
+  function optionPairs(select: HTMLElement) {
+    return within(select).getAllByRole('option').map((option) => [
+      (option as HTMLOptionElement).value,
+      option.textContent,
+    ])
+  }
+
+  function expectedPairs(options: { value: string; label: string }[]) {
+    return options.map((option) => [option.value, option.label])
+  }
+
+  it('exposes accessible source title and body/metadata fine-filter controls', async () => {
+    render(<QuestionLibrary />)
+    await waitForListReady('题目列表')
+
+    expect(screen.getByLabelText('来源标题')).toHaveAttribute('maxlength', '120')
+    expect(optionPairs(screen.getByLabelText('答案正文'))).toEqual(expectedPairs(TEXT_OPTIONS))
+    expect(optionPairs(screen.getByLabelText('解析正文'))).toEqual(expectedPairs(TEXT_OPTIONS))
+    expect(optionPairs(screen.getByLabelText('知识点状态'))).toEqual(expectedPairs(STATE_OPTIONS))
+    expect(optionPairs(screen.getByLabelText('难度状态'))).toEqual(expectedPairs(STATE_OPTIONS))
+  })
+
+  it('trims source_title, keeps wildcard characters literal and caps input at 120 characters', async () => {
+    const requests = trackListRequests(() => pageOf([question]))
+    const user = userEvent.setup()
+    render(<QuestionLibrary />)
+    await waitForListReady('题目列表')
+
+    const input = screen.getByLabelText('来源标题')
+    await user.type(input, '  2026 徐汇  ')
+    await user.click(screen.getByRole('button', { name: '搜索' }))
+    await waitFor(() => expect(requests[requests.length - 1].get('source_title')).toBe('2026 徐汇'))
+    await waitForListReady('题目列表')
+
+    await user.clear(input)
+    await user.type(input, '100%_讲')
+    await user.click(screen.getByRole('button', { name: '搜索' }))
+    await waitFor(() => expect(requests[requests.length - 1].get('source_title')).toBe('100%_讲'))
+    await waitForListReady('题目列表')
+
+    await user.clear(input)
+    await user.type(input, 'x'.repeat(130))
+    expect(input).toHaveValue('x'.repeat(120))
+  })
+
+  it('sorts with the applied fine filters and keeps edited drafts in the form', async () => {
+    const requests = trackListRequests(() => pageOf([question]))
+    const user = userEvent.setup()
+    render(<QuestionLibrary />)
+    await waitForListReady('题目列表')
+
+    const sourceTitle = screen.getByLabelText('来源标题')
+    await user.type(sourceTitle, '已应用')
+    await user.selectOptions(screen.getByLabelText('答案正文'), 'present')
+    expect(requests).toHaveLength(1)
+
+    await user.click(screen.getByRole('button', { name: '搜索' }))
+    await waitFor(() => expect(requests[1]?.get('source_title')).toBe('已应用'))
+    await waitForListReady('题目列表')
+
+    await user.clear(sourceTitle)
+    await user.type(sourceTitle, '未提交')
+    await user.selectOptions(screen.getByLabelText('答案正文'), 'missing')
+    await user.selectOptions(screen.getByLabelText('知识点状态'), 'stale')
+    expect(requests).toHaveLength(2)
+    await clickSortField(user, '名称')
+
+    await waitFor(() => expect(requests[2]?.get('sort_by')).toBe('name'))
+    const params = requests[2]
+    expect(params.get('source_title')).toBe('已应用')
+    expect(params.get('answer_text_status')).toBe('present')
+    expect(params.get('knowledge_state')).toBeNull()
+    expect(sourceTitle).toHaveValue('未提交')
+    expect(screen.getByLabelText('答案正文')).toHaveValue('missing')
+  })
+
+  it('applies fine filters under their exact query parameter names', async () => {
+    const requests = trackListRequests(() => pageOf([question]))
+    const user = userEvent.setup()
+    render(<QuestionLibrary />)
+    await waitForListReady('题目列表')
+
+    await user.type(screen.getByLabelText('来源标题'), ' 徐汇 ')
+    await user.selectOptions(screen.getByLabelText('答案正文'), 'present')
+    await user.selectOptions(screen.getByLabelText('解析正文'), 'missing')
+    await user.selectOptions(screen.getByLabelText('知识点状态'), 'pending_review')
+    await user.selectOptions(screen.getByLabelText('难度状态'), 'stale')
+    await user.click(screen.getByRole('button', { name: '搜索' }))
+
+    await waitFor(() => expect(requests[requests.length - 1].get('knowledge_state')).toBe('pending_review'))
+    const params = requests[requests.length - 1]
+    expect(params.get('source_title')).toBe('徐汇')
+    expect(params.get('answer_text_status')).toBe('present')
+    expect(params.get('solution_text_status')).toBe('missing')
+    expect(params.get('knowledge_state')).toBe('pending_review')
+    expect(params.get('difficulty_state')).toBe('stale')
+    expect(params.get('page')).toBe('1')
+    // 参数名必须是后端契约的 snake_case，不能把前端字段名直接透传。
+    for (const key of params.keys()) expect(key).not.toMatch(/[A-Z]/)
+  })
+
+  it('keeps applied fine filters, not drafts, when paging', async () => {
+    const requests = trackListRequests((params) => {
+      const page = Number(params.get('page') || '1')
+      return pageOf([
+        { ...question, id: `q-${page}`, stem_text: page === 1 ? '第一页题目' : '第二页题目' },
+      ], 21, page)
+    })
+    const user = userEvent.setup()
+    render(<QuestionLibrary />)
+    await waitForListReady('题目列表')
+
+    await user.type(screen.getByLabelText('来源标题'), '徐汇')
+    await user.selectOptions(screen.getByLabelText('答案正文'), 'present')
+    await user.click(screen.getByRole('button', { name: '搜索' }))
+    await waitFor(() => expect(requests[requests.length - 1].get('source_title')).toBe('徐汇'))
+    await waitForListReady('题目列表')
+
+    await user.clear(screen.getByLabelText('来源标题'))
+    await user.type(screen.getByLabelText('来源标题'), '未提交')
+    await user.selectOptions(screen.getByLabelText('知识点状态'), 'stale')
+    await user.click(screen.getByRole('button', { name: '下一页' }))
+
+    await screen.findByText('第二页题目')
+    const params = requests[requests.length - 1]
+    expect(params.get('page')).toBe('2')
+    expect(params.get('source_title')).toBe('徐汇')
+    expect(params.get('answer_text_status')).toBe('present')
+    expect(params.get('knowledge_state')).toBeNull()
+  })
+
+  it('resets filters to the first page with the applied sort and omits new parameters', async () => {
+    const requests = trackListRequests((params) => {
+      const page = Number(params.get('page') || '1')
+      return pageOf([
+        { ...question, id: `q-${page}`, stem_text: page === 1 ? '第一页题目' : '第二页题目' },
+      ], 21, page)
+    })
+    const user = userEvent.setup()
+    render(<QuestionLibrary />)
+    await waitForListReady('题目列表')
+
+    await user.type(screen.getByLabelText('题干、知识与方法'), '函数')
+    await user.selectOptions(screen.getByLabelText('题型'), 'choice')
+    await user.type(screen.getByLabelText('来源标题'), '徐汇')
+    await user.selectOptions(screen.getByLabelText('答案正文'), 'present')
+    await user.selectOptions(screen.getByLabelText('解析正文'), 'missing')
+    await user.selectOptions(screen.getByLabelText('知识点状态'), 'pending_review')
+    await user.selectOptions(screen.getByLabelText('难度状态'), 'stale')
+    await user.click(screen.getByRole('button', { name: '搜索' }))
+    await waitFor(() => expect(requests[requests.length - 1].get('difficulty_state')).toBe('stale'))
+    await waitForListReady('题目列表')
+
+    await clickSortField(user, '名称')
+    await waitFor(() => expect(requests[requests.length - 1].get('sort_by')).toBe('name'))
+    await waitForListReady('题目列表')
+    await user.click(screen.getByRole('button', { name: '下一页' }))
+    await screen.findByText('第二页题目')
+
+    await user.click(screen.getByRole('button', { name: '重置筛选' }))
+
+    await waitFor(() => expect(requests[requests.length - 1].get('page')).toBe('1'))
+    const params = requests[requests.length - 1]
+    expect(params.get('sort_by')).toBe('name')
+    expect(params.get('sort_order')).toBe('asc')
+    for (const key of [
+      'q', 'question_type', 'quality_status', 'processing_status', 'source_title',
+      'answer_text_status', 'solution_text_status', 'knowledge_state', 'difficulty_state',
+    ]) {
+      expect(params.get(key)).toBeNull()
+    }
+    expect(screen.getByLabelText('来源标题')).toHaveValue('')
+    expect(screen.getByLabelText('答案正文')).toHaveValue('')
+    expect(screen.getByLabelText('知识点状态')).toHaveValue('')
+  })
+
+  it('returns to the first page on reset even when no filters were applied', async () => {
+    const requests = trackListRequests((params) => {
+      const page = Number(params.get('page') || '1')
+      return pageOf([
+        { ...question, id: `q-${page}`, stem_text: page === 1 ? '第一页题目' : '第二页题目' },
+      ], 21, page)
+    })
+    const user = userEvent.setup()
+    render(<QuestionLibrary />)
+    await waitForListReady('题目列表')
+
+    await user.click(screen.getByRole('button', { name: '下一页' }))
+    await screen.findByText('第二页题目')
+
+    await user.click(screen.getByRole('button', { name: '重置筛选' }))
+
+    await waitFor(() => expect(requests[requests.length - 1].get('page')).toBe('1'))
+    const params = requests[requests.length - 1]
+    expect(params.get('sort_by')).toBe('created_at')
+    expect(params.get('sort_order')).toBe('desc')
+    expect(params.get('source_title')).toBeNull()
+    expect(params.get('answer_text_status')).toBeNull()
+    expect(params.get('knowledge_state')).toBeNull()
+  })
+})

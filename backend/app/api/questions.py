@@ -18,6 +18,8 @@ from app.services.questions.editing import assert_version, update_question
 from app.services.questions.deletion import delete_question
 from app.services.questions.publication import lock_question_embedding_purpose
 from app.services.questions.queries import (
+    MetadataState,
+    TextPresence,
     duplicate_candidates,
     list_questions,
     question_audit_events,
@@ -46,6 +48,11 @@ async def question_list(
     exam_year: int | None = None,
     region: str | None = None,
     exam_type: str | None = None,
+    source_title: str | None = Query(None, max_length=120),
+    answer_text_status: TextPresence | None = None,
+    solution_text_status: TextPresence | None = None,
+    knowledge_state: MetadataState | None = None,
+    difficulty_state: MetadataState | None = None,
     quality_status: QuestionQuality | None = None,
     processing_status: Literal["pending", "queued", "running", "ready", "needs_review", "failed", "stale"] | None = None,
     search_mode: Literal["keyword", "semantic"] = "keyword",
@@ -67,6 +74,11 @@ async def question_list(
         exam_year=exam_year,
         region=region,
         exam_type=exam_type,
+        source_title=source_title,
+        answer_text_status=answer_text_status,
+        solution_text_status=solution_text_status,
+        knowledge_state=knowledge_state,
+        difficulty_state=difficulty_state,
         quality_status=quality_status,
         processing_status=processing_status,
         search_mode=search_mode,
