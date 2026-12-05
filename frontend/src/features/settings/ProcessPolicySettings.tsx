@@ -7,9 +7,21 @@ import { getProcessPolicy, updateProcessPolicy, type ChatBindingPurpose, type Pr
 import { toErrorView } from '@/lib/view-models/errors'
 import { SettingsHint } from './SettingsHint'
 
-const FIELDS: Record<string, { label: string; min?: number; max?: number; step?: number }> = {
+const THINKING_LEVEL_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
+  { value: 'inherit', label: '跟随模型默认' },
+  { value: 'off', label: '关闭思考（off）' },
+  { value: 'minimal', label: '极低（minimal）' },
+  { value: 'low', label: '低（low）' },
+  { value: 'medium', label: '中（medium）' },
+  { value: 'high', label: '高（high）' },
+  { value: 'xhigh', label: '超高（xhigh）' },
+  { value: 'max', label: '最大（max）' },
+]
+
+const FIELDS: Record<string, { label: string; min?: number; max?: number; step?: number; options?: ReadonlyArray<{ value: string; label: string }> }> = {
   max_input_chars: { label: '输入字符预算（非 token）', min: 1000, max: 200000, step: 1 },
   timeout_seconds: { label: '单次调用超时（秒）', min: 5, max: 600, step: 1 },
+  thinking_level: { label: '思考强度', options: THINKING_LEVEL_OPTIONS },
   temperature: { label: '温度', min: 0, max: 2, step: 0.01 },
   top_p: { label: 'Top P', min: 0, max: 1, step: 0.01 },
   max_attempts: { label: '单次传输尝试上限（含首次）', step: 1 },
@@ -21,6 +33,7 @@ const FIELDS: Record<string, { label: string; min?: number; max?: number; step?:
 const FIELD_HINTS: Record<string, string> = {
   max_input_chars: '限制每次发送给模型的文本长度，按字符计数。',
   timeout_seconds: '限制单次模型调用的最长等待时间。',
+  thinking_level: '按当前用途独立指定思考强度；选「跟随模型默认」时沿用服务商模型配置的默认思考级别。',
   temperature: '控制生成结果的随机性；值越低，输出通常越稳定。',
   top_p: '控制候选内容的采样范围。',
   max_attempts: '限制一次请求最多尝试发送的次数，包含首次调用。',
@@ -142,10 +155,25 @@ export function ProcessPolicySettings({ purpose, title, onDirtyChange }: { purpo
             <label htmlFor={`${fieldId}-${key}`}>{label}</label>
             {FIELD_HINTS[key] ? <SettingsHint label={`${label}说明`}>{FIELD_HINTS[key]}</SettingsHint> : null}
           </div>
-          <input id={`${fieldId}-${key}`} aria-label={label} type={typeof policy.parameters[key] === 'number' ? 'number' : 'text'} min={field?.min} max={field?.max} step={field?.step || 'any'}
-            value={draft[key] ?? String(policy.parameters[key])} disabled={loading || saving}
-            onChange={(event) => { setDraft((current) => ({ ...current, [key]: event.target.value })); setMessage(null) }}
-            className="w-full min-w-0 rounded-lg border border-slate-300 px-2.5 py-1.5" />
+          {field?.options ? (
+            <select
+              id={`${fieldId}-${key}`}
+              aria-label={label}
+              value={draft[key] ?? String(policy.parameters[key])}
+              disabled={loading || saving}
+              onChange={(event) => { setDraft((current) => ({ ...current, [key]: event.target.value })); setMessage(null) }}
+              className="w-full min-w-0 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5"
+            >
+              {field.options.map((option) => (
+                <option key={option.value} value={option.value}>{option.label}</option>
+              ))}
+            </select>
+          ) : (
+            <input id={`${fieldId}-${key}`} aria-label={label} type={typeof policy.parameters[key] === 'number' ? 'number' : 'text'} min={field?.min} max={field?.max} step={field?.step || 'any'}
+              value={draft[key] ?? String(policy.parameters[key])} disabled={loading || saving}
+              onChange={(event) => { setDraft((current) => ({ ...current, [key]: event.target.value })); setMessage(null) }}
+              className="w-full min-w-0 rounded-lg border border-slate-300 px-2.5 py-1.5" />
+          )}
         </div>
       })}
     </div> : null}
@@ -158,7 +186,7 @@ export function ProcessPolicySettings({ purpose, title, onDirtyChange }: { purpo
       <summary className="w-fit cursor-pointer rounded font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-500">技术详情</summary>
       <div className="mt-2 space-y-2 rounded-lg bg-slate-50 p-3">
         <p className="break-words">流程版本 {policy.version} · 初始化来源：{policy.initialization_source} · 版本创建时间：{policy.created_at}</p>
-        <p>输入按字符计数；上下文窗口、最大输出 tokens 和默认思考级别统一使用服务商模型配置，保存后对后续调用生效。</p>
+        <p>输入按字符计数；上下文窗口和最大输出 tokens 统一使用服务商模型配置，思考强度可在此按用途独立覆盖（默认跟随服务商模型配置）。</p>
         <h4 className="font-medium">执行约束（只读）</h4>
         <dl>{Object.entries({ ...Object.fromEntries(Object.entries(policy.parameters).filter(([key]) => key !== 'max_output_tokens' && !editable.includes(key))), ...policy.fixed_parameters }).filter(([key]) => key !== 'max_output_tokens').map(([key, value]) =>
           <div key={key} className="mt-1 flex flex-wrap gap-2 break-words"><dt>{fieldConfig(key)?.label || key}（{key}）</dt><dd className="min-w-0">{String(value)}</dd></div>,

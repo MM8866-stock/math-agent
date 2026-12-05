@@ -123,3 +123,33 @@ it('keeps the edited timeout on backend validation failure, and explicit reload 
   expect(await screen.findByLabelText('单次调用超时（秒）')).toHaveValue(600)
   expect(screen.getByRole('button', { name: '保存流程设置' })).toBeDisabled()
 })
+
+it('renders thinking_level select and PATCHes only thinking_level when changed', async () => {
+  const withThinking: ProcessPolicyDto = {
+    ...policy('question_layout'),
+    parameters: { ...policy('question_layout').parameters, thinking_level: 'inherit' },
+    editable_fields: ['max_input_chars', 'timeout_seconds', 'thinking_level'],
+  }
+  const patch = vi.fn()
+  server.use(
+    http.get(`${BASE}/settings/process-policies/question_layout`, () => HttpResponse.json(withThinking)),
+    http.patch(`${BASE}/settings/process-policies/question_layout`, async ({ request }) => {
+      const body = await request.json()
+      patch(body)
+      return HttpResponse.json({
+        ...withThinking,
+        version: 4,
+        parameters: { ...withThinking.parameters, thinking_level: 'off' },
+      })
+    }),
+  )
+  const user = userEvent.setup()
+  render(<ProcessPolicySettings purpose="question_layout" title="定位" />)
+  const select = await screen.findByLabelText('思考强度')
+  expect(select).toHaveValue('inherit')
+  await user.selectOptions(select, 'off')
+  await user.click(screen.getByRole('button', { name: '保存流程设置' }))
+  await waitFor(() => expect(patch).toHaveBeenCalledWith({ version: 3, parameters: { thinking_level: 'off' } }))
+  expect(await screen.findByText(/已保存，仅影响新任务/)).toBeVisible()
+})
+
