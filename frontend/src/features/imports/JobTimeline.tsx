@@ -168,10 +168,10 @@ export function JobTimeline({ job }: { job: ImportJobDto }) {
                 <span aria-hidden="true" className={`size-2 shrink-0 rounded-full ${dotClass}`} />
                 {job.recognition_evaluation && key === 'extracting_questions' ? '双路识别评估' : label}
               </span>
-              <span className="inline-flex flex-wrap items-center gap-1.5 text-xs text-slate-500 tabular-nums">
-                <span className={`rounded-full px-2 py-0.5 font-medium ${badgeClass}`}>{status.label}</span>
-                {time ? <span>· {time}</span> : null}
-                {detail ? <span>· {detail}</span> : null}
+              <span className={`rounded-full px-2 py-0.5 text-xs font-medium tabular-nums ${badgeClass}`}>
+                {status.label}
+                {time ? ` · ${time}` : ''}
+                {detail ? ` · ${detail}` : ''}
               </span>
             </div>
             {reviewing ? <progress aria-label="AI 图文一致性审核进度" value={reviewProgress?.percent} max={100} className="mt-2 h-2 w-full accent-indigo-600" /> : null}
