@@ -72,8 +72,7 @@ docs/**/*temp*.md
 docs/**/*WIP*.md
 
 # 敏感报告（包含密钥、密码等）
-docs/reviews/*sensitive*.md
-docs/reports/*sensitive*.md
+docs/delivery/reports/**/*sensitive*.md
 
 # 大型媒体文件（考虑使用 Git LFS）
 docs/**/*.mp4

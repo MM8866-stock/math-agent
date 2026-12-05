@@ -41,7 +41,7 @@
 | 参考型（指南、手册、规范、架构总览、实现细节参考、模板、README） | 不带日期 | `前后端联调测试指南.md` |
 | 滚动记录（教训账本、集成测试记录、目标账本） | 不带日期，主题即用途 | `教训账本.md`、`集成测试记录.md` |
 | 架构决策记录 | 文件 `编号-标题.md`，正文标题 `# ADR-编号: 标题` | `0009-停用-trellis-与-superpowers-约束.md` |
-| 图片素材目录 | `assets/用途-YYYYMMDD/`，文件用英文短横线小写 | `docs/engineering/architecture/assets/model-service-ux-review-20260913/simple-flow.svg` |
+| 图片素材目录 | `assets/用途-YYYYMMDD/`，文件用英文短横线小写 | `docs/engineering/architecture/assets/model-service-ux-review-20260914/simple-flow.svg` |
 
 - 主题用中文，可含必要英文术语（如 `Java`、`Embedding`）；文件名不含空格和 `:`、`/`、`\` 等字符。
 - 文件名不用 `draft`、`temp`、`WIP`、`sensitive` 等词，`.gitignore` 会静默忽略（见第 10 节）。
@@ -97,16 +97,22 @@
 
 ## 9. 验证
 
-文档类改动提交前至少完成：
+文档类改动提交前优先运行仓库自带的零依赖自动校验脚本（已接入 `.github/workflows/ci.yml`）：
+
+```bash
+python3 -S scripts/check_docs.py
+```
+
+如需排查尚未清理的历史存量基线项，可追加 `--no-baseline` 参数。脚本与人工复核共同覆盖以下检查：
 
 | 检查 | 方法 |
 |---|---|
-| 相对链接可解析 | 解析 Markdown 链接并逐个 stat 目标；断链必须为 0（明确标注的历史样例除外） |
-| 被引用的路径存在 | 抓取文中 `backend/…`、`frontend/…`、`scripts/…`、`docs/…` 路径逐个核对 |
-| 索引覆盖 | 目录内文档与 README 索引对账，缺登记即补齐；`docs/README.md` 的每个目录行指向真实索引 |
-| 编码 | `LC_ALL=C grep -rl $'\xef\xbf\xbd' docs` 查替换字符（U+FFFD） |
-| 命名合规 | 按第 3 节核对文件类型与文件名 |
-| 迁移正确性 | 改名/搬迁后 `git status` 应显示 rename，而不是“删除+新增” |
+| 相对链接可解析 | `scripts/check_docs.py` 解析 Markdown 链接并逐个 stat 目标；断链必须为 0 |
+| 被引用的路径存在 | `scripts/check_docs.py` 校验长期有效文档中 `backend/…`、`frontend/…`、`scripts/…`、`docs/…` 路径存在性 |
+| 索引覆盖与防重复 | `scripts/check_docs.py` 对目录内文档与 README 索引双向对账，拦截漏登与重复主条目；校验 `docs/README.md` 指向真实索引 |
+| 编码 | `scripts/check_docs.py`（或 `LC_ALL=C grep -rl $'\xef\xbf\xbd' docs`）查 UTF-8 解码与替换字符（U+FFFD） |
+| 命名与状态行合规 | `scripts/check_docs.py` 按第 3、4 节核对文件名、单个 `# 标题` 及新增设计/计划的状态行 |
+| 迁移正确性 | 改名/搬迁后人工确认 `git status` 应显示 rename，而不是“删除+新增” |
 
 未执行的检查不得写成已通过；检查方法、命令与结果记入对应报告或提交说明。
 
@@ -114,7 +120,7 @@
 
 - 临时脚本、备份、原始日志和中间产物放会话 scratch，不写入 `docs/`。
 - 归档材料须脱敏：不提交凭证、私钥、真实 Token、私有原件。
-- `.gitignore` 会静默忽略 `docs/**/*draft*.md`、`docs/**/*temp*.md`、`docs/**/*WIP*.md`、`docs/reviews/*sensitive*.md`、`docs/reports/*sensitive*.md` 与视频文件；用这些词命名会导致文件不被跟踪。
+- `.gitignore` 会静默忽略 `docs/**/*draft*.md`、`docs/**/*temp*.md`、`docs/**/*WIP*.md`、`docs/delivery/reports/**/*sensitive*.md` 与视频文件；用这些词命名会导致文件不被跟踪。
 
 ## 11. 常见反例
 

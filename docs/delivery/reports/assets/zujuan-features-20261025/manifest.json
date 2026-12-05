@@ -1,0 +1,77 @@
+{
+  "date": "2026-10-25",
+  "site": "https://zujuan.xkw.com/",
+  "note": "仅收录经视觉检查的公开页面或本次测试资产截图；不含账号名、原有自建卷名、凭证与完整原始浏览日志。",
+  "images": [
+    {
+      "file": "traditional-settings.png",
+      "mediaType": "image/png",
+      "bytes": 637995,
+      "sha256": "07a1f76b2ca65f851ecee26c93a5cdda298498d26c155b65b861e5a5678da273",
+      "sourceCapture": "smart-settings.png"
+    },
+    {
+      "file": "blueprint-table.png",
+      "mediaType": "image/png",
+      "bytes": 149905,
+      "sha256": "11b7ecfd33420c53672d628700c46e9c2391caf56ac46bfbf0ee6070287b625a",
+      "sourceCapture": "blueprint-table-ready.png"
+    },
+    {
+      "file": "blueprint-reuse-warning.png",
+      "mediaType": "image/png",
+      "bytes": 451448,
+      "sha256": "c5ecd220b72674fa845909f2998bc22f69471e4b183b925b0ad20b19f22bc578",
+      "sourceCapture": "blueprint-reuse-warning.png"
+    },
+    {
+      "file": "ai-entry.png",
+      "mediaType": "image/png",
+      "bytes": 442402,
+      "sha256": "ed97e260f28506ca455d0052397e797a85d5dc8d3943536340f6d697e3cf1664",
+      "sourceCapture": "ai-entry.png"
+    },
+    {
+      "file": "ai-generated-paper.png",
+      "mediaType": "image/png",
+      "bytes": 259575,
+      "sha256": "1e8641f87d5c6af209aca3a7045e881f640034db96e6e6676822d906fb5fa580",
+      "sourceCapture": "ai-generated-paper.png"
+    },
+    {
+      "file": "ai-blueprint.png",
+      "mediaType": "image/png",
+      "bytes": 184464,
+      "sha256": "0741366537fe1dac6f12c7705378d890857541b7571d7dc4545ad67b4047bf95",
+      "sourceCapture": "ai-question-parameters.png"
+    },
+    {
+      "file": "ai-download-warning.png",
+      "mediaType": "image/png",
+      "bytes": 494808,
+      "sha256": "f1cf7b8f1bb186667920cda3be7c034db4534af4c74e0faf98573dd9d06f6966",
+      "sourceCapture": "ai-download-draft-warning.png"
+    },
+    {
+      "file": "paper-analysis.png",
+      "mediaType": "image/png",
+      "bytes": 481165,
+      "sha256": "6e9171b043f916ada2ff9e2387a645891408ec14a658f835aa63ecbab68d10f1",
+      "sourceCapture": "paper-analysis-top.png"
+    },
+    {
+      "file": "download-options.png",
+      "mediaType": "image/png",
+      "bytes": 470108,
+      "sha256": "9972100451f3e5c4a14c6d65c599c2ecbaa213946b5e53ff174040af1f572c0f",
+      "sourceCapture": "public-download-options.png"
+    },
+    {
+      "file": "editor-toolbar.png",
+      "mediaType": "image/png",
+      "bytes": 10862,
+      "sha256": "9499011b56b8cb93e1165dd03fdee2aa9d5571c495f8f42454101f721d1d93c9",
+      "sourceCapture": "editor-question-toolbar-verified.png"
+    }
+  ]
+}
