@@ -267,6 +267,7 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
     selectId(candidateId)
     if (candidateId) {
       setError(null)
+      setNotice(null)
       setContext(null)
       setDraft(null)
       setBaseline('')
@@ -822,8 +823,26 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
   const onShortcutToggle = useEffectEvent((candidateId: string) => toggleSelected(candidateId))
 
   useEffect(() => {
+    if (!dirty) return
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault()
+      event.returnValue = ''
+    }
+    window.addEventListener('beforeunload', handleBeforeUnload)
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload)
+  }, [dirty])
+
+  useEffect(() => {
+    const anyModalOpen = Boolean(
+      reparseOpen || batchAction || duplicateOpen || leaveOpen || conflictOpen || reopenJobId !== null,
+    )
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (reparseOpen) return
+      if (anyModalOpen) return
+      if (e.key === 'Escape' && showKeyboardHelp) {
+        setShowKeyboardHelp(false)
+        return
+      }
+      if (showKeyboardHelp) return
       const activeEl = document.activeElement
       const isInput =
         activeEl &&
@@ -836,7 +855,7 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
       if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
         e.preventDefault()
         if (dirty) {
-          void onShortcutSave()
+          if (draft?.stem.trim()) void onShortcutSave()
         } else if (!approveBlockedReason && !busy && context) {
           void onShortcutApprove()
         }
@@ -846,26 +865,24 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
       // 如果在输入框内聚焦，不拦截单键导航与勾选
       if (isInput) return
 
-      if (e.key === 'j' || e.key === 'J' || e.key === 'ArrowDown') {
+      if (e.key === 'j' || e.key === 'J') {
         e.preventDefault()
         if (nextId) onShortcutMove(nextId)
-      } else if (e.key === 'k' || e.key === 'K' || e.key === 'ArrowUp') {
+      } else if (e.key === 'k' || e.key === 'K') {
         e.preventDefault()
         if (prevId) onShortcutMove(prevId)
-      } else if (e.key === 'x' || e.key === 'X') {
+      } else if ((e.key === 'x' || e.key === 'X') && !onExit) {
         e.preventDefault()
         if (selectedId) onShortcutToggle(selectedId)
       } else if (e.key === '?' || (e.shiftKey && e.key === '/')) {
         e.preventDefault()
         setShowKeyboardHelp((prev) => !prev)
-      } else if (e.key === 'Escape' && showKeyboardHelp) {
-        setShowKeyboardHelp(false)
       }
     }
 
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [nextId, prevId, selectedId, dirty, approveBlockedReason, busy, context, showKeyboardHelp, reparseOpen])
+  }, [nextId, prevId, selectedId, dirty, draft, approveBlockedReason, busy, context, showKeyboardHelp, reparseOpen, batchAction, duplicateOpen, leaveOpen, conflictOpen, reopenJobId, onExit])
 
   /**
    * 第二次审核里发现裁漏内容时的退回入口。
@@ -991,12 +1008,12 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
           >
             <Keyboard className="size-4 text-slate-500" />
             <span className="hidden sm:inline">快捷键</span>
-            <kbd className="rounded bg-slate-100 px-1 py-0.5 text-2xs text-slate-500 font-mono">?</kbd>
+            <kbd className="rounded bg-slate-100 px-1 py-0.5 text-[11px] text-slate-500 font-mono">?</kbd>
           </button>
         </div>
       </header>
       {notice ? (
-        <div role="status" className="card-elevated mb-4 flex items-center justify-between rounded-xl border border-emerald-200/80 bg-emerald-50/80 p-3.5 text-sm text-emerald-800 shadow-2xs">
+        <div role="status" className="mb-4 flex items-center justify-between rounded-xl border border-emerald-200/80 bg-emerald-50/80 p-3.5 text-sm text-emerald-800 shadow-2xs">
           <div>
             {notice}
             {reopenedJobId && notice === REOPEN_CROP_DONE ? (
@@ -1012,7 +1029,7 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
       ) : null}
 
       {filters.paper_id ? (
-        <div className="card-elevated mb-4 flex items-center justify-between rounded-xl border border-amber-200/80 bg-amber-50/70 px-4 py-2.5 text-sm text-amber-900 shadow-2xs">
+        <div className="mb-4 flex items-center justify-between rounded-xl border border-amber-200/80 bg-amber-50/70 px-4 py-2.5 text-sm text-amber-900 shadow-2xs">
           <span>只显示{paperFilterTitle ? `《${paperFilterTitle}》` : '本试卷'}的候选题。</span>
           <button
             type="button"
@@ -1186,27 +1203,33 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
       ) : null}
       {conflictOpen ? (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4">
-          <section role="dialog" aria-modal="true" aria-labelledby="conflict-title" className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl">
+          <section role="dialog" aria-modal="true" aria-labelledby="conflict-title" className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-2xl bg-white p-6 shadow-2xl">
             <h2 id="conflict-title" className="text-lg font-semibold text-slate-950">候选题已被其他操作更新</h2>
-            <p className="mt-3 text-sm text-slate-600">已保留当前编辑内容，未用新结果覆盖。请先复制需要保留的内容；确认移动到下一题将放弃当前草稿，重新打开此题后再核对最新版本。</p>
-            <button type="button" onClick={() => { setConflictOpen(false); setSubmissionDisabled(false); moveTo(nextId) }} className="mt-6 w-full rounded-lg bg-slate-950 px-4 py-2 text-sm font-medium text-white">知道了，下一题</button>
+            <p className="mt-3 text-sm text-slate-600">已保留当前编辑内容，未用新结果覆盖。你可以先留在本题复制草稿，或直接放弃当前草稿并移动到下一题。</p>
+            <div className="mt-6 flex flex-wrap justify-end gap-2">
+              <button type="button" onClick={() => setConflictOpen(false)} className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50">留在本题复制</button>
+              <button type="button" onClick={() => { setConflictOpen(false); setSubmissionDisabled(false); moveTo(nextId) }} className="rounded-lg bg-slate-950 px-4 py-2 text-sm font-medium text-white">知道了，下一题</button>
+            </div>
           </section>
         </div>
       ) : null}
       {showKeyboardHelp ? (
         <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="keyboard-help-title"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs animate-in fade-in"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs animate-fade-in"
+          onMouseDown={(event) => { if (event.target === event.currentTarget) setShowKeyboardHelp(false) }}
         >
-          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl">
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="keyboard-help-title"
+            className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl"
+          >
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <div className="flex items-center gap-2">
                 <Keyboard className="size-5 text-indigo-600" />
-                <h3 id="keyboard-help-title" className="text-base font-semibold text-slate-900">
+                <h2 id="keyboard-help-title" className="text-base font-semibold text-slate-900">
                   审核中心键盘快捷键
-                </h3>
+                </h2>
               </div>
               <button
                 type="button"
@@ -1220,22 +1243,18 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
             <div className="mt-4 space-y-3 text-sm text-slate-600">
               <div className="flex items-center justify-between py-1">
                 <span>下一道题</span>
-                <span className="flex gap-1">
-                  <kbd className="rounded border border-slate-200 bg-slate-100 px-2 py-0.5 font-mono text-xs">J</kbd>
-                  <kbd className="rounded border border-slate-200 bg-slate-100 px-2 py-0.5 font-mono text-xs">↓</kbd>
-                </span>
+                <kbd className="rounded border border-slate-200 bg-slate-100 px-2 py-0.5 font-mono text-xs">J</kbd>
               </div>
               <div className="flex items-center justify-between py-1">
                 <span>上一道题</span>
-                <span className="flex gap-1">
-                  <kbd className="rounded border border-slate-200 bg-slate-100 px-2 py-0.5 font-mono text-xs">K</kbd>
-                  <kbd className="rounded border border-slate-200 bg-slate-100 px-2 py-0.5 font-mono text-xs">↑</kbd>
-                </span>
+                <kbd className="rounded border border-slate-200 bg-slate-100 px-2 py-0.5 font-mono text-xs">K</kbd>
               </div>
-              <div className="flex items-center justify-between py-1">
-                <span>勾选 / 取消勾选当前题</span>
-                <kbd className="rounded border border-slate-200 bg-slate-100 px-2 py-0.5 font-mono text-xs">X</kbd>
-              </div>
+              {!onExit ? (
+                <div className="flex items-center justify-between py-1">
+                  <span>勾选 / 取消勾选当前题</span>
+                  <kbd className="rounded border border-slate-200 bg-slate-100 px-2 py-0.5 font-mono text-xs">X</kbd>
+                </div>
+              ) : null}
               <div className="flex items-center justify-between py-1">
                 <span>快速保存 / 批准当前题</span>
                 <kbd className="rounded border border-slate-200 bg-slate-100 px-2 py-0.5 font-mono text-xs">Cmd / Ctrl + Enter</kbd>
@@ -1246,9 +1265,9 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
               </div>
             </div>
             <p className="mt-4 border-t border-slate-100 pt-3 text-xs text-slate-400">
-              注：在编辑框、下拉框聚焦打字时，单字母快捷键会自动休眠，避免干扰编辑。
+              注：在编辑框、下拉框聚焦打字或弹窗打开时，单字母快捷键会自动休眠，避免干扰编辑。
             </p>
-          </div>
+          </section>
         </div>
       ) : null}
     </main>

@@ -5,7 +5,7 @@
 
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { isAxiosError } from 'axios'
 
 import type { QuestionFigureDto, ReviewContextDto } from '@/lib/api'
@@ -317,11 +317,6 @@ function candidateFigureEntries(value: unknown): CandidateFigureEntry[] {
   })
 }
 
-/** 本次加载的身份：换候选题、换 figures（含选项关联）、重试都会变，旧结果不能顶替新身份。 */
-function candidateFiguresKey(candidateId: string, value: unknown, attempt: number): string {
-  const entries = candidateFigureEntries(value).map((entry) => `${entry.artifactId || ''}:${entry.path}:${entry.role ?? ''}:${entry.optionLabel ?? ''}`)
-  return `${candidateId}|${attempt}|${entries.join('|')}`
-}
 
 /** blob 响应的错误体读不到结构化错误码，按状态给可执行说明；本地失败（空文件等）保留自己的原因。 */
 function figureProblem(cause: unknown): string {
@@ -361,20 +356,28 @@ function CandidateFigures({ candidateId, value, preview, optionLabels, disabled,
 }) {
   const [attempt, setAttempt] = useState(0)
   const [loaded, setLoaded] = useState<{ key: string; urls: Record<string, string>; errors: Record<string, string> } | null>(null)
+  const artifactIds = useMemo(() => {
+    const ids: string[] = []
+    for (const entry of candidateFigureEntries(value)) {
+      if (entry.artifactId && !ids.includes(entry.artifactId)) ids.push(entry.artifactId)
+    }
+    return ids
+  }, [value])
+  const artifactSignature = artifactIds.join(',')
+  const expectedKey = `${candidateId}:${attempt}:${artifactSignature}`
 
   useEffect(() => {
     const controller = new AbortController()
-    // 本次加载创建的对象 URL 全在这里释放：切换候选题、重试、卸载和失败都不留给下一次。
+    // 本次加载创建的对象 URL 全在这里释放：切换候选题、artifact 变化、重试、卸载和失败都不留给下一次。
     const urls: string[] = []
-    const expectedKey = candidateFiguresKey(candidateId, value, attempt)
+    const ids = artifactSignature ? artifactSignature.split(',') : []
     let active = true
     const load = async () => {
       const ready: Record<string, string> = {}
       const errors: Record<string, string> = {}
-      for (const entry of candidateFigureEntries(value)) {
-        if (!entry.artifactId) continue
+      await Promise.all(ids.map(async (artifactId) => {
         try {
-          const blob = await getCandidateFigure(candidateId, entry.artifactId, controller.signal)
+          const blob = await getCandidateFigure(candidateId, artifactId, controller.signal)
           if (!active || controller.signal.aborted) return
           if (!blob.size) throw new Error(FIGURE_EMPTY_ASSET)
           const url = URL.createObjectURL(blob)
@@ -382,16 +385,17 @@ function CandidateFigures({ candidateId, value, preview, optionLabels, disabled,
           // HTTP 200 不等于能看：同一份 Blob 要让浏览器解出图像才算可核对。
           if (await probeImageDecodes(url) === 'failed') {
             URL.revokeObjectURL(url)
-            urls.splice(urls.indexOf(url), 1)
-            errors[entry.artifactId] = FIGURE_DECODE_PROBLEM
-            continue
+            const idx = urls.indexOf(url)
+            if (idx >= 0) urls.splice(idx, 1)
+            errors[artifactId] = FIGURE_DECODE_PROBLEM
+            return
           }
-          ready[entry.artifactId] = url
+          ready[artifactId] = url
         } catch (cause) {
           if (controller.signal.aborted) return
-          errors[entry.artifactId] = figureProblem(cause)
+          errors[artifactId] = figureProblem(cause)
         }
-      }
+      }))
       if (!active) return
       setLoaded({ key: expectedKey, urls: ready, errors })
     }
@@ -401,11 +405,11 @@ function CandidateFigures({ candidateId, value, preview, optionLabels, disabled,
       controller.abort()
       urls.forEach((url) => URL.revokeObjectURL(url))
     }
-  }, [attempt, candidateId, value])
+  }, [artifactSignature, candidateId, expectedKey])
 
   const entries = candidateFigureEntries(value).map((entry, position) => ({ ...entry, caption: figureCaption(entry.path, position) }))
-  // 旧结果只在身份一致时使用：换候选题、换 figures、重试期间一律按加载中处理。
-  const current = loaded?.key === candidateFiguresKey(candidateId, value, attempt) ? loaded : null
+  // 旧结果只在 artifact 集合与重试轮次一致时使用：修改角色或选项归属时复用已解码图像。
+  const current = loaded?.key === expectedKey ? loaded : null
   const withArtifact = entries.filter((entry): entry is CandidateFigureEntry & { artifactId: string; caption: string } => entry.artifactId !== null)
   const withoutArtifact = entries.filter((entry) => entry.artifactId === null)
   // 只解析已登记、角色为题干的精确路径；不猜 MinerU 文件名，不请求模型给出的 URL。

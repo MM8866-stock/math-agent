@@ -135,6 +135,17 @@ export function SourceBundleViewer({
   const [, setRetiredEpoch] = useState(0)
   const [imageFailure, setImageFailure] = useState<{ identity: string; message: string } | null>(null)
   const [pickedPartId, setPickedPartId] = useState<string | null>(null)
+  const [zoom, setZoom] = useState<1 | 1.5 | 2>(1)
+  const [lightboxOpen, setLightboxOpen] = useState(false)
+
+  useEffect(() => {
+    if (!lightboxOpen) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setLightboxOpen(false)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [lightboxOpen])
   const readinessRef = useRef(onReadiness)
   const verificationRef = useRef(onMaterialVerification)
   const loadedRef = useRef<LoadedState | null>(null)
@@ -392,9 +403,10 @@ export function SourceBundleViewer({
     : comparison?.parts[0]
   // 候选 DTO 不带裁剪任务 id，只能从确认材料的受控预览路径读回来；读不到就不给退回入口。
   const jobId = comparison ? sourceJobId(comparison) : null
+  const activePartUrl = selected && display ? display.partUrls[selected.part_id] : undefined
 
   return (
-    <section aria-label="确认材料对照" className="flex min-h-[42rem] min-w-0 flex-col rounded-xl border border-slate-200 bg-white p-4">
+    <section aria-label="确认材料对照" className="flex min-h-[42rem] min-w-0 flex-col rounded-xl border border-slate-200 bg-white p-4 xl:sticky xl:top-6 xl:max-h-[calc(100vh-3rem)] xl:overflow-y-auto">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 className="font-semibold text-slate-950">原题对照</h2>
         <div className="flex items-center gap-2">
@@ -420,9 +432,33 @@ export function SourceBundleViewer({
       ) : (
         <div className="mt-4 space-y-4">
           {pending ? <p role="status" className="text-sm text-slate-600">正在加载确认材料…当前仅供只读预览，尚不能通过。</p> : null}
-          <div className="flex flex-wrap gap-2 text-xs text-slate-600">
-            <span>答案：{isZjwQuestion && comparison.answer_state === 'not_selected' ? '本次未采集' : sourceStateLabel(comparison.answer_state)}</span>
-            <span>解析：{isZjwQuestion && comparison.solution_state === 'not_selected' ? '本次未采集' : sourceStateLabel(comparison.solution_state)}</span>
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+            <div className="flex flex-wrap gap-2">
+              <span>答案：{isZjwQuestion && comparison.answer_state === 'not_selected' ? '本次未采集' : sourceStateLabel(comparison.answer_state)}</span>
+              <span>解析：{isZjwQuestion && comparison.solution_state === 'not_selected' ? '本次未采集' : sourceStateLabel(comparison.solution_state)}</span>
+            </div>
+            {activePartUrl ? (
+              <div className="flex items-center gap-1.5">
+                {([1, 1.5, 2] as const).map((level) => (
+                  <button
+                    key={level}
+                    type="button"
+                    aria-pressed={zoom === level}
+                    onClick={() => setZoom(level)}
+                    className={`rounded border px-2 py-0.5 text-xs ${zoom === level ? 'border-indigo-500 bg-indigo-50 font-medium text-indigo-700' : 'border-slate-200 text-slate-600 hover:bg-slate-50'}`}
+                  >
+                    {Math.round(level * 100)}%
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => setLightboxOpen(true)}
+                  className="rounded border border-slate-200 px-2 py-0.5 text-xs text-slate-700 hover:bg-slate-50"
+                >
+                  放大查看
+                </button>
+              </div>
+            ) : null}
           </div>
           {loaded?.issues.map((issue) => <p key={issue} role="alert" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">{issue}</p>)}
           {imageProblem ? (
@@ -445,17 +481,24 @@ export function SourceBundleViewer({
               </button>
             ))}
           </div> : null}
-          <figure className="w-full bg-white">
-            {display.partUrls[selected.part_id] ? (
+          <figure className="w-full overflow-x-auto bg-white">
+            {activePartUrl ? (
               // eslint-disable-next-line @next/next/no-img-element -- blob from the authenticated API cannot use the image optimizer.
-              <img src={display.partUrls[selected.part_id]} alt={`原题 · ${roleLabel(selected.role)}`} className="block h-auto w-full object-contain" onError={() => noteImageProblem(PART_IMAGE_PROBLEM)} />
+              <img
+                src={activePartUrl}
+                alt={`原题 · ${roleLabel(selected.role)}`}
+                style={zoom > 1 ? { width: `${zoom * 100}%`, maxWidth: 'none' } : undefined}
+                className="block h-auto w-full cursor-zoom-in object-contain"
+                onClick={() => setLightboxOpen(true)}
+                onError={() => noteImageProblem(PART_IMAGE_PROBLEM)}
+              />
             ) : <p className="text-sm text-red-700">这一片段的图像没有加载，不能用示意图代替。</p>}
           </figure>
           {onSupplement && !isZjwQuestion ? (
             <PartSupplement
               key={selected.part_id}
               part={selected}
-              imageUrl={display.partUrls[selected.part_id]}
+              imageUrl={activePartUrl}
               disabled={pending || supplementDisabled}
               note={supplementNote}
               onSubmit={onSupplement}
@@ -466,6 +509,30 @@ export function SourceBundleViewer({
           ) : null}
         </div>
       )}
+      {lightboxOpen && activePartUrl && selected ? (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="原题大图预览"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4"
+          onMouseDown={(event) => { if (event.target === event.currentTarget) setLightboxOpen(false) }}
+        >
+          <div className="relative max-h-[92vh] max-w-[92vw] overflow-auto rounded-xl bg-white p-3 shadow-2xl">
+            <div className="mb-2 flex items-center justify-between gap-4">
+              <span className="text-sm font-medium text-slate-800">原题 · {roleLabel(selected.role)}</span>
+              <button
+                type="button"
+                onClick={() => setLightboxOpen(false)}
+                className="rounded-lg border border-slate-300 px-3 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              >
+                关闭
+              </button>
+            </div>
+            {/* eslint-disable-next-line @next/next/no-img-element -- authenticated blob URL */}
+            <img src={activePartUrl} alt={`原题大图 · ${roleLabel(selected.role)}`} className="block max-h-[82vh] w-auto max-w-none object-contain" />
+          </div>
+        </div>
+      ) : null}
     </section>
   )
 }

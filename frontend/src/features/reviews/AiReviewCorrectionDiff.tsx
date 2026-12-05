@@ -1,5 +1,6 @@
 /** 只读修复审计展示：沿用题目公式渲染，完整公式作为差异单元，不解释审核结论。 */
 
+import { memo, useMemo } from 'react'
 import { InlineMath } from 'react-katex'
 
 import { QuestionContent } from '@/components/QuestionContent'
@@ -192,18 +193,36 @@ function figureValues(before: unknown, after: unknown) {
   }
 }
 
-export function AiReviewCorrectionDiff({ field, before, after, historical = false }: { field: string; before: unknown; after: unknown; historical?: boolean }) {
-  const figures = field === 'figures' ? figureValues(before, after) : null
-  const previous = figures?.before ?? readableCorrectionValue(field, before)
-  const next = figures?.after ?? readableCorrectionValue(field, after)
-  const parts = textDiff(previous, next)
-  const compact = previous.length > 160 || next.length > 160
-  const hasChanges = parts?.some((part) => part.kind !== 'same')
+export const AiReviewCorrectionDiff = memo(function AiReviewCorrectionDiff({
+  field,
+  before,
+  after,
+  historical = false,
+}: {
+  field: string
+  before: unknown
+  after: unknown
+  historical?: boolean
+}) {
+  const { figures, previous, next, parts, compact, hasChanges } = useMemo(() => {
+    const nextFigures = field === 'figures' ? figureValues(before, after) : null
+    const prevText = nextFigures?.before ?? readableCorrectionValue(field, before)
+    const nextText = nextFigures?.after ?? readableCorrectionValue(field, after)
+    const diffParts = textDiff(prevText, nextText)
+    return {
+      figures: nextFigures,
+      previous: prevText,
+      next: nextText,
+      parts: diffParts,
+      compact: prevText.length > 160 || nextText.length > 160,
+      hasChanges: diffParts?.some((part) => part.kind !== 'same'),
+    }
+  }, [field, before, after])
   const beforeLabel = historical ? '当时修改前' : '修改前'
   const afterLabel = historical ? '当时修改后' : '修改后'
   return <div className="mt-2 space-y-2">
     {figures?.changes.length ? <ul aria-label="配图归属变化" className="space-y-1 text-xs">{figures.changes.map((item) => <li key={item.label}>
-      {item.label}：<del className="bg-rose-100 text-rose-950 no-underline">{item.before}</del> → <ins className="bg-emerald-100 text-emerald-950 no-underline">{item.after}</ins>
+      {item.label}：<del className="bg-rose-100 text-rose-950 line-through">{item.before}</del> → <ins className="bg-emerald-100 text-emerald-950 no-underline">{item.after}</ins>
     </li>)}</ul> : null}
     <p className="text-xs text-slate-600">仅高亮实际文字、符号和标点增删；空白、标点字宽和可确认的公式排版差异不标色，原始内容见完整记录。</p>
     {!parts ? <p className="text-xs text-amber-800">内容变化较大，无法可靠逐处对齐；请展开完整记录核对，未将整段标为修改。</p> : !hasChanges ? <p className="text-xs">无文字或数学符号变化，仅有排版调整。</p> : null}
@@ -217,4 +236,4 @@ export function AiReviewCorrectionDiff({ field, before, after, historical = fals
       <p className="mt-2 font-medium">{afterLabel}（完整）</p><CorrectionContent text={next} className="break-words leading-6 [&_.katex-display]:max-w-full [&_.katex-display]:overflow-x-auto" />
     </details> : null}
   </div>
-}
+})

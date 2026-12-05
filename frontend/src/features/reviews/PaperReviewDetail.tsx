@@ -58,7 +58,11 @@ export function PaperReviewDetail({ paperId }: { paperId: string }) {
     const timer = window.setTimeout(() => void load(filter, page), 0)
     return () => { window.clearTimeout(timer); controller.current?.abort() }
   }, [filter, load, page, revision])
-  usePolling(!selected && !loading && filter !== 'history', () => load(filter, page, true), { intervalMs: 5000 })
+  const shouldPoll = !selected && !loading && filter !== 'history' && (
+    filter === 'regenerating'
+    || data.items.some((item) => item.regeneration_status === 'queued' || item.regeneration_status === 'running')
+  )
+  usePolling(shouldPoll, () => load(filter, page, true), { intervalMs: 5000 })
 
   const returnToPaper = useCallback(() => { setSelected(null); setRevision((value) => value + 1) }, [])
 
