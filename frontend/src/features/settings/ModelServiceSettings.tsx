@@ -5,6 +5,7 @@
 
 'use client'
 
+import { CheckCircle2, CircleAlert, ArrowRight } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { getModelBindings, getModelProviders, type ModelBindingPurposeDto, type ModelProviderDto } from '@/lib/api'
@@ -32,6 +33,16 @@ const SETTINGS_TABS: ReadonlyArray<readonly [SettingsTab, string]> = [
   ['usage', '用量统计'],
   ['audit', '变更记录'],
 ]
+
+const TAB_GUIDES: Record<SettingsTab, string> = {
+  purpose: '影响环节：导入自动查重与题库相似题检索。启用后为入库题目生成向量表示。',
+  split: '影响环节：传统文本切题流程；启用后对后续新导入任务生效，不影响已有候选题。',
+  crop: '影响环节：PDF 定位裁剪、视觉主识别、AI 图文异常审核与元数据标注，决定核心导入通道是否就绪。',
+  processing: '影响环节：题目正式入库后的特征卡提炼与检索增强，独立运行、不阻塞导入和审核主流程。',
+  provider: '推荐第一步：先添加模型服务商（API 地址与密钥）并完成连通性测试，再为各业务用途绑定具体模型。',
+  usage: '汇总各时间段内不同模型与用途的 Token 消耗及估算费用，可下钻查看单次导入任务明细。',
+  audit: '按时间倒序保留所有服务商与模型配置变更记录，便于排查版本切换影响。',
+}
 
 function parseSettingsTab(raw: string | null): SettingsTab {
   if (raw && SETTINGS_TABS.some(([value]) => value === raw)) return raw as SettingsTab
@@ -126,6 +137,60 @@ export function ModelServiceSettings() {
 
   const splitPurpose = purposes.find((item) => item.purpose === 'question_split') || null
   const purpose = purposes.find((item) => item.purpose === 'question_embedding') || null
+  const enabledProviders = useMemo(() => providers.filter((item) => item.enabled), [providers])
+  const connectedProviderCount = useMemo(
+    () => enabledProviders.filter((item) => item.connection_status === 'succeeded').length,
+    [enabledProviders],
+  )
+  const coreCropActiveCount = useMemo(() => {
+    const corePurposes = new Set(['question_layout', 'question_extract_vision', 'question_review'])
+    return purposes.filter((item) => corePurposes.has(item.purpose) && Boolean(item.active)).length
+  }, [purposes])
+  const enrichmentActive = Boolean(purposes.find((item) => item.purpose === 'question_enrichment')?.active)
+
+  const readinessSteps: ReadonlyArray<{
+    step: string
+    title: string
+    targetTab: SettingsTab
+    ready: boolean
+    detail: string
+  }> = [
+    {
+      step: '第 1 步',
+      title: '服务商连接',
+      targetTab: 'provider',
+      ready: connectedProviderCount > 0,
+      detail: enabledProviders.length === 0
+        ? '尚未添加可用服务商'
+        : connectedProviderCount > 0
+          ? `已连通 ${connectedProviderCount}/${enabledProviders.length} 个服务商`
+          : `已添加 ${enabledProviders.length} 个，待测试连通`,
+    },
+    {
+      step: '第 2 步',
+      title: '裁剪与审核模型',
+      targetTab: 'crop',
+      ready: coreCropActiveCount >= 2,
+      detail: coreCropActiveCount > 0
+        ? `核心识别/审核已启用 ${coreCropActiveCount}/3 项`
+        : '尚未绑定识别与审核模型',
+    },
+    {
+      step: '第 3 步',
+      title: '查重向量',
+      targetTab: 'purpose',
+      ready: Boolean(purpose?.active),
+      detail: purpose?.active ? `当前生效：${purpose.active.model_name}` : '未启用（影响导入查重）',
+    },
+    {
+      step: '第 4 步',
+      title: '初加工增强（可选）',
+      targetTab: 'processing',
+      ready: enrichmentActive,
+      detail: enrichmentActive ? '已启用入库特征提炼' : '按需启用，不阻塞基础导入',
+    },
+  ]
+
   // 服务商页签要展示每个服务商的模型，而模型只存在于绑定上；这里统一摊平一次。
   const allBindings = useMemo(() => purposes.flatMap((item) => item.versions), [purposes])
   const boundProviderIds = useMemo(() => new Set(allBindings.map((binding) => binding.provider_id)), [allBindings])
@@ -162,25 +227,64 @@ export function ModelServiceSettings() {
           </button>
         </div>
       ) : null}
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-        {providers.map((provider) => {
-          const dot = providerStatusDot(provider)
-          return (
+      <section aria-label="模型配置就绪清单" className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-2xs">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-semibold text-slate-900">导入与审题配置引导</h3>
+            <p className="text-xs text-slate-500">按顺序完成以下核心配置即可开启导入流程，点击卡片可直达对应页签。</p>
+          </div>
+        </div>
+        <div className="mt-3 grid gap-2.5 sm:grid-cols-2 xl:grid-cols-4">
+          {readinessSteps.map((item) => (
             <button
-              key={provider.id}
+              key={item.step}
               type="button"
-              onClick={() => selectTab('provider')}
-              className="card-elevated rounded-xl border border-slate-200/80 bg-white p-4 text-left transition-all hover:-translate-y-0.5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
+              onClick={() => selectTab(item.targetTab)}
+              className={`group flex flex-col justify-between rounded-xl border p-3 text-left transition-all focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 ${
+                tab === item.targetTab
+                  ? 'border-indigo-400 bg-indigo-50/40 ring-1 ring-indigo-200'
+                  : item.ready
+                    ? 'border-emerald-200/80 bg-emerald-50/30 hover:border-emerald-300'
+                    : 'border-amber-200/80 bg-amber-50/30 hover:border-amber-300'
+              }`}
             >
               <div className="flex items-center justify-between gap-2">
-                <p className="truncate font-semibold text-slate-900">{provider.name}</p>
-                <span className={`size-2 shrink-0 rounded-full ${dot.color}`} title={dot.title} aria-label={dot.title} />
+                <span className="text-[11px] font-semibold text-slate-500">{item.step} · {item.title}</span>
+                {item.ready ? (
+                  <CheckCircle2 aria-hidden="true" className="size-4 shrink-0 text-emerald-600" />
+                ) : (
+                  <CircleAlert aria-hidden="true" className="size-4 shrink-0 text-amber-600" />
+                )}
               </div>
-              <p className="mt-1.5 font-mono text-xs text-slate-500">{toProviderView(provider).keyLabel}</p>
+              <div className="mt-1.5 flex items-center justify-between gap-1 text-xs text-slate-700">
+                <span className="truncate">{item.detail}</span>
+                <ArrowRight aria-hidden="true" className="size-3.5 shrink-0 text-slate-400 transition-transform group-hover:translate-x-0.5" />
+              </div>
             </button>
-          )
-        })}
-      </div>
+          ))}
+        </div>
+      </section>
+      {providers.length > 0 ? (
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          {providers.map((provider) => {
+            const dot = providerStatusDot(provider)
+            return (
+              <button
+                key={provider.id}
+                type="button"
+                onClick={() => selectTab('provider')}
+                className="card-elevated rounded-xl border border-slate-200/80 bg-white p-4 text-left transition-all hover:-translate-y-0.5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <p className="truncate font-semibold text-slate-900">{provider.name}</p>
+                  <span className={`size-2 shrink-0 rounded-full ${dot.color}`} title={dot.title} aria-label={dot.title} />
+                </div>
+                <p className="mt-1.5 font-mono text-xs text-slate-500">{toProviderView(provider).keyLabel}</p>
+              </button>
+            )
+          })}
+        </div>
+      ) : null}
       <div className="card-elevated overflow-hidden rounded-2xl border border-slate-200/80 bg-white">
         <div className="border-b border-slate-200/80 bg-slate-50/50 p-2.5">
           <nav aria-label="模型设置标签" className="flex gap-1.5 overflow-x-auto">
@@ -200,6 +304,9 @@ export function ModelServiceSettings() {
               </button>
             ))}
           </nav>
+        </div>
+        <div className="border-b border-slate-100 bg-slate-50/30 px-6 py-2.5 text-xs text-slate-600">
+          {TAB_GUIDES[tab]}
         </div>
         <div className="p-6">
           {tab === 'purpose' ? <EmbeddingTab purpose={purpose} providers={providers} onRefresh={refresh} /> : null}
