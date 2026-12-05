@@ -1,9 +1,9 @@
 // 模块职责：组卷详情（仅 saved）与快照题渲染契约（字段投影、配图 URL、来源、错误隔离）。
 
 import type { ReactElement } from 'react'
-import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { PaperDetail } from '@/features/paper-composer/PaperDetail'
 import { SnapshotQuestion } from '@/features/paper-composer/SnapshotQuestion'
@@ -46,8 +46,19 @@ function serveSaved(paper: PaperView) {
   server.use(http.get(`${BASE}/composed-papers/${paper.id}`, () => HttpResponse.json(paper)))
 }
 
+function mockPendingImage(image: HTMLElement, pending: Promise<void>, width = 120) {
+  Object.defineProperties(image, {
+    decode: { value: () => pending },
+    naturalWidth: { value: width },
+  })
+}
+
 beforeEach(() => {
   window.history.replaceState(null, '', `/paper-composer/${savedRich.id}`)
+})
+
+afterEach(() => {
+  vi.restoreAllMocks()
 })
 
 describe('PaperDetail (saved papers only)', () => {
@@ -106,6 +117,73 @@ describe('PaperDetail (saved papers only)', () => {
     expect(stemFigure.getAttribute('src')).toBe(
       `/api/v1/composed-papers/${savedRich.id}/items/${item.id}/figures/00000000-0000-0000-0000-0000000000f1`,
     )
+  })
+
+  it('prints once the stem and option figures are ready without waiting for an open solution figure', async () => {
+    const print = vi.spyOn(window, 'print').mockImplementation(() => {})
+    serveSaved(savedWithItem({}))
+    render(<PaperDetail paperId={savedRich.id} />)
+
+    const printButton = await screen.findByRole('button', { name: '打印试卷' })
+    fireEvent.click(screen.getByRole('button', { name: '答案与解析' }))
+    const stem = Promise.withResolvers<void>()
+    const option = Promise.withResolvers<void>()
+    mockPendingImage(screen.getByRole('img', { name: '题图 1' }), stem.promise)
+    mockPendingImage(screen.getByRole('img', { name: '选项 A 配图' }), option.promise)
+    mockPendingImage(screen.getByRole('img', { name: '选项 B 配图' }), Promise.resolve())
+    mockPendingImage(screen.getByRole('img', { name: '题图 4' }), Promise.withResolvers<void>().promise, 0)
+
+    fireEvent.click(printButton)
+    expect(screen.getByRole('button', { name: '正在准备打印…' })).toBeDisabled()
+    expect(print).not.toHaveBeenCalled()
+
+    await act(async () => stem.resolve())
+    expect(print).not.toHaveBeenCalled()
+    await act(async () => option.resolve())
+
+    expect(print).toHaveBeenCalledOnce()
+    expect(screen.getByRole('button', { name: '打印试卷' })).toBeEnabled()
+    expect(screen.getByText('按整数加法计算。')).toBeVisible()
+  })
+
+  it('reports a broken student figure without opening an incomplete printout', async () => {
+    const print = vi.spyOn(window, 'print').mockImplementation(() => {})
+    serveSaved(savedWithItem({}))
+    render(<PaperDetail paperId={savedRich.id} />)
+
+    const printButton = await screen.findByRole('button', { name: '打印试卷' })
+    fireEvent.error(screen.getByRole('img', { name: '题图 1' }))
+    fireEvent.click(printButton)
+
+    expect(await screen.findByText(/题图或字体未能准备完毕/)).toHaveAttribute('role', 'alert')
+    expect(screen.getByRole('button', { name: '打印试卷' })).toBeEnabled()
+    expect(print).not.toHaveBeenCalled()
+  })
+
+  it('abandons preparation on navigation without leaving the original paper unable to print', async () => {
+    const print = vi.spyOn(window, 'print').mockImplementation(() => {})
+    const otherPaper = {
+      ...savedWithItem({ stem_text: '另一份保存卷的题目', figures: [] }),
+      id: '00000000-0000-0000-0000-000000000050',
+      title: '另一份保存卷',
+    }
+    serveSaved(savedRich)
+    serveSaved(otherPaper)
+    const { rerender } = render(<PaperDetail paperId={savedRich.id} />)
+
+    const printButton = await screen.findByRole('button', { name: '打印试卷' })
+    const pending = Promise.withResolvers<void>()
+    for (const image of screen.getAllByRole('img')) mockPendingImage(image, pending.promise)
+    fireEvent.click(printButton)
+    rerender(<PaperDetail paperId={otherPaper.id} />)
+    await screen.findByRole('heading', { name: otherPaper.title })
+
+    await act(async () => pending.resolve())
+    expect(print).not.toHaveBeenCalled()
+
+    rerender(<PaperDetail paperId={savedRich.id} />)
+    await screen.findByRole('heading', { name: savedRich.title })
+    expect(screen.getByRole('button', { name: '打印试卷' })).toBeEnabled()
   })
 
   it('does not render a stale paper after 503 and recovers on retry', async () => {

@@ -1,0 +1,113 @@
+@page mathagent-student-paper {
+  size: A4 portrait;
+  margin: 14mm 17mm;
+}
+
+@media print {
+  /* Remove the application shell from the print flow only on a loaded saved paper. */
+  :global(html):has(.studentPaper),
+  :global(body):has(.studentPaper),
+  :global(body) div:has(.studentPaper) {
+    display: block !important;
+    height: auto !important;
+    min-height: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: white !important;
+  }
+
+  :global(body):has(.studentPaper) > :not(.studentPaper):not(:has(.studentPaper)),
+  :global(body) div:has(.studentPaper) > :not(.studentPaper):not(:has(.studentPaper)),
+  .studentPaper [data-paper-print-hide] {
+    display: none !important;
+  }
+
+  .studentPaper {
+    page: mathagent-student-paper;
+    max-width: none;
+    margin: 0;
+    padding: 0;
+    color: #111;
+  }
+
+  .paperHeader,
+  .paperTitle,
+  .paperQuestions {
+    display: block;
+    margin: 0 !important;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+  }
+
+  .paperTitle h1 {
+    margin: 0 0 5mm;
+    font-size: 18pt;
+    line-height: 1.25;
+    color: inherit;
+  }
+
+  .paperQuestions > article {
+    break-inside: avoid-page;
+    margin: 0;
+    padding: 3mm 0 4mm;
+    border: 0;
+    border-top: 0.5pt solid #aaa;
+    border-radius: 0;
+    box-shadow: none;
+  }
+
+  .paperQuestions > article > header {
+    break-after: avoid-page;
+    padding: 0;
+    border: 0;
+  }
+
+  .paperQuestions > article > header h3 {
+    font-size: 12pt;
+    color: inherit;
+  }
+
+  .paperQuestions article > * + *,
+  .paperQuestions [data-student-question-content] > * + * {
+    margin-block-start: 2mm;
+  }
+
+  .paperQuestions ol {
+    padding: 0;
+    background: transparent;
+  }
+
+  .paperQuestions figure,
+  .paperQuestions li,
+  .paperQuestions tr {
+    break-inside: avoid-page;
+  }
+
+  .paperQuestions figure {
+    margin-inline: 0;
+    padding: 1.5mm;
+    background: transparent;
+  }
+
+  .paperQuestions img {
+    width: auto;
+    height: auto;
+    max-width: 100%;
+    max-height: 110mm;
+  }
+
+  .paperQuestions :global(.block-latex),
+  .paperQuestions [aria-label="题目数据表格"] {
+    overflow: visible;
+  }
+
+  .paperQuestions table {
+    width: 100%;
+  }
+
+  .paperQuestions :is(th, td) {
+    white-space: normal;
+  }
+}

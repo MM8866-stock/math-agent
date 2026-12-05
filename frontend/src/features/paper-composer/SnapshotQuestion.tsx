@@ -58,23 +58,25 @@ function SnapshotContent({
       <header className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
         <div className="flex flex-wrap items-center gap-2">
           <h3 className="font-semibold text-slate-900">第 {item.position} 题</h3>
-          <span className="rounded-md bg-indigo-50 px-2 py-1 text-xs font-medium text-indigo-700">
+          <span data-paper-print-hide className="rounded-md bg-indigo-50 px-2 py-1 text-xs font-medium text-indigo-700">
             {QUESTION_KIND_LABELS[snapshot.questionType]}
           </span>
-          {snapshot.questionNumber !== null ? <span className="text-xs text-slate-500">原题号 {snapshot.questionNumber}</span> : null}
+          {snapshot.questionNumber !== null ? <span data-paper-print-hide className="text-xs text-slate-500">原题号 {snapshot.questionNumber}</span> : null}
         </div>
         {item.source_available ? (
-          <Link href={`/questions/${encodeURIComponent(item.source_question_id)}`} className="text-sm text-indigo-700 underline underline-offset-4">查看来源</Link>
-        ) : <span className="text-xs text-slate-500">历史来源已删除</span>}
+          <Link href={`/questions/${encodeURIComponent(item.source_question_id)}`} data-paper-print-hide className="text-sm text-indigo-700 underline underline-offset-4">查看来源</Link>
+        ) : <span data-paper-print-hide className="text-xs text-slate-500">历史来源已删除</span>}
       </header>
 
-      {imageFailed ? <p role="alert" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">题图加载失败，请重新加载确认；当前图片不能视为已完整展示。</p> : null}
-      {snapshot.stem?.trim() ? <QuestionContent text={snapshot.stem} /> : <p className="text-sm text-amber-800">题干缺失</p>}
-      <QuestionOptions value={snapshot.options} figures={snapshot.figures} resolveUrl={resolveUrl} />
-      <QuestionFigures value={unboundFigures} role="stem" label="题干配图" resolveUrl={resolveUrl} />
-      <QuestionFigures value={unboundFigures} role="unclassified" label="未分类配图" resolveUrl={resolveUrl} />
+      {imageFailed ? <p data-paper-print-hide role="alert" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">题图加载失败，请重新加载确认；当前图片不能视为已完整展示。</p> : null}
+      <div data-student-question-content className="space-y-4">
+        {snapshot.stem?.trim() ? <QuestionContent text={snapshot.stem} /> : <p className="text-sm text-amber-800">题干缺失</p>}
+        <QuestionOptions value={snapshot.options} figures={snapshot.figures} resolveUrl={resolveUrl} />
+        <QuestionFigures value={unboundFigures} role="stem" label="题干配图" resolveUrl={resolveUrl} />
+        <QuestionFigures value={unboundFigures} role="unclassified" label="未分类配图" resolveUrl={resolveUrl} />
+      </div>
 
-      <div className="border-t border-slate-100 pt-3">
+      <div data-paper-print-hide className="border-t border-slate-100 pt-3">
         <button
           type="button"
           aria-expanded={answerOpen}
