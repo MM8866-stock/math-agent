@@ -9,6 +9,7 @@ from app.auth.identity import Identity as Identity, UserRole as UserRole, decode
 from app.config import settings
 from app._isolated_settings import current as isolated_settings
 from app.auth.browser_security import ensure_browser_config, family_id_from_cookie, require_csrf, session_cookie, UNSAFE_METHODS
+from app.auth.local_development import local_development_user
 from app.auth.store import get_session_user
 from app.database import AsyncSessionLocal
 from app.utils.errors import BusinessError, ErrorCode
@@ -59,6 +60,9 @@ async def get_current_identity(request: Request) -> Identity:
         if not token or any(c.isspace() for c in token):
             raise BusinessError(ErrorCode.INVALID_TOKEN, "Missing or malformed bearer token")
         return decode_identity(token)
+
+    if (user := await local_development_user(request)) is not None:
+        return Identity(user_id=user.id, role=UserRole.user)
 
     # Any explicit Cookie header suppresses the test bypass, even if malformed.
     if request.headers.getlist("cookie"):

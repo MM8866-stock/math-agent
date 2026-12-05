@@ -26,16 +26,25 @@ export function setAuthFailureHandler(handler: typeof authFailureHandler) {
 }
 
 const requestEpochs = new WeakMap<object, number>()
-function isAuthRequest(url: string | undefined, baseURL: string | undefined): boolean {
+function authRequestPath(url: string | undefined, baseURL: string | undefined): string | null {
   try {
     const target = new URL(axios.getUri({ baseURL: baseURL || API_BASE_URL, url }), window.location.origin)
     return target.origin === window.location.origin && (target.pathname === '/api/v1/auth' || target.pathname.startsWith('/api/v1/auth/'))
-  } catch { return false }
+      ? target.pathname : null
+  } catch { return null }
 }
 api.interceptors.request.use(async (config) => {
-  if (isAuthRequest(config.url, config.baseURL)) {
+  const authPath = authRequestPath(config.url, config.baseURL)
+  if (authPath) {
     config.headers.delete('Authorization')
-    config.headers.set('X-Browser-Installation', await getBrowserInstallation())
+    try {
+      config.headers.set('X-Browser-Installation', await getBrowserInstallation())
+    } catch (error) {
+      // /me can identify a local development user without an installation.
+      // The server still requires the browser family for ordinary sessions.
+      if (authPath !== '/api/v1/auth/me' || config.method?.toLowerCase() !== 'get') throw error
+      config.headers.delete('X-Browser-Installation')
+    }
   } else {
     config.headers.delete('X-Browser-Installation')
   }
@@ -47,11 +56,11 @@ api.interceptors.request.use(async (config) => {
 })
 api.interceptors.response.use(undefined, (error) => {
   if (axios.isAxiosError(error) && error.response?.status === 401 && error.config &&
-      !isAuthRequest(error.config.url, error.config.baseURL) &&
+      !authRequestPath(error.config.url, error.config.baseURL) &&
       authFailureHandler && requestEpochs.get(error.config) === authFailureHandler.currentEpoch()) {
     authFailureHandler.onUnauthorized()
   } else if (axios.isAxiosError(error) && error.response?.status === 403 &&
-             !isAuthRequest(error.config?.url, error.config?.baseURL)) {
+             !authRequestPath(error.config?.url, error.config?.baseURL)) {
     toast.error('无权执行此操作')
   }
   return Promise.reject(error)

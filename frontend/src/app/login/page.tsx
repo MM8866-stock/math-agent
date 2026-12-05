@@ -15,10 +15,14 @@ export default function LoginPage() {
   const [showPassword, setShowPassword] = useState(false)
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
+  const localDevelopment = state.status === 'authenticated' && state.user.localDevelopment
 
   useEffect(() => {
-    if (state.status === 'authenticated') void prepareLogin()
-  }, [state.status, prepareLogin])
+    if (localDevelopment) {
+      const query = new URLSearchParams(window.location.search)
+      router.replace(safeReturnPath(query.get('returnTo')))
+    } else if (state.status === 'authenticated') void prepareLogin()
+  }, [localDevelopment, state.status, prepareLogin, router])
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -36,6 +40,8 @@ export default function LoginPage() {
       setPending(false)
     }
   }
+
+  if (localDevelopment) return null
 
   return (
     <main className="flex min-h-screen items-center justify-center bg-slate-50 p-6">

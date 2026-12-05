@@ -13,6 +13,7 @@ from app.auth.browser_security import (
     ensure_browser_config, installation_family, reject_authorization,
     require_csrf, require_family, session_cookie,
 )
+from app.auth.local_development import local_development_user
 from app.auth.login_limits import LoginLimiterUnavailable, login_retry_after, write_retry_after
 from app.auth.passwords import MAX_PASSWORD_BYTES, MAX_USERNAME_BYTES, normalize_username
 from app.auth.store import (
@@ -224,9 +225,15 @@ async def login(request: Request):
 
 
 @router.get("/me")
-async def me(request: Request):
+async def me(request: Request, response: Response):
     reject_authorization(request)
     ensure_browser_config(request)
+    if (user := await local_development_user(request)) is not None:
+        response.headers["Cache-Control"] = "no-store"
+        return {
+            "id": str(user.id), "display_name": user.display_name, "role": user.role,
+            "expires_at": None, "local_development": True,
+        }
     family_id = require_family(request)
     token = session_cookie(request)
     if token is None:

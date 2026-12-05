@@ -12,4 +12,5 @@ export interface CurrentUser {
   name?: string
   role: UserRole
   expiresAt?: string
+  localDevelopment?: boolean
 }

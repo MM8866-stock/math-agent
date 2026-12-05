@@ -14,6 +14,12 @@ const allowedDevOrigins = [
 const nextConfig: NextConfig = {
   allowedDevOrigins,
   output: "standalone",
+  async headers() {
+    return [{
+      source: "/:path*",
+      headers: [{ key: "Content-Security-Policy", value: "frame-ancestors 'none'" }],
+    }];
+  },
   async rewrites() {
     // BACKEND_INTERNAL_URL 只在构建期 server 侧读取，浏览器 bundle 不含内部目标。
     return [

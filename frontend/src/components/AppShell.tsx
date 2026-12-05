@@ -213,14 +213,18 @@ function AuthenticatedShell({ children }: AppShellProps) {
             </div>
           ))}
         </nav>
-        <button
-          type="button"
-          className="mx-4 mb-3 inline-flex items-center gap-2 rounded-lg px-3 py-2 text-left text-sm text-slate-300 transition-colors hover:bg-slate-800 hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-400"
-          onClick={() => { void logout().catch(() => {}) }}
-        >
-          <LogOut aria-hidden="true" className="size-4 text-slate-400" />
-          退出登录
-        </button>
+        {currentUser.localDevelopment ? (
+          <p className="mx-4 mb-3 px-3 py-2 text-sm text-slate-300">本机开发免登录</p>
+        ) : (
+          <button
+            type="button"
+            className="mx-4 mb-3 inline-flex items-center gap-2 rounded-lg px-3 py-2 text-left text-sm text-slate-300 transition-colors hover:bg-slate-800 hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-400"
+            onClick={() => { void logout().catch(() => {}) }}
+          >
+            <LogOut aria-hidden="true" className="size-4 text-slate-400" />
+            退出登录
+          </button>
+        )}
 
         {/* 底部用户信息卡片 */}
         <div className="hidden border-t border-slate-800/80 p-4 md:block">

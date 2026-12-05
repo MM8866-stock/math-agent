@@ -15,7 +15,10 @@ const user = { id: 'user-1', display_name: '用户', role: 'user', expires_at: '
 
 function IdentityProbe() {
   const { state } = useAuth()
-  return <span data-testid="session">{state.status}</span>
+  return <span data-testid="session">
+    {state.status}
+    {state.status === 'authenticated' && state.user.localDevelopment ? ' 本机开发免登录' : ''}
+  </span>
 }
 
 const installation = 'A'.repeat(43)
@@ -23,6 +26,31 @@ beforeEach(() => vi.mocked(getBrowserInstallation).mockResolvedValue(installatio
 afterEach(() => window.history.replaceState(null, '', '/'))
 
 describe('business API authentication integration', () => {
+  it('accepts the standard local development identity without a browser session expiry', async () => {
+    server.use(http.get(`${BASE}/auth/me`, () =>
+      HttpResponse.json({ ...user, expires_at: null, local_development: true })))
+
+    render(<AuthProvider><IdentityProbe /></AuthProvider>)
+
+    await waitFor(() =>
+      expect(screen.getByTestId('session')).toHaveTextContent('authenticated 本机开发免登录'))
+  })
+
+  it('probes for local development access when browser installation storage is unavailable', async () => {
+    vi.mocked(getBrowserInstallation).mockRejectedValueOnce(new Error('storage unavailable'))
+    let received: Headers | undefined
+    server.use(http.get(`${BASE}/auth/me`, ({ request }) => {
+      received = request.headers
+      return HttpResponse.json({ ...user, expires_at: null, local_development: true })
+    }))
+
+    render(<AuthProvider><IdentityProbe /></AuthProvider>)
+
+    await waitFor(() =>
+      expect(screen.getByTestId('session')).toHaveTextContent('authenticated 本机开发免登录'))
+    expect(received?.get('X-Browser-Installation')).toBeNull()
+  })
+
   it('invalidates the active browser identity on a business 401', async () => {
     window.history.replaceState(null, '', '/login')
     server.use(

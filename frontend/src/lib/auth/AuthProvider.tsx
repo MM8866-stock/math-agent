@@ -6,7 +6,13 @@ import { api, setAuthFailureHandler } from '@/lib/api/client'
 import { clearSourceMaterialCache } from '@/features/reviews/sourceMaterialCache'
 import type { CurrentUser, UserRole } from './types'
 
-type SessionResponse = { id: string; display_name: string; role: UserRole; expires_at: string }
+type SessionResponse = {
+  id: string
+  display_name: string
+  role: UserRole
+  expires_at: string | null
+  local_development?: true
+}
 type AuthState =
   | { status: 'loading' }
   | { status: 'authenticated'; user: CurrentUser }
@@ -30,9 +36,13 @@ const channelKey = 'mathagent-auth-event'
 
 function asUser(value: SessionResponse): CurrentUser {
   if (!value || typeof value.id !== 'string' || typeof value.display_name !== 'string' ||
-      (value.role !== 'admin' && value.role !== 'user') || typeof value.expires_at !== 'string') {
+      (value.role !== 'admin' && value.role !== 'user')) {
     throw new Error('无效的身份响应')
   }
+  if (value.local_development === true && value.role === 'user' && value.expires_at === null) {
+    return { id: value.id, name: value.display_name, role: value.role, localDevelopment: true }
+  }
+  if (typeof value.expires_at !== 'string') throw new Error('无效的身份响应')
   return { id: value.id, name: value.display_name, role: value.role, expiresAt: value.expires_at }
 }
 
