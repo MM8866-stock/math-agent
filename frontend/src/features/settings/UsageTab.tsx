@@ -47,27 +47,28 @@ const PAGE_SIZE = 20
 function UsageChart({ summary }: { summary: ModelUsageSummaryDto }) {
   const series = summary.series
   const max = Math.max(1, ...series.map((point) => point.input_tokens + point.output_tokens))
+  const width = Math.max(series.length * 24, 240)
   return (
     <div className="mt-3">
       <svg
-        viewBox={`0 0 ${Math.max(series.length * 24, 240)} 120`}
+        viewBox={`0 0 ${width} 120`}
         preserveAspectRatio="none"
         role="img"
         aria-label={summary.series_granularity === 'month' ? '每月 token 用量' : '每日 token 用量'}
         className="h-40 w-full"
       >
+        <line x1="0" y1="100" x2={width} y2="100" stroke="#e2e8f0" />
         {series.map((point, index) => {
           const slot = 24
           const barWidth = 14
           const inputHeight = (point.input_tokens / max) * 90
           const outputHeight = (point.output_tokens / max) * 90
           const x = index * slot + (slot - barWidth) / 2
+          const tooltip = `${point.bucket} 输入 ${formatFullTokens(point.input_tokens)} · 输出 ${formatFullTokens(point.output_tokens)} · ${point.calls} 次 · ${formatCostOrPlaceholder(point.cost_micros)}`
           return (
             <g key={point.bucket}>
               <rect x={x} y={100 - inputHeight} width={barWidth} height={inputHeight} fill="#2563eb" rx="1">
-                <title>
-                  {`${point.bucket} 输入 ${formatFullTokens(point.input_tokens)} · 输出 ${formatFullTokens(point.output_tokens)} · ${point.calls} 次 · ${formatCostOrPlaceholder(point.cost_micros)}`}
-                </title>
+                <title>{tooltip}</title>
               </rect>
               <rect
                 x={x}
@@ -76,8 +77,9 @@ function UsageChart({ summary }: { summary: ModelUsageSummaryDto }) {
                 height={outputHeight}
                 fill="#f59e0b"
                 rx="1"
-              />
-              <line x1="0" y1="100" x2={Math.max(series.length * slot, 240)} y2="100" stroke="#e2e8f0" />
+              >
+                <title>{tooltip}</title>
+              </rect>
             </g>
           )
         })}
@@ -101,14 +103,16 @@ function UsageChart({ summary }: { summary: ModelUsageSummaryDto }) {
 
 /** 渲染用量统计页签：时间窗、测试开关、总览卡片、趋势、分组表与导入任务列表。 */
 export function UsageTab() {
-  const [window, setWindow] = useState<ModelUsageWindow>('7d')
+  const [timeWindow, setTimeWindow] = useState<ModelUsageWindow>('7d')
   const [includeTests, setIncludeTests] = useState(false)
   const [sort, setSort] = useState<ModelUsageSort>('recent')
   const [page, setPage] = useState(1)
   const [summary, setSummary] = useState<ModelUsageSummaryDto | null>(null)
   const [tasks, setTasks] = useState<ModelUsageTaskPageDto | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
+  const [summaryLoading, setSummaryLoading] = useState(true)
+  const [tasksLoading, setTasksLoading] = useState(true)
+  const [summaryError, setSummaryError] = useState<string | null>(null)
+  const [tasksError, setTasksError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [openTaskId, setOpenTaskId] = useState<string | null>(null)
   const [priceModel, setPriceModel] = useState<ModelUsageModelDto | null>(null)
@@ -117,34 +121,47 @@ export function UsageTab() {
 
   useEffect(() => {
     let cancelled = false
-    const load = async () => {
-      try {
-        const [summaryResult, taskResult] = await Promise.all([
-          getModelUsageSummary({ window, include_tests: includeTests }),
-          getModelUsageTasks({
-            window,
-            sort,
-            page,
-            page_size: PAGE_SIZE,
-            include_tests: includeTests,
-          }),
-        ])
+    void getModelUsageSummary({ window: timeWindow, include_tests: includeTests })
+      .then((summaryResult) => {
         if (cancelled) return
         setSummary(summaryResult)
-        setTasks(taskResult)
-        setError(null)
-      } catch (loadError) {
+        setSummaryError(null)
+      })
+      .catch((loadError) => {
         if (cancelled) return
         setSummary(null)
-        setTasks(null)
-        setError(toErrorView(loadError).message)
-      } finally {
-        if (!cancelled) setLoading(false)
-      }
-    }
-    void load()
+        setSummaryError(toErrorView(loadError).message)
+      })
+      .finally(() => {
+        if (!cancelled) setSummaryLoading(false)
+      })
     return () => { cancelled = true }
-  }, [window, includeTests, sort, page, reloadKey])
+  }, [timeWindow, includeTests, reloadKey])
+
+  useEffect(() => {
+    let cancelled = false
+    void getModelUsageTasks({
+      window: timeWindow,
+      sort,
+      page,
+      page_size: PAGE_SIZE,
+      include_tests: includeTests,
+    })
+      .then((taskResult) => {
+        if (cancelled) return
+        setTasks(taskResult)
+        setTasksError(null)
+      })
+      .catch((loadError) => {
+        if (cancelled) return
+        setTasks(null)
+        setTasksError(toErrorView(loadError).message)
+      })
+      .finally(() => {
+        if (!cancelled) setTasksLoading(false)
+      })
+    return () => { cancelled = true }
+  }, [timeWindow, includeTests, sort, page, reloadKey])
 
   const closeDrawer = useCallback(() => {
     setOpenTaskId(null)
@@ -168,12 +185,10 @@ export function UsageTab() {
     setOpenTaskId(taskId)
   }
 
-  if (loading) {
-    return <section aria-label="正在加载用量统计" className="h-72 animate-pulse rounded-xl bg-slate-200" />
-  }
+  const error = summaryError ?? tasksError
 
-  if (error) {
-    return <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p>
+  if (summaryLoading && tasksLoading && !summary && !tasks && !error) {
+    return <section aria-label="正在加载用量统计" className="h-72 animate-pulse rounded-xl bg-slate-200" />
   }
 
   const totals = summary?.summary
@@ -197,9 +212,9 @@ export function UsageTab() {
               <button
                 key={value}
                 type="button"
-                aria-pressed={window === value}
-                onClick={() => { setWindow(value); setPage(1) }}
-                className={`px-3 py-1.5 text-sm ${window === value ? 'bg-slate-100 font-semibold text-slate-950' : 'bg-white text-slate-600'}`}
+                aria-pressed={timeWindow === value}
+                onClick={() => { setTimeWindow(value); setPage(1) }}
+                className={`px-3 py-1.5 text-sm ${timeWindow === value ? 'bg-slate-100 font-semibold text-slate-950' : 'bg-white text-slate-600'}`}
               >
                 {label}
               </button>
@@ -217,11 +232,24 @@ export function UsageTab() {
         </div>
       </div>
 
+      {error ? (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-red-50 p-3 text-sm text-red-700">
+          <span>{error}</span>
+          <button
+            type="button"
+            onClick={() => setReloadKey((current) => current + 1)}
+            className="rounded-md border border-red-200 bg-white px-3 py-1 text-xs font-medium text-red-700 hover:bg-red-50"
+          >
+            重试
+          </button>
+        </div>
+      ) : null}
+
       {notice ? (
         <p role="status" className="rounded-lg bg-emerald-50 p-3 text-sm text-emerald-800">{notice}</p>
       ) : null}
 
-      {totals && totals.calls === 0 ? (
+      {!error && totals && totals.calls === 0 ? (
         <p role="status" className="rounded-xl border border-slate-200 bg-white p-10 text-center text-sm text-slate-500">
           该时间段内没有模型调用记录
         </p>
@@ -268,82 +296,86 @@ export function UsageTab() {
           <div className="grid gap-5 lg:grid-cols-2">
             <section aria-label="按用途" className="rounded-xl border border-slate-200 bg-white p-4">
               <h3 className="text-base font-semibold text-slate-950">按用途</h3>
-              <table className="mt-3 w-full border-collapse text-left text-sm">
-                <thead className="text-xs text-slate-500">
-                  <tr>
-                    <th scope="col" className="py-1.5">用途</th>
-                    <th scope="col" className="py-1.5 text-right">调用</th>
-                    <th scope="col" className="py-1.5 text-right">输入</th>
-                    <th scope="col" className="py-1.5 text-right">输出</th>
-                    <th scope="col" className="py-1.5 text-right">费用</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {(summary?.by_purpose ?? []).map((row) => (
-                    <tr key={row.purpose} className="border-t border-slate-100">
-                      <td className="py-2">
-                        {row.label ?? toUsagePurposeLabel(row.purpose)}
-                        <span
-                          aria-hidden="true"
-                          className="mt-1 block h-1.5 rounded-full bg-slate-950"
-                          style={{ width: `${Math.max(2, (row.total_tokens / purposeMax) * 100)}%` }}
-                        />
-                      </td>
-                      <td className="py-2 text-right tabular-nums">{formatFullTokens(row.calls)}</td>
-                      <td className="py-2 text-right tabular-nums">{formatTokens(row.input_tokens)}</td>
-                      <td className="py-2 text-right tabular-nums">{formatTokens(row.output_tokens)}</td>
-                      <td className="py-2 text-right tabular-nums">{formatCostOrPlaceholder(row.cost_micros)}</td>
+              <div className="mt-3 overflow-x-auto">
+                <table className="w-full min-w-[420px] border-collapse text-left text-sm">
+                  <thead className="text-xs text-slate-500">
+                    <tr>
+                      <th scope="col" className="py-1.5">用途</th>
+                      <th scope="col" className="py-1.5 text-right">调用</th>
+                      <th scope="col" className="py-1.5 text-right">输入</th>
+                      <th scope="col" className="py-1.5 text-right">输出</th>
+                      <th scope="col" className="py-1.5 text-right">费用</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody>
+                    {(summary?.by_purpose ?? []).map((row) => (
+                      <tr key={row.purpose} className="border-t border-slate-100">
+                        <td className="py-2">
+                          {row.label ?? toUsagePurposeLabel(row.purpose)}
+                          <span
+                            aria-hidden="true"
+                            className="mt-1 block h-1.5 rounded-full bg-slate-950"
+                            style={{ width: `${Math.max(2, (row.total_tokens / purposeMax) * 100)}%` }}
+                          />
+                        </td>
+                        <td className="py-2 text-right tabular-nums">{formatFullTokens(row.calls)}</td>
+                        <td className="py-2 text-right tabular-nums">{formatTokens(row.input_tokens)}</td>
+                        <td className="py-2 text-right tabular-nums">{formatTokens(row.output_tokens)}</td>
+                        <td className="py-2 text-right tabular-nums">{formatCostOrPlaceholder(row.cost_micros)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             </section>
 
             <section aria-label="按模型" className="rounded-xl border border-slate-200 bg-white p-4">
               <h3 className="text-base font-semibold text-slate-950">按模型</h3>
-              <table className="mt-3 w-full border-collapse text-left text-sm">
-                <thead className="text-xs text-slate-500">
-                  <tr>
-                    <th scope="col" className="py-1.5">模型 / 单价（元/百万 token）</th>
-                    <th scope="col" className="py-1.5 text-right">合计</th>
-                    <th scope="col" className="py-1.5 text-right">费用</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {(summary?.by_model ?? []).map((row) => (
-                    <tr key={`${row.provider_name}-${row.model}`} className="border-t border-slate-100">
-                      <td className="py-2">
-                        {row.model}
-                        <span className="mt-0.5 block text-xs text-slate-500">
-                          {row.provider_name} ·{' '}
-                          {row.input_price === null || row.output_price === null
-                            ? '未定价'
-                            : `输入 ¥${row.input_price} / 输出 ¥${row.output_price}`}
-                          {row.provider_model_id ? (
-                            <>
-                              {' · '}
-                              <button
-                                type="button"
-                                onClick={() => setPriceModel(row)}
-                                className="font-medium text-blue-700 underline"
-                              >
-                                设置单价
-                              </button>
-                            </>
-                          ) : null}
-                        </span>
-                        <span
-                          aria-hidden="true"
-                          className="mt-1 block h-1.5 rounded-full bg-slate-950"
-                          style={{ width: `${Math.max(2, (row.total_tokens / modelMax) * 100)}%` }}
-                        />
-                      </td>
-                      <td className="py-2 text-right tabular-nums">{formatTokens(row.total_tokens)}</td>
-                      <td className="py-2 text-right tabular-nums">{formatCostOrPlaceholder(row.cost_micros)}</td>
+              <div className="mt-3 overflow-x-auto">
+                <table className="w-full min-w-[380px] border-collapse text-left text-sm">
+                  <thead className="text-xs text-slate-500">
+                    <tr>
+                      <th scope="col" className="py-1.5">模型 / 单价（元/百万 token）</th>
+                      <th scope="col" className="py-1.5 text-right">合计</th>
+                      <th scope="col" className="py-1.5 text-right">费用</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody>
+                    {(summary?.by_model ?? []).map((row) => (
+                      <tr key={`${row.provider_name}-${row.model}`} className="border-t border-slate-100">
+                        <td className="py-2">
+                          {row.model}
+                          <span className="mt-0.5 block text-xs text-slate-500">
+                            {row.provider_name} ·{' '}
+                            {row.input_price === null || row.output_price === null
+                              ? '未定价'
+                              : `输入 ¥${row.input_price} / 输出 ¥${row.output_price}`}
+                            {row.provider_model_id ? (
+                              <>
+                                {' · '}
+                                <button
+                                  type="button"
+                                  onClick={() => setPriceModel(row)}
+                                  className="font-medium text-blue-700 underline"
+                                >
+                                  设置单价
+                                </button>
+                              </>
+                            ) : null}
+                          </span>
+                          <span
+                            aria-hidden="true"
+                            className="mt-1 block h-1.5 rounded-full bg-slate-950"
+                            style={{ width: `${Math.max(2, (row.total_tokens / modelMax) * 100)}%` }}
+                          />
+                        </td>
+                        <td className="py-2 text-right tabular-nums">{formatTokens(row.total_tokens)}</td>
+                        <td className="py-2 text-right tabular-nums">{formatCostOrPlaceholder(row.cost_micros)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             </section>
           </div>
 
@@ -450,7 +482,7 @@ export function UsageTab() {
         </>
       ) : null}
 
-      {openTaskId ? <TaskUsageDrawer taskId={openTaskId} onClose={closeDrawer} /> : null}
+      {openTaskId ? <TaskUsageDrawer key={openTaskId} taskId={openTaskId} onClose={closeDrawer} /> : null}
       {priceModel ? (
         <PriceDialog model={priceModel} onClose={closePriceDialog} onSaved={onPriceSaved} />
       ) : null}

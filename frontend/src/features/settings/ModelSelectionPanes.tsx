@@ -316,24 +316,24 @@ export function ModelSelectionPanes({
                   {expanded ? (
                     <div className="provider-model-editor">
                       <label><span>模型 ID</span><input value={model.id} disabled readOnly /></label>
-                      <label><span>显示别名</span><input value={model.alias || ''} placeholder="可选" maxLength={128} onChange={(event) => update(model.id, { alias: event.target.value || null })} /></label>
+                      <label><span>显示别名</span><input value={model.alias || ''} disabled={busy} placeholder="可选" maxLength={128} onChange={(event) => update(model.id, { alias: event.target.value || null })} /></label>
                       <div className="provider-model-number-grid">
                         <label>
                           <span>上下文窗口</span>
-                          <div className="provider-model-presets">{CONTEXT_PRESETS.map((value) => <button type="button" key={value} className={model.context_window === value ? 'selected' : ''} onClick={() => update(model.id, { context_window: value })}>{formatTokenLimit(value)}</button>)}</div>
-                          <input aria-label="上下文窗口" type="number" min={1} max={MAX_CONTEXT_WINDOW} value={model.context_window} onChange={(event) => update(model.id, { context_window: Number(event.target.value) || 1 })} />
+                          <div className="provider-model-presets">{CONTEXT_PRESETS.map((value) => <button type="button" key={value} disabled={busy} className={model.context_window === value ? 'selected' : ''} onClick={() => update(model.id, { context_window: value })}>{formatTokenLimit(value)}</button>)}</div>
+                          <input aria-label="上下文窗口" type="number" min={1} max={MAX_CONTEXT_WINDOW} disabled={busy} value={model.context_window} onChange={(event) => update(model.id, { context_window: Number(event.target.value) || 1 })} />
                           <small>保存后热更新，后续调用使用最新上下文窗口。</small>
                         </label>
                         <label>
                           <span>最大输出 tokens</span>
-                          <div className="provider-model-presets">{OUTPUT_PRESETS.map((value) => <button type="button" key={value} className={model.max_output_tokens === value ? 'selected' : ''} onClick={() => update(model.id, { max_output_tokens: value })}>{formatTokenLimit(value)}</button>)}</div>
-                          <input aria-label="最大输出 tokens" type="number" min={1} max={1000000} value={model.max_output_tokens} onChange={(event) => update(model.id, { max_output_tokens: Number(event.target.value) || 1 })} />
+                          <div className="provider-model-presets">{OUTPUT_PRESETS.map((value) => <button type="button" key={value} disabled={busy} className={model.max_output_tokens === value ? 'selected' : ''} onClick={() => update(model.id, { max_output_tokens: value })}>{formatTokenLimit(value)}</button>)}</div>
+                          <input aria-label="最大输出 tokens" type="number" min={1} max={1000000} disabled={busy} value={model.max_output_tokens} onChange={(event) => update(model.id, { max_output_tokens: Number(event.target.value) || 1 })} />
                           <small>填写模型真实输出上限；所有流程统一使用此值。</small>
                         </label>
                       </div>
                       <div className="provider-thinking-block">
                         <div className="provider-thinking-head">
-                          <label>默认思考级别<select value={model.default_thinking_level || 'off'} onChange={(event) => {
+                          <label>默认思考级别<select disabled={busy} value={model.default_thinking_level || 'off'} onChange={(event) => {
                             const level = event.target.value as ThinkingLevel
                             update(model.id, {
                               default_thinking_level: level,
@@ -346,8 +346,8 @@ export function ModelSelectionPanes({
                       <fieldset className="provider-capabilities">
                         <legend>模型能力</legend>
                         <label title={embeddingAllowed ? undefined : '当前接口格式不支持向量请求，请单独取消此能力或更换协议'}><input type="checkbox" checked={model.supports_embeddings} disabled={busy} onChange={(event) => update(model.id, { supports_embeddings: event.target.checked })} />向量</label>
-                        <label title="题目定位与视觉识别模型需要能接收图片；未勾选时这两条识别路径会不可用。"><input type="checkbox" checked={model.supports_images === true} onChange={(event) => update(model.id, { supports_images: event.target.checked })} />图像输入</label>
-                        <label><input type="checkbox" checked={model.supports_documents === true} onChange={(event) => update(model.id, { supports_documents: event.target.checked })} />文档输入</label>
+                        <label title="题目定位与视觉识别模型需要能接收图片；未勾选时这两条识别路径会不可用。"><input type="checkbox" checked={model.supports_images === true} disabled={busy} onChange={(event) => update(model.id, { supports_images: event.target.checked })} />图像输入</label>
+                        <label><input type="checkbox" checked={model.supports_documents === true} disabled={busy} onChange={(event) => update(model.id, { supports_documents: event.target.checked })} />文档输入</label>
                       </fieldset>
                     </div>
                   ) : null}

@@ -17,6 +17,9 @@ describe('formatTokens', () => {
   it('keeps small counts readable and abbreviates large ones', () => {
     expect(formatTokens(0)).toBe('0')
     expect(formatTokens(9999)).toBe('9,999')
+    expect(formatTokens(10_000)).toBe('10.0K')
+    expect(formatTokens(15_000)).toBe('15.0K')
+    expect(formatTokens(123_456)).toBe('123K')
     expect(formatTokens(1_234_567)).toBe('1.23M')
     expect(formatTokens(25_000_000)).toBe('25.0M')
     expect(formatTokens(150_000_000)).toBe('150M')

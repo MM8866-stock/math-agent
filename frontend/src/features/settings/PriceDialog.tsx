@@ -5,7 +5,7 @@
 
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 
 import {
   updateModelPrice,
@@ -39,6 +39,7 @@ interface PriceDialogProps {
 
 /** 渲染单价设置弹窗；改价只影响之后的调用，勾选补算才回填历史未定价记录。 */
 export function PriceDialog({ model, onClose, onSaved }: PriceDialogProps) {
+  const titleId = useId()
   const [inputPrice, setInputPrice] = useState(model.input_price ?? '')
   const [outputPrice, setOutputPrice] = useState(model.output_price ?? '')
   const [backfill, setBackfill] = useState(true)
@@ -52,11 +53,11 @@ export function PriceDialog({ model, onClose, onSaved }: PriceDialogProps) {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose()
+      if (event.key === 'Escape' && !saving) onClose()
     }
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)
-  }, [onClose])
+  }, [onClose, saving])
 
   const submit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault()
@@ -87,14 +88,18 @@ export function PriceDialog({ model, onClose, onSaved }: PriceDialogProps) {
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/30 p-4" role="presentation">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/30 p-4"
+      role="presentation"
+      onMouseDown={(event) => { if (event.target === event.currentTarget && !saving) onClose() }}
+    >
       <div
         role="dialog"
         aria-modal="true"
-        aria-labelledby="model-price-title"
+        aria-labelledby={titleId}
         className="w-full max-w-md rounded-xl bg-white p-5 shadow-xl"
       >
-        <h2 id="model-price-title" className="text-base font-semibold text-slate-950">
+        <h2 id={titleId} className="text-base font-semibold text-slate-950">
           设置单价 · {model.model}
         </h2>
         <p className="mt-1 text-sm text-slate-600">

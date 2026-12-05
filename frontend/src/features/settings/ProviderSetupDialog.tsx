@@ -20,6 +20,7 @@ import { toErrorView, versionFromFailureDetails } from '@/lib/view-models/errors
 
 import { ModelSelectionPanes, publicModels } from './ModelSelectionPanes'
 import {
+  createHeaderPairId,
   pairsToHeaders,
   ProviderHeadersEditor,
   type HeaderPair,
@@ -71,8 +72,18 @@ function urlIssue(value: string) {
 
 function initialHeaders(provider?: ModelProviderDto | null): HeaderPair[] {
   return (provider?.header_names || []).map((key) => ({
+    id: createHeaderPairId(),
     key,
-    value: provider?.header_masks[key] || '****',
+    value: '',
+    preserved: true,
+    mask: provider?.header_masks[key] || '****',
+  }))
+}
+
+function serializeHeaderPairs(pairs: HeaderPair[]) {
+  return pairs.map(({ key, value, preserved, mask }) => ({
+    key,
+    value: preserved && !value ? (mask || '****') : value,
   }))
 }
 
@@ -80,8 +91,9 @@ function validateHeaders(pairs: HeaderPair[]) {
   const seen = new Set<string>()
   for (const pair of pairs) {
     const key = pair.key.trim()
-    if (!key && !pair.value) continue
-    if (!key || !pair.value) return '请求头名称和值必须同时填写。'
+    const hasValue = Boolean(pair.value) || Boolean(pair.preserved)
+    if (!key && !hasValue) continue
+    if (!key || !hasValue) return '请求头名称和值必须同时填写。'
     if (!/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(key)) return `请求头名称无效：${key}`
     if (/^(authorization|proxy-authorization|cookie|set-cookie|host|content-length|transfer-encoding|connection)$/i.test(key)) return `请求头由系统管理，不能自定义：${key}`
     const normalized = key.toLowerCase()
@@ -117,7 +129,7 @@ export function ProviderSetupDialog({
   const [testing, setTesting] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
-  const [testResult, setTestResult] = useState('')
+  const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null)
   const [urlTouched, setUrlTouched] = useState(false)
   const [imageReminderOpen, setImageReminderOpen] = useState(false)
   // 测试（成功或失败）都会让后端写入新的配置版本；之后的测试与保存都必须用这个版本。
@@ -131,9 +143,13 @@ export function ProviderSetupDialog({
   const [savedForm] = useState(() => JSON.stringify({
     name: provider?.name || '', apiUrl: provider?.api_url || '',
     apiStyle: provider?.api_style || 'chat_completions',
-    models: publicModels(provider?.models || []), headerPairs: initialHeaders(provider),
+    models: publicModels(provider?.models || []), headerPairs: serializeHeaderPairs(initialHeaders(provider)),
   }))
-  const dirty = Boolean(apiKey) || JSON.stringify({ name, apiUrl, apiStyle, models, headerPairs }) !== savedForm
+  const serializedForm = useMemo(
+    () => JSON.stringify({ name, apiUrl, apiStyle, models, headerPairs: serializeHeaderPairs(headerPairs) }),
+    [name, apiUrl, apiStyle, models, headerPairs],
+  )
+  const dirty = Boolean(apiKey) || serializedForm !== savedForm
   const capabilityConflict = (apiStyle === 'responses' || apiStyle === 'anthropic_messages')
     && models.some((model) => model.supports_embeddings)
   const headers = useMemo(() => pairsToHeaders(headerPairs), [headerPairs])
@@ -154,7 +170,7 @@ export function ProviderSetupDialog({
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || saving) return
+      if (event.key !== 'Escape' || saving || testing) return
       // 图片能力提醒开着时，Esc 只关提醒，不关整个配置对话框。
       if (imageReminderOpen) return
       if (advancedOpen) setAdvancedOpen(false)
@@ -162,7 +178,7 @@ export function ProviderSetupDialog({
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [advancedOpen, imageReminderOpen, onClose, saving])
+  }, [advancedOpen, imageReminderOpen, onClose, saving, testing])
 
   const chooseApiStyle = (next: ProviderApiStyle) => {
     setApiStyle(next)
@@ -278,13 +294,16 @@ export function ProviderSetupDialog({
     try {
       const result = await testModelProvider(target.id, version ?? target.version)
       setVersion(result.version)
-      setTestResult(`连接成功 · ${result.probe_kind} · ${Math.round(result.latency_ms)} ms${result.model_name ? ` · ${result.model_name}` : ''}`)
+      setTestResult({
+        ok: true,
+        text: `连接成功 · ${result.probe_kind} · ${Math.round(result.latency_ms)} ms${result.model_name ? ` · ${result.model_name}` : ''}`,
+      })
     } catch (cause) {
       const view = toErrorView(cause)
       // 测试失败同样会让后端写入新版本；采用它，下一次测试或保存才不会再用过期版本。
       const writtenVersion = versionFromFailureDetails(view.details)
       if (writtenVersion !== null) setVersion(writtenVersion)
-      setTestResult(view.message)
+      setTestResult({ ok: false, text: view.message })
     }
   }
 
@@ -292,7 +311,7 @@ export function ProviderSetupDialog({
     if (!provider || dirty || testingRef.current || savingRef.current) return
     testingRef.current = true
     setTesting(true)
-    setTestResult('')
+    setTestResult(null)
     setNotice('')
     try {
       await runProviderTest(provider)
@@ -317,7 +336,7 @@ export function ProviderSetupDialog({
   const styleHint = API_STYLES.find((item) => item.value === apiStyle)?.hint
 
   return (
-    <div className="provider-setup-overlay" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget && !saving) onClose() }}>
+    <div className="provider-setup-overlay" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget && !saving && !testing) onClose() }}>
       <section
         role="dialog"
         aria-modal="true"
@@ -328,9 +347,9 @@ export function ProviderSetupDialog({
         <header className="provider-setup-head">
           <h2 id={titleId}>{editing ? '编辑 AI 服务' : '添加 AI 服务'}</h2>
           <div className="provider-setup-actions">
-            <button type="button" disabled={saving} onClick={() => setAdvancedOpen(true)}>高级设置</button>
+            <button type="button" disabled={saving || testing} onClick={() => setAdvancedOpen(true)}>高级设置</button>
             {provider ? <button type="button" disabled={saving || testing || dirty} onClick={() => void test()}>{testing ? '测试中' : '测试已保存配置'}</button> : null}
-            <button type="button" disabled={saving} onClick={onClose}>取消</button>
+            <button type="button" disabled={saving || testing} onClick={onClose}>取消</button>
             <button type="button" className="primary" disabled={!canSave} onClick={() => void save()}>{saving ? '保存中' : '保存服务'}</button>
           </div>
         </header>
@@ -355,7 +374,11 @@ export function ProviderSetupDialog({
               <label><span>API Key {editing ? <em>留空则保持原密钥</em> : null}</span><input type="password" autoComplete="new-password" value={apiKey} placeholder="sk-..." disabled={saving} onChange={(event) => { setApiKey(event.target.value); setError('') }} /></label>
               <label><span>接口格式</span><select value={apiStyle} disabled={saving} onChange={(event) => chooseApiStyle(event.target.value as ProviderApiStyle)}>{API_STYLES.map((style) => <option key={style.value} value={style.value}>{style.label}</option>)}</select><small>{styleHint}</small></label>
             </div>
-            {testResult && !dirty ? <p className="provider-test-result">{testResult}</p> : null}
+            {testResult && !dirty ? (
+              <p role={testResult.ok ? 'status' : 'alert'} className={testResult.ok ? 'provider-test-result' : 'provider-setup-error'}>
+                {testResult.text}
+              </p>
+            ) : null}
           </div>
 
           <ModelSelectionPanes

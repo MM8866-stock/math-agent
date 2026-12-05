@@ -7,17 +7,32 @@
 
 import { Plus, Trash2 } from 'lucide-react'
 
-/** 一条自定义请求头。 */
-export interface HeaderPair {
-  key: string
-  value: string
+let nextHeaderPairSeq = 1
+
+/** 生成稳定的本地行标识，避免编辑名称时重建 DOM 导致输入框失焦。 */
+export function createHeaderPairId(): string {
+  nextHeaderPairSeq += 1
+  return `hdr-${nextHeaderPairSeq}`
 }
 
-/** 把键值对数组转成请求头对象：忽略键为空的行，并去掉键的首尾空格。 */
+/** 一条自定义请求头。 */
+export interface HeaderPair {
+  id: string
+  key: string
+  value: string
+  /** 已在服务端加密保存的请求头：留空表示沿用原值，向后端发送约定掩码。 */
+  preserved?: boolean
+  mask?: string
+}
+
+/** 把键值对数组转成请求头对象：忽略键为空的行，保留项留空时回传约定掩码。 */
 export function pairsToHeaders(pairs: HeaderPair[]) {
   return Object.fromEntries(
     pairs
-      .map(({ key, value }) => [key.trim(), value] as const)
+      .map(({ key, value, preserved, mask }) => [
+        key.trim(),
+        preserved && !value ? (mask || '****') : value,
+      ] as const)
       .filter(([key]) => key.length > 0),
   )
 }
@@ -40,13 +55,13 @@ export function ProviderHeadersEditor({
     <section className="provider-header-editor" aria-label="自定义请求头">
       <div className="provider-header-editor-head">
         <div>
-          <h5>自定义请求头</h5>
-          <p>请求头值按敏感信息加密保存；已保存值仅显示为 ****。</p>
+          <h4>自定义请求头</h4>
+          <p>请求头值按敏感信息加密保存；已保存项留空保持原值，输入新值即替换。</p>
         </div>
         <button
           type="button"
           disabled={disabled}
-          onClick={() => onChange([...pairs, { key: '', value: '' }])}
+          onClick={() => onChange([...pairs, { id: createHeaderPairId(), key: '', value: '' }])}
           className="provider-icon-text-button"
         >
           <Plus size={14} aria-hidden /> 添加请求头
@@ -55,7 +70,7 @@ export function ProviderHeadersEditor({
       <div className="provider-header-rows">
         {pairs.length === 0 ? <p className="provider-header-empty">未配置自定义请求头</p> : null}
         {pairs.map((pair, index) => (
-          <div className="provider-header-row" key={`${index}:${pair.key}`}>
+          <div className="provider-header-row" key={pair.id}>
             <label>
               <span>名称</span>
               <input
@@ -64,7 +79,7 @@ export function ProviderHeadersEditor({
                 placeholder="X-Client-Name"
                 autoComplete="off"
                 spellCheck={false}
-                onChange={(event) => update(index, { key: event.target.value })}
+                onChange={(event) => update(index, { key: event.target.value, preserved: false })}
               />
             </label>
             <label>
@@ -73,7 +88,7 @@ export function ProviderHeadersEditor({
                 type="password"
                 value={pair.value}
                 disabled={disabled}
-                placeholder="请求头值"
+                placeholder={pair.preserved ? '已保存（留空保持原值）' : '请求头值'}
                 autoComplete="new-password"
                 spellCheck={false}
                 onChange={(event) => update(index, { value: event.target.value })}

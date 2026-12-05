@@ -5,7 +5,8 @@
 
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
+import Link from 'next/link'
+import { useEffect, useId, useRef, useState } from 'react'
 
 import { getModelUsageTask, type ModelUsageTaskDetailDto } from '@/lib/api'
 import { toErrorView } from '@/lib/view-models/errors'
@@ -22,6 +23,7 @@ import {
 
 /** 渲染任务用量抽屉；打开期间按 Esc 关闭，关闭后焦点交回触发元素。 */
 export function TaskUsageDrawer({ taskId, taskTitle, onClose }: { taskId: string; taskTitle?: string; onClose: () => void }) {
+  const titleId = useId()
   const [detail, setDetail] = useState<ModelUsageTaskDetailDto | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -64,16 +66,20 @@ export function TaskUsageDrawer({ taskId, taskTitle, onClose }: { taskId: string
   const emptyImportUsage = taskTitle !== undefined && task?.calls === 0
 
   return (
-    <div className="fixed inset-0 z-40 flex justify-end bg-slate-950/30" role="presentation">
+    <div
+      className="fixed inset-0 z-40 flex justify-end bg-slate-950/30"
+      role="presentation"
+      onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}
+    >
       <aside
         role="dialog"
         aria-modal="true"
-        aria-labelledby="task-usage-title"
+        aria-labelledby={titleId}
         className="h-full w-full max-w-3xl overflow-y-auto bg-white p-5 shadow-xl"
       >
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
-            <h2 id="task-usage-title" className="text-lg font-semibold text-slate-950">
+            <h2 id={titleId} className="text-lg font-semibold text-slate-950">
               {taskTitle ?? task?.title ?? '任务用量明细'}
             </h2>
             <p className="mt-1 break-all text-xs text-slate-500">{metadataTask ? '分析运行 ID：' : '任务 ID：'}{taskId}</p>
@@ -125,12 +131,12 @@ export function TaskUsageDrawer({ taskId, taskTitle, onClose }: { taskId: string
               <p className="mt-3 text-sm text-slate-600">题目元数据分析用量，按上方题号与分析运行 ID 追溯。</p>
             ) : task.task_exists ? (
               <p className="mt-3">
-                <a
+                <Link
                   href={`/imports?job=${encodeURIComponent(task.task_id)}`}
                   className="text-sm font-medium text-blue-700 underline"
                 >
                   在导入中心打开 →
-                </a>
+                </Link>
               </p>
             ) : (
               <p className="mt-3 text-sm text-slate-500">该任务已被删除，用量记录仍然保留。</p>
@@ -138,7 +144,8 @@ export function TaskUsageDrawer({ taskId, taskTitle, onClose }: { taskId: string
 
             <section aria-label="按用途小计" className="mt-6 rounded-xl border border-slate-200 p-4">
               <h3 className="text-base font-semibold text-slate-950">按用途小计</h3>
-              <table className="mt-3 w-full border-collapse text-left text-sm">
+              <div className="mt-3 overflow-x-auto">
+                <table className="w-full min-w-[440px] border-collapse text-left text-sm">
                 <thead className="text-xs text-slate-500">
                   <tr>
                     <th scope="col" className="py-1.5">用途</th>
@@ -160,6 +167,7 @@ export function TaskUsageDrawer({ taskId, taskTitle, onClose }: { taskId: string
                   ))}
                 </tbody>
               </table>
+              </div>
             </section>
 
             <section aria-label="调用明细" className="mt-6 rounded-xl border border-slate-200 p-4">

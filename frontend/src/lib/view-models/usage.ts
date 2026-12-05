@@ -8,9 +8,9 @@ import type { StatusView } from './status'
 
 
 const TOKEN_UNITS = [
-  { threshold: 1e9, suffix: 'B' },
-  { threshold: 1e6, suffix: 'M' },
-  { threshold: 1e4, suffix: 'K' },
+  { threshold: 1e9, divisor: 1e9, suffix: 'B' },
+  { threshold: 1e6, divisor: 1e6, suffix: 'M' },
+  { threshold: 1e4, divisor: 1e3, suffix: 'K' },
 ]
 
 /** 把 token 数缩写成易读形式；未知用量返回占位符而不是 0。 */
@@ -18,7 +18,7 @@ export function formatTokens(value: number | null | undefined): string {
   if (value === null || value === undefined) return '—'
   const unit = TOKEN_UNITS.find((item) => value >= item.threshold)
   if (!unit) return value.toLocaleString('zh-CN')
-  const scaled = value / unit.threshold
+  const scaled = value / unit.divisor
   return `${scaled.toFixed(scaled >= 100 ? 0 : scaled >= 10 ? 1 : 2)}${unit.suffix}`
 }
 
@@ -59,6 +59,7 @@ export function toUsageStatusView(status: string): StatusView {
 }
 
 const USAGE_PURPOSE_LABELS: Record<string, string> = {
+  question_embedding: '题目向量模型',
   question_split: '切题模型',
   question_layout: '题目定位模型',
   question_extract_vision: '视觉识别模型',
