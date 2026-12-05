@@ -5,7 +5,7 @@
 
 'use client'
 
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 
 import type { QuestionDto, QuestionFigureDto, QuestionPatchDto } from '@/lib/api'
 import { ContentProvenance } from '@/components/ContentProvenance'
@@ -47,6 +47,10 @@ export function QuestionEditor({ question, saving, onCancel, onSave }: QuestionE
   const [notes, setNotes] = useState(question.notes_text ?? '')
   const [figures, setFigures] = useState<QuestionFigureDto[]>(question.figures || [])
   const [error, setError] = useState<string | null>(null)
+  const optionLabels = useMemo(
+    () => optionLabelsFromJson(options, question.options_json),
+    [options, question.options_json],
+  )
 
   const save = () => {
     let parsedOptions: unknown = null
@@ -109,30 +113,27 @@ export function QuestionEditor({ question, saving, onCancel, onSave }: QuestionE
       </label>
       {figures.length ? <fieldset className="space-y-2 rounded-lg border border-slate-200 p-3">
         <legend className="text-sm font-medium">配图归属</legend>
-        {figures.map((figure, index) => {
-          const optionLabels = optionLabelsFromJson(options, question.options_json)
-          return (
-            <div key={`${figure.artifact_id}-${index}`} className="flex flex-wrap items-center gap-3 text-sm">
-              <span className="min-w-0 flex-1 truncate" title={figure.path}>题图 {index + 1}</span>
-              <select aria-label={`题图 ${index + 1} 归属`} disabled={saving} value={figure.role ?? ''} onChange={(event) => setFigures((current) => current.map((item, position) => position === index
-                ? (event.target.value === 'stem'
-                  ? { ...item, role: 'stem' }
-                  // 选项关联只允许题干图：改角色离开题干时清空关联，不留下无效标签。
-                  : { ...item, role: event.target.value === 'solution' ? 'solution' : null, option_label: null })
-                : item))} className="rounded border border-slate-300 p-2">
-                <option value="">未分类</option><option value="stem">题干图</option><option value="solution">解析图（含答案图）</option>
+        {figures.map((figure, index) => (
+          <div key={`${figure.artifact_id}-${index}`} className="flex flex-wrap items-center gap-3 text-sm">
+            <span className="min-w-0 flex-1 truncate" title={figure.path}>题图 {index + 1}</span>
+            <select aria-label={`题图 ${index + 1} 归属`} disabled={saving} value={figure.role ?? ''} onChange={(event) => setFigures((current) => current.map((item, position) => position === index
+              ? (event.target.value === 'stem'
+                ? { ...item, role: 'stem' }
+                // 选项关联只允许题干图：改角色离开题干时清空关联，不留下无效标签。
+                : { ...item, role: event.target.value === 'solution' ? 'solution' : null, option_label: null })
+              : item))} className="rounded border border-slate-300 p-2">
+              <option value="">未分类</option><option value="stem">题干图</option><option value="solution">解析图（含答案图）</option>
+            </select>
+            {/* 选项关联只列选项 JSON 里实际存在的标签；旧关联标签消失时显示出来，不静默清除。 */}
+            {figure.role === 'stem' && optionLabels.length ? (
+              <select aria-label={`题图 ${index + 1} 选项关联`} disabled={saving} value={figure.option_label ?? ''} onChange={(event) => setFigures((current) => current.map((item, position) => position === index ? { ...item, option_label: event.target.value || null } : item))} className="rounded border border-slate-300 p-2">
+                <option value="">未关联选项</option>
+                {optionLabels.map((label) => <option key={label} value={label}>{`选项 ${label}`}</option>)}
+                {figure.option_label && !optionLabels.includes(figure.option_label) ? <option value={figure.option_label}>{`选项 ${figure.option_label}（已不存在）`}</option> : null}
               </select>
-              {/* 选项关联只列选项 JSON 里实际存在的标签；旧关联标签消失时显示出来，不静默清除。 */}
-              {figure.role === 'stem' && optionLabels.length ? (
-                <select aria-label={`题图 ${index + 1} 选项关联`} disabled={saving} value={figure.option_label ?? ''} onChange={(event) => setFigures((current) => current.map((item, position) => position === index ? { ...item, option_label: event.target.value || null } : item))} className="rounded border border-slate-300 p-2">
-                  <option value="">未关联选项</option>
-                  {optionLabels.map((label) => <option key={label} value={label}>{`选项 ${label}`}</option>)}
-                  {figure.option_label && !optionLabels.includes(figure.option_label) ? <option value={figure.option_label}>{`选项 ${figure.option_label}（已不存在）`}</option> : null}
-                </select>
-              ) : null}
-            </div>
-          )
-        })}
+            ) : null}
+          </div>
+        ))}
       </fieldset> : null}
       {error ? <p role="alert" className="text-sm text-red-700">{error}</p> : null}
       <div className="flex gap-2">

@@ -7,6 +7,7 @@
 
 import Link from 'next/link'
 import { useCallback, useEffect, useState } from 'react'
+import { toast } from 'sonner'
 
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { ContentProvenance } from '@/components/ContentProvenance'
@@ -88,6 +89,7 @@ export function QuestionDetail({ questionId, fromPaperId }: QuestionDetailProps)
     try {
       setQuestion(await updateQuestion(questionId, payload))
       setEditing(false)
+      toast.success('题目修改已保存')
     } catch (saveError) {
       setError(toErrorView(saveError).message)
     } finally {
@@ -98,9 +100,13 @@ export function QuestionDetail({ questionId, fromPaperId }: QuestionDetailProps)
   const copyStem = async () => {
     if (!question) return
     try {
-      await navigator.clipboard?.writeText(question.stem_text)
-    } finally {
+      if (!navigator.clipboard?.writeText) throw new Error('clipboard unavailable')
+      await navigator.clipboard.writeText(question.stem_text)
       setStemCopied(true)
+      toast.success('已复制题干')
+      window.setTimeout(() => setStemCopied(false), 2000)
+    } catch {
+      toast.error('复制失败，请手动选中文本复制')
     }
   }
 
@@ -212,7 +218,7 @@ export function QuestionDetail({ questionId, fromPaperId }: QuestionDetailProps)
               <QuestionContent text={question.notes_text} className="mt-2 text-sm" />
             </div>
           ) : null}
-          <button type="button" onClick={() => setExpanded((value) => !value)} className="mt-5 rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium">
+          <button type="button" aria-expanded={expanded} onClick={() => setExpanded((value) => !value)} className="mt-5 rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium">
             {expanded ? '收起答案与解析' : '展开答案与解析'}
           </button>
           {expanded ? (

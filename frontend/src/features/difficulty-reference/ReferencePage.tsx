@@ -157,7 +157,9 @@ function ReferencePageReady({ identity, initialList, initialRecovery, onIdentity
         {!visibleHistory.length ? <p className="rounded-lg bg-slate-100 p-4 text-sm text-slate-600">本页没有其他参考批次。页面载入不会自动建立批次。</p> : visibleHistory.map((summary) => <ReferenceSummaryCard key={summary.id} summary={summary} />)}
         <nav aria-label="本人批次分页" className="flex flex-wrap items-center gap-3">
           <button type="button" className={SECONDARY_BUTTON} disabled={requests.busy || list.page <= 1} onClick={() => loadPage(list.page - 1)}>上一页</button>
-          <span className="text-sm text-slate-600">第 {list.page} 页</span>
+          <span className="text-sm text-slate-600">
+            第 {list.page} / {Math.max(1, Math.ceil(list.total / Math.max(1, list.page_size)))} 页 · 共 {list.total} 条
+          </span>
           <button type="button" className={SECONDARY_BUTTON} disabled={requests.busy || list.page * list.page_size >= list.total} onClick={() => loadPage(list.page + 1)}>下一页</button>
         </nav>
       </section>

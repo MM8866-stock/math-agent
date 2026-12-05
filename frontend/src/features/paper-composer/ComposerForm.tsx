@@ -2,7 +2,7 @@
 
 'use client'
 
-import type { ReactElement } from 'react'
+import { useState, type ReactElement } from 'react'
 
 import { COMPOSER_DIFFICULTY_LABELS } from './difficulty'
 import { QUESTION_KIND_LABELS } from './SnapshotQuestion'
@@ -20,7 +20,11 @@ interface ComposerFormProps {
 }
 
 export function ComposerForm({ draft, options, disabled, canGenerate, generating, onChange, onGenerate }: ComposerFormProps): ReactElement {
+  const [knowledgeKeyword, setKnowledgeKeyword] = useState('')
   const selected = options.taxonomies.find((tree) => tree.taxonomy.version_id === draft.taxonomy_version_id)
+  const filteredEntries = selected
+    ? selected.entries.filter((entry) => !knowledgeKeyword.trim() || entry.name.toLowerCase().includes(knowledgeKeyword.trim().toLowerCase()))
+    : []
   const difficultyAvailable = options.difficulty_options.some((difficulty) => difficulty === draft.difficulty)
   const estimatedDifficulties = options.difficulty_options.filter((difficulty) => difficulty !== 'any')
   const inputClass = 'w-full min-w-0 rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 disabled:bg-slate-100'
@@ -47,20 +51,47 @@ export function ComposerForm({ draft, options, disabled, canGenerate, generating
           <div className="min-w-0 space-y-3 rounded-lg bg-slate-50 p-3">
             <label className="block text-sm font-medium text-slate-700">
               知识目录
-              <select value={draft.taxonomy_version_id ?? ''} onChange={(event) => onChange({ ...draft, taxonomy_version_id: event.target.value || null, knowledge_ids: [] })} className={`${inputClass} mt-2`}>
+              <select value={draft.taxonomy_version_id ?? ''} onChange={(event) => { setKnowledgeKeyword(''); onChange({ ...draft, taxonomy_version_id: event.target.value || null, knowledge_ids: [] }) }} className={`${inputClass} mt-2`}>
                 <option value="">请选择已发布知识目录</option>
                 {options.taxonomies.map((tree) => <option key={tree.taxonomy.version_id} value={tree.taxonomy.version_id}>{tree.taxonomy.title}</option>)}
               </select>
             </label>
             {options.taxonomies.length === 0 ? <p className="text-sm text-amber-800">暂无可选知识目录，仍可使用全部知识点组卷。</p> : null}
             {selected ? (
-              <div className="max-h-64 space-y-2 overflow-y-auto rounded-lg border border-slate-200 bg-white p-3">
-                {selected.entries.length === 0 ? <p className="text-sm text-slate-500">此目录暂无可选知识点。</p> : selected.entries.map((entry) => (
-                  <label key={entry.stable_id} className="flex items-start gap-2 text-sm text-slate-700">
-                    <input type="checkbox" className="mt-0.5 shrink-0 accent-indigo-600" checked={draft.knowledge_ids.includes(entry.stable_id)} onChange={(event) => onChange({ ...draft, knowledge_ids: event.target.checked ? [...draft.knowledge_ids, entry.stable_id] : draft.knowledge_ids.filter((id) => id !== entry.stable_id) })} />
-                    <span className="min-w-0 break-words">{entry.name}</span>
-                  </label>
-                ))}
+              <div className="space-y-2">
+                {selected.entries.length > 6 ? (
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="search"
+                      aria-label="筛选知识点"
+                      value={knowledgeKeyword}
+                      onChange={(event) => setKnowledgeKeyword(event.target.value)}
+                      placeholder="搜索知识点…"
+                      className="min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 outline-none focus:border-indigo-500"
+                    />
+                    {draft.knowledge_ids.length > 0 ? (
+                      <button
+                        type="button"
+                        onClick={() => onChange({ ...draft, knowledge_ids: [] })}
+                        className="shrink-0 rounded-md border border-slate-200 bg-white px-2 py-1 text-xs text-slate-600 hover:bg-slate-100"
+                      >
+                        清空 ({draft.knowledge_ids.length})
+                      </button>
+                    ) : null}
+                  </div>
+                ) : null}
+                <div className="max-h-64 space-y-2 overflow-y-auto rounded-lg border border-slate-200 bg-white p-3">
+                  {selected.entries.length === 0 ? (
+                    <p className="text-sm text-slate-500">此目录暂无可选知识点。</p>
+                  ) : filteredEntries.length === 0 ? (
+                    <p className="text-sm text-slate-500">没有匹配的知识点。</p>
+                  ) : filteredEntries.map((entry) => (
+                    <label key={entry.stable_id} className="flex items-start gap-2 text-sm text-slate-700">
+                      <input type="checkbox" className="mt-0.5 shrink-0 accent-indigo-600" checked={draft.knowledge_ids.includes(entry.stable_id)} onChange={(event) => onChange({ ...draft, knowledge_ids: event.target.checked ? [...draft.knowledge_ids, entry.stable_id] : draft.knowledge_ids.filter((id) => id !== entry.stable_id) })} />
+                      <span className="min-w-0 break-words">{entry.name}</span>
+                    </label>
+                  ))}
+                </div>
               </div>
             ) : null}
             <p className="text-xs text-slate-500">涉及任一所选知识点；包含该知识点的目录后代。</p>

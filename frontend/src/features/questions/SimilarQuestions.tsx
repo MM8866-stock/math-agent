@@ -6,7 +6,7 @@
 'use client'
 
 import Link from 'next/link'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import type { SimilarQuestionDto } from '@/lib/api'
 import { getSimilarQuestions } from '@/lib/api'
@@ -16,19 +16,34 @@ import { toQuestionView } from '@/lib/view-models/questions'
 
 /** 渲染相似题区块：点击后按当前向量版本检索前 10 道相似题。 */
 export function SimilarQuestions({ questionId }: { questionId: string }) {
-  const [items, setItems] = useState<SimilarQuestionDto[] | null>(null)
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [state, setState] = useState<{
+    questionId: string
+    items: SimilarQuestionDto[] | null
+    loading: boolean
+    error: string | null
+  }>({ questionId, items: null, loading: false, error: null })
+  const requestRef = useRef(0)
+
+  useEffect(() => {
+    const seq = requestRef
+    return () => { seq.current += 1 }
+  }, [questionId])
+
+  const active = state.questionId === questionId ? state : { questionId, items: null, loading: false, error: null }
+  const { items, loading, error } = active
 
   const search = async () => {
-    setLoading(true)
-    setError(null)
+    const request = ++requestRef.current
+    setState({ questionId, items: active.items, loading: true, error: null })
     try {
-      setItems((await getSimilarQuestions(questionId, 10)).items)
+      const result = await getSimilarQuestions(questionId, 10)
+      if (request === requestRef.current) {
+        setState({ questionId, items: result.items, loading: false, error: null })
+      }
     } catch (searchError) {
-      setError(toErrorView(searchError).message)
-    } finally {
-      setLoading(false)
+      if (request === requestRef.current) {
+        setState({ questionId, items: active.items, loading: false, error: toErrorView(searchError).message })
+      }
     }
   }
 

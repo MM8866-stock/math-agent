@@ -17,6 +17,11 @@ const typeLabels: Record<string, string> = {
   unknown: '题型待确认',
 }
 
+/** 把后端题型枚举映射为中文名称。 */
+export function questionTypeLabel(questionType: string): string {
+  return typeLabels[questionType] || questionType || '题型待确认'
+}
+
 export interface QuestionSourceView {
   paperId: string
   paperTitle: string

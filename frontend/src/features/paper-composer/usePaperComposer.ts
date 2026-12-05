@@ -2,7 +2,7 @@
 
 'use client'
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { generatePreview, getComposerIdentity, getComposerOptions, getPaper, getPreview, savePreview } from '@/lib/api/paper-composer'
 
@@ -317,12 +317,17 @@ export function usePaperComposer() {
     if (stateRef.current.save === null && !recordRef.current?.pendingSave) setTitle(value)
   }
 
+  const snapshotsReady = useMemo(
+    () => state.preview !== null && hasCompleteSnapshots(state.preview),
+    [state.preview],
+  )
+
   return {
     state, ownerId, options, ready, bootstrapError, notice, title,
     retryGenerationInput, retrySaveInput,
     draftLocked: state.save !== null || state.pendingSave !== null,
     canGenerate: ready && state.generation === null && state.save === null && state.pendingSave === null,
-    canSave: ready && canSave(state) && state.preview !== null && hasCompleteSnapshots(state.preview),
+    canSave: ready && canSave(state) && snapshotsReady,
     changeDraft, editTitle, accessLost,
     generate: () => { void runGeneration() },
     retryGeneration: () => { if (retryGenerationInput !== null) void runGeneration(retryGenerationInput) },

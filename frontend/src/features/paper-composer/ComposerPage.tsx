@@ -12,11 +12,26 @@ import { SavedPaperList } from './SavedPaperList'
 import { SnapshotQuestion } from './SnapshotQuestion'
 import { usePaperComposer } from './usePaperComposer'
 
+const primaryTabButton = 'rounded-lg bg-slate-950 px-4 py-2.5 text-sm font-medium text-white shadow-xs hover:bg-slate-800 focus-visible:outline-2 focus-visible:outline-indigo-600'
 const secondaryButton = 'rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-indigo-600 disabled:cursor-not-allowed disabled:opacity-40'
 
 export function ComposerPage(): ReactElement {
   const composer = usePaperComposer()
-  const [section, setSection] = useState<'compose' | 'saved'>('compose')
+  const [section, setSectionState] = useState<'compose' | 'saved'>(() =>
+    typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('tab') === 'saved' ? 'saved' : 'compose',
+  )
+  const setSection = (next: 'compose' | 'saved') => {
+    setSectionState(next)
+    if (typeof window === 'undefined') return
+    try {
+      const url = new URL(window.location.href)
+      if (next === 'saved') url.searchParams.set('tab', 'saved')
+      else url.searchParams.delete('tab')
+      window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`)
+    } catch {
+      // 忽略受限历史 API 环境
+    }
+  }
   const { state, options, ownerId, ready } = composer
   const paper = state.preview
   const conditionsChanged = paper !== null && state.previewConditionKey !== state.draftConditionKey
@@ -30,8 +45,8 @@ export function ComposerPage(): ReactElement {
           <p className="mt-2 max-w-2xl text-sm leading-relaxed text-slate-600">按知识点、估计难度与题型题量从真实题库自动成卷。试卷仅创建者可见，保存后的题目和配图不随原题删改。</p>
         </div>
         <nav aria-label="组卷视图" className="flex shrink-0 flex-wrap gap-2">
-          <button type="button" aria-pressed={section === 'compose'} onClick={() => setSection('compose')} className={secondaryButton}>新建组卷</button>
-          <button type="button" aria-pressed={section === 'saved'} onClick={() => setSection('saved')} className={secondaryButton}>我的组卷</button>
+          <button type="button" aria-pressed={section === 'compose'} onClick={() => setSection('compose')} className={section === 'compose' ? primaryTabButton : secondaryButton}>新建组卷</button>
+          <button type="button" aria-pressed={section === 'saved'} onClick={() => setSection('saved')} className={section === 'saved' ? primaryTabButton : secondaryButton}>我的组卷</button>
         </nav>
       </header>
 

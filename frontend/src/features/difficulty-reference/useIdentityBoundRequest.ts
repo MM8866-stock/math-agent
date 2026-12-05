@@ -87,9 +87,40 @@ export function useIdentityBoundRequest(ownerId: string, onIdentityChanged: () =
 
   const revalidate = useCallback(() => {
     if (busyRef.current) return
-    // 窗口重新获得焦点时只核对身份，不重新载入题文、不丢同一人的草稿。
-    void execute(async () => undefined, () => undefined, 'read')
-  }, [execute])
+    const request = latest.next()
+    const abort = new AbortController()
+    controller.current = abort
+    // 窗口重新获得焦点时静默单次核对身份，不卸载正文、不丢失同一人的草稿与展开状态；
+    // 一旦身份变化或鉴权失效，立即清除旧正文与待办。
+    void getComposerIdentity(abort.signal)
+      .then((current) => {
+        if (!request.isCurrent()) return
+        if (current.user_id !== ownerId) {
+          onIdentityChanged()
+          return
+        }
+        setIdentityConfirmed(true)
+      })
+      .catch((error: unknown) => {
+        if (!request.isCurrent()) return
+        const next = referenceFailure(error, 'read')
+        if (next.authentication) {
+          onIdentityChanged()
+          return
+        }
+        setIdentityConfirmed(false)
+        setFailure({
+          message: '登录身份尚未确认，旧内容暂不显示。原请求仍保留，请重新核对身份；不会自动提交。',
+          conflict: false,
+          authentication: false,
+        })
+      })
+      .finally(() => {
+        if (request.isCurrent() && controller.current === abort) {
+          controller.current = null
+        }
+      })
+  }, [latest, ownerId, onIdentityChanged])
 
   useEffect(() => {
     const visibility = () => {

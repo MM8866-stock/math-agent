@@ -7,6 +7,7 @@
 
 import Link from 'next/link'
 import { useEffect, useState } from 'react'
+import { toast } from 'sonner'
 
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { QuestionContent } from '@/components/QuestionContent'
@@ -33,6 +34,7 @@ import { useAuth } from '@/lib/auth/AuthProvider'
 import { toErrorView } from '@/lib/view-models/errors'
 import { toPaperView } from '@/lib/view-models/papers'
 import { questionPreview } from '@/lib/view-models/question-preview'
+import { questionTypeLabel } from '@/lib/view-models/questions'
 import { PaperMetadataForm } from './PaperMetadataForm'
 import { ProcessingHistory } from './ProcessingHistory'
 
@@ -112,6 +114,7 @@ export function PaperDetail({ paperId }: { paperId: string }) {
     setConflict(false)
     try {
       applyPaper(await updatePaper(paperId, draft))
+      toast.success('试卷信息已保存')
     } catch (saveError) {
       const view = toErrorView(saveError)
       setError(view.message)
@@ -163,7 +166,14 @@ export function PaperDetail({ paperId }: { paperId: string }) {
   }
 
   if (!paper || !draft) {
-    return <main className="mx-auto max-w-7xl p-8"><p role="alert" className="rounded-lg bg-red-50 px-4 py-3 text-red-700">{error || '试卷不存在。'}</p></main>
+    return (
+      <main className="mx-auto max-w-7xl space-y-4 p-8">
+        <p role="alert" className="rounded-lg bg-red-50 px-4 py-3 text-red-700">{error || '试卷不存在。'}</p>
+        <Link href="/papers" className="inline-flex rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50">
+          ← 返回试卷库
+        </Link>
+      </main>
+    )
   }
 
   const view = toPaperView(paper)
@@ -197,7 +207,7 @@ export function PaperDetail({ paperId }: { paperId: string }) {
       <PaperMetadataForm value={draft} saving={saving} onChange={setDraft} onSave={() => void save()} />
 
       <section className="overflow-hidden rounded-xl border border-slate-200 bg-white">
-        <div role="tablist" aria-label="试卷详情页签" className="flex border-b border-slate-200 px-3">
+        <div role="tablist" aria-label="试卷详情页签" className="flex overflow-x-auto border-b border-slate-200 px-3">
           {([
             ['questions', '题目'],
             ['source', '来源信息'],
@@ -210,13 +220,13 @@ export function PaperDetail({ paperId }: { paperId: string }) {
               role="tab"
               aria-selected={tab === value}
               onClick={() => setTab(value)}
-              className={`border-b-2 px-4 py-3 text-sm font-medium ${tab === value ? 'border-slate-950 text-slate-950' : 'border-transparent text-slate-500'}`}
+              className={`shrink-0 whitespace-nowrap border-b-2 px-4 py-3 text-sm font-medium ${tab === value ? 'border-slate-950 text-slate-950' : 'border-transparent text-slate-500'}`}
             >
               {label}
             </button>
           ))}
         </div>
-        <div className="p-5">
+        <div role="tabpanel" className="p-5">
           {tab === 'questions' ? <QuestionRelations items={questions} paperId={paper.id} /> : null}
           {tab === 'source' ? <SourceInformation paper={paper} /> : null}
           {tab === 'history' ? (
@@ -267,8 +277,8 @@ function QuestionRelations({ items, paperId }: { items: PaperQuestionDto[]; pape
     <ol className="space-y-3">
       {items.map((item) => (
         <li key={item.candidate_id ?? `${item.question_id}:${item.source_order}`} className="rounded-lg border border-slate-200 p-4">
-          <div className="flex flex-wrap gap-2 text-xs text-slate-500">
-            <span>{item.question_type === 'choice' ? '选择题' : '题目'}</span>
+          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+            <span className="rounded bg-indigo-50 px-2 py-0.5 font-medium text-indigo-700">{questionTypeLabel(item.question_type)}</span>
             {item.question_no ? <span>原卷题号 {item.question_no}</span> : null}
           </div>
           <Link href={{ pathname: `/questions/${item.question_id}`, query: { fromPaper: paperId } }} className="mt-2 block text-sm leading-7 text-slate-900 hover:underline">

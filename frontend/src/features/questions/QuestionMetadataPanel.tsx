@@ -185,6 +185,7 @@ function MetadataSession({ question, onQuestionChanged }: Props) {
       </div> : !loading && view ? <p className="text-sm text-slate-500">尚未发起分析。</p> : null}
       {run?.assessment ? <AssessmentResult assessment={run.assessment} /> : null}
       {view ? <MetadataReviewForm
+        key={`${question.id}:${run?.run_id ?? view.latest_run?.id ?? 'none'}:${view.dimensions.knowledge.latest_suggestion?.id ?? ''}:${view.dimensions.difficulty.latest_suggestion?.id ?? ''}`}
         questionId={question.id}
         view={view}
         assessment={run?.assessment ?? null}

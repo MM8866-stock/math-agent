@@ -380,13 +380,13 @@ export function QuestionLibrary() {
         onConfirm={confirmDelete}
       />
 
-      <FloatingBatchBar
-        selectedCount={selectedQuestions.length}
-        itemLabel="道题目"
-        onClearSelection={clearSelection}
-        disabled={busy}
-      >
-        {admin ? (
+      {admin ? (
+        <FloatingBatchBar
+          selectedCount={selectedQuestions.length}
+          itemLabel="道题目"
+          onClearSelection={clearSelection}
+          disabled={busy}
+        >
           <button
             type="button"
             aria-label="悬浮删除所选"
@@ -397,8 +397,8 @@ export function QuestionLibrary() {
             <Trash2 className="size-3.5" />
             <span>{deleting ? '删除中...' : '删除题目'}</span>
           </button>
-        ) : null}
-      </FloatingBatchBar>
+        </FloatingBatchBar>
+      ) : null}
     </main>
   )
 }
