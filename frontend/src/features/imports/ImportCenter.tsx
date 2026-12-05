@@ -5,7 +5,7 @@
 
 'use client'
 
-import { Crop, Plus, RefreshCw } from 'lucide-react'
+import { Plus, RefreshCw } from 'lucide-react'
 import Link from 'next/link'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { useCallback, useEffect, useRef, useState } from 'react'
@@ -147,10 +147,6 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
   const reviewRetryOperations = useRef(new Map<string, string>())
   const singleActionInFlight = useRef(false)
 
-  useEffect(() => {
-    filtersRef.current = filters
-  })
-
   const selectId = useCallback((jobId: string | null) => {
     selectedIdRef.current = jobId
     setSelectedId(jobId)
@@ -207,12 +203,13 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
     refresh = false,
     preferredId: string | null = selectedIdRef.current,
     loadExpandedDetail = true,
+    preserveError = false,
   ) => {
     const request = listRequests.next()
     // 轮询发起时锁定展开意图；响应不能覆盖用户在请求期间的新选择。
     const intent = selectedIdRef.current
     if (refresh) setRefreshing(true)
-    setError(null)
+    if (!preserveError) setError(null)
     try {
       let result = await listImports(nextFilters)
       if (!request.isCurrent()) return true
@@ -394,7 +391,7 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
   usePolling(
     hasActiveJobs,
     useCallback(async () => {
-      return await load(filtersRef.current, false, selectedIdRef.current, false)
+      return await load(filtersRef.current, false, selectedIdRef.current, false, true)
     }, [load]),
     { intervalMs: 2000 },
   )
@@ -576,10 +573,10 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
           selectedIdRef.current === jobId
             ? null
             : selectedIdRef.current ?? selectedAtStart
-        await load(filters, true, preferred)
+        await load(filtersRef.current, true, preferred)
       } else {
         await load(
-          filters,
+          filtersRef.current,
           true,
           selectedIdRef.current === jobId ? null : selectedIdRef.current,
         )
@@ -635,7 +632,7 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
         return next.size === current.size ? current : next
       })
       setBatchResult({ action, succeeded, failures })
-      await load(filters, true, selectedIdRef.current)
+      await load(filtersRef.current, true, selectedIdRef.current)
       setConfirmation(null)
     } catch (batchError) {
       setError(toErrorView(batchError).message)
@@ -764,18 +761,11 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
         </div>
         <div className="flex flex-wrap items-center gap-2.5">
           {source === 'zjw' ? <BatchList onSelect={openBatch} /> : null}
-          <Link
-            href="/imports/crop-review"
-            className="inline-flex items-center gap-2 rounded-xl border border-blue-200 bg-blue-50/70 px-3.5 py-2 text-sm font-medium text-blue-700 transition-colors hover:bg-blue-100"
-          >
-            <Crop aria-hidden="true" className="size-4" />
-            裁剪校对演示
-          </Link>
           <button
             type="button"
             disabled={controlsDisabled}
             onClick={() => {
-              void load(filters, true, selectedIdRef.current)
+              void load(filtersRef.current, true, selectedIdRef.current)
               // 批次详情没加载出来（例如上一次加载失败）时，刷新同时重试该批次，
               // 否则列表刷新会清掉错误提示，页面也没有恢复入口。
               if (batchId && !discovery) setBatchReload((current) => current + 1)
@@ -809,8 +799,6 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
             disabled={controlsDisabled}
             onChange={(nextFilters) => {
               setFilters(nextFilters)
-              clearSelection()
-              closeDetail()
             }}
             onSubmit={(submitted) => void applyFilters({ ...submitted, page: 1 })}
           />

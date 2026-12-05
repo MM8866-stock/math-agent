@@ -5,6 +5,7 @@
 
 'use client'
 
+import Link from 'next/link'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import {
@@ -16,6 +17,7 @@ import {
   type RegionDetailDto,
 } from '@/lib/api'
 import { toErrorView } from '@/lib/view-models/errors'
+import { toStatusView } from '@/lib/view-models/status'
 import { CropReviewWorkspace, type CropNotice } from './CropReviewWorkspace'
 import { draftFromRegions, manifestFromDraft, manualRegionIds, warningsToAccept } from './regionDraft'
 import type { CropDraft } from './mockData'
@@ -277,13 +279,21 @@ export function CropReviewJob({ jobId }: { jobId: string }) {
 
   if (loadError && !detailMatches) {
     return (
-      <main className="mx-auto max-w-3xl p-6">
-        <p className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">{loadError}</p>
+      <main className="mx-auto max-w-3xl space-y-4 p-6">
+        <p role="alert" className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">{loadError}</p>
+        <div className="flex flex-wrap gap-2">
+          <button type="button" onClick={() => void load()} className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50">
+            重试加载
+          </button>
+          <Link href="/imports" className="rounded-lg bg-slate-950 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800">
+            返回导入中心
+          </Link>
+        </div>
       </main>
     )
   }
   if (!detail || !draft || !detailMatches) {
-    return <main className="mx-auto max-w-3xl p-6 text-sm text-slate-600">正在读取裁剪清单…</main>
+    return <main role="status" className="mx-auto max-w-3xl p-6 text-sm text-slate-600">正在读取裁剪清单…</main>
   }
   if (isRegionDetailV2(detail)) return <MineruRegionReview key={jobId} initialDetail={detail} />
 
@@ -292,6 +302,7 @@ export function CropReviewJob({ jobId }: { jobId: string }) {
   const note = detail.route_note ? ` · ${detail.route_note}` : ''
   return (
     <CropReviewWorkspace
+      key={jobId}
       draft={draft}
       reservedRegionIds={manualRegionIds(draft, detail)}
       pageCount={pageCount}
@@ -315,7 +326,7 @@ export function CropReviewJob({ jobId }: { jobId: string }) {
       onConfirm={() => void confirm()}
       onReset={() => void load()}
       resetLabel="恢复模型建议"
-      extraFooter={locked && !confirmed ? <p className="mt-1 text-amber-700">任务当前状态为 {detail.status}，不能修改裁剪。</p> : null}
+      extraFooter={locked && !confirmed ? <p className="mt-1 text-amber-700">任务当前状态为「{toStatusView(detail.status).label}」，不能修改裁剪。</p> : null}
     />
   )
 }

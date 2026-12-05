@@ -103,8 +103,8 @@ export function MineruRegionReview({ initialDetail }: { initialDetail: RegionDet
 
   const locked = !recoveryKnown || contentPhase || detail.confirmed_revision === detail.revision || detail.bundle_confirmation.active || detail.status !== 'awaiting_region_review'
   const readOnly = locked || (operation !== null && operation !== 'save')
-  const dirty = snapshot(draft) !== savedSnapshot
-  const localIssues = v2LocalIssues(draft)
+  const dirty = useMemo(() => snapshot(draft) !== savedSnapshot, [draft, savedSnapshot])
+  const localIssues = useMemo(() => v2LocalIssues(draft), [draft])
   // 恢复草稿允许保存空清单，但不能确认；非空坏题仍保留既有保存校验。
   const saveIssues = recovery && draft.questions.length === 0
     ? localIssues.filter((issue) => issue !== '清单至少需要一道题。') : localIssues
@@ -117,11 +117,21 @@ export function MineruRegionReview({ initialDetail }: { initialDetail: RegionDet
   const colors = useMemo(() => new Map(draft.questions.map((q, index) => [q.question_key, questionColor(index)])), [draft.questions])
   const saved = useMemo(() => new Map(detail.questions.map((q) => [q.question_key, q])), [detail.questions])
   const selectedQuestion = draft.questions.find((q) => q.question_key === selectedKey)
-  const boxes = pageBoxes(draft, page, invalid, selectedKey)
-  const pageQuestions = questionsOnPage(draft, page)
+  const boxes = useMemo(() => pageBoxes(draft, page, invalid, selectedKey), [draft, page, invalid, selectedKey])
+  const pageQuestions = useMemo(() => questionsOnPage(draft, page), [draft, page])
   const coverage = detail.coverage_pages
   const pageOk = (value: number) => reviewed[value] !== undefined && reviewed[value] === pageSignature(draft, value)
   const reviewedCount = coverage.filter(pageOk).length
+
+  useEffect(() => {
+    if (!dirty) return
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault()
+      event.returnValue = ''
+    }
+    window.addEventListener('beforeunload', handleBeforeUnload)
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload)
+  }, [dirty])
 
   const warnings = [...new Set([...detail.warning_tokens, ...detail.low_confidence])]
   const missingHashes = detail.questions.some((q) => !hasHash(detail.draft_bundle_hashes[q.question_key]))
@@ -503,7 +513,7 @@ export function MineruRegionReview({ initialDetail }: { initialDetail: RegionDet
         <RegionQuestionList jobId={detail.job_id} revision={detail.revision} page={page} questions={pageQuestions} saved={saved}
           hashes={detail.draft_bundle_hashes} invalid={invalid} colors={colors} selectedKey={selectedKey} selectedPartId={selectedPartId}
           readOnly={readOnly} isLast={(key) => draft.questions.at(-1)?.question_key === key}
-          onSelect={selectQuestion} onAction={questionAction} onRename={renameQuestion} onRole={changeRole} onMerge={mergeParts} onViewed={markViewed} />
+          onSelect={selectQuestion} onAction={questionAction} onRename={renameQuestion} onRole={changeRole} onMerge={mergeParts} onViewed={markViewed} onAssetStatus={assetStatus} />
       </aside>
     </div>
 
@@ -515,7 +525,7 @@ export function MineruRegionReview({ initialDetail }: { initialDetail: RegionDet
           onChange={(event) => {
             setWarningReasons((previous) => ({ ...previous, [token]: event.target.value }))
             setAcceptedWarnings((previous) => ({ ...previous, [token]: false }))
-          }} className="rounded border bg-white p-2" />
+          }} className="rounded border border-slate-300 bg-white p-2" />
         <label className="flex gap-2"><input type="checkbox" aria-label={`接受警告 ${token}`} checked={acceptedWarnings[token] === true}
           onChange={(event) => setAcceptedWarnings((previous) => ({ ...previous, [token]: event.target.checked }))} />接受此警告</label>
       </div>)}
@@ -537,12 +547,12 @@ export function MineruRegionReview({ initialDetail }: { initialDetail: RegionDet
       </details>
     </section> : null}
 
-    <footer className="fixed inset-x-0 bottom-0 z-40 border-t bg-white/95 px-4 py-3 shadow-[0_-4px_12px_rgba(15,23,42,0.06)] backdrop-blur sm:px-6">
+    <footer className="fixed inset-x-0 bottom-0 z-40 border-t border-slate-200 bg-white/95 px-4 py-3 shadow-[0_-4px_12px_rgba(15,23,42,0.06)] backdrop-blur sm:px-6 md:left-64">
       <div className="mx-auto flex max-w-[1680px] flex-wrap items-center gap-2">
-        <button type="button" onClick={undo} disabled={locked || operation !== null || !history.length} className="rounded border px-3 py-2 text-sm disabled:opacity-40">撤销</button>
+        <button type="button" onClick={undo} disabled={locked || operation !== null || !history.length} className="rounded border border-slate-300 px-3 py-2 text-sm disabled:opacity-40">撤销</button>
         <button type="button" disabled={operation !== null || locked || saveIssues.length > 0} onClick={() => void save()}
           className="rounded border border-blue-500 px-3 py-2 text-sm text-blue-800 disabled:opacity-40">{operation === 'save' ? '保存中…' : dirty ? '保存修改' : '重新校验并保存'}</button>
-        <button type="button" disabled={operation !== null} onClick={() => dirty ? setDialog('refresh') : void refresh()} className="rounded border px-3 py-2 text-sm text-slate-600 disabled:opacity-40">刷新</button>
+        <button type="button" disabled={operation !== null} onClick={() => dirty ? setDialog('refresh') : void refresh()} className="rounded border border-slate-300 px-3 py-2 text-sm text-slate-600 disabled:opacity-40">刷新</button>
         <p className="min-w-0 flex-1 text-xs text-slate-600" aria-live="polite">
           {locked ? contentPhase ? '裁片已确认，等待人工补录或审核；不会继续自动识别。' : '当前裁剪只读。' : commonBlockers.length ? commonBlockers.join(' · ') : blockers.length ? `逐页确认还需：${blockers.filter((item) => !commonBlockers.includes(item)).join(' · ')}${recovery ? '。' : '；或一键确认全部裁剪。'}` : '全部就绪，可以确认。'}
         </p>
@@ -559,7 +569,7 @@ export function MineruRegionReview({ initialDetail }: { initialDetail: RegionDet
     <ConfirmDialog open={dialog !== null} title={dialog === 'reopen' ? '重开裁剪？' : dialog === 'bulk' ? '一键确认全部裁剪？' : '放弃未保存修改并刷新？'}
       description={dialog === 'reopen' ? '重开会撤销旧的材料确认与识别租约并载入新修订；不会重跑 MinerU，也不会直接开始识别。已正式批准的任务需要在导入中心显式重新处理。' : dialog === 'bulk' ? `当前试卷共 ${detail.questions.length} 题。确认后接受本次全部非硬性警告，不要求逐页或逐题预览记录；服务端仍会校验实际素材并按任务配置继续处理。` : '会丢弃本地未保存的修改和警告说明，读取服务器最新修订。'}
       confirmLabel={dialog === 'reopen' ? '确认重开裁剪' : dialog === 'bulk' ? '确认全部裁剪' : '放弃修改并刷新'} busy={operation !== null}
-      onCancel={() => setDialog(null)} onConfirm={dialog === 'reopen' ? reopen : dialog === 'bulk' ? async () => { setDialog(null); await confirm('bulk') } : refresh} />
+      onCancel={() => setDialog(null)} onConfirm={dialog === 'reopen' ? reopen : dialog === 'bulk' ? async () => { await confirm('bulk'); setDialog(null) } : refresh} />
   </main>
 }
 

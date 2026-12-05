@@ -78,6 +78,14 @@ export function ReprocessDialog({ jobId, mode, parentPipeline, parentSource, onC
     return () => { cancelled = true }
   }, [awaitingFlow, jobId, mode, pipelineVersion, requestKey])
 
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !busy) onClose()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [busy, onClose])
+
   const submit = async () => {
     if (busyRef.current || !ready) return
     busyRef.current = true
@@ -98,12 +106,12 @@ export function ReprocessDialog({ jobId, mode, parentPipeline, parentSource, onC
           : view.message)
     } finally { busyRef.current = false; setBusy(false) }
   }
-  return <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-4">
+  return <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-4" onMouseDown={(event) => { if (event.target === event.currentTarget && !busy) onClose() }}>
     <section role="dialog" aria-modal="true" aria-labelledby={titleId} className="max-h-[92vh] w-full max-w-2xl space-y-4 overflow-y-auto rounded-2xl bg-white p-6 shadow-xl">
       <h2 id={titleId} className="text-lg font-semibold">{label}？</h2>
       <p className="text-sm text-slate-600">{mode === 'resplit' ? '复用已有 Markdown，新任务将保留旧结果，不会直接正式入库。' : '将创建新的处理任务并重新解析，保留旧结果；是否自动通过取决于所选配置的审核策略，发布仍遵守已有门禁。重新处理可能再次产生模型费用，整卷 MinerU 流程还会重跑 OCR。'}</p>
       {mode === 'reparse' ? <MineruRegionChoice option={options?.mineru_region} zjwOption={options?.zjw_question} source={parentSource} selected={useNewFlow} onChange={(value) => { setPreviewState(null); setUseNewFlow(value) }} disabled={busy || submitted} parentRetired={parentRetired} /> : null}
-      <fieldset disabled={busy || submitted} className="space-y-2 rounded-xl border p-4">
+      <fieldset disabled={busy || submitted} className="space-y-2 rounded-xl border border-slate-200 p-4">
         <legend className="px-1 text-sm font-semibold">参数来源（与导入流程独立）</legend>
         <label className="flex gap-2 text-sm"><input type="radio" name={configurationGroup} checked={configurationMode === 'inherit'} disabled={!canInherit} onChange={() => setConfigurationMode('inherit')} />沿用原配置（默认）</label>
         {useNewFlow ? <p className="text-xs text-amber-800">已显式选择新流程，必须另选「使用当前配置」；不会自动替换原配置。</p>
@@ -119,13 +127,13 @@ export function ReprocessDialog({ jobId, mode, parentPipeline, parentSource, onC
       {optionsError ? <p role="alert" className="text-sm text-red-700">{optionsError}</p> : null}
       {preview ? <ExecutionConfigComparison original={preview.original} current={preview.current} /> : null}
       <p className="text-xs text-slate-500">预览不创建任务或探测模型。提交时仍会校验兼容性；预览后的设置变化可能使提交被拒绝。</p>
-      <button type="button" disabled={busy || submitted} onClick={() => { setPreviewState(null); setOptions(null); setError(null); setReload((value) => value + 1) }} className="rounded-lg border px-3 py-1 text-sm disabled:opacity-50">重新读取预览</button>
+      <button type="button" disabled={busy || submitted} onClick={() => { setPreviewState(null); setOptions(null); setError(null); setReload((value) => value + 1) }} className="rounded-lg border border-slate-300 px-3 py-1 text-sm hover:bg-slate-50 disabled:opacity-50">重新读取预览</button>
       {unsupported ? <p role="alert" className="text-sm text-amber-800">{parentRetired
         ? '父任务的旧定位流程已退役，且区域流程不支持 Markdown 重新切题；需要重新定位时请改用「重新解析」并显式选择来源对应的新流程。'
         : '新版导入不能通过 Markdown 重新切题，请显式重新解析。'}</p> : null}
       {error ? <p role="alert" className="text-sm text-red-700">{error}</p> : null}
-      <div className="flex justify-end gap-3"><button type="button" disabled={busy} onClick={onClose} className="rounded-lg border px-4 py-2 text-sm">返回</button>
-        <button type="button" disabled={busy || !ready} onClick={() => void submit()} className="rounded-lg bg-slate-950 px-4 py-2 text-sm text-white disabled:opacity-50">{busy ? '提交中' : `确认${label}`}</button></div>
+      <div className="flex justify-end gap-3"><button type="button" disabled={busy} onClick={onClose} className="rounded-lg border border-slate-300 px-4 py-2 text-sm hover:bg-slate-50 disabled:opacity-50">返回</button>
+        <button type="button" disabled={busy || !ready} onClick={() => void submit()} className="rounded-lg bg-slate-950 px-4 py-2 text-sm text-white hover:bg-slate-800 disabled:opacity-50">{busy ? '提交中' : `确认${label}`}</button></div>
     </section>
   </div>
 }

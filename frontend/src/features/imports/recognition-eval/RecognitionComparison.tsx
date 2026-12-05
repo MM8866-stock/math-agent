@@ -22,6 +22,7 @@ import {
 import { BROWSER_API_BASE_URL } from '@/lib/api/runtime'
 import { useAuth } from '@/lib/auth/AuthProvider'
 import { toErrorView } from '@/lib/view-models/errors'
+import { toStatusView } from '@/lib/view-models/status'
 
 
 const IMAGE_RE = /!\[[^\]]*\]\(([^)\s]+)\)/g
@@ -246,7 +247,7 @@ function QuestionRow({
             aria-label={`${label} 评价`}
             value={verdict}
             disabled={saving}
-            onChange={(event) => setVerdict(event.target.value as RecognitionEvaluationVerdict)}
+            onChange={(event) => { setVerdict(event.target.value as RecognitionEvaluationVerdict); setSaved(false) }}
             className="mt-1 block rounded-lg border border-slate-300 px-3 py-2 text-sm"
           >
             {RECOGNITION_EVALUATION_VERDICTS.map((option) => (
@@ -261,7 +262,7 @@ function QuestionRow({
             value={note}
             maxLength={500}
             disabled={saving}
-            onChange={(event) => setNote(event.target.value)}
+            onChange={(event) => { setNote(event.target.value); setSaved(false) }}
             placeholder="可选，记录判断依据"
             className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
           />
@@ -317,14 +318,26 @@ export function RecognitionComparison({ jobId }: { jobId: string }) {
   }, [jobId, attempt])
 
   const replaceQuestion = useCallback((row: RecognitionEvaluationQuestionDto) => {
-    setData((current) => current === null ? current : {
-      ...current,
-      questions: current.questions.map((item) => item.question_key === row.question_key ? row : item),
+    setData((current) => {
+      if (current === null) return current
+      const questions = current.questions.map((item) => item.question_key === row.question_key ? row : item)
+      const evaluated = questions.filter((item) => item.evaluation?.verdict).length
+      return {
+        ...current,
+        questions,
+        summary: {
+          ...current.summary,
+          evaluated,
+          pending_evaluation: Math.max(0, current.summary.question_count - evaluated),
+        },
+      }
     })
   }, [])
 
-  if (loading) return <p role="status" className="p-4 text-sm text-slate-600">正在读取识别对比结果…</p>
-  if (error || !data) {
+  const currentData = data?.job_id === jobId ? data : null
+
+  if (loading || (!error && !currentData)) return <p role="status" className="p-4 text-sm text-slate-600">正在读取识别对比结果…</p>
+  if (error || !currentData) {
     return (
       <section className="m-4 space-y-3 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
         <p role="alert">识别对比结果加载失败：{error || '没有数据'}</p>
@@ -336,18 +349,18 @@ export function RecognitionComparison({ jobId }: { jobId: string }) {
     )
   }
 
-  const summary = data.summary
+  const summary = currentData.summary
   return (
     <div className="space-y-5 p-4 sm:p-6">
       <header className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0">
             <p className="text-xs font-medium text-slate-500">识别对照（仅评估，不进入题库）</p>
-            <h1 className="mt-1 break-words text-xl font-semibold text-slate-950">{data.paper_title || data.job_id}</h1>
+            <h1 className="mt-1 break-words text-xl font-semibold text-slate-950">{currentData.paper_title || currentData.job_id}</h1>
             <p className="mt-1 text-xs text-slate-500">
-              {data.source === 'zjw' ? '组卷网逐题来源' : 'PDF 导入'}
-              {data.source_edition === 'student' ? ' · 学生版无答案' : data.source_edition === 'annotated' ? ' · 解析版有答案' : ''}
-              {` · 任务状态 ${data.status}`}
+              {currentData.source === 'zjw' ? '组卷网逐题来源' : 'PDF 导入'}
+              {currentData.source_edition === 'student' ? ' · 学生版无答案' : currentData.source_edition === 'annotated' ? ' · 解析版有答案' : ''}
+              {` · 任务状态 ${toStatusView(currentData.status).label}`}
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -378,7 +391,7 @@ export function RecognitionComparison({ jobId }: { jobId: string }) {
           人工偏好不等于准确率，未核对不能算正确。
         </p>
       </header>
-      {data.questions.length ? data.questions.map((question) => (
+      {currentData.questions.length ? currentData.questions.map((question) => (
         <QuestionRow
           key={question.question_key}
           jobId={jobId}

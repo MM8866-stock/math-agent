@@ -85,7 +85,9 @@ function NewImportDialogContent({
 
   const updateSubject = (value: string) => {
     setSubject(value)
-    if (typeof window !== 'undefined') localStorage.setItem('question-bank:last-subject', value)
+    if (typeof window !== 'undefined') {
+      try { localStorage.setItem('question-bank:last-subject', value) } catch { /* ignore storage restrictions */ }
+    }
   }
   const closeDialog = () => {
     closedRef.current = true
@@ -101,6 +103,19 @@ function NewImportDialogContent({
     ? pdf.submission.metadata.metadata_course_scope ?? null
     : metadataScope
   const busy = submitting || pdf.busy
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !busy) {
+        closedRef.current = true
+        generationRef.current += 1
+        pdf.dispose()
+        onClose()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [busy, onClose, pdf])
   const modeReady = mode === 'zjw'
     ? zjwQuestionAvailable(zjwOption) && (sourceEdition === 'student' || zjwOption?.cookie_available === true)
     : mineruRegionAvailable(regionOption)
@@ -322,5 +337,9 @@ function NewImportDialogContent({
 
 function lastSubject() {
   if (typeof window === 'undefined') return 'math'
-  return localStorage.getItem('question-bank:last-subject') || 'math'
+  try {
+    return localStorage.getItem('question-bank:last-subject') || 'math'
+  } catch {
+    return 'math'
+  }
 }

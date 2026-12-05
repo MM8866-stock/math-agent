@@ -5,12 +5,12 @@
 
 'use client'
 
-import { useCallback, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { getImportRegionPreview, type RegionPartRole, type RegionQuestionV2Dto } from '@/lib/api'
 import { REGION_ROLES } from './regionV2Draft'
 import { RegionPartMerge } from './RegionPartMerge'
 import { errorLabel, questionLabel, ROLE_LABELS } from './regionReviewModel'
-import { useRegionAsset } from './useRegionAsset'
+import { useRegionAsset, type RegionAssetStatus } from './useRegionAsset'
 
 /** 题目列表上的结构操作：与下一题合并、拆分、删除。 */
 export type QuestionAction = 'merge_next' | 'split' | 'delete'
@@ -20,7 +20,7 @@ const buttonClass = 'rounded border border-slate-300 bg-white px-2 py-1 text-xs 
 /** 本页题目列表：选中、题号、片段类型与常用结构操作；缩略图固定展示服务端保存版本的材料。 */
 export function RegionQuestionList({
   jobId, revision, page, questions, saved, hashes, invalid, colors, selectedKey, selectedPartId, readOnly, isLast,
-  onSelect, onAction, onRename, onRole, onMerge, onViewed,
+  onSelect, onAction, onRename, onRole, onMerge, onViewed, onAssetStatus,
 }: {
   jobId: string
   revision: number
@@ -42,6 +42,7 @@ export function RegionQuestionList({
   onRole: (key: string, partId: string, role: RegionPartRole) => void
   onMerge: (key: string, partIds: string[], role: RegionPartRole) => void
   onViewed: (key: string, hash: string, partId: string) => void
+  onAssetStatus?: (key: string, status: RegionAssetStatus) => void
 }) {
   if (!questions.length) return <p className="rounded-lg border border-dashed p-4 text-sm text-slate-500">本页还没有题框。在左侧原页空白处拖出一个框即可新建题目。</p>
   return <ul className="space-y-2" aria-label={`第 ${page} 页题目`}>
@@ -75,7 +76,7 @@ export function RegionQuestionList({
               </select>
             </label> : null}
           </div>
-          <RegionPartMerge key={JSON.stringify([page, revision, q.parts])} question={q} page={page}
+          <RegionPartMerge key={`${page}:${revision}:${q.question_key}:${q.parts.length}`} question={q} page={page}
             selectedPartId={selectedPartId} readOnly={readOnly} onFocus={(partId) => onSelect(q.question_key, partId)}
             onMerge={(partIds, role) => onMerge(q.question_key, partIds, role)} />
           <div className="flex flex-wrap gap-1.5">
@@ -88,7 +89,7 @@ export function RegionQuestionList({
           {!savedQuestion || !hash ? <p className="text-xs text-amber-800">{errors.length ? '修好后保存，才会生成裁剪预览。' : '尚无裁剪预览，请先保存。'}</p>
             : <div className="space-y-1">
               {savedQuestion.parts.map((item, index) => <Thumb key={item.part_id} jobId={jobId} revision={revision} questionKey={q.question_key}
-                partId={item.part_id} index={index} hash={hash} label={`${questionLabel(q)} 裁剪预览 ${item.part_id}`} onViewed={onViewed} />)}
+                partId={item.part_id} index={index} hash={hash} label={`${questionLabel(q)} 裁剪预览 ${item.part_id}`} onViewed={onViewed} onAssetStatus={onAssetStatus} />)}
             </div>}
         </div>
       </li>
@@ -96,15 +97,25 @@ export function RegionQuestionList({
   </ul>
 }
 
-function Thumb({ jobId, revision, questionKey, partId, index, hash, label, onViewed }: {
+function Thumb({ jobId, revision, questionKey, partId, index, hash, label, onViewed, onAssetStatus }: {
   jobId: string; revision: number; questionKey: string; partId: string; index: number; hash: string; label: string
   onViewed: (key: string, hash: string, partId: string) => void
+  onAssetStatus?: (key: string, status: RegionAssetStatus) => void
 }) {
   // 草稿材料包的片段不带 part_id，按保存版本片段序号取预览；hash 与 revision 仍由服务端校验。
+  const assetKey = `thumb:${jobId}:${revision}:${hash}:${questionKey}:${partId}`
   const load = useCallback((signal: AbortSignal) => getImportRegionPreview(jobId, questionKey, index, hash, revision, signal), [jobId, questionKey, index, hash, revision])
   const asset = useRegionAsset(`${jobId}:${revision}:${hash}:${questionKey}:${index}`, load)
   const [failed, setFailed] = useState('')
-  if (asset.error || failed === asset.url && asset.url) return <div role="alert" className="flex items-center gap-2 text-xs text-red-700">
+  const hasError = Boolean(asset.error) || (failed === asset.url && Boolean(asset.url))
+
+  useEffect(() => {
+    if (!onAssetStatus) return
+    if (hasError) onAssetStatus(assetKey, 'error')
+    else if (asset.url) onAssetStatus(assetKey, 'ready')
+  }, [asset.url, assetKey, hasError, onAssetStatus])
+
+  if (hasError) return <div role="alert" className="flex items-center gap-2 text-xs text-red-700">
     预览加载失败{asset.error ? `：${asset.error}` : ''}
     <button type="button" onClick={() => { setFailed(''); asset.retry() }} className="rounded border px-2 py-0.5">重试</button>
   </div>
