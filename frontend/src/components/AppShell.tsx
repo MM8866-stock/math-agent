@@ -25,14 +25,47 @@ import type { ReactNode } from 'react'
 import { useCurrentUser } from '@/lib/auth/useCurrentUser'
 import { useAuth } from '@/lib/auth/AuthProvider'
 
-const navigation = [
-  { href: '/imports', label: '导入中心', icon: UploadCloud },
-  { href: '/papers', label: '试卷库', icon: FileStack },
-  { href: '/paper-composer', label: '智能组卷', icon: ListChecks },
-  { href: '/difficulty-calibration', label: '难度校准', icon: SlidersHorizontal },
-  { href: '/questions', label: '题目库', icon: BookOpenCheck },
-  { href: '/reviews', label: '审核中心', icon: ClipboardCheck },
-  { href: '/settings', label: '系统设置', icon: Settings, adminOnly: true },
+type NavigationItem = {
+  href: string
+  label: string
+  icon: typeof UploadCloud
+  badge?: string
+  adminOnly?: boolean
+}
+
+type NavigationGroup = {
+  title: string
+  items: ReadonlyArray<NavigationItem>
+}
+
+const navigationGroups: ReadonlyArray<NavigationGroup> = [
+  {
+    title: '采集与审核',
+    items: [
+      { href: '/imports', label: '导入中心', icon: UploadCloud },
+      { href: '/reviews', label: '审核中心', icon: ClipboardCheck },
+    ],
+  },
+  {
+    title: '题库资产',
+    items: [
+      { href: '/papers', label: '试卷库', icon: FileStack },
+      { href: '/questions', label: '题目库', icon: BookOpenCheck },
+    ],
+  },
+  {
+    title: '教学应用',
+    items: [
+      { href: '/paper-composer', label: '智能组卷', icon: ListChecks },
+    ],
+  },
+  {
+    title: '系统管理',
+    items: [
+      { href: '/settings', label: '系统设置', icon: Settings, adminOnly: true },
+      { href: '/difficulty-calibration', label: '难度校准', icon: SlidersHorizontal, badge: '实验', adminOnly: true },
+    ],
+  },
 ]
 
 interface AppShellProps {
@@ -96,9 +129,12 @@ function AuthenticatedShell({ children }: AppShellProps) {
   const pathname = usePathname() || ''
   const { logout } = useAuth()
   const currentUser = useCurrentUser()
-  const visibleNavigation = navigation.filter(
-    (item) => !item.adminOnly || currentUser.role === 'admin',
-  )
+  const visibleGroups = navigationGroups
+    .map((group) => ({
+      ...group,
+      items: group.items.filter((item) => !item.adminOnly || currentUser.role === 'admin'),
+    }))
+    .filter((group) => group.items.length > 0)
 
   return (
     <div className="min-h-screen bg-slate-50/70 md:flex">
@@ -135,32 +171,47 @@ function AuthenticatedShell({ children }: AppShellProps) {
 
         <nav
           aria-label="控制台主导航"
-          className="flex gap-1.5 overflow-x-auto px-3 pb-3 md:flex-1 md:flex-col md:overflow-visible md:px-4 md:py-2"
+          className="flex gap-1.5 overflow-x-auto px-3 pb-3 md:flex-1 md:flex-col md:gap-4 md:overflow-y-auto md:px-4 md:py-2"
         >
-          {visibleNavigation.map(({ href, label, icon: Icon }) => {
-            const isActive = pathname === href || (href !== '/' && pathname.startsWith(`${href}/`))
-            return (
-              <Link
-                key={href}
-                href={href}
-                aria-current={isActive ? 'page' : undefined}
-                className={`relative inline-flex shrink-0 items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-sm font-medium transition-all duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-400 md:w-full ${
-                  isActive
-                    ? 'bg-indigo-600/20 text-white font-semibold border border-indigo-500/30 shadow-xs'
-                    : 'text-slate-400 hover:bg-slate-800/60 hover:text-slate-200'
-                }`}
-              >
-                {isActive && (
-                  <span className="absolute left-1 top-2.5 bottom-2.5 hidden w-1 rounded-full bg-indigo-400 md:block" />
-                )}
-                <Icon
-                  aria-hidden="true"
-                  className={`size-4.5 transition-colors ${isActive ? 'text-indigo-400' : 'text-slate-400'}`}
-                />
-                {label}
-              </Link>
-            )
-          })}
+          {visibleGroups.map((group) => (
+            <div key={group.title} className="flex shrink-0 items-center gap-1.5 md:block md:space-y-1">
+              <p className="hidden px-3 pb-1 text-[11px] font-semibold tracking-wider text-slate-500 md:block">
+                {group.title}
+              </p>
+              {group.items.map(({ href, label, icon: Icon, badge }) => {
+                const isActive = pathname === href || (href !== '/' && pathname.startsWith(`${href}/`))
+                return (
+                  <Link
+                    key={href}
+                    href={href}
+                    aria-current={isActive ? 'page' : undefined}
+                    className={`relative inline-flex shrink-0 items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-sm font-medium transition-all duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-400 md:w-full ${
+                      isActive
+                        ? 'bg-indigo-600/20 text-white font-semibold border border-indigo-500/30 shadow-xs'
+                        : 'text-slate-400 hover:bg-slate-800/60 hover:text-slate-200'
+                    }`}
+                  >
+                    {isActive && (
+                      <span className="absolute left-1 top-2.5 bottom-2.5 hidden w-1 rounded-full bg-indigo-400 md:block" />
+                    )}
+                    <Icon
+                      aria-hidden="true"
+                      className={`size-4.5 transition-colors ${isActive ? 'text-indigo-400' : 'text-slate-400'}`}
+                    />
+                    <span>{label}</span>
+                    {badge ? (
+                      <span
+                        aria-hidden="true"
+                        className="ml-auto rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-medium text-slate-400"
+                      >
+                        {badge}
+                      </span>
+                    ) : null}
+                  </Link>
+                )
+              })}
+            </div>
+          ))}
         </nav>
         <button
           type="button"
