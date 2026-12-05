@@ -55,8 +55,8 @@ jobs:
         run: python -S -m unittest discover -s tools/migration_parity/tests -t . -v
       - name: Run repository preflight
         run: python scripts/repository_preflight.py
-      - name: Test documentation validator (stdlib only)
-        run: python -S -m unittest scripts/tests/test_check_docs.py -v
+      - name: Test documentation validator and scaffold (stdlib only)
+        run: python -S -m unittest scripts/tests/test_check_docs.py scripts/tests/test_new_doc.py -v
       - name: Check documentation guidelines
         run: python -S scripts/check_docs.py
       - name: Install dependencies

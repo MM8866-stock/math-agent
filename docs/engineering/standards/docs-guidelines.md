@@ -80,11 +80,12 @@
 - 不引用不存在的文件：写进去之前确认目标存在；引用已删除或已改名的文件时，明确写成历史引用并说明现状。
 - 引用同一事实源只给链接，不复制内容；发现两处措辞不一致时，以单一事实源为准并消除另一处。
 - 引用代码时给仓库相对路径（如 `backend/app/services/imports/stages/split.py`），并确保路径当前存在。
+- 链接 Markdown 文档的局部内容用章节标题锚点（如 `#250-同版四场景本机矩阵三批全绿2026-11-22`），不用 `.md#L123` 行号锚点：文档持续追加后行号会漂移。代码文件可用行号锚点；`docs/delivery/archive/` 只读历史不改写。
 
 ## 7. 索引维护
 
-- 新增、改名、删除、改变状态时，同一次改动内更新所在目录索引；索引遗漏视为该改动未完成。
-- 索引条目写一句能判断内容的说明，不写“见正文”；除滚动记录外，逐条给相对链接。
+- 新增、改名、删除、改变状态时，同一次改动内更新所在目录索引；索引遗漏视为该改动未完成。新建交付文档与 ADR 用 `scripts/new_doc.py` 生成，会自动按日期倒序登记到对应索引。
+- 索引条目写一句能判断内容的说明，不写“见正文”；除滚动记录外，逐条给相对链接。`docs/delivery/{specs,plans,reports}/README.md` 的表格行与列表条目整行不超过 280 字符，验收数字、轮次过程留在正文。
 - 各目录索引用 `README.md`；`docs/engineering/decisions/` 用《架构决策记录.md》承担索引与 ADR 模板两件事。
 - 两级结构下的索引：顶层 `engineering/`、`delivery/` 各有一个 README 做二级导航；叶子目录 README 登记本级每个文件；`delivery/reports/analysis/` 不另建 README，逐条登记在 `delivery/reports/README.md`。
 - `docs/README.md` 写「怎么用」、目录地图与常见入口：列出顶层三类与它们的叶子目录、各给索引链接；单文件文档（如 `教训账本.md`）直接登记，不逐文件登记。命名规则不在那里重复。
@@ -98,24 +99,39 @@
 
 ## 9. 验证
 
-文档类改动提交前优先运行仓库自带的零依赖自动校验脚本（已接入 `.github/workflows/ci.yml`）：
+文档约束分三层自动执行，均为零依赖脚本：
+
+1. **生成**：新建设计、计划、报告、调研或 ADR 用脚手架，自动生成合规文件名、标题、状态行和关联链接，并登记索引；`--dry-run` 只预览。
+
+   ```bash
+   python3 -S scripts/new_doc.py spec 主题 --summary "一句话范围与边界"
+   python3 -S scripts/new_doc.py plan 主题 --summary "…" --related docs/delivery/specs/YYYY-MM-DD-设计.md
+   python3 -S scripts/new_doc.py report|analysis 主题 --summary "…"
+   python3 -S scripts/new_doc.py adr 主题
+   ```
+
+2. **提交前**：仓库自带 `.githooks/pre-commit`，暂存区涉及 `docs/` 或 `*.md` 时运行下方校验与 `scripts/repository_preflight.py`，失败即中止提交。每个克隆执行一次 `git config core.hooksPath .githooks` 启用。钩子校验的是工作树内容，不是只看暂存区。
+3. **CI**：`.github/workflows/ci.yml` 运行脚本单测与全量校验，本地绕过钩子也会在 CI 被拦截。
 
 ```bash
 python3 -S scripts/check_docs.py
 ```
 
-如需排查尚未清理的历史存量基线项，可追加 `--no-baseline` 参数。脚本与人工复核共同覆盖以下检查：
+如需排查尚未清理的历史存量基线项，可追加 `--no-baseline` 参数；基线只允许收录仍被命中的条目，清理后须同步删除（单测会拦截死条目）。脚本与人工复核共同覆盖以下检查：
 
 | 检查 | 方法 |
 |---|---|
 | 相对链接可解析 | `scripts/check_docs.py` 解析 Markdown 链接并逐个 stat 目标；断链必须为 0 |
-| 被引用的路径存在 | `scripts/check_docs.py` 校验长期有效文档中 `backend/…`、`frontend/…`、`scripts/…`、`docs/…` 路径存在性 |
+| 不用行号锚点 | `scripts/check_docs.py` 拦截活跃文档中指向 `.md` 的 `#L数字` 锚点（`md_line_anchor`），代码文件与 `archive/` 豁免 |
+| 被引用的路径存在 | `scripts/check_docs.py` 校验长期有效文档中 `backend/…`、`frontend/…`、`scripts/…`、`docs/…` 路径存在性；按 Git 视角判定（已跟踪或待添加才算存在，`.gitignore` 匹配的运行时产物如 `.env`、`node_modules` 放行），本机残留目录不能让检查假通过 |
 | 索引覆盖与防重复 | `scripts/check_docs.py` 对目录内文档与 README 索引双向对账，拦截漏登与重复主条目；校验 `docs/README.md` 指向真实索引 |
+| 索引条目精简 | `scripts/check_docs.py` 限制交付三目录索引单条不超过 280 字符（`index_entry_length`） |
 | 编码 | `scripts/check_docs.py`（或 `LC_ALL=C grep -rl $'\xef\xbf\xbd' docs`）查 UTF-8 解码与替换字符（U+FFFD） |
 | 命名与状态行合规 | `scripts/check_docs.py` 按第 3、4 节核对文件名、单个 `# 标题` 及新增设计/计划的状态行 |
+| 弃用文档及时归档 | 活跃 `specs/`、`plans/` 的状态行以“已弃用/已废弃/已替代/已淘汰/已作废”开头时报 `active_deprecated`，须迁入 `docs/delivery/archive/` |
 | 迁移正确性 | 改名/搬迁后人工确认 `git status` 应显示 rename，而不是“删除+新增” |
 
-未执行的检查不得写成已通过；检查方法、命令与结果记入对应报告或提交说明。
+自动检查只覆盖结构与形式，不判断内容是否与代码一致、状态描述是否过时；架构、部署等关键入口在相关行为变更时仍须人工核对。未执行的检查不得写成已通过；检查方法、命令与结果记入对应报告或提交说明。
 
 ## 10. 临时产物与敏感信息
 

@@ -1,0 +1,37 @@
+#!/bin/sh
+# 仓库级 pre-commit：暂存区涉及文档时执行文档规范校验与仓库预检。
+# 启用（每个克隆执行一次）：git config core.hooksPath .githooks
+# 紧急绕过：git commit --no-verify（须在提交说明里写明原因，CI 仍会拦截）。
+set -eu
+
+repo_root=$(git rev-parse --show-toplevel)
+cd "$repo_root"
+
+# core.quotepath=false 保证中文路径不被转义，否则 docs/ 下的中文文件名匹配不到。
+changed=$(git -c core.quotepath=false diff --cached --name-only --diff-filter=ACMRD)
+if ! printf '%s\n' "$changed" | grep -Eq '(^docs/|\.md$|^scripts/(check_docs|new_doc)\.py$)'; then
+    exit 0
+fi
+
+python_bin=$(command -v python3 || command -v python || true)
+if [ -z "$python_bin" ]; then
+    echo "pre-commit: 未找到 python3，无法执行文档校验" >&2
+    exit 1
+fi
+
+status=0
+echo "pre-commit: 检测到文档改动，运行 scripts/check_docs.py"
+"$python_bin" -S scripts/check_docs.py || status=1
+echo "pre-commit: 运行 scripts/repository_preflight.py"
+"$python_bin" scripts/repository_preflight.py || status=1
+
+if [ "$status" -ne 0 ]; then
+    cat >&2 <<'EOF'
+
+pre-commit: 文档校验未通过，提交已中止。
+  - 按上方 [规则] 文件:行 逐条修复；规则说明见 docs/engineering/standards/docs-guidelines.md
+  - 新建设计/计划/报告/ADR 请用 python3 -S scripts/new_doc.py 生成，自动满足命名与索引登记
+  - 已弃用/已替代的设计或计划请 git mv 到 docs/delivery/archive/ 并更新索引
+EOF
+fi
+exit "$status"

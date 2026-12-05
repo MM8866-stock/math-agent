@@ -6,6 +6,8 @@ import contextlib
 import io
 import json
 from pathlib import Path
+import shutil
+import subprocess
 import tempfile
 import unittest
 
@@ -255,6 +257,120 @@ class CheckDocsTest(unittest.TestCase):
             findings2, _ = check_docs.check_repository(root, use_baseline=False)
             self.assertEqual([f.rule for f in findings2], ["relative_link"])
 
+    def test_detects_md_line_anchor_but_allows_code_and_archive(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _build_minimal_valid_repo(root)
+            _write(
+                root,
+                "docs/guides/部署指南.md",
+                "\n".join(
+                    [
+                        "# 部署指南",
+                        "",
+                        "代码行号可用：[入口](<../../backend/app/api/imports.py#L10-L20>)。",
+                        "章节锚点可用：[设计](<../delivery/specs/2026-12-01-示例设计.md#示例设计>)。",
+                        "行号锚点禁止：[设计](<../delivery/specs/2026-12-01-示例设计.md#L5>)。",
+                        "区间同样禁止：[计划](../delivery/plans/2026-12-01-示例计划.md#L3-L9)。",
+                        "",
+                    ]
+                ),
+            )
+            _write(
+                root,
+                "docs/delivery/archive/reports/2026-01-01-历史.md",
+                "# 历史\n\n[旧行号](<../README.md#L3>)。\n",
+            )
+            findings, _ = check_docs.check_repository(root, use_baseline=False)
+            anchors = [f for f in findings if f.rule == "md_line_anchor"]
+            self.assertEqual([(f.file, f.line) for f in anchors], [
+                ("docs/guides/部署指南.md", 5),
+                ("docs/guides/部署指南.md", 6),
+            ])
+            self.assertEqual([f for f in findings if f.rule != "md_line_anchor"], [])
+
+    def test_detects_overlong_index_entry(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _build_minimal_valid_repo(root)
+            long_summary = "很长的摘要" * 60
+            _write(
+                root,
+                "docs/delivery/specs/README.md",
+                "\n".join(
+                    [
+                        "# 设计文档",
+                        "",
+                        "| 日期 | 设计 | 状态 |",
+                        "|---|---|---|",
+                        f"| 2026-12-01 | [示例设计](<2026-12-01-示例设计.md>) | {long_summary} |",
+                        "",
+                        "非条目段落不受限：" + long_summary,
+                        "",
+                    ]
+                ),
+            )
+            findings, _ = check_docs.check_repository(root, use_baseline=False)
+            self.assertEqual(
+                [(f.rule, f.file, f.line) for f in findings],
+                [("index_entry_length", "docs/delivery/specs/README.md", 5)],
+            )
+
+    def test_detects_active_deprecated_without_false_positive(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _build_minimal_valid_repo(root)
+            _write(
+                root,
+                "docs/delivery/plans/2026-12-01-示例计划.md",
+                "# 示例计划\n\n- 状态：现行路线图（替代已归档的旧路线图）\n",
+            )
+            findings, _ = check_docs.check_repository(root, use_baseline=False)
+            self.assertEqual(findings, [])
+
+            for status in ("- 状态：已替代（被新设计替代）", "> **状态**：**已弃用**", "- 状态：已淘汰"):
+                _write(
+                    root,
+                    "docs/delivery/specs/2026-12-01-示例设计.md",
+                    f"# 示例设计\n\n{status}\n",
+                )
+                findings, _ = check_docs.check_repository(root, use_baseline=False)
+                self.assertEqual(
+                    [(f.rule, f.file) for f in findings],
+                    [("active_deprecated", "docs/delivery/specs/2026-12-01-示例设计.md")],
+                    status,
+                )
+
+    @unittest.skipUnless(shutil.which("git"), "需要 git")
+    def test_git_view_ignores_runtime_artifacts_but_flags_untracked_leftovers(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            _build_minimal_valid_repo(root)
+            _write(root, ".gitignore", ".env\n__pycache__/\nnode_modules/\n")
+            # 只剩被忽略缓存的历史残留目录：本机存在，干净检出中不存在
+            _write(root, "backend/app/leftover/__pycache__/x.pyc", "")
+            _write(
+                root,
+                "docs/guides/部署指南.md",
+                "\n".join(
+                    [
+                        "# 部署指南",
+                        "",
+                        "复制 `backend/.env` 并查看 `backend/app/api/imports.py`，依赖装在 `frontend/node_modules`。",
+                        "残留目录 `backend/app/leftover/`。",
+                        "依赖文档 [Next](<../../frontend/node_modules/next/dist/docs/x.md>)。",
+                        "",
+                    ]
+                ),
+            )
+            subprocess.run(["git", "init", "-q", str(root)], check=True)
+            findings, _ = check_docs.check_repository(root, use_baseline=False)
+            self.assertEqual(
+                [(f.rule, f.line) for f in findings],
+                [("stale_repo_path", 4)],
+            )
+            self.assertIn("backend/app/leftover", findings[0].message)
+
     def test_actual_repository_passes_with_baseline(self) -> None:
         findings, stats = check_docs.check_repository(check_docs.REPO_ROOT, use_baseline=True)
         self.assertEqual(
@@ -263,6 +379,8 @@ class CheckDocsTest(unittest.TestCase):
             f"实际仓库文档校验失败：{findings}",
         )
         self.assertGreater(stats["files_checked"], 100)
+        # 基线不得有死条目：已清理的历史项必须同步从 STALE_PATH_BASELINE 删除。
+        self.assertEqual(stats["stale_baseline_hits"], len(check_docs.STALE_PATH_BASELINE))
 
 
 if __name__ == "__main__":

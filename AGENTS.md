@@ -39,6 +39,8 @@ cd backend && .venv/bin/python -m alembic upgrade head && cd ..   # 有新迁移
 
 ## 文档工作流与归档
 
+**新增或修改文档后，提交前必须运行 `python3 -S scripts/check_docs.py` 且结果为 PASS；新建设计、计划、报告、调研或 ADR 必须用 `python3 -S scripts/new_doc.py <spec|plan|report|analysis|adr> <主题> --summary "一句话"` 生成，不手写文件名和索引条目。已弃用或已替代的设计/计划用 `git mv` 迁入 `docs/delivery/archive/`；索引条目只写一句范围、终态与边界；链接 Markdown 文档用章节锚点，不用 `.md#L行号`。新克隆先执行一次 `git config core.hooksPath .githooks` 启用提交前检查，不得用 `--no-verify` 绕过失败。**
+
 - 仅按需使用文档工作流：用户点名，或中大型新功能需要需求澄清、方案比较时，可使用 `brainstorming`；设计已确认且需要实施计划时，可使用 `writing-plans`。不把插件作为项目运行或所有开发任务的前提。
 - 小范围修复、给已有方案补图/改条款、更新测试记录时，直接修改对应文档，不强制重新讨论、生成计划或启动完整工作流。
 - 使用前确认当前会话实际提供对应 skill，并读取已加载版本的真实说明；目录或历史缓存存在不代表技能可用。技能不可用时如实说明，可按普通流程完成同类文档；用户明确要求必须调用插件时，不得静默替代或声称已调用。

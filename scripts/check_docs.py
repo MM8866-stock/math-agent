@@ -2,10 +2,10 @@
 
 对照 docs/engineering/standards/docs-guidelines.md 第 9 节，检查：
 1. UTF-8 编码与替换字符（U+FFFD）
-2. 相对 Markdown 链接与图片路径存在性（支持尖括号 <...> 语法）
-3. 目录索引覆盖率（漏登）与同索引主条目重复登记
+2. 相对 Markdown 链接与图片路径存在性（支持尖括号 <...> 语法），并禁止活跃文档使用 .md#L 行号锚点
+3. 目录索引覆盖率（漏登）、同索引主条目重复登记，以及交付索引条目长度上限
 4. 文档命名规范（日期前置、参考型无日期、ADR 编号、禁用忽略词/空格）
-5. 文档基本形态（单个 H1 标题）与设计/计划状态行覆盖
+5. 文档基本形态（单个 H1 标题）、设计/计划状态行覆盖，以及活跃区已弃用/已替代文档提醒归档
 6. 长期有效文档中代码/文档路径引用的存在性（含精确存量基线）
 
 用法：
@@ -23,6 +23,7 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 from urllib.parse import unquote
 
@@ -91,6 +92,16 @@ INDEX_SPECS: tuple[tuple[str, str, str], ...] = (
     ("docs/delivery/reports/README.md", "docs/delivery/reports", "reports"),
 )
 
+# 交付目录精简索引集合与单条上限（防索引膨胀为长篇流水账）。
+CONCISE_INDEX_FILES: frozenset[str] = frozenset(
+    {
+        "docs/delivery/specs/README.md",
+        "docs/delivery/plans/README.md",
+        "docs/delivery/reports/README.md",
+    }
+)
+MAX_INDEX_ENTRY_CHARS = 280
+
 # docs/README.md 目录地图必须指向的真实索引文件。
 REQUIRED_ROOT_INDEX_TARGETS: tuple[str, ...] = (
     "docs/guides/README.md",
@@ -113,8 +124,6 @@ STALE_PATH_BASELINE: frozenset[tuple[str, str]] = frozenset(
         ("docs/engineering/architecture/README.md", "docs/design/"),
         # 教训账本 L-0002 幽灵路径反例原文
         ("docs/教训账本.md", "docs/当前状态.md"),
-        # 运行时动态生成的 gitignored 截图输出目录
-        ("frontend/docs/screenshots/README.md", "frontend/test-results/screenshots/"),
     }
 )
 
@@ -123,9 +132,16 @@ _PRIMARY_ENTRY_PREFIX_RE = re.compile(r"^\s*(?:[-*]\s+|\|\s*)(?:\*\*|__)?(?=\[)"
 _INLINE_CODE_RE = re.compile(r"`[^`\n]+`")
 _DATE_PREFIX_RE = re.compile(r"^\d{4}-\d{2}-\d{2}-")
 _ADR_PREFIX_RE = re.compile(r"^\d{4}-")
+_MD_LINE_ANCHOR_RE = re.compile(r"^L\d+(?:-L?\d+)?$", re.IGNORECASE)
 _STATUS_LINE_RE = re.compile(
     r"^\s*(?:[-*>]\s*)?\*{0,2}(?:程序)?状态\*{0,2}\s*[：:]\s*\S+"
 )
+_DEPRECATED_STATUS_LINE_RE = re.compile(
+    r"^\s*(?:[-*>]\s*)?\*{0,2}(?:程序)?状态\*{0,2}\s*[：:]\s*\*{0,2}"
+    r"(?:已弃用|已废弃|已替代|已淘汰|已作废)(?:\*{0,2})(?:$|[\s（(，,。.;；/—\-])"
+)
+_TABLE_SEPARATOR_RE = re.compile(r"^\|\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)+\|?$")
+_LIST_ENTRY_RE = re.compile(r"^\s*[-*]\s+")
 _REPO_PATH_RE = re.compile(
     r"`((?:backend|frontend|backend-java|scripts|contracts|tools|docs|\.github)/"
     r"[A-Za-z0-9_.\-/\u4e00-\u9fff]+)`"
@@ -447,8 +463,116 @@ def _check_heading_and_status(
                     "设计与计划文档须在标题下注明状态行（如 '- 状态：…'）",
                 )
             )
+        for offset, line in enumerate(head_window):
+            if _DEPRECATED_STATUS_LINE_RE.match(line):
+                findings.append(
+                    Finding(
+                        "active_deprecated",
+                        rel,
+                        body_start + offset + 1,
+                        "状态已声明为弃用/替代/淘汰，应 git mv 迁入 docs/delivery/archive/ 并更新索引与链接",
+                    )
+                )
+                break
 
     return findings
+
+
+def _check_index_entry_length(rel: str, stripped_lines: list[str]) -> list[Finding]:
+    """交付目录索引的表格行/列表条目不得超过 MAX_INDEX_ENTRY_CHARS 字符。"""
+    if rel not in CONCISE_INDEX_FILES:
+        return []
+    findings: list[Finding] = []
+    for lineno, line in enumerate(stripped_lines, 1):
+        text = line.rstrip()
+        is_table_row = text.startswith("|") and not _TABLE_SEPARATOR_RE.match(text)
+        is_list_entry = bool(_LIST_ENTRY_RE.match(text))
+        if not (is_table_row or is_list_entry):
+            continue
+        if len(text) > MAX_INDEX_ENTRY_CHARS:
+            findings.append(
+                Finding(
+                    "index_entry_length",
+                    rel,
+                    lineno,
+                    f"索引条目 {len(text)} 字符，超过上限 {MAX_INDEX_ENTRY_CHARS}；"
+                    "只保留范围、终态与关键边界，细节写进正文",
+                )
+            )
+    return findings
+
+
+class _PathOracle:
+    """按 Git 视角判断仓库内路径是否“存在”，避免结果依赖本机残留文件。
+
+    - Git 可用时：已跟踪或未跟踪但未被忽略的文件（及其上级目录）视为存在；
+      被 .gitignore 匹配的路径（如 backend/.env、node_modules、运行时 storage）属于
+      本机生成产物，干净检出中必然缺失，视为无法校验而放行；其余一律视为不存在
+      （例如只剩 __pycache__ 的历史空目录）。
+    - 非 Git 仓库（如单元测试临时目录）或 git 不可用时，退回文件系统判断。
+    """
+
+    def __init__(self, repo_root: Path) -> None:
+        self.repo_root = repo_root
+        self._known: set[str] | None = None
+        self._ignored_cache: dict[str, bool] = {}
+        try:
+            top = subprocess.run(
+                ["git", "-C", str(repo_root), "rev-parse", "--show-toplevel"],
+                capture_output=True,
+                text=True,
+                check=True,
+            ).stdout.strip()
+            if Path(top).resolve() != repo_root:
+                return
+            listed = subprocess.run(
+                ["git", "-C", str(repo_root), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+                capture_output=True,
+                check=True,
+            ).stdout.decode("utf-8", "surrogateescape")
+            deleted = subprocess.run(
+                ["git", "-C", str(repo_root), "ls-files", "-z", "--deleted"],
+                capture_output=True,
+                check=True,
+            ).stdout.decode("utf-8", "surrogateescape")
+        except (OSError, subprocess.CalledProcessError):
+            return
+        files = {p for p in listed.split("\0") if p} - {p for p in deleted.split("\0") if p}
+        known: set[str] = set()
+        for path in files:
+            known.add(path)
+            parent = path.rpartition("/")[0]
+            while parent and parent not in known:
+                known.add(parent)
+                parent = parent.rpartition("/")[0]
+        self._known = known
+
+    def _is_ignored(self, rel: str) -> bool:
+        if rel not in self._ignored_cache:
+            # 仅匹配目录的规则（如 `node_modules/`）对不存在的路径无法判断其为目录；
+            # 追加一个子路径探针，Git 会把其上级组件视为目录参与匹配。
+            probe = f"{rel}/.check-docs-probe"
+            try:
+                result = subprocess.run(
+                    ["git", "-C", str(self.repo_root), "check-ignore", "--no-index", rel, probe],
+                    capture_output=True,
+                )
+                self._ignored_cache[rel] = result.returncode == 0
+            except OSError:
+                self._ignored_cache[rel] = False
+        return self._ignored_cache[rel]
+
+    def exists(self, path: Path) -> bool:
+        if self._known is None:
+            return path.exists()
+        try:
+            rel = Path(os.path.relpath(path, self.repo_root)).as_posix()
+        except ValueError:
+            return path.exists()
+        if rel == "." or rel.startswith("../"):
+            return path.exists()
+        rel = rel.rstrip("/")
+        return rel in self._known or self._is_ignored(rel)
 
 
 def _check_stale_repo_paths(
@@ -459,6 +583,7 @@ def _check_stale_repo_paths(
     *,
     use_baseline: bool,
     hit_baseline: set[tuple[str, str]],
+    oracle: _PathOracle,
 ) -> list[Finding]:
     """检查长期有效文档中反引号引用的仓库路径是否存在。"""
     if not _is_long_term_doc(rel):
@@ -470,10 +595,10 @@ def _check_stale_repo_paths(
             if any(tok in raw for tok in _PLACEHOLDER_TOKENS):
                 continue
             clean = raw.split(":", 1)[0].split("#", 1)[0]
-            if (repo_root / clean).exists():
+            if oracle.exists(repo_root / clean):
                 continue
             # 支持文档内指向当前目录子路径的写法（如 standards/README.md 引用 `backend/index.md`）。
-            if (doc_path.parent / clean).exists():
+            if oracle.exists(Path(os.path.normpath(doc_path.parent / clean))):
                 continue
             key = (rel, clean)
             if use_baseline and key in STALE_PATH_BASELINE:
@@ -498,6 +623,7 @@ def check_repository(
     """执行全量文档校验并返回 (问题列表, 统计摘要)。"""
     repo_root = repo_root.resolve()
     doc_files = _iter_docs_markdown(repo_root)
+    oracle = _PathOracle(repo_root)
     findings: list[Finding] = []
     hit_stale_baseline: set[tuple[str, str]] = set()
     link_count = 0
@@ -525,6 +651,8 @@ def check_repository(
         findings.extend(_check_heading_and_status(rel, raw_lines))
 
         stripped_lines = _strip_fenced_lines(raw_lines)
+        findings.extend(_check_index_entry_length(rel, stripped_lines))
+        check_line_anchor = not _is_archived_doc(rel)
 
         # 相对链接校验 + 收集索引链接信息
         for lineno, line in enumerate(stripped_lines, 1):
@@ -538,8 +666,21 @@ def check_repository(
                 if resolved is None:
                     continue
                 link_count += 1
+                if (
+                    check_line_anchor
+                    and path_part.lower().endswith(".md")
+                    and _MD_LINE_ANCHOR_RE.match(anchor)
+                ):
+                    findings.append(
+                        Finding(
+                            "md_line_anchor",
+                            rel,
+                            lineno,
+                            f"Markdown 链接使用了易漂移的行号锚点：{path_part}#{anchor}；改用章节标题锚点",
+                        )
+                    )
                 is_primary = primary_col != -1 and start_col == primary_col
-                if not resolved.exists():
+                if not oracle.exists(resolved):
                     findings.append(
                         Finding(
                             "relative_link",
@@ -567,6 +708,7 @@ def check_repository(
                 repo_root,
                 use_baseline=use_baseline,
                 hit_baseline=hit_stale_baseline,
+                oracle=oracle,
             )
         )
 
