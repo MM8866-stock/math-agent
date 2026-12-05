@@ -14,6 +14,7 @@ import type { ImportJobDto } from '@/lib/api'
 import { importStatusView, isAiExceptionReview, RULE_ASSEMBLY_STRATEGY, questionReviewLabel, questionReviewPending, stageFailureMessage, toImportView } from '@/lib/view-models/imports'
 import type { StatusTone } from '@/lib/view-models/status'
 import { ImportActions, type ImportAction } from './ImportActions'
+import { ImportPipelineStepper } from './ImportPipelineStepper'
 import { JobTimeline } from './JobTimeline'
 import { ImportExecutionConfig } from './ExecutionConfig'
 
@@ -282,17 +283,29 @@ function ImportRow({
                       </p>
                     ) : null}
                     {detail.status === 'awaiting_region_review' || (detail.pipeline_version === 'mineru-region-v1' && (detail.status === 'succeeded' || ['awaiting_region_review', 'extracting_questions', 'embedding', 'deduplicating', 'routing'].includes(detail.stage ?? ''))) ? (
-                      <Link href={`/imports/crop-review?job=${detail.id}`} className="mt-2 inline-flex text-sm font-medium text-blue-700 underline">
+                      <Link
+                        href={`/imports/crop-review?job=${detail.id}`}
+                        className={
+                          detail.status === 'awaiting_region_review'
+                            ? 'mt-2.5 inline-flex items-center rounded-lg bg-indigo-600 px-3.5 py-1.5 text-sm font-medium text-white shadow-xs transition-colors hover:bg-indigo-700'
+                            : 'mt-2 inline-flex text-sm font-medium text-blue-700 underline'
+                        }
+                      >
                         {detail.workflow?.phase === 'manual_content_required' || detail.workflow?.phase === 'question_review' ? '查看已确认裁片 / 重开' : detail.status === 'awaiting_region_review' ? '打开裁剪校对' : '查看裁剪清单 / 重开'}
                       </Link>
                     ) : null}
                     {questionReviewPending(detail) ? (
-                      <p className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
-                        {questionReviewLabel(detail)}：{detail.workflow?.phase === 'manual_content_required' ? '确认裁片不代表文字已识别；请对照原图补录正文与题型，再逐题人工审核。不会自动调用模型或批准。' : detail.workflow?.phase === 'question_review' ? '人工补录不等于审核通过；仍须逐题审核及整卷定稿。' : isAiExceptionReview(detail) ? '正常题目已自动通过，仅疑问待人工处理；试卷仍须审核定稿后进入试卷库。' : '自动处理已结束，试卷要等题目审核定稿后才进入试卷库。'}
-                        <Link href={`/reviews?paper=${detail.paper_id}`} className="ml-1 font-medium underline">
+                      <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-sm text-amber-900">
+                        <p className="min-w-0 flex-1">
+                          {questionReviewLabel(detail)}：{detail.workflow?.phase === 'manual_content_required' ? '确认裁片不代表文字已识别；请对照原图补录正文与题型，再逐题人工审核。不会自动调用模型或批准。' : detail.workflow?.phase === 'question_review' ? '人工补录不等于审核通过；仍须逐题审核及整卷定稿。' : isAiExceptionReview(detail) ? '正常题目已自动通过，仅疑问待人工处理；试卷仍须审核定稿后进入试卷库。' : '自动处理已结束，试卷要等题目审核定稿后才进入试卷库。'}
+                        </p>
+                        <Link
+                          href={`/reviews?paper=${detail.paper_id}`}
+                          className="shrink-0 rounded-lg bg-amber-900 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-amber-800"
+                        >
                           {detail.workflow?.phase === 'manual_content_required' ? '打开待补录题目' : '去审核'}
                         </Link>
-                      </p>
+                      </div>
                     ) : null}
                   </div>
                   <ImportActions
@@ -303,7 +316,11 @@ function ImportRow({
                     onAction={(action) => onAction(action, detail.id)}
                   />
                 </div>
-                <JobTimeline job={detail} />
+                <ImportPipelineStepper job={detail} />
+                <div className="space-y-2">
+                  <h3 className="text-xs font-semibold text-slate-500">各阶段明细</h3>
+                  <JobTimeline job={detail} />
+                </div>
                 <ImportExecutionConfig key={detail.id} jobId={detail.id} />
                 {detail.error_code ? (
                   <div className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700">

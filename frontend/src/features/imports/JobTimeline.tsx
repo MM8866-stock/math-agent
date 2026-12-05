@@ -122,6 +122,22 @@ function useStageClock(active: boolean): number {
   return now
 }
 
+const TONE_DOT: Record<string, string> = {
+  success: 'bg-emerald-500',
+  info: 'bg-blue-500',
+  warning: 'bg-amber-500',
+  danger: 'bg-rose-500',
+  neutral: 'bg-slate-300',
+}
+
+const TONE_BADGE: Record<string, string> = {
+  success: 'bg-emerald-50 text-emerald-700',
+  info: 'bg-blue-50 text-blue-700',
+  warning: 'bg-amber-50 text-amber-800',
+  danger: 'bg-rose-50 text-rose-700',
+  neutral: 'bg-slate-100 text-slate-600',
+}
+
 /** 渲染处理阶段时间线，含各阶段状态、耗时、进度与裁剪人工门禁的补位状态。 */
 export function JobTimeline({ job }: { job: ImportJobDto }) {
   const visible = stagesFor(job)
@@ -131,7 +147,7 @@ export function JobTimeline({ job }: { job: ImportJobDto }) {
   const ticking = visible.some(([key]) => job.stage_states[key]?.status === 'running')
   const now = useStageClock(ticking)
   return (
-    <ol aria-label="处理阶段" className="space-y-3">
+    <ol aria-label="处理阶段" className="space-y-2.5">
       {visible.map(([key, label]) => {
         const state = job.stage_states[key]
         const rawStatus = typeof state?.status === 'string' ? state.status : null
@@ -143,16 +159,19 @@ export function JobTimeline({ job }: { job: ImportJobDto }) {
           ? reviewProgress ? `已审核 ${reviewProgress.finished}/${reviewProgress.total}（${reviewProgress.percent}%）` : '正在获取审核进度'
           : key === 'extracting_questions' && rawStatus === 'running' ? questionProgress : ''
         const time = stageTimeLabel(state, now) || (status.label === '已完成' ? '耗时未记录' : '')
+        const dotClass = TONE_DOT[status.tone] ?? TONE_DOT.neutral
+        const badgeClass = TONE_BADGE[status.tone] ?? TONE_BADGE.neutral
         return (
           <li key={key} className="rounded-lg border border-slate-200 px-3 py-2">
             <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-              <span className="text-sm font-medium text-slate-800">
+              <span className="inline-flex items-center gap-2 text-sm font-medium text-slate-800">
+                <span aria-hidden="true" className={`size-2 shrink-0 rounded-full ${dotClass}`} />
                 {job.recognition_evaluation && key === 'extracting_questions' ? '双路识别评估' : label}
               </span>
-              <span className="text-xs text-slate-500 tabular-nums">
-                {status.label}
-                {time ? ` · ${time}` : ''}
-                {detail ? ` · ${detail}` : ''}
+              <span className="inline-flex flex-wrap items-center gap-1.5 text-xs text-slate-500 tabular-nums">
+                <span className={`rounded-full px-2 py-0.5 font-medium ${badgeClass}`}>{status.label}</span>
+                {time ? <span>· {time}</span> : null}
+                {detail ? <span>· {detail}</span> : null}
               </span>
             </div>
             {reviewing ? <progress aria-label="AI 图文一致性审核进度" value={reviewProgress?.percent} max={100} className="mt-2 h-2 w-full accent-indigo-600" /> : null}

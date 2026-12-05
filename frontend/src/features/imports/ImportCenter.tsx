@@ -5,7 +5,7 @@
 
 'use client'
 
-import { Plus, RefreshCw } from 'lucide-react'
+import { AlertTriangle, Plus, RefreshCw } from 'lucide-react'
 import Link from 'next/link'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { useCallback, useEffect, useRef, useState } from 'react'
@@ -13,7 +13,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { Pagination } from '@/components/Pagination'
 import { TableSkeleton } from '@/components/Skeleton'
-import type { ImportCompletion, ImportJobDto, ImportListParams, ImportSource, RecoverImportRegionsRequest, ZjwBatchDto } from '@/lib/api'
+import type { ImportCompletion, ImportJobDto, ImportListParams, ImportSource, RecognitionOptionsDto, RecoverImportRegionsRequest, ZjwBatchDto } from '@/lib/api'
 import {
   cancelZjwDiscovery,
   startZjwBatch,
@@ -23,6 +23,7 @@ import {
   cancelImport,
   deleteImport,
   deleteImportResult,
+  getRecognitionOptions,
   getZjwBatch,
   getImport,
   listImports,
@@ -42,6 +43,7 @@ import { ImportFilters } from './ImportFilters'
 import { ImportList } from './ImportList'
 import { ImportSections } from './ImportSections'
 import { ImportSummary } from './ImportSummary'
+import { mineruRegionAvailable, zjwQuestionAvailable } from './MineruRegionChoice'
 import {
   NewImportDialog,
   type ImportSubmissionResult,
@@ -98,17 +100,57 @@ interface BatchResult {
 
 const DEFAULT_FILTERS: ImportListParams = { source: 'zjw', completion: 'other' }
 
+function parseInitialFilters(params: URLSearchParams): ImportListParams {
+  const rawSource = params.get('source')
+  const source: ImportSource = rawSource === 'local_upload' ? 'local_upload' : 'zjw'
+  const rawCompletion = params.get('completion')
+  const completion: ImportCompletion = rawCompletion === 'completed' ? 'completed' : 'other'
+  const title = params.get('title')?.trim() || undefined
+  const status = completion === 'completed' ? undefined : (params.get('status')?.trim() || undefined)
+  const rawPage = Number(params.get('page'))
+  const page = Number.isInteger(rawPage) && rawPage > 1 ? rawPage : undefined
+  return {
+    source,
+    completion,
+    ...(title ? { title } : {}),
+    ...(status ? { status } : {}),
+    ...(page ? { page } : {}),
+  }
+}
+
+function syncImportUrl(nextFilters: ImportListParams) {
+  if (typeof window === 'undefined') return
+  try {
+    const url = new URL(window.location.href)
+    if (nextFilters.source && nextFilters.source !== 'zjw') url.searchParams.set('source', nextFilters.source)
+    else url.searchParams.delete('source')
+    if (nextFilters.completion && nextFilters.completion !== 'other') url.searchParams.set('completion', nextFilters.completion)
+    else url.searchParams.delete('completion')
+    if (nextFilters.title?.trim()) url.searchParams.set('title', nextFilters.title.trim())
+    else url.searchParams.delete('title')
+    if (nextFilters.status && nextFilters.completion !== 'completed') url.searchParams.set('status', nextFilters.status)
+    else url.searchParams.delete('status')
+    if (nextFilters.page && nextFilters.page > 1) url.searchParams.set('page', String(nextFilters.page))
+    else url.searchParams.delete('page')
+    window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`)
+  } catch {
+    // 忽略受限历史 API 环境
+  }
+}
+
 /** 渲染导入中心：筛选、汇总、任务列表、采集进度与各类操作确认弹窗。 */
 export function ImportCenter({ initialJobId = null }: { initialJobId?: string | null }) {
   const router = useRouter()
-  const batchId = useSearchParams().get('batch')
+  const searchParams = useSearchParams()
+  const batchId = searchParams.get('batch')
   const [executionBusy, setExecutionBusy] = useState(false)
   const [batchReload, setBatchReload] = useState(0)
   const batchScope = useRef(0)
   const batchStateKey = useRef<string | null>(null)
   const user = useCurrentUser()
   const isAdmin = user.role === 'admin'
-  const [filters, setFilters] = useState<ImportListParams>(DEFAULT_FILTERS)
+  const [filters, setFilters] = useState<ImportListParams>(() => parseInitialFilters(searchParams))
+  const [recognitionOptions, setRecognitionOptions] = useState<RecognitionOptionsDto | null>(null)
   const [jobs, setJobs] = useState<ImportJobDto[]>([])
   // selectedId 代表当前展开的详情行；勾选集合独立保存批量操作选择。
   const [selectedId, setSelectedId] = useState<string | null>(null)
@@ -219,6 +261,7 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
         const fallbackFilters = { ...nextFilters, page: result.page - 1 }
         setFilters(fallbackFilters)
         filtersRef.current = fallbackFilters
+        syncImportUrl(fallbackFilters)
         result = await listImports(fallbackFilters)
         if (!request.isCurrent()) return true
       }
@@ -270,6 +313,7 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
   const applyFilters = useCallback((nextFilters: ImportListParams, preferredId: string | null = null) => {
     filtersRef.current = nextFilters
     setFilters(nextFilters)
+    syncImportUrl(nextFilters)
     clearSelection()
     closeDetail()
     clearStandalone()
@@ -280,7 +324,7 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
   }, [clearSelection, closeDetail, clearStandalone, load])
 
   useEffect(() => {
-    const timer = window.setTimeout(() => void load(DEFAULT_FILTERS), 0)
+    const timer = window.setTimeout(() => void load(filtersRef.current), 0)
     return () => {
       window.clearTimeout(timer)
       listRequests.invalidate()
@@ -288,6 +332,22 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
       discoveryRequests.invalidate()
     }
   }, [detailRequests, discoveryRequests, listRequests, load])
+
+  useEffect(() => {
+    let cancelled = false
+    void getRecognitionOptions()
+      .then((options) => {
+        if (!cancelled && options && typeof options === 'object' && ('zjw_question' in options || 'mineru_region' in options)) {
+          setRecognitionOptions(options)
+        }
+      })
+      .catch(() => {
+        // 仅用于导入中心顶部就绪提示，读取失败时不干扰主列表
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   useEffect(() => {
     const scope = ++batchScope.current
@@ -789,11 +849,44 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
 
       <ImportSections source={source} completion={completion} disabled={controlsDisabled || loading} onChange={switchSection} />
 
+      {recognitionOptions && (source === 'zjw' ? !zjwQuestionAvailable(recognitionOptions.zjw_question) : !mineruRegionAvailable(recognitionOptions.mineru_region)) ? (
+        <section
+          aria-label="导入通道就绪提示"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50/90 px-4 py-3 text-sm text-amber-950"
+        >
+          <div className="flex min-w-0 flex-1 items-start gap-2.5">
+            <AlertTriangle aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-amber-600" />
+            <div className="min-w-0">
+              <p className="font-medium">
+                当前「{source === 'zjw' ? '组卷网' : 'PDF 导入'}」通道尚未完成模型配置，暂不可新建此类导入
+              </p>
+              <p className="mt-0.5 text-xs text-amber-800">
+                {(source === 'zjw' ? recognitionOptions.zjw_question?.reason : recognitionOptions.mineru_region?.reason)
+                  || (isAdmin ? '请先在系统设置中完成服务商连接及对应识别/审核模型配置。' : '请联系管理员完成模型服务配置后再试。')}
+              </p>
+            </div>
+          </div>
+          {isAdmin ? (
+            <Link
+              href="/settings/models"
+              className="shrink-0 rounded-lg bg-amber-900 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-amber-800"
+            >
+              前往配置模型
+            </Link>
+          ) : null}
+        </section>
+      ) : null}
+
       {loading && jobs.length === 0 ? (
         <TableSkeleton aria-label="正在加载导入任务" rows={6} />
       ) : (
         <>
-          <ImportSummary jobs={jobs} />
+          <ImportSummary
+            jobs={jobs}
+            activeStatus={filters.status}
+            allowStatusFilter={completion !== 'completed' && !controlsDisabled}
+            onSelectStatus={(nextStatus) => void applyFilters({ ...filtersRef.current, status: nextStatus, page: 1 })}
+          />
           <ImportFilters
             value={filters}
             disabled={controlsDisabled}
@@ -830,11 +923,52 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
           ) : null}
 
           {pagination.total === 0 && !listFailed && !standaloneDetail && !standaloneLoading ? (
-            <section className="rounded-xl border border-dashed border-slate-300 bg-white px-6 py-16 text-center">
+            <section className="rounded-xl border border-dashed border-slate-300 bg-white px-6 py-14 text-center">
               <h2 className="text-lg font-semibold text-slate-950">
                 {filters.title || filters.status ? '没有匹配的任务' : `暂无${source === 'zjw' ? '组卷网' : 'PDF 导入'}的${completion === 'other' ? '其他任务' : '已完成任务'}`}
               </h2>
-              <p className="mt-2 text-sm text-slate-500">可以切换来源或完成分组，也可以调整筛选条件。</p>
+              <p className="mt-2 text-sm text-slate-500">
+                {filters.title || filters.status
+                  ? '当前标题或状态筛选下没有结果，可一键清空筛选后查看全部任务。'
+                  : '可以切换到另一来源或完成分组查看已有任务，或直接发起新的导入。'}
+              </p>
+              <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+                {filters.title || filters.status ? (
+                  <button
+                    type="button"
+                    disabled={controlsDisabled}
+                    onClick={() => void applyFilters({ source, completion, page: 1 })}
+                    className="rounded-lg bg-slate-900 px-3.5 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+                  >
+                    清空筛选条件
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={controlsDisabled}
+                    onClick={() => setNewImportOpen(true)}
+                    className="rounded-lg bg-slate-900 px-3.5 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+                  >
+                    立即新建导入
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={controlsDisabled}
+                  onClick={() => switchSection(source === 'zjw' ? 'local_upload' : 'zjw', completion)}
+                  className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  切换到{source === 'zjw' ? ' PDF 导入' : '组卷网'}
+                </button>
+                <button
+                  type="button"
+                  disabled={controlsDisabled}
+                  onClick={() => switchSection(source, completion === 'other' ? 'completed' : 'other')}
+                  className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  查看{completion === 'other' ? '已完成任务' : '其他任务'}
+                </button>
+              </div>
             </section>
           ) : null}
           {pagination.total > 0 || standaloneDetail ? (
