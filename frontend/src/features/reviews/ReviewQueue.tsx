@@ -5,6 +5,8 @@
 
 'use client'
 
+import Link from 'next/link'
+
 import type { ReviewItemDto, ReviewListParams } from '@/lib/api'
 import { QuestionContent } from '@/components/QuestionContent'
 import { RecognitionStatus } from './RecognitionReview'
@@ -54,9 +56,10 @@ export function ReviewQueue({
     new Map(items.map((item) => [item.paper_id, item.paper_title])).entries(),
   )
   const groups = [
-    { route: 'required', title: '必须审核' },
-    { route: 'provisional', title: '建议复核' },
+    { route: 'required', title: '必须审核', hint: '存在识别疑问、缺失或疑似重复，人工确认后才会入库' },
+    { route: 'provisional', title: '建议复核', hint: '系统已暂存通过，建议抽检核对原图内容' },
   ] as const
+  const hasFilters = Boolean(filters.route || filters.paper_id || filters.question_type)
   const allSelected = items.length > 0 && items.every((item) => selectedIds.has(item.id))
   const hasProvisional = items.some((item) => selectedIds.has(item.id) && item.review_route === 'provisional')
 
@@ -134,7 +137,25 @@ export function ReviewQueue({
 
       {items.length === 0 && !loading ? (
         <div className="mt-6 rounded-xl border border-dashed border-slate-300 p-8 text-center text-sm text-slate-500">
-          当前队列为空，可切换审核级别或返回试卷库。
+          <p>当前队列为空，可切换审核级别或返回试卷库。</p>
+          <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+            {hasFilters ? (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => onFiltersChange({})}
+                className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+              >
+                清空队列筛选
+              </button>
+            ) : null}
+            <Link
+              href="/papers"
+              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            >
+              查看试卷库
+            </Link>
+          </div>
         </div>
       ) : null}
 
@@ -145,12 +166,13 @@ export function ReviewQueue({
           const isRequired = group.route === 'required'
           return (
             <section key={group.route}>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <span className={`inline-flex items-center rounded-md px-2 py-0.5 text-xs font-semibold ${
                   isRequired ? 'bg-rose-50 text-rose-700 border border-rose-200/60' : 'bg-amber-50 text-amber-800 border border-amber-200/60'
                 }`}>
                   {group.title} · {groupItems.length}
                 </span>
+                <span className="text-[11px] text-slate-500">{group.hint}</span>
               </div>
               <div className="mt-2.5 space-y-2">
                 {groupItems.map((item) => {

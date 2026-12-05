@@ -6,6 +6,7 @@
 'use client'
 
 import { CheckSquare, HelpCircle, Search, Trash2 } from 'lucide-react'
+import Link from 'next/link'
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
 
 import { ConfirmDialog } from '@/components/ConfirmDialog'
@@ -53,12 +54,83 @@ interface DeleteOutcome {
   failures: { id: string; number: number; reason: string }[]
 }
 
+function parseQuestionLibraryInitial(): { filters: QuestionListParams; params: QuestionListParams; sort: LibrarySort } {
+  if (typeof window === 'undefined') {
+    return { filters: {}, params: { ...DEFAULT_LIBRARY_SORT, page: 1 }, sort: DEFAULT_LIBRARY_SORT }
+  }
+  const sp = new URLSearchParams(window.location.search)
+  const filters: QuestionListParams = {}
+  const q = sp.get('q')?.trim()
+  if (q) filters.q = q
+  const sourceTitle = sp.get('source_title')?.trim()
+  if (sourceTitle) filters.source_title = sourceTitle
+  const questionType = sp.get('question_type')
+  if (questionType) filters.question_type = questionType
+  const qualityStatus = sp.get('quality_status')
+  if (qualityStatus) filters.quality_status = qualityStatus
+  const processingStatus = sp.get('processing_status') as ProcessingStatus | null
+  if (processingStatus && processingStatus in PROCESSING_LABELS) filters.processing_status = processingStatus
+  const searchMode = sp.get('search_mode')
+  if (searchMode === 'semantic' || searchMode === 'keyword') filters.search_mode = searchMode
+  const answerStatus = sp.get('answer_text_status')
+  if (answerStatus === 'present' || answerStatus === 'missing') filters.answer_text_status = answerStatus
+  const solutionStatus = sp.get('solution_text_status')
+  if (solutionStatus === 'present' || solutionStatus === 'missing') filters.solution_text_status = solutionStatus
+  const knowledgeState = sp.get('knowledge_state')
+  if (METADATA_STATE_OPTIONS.some((item) => item.value === knowledgeState)) {
+    filters.knowledge_state = knowledgeState as QuestionMetadataState
+  }
+  const difficultyState = sp.get('difficulty_state')
+  if (METADATA_STATE_OPTIONS.some((item) => item.value === difficultyState)) {
+    filters.difficulty_state = difficultyState as QuestionMetadataState
+  }
+  const sort = toLibrarySort({
+    sort_by: sp.get('sort_by') === 'name' ? 'name' : 'created_at',
+    sort_order: sp.get('sort_order') === 'asc' ? 'asc' : 'desc',
+  })
+  const rawPage = Number(sp.get('page'))
+  const page = Number.isInteger(rawPage) && rawPage > 1 ? rawPage : 1
+  return {
+    filters,
+    params: { ...filters, ...sort, page },
+    sort,
+  }
+}
+
+function syncQuestionLibraryUrl(params: QuestionListParams) {
+  if (typeof window === 'undefined') return
+  try {
+    const url = new URL(window.location.href)
+    const setOrDelete = (key: string, value: string | undefined) => {
+      if (value) url.searchParams.set(key, value)
+      else url.searchParams.delete(key)
+    }
+    setOrDelete('q', params.q?.trim() || undefined)
+    setOrDelete('source_title', params.source_title?.trim() || undefined)
+    setOrDelete('question_type', params.question_type || undefined)
+    setOrDelete('quality_status', params.quality_status || undefined)
+    setOrDelete('processing_status', params.processing_status || undefined)
+    setOrDelete('search_mode', params.search_mode && params.search_mode !== 'keyword' ? params.search_mode : undefined)
+    setOrDelete('answer_text_status', params.answer_text_status || undefined)
+    setOrDelete('solution_text_status', params.solution_text_status || undefined)
+    setOrDelete('knowledge_state', params.knowledge_state || undefined)
+    setOrDelete('difficulty_state', params.difficulty_state || undefined)
+    setOrDelete('sort_by', params.sort_by && params.sort_by !== DEFAULT_LIBRARY_SORT.sort_by ? params.sort_by : undefined)
+    setOrDelete('sort_order', params.sort_order && params.sort_order !== DEFAULT_LIBRARY_SORT.sort_order ? params.sort_order : undefined)
+    setOrDelete('page', params.page && params.page > 1 ? String(params.page) : undefined)
+    window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`)
+  } catch {
+    // 忽略受限历史 API 环境
+  }
+}
+
 /** 渲染题目库：筛选、分页、批量删除与删除结果反馈。 */
 export function QuestionLibrary() {
+  const [initialState] = useState(parseQuestionLibraryInitial)
   const [questions, setQuestions] = useState<QuestionDto[]>([])
-  const [filters, setFilters] = useState<QuestionListParams>({})
-  const [appliedFilters, setAppliedFilters] = useState<QuestionListParams>({ ...DEFAULT_LIBRARY_SORT })
-  const [sort, setSort] = useState<LibrarySort>(DEFAULT_LIBRARY_SORT)
+  const [filters, setFilters] = useState<QuestionListParams>(initialState.filters)
+  const [appliedFilters, setAppliedFilters] = useState<QuestionListParams>(initialState.params)
+  const [sort, setSort] = useState<LibrarySort>(initialState.sort)
   const [hasLoaded, setHasLoaded] = useState(false)
   const [listError, setListError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
@@ -73,7 +145,7 @@ export function QuestionLibrary() {
   const user = useCurrentUser()
   const admin = user.role === 'admin'
   const requestRef = useRef(0)
-  const appliedFiltersRef = useRef<QuestionListParams>({ ...DEFAULT_LIBRARY_SORT })
+  const appliedFiltersRef = useRef<QuestionListParams>(initialState.params)
   const fineFilterHintId = useId()
 
   const load = useCallback(async (params: QuestionListParams, initial = false) => {
@@ -93,6 +165,7 @@ export function QuestionLibrary() {
       setQuestions(result.items)
       setPagination({ page: result.page, pageSize: result.page_size, total: result.total })
       setHasLoaded(true)
+      if (!initial) syncQuestionLibraryUrl(nextApplied)
     } catch (loadError) {
       if (request !== requestRef.current) return
       setListError(toErrorView(loadError).message)
@@ -106,7 +179,7 @@ export function QuestionLibrary() {
   }, [])
 
   useEffect(() => {
-    const timer = window.setTimeout(() => void load({ ...DEFAULT_LIBRARY_SORT, page: 1 }, true), 0)
+    const timer = window.setTimeout(() => void load(appliedFiltersRef.current, true), 0)
     return () => {
       window.clearTimeout(timer)
       requestRef.current += 1
@@ -415,7 +488,28 @@ export function QuestionLibrary() {
               <HelpCircle className="size-6" />
             </div>
             <h2 className="mt-3 text-lg font-semibold text-slate-900">没有符合条件的题目</h2>
-            <p className="mt-1 text-sm text-slate-500">可调整搜索词或筛选条件重试。</p>
+            <p className="mt-1 text-sm text-slate-500">
+              {hasAppliedFilters ? '可调整搜索词或筛选条件，或一键重置筛选重试。' : '在导入中心完成解析与审核后，正式题目会收录在这里。'}
+            </p>
+            <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+              {hasAppliedFilters ? (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={resetFilters}
+                  className="rounded-lg bg-slate-900 px-3.5 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+                >
+                  重置当前筛选
+                </button>
+              ) : (
+                <Link
+                  href="/imports"
+                  className="rounded-lg bg-slate-900 px-3.5 py-2 text-sm font-medium text-white hover:bg-slate-800"
+                >
+                  前往导入中心
+                </Link>
+              )}
+            </div>
           </div>
         ) : (
           <div className="divide-y divide-slate-100">

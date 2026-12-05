@@ -37,13 +37,61 @@ interface DeleteOutcome {
 
 const filterInputClass = 'min-w-0 w-full rounded-lg border border-slate-300 bg-slate-50/50 px-3 py-2 text-sm text-slate-900 outline-none transition-colors focus:border-indigo-500 focus:bg-white focus:ring-2 focus:ring-indigo-500/20 disabled:opacity-50'
 
+function parsePaperLibraryInitial(): { filters: PaperFilters; params: PaperListParams; sort: LibrarySort } {
+  if (typeof window === 'undefined') {
+    return { filters: EMPTY_PAPER_FILTERS, params: { ...DEFAULT_LIBRARY_SORT, page: 1 }, sort: DEFAULT_LIBRARY_SORT }
+  }
+  const sp = new URLSearchParams(window.location.search)
+  const rawSource = sp.get('source')
+  const filters: PaperFilters = {
+    q: sp.get('q') ?? '',
+    source: rawSource === 'zjw' || rawSource === 'local_upload' ? rawSource : '',
+    createdFrom: sp.get('created_from') ?? '',
+    createdTo: sp.get('created_to') ?? '',
+  }
+  const built = buildPaperFilters(filters)
+  const sort = toLibrarySort({
+    sort_by: sp.get('sort_by') === 'name' ? 'name' : 'created_at',
+    sort_order: sp.get('sort_order') === 'asc' ? 'asc' : 'desc',
+  })
+  const rawPage = Number(sp.get('page'))
+  const page = Number.isInteger(rawPage) && rawPage > 1 ? rawPage : 1
+  return {
+    filters: built.error === null ? filters : EMPTY_PAPER_FILTERS,
+    params: { ...(built.error === null ? built.params : {}), ...sort, page },
+    sort,
+  }
+}
+
+function syncPaperLibraryUrl(params: PaperListParams) {
+  if (typeof window === 'undefined') return
+  try {
+    const url = new URL(window.location.href)
+    const setOrDelete = (key: string, value: string | undefined) => {
+      if (value) url.searchParams.set(key, value)
+      else url.searchParams.delete(key)
+    }
+    setOrDelete('q', params.q?.trim() || undefined)
+    setOrDelete('source', params.source || undefined)
+    setOrDelete('created_from', params.created_from || undefined)
+    setOrDelete('created_to', params.created_to || undefined)
+    setOrDelete('sort_by', params.sort_by && params.sort_by !== DEFAULT_LIBRARY_SORT.sort_by ? params.sort_by : undefined)
+    setOrDelete('sort_order', params.sort_order && params.sort_order !== DEFAULT_LIBRARY_SORT.sort_order ? params.sort_order : undefined)
+    setOrDelete('page', params.page && params.page > 1 ? String(params.page) : undefined)
+    window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`)
+  } catch {
+    // 忽略受限历史 API 环境
+  }
+}
+
 export function PaperLibrary() {
+  const [initialState] = useState(parsePaperLibraryInitial)
   const currentUser = useCurrentUser()
   const isAdmin = currentUser.role === 'admin'
   const [papers, setPapers] = useState<PaperDto[]>([])
-  const [filters, setFilters] = useState<PaperFilters>(EMPTY_PAPER_FILTERS)
-  const [appliedFilters, setAppliedFilters] = useState<PaperListParams>({ ...DEFAULT_LIBRARY_SORT })
-  const [sort, setSort] = useState<LibrarySort>(DEFAULT_LIBRARY_SORT)
+  const [filters, setFilters] = useState<PaperFilters>(initialState.filters)
+  const [appliedFilters, setAppliedFilters] = useState<PaperListParams>(initialState.params)
+  const [sort, setSort] = useState<LibrarySort>(initialState.sort)
   const [filterError, setFilterError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [searching, setSearching] = useState(false)
@@ -57,7 +105,7 @@ export function PaperLibrary() {
   const [deleting, setDeleting] = useState(false)
   const [outcome, setOutcome] = useState<DeleteOutcome | null>(null)
   const requestRef = useRef(0)
-  const appliedFiltersRef = useRef<PaperListParams>({ ...DEFAULT_LIBRARY_SORT })
+  const appliedFiltersRef = useRef<PaperListParams>(initialState.params)
 
   const load = useCallback(async (params: PaperListParams, initial = false) => {
     const request = ++requestRef.current
@@ -76,6 +124,7 @@ export function PaperLibrary() {
       setPapers(result.items)
       setPagination({ page: result.page, pageSize: result.page_size, total: result.total })
       setHasLoaded(true)
+      if (!initial) syncPaperLibraryUrl(nextApplied)
     } catch (loadError) {
       if (request !== requestRef.current) return
       setListError(toErrorView(loadError).message)
@@ -89,7 +138,7 @@ export function PaperLibrary() {
   }, [])
 
   useEffect(() => {
-    const timer = window.setTimeout(() => void load({ ...DEFAULT_LIBRARY_SORT, page: 1 }, true), 0)
+    const timer = window.setTimeout(() => void load(appliedFiltersRef.current, true), 0)
     return () => {
       window.clearTimeout(timer)
       requestRef.current += 1
@@ -299,6 +348,25 @@ export function PaperLibrary() {
             <FileText className="mx-auto size-8 text-slate-400" />
             <h2 className="mt-3 text-lg font-semibold text-slate-900">{hasAppliedFilters ? '没有符合条件的试卷' : '还没有试卷'}</h2>
             <p className="mt-1 text-sm text-slate-500">{hasAppliedFilters ? '可调整搜索词、来源或入库日期，或清空筛选重试。' : '在导入中心提交解析任务后，完成的试卷会收录在这里。'}</p>
+            <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+              {hasAppliedFilters ? (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={resetFilters}
+                  className="rounded-lg bg-slate-900 px-3.5 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+                >
+                  重置当前筛选
+                </button>
+              ) : (
+                <Link
+                  href="/imports"
+                  className="rounded-lg bg-slate-900 px-3.5 py-2 text-sm font-medium text-white hover:bg-slate-800"
+                >
+                  前往导入中心
+                </Link>
+              )}
+            </div>
           </div>
         ) : (
           <div className="divide-y divide-slate-100">{papers.map((paper) => <PaperLibraryRow key={paper.id} paper={paper} selecting={selecting} selected={selected.has(paper.id)} disabled={busy} onToggle={() => toggleSelection(paper.id)} />)}</div>

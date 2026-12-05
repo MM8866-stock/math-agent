@@ -51,6 +51,7 @@ export function QuestionDetail({ questionId, fromPaperId }: QuestionDetailProps)
   const [deleting, setDeleting] = useState(false)
   const [deleted, setDeleted] = useState(false)
   const [stemCopied, setStemCopied] = useState(false)
+  const [fullCopied, setFullCopied] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
@@ -105,6 +106,19 @@ export function QuestionDetail({ questionId, fromPaperId }: QuestionDetailProps)
       setStemCopied(true)
       toast.success('已复制题干')
       window.setTimeout(() => setStemCopied(false), 2000)
+    } catch {
+      toast.error('复制失败，请手动选中文本复制')
+    }
+  }
+
+  const copyFullQuestion = async () => {
+    if (!question) return
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error('clipboard unavailable')
+      await navigator.clipboard.writeText(formatFullQuestion(question))
+      setFullCopied(true)
+      toast.success('已复制完整题目（含选项/答案/解析）')
+      window.setTimeout(() => setFullCopied(false), 2000)
     } catch {
       toast.error('复制失败，请手动选中文本复制')
     }
@@ -186,16 +200,26 @@ export function QuestionDetail({ questionId, fromPaperId }: QuestionDetailProps)
         <QuestionEditor question={question} saving={saving} onCancel={() => setEditing(false)} onSave={(payload) => void save(payload)} />
       ) : (
         <section className="rounded-xl border border-slate-200 bg-white p-5 space-y-3">
-          <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2">
             <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">题干</span>
-            <button
-              type="button"
-              aria-label="复制题干内容"
-              onClick={() => void copyStem()}
-              className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50/80 px-2 py-1 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900"
-            >
-              <span>{stemCopied ? '已复制' : '复制题干 (Markdown/LaTeX)'}</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                aria-label="复制题干内容"
+                onClick={() => void copyStem()}
+                className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50/80 px-2 py-1 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900"
+              >
+                <span>{stemCopied ? '已复制' : '复制题干 (Markdown/LaTeX)'}</span>
+              </button>
+              <button
+                type="button"
+                aria-label="复制完整题目内容"
+                onClick={() => void copyFullQuestion()}
+                className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50/60 px-2 py-1 text-xs font-medium text-indigo-700 transition-colors hover:bg-indigo-100/70"
+              >
+                <span>{fullCopied ? '已复制完整题' : '复制完整题'}</span>
+              </button>
+            </div>
           </div>
           <QuestionContent text={question.stem_text} className="leading-8 text-slate-950" />
           {/* 结构化选项（含纯图选项）带配图引用：选项图挂在对应选项下，不在题干网格重复展示。 */}
@@ -278,6 +302,28 @@ function removeDescription(paperCount: number) {
   return `该题目被 ${paperCount} 份试卷引用，删除后会从这些试卷中移除。此操作不可撤销。`
 }
 
+
+function formatFullQuestion(question: QuestionDto): string {
+  const parts: string[] = [question.stem_text.trim()]
+  const rawOptions = Array.isArray(question.options_json)
+    ? question.options_json
+    : question.options_json && typeof question.options_json === 'object' && Array.isArray((question.options_json as { options?: unknown }).options)
+      ? (question.options_json as { options: unknown[] }).options
+      : []
+  const optionLines = rawOptions.flatMap((entry) => {
+    if (typeof entry === 'string') return entry.trim() ? [entry.trim()] : []
+    if (!entry || typeof entry !== 'object') return []
+    const record = entry as Record<string, unknown>
+    const label = typeof record.label === 'string' ? record.label : typeof record.key === 'string' ? record.key : ''
+    const text = typeof record.text === 'string' ? record.text.trim() : ''
+    if (!label && !text) return []
+    return [label ? `${label}. ${text}` : text]
+  })
+  if (optionLines.length) parts.push(optionLines.join('\n'))
+  if (question.answer_text?.trim()) parts.push(`【答案】\n${question.answer_text.trim()}`)
+  if (question.solution_text?.trim()) parts.push(`【解析】\n${question.solution_text.trim()}`)
+  return parts.filter(Boolean).join('\n\n')
+}
 
 function subjectLabel(subject: string | null) {
   const labels: Record<string, string> = { math: '数学', physics: '物理', chemistry: '化学' }
