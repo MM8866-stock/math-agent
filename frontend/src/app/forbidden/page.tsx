@@ -3,8 +3,13 @@
  * 模块职责：无权限提示页，说明当前账号无法访问并给出返回入口。
  */
 
+import type { Metadata } from 'next'
 import { ShieldAlert } from 'lucide-react'
 import Link from 'next/link'
+
+export const metadata: Metadata = {
+  title: '权限不足',
+}
 
 
 /** 渲染「权限不足」提示页，返回一个带返回导入中心链接的静态页面。 */

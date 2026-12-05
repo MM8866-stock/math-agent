@@ -3,9 +3,15 @@
  * 模块职责：系统设置区布局，统一标题与同级导航（审核策略 / 模型服务）。
  */
 
+import type { Metadata } from 'next'
 import type { ReactNode } from 'react'
 
+import '@/features/settings/provider-setup.css'
 import { SettingsSectionNav } from '@/features/settings/SettingsSectionNav'
+
+export const metadata: Metadata = {
+  title: '系统设置',
+}
 
 /** 渲染系统设置区布局：统一标题、同级导航与子页面内容。 */
 export default function SettingsLayout({ children }: { children: ReactNode }) {

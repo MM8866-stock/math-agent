@@ -29,9 +29,9 @@ export function FloatingBatchBar({
   children,
   disabled = false,
 }: FloatingBatchBarProps) {
-  // 监听 Escape 键便捷取消勾选
+  // 监听 Escape 键便捷取消勾选；忙碌禁用期间不响应，避免与确认弹窗冲突。
   useEffect(() => {
-    if (selectedCount <= 0) return
+    if (selectedCount <= 0 || disabled) return
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         onClearSelection()
@@ -39,14 +39,14 @@ export function FloatingBatchBar({
     }
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [selectedCount, onClearSelection])
+  }, [selectedCount, disabled, onClearSelection])
 
   if (selectedCount <= 0) return null
 
   return (
     <aside
       aria-label="批量悬浮操作栏"
-      className="fixed bottom-6 left-1/2 z-40 flex -translate-x-1/2 items-center gap-4 rounded-2xl border border-slate-700/60 bg-slate-900/92 px-5 py-3 text-white shadow-2xl backdrop-blur-md transition-all duration-200 animate-in fade-in slide-in-from-bottom-4"
+      className="fixed bottom-6 left-1/2 z-40 flex max-w-[calc(100vw-2rem)] -translate-x-1/2 flex-wrap items-center gap-3 rounded-2xl border border-slate-700/60 bg-slate-900/95 px-5 py-3 text-white shadow-2xl backdrop-blur-md transition-all duration-200 animate-slide-up md:left-[calc(50%+8rem)]"
     >
       <div className="flex items-center gap-2 text-sm font-medium">
         <span className="flex size-6 items-center justify-center rounded-lg bg-indigo-500/20 text-indigo-400">

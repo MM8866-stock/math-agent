@@ -3,7 +3,12 @@
  * 模块职责：题目详情路由页，解析 `questionId` 与来源试卷参数后交给 QuestionDetail。
  */
 
+import type { Metadata } from 'next'
 import { QuestionDetail } from '@/features/questions/QuestionDetail'
+
+export const metadata: Metadata = {
+  title: '题目详情',
+}
 
 
 /** 解析路由参数与 `fromPaper` 查询参数，并渲染题目详情页。 */

@@ -11,8 +11,10 @@ import {
   FileStack,
   Layers,
   ListChecks,
+  LogOut,
   Settings,
   ShieldCheck,
+  SlidersHorizontal,
   UploadCloud,
   User,
 } from 'lucide-react'
@@ -27,7 +29,7 @@ const navigation = [
   { href: '/imports', label: '导入中心', icon: UploadCloud },
   { href: '/papers', label: '试卷库', icon: FileStack },
   { href: '/paper-composer', label: '智能组卷', icon: ListChecks },
-  { href: '/difficulty-calibration', label: '难度校准', icon: ClipboardCheck },
+  { href: '/difficulty-calibration', label: '难度校准', icon: SlidersHorizontal },
   { href: '/questions', label: '题目库', icon: BookOpenCheck },
   { href: '/reviews', label: '审核中心', icon: ClipboardCheck },
   { href: '/settings', label: '系统设置', icon: Settings, adminOnly: true },
@@ -41,10 +43,52 @@ interface AppShellProps {
 export function AppShell({ children }: AppShellProps) {
   const pathname = usePathname() || ''
   const { state, revalidate, logout, logoutPending } = useAuth()
-  if (logoutPending) return <main className="p-8" role="alert">退出结果未确认，请在此页重试；刷新或关闭后将重新核验会话，不能据此认为已退出。 <button className="underline" onClick={() => void logout().catch(() => {})}>重试退出</button></main>
+  if (logoutPending) {
+    return (
+      <main className="flex min-h-screen items-center justify-center bg-slate-50 p-6" role="alert">
+        <section className="w-full max-w-md space-y-4 rounded-2xl border border-amber-200 bg-white p-6 shadow-sm">
+          <p className="text-sm leading-6 text-slate-700">
+            退出结果未确认，请在此页重试；刷新或关闭后将重新核验会话，不能据此认为已退出。
+          </p>
+          <button
+            type="button"
+            className="rounded-lg bg-slate-950 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800"
+            onClick={() => void logout().catch(() => {})}
+          >
+            重试退出
+          </button>
+        </section>
+      </main>
+    )
+  }
   if (pathname === '/login') return <>{children}</>
-  if (state.status === 'error') return <main className="p-8" role="alert">{state.message || '无法验证登录状态，请检查浏览器安全存储、网络或稍后重试。'} <button className="underline" onClick={() => void revalidate()}>重试</button></main>
-  if (state.status !== 'authenticated') return <main className="p-8" aria-live="polite">{state.status === 'loading' ? '正在验证登录状态…' : '正在跳转至登录页…'}</main>
+  if (state.status === 'error') {
+    return (
+      <main className="flex min-h-screen items-center justify-center bg-slate-50 p-6" role="alert">
+        <section className="w-full max-w-md space-y-4 rounded-2xl border border-rose-200 bg-white p-6 shadow-sm">
+          <p className="text-sm leading-6 text-slate-700">
+            {state.message || '无法验证登录状态，请检查浏览器安全存储、网络或稍后重试。'}
+          </p>
+          <button
+            type="button"
+            className="rounded-lg bg-slate-950 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800"
+            onClick={() => void revalidate()}
+          >
+            重试
+          </button>
+        </section>
+      </main>
+    )
+  }
+  if (state.status !== 'authenticated') {
+    return (
+      <main className="flex min-h-screen items-center justify-center bg-slate-50 p-6" aria-live="polite">
+        <div className="rounded-2xl border border-slate-200 bg-white px-6 py-4 text-sm text-slate-600 shadow-xs">
+          {state.status === 'loading' ? '正在验证登录状态…' : '正在跳转至登录页…'}
+        </div>
+      </main>
+    )
+  }
   return <AuthenticatedShell key={`${state.user.id}:${state.user.role}`}>{children}</AuthenticatedShell>
 }
 
@@ -94,12 +138,13 @@ function AuthenticatedShell({ children }: AppShellProps) {
           className="flex gap-1.5 overflow-x-auto px-3 pb-3 md:flex-1 md:flex-col md:overflow-visible md:px-4 md:py-2"
         >
           {visibleNavigation.map(({ href, label, icon: Icon }) => {
-            const isActive = pathname === href || (href !== '/' && pathname.startsWith(href))
+            const isActive = pathname === href || (href !== '/' && pathname.startsWith(`${href}/`))
             return (
               <Link
                 key={href}
                 href={href}
-                className={`relative inline-flex shrink-0 items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-sm font-medium transition-all duration-150 md:w-full ${
+                aria-current={isActive ? 'page' : undefined}
+                className={`relative inline-flex shrink-0 items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-sm font-medium transition-all duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-400 md:w-full ${
                   isActive
                     ? 'bg-indigo-600/20 text-white font-semibold border border-indigo-500/30 shadow-xs'
                     : 'text-slate-400 hover:bg-slate-800/60 hover:text-slate-200'
@@ -117,7 +162,14 @@ function AuthenticatedShell({ children }: AppShellProps) {
             )
           })}
         </nav>
-        <button type="button" className="mx-4 mb-3 rounded-lg px-3 py-2 text-left text-sm text-slate-300 hover:bg-slate-800" onClick={() => { void logout().catch(() => {}) }}>退出登录</button>
+        <button
+          type="button"
+          className="mx-4 mb-3 inline-flex items-center gap-2 rounded-lg px-3 py-2 text-left text-sm text-slate-300 transition-colors hover:bg-slate-800 hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-400"
+          onClick={() => { void logout().catch(() => {}) }}
+        >
+          <LogOut aria-hidden="true" className="size-4 text-slate-400" />
+          退出登录
+        </button>
 
         {/* 底部用户信息卡片 */}
         <div className="hidden border-t border-slate-800/80 p-4 md:block">

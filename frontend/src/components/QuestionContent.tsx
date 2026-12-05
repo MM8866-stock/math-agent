@@ -117,7 +117,7 @@ function FigureImage({ src, alt, className }: { src: string; alt: string; classN
   const [failedSrc, setFailedSrc] = useState<string | null>(null)
   if (!src || failedSrc === src) return <p role="alert" className="text-sm text-amber-800">图片不可用。</p>
   // eslint-disable-next-line @next/next/no-img-element -- 同源受保护制品或已取得的 blob URL。
-  return <img src={src} alt={alt} className={className} onError={() => {
+  return <img src={src} alt={alt} loading="lazy" className={className} onError={() => {
     setFailedSrc(src)
     if (src.startsWith('/api/v1/')) checkResourceSession()
   }} />
@@ -190,7 +190,7 @@ export function QuestionFigures({
             ) : (
               <div className="flex min-h-28 items-center justify-center text-sm text-slate-500">请在来源 PDF 中查看题图</div>
             )}
-            <figcaption title={figure.path} className="mt-2 break-all text-xs text-slate-500">{caption}</figcaption>
+            <figcaption title={CONTROLLED_FIGURE_URL_RE.test(figure.path) ? caption : figure.path} className="mt-2 break-all text-xs text-slate-500">{caption}</figcaption>
           </figure>
         )
       })}

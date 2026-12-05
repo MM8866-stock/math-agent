@@ -6,14 +6,16 @@
 import type { Metadata } from 'next'
 import 'katex/dist/katex.min.css'
 import './globals.css'
-import '../features/settings/provider-setup.css'
 import { AppShell } from '@/components/AppShell'
 import { ToastProvider } from '@/components/ToastProvider'
 import { AuthProvider } from '@/lib/auth/AuthProvider'
 
 /** 全站默认页面标题与描述，具体页面可自行覆盖。 */
 export const metadata: Metadata = {
-  title: '共享题库控制台',
+  title: {
+    default: '共享题库控制台',
+    template: '%s · MathAgent',
+  },
   description: '试卷导入、题目管理与审核控制台',
 }
 

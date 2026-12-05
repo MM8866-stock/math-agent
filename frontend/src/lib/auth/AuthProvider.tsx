@@ -1,7 +1,7 @@
 'use client'
 
 import axios from 'axios'
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { api, setAuthFailureHandler } from '@/lib/api/client'
 import { clearSourceMaterialCache } from '@/features/reviews/sourceMaterialCache'
 import type { CurrentUser, UserRole } from './types'
@@ -159,11 +159,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [revalidate])
 
   const renderedEpoch = epoch.current
-  const checkResourceSession = () => {
+  const checkResourceSession = useCallback(() => {
     if (mutation.current || renderedEpoch !== epoch.current || !identity.current) return
     resourcePending.current = renderedEpoch
     scheduleResourceCheck()
-  }
+  }, [renderedEpoch, scheduleResourceCheck])
 
   useEffect(() => {
     // Capture the ref object, not its current value: cleanup must invalidate
@@ -276,7 +276,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, [invalidate])
 
-  return <AuthContext.Provider value={{ state, login, logout, revalidate, checkResourceSession, loginReady, preparationError, prepareLogin, logoutPending }}>{children}</AuthContext.Provider>
+  const value = useMemo<AuthContextValue>(
+    () => ({
+      state,
+      login,
+      logout,
+      revalidate,
+      checkResourceSession,
+      loginReady,
+      preparationError,
+      prepareLogin,
+      logoutPending,
+    }),
+    [state, login, logout, revalidate, checkResourceSession, loginReady, preparationError, prepareLogin, logoutPending],
+  )
+
+  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
 }
 
 export function useAuth() {
