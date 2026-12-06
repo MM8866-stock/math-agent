@@ -41,8 +41,8 @@ class V6Gateway(RecordingGateway):
         assert V6 in _message_text(messages, "system")
         self.label_calls += 1
         blocks = _blocks_from_label_input(_message_text(messages, "user"))
-        starts = [b for b in blocks if b["text"].startswith(("1.", "2."))]
-        mixed = next(b for b in blocks if b["text"] == TEXT)
+        starts = [b for b in blocks if b["binding_text"].startswith(("1.", "2."))]
+        mixed = next(b for b in blocks if b["binding_text"] == TEXT)
         figures = [b for b in blocks if b["kind"] == "figure"]
         questions = []
         for index, start in enumerate(starts, 1):

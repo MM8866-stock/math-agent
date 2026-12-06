@@ -309,7 +309,7 @@ def test_feedback_shares_the_same_character_limit_without_truncating_blocks():
     data = json.loads(text)
     assert data["label_correction"] == {"action": "correct_and_reemit_full_document", **feedback}
     assert [block["id"] for block in data["blocks"]] == ["p1b0", "p1b1"]
-    assert [block["text"] for block in data["blocks"]] == [START_TEXT, BODY_TEXT]
+    assert [block["binding_text"] for block in data["blocks"]] == [START_TEXT, BODY_TEXT]
     assert len(text) <= 32000
     # 无反馈时与整卷输入逐字节相同。
     assert layout._label_request_text(blocks, max_chars=len(base), text_bindings=True) == base
@@ -337,7 +337,7 @@ def test_tight_budget_shrinks_feedback_but_keeps_every_block_and_text():
         if "count" in issue:
             assert isinstance(issue["count"], int) and not isinstance(issue["count"], bool)
     assert [block["id"] for block in data["blocks"]] == ["p1b0", "p1b1"]
-    assert [block["text"] for block in data["blocks"]] == [START_TEXT, BODY_TEXT]
+    assert [block["binding_text"] for block in data["blocks"]] == [START_TEXT, BODY_TEXT]
     assert "examples" not in text and "block_ids" not in text
 
 

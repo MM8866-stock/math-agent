@@ -1,7 +1,9 @@
 """定位标签的有界安全诊断：只保留受信输入 ID、固定路径、计数和错误码。"""
 from __future__ import annotations
 
-from app.services.imports.layout_text_semantics import binding_text, segment_ranges
+from app.services.imports.layout_text_semantics import (
+    SegmentValidationError, binding_text, expand_text_binding, segment_ranges,
+)
 
 _MAX_EXAMPLES = 8
 _SAFE_ROLES = {
@@ -15,7 +17,7 @@ def label_result_diagnostics(payload: object, blocks: list[dict], *, valid: bool
     by_id = {block["id"]: block for block in blocks if block.get("label_input", True)}
     occurrences: dict[str, str] = {}
     duplicates, nulls, coverage_errors = [], [], []
-    duplicate_count = 0
+    duplicate_count = coverage_error_count = 0
     expected_text, covered, available, unavailable = set(), set(), set(), set()
     bound, null_available, null_unavailable = set(), set(), set()
     unknown_segments = known_segments = 0
@@ -59,11 +61,17 @@ def label_result_diagnostics(payload: object, blocks: list[dict], *, valid: bool
                     key = item.get("block_id")
                     if not isinstance(key, str) or key not in by_id:
                         continue
-                    text, segments = binding_text(by_id[key]), item.get("segments")
+                    text = binding_text(by_id[key])
                     has_source = bool(text.strip())
                     (available if has_source else unavailable).add(key)
                     bound.add(key)
                     path = f"{base}.text_bindings[{index}].segments"
+                    ok, segments, _expand_err = expand_text_binding(text, item)
+                    if not ok:
+                        coverage_error_count += 1
+                        if len(coverage_errors) < _MAX_EXAMPLES:
+                            coverage_errors.append({"block_id": key, "path": path, "reason": "invalid_binding_fields"})
+                        continue
                     if segments is None:
                         (null_available if has_source else null_unavailable).add(key)
                         if has_source and len(nulls) < _MAX_EXAMPLES:
@@ -71,9 +79,11 @@ def label_result_diagnostics(payload: object, blocks: list[dict], *, valid: bool
                         continue
                     try:
                         ranges = segment_ranges(text, segments)
-                    except ValueError:
+                    except ValueError as exc:
+                        coverage_error_count += 1
+                        reason = exc.code if isinstance(exc, SegmentValidationError) else "invalid_segments"
                         if len(coverage_errors) < _MAX_EXAMPLES:
-                            coverage_errors.append({"block_id": key, "path": path})
+                            coverage_errors.append({"block_id": key, "path": path, "reason": reason})
                         continue
                     covered.add(key)
                     unknown_segments += sum(segment["field"] == "unknown" for segment, _, _ in ranges)
@@ -93,7 +103,7 @@ def label_result_diagnostics(payload: object, blocks: list[dict], *, valid: bool
     if missing:
         issues.append({"code": "TEXT_BINDING_MISSING", "count": len(missing), "block_ids": sorted(missing)[:_MAX_EXAMPLES]})
     if coverage_errors:
-        issues.append({"code": "TEXT_SOURCE_COVERAGE_INVALID", "examples": coverage_errors})
+        issues.append({"code": "TEXT_SOURCE_COVERAGE_INVALID", "count": coverage_error_count, "examples": coverage_errors})
     return {
         "code": "LABELS_ACCEPTED" if valid else "LABELS_INVALID",
         "issues": issues,
