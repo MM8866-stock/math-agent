@@ -238,6 +238,7 @@ export function ChatBindingPanel({
           <BindingRow
             key={binding.id}
             binding={binding}
+            provider={providers.find((item) => item.id === binding.provider_id) ?? null}
             isCurrent={binding.id === active?.id}
             busy={busy}
             imagesOk={requiresImages
@@ -339,6 +340,7 @@ export function ChatBindingPanel({
 
 function BindingRow({
   binding,
+  provider,
   isCurrent,
   busy,
   imagesOk,
@@ -349,6 +351,7 @@ function BindingRow({
   onDelete,
 }: {
   binding: ModelBindingDto
+  provider: ModelProviderDto | null
   isCurrent: boolean
   busy: boolean
   /** 该用途需要图片时为该绑定是否具备图片能力；不需要图片时为 null。 */
@@ -360,6 +363,8 @@ function BindingRow({
   onDelete: () => void
 }) {
   const status = toBindingStatusView(binding.status, isCurrent, binding.enabled)
+  const providerUnavailable = !provider || !provider.enabled
+  const providerIssue = !provider ? '服务商不存在' : !provider.enabled ? '服务商已停用' : null
   const isDeletable = ['draft', 'ready', 'failed', 'retired', 'active'].includes(binding.status)
 
   return (
@@ -369,18 +374,19 @@ function BindingRow({
         <div className="flex flex-wrap items-center gap-2">
           <h3 className="truncate font-semibold text-slate-950">{binding.model_name}</h3>
           <span className={`rounded-full px-2.5 py-1 text-xs font-medium ${status.badgeClass}`}>{status.label}</span>
+          {providerIssue ? <span className="rounded-full bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-800">{providerIssue}</span> : null}
           {imagesOk === true ? <span className="rounded-full bg-sky-50 px-2.5 py-1 text-xs font-medium text-sky-800">可识别图片</span> : null}
           {imagesOk === false ? <span className="rounded-full bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-800">未声明图片能力</span> : null}
         </div>
-        <p className="mt-1 text-sm text-slate-600">配置版本 {binding.config_version}</p>
+        <p className="mt-1 text-sm text-slate-600">{provider?.name || '服务商不可用'} · 配置版本 {binding.config_version}</p>
       </div>
       <div className="flex flex-wrap items-center gap-2">
         {isCurrent && binding.enabled ? <button type="button" disabled={busy} onClick={onDeactivate} className="rounded-lg border border-amber-200 px-3 py-2 text-sm font-medium text-amber-800 hover:bg-amber-50 disabled:opacity-40">停用</button> : null}
-        {isCurrent && !binding.enabled ? <button type="button" disabled={busy || imagesOk === false} onClick={onReactivate} className="rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-40">启用</button> : null}
-        {binding.status === 'draft' ? <button type="button" disabled={busy} onClick={onTest} className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-40">测试</button> : null}
-        {binding.status === 'failed' ? <button type="button" disabled={busy} onClick={onTest} className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-40">重新测试</button> : null}
+        {isCurrent && !binding.enabled ? <button type="button" disabled={busy || imagesOk === false || providerUnavailable} onClick={onReactivate} className="rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-40">启用</button> : null}
+        {binding.status === 'draft' ? <button type="button" disabled={busy || providerUnavailable} onClick={onTest} className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-40">测试</button> : null}
+        {binding.status === 'failed' ? <button type="button" disabled={busy || providerUnavailable} onClick={onTest} className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-40">重新测试</button> : null}
         {/* 已测试（ready）与曾启用（retired）的非当前配置都能再次启用：同一配置版本可反复 A → B → A 切换，不生成新版本。 */}
-        {!isCurrent && (binding.status === 'ready' || binding.status === 'retired') ? <button type="button" disabled={busy || imagesOk === false} onClick={onActivate} className="rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-40">启用</button> : null}
+        {!isCurrent && (binding.status === 'ready' || binding.status === 'retired') ? <button type="button" disabled={busy || imagesOk === false || providerUnavailable} onClick={onActivate} className="rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-40">启用</button> : null}
         {isDeletable ? <button type="button" disabled={busy} onClick={onDelete} className="rounded-lg px-2 py-2 text-sm text-slate-500 hover:bg-red-50 hover:text-red-700 disabled:opacity-40">删除</button> : null}
       </div>
     </article>

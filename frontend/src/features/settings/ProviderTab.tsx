@@ -11,34 +11,62 @@ import { ConfirmDialog } from '@/components/ConfirmDialog'
 import {
   deleteModelProvider,
   disableModelProvider,
+  enableModelProvider,
   testModelProvider,
   type ModelProviderDto,
 } from '@/lib/api'
 import { toErrorView } from '@/lib/view-models/errors'
-import { toProviderView } from '@/lib/view-models/settings'
+import { toProviderView, toPurposeLabel } from '@/lib/view-models/settings'
 
 import { ProviderSetupDialog } from './ProviderSetupDialog'
+
+export type BindingTargetTab = 'purpose' | 'split' | 'crop' | 'processing'
+
+/** 服务商被各用途绑定的摘要，用于明确展示停用/删除阻塞原因与快捷跳转。 */
+export interface ProviderBindingUsage {
+  protectedPurposes: string[]
+  historicalPurposes: string[]
+  allPurposes: string[]
+}
 
 interface ProviderTabProps {
   providers: ModelProviderDto[]
   boundProviderIds: Set<string>
   protectedProviderIds: Set<string>
+  providerBindings?: Map<string, ProviderBindingUsage>
+  onSelectTab?: (tab: BindingTargetTab) => void
   onRefresh: () => Promise<void>
+}
+
+const BINDING_TAB_LABELS: Record<BindingTargetTab, string> = {
+  purpose: '题目向量',
+  split: '切题模型',
+  crop: '裁剪模型',
+  processing: '题目初加工',
+}
+
+function tabForPurpose(purpose: string): BindingTargetTab {
+  if (purpose === 'question_embedding') return 'purpose'
+  if (purpose === 'question_split') return 'split'
+  if (purpose === 'question_enrichment' || purpose === 'question_retrieval_embedding') return 'processing'
+  return 'crop'
 }
 
 // 冲突说明统一一处文案：列表已刷新，管理员需要重新操作。
 const CONFLICT_REFRESH_TEXT = '配置已被其他管理员更新，列表已刷新，请重新操作。'
 
-/** 渲染服务商列表与操作；被用途绑定或受保护的服务商禁止删除。 */
+/** 渲染服务商列表与操作；支持停用/重新启用，并明示受绑定阻塞的用途。 */
 export function ProviderTab({
   providers,
   boundProviderIds,
   protectedProviderIds,
+  providerBindings,
+  onSelectTab,
   onRefresh,
 }: ProviderTabProps) {
   const [setupProvider, setSetupProvider] = useState<ModelProviderDto | 'new' | null>(null)
   const [confirmAction, setConfirmAction] = useState<{
-    kind: 'disable' | 'delete'
+    kind: 'disable' | 'enable' | 'delete'
     provider: ModelProviderDto
   } | null>(null)
   const [busyId, setBusyId] = useState<string | null>(null)
@@ -120,8 +148,10 @@ export function ProviderTab({
       provider,
       () => kind === 'disable'
         ? disableModelProvider(provider.id, provider.version)
-        : deleteModelProvider(provider.id, provider.version),
-      kind === 'disable' ? '服务已停用。' : '服务已删除。',
+        : kind === 'enable'
+          ? enableModelProvider(provider.id, provider.version)
+          : deleteModelProvider(provider.id, provider.version),
+      kind === 'disable' ? '服务已停用。' : kind === 'enable' ? '服务已启用。' : '服务已删除。',
     )
     if (succeeded) setConfirmAction(null)
   }
@@ -142,10 +172,35 @@ export function ProviderTab({
       <div className="space-y-3">
         {providers.map((provider) => {
           const view = toProviderView(provider)
+          const busy = busyId === provider.id
           const protectedBinding = protectedProviderIds.has(provider.id)
           const bound = boundProviderIds.has(provider.id)
-          const disableDisabled = busyId === provider.id || !provider.enabled || protectedBinding
-          const deleteDisabled = busyId === provider.id || provider.enabled || bound
+          const usage = providerBindings?.get(provider.id)
+          const disableDisabled = busy || !provider.enabled || protectedBinding
+          const deleteDisabled = busy || provider.enabled || bound
+          const disableTitle = busy
+            ? '正在执行操作，请稍候。'
+            : protectedBinding
+              ? '正在被运行中配置使用。'
+              : undefined
+          const deleteTitle = busy
+            ? '正在执行操作，请稍候。'
+            : provider.enabled
+              ? '删除前请先停用。'
+              : bound
+                ? '仍有用途绑定，请先清理绑定后再删除。'
+                : undefined
+          const connectionToneClass = view.connectionStatus.tone === 'success'
+            ? 'text-emerald-700'
+            : view.connectionStatus.tone === 'danger'
+              ? 'text-rose-600'
+              : 'text-slate-500'
+          const blockerPurposes = provider.enabled
+            ? (usage?.protectedPurposes ?? [])
+            : (usage?.allPurposes ?? [])
+          const blockerTabs = Array.from(new Set(blockerPurposes.map(tabForPurpose)))
+          const showBlockerNotice = blockerPurposes.length > 0
+            && ((provider.enabled && protectedBinding) || (!provider.enabled && bound))
           return (
             <article key={provider.id} className="rounded-xl border border-slate-200 p-4">
               <div className="flex flex-wrap items-start justify-between gap-3">
@@ -154,13 +209,43 @@ export function ProviderTab({
                   <p className="mt-1 break-all text-sm text-slate-600">{provider.api_url}</p>
                   <p className="mt-1 text-sm text-slate-600">{view.keyLabel} · {provider.api_style} · 已配置 {provider.models.length} 个模型</p>
                 </div>
-                <div className="text-right text-xs text-slate-500"><p>{view.enabledLabel}</p><p className="mt-1">{view.connectionStatus.label}</p></div>
+                <div className="text-right text-xs">
+                  <p className={provider.enabled ? 'font-medium text-emerald-700' : 'text-slate-500'}>{view.enabledLabel}</p>
+                  <p className={`mt-1 ${connectionToneClass}`}>{view.connectionStatus.label}</p>
+                </div>
               </div>
+              {showBlockerNotice ? (
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-amber-50/70 px-3 py-2 text-xs text-amber-900">
+                  <span>
+                    {provider.enabled
+                      ? `以下运行中用途正在使用，暂不可停用：${blockerPurposes.map(toPurposeLabel).join('、')}`
+                      : `删除前需先清理绑定：${blockerPurposes.map(toPurposeLabel).join('、')}${(usage?.protectedPurposes.length ?? 0) === 0 ? '（均为已停用历史配置）' : ''}`}
+                  </span>
+                  {onSelectTab && blockerTabs.length > 0 ? (
+                    <div className="flex flex-wrap gap-1.5">
+                      {blockerTabs.map((targetTab) => (
+                        <button
+                          key={targetTab}
+                          type="button"
+                          onClick={() => onSelectTab(targetTab)}
+                          className="rounded-md border border-amber-300 bg-white px-2 py-0.5 font-medium text-amber-900 hover:bg-amber-50"
+                        >
+                          前往{BINDING_TAB_LABELS[targetTab]}
+                        </button>
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
               <div className="mt-4 flex flex-wrap gap-2">
-                <button type="button" disabled={busyId === provider.id} onClick={() => void test(provider)} className="rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:opacity-50">{busyId === provider.id ? '测试中' : '测试连接'}</button>
-                <button type="button" disabled={busyId === provider.id} onClick={() => setSetupProvider(provider)} className="rounded-lg border border-slate-300 px-3 py-2 text-sm">编辑</button>
-                <span title={disableDisabled ? (protectedBinding ? '正在被运行中配置使用。' : '服务已停用。') : undefined}><button type="button" disabled={disableDisabled} onClick={() => setConfirmAction({ kind: 'disable', provider })} className="rounded-lg border border-amber-200 px-3 py-2 text-sm text-amber-800 disabled:opacity-40">停用</button></span>
-                <span title={deleteDisabled ? (provider.enabled ? '删除前请先停用。' : '仍有用途绑定。') : undefined}><button type="button" disabled={deleteDisabled} onClick={() => setConfirmAction({ kind: 'delete', provider })} className="rounded-lg border border-red-200 px-3 py-2 text-sm text-red-700 disabled:opacity-40">删除</button></span>
+                <button type="button" disabled={busy} onClick={() => void test(provider)} className="rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:opacity-50">{busy ? '测试中' : '测试连接'}</button>
+                <button type="button" disabled={busy} onClick={() => setSetupProvider(provider)} className="rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:opacity-50">编辑</button>
+                {provider.enabled ? (
+                  <span title={disableTitle}><button type="button" disabled={disableDisabled} onClick={() => setConfirmAction({ kind: 'disable', provider })} className="rounded-lg border border-amber-200 px-3 py-2 text-sm text-amber-800 disabled:opacity-40">停用</button></span>
+                ) : (
+                  <span title={busy ? '正在执行操作，请稍候。' : undefined}><button type="button" disabled={busy} onClick={() => setConfirmAction({ kind: 'enable', provider })} className="rounded-lg border border-emerald-200 px-3 py-2 text-sm text-emerald-800 hover:bg-emerald-50 disabled:opacity-40">启用</button></span>
+                )}
+                <span title={deleteTitle}><button type="button" disabled={deleteDisabled} onClick={() => setConfirmAction({ kind: 'delete', provider })} className="rounded-lg border border-red-200 px-3 py-2 text-sm text-red-700 disabled:opacity-40">删除</button></span>
               </div>
             </article>
           )
@@ -176,9 +261,27 @@ export function ProviderTab({
       ) : null}
       <ConfirmDialog
         open={confirmAction !== null}
-        title={confirmAction?.kind === 'disable' ? '确认停用服务？' : '确认删除服务？'}
-        description={confirmAction?.kind === 'disable' ? '停用后不能用于新的模型请求。' : '服务和加密凭据将删除，审计记录仍会保留。'}
-        confirmLabel={confirmAction?.kind === 'disable' ? '确认停用' : '确认删除'}
+        title={
+          confirmAction?.kind === 'disable'
+            ? '确认停用服务？'
+            : confirmAction?.kind === 'enable'
+              ? '确认启用服务？'
+              : '确认删除服务？'
+        }
+        description={
+          confirmAction?.kind === 'disable'
+            ? '停用后不能用于新的模型请求。'
+            : confirmAction?.kind === 'enable'
+              ? '启用后可用于后续模型绑定与请求；不会自动启用任何已停用的历史用途配置。'
+              : '服务和加密凭据将删除，审计记录仍会保留。'
+        }
+        confirmLabel={
+          confirmAction?.kind === 'disable'
+            ? '确认停用'
+            : confirmAction?.kind === 'enable'
+              ? '确认启用'
+              : '确认删除'
+        }
         busy={Boolean(confirmAction && busyId === confirmAction.provider.id)}
         danger={confirmAction?.kind === 'delete'}
         onCancel={() => setConfirmAction(null)}

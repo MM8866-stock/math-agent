@@ -61,15 +61,26 @@ export function RetrievalEmbeddingPanel({ purpose, providers, onRefresh }: {
       <label className="grid gap-1 text-sm">检索向量模型<select disabled={busy} value={modelName} onChange={(e) => setModelName(e.target.value)} className={BUTTON}>{models.map((m) => <option key={m.id} value={m.id}>{m.alias || m.display_name || m.id}</option>)}</select></label>
       <div className="flex gap-2"><button type="submit" disabled={busy || !modelName} className={BUTTON}>保存草稿</button><button type="button" disabled={busy} className={BUTTON} onClick={() => setEditing(false)}>取消</button></div>
     </form> : null}
-    <div className="divide-y rounded-xl border border-slate-200">{purpose?.versions.length ? purpose.versions.map((binding) => <div key={binding.id} className="flex flex-wrap items-center justify-between gap-3 p-4">
-      <div><p className="font-medium">{binding.model_name}</p><p className="text-xs text-slate-500">{providers.find((p) => p.id === binding.provider_id)?.name || '服务商不可用'} · {toBindingStatusView(binding.status, binding.id === purpose.active?.id, binding.enabled).label} · v{binding.config_version}</p></div>
-      <div className="flex flex-wrap gap-2">
-        {['draft', 'failed'].includes(binding.status) ? <button type="button" disabled={busy} className={BUTTON} onClick={() => void run(() => testModelBinding(binding.id, binding.config_version, bindingTestTimeoutMs(binding.parameters)))}>测试</button> : null}
-        {binding.status === 'ready' ? <button type="button" disabled={busy} className={BUTTON} onClick={() => setConfirmation({ action: 'activate', binding })}>启用</button> : null}
-        {binding.id === purpose.active?.id ? <button type="button" disabled={busy} className={BUTTON} onClick={() => setConfirmation({ action: binding.enabled ? 'deactivate' : 'reactivate', binding })}>{binding.enabled ? '停用' : '恢复启用'}</button> : null}
-        <button type="button" disabled={busy || binding.status === 'testing'} className={BUTTON} onClick={() => setConfirmation({ action: 'delete', binding })}>删除</button>
+    <div className="divide-y rounded-xl border border-slate-200">{purpose?.versions.length ? purpose.versions.map((binding) => {
+      const provider = providers.find((p) => p.id === binding.provider_id) ?? null
+      const providerUnavailable = !provider || !provider.enabled
+      const providerIssue = !provider ? '服务商不存在' : !provider.enabled ? '服务商已停用' : null
+      return <div key={binding.id} className="flex flex-wrap items-center justify-between gap-3 p-4">
+        <div>
+          <div className="flex flex-wrap items-center gap-2">
+            <p className="font-medium">{binding.model_name}</p>
+            {providerIssue ? <span className="rounded-full bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-800">{providerIssue}</span> : null}
+          </div>
+          <p className="text-xs text-slate-500">{provider?.name || '服务商不可用'} · {toBindingStatusView(binding.status, binding.id === purpose.active?.id, binding.enabled).label} · v{binding.config_version}</p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {['draft', 'failed'].includes(binding.status) ? <button type="button" disabled={busy || providerUnavailable} className={BUTTON} onClick={() => void run(() => testModelBinding(binding.id, binding.config_version, bindingTestTimeoutMs(binding.parameters)))}>测试</button> : null}
+          {binding.status === 'ready' ? <button type="button" disabled={busy || providerUnavailable} className={BUTTON} onClick={() => setConfirmation({ action: 'activate', binding })}>启用</button> : null}
+          {binding.id === purpose.active?.id ? <button type="button" disabled={busy || (!binding.enabled && providerUnavailable)} className={BUTTON} onClick={() => setConfirmation({ action: binding.enabled ? 'deactivate' : 'reactivate', binding })}>{binding.enabled ? '停用' : '恢复启用'}</button> : null}
+          <button type="button" disabled={busy || binding.status === 'testing'} className={BUTTON} onClick={() => setConfirmation({ action: 'delete', binding })}>删除</button>
+        </div>
       </div>
-    </div>) : <p className="p-4 text-sm text-slate-500">尚未添加独立检索向量配置</p>}</div>
+    }) : <p className="p-4 text-sm text-slate-500">尚未添加独立检索向量配置</p>}</div>
     <ConfirmDialog open={Boolean(confirmation)} title="确认变更检索向量配置" description={confirmation?.action === 'delete' ? '删除配置不可恢复；已有分析快照不改写，但后续使用此配置可能不可用。不删除原题去重向量。' : '仅影响后续新分析与语义查询的当前检索空间；已有任务继续使用冻结配置，不自动重建存量，不改变去重配置。'} confirmLabel="确认" busy={busy} onCancel={() => setConfirmation(null)} onConfirm={() => void confirm()} />
   </section>
 }
