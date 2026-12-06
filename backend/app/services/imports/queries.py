@@ -14,38 +14,107 @@ from app.services.questions.source_review import (
 from app.utils.errors import BusinessError, ErrorCode
 
 
+def _review_pending_clause():
+    return func.coalesce(
+        and_(
+            ImportJob.stage_inputs["pipeline_version"].astext.in_(
+                ("mineru-region-v1", "zjw-question-llm-v1")
+            ),
+            ImportJob.stage_states["question_review"]["status"].astext == "pending",
+        ),
+        False,
+    )
+
+
+def _visible_import_jobs_statement(identity, *, source=None, title=None):
+    statement = (
+        select(ImportJob, Paper)
+        .join(Paper, Paper.id == ImportJob.paper_id)
+        .outerjoin(ImportBatch, ImportBatch.id == ImportJob.batch_id)
+        .where(
+            or_(
+                Paper.current_result_job_id == ImportJob.id,
+                mineru_review_visibility(identity),
+            )
+        )
+    )
+    if source:
+        statement = statement.where(Paper.source_provider == source)
+    if title:
+        statement = statement.where(Paper.paper_title.ilike(f"%{title}%"))
+    return statement
+
+
+async def _import_jobs_summary(db, *, identity, source=None, title=None) -> dict[str, int]:
+    """统计当前可见范围（按来源/标题）的全局任务状态数，不受分页与状态快筛限制。"""
+    review_pending = _review_pending_clause()
+    completed = and_(ImportJob.status == ImportJobStatus.succeeded, not_(review_pending))
+    row = (
+        await db.execute(
+            select(
+                func.count(ImportJob.id)
+                .filter(ImportJob.status.in_((ImportJobStatus.queued, ImportJobStatus.running)))
+                .label("active_count"),
+                func.count(ImportJob.id)
+                .filter(ImportJob.status == ImportJobStatus.awaiting_region_review)
+                .label("awaiting_crop_count"),
+                func.count(ImportJob.id)
+                .filter(and_(ImportJob.status == ImportJobStatus.succeeded, review_pending))
+                .label("review_pending_count"),
+                func.count(ImportJob.id)
+                .filter(ImportJob.status == ImportJobStatus.failed)
+                .label("failed_count"),
+                func.count(ImportJob.id)
+                .filter(completed)
+                .label("completed_count"),
+            )
+            .select_from(ImportJob)
+            .join(Paper, Paper.id == ImportJob.paper_id)
+            .outerjoin(ImportBatch, ImportBatch.id == ImportJob.batch_id)
+            .where(
+                or_(
+                    Paper.current_result_job_id == ImportJob.id,
+                    mineru_review_visibility(identity),
+                ),
+                *([Paper.source_provider == source] if source else []),
+                *([Paper.paper_title.ilike(f"%{title}%")] if title else []),
+            )
+        )
+    ).mappings().one()
+    return {
+        "active_count": int(row["active_count"] or 0),
+        "awaiting_crop_count": int(row["awaiting_crop_count"] or 0),
+        "review_pending_count": int(row["review_pending_count"] or 0),
+        "failed_count": int(row["failed_count"] or 0),
+        "completed_count": int(row["completed_count"] or 0),
+    }
+
+
 async def list_import_jobs(
     db, *, identity, status=None, source=None, title=None,
     completion: Literal["other", "completed"] | None = None,
     page=1, page_size=20,
 ):
-    """按来源、完成分组、状态和标题过滤后分页，保留原有可见范围。"""
-    statement = (
-        select(ImportJob, Paper)
-        .join(Paper, Paper.id == ImportJob.paper_id)
-        .outerjoin(ImportBatch, ImportBatch.id == ImportJob.batch_id)
-        .where(or_(Paper.current_result_job_id == ImportJob.id, mineru_review_visibility(identity)))
-    )
-    if status:
+    """按来源、完成分组、状态和标题过滤后分页，保留原有可见范围并返回全局汇总计数。"""
+    statement = _visible_import_jobs_statement(identity, source=source, title=title)
+    if status == "active":
+        statement = statement.where(ImportJob.status.in_((ImportJobStatus.queued, ImportJobStatus.running)))
+    elif status:
         statement = statement.where(ImportJob.status == status)
-    if source:
-        statement = statement.where(Paper.source_provider == source)
-    if title:
-        statement = statement.where(Paper.paper_title.ilike(f"%{title}%"))
     if completion is not None:
-        review_pending = func.coalesce(and_(
-            ImportJob.stage_inputs["pipeline_version"].astext.in_(
-                ("mineru-region-v1", "zjw-question-llm-v1")
-            ),
-            ImportJob.stage_states["question_review"]["status"].astext == "pending",
-        ), False)
+        review_pending = _review_pending_clause()
         completed = and_(ImportJob.status == ImportJobStatus.succeeded, not_(review_pending))
         statement = statement.where(completed if completion == "completed" else not_(completed))
     total = await db.scalar(select(func.count()).select_from(statement.subquery()))
+    summary = await _import_jobs_summary(db, identity=identity, source=source, title=title)
     rows = (await db.execute(statement.order_by(ImportJob.created_at.desc(), ImportJob.id).offset((page - 1) * page_size).limit(page_size))).all()
     retryable = await ai_review_retryable_counts(db, rows, identity=identity)
     recovery = await _recovery_projections(db, rows, identity)
-    return {"items": [_serialize(job, paper, ai_review_retryable_count=retryable.get(job.id, 0), recovery=recovery[job.id]) for job, paper in rows], "total": total or 0}
+    return {
+        "items": [_serialize(job, paper, ai_review_retryable_count=retryable.get(job.id, 0), recovery=recovery[job.id]) for job, paper in rows],
+        "total": total or 0,
+        "summary": summary,
+    }
 
 
 async def get_import_job(db, job_id, *, identity):

@@ -59,6 +59,7 @@ export function ImportFilters({ value, disabled, onChange, onSubmit }: ImportFil
             className="rounded-lg border border-slate-300 bg-slate-50/50 px-3 py-2 text-sm text-slate-900 outline-none transition-colors focus:border-indigo-500 focus:bg-white focus:ring-2 focus:ring-indigo-500/20 disabled:cursor-not-allowed disabled:opacity-60"
           >
             <option value="">全部状态</option>
+            <option value="active">排队或处理中</option>
             <option value="queued">排队中</option>
             <option value="running">处理中</option>
             {value.source !== 'zjw' ? <option value="awaiting_region_review">待裁剪校对</option> : null}

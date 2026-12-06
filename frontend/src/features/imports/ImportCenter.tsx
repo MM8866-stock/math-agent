@@ -14,7 +14,7 @@ import { toast } from 'sonner'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { Pagination } from '@/components/Pagination'
 import { TableSkeleton } from '@/components/Skeleton'
-import type { ImportCompletion, ImportJobDto, ImportListParams, ImportSource, RecognitionOptionsDto, RecoverImportRegionsRequest, ZjwBatchDto } from '@/lib/api'
+import type { ImportCompletion, ImportJobDto, ImportListParams, ImportSource, ImportSummaryDto, RecognitionOptionsDto, RecoverImportRegionsRequest, ZjwBatchDto } from '@/lib/api'
 import {
   cancelZjwDiscovery,
   startZjwBatch,
@@ -153,6 +153,7 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
   const [filters, setFilters] = useState<ImportListParams>(() => parseInitialFilters(searchParams))
   const [recognitionOptions, setRecognitionOptions] = useState<RecognitionOptionsDto | null>(null)
   const [jobs, setJobs] = useState<ImportJobDto[]>([])
+  const [summary, setSummary] = useState<ImportSummaryDto | null>(null)
   // selectedId 代表当前展开的详情行；勾选集合独立保存批量操作选择。
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set())
@@ -290,6 +291,7 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
       for (const item of result.items) nextStatusMap.set(item.id, item.status)
       previousJobStatuses.current = nextStatusMap
       setJobs(result.items)
+      setSummary(result.summary ?? null)
       setPagination({ page: result.page, pageSize: result.page_size, total: result.total })
       // 列表仅代表当前页：刷新后同步清掉不再可见的勾选项。
       const visibleIds = new Set(result.items.map((job) => job.id))
@@ -925,9 +927,11 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
         <>
           <ImportSummary
             jobs={jobs}
-            activeStatus={filters.status}
-            allowStatusFilter={completion !== 'completed' && !controlsDisabled}
-            onSelectStatus={(nextStatus) => void applyFilters({ ...filtersRef.current, status: nextStatus, page: 1 })}
+            summary={summary}
+            source={source}
+            activeStatus={completion === 'other' ? filters.status : undefined}
+            allowStatusFilter={!controlsDisabled}
+            onSelectStatus={(nextStatus) => void applyFilters({ ...filtersRef.current, completion: 'other', status: nextStatus, page: 1 })}
           />
           <ImportFilters
             value={filters}

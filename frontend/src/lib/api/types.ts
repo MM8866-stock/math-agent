@@ -84,6 +84,19 @@ export interface RecoverImportRegionsRequest {
   expected_evidence_hash: string | null
 }
 
+/** 导入中心全局汇总计数（不受分页与状态快筛限制）。 */
+export interface ImportSummaryDto {
+  active_count: number
+  awaiting_crop_count: number
+  review_pending_count: number
+  failed_count: number
+  completed_count: number
+}
+
+export interface ImportListResponseDto extends PaginatedResponse<ImportJobDto> {
+  summary?: ImportSummaryDto
+}
+
 /** 单个导入任务的详情，用于导入列表与任务详情视图。 */
 export interface ImportJobDto {
   workflow?: ImportWorkflowDto

@@ -11,10 +11,10 @@ import type {
   FileImportDto,
   ImportJobDto,
   ImportListParams,
+  ImportListResponseDto,
   ImportWorkflowDto,
   RecoverImportRegionsRequest,
   LocalPdfMetadata,
-  PaginatedResponse,
   ReprocessImportRequest,
   ZjwBatchDto,
   ZjwBatchListDto,
@@ -27,7 +27,7 @@ const PDF_UPLOAD_TIMEOUT_MS = 15 * 60 * 1000
 
 /** 分页查询导入任务列表，默认第 1 页 20 条。 */
 export async function listImports(params: ImportListParams = {}) {
-  const { data } = await api.get<PaginatedResponse<ImportJobDto>>('/imports', {
+  const { data } = await api.get<ImportListResponseDto>('/imports', {
     params: definedParams({ page: 1, page_size: 20, ...params }),
   })
   return data
