@@ -11,6 +11,7 @@ from app.api import reviews as api
 from app.config import settings
 from app.models import (
     CandidateStatus,
+    ImportJobStatus,
     ModelBinding,
     ModelProviderRevision,
     ProcessPolicy,
@@ -22,11 +23,20 @@ from app.services.imports.recognition import (
     PIPELINE_MINERU_REGION,
     PIPELINE_ZJW_QUESTION,
     VISION_PURPOSE,
+    reuse_enabled,
 )
+from app.services.imports.stages import extract as extract_stage
 from app.services.questions import regeneration
+from app.services.questions.source_review import (
+    approval_blockers,
+    load_current_bundle,
+    option_figure_gate_applies,
+    plan_candidate_release,
+)
 from app.services.questions.visual_reparse import (
     assert_available,
     can_reparse_candidate,
+    job_ready_for_visual_reparse,
     supports_visual_reparse,
 )
 from app.services.zjw import question_llm as zjw_pipeline
@@ -307,16 +317,159 @@ def test_zjw_failed_manual_candidate_can_be_reparsed_into_clean_candidate(sessio
         assert "recognition_failure" not in child.split_evidence
 
 
+def test_zjw_pure_image_option_preserves_option_label_and_gates_unbound_approval(sessions, tmp_path, monkeypatch):
+    """组卷网纯图选项重解析后保留 option_label，且单题批准门禁与定稿保持一致。"""
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path)
+    with sessions() as db:
+        _seed_vision_binding(db)
+        job, _paper, row = _create_zjw_candidates(db, monkeypatch)
+        monkeypatch.setattr(api, "dispatch_regeneration", lambda *a: None)
+        parent_fp = row.split_evidence["input_fingerprint"]
+
+        _, operation = queue(row, reason="保留纯图选项 A 的配图绑定")
+
+        def image_option_extractor(bundle, images, messages):
+            return {
+                "question_key": bundle["question_key"],
+                "question_no": bundle["question_no"],
+                "stem_markdown": "下列函数图像正确的是",
+                "options": [{"label": "A", "text": ""}, {"label": "B", "text": "y = x"}],
+                "answer": "A",
+                "solution": "",
+                "formulas": [],
+                "figure_refs": [
+                    {
+                        "figure_id": bundle["figure_assets"][0]["figure_id"],
+                        "source_part_id": "stem",
+                        "role": "stem",
+                        "option_label": "A",
+                    }
+                ],
+                "asset_decisions": [
+                    {
+                        "figure_id": bundle["figure_assets"][0]["figure_id"],
+                        "kind": "figure",
+                    }
+                ],
+                "source_refs": {
+                    "stem_markdown": ["stem"],
+                    "options": ["stem"],
+                    "answer": [],
+                    "solution": [],
+                    "formulas": [],
+                },
+                "problems": [],
+            }
+
+        outcome = regeneration.run_regeneration(db, row.id, operation, extractor=image_option_extractor)
+        assert outcome["status"] == "completed", outcome
+        child = db.get(QuestionCandidate, uuid.UUID(outcome["candidate_id"]))
+        assert child is not None
+        assert child.figures and child.figures[0].get("option_label") == "A"
+        assert "option_figure_missing" not in (child.split_evidence.get("problems") or [])
+        assert option_figure_gate_applies(child) is True
+        assert "option_figure_missing" not in approval_blockers(child)
+        # 组卷网重解析保留原来源指纹，同材料重跑不会被旧稿误覆盖。
+        assert child.split_evidence["input_fingerprint"] == parent_fp
+
+        # 去掉 option_label 后，单题批准门禁必须拦住空文本纯图选项。
+        child.figures = [{k: v for k, v in child.figures[0].items() if k != "option_label"}]
+        assert "option_figure_missing" in approval_blockers(child)
+
+
+def test_legacy_zjw_bundle_without_figure_contract_cannot_silently_drop_figures_or_model_missing(sessions, tmp_path, monkeypatch):
+    """历史组卷网材料包无 figure_contract 时仍须逐张校验非公式配图，且不得抹掉模型显式声明的缺图标记。"""
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path)
+    with sessions() as db:
+        _seed_vision_binding(db)
+        job, _paper, row = _create_zjw_candidates(db, monkeypatch)
+        monkeypatch.setattr(api, "dispatch_regeneration", lambda *a: None)
+
+        # 模拟历史无 figure_contract 的材料包（同步更新产物元数据与候选的 bundle_hash 保持摘要一致）。
+        from app.models import ProcessingArtifact
+
+        outputs = deepcopy(job.stage_outputs)
+        legacy_bundle = outputs["zjw_questions"]["questions"]["q0001"]["bundle"]
+        legacy_bundle.pop("figure_contract", None)
+        legacy_bundle["bundle_hash"] = zjw_pipeline.zjw_bundle_hash(legacy_bundle)
+        job.stage_outputs = outputs
+        row.split_evidence = {**row.split_evidence, "bundle_hash": legacy_bundle["bundle_hash"]}
+        for artifact in db.scalars(select(ProcessingArtifact).where(ProcessingArtifact.import_job_id == job.id)).all():
+            artifact.artifact_metadata = {**(artifact.artifact_metadata or {}), "bundle_hash": legacy_bundle["bundle_hash"]}
+        db.commit()
+
+        _, op_drop = queue(row, reason="尝试空配图")
+
+        def silent_drop(bundle, images, messages):
+            return {
+                "question_key": bundle["question_key"],
+                "question_no": bundle["question_no"],
+                "stem_markdown": "漏图题干",
+                "options": [],
+                "answer": "",
+                "solution": "",
+                "formulas": [],
+                "figure_refs": [],
+                "asset_decisions": [],
+                "source_refs": {"stem_markdown": ["stem"], "options": [], "answer": [], "solution": [], "formulas": []},
+                "problems": [],
+            }
+
+        dropped = regeneration.run_regeneration(db, row.id, op_drop, extractor=silent_drop)
+        assert dropped["status"] == "failed"
+        assert "asset_decisions" in dropped["error"]
+        db.refresh(row)
+        assert row.status == CandidateStatus.review_required
+
+        # 模型显式声明 figure_asset_missing 时，绑定回填不得抹掉该问题标记。
+        _, op_keep_problem = queue(row, reason="保留模型报告的缺图标记")
+
+        def model_reports_missing(bundle, images, messages):
+            return {
+                "question_key": bundle["question_key"],
+                "question_no": bundle["question_no"],
+                "stem_markdown": "模型报告缺图的题干",
+                "options": [],
+                "answer": "",
+                "solution": "",
+                "formulas": [],
+                "figure_refs": [
+                    {
+                        "figure_id": bundle["figure_assets"][0]["figure_id"],
+                        "source_part_id": "stem",
+                        "role": "stem",
+                    }
+                ],
+                "asset_decisions": [
+                    {
+                        "figure_id": bundle["figure_assets"][0]["figure_id"],
+                        "kind": "figure",
+                    }
+                ],
+                "source_refs": {"stem_markdown": ["stem"], "options": [], "answer": [], "solution": [], "formulas": []},
+                "problems": ["figure_asset_missing"],
+            }
+
+        kept = regeneration.run_regeneration(db, row.id, op_keep_problem, extractor=model_reports_missing)
+        assert kept["status"] == "completed", kept
+        child = db.get(QuestionCandidate, uuid.UUID(kept["candidate_id"]))
+        assert child is not None
+        assert "figure_asset_missing" in (child.split_evidence.get("problems") or [])
+
+
 def test_non_reuse_mineru_region_pdf_candidate_supports_visual_reparse(sessions, tmp_path, monkeypatch):
-    """未开启复用优先的普通裁剪 PDF（mineru-region-v1）同样支持单题视觉重解析。"""
+    """未开启复用优先的普通裁剪 PDF（mineru-region-v1）同样支持单题视觉重解析且保留来源指纹。"""
     with sessions() as db:
         job, row, _gateway, _vision = prepared_reuse(db, tmp_path, monkeypatch)
-        # 剥离 reuse 标记，模拟普通裁剪 PDF 视觉任务。
+        # 剥离真正的复用开关 reuse_policy / reuse_extraction_version，构造真正的非复用裁剪 PDF 任务。
         inputs = deepcopy(job.stage_inputs or {})
+        inputs.pop("reuse_policy", None)
+        inputs.pop("reuse_extraction_version", None)
         inputs.pop("reuse", None)
         inputs["pipeline_version"] = PIPELINE_MINERU_REGION
         inputs["recognition_mode"] = "vision_llm"
         job.stage_inputs = inputs
+        assert reuse_enabled(job.stage_inputs) is False
         evidence = deepcopy(row.split_evidence or {})
         evidence.pop("reuse", None)
         row.split_evidence = evidence
@@ -325,25 +478,36 @@ def test_non_reuse_mineru_region_pdf_candidate_supports_visual_reparse(sessions,
         assert supports_visual_reparse(row, job) is True
         assert preview(row.id)["available"] is True
 
+        bundle = load_current_bundle(db, job, row, expected_hash=row.split_evidence["bundle_hash"])
+        expected_source_fp = extract_stage._input_fingerprint(bundle, job.stage_inputs or {})
+
         _, operation = queue(row)
         outcome = regeneration.run_regeneration(
-            db, row.id, operation, extractor=lambda bundle, *_args: valid_raw(bundle)
+            db, row.id, operation, extractor=lambda b, *_args: valid_raw(b)
         )
         assert outcome["status"] == "completed", outcome
         child = db.get(QuestionCandidate, uuid.UUID(outcome["candidate_id"]))
         assert child is not None
         assert child.status == CandidateStatus.review_required
+        assert "reuse" not in child.split_evidence
+        assert child.split_evidence["vision_reparse"]["status"] == "vision_reparse_completed"
+        assert child.split_evidence["input_fingerprint"] == expected_source_fp
         assert operation in child.split_evidence["reparse_operations"]
+        # 退回重裁且本题材料未变时，plan_candidate_release 必须保留重解析子候选而不是回退旧稿。
+        actions = plan_candidate_release([child], [{"question_key": bundle["question_key"], "input_fingerprint": expected_source_fp}])
+        assert [action["op"] for action in actions] == ["keep"]
 
 
 def test_ineligible_sources_blocked_from_visual_reparse(sessions, tmp_path, monkeypatch):
-    """人工 PDF 恢复、双模型识别复核、已批准或缺少确认材料的候选仍禁止单题重解析。"""
+    """人工 PDF 恢复、双模型识别复核、未完成分流、已批准或缺少确认材料的候选仍禁止单题重解析。"""
     from types import SimpleNamespace
 
     confirmed = {"bundle_hash": "a" * 64, "content_hash": "b" * 64}
-    pdf_job = SimpleNamespace(stage_inputs={"pipeline_version": PIPELINE_MINERU_REGION})
-    zjw_job = SimpleNamespace(stage_inputs={"pipeline_version": PIPELINE_ZJW_QUESTION})
-    rr_job = SimpleNamespace(stage_inputs={"pipeline_version": PIPELINE_MINERU_REGION, "recognition_review": {}})
+    ready_state = {"routing": {"status": "awaiting_human_review"}}
+    pdf_job = SimpleNamespace(status=ImportJobStatus.succeeded, cancel_requested=False, stage_inputs={"pipeline_version": PIPELINE_MINERU_REGION}, stage_states=ready_state)
+    zjw_job = SimpleNamespace(status=ImportJobStatus.succeeded, cancel_requested=False, stage_inputs={"pipeline_version": PIPELINE_ZJW_QUESTION}, stage_states=ready_state)
+    rr_job = SimpleNamespace(status=ImportJobStatus.succeeded, cancel_requested=False, stage_inputs={"pipeline_version": PIPELINE_MINERU_REGION, "recognition_review": {}}, stage_states=ready_state)
+    unrouted_job = SimpleNamespace(status=ImportJobStatus.running, cancel_requested=False, stage_inputs={"pipeline_version": PIPELINE_ZJW_QUESTION}, stage_states={"extracting_questions": {"status": "succeeded"}})
 
     # 1. pdf_manual 禁止
     manual_pdf = SimpleNamespace(
@@ -383,3 +547,14 @@ def test_ineligible_sources_blocked_from_visual_reparse(sessions, tmp_path, monk
     assert can_reparse_candidate(approved, zjw_job) is False
     with pytest.raises(BusinessError, match="未批准"):
         assert_available(approved, zjw_job)
+
+    # 5. 整卷分流尚未完成时禁止，避免与 embedding/routing 并发导致缺向量失败
+    in_progress = SimpleNamespace(
+        status=CandidateStatus.review_required,
+        source_order=1,
+        split_evidence={**confirmed, "source_type": "zjw_question"},
+    )
+    assert job_ready_for_visual_reparse(unrouted_job) is False
+    assert can_reparse_candidate(in_progress, unrouted_job) is False
+    with pytest.raises(BusinessError, match="分流"):
+        assert_available(in_progress, unrouted_job)

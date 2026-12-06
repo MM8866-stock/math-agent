@@ -16,16 +16,16 @@ def source_image_kind(url: str) -> str:
     return "content_asset"
 
 
-def validate_asset_decisions(bundle: dict, raw: dict) -> list[dict]:
+def validate_asset_decisions(bundle: dict, raw: dict, *, require_all_assets: bool = False) -> list[dict]:
     """每张非公式来源图必须有去向；不能靠 figure_refs=[] 静默漏图。"""
-    if bundle.get("figure_contract") != FIGURE_CONTRACT:
+    if not require_all_assets and bundle.get("figure_contract") != FIGURE_CONTRACT:
         return []  # 历史材料只读兼容，不套用新输出契约。
 
     def invalid(message: str) -> None:
         raise ImportStageError("QUESTION_EXTRACT_INVALID", message, retryable=True)
 
-    assets = {item["figure_id"]: item for item in bundle["figure_assets"]}
-    expected = {key for key, item in assets.items() if item["kind"] != "formula_asset"}
+    assets = {item["figure_id"]: item for item in bundle.get("figure_assets") or []}
+    expected = {key for key, item in assets.items() if item.get("kind") != "formula_asset"}
     decisions = raw.get("asset_decisions", [])
     if not isinstance(decisions, list):
         invalid("asset_decisions 必须逐张说明非公式来源图片用途")
@@ -47,7 +47,7 @@ def validate_asset_decisions(bundle: dict, raw: dict) -> list[dict]:
         if not isinstance(ref, dict) or ref.get("figure_id") not in assets:
             invalid("figure_refs 包含未知或跨题图片 ID")
         key = ref["figure_id"]
-        if assets[key]["kind"] == "formula_asset":
+        if assets[key].get("kind") == "formula_asset":
             invalid("公式来源图片必须转写为正文公式，不能充当配图：" + key)
         if key in referenced:
             invalid("figure_refs 不得重复同一图片")

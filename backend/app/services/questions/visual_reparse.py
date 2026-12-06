@@ -9,7 +9,7 @@ import re
 
 from sqlalchemy import select
 
-from app.models import CandidateStatus, ModelBinding, ModelBindingStatus
+from app.models import CandidateStatus, ImportJobStatus, ModelBinding, ModelBindingStatus
 from app.schemas.process_policy import validate_parameters
 from app.services.imports import recognition
 from app.services.imports.recognition import VISION_PURPOSE
@@ -65,10 +65,21 @@ def supports_visual_reparse(candidate, job) -> bool:
     return False
 
 
+def job_ready_for_visual_reparse(job) -> bool:
+    """只有主流程已交付至题目审核（非分流运行中/未完成）才允许单题视觉重解析，避免整卷分流因新候选无向量失败。"""
+    if job is None:
+        return False
+    if getattr(job, "cancel_requested", False) or getattr(job, "status", None) is ImportJobStatus.cancelled:
+        return False
+    routing = ((getattr(job, "stage_states", None) or {}).get("routing") or {})
+    return getattr(job, "status", None) is ImportJobStatus.succeeded or routing.get("status") in {"succeeded", "awaiting_human_review"}
+
+
 def can_reparse_candidate(candidate, job) -> bool:
     """供审核界面判断当前候选题是否具备单题视觉重解析入口（不含临时冲突或配置状态）。"""
     return (
         supports_visual_reparse(candidate, job)
+        and job_ready_for_visual_reparse(job)
         and candidate.status in {CandidateStatus.review_required, CandidateStatus.rejected}
         and is_active_candidate(candidate)
     )
@@ -80,6 +91,8 @@ def assert_available(candidate, job):
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "人工恢复材料请补录或重开裁剪，不能调用模型重生成")
     if not supports_visual_reparse(candidate, job):
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "当前来源暂不支持单题视觉重解析")
+    if not job_ready_for_visual_reparse(job):
+        raise BusinessError(ErrorCode.VERSION_CONFLICT, "整卷尚在处理或分流中，请等待进入题目审核后再重解析")
     if candidate.status not in {CandidateStatus.review_required, CandidateStatus.rejected} or not is_active_candidate(candidate):
         raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, "仅当前未批准候选支持重解析")
     if evidence.get("reuse", {}).get("status") == "needs_recrop":
@@ -170,6 +183,8 @@ def reserve_call(db, candidate_id, request, *, expected_version):
             or candidate.version != expected_version or current.get("outbound", {}).get("used") is not False):
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "单题视觉重解析操作已过期或调用已占用")
     _assert_current(db, candidate, job, paper, current)
+    if not job_ready_for_visual_reparse(job):
+        raise BusinessError(ErrorCode.VERSION_CONFLICT, "整卷尚在处理或分流中，单题重解析已中止")
     if content_hash_of(candidate) != current["content_hash"]:
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "原候选内容已变更")
     snapshot = current.get("operation_snapshot")
@@ -186,8 +201,8 @@ def reserve_call(db, candidate_id, request, *, expected_version):
     return model
 
 
-def _bind_zjw_figure_artifacts(bundle: dict, result: dict) -> None:
-    """组卷网配图已在首次采集中落库；重解析时回填已核验的 artifact_id 并重算缺图标记。"""
+def _bind_zjw_figure_artifacts(bundle: dict, result: dict, *, raw_problems: set[str]) -> None:
+    """组卷网配图已在首次采集中落库；重解析时回填已核验的 artifact_id，但不抹掉模型显式声明的缺图问题。"""
     assets = {
         asset["figure_id"]: asset
         for asset in bundle.get("figure_assets") or []
@@ -199,13 +214,14 @@ def _bind_zjw_figure_artifacts(bundle: dict, result: dict) -> None:
             ref["artifact_id"] = str(asset["artifact_id"])
     if any(not ref.get("artifact_id") or ref.get("role") not in {"stem", "solution"} for ref in result["figure_refs"]):
         raise ImportStageError("VISUAL_FIGURE_INVALID", "确认配图资源或归属不完整，保留原候选，请人工处理", retryable=False)
-    result["problems"] = [problem for problem in result["problems"] if problem != "figure_asset_missing"]
+    if "figure_asset_missing" not in raw_problems:
+        result["problems"] = [problem for problem in result["problems"] if problem != "figure_asset_missing"]
     bound_labels = {
         ref.get("option_label")
         for ref in result["figure_refs"]
-        if ref.get("artifact_id") and ref.get("option_label")
+        if ref.get("artifact_id") and ref.get("role") == "stem" and ref.get("option_label")
     }
-    if not any(
+    if "option_figure_missing" not in raw_problems and not any(
         not option["text"].strip() and option["label"] not in bound_labels
         for option in result["options"]
     ):
@@ -262,6 +278,11 @@ def _recognize_zjw(db, job, bundle, order, advice, request, candidate_id, expect
         raise ImportStageError("VISUAL_CALL_FAILED", "视觉模型调用失败或超时；本次调用权已使用，请显式重解析", retryable=False) from exc
     try:
         raw = zjw._normalize_model_figures(zjw._normalize_model_options(raw), bundle)
+        raw_problems = (
+            {item for item in raw.get("problems") if isinstance(item, str)}
+            if isinstance(raw, dict) and isinstance(raw.get("problems"), list)
+            else set()
+        )
         if zjw.has_duplicate_option_table(raw):
             raise ImportStageError(
                 "QUESTION_EXTRACT_INVALID",
@@ -269,12 +290,12 @@ def _recognize_zjw(db, job, bundle, order, advice, request, candidate_id, expect
                 retryable=False,
             )
         result = extract.validate_visual_result(bundle, raw, source_order=order, source_edition=edition)
-        result["asset_decisions"] = zjw.validate_asset_decisions(bundle, raw)
+        result["asset_decisions"] = zjw.validate_asset_decisions(bundle, raw, require_all_assets=True)
     except ImportStageError:
         raise
     except (TypeError, KeyError, ValueError) as exc:
         raise ImportStageError("QUESTION_EXTRACT_INVALID", "单题响应字段类型无效", retryable=False) from exc
-    _bind_zjw_figure_artifacts(bundle, result)
+    _bind_zjw_figure_artifacts(bundle, result, raw_problems=raw_problems)
     result["materials"] = {
         "crop_pdf_sha256": None,
         "image_artifact_ids": [
@@ -342,16 +363,18 @@ def recognize(db, job, bundle, order, advice, candidate, *, extractor=None):
             validate_math_structure(value)
     except ImportStageError as exc:
         raise VisualResultError(exc, result) from exc
-    result["reuse"] = _reparse_record(request, messages, result)
+    record = _reparse_record(request, messages, result)
+    result["vision_reparse"] = record
+    result["reuse"] = record
     return result
 
 
-def apply_candidate_metadata(child, result):
+def apply_candidate_metadata(child, result, *, reuse: bool = False):
     meta = result.get("vision_reparse") or result["reuse"]
     snapshot = meta["operation_snapshot"]
     child.split_evidence = {
         **child.split_evidence,
-        **({"vision_reparse": result["vision_reparse"]} if "vision_reparse" in result else {}),
+        **({"vision_reparse": meta} if not reuse else {}),
         "model": {
             **{k: snapshot.get(k) for k in ("binding_id", "config_version", "model_name", "provider_id", "provider_version", "process_policy_version")},
             "purpose": VISION_PURPOSE, "prompt_version": PROMPT_VERSION, "schema_version": SCHEMA_VERSION,

@@ -589,7 +589,10 @@ def _insert_candidate(db, job, result: dict) -> None:
     for ref in result["figure_refs"]:
         if ref.get("artifact_id") and ref.get("kind") != "question_render":
             role = None if result.get("recognition_failure") else (ref.get("role") or "stem")
-            figures.append({"artifact_id": str(ref["artifact_id"]), "path": f"/api/v1/question-candidates/{candidate.id}/figures/{ref['artifact_id']}", "role": role})
+            figure = {"artifact_id": str(ref["artifact_id"]), "path": f"/api/v1/question-candidates/{candidate.id}/figures/{ref['artifact_id']}", "role": role}
+            if role == "stem" and isinstance(ref.get("option_label"), str) and ref["option_label"]:
+                figure["option_label"] = ref["option_label"]
+            figures.append(figure)
     candidate.figures = figures or None
     evidence = {
         "pipeline_version": PIPELINE_ZJW_QUESTION,

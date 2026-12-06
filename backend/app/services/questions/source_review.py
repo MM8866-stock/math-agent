@@ -343,11 +343,8 @@ def manual_content_missing(candidate) -> bool:
     )
 
 def option_figure_gate_applies(candidate: object) -> bool:
-    """图像选项身份门禁只作用于 MinerU 区域/识别复核候选；组卷网选项走自身契约。"""
-    if not is_mineru_region_candidate(candidate):
-        return False
-    evidence = getattr(candidate, "split_evidence", None) or {}
-    return evidence.get("pipeline_version") != PIPELINE_ZJW_QUESTION
+    """图像选项身份门禁作用于所有确认材料候选题（MinerU 区域、识别复核与组卷网），与定稿发布校验保持一致。"""
+    return is_mineru_region_candidate(candidate)
 
 
 def approval_blockers(candidate: object) -> list[str]:

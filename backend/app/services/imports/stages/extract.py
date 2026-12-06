@@ -1439,9 +1439,11 @@ def _figure_values(result: dict, candidate_id) -> list[dict[str, str]]:
 
 def _split_evidence(job, result: dict, figures: list[dict[str, str]], *, candidate_id) -> dict:
     from app.services.imports.ai_review_config import rule_assembly_enabled
+    from app.services.imports.recognition import reuse_enabled
 
     inputs = job.stage_inputs if isinstance(job.stage_inputs, dict) else {}
     rule_assembly = rule_assembly_enabled(inputs)
+    is_reuse = reuse_enabled(inputs)
     binding = inputs.get("extract_binding")
     layout = inputs.get("layout_config")
     binding = binding if isinstance(binding, dict) else {}
@@ -1462,9 +1464,9 @@ def _split_evidence(job, result: dict, figures: list[dict[str, str]], *, candida
         "answer_state": result.get("answer_state"),
         "solution_state": result.get("solution_state"),
         "problems": result["problems"],
-        **({"reuse": result["reuse"]} if "reuse" in result else {}),
+        **({"reuse": result["reuse"]} if is_reuse and "reuse" in result else {}),
         # 新规则任务的正常复用不等于人工异常；真实 problems 与来源硬门禁继续独立生效。
-        **({"requires_human_review": True} if "reuse" in result and not rule_assembly else {}),
+        **({"requires_human_review": True} if is_reuse and "reuse" in result and not rule_assembly else {}),
         **({"assembly": assembly, "extraction_method": "deterministic_block_roles"} if assembly else {}),
         "model": {"kind": "program", "name": "deterministic_block_roles", "version": assembly["version"]} if assembly else {
             "binding_id": binding.get("binding_id"),

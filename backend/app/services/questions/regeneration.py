@@ -125,21 +125,21 @@ async def queue_regeneration(
     reparse_operation=None, configuration_hash=None,
 ):
     from app.services.imports.recognition import reuse_enabled
-    from app.services.questions.visual_reparse import supports_visual_reparse
+    from app.services.questions.visual_reparse import assert_available
     evidence = dict(candidate.split_evidence or {})
     if evidence.get("source_type") == "pdf_manual":
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "人工恢复材料请补录或重开裁剪，不能调用模型重生成")
     if reparse_operation is not None and str(reparse_operation) in (evidence.get("reparse_operations") or []):
         return False
     job = await db.get(ImportJob, candidate.import_job_id)
-    reparse = reparse_operation is not None and supports_visual_reparse(candidate, job)
-    if reparse_operation is not None and not reparse:
-        raise BusinessError(ErrorCode.VALIDATION_ERROR, "当前来源暂不支持单题视觉重解析")
-    allowed = {CandidateStatus.review_required, CandidateStatus.rejected} if reparse else {CandidateStatus.rejected}
-    if candidate.status not in allowed or not is_active_candidate(candidate):
-        raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, "Only current unapproved candidates can be repaired")
-    if reuse_enabled(job.stage_inputs):
-        _assert_reparseable_source(candidate)
+    reparse = reparse_operation is not None
+    if reparse:
+        assert_available(candidate, job)
+    else:
+        if candidate.status not in {CandidateStatus.rejected} or not is_active_candidate(candidate):
+            raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, "Only current unapproved candidates can be repaired")
+        if reuse_enabled(job.stage_inputs):
+            _assert_reparseable_source(candidate)
     assert_review_tokens(candidate, bundle_hash, content_hash)
     previous = evidence.get("regeneration") or {}
     if previous.get("id") and previous.get("status") in {
@@ -275,6 +275,10 @@ def _assert_current(db, candidate, job, paper, request):
         raise BusinessError(
             ErrorCode.VERSION_CONFLICT, "原卷结果已变更，请刷新审核列表"
         )
+    if request.get("kind") == "vision_reparse":
+        from app.services.questions.visual_reparse import job_ready_for_visual_reparse
+        if not job_ready_for_visual_reparse(job):
+            raise BusinessError(ErrorCode.VERSION_CONFLICT, "整卷尚在处理或分流中，请刷新审核列表")
     evidence = candidate.split_evidence or {}
     if (
         evidence.get("bundle_hash") != request["bundle_hash"]
@@ -392,6 +396,19 @@ def _run_regeneration(db, candidate, job, paper, request, generation_id, *, extr
             # manual result. Its actual operation/configuration fingerprint is
             # separately retained in result.reuse, never inferred from this key.
             result["input_fingerprint"] = bundle_input_fingerprint(bundle, job.stage_inputs)
+        elif request.get("kind") == "vision_reparse":
+            if bundle.get("source_type") == "zjw_question":
+                # 保留原题在整卷恢复中的来源指纹，单次重解析的操作指纹独立存在 vision_reparse 中。
+                result["input_fingerprint"] = (
+                    (candidate.split_evidence or {}).get("input_fingerprint")
+                    or request["input_fingerprint"]
+                )
+            else:
+                from app.services.imports.stages import extract as _extract_stage
+
+                result["input_fingerprint"] = _extract_stage._input_fingerprint(
+                    bundle, job.stage_inputs or {}
+                )
         else:
             result["input_fingerprint"] = request["input_fingerprint"]
         order = candidate.source_order
@@ -440,7 +457,7 @@ def _run_regeneration(db, candidate, job, paper, request, generation_id, *, extr
             child = _insert_mineru_candidate(db, job, result)
         if request.get("kind") == "vision_reparse":
             from app.services.questions.visual_reparse import apply_candidate_metadata
-            apply_candidate_metadata(child, result)
+            apply_candidate_metadata(child, result, reuse=reuse_enabled(job.stage_inputs))
         child.split_evidence = {
             **child.split_evidence,
             "regenerated_from_id": str(candidate.id),
