@@ -319,13 +319,17 @@ def execution_summary(inputs):
             "temperature",
             "top_p",
             "max_attempts",
+            "thinking_level",
             "response_format",
             "prompt_version",
         ):
+            raw_val = _mapping(binding.get("request_parameters")).get(field)
+            if field == "thinking_level" and raw_val is None:
+                raw_val = "inherit"
             add(
                 f"{key}.{field}",
                 f"{key} · {field}",
-                _mapping(binding.get("request_parameters")).get(field),
+                raw_val,
             )
         for field in (
             "supports_images",

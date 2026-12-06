@@ -40,12 +40,16 @@ def validate_import_model_config(config: dict) -> None:
         if type(value.get("supports_images")) is not bool:
             _invalid_snapshot()
         parameters = value.get("request_parameters")
-        # 验证前先检查完整字段，避免 Pydantic 默认值或 _load_call 的旧兼容路径补值。
+        # 验证前先检查完整字段，避免 Pydantic 默认值或 _load_call 的旧兼容路径补值；
+        # thinking_level 为后增可选覆盖字段，历史快照缺省表示沿用模型默认。
         policy_fields = MetadataChatParameters.model_fields
-        if not isinstance(parameters, dict) or not (set(policy_fields) | set(RUNTIME_FIELDS)).issubset(parameters):
+        required_policy_fields = set(policy_fields) - {"thinking_level"}
+        if not isinstance(parameters, dict) or not (required_policy_fields | set(RUNTIME_FIELDS)).issubset(parameters):
             _invalid_snapshot()
         try:
-            MetadataChatParameters.model_validate({field: parameters[field] for field in policy_fields})
+            MetadataChatParameters.model_validate(
+                {field: parameters[field] for field in policy_fields if field in parameters}
+            )
         except ValidationError:
             _invalid_snapshot()
         if type(parameters["context_window"]) is not int or parameters["context_window"] < 1:

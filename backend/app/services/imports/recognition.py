@@ -531,6 +531,11 @@ def load_frozen_model(db, snapshot: object, *, images: bool) -> SplitModelCall:
         revision_id=revision.id,
         context_window=parameters["context_window"],
         default_thinking_level=parameters.get("default_thinking_level"),
+        thinking_level=(
+            parameters.get("thinking_level")
+            if parameters.get("thinking_level") not in (None, "", "inherit")
+            else None
+        ),
     )
 
 
