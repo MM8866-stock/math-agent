@@ -49,7 +49,7 @@ const provider: ModelProviderDto = {
   enabled: true,
   has_api_key: true,
   key_mask: '****1234',
-  connection_status: 'succeeded',
+  connection_status: 'success',
   last_connection_tested_at: '2026-07-14T00:00:00Z',
   version: 2,
   created_at: '2026-07-14T00:00:00Z',
@@ -94,6 +94,7 @@ const failedBinding = {
 
 beforeEach(() => {
   localStorage.clear()
+  window.history.replaceState(null, '', '/')
   server.use(
     http.get(`${BASE}/settings/model-providers`, () => HttpResponse.json([provider])),
     http.get(`${BASE}/settings/model-bindings`, () =>
@@ -115,16 +116,34 @@ beforeEach(() => {
 })
 
 describe('administrator settings', () => {
-  it('never renders the saved provider key', async () => {
+  it('opens provider tab by default and recognizes backend success connection status', async () => {
     render(<ModelServiceSettings />)
 
-    expect(await screen.findByText('密钥已配置 · ****1234')).toBeVisible()
+    expect(await screen.findByRole('heading', { name: '服务商连接' })).toBeVisible()
+    expect(screen.getByText('连接正常')).toBeVisible()
+    expect(screen.getByTitle('已连通 1/1 个服务商')).toBeVisible()
+    expect(screen.getByLabelText('连接正常')).toBeInTheDocument()
     expect(screen.queryByDisplayValue('sk-secret-value')).not.toBeInTheDocument()
   })
 
-  it('keeps the current embedding configuration visible while another version failed', async () => {
+  it('does not mark paused active bindings as ready in the readiness checklist', async () => {
+    const pausedActive: ModelBindingDto = { ...activeBinding, enabled: false }
+    server.use(
+      http.get(`${BASE}/settings/model-bindings`, () =>
+        HttpResponse.json([bindingPurpose(null, pausedActive)]),
+      ),
+    )
+
     render(<ModelServiceSettings />)
 
+    expect(await screen.findByTitle('当前配置已停用（影响导入查重）')).toBeVisible()
+  })
+
+  it('keeps the current embedding configuration visible while another version failed', async () => {
+    const user = userEvent.setup()
+    render(<ModelServiceSettings />)
+
+    await user.click(await screen.findByRole('button', { name: '题目向量' }))
     expect(await screen.findByText('当前使用')).toBeVisible()
     expect(screen.getByText('失败')).toBeVisible()
     expect(screen.queryByText('当前检索仍使用原配置')).not.toBeInTheDocument()
@@ -137,9 +156,10 @@ describe('administrator settings', () => {
         HttpResponse.json([bindingPurpose(rebuild('failed', 0.5), quarantined)]),
       ),
     )
-
+    const user = userEvent.setup()
     render(<ModelServiceSettings />)
 
+    await user.click(await screen.findByRole('button', { name: '题目向量' }))
     expect(await screen.findByText('当前使用')).toBeVisible()
     expect(screen.queryByText('当前检索仍使用原配置')).not.toBeInTheDocument()
     expect(screen.queryByText('检索保持暂停，请重试修复任务。')).not.toBeInTheDocument()
@@ -156,8 +176,10 @@ describe('administrator settings', () => {
         return HttpResponse.json(rebuild('failed', 0.5))
       }),
     )
+    const user = userEvent.setup()
     render(<ModelServiceSettings />)
 
+    await user.click(await screen.findByRole('button', { name: '题目向量' }))
     expect(await screen.findByText('50%')).toBeVisible()
     expect(screen.getByRole('button', { name: '重试失败项' })).toBeEnabled()
     await waitFor(() => {
@@ -177,6 +199,7 @@ describe('administrator settings', () => {
     const user = userEvent.setup()
     render(<ModelServiceSettings />)
 
+    await user.click(await screen.findByRole('button', { name: '题目向量' }))
     await user.click(await screen.findByRole('button', { name: '添加配置' }))
     expect(screen.queryByRole('textbox', { name: 'Embedding 模型' })).not.toBeInTheDocument()
     expect(screen.queryByText('固定输出维度 1024', { exact: false })).not.toBeInTheDocument()
@@ -302,6 +325,7 @@ describe('administrator settings', () => {
     const user = userEvent.setup()
     render(<ModelServiceSettings />)
 
+    await user.click(await screen.findByRole('button', { name: '题目向量' }))
     expect(await screen.findByText('重新向量化')).toBeVisible()
     await user.click(screen.getByRole('button', { name: '重试失败项' }))
 
@@ -321,8 +345,10 @@ describe('administrator settings', () => {
         return HttpResponse.json(rebuild(requestCount >= 3 ? 'completed' : 'running', requestCount >= 3 ? 1 : 0.4))
       }),
     )
+    const user = userEvent.setup()
     render(<ModelServiceSettings />)
 
+    await user.click(await screen.findByRole('button', { name: '题目向量' }))
     expect(await screen.findByText('重新向量化')).toBeVisible()
     await waitFor(() => expect(requestCount).toBeGreaterThanOrEqual(3), { timeout: 6500 })
     expect(screen.getByText('100%')).toBeVisible()
@@ -494,6 +520,7 @@ describe('administrator settings', () => {
     const user = userEvent.setup()
     render(<ModelServiceSettings />)
 
+    await user.click(await screen.findByRole('button', { name: '题目向量' }))
     expect(await screen.findByText('20%')).toBeVisible()
     await delay(2100)
     await user.click(screen.getByRole('button', { name: '取消重建' }))
@@ -584,23 +611,71 @@ describe('administrator settings', () => {
     expect(screen.queryByText(/期望 1024，实际 768/)).not.toBeInTheDocument()
   })
 
-  it('does not repeat per-purpose bindings or the binding notice on the provider card', async () => {
-    // 用途绑定已在各自页签展示，服务商卡片不再重复；绑定提示也不再出现，
-    // 停用/删除按钮的禁用原因由按钮自己的 title 说明。
+  it('enables a disabled provider and shows exact blocking purposes with tab navigation', async () => {
+    let enableBody: unknown = null
+    const disabledProvider: ModelProviderDto = {
+      ...provider,
+      id: 'provider-disabled',
+      name: 'cline pass',
+      enabled: false,
+      connection_status: 'failed',
+      version: 25,
+    }
+    server.use(
+      http.post(`${BASE}/settings/model-providers/provider-disabled/enable`, async ({ request }) => {
+        enableBody = await request.json()
+        return HttpResponse.json({ ...disabledProvider, enabled: true, version: 26 })
+      }),
+    )
+    const onSelectTab = vi.fn()
+    const onRefresh = vi.fn().mockResolvedValue(undefined)
+    const user = userEvent.setup()
     render(
       <ProviderTab
-        providers={[provider]}
-        boundProviderIds={new Set(['provider-1'])}
-        protectedProviderIds={new Set(['provider-1'])}
+        providers={[disabledProvider]}
+        boundProviderIds={new Set(['provider-disabled'])}
+        protectedProviderIds={new Set()}
+        providerBindings={new Map([
+          ['provider-disabled', {
+            protectedPurposes: [],
+            historicalPurposes: ['question_layout', 'question_review'],
+            allPurposes: ['question_layout', 'question_review'],
+          }],
+        ])}
+        onSelectTab={onSelectTab}
+        onRefresh={onRefresh}
+      />,
+    )
+
+    expect(screen.getByText('连接测试失败')).toBeVisible()
+    expect(screen.queryByText('处理失败')).not.toBeInTheDocument()
+    expect(screen.getByText(/删除前需先清理绑定：题目定位模型、审核模型（均为已停用历史配置）/)).toBeVisible()
+    expect(screen.getByRole('button', { name: '删除' })).toBeDisabled()
+
+    await user.click(screen.getByRole('button', { name: '前往裁剪模型' }))
+    expect(onSelectTab).toHaveBeenCalledWith('crop')
+
+    await user.click(screen.getByRole('button', { name: '启用' }))
+    await user.click(await screen.findByRole('button', { name: '确认启用' }))
+
+    await waitFor(() => expect(enableBody).toEqual({ version: 25 }))
+    expect(await screen.findByText('服务已启用。')).toBeVisible()
+    expect(onRefresh).toHaveBeenCalled()
+  })
+
+  it('shows provider name and disabled badge on embedding binding rows', async () => {
+    const disabledProvider: ModelProviderDto = { ...provider, enabled: false }
+    render(
+      <EmbeddingTab
+        purpose={bindingPurpose(null, { ...activeBinding, enabled: false })}
+        providers={[disabledProvider]}
         onRefresh={vi.fn().mockResolvedValue(undefined)}
       />,
     )
 
-    expect(await screen.findByRole('heading', { name: '硅基流动' })).toBeVisible()
-    expect(screen.queryByText('未绑定')).toBeNull()
-    expect(screen.queryByText(/^题目向量：$/)).toBeNull()
-    expect(screen.queryByText('正在进行的配置仍使用此服务，不能停用或删除。')).toBeNull()
-    expect(screen.queryByText('此服务仍有历史用途配置，删除前需先清理绑定。')).toBeNull()
+    expect(screen.getAllByText('服务商已停用').length).toBeGreaterThan(0)
+    expect(screen.getAllByText(/硅基流动 · 配置版本/).length).toBeGreaterThan(0)
+    expect(screen.getByRole('button', { name: '启用' })).toBeDisabled()
   })
 })
 

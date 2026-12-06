@@ -1,11 +1,15 @@
 // 模块职责：前端自动化测试（frontend/tests/unit/model-audit-tab.test.tsx）。
 
 import { render, screen } from '@testing-library/react'
+import { http, HttpResponse } from 'msw'
 import { describe, expect, it } from 'vitest'
 
 import { ModelAuditTab } from '@/features/settings/ModelAuditTab'
-import type { ModelProviderDto } from '@/lib/api'
+import type { ModelAuditEventDto, ModelProviderDto } from '@/lib/api'
+import { server } from '../msw/server'
 
+
+const BASE = 'http://localhost:3000/api/v1'
 
 const provider: ModelProviderDto = {
   id: 'provider-1',
@@ -15,7 +19,7 @@ const provider: ModelProviderDto = {
   enabled: true,
   has_api_key: true,
   key_mask: '****1234',
-  connection_status: 'succeeded',
+  connection_status: 'success',
   last_connection_tested_at: '2026-10-04T00:00:00Z',
   version: 3,
   created_at: '2026-10-04T00:00:00Z',
@@ -73,12 +77,50 @@ const provider: ModelProviderDto = {
   ],
 }
 
-describe('ModelAuditTab', () => {
-  it('lists the configured price and skips models without one', () => {
-    render(<ModelAuditTab providers={[provider]} purposes={[]} />)
+const sampleAuditEvents: ModelAuditEventDto[] = [
+  {
+    id: 'audit-2',
+    entity_type: 'model_provider',
+    entity_id: 'provider-1',
+    entity_label: 'workbuddy',
+    action: 'model_provider.enabled',
+    actor_role: 'admin',
+    purpose: null,
+    model_name: null,
+    changes: { enabled: { old: false, new: true } },
+    evidence: null,
+    reason: null,
+    created_at: '2026-12-07T02:00:00Z',
+  },
+  {
+    id: 'audit-1',
+    entity_type: 'model_binding',
+    entity_id: 'binding-1',
+    entity_label: 'v4',
+    action: 'model_binding.activated',
+    actor_role: 'admin',
+    purpose: 'question_review',
+    model_name: 'global:deepseek-v4.1-flash',
+    changes: null,
+    evidence: { purpose: 'question_review', model_name: 'global:deepseek-v4.1-flash' },
+    reason: null,
+    created_at: '2026-12-07T01:00:00Z',
+  },
+]
 
+describe('ModelAuditTab', () => {
+  it('loads real chronological audit events and displays configured model prices', async () => {
+    server.use(
+      http.get(`${BASE}/settings/model-audit-events`, () => HttpResponse.json(sampleAuditEvents)),
+    )
+
+    render(<ModelAuditTab providers={[provider]} />)
+
+    expect(await screen.findByText('重新启用服务商')).toBeVisible()
+    expect(screen.getByText('启用状态：已停用 → 已启用')).toBeVisible()
+    expect(screen.getByText('启用模型绑定')).toBeVisible()
+    expect(screen.getByText(/审核模型 · v4/)).toBeVisible()
     expect(screen.getByText(/单价 · DeepSeek V4\.1 Flash：输入 ¥1\.0000 \/ 输出 ¥4\.0000/)).toBeVisible()
     expect(screen.queryByText(/未定价模型/)).toBeNull()
-    expect(screen.getByText(/服务商 · workbuddy/)).toBeVisible()
   })
 })

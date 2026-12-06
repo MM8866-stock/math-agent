@@ -8,16 +8,16 @@
 import { CheckCircle2, CircleAlert } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
-import { getModelBindings, getModelProviders, type ModelBindingPurposeDto, type ModelProviderDto } from '@/lib/api'
+import { getModelBindings, getModelProviders, type ModelBindingDto, type ModelBindingPurposeDto, type ModelProviderDto } from '@/lib/api'
 import { useCurrentUser } from '@/lib/auth/useCurrentUser'
 import { toErrorView } from '@/lib/view-models/errors'
-import { toProviderView } from '@/lib/view-models/settings'
+import { isProviderConnectionSuccess, PURPOSE_ORDER, toProviderView } from '@/lib/view-models/settings'
 import { ChatBindingPanel, type ChatBindingCopy } from './ChatBindingPanel'
 import { CropModelTab } from './CropModelTab'
 import { EmbeddingTab } from './EmbeddingTab'
 import { RetrievalEmbeddingPanel } from './RetrievalEmbeddingPanel'
 import { ModelAuditTab } from './ModelAuditTab'
-import { ProviderTab } from './ProviderTab'
+import { ProviderTab, type ProviderBindingUsage } from './ProviderTab'
 import { AccessDenied } from './ReviewPolicySettings'
 import { UsageTab } from './UsageTab'
 
@@ -25,11 +25,11 @@ import { UsageTab } from './UsageTab'
 type SettingsTab = 'purpose' | 'split' | 'crop' | 'processing' | 'provider' | 'usage' | 'audit'
 
 const SETTINGS_TABS: ReadonlyArray<readonly [SettingsTab, string]> = [
+  ['provider', '服务商连接'],
+  ['crop', '裁剪模型'],
   ['purpose', '题目向量'],
   ['split', '切题模型'],
-  ['crop', '裁剪模型'],
   ['processing', '题目初加工'],
-  ['provider', '服务商连接'],
   ['usage', '用量统计'],
   ['audit', '变更记录'],
 ]
@@ -46,7 +46,7 @@ const TAB_GUIDES: Record<SettingsTab, string> = {
 
 function parseSettingsTab(raw: string | null): SettingsTab {
   if (raw && SETTINGS_TABS.some(([value]) => value === raw)) return raw as SettingsTab
-  return 'purpose'
+  return 'provider'
 }
 
 const PROCESSING_COPY: ChatBindingCopy = {
@@ -81,8 +81,15 @@ const PROTECTED_BINDING_STATUSES = new Set([
 function providerStatusDot(provider: ModelProviderDto): { color: string; title: string } {
   if (!provider.enabled) return { color: 'bg-slate-300', title: '已停用' }
   if (provider.connection_status === 'failed') return { color: 'bg-rose-500', title: '连接测试失败' }
-  if (provider.connection_status === 'succeeded') return { color: 'bg-emerald-500', title: '连接正常' }
+  if (isProviderConnectionSuccess(provider.connection_status)) return { color: 'bg-emerald-500', title: '连接正常' }
   return { color: 'bg-amber-400', title: '已配置，尚未测试连接' }
+}
+
+function isBindingEffectivelyActive(
+  binding: ModelBindingDto | null | undefined,
+  enabledProviderIds: Set<string>,
+): boolean {
+  return Boolean(binding && binding.enabled && enabledProviderIds.has(binding.provider_id))
 }
 
 /** 渲染模型服务设置：非管理员显示无权访问，否则按页签展示用途、服务商与变更记录。 */
@@ -93,7 +100,7 @@ export function ModelServiceSettings() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [tab, setTabState] = useState<SettingsTab>(() =>
-    typeof window !== 'undefined' ? parseSettingsTab(new URLSearchParams(window.location.search).get('tab')) : 'purpose',
+    typeof window !== 'undefined' ? parseSettingsTab(new URLSearchParams(window.location.search).get('tab')) : 'provider',
   )
   const refreshSeq = useRef(0)
 
@@ -102,7 +109,7 @@ export function ModelServiceSettings() {
     if (typeof window === 'undefined') return
     try {
       const url = new URL(window.location.href)
-      if (next === 'purpose') url.searchParams.delete('tab')
+      if (next === 'provider') url.searchParams.delete('tab')
       else url.searchParams.set('tab', next)
       window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`)
     } catch {
@@ -138,15 +145,22 @@ export function ModelServiceSettings() {
   const splitPurpose = purposes.find((item) => item.purpose === 'question_split') || null
   const purpose = purposes.find((item) => item.purpose === 'question_embedding') || null
   const enabledProviders = useMemo(() => providers.filter((item) => item.enabled), [providers])
+  const enabledProviderIds = useMemo(() => new Set(enabledProviders.map((item) => item.id)), [enabledProviders])
   const connectedProviderCount = useMemo(
-    () => enabledProviders.filter((item) => item.connection_status === 'succeeded').length,
+    () => enabledProviders.filter((item) => isProviderConnectionSuccess(item.connection_status)).length,
     [enabledProviders],
   )
   const coreCropActiveCount = useMemo(() => {
     const corePurposes = new Set(['question_layout', 'question_extract_vision', 'question_review'])
-    return purposes.filter((item) => corePurposes.has(item.purpose) && Boolean(item.active)).length
-  }, [purposes])
-  const enrichmentActive = Boolean(purposes.find((item) => item.purpose === 'question_enrichment')?.active)
+    return purposes.filter(
+      (item) => corePurposes.has(item.purpose) && isBindingEffectivelyActive(item.active, enabledProviderIds),
+    ).length
+  }, [enabledProviderIds, purposes])
+  const embeddingReady = isBindingEffectivelyActive(purpose?.active, enabledProviderIds)
+  const enrichmentActive = isBindingEffectivelyActive(
+    purposes.find((item) => item.purpose === 'question_enrichment')?.active,
+    enabledProviderIds,
+  )
 
   const readinessSteps: ReadonlyArray<{
     step: string
@@ -179,8 +193,12 @@ export function ModelServiceSettings() {
       step: '第 3 步',
       title: '查重向量',
       targetTab: 'purpose',
-      ready: Boolean(purpose?.active),
-      detail: purpose?.active ? `当前生效：${purpose.active.model_name}` : '未启用（影响导入查重）',
+      ready: embeddingReady,
+      detail: embeddingReady && purpose?.active
+        ? `当前生效：${purpose.active.model_name}`
+        : purpose?.active
+          ? (!purpose.active.enabled ? '当前配置已停用（影响导入查重）' : '绑定服务商已停用（影响导入查重）')
+          : '未启用（影响导入查重）',
     },
     {
       step: '第 4 步',
@@ -191,7 +209,7 @@ export function ModelServiceSettings() {
     },
   ]
 
-  // 服务商页签要展示每个服务商的模型，而模型只存在于绑定上；这里统一摊平一次。
+  // 汇总每个服务商被哪些用途引用（区分运行中受保护与历史配置），供服务商卡片明示阻塞原因。
   const allBindings = useMemo(() => purposes.flatMap((item) => item.versions), [purposes])
   const boundProviderIds = useMemo(() => new Set(allBindings.map((binding) => binding.provider_id)), [allBindings])
   const protectedProviderIds = useMemo(() => new Set(
@@ -200,6 +218,33 @@ export function ModelServiceSettings() {
       .filter((binding) => PROTECTED_BINDING_STATUSES.has(binding.status))
       .map((binding) => binding.provider_id),
   ), [purposes])
+  const providerBindings = useMemo(() => {
+    const order = new Map<string, number>(PURPOSE_ORDER.map((item, idx) => [item, idx]))
+    const sortPurposes = (values: Set<string>) =>
+      Array.from(values).sort((left, right) => (order.get(left) ?? 999) - (order.get(right) ?? 999))
+    const byProvider = new Map<string, { protectedSet: Set<string>; historicalSet: Set<string>; allSet: Set<string> }>()
+    for (const item of purposes) {
+      for (const binding of item.versions) {
+        let entry = byProvider.get(binding.provider_id)
+        if (!entry) {
+          entry = { protectedSet: new Set(), historicalSet: new Set(), allSet: new Set() }
+          byProvider.set(binding.provider_id, entry)
+        }
+        entry.allSet.add(item.purpose)
+        if (PROTECTED_BINDING_STATUSES.has(binding.status)) entry.protectedSet.add(item.purpose)
+        else entry.historicalSet.add(item.purpose)
+      }
+    }
+    const result = new Map<string, ProviderBindingUsage>()
+    for (const [providerId, entry] of byProvider.entries()) {
+      result.set(providerId, {
+        protectedPurposes: sortPurposes(entry.protectedSet),
+        historicalPurposes: sortPurposes(entry.historicalSet),
+        allPurposes: sortPurposes(entry.allSet),
+      })
+    }
+    return result
+  }, [purposes])
 
   if (currentUser.role !== 'admin') return <AccessDenied />
   if (loading) return <section aria-label="正在加载模型服务" className="h-96 animate-pulse rounded-xl bg-slate-200" />
@@ -302,9 +347,9 @@ export function ModelServiceSettings() {
             <ChatBindingPanel purpose="question_enrichment" purposeDto={purposes.find((p) => p.purpose === 'question_enrichment') || null} providers={providers} copy={PROCESSING_COPY} onRefresh={refresh} />
             <RetrievalEmbeddingPanel purpose={purposes.find((p) => p.purpose === 'question_retrieval_embedding') || null} providers={providers} onRefresh={refresh} />
           </div> : null}
-          {tab === 'provider' ? <ProviderTab providers={providers} boundProviderIds={boundProviderIds} protectedProviderIds={protectedProviderIds} onRefresh={refresh} /> : null}
+          {tab === 'provider' ? <ProviderTab providers={providers} boundProviderIds={boundProviderIds} protectedProviderIds={protectedProviderIds} providerBindings={providerBindings} onSelectTab={selectTab} onRefresh={refresh} /> : null}
           {tab === 'usage' ? <UsageTab /> : null}
-          {tab === 'audit' ? <ModelAuditTab providers={providers} purposes={purposes} /> : null}
+          {tab === 'audit' ? <ModelAuditTab providers={providers} /> : null}
         </div>
       </div>
     </section>
