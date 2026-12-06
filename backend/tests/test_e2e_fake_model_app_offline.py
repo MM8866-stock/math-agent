@@ -110,7 +110,7 @@ class FakeModelWireTests(unittest.IsolatedAsyncioTestCase):
                                       {"json": json, "binding_text": binding_text})
         payload = json.loads(builder["_label_blocks_payload"](rows, max_chars=100000, text_bindings=True))
         if compact:
-            columns = ["id", "page_no", "kind", "reading_order", "column", "rect", "text", "binding_text"]
+            columns = ["id", "page_no", "kind", "reading_order", "column", "rect", "binding_text"]
             payload = {"columns": columns, "blocks": [[row[column] for column in columns] for row in rows]}
         messages[0]["content"] = V6_SOURCE_COMPLETE_INSTRUCTION
         messages[1]["content"][0]["text"] = json.dumps(payload, ensure_ascii=False)

@@ -4,7 +4,7 @@ from __future__ import annotations
 from app.services.imports.layout_graphic_semantics import LABEL_SCHEMA_VERSION_V5
 from app.services.imports.layout_labels_v5 import V5_INSTRUCTION, validate_block_labels_v5
 from app.services.imports.layout_text_semantics import (
-    LABEL_CONTRACT_SOURCE_COMPLETE, LABEL_SCHEMA_VERSION_V6, binding_text, label_contract_supported, segment_ranges,
+    LABEL_CONTRACT_SOURCE_COMPLETE, LABEL_SCHEMA_VERSION_V6, binding_text, expand_text_binding, label_contract_supported, segment_ranges,
 )
 
 V6_INSTRUCTION = (
@@ -28,16 +28,21 @@ V6_INSTRUCTION = (
 V6_SOURCE_COMPLETE_INSTRUCTION = V6_INSTRUCTION.replace(
     "若 binding_text 为空必须返回该块 segments:null 表示未知。",
     "只有 binding_text 全为空白或为空（来源不可用）才必须返回该块 segments:null；"
-    "binding_text 含非空白原文时禁止 null 或空数组，必须提交精确覆盖原文的非空 segments。",
+    "binding_text 含非空白原文时禁止 null 或空数组，必须提交精确覆盖原文的非空绑定。",
 ).replace(
     "每条含 block_id、segments。",
     "一次完整定位必须同时交付全部块的唯一归属、全部图片绑定及全部有来源文字的字段/原文绑定，不能只做归题。"
-    "blocks 是粗角色分组，每个输入 id 在所有粗分组中仅出现一次；同块含答案和解析也不能同时列在 answer/solution。"
+    "blocks 是粗角色分组，每个输入 id 在所有粗分组中仅出现一次；"
+    "同块含题干与选项时只放 question_start 或 question_body 一处（禁止同时放进 option），同块含答案和解析也不能同时列在 answer/solution；"
+    "blocks 的键只能用标准角色，不得写 notes（备注块归入 answer/solution/question_body，再在 text_bindings 标 field=notes）。"
     "块内不同语义必须在该块唯一 text_bindings 条目的 segments 中分为多个 field，不要重复粗分组来表达多字段。"
-    "文字字段无法确定时用 field=unknown 并精确保留全部原文，不得用 null 跳过，也不得强猜语义。"
+    "整块仅属单一字段时优先简写为 {\"block_id\":\"p1b0000\",\"field\":\"stem\"}（notes 须带 notes_role，纯单选项须带 option_label，有显式答案/解析/选项开头标题可带 source_prefix），"
+    "无需重复抄写整块原文；仅当同一块混有多个字段时才使用 segments 逐段照录 source_text（且不要同时写 field 和 segments）。"
+    "注意：text_bindings 中的 field 只允许 stem|option|answer|solution|notes|unknown 这 6 个值；blocks 里的 question_start、question_body、subquestion（含 (1)/(2) 小问）在 text_bindings 中统一用 field=stem，禁止把 subquestion/question_body/question_start 写成 field。"
+    "文字字段无法确定时用 field=unknown（整块简写或 segments 均可）精确保留全部原文，不得用 null 跳过，也不得强猜语义。"
     "question_key、material_key 以及非 null 的 section_key 均为稳定 ID：总长 1–24 个字符，"
     "以 ASCII 字母开头，仅含 ASCII 字母、数字、下划线或连字符；章节未知时 section_key 用 null，不得把章节标题当作 ID。"
-    "每条含 block_id、segments。",
+    "每条含 block_id 与 field 简写或 segments。",
 )
 
 
@@ -74,12 +79,15 @@ def validate_block_labels_v6(payload: object, blocks: list[dict], *, label_contr
                     and label["owner_key"] == owner_key and "graphic_field" not in label}
         seen = set()
         for binding in bindings:
-            if not isinstance(binding, dict) or set(binding) != {"block_id", "segments"}:
+            if not isinstance(binding, dict) or not isinstance(binding.get("block_id"), str):
                 return invalid("文字绑定包含非法字段")
             key = binding["block_id"]
-            if not isinstance(key, str) or key not in expected or key in seen:
+            if key not in expected or key in seen:
                 return invalid("文字绑定未知、重复、越题或指向图片块")
-            text, segments = binding_text(by_id[key]), binding["segments"]
+            text = binding_text(by_id[key])
+            ok, segments, expand_error = expand_text_binding(text, binding)
+            if not ok:
+                return invalid(expand_error)
             if segments is None:
                 # 仅新任务的模型初次交付收紧；历史读取和人工改归属失效仍可保留 null。
                 if source_complete and text.strip():

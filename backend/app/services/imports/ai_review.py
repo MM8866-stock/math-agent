@@ -7,11 +7,14 @@
 from __future__ import annotations
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
+import contextvars
 import json
 import logging
 import time
 import os
 import re
+import threading
 import uuid
 from contextlib import ExitStack
 from copy import deepcopy
@@ -23,6 +26,7 @@ import httpx
 
 from sqlalchemy import delete, select
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import sessionmaker
 from sqlalchemy.orm.exc import StaleDataError
 
 from app.models import (
@@ -1065,6 +1069,74 @@ def _cleanup_run(db, run: _Run, exc_type, exc_value, traceback) -> bool:
     return False
 
 
+_DEFAULT_AI_REVIEW_CONCURRENCY = 4
+_MAX_AI_REVIEW_CONCURRENCY = 8
+
+
+def _ai_review_max_concurrency() -> int:
+    raw = os.environ.get("AI_REVIEW_MAX_CONCURRENCY")
+    if raw is None or not raw.strip():
+        return _DEFAULT_AI_REVIEW_CONCURRENCY
+    try:
+        value = int(raw.strip())
+    except ValueError:
+        return _DEFAULT_AI_REVIEW_CONCURRENCY
+    return max(1, min(value, _MAX_AI_REVIEW_CONCURRENCY))
+
+
+def _concurrent_session_factory(db):
+    """仅在真实 PostgreSQL Engine 上启用并发短会话；单连接事务/SQLite 保持串行。"""
+    try:
+        bind = db.get_bind()
+    except Exception:
+        return None
+    # Connection 级绑定（如事务隔离测试）不能跨线程共享连接。
+    if bind is None or getattr(getattr(bind, "dialect", None), "name", None) != "postgresql":
+        return None
+    if hasattr(bind, "in_transaction") and callable(bind.in_transaction):
+        return None
+    if getattr(db, "in_nested_transaction", None) and db.in_nested_transaction():
+        return None
+    return sessionmaker(bind=bind, expire_on_commit=False)
+
+
+def _run_candidates_concurrently(session_factory, run: _Run, *, concurrency: int, reviewer=None) -> None:
+    """按有界并发逐题审核；各线程使用独立短事务，任一线程遇到 Superseded 立即停止后续领取。"""
+    abort = threading.Event()
+    first_error: list[BaseException] = []
+    error_lock = threading.Lock()
+
+    def worker(candidate_id: uuid.UUID) -> None:
+        if abort.is_set():
+            return
+        worker_db = session_factory()
+        try:
+            if abort.is_set():
+                return
+            claim = _claim_candidate(worker_db, run, candidate_id)
+            if claim is not None and not abort.is_set():
+                _run_candidate(worker_db, run, claim, reviewer)
+        except BaseException as exc:
+            abort.set()
+            with error_lock:
+                if not first_error:
+                    first_error.append(exc)
+        finally:
+            _rollback_quietly(worker_db)
+            worker_db.close()
+
+    with ThreadPoolExecutor(max_workers=min(concurrency, len(run.candidate_ids)), thread_name_prefix="ai-review") as pool:
+        futures = []
+        for candidate_id in run.candidate_ids:
+            ctx = contextvars.copy_context()
+            futures.append(pool.submit(ctx.run, worker, candidate_id))
+        for future in futures:
+            future.result()
+
+    if first_error:
+        raise first_error[0]
+
+
 def run_ai_review(db, job_id, *, reviewer=None) -> None:
     """仅对新冻结策略逐题审核；单题错误落记录，取消/重开/并行占用抛 Superseded。"""
     try:
@@ -1072,10 +1144,19 @@ def run_ai_review(db, job_id, *, reviewer=None) -> None:
             run = _claim_run(db, job_id, lifetime=lifetime)
             if run is None:
                 return
-            for candidate_id in run.candidate_ids:
-                claim = _claim_candidate(db, run, candidate_id)
-                if claim is not None:
-                    _run_candidate(db, run, claim, reviewer)
+            concurrency = _ai_review_max_concurrency()
+            session_factory = (
+                _concurrent_session_factory(db)
+                if reviewer is None and concurrency > 1 and len(run.candidate_ids) > 1
+                else None
+            )
+            if session_factory is not None:
+                _run_candidates_concurrently(session_factory, run, concurrency=concurrency)
+            else:
+                for candidate_id in run.candidate_ids:
+                    claim = _claim_candidate(db, run, candidate_id)
+                    if claim is not None:
+                        _run_candidate(db, run, claim, reviewer)
             _finish(db, run)
     except BaseException:
         _rollback_quietly(db)

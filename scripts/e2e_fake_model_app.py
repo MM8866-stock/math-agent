@@ -115,9 +115,8 @@ def _fixture_response(messages: list[dict], seed: FixtureSeed, review_scenario: 
         if not isinstance(payload, dict) or set(payload) not in ({"blocks"}, {"columns", "blocks"}):
             raise ValueError("unknown_scenario")
         rows = payload["blocks"]
-        columns = ["id", "page_no", "kind", "reading_order", "column", "rect", "text"]
-        if current_layout:
-            columns.append("binding_text")
+        text_column = "binding_text" if current_layout else "text"
+        columns = ["id", "page_no", "kind", "reading_order", "column", "rect", text_column]
         if not isinstance(rows, list) or len(rows) != 2:
             raise ValueError("unknown_scenario")
         if "columns" in payload:
@@ -130,8 +129,7 @@ def _fixture_response(messages: list[dict], seed: FixtureSeed, review_scenario: 
                     for box, fixture_text in FIXTURE_TEXT_BLOCKS]
         for row, (rect, fixture_text) in zip(rows, expected):
             if (not _id(row["id"]) or type(row["page_no"]) is not int or row["page_no"] != 1 or row["kind"] != "text"
-                    or row["rect"] != rect or row["text"] != fixture_text
-                    or (current_layout and row["binding_text"] != fixture_text)
+                    or row["rect"] != rect or row[text_column] != fixture_text
                     or type(row["reading_order"]) is not int or type(row["column"]) is not int):
                 raise ValueError("unknown_scenario")
         if rows[0]["id"] == rows[1]["id"]:

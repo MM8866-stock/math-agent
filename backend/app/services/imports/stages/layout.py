@@ -768,6 +768,8 @@ def _locate_mineru(db: Session, attempt: dict, pdf_bytes: bytes) -> dict:
         _route_result(attempt, "mineru_block_labels", "unavailable", images_reason or "冻结的模型不能接收图片")
     last_error: Exception | None = None
     feedback = None
+    last_payload: dict | None = None
+    patch_plan: dict | None = None
     while attempt.get("external_calls", 0) < _attempt_budget(attempt):
         use_images = bool(pages)
         route = "mineru_block_labels" if use_images else "mineru_text_labels"
@@ -775,33 +777,56 @@ def _locate_mineru(db: Session, attempt: dict, pdf_bytes: bytes) -> dict:
         stats: dict = {}
         observation: dict = {}
         observation_token = _LABEL_CALL_OBSERVATION.set(observation)
+        payload = None
+        used_patch = False
         try:
-            model = load_frozen_model(db, snapshot, images=use_images)
-            # 完整输入与反馈合计预检先于预占和请求；空间不足只缩反馈，不截断块。
-            request_text = _label_request_text(
-                leaves, max_chars=min(max_chars, model.max_input_chars),
-                text_bindings=label_schema_version == LABEL_SCHEMA_VERSION_V6, feedback=feedback,
-            )
-            instruction = _label_instruction(label_schema_version, contract)
-            observation.update({
-                "input_sha256": hashlib.sha256(request_text.encode()).hexdigest(),
-                "input_chars": len(request_text), "prompt_sha256": hashlib.sha256(instruction.encode()).hexdigest(),
-                "reference_images": len(pages) if use_images else 0,
-            })
-            request_options = {"label_contract_version": contract, "feedback": feedback} if source_complete else {}
-            payload = _call(
-                attempt,
-                lambda: _request_labels(
-                    model, leaves, pages if use_images else [], max_chars=max_chars,
-                    label_schema_version=label_schema_version, **request_options,
-                ),
-                db=db,
-            )
-            observation.setdefault("response_sha256", _label_hash(payload))
-            from app.services.imports.crop_recovery_projection import project_response
-            attempt["crop_recovery_evidence"] = {"blocks": deepcopy(leaves), "projection": project_response(payload, leaves),
-                "response_sha256": observation["response_sha256"], "source_sha256": attempt.get("source_sha256"),
-                "parser_artifact_hash": adapted.get("artifact_hash"), "input_sha256": observation.get("input_sha256")}
+            if patch_plan is not None and last_payload is not None and _request_labels is _DEFAULT_REQUEST_LABELS:
+                used_patch = True
+                current_plan = patch_plan
+                patch_plan = None
+                model = load_frozen_model(db, snapshot, images=False)
+                patch_text = _targeted_patch_prompt(last_payload, leaves, current_plan)
+                observation.update({
+                    "input_sha256": hashlib.sha256(patch_text.encode()).hexdigest(),
+                    "input_chars": len(patch_text),
+                    "prompt_sha256": hashlib.sha256(_TARGETED_PATCH_INSTRUCTION.encode()).hexdigest(),
+                    "reference_images": 0,
+                    "repair_mode": "targeted_patch",
+                })
+                patch_response = _call(
+                    attempt,
+                    lambda: _request_label_patch(model, patch_text),
+                    db=db,
+                )
+                payload = _apply_label_patch(last_payload, patch_response, current_plan["owners"])
+                observation.setdefault("response_sha256", _label_hash(payload))
+            else:
+                model = load_frozen_model(db, snapshot, images=use_images)
+                # 完整输入与反馈合计预检先于预占和请求；空间不足只缩反馈，不截断块。
+                request_text = _label_request_text(
+                    leaves, max_chars=min(max_chars, model.max_input_chars),
+                    text_bindings=label_schema_version == LABEL_SCHEMA_VERSION_V6, feedback=feedback,
+                )
+                instruction = _label_instruction(label_schema_version, contract)
+                observation.update({
+                    "input_sha256": hashlib.sha256(request_text.encode()).hexdigest(),
+                    "input_chars": len(request_text), "prompt_sha256": hashlib.sha256(instruction.encode()).hexdigest(),
+                    "reference_images": len(pages) if use_images else 0,
+                })
+                request_options = {"label_contract_version": contract, "feedback": feedback} if source_complete else {}
+                payload = _call(
+                    attempt,
+                    lambda: _request_labels(
+                        model, leaves, pages if use_images else [], max_chars=max_chars,
+                        label_schema_version=label_schema_version, **request_options,
+                    ),
+                    db=db,
+                )
+                observation.setdefault("response_sha256", _label_hash(payload))
+                from app.services.imports.crop_recovery_projection import project_response
+                attempt["crop_recovery_evidence"] = {"blocks": deepcopy(leaves), "projection": project_response(payload, leaves),
+                    "response_sha256": observation["response_sha256"], "source_sha256": attempt.get("source_sha256"),
+                    "parser_artifact_hash": adapted.get("artifact_hash"), "input_sha256": observation.get("input_sha256")}
             manifest, extras = manifest_from_block_labels(
                 payload, leaves, stats, label_schema_version=label_schema_version, label_contract_version=contract,
             )
@@ -838,6 +863,9 @@ def _locate_mineru(db: Session, attempt: dict, pdf_bytes: bytes) -> dict:
             if source_complete and content_invalid:
                 diagnostic = stats.get("label_diagnostic") or {"code": _label_failure_code(exc), "issues": []}
                 feedback = correction_feedback(diagnostic)
+                if isinstance(payload, dict) and not used_patch:
+                    last_payload = payload
+                    patch_plan = _build_targeted_patch_plan(payload, leaves, diagnostic)
             elif use_images and not source_complete:
                 # 历史任务维持原降级；新契约不把内容或网络失败当作图片不可用。
                 pages = []
@@ -872,9 +900,11 @@ def _label_blocks_payload(blocks: list[dict], *, max_chars: int, text_bindings: 
     """定位模型的完整块输入：全部块与全文，先用易读对象，超限再用列名 + 数据行无损压缩。
 
     与线协议无关；不截断任何块或文本，压缩后仍超限即拒绝。容量恢复也用它证明超限原因。
+    v6（text_bindings=True）只发送权威 binding_text，不再同时重复发送一份 text。
     """
 
-    columns = ["id", "page_no", "kind", "reading_order", "column", "rect", "text"]
+    text_column = "binding_text" if text_bindings else "text"
+    columns = ["id", "page_no", "kind", "reading_order", "column", "rect", text_column]
     rows = [{
         "id": block["id"],
         "page_no": block["page_no"],
@@ -882,12 +912,8 @@ def _label_blocks_payload(blocks: list[dict], *, max_chars: int, text_bindings: 
         "reading_order": block.get("reading_order", 0),
         "column": block.get("column", 0),
         "rect": [round(float(value), 2) for value in block["rect"]],
-        "text": str(block.get("text") or ""),
+        text_column: binding_text(block) if text_bindings else str(block.get("text") or ""),
     } for block in blocks]
-    if text_bindings:
-        columns.append("binding_text")
-        for row, block in zip(rows, blocks, strict=True):
-            row["binding_text"] = binding_text(block)
     representations = (
         {"blocks": rows},
         {"columns": columns, "blocks": [[row[column] for column in columns] for row in rows]},
@@ -907,7 +933,7 @@ def _label_blocks_payload(blocks: list[dict], *, max_chars: int, text_bindings: 
 def _label_request_text(
     blocks: list[dict], *, max_chars: int, text_bindings: bool = False, feedback: dict | None = None,
 ) -> str:
-    """反馈与整卷共用原字符限额；可压缩反馈示例，不截断块或原文。"""
+    """反馈与整卷共用原字符限额；追加在 blocks 后以保留前缀缓存，可压缩反馈示例，不截断块或原文。"""
     if feedback is None:
         return _label_blocks_payload(blocks, max_chars=max_chars, text_bindings=text_bindings)
     reduced = {"code": feedback["code"], "issues": [
@@ -917,17 +943,133 @@ def _label_request_text(
     variants = (feedback, reduced, {"code": feedback["code"]})
     for value in variants:
         encoded = json.dumps({"action": "correct_and_reemit_full_document", **value}, ensure_ascii=False, separators=(",", ":"))
-        prefix = '{"label_correction":' + encoded + ','
+        suffix = ',"label_correction":' + encoded + '}'
         try:
-            text = _label_blocks_payload(blocks, max_chars=max_chars - len(prefix) + 1, text_bindings=text_bindings)
+            text = _label_blocks_payload(blocks, max_chars=max_chars - len(suffix) + 1, text_bindings=text_bindings)
         except ImportStageError as exc:
             if exc.code != "REGION_LAYOUT_TOO_LARGE":
                 raise
             continue
-        return prefix + text[1:]
+        return text[:-1] + suffix
     raise ImportStageError(
         "REGION_LAYOUT_TOO_LARGE", "完整块与最小纠错反馈超过本任务定位输入上限；未增加预算或截断原文，请人工核查后重新处理", retryable=False,
     )
+
+
+_OWNER_PATH_RE = re.compile(r"^\$\.(questions|shared_materials)\[(\d+)\]\.")
+_PATCHABLE_ISSUE_CODES = frozenset({
+    "TEXT_SOURCE_COVERAGE_INVALID", "NONEMPTY_SOURCE_NULL", "DUPLICATE_BLOCK_ID", "TEXT_BINDING_MISSING",
+})
+_TARGETED_PATCH_INSTRUCTION = (
+    "你是定位结果的局部修补器。上游整卷定位仅在少数题目/块校验失败，其余题目已正确，切勿重写整卷。"
+    "只修复给定 targets 中的 blocks 和 text_bindings："
+    "1) 若 blocks 本身无错请完整保留原 blocks（切勿删去 question_start 等已有键）；blocks 中每个 block_id 只能出现一次，禁止同一块同时列在 question_start 和 option（或多角色），键只能用标准角色，不得写 notes。"
+    "2) text_bindings 精确覆盖该 owner 的全部非图片块，每块一次：field 只允许 stem|option|answer|solution|notes|unknown（blocks 里的 question_start/question_body/subquestion 小问统一填 field=stem，禁止填 subquestion）；"
+    "单字段整块优先简写 {\"block_id\":\"...\",\"field\":\"stem\"}（notes 带 notes_role=stem/solution，单选项带 option_label=A-H，有显式标题可带 source_prefix）；"
+    "多字段混合块用 segments 逐段严格照录 binding_text 原文（含空格与公式分隔符），禁止改字或遗漏；空 binding_text 返回 segments:null。"
+    "3) 只返回严格 JSON 对象：{\"patches\":[{\"collection\":\"questions\",\"index\":0,\"blocks\":{...},\"text_bindings\":[...]}]}，不得包含代码围栏或额外说明。"
+)
+
+
+def _build_targeted_patch_plan(payload: dict, leaves: list[dict], diagnostic: dict) -> dict | None:
+    """仅当整卷定位仅剩少量局部块错误时生成块级修补计划，否则回退整卷重发。"""
+    if payload.get("schema_version") != LABEL_SCHEMA_VERSION_V6 or len(leaves) <= 5:
+        return None
+    issues = diagnostic.get("issues") or []
+    if not issues or any(issue.get("code") not in _PATCHABLE_ISSUE_CODES for issue in issues):
+        return None
+    affected_owners: set[tuple[str, int]] = set()
+    affected_blocks: set[str] = set()
+
+    def add_path(path: object) -> None:
+        if not isinstance(path, str):
+            return
+        match = _OWNER_PATH_RE.match(path)
+        if match:
+            affected_owners.add((match.group(1), int(match.group(2))))
+
+    total_issue_count = 0
+    for issue in issues:
+        if type(issue.get("count")) is int and issue["count"] > 0:
+            total_issue_count += issue["count"]
+        for example in issue.get("examples") or []:
+            if isinstance(example.get("block_id"), str):
+                affected_blocks.add(example["block_id"])
+            add_path(example.get("path"))
+            for path in example.get("paths") or []:
+                add_path(path)
+        for bid in issue.get("block_ids") or []:
+            if isinstance(bid, str):
+                affected_blocks.add(bid)
+                for coll in ("questions", "shared_materials"):
+                    for idx, owner in enumerate(payload.get(coll) or []):
+                        if isinstance(owner, dict) and isinstance(owner.get("blocks"), dict):
+                            if any(isinstance(ids, list) and bid in ids for ids in owner["blocks"].values()):
+                                affected_owners.add((coll, idx))
+    if not (1 <= len(affected_blocks) <= 12) or total_issue_count > 12 or not (1 <= len(affected_owners) <= 4):
+        return None
+    for coll, idx in affected_owners:
+        owners = payload.get(coll)
+        if not isinstance(owners, list) or not (0 <= idx < len(owners)) or not isinstance(owners[idx], dict):
+            return None
+    return {"owners": sorted(affected_owners), "block_ids": sorted(affected_blocks), "issues": issues}
+
+
+def _targeted_patch_prompt(payload: dict, leaves: list[dict], plan: dict) -> str:
+    by_id = {b["id"]: b for b in leaves if b.get("label_input", True)}
+    targets = []
+    block_texts: dict[str, str] = {}
+    for coll, idx in plan["owners"]:
+        owner = payload[coll][idx]
+        targets.append({
+            "collection": coll,
+            "index": idx,
+            "blocks": owner.get("blocks"),
+            "graphic_bindings": owner.get("graphic_bindings"),
+            "text_bindings": owner.get("text_bindings"),
+        })
+        groups = owner.get("blocks")
+        if isinstance(groups, dict):
+            for ids in groups.values():
+                if isinstance(ids, list):
+                    for bid in ids:
+                        if isinstance(bid, str) and bid in by_id and bid not in block_texts:
+                            block_texts[bid] = binding_text(by_id[bid])
+    for bid in plan["block_ids"]:
+        if bid in by_id and bid not in block_texts:
+            block_texts[bid] = binding_text(by_id[bid])
+    return json.dumps({
+        "issues": plan["issues"],
+        "targets": targets,
+        "block_binding_texts": block_texts,
+    }, ensure_ascii=False, separators=(",", ":"))
+
+
+async def _request_label_patch(model, patch_text: str) -> dict:
+    return await _chat(model, _TARGETED_PATCH_INSTRUCTION, patch_text, reject_duplicate_keys=True, label_call=True)
+
+
+def _apply_label_patch(base_payload: dict, patch_response: object, allowed_owners: list[tuple[str, int]]) -> dict:
+    if not isinstance(patch_response, dict) or not isinstance(patch_response.get("patches"), list):
+        raise ImportStageError("REGION_LABELS_INVALID", "局部定位修补响应格式无效", retryable=True)
+    allowed = set(allowed_owners)
+    merged = deepcopy(base_payload)
+    applied = 0
+    for patch in patch_response["patches"]:
+        if not isinstance(patch, dict):
+            continue
+        coll, idx = patch.get("collection"), patch.get("index")
+        if not isinstance(coll, str) or type(idx) is not int or (coll, idx) not in allowed:
+            continue
+        owner = merged[coll][idx]
+        if isinstance(patch.get("blocks"), dict):
+            owner["blocks"] = patch["blocks"]
+        if isinstance(patch.get("text_bindings"), list):
+            owner["text_bindings"] = patch["text_bindings"]
+        applied += 1
+    if applied == 0:
+        raise ImportStageError("REGION_LABELS_INVALID", "局部定位修补未命中任何待修目标", retryable=True)
+    return merged
 
 
 def _label_instruction(label_schema_version: str, label_contract_version: str | None) -> str:
@@ -956,6 +1098,9 @@ async def _request_labels(
     page_numbers = block_pages if len(block_pages) == len(pages) else list(range(1, len(pages) + 1))
     content = [{"type": "text", "text": text}, *_layout_content(pages, page_numbers=page_numbers)] if pages else text
     return await _chat(model, instruction, content, reject_duplicate_keys=True, label_call=True)
+
+
+_DEFAULT_REQUEST_LABELS = _request_labels
 
 
 def _attach_mineru_evidence(db, job, attempt: dict, manifest: dict, source_sha: str, regions: dict) -> None:
