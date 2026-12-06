@@ -7,7 +7,7 @@ import type { ImportJobDto } from '@/lib/api'
 
 
 /** 导入任务可执行的动作标识。 */
-export type ImportAction = 'cancel' | 'retry' | 'retry-ai-review' | 'recover-crop' | 'reparse' | 'resplit' | 'delete-result' | 'delete-import'
+export type ImportAction = 'cancel' | 'retry' | 'retry-ai-review' | 'recover-crop' | 'reparse' | 'relocate' | 'resplit' | 'delete-result' | 'delete-import'
 
 interface ImportActionsProps {
   job: ImportJobDto
@@ -39,6 +39,14 @@ export function ImportActions({
   }
   if (admin && terminal) {
     buttons.push({ action: 'reparse', label: '重新解析' })
+    const mineruState = job.stage_states?.mineru as { status?: string } | undefined
+    if (
+      job.pipeline_version === 'mineru-region-v1'
+      && mineruState?.status === 'succeeded'
+      && job.status !== 'result_deleted'
+    ) {
+      buttons.push({ action: 'relocate', label: '重新定位' })
+    }
     buttons.push({ action: 'resplit', label: '重新切题' })
     if (job.status !== 'result_deleted') {
       buttons.push({ action: 'delete-result', label: '删除历史结果', danger: true })

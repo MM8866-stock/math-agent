@@ -131,9 +131,9 @@ export interface ImportListParams {
   page_size?: number
 }
 
-/** 重新处理导入任务的请求体：选择重新解析或重新切题。 */
+/** 重新处理导入任务的请求体：选择重新解析、重新定位或重新切题。 */
 export interface ReprocessImportRequest {
-  mode: 'reparse' | 'resplit' | string
+  mode: 'reparse' | 'resplit' | 'relocate' | string
   /** 参数来源与流程/识别模式独立；省略时后端沿用原配置。 */
   configuration_mode?: 'inherit' | 'current'
   source_job_id?: UUID

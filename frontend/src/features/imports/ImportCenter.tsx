@@ -1050,7 +1050,7 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
         </>
       )}
 
-      {confirmation?.kind === 'single' && (confirmation.action === 'reparse' || confirmation.action === 'resplit') ? (
+      {confirmation?.kind === 'single' && (confirmation.action === 'reparse' || confirmation.action === 'resplit' || confirmation.action === 'relocate') ? (
         <ReprocessDialog
           key={`${confirmation.jobId}:${confirmation.action}`}
           jobId={confirmation.jobId}
@@ -1074,7 +1074,7 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
         />
       ) : null}
       <ConfirmDialog
-        open={confirmation !== null && !(confirmation.kind === 'single' && (confirmation.action === 'reparse' || confirmation.action === 'resplit'))}
+        open={confirmation !== null && !(confirmation.kind === 'single' && (confirmation.action === 'reparse' || confirmation.action === 'resplit' || confirmation.action === 'relocate'))}
         title={confirmation?.title || ''}
         description={confirmation?.description || ''}
         confirmLabel={confirmation?.confirmLabel || '确认'}
@@ -1153,6 +1153,12 @@ function confirmAction(action: ImportAction, jobId: string, job?: ImportJobDto):
       description: '将重新调用 MinerU，并在完成后重建后续处理结果。',
       confirmLabel: '确认重新解析',
     },
+    relocate: {
+      action,
+      title: '重新定位题目？',
+      description: '复用已核验的 MinerU 版面产物，跳过 OCR 直达整卷定位阶段。',
+      confirmLabel: '确认重新定位',
+    },
     resplit: {
       action,
       title: '重新切题？',
@@ -1199,6 +1205,7 @@ function successMessage(action: ImportAction) {
   if (action === 'retry') return '任务已重新提交。'
   if (action === 'retry-ai-review') return '技术失败题已提交重新审核，将自动刷新任务状态。'
   if (action === 'reparse') return '已创建重新解析任务。'
+  if (action === 'relocate') return '已创建重新定位任务（复用 MinerU 产物）。'
   if (action === 'resplit') return '已创建重新切题任务。'
   return '删除操作已完成。'
 }
