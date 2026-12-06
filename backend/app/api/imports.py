@@ -146,6 +146,8 @@ class ZjwBatchResponse(BaseModel):
 class BatchConfigRefreshPreview(BaseModel):
     version: int
     eligible_count: int
+    include_failed: bool = False
+    failed_count: int = 0
     original: ExecutionConfigSummary
     current: ExecutionConfigSummary | None
     current_error: str | None
@@ -156,6 +158,7 @@ class BatchConfigRefreshRequest(BaseModel):
     model_config = {"extra": "forbid"}
     version: int = Field(ge=1)
     confirmation_token: str = Field(pattern=r"^[0-9a-f]{64}$")
+    include_failed: bool = False
 
 
 class ReprocessRequest(BaseModel):
@@ -477,12 +480,15 @@ async def _batch_manifest(db, batch) -> ZjwBatchResponse:
 
 @router.get("/batches/{batch_id}/execution-config-refresh", response_model=BatchConfigRefreshPreview)
 async def preview_batch_execution_config(
-    batch_id: uuid.UUID, identity: Identity = Depends(get_current_identity),
+    batch_id: uuid.UUID, include_failed: bool = False,
+    identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
 ):
     from app.services.imports.batch_config_refresh import preview_batch_config_refresh
 
-    return await preview_batch_config_refresh(db, batch_id=batch_id, identity=identity)
+    return await preview_batch_config_refresh(
+        db, batch_id=batch_id, identity=identity, include_failed=include_failed,
+    )
 
 
 @router.post("/batches/{batch_id}/execution-config-refresh", response_model=ZjwBatchResponse)
@@ -493,7 +499,8 @@ async def refresh_batch_execution_config(
     from app.services.imports.batch_config_refresh import refresh_batch_execution_config as refresh
 
     batch = await refresh(db, batch_id=batch_id, identity=identity,
-                          version=payload.version, confirmation_token=payload.confirmation_token)
+                          version=payload.version, confirmation_token=payload.confirmation_token,
+                          include_failed=payload.include_failed)
     return await _batch_manifest(db, batch)
 
 

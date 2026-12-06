@@ -137,6 +137,8 @@ export async function getZjwBatch(batchId: string) {
 export interface BatchConfigRefreshPreview {
   version: number
   eligible_count: number
+  include_failed: boolean
+  failed_count: number
   original: ExecutionConfigSummary
   current: ExecutionConfigSummary | null
   current_error: string | null
@@ -144,8 +146,10 @@ export interface BatchConfigRefreshPreview {
 }
 
 /** 只读预览未开始条目的配置变化，不发起模型调用。 */
-export async function previewZjwBatchConfigRefresh(id: string) {
-  const { data } = await api.get<BatchConfigRefreshPreview>(`/imports/batches/${id}/execution-config-refresh`)
+export async function previewZjwBatchConfigRefresh(id: string, includeFailed = false) {
+  const { data } = await api.get<BatchConfigRefreshPreview>(`/imports/batches/${id}/execution-config-refresh`, {
+    params: includeFailed ? { include_failed: true } : undefined,
+  })
   return data
 }
 
@@ -154,6 +158,7 @@ export async function refreshZjwBatchConfig(id: string, preview: BatchConfigRefr
   const { data } = await api.post<ZjwBatchDto>(`/imports/batches/${id}/execution-config-refresh`, {
     version: preview.version,
     confirmation_token: preview.confirmation_token,
+    include_failed: preview.include_failed,
   })
   return data
 }

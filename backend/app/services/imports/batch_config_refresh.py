@@ -6,7 +6,7 @@ import json
 from copy import deepcopy
 from datetime import datetime, timezone
 
-from sqlalchemy import select
+from sqlalchemy import and_, func, or_, select
 
 from app.models import (
     ImportBatch, ImportBatchDiscoveryStatus, ImportBatchExecutionStatus,
@@ -41,27 +41,46 @@ def _check_state(batch):
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "仅清单发现完成且未开始或已暂停的批次可刷新配置")
 
 
-async def _eligible_items(db, batch):
+async def _eligible_items(db, batch, *, include_failed=False):
     # retry 会清空 item.job_id；既有任务历史仍证明该项已经开始过，不能悄悄换配置。
+    # 失败条目只有在本操作被明确要求时才会一起刷新：它们的原配置可能已随模型下线而不可用，
+    # 而重试失败条目本身就是一次新的执行。
     history = select(ImportJob.id).where(
         ImportJob.batch_id == batch.id, ImportJob.paper_id == ImportBatchItem.paper_id,
     ).exists()
+    statuses = [ImportBatchItemStatus.discovered, ImportBatchItemStatus.queued]
+    scope = and_(ImportBatchItem.job_id.is_(None), ~history)
+    if include_failed:
+        statuses.append(ImportBatchItemStatus.failed)
+        scope = or_(ImportBatchItem.status == ImportBatchItemStatus.failed, scope)
     return list(await db.scalars(select(ImportBatchItem).where(
         ImportBatchItem.batch_id == batch.id,
-        ImportBatchItem.status.in_((ImportBatchItemStatus.discovered, ImportBatchItemStatus.queued)),
-        ImportBatchItem.job_id.is_(None), ~history,
+        ImportBatchItem.status.in_(statuses), scope,
     ).order_by(ImportBatchItem.source_order)))
 
 
-def _token(batch, items, selection):
+async def _failed_count(db, batch):
+    return int(await db.scalar(
+        select(func.count()).select_from(ImportBatchItem).where(
+            ImportBatchItem.batch_id == batch.id,
+            ImportBatchItem.status == ImportBatchItemStatus.failed,
+        )
+    ) or 0)
+
+
+def _token(batch, items, selection, include_failed):
     record = {"batch_id": str(batch.id), "version": batch.version,
-              "items": [str(item.id) for item in items], "selection": selection}
+              "items": [str(item.id) for item in items], "selection": selection,
+              "include_failed": bool(include_failed)}
     return hashlib.sha256(json.dumps(record, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
 
 
-async def _selection(db, batch, items):
+async def _selection(db, batch, items, include_failed=False):
     if not items:
-        raise BusinessError(ErrorCode.VERSION_CONFLICT, "没有尚未开始的排队条目可刷新；失败任务需显式重新处理")
+        raise BusinessError(
+            ErrorCode.VERSION_CONFLICT,
+            "没有可刷新的排队或失败条目" if include_failed else "没有尚未开始的排队条目可刷新；失败任务需显式重新处理",
+        )
     original = item_execution_payload(batch.input_payload or {}, items[0].id)
     selection = await current_config(db, original, original.get("pipeline_version"))
     # current 不是改变流程、学生/解析版或审核职责的入口。
@@ -71,23 +90,26 @@ async def _selection(db, batch, items):
     return original, selection
 
 
-async def preview_batch_config_refresh(db, *, batch_id, identity):
+async def preview_batch_config_refresh(db, *, batch_id, identity, include_failed=False):
     batch = await visible_batch(db, batch_id, identity=identity)
     _check_state(batch)
-    items = await _eligible_items(db, batch)
+    items = await _eligible_items(db, batch, include_failed=include_failed)
     original = item_execution_payload(batch.input_payload or {}, items[0].id) if items else batch.input_payload or {}
     result = {"version": batch.version, "eligible_count": len(items),
+              "include_failed": bool(include_failed), "failed_count": await _failed_count(db, batch),
               "original": execution_summary(original), "current": None,
               "current_error": None, "confirmation_token": None}
     try:
-        _, selection = await _selection(db, batch, items)
-        result.update(current=execution_summary(selection), confirmation_token=_token(batch, items, selection))
+        _, selection = await _selection(db, batch, items, include_failed=include_failed)
+        result.update(current=execution_summary(selection),
+                      confirmation_token=_token(batch, items, selection, include_failed))
     except BusinessError as exc:
         result["current_error"] = exc.message
     return result
 
 
-async def refresh_batch_execution_config(db, *, batch_id, identity, version, confirmation_token):
+async def refresh_batch_execution_config(db, *, batch_id, identity, version, confirmation_token,
+                                         include_failed=False):
     await visible_batch(db, batch_id, identity=identity)
     # 与设置写入及 advance 一致：purpose -> binding -> owner，不能先锁 batch 再取配置锁。
     purposes = list(await db.scalars(select(ModelPurposeControl.purpose).order_by(ModelPurposeControl.purpose)))
@@ -102,9 +124,9 @@ async def refresh_batch_execution_config(db, *, batch_id, identity, version, con
     _check_state(batch)
     if batch.version != version:
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "批次已变化，请重新读取预览并确认")
-    items = await _eligible_items(db, batch)
-    original, selection = await _selection(db, batch, items)
-    if not hmac.compare_digest(confirmation_token, _token(batch, items, selection)):
+    items = await _eligible_items(db, batch, include_failed=include_failed)
+    original, selection = await _selection(db, batch, items, include_failed=include_failed)
+    if not hmac.compare_digest(confirmation_token, _token(batch, items, selection, include_failed)):
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "当前配置或待处理清单已变化，请重新读取预览并确认")
     payload = deepcopy(batch.input_payload or {})
     registry = payload.setdefault(REFRESHES_KEY, {"snapshots": {}, "items": {}})
@@ -112,11 +134,14 @@ async def refresh_batch_execution_config(db, *, batch_id, identity, version, con
     registry["snapshots"][revision] = {key: deepcopy(selection[key]) for key in CONFIG_KEYS if key in selection}
     registry["items"].update({str(item.id): revision for item in items})
     batch.input_payload = payload
+    failed_items = [str(item.id) for item in items if item.status == ImportBatchItemStatus.failed]
     await append_audit_event(
         db, entity_type="import_batch", entity_id=batch.id, actor=identity,
         action="import.batch_execution_config_refreshed",
         evidence={"old_config": execution_summary(original), "new_config": execution_summary(selection),
-                  "eligible_count": len(items), "refreshed_at": datetime.now(timezone.utc).isoformat()},
+                  "eligible_count": len(items), "include_failed": bool(include_failed),
+                  "failed_item_ids": failed_items,
+                  "refreshed_at": datetime.now(timezone.utc).isoformat()},
     )
     await db.commit()
     await db.refresh(batch)

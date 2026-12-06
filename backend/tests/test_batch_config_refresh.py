@@ -99,3 +99,45 @@ def test_source_title_refresh_preserves_manual_and_rejects_badges():
     assert (existing.paper_title, existing.source_title) == ('人工标题', '另一个来源标题')
     refresh_zjw_source_title(existing, discovered('高考真题'))
     assert (existing.paper_title, existing.source_title) == ('人工标题', '另一个来源标题')
+
+
+@pytest.mark.asyncio
+async def test_failed_items_refresh_only_when_explicit(manifest, sync_factory, monkeypatch):
+    async with TestSessionLocal() as db:
+        items = list(await db.scalars(select(ImportBatchItem).where(ImportBatchItem.batch_id == manifest).order_by(ImportBatchItem.source_order)))
+        items[0].status = ImportBatchItemStatus.queued
+        items[1].status = ImportBatchItemStatus.failed
+        items[2].status = ImportBatchItemStatus.failed
+        db.add(ImportJob(batch_id=manifest, paper_id=items[1].paper_id, job_type=ImportJobType.initial_import, status=ImportJobStatus.failed, stage_inputs={}))
+        await db.commit()
+        ids = [item.id for item in items]
+
+    async def current(_db, original, _pipeline):
+        return {**deepcopy(original), 'configuration_mode': 'current', 'extract_prompt_version': 'new-revision'}
+    monkeypatch.setattr(refresh, 'current_config', current)
+    async with TestSessionLocal() as db:
+        default = await refresh.preview_batch_config_refresh(db, batch_id=manifest, identity=identity)
+        assert default['eligible_count'] == 1 and default['failed_count'] == 2
+        assert default['include_failed'] is False
+        widened = await refresh.preview_batch_config_refresh(db, batch_id=manifest, identity=identity, include_failed=True)
+        assert widened['eligible_count'] == 3 and widened['include_failed'] is True
+        assert widened['confirmation_token'] != default['confirmation_token']
+        # 预览按失败条目重算，但保存没有带上同样的意图时必须拒绝。
+        with pytest.raises(BusinessError):
+            await refresh.refresh_batch_execution_config(
+                db, batch_id=manifest, identity=identity,
+                version=widened['version'], confirmation_token=widened['confirmation_token'],
+            )
+    async with TestSessionLocal() as db:
+        result = await refresh.refresh_batch_execution_config(
+            db, batch_id=manifest, identity=identity, version=widened['version'],
+            confirmation_token=widened['confirmation_token'], include_failed=True,
+        )
+        registry = result.input_payload['pending_execution_configs']
+        assert set(registry['items']) == {str(item_id) for item_id in ids}
+        assert refresh.item_execution_payload(result.input_payload, ids[2])['extract_prompt_version'] == 'new-revision'
+        event = await db.scalar(select(AuditEvent).where(
+            AuditEvent.entity_id == manifest, AuditEvent.action == 'import.batch_execution_config_refreshed',
+        ))
+        assert event.evidence['include_failed'] is True
+        assert sorted(event.evidence['failed_item_ids']) == sorted([str(ids[1]), str(ids[2])])
