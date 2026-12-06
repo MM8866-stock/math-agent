@@ -11,7 +11,7 @@ from pydantic import Field, ValidationError, field_validator
 
 from app.services.imports.ai_review_compact import Evidence
 from app.services.imports.ai_review_contract import Decision, Digest, Identifier, ReviewFailure, _Strict, _nonblank
-from app.services.imports.ai_review_figure_safety import FigureBindingError, bound_figures
+from app.services.imports.ai_review_figure_safety import FigureBindingError, bound_figures, complete_figure_assets
 from app.services.imports.ai_review_transcription_v4 import FieldChecks, FieldName, _invalid, _options_safe, _valid_value
 from app.services.imports.ai_review_transcription_v5 import (
     SYSTEM_PROMPT as V5_SYSTEM_PROMPT,
@@ -145,16 +145,16 @@ def _marker(response: TranscriptionV6Response, request: dict) -> dict | None:
     }).model_dump()
 
 
-def resolved_problem_codes(result: dict, candidate: dict, corrections: dict, *, bundle: dict, images: list[dict]) -> set[str]:
-    resolved = v5_resolved_problem_codes(result, candidate, corrections, bundle=bundle, images=images)
+def resolved_problem_codes(result: dict, candidate: dict, corrections: dict, *, bundle: dict, images: list[dict],
+                           source_context: dict | None = None) -> set[str]:
+    resolved = v5_resolved_problem_codes(result, candidate, corrections, bundle=bundle, images=images,
+                                         source_context=source_context)
     if result.get("content_checks", {}).get("source_completeness") != "complete":
         return resolved
     # 新协议允许确证当前显式身份，不逼模型制造 no-op correction；未知域仍是独立门禁。
     try:
         bindings = bound_figures(candidate, bundle, images)
-        images_complete = {asset["figure_id"] for _, asset in bindings} == {
-            asset.get("figure_id") for asset in bundle.get("figure_assets") or []
-        }
+        images_complete = complete_figure_assets(bindings, bundle, images, source_context)
     except FigureBindingError:
         images_complete = False
     pending = [*result.get("issues", []), *result.get("unresolved", [])]
@@ -210,7 +210,8 @@ def evaluate_transcription_v6_response(response: TranscriptionV6Response, reques
               "repair_outcomes": outcomes, "deferred_issues": [item.model_dump() for item in deferred],
               SOLUTION_REGENERATION_KEY: marker}
     final = {**request["candidate"], **base.corrections}
-    resolved = resolved_problem_codes(result, final, base.corrections, bundle=request["bundle"], images=request["images"])
+    resolved = resolved_problem_codes(result, final, base.corrections, bundle=request["bundle"], images=request["images"],
+                                      source_context=request.get("source_context"))
     issues = [{"code": item.code, "message": item.message} for item in blocking]
 
     def problem(code: str, message: str) -> None:

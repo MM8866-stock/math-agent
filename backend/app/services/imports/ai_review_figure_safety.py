@@ -2,8 +2,57 @@
 from __future__ import annotations
 
 from copy import deepcopy
+import re
 
 from app.services.questions.option_figures import OPTION_LABELS
+
+
+def _confirmed_formula_asset_ids(bundle: dict, images: list[dict], source_context: dict | None) -> set[str]:
+    """仅豁免组卷网中与送审图片唯一且精确对应的公式来源资产。"""
+    if not isinstance(source_context, dict) or source_context.get("pipeline_version") != "zjw-question-llm-v1":
+        return set()
+    assets = bundle.get("figure_assets") or []
+    if not isinstance(assets, list):
+        return set()
+    confirmed = set()
+    for asset in assets:
+        if not isinstance(asset, dict) or asset.get("kind") != "formula_asset":
+            continue
+        figure_id, part_id, sha = asset.get("figure_id"), asset.get("source_part_id"), asset.get("sha256")
+        if (not all(isinstance(value, str) and value for value in (figure_id, part_id, sha))
+                or not re.fullmatch(r"[0-9a-f]{64}", sha)):
+            continue
+        matching_assets = [item for item in assets if isinstance(item, dict) and item.get("figure_id") == figure_id]
+        matching_images = [item for item in images if item.get("image_id") == f"figure:{figure_id}"]
+        if (len(matching_assets) == 1 and len(matching_images) == 1
+                and matching_images[0].get("role") == f"figure:{part_id}"
+                and matching_images[0].get("sha256") == sha):
+            confirmed.add(figure_id)
+    return confirmed
+
+
+def required_figure_materials(bundle: dict, images: list[dict], source_context: dict | None) -> tuple[list, list]:
+    """返回需作为配图处理的资产及未获公式豁免的 figure 图片。"""
+    formula_ids = _confirmed_formula_asset_ids(bundle, images, source_context)
+    assets = bundle.get("figure_assets") or []
+    required = [asset for asset in assets if not isinstance(asset, dict) or asset.get("figure_id") not in formula_ids]
+    formula_image_ids = {f"figure:{figure_id}" for figure_id in formula_ids}
+    figure_images = [image for image in images if isinstance(image.get("role"), str)
+                     and image["role"].startswith("figure:") and image.get("image_id") not in formula_image_ids]
+    return required, figure_images
+
+
+def complete_figure_assets(bindings: list[tuple[dict, dict]], bundle: dict, images: list[dict],
+                           source_context: dict | None) -> bool:
+    """排除确证公式后，所有配图资产及其送审角色均须有唯一绑定。"""
+    assets, figure_images = required_figure_materials(bundle, images, source_context)
+    ids = [asset.get("figure_id") if isinstance(asset, dict) else None for asset in assets]
+    if any(not isinstance(figure_id, str) or not figure_id for figure_id in ids) or len(ids) != len(set(ids)):
+        return False
+    if {asset["figure_id"] for _, asset in bindings} != set(ids):
+        return False
+    image_ids = [image.get("image_id") for image in figure_images]
+    return len(image_ids) == len(set(image_ids)) and set(image_ids) == {f"figure:{figure_id}" for figure_id in ids}
 
 
 class FigureBindingError(ValueError):

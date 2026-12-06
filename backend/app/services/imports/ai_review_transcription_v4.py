@@ -12,6 +12,7 @@ from app.services.imports.ai_review_compact import (
 from app.services.imports.ai_review_contract import (
     Decision, Digest, Identifier, ReviewFailure, _Strict, _nonblank, canonical_hash,
 )
+from app.services.imports.ai_review_figure_safety import required_figure_materials
 from app.services.imports.ai_review_transcription import ContentChecks, TRANSCRIPTION_CHECK_NAMES
 from app.services.questions.option_figures import (
     assert_option_identity, assert_option_labels_referenced, unbound_option_labels,
@@ -183,9 +184,8 @@ def _validate_semantics(response: TranscriptionV4Response, request: dict) -> Non
     if fields["stem_text"] == "not_applicable" or (fields["stem_text"] == "ok" and not _nonblank(candidate.get("stem_text"))):
         _invalid()
     options_required = candidate.get("question_type") == "choice" or _has_content(candidate.get("options_json"))
-    figures_required = _has_content(candidate.get("figures")) or bool(bundle.get("figure_assets")) or any(
-        image.get("role", "").startswith("figure:") for image in request["images"]
-    )
+    figure_assets, figure_images = required_figure_materials(bundle, request["images"], request.get("source_context"))
+    figures_required = _has_content(candidate.get("figures")) or bool(figure_assets) or bool(figure_images)
     for field, required in (("options_json", options_required), ("figures", figures_required),
                             ("formulas", _has_content(candidate.get("formulas")))):
         if fields[field] == "not_applicable" and required:

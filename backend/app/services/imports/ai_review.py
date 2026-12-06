@@ -807,10 +807,12 @@ def _apply_transcription_corrections(
     final = content_snapshot(candidate)
     if request.get("response_schema") == TRANSCRIPTION_V6_SCHEMA:
         removable = v6_resolved_problem_codes(decision.result or {}, final, decision.corrections,
-                                             bundle=request["bundle"], images=request["images"])
+                                             bundle=request["bundle"], images=request["images"],
+                                             source_context=request.get("source_context"))
     elif request.get("response_schema") == TRANSCRIPTION_V5_SCHEMA:
         removable = v5_resolved_problem_codes(decision.result or {}, final, decision.corrections,
-                                             bundle=request["bundle"], images=request["images"])
+                                             bundle=request["bundle"], images=request["images"],
+                                             source_context=request.get("source_context"))
     else:
         removable = resolved_problem_codes(decision.result or {}, final, decision.corrections)
     previous = evidence.get("problems") or []

@@ -9,7 +9,7 @@ from pydantic import Field, JsonValue, ValidationError, field_validator
 from app.services.imports.ai_review_compact import CompactIssue, Evidence, SourceConflict, _has_content, _public_value
 from app.services.imports.ai_review_contract import Decision, Digest, Identifier, ReviewFailure, _Strict, _nonblank
 from app.services.imports.ai_review_figure_safety import (
-    FigureBindingError, bound_figures, corrected_figures, figure_mapping, valid_figure_value,
+    FigureBindingError, bound_figures, complete_figure_assets, corrected_figures, figure_mapping, valid_figure_value,
 )
 from app.services.imports.ai_review_transcription import ContentChecks
 from app.services.imports.ai_review_transcription_v4 import (
@@ -271,7 +271,8 @@ def _explicit_options(candidate: dict) -> bool:
                 and _valid_value("options_json", value) and _options_safe(value, candidate))
 
 
-def resolved_problem_codes(result: dict, candidate: dict, corrections: dict, *, bundle: dict, images: list[dict]) -> set[str]:
+def resolved_problem_codes(result: dict, candidate: dict, corrections: dict, *, bundle: dict, images: list[dict],
+                           source_context: dict | None = None) -> set[str]:
     complete = result.get("content_checks", {}).get("source_completeness") == "complete"
     # v4 的 absent 兼容消解不变；v5 不能凭不完整材料中的 absent 撤销门禁。
     if not complete:
@@ -292,8 +293,7 @@ def resolved_problem_codes(result: dict, candidate: dict, corrections: dict, *, 
             if bindings:
                 resolved.add("option_figure_missing")
                 # 该码也可能来自未进入候选的图。只改已有引用不能顺带消解那些未修的归属。
-                if {asset["figure_id"] for _, asset in bindings} == {
-                        asset.get("figure_id") for asset in bundle.get("figure_assets") or []}:
+                if complete_figure_assets(bindings, bundle, images, source_context):
                     resolved.add("figure_binding_unresolved")
         except FigureBindingError:
             pass
@@ -330,7 +330,8 @@ def evaluate_transcription_v5_response(response: TranscriptionV5Response, reques
         applied.append({"field": item.field, "before": deepcopy(before), "after": deepcopy(after), "source": "original",
                         "reason": item.reason, "evidence": item.evidence.model_dump(), "model": deepcopy(request["model"])})
     result["applied_corrections"] = applied
-    resolved = resolved_problem_codes(result, final, corrections, bundle=request["bundle"], images=request["images"])
+    resolved = resolved_problem_codes(result, final, corrections, bundle=request["bundle"], images=request["images"],
+                                      source_context=request.get("source_context"))
     issues = [{"code": item["code"], "message": item["message"]} for item in remaining]
 
     def problem(code: str, message: str) -> None:
@@ -398,8 +399,8 @@ source_content仅报告原图中answer/solution/notes是否存在，每项必须
 每个issue的resolved_by为七候选字段中的不重复数组（最多7项，省略等于[]），声明哪些实际提供的confirmed correction共同完整解决该修前诊断；仅confirmed issue可非空，所有列出的修正都不可缺，不能填没有correction或uncertain correction的字段。字段级issue只能关联自身字段，不能借不相关修正掩盖。source_completeness/transcription/figure_correspondence这三个内容级confirmed issue必须有非空有效resolved_by，或同域具体unresolved；uncertain issue必须同域unresolved且resolved_by=[]。同域已有unresolved的issue不得再声称resolved_by；独立疑问分别保留，不因别处修正而消失。resolved_by只是模型的修前诊断与修复关联，不是应用结果或服务器审计，是否实际安全应用由服务器裁决。
 correction为完整字段替换而非patch，field唯一、非no-op、source=original，certainty=confirmed/uncertain，reason和evidence为短图文观察。文本为原文字符串，absent可空串/null清除错误答案/解析/备注，题干不能清空。选项只能null、字符串数组、{options:字符串数组}或{options:[{label:A至H唯一,text:原文}]}，兼容key；保留真实标签，纯图选项text允许空，但须与对应配图明确关联，不得按位置生成标签。formulas只能null、原文字符串数组或{items:原文字符串数组}。
 figures只允许已有真实资产的role/option_label全量修正。candidate.figures是服务端安全映射；figure_mapping_error非空表示当前不能完整绑定，不得猜测或编造ID，应unresolved。value严格为[{figure_id:已有ID,role:stem或solution,option_label:A至H或null}]，精确覆盖当前全部引用，不增删换资产。solution必须null标签。stem+option_label表示选项配图，同一选项可有多图；不按数量、邻接、坐标、列表顺序推断。若选项与配图都错，给两字段联合完整修正，服务端按修后关联检查。证据须支持每项真正改变的归属。
-bundle状态及图片role只是元数据；source_conflicts只报告元数据冲突，不改bundle、不伪报图文错误。graphic_semantics_version=llm-graphic-bindings-v1时block_roles的graphic_field/option_label是上游明确关系，unknown须对照真图确认，块figure/table类型不等于题干归属。
-题干不能not_applicable；已有选项/公式/图不能not_applicable。uncertain字段必须issue+unresolved。异常content_checks须相关issue（transcription needs_correction也可精确correction）。issue和checks均描述修前状态；内容级issue若被精确修正完整解释，用resolved_by明确关联，例如配图归属错误由figures correction完整修复时，figure_correspondence issue写resolved_by:["figures"]；不要把同一可修问题改报为无关联的泛化疑问，也不要把独立疑问错误关联到已有修正。
+bundle状态及图片role只是元数据；source_conflicts只报告元数据冲突，不改bundle、不伪报图文错误。组卷网来源（source_context.pipeline_version=zjw-question-llm-v1）的bundle.figure_assets中明确标为kind=formula_asset者是公式资源，不是题目配图：仍须审核全部图片及公式转录，不要把它加入figures或因只有公式资源声称缺配图；没有题目配图时figures和figure_correspondence可为not_applicable。content_asset、unknown、未明确标识或不能确定关联的图片不能当公式豁免，须按真图核对。graphic_semantics_version=llm-graphic-bindings-v1时block_roles的graphic_field/option_label是上游明确关系，unknown须对照真图确认，块figure/table类型不等于题干归属。
+题干不能not_applicable；已有选项、公式或题目配图分别不能将对应字段设为not_applicable，公式资源图片本身不等于题目配图。uncertain字段必须issue+unresolved。异常content_checks须相关issue（transcription needs_correction也可精确correction）。issue和checks均描述修前状态；内容级issue若被精确修正完整解释，用resolved_by明确关联，例如配图归属错误由figures correction完整修复时，figure_correspondence issue写resolved_by:["figures"]；不要把同一可修问题改报为无关联的泛化疑问，也不要把独立疑问错误关联到已有修正。
 严格JSON，不含status、生成字段、applied_corrections、repair_outcomes等服务器字段或额外键。身份hash照抄，inspected_image_ids包含全部图ID无重复。以下斜线枚举任选，F/S/E展开：
 {"schema_version":"question-ai-review-transcription-v5","candidate_id":"输入","bundle_hash":"输入","input_content_hash":"输入","inspected_image_ids":["全部真图ID"],
 "content_checks":{"source_completeness":"complete/incomplete/uncertain","transcription":"consistent/needs_correction/uncertain","figure_correspondence":"matched/mismatched/not_applicable/uncertain"},
