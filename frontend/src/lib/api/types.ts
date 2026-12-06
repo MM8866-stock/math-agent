@@ -1114,6 +1114,7 @@ export interface ReviewPolicyDto {
   auto_approve_min_confidence: number
   provisional_min_confidence: number
   random_sample_rate: number
+  duplicate_detection_enabled: boolean
   similar_candidate_threshold: number
   auto_duplicate_threshold: number
 }

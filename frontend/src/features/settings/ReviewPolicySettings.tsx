@@ -95,8 +95,22 @@ export function ReviewPolicySettings() {
         <RatioField label="自动入库最低置信度" value={policy.auto_approve_min_confidence} disabled={saving} onChange={(value) => change('auto_approve_min_confidence', value)} />
         <RatioField label="建议复核最低置信度" value={policy.provisional_min_confidence} disabled={saving} onChange={(value) => change('provisional_min_confidence', value)} />
         <RatioField label="自动入库随机抽查比例" value={policy.random_sample_rate} disabled={saving} onChange={(value) => change('random_sample_rate', value)} />
-        <RatioField label="相似候选最低相似度" value={policy.similar_candidate_threshold} disabled={saving} onChange={(value) => change('similar_candidate_threshold', value)} />
-        <RatioField label="自动重复最低相似度" value={policy.auto_duplicate_threshold} disabled={saving} onChange={(value) => change('auto_duplicate_threshold', value)} />
+        <label className="flex items-center gap-3 rounded-lg border border-slate-200 p-3 text-sm font-medium md:col-span-2">
+          <input
+            type="checkbox"
+            checked={policy.duplicate_detection_enabled}
+            disabled={saving}
+            onChange={(event) => change('duplicate_detection_enabled', event.target.checked)}
+          />
+          <span>
+            启用重复判定
+            <span className="ml-2 font-normal text-slate-500">
+              关闭后新任务导入时跳过相似与重复判定，按新题继续审核流程；保留既有阈值与向量生成。
+            </span>
+          </span>
+        </label>
+        <RatioField label="相似候选最低相似度" value={policy.similar_candidate_threshold} disabled={saving || !policy.duplicate_detection_enabled} onChange={(value) => change('similar_candidate_threshold', value)} />
+        <RatioField label="自动重复最低相似度" value={policy.auto_duplicate_threshold} disabled={saving || !policy.duplicate_detection_enabled} onChange={(value) => change('auto_duplicate_threshold', value)} />
       </div>
       <div className="mt-6 flex flex-wrap gap-3">
         <button type="button" disabled={saving} onClick={() => void save()} className="rounded-lg bg-slate-950 px-4 py-2 text-sm font-medium text-white disabled:opacity-50">{saving ? '保存中' : '保存策略'}</button>

@@ -106,6 +106,7 @@ beforeEach(() => {
         auto_approve_min_confidence: 0.99,
         provisional_min_confidence: 0.95,
         random_sample_rate: 0.05,
+        duplicate_detection_enabled: true,
         similar_candidate_threshold: 0.92,
         auto_duplicate_threshold: 0.98,
       }),
@@ -248,6 +249,40 @@ describe('administrator settings', () => {
 
     expect(screen.getByRole('heading', { name: '无权访问' })).toBeVisible()
     expect(screen.queryByLabelText('自动入库最低置信度')).not.toBeInTheDocument()
+  })
+
+  it('toggles duplicate detection independently while preserving thresholds', async () => {
+    let savedPayload: Record<string, unknown> | null = null
+    server.use(
+      http.put(`${BASE}/settings/review-policy`, async ({ request }) => {
+        savedPayload = (await request.json()) as Record<string, unknown>
+        return HttpResponse.json({ ...savedPayload, version: 2 })
+      }),
+    )
+    const user = userEvent.setup()
+    render(<ReviewPolicySettings />)
+
+    const toggle = await screen.findByRole('checkbox', { name: /启用重复判定/ })
+    expect(toggle).toBeChecked()
+    expect(screen.getByLabelText('相似候选最低相似度')).toBeEnabled()
+    expect(screen.getByLabelText('自动重复最低相似度')).toBeEnabled()
+
+    await user.click(toggle)
+    expect(toggle).not.toBeChecked()
+    expect(screen.getByLabelText('相似候选最低相似度')).toBeDisabled()
+    expect(screen.getByLabelText('自动重复最低相似度')).toBeDisabled()
+    expect(screen.getByLabelText('相似候选最低相似度')).toHaveValue(0.92)
+    expect(screen.getByLabelText('自动重复最低相似度')).toHaveValue(0.98)
+
+    await user.click(screen.getByRole('button', { name: '保存策略' }))
+    await waitFor(() => expect(savedPayload).not.toBeNull())
+    expect(savedPayload).toMatchObject({
+      version: 1,
+      duplicate_detection_enabled: false,
+      similar_candidate_threshold: 0.92,
+      auto_duplicate_threshold: 0.98,
+    })
+    expect(await screen.findByText('当前版本 2')).toBeVisible()
   })
 
   it('restores a failed rebuild after remounting and exposes retry', async () => {
