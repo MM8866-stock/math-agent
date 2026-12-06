@@ -1171,6 +1171,22 @@ export interface ModelProviderDto {
   header_masks: Record<string, string>
 }
 
+/** 模型服务与用途绑定的真实审计变更事件（脱敏，不含密钥明文）。 */
+export interface ModelAuditEventDto {
+  id: UUID
+  entity_type: string
+  entity_id: UUID
+  entity_label: string | null
+  action: string
+  actor_role: string | null
+  purpose: string | null
+  model_name: string | null
+  changes: Record<string, unknown> | null
+  evidence: Record<string, unknown> | null
+  reason: string | null
+  created_at: ISODateTime
+}
+
 /** 提交服务商配置时的模型条目，source 可省略。 */
 export interface ModelProviderModelInputDto extends Omit<ModelProviderModelDto, 'source' | 'input_price' | 'output_price' | 'price_updated_at'> {
   source?: 'remote' | 'custom' | 'legacy'

@@ -9,6 +9,7 @@ import type {
   ChatBindingPurpose,
   RecognitionPurpose,
   EmbeddingRebuildDto,
+  ModelAuditEventDto,
   ModelBindingDto,
   ModelBindingPurposeDto,
   ModelPriceResultDto,
@@ -143,6 +144,23 @@ export async function disableModelProvider(providerId: string, version: number) 
     `/settings/model-providers/${providerId}/disable`,
     { version },
   )
+  return data
+}
+
+/** 重新启用已停用的服务商，返回启用后的服务商；不自动改动用途绑定。 */
+export async function enableModelProvider(providerId: string, version: number) {
+  const { data } = await api.post<ModelProviderDto>(
+    `/settings/model-providers/${providerId}/enable`,
+    { version },
+  )
+  return data
+}
+
+/** 获取模型服务商与用途绑定的真实审计变更记录（按时间倒序）。 */
+export async function getModelAuditEvents(limit = 50) {
+  const { data } = await api.get<ModelAuditEventDto[]>('/settings/model-audit-events', {
+    params: { limit },
+  })
   return data
 }
 

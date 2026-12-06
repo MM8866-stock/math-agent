@@ -4,6 +4,7 @@
  */
 
 import type { ApiErrorDetail } from '@/lib/api/types'
+import { toPurposeLabel } from './settings'
 
 
 /** 统一的错误展示模型：中文文案、请求 ID 与冲突/权限/校验标记。 */
@@ -29,6 +30,8 @@ const messages: Record<string, string> = {
   VERSION_CONFLICT: '数据已被其他操作更新，请刷新后重试。',
   RESOURCE_NOT_FOUND: '请求的数据不存在或已被删除。',
   RESOURCE_IN_USE: '该数据仍被其他内容引用，暂时不能删除。',
+  RESOURCE_ALREADY_EXISTS: '该名称或配置已存在，请更换后重试。',
+  CONFIG_DISABLED: '所选配置或服务商已停用，请先启用后再操作。',
   RESULT_IS_CURRENT: '当前生效的处理结果不能删除。',
   PERMISSION_DENIED: '当前账号没有执行此操作的权限。',
   ACCESS_DENIED: '当前账号没有执行此操作的权限。',
@@ -43,7 +46,7 @@ const messages: Record<string, string> = {
   QUESTION_RETRIEVAL_INDEX_UNAVAILABLE: '当前独立检索空间没有可用索引，请显式分析题目后重试；不会回退为关键词检索。',
   QUESTION_RETRIEVAL_QUERY_FAILED: '独立语义查询暂不可用，请检查检索模型连接后重试；不会回退为关键词检索。',
   BINDING_FAILED: '模型连接测试失败，请检查服务地址和配置。',
-  MODEL_NOT_CONFIGURED: '尚未配置题目向量模型，请先在模型设置中完成配置。',
+  MODEL_NOT_CONFIGURED: '所选模型配置不可用或尚未配置，请先在模型服务中检查配置。',
   SPLIT_MODEL_UNAVAILABLE: '尚未启用可用的切题模型，请先在模型服务中启用后再导入。',
   EMBEDDING_NAMESPACE_QUARANTINED: '当前题目向量正在修复，检索和新导入暂不可用，请稍后重试。',
 }
@@ -247,6 +250,45 @@ function describeFields(fields: Record<string, string>): string {
     .join(' ')
 }
 
+/** 只从 RESOURCE_IN_USE 的白名单结构中拼出可行动中文说明，不回显原始文本。 */
+function resourceInUseText(details: unknown): string | null {
+  if (!details || typeof details !== 'object') return null
+  const record = details as { reason?: unknown; affected_purposes?: unknown }
+  const purposes = Array.isArray(record.affected_purposes)
+    ? record.affected_purposes
+        .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+        .map((item) => toPurposeLabel(item))
+    : []
+  const purposeList = purposes.length > 0 ? `（${purposes.join('、')}）` : ''
+  if (record.reason === 'provider_protected_bindings') {
+    return `该服务商正被运行中的用途配置使用${purposeList}，暂不可停用。`
+  }
+  if (record.reason === 'provider_must_be_disabled') {
+    return '删除服务商前请先停用该服务商。'
+  }
+  if (record.reason === 'provider_has_bindings') {
+    return `该服务商仍关联用途配置${purposeList}，请先删除对应绑定后再删除服务商。`
+  }
+  return null
+}
+
+/** 按稳定分类映射 MODEL_NOT_CONFIGURED，避免非向量场景误提示「尚未配置题目向量模型」。 */
+function modelNotConfiguredText(message: string): string {
+  if (/embedding/i.test(message)) {
+    return '尚未配置题目向量模型，请先在模型设置中完成配置。'
+  }
+  if (/服务商已停用|provider is disabled/i.test(message)) {
+    return '绑定的模型服务商已停用，请先启用服务商或切换其他可用配置。'
+  }
+  if (/最大输出 tokens/i.test(message)) {
+    return '请先在服务商连接中配置该模型的真实最大输出 tokens。'
+  }
+  if (/用途已停用/i.test(message)) {
+    return '该模型用途已停用，请先在模型服务中恢复启用。'
+  }
+  return messages.MODEL_NOT_CONFIGURED
+}
+
 /**
  * 把任意异常归一成界面可展示的错误视图。
  *
@@ -276,10 +318,16 @@ export function toErrorView(error: unknown): ErrorView {
     const connectionText = detail.code === 'BINDING_FAILED'
       ? connectionFailureText(bindingFailureReason(detail.details))
       : null
+    const inUseText = detail.code === 'RESOURCE_IN_USE'
+      ? resourceInUseText(detail.details)
+      : null
+    const unconfiguredText = detail.code === 'MODEL_NOT_CONFIGURED'
+      ? modelNotConfiguredText(detail.message)
+      : null
     return {
       message: ['RECOGNITION_MODEL_UNAVAILABLE', 'PDF_ADMISSION_REJECTED'].includes(detail.code) && detail.message
         ? detail.message
-        : connectionText || described || serverText || messages[detail.code] || '操作失败，请稍后重试。',
+        : connectionText || inUseText || unconfiguredText || described || serverText || messages[detail.code] || '操作失败，请稍后重试。',
       requestId: detail.request_id || undefined,
       conflict: detail.code === 'VERSION_CONFLICT',
       forbidden: detail.code === 'PERMISSION_DENIED' || detail.code === 'ACCESS_DENIED',

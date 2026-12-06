@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { toErrorView } from '@/lib/view-models/errors'
 import { toPaperView } from '@/lib/view-models/papers'
 import { toQuestionView } from '@/lib/view-models/questions'
+import { isProviderConnectionSuccess, toProviderConnectionStatusView } from '@/lib/view-models/settings'
 import { toStatusView } from '@/lib/view-models/status'
 
 
@@ -186,5 +187,55 @@ describe('observed business envelopes', () => {
     expect(missing.message).toBe('请求的数据不存在或已被删除。')
     expect(missing.requestId).toBe('req-missing')
     expect(missing.message).not.toBe('操作失败，请稍后重试。')
+  })
+
+  it('maps provider connection statuses without reusing import failure copy', () => {
+    expect(toProviderConnectionStatusView('success')).toEqual({ label: '连接正常', tone: 'success' })
+    expect(toProviderConnectionStatusView('succeeded')).toEqual({ label: '连接正常', tone: 'success' })
+    expect(toProviderConnectionStatusView('failed')).toEqual({ label: '连接测试失败', tone: 'danger' })
+    expect(toProviderConnectionStatusView(null)).toEqual({ label: '尚未测试', tone: 'neutral' })
+    expect(isProviderConnectionSuccess('success')).toBe(true)
+    expect(isProviderConnectionSuccess('succeeded')).toBe(true)
+    expect(isProviderConnectionSuccess('failed')).toBe(false)
+  })
+
+  it('distinguishes duplicate names, disabled configs, in-use bindings, and non-embedding model errors', () => {
+    const duplicate = toErrorView({
+      response: { data: { error: { code: 'RESOURCE_ALREADY_EXISTS', message: 'Model provider name already exists' } } },
+    })
+    expect(duplicate.conflict).toBe(false)
+    expect(duplicate.message).toBe('该名称或配置已存在，请更换后重试。')
+
+    const disabled = toErrorView({
+      response: { data: { error: { code: 'CONFIG_DISABLED', message: 'Model provider is disabled' } } },
+    })
+    expect(disabled.message).toBe('所选配置或服务商已停用，请先启用后再操作。')
+
+    const inUse = toErrorView({
+      response: {
+        data: {
+          error: {
+            code: 'RESOURCE_IN_USE',
+            message: 'Model provider still has model bindings',
+            details: {
+              reason: 'provider_has_bindings',
+              affected_purposes: ['question_layout', 'question_review'],
+            },
+          },
+        },
+      },
+    })
+    expect(inUse.conflict).toBe(false)
+    expect(inUse.message).toBe('该服务商仍关联用途配置（题目定位模型、审核模型），请先删除对应绑定后再删除服务商。')
+
+    const providerDisabledModel = toErrorView({
+      response: { data: { error: { code: 'MODEL_NOT_CONFIGURED', message: '模型服务商已停用' } } },
+    })
+    expect(providerDisabledModel.message).toBe('绑定的模型服务商已停用，请先启用服务商或切换其他可用配置。')
+
+    const genericUnconfigured = toErrorView({
+      response: { data: { error: { code: 'MODEL_NOT_CONFIGURED', message: 'Current model provider revision is unavailable' } } },
+    })
+    expect(genericUnconfigured.message).toBe('所选模型配置不可用或尚未配置，请先在模型服务中检查配置。')
   })
 })

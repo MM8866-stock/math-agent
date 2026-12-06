@@ -17,15 +17,28 @@ export interface ProviderView {
   version: number
 }
 
+/** 判断服务商连接状态是否代表连通正常（后端写库值为 success，兼容旧测试夹具 succeeded）。 */
+export function isProviderConnectionSuccess(status: string | null | undefined): boolean {
+  return status === 'success' || status === 'succeeded'
+}
+
+/** 服务商连通性测试状态的中文文案与语义色调，避免复用导入任务的「处理失败」。 */
+export function toProviderConnectionStatusView(
+  status: string | null | undefined,
+): StatusView {
+  if (!status) return { label: '尚未测试', tone: 'neutral' }
+  if (isProviderConnectionSuccess(status)) return { label: '连接正常', tone: 'success' }
+  if (status === 'failed') return { label: '连接测试失败', tone: 'danger' }
+  return toStatusView(status)
+}
+
 /** 把服务商 DTO 转成视图模型；从未测试过的连接状态显示为「尚未测试」。 */
 export function toProviderView(dto: ModelProviderDto): ProviderView {
   return {
     id: dto.id,
     name: dto.name,
     keyLabel: dto.has_api_key ? `密钥已配置 · ${dto.key_mask}` : '密钥未配置',
-    connectionStatus: dto.connection_status
-      ? toStatusView(dto.connection_status)
-      : { label: '尚未测试', tone: 'neutral' },
+    connectionStatus: toProviderConnectionStatusView(dto.connection_status),
     enabledLabel: dto.enabled ? '已启用' : '已停用',
     version: dto.version,
   }
@@ -121,4 +134,42 @@ const PURPOSE_LABELS: Record<string, string> = {
 /** 把模型用途枚举翻成中文标签，未知用途给通用兜底文案。 */
 export function toPurposeLabel(purpose: string): string {
   return PURPOSE_LABELS[purpose] || '其他模型用途'
+}
+
+const AUDIT_ACTION_LABELS: Record<string, string> = {
+  'model_provider.created': '添加服务商',
+  'model_provider.updated': '更新服务商配置',
+  'model_provider.disabled': '停用服务商',
+  'model_provider.enabled': '重新启用服务商',
+  'model_provider.deleted': '删除服务商',
+  'model_provider.connection_tested': '测试服务商连接',
+  'model_provider.price_updated': '更新模型单价',
+  'model_binding.draft_created': '创建模型绑定草稿',
+  'model_binding.test_started': '发起绑定测试',
+  'model_binding.test_succeeded': '绑定测试通过',
+  'model_binding.test_failed': '绑定测试失败',
+  'model_binding.activated': '启用模型绑定',
+  'model_binding.disabled': '停用模型绑定',
+  'model_binding.enabled': '恢复启用模型绑定',
+  'model_binding.deleted': '删除模型绑定',
+  'model_binding.layout_capacity_cloned': '克隆定位容量配置',
+  'model_purpose_control.updated': '更新用途策略',
+  'embedding_rebuild.created': '发起向量重建',
+  'embedding_rebuild.cancelled': '取消向量重建',
+  'embedding_rebuild.retried': '重试向量重建失败项',
+  'embedding_rebuild.completed': '向量重建完成',
+  'embedding_rebuild.failed': '向量重建失败',
+}
+
+/** 把模型设置审计动作翻成中文标签。 */
+export function toAuditActionLabel(action: string): string {
+  return AUDIT_ACTION_LABELS[action] || '配置变更'
+}
+
+/** 把审计操作者角色翻成中文。 */
+export function toActorRoleLabel(role: string | null | undefined): string {
+  if (role === 'admin') return '管理员'
+  if (role === 'system') return '系统'
+  if (role === 'user') return '普通用户'
+  return '未知角色'
 }
