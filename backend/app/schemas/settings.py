@@ -591,6 +591,9 @@ class QuestionRetrievalEmbeddingDraftCreate(QuestionEmbeddingDraftCreate):
     )
 
 
+PolicyThinkingLevel = Literal["inherit", "off", "minimal", "low", "medium", "high", "xhigh", "max"]
+
+
 class QuestionSplitParameters(_StrictSettingsModel):
     """切题大模型调用参数；不含密钥，密钥始终来自服务商密文。"""
 
@@ -601,6 +604,7 @@ class QuestionSplitParameters(_StrictSettingsModel):
     timeout_seconds: int = Field(default=120, ge=5, le=600, strict=True)
     max_attempts: int = Field(default=2, ge=1, le=5, strict=True)
     max_input_chars: int = Field(default=24000, ge=1000, le=200000, strict=True)
+    thinking_level: PolicyThinkingLevel = "inherit"
     response_format: Literal["json_object", "text"] = "json_object"
     prompt_version: Literal["split-v1"] = "split-v1"
     api_path: str = Field(default="/chat/completions", max_length=128, strict=True)

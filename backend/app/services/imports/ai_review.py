@@ -721,6 +721,7 @@ def _network_review(run: _Run, model, request: dict, logical_call_id: uuid.UUID)
             timeout_seconds=float(run.binding["request_parameters"]["timeout_seconds"]),
             api_style=model.api_style, custom_headers=model.custom_headers,
             default_thinking_level=model.default_thinking_level,
+            **({"thinking_level": model.thinking_level} if getattr(model, "thinking_level", None) else {}),
             usage=ChatUsageContext(purpose=REVIEW_PURPOSE, provider_id=model.provider_id, binding_id=model.binding_id,
                                    revision_id=model.revision_id, task_id=run.job_id, logical_call_id=logical_call_id),
         )

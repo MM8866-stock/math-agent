@@ -237,6 +237,7 @@ async def _vision_extract(db, job, question, images: list[bytes]) -> dict:
         timeout_seconds=model.timeout_seconds,
         api_style=model.api_style,
         custom_headers=model.custom_headers,
+        **({"thinking_level": model.thinking_level} if getattr(model, "thinking_level", None) else {}),
         usage=_usage_context(model, "question_extract_vision", getattr(job, "id", None)),
     )
     return _json_content(payload)
@@ -296,6 +297,7 @@ async def _structure_text(model, markdown: str, *, job_id=None) -> dict:
         timeout_seconds=model.timeout_seconds,
         api_style=model.api_style,
         custom_headers=model.custom_headers,
+        **({"thinking_level": model.thinking_level} if getattr(model, "thinking_level", None) else {}),
         usage=_usage_context(model, "question_extract_text", job_id),
     )
     return _json_content(payload)
@@ -1251,6 +1253,7 @@ async def _vision_region_extract(db, job, messages: list[dict]) -> dict:
         timeout_seconds=model.timeout_seconds,
         api_style=model.api_style,
         custom_headers=model.custom_headers,
+        **({"thinking_level": model.thinking_level} if getattr(model, "thinking_level", None) else {}),
         usage=_usage_context(model, "question_extract_vision", getattr(job, "id", None)),
     )
     return _json_content(payload)

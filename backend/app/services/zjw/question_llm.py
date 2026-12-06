@@ -494,6 +494,7 @@ async def _vision(db, job_id, prepared, *, correction=None, before_call=None) ->
         max_output_tokens=model.max_output_tokens, response_format="json_object",
         api_path=model.api_path, timeout_seconds=max(_VISION_TIMEOUT_SECONDS, model.timeout_seconds),
         api_style=model.api_style, custom_headers=model.custom_headers,
+        **({"thinking_level": model.thinking_level} if getattr(model, "thinking_level", None) else {}),
         usage=usage,
     )
     return parse_question_response(payload)

@@ -90,6 +90,11 @@ def _validate_binding(binding: object) -> None:
         raise _invalid("审核请求协议或提示词版本无效")
     if any(not _finite_number(parameters.get(key)) for key in ("temperature", "top_p")):
         raise _invalid("审核采样参数不完整或无效")
+    thinking_level = parameters.get("thinking_level")
+    if thinking_level is not None and thinking_level not in {
+        "inherit", "off", "minimal", "low", "medium", "high", "xhigh", "max"
+    }:
+        raise _invalid("审核思考强度配置无效")
 
 
 def _validate_single_vision(inputs: Mapping[str, object]) -> None:

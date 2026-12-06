@@ -418,6 +418,8 @@ async def _chat(
         response_format=model.response_format, api_path=model.api_path, timeout_seconds=model.timeout_seconds,
         api_style=model.api_style, custom_headers=model.custom_headers,
         usage=_layout_usage_context(model),
+        default_thinking_level=getattr(model, "default_thinking_level", None),
+        **({"thinking_level": model.thinking_level} if getattr(model, "thinking_level", None) else {}),
     )
     choices = payload.get("choices") if isinstance(payload, dict) else None
     observation = _LABEL_CALL_OBSERVATION.get()

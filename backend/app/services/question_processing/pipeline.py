@@ -174,6 +174,7 @@ async def execute_run(db, *, run_id, gateway=None):
                 max_output_tokens=parameters["max_output_tokens"], response_format="json_object",
                 api_path=parameters.get("api_path", "/chat/completions"),
                 timeout_seconds=min(float(parameters.get("timeout_seconds", 120)), 600),
+                **({"thinking_level": parameters["thinking_level"]} if parameters.get("thinking_level") not in (None, "", "inherit") else {}),
                 usage=usage_context(model, task_id=run.id))
             card = validate_card(_content_of(payload), catalog=catalog, snapshot=run.input_snapshot)
             vector, index_error = None, None

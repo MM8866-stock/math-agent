@@ -161,8 +161,13 @@ def test_migration_seed_each_purpose_and_effective_reasoning():
     for purpose in module.PURPOSES:
         defaults, source = module.seed_values(purpose, {})
         policy_defaults = {key: value for key, value in defaults.items() if key != "max_output_tokens"}
-        assert policy_defaults == parameter_defaults(purpose)
-        assert validate_parameters(purpose, policy_defaults) == policy_defaults
+        assert policy_defaults == {
+            key: value for key, value in parameter_defaults(purpose).items() if key != "thinking_level"
+        }
+        assert validate_parameters(purpose, policy_defaults) == {
+            **policy_defaults,
+            "thinking_level": "inherit",
+        }
         values, source = module.seed_values(purpose, {purpose: old})
         if purpose == "question_layout":
             assert [
@@ -235,5 +240,47 @@ def test_migration_follows_historical_disabled_fallback_without_bypassing_review
     )
     for blocked in (disabled, {**disabled, "is_enabled": True, "available": False}):
         values, source = module.seed_values(purpose, {**rows, purpose: blocked})
-        assert {key: value for key, value in values.items() if key != "max_output_tokens"} == parameter_defaults(purpose)
+        assert {key: value for key, value in values.items() if key != "max_output_tokens"} == {
+            key: value for key, value in parameter_defaults(purpose).items() if key != "thinking_level"
+        }
         assert source == "purpose-default:no-effective-binding"
+
+
+@pytest.mark.asyncio
+async def test_policy_per_purpose_thinking_level_independent_and_validated(db_session, http_client):
+    headers = _authorization(ADMIN_ID, "admin")
+    layout = (await http_client.get(URL + "/question_layout", headers=headers)).json()
+    review = (await http_client.get(URL + "/question_review", headers=headers)).json()
+    assert layout["parameters"]["thinking_level"] == "inherit"
+    assert "thinking_level" in layout["editable_fields"]
+    assert review["parameters"]["thinking_level"] == "inherit"
+
+    r1 = await http_client.patch(
+        URL + "/question_layout",
+        headers=headers,
+        json={"version": layout["version"], "parameters": {"thinking_level": "off"}},
+    )
+    assert r1.status_code == 200, r1.text
+    assert r1.json()["parameters"]["thinking_level"] == "off"
+    assert r1.json()["parameters"]["timeout_seconds"] == layout["parameters"]["timeout_seconds"]
+
+    r2 = await http_client.patch(
+        URL + "/question_review",
+        headers=headers,
+        json={"version": review["version"], "parameters": {"thinking_level": "medium"}},
+    )
+    assert r2.status_code == 200, r2.text
+    assert r2.json()["parameters"]["thinking_level"] == "medium"
+
+    # 各自独立：改 question_review 不影响 question_layout。
+    layout_after = (await http_client.get(URL + "/question_layout", headers=headers)).json()
+    assert layout_after["parameters"]["thinking_level"] == "off"
+
+    # 非法值拒绝。
+    bad = await http_client.patch(
+        URL + "/question_layout",
+        headers=headers,
+        json={"version": layout_after["version"], "parameters": {"thinking_level": "turbo"}},
+    )
+    assert bad.status_code == 422
+

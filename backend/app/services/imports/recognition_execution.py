@@ -148,6 +148,7 @@ def call_json(model, messages, *, purpose=None, job_id=None):
             messages=messages, temperature=0, top_p=1, max_output_tokens=model.max_output_tokens,
             response_format='json_object', api_path=model.api_path, timeout_seconds=model.timeout_seconds,
             api_style=model.api_style, custom_headers=model.custom_headers,
+            **({"thinking_level": model.thinking_level} if getattr(model, "thinking_level", None) else {}),
             usage=_usage_context(model, purpose, job_id) if purpose and job_id else None,
         )
         # 保留收到的完整响应，即使截断/非 JSON；下游严格 schema 会拒绝，

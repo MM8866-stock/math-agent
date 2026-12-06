@@ -238,6 +238,11 @@ async def _load_call(db, snapshot: dict) -> SplitModelCall:
         revision_id=revision.id,
         context_window=parameters["context_window"],
         default_thinking_level=parameters.get("default_thinking_level"),
+        thinking_level=(
+            parameters.get("thinking_level")
+            if parameters.get("thinking_level") not in (None, "", "inherit")
+            else None
+        ),
     )
 
 
@@ -380,6 +385,7 @@ async def _call_once(
             api_style=call.api_style,
             custom_headers=call.custom_headers,
             usage=usage,
+            **({"thinking_level": call.thinking_level} if getattr(call, "thinking_level", None) else {}),
         )
     except BaseException as exc:  # noqa: BLE001 - 结果不明一律保守记账
         settled = "unknown"

@@ -660,9 +660,40 @@ def _chat_payload(
         payload["response_format"] = {"type": "json_object"}
     return payload
 
-def _apply_thinking_level(payload, api_style, level):
-    """按连接协议发送模型默认思考级别；不在流程层另设覆盖值。"""
+_ENABLE_THINKING_OFF_HOST_SUFFIXES = (
+    "siliconflow.cn",
+    "siliconflow.com",
+    "dashscope.aliyuncs.com",
+    "deepseek.com",
+)
+
+
+def _supports_enable_thinking_toggle(hostname: str | None) -> bool:
+    if not hostname:
+        return False
+    host = hostname.strip().lower().rstrip(".")
+    return any(host == suffix or host.endswith(f".{suffix}") for suffix in _ENABLE_THINKING_OFF_HOST_SUFFIXES)
+
+
+def _apply_thinking_level(
+    payload,
+    api_style,
+    level,
+    *,
+    hostname: str | None = None,
+    supports_reasoning: bool = False,
+):
+    """按连接协议发送有效思考级别（用途显式覆盖优先，否则沿用模型默认）。"""
     if not level or level == "off":
+        if (
+            level == "off"
+            and api_style not in {"responses", "anthropic_messages", "google_generative_ai"}
+        ):
+            if _supports_enable_thinking_toggle(hostname):
+                payload["enable_thinking"] = False
+            elif supports_reasoning:
+                # 本地/OpenAI 兼容推理代理（如 workbuddy）用 reasoning_effort="none" 关闭默认思考。
+                payload["reasoning_effort"] = "none"
         return
     if api_style == "responses":
         payload["reasoning"] = {"effort": level}
@@ -673,6 +704,71 @@ def _apply_thinking_level(payload, api_style, level):
         payload["generationConfig"]["thinkingConfig"] = {"thinkingLevel": level}
     else:
         payload["reasoning_effort"] = level
+
+
+def _parse_chat_sse_stream(raw_bytes: bytes, fallback_model: str) -> dict[str, object]:
+    """将 OpenAI 兼容 SSE 流聚合为标准 chat.completion 响应对象，保留 usage 与 finish_reason。"""
+    text = raw_bytes.decode("utf-8")
+    response_id: str | None = None
+    model_name: str = fallback_model
+    content_parts: list[str] = []
+    reasoning_parts: list[str] = []
+    finish_reason: str | None = None
+    usage: dict[str, object] | None = None
+    saw_event = False
+
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith(":"):
+            continue
+        if not stripped.startswith("data:"):
+            continue
+        data = stripped[5:].strip()
+        if not data or data == "[DONE]":
+            continue
+        event = json.loads(data)
+        if not isinstance(event, dict):
+            continue
+        saw_event = True
+        if isinstance(event.get("id"), str) and not response_id:
+            response_id = event["id"]
+        if isinstance(event.get("model"), str) and event["model"]:
+            model_name = event["model"]
+        if isinstance(event.get("usage"), dict) and event["usage"]:
+            usage = event["usage"]
+        choices = event.get("choices")
+        if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+            first = choices[0]
+            if isinstance(first.get("finish_reason"), str) and first["finish_reason"]:
+                finish_reason = first["finish_reason"]
+            delta = first.get("delta")
+            if isinstance(delta, dict):
+                piece = delta.get("content")
+                if isinstance(piece, str):
+                    content_parts.append(piece)
+                reasoning = delta.get("reasoning_content")
+                if isinstance(reasoning, str):
+                    reasoning_parts.append(reasoning)
+            message = first.get("message")
+            if isinstance(message, dict) and not content_parts:
+                piece = message.get("content")
+                if isinstance(piece, str):
+                    content_parts.append(piece)
+
+    if not saw_event:
+        raise ValueError("invalid_json_response")
+    message_obj: dict[str, object] = {"role": "assistant", "content": "".join(content_parts)}
+    if reasoning_parts:
+        message_obj["reasoning_content"] = "".join(reasoning_parts)
+    choice: dict[str, object] = {"index": 0, "message": message_obj}
+    if finish_reason is not None:
+        choice["finish_reason"] = finish_reason
+    result: dict[str, object] = {"model": model_name, "choices": [choice]}
+    if response_id is not None:
+        result["id"] = response_id
+    if usage is not None:
+        result["usage"] = usage
+    return result
 
 
 def _multimodal_chat_payload(
@@ -1125,6 +1221,8 @@ class ModelProviderHttpGateway:
         api_style: str = "chat_completions",
         custom_headers: dict[str, str] | None = None,
         default_thinking_level: str | None = None,
+        thinking_level: str | None = None,
+        supports_reasoning: bool = False,
     ) -> object:
         transport = self._transport or PinnedAsyncHTTPTransport(target)
         request_path = api_path if api_path != "/chat/completions" else _chat_path(api_style, model, api_key)
@@ -1137,9 +1235,30 @@ class ModelProviderHttpGateway:
             max_output_tokens,
             response_format,
         )
-        _apply_thinking_level(payload, api_style, default_thinking_level)
-        # 响应完整性保护随模型输出容量增长，不能用固定 1 MB 截短大输出模型。
-        max_response_bytes = max(self._max_response_bytes, max_output_tokens * 32)
+        effective_thinking = (
+            thinking_level
+            if thinking_level not in (None, "", "inherit")
+            else default_thinking_level
+        )
+        _apply_thinking_level(
+            payload,
+            api_style,
+            effective_thinking,
+            hostname=target.hostname,
+            supports_reasoning=supports_reasoning,
+        )
+        use_sse = api_style == "chat_completions" and (
+            target.api_url.startswith("https://")
+            or supports_reasoning
+            or max_output_tokens > 8192
+        )
+        if use_sse:
+            payload["stream"] = True
+            payload["stream_options"] = {"include_usage": True}
+        # 响应完整性保护随模型输出容量增长，不能用固定 1 MB 截短大输出模型；
+        # SSE 逐 token 包裹额外开销更大，按 256 B/token 放宽线字节上限。
+        per_token_bytes = 256 if use_sse else 32
+        max_response_bytes = max(self._max_response_bytes, max_output_tokens * per_token_bytes)
         async with httpx.AsyncClient(
             transport=transport,
             timeout=httpx.Timeout(
@@ -1160,6 +1279,7 @@ class ModelProviderHttpGateway:
                 if 300 <= response.status_code < 400:
                     raise ValueError("redirect_not_allowed")
                 response.raise_for_status()
+                content_type = (response.headers.get("Content-Type") or "").lower()
                 content_length = response.headers.get("Content-Length")
                 if content_length is not None and int(content_length) > max_response_bytes:
                     raise ValueError("response_too_large")
@@ -1170,7 +1290,14 @@ class ModelProviderHttpGateway:
                     if size > max_response_bytes:
                         raise ValueError("response_too_large")
                     chunks.append(chunk)
-        result = json.loads(b"".join(chunks))
+        raw_body = b"".join(chunks)
+        stripped = raw_body.lstrip()
+        if "text/event-stream" in content_type or (
+            use_sse and (stripped.startswith(b"data:") or stripped.startswith(b":"))
+        ):
+            result = _parse_chat_sse_stream(raw_body, model)
+        else:
+            result = json.loads(raw_body)
         return _normalize_chat_payload(result, api_style, model)
 
     async def chat(
@@ -1190,6 +1317,8 @@ class ModelProviderHttpGateway:
         custom_headers: dict[str, str] | None = None,
         usage: ChatUsageContext | None = None,
         default_thinking_level: str | None = None,
+        thinking_level: str | None = None,
+        supports_reasoning: bool | None = None,
     ) -> object:
         """调用对话补全接口并规范化返回内容。
 
@@ -1210,6 +1339,8 @@ class ModelProviderHttpGateway:
                 )
                 max_output_tokens = runtime["max_output_tokens"]
                 default_thinking_level = runtime["default_thinking_level"]
+                if supports_reasoning is None:
+                    supports_reasoning = bool(runtime.get("supports_reasoning"))
             remaining = deadline - asyncio.get_running_loop().time()
             if remaining <= 0:
                 raise TimeoutError
@@ -1235,6 +1366,8 @@ class ModelProviderHttpGateway:
                     api_style=api_style,
                     custom_headers=custom_headers,
                     default_thinking_level=default_thinking_level,
+                    thinking_level=thinking_level,
+                    supports_reasoning=bool(supports_reasoning),
                 ),
                 timeout=remaining,
             )

@@ -96,6 +96,7 @@ class SplitModelCall:
     revision_id: uuid.UUID | None = None
     context_window: int | None = None
     default_thinking_level: str | None = None
+    thinking_level: str | None = None
 
     def __repr__(self) -> str:
         return (
@@ -210,6 +211,11 @@ def load_active_split_model(db: Session) -> SplitModelCall:
         revision_id=revision.id,
         context_window=parameters["context_window"],
         default_thinking_level=parameters.get("default_thinking_level"),
+        thinking_level=(
+            parameters.get("thinking_level")
+            if parameters.get("thinking_level") not in (None, "", "inherit")
+            else None
+        ),
     )
 
 
@@ -370,6 +376,7 @@ async def _request_questions(
                 api_style=model.api_style,
                 custom_headers=model.custom_headers,
                 usage=usage,
+                **({"thinking_level": model.thinking_level} if model.thinking_level else {}),
             )
             questions = _questions_from_payload(
                 payload, markdown, lines, window_start, window_end, allowed_ids, allowed_pages
