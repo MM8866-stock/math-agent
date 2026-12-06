@@ -98,7 +98,7 @@ def _claim(db: Session, job_id: uuid.UUID) -> _Attempt | list[QuestionCandidate]
         raise ImportStageSuperseded("ROUTING_ATTEMPT_STALE", "题目分流已不再适用", retryable=False)
     if state.get("status") == "running" and state.get("attempt_token") and not _lease_expired(state):
         db.commit()
-        raise _error("ROUTING_IN_PROGRESS", "题目分流阶段仍在处理中")
+        raise ImportStageSuperseded("ROUTING_IN_PROGRESS", "题目分流阶段仍在处理中", retryable=False)
     if job.cancel_requested:
         error = _error("ROUTING_CANCELLED", "题目分流阶段已取消", retryable=False)
         _mark_failed(db, job, error)

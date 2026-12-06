@@ -51,6 +51,7 @@ from app.utils.errors import BusinessError
 from app.services.zjw.paper_rule_splitter import reorder_markdown_by_marker_order
 from app.services.imports.stages.prepare_pdf import (
     ImportStageError,
+    ImportStageSuperseded,
     _cleanup_asset,
     _inspect_pdf_file,
     _new_asset,
@@ -406,6 +407,8 @@ def run_mineru(
 
     try:
         existing = _claim(db, job_id, version)
+    except ImportStageSuperseded:
+        raise
     except ImportStageError as exc:
         error = _localize_error(exc)
         if error.code != "MINERU_IN_PROGRESS":
@@ -521,7 +524,7 @@ def _claim(db: Session, job_id: uuid.UUID, version: str) -> _Attempt | Processin
     if state.get("status") == "running" and state.get("attempt_token"):
         if not _lease_expired(state):
             db.commit()
-            raise _local_error("MINERU_IN_PROGRESS", "MinerU 阶段仍在处理中")
+            raise ImportStageSuperseded("MINERU_IN_PROGRESS", "MinerU 阶段仍在处理中", retryable=False)
     if job.cancel_requested:
         error = _local_error("MINERU_CANCELLED", "MinerU 阶段已取消")
         _mark_failed(db, job, error)

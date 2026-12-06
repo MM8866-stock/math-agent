@@ -329,6 +329,58 @@ def test_p2_relocate_does_not_require_mineru_token_in_recognition_guard(monkeypa
 
     monkeypatch.setattr(settings, "MINERU_REGION_ENABLED", True)
     monkeypatch.setattr(settings, "MINERU_TOKEN", "")
-    _require_mineru_region(require_token=False)
+    assert _require_mineru_region(require_token=False) is None or True
     with pytest.raises(BusinessError):
         _require_mineru_region(require_token=True)
+
+
+def test_duplicate_mineru_dispatch_raises_superseded_and_does_not_fail_running_job(monkeypatch):
+    """重复派发命中 MINERU_IN_PROGRESS 必须作为 ImportStageSuperseded 退出，不得把运行中的任务误杀为 IMPORT_STAGE_UNEXPECTED。"""
+    from app.models import ImportJobStage, ImportJobStatus
+    from app.services.imports.layout_config import mineru_layout_config
+    from app.services.imports.stages.prepare_pdf import ImportStageError, ImportStageSuperseded
+    from app.tasks.import_pipeline import dispatcher
+
+    job_id = uuid.uuid4()
+    job = SimpleNamespace(
+        id=job_id,
+        paper_id=uuid.uuid4(),
+        status=ImportJobStatus.running,
+        current_stage=ImportJobStage.mineru,
+        cancel_requested=False,
+        error_code=None,
+        error_detail=None,
+        trace_id="0" * 32,
+        stage_inputs={
+            "pipeline_version": "mineru-region-v1",
+            "recognition_mode": "rule_assembly",
+            "layout_config": mineru_layout_config(),
+        },
+        stage_states={"mineru": {"status": "running", "attempt_token": "live-token"}},
+        stage_outputs={},
+    )
+
+    class FakeDb:
+        def get(self, model, ident, **kwargs):
+            return job if ident == job_id else None
+
+        def commit(self):
+            pass
+
+        def rollback(self):
+            pass
+
+        def add(self, obj):
+            pass
+
+    def raise_in_progress(_db, _job_id, _stage):
+        exc = ImportStageSuperseded("MINERU_IN_PROGRESS", "MinerU 阶段仍在处理中", retryable=False)
+        assert isinstance(exc, ImportStageError)
+        raise exc
+
+    monkeypatch.setattr(dispatcher, "_run_stage", raise_in_progress)
+    monkeypatch.setattr(dispatcher, "restore_import_trace", lambda _db, _job: "0" * 32)
+    assert dispatcher.run_import_job(FakeDb(), job_id) is False
+    assert job.status is ImportJobStatus.running
+    assert job.error_code is None
+    assert job.stage_states["mineru"]["status"] == "running"

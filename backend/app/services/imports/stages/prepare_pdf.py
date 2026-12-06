@@ -404,7 +404,7 @@ def _wait_for_active_attempt(
                 retryable=False if cancelled else bool(error.get("retryable", True)),
             )
         time.sleep(0.05)
-    raise ImportStageError("PREPARE_PDF_IN_PROGRESS", "标准 PDF 阶段仍在处理中")
+    raise ImportStageSuperseded("PREPARE_PDF_IN_PROGRESS", "标准 PDF 阶段仍在处理中", retryable=False)
 
 
 def _prepare_local_external(

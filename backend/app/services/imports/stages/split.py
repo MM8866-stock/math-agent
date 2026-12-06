@@ -33,7 +33,7 @@ from app.services.imports.stages.mineru import (
     DEFAULT_ARTIFACT_VERSION as DEFAULT_MINERU_ARTIFACT_VERSION,
     _lease_expired,
 )
-from app.services.imports.stages.prepare_pdf import ImportStageError, _open_file_record
+from app.services.imports.stages.prepare_pdf import ImportStageError, ImportStageSuperseded, _open_file_record
 from app.services.questions.fingerprint import question_fingerprint
 from app.services.questions.normalization import (
     answer_section_start,
@@ -118,6 +118,8 @@ def run_split(
 
     try:
         claimed = _claim(db, job_id, version)
+    except ImportStageSuperseded:
+        raise
     except ImportStageError as error:
         if error.code not in {"SPLIT_IN_PROGRESS", "SPLIT_CANCELLED"}:
             _fail_claim(db, job_id, error)
@@ -194,7 +196,7 @@ def _claim(db: Session, job_id: uuid.UUID, version: str | None) -> _Attempt | li
         return existing
     if state.get("status") == "running" and state.get("attempt_token") and not _lease_expired(state):
         db.commit()
-        raise _error("SPLIT_IN_PROGRESS", "切题阶段仍在处理中")
+        raise ImportStageSuperseded("SPLIT_IN_PROGRESS", "切题阶段仍在处理中", retryable=False)
     if job.cancel_requested:
         error = _error("SPLIT_CANCELLED", "切题阶段已取消")
         _mark_failed(db, job, error)

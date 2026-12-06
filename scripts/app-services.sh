@@ -214,7 +214,7 @@ descendants() {
 
 # 先终止后代再终止根进程，避免父进程在被终止前重新拉起子进程。
 terminate_tree() {
-  local root="$1" target
+  local root="$1" signal="${2:-TERM}" target
   local -a targets=()
   while IFS= read -r target; do
     [[ -n "${target}" ]] && targets+=("${target}")
@@ -222,9 +222,9 @@ terminate_tree() {
   # macOS 自带 bash 3.2 在 `set -u` 下展开空数组会报 unbound variable，
   # 因此这里用带默认值的展开，而不是直接写 "${targets[@]}"。
   for target in ${targets[@]+"${targets[@]}"}; do
-    kill -TERM "${target}" 2>/dev/null || true
+    kill "-${signal}" "${target}" 2>/dev/null || true
   done
-  kill -TERM "${root}" 2>/dev/null || true
+  kill "-${signal}" "${root}" 2>/dev/null || true
 }
 
 stop_service() {
@@ -247,12 +247,22 @@ stop_service() {
   if [[ "${name}" == "worker" ]]; then
     worker_owner="$(cd "${BACKEND_DIR}" && "${VENV_PYTHON}" -m app.services.imports.worker_leases --identify-pid "${pid}")" || return 1
   fi
-  terminate_tree "${pid}"
+  terminate_tree "${pid}" TERM
   waited=0
   while kill -0 "${pid}" 2>/dev/null; do
     if (( waited >= STOP_TIMEOUT_SECONDS * 5 )); then
-      echo "${name}: ${STOP_TIMEOUT_SECONDS} 秒内未退出，仍在运行 (pid ${pid})" >&2
-      return 1
+      echo "${name}: ${STOP_TIMEOUT_SECONDS} 秒内未优雅退出 (pid ${pid})，升级发送 SIGKILL" >&2
+      terminate_tree "${pid}" KILL
+      local kill_waited=0
+      while kill -0 "${pid}" 2>/dev/null; do
+        if (( kill_waited >= 25 )); then
+          echo "${name}: SIGKILL 后仍未退出 (pid ${pid})" >&2
+          return 1
+        fi
+        sleep 0.2
+        kill_waited=$((kill_waited + 1))
+      done
+      break
     fi
     sleep 0.2
     waited=$((waited + 1))
