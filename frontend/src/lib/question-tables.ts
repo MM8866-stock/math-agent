@@ -56,8 +56,10 @@ export function parseQuestionTables(text: string): QuestionContentBlock[] | null
       })
       const pending = Array.from(fragment.childNodes, node => ({ node, depth: 1 }))
       let count = 0
-      while (pending.length) {
-        const { node, depth } = pending.pop()!
+      while (true) {
+        const entry = pending.pop()
+        if (!entry) break
+        const { node, depth } = entry
         if (++count > MAX_NODES || depth > 32) throw new Error('table limit')
         pending.push(...Array.from(node.childNodes, child => ({ node: child, depth: depth + 1 })))
       }
@@ -86,7 +88,7 @@ export function parseQuestionTables(text: string): QuestionContentBlock[] | null
       } else if (token.type !== 'code') {
         let cursor = 0
         for (const match of token.raw.matchAll(TABLE_PATTERN)) {
-          const start = match.index!
+          const start = match.index
           addText(token.raw.slice(cursor, start))
           const table = htmlTable(match[0])
           if (table?.kind === 'table') {

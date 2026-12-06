@@ -60,10 +60,11 @@ export async function cachedSourceBlob(
     entries.set(key, { blob, expires: Date.now() + TTL_MS })
     bytes += blob.size
     while (entries.size > MAX_ENTRIES || bytes > MAX_BYTES) {
-      const oldest = entries.keys().next().value
-      if (oldest === undefined) break
-      bytes -= entries.get(oldest)!.blob.size
-      entries.delete(oldest)
+      const oldest = entries.entries().next()
+      if (oldest.done) break
+      const [oldestKey, oldestEntry] = oldest.value
+      bytes -= oldestEntry.blob.size
+      entries.delete(oldestKey)
     }
   }
   return blob

@@ -45,7 +45,7 @@ export function RetrievalEmbeddingPanel({ purpose, providers, onRefresh }: {
   return <section aria-label="派生检索向量配置" className="space-y-4 border-t border-slate-200 pt-6">
     <div className="flex flex-wrap items-center justify-between gap-3">
       <div><h2 className="text-lg font-semibold">派生检索向量</h2><p className="mt-1 text-sm text-slate-600">独立的 1024 维摘要向量，不参与原题去重。切换只影响后续分析与语义查询，不自动重建存量；旧空间不会混合检索。第一版固定单次传输（含首次共 1 次），失败不透明重试。</p></div>
-      <button className={BUTTON} disabled={busy || !choices.length} onClick={() => {
+      <button type="button" className={BUTTON} disabled={busy || !choices.length} onClick={() => {
         const first = choices[0]; setProviderId(first?.id || ''); setModelName(first?.models.find((m) => m.supports_embeddings)?.id || ''); setEditing(true)
       }}>添加检索向量配置</button>
     </div>
@@ -64,10 +64,10 @@ export function RetrievalEmbeddingPanel({ purpose, providers, onRefresh }: {
     <div className="divide-y rounded-xl border border-slate-200">{purpose?.versions.length ? purpose.versions.map((binding) => <div key={binding.id} className="flex flex-wrap items-center justify-between gap-3 p-4">
       <div><p className="font-medium">{binding.model_name}</p><p className="text-xs text-slate-500">{providers.find((p) => p.id === binding.provider_id)?.name || '服务商不可用'} · {toBindingStatusView(binding.status, binding.id === purpose.active?.id, binding.enabled).label} · v{binding.config_version}</p></div>
       <div className="flex flex-wrap gap-2">
-        {['draft', 'failed'].includes(binding.status) ? <button disabled={busy} className={BUTTON} onClick={() => void run(() => testModelBinding(binding.id, binding.config_version, bindingTestTimeoutMs(binding.parameters)))}>测试</button> : null}
-        {binding.status === 'ready' ? <button disabled={busy} className={BUTTON} onClick={() => setConfirmation({ action: 'activate', binding })}>启用</button> : null}
-        {binding.id === purpose.active?.id ? <button disabled={busy} className={BUTTON} onClick={() => setConfirmation({ action: binding.enabled ? 'deactivate' : 'reactivate', binding })}>{binding.enabled ? '停用' : '恢复启用'}</button> : null}
-        <button disabled={busy || binding.status === 'testing'} className={BUTTON} onClick={() => setConfirmation({ action: 'delete', binding })}>删除</button>
+        {['draft', 'failed'].includes(binding.status) ? <button type="button" disabled={busy} className={BUTTON} onClick={() => void run(() => testModelBinding(binding.id, binding.config_version, bindingTestTimeoutMs(binding.parameters)))}>测试</button> : null}
+        {binding.status === 'ready' ? <button type="button" disabled={busy} className={BUTTON} onClick={() => setConfirmation({ action: 'activate', binding })}>启用</button> : null}
+        {binding.id === purpose.active?.id ? <button type="button" disabled={busy} className={BUTTON} onClick={() => setConfirmation({ action: binding.enabled ? 'deactivate' : 'reactivate', binding })}>{binding.enabled ? '停用' : '恢复启用'}</button> : null}
+        <button type="button" disabled={busy || binding.status === 'testing'} className={BUTTON} onClick={() => setConfirmation({ action: 'delete', binding })}>删除</button>
       </div>
     </div>) : <p className="p-4 text-sm text-slate-500">尚未添加独立检索向量配置</p>}</div>
     <ConfirmDialog open={Boolean(confirmation)} title="确认变更检索向量配置" description={confirmation?.action === 'delete' ? '删除配置不可恢复；已有分析快照不改写，但后续使用此配置可能不可用。不删除原题去重向量。' : '仅影响后续新分析与语义查询的当前检索空间；已有任务继续使用冻结配置，不自动重建存量，不改变去重配置。'} confirmLabel="确认" busy={busy} onCancel={() => setConfirmation(null)} onConfirm={() => void confirm()} />

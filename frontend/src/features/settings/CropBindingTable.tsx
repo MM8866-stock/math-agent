@@ -36,6 +36,7 @@ export function CropBindingTable({ configs, entries, purposes, splitPurpose, pro
         {total === 0 ? <tbody><tr><td colSpan={5} className="border-t border-slate-200 px-4 py-5 text-center text-slate-500">没有符合筛选条件的{status === 'enabled' ? '已启用' : '已停用'}配置。</td></tr></tbody> : null}
         {configs.map((config, index) => {
           const dto = purposes.find((item) => item.purpose === config.purpose) || null
+          const activeBinding = dto?.active
           const rows = entries.filter((entry) => entry.config.purpose === config.purpose)
           const note = cropPurposeNote(config, dto, purposes, splitPurpose, providers)
           const bindings = cropBindings(dto)
@@ -53,7 +54,7 @@ export function CropBindingTable({ configs, entries, purposes, splitPurpose, pro
                     {note ? <p className={`mt-1 break-words text-xs leading-5 ${note.warning ? 'text-amber-800' : 'text-slate-600'}`}>{note.message}</p> : null}
                   </div>
                   <div className="flex shrink-0 flex-wrap justify-end gap-1">
-                    {isRecognitionPurpose(config.purpose) && dto?.active ? <button type="button" disabled={busy} className={`${cropButtonClass} text-slate-700`} onClick={() => onAction({ kind: 'inherit', config, binding: dto.active!, isCurrent: true })}>恢复继承</button> : null}
+                    {isRecognitionPurpose(config.purpose) && activeBinding ? <button type="button" disabled={busy} className={`${cropButtonClass} text-slate-700`} onClick={() => onAction({ kind: 'inherit', config, binding: activeBinding, isCurrent: true })}>恢复继承</button> : null}
                     <button type="button" disabled={busy} className={`${cropButtonClass} text-blue-700`} aria-label={`添加${config.title}配置`} onClick={() => onAdd(config)}>＋ 添加配置</button>
                   </div>
                 </div>

@@ -1,6 +1,6 @@
 'use client'
 
-import axios from 'axios'
+import { isAxiosError } from 'axios'
 import { Eye, EyeOff, Layers } from 'lucide-react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
@@ -35,7 +35,8 @@ export default function LoginPage() {
       router.replace(safeReturnPath(new URLSearchParams(window.location.search).get('returnTo')))
     } catch (err) {
       setPassword('')
-      setError(axios.isAxiosError(err) && err.response?.status === 401 ? '用户名或密码错误' : axios.isAxiosError(err) && err.response?.status === 409 ? '登录状态已变化，请重新输入密码后重试。' : '登录失败，请重新输入密码后重试。')
+      const status = isAxiosError(err) ? err.response?.status : undefined
+      setError(status === 401 ? '用户名或密码错误' : status === 409 ? '登录状态已变化，请重新输入密码后重试。' : '登录失败，请重新输入密码后重试。')
     } finally {
       setPending(false)
     }
@@ -104,6 +105,7 @@ export default function LoginPage() {
           </p>
         ) : null}
         <button
+          type="submit"
           disabled={pending || !loginReady}
           className="w-full rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-medium text-white shadow-xs transition-colors hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
         >

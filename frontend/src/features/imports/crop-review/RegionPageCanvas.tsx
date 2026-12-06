@@ -121,7 +121,11 @@ export function RegionPageCanvas({
       else onSelect(null)
       return
     }
-    if (finished.current.some((value, index) => Math.abs(value - finished.start[index]!) >= 0.01)) onCommit(finished.box, finished.current)
+    const changed = finished.current.some((value, index) => {
+      const start = finished.start[index]
+      return start !== undefined && Math.abs(value - start) >= 0.01
+    })
+    if (changed) onCommit(finished.box, finished.current)
   }
   const keyDown = (event: ReactKeyboardEvent) => {
     if (event.key === 'Escape') { onSelect(null); return }

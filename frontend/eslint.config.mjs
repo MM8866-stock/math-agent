@@ -31,38 +31,6 @@ const eslintConfig = defineConfig([
       ],
     },
   },
-  // 2026-12-06 存量违规基线（显式暴露，待后续逐项清理；新增与其他文件已立即受控）：
-  {
-    files: [
-      "src/features/imports/crop-review/RegionPageCanvas.tsx",
-      "src/features/reviews/sourceMaterialCache.ts",
-      "src/features/settings/CropBindingTable.tsx",
-      "src/lib/model-preview.ts",
-      "src/lib/question-tables.ts",
-    ],
-    rules: {
-      "@typescript-eslint/no-non-null-assertion": "off",
-    },
-  },
-  {
-    files: [
-      "src/app/login/page.tsx",
-      "src/features/questions/QuestionProcessingPanel.tsx",
-      "src/features/settings/RetrievalEmbeddingPanel.tsx",
-    ],
-    rules: {
-      "react/button-has-type": "off",
-    },
-  },
-  {
-    files: [
-      "src/app/login/page.tsx",
-      "src/features/questions/MetadataReviewForm.tsx",
-    ],
-    rules: {
-      "no-restricted-imports": "off",
-    },
-  },
   // Override default ignores of eslint-config-next.
   globalIgnores([
     // Default ignores of eslint-config-next:

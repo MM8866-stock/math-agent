@@ -3,7 +3,7 @@
 // 人工复核表单：知识点与难度分别 confirm/replace/skip。
 // 边界：不编辑总分（由后端规则重算）；replace 必须填理由；stale 或已取消的运行禁止应用；
 // 提交前重新读取最新 question.version，409 只提示刷新，不自动覆盖。
-import axios from 'axios'
+import { isAxiosError } from 'axios'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   getCurrentMetadataTaxonomy, getQuestionMetadata, listMetadataTaxonomyEntries,
@@ -395,7 +395,7 @@ function DifficultyEditor({ dimensions, levels, busy, readOnlyTotal, onChange }:
 }
 
 function isConflict(error: unknown): boolean {
-  if (!axios.isAxiosError(error)) return false
+  if (!isAxiosError(error)) return false
   const code = error.response?.data?.error?.code ?? error.response?.data?.detail?.code
   return error.response?.status === 409 || code === 'VERSION_CONFLICT' || code === 'METADATA_RESULT_STALE'
 }

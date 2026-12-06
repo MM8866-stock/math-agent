@@ -97,8 +97,10 @@ export function renderModelPreview(content: string, requested: PreviewLimits = {
     // below also counts nodes introduced by KaTeX and the HTML parser.
     const pending: { value: unknown; depth: number }[] = [{ value: tokens, depth: 0 }]
     let tokenCount = 0
-    while (pending.length) {
-      const { value, depth } = pending.pop()!
+    while (true) {
+      const entry = pending.pop()
+      if (!entry) break
+      const { value, depth } = entry
       if (depth > limits.maxDepth || ++tokenCount > limits.maxNodes) throw new Error('token limit')
       if (Array.isArray(value)) pending.push(...value.map((item) => ({ value: item, depth })))
       else if (value && typeof value === 'object') {
@@ -122,8 +124,10 @@ export function renderModelPreview(content: string, requested: PreviewLimits = {
     })
     const nodes = [...fragment.childNodes].map((node) => ({ node, depth: 1 }))
     let nodeCount = 0
-    while (nodes.length) {
-      const { node, depth } = nodes.pop()!
+    while (true) {
+      const entry = nodes.pop()
+      if (!entry) break
+      const { node, depth } = entry
       if (++nodeCount > limits.maxNodes || depth > limits.maxDepth) throw new Error('DOM limit')
       nodes.push(...[...node.childNodes].map((child) => ({ node: child, depth: depth + 1 })))
     }

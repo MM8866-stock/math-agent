@@ -91,8 +91,8 @@ function ProcessingSession({ question }: { question: QuestionDto }) {
   return <section aria-label="题目初加工" className="space-y-4 rounded-xl border border-slate-200 bg-white p-5">
     <div className="flex flex-wrap items-start justify-between gap-3"><div><h2 className="font-semibold text-slate-950">题目初加工</h2><p className="mt-1 text-xs text-slate-500">独立派生分析，不改写原题、人工知识点或审核结论。</p></div>
       <div className="flex flex-wrap items-center gap-2"><span className="rounded-full bg-indigo-50 px-3 py-1 text-xs text-indigo-700">{visible ? processingLabel(visible.status) : versionChanged ? '题目已变更' : error ? '读取失败' : '正在读取'}</span>
-        <button className={BUTTON} disabled={busy} onClick={() => void refresh()}>刷新加工状态</button>
-        <button className={BUTTON} disabled={busy || !visible || ACTIVE.has(visible.status)} onClick={() => setConfirm(true)}>{!visible?.run ? '分析此题' : '重新分析'}</button>
+        <button type="button" className={BUTTON} disabled={busy} onClick={() => void refresh()}>刷新加工状态</button>
+        <button type="button" className={BUTTON} disabled={busy || !visible || ACTIVE.has(visible.status)} onClick={() => setConfirm(true)}>{!visible?.run ? '分析此题' : '重新分析'}</button>
       </div>
     </div>
     {error ? <p role="alert" className="rounded-lg bg-rose-50 p-3 text-sm text-rose-700">{error}</p> : null}
