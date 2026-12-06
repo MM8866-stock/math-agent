@@ -1,12 +1,16 @@
 """逐题系统批准：历史规则与独立 AI 审核使用各自冻结的凭证。"""
 
+from copy import deepcopy
 from datetime import datetime, timezone
 import hashlib
 import json
+from math import isfinite
+import uuid
 
 from app.models import AuditEvent, CandidateStatus, ImportJobStatus
 from app.services.imports.ai_review_config import REVIEW_POLICY as AI_REVIEW_POLICY, ai_review_enabled
 from app.services.imports.review_mode import RULES_POLICY, automatic_review_enabled
+from app.services.questions.duplicate_matcher import AUTO_DUPLICATE_THRESHOLD, SIMILAR_THRESHOLD
 from app.services.questions.source_review import approval_blockers, content_hash_of, load_current_bundle, review_only_originally_succeeded
 from app.utils.errors import BusinessError, ErrorCode
 
@@ -21,12 +25,48 @@ def requires_human_review(candidate) -> bool:
     )
 
 
+def _suspected_duplicate(duplicate) -> bool:
+    """只认相似档/单目标结构不一致；多高分目标可能含确证匹配，仍需人工。"""
+    evidence = getattr(duplicate, "evidence", None)
+    high_matches = evidence.get("high_matches") if isinstance(evidence, dict) else None
+    return bool(
+        getattr(duplicate, "question_id", None) is None
+        and (
+            (duplicate.kind == "similar" and getattr(duplicate, "reason", None) is None)
+            or (
+                duplicate.kind == "must_review" and duplicate.reason == "structural_conflict"
+                and isinstance(high_matches, list) and len(high_matches) == 1
+            )
+        )
+    )
+
+
+def _ai_candidate_problem(candidate, job) -> str | None:
+    """批准前与凭证重放共用身份/人工保护，不能先写状态再依赖回滚来拒绝。"""
+    evidence = candidate.split_evidence or {}
+    if (
+        getattr(job, "cancel_requested", False)
+        or (getattr(job, "status", None) not in {ImportJobStatus.running, ImportJobStatus.succeeded}
+            and not review_only_originally_succeeded(job))
+    ):
+        return "ai_review_required"
+    if (
+        getattr(candidate, "reviewed_by", None) is not None
+        or evidence.get("human_approval")
+        or evidence.get("human_content_edited")
+    ):
+        return "human_review_required"
+    if getattr(candidate, "duplicate_of_question_id", None) is not None:
+        return "duplicate_requires_review"
+    return None
+
+
 def automatic_candidate_problem(candidate, duplicate, quality, *, job=None) -> str | None:
-    """AI 策略只跳过置信度/抽查，不跳过重生成、去重及来源结构硬门禁。"""
+    """AI 当前通过时仅相似建议可按新题处理；修复与其他硬门禁保持不变。"""
     ai_review = ai_review_enabled(getattr(job, "stage_inputs", None))
     if requires_human_review(candidate):
         return "regeneration_requires_human_review"
-    if duplicate.kind != "new":
+    if duplicate.kind != "new" and not (ai_review and _suspected_duplicate(duplicate)):
         return "duplicate_requires_review"
     evidence = candidate.split_evidence or {}
     if approval_blockers(candidate) or candidate.hard_gate_failed or evidence.get("problems"):
@@ -34,6 +74,10 @@ def automatic_candidate_problem(candidate, duplicate, quality, *, job=None) -> s
     if ai_review:
         from app.services.imports.ai_review import ai_review_problem, current_ai_review_passed
 
+        if problem := _ai_candidate_problem(candidate, job):
+            return problem
+        if getattr(candidate, "status", None) not in {CandidateStatus.processing, CandidateStatus.review_required}:
+            return "ai_review_required"
         if not current_ai_review_passed(candidate, job):
             return ai_review_problem(candidate, job) or "ai_review_required"
     elif quality is None or quality.kind != "active":
@@ -53,7 +97,63 @@ def _snapshot_hash(value: object) -> str | None:
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
-def system_approval_payload(candidate, *, policy_version: int, job=None) -> dict:
+def _suspected_duplicate_evidence(duplicate) -> dict:
+    """相似证据只作审计建议，不写重复目标或合并结论。"""
+    return {
+        **deepcopy(duplicate.evidence or {}),
+        "reason": duplicate.reason or duplicate.kind,
+        "suggestion_only": True,
+    }
+
+
+def _valid_duplicate_approval(candidate, approval: dict, policy: dict) -> bool:
+    """旧 new 凭证保持原合同；相似放行凭证必须冻结原判定及对应匹配证据。"""
+    exception_fields = {"duplicate_reason", "duplicate_resolution", "duplicate_evidence", "duplicate_evidence_hash"}
+    if approval.get("duplicate_kind") == "new":
+        return not any(key in approval for key in exception_fields)
+    if not exception_fields.issubset(approval):
+        return False
+    kind, reason = approval.get("duplicate_kind"), approval.get("duplicate_reason")
+    if not ((kind == "similar" and reason is None) or (kind == "must_review" and reason == "structural_conflict")):
+        return False
+    evidence = getattr(candidate, "duplicate_evidence", None)
+    snapshot = approval.get("duplicate_evidence")
+    if (
+        approval.get("duplicate_resolution") != "new"
+        or not isinstance(evidence, dict) or not isinstance(snapshot, dict)
+        or snapshot != evidence or snapshot.get("suggestion_only") is not True
+        or snapshot.get("reason") != (reason or kind)
+        or not approval.get("duplicate_evidence_hash")
+        or approval["duplicate_evidence_hash"] != _snapshot_hash(snapshot)
+    ):
+        return False
+    match_key = "similar_matches" if kind == "similar" else "high_matches"
+    other_key = "high_matches" if kind == "similar" else "similar_matches"
+    matches = snapshot.get(match_key)
+    if not isinstance(matches, list) or not matches or snapshot.get(other_key):
+        return False
+    if kind == "must_review" and len(matches) != 1:
+        return False
+    try:
+        similar = float(policy.get("similar_candidate_threshold", SIMILAR_THRESHOLD))
+        automatic = float(policy.get("auto_duplicate_threshold", AUTO_DUPLICATE_THRESHOLD))
+        if not (isfinite(similar) and isfinite(automatic) and 0 <= similar <= automatic <= 1):
+            return False
+        for match in matches:
+            if not isinstance(match, dict) or not isinstance(match.get("question_id"), str):
+                return False
+            uuid.UUID(match["question_id"])
+            score = match.get("similarity")
+            if type(score) not in {int, float} or not isfinite(score):
+                return False
+            if not (similar <= score < automatic if kind == "similar" else score >= automatic):
+                return False
+    except (TypeError, ValueError, OverflowError):
+        return False
+    return True
+
+
+def system_approval_payload(candidate, *, policy_version: int, job=None, duplicate=None) -> dict:
     """AI 凭证绑定审核/冻结策略及批准前后版本；未传 job 保留 rules-v1 接口。"""
     evidence = candidate.split_evidence or {}
     approval = {
@@ -77,6 +177,15 @@ def system_approval_payload(candidate, *, policy_version: int, job=None) -> dict
             "review_binding_hash": _snapshot_hash(job.stage_inputs.get("ai_review")),
             "review_policy_hash": _snapshot_hash(job.stage_inputs.get("review_policy_snapshot")),
         })
+        if duplicate is not None and _suspected_duplicate(duplicate):
+            snapshot = _suspected_duplicate_evidence(duplicate)
+            approval.update({
+                "duplicate_kind": duplicate.kind,
+                "duplicate_reason": duplicate.reason,
+                "duplicate_resolution": "new",
+                "duplicate_evidence": snapshot,
+                "duplicate_evidence_hash": _snapshot_hash(snapshot),
+            })
     return approval
 
 
@@ -92,13 +201,7 @@ def _valid_ai_system_approval(candidate, job, approval: dict, *, stage: str = "i
         return False
     evidence = candidate.split_evidence or {}
     if (
-        getattr(job, "cancel_requested", False)
-        or (getattr(job, "status", None) not in {ImportJobStatus.running, ImportJobStatus.succeeded}
-            and not review_only_originally_succeeded(job))
-        or getattr(candidate, "reviewed_by", None) is not None
-        or evidence.get("human_approval")
-        or evidence.get("human_content_edited")
-        or getattr(candidate, "duplicate_of_question_id", None) is not None
+        _ai_candidate_problem(candidate, job)
         or approval_blockers(candidate)
         or candidate.hard_gate_failed
         or evidence.get("problems")
@@ -132,7 +235,7 @@ def _valid_ai_system_approval(candidate, job, approval: dict, *, stage: str = "i
         approval.get("actor_role") == "system"
         and approval.get("policy") == AI_REVIEW_POLICY
         and approval.get("decision") == "approve"
-        and approval.get("duplicate_kind") == "new"
+        and _valid_duplicate_approval(candidate, approval, policy)
         and approval.get("candidate_id") == str(candidate.id)
         and approval.get("import_job_id") == str(job.id) == str(candidate.import_job_id)
         and approval.get("paper_id") == str(job.paper_id)
@@ -214,7 +317,10 @@ def approve_automatically(db, job, candidate, *, embedding_version: str, policy_
             raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, "当前候选未满足 AI 自动批准门禁")
     # 先保存调用方已有变化，再冻结本次输入版本；候选批准状态/凭证只在最后一起 flush。
     db.flush()
-    approval = system_approval_payload(candidate, policy_version=policy_version, job=job)
+    approval = system_approval_payload(candidate, policy_version=policy_version, job=job, duplicate=duplicate)
+    if ai_review and _suspected_duplicate(duplicate):
+        # 与批准状态在同一次增版中落库；终审建题仍保留这份建议，不绑定任何匹配题。
+        candidate.duplicate_evidence = deepcopy(approval["duplicate_evidence"])
     if not ai_review:
         from app.services.imports.question_source_bundle import read_bundle_materials
 

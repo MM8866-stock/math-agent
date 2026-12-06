@@ -688,6 +688,11 @@ def publish_approved_candidate(db: Session, job, candidate) -> Question:
             kind="active",
             embedding_version=embedding_version,
             copy_embedding=embedding_version is not None,
+            # 系统批准的相似匹配只留审计，建新题时不能被默认 None 清空。
+            duplicate_evidence=(
+                candidate.duplicate_evidence
+                if system_decision and approval.get("duplicate_resolution") == "new" else None
+            ),
             human_approval=None if system_decision else approval,
             system_approval=approval if system_decision else None,
             link_relation=False,
