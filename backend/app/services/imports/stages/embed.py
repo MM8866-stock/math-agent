@@ -8,6 +8,7 @@ import asyncio
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
+import logging
 import time
 import uuid
 
@@ -54,6 +55,7 @@ from app.services.settings.model_providers import get_model_http_gateway
 
 ATTEMPT_LEASE_SECONDS = 300
 EMBED_PROGRESS = Decimal("0.6500")
+logger = logging.getLogger(__name__)
 # 终态任务的产物已经定稿或被显式删除，迟到执行不能再改写。
 # failed 不在其中：显式重试正是从 failed 重新进入本阶段。
 _TERMINAL_JOB_STATUSES = frozenset(
@@ -130,6 +132,13 @@ def run_embedding(
         stage_error = _error(error.code, str(error), retryable=error.retryable)
         raise _fail_if_current(db, attempt, stage_error) from error
     except Exception as exc:
+        logger.exception(
+            "embedding stage unexpected failure",
+            extra={
+                "import_job_id": str(job_id),
+                "error_type": type(exc).__name__,
+            },
+        )
         stage_error = _error("EMBEDDING_FAILED", "题目向量生成失败")
         raise _fail_if_current(db, attempt, stage_error) from exc
 

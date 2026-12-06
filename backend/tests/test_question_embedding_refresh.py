@@ -428,6 +428,32 @@ def test_reconciliation_finds_missing_formal_and_stale_candidate(
         assert candidate_ids == [candidate.id]
 
 
+def test_reconciliation_and_refresh_skip_running_import_job_candidates(
+    sync_session_factory,
+):
+    """确认仍在运行中（或 embedding 阶段进行中）的导入任务候选不会被单题补偿抢写。"""
+    with sync_session_factory() as session:
+        _provider, revision, binding = _runtime(session)
+        snapshot = EmbeddingBindingSnapshot.from_models(binding, revision)
+        candidate = _candidate(session, snapshot)
+        job = session.get(ImportJob, candidate.import_job_id)
+        job.status = ImportJobStatus.running
+        job.stage_states = {"embedding": {"status": "running"}}
+        session.commit()
+
+        _question_ids, candidate_ids = stale_embedding_ids(session)
+        assert candidate_ids == []
+
+        calls: list[str] = []
+        refreshed = refresh_candidate_embedding(
+            session,
+            candidate.id,
+            embed=lambda text, _snap: calls.append(text) or [0.1] * 4096,
+        )
+        assert refreshed is False
+        assert calls == []
+
+
 def test_terminal_failures_suppress_only_the_matching_refresh_scope(
     sync_session_factory,
 ):

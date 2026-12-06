@@ -920,12 +920,13 @@ def assembled_source_states(bundle, assembly, source_refs):
     for field in states:
         opposite = "solution" if field == "answer" else "answer"
         # not_selected is an explicit exclusion, never a coarse-label inference.
-        if states[field] != "source_absent" or bundle.get(f"{opposite}_state") != "selected":
+        if states[field] != "source_absent":
             continue
         rows = [row for row in mappings if row.get("field") == field]
         refs = source_refs.get(field)
         if not rows or not isinstance(refs, list) or not refs or not all(isinstance(ref, str) for ref in refs):
             continue
+        allow_opposite = bundle.get(f"{opposite}_state") == "selected"
         selected = set()
         for row in rows:
             part_id, block_id = row.get("part_id"), row.get("block_id")
@@ -933,12 +934,22 @@ def assembled_source_states(bundle, assembly, source_refs):
                 break
             part, role = parts.get(part_id, {}), roles.get((part_id, block_id), {})
             atoms = row.get("source_atoms")
-            if (part.get("role") != opposite or block_id not in (part.get("block_ids") or [])
-                    or role.get("role") != opposite or role.get("owner_type") != "question"
+            if (block_id not in (part.get("block_ids") or [])
+                    or role.get("owner_type") != "question"
                     or role.get("owner_key") != bundle.get("question_key")
                     or not isinstance(atoms, list) or not atoms or not all(isinstance(atom, str) and atom for atom in atoms)
                     or type(row.get("start")) is not int or type(row.get("end")) is not int
                     or not 0 <= row["start"] < row["end"]):
+                break
+            in_opposite = allow_opposite and part.get("role") == opposite and role.get("role") == opposite
+            # MinerU 常把短题的题干、答案、解析合在一个 question 块内；当有效块组装
+            # 已从本题 question/continuation 块中按已验 source_atoms 切出答案或解析时，
+            # 粗片段角色不应被误判为 source_absent 冲突。
+            in_question_block = (
+                part.get("role") in {"question", "continuation"}
+                and role.get("role") in {"question_start", "question_body"}
+            )
+            if not (in_opposite or in_question_block):
                 break
             selected.add(part_id)
         else:

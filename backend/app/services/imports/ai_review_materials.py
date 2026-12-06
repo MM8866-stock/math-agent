@@ -156,6 +156,9 @@ def prepare_request(db, job, candidate, *, binding: dict) -> dict:
             "answer_state", "solution_state", "answer_in_source", "solution_in_source", "problems",
         ) if key in bundle
     }
+    for state_key in ("answer_state", "solution_state"):
+        if public_bundle.get(state_key) == "source_absent" and evidence.get(state_key) == "selected":
+            public_bundle[state_key] = "selected"
     public_bundle["parts"] = [{key: deepcopy(part[key]) for key in _PART_FIELDS if key in part} for part in bundle["parts"]]
     public_bundle["figure_assets"] = [
         {key: deepcopy(figure[key]) for key in _FIGURE_FIELDS if key in figure}

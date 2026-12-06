@@ -423,3 +423,29 @@ def test_missing_span_coordinates_are_not_hidden_by_row_splitting():
     result = adapt_mineru_layout(_layout([_page(0, size, [raw])]), pdf)
     assert result["ok"] is True
     assert all(b["reuse_unmapped"] for b in label_leaves(result))
+
+
+def test_digital_pdf_uncovered_text_lines_are_supplemented_deterministically():
+    """确认数字 PDF 中与全部 MinerU 块无重叠的水平正文会被确定性补齐，旋转水印与已覆盖正文不重复补齐。"""
+    with pymupdf.open() as document:
+        page = document.new_page(width=400, height=500)
+        page.insert_text((40, 60), "Q1 stem covered by mineru")
+        page.insert_text((40, 180), "Answer line one")
+        page.insert_text((40, 198), "Answer line two")
+        page.insert_text((40, 320), "Watermark diagonal", rotate=90)
+        pdf = document.tobytes()
+        size = (page.rect.width, page.rect.height)
+    layout = _layout([_page(0, size, [_block("text", [30, 40, 260, 80], "Q1 stem covered by mineru")])])
+    result = adapt_mineru_layout(layout, pdf)
+    assert result["ok"] is True
+    leaves = label_leaves(result)
+    supplements = [b for b in leaves if b["bbox_source"].startswith("pdf_text_supplement:")]
+    assert len(supplements) == 1
+    assert supplements[0]["block_id"] == "p1s0000"
+    assert "Answer line one" in supplements[0]["text"]
+    assert "Answer line two" in supplements[0]["text"]
+    assert "Watermark" not in supplements[0]["text"]
+    assert "covered" not in supplements[0]["text"]
+    assert any(item["code"] == "pdf_text_supplement_added" for item in result["diagnostics"])
+    # 重复执行结果完全一致（同源复用依赖确定性 block_id 与 source_locator）。
+    assert adapt_mineru_layout(layout, pdf)["blocks"] == result["blocks"]

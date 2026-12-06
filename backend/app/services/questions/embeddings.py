@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from typing import Callable, Mapping, Sequence
 import uuid
 
-from sqlalchemy import String, cast, select, text, update
+from sqlalchemy import String, cast, or_, select, text, update
 from sqlalchemy.orm.attributes import set_committed_value
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
@@ -22,6 +22,7 @@ from app.clients.embedding_constants import QUESTION_EMBEDDING_PURPOSE
 from app.models import (
     EmbeddingRefreshFailure,
     ImportJob,
+    ImportJobStatus,
     ModelBinding,
     ModelBindingStatus,
     ModelProvider,
@@ -47,6 +48,17 @@ MAX_SIMILAR_QUESTIONS = 20
 TRUSTED_EMBEDDING_NAMESPACE = "trusted"
 QUARANTINED_EMBEDDING_NAMESPACE = "quarantined"
 EMBEDDING_NAMESPACE_QUARANTINED = "EMBEDDING_NAMESPACE_QUARANTINED"
+_ACTIVE_EMBEDDING_IMPORT_STATUSES = (ImportJobStatus.queued, ImportJobStatus.running)
+
+
+def _import_job_embedding_in_progress(job: ImportJob | None) -> bool:
+    """所属导入任务仍在执行（或向量阶段运行中）时，单题补偿不得与批量向量阶段抢写。"""
+    if job is None:
+        return False
+    if job.status in _ACTIVE_EMBEDDING_IMPORT_STATUSES:
+        return True
+    stage_state = (job.stage_states or {}).get("embedding")
+    return isinstance(stage_state, Mapping) and stage_state.get("status") == "running"
 
 
 class EmbeddingRepositoryError(RuntimeError):
@@ -457,6 +469,9 @@ def refresh_candidate_embedding(
     trace_id = _persist_embedding_trace(db, candidate)
     with trace_context(trace_id, stage="embedding_refresh"):
         job = db.get(ImportJob, candidate.import_job_id)
+        if _import_job_embedding_in_progress(job):
+            db.rollback()
+            return False
         raw_snapshot = (
             (job.stage_inputs or {}).get("embedding_binding_snapshot") if job else None
         )
@@ -869,12 +884,18 @@ def stale_embedding_ids(
         )
         .exists()
     )
+    embedding_stage_status = ImportJob.stage_states["embedding"]["status"].astext
     candidate_ids = list(
         db.scalars(
             select(QuestionCandidate.id)
             .join(ImportJob, ImportJob.id == QuestionCandidate.import_job_id)
             .where(
                 QuestionCandidate.embedding_status == "stale",
+                ImportJob.status.notin_(_ACTIVE_EMBEDDING_IMPORT_STATUSES),
+                or_(
+                    embedding_stage_status.is_(None),
+                    embedding_stage_status != "running",
+                ),
                 has_trusted_snapshot_binding,
                 ~has_terminal_candidate_failure,
             )

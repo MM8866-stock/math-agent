@@ -396,3 +396,103 @@ def test_role_extraction_requires_roles_for_block_field_bundles():
 def test_assembly_output_is_json_serializable():
     blocks = [block("p1", "b1", "question_body", "1. 求值")]
     assert json.loads(json.dumps(assemble_fields(bundle("p1"), content(blocks)), ensure_ascii=False))
+
+
+def test_single_question_block_with_embedded_answer_and_solution_promotes_source_states():
+    """单块短题同时包含题干、答案、解析时，组装后不应误报 answer/solution_source_state_conflict。"""
+    merged_text = "17. 求概率是 ____。\n【答案】 $\\frac{22}{35}$\n【解析】 $P=\\frac{22}{35}$ ."
+    target = {
+        "question_key": "q0017",
+        "bundle_hash": "bundle-hash",
+        "block_role_version": BLOCK_FIELDS_VERSION,
+        "answer_state": "source_absent",
+        "solution_state": "source_absent",
+        "parts": [{"part_id": "p1", "role": "question", "page_no": 1, "rect": [0, 0, 1000, 1000], "block_ids": ["p1b0000"]}],
+        "block_roles": [{"part_id": "p1", "block_id": "p1b0000", "owner_type": "question", "owner_key": "q0017", "role": "question_start"}],
+        "figure_assets": [],
+    }
+    raw_content = content([block("p1", "p1b0000", "question_start", merged_text)])
+    assembled = assemble_fields(target, raw_content, source_edition="annotated")
+    validated = validate_visual_result(
+        target,
+        {**assembled, "question_key": "q0017"},
+        source_order=17,
+        source_edition="annotated",
+        preserve_source_text=True,
+    )
+    assert validated["answer_state"] == "selected"
+    assert validated["solution_state"] == "selected"
+    assert "answer_source_state_conflict" not in validated["problems"]
+    assert "solution_source_state_conflict" not in validated["problems"]
+
+    # not_selected 显式排除仍必须保留，绝不因块内文本被偷偷提升。
+    excluded = {**target, "answer_state": "not_selected", "solution_state": "not_selected"}
+    validated_excluded = validate_visual_result(
+        excluded,
+        {**assembled, "question_key": "q0017"},
+        source_order=17,
+        source_edition="annotated",
+        preserve_source_text=True,
+    )
+    assert validated_excluded["answer_state"] == "not_selected"
+    assert validated_excluded["solution_state"] == "not_selected"
+    assert "answer_source_state_conflict" in validated_excluded["problems"]
+    assert "solution_source_state_conflict" in validated_excluded["problems"]
+
+
+def test_rescued_discarded_figure_block_binds_asset_without_leaking_text_into_stem():
+    """MinerU 误把跨页顶图放入 discarded_blocks(header) 并产出英文拒答文本时，救回的 figure 块应绑图且不污染题干。"""
+    doc = fitz.open()
+    doc.new_page(width=100, height=100)
+    pdf = doc.tobytes()
+    doc.close()
+    stem_raw = para([[[[10, 10, 90, 25], "20. 如图，给4个格子涂色。", "text"]]])
+    discarded_fig = {
+        "type": "header",
+        "bbox": [60, 30, 90, 50],
+        "lines": [{"spans": [{"bbox": [60, 30, 90, 50], "type": "text", "content": "The image contains no text or mathematical content."}]}],
+    }
+    raw_layout = {
+        "_version_name": "3.4.4",
+        "_backend": "hybrid",
+        "pdf_info": [{
+            "page_idx": 0,
+            "page_size": [100, 100],
+            "para_blocks": [stem_raw],
+            "preproc_blocks": [stem_raw],
+            "discarded_blocks": [discarded_fig],
+        }],
+    }
+    prep = prepare_layout(raw_layout, pdf)
+    target = {
+        "question_key": "q0020",
+        "bundle_hash": "bundle-q20",
+        "block_role_version": BLOCK_FIELDS_VERSION,
+        "graphic_semantics_version": "llm-graphic-bindings-v1",
+        "answer_state": "source_absent",
+        "solution_state": "source_absent",
+        "parts": [
+            {"part_id": "p_stem", "role": "question", "page_no": 1, "rect": [0, 0, 1000, 300], "block_ids": ["p1b0000"]},
+            {"part_id": "p_fig", "role": "figure", "page_no": 1, "rect": [550, 250, 950, 550], "block_ids": ["p1x0000"]},
+        ],
+        "block_roles": [
+            {"part_id": "p_stem", "block_id": "p1b0000", "owner_type": "question", "owner_key": "q0020", "role": "question_start"},
+            {"part_id": "p_fig", "block_id": "p1x0000", "owner_type": "question", "owner_key": "q0020", "role": "figure", "graphic_field": "stem"},
+        ],
+        "figure_assets": [{
+            "figure_id": "fig_rescued",
+            "source_part_id": "p_fig",
+            "block_ids": ["p1x0000"],
+            "page_no": 1,
+            "rect": [600.0, 300.0, 900.0, 500.0],
+            "artifact_id": "art-1",
+            "sha256": "a" * 64,
+            "path": "/api/v1/imports/test/figures/fig_rescued",
+        }],
+    }
+    extracted = extract_content(target, prep, block_roles=target["block_roles"])
+    assembled = assemble_fields(target, extracted, source_edition="annotated")
+    assert assembled["problems"] == []
+    assert assembled["stem_markdown"] == "20. 如图，给4个格子涂色。"
+    assert "The image contains" not in assembled["stem_markdown"]
+    assert assembled["figure_refs"] == [{"figure_id": "fig_rescued", "source_part_id": "p_fig", "role": "stem"}]

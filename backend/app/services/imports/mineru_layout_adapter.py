@@ -194,6 +194,22 @@ def _take_page(result, page, raw_page, expected: int, artifact_id, mapped_blocks
                 return _fail_result(result, built, "layout 块缺少可用边界，未伪造坐标")
             mapped_blocks.extend(built)
             leaves_here.extend(block for block in built if block["label_input"])
+    if leaves_here and page.rotation == 0 and not _coordinate_space_unverified(page):
+        supplements = _supplement_uncovered_pdf_text_blocks(
+            page,
+            leaves_here=leaves_here,
+            page_no=expected + 1,
+            page_idx=expected,
+            page_size=page_size,
+            display=display,
+            artifact_id=artifact_id,
+        )
+        for sup in supplements:
+            mapped_blocks.append(sup)
+            leaves_here.append(sup)
+            result["diagnostics"].append(
+                _issue("pdf_text_supplement_added", "info", page_no=expected + 1, block_id=sup["block_id"])
+            )
     content = _pdf_has_content(page)
     blank = not leaves_here and not content
     if not leaves_here and content:
@@ -853,9 +869,189 @@ def _multi_question(text: str) -> bool:
 
 
 def _block_id(page_no: int, source: str, ordinal: int, child: int | None) -> str:
-    prefix = "b" if source == "para_blocks" else "x"
+    prefix = "b" if source == "para_blocks" else "s" if source == "pdf_text_supplement" else "x"
     base = f"p{page_no}{prefix}{ordinal:04d}"
     return base if child is None else f"{base}c{child:02d}"
+
+
+def _rect_covered_by_any(rect: list[float], existing: list[list[float]]) -> bool:
+    area = _bbox_area(rect)
+    width = max(0.0, rect[2] - rect[0])
+    height = max(0.0, rect[3] - rect[1])
+    if area <= 0 or width <= 0 or height <= 0:
+        return True
+    for other in existing:
+        ox = min(rect[2], other[2]) - max(rect[0], other[0])
+        oy = min(rect[3], other[3]) - max(rect[1], other[1])
+        if ox <= 0 or oy <= 0:
+            continue
+        if (ox * oy) / area >= 0.2 or (oy / height >= 0.5 and ox / width >= 0.2):
+            return True
+    return False
+
+
+def _has_existing_between(top_rect: list[float], bottom_rect: list[float], existing: list[list[float]]) -> bool:
+    if bottom_rect[1] <= top_rect[3]:
+        return False
+    band_top, band_bottom = top_rect[3], bottom_rect[1]
+    band_left = min(top_rect[0], bottom_rect[0])
+    band_right = max(top_rect[2], bottom_rect[2])
+    for other in existing:
+        if other[3] > band_top and other[1] < band_bottom and other[2] > band_left and other[0] < band_right:
+            return True
+    return False
+
+
+def _supplement_uncovered_pdf_text_blocks(
+    page,
+    *,
+    leaves_here: list[dict],
+    page_no: int,
+    page_idx: int,
+    page_size: tuple[float, float],
+    display,
+    artifact_id: str | None,
+) -> list[dict]:
+    """对带原生文字层的数字 PDF 补齐与全部 MinerU 块无重叠的漏检文本块。
+
+    只做确定性的几何无重叠检测，不依赖关键词或版式启发式；补齐块沿用相同
+    0..1000 显示坐标与确定性 source_locator，交上游定位模型统一判归属。
+    """
+    existing_rects = [b["rect"] for b in leaves_here if _finite_bbox(b.get("rect")) is not None]
+    if not existing_rects:
+        return []
+    raw_dict = page.get_text("dict")
+    display_size = (float(display.width), float(display.height))
+    uncovered_fragments: list[dict] = []
+    for block in raw_dict.get("blocks") or []:
+        if block.get("type") != 0:
+            continue
+        for line in block.get("lines") or []:
+            direction = line.get("dir") or (1.0, 0.0)
+            if abs(float(direction[0]) - 1.0) > 0.1 or abs(float(direction[1])) > 0.1:
+                continue
+            raw_bbox = line.get("bbox")
+            bbox = _finite_bbox(list(raw_bbox)) if isinstance(raw_bbox, (list, tuple)) else None
+            if bbox is None or not _bbox_in_page(bbox, display_size):
+                continue
+            text = "".join(
+                str(span.get("text") or "")
+                for span in (line.get("spans") or [])
+                if isinstance(span, dict)
+            ).strip()
+            if not text:
+                continue
+            norm = _normalize(bbox, display_size, display)
+            if _rect_covered_by_any(norm, existing_rects):
+                continue
+            uncovered_fragments.append({"bbox": bbox, "rect": norm, "text": text})
+    if not uncovered_fragments:
+        return []
+
+    # 同行片段按纵中心合并（例如被矢量公式隔开的“【答案】（1）”与“．”）。
+    uncovered_fragments.sort(key=lambda item: (item["rect"][1], item["rect"][0]))
+    rows: list[list[dict]] = []
+    for frag in uncovered_fragments:
+        f_mid = (frag["rect"][1] + frag["rect"][3]) / 2.0
+        f_h = max(1.0, frag["rect"][3] - frag["rect"][1])
+        placed = False
+        for row in reversed(rows):
+            r_top = min(x["rect"][1] for x in row)
+            r_bot = max(x["rect"][3] for x in row)
+            r_mid = (r_top + r_bot) / 2.0
+            r_h = max(1.0, r_bot - r_top)
+            if abs(f_mid - r_mid) <= 0.6 * max(f_h, r_h):
+                row.append(frag)
+                placed = True
+                break
+        if not placed:
+            rows.append([frag])
+
+    merged_rows: list[dict] = []
+    for row in rows:
+        row.sort(key=lambda item: item["rect"][0])
+        joined = " ".join(item["text"] for item in row).strip()
+        if len(re.sub(r"\s+", "", joined)) < 2:
+            continue
+        row_bbox = [
+            min(item["bbox"][0] for item in row),
+            min(item["bbox"][1] for item in row),
+            max(item["bbox"][2] for item in row),
+            max(item["bbox"][3] for item in row),
+        ]
+        merged_rows.append({
+            "bbox": row_bbox,
+            "rect": _normalize(row_bbox, display_size, display),
+            "text": joined,
+        })
+    if not merged_rows:
+        return []
+
+    # 纵向行间距紧密且中间未隔着既有 MinerU 块的漏检行聚为同一补充块（段落空隙处自然分开）。
+    merged_rows.sort(key=lambda item: (item["rect"][1], item["rect"][0]))
+    clusters: list[list[dict]] = [[merged_rows[0]]]
+    for row in merged_rows[1:]:
+        prev = clusters[-1][-1]
+        prev_h = max(1.0, prev["rect"][3] - prev["rect"][1])
+        curr_h = max(1.0, row["rect"][3] - row["rect"][1])
+        gap = row["rect"][1] - prev["rect"][3]
+        if gap <= 0.65 * max(prev_h, curr_h) and not _has_existing_between(prev["rect"], row["rect"], existing_rects):
+            clusters[-1].append(row)
+        else:
+            clusters.append([row])
+
+    supplements: list[dict] = []
+    for ordinal, cluster in enumerate(clusters):
+        block_bbox = [
+            min(row["bbox"][0] for row in cluster),
+            min(row["bbox"][1] for row in cluster),
+            max(row["bbox"][2] for row in cluster),
+            max(row["bbox"][3] for row in cluster),
+        ]
+        # 避免补充块框与既有 MinerU 块重叠造成跨块误切，同时允许整行文字包含内嵌矢量公式。
+        block_rect = _normalize(block_bbox, display_size, display)
+        locator = f"pdf_info[{page_idx}].pdf_text_supplement[{ordinal}]"
+        block_id = _block_id(page_no, "pdf_text_supplement", ordinal, None)
+        content_spans = [
+            {
+                "source_locator": f"{locator}.lines[{line_idx}].spans[0]",
+                "rect": row["rect"],
+                "type": "text",
+                "content": row["text"],
+                "html": None,
+                "image_path": None,
+            }
+            for line_idx, row in enumerate(cluster)
+        ]
+        full_text = "\n".join(row["text"] for row in cluster)
+        supplements.append({
+            "id": block_id,
+            "block_id": block_id,
+            "page_no": page_no,
+            "kind": "text",
+            "source_type": "text",
+            "text": full_text,
+            "content_spans": content_spans,
+            "reuse_unmapped": False,
+            "image": False,
+            "bbox_source": f"pdf_text_supplement:page[{page_idx}]",
+            "coordinate_space": COORDINATE_SPACE,
+            "rect": block_rect,
+            "source_artifact_id": artifact_id,
+            "source_locator": locator,
+            "parent_id": None,
+            "child_ids": [],
+            "asset_ref": None,
+            "reading_order": 0,
+            "column": 0,
+            "column_id": 0,
+            "zone": 0,
+            "zone_id": 0,
+            "disposition": "candidate",
+            "reason_code": "multi_question_atom" if _multi_question(full_text) else None,
+            "label_input": True,
+        })
+    return supplements
 
 
 def _pdf_has_content(page) -> bool:

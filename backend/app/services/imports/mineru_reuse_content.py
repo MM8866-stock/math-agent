@@ -285,54 +285,107 @@ def _extract_role_content(bundle, prepared, other_bundles, block_roles):
                 if block.get("merged_into"):
                     continue
                 original_spans = block.get("content_spans") or []
-                if not original_spans:
-                    raise ReuseUnavailable("REUSE_CONTENT_MISSING", "确认块缺少原始内容，请人工处理")
-                matched = False
-                previous_line = None
-                position = 0
-                for span in original_spans:
-                    try:
+                rescued_asset = (
+                    _rescued_figure_asset(bundle, part, key, row)
+                    if row.get("role") == "figure"
+                    and not any(s.get("image_path") or s.get("type") == "table" for s in original_spans)
+                    else None
+                )
+                if rescued_asset is not None:
+                    # 定位阶段救回的配图块（例如 MinerU 误判为页眉/文本块并产出拒答文字的图）：
+                    # 只要裁剪阶段已产出经核验的 figure_asset，就按受控配图而非误识文本组装，
+                    # 防止英文图像描述污染题干并保持确定性 source_atom 与配图绑定。
+                    bounds = _selection_bounds(part, row)
+                    matched_spans = []
+                    for span in original_spans:
                         rect = span.get("rect")
                         if rect is None:
                             raise ReuseUnavailable("REUSE_SPAN_UNMAPPED", "原始内容没有可靠坐标", recrop=True)
-                        bounds = _selection_bounds(part, row)
                         if not all(contains(bound, rect) for bound in bounds):
                             if all(overlaps(bound, rect) for bound in bounds):
                                 raise ReuseUnavailable("REUSE_CROP_CUT", "确认范围切断了源内容，请退回裁剪", recrop=True)
                             continue
-                        matched = True
-                        identity = _span_identity(span)
                         source = span["source_locator"]
                         _check_role_claims(part, row, rect, aliases[source], claims, bundle["question_key"])
-                        if span.get("image_path") or span.get("type") == "table":
-                            # Preserve alias-to-source identity before deduplication;
-                            # otherwise a second crop of this source image could be
-                            # reintroduced later as an apparently unbound figure.
-                            figure_sources.extend(
-                                {"figure_id": a["figure_id"], "source_atom": identity,
-                                 "part_id": part["part_id"], "block_id": key}
-                                for a in _span_assets(span, bundle, part, key)
-                            )
-                        if identity in seen:
-                            continue
-                        text, figure_id = _render_source_span(span, bundle, part, key)
-                        line = source.rsplit(".spans[", 1)[0]
-                        if rendered and line != previous_line:
-                            rendered.append("\n")
-                            position += 1
-                        elif rendered and rendered[-1].endswith("$") and text.startswith("$"):
-                            rendered.append(" ")
-                            position += 1
-                        start = position
+                        matched_spans.append(span)
+                    if matched_spans:
+                        source = matched_spans[0]["source_locator"]
+                        identity = _span_identity(matched_spans[0])
+                    else:
+                        source = block.get("source_locator")
+                        if not isinstance(source, str) or not source:
+                            raise ReuseUnavailable("REUSE_SPAN_UNMAPPED", "原始内容没有可靠来源位置")
+                        _check_role_claims(part, row, rescued_asset["rect"], {key}, claims, bundle["question_key"])
+                        identity = _span_identity({"source_locator": source})
+                    figure_sources.append({
+                        "figure_id": rescued_asset["figure_id"],
+                        "source_atom": identity,
+                        "part_id": part["part_id"],
+                        "block_id": key,
+                    })
+                    if identity not in seen:
+                        text = f"![{rescued_asset['figure_id']}]({rescued_asset['path']})"
                         rendered.append(text)
-                        position += len(text)
-                        spans.append({"source_atom": identity, "source_locator": source, "type": span.get("type"),
-                                      "rect": rect, "start": start, "end": start + len(text), "figure_id": figure_id,
-                                      **({"latex": span["content"]} if span.get("type") in {"inline_equation", "interline_equation"} else {})})
-                        previous_line = line
+                        spans.append({
+                            "source_atom": identity,
+                            "source_locator": source,
+                            "type": "image",
+                            "rect": rescued_asset["rect"],
+                            "start": 0,
+                            "end": len(text),
+                            "figure_id": rescued_asset["figure_id"],
+                        })
                         seen.add(identity)
-                    except ReuseUnavailable as exc:
-                        problem(exc, part, key)
+                    matched = True
+                else:
+                    if not original_spans:
+                        raise ReuseUnavailable("REUSE_CONTENT_MISSING", "确认块缺少原始内容，请人工处理")
+                    matched = False
+                    previous_line = None
+                    position = 0
+                    for span in original_spans:
+                        try:
+                            rect = span.get("rect")
+                            if rect is None:
+                                raise ReuseUnavailable("REUSE_SPAN_UNMAPPED", "原始内容没有可靠坐标", recrop=True)
+                            bounds = _selection_bounds(part, row)
+                            if not all(contains(bound, rect) for bound in bounds):
+                                if all(overlaps(bound, rect) for bound in bounds):
+                                    raise ReuseUnavailable("REUSE_CROP_CUT", "确认范围切断了源内容，请退回裁剪", recrop=True)
+                                continue
+                            matched = True
+                            identity = _span_identity(span)
+                            source = span["source_locator"]
+                            _check_role_claims(part, row, rect, aliases[source], claims, bundle["question_key"])
+                            if span.get("image_path") or span.get("type") == "table":
+                                # Preserve alias-to-source identity before deduplication;
+                                # otherwise a second crop of this source image could be
+                                # reintroduced later as an apparently unbound figure.
+                                figure_sources.extend(
+                                    {"figure_id": a["figure_id"], "source_atom": identity,
+                                     "part_id": part["part_id"], "block_id": key}
+                                    for a in _span_assets(span, bundle, part, key)
+                                )
+                            if identity in seen:
+                                continue
+                            text, figure_id = _render_source_span(span, bundle, part, key)
+                            line = source.rsplit(".spans[", 1)[0]
+                            if rendered and line != previous_line:
+                                rendered.append("\n")
+                                position += 1
+                            elif rendered and rendered[-1].endswith("$") and text.startswith("$"):
+                                rendered.append(" ")
+                                position += 1
+                            start = position
+                            rendered.append(text)
+                            position += len(text)
+                            spans.append({"source_atom": identity, "source_locator": source, "type": span.get("type"),
+                                          "rect": rect, "start": start, "end": start + len(text), "figure_id": figure_id,
+                                          **({"latex": span["content"]} if span.get("type") in {"inline_equation", "interline_equation"} else {})})
+                            previous_line = line
+                            seen.add(identity)
+                        except ReuseUnavailable as exc:
+                            problem(exc, part, key)
                 if not matched:
                     raise ReuseUnavailable("REUSE_CONTENT_MISSING", "确认块在范围内没有可对应内容", recrop=True)
             except ReuseUnavailable as exc:
@@ -384,6 +437,36 @@ def _span_assets(span, bundle, part, key):
     return [a for a in bundle.get("figure_assets") or [] if a["source_part_id"] == part["part_id"]
             and contains(a.get("rect") or part["rect"], span["rect"])
             and (not a.get("block_ids") or key in a["block_ids"])]
+
+
+def _rescued_figure_asset(bundle, part, key, row):
+    """为上游定位标为 figure、但 MinerU 未产出 image span 的受控块查找唯一已核验资产。"""
+    bounds = _selection_bounds(part, row)
+    candidates = []
+    for asset in bundle.get("figure_assets") or []:
+        if asset.get("source_part_id") != part["part_id"]:
+            continue
+        if key not in (asset.get("block_ids") or []):
+            continue
+        rect = asset.get("rect")
+        path = asset.get("path")
+        if (
+            not isinstance(rect, list)
+            or len(rect) != 4
+            or not all(isinstance(v, (int, float)) for v in rect)
+            or rect[2] <= rect[0]
+            or rect[3] <= rect[1]
+            or not all(contains(bound, rect) for bound in bounds)
+            or not asset.get("artifact_id")
+            or not asset.get("sha256")
+            or not isinstance(path, str)
+            or not path.startswith("/api/v1/")
+            or any(x in path for x in ("..", "\\", "://"))
+            or ("page_no" in asset and asset["page_no"] != part.get("page_no"))
+        ):
+            continue
+        candidates.append(asset)
+    return candidates[0] if len(candidates) == 1 else None
 
 
 def _render_source_span(span, bundle, part, key):
