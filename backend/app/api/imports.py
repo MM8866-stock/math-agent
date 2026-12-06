@@ -855,7 +855,7 @@ async def get_execution_config(job_id: uuid.UUID, identity: Identity = Depends(g
 
 
 @router.get("/{job_id}/reprocess-config", response_model=ReprocessConfigPreview)
-async def get_reprocess_config(job_id: uuid.UUID, mode: Literal["reparse", "resplit"] = "reparse", pipeline_version: str | None = None,
+async def get_reprocess_config(job_id: uuid.UUID, mode: Literal["reparse", "resplit", "relocate"] = "reparse", pipeline_version: str | None = None,
                                identity: Identity = Depends(require_admin), db: AsyncSession = Depends(get_async_session)):
     from app.models import ImportJob, Paper
     from app.services.imports.execution_config import reprocess_preview

@@ -54,6 +54,8 @@ class Settings(BaseSettings):
     POSTGRES_DB: str = "questionbank"
     DATABASE_URL_ASYNC: str = "postgresql+asyncpg://postgres:postgres@localhost:5432/questionbank"
     DATABASE_URL_SYNC: str = "postgresql+psycopg2://postgres:postgres@localhost:5432/questionbank"
+    # 与 DEBUG 解耦，避免开发模式下全量 SQL 刷盘导致 GB 级日志膨胀；排查 SQL 时显式开启。
+    SQLALCHEMY_ECHO: bool = False
 
     # Redis 用于 Celery 队列和任务状态通信。
     REDIS_URL: str = "redis://localhost:6379/0"

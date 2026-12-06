@@ -152,6 +152,41 @@ def _render_page_preview(pdf_bytes: bytes, page_no: int) -> bytes:
     return preview
 
 
+LAYOUT_REFERENCE_DPI = 120
+LAYOUT_REFERENCE_JPEG_QUALITY = 82
+
+
+def render_layout_reference_page(
+    pdf_bytes: bytes,
+    page_no: int,
+    *,
+    dpi: int = LAYOUT_REFERENCE_DPI,
+    quality: int = LAYOUT_REFERENCE_JPEG_QUALITY,
+) -> bytes:
+    """将整页渲染为紧凑 JPEG 供定位阶段视觉参照；人工裁剪界面仍使用高清 PNG 预览。"""
+    if not isinstance(page_no, int) or isinstance(page_no, bool) or page_no < 1:
+        raise CropError("预览页码无效")
+    if not isinstance(dpi, int) or isinstance(dpi, bool) or not 72 <= dpi <= 200:
+        raise CropError("参考图分辨率无效")
+    if not isinstance(quality, int) or isinstance(quality, bool) or not 40 <= quality <= 95:
+        raise CropError("参考图压缩质量无效")
+    try:
+        source = pymupdf.open(stream=pdf_bytes, filetype="pdf")
+    except Exception as exc:
+        raise CropError("标准 PDF 无法预览") from exc
+    try:
+        if not 1 <= page_no <= source.page_count:
+            raise CropError("预览页码无效")
+        page = source[page_no - 1]
+        _check_pixels(page.rect, dpi)
+        image = page.get_pixmap(dpi=dpi, alpha=False).tobytes("jpeg", jpg_quality=quality)
+    finally:
+        source.close()
+    if len(image) > MAX_IMAGE_BYTES:
+        raise CropError("页面参考图大小超出上限")
+    return image
+
+
 def changed_question_keys(previous: dict[str, Any] | None, current: dict[str, Any]) -> set[str]:
     """对比前后两次逐题结果，返回新增或几何、有效状态发生变化的题目键。"""
     if previous is None:

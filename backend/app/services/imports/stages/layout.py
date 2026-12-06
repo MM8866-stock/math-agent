@@ -40,7 +40,7 @@ from app.services.imports.layout_text_semantics import (
 from app.services.imports.limits import MAX_ASSET_BYTES, MAX_LAYOUT_BLOCKS, MAX_LAYOUT_INPUT_CHARS, MAX_PDF_PAGES
 from app.services.imports.layout_capacity_recovery import RECOVERY_STATE
 from app.services.imports.mineru_layout_adapter import MineruLayoutError, label_leaves, load_mineru_layout
-from app.services.imports.question_crops import CropError, QuestionCropper, render_page_preview
+from app.services.imports.question_crops import CropError, QuestionCropper, render_layout_reference_page
 from app.services.imports.question_regions import RegionManifestError, parse_region_manifest
 from app.services.imports.recognition import (
     PIPELINE_MINERU_REGION,
@@ -382,7 +382,7 @@ def _reference_pages(pdf_bytes: bytes, *, max_bytes: int = _MAX_REFERENCE_BYTES)
     pages: list[bytes] = []
     total = 0
     for page_no in range(1, _page_count(pdf_bytes) + 1):
-        page = render_page_preview(pdf_bytes, page_no)
+        page = render_layout_reference_page(pdf_bytes, page_no)
         total += len(page)
         if total > max_bytes:
             raise CropError("整页参考图片总大小超出上限")
@@ -454,9 +454,10 @@ def _layout_content(pages: list[bytes], *, page_numbers: list[int] | None = None
     numbers = page_numbers if page_numbers is not None else list(range(1, len(pages) + 1))
     content: list[dict] = [{"type": "text", "text": f"共 {len(pages)} 页，按原 PDF 页码排列："}]
     for page_no, image in zip(numbers, pages, strict=True):
+        mime = "image/jpeg" if image.startswith(b"\xff\xd8\xff") else "image/png"
         content.extend([
             {"type": "text", "text": f"第 {page_no} 页"},
-            {"type": "image_url", "image_url": {"url": "data:image/png;base64," + base64.b64encode(image).decode("ascii")}},
+            {"type": "image_url", "image_url": {"url": f"data:{mime};base64," + base64.b64encode(image).decode("ascii")}},
         ])
     return content
 

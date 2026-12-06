@@ -69,7 +69,12 @@ def reprocess_plan(
     if effective == PIPELINE_MINERU_REGION and mode == "resplit":
         raise BusinessError(
             ErrorCode.VALIDATION_ERROR,
-            "新版导入不能通过 Markdown 重新切题，请显式重新解析",
+            "新版导入不能通过 Markdown 重新切题，请显式重新解析或重新定位（relocate）",
+        )
+    if mode == "relocate" and effective != PIPELINE_MINERU_REGION:
+        raise BusinessError(
+            ErrorCode.VALIDATION_ERROR,
+            "仅 MinerU 整卷定位流程支持复用版面重新定位（relocate）",
         )
     if effective == PIPELINE_REGION and mode == "resplit":
         raise BusinessError(
@@ -137,7 +142,7 @@ async def create_reprocess_job(
         ImportJobStatus.cancelled,
     }:
         raise BusinessError(ErrorCode.IDEMPOTENCY_CONFLICT, "Import job is not terminal")
-    if mode not in {"reparse", "resplit"}:
+    if mode not in {"reparse", "resplit", "relocate"}:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "Unsupported reprocess mode")
     plan = reprocess_plan(
         parent.stage_inputs, pipeline_version, mode, source_provider=paper.source_provider,
@@ -164,7 +169,7 @@ async def create_reprocess_job(
             raise BusinessError(ErrorCode.VALIDATION_ERROR, "逐题重识别不复用历史识别材料")
         return await _create_zjw_reprocess(db, parent=parent, paper=paper, identity=identity, selection=selection)
     standard = await _artifact(db, parent.id, "standard_pdf")
-    if mode == "reparse" and standard is None:
+    if mode in {"reparse", "relocate"} and standard is None:
         raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, "Validated standard PDF is required")
     rerender_zjw = (
         mode == "reparse"
@@ -180,7 +185,12 @@ async def create_reprocess_job(
                 "修复公式需要有效的组卷网页面缓存，请重新导入",
             )
     markdown = content = raw = None
-    if mode == "resplit":
+    relocate_bundle = None
+    if mode == "relocate":
+        relocate_bundle = await _load_reusable_mineru_artifacts(
+            db, artifact_job=artifact_job, standard=standard, selection=selection
+        )
+    elif mode == "resplit":
         markdown = await _artifact(
             db,
             artifact_job.id,
@@ -220,7 +230,13 @@ async def create_reprocess_job(
             "error": None,
         }
     if plan["pipeline_version"] == PIPELINE_MINERU_REGION:
-        current_stage = ImportJobStage.preparing_pdf if rerender_zjw else ImportJobStage.mineru
+        current_stage = (
+            ImportJobStage.locating_questions
+            if mode == "relocate"
+            else ImportJobStage.preparing_pdf
+            if rerender_zjw
+            else ImportJobStage.mineru
+        )
     else:
         current_stage = (
             ImportJobStage.preparing_pdf
@@ -234,8 +250,8 @@ async def create_reprocess_job(
         parent_job_id=parent.id,
         status=ImportJobStatus.queued,
         current_stage=current_stage,
-        stage_inputs=inputs,
-        stage_states=states,
+        stage_inputs=dict(inputs),
+        stage_states=dict(states),
         stage_outputs={},
     )
     # Explicit reprocessing is a new execution, not an automatic batch child.
@@ -270,6 +286,69 @@ async def create_reprocess_job(
                     "checksum": copied_standard.checksum,
                 }
                 child.stage_outputs = outputs
+        elif mode == "relocate":
+            copied_standard = _copy_artifact(
+                child.id,
+                standard,
+                artifact_version=STANDARD_PDF_ARTIFACT_VERSION,
+            )
+            copied_markdown = _copy_artifact(
+                child.id,
+                relocate_bundle["markdown"],
+                artifact_version=relocate_bundle["markdown"].artifact_version,
+            )
+            copied_content = _copy_artifact(
+                child.id,
+                relocate_bundle["content_list"],
+                artifact_version=relocate_bundle["content_list"].artifact_version,
+            )
+            copied_raws = [
+                _copy_artifact(child.id, item, artifact_version=item.artifact_version)
+                for item in relocate_bundle["raw_json"]
+            ]
+            copied_images = [
+                _copy_artifact(child.id, item, artifact_version=item.artifact_version)
+                for item in relocate_bundle["images"]
+            ]
+            db.add_all([copied_standard, copied_markdown, copied_content, *copied_raws, *copied_images])
+            await db.flush()
+            inputs["standard_file_id"] = str(copied_standard.file_id)
+            inputs["source_job_id"] = str(artifact_job.id)
+            new_artifact_ids = {
+                "markdown": str(copied_markdown.id),
+                "content_list": str(copied_content.id),
+                "raw_json": [str(item.id) for item in copied_raws],
+                "images": [str(item.id) for item in copied_images],
+            }
+            now_iso = datetime.now(timezone.utc).isoformat()
+            states["mineru"] = {
+                "status": "succeeded",
+                "progress": 1.0,
+                "artifact_version": MINERU_ARTIFACT_VERSION,
+                "standard_pdf_artifact_id": str(copied_standard.id),
+                "standard_pdf_artifact_version": copied_standard.artifact_version,
+                "standard_pdf_file_id": str(copied_standard.file_id),
+                "standard_pdf_checksum": copied_standard.checksum,
+                "mineru_fingerprint": relocate_bundle["fingerprint"],
+                "batch_id": relocate_bundle["batch_id"],
+                "quality": relocate_bundle["quality"],
+                "reused_from_job_id": str(artifact_job.id),
+                "artifact_ids": new_artifact_ids,
+                "finished_at": now_iso,
+                "error": None,
+            }
+            child.stage_states = dict(states)
+            child.stage_outputs = {
+                "preparing_pdf": {
+                    "artifact_id": str(copied_standard.id),
+                    "file_id": str(copied_standard.file_id),
+                    "artifact_version": copied_standard.artifact_version,
+                    "checksum": copied_standard.checksum,
+                },
+                "mineru": new_artifact_ids,
+            }
+            from decimal import Decimal
+            child.progress = Decimal("0.3000")
         else:
             copied_markdown = _copy_artifact(
                 child.id, markdown, artifact_version=MINERU_ARTIFACT_VERSION
@@ -326,7 +405,15 @@ async def create_reprocess_job(
             "configuration_mode": configuration_mode,
             "rerender_zjw_formula_assets": rerender_zjw,
         }
-        if mode == "resplit":
+        if mode == "relocate":
+            audit_evidence.update(
+                {
+                    "source_job_id": str(artifact_job.id),
+                    "reused_mineru_from_job_id": str(artifact_job.id),
+                    "mineru_fingerprint": relocate_bundle["fingerprint"],
+                }
+            )
+        elif mode == "resplit":
             audit_evidence.update(
                 {
                     "source_job_id": str(artifact_job.id),
@@ -518,3 +605,62 @@ async def _artifact(
     ):
         return None
     return artifact
+
+
+async def _load_reusable_mineru_artifacts(db, *, artifact_job, standard, selection) -> dict:
+    """严格校验源任务 MinerU 产物与当前标准 PDF/解析配置指纹一致后才允许 relocate 复用。"""
+    from app.services.imports.mineru_snapshot import mineru_fingerprint, require_mineru_snapshot
+
+    not_reusable = "原任务缺少与当前配置匹配的已验证 MinerU 产物，请使用重新解析（reparse）"
+    mineru_state = (artifact_job.stage_states or {}).get("mineru")
+    if not isinstance(mineru_state, dict) or mineru_state.get("status") != "succeeded":
+        raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, not_reusable)
+    try:
+        snapshot = require_mineru_snapshot(selection.get("mineru_config"))
+        expected_fp = mineru_fingerprint(standard.checksum, snapshot)
+    except BusinessError:
+        raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, not_reusable) from None
+    if (
+        mineru_state.get("standard_pdf_checksum") != standard.checksum
+        or mineru_state.get("mineru_fingerprint") != expected_fp
+    ):
+        raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, not_reusable)
+    artifact_ids = mineru_state.get("artifact_ids")
+    if not isinstance(artifact_ids, dict):
+        raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, not_reusable)
+
+    async def load_one(raw_id: object, artifact_type: str) -> ProcessingArtifact:
+        try:
+            parsed = uuid.UUID(str(raw_id))
+        except (TypeError, ValueError):
+            raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, not_reusable) from None
+        art = await _artifact(db, artifact_job.id, artifact_type, artifact_id=parsed)
+        if art is None:
+            raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, not_reusable)
+        return art
+
+    markdown = await load_one(artifact_ids.get("markdown"), "mineru_markdown")
+    content_list = await load_one(artifact_ids.get("content_list"), "mineru_content_list")
+    raw_ids = artifact_ids.get("raw_json")
+    if not isinstance(raw_ids, list) or not raw_ids:
+        raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, not_reusable)
+    raw_json = [await load_one(item, "mineru_raw_json") for item in raw_ids]
+    if not any(
+        isinstance(item.artifact_metadata, dict) and item.artifact_metadata.get("relative_path") == "layout.json"
+        for item in raw_json
+    ):
+        raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, not_reusable)
+    image_ids = artifact_ids.get("images") or []
+    if not isinstance(image_ids, list):
+        raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, not_reusable)
+    images = [await load_one(item, "mineru_image") for item in image_ids]
+    return {
+        "markdown": markdown,
+        "content_list": content_list,
+        "raw_json": raw_json,
+        "images": images,
+        "fingerprint": expected_fp,
+        "batch_id": mineru_state.get("batch_id"),
+        "quality": mineru_state.get("quality"),
+    }
+

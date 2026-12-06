@@ -266,7 +266,8 @@ def _chat_request(body: Any, seed: FixtureSeed, review_scenario: str) -> dict[st
                 continue
             if (set(item) == {"type", "image_url"} and item["type"] == "image_url"
                     and isinstance(item["image_url"], dict) and set(item["image_url"]) == {"url"}
-                    and isinstance(item["image_url"]["url"], str) and item["image_url"]["url"].startswith("data:image/png;base64,")):
+                    and isinstance(item["image_url"]["url"], str)
+                    and item["image_url"]["url"].startswith(("data:image/png;base64,", "data:image/jpeg;base64,"))):
                 continue
             raise ValueError("invalid_request")
     response = _fixture_response(messages, seed, review_scenario)

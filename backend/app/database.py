@@ -9,7 +9,7 @@ from app.config import settings
 # 异步引擎供 FastAPI 接口使用。
 async_engine = create_async_engine(
     settings.DATABASE_URL_ASYNC,
-    echo=settings.DEBUG,
+    echo=settings.SQLALCHEMY_ECHO,
     hide_parameters=True,  # Credentials and session digests must not enter SQL logs.
     pool_size=20,
     max_overflow=10,
@@ -25,7 +25,7 @@ AsyncSessionLocal = async_sessionmaker(
 # 同步引擎供 Celery 任务使用，避免后台任务里额外处理事件循环。
 sync_engine = create_engine(
     settings.DATABASE_URL_SYNC,
-    echo=settings.DEBUG,
+    echo=settings.SQLALCHEMY_ECHO,
     hide_parameters=True,  # Credentials and session digests must not enter SQL logs.
     pool_size=10,
     max_overflow=5,
