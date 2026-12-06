@@ -664,10 +664,12 @@ _ENABLE_THINKING_OFF_HOST_SUFFIXES = (
     "siliconflow.cn",
     "siliconflow.com",
     "dashscope.aliyuncs.com",
+    "deepseek.com",
+)
+_REGIONAL_STREAMING_HOST_SUFFIXES = (
     "dashscope-intl.aliyuncs.com",
     "dashscope-us.aliyuncs.com",
     "maas.aliyuncs.com",
-    "deepseek.com",
 )
 
 
@@ -678,11 +680,15 @@ def _gemini_model_forbids_zero_thinking(model: str | None) -> bool:
     return name.startswith("gemini-2.5-pro") or name.startswith("gemini-3-pro")
 
 
-def _supports_enable_thinking_toggle(hostname: str | None) -> bool:
+def _host_matches_suffixes(hostname: str | None, suffixes: tuple[str, ...]) -> bool:
     if not hostname:
         return False
     host = hostname.strip().lower().rstrip(".")
-    return any(host == suffix or host.endswith(f".{suffix}") for suffix in _ENABLE_THINKING_OFF_HOST_SUFFIXES)
+    return any(host == suffix or host.endswith(f".{suffix}") for suffix in suffixes)
+
+
+def _supports_enable_thinking_toggle(hostname: str | None) -> bool:
+    return _host_matches_suffixes(hostname, _ENABLE_THINKING_OFF_HOST_SUFFIXES)
 
 
 def _apply_thinking_level(
@@ -700,13 +706,16 @@ def _apply_thinking_level(
         return
     if level == "off":
         if api_style == "google_generative_ai":
-            # 模型目录未声明推理时会自动填入 default_thinking_level="off"，不应把它误当作显式关闭下发给 Gemini Pro 等默认思考模型；
-            # 仅在用户显式覆盖为 off 时处理：不支持关闭的型号显式报不兼容，支持关闭的型号下发 thinkingBudget=0。
-            if not explicit_override:
-                return
             if _gemini_model_forbids_zero_thinking(model):
-                raise ValueError("thinking_off_unsupported")
-            payload.setdefault("generationConfig", {})["thinkingConfig"] = {"thinkingBudget": 0}
+                if explicit_override:
+                    raise BusinessError(
+                        ErrorCode.VALIDATION_ERROR,
+                        f"模型 {model} 不支持显式关闭思考（off），请调整用途或模型思考强度配置",
+                    )
+                return
+            # 支持关闭思考的 Gemini 型号（如 Gemini 2.5 Flash）在开启推理或显式覆盖为 off 时下发 thinkingBudget=0。
+            if supports_reasoning or explicit_override:
+                payload.setdefault("generationConfig", {})["thinkingConfig"] = {"thinkingBudget": 0}
             return
         if api_style not in {"responses", "anthropic_messages"}:
             if _supports_enable_thinking_toggle(hostname):
@@ -727,10 +736,12 @@ def _apply_thinking_level(
 
 
 def _should_stream_chat(api_style: str, target, *, supports_reasoning: bool) -> bool:
-    """仅对已确认支持 OpenAI SSE 与 stream_options 的端点启用流式，避免向未知端点强加流式参数。"""
+    """仅对已确认支持 OpenAI SSE 与 stream_options 的端点启用流式，且与思考开关参数解耦。"""
     if api_style != "chat_completions":
         return False
-    if _supports_enable_thinking_toggle(target.hostname):
+    if _supports_enable_thinking_toggle(target.hostname) or _host_matches_suffixes(
+        target.hostname, _REGIONAL_STREAMING_HOST_SUFFIXES
+    ):
         return True
     host = (target.hostname or "").strip().lower().rstrip(".")
     return host in {"127.0.0.1", "localhost", "::1"} and supports_reasoning

@@ -121,36 +121,53 @@ def test_p2_sse_parser_rejects_error_events_and_incomplete_streams():
 
 
 def test_p2_gemini_explicit_off_sets_thinking_budget_zero():
-    """P2-5: Gemini 仅在用户显式关闭且型号支持时下发 thinkingBudget=0；目录默认 off 不破坏 Gemini Pro，显式关闭不支持的型号报错。"""
-    # 1. 模型目录自动填充的默认 off（非显式覆盖）不注入 thinkingBudget=0。
+    """P2: Gemini Flash 保留已保存的默认 off；Gemini Pro 跳过默认 off、显式 off 抛不可重试 BusinessError。"""
+    from app.utils.errors import BusinessError
+
+    # 1. Gemini 2.5 Pro 自动填充的默认 off（非显式覆盖）不注入 thinkingBudget=0。
     pro_default: dict[str, object] = {"contents": [], "generationConfig": {"temperature": 0.0}}
     _apply_thinking_level(
-        pro_default, "google_generative_ai", "off", explicit_override=False, model="gemini-2.5-pro",
+        pro_default, "google_generative_ai", "off",
+        supports_reasoning=True, explicit_override=False, model="gemini-2.5-pro",
     )
     assert "thinkingConfig" not in pro_default["generationConfig"]
 
-    # 2. 用户显式覆盖 off + Gemini 2.5 Flash -> 下发 thinkingBudget=0。
+    # 2. Gemini 2.5 Flash 已保存的默认 off（supports_reasoning=True, 跟随默认）保留 thinkingBudget=0。
+    flash_default: dict[str, object] = {"contents": [], "generationConfig": {"temperature": 0.0}}
+    _apply_thinking_level(
+        flash_default, "google_generative_ai", "off",
+        supports_reasoning=True, explicit_override=False, model="gemini-2.5-flash",
+    )
+    assert flash_default["generationConfig"]["thinkingConfig"] == {"thinkingBudget": 0}
+
+    # 3. 用户显式覆盖 off + Gemini 2.5 Flash -> 下发 thinkingBudget=0。
     flash_explicit: dict[str, object] = {"contents": [], "generationConfig": {"temperature": 0.0}}
     _apply_thinking_level(
         flash_explicit, "google_generative_ai", "off", explicit_override=True, model="gemini-2.5-flash",
     )
     assert flash_explicit["generationConfig"]["thinkingConfig"] == {"thinkingBudget": 0}
 
-    # 3. 用户显式覆盖 off + Gemini 2.5 Pro -> 显式报不兼容。
+    # 4. 用户显式覆盖 off + Gemini 2.5 Pro -> 显式抛不可重试 BusinessError。
     pro_explicit: dict[str, object] = {"contents": [], "generationConfig": {"temperature": 0.0}}
-    with pytest.raises(ValueError, match="thinking_off_unsupported"):
+    with pytest.raises(BusinessError):
         _apply_thinking_level(
             pro_explicit, "google_generative_ai", "off", explicit_override=True, model="gemini-2.5-pro",
         )
 
 
 def test_p2_dashscope_regional_maas_endpoint_enables_streaming():
-    """P2: 阿里云 Model Studio 官方区域端点（如新加坡 maas.aliyuncs.com）保留流式。"""
+    """P2: 阿里云 Model Studio 官方区域端点（如新加坡 maas.aliyuncs.com）保留流式，但不顺带注入 enable_thinking=False。"""
     from app.services.settings.model_providers import _should_stream_chat
 
     sg_target = SimpleNamespace(hostname="dashscope.ap-southeast-1.maas.aliyuncs.com")
     assert _should_stream_chat("chat_completions", sg_target, supports_reasoning=True) is True
     assert _should_stream_chat("chat_completions", SimpleNamespace(hostname="api.unknown.example"), supports_reasoning=False) is False
+    sg_payload: dict[str, object] = {"model": "qwen3.7-plus"}
+    _apply_thinking_level(
+        sg_payload, "chat_completions", "off",
+        hostname="dashscope.ap-southeast-1.maas.aliyuncs.com", supports_reasoning=False,
+    )
+    assert "enable_thinking" not in sg_payload
 
 
 def test_p2_malformed_excluded_entry_falls_back_to_full_correction_without_type_error():
@@ -224,9 +241,16 @@ def test_p1_ai_review_retry_queue_caps_prepared_requests_and_rolls_back_before_w
     ai_review._run_candidates_concurrently(DummyDb(), run, concurrency=3)
     assert peak_prepared <= 3
 
-    # 验证异常退出时先 rollback 再等待慢线程结束。
-    db = DummyDb()
+    # 验证异常退出时先 rollback 再等待慢线程结束（由 rollback 释放慢线程，确定性同步无时间竞态）。
+    slow_started = threading.Event()
     slow_release = threading.Event()
+
+    class SyncDb(DummyDb):
+        def rollback(self):
+            super().rollback()
+            slow_release.set()
+
+    db = SyncDb()
     cids2 = tuple(uuid.uuid4() for _ in range(2))
     run2 = ai_review._Run(
         job_id=uuid.uuid4(), token="tok", owner="own", executor="exe",
@@ -237,9 +261,11 @@ def test_p1_ai_review_retry_queue_caps_prepared_requests_and_rolls_back_before_w
 
     def net_slow_and_fast(r, model, request, logical_id):
         if request["candidate_id"] == str(cids2[0]):
-            slow_release.wait(timeout=0.3)
+            slow_started.set()
+            assert slow_release.wait(timeout=2.0)
             db.events.append("slow_done")
             return {"ok": True}
+        assert slow_started.wait(timeout=2.0)
         return {"ok": True}
 
     def note_raises(db_arg, r, claim, attempt, *, retry):
