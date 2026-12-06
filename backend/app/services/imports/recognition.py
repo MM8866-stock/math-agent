@@ -219,7 +219,8 @@ def recognition_fields(stage_inputs: Mapping[str, object] | None) -> dict[str, o
 
 async def freeze_region_selection(db: AsyncSession, mode: str | None, *, version: str | None = None,
                                   review_mode: str | None = None, source_edition: str | None = None,
-                                  reuse_strategy: bool = False) -> dict[str, object]:
+                                  reuse_strategy: bool = False,
+                                  require_mineru_token: bool = True) -> dict[str, object]:
     """PDF 新建默认规则组装与独立 AI 审核；旧快照只通过读取/继承入口复制。"""
 
     if version is not None:
@@ -229,6 +230,7 @@ async def freeze_region_selection(db: AsyncSession, mode: str | None, *, version
     fields = await _freeze_region_selection(
         db, mode, version=PIPELINE_MINERU_REGION if version is None else version,
         review_mode=review_mode, source_edition=source_edition, reuse_strategy=reuse_strategy,
+        require_mineru_token=require_mineru_token,
     )
     from app.services.imports.execution_config import freeze_execution_config
     fields = await freeze_execution_config(db, fields)
@@ -362,6 +364,7 @@ async def _freeze_region_selection(
     review_mode: str | None = None,
     source_edition: str | None = None,
     reuse_strategy: bool = False,
+    require_mineru_token: bool = True,
 ) -> dict[str, object]:
     """冻结 PDF 规则组装或组卷网视觉识别及 AI 审核；显式内部复用保留旧合同。
 
@@ -386,7 +389,7 @@ async def _freeze_region_selection(
             raise BusinessError(ErrorCode.VALIDATION_ERROR, "旧复用策略仅支持整卷 MinerU 流程")
         if review_mode == REVIEW_MODE_AUTOMATIC:
             raise BusinessError(ErrorCode.VALIDATION_ERROR, "旧整卷复用策略仅支持人工审核")
-        _require_mineru_region()
+        _require_mineru_region(require_token=require_mineru_token)
         return {
             "pipeline_version": PIPELINE_MINERU_REGION, "recognition_mode": MODE_MINERU,
             "reuse_policy": REUSE_POLICY, "reuse_extraction_version": BLOCK_FIELDS_VERSION,
@@ -413,7 +416,7 @@ async def _freeze_region_selection(
         **edition,
     }
     if assembled:
-        _require_mineru_region()
+        _require_mineru_region(require_token=require_mineru_token)
         fields.update(
             reuse_policy=REUSE_POLICY, reuse_extraction_version=BLOCK_FIELDS_VERSION,
             mineru_config=mineru_config_snapshot(), layout_config=mineru_layout_config(),
@@ -436,10 +439,10 @@ async def _freeze_region_selection(
     return fields
 
 
-def _require_mineru_region() -> None:
+def _require_mineru_region(*, require_token: bool = True) -> None:
     if not settings.MINERU_REGION_ENABLED:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "整卷 MinerU 定位入口尚未开放")
-    if not settings.MINERU_TOKEN:
+    if require_token and not settings.MINERU_TOKEN:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "整卷 MinerU 服务尚未配置")
 
 

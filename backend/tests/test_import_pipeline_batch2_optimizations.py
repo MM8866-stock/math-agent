@@ -210,7 +210,8 @@ async def test_relocate_reuses_verified_mineru_artifacts_and_skips_to_locating(d
         )
 
     # 2. 指纹匹配时通过 create_reprocess_job(mode="relocate") 直接跳过 mineru 进入 locating_questions。
-    async def fake_inherit_config(db, inputs, target_pipeline, *, requested_pipeline=None):
+    async def fake_inherit_config(db, inputs, target_pipeline, *, requested_pipeline=None, require_mineru_token=True):
+        assert require_mineru_token is False
         return {
             "pipeline_version": PIPELINE_MINERU_REGION,
             "mineru_config": mineru_cfg,
@@ -235,6 +236,8 @@ async def test_relocate_reuses_verified_mineru_artifacts_and_skips_to_locating(d
     persisted = await db_session.get(ImportJob, child_id)
     assert persisted is not None
     assert persisted.current_stage == ImportJobStage.locating_questions
+    assert persisted.stage_states["preparing_pdf"]["status"] == "succeeded"
+    assert persisted.stage_states["preparing_pdf"]["reused_from_job_id"] == parent_id
     assert persisted.stage_states["mineru"]["status"] == "succeeded"
     assert persisted.stage_states["mineru"]["reused_from_job_id"] == parent_id
     assert persisted.stage_states["mineru"]["mineru_fingerprint"] == fp

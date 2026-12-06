@@ -132,8 +132,8 @@ def test_new_policy_mineru_failure_reaches_crop_review_with_a_pdf_only_draft(ses
     assert gateway.label_calls == 0 and gateway.vision_calls == 0
 
 
-def test_new_policy_locating_failure_keeps_verified_blocks_for_manual_review(sessions, tmp_path, monkeypatch):
-    """定位协议失败保留可信 MinerU 块与未分配状态，自动进入人工裁剪审核。"""
+def test_new_policy_locating_failure_stays_failed_without_crop_recovery_draft(sessions, tmp_path, monkeypatch):
+    """定位协议失败不再自动降级为手工裁图草稿，任务保持 failed 且不生成恢复草稿。"""
     job_id = _seed(sessions, tmp_path, monkeypatch, policy=POLICY)
     gateway = RecordingGateway()
     install_gateway(monkeypatch, gateway)
@@ -141,23 +141,22 @@ def test_new_policy_locating_failure_keeps_verified_blocks_for_manual_review(ses
     assert _run(sessions, job_id) is True  # MinerU 成功，拨到定位
 
     monkeypatch.setattr(layout, "_request_labels", _fail_labels)
-    _run(sessions, job_id)  # 定位失败被收口为恢复草稿，派发器正常返回
+    assert _run(sessions, job_id) is False  # 定位失败保持 failed，不再降级为裁图草稿
 
     status, stage, _outputs, code = _state(sessions, job_id)
-    assert status is ImportJobStatus.awaiting_region_review, code
-    assert stage is ImportJobStage.awaiting_region_review
-    regions = _regions(sessions, job_id)
-    assert regions["recovery"]["source_mode"] == "mineru_verified"
-    assert regions["recovery"]["reason_code"] == "REGION_LABELS_INVALID"
-    assert regions["recovery"]["requires_manual_confirmation"] is True
-    assert regions["recovery"]["manual_content_required"] is True
+    assert status is ImportJobStatus.failed, code
+    assert stage is ImportJobStage.locating_questions
+    assert code == "REGION_LABELS_INVALID"
+    assert not _regions(sessions, job_id)
 
     detail = asyncio.run(call("GET", f"/imports/{job_id}"))
-    assert detail.json()["workflow"]["phase"] == "crop_review"
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["status"] == "failed"
+    assert detail.json()["stage"] == "locating_questions"
+    assert detail.json()["error_code"] == "REGION_LABELS_INVALID"
+    assert (detail.json().get("workflow") or {}).get("phase") != "crop_review"
     draft = asyncio.run(call("GET", f"/imports/{job_id}/regions"))
-    assert draft.status_code == 200, draft.text
-    assert draft.json()["recovery"]["source_mode"] == "mineru_verified"
-    assert draft.json()["recovery"]["unassigned_block_ids"]
+    assert draft.status_code != 200 or not (draft.json().get("recovery") or {})
     assert gateway.label_calls == 0 and gateway.vision_calls == 0
 
 

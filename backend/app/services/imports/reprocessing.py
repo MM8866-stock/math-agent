@@ -150,14 +150,17 @@ async def create_reprocess_job(
     if configuration_mode not in {"inherit", "current"}:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "配置来源不受支持")
     from app.services.imports.execution_config import inherit_config, current_config
+    ocr_token_kwargs = {"require_mineru_token": False} if mode == "relocate" else {}
     if configuration_mode == "inherit":
         selection = await inherit_config(
-            db, parent.stage_inputs or {}, plan["pipeline_version"], requested_pipeline=pipeline_version,
+            db, parent.stage_inputs or {}, plan["pipeline_version"],
+            requested_pipeline=pipeline_version, **ocr_token_kwargs,
         )
     else:
         selection = await current_config(
             db, parent.stage_inputs or {}, plan["pipeline_version"],
             requested_pipeline=pipeline_version, source_provider=paper.source_provider,
+            **ocr_token_kwargs,
         )
     if artifact_job is None or artifact_job.paper_id != paper.id:
         raise BusinessError(
@@ -321,6 +324,17 @@ async def create_reprocess_job(
                 "images": [str(item.id) for item in copied_images],
             }
             now_iso = datetime.now(timezone.utc).isoformat()
+            states["preparing_pdf"] = {
+                "status": "succeeded",
+                "progress": 1.0,
+                "artifact_id": str(copied_standard.id),
+                "artifact_version": copied_standard.artifact_version,
+                "file_id": str(copied_standard.file_id),
+                "checksum": copied_standard.checksum,
+                "reused_from_job_id": str(parent.id),
+                "finished_at": now_iso,
+                "error": None,
+            }
             states["mineru"] = {
                 "status": "succeeded",
                 "progress": 1.0,

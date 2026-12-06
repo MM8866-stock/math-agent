@@ -420,7 +420,9 @@ def execution_summary(inputs):
     }
 
 
-async def inherit_config(db, inputs, target_pipeline, *, requested_pipeline=None):
+async def inherit_config(
+    db, inputs, target_pipeline, *, requested_pipeline=None, require_mineru_token: bool = True,
+):
     reason = incomplete_reason(inputs)
     if reason:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, reason)
@@ -452,7 +454,7 @@ async def inherit_config(db, inputs, target_pipeline, *, requested_pipeline=None
         require_mineru_snapshot(inputs["mineru_config"])
         from app.config import settings
 
-        if not settings.MINERU_TOKEN:
+        if require_mineru_token and not settings.MINERU_TOKEN:
             raise BusinessError(
                 ErrorCode.MODEL_NOT_CONFIGURED, "原 OCR 凭证不可用，请配置后重试预览"
             )
@@ -495,7 +497,13 @@ async def inherit_config(db, inputs, target_pipeline, *, requested_pipeline=None
 
 
 async def current_config(
-    db, inputs, target_pipeline, *, requested_pipeline=None, source_provider=None,
+    db,
+    inputs,
+    target_pipeline,
+    *,
+    requested_pipeline=None,
+    source_provider=None,
+    require_mineru_token: bool = True,
 ):
     from app.services.imports.recognition import (
         freeze_region_selection,
@@ -541,13 +549,14 @@ async def current_config(
         None if target_pipeline == PIPELINE_LEGACY else MODE_VISION,
         version=target_pipeline,
         source_edition=inputs.get("source_edition"),
+        require_mineru_token=require_mineru_token,
     )
     from app.services.imports.metadata_analysis import freeze_metadata_analysis, selected_course_scope
 
     # current 只刷新原先明确选择的独立分析模型，历史任务仍关闭，不扩大付费范围。
     frozen["metadata_analysis"] = await freeze_metadata_analysis(db, selected_course_scope(inputs))
     # Same local availability checks as inherit; no probe, write, or dispatch.
-    await inherit_config(db, frozen, target_pipeline)
+    await inherit_config(db, frozen, target_pipeline, require_mineru_token=require_mineru_token)
     return frozen
 
 
@@ -570,14 +579,22 @@ async def reprocess_preview(
     except BusinessError as exc:
         result.update(current_error=exc.message, inherit_reason=exc.message)
         return result
+    require_ocr_token = mode != "relocate"
     try:
-        await inherit_config(db, inputs, target, requested_pipeline=pipeline_version)
+        await inherit_config(
+            db, inputs, target, requested_pipeline=pipeline_version, require_mineru_token=require_ocr_token,
+        )
         result["can_inherit"] = True
     except BusinessError as exc:
         result["inherit_reason"] = exc.message
     try:
         result["current"] = execution_summary(await current_config(
-            db, inputs, target, requested_pipeline=pipeline_version, source_provider=source_provider,
+            db,
+            inputs,
+            target,
+            requested_pipeline=pipeline_version,
+            source_provider=source_provider,
+            require_mineru_token=require_ocr_token,
         ))
     except BusinessError as exc:
         result["current_error"] = exc.message
