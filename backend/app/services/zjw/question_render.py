@@ -4,21 +4,36 @@ from __future__ import annotations
 
 from collections.abc import Callable
 import json
+import logging
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 
 from app.services.zjw.paper_renderer import (
+    ProcessGroupCancelled,
     ZjwPaperRenderError,
     run_process_group,
 )
 from app.services.zjw.script_runtime import zjw_script_path
 from app.utils.file_descriptors import validate_regular_fd, verified_fd_path
 
+logger = logging.getLogger(__name__)
+
 
 class ZjwQuestionRenderError(RuntimeError):
     """题目渲染失败异常。"""
     pass
+
+
+def _safe_stderr_summary(stderr: str | None) -> str:
+    if not stderr:
+        return ""
+    lines = [line.strip() for line in stderr.splitlines() if line.strip()]
+    for line in lines:
+        if line.startswith("Error:"):
+            return line[:240]
+    return (lines[0] if lines else "")[:240]
 
 
 def render_question_png(html: str, *, cancel_requested: Callable[[], bool] | None = None) -> bytes:
@@ -59,5 +74,22 @@ def _render_fds(html_fd: int, png_fd: int, *, cancel_requested: Callable[[], boo
             validate_regular_fd(png_fd)
     except ZjwQuestionRenderError:
         raise
+    except ProcessGroupCancelled as exc:
+        logger.warning("ZJW question render cancelled")
+        raise ZjwQuestionRenderError("题目渲染已取消") from exc
+    except subprocess.TimeoutExpired as exc:
+        logger.warning("ZJW question render timed out after %ss", exc.timeout)
+        raise ZjwQuestionRenderError("题目渲染超时") from exc
+    except subprocess.CalledProcessError as exc:
+        summary = _safe_stderr_summary(exc.stderr)
+        logger.warning(
+            "ZJW question render script failed (returncode=%s): %s",
+            exc.returncode,
+            summary or "<empty>",
+        )
+        if "exceeds pixel limit" in (exc.stderr or ""):
+            raise ZjwQuestionRenderError("题目渲染失败：超出像素上限") from exc
+        raise ZjwQuestionRenderError("题目渲染失败") from exc
     except (ZjwPaperRenderError, Exception) as exc:
+        logger.warning("ZJW question render failed: %s", type(exc).__name__, exc_info=True)
         raise ZjwQuestionRenderError("题目渲染失败") from exc

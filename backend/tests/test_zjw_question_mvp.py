@@ -336,6 +336,27 @@ def test_real_question_renderer_keeps_javascript_disabled():
     assert pixmap.height > 0
 
 
+def test_real_question_renderer_downscales_tall_question_within_pixel_limit():
+    """验证超长合法题（如含大表格的统计大题）自适应降 DPR，完整渲染且总像素不超上限。"""
+    from app.services.zjw.question_render import render_question_png
+
+    tall_html = pipeline._document("<div style='height:3600px'>长题统计表</div>")
+    image = render_question_png(tall_html)
+    pixmap = fitz.Pixmap(image)
+    assert 916 <= pixmap.width < 1832
+    assert pixmap.height > 3600
+    assert pixmap.width * pixmap.height <= 8_000_000
+
+
+def test_real_question_renderer_still_rejects_excessive_css_area():
+    """验证即使降到 1x 仍超像素上限的异常长页面仍会被拒绝。"""
+    from app.services.zjw.question_render import ZjwQuestionRenderError, render_question_png
+
+    huge_html = pipeline._document("<div style='height:10000px'>异常超长</div>")
+    with pytest.raises(ZjwQuestionRenderError, match="超出像素上限"):
+        render_question_png(huge_html)
+
+
 def test_svg_formula_is_normalized_without_losing_transparency():
     """验证 SVG 公式被栅格化为保留透明通道的 PNG。"""
     svg = b'<svg xmlns="http://www.w3.org/2000/svg" width="80" height="30"><path d="M0 0 L80 30" stroke="black"/></svg>'
