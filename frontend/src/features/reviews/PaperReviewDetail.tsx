@@ -4,12 +4,12 @@ import Link from 'next/link'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Pagination } from '@/components/Pagination'
 import { QuestionContent } from '@/components/QuestionContent'
-import { listPaperCandidates, type PaperCandidateDto, type PaperCandidateFilter } from '@/lib/api/paper-reviews'
+import { listPaperCandidates, type PaperCandidateDto, type PaperCandidateFilter, type PaperReviewSummaryDto } from '@/lib/api/paper-reviews'
 import { usePolling } from '@/lib/hooks/usePolling'
 import { PaperReviewProblem, paperReviewError } from './paperReviewErrors'
 import { CandidateReviewRecord } from './CandidateReviewRecord'
 import { ReviewWorkbench } from './ReviewWorkbench'
-import { candidateReviewLabel, getRememberedPaperTitle, isPendingReview, rememberPaperTitle } from './paperReviewModel'
+import { candidateReviewLabel, isPendingReview, paperApprovalPercent } from './paperReviewModel'
 
 const filters: { value: PaperCandidateFilter; label: string }[] = [
   { value: 'all', label: '全部当前题目' }, { value: 'pending', label: '待审核／复审' },
@@ -48,8 +48,8 @@ export function PaperReviewDetail({ paperId }: { paperId: string }) {
   const [filter, setFilter] = useState<PaperCandidateFilter>(initialState.filter)
   const [page, setPage] = useState(initialState.page)
   const [revision, setRevision] = useState(0)
-  const [data, setData] = useState<{ items: PaperCandidateDto[]; total: number; page_size: number }>({ items: [], total: 0, page_size: 20 })
-  const [title, setTitle] = useState(() => getRememberedPaperTitle(paperId) ?? '本试卷')
+  const [data, setData] = useState<{ items: PaperCandidateDto[]; total: number; page_size: number; paper?: PaperReviewSummaryDto | null }>({ items: [], total: 0, page_size: 20, paper: null })
+  const [title, setTitle] = useState('本试卷')
   const [selected, setSelected] = useState<PaperCandidateDto | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -70,9 +70,10 @@ export function PaperReviewDetail({ paperId }: { paperId: string }) {
         return true
       }
       setData(result)
-      if (result.items[0]) {
+      if (result.paper?.paper_title) {
+        setTitle(result.paper.paper_title)
+      } else if (result.items[0]) {
         setTitle(result.items[0].paper_title)
-        rememberPaperTitle(paperId, result.items[0].paper_title)
       }
       setError(null)
       return true
@@ -113,13 +114,43 @@ export function PaperReviewDetail({ paperId }: { paperId: string }) {
       onChanged={(message) => { setNotice(message); returnToPaper() }} />
   }
 
+  const paperSummary = data.paper ?? null
+  const optionCount = (value: PaperCandidateFilter): number | null => {
+    if (!paperSummary) return null
+    if (value === 'all') return paperSummary.total_count
+    if (value === 'pending') return paperSummary.pending_count
+    if (value === 'approved') return paperSummary.approved_count
+    if (value === 'rejected') return paperSummary.rejected_count
+    if (value === 'regenerating') return paperSummary.regenerating_count
+    if (value === 'failed') return paperSummary.regeneration_failed_count
+    return null
+  }
+  const approvalPercent = paperSummary ? paperApprovalPercent(paperSummary) : null
+
   return <main className="mx-auto w-full max-w-6xl space-y-5 p-4 sm:p-6 lg:p-8">
     <header className="flex flex-wrap items-start justify-between gap-4">
-      <div>
+      <div className="min-w-0 flex-1">
         <Link href="/reviews" className="text-sm font-medium text-indigo-700 hover:underline">← 返回试卷列表</Link>
         <h1 className="mt-2 text-2xl font-bold text-slate-950">{title}</h1>
-        <p className="mt-2 text-sm text-slate-600">全部题目审核通过后会自动登记到试卷库，无需再次确认。</p>
-        <p className="mt-1 text-sm text-slate-500">待审、拒绝或重生成中的题目不会自动通过；拒绝题可在记录中按建议重新生成，新结果仍需人工复审。</p>
+        <p className="mt-1.5 text-sm text-slate-600">全部题目审核通过后会自动登记到试卷库，无需再次确认。</p>
+        {paperSummary && approvalPercent !== null ? (
+          <div className="mt-3 max-w-md space-y-1">
+            <div className="flex items-center justify-between text-xs text-slate-500">
+              <span>整卷进度</span>
+              <span className="font-medium tabular-nums text-slate-700">
+                已通过 {paperSummary.approved_count}/{paperSummary.total_count} 题（{approvalPercent}%）
+                {paperSummary.pending_count > 0 ? ` · 待审 ${paperSummary.pending_count}` : ''}
+                {paperSummary.rejected_count > 0 ? ` · 已拒绝 ${paperSummary.rejected_count}` : ''}
+              </span>
+            </div>
+            <div className="h-2 w-full overflow-hidden rounded-full bg-slate-100" aria-hidden="true">
+              <div
+                className={`h-full rounded-full transition-all ${approvalPercent === 100 ? 'bg-emerald-500' : 'bg-indigo-600'}`}
+                style={{ width: `${approvalPercent}%` }}
+              />
+            </div>
+          </div>
+        ) : null}
       </div>
       <div className="flex items-center gap-2">
         <button type="button" disabled={loading} onClick={() => setRevision((value) => value + 1)} className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm disabled:opacity-50">刷新题目</button>
@@ -131,7 +162,10 @@ export function PaperReviewDetail({ paperId }: { paperId: string }) {
     <div className="flex flex-wrap items-center justify-between gap-3">
       <label className="flex items-center gap-2 text-sm font-medium">题目状态
         <select value={filter} disabled={loading} onChange={(event) => changeFilter(event.target.value as PaperCandidateFilter)} className="rounded-lg border border-slate-300 bg-white px-3 py-2">
-          {filters.map((entry) => <option key={entry.value} value={entry.value}>{entry.label}</option>)}
+          {filters.map((entry) => {
+            const count = optionCount(entry.value)
+            return <option key={entry.value} value={entry.value}>{count !== null ? `${entry.label}（${count}）` : entry.label}</option>
+          })}
         </select>
       </label>
       <span className="text-sm text-slate-500">当前筛选 {data.total} 题{filter === 'history' ? ' · 历史版本不计入当前待办' : ''}</span>

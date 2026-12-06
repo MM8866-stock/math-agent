@@ -178,6 +178,95 @@ async def list_papers(db, identity, status, page, page_size):
     return {"items": items, "total": total or 0, "page": page, "page_size": page_size}
 
 
+async def _paper_summary(db, identity, paper_id):
+    """查询单份可见试卷的标题与各审核状态计数；不可见或不存在时返回 None。"""
+    jobs = current_jobs(identity)
+    regen = QuestionCandidate.split_evidence["regeneration"]["status"].astext
+    pending = pending_clause()
+    approved = and_(
+        QuestionCandidate.status.in_(
+            (CandidateStatus.approved, CandidateStatus.duplicate)
+        ),
+        ~pending,
+    )
+
+    def count(condition):
+        return func.count(QuestionCandidate.id).filter(condition)
+
+    row = (
+        await db.execute(
+            select(
+                Paper.id.label("paper_id"),
+                Paper.paper_title,
+                func.count(QuestionCandidate.id).label("total_count"),
+                count(pending).label("pending_count"),
+                count(approved).label("approved_count"),
+                count(QuestionCandidate.status == CandidateStatus.rejected).label(
+                    "rejected_count"
+                ),
+                count(regen.in_(("queued", "running"))).label("regenerating_count"),
+                count(regen == "failed").label("regeneration_failed_count"),
+            )
+            .select_from(Paper)
+            .join(ImportJob, ImportJob.paper_id == Paper.id)
+            .join(jobs, and_(jobs.c.job_id == ImportJob.id, jobs.c.rank == 1))
+            .outerjoin(
+                QuestionCandidate,
+                and_(
+                    QuestionCandidate.import_job_id == ImportJob.id,
+                    active_clause(),
+                ),
+            )
+            .outerjoin(PaperQuestion, PaperQuestion.candidate_id == QuestionCandidate.id)
+            .outerjoin(Question, Question.id == PaperQuestion.question_id)
+            .where(Paper.id == paper_id)
+            .group_by(Paper.id, ImportJob.id)
+        )
+    ).mappings().one_or_none()
+    if row is None:
+        return None
+    return {
+        "paper_id": row["paper_id"],
+        "paper_title": row["paper_title"],
+        "total_count": int(row["total_count"] or 0),
+        "pending_count": int(row["pending_count"] or 0),
+        "approved_count": int(row["approved_count"] or 0),
+        "rejected_count": int(row["rejected_count"] or 0),
+        "regenerating_count": int(row["regenerating_count"] or 0),
+        "regeneration_failed_count": int(row["regeneration_failed_count"] or 0),
+    }
+
+
+async def count_actionable_review_papers(db, identity) -> int:
+    """统计当前可见的待处理（含待审或已拒绝题）试卷份数，供侧边栏角标使用。"""
+    jobs = current_jobs(identity)
+    pending = pending_clause()
+    aggregated = (
+        select(
+            Paper.id.label("paper_id"),
+            func.count(QuestionCandidate.id).filter(pending).label("pending_count"),
+            func.count(QuestionCandidate.id)
+            .filter(QuestionCandidate.status == CandidateStatus.rejected)
+            .label("rejected_count"),
+        )
+        .select_from(Paper)
+        .join(ImportJob, ImportJob.paper_id == Paper.id)
+        .join(jobs, and_(jobs.c.job_id == ImportJob.id, jobs.c.rank == 1))
+        .join(QuestionCandidate, QuestionCandidate.import_job_id == ImportJob.id)
+        .outerjoin(PaperQuestion, PaperQuestion.candidate_id == QuestionCandidate.id)
+        .outerjoin(Question, Question.id == PaperQuestion.question_id)
+        .where(active_clause())
+        .group_by(Paper.id, ImportJob.id)
+        .subquery()
+    )
+    total = await db.scalar(
+        select(func.count())
+        .select_from(aggregated)
+        .where(or_(aggregated.c.pending_count > 0, aggregated.c.rejected_count > 0))
+    )
+    return int(total or 0)
+
+
 async def paper_candidates(db, identity, paper_id, status, page, page_size, presenter):
     statement = candidates_statement(identity, paper_id, history=status == "history")
     if status == "pending":
@@ -201,6 +290,7 @@ async def paper_candidates(db, identity, paper_id, status, page, page_size, pres
             else regen == "failed"
         )
     total = await db.scalar(select(func.count()).select_from(statement.subquery()))
+    paper_summary = await _paper_summary(db, identity, paper_id)
     history_order = QuestionCandidate.split_evidence[
         "history_source_order"
     ].astext.cast(QuestionCandidate.source_order.type)
@@ -234,7 +324,13 @@ async def paper_candidates(db, identity, paper_id, status, page, page_size, pres
             else "approved"
         )
         items.append(item)
-    return {"items": items, "total": total or 0, "page": page, "page_size": page_size}
+    return {
+        "items": items,
+        "total": total or 0,
+        "page": page,
+        "page_size": page_size,
+        "paper": paper_summary,
+    }
 
 
 async def approve_paper(db, identity, paper_id, body):

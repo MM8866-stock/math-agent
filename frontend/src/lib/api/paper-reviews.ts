@@ -30,6 +30,21 @@ export interface PaperCandidateDto extends Omit<ReviewItemDto, 'review_route'> {
   regenerated_from_id: string | null
 }
 
+export interface PaperReviewSummaryDto {
+  paper_id: string
+  paper_title: string
+  total_count: number
+  pending_count: number
+  approved_count: number
+  rejected_count: number
+  regenerating_count: number
+  regeneration_failed_count: number
+}
+
+export interface PaperCandidateListDto extends PaginatedResponse<PaperCandidateDto> {
+  paper?: PaperReviewSummaryDto | null
+}
+
 export interface PaperApprovalDto {
   items: ReviewBatchItemDto[]
   rejected_items: ReviewBatchItemDto[]
@@ -49,7 +64,7 @@ export async function listReviewPapers(params: { status?: PaperReviewFilter; pag
 }
 
 export async function listPaperCandidates(paperId: string, params: { status?: PaperCandidateFilter; page?: number; page_size?: number } = {}, signal?: AbortSignal) {
-  const { data } = await api.get<PaginatedResponse<PaperCandidateDto>>(`/reviews/papers/${encodeURIComponent(paperId)}/candidates`, {
+  const { data } = await api.get<PaperCandidateListDto>(`/reviews/papers/${encodeURIComponent(paperId)}/candidates`, {
     params: definedParams({ page: 1, page_size: 20, ...params }), signal,
   })
   return data

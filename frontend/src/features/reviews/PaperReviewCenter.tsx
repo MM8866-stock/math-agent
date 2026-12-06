@@ -7,7 +7,7 @@ import { listReviewPapers, type PaperReviewFilter, type ReviewPaperDto } from '@
 import { usePolling } from '@/lib/hooks/usePolling'
 import { toErrorView } from '@/lib/view-models/errors'
 import { PaperReviewDetail } from './PaperReviewDetail'
-import { paperApprovalPercent, paperReviewLabel, rememberPaperTitle } from './paperReviewModel'
+import { paperApprovalPercent, paperReviewLabel } from './paperReviewModel'
 
 function parseInitialListState(): { status: PaperReviewFilter; page: number } {
   if (typeof window === 'undefined') return { status: 'actionable', page: 1 }
@@ -59,7 +59,6 @@ function PaperReviewList() {
         setPage(Math.ceil(result.total / result.page_size))
         return true
       }
-      for (const item of result.items) rememberPaperTitle(item.paper_id, item.paper_title)
       setData(result)
       setError(null)
       return true
