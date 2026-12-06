@@ -765,6 +765,7 @@ def _locate_mineru(db: Session, attempt: dict, pdf_bytes: bytes) -> dict:
     feedback = None
     last_payload: dict | None = None
     patch_plan: dict | None = None
+    last_patch_issue_count: int | None = None
     while attempt.get("external_calls", 0) < _attempt_budget(attempt):
         use_images = bool(pages)
         route = "mineru_block_labels" if use_images else "mineru_text_labels"
@@ -854,9 +855,24 @@ def _locate_mineru(db: Session, attempt: dict, pdf_bytes: bytes) -> dict:
             if source_complete and content_invalid:
                 diagnostic = stats.get("label_diagnostic") or {"code": _label_failure_code(exc), "issues": []}
                 feedback = correction_feedback(diagnostic)
-                if isinstance(payload, dict) and not used_patch:
-                    last_payload = payload
-                    patch_plan = _build_targeted_patch_plan(payload, leaves, diagnostic)
+                if isinstance(payload, dict):
+                    next_plan = _build_targeted_patch_plan(payload, leaves, diagnostic)
+                    if not used_patch:
+                        last_payload = payload
+                        patch_plan = next_plan
+                        last_patch_issue_count = next_plan["issue_count"] if next_plan is not None else None
+                    elif (
+                        next_plan is not None
+                        and last_patch_issue_count is not None
+                        and next_plan["issue_count"] < last_patch_issue_count
+                    ):
+                        # 错误数严格收敛时允许继续级联定向修补，避免丢弃已修复进度退回全量重发。
+                        last_payload = payload
+                        patch_plan = next_plan
+                        last_patch_issue_count = next_plan["issue_count"]
+                    else:
+                        patch_plan = None
+                        last_patch_issue_count = None
             elif use_images and not source_complete:
                 # 历史任务维持原降级；新契约不把内容或网络失败当作图片不可用。
                 pages = []
@@ -1003,7 +1019,12 @@ def _build_targeted_patch_plan(payload: dict, leaves: list[dict], diagnostic: di
         owners = payload.get(coll)
         if not isinstance(owners, list) or not (0 <= idx < len(owners)) or not isinstance(owners[idx], dict):
             return None
-    return {"owners": sorted(affected_owners), "block_ids": sorted(affected_blocks), "issues": issues}
+    return {
+        "owners": sorted(affected_owners),
+        "block_ids": sorted(affected_blocks),
+        "issues": issues,
+        "issue_count": total_issue_count or len(affected_blocks),
+    }
 
 
 def _targeted_patch_prompt(payload: dict, leaves: list[dict], plan: dict) -> str:

@@ -959,13 +959,33 @@ def _run_candidate(db, run: _Run, claim: _Claim, reviewer) -> None:
             )), status="needs_review")
             _save(db, run, claim, request, decision, [])
             return
+        retry_feedback: str | None = None
         while True:
             number, logical_id = _reserve(db, run, claim)
             attempt = {"number": number, "status": "failed"}
             error = None
+            attempt_request = request
+            if retry_feedback and isinstance(request.get("messages"), list):
+                attempt_request = {
+                    **request,
+                    "messages": [
+                        *request["messages"],
+                        {
+                            "role": "user",
+                            "content": (
+                                "上一轮 JSON 返回未通过严格契约校验，请基于原图与原始数据直接重新输出完整合法 JSON，"
+                                f"务必修正以下问题：{retry_feedback[:400]}"
+                            ),
+                        },
+                    ],
+                }
             try:
                 # 领取/输入读取/计费预留事务均已提交。网络及离线钩子拿不到 ORM/Session。
-                raw = reviewer(deepcopy(request)) if reviewer is not None else _network_review(run, model, request, logical_id)
+                raw = (
+                    reviewer(deepcopy(attempt_request))
+                    if reviewer is not None
+                    else _network_review(run, model, attempt_request, logical_id)
+                )
                 attempt["raw_result"] = private_raw_result(raw)
                 blockers = [*claim.blockers, *(_problem_code(item) for item in request["bundle"].get("problems") or [])]
                 decision = evaluate_response(raw, request, blockers=blockers)
@@ -983,6 +1003,7 @@ def _run_candidate(db, run: _Run, claim: _Claim, reviewer) -> None:
             attempt["code"] = error.code
             attempts.append(attempt)
             retry = error.code in _RETRYABLE_FAILURES and number < _effective_parameters(run, claim.candidate_id)["max_attempts"]
+            retry_feedback = error.diagnostic if retry and error.code == "ai_review_invalid_response" else None
             _note_attempt(db, run, claim, attempt, retry=retry)
             if not retry:
                 raise error
@@ -1071,7 +1092,7 @@ def _cleanup_run(db, run: _Run, exc_type, exc_value, traceback) -> bool:
     return False
 
 
-_DEFAULT_AI_REVIEW_CONCURRENCY = 4
+_DEFAULT_AI_REVIEW_CONCURRENCY = 6
 _MAX_AI_REVIEW_CONCURRENCY = 8
 
 
