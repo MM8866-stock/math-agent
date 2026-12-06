@@ -15,7 +15,7 @@ export const pdfUploadLimits = {
   max_layout_input_chars: 200_000,
 }
 
-// 新识别策略缺省夹具：主视觉识别 + 独立审核模型，两个入口都要求完整策略与两个模型名。
+// 当前缺省夹具：PDF 规则字段组装＋独立图文审核，组卷网逐题仍用视觉识别。
 // 旧整卷组卷网选项只保留历史兼容字段，新入口不再读取它。
 export const mineruRegionOption = {
   pipeline_version: 'mineru-region-v1',
