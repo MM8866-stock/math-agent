@@ -12,6 +12,7 @@ from app.services.imports.worker_leases import attempt_owner
 
 import asyncio
 import base64
+from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import hashlib
@@ -19,7 +20,6 @@ import json
 import os
 import re
 import uuid
-from copy import deepcopy
 from contextvars import ContextVar
 
 import httpx
@@ -702,8 +702,6 @@ def _fail(db: Session, attempt: dict, exc: Exception) -> None:
     job.error_code = code
     job.error_detail = {"message": message, "retryable": retryable}
     job.finished_at = datetime.now(timezone.utc)
-    from app.services.imports.crop_recovery import try_automatic
-    try_automatic(db, job, "locating_questions", evidence=attempt.get("crop_recovery_evidence"))
     db.commit()
 
 
@@ -746,10 +744,6 @@ def _locate_mineru(db: Session, attempt: dict, pdf_bytes: bytes) -> dict:
             retryable=False,
         )
     leaves = label_leaves(adapted)
-    # Recovery is evidence from this exact verified source/input and one response;
-    # never merge rounds or persist rejected raw as accepted labels.
-    attempt["crop_recovery_evidence"] = {"blocks": deepcopy(leaves), "projection": {}, "source_sha256": attempt.get("source_sha256"),
-        "parser_artifact_hash": adapted.get("artifact_hash")}
     if not leaves:
         attempt["diagnostics"] = attempt["layout_diagnostics"]
         raise ImportStageError("REGION_LAYOUT_EMPTY", "MinerU 没有可归题的内容块", retryable=False)
@@ -824,10 +818,6 @@ def _locate_mineru(db: Session, attempt: dict, pdf_bytes: bytes) -> dict:
                     db=db,
                 )
                 observation.setdefault("response_sha256", _label_hash(payload))
-                from app.services.imports.crop_recovery_projection import project_response
-                attempt["crop_recovery_evidence"] = {"blocks": deepcopy(leaves), "projection": project_response(payload, leaves),
-                    "response_sha256": observation["response_sha256"], "source_sha256": attempt.get("source_sha256"),
-                    "parser_artifact_hash": adapted.get("artifact_hash"), "input_sha256": observation.get("input_sha256")}
             manifest, extras = manifest_from_block_labels(
                 payload, leaves, stats, label_schema_version=label_schema_version, label_contract_version=contract,
             )
