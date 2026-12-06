@@ -776,12 +776,18 @@ def _locate_mineru(db: Session, attempt: dict, pdf_bytes: bytes) -> dict:
         payload = None
         used_patch = False
         try:
+            patch_text: str | None = None
+            current_plan: dict | None = None
             if patch_plan is not None and last_payload is not None and _request_labels is _DEFAULT_REQUEST_LABELS:
-                used_patch = True
                 current_plan = patch_plan
                 patch_plan = None
-                model = load_frozen_model(db, snapshot, images=False)
-                patch_text = _targeted_patch_prompt(last_payload, leaves, current_plan)
+                patch_model = load_frozen_model(db, snapshot, images=False)
+                candidate_patch_text = _targeted_patch_prompt(last_payload, leaves, current_plan)
+                if len(candidate_patch_text) <= min(max_chars, patch_model.max_input_chars):
+                    used_patch = True
+                    model = patch_model
+                    patch_text = candidate_patch_text
+            if used_patch and patch_text is not None and current_plan is not None:
                 observation.update({
                     "input_sha256": hashlib.sha256(patch_text.encode()).hexdigest(),
                     "input_chars": len(patch_text),
@@ -978,8 +984,30 @@ _TARGETED_PATCH_INSTRUCTION = (
 )
 
 
+def _excluded_block_ids(payload: dict) -> set[str]:
+    excluded: set[str] = set()
+    raw = payload.get("excluded")
+    if isinstance(raw, list):
+        for item in raw:
+            if isinstance(item, str):
+                excluded.add(item)
+            elif isinstance(item, dict):
+                if isinstance(item.get("block_id"), str):
+                    excluded.add(item["block_id"])
+                for bid in item.get("block_ids") or []:
+                    if isinstance(bid, str):
+                        excluded.add(bid)
+    elif isinstance(raw, dict):
+        for ids in raw.values():
+            if isinstance(ids, list):
+                for bid in ids:
+                    if isinstance(bid, str):
+                        excluded.add(bid)
+    return excluded
+
+
 def _build_targeted_patch_plan(payload: dict, leaves: list[dict], diagnostic: dict) -> dict | None:
-    """仅当整卷定位仅剩少量局部块错误时生成块级修补计划，否则回退整卷重发。"""
+    """仅当整卷定位仅剩少量局部块错误且不涉及 excluded/不可编辑路径时生成块级修补计划，否则回退整卷重发。"""
     if payload.get("schema_version") != LABEL_SCHEMA_VERSION_V6 or len(leaves) <= 5:
         return None
     issues = diagnostic.get("issues") or []
@@ -987,13 +1015,17 @@ def _build_targeted_patch_plan(payload: dict, leaves: list[dict], diagnostic: di
         return None
     affected_owners: set[tuple[str, int]] = set()
     affected_blocks: set[str] = set()
+    excluded_ids = _excluded_block_ids(payload)
 
-    def add_path(path: object) -> None:
-        if not isinstance(path, str):
-            return
+    def add_path(path: object) -> bool:
+        if not isinstance(path, str) or not path:
+            return True
         match = _OWNER_PATH_RE.match(path)
-        if match:
-            affected_owners.add((match.group(1), int(match.group(2))))
+        if not match:
+            # 涉及 excluded 或其他不可局部修补的路径时必须回退整卷纠错，避免单侧误删真实题干。
+            return False
+        affected_owners.add((match.group(1), int(match.group(2))))
+        return True
 
     total_issue_count = 0
     for issue in issues:
@@ -1002,9 +1034,11 @@ def _build_targeted_patch_plan(payload: dict, leaves: list[dict], diagnostic: di
         for example in issue.get("examples") or []:
             if isinstance(example.get("block_id"), str):
                 affected_blocks.add(example["block_id"])
-            add_path(example.get("path"))
+            if not add_path(example.get("path")):
+                return None
             for path in example.get("paths") or []:
-                add_path(path)
+                if not add_path(path):
+                    return None
         for bid in issue.get("block_ids") or []:
             if isinstance(bid, str):
                 affected_blocks.add(bid)
@@ -1013,6 +1047,8 @@ def _build_targeted_patch_plan(payload: dict, leaves: list[dict], diagnostic: di
                         if isinstance(owner, dict) and isinstance(owner.get("blocks"), dict):
                             if any(isinstance(ids, list) and bid in ids for ids in owner["blocks"].values()):
                                 affected_owners.add((coll, idx))
+    if affected_blocks & excluded_ids:
+        return None
     if not (1 <= len(affected_blocks) <= 12) or total_issue_count > 12 or not (1 <= len(affected_owners) <= 4):
         return None
     for coll, idx in affected_owners:

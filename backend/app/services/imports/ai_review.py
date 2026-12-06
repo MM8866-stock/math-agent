@@ -7,14 +7,13 @@
 from __future__ import annotations
 
 import asyncio
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 import contextvars
 import json
 import logging
 import time
 import os
 import re
-import threading
 import uuid
 from contextlib import ExitStack
 from copy import deepcopy
@@ -26,7 +25,6 @@ import httpx
 
 from sqlalchemy import delete, select
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.orm import sessionmaker
 from sqlalchemy.orm.exc import StaleDataError
 
 from app.models import (
@@ -753,7 +751,8 @@ def _call_failure(exc: Exception) -> ReviewFailure:
     if isinstance(exc, (TimeoutError, httpx.TimeoutException)):
         return ReviewFailure("ai_review_timeout", "AI 审核调用超时，请人工核对；其他题目继续审核")
     if isinstance(exc, (json.JSONDecodeError, UnicodeDecodeError)) or (
-        isinstance(exc, ValueError) and str(exc) == "response_too_large"
+        isinstance(exc, ValueError)
+        and str(exc) in {"response_too_large", "sse_stream_error", "incomplete_sse_stream"}
     ):
         return ReviewFailure("ai_review_invalid_response", "AI 审核响应格式无效，请人工核对")
     if isinstance(exc, httpx.HTTPStatusError):
@@ -944,6 +943,31 @@ def _save(db, run: _Run, claim: _Claim, request: dict | None, decision: Decision
     db.commit()
 
 
+_RETRY_FEEDBACK_PREFIX = (
+    "上一轮 JSON 返回未通过严格契约校验，请基于原图与原始数据直接重新输出完整合法 JSON，务必修正以下问题："
+)
+_RETRY_FEEDBACK_MAX_CHARS = 400
+
+
+def _with_retry_feedback(request: dict, retry_feedback: str | None) -> dict:
+    """按冻结的 max_input_chars 剩余预算附加纠错反馈；空间不足时缩减或省略，绝不越界。"""
+    if not retry_feedback or not isinstance(request.get("messages"), list):
+        return request
+    max_chars = request.get("_max_input_chars")
+    used_chars = request.get("_prompt_char_count")
+    allowed_detail = _RETRY_FEEDBACK_MAX_CHARS
+    if isinstance(max_chars, int) and isinstance(used_chars, int):
+        remaining = max_chars - used_chars - len(_RETRY_FEEDBACK_PREFIX)
+        if remaining < 8:
+            return request
+        allowed_detail = min(allowed_detail, remaining)
+    note = _RETRY_FEEDBACK_PREFIX + retry_feedback[:allowed_detail]
+    return {
+        **request,
+        "messages": [*request["messages"], {"role": "user", "content": note}],
+    }
+
+
 def _run_candidate(db, run: _Run, claim: _Claim, reviewer) -> None:
     request, attempts = None, []
     try:
@@ -964,21 +988,7 @@ def _run_candidate(db, run: _Run, claim: _Claim, reviewer) -> None:
             number, logical_id = _reserve(db, run, claim)
             attempt = {"number": number, "status": "failed"}
             error = None
-            attempt_request = request
-            if retry_feedback and isinstance(request.get("messages"), list):
-                attempt_request = {
-                    **request,
-                    "messages": [
-                        *request["messages"],
-                        {
-                            "role": "user",
-                            "content": (
-                                "上一轮 JSON 返回未通过严格契约校验，请基于原图与原始数据直接重新输出完整合法 JSON，"
-                                f"务必修正以下问题：{retry_feedback[:400]}"
-                            ),
-                        },
-                    ],
-                }
+            attempt_request = _with_retry_feedback(request, retry_feedback)
             try:
                 # 领取/输入读取/计费预留事务均已提交。网络及离线钩子拿不到 ORM/Session。
                 raw = (
@@ -1107,57 +1117,161 @@ def _ai_review_max_concurrency() -> int:
     return max(1, min(value, _MAX_AI_REVIEW_CONCURRENCY))
 
 
-def _concurrent_session_factory(db):
-    """仅在真实 PostgreSQL Engine 上启用并发短会话；单连接事务/SQLite 保持串行。"""
-    try:
-        bind = db.get_bind()
-    except Exception:
-        return None
-    # Connection 级绑定（如事务隔离测试）不能跨线程共享连接。
-    if bind is None or getattr(getattr(bind, "dialect", None), "name", None) != "postgresql":
-        return None
-    if hasattr(bind, "in_transaction") and callable(bind.in_transaction):
-        return None
-    if getattr(db, "in_nested_transaction", None) and db.in_nested_transaction():
-        return None
-    return sessionmaker(bind=bind, expire_on_commit=False)
+@dataclass
+class _InFlightCandidate:
+    """主线程维护的单题状态：PyMuPDF 与数据库读写始终留在主线程，仅网络调用入线程池。"""
+
+    claim: _Claim
+    request: dict
+    model: object
+    attempts: list[dict]
+    retry_feedback: str | None = None
+    not_before: float = 0.0
+    attempt_number: int = 0
 
 
-def _run_candidates_concurrently(session_factory, run: _Run, *, concurrency: int, reviewer=None) -> None:
-    """按有界并发逐题审核；各线程使用独立短事务，任一线程遇到 Superseded 立即停止后续领取。"""
-    abort = threading.Event()
-    first_error: list[BaseException] = []
-    error_lock = threading.Lock()
+def _run_candidates_concurrently(db, run: _Run, *, concurrency: int) -> None:
+    """主线程串行执行数据库与 PyMuPDF 准备/复核，线程池仅并发执行纯 HTTP 模型调用。"""
+    pending_ids = list(run.candidate_ids)
+    retry_queue: list[_InFlightCandidate] = []
+    in_flight: dict[Future, _InFlightCandidate] = {}
 
-    def worker(candidate_id: uuid.UUID) -> None:
-        if abort.is_set():
-            return
-        worker_db = session_factory()
+    def save_or_mark_changed(item: _InFlightCandidate, decision: Decision) -> None:
         try:
-            if abort.is_set():
+            _save(db, run, item.claim, item.request, decision, item.attempts)
+        except _CandidateChanged:
+            _mark_changed(db, run, item.claim)
+
+    def dispatch_attempt(pool: ThreadPoolExecutor, item: _InFlightCandidate) -> None:
+        try:
+            number, logical_id = _reserve(db, run, item.claim)
+        except _CandidateChanged:
+            _mark_changed(db, run, item.claim)
+            return
+        except ReviewFailure as exc:
+            db.rollback()
+            save_or_mark_changed(item, failure_decision(exc))
+            return
+        item.attempt_number = number
+        attempt_request = _with_retry_feedback(item.request, item.retry_feedback)
+        ctx = contextvars.copy_context()
+        future = pool.submit(ctx.run, _network_review, run, item.model, attempt_request, logical_id)
+        in_flight[future] = item
+
+    def start_next_candidate(pool: ThreadPoolExecutor, candidate_id: uuid.UUID) -> None:
+        claim = _claim_candidate(db, run, candidate_id)
+        if claim is None:
+            return
+        try:
+            try:
+                request, model = _prepare(db, run, claim, injected=False)
+            except (BusinessError, ImportStageError, ValueError, KeyError, TypeError, OSError) as exc:
+                if isinstance(exc, ImportStageSuperseded):
+                    raise
+                raise ReviewFailure("ai_review_source_invalid", "审核来源图片或输入无法完整核验，请人工核对") from exc
+        except _CandidateChanged:
+            _mark_changed(db, run, claim)
+            return
+        except ReviewFailure as exc:
+            db.rollback()
+            try:
+                _save(db, run, claim, None, failure_decision(exc), [])
+            except _CandidateChanged:
+                _mark_changed(db, run, claim)
+            return
+        if request.get("manual_content_required") is True:
+            decision = replace(failure_decision(ReviewFailure(
+                "ai_review_manual_content_required", "本题主识别未交付正文，已保留来源待人工补录；未调用审核模型",
+            )), status="needs_review")
+            try:
+                _save(db, run, claim, request, decision, [])
+            except _CandidateChanged:
+                _mark_changed(db, run, claim)
+            return
+        dispatch_attempt(pool, _InFlightCandidate(claim=claim, request=request, model=model, attempts=[]))
+
+    def handle_completed(item: _InFlightCandidate, future: Future) -> None:
+        attempt = {"number": item.attempt_number, "status": "failed"}
+        error: ReviewFailure | None = None
+        decision: Decision | None = None
+        try:
+            raw = future.result()
+            attempt["raw_result"] = private_raw_result(raw)
+            blockers = [
+                *item.claim.blockers,
+                *(_problem_code(p) for p in item.request["bundle"].get("problems") or []),
+            ]
+            decision = evaluate_response(raw, item.request, blockers=blockers)
+        except ReviewFailure as exc:
+            error = exc
+        except Exception as exc:
+            if isinstance(exc, (SQLAlchemyError, ImportStageSuperseded)):
+                raise
+            error = _call_failure(exc)
+        if error is None and decision is not None:
+            attempt["status"] = "received"
+            item.attempts.append(attempt)
+            try:
+                _note_attempt(db, run, item.claim, attempt, retry=False)
+            except _CandidateChanged:
+                _mark_changed(db, run, item.claim)
                 return
-            claim = _claim_candidate(worker_db, run, candidate_id)
-            if claim is not None and not abort.is_set():
-                _run_candidate(worker_db, run, claim, reviewer)
-        except BaseException as exc:
-            abort.set()
-            with error_lock:
-                if not first_error:
-                    first_error.append(exc)
+            save_or_mark_changed(item, decision)
+            return
+        assert error is not None
+        attempt["code"] = error.code
+        item.attempts.append(attempt)
+        params = _effective_parameters(run, item.claim.candidate_id)
+        retry = error.code in _RETRYABLE_FAILURES and item.attempt_number < params["max_attempts"]
+        item.retry_feedback = error.diagnostic if retry and error.code == "ai_review_invalid_response" else None
+        try:
+            _note_attempt(db, run, item.claim, attempt, retry=retry)
+        except _CandidateChanged:
+            _mark_changed(db, run, item.claim)
+            return
+        if retry:
+            delay = float(params.get("retry_delay_seconds", 0) or 0)
+            item.not_before = time.monotonic() + delay
+            retry_queue.append(item)
+            return
+        save_or_mark_changed(item, failure_decision(error))
+
+    with ThreadPoolExecutor(
+        max_workers=min(concurrency, len(run.candidate_ids)),
+        thread_name_prefix="ai-review-net",
+    ) as pool:
+        try:
+            while pending_ids or retry_queue or in_flight:
+                now = time.monotonic()
+                while len(in_flight) < concurrency:
+                    ready_idx = next((idx for idx, it in enumerate(retry_queue) if it.not_before <= now), None)
+                    if ready_idx is not None:
+                        dispatch_attempt(pool, retry_queue.pop(ready_idx))
+                    elif pending_ids:
+                        start_next_candidate(pool, pending_ids.pop(0))
+                    else:
+                        break
+                if in_flight:
+                    timeout = None
+                    if retry_queue and len(in_flight) < concurrency:
+                        soonest = min(it.not_before for it in retry_queue)
+                        timeout = max(0.05, soonest - time.monotonic())
+                    done, _ = wait(list(in_flight.keys()), timeout=timeout, return_when=FIRST_COMPLETED)
+                    for fut in done:
+                        item = in_flight.pop(fut)
+                        handle_completed(item, fut)
+                elif retry_queue:
+                    soonest = min(it.not_before for it in retry_queue)
+                    sleep_for = soonest - time.monotonic()
+                    if sleep_for > 0:
+                        time.sleep(sleep_for)
         finally:
-            _rollback_quietly(worker_db)
-            worker_db.close()
-
-    with ThreadPoolExecutor(max_workers=min(concurrency, len(run.candidate_ids)), thread_name_prefix="ai-review") as pool:
-        futures = []
-        for candidate_id in run.candidate_ids:
-            ctx = contextvars.copy_context()
-            futures.append(pool.submit(ctx.run, worker, candidate_id))
-        for future in futures:
-            future.result()
-
-    if first_error:
-        raise first_error[0]
+            # 异常退出时等待已发出的纯网络 Future 结束，不留悬挂后台线程。
+            for fut in list(in_flight.keys()):
+                try:
+                    fut.result()
+                except Exception:
+                    pass
 
 
 def run_ai_review(db, job_id, *, reviewer=None) -> None:
@@ -1168,13 +1282,8 @@ def run_ai_review(db, job_id, *, reviewer=None) -> None:
             if run is None:
                 return
             concurrency = _ai_review_max_concurrency()
-            session_factory = (
-                _concurrent_session_factory(db)
-                if reviewer is None and concurrency > 1 and len(run.candidate_ids) > 1
-                else None
-            )
-            if session_factory is not None:
-                _run_candidates_concurrently(session_factory, run, concurrency=concurrency)
+            if reviewer is None and concurrency > 1 and len(run.candidate_ids) > 1:
+                _run_candidates_concurrently(db, run, concurrency=concurrency)
             else:
                 for candidate_id in run.candidate_ids:
                     claim = _claim_candidate(db, run, candidate_id)

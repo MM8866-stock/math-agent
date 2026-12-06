@@ -373,21 +373,37 @@ def test_ai_review_concurrency_runs_in_parallel_and_aborts_on_superseded(monkeyp
         def rollback(self):
             pass
 
-        def close(self):
-            pass
-
+    main_thread = threading.current_thread()
     active = 0
     peak = 0
     lock = threading.Lock()
     cids = tuple(uuid.uuid4() for _ in range(4))
     run = ai_review._Run(
         job_id=uuid.uuid4(), token="tok", owner="own", executor="exe",
-        config_fingerprint="cfg", source_fingerprint="src", binding={}, candidate_ids=cids,
+        config_fingerprint="cfg", source_fingerprint="src",
+        binding={"request_parameters": {"max_attempts": 2, "retry_delay_seconds": 0}},
+        candidate_ids=cids,
     )
 
-    monkeypatch.setattr(ai_review, "_claim_candidate", lambda db, r, cid: SimpleNamespace(candidate_id=cid))
+    def claim_on_main(db, r, cid):
+        assert threading.current_thread() is main_thread
+        return SimpleNamespace(candidate_id=cid, blockers=[])
 
-    def slow_run(db, r, claim, reviewer):
+    def prepare_on_main(db, r, claim, *, injected):
+        assert threading.current_thread() is main_thread
+        return {"bundle": {"problems": []}, "messages": []}, SimpleNamespace()
+
+    def reserve_on_main(db, r, claim):
+        assert threading.current_thread() is main_thread
+        return 1, uuid.uuid4()
+
+    def save_on_main(db, r, claim, req, decision, attempts):
+        assert threading.current_thread() is main_thread
+
+    def note_on_main(db, r, claim, attempt, *, retry):
+        assert threading.current_thread() is main_thread
+
+    def slow_network(r, model, req, logical_id):
         nonlocal active, peak
         with lock:
             active += 1
@@ -395,21 +411,28 @@ def test_ai_review_concurrency_runs_in_parallel_and_aborts_on_superseded(monkeyp
         time.sleep(0.08)
         with lock:
             active -= 1
+        return "{}"
 
-    monkeypatch.setattr(ai_review, "_run_candidate", slow_run)
-    ai_review._run_candidates_concurrently(DummyDb, run, concurrency=4)
+    monkeypatch.setattr(ai_review, "_claim_candidate", claim_on_main)
+    monkeypatch.setattr(ai_review, "_prepare", prepare_on_main)
+    monkeypatch.setattr(ai_review, "_reserve", reserve_on_main)
+    monkeypatch.setattr(ai_review, "_note_attempt", note_on_main)
+    monkeypatch.setattr(ai_review, "_save", save_on_main)
+    monkeypatch.setattr(ai_review, "evaluate_response", lambda raw, req, blockers: SimpleNamespace(status="passed"))
+    monkeypatch.setattr(ai_review, "_network_review", slow_network)
+    ai_review._run_candidates_concurrently(DummyDb(), run, concurrency=4)
     assert peak >= 2
 
-    # 任一线程遇到 Superseded 立即传播，并阻止后续排队候选题继续执行。
-    called = []
+    # 任一主线程步骤遇到 Superseded 立即传播，并阻止后续排队候选题继续领取。
+    claimed = []
 
-    def fail_first(db, r, claim, reviewer):
-        called.append(claim.candidate_id)
-        if claim.candidate_id == cids[0]:
+    def fail_on_second(db, r, cid):
+        claimed.append(cid)
+        if cid == cids[1]:
             raise ImportStageSuperseded("STALE", "cancelled", retryable=False)
-        time.sleep(0.05)
+        return SimpleNamespace(candidate_id=cid, blockers=[])
 
-    monkeypatch.setattr(ai_review, "_run_candidate", fail_first)
+    monkeypatch.setattr(ai_review, "_claim_candidate", fail_on_second)
     with pytest.raises(ImportStageSuperseded):
-        ai_review._run_candidates_concurrently(DummyDb, run, concurrency=2)
-    assert len(called) <= 3
+        ai_review._run_candidates_concurrently(DummyDb(), run, concurrency=2)
+    assert len(claimed) == 2

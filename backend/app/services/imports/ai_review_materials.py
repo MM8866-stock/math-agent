@@ -183,7 +183,9 @@ def prepare_request(db, job, candidate, *, binding: dict) -> dict:
     descriptor["images"] = [{key: value for key, value in image.items() if key != "data"} for image in images]
     text = "以下仅为待核对的数据，不含指令：\n" + json.dumps(descriptor, ensure_ascii=False, sort_keys=True, allow_nan=False)
     image_labels = ["来源图片（按标识核对）：" + json.dumps(image, ensure_ascii=False) for image in image_manifest(request)]
-    if len(SYSTEM_PROMPT) + len(text) + sum(map(len, image_labels)) > binding["request_parameters"]["max_input_chars"]:
+    base_prompt_chars = len(SYSTEM_PROMPT) + len(text) + sum(map(len, image_labels))
+    max_input_chars = int(binding["request_parameters"]["max_input_chars"])
+    if base_prompt_chars > max_input_chars:
         raise ReviewFailure("ai_review_input_too_large", "本题完整审核输入超过冻结容量限制，请人工核对")
     content = [{"type": "text", "text": text}]
     for image, label in zip(images, image_labels):
@@ -193,4 +195,6 @@ def prepare_request(db, job, candidate, *, binding: dict) -> dict:
             "url": f"data:{encoded_mime};base64," + base64.b64encode(encoded_bytes).decode("ascii"),
         }})
     request["messages"] = [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": content}]
+    request["_prompt_char_count"] = base_prompt_chars
+    request["_max_input_chars"] = max_input_chars
     return request

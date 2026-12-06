@@ -684,11 +684,15 @@ def _apply_thinking_level(
     supports_reasoning: bool = False,
 ):
     """按连接协议发送有效思考级别（用途显式覆盖优先，否则沿用模型默认）。"""
-    if not level or level == "off":
-        if (
-            level == "off"
-            and api_style not in {"responses", "anthropic_messages", "google_generative_ai"}
-        ):
+    if not level:
+        return
+    if level == "off":
+        if api_style == "google_generative_ai":
+            # Gemini 2.5 等默认动态思考模型需显式下发 thinkingBudget=0 关闭思考；
+            # 若目标模型不支持关闭，上游会显式报错而不是静默继续思考。
+            payload.setdefault("generationConfig", {})["thinkingConfig"] = {"thinkingBudget": 0}
+            return
+        if api_style not in {"responses", "anthropic_messages"}:
             if _supports_enable_thinking_toggle(hostname):
                 payload["enable_thinking"] = False
             elif supports_reasoning:
@@ -706,8 +710,18 @@ def _apply_thinking_level(
         payload["reasoning_effort"] = level
 
 
+def _should_stream_chat(api_style: str, target, *, supports_reasoning: bool) -> bool:
+    """仅对已确认支持 OpenAI SSE 与 stream_options 的端点启用流式，避免向未知端点强加流式参数。"""
+    if api_style != "chat_completions":
+        return False
+    if _supports_enable_thinking_toggle(target.hostname):
+        return True
+    host = (target.hostname or "").strip().lower().rstrip(".")
+    return host in {"127.0.0.1", "localhost", "::1"} and supports_reasoning
+
+
 def _parse_chat_sse_stream(raw_bytes: bytes, fallback_model: str) -> dict[str, object]:
-    """将 OpenAI 兼容 SSE 流聚合为标准 chat.completion 响应对象，保留 usage 与 finish_reason。"""
+    """将 OpenAI 兼容 SSE 流聚合为标准 chat.completion 响应对象，拦截流内错误并校验结束信号。"""
     text = raw_bytes.decode("utf-8")
     response_id: str | None = None
     model_name: str = fallback_model
@@ -716,19 +730,38 @@ def _parse_chat_sse_stream(raw_bytes: bytes, fallback_model: str) -> dict[str, o
     finish_reason: str | None = None
     usage: dict[str, object] | None = None
     saw_event = False
+    saw_done = False
+    current_event_name: str | None = None
 
     for line in text.splitlines():
         stripped = line.strip()
-        if not stripped or stripped.startswith(":"):
+        if not stripped:
+            current_event_name = None
+            continue
+        if stripped.startswith(":"):
+            continue
+        if stripped.startswith("event:"):
+            current_event_name = stripped[6:].strip().lower()
             continue
         if not stripped.startswith("data:"):
             continue
         data = stripped[5:].strip()
-        if not data or data == "[DONE]":
+        if not data:
             continue
+        if data == "[DONE]":
+            saw_done = True
+            break
+        if current_event_name == "error":
+            raise ValueError("sse_stream_error")
         event = json.loads(data)
         if not isinstance(event, dict):
             continue
+        if (
+            event.get("error") is not None
+            or event.get("type") == "error"
+            or event.get("status") in {"failed", "incomplete"}
+        ):
+            raise ValueError("sse_stream_error")
         saw_event = True
         if isinstance(event.get("id"), str) and not response_id:
             response_id = event["id"]
@@ -757,6 +790,8 @@ def _parse_chat_sse_stream(raw_bytes: bytes, fallback_model: str) -> dict[str, o
 
     if not saw_event:
         raise ValueError("invalid_json_response")
+    if not saw_done and finish_reason is None:
+        raise ValueError("incomplete_sse_stream")
     message_obj: dict[str, object] = {"role": "assistant", "content": "".join(content_parts)}
     if reasoning_parts:
         message_obj["reasoning_content"] = "".join(reasoning_parts)
@@ -1247,11 +1282,7 @@ class ModelProviderHttpGateway:
             hostname=target.hostname,
             supports_reasoning=supports_reasoning,
         )
-        use_sse = api_style == "chat_completions" and (
-            target.api_url.startswith("https://")
-            or supports_reasoning
-            or max_output_tokens > 8192
-        )
+        use_sse = _should_stream_chat(api_style, target, supports_reasoning=supports_reasoning)
         if use_sse:
             payload["stream"] = True
             payload["stream_options"] = {"include_usage": True}
