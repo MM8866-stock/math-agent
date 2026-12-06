@@ -15,6 +15,26 @@ export function candidateReviewLabel(item: PaperCandidateDto) {
   return '历史版本'
 }
 
+const paperTitleCache = new Map<string, string>()
+
+export function rememberPaperTitle(paperId: string, title: string) {
+  if (!paperId || !title.trim()) return
+  if (paperTitleCache.size >= 100 && !paperTitleCache.has(paperId)) {
+    const oldest = paperTitleCache.keys().next().value
+    if (oldest !== undefined) paperTitleCache.delete(oldest)
+  }
+  paperTitleCache.set(paperId, title)
+}
+
+export function getRememberedPaperTitle(paperId: string): string | null {
+  return paperTitleCache.get(paperId) ?? null
+}
+
+export function paperApprovalPercent(paper: ReviewPaperDto): number {
+  if (paper.total_count <= 0) return 0
+  return Math.max(0, Math.min(100, Math.round((paper.approved_count / paper.total_count) * 100)))
+}
+
 export function paperReviewLabel(paper: ReviewPaperDto) {
   if (paper.status === 'approved_with_repairs') return '部分题目已通过 · 待修复／复审'
   if (paper.status === 'approved') return '全部题目已通过'

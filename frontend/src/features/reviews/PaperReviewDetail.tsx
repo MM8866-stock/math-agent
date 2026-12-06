@@ -9,7 +9,7 @@ import { usePolling } from '@/lib/hooks/usePolling'
 import { PaperReviewProblem, paperReviewError } from './paperReviewErrors'
 import { CandidateReviewRecord } from './CandidateReviewRecord'
 import { ReviewWorkbench } from './ReviewWorkbench'
-import { candidateReviewLabel, isPendingReview } from './paperReviewModel'
+import { candidateReviewLabel, getRememberedPaperTitle, isPendingReview, rememberPaperTitle } from './paperReviewModel'
 
 const filters: { value: PaperCandidateFilter; label: string }[] = [
   { value: 'all', label: '全部当前题目' }, { value: 'pending', label: '待审核／复审' },
@@ -17,12 +17,39 @@ const filters: { value: PaperCandidateFilter; label: string }[] = [
   { value: 'regenerating', label: '重生成中' }, { value: 'failed', label: '重生成失败' }, { value: 'history', label: '历史版本' },
 ]
 
+function parseInitialDetailState(): { filter: PaperCandidateFilter; page: number } {
+  if (typeof window === 'undefined') return { filter: 'pending', page: 1 }
+  const sp = new URLSearchParams(window.location.search)
+  const rawFilter = sp.get('filter')
+  const filter: PaperCandidateFilter = filters.some((entry) => entry.value === rawFilter)
+    ? (rawFilter as PaperCandidateFilter)
+    : 'pending'
+  const rawPage = Number(sp.get('page'))
+  const page = Number.isInteger(rawPage) && rawPage > 1 ? rawPage : 1
+  return { filter, page }
+}
+
+function syncDetailUrl(filter: PaperCandidateFilter, page: number) {
+  if (typeof window === 'undefined') return
+  try {
+    const url = new URL(window.location.href)
+    if (filter !== 'pending') url.searchParams.set('filter', filter)
+    else url.searchParams.delete('filter')
+    if (page > 1) url.searchParams.set('page', String(page))
+    else url.searchParams.delete('page')
+    window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`)
+  } catch {
+    // 忽略受限历史 API 环境
+  }
+}
+
 export function PaperReviewDetail({ paperId }: { paperId: string }) {
-  const [filter, setFilter] = useState<PaperCandidateFilter>('pending')
-  const [page, setPage] = useState(1)
+  const [initialState] = useState(parseInitialDetailState)
+  const [filter, setFilter] = useState<PaperCandidateFilter>(initialState.filter)
+  const [page, setPage] = useState(initialState.page)
   const [revision, setRevision] = useState(0)
   const [data, setData] = useState<{ items: PaperCandidateDto[]; total: number; page_size: number }>({ items: [], total: 0, page_size: 20 })
-  const [title, setTitle] = useState('本试卷')
+  const [title, setTitle] = useState(() => getRememberedPaperTitle(paperId) ?? '本试卷')
   const [selected, setSelected] = useState<PaperCandidateDto | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -43,7 +70,10 @@ export function PaperReviewDetail({ paperId }: { paperId: string }) {
         return true
       }
       setData(result)
-      if (result.items[0]) setTitle(result.items[0].paper_title)
+      if (result.items[0]) {
+        setTitle(result.items[0].paper_title)
+        rememberPaperTitle(paperId, result.items[0].paper_title)
+      }
       setError(null)
       return true
     } catch (cause) {
@@ -65,6 +95,15 @@ export function PaperReviewDetail({ paperId }: { paperId: string }) {
   usePolling(shouldPoll, () => load(filter, page, true), { intervalMs: 5000 })
 
   const returnToPaper = useCallback(() => { setSelected(null); setRevision((value) => value + 1) }, [])
+  const changeFilter = (nextFilter: PaperCandidateFilter) => {
+    setFilter(nextFilter)
+    setPage(1)
+    syncDetailUrl(nextFilter, 1)
+  }
+  const changePage = (nextPage: number) => {
+    setPage(nextPage)
+    syncDetailUrl(filter, nextPage)
+  }
 
   if (selected && filter !== 'history' && isPendingReview(selected)) {
     return <ReviewWorkbench key={selected.id} initialPaperId={paperId} initialCandidateId={selected.id} onExit={returnToPaper} />
@@ -91,29 +130,67 @@ export function PaperReviewDetail({ paperId }: { paperId: string }) {
     {error ? <p role="alert" className="rounded-xl bg-red-50 p-4 text-sm text-red-800">{error}</p> : null}
     <div className="flex flex-wrap items-center justify-between gap-3">
       <label className="flex items-center gap-2 text-sm font-medium">题目状态
-        <select value={filter} disabled={loading} onChange={(event) => { setFilter(event.target.value as PaperCandidateFilter); setPage(1) }} className="rounded-lg border border-slate-300 bg-white px-3 py-2">
+        <select value={filter} disabled={loading} onChange={(event) => changeFilter(event.target.value as PaperCandidateFilter)} className="rounded-lg border border-slate-300 bg-white px-3 py-2">
           {filters.map((entry) => <option key={entry.value} value={entry.value}>{entry.label}</option>)}
         </select>
       </label>
       <span className="text-sm text-slate-500">当前筛选 {data.total} 题{filter === 'history' ? ' · 历史版本不计入当前待办' : ''}</span>
     </div>
     {loading ? <p role="status" className="text-sm text-slate-500">正在加载题目…</p> : null}
-    {!loading && !error && !data.items.length ? <p className="rounded-xl border border-dashed border-slate-300 bg-white p-10 text-center text-slate-600">当前筛选下没有题目。可切换到全部当前题目或历史版本。</p> : null}
-    <ol aria-label="本卷题目" aria-busy={loading} className="space-y-3">
-      {data.items.map((item) => <li key={item.id} className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-3 text-xs"><span className="font-semibold text-slate-700">第 {item.question_no || item.source_order} 题</span><span className={item.status === 'rejected' ? 'font-medium text-rose-700' : 'font-medium text-indigo-700'}>{candidateReviewLabel(item)}</span><span className="text-slate-400">v{item.version}</span></div>
-            <QuestionContent text={item.stem_text || '暂无题干'} className="mt-2 max-h-32 overflow-hidden text-sm leading-7 text-slate-800" />
-            {item.rejection_reason ? <p className="mt-2 whitespace-pre-wrap break-words text-sm text-rose-800">修改建议：{item.rejection_reason}</p> : null}
-            {item.regeneration_error ? <p className="mt-2 text-sm text-red-700">失败原因：{item.regeneration_error}</p> : null}
-          </div>
-          <button type="button" disabled={loading} onClick={() => setSelected(item)} className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium disabled:opacity-50">
-            {filter !== 'history' && isPendingReview(item) ? '审核题目' : item.status === 'rejected' ? '查看拒绝记录' : '查看题目'}
-          </button>
+    {!loading && !error && !data.items.length ? (
+      <div className="rounded-xl border border-dashed border-slate-300 bg-white p-10 text-center text-slate-600">
+        <p>{filter === 'pending' ? '当前没有待审核／复审题目。可查看全部当前题目确认是否已全部入库。' : '当前筛选下没有题目。可切换到全部当前题目或历史版本。'}</p>
+        <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
+          {filter !== 'all' ? (
+            <button
+              type="button"
+              onClick={() => changeFilter('all')}
+              className="rounded-lg bg-slate-900 px-3.5 py-2 text-sm font-medium text-white hover:bg-slate-800"
+            >
+              查看全部当前题目
+            </button>
+          ) : null}
+          {filter === 'pending' ? (
+            <button
+              type="button"
+              onClick={() => changeFilter('rejected')}
+              className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+            >
+              查看已拒绝题目
+            </button>
+          ) : null}
         </div>
-      </li>)}
+      </div>
+    ) : null}
+    <ol aria-label="本卷题目" aria-busy={loading} className="space-y-3">
+      {data.items.map((item) => {
+        const actionable = filter !== 'history' && isPendingReview(item)
+        return (
+          <li key={item.id} className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-3 text-xs"><span className="font-semibold text-slate-700">第 {item.question_no || item.source_order} 题</span><span className={item.status === 'rejected' ? 'font-medium text-rose-700' : 'font-medium text-indigo-700'}>{candidateReviewLabel(item)}</span><span className="text-slate-400">v{item.version}</span></div>
+                <QuestionContent text={item.stem_text || '暂无题干'} className="mt-2 max-h-32 overflow-hidden text-sm leading-7 text-slate-800" />
+                {item.rejection_reason ? <p className="mt-2 whitespace-pre-wrap break-words text-sm text-rose-800">修改建议：{item.rejection_reason}</p> : null}
+                {item.regeneration_error ? <p className="mt-2 text-sm text-red-700">失败原因：{item.regeneration_error}</p> : null}
+              </div>
+              <button
+                type="button"
+                disabled={loading}
+                onClick={() => setSelected(item)}
+                className={`rounded-lg px-3 py-2 text-sm font-medium disabled:opacity-50 ${
+                  actionable
+                    ? 'bg-indigo-600 text-white hover:bg-indigo-700'
+                    : 'border border-slate-300 text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                {actionable ? '审核题目' : item.status === 'rejected' ? '查看拒绝记录' : '查看题目'}
+              </button>
+            </div>
+          </li>
+        )
+      })}
     </ol>
-    <Pagination page={page} pageSize={data.page_size} total={data.total} disabled={loading} onPageChange={setPage} />
+    <Pagination page={page} pageSize={data.page_size} total={data.total} disabled={loading} onPageChange={changePage} />
   </main>
 }

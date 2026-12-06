@@ -7,15 +7,41 @@ import { listReviewPapers, type PaperReviewFilter, type ReviewPaperDto } from '@
 import { usePolling } from '@/lib/hooks/usePolling'
 import { toErrorView } from '@/lib/view-models/errors'
 import { PaperReviewDetail } from './PaperReviewDetail'
-import { paperReviewLabel } from './paperReviewModel'
+import { paperApprovalPercent, paperReviewLabel, rememberPaperTitle } from './paperReviewModel'
+
+function parseInitialListState(): { status: PaperReviewFilter; page: number } {
+  if (typeof window === 'undefined') return { status: 'actionable', page: 1 }
+  const sp = new URLSearchParams(window.location.search)
+  const rawStatus = sp.get('status')
+  const status: PaperReviewFilter = rawStatus === 'all' || rawStatus === 'completed' ? rawStatus : 'actionable'
+  const rawPage = Number(sp.get('page'))
+  const page = Number.isInteger(rawPage) && rawPage > 1 ? rawPage : 1
+  return { status, page }
+}
+
+function syncReviewListUrl(status: PaperReviewFilter, page: number) {
+  if (typeof window === 'undefined') return
+  try {
+    const url = new URL(window.location.href)
+    if (url.searchParams.has('paper')) return
+    if (status !== 'actionable') url.searchParams.set('status', status)
+    else url.searchParams.delete('status')
+    if (page > 1) url.searchParams.set('page', String(page))
+    else url.searchParams.delete('page')
+    window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`)
+  } catch {
+    // 忽略受限历史 API 环境
+  }
+}
 
 export function PaperReviewCenter({ initialPaperId }: { initialPaperId?: string | null }) {
   return initialPaperId ? <PaperReviewDetail key={initialPaperId} paperId={initialPaperId} /> : <PaperReviewList />
 }
 
 function PaperReviewList() {
-  const [status, setStatus] = useState<PaperReviewFilter>('actionable')
-  const [page, setPage] = useState(1)
+  const [initialState] = useState(parseInitialListState)
+  const [status, setStatus] = useState<PaperReviewFilter>(initialState.status)
+  const [page, setPage] = useState(initialState.page)
   const [data, setData] = useState<{ items: ReviewPaperDto[]; total: number; page_size: number }>({ items: [], total: 0, page_size: 20 })
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -33,6 +59,7 @@ function PaperReviewList() {
         setPage(Math.ceil(result.total / result.page_size))
         return true
       }
+      for (const item of result.items) rememberPaperTitle(item.paper_id, item.paper_title)
       setData(result)
       setError(null)
       return true
@@ -50,6 +77,17 @@ function PaperReviewList() {
   }, [load, page, status])
   usePolling(data.items.some((paper) => paper.regenerating_count > 0) && !loading, () => load(status, page, true), { intervalMs: 5000 })
 
+  const updateStatus = (nextStatus: PaperReviewFilter) => {
+    setStatus(nextStatus)
+    setPage(1)
+    syncReviewListUrl(nextStatus, 1)
+  }
+
+  const updatePage = (nextPage: number) => {
+    setPage(nextPage)
+    syncReviewListUrl(status, nextPage)
+  }
+
   return <main className="mx-auto w-full max-w-6xl space-y-5 p-4 sm:p-6 lg:p-8">
     <header className="flex flex-wrap items-start justify-between gap-4">
       <div>
@@ -61,7 +99,7 @@ function PaperReviewList() {
     </header>
     <div className="flex flex-wrap items-center justify-between gap-3">
       <label className="flex items-center gap-2 text-sm font-medium">试卷状态
-        <select value={status} disabled={loading} onChange={(event) => { setStatus(event.target.value as PaperReviewFilter); setPage(1) }} className="rounded-lg border border-slate-300 bg-white px-3 py-2">
+        <select value={status} disabled={loading} onChange={(event) => updateStatus(event.target.value as PaperReviewFilter)} className="rounded-lg border border-slate-300 bg-white px-3 py-2">
           <option value="actionable">待处理</option><option value="all">全部试卷</option><option value="completed">已完成</option>
         </select>
       </label>
@@ -69,25 +107,69 @@ function PaperReviewList() {
     </div>
     {error ? <p role="alert" className="rounded-xl bg-red-50 p-4 text-sm text-red-800">{error}</p> : null}
     {loading ? <p role="status" className="py-6 text-center text-sm text-slate-500">正在加载试卷…</p> : null}
-    {!loading && !error && !data.items.length ? <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-12 text-center text-slate-600">当前没有符合条件的试卷，可切换到全部试卷查看历史结果。</div> : null}
-    <section aria-label="试卷审核列表" aria-busy={loading} className="grid gap-3">
-      {data.items.map((paper) => <article key={paper.paper_id} className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="min-w-0 flex-1">
-            <p className="text-xs font-medium text-indigo-700">{paperReviewLabel(paper)}</p>
-            <h2 className="mt-1 text-lg font-semibold text-slate-950">{paper.paper_title}</h2>
-            <p className="mt-1 text-xs text-slate-500">来源：{paper.source_type === 'zjw' ? '组卷网' : paper.source_type === 'local_upload' ? '本地文件' : '其他来源'}</p>
-            <p className="mt-3 flex flex-wrap gap-x-4 gap-y-2 text-sm text-slate-600">
-              <span>共 {paper.total_count} 题</span><span>待审 {paper.pending_count}</span><span>已通过 {paper.approved_count}</span>
-              <span>已拒绝 {paper.rejected_count}</span><span>重生成中 {paper.regenerating_count}</span>
-              {paper.regeneration_failed_count > 0 ? <span className="font-medium text-red-700">重生成失败 {paper.regeneration_failed_count}</span> : null}
-              {paper.regenerated_pending_count > 0 ? <span className="font-medium text-amber-700">生成后待复审 {paper.regenerated_pending_count}</span> : null}
-            </p>
-          </div>
-          <Link href={{ pathname: '/reviews', query: { paper: paper.paper_id } }} className="rounded-xl bg-slate-950 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800" aria-label={`进入审核：${paper.paper_title}`}>进入审核</Link>
+    {!loading && !error && !data.items.length ? (
+      <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-12 text-center text-slate-600">
+        <p>当前没有符合条件的试卷，可切换到全部试卷查看历史结果。</p>
+        <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
+          {status !== 'all' ? (
+            <button
+              type="button"
+              onClick={() => updateStatus('all')}
+              className="rounded-lg bg-slate-900 px-3.5 py-2 text-sm font-medium text-white hover:bg-slate-800"
+            >
+              查看全部试卷
+            </button>
+          ) : null}
+          <Link
+            href="/imports"
+            className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+          >
+            前往导入中心
+          </Link>
         </div>
-      </article>)}
+      </div>
+    ) : null}
+    <section aria-label="试卷审核列表" aria-busy={loading} className="grid gap-3">
+      {data.items.map((paper) => {
+        const percent = paperApprovalPercent(paper)
+        return (
+          <article key={paper.paper_id} className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs transition-colors hover:border-slate-300">
+            <div className="flex flex-wrap items-start justify-between gap-4">
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <p className="text-xs font-medium text-indigo-700">{paperReviewLabel(paper)}</p>
+                  <span className="text-xs text-slate-400">·</span>
+                  <p className="text-xs text-slate-500">来源：{paper.source_type === 'zjw' ? '组卷网' : paper.source_type === 'local_upload' ? '本地文件' : '其他来源'}</p>
+                </div>
+                <h2 className="mt-1 text-lg font-semibold text-slate-950">{paper.paper_title}</h2>
+                <div className="mt-3 max-w-md space-y-1">
+                  <div className="flex items-center justify-between text-xs text-slate-500">
+                    <span>审核通过进度</span>
+                    <span className="font-medium tabular-nums text-slate-700">{paper.approved_count}/{paper.total_count} 题（{percent}%）</span>
+                  </div>
+                  <div className="h-2 w-full overflow-hidden rounded-full bg-slate-100" aria-hidden="true">
+                    <div
+                      className={`h-full rounded-full transition-all ${percent === 100 ? 'bg-emerald-500' : 'bg-indigo-600'}`}
+                      style={{ width: `${percent}%` }}
+                    />
+                  </div>
+                </div>
+                <p className="mt-3 flex flex-wrap gap-2 text-xs">
+                  <span className="rounded-full bg-slate-100 px-2.5 py-1 font-medium text-slate-700">共 {paper.total_count} 题</span>
+                  <span className={`rounded-full px-2.5 py-1 font-medium ${paper.pending_count > 0 ? 'bg-amber-50 text-amber-800' : 'bg-slate-100 text-slate-500'}`}>待审 {paper.pending_count}</span>
+                  <span className="rounded-full bg-emerald-50 px-2.5 py-1 font-medium text-emerald-700">已通过 {paper.approved_count}</span>
+                  <span className={`rounded-full px-2.5 py-1 font-medium ${paper.rejected_count > 0 ? 'bg-rose-50 text-rose-700' : 'bg-slate-100 text-slate-500'}`}>已拒绝 {paper.rejected_count}</span>
+                  <span className={`rounded-full px-2.5 py-1 font-medium ${paper.regenerating_count > 0 ? 'bg-blue-50 text-blue-700' : 'bg-slate-100 text-slate-500'}`}>重生成中 {paper.regenerating_count}</span>
+                  {paper.regeneration_failed_count > 0 ? <span className="rounded-full bg-rose-100 px-2.5 py-1 font-semibold text-rose-800">重生成失败 {paper.regeneration_failed_count}</span> : null}
+                  {paper.regenerated_pending_count > 0 ? <span className="rounded-full bg-amber-100 px-2.5 py-1 font-semibold text-amber-900">生成后待复审 {paper.regenerated_pending_count}</span> : null}
+                </p>
+              </div>
+              <Link href={{ pathname: '/reviews', query: { paper: paper.paper_id } }} className="rounded-xl bg-slate-950 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800" aria-label={`进入审核：${paper.paper_title}`}>进入审核</Link>
+            </div>
+          </article>
+        )
+      })}
     </section>
-    <Pagination page={page} pageSize={data.page_size} total={data.total} disabled={loading} onPageChange={setPage} />
+    <Pagination page={page} pageSize={data.page_size} total={data.total} disabled={loading} onPageChange={updatePage} />
   </main>
 }
