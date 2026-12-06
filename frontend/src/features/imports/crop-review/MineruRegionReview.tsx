@@ -194,17 +194,38 @@ export function MineruRegionReview({ initialDetail }: { initialDetail: RegionDet
       return previous.slice(0, -1)
     })
   }, [locked])
+  const select = useCallback((box: CanvasBox | null) => {
+    setSelectedKey(box?.questionKey ?? '')
+    setSelectedPartId(box?.partId ?? '')
+    if (box) setDrawTarget('selected')
+  }, [])
+  const goPage = useCallback((value: number) => {
+    setPage(value)
+    if (recovery) setSelectedPartId('')
+    else if (!draft.questions.find((q) => q.question_key === selectedKey)?.parts.some((part) => part.page_no === value)) select(null)
+  }, [draft.questions, recovery, select, selectedKey])
+
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'z' || event.shiftKey) return
       const target = event.target
       if (target instanceof HTMLElement && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName))) return
-      event.preventDefault()
-      undo()
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'z' && !event.shiftKey) {
+        event.preventDefault()
+        undo()
+        return
+      }
+      if (dialog !== null || event.metaKey || event.ctrlKey || event.altKey) return
+      if (event.key === '[' && page > 1) {
+        event.preventDefault()
+        goPage(page - 1)
+      } else if (event.key === ']' && page < detail.page_count) {
+        event.preventDefault()
+        goPage(page + 1)
+      }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [undo])
+  }, [detail.page_count, dialog, goPage, page, undo])
 
   const assetStatus = useCallback((key: string, state: RegionAssetStatus) => {
     if (!active.current) return
@@ -219,17 +240,6 @@ export function MineruRegionReview({ initialDetail }: { initialDetail: RegionDet
       return next
     })
   }, [])
-
-  function goPage(value: number) {
-    setPage(value)
-    if (recovery) setSelectedPartId('')
-    else if (!draft.questions.find((q) => q.question_key === selectedKey)?.parts.some((part) => part.page_no === value)) select(null)
-  }
-  function select(box: CanvasBox | null) {
-    setSelectedKey(box?.questionKey ?? '')
-    setSelectedPartId(box?.partId ?? '')
-    if (box) setDrawTarget('selected')
-  }
   function selectQuestion(key: string, partId?: string) {
     const question = draft.questions.find((q) => q.question_key === key)
     setSelectedKey(key)
@@ -417,9 +427,15 @@ export function MineruRegionReview({ initialDetail }: { initialDetail: RegionDet
   /** 本页还有保存版本判定的待修题：修好并保存前不能声称“本页没问题”。 */
   const pageBlocked = (pageErrors.get(page) ?? 0) > 0
   const selectedLabel = selectedQuestion ? questionLabel(selectedQuestion) : ''
+  const errorPages = Array.from({ length: detail.page_count }, (_, index) => index + 1).filter((value) => (pageErrors.get(value) ?? 0) > 0)
+  const nextErrorPage = errorPages.find((value) => value > page) ?? errorPages.find((value) => value !== page)
+  const nextUnreviewedPage = !locked
+    ? (coverage.find((value) => value > page && !pageOk(value)) ?? coverage.find((value) => value !== page && !pageOk(value)))
+    : undefined
+
   return <main className="mx-auto max-w-[1680px] space-y-3 p-4 pb-28 sm:px-6">
     <header className="flex flex-wrap items-center gap-x-4 gap-y-1">
-      <Link href="/imports" className="text-sm text-blue-700">← 导入中心</Link>
+      <Link href={`/imports?source=local_upload&job=${encodeURIComponent(detail.job_id)}`} className="text-sm text-blue-700 hover:underline">← 导入中心</Link>
       <h1 className="text-xl font-semibold">{recovery ? '人工恢复裁剪' : ruleAssembly ? '裁剪校对（异常或重开）' : '第一次裁剪审核'}</h1>
       <span className="text-xs text-slate-500">{detail.questions.length} 道题 · {detail.page_count} 页 · 修订 v{detail.revision}{locked ? ' · 只读' : ''}</span>
       <button type="button" onClick={() => setAdvanced((value) => !value)} aria-expanded={advanced}
@@ -440,18 +456,42 @@ export function MineruRegionReview({ initialDetail }: { initialDetail: RegionDet
     {notice ? <p role={notice.kind === 'error' ? 'alert' : 'status'} className={`rounded-lg p-3 text-sm ${notice.kind === 'error' ? 'bg-red-50 text-red-700' : 'bg-emerald-50 text-emerald-800'}`}>{notice.text}</p> : null}
     {locked ? <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">该裁剪已确认或正在处理，不能直接修改。需要修改时请点底部“重开裁剪”。</p> : null}
 
-    <nav aria-label="试卷页码" className="flex flex-wrap gap-1.5">
-      {Array.from({ length: detail.page_count }, (_, index) => index + 1).map((value) => {
-        const errors = pageErrors.get(value) ?? 0
-        const ok = pageOk(value)
-        return <button type="button" key={value} aria-pressed={page === value} aria-label={`第 ${value} 页`} onClick={() => goPage(value)}
-          title={`${errors ? `${errors} 道题待修` : '无待修题'}${ok ? ' · 已核对' : ''}`}
-          className={`relative min-w-10 rounded border px-2.5 py-1.5 text-sm ${page === value ? 'border-blue-600 bg-blue-50 font-semibold text-blue-800' : ok ? 'border-emerald-300 bg-emerald-50 text-emerald-800' : 'border-slate-200 bg-white'}`}>
-          {value}{ok ? ' ✓' : ''}
-          {errors ? <span aria-hidden="true" className="absolute -right-1.5 -top-1.5 min-w-4 rounded-full bg-red-600 px-1 text-[10px] leading-4 text-white">{errors}</span> : null}
-        </button>
-      })}
-    </nav>
+    <div className="flex flex-wrap items-center gap-2">
+      <nav aria-label="试卷页码" className="flex flex-wrap gap-1.5">
+        {Array.from({ length: detail.page_count }, (_, index) => index + 1).map((value) => {
+          const errors = pageErrors.get(value) ?? 0
+          const ok = pageOk(value)
+          return <button type="button" key={value} aria-pressed={page === value} aria-label={`第 ${value} 页`} onClick={() => goPage(value)}
+            title={`${errors ? `${errors} 道题待修` : '无待修题'}${ok ? ' · 已核对' : ''}`}
+            className={`relative min-w-10 rounded border px-2.5 py-1.5 text-sm ${page === value ? 'border-blue-600 bg-blue-50 font-semibold text-blue-800' : ok ? 'border-emerald-300 bg-emerald-50 text-emerald-800' : 'border-slate-200 bg-white'}`}>
+            {value}{ok ? ' ✓' : ''}
+            {errors ? <span aria-hidden="true" className="absolute -right-1.5 -top-1.5 min-w-4 rounded-full bg-red-600 px-1 text-[10px] leading-4 text-white">{errors}</span> : null}
+          </button>
+        })}
+      </nav>
+      {nextErrorPage !== undefined || nextUnreviewedPage !== undefined ? (
+        <div className="ml-auto flex flex-wrap items-center gap-1.5">
+          {nextErrorPage !== undefined ? (
+            <button
+              type="button"
+              onClick={() => goPage(nextErrorPage)}
+              className="rounded-lg border border-rose-300 bg-rose-50 px-2.5 py-1 text-xs font-medium text-rose-700 hover:bg-rose-100"
+            >
+              下一待修页（第 {nextErrorPage} 页）
+            </button>
+          ) : null}
+          {nextUnreviewedPage !== undefined ? (
+            <button
+              type="button"
+              onClick={() => goPage(nextUnreviewedPage)}
+              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            >
+              下一未核对页（第 {nextUnreviewedPage} 页）
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
 
     {recovery && (recoveryBlockIds.length > 0 || recovery.issues.length > 0) ? <section aria-label="恢复待处置来源" className="space-y-3 rounded-lg border border-red-200 bg-white p-3">
       <h2 className="font-semibold">未分配、冲突与恢复诊断</h2>
@@ -492,7 +532,7 @@ export function MineruRegionReview({ initialDetail }: { initialDetail: RegionDet
           </span> : null}
           <label className="flex items-center gap-1"><input type="checkbox" checked={showBlocks} onChange={(event) => setShowBlocks(event.target.checked)} />显示识别块</label>
           <button type="button" onClick={() => setFit((value) => value === 'height' ? 'width' : 'height')} className="rounded border px-2 py-0.5">{fit === 'height' ? '放大到页宽' : '整页显示'}</button>
-          <span className="text-slate-400">拖框移动 · 拖角缩放 · 方向键微调 · Delete 删除 · ⌘/Ctrl+Z 撤销</span>
+          <span className="text-slate-400">[ / ] 翻页 · 拖框移动 · 拖角缩放 · 方向键微调 · Delete 删除 · ⌘/Ctrl+Z 撤销</span>
         </div>
         {recovery && !draft.questions.length ? <p className="rounded bg-blue-50 p-3 text-sm text-blue-900">当前没有题组。可点“新建题目”后在原页拖框，或直接拖出第一题；同一题可画多个框，翻页后仍保留选中题供跨页补框。空草稿可保存，但不能确认。</p> : null}
         <RegionPageCanvas jobId={detail.job_id} page={page} declaredAspect={pageAspect(detail, page)} boxes={boxes}
