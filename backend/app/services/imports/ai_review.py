@@ -1247,7 +1247,8 @@ def _run_candidates_concurrently(db, run: _Run, *, concurrency: int) -> None:
                     ready_idx = next((idx for idx, it in enumerate(retry_queue) if it.not_before <= now), None)
                     if ready_idx is not None:
                         dispatch_attempt(pool, retry_queue.pop(ready_idx))
-                    elif pending_ids:
+                    elif pending_ids and len(in_flight) + len(retry_queue) < concurrency:
+                        # 统一约束在途与等待重试的已准备请求总数 <= concurrency，防止大卷上游连续报错时图片滞留内存。
                         start_next_candidate(pool, pending_ids.pop(0))
                     else:
                         break
@@ -1266,7 +1267,8 @@ def _run_candidates_concurrently(db, run: _Run, *, concurrency: int) -> None:
                     if sleep_for > 0:
                         time.sleep(sleep_for)
         finally:
-            # 异常退出时等待已发出的纯网络 Future 结束，不留悬挂后台线程。
+            # 异常退出时先回滚释放可能持有的任务行锁，再等待已发出的纯网络 Future 收敛，避免阻塞取消/重试/重开。
+            _rollback_quietly(db)
             for fut in list(in_flight.keys()):
                 try:
                     fut.result()

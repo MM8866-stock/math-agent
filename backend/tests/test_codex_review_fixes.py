@@ -121,10 +121,137 @@ def test_p2_sse_parser_rejects_error_events_and_incomplete_streams():
 
 
 def test_p2_gemini_explicit_off_sets_thinking_budget_zero():
-    """P2-5: Gemini 显式关闭思考必须下发 thinkingBudget=0，而非静默省略。"""
-    payload: dict[str, object] = {"contents": [], "generationConfig": {"temperature": 0.0}}
-    _apply_thinking_level(payload, "google_generative_ai", "off")
-    assert payload["generationConfig"]["thinkingConfig"] == {"thinkingBudget": 0}
+    """P2-5: Gemini 仅在用户显式关闭且型号支持时下发 thinkingBudget=0；目录默认 off 不破坏 Gemini Pro，显式关闭不支持的型号报错。"""
+    # 1. 模型目录自动填充的默认 off（非显式覆盖）不注入 thinkingBudget=0。
+    pro_default: dict[str, object] = {"contents": [], "generationConfig": {"temperature": 0.0}}
+    _apply_thinking_level(
+        pro_default, "google_generative_ai", "off", explicit_override=False, model="gemini-2.5-pro",
+    )
+    assert "thinkingConfig" not in pro_default["generationConfig"]
+
+    # 2. 用户显式覆盖 off + Gemini 2.5 Flash -> 下发 thinkingBudget=0。
+    flash_explicit: dict[str, object] = {"contents": [], "generationConfig": {"temperature": 0.0}}
+    _apply_thinking_level(
+        flash_explicit, "google_generative_ai", "off", explicit_override=True, model="gemini-2.5-flash",
+    )
+    assert flash_explicit["generationConfig"]["thinkingConfig"] == {"thinkingBudget": 0}
+
+    # 3. 用户显式覆盖 off + Gemini 2.5 Pro -> 显式报不兼容。
+    pro_explicit: dict[str, object] = {"contents": [], "generationConfig": {"temperature": 0.0}}
+    with pytest.raises(ValueError, match="thinking_off_unsupported"):
+        _apply_thinking_level(
+            pro_explicit, "google_generative_ai", "off", explicit_override=True, model="gemini-2.5-pro",
+        )
+
+
+def test_p2_dashscope_regional_maas_endpoint_enables_streaming():
+    """P2: 阿里云 Model Studio 官方区域端点（如新加坡 maas.aliyuncs.com）保留流式。"""
+    from app.services.settings.model_providers import _should_stream_chat
+
+    sg_target = SimpleNamespace(hostname="dashscope.ap-southeast-1.maas.aliyuncs.com")
+    assert _should_stream_chat("chat_completions", sg_target, supports_reasoning=True) is True
+    assert _should_stream_chat("chat_completions", SimpleNamespace(hostname="api.unknown.example"), supports_reasoning=False) is False
+
+
+def test_p2_malformed_excluded_entry_falls_back_to_full_correction_without_type_error():
+    """P2: excluded 结构畸形（如 block_ids=42）时返回 None 回退整卷纠错，不抛 TypeError。"""
+    leaves = [
+        {"id": f"b{i}", "page_no": 1, "kind": "text", "rect": [0, i * 10, 100, i * 10 + 9], "text": f"t{i}"}
+        for i in range(1, 8)
+    ]
+    payload = {
+        "schema_version": LABEL_SCHEMA_VERSION_V6,
+        "questions": [
+            {"blocks": {"question_start": ["b1"], "question_body": ["b2", "b3"]}, "graphic_bindings": [], "text_bindings": []}
+        ],
+        "shared_materials": [],
+        "excluded": [{"block_ids": 42}],
+    }
+    diagnostic = {"issues": [{"code": "TEXT_BINDING_MISSING", "count": 1, "block_ids": ["b2"]}]}
+    assert layout._build_targeted_patch_plan(payload, leaves, diagnostic) is None
+
+
+def test_p1_ai_review_retry_queue_caps_prepared_requests_and_rolls_back_before_wait(monkeypatch):
+    """P1+P2: 等待重试的已准备请求与在途请求合计不超过并发上限；异常退出时先 rollback 再等线程。"""
+    import threading
+    from app.services.imports.stages.prepare_pdf import ImportStageSuperseded
+
+    active_prepared = 0
+    peak_prepared = 0
+    cids = tuple(uuid.uuid4() for _ in range(10))
+    run = ai_review._Run(
+        job_id=uuid.uuid4(), token="tok", owner="own", executor="exe",
+        config_fingerprint="cfg", source_fingerprint="src",
+        binding={"request_parameters": {"max_attempts": 2, "retry_delay_seconds": 0.05}},
+        candidate_ids=cids,
+    )
+
+    class DummyDb:
+        def __init__(self):
+            self.events: list[str] = []
+
+        def rollback(self):
+            self.events.append("rollback")
+
+    monkeypatch.setattr(ai_review, "_claim_candidate", lambda db, r, cid: SimpleNamespace(candidate_id=cid, blockers=()))
+    monkeypatch.setattr(ai_review, "_reserve", lambda db, r, claim: (1, uuid.uuid4()))
+    monkeypatch.setattr(ai_review, "_note_attempt", lambda db, r, claim, attempt, *, retry: None)
+    monkeypatch.setattr(ai_review, "evaluate_response", lambda raw, req, *, blockers: SimpleNamespace(status="passed"))
+
+    def fake_prepare(db, r, claim, *, injected):
+        nonlocal active_prepared, peak_prepared
+        active_prepared += 1
+        peak_prepared = max(peak_prepared, active_prepared)
+        return {"candidate_id": str(claim.candidate_id), "bundle": {"problems": []}, "messages": []}, SimpleNamespace()
+
+    def fake_save(db, r, claim, request, decision, attempts):
+        nonlocal active_prepared
+        active_prepared -= 1
+
+    monkeypatch.setattr(ai_review, "_prepare", fake_prepare)
+    monkeypatch.setattr(ai_review, "_save", fake_save)
+
+    seen_calls: dict[str, int] = {}
+
+    def flaky_network(r, model, request, logical_id):
+        cid = request["candidate_id"]
+        seen_calls[cid] = seen_calls.get(cid, 0) + 1
+        if seen_calls[cid] == 1:
+            raise TimeoutError("fast transient error")
+        return {"ok": True}
+
+    monkeypatch.setattr(ai_review, "_network_review", flaky_network)
+    ai_review._run_candidates_concurrently(DummyDb(), run, concurrency=3)
+    assert peak_prepared <= 3
+
+    # 验证异常退出时先 rollback 再等待慢线程结束。
+    db = DummyDb()
+    slow_release = threading.Event()
+    cids2 = tuple(uuid.uuid4() for _ in range(2))
+    run2 = ai_review._Run(
+        job_id=uuid.uuid4(), token="tok", owner="own", executor="exe",
+        config_fingerprint="cfg", source_fingerprint="src",
+        binding={"request_parameters": {"max_attempts": 2, "retry_delay_seconds": 0}},
+        candidate_ids=cids2,
+    )
+
+    def net_slow_and_fast(r, model, request, logical_id):
+        if request["candidate_id"] == str(cids2[0]):
+            slow_release.wait(timeout=0.3)
+            db.events.append("slow_done")
+            return {"ok": True}
+        return {"ok": True}
+
+    def note_raises(db_arg, r, claim, attempt, *, retry):
+        if claim.candidate_id == cids2[1]:
+            raise ImportStageSuperseded("STALE", "cancelled", retryable=False)
+
+    monkeypatch.setattr(ai_review, "_network_review", net_slow_and_fast)
+    monkeypatch.setattr(ai_review, "_note_attempt", note_raises)
+    with pytest.raises(ImportStageSuperseded):
+        ai_review._run_candidates_concurrently(db, run2, concurrency=2)
+    assert "rollback" in db.events and "slow_done" in db.events
+    assert db.events.index("rollback") < db.events.index("slow_done")
 
 
 def test_p2_ai_review_retry_feedback_respects_frozen_char_budget():

@@ -664,8 +664,18 @@ _ENABLE_THINKING_OFF_HOST_SUFFIXES = (
     "siliconflow.cn",
     "siliconflow.com",
     "dashscope.aliyuncs.com",
+    "dashscope-intl.aliyuncs.com",
+    "dashscope-us.aliyuncs.com",
+    "maas.aliyuncs.com",
     "deepseek.com",
 )
+
+
+def _gemini_model_forbids_zero_thinking(model: str | None) -> bool:
+    name = (model or "").strip().lower()
+    if "/" in name:
+        name = name.rsplit("/", 1)[-1]
+    return name.startswith("gemini-2.5-pro") or name.startswith("gemini-3-pro")
 
 
 def _supports_enable_thinking_toggle(hostname: str | None) -> bool:
@@ -682,14 +692,20 @@ def _apply_thinking_level(
     *,
     hostname: str | None = None,
     supports_reasoning: bool = False,
+    explicit_override: bool = False,
+    model: str | None = None,
 ):
     """按连接协议发送有效思考级别（用途显式覆盖优先，否则沿用模型默认）。"""
     if not level:
         return
     if level == "off":
         if api_style == "google_generative_ai":
-            # Gemini 2.5 等默认动态思考模型需显式下发 thinkingBudget=0 关闭思考；
-            # 若目标模型不支持关闭，上游会显式报错而不是静默继续思考。
+            # 模型目录未声明推理时会自动填入 default_thinking_level="off"，不应把它误当作显式关闭下发给 Gemini Pro 等默认思考模型；
+            # 仅在用户显式覆盖为 off 时处理：不支持关闭的型号显式报不兼容，支持关闭的型号下发 thinkingBudget=0。
+            if not explicit_override:
+                return
+            if _gemini_model_forbids_zero_thinking(model):
+                raise ValueError("thinking_off_unsupported")
             payload.setdefault("generationConfig", {})["thinkingConfig"] = {"thinkingBudget": 0}
             return
         if api_style not in {"responses", "anthropic_messages"}:
@@ -1270,17 +1286,16 @@ class ModelProviderHttpGateway:
             max_output_tokens,
             response_format,
         )
-        effective_thinking = (
-            thinking_level
-            if thinking_level not in (None, "", "inherit")
-            else default_thinking_level
-        )
+        explicit_thinking = thinking_level not in (None, "", "inherit")
+        effective_thinking = thinking_level if explicit_thinking else default_thinking_level
         _apply_thinking_level(
             payload,
             api_style,
             effective_thinking,
             hostname=target.hostname,
             supports_reasoning=supports_reasoning,
+            explicit_override=explicit_thinking,
+            model=model,
         )
         use_sse = _should_stream_chat(api_style, target, supports_reasoning=supports_reasoning)
         if use_sse:

@@ -984,26 +984,37 @@ _TARGETED_PATCH_INSTRUCTION = (
 )
 
 
-def _excluded_block_ids(payload: dict) -> set[str]:
+def _excluded_block_ids(payload: dict) -> set[str] | None:
+    """安全提取 excluded 块 ID；若结构畸形返回 None，提示调用方放弃局部修补并回退整卷纠错。"""
     excluded: set[str] = set()
     raw = payload.get("excluded")
+    if raw is None:
+        return excluded
     if isinstance(raw, list):
         for item in raw:
             if isinstance(item, str):
                 excluded.add(item)
             elif isinstance(item, dict):
-                if isinstance(item.get("block_id"), str):
+                if "block_id" in item:
+                    if not isinstance(item["block_id"], str):
+                        return None
                     excluded.add(item["block_id"])
-                for bid in item.get("block_ids") or []:
-                    if isinstance(bid, str):
-                        excluded.add(bid)
-    elif isinstance(raw, dict):
+                if "block_ids" in item and item["block_ids"] is not None:
+                    if not isinstance(item["block_ids"], list) or not all(
+                        isinstance(bid, str) for bid in item["block_ids"]
+                    ):
+                        return None
+                    excluded.update(item["block_ids"])
+            else:
+                return None
+        return excluded
+    if isinstance(raw, dict):
         for ids in raw.values():
-            if isinstance(ids, list):
-                for bid in ids:
-                    if isinstance(bid, str):
-                        excluded.add(bid)
-    return excluded
+            if not isinstance(ids, list) or not all(isinstance(bid, str) for bid in ids):
+                return None
+            excluded.update(ids)
+        return excluded
+    return None
 
 
 def _build_targeted_patch_plan(payload: dict, leaves: list[dict], diagnostic: dict) -> dict | None:
@@ -1016,6 +1027,8 @@ def _build_targeted_patch_plan(payload: dict, leaves: list[dict], diagnostic: di
     affected_owners: set[tuple[str, int]] = set()
     affected_blocks: set[str] = set()
     excluded_ids = _excluded_block_ids(payload)
+    if excluded_ids is None:
+        return None
 
     def add_path(path: object) -> bool:
         if not isinstance(path, str) or not path:
