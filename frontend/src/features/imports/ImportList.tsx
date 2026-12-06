@@ -93,12 +93,13 @@ export function ImportList({
             <th scope="col" className="whitespace-nowrap px-4 py-3.5">当前阶段</th>
             <th scope="col" className="whitespace-nowrap px-4 py-3.5">进度</th>
             <th scope="col" className="hidden whitespace-nowrap px-4 py-3.5 md:table-cell">创建时间</th>
+            <th scope="col" className="whitespace-nowrap px-4 py-3.5 text-right">下一步</th>
           </tr>
         </thead>
         <tbody>
           {jobs.length === 0 ? (
             <tr>
-              <td colSpan={7} className="px-4 py-10 text-center text-sm text-slate-500">
+              <td colSpan={8} className="px-4 py-10 text-center text-sm text-slate-500">
                 <p role="status">本页暂无记录</p>
               </td>
             </tr>
@@ -257,10 +258,13 @@ function ImportRow({
         <td className="whitespace-nowrap px-4 py-4 text-slate-600">{stageLabel}{stageDetail ? ` · ${stageDetail}` : ''}</td>
         <td className="whitespace-nowrap px-4 py-4 text-slate-600">{progressLabel}</td>
         <td className="hidden whitespace-nowrap px-4 py-4 text-slate-500 md:table-cell">{formatCreatedAt(job.created_at)}</td>
+        <td className="whitespace-nowrap px-4 py-4 text-right" onClick={(event) => event.stopPropagation()}>
+          <RowQuickAction job={job} expanded={expanded} disabled={disabled} onToggleExpanded={toggleExpanded} />
+        </td>
       </tr>
       {expanded ? (
         <tr className="border-b border-slate-200 bg-white">
-          <td colSpan={7} className="p-4 sm:p-5">
+          <td colSpan={8} className="p-4 sm:p-5">
             {detail ? (
               <section id={detailId} aria-label="任务详情" className="space-y-5 rounded-xl border border-slate-200 bg-white p-4 sm:p-5">
                 <div className="flex flex-wrap items-start justify-between gap-3">
@@ -345,6 +349,78 @@ function ImportRow({
         </tr>
       ) : null}
     </>
+  )
+}
+
+function RowQuickAction({
+  job,
+  expanded,
+  disabled,
+  onToggleExpanded,
+}: {
+  job: ImportJobDto
+  expanded: boolean
+  disabled: boolean
+  onToggleExpanded: () => void
+}) {
+  if (job.status === 'awaiting_region_review') {
+    return (
+      <Link
+        href={`/imports/crop-review?job=${job.id}`}
+        onKeyDown={(event) => event.stopPropagation()}
+        className="inline-flex items-center rounded-lg bg-indigo-600 px-2.5 py-1.5 text-xs font-medium text-white shadow-2xs transition-colors hover:bg-indigo-700"
+      >
+        去裁剪
+      </Link>
+    )
+  }
+  if (questionReviewPending(job) && job.paper_id) {
+    return (
+      <Link
+        href={`/reviews?paper=${job.paper_id}`}
+        onKeyDown={(event) => event.stopPropagation()}
+        className="inline-flex items-center rounded-lg bg-amber-600 px-2.5 py-1.5 text-xs font-medium text-white shadow-2xs transition-colors hover:bg-amber-700"
+      >
+        {job.workflow?.phase === 'manual_content_required' ? '去补录' : '审核题目'}
+      </Link>
+    )
+  }
+  if (job.recognition_evaluation) {
+    return (
+      <Link
+        href={`/imports/recognition-comparison?job=${job.id}`}
+        onKeyDown={(event) => event.stopPropagation()}
+        className="inline-flex items-center rounded-lg border border-indigo-200 bg-indigo-50/70 px-2.5 py-1.5 text-xs font-medium text-indigo-700 transition-colors hover:bg-indigo-100"
+      >
+        看对比
+      </Link>
+    )
+  }
+  if (job.status === 'succeeded' && job.paper_id) {
+    return (
+      <Link
+        href={`/papers/${job.paper_id}`}
+        onKeyDown={(event) => event.stopPropagation()}
+        className="inline-flex items-center rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50"
+      >
+        查看试卷
+      </Link>
+    )
+  }
+  return (
+    <button
+      type="button"
+      disabled={disabled}
+      onClick={onToggleExpanded}
+      onKeyDown={(event) => event.stopPropagation()}
+      className={`inline-flex items-center rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors disabled:opacity-50 ${
+        job.status === 'failed'
+          ? 'border-rose-200 bg-rose-50/70 text-rose-700 hover:bg-rose-100'
+          : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+      }`}
+    >
+      {expanded ? '收起详情' : job.status === 'failed' ? '排查失败' : '查看详情'}
+    </button>
   )
 }
 

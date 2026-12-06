@@ -21,6 +21,7 @@ export type ImportSubmissionResult =
 
 interface NewImportDialogProps {
   open: boolean
+  initialSource?: 'zjw' | 'local_upload'
   onClose?: () => void
   onImported?: (result: ImportSubmissionResult) => void | Promise<void>
 }
@@ -30,13 +31,14 @@ export function NewImportDialog(props: NewImportDialogProps) {
 }
 
 function NewImportDialogContent({
+  initialSource = 'zjw',
   onClose = () => undefined,
   onImported = () => undefined,
 }: NewImportDialogProps) {
   const titleId = useId()
   const editionName = useId()
   const metadataName = useId()
-  const [mode, setMode] = useState<'zjw' | 'pdf'>('zjw')
+  const [mode, setMode] = useState<'zjw' | 'pdf'>(initialSource === 'local_upload' ? 'pdf' : 'zjw')
   const [urls, setUrls] = useState('')
   const [autoPaginate, setAutoPaginate] = useState(true)
   const [subject, setSubject] = useState(lastSubject)

@@ -1086,6 +1086,7 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
       />
       <NewImportDialog
         open={newImportOpen}
+        initialSource={source}
         onClose={() => setNewImportOpen(false)}
         onImported={imported}
       />
