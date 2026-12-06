@@ -186,6 +186,7 @@ message ZjwBatchSummaryView {
   int64 restricted = 8;
   JsonValue counts = 9;
   NullableString reason = 10;
+  NullableString trace_id = 11;
 }
 message ListImportBatchesRequest {
   optional int32 page = 1;
@@ -225,6 +226,7 @@ message ZjwBatchView {
   JsonValue counts = 18;
   bool items_truncated = 19;
   ZjwBatchItemView current_item = 20;
+  NullableString trace_id = 21;
 }
 message ListImportJobsRequest {
   optional string status = 1;
@@ -268,6 +270,10 @@ message ImportJobView {
   optional bool recognition_evaluation = 20;
   NullableString recognition_strategy = 21;
   NullableString review_policy = 22;
+  NullableString trace_id = 23;
+  optional int64 ai_review_retryable_count = 24;
+  JsonValue crop_recovery = 25;
+  JsonValue workflow = 26;
 }
 message ImportJobs { repeated ImportJobView values = 1; }
 message ListImportJobsResponse {

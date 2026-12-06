@@ -103,10 +103,12 @@ def test_complete_original_query_projection_and_defaults():
     from types import SimpleNamespace
     from uuid import UUID
     from app.rpc.codec import job_to_wire, job_from_wire
+    from app.services.imports.crop_recovery import POLICY, SCHEMA
     from app.services.imports.queries import _serialize
 
     job = SimpleNamespace(
         id=UUID(int=1),
+        trace_id="trace-rpc-001",
         batch_id=None,
         status=SimpleNamespace(value="succeeded"),
         current_stage=None,
@@ -119,11 +121,21 @@ def test_complete_original_query_projection_and_defaults():
         cancel_requested=False,
         stage_states={"step": [False, 0, "中文", 9007199254740993]},
         stage_inputs={},
+        stage_outputs={
+            "regions": {
+                "recovery": {"schema_version": SCHEMA, "policy": POLICY},
+            }
+        },
     )
     paper = SimpleNamespace(
         id=UUID(int=2), paper_title="中文 %_\\", source_provider="zjw"
     )
-    original = _serialize(job, paper)
+    original = _serialize(
+        job,
+        paper,
+        ai_review_retryable_count=2,
+        recovery={"available": False, "reason_code": None},
+    )
     declared = set(pb.ImportJobView.DESCRIPTOR.fields_by_name)
     # 与 tools/migration_parity/tests/test_rpc_job_field_parity.py 同源的运行时对照：
     # job_to_wire 的严格投影在下一行就会抛 RPC_JOB_FIELDS，这里先给出可读差异。

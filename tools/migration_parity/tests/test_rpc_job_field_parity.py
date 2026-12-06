@@ -41,6 +41,41 @@ def proto_fields(text, message=MESSAGE):
     return fields
 
 
+def _local_dict_keys(func, var_name):
+    """收集函数内赋给局部 dict 变量 `var_name` 的字面量键（用于 `{**extra, ...}` 投影）。"""
+    found = []
+    for stmt in ast.walk(func):
+        if isinstance(stmt, ast.Assign) and any(
+            isinstance(t, ast.Name) and t.id == var_name for t in stmt.targets
+        ):
+            candidates = (
+                [stmt.value.body, stmt.value.orelse]
+                if isinstance(stmt.value, ast.IfExp)
+                else [stmt.value]
+            )
+            for item in candidates:
+                if isinstance(item, ast.Dict):
+                    for key in item.keys:
+                        if not isinstance(key, ast.Constant) or type(key.value) is not str:
+                            raise AssertionError(
+                                f"SERIALIZE_KEY_UNPARSED: {func.name} 中 {var_name} 的键必须是字符串字面量"
+                            )
+                        found.append(key.value)
+        elif isinstance(stmt, ast.Assign):
+            for target in stmt.targets:
+                if (
+                    isinstance(target, ast.Subscript)
+                    and isinstance(target.value, ast.Name)
+                    and target.value.id == var_name
+                ):
+                    if not isinstance(target.slice, ast.Constant) or type(target.slice.value) is not str:
+                        raise AssertionError(
+                            f"SERIALIZE_KEY_UNPARSED: {func.name} 中 {var_name}[...] 的键必须是字符串字面量"
+                        )
+                    found.append(target.slice.value)
+    return found
+
+
 def serialize_keys(text, function=FUNCTION):
     """`function` 顶层 `return {...}` 字面量的键序列；结构变化即失败。"""
     tree = ast.parse(text)
@@ -51,7 +86,13 @@ def serialize_keys(text, function=FUNCTION):
         if len(returns) != 1 or not isinstance(returns[0].value, ast.Dict):
             raise AssertionError(f"SERIALIZE_SHAPE_UNEXPECTED: {function} 顶层必须只有一个 dict 字面量 return")
         keys = []
-        for key in returns[0].value.keys:
+        for key, value in zip(returns[0].value.keys, returns[0].value.values):
+            if key is None and isinstance(value, ast.Name):
+                unpacked = _local_dict_keys(node, value.id)
+                if not unpacked:
+                    raise AssertionError(f"SERIALIZE_KEY_UNPARSED: {function} 的 **{value.id} 未解析出任何字面量键")
+                keys.extend(unpacked)
+                continue
             if not isinstance(key, ast.Constant) or type(key.value) is not str:
                 raise AssertionError(f"SERIALIZE_KEY_UNPARSED: {function} 的键必须是字符串字面量")
             keys.append(key.value)

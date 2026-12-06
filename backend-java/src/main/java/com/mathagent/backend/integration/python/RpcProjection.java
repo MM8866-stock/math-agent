@@ -201,6 +201,7 @@ public final class RpcProjection {
     out.put("counts", view.hasCounts() ? json(view.getCounts()) : new LinkedHashMap<>());
     out.put("items_truncated", view.getItemsTruncated());
     out.put("current_item", view.hasCurrentItem() ? item(view.getCurrentItem()) : null);
+    if (view.hasTraceId()) out.put("trace_id", nullable(view.getTraceId()));
     return out;
   }
 
@@ -267,6 +268,7 @@ public final class RpcProjection {
     out.put("restricted", view.getRestricted());
     out.put("counts", view.hasCounts() ? json(view.getCounts()) : new LinkedHashMap<>());
     out.put("reason", nullable(view.getReason()));
+    if (view.hasTraceId()) out.put("trace_id", nullable(view.getTraceId()));
     return out;
   }
 
@@ -329,6 +331,12 @@ public final class RpcProjection {
       out.put("recognition_strategy", nullable(view.getRecognitionStrategy()));
     }
     if (view.hasReviewPolicy()) out.put("review_policy", nullable(view.getReviewPolicy()));
+    if (view.hasTraceId()) out.put("trace_id", nullable(view.getTraceId()));
+    if (view.hasAiReviewRetryableCount()) {
+      out.put("ai_review_retryable_count", view.getAiReviewRetryableCount());
+    }
+    if (view.hasCropRecovery()) out.put("crop_recovery", json(view.getCropRecovery()));
+    if (view.hasWorkflow()) out.put("workflow", json(view.getWorkflow()));
     return out;
   }
 

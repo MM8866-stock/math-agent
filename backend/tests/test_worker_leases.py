@@ -256,7 +256,7 @@ def test_cli_refuses_live_or_unknown_owner_before_database(tmp_path, monkeypatch
     monkeypatch.setattr(leases, 'DIRECTORY', tmp_path)
     # Default args are bound at definition time; pin the probe to the test directory.
     probe = leases.dead_instances
-    monkeypatch.setattr(leases, 'dead_instances', lambda: probe(tmp_path))
+    monkeypatch.setattr(leases, 'dead_instances', lambda directory=None: probe(directory or tmp_path))
     monkeypatch.setattr(sys, 'argv', ['worker_leases', '--owner', owner, '--wait', '0'])
     try:
         with pytest.raises(SystemExit) as exc:
@@ -289,7 +289,7 @@ def test_all_new_stage_lease_tokens_record_owner():
             if not isinstance(token, ast.Name) or token.id not in {'token', 'attempt_token'}:
                 continue
             # ZJW progress refresh uses the already-claimed token, not a new lease.
-            if 'questions' in fields and 'model_calls' in fields:
+            if 'questions' in fields and 'finished_count' in fields:
                 continue
             assert 'attempt_owner' in fields, (path, node.lineno)
             claims.append(path.name)
@@ -405,7 +405,7 @@ def test_dead_instances_ignores_non_regular_registry_entries(tmp_path, monkeypat
     # --identify-pid used by stop/restart must use the same nonblocking probe.
     probe = leases.dead_instances
     monkeypatch.setattr(leases, 'DIRECTORY', tmp_path)
-    monkeypatch.setattr(leases, 'dead_instances', lambda: probe(tmp_path))
+    monkeypatch.setattr(leases, 'dead_instances', lambda directory=None: probe(directory or tmp_path))
     monkeypatch.setattr(sys, 'argv', ['worker_leases', '--identify-pid', str(os.getpid())])
     leases.main()
     assert capsys.readouterr().out == '\n'

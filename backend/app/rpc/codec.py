@@ -17,13 +17,15 @@ MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 MAX_BINARY_BYTES = 16 * 1024 * 1024
 NULLABLE = frozenset({
     "batch_id", "source", "stage", "error_code", "recognition_mode", "source_edition",
-    "recognition_strategy", "review_policy",
+    "recognition_strategy", "review_policy", "trace_id",
 })
 TIMES = frozenset({"created_at", "started_at", "finished_at"})
 UUIDS = frozenset({"id", "batch_id", "paper_id"})
 STRINGS = frozenset({"id", "paper_id", "paper_title", "status", "pipeline_version", "review_mode"})
 # 显式 presence 的标量 bool：false 也必须写上线，不能被默认值吞掉。
 BOOLEANS = frozenset({"cancel_requested", "recognition_evaluation"})
+INTEGERS = frozenset({"retry_count", "ai_review_retryable_count"})
+JSON_FIELDS = frozenset({"stage_states", "crop_recovery", "workflow"})
 
 
 def _json_shape(value):
@@ -138,14 +140,14 @@ def job_to_wire(projection):
                 getattr(message, name).null_value = 0
             else:
                 getattr(message, name).value.FromDatetime(_timestamp(value))
-        elif name == "stage_states":
-            message.stage_states.CopyFrom(json_to_wire(value))
+        elif name in JSON_FIELDS:
+            getattr(message, name).CopyFrom(json_to_wire(value))
         else:
             if name in STRINGS and not isinstance(value, str):
                 raise ValueError("RPC_STRING_TYPE")
             if name in BOOLEANS and type(value) is not bool:
                 raise ValueError("RPC_BOOL_TYPE")
-            if name == "retry_count" and (type(value) is not int or value < 0):
+            if name in INTEGERS and (type(value) is not int or value < 0):
                 raise ValueError("RPC_INTEGER_TYPE")
             if name == "progress" and (type(value) not in (int, float) or not math.isfinite(value)):
                 raise ValueError("RPC_NUMBER_TYPE")
@@ -155,8 +157,8 @@ def job_to_wire(projection):
     return message
 
 
-# 组卷网批次投影里唯一可空的字段；其余计数为 0 就是 0，不借 presence 表达「未知」。
-BATCH_NULLABLE = frozenset({"reason"})
+# 组卷网批次投影里可空的字符串字段；其余计数为 0 就是 0，不借 presence 表达「未知」。
+BATCH_NULLABLE = frozenset({"reason", "trace_id"})
 BATCH_INTEGERS = frozenset({"scanned_pages", "discovered", "new", "skipped", "restricted"})
 BATCH_STRINGS = frozenset({"status", "polling_url", "execution_status"})
 # 两阶段串行导入的执行时刻；None 借 presence 表达「尚未发生」，不能用零值冒充。
@@ -291,11 +293,11 @@ def batch_summary_to_wire(projection):
                 message.created_at.null_value = 0
             else:
                 message.created_at.value.FromDatetime(_timestamp(value))
-        elif name == "reason":
+        elif name in ("reason", "trace_id"):
             if value is None:
-                message.reason.null_value = 0
+                getattr(message, name).null_value = 0
             elif isinstance(value, str):
-                message.reason.value = value
+                getattr(message, name).value = value
             else:
                 raise ValueError("RPC_STRING_TYPE")
         elif name == "counts":
@@ -330,7 +332,7 @@ def job_from_wire(message):
                 result[name] = value.value.ToDatetime(tzinfo=timezone.utc).isoformat()
             else:
                 result[name] = value.value
-        elif name == "stage_states":
+        elif name in JSON_FIELDS:
             result[name] = json_from_wire(value)
         else:
             result[name] = value
