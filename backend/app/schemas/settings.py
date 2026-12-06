@@ -4,7 +4,7 @@ import math
 import uuid
 from datetime import datetime
 from decimal import Decimal
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 
 from pydantic import (
@@ -753,3 +753,20 @@ class ModelBindingPurposeResponse(_StrictSettingsModel):
     draft: ModelBindingResponse | None
     versions: list[ModelBindingResponse]
     latest_rebuild: EmbeddingRebuildResponse | None
+
+
+class ModelAuditEventResponse(_StrictSettingsModel):
+    """模型服务配置审计事件视图：脱敏留痕，不含任何密钥明文。"""
+
+    id: uuid.UUID
+    entity_type: str
+    entity_id: uuid.UUID
+    entity_label: str | None = None
+    action: str
+    actor_role: str | None = None
+    purpose: str | None = None
+    model_name: str | None = None
+    changes: dict[str, Any] | None = None
+    evidence: dict[str, Any] | None = None
+    reason: str | None = None
+    created_at: datetime

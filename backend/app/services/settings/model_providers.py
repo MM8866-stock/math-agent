@@ -1880,7 +1880,7 @@ async def _ensure_unique_name(
         statement = statement.where(ModelProvider.id != excluding_id)
     if await db.scalar(statement) is not None:
         raise BusinessError(
-            ErrorCode.VERSION_CONFLICT,
+            ErrorCode.RESOURCE_ALREADY_EXISTS,
             "Model provider name already exists",
         )
 
@@ -2014,7 +2014,7 @@ async def create_model_provider(
             await db.flush()
     except IntegrityError as exc:
         raise BusinessError(
-            ErrorCode.VERSION_CONFLICT,
+            ErrorCode.RESOURCE_ALREADY_EXISTS,
             "Model provider name or model id already exists",
         ) from exc
     await append_audit_event(
@@ -2802,7 +2802,7 @@ async def update_model_provider(
             await db.flush()
     except IntegrityError as exc:
         raise BusinessError(
-            ErrorCode.VERSION_CONFLICT,
+            ErrorCode.RESOURCE_ALREADY_EXISTS,
             "Model provider name already exists",
         ) from exc
     changes = build_changes(old_values, _auditable_values(provider))
@@ -2884,9 +2884,12 @@ async def disable_model_provider(
     )
     if affected_purposes:
         raise BusinessError(
-            ErrorCode.VERSION_CONFLICT,
+            ErrorCode.RESOURCE_IN_USE,
             "Model provider is used by protected bindings",
-            details={"affected_purposes": affected_purposes},
+            details={
+                "reason": "provider_protected_bindings",
+                "affected_purposes": affected_purposes,
+            },
         )
 
     # 停用只改变可用状态，不需要读取密钥明文。历史密钥可能使用已轮换或
@@ -2928,6 +2931,53 @@ async def disable_model_provider(
     return await _to_provider_response(db, provider)
 
 
+async def enable_model_provider(
+    db: AsyncSession,
+    *,
+    provider_id: uuid.UUID,
+    expected_version: int,
+    actor: Identity,
+) -> ModelProviderResponse:
+    """重新启用提供方：只改变服务商自身可用状态，不自动启用或改写任何用途绑定。"""
+    provider = await _get_provider_for_update(
+        db,
+        provider_id,
+        expected_version=expected_version,
+    )
+    decrypted: DecryptedModelSecret | None
+    try:
+        decrypted = _decrypt_provider_secret(provider.api_key_ciphertext)
+    except (ModelSecretConfigurationError, ModelSecretDecryptionError):
+        decrypted = None
+    if not provider.is_enabled or (decrypted is not None and decrypted.needs_rotation):
+        old_values = _auditable_values(provider)
+        provider.is_enabled = True
+        provider.updated_by = actor.user_id
+        if decrypted is not None:
+            _rewrap_provider_secret_if_needed(provider, decrypted)
+            try:
+                await _rewrap_provider_revisions_if_needed(db, provider)
+            except (ModelSecretConfigurationError, ModelSecretDecryptionError):
+                pass
+        await db.flush()
+        changes = build_changes(old_values, _auditable_values(provider))
+        if decrypted is not None and decrypted.needs_rotation:
+            changes["key_reencrypted"] = True
+            changes["key_mask"] = provider.api_key_mask
+        db.add(await _record_provider_revision(db, provider))
+        await db.flush()
+        await append_audit_event(
+            db,
+            entity_type="model_provider",
+            entity_id=provider.id,
+            action="model_provider.enabled",
+            actor=actor,
+            changes=changes,
+        )
+        await db.refresh(provider)
+    return await _to_provider_response(db, provider)
+
+
 async def delete_model_provider(
     db: AsyncSession,
     *,
@@ -2943,15 +2993,19 @@ async def delete_model_provider(
     )
     if provider.is_enabled:
         raise BusinessError(
-            ErrorCode.VERSION_CONFLICT,
+            ErrorCode.RESOURCE_IN_USE,
             "Model provider must be disabled before deletion",
+            details={"reason": "provider_must_be_disabled"},
         )
     affected_purposes = await _binding_purposes(db, provider_id=provider.id)
     if affected_purposes:
         raise BusinessError(
-            ErrorCode.VERSION_CONFLICT,
+            ErrorCode.RESOURCE_IN_USE,
             "Model provider still has model bindings",
-            details={"affected_purposes": affected_purposes},
+            details={
+                "reason": "provider_has_bindings",
+                "affected_purposes": affected_purposes,
+            },
         )
     provider_id_value = provider.id
     old_values = _auditable_values(provider)

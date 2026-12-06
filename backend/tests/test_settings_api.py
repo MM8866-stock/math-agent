@@ -2510,3 +2510,163 @@ async def test_provider_creation_defaults_provider_type_to_custom(http_client):
 
     assert response.status_code == 201
     assert response.json()["provider_type"] == "custom"
+
+
+@pytest.mark.asyncio
+async def test_provider_enable_restores_disabled_provider_without_mutating_bindings(
+    http_client,
+):
+    """验证停用后的服务商可按版本重新启用，且不会自动启用历史绑定。"""
+    headers = _authorization(ADMIN_ID, "admin")
+    provider = await _create_provider(http_client)
+    retired_id = await _insert_binding(
+        uuid.UUID(provider["id"]),
+        status=ModelBindingStatus.retired,
+    )
+
+    disabled = await http_client.post(
+        f"/api/v1/settings/model-providers/{provider['id']}/disable",
+        headers=headers,
+        json={"version": provider["version"]},
+    )
+    assert disabled.status_code == 200
+    assert disabled.json()["enabled"] is False
+
+    stale = await http_client.post(
+        f"/api/v1/settings/model-providers/{provider['id']}/enable",
+        headers=headers,
+        json={"version": provider["version"]},
+    )
+    assert stale.status_code == 409
+    assert stale.json()["error"]["code"] == "VERSION_CONFLICT"
+
+    enabled = await http_client.post(
+        f"/api/v1/settings/model-providers/{provider['id']}/enable",
+        headers=headers,
+        json={"version": disabled.json()["version"]},
+    )
+    assert enabled.status_code == 200
+    assert enabled.json()["enabled"] is True
+    assert enabled.json()["version"] > disabled.json()["version"]
+
+    async with TestSessionLocal() as session:
+        binding = await session.get(ModelBinding, retired_id)
+        actions = (
+            await session.scalars(
+                select(AuditEvent.action)
+                .where(AuditEvent.entity_id == uuid.UUID(provider["id"]))
+                .order_by(AuditEvent.created_at.asc(), AuditEvent.id.asc())
+            )
+        ).all()
+
+    assert binding is not None
+    assert binding.status == ModelBindingStatus.retired
+    assert "model_provider.enabled" in actions
+
+
+@pytest.mark.asyncio
+async def test_provider_conflict_error_codes_distinguish_duplicate_and_in_use(
+    http_client,
+):
+    """验证名称重复与绑定占用返回语义化错误码，不再混用 VERSION_CONFLICT。"""
+    headers = _authorization(ADMIN_ID, "admin")
+    first = await _create_provider(http_client, name="唯一名称")
+    duplicate = await http_client.post(
+        "/api/v1/settings/model-providers",
+        headers=headers,
+        json=_provider_create(name="唯一名称", api_key="sk-dup-key-12345678"),
+    )
+    assert duplicate.status_code == 409
+    assert duplicate.json()["error"]["code"] == "RESOURCE_ALREADY_EXISTS"
+
+    enabled_delete = await http_client.delete(
+        f"/api/v1/settings/model-providers/{first['id']}",
+        headers=headers,
+        params={"version": first["version"]},
+    )
+    assert enabled_delete.status_code == 409
+    assert enabled_delete.json()["error"]["code"] == "RESOURCE_IN_USE"
+    assert enabled_delete.json()["error"]["details"] == {
+        "reason": "provider_must_be_disabled"
+    }
+
+    binding_id = await _insert_binding(
+        uuid.UUID(first["id"]),
+        status=ModelBindingStatus.active,
+    )
+    blocked_disable = await http_client.post(
+        f"/api/v1/settings/model-providers/{first['id']}/disable",
+        headers=headers,
+        json={"version": first["version"]},
+    )
+    assert blocked_disable.status_code == 409
+    assert blocked_disable.json()["error"]["code"] == "RESOURCE_IN_USE"
+    assert blocked_disable.json()["error"]["details"] == {
+        "reason": "provider_protected_bindings",
+        "affected_purposes": ["question_embedding"],
+    }
+
+    async with TestSessionLocal() as session:
+        binding = await session.get(ModelBinding, binding_id)
+        binding.status = ModelBindingStatus.retired
+        await session.commit()
+
+    disabled = await http_client.post(
+        f"/api/v1/settings/model-providers/{first['id']}/disable",
+        headers=headers,
+        json={"version": first["version"]},
+    )
+    assert disabled.status_code == 200
+    bound_delete = await http_client.delete(
+        f"/api/v1/settings/model-providers/{first['id']}",
+        headers=headers,
+        params={"version": disabled.json()["version"]},
+    )
+    assert bound_delete.status_code == 409
+    assert bound_delete.json()["error"]["code"] == "RESOURCE_IN_USE"
+    assert bound_delete.json()["error"]["details"] == {
+        "reason": "provider_has_bindings",
+        "affected_purposes": ["question_embedding"],
+    }
+
+
+@pytest.mark.asyncio
+async def test_model_audit_events_endpoint_returns_chronological_sanitized_history(
+    http_client,
+):
+    """验证模型设置审计记录接口仅管理员可访问、按时间倒序且不泄露密钥。"""
+    forbidden = await http_client.get(
+        "/api/v1/settings/model-audit-events",
+        headers=_authorization(uuid.uuid4(), "user"),
+    )
+    assert forbidden.status_code == 403
+
+    headers = _authorization(ADMIN_ID, "admin")
+    provider = await _create_provider(http_client, name="审计测试服务商")
+    disabled = await http_client.post(
+        f"/api/v1/settings/model-providers/{provider['id']}/disable",
+        headers=headers,
+        json={"version": provider["version"]},
+    )
+    assert disabled.status_code == 200
+    enabled = await http_client.post(
+        f"/api/v1/settings/model-providers/{provider['id']}/enable",
+        headers=headers,
+        json={"version": disabled.json()["version"]},
+    )
+    assert enabled.status_code == 200
+
+    response = await http_client.get(
+        "/api/v1/settings/model-audit-events?limit=20",
+        headers=headers,
+    )
+    assert response.status_code == 200
+    items = response.json()
+    actions = [item["action"] for item in items if item["entity_id"] == provider["id"]]
+    assert actions[:3] == [
+        "model_provider.enabled",
+        "model_provider.disabled",
+        "model_provider.created",
+    ]
+    assert items[0]["entity_label"] == "审计测试服务商"
+    assert "sk-provider-sensitive-1234" not in response.text

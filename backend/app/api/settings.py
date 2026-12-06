@@ -29,6 +29,7 @@ from app.schemas.settings import (
     MetadataChatParameters,
     LayoutCapacityVersionRequest,
     QuestionLayoutParameters,
+    ModelAuditEventResponse,
     ModelBindingPurposeResponse,
     ModelBindingResponse,
     ModelBindingTestRequest,
@@ -59,10 +60,12 @@ from app.services.settings.model_bindings import (
     test_model_binding,
 )
 from app.services.settings.layout_capacity import create_layout_capacity_version
+from app.services.settings.model_audit import list_model_audit_events
 from app.services.settings.model_providers import (
     create_model_provider,
     delete_model_provider,
     disable_model_provider,
+    enable_model_provider,
     discover_provider_models,
     get_model_http_gateway,
     list_model_providers,
@@ -675,6 +678,39 @@ async def post_model_provider_disable(
         expected_version=body.version,
         actor=actor,
     )
+
+
+@router.post(
+    "/model-providers/{provider_id}/enable",
+    response_model=ModelProviderResponse,
+)
+async def post_model_provider_enable(
+    provider_id: uuid.UUID,
+    body: ModelProviderVersionRequest,
+    db: AsyncSession = Depends(get_async_session),
+    actor: Identity = Depends(require_admin),
+):
+    """重新启用模型提供方，需带 version 做并发校验；不自动改动任何用途绑定。"""
+    return await enable_model_provider(
+        db,
+        provider_id=provider_id,
+        expected_version=body.version,
+        actor=actor,
+    )
+
+
+@router.get(
+    "/model-audit-events",
+    response_model=list[ModelAuditEventResponse],
+)
+async def get_model_audit_events(
+    limit: int = Query(default=50, ge=1, le=200),
+    db: AsyncSession = Depends(get_async_session),
+    actor: Identity = Depends(require_admin),
+):
+    """按时间倒序返回模型服务与用途绑定的真实审计变更记录。"""
+    del actor
+    return await list_model_audit_events(db, limit=limit)
 
 
 @router.delete(
