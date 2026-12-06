@@ -125,15 +125,16 @@ async def queue_regeneration(
     reparse_operation=None, configuration_hash=None,
 ):
     from app.services.imports.recognition import reuse_enabled
+    from app.services.questions.visual_reparse import supports_visual_reparse
     evidence = dict(candidate.split_evidence or {})
     if evidence.get("source_type") == "pdf_manual":
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "人工恢复材料请补录或重开裁剪，不能调用模型重生成")
     if reparse_operation is not None and str(reparse_operation) in (evidence.get("reparse_operations") or []):
         return False
     job = await db.get(ImportJob, candidate.import_job_id)
-    reparse = reparse_operation is not None and reuse_enabled(job.stage_inputs)
+    reparse = reparse_operation is not None and supports_visual_reparse(candidate, job)
     if reparse_operation is not None and not reparse:
-        raise BusinessError(ErrorCode.VALIDATION_ERROR, "仅复用优先任务支持单题重解析")
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "当前来源暂不支持单题视觉重解析")
     allowed = {CandidateStatus.review_required, CandidateStatus.rejected} if reparse else {CandidateStatus.rejected}
     if candidate.status not in allowed or not is_active_candidate(candidate):
         raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, "Only current unapproved candidates can be repaired")
@@ -446,7 +447,7 @@ def _run_regeneration(db, candidate, job, paper, request, generation_id, *, extr
             "generation_id": generation_id,
             "requires_human_review": True,
             "regeneration": {"status": "completed", "error": None, "trace_id": request["trace_id"]},
-            **({"reparse_operations": list((candidate.split_evidence or {}).get("reparse_operations") or [])} if reuse_enabled(job.stage_inputs) else {}),
+            **({"reparse_operations": list((candidate.split_evidence or {}).get("reparse_operations") or [])} if (candidate.split_evidence or {}).get("reparse_operations") else {}),
         }
         if reuse_enabled(job.stage_inputs):
             states = dict(job.stage_states or {})

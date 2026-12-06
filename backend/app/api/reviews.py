@@ -178,7 +178,8 @@ async def reparse_candidate(
     candidate = await candidate_or_404(db, candidate_id)
     await authorize_review_candidate(db, candidate, identity)
     if str(body.operation_id) in ((candidate.split_evidence or {}).get("reparse_operations") or []):
-        return _candidate(candidate, detail=True)
+        job = await db.get(ImportJob, candidate.import_job_id)
+        return _candidate(candidate, detail=True, job=job)
     candidate = await candidate_for_mutation(db, candidate_id, identity)
     repeated = str(body.operation_id) in ((candidate.split_evidence or {}).get("reparse_operations") or [])
     if not repeated:
@@ -189,7 +190,8 @@ async def reparse_candidate(
     await db.commit()
     if queued:
         dispatch_regeneration(candidate.id, candidate.split_evidence["regeneration"]["id"])
-    return _candidate(candidate, detail=True)
+    job = await db.get(ImportJob, candidate.import_job_id)
+    return _candidate(candidate, detail=True, job=job)
 
 
 @router.get("/reviews")
@@ -335,7 +337,8 @@ async def review_context(
         await candidate_for_mutation(db, candidate_id, identity)
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Candidate review context not found")
     candidate, paper, relation, question = row
-    data = _candidate(candidate, detail=True)
+    job = await db.get(ImportJob, candidate.import_job_id)
+    data = _candidate(candidate, detail=True, job=job)
     data["rejection_reason"] = await saved_advice(db, candidate)
     return {
         "candidate": data,
@@ -771,7 +774,7 @@ def _presentation(candidate: QuestionCandidate) -> dict:
     )
 
 
-def _candidate(candidate, *, detail=False):
+def _candidate(candidate, *, detail=False, job=None):
     evidence = candidate.split_evidence if isinstance(candidate.split_evidence, dict) else {}
     provenance = candidate_content_provenance(candidate)
     ai_review = serialize_ai_review(evidence.get("ai_review"))
@@ -797,6 +800,9 @@ def _candidate(candidate, *, detail=False):
         "source_type": evidence.get("source_type"),
         "manual_content_required": (evidence.get("source_type") == "pdf_manual" or is_zjw_manual_candidate(candidate)) and manual_content_missing(candidate),
     }
+    if job is not None:
+        from app.services.questions.visual_reparse import can_reparse_candidate
+        data["can_reparse"] = can_reparse_candidate(candidate, job)
     data.update(regeneration_fields(candidate))
     if detail:
         # 保留旧审核对照的 evidence ABI，只过滤本次新增的来源与 AI 审核数据。

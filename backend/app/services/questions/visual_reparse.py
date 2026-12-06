@@ -43,14 +43,48 @@ def digest(value):
     return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True, default=str).encode()).hexdigest()
 
 
+def supports_visual_reparse(candidate, job) -> bool:
+    """确认材料完备的非人工恢复候选（复用优先 PDF、普通裁剪 PDF、组卷网逐题）支持单题视觉重解析。"""
+    if job is None:
+        return False
+    evidence = candidate.split_evidence if isinstance(candidate.split_evidence, dict) else {}
+    if evidence.get("source_type") == "pdf_manual":
+        return False
+    inputs = job.stage_inputs if isinstance(job.stage_inputs, dict) else {}
+    if "recognition_review" in inputs:
+        return False
+    if not evidence.get("bundle_hash") or not evidence.get("content_hash"):
+        return False
+    if recognition.reuse_enabled(inputs):
+        return True
+    pipeline = inputs.get("pipeline_version")
+    if pipeline == recognition.PIPELINE_MINERU_REGION:
+        return True
+    if pipeline == recognition.PIPELINE_ZJW_QUESTION and evidence.get("source_type") == "zjw_question":
+        return True
+    return False
+
+
+def can_reparse_candidate(candidate, job) -> bool:
+    """供审核界面判断当前候选题是否具备单题视觉重解析入口（不含临时冲突或配置状态）。"""
+    return (
+        supports_visual_reparse(candidate, job)
+        and candidate.status in {CandidateStatus.review_required, CandidateStatus.rejected}
+        and is_active_candidate(candidate)
+    )
+
+
 def assert_available(candidate, job):
-    if not recognition.reuse_enabled(job.stage_inputs):
-        raise BusinessError(ErrorCode.VALIDATION_ERROR, "仅复用优先任务支持单题重解析")
+    evidence = candidate.split_evidence if isinstance(candidate.split_evidence, dict) else {}
+    if evidence.get("source_type") == "pdf_manual":
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "人工恢复材料请补录或重开裁剪，不能调用模型重生成")
+    if not supports_visual_reparse(candidate, job):
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "当前来源暂不支持单题视觉重解析")
     if candidate.status not in {CandidateStatus.review_required, CandidateStatus.rejected} or not is_active_candidate(candidate):
         raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, "仅当前未批准候选支持重解析")
-    if (candidate.split_evidence or {}).get("reuse", {}).get("status") == "needs_recrop":
+    if evidence.get("reuse", {}).get("status") == "needs_recrop":
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "裁框漏内容须先退回裁剪，不能重解析补回框外内容")
-    request = (candidate.split_evidence or {}).get("regeneration") or {}
+    request = evidence.get("regeneration") or {}
     if request.get("id") and request.get("status") in {"queued", "running", "completed"}:
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "本候选已有重解析操作，请等待或刷新")
 
@@ -152,6 +186,113 @@ def reserve_call(db, candidate_id, request, *, expected_version):
     return model
 
 
+def _bind_zjw_figure_artifacts(bundle: dict, result: dict) -> None:
+    """组卷网配图已在首次采集中落库；重解析时回填已核验的 artifact_id 并重算缺图标记。"""
+    assets = {
+        asset["figure_id"]: asset
+        for asset in bundle.get("figure_assets") or []
+        if isinstance(asset, dict) and asset.get("figure_id")
+    }
+    for ref in result["figure_refs"]:
+        asset = assets.get(ref.get("figure_id"))
+        if asset and asset.get("artifact_id"):
+            ref["artifact_id"] = str(asset["artifact_id"])
+    if any(not ref.get("artifact_id") or ref.get("role") not in {"stem", "solution"} for ref in result["figure_refs"]):
+        raise ImportStageError("VISUAL_FIGURE_INVALID", "确认配图资源或归属不完整，保留原候选，请人工处理", retryable=False)
+    result["problems"] = [problem for problem in result["problems"] if problem != "figure_asset_missing"]
+    bound_labels = {
+        ref.get("option_label")
+        for ref in result["figure_refs"]
+        if ref.get("artifact_id") and ref.get("option_label")
+    }
+    if not any(
+        not option["text"].strip() and option["label"] not in bound_labels
+        for option in result["options"]
+    ):
+        result["problems"] = [problem for problem in result["problems"] if problem != "option_figure_missing"]
+
+
+def _reparse_record(request: dict, messages: list[dict], result: dict) -> dict:
+    return {
+        "status": "vision_reparse_completed",
+        "reason": "人工单题视觉LLM重解析",
+        "operation_id": request["id"],
+        "configuration_hash": request["configuration_hash"],
+        "operation_snapshot": request["operation_snapshot"],
+        "input_fingerprint": request["input_fingerprint"],
+        "prompt_version": PROMPT_VERSION,
+        "schema_version": SCHEMA_VERSION,
+        "request_text_sha256": digest(
+            [b["text"] for m in messages for b in m["content"] if b["type"] == "text"]
+        ),
+        "output": structured_output(result),
+    }
+
+
+def _recognize_zjw(db, job, bundle, order, advice, request, candidate_id, expected_version, *, extractor=None):
+    from app.services.imports.limits import MAX_QUESTION_IMAGE_BYTES
+    from app.services.imports.recognition_execution import call_json
+    from app.services.zjw import question_llm as zjw
+    from app.services.zjw.question_figures import vision_content
+
+    edition = (job.stage_inputs or {}).get("source_edition")
+    images = [
+        zjw.read_zjw_part_bytes(db, job, bundle, part["part_id"])
+        for part in bundle["parts"]
+    ]
+    assets = [
+        {
+            **asset,
+            "image": zjw.read_zjw_part_bytes(db, job, bundle, asset["figure_id"], figure=True),
+        }
+        for asset in bundle.get("figure_assets") or []
+    ]
+    if sum(map(len, images)) + sum(len(asset["image"]) for asset in assets) > MAX_QUESTION_IMAGE_BYTES:
+        raise ImportStageError("VISUAL_IMAGES_TOO_LARGE", "确认图片超过单题图片预算，未截断", retryable=False)
+    prepared = {"bundle": bundle, "images": images, "assets": assets}
+    prompt = zjw._vision_prompt(bundle) + INSTRUCTION + json.dumps({"审核建议": advice}, ensure_ascii=False)
+    messages = [{"role": "user", "content": vision_content(prepared, prompt)}]
+    text_chars = sum(len(block["text"]) for message in messages for block in message["content"] if block["type"] == "text")
+    if text_chars > request["operation_snapshot"]["request_parameters"]["max_input_chars"]:
+        raise ImportStageError("VISUAL_TEXT_TOO_LARGE", "本题请求文本超过冻结视觉用途输入上限，未截断", retryable=False)
+    model = reserve_call(db, candidate_id, request, expected_version=expected_version)
+    try:
+        raw = extractor(bundle, images, messages) if extractor is not None else call_json(model, messages, purpose=VISION_PURPOSE, job_id=job.id)
+    except Exception as exc:
+        raise ImportStageError("VISUAL_CALL_FAILED", "视觉模型调用失败或超时；本次调用权已使用，请显式重解析", retryable=False) from exc
+    try:
+        raw = zjw._normalize_model_figures(zjw._normalize_model_options(raw), bundle)
+        if zjw.has_duplicate_option_table(raw):
+            raise ImportStageError(
+                "QUESTION_EXTRACT_INVALID",
+                "stem_markdown 重复包含选项表格；选择项只写入 options，保留真正的题干数据表格",
+                retryable=False,
+            )
+        result = extract.validate_visual_result(bundle, raw, source_order=order, source_edition=edition)
+        result["asset_decisions"] = zjw.validate_asset_decisions(bundle, raw)
+    except ImportStageError:
+        raise
+    except (TypeError, KeyError, ValueError) as exc:
+        raise ImportStageError("QUESTION_EXTRACT_INVALID", "单题响应字段类型无效", retryable=False) from exc
+    _bind_zjw_figure_artifacts(bundle, result)
+    result["materials"] = {
+        "crop_pdf_sha256": None,
+        "image_artifact_ids": [
+            part["image_artifact_id"]
+            for part in bundle["parts"]
+            if part.get("image_artifact_id")
+        ],
+        "image_sha256": [part["image_sha256"] for part in bundle["parts"]],
+    }
+    try:
+        for value in [result["stem_markdown"], result["answer"], result["solution"], *result["formulas"], *(v["text"] for v in result["options"])]:
+            validate_math_structure(value)
+    except ImportStageError as exc:
+        raise VisualResultError(exc, result) from exc
+    result["vision_reparse"] = _reparse_record(request, messages, result)
+    return result
+
+
 def recognize(db, job, bundle, order, advice, candidate, *, extractor=None):
     from app.services.imports.question_source_bundle import read_bundle_materials
     from app.services.imports.recognition_execution import call_json
@@ -164,6 +305,8 @@ def recognize(db, job, bundle, order, advice, candidate, *, extractor=None):
     check_snapshot(request.get("operation_snapshot"))
     if digest(request["operation_snapshot"]) != request.get("configuration_hash"):
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "单题视觉重解析配置快照已变更")
+    if bundle.get("source_type") == "zjw_question":
+        return _recognize_zjw(db, job, bundle, order, advice, request, candidate_id, expected_version, extractor=extractor)
     _, images = read_bundle_materials(db, job, bundle)
     extract._assert_part_images(bundle, images)
     if sum(map(len, images)) > MAX_QUESTION_IMAGE_BYTES:
@@ -199,22 +342,19 @@ def recognize(db, job, bundle, order, advice, candidate, *, extractor=None):
             validate_math_structure(value)
     except ImportStageError as exc:
         raise VisualResultError(exc, result) from exc
-    result["reuse"] = {
-        "status": "vision_reparse_completed", "reason": "人工单题视觉LLM重解析",
-        "operation_id": request["id"], "configuration_hash": request["configuration_hash"],
-        "operation_snapshot": request["operation_snapshot"], "input_fingerprint": request["input_fingerprint"],
-        "prompt_version": PROMPT_VERSION, "schema_version": SCHEMA_VERSION,
-        "request_text_sha256": digest([b["text"] for m in messages for b in m["content"] if b["type"] == "text"]),
-        "output": structured_output(result),
-    }
+    result["reuse"] = _reparse_record(request, messages, result)
     return result
 
 
 def apply_candidate_metadata(child, result):
-    reuse = result["reuse"]
-    snapshot = reuse["operation_snapshot"]
-    child.split_evidence = {**child.split_evidence, "model": {
-        **{k: snapshot.get(k) for k in ("binding_id", "config_version", "model_name", "provider_id", "provider_version", "process_policy_version")},
-        "purpose": VISION_PURPOSE, "prompt_version": PROMPT_VERSION, "schema_version": SCHEMA_VERSION,
-    }}
+    meta = result.get("vision_reparse") or result["reuse"]
+    snapshot = meta["operation_snapshot"]
+    child.split_evidence = {
+        **child.split_evidence,
+        **({"vision_reparse": result["vision_reparse"]} if "vision_reparse" in result else {}),
+        "model": {
+            **{k: snapshot.get(k) for k in ("binding_id", "config_version", "model_name", "provider_id", "provider_version", "process_policy_version")},
+            "purpose": VISION_PURPOSE, "prompt_version": PROMPT_VERSION, "schema_version": SCHEMA_VERSION,
+        },
+    }
     child.splitting_metrics = {**(child.splitting_metrics or {}), "recognition_mode": "vision_reparse"}
