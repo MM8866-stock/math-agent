@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import logging
 from copy import deepcopy
 
 from app.services.imports.ai_review_contract import SCHEMA, ReviewFailure, public_model
@@ -13,6 +14,8 @@ from app.services.imports.limits import MAX_ASSET_BYTES, MAX_QUESTION_IMAGE_BYTE
 from app.services.imports.recognition import PIPELINE_ZJW_QUESTION
 from app.services.questions.content_provenance import candidate_content_provenance
 from app.services.questions.source_review import content_hash_of, load_current_bundle
+
+logger = logging.getLogger(__name__)
 
 _FIELDS = ("question_type", "stem_text", "options_json", "answer_text", "solution_text", "formulas", "figures")
 _PART_FIELDS = ("part_id", "role", "page_no", "rect", "image_sha256", "kind")
@@ -126,15 +129,19 @@ def _encode_image_for_llm(image: dict) -> tuple[str, bytes]:
         return mime, data
     try:
         import pymupdf
+    except ImportError as exc:
+        logger.debug("AI review image conversion unavailable: %s", type(exc).__name__)
+        return mime, data
 
+    try:
         pix = pymupdf.Pixmap(data)
         if pix.alpha or pix.n - pix.alpha not in (1, 3):
             pix = pymupdf.Pixmap(pymupdf.csRGB, pix)
         jpg = pix.tobytes("jpeg", jpg_quality=_REVIEW_JPEG_QUALITY)
         if jpg.startswith(b"\xff\xd8\xff") and len(jpg) < len(data):
             return "image/jpeg", jpg
-    except Exception:
-        pass
+    except (pymupdf.mupdf.FzErrorBase, OSError, RuntimeError, ValueError) as exc:
+        logger.debug("AI review image conversion failed: %s", type(exc).__name__)
     return mime, data
 
 

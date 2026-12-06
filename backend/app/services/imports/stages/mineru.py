@@ -1022,10 +1022,10 @@ def _publish(
     )
     try:
         db.commit()
-    except Exception:
+    except Exception as exc:
         _rollback_and_cleanup_created_assets(db, created_assets)
         created_assets.clear()
-        raise _local_error("MINERU_COMMIT_FAILED", "MinerU 产物提交失败")
+        raise _local_error("MINERU_COMMIT_FAILED", "MinerU 产物提交失败") from exc
     created_assets.clear()
     return markdown_artifact
 

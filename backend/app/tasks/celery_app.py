@@ -57,7 +57,7 @@ class TraceTask(Task):
                     link=link, link_error=link_error, shadow=shadow, headers=headers, **options,
                 )
             except Exception:
-                logger.error("Celery task publish failed", exc_info=True)
+                logger.exception("Celery task publish failed")
                 raise
 
     def apply(
@@ -76,7 +76,7 @@ class TraceTask(Task):
                     logfile=logfile, loglevel=loglevel, headers=headers, **options,
                 )
             except BaseException:
-                logger.error("Celery eager task raised", exc_info=True)
+                logger.exception("Celery eager task raised")
                 raise
 
     def __call__(self, *args, **kwargs):

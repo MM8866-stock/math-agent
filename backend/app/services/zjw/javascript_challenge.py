@@ -6,6 +6,7 @@ import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -17,6 +18,7 @@ from typing import Protocol
 from app.services.zjw.paper_renderer import run_process_group
 from app.services.zjw.script_runtime import zjw_script_path
 
+logger = logging.getLogger(__name__)
 
 DEFAULT_CHROMIUM_TIMEOUT_SECONDS = 8.0
 DEFAULT_TERMINATE_GRACE_SECONDS = 0.5
@@ -172,21 +174,20 @@ async def resolve_javascript_challenge(
         )
     )
     try:
-        return await asyncio.shield(worker)
+        # 在本函数等待线程清理并读取异常，避免事件循环记录异常正文。
+        await asyncio.wait({worker})
+        return worker.result()
     except asyncio.CancelledError:
         cancellation.set()
         while not worker.done():
             try:
-                await asyncio.shield(worker)
+                await asyncio.wait({worker})
             except asyncio.CancelledError:
                 continue
-            except Exception:
-                break
-        if worker.done():
-            try:
-                worker.result()
-            except BaseException:
-                pass
+        if worker.done() and not worker.cancelled():
+            failure = worker.exception()
+            if failure is not None:
+                logger.debug("JavaScript challenge worker failed during cancellation: %s", type(failure).__name__)
         raise
     except Exception:
         return None

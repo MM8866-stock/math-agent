@@ -171,7 +171,7 @@ def run_split(
     except SplitModelError as exc:
         error = _error(exc.code, exc.safe_message, retryable=exc.retryable)
         _fail_if_current(db, attempt, error)
-        raise error
+        raise error from exc
     except (UnicodeDecodeError, json.JSONDecodeError, OSError, ValueError) as exc:
         error = _error("SPLIT_INPUT_INVALID", "切题输入产物无效", retryable=False)
         _fail_if_current(db, attempt, error)

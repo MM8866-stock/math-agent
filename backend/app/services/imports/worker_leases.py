@@ -14,6 +14,7 @@ import logging
 import os
 from pathlib import Path
 import stat
+import sys
 import uuid
 
 from sqlalchemy import or_, select, update
@@ -362,7 +363,7 @@ def main() -> None:
                     continue
         if len(matches) > 1:
             parser.error('ambiguous worker identity; refusing targeted release')
-        print(matches[0] if matches else '')
+        sys.stdout.write(f'{matches[0] if matches else ""}\n')
         return
     if not args.owner or str(uuid.UUID(args.owner)) != args.owner:
         parser.error('--owner UUID is required for targeted recovery')
@@ -373,7 +374,7 @@ def main() -> None:
             parser.exit(1, 'worker lifetime still held or unverifiable; leases preserved\n')
         time.sleep(0.2)
     with SyncSessionLocal() as db:
-        print(f'recovered import leases: {recover_dead_leases(db, owner=args.owner)}')
+        sys.stdout.write(f'recovered import leases: {recover_dead_leases(db, owner=args.owner)}\n')
 
 
 if __name__ == '__main__':

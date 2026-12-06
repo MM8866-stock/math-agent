@@ -4,6 +4,7 @@ import ipaddress
 import json
 import re
 import uuid
+from contextlib import suppress
 
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
@@ -31,9 +32,9 @@ _body_slots = asyncio.Semaphore(16)
 
 def _release_after_task(task: asyncio.Task) -> None:
     try:
-        task.exception()
-    except (asyncio.CancelledError, Exception):
-        pass
+        # 读取已完成任务的异常；任务本身取消是正常的清理路径。
+        with suppress(asyncio.CancelledError):
+            task.exception()
     finally:
         _login_slots.release()
 
@@ -207,7 +208,9 @@ async def login(request: Request):
     task = asyncio.create_task(_authenticate(username, password, family_id, generation, abandoned))
     task.add_done_callback(_release_after_task)
     try:
-        issued = await asyncio.shield(task)
+        # 取消后由完成回调读取异常并释放槽位，避免事件循环记录异常正文。
+        await asyncio.wait({task})
+        issued = task.result()
     except asyncio.CancelledError:
         abandoned.set()
         raise

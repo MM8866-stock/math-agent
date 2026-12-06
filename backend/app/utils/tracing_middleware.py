@@ -69,7 +69,7 @@ class TraceMiddleware:
             except Exception as exc:
                 # 仅附加安全上下文；Uvicorn 在本上下文退出后仍可关联同一次异常。
                 exc._dsh_trace_snapshot = (trace_id, get_task_id(), get_stage())
-                logger.error("HTTP request failed", exc_info=True)
+                logger.exception("HTTP request failed")
                 if not response_started:
                     response = error_response(
                         Request(scope), ErrorCode.INTERNAL_ERROR, "Request could not be completed"

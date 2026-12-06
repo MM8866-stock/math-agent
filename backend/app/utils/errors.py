@@ -258,11 +258,11 @@ def coerce_enum(enum_cls, value, field_name: str):
     # 请求枚举值错误属于用户输入问题，转成 VALIDATION_ERROR 给前端展示。
     try:
         return enum_cls(value)
-    except ValueError:
+    except ValueError as exc:
         raise BusinessError(
             ErrorCode.VALIDATION_ERROR,
             f"Invalid {field_name}: {value!r}",
-        )
+        ) from exc
 
 
 def error_response(

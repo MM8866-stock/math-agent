@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import asyncio
-from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+from concurrent.futures import FIRST_COMPLETED, CancelledError, Future, ThreadPoolExecutor, wait
 import contextvars
 import json
 import logging
@@ -1271,9 +1271,14 @@ def _run_candidates_concurrently(db, run: _Run, *, concurrency: int) -> None:
             _rollback_quietly(db)
             for fut in list(in_flight.keys()):
                 try:
-                    fut.result()
-                except Exception:
-                    pass
+                    failure = fut.exception()
+                except CancelledError:
+                    logger.debug("AI review request cancelled during executor cleanup")
+                    continue
+                if isinstance(failure, Exception):
+                    logger.debug("AI review request failed during executor cleanup: %s", type(failure).__name__)
+                elif failure is not None:
+                    raise failure
 
 
 def run_ai_review(db, job_id, *, reviewer=None) -> None:

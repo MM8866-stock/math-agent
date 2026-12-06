@@ -423,7 +423,8 @@ def _questions_from_payload(
     try:
         document = SplitWindowOutput.model_validate(_parse_json_object(_reply_text(payload)))
     except ValidationError:
-        raise _invalid_result()
+        # 校验错误包含原始模型字段值，只传递固定的协议错误。
+        raise _invalid_result() from None
     questions: list[_ParsedQuestion] = []
     for raw in document.questions:
         start_line = _line_index(raw.start, window_start, window_end)

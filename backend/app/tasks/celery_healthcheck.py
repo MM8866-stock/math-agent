@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from pathlib import Path
 
 import redis
 
 from app.config import settings
+
+logger = logging.getLogger(__name__)
 
 
 def celery_worker_process_exists(proc_root: Path = Path("/proc")) -> bool:
@@ -64,8 +67,8 @@ def redis_is_ready(redis_url: str, *, timeout_seconds: float = 1.0) -> bool:
         if client is not None:
             try:
                 client.close()
-            except Exception:  # noqa: BLE001 - cleanup cannot change probe status.
-                pass
+            except (OSError, redis.RedisError) as exc:
+                logger.debug("Redis health probe client cleanup failed: %s", type(exc).__name__)
 
 
 def main() -> int:

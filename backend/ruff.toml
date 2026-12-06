@@ -1,6 +1,5 @@
 # 后端 Ruff 静态检查配置（从 backend/ 执行 `ruff check app/` 自动生效）。
-# 目标：把原工程规范中可机械判定的条款下沉为 CI 门禁；存量违规通过基线显式暴露，
-# 保证新增与未豁免文件立即受约束，同时不阻塞既有流水线。
+# 目标：把原工程规范中可机械判定的条款下沉为 CI 门禁。
 
 target-version = "py314"
 
@@ -30,21 +29,3 @@ ignore = [
 [lint.per-file-ignores]
 # 合法 CLI 输出入口允许使用 print。
 "app/cli.py" = ["T201"]
-
-# 以下为 2026-12-06 存量违规基线（待后续逐项清理，新增/其他文件已被硬拦截）：
-"app/api/browser_auth.py" = ["S110"]
-"app/rpc/errors.py" = ["T201"]
-"app/services/imports/ai_review.py" = ["S110"]
-"app/services/imports/ai_review_materials.py" = ["S110"]
-"app/services/imports/llm_question_split.py" = ["B904"]
-"app/services/imports/stages/mineru.py" = ["B904"]
-"app/services/imports/stages/prepare_pdf.py" = ["B904"]
-"app/services/imports/stages/split.py" = ["B904"]
-"app/services/imports/worker_leases.py" = ["T201"]
-"app/services/settings/model_providers.py" = ["B904"]
-"app/services/zjw/javascript_challenge.py" = ["S110"]
-"app/tasks/celery_app.py" = ["G201"]
-"app/tasks/celery_healthcheck.py" = ["S110"]
-"app/utils/errors.py" = ["B904"]
-"app/utils/security.py" = ["B904"]
-"app/utils/tracing_middleware.py" = ["G201"]

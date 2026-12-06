@@ -1,5 +1,7 @@
 """No DB fixtures or server: generated wire presence; run via isolated bootstrap."""
 
+import logging
+
 import pytest
 from python_capabilities.v1 import python_capabilities_pb2 as pb
 
@@ -209,6 +211,22 @@ def test_business_error_version_presence_and_matrix(request_id):
         assert (
             body["error"]["request_id"] == request_id and "details" not in body["error"]
         )
+
+
+def test_rejected_business_error_message_is_hidden_from_rpc_and_logs(caplog, capsys):
+    from app.rpc.errors import decode_error, encode_error
+    from app.utils.errors import BusinessError, ErrorCode
+
+    raw_message = "upstream response with fake-rpc-secret"
+    status, raw = encode_error(BusinessError(ErrorCode.INVALID_TOKEN, raw_message))
+    _, body = decode_error(raw, status)
+
+    assert body["error"]["message"] == "Request could not be completed"
+    assert (
+        "app.rpc.errors", logging.WARNING, "RPC_MESSAGE_REJECTED code=INVALID_TOKEN"
+    ) in caplog.record_tuples
+    assert "fake-rpc-secret" not in caplog.text
+    assert capsys.readouterr().err == ""
 
 
 @pytest.mark.parametrize(

@@ -176,9 +176,9 @@ def decode_jwt_token(token: str) -> dict:
             algorithms=[settings.JWT_ALGORITHM],
             options={"require": ["exp"]},
         )
-    except jwt.ExpiredSignatureError:
-        raise BusinessError(ErrorCode.INVALID_TOKEN, "Token has expired")
+    except jwt.ExpiredSignatureError as exc:
+        raise BusinessError(ErrorCode.INVALID_TOKEN, "Token has expired") from exc
     except jwt.InvalidTokenError as exc:
-        raise BusinessError(ErrorCode.INVALID_TOKEN, f"Invalid token: {exc}")
+        raise BusinessError(ErrorCode.INVALID_TOKEN, f"Invalid token: {exc}") from exc
     except (TypeError, ValueError) as exc:
-        raise BusinessError(ErrorCode.INVALID_TOKEN, f"Invalid token: {exc}")
+        raise BusinessError(ErrorCode.INVALID_TOKEN, f"Invalid token: {exc}") from exc

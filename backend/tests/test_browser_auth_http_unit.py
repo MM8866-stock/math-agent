@@ -82,6 +82,42 @@ async def test_login_issues_cookie_only_after_authentication(asgi_app, monkeypat
 
 
 @pytest.mark.asyncio
+async def test_cancelled_login_releases_slot_without_logging_credential(asgi_app, monkeypatch, caplog):
+    started = asyncio.Event()
+    release_authentication = asyncio.Event()
+    slots = asyncio.Semaphore(1)
+    abandoned_requests = []
+    password = "synthetic-login-secret"
+
+    async def fail_after_cancellation(_username, password, _family_id, _generation, abandoned):
+        started.set()
+        await release_authentication.wait()
+        abandoned_requests.append(abandoned.is_set())
+        raise RuntimeError(password)
+
+    monkeypatch.setattr(browser_auth, "_login_slots", slots)
+    monkeypatch.setattr(browser_auth, "_authenticate", fail_after_cancellation)
+    monkeypatch.setattr(browser_auth, "login_retry_after", AsyncMock(return_value=0))
+    async with client(asgi_app) as http:
+        request = asyncio.create_task(http.post(
+            "/api/v1/auth/login", headers=bound_headers()[1],
+            json={"username": "user", "password": password, "generation": "7"},
+        ))
+        try:
+            await asyncio.wait_for(started.wait(), timeout=3)
+            request.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(request, timeout=3)
+            assert slots.locked()
+        finally:
+            release_authentication.set()
+        await asyncio.wait_for(slots.acquire(), timeout=3)
+
+    assert abandoned_requests == [True]
+    assert password not in caplog.text
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("headers, status", [({}, 403), ({"Origin": ORIGIN}, 403),
                                                 ({"Origin": "http://evil.example", "X-CSRF-Request": "1"}, 403),
                                                 ({**HEADERS, "Authorization": "Bearer token"}, 401)])

@@ -1,4 +1,5 @@
 """版本化业务详情与 transport 分层；绝不信任详情中的 HTTP 状态。"""
+import logging
 import math
 import re
 
@@ -8,6 +9,8 @@ from python_capabilities.v1 import python_capabilities_pb2 as pb
 
 from app.rpc.codec import json_from_wire, json_to_wire
 from app.utils.errors import BusinessError, ErrorCode, http_status_for
+
+logger = logging.getLogger(__name__)
 
 TRAILER = "mathagent-error-bin"
 MAX_ERROR_BYTES = 8192
@@ -135,10 +138,7 @@ def encode_error(error: BusinessError, request_id=None):
     code = ErrorCode(error.code)
     # Fail closed on unreviewed/unsafe messages rather than leaking exception strings.
     if not _safe_message(code, error.message):
-        # fail-closed 会把真实文案换成通用提示；不打出来就永远看不到 502 的原因。
-        import sys as _sys
-        print("RPC_MESSAGE_REJECTED code=%s message=%r" % (code.value, error.message),
-              file=_sys.stderr)
+        logger.warning("RPC_MESSAGE_REJECTED code=%s", code.value)
         error = BusinessError(code, RPC_MESSAGES.get(code, "Request could not be completed"))
     request_id = safe_request_id(request_id)
     detail = pb.BusinessErrorDetail(version=1, code=code.value, message=error.message)

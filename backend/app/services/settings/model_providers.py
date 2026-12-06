@@ -431,10 +431,11 @@ async def validate_provider_target(
                 "Model provider hostname could not be resolved",
             ) from exc
         if not resolved_addresses:
+            # IP 字面量解析失败只是进入 DNS 查询的正常分支。
             raise BusinessError(
                 ErrorCode.VALIDATION_ERROR,
                 "Model provider hostname did not resolve to an address",
-            )
+            ) from None
         addresses = tuple(
             _validated_provider_address(address) for address in resolved_addresses
         )

@@ -532,8 +532,8 @@ def _validate_zjw_html_fd(
     try:
         file_stat = validate_regular_fd(file_fd)
         content = read_fd_bytes(file_fd, max_bytes=DEFAULT_MAX_RESPONSE_BYTES)
-    except FileDescriptorValidationError:
-        raise ImportStageError("ZJW_HTML_INVALID", "组卷网页面内容无效")
+    except FileDescriptorValidationError as exc:
+        raise ImportStageError("ZJW_HTML_INVALID", "组卷网页面内容无效") from exc
     if file_stat.st_size <= 0:
         raise ImportStageError("ZJW_HTML_INVALID", "组卷网页面内容无效")
     try:
