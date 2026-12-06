@@ -120,7 +120,7 @@ def _marker(response: TranscriptionV6Response, request: dict) -> dict | None:
     for item in [*response.issues, *response.unresolved]:
         target = _target(item.field)
         if target in FieldChecks.model_fields and item.affected_fields and item.affected_fields != [target]:
-            _invalid()  # 字段级问题不能声明归属于别的字段。
+            _invalid(f"字段级问题(field='{item.field}') 的 affected_fields 只能为 ['{target}']")
     declaration = response.solution_regeneration
     if declaration is None:
         return None
@@ -132,7 +132,7 @@ def _marker(response: TranscriptionV6Response, request: dict) -> dict | None:
     if (not pending or not all(_solution_only(item) for item in pending)
             or any(item.field == "solution_text" for item in response.corrections)
             or response.field_checks.solution_text not in {"missing", "misplaced", "incorrect", "uncertain"}):
-        _invalid()  # 不能用空泛标记、已正常的解析或同时承诺修正来绕过审核。
+        _invalid("solution_regeneration 仅允许在 solution_text 存在 unresolved 且未给 correction 时声明")
     from app.services.questions.content_provenance import field_content_hash
 
     return SolutionRegenerationMarker.model_validate({
@@ -283,4 +283,5 @@ v6 补充与优先规则（覆盖前文同项）：仍只审核/修复图文转�
 仅当原文可精确转录时仍沿前文给 confirmed correction；不要把所有可修解析一律延后。原文不完整、素材缺失、配图错配不能伪报为仅解析正文问题；对应 unresolved/source/figure 问题照实保留，不能通过标记豁免。
 issue、checks 继续如实描述修前状态；solution_regeneration 是请求服务器独立保存的后续重生成标记，不代表你批准、已修复或已生成。本轮不输出任何服务器字段（solution_regeneration_required/deferred_issues/applied_corrections/repair_outcomes/status）。
 当前显式选项若已与完整原图一致，直接 options_json=ok，保留原标签，无需为遗留诊断码伪造 no-op correction。旧字符串/key 或无效/不完整身份不得按位置补标签；缺图/未知门禁仍阻断。
+常见校验红线（务必逐条遵守）：1) field_checks 仅允许 ok/missing/misplaced/incorrect/uncertain/not_applicable，严禁填 needs_correction（needs_correction 仅用于 content_checks.transcription）。2) 若 source_content.answer/solution/notes 为 present，但候选对应 answer_text/solution_text/notes_text 为空或缺失，则对应 field_checks 必须为 missing（禁止填 ok；如原图【标注】/备注混入解析，须拆出并在 corrections 补 notes_text）。3) 字段级 issues（field 为七字段之一）的 resolved_by 若非空必须严格等于 [field]，affected_fields 只能为 [field]；涉及多字段修复的 issue 请把 field 设为 "transcription"。
 """

@@ -115,41 +115,41 @@ def _validate(response: TranscriptionV5Response, request: dict) -> None:
     _validate_semantics(explained, request)
     unresolved = {item.field for item in response.unresolved}
     if len(unresolved) != len(response.unresolved):
-        _invalid()
+        _invalid("unresolved 中存在重复字段")
     for field, state in response.content_checks.model_dump().items():
         if state == "uncertain" and field not in unresolved:
-            _invalid()
+            _invalid(f"content_checks.{field}='uncertain' 必须写入 unresolved")
     for source, state in response.source_content.model_dump().items():
         if state == "uncertain" and f"{source}_text" not in unresolved:
-            _invalid()
+            _invalid(f"source_content.{source}='uncertain' 必须在 unresolved 中声明 {source}_text")
     confirmed = {item.field for item in response.corrections if item.certainty == "confirmed"}
     for field, state in response.field_checks.model_dump().items():
         if state in _PROBLEMS and field not in confirmed | unresolved:
-            _invalid()
+            _invalid(f"field_checks.{field}='{state}' 必须提供 confirmed correction 或写入 unresolved")
         if state == "uncertain" and field not in unresolved:
-            _invalid()
+            _invalid(f"field_checks.{field}='uncertain' 必须写入 unresolved")
     for issue in response.issues:
         field = _target(issue.field)
         linked = set(issue.resolved_by)
         if linked:
             if issue.certainty != "confirmed" or not linked.issubset(confirmed) or field in unresolved:
-                _invalid()
+                _invalid(f"issue(field='{issue.field}') 的 resolved_by 必须对应 confirmed corrections 且非 unresolved")
             if field in _FIELDS and linked != {field}:
-                _invalid()  # 字段级问题不能用其他字段的修正冒充已解决。
+                _invalid(f"字段级 issue(field='{issue.field}') 的 resolved_by 只能等于 ['{field}']，跨字段问题请用 field='transcription'")
         if field in _FIELDS | _CONTENT_FIELDS:
             if issue.certainty == "uncertain" and field not in unresolved:
-                _invalid()
+                _invalid(f"uncertain issue(field='{issue.field}') 必须对应 unresolved")
             if issue.certainty == "confirmed":
                 if field in _CONTENT_FIELDS and not linked and field not in unresolved:
-                    _invalid()  # 内容级问题必须由模型明确关联完整修复，或说明同域不可修原因。
+                    _invalid(f"内容级 issue(field='{issue.field}') 必须填写 resolved_by 或写入 unresolved")
                 if field in _FIELDS and field not in confirmed | unresolved:
-                    _invalid()
+                    _invalid(f"字段级 issue(field='{issue.field}') 必须有 confirmed correction 或写入 unresolved")
     for item in response.corrections:
         if item.certainty == "uncertain" and (item.field not in unresolved or not any(
                 _target(issue.field) == item.field and issue.certainty == "uncertain" for issue in response.issues)):
-            _invalid()
+            _invalid(f"uncertain correction({item.field}) 必须同时在 unresolved 和 issues 中声明")
         if item.field in unresolved and item.certainty == "confirmed":
-            _invalid()  # 同字段不能既承诺精确修正又声明无法精确修正。
+            _invalid(f"字段 {item.field} 不能同时出现在 confirmed corrections 与 unresolved 中")
         if item.field == "figures":
             if not valid_figure_value(item.value):
                 _invalid()

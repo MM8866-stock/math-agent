@@ -92,8 +92,8 @@ class SavedTranscriptionV4Result(TranscriptionV4Result):
     applied_corrections: list[AppliedCorrection] = Field(max_length=20)
 
 
-def _invalid() -> None:
-    raise ReviewFailure("ai_review_invalid_response", "AI 图文审核返回存在遗漏或矛盾，请人工核对")
+def _invalid(reason: str | None = None) -> None:
+    raise ReviewFailure("ai_review_invalid_response", "AI 图文审核返回存在遗漏或矛盾，请人工核对", diagnostic=reason)
 
 
 def _issue_for(response: TranscriptionV4Response, *fields: str) -> bool:
@@ -143,57 +143,57 @@ def _validate_semantics(response: TranscriptionV4Response, request: dict) -> Non
     fields = response.field_checks.model_dump()
     corrected = {item.field for item in response.corrections}
     if len(corrected) != len(response.corrections):
-        _invalid()
+        _invalid("corrections 中存在重复字段")
     for item in response.corrections:
         if (fields[item.field] not in {"missing", "misplaced", "incorrect", "uncertain"}
                 or not _valid_value(item.field, item.value)
                 or _same_value(item.field, candidate.get(item.field),
                                _option_identity_value(item.value) if item.field == "options_json" else item.value)
                 or (item.field == "stem_text" and not _nonblank(item.value))):
-            _invalid()
+            _invalid(f"corrections[{item.field}] 无效、与原值相同或 field_checks.{item.field} 未标为异常")
         if item.field in {"answer_text", "solution_text", "notes_text"}:
             source = getattr(response.source_content, item.field.removesuffix("_text"))
             if (source == "absent" and _has_content(item.value)) or (source == "present" and not _nonblank(item.value)):
-                _invalid()
+                _invalid(f"corrections[{item.field}] 与 source_content.{item.field.removesuffix('_text')}='{source}' 矛盾")
     conflicts = {item.field for item in response.source_conflicts}
     if len(conflicts) != len(response.source_conflicts):
-        _invalid()
+        _invalid("source_conflicts 中存在重复字段")
     for item in response.source_conflicts:
         key = item.field.removeprefix("bundle.")
         if item.declared != bundle.get(key) or item.observed != getattr(response.source_content, key.removesuffix("_state")):
-            _invalid()
+            _invalid(f"source_conflicts[{item.field}] 与 bundle 声明或 source_content 不一致")
     for source in ("answer", "solution", "notes"):
         field = f"{source}_text"
         observed = getattr(response.source_content, source)
         present = _nonblank(candidate.get(field))
         if observed == "uncertain" and not _issue_for(response, field, f"source_content.{source}"):
-            _invalid()
+            _invalid(f"source_content.{source}='uncertain' 缺少对应 issue")
         if observed == "present" and not present and fields[field] != "missing":
-            _invalid()
+            _invalid(f"source_content.{source}='present' 但候选 {field} 为空，field_checks.{field} 必须为 'missing'")
         if observed == "absent" and present and fields[field] not in {"incorrect", "misplaced", "uncertain"}:
-            _invalid()
+            _invalid(f"source_content.{source}='absent' 但候选 {field} 非空，field_checks.{field} 不能为 '{fields[field]}'")
         if fields[field] == "not_applicable" and (observed != "absent" or present):
-            _invalid()
+            _invalid(f"field_checks.{field}='not_applicable' 仅当 source_content.{source}='absent' 且候选为空时允许")
         if fields[field] == "ok" and not present and observed != "absent":
-            _invalid()
+            _invalid(f"候选 {field} 为空且 source_content.{source}!='absent' 时 field_checks.{field} 不能为 'ok'")
     for field, state in fields.items():
         if state in {"missing", "misplaced", "incorrect"} and field not in corrected and not _issue_for(response, field):
-            _invalid()
+            _invalid(f"field_checks.{field}='{state}' 缺少对应的 correction 或 issue")
         if state == "uncertain" and not _issue_for(response, field):
-            _invalid()
+            _invalid(f"field_checks.{field}='uncertain' 缺少对应的 issue")
     if fields["stem_text"] == "not_applicable" or (fields["stem_text"] == "ok" and not _nonblank(candidate.get("stem_text"))):
-        _invalid()
+        _invalid("field_checks.stem_text 状态与候选 stem_text 矛盾")
     options_required = candidate.get("question_type") == "choice" or _has_content(candidate.get("options_json"))
     figure_assets, figure_images = required_figure_materials(bundle, request["images"], request.get("source_context"))
     figures_required = _has_content(candidate.get("figures")) or bool(figure_assets) or bool(figure_images)
     for field, required in (("options_json", options_required), ("figures", figures_required),
                             ("formulas", _has_content(candidate.get("formulas")))):
         if fields[field] == "not_applicable" and required:
-            _invalid()
+            _invalid(f"field_checks.{field} 不能为 'not_applicable'")
         if fields[field] == "ok" and required and not _has_content(candidate.get(field)):
-            _invalid()
+            _invalid(f"field_checks.{field} 缺失内容时不能为 'ok'")
     if response.content_checks.figure_correspondence == "not_applicable" and figures_required:
-        _invalid()
+        _invalid("存在配图时 content_checks.figure_correspondence 不能为 'not_applicable'")
     explanations = {
         "source_completeness": ("source_completeness", "question_completeness", "stem_text", "bundle", "source", "bundle.parts"),
         "transcription": ("transcription", *fields),
@@ -204,7 +204,7 @@ def _validate_semantics(response: TranscriptionV4Response, request: dict) -> Non
             if name == "transcription" and state == "needs_correction" and response.corrections:
                 continue
             if not _issue_for(response, *explanations[name]):
-                _invalid()
+                _invalid(f"content_checks.{name}='{state}' 缺少对应的 issue 说明")
 
 
 def _option_identity_value(value: object) -> object:

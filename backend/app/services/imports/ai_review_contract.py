@@ -85,11 +85,12 @@ class ReviewResponse(_Strict):
 
 
 class ReviewFailure(Exception):
-    """仅包含可公开的固定问题，不携带网络异常或模型原文。"""
+    """仅包含可公开的固定问题，不携带网络异常或模型原文；diagnostic 仅供同题重试纠错。"""
 
-    def __init__(self, code: str, message: str):
+    def __init__(self, code: str, message: str, *, diagnostic: str | None = None):
         self.code = code
         self.message = message
+        self.diagnostic = diagnostic
         super().__init__(message)
 
 
@@ -175,8 +176,16 @@ def parse_response(
                 return TranscriptionResponse.model_validate(raw)
             return CompactResponse.model_validate(raw)
         return ReviewResponse.model_validate(raw)
-    except (ValidationError, ValueError, TypeError, RecursionError) as exc:
-        raise ReviewFailure("ai_review_invalid_response", "AI 审核返回格式不完整或无效，请人工核对") from exc
+    except ValidationError as exc:
+        parts = []
+        for item in exc.errors()[:3]:
+            loc = ".".join(str(segment) for segment in item.get("loc") or ())
+            msg = str(item.get("msg") or "invalid")
+            parts.append(f"{loc}: {msg}" if loc else msg)
+        diagnostic = "; ".join(parts)[:320] if parts else "JSON 结构不符合契约"
+        raise ReviewFailure("ai_review_invalid_response", "AI 审核返回格式不完整或无效，请人工核对", diagnostic=diagnostic) from exc
+    except (ValueError, TypeError, RecursionError) as exc:
+        raise ReviewFailure("ai_review_invalid_response", "AI 审核返回格式不完整或无效，请人工核对", diagnostic="响应不是合法 JSON 对象或超出大小限制") from exc
 
 
 def private_raw_result(raw: object) -> object:

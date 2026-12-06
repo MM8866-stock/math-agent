@@ -114,6 +114,30 @@ def recheck_materials(db, job, candidate, request: dict) -> None:
         raise ReviewFailure("ai_review_source_changed", "审核期间来源材料发生变化，请人工核对")
 
 
+_REVIEW_JPEG_QUALITY = 88
+_REVIEW_JPEG_MIN_PNG_BYTES = 4096
+
+
+def _encode_image_for_llm(image: dict) -> tuple[str, bytes]:
+    """将送入审核模型的 PNG 裁片转为紧凑 JPEG（仅在严格更小时替换），不改原始图片摘要与清单。"""
+    mime = image["mime_type"]
+    data = image["data"]
+    if mime != "image/png" or len(data) < _REVIEW_JPEG_MIN_PNG_BYTES:
+        return mime, data
+    try:
+        import pymupdf
+
+        pix = pymupdf.Pixmap(data)
+        if pix.alpha or pix.n - pix.alpha not in (1, 3):
+            pix = pymupdf.Pixmap(pymupdf.csRGB, pix)
+        jpg = pix.tobytes("jpeg", jpg_quality=_REVIEW_JPEG_QUALITY)
+        if jpg.startswith(b"\xff\xd8\xff") and len(jpg) < len(data):
+            return "image/jpeg", jpg
+    except Exception:
+        pass
+    return mime, data
+
+
 def prepare_request(db, job, candidate, *, binding: dict) -> dict:
     """返回纯值请求；调用者必须结束读取事务后才能交给 reviewer/HTTP 网关。"""
     evidence = candidate.split_evidence or {}
@@ -164,8 +188,9 @@ def prepare_request(db, job, candidate, *, binding: dict) -> dict:
     content = [{"type": "text", "text": text}]
     for image, label in zip(images, image_labels):
         content.append({"type": "text", "text": label})
+        encoded_mime, encoded_bytes = _encode_image_for_llm(image)
         content.append({"type": "image_url", "image_url": {
-            "url": f"data:{image['mime_type']};base64," + base64.b64encode(image["data"]).decode("ascii"),
+            "url": f"data:{encoded_mime};base64," + base64.b64encode(encoded_bytes).decode("ascii"),
         }})
     request["messages"] = [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": content}]
     return request
