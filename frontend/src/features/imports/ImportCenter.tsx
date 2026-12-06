@@ -9,6 +9,7 @@ import { AlertTriangle, Plus, RefreshCw } from 'lucide-react'
 import Link from 'next/link'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { toast } from 'sonner'
 
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { Pagination } from '@/components/Pagination'
@@ -35,7 +36,7 @@ import { useCurrentUser } from '@/lib/auth/useCurrentUser'
 import { useLatestRequest } from '@/lib/hooks/useLatestRequest'
 import { usePolling } from '@/lib/hooks/usePolling'
 import { toErrorView } from '@/lib/view-models/errors'
-import { importCompletionGroup } from '@/lib/view-models/imports'
+import { importCompletionGroup, questionReviewPending } from '@/lib/view-models/imports'
 import { type ImportAction } from './ImportActions'
 import { BatchManifest } from './BatchManifest'
 import { BatchList } from './BatchList'
@@ -188,6 +189,7 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
   // 收到成功响应前保留操作标识；请求失败后即使关闭并重开确认，也不能刷新调用预算。
   const reviewRetryOperations = useRef(new Map<string, string>())
   const singleActionInFlight = useRef(false)
+  const previousJobStatuses = useRef(new Map<string, string>())
 
   const selectId = useCallback((jobId: string | null) => {
     selectedIdRef.current = jobId
@@ -265,6 +267,28 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
         result = await listImports(fallbackFilters)
         if (!request.isCurrent()) return true
       }
+      // 仅在轮询/刷新期间观察到「进行中 → 待处理/失败/完成」跃迁时给出非侵入 Toast 提醒。
+      if (refresh && previousJobStatuses.current.size > 0) {
+        for (const item of result.items) {
+          const prev = previousJobStatuses.current.get(item.id)
+          if (prev && ['queued', 'running'].includes(prev) && prev !== item.status) {
+            if (item.status === 'awaiting_region_review') {
+              toast.info(`《${item.paper_title}》已完成定位裁剪，待人工校对`)
+            } else if (item.status === 'failed') {
+              toast.error(`《${item.paper_title}》处理失败，可展开查看原因或重试`)
+            } else if (item.status === 'succeeded') {
+              toast.success(
+                questionReviewPending(item)
+                  ? `《${item.paper_title}》识别完成，待人工审核`
+                  : `《${item.paper_title}》处理完成`,
+              )
+            }
+          }
+        }
+      }
+      const nextStatusMap = new Map<string, string>()
+      for (const item of result.items) nextStatusMap.set(item.id, item.status)
+      previousJobStatuses.current = nextStatusMap
       setJobs(result.items)
       setPagination({ page: result.page, pageSize: result.page_size, total: result.total })
       // 列表仅代表当前页：刷新后同步清掉不再可见的勾选项。
@@ -448,6 +472,24 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
 
   // 当前页有活跃任务时持续刷新列表，未展开也能看到阶段与进度推进。
   const hasActiveJobs = jobs.some((job) => ['queued', 'running'].includes(job.status))
+
+  // 在浏览器标签页标题上呈现待处理/运行中状态，方便用户切去其他标签页办公时掌握进度。
+  useEffect(() => {
+    if (typeof document === 'undefined') return
+    const actionableCount = jobs.filter((job) => job.status === 'awaiting_region_review' || job.status === 'failed').length
+    const activeCount = jobs.filter((job) => ['queued', 'running'].includes(job.status)).length
+    const baseTitle = '导入中心 · MathAgent'
+    if (actionableCount > 0) {
+      document.title = `(${actionableCount} 待处理) ${baseTitle}`
+    } else if (activeCount > 0) {
+      document.title = `(${activeCount} 处理中) ${baseTitle}`
+    } else {
+      document.title = baseTitle
+    }
+    return () => {
+      document.title = baseTitle
+    }
+  }, [jobs])
   usePolling(
     hasActiveJobs,
     useCallback(async () => {
