@@ -49,6 +49,25 @@ export function manualFigureRolesPending(candidate: Pick<CandidateDto, 'split_ev
     && figures.some((figure) => figure.role !== 'stem' && figure.role !== 'solution')
 }
 
+/** 判断当前候选题是否具备单题视觉重解析入口；优先采信后端返回，缺省时按确认材料与来源类型回退。 */
+export function canReparseCandidate(
+  candidate: Pick<CandidateDto, 'can_reparse' | 'status' | 'bundle_hash' | 'content_hash' | 'split_evidence' | 'recognition_review'>,
+): boolean {
+  if (typeof candidate.can_reparse === 'boolean') return candidate.can_reparse
+  if (candidate.status === 'approved' || sourceReviewMode(candidate) !== 'confirmed') return false
+  if (candidate.recognition_review) return false
+  const evidence = candidate.split_evidence
+  if (!evidence || typeof evidence !== 'object') return false
+  if (evidence.source_type === 'pdf_manual') return false
+  const reuse = 'reuse' in evidence ? evidence.reuse : null
+  if (reuse && typeof reuse === 'object' && 'status' in reuse && typeof (reuse as { status?: unknown }).status === 'string') {
+    return true
+  }
+  return evidence.source_type === 'zjw_question'
+    || evidence.pipeline_version === 'mineru-region-v1'
+    || evidence.pipeline_version === 'zjw-question-llm-v1'
+}
+
 /** 判断来源审核模式：两个哈希都缺为旧版，都合法为已确认，其余为不完整。 */
 export function sourceReviewMode(candidate: Pick<CandidateDto, 'bundle_hash' | 'content_hash'>): SourceReviewMode {
   const bundle = candidate.bundle_hash

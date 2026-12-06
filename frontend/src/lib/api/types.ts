@@ -955,6 +955,8 @@ export interface CandidateDto {
   regeneration_status?: 'queued' | 'running' | 'failed' | 'completed' | null
   regeneration_error?: string | null
   regenerated_from_id?: UUID | null
+  /** 后端判定的单题视觉重解析可用性；历史响应可能缺失。 */
+  can_reparse?: boolean
 }
 
 /** 候选项通过审核后落库的正式题目。 */

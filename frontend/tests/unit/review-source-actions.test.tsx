@@ -1286,6 +1286,37 @@ describe('第二次审核动作', () => {
     expect(calls).toHaveLength(0)
   })
 
+  it('组卷网来源无 reuse 证据时也展示重解析本题并可提交单题视觉重解析', async () => {
+    const user = userEvent.setup()
+    const evidence = { pipeline_version: 'zjw-question-llm-v1', source_type: 'zjw_question', problems: [] }
+    server.use(
+      http.get(`${BASE}/question-candidates/:id/review-context`, () => HttpResponse.json(reviewContext({ split_evidence: evidence, can_reparse: true }))),
+      http.post(`${BASE}/question-candidates/:id/reparse`, async ({ request }) => {
+        calls.push({ method: 'POST', url: request.url, body: await request.json() })
+        return HttpResponse.json(candidate({ version: 2, split_evidence: evidence, can_reparse: true, regeneration_status: 'queued' }))
+      }),
+    )
+    render(<ReviewWorkbench />)
+    const reparse = await screen.findByRole('button', { name: '重解析本题' })
+    await waitFor(() => expect(reparse).toBeEnabled())
+    await user.click(reparse)
+    const dialog = await screen.findByRole('dialog', { name: '仅重解析本题' })
+    expect(dialog).toHaveTextContent('直接读取本题已采集的原图材料')
+    expect(await within(dialog).findByText('vision-model')).toBeInTheDocument()
+    await user.click(within(dialog).getByRole('button', { name: '确认仅重解析本题' }))
+    await waitFor(() => expect(calls.filter(c => c.url.endsWith('/reparse'))).toHaveLength(1))
+    expect(await screen.findByRole('button', { name: '重解析本题' })).toHaveTextContent('重解析中…')
+  })
+
+  it('人工 PDF 恢复来源不显示重解析本题按钮', async () => {
+    server.use(
+      http.get(`${BASE}/question-candidates/:id/review-context`, () => HttpResponse.json(reviewContext({ split_evidence: { source_type: 'pdf_manual', problems: [] }, can_reparse: false }))),
+    )
+    render(<ReviewWorkbench />)
+    await screen.findByRole('heading', { name: '原题对照' })
+    expect(screen.queryByRole('button', { name: '重解析本题' })).not.toBeInTheDocument()
+  })
+
   it('连续编辑后用 Ctrl+Enter 保存不会丢掉后续输入', async () => {
     const user = userEvent.setup()
     render(<ReviewWorkbench />)

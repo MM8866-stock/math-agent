@@ -7,13 +7,14 @@ import { toErrorView } from '@/lib/view-models/errors'
 
 interface Props {
   candidateId: string
+  isZjw?: boolean
   busy: boolean
   onCancel: () => void
   onConfirm: (configurationHash: string) => Promise<void>
 }
 
 /** 由工作台按候选、版本和两份材料摘要挂载；关闭或切题时丢弃迟到响应。 */
-export function SingleQuestionReparseDialog({ candidateId, busy, onCancel, onConfirm }: Props) {
+export function SingleQuestionReparseDialog({ candidateId, isZjw = false, busy, onCancel, onConfirm }: Props) {
   const titleId = useId()
   const [preview, setPreview] = useState<ReparsePreviewDto | null>(null)
   const [loading, setLoading] = useState(true)
@@ -97,8 +98,16 @@ export function SingleQuestionReparseDialog({ candidateId, busy, onCancel, onCon
   return <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/40 p-4">
     <section ref={dialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby={titleId} className="max-h-[90vh] w-full max-w-lg overflow-auto rounded-2xl bg-white p-6 shadow-2xl">
       <h2 id={titleId} className="text-lg font-semibold text-slate-950">仅重解析本题</h2>
-      <p className="mt-3 text-sm leading-6 text-slate-600">复用现有视觉模型，直接读取本题全部已确认裁片。最多一次视觉 LLM 调用，可能产生费用；不调用 MinerU、不追加文本结构化、不失败回退或自动重试。整卷不变，完成后仍需人工审核。</p>
-      <p className="mt-2 text-sm text-slate-600">裁框漏内容应先退回裁剪。以下配置会在提交时核对并冻结，确认期间变更须重新确认。</p>
+      <p className="mt-3 text-sm leading-6 text-slate-600">
+        {isZjw
+          ? '复用现有视觉模型，直接读取本题已采集的原图材料。最多一次视觉 LLM 调用，可能产生费用；不重新抓取网页、不失败回退或自动重试。整卷不变，完成后仍需人工审核。'
+          : '复用现有视觉模型，直接读取本题全部已确认裁片。最多一次视觉 LLM 调用，可能产生费用；不调用 MinerU、不追加文本结构化、不失败回退或自动重试。整卷不变，完成后仍需人工审核。'}
+      </p>
+      <p className="mt-2 text-sm text-slate-600">
+        {isZjw
+          ? '以下配置会在提交时核对并冻结，确认期间变更须重新确认。'
+          : '裁框漏内容应先退回裁剪。以下配置会在提交时核对并冻结，确认期间变更须重新确认。'}
+      </p>
       {loading ? <p role="status" className="mt-4 text-sm">正在读取本次视觉配置…</p> : valid && parameters ? <dl aria-label="本次视觉配置" className="mt-4 grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 rounded-lg bg-slate-50 p-3 text-sm">
         <dt>实际模型</dt><dd className="break-all">{preview.model_name}</dd>
         <dt>流程策略</dt><dd>question_extract_vision · v{preview.process_policy_version}</dd>

@@ -20,8 +20,8 @@ import { DuplicateDialog } from './DuplicateDialog'
 import { ReviewQueue } from './ReviewQueue'
 import { SourceViewer } from './SourceViewer'
 import { SourceBundleViewer, type SourceMaterialVerification, type SourceReadiness } from './SourceBundleViewer'
-import { evidenceProblems, manualFigureRolesPending, manualSourceCandidate, reopenCropFailure, reviewTokens, sourceReviewMode } from './sourceReview'
-import { reuseEvidence, completedReparseCandidateId } from './MineruReuseStatus'
+import { canReparseCandidate, evidenceProblems, manualFigureRolesPending, manualSourceCandidate, reopenCropFailure, reviewTokens, sourceReviewMode } from './sourceReview'
+import { completedReparseCandidateId } from './MineruReuseStatus'
 import { reparseCandidate } from '@/lib/api/paper-reviews'
 import { batchMaterialProblem } from './reviewMaterialGate'
 import { sourceMaterialCacheGeneration, subscribeSourceMaterialInvalidation } from './sourceMaterialCache'
@@ -1093,7 +1093,7 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
                 onMaterialVerification={onMaterialVerification}
                 onReopenCrop={askReopenCrop}
                 reopenDisabled={busy || submissionDisabled}
-                onReparse={!manualSourceCandidate(context.candidate) && reuseEvidence(context.candidate.split_evidence) && context.candidate.status !== 'approved' ? () => {
+                onReparse={canReparseCandidate(context.candidate) ? () => {
                   if (!reparseKey) return
                   cancelApproval('已开始重新解析，本次自动批准已取消。')
                   if (reparseOperation.current?.key !== reparseKey) reparseOperation.current = { key: reparseKey, id: crypto.randomUUID() }
@@ -1186,7 +1186,7 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
         onCancel={() => { if (!busy) setReopenJobId(null) }}
         onConfirm={reopenCrop}
       />
-      {context && !contextLoading && reparseOpen && reparseOpen === reparseKey && selectedId === context.candidate.id ? <SingleQuestionReparseDialog key={reparseKey} candidateId={context.candidate.id} busy={busy} onCancel={() => { if (!busy) setReparseOpen(null) }} onConfirm={reparse} /> : null}
+      {context && !contextLoading && reparseOpen && reparseOpen === reparseKey && selectedId === context.candidate.id ? <SingleQuestionReparseDialog key={reparseKey} candidateId={context.candidate.id} isZjw={context.candidate.split_evidence?.source_type === 'zjw_question'} busy={busy} onCancel={() => { if (!busy) setReparseOpen(null) }} onConfirm={reparse} /> : null}
       {context && duplicateOpen ? <DuplicateDialog key={context.candidate.id} open context={context} stem={draft?.stem} busy={busy} onCancel={() => setDuplicateOpen(false)} onConfirm={(questionId) => void linkDuplicate(questionId)} /> : null}
       {leaveOpen ? (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4">

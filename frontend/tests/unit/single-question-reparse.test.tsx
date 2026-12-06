@@ -105,12 +105,23 @@ it.each([['reparse_completed'], ['vision_reparse_completed'], ['whole_reused']])
 })
 
 it.each([
-  ['没有 reuse 证据', {}],
+  ['没有 reuse 证据（如组卷网或普通裁剪 PDF）', {}],
   ['reuse 不是对象', { reuse: 'whole_reused' }],
   ['status 不是字符串', { reuse: { status: 1 } }],
-])('没有可用的识别来源证据（%s）时不渲染重解析入口', (_label, evidence) => {
-  render(<MineruReuseStatus evidence={evidence} onReparse={vi.fn()} />)
-  expect(screen.queryByRole('button', { name: '重解析本题' })).not.toBeInTheDocument()
+])('传入重解析入口时，即使没有 reuse 证据（%s）也渲染可用按钮', (_label, evidence) => {
+  const onReparse = vi.fn()
+  render(<MineruReuseStatus evidence={evidence} onReparse={onReparse} />)
+  const button = screen.getByRole('button', { name: '重解析本题' })
+  expect(button).toBeEnabled()
+  fireEvent.click(button)
+  expect(onReparse).toHaveBeenCalledTimes(1)
+})
+
+it('组卷网来源在重解析弹窗中显示对应的原图材料说明', async () => {
+  render(<SingleQuestionReparseDialog candidateId="q1" isZjw busy={false} onCancel={vi.fn()} onConfirm={vi.fn()} />)
+  await screen.findByText('vision-model')
+  expect(screen.getByRole('dialog', { name: '仅重解析本题' })).toHaveTextContent('直接读取本题已采集的原图材料')
+  expect(screen.getByRole('dialog', { name: '仅重解析本题' })).not.toHaveTextContent('退回裁剪')
 })
 
 it('调用方没给重解析入口时不渲染按钮，也不留下空的来源卡片', () => {

@@ -13,8 +13,8 @@ export function MineruReuseStatus({ evidence, onReparse, disabled = false, regen
   disabled?: boolean
   regenerationStatus?: string | null
 }) {
+  if (!onReparse) return null
   const reuse = reuseEvidence(evidence)
-  if (!reuse || !onReparse) return null
   const pending = regenerationStatus === 'queued' || regenerationStatus === 'running'
   return (
     <button
@@ -22,7 +22,7 @@ export function MineruReuseStatus({ evidence, onReparse, disabled = false, regen
       aria-label="重解析本题"
       aria-busy={pending}
       onClick={onReparse}
-      disabled={disabled || pending || reuse.status === 'needs_recrop'}
+      disabled={disabled || pending || reuse?.status === 'needs_recrop'}
       className="whitespace-nowrap rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 disabled:opacity-50"
     >
       {pending ? '重解析中…' : '重解析本题'}
