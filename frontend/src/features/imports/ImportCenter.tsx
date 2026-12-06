@@ -472,8 +472,8 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
     { intervalMs: 1000 },
   )
 
-  // 当前页有活跃任务时持续刷新列表，未展开也能看到阶段与进度推进。
-  const hasActiveJobs = jobs.some((job) => ['queued', 'running'].includes(job.status))
+  // 当前页或全局存在活跃任务时持续刷新列表与汇总，避免翻页后进度与汇总停留在旧值。
+  const hasActiveJobs = jobs.some((job) => ['queued', 'running'].includes(job.status)) || (summary?.active_count ?? 0) > 0
 
   // 在浏览器标签页标题上呈现待处理/运行中状态，方便用户切去其他标签页办公时掌握进度。
   useEffect(() => {

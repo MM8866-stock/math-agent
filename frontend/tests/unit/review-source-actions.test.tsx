@@ -1308,6 +1308,40 @@ describe('第二次审核动作', () => {
     expect(await screen.findByRole('button', { name: '重解析本题' })).toHaveTextContent('重解析中…')
   })
 
+  it('POST 重放直接返回 completed 与新候选 ID 时自动切换到新待审版本', async () => {
+    const user = userEvent.setup()
+    const evidence = { pipeline_version: 'zjw-question-llm-v1', source_type: 'zjw_question', problems: [] }
+    const child = candidate({ id: 'candidate-child-replay', stem_text: '重放后切入的新题干', split_evidence: evidence, can_reparse: true })
+    let replayed = false
+    server.use(
+      http.get(`${BASE}/reviews`, () => HttpResponse.json({ items: [{ ...child, id: replayed ? child.id : 'candidate-1', review_route: 'required', paper_id: 'paper-1', paper_title: '原卷' }], total: 1, page: 1, page_size: 20 })),
+      http.get(`${BASE}/question-candidates/:id/review-context`, ({ params }) => HttpResponse.json(params.id === child.id
+        ? { ...reviewContext(), candidate: child }
+        : reviewContext({ split_evidence: evidence, can_reparse: true }))),
+      http.post(`${BASE}/question-candidates/:id/reparse`, async ({ request }) => {
+        calls.push({ method: 'POST', url: request.url, body: await request.json() })
+        replayed = true
+        return HttpResponse.json(candidate({
+          version: 2,
+          split_evidence: { ...evidence, regeneration: { status: 'completed', candidate_id: child.id } },
+          regeneration_status: 'completed',
+          can_reparse: true,
+        }))
+      }),
+      http.get(`${BASE}/question-candidates/:id/source-comparison`, ({ params }) => (
+        HttpResponse.json({ ...comparison(), candidate_id: String(params.id) })
+      )),
+    )
+    render(<ReviewWorkbench />)
+    const reparse = await screen.findByRole('button', { name: '重解析本题' })
+    await waitFor(() => expect(reparse).toBeEnabled())
+    await user.click(reparse)
+    const dialog = await screen.findByRole('dialog', { name: '仅重解析本题' })
+    await within(dialog).findByText('vision-model')
+    await user.click(within(dialog).getByRole('button', { name: '确认仅重解析本题' }))
+    await waitFor(() => expect(screen.getAllByText('重放后切入的新题干').length).toBeGreaterThan(0))
+  })
+
   it('人工 PDF 恢复来源不显示重解析本题按钮', async () => {
     server.use(
       http.get(`${BASE}/question-candidates/:id/review-context`, () => HttpResponse.json(reviewContext({ split_evidence: { source_type: 'pdf_manual', problems: [] }, can_reparse: false }))),

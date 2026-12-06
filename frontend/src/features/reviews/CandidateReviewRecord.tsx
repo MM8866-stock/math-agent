@@ -6,12 +6,14 @@ import { QuestionContent } from '@/components/QuestionContent'
 import { ContentProvenance } from '@/components/ContentProvenance'
 import { AiReviewStatus } from './AiReviewStatus'
 import { getReviewContext, type ReviewContextDto } from '@/lib/api'
-import { regenerateCandidate, saveRejectionSuggestion, type PaperCandidateDto } from '@/lib/api/paper-reviews'
+import { regenerateCandidate, reparseCandidate, saveRejectionSuggestion, type PaperCandidateDto } from '@/lib/api/paper-reviews'
 import { PaperReviewProblem, paperReviewError } from './paperReviewErrors'
 import { candidateReviewLabel } from './paperReviewModel'
 import { SourceBundleViewer } from './SourceBundleViewer'
 import { SourceViewer } from './SourceViewer'
-import { evidenceProblems, reviewTokens } from './sourceReview'
+import { SingleQuestionReparseDialog } from './SingleQuestionReparseDialog'
+import { completedReparseCandidateId } from './MineruReuseStatus'
+import { canReparseCandidate, evidenceProblems, reviewTokens } from './sourceReview'
 import { storedOptions } from '@/lib/question-options'
 
 interface Props {
@@ -29,6 +31,8 @@ export function CandidateReviewRecord({ item, history, onClose, onChanged }: Pro
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [confirm, setConfirm] = useState<'leave' | 'regenerate' | null>(null)
+  const [reparseOpen, setReparseOpen] = useState<string | null>(null)
+  const reparseOperation = useRef<{ key: string; id: string } | null>(null)
   const alive = useRef(true)
   const sending = useRef(false)
 
@@ -80,6 +84,45 @@ export function CandidateReviewRecord({ item, history, onClose, onChanged }: Pro
   }
 
   const candidate = context?.candidate
+  const reparseKey = candidate ? `${candidate.id}:${candidate.version}:${candidate.bundle_hash}:${candidate.content_hash}` : null
+  const canVisualReparse = Boolean(!history && editable && candidate && canReparseCandidate(candidate) && reviewTokens(candidate).kind === 'confirmed')
+
+  const reparse = async (configurationHash: string) => {
+    if (sending.current || !editable || !candidate || !reparseKey || reparseOpen !== reparseKey || reparseOperation.current?.key !== reparseKey) {
+      setReparseOpen(null)
+      return
+    }
+    const tokens = reviewTokens(candidate)
+    if (tokens.kind !== 'confirmed') return
+    sending.current = true
+    setBusy(true)
+    setError(null)
+    try {
+      const updated = await reparseCandidate(item.id, {
+        version: candidate.version,
+        bundle_hash: tokens.bundleHash,
+        content_hash: tokens.contentHash,
+        operation_id: reparseOperation.current.id,
+        configuration_hash: configurationHash,
+        ...(reason.trim() ? { reason: reason.trim() } : {}),
+      })
+      if (!alive.current) return
+      setReparseOpen(null)
+      const childId = completedReparseCandidateId(updated.split_evidence)
+      if (updated.regeneration_status === 'completed' && childId) {
+        onChanged('单题视觉重解析已完成；请返回本卷打开新待审版本复核。')
+      } else if (updated.regeneration_status === 'failed') {
+        setContext((current) => current ? { ...current, candidate: updated } : current)
+        setError(updated.regeneration_error || '单题视觉重解析失败，请刷新后核对。')
+      } else {
+        onChanged('仅本题已排队视觉重解析一次；完成后仍需人工复审。')
+      }
+    } finally {
+      sending.current = false
+      if (alive.current) setBusy(false)
+    }
+  }
+
   const options = storedOptions(candidate?.options_json)
   return <main className="mx-auto w-full max-w-6xl space-y-5 p-4 sm:p-6 lg:p-8">
     <header>
@@ -110,9 +153,28 @@ export function CandidateReviewRecord({ item, history, onClose, onChanged }: Pro
           </div> : null}
         </div> : null}
       </section>
-      {context && candidate?.bundle_hash && candidate.content_hash && !history ? <SourceBundleViewer candidateId={candidate.id} bundleHash={candidate.bundle_hash} contentHash={candidate.content_hash} problems={evidenceProblems(candidate.split_evidence)} figures={candidate.figures} evidence={candidate.split_evidence} reopenDisabled />
+      {context && candidate?.bundle_hash && candidate.content_hash && !history ? <SourceBundleViewer
+        candidateId={candidate.id}
+        bundleHash={candidate.bundle_hash}
+        contentHash={candidate.content_hash}
+        problems={evidenceProblems(candidate.split_evidence)}
+        figures={candidate.figures}
+        evidence={candidate.split_evidence}
+        reopenDisabled
+        onReparse={canVisualReparse ? () => {
+          if (!reparseKey) return
+          if (reparseOperation.current?.key !== reparseKey) {
+            reparseOperation.current = { key: reparseKey, id: crypto.randomUUID() }
+          }
+          setReparseOpen(reparseKey)
+        } : undefined}
+        reparseDisabled={busy || loading || dirty}
+        regenerationStatus={state}
+        regenerationError={candidate.regeneration_error ?? item.regeneration_error}
+      />
         : context ? <SourceViewer context={context} markdown={context.presentation?.markdown ?? null} /> : null}
     </div>
+    {candidate && reparseOpen && reparseOpen === reparseKey ? <SingleQuestionReparseDialog key={reparseKey} candidateId={candidate.id} isZjw={candidate.split_evidence?.source_type === 'zjw_question'} busy={busy} onCancel={() => { if (!busy) setReparseOpen(null) }} onConfirm={reparse} /> : null}
     <ConfirmDialog open={confirm === 'leave'} title="放弃未保存的建议？" description="当前建议尚未保存，返回后将丢弃本次编辑。" confirmLabel="放弃并返回" onCancel={() => setConfirm(null)} onConfirm={onClose} />
     <ConfirmDialog open={confirm === 'regenerate'} title={state === 'failed' ? '重试这道拒绝题？' : '按建议重新生成本题？'} description="确认后将按已保存的建议调用模型，仅处理这道题，不影响其他已通过题。生成结果需要再次审核。" confirmLabel={state === 'failed' ? '确认重试' : '确认重新生成'} busy={busy} onCancel={() => setConfirm(null)} onConfirm={() => mutate(true)} />
   </main>

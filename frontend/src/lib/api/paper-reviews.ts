@@ -107,7 +107,7 @@ export async function getReparsePreview(candidateId: string, signal?: AbortSigna
 }
 
 /** operation_id identifies one explicit user operation; reuse it on delivery retry. */
-export async function reparseCandidate(candidateId: string, payload: ReviewActionDto & { operation_id: string; configuration_hash: string }) {
+export async function reparseCandidate(candidateId: string, payload: ReviewActionDto & { operation_id: string; configuration_hash: string; reason?: string }) {
   const { data } = await api.post<CandidateDto>(`/question-candidates/${encodeURIComponent(candidateId)}/reparse`, payload)
   return data
 }

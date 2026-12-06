@@ -134,16 +134,30 @@ function AuthenticatedShell({ children }: AppShellProps) {
   const [counts, setCounts] = useState<WorkbenchCountsDto | null>(null)
 
   useEffect(() => {
-    const controller = new AbortController()
-    void getWorkbenchCounts(controller.signal)
-      .then((next) => {
-        if (!controller.signal.aborted) setCounts(next)
-      })
-      .catch(() => {
-        // 侧边栏角标为增强信息，失败静默忽略，不干扰主流程
-      })
+    let activeController: AbortController | null = null
+    const fetchCounts = () => {
+      activeController?.abort()
+      const controller = new AbortController()
+      activeController = controller
+      void getWorkbenchCounts(controller.signal)
+        .then((next) => {
+          if (!controller.signal.aborted) setCounts(next)
+        })
+        .catch(() => {
+          // 侧边栏角标为增强信息，失败静默忽略，不干扰主流程
+        })
+    }
+    fetchCounts()
+    const onRefresh = () => fetchCounts()
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') fetchCounts()
+    }
+    window.addEventListener('mathagent:workbench-counts-changed', onRefresh)
+    document.addEventListener('visibilitychange', onVisible)
     return () => {
-      controller.abort()
+      activeController?.abort()
+      window.removeEventListener('mathagent:workbench-counts-changed', onRefresh)
+      document.removeEventListener('visibilitychange', onVisible)
     }
   }, [pathname])
 

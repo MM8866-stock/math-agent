@@ -197,7 +197,7 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
   }, [onExit, initialPaperId, selectId])
 
   // 返回本次加载到的题目；被更新的请求取代或加载失败时返回 null，调用方据此决定是否还要留在工作台。
-  const loadQueue = useCallback(async (nextFilters: ReviewListParams, openFirst = false, preferredId: string | null = null, requirePreferred = false, preserveSelection = false): Promise<ReviewItemDto[] | null> => {
+  const loadQueue = useCallback(async (nextFilters: ReviewListParams, openFirst = false, preferredId: string | null = null, requirePreferred = false, preserveSelection = false, canSelect?: () => boolean): Promise<ReviewItemDto[] | null> => {
     const request = ++queueRequestRef.current
     setQueueLoading(true)
     setSelectedIds(new Set())
@@ -220,6 +220,7 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
         }
         if (request !== queueRequestRef.current) return null
         if (!result.items.some((item) => item.id === preferredId)) {
+          if (canSelect && !canSelect()) return result.items
           selectId(null)
           setContext(null)
           setDraft(null)
@@ -231,8 +232,8 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
       if (effectiveFilters !== nextFilters) setFilters(effectiveFilters)
       setItems(result.items)
       setPagination({ page: result.page, pageSize: result.page_size, total: result.total })
-      // 批准后的列表同步不能清掉已经并行打开的下一题，也不重复请求其上下文。
-      if (preserveSelection) return result.items
+      // 批准后的列表同步或异步终态切题在条件失效时不能清掉当前选中题与草稿。
+      if (preserveSelection || (canSelect && !canSelect())) return result.items
       // 指定的下一题可能已被其他会话处理掉，这时落到本页第一题，不为已消失的题目请求上下文。
       const firstId = openFirst
         ? (preferredId && result.items.some((item) => item.id === preferredId) ? preferredId : result.items[0]?.id ?? null)
@@ -325,6 +326,21 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
             ? null
             : (sourceBlockReason || '确认材料没有加载完成，不能据此通过。')
   const reparsePending = context?.candidate.regeneration_status === 'queued' || context?.candidate.regeneration_status === 'running'
+  const dirtyRef = useRef(dirty)
+  useEffect(() => {
+    dirtyRef.current = dirty
+  }, [dirty])
+
+  const completeReparseTransition = useCallback(async (sourceCandidateId: string, childId: string) => {
+    await loadQueue(
+      filters,
+      true,
+      childId,
+      true,
+      false,
+      () => selectedIdRef.current === sourceCandidateId && !dirtyRef.current,
+    )
+  }, [filters, loadQueue])
 
   // Poll status only; never replay a submitted operation or replace an unsaved draft.
   useEffect(() => {
@@ -335,10 +351,10 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
     const poll = async () => {
       try {
         const result = await getReviewContext(candidateId)
-        if (!active || selectedIdRef.current !== candidateId) return
+        if (!active || selectedIdRef.current !== candidateId || dirtyRef.current) return
         const childId = completedReparseCandidateId(result.candidate.split_evidence)
         if (result.candidate.regeneration_status === 'completed' && childId) {
-          await loadQueue(filters, true, childId, true)
+          await completeReparseTransition(candidateId, childId)
           return
         }
         if (result.candidate.regeneration_status === 'failed') {
@@ -352,7 +368,7 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
     }
     timer = setTimeout(() => void poll(), 2000)
     return () => { active = false; clearTimeout(timer) }
-  }, [reparsePending, dirty, busy, context, filters, loadQueue, applyCandidate])
+  }, [reparsePending, dirty, busy, context, completeReparseTransition, applyCandidate])
 
   const onMaterialVerification = useCallback((verification: SourceMaterialVerification | null) => {
     if (verification && verification.candidateId !== selectedIdRef.current) return
@@ -915,8 +931,18 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
     try {
       const updated = await reparseCandidate(candidate.id, { version: candidate.version, bundle_hash: decision.bundleHash, content_hash: decision.contentHash, operation_id: reparseOperation.current.id, configuration_hash: configurationHash })
       if (selectedIdRef.current !== candidate.id) return
-      applyCandidate(updated)
       setReparseOpen(null)
+      const completedChildId = completedReparseCandidateId(updated.split_evidence)
+      if (updated.regeneration_status === 'completed' && completedChildId) {
+        setNotice('重解析已完成，已切换到新待审版本；完成后仍需人工审核。')
+        await completeReparseTransition(candidate.id, completedChildId)
+        return
+      }
+      applyCandidate(updated)
+      if (updated.regeneration_status === 'failed') {
+        setNotice(null)
+        return
+      }
       setNotice('仅本题已排队视觉重解析一次，其他题和人工编辑保留；完成后仍需人工审核。')
     } finally {
       setBusy(false)
