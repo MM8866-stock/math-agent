@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import inspect
 import re
 import uuid
 
@@ -96,6 +97,7 @@ def publish_candidate(
     copy_embedding: bool = True,
     human_approval: dict | None = None,
     system_approval: dict | None = None,
+    source_context=None,
 ) -> Publication:
     """把候选题发布为正式题：按路由校验批准方式、处理重复并写审计。"""
 
@@ -123,7 +125,7 @@ def publish_candidate(
                 _require_system_approval(job, candidate, kind, system_approval)
             else:
                 _require_mineru_approval(candidate, kind, human_approval)
-            _require_mineru_source(db, job, candidate)
+            _require_mineru_source(db, job, candidate, context=source_context)
             link_relation = False
     elif is_mineru_region_candidate(candidate) and kind != "review_required":
         if kind == "provisional":
@@ -327,7 +329,17 @@ def _mineru_evidence_present(candidate) -> bool:
     return isinstance(key, str) and bool(key) and isinstance(bundle_hash, str) and _HASH_RE.fullmatch(bundle_hash) is not None
 
 
-def _require_mineru_source(db, job, candidate) -> None:
+def _accepts_context_kwarg(fn) -> bool:
+    try:
+        parameters = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+    return "context" in parameters or any(
+        param.kind is inspect.Parameter.VAR_KEYWORD for param in parameters.values()
+    )
+
+
+def _require_mineru_source(db, job, candidate, *, context=None) -> None:
     evidence = candidate.split_evidence if isinstance(candidate.split_evidence, dict) else {}
     if any(isinstance(item, dict) and item.get("option_label") for item in candidate.figures or []):
         from app.services.questions.figure_references import validate_candidate_figure_sources_sync
@@ -340,7 +352,7 @@ def _require_mineru_source(db, job, candidate) -> None:
         try:
             if evidence.get("content_hash") != content_hash_of(candidate):
                 raise ValueError("content changed")
-            bundle = load_current_bundle(db, job, candidate, expected_hash=evidence.get("bundle_hash"))
+            bundle = load_current_bundle(db, job, candidate, expected_hash=evidence.get("bundle_hash"), context=context)
             if (evidence.get("materials") or {}).get("crop_pdf_sha256") != bundle["crop_pdf_sha256"]:
                 raise ValueError("source changed")
             if candidate.status is not CandidateStatus.rejected and approval_blockers(candidate):
@@ -362,7 +374,12 @@ def _require_mineru_source(db, job, candidate) -> None:
     if "recognition_review" in (job.stage_inputs or {}):
         from app.services.imports.recognition_execution import current_material, read_asset
         try:
-            material = current_material(db, job, evidence.get('question_key'))
+            material = current_material(
+                db,
+                job,
+                evidence.get('question_key'),
+                **({"context": context} if context is not None and _accepts_context_kwarg(current_material) else {}),
+            )
             if material['bundle_hash'] != evidence.get('bundle_hash') or evidence.get('content_hash') != content_hash_of(candidate):
                 raise ValueError('source or content changed')
             for part in material['parts']:
@@ -380,7 +397,7 @@ def _require_mineru_source(db, job, candidate) -> None:
         try:
             if evidence.get("content_hash") != content_hash_of(candidate):
                 raise ValueError
-            bundle = load_current_bundle(db, job, candidate, expected_hash=evidence.get("bundle_hash"))
+            bundle = load_current_bundle(db, job, candidate, expected_hash=evidence.get("bundle_hash"), context=context)
             for part in bundle["parts"]:
                 read_zjw_part_bytes(db, job, bundle, part["part_id"])
             for asset in bundle.get("figure_assets") or []:
@@ -405,8 +422,11 @@ def _require_mineru_source(db, job, candidate) -> None:
 
         if evidence.get("content_hash") != content_hash_of(candidate):
             raise PublishingError("system approval does not match current content")
-        bundle = load_current_bundle(db, job, candidate, expected_hash=evidence.get("bundle_hash"))
-        read_bundle_materials(db, job, bundle)
+        bundle = load_current_bundle(db, job, candidate, expected_hash=evidence.get("bundle_hash"), context=context)
+        if context is not None and _accepts_context_kwarg(read_bundle_materials):
+            read_bundle_materials(db, job, bundle, context=context)
+        else:
+            read_bundle_materials(db, job, bundle)
     regions = job.stage_outputs.get("regions") if isinstance(getattr(job, "stage_outputs", None), dict) else None
     if not isinstance(regions, dict) or regions.get("confirmed_revision") != regions.get("revision"):
         raise PublishingError("human approval does not match confirmed source")

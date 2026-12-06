@@ -1027,3 +1027,79 @@ def test_program_error_is_not_swallowed(stored, monkeypatch):
         bundles.load_confirmed_bundle(
             db, job, confirmed["question_key"], context=SourceMaterialReadContext(),
         )
+
+
+def test_shared_context_deduplicates_finalize_source_checks_and_still_detects_tamper(stored, monkeypatch):
+    """终审共用 SourceMaterialReadContext 避免同卷反复全量校验，且磁盘篡改仍必须失败关闭。"""
+    from types import SimpleNamespace
+    from app.services.questions.publishing import _require_mineru_source
+    from app.services.questions.source_review import _clear_candidate_bytes, content_hash_of
+
+    db, root = stored
+    job = _job()
+    job.stage_inputs = {"pipeline_version": "mineru-region-v1"}
+    monkeypatch.setattr("app.services.questions.publishing.ai_review_enabled", lambda _inputs: True)
+    pngs = [_solid_png(95)]
+    _prepare(db, job, _page_pdf(), pngs)
+    confirmed = _confirm(db, job, _stored_draft(db, job, pngs))
+    candidate = SimpleNamespace(
+        id=uuid.uuid4(),
+        import_job_id=job.id,
+        question_type=SimpleNamespace(value="subjective"),
+        stem_text="1. 测试终审复用上下文",
+        options_json=None,
+        answer_text="1",
+        solution_text="解析",
+        notes_text=None,
+        formulas=[],
+        figures=[],
+        status=SimpleNamespace(value="approved"),
+        split_evidence={
+            "question_key": confirmed["question_key"],
+            "bundle_hash": confirmed["bundle_hash"],
+            "materials": {
+                "crop_pdf_sha256": confirmed["crop_pdf_sha256"],
+                "image_sha256": [part["image_sha256"] for part in confirmed["parts"]],
+            },
+            "figure_refs": [],
+            "problems": [],
+        },
+    )
+    candidate.split_evidence["content_hash"] = content_hash_of(candidate)
+
+    proof_cache.clear_verification_cache()
+    pdf_checks = 0
+    real_check = bundles.assert_pdf_matches_pngs
+
+    def counting_check(pdf, images):
+        nonlocal pdf_checks
+        pdf_checks += 1
+        return real_check(pdf, images)
+
+    monkeypatch.setattr(bundles, "assert_pdf_matches_pngs", counting_check)
+
+    context = SourceMaterialReadContext()
+    try:
+        # 模拟 finalize_reviewed_import 同一候选两次调用 _require_mineru_source
+        # （终审前置核验 + publish_candidate 内核验），只做 1 次 PDF/PNG 渲染比对。
+        _require_mineru_source(db, job, candidate, context=context)
+        _require_mineru_source(db, job, candidate, context=context)
+        assert pdf_checks == 1
+        assert len(context.digests) == 2
+        _clear_candidate_bytes(context)
+        assert context.materials == {}
+        assert context.artifact_bytes == {}
+        assert len(context.digests) == 2
+    finally:
+        context.clear()
+
+    # 磁盘文件被篡改后，即使进程内缓存已热，新一次校验仍会读取真实字节并拒绝发布。
+    png_artifact = _artifact(db, confirmed["parts"][0]["image_artifact_id"])
+    _path_of(root, db, png_artifact).write_bytes(_solid_png(96))
+    tamper_context = SourceMaterialReadContext()
+    try:
+        with pytest.raises(BusinessError) as failure:
+            _require_mineru_source(db, job, candidate, context=tamper_context)
+        assert failure.value.code is ErrorCode.VERSION_CONFLICT
+    finally:
+        tamper_context.clear()

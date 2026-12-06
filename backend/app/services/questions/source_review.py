@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import hashlib
+import inspect as py_inspect
 import math
 import re
 import uuid
@@ -604,13 +605,33 @@ def assert_job_reviewable(job: ImportJob, paper: Paper, latest_pending_id: uuid.
     raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, "Candidate belongs to a historical import result")
 
 
+def _accepts_context_kwarg(fn) -> bool:
+    try:
+        parameters = py_inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+    return "context" in parameters or any(
+        param.kind is py_inspect.Parameter.VAR_KEYWORD for param in parameters.values()
+    )
+
+
+def _clear_candidate_bytes(context) -> None:
+    """释放单题原始字节缓存，保留同卷共享的 standard_pdf/layout 摘要与产物元数据。"""
+    context.materials.clear()
+    context.artifact_bytes.clear()
+    context.artifact_provenance.clear()
+
+
 def load_current_bundle(db: Session, job: ImportJob, candidate, *, expected_hash: str, context=None):
     """读取候选当前材料包并校验摘要，不一致时抛版本冲突。"""
     evidence = candidate.split_evidence or {}
     question_key = evidence.get("question_key")
     if evidence.get("source_type") == "pdf_manual":
         from app.services.imports.manual_source_bundle import load
-        bundle = load(db, job, question_key, expected_hash=expected_hash, context=context)
+        bundle = load(
+            db, job, question_key, expected_hash=expected_hash,
+            **({"context": context} if context is not None and _accepts_context_kwarg(load) else {}),
+        )
         if (evidence.get("region_revision") != bundle["region_revision"]
                 or (evidence.get("materials") or {}).get("image_sha256") != [part["image_sha256"] for part in bundle["parts"]]):
             raise BusinessError(ErrorCode.VERSION_CONFLICT, "人工来源候选与当前材料不一致")
@@ -618,7 +639,10 @@ def load_current_bundle(db: Session, job: ImportJob, candidate, *, expected_hash
     if "recognition_review" in (job.stage_inputs or {}):
         from app.services.imports.recognition_execution import current_material
         try:
-            material = current_material(db, job, question_key, **({"context": context} if context is not None else {}))
+            material = current_material(
+                db, job, question_key,
+                **({"context": context} if context is not None and _accepts_context_kwarg(current_material) else {}),
+            )
             if material['bundle_hash'] != expected_hash:
                 raise ValueError('source changed')
             return material
@@ -643,7 +667,10 @@ def load_current_bundle(db: Session, job: ImportJob, candidate, *, expected_hash
             raise BusinessError(ErrorCode.VERSION_CONFLICT, "Question candidate source bundle conflict") from None
     bundle_api = _bundle_api()
     try:
-        bundle = bundle_api.load_confirmed_bundle(db, job, question_key, expected_hash=expected_hash, **({"context": context} if context is not None else {}))
+        bundle = bundle_api.load_confirmed_bundle(
+            db, job, question_key, expected_hash=expected_hash,
+            **({"context": context} if context is not None and _accepts_context_kwarg(bundle_api.load_confirmed_bundle) else {}),
+        )
     except BusinessError:
         raise
     except (KeyError, TypeError, ValueError, AttributeError) as exc:
@@ -653,7 +680,7 @@ def load_current_bundle(db: Session, job: ImportJob, candidate, *, expected_hash
     return bundle
 
 
-def publish_approved_candidate(db: Session, job, candidate) -> Question:
+def publish_approved_candidate(db: Session, job, candidate, *, context=None) -> Question:
     """整卷定稿时为已通过候选创建正式题；单题通过阶段不再提前入库。
 
     依赖候选上已写入的 human_approval / system_approval 凭证；终审时用当前候选版本
@@ -696,6 +723,7 @@ def publish_approved_candidate(db: Session, job, candidate) -> Question:
             human_approval=None if system_decision else approval,
             system_approval=approval if system_decision else None,
             link_relation=False,
+            source_context=context,
         )
     except PublishingError as exc:
         raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, str(exc)) from exc
@@ -712,7 +740,7 @@ def publish_approved_candidate(db: Session, job, candidate) -> Question:
     return question
 
 
-def _accepted_question(db: Session, job, candidate) -> Question:
+def _accepted_question(db: Session, job, candidate, *, context=None) -> Question:
     """取已通过候选的正式题；本任务尚未建题的在此一次创建。
 
     单题通过不再写 published_question_id，因此建题幂等以「候选是否已登记试卷关系」
@@ -732,7 +760,7 @@ def _accepted_question(db: Session, job, candidate) -> Question:
         question = db.get(Question, relation.question_id, with_for_update=True, populate_existing=True)
         if question is not None:
             return question
-    return publish_approved_candidate(db, job, candidate)
+    return publish_approved_candidate(db, job, candidate, context=context)
 
 
 def _definite_review_pending(db: Session, job_id: uuid.UUID) -> int | None:
@@ -866,66 +894,76 @@ def finalize_reviewed_import(
         return {"status": "awaiting", "pending": rejected}
     accepted = []
     system_count = sum(valid_system_decision(row, job) for row in candidates)
-    for candidate in candidates:
-        if candidate.status is CandidateStatus.rejected:
-            continue
-        evidence = candidate.split_evidence or {}
-        system_decision = valid_system_decision(candidate, job)
-        approval = evidence.get("system_approval") if system_decision else evidence.get("human_approval") or {}
-        if ai_review and system_decision:
-            # AI 凭证不代替当前资产读取；终审再次核验 PDF/PNG/配图及内容哈希。
-            from app.services.questions.publishing import PublishingError, _require_mineru_source
+    from app.services.imports.question_source_bundle_io import SourceMaterialReadContext
 
+    read_context = SourceMaterialReadContext()
+    try:
+        for candidate in candidates:
+            if candidate.status is CandidateStatus.rejected:
+                continue
             try:
-                _require_mineru_source(db, job, candidate)
-            except PublishingError as exc:
-                raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, str(exc)) from exc
-        if manual_recovery or recognition_requires_human(job.stage_inputs):
-            actor = str(approval.get("actor_user_id") or "")
-            # result_version 只在候选确实经过识别复核命名空间时由 remember_human_decision 记录；
-            # 整卷复用等没有该标记的候选改由状态、材料摘要与内容摘要校验，不要求不存在的字段。
-            result_version_recorded = "recognition_review" in evidence
-            if (not actor or actor in {"system", "None"}
-                    or actor != str(candidate.reviewed_by)
-                    or approval.get('decision') != {CandidateStatus.approved: 'approve', CandidateStatus.duplicate: 'duplicate', CandidateStatus.rejected: 'reject'}.get(candidate.status)
-                    or approval.get('bundle_hash') != evidence.get('bundle_hash')
-                    or (result_version_recorded and (
-                        type(approval.get("result_version")) is not int
-                        or approval["result_version"] != candidate.version))
-                    or approval.get("content_hash") != content_hash_of(candidate)):
-                raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, "Current human recognition review is required")
-            # 最终关系切换再次读取当前材料，不能只相信历史批准 JSON。
-            from app.services.questions.publishing import PublishingError, _require_mineru_source
-            try:
-                _require_mineru_source(db, job, candidate)
-            except PublishingError as exc:
-                raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, str(exc)) from exc
-        if approval.get("content_hash") != evidence.get("content_hash") or approval.get("bundle_hash") != evidence.get("bundle_hash"):
-            raise BusinessError(ErrorCode.VERSION_CONFLICT, "Question candidate content hash conflict")
-        if candidate.status is CandidateStatus.duplicate:
-            if approval.get("decision") != "duplicate" or candidate.duplicate_of_question_id is None:
-                raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, "Duplicate review decision is incomplete")
-            question = db.get(
-                Question, candidate.duplicate_of_question_id, with_for_update=True, populate_existing=True
-            )
-        else:
-            if approval.get("decision") != "approve":
-                raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, "Approval is incomplete")
-            # 单题通过只记录结论；整卷到这里才一次性建正式题。
-            question = _accepted_question(db, job, candidate)
-        if question is None:
-            raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, "Approved question is unavailable")
-        if ai_review and system_decision and (
-            (
-                (candidate.split_evidence or {}).get("published_question_id") not in (None, str(question.id))
-            )
-            or question.created_by_job_id != job.id
-            or question.quality_status is not QuestionQuality.active
-        ):
-            raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, "AI approved question no longer matches its publication")
-        if candidate.status is CandidateStatus.approved and comparable_content_hash(question, source=candidate) != comparable_content_hash(candidate):
-            raise BusinessError(ErrorCode.VERSION_CONFLICT, "Published question content hash conflict")
-        accepted.append((candidate, question))
+                evidence = candidate.split_evidence or {}
+                system_decision = valid_system_decision(candidate, job)
+                approval = evidence.get("system_approval") if system_decision else evidence.get("human_approval") or {}
+                if ai_review and system_decision:
+                    # AI 凭证不代替当前资产读取；终审再次核验 PDF/PNG/配图及内容哈希。
+                    from app.services.questions.publishing import PublishingError, _require_mineru_source
+
+                    try:
+                        _require_mineru_source(db, job, candidate, context=read_context)
+                    except PublishingError as exc:
+                        raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, str(exc)) from exc
+                if manual_recovery or recognition_requires_human(job.stage_inputs):
+                    actor = str(approval.get("actor_user_id") or "")
+                    # result_version 只在候选确实经过识别复核命名空间时由 remember_human_decision 记录；
+                    # 整卷复用等没有该标记的候选改由状态、材料摘要与内容摘要校验，不要求不存在的字段。
+                    result_version_recorded = "recognition_review" in evidence
+                    if (not actor or actor in {"system", "None"}
+                            or actor != str(candidate.reviewed_by)
+                            or approval.get('decision') != {CandidateStatus.approved: 'approve', CandidateStatus.duplicate: 'duplicate', CandidateStatus.rejected: 'reject'}.get(candidate.status)
+                            or approval.get('bundle_hash') != evidence.get('bundle_hash')
+                            or (result_version_recorded and (
+                                type(approval.get("result_version")) is not int
+                                or approval["result_version"] != candidate.version))
+                            or approval.get("content_hash") != content_hash_of(candidate)):
+                        raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, "Current human recognition review is required")
+                    # 最终关系切换再次读取当前材料，不能只相信历史批准 JSON。
+                    from app.services.questions.publishing import PublishingError, _require_mineru_source
+                    try:
+                        _require_mineru_source(db, job, candidate, context=read_context)
+                    except PublishingError as exc:
+                        raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, str(exc)) from exc
+                if approval.get("content_hash") != evidence.get("content_hash") or approval.get("bundle_hash") != evidence.get("bundle_hash"):
+                    raise BusinessError(ErrorCode.VERSION_CONFLICT, "Question candidate content hash conflict")
+                if candidate.status is CandidateStatus.duplicate:
+                    if approval.get("decision") != "duplicate" or candidate.duplicate_of_question_id is None:
+                        raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, "Duplicate review decision is incomplete")
+                    question = db.get(
+                        Question, candidate.duplicate_of_question_id, with_for_update=True, populate_existing=True
+                    )
+                else:
+                    if approval.get("decision") != "approve":
+                        raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, "Approval is incomplete")
+                    # 单题通过只记录结论；整卷到这里才一次性建正式题。
+                    question = _accepted_question(db, job, candidate, context=read_context)
+                if question is None:
+                    raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, "Approved question is unavailable")
+                if ai_review and system_decision and (
+                    (
+                        (candidate.split_evidence or {}).get("published_question_id") not in (None, str(question.id))
+                    )
+                    or question.created_by_job_id != job.id
+                    or question.quality_status is not QuestionQuality.active
+                ):
+                    raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, "AI approved question no longer matches its publication")
+                if candidate.status is CandidateStatus.approved and comparable_content_hash(question, source=candidate) != comparable_content_hash(candidate):
+                    raise BusinessError(ErrorCode.VERSION_CONFLICT, "Published question content hash conflict")
+                accepted.append((candidate, question))
+            finally:
+                # 逐题完成后立即释放单题 PDF/PNG 字节，保持 O(1) 内存占用，同时保留整卷级摘要复用。
+                _clear_candidate_bytes(read_context)
+    finally:
+        read_context.clear()
     if zjw:
         # 组卷网逐题导入和补题共用完整校验，全部通过后才登记正式关系。
         return _finalize_zjw_import(db, job, paper, review, accepted, rejected)
@@ -1089,41 +1127,50 @@ def finalize_repaired_import(db, job, paper, candidates, review):
     """定稿卷的补题只追加原题序空位，绝不删除或更新此前通过的题。"""
     if paper.current_result_job_id != job.id:
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "原卷发布结果已变更")
+    from app.services.imports.question_source_bundle_io import SourceMaterialReadContext
+
     accepted = [row for row in candidates if row.status in {CandidateStatus.approved, CandidateStatus.duplicate}]
-    for candidate in accepted:
-        evidence = candidate.split_evidence or {}
-        if not evidence.get("generation_id"):
-            continue
-        approval = evidence.get("human_approval") or {}
-        decision = "duplicate" if candidate.status is CandidateStatus.duplicate else "approve"
-        if (approval.get("decision") != decision or approval.get("bundle_hash") != evidence.get("bundle_hash")
-                or approval.get("content_hash") != evidence.get("content_hash")):
-            raise BusinessError(ErrorCode.VERSION_CONFLICT, "修复题审核摘要冲突")
-        question_id = candidate.duplicate_of_question_id if decision == "duplicate" else None
-        question = db.get(Question, uuid.UUID(str(question_id))) if question_id else None
-        if question is None and decision != "duplicate":
-            # 补题也只在此刻建正式题，之前单题通过没有提前入库。
-            question = publish_approved_candidate(db, job, candidate)
-        if question is None or (decision == "approve" and comparable_content_hash(question, source=candidate) != comparable_content_hash(candidate)):
-            raise BusinessError(ErrorCode.VERSION_CONFLICT, "修复题发布内容冲突")
-        relation = db.scalar(select(PaperQuestion).where(PaperQuestion.paper_id == paper.id,
-                                                         PaperQuestion.source_order == candidate.source_order).with_for_update())
-        if relation is not None and relation.candidate_id == candidate.id and relation.question_id == question.id:
-            continue
-        if relation is not None and not _rejected_ancestor_relation(db, candidate, relation, job.id):
-            raise BusinessError(ErrorCode.VERSION_CONFLICT, "原卷题序已被其他结果占用")
-        if relation is None:
-            relation = PaperQuestion(paper_id=paper.id, source_order=candidate.source_order, linked_by_job_id=job.id)
-            db.add(relation)
-        # Replace only the explicitly rejected ancestor's slot; never edit its formal question.
-        relation.question_id = question.id
-        relation.candidate_id = candidate.id
-        relation.question_no = candidate.question_no
-        relation.page_range = candidate.page_range
-        relation.markdown_span = candidate.markdown_span
-        relation.block_ids = candidate.block_ids
-        relation.source_evidence = {"review_decision": decision, "bundle_hash": evidence.get("bundle_hash"),
-                                    "content_hash": evidence.get("content_hash"), "generation_id": evidence["generation_id"]}
+    read_context = SourceMaterialReadContext()
+    try:
+        for candidate in accepted:
+            evidence = candidate.split_evidence or {}
+            if not evidence.get("generation_id"):
+                continue
+            approval = evidence.get("human_approval") or {}
+            decision = "duplicate" if candidate.status is CandidateStatus.duplicate else "approve"
+            if (approval.get("decision") != decision or approval.get("bundle_hash") != evidence.get("bundle_hash")
+                    or approval.get("content_hash") != evidence.get("content_hash")):
+                raise BusinessError(ErrorCode.VERSION_CONFLICT, "修复题审核摘要冲突")
+            question_id = candidate.duplicate_of_question_id if decision == "duplicate" else None
+            question = db.get(Question, uuid.UUID(str(question_id))) if question_id else None
+            if question is None and decision != "duplicate":
+                # 补题也只在此刻建正式题，之前单题通过没有提前入库。
+                try:
+                    question = publish_approved_candidate(db, job, candidate, context=read_context)
+                finally:
+                    _clear_candidate_bytes(read_context)
+            if question is None or (decision == "approve" and comparable_content_hash(question, source=candidate) != comparable_content_hash(candidate)):
+                raise BusinessError(ErrorCode.VERSION_CONFLICT, "修复题发布内容冲突")
+            relation = db.scalar(select(PaperQuestion).where(PaperQuestion.paper_id == paper.id,
+                                                             PaperQuestion.source_order == candidate.source_order).with_for_update())
+            if relation is not None and relation.candidate_id == candidate.id and relation.question_id == question.id:
+                continue
+            if relation is not None and not _rejected_ancestor_relation(db, candidate, relation, job.id):
+                raise BusinessError(ErrorCode.VERSION_CONFLICT, "原卷题序已被其他结果占用")
+            if relation is None:
+                relation = PaperQuestion(paper_id=paper.id, source_order=candidate.source_order, linked_by_job_id=job.id)
+                db.add(relation)
+            # Replace only the explicitly rejected ancestor's slot; never edit its formal question.
+            relation.question_id = question.id
+            relation.candidate_id = candidate.id
+            relation.question_no = candidate.question_no
+            relation.page_range = candidate.page_range
+            relation.markdown_span = candidate.markdown_span
+            relation.block_ids = candidate.block_ids
+            relation.source_evidence = {"review_decision": decision, "bundle_hash": evidence.get("bundle_hash"),
+                                        "content_hash": evidence.get("content_hash"), "generation_id": evidence["generation_id"]}
+    finally:
+        read_context.clear()
     rejected = sum(row.status is CandidateStatus.rejected for row in candidates)
     pending = len(candidates) - len(accepted) - rejected
     summary = {**review, "published_count": len(accepted), "rejected_count": rejected,

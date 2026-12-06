@@ -223,7 +223,7 @@ async def update_candidate(
         assert_review_tokens(candidate, bundle_hash, content_hash)
         # Strong-read every typed source asset before setattr, approval revocation,
         # audit, provenance or embedding mutation; text-only edits are not exempt.
-        await db.run_sync(lambda sync: load_current_bundle(sync, locked.job, candidate, expected_hash=bundle_hash))
+        await db.run_sync(lambda sync: _load_bundle_with_context(sync, locked.job, candidate, expected_hash=bundle_hash))
     changes: dict[str, dict[str, object]] = {}
     if "options_json" in values:
         from app.services.questions.option_figures import assert_option_identity
@@ -667,6 +667,17 @@ def _copy_candidate_content(candidate, question, *, figures):
     question.figures = figures
 
 
+def _load_bundle_with_context(sync, job, candidate, *, expected_hash):
+    """用单次同步读上下文加载并强校验当前材料包，允许复用纯校验证明且结束即释放字节缓存。"""
+    from app.services.imports.question_source_bundle_io import SourceMaterialReadContext
+
+    context = SourceMaterialReadContext()
+    try:
+        return load_current_bundle(sync, job, candidate, expected_hash=expected_hash, context=context)
+    finally:
+        context.clear()
+
+
 async def _approve_mineru_candidate(db, *, candidate, job, identity, bundle_hash, content_hash, locked=None):
     assert_review_tokens(candidate, bundle_hash, content_hash)
     blockers = approval_blockers(candidate)
@@ -678,7 +689,7 @@ async def _approve_mineru_candidate(db, *, candidate, job, identity, bundle_hash
     def _load_bundle(sync):
         current = locked if locked is not None and locked.matches(sync, job.id, identity=identity) else None
         fresh = current.job if current is not None else sync.get(ImportJob, job.id, populate_existing=True)
-        return load_current_bundle(sync, fresh, candidate, expected_hash=bundle_hash)
+        return _load_bundle_with_context(sync, fresh, candidate, expected_hash=bundle_hash)
 
     await db.run_sync(_load_bundle)
     evidence = candidate.split_evidence or {}
@@ -740,7 +751,7 @@ async def _link_mineru_duplicate(db, *, candidate, question_id, identity, bundle
     if question is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Question not found")
     await db.run_sync(
-        lambda sync: load_current_bundle(
+        lambda sync: _load_bundle_with_context(
             sync, sync.get(ImportJob, candidate.import_job_id, populate_existing=True), candidate, expected_hash=bundle_hash
         )
     )
@@ -764,23 +775,30 @@ async def _link_mineru_duplicate(db, *, candidate, question_id, identity, bundle
     job = await db.get(ImportJob, candidate.import_job_id, populate_existing=True)
 
     def _link(sync):
+        from app.services.imports.question_source_bundle_io import SourceMaterialReadContext
+
         fresh = locked_review_job(sync, job.id)
+        read_context = SourceMaterialReadContext()
         try:
-            publish_candidate(
-                sync,
-                candidate=candidate,
-                paper_id=fresh.paper_id,
-                job_id=fresh.id,
-                kind="duplicate",
-                embedding_version=None,
-                duplicate_question_id=question.id,
-                duplicate_evidence={"review_link": True, "suggestion_only": False},
-                human_approval=granted,
-                link_relation=False,
-                copy_embedding=False,
-            )
-        except PublishingError as exc:
-            raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, str(exc)) from exc
+            try:
+                publish_candidate(
+                    sync,
+                    candidate=candidate,
+                    paper_id=fresh.paper_id,
+                    job_id=fresh.id,
+                    kind="duplicate",
+                    embedding_version=None,
+                    duplicate_question_id=question.id,
+                    duplicate_evidence={"review_link": True, "suggestion_only": False},
+                    human_approval=granted,
+                    link_relation=False,
+                    copy_embedding=False,
+                    source_context=read_context,
+                )
+            except PublishingError as exc:
+                raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, str(exc)) from exc
+        finally:
+            read_context.clear()
         remember_human_decision(candidate, granted)
         candidate.reviewed_by = identity.user_id
         candidate.reviewed_at = datetime.now(timezone.utc)
@@ -806,7 +824,7 @@ async def _reject_mineru_candidate(db, *, candidate, reason, identity, bundle_ha
     if job is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Import job not found")
     await db.run_sync(
-        lambda sync: load_current_bundle(sync, sync.get(ImportJob, job.id, populate_existing=True), candidate, expected_hash=bundle_hash)
+        lambda sync: _load_bundle_with_context(sync, sync.get(ImportJob, job.id, populate_existing=True), candidate, expected_hash=bundle_hash)
     )
     evidence = dict(candidate.split_evidence or {})
     approval = evidence.get("human_approval") or {}
