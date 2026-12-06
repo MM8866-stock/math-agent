@@ -75,6 +75,7 @@ jobs:
           PYTHONDONTWRITEBYTECODE: '1'
         run: |
           python -m pytest --noconftest -p no:cacheprovider -q \
+            tests/test_engineering_contracts.py \
             tests/test_api_auth.py \
             tests/test_browser_auth_http_unit.py \
             tests/test_browser_security_unit.py \

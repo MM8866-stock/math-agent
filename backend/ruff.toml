@@ -1,0 +1,50 @@
+# 后端 Ruff 静态检查配置（从 backend/ 执行 `ruff check app/` 自动生效）。
+# 目标：把原工程规范中可机械判定的条款下沉为 CI 门禁；存量违规通过基线显式暴露，
+# 保证新增与未豁免文件立即受约束，同时不阻塞既有流水线。
+
+target-version = "py314"
+
+[lint]
+select = [
+    "E4",   # 导入与缩进语法错误（默认）
+    "E7",   # 含 E722 裸 except（默认）
+    "E9",   # 运行期语法/IO 错误（默认）
+    "F",    # Pyflakes 未使用/未定义符号（默认）
+    "B904", # except 内重新抛出须带 `from exc` / `from None`
+    "G",    # logging 惰性占位符与禁止 .error(..., exc_info=True)
+    "N",    # PEP 8 命名约定（存量高频项在下方 ignore 显式登记）
+    "S110", # 禁止 try-except-pass 静默吞异常
+    "S608", # 禁止字符串拼接构造 SQL
+    "T20",  # 禁止业务代码用 print / pprint 替代 logging
+]
+
+# 存量违规较分散，暂不阻塞 CI，按需用以下命令暴露全量基线并逐步清零：
+#   .venv/bin/ruff check app/ --select BLE001,N802,N811,N818 --statistics
+# 2026-12-06 基线：BLE001=100, N818=25, N802=17, N811=8
+ignore = [
+    "N802",
+    "N811",
+    "N818",
+]
+
+[lint.per-file-ignores]
+# 合法 CLI 输出入口允许使用 print。
+"app/cli.py" = ["T201"]
+
+# 以下为 2026-12-06 存量违规基线（待后续逐项清理，新增/其他文件已被硬拦截）：
+"app/api/browser_auth.py" = ["S110"]
+"app/rpc/errors.py" = ["T201"]
+"app/services/imports/ai_review.py" = ["S110"]
+"app/services/imports/ai_review_materials.py" = ["S110"]
+"app/services/imports/llm_question_split.py" = ["B904"]
+"app/services/imports/stages/mineru.py" = ["B904"]
+"app/services/imports/stages/prepare_pdf.py" = ["B904"]
+"app/services/imports/stages/split.py" = ["B904"]
+"app/services/imports/worker_leases.py" = ["T201"]
+"app/services/settings/model_providers.py" = ["B904"]
+"app/services/zjw/javascript_challenge.py" = ["S110"]
+"app/tasks/celery_app.py" = ["G201"]
+"app/tasks/celery_healthcheck.py" = ["S110"]
+"app/utils/errors.py" = ["B904"]
+"app/utils/security.py" = ["B904"]
+"app/utils/tracing_middleware.py" = ["G201"]
