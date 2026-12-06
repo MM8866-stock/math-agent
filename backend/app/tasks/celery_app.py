@@ -226,6 +226,15 @@ if settings.MODEL_METRICS_MAINTENANCE_DATABASE_URL:
     }
 
 
+@worker_process_init.connect(weak=False)
+def _dispose_inherited_db_pools(**_: object) -> None:
+    """Fork 后丢弃父进程遗留的连接池句柄，避免多个子进程共用同一条 PostgreSQL 套接字。"""
+    from app.database import async_engine, sync_engine
+
+    sync_engine.dispose(close=False)
+    async_engine.sync_engine.dispose(close=False)
+
+
 @worker_process_init.connect
 def _start_runtime_selection_listener(**_: object) -> None:
     """Worker 子进程显式启动可选的缓存失效监听。"""

@@ -96,7 +96,8 @@ rotate_log_if_needed() {
 
 # 三个标准流都要接到日志或 /dev/null：只要后台进程还持有调用方的管道写端，
 # 管道另一头就读不到 EOF，脚本经 `| tail` 调用时会一直挂住。
-# exec 之后再起后台任务，$! 才是真正长驻的进程，而不是中间子 shell。
+# 用独立会话（os.setsid）+ 忽略 SIGHUP 再 execvp 启动，避免调用终端退出时向
+# Celery 等覆写 SIGHUP 处理器的后台服务发送挂断信号，导致 worker 池异常重启。
 spawn_service() {
   local name="$1" cwd="$2"
   shift 2
@@ -104,7 +105,13 @@ spawn_service() {
   (
     cd "${cwd}" || exit 1
     exec </dev/null >>"${LOG_DIR}/${name}.log" 2>&1
-    nohup "$@" &
+    "${VENV_PYTHON}" -S -c 'import os, signal, sys
+signal.signal(signal.SIGHUP, signal.SIG_IGN)
+try:
+    os.setsid()
+except PermissionError:
+    pass
+os.execvp(sys.argv[1], sys.argv[1:])' "$@" &
     printf '%s' "$!" >"${PID_DIR}/${name}.pid"
   )
 }
@@ -178,7 +185,7 @@ start_service() {
     api)
       spawn_service api "${BACKEND_DIR}" \
         "${VENV_PYTHON}" -m uvicorn app.main:app \
-        --host "${API_HOST}" --port "${API_PORT}" --no-proxy-headers --reload
+        --host "${API_HOST}" --port "${API_PORT}" --no-proxy-headers --reload --reload-dir app
       ;;
     worker)
       spawn_service worker "${BACKEND_DIR}" \

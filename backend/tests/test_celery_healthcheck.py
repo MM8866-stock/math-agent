@@ -80,3 +80,27 @@ def test_redis_probe_uses_short_timeouts_and_closes_client(monkeypatch):
     assert captured["kwargs"]["socket_connect_timeout"] == 1.0
     assert captured["kwargs"]["socket_timeout"] == 1.0
     assert fake.closed
+
+
+def test_database_engines_enable_pre_ping_and_worker_process_init_disposes_pools(monkeypatch):
+    """确认引擎开启 pool_pre_ping，且 fork 子进程初始化时以 close=False 丢弃父进程遗留连接池。"""
+    from app import database
+    from app.tasks import celery_app as celery_module
+
+    assert database.sync_engine.pool._pre_ping is True
+    assert database.async_engine.sync_engine.pool._pre_ping is True
+
+    calls: list[tuple[str, bool]] = []
+    monkeypatch.setattr(
+        database.sync_engine,
+        "dispose",
+        lambda *, close=True: calls.append(("sync", close)),
+    )
+    monkeypatch.setattr(
+        database.async_engine.sync_engine,
+        "dispose",
+        lambda *, close=True: calls.append(("async", close)),
+    )
+
+    celery_module._dispose_inherited_db_pools()
+    assert calls == [("sync", False), ("async", False)]

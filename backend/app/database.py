@@ -11,6 +11,7 @@ async_engine = create_async_engine(
     settings.DATABASE_URL_ASYNC,
     echo=settings.SQLALCHEMY_ECHO,
     hide_parameters=True,  # Credentials and session digests must not enter SQL logs.
+    pool_pre_ping=True,
     pool_size=20,
     max_overflow=10,
 )
@@ -27,6 +28,7 @@ sync_engine = create_engine(
     settings.DATABASE_URL_SYNC,
     echo=settings.SQLALCHEMY_ECHO,
     hide_parameters=True,  # Credentials and session digests must not enter SQL logs.
+    pool_pre_ping=True,
     pool_size=10,
     max_overflow=5,
 )
