@@ -40,6 +40,8 @@ def classify_similarity(score: float) -> str:
 
 def decide_duplicate(candidate: object, matches: Iterable[object], *, policy=None) -> DuplicateDecision:
     """Apply frozen similarity bands, then require one full structural match."""
+    if policy is not None and not bool(getattr(policy, "duplicate_detection_enabled", True)):
+        return DuplicateDecision(kind="new")
     similar = float(policy.similar_candidate_threshold) if policy is not None else SIMILAR_THRESHOLD
     automatic = float(policy.auto_duplicate_threshold) if policy is not None else AUTO_DUPLICATE_THRESHOLD
     high_matches = [match for match in matches if _score(match) >= automatic]

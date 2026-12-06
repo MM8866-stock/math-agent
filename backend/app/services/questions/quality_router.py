@@ -10,12 +10,13 @@ from typing import Mapping
 
 @dataclass(frozen=True)
 class ReviewPolicySnapshot:
-    """冻结的审核策略：版本、自动批准阈值与抽样比例。"""
+    """冻结的审核策略：版本、自动批准阈值、重复判定开关与抽样比例。"""
     version: int
     auto_approve_enabled: bool
     auto_approve_min_confidence: Decimal
     provisional_min_confidence: Decimal
     random_sample_rate: Decimal
+    duplicate_detection_enabled: bool = True
     similar_candidate_threshold: Decimal = Decimal("0.92")
     auto_duplicate_threshold: Decimal = Decimal("0.98")
 
@@ -28,6 +29,7 @@ class ReviewPolicySnapshot:
             auto_approve_min_confidence=Decimal(str(policy.auto_approve_min_confidence)),
             provisional_min_confidence=Decimal(str(policy.provisional_min_confidence)),
             random_sample_rate=Decimal(str(policy.random_sample_rate)),
+            duplicate_detection_enabled=bool(getattr(policy, "duplicate_detection_enabled", True)),
             similar_candidate_threshold=Decimal(str(getattr(policy, "similar_candidate_threshold", "0.92"))),
             auto_duplicate_threshold=Decimal(str(getattr(policy, "auto_duplicate_threshold", "0.98"))),
         )
@@ -41,6 +43,7 @@ class ReviewPolicySnapshot:
             auto_approve_min_confidence=Decimal(str(value["auto_approve_min_confidence"])),
             provisional_min_confidence=Decimal(str(value["provisional_min_confidence"])),
             random_sample_rate=Decimal(str(value["random_sample_rate"])),
+            duplicate_detection_enabled=bool(value.get("duplicate_detection_enabled", True)),
             similar_candidate_threshold=Decimal(str(value.get("similar_candidate_threshold", "0.92"))),
             auto_duplicate_threshold=Decimal(str(value.get("auto_duplicate_threshold", "0.98"))),
         )

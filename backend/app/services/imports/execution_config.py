@@ -349,6 +349,7 @@ def execution_summary(inputs):
             "auto_approve_min_confidence",
             "provisional_min_confidence",
             "random_sample_rate",
+            "duplicate_detection_enabled",
             "similar_candidate_threshold",
             "auto_duplicate_threshold",
         ),
@@ -404,6 +405,13 @@ def execution_summary(inputs):
         warnings.append(retired)
     review = inputs.get("review_policy_snapshot")
     if isinstance(review, dict):
+        if "duplicate_detection_enabled" not in review:
+            add(
+                "review_policy_snapshot.duplicate_detection_enabled",
+                "duplicate_detection_enabled",
+                True,
+                "legacy-fixed-default",
+            )
         for key, value in (
             ("similar_candidate_threshold", "0.92"),
             ("auto_duplicate_threshold", "0.98"),

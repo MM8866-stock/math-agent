@@ -28,7 +28,7 @@ from app.models import (
     QuestionEmbedding,
     ReviewPolicy,
 )
-from app.services.questions.duplicate_matcher import DuplicateMatch, decide_duplicate
+from app.services.questions.duplicate_matcher import DuplicateDecision, DuplicateMatch, decide_duplicate
 from app.services.questions.embedding_text import build_embedding_text, embedding_content_hash
 from app.services.questions.embeddings import find_similar_questions
 from app.services.questions.publishing import Publication, publish_candidate
@@ -550,6 +550,7 @@ def commit_publication(
     evidence = _publication_evidence(snapshot)
     if candidate.hard_gate_failed and not snapshot.human_approved:
         if (active is not None and snapshot.vector is not None
+            and (policy is None or bool(getattr(policy, "duplicate_detection_enabled", True)))
             and "llm_split_requires_review" in (candidate.split_evidence or {}).get("hard_gate_reasons", [])):
             matches = _matches(db, snapshot.vector, active.embedding_version)
             if matches:
@@ -589,9 +590,14 @@ def commit_publication(
             "Publication requires a current-namespace vector",
             details={"retryable": True},
         )
-    _require_complete_namespace(db, active.embedding_version)
-    matches = _matches(db, snapshot.vector, active.embedding_version)
-    duplicate = decide_duplicate(candidate, matches, retrieval_complete=True)
+    assert policy is not None
+    policy_snapshot = ReviewPolicySnapshot.from_policy(policy)
+    if policy_snapshot.duplicate_detection_enabled:
+        _require_complete_namespace(db, active.embedding_version)
+        matches = _matches(db, snapshot.vector, active.embedding_version)
+        duplicate = decide_duplicate(candidate, matches, policy=policy_snapshot)
+    else:
+        duplicate = DuplicateDecision(kind="new")
     if duplicate.kind == "must_review":
         return publish_candidate(
             db,
@@ -623,8 +629,7 @@ def commit_publication(
             copy_embedding=False,
         )
 
-    assert policy is not None
-    decision = route_quality(candidate, ReviewPolicySnapshot.from_policy(policy))
+    decision = route_quality(candidate, policy_snapshot)
     publication = _publish_formal_question(
         db,
         candidate=candidate,

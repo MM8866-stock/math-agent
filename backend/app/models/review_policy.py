@@ -51,6 +51,9 @@ class ReviewPolicy(Base):
         Numeric(5, 4), nullable=False
     )
     random_sample_rate: Mapped[Decimal] = mapped_column(Numeric(5, 4), nullable=False)
+    duplicate_detection_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default="true"
+    )
     similar_candidate_threshold: Mapped[Decimal] = mapped_column(
         Numeric(5, 4), nullable=False
     )

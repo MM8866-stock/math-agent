@@ -33,6 +33,7 @@ DEFAULT_POLICY = {
     "auto_approve_min_confidence": 0.95,
     "provisional_min_confidence": 0.8,
     "random_sample_rate": 0.1,
+    "duplicate_detection_enabled": True,
     "similar_candidate_threshold": 0.92,
     "auto_duplicate_threshold": 0.98,
 }
@@ -464,6 +465,56 @@ async def test_review_policy_changes_append_audit_events_with_only_diffs(http_cl
     assert [event.review_policy_version for event in events] == [1, 2, 3]
     assert set(events[1].changes) == {"auto_approve_min_confidence"}
     assert set(events[2].changes) == {"auto_approve_min_confidence"}
+
+
+@pytest.mark.asyncio
+async def test_duplicate_detection_toggle_preserves_thresholds_and_audits_diff(
+    http_client,
+):
+    """验证关闭重复判定仅变更布尔开关，保留既有阈值并精确写入审计差异。"""
+    headers = _authorization(ADMIN_ID, "admin")
+    await http_client.get("/api/v1/settings/review-policy", headers=headers)
+
+    updated = await http_client.put(
+        "/api/v1/settings/review-policy",
+        headers=headers,
+        json=_policy_update(
+            1,
+            duplicate_detection_enabled=False,
+            similar_candidate_threshold=0.97,
+            auto_duplicate_threshold=0.98,
+        ),
+    )
+    assert updated.status_code == 200
+    body = updated.json()
+    assert body["version"] == 2
+    assert body["duplicate_detection_enabled"] is False
+    assert body["similar_candidate_threshold"] == 0.97
+    assert body["auto_duplicate_threshold"] == 0.98
+
+    invalid = await http_client.put(
+        "/api/v1/settings/review-policy",
+        headers=headers,
+        json=_policy_update(2, duplicate_detection_enabled="false"),
+    )
+    assert invalid.status_code == 422
+
+    restored = await http_client.post(
+        "/api/v1/settings/review-policy/restore-defaults",
+        headers=headers,
+        json={"version": 2},
+    )
+    assert restored.status_code == 200
+    assert restored.json() == {"version": 3, **DEFAULT_POLICY}
+
+    async with TestSessionLocal() as session:
+        events = (
+            await session.scalars(select(AuditEvent).order_by(AuditEvent.created_at))
+        ).all()
+    assert events[1].changes["duplicate_detection_enabled"] == {
+        "old": True,
+        "new": False,
+    }
 
 
 def _provider_create(**overrides) -> dict:

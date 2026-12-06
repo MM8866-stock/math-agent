@@ -24,7 +24,7 @@ from app.services.imports.recognition import PIPELINE_MINERU_REGION, PIPELINE_ZJ
 from app.services.imports.review_mode import automatic_review_enabled
 from app.services.imports.stages.mineru import _lease_expired
 from app.services.imports.stages.prepare_pdf import ImportStageError, ImportStageSuperseded
-from app.services.questions.duplicate_matcher import DuplicateMatch, decide_duplicate
+from app.services.questions.duplicate_matcher import DuplicateDecision, DuplicateMatch, decide_duplicate
 from app.services.questions.embeddings import (
     EmbeddingRepositoryError,
     assert_embedding_namespace_readable,
@@ -149,8 +149,8 @@ def _publish(db: Session, attempt: _Attempt) -> list[QuestionCandidate]:
         ).all()
         if row.candidate_id is not None
     }
-    # 命名空间可读性只校验一次；循环内 ANN 不再重复查 ModelBinding。
-    if any(not manual_content_missing(c) for c in route_candidates):
+    # 命名空间可读性只校验一次；关闭重复判定时不执行 ANN 相似检索。
+    if attempt.policy.duplicate_detection_enabled and any(not manual_content_missing(c) for c in route_candidates):
         assert_embedding_namespace_readable(db, attempt.embedding_version)
     question_cache: dict[uuid.UUID, Question] = {}
     defer_relations = job.job_type is not ImportJobType.initial_import
@@ -165,14 +165,17 @@ def _publish(db: Session, attempt: _Attempt) -> list[QuestionCandidate]:
         embedding = embeddings_by_candidate.get(candidate.id)
         if embedding is None:
             raise _error("CANDIDATE_EMBEDDING_MISSING", "候选题向量缺失", retryable=False)
-        matches = _matches(
-            db,
-            embedding.embedding,
-            attempt.embedding_version,
-            question_cache=question_cache,
-            skip_namespace_check=True,
-        )
-        duplicate = decide_duplicate(candidate, matches, policy=attempt.policy)
+        if attempt.policy.duplicate_detection_enabled:
+            matches = _matches(
+                db,
+                embedding.embedding,
+                attempt.embedding_version,
+                question_cache=question_cache,
+                skip_namespace_check=True,
+            )
+            duplicate = decide_duplicate(candidate, matches, policy=attempt.policy)
+        else:
+            duplicate = DuplicateDecision(kind="new")
         if mineru_gate:
             quality = None if ai_review or duplicate.kind in {"must_review", "duplicate"} else route_quality(candidate, attempt.policy)
             _kind, evidence = mineru_route_decision(duplicate, quality)

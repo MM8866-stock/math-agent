@@ -59,6 +59,7 @@ class ReviewPolicyValues(_StrictSettingsModel):
     auto_approve_min_confidence: PolicyRatio
     provisional_min_confidence: PolicyRatio
     random_sample_rate: PolicyRatio
+    duplicate_detection_enabled: bool = Field(default=True, strict=True)
     similar_candidate_threshold: PolicyRatio
     auto_duplicate_threshold: PolicyRatio
 

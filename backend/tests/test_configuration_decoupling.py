@@ -73,8 +73,42 @@ def test_legacy_thresholds_are_historical_not_current():
             "random_sample_rate": "0",
         }
     )
+    assert policy.duplicate_detection_enabled is True
     assert policy.similar_candidate_threshold == Decimal(".92")
     assert policy.auto_duplicate_threshold == Decimal(".98")
+
+
+def test_disabled_duplicate_detection_treats_matches_as_new_without_clearing_thresholds():
+    candidate = SimpleNamespace(
+        stem_text="2+2", question_type="fill_blank", options_json={}, answer_text="4"
+    )
+    target = SimpleNamespace(id=uuid.uuid4(), **candidate.__dict__)
+    conflict_target = SimpleNamespace(
+        id=uuid.uuid4(), **{**candidate.__dict__, "answer_text": "5"}
+    )
+    policy = ReviewPolicySnapshot.from_state(
+        {
+            "version": 3,
+            "auto_approve_enabled": True,
+            "auto_approve_min_confidence": ".95",
+            "provisional_min_confidence": ".8",
+            "random_sample_rate": "0",
+            "duplicate_detection_enabled": False,
+            "similar_candidate_threshold": ".97",
+            "auto_duplicate_threshold": ".98",
+        }
+    )
+    for matches in (
+        [{"question": target, "question_id": target.id, "score": 1.0}],
+        [{"question": conflict_target, "question_id": conflict_target.id, "score": 1.0}],
+    ):
+        result = decide_duplicate(candidate, matches, policy=policy)
+        assert result.kind == "new"
+        assert result.question_id is None
+        assert result.evidence is None
+    assert policy.similar_candidate_threshold == Decimal(".97")
+    assert policy.auto_duplicate_threshold == Decimal(".98")
+    assert policy.to_state()["duplicate_detection_enabled"] is False
 
 
 def test_provisional_is_refused_at_both_automatic_gates(monkeypatch):

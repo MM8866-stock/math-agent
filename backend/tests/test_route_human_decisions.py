@@ -271,3 +271,33 @@ def test_route_refreshes_human_decision_committed_after_claim(routing):
     assert unreviewed.status is CandidateStatus.review_required
     assert routing.job.stage_outputs["routing"]["created_count"] == 1
     assert routing.job.stage_outputs["routing"]["relations"] is None
+
+
+def test_route_skips_duplicate_matching_when_duplicate_detection_disabled(routing, monkeypatch):
+    """验证关闭重复判定时分流跳过相似检索并按新题放行，不产出重复建议。"""
+    routing.job.stage_inputs = {
+        **routing.job.stage_inputs,
+        "review_policy_snapshot": {
+            **routing.job.stage_inputs["review_policy_snapshot"],
+            "duplicate_detection_enabled": False,
+        },
+    }
+    monkeypatch.setattr(
+        route,
+        "assert_embedding_namespace_readable",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("should not check namespace")),
+    )
+    monkeypatch.setattr(
+        route,
+        "_matches",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("should not run ANN matches")),
+    )
+
+    route.run_route(routing, routing.job.id)
+
+    for candidate in routing.candidates:
+        assert candidate.status is CandidateStatus.review_required
+        assert candidate.duplicate_of_question_id is None
+        assert candidate.duplicate_evidence["reason"] == "auto_approved"
+        assert "similar_matches" not in candidate.duplicate_evidence
+        assert "suggested_question_id" not in candidate.duplicate_evidence

@@ -18,6 +18,7 @@ DEFAULT_REVIEW_POLICY = ReviewPolicyValues(
     auto_approve_min_confidence=Decimal("0.9500"),
     provisional_min_confidence=Decimal("0.8000"),
     random_sample_rate=Decimal("0.1000"),
+    duplicate_detection_enabled=True,
     similar_candidate_threshold=Decimal("0.9200"),
     auto_duplicate_threshold=Decimal("0.9800"),
 )
@@ -55,6 +56,7 @@ def _new_policy(
             str(payload["provisional_min_confidence"])
         ),
         random_sample_rate=Decimal(str(payload["random_sample_rate"])),
+        duplicate_detection_enabled=bool(payload["duplicate_detection_enabled"]),
         similar_candidate_threshold=Decimal(
             str(payload["similar_candidate_threshold"])
         ),
