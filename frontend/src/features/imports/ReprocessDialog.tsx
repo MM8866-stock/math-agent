@@ -113,7 +113,7 @@ export function ReprocessDialog({ jobId, mode, parentPipeline, parentSource, onC
       <p className="text-sm text-slate-600">{mode === 'resplit'
         ? '复用已有 Markdown，新任务将保留旧结果，不会直接正式入库。'
         : mode === 'relocate'
-          ? '复用已核验的 MinerU 版面产物，跳过 OCR 直达整卷定位阶段；新任务将保留旧结果，不会直接正式入库。若当前 MinerU 配置与父任务不一致，提交时将拒绝复用。'
+          ? '复用已核验的 MinerU 版面产物，跳过 OCR 直达整卷定位阶段，并保留旧结果；后续整卷定位、识别与审核仍会调用模型并可能产生费用。是否自动通过取决于所选配置的审核策略，自动审核策略下全部通过将按门禁自动发布。若所选配置的 MinerU 指纹与父任务不一致，提交时将拒绝复用。'
           : '将创建新的处理任务并重新解析，保留旧结果；是否自动通过取决于所选配置的审核策略，发布仍遵守已有门禁。重新处理可能再次产生模型费用，整卷 MinerU 流程还会重跑 OCR。'}</p>
       {mode === 'reparse' ? <MineruRegionChoice option={options?.mineru_region} zjwOption={options?.zjw_question} source={parentSource} selected={useNewFlow} onChange={(value) => { setPreviewState(null); setUseNewFlow(value) }} disabled={busy || submitted} parentRetired={parentRetired} /> : null}
       <fieldset disabled={busy || submitted} className="space-y-2 rounded-xl border border-slate-200 p-4">

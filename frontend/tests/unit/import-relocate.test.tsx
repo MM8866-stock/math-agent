@@ -149,6 +149,8 @@ describe('重新定位（relocate）入口与弹窗', () => {
 
     expect(screen.getByRole('heading', { name: '重新定位？' })).toBeVisible()
     expect(screen.getByText(/复用已核验的 MinerU 版面产物/)).toBeVisible()
+    expect(screen.getByText(/可能产生费用/)).toBeVisible()
+    expect(screen.getByText(/按门禁自动发布/)).toBeVisible()
 
     await waitFor(() => {
       expect(mockGetReprocessConfig).toHaveBeenCalledWith('job-mineru-1', {
