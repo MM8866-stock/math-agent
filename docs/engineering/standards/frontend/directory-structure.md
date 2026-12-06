@@ -1,50 +1,20 @@
 # 前端目录结构
 
-> 本文记录 Next.js 前端的实际代码组织方式。
+> 本文记录 Next.js App Router 前端的顶层分层职责，具体子域列表直接以 `frontend/src/` 源码为准。界面层禁止直连默认 `axios` 导入已由 `frontend/eslint.config.mjs` 强制。
 
-## 概览
+## 顶层分层职责
 
-前端使用 Next.js App Router。路由页位于 `src/app`，业务界面和交互按领域放入 `src/features`，跨领域的通用界面放入 `src/components`。API 客户端、身份信息、通用钩子和展示适配器放入 `src/lib`。当前图标资源使用 `src/app/favicon.ico`；仓库没有单独的 `public/` 静态资源目录。
+| 路径 | 职责边界 |
+|---|---|
+| `frontend/src/app/` | Next.js 路由页面、根布局、`globals.css` 与 `favicon.ico`；路由页仅作薄壳挂载 `src/features/` 业务组件 |
+| `frontend/src/features/` | 按业务域组织的交互页面、专用子组件、专用钩子、展示转换与功能样式 |
+| `frontend/src/components/` | 确认跨多个业务域复用的基础 UI 组件；仅单一功能使用的组件留在对应 `features/` 目录 |
+| `frontend/src/lib/api/` | 分域 API 客户端、同源运行时基址（`runtime.ts`）与共享 DTO（`types.ts` 经 `index.ts` 导出） |
+| `frontend/src/lib/auth/` | 浏览器认证状态（`AuthProvider`、`useCurrentUser`）、安装标识与角色类型 |
+| `frontend/src/lib/hooks/` | 跨功能复用的异步生命周期钩子（如 `usePolling`、`useLatestRequest`） |
+| `frontend/src/lib/view-models/` | 接口数据到界面文案/状态的共享适配器（如 `errors.ts`） |
 
-## 目录布局
+## 命名与静态资源约定
 
-~~~text
-frontend/src/
-├── app/                     # Next.js 路由页面、根布局与全局样式
-├── components/              # 跨功能共享的界面组件
-├── features/
-│   ├── difficulty-reference/# 难度参考批次与盲审标注
-│   ├── imports/             # 导入中心、区域裁剪审核与识别对比
-│   ├── paper-composer/      # 条件式智能组卷与成卷快照查看
-│   ├── papers/              # 试卷列表和详情
-│   ├── questions/           # 题库、题目详情、初加工与元数据分析
-│   ├── reviews/             # 审核队列与按卷/逐题审核工作台
-│   └── settings/            # 审核策略、模型服务与用量统计设置
-└── lib/
-    ├── api/                 # 分域 API 客户端、同源基址（runtime.ts）与 DTO
-    ├── auth/                # 浏览器认证状态（AuthProvider）与角色类型
-    ├── hooks/               # 跨功能复用的 React 钩子
-    └── view-models/         # 接口数据到界面状态的转换
-~~~
-
-## 模块组织
-
-- `src/app` 的路由页负责把路由映射到功能组件，例如 `app/imports/page.tsx` 渲染 `features/imports/ImportCenter`。复杂交互与页面布局放在对应功能目录。
-- 可被多个功能复用的基础组件放入 `src/components`；仅被一个功能使用的组件留在 `src/features/<功能>`。
-- 某个功能的专用钩子、展示转换和样式与功能组件一起放在该功能目录；确认跨功能复用后再迁入 `src/lib`。
-- `src/lib/api` 按接口领域拆分客户端函数；共享接口类型集中在 `api/types.ts`，通过 `api/index.ts` 导出。
-- 全局样式入口为 `src/app/globals.css`。复杂且范围明确的功能样式可以单独放在对应功能目录，例如 `features/settings/provider-setup.css`。
-- 当前站点图标采用 Next.js 的 `src/app/favicon.ico` 文件约定。新增需要使用根路径公开访问的静态文件时，先确认确有此需求，再使用 Next.js 的 `public/` 目录。
-
-## 命名约定
-
-- 路由段与目录采用 Next.js 约定；动态路由段使用方括号，如 `papers/[paperId]`。
-- React 组件文件采用描述组件的 PascalCase 名称，如 `QuestionLibrary.tsx`；组件以具名导出为主。
-- 钩子使用 `useXxx` 命名，接口和数据类型使用 `PascalCase`，工具函数和变量使用 `camelCase`。
-- API 模块采用领域名小写文件名，如 `imports.ts`、`questions.ts`；样式文件使用描述功能的名称。
-
-## 示例
-
-- 导入入口与功能主体：`src/app/imports/page.tsx`、`src/features/imports/ImportCenter.tsx`。
-- 题目接口和视图转换：`src/lib/api/questions.ts`、`src/lib/view-models/questions.ts`。
-- 通用页面部件：`src/components/Pagination.tsx`。
+- React 组件文件采用 `PascalCase` 且以具名导出为主；自定义钩子文件与导出名保持 `useXxx` 一致；API 领域模块采用小写文件名。
+- 站点图标沿用 `src/app/favicon.ico`，当前仓库无 `public/` 静态目录；确需根路径公开静态文件时先确认再引入。

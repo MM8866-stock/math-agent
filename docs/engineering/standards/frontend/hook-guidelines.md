@@ -1,34 +1,15 @@
 # 钩子规范
 
-> 本文记录自定义 React 钩子的放置、取数和异步生命周期约定。
+> `react-hooks/rules-of-hooks`、`react-hooks/exhaustive-deps` 与 `react-hooks/set-state-in-effect` 均已由 `frontend/eslint.config.mjs` 强制；本文仅保留本项目的取数与异步生命周期约定。
 
-## 概览
+## 项目取数约定
 
-项目没有使用 React Query、SWR 或其他服务端状态库。接口请求由 `src/lib/api` 中的 Axios 领域函数发出，页面/功能组件管理其加载结果；跨功能的异步竞态和轮询能力位于 `src/lib/hooks`。
+- 项目**未引入 React Query、SWR** 等服务端状态库；接口请求通过 `frontend/src/lib/api/` 领域函数发出，页面/功能组件自行管理加载、空态与错误结果，错误翻译统一使用 `toErrorView`。
+- **后台轮询**：统一使用 `frontend/src/lib/hooks/usePolling.ts`（支持页面隐藏暂停、失败退避与卸载清理），不各自手写长期 `setInterval`。约定：`tick` 返回 `false` 或抛错触发退避，返回 `true` 或 `void` 视为成功，并在终态停止轮询。
+- **并发请求竞态**：搜索、分页或快速切换详情时，使用 `frontend/src/lib/hooks/useLatestRequest.ts` 或请求序号丢弃过期响应，防止旧请求覆盖新选择。
 
-## 自定义钩子模式
+## 钩子放置与边界
 
-- 跨功能复用的钩子放在 `src/lib/hooks`；只有一个功能使用的钩子放在对应 `src/features/<功能>`，例如 `features/settings/useProviderModels.ts`。
-- 钩子只封装状态逻辑、浏览器生命周期或可复用行为，不把页面的所有业务决策藏进一个通用钩子。
-- 返回值保持窄而明确；确需在组件依赖数组中使用的回调或对象，保持引用稳定。
-- 副作用中的异步请求要清理定时器、订阅和旧请求结果；只在当前请求仍有效时更新界面状态。
-- 遵守 ESLint 的 `react-hooks/set-state-in-effect` 规则：不要在副作用主体中同步更新状态来重置或推导界面。将状态转换放在用户事件、异步回调或订阅回调中。
-
-## 数据获取
-
-- 组件经 `src/lib/api` 的领域模块调用接口，如 `listQuestions`；不要在多个组件里重复拼 URL 和请求配置。
-- 页面负责决定何时加载、保留哪些结果、显示何种加载/错误状态；共享的错误翻译使用 `toErrorView`。
-- 需要轮询的后台任务使用 `usePolling`，不要各自拼装永久运行的 `setInterval`。当前钩子支持页面隐藏时暂停、失败退避和卸载清理。
-- 搜索、切换详情或分页会产生并发请求时，使用请求序号或 `useLatestRequest` 防止过期响应覆盖新状态。
-- 该方案不提供自动缓存、请求去重或全局失效；需要这些能力时先定义实际一致性需求，再决定是否调整项目数据层。
-
-## 命名约定
-
-- 自定义钩子必须以 `use` 开头，并遵循 `camelCase`，例如 `useLatestRequest`、`usePolling`、`useProviderModels`。
-- 文件名与导出的钩子名称一致；与功能绑定的钩子使用功能目录。
-
-## 常见问题
-
-- `useEffect` 只适合连接外部系统、浏览器生命周期或启动异步加载；根据另一个状态计算的值优先直接计算，不重复存入状态。
-- 请求失败要保留可理解的中文提示；不要把 Axios 原始异常对象直接展示给用户。
-- `usePolling` 的 `tick` 返回 `false` 或抛出异常表示本次失败，会触发退避；返回 `true` 或 `void` 表示成功。
+- 跨功能复用钩子放 `frontend/src/lib/hooks/`，单功能专用钩子留在对应 `frontend/src/features/` 目录。
+- 钩子仅封装状态逻辑或浏览器生命周期，不把整页业务决策塞进单一通用钩子；可由已有状态直接推导的值不额外存 `useState`。
+- 副作用必须清理定时器、订阅与失效回调；请求失败须向用户展示可行动中文提示，不直接渲染原始 Axios 异常对象。
