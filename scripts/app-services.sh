@@ -23,6 +23,8 @@ REDIS_PORT="${MATH_AGENT_REDIS_PORT:-6379}"
 ALL_SERVICES="api worker beat web"
 STOP_TIMEOUT_SECONDS="${MATH_AGENT_STOP_TIMEOUT_SECONDS:-15}"
 READY_TIMEOUT_SECONDS="${MATH_AGENT_READY_TIMEOUT_SECONDS:-60}"
+LOG_MAX_BYTES="${MATH_AGENT_LOG_MAX_BYTES:-52428800}"
+LOG_BACKUPS="${MATH_AGENT_LOG_BACKUPS:-3}"
 
 usage() {
   cat >&2 <<'EOF'
@@ -73,12 +75,32 @@ service_pid() {
   printf '%s' "${pid}"
 }
 
+# 启动前按大小轮转单服务日志（默认上限 50 MiB，保留 3 份），避免长期运行撑爆磁盘。
+rotate_log_if_needed() {
+  local log_file="$1" size idx next_idx
+  [[ -f "${log_file}" ]] || return 0
+  [[ "${LOG_MAX_BYTES}" =~ ^[0-9]+$ ]] && (( LOG_MAX_BYTES > 0 )) || return 0
+  size="$(wc -c < "${log_file}" | tr -d ' ')"
+  (( size >= LOG_MAX_BYTES )) || return 0
+  if [[ "${LOG_BACKUPS}" =~ ^[0-9]+$ ]] && (( LOG_BACKUPS > 0 )); then
+    rm -f "${log_file}.${LOG_BACKUPS}"
+    for (( idx = LOG_BACKUPS - 1; idx >= 1; idx-- )); do
+      next_idx=$(( idx + 1 ))
+      [[ -f "${log_file}.${idx}" ]] && mv -f "${log_file}.${idx}" "${log_file}.${next_idx}"
+    done
+    mv -f "${log_file}" "${log_file}.1"
+  else
+    : > "${log_file}"
+  fi
+}
+
 # 三个标准流都要接到日志或 /dev/null：只要后台进程还持有调用方的管道写端，
 # 管道另一头就读不到 EOF，脚本经 `| tail` 调用时会一直挂住。
 # exec 之后再起后台任务，$! 才是真正长驻的进程，而不是中间子 shell。
 spawn_service() {
   local name="$1" cwd="$2"
   shift 2
+  rotate_log_if_needed "${LOG_DIR}/${name}.log"
   (
     cd "${cwd}" || exit 1
     exec </dev/null >>"${LOG_DIR}/${name}.log" 2>&1
