@@ -41,7 +41,7 @@ from app.schemas.layout_capacity import LayoutCapacityRecoveryRequest
 from app.services.imports.layout_capacity_recovery import recover_layout_capacity
 from app.services.imports.limits import MAX_LAYOUT_INPUT_CHARS
 from app.services.imports.deletion import delete_import, delete_job_result
-from app.services.imports.queries import get_import_job, list_import_jobs
+from app.services.imports.queries import get_import_job, get_workbench_counts, list_import_jobs
 from app.services.imports.reprocessing import create_reprocess_job
 from app.tasks.parse_tasks import dispatch_import_job, try_dispatch_import_job
 from app.utils.tracing import normalize_trace_id, trace_context
@@ -186,6 +186,15 @@ async def list_jobs(
         completion=completion, page=page, page_size=page_size,
     )
     return {**result, "page": page, "page_size": page_size}
+
+
+@router.get("/workbench-counts")
+async def workbench_counts(
+    identity: Identity = Depends(get_current_identity),
+    db: AsyncSession = Depends(get_async_session),
+):
+    """返回当前登录用户可见的全局导入待处理与待审核试卷计数。"""
+    return await get_workbench_counts(db, identity=identity)
 
 
 @router.get("/recognition-options")

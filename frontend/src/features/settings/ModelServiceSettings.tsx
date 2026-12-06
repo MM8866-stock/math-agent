@@ -5,7 +5,7 @@
 
 'use client'
 
-import { CheckCircle2, CircleAlert, ArrowRight } from 'lucide-react'
+import { CheckCircle2, CircleAlert } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { getModelBindings, getModelProviders, type ModelBindingPurposeDto, type ModelProviderDto } from '@/lib/api'
@@ -227,45 +227,33 @@ export function ModelServiceSettings() {
           </button>
         </div>
       ) : null}
-      <section aria-label="模型配置就绪清单" className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-2xs">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h3 className="text-sm font-semibold text-slate-900">导入与审题配置引导</h3>
-            <p className="text-xs text-slate-500">按顺序完成以下核心配置即可开启导入流程，点击卡片可直达对应页签。</p>
-          </div>
-        </div>
-        <div className="mt-3 grid gap-2.5 sm:grid-cols-2 xl:grid-cols-4">
-          {readinessSteps.map((item) => (
-            <button
-              key={item.step}
-              type="button"
-              onClick={() => selectTab(item.targetTab)}
-              className={`group flex flex-col justify-between rounded-xl border p-3 text-left transition-all focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 ${
-                tab === item.targetTab
-                  ? 'border-indigo-400 bg-indigo-50/40 ring-1 ring-indigo-200'
-                  : item.ready
-                    ? 'border-emerald-200/80 bg-emerald-50/30 hover:border-emerald-300'
-                    : 'border-amber-200/80 bg-amber-50/30 hover:border-amber-300'
-              }`}
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] font-semibold text-slate-500">{item.step} · {item.title}</span>
-                {item.ready ? (
-                  <CheckCircle2 aria-hidden="true" className="size-4 shrink-0 text-emerald-600" />
-                ) : (
-                  <CircleAlert aria-hidden="true" className="size-4 shrink-0 text-amber-600" />
-                )}
-              </div>
-              <div className="mt-1.5 flex items-center justify-between gap-1 text-xs text-slate-700">
-                <span className="truncate">{item.detail}</span>
-                <ArrowRight aria-hidden="true" className="size-3.5 shrink-0 text-slate-400 transition-transform group-hover:translate-x-0.5" />
-              </div>
-            </button>
-          ))}
-        </div>
+      <section aria-label="模型配置就绪清单" className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200/80 bg-white px-4 py-3 shadow-2xs">
+        <span className="mr-1 text-xs font-semibold text-slate-500">配置顺序</span>
+        {readinessSteps.map((item) => (
+          <button
+            key={item.step}
+            type="button"
+            title={item.detail}
+            onClick={() => selectTab(item.targetTab)}
+            className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 ${
+              tab === item.targetTab
+                ? 'border-indigo-400 bg-indigo-50 text-indigo-700'
+                : item.ready
+                  ? 'border-emerald-200 bg-emerald-50/50 text-emerald-800 hover:border-emerald-300'
+                  : 'border-amber-200 bg-amber-50/50 text-amber-900 hover:border-amber-300'
+            }`}
+          >
+            {item.ready ? (
+              <CheckCircle2 aria-hidden="true" className="size-3.5 shrink-0 text-emerald-600" />
+            ) : (
+              <CircleAlert aria-hidden="true" className="size-3.5 shrink-0 text-amber-600" />
+            )}
+            <span>{item.step} · {item.title}</span>
+          </button>
+        ))}
       </section>
       {providers.length > 0 ? (
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        <div className="flex flex-wrap gap-2">
           {providers.map((provider) => {
             const dot = providerStatusDot(provider)
             return (
@@ -273,13 +261,11 @@ export function ModelServiceSettings() {
                 key={provider.id}
                 type="button"
                 onClick={() => selectTab('provider')}
-                className="card-elevated rounded-xl border border-slate-200/80 bg-white p-4 text-left transition-all hover:-translate-y-0.5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
+                className="inline-flex items-center gap-2 rounded-xl border border-slate-200/80 bg-white px-3.5 py-2 text-left text-xs shadow-2xs transition-colors hover:border-slate-300 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
               >
-                <div className="flex items-center justify-between gap-2">
-                  <p className="truncate font-semibold text-slate-900">{provider.name}</p>
-                  <span className={`size-2 shrink-0 rounded-full ${dot.color}`} title={dot.title} aria-label={dot.title} />
-                </div>
-                <p className="mt-1.5 font-mono text-xs text-slate-500">{toProviderView(provider).keyLabel}</p>
+                <span className={`size-2 shrink-0 rounded-full ${dot.color}`} title={dot.title} aria-label={dot.title} />
+                <span className="font-semibold text-slate-900">{provider.name}</span>
+                <span className="font-mono text-slate-500">{toProviderView(provider).keyLabel}</span>
               </button>
             )
           })}

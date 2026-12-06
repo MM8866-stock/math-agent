@@ -97,6 +97,15 @@ export interface ImportListResponseDto extends PaginatedResponse<ImportJobDto> {
   summary?: ImportSummaryDto
 }
 
+/** 侧边栏全局待办角标计数。 */
+export interface WorkbenchCountsDto {
+  import_attention_count: number
+  awaiting_crop_jobs: number
+  failed_jobs: number
+  active_jobs: number
+  review_actionable_papers: number
+}
+
 /** 单个导入任务的详情，用于导入列表与任务详情视图。 */
 export interface ImportJobDto {
   workflow?: ImportWorkflowDto

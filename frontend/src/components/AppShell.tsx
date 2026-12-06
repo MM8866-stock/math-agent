@@ -20,8 +20,10 @@ import {
 } from 'lucide-react'
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
-import type { ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 
+import { getWorkbenchCounts } from '@/lib/api/imports'
+import type { WorkbenchCountsDto } from '@/lib/api/types'
 import { useCurrentUser } from '@/lib/auth/useCurrentUser'
 import { useAuth } from '@/lib/auth/AuthProvider'
 
@@ -129,6 +131,38 @@ function AuthenticatedShell({ children }: AppShellProps) {
   const pathname = usePathname() || ''
   const { logout } = useAuth()
   const currentUser = useCurrentUser()
+  const [counts, setCounts] = useState<WorkbenchCountsDto | null>(null)
+
+  useEffect(() => {
+    const controller = new AbortController()
+    void getWorkbenchCounts(controller.signal)
+      .then((next) => {
+        if (!controller.signal.aborted) setCounts(next)
+      })
+      .catch(() => {
+        // 侧边栏角标为增强信息，失败静默忽略，不干扰主流程
+      })
+    return () => {
+      controller.abort()
+    }
+  }, [pathname])
+
+  const navBadge = (href: string): { text: string; tone: string } | null => {
+    if (!counts) return null
+    if (href === '/imports') {
+      if (counts.import_attention_count > 0) {
+        return { text: counts.import_attention_count > 99 ? '99+' : String(counts.import_attention_count), tone: 'bg-amber-500/20 text-amber-300' }
+      }
+      if (counts.active_jobs > 0) {
+        return { text: counts.active_jobs > 99 ? '99+' : String(counts.active_jobs), tone: 'bg-blue-500/20 text-blue-300' }
+      }
+    }
+    if (href === '/reviews' && counts.review_actionable_papers > 0) {
+      return { text: counts.review_actionable_papers > 99 ? '99+' : String(counts.review_actionable_papers), tone: 'bg-indigo-500/25 text-indigo-200' }
+    }
+    return null
+  }
+
   const visibleGroups = navigationGroups
     .map((group) => ({
       ...group,
@@ -180,6 +214,7 @@ function AuthenticatedShell({ children }: AppShellProps) {
               </p>
               {group.items.map(({ href, label, icon: Icon, badge }) => {
                 const isActive = pathname === href || (href !== '/' && pathname.startsWith(`${href}/`))
+                const liveBadge = navBadge(href)
                 return (
                   <Link
                     key={href}
@@ -199,7 +234,14 @@ function AuthenticatedShell({ children }: AppShellProps) {
                       className={`size-4.5 transition-colors ${isActive ? 'text-indigo-400' : 'text-slate-400'}`}
                     />
                     <span>{label}</span>
-                    {badge ? (
+                    {liveBadge ? (
+                      <span
+                        aria-hidden="true"
+                        className={`ml-auto rounded-full px-1.5 py-0.5 text-[10px] font-semibold tabular-nums ${liveBadge.tone}`}
+                      >
+                        {liveBadge.text}
+                      </span>
+                    ) : badge ? (
                       <span
                         aria-hidden="true"
                         className="ml-auto rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-medium text-slate-400"

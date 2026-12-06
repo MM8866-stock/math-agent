@@ -16,6 +16,7 @@ import type {
   RecoverImportRegionsRequest,
   LocalPdfMetadata,
   ReprocessImportRequest,
+  WorkbenchCountsDto,
   ZjwBatchDto,
   ZjwBatchListDto,
   ZjwBatchRequest,
@@ -30,6 +31,12 @@ export async function listImports(params: ImportListParams = {}) {
   const { data } = await api.get<ImportListResponseDto>('/imports', {
     params: definedParams({ page: 1, page_size: 20, ...params }),
   })
+  return data
+}
+
+/** 获取当前用户可见的全局待办角标计数。 */
+export async function getWorkbenchCounts(signal?: AbortSignal) {
+  const { data } = await api.get<WorkbenchCountsDto>('/imports/workbench-counts', { signal })
   return data
 }
 

@@ -117,6 +117,21 @@ async def list_import_jobs(
     }
 
 
+async def get_workbench_counts(db, *, identity) -> dict[str, int]:
+    """返回当前用户可见的全局工作台待办角标计数，供侧边栏轻量展示。"""
+    from app.services.questions.paper_review import count_actionable_review_papers
+
+    summary = await _import_jobs_summary(db, identity=identity)
+    review_actionable_papers = await count_actionable_review_papers(db, identity)
+    return {
+        "import_attention_count": summary["awaiting_crop_count"] + summary["failed_count"],
+        "awaiting_crop_jobs": summary["awaiting_crop_count"],
+        "failed_jobs": summary["failed_count"],
+        "active_jobs": summary["active_count"],
+        "review_actionable_papers": review_actionable_papers,
+    }
+
+
 async def get_import_job(db, job_id, *, identity):
     """按 ID 取导入任务，不存在抛 404；MinerU 区域任务额外校验访问权限。"""
     row = (await db.execute(select(ImportJob, Paper).join(Paper, Paper.id == ImportJob.paper_id).where(ImportJob.id == job_id))).one_or_none()
