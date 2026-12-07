@@ -359,6 +359,9 @@ def _finalize(db, job):
     job.finished_at = datetime.now(timezone.utc)
     job.progress = 1
     db.add(AuditEvent(entity_type="import_job", entity_id=job.id, action="import.result_switched", actor_role="system", import_job_id=job.id, paper_id=paper.id))
+    from app.services.imports.deletion import prune_superseded_failed_jobs_sync
+
+    prune_superseded_failed_jobs_sync(db, paper_id=paper.id, keep_job_id=job.id)
 
 
 def _review_status(payload: object) -> str | None:
@@ -408,6 +411,9 @@ def _record_question_review(db, job) -> None:
     job.progress = 1
     job.error_code = None
     job.error_detail = None
+    from app.services.imports.deletion import prune_superseded_failed_jobs_sync
+
+    prune_superseded_failed_jobs_sync(db, paper_id=job.paper_id, keep_job_id=job.id)
 
 
 def _fail_route(db, job) -> None:

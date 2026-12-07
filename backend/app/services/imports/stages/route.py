@@ -290,6 +290,10 @@ def _publish(db: Session, attempt: _Attempt) -> list[QuestionCandidate]:
             evidence=routing_counts,
         )
     )
+    if job.status is ImportJobStatus.succeeded:
+        from app.services.imports.deletion import prune_superseded_failed_jobs_sync
+
+        prune_superseded_failed_jobs_sync(db, paper_id=job.paper_id, keep_job_id=job.id)
     db.commit()
     return candidates
 
