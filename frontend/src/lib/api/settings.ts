@@ -30,6 +30,7 @@ import type {
   ReviewPolicyDto,
   ProcessPolicyDto,
   ProcessPolicyUpdateDto,
+  ZjwSessionDto,
 } from './types'
 
 // 模型发现是同步请求，后端预算已放宽到 60 秒；前端要留出余量，
@@ -70,6 +71,18 @@ export async function restoreReviewPolicy(version: number) {
     '/settings/review-policy/restore-defaults',
     { version },
   )
+  return data
+}
+
+/** 读取组卷网登录态最近的巡检结果。 */
+export async function getZjwSession(signal?: AbortSignal) {
+  const { data } = await api.get<ZjwSessionDto>('/settings/zjw-session', { signal })
+  return data
+}
+
+/** 立即巡检组卷网登录态并返回最新结果。 */
+export async function checkZjwSession() {
+  const { data } = await api.post<ZjwSessionDto>('/settings/zjw-session/check')
   return data
 }
 

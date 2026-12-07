@@ -1119,6 +1119,18 @@ export interface ReviewPolicyDto {
   auto_duplicate_threshold: number
 }
 
+/** 组卷网本地登录态的安全投影。 */
+export interface ZjwSessionDto {
+  configured: boolean
+  owner_matches: boolean
+  status: 'unconfigured' | 'pending' | 'valid' | 'expired' | 'restricted'
+  reason: string | null
+  checked_at: string | null
+  refreshed_at: string | null
+  cookie_updated_at: string | null
+  login_command: string
+}
+
 /** 模型服务商的接口协议风格，决定请求体与鉴权方式。 */
 export type ProviderApiStyle = 'chat_completions' | 'responses' | 'anthropic_messages' | 'google_generative_ai'
 
