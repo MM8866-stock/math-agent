@@ -12,6 +12,7 @@ from app.models import (
     File,
     ImportBatch,
     ImportBatchItem,
+    ImportBatchItemStatus,
     ImportJob,
     ImportJobStatus,
     ImportSplitWindow,
@@ -715,6 +716,231 @@ async def _delete_empty_batch(db, batch_id):
     )
     if remaining is None and manifest is None:
         await db.delete(batch)
+
+
+def _delete_file_if_unreferenced_sync(db, file_id: uuid.UUID) -> int:
+    file_record = db.get(File, file_id, with_for_update=True)
+    if file_record is None:
+        return 0
+    artifact_ref = db.scalar(
+        select(ProcessingArtifact.id).where(ProcessingArtifact.file_id == file_id).limit(1)
+    )
+    paper_ref = db.scalar(
+        select(Paper.id).where(Paper.standard_file_id == file_id).limit(1)
+    )
+    if artifact_ref is not None or paper_ref is not None:
+        return 0
+    db.delete(file_record)
+    return 1
+
+
+def _supersede_failed_batch_items_sync(
+    db,
+    *,
+    paper: Paper,
+    keep_job: ImportJob | None,
+    failed_job_ids: list[uuid.UUID],
+) -> list[str]:
+    """将已被成功任务覆盖的历史失败批次项转为 awaiting_review/duplicate，解除对旧失败任务的绑定。
+
+    使用 skip_locked 避免在已持 Paper 锁后与批次调度器（batch→item→paper）发生锁序反转死锁；
+    非 failed 状态的活动批次项绝不改写。
+    """
+    keep_job_id = keep_job.id if keep_job is not None else None
+    keep_batch_id = keep_job.batch_id if keep_job is not None else None
+    conditions = []
+    if failed_job_ids:
+        conditions.append(ImportBatchItem.job_id.in_(failed_job_ids))
+    # 同试卷或同组卷网地址下 job_id 为空的历史失败条目，在成功入库后也一并覆盖，不再滞留失败态。
+    conditions.append(ImportBatchItem.paper_id == paper.id)
+    if paper.source_provider == "zjw" and paper.source_url:
+        conditions.append(ImportBatchItem.canonical_url == paper.source_url)
+        conditions.append(ImportBatchItem.source_url == paper.source_url)
+
+    items = list(
+        db.scalars(
+            select(ImportBatchItem)
+            .where(
+                ImportBatchItem.status == ImportBatchItemStatus.failed,
+                or_(*conditions),
+            )
+            .order_by(ImportBatchItem.id)
+            .with_for_update(skip_locked=True)
+        )
+    )
+    if not items:
+        return []
+
+    same_batch_claimed = (
+        keep_job_id is not None
+        and keep_batch_id is not None
+        and db.scalar(
+            select(ImportBatchItem.id)
+            .where(
+                ImportBatchItem.batch_id == keep_batch_id,
+                ImportBatchItem.job_id == keep_job_id,
+            )
+            .limit(1)
+        )
+        is not None
+    )
+    updated_ids: list[str] = []
+    for item in items:
+        if (
+            keep_job_id is not None
+            and keep_batch_id is not None
+            and item.batch_id == keep_batch_id
+            and item.job_id in failed_job_ids
+            and not same_batch_claimed
+        ):
+            item.status = ImportBatchItemStatus.awaiting_review
+            item.job_id = keep_job_id
+            item.paper_id = paper.id
+            same_batch_claimed = True
+        else:
+            item.status = ImportBatchItemStatus.duplicate
+            item.job_id = None
+            item.paper_id = paper.id
+        item.error_code = None
+        item.error_detail = None
+        item.version += 1
+        updated_ids.append(str(item.id))
+    if updated_ids:
+        db.flush()
+    return updated_ids
+
+
+def prune_superseded_failed_jobs_sync(
+    db,
+    *,
+    paper_id: uuid.UUID,
+    keep_job_id: uuid.UUID,
+) -> DeletionSummary:
+    """导入成功后，自动清理同试卷下已无保留引用的历史纯失败记录，避免列表中残留失败项。
+
+    严格遵守引用安全：仅覆盖 `status=failed` 的历史批次项并删除未被当前结果、已入库题目、
+    保留配图、运行中子任务或活动批次 manifest 指向的失败任务；调用方负责提交事务。
+    """
+    summary = DeletionSummary()
+    paper = db.scalar(select(Paper).where(Paper.id == paper_id).with_for_update())
+    if paper is None:
+        return summary
+    jobs = list(
+        db.scalars(
+            select(ImportJob)
+            .where(ImportJob.paper_id == paper_id)
+            .order_by(ImportJob.id)
+            .with_for_update()
+        )
+    )
+    keep_job = next((job for job in jobs if job.id == keep_job_id), None)
+    running_parents = {
+        job.parent_job_id
+        for job in jobs
+        if job.parent_job_id is not None
+        and job.status in {ImportJobStatus.queued, ImportJobStatus.running, ImportJobStatus.awaiting_region_review}
+    }
+    candidates = [
+        job
+        for job in jobs
+        if job.id != keep_job_id
+        and job.id != paper.current_result_job_id
+        and job.status is ImportJobStatus.failed
+        and job.id not in running_parents
+    ]
+    superseded_batch_item_ids = _supersede_failed_batch_items_sync(
+        db,
+        paper=paper,
+        keep_job=keep_job,
+        failed_job_ids=[job.id for job in candidates],
+    )
+    if not candidates and not superseded_batch_item_ids:
+        return summary
+
+    cleaned_ids: list[str] = []
+    batch_ids: set[uuid.UUID] = set()
+    for failed_job in candidates:
+        # 保护仍处于活动状态的批次 manifest、已入库题目与保留配图引用。
+        if db.scalar(select(ImportBatchItem.id).where(ImportBatchItem.job_id == failed_job.id).limit(1)) is not None:
+            continue
+        if db.scalar(select(PaperQuestion.id).where(PaperQuestion.linked_by_job_id == failed_job.id).limit(1)) is not None:
+            continue
+        if db.scalar(select(Question.id).where(Question.created_by_job_id == failed_job.id).limit(1)) is not None:
+            continue
+        has_fig_ref = db.scalar(
+            select(QuestionFigureReference.artifact_id)
+            .join(ProcessingArtifact, ProcessingArtifact.id == QuestionFigureReference.artifact_id)
+            .where(ProcessingArtifact.import_job_id == failed_job.id)
+            .limit(1)
+        )
+        if has_fig_ref is not None:
+            continue
+
+        if paper.created_by_job_id == failed_job.id:
+            paper.created_by_job_id = keep_job_id
+
+        cand_count = db.scalar(
+            select(func.count(QuestionCandidate.id)).where(
+                QuestionCandidate.import_job_id == failed_job.id
+            )
+        ) or 0
+        db.execute(
+            delete(QuestionCandidate).where(QuestionCandidate.import_job_id == failed_job.id)
+        )
+        summary.deleted_candidates += cand_count
+
+        artifacts = list(
+            db.scalars(
+                select(ProcessingArtifact).where(
+                    ProcessingArtifact.import_job_id == failed_job.id
+                )
+            )
+        )
+        file_ids = {artifact.file_id for artifact in artifacts}
+        db.execute(
+            delete(ImportSplitWindow).where(ImportSplitWindow.job_id == failed_job.id)
+        )
+        db.execute(
+            delete(ProcessingArtifact).where(
+                ProcessingArtifact.import_job_id == failed_job.id
+            )
+        )
+        db.flush()
+        summary.deleted_artifacts += len(artifacts)
+        for file_id in sorted(file_ids, key=str):
+            summary.deleted_files += _delete_file_if_unreferenced_sync(db, file_id)
+
+        batch_ids.add(failed_job.batch_id)
+        cleaned_ids.append(str(failed_job.id))
+        db.delete(failed_job)
+        summary.deleted_jobs += 1
+
+    if cleaned_ids or superseded_batch_item_ids:
+        db.flush()
+        for batch_id in sorted(batch_ids, key=str):
+            batch = db.get(ImportBatch, batch_id, with_for_update=True)
+            if batch is None:
+                continue
+            rem_job = db.scalar(select(ImportJob.id).where(ImportJob.batch_id == batch_id).limit(1))
+            rem_item = db.scalar(select(ImportBatchItem.id).where(ImportBatchItem.batch_id == batch_id).limit(1))
+            if rem_job is None and rem_item is None:
+                db.delete(batch)
+        db.add(
+            AuditEvent(
+                entity_type="import_job",
+                entity_id=keep_job_id,
+                action="import.failed_superseded_cleaned",
+                actor_role="system",
+                import_job_id=keep_job_id,
+                paper_id=paper_id,
+                evidence={
+                    "cleaned_job_ids": cleaned_ids,
+                    "superseded_batch_item_ids": superseded_batch_item_ids,
+                    **summary.to_dict(),
+                },
+            )
+        )
+    return summary
 
 
 def _require_admin(actor):

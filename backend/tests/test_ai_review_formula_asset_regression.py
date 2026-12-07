@@ -209,3 +209,14 @@ def test_confirmed_content_formula_must_still_be_inspected():
     with pytest.raises(ReviewFailure) as exc:
         evaluate_response(data, req, blockers=[])
     assert exc.value.code == "ai_review_image_coverage"
+
+
+def test_transcription_v6_omits_empty_confirmed_formula_ids_for_replay_compatibility():
+    """历史 transcription-v6 审核结果不含 confirmed_formula_figure_ids 键，空列表时不写入以保重放兼容。"""
+    req, _ = _case(6)
+    data = v6_response(req)
+    data.pop("confirmed_formula_figure_ids", None)
+    decision = evaluate_response(data, req, blockers=[])
+    assert decision.status == "passed"
+    assert "confirmed_formula_figure_ids" not in decision.result
+

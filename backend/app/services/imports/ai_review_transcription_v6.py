@@ -302,9 +302,11 @@ def evaluate_transcription_v6_response(response: TranscriptionV6Response, reques
     result = {**deepcopy(base.result), "schema_version": TRANSCRIPTION_V6_SCHEMA,
               "unresolved": deepcopy(dumped["unresolved"]), "issues": [item.model_dump() for item in blocking],
               "solution_regeneration": deepcopy(dumped["solution_regeneration"]),
-              "confirmed_formula_figure_ids": deepcopy(dumped["confirmed_formula_figure_ids"]),
               "repair_outcomes": outcomes, "deferred_issues": [item.model_dump() for item in deferred],
               SOLUTION_REGENERATION_KEY: marker}
+    if dumped["confirmed_formula_figure_ids"]:
+        # 仅在确有双视觉公式确认时写入该键，保证历史 transcription-v6 审核结果重放比对完全兼容。
+        result["confirmed_formula_figure_ids"] = deepcopy(dumped["confirmed_formula_figure_ids"])
     final = {**request["candidate"], **base.corrections}
     resolved = resolved_problem_codes(result, final, base.corrections, bundle=request["bundle"], images=request["images"],
                                       source_context=request.get("source_context"))

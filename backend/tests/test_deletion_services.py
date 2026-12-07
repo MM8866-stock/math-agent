@@ -560,3 +560,201 @@ async def test_delete_import_clears_split_window_referencing_its_artifact(db_ses
     assert await db_session.get(File, checkpoint_file.id) is None
     assert summary.deleted_artifacts == 1
     assert summary.deleted_files == 1
+
+
+@pytest.mark.asyncio
+async def test_prune_superseded_failed_jobs_cleans_unreferenced_failures_and_keeps_referenced(
+    db_session,
+):
+    """成功后自动清理同卷无引用的纯失败记录，但不误删仍被保留题目配图或批次引用的失败记录。"""
+    from app.services.imports.deletion import prune_superseded_failed_jobs_sync
+
+    batch_failed, paper, failed_job = await _paper_job(
+        db_session, title="成功后覆盖清理失败记录"
+    )
+    failed_job.status = ImportJobStatus.failed
+    paper.created_by_job_id = failed_job.id
+    paper.current_result_job_id = None
+
+    batch_ok = ImportBatch(created_by=USER_ID, source="local_upload", input_payload={})
+    db_session.add(batch_ok)
+    await db_session.flush()
+    succeeded_job = ImportJob(
+        batch_id=batch_ok.id,
+        paper_id=paper.id,
+        job_type=ImportJobType.reparse,
+        parent_job_id=failed_job.id,
+        status=ImportJobStatus.succeeded,
+        stage_inputs={},
+        stage_states={},
+        stage_outputs={},
+    )
+    cancelled_job = ImportJob(
+        batch_id=batch_ok.id,
+        paper_id=paper.id,
+        job_type=ImportJobType.resplit,
+        status=ImportJobStatus.cancelled,
+        stage_inputs={},
+        stage_states={},
+        stage_outputs={},
+    )
+    db_session.add_all([succeeded_job, cancelled_job])
+    await db_session.flush()
+
+    orphan_file = File(
+        storage_key=f"artifacts/{uuid.uuid4()}.json",
+        original_filename="failed-layout.json",
+        mime_type="application/json",
+        size_bytes=16,
+        sha256=uuid.uuid4().hex * 2,
+        file_type="mineru_raw_json",
+    )
+    db_session.add(orphan_file)
+    await db_session.flush()
+    db_session.add(
+        ProcessingArtifact(
+            import_job_id=failed_job.id,
+            file_id=orphan_file.id,
+            stage=ImportJobStage.mineru,
+            artifact_type="mineru_raw_json",
+            artifact_version="v1",
+            checksum=orphan_file.sha256,
+        )
+    )
+    await db_session.flush()
+
+    failed_id = failed_job.id
+    failed_batch_id = batch_failed.id
+    orphan_file_id = orphan_file.id
+    succeeded_id = succeeded_job.id
+    cancelled_id = cancelled_job.id
+
+    summary = await db_session.run_sync(
+        lambda sync: prune_superseded_failed_jobs_sync(
+            sync, paper_id=paper.id, keep_job_id=succeeded_id
+        )
+    )
+    await db_session.commit()
+
+    assert summary.deleted_jobs == 1
+    assert summary.deleted_artifacts == 1
+    assert summary.deleted_files == 1
+    assert await db_session.get(ImportJob, failed_id) is None
+    assert await db_session.get(ImportBatch, failed_batch_id) is None
+    assert await db_session.get(File, orphan_file_id) is None
+    assert await db_session.get(ImportJob, succeeded_id) is not None
+    assert await db_session.get(ImportJob, cancelled_id) is not None
+    refreshed_paper = await db_session.get(Paper, paper.id)
+    assert refreshed_paper is not None
+    assert refreshed_paper.created_by_job_id == succeeded_id
+
+
+@pytest.mark.asyncio
+async def test_prune_superseded_failed_jobs_overwrites_failed_zjw_batch_items(
+    db_session,
+):
+    """组卷网试卷重跑或新批次成功后，覆盖同卷与同地址的历史 failed 批次项并删除旧失败任务。"""
+    from app.models import ImportBatchItem, ImportBatchItemStatus
+    from app.services.imports.deletion import prune_superseded_failed_jobs_sync
+
+    url = "https://zujuan.xkw.com/11p9988776.html"
+    batch_main = ImportBatch(created_by=USER_ID, source="zjw", input_payload={})
+    batch_old = ImportBatch(created_by=USER_ID, source="zjw", input_payload={})
+    db_session.add_all([batch_main, batch_old])
+    await db_session.flush()
+
+    paper = Paper(
+        paper_title="组卷网覆盖清理样例",
+        subject="math",
+        source_provider="zjw",
+        source_url=url,
+    )
+    db_session.add(paper)
+    await db_session.flush()
+
+    failed_job = ImportJob(
+        batch_id=batch_main.id,
+        paper_id=paper.id,
+        job_type=ImportJobType.initial_import,
+        source_url=url,
+        status=ImportJobStatus.failed,
+        error_code="ZJW_ASSET_UNAVAILABLE",
+        error_detail={"message": "题目图片无法安全下载", "retryable": True},
+        stage_inputs={"source_url": url},
+        stage_states={},
+        stage_outputs={},
+    )
+    succeeded_job = ImportJob(
+        batch_id=batch_main.id,
+        paper_id=paper.id,
+        job_type=ImportJobType.reparse,
+        source_url=url,
+        status=ImportJobStatus.succeeded,
+        stage_inputs={"source_url": url},
+        stage_states={},
+        stage_outputs={},
+    )
+    db_session.add_all([failed_job, succeeded_job])
+    await db_session.flush()
+    succeeded_job.parent_job_id = failed_job.id
+    paper.created_by_job_id = failed_job.id
+
+    item_same_batch = ImportBatchItem(
+        batch_id=batch_main.id,
+        source_order=1,
+        source_url=url,
+        canonical_url=url,
+        paper_title=paper.paper_title,
+        paper_id=paper.id,
+        job_id=failed_job.id,
+        status=ImportBatchItemStatus.failed,
+        error_code="ZJW_ASSET_UNAVAILABLE",
+        error_detail={"message": "题目图片无法安全下载"},
+    )
+    item_old_batch = ImportBatchItem(
+        batch_id=batch_old.id,
+        source_order=1,
+        source_url=url,
+        canonical_url=url,
+        paper_title="历史失败条目",
+        paper_id=None,
+        job_id=None,
+        status=ImportBatchItemStatus.failed,
+        error_code="RECOGNITION_REVIEW_FAILED",
+        error_detail={"message": "识别处理失败"},
+    )
+    db_session.add_all([item_same_batch, item_old_batch])
+    await db_session.flush()
+
+    failed_id = failed_job.id
+    succeeded_id = succeeded_job.id
+    same_item_id = item_same_batch.id
+    old_item_id = item_old_batch.id
+
+    summary = await db_session.run_sync(
+        lambda sync: prune_superseded_failed_jobs_sync(
+            sync, paper_id=paper.id, keep_job_id=succeeded_id
+        )
+    )
+    await db_session.commit()
+
+    assert summary.deleted_jobs == 1
+    assert await db_session.get(ImportJob, failed_id) is None
+    assert await db_session.get(ImportJob, succeeded_id) is not None
+
+    refreshed_same = await db_session.get(ImportBatchItem, same_item_id)
+    assert refreshed_same is not None
+    assert refreshed_same.status is ImportBatchItemStatus.awaiting_review
+    assert refreshed_same.job_id == succeeded_id
+    assert refreshed_same.error_code is None
+    assert refreshed_same.error_detail is None
+
+    refreshed_old = await db_session.get(ImportBatchItem, old_item_id)
+    assert refreshed_old is not None
+    assert refreshed_old.status is ImportBatchItemStatus.duplicate
+    assert refreshed_old.paper_id == paper.id
+    assert refreshed_old.job_id is None
+    assert refreshed_old.error_code is None
+    assert refreshed_old.error_detail is None
+
+
