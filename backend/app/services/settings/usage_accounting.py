@@ -190,6 +190,7 @@ def _write_chat_attempt(
     status: str,
     duration_ms: int,
     counts: UsageCounts,
+    fallback_reason: str | None = None,
 ) -> None:
     """在独立短事务里写一行调用明细，不进入导入任务的事务。"""
 
@@ -206,6 +207,11 @@ def _write_chat_attempt(
         raise ValueError("chat usage model is invalid")
     if _SAFE_IDENTIFIER.fullmatch(status) is None:
         raise ValueError("chat usage status is invalid")
+    if fallback_reason is not None and (
+        not isinstance(fallback_reason, str)
+        or _SAFE_IDENTIFIER.fullmatch(fallback_reason) is None
+    ):
+        raise ValueError("chat usage fallback_reason is invalid")
     if isinstance(duration_ms, bool) or not isinstance(duration_ms, int):
         raise ValueError("chat usage duration is invalid")
     duration = min(_MAX_DURATION_MS, max(0, duration_ms))
@@ -232,6 +238,7 @@ def _write_chat_attempt(
                 cost_micros=compute_cost_micros(
                     counts.input, counts.output, input_price, output_price
                 ),
+                fallback_reason=fallback_reason,
                 provider_id=context.provider_id,
                 task_id=context.task_id,
             )
@@ -246,6 +253,7 @@ def record_chat_attempt(
     status: str,
     duration_ms: int,
     counts: UsageCounts | None = None,
+    fallback_reason: str | None = None,
 ) -> None:
     """记录一次真实 HTTP 尝试；任何失败只记一条不含正文的 warning。
 
@@ -259,6 +267,7 @@ def record_chat_attempt(
             status=status,
             duration_ms=duration_ms,
             counts=counts if counts is not None else UsageCounts(),
+            fallback_reason=fallback_reason,
         )
     except Exception as exc:
         logger.warning("model usage record failed: %s", type(exc).__name__)
@@ -271,6 +280,7 @@ async def record_chat_attempt_async(
     status: str,
     duration_ms: int,
     counts: UsageCounts | None = None,
+    fallback_reason: str | None = None,
 ) -> None:
     """在事件循环里把写入放到线程执行，避免阻塞；失败同样只记 warning。"""
 
@@ -284,6 +294,7 @@ async def record_chat_attempt_async(
             status=status,
             duration_ms=duration_ms,
             counts=counts,
+            fallback_reason=fallback_reason,
         )
     except Exception as exc:
         logger.warning("model usage record failed: %s", type(exc).__name__)

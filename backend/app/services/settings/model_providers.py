@@ -23,14 +23,24 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import Identity
 from app.database import SyncSessionLocal
+from app.clients.concurrency_limiter import (
+    OutboundConcurrencyLimiter,
+    get_outbound_concurrency_limiter,
+)
 from app.clients.embedding_constants import (
     EMBEDDING_DIMENSION,
     QUESTION_EMBEDDING_PURPOSE,
 )
 from app.clients.embedding_validation import is_valid_embedding_vector
 from app.clients.provider_gateway import _telemetry_status_for_error
+from app.clients.provider_targets import credential_required
+from app.clients.retry_policy import (
+    is_fallback_eligible_error,
+    is_retryable_transport_error,
+)
 from app.clients.split_constants import CHAT_CHANNEL_PURPOSES
 from app.models.model_binding import ModelBinding, ModelBindingStatus
+from app.models.model_binding_fallback import ModelBindingFallback
 from app.models.model_provider import ModelProvider
 from app.models.model_provider_model import ModelProviderModel
 from app.models.model_provider_revision import ModelProviderRevision
@@ -82,6 +92,8 @@ _CHAT_PROBE_TOTAL_TIMEOUT_SECONDS = 90.0
 # 探测只验证「能否返回非空内容」，与业务输出上限无关；推理模型需要足够预算产生可见正文。
 _CHAT_PROBE_MAX_OUTPUT_TOKENS = 512
 _HTTP_TIMEOUT = httpx.Timeout(connect=5.0, read=20.0, write=10.0, pool=5.0)
+# SSE 响应头到达后，相邻分片间的空闲读上限：避免上游 TCP 假死时把 300~600s 总预算全部空等完。
+_SSE_CHUNK_IDLE_TIMEOUT_SECONDS = 90.0
 # 模型发现是同步的辅助能力：慢网关的 /models 常要 30 秒以上，20 秒预算会把可用
 # 的服务商误判成失败。provider 级连接测试不受这里影响，它仍由 _provider_probe_timeout
 # 收敛到前端预算内（见该函数文档字符串）。
@@ -995,6 +1007,48 @@ def _normalize_chat_payload(payload: object, api_style: str, model: str) -> obje
     }
 
 
+_APPROVED_FALLBACK_REASON = "approved_fallback"
+_FALLBACK_EMERGENCY_TIMEOUT_CAP_SECONDS = 90.0
+
+
+@dataclass(frozen=True)
+class _ApprovedFallbackTarget:
+    """已审批且通过能力校验的备用模型目标（不递归降级）。"""
+
+    provider_id: uuid.UUID
+    revision_id: uuid.UUID
+    api_url: str
+    api_key: str
+    api_style: str
+    custom_headers: dict[str, str]
+    model: str
+    max_output_tokens: int
+    default_thinking_level: str | None
+    supports_reasoning: bool
+    parameters: dict[str, Any]
+
+
+def _messages_contain_images(messages: Sequence[dict[str, object]]) -> bool:
+    """检查对话消息里是否包含任意图片块，防止多模态请求降级到纯文本备用模型。"""
+    for message in messages:
+        if not isinstance(message, dict):
+            continue
+        content = message.get("content")
+        if not isinstance(content, list):
+            continue
+        for part in content:
+            if not isinstance(part, dict):
+                continue
+            part_type = str(part.get("type") or "").strip().lower()
+            if (
+                part_type in {"image_url", "image", "input_image"}
+                or "image_url" in part
+                or "inline_data" in part
+            ):
+                return True
+    return False
+
+
 class ModelProviderHttpGateway:
     """提供方出站网关：固定地址、限时限长并统一错误语义。"""
     def __init__(
@@ -1005,18 +1059,156 @@ class ModelProviderHttpGateway:
         total_timeout: float = _TOTAL_REQUEST_TIMEOUT_SECONDS,
         max_response_bytes: int = _MAX_RESPONSE_BYTES,
         runtime_session_factory=None,
+        concurrency_limiter: OutboundConcurrencyLimiter | None = None,
+        enable_fallback: bool | None = None,
     ) -> None:
         self.resolver = resolver or SystemProviderResolver()
         self._transport = transport
         self._total_timeout = total_timeout
         self._max_response_bytes = max_response_bytes
+        self._has_custom_session_factory = runtime_session_factory is not None
         self._runtime_session_factory = runtime_session_factory or SyncSessionLocal
+        self._concurrency_limiter = concurrency_limiter
+        self._enable_fallback = enable_fallback
+
+    def _active_concurrency_limiter(self) -> OutboundConcurrencyLimiter | None:
+        if self._concurrency_limiter is not None:
+            return self._concurrency_limiter
+        # 纯离线 mock transport 单测未显式注入限流器时不触碰宿主 Redis。
+        if self._transport is not None:
+            return None
+        return get_outbound_concurrency_limiter()
+
+    def _fallback_enabled(self) -> bool:
+        if self._enable_fallback is not None:
+            return self._enable_fallback
+        return self._transport is None or self._has_custom_session_factory
 
     def _runtime_parameters(self, provider_id, model):
         from app.services.settings.model_capabilities import runtime_capabilities_sync
         # Celery 的同步任务会反复创建事件循环；使用短同步会话避免跨循环复用 asyncpg 连接。
         with self._runtime_session_factory() as session:
             return runtime_capabilities_sync(session, provider_id, model)
+
+    def _load_approved_fallback(
+        self,
+        usage: ChatUsageContext,
+        *,
+        primary_provider_id: uuid.UUID | None,
+        primary_revision_id: uuid.UUID | None,
+        primary_model: str,
+        needs_images: bool,
+    ) -> _ApprovedFallbackTarget | None:
+        """在独立短同步会话里读取并校验该 binding 已审批的唯一备用模型。"""
+        if usage.binding_id is None:
+            return None
+        from app.services.settings.model_capabilities import (
+            revision_capabilities,
+            runtime_capabilities_sync,
+        )
+
+        try:
+            with self._runtime_session_factory() as session:
+                fallback = session.scalar(
+                    select(ModelBindingFallback)
+                    .where(ModelBindingFallback.binding_id == usage.binding_id)
+                    .execution_options(populate_existing=True)
+                )
+                if fallback is None:
+                    return None
+                binding = session.get(
+                    ModelBinding, usage.binding_id, populate_existing=True
+                )
+                if (
+                    binding is None
+                    or not binding.is_enabled
+                    or binding.purpose != usage.purpose
+                ):
+                    return None
+                revision = session.get(
+                    ModelProviderRevision,
+                    fallback.provider_revision_id,
+                    populate_existing=True,
+                )
+                if revision is None or revision.revoked_at is not None:
+                    logger.warning(
+                        "approved fallback skipped: revision unavailable (purpose=%s)",
+                        usage.purpose,
+                    )
+                    return None
+                provider = session.get(
+                    ModelProvider, revision.provider_id, populate_existing=True
+                )
+                if provider is None or not provider.is_enabled:
+                    logger.warning(
+                        "approved fallback skipped: provider disabled (purpose=%s)",
+                        usage.purpose,
+                    )
+                    return None
+                if (
+                    provider.id == primary_provider_id
+                    and revision.id == primary_revision_id
+                    and fallback.model_name == primary_model
+                ):
+                    return None
+                model_row = session.scalar(
+                    select(ModelProviderModel)
+                    .where(
+                        ModelProviderModel.provider_id == provider.id,
+                        ModelProviderModel.model_id == fallback.model_name,
+                    )
+                    .execution_options(populate_existing=True)
+                )
+                if model_row is None or not model_row.supports_chat:
+                    logger.warning(
+                        "approved fallback skipped: model unavailable for chat (purpose=%s)",
+                        usage.purpose,
+                    )
+                    return None
+                if needs_images:
+                    rev_caps = revision_capabilities(revision, fallback.model_name)
+                    supports_images = (
+                        model_row.supports_images
+                        if model_row.supports_images is not None
+                        else rev_caps.get("supports_images")
+                    )
+                    if supports_images is not True:
+                        logger.warning(
+                            "approved fallback skipped: fallback model lacks image support (purpose=%s)",
+                            usage.purpose,
+                        )
+                        return None
+                runtime = runtime_capabilities_sync(
+                    session, provider.id, fallback.model_name
+                )
+                secret = decrypt_secret_with_rotation(revision.api_key_ciphertext)
+                if credential_required(revision.api_base_url) and not secret.plaintext.strip():
+                    logger.warning(
+                        "approved fallback skipped: credential missing (purpose=%s)",
+                        usage.purpose,
+                    )
+                    return None
+                custom_headers = decrypt_provider_headers(revision.headers_ciphertext)
+                return _ApprovedFallbackTarget(
+                    provider_id=provider.id,
+                    revision_id=revision.id,
+                    api_url=revision.api_base_url,
+                    api_key=secret.plaintext,
+                    api_style=revision.api_style or "chat_completions",
+                    custom_headers=custom_headers,
+                    model=fallback.model_name,
+                    max_output_tokens=int(runtime["max_output_tokens"]),
+                    default_thinking_level=runtime["default_thinking_level"],
+                    supports_reasoning=bool(runtime.get("supports_reasoning")),
+                    parameters=dict(fallback.parameters or {}),
+                )
+        except Exception as exc:
+            logger.warning(
+                "approved fallback lookup failed (purpose=%s): %s",
+                usage.purpose,
+                type(exc).__name__,
+            )
+            return None
 
     async def resolve_target(self, api_url: str) -> ResolvedProviderTarget:
         """解析提供方地址，DNS 超时抛校验错误。"""
@@ -1343,7 +1535,20 @@ class ModelProviderHttpGateway:
                     raise ValueError("response_too_large")
                 chunks: list[bytes] = []
                 size = 0
-                async for chunk in response.aiter_bytes():
+                stream_iter = response.aiter_bytes().__aiter__()
+                while True:
+                    if use_sse and _SSE_CHUNK_IDLE_TIMEOUT_SECONDS > 0:
+                        idle_limit = min(timeout_seconds, _SSE_CHUNK_IDLE_TIMEOUT_SECONDS)
+                        async with asyncio.timeout(idle_limit):
+                            try:
+                                chunk = await stream_iter.__anext__()
+                            except StopAsyncIteration:
+                                break
+                    else:
+                        try:
+                            chunk = await stream_iter.__anext__()
+                        except StopAsyncIteration:
+                            break
                     size += len(chunk)
                     if size > max_response_bytes:
                         raise ValueError("response_too_large")
@@ -1357,6 +1562,149 @@ class ModelProviderHttpGateway:
         else:
             result = json.loads(raw_body)
         return _normalize_chat_payload(result, api_style, model)
+
+    async def _record_chat_attempt_safe(
+        self,
+        usage: ChatUsageContext | None,
+        *,
+        model: str,
+        status: str,
+        started_at: float,
+        counts: UsageCounts,
+        fallback_reason: str | None = None,
+    ) -> None:
+        if usage is None:
+            return
+        duration_ms = round((time.perf_counter() - started_at) * 1000)
+        kwargs: dict[str, Any] = {
+            "model": model,
+            "status": status,
+            "duration_ms": duration_ms,
+            "counts": counts,
+        }
+        if fallback_reason is not None:
+            kwargs["fallback_reason"] = fallback_reason
+        try:
+            await asyncio.shield(record_chat_attempt_async(usage, **kwargs))
+        except asyncio.CancelledError:
+            from app.services.settings.usage_accounting import record_chat_attempt
+
+            record_chat_attempt(usage, **kwargs)
+            raise
+
+    async def _execute_chat_attempt(
+        self,
+        *,
+        api_url: str,
+        api_key: str,
+        model: str,
+        messages: list[dict[str, object]],
+        temperature: float,
+        top_p: float,
+        max_output_tokens: int,
+        response_format: str,
+        api_path: str,
+        timeout_seconds: float,
+        api_style: str,
+        custom_headers: dict[str, str] | None,
+        usage: ChatUsageContext | None,
+        default_thinking_level: str | None,
+        thinking_level: str | None,
+        supports_reasoning: bool | None,
+        load_runtime_parameters: bool,
+        fallback_reason: str | None,
+    ) -> object:
+        started_at = time.perf_counter()
+        counts = UsageCounts()
+        status = "succeeded"
+        try:
+            deadline = asyncio.get_running_loop().time() + timeout_seconds
+            if load_runtime_parameters and usage is not None and usage.provider_id is not None:
+                # 每次真实尝试使用独立短会话，避免长任务缓存或旧快照覆盖热更新。
+                runtime = await asyncio.wait_for(
+                    asyncio.to_thread(self._runtime_parameters, usage.provider_id, model),
+                    timeout=timeout_seconds,
+                )
+                max_output_tokens = runtime["max_output_tokens"]
+                default_thinking_level = runtime["default_thinking_level"]
+                if supports_reasoning is None:
+                    supports_reasoning = bool(runtime.get("supports_reasoning"))
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                raise TimeoutError
+            target = await asyncio.wait_for(
+                validate_provider_target(api_url, resolver=self.resolver),
+                timeout=remaining,
+            )
+            limiter = self._active_concurrency_limiter() if usage is not None else None
+            if limiter is not None:
+                async with limiter.slot(
+                    provider_id=usage.provider_id,
+                    purpose=usage.purpose,
+                    deadline=deadline,
+                ):
+                    remaining = deadline - asyncio.get_running_loop().time()
+                    if remaining <= 0:
+                        raise TimeoutError
+                    payload = await asyncio.wait_for(
+                        self._request_chat(
+                            target=target,
+                            api_key=api_key,
+                            model=model,
+                            messages=messages,
+                            temperature=temperature,
+                            top_p=top_p,
+                            max_output_tokens=max_output_tokens,
+                            response_format=response_format,
+                            api_path=api_path,
+                            timeout_seconds=remaining,
+                            api_style=api_style,
+                            custom_headers=custom_headers,
+                            default_thinking_level=default_thinking_level,
+                            thinking_level=thinking_level,
+                            supports_reasoning=bool(supports_reasoning),
+                        ),
+                        timeout=remaining,
+                    )
+            else:
+                remaining = deadline - asyncio.get_running_loop().time()
+                if remaining <= 0:
+                    raise TimeoutError
+                payload = await asyncio.wait_for(
+                    self._request_chat(
+                        target=target,
+                        api_key=api_key,
+                        model=model,
+                        messages=messages,
+                        temperature=temperature,
+                        top_p=top_p,
+                        max_output_tokens=max_output_tokens,
+                        response_format=response_format,
+                        api_path=api_path,
+                        timeout_seconds=remaining,
+                        api_style=api_style,
+                        custom_headers=custom_headers,
+                        default_thinking_level=default_thinking_level,
+                        thinking_level=thinking_level,
+                        supports_reasoning=bool(supports_reasoning),
+                    ),
+                    timeout=remaining,
+                )
+            counts = parse_usage(payload, api_style)
+            return payload
+        except BaseException as exc:
+            # 429 归入 upstream_http_4xx，展示层与 5xx 合并为「限流/服务端错误」。
+            status = _telemetry_status_for_error(exc)
+            raise
+        finally:
+            await self._record_chat_attempt_safe(
+                usage,
+                model=model,
+                status=status,
+                started_at=started_at,
+                counts=counts,
+                fallback_reason=fallback_reason,
+            )
 
     async def chat(
         self,
@@ -1382,68 +1730,100 @@ class ModelProviderHttpGateway:
 
         `usage` 给出时每次 HTTP 尝试记一行用量：成功记输入/输出与费用，失败只记
         状态；记录失败只写日志，不影响本次调用结果。不传 `usage` 时代码路径与
-        以前完全一致。
+        以前完全一致。主调用出现服务商/传输层故障且该 binding 显式配置了能力兼容的
+        `ModelBindingFallback` 时，在同一次 `logical_call_id` 下执行最多一次审批降级。
         """
-        started_at = time.perf_counter()
-        counts = UsageCounts()
-        status = "succeeded"
+        loop = asyncio.get_running_loop()
+        overall_deadline = loop.time() + timeout_seconds
         try:
-            deadline = asyncio.get_running_loop().time() + timeout_seconds
-            if usage is not None and usage.provider_id is not None:
-                # 每次真实尝试使用独立短会话，避免长任务缓存或旧快照覆盖热更新。
-                runtime = await asyncio.wait_for(
-                    asyncio.to_thread(self._runtime_parameters, usage.provider_id, model),
-                    timeout=timeout_seconds,
-                )
-                max_output_tokens = runtime["max_output_tokens"]
-                default_thinking_level = runtime["default_thinking_level"]
-                if supports_reasoning is None:
-                    supports_reasoning = bool(runtime.get("supports_reasoning"))
-            remaining = deadline - asyncio.get_running_loop().time()
-            if remaining <= 0:
-                raise TimeoutError
-            target = await asyncio.wait_for(
-                validate_provider_target(api_url, resolver=self.resolver),
-                timeout=remaining,
+            return await self._execute_chat_attempt(
+                api_url=api_url,
+                api_key=api_key,
+                model=model,
+                messages=messages,
+                temperature=temperature,
+                top_p=top_p,
+                max_output_tokens=max_output_tokens,
+                response_format=response_format,
+                api_path=api_path,
+                timeout_seconds=timeout_seconds,
+                api_style=api_style,
+                custom_headers=custom_headers,
+                usage=usage,
+                default_thinking_level=default_thinking_level,
+                thinking_level=thinking_level,
+                supports_reasoning=supports_reasoning,
+                load_runtime_parameters=True,
+                fallback_reason=None,
             )
-            remaining = deadline - asyncio.get_running_loop().time()
-            if remaining <= 0:
-                raise TimeoutError
-            payload = await asyncio.wait_for(
-                self._request_chat(
-                    target=target,
-                    api_key=api_key,
-                    model=model,
+        except Exception as primary_exc:
+            if (
+                usage is None
+                or usage.binding_id is None
+                or not self._fallback_enabled()
+                or not is_fallback_eligible_error(primary_exc)
+            ):
+                raise
+            needs_images = _messages_contain_images(messages)
+            fallback = await asyncio.to_thread(
+                self._load_approved_fallback,
+                usage,
+                primary_provider_id=usage.provider_id,
+                primary_revision_id=usage.revision_id,
+                primary_model=model,
+                needs_images=needs_images,
+            )
+            if fallback is None:
+                raise
+            remaining = overall_deadline - loop.time()
+            min_useful_budget = min(timeout_seconds * 0.25, 30.0)
+            fallback_timeout = (
+                remaining
+                if remaining >= min_useful_budget
+                else min(timeout_seconds, _FALLBACK_EMERGENCY_TIMEOUT_CAP_SECONDS)
+            )
+            fallback_usage = ChatUsageContext(
+                purpose=usage.purpose,
+                provider_id=fallback.provider_id,
+                binding_id=usage.binding_id,
+                revision_id=fallback.revision_id,
+                task_id=usage.task_id,
+                logical_call_id=usage.logical_call_id,
+                trace_id=usage.trace_id,
+            )
+            fb_params = fallback.parameters
+            logger.warning(
+                "primary model attempt failed (%s); switching to approved fallback (purpose=%s)",
+                type(primary_exc).__name__,
+                usage.purpose,
+            )
+            try:
+                return await self._execute_chat_attempt(
+                    api_url=fallback.api_url,
+                    api_key=fallback.api_key,
+                    model=fallback.model,
                     messages=messages,
-                    temperature=temperature,
-                    top_p=top_p,
-                    max_output_tokens=max_output_tokens,
+                    temperature=float(fb_params.get("temperature", temperature)),
+                    top_p=float(fb_params.get("top_p", top_p)),
+                    max_output_tokens=fallback.max_output_tokens,
                     response_format=response_format,
-                    api_path=api_path,
-                    timeout_seconds=remaining,
-                    api_style=api_style,
-                    custom_headers=custom_headers,
-                    default_thinking_level=default_thinking_level,
-                    thinking_level=thinking_level,
-                    supports_reasoning=bool(supports_reasoning),
-                ),
-                timeout=remaining,
-            )
-            counts = parse_usage(payload, api_style)
-            return payload
-        except BaseException as exc:
-            # 429 归入 upstream_http_4xx，展示层与 5xx 合并为「限流/服务端错误」。
-            status = _telemetry_status_for_error(exc)
-            raise
-        finally:
-            if usage is not None:
-                await record_chat_attempt_async(
-                    usage,
-                    model=model,
-                    status=status,
-                    duration_ms=round((time.perf_counter() - started_at) * 1000),
-                    counts=counts,
+                    api_path=str(fb_params.get("api_path", api_path)),
+                    timeout_seconds=fallback_timeout,
+                    api_style=fallback.api_style,
+                    custom_headers=fallback.custom_headers,
+                    usage=fallback_usage,
+                    default_thinking_level=fallback.default_thinking_level,
+                    thinking_level=fb_params.get("thinking_level", thinking_level),
+                    supports_reasoning=fallback.supports_reasoning,
+                    load_runtime_parameters=False,
+                    fallback_reason=_APPROVED_FALLBACK_REASON,
                 )
+            except Exception as fallback_exc:
+                # 备用也失败时：若备用是可重试故障，抛出备用异常让上层退避重试；
+                # 若备用因自身配置/权限失败，重抛主异常，不掩盖主链路可重试语义。
+                if is_retryable_transport_error(fallback_exc):
+                    raise
+                raise primary_exc from fallback_exc
 
 
     async def probe_chat(

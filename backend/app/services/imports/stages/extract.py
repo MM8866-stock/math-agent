@@ -211,6 +211,35 @@ def _usage_context(model, purpose: str, task_id) -> ChatUsageContext | None:
     )
 
 
+async def _chat_with_transient_retry(**kwargs) -> dict:
+    """对瞬时网络、SSE 中断与 408/429/5xx 做一次带抖动退避重试；确定性 4xx 立即失败。"""
+    import asyncio
+    import httpx
+    from app.clients.retry_policy import (
+        compute_backoff_seconds,
+        is_non_retryable_http_status,
+        is_retryable_transport_error,
+    )
+
+    gateway = get_model_http_gateway()
+    for attempt in range(2):
+        try:
+            return await gateway.chat(**kwargs)
+        except httpx.HTTPStatusError as exc:
+            if (
+                is_non_retryable_http_status(exc.response.status_code)
+                or attempt > 0
+                or not is_retryable_transport_error(exc)
+            ):
+                raise
+            await asyncio.sleep(compute_backoff_seconds(exc, attempt))
+        except Exception as exc:
+            if attempt > 0 or not is_retryable_transport_error(exc):
+                raise
+            await asyncio.sleep(compute_backoff_seconds(exc, attempt))
+    raise RuntimeError("unreachable")
+
+
 async def _vision_extract(db, job, question, images: list[bytes]) -> dict:
     import base64
 
@@ -224,7 +253,7 @@ async def _vision_extract(db, job, question, images: list[bytes]) -> dict:
             "type": "image_url",
             "image_url": {"url": "data:image/png;base64," + base64.b64encode(image).decode("ascii")},
         })
-    payload = await get_model_http_gateway().chat(
+    payload = await _chat_with_transient_retry(
         api_url=model.api_url,
         api_key=model.api_key,
         model=model.model_name,
@@ -281,7 +310,7 @@ async def _structure_text(model, markdown: str, *, job_id=None) -> dict:
         "不要补写，也不要引用其他题。返回 JSON："
         + _EXTRACT_SCHEMA
     )
-    payload = await get_model_http_gateway().chat(
+    payload = await _chat_with_transient_retry(
         api_url=model.api_url,
         api_key=model.api_key,
         model=model.model_name,
@@ -1240,7 +1269,7 @@ def _assert_part_images(bundle: dict, images: list[bytes]) -> None:
 
 async def _vision_region_extract(db, job, messages: list[dict]) -> dict:
     model = load_frozen_model(db, (job.stage_inputs or {}).get("extract_binding"), images=True)
-    payload = await get_model_http_gateway().chat(
+    payload = await _chat_with_transient_retry(
         api_url=model.api_url,
         api_key=model.api_key,
         model=model.model_name,

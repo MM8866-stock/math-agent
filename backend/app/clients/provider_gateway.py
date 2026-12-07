@@ -146,9 +146,11 @@ def _telemetry_status_for_error(error: BaseException) -> str:
     if isinstance(error, (httpx.NetworkError, httpx.TransportError, OSError)):
         return "upstream_network_error"
     if isinstance(error, ValueError):
-        if str(error) in {
+        if isinstance(error, json.JSONDecodeError) or str(error) in {
             "invalid_compressed_response",
             "invalid_json_response",
+            "incomplete_sse_stream",
+            "sse_stream_error",
             "response_too_large",
             "unsupported_response_encoding",
         }:

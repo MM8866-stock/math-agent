@@ -19,11 +19,19 @@ import hashlib
 import json
 import os
 import re
+import time
 import uuid
 from contextvars import ContextVar
 
 import httpx
 from sqlalchemy.orm import Session
+
+from app.clients.retry_policy import (
+    TRANSIENT_STREAM_ERROR_CODES,
+    compute_backoff_seconds,
+    is_non_retryable_http_status,
+    is_retryable_transport_error,
+)
 
 from app.models import AuditEvent, File, ImportJob, ImportJobStage, ImportJobStatus, ProcessingArtifact
 from app.services.imports.artifacts import get_or_create_artifact, store_binary_asset
@@ -55,11 +63,25 @@ from app.services.settings.usage_accounting import ChatUsageContext
 from app.utils.errors import BusinessError
 
 ATTEMPT_LEASE_SECONDS = 600
+_LEASE_MARGIN_SECONDS = 120
 _LAYOUT_ATTEMPTS = 3
 _MAX_ASSET_BYTES = MAX_ASSET_BYTES
 _MAX_LABEL_ATTEMPTS = 5
 _MAX_BLOCK_CHARS = 120
 _MAX_REFERENCE_BYTES = 24 * 1024 * 1024
+_sleep = time.sleep
+
+
+def _lease_seconds(stage_inputs: dict | None) -> int:
+    """租约须覆盖单次定位请求超时及后续裁剪/落盘，避免长请求期间被 reconcile 误接管。"""
+    binding = (stage_inputs or {}).get("layout_binding")
+    params = binding.get("request_parameters") if isinstance(binding, dict) else None
+    raw_timeout = params.get("timeout_seconds") if isinstance(params, dict) else None
+    try:
+        timeout = int(float(raw_timeout)) if raw_timeout is not None else 0
+    except (TypeError, ValueError):
+        timeout = 0
+    return max(ATTEMPT_LEASE_SECONDS, timeout + _LEASE_MARGIN_SECONDS)
 
 # 定位阶段每次模型调用的任务上下文。`_chat` 由 `_request_labels` 调用，而它在既有
 # 测试里被按位置参数替换成替身；把任务 id 放在 ContextVar 里，既不改变它的签名，
@@ -147,7 +169,7 @@ def _claim(db: Session, job_id: uuid.UUID):
     states = dict(job.stage_states or {})
     states["locating_questions"] = {
         "status": "running", "attempt_owner": attempt_owner(), "attempt_token": token,
-        "attempt_expires_at": (now + timedelta(seconds=ATTEMPT_LEASE_SECONDS)).isoformat(),
+        "attempt_expires_at": (now + timedelta(seconds=_lease_seconds(inputs))).isoformat(),
         "started_at": now.isoformat(), "external_calls": calls,
         "label_attempts": attempts + 1,
     }
@@ -230,6 +252,8 @@ def _safe_error(exc: Exception) -> str:
     if isinstance(exc, ValueError) and len(exc.args) == 1 and isinstance(exc.args[0], str):
         gateway_messages = {
             "invalid_json_response": "定位服务返回的 JSON 无效；请检查网关响应格式与模型配置",
+            "incomplete_sse_stream": "定位服务流式响应中途中断；请检查网络与网关服务状态，稍后重试",
+            "sse_stream_error": "定位服务流式响应返回上游错误；请检查网关服务状态，稍后重试",
             "response_too_large": "定位服务响应过大，未接受结果；请检查网关响应限制与模型输出配置",
             "tls_error": "定位请求 TLS 校验失败；请检查网关证书与 TLS 配置",
             "unsupported_response_encoding": "定位服务响应编码不受支持；请检查网关响应编码配置",
@@ -316,7 +340,7 @@ def _reserve_label_call(db: Session, attempt: dict) -> None:
     states["locating_questions"] = {
         **state,
         "external_calls": used + 1,
-        "attempt_expires_at": (datetime.now(timezone.utc) + timedelta(seconds=ATTEMPT_LEASE_SECONDS)).isoformat(),
+        "attempt_expires_at": (datetime.now(timezone.utc) + timedelta(seconds=_lease_seconds(attempt.get("stage_inputs")))).isoformat(),
     }
     if RECOVERY_STATE in attempt:
         states[RECOVERY_STATE] = {
@@ -685,6 +709,8 @@ def _fail(db: Session, attempt: dict, exc: Exception) -> None:
     if code == "REGION_LAYOUT_FAILED":
         if isinstance(cause, (httpx.HTTPStatusError, httpx.TransportError, TimeoutError, ConnectionError)):
             code = "REGION_LAYOUT_TRANSPORT_FAILED"
+        elif isinstance(cause, ValueError) and len(cause.args) == 1 and cause.args[0] in TRANSIENT_STREAM_ERROR_CODES:
+            code = "REGION_LAYOUT_TRANSPORT_FAILED"
         elif isinstance(cause, ValueError) and cause.args == ("invalid_json_response",):
             code = "REGION_LAYOUT_INVALID"
         elif isinstance(cause, ValueError) and cause.args in (("response_too_large",), ("request_too_large",)):
@@ -766,6 +792,7 @@ def _locate_mineru(db: Session, attempt: dict, pdf_bytes: bytes) -> dict:
     last_payload: dict | None = None
     patch_plan: dict | None = None
     last_patch_issue_count: int | None = None
+    transport_retries = 0
     while attempt.get("external_calls", 0) < _attempt_budget(attempt):
         use_images = bool(pages)
         route = "mineru_block_labels" if use_images else "mineru_text_labels"
@@ -857,7 +884,16 @@ def _locate_mineru(db: Session, attempt: dict, pdf_bytes: bytes) -> dict:
                 or (isinstance(exc, ImportStageError) and not exc.retryable)
             ):
                 raise
+            if isinstance(exc, httpx.HTTPStatusError) and is_non_retryable_http_status(exc.response.status_code):
+                raise ImportStageError(
+                    "REGION_LAYOUT_TRANSPORT_FAILED",
+                    f"{_safe_error(exc)[:240]}；已停止自动重试，请人工核查后显式重新处理",
+                    retryable=False,
+                ) from exc
             content_invalid = isinstance(exc, ImportStageError) and exc.code in {"REGION_LABELS_INVALID", "REGION_LAYOUT_INVALID"}
+            if not content_invalid and is_retryable_transport_error(exc) and attempt.get("external_calls", 0) < _attempt_budget(attempt):
+                _sleep(compute_backoff_seconds(exc, transport_retries))
+                transport_retries += 1
             if source_complete and content_invalid:
                 diagnostic = stats.get("label_diagnostic") or {"code": _label_failure_code(exc), "issues": []}
                 feedback = correction_feedback(diagnostic)

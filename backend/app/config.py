@@ -139,6 +139,12 @@ class Settings(BaseSettings):
     # 部署方登记内网服务；API 只能选择 target_id，不能覆盖 URL、端口或网络。
     MATH_AGENT_INTRANET_ALLOWLIST: list[dict] = Field(default_factory=list, repr=False)
     MODEL_PROVIDER_CONNECTION_MAX_AGE_SECONDS: float = Field(default=60, gt=0, le=60)
+    # 生产模型出站跨进程并发限流（按服务商与重型用途双维度原子占槽；0 表示关闭对应维度）。
+    LLM_OUTBOUND_PROVIDER_MAX_CONCURRENCY: int = Field(default=8, ge=0, le=128)
+    LLM_OUTBOUND_LAYOUT_MAX_CONCURRENCY: int = Field(default=3, ge=0, le=64)
+    LLM_OUTBOUND_LIMITER_REDIS_PREFIX: str = "math-agent:llm-outbound"
+    LLM_OUTBOUND_LIMITER_REDIS_TIMEOUT_SECONDS: float = Field(default=0.5, gt=0, le=5.0)
+    LLM_OUTBOUND_LIMITER_POLL_INTERVAL_SECONDS: float = Field(default=0.25, gt=0, le=5.0)
     # 模型诊断走独立 Redis key namespace；测试专用 URL 仅允许 loopback 的 DB 14。
     MODEL_HUB_DIAGNOSTIC_REDIS_URL: str = Field(default="", repr=False)
     MODEL_HUB_TEST_REDIS_URL: str = Field(default="", repr=False)
