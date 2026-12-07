@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from app.services.imports.worker_leases import attempt_owner
 
+from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
 from copy import deepcopy
 from decimal import Decimal
@@ -47,10 +48,14 @@ from app.services.questions.source_review import candidate_content_hash, plan_ca
 from app.services.settings.model_providers import get_model_http_gateway
 from app.services.zjw.html_sanitizer import sanitize_html_fragment
 from app.services.settings.usage_accounting import ChatUsageContext
+from app.services.zjw.collector import DEFAULT_MAX_RESPONSE_BYTES
 from app.services.zjw.parser import parse_zjw_html
 from app.services.zjw.question_cookie import ZjwCookieError, ZjwCookieJar, load_cookie_jar
 from app.services.zjw.question_fetch import QuestionFetcher, ZjwQuestionFetchError
-from app.services.zjw.question_render import render_question_png
+from app.services.zjw.question_render import (
+    QuestionRenderSession,
+    render_question_png as render_question_png,
+)
 from app.services.zjw.question_options import has_duplicate_option_table
 from app.services.zjw.question_figures import FIGURE_CONTRACT, source_image_kind, validate_asset_decisions, vision_content
 from app.services.zjw.restrictions import restriction_reason_from_html
@@ -128,6 +133,110 @@ def merge_pngs(images: list[bytes]) -> bytes:
     return rendered
 
 
+def _source_html_version(source_url: str) -> str:
+    return f"zjw-source-html-{hashlib.sha256(source_url.encode('utf-8')).hexdigest()[:16]}"
+
+
+def _load_cached_paper_html(db, job, source_url: str) -> str | None:
+    """读取本任务已持久化校验过的试卷 HTML，断点恢复或重试时避免再次请求组卷网主站。"""
+    from app.models import ProcessingArtifact
+
+    url_sha = hashlib.sha256(source_url.encode("utf-8")).hexdigest()
+    artifact = db.scalar(
+        select(ProcessingArtifact).where(
+            ProcessingArtifact.import_job_id == job.id,
+            ProcessingArtifact.artifact_type == "zjw_source_html",
+            ProcessingArtifact.artifact_version == _source_html_version(source_url),
+        )
+    )
+    if (
+        artifact is None
+        or artifact.import_job_id != job.id
+        or artifact.artifact_type != "zjw_source_html"
+        or (artifact.artifact_metadata or {}).get("source_url_sha256") != url_sha
+    ):
+        return None
+    file_rec = db.get(File, artifact.file_id)
+    if file_rec is None:
+        return None
+    try:
+        fd = _open_file_record(file_rec)
+    except Exception:
+        return None
+    try:
+        os.lseek(fd, 0, os.SEEK_SET)
+        raw = os.read(fd, DEFAULT_MAX_RESPONSE_BYTES + 1)
+    finally:
+        os.close(fd)
+    if (
+        not raw
+        or len(raw) > DEFAULT_MAX_RESPONSE_BYTES
+        or hashlib.sha256(raw).hexdigest() != artifact.checksum
+        or file_rec.sha256 != artifact.checksum
+    ):
+        return None
+    return raw.decode("utf-8", errors="replace")
+
+
+def _persist_paper_html(db, job_id, token, source_url: str, html: str, frozen_inputs: dict) -> None:
+    """仅在试卷 HTML 通过受限校验与分题解析后持久化为任务产物，绝不缓存 WAF/登录/空页面。"""
+    raw = html.encode("utf-8")
+    if not raw or len(raw) > DEFAULT_MAX_RESPONSE_BYTES:
+        return
+    job = _locked(db, job_id, token)
+    if job.stage_inputs != frozen_inputs:
+        raise ImportStageSuperseded("EXTRACT_SUPERSEDED", "本次识别输入快照已变化", retryable=False)
+    url_sha = hashlib.sha256(source_url.encode("utf-8")).hexdigest()
+    version = _source_html_version(source_url)
+    stored = store_binary_asset(
+        raw,
+        suffix=".html",
+        filename=f"{version}.html",
+        mime_type="text/html; charset=utf-8",
+        max_bytes=DEFAULT_MAX_RESPONSE_BYTES,
+    )
+    file_rec = File(
+        storage_key=stored.storage_key,
+        original_filename=stored.original_filename,
+        mime_type="text/html; charset=utf-8",
+        size_bytes=stored.size_bytes,
+        sha256=stored.sha256,
+        file_type="source_html",
+    )
+    db.add(file_rec)
+    db.flush()
+    get_or_create_artifact(
+        db,
+        job.id,
+        "zjw_source_html",
+        version,
+        file_id=file_rec.id,
+        stage=ImportJobStage.extracting_questions,
+        checksum=stored.sha256,
+        artifact_metadata={"source_url_sha256": url_sha},
+    )
+    db.commit()
+
+
+def _collect_uncached_image_urls(job, questions: list[dict]) -> list[str]:
+    """收集本卷尚未缓存题目的全部唯一图片 URL，便于按主机长连接一次预取。"""
+    urls: list[str] = []
+    seen: set[str] = set()
+    for question in questions:
+        if _cached(job, question) is not None:
+            continue
+        sanitized = sanitize_html_fragment(question["content_html"], base_url="https://zujuan.xkw.com/")
+        if "data-zjw-missing-asset" in sanitized.html:
+            continue
+        soup = BeautifulSoup(sanitized.html, "html.parser")
+        for node in soup.select("img[src]"):
+            source = urljoin("https://zujuan.xkw.com/", node["src"])
+            if source not in seen:
+                seen.add(source)
+                urls.append(source)
+    return urls
+
+
 def _run(db, job_id, token, *, extractor, fetcher, renderer, sleeper) -> None:
     job = _locked(db, job_id, token)
     frozen_inputs = deepcopy(job.stage_inputs or {})
@@ -138,61 +247,101 @@ def _run(db, job_id, token, *, extractor, fetcher, renderer, sleeper) -> None:
     fetcher = fetcher or QuestionFetcher()
     policy = _policy(job)
     jar = _cookie_for(db, job) if edition == "annotated" else None
-    _set_substage(db, job, token, "collecting")
-    db.commit()
-    _pause(policy, sleeper, first=True)
-    paper_html = _fetch_page(fetcher, source_url, jar)
-    _ensure_not_restricted(paper_html)
-    questions = _questions(paper_html, source_url)
+    cached_html = _load_cached_paper_html(db, job, source_url)
+    if cached_html is None:
+        _set_substage(db, job, token, "collecting")
+        db.commit()
+        _pause(policy, sleeper, first=True)
+        paper_html = _fetch_page(fetcher, source_url, jar)
+        _ensure_not_restricted(paper_html)
+        questions = _questions(paper_html, source_url)
+        _persist_paper_html(db, job_id, token, source_url, paper_html, frozen_inputs)
+    else:
+        db.rollback()
+        _ensure_not_restricted(cached_html)
+        questions = _questions(cached_html, source_url)
+
+    # 仅对未缓存题目按主机长连接预取去重图片（含跨卷公式磁盘缓存命中），避免 150+ 次重复建连。
+    job = _locked(db, job_id, token)
+    prefetch_urls = _collect_uncached_image_urls(job, questions)
+    db.rollback()
+    if prefetch_urls and hasattr(fetcher, "prefetch_images"):
+        header = jar.header_for("zujuan.xkw.com") if jar is not None else None
+        try:
+            fetcher.prefetch_images(
+                prefetch_urls,
+                header,
+                cancel_requested=lambda: _cancel_requested(db, job_id),
+            )
+        except ZjwQuestionFetchError as exc:
+            if exc.code == "cancelled":
+                raise ImportStageSuperseded("EXTRACT_CANCELLED", "逐题识别已取消", retryable=False) from None
+
+    image_cache: dict[str, bytes] = {}
     results = []
     calls = 0
-    for index, question in enumerate(questions, start=1):
-        job = _locked(db, job_id, token)
-        if job.stage_inputs != frozen_inputs:
-            raise ImportStageSuperseded("EXTRACT_SUPERSEDED", "本次识别输入快照已变化", retryable=False)
-        cached = _cached(job, question)
-        if cached is not None:
-            results.append(cached)
+    with ExitStack() as stack:
+        if renderer is None:
+            render_session = stack.enter_context(QuestionRenderSession())
+            active_renderer = render_session.render
+        else:
+            active_renderer = renderer
+        for index, question in enumerate(questions, start=1):
+            job = _locked(db, job_id, token)
+            if job.stage_inputs != frozen_inputs:
+                raise ImportStageSuperseded("EXTRACT_SUPERSEDED", "本次识别输入快照已变化", retryable=False)
+            cached = _cached(job, question)
+            if cached is not None:
+                results.append(cached)
+                db.rollback()
+                continue
+            protected = list(db.scalars(select(QuestionCandidate).where(QuestionCandidate.import_job_id == job.id)).all())
+            if any(_protected(row) and (row.split_evidence or {}).get("question_key") == question["question_key"] for row in protected):
+                raise ImportStageError("ZJW_SOURCE_CHANGED", "来源发生变化；已有人工内容保持不变，请新建导入", retryable=False)
             db.rollback()
-            continue
-        protected = list(db.scalars(select(QuestionCandidate).where(QuestionCandidate.import_job_id == job.id)).all())
-        if any(_protected(row) and (row.split_evidence or {}).get("question_key") == question["question_key"] for row in protected):
-            raise ImportStageError("ZJW_SOURCE_CHANGED", "来源发生变化；已有人工内容保持不变，请新建导入", retryable=False)
-        db.rollback()
-        if index > 1 or edition == "annotated":
-            _pause(policy, sleeper, first=False)
-        prepared = _prepare_question(question, edition=edition, jar=jar, fetcher=fetcher, renderer=renderer or render_question_png, cancel_requested=lambda: _cancel_requested(db, job_id))
-        job = _locked(db, job_id, token)
-        if job.stage_inputs != frozen_inputs:
-            raise ImportStageSuperseded("EXTRACT_SUPERSEDED", "本次识别输入快照已变化", retryable=False)
-        _set_substage(db, job, token, "recognizing")
-        fingerprint = _input_fingerprint(prepared["bundle"], prepared["content_hash"], frozen_inputs)
-        db.commit()
-        def before_call():
-            _reserve_question_call(db, job_id, token, question["question_key"], fingerprint, frozen_inputs)
-        def invoke(correction):
-            if extractor is not None:
-                before_call()
-                return extractor(prepared["bundle"], prepared["images"])
-            return _run_async(_vision(db, job_id, prepared, correction=correction, before_call=before_call))
-        try:
-            result = _recognize_prepared(
-                prepared["bundle"], invoke,
-                source_order=question["source_order"], edition=edition,
-                on_error=lambda error, number: _record_question_error(db, job_id, token, question["question_key"], fingerprint, frozen_inputs, error, number),
+            # 学生版逐题阶段不再访问 zujuan.xkw.com 主站，仅解析版逐题取答案接口需要按策略限速。
+            if edition == "annotated":
+                _pause(policy, sleeper, first=False)
+            prepared = _prepare_question(
+                question,
+                edition=edition,
+                jar=jar,
+                fetcher=fetcher,
+                renderer=active_renderer,
+                cancel_requested=lambda: _cancel_requested(db, job_id),
+                image_cache=image_cache,
             )
-        except ImportStageSuperseded:
-            raise
-        except ImportStageError as exc:
-            if exc.code not in _RECOVERABLE_RESPONSE_CODES:
+            job = _locked(db, job_id, token)
+            if job.stage_inputs != frozen_inputs:
+                raise ImportStageSuperseded("EXTRACT_SUPERSEDED", "本次识别输入快照已变化", retryable=False)
+            _set_substage(db, job, token, "recognizing")
+            fingerprint = _input_fingerprint(prepared["bundle"], prepared["content_hash"], frozen_inputs)
+            db.commit()
+            def before_call():
+                _reserve_question_call(db, job_id, token, question["question_key"], fingerprint, frozen_inputs)
+            def invoke(correction):
+                if extractor is not None:
+                    before_call()
+                    return extractor(prepared["bundle"], prepared["images"])
+                return _run_async(_vision(db, job_id, prepared, correction=correction, before_call=before_call))
+            try:
+                result = _recognize_prepared(
+                    prepared["bundle"], invoke,
+                    source_order=question["source_order"], edition=edition,
+                    on_error=lambda error, number: _record_question_error(db, job_id, token, question["question_key"], fingerprint, frozen_inputs, error, number),
+                )
+            except ImportStageSuperseded:
                 raise
-            result = _manual_result(prepared["bundle"], question["source_order"], exc)
-        except Exception as exc:
-            raise ImportStageError("QUESTION_EXTRACT_INVALID", "题目识别结果无效", retryable=True) from exc
-        result = _with_fingerprint(result, prepared, frozen_inputs)
-        calls += 1
-        _save_question(db, job_id, token, question["question_key"], prepared, result, frozen_inputs)
-        results.append(result)
+            except ImportStageError as exc:
+                if exc.code not in _RECOVERABLE_RESPONSE_CODES:
+                    raise
+                result = _manual_result(prepared["bundle"], question["source_order"], exc)
+            except Exception as exc:
+                raise ImportStageError("QUESTION_EXTRACT_INVALID", "题目识别结果无效", retryable=True) from exc
+            result = _with_fingerprint(result, prepared, frozen_inputs)
+            calls += 1
+            _save_question(db, job_id, token, question["question_key"], prepared, result, frozen_inputs)
+            results.append(result)
     _publish(db, job_id, token, results, calls, frozen_inputs)
 
 
@@ -239,17 +388,21 @@ def _detail_url(node, source_url: str) -> str | None:
     return absolute
 
 
-def _prepare_question(question, *, edition, jar, fetcher, renderer, cancel_requested) -> dict:
+def _prepare_question(question, *, edition, jar, fetcher, renderer, cancel_requested, image_cache: dict[str, bytes] | None = None) -> dict:
     sanitized = sanitize_html_fragment(question["content_html"], base_url="https://zujuan.xkw.com/")
     if "data-zjw-missing-asset" in sanitized.html:
         raise ImportStageError("ZJW_ASSET_UNAVAILABLE", "题目包含无法安全获取的图片", retryable=False)
     assets = []
+    local_cache = image_cache if image_cache is not None else {}
     localized = BeautifulSoup(sanitized.html, "html.parser")
     for index, node in enumerate(localized.select("img[src]"), start=1):
         if cancel_requested():
             raise ImportStageSuperseded("EXTRACT_CANCELLED", "逐题识别已取消", retryable=False)
         source = urljoin("https://zujuan.xkw.com/", node["src"])
-        image = _fetch_image(fetcher, source, jar)
+        image = local_cache.get(source)
+        if image is None:
+            image = _fetch_image(fetcher, source, jar)
+            local_cache[source] = image
         digest = hashlib.sha256(image).hexdigest()
         node["src"] = "data:image/png;base64," + _b64(image)
         kind = source_image_kind(source)
@@ -272,11 +425,10 @@ def _prepare_question(question, *, edition, jar, fetcher, renderer, cancel_reque
             raise ImportStageError("QUESTION_SPLIT_UNDETERMINED", "无法确定对应单题答案页", retryable=False)
         if cancel_requested():
             raise ImportStageSuperseded("EXTRACT_CANCELLED", "逐题识别已取消", retryable=False)
-        page = _fetch_page(fetcher, question["detail_url"], jar)
-        _ensure_not_restricted(page)
+        # fetch_answer 直接凭 detail_url 中的 bankId/quesId 调用 check_ques_parse，不再发多余的单题详情 HTML 请求。
         try:
             header = jar.header_for("zujuan.xkw.com") if jar else None
-            answer = fetcher.fetch_answer(question["detail_url"], page, header)
+            answer = fetcher.fetch_answer(question["detail_url"], "", header)
             merged = normalize_png(answer)
         except ZjwQuestionFetchError as exc:
             restricted = exc.code == "source_restricted"
@@ -553,9 +705,15 @@ async def _vision(db, job_id, prepared, *, correction=None, before_call=None) ->
 
 
 async def _chat_with_retry(gateway, *, cancelled, before_call=None, **kwargs):
-    """仅瞬时网络或上游 429/5xx 补试一次，不重试权限错误或内容校验。"""
+    """仅瞬时网络、流中断或上游 408/429/5xx 退避补试一次，永久性 4xx 立即失败不重试。"""
     import asyncio
     import httpx
+    from app.clients.retry_policy import (
+        compute_backoff_seconds,
+        is_non_retryable_http_status,
+        is_retryable_http_status,
+        is_transient_stream_error,
+    )
 
     for attempt in range(2):
         if cancelled():
@@ -566,15 +724,26 @@ async def _chat_with_retry(gateway, *, cancelled, before_call=None, **kwargs):
             return await gateway.chat(**kwargs)
         except httpx.HTTPStatusError as exc:
             status = exc.response.status_code
-            if attempt == 0 and (status == 429 or 500 <= status < 600):
-                await asyncio.sleep(4 if status in {429, 503} else 2)
+            if attempt == 0 and is_retryable_http_status(status):
+                await asyncio.sleep(compute_backoff_seconds(exc, attempt))
                 continue
-            raise ImportStageError("QUESTION_EXTRACT_FAILED", f"视觉模型请求失败（HTTP {status}）", retryable=True) from None
-        except (httpx.TransportError, TimeoutError):
+            raise ImportStageError(
+                "QUESTION_EXTRACT_FAILED",
+                f"视觉模型请求失败（HTTP {status}）",
+                retryable=not is_non_retryable_http_status(status),
+            ) from None
+        except (httpx.TransportError, TimeoutError) as exc:
             if attempt == 0:
-                await asyncio.sleep(2)
+                await asyncio.sleep(compute_backoff_seconds(exc, attempt))
                 continue
             raise ImportStageError("QUESTION_EXTRACT_FAILED", "视觉模型网络请求失败或超时", retryable=True) from None
+        except ValueError as exc:
+            if not is_transient_stream_error(exc):
+                raise
+            if attempt == 0:
+                await asyncio.sleep(compute_backoff_seconds(exc, attempt))
+                continue
+            raise ImportStageError("QUESTION_EXTRACT_FAILED", "视觉模型流式响应中断或异常", retryable=True) from None
 
 
 def _publish(db, job_id, token, results, calls, frozen_inputs) -> None:
@@ -754,7 +923,7 @@ def _save_question(db, job_id, token, key, prepared, result, frozen_inputs) -> N
     store = dict(outputs.get("zjw_questions") or {})
     questions = dict(store.get("questions") or {})
     questions[key] = {"bundle": bundle, "result": _public_result(result)}
-    outputs["zjw_questions"] = {"schema": PIPELINE_ZJW_QUESTION, "questions": questions}
+    outputs["zjw_questions"] = {**store, "schema": PIPELINE_ZJW_QUESTION, "questions": questions}
     job.stage_outputs = outputs
     states = dict(job.stage_states or {})
     state = dict(states.get("extracting_questions") or {})

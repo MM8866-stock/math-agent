@@ -2,6 +2,7 @@
 
 import { chromium } from "playwright";
 import { ftruncateSync, fsyncSync, readFileSync, writeSync } from "node:fs";
+import { createInterface } from "node:readline";
 import { intArg, parseArgs } from "./args.mjs";
 import { questionStylesheet } from "./question-style.mjs";
 
@@ -9,6 +10,7 @@ const MAX_PIXELS = 8_000_000;
 const ADAPTIVE_TARGET_PIXELS = Math.floor(MAX_PIXELS * 0.98);
 const DEFAULT_SCALE = 2;
 const MIN_SCALE = 1;
+const MAX_BATCH_HTML_BYTES = 16 * 1024 * 1024;
 
 function pixelCount(box, scale) {
   return Math.ceil(box.width * scale) * Math.ceil(box.height * scale);
@@ -53,15 +55,7 @@ async function openQuestionPage(browser, document, scale) {
   return page;
 }
 
-const args = parseArgs(process.argv.slice(2));
-const htmlFd = intArg(args, "html-fd", -1);
-const pngFd = intArg(args, "png-fd", -1);
-if (htmlFd < 0 || pngFd < 0) {
-  throw new Error("inherited html-fd and png-fd are required");
-}
-const html = readFileSync(htmlFd, "utf8");
-const browser = await chromium.launch({ headless: true });
-try {
+async function renderOneQuestion(browser, html) {
   // addStyleTag waits for a script-driven load event and hangs with JS disabled.
   // Parse our fixed stylesheet as document markup instead; keep remote JS off.
   const stylesheet = questionStylesheet;
@@ -70,32 +64,103 @@ try {
     : `${stylesheet}${html}`;
   let scale = DEFAULT_SCALE;
   let page = await openQuestionPage(browser, document, scale);
-  let locator = page.locator(".question-preview").first();
-  let box = await locator.boundingBox();
-  const targetScale = computeTargetScale(box);
-  if (targetScale !== scale) {
-    await page.close();
-    scale = targetScale;
-    page = await openQuestionPage(browser, document, scale);
-    locator = page.locator(".question-preview").first();
-    box = await locator.boundingBox();
-    if (!box || box.width <= 0 || box.height <= 0 || pixelCount(box, scale) > MAX_PIXELS) {
-      throw new Error("question render exceeds pixel limit");
+  try {
+    let locator = page.locator(".question-preview").first();
+    let box = await locator.boundingBox();
+    const targetScale = computeTargetScale(box);
+    if (targetScale !== scale) {
+      await page.close();
+      scale = targetScale;
+      page = await openQuestionPage(browser, document, scale);
+      locator = page.locator(".question-preview").first();
+      box = await locator.boundingBox();
+      if (!box || box.width <= 0 || box.height <= 0 || pixelCount(box, scale) > MAX_PIXELS) {
+        throw new Error("question render exceeds pixel limit");
+      }
     }
+    const png = await locator.screenshot({ type: "png" });
+    return {
+      png,
+      scale,
+      width: Math.ceil(box.width * scale),
+      height: Math.ceil(box.height * scale)
+    };
+  } finally {
+    await page.close();
   }
-  const png = await locator.screenshot({ type: "png" });
-  ftruncateSync(pngFd, 0);
-  let offset = 0;
-  while (offset < png.length) {
-    offset += writeSync(pngFd, png, offset, png.length - offset, offset);
+}
+
+async function runBatchStdio() {
+  const browser = await chromium.launch({ headless: true });
+  const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+  try {
+    for await (const line of rl) {
+      if (!line.trim()) {
+        continue;
+      }
+      let reqId = null;
+      try {
+        const req = JSON.parse(line);
+        reqId = req?.id ?? null;
+        if (typeof req?.html_b64 !== "string") {
+          throw new Error("html_b64 is required");
+        }
+        const htmlBuf = Buffer.from(req.html_b64, "base64");
+        if (!htmlBuf.length || htmlBuf.length > MAX_BATCH_HTML_BYTES) {
+          throw new Error("question html is empty or exceeds size limit");
+        }
+        const rendered = await renderOneQuestion(browser, htmlBuf.toString("utf8"));
+        process.stdout.write(JSON.stringify({
+          id: reqId,
+          ok: true,
+          source: "playwright_render_question_batch",
+          device_scale_factor: rendered.scale,
+          width: rendered.width,
+          height: rendered.height,
+          png_b64: rendered.png.toString("base64")
+        }) + "\n");
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        process.stdout.write(JSON.stringify({
+          id: reqId,
+          ok: false,
+          error: message
+        }) + "\n");
+      }
+    }
+  } finally {
+    rl.close();
+    await browser.close();
   }
-  fsyncSync(pngFd);
-  process.stdout.write(JSON.stringify({
-    source: "playwright_render_question_fd",
-    device_scale_factor: scale,
-    width: Math.ceil(box.width * scale),
-    height: Math.ceil(box.height * scale)
-  }));
-} finally {
-  await browser.close();
+}
+
+const rawArgs = process.argv.slice(2);
+if (rawArgs.includes("--batch-stdio")) {
+  await runBatchStdio();
+} else {
+  const args = parseArgs(rawArgs);
+  const htmlFd = intArg(args, "html-fd", -1);
+  const pngFd = intArg(args, "png-fd", -1);
+  if (htmlFd < 0 || pngFd < 0) {
+    throw new Error("inherited html-fd and png-fd are required");
+  }
+  const html = readFileSync(htmlFd, "utf8");
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const rendered = await renderOneQuestion(browser, html);
+    ftruncateSync(pngFd, 0);
+    let offset = 0;
+    while (offset < rendered.png.length) {
+      offset += writeSync(pngFd, rendered.png, offset, rendered.png.length - offset, offset);
+    }
+    fsyncSync(pngFd);
+    process.stdout.write(JSON.stringify({
+      source: "playwright_render_question_fd",
+      device_scale_factor: rendered.scale,
+      width: rendered.width,
+      height: rendered.height
+    }));
+  } finally {
+    await browser.close();
+  }
 }

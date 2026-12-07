@@ -307,14 +307,13 @@ async def test_options_only_need_vision_embedding_not_layout_or_cookie(monkeypat
 
 
 def test_annotated_materials_are_local_images(monkeypatch):
-    """验证标注版把授权获取的答案与解析渲染成本地图片，且不落库链接与 cookie。"""
+    """验证标注版直接凭 detail_url 获取答案图（不发多余单题详情 HTML 请求），且不落库链接与 cookie。"""
     from app.services.zjw.question_cookie import ZjwCookieJar
     class Fetcher:
         def fetch_html(self, url, header):
-            assert url == DETAIL
-            return "<html>authorized</html>"
+            pytest.fail(f"annotated mode must not issue redundant detail HTML GET: {url}")
         def fetch_answer(self, url, page, header):
-            assert url == DETAIL and header == "user_token=fake"
+            assert url == DETAIL and page == "" and header == "user_token=fake"
             return png()
     question = {"question_key": "q0001", "question_no": "1", "source_order": 1,
                 "content_html": "<p>stem</p>", "content_hash": "mock", "detail_url": DETAIL}
@@ -324,6 +323,68 @@ def test_annotated_materials_are_local_images(monkeypatch):
     assert [part["role"] for part in prepared["bundle"]["parts"]] == ["question", "answer_solution"]
     assert prepared["bundle"]["answer_state"] == "selected"
     assert "user_token" not in str(prepared["bundle"]) and "https://" not in str(prepared["bundle"])
+
+
+def test_student_retry_reuses_persisted_paper_html_deduplicates_images_and_skips_idle_sleep(db, monkeypatch):
+    """验证重试复用已持久化试卷 HTML（零主站重抓）、整卷图片按 URL 去重且学生版不做无意义题间休眠。"""
+    job, _paper = make_job(db)
+    shared_img = "https://staticzujuan.xkw.com/quesimg/Upload/formula/shared.png"
+    questions = [
+        {"question_key": f"q{i:04}", "question_no": str(i), "source_order": i,
+         "content_html": f'<p>{i}. test</p><img src="{shared_img}"><img src="{shared_img}">',
+         "content_hash": str(i), "detail_url": DETAIL}
+        for i in (1, 2)
+    ]
+    monkeypatch.setattr(pipeline, "_questions", lambda *_: questions)
+    html_fetches = []
+    image_fetches = []
+    sleeps = []
+
+    class Fetcher:
+        def fetch_html(self, url, header):
+            html_fetches.append(url)
+            return "<html>mock paper</html>"
+
+        def fetch_image(self, url, header):
+            image_fetches.append(url)
+            return png()
+
+    fail_once = True
+
+    def extractor(bundle, images):
+        nonlocal fail_once
+        if bundle["question_key"] == "q0002" and fail_once:
+            fail_once = False
+            raise ValueError("transient extract failure")
+        return {
+            "question_key": bundle["question_key"],
+            "stem_markdown": "test",
+            "answer": "",
+            "solution": "",
+            "figure_refs": [],
+            "asset_decisions": [],
+            "source_refs": {"stem_markdown": ["stem"], "answer": [], "solution": []},
+        }
+
+    kwargs = dict(
+        extractor=extractor,
+        fetcher=Fetcher(),
+        renderer=lambda *_args, **_kw: png(),
+        sleeper=lambda secs: sleeps.append(secs),
+    )
+    pipeline.run_zjw_question_extract(db, job.id, **kwargs)
+    db.refresh(job)
+    assert job.status == ImportJobStatus.failed
+    assert html_fetches == [URL]
+    assert image_fetches == [shared_img]  # Q1 两张同 URL 只拉 1 次，Q2 复用整卷内存缓存不再拉
+    assert sleeps == []  # 学生版不睡题间间隔
+
+    # 第二次重试：直接读落盘的 zjw_source_html 产物，对主站零请求！
+    pipeline.run_zjw_question_extract(db, job.id, **kwargs)
+    db.refresh(job)
+    assert job.current_stage == ImportJobStage.embedding, job.error_detail
+    assert html_fetches == [URL]
+    assert sleeps == []
 
 
 def test_real_question_renderer_keeps_javascript_disabled():

@@ -124,3 +124,93 @@ def test_aliyun_waf_challenge_page_is_classified_as_access_restricted():
 
     normal_html = '<section class="exam-list"><div class="tk-quest-item quesroot"><div class="exam-item__cnt">1. 求值</div></div></section>'
     assert restriction_reason_from_html("1. 求值", normal_html) is None
+
+
+def test_question_fetcher_prefetch_reuses_single_host_resolve_and_deduplicates_urls(monkeypatch):
+    """整卷预取按主机仅解析一次 DNS、去重重复 URL，且后续 fetch_image 直接命中内存缓存零网络请求。"""
+    monkeypatch.setattr(question_fetch, "_RETRY_DELAYS", (0.0, 0.0))
+    png_bytes = b"\x89PNG\r\n\x1a\nok"
+    requested_urls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requested_urls.append(str(request.url))
+        return httpx.Response(200, content=png_bytes, headers={"content-type": "image/png"}, request=request)
+
+    resolver = _FakeResolver()
+    fetcher = QuestionFetcher(transport=httpx.MockTransport(handler), resolver=resolver, enable_disk_cache=False)
+    urls = [
+        "https://staticzujuan.xkw.com/quesimg/Upload/formula/a.png",
+        "https://staticzujuan.xkw.com/quesimg/Upload/formula/b.png",
+        "https://staticzujuan.xkw.com/quesimg/Upload/formula/a.png",
+        "https://img.xkw.com/dksih/QBM/fig1.png",
+        "https://img.xkw.com/dksih/QBM/fig1.png",
+    ]
+    fetched = fetcher.prefetch_images(urls)
+    assert len(fetched) == 3
+    assert resolver.calls == 2  # staticzujuan.xkw.com + img.xkw.com 各解析一次
+    assert len(requested_urls) == 3  # 5 个引用去重后仅发 3 次请求
+    # 后续逐题读取直接命中内存缓存，不再发任何网络请求
+    for url in urls:
+        assert fetcher.fetch_image(url, None) == png_bytes
+    assert len(requested_urls) == 3
+
+
+def test_formula_disk_cache_reuses_across_fetchers_and_skips_content_or_query_urls(monkeypatch, tmp_path):
+    """跨任务仅缓存无 query 的不可变 formula_asset；content_asset 与带 query 的链接绝不落盘缓存。"""
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path)
+    png_bytes = b"\x89PNG\r\n\x1a\nformula"
+    requested_urls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requested_urls.append(str(request.url))
+        return httpx.Response(200, content=png_bytes, headers={"content-type": "image/png"}, request=request)
+
+    formula_url = "https://staticzujuan.xkw.com/quesimg/Upload/formula/shared-alpha.png"
+    signed_formula_url = "https://staticzujuan.xkw.com/quesimg/Upload/formula/shared-alpha.png?token=secret"
+    content_url = "https://img.xkw.com/dksih/QBM/fig.png"
+
+    fetcher1 = QuestionFetcher(transport=httpx.MockTransport(handler), resolver=_FakeResolver(), enable_disk_cache=True)
+    assert fetcher1.fetch_image(formula_url, None) == png_bytes
+    assert fetcher1.fetch_image(signed_formula_url, None) == png_bytes
+    assert fetcher1.fetch_image(content_url, None) == png_bytes
+    assert len(requested_urls) == 3
+
+    # 新建第二个任务 fetcher：纯公式图命中磁盘缓存零网络请求，其余两类继续走网络
+    fetcher2 = QuestionFetcher(transport=httpx.MockTransport(handler), resolver=_FakeResolver(), enable_disk_cache=True)
+    assert fetcher2.fetch_image(formula_url, None) == png_bytes
+    assert len(requested_urls) == 3
+    assert fetcher2.fetch_image(signed_formula_url, None) == png_bytes
+    assert fetcher2.fetch_image(content_url, None) == png_bytes
+    assert len(requested_urls) == 5
+
+
+def test_batch_question_render_session_reuses_single_browser_and_enforces_limits():
+    """单卷批量渲染会话复用同一个浏览器进程渲染多题（含长题降 DPR 与超限拒绝）并在退出时彻底清理。"""
+    import fitz
+
+    from app.services.zjw.question_render import QuestionRenderSession, ZjwQuestionRenderError
+
+    with QuestionRenderSession() as session:
+        img1 = session.render(question_llm._document("<p>1. 求 $1 + 1$</p>"))
+        pid1 = session._proc.pid if session._proc is not None else None
+        assert pid1 is not None
+        pix1 = fitz.Pixmap(img1)
+        assert pix1.width == 1832
+
+        # 超长合法题在同一浏览器进程内自适应降 DPR
+        img2 = session.render(question_llm._document("<div style='height:3600px'>统计大表</div>"))
+        assert session._proc is not None and session._proc.pid == pid1
+        pix2 = fitz.Pixmap(img2)
+        assert 916 <= pix2.width < 1832 and pix2.width * pix2.height <= 8_000_000
+
+        # 超出 1x 像素上限报错但不破坏会话，后续题目继续复用同一进程
+        with pytest.raises(ZjwQuestionRenderError, match="超出像素上限"):
+            session.render(question_llm._document("<div style='height:10000px'>异常超长</div>"))
+        img3 = session.render(question_llm._document("<p>3. 正常续渲</p>"))
+        assert session._proc is not None and session._proc.pid == pid1
+        assert img3.startswith(b"\x89PNG\r\n\x1a\n")
+        proc = session._proc
+    assert proc.poll() is not None
+

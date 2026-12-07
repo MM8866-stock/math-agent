@@ -51,7 +51,7 @@ def store_binary_asset(
 ):
     """按暂存、校验、提升的顺序写入不可变产物。"""
 
-    if suffix not in {".pdf", ".png", ".json"} or len(content) > max_bytes:
+    if suffix not in {".pdf", ".png", ".json", ".html"} or len(content) > max_bytes:
         raise ValueError("generated import asset is outside the allowed bounds")
     from app.services.imports.files import (
         StoredUpload,
