@@ -197,6 +197,9 @@ start_service() {
         --loglevel=info --schedule "${RUNTIME_DIR}/celerybeat-schedule"
       ;;
     web)
+      # Next.js 16 Turbopack 的 .next/dev 持久缓存在终止重启后可能损坏路由映射导致 404，
+      # 确认无前端进程运行后清理 dev 缓存再启动，不影响 .next 生产构建产物。
+      rm -rf "${FRONTEND_DIR}/.next/dev"
       spawn_service web "${FRONTEND_DIR}" env PORT="${WEB_PORT}" npm run dev -- --hostname 127.0.0.1
       ;;
   esac
