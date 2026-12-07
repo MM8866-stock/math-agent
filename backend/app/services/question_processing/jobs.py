@@ -95,8 +95,21 @@ def freeze_config_sync(db):
     return config
 
 
-def enqueue_sync(db, question, *, idempotency_key, requested_by=None):
-    """调用者先锁题目；发布的新题尚无竞争。同事务持久化，不接触 broker。"""
+def enqueue_sync(
+    db,
+    question,
+    *,
+    idempotency_key,
+    requested_by=None,
+    skip_if_unconfigured: bool = False,
+):
+    """调用者先锁题目；发布的新题尚无竞争。同事务持久化，不接触 broker。
+
+    `skip_if_unconfigured=True` 用于正式题发布自动留待办：若 `question_enrichment`
+    尚未配置，则跳过创建注定因 `model_unconfigured` 失败的待办，让题目保持 `pending`。
+    """
+    if skip_if_unconfigured and freeze_binding_sync(db, QUESTION_ENRICHMENT_PURPOSE) is None:
+        return None
     payload = snapshot_sync(db, question)
     input_hash = canonical_hash(payload)
     # 同题由 Question 锁串行；独立键锁把跨题抢用同一键也变为稳定冲突，而非唯一约束500。

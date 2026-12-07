@@ -12,11 +12,29 @@ import uuid
 import pytest
 from sqlalchemy import select
 
-from app.models import Question, QuestionCandidate, QuestionQuality, QuestionType
+from app.clients.split_constants import QUESTION_ENRICHMENT_PURPOSE
+from app.config import settings
+from app.models import (
+    ModelBinding,
+    ModelBindingStatus,
+    ModelProvider,
+    ModelProviderModel,
+    ModelProviderRevision,
+    Question,
+    QuestionCandidate,
+    QuestionQuality,
+    QuestionType,
+)
 from app.models.question_metadata import MetadataTaxonomyEntry, MetadataTaxonomyVersion
-from app.models.question_processing import QuestionProcessingResult, QuestionProcessingRun
+from app.models.question_processing import (
+    QuestionProcessingIdempotencyKey,
+    QuestionProcessingResult,
+    QuestionProcessingRun,
+)
 from app.services.question_processing import jobs
+from app.services.secrets import encrypt_secret
 from app.utils.errors import BusinessError, ErrorCode
+from cryptography.fernet import Fernet
 
 pytestmark = pytest.mark.usefixtures("clean_business_tables")
 
@@ -143,16 +161,84 @@ async def test_publishing_enqueues_one_run_per_question(db_session):
     assert total == first.id
 
 
+def seed_enrichment_binding_sync(session):
+    """在同步会话中写入一条生效的 `question_enrichment` 模型绑定，供真实发布路径留待办。"""
+
+    if not settings.MODEL_SECRET_ENCRYPTION_KEY.strip():
+        settings.MODEL_SECRET_ENCRYPTION_KEY = Fernet.generate_key().decode()
+    provider = ModelProvider(
+        display_name=f"publish-enrichment-{uuid.uuid4().hex[:8]}",
+        provider_type="openai_compatible",
+        api_base_url="https://example.invalid/v1",
+        api_key_ciphertext=encrypt_secret("sk-test-not-sent"),
+        api_key_mask="sk-***test",
+        is_enabled=True,
+        version=1,
+        created_by=OPERATOR_ID,
+        updated_by=OPERATOR_ID,
+    )
+    session.add(provider)
+    session.flush()
+    model_name = f"enrichment-model-{uuid.uuid4().hex[:6]}"
+    revision = ModelProviderRevision(
+        provider_id=provider.id,
+        provider_version=provider.version,
+        provider_type=provider.provider_type,
+        api_base_url=provider.api_base_url,
+        api_key_ciphertext=provider.api_key_ciphertext,
+        api_key_mask=provider.api_key_mask,
+        api_style="chat_completions",
+        model_configs=[
+            {
+                "id": model_name,
+                "supports_images": True,
+                "max_output_tokens": 2048,
+                "context_window": 32768,
+            }
+        ],
+        created_by=OPERATOR_ID,
+    )
+    session.add(revision)
+    session.flush()
+    binding = ModelBinding(
+        purpose=QUESTION_ENRICHMENT_PURPOSE,
+        status=ModelBindingStatus.active,
+        provider_id=provider.id,
+        provider_revision_id=revision.id,
+        model_name=model_name,
+        parameters={},
+        config_version=1,
+        is_enabled=True,
+        created_by=OPERATOR_ID,
+        updated_by=OPERATOR_ID,
+    )
+    session.add(binding)
+    session.add(
+        ModelProviderModel(
+            provider_id=provider.id,
+            model_id=model_name,
+            display_name=model_name,
+            max_output_tokens=2048,
+            context_window=32768,
+            supports_images=True,
+            is_configured=True,
+        )
+    )
+    session.flush()
+    return binding
+
+
 def test_publish_candidate_leaves_persistent_todo_in_same_transaction(
     clean_business_tables, sync_session_factory,
 ):
-    """走真实发布路径：新正式题在同一事务内留下 queued 待办，不接触 broker。"""
+    """走真实发布路径：已配置初加工用途时，新正式题在同一事务内留下 queued 待办，不接触 broker。"""
 
     from app.models import ImportBatch, ImportJob, ImportJobStatus, ImportJobType, Paper
     from app.models.question_candidate import CandidateStatus
     from app.services.questions.publishing import publish_candidate
 
     with sync_session_factory() as session:
+        seed_enrichment_binding_sync(session)
         batch = ImportBatch(created_by=OPERATOR_ID, source="local_upload", input_payload={})
         paper = Paper(paper_title="发布留待办试卷", source_provider="local_upload")
         session.add_all([batch, paper])
@@ -197,7 +283,7 @@ def test_publish_candidate_leaves_persistent_todo_in_same_transaction(
                 QuestionProcessingRun.question_id == publication.question_id
             )
         )
-        assert run is not None, "正式发布必须留下初加工待办"
+        assert run is not None, "已配置初加工用途时，正式发布必须留下初加工待办"
         assert run.status == "queued"
         assert run.idempotency_key == f"publish:{publication.question_id}"
         assert run.lease_expires_at is None
@@ -206,12 +292,70 @@ def test_publish_candidate_leaves_persistent_todo_in_same_transaction(
         assert run.input_hash
 
 
-def test_publish_rollback_leaves_no_todo(clean_business_tables, sync_session_factory):
-    """发布事务回滚时待办一并回滚，不遗留孤儿任务。"""
+def test_publish_candidate_skips_todo_when_enrichment_unconfigured(
+    clean_business_tables, sync_session_factory,
+):
+    """未配置 question_enrichment 时，正式发布跳过自动建待办，避免产生注定失败的任务。"""
 
     from app.models import ImportBatch, ImportJob, ImportJobStatus, ImportJobType, Paper
     from app.models.question_candidate import CandidateStatus
     from app.services.questions.publishing import publish_candidate
+
+    with sync_session_factory() as session:
+        batch = ImportBatch(created_by=OPERATOR_ID, source="local_upload", input_payload={})
+        paper = Paper(paper_title="未配置用途发布试卷", source_provider="local_upload")
+        session.add_all([batch, paper])
+        session.flush()
+        job = ImportJob(
+            batch_id=batch.id,
+            paper_id=paper.id,
+            job_type=ImportJobType.initial_import,
+            status=ImportJobStatus.running,
+            stage_inputs={},
+        )
+        session.add(job)
+        session.flush()
+        candidate = QuestionCandidate(
+            import_job_id=job.id,
+            source_order=1,
+            question_no="1",
+            question_type=QuestionType.subjective,
+            stem_text="已知集合 A={1,2}，B={2,3}，求 A∪B。",
+            answer_text="A",
+            solution_text="由并集定义直接合并元素。",
+            content_fingerprint="5" * 64,
+            status=CandidateStatus.processing,
+        )
+        session.add(candidate)
+        session.flush()
+
+        publication = publish_candidate(
+            session,
+            candidate=candidate,
+            paper_id=paper.id,
+            job_id=job.id,
+            kind="active",
+            embedding_version=None,
+            link_relation=False,
+            copy_embedding=False,
+        )
+        session.commit()
+
+        assert session.get(Question, publication.question_id) is not None
+        assert session.scalars(select(QuestionProcessingRun)).all() == []
+        assert session.scalars(select(QuestionProcessingIdempotencyKey)).all() == []
+
+
+def test_publish_rollback_leaves_no_todo(clean_business_tables, sync_session_factory):
+    """已配置初加工用途时，发布事务回滚后待办一并回滚，不遗留孤儿任务。"""
+
+    from app.models import ImportBatch, ImportJob, ImportJobStatus, ImportJobType, Paper
+    from app.models.question_candidate import CandidateStatus
+    from app.services.questions.publishing import publish_candidate
+
+    with sync_session_factory() as session:
+        seed_enrichment_binding_sync(session)
+        session.commit()
 
     with sync_session_factory() as session:
         batch = ImportBatch(created_by=OPERATOR_ID, source="local_upload", input_payload={})

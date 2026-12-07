@@ -205,9 +205,15 @@ def publish_candidate(
         question_id=question.id,
         figures=figures,
     )
-    # 只留数据库待办；同一发布事务回滚时一并回滚，不在事务里投递 broker。
+    # 仅在已配置 question_enrichment 用途时自动留持久待办；同一发布事务回滚时一并回滚，
+    # 不在事务里投递 broker。未配置时题目保持 pending，避免产生注定失败的 model_unconfigured 任务。
     from app.services.question_processing.jobs import enqueue_sync
-    enqueue_sync(db, question, idempotency_key=f"publish:{question.id}")
+    enqueue_sync(
+        db,
+        question,
+        idempotency_key=f"publish:{question.id}",
+        skip_if_unconfigured=True,
+    )
     if copy_embedding:
         if embedding_version is None:
             raise PublishingError("candidate embedding is unavailable")
