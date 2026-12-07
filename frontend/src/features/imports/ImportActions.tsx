@@ -48,7 +48,7 @@ export function ImportActions({
       buttons.push({ action: 'relocate', label: '重新定位' })
     }
     buttons.push({ action: 'resplit', label: '重新切题' })
-    if (job.status !== 'result_deleted') {
+    if (job.status === 'succeeded') {
       buttons.push({ action: 'delete-result', label: '删除历史结果', danger: true })
     }
     buttons.push({ action: 'delete-import', label: '删除导入', danger: true })

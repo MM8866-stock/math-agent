@@ -1,7 +1,6 @@
 // 模块职责：前端自动化测试（frontend/tests/unit/import-actions-retry.test.tsx）。
 /**
- * 模块职责：验证「重新审核失败题」按钮的可见性契约：
- * 仅终态、非取消/结果已删除，且服务端可恢复技术失败计数 > 0 时出现，旧响应缺字段按 0。
+ * 模块职责：验证导入任务重审和删除按钮的可见性与动作。
  */
 
 import { fireEvent, render, screen } from '@testing-library/react'
@@ -46,6 +45,22 @@ function renderActions(over: Partial<ImportJobDto> = {}, props: Partial<Paramete
 }
 
 const retryButton = () => screen.queryByRole('button', { name: '重新审核失败题' })
+
+describe('管理员删除导入入口', () => {
+  it.each(['failed', 'cancelled', 'skipped_duplicate', 'result_deleted'])('状态 %s 只提供删除导入', (status) => {
+    const { onAction } = renderActions({ status }, { admin: true })
+    expect(screen.queryByRole('button', { name: '删除历史结果' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '删除导入' }))
+    expect(onAction).toHaveBeenCalledWith('delete-import')
+  })
+
+  it('成功任务同时提供删除历史结果和删除导入', () => {
+    const { onAction } = renderActions({ status: 'succeeded' }, { admin: true })
+    expect(screen.getByRole('button', { name: '删除导入' })).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: '删除历史结果' }))
+    expect(onAction).toHaveBeenCalledWith('delete-result')
+  })
+})
 
 describe('重新审核失败题入口可见性', () => {
   it.each([
