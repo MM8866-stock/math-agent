@@ -171,6 +171,7 @@ class ArtifactReadMemo:
 
     cache_enabled: bool = False
     metadata: dict = field(default_factory=dict)
+    metadata_identity: dict = field(default_factory=dict)
     artifact_bytes: dict = field(default_factory=dict)
     artifact_provenance: dict = field(default_factory=dict)
     digests: dict = field(default_factory=dict)
@@ -181,7 +182,7 @@ class ArtifactReadMemo:
     identity_evidence: dict = field(default_factory=dict)
 
     def clear(self) -> None:
-        for value in (self.metadata, self.artifact_bytes, self.artifact_provenance,
+        for value in (self.metadata, self.metadata_identity, self.artifact_bytes, self.artifact_provenance,
                       self.digests, self.documents, self.confirmed_documents,
                       self.materials, self.digest_evidence, self.identity_evidence):
             value.clear()
@@ -198,6 +199,17 @@ class SourceMaterialReadContext(ArtifactReadMemo):
     cache_enabled: bool = True
 
 
+def _file_identity(file_rec) -> tuple[str, int | None, str | None] | None:
+    """缓存键里的稳定文件身份；同一 artifact 换文件记录时不能命中旧 memo。"""
+    if file_rec is None:
+        return None
+    return (
+        str(getattr(file_rec, "id", "")),
+        getattr(file_rec, "size_bytes", None),
+        getattr(file_rec, "sha256", None),
+    )
+
+
 def prefetch_artifacts(db, artifact_ids, *, context: ArtifactReadMemo | None) -> None:
     """限 ID 批量 JOIN，不扫描产物表；缺失也 memo，逐资源约束仍在读取时核对。"""
     if context is None:
@@ -210,6 +222,17 @@ def prefetch_artifacts(db, artifact_ids, *, context: ArtifactReadMemo | None) ->
             continue
         if parsed not in context.metadata:
             ids.add(parsed)
+            continue
+        artifact, file_rec = context.metadata[parsed]
+        if (
+            (artifact is not None and file_rec is not None and artifact.file_id != file_rec.id)
+            or context.metadata_identity.get(parsed) != _file_identity(file_rec)
+        ):
+            # 文件记录身份已变化：丢弃旧 memo，按当前身份重新解析。
+            context.metadata.pop(parsed, None)
+            context.metadata_identity.pop(parsed, None)
+            context.discard_artifact_bytes(parsed)
+            ids.add(parsed)
     if not ids:
         return
     if isinstance(db, Session):
@@ -221,14 +244,17 @@ def prefetch_artifacts(db, artifact_ids, *, context: ArtifactReadMemo | None) ->
             ).where(ProcessingArtifact.id.in_(batch))).all()
             for artifact_id in batch:
                 context.metadata[artifact_id] = (None, None)
+                context.metadata_identity[artifact_id] = None
             for artifact, file_rec in rows:
                 context.metadata[artifact.id] = (artifact, file_rec)
+                context.metadata_identity[artifact.id] = _file_identity(file_rec)
     else:
         # 非 ORM 的旧调用/局部 fake 不改变其读取协议。
         for artifact_id in ids:
             artifact = db.get(ProcessingArtifact, artifact_id)
             file_rec = db.get(File, artifact.file_id) if artifact is not None else None
             context.metadata[artifact_id] = (artifact, file_rec)
+            context.metadata_identity[artifact_id] = _file_identity(file_rec)
 
 
 def current_dependency_ids(job) -> list:

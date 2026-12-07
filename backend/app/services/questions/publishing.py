@@ -339,14 +339,108 @@ def _accepts_context_kwarg(fn) -> bool:
     )
 
 
+def _zjw_review_formula_ids(candidate, evidence: dict, bundle: dict) -> set[str]:
+    """当前有效 AI 审核对纯公式 content_asset 的双视觉确认，身份须同时匹配内容、材料与图片摘要。"""
+    record = evidence.get("ai_review")
+    if not isinstance(record, dict) or record.get("status") != "passed":
+        return set()
+    if (record.get("bundle_hash") != evidence.get("bundle_hash")
+            or record.get("content_hash") != content_hash_of(candidate)):
+        return set()
+    result = record.get("result")
+    ids = result.get("confirmed_formula_figure_ids") if isinstance(result, dict) else None
+    if not isinstance(ids, list):
+        return set()
+    assets = {
+        item.get("figure_id"): item
+        for item in bundle.get("figure_assets") or [] if isinstance(item, dict)
+    }
+    declared = {
+        item.get("figure_id"): item
+        for item in evidence.get("asset_decisions") or []
+        if isinstance(item, dict) and isinstance(item.get("figure_id"), str)
+    }
+    manifest = {
+        item.get("image_id"): item
+        for item in record.get("_image_manifest") or [] if isinstance(item, dict)
+    }
+    from app.services.imports.ai_review_figure_safety import formula_transcription_present_in_candidate
+
+    candidate_text = {
+        key: getattr(candidate, key, None)
+        for key in ("stem_text", "answer_text", "solution_text", "options_json", "formulas")
+    }
+    confirmed = set()
+    for figure_id in ids:
+        asset = assets.get(figure_id) if isinstance(figure_id, str) else None
+        decision = declared.get(figure_id) if isinstance(figure_id, str) else None
+        image = manifest.get(f"figure:{figure_id}") if isinstance(figure_id, str) else None
+        if (
+            asset is None
+            or decision is None
+            or asset.get("kind") == "formula_asset"
+            or decision.get("kind") != "formula"
+            or not isinstance(asset.get("sha256"), str)
+            or not asset["sha256"]
+            or image is None
+            or image.get("sha256") != asset["sha256"]
+            or not formula_transcription_present_in_candidate(decision.get("transcription") or "", candidate_text)
+        ):
+            continue
+        confirmed.add(figure_id)
+    return confirmed
+
+
+def unresolved_zjw_content_assets(bundle: dict, candidate, evidence: dict) -> list[str]:
+    """逐张核对组卷网 content_asset 去向；未合法绑图且未获双重公式确认的图片不得发布。"""
+    assets = [
+        item for item in bundle.get("figure_assets") or []
+        if isinstance(item, dict) and item.get("kind") != "formula_asset" and item.get("figure_id")
+    ]
+    if not assets:
+        return []
+    decisions = {
+        item.get("figure_id"): item
+        for item in evidence.get("asset_decisions") or []
+        if isinstance(item, dict) and isinstance(item.get("figure_id"), str)
+    }
+    # 历史材料没有逐图声明契约，保持只读兼容，不新增拒绝。
+    if not decisions:
+        return []
+    bound: set[str] = set()
+    for ref in getattr(candidate, "figures", None) or []:
+        if not isinstance(ref, dict) or ref.get("role") not in {"stem", "solution"}:
+            continue
+        figure_id = ref.get("figure_id")
+        if isinstance(figure_id, str) and figure_id:
+            bound.add(figure_id)
+        artifact_id = ref.get("artifact_id")
+        if isinstance(artifact_id, str) and artifact_id:
+            for asset in assets:
+                if str(asset.get("artifact_id")) == artifact_id:
+                    bound.add(asset["figure_id"])
+    disposed = bound | _zjw_review_formula_ids(candidate, evidence, bundle)
+    return [asset["figure_id"] for asset in assets if asset["figure_id"] not in disposed]
+
+
 def _require_mineru_source(db, job, candidate, *, context=None) -> None:
     evidence = candidate.split_evidence if isinstance(candidate.split_evidence, dict) else {}
     if any(isinstance(item, dict) and item.get("option_label") for item in candidate.figures or []):
         from app.services.questions.figure_references import validate_candidate_figure_sources_sync
+        # 选项图来源核验复用当前请求共享的材料 memo，避免重复读盘/渲染同一份来源图。
+        previous_context = db.info.get("source_material_context") if hasattr(db, "info") else None
+        if context is not None and hasattr(db, "info"):
+            db.info["source_material_context"] = context
         try:
             validate_candidate_figure_sources_sync(db, candidate, candidate.figures)
         except BusinessError as exc:
             raise PublishingError("option figure does not match current question source") from exc
+        finally:
+            if context is not None and hasattr(db, "info"):
+                if previous_context is None:
+                    db.info.pop("source_material_context", None)
+                else:
+                    db.info["source_material_context"] = previous_context
     if evidence.get("source_type") == "pdf_manual":
         from app.services.questions.source_review import load_current_bundle
         try:
@@ -409,6 +503,10 @@ def _require_mineru_source(db, job, candidate, *, context=None) -> None:
                 if str(ref.get("artifact_id")) not in owned & assets:
                     raise ValueError
                 _assert_source_asset(db, candidate, ref, evidence.get("bundle_hash"))
+            # 每张 content_asset 必须已合法绑图或获当前有效 AI 审核的双视觉公式确认，逐图处置不允许静默遗漏。
+            unresolved = unresolved_zjw_content_assets(bundle, candidate, evidence)
+            if unresolved:
+                raise PublishingError("zjw content asset disposition incomplete: " + ", ".join(sorted(unresolved)))
         except ImportStageError as exc:
             if exc.retryable:
                 raise

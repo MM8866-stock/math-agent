@@ -78,7 +78,12 @@ class ReviewPolicyValues(_StrictSettingsModel):
 
 
 class ReviewPolicyUpdate(ReviewPolicyValues):
-    """更新审核策略的请求，带乐观锁 version。"""
+    """更新审核策略的请求，带乐观锁 version。
+
+    ``duplicate_detection_enabled`` 允许省略：旧客户端或未刷新的页面不带该字段时，
+    服务层继承当前生效值，避免把已关闭的判重开关误改回 ``True``。
+    """
+    duplicate_detection_enabled: bool | None = Field(default=None, strict=True)
     version: int = Field(ge=1, strict=True)
 
 

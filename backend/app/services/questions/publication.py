@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import time
@@ -461,6 +461,25 @@ def _publish_formal_question(
     )
 
 
+def frozen_duplicate_detection_enabled(
+    job: ImportJob,
+    policy: ReviewPolicy | None,
+) -> bool:
+    """优先采用导入任务冻结的审核策略快照，缺省时回退当前生效策略。
+
+    任务开始后审核策略可能已被更新；发布必须遵守任务快照，避免同一批候选在
+    判重开关上出现“执行时关闭、发布时又打开”的配置漂移。
+    """
+    snapshot = (job.stage_inputs or {}).get("review_policy_snapshot")
+    if isinstance(snapshot, Mapping):
+        value = snapshot.get("duplicate_detection_enabled")
+        if isinstance(value, bool):
+            return value
+    if policy is not None:
+        return bool(getattr(policy, "duplicate_detection_enabled", True))
+    return True
+
+
 def commit_publication(
     db: Session,
     snapshot: PublicationSnapshot,
@@ -504,6 +523,7 @@ def commit_publication(
     )
     if job is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Import job not found")
+    duplicate_detection_enabled = frozen_duplicate_detection_enabled(job, policy)
 
     locked_bindings = _lock_bindings(
         db,
@@ -550,7 +570,7 @@ def commit_publication(
     evidence = _publication_evidence(snapshot)
     if candidate.hard_gate_failed and not snapshot.human_approved:
         if (active is not None and snapshot.vector is not None
-            and (policy is None or bool(getattr(policy, "duplicate_detection_enabled", True)))
+            and duplicate_detection_enabled
             and "llm_split_requires_review" in (candidate.split_evidence or {}).get("hard_gate_reasons", [])):
             matches = _matches(db, snapshot.vector, active.embedding_version)
             if matches:
@@ -591,7 +611,10 @@ def commit_publication(
             details={"retryable": True},
         )
     assert policy is not None
-    policy_snapshot = ReviewPolicySnapshot.from_policy(policy)
+    policy_snapshot = replace(
+        ReviewPolicySnapshot.from_policy(policy),
+        duplicate_detection_enabled=duplicate_detection_enabled,
+    )
     if policy_snapshot.duplicate_detection_enabled:
         _require_complete_namespace(db, active.embedding_version)
         matches = _matches(db, snapshot.vector, active.embedding_version)

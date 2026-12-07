@@ -115,11 +115,33 @@ def test_zjw_content_asset_formula_passes_with_double_vision_confirmation():
     req["bundle"]["extract_asset_decisions"] = [
         {"figure_id": "inline-formula-1", "kind": "formula", "transcription": "\\alpha"}
     ]
+    # 公式必须真实转写进最终正文，双视觉确认才允许消解 content_asset_formula_unconfirmed。
+    req["candidate"]["stem_text"] = "已知 $\\alpha = 1$，求 $x$ 的值。"
     data = v6_response(req)
     data["confirmed_formula_figure_ids"] = ["inline-formula-1"]
     decision = evaluate_response(data, req, blockers=["content_asset_formula_unconfirmed"])
     assert decision.status == "passed", decision.issues
     assert decision.result["confirmed_formula_figure_ids"] == ["inline-formula-1"]
+    assert "content_asset_formula_unconfirmed" not in {item["code"] for item in decision.issues}
+
+
+def test_confirmed_formula_missing_from_candidate_text_blocks_auto_pass():
+    """即使主识别与 AI 审核同时确认 figure_id，正文里找不到该公式也必须阻断自动通过。"""
+    req, _ = _case(6)
+    _asset(req, "inline-formula-1", "content_asset")
+    req["bundle"]["extract_asset_decisions"] = [
+        {"figure_id": "inline-formula-1", "kind": "formula", "transcription": "\\alpha"}
+    ]
+    req["candidate"]["stem_text"] = "求 $x$ 的值。"
+    data = v6_response(req)
+    data["confirmed_formula_figure_ids"] = ["inline-formula-1"]
+    decision = evaluate_response(data, req, blockers=["content_asset_formula_unconfirmed"])
+    assert decision.status == "needs_review"
+    codes = {item["code"] for item in decision.issues}
+    assert "ai_review_formula_transcription_missing" in codes
+    assert any(item["message"].endswith("inline-formula-1") for item in decision.issues
+               if item["code"] == "ai_review_formula_transcription_missing")
+
 
 
 def test_extract_formula_without_ai_review_confirmation_remains_blocked():

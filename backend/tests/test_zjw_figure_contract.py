@@ -52,6 +52,27 @@ def test_uncertain_blocks_publication_without_retry_loop():
     assert exc.value.code == "ZJW_FIGURE_UNCERTAIN" and not exc.value.retryable
 
 
+def _two_content_asset_bundle():
+    value = bundle()
+    value["figure_assets"].append({"figure_id": "q0018-f0011", "kind": "content_asset", "source_part_id": "stem"})
+    return value
+
+
+@pytest.mark.parametrize("second", [
+    {"figure_id": "q0018-f0011", "kind": "diagram"},
+    {"figure_id": "q0018-f0011", "kind": "formula", "transcription": "   "},
+])
+def test_uncertain_first_asset_does_not_short_circuit_later_structure_errors(second):
+    """首张 uncertain 不得掩盖后续非法 kind 或空公式转写，结构错误应报可重试的提取错误。"""
+    raw = result()
+    raw["asset_decisions"] = [{"figure_id": "q0018-f0010", "kind": "uncertain"}, second]
+    raw["figure_refs"] = []
+    with pytest.raises(ImportStageError) as exc:
+        validate_asset_decisions(_two_content_asset_bundle(), raw)
+    assert exc.value.code == "QUESTION_EXTRACT_INVALID" and exc.value.retryable
+
+
+
 def test_content_asset_claimed_as_formula_requires_downstream_confirmation():
     """正文资源判为 formula 时须附带非空转写并移出 figure_refs，同时上游必须加未确认门禁不得静默放行。"""
     raw = result()

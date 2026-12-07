@@ -274,7 +274,7 @@ class _PinnedBackend(httpcore.AsyncNetworkBackend):
 
     async def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
         """只连接已校验的主机与地址，逐个尝试并返回首个成功的连接。"""
-        if host.rstrip(".").lower() != self.target.hostname:
+        if host.rstrip(".").lower() != self.target.hostname or port != self.target.port:
             raise OSError("unexpected_connection_target")
         last_error = None
         for address in self.target.addresses:

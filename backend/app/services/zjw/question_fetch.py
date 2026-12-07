@@ -15,6 +15,7 @@ import re
 import tempfile
 from urllib.parse import quote, urlencode, urlsplit
 
+import fitz
 import httpx
 
 from app.config import settings
@@ -30,9 +31,13 @@ IMAGE_HOSTS = frozenset({PAGE_HOST, ANSWER_IMAGE_HOST, *STATIC_ASSET_HOSTS})
 _RETRY_DELAYS = (0.5, 1.5)
 _RETRYABLE_HTTP_STATUS = frozenset({408, 500, 502, 503, 504})
 _IMAGE_POOL_CONCURRENCY = 4
+_PREFETCH_WINDOW = 8
 _MAX_MEMORY_CACHE_ENTRIES = 512
 _MAX_MEMORY_CACHE_BYTES = 48 * 1024 * 1024
 _FORMULA_CACHE_DIRNAME = "zjw_formula_cache"
+_FORMULA_CACHE_MAX_ENTRIES = 2000
+_FORMULA_MAX_PIXELS = 8_000_000
+_FETCH_TIMEOUT_SECONDS = 50.0
 
 
 class _TransientFetchError(RuntimeError):
@@ -50,24 +55,98 @@ def _safe_host(url: str) -> str:
         return "unknown"
 
 
-def _is_memory_cacheable_image_url(url: str) -> bool:
-    """仅对无 Cookie 的静态素材域名做任务内内存去重，绝不缓存签名答案图或鉴权页。"""
+def _remaining_seconds(deadline: float | None) -> float | None:
+    if deadline is None:
+        return None
+    return deadline - asyncio.get_running_loop().time()
+
+
+async def _interruptible_sleep(
+    delay: float,
+    *,
+    deadline: float | None,
+    cancel_requested: Callable[[], bool] | None,
+) -> None:
+    """按 0.1s 短步等待，期间同时响应取消与剩余截止时间。"""
+    if delay <= 0:
+        return
+    loop = asyncio.get_running_loop()
+    end = loop.time() + delay
+    while True:
+        if cancel_requested is not None and cancel_requested():
+            raise ZjwQuestionFetchError("cancelled")
+        now = loop.time()
+        if deadline is not None and now >= deadline:
+            raise _TransientFetchError("deadline_exceeded")
+        if now >= end:
+            return
+        step = min(0.1, end - now)
+        if deadline is not None:
+            step = min(step, deadline - now)
+        await asyncio.sleep(max(0.0, step))
+
+
+async def _resolve_with_deadline(
+    url: str,
+    *,
+    resolver,
+    approved_hosts: set[str],
+    deadline: float | None,
+):
+    remaining = _remaining_seconds(deadline)
+    if remaining is not None and remaining <= 0:
+        raise _TransientFetchError("deadline_exceeded")
+    if remaining is None:
+        return await resolve_public_https_target(url, resolver=resolver, approved_hosts=approved_hosts)
+    try:
+        return await asyncio.wait_for(
+            resolve_public_https_target(url, resolver=resolver, approved_hosts=approved_hosts),
+            timeout=remaining,
+        )
+    except TimeoutError:
+        raise _TransientFetchError("timeout") from None
+
+
+def _parse_image_url(url: str) -> tuple[str, int] | None:
+    """逐条校验图片 URL；单条非法只应被跳过，不能污染同组其他合法地址。"""
+    if not isinstance(url, str) or not url:
+        return None
     try:
         parsed = urlsplit(url)
+        port = parsed.port
     except ValueError:
-        return False
-    return parsed.scheme == "https" and (parsed.hostname or "").lower() in STATIC_ASSET_HOSTS
+        return None
+    hostname = (parsed.hostname or "").rstrip(".").lower()
+    if (
+        parsed.scheme.lower() != "https"
+        or not hostname
+        or hostname not in IMAGE_HOSTS
+        or parsed.username
+        or parsed.password
+    ):
+        return None
+    port = 443 if port is None else port
+    if not 1 <= port <= 65535:
+        return None
+    return hostname, port
+
+
+def _is_memory_cacheable_image_url(url: str) -> bool:
+    """仅对无 Cookie 的静态素材域名做任务内内存去重，绝不缓存签名答案图或鉴权页。"""
+    parsed = _parse_image_url(url)
+    return parsed is not None and parsed[0] in STATIC_ASSET_HOSTS
 
 
 def _is_disk_cacheable_formula_url(url: str) -> bool:
     """仅对组卷网无 query/fragment 的不可变公式资源 CDN 做跨任务本地磁盘缓存。"""
+    if _parse_image_url(url) is None:
+        return False
     try:
         parsed = urlsplit(url)
     except ValueError:
         return False
     return (
-        parsed.scheme == "https"
-        and not parsed.query
+        not parsed.query
         and not parsed.fragment
         and source_image_kind(url) == "formula_asset"
     )
@@ -83,15 +162,69 @@ def _looks_like_image_payload(data: bytes) -> bool:
     return b"<svg" in data[:1024].lower()
 
 
+def _decodes_within_pixel_budget(data: bytes) -> bool:
+    """完整解码并限制像素预算，截断/损坏图片绝不进入磁盘缓存。"""
+    if not _looks_like_image_payload(data):
+        return False
+    try:
+        if b"<svg" in data[:1024].lower():
+            with fitz.open(stream=data, filetype="svg") as document:
+                page = document[0]
+                width, height = page.rect.width, page.rect.height
+                if width <= 0 or height <= 0 or width * height > _FORMULA_MAX_PIXELS:
+                    return False
+                pixmap = page.get_pixmap(alpha=True)
+        else:
+            pixmap = fitz.Pixmap(data)
+        if pixmap.width <= 0 or pixmap.height <= 0:
+            return False
+        if pixmap.width * pixmap.height > _FORMULA_MAX_PIXELS:
+            return False
+        _ = pixmap.samples
+        return True
+    except Exception:
+        return False
+
+
+def _formula_cache_root() -> Path:
+    return (Path(settings.STORAGE_ROOT) / _FORMULA_CACHE_DIRNAME).resolve()
+
+
 def _formula_cache_path(url: str) -> Path | None:
     if not _is_disk_cacheable_formula_url(url):
         return None
     digest = hashlib.sha256(url.encode("utf-8")).hexdigest()
-    root = (Path(settings.STORAGE_ROOT) / _FORMULA_CACHE_DIRNAME).resolve()
+    root = _formula_cache_root()
     target = (root / digest[:2] / f"{digest}.bin").resolve()
     if root not in target.parents:
         return None
     return target
+
+
+def _unlink_quietly(path: Path) -> None:
+    try:
+        path.unlink()
+    except OSError:
+        pass
+
+
+def _prune_formula_cache(root: Path) -> None:
+    """按 mtime 淘汰最旧条目，避免磁盘缓存无界增长。"""
+    try:
+        entries = []
+        for path in root.rglob("*.bin"):
+            try:
+                entries.append((path.stat().st_mtime, path))
+            except OSError:
+                continue
+    except OSError:
+        return
+    excess = len(entries) - _FORMULA_CACHE_MAX_ENTRIES
+    if excess <= 0:
+        return
+    entries.sort(key=lambda item: item[0])
+    for _, path in entries[:excess]:
+        _unlink_quietly(path)
 
 
 def _read_formula_cache(url: str) -> bytes | None:
@@ -99,20 +232,35 @@ def _read_formula_cache(url: str) -> bytes | None:
     if target is None:
         return None
     try:
-        if not target.is_file():
-            return None
+        stat = target.stat()
+    except OSError:
+        return None
+    if not target.is_file() or not 0 < stat.st_size <= MAX_ASSET_BYTES:
+        _unlink_quietly(target)
+        return None
+    try:
         data = target.read_bytes()
     except OSError:
         return None
-    return data if _looks_like_image_payload(data) else None
+    if len(data) != stat.st_size or not _decodes_within_pixel_budget(data):
+        _unlink_quietly(target)
+        return None
+    return data
 
 
 def _write_formula_cache(url: str, data: bytes) -> None:
-    if not _looks_like_image_payload(data):
-        return
     target = _formula_cache_path(url)
     if target is None:
         return
+    if not _decodes_within_pixel_budget(data):
+        return
+    try:
+        if target.is_file():
+            existing = target.read_bytes()
+            if existing == data or _decodes_within_pixel_budget(existing):
+                return
+    except OSError:
+        pass
     tmp_path: str | None = None
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -123,14 +271,12 @@ def _write_formula_cache(url: str, data: bytes) -> None:
             os.fsync(handle.fileno())
         os.replace(tmp_path, target)
         tmp_path = None
+        _prune_formula_cache(_formula_cache_root())
     except OSError:
         logger.debug("ZJW formula disk cache write skipped")
     finally:
         if tmp_path is not None:
-            try:
-                os.unlink(tmp_path)
-            except OSError:
-                pass
+            _unlink_quietly(Path(tmp_path))
 
 
 class ZjwQuestionFetchError(RuntimeError):
@@ -273,15 +419,21 @@ class QuestionFetcher:
             _write_formula_cache(url, data)
         return data
 
+    def _memory_budget_exhausted(self) -> bool:
+        return (
+            len(self._image_cache) >= _MAX_MEMORY_CACHE_ENTRIES
+            or self._image_cache_bytes >= _MAX_MEMORY_CACHE_BYTES
+        )
+
     def prefetch_images(
         self,
         urls: Sequence[str],
         header: str | None = None,
         *,
         cancel_requested: Callable[[], bool] | None = None,
-    ) -> dict[str, bytes]:
-        """按主机复用 IP 钉扎长连接池，去重并低并发预取整卷图片，显著减少握手与重复下载。"""
-        return run_fetch(self._prefetch_images_async(urls, header, cancel_requested=cancel_requested))
+    ) -> None:
+        """按 (hostname, port) 复用 IP 钉扎长连接池，按有界窗口预取；结果仅进入受限内存缓存。"""
+        run_fetch(self._prefetch_images_async(urls, header, cancel_requested=cancel_requested))
 
     async def _prefetch_images_async(
         self,
@@ -289,86 +441,159 @@ class QuestionFetcher:
         header: str | None = None,
         *,
         cancel_requested: Callable[[], bool] | None = None,
-    ) -> dict[str, bytes]:
+    ) -> None:
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + _FETCH_TIMEOUT_SECONDS
         unique_urls = list(dict.fromkeys(url for url in urls if isinstance(url, str) and url))
-        fetched: dict[str, bytes] = {}
-        by_host: dict[str, list[str]] = {}
+        by_target: dict[tuple[str, int], list[str]] = {}
         for url in unique_urls:
             if cancel_requested is not None and cancel_requested():
                 raise ZjwQuestionFetchError("cancelled")
-            cached = self._lookup_cached_image(url)
-            if cached is not None:
-                fetched[url] = cached
+            parsed = _parse_image_url(url)
+            if parsed is None:
                 continue
-            host = _safe_host(url)
-            if host not in IMAGE_HOSTS:
+            if self._lookup_cached_image(url) is not None:
                 continue
-            by_host.setdefault(host, []).append(url)
+            by_target.setdefault(parsed, []).append(url)
 
         semaphore = asyncio.Semaphore(_IMAGE_POOL_CONCURRENCY)
-        for host, host_urls in by_host.items():
+        try:
+            for (host, _port), target_urls in by_target.items():
+                if self._memory_budget_exhausted():
+                    return
+                if cancel_requested is not None and cancel_requested():
+                    raise ZjwQuestionFetchError("cancelled")
+                remaining = _remaining_seconds(deadline)
+                if remaining is not None and remaining <= 0:
+                    return
+                target = await self._resolve_image_host_with_retry(
+                    target_urls[0],
+                    deadline=deadline,
+                    cancel_requested=cancel_requested,
+                )
+                if target is None:
+                    continue
+                cookie_for_host = header if host == PAGE_HOST else None
+                transport = self.transport or PinnedAsyncHTTPTransport(
+                    target,
+                    max_connections=_IMAGE_POOL_CONCURRENCY,
+                    max_keepalive_connections=_IMAGE_POOL_CONCURRENCY,
+                )
+                async with httpx.AsyncClient(
+                    transport=transport,
+                    timeout=50,
+                    follow_redirects=False,
+                    trust_env=False,
+                ) as client:
+                    for start in range(0, len(target_urls), _PREFETCH_WINDOW):
+                        if self._memory_budget_exhausted():
+                            return
+                        window = target_urls[start:start + _PREFETCH_WINDOW]
+                        tasks = [
+                            asyncio.create_task(
+                                self._prefetch_one(
+                                    client,
+                                    url,
+                                    target=target,
+                                    cookie_header=cookie_for_host,
+                                    deadline=deadline,
+                                    cancel_requested=cancel_requested,
+                                    semaphore=semaphore,
+                                )
+                            )
+                            for url in window
+                        ]
+                        try:
+                            results = await asyncio.gather(*tasks)
+                        except BaseException:
+                            for task in tasks:
+                                task.cancel()
+                            await asyncio.gather(*tasks, return_exceptions=True)
+                            raise
+                        for url, data in results:
+                            if data is not None:
+                                self._remember_image(url, data)
+                                if self._disk_cache_enabled:
+                                    _write_formula_cache(url, data)
+                        if self._memory_budget_exhausted():
+                            return
+        except _TransientFetchError:
+            logger.warning("ZJW prefetch stopped: reason=deadline")
+            return
+
+    async def _prefetch_one(
+        self,
+        client: httpx.AsyncClient,
+        url: str,
+        *,
+        target,
+        cookie_header: str | None,
+        deadline: float,
+        cancel_requested: Callable[[], bool] | None,
+        semaphore: asyncio.Semaphore,
+    ) -> tuple[str, bytes | None]:
+        async with semaphore:
             if cancel_requested is not None and cancel_requested():
                 raise ZjwQuestionFetchError("cancelled")
-            target = await self._resolve_image_host_with_retry(host_urls[0])
-            if target is None:
-                continue
-            cookie_for_host = header if host == PAGE_HOST else None
-            transport = self.transport or PinnedAsyncHTTPTransport(
-                target,
-                max_connections=_IMAGE_POOL_CONCURRENCY,
-                max_keepalive_connections=_IMAGE_POOL_CONCURRENCY,
-            )
-            async with httpx.AsyncClient(
-                transport=transport,
-                timeout=50,
-                follow_redirects=False,
-                trust_env=False,
-            ) as client:
-                async def _fetch_one(target_url: str) -> tuple[str, bytes | None]:
-                    async with semaphore:
-                        if cancel_requested is not None and cancel_requested():
-                            raise ZjwQuestionFetchError("cancelled")
-                        try:
-                            data = await self._fetch_image_on_client(
-                                client,
-                                target_url,
-                                target=target,
-                                cookie_header=cookie_for_host,
-                                cancel_requested=cancel_requested,
-                            )
-                            return target_url, data
-                        except ZjwQuestionFetchError as exc:
-                            if exc.code == "cancelled":
-                                raise
-                            # 单张预取失败留给逐题准备阶段按既定顺序处理，避免影响前面已就绪题目的进度落盘。
-                            return target_url, None
+            try:
+                data = await self._fetch_image_on_client(
+                    client,
+                    url,
+                    target=target,
+                    cookie_header=cookie_header,
+                    deadline=deadline,
+                    cancel_requested=cancel_requested,
+                )
+                return url, data
+            except ZjwQuestionFetchError as exc:
+                if exc.code in {"cancelled", "source_restricted"}:
+                    raise
+                # 单张预取失败留给逐题准备阶段按既定顺序处理，避免影响前面已就绪题目的进度落盘。
+                return url, None
 
-                results = await asyncio.gather(*(_fetch_one(url) for url in host_urls))
-            for url, data in results:
-                if data is not None:
-                    self._remember_image(url, data)
-                    if self._disk_cache_enabled:
-                        _write_formula_cache(url, data)
-                    fetched[url] = data
-        return fetched
-
-    async def _resolve_image_host_with_retry(self, sample_url: str):
+    async def _resolve_image_host_with_retry(
+        self,
+        sample_url: str,
+        *,
+        deadline: float | None = None,
+        cancel_requested: Callable[[], bool] | None = None,
+    ):
         host = _safe_host(sample_url)
         total_attempts = len(_RETRY_DELAYS) + 1
         for attempt in range(total_attempts):
+            if cancel_requested is not None and cancel_requested():
+                raise ZjwQuestionFetchError("cancelled")
             try:
-                return await resolve_public_https_target(
+                return await _resolve_with_deadline(
                     sample_url,
                     resolver=self.resolver,
                     approved_hosts=set(IMAGE_HOSTS),
+                    deadline=deadline,
                 )
+            except _TransientFetchError as exc:
+                logger.warning(
+                    "ZJW prefetch DNS failure: host=%s reason=%s attempt=%d/%d",
+                    host, exc.reason, attempt + 1, total_attempts,
+                )
+                if attempt < len(_RETRY_DELAYS):
+                    await _interruptible_sleep(
+                        _RETRY_DELAYS[attempt],
+                        deadline=deadline,
+                        cancel_requested=cancel_requested,
+                    )
+                    continue
+                return None
             except (OSError, TimeoutError) as exc:
                 logger.warning(
                     "ZJW prefetch DNS failure: host=%s reason=%s attempt=%d/%d",
                     host, type(exc).__name__, attempt + 1, total_attempts,
                 )
                 if attempt < len(_RETRY_DELAYS):
-                    await asyncio.sleep(_RETRY_DELAYS[attempt])
+                    await _interruptible_sleep(
+                        _RETRY_DELAYS[attempt],
+                        deadline=deadline,
+                        cancel_requested=cancel_requested,
+                    )
                     continue
                 return None
             except ValueError as exc:
@@ -377,7 +602,11 @@ class QuestionFetcher:
                         "ZJW prefetch DNS failure: host=%s reason=dns_empty attempt=%d/%d",
                         host, attempt + 1, total_attempts,
                     )
-                    await asyncio.sleep(_RETRY_DELAYS[attempt])
+                    await _interruptible_sleep(
+                        _RETRY_DELAYS[attempt],
+                        deadline=deadline,
+                        cancel_requested=cancel_requested,
+                    )
                     continue
                 logger.warning("ZJW prefetch rejected: host=%s reason=%s", host, str(exc) or "invalid_target")
                 return None
@@ -390,6 +619,7 @@ class QuestionFetcher:
         *,
         target,
         cookie_header: str | None,
+        deadline: float | None = None,
         cancel_requested: Callable[[], bool] | None,
     ) -> bytes:
         host = _safe_host(url)
@@ -397,6 +627,9 @@ class QuestionFetcher:
         for attempt in range(total_attempts):
             if cancel_requested is not None and cancel_requested():
                 raise ZjwQuestionFetchError("cancelled")
+            remaining = _remaining_seconds(deadline)
+            if remaining is not None and remaining <= 0:
+                raise _TransientFetchError("deadline_exceeded")
             try:
                 body, content_type = await _stream_on_client(
                     client,
@@ -407,6 +640,8 @@ class QuestionFetcher:
                     method="GET",
                     data=None,
                     referer=None,
+                    deadline=deadline,
+                    cancel_requested=cancel_requested,
                 )
                 if not content_type.startswith("image/"):
                     raise ZjwQuestionFetchError("unexpected_content")
@@ -417,7 +652,11 @@ class QuestionFetcher:
                     host, exc.reason, attempt + 1, total_attempts,
                 )
                 if attempt < len(_RETRY_DELAYS):
-                    await asyncio.sleep(_RETRY_DELAYS[attempt])
+                    await _interruptible_sleep(
+                        _RETRY_DELAYS[attempt],
+                        deadline=deadline,
+                        cancel_requested=cancel_requested,
+                    )
                     continue
                 raise ZjwQuestionFetchError("fetch_failed") from None
         raise ZjwQuestionFetchError("fetch_failed")
@@ -475,32 +714,40 @@ async def fetch_html(url, *, cookie_header=None, transport=None, resolver=None):
     return await QuestionFetcher(transport=transport, resolver=resolver)._html(url, cookie_header)
 
 
-async def fetch_image(url, *, cookie_header=None, transport=None, resolver=None):
+async def fetch_image(url, *, cookie_header=None, transport=None, resolver=None,
+                      deadline=None, cancel_requested=None):
     """抓取图片字节并校验响应类型确实是图片。"""
-    body, content_type = await _request(url, cookie_header=cookie_header, kind="image", transport=transport, resolver=resolver)
+    body, content_type = await _request(
+        url, cookie_header=cookie_header, kind="image", transport=transport, resolver=resolver,
+        deadline=deadline, cancel_requested=cancel_requested,
+    )
     if not content_type.startswith("image/"):
         raise ZjwQuestionFetchError("unexpected_content")
     return body
 
 
 async def _request(url, *, cookie_header, kind, transport=None, resolver=None, client=None,
-                   method="GET", data=None, referer=None):
+                   method="GET", data=None, referer=None, deadline=None, cancel_requested=None):
     host = _safe_host(url)
     if client is not None:
         try:
             return await _request_once(
                 url, cookie_header=cookie_header, kind=kind, transport=transport,
                 resolver=resolver, client=client, method=method, data=data, referer=referer,
+                deadline=deadline, cancel_requested=cancel_requested,
             )
         except _TransientFetchError as exc:
             logger.warning("ZJW fetch failed: kind=%s host=%s reason=%s", kind, host, exc.reason)
             raise ZjwQuestionFetchError("fetch_failed") from None
     total_attempts = len(_RETRY_DELAYS) + 1
     for attempt in range(total_attempts):
+        if cancel_requested is not None and cancel_requested():
+            raise ZjwQuestionFetchError("cancelled")
         try:
             return await _request_once(
                 url, cookie_header=cookie_header, kind=kind, transport=transport,
                 resolver=resolver, client=None, method=method, data=data, referer=referer,
+                deadline=deadline, cancel_requested=cancel_requested,
             )
         except _TransientFetchError as exc:
             logger.warning(
@@ -508,18 +755,35 @@ async def _request(url, *, cookie_header, kind, transport=None, resolver=None, c
                 kind, host, exc.reason, attempt + 1, total_attempts,
             )
             if attempt < len(_RETRY_DELAYS):
-                await asyncio.sleep(_RETRY_DELAYS[attempt])
+                await _interruptible_sleep(
+                    _RETRY_DELAYS[attempt],
+                    deadline=deadline,
+                    cancel_requested=cancel_requested,
+                )
                 continue
             raise ZjwQuestionFetchError("fetch_failed") from None
     raise ZjwQuestionFetchError("fetch_failed")
 
 
-async def _stream_on_client(client, url, *, target, cookie_header, kind, method="GET", data=None, referer=None):
+async def _stream_on_client(client, url, *, target, cookie_header, kind, method="GET", data=None, referer=None,
+                            deadline=None, cancel_requested=None):
     host = _safe_host(url)
     parsed = urlsplit(url)
-    if parsed.scheme.lower() != "https" or (parsed.hostname or "").rstrip(".").lower() != target.hostname:
-        raise ZjwQuestionFetchError("unapproved_target")
     try:
+        parsed_port = parsed.port
+    except ValueError:
+        raise ZjwQuestionFetchError("unapproved_target") from None
+    effective_port = 443 if parsed_port is None else parsed_port
+    if (
+        parsed.scheme.lower() != "https"
+        or (parsed.hostname or "").rstrip(".").lower() != target.hostname
+        or parsed.username
+        or parsed.password
+        or effective_port != target.port
+    ):
+        raise ZjwQuestionFetchError("unapproved_target")
+
+    async def _consume() -> tuple[bytes, str]:
         headers = {"Accept-Encoding": "identity", "User-Agent": "MathAgent-ZJW-Discovery/1.0"}
         if cookie_header and target.hostname == PAGE_HOST:
             headers["Cookie"] = cookie_header
@@ -539,16 +803,29 @@ async def _stream_on_client(client, url, *, target, cookie_header, kind, method=
             limit = MAX_ASSET_BYTES if kind == "image" else DEFAULT_MAX_RESPONSE_BYTES
             body = bytearray()
             async for chunk in response.aiter_bytes():
+                if cancel_requested is not None and cancel_requested():
+                    raise ZjwQuestionFetchError("cancelled")
                 body.extend(chunk)
                 if len(body) > limit:
                     raise ZjwQuestionFetchError("response_too_large")
             return bytes(body), response.headers.get("content-type", "").split(";", 1)[0].lower().strip()
+
+    try:
+        remaining = _remaining_seconds(deadline)
+        if remaining is not None and remaining <= 0:
+            raise _TransientFetchError("deadline_exceeded")
+        if remaining is None:
+            return await _consume()
+        async with asyncio.timeout(remaining):
+            return await _consume()
+    except TimeoutError:
+        raise _TransientFetchError("timeout") from None
     except (ZjwQuestionFetchError, _TransientFetchError):
         raise
     except httpx.HTTPStatusError as exc:
         logger.warning("ZJW fetch failed: kind=%s host=%s reason=http_%s", kind, host, exc.response.status_code)
         raise ZjwQuestionFetchError("fetch_failed") from None
-    except (httpx.TransportError, TimeoutError, OSError) as exc:
+    except (httpx.TransportError, OSError) as exc:
         # Never include exceptions' request URLs (answer URLs contain tokens).
         raise _TransientFetchError(type(exc).__name__) from None
     except httpx.HTTPError as exc:
@@ -559,11 +836,18 @@ async def _stream_on_client(client, url, *, target, cookie_header, kind, method=
 
 
 async def _request_once(url, *, cookie_header, kind, transport=None, resolver=None, client=None,
-                        method="GET", data=None, referer=None):
+                        method="GET", data=None, referer=None, deadline=None, cancel_requested=None):
     approved = IMAGE_HOSTS if kind == "image" else {PAGE_HOST}
     host = _safe_host(url)
     try:
-        target = await resolve_public_https_target(url, resolver=resolver or SystemPublicResolver(), approved_hosts=set(approved))
+        target = await _resolve_with_deadline(
+            url,
+            resolver=resolver or SystemPublicResolver(),
+            approved_hosts=set(approved),
+            deadline=deadline,
+        )
+    except _TransientFetchError:
+        raise
     except (OSError, TimeoutError) as exc:
         raise _TransientFetchError(type(exc).__name__) from None
     except ValueError as exc:
@@ -577,10 +861,12 @@ async def _request_once(url, *, cookie_header, kind, transport=None, resolver=No
             return await _stream_on_client(
                 owned, url, target=target, cookie_header=cookie_header, kind=kind,
                 method=method, data=data, referer=referer,
+                deadline=deadline, cancel_requested=cancel_requested,
             )
     return await _stream_on_client(
         client, url, target=target, cookie_header=cookie_header, kind=kind,
         method=method, data=data, referer=referer,
+        deadline=deadline, cancel_requested=cancel_requested,
     )
 
 

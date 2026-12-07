@@ -10,7 +10,7 @@ const MAX_PIXELS = 8_000_000;
 const ADAPTIVE_TARGET_PIXELS = Math.floor(MAX_PIXELS * 0.98);
 const DEFAULT_SCALE = 2;
 const MIN_SCALE = 1;
-const MAX_BATCH_HTML_BYTES = 16 * 1024 * 1024;
+const MAX_BATCH_HTML_BYTES = 64 * 1024 * 1024;
 
 function pixelCount(box, scale) {
   return Math.ceil(box.width * scale) * Math.ceil(box.height * scale);
@@ -90,9 +90,48 @@ async function renderOneQuestion(browser, html) {
   }
 }
 
+async function browserProcessId(browser) {
+  // Playwright 的 Browser 不暴露子进程句柄，通过 CDP 读取浏览器主进程 PID。
+  try {
+    const session = await browser.newBrowserCDPSession();
+    try {
+      const { processInfo } = await session.send("SystemInfo.getProcessInfo");
+      const browserInfo = processInfo.find((item) => item.type === "browser");
+      return browserInfo?.id ?? null;
+    } finally {
+      await session.detach();
+    }
+  } catch {
+    return null;
+  }
+}
+
 async function runBatchStdio() {
   const browser = await chromium.launch({ headless: true });
+  const browserPid = await browserProcessId(browser);
   const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+  let closing = false;
+  const shutdown = async () => {
+    if (closing) {
+      return;
+    }
+    closing = true;
+    try {
+      rl.close();
+    } catch {
+      // stdin may already be closed by the parent.
+    }
+    try {
+      await browser.close();
+    } catch {
+      // Browser may already have exited.
+    }
+  };
+  const onSignal = () => {
+    void shutdown().finally(() => process.exit(0));
+  };
+  process.once("SIGTERM", onSignal);
+  process.once("SIGINT", onSignal);
   try {
     for await (const line of rl) {
       if (!line.trim()) {
@@ -113,6 +152,7 @@ async function runBatchStdio() {
         process.stdout.write(JSON.stringify({
           id: reqId,
           ok: true,
+          browser_pid: browserPid,
           source: "playwright_render_question_batch",
           device_scale_factor: rendered.scale,
           width: rendered.width,
@@ -124,13 +164,15 @@ async function runBatchStdio() {
         process.stdout.write(JSON.stringify({
           id: reqId,
           ok: false,
+          browser_pid: browserPid,
           error: message
         }) + "\n");
       }
     }
   } finally {
-    rl.close();
-    await browser.close();
+    process.removeListener("SIGTERM", onSignal);
+    process.removeListener("SIGINT", onSignal);
+    await shutdown();
   }
 }
 

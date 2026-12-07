@@ -55,11 +55,14 @@ def validate_asset_decisions(bundle: dict, raw: dict, *, require_all_assets: boo
             invalid("配图来源或用途不匹配：" + key)
         referenced.append(key)
     expected_refs = set()
+    uncertain: list[str] = []
+    # 先完整校验全部条目，再统一报不确定；避免首张 uncertain 短路掉后续非法结构，
+    # 让上游一次看到真正的协议错误而不是被门禁掩盖。
     for key, item in by_id.items():
         kind = item.get("kind")
         if kind == "uncertain":
-            raise ImportStageError("ZJW_FIGURE_UNCERTAIN", f"来源图片 {key} 用途不确定；请对照原图检查后确认，不自动发布", retryable=False)
-        if kind == "figure":
+            uncertain.append(key)
+        elif kind == "figure":
             expected_refs.add(key)
         elif kind == "formula":
             # 组卷网编辑器上传图可能承载行内数学公式；允许主识别声明 formula 并给出非空转写，
@@ -69,6 +72,13 @@ def validate_asset_decisions(bundle: dict, raw: dict, *, require_all_assets: boo
                 invalid("asset_decisions 判为 formula 时必须提供非空 transcription 转写文本：" + key)
         else:
             invalid("asset_decisions.kind 只能为 figure、formula 或 uncertain：" + key)
+    if uncertain:
+        keys = "、".join(uncertain)
+        raise ImportStageError(
+            "ZJW_FIGURE_UNCERTAIN",
+            f"来源图片 {keys} 用途不确定；请对照原图检查后确认，不自动发布",
+            retryable=False,
+        )
     referenced_set = set(referenced)
     if referenced_set != expected_refs:
         missing = sorted(expected_refs - referenced_set)

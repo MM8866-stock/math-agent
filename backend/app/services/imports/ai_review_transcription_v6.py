@@ -13,7 +13,7 @@ from app.services.imports.ai_review_compact import Evidence
 from app.services.imports.ai_review_contract import Decision, Digest, Identifier, ReviewFailure, _Strict, _nonblank
 from app.services.imports.ai_review_figure_safety import (
     FigureBindingError, _confirmed_formula_asset_ids, bound_figures, complete_figure_assets,
-    extract_formula_decisions,
+    extract_formula_decisions, formula_transcription_present_in_candidate,
 )
 from app.services.imports.ai_review_transcription_v4 import FieldChecks, FieldName, _invalid, _options_safe, _valid_value
 from app.services.imports.ai_review_transcription_v5 import (
@@ -201,6 +201,18 @@ def _marker(response: TranscriptionV6Response, request: dict) -> dict | None:
     }).model_dump()
 
 
+def _confirmed_formula_transcriptions_present(bundle: dict, confirmed_ids: list[str], candidate: dict) -> tuple[bool, list[str]]:
+    """每张被确认的 formula content_asset 的转写都必须真实出现在最终正文；否则不自动消解门禁。"""
+    declared = extract_formula_decisions(bundle)
+    confirmed = set(confirmed_ids)
+    missing = [
+        figure_id for figure_id, item in declared.items()
+        if figure_id in confirmed
+        and not formula_transcription_present_in_candidate(item.get("transcription") or "", candidate)
+    ]
+    return (not missing, missing)
+
+
 def resolved_problem_codes(result: dict, candidate: dict, corrections: dict, *, bundle: dict, images: list[dict],
                            source_context: dict | None = None) -> set[str]:
     confirmed_ids = result.get("confirmed_formula_figure_ids") or []
@@ -230,8 +242,10 @@ def resolved_problem_codes(result: dict, candidate: dict, corrections: dict, *, 
         confirmed_set = _confirmed_formula_asset_ids(
             bundle, images, source_context, confirmed_content_formula_ids=confirmed_ids,
         )
+        transcriptions_present, _missing = _confirmed_formula_transcriptions_present(bundle, confirmed_ids, candidate)
         if (
             set(extract_declared).issubset(confirmed_set)
+            and transcriptions_present
             and images_complete
             and result.get("content_checks", {}).get("figure_correspondence") in {"matched", "not_applicable"}
             and result.get("field_checks", {}).get("figures") in {"ok", "not_applicable"}
@@ -299,6 +313,14 @@ def evaluate_transcription_v6_response(response: TranscriptionV6Response, reques
     def problem(code: str, message: str) -> None:
         if not any(item["code"] == code and item["message"] == message for item in issues):
             issues.append({"code": code, "message": message})
+
+    _present, missing_formula_ids = _confirmed_formula_transcriptions_present(
+        request["bundle"], result.get("confirmed_formula_figure_ids") or [], final,
+    )
+    if missing_formula_ids:
+        # 双视觉只证明图片是公式；正文是否真的转写进来必须由确定性存在性核验把关。
+        problem("ai_review_formula_transcription_missing",
+                "AI 审核确认的公式转写未出现在最终正文中：" + "、".join(missing_formula_ids))
 
     for item in outcomes:
         if item["status"] not in {"applied", "deferred"}:

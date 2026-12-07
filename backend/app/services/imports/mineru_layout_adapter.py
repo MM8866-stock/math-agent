@@ -194,7 +194,8 @@ def _take_page(result, page, raw_page, expected: int, artifact_id, mapped_blocks
                 return _fail_result(result, built, "layout 块缺少可用边界，未伪造坐标")
             mapped_blocks.extend(built)
             leaves_here.extend(block for block in built if block["label_input"])
-    if leaves_here and page.rotation == 0 and not _coordinate_space_unverified(page):
+    content = _pdf_has_content(page)
+    if page.rotation == 0 and not _coordinate_space_unverified(page) and (leaves_here or content):
         supplements = _supplement_uncovered_pdf_text_blocks(
             page,
             leaves_here=leaves_here,
@@ -210,7 +211,6 @@ def _take_page(result, page, raw_page, expected: int, artifact_id, mapped_blocks
             result["diagnostics"].append(
                 _issue("pdf_text_supplement_added", "info", page_no=expected + 1, block_id=sup["block_id"])
             )
-    content = _pdf_has_content(page)
     blank = not leaves_here and not content
     if not leaves_here and content:
         result["diagnostics"].append(
@@ -902,6 +902,35 @@ def _has_existing_between(top_rect: list[float], bottom_rect: list[float], exist
     return False
 
 
+# 显示坐标恒为 0..1000，用固定宽度换算“页宽比例”阈值。
+_SUPPLEMENT_PAGE_WIDTH_UNITS = 1000.0
+_MEANINGFUL_SINGLE_CHAR = re.compile(r"[A-Za-z0-9\u4e00-\u9fff]")
+
+
+def _supplement_text_is_meaningful(text: str) -> bool:
+    """过滤纯空白、孤立标点与页码噪声，但保留 A–H 选项字母、0–9 和单字答案。"""
+    compact = re.sub(r"\s+", "", text or "")
+    if not compact:
+        return False
+    if len(compact) >= 2:
+        return True
+    return _MEANINGFUL_SINGLE_CHAR.fullmatch(compact) is not None
+
+
+def _horizontal_gap(left: list[float], right: list[float]) -> float:
+    """两个矩形在水平方向上的最近距离；重叠或相交时返回 0。"""
+    return max(0.0, left[0] - right[2], right[0] - left[2])
+
+
+def _rows_share_column(prev: list[float], curr: list[float]) -> bool:
+    """相邻漏检行是否属于同一栏：横向投影重叠足够，或左边界基本对齐。"""
+    overlap = min(prev[2], curr[2]) - max(prev[0], curr[0])
+    narrower = min(max(1.0, prev[2] - prev[0]), max(1.0, curr[2] - curr[0]))
+    if overlap > 0 and overlap / narrower >= 0.5:
+        return True
+    return abs(prev[0] - curr[0]) <= _SUPPLEMENT_PAGE_WIDTH_UNITS * 0.05
+
+
 def _supplement_uncovered_pdf_text_blocks(
     page,
     *,
@@ -918,8 +947,6 @@ def _supplement_uncovered_pdf_text_blocks(
     0..1000 显示坐标与确定性 source_locator，交上游定位模型统一判归属。
     """
     existing_rects = [b["rect"] for b in leaves_here if _finite_bbox(b.get("rect")) is not None]
-    if not existing_rects:
-        return []
     raw_dict = page.get_text("dict")
     display_size = (float(display.width), float(display.height))
     uncovered_fragments: list[dict] = []
@@ -948,7 +975,8 @@ def _supplement_uncovered_pdf_text_blocks(
     if not uncovered_fragments:
         return []
 
-    # 同行片段按纵中心合并（例如被矢量公式隔开的“【答案】（1）”与“．”）。
+    # 同行片段按纵中心合并（例如被矢量公式隔开的“【答案】（1）”与“．”），但横向
+    # 间距超过“2.5 行高或 6% 页宽”时视为跨栏/跨区，保留各自独立可裁切边界。
     uncovered_fragments.sort(key=lambda item: (item["rect"][1], item["rect"][0]))
     rows: list[list[dict]] = []
     for frag in uncovered_fragments:
@@ -958,9 +986,13 @@ def _supplement_uncovered_pdf_text_blocks(
         for row in reversed(rows):
             r_top = min(x["rect"][1] for x in row)
             r_bot = max(x["rect"][3] for x in row)
+            r_left = min(x["rect"][0] for x in row)
+            r_right = max(x["rect"][2] for x in row)
             r_mid = (r_top + r_bot) / 2.0
             r_h = max(1.0, r_bot - r_top)
-            if abs(f_mid - r_mid) <= 0.6 * max(f_h, r_h):
+            gap = _horizontal_gap(frag["rect"], [r_left, r_top, r_right, r_bot])
+            max_gap = max(f_h * 2.5, _SUPPLEMENT_PAGE_WIDTH_UNITS * 0.06)
+            if abs(f_mid - r_mid) <= 0.6 * max(f_h, r_h) and gap <= max_gap:
                 row.append(frag)
                 placed = True
                 break
@@ -971,7 +1003,7 @@ def _supplement_uncovered_pdf_text_blocks(
     for row in rows:
         row.sort(key=lambda item: item["rect"][0])
         joined = " ".join(item["text"] for item in row).strip()
-        if len(re.sub(r"\s+", "", joined)) < 2:
+        if not _supplement_text_is_meaningful(joined):
             continue
         row_bbox = [
             min(item["bbox"][0] for item in row),
@@ -987,7 +1019,8 @@ def _supplement_uncovered_pdf_text_blocks(
     if not merged_rows:
         return []
 
-    # 纵向行间距紧密且中间未隔着既有 MinerU 块的漏检行聚为同一补充块（段落空隙处自然分开）。
+    # 纵向行间距紧密且中间未隔着既有 MinerU 块的漏检行聚为同一补充块（段落空隙处
+    # 自然分开）；横向无重叠且左边界错位的行属于不同栏，禁止揉进同一跨栏块。
     merged_rows.sort(key=lambda item: (item["rect"][1], item["rect"][0]))
     clusters: list[list[dict]] = [[merged_rows[0]]]
     for row in merged_rows[1:]:
@@ -995,7 +1028,11 @@ def _supplement_uncovered_pdf_text_blocks(
         prev_h = max(1.0, prev["rect"][3] - prev["rect"][1])
         curr_h = max(1.0, row["rect"][3] - row["rect"][1])
         gap = row["rect"][1] - prev["rect"][3]
-        if gap <= 0.65 * max(prev_h, curr_h) and not _has_existing_between(prev["rect"], row["rect"], existing_rects):
+        if (
+            _rows_share_column(prev["rect"], row["rect"])
+            and gap <= 0.65 * max(prev_h, curr_h)
+            and not _has_existing_between(prev["rect"], row["rect"], existing_rects)
+        ):
             clusters[-1].append(row)
         else:
             clusters.append([row])

@@ -347,6 +347,48 @@ def option_figure_gate_applies(candidate: object) -> bool:
     return is_mineru_region_candidate(candidate)
 
 
+def _is_zjw_candidate(candidate: object) -> bool:
+    """组卷网候选的配图角色门禁不依赖识别失败分支，非破坏性 uncertain 候选同样适用。"""
+    evidence = getattr(candidate, "split_evidence", None) or {}
+    return (
+        evidence.get("pipeline_version") == PIPELINE_ZJW_QUESTION
+        or evidence.get("source_type") == "zjw_question"
+    )
+
+
+def _unassigned_figure(candidate: object) -> bool:
+    return any(
+        isinstance(item, dict) and item.get("role") not in {"stem", "solution"}
+        for item in (getattr(candidate, "figures", None) or [])
+    )
+
+
+def _current_ai_review_resolved(candidate: object, evidence: dict) -> bool:
+    """当前有效 AI 审核已通过且仍对应当前内容时，其消解过的阻断码不再重复拦截。"""
+    record = evidence.get("ai_review")
+    if not isinstance(record, dict) or record.get("status") != "passed":
+        return False
+    try:
+        return record.get("content_hash") == content_hash_of(candidate)
+    except (TypeError, ValueError, AttributeError):
+        return False
+
+
+def _human_bound_formula_figure(candidate: object, evidence: dict) -> bool:
+    """人工把原公式图重新绑定为合法配图后，视为已显式处置该不确定性。"""
+    refs = {
+        str(item.get("artifact_id"))
+        for item in (evidence.get("figure_refs") or [])
+        if isinstance(item, dict) and item.get("artifact_id")
+    }
+    bound = {
+        str(item.get("artifact_id"))
+        for item in (getattr(candidate, "figures", None) or [])
+        if isinstance(item, dict) and item.get("artifact_id") and item.get("role") in {"stem", "solution"}
+    }
+    return bool(bound - refs)
+
+
 def approval_blockers(candidate: object) -> list[str]:
     """列出阻止批准的硬性问题（缺题干、配图缺失、纯图片选项未绑定等）。"""
     evidence = getattr(candidate, "split_evidence", None) or {}
@@ -366,14 +408,20 @@ def approval_blockers(candidate: object) -> list[str]:
         blockers.append("source_crop_incomplete")
     if not str(stem).strip() or stem == "（题干未识别）" or "missing_stem" in problems:
         blockers.append("missing_stem")
-    figures_unassigned = is_zjw_manual_candidate(candidate) and any(
-        isinstance(item, dict) and item.get("role") not in {"stem", "solution"}
-        for item in (getattr(candidate, "figures", None) or [])
-    )
+    figures_unassigned = _is_zjw_candidate(candidate) and _unassigned_figure(candidate)
+    ai_review_resolved = _current_ai_review_resolved(candidate, evidence)
     if "figure_asset_missing" in problems and (not _figures_cover_refs(candidate) or figures_unassigned):
         blockers.append("figure_asset_missing")
     if figures_unassigned:
         blockers.append("figure_role_unresolved")
+    if "figure_asset_uncertain" in problems and not ai_review_resolved and figures_unassigned:
+        blockers.append("figure_asset_uncertain")
+    if (
+        "content_asset_formula_unconfirmed" in problems
+        and not ai_review_resolved
+        and not _human_bound_formula_figure(candidate, evidence)
+    ):
+        blockers.append("content_asset_formula_unconfirmed")
     if (
         option_figure_gate_applies(candidate)
         and unbound_option_labels(getattr(candidate, "options_json", None), getattr(candidate, "figures", None))
@@ -621,6 +669,11 @@ def _clear_candidate_bytes(context) -> None:
 
 def load_current_bundle(db: Session, job: ImportJob, candidate, *, expected_hash: str, context=None):
     """读取候选当前材料包并校验摘要，不一致时抛版本冲突。"""
+    if context is None:
+        # 同一请求已注入共享材料 memo 时复用，避免终审各分支重复读盘/渲染。
+        session_info = getattr(db, "info", None)
+        if isinstance(session_info, dict):
+            context = session_info.get("source_material_context")
     evidence = candidate.split_evidence or {}
     question_key = evidence.get("question_key")
     if evidence.get("source_type") == "pdf_manual":

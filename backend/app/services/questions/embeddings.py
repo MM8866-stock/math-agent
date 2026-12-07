@@ -51,6 +51,17 @@ EMBEDDING_NAMESPACE_QUARANTINED = "EMBEDDING_NAMESPACE_QUARANTINED"
 _ACTIVE_EMBEDDING_IMPORT_STATUSES = (ImportJobStatus.queued, ImportJobStatus.running)
 
 
+@dataclass(frozen=True)
+class _CandidateEmbeddingWritebackGuard:
+    """出站向量调用前冻结的写回依据：父任务代次、绑定快照与候选内容。"""
+
+    job_id: uuid.UUID
+    retry_count: int
+    binding_snapshot: dict[str, object]
+    content_hash: str
+    content_fingerprint: str
+
+
 def _import_job_embedding_in_progress(job: ImportJob | None) -> bool:
     """所属导入任务仍在执行（或向量阶段运行中）时，单题补偿不得与批量向量阶段抢写。"""
     if job is None:
@@ -58,7 +69,53 @@ def _import_job_embedding_in_progress(job: ImportJob | None) -> bool:
     if job.status in _ACTIVE_EMBEDDING_IMPORT_STATUSES:
         return True
     stage_state = (job.stage_states or {}).get("embedding")
-    return isinstance(stage_state, Mapping) and stage_state.get("status") == "running"
+    if not isinstance(stage_state, Mapping):
+        return False
+    if stage_state.get("status") == "running":
+        return True
+    return _lease_active(stage_state.get("attempt_expires_at"))
+
+
+def _lease_active(value: object) -> bool:
+    """判断向量阶段活跃租约是否仍未过期；无法解析的租约按已过期处理。"""
+    if not isinstance(value, str) or not value:
+        return False
+    try:
+        expires_at = datetime.fromisoformat(value)
+    except ValueError:
+        return False
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+    return expires_at > datetime.now(timezone.utc)
+
+
+def _candidate_embedding_writeback_is_stale(
+    guard: _CandidateEmbeddingWritebackGuard,
+    *,
+    job: ImportJob | None,
+    candidate: QuestionCandidate | None,
+    has_current_embedding: bool,
+) -> bool:
+    """写回前复核：父任务重新活跃/换代/换绑定、候选内容变化或已有目标向量都算过期。
+
+    任一条件成立时，本次出站调用拿到的向量必须整体丢弃，既不写
+    ``QuestionEmbedding``，也不覆写候选的 ``embedding_status``。
+    """
+    if candidate is None or job is None:
+        return True
+    if candidate.import_job_id != guard.job_id or job.id != guard.job_id:
+        return True
+    if _import_job_embedding_in_progress(job):
+        return True
+    if int(job.retry_count or 0) != guard.retry_count:
+        return True
+    if (job.stage_inputs or {}).get("embedding_binding_snapshot") != guard.binding_snapshot:
+        return True
+    if candidate.content_fingerprint != guard.content_fingerprint:
+        return True
+    if embedding_content_hash(_candidate_content(candidate)) != guard.content_hash:
+        return True
+    return has_current_embedding
 
 
 class EmbeddingRepositoryError(RuntimeError):
@@ -327,22 +384,23 @@ def ensure_embedding_trace(entity) -> str:
     return trace_id
 
 
-def _persist_embedding_trace(db: Session, entity) -> str:
+def _persist_embedding_trace(db: Session, entity, *, trace_id: str | None = None) -> str:
     """锁内只补追踪列，保留审核版本/updated_at；由调用方原事务提交。"""
     previous = getattr(entity, "embedding_trace_id", None)
-    trace_id = ensure_embedding_trace(entity)
-    if previous != trace_id:
+    resolved = normalize_trace_id(trace_id) or ensure_embedding_trace(entity)
+    entity.embedding_trace_id = resolved
+    if previous != resolved:
         model = type(entity)
         table = model.__table__
         # Core UPDATE bypasses version_id_col and explicitly preserves onupdate.
         # Clear the ORM dirty flag first so autoflush cannot increment version.
-        set_committed_value(entity, "embedding_trace_id", trace_id)
+        set_committed_value(entity, "embedding_trace_id", resolved)
         db.execute(
             update(table)
             .where(table.c.id == entity.id)
-            .values(embedding_trace_id=trace_id, updated_at=table.c.updated_at)
+            .values(embedding_trace_id=resolved, updated_at=table.c.updated_at)
         )
-    return trace_id
+    return resolved
 
 
 def load_embedding_refresh_trace(
@@ -468,7 +526,11 @@ def refresh_candidate_embedding(
         return False
     trace_id = _persist_embedding_trace(db, candidate)
     with trace_context(trace_id, stage="embedding_refresh"):
-        job = db.get(ImportJob, candidate.import_job_id)
+        job = db.scalar(
+            select(ImportJob)
+            .where(ImportJob.id == candidate.import_job_id)
+            .execution_options(populate_existing=True)
+        )
         if _import_job_embedding_in_progress(job):
             db.rollback()
             return False
@@ -477,6 +539,7 @@ def refresh_candidate_embedding(
         )
         if not isinstance(raw_snapshot, Mapping):
             raise EmbeddingRepositoryError("candidate embedding snapshot is unavailable")
+        assert job is not None
         snapshot = EmbeddingBindingSnapshot.from_stage_state(raw_snapshot)
         _assert_embedding_snapshot_binding(db, snapshot)
         scope = EmbeddingRefreshScope(
@@ -489,6 +552,13 @@ def refresh_candidate_embedding(
         )
         content = _candidate_content(candidate)
         content_hash = embedding_content_hash(content)
+        guard = _CandidateEmbeddingWritebackGuard(
+            job_id=job.id,
+            retry_count=int(job.retry_count or 0),
+            binding_snapshot=dict(raw_snapshot),
+            content_hash=content_hash,
+            content_fingerprint=candidate.content_fingerprint,
+        )
         existing = db.scalar(
             select(QuestionEmbedding).where(
                 QuestionEmbedding.candidate_id == candidate.id,
@@ -518,11 +588,46 @@ def refresh_candidate_embedding(
                 retryable=exc.retryable,
                 scope=exc.scope or scope,
             ) from exc
-        upsert_candidate_embeddings(db, [candidate], [vector], snapshot)
-        candidate.embedding_status = "succeeded"
-        _resolve_embedding_failure(db, scope)
-        db.commit()
-        return True
+        # 出站调用期间不持有候选行锁：先结束预检事务，再按 job -> candidate 的
+        # 规范锁序重新加锁复核。批量向量阶段若已接手（重新排队、进入 embedding
+        # 阶段、换代或换绑定），或候选内容/已有向量发生变化，本次结果整体作废。
+        db.rollback()
+        with trace_context(trace_id, stage="embedding_refresh_writeback"):
+            locked_job = db.scalar(
+                select(ImportJob)
+                .where(ImportJob.id == guard.job_id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+            locked_candidate = db.scalar(
+                select(QuestionCandidate)
+                .where(QuestionCandidate.id == candidate_id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+            current = db.scalar(
+                select(QuestionEmbedding).where(
+                    QuestionEmbedding.candidate_id == candidate_id,
+                    QuestionEmbedding.embedding_version == snapshot.embedding_version,
+                    QuestionEmbedding.content_hash == guard.content_hash,
+                )
+            )
+            if _candidate_embedding_writeback_is_stale(
+                guard,
+                job=locked_job,
+                candidate=locked_candidate,
+                has_current_embedding=current is not None,
+            ):
+                db.rollback()
+                return False
+            assert locked_candidate is not None
+            _persist_embedding_trace(db, locked_candidate, trace_id=trace_id)
+            _assert_embedding_snapshot_binding(db, snapshot, for_update=True)
+            upsert_candidate_embeddings(db, [locked_candidate], [vector], snapshot)
+            locked_candidate.embedding_status = "succeeded"
+            _resolve_embedding_failure(db, scope)
+            db.commit()
+            return True
 
 
 def question_embedding_refresh_scope(

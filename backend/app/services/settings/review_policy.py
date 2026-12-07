@@ -2,6 +2,7 @@
 
 from datetime import datetime, timezone
 from decimal import Decimal
+from typing import Mapping
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -119,11 +120,32 @@ async def get_or_create_review_policy(
     return await _create_default_policy(db, actor=actor)
 
 
+def merge_review_policy_update(
+    current: ReviewPolicy | None,
+    payload: Mapping[str, object],
+) -> dict[str, object]:
+    """补齐请求中省略的字段：``duplicate_detection_enabled`` 继承当前生效值。
+
+    旧客户端或未刷新页面不会提交该开关；若无条件回退默认 ``True``，会把用户
+    已关闭的判重静默改回开启。没有现行策略时才回退默认值。
+    """
+    merged = dict(payload)
+    if merged.get("duplicate_detection_enabled") is None:
+        inherited = getattr(current, "duplicate_detection_enabled", None)
+        merged["duplicate_detection_enabled"] = (
+            inherited
+            if isinstance(inherited, bool)
+            else DEFAULT_REVIEW_POLICY.duplicate_detection_enabled
+        )
+    return merged
+
+
 async def _create_policy_version(
     db: AsyncSession,
     *,
     expected_version: int,
-    values: ReviewPolicyValues,
+    values: ReviewPolicyValues | None = None,
+    payload: Mapping[str, object] | None = None,
     actor: Identity,
     action: str,
 ) -> ReviewPolicy:
@@ -139,6 +161,14 @@ async def _create_policy_version(
             "Review policy version conflict",
             details={"current_version": current.version},
         )
+
+    if payload is not None:
+        # 持锁读取当前值后再补齐省略字段，避免读旧值造成开关回翻。
+        values = ReviewPolicyValues.model_validate(
+            merge_review_policy_update(current, payload)
+        )
+    if values is None:
+        raise ValueError("review policy update requires values or payload")
 
     old_values = _policy_values(current)
     current.is_current = False
@@ -170,12 +200,11 @@ async def update_review_policy(
     body: ReviewPolicyUpdate,
     actor: Identity,
 ) -> ReviewPolicy:
-    """按请求内容创建新的审核策略版本。"""
-    values = ReviewPolicyValues.model_validate(body.model_dump(exclude={"version"}))
+    """按请求内容创建新的审核策略版本；省略字段继承当前生效值。"""
     return await _create_policy_version(
         db,
         expected_version=body.version,
-        values=values,
+        payload=body.model_dump(exclude={"version"}),
         actor=actor,
         action="review_policy.updated",
     )

@@ -29,6 +29,61 @@ def extract_formula_decisions(bundle: dict) -> dict[str, dict]:
     return result
 
 
+_MATH_WRAPPERS = (("$$", "$$"), ("\\[", "\\]"), ("\\(", "\\)"), ("$", "$"))
+
+
+def _compact_math_text(value: str) -> str:
+    """折叠全部空白并去掉成对外层数学定界符；只做确定性字符串规范化。"""
+    text = "".join(value.split())
+    while text:
+        for left, right in _MATH_WRAPPERS:
+            if len(text) > len(left) + len(right) and text.startswith(left) and text.endswith(right):
+                text = "".join(text[len(left):len(text) - len(right)].split())
+                break
+        else:
+            return text
+    return text
+
+
+def _string_leaves(value: object) -> list[str]:
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        return [leaf for item in value.values() for leaf in _string_leaves(item)]
+    if isinstance(value, (list, tuple)):
+        return [leaf for item in value for leaf in _string_leaves(item)]
+    return []
+
+
+def _candidate_text_fragments(candidate: dict) -> list[str]:
+    if not isinstance(candidate, dict):
+        return []
+    fragments = [
+        candidate.get(key) for key in ("stem_text", "answer_text", "solution_text")
+        if isinstance(candidate.get(key), str)
+    ]
+    options = candidate.get("options_json")
+    items = options.get("options") if isinstance(options, dict) else options
+    if isinstance(items, list):
+        fragments.extend(
+            item["text"] for item in items
+            if isinstance(item, dict) and isinstance(item.get("text"), str)
+        )
+    fragments.extend(_string_leaves(candidate.get("formulas")))
+    return fragments
+
+
+def formula_transcription_present_in_candidate(transcription: str, candidate: dict) -> bool:
+    """确定性核对公式转写是否真实落在最终候选正文中；不按关键词或相似度推断。"""
+    if not isinstance(transcription, str):
+        return False
+    needle = _compact_math_text(transcription)
+    if not needle:
+        return False
+    haystack = "\x00".join(_compact_math_text(fragment) for fragment in _candidate_text_fragments(candidate))
+    return needle in haystack
+
+
 def _matches_unique_image(assets: list, images: list[dict], asset: dict) -> bool:
     figure_id, part_id, sha = asset.get("figure_id"), asset.get("source_part_id"), asset.get("sha256")
     if (not all(isinstance(value, str) and value for value in (figure_id, part_id, sha))

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 from unittest.mock import AsyncMock
 
 import httpx
@@ -10,6 +11,10 @@ import pytest
 from app.services.zjw import question_fetch, question_llm
 from app.services.zjw.question_fetch import QuestionFetcher, ZjwQuestionFetchError, fetch_image
 from app.services.zjw.restrictions import restriction_reason_from_html
+
+_PNG_1X1 = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+)
 
 
 class _FakeResolver:
@@ -145,8 +150,8 @@ def test_question_fetcher_prefetch_reuses_single_host_resolve_and_deduplicates_u
         "https://img.xkw.com/dksih/QBM/fig1.png",
         "https://img.xkw.com/dksih/QBM/fig1.png",
     ]
-    fetched = fetcher.prefetch_images(urls)
-    assert len(fetched) == 3
+    assert fetcher.prefetch_images(urls) is None
+    assert len(fetcher._image_cache) == 3
     assert resolver.calls == 2  # staticzujuan.xkw.com + img.xkw.com 各解析一次
     assert len(requested_urls) == 3  # 5 个引用去重后仅发 3 次请求
     # 后续逐题读取直接命中内存缓存，不再发任何网络请求
@@ -160,7 +165,7 @@ def test_formula_disk_cache_reuses_across_fetchers_and_skips_content_or_query_ur
     from app.config import settings
 
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path)
-    png_bytes = b"\x89PNG\r\n\x1a\nformula"
+    png_bytes = _PNG_1X1
     requested_urls: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -211,6 +216,153 @@ def test_batch_question_render_session_reuses_single_browser_and_enforces_limits
         img3 = session.render(question_llm._document("<p>3. 正常续渲</p>"))
         assert session._proc is not None and session._proc.pid == pid1
         assert img3.startswith(b"\x89PNG\r\n\x1a\n")
+        assert session._browser_pid is not None
         proc = session._proc
     assert proc.poll() is not None
+    assert session._browser_pid is None
+
+
+def test_batch_question_render_cancel_closes_process_and_clears_browser_pid():
+    """批量协议在写入前响应取消时关闭 Node 进程并清空 browser_pid，不留下未读管道。"""
+    from app.services.zjw.question_render import QuestionRenderSession, ZjwQuestionRenderError
+
+    session = QuestionRenderSession()
+    calls = {"count": 0}
+
+    def cancel_requested() -> bool:
+        calls["count"] += 1
+        return calls["count"] >= 2
+
+    with pytest.raises(ZjwQuestionRenderError):
+        session.render(question_llm._document("<p>cancel</p>"), cancel_requested=cancel_requested)
+    assert session._proc is None
+    assert session._browser_pid is None
+    session.close()
+
+
+def test_truncated_formula_png_is_not_written_and_corrupt_cache_is_replaced(monkeypatch, tmp_path):
+    """截断 PNG 绝不落盘；已损坏缓存读取时静默删除并回源，成功后再写回完整图片。"""
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path)
+    formula_url = "https://staticzujuan.xkw.com/quesimg/Upload/formula/truncated.png"
+    target = question_fetch._formula_cache_path(formula_url)
+    assert target is not None
+    truncated = _PNG_1X1[:30]
+
+    def truncated_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=truncated, headers={"content-type": "image/png"}, request=request)
+
+    fetcher = QuestionFetcher(
+        transport=httpx.MockTransport(truncated_handler), resolver=_FakeResolver(), enable_disk_cache=True
+    )
+    assert fetcher.fetch_image(formula_url, None) == truncated
+    assert not target.exists()
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(truncated)
+    requested: list[str] = []
+
+    def good_handler(request: httpx.Request) -> httpx.Response:
+        requested.append(str(request.url))
+        return httpx.Response(200, content=_PNG_1X1, headers={"content-type": "image/png"}, request=request)
+
+    repaired = QuestionFetcher(
+        transport=httpx.MockTransport(good_handler), resolver=_FakeResolver(), enable_disk_cache=True
+    )
+    assert repaired.fetch_image(formula_url, None) == _PNG_1X1
+    assert len(requested) == 1
+    assert target.read_bytes() == _PNG_1X1
+
+
+def test_prefetch_source_restricted_stops_remaining_host_urls(monkeypatch):
+    """预取遇到 403/429 时立即中止该主机剩余窗口并向上抛 source_restricted。"""
+    monkeypatch.setattr(question_fetch, "_RETRY_DELAYS", (0.0, 0.0))
+    monkeypatch.setattr(question_fetch, "_PREFETCH_WINDOW", 2)
+    requested: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requested.append(str(request.url))
+        return httpx.Response(403, request=request)
+
+    fetcher = QuestionFetcher(
+        transport=httpx.MockTransport(handler), resolver=_FakeResolver(), enable_disk_cache=False
+    )
+    urls = [f"https://img.xkw.com/dksih/QBM/{index}.png" for index in range(5)]
+    with pytest.raises(ZjwQuestionFetchError) as caught:
+        fetcher.prefetch_images(urls)
+    assert caught.value.code == "source_restricted"
+    assert 0 < len(requested) <= 2
+
+
+def test_prefetch_skips_invalid_urls_without_affecting_valid_group(monkeypatch):
+    """逐条非法 URL 只跳过自身；同组合法 URL 仍按 (hostname, port) 正常预取。"""
+    monkeypatch.setattr(question_fetch, "_RETRY_DELAYS", (0.0, 0.0))
+    valid = "https://img.xkw.com/dksih/QBM/valid.png"
+    requested: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requested.append(str(request.url))
+        return httpx.Response(200, content=_PNG_1X1, headers={"content-type": "image/png"}, request=request)
+
+    fetcher = QuestionFetcher(
+        transport=httpx.MockTransport(handler), resolver=_FakeResolver(), enable_disk_cache=False
+    )
+    fetcher.prefetch_images([
+        valid,
+        "http://img.xkw.com/dksih/QBM/plain.png",
+        "https://user:pass@img.xkw.com/dksih/QBM/userinfo.png",
+        "https://img.xkw.com:70000/dksih/QBM/port.png",
+    ])
+    assert requested == [valid]
+    assert list(fetcher._image_cache) == [valid]
+
+
+def test_prefetch_stops_after_memory_budget(monkeypatch):
+    """预取达到内存字节预算后停止继续请求，剩余图片留给逐题按需抓取。"""
+    monkeypatch.setattr(question_fetch, "_RETRY_DELAYS", (0.0, 0.0))
+    monkeypatch.setattr(question_fetch, "_PREFETCH_WINDOW", 1)
+    monkeypatch.setattr(question_fetch, "_MAX_MEMORY_CACHE_BYTES", 10)
+    requested: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requested.append(str(request.url))
+        return httpx.Response(200, content=b"12345", headers={"content-type": "image/png"}, request=request)
+
+    fetcher = QuestionFetcher(
+        transport=httpx.MockTransport(handler), resolver=_FakeResolver(), enable_disk_cache=False
+    )
+    urls = [f"https://staticzujuan.xkw.com/quesimg/Upload/formula/{index}.png" for index in range(3)]
+    fetcher.prefetch_images(urls)
+    assert len(requested) == 2
+    assert len(fetcher._image_cache) == 2
+
+
+@pytest.mark.asyncio
+async def test_pinned_backend_rejects_port_mismatch():
+    """传输层同时钉扎主机名与端口，端口不符时拒绝连接。"""
+    from app.services.safe_http import ResolvedHttpsTarget, _PinnedBackend
+
+    target = ResolvedHttpsTarget(
+        url="https://img.xkw.com/dksih/QBM/test.png",
+        hostname="img.xkw.com",
+        port=443,
+        addresses=("93.184.216.34",),
+    )
+    backend = _PinnedBackend(target)
+    with pytest.raises(OSError, match="unexpected_connection_target"):
+        await backend.connect_tcp("img.xkw.com", 8443)
+
+
+def test_student_pause_keys_only_include_questions_with_page_host_images():
+    """学生版仅对仍含 zujuan.xkw.com 主站图片的题目限速，CDN 图片题目跳过题间休眠。"""
+    questions = [
+        {"question_key": "page", "content_html": '<img src="https://zujuan.xkw.com/a.png">'},
+        {"question_key": "cdn", "content_html": '<img src="https://img.xkw.com/b.png">'},
+        {"question_key": "missing", "content_html": '<img src="https://zujuan.xkw.com/c.png" data-zjw-missing-asset="1">'},
+    ]
+    assert question_llm._page_host_image_question_keys(questions) == {"page"}
+    assert question_llm._should_pause_between_questions("student", "page", {"page"}) is True
+    assert question_llm._should_pause_between_questions("student", "cdn", {"page"}) is False
+    assert question_llm._should_pause_between_questions("annotated", "cdn", set()) is True
 

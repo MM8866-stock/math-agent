@@ -14,11 +14,7 @@ import subprocess
 import tempfile
 import time
 
-from app.services.zjw.paper_renderer import (
-    ProcessGroupCancelled,
-    ZjwPaperRenderError,
-    run_process_group,
-)
+from app.services.zjw.paper_renderer import ProcessGroupCancelled, run_process_group
 from app.services.zjw.script_runtime import zjw_script_path
 from app.utils.file_descriptors import validate_regular_fd, verified_fd_path
 
@@ -31,6 +27,56 @@ _MAX_BATCH_RESPONSE_BYTES = 24 * 1024 * 1024
 class ZjwQuestionRenderError(RuntimeError):
     """题目渲染失败异常。"""
     pass
+
+
+def _process_alive(pid: int) -> bool:
+    if pid <= 1:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _signal_browser(pid: int, sig: int) -> None:
+    try:
+        if os.getpgid(pid) == pid:
+            os.killpg(pid, sig)
+        else:
+            os.kill(pid, sig)
+    except OSError:
+        pass
+
+
+def _kill_browser(pid: int) -> None:
+    """Node 被硬杀或异常退出后，尽量清理其启动的 Chromium，避免 macOS 下孤儿残留。"""
+    if not _process_alive(pid):
+        return
+    _signal_browser(pid, signal.SIGTERM)
+    deadline = time.monotonic() + 1.0
+    while time.monotonic() < deadline:
+        if not _process_alive(pid):
+            return
+        time.sleep(0.05)
+    _signal_browser(pid, signal.SIGKILL)
+
+
+def _render_error_category(message: str | bytes | None) -> str:
+    if isinstance(message, bytes):
+        message = message.decode("utf-8", errors="replace")
+    lowered = (message or "").lower()
+    if "pixel" in lowered and "limit" in lowered:
+        return "pixel_limit_exceeded"
+    if "bounding box" in lowered and ("empty" in lowered or "zero" in lowered):
+        return "empty_bounding_box"
+    if "timeout" in lowered or "timed out" in lowered:
+        return "timeout"
+    if "cancel" in lowered:
+        return "cancelled"
+    return "render_failed"
 
 
 def _kill_process_group(proc: subprocess.Popen, *, grace_seconds: float = 2.0) -> None:
@@ -61,6 +107,7 @@ class QuestionRenderSession:
     def __init__(self, *, timeout_seconds: float = _QUESTION_TIMEOUT_SECONDS) -> None:
         self._timeout_seconds = float(timeout_seconds)
         self._proc: subprocess.Popen[bytes] | None = None
+        self._browser_pid: int | None = None
         self._next_id = 0
         self._stdout_buf = bytearray()
 
@@ -76,21 +123,26 @@ class QuestionRenderSession:
         self.close()
         script = zjw_script_path("render-question.mjs")
         self._stdout_buf.clear()
+        self._browser_pid = None
         self._proc = subprocess.Popen(
             ["node", str(script), "--batch-stdio"],
             cwd=Path("."),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
             start_new_session=True,
         )
         return self._proc
 
     def close(self) -> None:
         proc = self._proc
+        browser_pid = self._browser_pid
         self._proc = None
+        self._browser_pid = None
         self._stdout_buf.clear()
         if proc is None:
+            if browser_pid is not None:
+                _kill_browser(browser_pid)
             return
         try:
             if proc.stdin is not None and not proc.stdin.closed:
@@ -101,12 +153,14 @@ class QuestionRenderSession:
             proc.wait(timeout=2.0)
         except subprocess.TimeoutExpired:
             _kill_process_group(proc)
-        for pipe in (proc.stdout, proc.stderr):
-            if pipe is not None and not pipe.closed:
-                try:
-                    pipe.close()
-                except OSError:
-                    pass
+        if browser_pid is not None:
+            # 即使 Node 正常退出，也确认其启动的 Chromium 没有变成孤儿进程。
+            _kill_browser(browser_pid)
+        if proc.stdout is not None and not proc.stdout.closed:
+            try:
+                proc.stdout.close()
+            except OSError:
+                pass
 
     def _read_response_line(
         self,
@@ -145,6 +199,51 @@ class QuestionRenderSession:
         self.close()
         raise ZjwQuestionRenderError("题目渲染失败")
 
+    def _write_request(
+        self,
+        proc: subprocess.Popen[bytes],
+        payload: bytes,
+        *,
+        deadline: float,
+        cancel_requested: Callable[[], bool] | None,
+    ) -> None:
+        assert proc.stdin is not None
+        fd = proc.stdin.fileno()
+        os.set_blocking(fd, False)
+        view = memoryview(payload)
+        sent = 0
+        try:
+            while sent < len(view):
+                if cancel_requested is not None and cancel_requested():
+                    self.close()
+                    raise ZjwQuestionRenderError("题目渲染已取消")
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    self.close()
+                    raise ZjwQuestionRenderError("题目渲染超时")
+                _, writable, _ = select.select([], [fd], [], min(0.1, remaining))
+                if not writable:
+                    if proc.poll() is not None:
+                        self.close()
+                        raise ZjwQuestionRenderError("题目渲染失败")
+                    continue
+                try:
+                    written = os.write(fd, view[sent:sent + 65536])
+                except BlockingIOError:
+                    continue
+                except OSError as exc:
+                    self.close()
+                    raise ZjwQuestionRenderError("题目渲染失败") from exc
+                if written <= 0:
+                    self.close()
+                    raise ZjwQuestionRenderError("题目渲染失败")
+                sent += written
+        finally:
+            try:
+                os.set_blocking(fd, True)
+            except OSError:
+                pass
+
     def render(self, html: str, *, cancel_requested: Callable[[], bool] | None = None) -> bytes:
         """在复用的浏览器实例中渲染单题 HTML 为 PNG。"""
         if not isinstance(html, str) or not html.strip():
@@ -162,16 +261,11 @@ class QuestionRenderSession:
             )
             + "\n"
         ).encode("utf-8")
-        try:
-            proc.stdin.write(payload)
-            proc.stdin.flush()
-        except OSError as exc:
-            self.close()
-            raise ZjwQuestionRenderError("题目渲染失败") from exc
-
+        deadline = time.monotonic() + self._timeout_seconds
+        self._write_request(proc, payload, deadline=deadline, cancel_requested=cancel_requested)
         line = self._read_response_line(
             proc,
-            deadline=time.monotonic() + self._timeout_seconds,
+            deadline=deadline,
             cancel_requested=cancel_requested,
         )
         try:
@@ -182,11 +276,14 @@ class QuestionRenderSession:
         if not isinstance(result, dict) or result.get("id") != req_id:
             self.close()
             raise ZjwQuestionRenderError("题目渲染失败")
+        browser_pid = result.get("browser_pid")
+        if isinstance(browser_pid, int) and browser_pid > 1:
+            self._browser_pid = browser_pid
         if not result.get("ok"):
-            err = str(result.get("error") or "")
-            if "exceeds pixel limit" in err:
+            category = _render_error_category(str(result.get("error") or ""))
+            logger.warning("ZJW batch question render failed: category=%s", category)
+            if category == "pixel_limit_exceeded":
                 raise ZjwQuestionRenderError("题目渲染失败：超出像素上限")
-            logger.warning("ZJW batch question render failed: %s", err[:240])
             raise ZjwQuestionRenderError("题目渲染失败")
         try:
             content = base64.b64decode(result["png_b64"], validate=True)
@@ -195,16 +292,6 @@ class QuestionRenderSession:
         if not content.startswith(_PNG_HEADER):
             raise ZjwQuestionRenderError("题目渲染结果不是 PNG")
         return content
-
-
-def _safe_stderr_summary(stderr: str | None) -> str:
-    if not stderr:
-        return ""
-    lines = [line.strip() for line in stderr.splitlines() if line.strip()]
-    for line in lines:
-        if line.startswith("Error:"):
-            return line[:240]
-    return (lines[0] if lines else "")[:240]
 
 
 def render_question_png(html: str, *, cancel_requested: Callable[[], bool] | None = None) -> bytes:
@@ -246,21 +333,21 @@ def _render_fds(html_fd: int, png_fd: int, *, cancel_requested: Callable[[], boo
     except ZjwQuestionRenderError:
         raise
     except ProcessGroupCancelled as exc:
-        logger.warning("ZJW question render cancelled")
+        logger.warning("ZJW question render cancelled: category=cancelled")
         raise ZjwQuestionRenderError("题目渲染已取消") from exc
     except subprocess.TimeoutExpired as exc:
-        logger.warning("ZJW question render timed out after %ss", exc.timeout)
+        logger.warning("ZJW question render timed out: category=timeout")
         raise ZjwQuestionRenderError("题目渲染超时") from exc
     except subprocess.CalledProcessError as exc:
-        summary = _safe_stderr_summary(exc.stderr)
+        category = _render_error_category(exc.stderr)
         logger.warning(
-            "ZJW question render script failed (returncode=%s): %s",
+            "ZJW question render script failed: returncode=%s category=%s",
             exc.returncode,
-            summary or "<empty>",
+            category,
         )
-        if "exceeds pixel limit" in (exc.stderr or ""):
+        if category == "pixel_limit_exceeded":
             raise ZjwQuestionRenderError("题目渲染失败：超出像素上限") from exc
         raise ZjwQuestionRenderError("题目渲染失败") from exc
-    except (ZjwPaperRenderError, Exception) as exc:
-        logger.warning("ZJW question render failed: %s", type(exc).__name__, exc_info=True)
+    except Exception as exc:
+        logger.warning("ZJW question render failed: category=render_failed")
         raise ZjwQuestionRenderError("题目渲染失败") from exc
