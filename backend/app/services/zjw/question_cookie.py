@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
 import os
 import stat
+import time
 import uuid
 
 from app.config import settings
@@ -14,7 +15,7 @@ from app.config import settings
 PAGE_HOST = "zujuan.xkw.com"
 ANSWER_IMAGE_HOST = "imzujuan.xkw.com"
 ALLOWED_COOKIE_HOSTS = frozenset({PAGE_HOST, ANSWER_IMAGE_HOST})
-_MAX_COOKIE_BYTES = 64 * 1024
+MAX_COOKIE_FILE_BYTES = 64 * 1024
 
 
 @dataclass(frozen=True)
@@ -28,7 +29,7 @@ class CookieAvailability:
 class ZjwCookieJar:
     """按主机拆开的 Cookie 头。文本格式只有试卷站 host-only。"""
 
-    headers: dict[str, str]
+    headers: dict[str, str] = field(repr=False)
 
     def header_for(self, host: str) -> str | None:
         """返回指定主机的 Cookie 头，缺失时返回 None。"""
@@ -41,6 +42,13 @@ class ZjwCookieError(RuntimeError):
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
         self.reason = reason
+
+
+class ZjwCookieFileMissing(ZjwCookieError):
+    """文件缺失时提供可区分且脱敏的错误。"""
+
+    def __init__(self) -> None:
+        super().__init__("组卷网授权 Cookie 文件不存在")
 
 
 def cookie_availability(user_id: uuid.UUID | None) -> CookieAvailability:
@@ -59,32 +67,52 @@ def load_cookie_jar(user_id: uuid.UUID | None) -> ZjwCookieJar:
         raise ZjwCookieError("当前账号与组卷网授权 Cookie 的归属不一致")
     path = str(settings.ZJW_COOKIE_FILE or "").strip()
     if not path:
-        raise ZjwCookieError("组卷网授权 Cookie 文件不存在")
+        raise ZjwCookieFileMissing()
+    raw, _ = read_private_file(path)
+    return ZjwCookieJar(headers=parse_cookie_text(decode_cookie_file(raw), hostwide_only=True))
+
+
+def private_file_info(path: str, *, dir_fd: int | None = None) -> os.stat_result:
+    """校验私有文件本身，兼容相对于已打开目录的文件名。"""
+
     try:
-        info = os.lstat(path)
-    except FileNotFoundError as exc:
-        raise ZjwCookieError("组卷网授权 Cookie 文件不存在") from exc
-    except PermissionError as exc:
-        raise ZjwCookieError("组卷网授权 Cookie 文件权限不正确") from exc
-    except OSError as exc:
-        raise ZjwCookieError("组卷网授权 Cookie 文件无法读取") from exc
+        info = os.lstat(path, dir_fd=dir_fd)
+    except FileNotFoundError:
+        raise ZjwCookieFileMissing() from None
+    except PermissionError:
+        raise ZjwCookieError("组卷网授权 Cookie 文件权限不正确") from None
+    except OSError:
+        raise ZjwCookieError("组卷网授权 Cookie 文件无法读取") from None
     if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600:
         raise ZjwCookieError("组卷网授权 Cookie 文件权限不正确")
-    if info.st_size > _MAX_COOKIE_BYTES:
+    if info.st_size > MAX_COOKIE_FILE_BYTES:
         raise ZjwCookieError("组卷网授权 Cookie 文件无法读取")
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    return info
+
+
+def file_version(info: os.stat_result) -> tuple[int, ...]:
+    """比较原子替换及原地写入前后的文件版本。"""
+    return (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns, info.st_size)
+
+
+def read_private_file(path: str, *, dir_fd: int | None = None) -> tuple[bytes, os.stat_result]:
+    """仅打开和读取安全检查时看到的 0600 普通文件。"""
+    info = private_file_info(path, dir_fd=dir_fd)
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
     try:
-        fd = os.open(path, flags)
-    except PermissionError as exc:
-        raise ZjwCookieError("组卷网授权 Cookie 文件权限不正确") from exc
-    except OSError as exc:
-        raise ZjwCookieError("组卷网授权 Cookie 文件无法读取") from exc
+        fd = os.open(path, flags, dir_fd=dir_fd)
+    except FileNotFoundError:
+        raise ZjwCookieFileMissing() from None
+    except PermissionError:
+        raise ZjwCookieError("组卷网授权 Cookie 文件权限不正确") from None
+    except OSError:
+        raise ZjwCookieError("组卷网授权 Cookie 文件无法读取") from None
     try:
         opened = os.fstat(fd)
-        if (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino) or not stat.S_ISREG(opened.st_mode) or stat.S_IMODE(opened.st_mode) != 0o600:
+        if file_version(opened) != file_version(info) or not stat.S_ISREG(opened.st_mode) or stat.S_IMODE(opened.st_mode) != 0o600:
             raise ZjwCookieError("组卷网授权 Cookie 文件权限不正确")
         chunks: list[bytes] = []
-        remaining = _MAX_COOKIE_BYTES + 1
+        remaining = MAX_COOKIE_FILE_BYTES + 1
         while remaining > 0:
             block = os.read(fd, min(8192, remaining))
             if not block:
@@ -92,42 +120,54 @@ def load_cookie_jar(user_id: uuid.UUID | None) -> ZjwCookieJar:
             chunks.append(block)
             remaining -= len(block)
         raw = b"".join(chunks)
+        if file_version(os.fstat(fd)) != file_version(opened):
+            raise ZjwCookieError("组卷网授权 Cookie 文件已变更，请重试")
+    except OSError:
+        raise ZjwCookieError("组卷网授权 Cookie 文件无法读取") from None
     finally:
         os.close(fd)
-    if len(raw) > _MAX_COOKIE_BYTES:
+    if len(raw) > MAX_COOKIE_FILE_BYTES:
         raise ZjwCookieError("组卷网授权 Cookie 文件无法读取")
+    return raw, opened
+
+
+def decode_cookie_file(raw: bytes) -> str:
     try:
-        text = raw.decode("utf-8")
-    except UnicodeError as exc:
-        raise ZjwCookieError("组卷网授权 Cookie 文件无法读取") from exc
-    return ZjwCookieJar(headers=_parse_cookie_text(text))
+        return raw.decode("utf-8")
+    except UnicodeError:
+        raise ZjwCookieError("组卷网授权 Cookie 文件无法读取") from None
 
 
 def _owner_matches(user_id: uuid.UUID | None) -> bool:
+    return user_id is not None and configured_cookie_owner() == user_id
+
+
+def configured_cookie_owner() -> uuid.UUID | None:
+    """读取合法的本机 Cookie 归属配置。"""
     configured = str(settings.ZJW_COOKIE_OWNER_ID or "").strip()
-    if user_id is None or not configured:
-        return False
+    if not configured:
+        return None
     try:
-        return uuid.UUID(configured) == user_id
+        return uuid.UUID(configured)
     except (TypeError, ValueError):
-        return False
+        return None
 
 
-def _parse_cookie_text(text: str) -> dict[str, str]:
+def parse_cookie_text(text: str, *, hostwide_only: bool = False) -> dict[str, str]:
     stripped = text.strip()
     if not stripped:
         raise ZjwCookieError("组卷网授权 Cookie 文件无法读取")
     if stripped.startswith("{") or stripped.startswith("["):
         try:
             payload = json.loads(stripped)
-        except json.JSONDecodeError as exc:
-            raise ZjwCookieError("组卷网授权 Cookie 文件无法读取") from exc
-        return _parse_cookie_json(payload)
+        except (ValueError, RecursionError):
+            raise ZjwCookieError("组卷网授权 Cookie 文件无法读取") from None
+        return _parse_cookie_json(payload, hostwide_only=hostwide_only)
     header = _normalize_cookie_header(stripped)
     return {PAGE_HOST: header}
 
 
-def _parse_cookie_json(payload: object) -> dict[str, str]:
+def _parse_cookie_json(payload: object, *, hostwide_only: bool) -> dict[str, str]:
     grouped: dict[str, list[str]] = {}
     if isinstance(payload, dict) and isinstance(payload.get("cookies"), list):
         items = payload["cookies"]
@@ -142,6 +182,7 @@ def _parse_cookie_json(payload: object) -> dict[str, str]:
         return {host: parts[0] for host, parts in grouped.items()}
     else:
         raise ZjwCookieError("组卷网授权 Cookie 文件无法读取")
+    now = time.time()
     for item in items:
         if not isinstance(item, dict):
             raise ZjwCookieError("组卷网授权 Cookie 文件无法读取")
@@ -156,6 +197,13 @@ def _parse_cookie_json(payload: object) -> dict[str, str]:
             or domain not in ALLOWED_COOKIE_HOSTS
         ):
             raise ZjwCookieError("组卷网授权 Cookie 文件无法读取")
+        if hostwide_only:
+            # 导入抓取器的 Cookie 头按主机复用，只能携带全站有效的记录。
+            expires = item.get("expires", -1)
+            if item.get("path", "/") != "/" or (
+                type(expires) in (int, float) and expires != -1 and expires <= now
+            ):
+                continue
         grouped.setdefault(domain, []).append(f"{name}={value}")
     if not grouped:
         raise ZjwCookieError("组卷网授权 Cookie 文件无法读取")

@@ -158,6 +158,7 @@ celery_app = Celery(
         "app.tasks.question_metadata_tasks",
         "app.tasks.question_processing_tasks",
         "app.tasks.paper_composer_tasks",
+        "app.tasks.zjw_cookie_tasks",
     ],
 )
 
@@ -214,6 +215,10 @@ celery_app.conf.update(
         "cleanup-expired-composer-previews": {
             "task": "app.tasks.paper_composer_tasks.cleanup_expired_previews",
             "schedule": 3600.0,
+        },
+        "check-zjw-cookie-session": {
+            "task": "app.tasks.check_zjw_cookie_session",
+            "schedule": crontab(minute=17, hour="*/6"),
         },
     },
 )

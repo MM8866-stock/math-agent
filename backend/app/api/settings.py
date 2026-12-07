@@ -93,6 +93,11 @@ from app.services.settings.embedding_rebuilds import (
     retry_embedding_rebuild,
     serialize_rebuild,
 )
+from app.services.zjw.cookie_session import (
+    ZjwSessionResponse,
+    check_cookie_session,
+    get_cookie_session,
+)
 from app.tasks.embedding_rebuild_tasks import dispatch_embedding_rebuild
 from app.utils.errors import BusinessError, ErrorCode, error_response
 from app.utils.tracing import normalize_trace_id, trace_context
@@ -100,6 +105,21 @@ from app.utils.tracing import normalize_trace_id, trace_context
 router = APIRouter(prefix="/settings", tags=["settings"])
 SettingsBody = TypeVar("SettingsBody", bound=BaseModel)
 logger = logging.getLogger(__name__)
+
+
+@router.get("/zjw-session", response_model=ZjwSessionResponse)
+def get_zjw_session(response: Response, actor: Identity = Depends(require_admin)):
+    """查看当前管理员可见的本机组卷网登录态。"""
+    response.headers["Cache-Control"] = "no-store"
+    return get_cookie_session(actor.user_id)
+
+
+@router.post("/zjw-session/check", response_model=ZjwSessionResponse)
+async def check_zjw_session(response: Response, actor: Identity = Depends(require_admin)):
+    """由归属管理员显式发起一次巡检。"""
+    response.headers["Cache-Control"] = "no-store"
+    return await check_cookie_session(actor.user_id, force=True)
+
 
 # 先裁题流水线的三个用途：题目定位、视觉识别、逐题文本识别。
 _REGION_DRAFT_PURPOSES = frozenset(REGION_PURPOSES)
