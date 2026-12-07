@@ -58,7 +58,7 @@ from app.services.imports.stages.extract import safe_extract_error
 
 
 _PNG = b"\x89PNG\r\n\x1a\n"
-_PROMPT = "zjw-question-vision-v3"
+_PROMPT = "zjw-question-vision-v4"
 _VISION_TIMEOUT_SECONDS = 600
 _PAYWALL = ("开通会员", "付费查看", "购买试卷", "无权限查看")
 
@@ -400,10 +400,12 @@ def _vision_prompt(bundle: dict) -> str:
         "明确标为 formula_asset 的来源是公式资源，转写为文字公式，禁止放进 figure_refs。"
         "每张 content_asset 在整题图之后均有紧邻编号的单独原图，不要按整题中的出现顺序猜 ID。"
         "asset_decisions 必须覆盖每张 content_asset 且不重复（不要包含 formula_asset）："
-        "每项 figure_id 使用该图真实 ID，kind 只能为 figure 或 uncertain；没有 content_asset 时 asset_decisions 为 []。"
-        "几何图、函数图、示意图选 figure，figure_refs 必须完整引用所有 figure；不得因空骨架而遗漏真实配图。"
-        "content_asset 不是站点标记的公式资源，一律不得判为 formula，也不要把它转写进 formulas；"
-        "拿不准选 uncertain，不可丢弃图片。"
+        "每项 figure_id 使用该图真实 ID，kind 只能为 figure、formula 或 uncertain；没有 content_asset 时 asset_decisions 为 []。"
+        "几何图、函数图、坐标系、统计图表、茎叶图、表格图片、示意图一律选 figure；"
+        "单张图片内包含多个子图（例如“图1、图2、图3、备用图”的组合图）仍然是合法的单张配图，必须选 figure，不要因一图多子图或含备用图而选 uncertain。"
+        "figure_refs 必须且只能完整引用所有 kind 为 figure 的图片；不得因空骨架而遗漏真实配图。"
+        "仅当你视觉确认整张 content_asset 图片纯粹是一个行内数学符号、字母、数字或数学公式（完全不含几何图形、坐标轴、示意图、统计图或表格），且完整内容已准确转写进题干或选项正文时，才可选 formula，并必须同时填写非空 transcription 字段写出该图对应的公式文本；选 formula 的图片不得放入 figure_refs（后续会由独立 AI 审核再次对照原图双重确认）。"
+        "只有图片模糊损坏或确实无法判断是否为配图时才选 uncertain，不可静默丢弃图片。"
         "formulas 是公式字符串数组，problems 是问题标记字符串数组；"
         "source_refs 的 stem_markdown/options/answer/solution/formulas 均为 part_id 字符串数组，"
         "只引用下方本题真实来源片段，无来源必须为 []，不能照抄示例。"
@@ -443,6 +445,43 @@ def _manual_result(bundle: dict, source_order: int, error: ImportStageError) -> 
     }
 
 
+def _uncertain_figure_result(bundle: dict, result: dict, raw_decisions: object, error: ImportStageError) -> dict:
+    """配图语义不确定时保留已通过结构校验的正文/选项/答案/解析，但附带全部非公式来源图并强制阻断自动通过。"""
+    non_formula_assets = [asset for asset in bundle.get("figure_assets") or [] if asset.get("kind") != "formula_asset"]
+    raw_by_id = {
+        item["figure_id"]: item
+        for item in (raw_decisions if isinstance(raw_decisions, list) else [])
+        if isinstance(item, dict) and isinstance(item.get("figure_id"), str)
+    }
+    decisions = []
+    for asset in non_formula_assets:
+        fid = asset["figure_id"]
+        entry = raw_by_id.get(fid)
+        kind = entry.get("kind") if isinstance(entry, dict) and entry.get("kind") in {"figure", "formula", "uncertain"} else "uncertain"
+        decision = {"figure_id": fid, "kind": kind}
+        if kind == "formula" and isinstance(entry.get("transcription"), str) and entry["transcription"].strip():
+            decision["transcription"] = entry["transcription"].strip()
+        decisions.append(decision)
+    existing_refs = list(result.get("figure_refs") or [])
+    present_ids = {ref.get("figure_id") for ref in existing_refs if isinstance(ref, dict)}
+    for asset in non_formula_assets:
+        fid = asset["figure_id"]
+        if fid not in present_ids:
+            existing_refs.append({"figure_id": fid, "source_part_id": asset["source_part_id"], "role": None})
+            present_ids.add(fid)
+    problems = list(result.get("problems") or [])
+    if "figure_asset_uncertain" not in problems:
+        problems.append("figure_asset_uncertain")
+    return {
+        **result,
+        "figure_refs": existing_refs,
+        "problems": problems,
+        "asset_decisions": decisions,
+        "requires_human_review": True,
+        "figure_uncertainty": {"code": error.code, "message": error.safe_message},
+    }
+
+
 def _recognize_prepared(bundle, invoke, *, source_order, edition, on_error=None):
     """同一份材料最多纠正一次输出格式；网络/取消/来源错误不额外进入格式重试。"""
     correction = None
@@ -454,7 +493,20 @@ def _recognize_prepared(bundle, invoke, *, source_order, edition, on_error=None)
                 if has_duplicate_option_table(raw):
                     raise ImportStageError("QUESTION_EXTRACT_INVALID", "stem_markdown 重复包含选项表格；选择项只写入 options，保留真正的题干数据表格", retryable=True)
                 result = validate_visual_result(bundle, raw, source_order=source_order, source_edition=edition)
-                result["asset_decisions"] = validate_asset_decisions(bundle, raw)
+                try:
+                    decisions = validate_asset_decisions(bundle, raw)
+                except ImportStageError as asset_exc:
+                    if asset_exc.code != "ZJW_FIGURE_UNCERTAIN":
+                        raise
+                    if on_error is not None:
+                        on_error(asset_exc, attempt + 1)
+                    return _uncertain_figure_result(bundle, result, raw.get("asset_decisions"), asset_exc)
+                result["asset_decisions"] = decisions
+                if any(item.get("kind") == "formula" for item in decisions):
+                    if "content_asset_formula_unconfirmed" not in result["problems"]:
+                        result["problems"].append("content_asset_formula_unconfirmed")
+            except ImportStageError:
+                raise
             except (TypeError, KeyError, ValueError) as exc:
                 raise ImportStageError("QUESTION_EXTRACT_INVALID", "单题响应字段类型无效", retryable=True) from exc
             return result
@@ -501,7 +553,7 @@ async def _vision(db, job_id, prepared, *, correction=None, before_call=None) ->
 
 
 async def _chat_with_retry(gateway, *, cancelled, before_call=None, **kwargs):
-    """仅瞬时网络或上游 5xx 补试一次，不重试权限错误或内容校验。"""
+    """仅瞬时网络或上游 429/5xx 补试一次，不重试权限错误或内容校验。"""
     import asyncio
     import httpx
 
@@ -514,8 +566,8 @@ async def _chat_with_retry(gateway, *, cancelled, before_call=None, **kwargs):
             return await gateway.chat(**kwargs)
         except httpx.HTTPStatusError as exc:
             status = exc.response.status_code
-            if attempt == 0 and 500 <= status < 600:
-                await asyncio.sleep(2)
+            if attempt == 0 and (status == 429 or 500 <= status < 600):
+                await asyncio.sleep(4 if status in {429, 503} else 2)
                 continue
             raise ImportStageError("QUESTION_EXTRACT_FAILED", f"视觉模型请求失败（HTTP {status}）", retryable=True) from None
         except (httpx.TransportError, TimeoutError):
@@ -588,7 +640,10 @@ def _insert_candidate(db, job, result: dict) -> None:
     figures = []
     for ref in result["figure_refs"]:
         if ref.get("artifact_id") and ref.get("kind") != "question_render":
-            role = None if result.get("recognition_failure") else (ref.get("role") or "stem")
+            if result.get("recognition_failure") or ("role" in ref and ref["role"] is None):
+                role = None
+            else:
+                role = ref.get("role") or "stem"
             figure = {"artifact_id": str(ref["artifact_id"]), "path": f"/api/v1/question-candidates/{candidate.id}/figures/{ref['artifact_id']}", "role": role}
             if role == "stem" and isinstance(ref.get("option_label"), str) and ref["option_label"]:
                 figure["option_label"] = ref["option_label"]
@@ -615,6 +670,10 @@ def _insert_candidate(db, job, result: dict) -> None:
     }
     if result.get("recognition_failure"):
         evidence.update(recognition_failure=result["recognition_failure"], manual_content_required=True, requires_human_review=True)
+    elif result.get("requires_human_review"):
+        evidence["requires_human_review"] = True
+        if result.get("figure_uncertainty"):
+            evidence["figure_uncertainty"] = result["figure_uncertainty"]
     candidate.split_evidence = evidence
 
 

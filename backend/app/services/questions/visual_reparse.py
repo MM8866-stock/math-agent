@@ -291,6 +291,9 @@ def _recognize_zjw(db, job, bundle, order, advice, request, candidate_id, expect
             )
         result = extract.validate_visual_result(bundle, raw, source_order=order, source_edition=edition)
         result["asset_decisions"] = zjw.validate_asset_decisions(bundle, raw, require_all_assets=True)
+        if any(item.get("kind") == "formula" for item in result["asset_decisions"]):
+            if "content_asset_formula_unconfirmed" not in result["problems"]:
+                result["problems"].append("content_asset_formula_unconfirmed")
     except ImportStageError:
         raise
     except (TypeError, KeyError, ValueError) as exc:

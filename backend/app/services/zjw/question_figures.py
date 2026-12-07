@@ -58,17 +58,24 @@ def validate_asset_decisions(bundle: dict, raw: dict, *, require_all_assets: boo
     for key, item in by_id.items():
         kind = item.get("kind")
         if kind == "uncertain":
-            raise ImportStageError("ZJW_FIGURE_UNCERTAIN", f"来源图片 {key} 用途不确定；请对照原图检查后重新识别，不发布不完整候选", retryable=False)
+            raise ImportStageError("ZJW_FIGURE_UNCERTAIN", f"来源图片 {key} 用途不确定；请对照原图检查后确认，不自动发布", retryable=False)
         if kind == "figure":
             expected_refs.add(key)
         elif kind == "formula":
-            # 站点没有把它标成公式资源，就无法独立验证“整张图只是一个公式”；
-            # 模型凭题干里的字母标签自称公式不能作为丢弃依据，一律按配图保留并要求引用。
-            expected_refs.add(key)
+            # 组卷网编辑器上传图可能承载行内数学公式；允许主识别声明 formula 并给出非空转写，
+            # 但必须从 figure_refs 中省略，并由上游打上未确认门禁，等待独立 AI 审核看原图双重确认后才能豁免。
+            transcription = item.get("transcription")
+            if not isinstance(transcription, str) or not transcription.strip():
+                invalid("asset_decisions 判为 formula 时必须提供非空 transcription 转写文本：" + key)
         else:
             invalid("asset_decisions.kind 只能为 figure、formula 或 uncertain：" + key)
-    if set(referenced) != expected_refs:
-        invalid("figure_refs 必须完整引用所有非公式来源图片，不能把来源图判为公式后丢弃：" + ", ".join(sorted(expected_refs)))
+    referenced_set = set(referenced)
+    if referenced_set != expected_refs:
+        missing = sorted(expected_refs - referenced_set)
+        extra = sorted(referenced_set - expected_refs)
+        if missing:
+            invalid("figure_refs 必须完整引用所有判为 figure 的非公式来源图片：" + ", ".join(missing))
+        invalid("asset_decisions 已判为 formula 的图片不得放入 figure_refs：" + ", ".join(extra))
     return decisions
 
 

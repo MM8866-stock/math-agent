@@ -30,6 +30,10 @@ _JAVASCRIPT_CHALLENGE_MARKERS = (
     "getelementbyid('parm_0')",
     'getelementbyid("parm_0")',
 )
+# WAF 挑战页有时在隐藏 textarea 中携带脚本参数，导致 visible_text 非空；
+# 仅识别为 access_restricted 停止采集并如实提示来源受限，不尝试自动绕过或计算挑战。
+_WAF_CHALLENGE_MARKERS = ("aliyun_waf_", "acw_sc__v2")
+_QUESTION_DOM_MARKERS = ("exam-item__cnt", "tk-quest-item", "zjw-question")
 
 
 def restriction_reason(visible_text: str) -> str | None:
@@ -51,9 +55,13 @@ def restriction_reason_from_html(visible_text: str, html: str) -> str | None:
     reason = restriction_reason(visible_text)
     if reason is not None:
         return reason
+    normalized_html = " ".join(html.lower().split())
+    if any(marker in normalized_html for marker in _WAF_CHALLENGE_MARKERS) and not any(
+        marker in normalized_html for marker in _QUESTION_DOM_MARKERS
+    ):
+        return "access_restricted"
     if visible_text.strip():
         return None
-    normalized_html = " ".join(html.lower().split())
     if any(marker in normalized_html for marker in _JAVASCRIPT_CHALLENGE_MARKERS):
         return "javascript_challenge"
     return None

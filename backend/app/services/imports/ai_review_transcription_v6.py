@@ -11,7 +11,10 @@ from pydantic import Field, ValidationError, field_validator
 
 from app.services.imports.ai_review_compact import Evidence
 from app.services.imports.ai_review_contract import Decision, Digest, Identifier, ReviewFailure, _Strict, _nonblank
-from app.services.imports.ai_review_figure_safety import FigureBindingError, bound_figures, complete_figure_assets
+from app.services.imports.ai_review_figure_safety import (
+    FigureBindingError, _confirmed_formula_asset_ids, bound_figures, complete_figure_assets,
+    extract_formula_decisions,
+)
 from app.services.imports.ai_review_transcription_v4 import FieldChecks, FieldName, _invalid, _options_safe, _valid_value
 from app.services.imports.ai_review_transcription_v5 import (
     SYSTEM_PROMPT as V5_SYSTEM_PROMPT,
@@ -65,6 +68,14 @@ class TranscriptionV6Result(TranscriptionV5Result):
     issues: list[V6Issue] = Field(max_length=20)
     unresolved: list[V6Unresolved] = Field(max_length=20)
     solution_regeneration: SolutionRegeneration | None
+    confirmed_formula_figure_ids: list[Identifier] = Field(default_factory=list, max_length=50)
+
+    @field_validator("confirmed_formula_figure_ids")
+    @classmethod
+    def unique_confirmed_formula_ids(cls, value: list[Identifier]) -> list[Identifier]:
+        if len(value) != len(set(value)):
+            raise ValueError("confirmed_formula_figure_ids must be unique")
+        return value
 
 
 class TranscriptionV6Response(TranscriptionV6Result):
@@ -102,11 +113,56 @@ class SavedTranscriptionV6Result(TranscriptionV6Result):
 
 
 def _as_v5(response: TranscriptionV6Response) -> TranscriptionV5Response:
-    value = response.model_dump(exclude={"solution_regeneration"})
+    value = response.model_dump(exclude={"solution_regeneration", "confirmed_formula_figure_ids"})
     value["schema_version"] = TRANSCRIPTION_V5_SCHEMA
     for item in [*value["issues"], *value["unresolved"]]:
         item.pop("affected_fields")
     return TranscriptionV5Response.model_validate(value)
+
+
+def _validate_confirmed_formula_ids(response: TranscriptionV6Response, request: dict) -> list[str]:
+    confirmed_ids = list(response.confirmed_formula_figure_ids)
+    if not confirmed_ids:
+        return []
+    # 先保留身份与图片覆盖协议错误优先级，不把覆盖缺失降格为 invalid_response。
+    if (response.candidate_id != request["candidate_id"]
+            or response.bundle_hash != request["bundle_hash"]
+            or response.input_content_hash != request["input_content_hash"]):
+        raise ReviewFailure("ai_review_identity_mismatch", "AI 审核结果与当前题目或材料不一致")
+    expected = {image["image_id"] for image in request["images"]}
+    if not expected or set(response.inspected_image_ids) != expected or len(response.inspected_image_ids) != len(expected):
+        raise ReviewFailure("ai_review_image_coverage", "AI 审核未核对全部来源图片")
+    source_context = request.get("source_context")
+    if not isinstance(source_context, dict) or source_context.get("pipeline_version") != "zjw-question-llm-v1":
+        _invalid("仅组卷网来源允许使用 confirmed_formula_figure_ids")
+    bundle = request["bundle"]
+    assets = bundle.get("figure_assets") or []
+    artifact_to_fid = {
+        asset.get("artifact_id"): asset.get("figure_id")
+        for asset in assets
+        if isinstance(asset, dict) and asset.get("artifact_id") and asset.get("figure_id")
+    }
+    bound_ids: set[str] = set()
+    for ref in request["candidate"].get("figures") or []:
+        if not isinstance(ref, dict):
+            continue
+        if isinstance(ref.get("figure_id"), str) and ref["figure_id"]:
+            bound_ids.add(ref["figure_id"])
+        art = ref.get("artifact_id")
+        if isinstance(art, str) and art in artifact_to_fid:
+            bound_ids.add(artifact_to_fid[art])
+    extract_declared = extract_formula_decisions(bundle)
+    confirmed_set = _confirmed_formula_asset_ids(
+        bundle, request["images"], source_context, confirmed_content_formula_ids=confirmed_ids,
+    )
+    for fid in confirmed_ids:
+        if fid in bound_ids:
+            _invalid(f"已绑定候选配图 {fid} 不得列入 confirmed_formula_figure_ids")
+        if fid not in extract_declared:
+            _invalid(f"confirmed_formula_figure_ids 中的 {fid} 未在主识别 asset_decisions 中声明为 formula")
+        if fid not in confirmed_set:
+            _invalid(f"confirmed_formula_figure_ids 中的 {fid} 无法与已核对的 content_asset 来源图唯一对应")
+    return confirmed_ids
 
 
 def _solution_only(item: V6Issue | V6Unresolved) -> bool:
@@ -147,14 +203,19 @@ def _marker(response: TranscriptionV6Response, request: dict) -> dict | None:
 
 def resolved_problem_codes(result: dict, candidate: dict, corrections: dict, *, bundle: dict, images: list[dict],
                            source_context: dict | None = None) -> set[str]:
-    resolved = v5_resolved_problem_codes(result, candidate, corrections, bundle=bundle, images=images,
-                                         source_context=source_context)
+    confirmed_ids = result.get("confirmed_formula_figure_ids") or []
+    resolved = v5_resolved_problem_codes(
+        result, candidate, corrections, bundle=bundle, images=images,
+        source_context=source_context, confirmed_content_formula_ids=confirmed_ids,
+    )
     if result.get("content_checks", {}).get("source_completeness") != "complete":
         return resolved
     # 新协议允许确证当前显式身份，不逼模型制造 no-op correction；未知域仍是独立门禁。
     try:
         bindings = bound_figures(candidate, bundle, images)
-        images_complete = complete_figure_assets(bindings, bundle, images, source_context)
+        images_complete = complete_figure_assets(
+            bindings, bundle, images, source_context, confirmed_content_formula_ids=confirmed_ids,
+        )
     except FigureBindingError:
         images_complete = False
     pending = [*result.get("issues", []), *result.get("unresolved", [])]
@@ -164,6 +225,23 @@ def resolved_problem_codes(result: dict, candidate: dict, corrections: dict, *, 
                         or (_target(item.get("field", "")) == "transcription" and not item.get("affected_fields"))
                         for item in pending)):
         resolved.update({"option_identity_invalid", "option_labels_incomplete", "option_prefix_unresolved", "option_labels_unresolved"})
+    extract_declared = extract_formula_decisions(bundle)
+    if extract_declared:
+        confirmed_set = _confirmed_formula_asset_ids(
+            bundle, images, source_context, confirmed_content_formula_ids=confirmed_ids,
+        )
+        if (
+            set(extract_declared).issubset(confirmed_set)
+            and images_complete
+            and result.get("content_checks", {}).get("figure_correspondence") in {"matched", "not_applicable"}
+            and result.get("field_checks", {}).get("figures") in {"ok", "not_applicable"}
+            and not any(
+                _target(item.get("field", "")) in {"figures", "figure_correspondence"}
+                or "figures" in item.get("affected_fields", [])
+                for item in pending
+            )
+        ):
+            resolved.add("content_asset_formula_unconfirmed")
     if result.get(SOLUTION_REGENERATION_KEY):
         resolved.update({"missing_solution", "solution_expected_missing"})
     return resolved
@@ -171,8 +249,11 @@ def resolved_problem_codes(result: dict, candidate: dict, corrections: dict, *, 
 
 def evaluate_transcription_v6_response(response: TranscriptionV6Response, request: dict, *, blockers: list[str]) -> Decision:
     # v5 保有唯一的身份、真图覆盖、语义闭环、非 no-op、联合配图安全修复实现。
+    confirmed_formula_ids = _validate_confirmed_formula_ids(response, request)
     legacy = _as_v5(response)
-    base = evaluate_transcription_v5_response(legacy, request, blockers=blockers)
+    base = evaluate_transcription_v5_response(
+        legacy, request, blockers=blockers, confirmed_content_formula_ids=confirmed_formula_ids,
+    )
     marker = _marker(response, request)
     remaining = [item for item in response.issues if not _issue_resolved(item, base.corrections)]
     deferred = [item for item in remaining if marker and _solution_only(item)]
@@ -207,6 +288,7 @@ def evaluate_transcription_v6_response(response: TranscriptionV6Response, reques
     result = {**deepcopy(base.result), "schema_version": TRANSCRIPTION_V6_SCHEMA,
               "unresolved": deepcopy(dumped["unresolved"]), "issues": [item.model_dump() for item in blocking],
               "solution_regeneration": deepcopy(dumped["solution_regeneration"]),
+              "confirmed_formula_figure_ids": deepcopy(dumped["confirmed_formula_figure_ids"]),
               "repair_outcomes": outcomes, "deferred_issues": [item.model_dump() for item in deferred],
               SOLUTION_REGENERATION_KEY: marker}
     final = {**request["candidate"], **base.corrections}
@@ -283,5 +365,6 @@ v6 补充与优先规则（覆盖前文同项）：仍只审核/修复图文转�
 仅当原文可精确转录时仍沿前文给 confirmed correction；不要把所有可修解析一律延后。原文不完整、素材缺失、配图错配不能伪报为仅解析正文问题；对应 unresolved/source/figure 问题照实保留，不能通过标记豁免。
 issue、checks 继续如实描述修前状态；solution_regeneration 是请求服务器独立保存的后续重生成标记，不代表你批准、已修复或已生成。本轮不输出任何服务器字段（solution_regeneration_required/deferred_issues/applied_corrections/repair_outcomes/status）。
 当前显式选项若已与完整原图一致，直接 options_json=ok，保留原标签，无需为遗留诊断码伪造 no-op correction。旧字符串/key 或无效/不完整身份不得按位置补标签；缺图/未知门禁仍阻断。
-常见校验红线（务必逐条遵守）：1) field_checks 仅允许 ok/missing/misplaced/incorrect/uncertain/not_applicable，严禁填 needs_correction（needs_correction 仅用于 content_checks.transcription）。2) 若 source_content.answer/solution/notes 为 present，但候选对应 answer_text/solution_text/notes_text 为空或缺失，则对应 field_checks 必须为 missing（禁止填 ok；如原图【标注】/备注混入解析，须拆出并在 corrections 补 notes_text）。3) 字段级 issues（field 为七字段之一）的 resolved_by 若非空必须严格等于 [field]，affected_fields 只能为 [field]；涉及多字段修复的 issue 请把 field 设为 "transcription"。
+常见校验红线（务必逐条遵守）：1) field_checks 仅允许 ok/missing/misplaced/incorrect/uncertain/not_applicable，严禁填 needs_correction（needs_correction 仅用于 content_checks.transcription）。2) 若 source_content.answer/solution/notes 为 present，但候选对应 answer_text/solution_text/notes_text 为空或缺失，则对应 field_checks 必须为 missing（禁止填 ok；如原图【标注】/备注混入解析，须拆出并在 corrections 补 notes_text）。3) 字段级 issues（field 为七字段之一）的 resolved_by 若非空必须严格等于 [field]，affected_fields 只能为 [field]；涉及多字段修复的 issue 请把 field 设为 "transcription"。4) formulas 是可选辅助列表：当原图中的所有数学公式均已准确内嵌转写进 stem_text/options_json/answer_text/solution_text（如 $...$）时，候选 formulas 为 null 或 [] 完全合法，此时 field_checks.formulas 必须填 not_applicable，严禁仅因 formulas 为空而报错（如 formula_field_missing / formula_transcription_incomplete）或要求另造公式列表。
+新增可选字段 confirmed_formula_figure_ids（默认 []，不重复的 figure_id 数组）：仅对组卷网来源中 bundle.extract_asset_decisions 已声明 kind="formula" 的 content_asset 生效（图片标签也会标注 extract_decision="formula"）。你必须逐张查看对应真图：只有当你独立视觉确认整张图片纯粹是行内数学符号、字母或纯公式（完全不含几何图形、坐标轴、统计图、表格或示意图）且其内容已准确转写进正文时，才把该 figure_id 列入 confirmed_formula_figure_ids；若该图实际是配图或含图形/表格，严禁列入并如实报告缺图问题。图片标签中标注 asset_kind="formula_asset" 的图同样只是公式资源、不是题目配图。若全部非配图资源均为公式资源或经你确认的纯公式图且无真实配图，figures 与 figure_correspondence 可填 not_applicable。
 """

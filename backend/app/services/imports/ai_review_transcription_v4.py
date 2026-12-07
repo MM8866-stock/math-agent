@@ -138,7 +138,12 @@ def _same_value(field: str, before: object, after: object) -> bool:
     return (before or "") == (after or "") if field in _TEXT_FIELDS else before == after
 
 
-def _validate_semantics(response: TranscriptionV4Response, request: dict) -> None:
+def _validate_semantics(
+    response: TranscriptionV4Response,
+    request: dict,
+    *,
+    confirmed_content_formula_ids=(),
+) -> None:
     candidate, bundle = request["candidate"], request["bundle"]
     fields = response.field_checks.model_dump()
     corrected = {item.field for item in response.corrections}
@@ -184,7 +189,12 @@ def _validate_semantics(response: TranscriptionV4Response, request: dict) -> Non
     if fields["stem_text"] == "not_applicable" or (fields["stem_text"] == "ok" and not _nonblank(candidate.get("stem_text"))):
         _invalid("field_checks.stem_text 状态与候选 stem_text 矛盾")
     options_required = candidate.get("question_type") == "choice" or _has_content(candidate.get("options_json"))
-    figure_assets, figure_images = required_figure_materials(bundle, request["images"], request.get("source_context"))
+    figure_assets, figure_images = required_figure_materials(
+        bundle,
+        request["images"],
+        request.get("source_context"),
+        confirmed_content_formula_ids=confirmed_content_formula_ids,
+    )
     figures_required = _has_content(candidate.get("figures")) or bool(figure_assets) or bool(figure_images)
     for field, required in (("options_json", options_required), ("figures", figures_required),
                             ("formulas", _has_content(candidate.get("formulas")))):

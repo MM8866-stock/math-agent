@@ -728,9 +728,11 @@ def _network_review(run: _Run, model, request: dict, logical_call_id: uuid.UUID)
                                    revision_id=model.revision_id, task_id=run.job_id, logical_call_id=logical_call_id),
         )
         try:
+            from app.services.zjw.question_response import normalize_finish_reason
+
             choices = payload["choices"]
             if (not isinstance(choices, list) or len(choices) != 1
-                    or choices[0].get("finish_reason") not in (None, "stop")
+                    or normalize_finish_reason(choices[0].get("finish_reason")) not in (None, "stop")
                     or payload.get("status") in {"incomplete", "failed"}):
                 raise ValueError
             content = choices[0]["message"]["content"]

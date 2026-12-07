@@ -25,9 +25,9 @@ def test_complete_geometry_is_accepted():
     assert validate_asset_decisions(bundle(), result()) == result()["asset_decisions"]
 
 
-@pytest.mark.parametrize("change", ["missing_decision", "missing_figure", "formula_replaces_figure", "wrong_id", "cross_question", "duplicate", "wrong_part", "wrong_role", "formula_without_text"])
+@pytest.mark.parametrize("change", ["missing_decision", "missing_figure", "formula_replaces_figure", "wrong_id", "cross_question", "duplicate", "wrong_part", "wrong_role", "formula_without_text", "formula_in_refs"])
 def test_invalid_asset_mapping_is_rejected(change):
-    """验证决策缺失、编号错配、重复或角色错误等配图映射一律拒绝。"""
+    """验证决策缺失、编号错配、重复、空公式转写或公式图误入配图引用一律拒绝。"""
     raw = result()
     if change == "missing_decision": raw["asset_decisions"] = []
     if change == "missing_figure": raw["figure_refs"] = []
@@ -39,7 +39,9 @@ def test_invalid_asset_mapping_is_rejected(change):
     if change == "wrong_role": raw["figure_refs"][0]["role"] = "solution"
     if change == "formula_without_text":
         raw["figure_refs"] = []
-        raw["asset_decisions"][0].update(kind="formula", transcription="x+y")
+        raw["asset_decisions"][0].update(kind="formula", transcription="   ")
+    if change == "formula_in_refs":
+        raw["asset_decisions"][0].update(kind="formula", transcription="\\alpha")
     with pytest.raises(ImportStageError): validate_asset_decisions(bundle(), raw)
 
 
@@ -50,18 +52,73 @@ def test_uncertain_blocks_publication_without_retry_loop():
     assert exc.value.code == "ZJW_FIGURE_UNCERTAIN" and not exc.value.retryable
 
 
-def test_content_asset_claimed_as_formula_is_not_silently_dropped():
-    """站点没标成公式资源的图片，即使模型给出正文里可见的标签，也不能当作公式丢弃。"""
-    raw = result(); raw["figure_refs"] = []
-    raw["asset_decisions"][0].update(kind="formula", transcription="P-ABCD")
-    with pytest.raises(ImportStageError) as exc: validate_asset_decisions(bundle(), raw)
-    assert exc.value.retryable
+def test_content_asset_claimed_as_formula_requires_downstream_confirmation():
+    """正文资源判为 formula 时须附带非空转写并移出 figure_refs，同时上游必须加未确认门禁不得静默放行。"""
+    raw = result()
+    raw["figure_refs"] = []
+    raw["asset_decisions"][0].update(kind="formula", transcription="\\alpha")
+    decisions = validate_asset_decisions(bundle(), raw)
+    assert decisions[0]["kind"] == "formula" and decisions[0]["transcription"] == "\\alpha"
+
+    full_bundle = {
+        **bundle(),
+        "question_key": "q0018",
+        "question_no": "18",
+        "bundle_hash": "a" * 64,
+        "answer_state": "not_selected",
+        "solution_state": "not_selected",
+        "parts": [{"part_id": "stem", "role": "question"}],
+    }
+    full_raw = {
+        **raw,
+        "question_key": "q0018",
+        "question_no": "18",
+        "answer": "",
+        "solution": "",
+        "formulas": [],
+        "source_refs": {"stem_markdown": ["stem"], "options": [], "answer": [], "solution": [], "formulas": []},
+        "problems": [],
+    }
+    recognized = pipeline._recognize_prepared(full_bundle, lambda _corr: full_raw, source_order=18, edition="student")
+    assert recognized["figure_refs"] == []
+    assert "content_asset_formula_unconfirmed" in recognized["problems"]
 
 
-def test_formula_decision_on_content_asset_still_requires_reference():
-    """验证正文资源被判为公式时仍须保留对应的图片引用。"""
-    raw = result(); raw["asset_decisions"][0].update(kind="formula", transcription="P-ABCD")
-    validate_asset_decisions(bundle(), raw)
+def test_uncertain_figure_preserves_validated_text_and_requires_human_review():
+    """主识别正文已有效但配图用途 uncertain 时保留识别正文并附带无角色原图，强制转人工不清空题干。"""
+    full_bundle = {
+        **bundle(),
+        "question_key": "q0018",
+        "question_no": "18",
+        "bundle_hash": "b" * 64,
+        "answer_state": "not_selected",
+        "solution_state": "not_selected",
+        "parts": [{"part_id": "stem", "role": "question"}],
+    }
+    full_raw = {
+        "question_key": "q0018",
+        "question_no": "18",
+        "stem_markdown": "已知四棱锥 $P-ABCD$。",
+        "options": [],
+        "answer": "",
+        "solution": "",
+        "formulas": [],
+        "figure_refs": [],
+        "asset_decisions": [{"figure_id": "q0018-f0010", "kind": "uncertain"}],
+        "source_refs": {"stem_markdown": ["stem"], "options": [], "answer": [], "solution": [], "formulas": []},
+        "problems": [],
+    }
+    errors = []
+    recognized = pipeline._recognize_prepared(
+        full_bundle, lambda _corr: full_raw, source_order=18, edition="student",
+        on_error=lambda err, n: errors.append((err.code, n)),
+    )
+    assert errors == [("ZJW_FIGURE_UNCERTAIN", 1)]
+    assert recognized["stem_markdown"] == "已知四棱锥 $P-ABCD$。"
+    assert "missing_stem" not in recognized["problems"]
+    assert "figure_asset_uncertain" in recognized["problems"]
+    assert recognized["requires_human_review"] is True
+    assert recognized["figure_refs"] == [{"figure_id": "q0018-f0010", "source_part_id": "stem", "role": None}]
 
 
 def test_formula_namespace_not_dimensions_or_arbitrary_path():

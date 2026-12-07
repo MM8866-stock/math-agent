@@ -134,7 +134,7 @@ def _not_finite(value: str):
 
 
 def parse_response(
-    raw: object, *, response_schema: str | None = None,
+    raw: object, *, response_schema: str | None = None, request: dict | None = None,
 ) -> ReviewResponse | CompactResponse | TranscriptionResponse | TranscriptionV4Response | TranscriptionV5Response | TranscriptionV6Response:
     # 延迟导入，v1 策略命名空间不依赖新 wire；旧无 marker 缓存按自身形状重放。
     from app.services.imports.ai_review_compact import COMPACT_SCHEMA, CompactResponse
@@ -180,9 +180,16 @@ def parse_response(
         parts = []
         for item in exc.errors()[:3]:
             loc = ".".join(str(segment) for segment in item.get("loc") or ())
+            if (
+                isinstance(request, dict)
+                and loc in {"candidate_id", "bundle_hash", "input_content_hash"}
+                and isinstance(request.get(loc), str)
+            ):
+                parts.append(f"{loc} 必须与输入完全一致，请逐字原样复制：{request[loc]}")
+                continue
             msg = str(item.get("msg") or "invalid")
             parts.append(f"{loc}: {msg}" if loc else msg)
-        diagnostic = "; ".join(parts)[:320] if parts else "JSON 结构不符合契约"
+        diagnostic = "; ".join(parts)[:360] if parts else "JSON 结构不符合契约"
         raise ReviewFailure("ai_review_invalid_response", "AI 审核返回格式不完整或无效，请人工核对", diagnostic=diagnostic) from exc
     except (ValueError, TypeError, RecursionError) as exc:
         raise ReviewFailure("ai_review_invalid_response", "AI 审核返回格式不完整或无效，请人工核对", diagnostic="响应不是合法 JSON 对象或超出大小限制") from exc
@@ -245,7 +252,7 @@ def evaluate_response(raw: object, request: dict, *, blockers: list[str]) -> Dec
     from app.services.imports.ai_review_transcription_v5 import TranscriptionV5Response, evaluate_transcription_v5_response
     from app.services.imports.ai_review_transcription_v6 import TranscriptionV6Response, evaluate_transcription_v6_response
 
-    response = parse_response(raw, response_schema=request.get("response_schema"))
+    response = parse_response(raw, response_schema=request.get("response_schema"), request=request)
     if isinstance(response, TranscriptionV6Response):
         return evaluate_transcription_v6_response(response, request, blockers=blockers)
     if isinstance(response, TranscriptionV5Response):

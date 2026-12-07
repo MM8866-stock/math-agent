@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 from http.cookies import SimpleCookie
+import logging
 import re
 from urllib.parse import quote, urlencode, urlsplit
 
@@ -17,7 +18,25 @@ from app.services.zjw.collector import DEFAULT_MAX_RESPONSE_BYTES, FetchedHtml, 
 from app.services.zjw.question_cookie import ANSWER_IMAGE_HOST, PAGE_HOST
 from app.services.zjw.url_rules import STATIC_ASSET_HOSTS
 
+logger = logging.getLogger(__name__)
 IMAGE_HOSTS = frozenset({PAGE_HOST, ANSWER_IMAGE_HOST, *STATIC_ASSET_HOSTS})
+_RETRY_DELAYS = (0.5, 1.5)
+_RETRYABLE_HTTP_STATUS = frozenset({408, 500, 502, 503, 504})
+
+
+class _TransientFetchError(RuntimeError):
+    """仅用于内部标记瞬时网络/5xx错误，绝不携带 URL、参数或 Cookie。"""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+def _safe_host(url: str) -> str:
+    try:
+        return (urlsplit(url).hostname or "").lower() or "unknown"
+    except ValueError:
+        return "unknown"
 
 
 class ZjwQuestionFetchError(RuntimeError):
@@ -70,16 +89,51 @@ class QuestionFetcher:
 
     async def _html(self, url, header):
         self.page_cookie = _merge_cookies(header, self.page_cookie)
-        fetcher = _AuthorizedHtmlFetcher(
-            self.page_cookie, transport=self.transport, resolver=self.resolver,
-            challenge_runner=self.challenge_runner,
-        )
-        # Single-question URLs are not paper discovery URLs; use the bounded
-        # existing challenge flow after explicit host/public-IP validation.
-        loop = asyncio.get_running_loop()
-        response = await asyncio.wait_for(fetcher._fetch_with_client(url, deadline=loop.time() + 50), timeout=50)
-        self.page_cookie = fetcher.cookie_header
-        return response.html
+        total_attempts = len(_RETRY_DELAYS) + 1
+        host = _safe_host(url)
+        for attempt in range(total_attempts):
+            fetcher = _AuthorizedHtmlFetcher(
+                self.page_cookie, transport=self.transport, resolver=self.resolver,
+                challenge_runner=self.challenge_runner,
+            )
+            # Single-question URLs are not paper discovery URLs; use the bounded
+            # existing challenge flow after explicit host/public-IP validation.
+            loop = asyncio.get_running_loop()
+            try:
+                response = await asyncio.wait_for(fetcher._fetch_with_client(url, deadline=loop.time() + 50), timeout=50)
+                self.page_cookie = fetcher.cookie_header
+                return response.html
+            except ZjwQuestionFetchError as exc:
+                if exc.code == "fetch_failed" and attempt < len(_RETRY_DELAYS):
+                    logger.warning(
+                        "ZJW fetch transient failure: kind=page host=%s reason=%s attempt=%d/%d",
+                        host, exc.code, attempt + 1, total_attempts,
+                    )
+                    await asyncio.sleep(_RETRY_DELAYS[attempt])
+                    continue
+                raise
+            except (OSError, TimeoutError, httpx.HTTPError) as exc:
+                reason = type(exc).__name__
+                logger.warning(
+                    "ZJW fetch transient failure: kind=page host=%s reason=%s attempt=%d/%d",
+                    host, reason, attempt + 1, total_attempts,
+                )
+                if attempt < len(_RETRY_DELAYS):
+                    await asyncio.sleep(_RETRY_DELAYS[attempt])
+                    continue
+                raise ZjwQuestionFetchError("fetch_failed") from None
+            except ValueError as exc:
+                reason = str(exc) or "invalid_target"
+                if reason == "hostname_did_not_resolve" and attempt < len(_RETRY_DELAYS):
+                    logger.warning(
+                        "ZJW fetch transient failure: kind=page host=%s reason=dns_empty attempt=%d/%d",
+                        host, attempt + 1, total_attempts,
+                    )
+                    await asyncio.sleep(_RETRY_DELAYS[attempt])
+                    continue
+                logger.warning("ZJW fetch rejected: kind=page host=%s reason=%s", host, reason)
+                raise ZjwQuestionFetchError("fetch_failed") from None
+        raise ZjwQuestionFetchError("fetch_failed")
 
     def fetch_image(self, url, header):
         # Never forward page authorization to a CDN, including signed answers.
@@ -150,14 +204,48 @@ async def fetch_image(url, *, cookie_header=None, transport=None, resolver=None)
 
 async def _request(url, *, cookie_header, kind, transport=None, resolver=None, client=None,
                    method="GET", data=None, referer=None):
+    host = _safe_host(url)
+    if client is not None:
+        try:
+            return await _request_once(
+                url, cookie_header=cookie_header, kind=kind, transport=transport,
+                resolver=resolver, client=client, method=method, data=data, referer=referer,
+            )
+        except _TransientFetchError as exc:
+            logger.warning("ZJW fetch failed: kind=%s host=%s reason=%s", kind, host, exc.reason)
+            raise ZjwQuestionFetchError("fetch_failed") from None
+    total_attempts = len(_RETRY_DELAYS) + 1
+    for attempt in range(total_attempts):
+        try:
+            return await _request_once(
+                url, cookie_header=cookie_header, kind=kind, transport=transport,
+                resolver=resolver, client=None, method=method, data=data, referer=referer,
+            )
+        except _TransientFetchError as exc:
+            logger.warning(
+                "ZJW fetch transient failure: kind=%s host=%s reason=%s attempt=%d/%d",
+                kind, host, exc.reason, attempt + 1, total_attempts,
+            )
+            if attempt < len(_RETRY_DELAYS):
+                await asyncio.sleep(_RETRY_DELAYS[attempt])
+                continue
+            raise ZjwQuestionFetchError("fetch_failed") from None
+    raise ZjwQuestionFetchError("fetch_failed")
+
+
+async def _request_once(url, *, cookie_header, kind, transport=None, resolver=None, client=None,
+                        method="GET", data=None, referer=None):
     approved = IMAGE_HOSTS if kind == "image" else {PAGE_HOST}
+    host = _safe_host(url)
     try:
         target = await resolve_public_https_target(url, resolver=resolver or SystemPublicResolver(), approved_hosts=set(approved))
         if client is None:
             async with httpx.AsyncClient(transport=transport or PinnedAsyncHTTPTransport(target), timeout=50,
                                          follow_redirects=False, trust_env=False) as owned:
-                return await _request(url, cookie_header=cookie_header, kind=kind, client=owned,
-                                      resolver=resolver, method=method, data=data, referer=referer)
+                return await _request_once(
+                    url, cookie_header=cookie_header, kind=kind, client=owned,
+                    resolver=resolver, method=method, data=data, referer=referer,
+                )
         headers = {"Accept-Encoding": "identity", "User-Agent": "MathAgent-ZJW-Discovery/1.0"}
         if cookie_header and target.hostname == PAGE_HOST:
             headers["Cookie"] = cookie_header
@@ -169,6 +257,8 @@ async def _request(url, *, cookie_header, kind, transport=None, resolver=None, c
                 raise ZjwQuestionFetchError("unsafe_redirect")
             if response.status_code in {401, 403, 429}:
                 raise ZjwQuestionFetchError("source_restricted")
+            if response.status_code in _RETRYABLE_HTTP_STATUS:
+                raise _TransientFetchError(f"http_{response.status_code}")
             response.raise_for_status()
             if response.headers.get("content-encoding", "identity").lower() not in {"", "identity"}:
                 raise ZjwQuestionFetchError("compressed_response")
@@ -179,10 +269,21 @@ async def _request(url, *, cookie_header, kind, transport=None, resolver=None, c
                 if len(body) > limit:
                     raise ZjwQuestionFetchError("response_too_large")
             return bytes(body), response.headers.get("content-type", "").split(";", 1)[0].lower().strip()
-    except ZjwQuestionFetchError:
+    except (ZjwQuestionFetchError, _TransientFetchError):
         raise
-    except (ValueError, OSError, httpx.HTTPError):
+    except httpx.HTTPStatusError as exc:
+        logger.warning("ZJW fetch failed: kind=%s host=%s reason=http_%s", kind, host, exc.response.status_code)
+        raise ZjwQuestionFetchError("fetch_failed") from None
+    except (httpx.TransportError, TimeoutError, OSError) as exc:
         # Never include exceptions' request URLs (answer URLs contain tokens).
+        raise _TransientFetchError(type(exc).__name__) from None
+    except ValueError as exc:
+        if str(exc) == "hostname_did_not_resolve":
+            raise _TransientFetchError("dns_empty") from None
+        logger.warning("ZJW fetch rejected: kind=%s host=%s reason=%s", kind, host, str(exc) or "invalid_target")
+        raise ZjwQuestionFetchError("fetch_failed") from None
+    except httpx.HTTPError as exc:
+        logger.warning("ZJW fetch failed: kind=%s host=%s reason=%s", kind, host, type(exc).__name__)
         raise ZjwQuestionFetchError("fetch_failed") from None
     finally:
         if client is not None:

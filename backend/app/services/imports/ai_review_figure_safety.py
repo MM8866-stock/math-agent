@@ -1,14 +1,57 @@
 """审核配图引用的确定性身份映射；不推断字段、标签或版面语义。"""
 from __future__ import annotations
 
+from collections.abc import Iterable
 from copy import deepcopy
 import re
 
 from app.services.questions.option_figures import OPTION_LABELS
 
 
-def _confirmed_formula_asset_ids(bundle: dict, images: list[dict], source_context: dict | None) -> set[str]:
-    """仅豁免组卷网中与送审图片唯一且精确对应的公式来源资产。"""
+def extract_formula_decisions(bundle: dict) -> dict[str, dict]:
+    """返回主识别显式声明为 formula 且附带非空转写的 content_asset 决策映射。"""
+    decisions = bundle.get("extract_asset_decisions")
+    if not isinstance(decisions, list):
+        return {}
+    result: dict[str, dict] = {}
+    for item in decisions:
+        if not isinstance(item, dict) or item.get("kind") != "formula":
+            continue
+        figure_id = item.get("figure_id")
+        transcription = item.get("transcription")
+        if (
+            isinstance(figure_id, str)
+            and figure_id
+            and isinstance(transcription, str)
+            and transcription.strip()
+        ):
+            result[figure_id] = item
+    return result
+
+
+def _matches_unique_image(assets: list, images: list[dict], asset: dict) -> bool:
+    figure_id, part_id, sha = asset.get("figure_id"), asset.get("source_part_id"), asset.get("sha256")
+    if (not all(isinstance(value, str) and value for value in (figure_id, part_id, sha))
+            or not re.fullmatch(r"[0-9a-f]{64}", sha)):
+        return False
+    matching_assets = [item for item in assets if isinstance(item, dict) and item.get("figure_id") == figure_id]
+    matching_images = [item for item in images if item.get("image_id") == f"figure:{figure_id}"]
+    return (
+        len(matching_assets) == 1
+        and len(matching_images) == 1
+        and matching_images[0].get("role") == f"figure:{part_id}"
+        and matching_images[0].get("sha256") == sha
+    )
+
+
+def _confirmed_formula_asset_ids(
+    bundle: dict,
+    images: list[dict],
+    source_context: dict | None,
+    *,
+    confirmed_content_formula_ids: Iterable[str] = (),
+) -> set[str]:
+    """仅豁免组卷网中唯一对应的公式资源，或经主识别与独立 AI 审核双重看图确认的纯公式正文图。"""
     if not isinstance(source_context, dict) or source_context.get("pipeline_version") != "zjw-question-llm-v1":
         return set()
     assets = bundle.get("figure_assets") or []
@@ -16,24 +59,34 @@ def _confirmed_formula_asset_ids(bundle: dict, images: list[dict], source_contex
         return set()
     confirmed = set()
     for asset in assets:
-        if not isinstance(asset, dict) or asset.get("kind") != "formula_asset":
-            continue
-        figure_id, part_id, sha = asset.get("figure_id"), asset.get("source_part_id"), asset.get("sha256")
-        if (not all(isinstance(value, str) and value for value in (figure_id, part_id, sha))
-                or not re.fullmatch(r"[0-9a-f]{64}", sha)):
-            continue
-        matching_assets = [item for item in assets if isinstance(item, dict) and item.get("figure_id") == figure_id]
-        matching_images = [item for item in images if item.get("image_id") == f"figure:{figure_id}"]
-        if (len(matching_assets) == 1 and len(matching_images) == 1
-                and matching_images[0].get("role") == f"figure:{part_id}"
-                and matching_images[0].get("sha256") == sha):
-            confirmed.add(figure_id)
+        if isinstance(asset, dict) and asset.get("kind") == "formula_asset" and _matches_unique_image(assets, images, asset):
+            confirmed.add(asset["figure_id"])
+    requested_ids = {fid for fid in confirmed_content_formula_ids if isinstance(fid, str) and fid}
+    if requested_ids:
+        extract_declared = extract_formula_decisions(bundle)
+        for asset in assets:
+            if (
+                isinstance(asset, dict)
+                and asset.get("kind") == "content_asset"
+                and asset.get("figure_id") in requested_ids
+                and asset.get("figure_id") in extract_declared
+                and _matches_unique_image(assets, images, asset)
+            ):
+                confirmed.add(asset["figure_id"])
     return confirmed
 
 
-def required_figure_materials(bundle: dict, images: list[dict], source_context: dict | None) -> tuple[list, list]:
+def required_figure_materials(
+    bundle: dict,
+    images: list[dict],
+    source_context: dict | None,
+    *,
+    confirmed_content_formula_ids: Iterable[str] = (),
+) -> tuple[list, list]:
     """返回需作为配图处理的资产及未获公式豁免的 figure 图片。"""
-    formula_ids = _confirmed_formula_asset_ids(bundle, images, source_context)
+    formula_ids = _confirmed_formula_asset_ids(
+        bundle, images, source_context, confirmed_content_formula_ids=confirmed_content_formula_ids,
+    )
     assets = bundle.get("figure_assets") or []
     required = [asset for asset in assets if not isinstance(asset, dict) or asset.get("figure_id") not in formula_ids]
     formula_image_ids = {f"figure:{figure_id}" for figure_id in formula_ids}
@@ -42,10 +95,18 @@ def required_figure_materials(bundle: dict, images: list[dict], source_context: 
     return required, figure_images
 
 
-def complete_figure_assets(bindings: list[tuple[dict, dict]], bundle: dict, images: list[dict],
-                           source_context: dict | None) -> bool:
+def complete_figure_assets(
+    bindings: list[tuple[dict, dict]],
+    bundle: dict,
+    images: list[dict],
+    source_context: dict | None,
+    *,
+    confirmed_content_formula_ids: Iterable[str] = (),
+) -> bool:
     """排除确证公式后，所有配图资产及其送审角色均须有唯一绑定。"""
-    assets, figure_images = required_figure_materials(bundle, images, source_context)
+    assets, figure_images = required_figure_materials(
+        bundle, images, source_context, confirmed_content_formula_ids=confirmed_content_formula_ids,
+    )
     ids = [asset.get("figure_id") if isinstance(asset, dict) else None for asset in assets]
     if any(not isinstance(figure_id, str) or not figure_id for figure_id in ids) or len(ids) != len(set(ids)):
         return False

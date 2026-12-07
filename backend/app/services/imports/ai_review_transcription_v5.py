@@ -102,7 +102,7 @@ def _target(field: str) -> str:
     return field
 
 
-def _validate(response: TranscriptionV5Response, request: dict) -> None:
+def _validate(response: TranscriptionV5Response, request: dict, *, confirmed_content_formula_ids=()) -> None:
     # 共用旧确定性结构约束；v5 的明确 unresolved 本身可解释确定字段异常，
     # 无需模型重复写一条 issue。uncertain 仍须模型明确 issue，不在服务端代造。
     explained = response.model_copy(deep=True)
@@ -112,7 +112,7 @@ def _validate(response: TranscriptionV5Response, request: dict) -> None:
         if state in _PROBLEMS | {"incomplete", "needs_correction", "mismatched"}:
             explained.issues.append(V5Issue(code=item.code, field=item.field, certainty="confirmed",
                                             message=item.message, evidence=item.evidence))
-    _validate_semantics(explained, request)
+    _validate_semantics(explained, request, confirmed_content_formula_ids=confirmed_content_formula_ids)
     unresolved = {item.field for item in response.unresolved}
     if len(unresolved) != len(response.unresolved):
         _invalid("unresolved 中存在重复字段")
@@ -272,7 +272,7 @@ def _explicit_options(candidate: dict) -> bool:
 
 
 def resolved_problem_codes(result: dict, candidate: dict, corrections: dict, *, bundle: dict, images: list[dict],
-                           source_context: dict | None = None) -> set[str]:
+                           source_context: dict | None = None, confirmed_content_formula_ids=()) -> set[str]:
     complete = result.get("content_checks", {}).get("source_completeness") == "complete"
     # v4 的 absent 兼容消解不变；v5 不能凭不完整材料中的 absent 撤销门禁。
     if not complete:
@@ -293,14 +293,23 @@ def resolved_problem_codes(result: dict, candidate: dict, corrections: dict, *, 
             if bindings:
                 resolved.add("option_figure_missing")
                 # 该码也可能来自未进入候选的图。只改已有引用不能顺带消解那些未修的归属。
-                if complete_figure_assets(bindings, bundle, images, source_context):
+                if complete_figure_assets(
+                    bindings, bundle, images, source_context,
+                    confirmed_content_formula_ids=confirmed_content_formula_ids,
+                ):
                     resolved.add("figure_binding_unresolved")
         except FigureBindingError:
             pass
     return resolved
 
 
-def evaluate_transcription_v5_response(response: TranscriptionV5Response, request: dict, *, blockers: list[str]) -> Decision:
+def evaluate_transcription_v5_response(
+    response: TranscriptionV5Response,
+    request: dict,
+    *,
+    blockers: list[str],
+    confirmed_content_formula_ids=(),
+) -> Decision:
     if (response.candidate_id != request["candidate_id"] or response.bundle_hash != request["bundle_hash"]
             or response.input_content_hash != request["input_content_hash"]):
         raise ReviewFailure("ai_review_identity_mismatch", "AI 审核结果与当前题目或材料不一致")
@@ -311,7 +320,7 @@ def evaluate_transcription_v5_response(response: TranscriptionV5Response, reques
         ids = item.evidence.image_ids
         if len(ids) != len(set(ids)) or not set(ids).issubset(expected):
             raise ReviewFailure("ai_review_image_coverage", "AI 审核引用了无效或重复的来源图片")
-    _validate(response, request)
+    _validate(response, request, confirmed_content_formula_ids=confirmed_content_formula_ids)
     corrections, outcomes = _select_corrections(response, request, blockers)
     remaining = [item.model_dump() for item in response.issues if not _issue_resolved(item, corrections)]
     content, fields, checks = _project(response, corrections, remaining)
@@ -330,8 +339,11 @@ def evaluate_transcription_v5_response(response: TranscriptionV5Response, reques
         applied.append({"field": item.field, "before": deepcopy(before), "after": deepcopy(after), "source": "original",
                         "reason": item.reason, "evidence": item.evidence.model_dump(), "model": deepcopy(request["model"])})
     result["applied_corrections"] = applied
-    resolved = resolved_problem_codes(result, final, corrections, bundle=request["bundle"], images=request["images"],
-                                      source_context=request.get("source_context"))
+    resolved = resolved_problem_codes(
+        result, final, corrections, bundle=request["bundle"], images=request["images"],
+        source_context=request.get("source_context"),
+        confirmed_content_formula_ids=confirmed_content_formula_ids,
+    )
     issues = [{"code": item["code"], "message": item["message"]} for item in remaining]
 
     def problem(code: str, message: str) -> None:

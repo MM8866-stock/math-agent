@@ -44,6 +44,28 @@ def _checked_object(content: dict, details: dict) -> dict:
     return content
 
 
+_STOP_FINISH_REASONS = frozenset({"stop", "end_turn", "stop_sequence", "completed"})
+_LENGTH_FINISH_REASONS = frozenset({"length", "max_tokens"})
+_FILTER_FINISH_REASONS = frozenset({"content_filter", "safety", "recitation"})
+_TOOL_FINISH_REASONS = frozenset({"tool_calls", "function_call"})
+
+
+def normalize_finish_reason(raw_finish: object) -> object:
+    """将各兼容模型网关常见的等价 finish_reason 归一到标准枚举，不修改非字符串值。"""
+    if not isinstance(raw_finish, str):
+        return raw_finish
+    lowered = raw_finish.strip().lower()
+    if lowered in _STOP_FINISH_REASONS:
+        return "stop"
+    if lowered in _LENGTH_FINISH_REASONS:
+        return "length"
+    if lowered in _FILTER_FINISH_REASONS:
+        return "content_filter"
+    if lowered in _TOOL_FINISH_REASONS:
+        return "tool_calls"
+    return raw_finish
+
+
 def parse_question_response(payload: object) -> dict:
     """只接受唯一JSON对象；不修复转义、不拼接模型输出，不从reasoning猜内容。"""
     details = {}
@@ -56,7 +78,7 @@ def parse_question_response(payload: object) -> dict:
     message = choice.get("message")
     if not isinstance(message, dict) or "content" not in message or message.get("role") not in (None, "assistant"):
         raise QuestionResponseError("invalid_envelope", details)
-    finish = choice.get("finish_reason")
+    finish = normalize_finish_reason(choice.get("finish_reason"))
     details["finish_reason"] = finish if finish in (None, "stop", "length", "content_filter", "tool_calls") else "other"
     if finish == "length" or payload.get("status") == "incomplete":
         raise QuestionResponseError("truncated", details, retryable=False)

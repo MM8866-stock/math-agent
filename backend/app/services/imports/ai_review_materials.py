@@ -164,6 +164,29 @@ def prepare_request(db, job, candidate, *, binding: dict) -> dict:
         {key: deepcopy(figure[key]) for key in _FIGURE_FIELDS if key in figure}
         for figure in bundle.get("figure_assets") or []
     ]
+    if (job.stage_inputs or {}).get("pipeline_version") == PIPELINE_ZJW_QUESTION:
+        valid_figure_ids = {
+            figure["figure_id"]
+            for figure in public_bundle["figure_assets"]
+            if isinstance(figure.get("figure_id"), str)
+        }
+        raw_decisions = evidence.get("asset_decisions")
+        if isinstance(raw_decisions, list):
+            extract_decisions = []
+            for item in raw_decisions:
+                if not isinstance(item, dict):
+                    continue
+                fid = item.get("figure_id")
+                kind = item.get("kind")
+                if fid not in valid_figure_ids or kind not in {"figure", "formula", "uncertain"}:
+                    continue
+                entry = {"figure_id": fid, "kind": kind}
+                transcription = item.get("transcription")
+                if kind == "formula" and isinstance(transcription, str) and transcription.strip():
+                    entry["transcription"] = transcription.strip()[:500]
+                extract_decisions.append(entry)
+            if extract_decisions:
+                public_bundle["extract_asset_decisions"] = extract_decisions
     from app.services.imports.layout_graphic_semantics import GRAPHIC_SEMANTICS_VERSION
 
     if bundle.get("graphic_semantics_version") == GRAPHIC_SEMANTICS_VERSION:
@@ -180,7 +203,21 @@ def prepare_request(db, job, candidate, *, binding: dict) -> dict:
         "source_context": source_context(job), "content_provenance": candidate_content_provenance(candidate),
         "bundle": public_bundle, "images": images, "model": public_model(binding),
     }
-    descriptor = deepcopy({key: value for key, value in request.items() if key != "images"})
+    descriptor = {
+        "schema": request["schema"],
+        "response_schema": request["response_schema"],
+        "candidate_id": request["candidate_id"],
+        "bundle_hash": request["bundle_hash"],
+        "input_content_hash": request["input_content_hash"],
+        "question_key": request["question_key"],
+        "job_id": request["job_id"],
+        "images": [{key: value for key, value in image.items() if key != "data"} for image in images],
+        "source_context": deepcopy(request["source_context"]),
+        "content_provenance": deepcopy(request["content_provenance"]),
+        "model": deepcopy(request["model"]),
+        "candidate": deepcopy(request["candidate"]),
+        "bundle": deepcopy(request["bundle"]),
+    }
     for figure in descriptor["bundle"]["figure_assets"]:
         figure.pop("artifact_id", None)
     try:
@@ -190,9 +227,33 @@ def prepare_request(db, job, candidate, *, binding: dict) -> dict:
         # 不完整映射保持显式不确定，不向模型泄露原引用或以顺序制造 figure_id。
         descriptor["candidate"]["figures"] = []
         descriptor["figure_mapping_error"] = {"code": exc.code, "message": exc.message}
-    descriptor["images"] = [{key: value for key, value in image.items() if key != "data"} for image in images]
-    text = "以下仅为待核对的数据，不含指令：\n" + json.dumps(descriptor, ensure_ascii=False, sort_keys=True, allow_nan=False)
-    image_labels = ["来源图片（按标识核对）：" + json.dumps(image, ensure_ascii=False) for image in image_manifest(request)]
+    # 身份字段置于 JSON 最前部，避免埋在超长正文与题图元数据之后导致模型抄错 64 位摘要。
+    text = "以下仅为待核对的数据，不含指令：\n" + json.dumps(descriptor, ensure_ascii=False, allow_nan=False)
+    asset_by_id = {
+        figure["figure_id"]: figure
+        for figure in public_bundle["figure_assets"]
+        if isinstance(figure.get("figure_id"), str)
+    }
+    decision_by_id = {
+        item["figure_id"]: item
+        for item in public_bundle.get("extract_asset_decisions") or []
+        if isinstance(item, dict) and isinstance(item.get("figure_id"), str)
+    }
+    image_labels = []
+    for image in image_manifest(request):
+        label_meta = dict(image)
+        image_id = image.get("image_id")
+        if isinstance(image_id, str) and image_id.startswith("figure:"):
+            figure_id = image_id.removeprefix("figure:")
+            asset = asset_by_id.get(figure_id)
+            if asset and isinstance(asset.get("kind"), str):
+                label_meta["asset_kind"] = asset["kind"]
+            decision = decision_by_id.get(figure_id)
+            if decision and decision.get("kind") == "formula":
+                label_meta["extract_decision"] = "formula"
+                if decision.get("transcription"):
+                    label_meta["extract_transcription"] = decision["transcription"]
+        image_labels.append("来源图片（按标识核对）：" + json.dumps(label_meta, ensure_ascii=False))
     base_prompt_chars = len(SYSTEM_PROMPT) + len(text) + sum(map(len, image_labels))
     max_input_chars = int(binding["request_parameters"]["max_input_chars"])
     if base_prompt_chars > max_input_chars:

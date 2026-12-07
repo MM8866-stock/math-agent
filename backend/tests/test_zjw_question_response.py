@@ -59,13 +59,32 @@ def test_invalid_json_has_only_safe_metadata(content, reason):
         assert error.diagnostics["content_length"] == len(content)
 
 
-@pytest.mark.parametrize("finish,reason", [("length", "truncated"), ("content_filter", "unfinished_response"), ("tool_calls", "unfinished_response"), ({"PRIVATE": "secret"}, "unfinished_response")])
+@pytest.mark.parametrize("finish,reason", [("length", "truncated"), ("max_tokens", "truncated"), ("content_filter", "unfinished_response"), ("tool_calls", "unfinished_response"), ({"PRIVATE": "secret"}, "unfinished_response")])
 def test_incomplete_or_filtered_response_is_not_blindly_retried(finish, reason):
     with pytest.raises(QuestionResponseError) as caught:
         parse_question_response(envelope('{"ok":true}', finish))
     assert not caught.value.retryable
     assert caught.value.diagnostics["reason"] == reason
     assert "PRIVATE" not in json.dumps(caught.value.diagnostics)
+
+
+@pytest.mark.parametrize("finish", ["stop", "STOP", "end_turn", "stop_sequence", "completed", " STOP "])
+def test_equivalent_normal_stop_finish_reasons_are_accepted(finish):
+    assert parse_question_response(envelope('{"stem_markdown":"原文"}', finish)) == {"stem_markdown": "原文"}
+
+
+def test_ai_review_hash_typo_diagnostic_echoes_exact_expected_hash():
+    from app.services.imports.ai_review_contract import ReviewFailure, evaluate_response
+    from tests.test_transcription_v6_contract import request as v6_request, response as v6_response
+
+    req = v6_request()
+    data = v6_response(req)
+    data["input_content_hash"] = req["input_content_hash"][:-1]  # 少抄 1 位十六进制
+    with pytest.raises(ReviewFailure) as caught:
+        evaluate_response(data, req, blockers=[])
+    assert caught.value.code == "ai_review_invalid_response"
+    assert caught.value.diagnostic is not None
+    assert req["input_content_hash"] in caught.value.diagnostic
 
 
 def test_invalid_json_enters_existing_one_correction_boundary(monkeypatch):

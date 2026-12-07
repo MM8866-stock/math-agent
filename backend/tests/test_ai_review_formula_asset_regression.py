@@ -106,3 +106,84 @@ def test_candidate_figure_itself_cannot_be_declared_not_applicable():
     req["candidate"]["figures"] = [{"artifact_id": "figure-artifact", "role": "stem"}]
     with pytest.raises(ReviewFailure):
         evaluate_response(data, req, blockers=[])
+
+
+def test_zjw_content_asset_formula_passes_with_double_vision_confirmation():
+    """主识别声明为 formula 且独立 AI 审核看图后在 confirmed_formula_figure_ids 双重确认时可放行并消解门禁。"""
+    req, _ = _case(6)
+    _asset(req, "inline-formula-1", "content_asset")
+    req["bundle"]["extract_asset_decisions"] = [
+        {"figure_id": "inline-formula-1", "kind": "formula", "transcription": "\\alpha"}
+    ]
+    data = v6_response(req)
+    data["confirmed_formula_figure_ids"] = ["inline-formula-1"]
+    decision = evaluate_response(data, req, blockers=["content_asset_formula_unconfirmed"])
+    assert decision.status == "passed", decision.issues
+    assert decision.result["confirmed_formula_figure_ids"] == ["inline-formula-1"]
+
+
+def test_extract_formula_without_ai_review_confirmation_remains_blocked():
+    """主识别声称某张 content_asset 是公式但独立 AI 审核拒绝确认时，必须继续阻断。"""
+    req, _ = _case(6)
+    _asset(req, "real-diagram-1", "content_asset")
+    req["bundle"]["extract_asset_decisions"] = [
+        {"figure_id": "real-diagram-1", "kind": "formula", "transcription": "P-ABCD"}
+    ]
+    data = v6_response(req)
+    # 审核模型未确认该图是纯公式 -> figures=not_applicable 仍触发校验拒绝
+    with pytest.raises(ReviewFailure):
+        evaluate_response(data, req, blockers=["content_asset_formula_unconfirmed"])
+
+
+def test_ai_review_cannot_confirm_undeclared_or_bound_or_non_zjw_content_asset():
+    """AI 审核不得单方面豁免主识别未声明为 formula、已绑定配图或非组卷网来源的图片。"""
+    # 1) 未在 extract_asset_decisions 声明
+    req, _ = _case(6)
+    _asset(req, "undeclared-1", "content_asset")
+    data = v6_response(req)
+    data["confirmed_formula_figure_ids"] = ["undeclared-1"]
+    with pytest.raises(ReviewFailure) as exc:
+        evaluate_response(data, req, blockers=[])
+    assert exc.value.code == "ai_review_invalid_response"
+
+    # 2) 已绑定在 candidate.figures 中
+    req, _ = _case(6)
+    _asset(req, "bound-1", "content_asset")
+    req["bundle"]["figure_assets"][-1]["artifact_id"] = "art-bound-1"
+    req["bundle"]["extract_asset_decisions"] = [
+        {"figure_id": "bound-1", "kind": "formula", "transcription": "x"}
+    ]
+    req["candidate"]["figures"] = [{"artifact_id": "art-bound-1", "figure_id": "bound-1", "role": "stem"}]
+    data = v6_response(req)
+    data["confirmed_formula_figure_ids"] = ["bound-1"]
+    with pytest.raises(ReviewFailure) as exc:
+        evaluate_response(data, req, blockers=[])
+    assert exc.value.code == "ai_review_invalid_response"
+
+    # 3) 非组卷网流水线
+    req, _ = _case(6)
+    req["source_context"]["pipeline_version"] = "mineru-region-v1"
+    _asset(req, "pdf-img-1", "content_asset")
+    req["bundle"]["extract_asset_decisions"] = [
+        {"figure_id": "pdf-img-1", "kind": "formula", "transcription": "x"}
+    ]
+    data = v6_response(req)
+    data["confirmed_formula_figure_ids"] = ["pdf-img-1"]
+    with pytest.raises(ReviewFailure) as exc:
+        evaluate_response(data, req, blockers=[])
+    assert exc.value.code == "ai_review_invalid_response"
+
+
+def test_confirmed_content_formula_must_still_be_inspected():
+    """双重确认的 content_asset 公式图同样必须在 inspected_image_ids 中完整覆盖。"""
+    req, _ = _case(6)
+    _asset(req, "inline-formula-2", "content_asset")
+    req["bundle"]["extract_asset_decisions"] = [
+        {"figure_id": "inline-formula-2", "kind": "formula", "transcription": "S=\\frac{\\pi}{4}lh"}
+    ]
+    data = v6_response(req)
+    data["confirmed_formula_figure_ids"] = ["inline-formula-2"]
+    data["inspected_image_ids"] = [iid for iid in data["inspected_image_ids"] if iid != "figure:inline-formula-2"]
+    with pytest.raises(ReviewFailure) as exc:
+        evaluate_response(data, req, blockers=[])
+    assert exc.value.code == "ai_review_image_coverage"
