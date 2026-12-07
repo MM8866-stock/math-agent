@@ -643,13 +643,13 @@ def _normalize_model_figures(raw, bundle):
 
 
 def _vision_prompt(bundle: dict) -> str:
-    figures = bundle["figure_assets"]
+    figures = [item for item in bundle["figure_assets"] if item["kind"] != "formula_asset"]
     lines = [
         f"question_key: {bundle['question_key']}",
         f"question_no: {json.dumps(bundle.get('question_no'), ensure_ascii=False)}",
-        f"figure_assets count: {len(figures)}",
-        "figure_assets 为空，本题 figure_refs 必须为 []。" if not figures
-        else "以下为本题真实来源图清单；formula_asset 不作配图，其余逐张处理，不得因空骨架漏图：",
+        f"content_asset count: {len(figures)}",
+        "本题没有待分类的来源图片，figure_refs 和 asset_decisions 均返回 []。" if not figures
+        else "以下为本题可用于 figure_refs 和 asset_decisions 的全部图片 ID，请逐张核对：",
     ]
     lines.extend(f"part_id: {part['part_id']} role: {part['role']}" for part in bundle["parts"])
     lines.extend(f"figure_id: {item['figure_id']} source_part_id: {item['source_part_id']} kind: {item['kind']}" for item in figures)
@@ -671,9 +671,9 @@ def _vision_prompt(bundle: dict) -> str:
         "纯图片选项必须在 options 保留实际标签、text 可为空，并在对应配图上写 option_label（原文实际标签 A—H），role 必须为 stem。"
         "option_label 只能使用 options 中实际存在的标签，同一 figure_id 不得给出冲突标签；不能按图片数量、顺序或位置猜测。"
         "无法确定关联时省略 option_label 并写入 problems；普通题干/解析图不要写 option_label。"
-        "明确标为 formula_asset 的来源是公式资源，转写为文字公式，禁止放进 figure_refs。"
+        "整题渲染图中的已知公式资源直接转写为正文。这类资源不单独编号或发送，不填入 figure_refs 或 asset_decisions。"
         "每张 content_asset 在整题图之后均有紧邻编号的单独原图，不要按整题中的出现顺序猜 ID。"
-        "asset_decisions 必须覆盖每张 content_asset 且不重复（不要包含 formula_asset）："
+        "asset_decisions 必须且只覆盖上述清单中的每张图片，不得重复："
         "每项 figure_id 使用该图真实 ID，kind 只能为 figure、formula 或 uncertain；没有 content_asset 时 asset_decisions 为 []。"
         "几何图、函数图、坐标系、统计图表、茎叶图、表格图片、示意图一律选 figure；"
         "单张图片内包含多个子图（例如“图1、图2、图3、备用图”的组合图）仍然是合法的单张配图，必须选 figure，不要因一图多子图或含备用图而选 uncertain。"

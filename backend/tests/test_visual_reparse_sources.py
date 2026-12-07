@@ -1,9 +1,12 @@
 """覆盖组卷网（zjw_question）、普通裁剪 PDF 与受限边界的单题视觉重解析闭环测试。"""
 from __future__ import annotations
 
+import asyncio
+import base64
 from copy import deepcopy
 import uuid
 
+import fitz
 import pytest
 from sqlalchemy import select
 
@@ -14,11 +17,16 @@ from app.models import (
     ImportJobStatus,
     ModelBinding,
     ModelProviderRevision,
+    PaperQuestion,
     ProcessPolicy,
     QuestionCandidate,
     QuestionType,
 )
 from app.schemas.process_policy import parameter_defaults
+from app.services.imports.ai_review_config import REVIEW_PURPOSE
+from app.services.imports.ai_review_contract import ReviewFailure
+from app.services.imports.ai_review_materials import prepare_request
+from app.services.imports.ai_review_transcription_v6 import TRANSCRIPTION_V6_SCHEMA
 from app.services.imports.recognition import (
     PIPELINE_MINERU_REGION,
     PIPELINE_ZJW_QUESTION,
@@ -27,6 +35,7 @@ from app.services.imports.recognition import (
 )
 from app.services.imports.stages import extract as extract_stage
 from app.services.questions import regeneration
+from app.services.questions.review import approve_candidate, candidate_for_mutation
 from app.services.questions.source_review import (
     approval_blockers,
     load_current_bundle,
@@ -37,12 +46,16 @@ from app.services.questions.visual_reparse import (
     assert_available,
     can_reparse_candidate,
     job_ready_for_visual_reparse,
+    prepare_zjw_reparse_formula_review,
+    record_zjw_reparse_formula_review,
     supports_visual_reparse,
 )
 from app.services.zjw import question_llm as zjw_pipeline
 from app.utils.errors import BusinessError
-from tests.conftest import USER_ID
-from tests.mineru_region_fixtures import _binding, _provider, ensure_provider_model
+from tests.conftest import TestSessionLocal, USER_ID
+from tests.mineru_region_fixtures import ADMIN, _binding, _provider, ensure_provider_model
+from tests.test_transcription_v4_contract import MODEL
+from tests.test_transcription_v5_contract import response as v5_response
 from tests.test_visual_reparse import (
     http_request,
     prepared as prepared_reuse,
@@ -54,6 +67,58 @@ from tests.test_visual_reparse import (
 from tests.test_zjw_question_mvp import DETAIL, make_job as make_zjw_job, png as zjw_png
 
 __all__ = ["sessions"]
+
+
+@pytest.mark.parametrize("has_content_asset", [False, True])
+def test_zjw_vision_prompt_only_lists_individually_sent_assets(has_content_asset):
+    assets = [{"figure_id": "q0018-f0001", "kind": "formula_asset", "source_part_id": "stem"}]
+    if has_content_asset:
+        assets.append({"figure_id": "q0018-f0010", "kind": "content_asset", "source_part_id": "stem"})
+    bundle = {
+        "question_key": "q0018", "question_no": "18",
+        "parts": [{"part_id": "stem", "role": "question"}], "figure_assets": assets,
+    }
+    prepared = {"bundle": bundle, "images": [b"whole"], "assets": [{**asset, "image": b"asset"} for asset in assets]}
+
+    content = zjw_pipeline.vision_content(prepared, zjw_pipeline._vision_prompt(bundle))
+    texts = [block["text"] for block in content if block["type"] == "text"]
+    assert all("q0018-f0001" not in line for line in texts)
+    assert ("q0018-f0010" in texts[0]) is has_content_asset
+    assert ("figure_refs 和 asset_decisions 均返回 []" in texts[0]) is not has_content_asset
+    assert len(content) == (5 if has_content_asset else 3)
+
+
+def test_zjw_vision_renders_transparent_dark_figure_against_white():
+    original = fitz.Pixmap(fitz.csRGB, 2, 1, b"\x00\x00\x00\xff\x00\x00\x00\x00", True)
+    asset = {"figure_id": "q0001-f0001", "kind": "content_asset", "source_part_id": "stem",
+             "image": original.tobytes("png")}
+    prepared = {"bundle": {"parts": []}, "images": [], "assets": [asset]}
+
+    content = zjw_pipeline.vision_content(prepared, "配图")
+    sent = fitz.Pixmap(base64.b64decode(content[2]["image_url"]["url"].split(",", 1)[1]))
+    assert not sent.alpha
+    assert sent.pixel(0, 0) == (0, 0, 0)
+    assert sent.pixel(1, 0) == (255, 255, 255)
+    assert fitz.Pixmap(asset["image"]).alpha
+
+
+def test_zjw_formula_review_uses_white_background_without_changing_source_bytes(monkeypatch):
+    data = fitz.Pixmap(fitz.csRGB, 2, 1, b"\x00\x00\x00\xff\x00\x00\x00\x00", True).tobytes("png")
+    source = {"mime_type": "image/png", "data": data, "sha256": "a" * 64}
+    image_block = {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,previous"}}
+    request = {"images": [source], "messages": [{"role": "user", "content": [image_block]}]}
+    monkeypatch.setattr("app.services.imports.ai_review_materials.prepare_request", lambda *args, **kwargs: request)
+
+    prepared = prepare_zjw_reparse_formula_review(None, None, None, binding={})
+
+    url = prepared["messages"][0]["content"][0]["image_url"]["url"]
+    assert url.startswith("data:image/png;base64,")
+    sent = fitz.Pixmap(base64.b64decode(url.split(",", 1)[1]))
+    assert not sent.alpha
+    assert sent.pixel(0, 0) == (0, 0, 0)
+    assert sent.pixel(1, 0) == (255, 255, 255)
+    assert prepared["images"][0]["data"] is data
+    assert prepared["images"][0]["sha256"] == "a" * 64
 
 
 def _seed_vision_binding(db) -> ModelBinding:
@@ -315,6 +380,79 @@ def test_zjw_failed_manual_candidate_can_be_reparsed_into_clean_candidate(sessio
         assert child.question_type == QuestionType.subjective
         assert not child.split_evidence.get("manual_content_required")
         assert "recognition_failure" not in child.split_evidence
+
+
+def test_zjw_reparsed_formula_requires_current_independent_review_and_manual_approval(sessions, tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path)
+    monkeypatch.setattr(api, "dispatch_regeneration", lambda *a: None)
+    with sessions() as db:
+        _seed_vision_binding(db)
+        job, paper, row = _create_zjw_candidates(db, monkeypatch, fail_initial=True)
+        _, operation = queue(row)
+
+        def recovered(bundle, _images, _messages):
+            return {
+                "question_key": bundle["question_key"], "question_no": bundle["question_no"],
+                "stem_markdown": "求 $x$ 的值。", "options": [], "answer": "", "solution": "",
+                "formulas": [], "figure_refs": [], "asset_decisions": [
+                    {"figure_id": bundle["figure_assets"][0]["figure_id"], "kind": "formula", "transcription": "$x$"},
+                ],
+                "source_refs": {"stem_markdown": ["stem"], "options": [], "answer": [], "solution": [], "formulas": []},
+                "problems": [],
+            }
+
+        outcome = regeneration.run_regeneration(db, row.id, operation, extractor=recovered)
+        assert outcome["status"] == "completed", outcome
+        child_id = uuid.UUID(outcome["candidate_id"])
+        child = db.get(QuestionCandidate, child_id)
+        assert approval_blockers(child) == ["content_asset_formula_unconfirmed"]
+        version = child.version
+        binding = {
+            **MODEL, "requested_purpose": REVIEW_PURPOSE, "supports_images": True,
+            "model_capabilities": {"supports_images": True},
+            "request_parameters": {
+                **parameter_defaults(REVIEW_PURPOSE), "api_path": "/v1/chat/completions",
+                "max_output_tokens": 8192, "temperature": 0, "top_p": 1,
+            },
+        }
+        request = prepare_request(db, job, child, binding=binding)
+        formula_id = request["bundle"]["extract_asset_decisions"][0]["figure_id"]
+        paper_id = paper.id
+
+    async def confirm(response, expected_version):
+        async with TestSessionLocal() as db:
+            row = await record_zjw_reparse_formula_review(
+                db, child_id, ADMIN, version=expected_version, binding=binding, request=request, response=response,
+            )
+            assert not approval_blockers(row)
+            assert row.status is CandidateStatus.review_required
+            assert row.reviewed_by is None
+            assert row.split_evidence["ai_review"]["result"]["confirmed_formula_figure_ids"] == [formula_id]
+            assert "system_approval" not in row.split_evidence
+            await db.commit()
+
+    response = v5_response(request, schema_version=TRANSCRIPTION_V6_SCHEMA, solution_regeneration=None)
+    with pytest.raises(ReviewFailure) as unconfirmed:
+        asyncio.run(confirm(response, version))
+    assert unconfirmed.value.code == "ai_review_invalid_response"
+    response["confirmed_formula_figure_ids"] = [formula_id]
+    with pytest.raises(BusinessError) as stale:
+        asyncio.run(confirm(response, version - 1))
+    assert stale.value.code == "VERSION_CONFLICT"
+    asyncio.run(confirm(response, version))
+
+    async def approve():
+        async with TestSessionLocal() as db:
+            row = await candidate_for_mutation(db, child_id, ADMIN)
+            assert await db.scalar(select(PaperQuestion.id).where(PaperQuestion.paper_id == paper_id)) is None
+            question, _ = await approve_candidate(
+                db, candidate=row, identity=ADMIN, bundle_hash=request["bundle_hash"],
+                content_hash=request["input_content_hash"],
+            )
+            assert question is not None and question.stem_text == "求 $x$ 的值。"
+            await db.commit()
+
+    asyncio.run(approve())
 
 
 def test_zjw_pure_image_option_preserves_option_label_and_gates_unbound_approval(sessions, tmp_path, monkeypatch):

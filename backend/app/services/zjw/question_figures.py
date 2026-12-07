@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from urllib.parse import urlsplit
 
+import fitz
+
 from app.services.imports.stages.prepare_pdf import ImportStageError
 
 FIGURE_CONTRACT = "zjw-assets-v1"
@@ -89,6 +91,19 @@ def validate_asset_decisions(bundle: dict, raw: dict, *, require_all_assets: boo
     return decisions
 
 
+def _opaque_vision_asset(data: bytes) -> bytes:
+    """以整题的白底渲染透明单图，避免模型端把黑色笔画和透明背景同时读成黑色。"""
+    if not data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return data
+    pixmap = fitz.Pixmap(data)
+    if not pixmap.alpha:
+        return data
+    with fitz.open() as document:
+        page = document.new_page(width=pixmap.width, height=pixmap.height)
+        page.insert_image(page.rect, stream=data)
+        return page.get_pixmap().tobytes("png")
+
+
 def vision_content(prepared: dict, prompt: str) -> list[dict]:
     """标签与对应单图相邻发送，绝不要求模型从整题图猜测资源数组序号。"""
     import base64
@@ -101,5 +116,8 @@ def vision_content(prepared: dict, prompt: str) -> list[dict]:
         image(f"part_id: {part['part_id']} role: {part['role']}", data)
     for asset in prepared["assets"]:
         if asset["kind"] != "formula_asset":
-            image(f"figure_id: {asset['figure_id']} source_part_id: {asset['source_part_id']}（此标签只对应紧随其后的一张原始图片）", asset["image"])
+            image(
+                f"figure_id: {asset['figure_id']} source_part_id: {asset['source_part_id']}（此标签只对应紧随其后的一张原始图片）",
+                _opaque_vision_asset(asset["image"]),
+            )
     return content

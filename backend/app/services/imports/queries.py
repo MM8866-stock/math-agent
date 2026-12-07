@@ -2,7 +2,7 @@
 
 from typing import Literal
 
-from sqlalchemy import and_, func, not_, or_, select
+from sqlalchemy import and_, func, not_, or_, select, tuple_
 
 from app.models import ImportBatch, ImportJob, ImportJobStatus, Paper, ProcessingArtifact, File
 from app.services.imports.ai_review_recovery import ai_review_retryable_counts
@@ -27,6 +27,18 @@ def _review_pending_clause():
 
 
 def _visible_import_jobs_statement(identity, *, source=None, title=None):
+    current = ImportJob.__table__.alias("current_import_result")
+    superseded_pending = and_(
+        ImportJob.status == ImportJobStatus.succeeded,
+        _review_pending_clause(),
+        select(current.c.id)
+        .where(
+            current.c.id == Paper.current_result_job_id,
+            tuple_(current.c.created_at, current.c.id) > tuple_(ImportJob.created_at, ImportJob.id),
+        )
+        .correlate(Paper, ImportJob)
+        .exists(),
+    )
     statement = (
         select(ImportJob, Paper)
         .join(Paper, Paper.id == ImportJob.paper_id)
@@ -35,7 +47,8 @@ def _visible_import_jobs_statement(identity, *, source=None, title=None):
             or_(
                 Paper.current_result_job_id == ImportJob.id,
                 mineru_review_visibility(identity),
-            )
+            ),
+            not_(superseded_pending),
         )
     )
     if source:
@@ -51,7 +64,7 @@ async def _import_jobs_summary(db, *, identity, source=None, title=None) -> dict
     completed = and_(ImportJob.status == ImportJobStatus.succeeded, not_(review_pending))
     row = (
         await db.execute(
-            select(
+            _visible_import_jobs_statement(identity, source=source, title=title).with_only_columns(
                 func.count(ImportJob.id)
                 .filter(ImportJob.status.in_((ImportJobStatus.queued, ImportJobStatus.running)))
                 .label("active_count"),
@@ -67,17 +80,6 @@ async def _import_jobs_summary(db, *, identity, source=None, title=None) -> dict
                 func.count(ImportJob.id)
                 .filter(completed)
                 .label("completed_count"),
-            )
-            .select_from(ImportJob)
-            .join(Paper, Paper.id == ImportJob.paper_id)
-            .outerjoin(ImportBatch, ImportBatch.id == ImportJob.batch_id)
-            .where(
-                or_(
-                    Paper.current_result_job_id == ImportJob.id,
-                    mineru_review_visibility(identity),
-                ),
-                *([Paper.source_provider == source] if source else []),
-                *([Paper.paper_title.ilike(f"%{title}%")] if title else []),
             )
         )
     ).mappings().one()

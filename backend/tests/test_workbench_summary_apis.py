@@ -1,10 +1,11 @@
 """导入全局汇总、按卷审核上下文与工作台待办角标接口回归测试。"""
 
 import uuid
+from datetime import timedelta
 
 import pytest
 
-from app.models import CandidateStatus, ImportJobStatus, QuestionCandidate, QuestionType
+from app.models import CandidateStatus, ImportJob, ImportJobStatus, QuestionCandidate, QuestionType
 from app.services.imports.recognition import PIPELINE_MINERU_REGION
 from tests.test_review_api import _make_import
 
@@ -72,6 +73,47 @@ async def test_import_list_summary_and_active_status_filter(client, db_session):
     assert active_resp.status_code == 200
     active_ids = {item["id"] for item in active_resp.json()["items"]}
     assert active_ids == {str(j_queued.id), str(j_running.id)}
+
+
+@pytest.mark.asyncio
+async def test_replaced_pending_import_leaves_worklist_and_summary(client, db_session):
+    paper, historical = await _make_import(db_session)
+    historical.stage_inputs = {"pipeline_version": PIPELINE_MINERU_REGION}
+    historical.stage_states = {"question_review": {"status": "pending"}}
+    current = ImportJob(
+        batch_id=historical.batch_id,
+        paper_id=paper.id,
+        job_type=historical.job_type,
+        status=ImportJobStatus.succeeded,
+        stage_inputs=historical.stage_inputs,
+        stage_states={"question_review": {"status": "succeeded"}},
+        created_at=historical.created_at + timedelta(seconds=1),
+    )
+    newer_pending = ImportJob(
+        batch_id=historical.batch_id,
+        paper_id=paper.id,
+        job_type=historical.job_type,
+        status=ImportJobStatus.succeeded,
+        stage_inputs=historical.stage_inputs,
+        stage_states={"question_review": {"status": "pending"}},
+        created_at=historical.created_at + timedelta(seconds=2),
+    )
+    db_session.add_all([current, newer_pending])
+    await db_session.flush()
+    paper.current_result_job_id = current.id
+    await db_session.commit()
+
+    for completion, expected in [("other", newer_pending), ("completed", current)]:
+        response = await client.get("/api/v1/imports", params={"completion": completion})
+        assert response.status_code == 200
+        body = response.json()
+        assert body["total"] == 1
+        assert [job["id"] for job in body["items"]] == [str(expected.id)]
+        assert body["summary"]["review_pending_count"] == 1
+        assert body["summary"]["completed_count"] == 1
+    history = await client.get(f"/api/v1/imports/{historical.id}")
+    assert history.status_code == 200
+    assert history.json()["stage_states"]["question_review"]["status"] == "pending"
 
 
 @pytest.mark.asyncio
