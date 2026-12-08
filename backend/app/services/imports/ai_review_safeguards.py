@@ -374,8 +374,10 @@ def high_risk_repair_reasons(original: dict, corrections: dict[str, object]) -> 
     for field in _LARGE_REWRITE_FIELDS:
         if field not in corrections:
             continue
-        old_val = original.get(field) if isinstance(original.get(field), str) else ""
-        new_val = corrections.get(field) if isinstance(corrections.get(field), str) else ""
+        raw_old = original.get(field)
+        raw_new = corrections.get(field)
+        old_val = raw_old if isinstance(raw_old, str) else ""
+        new_val = raw_new if isinstance(raw_new, str) else ""
         ratio, changed = _text_change_metrics(old_val, new_val)
         if ratio >= _LARGE_REWRITE_RATIO and changed >= _LARGE_REWRITE_MIN_CHARS:
             reasons.append(f"large_rewrite:{field}")

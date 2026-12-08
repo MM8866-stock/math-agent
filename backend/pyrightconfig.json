@@ -1,0 +1,17 @@
+{
+  "pythonVersion": "3.14",
+  "typeCheckingMode": "standard",
+  "reportMatchNotExhaustive": "error",
+  "reportUnnecessaryComparison": "error",
+  "include": [
+    "app/services/imports/status_contracts.py",
+    "app/services/imports/ai_review_safeguards.py",
+    "app/services/imports/review_mode.py",
+    "app/services/imports/reuse_versions.py"
+  ],
+  "exclude": [
+    "**/__pycache__",
+    ".venv",
+    ".venvs"
+  ]
+}

@@ -65,6 +65,9 @@ jobs:
       - name: Run lint
         working-directory: backend
         run: ruff check app/
+      - name: Run typecheck
+        working-directory: backend
+        run: python -m basedpyright -p pyrightconfig.json
       # 此层禁止加载会重置数据库的全局 conftest；只测离线契约，不创建容器、
       # 不执行 owned runner，不代表真实浏览器／数据库 E2E 门禁已完成。
       - name: Test browser auth and owned-resource offline contracts
@@ -76,6 +79,9 @@ jobs:
         run: |
           python -m pytest --noconftest -p no:cacheprovider -q \
             tests/test_engineering_contracts.py \
+            tests/test_status_contracts.py \
+            tests/test_ai_review_safeguards.py \
+            tests/test_ai_review_source_state_conflict.py \
             tests/test_api_auth.py \
             tests/test_browser_auth_http_unit.py \
             tests/test_browser_security_unit.py \

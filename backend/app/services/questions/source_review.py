@@ -37,6 +37,10 @@ from app.models import (
 from app.services.imports.artifacts import get_or_create_artifact, store_binary_asset
 from app.services.imports.question_crops import MAX_IMAGE_BYTES
 from app.services.imports.recognition import PIPELINE_MINERU_REGION, PIPELINE_ZJW_QUESTION
+from app.services.imports.status_contracts import (
+    REVIEW_DECIDED_CANDIDATE_STATUSES,
+    SUPERSEDING_IMPORT_JOB_STATUSES,
+)
 from app.services.questions.figure_roles import figures_with_source_roles, source_figure_role
 from app.services.questions.option_figures import unbound_option_labels
 from app.utils.errors import BusinessError, ErrorCode
@@ -827,7 +831,7 @@ def _definite_review_pending(db: Session, job_id: uuid.UUID) -> int | None:
         QuestionCandidate.split_evidence["regeneration"]["status"].astext.in_(("queued", "running")),
         false(),
     )
-    terminal = (CandidateStatus.approved, CandidateStatus.duplicate, CandidateStatus.rejected)
+    terminal = tuple(REVIEW_DECIDED_CANDIDATE_STATUSES)
     definite_pending = or_(
         QuestionCandidate.status.notin_(terminal),
         regeneration,
@@ -895,11 +899,11 @@ def finalize_reviewed_import(
         assert_current(db, job, confirmed=True)
     if ai_review and not review.get("current_result_replaced"):
         # 只拦截迟到的首次关系切换；已登记结果的重入不覆盖后来的正式结果。
-        # skipped_duplicate 只是重复提交占位记录，不会产生新结果，不应取代仍在执行的原任务。
+        # 仅显式声明的状态集合（排除 skipped_duplicate）会阻断旧任务首次定稿。
         newer_job = db.scalar(
             select(ImportJob.id).where(
                 ImportJob.paper_id == job.paper_id,
-                ImportJob.status != ImportJobStatus.skipped_duplicate,
+                ImportJob.status.in_(SUPERSEDING_IMPORT_JOB_STATUSES),
                 or_(
                     ImportJob.created_at > job.created_at,
                     and_(ImportJob.created_at == job.created_at, ImportJob.id > job.id),
@@ -935,7 +939,7 @@ def finalize_reviewed_import(
     pending = sum(
         1
         for row in candidates
-        if row.status not in {CandidateStatus.approved, CandidateStatus.duplicate, CandidateStatus.rejected}
+        if row.status not in REVIEW_DECIDED_CANDIDATE_STATUSES
         or ((row.split_evidence or {}).get("regeneration") or {}).get("status") in {"queued", "running"}
         or (row.reviewed_by is None and not valid_system_decision(row, job))
     )
