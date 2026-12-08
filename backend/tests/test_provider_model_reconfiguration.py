@@ -1075,3 +1075,77 @@ async def test_changed_endpoint_rejects_reusing_saved_api_key_or_masked_headers(
 
     # 上述全部拒绝均不得发出任何出站请求。
     assert requests == []
+
+
+@pytest.mark.asyncio
+async def test_changed_endpoint_rejects_unreadable_old_headers_and_overwrites_ciphertext(
+    http_client,
+):
+    """旧请求头密文暂时无法解密时，换址若省略 headers 必须拒绝；显式清除后新地址与新修订均不保留旧密文。"""
+
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return _chat_response()
+
+    _install_model_http_mock(handler)
+    provider = await _create_provider(http_client)
+    provider_id = uuid.UUID(provider["id"])
+
+    # 模拟历史请求头密文因密钥轮换暂不可解密，而 API Key 仍可读。
+    other_key = Fernet.generate_key()
+    unreadable_ciphertext = Fernet(other_key).encrypt(b'{"X-Legacy-Secret":"leaked"}')
+    async with TestSessionLocal() as session:
+        stored = await session.get(ModelProvider, provider_id)
+        stored.headers_ciphertext = unreadable_ciphertext
+        await session.commit()
+        current_version = stored.version
+
+    # 省略 headers 换址：必须被拒绝，不得放行探测或保留旧密文。
+    omitted_resp = await http_client.patch(
+        f"{PROVIDERS_URL}/{provider['id']}",
+        headers=_authorization(),
+        json={
+            "version": current_version,
+            "api_url": NEW_URL,
+            "replace_api_key": True,
+            "confirm_replace_api_key": True,
+            "api_key": NEW_KEY,
+        },
+    )
+    assert omitted_resp.status_code == 400
+    assert omitted_resp.json()["error"]["details"]["reason"] == "headers_required_for_changed_endpoint"
+    assert requests == []
+
+    # 显式清除请求头换址：探测成功并在同事务覆写密文，新地址与新修订均不再继承旧密文。
+    cleared_resp = await http_client.patch(
+        f"{PROVIDERS_URL}/{provider['id']}",
+        headers=_authorization(),
+        json={
+            "version": current_version,
+            "api_url": NEW_URL,
+            "replace_api_key": True,
+            "confirm_replace_api_key": True,
+            "api_key": NEW_KEY,
+            "clear_headers": True,
+            "models": [_chat_model(NEW_MODEL)],
+        },
+    )
+    assert cleared_resp.status_code == 200, cleared_resp.text
+    assert len(requests) == 1
+    assert "X-Legacy-Secret" not in requests[0].headers
+
+    async with TestSessionLocal() as session:
+        updated_provider = await session.get(ModelProvider, provider_id)
+        latest_revision = await session.scalar(
+            select(ModelProviderRevision)
+            .where(ModelProviderRevision.provider_id == provider_id)
+            .order_by(ModelProviderRevision.provider_version.desc())
+            .limit(1)
+        )
+    assert updated_provider.headers_ciphertext != unreadable_ciphertext
+    assert decrypt_secret(updated_provider.headers_ciphertext) == "{}"
+    assert latest_revision is not None
+    assert latest_revision.headers_ciphertext != unreadable_ciphertext
+    assert decrypt_secret(latest_revision.headers_ciphertext) == "{}"

@@ -51,6 +51,7 @@ from app.services.settings.provider_gateway import (
     _ApprovedFallbackTarget as _ApprovedFallbackTarget,
     decrypt_provider_headers as decrypt_provider_headers,
     get_model_http_gateway as get_model_http_gateway,
+    try_decrypt_provider_headers as try_decrypt_provider_headers,
 )
 from app.services.settings.provider_protocol import (
     _CHAT_PROBE_MAX_OUTPUT_TOKENS as _CHAT_PROBE_MAX_OUTPUT_TOKENS,
@@ -252,9 +253,9 @@ def _updated_provider_headers(
     """一次归一化更新后的请求头，供探测与持久化共用；换地址时禁止复用旧请求头。"""
     if body.clear_headers:
         return {}
-    previous = decrypt_provider_headers(snapshot.headers_ciphertext)
+    previous, headers_readable = try_decrypt_provider_headers(snapshot.headers_ciphertext)
     if body.headers is None:
-        if endpoint_changed and previous:
+        if endpoint_changed and (previous or not headers_readable):
             raise BusinessError(
                 ErrorCode.VALIDATION_ERROR,
                 "Changing api_url requires re-entering or clearing saved custom headers",
@@ -1301,7 +1302,7 @@ async def update_model_provider(
         provider.api_base_url = effective_url
     if body.api_style is not None:
         provider.api_style = effective_style
-    if body.clear_headers or body.headers is not None:
+    if body.clear_headers or body.headers is not None or endpoint_changed:
         provider.headers_ciphertext = _encrypt_headers(request_headers)
     if body.models is not None:
         await _replace_provider_models(db, provider.id, body.models)

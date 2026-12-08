@@ -1454,6 +1454,16 @@ async def test_delete_binding_rejects_stale_expected_status_after_concurrent_act
     assert error["code"] == "VERSION_CONFLICT"
     assert error["details"]["current_status"] == "active"
 
+    # 省略 expected_status 删除生效中绑定同样必须拒绝，防止旧客户端并发误删刚生效的配置。
+    omitted_status_delete = await http_client.delete(
+        f"/api/v1/settings/model-bindings/{binding.id}?version=1",
+        headers=_headers(),
+    )
+    assert omitted_status_delete.status_code == 409
+    omitted_err = omitted_status_delete.json()["error"]
+    assert omitted_err["code"] == "VERSION_CONFLICT"
+    assert omitted_err["details"]["current_status"] == "active"
+
     exact_delete = await http_client.delete(
         f"/api/v1/settings/model-bindings/{binding.id}?version=1&expected_status=active",
         headers=_headers(),

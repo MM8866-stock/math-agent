@@ -796,6 +796,15 @@ async def delete_unactivated_model_binding(
                 "current_status": binding.status.value,
             },
         )
+    if expected_status is None and binding.status is ModelBindingStatus.active:
+        raise BusinessError(
+            ErrorCode.VERSION_CONFLICT,
+            "Deleting an active model binding requires explicit expected_status=active",
+            details={
+                "current_version": binding.config_version,
+                "current_status": binding.status.value,
+            },
+        )
     if binding.status not in {
         ModelBindingStatus.draft,
         ModelBindingStatus.ready,

@@ -91,10 +91,10 @@ def _facade_attr(name: str, default: Any) -> Any:
     return getattr(facade, name, default)
 
 
-def decrypt_provider_headers(ciphertext: bytes | None) -> dict[str, str]:
-    """解密提供方自定义请求头，解密失败时返回空字典。"""
+def try_decrypt_provider_headers(ciphertext: bytes | None) -> tuple[dict[str, str], bool]:
+    """解密提供方自定义请求头，返回 (请求头字典, 是否可读)。空密文视为可读空字典。"""
     if not ciphertext:
-        return {}
+        return {}, True
     try:
         decrypted = decrypt_secret_with_rotation(ciphertext).plaintext
         value = json.loads(decrypted)
@@ -104,14 +104,20 @@ def decrypt_provider_headers(ciphertext: bytes | None) -> dict[str, str]:
         UnicodeDecodeError,
         json.JSONDecodeError,
     ):
-        return {}
+        return {}, False
     if not isinstance(value, dict):
-        return {}
+        return {}, False
     return {
         key: item
         for key, item in value.items()
         if isinstance(key, str) and isinstance(item, str)
-    }
+    }, True
+
+
+def decrypt_provider_headers(ciphertext: bytes | None) -> dict[str, str]:
+    """解密提供方自定义请求头，解密失败时返回空字典。"""
+    headers, _ = try_decrypt_provider_headers(ciphertext)
+    return headers
 
 
 @dataclass(frozen=True)
