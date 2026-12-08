@@ -27,10 +27,12 @@ const reviewPolicy = (over: Partial<ProcessPolicyDto> = {}): ProcessPolicyDto =>
     max_attempts: 5,
     max_input_chars: 64000,
     retry_delay_seconds: 10,
+    pdf_thinking_level: 'minimal',
+    zjw_thinking_level: 'off',
     response_format: 'json_object',
     prompt_version: 'question-ai-review-v1',
   },
-  editable_fields: ['timeout_seconds', 'max_attempts', 'max_input_chars', 'retry_delay_seconds'],
+  editable_fields: ['timeout_seconds', 'max_attempts', 'max_input_chars', 'retry_delay_seconds', 'pdf_thinking_level', 'zjw_thinking_level'],
   fixed_parameters: { response_format: 'json_object', prompt_version: 'question-ai-review-v1', temperature: 0, top_p: 1 },
   initialization_source: 'migration:ai-review',
   created_at: '2026-10-15T00:00:00Z',
@@ -52,12 +54,15 @@ const layoutPolicy = (): ProcessPolicyDto => ({
 type PatchRecorder = (purpose: string | readonly string[], body: unknown) => void
 
 function usePolicies(patch: PatchRecorder, current: ProcessPolicyDto = reviewPolicy()) {
+  let saved = current
   server.use(
-    http.get(`${BASE}/settings/process-policies/question_review`, () => HttpResponse.json(current)),
+    http.get(`${BASE}/settings/process-policies/question_review`, () => HttpResponse.json(saved)),
     http.get(`${BASE}/settings/process-policies/question_layout`, () => HttpResponse.json(layoutPolicy())),
     http.patch(`${BASE}/settings/process-policies/:purpose`, async ({ request, params }) => {
-      patch(params.purpose as string, await request.json())
-      return HttpResponse.json({ ...reviewPolicy(), version: 3 })
+      const body = await request.json() as { version: number; parameters: ProcessPolicyDto['parameters'] }
+      patch(params.purpose as string, body)
+      saved = { ...saved, version: saved.version + 1, parameters: { ...saved.parameters, ...body.parameters } }
+      return HttpResponse.json(saved)
     }),
   )
 }
@@ -69,6 +74,36 @@ async function renderReviewSettings() {
   await card.findByLabelText('失败重试间隔（秒）')
   return { user, card }
 }
+
+describe('审核思考强度按来源设置', () => {
+  it('展示两个档位并分别保存，保持另一档位和调用预算', async () => {
+    const patch = vi.fn()
+    usePolicies(patch)
+    const { user, card } = await renderReviewSettings()
+    const pdf = card.getByRole('combobox', { name: 'PDF 审核思考强度' })
+    const zjw = card.getByRole('combobox', { name: '组卷网审核思考强度' })
+    const save = card.getByRole('button', { name: '保存流程设置' })
+    expect(pdf).toHaveValue('minimal')
+    expect(zjw).toHaveValue('off')
+    expect(card.queryByRole('combobox', { name: '思考强度' })).not.toBeInTheDocument()
+
+    await user.selectOptions(pdf, 'low')
+    await user.click(save)
+    expect(await card.findByText(/已保存，仅影响新任务/)).toBeVisible()
+    expect(patch).toHaveBeenNthCalledWith(1, 'question_review', { version: 2, parameters: { pdf_thinking_level: 'low' } })
+    expect(pdf).toHaveValue('low')
+    expect(zjw).toHaveValue('off')
+
+    await user.selectOptions(zjw, 'medium')
+    await user.click(save)
+    expect(await card.findByText(/已保存，仅影响新任务/)).toBeVisible()
+    expect(patch).toHaveBeenNthCalledWith(2, 'question_review', { version: 3, parameters: { zjw_thinking_level: 'medium' } })
+    expect(patch).toHaveBeenCalledTimes(2)
+    expect(pdf).toHaveValue('low')
+    expect(zjw).toHaveValue('medium')
+    expect(card.getByLabelText('单次调用超时（秒）')).toHaveValue(120)
+  })
+})
 
 describe('审核用途的失败重试间隔与尝试上限', () => {
   it('展示服务端默认值、范围与含首次的标签，并保留超时与其他只读约束', async () => {
@@ -160,6 +195,8 @@ describe('其他用途不受审核重试字段影响', () => {
 
     expect(card.queryByLabelText('失败重试间隔（秒）')).not.toBeInTheDocument()
     expect(card.queryByLabelText('审核尝试上限（含首次）')).not.toBeInTheDocument()
+    expect(card.queryByRole('combobox', { name: 'PDF 审核思考强度' })).not.toBeInTheDocument()
+    expect(card.queryByRole('combobox', { name: '组卷网审核思考强度' })).not.toBeInTheDocument()
     await userEvent.click(card.getByText('技术详情'))
     // 固定字段仍只读，且沿用通用标签，不套用审核用途的「含首次」专用标签。
     expect(card.getByText('单次传输尝试上限（含首次）（max_attempts）')).toBeVisible()

@@ -22,6 +22,8 @@ const FIELDS: Record<string, { label: string; min?: number; max?: number; step?:
   max_input_chars: { label: '输入字符预算（非 token）', min: 1000, max: 200000, step: 1 },
   timeout_seconds: { label: '单次调用超时（秒）', min: 5, max: 600, step: 1 },
   thinking_level: { label: '思考强度', options: THINKING_LEVEL_OPTIONS },
+  pdf_thinking_level: { label: 'PDF 审核思考强度', options: THINKING_LEVEL_OPTIONS },
+  zjw_thinking_level: { label: '组卷网审核思考强度', options: THINKING_LEVEL_OPTIONS },
   temperature: { label: '温度', min: 0, max: 2, step: 0.01 },
   top_p: { label: 'Top P', min: 0, max: 1, step: 0.01 },
   max_attempts: { label: '单次传输尝试上限（含首次）', step: 1 },
@@ -34,6 +36,8 @@ const FIELD_HINTS: Record<string, string> = {
   max_input_chars: '限制每次发送给模型的文本长度，按字符计数。',
   timeout_seconds: '限制单次模型调用的最长等待时间。',
   thinking_level: '按当前用途独立指定思考强度；选「跟随模型默认」时沿用服务商模型配置的默认思考级别。',
+  pdf_thinking_level: '仅用于 PDF 导入（含规则组装）的逐题审核。推荐「极低（minimal）」，兼顾跨字段修复稳定性与速度。',
+  zjw_thinking_level: '仅用于组卷网逐题视觉导入的审核。推荐「关闭思考（off）」，缩短审核耗时。',
   temperature: '控制生成结果的随机性；值越低，输出通常越稳定。',
   top_p: '控制候选内容的采样范围。',
   max_attempts: '限制一次请求最多尝试发送的次数，包含首次调用。',
@@ -123,7 +127,9 @@ export function ProcessPolicySettings({ purpose, title, onDirtyChange }: { purpo
       if (!mounted.current) return
       setPolicy(saved)
       setDraft({})
-      setMessage('已保存，仅影响新任务。')
+      setMessage(purpose === 'question_review'
+        ? '已保存，仅影响新任务及显式采用当前配置的审核。'
+        : '已保存，仅影响新任务。')
     } catch (cause) {
       if (!mounted.current) return
       const view = toErrorView(cause)
@@ -186,13 +192,15 @@ export function ProcessPolicySettings({ purpose, title, onDirtyChange }: { purpo
       <summary className="w-fit cursor-pointer rounded font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-500">技术详情</summary>
       <div className="mt-2 space-y-2 rounded-lg bg-slate-50 p-3">
         <p className="break-words">流程版本 {policy.version} · 初始化来源：{policy.initialization_source} · 版本创建时间：{policy.created_at}</p>
-        <p>输入按字符计数；上下文窗口和最大输出 tokens 统一使用服务商模型配置，思考强度可在此按用途独立覆盖（默认跟随服务商模型配置）。</p>
+        <p>输入按字符计数，上下文窗口和最大输出 tokens 统一使用服务商模型配置。{purpose === 'question_review'
+          ? 'PDF 和组卷网的审核思考强度独立设置。选择「跟随模型默认」时沿用服务商模型配置。'
+          : '思考强度可在此按用途独立覆盖（默认跟随服务商模型配置）。'}</p>
         <h4 className="font-medium">执行约束（只读）</h4>
         <dl>{Object.entries({ ...Object.fromEntries(Object.entries(policy.parameters).filter(([key]) => key !== 'max_output_tokens' && !editable.includes(key))), ...policy.fixed_parameters }).filter(([key]) => key !== 'max_output_tokens').map(([key, value]) =>
           <div key={key} className="mt-1 flex flex-wrap gap-2 break-words"><dt>{fieldConfig(key)?.label || key}（{key}）</dt><dd className="min-w-0">{String(value)}</dd></div>,
         )}</dl>
         <p>{purpose === 'question_review'
-          ? '审核尝试上限包含首次调用，每题最多 5 次；失败重试间隔只控制调用失败后的等待，不改变单次调用超时。保存仅影响新任务，不改变旧任务的冻结配置。'
+          ? '审核尝试上限包含首次调用，每题最多 5 次。失败重试间隔只控制调用失败后的等待，不改变单次调用超时。新任务及显式采用当前配置的审核使用新设置，旧任务沿用已冻结的配置。'
           : 'JSON 与提示词约束用于可靠解析；传输尝试上限只约束单次传输，不代表整任务仅调用一次。阶段操作预算另行记录在任务实际执行配置中。'}</p>
       </div>
     </details> : null}
