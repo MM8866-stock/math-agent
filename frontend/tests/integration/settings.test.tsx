@@ -137,6 +137,47 @@ describe('administrator settings', () => {
     render(<ModelServiceSettings />)
 
     expect(await screen.findByTitle('当前配置已停用（影响导入查重）')).toBeVisible()
+    expect(screen.getByText('已停用')).toBeVisible()
+  })
+
+  it('requires all three core crop vision bindings and exposes missing items on readiness pills', async () => {
+    const visionModel: ModelProviderModelDto = {
+      ...embeddingModel,
+      id: 'qwen-vl-max',
+      display_name: 'Qwen VL Max',
+      supports_chat: true,
+      supports_embeddings: false,
+      supports_images: true,
+    }
+    const layoutBinding: ModelBindingDto = {
+      ...activeBinding,
+      id: 'binding-layout',
+      purpose: 'question_layout',
+      model_name: 'qwen-vl-max',
+    }
+    const visionBinding: ModelBindingDto = {
+      ...activeBinding,
+      id: 'binding-vision',
+      purpose: 'question_extract_vision',
+      model_name: 'qwen-vl-max',
+    }
+    server.use(
+      http.get(`${BASE}/settings/model-providers`, () =>
+        HttpResponse.json([{ ...provider, models: [embeddingModel, visionModel] }]),
+      ),
+      http.get(`${BASE}/settings/model-bindings`, () =>
+        HttpResponse.json([
+          bindingPurpose(null),
+          { purpose: 'question_layout', active: layoutBinding, ready: null, draft: null, versions: [layoutBinding], latest_rebuild: null },
+          { purpose: 'question_extract_vision', active: visionBinding, ready: null, draft: null, versions: [visionBinding], latest_rebuild: null },
+        ]),
+      ),
+    )
+
+    render(<ModelServiceSettings />)
+
+    expect(await screen.findByText('缺审核')).toBeVisible()
+    expect(screen.getByText('已就绪')).toBeVisible()
   })
 
   it('keeps the current embedding configuration visible while another version failed', async () => {

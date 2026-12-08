@@ -17,6 +17,7 @@ import {
   type ProviderApiStyle,
 } from '@/lib/api'
 import { toErrorView, versionFromFailureDetails } from '@/lib/view-models/errors'
+import { toPurposeLabel } from '@/lib/view-models/settings'
 
 import { ModelSelectionPanes, publicModels } from './ModelSelectionPanes'
 import {
@@ -104,13 +105,61 @@ function validateHeaders(pairs: HeaderPair[]) {
   return null
 }
 
+/** 该服务商下受保护或启用中的绑定摘要，用于保存前提示模型移除或能力变更的影响。 */
+export interface ProviderActiveBindingRef {
+  purpose: string
+  modelName: string
+  enabled: boolean
+  status: string
+}
+
+const EMBEDDING_PURPOSES = new Set(['question_embedding', 'question_retrieval_embedding'])
+const VISION_REQUIRED_PURPOSES = new Set([
+  'question_layout',
+  'question_extract_vision',
+  'question_review',
+  'question_recognize_independent',
+  'question_recognition_recheck',
+])
+
+function computeImpactedBindings(
+  activeBindings: ReadonlyArray<ProviderActiveBindingRef>,
+  models: ReadonlyArray<ModelProviderModelInputDto>,
+): Array<{ purpose: string; modelName: string; reason: string }> {
+  const byId = new Map(models.map((item) => [item.id, item]))
+  const seen = new Set<string>()
+  const impacts: Array<{ purpose: string; modelName: string; reason: string }> = []
+  for (const binding of activeBindings) {
+    const key = `${binding.purpose}:${binding.modelName}`
+    if (seen.has(key)) continue
+    const model = byId.get(binding.modelName)
+    let reason: string | null = null
+    if (!model) {
+      reason = '模型已从当前服务商移除'
+    } else if (EMBEDDING_PURPOSES.has(binding.purpose)) {
+      if (!model.supports_embeddings) reason = '已取消「向量」能力'
+    } else if (!model.supports_chat) {
+      reason = '已取消「对话」能力'
+    } else if (VISION_REQUIRED_PURPOSES.has(binding.purpose) && model.supports_images !== true) {
+      reason = '未声明或已取消「图像输入」能力'
+    }
+    if (reason) {
+      seen.add(key)
+      impacts.push({ purpose: binding.purpose, modelName: binding.modelName, reason })
+    }
+  }
+  return impacts
+}
+
 /** 渲染服务商配置弹窗：校验接口地址与请求头，支持模型发现后保存或测试。 */
 export function ProviderSetupDialog({
   provider,
+  activeBindings = [],
   onClose,
   onSaved,
 }: {
   provider?: ModelProviderDto | null
+  activeBindings?: ReadonlyArray<ProviderActiveBindingRef>
   onClose: () => void
   onSaved: () => Promise<void>
 }) {
@@ -132,6 +181,7 @@ export function ProviderSetupDialog({
   const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null)
   const [urlTouched, setUrlTouched] = useState(false)
   const [imageReminderOpen, setImageReminderOpen] = useState(false)
+  const [impactConfirmOpen, setImpactConfirmOpen] = useState(false)
   // 测试（成功或失败）都会让后端写入新的配置版本；之后的测试与保存都必须用这个版本。
   const [version, setVersion] = useState<number | null>(provider?.version ?? null)
   // 保存与测试互斥：状态还没重新渲染前，先用 ref 挡住快速连点造成的并发写入。
@@ -168,17 +218,22 @@ export function ProviderSetupDialog({
     nameRef.current?.focus()
   }, [])
 
+  const impactedBindings = useMemo(
+    () => (editing ? computeImpactedBindings(activeBindings, models) : []),
+    [activeBindings, editing, models],
+  )
+
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || saving || testing) return
-      // 图片能力提醒开着时，Esc 只关提醒，不关整个配置对话框。
-      if (imageReminderOpen) return
+      // 二次确认弹窗开着时，Esc 只关确认框，不关整个配置对话框。
+      if (imageReminderOpen || impactConfirmOpen) return
       if (advancedOpen) setAdvancedOpen(false)
       else onClose()
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [advancedOpen, imageReminderOpen, onClose, saving, testing])
+  }, [advancedOpen, imageReminderOpen, impactConfirmOpen, onClose, saving, testing])
 
   const chooseApiStyle = (next: ProviderApiStyle) => {
     setApiStyle(next)
@@ -208,6 +263,10 @@ export function ProviderSetupDialog({
     }
     if (models.some((model) => !model.supports_chat && !model.supports_embeddings)) {
       setError('每个模型必须至少支持聊天或向量用途。')
+      return
+    }
+    if (impactedBindings.length > 0) {
+      setImpactConfirmOpen(true)
       return
     }
     if (needsImageReminder) {
@@ -359,6 +418,18 @@ export function ProviderSetupDialog({
           {notice ? <p role="status" className="provider-model-notice">{notice}</p> : null}
           {provider && dirty ? <p role="status" className="provider-model-notice">存在未保存修改，请先保存；测试只使用已保存配置，不测试当前草稿。</p> : null}
           {capabilityConflict ? <p role="alert" className="provider-setup-error">当前接口格式不支持向量请求，请单独取消模型的向量能力，或选择支持向量的接口格式。</p> : null}
+          {impactedBindings.length > 0 ? (
+            <div role="alert" className="provider-setup-error">
+              <p>当前修改会影响以下已绑定用途（保存后对应用途将不可用）：</p>
+              <ul className="mt-1 list-disc pl-5">
+                {impactedBindings.map((item) => (
+                  <li key={`${item.purpose}:${item.modelName}`}>
+                    {toPurposeLabel(item.purpose)}（{item.modelName}）：{item.reason}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
           <p className="provider-model-notice">上下文窗口、最大输出 tokens 与默认思考级别保存后热更新，后续调用使用最新值；已发出的请求保持原值。最大输出 tokens 统一由此处配置。</p>
           {editing && apiKey ? <p className="provider-model-notice">保存新 API Key 将替换原密钥，并按现有安全流程验证连接；可能产生测试请求。</p> : null}
           <div className="provider-credentials">
@@ -412,6 +483,21 @@ export function ProviderSetupDialog({
         onCancel={() => setImageReminderOpen(false)}
         onConfirm={async () => {
           setImageReminderOpen(false)
+          await performSave()
+        }}
+      />
+
+      <ConfirmDialog
+        open={impactConfirmOpen}
+        title="保存将导致部分已绑定用途不可用"
+        description={`以下用途依赖被移除的模型或已取消的能力：${impactedBindings.map((item) => `${toPurposeLabel(item.purpose)}（${item.modelName}：${item.reason}）`).join('；')}。保存不会自动切换或修改这些用途的绑定。确认继续保存吗？`}
+        confirmLabel="仍然保存"
+        busyLabel="保存中"
+        busy={saving}
+        danger
+        onCancel={() => setImpactConfirmOpen(false)}
+        onConfirm={async () => {
+          setImpactConfirmOpen(false)
           await performSave()
         }}
       />

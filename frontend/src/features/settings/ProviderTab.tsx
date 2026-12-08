@@ -18,7 +18,7 @@ import {
 import { toErrorView } from '@/lib/view-models/errors'
 import { toProviderView, toPurposeLabel } from '@/lib/view-models/settings'
 
-import { ProviderSetupDialog } from './ProviderSetupDialog'
+import { ProviderSetupDialog, type ProviderActiveBindingRef } from './ProviderSetupDialog'
 
 export type BindingTargetTab = 'purpose' | 'split' | 'crop' | 'processing'
 
@@ -27,6 +27,7 @@ export interface ProviderBindingUsage {
   protectedPurposes: string[]
   historicalPurposes: string[]
   allPurposes: string[]
+  activeBindings?: ProviderActiveBindingRef[]
 }
 
 interface ProviderTabProps {
@@ -255,6 +256,7 @@ export function ProviderTab({
       {setupProvider ? (
         <ProviderSetupDialog
           provider={setupProvider === 'new' ? null : setupProvider}
+          activeBindings={setupProvider === 'new' ? [] : (providerBindings?.get(setupProvider.id)?.activeBindings ?? [])}
           onClose={() => setSetupProvider(null)}
           onSaved={onRefresh}
         />

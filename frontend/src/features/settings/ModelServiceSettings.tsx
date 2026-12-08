@@ -85,11 +85,27 @@ function providerStatusDot(provider: ModelProviderDto): { color: string; title: 
   return { color: 'bg-amber-400', title: '已配置，尚未测试连接' }
 }
 
-function isBindingEffectivelyActive(
+type BindingCapabilityRequirement = 'chat' | 'vision' | 'embedding'
+
+function evaluateBindingReadiness(
   binding: ModelBindingDto | null | undefined,
-  enabledProviderIds: Set<string>,
-): boolean {
-  return Boolean(binding && binding.enabled && enabledProviderIds.has(binding.provider_id))
+  providersById: Map<string, ModelProviderDto>,
+  requirement: BindingCapabilityRequirement,
+): { ready: boolean; issue: string | null } {
+  if (!binding) return { ready: false, issue: '未配置' }
+  if (!binding.enabled) return { ready: false, issue: '已停用' }
+  const provider = providersById.get(binding.provider_id)
+  if (!provider || !provider.enabled) return { ready: false, issue: '服务商已停用' }
+  const model = provider.models.find((item) => item.id === binding.model_name)
+  if (!model) return { ready: false, issue: '模型已移除' }
+  if (requirement === 'embedding') {
+    return model.supports_embeddings ? { ready: true, issue: null } : { ready: false, issue: '缺向量能力' }
+  }
+  if (!model.supports_chat) return { ready: false, issue: '缺对话能力' }
+  if (requirement === 'vision' && model.supports_images !== true) {
+    return { ready: false, issue: '缺图像能力' }
+  }
+  return { ready: true, issue: null }
 }
 
 /** 渲染模型服务设置：非管理员显示无权访问，否则按页签展示用途、服务商与变更记录。 */
@@ -144,27 +160,37 @@ export function ModelServiceSettings() {
 
   const splitPurpose = purposes.find((item) => item.purpose === 'question_split') || null
   const purpose = purposes.find((item) => item.purpose === 'question_embedding') || null
+  const providersById = useMemo(() => new Map(providers.map((item) => [item.id, item])), [providers])
   const enabledProviders = useMemo(() => providers.filter((item) => item.enabled), [providers])
-  const enabledProviderIds = useMemo(() => new Set(enabledProviders.map((item) => item.id)), [enabledProviders])
   const connectedProviderCount = useMemo(
     () => enabledProviders.filter((item) => isProviderConnectionSuccess(item.connection_status)).length,
     [enabledProviders],
   )
-  const coreCropActiveCount = useMemo(() => {
-    const corePurposes = new Set(['question_layout', 'question_extract_vision', 'question_review'])
-    return purposes.filter(
-      (item) => corePurposes.has(item.purpose) && isBindingEffectivelyActive(item.active, enabledProviderIds),
-    ).length
-  }, [enabledProviderIds, purposes])
-  const embeddingReady = isBindingEffectivelyActive(purpose?.active, enabledProviderIds)
-  const enrichmentActive = isBindingEffectivelyActive(
+  const coreCropChecks = useMemo(() => {
+    const specs: ReadonlyArray<{ purpose: string; shortLabel: string }> = [
+      { purpose: 'question_layout', shortLabel: '定位' },
+      { purpose: 'question_extract_vision', shortLabel: '主识别' },
+      { purpose: 'question_review', shortLabel: '审核' },
+    ]
+    return specs.map((spec) => {
+      const dto = purposes.find((item) => item.purpose === spec.purpose)
+      const check = evaluateBindingReadiness(dto?.active, providersById, 'vision')
+      return { ...spec, ...check }
+    })
+  }, [providersById, purposes])
+  const coreCropReadyCount = coreCropChecks.filter((item) => item.ready).length
+  const missingCoreCrop = coreCropChecks.filter((item) => !item.ready)
+  const embeddingCheck = evaluateBindingReadiness(purpose?.active, providersById, 'embedding')
+  const enrichmentCheck = evaluateBindingReadiness(
     purposes.find((item) => item.purpose === 'question_enrichment')?.active,
-    enabledProviderIds,
+    providersById,
+    'chat',
   )
 
   const readinessSteps: ReadonlyArray<{
     step: string
     title: string
+    badge: string
     targetTab: SettingsTab
     ready: boolean
     detail: string
@@ -172,6 +198,11 @@ export function ModelServiceSettings() {
     {
       step: '第 1 步',
       title: '服务商连接',
+      badge: enabledProviders.length === 0
+        ? '未添加'
+        : connectedProviderCount > 0
+          ? `${connectedProviderCount}/${enabledProviders.length}`
+          : '待测试',
       targetTab: 'provider',
       ready: connectedProviderCount > 0,
       detail: enabledProviders.length === 0
@@ -183,33 +214,38 @@ export function ModelServiceSettings() {
     {
       step: '第 2 步',
       title: '裁剪与审核模型',
+      badge: missingCoreCrop.length === 0
+        ? '3/3'
+        : `缺${missingCoreCrop.map((item) => item.shortLabel).join('/')}`,
       targetTab: 'crop',
-      ready: coreCropActiveCount >= 2,
-      detail: coreCropActiveCount > 0
-        ? `核心识别/审核已启用 ${coreCropActiveCount}/3 项`
-        : '尚未绑定识别与审核模型',
+      ready: missingCoreCrop.length === 0,
+      detail: missingCoreCrop.length === 0
+        ? '定位、主识别与审核模型均已就绪（3/3）'
+        : `核心识别/审核已就绪 ${coreCropReadyCount}/3；待处理：${missingCoreCrop.map((item) => `${item.shortLabel}（${item.issue}）`).join('、')}`,
     },
     {
       step: '第 3 步',
       title: '查重向量',
+      badge: embeddingCheck.ready ? '已就绪' : (embeddingCheck.issue ?? '未配置'),
       targetTab: 'purpose',
-      ready: embeddingReady,
-      detail: embeddingReady && purpose?.active
+      ready: embeddingCheck.ready,
+      detail: embeddingCheck.ready && purpose?.active
         ? `当前生效：${purpose.active.model_name}`
-        : purpose?.active
-          ? (!purpose.active.enabled ? '当前配置已停用（影响导入查重）' : '绑定服务商已停用（影响导入查重）')
-          : '未启用（影响导入查重）',
+        : purpose?.active && !purpose.active.enabled
+          ? '当前配置已停用（影响导入查重）'
+          : `${embeddingCheck.issue ?? '未配置'}（影响导入查重）`,
     },
     {
       step: '第 4 步',
-      title: '初加工增强（可选）',
+      title: '初加工增强',
+      badge: enrichmentCheck.ready ? '已启用' : '可选',
       targetTab: 'processing',
-      ready: enrichmentActive,
-      detail: enrichmentActive ? '已启用入库特征提炼' : '按需启用，不阻塞基础导入',
+      ready: enrichmentCheck.ready,
+      detail: enrichmentCheck.ready ? '已启用入库特征提炼' : '按需启用，不阻塞基础导入',
     },
   ]
 
-  // 汇总每个服务商被哪些用途引用（区分运行中受保护与历史配置），供服务商卡片明示阻塞原因。
+  // 汇总每个服务商被哪些用途引用（区分运行中受保护与历史配置），供服务商卡片明示阻塞原因及编辑前影响提醒。
   const allBindings = useMemo(() => purposes.flatMap((item) => item.versions), [purposes])
   const boundProviderIds = useMemo(() => new Set(allBindings.map((binding) => binding.provider_id)), [allBindings])
   const protectedProviderIds = useMemo(() => new Set(
@@ -222,17 +258,33 @@ export function ModelServiceSettings() {
     const order = new Map<string, number>(PURPOSE_ORDER.map((item, idx) => [item, idx]))
     const sortPurposes = (values: Set<string>) =>
       Array.from(values).sort((left, right) => (order.get(left) ?? 999) - (order.get(right) ?? 999))
-    const byProvider = new Map<string, { protectedSet: Set<string>; historicalSet: Set<string>; allSet: Set<string> }>()
+    const byProvider = new Map<string, {
+      protectedSet: Set<string>
+      historicalSet: Set<string>
+      allSet: Set<string>
+      activeBindings: Array<{ purpose: string; modelName: string; enabled: boolean; status: string }>
+    }>()
     for (const item of purposes) {
       for (const binding of item.versions) {
         let entry = byProvider.get(binding.provider_id)
         if (!entry) {
-          entry = { protectedSet: new Set(), historicalSet: new Set(), allSet: new Set() }
+          entry = { protectedSet: new Set(), historicalSet: new Set(), allSet: new Set(), activeBindings: [] }
           byProvider.set(binding.provider_id, entry)
         }
         entry.allSet.add(item.purpose)
-        if (PROTECTED_BINDING_STATUSES.has(binding.status)) entry.protectedSet.add(item.purpose)
-        else entry.historicalSet.add(item.purpose)
+        if (PROTECTED_BINDING_STATUSES.has(binding.status)) {
+          entry.protectedSet.add(item.purpose)
+          if (binding.status !== 'active' || binding.enabled) {
+            entry.activeBindings.push({
+              purpose: item.purpose,
+              modelName: binding.model_name,
+              enabled: binding.enabled,
+              status: binding.status,
+            })
+          }
+        } else {
+          entry.historicalSet.add(item.purpose)
+        }
       }
     }
     const result = new Map<string, ProviderBindingUsage>()
@@ -241,6 +293,7 @@ export function ModelServiceSettings() {
         protectedPurposes: sortPurposes(entry.protectedSet),
         historicalPurposes: sortPurposes(entry.historicalSet),
         allPurposes: sortPurposes(entry.allSet),
+        activeBindings: entry.activeBindings,
       })
     }
     return result
@@ -294,6 +347,9 @@ export function ModelServiceSettings() {
               <CircleAlert aria-hidden="true" className="size-3.5 shrink-0 text-amber-600" />
             )}
             <span>{item.step} · {item.title}</span>
+            <span className={`rounded-full px-1.5 py-0.5 text-[11px] font-medium ${item.ready ? 'bg-emerald-100/80 text-emerald-800' : 'bg-amber-100/80 text-amber-900'}`}>
+              {item.badge}
+            </span>
           </button>
         ))}
       </section>

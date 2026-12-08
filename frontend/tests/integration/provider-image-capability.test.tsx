@@ -222,4 +222,41 @@ describe('provider setup image capability', () => {
     await waitFor(() => expect(updated).toBe(true))
     expect(screen.queryByText('所选聊天模型都没有声明图片能力')).not.toBeInTheDocument()
   })
+
+  it('warns and requires confirmation before saving when editing breaks an active binding', async () => {
+    const user = userEvent.setup()
+    let updated = false
+    server.use(
+      http.patch(`${BASE}/settings/model-providers/provider-1`, () => {
+        updated = true
+        return HttpResponse.json(provider([model('vision-chat', { supports_images: false })]))
+      }),
+    )
+    render(
+      <ProviderSetupDialog
+        provider={provider([imageModel])}
+        activeBindings={[{
+          purpose: 'question_review',
+          modelName: 'vision-chat',
+          enabled: true,
+          status: 'active',
+        }]}
+        onClose={vi.fn()}
+        onSaved={vi.fn().mockResolvedValue(undefined)}
+      />,
+    )
+
+    const capabilities = screen.getByRole('group', { name: '模型能力' })
+    await user.click(within(capabilities).getByLabelText('图像输入'))
+
+    expect(screen.getByText(/当前修改会影响以下已绑定用途/)).toBeVisible()
+    expect(screen.getByText(/审核模型（vision-chat）：未声明或已取消「图像输入」能力/)).toBeVisible()
+
+    await user.click(screen.getByRole('button', { name: '保存服务' }))
+    expect(await screen.findByText('保存将导致部分已绑定用途不可用')).toBeVisible()
+    expect(updated).toBe(false)
+
+    await user.click(screen.getByRole('button', { name: '仍然保存' }))
+    await waitFor(() => expect(updated).toBe(true))
+  })
 })
