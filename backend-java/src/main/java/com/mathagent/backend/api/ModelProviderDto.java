@@ -67,6 +67,7 @@ public record ModelProviderDto(
       boolean availableForSubagents,
       JsonNode capabilities,
       String source,
+      UUID providerModelId,
       String inputPrice,
       String outputPrice,
       @JsonSerialize(using = PydanticTimestamp.class) OffsetDateTime priceUpdatedAt) {}

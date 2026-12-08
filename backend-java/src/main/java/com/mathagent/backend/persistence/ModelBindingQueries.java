@@ -4,8 +4,13 @@
  */
 package com.mathagent.backend.persistence;
 
+import com.mathagent.backend.api.ModelBindingPurposeDto;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.Query;
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -83,5 +88,56 @@ public class ModelBindingQueries {
     }
     List<EmbeddingRebuildJobEntity> rows = query.getResultList();
     return rows.isEmpty() ? null : rows.get(0);
+  }
+
+  /** 批量加载一批绑定对应的已审批备用降级模型摘要，对照 Python {@code _load_fallback_map}。 */
+  public Map<UUID, ModelBindingPurposeDto.ModelBindingFallbackDto> fallbacksByBindingIds(
+      List<UUID> bindingIds) {
+    if (bindingIds == null || bindingIds.isEmpty()) return Map.of();
+    StringBuilder markers = new StringBuilder();
+    for (int index = 0; index < bindingIds.size(); index++) {
+      if (index > 0) markers.append(',');
+      markers.append(":binding").append(index);
+    }
+    Query query =
+        em.createNativeQuery(
+            "SELECT f.binding_id, r.provider_id, f.provider_revision_id, p.display_name,"
+                + " f.model_name, f.approved_at"
+                + " FROM model_binding_fallbacks f"
+                + " LEFT JOIN model_provider_revisions r ON r.id = f.provider_revision_id"
+                + " LEFT JOIN model_providers p ON p.id = r.provider_id"
+                + " WHERE f.binding_id IN ("
+                + markers
+                + ")");
+    for (int index = 0; index < bindingIds.size(); index++) {
+      query.setParameter("binding" + index, bindingIds.get(index));
+    }
+    Map<UUID, ModelBindingPurposeDto.ModelBindingFallbackDto> result = new LinkedHashMap<>();
+    for (Object raw : query.getResultList()) {
+      Object[] row = (Object[]) raw;
+      UUID bindingId = (UUID) row[0];
+      UUID providerId = row[1] != null ? (UUID) row[1] : (UUID) row[2];
+      String providerName = row[3] != null ? String.valueOf(row[3]) : "服务商不可用";
+      String modelName = String.valueOf(row[4]);
+      OffsetDateTime approvedAt = toOffsetDateTime(row[5]);
+      result.put(
+          bindingId,
+          new ModelBindingPurposeDto.ModelBindingFallbackDto(
+              bindingId, providerId, providerName, modelName, approvedAt));
+    }
+    return result;
+  }
+
+  /** 读取单条绑定的已审批备用降级模型摘要；未配置返回 null。 */
+  public ModelBindingPurposeDto.ModelBindingFallbackDto fallbackOf(UUID bindingId) {
+    return fallbacksByBindingIds(List.of(bindingId)).get(bindingId);
+  }
+
+  private static OffsetDateTime toOffsetDateTime(Object raw) {
+    if (raw == null) return null;
+    if (raw instanceof OffsetDateTime dt) return dt;
+    if (raw instanceof Instant instant) return instant.atOffset(ZoneOffset.UTC);
+    if (raw instanceof Timestamp ts) return ts.toInstant().atOffset(ZoneOffset.UTC);
+    return OffsetDateTime.parse(String.valueOf(raw));
   }
 }

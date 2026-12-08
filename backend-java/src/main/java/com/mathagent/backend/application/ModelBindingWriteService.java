@@ -14,9 +14,12 @@ import com.mathagent.backend.persistence.ModelBindingWriteQueries;
 import com.mathagent.backend.persistence.ModelProviderModelEntity;
 import com.mathagent.backend.persistence.ModelProviderWriteQueries;
 import com.mathagent.backend.security.JwtIdentity;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -574,6 +577,110 @@ public class ModelBindingWriteService {
     /** 当前状态，用于 details.current_status。 */
     public String currentStatus() {
       return currentStatus;
+    }
+  }
+
+  /** 要求图片能力的视觉用途集合，对照 Python {@code _VISION_PROBE_PURPOSES}。 */
+  private static final Set<String> VISION_PURPOSES =
+      Set.of(
+          "question_layout",
+          "question_extract_vision",
+          "question_review",
+          "question_recognize_independent",
+          "question_recognition_compare",
+          "question_recognition_recheck");
+
+  /** 为对话用途绑定设置或更新唯一的已审批备用降级模型，对照 Python {@code upsert_model_binding_fallback}。 */
+  @Transactional
+  public ModelBindingPurposeDto.ModelBindingFallbackDto upsertFallback(
+      UUID bindingId, Map<String, Object> body) {
+    JwtIdentity.Identity identity = actor();
+    requireAdmin(identity);
+    UUID providerId = requiredUuid(body, "provider_id");
+    String modelName = requiredText(body, "model_name", 256);
+
+    ModelBindingWriteQueries.BindingRow binding = writes.lockBinding(bindingId);
+    if (binding == null) throw new BindingNotFound();
+    if (!BindingParameters.CHAT_PURPOSES.contains(binding.purpose())) {
+      throw new FallbackValidationError(
+          "Only chat model bindings support approved fallback configuration");
+    }
+    if (binding.providerId().equals(providerId) && binding.modelName().equals(modelName)) {
+      throw new FallbackValidationError("备用模型不能与主模型相同");
+    }
+
+    ModelProviderWriteQueries.ProviderRow provider = providerWrites.lockProvider(providerId);
+    if (provider == null) throw new ModelProviderWriteService.ProviderNotFound();
+    if (!provider.enabled()) throw new ProviderNotEnabled();
+
+    ModelProviderModelEntity model = writes.configuredModel(providerId, modelName);
+    if (model == null) {
+      throw new ModelNotConfigured("Model must be configured on the selected provider");
+    }
+    if (!model.isSupportsChat()) throw new ModelNotConfigured("Model does not support chat");
+    if (VISION_PURPOSES.contains(binding.purpose())
+        && !Boolean.TRUE.equals(model.getSupportsImages())) {
+      throw new FallbackValidationError("该用途需要能接收图片的备用模型");
+    }
+
+    UUID revisionId = writes.currentRevisionId(providerId, provider.version());
+    if (revisionId == null) throw new ProviderRevisionMissing();
+
+    OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
+    ModelBindingWriteQueries.FallbackRow existing = writes.lockFallback(bindingId);
+    String previousModel = existing == null ? null : existing.modelName();
+    if (existing == null) {
+      writes.insertFallback(
+          UUID.randomUUID(), bindingId, revisionId, modelName, identity.userId(), now);
+    } else {
+      writes.updateFallback(existing.id(), revisionId, modelName, identity.userId(), now);
+    }
+
+    Map<String, Object> fallbackChange = new LinkedHashMap<>();
+    fallbackChange.put("old", previousModel);
+    fallbackChange.put("new", modelName);
+    writes.appendAudit(
+        "model_binding.fallback_updated",
+        bindingId,
+        identity.userId(),
+        identity.role(),
+        AuditChanges.encode(Map.of("fallback_model", fallbackChange)),
+        writeJson(
+            Map.of(
+                "purpose", binding.purpose(),
+                "provider_id", providerId.toString(),
+                "model_name", modelName)));
+    return new ModelBindingPurposeDto.ModelBindingFallbackDto(
+        bindingId, providerId, provider.displayName(), modelName, now);
+  }
+
+  /** 清除对话绑定的备用降级模型配置，对照 Python {@code delete_model_binding_fallback}。 */
+  @Transactional
+  public void deleteFallback(UUID bindingId) {
+    JwtIdentity.Identity identity = actor();
+    requireAdmin(identity);
+    ModelBindingWriteQueries.BindingRow binding = writes.lockBinding(bindingId);
+    if (binding == null) throw new BindingNotFound();
+    ModelBindingWriteQueries.FallbackRow existing = writes.lockFallback(bindingId);
+    if (existing == null) return;
+    writes.deleteFallback(existing.id());
+    Map<String, Object> fallbackChange = new LinkedHashMap<>();
+    fallbackChange.put("old", existing.modelName());
+    fallbackChange.put("new", null);
+    writes.appendAudit(
+        "model_binding.fallback_deleted",
+        bindingId,
+        identity.userId(),
+        identity.role(),
+        AuditChanges.encode(Map.of("fallback_model", fallbackChange)),
+        writeJson(Map.of("purpose", binding.purpose(), "model_name", existing.modelName())));
+  }
+
+  /** 备用模型配置语义校验失败（非对话用途、与主模型相同或缺少视觉能力）。 */
+  public static final class FallbackValidationError extends RuntimeException {
+    /** 记录与 Python 一致的错误消息。 */
+    public FallbackValidationError(String message) {
+      super(message);
     }
   }
 

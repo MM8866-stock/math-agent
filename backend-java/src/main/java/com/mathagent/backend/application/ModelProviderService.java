@@ -120,6 +120,7 @@ public class ModelProviderService {
         model.isAvailableForSubagents(),
         objectOrEmpty(model.getCapabilities()),
         model.getSource(),
+        model.getId(),
         MicrosPrice.format(model.getInputPriceMicros()),
         MicrosPrice.format(model.getOutputPriceMicros()),
         model.getPriceUpdatedAt());

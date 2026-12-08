@@ -39,8 +39,11 @@ public class ModelBindingService {
   public List<ModelBindingPurposeDto> list() {
     requireAdmin();
     List<String> purposes = BindingParameters.PURPOSES;
-    Map<String, List<ModelBindingEntity>> grouped =
-        bindings.groupByPurpose(purposes, bindings.bindings(purposes));
+    List<ModelBindingEntity> allBindings = bindings.bindings(purposes);
+    List<UUID> allIds = allBindings.stream().map(ModelBindingEntity::getId).toList();
+    Map<UUID, ModelBindingPurposeDto.ModelBindingFallbackDto> fallbacks =
+        allIds.isEmpty() ? Map.of() : bindings.fallbacksByBindingIds(allIds);
+    Map<String, List<ModelBindingEntity>> grouped = bindings.groupByPurpose(purposes, allBindings);
     List<UUID> embeddingIds = new ArrayList<>();
     for (ModelBindingEntity binding : grouped.get(BindingParameters.QUESTION_EMBEDDING_PURPOSE)) {
       embeddingIds.add(binding.getId());
@@ -54,15 +57,24 @@ public class ModelBindingService {
       result.add(
           new ModelBindingPurposeDto(
               purpose,
-              latestWithStatus(versions, "active"),
-              latestWithStatus(versions, "ready"),
-              latestWithStatus(versions, "draft"),
-              versions.stream().map(ModelBindingService::toDto).toList(),
+              latestWithStatus(versions, "active", fallbacks),
+              latestWithStatus(versions, "ready", fallbacks),
+              latestWithStatus(versions, "draft", fallbacks),
+              versions.stream().map(b -> toDto(b, fallbacks.get(b.getId()))).toList(),
               purpose.equals(BindingParameters.QUESTION_EMBEDDING_PURPOSE)
                   ? toRebuildDto(rebuild)
                   : null));
     }
     return result;
+  }
+
+  /** 读取单条绑定的已审批备用降级模型摘要；绑定不存在抛 404，未配置返回 null。 */
+  @Transactional(readOnly = true)
+  public ModelBindingPurposeDto.ModelBindingFallbackDto getFallback(UUID bindingId) {
+    requireAdmin();
+    ModelBindingEntity row = bindings.binding(bindingId);
+    if (row == null) throw new ModelBindingWriteService.BindingNotFound();
+    return bindings.fallbackOf(bindingId);
   }
 
   /**
@@ -72,20 +84,25 @@ public class ModelBindingService {
    */
   public ModelBindingPurposeDto.ModelBindingDto project(java.util.UUID bindingId) {
     ModelBindingEntity row = bindings.binding(bindingId);
-    return row == null ? null : toDto(row);
+    return row == null ? null : toDto(row, bindings.fallbackOf(bindingId));
   }
 
   /** 版本已按 config_version 降序，因此第一条同状态的行就是「最新的那个」。 */
   private static ModelBindingPurposeDto.ModelBindingDto latestWithStatus(
-      List<ModelBindingEntity> versions, String status) {
+      List<ModelBindingEntity> versions,
+      String status,
+      Map<UUID, ModelBindingPurposeDto.ModelBindingFallbackDto> fallbacks) {
     for (ModelBindingEntity binding : versions) {
-      if (status.equals(binding.getStatus())) return toDto(binding);
+      if (status.equals(binding.getStatus())) {
+        return toDto(binding, fallbacks.get(binding.getId()));
+      }
     }
     return null;
   }
 
   /** 单个绑定的响应投影；参数经响应层校验并补默认值。 */
-  private static ModelBindingPurposeDto.ModelBindingDto toDto(ModelBindingEntity binding) {
+  private static ModelBindingPurposeDto.ModelBindingDto toDto(
+      ModelBindingEntity binding, ModelBindingPurposeDto.ModelBindingFallbackDto fallback) {
     return new ModelBindingPurposeDto.ModelBindingDto(
         binding.getId(),
         binding.getPurpose(),
@@ -97,7 +114,8 @@ public class ModelBindingService {
         binding.getEmbeddingNamespaceState(),
         binding.isEnabled(),
         binding.getCreatedAt(),
-        binding.getUpdatedAt());
+        binding.getUpdatedAt(),
+        fallback);
   }
 
   /** 重建任务投影；null 原样返回。 */

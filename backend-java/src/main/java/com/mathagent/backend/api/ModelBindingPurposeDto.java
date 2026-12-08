@@ -27,6 +27,15 @@ public record ModelBindingPurposeDto(
     List<ModelBindingDto> versions,
     EmbeddingRebuildDto latestRebuild) {
 
+  /** 对话绑定的已审批备用降级模型摘要，对照 Python {@code ModelBindingFallbackResponse}。 */
+  @JsonNaming(PropertyNamingStrategies.SnakeCaseStrategy.class)
+  public record ModelBindingFallbackDto(
+      UUID bindingId,
+      UUID providerId,
+      String providerName,
+      String modelName,
+      @JsonSerialize(using = ModelProviderDto.PydanticTimestamp.class) OffsetDateTime approvedAt) {}
+
   /** 单个绑定版本，对照 Python {@code ModelBindingResponse}。 */
   @JsonNaming(PropertyNamingStrategies.SnakeCaseStrategy.class)
   public record ModelBindingDto(
@@ -40,7 +49,36 @@ public record ModelBindingPurposeDto(
       String namespaceState,
       boolean enabled,
       @JsonSerialize(using = ModelProviderDto.PydanticTimestamp.class) OffsetDateTime createdAt,
-      @JsonSerialize(using = ModelProviderDto.PydanticTimestamp.class) OffsetDateTime updatedAt) {}
+      @JsonSerialize(using = ModelProviderDto.PydanticTimestamp.class) OffsetDateTime updatedAt,
+      ModelBindingFallbackDto fallback) {
+    /** 兼容不带 fallback 的构造。 */
+    public ModelBindingDto(
+        UUID id,
+        String purpose,
+        UUID providerId,
+        String modelName,
+        JsonNode parameters,
+        int configVersion,
+        String status,
+        String namespaceState,
+        boolean enabled,
+        OffsetDateTime createdAt,
+        OffsetDateTime updatedAt) {
+      this(
+          id,
+          purpose,
+          providerId,
+          modelName,
+          parameters,
+          configVersion,
+          status,
+          namespaceState,
+          enabled,
+          createdAt,
+          updatedAt,
+          null);
+    }
+  }
 
   /** 向量重建任务，对照 Python {@code EmbeddingRebuildResponse}；只有题目向量用途会带。 */
   @JsonNaming(PropertyNamingStrategies.SnakeCaseStrategy.class)

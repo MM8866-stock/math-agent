@@ -676,6 +676,14 @@ public class ApiErrors {
         .body(ErrorResponses.body("VERSION_CONFLICT", ex.getMessage(), ex.details()));
   }
 
+  /** 备用模型语义校验失败：与 Python 的 VALIDATION_ERROR 同码同消息。 */
+  @ExceptionHandler(ModelBindingWriteService.FallbackValidationError.class)
+  ResponseEntity<Map<String, Object>> fallbackValidationError(
+      ModelBindingWriteService.FallbackValidationError ex) {
+    return ResponseEntity.status(HttpStatus.BAD_REQUEST)
+        .body(ErrorResponses.body("VALIDATION_ERROR", ex.getMessage(), null));
+  }
+
   /** 非管理员访问模型绑定入口：与 Python require_admin 同码同消息。 */
   @ExceptionHandler(ModelBindingService.AdminRequired.class)
   ResponseEntity<Map<String, Object>> modelBindingAdminRequired() {

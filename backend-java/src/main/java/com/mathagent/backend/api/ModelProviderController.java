@@ -165,7 +165,9 @@ public class ModelProviderController {
   public ModelProviderTestDto test(
       @PathVariable("provider_id") String providerId, @RequestBody Map<String, Object> body) {
     return writes.testProvider(
-        UuidParameter.parse(providerId, "provider_id"), requiredVersion(body));
+        UuidParameter.parse(providerId, "provider_id"),
+        requiredVersion(body),
+        optionalModelName(body));
   }
 
   /**
@@ -200,6 +202,31 @@ public class ModelProviderController {
           Map.of("ge", 1));
     }
     return version;
+  }
+
+  /** 请求体里的可选 {@code model_name}：非空时去空白、不得只剩空白且长度不超过 256。 */
+  private static String optionalModelName(Map<String, Object> body) {
+    if (!body.containsKey("model_name") || body.get("model_name") == null) return null;
+    Object raw = body.get("model_name");
+    if (!(raw instanceof String text)) {
+      throw new RequestValidation(
+          "string_type", "body", "model_name", "Input should be a valid string", raw, null);
+    }
+    String trimmed = text.strip();
+    if (trimmed.isEmpty()) {
+      throw new RequestValidation(
+          "value_error", "body", "model_name", "model_name must not be empty", raw, null);
+    }
+    if (trimmed.length() > 256) {
+      throw new RequestValidation(
+          "string_too_long",
+          "body",
+          "model_name",
+          "String should have at most 256 characters",
+          raw,
+          Map.of("max_length", 256));
+    }
+    return trimmed;
   }
 
   /**

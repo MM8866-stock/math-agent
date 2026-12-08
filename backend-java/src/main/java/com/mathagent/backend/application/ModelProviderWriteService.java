@@ -18,6 +18,7 @@ import com.mathagent.backend.integration.outbound.PinnedHttpsClient;
 import com.mathagent.backend.integration.outbound.ProviderTarget;
 import com.mathagent.backend.integration.outbound.ProviderTargetResolver;
 import com.mathagent.backend.persistence.ModelProviderEntity;
+import com.mathagent.backend.persistence.ModelProviderModelEntity;
 import com.mathagent.backend.persistence.ModelProviderQueries;
 import com.mathagent.backend.persistence.ModelProviderWriteQueries;
 import com.mathagent.backend.security.JwtIdentity;
@@ -113,6 +114,17 @@ public class ModelProviderWriteService {
    */
   @Transactional
   public ModelProviderTestDto testProvider(UUID providerId, int expectedVersion) {
+    return testProvider(providerId, expectedVersion, null);
+  }
+
+  /**
+   * 测试提供方连通性（可指定已配置的单个模型）并记录结果，对照 Python {@code test_model_provider}。
+   *
+   * <p>顺序照搬 Python：先读快照（不加锁）→ 出站探测 → 再锁行校验版本 → 回写。 版本冲突因此是在探测**之后**才发现的，与 Python 一致。
+   */
+  @Transactional
+  public ModelProviderTestDto testProvider(
+      UUID providerId, int expectedVersion, String targetModelName) {
     JwtIdentity.Identity identity = actor();
     requireAdmin(identity);
     ModelProviderEntity snapshot = reads.provider(providerId);
@@ -122,7 +134,7 @@ public class ModelProviderWriteService {
     Map<String, String> headers = secrets.decryptProviderHeaders(snapshot.getHeadersCiphertext());
     ModelSecretCipher.DecryptedSecret decrypted =
         secrets.decryptWithRotation(snapshot.getApiKeyCiphertext());
-    ProbeTarget target = resolveProbeTarget(providerId);
+    ProbeTarget target = resolveProbeTarget(providerId, targetModelName);
 
     OffsetDateTime testedAt = OffsetDateTime.now(ZoneOffset.UTC);
     long startedAt = System.nanoTime();
@@ -369,6 +381,30 @@ public class ModelProviderWriteService {
    * <p>完全没有绑定时**不假定向量模型**，退到 {@code /models} 只验地址与密钥 —— 纯切题服务商没有 embedding 能力，硬套向量口径会永远失败。
    */
   ProbeTarget resolveProbeTarget(UUID providerId) {
+    return resolveProbeTarget(providerId, null);
+  }
+
+  /** 支持按指定已配置模型构造探测目标；未指定时沿用绑定两级优先级逻辑。 */
+  ProbeTarget resolveProbeTarget(UUID providerId, String targetModelName) {
+    if (targetModelName != null && !targetModelName.isBlank()) {
+      String trimmed = targetModelName.strip();
+      ModelProviderModelEntity matched = null;
+      for (ModelProviderModelEntity model : reads.modelsOfProvider(providerId)) {
+        if (trimmed.equals(model.getModelId())) {
+          matched = model;
+          break;
+        }
+      }
+      if (matched == null) {
+        throw new UpdateRejected("Selected model is not configured on this provider");
+      }
+      if (matched.isSupportsChat()) {
+        return new ProbeTarget(
+            "chat", null, matched.getModelId(), "/chat/completions", EXPECTED_DIMENSION);
+      }
+      return new ProbeTarget(
+          "embedding", null, matched.getModelId(), "/embeddings", EXPECTED_DIMENSION);
+    }
     List<Object[]> bindings = writes.bindingsOfProvider(providerId);
     Object[] best = null;
     int bestStatus = Integer.MAX_VALUE;
@@ -437,7 +473,7 @@ public class ModelProviderWriteService {
     return value != null && value.isInt() && value.asInt() > 0 ? value.asInt() : fallback;
   }
 
-  /** 按探测目标发起一次出站请求；任何失败都收敛成 failed，不抛给调用方。 */
+  /** 按探测目标与协议风格发起一次出站请求；任何失败都收敛成 failed，不抛给调用方。 */
   private Probe runProbe(
       ProbeTarget target,
       String apiUrl,
@@ -445,67 +481,49 @@ public class ModelProviderWriteService {
       Map<String, String> headers,
       ModelSecretCipher.DecryptedSecret decrypted) {
     long startedAt = System.nanoTime();
+    String normalizedStyle = ProviderProbeProtocol.normalizeApiStyle(apiStyle);
     try {
       ProviderTarget resolved = targets.resolvePublic(apiUrl);
       String apiKey = new String(decrypted.bytes(), StandardCharsets.UTF_8);
-      Map<String, String> requestHeaders = new LinkedHashMap<>(headers);
-      requestHeaders.put("Authorization", "Bearer " + apiKey);
       PinnedHttpsClient.Request request;
       if ("models".equals(target.kind())) {
         request =
-            PinnedHttpsClient.Request.get(
-                PinnedHttpsClient.operationPath(resolved, "/models"), requestHeaders);
+            ProviderProbeProtocol.buildModelsRequest(resolved, normalizedStyle, apiKey, headers);
       } else if ("embedding".equals(target.kind())) {
-        requestHeaders.put("Content-Type", "application/json");
         request =
-            new PinnedHttpsClient.Request(
-                "POST",
-                PinnedHttpsClient.operationPath(resolved, target.apiPath()),
-                requestHeaders,
-                JSON.writeValueAsBytes(
-                    Map.of(
-                        "model",
-                        target.modelName(),
-                        "input",
-                        EMBEDDING_PROBE_INPUT,
-                        "dimensions",
-                        target.dimension(),
-                        "encoding_format",
-                        "float")));
+            ProviderProbeProtocol.buildEmbeddingRequest(
+                resolved,
+                normalizedStyle,
+                apiKey,
+                target.modelName(),
+                target.apiPath(),
+                target.dimension(),
+                headers);
       } else {
-        requestHeaders.put("Content-Type", "application/json");
+        String responseFormat = target.purpose() == null ? "text" : "json_object";
         request =
-            new PinnedHttpsClient.Request(
-                "POST",
-                PinnedHttpsClient.operationPath(resolved, target.apiPath()),
-                requestHeaders,
-                JSON.writeValueAsBytes(
-                    Map.of(
-                        "model",
-                        target.modelName(),
-                        "messages",
-                        List.of(Map.of("role", "user", "content", CHAT_PROBE_INPUT)),
-                        "temperature",
-                        0.0,
-                        "top_p",
-                        1.0,
-                        "max_tokens",
-                        CHAT_PROBE_MAX_OUTPUT_TOKENS,
-                        "response_format",
-                        Map.of("type", "json_object"))));
+            ProviderProbeProtocol.buildChatRequest(
+                resolved,
+                normalizedStyle,
+                apiKey,
+                target.modelName(),
+                target.apiPath(),
+                responseFormat,
+                headers);
       }
       HttpResponseReader.Response response = client.send(resolved, request, PROBE_TIMEOUT);
-      return judge(target, response, startedAt);
+      return judge(target, normalizedStyle, response, startedAt);
     } catch (Exception error) {
       return new Probe("failed", elapsedMs(startedAt), "request_failed");
     }
   }
 
-  /** 按探测类型判定响应是否算成功。 */
+  /** 按探测类型与协议判定响应是否算成功。 */
   private static Probe judge(
-      ProbeTarget target, HttpResponseReader.Response response, long startedAt) {
+      ProbeTarget target, String apiStyle, HttpResponseReader.Response response, long startedAt) {
     if (response.status() != 200) {
-      return new Probe("failed", elapsedMs(startedAt), "request_failed");
+      String reason = "chat".equals(target.kind()) ? "http_" + response.status() : "request_failed";
+      return new Probe("failed", elapsedMs(startedAt), reason);
     }
     try {
       if ("models".equals(target.kind())) {
@@ -514,23 +532,16 @@ public class ModelProviderWriteService {
       }
       JsonNode payload = JSON.readTree(response.body());
       if ("embedding".equals(target.kind())) {
-        JsonNode data = payload.path("data");
-        JsonNode embedding =
-            data.isArray() && data.size() == 1 ? data.get(0).path("embedding") : null;
-        boolean valid =
-            embedding != null && embedding.isArray() && embedding.size() == target.dimension();
+        ProviderProbeProtocol.EmbeddingParseResult parsed =
+            ProviderProbeProtocol.parseEmbedding(payload, apiStyle, target.modelName());
+        boolean valid = parsed.dimension() != null && parsed.dimension() == target.dimension();
         return valid
             ? new Probe("success", elapsedMs(startedAt), null)
             : new Probe("failed", elapsedMs(startedAt), "invalid_embedding_response");
       }
-      // 对话探测只判断是否返回了非空文本内容。
-      JsonNode choices = payload.path("choices");
-      JsonNode content =
-          choices.isArray() && choices.size() > 0
-              ? choices.get(0).path("message").path("content")
-              : null;
-      boolean valid = content != null && content.isTextual() && !content.asText().isBlank();
-      return valid
+      ProviderProbeProtocol.ChatParseResult parsed =
+          ProviderProbeProtocol.parseChat(payload, apiStyle, target.modelName());
+      return parsed.valid()
           ? new Probe("success", elapsedMs(startedAt), null)
           : new Probe("failed", elapsedMs(startedAt), "invalid_chat_response");
     } catch (Exception error) {

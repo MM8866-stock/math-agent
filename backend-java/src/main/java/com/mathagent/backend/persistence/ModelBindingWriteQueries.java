@@ -6,6 +6,7 @@ package com.mathagent.backend.persistence;
 
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.Query;
+import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -308,6 +309,73 @@ public class ModelBindingWriteQueries {
     query.setParameter("actorRole", actorRole);
     query.setParameter("changes", changesJson);
     query.setParameter("evidence", evidenceJson);
+    query.executeUpdate();
+  }
+
+  /** 加锁读出的备用降级模型行：id 与模型名。 */
+  public record FallbackRow(UUID id, String modelName) {}
+
+  /** 锁住绑定对应的备用降级模型行；未配置返回 null。 */
+  public FallbackRow lockFallback(UUID bindingId) {
+    Query query =
+        em.createNativeQuery(
+            "SELECT id, model_name FROM model_binding_fallbacks WHERE binding_id = :bindingId"
+                + " FOR UPDATE");
+    query.setParameter("bindingId", bindingId);
+    List<?> rows = query.getResultList();
+    if (rows.isEmpty()) return null;
+    Object[] row = (Object[]) rows.get(0);
+    return new FallbackRow((UUID) row[0], String.valueOf(row[1]));
+  }
+
+  /** 新建绑定的已审批备用降级模型行。 */
+  public void insertFallback(
+      UUID id,
+      UUID bindingId,
+      UUID providerRevisionId,
+      String modelName,
+      UUID approvedBy,
+      OffsetDateTime approvedAt) {
+    Query query =
+        em.createNativeQuery(
+            "INSERT INTO model_binding_fallbacks (id, binding_id, provider_revision_id,"
+                + " model_name, parameters, prompt_version, output_schema_version, approved_by,"
+                + " approved_at, created_at) VALUES (:id, :bindingId, :revisionId, :modelName,"
+                + " CAST('{}' AS jsonb), 'binding-fallback-v1', 'v1', :approvedBy, :approvedAt,"
+                + " now())");
+    query.setParameter("id", id);
+    query.setParameter("bindingId", bindingId);
+    query.setParameter("revisionId", providerRevisionId);
+    query.setParameter("modelName", modelName);
+    query.setParameter("approvedBy", approvedBy);
+    query.setParameter("approvedAt", approvedAt);
+    query.executeUpdate();
+  }
+
+  /** 更新绑定的已审批备用降级模型行。 */
+  public void updateFallback(
+      UUID fallbackId,
+      UUID providerRevisionId,
+      String modelName,
+      UUID approvedBy,
+      OffsetDateTime approvedAt) {
+    Query query =
+        em.createNativeQuery(
+            "UPDATE model_binding_fallbacks SET provider_revision_id = :revisionId,"
+                + " model_name = :modelName, approved_by = :approvedBy, approved_at = :approvedAt"
+                + " WHERE id = :id");
+    query.setParameter("id", fallbackId);
+    query.setParameter("revisionId", providerRevisionId);
+    query.setParameter("modelName", modelName);
+    query.setParameter("approvedBy", approvedBy);
+    query.setParameter("approvedAt", approvedAt);
+    query.executeUpdate();
+  }
+
+  /** 删除绑定的备用降级模型行。 */
+  public void deleteFallback(UUID fallbackId) {
+    Query query = em.createNativeQuery("DELETE FROM model_binding_fallbacks WHERE id = :id");
+    query.setParameter("id", fallbackId);
     query.executeUpdate();
   }
 }

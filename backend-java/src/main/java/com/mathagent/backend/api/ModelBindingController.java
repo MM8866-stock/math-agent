@@ -15,6 +15,7 @@ import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -101,6 +102,27 @@ public class ModelBindingController {
       @PathVariable("binding_id") String bindingId, @RequestBody Map<String, Object> body) {
     return writes.setEnabled(
         UuidParameter.parse(bindingId, "binding_id"), requiredVersion(body), true);
+  }
+
+  /** 读取对话绑定的已审批备用降级模型；未配置返回 null。 */
+  @GetMapping("/settings/model-bindings/{binding_id}/fallback")
+  public ModelBindingPurposeDto.ModelBindingFallbackDto getFallback(
+      @PathVariable("binding_id") String bindingId) {
+    return bindings.getFallback(UuidParameter.parse(bindingId, "binding_id"));
+  }
+
+  /** 设置或更新对话绑定的已审批备用降级模型。 */
+  @PutMapping("/settings/model-bindings/{binding_id}/fallback")
+  public ModelBindingPurposeDto.ModelBindingFallbackDto upsertFallback(
+      @PathVariable("binding_id") String bindingId, @RequestBody Map<String, Object> body) {
+    return writes.upsertFallback(UuidParameter.parse(bindingId, "binding_id"), body);
+  }
+
+  /** 清除对话绑定的备用降级模型配置。 */
+  @DeleteMapping("/settings/model-bindings/{binding_id}/fallback")
+  public ResponseEntity<Void> deleteFallback(@PathVariable("binding_id") String bindingId) {
+    writes.deleteFallback(UuidParameter.parse(bindingId, "binding_id"));
+    return ResponseEntity.noContent().build();
   }
 
   /**
