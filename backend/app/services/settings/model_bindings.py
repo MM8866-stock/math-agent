@@ -31,6 +31,7 @@ from app.models.embedding_refresh_failure import EmbeddingRefreshFailure
 from app.models.import_job import ImportJob, ImportJobStatus
 from app.models.audit_event import AuditEvent
 from app.models.model_binding import ModelBinding, ModelBindingStatus
+from app.models.model_binding_fallback import ModelBindingFallback
 from app.models.model_provider import ModelProvider
 from app.models.model_provider_model import ModelProviderModel
 from app.models.model_provider_revision import ModelProviderRevision
@@ -40,6 +41,8 @@ from app.models.question_embedding import QuestionEmbedding
 from app.schemas.process_policy import review_policy_parameters
 from app.schemas.settings import (
     EmbeddingRebuildResponse,
+    ModelBindingFallbackResponse,
+    ModelBindingFallbackUpsert,
     ModelBindingPurposeResponse,
     ModelBindingResponse,
     ModelBindingTestResponse,
@@ -870,6 +873,11 @@ async def delete_unactivated_model_binding(
         deleted_rebuilds = len(rebuilds)
         await db.flush()
 
+    await db.execute(
+        delete(ModelBindingFallback).where(
+            ModelBindingFallback.binding_id == binding.id
+        )
+    )
     await db.delete(binding)
     await db.flush()
     await append_audit_event(
@@ -1271,3 +1279,163 @@ async def test_model_binding(
         probe=probe,
         actor=actor,
     )
+
+
+async def get_model_binding_fallback(
+    db: AsyncSession,
+    *,
+    binding_id: uuid.UUID,
+) -> ModelBindingFallbackResponse | None:
+    """读取对话绑定的已审批备用降级模型；未配置时返回 None。"""
+    binding = await db.get(ModelBinding, binding_id)
+    if binding is None:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Model binding not found")
+    fallback = await db.scalar(
+        select(ModelBindingFallback).where(
+            ModelBindingFallback.binding_id == binding_id
+        )
+    )
+    if fallback is None:
+        return None
+    revision = await db.get(ModelProviderRevision, fallback.provider_revision_id)
+    provider = await db.get(ModelProvider, revision.provider_id) if revision else None
+    return ModelBindingFallbackResponse(
+        binding_id=fallback.binding_id,
+        provider_id=revision.provider_id if revision else binding.provider_id,
+        provider_name=provider.display_name if provider else "服务商不可用",
+        model_name=fallback.model_name,
+        approved_at=fallback.approved_at,
+    )
+
+
+async def upsert_model_binding_fallback(
+    db: AsyncSession,
+    *,
+    binding_id: uuid.UUID,
+    body: ModelBindingFallbackUpsert,
+    actor: Identity,
+) -> ModelBindingFallbackResponse:
+    """为对话用途绑定设置或更新唯一的已审批备用降级模型。"""
+    binding = await db.scalar(
+        select(ModelBinding)
+        .where(ModelBinding.id == binding_id)
+        .with_for_update()
+    )
+    if binding is None:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Model binding not found")
+    if binding.purpose not in CHAT_CHANNEL_PURPOSES:
+        raise BusinessError(
+            ErrorCode.VALIDATION_ERROR,
+            "Only chat model bindings support approved fallback configuration",
+        )
+    if binding.provider_id == body.provider_id and binding.model_name == body.model_name:
+        raise BusinessError(
+            ErrorCode.VALIDATION_ERROR,
+            "备用模型不能与主模型相同",
+        )
+    provider = await db.scalar(
+        select(ModelProvider)
+        .where(ModelProvider.id == body.provider_id)
+        .with_for_update()
+    )
+    if provider is None:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Model provider not found")
+    if not provider.is_enabled:
+        raise BusinessError(
+            ErrorCode.VERSION_CONFLICT,
+            "Model provider must be enabled before configuring a fallback",
+        )
+    model = await _configured_model(
+        db,
+        provider=provider,
+        model_name=body.model_name,
+        capability="chat",
+    )
+    if binding.purpose in _VISION_PROBE_PURPOSES and model.supports_images is not True:
+        raise BusinessError(
+            ErrorCode.VALIDATION_ERROR,
+            "该用途需要能接收图片的备用模型",
+        )
+    revision_id = await _current_provider_revision_id(db, provider)
+    now = datetime.now(timezone.utc)
+    existing = await db.scalar(
+        select(ModelBindingFallback)
+        .where(ModelBindingFallback.binding_id == binding.id)
+        .with_for_update()
+    )
+    previous_model = existing.model_name if existing else None
+    if existing is None:
+        existing = ModelBindingFallback(
+            binding_id=binding.id,
+            provider_revision_id=revision_id,
+            model_name=body.model_name,
+            parameters={},
+            prompt_version="binding-fallback-v1",
+            output_schema_version="v1",
+            approved_by=actor.user_id,
+            approved_at=now,
+        )
+        db.add(existing)
+    else:
+        existing.provider_revision_id = revision_id
+        existing.model_name = body.model_name
+        existing.approved_by = actor.user_id
+        existing.approved_at = now
+    await db.flush()
+    await append_audit_event(
+        db,
+        entity_type="model_binding",
+        entity_id=binding.id,
+        action="model_binding.fallback_updated",
+        actor=actor,
+        changes={"fallback_model": {"old": previous_model, "new": body.model_name}},
+        evidence={
+            "purpose": binding.purpose,
+            "provider_id": str(provider.id),
+            "model_name": body.model_name,
+        },
+    )
+    await db.commit()
+    return ModelBindingFallbackResponse(
+        binding_id=binding.id,
+        provider_id=provider.id,
+        provider_name=provider.display_name,
+        model_name=body.model_name,
+        approved_at=existing.approved_at,
+    )
+
+
+async def delete_model_binding_fallback(
+    db: AsyncSession,
+    *,
+    binding_id: uuid.UUID,
+    actor: Identity,
+) -> None:
+    """清除对话绑定的备用降级模型配置。"""
+    binding = await db.scalar(
+        select(ModelBinding)
+        .where(ModelBinding.id == binding_id)
+        .with_for_update()
+    )
+    if binding is None:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Model binding not found")
+    existing = await db.scalar(
+        select(ModelBindingFallback)
+        .where(ModelBindingFallback.binding_id == binding.id)
+        .with_for_update()
+    )
+    if existing is None:
+        return
+    old_model = existing.model_name
+    await db.delete(existing)
+    await db.flush()
+    await append_audit_event(
+        db,
+        entity_type="model_binding",
+        entity_id=binding.id,
+        action="model_binding.fallback_deleted",
+        actor=actor,
+        changes={"fallback_model": {"old": old_model, "new": None}},
+        evidence={"purpose": binding.purpose, "model_name": old_model},
+    )
+    await db.commit()

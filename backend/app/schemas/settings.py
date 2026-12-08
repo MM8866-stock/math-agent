@@ -219,6 +219,7 @@ class ModelProviderModelInput(_StrictSettingsModel):
 class ModelProviderModelResponse(ModelProviderModelInput):
     """服务商模型的响应形态，source 额外允许 cache。"""
     source: Literal["remote", "cache", "custom", "legacy"] = "custom"
+    provider_model_id: uuid.UUID | None = None
 
     # 单价只出现在响应里：改价走专用接口，服务商更新不接受这两个字段。
     input_price: str | None = None
@@ -733,6 +734,26 @@ class MetadataChatDraftCreate(QuestionSplitDraftCreate):
 class ModelBindingTestRequest(_StrictSettingsModel):
     """绑定测试请求，只带乐观锁 version。"""
     version: int = Field(ge=1, strict=True)
+
+
+class ModelBindingFallbackUpsert(_StrictSettingsModel):
+    """设置或更新对话绑定的已审批备用降级模型。"""
+    provider_id: uuid.UUID
+    model_name: str = Field(max_length=256, strict=True)
+
+    @field_validator("model_name")
+    @classmethod
+    def validate_model_name(cls, value: str) -> str:
+        return _strip_non_empty(value, field_name="model_name")
+
+
+class ModelBindingFallbackResponse(_StrictSettingsModel):
+    """对话绑定的已审批备用降级模型摘要。"""
+    binding_id: uuid.UUID
+    provider_id: uuid.UUID
+    provider_name: str
+    model_name: str
+    approved_at: datetime
 
 
 class ModelBindingResponse(_StrictSettingsModel):

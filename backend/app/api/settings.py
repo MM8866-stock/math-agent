@@ -30,6 +30,8 @@ from app.schemas.settings import (
     LayoutCapacityVersionRequest,
     QuestionLayoutParameters,
     ModelAuditEventResponse,
+    ModelBindingFallbackResponse,
+    ModelBindingFallbackUpsert,
     ModelBindingPurposeResponse,
     ModelBindingResponse,
     ModelBindingTestRequest,
@@ -55,10 +57,13 @@ from app.services.settings.model_bindings import (
     activate_chat_binding,
     create_chat_binding_draft,
     create_question_embedding_draft,
+    delete_model_binding_fallback,
     delete_unactivated_model_binding,
+    get_model_binding_fallback,
     list_model_bindings,
     set_model_binding_enabled,
     test_model_binding,
+    upsert_model_binding_fallback,
 )
 from app.services.settings.layout_capacity import create_layout_capacity_version
 from app.services.settings.model_audit import list_model_audit_events
@@ -467,6 +472,51 @@ async def post_model_binding_reactivate(
         enabled=True,
         actor=actor,
     )
+
+
+@router.get(
+    "/model-bindings/{binding_id}/fallback",
+    response_model=ModelBindingFallbackResponse | None,
+)
+async def get_model_binding_fallback_route(
+    binding_id: uuid.UUID,
+    db: AsyncSession = Depends(get_async_session),
+    actor: Identity = Depends(require_admin),
+):
+    """读取对话绑定的备用降级模型；未配置返回 null。"""
+    del actor
+    return await get_model_binding_fallback(db, binding_id=binding_id)
+
+
+@router.put(
+    "/model-bindings/{binding_id}/fallback",
+    response_model=ModelBindingFallbackResponse,
+)
+async def put_model_binding_fallback_route(
+    binding_id: uuid.UUID,
+    body: ModelBindingFallbackUpsert,
+    db: AsyncSession = Depends(get_async_session),
+    actor: Identity = Depends(require_admin),
+):
+    """设置或更新对话绑定的已审批备用降级模型。"""
+    return await upsert_model_binding_fallback(
+        db, binding_id=binding_id, body=body, actor=actor
+    )
+
+
+@router.delete(
+    "/model-bindings/{binding_id}/fallback",
+    status_code=status.HTTP_204_NO_CONTENT,
+    response_class=Response,
+)
+async def delete_model_binding_fallback_route(
+    binding_id: uuid.UUID,
+    db: AsyncSession = Depends(get_async_session),
+    actor: Identity = Depends(require_admin),
+):
+    """清除对话绑定的备用降级模型配置。"""
+    await delete_model_binding_fallback(db, binding_id=binding_id, actor=actor)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.get("/embedding-rebuilds/{rebuild_id}")

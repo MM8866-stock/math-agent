@@ -2193,6 +2193,7 @@ def _updated_provider_headers(
 def _model_response(row: ModelProviderModel, *, source: str | None = None) -> ModelProviderModelResponse:
     return ModelProviderModelResponse(
         id=row.model_id,
+        provider_model_id=row.id,
         display_name=row.display_name,
         alias=row.alias,
         context_window=row.context_window,

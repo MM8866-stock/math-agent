@@ -1287,3 +1287,75 @@ async def test_provider_draft_probe_supports_chat_without_persisting(http_client
     assert body["probe_kind"] == "chat"
     assert body["response_model"] == "draft-chat"
 
+
+async def test_model_binding_fallback_crud_and_provider_model_id(
+    http_client, db_session, provider
+):
+    """校验备用降级模型增删查及服务商模型列表返回 provider_model_id。"""
+    providers_resp = await http_client.get(
+        "/api/v1/settings/model-providers",
+        headers=_headers(),
+    )
+    assert providers_resp.status_code == 200
+    models = providers_resp.json()[0]["models"]
+    assert all(item["provider_model_id"] for item in models)
+
+    backup_provider = await _seed_provider(db_session, images=True)
+    text_only_provider = await _seed_provider(db_session, images=False)
+    binding = await _seed_binding(
+        db_session,
+        provider,
+        purpose=VISION_PURPOSE,
+        status=ModelBindingStatus.active,
+        config_version=1,
+    )
+
+    empty_resp = await http_client.get(
+        f"/api/v1/settings/model-bindings/{binding.id}/fallback",
+        headers=_headers(),
+    )
+    assert empty_resp.status_code == 200
+    assert empty_resp.json() is None
+
+    same_resp = await http_client.put(
+        f"/api/v1/settings/model-bindings/{binding.id}/fallback",
+        headers=_headers(),
+        json={"provider_id": str(provider.id), "model_name": CHAT_MODEL},
+    )
+    assert same_resp.status_code == 400
+
+    no_img_resp = await http_client.put(
+        f"/api/v1/settings/model-bindings/{binding.id}/fallback",
+        headers=_headers(),
+        json={"provider_id": str(text_only_provider.id), "model_name": CHAT_MODEL},
+    )
+    assert no_img_resp.status_code == 400
+
+    put_resp = await http_client.put(
+        f"/api/v1/settings/model-bindings/{binding.id}/fallback",
+        headers=_headers(),
+        json={"provider_id": str(backup_provider.id), "model_name": CHAT_MODEL},
+    )
+    assert put_resp.status_code == 200
+    assert put_resp.json()["provider_id"] == str(backup_provider.id)
+    assert put_resp.json()["model_name"] == CHAT_MODEL
+
+    get_resp = await http_client.get(
+        f"/api/v1/settings/model-bindings/{binding.id}/fallback",
+        headers=_headers(),
+    )
+    assert get_resp.status_code == 200
+    assert get_resp.json()["model_name"] == CHAT_MODEL
+
+    del_resp = await http_client.delete(
+        f"/api/v1/settings/model-bindings/{binding.id}/fallback",
+        headers=_headers(),
+    )
+    assert del_resp.status_code == 204
+    after_resp = await http_client.get(
+        f"/api/v1/settings/model-bindings/{binding.id}/fallback",
+        headers=_headers(),
+    )
+    assert after_resp.json() is None
+
+
