@@ -23,6 +23,7 @@ from app.services.safe_http import (
     SystemPublicResolver,
     resolve_public_https_target,
 )
+from app.services.zjw.collector import DEFAULT_USER_AGENT
 from app.services.zjw.question_cookie import (
     MAX_COOKIE_FILE_BYTES,
     PAGE_HOST,
@@ -275,7 +276,13 @@ async def _probe(cookie_header: str) -> tuple[CheckedStatus, ProbeReason | None,
                 follow_redirects=False, trust_env=False,
             ) as client, client.stream(
                 "GET", PROBE_URL,
-                headers={"Cookie": cookie_header, "Accept-Encoding": "identity", "Cache-Control": "no-cache"},
+                headers={
+                    "Cookie": cookie_header,
+                    "Accept-Encoding": "identity",
+                    "Cache-Control": "no-cache",
+                    "Referer": f"https://{PAGE_HOST}/",
+                    "User-Agent": DEFAULT_USER_AGENT,
+                },
             ) as response:
                 code = response.status_code
                 body = "" if 300 <= code < 400 or code in RESTRICTED_STATUS_REASONS else await _read_body(response)

@@ -73,6 +73,8 @@ class _Network:
         assert str(request.url) == PROBE_URL
         assert request.method == "GET"
         assert request.headers["accept-encoding"] == "identity"
+        assert request.headers["referer"] == "https://zujuan.xkw.com/"
+        assert request.headers["user-agent"] == "MathAgent-ZJW-Discovery/1.0"
         assert self.responses, "No second or redirected request was authorized in this test"
         response = self.responses.popleft()
         if isinstance(response, Exception):
