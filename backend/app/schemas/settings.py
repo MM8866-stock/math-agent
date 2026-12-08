@@ -384,6 +384,19 @@ class ModelProviderVersionRequest(_StrictSettingsModel):
     version: int = Field(ge=1, strict=True)
 
 
+class ModelProviderTestRequest(ModelProviderVersionRequest):
+    """测试服务商连通性的请求体：支持可选指定已配置的单个模型。"""
+    model_name: str | None = Field(default=None, max_length=256, strict=True)
+
+    @field_validator("model_name")
+    @classmethod
+    def validate_model_name(cls, value: str | None) -> str | None:
+        """model_name 可为空；非空时去空白且不得只剩空白。"""
+        if value is None:
+            return None
+        return _strip_non_empty(value, field_name="model_name")
+
+
 class ModelProviderResponse(_StrictSettingsModel):
     """服务商详情响应：不含明文密钥，只给掩码与请求头名称。"""
     id: uuid.UUID
@@ -423,17 +436,29 @@ class ModelProviderTestResponse(_StrictSettingsModel):
 
 
 class ModelProviderProbeRequest(_StrictSettingsModel):
-    """保存前试探测：不落库，直接拿表单里的地址、密钥和模型名发起真实请求。"""
+    """保存前试探测：不落库，直接拿表单里的地址、密钥、协议、请求头和模型名发起真实请求。"""
 
     api_url: str = Field(max_length=2048, strict=True)
-    api_key: str = Field(min_length=8, max_length=4096, strict=True)
+    api_key: str | None = Field(default=None, max_length=4096, strict=True)
     model_name: str = Field(max_length=256, strict=True)
+    probe_kind: Literal["embedding", "chat"] = "embedding"
+    api_style: Literal["chat_completions", "responses", "anthropic_messages", "google_generative_ai"] = "chat_completions"
+    headers: dict[str, str] | None = None
+    provider_id: uuid.UUID | None = None
 
     @field_validator("api_key")
     @classmethod
-    def validate_api_key(cls, value: str) -> str:
-        """规范化密钥：去空白并校验最小长度。"""
+    def validate_api_key(cls, value: str | None) -> str | None:
+        """密钥非空时规范化并校验最小长度。"""
+        if value is None or not value.strip():
+            return None
         return _normalize_api_key(value)
+
+    @field_validator("headers")
+    @classmethod
+    def validate_headers(cls, value):
+        """校验并规范化自定义请求头。"""
+        return _validate_headers(value)
 
     @field_validator("api_url")
     @classmethod
@@ -447,9 +472,19 @@ class ModelProviderProbeRequest(_StrictSettingsModel):
         """model_name 去空白且不得为空。"""
         return _strip_non_empty(value, field_name="model_name")
 
+    @model_validator(mode="after")
+    def validate_credentials(self):
+        """新建服务商草稿探测时必须提供 API Key；已有服务商探测时可复用已保存密钥。"""
+        if self.provider_id is None and not self.api_key:
+            raise ValueError("api_key must contain at least 8 characters")
+        if self.probe_kind == "embedding" and self.api_style in {"responses", "anthropic_messages"}:
+            raise ValueError(f"{self.api_style} does not support embeddings")
+        return self
+
 
 class ModelProviderProbeResponse(_StrictSettingsModel):
-    """保存前试探测的结果：状态、耗时、期望与实际维度以及失败原因。"""
+    """保存前试探测的结果：状态、耗时、探测类型、期望与实际维度以及失败原因。"""
+    probe_kind: Literal["embedding", "chat"] = "embedding"
     status: str
     latency_ms: int = Field(ge=0)
     tested_at: datetime

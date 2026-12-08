@@ -1197,3 +1197,93 @@ async def test_metadata_binding_switches_back_without_creating_versions(
     assert rows[second.id]["status"] is ModelBindingStatus.retired
     assert await _purpose_version_count(purpose) == 2
     assert await _active_count(purpose) == 1
+
+
+async def test_provider_test_accepts_explicit_model_name_and_rejects_unconfigured(
+    http_client, provider
+):
+    """校验服务商测试可指定已配置的单个模型，并拒绝未配置的模型名。"""
+    import httpx
+    from app.main import app
+    from app.services.settings.model_providers import (
+        ModelProviderHttpGateway,
+        get_model_http_gateway,
+    )
+
+    class Resolver:
+        async def resolve(self, hostname, port):
+            return ("93.184.216.34",)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/embeddings"):
+            return httpx.Response(
+                200,
+                json={"model": EMBEDDING_MODEL, "data": [{"embedding": [0.1] * 1024}]},
+            )
+        return httpx.Response(
+            200,
+            json={"model": CHAT_MODEL, "choices": [{"message": {"content": '{"ok":true}'}}]},
+        )
+
+    app.dependency_overrides[get_model_http_gateway] = lambda: ModelProviderHttpGateway(
+        resolver=Resolver(),
+        transport=httpx.MockTransport(handler),
+    )
+    endpoint = f"/api/v1/settings/model-providers/{provider.id}/test"
+    ok_resp = await http_client.post(
+        endpoint,
+        headers=_headers(),
+        json={"version": provider.version, "model_name": EMBEDDING_MODEL},
+    )
+    assert ok_resp.status_code == 200
+    assert ok_resp.json()["probe_kind"] == "embedding"
+    assert ok_resp.json()["model_name"] == EMBEDDING_MODEL
+
+    bad_resp = await http_client.post(
+        endpoint,
+        headers=_headers(),
+        json={"version": ok_resp.json()["version"], "model_name": "not-configured-model"},
+    )
+    assert bad_resp.status_code == 400
+    assert bad_resp.json()["error"]["code"] == "VALIDATION_ERROR"
+
+
+async def test_provider_draft_probe_supports_chat_without_persisting(http_client):
+    """校验保存前草稿探测支持对话模型且不落库。"""
+    import httpx
+    from app.main import app
+    from app.services.settings.model_providers import (
+        ModelProviderHttpGateway,
+        get_model_http_gateway,
+    )
+
+    class Resolver:
+        async def resolve(self, hostname, port):
+            return ("93.184.216.34",)
+
+    app.dependency_overrides[get_model_http_gateway] = lambda: ModelProviderHttpGateway(
+        resolver=Resolver(),
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(
+                200,
+                json={"model": "draft-chat", "choices": [{"message": {"content": '{"ok":true}'}}]},
+            )
+        ),
+    )
+    resp = await http_client.post(
+        "/api/v1/settings/model-providers/probe",
+        headers=_headers(),
+        json={
+            "api_url": "https://api.example.com/v1",
+            "api_key": "sk-draft-probe-test-key",
+            "model_name": "draft-chat",
+            "probe_kind": "chat",
+            "api_style": "chat_completions",
+        },
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["status"] == "success"
+    assert body["probe_kind"] == "chat"
+    assert body["response_model"] == "draft-chat"
+

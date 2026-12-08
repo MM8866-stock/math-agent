@@ -2695,6 +2695,7 @@ async def _get_provider_snapshot(
     expected_version: int,
     submitted_models: list[ModelProviderModelInput] | None = None,
     prefer_configured_models: bool = True,
+    target_model_name: str | None = None,
 ) -> ModelProviderSnapshot:
     provider = await db.get(ModelProvider, provider_id)
     if provider is None:
@@ -2707,7 +2708,15 @@ async def _get_provider_snapshot(
         )
     # 外部 HTTP 期间不持有数据库事务；提交模型时不读取业务绑定作为探测目标。
     models = tuple(await _provider_model_rows(db, provider.id))
-    if submitted_models is not None:
+    if target_model_name is not None:
+        matched = next((item for item in models if item.id == target_model_name), None)
+        if matched is None:
+            raise BusinessError(
+                ErrorCode.VALIDATION_ERROR,
+                "Selected model is not configured on this provider",
+            )
+        probe_target = _probe_target_from_models([matched])
+    elif submitted_models is not None:
         probe_target = _probe_target_from_models(submitted_models)
     elif prefer_configured_models and models:
         probe_target = _probe_target_from_models(models)
@@ -2893,14 +2902,16 @@ async def test_model_provider(
     *,
     provider_id: uuid.UUID,
     expected_version: int,
+    model_name: str | None = None,
     actor: Identity,
     gateway: ModelProviderHttpGateway,
 ) -> ModelProviderTestResponse:
-    """测试提供方连通性并记录结果。"""
+    """测试提供方连通性（可指定已配置的单个模型）并记录结果。"""
     snapshot = await _get_provider_snapshot(
         db,
         provider_id,
         expected_version=expected_version,
+        target_model_name=model_name,
     )
     decrypted = _decrypt_provider_secret(snapshot.api_key_ciphertext)
     # 用该 provider 真实关联的模型与参数测试，而不是硬编码的常量模型。
@@ -2948,27 +2959,76 @@ async def test_model_provider(
 
 
 async def probe_provider_draft(
+    db: AsyncSession | None = None,
     *,
     body: ModelProviderProbeRequest,
     gateway: ModelProviderHttpGateway,
 ) -> ModelProviderProbeResponse:
-    """用表单里的地址、密钥和模型名发起真实探测，不写入任何数据。
+    """用表单里的地址、密钥、协议与模型名发起真实探测，不写入任何数据。
 
-    模型名可以自由填写，但返回向量的维度必须与向量列声明的维度一致，
-    否则该模型无法写入 question_embeddings。维度不匹配时仍回报真实维度，
-    便于调用方直接展示差异而不是只给一个失败结论。
+    支持对话（chat）与向量（embedding）两种探测类型。向量探测仍校验维度一致性；
+    编辑已有服务商时可复用已保存密钥（仅限接口地址未变化，避免把旧密钥发往新地址）。
     """
 
     started_at = time.perf_counter()
+    api_key = body.api_key or ""
+    headers = dict(body.headers or {})
+    if body.provider_id is not None and db is not None:
+        provider = await db.get(ModelProvider, body.provider_id)
+        if provider is None:
+            raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Model provider not found")
+        if provider.api_base_url != body.api_url:
+            if not api_key:
+                return ModelProviderProbeResponse(
+                    probe_kind=body.probe_kind,
+                    status="failed",
+                    latency_ms=0,
+                    tested_at=datetime.now(timezone.utc),
+                    expected_dimension=_EXPECTED_EMBEDDING_DIMENSION,
+                    failure_reason="api_key_required_for_changed_endpoint",
+                )
+        elif not api_key:
+            try:
+                api_key = _decrypt_provider_secret(provider.api_key_ciphertext).plaintext
+            except (ModelSecretConfigurationError, ModelSecretDecryptionError):
+                return ModelProviderProbeResponse(
+                    probe_kind=body.probe_kind,
+                    status="failed",
+                    latency_ms=0,
+                    tested_at=datetime.now(timezone.utc),
+                    expected_dimension=_EXPECTED_EMBEDDING_DIMENSION,
+                    failure_reason="api_key_unreadable",
+                )
+        previous_headers = decrypt_provider_headers(provider.headers_ciphertext)
+        headers = {
+            key: previous_headers.get(key, value) if value == "****" else value
+            for key, value in headers.items()
+        }
+        await db.commit()
     try:
-        probe = await gateway.probe_embedding(
-            api_url=body.api_url,
-            api_key=body.api_key,
-            model=body.model_name,
-            input_text=_PROVIDER_TEST_INPUT,
-            dimensions=_EXPECTED_EMBEDDING_DIMENSION,
-            encoding_format="float",
-        )
+        if body.probe_kind == "chat":
+            probe = await gateway.probe_chat(
+                api_url=body.api_url,
+                api_key=api_key,
+                model=body.model_name,
+                prompt=_PROVIDER_CHAT_TEST_INPUT,
+                response_format="text",
+                timeout_seconds=_PROVIDER_PROBE_TIMEOUT_SECONDS,
+                api_style=body.api_style,
+                custom_headers=headers,
+            )
+        else:
+            probe = await gateway.probe_embedding(
+                api_url=body.api_url,
+                api_key=api_key,
+                model=body.model_name,
+                input_text=_PROVIDER_TEST_INPUT,
+                dimensions=_EXPECTED_EMBEDDING_DIMENSION,
+                encoding_format="float",
+                timeout_seconds=_PROVIDER_PROBE_TIMEOUT_SECONDS,
+                api_style=body.api_style,
+                custom_headers=headers,
+            )
     except BusinessError:
         probe = ProviderConnectionProbe(
             status="failed",
@@ -2977,6 +3037,7 @@ async def probe_provider_draft(
             failure_reason="provider_validation_failed",
         )
     return ModelProviderProbeResponse(
+        probe_kind=body.probe_kind,
         status=probe.status,
         latency_ms=probe.latency_ms,
         tested_at=probe.tested_at,

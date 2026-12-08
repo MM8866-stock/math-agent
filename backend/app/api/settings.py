@@ -39,6 +39,7 @@ from app.schemas.settings import (
     ModelProviderProbeRequest,
     ModelProviderProbeResponse,
     ModelProviderResponse,
+    ModelProviderTestRequest,
     ModelProviderTestResponse,
     ModelProviderUpdate,
     ModelProviderVersionRequest,
@@ -549,11 +550,12 @@ async def get_model_providers(
 async def post_model_provider_probe(
     body: ModelProviderProbeRequest = Depends(parse_model_provider_probe),
     gateway=Depends(get_model_http_gateway),
+    db: AsyncSession = Depends(get_async_session),
     actor: Identity = Depends(require_admin),
 ):
-    """保存前试探测：不落库，直接验证地址、密钥与模型名是否可用。"""
+    """保存前试探测：不落库，直接验证地址、密钥、协议与模型是否可用。"""
 
-    return await probe_provider_draft(body=body, gateway=gateway)
+    return await probe_provider_draft(db, body=body, gateway=gateway)
 
 
 @router.post(
@@ -658,16 +660,17 @@ async def patch_model_provider(
 async def post_model_provider_test(
     request: Request,
     provider_id: uuid.UUID,
-    body: ModelProviderVersionRequest,
+    body: ModelProviderTestRequest,
     gateway=Depends(get_model_http_gateway),
     db: AsyncSession = Depends(get_async_session),
     actor: Identity = Depends(require_admin),
 ):
-    """按 version 测试提供方连通性；失败时返回失败详情。"""
+    """按 version 测试提供方连通性（可指定已配置的单个模型）；失败时返回失败详情。"""
     result = await test_model_provider(
         db,
         provider_id=provider_id,
         expected_version=body.version,
+        model_name=body.model_name,
         actor=actor,
         gateway=gateway,
     )
