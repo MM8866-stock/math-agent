@@ -1,6 +1,7 @@
 """AI 审核三层闭环防护单元测试（确定性公式防误修、重试思考升档、高风险二轮只读复核）。"""
 from __future__ import annotations
 
+import time
 from types import SimpleNamespace
 import uuid
 
@@ -14,6 +15,7 @@ from app.services.imports.ai_review_safeguards import (
     escalated_thinking_level,
     evaluate_verification_response,
     high_risk_repair_reasons,
+    sanitize_jsonb_payload,
     validate_repair_corrections,
 )
 
@@ -21,7 +23,7 @@ from app.services.imports.ai_review_safeguards import (
 def test_validate_repair_corrections_accepts_valid_latex_currency_and_plain_tab():
     validate_repair_corrections({
         "stem_text": (
-            r"商品价格为 $100，已知 $f(x)=\left(\frac{1}{2}\right)^x$，求 $\$100$ 元在 $\{a, b\}$ 下的值，"
+            r"价格为 $100，求 $2 + 3$。已知 $f(x)=\left(\frac{1}{2}\right)^x$，求 $\$100$ 元在 $\{a, b\}$ 下的值，"
             r"且 $x \leftarrow 1$，以及 \(a+b=1\) 和 \[c=2\]。"
             "普通文本中的制表符 A\tanswer 不应误判。"
         ),
@@ -46,7 +48,9 @@ def test_validate_repair_corrections_accepts_valid_latex_currency_and_plain_tab(
         (r"多余右括号 $\frac{1}{2}}$", "多余的右花括号"),
         (r"定界符不配对 $\left(\frac{1}{2})$", r"\left(1) 与 \right(0)"),
         (r"跨片段抵消应被拦截 $\left(x$ 与 $y\right)$", r"\left(1) 与 \right(0)"),
+        (r"顺序颠倒应被拦截 $\right)x\left($", r"\right 出现在对应的 \left 之前"),
         (r"未闭合环境 $\begin{align} x=1$", r"\begin{align} 未闭合"),
+        (r"跨片段环境应被拦截 $\begin{align}x$ 与 $y\end{align}$", r"\begin{align} 未闭合"),
         (r"多余结束环境 $\end{align}$", r"\end{align} 缺少匹配"),
     ],
 )
@@ -59,7 +63,6 @@ def test_validate_repair_corrections_rejects_corrupted_latex(bad_text, expected_
 
 
 def test_escalated_thinking_level_requires_explicit_capabilities_and_never_regresses():
-    # 缺少或为空的能力列表不得盲目升档
     assert escalated_thinking_level("off", None) is None
     assert escalated_thinking_level("minimal", []) is None
     assert escalated_thinking_level("inherit", ["off", "minimal", "low"]) is None
@@ -74,12 +77,10 @@ def test_escalated_thinking_level_requires_explicit_capabilities_and_never_regre
     assert escalated_thinking_level("xhigh", full) == "max"
     assert escalated_thinking_level("max", full) is None
 
-    # 跳过模型不支持的档位
     assert escalated_thinking_level("off", ["off", "low", "high"]) == "low"
     assert escalated_thinking_level("low", ["off", "low", "high"]) == "high"
     assert escalated_thinking_level("high", ["off", "low", "high"]) is None
 
-    # 主审从 medium 升到 high 且已达模型上限时，二轮必须保持 high 而非回落到 medium
     run = _Run(
         job_id=uuid.uuid4(),
         token="tok",
@@ -99,7 +100,7 @@ def test_escalated_thinking_level_requires_explicit_capabilities_and_never_regre
     assert recorded == "high"
 
 
-def test_high_risk_repair_reasons_distinguishes_minor_vs_major_edits():
+def test_high_risk_repair_reasons_handles_long_repetitive_text_quickly():
     original = {
         "stem_text": "某工厂甲厂与乙产共同生产零件，已知甲厂每天生产 100 件，求总产量。",
         "answer_text": "200",
@@ -124,8 +125,22 @@ def test_high_risk_repair_reasons_distinguishes_minor_vs_major_edits():
         {"stem_text": "已知函数 $f(x) = x^3 - 3ax^2 + 2bx + c$ 在区间 $[0, 2]$ 上单调递增，求参数 $a, b$ 的取值范围。"},
     )
 
+    # 长重复文本（4000 字仅改中间 1 字）不得阻塞（应毫秒级返回且判为小改）
+    long_old = "a" * 2000 + "x" + "a" * 2000
+    long_new = "a" * 2000 + "y" + "a" * 2000
+    t0 = time.monotonic()
+    assert high_risk_repair_reasons({"stem_text": long_old}, {"stem_text": long_new}) == []
+    assert time.monotonic() - t0 < 0.2
 
-def test_post_repair_verification_projects_figures_checks_budget_and_handles_outcomes():
+    # 超长整段改写保守触发复核且不得阻塞
+    t1 = time.monotonic()
+    assert "large_rewrite:stem_text" in high_risk_repair_reasons(
+        {"stem_text": "a" * 4000}, {"stem_text": "b" * 4000},
+    )
+    assert time.monotonic() - t1 < 0.2
+
+
+def test_post_repair_verification_projects_figures_checks_budget_nul_and_outcomes():
     base_request = {
         "candidate_id": "cand-1",
         "bundle_hash": "a" * 64,
@@ -162,18 +177,15 @@ def test_post_repair_verification_projects_figures_checks_budget_and_handles_out
     v_req = build_verification_request(base_request, original=original, corrections=corrections, reasons=reasons)
     assert v_req["schema"] == POST_REPAIR_VERIFY_SCHEMA
     assert len(v_req["echo_token"]) == 12
-    # 不得将内部 artifact_id 泄露给复核模型
     user_text = v_req["messages"][1]["content"][0]["text"]
     assert "art-secret-1" not in user_text
     assert '"figure_id":"fig-1"' in user_text
 
-    # 超过 _max_input_chars 必须显式报错以按单题降级
     tight_req = {**base_request, "_max_input_chars": 50}
     with pytest.raises(ReviewFailure) as size_err:
         build_verification_request(tight_req, original=original, corrections=corrections, reasons=reasons)
     assert size_err.value.code == "ai_review_post_repair_verify_input_too_large"
 
-    # 复核通过：维持原状态（passed 或 needs_review）与 corrections
     ok_raw = {
         "schema_version": POST_REPAIR_VERIFY_SCHEMA,
         "echo_token": v_req["echo_token"],
@@ -193,7 +205,6 @@ def test_post_repair_verification_projects_figures_checks_budget_and_handles_out
     assert final_ok.result == base_decision.result
     assert meta_ok["verified"] is True
 
-    # 一轮 needs_review 带局部修正，二轮通过后仍保留 needs_review
     nr_decision = Decision("needs_review", {"transcription": {"status": "failed"}}, [{"code": "x", "message": "m"}], {}, {"raw": 1}, {"schema_version": "question-ai-review-transcription-v6"}, corrections)
     final_nr_ok, _ = _apply_verify_outcome(
         nr_decision, reasons=reasons, thinking_level="low", verified=True, issues=[],
@@ -201,7 +212,6 @@ def test_post_repair_verification_projects_figures_checks_budget_and_handles_out
     assert final_nr_ok.status == "needs_review"
     assert final_nr_ok.corrections == corrections
 
-    # 复核否决：清空 corrections 与 result，避免 _save() 误消解门禁或写 marker
     bad_raw = {
         "schema_version": POST_REPAIR_VERIFY_SCHEMA,
         "echo_token": v_req["echo_token"],
@@ -220,7 +230,21 @@ def test_post_repair_verification_projects_figures_checks_budget_and_handles_out
     assert any(item["code"] == "ai_review_post_repair_verify_failed" for item in final_bad.issues)
     assert meta_bad["verified"] is False
 
-    # 重复 JSON 键必须拒绝
+    # 含 \u0000 的响应必须被拒绝，且 sanitize_jsonb_payload 转义后可安全写入 PostgreSQL JSONB
+    nul_raw = {
+        "schema_version": POST_REPAIR_VERIFY_SCHEMA,
+        "echo_token": v_req["echo_token"],
+        "inspected_image_ids": ["part:p1", "figure:fig-1"],
+        "verified": False,
+        "issues": [{"field": "stem_text", "message": "含非法\x00字符"}],
+    }
+    with pytest.raises(ReviewFailure) as nul_err:
+        evaluate_verification_response(nul_raw, v_req)
+    assert nul_err.value.code == "ai_review_post_repair_verify_invalid"
+    sanitized = sanitize_jsonb_payload(nul_raw)
+    assert "\x00" not in str(sanitized)
+    assert "\\u0000" in sanitized["issues"][0]["message"]
+
     dup_json = (
         f'{{"schema_version":"{POST_REPAIR_VERIFY_SCHEMA}","echo_token":"{v_req["echo_token"]}",'
         f'"inspected_image_ids":["part:p1","figure:fig-1"],"verified":false,"verified":true,"issues":[]}}'
@@ -229,7 +253,6 @@ def test_post_repair_verification_projects_figures_checks_budget_and_handles_out
         evaluate_verification_response(dup_json, v_req)
     assert dup_err.value.code == "ai_review_post_repair_verify_invalid"
 
-    # 令牌不一致必须报错
     with pytest.raises(ReviewFailure) as err:
         evaluate_verification_response({**ok_raw, "echo_token": "000000000000"}, v_req)
     assert err.value.code == "ai_review_post_repair_verify_mismatch"

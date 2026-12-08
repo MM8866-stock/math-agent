@@ -42,7 +42,7 @@ from app.services.imports.ai_review_materials import (
 )
 from app.services.imports.ai_review_safeguards import (
     build_verification_request, escalated_thinking_level, evaluate_verification_response,
-    high_risk_repair_reasons, validate_repair_corrections,
+    high_risk_repair_reasons, sanitize_jsonb_payload, validate_repair_corrections,
 )
 from app.services.imports.ai_review_transcription import TRANSCRIPTION_SCHEMA
 from app.services.imports.ai_review_transcription_v4 import (
@@ -1186,7 +1186,7 @@ def _run_candidate(db, run: _Run, claim: _Claim, reviewer, *, post_repair_verifi
                                 else _network_review(run, model, verify_request, v_logical_id)
                             )
                         )
-                        v_attempt["raw_result"] = private_raw_result(v_raw)
+                        v_attempt["raw_result"] = sanitize_jsonb_payload(private_raw_result(v_raw))
                         verified, v_issues = evaluate_verification_response(v_raw, verify_request)
                         v_attempt["status"] = "received"
                         attempts.append(v_attempt)
@@ -1443,7 +1443,7 @@ def _run_candidates_concurrently(db, run: _Run, *, concurrency: int) -> None:
             v_attempt = {"number": item.attempt_number, "status": "failed", "phase": "verify"}
             try:
                 v_raw = future.result()
-                v_attempt["raw_result"] = private_raw_result(v_raw)
+                v_attempt["raw_result"] = sanitize_jsonb_payload(private_raw_result(v_raw))
                 verified, v_issues = evaluate_verification_response(v_raw, item.verify_request)
                 v_attempt["status"] = "received"
                 item.attempts.append(v_attempt)
