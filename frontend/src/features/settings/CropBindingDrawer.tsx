@@ -31,7 +31,7 @@ interface CropBindingDrawerProps {
 export function CropBindingDrawer({ editor, providers, busy, stale, onReload, error, notice, onClose, onSave }: CropBindingDrawerProps) {
   const { config, source } = editor
   const configured = providers.filter((provider) => provider.enabled && provider.models.some((model) => model.supports_chat))
-  const [initial] = useState(() => ({
+  const [initial, setInitial] = useState(() => ({
     providerId: source?.provider_id || configured[0]?.id || '',
     modelName: source?.model_name || configured[0]?.models.find((model) => model.supports_chat)?.id || '',
   }))
@@ -84,8 +84,16 @@ export function CropBindingDrawer({ editor, providers, busy, stale, onReload, er
     if (!valid) { setValidation(imageBlocked ? config.imageWarning || '模型必须支持图片。' : '请选择已启用服务商中的聊天模型。'); return }
     submitting.current = true
     setValidation(null)
-    try { if (await onSave(providerId, modelName, keepOpen) && !keepOpen) onClose() }
-    finally { submitting.current = false }
+    try {
+      if (await onSave(providerId, modelName, keepOpen)) {
+        if (keepOpen) {
+          setModelName('')
+          setInitial({ providerId, modelName: '' })
+        } else {
+          onClose()
+        }
+      }
+    } finally { submitting.current = false }
   }
 
   return createPortal(

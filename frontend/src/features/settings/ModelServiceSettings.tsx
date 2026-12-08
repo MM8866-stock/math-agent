@@ -245,9 +245,16 @@ export function ModelServiceSettings() {
     },
   ]
 
-  // 汇总每个服务商被哪些用途引用（区分运行中受保护与历史配置），供服务商卡片明示阻塞原因及编辑前影响提醒。
+  // 汇总每个服务商被哪些用途引用（含主绑定与已审批备用模型），供服务商卡片明示阻塞原因及编辑前影响提醒。
   const allBindings = useMemo(() => purposes.flatMap((item) => item.versions), [purposes])
-  const boundProviderIds = useMemo(() => new Set(allBindings.map((binding) => binding.provider_id)), [allBindings])
+  const boundProviderIds = useMemo(() => {
+    const ids = new Set<string>()
+    for (const binding of allBindings) {
+      ids.add(binding.provider_id)
+      if (binding.fallback) ids.add(binding.fallback.provider_id)
+    }
+    return ids
+  }, [allBindings])
   const protectedProviderIds = useMemo(() => new Set(
     purposes
       .flatMap((item) => item.versions)
@@ -264,13 +271,17 @@ export function ModelServiceSettings() {
       allSet: Set<string>
       activeBindings: Array<{ purpose: string; modelName: string; enabled: boolean; status: string }>
     }>()
+    const ensureEntry = (providerId: string) => {
+      let entry = byProvider.get(providerId)
+      if (!entry) {
+        entry = { protectedSet: new Set(), historicalSet: new Set(), allSet: new Set(), activeBindings: [] }
+        byProvider.set(providerId, entry)
+      }
+      return entry
+    }
     for (const item of purposes) {
       for (const binding of item.versions) {
-        let entry = byProvider.get(binding.provider_id)
-        if (!entry) {
-          entry = { protectedSet: new Set(), historicalSet: new Set(), allSet: new Set(), activeBindings: [] }
-          byProvider.set(binding.provider_id, entry)
-        }
+        const entry = ensureEntry(binding.provider_id)
         entry.allSet.add(item.purpose)
         if (PROTECTED_BINDING_STATUSES.has(binding.status)) {
           entry.protectedSet.add(item.purpose)
@@ -284,6 +295,20 @@ export function ModelServiceSettings() {
           }
         } else {
           entry.historicalSet.add(item.purpose)
+        }
+        if (binding.fallback) {
+          const fallbackEntry = ensureEntry(binding.fallback.provider_id)
+          fallbackEntry.allSet.add(item.purpose)
+          if (PROTECTED_BINDING_STATUSES.has(binding.status) && (binding.status !== 'active' || binding.enabled)) {
+            fallbackEntry.activeBindings.push({
+              purpose: item.purpose,
+              modelName: binding.fallback.model_name,
+              enabled: binding.enabled,
+              status: binding.status,
+            })
+          } else {
+            fallbackEntry.historicalSet.add(item.purpose)
+          }
         }
       }
     }

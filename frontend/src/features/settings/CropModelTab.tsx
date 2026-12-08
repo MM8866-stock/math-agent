@@ -139,7 +139,7 @@ export function CropModelTab({ purposes, providers, splitPurpose, onRefresh }: C
       if (kind === 'activate') return activateModelBinding(binding.id, binding.config_version)
       if (kind === 'reactivate') return reactivateModelBinding(binding.id, binding.config_version)
       if (kind === 'deactivate') return deactivateModelBinding(binding.id, binding.config_version)
-      if (kind === 'delete') return deleteModelBinding(binding.id, binding.config_version)
+      if (kind === 'delete') return deleteModelBinding(binding.id, binding.config_version, binding.status)
       if (kind === 'inherit' && isRecognitionPurpose(config.purpose)) return restoreRecognitionInheritance(config.purpose, binding.config_version)
       return Promise.reject(new Error('Unsupported crop binding action'))
     }

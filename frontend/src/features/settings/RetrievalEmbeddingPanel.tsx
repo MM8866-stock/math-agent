@@ -64,15 +64,14 @@ export function RetrievalEmbeddingPanel({ purpose, providers, onRefresh }: {
   const confirm = async () => {
     if (!confirmation) return
     const { action, binding } = confirmation
-    const calls = {
-      activate: activateModelBinding,
-      deactivate: deactivateModelBinding,
-      reactivate: reactivateModelBinding,
-      delete: deleteModelBinding,
+    const call = () => {
+      if (action === 'activate') return activateModelBinding(binding.id, binding.config_version)
+      if (action === 'deactivate') return deactivateModelBinding(binding.id, binding.config_version)
+      if (action === 'reactivate') return reactivateModelBinding(binding.id, binding.config_version)
+      return deleteModelBinding(binding.id, binding.config_version, binding.status)
     }
-    if (await run(() => calls[action](binding.id, binding.config_version))) {
-      setConfirmation(null)
-    }
+    await run(call)
+    setConfirmation(null)
   }
 
   const versions = purpose?.versions || []

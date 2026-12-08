@@ -5,7 +5,7 @@
 
 'use client'
 
-import { useEffect, useId, useMemo, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 
 import {
   deleteModelBindingFallback,
@@ -42,6 +42,7 @@ export function FallbackDialog({
   const [modelName, setModelName] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
+  const eligibleProvidersRef = useRef<ModelProviderDto[]>([])
 
   const eligibleProviders = useMemo(
     () =>
@@ -71,6 +72,10 @@ export function FallbackDialog({
   )
 
   useEffect(() => {
+    eligibleProvidersRef.current = eligibleProviders
+  }, [eligibleProviders])
+
+  useEffect(() => {
     let cancelled = false
     void getModelBindingFallback(binding.id)
       .then((fallback) => {
@@ -79,8 +84,8 @@ export function FallbackDialog({
         if (fallback) {
           setProviderId(fallback.provider_id)
           setModelName(fallback.model_name)
-        } else if (eligibleProviders[0]) {
-          const firstProvider = eligibleProviders[0]
+        } else if (eligibleProvidersRef.current[0]) {
+          const firstProvider = eligibleProvidersRef.current[0]
           const firstModel = firstProvider.models.find(
             (model) =>
               model.supports_chat
@@ -98,7 +103,7 @@ export function FallbackDialog({
         if (!cancelled) setLoading(false)
       })
     return () => { cancelled = true }
-  }, [binding.id, binding.model_name, binding.provider_id, eligibleProviders, requiresImages])
+  }, [binding.id, binding.model_name, binding.provider_id, requiresImages])
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {

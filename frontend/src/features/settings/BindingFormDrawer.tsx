@@ -82,7 +82,7 @@ export function BindingFormDrawer({
   const configured = providers.filter(
     (provider) => provider.enabled && provider.models.some((model) => modelMatchesCapability(model, capability)),
   )
-  const [initial] = useState(() => ({
+  const [initial, setInitial] = useState(() => ({
     providerId: source?.provider_id || configured[0]?.id || '',
     modelName:
       source?.model_name
@@ -152,8 +152,13 @@ export function BindingFormDrawer({
     submitting.current = true
     setValidation(null)
     try {
-      if (await onSave(providerId, modelName, keepOpen) && !keepOpen) {
-        onClose()
+      if (await onSave(providerId, modelName, keepOpen)) {
+        if (keepOpen) {
+          setModelName('')
+          setInitial({ providerId, modelName: '' })
+        } else {
+          onClose()
+        }
       }
     } finally {
       submitting.current = false

@@ -157,31 +157,30 @@ export function ChatBindingPanel({
   }
 
   const activate = async (binding: ModelBindingDto) => {
-    const succeeded = await run(() => activateModelBinding(binding.id, binding.config_version))
-    if (succeeded) setConfirmation(null)
+    await run(() => activateModelBinding(binding.id, binding.config_version))
+    setConfirmation(null)
   }
 
   const deactivate = async (binding: ModelBindingDto) => {
-    const succeeded = await run(() => deactivateModelBinding(binding.id, binding.config_version))
-    if (succeeded) setConfirmation(null)
+    await run(() => deactivateModelBinding(binding.id, binding.config_version))
+    setConfirmation(null)
   }
 
   const reactivate = async (binding: ModelBindingDto) => {
-    const succeeded = await run(() => reactivateModelBinding(binding.id, binding.config_version))
-    if (succeeded) setConfirmation(null)
+    await run(() => reactivateModelBinding(binding.id, binding.config_version))
+    setConfirmation(null)
   }
 
   const deleteBinding = async (binding: ModelBindingDto) => {
-    const succeeded = await run(() => deleteModelBinding(binding.id, binding.config_version))
-    if (succeeded) setConfirmation(null)
+    await run(() => deleteModelBinding(binding.id, binding.config_version, binding.status))
+    setConfirmation(null)
   }
 
   const confirm = async () => {
     if (!confirmation) return
     if (confirmation.kind === 'inherit' && canInherit) {
-      if (await run(() => restoreRecognitionInheritance(purpose, confirmation.binding.config_version))) {
-        setConfirmation(null)
-      }
+      await run(() => restoreRecognitionInheritance(purpose, confirmation.binding.config_version))
+      setConfirmation(null)
     }
     if (confirmation.kind === 'activate') await activate(confirmation.binding)
     if (confirmation.kind === 'deactivate') await deactivate(confirmation.binding)
@@ -249,29 +248,44 @@ export function ChatBindingPanel({
               </tr>
             </thead>
             <tbody>
-              {versions.length > 0 ? versions.map((binding) => (
-                <BindingRow
-                  key={binding.id}
-                  binding={binding}
-                  provider={providers.find((item) => item.id === binding.provider_id) ?? null}
-                  isCurrent={binding.id === active?.id}
-                  busy={busy}
-                  imagesOk={requiresImages
-                    ? modelImagesOk(providers, binding.provider_id, binding.model_name)
-                    : null}
-                  onTest={() => void run(() => testModelBinding(binding.id, binding.config_version, bindingTestTimeoutMs(binding.parameters)))}
-                  onEdit={() => {
-                    setError(null)
-                    setNotice(null)
-                    setDrawerSource(binding)
-                  }}
-                  onActivate={() => setConfirmation({ kind: 'activate', binding })}
-                  onDeactivate={() => setConfirmation({ kind: 'deactivate', binding })}
-                  onReactivate={() => setConfirmation({ kind: 'reactivate', binding })}
-                  onFallback={() => setFallbackBinding(binding)}
-                  onDelete={() => setConfirmation({ kind: 'delete', binding })}
-                />
-              )) : (
+              {versions.length > 0 ? versions.map((binding) => {
+                const fallbackProvider = binding.fallback
+                  ? (providers.find((item) => item.id === binding.fallback?.provider_id) ?? null)
+                  : null
+                const fallbackModel = binding.fallback
+                  ? (fallbackProvider?.models.find((item) => item.id === binding.fallback?.model_name) ?? null)
+                  : null
+                const fallbackAvailable = Boolean(
+                  binding.fallback
+                  && fallbackProvider?.enabled
+                  && fallbackModel?.supports_chat
+                  && (!requiresImages || fallbackModel.supports_images === true),
+                )
+                return (
+                  <BindingRow
+                    key={binding.id}
+                    binding={binding}
+                    provider={providers.find((item) => item.id === binding.provider_id) ?? null}
+                    isCurrent={binding.id === active?.id}
+                    busy={busy}
+                    fallbackAvailable={fallbackAvailable}
+                    imagesOk={requiresImages
+                      ? modelImagesOk(providers, binding.provider_id, binding.model_name)
+                      : null}
+                    onTest={() => void run(() => testModelBinding(binding.id, binding.config_version, bindingTestTimeoutMs(binding.parameters)))}
+                    onEdit={() => {
+                      setError(null)
+                      setNotice(null)
+                      setDrawerSource(binding)
+                    }}
+                    onActivate={() => setConfirmation({ kind: 'activate', binding })}
+                    onDeactivate={() => setConfirmation({ kind: 'deactivate', binding })}
+                    onReactivate={() => setConfirmation({ kind: 'reactivate', binding })}
+                    onFallback={() => setFallbackBinding(binding)}
+                    onDelete={() => setConfirmation({ kind: 'delete', binding })}
+                  />
+                )
+              }) : (
                 <tr>
                   <td colSpan={4} className="border-t border-slate-200 px-4 py-8 text-center text-sm text-slate-500">
                     {copy.empty}
@@ -335,6 +349,7 @@ function BindingRow({
   provider,
   isCurrent,
   busy,
+  fallbackAvailable,
   imagesOk,
   onTest,
   onEdit,
@@ -348,6 +363,7 @@ function BindingRow({
   provider: ModelProviderDto | null
   isCurrent: boolean
   busy: boolean
+  fallbackAvailable: boolean
   /** 该用途需要图片时为该绑定是否具备图片能力；不需要图片时为 null。 */
   imagesOk: boolean | null
   onTest: () => void
@@ -371,8 +387,11 @@ function BindingRow({
         {label !== binding.model_name ? <p className="mt-0.5 break-all text-xs text-slate-500">{binding.model_name}</p> : null}
         <div className="mt-1 flex flex-wrap items-center gap-1.5">
           {binding.fallback ? (
-            <span className="inline-flex rounded-full bg-indigo-50 px-2 py-0.5 text-xs font-medium text-indigo-700">
-              备用：{binding.fallback.model_name}
+            <span
+              title={fallbackAvailable ? `已审批备用：${binding.fallback.provider_name} · ${binding.fallback.model_name}` : '已审批备用模型当前不可用（服务商停用、模型已移除或能力不满足），运行时将跳过'}
+              className={`inline-flex rounded-full px-2 py-0.5 text-xs font-medium ${fallbackAvailable ? 'bg-indigo-50 text-indigo-700' : 'bg-amber-50 text-amber-800'}`}
+            >
+              {fallbackAvailable ? `备用：${binding.fallback.model_name}` : `备用不可用：${binding.fallback.model_name}`}
             </span>
           ) : null}
           {imagesOk === true ? (

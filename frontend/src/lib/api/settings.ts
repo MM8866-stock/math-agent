@@ -43,14 +43,14 @@ const MODEL_DISCOVERY_TIMEOUT_MS = 65 * 1000
 const BINDING_TEST_TIMEOUT_MARGIN_MS = 15 * 1000
 const BINDING_TIMEOUT_MAX_SECONDS = 300
 
-/** 绑定没给有效预算时按 30 秒兜底，给正数时按绑定预算封顶 300 秒，统一加余量。 */
+/** 绑定没给有效预算时按后端探测上限 90 秒兜底，给正数时按绑定预算封顶 300 秒，统一加余量。 */
 export function bindingTestTimeoutMs(
   parameters: { timeout_seconds?: number } | undefined,
 ): number {
   const seconds =
     typeof parameters?.timeout_seconds === 'number' && parameters.timeout_seconds > 0
       ? Math.min(parameters.timeout_seconds, BINDING_TIMEOUT_MAX_SECONDS)
-      : 30
+      : 90
   return seconds * 1000 + BINDING_TEST_TIMEOUT_MARGIN_MS
 }
 
@@ -234,9 +234,11 @@ export async function restoreRecognitionInheritance(purpose: RecognitionPurpose,
   return data
 }
 
-/** 删除指定绑定（按版本号做并发校验），无返回体。 */
-export async function deleteModelBinding(bindingId: string, version: number) {
-  await api.delete(`/settings/model-bindings/${bindingId}`, { params: { version } })
+/** 删除指定绑定（按版本号与可选预期状态做并发校验），无返回体。 */
+export async function deleteModelBinding(bindingId: string, version: number, expectedStatus?: string) {
+  await api.delete(`/settings/model-bindings/${bindingId}`, {
+    params: definedParams({ version, expected_status: expectedStatus }),
+  })
 }
 
 /** 测试绑定可用性；默认超时按绑定预算加余量，避免先于后端报超时。 */

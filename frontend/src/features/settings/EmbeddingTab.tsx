@@ -260,27 +260,28 @@ export function EmbeddingTab({ purpose, providers, onRefresh }: EmbeddingTabProp
         storeRebuildId(null)
       }
       await refreshAfterMutation()
-      setConfirmation(null)
     } catch (activateError) {
       setError(toErrorView(activateError).message)
+      await refreshAfterMutation(false)
     } finally {
+      setConfirmation(null)
       setBusy(false)
     }
   }
 
   const deleteBinding = async (binding: ModelBindingDto) => {
-    const succeeded = await run(() => deleteModelBinding(binding.id, binding.config_version))
-    if (succeeded) setConfirmation(null)
+    await run(() => deleteModelBinding(binding.id, binding.config_version, binding.status))
+    setConfirmation(null)
   }
 
   const deactivate = async (binding: ModelBindingDto) => {
-    const succeeded = await run(() => deactivateModelBinding(binding.id, binding.config_version))
-    if (succeeded) setConfirmation(null)
+    await run(() => deactivateModelBinding(binding.id, binding.config_version))
+    setConfirmation(null)
   }
 
   const reactivate = async (binding: ModelBindingDto) => {
-    const succeeded = await run(() => reactivateModelBinding(binding.id, binding.config_version))
-    if (succeeded) setConfirmation(null)
+    await run(() => reactivateModelBinding(binding.id, binding.config_version))
+    setConfirmation(null)
   }
 
   const mutateRebuild = async (
