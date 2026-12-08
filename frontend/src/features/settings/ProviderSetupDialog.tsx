@@ -5,7 +5,8 @@
 
 'use client'
 
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import {
@@ -112,6 +113,7 @@ export interface ProviderActiveBindingRef {
   modelName: string
   enabled: boolean
   status: string
+  role?: 'primary' | 'fallback'
 }
 
 const EMBEDDING_PURPOSES = new Set(['question_embedding', 'question_retrieval_embedding'])
@@ -126,12 +128,13 @@ const VISION_REQUIRED_PURPOSES = new Set([
 function computeImpactedBindings(
   activeBindings: ReadonlyArray<ProviderActiveBindingRef>,
   models: ReadonlyArray<ModelProviderModelInputDto>,
-): Array<{ purpose: string; modelName: string; reason: string }> {
+): Array<{ purpose: string; modelName: string; reason: string; role: 'primary' | 'fallback' }> {
   const byId = new Map(models.map((item) => [item.id, item]))
   const seen = new Set<string>()
-  const impacts: Array<{ purpose: string; modelName: string; reason: string }> = []
+  const impacts: Array<{ purpose: string; modelName: string; reason: string; role: 'primary' | 'fallback' }> = []
   for (const binding of activeBindings) {
-    const key = `${binding.purpose}:${binding.modelName}`
+    const role = binding.role ?? 'primary'
+    const key = `${binding.purpose}:${binding.modelName}:${role}`
     if (seen.has(key)) continue
     const model = byId.get(binding.modelName)
     let reason: string | null = null
@@ -146,7 +149,7 @@ function computeImpactedBindings(
     }
     if (reason) {
       seen.add(key)
-      impacts.push({ purpose: binding.purpose, modelName: binding.modelName, reason })
+      impacts.push({ purpose: binding.purpose, modelName: binding.modelName, reason, role })
     }
   }
   return impacts
@@ -167,6 +170,7 @@ export function ProviderSetupDialog({
   const titleId = useId()
   const advancedTitleId = useId()
   const editing = Boolean(provider)
+  const dialogRef = useRef<HTMLDialogElement>(null)
   const nameRef = useRef<HTMLInputElement>(null)
   const [name, setName] = useState(provider?.name || '')
   const [apiUrl, setApiUrl] = useState(provider?.api_url || '')
@@ -184,6 +188,7 @@ export function ProviderSetupDialog({
   const [urlTouched, setUrlTouched] = useState(false)
   const [imageReminderOpen, setImageReminderOpen] = useState(false)
   const [impactConfirmOpen, setImpactConfirmOpen] = useState(false)
+  const [discardOpen, setDiscardOpen] = useState(false)
   // 测试（成功或失败）都会让后端写入新的配置版本；之后的测试与保存都必须用这个版本。
   const [version, setVersion] = useState<number | null>(provider?.version ?? null)
   // 保存与测试互斥：状态还没重新渲染前，先用 ref 挡住快速连点造成的并发写入。
@@ -226,25 +231,37 @@ export function ProviderSetupDialog({
   )
 
   useEffect(() => {
+    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    const element = dialogRef.current
+    element?.showModal()
     nameRef.current?.focus()
+    const overflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    return () => {
+      element?.close()
+      document.body.style.overflow = overflow
+      if (previous?.isConnected) previous.focus()
+    }
   }, [])
+
+  const requestClose = useCallback(() => {
+    if (saving || testing) return
+    if (dirty) setDiscardOpen(true)
+    else onClose()
+  }, [dirty, onClose, saving, testing])
 
   const impactedBindings = useMemo(
     () => (editing ? computeImpactedBindings(activeBindings, models) : []),
     [activeBindings, editing, models],
   )
-
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || saving || testing) return
-      // 二次确认弹窗开着时，Esc 只关确认框，不关整个配置对话框。
-      if (imageReminderOpen || impactConfirmOpen) return
-      if (advancedOpen) setAdvancedOpen(false)
-      else onClose()
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [advancedOpen, imageReminderOpen, impactConfirmOpen, onClose, saving, testing])
+  const primaryImpacts = useMemo(
+    () => impactedBindings.filter((item) => item.role === 'primary'),
+    [impactedBindings],
+  )
+  const fallbackImpacts = useMemo(
+    () => impactedBindings.filter((item) => item.role === 'fallback'),
+    [impactedBindings],
+  )
 
   const chooseApiStyle = (next: ProviderApiStyle) => {
     setApiStyle(next)
@@ -505,13 +522,31 @@ export function ProviderSetupDialog({
   )
   const styleHint = API_STYLES.find((item) => item.value === apiStyle)?.hint
 
-  return (
-    <div className="provider-setup-overlay" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget && !saving && !testing) onClose() }}>
+  const hasConfirmModal = imageReminderOpen || impactConfirmOpen || discardOpen
+  const hasSubModal = advancedOpen || hasConfirmModal
+
+  return createPortal(
+    <dialog
+      ref={dialogRef}
+      aria-modal="true"
+      aria-labelledby={titleId}
+      className="provider-setup-overlay"
+      onCancel={(event) => {
+        event.preventDefault()
+        if (saving || testing) return
+        if (discardOpen) setDiscardOpen(false)
+        else if (imageReminderOpen || impactConfirmOpen) return
+        else if (advancedOpen) setAdvancedOpen(false)
+        else requestClose()
+      }}
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget && !hasSubModal) requestClose()
+      }}
+    >
       <section
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
         className="provider-setup-dialog"
+        inert={hasConfirmModal}
+        aria-hidden={hasConfirmModal || undefined}
         onMouseDown={(event) => event.stopPropagation()}
       >
         <header className="provider-setup-head">
@@ -524,7 +559,7 @@ export function ProviderSetupDialog({
             {!provider || dirty ? (
               <button type="button" disabled={!canProbeDraft} onClick={() => void probeDraft()}>{testing ? '测试中' : '测试草稿连接'}</button>
             ) : null}
-            <button type="button" disabled={saving || testing} onClick={onClose}>取消</button>
+            <button type="button" disabled={saving || testing} onClick={requestClose}>取消</button>
             <button type="button" className="primary" disabled={!canSave} onClick={() => void save()}>{saving ? '保存中' : '保存服务'}</button>
           </div>
         </header>
@@ -537,11 +572,17 @@ export function ProviderSetupDialog({
           {capabilityConflict ? <p role="alert" className="provider-setup-error">当前接口格式不支持向量请求，请单独取消模型的向量能力，或选择支持向量的接口格式。</p> : null}
           {impactedBindings.length > 0 ? (
             <div role="alert" className="provider-setup-error">
-              <p>当前修改会影响以下已绑定用途（保存后对应用途将不可用）：</p>
+              <p>
+                {primaryImpacts.length > 0 && fallbackImpacts.length > 0
+                  ? '当前修改会影响以下已绑定用途（主模型将不可用，备用模型将失去自动降级能力）：'
+                  : primaryImpacts.length > 0
+                    ? '当前修改会影响以下已绑定用途（保存后对应用途将不可用）：'
+                    : '当前修改会影响以下用途的备用模型（保存后将失去自动降级能力，不影响主模型）：'}
+              </p>
               <ul className="mt-1 list-disc pl-5">
                 {impactedBindings.map((item) => (
-                  <li key={`${item.purpose}:${item.modelName}`}>
-                    {toPurposeLabel(item.purpose)}（{item.modelName}）：{item.reason}
+                  <li key={`${item.purpose}:${item.modelName}:${item.role}`}>
+                    {toPurposeLabel(item.purpose)}（{item.modelName}{item.role === 'fallback' ? ' · 备用模型' : ''}）：{item.reason}
                   </li>
                 ))}
               </ul>
@@ -622,8 +663,14 @@ export function ProviderSetupDialog({
 
       <ConfirmDialog
         open={impactConfirmOpen}
-        title="保存将导致部分已绑定用途不可用"
-        description={`以下用途依赖被移除的模型或已取消的能力：${impactedBindings.map((item) => `${toPurposeLabel(item.purpose)}（${item.modelName}：${item.reason}）`).join('；')}。保存不会自动切换或修改这些用途的绑定。确认继续保存吗？`}
+        title={
+          primaryImpacts.length > 0 && fallbackImpacts.length > 0
+            ? '保存将影响部分用途的主模型与备用降级'
+            : primaryImpacts.length > 0
+              ? '保存将导致部分已绑定用途不可用'
+              : '保存将导致部分用途失去备用降级能力'
+        }
+        description={`以下用途依赖被移除的模型或已取消的能力：${impactedBindings.map((item) => `${toPurposeLabel(item.purpose)}（${item.modelName}${item.role === 'fallback' ? ' · 备用模型' : ''}：${item.reason}）`).join('；')}。保存不会自动切换或修改这些用途的绑定。确认继续保存吗？`}
         confirmLabel="仍然保存"
         busyLabel="保存中"
         busy={saving}
@@ -634,6 +681,17 @@ export function ProviderSetupDialog({
           await performSave()
         }}
       />
-    </div>
+
+      <ConfirmDialog
+        open={discardOpen}
+        title="放弃未保存的修改？"
+        description="关闭弹窗会丢弃当前表单中的未保存修改，不会改变已保存的服务商配置。"
+        confirmLabel="放弃修改并关闭"
+        danger
+        onCancel={() => setDiscardOpen(false)}
+        onConfirm={onClose}
+      />
+    </dialog>,
+    document.body,
   )
 }

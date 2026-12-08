@@ -73,6 +73,7 @@ export function EmbeddingTab({ purpose, providers, onRefresh }: EmbeddingTabProp
   )
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
+  const [stale, setStale] = useState(false)
   const rebuildRef = useRef(rebuild)
   const supersededRebuildIdsRef = useRef(new Set<string>())
   const restoreRequests = useLatestRequest()
@@ -205,12 +206,29 @@ export function EmbeddingTab({ purpose, providers, onRefresh }: EmbeddingTabProp
   const refreshAfterMutation = async (completed = true) => {
     try {
       await onRefresh()
+      setStale(false)
       return true
     } catch {
+      setStale(true)
       setNotice(completed
         ? '操作已完成，但配置列表刷新失败，请刷新页面确认最新状态。'
         : '配置列表刷新失败，请刷新页面确认最新状态。')
       return false
+    }
+  }
+
+  const reloadList = async () => {
+    setBusy(true)
+    setError(null)
+    setNotice(null)
+    try {
+      await onRefresh()
+      setStale(false)
+    } catch {
+      setStale(true)
+      setNotice('配置列表刷新失败，请刷新页面确认最新状态。')
+    } finally {
+      setBusy(false)
     }
   }
 
@@ -304,8 +322,8 @@ export function EmbeddingTab({ purpose, providers, onRefresh }: EmbeddingTabProp
   }
 
   const cleanup = async (binding: ModelBindingDto) => {
-    const succeeded = await run(() => deleteEmbeddingVectors(binding.id))
-    if (succeeded) setConfirmation(null)
+    await run(() => deleteEmbeddingVectors(binding.id))
+    setConfirmation(null)
   }
 
   const confirm = async () => {
@@ -331,7 +349,7 @@ export function EmbeddingTab({ purpose, providers, onRefresh }: EmbeddingTabProp
         </div>
         <button
           type="button"
-          disabled={busy || configuredEmbeddingProviders.length === 0}
+          disabled={busy || stale || configuredEmbeddingProviders.length === 0}
           onClick={() => {
             setError(null)
             setNotice(null)
@@ -344,7 +362,16 @@ export function EmbeddingTab({ purpose, providers, onRefresh }: EmbeddingTabProp
       </header>
 
       {error ? <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p> : null}
-      {notice ? <p role="status" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">{notice}</p> : null}
+      {notice ? (
+        <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-amber-50 p-3 text-sm text-amber-800">
+          <span>{notice}</span>
+          {stale ? (
+            <button type="button" disabled={busy} onClick={() => void reloadList()} className="rounded-md border border-amber-300 bg-white px-2.5 py-1 text-xs font-medium text-amber-900 hover:bg-amber-50 disabled:opacity-50">
+              重新读取
+            </button>
+          ) : null}
+        </div>
+      ) : null}
 
       <div className="rounded-xl border border-slate-200 bg-white">
         <div className="overflow-x-auto">
@@ -371,7 +398,7 @@ export function EmbeddingTab({ purpose, providers, onRefresh }: EmbeddingTabProp
                   provider={providers.find((item) => item.id === binding.provider_id) ?? null}
                   isCurrent={binding.id === active?.id}
                   hasRebuild={rebuild?.new_binding_id === binding.id}
-                  busy={busy}
+                  busy={busy || stale}
                   onTest={() => void run(() => testModelBinding(binding.id, binding.config_version, bindingTestTimeoutMs(binding.parameters)))}
                   onEdit={() => {
                     setError(null)

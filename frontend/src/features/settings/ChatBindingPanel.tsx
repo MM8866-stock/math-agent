@@ -33,6 +33,7 @@ import {
   cropButtonClass,
   cropPrimaryClass,
   cropSecondaryClass,
+  isFallbackAvailable,
 } from './cropModelSettings'
 
 type ConfirmAction =
@@ -104,6 +105,7 @@ export function ChatBindingPanel({
   const [fallbackBinding, setFallbackBinding] = useState<ModelBindingDto | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
+  const [stale, setStale] = useState(false)
   const canInherit =
     purpose === 'question_recognize_independent'
     || purpose === 'question_recognition_compare'
@@ -119,12 +121,29 @@ export function ChatBindingPanel({
   const refreshAfterMutation = async (completed = true) => {
     try {
       await onRefresh()
+      setStale(false)
       return true
     } catch {
+      setStale(true)
       setNotice(completed
         ? '操作已完成，但配置列表刷新失败，请刷新页面确认最新状态。'
         : '配置列表刷新失败，请刷新页面确认最新状态。')
       return false
+    }
+  }
+
+  const reloadList = async () => {
+    setBusy(true)
+    setError(null)
+    setNotice(null)
+    try {
+      await onRefresh()
+      setStale(false)
+    } catch {
+      setStale(true)
+      setNotice('配置列表刷新失败，请刷新页面确认最新状态。')
+    } finally {
+      setBusy(false)
     }
   }
 
@@ -204,7 +223,7 @@ export function ChatBindingPanel({
           {canInherit && active ? (
             <button
               type="button"
-              disabled={busy}
+              disabled={busy || stale}
               onClick={() => setConfirmation({ kind: 'inherit', binding: active })}
               className={cropSecondaryClass}
             >
@@ -213,7 +232,7 @@ export function ChatBindingPanel({
           ) : null}
           <button
             type="button"
-            disabled={busy || configuredChatProviders.length === 0}
+            disabled={busy || stale || configuredChatProviders.length === 0}
             onClick={() => {
               setError(null)
               setNotice(null)
@@ -227,7 +246,16 @@ export function ChatBindingPanel({
       </header>
 
       {error ? <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p> : null}
-      {notice ? <p role="status" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">{notice}</p> : null}
+      {notice ? (
+        <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-amber-50 p-3 text-sm text-amber-800">
+          <span>{notice}</span>
+          {stale ? (
+            <button type="button" disabled={busy} onClick={() => void reloadList()} className="rounded-md border border-amber-300 bg-white px-2.5 py-1 text-xs font-medium text-amber-900 hover:bg-amber-50 disabled:opacity-50">
+              重新读取
+            </button>
+          ) : null}
+        </div>
+      ) : null}
       {note ? <div className="rounded-lg bg-slate-50 p-3">{note}</div> : null}
 
       <div className="rounded-xl border border-slate-200 bg-white">
@@ -249,25 +277,14 @@ export function ChatBindingPanel({
             </thead>
             <tbody>
               {versions.length > 0 ? versions.map((binding) => {
-                const fallbackProvider = binding.fallback
-                  ? (providers.find((item) => item.id === binding.fallback?.provider_id) ?? null)
-                  : null
-                const fallbackModel = binding.fallback
-                  ? (fallbackProvider?.models.find((item) => item.id === binding.fallback?.model_name) ?? null)
-                  : null
-                const fallbackAvailable = Boolean(
-                  binding.fallback
-                  && fallbackProvider?.enabled
-                  && fallbackModel?.supports_chat
-                  && (!requiresImages || fallbackModel.supports_images === true),
-                )
+                const fallbackAvailable = isFallbackAvailable(binding.fallback, providers, requiresImages)
                 return (
                   <BindingRow
                     key={binding.id}
                     binding={binding}
                     provider={providers.find((item) => item.id === binding.provider_id) ?? null}
                     isCurrent={binding.id === active?.id}
-                    busy={busy}
+                    busy={busy || stale}
                     fallbackAvailable={fallbackAvailable}
                     imagesOk={requiresImages
                       ? modelImagesOk(providers, binding.provider_id, binding.model_name)

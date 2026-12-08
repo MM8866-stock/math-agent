@@ -35,6 +35,7 @@ export function RetrievalEmbeddingPanel({ purpose, providers, onRefresh }: {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
+  const [stale, setStale] = useState(false)
   const [confirmation, setConfirmation] = useState<{ action: Action; binding: ModelBindingDto } | null>(null)
 
   const run = async (action: () => Promise<unknown>) => {
@@ -50,11 +51,28 @@ export function RetrievalEmbeddingPanel({ purpose, providers, onRefresh }: {
     }
     try {
       await onRefresh()
+      setStale(false)
     } catch {
+      setStale(true)
       setNotice('配置列表刷新失败，请刷新页面确认最新状态。')
     }
     setBusy(false)
     return succeeded
+  }
+
+  const reloadList = async () => {
+    setBusy(true)
+    setError(null)
+    setNotice(null)
+    try {
+      await onRefresh()
+      setStale(false)
+    } catch {
+      setStale(true)
+      setNotice('配置列表刷新失败，请刷新页面确认最新状态。')
+    } finally {
+      setBusy(false)
+    }
   }
 
   const saveDraft = async (providerId: string, modelName: string) => {
@@ -93,7 +111,7 @@ export function RetrievalEmbeddingPanel({ purpose, providers, onRefresh }: {
         <button
           type="button"
           className={`${cropPrimaryClass} shrink-0 whitespace-nowrap`}
-          disabled={busy || choices.length === 0}
+          disabled={busy || stale || choices.length === 0}
           onClick={() => {
             setError(null)
             setNotice(null)
@@ -110,7 +128,16 @@ export function RetrievalEmbeddingPanel({ purpose, providers, onRefresh }: {
         </p>
       ) : null}
       {error ? <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p> : null}
-      {notice ? <p role="status" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">{notice}</p> : null}
+      {notice ? (
+        <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-amber-50 p-3 text-sm text-amber-800">
+          <span>{notice}</span>
+          {stale ? (
+            <button type="button" disabled={busy} onClick={() => void reloadList()} className="rounded-md border border-amber-300 bg-white px-2.5 py-1 text-xs font-medium text-amber-900 hover:bg-amber-50 disabled:opacity-50">
+              重新读取
+            </button>
+          ) : null}
+        </div>
+      ) : null}
 
       <div className="rounded-xl border border-slate-200 bg-white">
         <div className="overflow-x-auto">
@@ -160,7 +187,7 @@ export function RetrievalEmbeddingPanel({ purpose, providers, onRefresh }: {
                         {isCurrent ? (
                           <button
                             type="button"
-                            disabled={busy || (!binding.enabled && providerUnavailable)}
+                            disabled={busy || stale || (!binding.enabled && providerUnavailable)}
                             className={`${cropButtonClass} ${binding.enabled ? 'text-amber-800' : 'text-blue-700'}`}
                             onClick={() => setConfirmation({ action: binding.enabled ? 'deactivate' : 'reactivate', binding })}
                           >
@@ -170,7 +197,7 @@ export function RetrievalEmbeddingPanel({ purpose, providers, onRefresh }: {
                         {binding.status === 'ready' ? (
                           <button
                             type="button"
-                            disabled={busy || providerUnavailable}
+                            disabled={busy || stale || providerUnavailable}
                             className={`${cropButtonClass} text-blue-700`}
                             onClick={() => setConfirmation({ action: 'activate', binding })}
                           >
@@ -180,7 +207,7 @@ export function RetrievalEmbeddingPanel({ purpose, providers, onRefresh }: {
                         {['draft', 'failed'].includes(binding.status) ? (
                           <button
                             type="button"
-                            disabled={busy || providerUnavailable}
+                            disabled={busy || stale || providerUnavailable}
                             className={`${cropButtonClass} text-slate-700`}
                             onClick={() => void run(() => testModelBinding(binding.id, binding.config_version, bindingTestTimeoutMs(binding.parameters)))}
                           >
@@ -189,7 +216,7 @@ export function RetrievalEmbeddingPanel({ purpose, providers, onRefresh }: {
                         ) : null}
                         <button
                           type="button"
-                          disabled={busy}
+                          disabled={busy || stale}
                           className={`${cropButtonClass} text-slate-700`}
                           onClick={() => {
                             setError(null)
@@ -201,7 +228,7 @@ export function RetrievalEmbeddingPanel({ purpose, providers, onRefresh }: {
                         </button>
                         <button
                           type="button"
-                          disabled={busy || binding.status === 'testing'}
+                          disabled={busy || stale || binding.status === 'testing'}
                           className={`${cropButtonClass} text-red-700 hover:bg-red-50 active:bg-red-100`}
                           onClick={() => setConfirmation({ action: 'delete', binding })}
                         >

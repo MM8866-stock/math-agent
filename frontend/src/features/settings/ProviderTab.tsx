@@ -28,6 +28,9 @@ export type BindingTargetTab = 'purpose' | 'split' | 'crop' | 'processing'
 export interface ProviderBindingUsage {
   protectedPurposes: string[]
   historicalPurposes: string[]
+  primaryPurposes?: string[]
+  fallbackPurposes?: string[]
+  activeFallbackPurposes?: string[]
   allPurposes: string[]
   activeBindings?: ProviderActiveBindingRef[]
 }
@@ -257,7 +260,18 @@ export function ProviderTab({
                   <span>
                     {provider.enabled
                       ? `以下运行中用途正在使用，暂不可停用：${blockerPurposes.map(toPurposeLabel).join('、')}`
-                      : `删除前需先清理绑定：${blockerPurposes.map(toPurposeLabel).join('、')}${(usage?.protectedPurposes.length ?? 0) === 0 ? '（均为已停用历史配置）' : ''}`}
+                      : (() => {
+                        const hasPrimary = (usage?.primaryPurposes?.length ?? 0) > 0
+                        const hasFallback = (usage?.fallbackPurposes?.length ?? 0) > 0
+                        const hasActiveRef = (usage?.protectedPurposes.length ?? 0) > 0
+                          || (usage?.activeFallbackPurposes?.length ?? 0) > 0
+                        const prefix = hasFallback && !hasPrimary
+                          ? '删除前需先清理备用模型引用：'
+                          : hasFallback && hasPrimary
+                            ? '删除前需先清理绑定与备用模型引用：'
+                            : '删除前需先清理绑定：'
+                        return `${prefix}${blockerPurposes.map(toPurposeLabel).join('、')}${!hasActiveRef ? '（均为已停用历史配置）' : ''}`
+                      })()}
                   </span>
                   {onSelectTab && blockerTabs.length > 0 ? (
                     <div className="flex flex-wrap gap-1.5">

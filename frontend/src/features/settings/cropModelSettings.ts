@@ -102,6 +102,20 @@ export function cropModelInfo(binding: ModelBindingDto, providers: ModelProvider
   }
 }
 
+/** 判定已审批备用模型当前是否可用（服务商启用、模型仍在清单、具备对话及所需图像能力）。 */
+export function isFallbackAvailable(
+  fallback: ModelBindingDto['fallback'],
+  providers: ReadonlyArray<ModelProviderDto>,
+  requiresImages = false,
+): boolean {
+  if (!fallback) return false
+  const provider = providers.find((item) => item.id === fallback.provider_id)
+  if (!provider?.enabled) return false
+  const model = provider.models.find((item) => item.id === fallback.model_name)
+  if (!model?.supports_chat) return false
+  return !requiresImages || model.supports_images === true
+}
+
 export interface CropPurposeNote { message: string; warning: boolean }
 
 /** 展示实际来源：旧独立识别停用不继承，审核与元数据无 fallback，其余沿用启用的切题配置。 */

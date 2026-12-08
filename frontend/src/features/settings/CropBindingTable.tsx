@@ -4,7 +4,7 @@ import type { ModelBindingDto, ModelBindingPurposeDto, ModelProviderDto } from '
 
 import { SettingsHint } from './SettingsHint'
 import {
-  cropBindings, cropButtonClass, cropModelInfo, cropPurposeNote, isCropBindingEnabled, isRecognitionPurpose,
+  cropBindings, cropButtonClass, cropModelInfo, cropPurposeNote, isCropBindingEnabled, isFallbackAvailable, isRecognitionPurpose,
   type CropBindingAction, type CropBindingEntry, type CropBindingStatus, type CropPurposeConfig,
 } from './cropModelSettings'
 import styles from './CropModelSettings.module.css'
@@ -94,6 +94,7 @@ function CropBindingRow({ config, binding, dto, providers, busy, delay, onEdit, 
   const enabled = isCropBindingEnabled(binding, dto)
   const current = binding.id === dto?.active?.id
   const info = cropModelInfo(binding, providers)
+  const fallbackAvailable = isFallbackAvailable(binding.fallback, providers, Boolean(config.requiresImages))
   const imageBlocked = Boolean(config.requiresImages && !info.imagesOk)
   const testable = binding.status === 'draft' || binding.status === 'failed'
   const activatable = (current && !binding.enabled) || binding.status === 'ready' || binding.status === 'retired'
@@ -106,7 +107,14 @@ function CropBindingRow({ config, binding, dto, providers, busy, delay, onEdit, 
     <td className="px-4 py-3">
       <p className="break-all font-medium text-slate-900">{info.label}</p>
       {info.label !== binding.model_name ? <p className="mt-1 break-all text-xs text-slate-500">{binding.model_name}</p> : null}
-      {binding.fallback ? <p className="mt-1 inline-flex rounded-full bg-indigo-50 px-2 py-0.5 text-xs font-medium text-indigo-700">备用：{binding.fallback.model_name}</p> : null}
+      {binding.fallback ? (
+        <p
+          title={fallbackAvailable ? `已审批备用：${binding.fallback.provider_name} · ${binding.fallback.model_name}` : '已审批备用模型当前不可用（服务商停用、模型已移除或能力不满足），运行时将跳过'}
+          className={`mt-1 inline-flex rounded-full px-2 py-0.5 text-xs font-medium ${fallbackAvailable ? 'bg-indigo-50 text-indigo-700' : 'bg-amber-50 text-amber-800'}`}
+        >
+          {fallbackAvailable ? `备用：${binding.fallback.model_name}` : `备用不可用：${binding.fallback.model_name}`}
+        </p>
+      ) : null}
       {imageBlocked ? <p className="mt-1 text-xs text-amber-800">未声明图片能力</p> : null}
       {!config.requiresImages && config.imageWarning && !info.imagesOk ? <div className="mt-1 flex items-center gap-1 text-xs text-slate-500">仅适用于文本题<SettingsHint label="含图题目限制">{config.imageWarning}</SettingsHint></div> : null}
     </td>

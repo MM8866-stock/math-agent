@@ -268,13 +268,24 @@ export function ModelServiceSettings() {
     const byProvider = new Map<string, {
       protectedSet: Set<string>
       historicalSet: Set<string>
+      primarySet: Set<string>
+      fallbackSet: Set<string>
+      activeFallbackSet: Set<string>
       allSet: Set<string>
-      activeBindings: Array<{ purpose: string; modelName: string; enabled: boolean; status: string }>
+      activeBindings: Array<{ purpose: string; modelName: string; enabled: boolean; status: string; role: 'primary' | 'fallback' }>
     }>()
     const ensureEntry = (providerId: string) => {
       let entry = byProvider.get(providerId)
       if (!entry) {
-        entry = { protectedSet: new Set(), historicalSet: new Set(), allSet: new Set(), activeBindings: [] }
+        entry = {
+          protectedSet: new Set(),
+          historicalSet: new Set(),
+          primarySet: new Set(),
+          fallbackSet: new Set(),
+          activeFallbackSet: new Set(),
+          allSet: new Set(),
+          activeBindings: [],
+        }
         byProvider.set(providerId, entry)
       }
       return entry
@@ -282,6 +293,7 @@ export function ModelServiceSettings() {
     for (const item of purposes) {
       for (const binding of item.versions) {
         const entry = ensureEntry(binding.provider_id)
+        entry.primarySet.add(item.purpose)
         entry.allSet.add(item.purpose)
         if (PROTECTED_BINDING_STATUSES.has(binding.status)) {
           entry.protectedSet.add(item.purpose)
@@ -291,6 +303,7 @@ export function ModelServiceSettings() {
               modelName: binding.model_name,
               enabled: binding.enabled,
               status: binding.status,
+              role: 'primary',
             })
           }
         } else {
@@ -298,13 +311,16 @@ export function ModelServiceSettings() {
         }
         if (binding.fallback) {
           const fallbackEntry = ensureEntry(binding.fallback.provider_id)
+          fallbackEntry.fallbackSet.add(item.purpose)
           fallbackEntry.allSet.add(item.purpose)
           if (PROTECTED_BINDING_STATUSES.has(binding.status) && (binding.status !== 'active' || binding.enabled)) {
+            fallbackEntry.activeFallbackSet.add(item.purpose)
             fallbackEntry.activeBindings.push({
               purpose: item.purpose,
               modelName: binding.fallback.model_name,
               enabled: binding.enabled,
               status: binding.status,
+              role: 'fallback',
             })
           } else {
             fallbackEntry.historicalSet.add(item.purpose)
@@ -317,6 +333,9 @@ export function ModelServiceSettings() {
       result.set(providerId, {
         protectedPurposes: sortPurposes(entry.protectedSet),
         historicalPurposes: sortPurposes(entry.historicalSet),
+        primaryPurposes: sortPurposes(entry.primarySet),
+        fallbackPurposes: sortPurposes(entry.fallbackSet),
+        activeFallbackPurposes: sortPurposes(entry.activeFallbackSet),
         allPurposes: sortPurposes(entry.allSet),
         activeBindings: entry.activeBindings,
       })
