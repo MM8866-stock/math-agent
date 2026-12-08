@@ -257,6 +257,37 @@ def resolved_problem_codes(result: dict, candidate: dict, corrections: dict, *, 
             resolved.add("content_asset_formula_unconfirmed")
     if result.get(SOLUTION_REGENERATION_KEY):
         resolved.update({"missing_solution", "solution_expected_missing"})
+    content = result.get("content_checks", {})
+    source = result.get("source_content", {})
+    fields = result.get("field_checks", {})
+    is_student = isinstance(source_context, dict) and source_context.get("source_edition") == "student"
+    if content.get("transcription") == "consistent":
+        for field in ("answer", "solution"):
+            # not_selected 是显式排除边界，绝不能自动消解；仅消解粗片段 source_absent 误报。
+            if bundle.get(f"{field}_state") != "source_absent":
+                continue
+            text_field = f"{field}_text"
+            if any(
+                _target(item.get("field", "")) == text_field
+                or text_field in item.get("affected_fields", [])
+                or (_target(item.get("field", "")) == "transcription" and not item.get("affected_fields"))
+                for item in pending
+            ):
+                continue
+            present_verified = (
+                not is_student
+                and source.get(field) == "present"
+                and fields.get(text_field) == "ok"
+                and _nonblank(candidate.get(text_field))
+            )
+            absent_cleared = (
+                source.get(field) == "absent"
+                and fields.get(text_field) in {"ok", "not_applicable"}
+                and not _nonblank(candidate.get(text_field))
+                and text_field in corrections
+            )
+            if present_verified or absent_cleared:
+                resolved.add(f"{field}_source_state_conflict")
     return resolved
 
 
