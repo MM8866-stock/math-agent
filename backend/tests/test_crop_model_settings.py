@@ -1347,6 +1347,15 @@ async def test_model_binding_fallback_crud_and_provider_model_id(
     assert get_resp.status_code == 200
     assert get_resp.json()["model_name"] == CHAT_MODEL
 
+    list_resp = await http_client.get(
+        "/api/v1/settings/model-bindings",
+        headers=_headers(),
+    )
+    assert list_resp.status_code == 200
+    vision_group = next(item for item in list_resp.json() if item["purpose"] == VISION_PURPOSE)
+    assert vision_group["active"]["fallback"]["model_name"] == CHAT_MODEL
+    assert vision_group["active"]["fallback"]["provider_id"] == str(backup_provider.id)
+
     del_resp = await http_client.delete(
         f"/api/v1/settings/model-bindings/{binding.id}/fallback",
         headers=_headers(),

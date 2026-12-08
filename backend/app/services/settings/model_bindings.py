@@ -142,7 +142,11 @@ def _response_parameters(binding: ModelBinding) -> dict:
     }
 
 
-def to_binding_response(binding: ModelBinding) -> ModelBindingResponse:
+def to_binding_response(
+    binding: ModelBinding,
+    *,
+    fallback: ModelBindingFallbackResponse | None = None,
+) -> ModelBindingResponse:
     """把绑定转换为接口响应结构。"""
     return ModelBindingResponse(
         id=binding.id,
@@ -156,16 +160,22 @@ def to_binding_response(binding: ModelBinding) -> ModelBindingResponse:
         enabled=binding.is_enabled,
         created_at=binding.created_at,
         updated_at=binding.updated_at,
+        fallback=fallback,
     )
 
 
 def _latest_with_status(
     bindings: list[ModelBinding],
     status: ModelBindingStatus,
+    *,
+    fallbacks: dict[uuid.UUID, ModelBindingFallbackResponse] | None = None,
 ) -> ModelBindingResponse | None:
     return next(
         (
-            to_binding_response(binding)
+            to_binding_response(
+                binding,
+                fallback=(fallbacks or {}).get(binding.id),
+            )
             for binding in bindings
             if binding.status == status
         ),
@@ -196,10 +206,46 @@ def _to_rebuild_response(
     )
 
 
+async def _load_fallback_map(
+    db: AsyncSession,
+    binding_ids: list[uuid.UUID],
+) -> dict[uuid.UUID, ModelBindingFallbackResponse]:
+    if not binding_ids:
+        return {}
+    rows = (
+        await db.execute(
+            select(
+                ModelBindingFallback,
+                ModelProviderRevision.provider_id,
+                ModelProvider.display_name,
+            )
+            .outerjoin(
+                ModelProviderRevision,
+                ModelProviderRevision.id == ModelBindingFallback.provider_revision_id,
+            )
+            .outerjoin(
+                ModelProvider,
+                ModelProvider.id == ModelProviderRevision.provider_id,
+            )
+            .where(ModelBindingFallback.binding_id.in_(binding_ids))
+        )
+    ).all()
+    result: dict[uuid.UUID, ModelBindingFallbackResponse] = {}
+    for fallback, provider_id, provider_name in rows:
+        result[fallback.binding_id] = ModelBindingFallbackResponse(
+            binding_id=fallback.binding_id,
+            provider_id=provider_id or fallback.provider_revision_id,
+            provider_name=provider_name or "服务商不可用",
+            model_name=fallback.model_name,
+            approved_at=fallback.approved_at,
+        )
+    return result
+
+
 async def list_model_bindings(
     db: AsyncSession,
 ) -> list[ModelBindingPurposeResponse]:
-    """返回每个已接入用途的当前状态；向量用途附带最近一次重建。"""
+    """返回每个已接入用途的当前状态；向量用途附带最近一次重建，对话绑定附带备用摘要。"""
 
     purposes = [QUESTION_EMBEDDING_PURPOSE, *CHAT_CHANNEL_PURPOSES, QUESTION_RETRIEVAL_EMBEDDING_PURPOSE]
     bindings = (
@@ -209,6 +255,7 @@ async def list_model_bindings(
             .order_by(ModelBinding.config_version.desc())
         )
     ).all()
+    fallbacks = await _load_fallback_map(db, [binding.id for binding in bindings])
     grouped = {
         purpose: [binding for binding in bindings if binding.purpose == purpose]
         for purpose in purposes
@@ -230,10 +277,13 @@ async def list_model_bindings(
     return [
         ModelBindingPurposeResponse(
             purpose=purpose,
-            active=_latest_with_status(versions, ModelBindingStatus.active),
-            ready=_latest_with_status(versions, ModelBindingStatus.ready),
-            draft=_latest_with_status(versions, ModelBindingStatus.draft),
-            versions=[to_binding_response(binding) for binding in versions],
+            active=_latest_with_status(versions, ModelBindingStatus.active, fallbacks=fallbacks),
+            ready=_latest_with_status(versions, ModelBindingStatus.ready, fallbacks=fallbacks),
+            draft=_latest_with_status(versions, ModelBindingStatus.draft, fallbacks=fallbacks),
+            versions=[
+                to_binding_response(binding, fallback=fallbacks.get(binding.id))
+                for binding in versions
+            ],
             latest_rebuild=(
                 _to_rebuild_response(latest_rebuild)
                 if purpose == QUESTION_EMBEDDING_PURPOSE

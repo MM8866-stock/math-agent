@@ -769,6 +769,7 @@ class ModelBindingResponse(_StrictSettingsModel):
     enabled: bool
     created_at: datetime
     updated_at: datetime
+    fallback: ModelBindingFallbackResponse | None = None
 
     @model_validator(mode="before")
     @classmethod
