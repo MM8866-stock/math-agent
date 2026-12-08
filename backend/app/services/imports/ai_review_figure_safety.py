@@ -7,6 +7,8 @@ import re
 
 from app.services.questions.option_figures import OPTION_LABELS
 
+VERIFIED_FORMULA_IMAGES = "_verified_formula_images"
+
 
 def extract_formula_decisions(bundle: dict) -> dict[str, dict]:
     """返回主识别显式声明为 formula 且附带非空转写的 content_asset 决策映射。"""
@@ -112,9 +114,20 @@ def _confirmed_formula_asset_ids(
     assets = bundle.get("figure_assets") or []
     if not isinstance(assets, list):
         return set()
+    verified = bundle.get(VERIFIED_FORMULA_IMAGES, [])
+    if not isinstance(verified, list):
+        return set()
+    # 历史 manifest 含公式小图。新记录独立保存已核验但未发送的小图身份，
+    # 只在对应的整段原图确实已送审时用于 formula_asset 判定。
+    formula_images = images
+    if verified and bundle.get("source_type") == "zjw_question":
+        image_ids = {image.get("image_id") for image in images}
+        formula_images = [*images, *(image for image in verified
+                                     if f"part:{image['role'].removeprefix('figure:')}" in image_ids)]
     confirmed = set()
     for asset in assets:
-        if isinstance(asset, dict) and asset.get("kind") == "formula_asset" and _matches_unique_image(assets, images, asset):
+        if (isinstance(asset, dict) and asset.get("kind") == "formula_asset"
+                and _matches_unique_image(assets, formula_images, asset)):
             confirmed.add(asset["figure_id"])
     requested_ids = {fid for fid in confirmed_content_formula_ids if isinstance(fid, str) and fid}
     if requested_ids:

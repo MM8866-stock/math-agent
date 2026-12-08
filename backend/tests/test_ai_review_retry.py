@@ -1,8 +1,8 @@
 """AI 审核失败重试的独立验收：真实失败间隔、真实调用次数与严格解析。
 
 按本轮已确认合同编写：
-- 单个候选最多 5 次真实调用（含首次），每次技术失败后在**未耗尽**时等待
-  ``retry_delay_seconds`` 再重试；10 秒是失败间隔，不是单次超时。
+- 单个候选最多 5 次真实调用（含首次）。网络失败或超时按冻结间隔退避，
+  JSON 契约错误立即带诊断重试。
 - 历史快照缺 ``retry_delay_seconds`` 按 0 解释，不能被新默认值隐式升级。
 - 只有网络/超时/无效输出格式可重试；``needs_review`` 语义疑问、身份不符、
   图片覆盖不足、配置问题都不技术重试。
@@ -27,12 +27,14 @@ from app.services.imports import ai_review as ai_review_module
 from app.services.imports.ai_review import is_ai_review_retryable, run_ai_review
 from app.services.imports.ai_review_config import AI_REVIEW_PROMPT_VERSION
 from app.services.imports.ai_review_contract import SYSTEM_PROMPT
-from tests.test_ai_review_engine import (  # noqa: F401 — sessions 是 pytest fixture
+from tests.test_ai_review_engine import (
     _confirmed_candidates,
     _review_response,
     _seed_review_binding,
-    sessions,
+    sessions as _sessions,
 )
+
+sessions = _sessions
 
 # 数据库用例由 ``sessions`` fixture 自行依赖 ``clean_business_tables``；纯提示词
 # 契约用例不连库，因此这里不放模块级 usefixtures，避免把不依赖数据库的断言也拖进
@@ -296,9 +298,11 @@ def test_logical_call_id_and_frozen_model_stay_stable_across_retries(sessions, t
 # ------------------------------------------------------------- 可重试与不可重试
 
 
-@pytest.mark.parametrize("code", ["ai_review_timeout", "ai_review_invalid_response"])
-def test_technical_failures_are_retried(sessions, tmp_path, monkeypatch, code):
-    """超时与无效输出格式属于可重试技术失败。"""
+@pytest.mark.parametrize("code,backoff", [
+    ("ai_review_timeout", True), ("ai_review_call_failed", True), ("ai_review_invalid_response", False),
+])
+def test_technical_failures_are_retried(sessions, tmp_path, monkeypatch, code, backoff):
+    """外部传输异常遵循冻结间隔，模型格式错误可立即重试。"""
 
     clock = _RecordingClock()
     monkeypatch.setattr(ai_review_module, "time", clock)
@@ -319,7 +323,7 @@ def test_technical_failures_are_retried(sessions, tmp_path, monkeypatch, code):
         run_ai_review(session, job_id, reviewer=reviewer)
         session.expire_all()
         assert len(calls) == 2 * MAX_ATTEMPTS
-        _assert_delays(clock.waits, (MAX_ATTEMPTS - 1) * 2)
+        _assert_delays(clock.waits, (MAX_ATTEMPTS - 1) * 2 if backoff else 0)
         for row in candidates:
             session.refresh(row)
             record = row.split_evidence["ai_review"]
@@ -495,9 +499,12 @@ def test_unescaped_latex_backslash_is_strictly_rejected_without_repair(sessions,
         seeded, job_id, candidates, _gateway = _confirmed_candidates(session, tmp_path, monkeypatch)
         _seed_review_binding(session, session.get(ImportJob, job_id))
         job = session.get(ImportJob, job_id)
-        _set_review_parameters(session, job, max_attempts=2, retry_delay_seconds=0)
+        _set_review_parameters(session, job, max_attempts=2, retry_delay_seconds=RETRY_DELAY)
+        seen_feedback = []
 
         def reviewer(request):
+            if request["messages"][-1]["role"] == "user" and isinstance(request["messages"][-1]["content"], str):
+                seen_feedback.append(request["messages"][-1]["content"])
             payload = _review_response(request, generated_answer=r"\cdot", generated_solution=r"a\cdot b")
             text = json.dumps(payload, ensure_ascii=False)
             # 把合法的 "\\cdot" 改写成非法的 "\cdot"，制造严格 JSON 非法转义。
@@ -506,6 +513,11 @@ def test_unescaped_latex_backslash_is_strictly_rejected_without_repair(sessions,
 
         run_ai_review(session, job_id, reviewer=reviewer)
         session.expire_all()
+        assert clock.waits == []
+        assert len(seen_feedback) == len(candidates)
+        for feedback in seen_feedback:
+            assert "反斜杠" in feedback and r"\\frac" in feedback
+            assert "generated_answer" not in feedback
         for row in candidates:
             session.refresh(row)
             record = row.split_evidence["ai_review"]

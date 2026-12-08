@@ -1,7 +1,7 @@
 """主识别后的逐题 AI 审核；独立命名空间，不领取或推进 embedding 阶段。
 
 ``reviewer(request: dict) -> dict | str`` 是同步离线注入。请求只有候选快照、
-公开材料描述、全部图片字节、消息及公开冻结标识，没有 Session、ORM 或凭证。
+核验材料摘要、送审图字节、消息及公开冻结标识，没有 Session、ORM 或凭证。
 本入口拥有短事务边界；调用方须先提交主识别产物，再在向量化领取之前调用。
 """
 from __future__ import annotations
@@ -27,13 +27,14 @@ from sqlalchemy import delete, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm.exc import StaleDataError
 
+from app.clients.retry_policy import TRANSIENT_STREAM_ERROR_CODES
 from app.models import (
     AuditEvent, CandidateStatus, ImportJob, ImportJobStage, ImportJobStatus, ModelBinding,
     PaperQuestion, QuestionCandidate, QuestionEmbedding,
 )
 from app.services.imports.ai_review_config import REVIEW_PURPOSE, ai_review_enabled
 from app.services.imports.ai_review_contract import (
-    SCHEMA, Decision, ReviewFailure, canonical_hash, evaluate_response,
+    JSON_ESCAPE_DIAGNOSTIC, SCHEMA, Decision, ReviewFailure, canonical_hash, evaluate_response,
     failure_decision, private_raw_result, public_model,
 )
 from app.services.imports.ai_review_materials import (
@@ -474,7 +475,30 @@ def _cached(candidate, job) -> bool:
     return record["status"] != "passed" or current_ai_review_passed(candidate, job)
 
 
-def _claim_run(db, job_id, *, lifetime: ExitStack) -> _Run | None:
+def _review_dispatch_weight(candidate, zjw_questions: dict) -> int:
+    """仅用已持久材料元数据估算，调度时不读文件或渲染。"""
+    def count(items: object) -> int:
+        return len(items) if isinstance(items, list) else 0
+
+    evidence = _mapping(candidate.split_evidence)
+    key = evidence.get("question_key")
+    entry = _mapping(zjw_questions.get(key)) if isinstance(key, str) else {}
+    bundle = _mapping(entry.get("bundle"))
+    if bundle:
+        assets = bundle.get("figure_assets")
+        image_count = count(bundle.get("parts")) + sum(
+            _mapping(asset).get("kind") != "formula_asset" for asset in (assets if isinstance(assets, list) else [])
+        )
+    else:
+        image_count = max(count(evidence.get("part_refs")), count(_mapping(evidence.get("materials")).get("image_sha256")))
+        image_count += max(count(evidence.get("figure_refs")), count(candidate.figures))
+    text_chars = sum(len(getattr(candidate, field, None) or "")
+                     for field in ("stem_text", "answer_text", "solution_text", "notes_text"))
+    structured_chars = len(json.dumps([candidate.options_json, candidate.formulas], ensure_ascii=False))
+    return 512 * image_count + text_chars + structured_chars
+
+
+def _claim_run(db, job_id, *, lifetime: ExitStack, prioritize_heavy: bool = False) -> _Run | None:
     job = db.get(ImportJob, job_id, with_for_update=True, populate_existing=True)
     if job is None:
         raise _superseded()
@@ -511,6 +535,10 @@ def _claim_run(db, job_id, *, lifetime: ExitStack) -> _Run | None:
         return None
     if _mapping(_mapping(job.stage_states).get("embedding")).get("status") == "running":
         raise _superseded()
+    if prioritize_heavy:
+        zjw_questions = _mapping(_mapping(_mapping(job.stage_outputs).get("zjw_questions")).get("questions"))
+        # 稳定排序沿用 source_order / id 作为同权重的顺序。
+        candidates.sort(key=lambda row: -_review_dispatch_weight(row, zjw_questions))
     binding = deepcopy(recovery["binding"] if recovery and recovery.get("mode") == "current_model_review_only"
                        else job.stage_inputs[_NAMESPACE]["binding"])
     executor, fd = register_ai_review_executor()
@@ -689,12 +717,18 @@ def _wait_to_retry(db, run: _Run, claim: _Claim) -> None:
     # 随后的 _reserve 会重新锁定 job/paper/candidate，并复核取消、token、素材和 version。
 
 
+def _retry_delay(run: _Run, claim: _Claim, code: str | None) -> float:
+    if code in {"ai_review_timeout", "ai_review_call_failed"}:
+        return float(_effective_parameters(run, claim.candidate_id).get("retry_delay_seconds", 0))
+    return 0.0
+
+
 def _note_attempt(db, run: _Run, claim: _Claim, attempt: dict, *, retry: bool) -> None:
     job, state, entry = _locked_claim(db, run, claim)
     # run 状态经 DTO 公开，只保存固定码；模型原文仅留在候选 record 的私有 _attempts。
     entry["_attempts"] = [*entry.get("_attempts", []), {key: value for key, value in attempt.items() if key != "raw_result"}]
-    delay = _effective_parameters(run, claim.candidate_id).get("retry_delay_seconds", 0)
-    entry["retry_not_before"] = (_now() + timedelta(seconds=delay)).isoformat() if retry and delay else None
+    delay = _retry_delay(run, claim, attempt.get("code")) if retry else 0.0
+    entry["retry_not_before"] = (_now() + timedelta(seconds=delay)).isoformat() if delay else None
     _set_state(job, state)
     db.commit()
 
@@ -730,17 +764,25 @@ def _network_review(run: _Run, model, request: dict, logical_call_id: uuid.UUID)
         try:
             from app.services.zjw.question_response import normalize_finish_reason
 
+            if payload.get("status") == "failed" or payload.get("error") is not None:
+                raise ReviewFailure("ai_review_call_failed", "AI 审核上游报告调用失败，请人工核对")
             choices = payload["choices"]
-            if (not isinstance(choices, list) or len(choices) != 1
-                    or normalize_finish_reason(choices[0].get("finish_reason")) not in (None, "stop")
-                    or payload.get("status") in {"incomplete", "failed"}):
+            if not isinstance(choices, list) or len(choices) != 1:
+                raise ValueError
+            finish = normalize_finish_reason(choices[0].get("finish_reason"))
+            if isinstance(finish, str) and finish.strip().lower() == "failed":
+                raise ReviewFailure("ai_review_call_failed", "AI 审核上游报告调用失败，请人工核对")
+            if finish not in (None, "stop") or payload.get("status") == "incomplete":
                 raise ValueError
             content = choices[0]["message"]["content"]
             if not isinstance(content, (str, dict)):
                 raise ValueError
             return content
         except (KeyError, TypeError, ValueError, AttributeError) as exc:
-            raise ReviewFailure("ai_review_invalid_response", "AI 审核响应为空、被截断或格式无效，请人工核对") from exc
+            raise ReviewFailure(
+                "ai_review_invalid_response", "AI 审核响应为空、被截断或格式无效，请人工核对",
+                diagnostic="上一轮响应为空或未完整结束。请精简证据并输出完整 JSON，避免截断。",
+            ) from exc
 
     try:
         asyncio.get_running_loop()
@@ -752,11 +794,14 @@ def _network_review(run: _Run, model, request: dict, logical_call_id: uuid.UUID)
 def _call_failure(exc: Exception) -> ReviewFailure:
     if isinstance(exc, (TimeoutError, httpx.TimeoutException)):
         return ReviewFailure("ai_review_timeout", "AI 审核调用超时，请人工核对；其他题目继续审核")
-    if isinstance(exc, (json.JSONDecodeError, UnicodeDecodeError)) or (
-        isinstance(exc, ValueError)
-        and str(exc) in {"response_too_large", "sse_stream_error", "incomplete_sse_stream"}
-    ):
-        return ReviewFailure("ai_review_invalid_response", "AI 审核响应格式无效，请人工核对")
+    if isinstance(exc, ValueError) and str(exc) in TRANSIENT_STREAM_ERROR_CODES:
+        return ReviewFailure("ai_review_call_failed", "AI 审核上游流式响应错误或中断，请人工核对")
+    if isinstance(exc, (json.JSONDecodeError, UnicodeDecodeError)):
+        return ReviewFailure("ai_review_invalid_response", "AI 审核响应格式无效，请人工核对",
+                             diagnostic=JSON_ESCAPE_DIAGNOSTIC)
+    if isinstance(exc, ValueError) and str(exc) == "response_too_large":
+        return ReviewFailure("ai_review_invalid_response", "AI 审核响应超过大小限制，请人工核对",
+                             diagnostic="请精简证据，输出完整的 JSON 对象。")
     if isinstance(exc, httpx.HTTPStatusError):
         status = exc.response.status_code
         if status in {400, 401, 403, 404, 405, 422}:
@@ -816,6 +861,9 @@ def _apply_transcription_corrections(
                                              source_context=request.get("source_context"))
     else:
         removable = resolved_problem_codes(decision.result or {}, final, decision.corrections)
+    if decision.status != "passed":
+        # 未通过的审核可以保存已确认的局部修正；只有重验真图后通过的审核可清除结构来源门禁。
+        removable.discard("source_structure_conflict")
     previous = evidence.get("problems") or []
     if isinstance(previous, list):
         evidence["problems"] = [item for item in previous if _problem_code(item) not in removable]
@@ -1104,8 +1152,8 @@ def _cleanup_run(db, run: _Run, exc_type, exc_value, traceback) -> bool:
     return False
 
 
-_DEFAULT_AI_REVIEW_CONCURRENCY = 6
-_MAX_AI_REVIEW_CONCURRENCY = 8
+_DEFAULT_AI_REVIEW_CONCURRENCY = 10
+_MAX_AI_REVIEW_CONCURRENCY = 16
 
 
 def _ai_review_max_concurrency() -> int:
@@ -1232,8 +1280,7 @@ def _run_candidates_concurrently(db, run: _Run, *, concurrency: int) -> None:
             _mark_changed(db, run, item.claim)
             return
         if retry:
-            delay = float(params.get("retry_delay_seconds", 0) or 0)
-            item.not_before = time.monotonic() + delay
+            item.not_before = time.monotonic() + _retry_delay(run, item.claim, error.code)
             retry_queue.append(item)
             return
         save_or_mark_changed(item, failure_decision(error))
@@ -1287,11 +1334,11 @@ def run_ai_review(db, job_id, *, reviewer=None) -> None:
     """仅对新冻结策略逐题审核；单题错误落记录，取消/重开/并行占用抛 Superseded。"""
     try:
         with ExitStack() as lifetime:
-            run = _claim_run(db, job_id, lifetime=lifetime)
+            concurrency = _ai_review_max_concurrency() if reviewer is None else 1
+            run = _claim_run(db, job_id, lifetime=lifetime, prioritize_heavy=concurrency > 1)
             if run is None:
                 return
-            concurrency = _ai_review_max_concurrency()
-            if reviewer is None and concurrency > 1 and len(run.candidate_ids) > 1:
+            if concurrency > 1 and len(run.candidate_ids) > 1:
                 _run_candidates_concurrently(db, run, concurrency=concurrency)
             else:
                 for candidate_id in run.candidate_ids:

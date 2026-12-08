@@ -531,7 +531,7 @@ async def test_options_require_vision_with_images_and_embedding_for_pdf(
     from app.services.imports import embedding_snapshot
     from app.services.zjw import question_cookie
 
-    async def vision_ok(_db, purpose, *, images):
+    async def vision_ok(_db, purpose, *, images, review_pipeline=None):
         if purpose == recognition.VISION_PURPOSE:
             return {"supports_images": True, "model_name": "mock-vision"}, None
         return {"supports_images": False, "model_name": "mock-layout"}, None
@@ -573,7 +573,7 @@ async def test_options_require_vision_with_images_and_embedding_for_pdf(
     assert without_embedding["zjw_question"]["available"] is False
     assert without_embedding["zjw_question"]["reason"] == "题目向量模型尚未配置或不可用"
 
-    async def vision_text_only(_db, purpose, *, images):
+    async def vision_text_only(_db, purpose, *, images, review_pipeline=None):
         return {"supports_images": False, "model_name": "mock-text"}, None
 
     monkeypatch.setattr(recognition, "_resolve_binding", vision_text_only)

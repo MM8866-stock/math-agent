@@ -14,7 +14,6 @@ import math
 import re
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
-from uuid import UUID
 
 CHAT_MODEL = "e2e-fixture-chat"
 EMBEDDING_MODEL = "e2e-fixture-embedding"
@@ -179,42 +178,42 @@ def _fixture_response(messages: list[dict], seed: FixtureSeed, review_scenario: 
         if not text.startswith(prefix) or len(content) != 3 or content[1].get("type") != "text" or content[2].get("type") != "image_url":
             raise ValueError("unknown_scenario")
         desc = _decode(text[len(prefix):].encode("utf-8"))
-        if not isinstance(desc, dict) or desc.get("schema") != "question-ai-review-v1" or desc.get("response_schema") != "question-ai-review-transcription-v6":
+        if not isinstance(desc, dict) or set(desc) - {
+            "echo_token", "question_key", "candidate", "bundle", "source_context", "content_provenance", "figure_mapping_error",
+        }:
             raise ValueError("unknown_scenario")
-        key = desc.get("question_key")
-        if key not in ("q0001", "q0002"):
+        key, token = desc.get("question_key"), desc.get("echo_token")
+        if key not in ("q0001", "q0002") or not isinstance(token, str) or not re.fullmatch(r"[0-9a-f]{12}", token):
             raise ValueError("unknown_scenario")
-        candidate, bundle, images = desc.get("candidate"), desc.get("bundle"), desc.get("images")
-        if not isinstance(candidate, dict) or not isinstance(bundle, dict) or not isinstance(images, list) or len(images) != 1:
+        candidate, bundle = desc.get("candidate"), desc.get("bundle")
+        if not isinstance(candidate, dict) or not isinstance(bundle, dict):
             raise ValueError("unknown_scenario")
         if (desc.get("figure_mapping_error") is not None
                 or set(candidate) - {"question_type", "stem_text", "options_json", "answer_text", "solution_text", "notes_text", "formulas", "figures"}
                 or candidate.get("stem_text") != ("第一题题干" if key == "q0001" else "第二题题干")
                 or candidate.get("question_type") != "subjective"
                 or any(candidate.get(field) not in (None, "", [], {}) for field in ("options_json", "answer_text", "solution_text", "notes_text", "formulas", "figures"))
-                or bundle.get("question_key") != key or bundle.get("figure_assets") not in (None, [])):
-            raise ValueError("unknown_scenario")
-        cid = desc.get("candidate_id")
-        if not isinstance(cid, str) or str(UUID(cid)) != cid or not _digest(desc.get("bundle_hash")) or not _digest(desc.get("input_content_hash")) or bundle.get("bundle_hash") != desc["bundle_hash"]:
-            raise ValueError("unknown_scenario")
-        image = images[0]
-        if not isinstance(image, dict) or set(image) != {"image_id", "role", "sha256", "mime_type"}:
-            raise ValueError("unknown_scenario")
-        image_id = image["image_id"]
-        if (not isinstance(image_id, str) or not image_id.startswith("part:") or not _id(image_id[5:])
-                or image["role"] != "question" or image["mime_type"] != "image/png"
-                or image["sha256"] != (seed.question1_sha256 if key == "q0001" else seed.question2_sha256)
-                or _image_hash(content[2]) != image["sha256"]):
+                or bundle.get("figure_assets") not in (None, [])
+                or "bundle_hash" in bundle):
             raise ValueError("unknown_scenario")
         label = content[1]["text"]
         label_prefix = "来源图片（按标识核对）："
-        if not label.startswith(label_prefix) or _decode(label[len(label_prefix):].encode("utf-8")) != image:
+        if not label.startswith(label_prefix):
+            raise ValueError("unknown_scenario")
+        image = _decode(label[len(label_prefix):].encode("utf-8"))
+        if not isinstance(image, dict) or set(image) != {"image_id"}:
+            raise ValueError("unknown_scenario")
+        image_id = image["image_id"]
+        if (not isinstance(image_id, str) or not image_id.startswith("part:") or not _id(image_id[5:])
+                or _image_hash(content[2]) != (seed.question1_sha256 if key == "q0001" else seed.question2_sha256)):
             raise ValueError("unknown_scenario")
         parts = bundle.get("parts")
-        if not isinstance(parts, list) or len(parts) != 1 or not isinstance(parts[0], dict) or parts[0].get("part_id") != image_id[5:] or parts[0].get("image_sha256") != image["sha256"] or parts[0].get("role") != "question":
+        if (not isinstance(parts, list) or len(parts) != 1 or not isinstance(parts[0], dict)
+                or parts[0].get("part_id") != image_id[5:] or parts[0].get("role") != "question"
+                or "image_sha256" in parts[0]):
             raise ValueError("unknown_scenario")
-        response = {"schema_version": "question-ai-review-transcription-v6", "candidate_id": cid,
-                    "bundle_hash": desc["bundle_hash"], "input_content_hash": desc["input_content_hash"], "inspected_image_ids": [image_id],
+        response = {"schema_version": "question-ai-review-transcription-v6", "echo_token": token,
+                    "inspected_image_ids": [image_id],
                     "content_checks": {"source_completeness": "complete", "transcription": "consistent", "figure_correspondence": "not_applicable"},
                     "source_content": {"answer": "absent", "solution": "absent", "notes": "absent"},
                     "field_checks": {"stem_text": "ok", "options_json": "not_applicable", "answer_text": "not_applicable", "solution_text": "not_applicable", "figures": "not_applicable", "notes_text": "not_applicable", "formulas": "not_applicable"},

@@ -313,7 +313,7 @@ class ImportSeedOfflineTests(unittest.TestCase):
             import e2e_import_seed
             from app.models import ImportBatch, ImportJob, ModelBinding, ModelBindingStatus
             from app.services.imports import embedding_snapshot, recognition
-            from app.services.settings import model_providers, model_usage
+            from app.services.settings import model_providers, model_usage, process_policies
             from e2e_fake_model_app import CHAT_MODEL, EMBEDDING_MODEL
             from e2e_import_transports import _derive_fixture_secrets
 
@@ -338,14 +338,23 @@ class ImportSeedOfflineTests(unittest.TestCase):
             async def fake_update_price(db, *, provider_model_id, body, actor):
                 calls.setdefault('prices', []).append((db, provider_model_id))
 
-            async def fake_freeze(db, purpose, images):
-                calls.setdefault('freeze', []).append((db, purpose, images))
+            async def fake_current_policy(db, purpose):
+                calls['policy'] = (db, purpose)
+                return SimpleNamespace(version=7)
+
+            async def fake_patch_policy(db, purpose, body, actor):
+                calls['policy_patch'] = (db, purpose, body.model_dump(), actor)
+
+            async def fake_freeze(db, purpose, images, *, review_pipeline=None):
+                calls.setdefault('freeze', []).append((db, purpose, images, review_pipeline))
 
             async def fake_snapshot(db):
                 calls.setdefault('snapshot', []).append(db)
 
             model_providers.create_model_provider = fake_create_provider
             model_usage.update_model_price = fake_update_price
+            process_policies.current_policy = fake_current_policy
+            process_policies.patch_policy = fake_patch_policy
             recognition._freeze_binding = fake_freeze
             embedding_snapshot.freeze_embedding_binding_snapshot = fake_snapshot
 
@@ -376,8 +385,12 @@ class ImportSeedOfflineTests(unittest.TestCase):
             assert body.api_key == secrets.model_key and body.api_url == grant['fake_url']
             assert [item for item in calls['prices']] == [
                 (db, rows[0].id), (db, rows[1].id)], calls['prices']
+            assert calls['policy'] == (db, 'question_review')
+            assert calls['policy_patch'] == (
+                db, 'question_review', {'version': 7, 'parameters': {'pdf_thinking_level': 'off'}}, actor,
+            )
             assert [item for item in calls['freeze']] == [
-                (db, 'question_layout', False), (db, 'question_review', True)]
+                (db, 'question_layout', False, None), (db, 'question_review', True, 'mineru-region-v1')]
             assert calls['snapshot'] == [db]
 
             # Hostile host environment and a poisoned .env never reach the sealed

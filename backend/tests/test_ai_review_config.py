@@ -5,9 +5,11 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 import uuid
 
 import pytest
+from sqlalchemy import select
 
 from app.config import settings
 from app.models import (
@@ -17,7 +19,10 @@ from app.models import (
     ModelProviderModel,
     ModelProviderRevision,
 )
+from app.models.process_policy import ProcessPolicy
 from app.services.imports.recognition import (
+    PIPELINE_MINERU_REGION,
+    PIPELINE_ZJW_QUESTION,
     RECOGNITION_IMAGE_PURPOSES,
     RECOGNITION_REVIEW_PURPOSES,
     TEXT_PURPOSE,
@@ -293,6 +298,8 @@ async def test_pdf_default_freezes_rule_assembly_with_independent_review(
     assert frozen["ai_review"]["prompt_version"] == AI_REVIEW_PROMPT_VERSION
     review_binding = frozen["ai_review"]["binding"]
     assert review_binding["purpose"] == "question_review"
+    assert review_binding["request_parameters"]["thinking_level"] == "minimal"
+    assert {"pdf_thinking_level", "zjw_thinking_level"}.isdisjoint(review_binding["request_parameters"])
     # 规则组装不加载逐题识别模型，审核绑定必须独立于定位绑定。
     assert "extract_binding" not in frozen
     assert review_binding["binding_id"] != frozen["layout_binding"]["binding_id"]
@@ -318,6 +325,9 @@ async def test_zjw_question_default_freezes_ai_review_without_mineru(
     assert "mineru_config" not in frozen
     assert "layout_config" not in frozen
     assert frozen["recognition_strategy"] == RECOGNITION_STRATEGY
+    review_params = frozen["ai_review"]["binding"]["request_parameters"]
+    assert review_params["thinking_level"] == "off"
+    assert {"pdf_thinking_level", "zjw_thinking_level"}.isdisjoint(review_params)
     assert ai_review_enabled(frozen) is True
     await db_session.rollback()
 
@@ -498,6 +508,95 @@ async def test_ai_review_job_without_mineru_config_is_complete(
     frozen = await _freeze(db_session, None, version="zjw-question-llm-v1", source_edition="student")
     assert "mineru_config" not in frozen
     assert execution_summary(frozen)["complete"] is True, execution_summary(frozen)
+    await db_session.rollback()
+
+
+@pytest.mark.asyncio
+async def test_reprocess_preview_uses_selected_source_policy_and_keeps_original_level(
+    active_embedding_binding, db_session, monkeypatch
+):
+    from app.services.imports.execution_config import reprocess_preview
+    from app.services.imports.recognition import load_frozen_model
+
+    await _seed_models(db_session)
+    _patch_credentials(monkeypatch)
+    pdf = await _freeze(db_session, None, version=PIPELINE_MINERU_REGION)
+    zjw = await _freeze(db_session, None, version=PIPELINE_ZJW_QUESTION, source_edition="student")
+    zjw["source_url"] = "https://zujuan.xkw.com/11p123.html"
+    pdf_binding, zjw_binding = (snapshot["ai_review"]["binding"] for snapshot in (pdf, zjw))
+    assert pdf_binding["binding_id"] == zjw_binding["binding_id"]
+    assert pdf_binding["model_name"] == zjw_binding["model_name"]
+    originals = deepcopy((pdf, zjw))
+
+    policy = await db_session.scalar(
+        select(ProcessPolicy).where(ProcessPolicy.purpose == "question_review", ProcessPolicy.is_current.is_(True))
+    )
+    policy.parameters = {**policy.parameters, "pdf_thinking_level": "medium", "zjw_thinking_level": "low"}
+    await db_session.flush()
+
+    for inputs, pipeline, provider, label, frozen, current in [
+        (pdf, PIPELINE_MINERU_REGION, "local_upload", "PDF 审核思考强度", "minimal", "medium"),
+        (zjw, PIPELINE_ZJW_QUESTION, "zjw", "组卷网审核思考强度", "off", "low"),
+    ]:
+        preview = await reprocess_preview(db_session, inputs, pipeline_version=pipeline, source_provider=provider)
+        assert preview["current_error"] is None and preview["can_inherit"], preview
+        for section, level in (("original", frozen), ("current", current)):
+            values = {row["key"]: row for row in preview[section]["values"]}
+            assert values["ai_review.binding.thinking_level"]["label"] == label
+            assert values["ai_review.binding.thinking_level"]["value"] == level
+        loaded = await db_session.run_sync(
+            lambda sync: load_frozen_model(sync, inputs["ai_review"]["binding"], images=True)
+        )
+        assert loaded.thinking_level == frozen
+
+    assert (pdf, zjw) == originals
+    await db_session.rollback()
+
+
+@pytest.mark.asyncio
+async def test_legacy_review_policy_freezes_old_level_for_both_sources(active_embedding_binding, db_session, monkeypatch):
+    await _seed_models(db_session)
+    _patch_credentials(monkeypatch)
+    row = await db_session.scalar(
+        select(ProcessPolicy).where(ProcessPolicy.purpose == "question_review", ProcessPolicy.is_current.is_(True))
+    )
+    legacy = {
+        **{key: value for key, value in row.parameters.items() if key not in {"pdf_thinking_level", "zjw_thinking_level"}},
+        "thinking_level": "high",
+    }
+    row.parameters = legacy
+    await db_session.flush()
+    for pipeline in (PIPELINE_MINERU_REGION, PIPELINE_ZJW_QUESTION):
+        frozen = await _freeze(db_session, None, version=pipeline, source_edition="student")
+        params = frozen["ai_review"]["binding"]["request_parameters"]
+        assert params["thinking_level"] == "high"
+        assert {"pdf_thinking_level", "zjw_thinking_level"}.isdisjoint(params)
+    assert row.parameters == legacy
+    await db_session.rollback()
+
+
+@pytest.mark.asyncio
+async def test_recognition_options_report_unsupported_review_level_only_for_affected_source(
+    active_embedding_binding, db_session, monkeypatch
+):
+    from app.services.imports.recognition import describe_recognition_options
+
+    provider = await _seed_models(db_session)
+    _patch_credentials(monkeypatch)
+    model = await db_session.scalar(select(ModelProviderModel).where(
+        ModelProviderModel.provider_id == provider.id,
+        ModelProviderModel.model_id == "test-question_review",
+    ))
+    model.thinking_levels = ["off"]
+    await db_session.flush()
+
+    options = await describe_recognition_options(db_session, USER_ID)
+    assert options["mineru_region"]["available"] is False
+    assert "PDF 审核思考强度 minimal" in options["mineru_region"]["reason"]
+    assert options["zjw_question"]["available"] is True
+    assert options["zjw_question"]["review_model_name"] == model.model_id
+    with pytest.raises(BusinessError, match="PDF 审核思考强度 minimal"):
+        await _freeze(db_session, None, version=PIPELINE_MINERU_REGION)
     await db_session.rollback()
 
 

@@ -115,9 +115,31 @@ def test_p2_sse_parser_rejects_error_events_and_incomplete_streams():
     with pytest.raises(ValueError, match="incomplete_sse_stream"):
         _parse_chat_sse_stream(truncated_no_done, "m")
 
-    # ai_review._call_failure 将流错误/截断归类为可重试的 ai_review_invalid_response。
-    assert ai_review._call_failure(ValueError("sse_stream_error")).code == "ai_review_invalid_response"
-    assert ai_review._call_failure(ValueError("incomplete_sse_stream")).code == "ai_review_invalid_response"
+    # 流错误和断流按外部传输失败退避重试。
+    assert ai_review._call_failure(ValueError("sse_stream_error")).code == "ai_review_call_failed"
+    assert ai_review._call_failure(ValueError("incomplete_sse_stream")).code == "ai_review_call_failed"
+
+
+@pytest.mark.parametrize("envelope,expected", [
+    ({"error": {"message": "private provider error"}}, "ai_review_call_failed"),
+    ({"status": "failed"}, "ai_review_call_failed"),
+    ({"choices": [{"finish_reason": "failed"}]}, "ai_review_call_failed"),
+    ({"choices": [{"finish_reason": "length"}]}, "ai_review_invalid_response"),
+])
+def test_review_gateway_distinguishes_provider_failure_and_model_truncation(monkeypatch, envelope, expected):
+    async def chat(**_kwargs):
+        return envelope
+
+    monkeypatch.setattr(ai_review, "get_model_http_gateway", lambda: SimpleNamespace(chat=chat))
+    run = SimpleNamespace(job_id=uuid.uuid4(), binding={"request_parameters": {"timeout_seconds": 5}})
+    model = SimpleNamespace(api_url="https://example.invalid", api_key="key", model_name="review", temperature=0,
+                            top_p=1, max_output_tokens=1000, api_path="/chat/completions", api_style="chat_completions",
+                            custom_headers={}, default_thinking_level=None, provider_id=uuid.uuid4(),
+                            binding_id=uuid.uuid4(), revision_id=uuid.uuid4())
+    with pytest.raises(ai_review.ReviewFailure) as exc:
+        ai_review._network_review(run, model, {"messages": []}, uuid.uuid4())
+    assert exc.value.code == expected
+    assert "private provider error" not in exc.value.message
 
 
 def test_p2_gemini_explicit_off_sets_thinking_budget_zero():

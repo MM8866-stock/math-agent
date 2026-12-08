@@ -2,7 +2,7 @@
 
 设计目标：
 1. 跨 Celery prefork 多 worker 与 FastAPI 进程共享并发上限，防止高并发大 PDF/题库任务
-   同时压垮上游网关（例如单服务商总并发 <= 8，重型版面定位 `question_layout` <= 3）。
+   同时压垮上游网关（默认单服务商总并发 <= 12，重型版面定位 `question_layout` <= 3）。
 2. 多桶（provider + purpose）通过单次 Lua 原子脚本同时检查与占槽，消除死锁和半占槽浪费。
 3. 每个槽位带租约过期时间，进程被 SIGKILL/OOM 杀死后由 Redis 自动回收，绝不永久泄漏。
 4. Redis 异常时 fail-open（限频告警并放行），不因限流基础设施抖动放大为全量模型故障。
@@ -184,7 +184,7 @@ class InMemorySlotBackend:
 class ConcurrencyLimits:
     """出站并发限流配置快照。"""
 
-    provider_max: int = 8
+    provider_max: int = 12
     layout_max: int = 3
     key_prefix: str = "math-agent:llm-outbound"
     poll_interval_seconds: float = 0.25
@@ -324,7 +324,7 @@ def get_outbound_concurrency_limiter() -> OutboundConcurrencyLimiter | None:
     global _default_limiter, _default_config_key
     from app.config import settings
 
-    provider_max = int(getattr(settings, "LLM_OUTBOUND_PROVIDER_MAX_CONCURRENCY", 8))
+    provider_max = int(getattr(settings, "LLM_OUTBOUND_PROVIDER_MAX_CONCURRENCY", ConcurrencyLimits.provider_max))
     layout_max = int(getattr(settings, "LLM_OUTBOUND_LAYOUT_MAX_CONCURRENCY", 3))
     if provider_max <= 0 and layout_max <= 0:
         return None

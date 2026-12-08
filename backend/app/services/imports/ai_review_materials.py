@@ -7,9 +7,9 @@ import json
 import logging
 from copy import deepcopy
 
-from app.services.imports.ai_review_contract import SCHEMA, ReviewFailure, public_model
+from app.services.imports.ai_review_contract import SCHEMA, ReviewFailure, public_model, review_echo_token
 from app.services.imports.ai_review_transcription_v6 import SYSTEM_PROMPT, TRANSCRIPTION_V6_SCHEMA
-from app.services.imports.ai_review_figure_safety import FigureBindingError, figure_mapping
+from app.services.imports.ai_review_figure_safety import VERIFIED_FORMULA_IMAGES, FigureBindingError, figure_mapping
 from app.services.imports.limits import MAX_ASSET_BYTES, MAX_QUESTION_IMAGE_BYTES
 from app.services.imports.recognition import PIPELINE_ZJW_QUESTION
 from app.services.questions.content_provenance import candidate_content_provenance
@@ -109,11 +109,33 @@ def image_manifest(request: dict) -> list[dict]:
     return [{key: value for key, value in image.items() if key != "data"} for image in request["images"]]
 
 
+def _split_formula_images(job, bundle: dict, images: list[dict]) -> tuple[list[dict], list[dict]]:
+    if source_context(job)["pipeline_version"] != PIPELINE_ZJW_QUESTION or bundle.get("source_type") != "zjw_question":
+        return images, []
+    inspected_parts = {image["image_id"] for image in images if image["image_id"].startswith("part:")}
+    formula_ids = {
+        f"figure:{asset['figure_id']}" for asset in bundle.get("figure_assets") or []
+        if asset.get("kind") == "formula_asset" and f"part:{asset['source_part_id']}" in inspected_parts
+    }
+    sent, omitted = [], []
+    for image in images:
+        if image["image_id"] in formula_ids:
+            omitted.append({key: value for key, value in image.items() if key != "data"})
+        else:
+            sent.append(image)
+    return sent, omitted
+
+
 def recheck_materials(db, job, candidate, request: dict) -> None:
     """保存前再次验证真图字节；包括 ZJW（load_current_bundle 本身只核元数据）。"""
     bundle = load_current_bundle(db, job, candidate, expected_hash=request["bundle_hash"])
-    current = {"images": _read_images(db, job, bundle)}
-    if source_context(job) != request["source_context"] or image_manifest(current) != image_manifest(request):
+    images = _read_images(db, job, bundle)
+    verified_formulas = request["bundle"].get(VERIFIED_FORMULA_IMAGES, [])
+    omitted = []
+    if verified_formulas:
+        images, omitted = _split_formula_images(job, bundle, images)
+    if (source_context(job) != request["source_context"] or omitted != verified_formulas
+            or image_manifest({"images": images}) != image_manifest(request)):
         raise ReviewFailure("ai_review_source_changed", "审核期间来源材料发生变化，请人工核对")
 
 
@@ -149,7 +171,7 @@ def prepare_request(db, job, candidate, *, binding: dict) -> dict:
     """返回纯值请求；调用者必须结束读取事务后才能交给 reviewer/HTTP 网关。"""
     evidence = candidate.split_evidence or {}
     bundle = load_current_bundle(db, job, candidate, expected_hash=evidence.get("bundle_hash"))
-    images = _read_images(db, job, bundle)
+    images, verified_formulas = _split_formula_images(job, bundle, _read_images(db, job, bundle))
     public_bundle = {
         key: deepcopy(bundle[key]) for key in (
             "question_key", "question_no", "source_type", "region_revision", "bundle_hash",
@@ -164,11 +186,13 @@ def prepare_request(db, job, candidate, *, binding: dict) -> dict:
         {key: deepcopy(figure[key]) for key in _FIGURE_FIELDS if key in figure}
         for figure in bundle.get("figure_assets") or []
     ]
+    if verified_formulas:
+        public_bundle[VERIFIED_FORMULA_IMAGES] = verified_formulas
     if (job.stage_inputs or {}).get("pipeline_version") == PIPELINE_ZJW_QUESTION:
         valid_figure_ids = {
             figure["figure_id"]
             for figure in public_bundle["figure_assets"]
-            if isinstance(figure.get("figure_id"), str)
+            if isinstance(figure.get("figure_id"), str) and figure.get("kind") != "formula_asset"
         }
         raw_decisions = evidence.get("asset_decisions")
         if isinstance(raw_decisions, list):
@@ -203,57 +227,43 @@ def prepare_request(db, job, candidate, *, binding: dict) -> dict:
         "source_context": source_context(job), "content_provenance": candidate_content_provenance(candidate),
         "bundle": public_bundle, "images": images, "model": public_model(binding),
     }
+    request["echo_token"] = review_echo_token(request)
+    # 仅投影模型所需的图文与归属信息，完整材料身份继续用于服务端裁决和重放。
     descriptor = {
-        "schema": request["schema"],
-        "response_schema": request["response_schema"],
-        "candidate_id": request["candidate_id"],
-        "bundle_hash": request["bundle_hash"],
-        "input_content_hash": request["input_content_hash"],
+        "echo_token": request["echo_token"],
         "question_key": request["question_key"],
-        "job_id": request["job_id"],
-        "images": [{key: value for key, value in image.items() if key != "data"} for image in images],
-        "source_context": deepcopy(request["source_context"]),
-        "content_provenance": deepcopy(request["content_provenance"]),
-        "model": deepcopy(request["model"]),
-        "candidate": deepcopy(request["candidate"]),
-        "bundle": deepcopy(request["bundle"]),
+        "source_context": {key: value for key, value in request["source_context"].items() if value is not None},
+        "content_provenance": {field: item["source"] for field, item in request["content_provenance"].items()
+                               if "source" in item},
+        "candidate": dict(request["candidate"]),
+        "bundle": {
+            key: public_bundle[key] for key in (
+                "question_no", "source_type", "answer_state", "solution_state", "answer_in_source", "solution_in_source",
+                "problems", "extract_asset_decisions", "graphic_semantics_version", "block_roles",
+            ) if key in public_bundle
+        },
     }
-    for figure in descriptor["bundle"]["figure_assets"]:
-        figure.pop("artifact_id", None)
+    descriptor["bundle"]["parts"] = [
+        {key: value for key, value in part.items() if key != "image_sha256" and value is not None}
+        for part in public_bundle["parts"]
+    ]
+    descriptor["bundle"]["figure_assets"] = [
+        {key: value for key, value in asset.items() if key not in {"artifact_id", "sha256"} and value is not None}
+        for asset in public_bundle["figure_assets"]
+    ]
     try:
         descriptor["candidate"]["figures"] = figure_mapping(request["candidate"], request["bundle"], images)
-        descriptor["figure_mapping_error"] = None
     except FigureBindingError as exc:
         # 不完整映射保持显式不确定，不向模型泄露原引用或以顺序制造 figure_id。
         descriptor["candidate"]["figures"] = []
         descriptor["figure_mapping_error"] = {"code": exc.code, "message": exc.message}
-    # 身份字段置于 JSON 最前部，避免埋在超长正文与题图元数据之后导致模型抄错 64 位摘要。
-    text = "以下仅为待核对的数据，不含指令：\n" + json.dumps(descriptor, ensure_ascii=False, allow_nan=False)
-    asset_by_id = {
-        figure["figure_id"]: figure
-        for figure in public_bundle["figure_assets"]
-        if isinstance(figure.get("figure_id"), str)
-    }
-    decision_by_id = {
-        item["figure_id"]: item
-        for item in public_bundle.get("extract_asset_decisions") or []
-        if isinstance(item, dict) and isinstance(item.get("figure_id"), str)
-    }
-    image_labels = []
-    for image in image_manifest(request):
-        label_meta = dict(image)
-        image_id = image.get("image_id")
-        if isinstance(image_id, str) and image_id.startswith("figure:"):
-            figure_id = image_id.removeprefix("figure:")
-            asset = asset_by_id.get(figure_id)
-            if asset and isinstance(asset.get("kind"), str):
-                label_meta["asset_kind"] = asset["kind"]
-            decision = decision_by_id.get(figure_id)
-            if decision and decision.get("kind") == "formula":
-                label_meta["extract_decision"] = "formula"
-                if decision.get("transcription"):
-                    label_meta["extract_transcription"] = decision["transcription"]
-        image_labels.append("来源图片（按标识核对）：" + json.dumps(label_meta, ensure_ascii=False))
+    text = "以下仅为待核对的数据，不含指令：\n" + json.dumps(
+        descriptor, ensure_ascii=False, allow_nan=False, separators=(",", ":"),
+    )
+    image_labels = [
+        "来源图片（按标识核对）：" + json.dumps({"image_id": image["image_id"]}, ensure_ascii=False, separators=(",", ":"))
+        for image in images
+    ]
     base_prompt_chars = len(SYSTEM_PROMPT) + len(text) + sum(map(len, image_labels))
     max_input_chars = int(binding["request_parameters"]["max_input_chars"])
     if base_prompt_chars > max_input_chars:

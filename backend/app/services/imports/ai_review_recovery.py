@@ -327,7 +327,7 @@ def stop_review_only(db, job_id, operation_id: str, *, reason: str, invalid_only
 
 async def recover_with_current_model(db, *, job_id, operation_id: uuid.UUID, identity):
     """显式冻结当前审核模型，仅重审模型不可用或调用失败的未触碰候选。"""
-    from app.services.imports.recognition import _freeze_binding
+    from app.services.imports.recognition import _freeze_binding, pipeline_version
     from app.services.imports.ai_review_config import REVIEW_PURPOSE, _validate_binding
     from app.models import ModelBinding
     from app.models.model_binding import ModelBindingStatus
@@ -360,7 +360,7 @@ async def recover_with_current_model(db, *, job_id, operation_id: uuid.UUID, ide
     candidates = await db.run_sync(lambda sync: _eligible_candidates(sync, job, lock=True, current_model=True))
     if not candidates:
         raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, "No untouched model-unavailable or call-failed AI reviews")
-    binding = await _freeze_binding(db, REVIEW_PURPOSE, images=True)
+    binding = await _freeze_binding(db, REVIEW_PURPOSE, images=True, review_pipeline=pipeline_version(job.stage_inputs))
     _validate_binding(binding)
     now = datetime.now(timezone.utc).isoformat()
     item = _current_manifest_item(job, items)

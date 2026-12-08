@@ -48,7 +48,8 @@ from app.models import (
     QuestionCandidate,
 )
 from app.models.question_embedding import QuestionEmbedding
-from app.services.imports.ai_review import is_ai_review_retryable, run_ai_review
+from app.models.process_policy import ProcessPolicy
+from app.services.imports.ai_review import current_ai_review_passed, is_ai_review_retryable, run_ai_review
 from app.services.imports.ai_review_recovery import (
     RECOVERY_STATE,
     recover_with_current_model,
@@ -67,12 +68,13 @@ from app.services.questions.source_review import _store_question_review
 from app.utils.errors import BusinessError, ErrorCode
 from tests.conftest import TEST_DB_SYNC_URL, TestSessionLocal, USER_ID
 from tests.mineru_region_fixtures import ADMIN
-from tests.test_ai_review_engine import (  # noqa: F401 - sessions 是 pytest fixture
+from tests.test_ai_review_engine import (
     _confirmed_candidates,
     _seed_review_binding,
-    sessions,
+    sessions as _sessions,
 )
 
+sessions = _sessions
 RECOVER_URL = "/api/v1/imports/{job_id}/ai-review/recover-current-model"
 MODEL_UNAVAILABLE = "ai_review_model_unavailable"
 CALL_FAILED = "ai_review_call_failed"
@@ -543,14 +545,20 @@ def test_missing_review_purpose_binding_is_rejected(sessions, tmp_path, monkeypa
 # ------------------------------------------------------------------ 提交、幂等与并发
 
 
+def _set_review_source_levels(session, *, pdf, zjw):
+    policy = session.scalar(select(ProcessPolicy).where(
+        ProcessPolicy.purpose == REVIEW_PURPOSE, ProcessPolicy.is_current.is_(True),
+    ))
+    policy.parameters = {**policy.parameters, "pdf_thinking_level": pdf, "zjw_thinking_level": zjw}
+    session.commit()
+
+
 def test_submit_freezes_current_binding_without_reextracting(sessions, tmp_path, monkeypatch):
     """提交把当前绑定冻结进 marker，不重提取、不改原输入与向量快照。"""
 
     with sessions() as session:
         data = _build(session, tmp_path, monkeypatch)
-
-    job, _ = _read(data["job_id"])
-    job_after, candidates_after = _read(data["job_id"])
+        _set_review_source_levels(session, pdf="medium", zjw="off")
 
     job, created = asyncio.run(_submit(data["job_id"], uuid.uuid4()))
     assert created is True
@@ -561,6 +569,9 @@ def test_submit_freezes_current_binding_without_reextracting(sessions, tmp_path,
     assert marker["status"] == "pending"
     assert marker["binding"]["binding_id"] == str(data["new_binding_id"])
     assert marker["binding"]["model_name"] == data["new_model_name"]
+    params = marker["binding"]["request_parameters"]
+    assert params["thinking_level"] == "medium"
+    assert {"pdf_thinking_level", "zjw_thinking_level"}.isdisjoint(params)
     assert marker["binding_fingerprint"] == canonical_hash(marker["binding"])
     assert marker["request_parameters"] == {"max_attempts": 5, "retry_delay_seconds": 10}
     assert sorted(marker["candidate_ids"]) == sorted(str(cid) for cid in data["candidate_ids"])
@@ -583,6 +594,49 @@ def test_submit_freezes_current_binding_without_reextracting(sessions, tmp_path,
         assert _record(candidate)["model"]["binding_id"] == str(data["old_binding_id"])
     old_binding = _read(data["job_id"])[0].stage_inputs["ai_review"]["binding"]
     assert old_binding["binding_id"] == str(data["old_binding_id"]), "冻结的原快照不能被覆盖"
+
+
+def test_current_model_recovery_uses_zjw_level_and_preserves_old_snapshot(sessions, tmp_path, monkeypatch):
+    from app.config import settings
+    from tests.test_ai_review_zjw_flow import _extract_zjw, _zjw_v6_response
+
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path)
+    with sessions() as session:
+        job, _paper, candidates = _extract_zjw(session, monkeypatch, question_count=2)
+        job_id = job.id
+        old_binding = _seed_review_binding(session, job)
+        original = copy.deepcopy(job.stage_inputs)
+        original["ai_review"]["binding"]["request_parameters"]["thinking_level"] = "high"
+        job.stage_inputs = copy.deepcopy(original)
+        session.commit()
+
+        def unavailable(_request):
+            raise OSError("injected transport failure")
+
+        run_ai_review(session, job_id, reviewer=unavailable)
+        for row in candidates:
+            assert _issues(row) == {CALL_FAILED}
+        retiring = session.get(ModelBinding, uuid.UUID(old_binding["binding_id"]))
+        retiring.status = ModelBindingStatus.retired
+        retiring.is_enabled = False
+        _mark_awaiting_review(session, job_id)
+        current = _add_review_binding(session)
+        _set_review_source_levels(session, pdf="medium", zjw="off")
+
+    submitted, created = asyncio.run(_submit(job_id, uuid.uuid4()))
+    assert created is True
+    assert submitted.stage_inputs == original
+    binding = _marker(job_id)["binding"]
+    assert binding["binding_id"] == str(current.id)
+    assert binding["request_parameters"]["thinking_level"] == "off"
+    assert {"pdf_thinking_level", "zjw_thinking_level"}.isdisjoint(binding["request_parameters"])
+
+    asyncio.run(_execute(job_id, _zjw_v6_response))
+    reloaded, reviewed = _read(job_id)
+    assert reloaded.stage_inputs == original
+    assert _marker(job_id)["status"] == "succeeded"
+    assert len(reviewed) == 2
+    assert all(current_ai_review_passed(row, reloaded) for row in reviewed)
 
 
 def test_same_operation_is_idempotent(sessions, tmp_path, monkeypatch):

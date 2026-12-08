@@ -25,6 +25,8 @@ CHECK_NAMES = (
 MAX_RESPONSE_CHARS = 256_000
 Digest = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 Identifier = Annotated[str, Field(min_length=1, max_length=160)]
+_IDENTITY_FIELDS = ("candidate_id", "bundle_hash", "input_content_hash")
+JSON_ESCAPE_DIAGNOSTIC = r'请返回合法 JSON 对象，LaTeX 的反斜杠须双写，如 "\\frac"；引号和换行也须转义。'
 
 
 class _Strict(BaseModel):
@@ -110,6 +112,30 @@ def canonical_hash(value: object) -> str:
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
+def review_echo_token(request: dict) -> str:
+    return canonical_hash({key: request[key] for key in _IDENTITY_FIELDS})[:12]
+
+
+def _bind_v6_response(raw: dict, request: dict) -> dict:
+    """在实时请求边界核对身份，保存和重放统一使用规范的完整身份。"""
+    if any(key in raw and raw[key] != request[key] for key in _IDENTITY_FIELDS) or (
+        "echo_token" in raw and raw["echo_token"] != review_echo_token(request)
+    ):
+        raise ReviewFailure("ai_review_identity_mismatch", "AI 审核结果与当前题目或材料不一致")
+    if "echo_token" not in raw:
+        # 完整旧格式仍可验证身份，缺少任何一项则须提供本次短码。
+        if not all(key in raw for key in _IDENTITY_FIELDS):
+            raise ReviewFailure(
+                "ai_review_invalid_response", "AI 审核返回格式不完整或无效，请人工核对",
+                diagnostic=f"缺少 echo_token，请原样复制输入中的短码：{request['echo_token']}",
+            )
+        return raw
+    response = dict(raw)
+    response.pop("echo_token")
+    response.update({key: request[key] for key in _IDENTITY_FIELDS})
+    return response
+
+
 def public_model(binding: dict) -> dict:
     return {
         "purpose": "question_review",
@@ -156,6 +182,8 @@ def parse_response(
                                     TRANSCRIPTION_V5_SCHEMA, TRANSCRIPTION_V6_SCHEMA):
             raise ValueError("unsupported review response schema")
         if response_schema == TRANSCRIPTION_V6_SCHEMA:
+            if request is not None and "echo_token" in request:
+                raw = _bind_v6_response(raw, request)
             return TranscriptionV6Response.model_validate(raw)
         if response_schema == TRANSCRIPTION_V5_SCHEMA:
             return TranscriptionV5Response.model_validate(raw)
@@ -191,6 +219,8 @@ def parse_response(
             parts.append(f"{loc}: {msg}" if loc else msg)
         diagnostic = "; ".join(parts)[:360] if parts else "JSON 结构不符合契约"
         raise ReviewFailure("ai_review_invalid_response", "AI 审核返回格式不完整或无效，请人工核对", diagnostic=diagnostic) from exc
+    except json.JSONDecodeError as exc:
+        raise ReviewFailure("ai_review_invalid_response", "AI 审核返回格式不完整或无效，请人工核对", diagnostic=JSON_ESCAPE_DIAGNOSTIC) from exc
     except (ValueError, TypeError, RecursionError) as exc:
         raise ReviewFailure("ai_review_invalid_response", "AI 审核返回格式不完整或无效，请人工核对", diagnostic="响应不是合法 JSON 对象或超出大小限制") from exc
 

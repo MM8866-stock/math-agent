@@ -1,7 +1,10 @@
 """v6 保存/批准重放、正式题标记和人工编辑围栏，外部审核由替身提供。"""
 from copy import deepcopy
 
+from sqlalchemy import select
+
 from app.models import ImportJob, QuestionCandidate
+from app.models.process_policy import ProcessPolicy
 from app.services.imports.ai_review import current_ai_review_passed, run_ai_review
 from app.services.questions.content_provenance import candidate_content_provenance
 from tests.test_transcription_v5_persistence import setup_text
@@ -14,6 +17,10 @@ def test_saved_v5_approval_remains_valid_without_new_call(sessions, tmp_path, mo
     from app.services.imports import ai_review
     with sessions() as db:
         job, target = setup_text(db, tmp_path, monkeypatch)
+        frozen = deepcopy(job.stage_inputs)
+        frozen["ai_review"]["binding"]["request_parameters"]["thinking_level"] = "high"
+        job.stage_inputs = deepcopy(frozen)
+        db.commit()
         original_prepare = ai_review.prepare_request
         def old_prepare(*args, **kwargs):
             req = original_prepare(*args, **kwargs)
@@ -22,13 +29,20 @@ def test_saved_v5_approval_remains_valid_without_new_call(sessions, tmp_path, mo
         with monkeypatch.context() as historical:
             historical.setattr(ai_review, "prepare_request", old_prepare)
             run_ai_review(db, job.id, reviewer=v5)
+        policy = db.scalar(select(ProcessPolicy).where(
+            ProcessPolicy.purpose == "question_review", ProcessPolicy.is_current.is_(True),
+        ))
+        policy.parameters = {**policy.parameters, "pdf_thinking_level": "low", "zjw_thinking_level": "medium"}
+        db.commit()
         db.expire_all()
         row, job = db.get(QuestionCandidate, target.id), db.get(ImportJob, job.id)
+        assert job.stage_inputs == frozen
         assert row.split_evidence["ai_review"]["response_schema"] == "question-ai-review-transcription-v5"
         assert current_ai_review_passed(row, job)
         calls = []
         run_ai_review(db, job.id, reviewer=lambda req: calls.append(req) or normal(req))
         assert calls == []
+        assert job.stage_inputs == frozen
 
 sessions = _sessions
 

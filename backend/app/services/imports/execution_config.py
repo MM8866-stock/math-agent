@@ -262,6 +262,8 @@ def incomplete_reason(inputs):
 
 
 def execution_summary(inputs):
+    from app.services.imports.recognition import PIPELINE_ZJW_QUESTION
+
     inputs = inputs if isinstance(inputs, dict) else {}
     reason = incomplete_reason(inputs)
     source = (
@@ -326,9 +328,12 @@ def execution_summary(inputs):
             raw_val = _mapping(binding.get("request_parameters")).get(field)
             if field == "thinking_level" and raw_val is None:
                 raw_val = "inherit"
+            label = f"{key} · {field}"
+            if key == "ai_review.binding" and field == "thinking_level":
+                label = "组卷网审核思考强度" if inputs.get("pipeline_version") == PIPELINE_ZJW_QUESTION else "PDF 审核思考强度"
             add(
                 f"{key}.{field}",
-                f"{key} · {field}",
+                label,
                 raw_val,
             )
         for field in (

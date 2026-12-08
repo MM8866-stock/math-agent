@@ -2,6 +2,7 @@
 import pytest
 
 from app.services.imports.ai_review_contract import ReviewFailure, evaluate_response
+from app.services.imports.ai_review_figure_safety import VERIFIED_FORMULA_IMAGES
 from tests.test_transcription_v4_contract import _request, _v4
 from tests.test_transcription_v5_contract import request as v5_request, response as v5_response
 from tests.test_transcription_v6_contract import request as v6_request, response as v6_response
@@ -88,6 +89,41 @@ def test_formula_image_must_still_be_inspected():
     with pytest.raises(ReviewFailure) as exc:
         evaluate_response(data, req, blockers=[])
     assert exc.value.code == "ai_review_image_coverage"
+
+
+@pytest.mark.parametrize("change", ["kind_content", "kind_unknown", "bad_digest", "no_parent_part", "no_verification"])
+def test_omitted_formula_evidence_cannot_exempt_other_assets_or_unverified_omissions(change):
+    req, _ = _case(6)
+    req["bundle"]["source_type"] = "zjw_question"
+    asset = req["bundle"]["figure_assets"][0]
+    manifest = req["images"].pop()
+    req["bundle"][VERIFIED_FORMULA_IMAGES] = [manifest]
+    assert evaluate_response(v6_response(req), req, blockers=[]).status == "passed"
+    if change == "kind_content":
+        asset["kind"] = "content_asset"
+    elif change == "kind_unknown":
+        asset["kind"] = "unknown"
+    elif change == "bad_digest":
+        manifest["sha256"] = "f" * 64
+    elif change == "no_parent_part":
+        asset["source_part_id"] = "other"
+        manifest["role"] = "figure:other"
+    else:
+        del req["bundle"][VERIFIED_FORMULA_IMAGES]
+    with pytest.raises(ReviewFailure):
+        evaluate_response(v6_response(req), req, blockers=[])
+
+
+def test_omitted_formula_resource_does_not_count_as_double_vision_confirmation():
+    req, _ = _case(6)
+    req["bundle"]["source_type"] = "zjw_question"
+    req["bundle"][VERIFIED_FORMULA_IMAGES] = [req["images"].pop()]
+    req["bundle"]["extract_asset_decisions"] = [{"figure_id": "formula-1", "kind": "formula", "transcription": "x"}]
+    data = v6_response(req)
+    data["confirmed_formula_figure_ids"] = ["formula-1"]
+    with pytest.raises(ReviewFailure) as exc:
+        evaluate_response(data, req, blockers=[])
+    assert exc.value.code == "ai_review_invalid_response"
 
 
 def test_formula_assets_do_not_prevent_explicit_options_identity_confirmation():

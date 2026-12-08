@@ -28,6 +28,7 @@ from app.schemas.settings import (
 from app.utils.errors import BusinessError, ErrorCode
 
 Scalar = StrictInt | StrictFloat | StrictStr
+REVIEW_THINKING_FIELDS = ("pdf_thinking_level", "zjw_thinking_level")
 
 
 class ProcessPolicyDto(BaseModel):
@@ -86,6 +87,16 @@ def parameter_defaults(purpose: str) -> dict:
             max_input_chars=200000, timeout_seconds=600
         )
     return values
+
+
+def review_policy_parameters(raw: dict) -> dict:
+    """兼容迁移前的策略行，只投影当前策略；历史任务快照不经过这里。"""
+    parameters = dict(raw)
+    previous = parameters.pop("thinking_level", None)
+    for field in REVIEW_THINKING_FIELDS:
+        default = QuestionReviewParameters.model_fields[field].default
+        parameters.setdefault(field, previous if previous is not None else default)
+    return parameters
 
 
 def validate_parameters(purpose: str, values: dict) -> dict:

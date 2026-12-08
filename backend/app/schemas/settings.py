@@ -600,8 +600,8 @@ class QuestionRetrievalEmbeddingDraftCreate(QuestionEmbeddingDraftCreate):
 PolicyThinkingLevel = Literal["inherit", "off", "minimal", "low", "medium", "high", "xhigh", "max"]
 
 
-class QuestionSplitParameters(_StrictSettingsModel):
-    """切题大模型调用参数；不含密钥，密钥始终来自服务商密文。"""
+class _QuestionChatParameters(_StrictSettingsModel):
+    """题目相关对话的共用请求预算和连接路径。"""
 
     temperature: float = Field(default=0.0, ge=0.0, le=2.0, strict=True)
     top_p: float = Field(default=1.0, gt=0.0, le=1.0, strict=True)
@@ -610,7 +610,6 @@ class QuestionSplitParameters(_StrictSettingsModel):
     timeout_seconds: int = Field(default=120, ge=5, le=600, strict=True)
     max_attempts: int = Field(default=2, ge=1, le=5, strict=True)
     max_input_chars: int = Field(default=24000, ge=1000, le=200000, strict=True)
-    thinking_level: PolicyThinkingLevel = "inherit"
     response_format: Literal["json_object", "text"] = "json_object"
     prompt_version: Literal["split-v1"] = "split-v1"
     api_path: str = Field(default="/chat/completions", max_length=128, strict=True)
@@ -634,6 +633,12 @@ class QuestionSplitParameters(_StrictSettingsModel):
         return value.rstrip("/") or "/"
 
 
+class QuestionSplitParameters(_QuestionChatParameters):
+    """切题大模型调用参数；思考强度按用途配置。"""
+
+    thinking_level: PolicyThinkingLevel = "inherit"
+
+
 class QuestionLayoutParameters(QuestionSplitParameters):
     """定位完整叶块清单；不改变切题与其他识别用途的默认容量。"""
 
@@ -642,12 +647,14 @@ class QuestionLayoutParameters(QuestionSplitParameters):
     )
 
 
-class QuestionReviewParameters(QuestionSplitParameters):
+class QuestionReviewParameters(_QuestionChatParameters):
     """统一图片审核的流程默认值；输出容量仍由服务商模型配置决定。"""
 
     max_input_chars: int = Field(default=64000, ge=1000, le=200000, strict=True)
     max_attempts: int = Field(default=5, ge=1, le=5, strict=True)
     retry_delay_seconds: int = Field(default=10, ge=0, le=60, strict=True)
+    pdf_thinking_level: PolicyThinkingLevel = "minimal"
+    zjw_thinking_level: PolicyThinkingLevel = "off"
     response_format: Literal["json_object"] = "json_object"
     prompt_version: Literal["question-ai-review-v1"] = "question-ai-review-v1"
 

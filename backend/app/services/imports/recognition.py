@@ -29,6 +29,7 @@ from app.clients.split_constants import (
     VISION_PURPOSE,
 )
 from app.config import settings
+from app.schemas.process_policy import REVIEW_THINKING_FIELDS, review_policy_parameters
 from app.services.imports.ai_review_config import (
     AI_REVIEW_PROMPT_VERSION,
     AI_REVIEW_SCHEMA,
@@ -432,7 +433,7 @@ async def _freeze_region_selection(
         fields["extract_binding"] = extract
     fields["ai_review"] = {
         "schema": AI_REVIEW_SCHEMA,
-        "binding": await _freeze_binding(db, REVIEW_PURPOSE, images=True),
+        "binding": await _freeze_binding(db, REVIEW_PURPOSE, images=True, review_pipeline=version),
         "prompt_version": AI_REVIEW_PROMPT_VERSION,
     }
     ai_review_enabled(fields)
@@ -551,8 +552,10 @@ def _output_tokens(parameters: dict) -> int:
     return max(1, value)
 
 
-async def _freeze_binding(db: AsyncSession, purpose: str, *, images: bool) -> dict[str, object]:
-    snapshot, reason = await _resolve_binding(db, purpose, images=images)
+async def _freeze_binding(
+    db: AsyncSession, purpose: str, *, images: bool, review_pipeline: str | None = None,
+) -> dict[str, object]:
+    snapshot, reason = await _resolve_binding(db, purpose, images=images, review_pipeline=review_pipeline)
     if snapshot is None:
         raise _recognition_unavailable(purpose, reason or "不可用")
     return snapshot
@@ -689,7 +692,12 @@ async def describe_recognition_options(db: AsyncSession, user_id: uuid.UUID | No
     label_layout, label_reason = await _resolve_binding(db, LAYOUT_PURPOSE, images=False)
     vision, extract_reason = await _resolve_binding(db, VISION_PURPOSE, images=True)
     text, text_reason = await _resolve_binding(db, TEXT_PURPOSE, images=False)
-    review, review_reason = await _resolve_binding(db, REVIEW_PURPOSE, images=True)
+    pdf_review, pdf_review_reason = await _resolve_binding(
+        db, REVIEW_PURPOSE, images=True, review_pipeline=PIPELINE_MINERU_REGION,
+    )
+    zjw_review, zjw_review_reason = await _resolve_binding(
+        db, REVIEW_PURPOSE, images=True, review_pipeline=PIPELINE_ZJW_QUESTION,
+    )
 
     vision_reason = extract_reason
     if vision_reason is None and (vision is None or vision.get("supports_images") is not True):
@@ -722,21 +730,24 @@ async def describe_recognition_options(db: AsyncSession, user_id: uuid.UUID | No
     from app.services.imports.embedding_snapshot import freeze_embedding_binding_snapshot
     from app.services.zjw.question_cookie import cookie_availability
 
-    if review_reason is None and (review is None or review.get("supports_images") is not True):
-        review_reason = "独立 AI 审核需要支持图片的模型"
+    missing_review_images = "独立 AI 审核需要支持图片的模型"
+    if pdf_review_reason is None and (pdf_review or {}).get("supports_images") is not True:
+        pdf_review_reason = missing_review_images
+    if zjw_review_reason is None and (zjw_review or {}).get("supports_images") is not True:
+        zjw_review_reason = missing_review_images
     vector_reason = None
     try:
         await freeze_embedding_binding_snapshot(db)
     except BusinessError:
         vector_reason = "题目向量模型尚未配置或不可用"
-    zjw_reason = vision_reason or review_reason or vector_reason
+    zjw_reason = vision_reason or zjw_review_reason or vector_reason
     pdf_reason = _mineru_region_reason(
         enabled=settings.MINERU_REGION_ENABLED,
         configured=bool(settings.MINERU_TOKEN),
         label_layout=label_layout,
         label_reason=label_reason,
         embedding_reason=vector_reason,
-    ) or review_reason
+    ) or pdf_review_reason
     cookie = cookie_availability(user_id)
     from app.services.imports.metadata_analysis import describe_metadata_analysis
 
@@ -761,7 +772,7 @@ async def describe_recognition_options(db: AsyncSession, user_id: uuid.UUID | No
             "available": zjw_reason is None,
             "reason": zjw_reason,
             "model_name": (vision or {}).get("model_name"),
-            "review_model_name": (review or {}).get("model_name"),
+            "review_model_name": (zjw_review or {}).get("model_name"),
             "cookie_available": cookie.available,
         },
         "zjw_mineru_region": {
@@ -783,7 +794,7 @@ async def describe_recognition_options(db: AsyncSession, user_id: uuid.UUID | No
             "review_policy": REVIEW_POLICY,
             "review_mode": REVIEW_MODE_AUTOMATIC,
             "model_name": None,
-            "review_model_name": (review or {}).get("model_name"),
+            "review_model_name": (pdf_review or {}).get("model_name"),
             "enabled": settings.MINERU_REGION_ENABLED,
             "configured": bool(settings.MINERU_TOKEN),
             "available": pdf_reason is None,
@@ -864,7 +875,9 @@ def _recognition_unavailable(purpose: str, reason: str) -> BusinessError:
     return BusinessError(ErrorCode.RECOGNITION_MODEL_UNAVAILABLE, f"{label}{reason}")
 
 
-async def _resolve_binding(db, purpose, *, images):
+async def _resolve_binding(db, purpose, *, images, review_pipeline: str | None = None):
+    if purpose == REVIEW_PURPOSE and review_pipeline is None:
+        return None, "冻结 AI 审核配置需要指定导入流水线"
     snapshot, reason = await _resolve_model_binding(db, purpose, images=images)
     if snapshot is None:
         return None, reason
@@ -873,6 +886,17 @@ async def _resolve_binding(db, purpose, *, images):
         binding = await db.get(ModelBinding, uuid.UUID(snapshot["binding_id"]))
         capabilities = await current_capabilities(db, binding)
         parameters = {**policy.parameters, "api_path": snapshot["request_parameters"].get("api_path", "/chat/completions")}
+        if purpose == REVIEW_PURPOSE:
+            parameters = review_policy_parameters(parameters)
+            zjw = review_pipeline == PIPELINE_ZJW_QUESTION
+            level = parameters["zjw_thinking_level" if zjw else "pdf_thinking_level"]
+            supported = capabilities.get("thinking_levels")
+            if level != "inherit" and isinstance(supported, list) and supported and level not in supported:
+                source = "组卷网" if zjw else "PDF"
+                return None, f"审核模型不支持 {source} 审核思考强度 {level}，请调整对应流程设置"
+            parameters["thinking_level"] = level
+            for field in REVIEW_THINKING_FIELDS:
+                del parameters[field]
         parameters = model_request_parameters(parameters, capabilities)
     except BusinessError as exc:
         if exc.code not in {ErrorCode.VALIDATION_ERROR, ErrorCode.MODEL_NOT_CONFIGURED, ErrorCode.CONFIG_UNAVAILABLE}:

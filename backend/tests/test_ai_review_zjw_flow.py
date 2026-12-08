@@ -6,7 +6,10 @@
 
 from __future__ import annotations
 
-import hashlib
+from datetime import UTC, datetime, timedelta
+import json
+import re
+from types import SimpleNamespace
 import uuid
 from copy import deepcopy
 
@@ -34,6 +37,7 @@ from app.models import (
     Question,
     QuestionCandidate,
 )
+from app.services.imports import ai_review
 from app.services.imports.ai_review import current_ai_review_passed, run_ai_review
 from app.services.imports.ai_review_config import (
     AI_REVIEW_PROMPT_VERSION,
@@ -41,12 +45,15 @@ from app.services.imports.ai_review_config import (
     RECOGNITION_STRATEGY,
     REVIEW_POLICY,
 )
-from app.services.imports.ai_review_contract import CHECK_NAMES
+from app.services.imports.ai_review_contract import CHECK_NAMES, ReviewFailure, evaluate_response
+from app.services.imports.ai_review_figure_safety import VERIFIED_FORMULA_IMAGES
+from app.services.imports.ai_review_materials import image_manifest
 from app.services.imports.recognition import PIPELINE_ZJW_QUESTION
-from app.services.questions.content_provenance import field_content_hash
-from app.services.questions.source_review import content_hash_of
+from app.services.questions.content_provenance import field_content_hash, serialize_ai_review
 from app.services.zjw import question_llm as pipeline
 from tests.conftest import TEST_DB_SYNC_URL, USER_ID
+from tests.test_ai_review_retry import _set_review_parameters
+from tests.test_transcription_v6_contract import response as transcription_v6, token_response
 
 URL = "https://zujuan.xkw.com/11p123.html"
 DETAIL = "https://zujuan.xkw.com/11q456.html"
@@ -65,13 +72,13 @@ def db(clean_business_tables, monkeypatch, tmp_path):
     engine.dispose()
 
 
-def png() -> bytes:
-    """生成一张真实 40×40 PNG，作为题目渲染与答案图替身。"""
+def png(size: int = 40) -> bytes:
+    """生成真实 PNG，供渲染和取材替身使用。"""
 
     import fitz
 
     doc = fitz.open()
-    page = doc.new_page(width=40, height=40)
+    page = doc.new_page(width=size, height=size)
     data = page.get_pixmap().tobytes("png")
     doc.close()
     return data
@@ -217,6 +224,7 @@ def _extract_zjw(
     question_count: int = 1,
     recognized_answer: str = "",
     recognized_solution: str = "",
+    mixed_assets: bool = False,
 ):
     """走真实逐题取材/落库，返回 (job, paper, 候选行)。
 
@@ -242,10 +250,14 @@ def _extract_zjw(
     db.add(job)
     db.commit()
 
+    images_html = '<img src="https://staticzujuan.xkw.com/f.png">'
+    if mixed_assets:
+        images_html += ('<img src="https://staticzujuan.xkw.com/quesimg/Upload/formula/alpha.png">'
+                        '<img src="https://staticzujuan.xkw.com/editor.png">')
     questions = [
         {
             "question_key": f"q{index:04d}", "question_no": str(index), "source_order": index,
-            "content_html": f'<p>{index}. test stem</p><img src="https://staticzujuan.xkw.com/f.png">',
+            "content_html": f"<p>{index}. test stem</p>{images_html}",
             "content_hash": str(index), "detail_url": DETAIL,
         }
         for index in range(1, question_count + 1)
@@ -265,7 +277,7 @@ def _extract_zjw(
             return "<html>mock</html>"
 
         def fetch_image(self, url, header):
-            return png()
+            return png({"alpha.png": 20, "editor.png": 30}.get(url.rsplit("/", 1)[-1], 40))
 
         def fetch_answer(self, *_args):
             if edition == "student":
@@ -277,18 +289,22 @@ def _extract_zjw(
         # 解析版的答案区来自合并 answer_solution 图；识别到内容就必须给出对应来源引用。
         answer_refs = ["answer"] if recognized_answer and edition == "annotated" else []
         solution_refs = ["answer"] if recognized_solution and edition == "annotated" else []
+        stem = f"第 {bundle['question_no']} 题题干"
+        asset_decisions = [{"figure_id": bundle["figure_assets"][0]["figure_id"], "kind": "figure"}]
+        if mixed_assets:
+            stem += r" $\alpha$"
+            asset_decisions.append({"figure_id": bundle["figure_assets"][-1]["figure_id"],
+                                    "kind": "formula", "transcription": r"\alpha"})
         return {
             "question_key": bundle["question_key"],
-            "stem_markdown": f"第 {bundle['question_no']} 题题干",
+            "stem_markdown": stem,
             "answer": recognized_answer,
             "solution": recognized_solution,
             "figure_refs": [{
                 "figure_id": bundle["figure_assets"][0]["figure_id"],
                 "source_part_id": "stem", "role": "stem",
             }],
-            "asset_decisions": [{
-                "figure_id": bundle["figure_assets"][0]["figure_id"], "kind": "figure",
-            }],
+            "asset_decisions": asset_decisions,
             "source_refs": {
                 "stem_markdown": ["stem"], "answer": answer_refs, "solution": solution_refs,
             },
@@ -334,10 +350,203 @@ def _review_response(request: dict, **overrides) -> dict:
 # ------------------------------------------- ZJW 真实材料 → 审核 → 自动批准
 
 
+def _zjw_v6_response(request):
+    payload = transcription_v6(request)
+    payload["content_checks"]["figure_correspondence"] = "matched"
+    payload["field_checks"]["figures"] = "ok"
+    payload["confirmed_formula_figure_ids"] = [item["figure_id"] for item in request["bundle"].get("extract_asset_decisions", [])
+                                                if item["kind"] == "formula"]
+    return token_response(payload, request)
+
+
+def test_zjw_review_omits_only_verified_formula_images_and_replays_both_manifests(db, monkeypatch):
+    from app.services.questions.automatic_review import _valid_ai_system_approval, system_approval_payload
+
+    job, _paper, [candidate] = _extract_zjw(db, monkeypatch, mixed_assets=True)
+    snapshot = deepcopy(_seed_review_binding(db, job))
+    job.stage_inputs = {**job.stage_inputs, "review_policy_snapshot": {"version": 1}}
+    db.commit()
+    candidate_id, job_id = candidate.id, job.id
+    calls = []
+
+    def reviewer(request):
+        calls.append(request)
+        bundle, messages = request["bundle"], request["messages"][1]["content"]
+        formula, = [asset for asset in bundle["figure_assets"] if asset["kind"] == "formula_asset"]
+        omitted_id = f"figure:{formula['figure_id']}"
+        expected_sent = {"part:stem", *(f"figure:{item['figure_id']}" for item in bundle["figure_assets"] if item != formula)}
+        verified, = bundle[VERIFIED_FORMULA_IMAGES]
+        assert verified["image_id"] == omitted_id and verified["sha256"] == formula["sha256"]
+        assert {image["image_id"] for image in request["images"]} == expected_sent
+        assert sum(item["type"] == "image_url" for item in messages) == len(expected_sent)
+        assert {json.loads(item["text"].split("：", 1)[1])["image_id"] for item in messages[1::2]} == expected_sent
+
+        descriptor = json.loads(messages[0]["text"].split("\n", 1)[1])
+        assert descriptor["echo_token"] == request["echo_token"]
+        assert "model" not in descriptor and "images" not in descriptor and "job_id" not in descriptor
+        assert descriptor["bundle"]["extract_asset_decisions"] == bundle["extract_asset_decisions"]
+        assert descriptor["bundle"]["figure_assets"] == [
+            {key: asset[key] for key in ("figure_id", "source_part_id", "kind")} for asset in bundle["figure_assets"]
+        ]
+        prompt_body = "".join(item["text"] for item in messages if item["type"] == "text")
+        assert not re.search(r"[0-9a-f]{64}", prompt_body)
+        assert all(asset["artifact_id"] not in prompt_body for asset in bundle["figure_assets"])
+        old_images = [*image_manifest(request), verified]
+        old_bundle = {key: value for key, value in bundle.items() if key not in {VERIFIED_FORMULA_IMAGES, "figure_assets"}}
+        old_bundle["figure_assets"] = [{key: value for key, value in asset.items() if key != "artifact_id"}
+                                        for asset in bundle["figure_assets"]]
+        old_descriptor = {key: request[key] for key in (
+            "schema", "response_schema", "candidate_id", "bundle_hash", "input_content_hash", "question_key",
+            "job_id", "source_context", "content_provenance", "model",
+        )}
+        old_descriptor.update(images=old_images, candidate=descriptor["candidate"], bundle=old_bundle)
+        old_body = json.dumps(old_descriptor, ensure_ascii=False) + json.dumps(old_images, ensure_ascii=False)
+        assert len(prompt_body.encode()) < len(old_body.encode()) * 0.65
+
+        response = _zjw_v6_response(request)
+        no_confirmation = {**response, "confirmed_formula_figure_ids": []}
+        blocked = evaluate_response(no_confirmation, request, blockers=["content_asset_formula_unconfirmed"])
+        assert blocked.status == "needs_review"
+        assert any("content_asset_formula_unconfirmed" in issue["message"] for issue in blocked.issues)
+        missing_coverage = {**response, "inspected_image_ids": ["part:stem"]}
+        with pytest.raises(ReviewFailure) as exc:
+            evaluate_response(missing_coverage, request, blockers=[])
+        assert exc.value.code == "ai_review_image_coverage"
+        return response
+
+    run_ai_review(db, job_id, reviewer=reviewer)
+    db.expire_all()
+    job, candidate = db.get(ImportJob, job_id), db.get(QuestionCandidate, candidate_id)
+    assert job.stage_inputs["ai_review"]["binding"] == snapshot
+    record = candidate.split_evidence["ai_review"]
+    assert record["status"] == "passed", record["issues"]
+    assert current_ai_review_passed(candidate, job)
+    assert record["_validated_response"]["bundle_hash"] == record["bundle_hash"]
+    assert "echo_token" not in record["_validated_response"]
+    public = serialize_ai_review(record)
+    assert public["status"] == "passed" and public["result"]["confirmed_formula_figure_ids"]
+    assert VERIFIED_FORMULA_IMAGES not in json.dumps(public, ensure_ascii=False)
+    approval = system_approval_payload(candidate, policy_version=1, job=job)
+    assert _valid_ai_system_approval(candidate, job, approval)
+
+    # 旧版把同一已核验小图随请求发送，记录里既有 manifest 又有模型原样回显。
+    old_evidence = deepcopy(candidate.split_evidence)
+    legacy = old_evidence["ai_review"]
+    historical_images = {image["image_id"]: image for image in legacy["_image_manifest"]}
+    omitted = legacy["_bundle"].pop(VERIFIED_FORMULA_IMAGES)
+    historical_images.update({image["image_id"]: image for image in omitted})
+    historical_ids = ["part:stem", *(f"figure:{asset['figure_id']}" for asset in legacy["_bundle"]["figure_assets"])]
+    legacy["_image_manifest"] = [historical_images[image_id] for image_id in historical_ids]
+    legacy["_validated_response"]["inspected_image_ids"] = historical_ids
+    legacy["_attempts"][0]["raw_result"] = deepcopy(legacy["_validated_response"])
+    candidate.split_evidence = old_evidence
+    assert current_ai_review_passed(candidate, job)
+    assert not _valid_ai_system_approval(candidate, job, approval)
+    legacy_approval = system_approval_payload(candidate, policy_version=1, job=job)
+    assert _valid_ai_system_approval(candidate, job, legacy_approval)
+    db.commit()
+    run_ai_review(db, job_id, reviewer=lambda _: pytest.fail("旧缓存仍有效，无须重复调用模型"))
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("damage_before_call", [True, False])
+def test_zjw_omitted_formula_bytes_are_verified_before_call_and_before_save(db, monkeypatch, damage_before_call):
+    from app.models import File, ProcessingArtifact
+
+    job, _paper, [candidate] = _extract_zjw(db, monkeypatch, mixed_assets=True)
+    _seed_review_binding(db, job)
+    bundle = job.stage_outputs["zjw_questions"]["questions"]["q0001"]["bundle"]
+    formula, = [asset for asset in bundle["figure_assets"] if asset["kind"] == "formula_asset"]
+    artifact = db.get(ProcessingArtifact, uuid.UUID(formula["artifact_id"]))
+    path = settings.STORAGE_ROOT / db.get(File, artifact.file_id).storage_key
+    calls = []
+
+    def damage_asset():
+        path.write_bytes(path.read_bytes() + b"tamper")
+
+    def reviewer(request):
+        calls.append(request)
+        damage_asset()
+        return _zjw_v6_response(request)
+
+    if damage_before_call:
+        damage_asset()
+    run_ai_review(db, job.id, reviewer=reviewer)
+    db.refresh(candidate)
+    assert len(calls) == (0 if damage_before_call else 1)
+    record = candidate.split_evidence["ai_review"]
+    assert record["status"] == "failed"
+    assert {issue["code"] for issue in record["issues"]} == {"ai_review_source_invalid"}
+    assert not current_ai_review_passed(candidate, job)
+
+
+@pytest.mark.parametrize("network", [True, False])
+def test_review_dispatches_heavy_candidates_first_only_with_concurrent_network(db, monkeypatch, network):
+    job, _paper, candidates = _extract_zjw(db, monkeypatch, question_count=3)
+    _seed_review_binding(db, job)
+    candidates[2].stem_text += "末题的较长题干" * 80
+    db.commit()
+    seen = []
+    claim_candidate = ai_review._claim_candidate
+
+    def record_claim(session, run, candidate_id):
+        seen.append(candidate_id)
+        return claim_candidate(session, run, candidate_id)
+
+    monkeypatch.setenv("AI_REVIEW_MAX_CONCURRENCY", "2")
+    monkeypatch.setattr(ai_review, "_claim_candidate", record_claim)
+    monkeypatch.setattr(ai_review, "_network_review", lambda _run, _model, request, _id: _zjw_v6_response(request))
+    run_ai_review(db, job.id, reviewer=None if network else _zjw_v6_response)
+    db.refresh(job)
+    assert seen == [candidates[index].id for index in ((2, 0, 1) if network else (0, 1, 2))]
+    assert job.stage_states["ai_review"]["passed_count"] == len(candidates)
+    assert all(current_ai_review_passed(candidate, job) for candidate in candidates)
+
+
+@pytest.mark.parametrize("format_error", [True, False])
+def test_concurrent_review_retry_feedback_and_backoff_follow_failure_kind(db, monkeypatch, format_error):
+    job, _paper, candidates = _extract_zjw(db, monkeypatch, question_count=2)
+    _seed_review_binding(db, job)
+    _set_review_parameters(db, job, max_attempts=2, retry_delay_seconds=10)
+    start = datetime(2026, 12, 7, tzinfo=UTC)
+    elapsed = 0.0
+    sleeps = []
+    requests = {str(candidate.id): [] for candidate in candidates}
+
+    def advance_clock(seconds):
+        nonlocal elapsed
+        sleeps.append(seconds)
+        elapsed += seconds
+
+    def network(_run, _model, request, _id):
+        calls = requests[request["candidate_id"]]
+        calls.append((elapsed, request["messages"]))
+        if len(calls) == 1:
+            if format_error:
+                return r'{"private_model_value":"\cdot"}'
+            raise OSError("transport failure")
+        return _zjw_v6_response(request)
+
+    monkeypatch.setenv("AI_REVIEW_MAX_CONCURRENCY", "2")
+    monkeypatch.setattr(ai_review, "time", SimpleNamespace(monotonic=lambda: elapsed, sleep=advance_clock))
+    monkeypatch.setattr(ai_review, "_now", lambda: start + timedelta(seconds=elapsed))
+    monkeypatch.setattr(ai_review, "_network_review", network)
+    run_ai_review(db, job.id)
+    assert sleeps == ([] if format_error else [10.0])
+    for candidate in candidates:
+        db.refresh(candidate)
+        assert current_ai_review_passed(candidate, job)
+        [(started, first), (retried, second)] = requests[str(candidate.id)]
+        assert retried - started == (0 if format_error else 10)
+        if format_error:
+            assert second[:-1] == first and second[-1]["role"] == "user"
+            assert r"\\frac" in second[-1]["content"] and "private_model_value" not in second[-1]["content"]
+        else:
+            assert first == second
+
+
 def test_zjw_student_review_fills_and_publishes_with_ai_provenance(db, monkeypatch):
     """学生版无答案材料：审核补空 → 自动发布 → 正式题保留 AI 来源。"""
-
-    from app.services.imports.stages.route import run_route
 
     job, paper, candidates = _extract_zjw(db, monkeypatch, edition="student")
     snapshot = _seed_review_binding(db, job)
@@ -523,11 +732,8 @@ def test_zjw_corrupted_part_bytes_fail_closed(db, monkeypatch):
 def test_candidate_and_question_provenance_are_read_only_projections(db, monkeypatch):
     """候选与正式题的来源投影只读且不泄露内部字段。"""
 
-    from app.api.reviews import _candidate, _question
-    from app.services.questions.content_provenance import (
-        candidate_content_provenance,
-        question_content_provenance,
-    )
+    from app.api.reviews import _candidate
+    from app.services.questions.content_provenance import candidate_content_provenance
 
     # 该用例验证的是本次简化之前已保存的 v1 记录（无 result 字段）仍可读取；
     # 新 wire 已强制 compact，故此处显式去掉送审 marker 以复现旧缓存场景。

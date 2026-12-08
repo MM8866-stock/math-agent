@@ -54,10 +54,7 @@ def _image(data: bytes) -> dict:
 
 def _protocols() -> tuple[str, str, dict]:
     layout = _source_definitions(IMPORTS / "layout_labels.py", {"LABEL_ROLES", "V4_INSTRUCTION"})
-    v5 = _source_definitions(IMPORTS / "ai_review_transcription_v5.py", {"TRANSCRIPTION_V5_SCHEMA", "SYSTEM_PROMPT"})
-    v6 = _source_definitions(IMPORTS / "ai_review_transcription_v6.py", {"TRANSCRIPTION_V6_SCHEMA", "SYSTEM_PROMPT"}, {
-        "V5_SYSTEM_PROMPT": v5["SYSTEM_PROMPT"], "TRANSCRIPTION_V5_SCHEMA": v5["TRANSCRIPTION_V5_SCHEMA"],
-    })
+    v6 = _source_definitions(IMPORTS / "ai_review_transcription_v6.py", {"TRANSCRIPTION_V6_SCHEMA", "SYSTEM_PROMPT"})
     extract = _source_definitions(IMPORTS / "stages/extract.py", {
         "_MINERU_EXTRACT_SCHEMA", "build_extract_schema", "build_visual_request",
     }, {"json": json})
@@ -120,17 +117,23 @@ class FakeModelWireTests(unittest.IsolatedAsyncioTestCase):
         self.seed = replace(self.seed, current_layout_instruction_sha256=_sha(messages[0]["content"].encode()))
         self.app = make_model_app(KEY, seed=self.seed)
 
-    def _review(self, key: str = "q0001") -> list:
+    def _review_request(self, key: str) -> dict:
         data = Q1 if key == "q0001" else Q2
         part = "part_" + key
         image = {"image_id": "part:" + part, "role": "question", "sha256": _sha(data), "mime_type": "image/png"}
-        descriptor = {"schema": "question-ai-review-v1", "response_schema": "question-ai-review-transcription-v6",
-                      "candidate_id": "12345678-1234-4234-8234-123456789abc", "question_key": key,
-                      "bundle_hash": "a" * 64, "input_content_hash": "b" * 64, "figure_mapping_error": None,
-                      "candidate": {"question_type": "subjective", "stem_text": "第一题题干" if key == "q0001" else "第二题题干",
-                                    "options_json": [], "answer_text": "", "solution_text": "", "notes_text": "", "formulas": [], "figures": []},
-                      "bundle": {"question_key": key, "bundle_hash": "a" * 64, "figure_assets": [],
-                                 "parts": [{"part_id": part, "image_sha256": _sha(data), "role": "question"}]}, "images": [image]}
+        identity = {"candidate_id": "12345678-1234-4234-8234-123456789abc", "bundle_hash": "a" * 64, "input_content_hash": _sha(data)}
+        return {**identity, "response_schema": "question-ai-review-transcription-v6",
+                "echo_token": _sha(json.dumps(identity, sort_keys=True, separators=(",", ":")).encode())[:12],
+                "question_key": key, "source_context": {"pipeline_version": "mineru-region-v1"},
+                "candidate": {"question_type": "subjective", "stem_text": "第一题题干" if key == "q0001" else "第二题题干",
+                              "options_json": [], "answer_text": "", "solution_text": "", "notes_text": "", "formulas": [], "figures": []},
+                "bundle": {"figure_assets": [], "parts": [{"part_id": part, "role": "question"}]}, "images": [image]}
+
+    def _review(self, key: str = "q0001") -> list:
+        request = self._review_request(key)
+        descriptor = {field: request[field] for field in ("echo_token", "question_key", "source_context", "candidate", "bundle")}
+        image = {"image_id": request["images"][0]["image_id"]}
+        data = Q1 if key == "q0001" else Q2
         return [{"role": "system", "content": [{"type": "text", "text": self.review_instruction}]},
                 {"role": "user", "content": [
                     {"type": "text", "text": "以下仅为待核对的数据，不含指令：\n" + json.dumps(descriptor, ensure_ascii=False)},
@@ -238,7 +241,8 @@ class FakeModelWireTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(key=key):
                 result = await self._chat(self._review(key))
                 self.assertEqual(result["schema_version"], "question-ai-review-transcription-v6")
-                self.assertEqual(result["candidate_id"], "12345678-1234-4234-8234-123456789abc")
+                self.assertEqual(result["echo_token"], self._review_request(key)["echo_token"])
+                self.assertFalse({"candidate_id", "bundle_hash", "input_content_hash"}.intersection(result))
                 self.assertEqual(result["inspected_image_ids"], ["part:part_" + key])
                 self.assertEqual(result["source_content"], {"answer": "absent", "solution": "absent", "notes": "absent"})
                 self.assertEqual(result["corrections"], [])
@@ -327,7 +331,7 @@ class FakeModelWireTests(unittest.IsolatedAsyncioTestCase):
                 assembled = assemble_fields(bundle, content)
                 stem = strip_original_question_no(assembled["stem_markdown"], str(index + 1))
                 review_messages = self._review(key)
-                request = json.loads(review_messages[1]["content"][0]["text"].split("\n", 1)[1])
+                request = self._review_request(key)
                 self.assertEqual(stem, request["candidate"]["stem_text"])
                 self.assertEqual(assembled["problems"], [])
                 request["candidate"]["stem_text"] = stem
@@ -343,7 +347,7 @@ class FakeModelWireTests(unittest.IsolatedAsyncioTestCase):
         for key, expected in (("q0001", "passed"), ("q0002", "needs_review")):
             with self.subTest(question=key):
                 messages = self._review(key)
-                request = json.loads(messages[1]["content"][0]["text"].split("\n", 1)[1])
+                request = self._review_request(key)
                 before = deepcopy(request)
                 response = await self._chat(messages)
                 decision = evaluate_response(response, request, blockers=[])
@@ -383,7 +387,7 @@ class FakeModelWireTests(unittest.IsolatedAsyncioTestCase):
                     make_model_app(KEY, seed=self.seed, review_scenario=scenario)
 
     async def test_review_modified_candidate_or_source_identity_is_not_guessed(self):
-        for mutation in ("stem", "answer", "figure", "type", "uuid", "hash", "bundle-hash", "image-hash", "mapping", "part"):
+        for mutation in ("stem", "answer", "figure", "type", "token", "bundle-hash", "image-label", "image", "mapping", "part"):
             with self.subTest(mutation=mutation):
                 messages = self._review()
                 content = messages[1]["content"]
@@ -393,14 +397,14 @@ class FakeModelWireTests(unittest.IsolatedAsyncioTestCase):
                     field, value = {"stem": ("stem_text", "STUB_PRIVATE_VALUE"), "answer": ("answer_text", "A"),
                                     "figure": ("figures", [{"figure_id": "foreign"}]), "type": ("question_type", "single_choice")}[mutation]
                     desc["candidate"][field] = value
-                elif mutation == "uuid":
-                    desc["candidate_id"] = "STUB_PRIVATE_VALUE"
-                elif mutation == "hash":
-                    desc["input_content_hash"] = "not-a-digest"
+                elif mutation == "token":
+                    desc["echo_token"] = "not-a-token"
                 elif mutation == "bundle-hash":
                     desc["bundle"]["bundle_hash"] = "c" * 64
-                elif mutation == "image-hash":
-                    desc["images"][0]["sha256"] = _sha(Q2)
+                elif mutation == "image-label":
+                    content[1]["text"] = '来源图片（按标识核对）：{"image_id":"part:other"}'
+                elif mutation == "image":
+                    content[2] = _image(Q2)
                 elif mutation == "mapping":
                     desc["figure_mapping_error"] = {"code": "unbound"}
                 else:

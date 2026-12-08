@@ -253,7 +253,11 @@ async def test_policy_per_purpose_thinking_level_independent_and_validated(db_se
     review = (await http_client.get(URL + "/question_review", headers=headers)).json()
     assert layout["parameters"]["thinking_level"] == "inherit"
     assert "thinking_level" in layout["editable_fields"]
-    assert review["parameters"]["thinking_level"] == "inherit"
+    assert review["parameters"]["pdf_thinking_level"] == "minimal"
+    assert review["parameters"]["zjw_thinking_level"] == "off"
+    assert "thinking_level" not in review["parameters"]
+    assert "thinking_level" not in review["editable_fields"]
+    assert {"pdf_thinking_level", "zjw_thinking_level"} <= set(review["editable_fields"])
 
     r1 = await http_client.patch(
         URL + "/question_layout",
@@ -264,13 +268,17 @@ async def test_policy_per_purpose_thinking_level_independent_and_validated(db_se
     assert r1.json()["parameters"]["thinking_level"] == "off"
     assert r1.json()["parameters"]["timeout_seconds"] == layout["parameters"]["timeout_seconds"]
 
-    r2 = await http_client.patch(
-        URL + "/question_review",
-        headers=headers,
-        json={"version": review["version"], "parameters": {"thinking_level": "medium"}},
-    )
-    assert r2.status_code == 200, r2.text
-    assert r2.json()["parameters"]["thinking_level"] == "medium"
+    for key, level in (("pdf_thinking_level", "low"), ("zjw_thinking_level", "high")):
+        saved = await http_client.patch(
+            URL + "/question_review",
+            headers=headers,
+            json={"version": review["version"], "parameters": {key: level}},
+        )
+        assert saved.status_code == 200, saved.text
+        previous = review
+        review = saved.json()
+        assert review["parameters"] == {**previous["parameters"], key: level}
+        assert review["version"] == previous["version"] + 1
 
     # 各自独立：改 question_review 不影响 question_layout。
     layout_after = (await http_client.get(URL + "/question_layout", headers=headers)).json()
@@ -283,4 +291,48 @@ async def test_policy_per_purpose_thinking_level_independent_and_validated(db_se
         json={"version": layout_after["version"], "parameters": {"thinking_level": "turbo"}},
     )
     assert bad.status_code == 422
+
+    for parameters in ({"thinking_level": "low"}, {"pdf_thinking_level": "turbo"}, {"zjw_thinking_level": 0}):
+        bad = await http_client.patch(
+            URL + "/question_review", headers=headers, json={"version": review["version"], "parameters": parameters},
+        )
+        assert bad.status_code == 422, bad.text
+    assert (await http_client.get(URL + "/question_review", headers=headers)).json() == review
+
+
+@pytest.mark.asyncio
+async def test_legacy_review_policy_projects_the_same_level_for_both_sources(db_session, http_client):
+    row = await db_session.scalar(select(ProcessPolicy).where(ProcessPolicy.purpose == "question_review"))
+    legacy = {
+        **{key: value for key, value in row.parameters.items() if key not in {"pdf_thinking_level", "zjw_thinking_level"}},
+        "thinking_level": "medium",
+        "timeout_seconds": 250,
+        "retry_delay_seconds": 23,
+    }
+    row.parameters = legacy
+    await db_session.commit()
+    headers = _authorization(ADMIN_ID, "admin")
+
+    read = await http_client.get(URL + "/question_review", headers=headers)
+    assert read.status_code == 200, read.text
+    review = read.json()
+    expected = {
+        **{key: value for key, value in legacy.items() if key != "thinking_level"},
+        "pdf_thinking_level": "medium",
+        "zjw_thinking_level": "medium",
+    }
+    assert review["parameters"] == expected
+    assert "thinking_level" not in review["editable_fields"]
+    await db_session.refresh(row)
+    assert row.parameters == legacy and row.is_current
+
+    updated = await http_client.patch(
+        URL + "/question_review",
+        headers=headers,
+        json={"version": review["version"], "parameters": {"pdf_thinking_level": "minimal"}},
+    )
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["parameters"] == {**expected, "pdf_thinking_level": "minimal"}
+    await db_session.refresh(row)
+    assert row.parameters == legacy and not row.is_current and row.retired_at is not None
 

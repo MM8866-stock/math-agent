@@ -3,12 +3,13 @@
 from datetime import datetime, timezone
 from sqlalchemy import func, select
 
-from app.clients.split_constants import CHAT_CHANNEL_PURPOSES
+from app.clients.split_constants import CHAT_CHANNEL_PURPOSES, REVIEW_PURPOSE
 from app.models.process_policy import ProcessPolicy
 from app.schemas.process_policy import (
     ProcessPolicyDto,
     fixed_parameters,
     parameter_defaults,
+    review_policy_parameters,
     validate_parameters,
 )
 from app.services.audit import append_audit_event, build_changes
@@ -16,8 +17,10 @@ from app.utils.errors import BusinessError, ErrorCode
 
 
 def _public_policy_parameters(purpose: str, raw: dict) -> dict:
-    defaults = parameter_defaults(purpose)
     params = {key: value for key, value in raw.items() if key != "max_output_tokens"}
+    if purpose == REVIEW_PURPOSE:
+        return review_policy_parameters(params)
+    defaults = parameter_defaults(purpose)
     if "thinking_level" not in params and "thinking_level" in defaults:
         params["thinking_level"] = defaults["thinking_level"]
     return params

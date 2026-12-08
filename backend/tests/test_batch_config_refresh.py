@@ -5,13 +5,44 @@ import pytest
 from sqlalchemy import select
 
 from app.models import AuditEvent, ImportBatch, ImportBatchItem, ImportBatchItemStatus, ImportJob, ImportJobStatus, ImportJobType, Paper
+from app.models.process_policy import ProcessPolicy
 from app.services.imports.submission import refresh_zjw_source_title
 from app.services.imports.zjw_discovery import DiscoveredPaper
 from app.services.imports import batch_config_refresh as refresh
 from app.services.imports.batch_execution import advance_batch
+from app.services.imports.recognition import PIPELINE_ZJW_QUESTION, freeze_region_selection
 from app.utils.errors import BusinessError
 from tests.conftest import TestSessionLocal
-from tests.test_import_batch_execution import identity, manifest, sync_factory
+from tests.test_ai_review_config import _patch_credentials, _seed_models
+from tests.test_import_batch_execution import identity, manifest as _manifest, sync_factory as _sync_factory
+
+manifest = _manifest
+sync_factory = _sync_factory
+
+
+@pytest.mark.asyncio
+async def test_batch_preview_uses_zjw_review_level_and_preserves_original_snapshot(manifest, monkeypatch):
+    _patch_credentials(monkeypatch)
+    async with TestSessionLocal() as db:
+        await _seed_models(db)
+        batch = await db.get(ImportBatch, manifest)
+        frozen = await freeze_region_selection(db, None, version=PIPELINE_ZJW_QUESTION, source_edition="student")
+        batch.input_payload = {**batch.input_payload, **frozen}
+        original = deepcopy(batch.input_payload)
+        policy = await db.scalar(select(ProcessPolicy).where(
+            ProcessPolicy.purpose == "question_review", ProcessPolicy.is_current.is_(True),
+        ))
+        policy.parameters = {**policy.parameters, "pdf_thinking_level": "medium", "zjw_thinking_level": "low"}
+        await db.commit()
+
+    async with TestSessionLocal() as db:
+        preview = await refresh.preview_batch_config_refresh(db, batch_id=manifest, identity=identity)
+        assert preview["current_error"] is None and preview["confirmation_token"], preview
+        for section, level in (("original", "off"), ("current", "low")):
+            values = {row["key"]: row for row in preview[section]["values"]}
+            assert values["ai_review.binding.thinking_level"]["label"] == "组卷网审核思考强度"
+            assert values["ai_review.binding.thinking_level"]["value"] == level
+        assert (await db.get(ImportBatch, manifest)).input_payload == original
 
 
 @pytest.mark.asyncio

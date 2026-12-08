@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 import httpx
 import pytest
 from cryptography.fernet import Fernet
+from pydantic_settings import EnvSettingsSource
 from redis.exceptions import ConnectionError as RedisConnectionError
 from sqlalchemy import select
 
@@ -20,7 +21,7 @@ from app.clients.concurrency_limiter import (
     RedisSlotBackend,
 )
 from app.clients.retry_policy import is_fallback_eligible_error
-from app.config import settings
+from app.config import Settings, settings
 from app.models import (
     ModelBinding,
     ModelBindingFallback,
@@ -58,6 +59,13 @@ class _FailingBackend:
 
 
 # --- 1. 跨进程出站并发限流器 ---------------------------------------------------
+
+
+def test_provider_outbound_default_and_environment_override(monkeypatch):
+    monkeypatch.delenv("LLM_OUTBOUND_PROVIDER_MAX_CONCURRENCY", raising=False)
+    assert Settings.model_fields["LLM_OUTBOUND_PROVIDER_MAX_CONCURRENCY"].default == ConcurrencyLimits().provider_max == 12
+    monkeypatch.setenv("LLM_OUTBOUND_PROVIDER_MAX_CONCURRENCY", "16")
+    assert int(EnvSettingsSource(Settings)()["LLM_OUTBOUND_PROVIDER_MAX_CONCURRENCY"]) == 16
 
 
 @pytest.mark.asyncio

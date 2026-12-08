@@ -10,11 +10,15 @@ import pytest
 from app.models import ImportJob, QuestionCandidate
 from app.services.imports import ai_review as review
 from app.services.imports.stages.prepare_pdf import ImportStageSuperseded
-from tests.test_ai_review_engine import (  # noqa: F401
-    _confirmed_candidates, _review_response, _seed_review_binding, sessions,
+from tests.test_ai_review_current_model_recovery import _v6_pass
+from tests.test_ai_review_engine import (
+    _confirmed_candidates, _review_response, _seed_review_binding, sessions as _sessions,
 )
 from tests.test_ai_review_recovery import _build_recoverable, _submit
 from tests.test_ai_review_retry import _RecordingClock, _set_review_parameters
+from tests.test_transcription_v6_contract import token_response
+
+sessions = _sessions
 
 
 @pytest.mark.parametrize("change", ["cancel", "attempt_token"])
@@ -77,7 +81,7 @@ def test_retry_wait_preserves_concurrent_human_edit(sessions, tmp_path, monkeypa
             calls.append(request["candidate_id"])
             if request["candidate_id"] == target:
                 raise TimeoutError("failure before human edit")
-            return _review_response(request, generated_answer="42", generated_solution="计算得到42")
+            return token_response(_v6_pass(request), request)
 
         review.run_ai_review(db, job_id, reviewer=reviewer)
         db.expire_all()
@@ -86,7 +90,9 @@ def test_retry_wait_preserves_concurrent_human_edit(sessions, tmp_path, monkeypa
         assert not row.answer_text and not row.solution_text
         assert calls.count(target) == 1
         assert len(calls) == len(candidates)
-        assert db.get(ImportJob, job_id).stage_states["ai_review"]["questions"][target]["status"] == "stale"
+        job = db.get(ImportJob, job_id)
+        assert job.stage_states["ai_review"]["questions"][target]["status"] == "stale"
+        assert all(review.current_ai_review_passed(candidate, job) for candidate in candidates if str(candidate.id) != target)
 
 
 class _WorkerInterrupted(BaseException):

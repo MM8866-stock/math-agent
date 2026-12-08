@@ -42,11 +42,13 @@ async def seed_import_configuration(db, *, actor) -> None:
     from app.models import ModelBinding, ModelBindingStatus, ModelProviderModel, ModelProviderRevision
     from app.models.browser_auth import User
     from app.schemas.model_hub import ModelPriceUpdate
+    from app.schemas.process_policy import ProcessPolicyPatch
     from app.schemas.settings import ModelProviderCreate, ModelProviderModelInput
     from app.services.imports.embedding_snapshot import freeze_embedding_binding_snapshot
-    from app.services.imports.recognition import _freeze_binding
+    from app.services.imports.recognition import PIPELINE_MINERU_REGION, _freeze_binding
     from app.services.settings.model_providers import create_model_provider, get_model_http_gateway
     from app.services.settings.model_usage import update_model_price
+    from app.services.settings.process_policies import current_policy, patch_policy
     from e2e_fake_model_app import CHAT_MODEL, EMBEDDING_MODEL
 
     if type(actor) is not Identity or actor.role is not UserRole.admin or not isinstance(actor.user_id, uuid.UUID):
@@ -109,7 +111,14 @@ async def seed_import_configuration(db, *, actor) -> None:
                             effective_at=now, created_by=actor.user_id, updated_by=actor.user_id))
     await db.flush()
     live()
+    # 此替身为非推理模型，在隔离库里显式选择它支持的 PDF 审核档位。
+    policy = await current_policy(db, REVIEW_PURPOSE)
+    live()
+    await patch_policy(
+        db, REVIEW_PURPOSE, ProcessPolicyPatch(version=policy.version, parameters={"pdf_thinking_level": "off"}), actor,
+    )
+    live()
     await _freeze_binding(db, LAYOUT_PURPOSE, images=False)
-    await _freeze_binding(db, REVIEW_PURPOSE, images=True)
+    await _freeze_binding(db, REVIEW_PURPOSE, images=True, review_pipeline=PIPELINE_MINERU_REGION)
     await freeze_embedding_binding_snapshot(db)
     live()
