@@ -71,6 +71,7 @@ export function ProviderTab({
     provider: ModelProviderDto
   } | null>(null)
   const [busyId, setBusyId] = useState<string | null>(null)
+  const [testModels, setTestModels] = useState<Record<string, string>>({})
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [message, setMessage] = useState<string | null>(null)
@@ -121,8 +122,10 @@ export function ProviderTab({
 
   /** 执行测试并保留真实结果；失败原因与冲突说明都照实显示。 */
   const runTest = async (provider: ModelProviderDto) => {
+    const selected = testModels[provider.id]
+    const validSelected = selected && provider.models.some((item) => item.id === selected) ? selected : undefined
     try {
-      const result = await testModelProvider(provider.id, provider.version)
+      const result = await testModelProvider(provider.id, provider.version, validSelected)
       setMessage(`连接成功 · ${result.probe_kind}${result.model_name ? ` · ${result.model_name}` : ''} · ${Math.round(result.latency_ms)} ms`)
     } catch (cause) {
       const view = toErrorView(cause)
@@ -238,7 +241,21 @@ export function ProviderTab({
                   ) : null}
                 </div>
               ) : null}
-              <div className="mt-4 flex flex-wrap gap-2">
+              <div className="mt-4 flex flex-wrap items-center gap-2">
+                {provider.models.length > 1 ? (
+                  <select
+                    aria-label={`${view.name}测试模型`}
+                    disabled={busy}
+                    value={provider.models.some((item) => item.id === testModels[provider.id]) ? (testModels[provider.id] ?? '') : ''}
+                    onChange={(event) => setTestModels((current) => ({ ...current, [provider.id]: event.target.value }))}
+                    className="max-w-52 rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm text-slate-700 disabled:opacity-50"
+                  >
+                    <option value="">默认测试模型</option>
+                    {provider.models.map((item) => (
+                      <option key={item.id} value={item.id}>{item.alias || item.display_name || item.id}</option>
+                    ))}
+                  </select>
+                ) : null}
                 <button type="button" disabled={busy} onClick={() => void test(provider)} className="rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:opacity-50">{busy ? '测试中' : '测试连接'}</button>
                 <button type="button" disabled={busy} onClick={() => setSetupProvider(provider)} className="rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:opacity-50">编辑</button>
                 {provider.enabled ? (

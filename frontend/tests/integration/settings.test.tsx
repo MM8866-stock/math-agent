@@ -623,6 +623,51 @@ describe('administrator settings', () => {
     expect(screen.queryByDisplayValue('sk-secret-value')).not.toBeInTheDocument()
   })
 
+  it('allows selecting a specific model when testing a multi-model provider', async () => {
+    let testBody: unknown = null
+    const chatModel: ModelProviderModelDto = {
+      ...embeddingModel,
+      id: 'qwen-max',
+      display_name: 'Qwen Max',
+      supports_chat: true,
+      supports_embeddings: false,
+    }
+    const multiProvider: ModelProviderDto = {
+      ...provider,
+      models: [chatModel, embeddingModel],
+    }
+    server.use(
+      http.post(`${BASE}/settings/model-providers/provider-1/test`, async ({ request }) => {
+        testBody = await request.json()
+        return HttpResponse.json({
+          status: 'success',
+          latency_ms: 120,
+          tested_at: '2026-07-14T00:00:00Z',
+          version: 3,
+          probe_kind: 'embedding',
+          purpose: null,
+          model_name: embeddingModel.id,
+          failure_reason: null,
+        })
+      }),
+    )
+    const user = userEvent.setup()
+    render(
+      <ProviderTab
+        providers={[multiProvider]}
+        boundProviderIds={new Set()}
+        protectedProviderIds={new Set()}
+        onRefresh={vi.fn().mockResolvedValue(undefined)}
+      />,
+    )
+
+    await user.selectOptions(screen.getByLabelText('硅基流动测试模型'), embeddingModel.id)
+    await user.click(screen.getByRole('button', { name: '测试连接' }))
+
+    expect(await screen.findByText(`连接成功 · embedding · ${embeddingModel.id} · 120 ms`)).toBeVisible()
+    expect(testBody).toEqual({ version: 2, model_name: embeddingModel.id })
+  })
+
   it('explains an embedding capability failure without echoing raw dimensions', async () => {
     server.use(
       http.post(`${BASE}/settings/model-providers/provider-1/test`, () =>

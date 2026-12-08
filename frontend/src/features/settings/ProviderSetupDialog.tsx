@@ -10,13 +10,14 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import {
   createModelProvider,
+  probeModelProviderDraft,
   testModelProvider,
   updateModelProvider,
   type ModelProviderDto,
   type ModelProviderModelInputDto,
   type ProviderApiStyle,
 } from '@/lib/api'
-import { toErrorView, versionFromFailureDetails } from '@/lib/view-models/errors'
+import { connectionFailureText, toErrorView, versionFromFailureDetails } from '@/lib/view-models/errors'
 import { toPurposeLabel } from '@/lib/view-models/settings'
 
 import { ModelSelectionPanes, publicModels } from './ModelSelectionPanes'
@@ -179,6 +180,7 @@ export function ProviderSetupDialog({
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null)
+  const [testModelId, setTestModelId] = useState('')
   const [urlTouched, setUrlTouched] = useState(false)
   const [imageReminderOpen, setImageReminderOpen] = useState(false)
   const [impactConfirmOpen, setImpactConfirmOpen] = useState(false)
@@ -348,10 +350,15 @@ export function ProviderSetupDialog({
     }
   }
 
+  const selectedTestModel = useMemo(
+    () => (testModelId && models.some((item) => item.id === testModelId) ? testModelId : ''),
+    [models, testModelId],
+  )
+
   /** 执行测试并采用后端写入的版本；失败原因只用共享的白名单文案。 */
   const runProviderTest = async (target: ModelProviderDto) => {
     try {
-      const result = await testModelProvider(target.id, version ?? target.version)
+      const result = await testModelProvider(target.id, version ?? target.version, selectedTestModel || undefined)
       setVersion(result.version)
       setTestResult({
         ok: true,
@@ -375,6 +382,58 @@ export function ProviderSetupDialog({
     try {
       await runProviderTest(provider)
       await refreshParentList()
+    } finally {
+      testingRef.current = false
+      setTesting(false)
+    }
+  }
+
+  const canProbeDraft = Boolean(
+    !saving
+    && !testing
+    && normalizedUrl
+    && !currentUrlIssue
+    && !headerIssue
+    && !capabilityConflict
+    && models.length > 0
+    && (apiKey.trim().length >= 8 || canUseSavedSecret),
+  )
+
+  /** 新建服务商时在保存前用当前草稿直接探测，不落库也不修改服务端版本。 */
+  const probeDraft = async () => {
+    if (!canProbeDraft || testingRef.current || savingRef.current) return
+    const targetModel = models.find((item) => item.id === selectedTestModel)
+      ?? models.find((item) => item.supports_chat)
+      ?? models[0]
+    if (!targetModel) return
+    testingRef.current = true
+    setTesting(true)
+    setTestResult(null)
+    setNotice('')
+    try {
+      const probeKind = targetModel.supports_chat ? 'chat' : 'embedding'
+      const result = await probeModelProviderDraft({
+        api_url: normalizedUrl,
+        api_key: apiKey.trim() || undefined,
+        model_name: targetModel.id,
+        probe_kind: probeKind,
+        api_style: apiStyle,
+        headers,
+        provider_id: provider?.id,
+      })
+      if (result.status === 'success') {
+        setTestResult({
+          ok: true,
+          text: `草稿连接成功 · ${result.probe_kind || probeKind} · ${Math.round(result.latency_ms)} ms · ${targetModel.id}`,
+        })
+      } else {
+        setTestResult({
+          ok: false,
+          text: connectionFailureText(result.failure_reason) || '草稿连接测试失败，请检查地址、密钥与模型配置。',
+        })
+      }
+    } catch (cause) {
+      setTestResult({ ok: false, text: toErrorView(cause).message })
     } finally {
       testingRef.current = false
       setTesting(false)
@@ -407,7 +466,11 @@ export function ProviderSetupDialog({
           <h2 id={titleId}>{editing ? '编辑 AI 服务' : '添加 AI 服务'}</h2>
           <div className="provider-setup-actions">
             <button type="button" disabled={saving || testing} onClick={() => setAdvancedOpen(true)}>高级设置</button>
-            {provider ? <button type="button" disabled={saving || testing || dirty} onClick={() => void test()}>{testing ? '测试中' : '测试已保存配置'}</button> : null}
+            {provider ? (
+              <button type="button" disabled={saving || testing || dirty} onClick={() => void test()}>{testing ? '测试中' : '测试已保存配置'}</button>
+            ) : (
+              <button type="button" disabled={!canProbeDraft} onClick={() => void probeDraft()}>{testing ? '测试中' : '测试草稿连接'}</button>
+            )}
             <button type="button" disabled={saving || testing} onClick={onClose}>取消</button>
             <button type="button" className="primary" disabled={!canSave} onClick={() => void save()}>{saving ? '保存中' : '保存服务'}</button>
           </div>
@@ -445,7 +508,23 @@ export function ProviderSetupDialog({
               <label><span>API Key {editing ? <em>留空则保持原密钥</em> : null}</span><input type="password" autoComplete="new-password" value={apiKey} placeholder="sk-..." disabled={saving} onChange={(event) => { setApiKey(event.target.value); setError('') }} /></label>
               <label><span>接口格式</span><select value={apiStyle} disabled={saving} onChange={(event) => chooseApiStyle(event.target.value as ProviderApiStyle)}>{API_STYLES.map((style) => <option key={style.value} value={style.value}>{style.label}</option>)}</select><small>{styleHint}</small></label>
             </div>
-            {testResult && !dirty ? (
+            {models.length > 1 ? (
+              <label>
+                <span>测试模型</span>
+                <select
+                  aria-label="测试模型"
+                  value={selectedTestModel}
+                  disabled={saving || testing}
+                  onChange={(event) => setTestModelId(event.target.value)}
+                >
+                  <option value="">默认测试模型</option>
+                  {models.map((item) => (
+                    <option key={item.id} value={item.id}>{item.alias || item.display_name || item.id}</option>
+                  ))}
+                </select>
+              </label>
+            ) : null}
+            {testResult && (!provider || !dirty) ? (
               <p role={testResult.ok ? 'status' : 'alert'} className={testResult.ok ? 'provider-test-result' : 'provider-setup-error'}>
                 {testResult.text}
               </p>

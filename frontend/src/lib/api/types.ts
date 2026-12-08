@@ -1220,12 +1220,17 @@ export interface ModelProviderCreateDto {
 /** 用草稿配置探测服务商连通性的请求体。 */
 export interface ModelProviderProbeRequestDto {
   api_url: string
-  api_key: string
+  api_key?: string
   model_name: string
+  probe_kind?: 'embedding' | 'chat'
+  api_style?: ProviderApiStyle
+  headers?: Record<string, string>
+  provider_id?: string
 }
 
-/** 保存前草稿探测的结果：状态、耗时、期望与实际向量维度及失败原因。 */
+/** 保存前草稿探测的结果：状态、耗时、探测类型、期望与实际向量维度及失败原因。 */
 export interface ModelProviderProbeDto {
+  probe_kind?: 'embedding' | 'chat'
   status: string
   latency_ms: number
   tested_at: ISODateTime

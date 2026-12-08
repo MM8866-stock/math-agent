@@ -142,11 +142,11 @@ export async function updateModelProvider(
   return data
 }
 
-/** 按版本号测试服务商连通性，返回测试结果。 */
-export async function testModelProvider(providerId: string, version: number) {
+/** 按版本号测试服务商连通性（可指定已配置的单个模型），返回测试结果。 */
+export async function testModelProvider(providerId: string, version: number, modelName?: string) {
   const { data } = await api.post<ModelProviderTestDto>(
     `/settings/model-providers/${providerId}/test`,
-    { version },
+    modelName ? { version, model_name: modelName } : { version },
   )
   return data
 }

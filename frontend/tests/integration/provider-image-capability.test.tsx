@@ -259,4 +259,50 @@ describe('provider setup image capability', () => {
     await user.click(screen.getByRole('button', { name: '仍然保存' }))
     await waitFor(() => expect(updated).toBe(true))
   })
+
+  it('probes a new provider draft before saving without persisting anything', async () => {
+    const user = userEvent.setup()
+    let probePayload: Record<string, unknown> | null = null
+    let created = false
+    server.use(
+      http.post(`${BASE}/settings/model-providers/probe`, async ({ request }) => {
+        probePayload = await request.json() as Record<string, unknown>
+        return HttpResponse.json({
+          probe_kind: 'chat',
+          status: 'success',
+          latency_ms: 88,
+          tested_at: '2026-07-14T00:00:00Z',
+          expected_dimension: 1024,
+          response_dimension: null,
+          response_model: 'qwen-vl-max',
+          failure_reason: null,
+        })
+      }),
+      http.post(`${BASE}/settings/model-providers`, () => {
+        created = true
+        return HttpResponse.json(provider([imageModel]), { status: 201 })
+      }),
+    )
+    render(<ProviderSetupDialog provider={null} onClose={vi.fn()} onSaved={vi.fn().mockResolvedValue(undefined)} />)
+
+    await user.type(screen.getByLabelText('名称'), '新聚合网关')
+    await user.type(screen.getByLabelText(/^接口地址/), 'https://api.example.com/v1')
+    await user.type(screen.getByLabelText(/^API Key/), 'sk-draft-probe-key-123')
+    await user.type(screen.getByPlaceholderText('输入模型 ID'), 'qwen-vl-max')
+    await user.click(screen.getByRole('button', { name: '添加' }))
+
+    const probeBtn = screen.getByRole('button', { name: '测试草稿连接' })
+    expect(probeBtn).toBeEnabled()
+    await user.click(probeBtn)
+
+    expect(await screen.findByText('草稿连接成功 · chat · 88 ms · qwen-vl-max')).toBeVisible()
+    expect(probePayload).toMatchObject({
+      api_url: 'https://api.example.com/v1',
+      api_key: 'sk-draft-probe-key-123',
+      model_name: 'qwen-vl-max',
+      probe_kind: 'chat',
+      api_style: 'chat_completions',
+    })
+    expect(created).toBe(false)
+  })
 })
