@@ -24,10 +24,7 @@ if str(BACKEND_DIR) not in sys.path:
 from sqlalchemy import text  # noqa: E402
 
 from app.database import sync_engine  # noqa: E402
-
-
-def _as_dict(value: Any) -> dict[str, Any]:
-    return value if isinstance(value, dict) else {}
+from app.services.imports.jsonb_contracts import parse_ai_review_record  # noqa: E402
 
 
 def _as_list(value: Any) -> list[Any]:
@@ -100,8 +97,8 @@ def collect_pdf_review_metrics(*, days: int | None = None) -> dict[str, Any]:
     for row in rows:
         total_active += 1
         cand_status = str(row["status"])
-        ai = _as_dict(row["ai_review"])
-        ai_status = ai.get("status")
+        summary = parse_ai_review_record(row["ai_review"])
+        ai_status = summary.status if summary is not None else None
         ai_status_key = str(ai_status) if ai_status else "none"
         status_matrix[f"{cand_status} / {ai_status_key}"] += 1
         ai_status_counts[ai_status_key] += 1
@@ -120,41 +117,40 @@ def collect_pdf_review_metrics(*, days: int | None = None) -> dict[str, Any]:
                 else:
                     false_alarm_needs_review_approved_unedited += 1
 
-        attempts = _as_list(ai.get("_attempts"))
-        if attempts:
+        if summary is None:
+            continue
+
+        if summary.attempts:
             candidates_with_attempts += 1
-            total_attempts += len(attempts)
-            attempt_hist[len(attempts)] += 1
-            for item in attempts:
-                if isinstance(item, dict) and item.get("code"):
-                    attempt_error_codes[str(item["code"])] += 1
+            total_attempts += len(summary.attempts)
+            attempt_hist[len(summary.attempts)] += 1
+            for attempt in summary.attempts:
+                if attempt.code:
+                    attempt_error_codes[attempt.code] += 1
 
         if ai_status and ai_status != "passed":
             for problem in _as_list(row["problems"]):
                 code = problem.get("code") if isinstance(problem, dict) else problem
                 if code:
                     non_passed_problems[str(code)] += 1
-            for issue in _as_list(ai.get("issues")):
-                if isinstance(issue, dict) and issue.get("code"):
-                    non_passed_issue_codes[str(issue["code"])] += 1
+            for issue in summary.issues:
+                non_passed_issue_codes[issue.code] += 1
 
-        result = _as_dict(ai.get("result"))
-        applied = _as_list(result.get("applied_corrections"))
-        if applied:
+        repaired_fields = summary.applied_correction_fields()
+        if repaired_fields:
             candidates_with_repairs += 1
-            for item in applied:
-                if isinstance(item, dict) and item.get("field"):
-                    applied_fields[str(item["field"])] += 1
+            for field in repaired_fields:
+                applied_fields[field] += 1
 
-        verify = _as_dict(ai.get("post_repair_verification"))
-        if verify.get("triggered"):
+        verify = summary.post_repair_verification
+        if verify is not None and verify.triggered:
             verify_triggered += 1
-            if verify.get("verified"):
+            if verify.verified:
                 verify_passed += 1
             else:
                 verify_rejected += 1
-            for reason in _as_list(verify.get("reasons")):
-                verify_reasons[str(reason)] += 1
+            for reason in verify.reasons:
+                verify_reasons[reason] += 1
 
     auto_pass_rate = round(ai_passed / ai_reviewed, 4) if ai_reviewed else 0.0
     avg_attempts = round(total_attempts / candidates_with_attempts, 2) if candidates_with_attempts else 0.0

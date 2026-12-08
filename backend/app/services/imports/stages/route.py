@@ -20,6 +20,7 @@ from app.services.imports.ai_review_recovery import (
     finish_recovery_pipeline,
     recovery_route_candidates,
 )
+from app.services.imports.jsonb_contracts import parse_human_approval
 from app.services.imports.recognition import PIPELINE_MINERU_REGION, PIPELINE_ZJW_QUESTION, pipeline_version
 from app.services.imports.review_mode import automatic_review_enabled
 from app.services.imports.stages.mineru import _lease_expired
@@ -383,17 +384,14 @@ def _candidates(db: Session, job_id: uuid.UUID) -> list[QuestionCandidate]:
 
 def _has_current_human_decision(candidate: QuestionCandidate) -> bool:
     evidence = candidate.split_evidence if isinstance(candidate.split_evidence, dict) else {}
-    approval = evidence.get("human_approval")
-    if not isinstance(approval, dict):
+    approval = parse_human_approval(evidence)
+    if approval is None:
         return False
-    actor = str(approval.get("actor_user_id") or "")
     return (
-        approval.get("decision") in {"approve", "reject", "duplicate"}
-        and actor not in {"", "system", "None"}
-        and bool(evidence.get("bundle_hash"))
-        and approval.get("bundle_hash") == evidence.get("bundle_hash")
+        bool(evidence.get("bundle_hash"))
+        and approval.bundle_hash == evidence.get("bundle_hash")
         and bool(evidence.get("content_hash"))
-        and approval.get("content_hash") == evidence.get("content_hash")
+        and approval.content_hash == evidence.get("content_hash")
     )
 
 

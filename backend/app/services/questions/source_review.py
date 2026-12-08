@@ -36,6 +36,7 @@ from app.models import (
 )
 from app.services.imports.artifacts import get_or_create_artifact, store_binary_asset
 from app.services.imports.question_crops import MAX_IMAGE_BYTES
+from app.services.imports.jsonb_contracts import parse_ai_review_record
 from app.services.imports.recognition import PIPELINE_MINERU_REGION, PIPELINE_ZJW_QUESTION
 from app.services.imports.status_contracts import (
     REVIEW_DECIDED_CANDIDATE_STATUSES,
@@ -369,11 +370,11 @@ def _unassigned_figure(candidate: object) -> bool:
 
 def _current_ai_review_resolved(candidate: object, evidence: dict) -> bool:
     """当前有效 AI 审核已通过且仍对应当前内容时，其消解过的阻断码不再重复拦截。"""
-    record = evidence.get("ai_review")
-    if not isinstance(record, dict) or record.get("status") != "passed":
+    summary = parse_ai_review_record(evidence.get("ai_review"))
+    if summary is None or summary.status != "passed":
         return False
     try:
-        return record.get("content_hash") == content_hash_of(candidate)
+        return summary.content_hash == content_hash_of(candidate)
     except (TypeError, ValueError, AttributeError):
         return False
 
