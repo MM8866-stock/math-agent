@@ -895,9 +895,11 @@ def finalize_reviewed_import(
         assert_current(db, job, confirmed=True)
     if ai_review and not review.get("current_result_replaced"):
         # 只拦截迟到的首次关系切换；已登记结果的重入不覆盖后来的正式结果。
+        # skipped_duplicate 只是重复提交占位记录，不会产生新结果，不应取代仍在执行的原任务。
         newer_job = db.scalar(
             select(ImportJob.id).where(
                 ImportJob.paper_id == job.paper_id,
+                ImportJob.status != ImportJobStatus.skipped_duplicate,
                 or_(
                     ImportJob.created_at > job.created_at,
                     and_(ImportJob.created_at == job.created_at, ImportJob.id > job.id),
