@@ -23,11 +23,11 @@ from app.services.imports.ai_review_safeguards import (
 def test_validate_repair_corrections_accepts_valid_latex_currency_and_plain_tab():
     validate_repair_corrections({
         "stem_text": (
-            r"价格为 $100，求 $2 + 3$。已知 $f(x)=\left(\frac{1}{2}\right)^x$，求 $\$100$ 元在 $\{a, b\}$ 下的值，"
-            r"且 $x \leftarrow 1$，以及 \(a+b=1\) 和 \[c=2\]。"
+            r"价格为 $100元，且另一件价格为 $100，求 $2 + 3$ 与 $x+1$。已知 $f(x)=\left(\frac{1}{2}\right)^x$，"
+            r"求 $\$100$ 元在 $\{a, b\}$ 下的值，且 $x \leftarrow 1$，以及 \(a+b=1\) 和 \[c=2\]。"
             "普通文本中的制表符 A\tanswer 不应误判。"
         ),
-        "solution_text": r"$$\begin{align}a &= 1 \\ b &= 2\end{align}$$",
+        "solution_text": r"$$\begin{aligned}a &= 1\\\left(x+1\right) &= 2\end{aligned}$$",
         "options_json": {"options": [{"label": "A", "text": r"$\sqrt{2}$"}, {"label": "B", "text": "B\tanswer"}]},
         "figures": [{"figure_id": "fig-1", "role": "stem", "option_label": None}],
     })
@@ -49,6 +49,7 @@ def test_validate_repair_corrections_accepts_valid_latex_currency_and_plain_tab(
         (r"定界符不配对 $\left(\frac{1}{2})$", r"\left(1) 与 \right(0)"),
         (r"跨片段抵消应被拦截 $\left(x$ 与 $y\right)$", r"\left(1) 与 \right(0)"),
         (r"顺序颠倒应被拦截 $\right)x\left($", r"\right 出现在对应的 \left 之前"),
+        (r"甲价 $100，求 $2 + \frac{1}{2$，乙价 $200。", "花括号 {} 未闭合"),
         (r"未闭合环境 $\begin{align} x=1$", r"\begin{align} 未闭合"),
         (r"跨片段环境应被拦截 $\begin{align}x$ 与 $y\end{align}$", r"\begin{align} 未闭合"),
         (r"多余结束环境 $\end{align}$", r"\end{align} 缺少匹配"),
@@ -230,20 +231,21 @@ def test_post_repair_verification_projects_figures_checks_budget_nul_and_outcome
     assert any(item["code"] == "ai_review_post_repair_verify_failed" for item in final_bad.issues)
     assert meta_bad["verified"] is False
 
-    # 含 \u0000 的响应必须被拒绝，且 sanitize_jsonb_payload 转义后可安全写入 PostgreSQL JSONB
-    nul_raw = {
-        "schema_version": POST_REPAIR_VERIFY_SCHEMA,
-        "echo_token": v_req["echo_token"],
-        "inspected_image_ids": ["part:p1", "figure:fig-1"],
-        "verified": False,
-        "issues": [{"field": "stem_text", "message": "含非法\x00字符"}],
-    }
-    with pytest.raises(ReviewFailure) as nul_err:
-        evaluate_verification_response(nul_raw, v_req)
-    assert nul_err.value.code == "ai_review_post_repair_verify_invalid"
-    sanitized = sanitize_jsonb_payload(nul_raw)
-    assert "\x00" not in str(sanitized)
-    assert "\\u0000" in sanitized["issues"][0]["message"]
+    # 含 \u0000 或孤立代理码位 \ud800 的响应均须拒绝，且 sanitize_jsonb_payload 转义后可安全写入 JSONB
+    for bad_char, escaped in (("\x00", "\\u0000"), ("\ud800", "\\ud800")):
+        unsafe_raw = {
+            "schema_version": POST_REPAIR_VERIFY_SCHEMA,
+            "echo_token": v_req["echo_token"],
+            "inspected_image_ids": ["part:p1", "figure:fig-1"],
+            "verified": False,
+            "issues": [{"field": "stem_text", "message": f"含非法{bad_char}字符"}],
+        }
+        with pytest.raises(ReviewFailure) as unsafe_err:
+            evaluate_verification_response(unsafe_raw, v_req)
+        assert unsafe_err.value.code == "ai_review_post_repair_verify_invalid"
+        sanitized = sanitize_jsonb_payload(unsafe_raw)
+        assert bad_char not in sanitized["issues"][0]["message"]
+        assert escaped in sanitized["issues"][0]["message"]
 
     dup_json = (
         f'{{"schema_version":"{POST_REPAIR_VERIFY_SCHEMA}","echo_token":"{v_req["echo_token"]}",'

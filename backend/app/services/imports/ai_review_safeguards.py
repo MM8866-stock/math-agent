@@ -38,11 +38,14 @@ _MISESCAPED_TAB_LATEX_RE = re.compile(
     r"\t(?:heta|imes|ext|an|au|op|riangle|ilde|o(?![a-zA-Z]))"
 )
 
-# 仅在扫描到未配对的单个 $ 时用于识别独立货币金额（如 $100、$12.50，且后续不紧跟数学运算符）。
-_CURRENCY_AT_POS_RE = re.compile(r"\$\d+(?:[.,]\d+)?(?=[，。、；：！？,.;:!?)）\s]|$)")
-_MATH_CONT_RE = re.compile(r"^\s*(?:[+\-*/=<>^_(\\]|\\)")
-_ENV_TAG_RE = re.compile(r"(?<!\\)\\(begin|end)\{([a-zA-Z0-9*]+)\}")
-_LEFT_RIGHT_RE = re.compile(r"(?<!\\)\\(left|right)(?![a-zA-Z])")
+# 识别独立货币金额（如 $100、$100元、$12.50，且后续不紧跟数学运算符或疑似误转义制表符）。
+_CURRENCY_AT_POS_RE = re.compile(
+    r"\$\d+(?:[.,]\d+)?(?=(?:元|美元|美金|万元|亿元|万|亿|千|百|块|角|分)?(?:[，。、；：！？,.;:!?)）\s]|$))"
+)
+_MATH_CONT_RE = re.compile(r"^[ ]*(?:[+\-*/=<>^_(\\]|\\|\t)")
+_ENV_TAG_RE = re.compile(r"\\(begin|end)\{([a-zA-Z0-9*]+)\}")
+_LEFT_RIGHT_RE = re.compile(r"\\(left|right)(?![a-zA-Z])")
+_UNSAFE_JSONB_RE = re.compile(r"[\x00\ud800-\udfff]")
 
 _CORE_FIELDS = frozenset({"stem_text", "options_json", "answer_text", "solution_text", "figures"})
 _LARGE_REWRITE_FIELDS = ("stem_text", "solution_text")
@@ -75,8 +78,8 @@ class VerifyIssue(_Strict):
     def nonblank_message(cls, value: str) -> str:
         if not value.strip():
             raise ValueError("verify issue message must not be blank")
-        if "\x00" in value:
-            raise ValueError("verify issue message must not contain NUL")
+        if _UNSAFE_JSONB_RE.search(value):
+            raise ValueError("verify issue message must not contain NUL or lone surrogates")
         return value
 
 
@@ -122,9 +125,21 @@ def _iter_text_values(field: str, value: object):
                 yield from _iter_text_values(f"{field}.{key}", item)
 
 
+def _has_even_preceding_backslashes(text: str, pos: int) -> bool:
+    """判断位置 pos 前连续反斜杠数量是否为偶数（例如 aligned 换行 \\\\ 紧接 \\left 属于偶数，仍为真实命令）。"""
+    count = 0
+    idx = pos - 1
+    while idx >= 0 and text[idx] == "\\":
+        count += 1
+        idx -= 1
+    return count % 2 == 0
+
+
 def _check_env_stack(text: str) -> str | None:
     env_stack: list[str] = []
     for match in _ENV_TAG_RE.finditer(text):
+        if not _has_even_preceding_backslashes(text, match.start()):
+            continue
         kind, env_name = match.group(1), match.group(2)
         if kind == "begin":
             env_stack.append(env_name)
@@ -161,6 +176,8 @@ def _check_segment_balance(seg: str) -> str | None:
     left_count = 0
     right_count = 0
     for match in _LEFT_RIGHT_RE.finditer(seg):
+        if not _has_even_preceding_backslashes(seg, match.start()):
+            continue
         if match.group(1) == "left":
             lr_depth += 1
             left_count += 1
@@ -235,8 +252,8 @@ def _check_latex_delimiters(text: str, *, is_formula_field: bool = False) -> tup
                 i += 2
                 continue
             if not in_display:
-                if not in_inline and remaining_single_dollars % 2 == 1 and _is_standalone_currency_dollar(text, i):
-                    # 局部跳过单个独立货币符号，不影响后续如 $2 + 3$ 的正常成对公式。
+                if not in_inline and _is_standalone_currency_dollar(text, i):
+                    # 局部跳过独立货币符号（含 $100元、两笔金额夹公式等场景），不影响后续正常成对公式。
                     remaining_single_dollars -= 1
                     i += 1
                     continue
@@ -437,20 +454,20 @@ def build_verification_request(
     }
 
 
-def _contains_nul(value: object) -> bool:
+def _contains_unsafe_jsonb_char(value: object) -> bool:
     if isinstance(value, str):
-        return "\x00" in value
+        return _UNSAFE_JSONB_RE.search(value) is not None
     if isinstance(value, list):
-        return any(_contains_nul(item) for item in value)
+        return any(_contains_unsafe_jsonb_char(item) for item in value)
     if isinstance(value, dict):
-        return any(_contains_nul(k) or _contains_nul(v) for k, v in value.items())
+        return any(_contains_unsafe_jsonb_char(k) or _contains_unsafe_jsonb_char(v) for k, v in value.items())
     return False
 
 
 def sanitize_jsonb_payload(value: object) -> object:
-    """递归转义 NUL 字节，确保私有原始响应写入 PostgreSQL JSONB 时不会触发保存事务异常。"""
+    """递归转义 NUL 字节与孤立代理码位，确保写入 PostgreSQL JSONB 时不会触发保存事务异常。"""
     if isinstance(value, str):
-        return value.replace("\x00", "\\u0000")
+        return _UNSAFE_JSONB_RE.sub(lambda m: f"\\u{ord(m.group(0)):04x}", value)
     if isinstance(value, list):
         return [sanitize_jsonb_payload(item) for item in value]
     if isinstance(value, dict):
@@ -459,7 +476,7 @@ def sanitize_jsonb_payload(value: object) -> object:
 
 
 def evaluate_verification_response(raw: object, verify_request: dict) -> tuple[bool, list[dict[str, str]]]:
-    """严格解析并校验单轮只读复核响应（拒绝重复键、非有限数、NUL 字节与超长响应）；返回 (verified, issues)。"""
+    """严格解析并校验单轮只读复核响应（拒绝重复键、非有限数、NUL/孤立代理码位与超长响应）；返回 (verified, issues)。"""
     try:
         if isinstance(raw, str):
             if len(raw) > MAX_RESPONSE_CHARS:
@@ -467,8 +484,8 @@ def evaluate_verification_response(raw: object, verify_request: dict) -> tuple[b
             raw = json.loads(raw, object_pairs_hook=_object_pairs, parse_constant=_not_finite)
         if not isinstance(raw, dict):
             raise ValueError("verify response must be object")
-        if _contains_nul(raw):
-            raise ValueError("verify response contains NUL byte")
+        if _contains_unsafe_jsonb_char(raw):
+            raise ValueError("verify response contains unsafe JSONB character")
         if len(json.dumps(raw, ensure_ascii=False, allow_nan=False)) > MAX_RESPONSE_CHARS:
             raise ValueError("oversized verify response")
         parsed = PostRepairVerifyResponse.model_validate(raw)

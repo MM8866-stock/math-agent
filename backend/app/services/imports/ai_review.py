@@ -1131,7 +1131,7 @@ def _run_candidate(db, run: _Run, claim: _Claim, reviewer, *, post_repair_verifi
                         thinking_level_override=thinking_override,
                     )
                 )
-                attempt["raw_result"] = private_raw_result(raw)
+                attempt["raw_result"] = sanitize_jsonb_payload(private_raw_result(raw))
                 blockers = [*claim.blockers, *(_problem_code(item) for item in request["bundle"].get("problems") or [])]
                 decision = evaluate_response(raw, request, blockers=blockers)
                 validate_repair_corrections(decision.corrections)
@@ -1492,7 +1492,7 @@ def _run_candidates_concurrently(db, run: _Run, *, concurrency: int) -> None:
         decision: Decision | None = None
         try:
             raw = future.result()
-            attempt["raw_result"] = private_raw_result(raw)
+            attempt["raw_result"] = sanitize_jsonb_payload(private_raw_result(raw))
             blockers = [
                 *item.claim.blockers,
                 *(_problem_code(p) for p in item.request["bundle"].get("problems") or []),
