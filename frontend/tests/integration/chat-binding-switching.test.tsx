@@ -201,7 +201,7 @@ function ChatBindingHarness() {
 
 function rowOf(modelName: string): HTMLElement {
   const heading = screen.getByText(modelName)
-  const row = heading.closest('article')
+  const row = heading.closest('tr')
   if (!row) throw new Error(`找不到 ${modelName} 所在的配置行`)
   return row
 }
@@ -248,7 +248,7 @@ describe('chat binding switching', () => {
     await waitFor(() => expect(within(rowOf('split-model-a')).getByText('当前使用')).toBeVisible())
     expect(within(rowOf('split-model-b')).getByText('已停用')).toBeVisible()
     // 切换不新增配置行、不改变配置版本号。
-    expect(screen.getAllByRole('article')).toHaveLength(2)
+    expect(within(screen.getAllByRole('rowgroup')[1]).getAllByRole('row')).toHaveLength(2)
     expect(versionLabels()).toEqual(['配置版本 1', '配置版本 2'])
   })
 
@@ -281,7 +281,7 @@ describe('chat binding switching', () => {
     ])
     await waitFor(() => expect(within(rowOf('split-model-b')).getByText('当前使用')).toBeVisible())
     expect(within(rowOf('split-model-a')).getByText('已停用')).toBeVisible()
-    expect(screen.getAllByRole('article')).toHaveLength(2)
+    expect(within(screen.getAllByRole('rowgroup')[1]).getAllByRole('row')).toHaveLength(2)
     expect(versionLabels()).toEqual(['配置版本 1', '配置版本 2'])
   })
 

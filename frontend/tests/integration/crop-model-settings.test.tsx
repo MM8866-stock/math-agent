@@ -228,8 +228,9 @@ describe('crop model settings', () => {
     await user.click(await screen.findByRole('button', { name: '切题模型' }))
     const split = tabPanel('切题模型配置')
     await user.click(within(split).getByRole('button', { name: '添加配置' }))
-    await user.selectOptions(within(split).getByLabelText('切题模型'), 'vision-chat')
-    await user.click(within(split).getByRole('button', { name: '添加' }))
+    const drawer = await screen.findByRole('dialog', { name: '添加切题模型配置' })
+    await user.selectOptions(within(drawer).getByLabelText('切题模型'), 'vision-chat')
+    await user.click(within(drawer).getByRole('button', { name: '添加配置' }))
 
     await waitFor(() => expect(draftUrl).toBe('/settings/model-bindings/question-split/drafts'))
   })
