@@ -64,6 +64,7 @@ const CONNECTION_FAILURE_TEXT: Record<string, string> = {
   upstream_http_5xx: '服务返回服务器错误（HTTP 5xx），请稍后重试或联系服务提供方。',
   invalid_embedding_response: '向量响应不可用，请确认模型能力与维度。',
   invalid_chat_response: '没有返回可用文本，请确认模型支持当前接口格式。',
+  incompatible_thinking_level: '所选模型不支持当前用途配置的思考强度（例如不允许关闭思考），请调整思考级别后重试。',
   invalid_model_list_response: '该服务返回的模型列表无法识别。',
   empty_model_list: '该服务返回的模型列表为空。',
   models_endpoint_not_found: '该服务没有可用的模型列表接口。',

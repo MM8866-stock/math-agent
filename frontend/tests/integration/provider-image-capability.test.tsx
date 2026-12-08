@@ -104,7 +104,7 @@ describe('provider setup image capability', () => {
     }
   })
 
-  it('offers every default thinking level and only the three requested capability controls', async () => {
+  it('offers every default thinking level and all four capability controls', async () => {
     const user = userEvent.setup()
     let payload: { models: Record<string, unknown>[] } | undefined
     server.use(http.patch(`${BASE}/settings/model-providers/provider-1`, async ({ request }) => {
@@ -115,13 +115,46 @@ describe('provider setup image capability', () => {
     const selector = screen.getByRole('combobox', { name: '默认思考级别' })
     expect(within(selector).getAllByRole('option').map((item) => item.textContent)).toEqual(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
     const capabilities = screen.getByRole('group', { name: '模型能力' })
-    expect(within(capabilities).getAllByRole('checkbox')).toHaveLength(3)
-    for (const label of ['图像输入', '文档输入', '向量']) expect(within(capabilities).getByLabelText(label)).toBeVisible()
+    expect(within(capabilities).getAllByRole('checkbox')).toHaveLength(4)
+    for (const label of ['对话', '图像输入', '文档输入', '向量']) expect(within(capabilities).getByLabelText(label)).toBeVisible()
     await user.selectOptions(selector, 'max')
     fireEvent.change(screen.getByLabelText('最大输出 tokens'), { target: { value: '128000' } })
     await user.click(screen.getByRole('button', { name: '保存服务' }))
     await waitFor(() => expect(payload?.models[0]).toMatchObject({ default_thinking_level: 'max', supports_reasoning: true, max_output_tokens: 128000 }))
     expect(payload?.models[0].thinking_levels).toContain('max')
+  })
+
+  it('allows configuring an embedding-only model without triggering the chat image reminder', async () => {
+    const user = userEvent.setup()
+    let payload: { models: Record<string, unknown>[] } | undefined
+    server.use(http.patch(`${BASE}/settings/model-providers/provider-1`, async ({ request }) => {
+      payload = await request.json() as typeof payload
+      return HttpResponse.json(provider([model('bge-m3', { supports_chat: false, supports_embeddings: true })]))
+    }))
+    renderDialog(provider([model('bge-m3', { supports_chat: true, supports_embeddings: false, supports_images: null })]))
+    const capabilities = screen.getByRole('group', { name: '模型能力' })
+    await user.click(within(capabilities).getByLabelText('向量'))
+    await user.click(within(capabilities).getByLabelText('对话'))
+
+    const chosen = screen.getByRole('region', { name: '模型设置' })
+    expect(within(chosen).getByText('纯向量')).toBeVisible()
+
+    await user.click(screen.getByRole('button', { name: '保存服务' }))
+    await waitFor(() => expect(payload?.models[0]).toMatchObject({
+      id: 'bge-m3',
+      supports_chat: false,
+      supports_embeddings: true,
+    }))
+    expect(screen.queryByText('所选聊天模型都没有声明图片能力')).not.toBeInTheDocument()
+  })
+
+  it('blocks saving when neither chat nor embeddings capability is enabled', async () => {
+    const user = userEvent.setup()
+    renderDialog(provider([model('empty-cap', { supports_chat: true, supports_embeddings: false })]))
+    const capabilities = screen.getByRole('group', { name: '模型能力' })
+    await user.click(within(capabilities).getByLabelText('对话'))
+    await user.click(screen.getByRole('button', { name: '保存服务' }))
+    expect(await screen.findByText('每个模型必须至少支持聊天或向量用途。')).toBeVisible()
   })
 
   it('labels the image capability of every model in both panes', () => {

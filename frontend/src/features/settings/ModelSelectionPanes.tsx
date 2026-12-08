@@ -88,7 +88,18 @@ function imageCapability(value: boolean | null | undefined) {
   return { text: '未声明图片能力', tone: 'is-unknown' }
 }
 
-function ImageCapabilityChip({ value }: { value: boolean | null | undefined }) {
+function ImageCapabilityChip({
+  value,
+  supportsChat = true,
+  supportsEmbeddings = false,
+}: {
+  value: boolean | null | undefined
+  supportsChat?: boolean
+  supportsEmbeddings?: boolean
+}) {
+  if (!supportsChat && supportsEmbeddings) {
+    return <span className="provider-model-capability is-text-only" title="仅用于向量能力">纯向量</span>
+  }
   const { text, tone } = imageCapability(value)
   return <span className={`provider-model-capability ${tone}`} title={`图片能力：${text}`}>{text}</span>
 }
@@ -255,7 +266,7 @@ export function ModelSelectionPanes({
                     <span className="provider-model-row-id">{row.id}</span>
                     {row.display_name && row.display_name !== row.id ? <span>{row.display_name}</span> : null}
                   </span>
-                  <ImageCapabilityChip value={row.supports_images} />
+                  <ImageCapabilityChip value={row.supports_images} supportsChat={row.supports_chat ?? true} supportsEmbeddings={row.supports_embeddings} />
                   <span className="provider-model-row-limit">{row.context_window || 8192} / {row.max_output_tokens || 4096}</span>
                 </label>
               </li>
@@ -300,7 +311,7 @@ export function ModelSelectionPanes({
                       <ChevronDown size={15} aria-hidden />
                       <span>{model.id}</span>
                     </button>
-                    <ImageCapabilityChip value={model.supports_images} />
+                    <ImageCapabilityChip value={model.supports_images} supportsChat={model.supports_chat} supportsEmbeddings={model.supports_embeddings} />
                     <span className="provider-model-row-limit">{model.context_window} / {model.max_output_tokens}</span>
                     <button
                       type="button"
@@ -345,6 +356,7 @@ export function ModelSelectionPanes({
                       </div>
                       <fieldset className="provider-capabilities">
                         <legend>模型能力</legend>
+                        <label title="取消勾选后该模型不会出现在切题、视觉识别等对话用途的选项中，且纯向量服务商测试连接将走向量探测。"><input type="checkbox" checked={model.supports_chat} disabled={busy} onChange={(event) => update(model.id, { supports_chat: event.target.checked })} />对话</label>
                         <label title={embeddingAllowed ? undefined : '当前接口格式不支持向量请求，请单独取消此能力或更换协议'}><input type="checkbox" checked={model.supports_embeddings} disabled={busy} onChange={(event) => update(model.id, { supports_embeddings: event.target.checked })} />向量</label>
                         <label title="题目定位与视觉识别模型需要能接收图片；未勾选时这两条识别路径会不可用。"><input type="checkbox" checked={model.supports_images === true} disabled={busy} onChange={(event) => update(model.id, { supports_images: event.target.checked })} />图像输入</label>
                         <label><input type="checkbox" checked={model.supports_documents === true} disabled={busy} onChange={(event) => update(model.id, { supports_documents: event.target.checked })} />文档输入</label>
