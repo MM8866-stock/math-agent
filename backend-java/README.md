@@ -1,6 +1,6 @@
-# Java 后端（双实现保留批次）
+# Java 后端（双实现保留批次 · 已冻结）
 
-> **当前冻结口径**：本目录处于隔离冻结状态，schema 与契约基线停留在 `0038_import_batch_items`（2026-10-08）；Python 主后端已继续演进至 `0051_merge_auth_and_reference`（涵盖统一 AI 审核、后台初加工、条件式智能组卷、难度校准与本机浏览器认证），Java 侧尚未同步这些后续能力。
+> **当前冻结口径**：本目录已停止演进并冻结为历史参考；**后续功能开发、接口契约变更与缺陷修复不再修改 `backend-java/`**，日常与生产仅维护 Python 主后端（`backend/`）与 Next.js 前端（`frontend/`）。历史隔离验收基线见 [现阶段收尾与隔离验收](../docs/delivery/archive/reports/2026-10-08-Java现阶段收尾与隔离验收.md)。
 
 本目录是 Java 侧后端的实现代码，覆盖从只读试卷首批到保留业务批次的多个切片，**不是已正式切换的日常后端**：主后端仍是 Python，Java 侧只经隔离环境验收，尚未执行正式切换，也未作为日常服务启动。基线：**JDK 21、Maven 3.9.9、Spring Boot parent 3.5.6**；Spring MVC、Spring Data JPA/Hibernate、Spring Security/OAuth2 JOSE、Jackson、JUnit/Mockito 的版本由 Boot BOM 管理。构建入口是 only-script Maven Wrapper（`mvnw`、`mvnw.cmd`、`.mvn/wrapper/maven-wrapper.properties`），不提交 wrapper jar；`distributionUrl` 指向官方 Maven 3.9.9 的 HTTPS zip，`distributionSha256Sum` 是对照官方 SHA-512 后独立计算的 SHA-256。本轮收尾与 V6 全新隔离验收的现行结论、计数与源码指纹统一见[现阶段收尾与隔离验收](../docs/delivery/archive/reports/2026-10-08-Java现阶段收尾与隔离验收.md)，本文只引用、不重复过程计数。
 
