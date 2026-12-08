@@ -987,3 +987,91 @@ async def test_removed_model_cannot_be_selected_by_a_new_binding(http_client):
     )
     assert allowed.status_code == 201, allowed.text
     assert allowed.json()["model_name"] == NEW_MODEL
+
+
+@pytest.mark.asyncio
+async def test_changed_endpoint_rejects_reusing_saved_api_key_or_masked_headers(http_client):
+    """换地址时，草稿探测、模型发现与 PATCH 保存均禁止复用旧 API Key 或旧请求头掩码。"""
+
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return _chat_response()
+
+    _install_model_http_mock(handler)
+    provider = await _create_provider(
+        http_client, headers={"X-Tenant-Secret": "old-secret-header"}
+    )
+
+    probe_resp = await http_client.post(
+        f"{PROVIDERS_URL}/probe",
+        headers=_authorization(),
+        json={
+            "provider_id": provider["id"],
+            "api_url": NEW_URL,
+            "api_key": NEW_KEY,
+            "model_name": NEW_MODEL,
+            "probe_kind": "chat",
+            "api_style": "chat_completions",
+            "headers": {"X-Tenant-Secret": "****"},
+        },
+    )
+    assert probe_resp.status_code == 200
+    assert probe_resp.json()["status"] == "failed"
+    assert probe_resp.json()["failure_reason"] == "headers_required_for_changed_endpoint"
+
+    discover_resp = await http_client.post(
+        f"{PROVIDERS_URL}/discover-models",
+        headers=_authorization(),
+        json={
+            "provider_id": provider["id"],
+            "api_url": NEW_URL,
+            "api_key": NEW_KEY,
+            "api_style": "chat_completions",
+            "headers": {"X-Tenant-Secret": "****"},
+        },
+    )
+    assert discover_resp.status_code == 200
+    assert discover_resp.json()["status"] == "failed"
+    assert discover_resp.json()["failure_reason"] == "headers_required_for_changed_endpoint"
+
+    patch_no_key = await http_client.patch(
+        f"{PROVIDERS_URL}/{provider['id']}",
+        headers=_authorization(),
+        json={"version": provider["version"], "api_url": NEW_URL},
+    )
+    assert patch_no_key.status_code == 400
+    assert patch_no_key.json()["error"]["details"]["reason"] == "api_key_required_for_changed_endpoint"
+
+    patch_masked_headers = await http_client.patch(
+        f"{PROVIDERS_URL}/{provider['id']}",
+        headers=_authorization(),
+        json={
+            "version": provider["version"],
+            "api_url": NEW_URL,
+            "replace_api_key": True,
+            "confirm_replace_api_key": True,
+            "api_key": NEW_KEY,
+            "headers": {"X-Tenant-Secret": "****"},
+        },
+    )
+    assert patch_masked_headers.status_code == 400
+    assert patch_masked_headers.json()["error"]["details"]["reason"] == "headers_required_for_changed_endpoint"
+
+    patch_implicit_headers = await http_client.patch(
+        f"{PROVIDERS_URL}/{provider['id']}",
+        headers=_authorization(),
+        json={
+            "version": provider["version"],
+            "api_url": NEW_URL,
+            "replace_api_key": True,
+            "confirm_replace_api_key": True,
+            "api_key": NEW_KEY,
+        },
+    )
+    assert patch_implicit_headers.status_code == 400
+    assert patch_implicit_headers.json()["error"]["details"]["reason"] == "headers_required_for_changed_endpoint"
+
+    # 上述全部拒绝均不得发出任何出站请求。
+    assert requests == []

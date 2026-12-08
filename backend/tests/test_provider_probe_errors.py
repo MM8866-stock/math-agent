@@ -134,3 +134,32 @@ async def test_chat_probe_reports_incompatible_thinking_level_for_gemini_pro():
     assert result.status == "failed"
     assert result.failure_reason == "incompatible_thinking_level"
 
+
+async def test_google_chat_path_deduplicates_models_prefix():
+    """校验 Google 风格传入已带 models/ 前缀的模型名时不会重复拼接路径。"""
+    captured_paths: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured_paths.append(request.url.path)
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [
+                    {"content": {"parts": [{"text": '{"ok":true}'}]}, "finishReason": "STOP"}
+                ]
+            },
+        )
+
+    gateway = ModelProviderHttpGateway(
+        resolver=LocalResolver(),
+        transport=httpx.MockTransport(handler),
+    )
+    result = await gateway.probe_chat(
+        api_url="https://generativelanguage.googleapis.com/v1beta",
+        api_key="sk-secret-value",
+        model="models/gemini-2.5-flash",
+        prompt="Return JSON",
+        api_style="google_generative_ai",
+    )
+    assert result.status == "success"
+    assert captured_paths == ["/v1beta/models/gemini-2.5-flash:generateContent"]

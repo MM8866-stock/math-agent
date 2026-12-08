@@ -1368,3 +1368,94 @@ async def test_model_binding_fallback_crud_and_provider_model_id(
     assert after_resp.json() is None
 
 
+async def test_fallback_get_and_delete_reject_non_chat_purpose(
+    http_client, db_session, provider
+):
+    """校验非对话用途绑定调用备用模型读取与删除接口时返回 400 隔离拒绝。"""
+    embedding_binding = await _seed_binding(
+        db_session,
+        provider,
+        purpose=QUESTION_EMBEDDING_PURPOSE,
+        status=ModelBindingStatus.active,
+        config_version=1,
+    )
+    get_resp = await http_client.get(
+        f"/api/v1/settings/model-bindings/{embedding_binding.id}/fallback",
+        headers=_headers(),
+    )
+    assert get_resp.status_code == 400
+    assert get_resp.json()["error"]["code"] == "VALIDATION_ERROR"
+
+    del_resp = await http_client.delete(
+        f"/api/v1/settings/model-bindings/{embedding_binding.id}/fallback",
+        headers=_headers(),
+    )
+    assert del_resp.status_code == 400
+    assert del_resp.json()["error"]["code"] == "VALIDATION_ERROR"
+
+
+async def test_delete_provider_rejects_when_referenced_only_by_fallback(
+    http_client, db_session, provider
+):
+    """校验仅被备用降级模型引用的服务商在删除时返回 409 RESOURCE_IN_USE。"""
+    backup_provider = await _seed_provider(db_session, images=True)
+    binding = await _seed_binding(
+        db_session,
+        provider,
+        purpose=VISION_PURPOSE,
+        status=ModelBindingStatus.active,
+        config_version=1,
+    )
+    put_resp = await http_client.put(
+        f"/api/v1/settings/model-bindings/{binding.id}/fallback",
+        headers=_headers(),
+        json={"provider_id": str(backup_provider.id), "model_name": CHAT_MODEL},
+    )
+    assert put_resp.status_code == 200
+
+    disable_resp = await http_client.post(
+        f"/api/v1/settings/model-providers/{backup_provider.id}/disable",
+        headers=_headers(),
+        json={"version": backup_provider.version},
+    )
+    assert disable_resp.status_code == 200
+    disabled_version = disable_resp.json()["version"]
+
+    delete_resp = await http_client.delete(
+        f"/api/v1/settings/model-providers/{backup_provider.id}?version={disabled_version}",
+        headers=_headers(),
+    )
+    assert delete_resp.status_code == 409
+    error = delete_resp.json()["error"]
+    assert error["code"] == "RESOURCE_IN_USE"
+    assert VISION_PURPOSE in error["details"]["affected_purposes"]
+
+
+async def test_delete_binding_rejects_stale_expected_status_after_concurrent_activation(
+    http_client, db_session, provider
+):
+    """校验并发启用后，携带旧 expected_status 的删除请求会被 409 拒绝。"""
+    binding = await _seed_binding(
+        db_session,
+        provider,
+        purpose=QUESTION_SPLIT_PURPOSE,
+        status=ModelBindingStatus.ready,
+        config_version=1,
+    )
+    activate_resp = await _activate(http_client, binding)
+    assert activate_resp.status_code == 202
+
+    stale_delete = await http_client.delete(
+        f"/api/v1/settings/model-bindings/{binding.id}?version=1&expected_status=ready",
+        headers=_headers(),
+    )
+    assert stale_delete.status_code == 409
+    error = stale_delete.json()["error"]
+    assert error["code"] == "VERSION_CONFLICT"
+    assert error["details"]["current_status"] == "active"
+
+    exact_delete = await http_client.delete(
+        f"/api/v1/settings/model-bindings/{binding.id}?version=1&expected_status=active",
+        headers=_headers(),
+    )
+    assert exact_delete.status_code == 204

@@ -261,7 +261,8 @@ def _chat_path(api_style: str, model: str, api_key: str) -> str:
     if api_style == "anthropic_messages":
         return "/messages"
     if api_style == "google_generative_ai":
-        return f"/models/{model}:generateContent?key={api_key}"
+        clean_model = model.removeprefix("models/")
+        return f"/models/{clean_model}:generateContent?key={api_key}"
     return "/chat/completions"
 
 

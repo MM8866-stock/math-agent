@@ -240,6 +240,7 @@ class ModelProviderHttpGateway:
                     .where(
                         ModelProviderModel.provider_id == provider.id,
                         ModelProviderModel.model_id == fallback.model_name,
+                        ModelProviderModel.is_configured.is_(True),
                     )
                     .execution_options(populate_existing=True)
                 )

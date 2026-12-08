@@ -768,6 +768,7 @@ async def delete_unactivated_model_binding(
     *,
     binding_id: uuid.UUID,
     expected_version: int,
+    expected_status: ModelBindingStatus | None = None,
     actor: Identity,
 ) -> None:
     """删除未启用、生效中或已停用的配置版本及其存储数据。"""
@@ -785,6 +786,15 @@ async def delete_unactivated_model_binding(
             ErrorCode.VERSION_CONFLICT,
             "Model binding version conflict",
             details={"current_version": binding.config_version},
+        )
+    if expected_status is not None and binding.status != expected_status:
+        raise BusinessError(
+            ErrorCode.VERSION_CONFLICT,
+            "Model binding status changed; please refresh and confirm again",
+            details={
+                "current_version": binding.config_version,
+                "current_status": binding.status.value,
+            },
         )
     if binding.status not in {
         ModelBindingStatus.draft,
@@ -1340,6 +1350,11 @@ async def get_model_binding_fallback(
     binding = await db.get(ModelBinding, binding_id)
     if binding is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Model binding not found")
+    if binding.purpose not in CHAT_CHANNEL_PURPOSES:
+        raise BusinessError(
+            ErrorCode.VALIDATION_ERROR,
+            "Only chat model bindings support approved fallback configuration",
+        )
     fallback = await db.scalar(
         select(ModelBindingFallback).where(
             ModelBindingFallback.binding_id == binding_id
@@ -1469,6 +1484,11 @@ async def delete_model_binding_fallback(
     )
     if binding is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Model binding not found")
+    if binding.purpose not in CHAT_CHANNEL_PURPOSES:
+        raise BusinessError(
+            ErrorCode.VALIDATION_ERROR,
+            "Only chat model bindings support approved fallback configuration",
+        )
     existing = await db.scalar(
         select(ModelBindingFallback)
         .where(ModelBindingFallback.binding_id == binding.id)

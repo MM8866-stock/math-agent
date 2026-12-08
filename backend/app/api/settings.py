@@ -24,7 +24,7 @@ from app.clients.split_constants import (
     REVIEW_PURPOSE,
 )
 from app.database import get_async_session
-from app.models.model_binding import ModelBinding
+from app.models.model_binding import ModelBinding, ModelBindingStatus
 from app.schemas.settings import (
     MetadataChatParameters,
     LayoutCapacityVersionRequest,
@@ -345,14 +345,16 @@ async def post_layout_capacity_version(
 async def delete_model_binding_route(
     binding_id: uuid.UUID,
     version: int = Query(ge=1),
+    expected_status: ModelBindingStatus | None = Query(default=None),
     db: AsyncSession = Depends(get_async_session),
     actor: Identity = Depends(require_admin),
 ):
-    """删除尚未启用的绑定，需带 version 做并发校验。"""
+    """删除尚未启用的绑定，需带 version 做并发校验，可选校验 expected_status 防并发启用误删。"""
     await delete_unactivated_model_binding(
         db,
         binding_id=binding_id,
         expected_version=version,
+        expected_status=expected_status,
         actor=actor,
     )
     return Response(status_code=status.HTTP_204_NO_CONTENT)

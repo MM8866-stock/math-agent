@@ -17,6 +17,7 @@ from app.api.dependencies import Identity
 from app.clients.embedding_constants import QUESTION_EMBEDDING_PURPOSE
 from app.clients.split_constants import CHAT_CHANNEL_PURPOSES
 from app.models.model_binding import ModelBinding, ModelBindingStatus
+from app.models.model_binding_fallback import ModelBindingFallback
 from app.models.model_provider import ModelProvider
 from app.models.model_provider_model import ModelProviderModel
 from app.models.model_provider_revision import ModelProviderRevision
@@ -220,21 +221,57 @@ def _header_masks(headers: dict[str, str]) -> dict[str, str]:
     return {key: "****" for key in headers}
 
 
+def _resolve_masked_headers(
+    submitted_headers: dict[str, str],
+    *,
+    previous_headers: dict[str, str],
+    endpoint_changed: bool,
+) -> tuple[dict[str, str] | None, str | None]:
+    """解析草稿探测/模型发现里的请求头掩码；换地址时禁止复用旧请求头明文。"""
+    previous_by_name = {key.casefold(): value for key, value in previous_headers.items()}
+    resolved: dict[str, str] = {}
+    for key, value in submitted_headers.items():
+        if value == "****":
+            if endpoint_changed:
+                return None, "headers_required_for_changed_endpoint"
+            saved_value = previous_by_name.get(key.casefold())
+            if saved_value is None:
+                return None, "provider_validation_failed"
+            resolved[key] = saved_value
+        else:
+            resolved[key] = value
+    return resolved, None
+
+
 def _updated_provider_headers(
     snapshot: ModelProviderSnapshot,
     body: ModelProviderUpdate,
+    *,
+    endpoint_changed: bool = False,
 ) -> dict[str, str]:
-    """一次归一化更新后的请求头，供探测与持久化共用。"""
+    """一次归一化更新后的请求头，供探测与持久化共用；换地址时禁止复用旧请求头。"""
     if body.clear_headers:
         return {}
     previous = decrypt_provider_headers(snapshot.headers_ciphertext)
     if body.headers is None:
+        if endpoint_changed and previous:
+            raise BusinessError(
+                ErrorCode.VALIDATION_ERROR,
+                "Changing api_url requires re-entering or clearing saved custom headers",
+                details={"reason": "headers_required_for_changed_endpoint"},
+            )
         return previous
     # HTTP 字段名不区分大小写；掩码只表示保留既有值，不能成为新的上游凭据。
     previous_by_name = {key.casefold(): value for key, value in previous.items()}
     headers: dict[str, str] = {}
     for key, value in body.headers.items():
         if value == "****":
+            if endpoint_changed:
+                raise BusinessError(
+                    ErrorCode.VALIDATION_ERROR,
+                    "Changing api_url requires re-entering or clearing saved custom headers",
+                    details={"reason": "headers_required_for_changed_endpoint"},
+                )
             if key.casefold() not in previous_by_name:
                 raise BusinessError(
                     ErrorCode.VALIDATION_ERROR,
@@ -967,8 +1004,10 @@ async def probe_provider_draft(
         provider = await db.get(ModelProvider, body.provider_id)
         if provider is None:
             raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Model provider not found")
-        if provider.api_base_url != body.api_url:
+        endpoint_changed = provider.api_base_url != body.api_url
+        if endpoint_changed:
             if not api_key:
+                await db.commit()
                 return ModelProviderProbeResponse(
                     probe_kind=body.probe_kind,
                     status="failed",
@@ -981,6 +1020,7 @@ async def probe_provider_draft(
             try:
                 api_key = _decrypt_provider_secret(provider.api_key_ciphertext).plaintext
             except (ModelSecretConfigurationError, ModelSecretDecryptionError):
+                await db.commit()
                 return ModelProviderProbeResponse(
                     probe_kind=body.probe_kind,
                     status="failed",
@@ -990,11 +1030,22 @@ async def probe_provider_draft(
                     failure_reason="api_key_unreadable",
                 )
         previous_headers = decrypt_provider_headers(provider.headers_ciphertext)
-        headers = {
-            key: previous_headers.get(key, value) if value == "****" else value
-            for key, value in headers.items()
-        }
+        resolved_headers, header_failure = _resolve_masked_headers(
+            headers,
+            previous_headers=previous_headers,
+            endpoint_changed=endpoint_changed,
+        )
         await db.commit()
+        if resolved_headers is None:
+            return ModelProviderProbeResponse(
+                probe_kind=body.probe_kind,
+                status="failed",
+                latency_ms=0,
+                tested_at=datetime.now(timezone.utc),
+                expected_dimension=_EXPECTED_EMBEDDING_DIMENSION,
+                failure_reason=header_failure or "provider_validation_failed",
+            )
+        headers = resolved_headers
     try:
         if body.probe_kind == "chat":
             probe = await gateway.probe_chat(
@@ -1051,7 +1102,8 @@ async def discover_provider_models(
         provider = await db.get(ModelProvider, body.provider_id)
         if provider is None:
             raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Model provider not found")
-        if provider.api_base_url != body.api_url:
+        endpoint_changed = provider.api_base_url != body.api_url
+        if endpoint_changed:
             if not api_key:
                 return _to_models_response(
                     ProviderModelListResult(
@@ -1064,10 +1116,21 @@ async def discover_provider_models(
         elif not api_key:
             api_key = _decrypt_provider_secret(provider.api_key_ciphertext).plaintext
         previous_headers = decrypt_provider_headers(provider.headers_ciphertext)
-        headers = {
-            key: previous_headers.get(key, value) if value == "****" else value
-            for key, value in headers.items()
-        }
+        resolved_headers, header_failure = _resolve_masked_headers(
+            headers,
+            previous_headers=previous_headers,
+            endpoint_changed=endpoint_changed,
+        )
+        if resolved_headers is None:
+            return _to_models_response(
+                ProviderModelListResult(
+                    status="failed",
+                    latency_ms=0,
+                    fetched_at=datetime.now(timezone.utc),
+                    failure_reason=header_failure or "provider_validation_failed",
+                )
+            )
+        headers = resolved_headers
     started_at = time.perf_counter()
     try:
         result = await gateway.list_models(
@@ -1154,9 +1217,18 @@ async def update_model_provider(
         prefer_configured_models=False,
     )
     effective_url = body.api_url if body.api_url is not None else snapshot.api_base_url
+    endpoint_changed = effective_url != snapshot.api_base_url
+    if endpoint_changed and not body.replace_api_key:
+        raise BusinessError(
+            ErrorCode.VALIDATION_ERROR,
+            "Changing api_url requires a new api_key",
+            details={"reason": "api_key_required_for_changed_endpoint"},
+        )
     effective_style = body.api_style if body.api_style is not None else snapshot.api_style
     effective_models = body.models if body.models is not None else snapshot.models
-    request_headers = _updated_provider_headers(snapshot, body)
+    request_headers = _updated_provider_headers(
+        snapshot, body, endpoint_changed=endpoint_changed
+    )
     if effective_style in {"responses", "anthropic_messages"} and any(
         model.supports_embeddings for model in effective_models
     ):
@@ -1310,6 +1382,25 @@ async def _binding_purposes(
     return list(purposes)
 
 
+async def _fallback_binding_purposes(
+    db: AsyncSession,
+    *,
+    provider_id: uuid.UUID,
+) -> list[str]:
+    statement = (
+        select(ModelBinding.purpose)
+        .join(ModelBindingFallback, ModelBindingFallback.binding_id == ModelBinding.id)
+        .join(
+            ModelProviderRevision,
+            ModelProviderRevision.id == ModelBindingFallback.provider_revision_id,
+        )
+        .where(ModelProviderRevision.provider_id == provider_id)
+        .distinct()
+        .order_by(ModelBinding.purpose)
+    )
+    return list((await db.scalars(statement)).all())
+
+
 async def disable_model_provider(
     db: AsyncSession,
     *,
@@ -1443,7 +1534,12 @@ async def delete_model_provider(
             "Model provider must be disabled before deletion",
             details={"reason": "provider_must_be_disabled"},
         )
-    affected_purposes = await _binding_purposes(db, provider_id=provider.id)
+    affected_purposes = sorted(
+        {
+            *(await _binding_purposes(db, provider_id=provider.id)),
+            *(await _fallback_binding_purposes(db, provider_id=provider.id)),
+        }
+    )
     if affected_purposes:
         raise BusinessError(
             ErrorCode.RESOURCE_IN_USE,
