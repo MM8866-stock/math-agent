@@ -152,6 +152,8 @@ const AUDIT_ACTION_LABELS: Record<string, string> = {
   'model_binding.disabled': '停用模型绑定',
   'model_binding.enabled': '恢复启用模型绑定',
   'model_binding.deleted': '删除模型绑定',
+  'model_binding.fallback_updated': '设置备用降级模型',
+  'model_binding.fallback_deleted': '清除备用降级模型',
   'model_binding.layout_capacity_cloned': '克隆定位容量配置',
   'model_purpose_control.updated': '更新用途策略',
   'embedding_rebuild.created': '发起向量重建',

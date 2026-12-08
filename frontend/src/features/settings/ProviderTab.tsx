@@ -14,10 +14,12 @@ import {
   enableModelProvider,
   testModelProvider,
   type ModelProviderDto,
+  type ModelUsageModelDto,
 } from '@/lib/api'
 import { toErrorView } from '@/lib/view-models/errors'
 import { toProviderView, toPurposeLabel } from '@/lib/view-models/settings'
 
+import { PriceDialog } from './PriceDialog'
 import { ProviderSetupDialog, type ProviderActiveBindingRef } from './ProviderSetupDialog'
 
 export type BindingTargetTab = 'purpose' | 'split' | 'crop' | 'processing'
@@ -72,6 +74,7 @@ export function ProviderTab({
   } | null>(null)
   const [busyId, setBusyId] = useState<string | null>(null)
   const [testModels, setTestModels] = useState<Record<string, string>>({})
+  const [priceModel, setPriceModel] = useState<ModelUsageModelDto | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [message, setMessage] = useState<string | null>(null)
@@ -212,6 +215,33 @@ export function ProviderTab({
                   <h3 className="font-semibold text-slate-950">{view.name}</h3>
                   <p className="mt-1 break-all text-sm text-slate-600">{provider.api_url}</p>
                   <p className="mt-1 text-sm text-slate-600">{view.keyLabel} · {provider.api_style} · 已配置 {provider.models.length} 个模型</p>
+                  {provider.models.some((item) => item.provider_model_id) ? (
+                    <div className="mt-2 flex flex-wrap gap-1.5">
+                      {provider.models.filter((item) => item.provider_model_id).map((item) => (
+                        <button
+                          key={item.id}
+                          type="button"
+                          disabled={busy}
+                          onClick={() => setPriceModel({
+                            provider_model_id: item.provider_model_id ?? null,
+                            provider_name: view.name,
+                            model: item.id,
+                            calls: 0,
+                            total_tokens: 0,
+                            cost_micros: null,
+                            input_price: item.input_price ?? null,
+                            output_price: item.output_price ?? null,
+                          })}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-xs text-slate-700 hover:border-slate-300 hover:bg-slate-100 disabled:opacity-50"
+                        >
+                          <span className="font-medium text-slate-900">{item.alias || item.display_name || item.id}</span>
+                          <span className="text-slate-500">
+                            {item.input_price && item.output_price ? `¥${item.input_price} / ¥${item.output_price}` : '设置单价'}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  ) : null}
                 </div>
                 <div className="text-right text-xs">
                   <p className={provider.enabled ? 'font-medium text-emerald-700' : 'text-slate-500'}>{view.enabledLabel}</p>
@@ -276,6 +306,17 @@ export function ProviderTab({
           activeBindings={setupProvider === 'new' ? [] : (providerBindings?.get(setupProvider.id)?.activeBindings ?? [])}
           onClose={() => setSetupProvider(null)}
           onSaved={onRefresh}
+        />
+      ) : null}
+      {priceModel ? (
+        <PriceDialog
+          model={priceModel}
+          onClose={() => setPriceModel(null)}
+          onSaved={() => {
+            setPriceModel(null)
+            setMessage(`已更新 ${priceModel.model} 的单价配置。`)
+            void refreshList()
+          }}
         />
       ) : null}
       <ConfirmDialog

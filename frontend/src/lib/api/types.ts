@@ -1140,6 +1140,7 @@ export type ThinkingLevel = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhi
 /** 服务商下的单个模型配置与能力标记，用于设置页的模型选择。 */
 export interface ModelProviderModelDto {
   id: string
+  provider_model_id?: UUID | null
   display_name: string | null
   alias: string | null
   context_window: number
@@ -1200,7 +1201,7 @@ export interface ModelAuditEventDto {
 }
 
 /** 提交服务商配置时的模型条目，source 可省略。 */
-export interface ModelProviderModelInputDto extends Omit<ModelProviderModelDto, 'source' | 'input_price' | 'output_price' | 'price_updated_at'> {
+export interface ModelProviderModelInputDto extends Omit<ModelProviderModelDto, 'source' | 'provider_model_id' | 'input_price' | 'output_price' | 'price_updated_at'> {
   source?: 'remote' | 'custom' | 'legacy'
 }
 
@@ -1351,6 +1352,15 @@ export interface ModelBindingDto {
   enabled: boolean
   created_at: ISODateTime
   updated_at: ISODateTime
+}
+
+/** 对话绑定的已审批备用降级模型摘要。 */
+export interface ModelBindingFallbackDto {
+  binding_id: UUID
+  provider_id: UUID
+  provider_name: string
+  model_name: string
+  approved_at: ISODateTime
 }
 
 /** 旧识别流程的三个用途，保留历史兼容与显式恢复继承；不包含独立审核用途。 */

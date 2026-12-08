@@ -763,6 +763,49 @@ describe('administrator settings', () => {
     expect(screen.getAllByText(/硅基流动 · 配置版本/).length).toBeGreaterThan(0)
     expect(screen.getByRole('button', { name: '启用' })).toBeDisabled()
   })
+
+  it('opens price dialog directly from provider card model pill', async () => {
+    let pricePayload: unknown = null
+    const pricedProvider: ModelProviderDto = {
+      ...provider,
+      models: [{ ...embeddingModel, provider_model_id: 'pm-1' }],
+    }
+    server.use(
+      http.put(`${BASE}/settings/model-prices/pm-1`, async ({ request }) => {
+        pricePayload = await request.json()
+        return HttpResponse.json({
+          provider_model_id: 'pm-1',
+          input_price: '0.50',
+          output_price: '1.50',
+          price_updated_at: '2026-07-14T00:00:00Z',
+          backfilled: 0,
+        })
+      }),
+    )
+    const user = userEvent.setup()
+    const onRefresh = vi.fn().mockResolvedValue(undefined)
+    render(
+      <ProviderTab
+        providers={[pricedProvider]}
+        boundProviderIds={new Set()}
+        protectedProviderIds={new Set()}
+        onRefresh={onRefresh}
+      />,
+    )
+
+    await user.click(screen.getByRole('button', { name: /Qwen3 Embedding.*设置单价/ }))
+    await user.type(screen.getByLabelText('输入单价'), '0.50')
+    await user.type(screen.getByLabelText('输出单价'), '1.50')
+    await user.click(screen.getByRole('button', { name: '保存' }))
+
+    await waitFor(() => expect(pricePayload).toMatchObject({
+      input_price: '0.50',
+      output_price: '1.50',
+      backfill_unpriced: true,
+    }))
+    expect(await screen.findByText(`已更新 ${embeddingModel.id} 的单价配置。`)).toBeVisible()
+    expect(onRefresh).toHaveBeenCalled()
+  })
 })
 
 function renderProviderTab(onRefresh: () => Promise<void> = vi.fn().mockResolvedValue(undefined)) {

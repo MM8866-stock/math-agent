@@ -13,6 +13,7 @@ import { toErrorView } from '@/lib/view-models/errors'
 import { CropBindingConfirmation } from './CropBindingConfirmation'
 import { CropBindingDrawer, type CropBindingEditor } from './CropBindingDrawer'
 import { CropBindingTable } from './CropBindingTable'
+import { FallbackDialog } from './FallbackDialog'
 import { ProcessPolicySettings } from './ProcessPolicySettings'
 import { SettingsHint } from './SettingsHint'
 import {
@@ -37,6 +38,7 @@ export function CropModelTab({ purposes, providers, splitPurpose, onRefresh }: C
   const [pageSize, setPageSize] = useState<number>(CROP_PAGE_SIZES[0])
   const [editor, setEditor] = useState<CropBindingEditor | null>(null)
   const [confirmation, setConfirmation] = useState<CropBindingAction | null>(null)
+  const [fallbackTarget, setFallbackTarget] = useState<{ binding: ModelBindingPurposeDto['versions'][number]; requiresImages?: boolean } | null>(null)
   const [busy, setBusy] = useState(false)
   const [busyLabel, setBusyLabel] = useState('')
   const [error, setError] = useState<string | null>(null)
@@ -124,7 +126,7 @@ export function CropModelTab({ purposes, providers, splitPurpose, onRefresh }: C
       `${editor.config.title}：已添加新配置，尚未测试或启用；旧配置与当前模型未改变。`,
     )
     if (saved && alive.current) {
-      setPurposeFilter(editor.config.purpose); setStatus('disabled'); setSearch(''); setPage(1)
+      setPurposeFilter(editor.config.purpose); setPolicyPurpose(editor.config.purpose); setStatus('disabled'); setSearch(''); setPage(1)
     }
     return saved
   }
@@ -174,7 +176,7 @@ export function CropModelTab({ purposes, providers, splitPurpose, onRefresh }: C
         {busy ? <p role="status" className="text-sm text-slate-600">{busyLabel}</p> : null}
         <div className="flex flex-wrap items-end gap-3">
           <label className="grid gap-1.5 text-xs font-medium text-slate-600">用途
-            <select value={purposeFilter} className={`${cropControlClass} min-w-40`} onChange={(event) => { setPurposeFilter(event.target.value as CropPurpose | 'all'); setPage(1) }}>
+            <select value={purposeFilter} className={`${cropControlClass} min-w-40`} onChange={(event) => { const next = event.target.value as CropPurpose | 'all'; setPurposeFilter(next); if (next !== 'all') setPolicyPurpose(next); setPage(1) }}>
               <option value="all">全部用途</option>
               {CROP_PURPOSES.map((config) => <option key={config.purpose} value={config.purpose}>{config.title}</option>)}
             </select>
@@ -195,6 +197,7 @@ export function CropModelTab({ purposes, providers, splitPurpose, onRefresh }: C
           status={status} busy={blocked} total={filtered.length}
           onAdd={(config) => openEditor({ config, source: null })}
           onEdit={(config, source) => openEditor({ config, source })}
+          onFallback={(config, binding) => { if (!busyRef.current && !stale) setFallbackTarget({ binding, requiresImages: config.requiresImages }) }}
           onAction={(action) => { if (!busyRef.current && !stale) { setError(null); setNotice(null); setConfirmation(action) } }}
         />
         <nav aria-label="配置分页" className="flex flex-wrap items-center justify-between gap-3 text-sm text-slate-500">
@@ -229,5 +232,6 @@ export function CropModelTab({ purposes, providers, splitPurpose, onRefresh }: C
     </div>
     {editor ? <CropBindingDrawer editor={editor} providers={providers} busy={busy} stale={stale} onReload={() => void reload()} error={error} notice={stale ? notice : null} onClose={closeEditor} onSave={saveDraft} /> : null}
     {confirmation && confirmContent ? <CropBindingConfirmation {...confirmContent} busy={busy} onCancel={() => setConfirmation(null)} onConfirm={confirm} /> : null}
+    {fallbackTarget ? <FallbackDialog binding={fallbackTarget.binding} providers={providers} requiresImages={fallbackTarget.requiresImages} onClose={() => setFallbackTarget(null)} /> : null}
   </div>
 }

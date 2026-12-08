@@ -24,6 +24,7 @@ import {
 } from '@/lib/api'
 import { toErrorView } from '@/lib/view-models/errors'
 import { toBindingStatusView } from '@/lib/view-models/settings'
+import { FallbackDialog } from './FallbackDialog'
 import { ProcessPolicySettings } from './ProcessPolicySettings'
 
 type ConfirmAction =
@@ -90,6 +91,7 @@ export function ChatBindingPanel({
   const [modelName, setModelName] = useState('')
   const [busy, setBusy] = useState(false)
   const [confirmation, setConfirmation] = useState<ConfirmAction>(null)
+  const [fallbackBinding, setFallbackBinding] = useState<ModelBindingDto | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const canInherit = purpose === 'question_recognize_independent' || purpose === 'question_recognition_compare' || purpose === 'question_recognition_recheck'
@@ -248,6 +250,7 @@ export function ChatBindingPanel({
             onActivate={() => setConfirmation({ kind: 'activate', binding })}
             onDeactivate={() => setConfirmation({ kind: 'deactivate', binding })}
             onReactivate={() => setConfirmation({ kind: 'reactivate', binding })}
+            onFallback={() => setFallbackBinding(binding)}
             onDelete={() => setConfirmation({ kind: 'delete', binding })}
           />
         )) : (
@@ -334,6 +337,14 @@ export function ChatBindingPanel({
         onCancel={() => setConfirmation(null)}
         onConfirm={confirm}
       />
+      {fallbackBinding ? (
+        <FallbackDialog
+          binding={fallbackBinding}
+          providers={providers}
+          requiresImages={requiresImages}
+          onClose={() => setFallbackBinding(null)}
+        />
+      ) : null}
     </section>
   )
 }
@@ -348,6 +359,7 @@ function BindingRow({
   onActivate,
   onDeactivate,
   onReactivate,
+  onFallback,
   onDelete,
 }: {
   binding: ModelBindingDto
@@ -360,6 +372,7 @@ function BindingRow({
   onActivate: () => void
   onDeactivate: () => void
   onReactivate: () => void
+  onFallback: () => void
   onDelete: () => void
 }) {
   const status = toBindingStatusView(binding.status, isCurrent, binding.enabled)
@@ -387,6 +400,7 @@ function BindingRow({
         {binding.status === 'failed' ? <button type="button" disabled={busy || providerUnavailable} onClick={onTest} className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-40">重新测试</button> : null}
         {/* 已测试（ready）与曾启用（retired）的非当前配置都能再次启用：同一配置版本可反复 A → B → A 切换，不生成新版本。 */}
         {!isCurrent && (binding.status === 'ready' || binding.status === 'retired') ? <button type="button" disabled={busy || imagesOk === false || providerUnavailable} onClick={onActivate} className="rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-40">启用</button> : null}
+        <button type="button" disabled={busy} onClick={onFallback} className="rounded-lg border border-slate-200 px-2.5 py-2 text-sm text-slate-700 hover:bg-slate-50 disabled:opacity-40">备用模型</button>
         {isDeletable ? <button type="button" disabled={busy} onClick={onDelete} className="rounded-lg px-2 py-2 text-sm text-slate-500 hover:bg-red-50 hover:text-red-700 disabled:opacity-40">删除</button> : null}
       </div>
     </article>

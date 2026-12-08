@@ -20,11 +20,12 @@ interface CropBindingTableProps {
   total: number
   onAdd: (config: CropPurposeConfig) => void
   onEdit: (config: CropPurposeConfig, binding: ModelBindingDto) => void
+  onFallback?: (config: CropPurposeConfig, binding: ModelBindingDto) => void
   onAction: (action: CropBindingAction) => void
 }
 
 /** 同一张表按用途分组；用途来源提示不受绑定状态筛选和分页影响。 */
-export function CropBindingTable({ configs, entries, purposes, splitPurpose, providers, status, busy, total, onAdd, onEdit, onAction }: CropBindingTableProps) {
+export function CropBindingTable({ configs, entries, purposes, splitPurpose, providers, status, busy, total, onAdd, onEdit, onFallback, onAction }: CropBindingTableProps) {
   return <div className="rounded-xl border border-slate-200 bg-white">
     <div className="overflow-x-auto">
       <table className="w-full min-w-[820px] table-fixed border-collapse text-left text-sm">
@@ -69,6 +70,7 @@ export function CropBindingTable({ configs, entries, purposes, splitPurpose, pro
               busy={busy}
               delay={Math.min(index, 5) * 24}
               onEdit={() => onEdit(config, binding)}
+              onFallback={onFallback ? () => onFallback(config, binding) : undefined}
               onAction={onAction}
             />)}
           </tbody>
@@ -78,7 +80,7 @@ export function CropBindingTable({ configs, entries, purposes, splitPurpose, pro
   </div>
 }
 
-function CropBindingRow({ config, binding, dto, providers, busy, delay, onEdit, onAction }: {
+function CropBindingRow({ config, binding, dto, providers, busy, delay, onEdit, onFallback, onAction }: {
   config: CropPurposeConfig
   binding: ModelBindingDto
   dto: ModelBindingPurposeDto | null
@@ -86,6 +88,7 @@ function CropBindingRow({ config, binding, dto, providers, busy, delay, onEdit, 
   busy: boolean
   delay: number
   onEdit: () => void
+  onFallback?: () => void
   onAction: (action: CropBindingAction) => void
 }) {
   const enabled = isCropBindingEnabled(binding, dto)
@@ -129,6 +132,7 @@ function CropBindingRow({ config, binding, dto, providers, busy, delay, onEdit, 
         <details className="min-w-0 open:basis-full">
           <summary className={`${cropButtonClass} w-fit cursor-pointer list-none text-slate-500`}>更多 <span aria-hidden="true">⌄</span></summary>
           <div className="mt-1 space-y-2 rounded-lg border border-slate-200 bg-white p-3">
+            {onFallback ? <button type="button" disabled={busy} onClick={onFallback} className={`${cropButtonClass} text-slate-700`}>备用模型</button> : null}
             {deletable ? <button type="button" disabled={busy} onClick={() => action('delete')} className={`${cropButtonClass} text-red-700 hover:bg-red-50 active:bg-red-100`}>删除配置</button> : null}
             <details className="text-xs text-slate-500">
               <summary className="cursor-pointer rounded py-1 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600">技术信息</summary>

@@ -11,6 +11,7 @@ import type {
   EmbeddingRebuildDto,
   ModelAuditEventDto,
   ModelBindingDto,
+  ModelBindingFallbackDto,
   ModelBindingPurposeDto,
   ModelPriceResultDto,
   ModelPriceUpdateDto,
@@ -277,6 +278,31 @@ export async function reactivateModelBinding(bindingId: string, version: number)
     { version },
   )
   return data
+}
+
+/** 读取对话绑定的已审批备用降级模型；未配置时返回 null。 */
+export async function getModelBindingFallback(bindingId: string) {
+  const { data } = await api.get<ModelBindingFallbackDto | null>(
+    `/settings/model-bindings/${bindingId}/fallback`,
+  )
+  return data
+}
+
+/** 设置或更新对话绑定的已审批备用降级模型。 */
+export async function upsertModelBindingFallback(
+  bindingId: string,
+  payload: { provider_id: string; model_name: string },
+) {
+  const { data } = await api.put<ModelBindingFallbackDto>(
+    `/settings/model-bindings/${bindingId}/fallback`,
+    payload,
+  )
+  return data
+}
+
+/** 清除对话绑定的备用降级模型配置。 */
+export async function deleteModelBindingFallback(bindingId: string) {
+  await api.delete(`/settings/model-bindings/${bindingId}/fallback`)
 }
 
 /** 查询向量重建任务的进度。 */
