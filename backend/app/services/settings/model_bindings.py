@@ -34,8 +34,10 @@ from app.models.model_binding import ModelBinding, ModelBindingStatus
 from app.models.model_provider import ModelProvider
 from app.models.model_provider_model import ModelProviderModel
 from app.models.model_provider_revision import ModelProviderRevision
+from app.models.process_policy import ProcessPolicy
 from app.models.question import Question
 from app.models.question_embedding import QuestionEmbedding
+from app.schemas.process_policy import review_policy_parameters
 from app.schemas.settings import (
     EmbeddingRebuildResponse,
     ModelBindingPurposeResponse,
@@ -71,11 +73,19 @@ _CHAT_VERSION_LOCKS = {
     QUESTION_RETRIEVAL_EMBEDDING_PURPOSE: 6_210_024_013,
 }
 # 对话补全探测只验证「能否按 JSON 指令稳定返回结构化结果」，不校验业务正确性。
-# 切题、题目定位与逐题识别都要求结构化输出，因此共用一个探测输入。
 _CHAT_PROBE_INPUT = (
     "请把下面内容按题号切成题目，只返回 JSON，不要解释。"
     '格式：{"questions":[{"no":"1","stem":"题目正文"}]}。'
     "内容：1. 求解方程 2x + 3 = 7。2. 计算 1 + 1。"
+)
+# 强制视觉用途在绑定测试时发送最小 32x32 白色 PNG，确保真实多模态链路可用。
+_VISION_PROBE_PURPOSES = frozenset(
+    {LAYOUT_PURPOSE, VISION_PURPOSE, *RECOGNITION_IMAGE_PURPOSES}
+)
+_VISION_PROBE_INPUT = '请观察图片并返回 JSON，不要解释。格式：{"ok":true}。'
+_VISION_PROBE_PNG_DATA_URL = (
+    "data:image/png;base64,"
+    "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAJklEQVR42u3NMQ0AAAwDoPo33arYsQQMkB6LQCAQCAQCgUAg+BIMi1X0ptsIcT0AAAAASUVORK5CYII="
 )
 
 
@@ -105,6 +115,9 @@ class BindingTestSnapshot:
     model_name: str
     parameters: dict
     test_token: uuid.UUID
+    default_thinking_level: str | None = None
+    thinking_level: str | None = None
+    supports_reasoning: bool = False
 
 
 def _response_parameters(binding: ModelBinding) -> dict:
@@ -935,6 +948,46 @@ async def _begin_binding_test(
             "embedding_version": binding.embedding_version,
         },
     )
+    default_thinking_level: str | None = None
+    thinking_level: str | None = None
+    supports_reasoning = False
+    snapshot_parameters = dict(binding.parameters)
+    if binding.purpose in CHAT_CHANNEL_PURPOSES:
+        configured_model = await db.scalar(
+            select(ModelProviderModel).where(
+                ModelProviderModel.provider_id == provider.id,
+                ModelProviderModel.model_id == binding.model_name,
+            )
+        )
+        if configured_model is not None:
+            default_thinking_level = configured_model.default_thinking_level
+            supports_reasoning = bool(configured_model.supports_reasoning)
+        policy = await db.scalar(
+            select(ProcessPolicy).where(
+                ProcessPolicy.purpose == binding.purpose,
+                ProcessPolicy.is_current.is_(True),
+            )
+        )
+        if policy is not None and isinstance(policy.parameters, dict):
+            policy_params = (
+                review_policy_parameters(policy.parameters)
+                if binding.purpose == REVIEW_PURPOSE
+                else policy.parameters
+            )
+            thinking_value = (
+                policy_params.get("pdf_thinking_level")
+                if binding.purpose == REVIEW_PURPOSE
+                else policy_params.get("thinking_level")
+            )
+            if isinstance(thinking_value, str) and thinking_value:
+                thinking_level = thinking_value
+            if (
+                "timeout_seconds" not in snapshot_parameters
+                and "timeout_seconds" in policy_params
+            ):
+                snapshot_parameters["timeout_seconds"] = policy_params[
+                    "timeout_seconds"
+                ]
     snapshot = BindingTestSnapshot(
         binding_id=binding.id,
         purpose=binding.purpose,
@@ -946,8 +999,11 @@ async def _begin_binding_test(
         api_style=provider.api_style,
         custom_headers=decrypt_provider_headers(provider.headers_ciphertext),
         model_name=binding.model_name,
-        parameters=dict(binding.parameters),
+        parameters=snapshot_parameters,
         test_token=started_event.id,
+        default_thinking_level=default_thinking_level,
+        thinking_level=thinking_level,
+        supports_reasoning=supports_reasoning,
     )
     await db.commit()
     return snapshot
@@ -1112,11 +1168,26 @@ async def _probe_binding(
     """按用途选择探测方式：向量走 embeddings，对话补全用途走对话补全。"""
 
     if snapshot.purpose in CHAT_CHANNEL_PURPOSES:
+        probe_messages: list[dict[str, object]] | None = None
+        if snapshot.purpose in _VISION_PROBE_PURPOSES:
+            probe_messages = [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": _VISION_PROBE_INPUT},
+                        {
+                            "type": "image_url",
+                            "image_url": {"url": _VISION_PROBE_PNG_DATA_URL},
+                        },
+                    ],
+                }
+            ]
         return await gateway.probe_chat(
             api_url=snapshot.api_base_url,
             api_key=snapshot.api_key,
             model=snapshot.model_name,
-            prompt=_CHAT_PROBE_INPUT,
+            prompt=_VISION_PROBE_INPUT if probe_messages is not None else _CHAT_PROBE_INPUT,
+            messages=probe_messages,
             temperature=float(snapshot.parameters.get("temperature", 0.0)),
             top_p=float(snapshot.parameters.get("top_p", 1.0)),
             # 探测预算由网关固定为最小值；配置里的 max_output_tokens 只用于真实切题。
@@ -1130,6 +1201,9 @@ async def _probe_binding(
             max_attempts=int(snapshot.parameters.get("max_attempts", 1)),
             api_style=snapshot.api_style,
             custom_headers=snapshot.custom_headers,
+            default_thinking_level=snapshot.default_thinking_level,
+            thinking_level=snapshot.thinking_level,
+            supports_reasoning=snapshot.supports_reasoning,
         )
     return await gateway.probe_embedding(
         api_url=snapshot.api_base_url,

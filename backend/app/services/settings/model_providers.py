@@ -1833,6 +1833,7 @@ class ModelProviderHttpGateway:
         api_key: str,
         model: str,
         prompt: str,
+        messages: list[dict[str, object]] | None = None,
         temperature: float = 0.0,
         top_p: float = 1.0,
         max_output_tokens: int = _CHAT_PROBE_MAX_OUTPUT_TOKENS,
@@ -1842,6 +1843,9 @@ class ModelProviderHttpGateway:
         max_attempts: int = 1,
         api_style: str = "chat_completions",
         custom_headers: dict[str, str] | None = None,
+        default_thinking_level: str | None = None,
+        thinking_level: str | None = None,
+        supports_reasoning: bool = False,
     ) -> ProviderConnectionProbe:
         """探测对话补全可用性；只判断是否返回了非空文本内容。"""
 
@@ -1855,6 +1859,9 @@ class ModelProviderHttpGateway:
             _CHAT_PROBE_TOTAL_TIMEOUT_SECONDS,
         )
         deadline = asyncio.get_running_loop().time() + request_timeout
+        probe_messages: list[dict[str, object]] = (
+            messages if messages is not None else [{"role": "user", "content": prompt}]
+        )
 
         async def execute_probe() -> object:
             nonlocal target_resolved
@@ -1876,7 +1883,7 @@ class ModelProviderHttpGateway:
                         target=target,
                         api_key=api_key,
                         model=model,
-                        messages=[{"role": "user", "content": prompt}],
+                        messages=probe_messages,
                         temperature=temperature,
                         top_p=top_p,
                         max_output_tokens=max_output_tokens,
@@ -1885,6 +1892,9 @@ class ModelProviderHttpGateway:
                         timeout_seconds=remaining,
                         api_style=api_style,
                         custom_headers=custom_headers,
+                        default_thinking_level=default_thinking_level,
+                        thinking_level=thinking_level,
+                        supports_reasoning=supports_reasoning,
                     )
                 except Exception as exc:
                     last_error = exc
@@ -1921,6 +1931,11 @@ class ModelProviderHttpGateway:
                     "Model provider DNS resolution exceeded the total deadline",
                 ) from exc
             failure_reason = "timeout"
+        except BusinessError as exc:
+            if target_resolved and exc.code == ErrorCode.VALIDATION_ERROR and "思考" in exc.message:
+                failure_reason = "incompatible_thinking_level"
+            else:
+                failure_reason = "provider_validation_failed"
         except Exception as exc:
             # 只公开稳定类别和 HTTP 状态码，不回传请求、凭据或上游正文。
             failure_reason, http_status = _model_list_failure(exc)

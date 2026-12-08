@@ -362,14 +362,16 @@ async def test_activate_region_binding_retires_only_its_own_purpose(
 
 
 class _RecordingGateway:
-    """只记录走了哪种探测，不访问网络。"""
+    """只记录走了哪种探测及参数，不访问网络。"""
 
     def __init__(self) -> None:
         self.calls: list[str] = []
+        self.chat_kwargs: list[dict] = []
 
     async def probe_chat(self, **kwargs) -> ProviderConnectionProbe:
         """记录 chat 探针调用并返回成功结果。"""
         self.calls.append("chat")
+        self.chat_kwargs.append(kwargs)
         return ProviderConnectionProbe(
             status="success",
             latency_ms=12,
@@ -386,28 +388,92 @@ class _RecordingGateway:
         )
 
 
-async def test_region_binding_test_uses_chat_probe(db_session, provider):
-    """校验裁剪绑定的连通性测试走 chat 探针。"""
-    binding = await _seed_binding(
+async def test_region_binding_test_uses_vision_probe_and_thinking_params(
+    db_session, provider
+):
+    """校验视觉裁剪绑定测试发送真实 PNG 图片并透传模型与策略思考强度，纯文本用途仅发文本。"""
+    from app.models.process_policy import ProcessPolicy
+
+    model_row = await db_session.scalar(
+        select(ModelProviderModel).where(
+            ModelProviderModel.provider_id == provider.id,
+            ModelProviderModel.model_id == CHAT_MODEL,
+        )
+    )
+    model_row.default_thinking_level = "low"
+    model_row.supports_reasoning = True
+    policy = await db_session.scalar(
+        select(ProcessPolicy).where(
+            ProcessPolicy.purpose == LAYOUT_PURPOSE,
+            ProcessPolicy.is_current.is_(True),
+        )
+    )
+    if policy is not None:
+        policy.parameters = {**(policy.parameters or {}), "thinking_level": "minimal"}
+    else:
+        db_session.add(
+            ProcessPolicy(
+                purpose=LAYOUT_PURPOSE,
+                version=1,
+                parameters={"thinking_level": "minimal", "timeout_seconds": 60},
+                initialization_source="test",
+                is_current=True,
+                created_by=ADMIN_ID,
+            )
+        )
+    await db_session.commit()
+
+    layout_binding = await _seed_binding(
         db_session,
         provider,
         purpose=LAYOUT_PURPOSE,
         status=ModelBindingStatus.draft,
         config_version=1,
     )
+    text_binding = await _seed_binding(
+        db_session,
+        provider,
+        purpose=TEXT_PURPOSE,
+        status=ModelBindingStatus.draft,
+        config_version=1,
+    )
     gateway = _RecordingGateway()
 
-    result = await model_bindings.test_model_binding(
+    layout_result = await model_bindings.test_model_binding(
         db_session,
-        binding_id=binding.id,
+        binding_id=layout_binding.id,
+        expected_version=1,
+        actor=ADMIN,
+        gateway=gateway,
+    )
+    text_result = await model_bindings.test_model_binding(
+        db_session,
+        binding_id=text_binding.id,
         expected_version=1,
         actor=ADMIN,
         gateway=gateway,
     )
 
-    # 定位与识别的探测口径必须和切题一致：走对话补全结构化输出。
-    assert gateway.calls == ["chat"]
-    assert result.status == "ready"
+    assert gateway.calls == ["chat", "chat"]
+    assert layout_result.status == "ready"
+    assert text_result.status == "ready"
+
+    layout_call, text_call = gateway.chat_kwargs
+    assert isinstance(layout_call["messages"], list)
+    layout_parts = layout_call["messages"][0]["content"]
+    assert any(
+        isinstance(part, dict)
+        and part.get("type") == "image_url"
+        and str(part.get("image_url", {}).get("url", "")).startswith("data:image/png;base64,")
+        for part in layout_parts
+    )
+    assert layout_call["default_thinking_level"] == "low"
+    assert layout_call["thinking_level"] == "minimal"
+    assert layout_call["supports_reasoning"] is True
+
+    assert text_call["messages"] is None
+    assert text_call["default_thinking_level"] == "low"
+    assert text_call["supports_reasoning"] is True
 
 
 async def test_provider_probe_prefers_chat_for_region_bindings(db_session, provider):

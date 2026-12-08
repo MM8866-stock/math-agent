@@ -61,3 +61,76 @@ async def test_chat_probe_classifies_transport_failure(error_kind, expected):
     assert result.status == "failed"
     assert result.failure_reason == expected
     assert "private upstream details" not in repr(result)
+
+
+async def test_chat_probe_sends_multimodal_image_and_thinking_level():
+    """校验 chat 探针透传多模态图片消息与思考强度参数。"""
+    import json
+
+    captured: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["body"] = json.loads(request.content.decode("utf-8"))
+        return httpx.Response(
+            200,
+            json={
+                "model": "vision-model",
+                "choices": [{"message": {"content": '{"ok":true}'}}],
+            },
+        )
+
+    gateway = ModelProviderHttpGateway(
+        resolver=LocalResolver(),
+        transport=httpx.MockTransport(handler),
+    )
+    png_url = (
+        "data:image/png;base64,"
+        "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAJklEQVR42u3NMQ0AAAwDoPo33arYsQQMkB6LQCAQCAQCgUAg+BIMi1X0ptsIcT0AAAAASUVORK5CYII="
+    )
+    result = await gateway.probe_chat(
+        api_url="http://127.0.0.1:3123/v1",
+        api_key="sk-secret-value",
+        model="vision-model",
+        prompt="Return JSON",
+        messages=[
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "Return JSON"},
+                    {"type": "image_url", "image_url": {"url": png_url}},
+                ],
+            }
+        ],
+        default_thinking_level="low",
+        thinking_level="minimal",
+        supports_reasoning=True,
+    )
+    assert result.status == "success"
+    assert captured["body"]["reasoning_effort"] == "minimal"
+    content = captured["body"]["messages"][0]["content"]
+    assert isinstance(content, list)
+    assert content[1]["type"] == "image_url"
+    assert content[1]["image_url"]["url"] == png_url
+
+
+async def test_chat_probe_reports_incompatible_thinking_level_for_gemini_pro():
+    """校验 Gemini 2.5 Pro 显式关闭思考时探针返回稳定失败原因。"""
+    gateway = ModelProviderHttpGateway(
+        resolver=LocalResolver(),
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(200, json={"candidates": []})
+        ),
+    )
+    result = await gateway.probe_chat(
+        api_url="https://generativelanguage.googleapis.com/v1beta",
+        api_key="sk-secret-value",
+        model="gemini-2.5-pro",
+        prompt="Return JSON",
+        api_style="google_generative_ai",
+        default_thinking_level="low",
+        thinking_level="off",
+        supports_reasoning=True,
+    )
+    assert result.status == "failed"
+    assert result.failure_reason == "incompatible_thinking_level"
+
