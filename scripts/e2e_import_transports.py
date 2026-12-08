@@ -84,16 +84,16 @@ def install_import_transports() -> None:
 
     import httpx
     from app.clients.provider_targets import ValidatedTarget
-    from app.services.settings import model_providers
+    from app.services.settings import model_providers, provider_transport
     from e2e_fake_model_app import make_model_app
     from e2e_import_fixture import build_import_fixture
 
     original_model = model_providers.PinnedAsyncHTTPTransport
-    if (not isinstance(original_model, type) or original_model.__module__ != model_providers.__name__
+    if (not isinstance(original_model, type) or original_model.__module__ != provider_transport.__name__
             or original_model.__name__ != 'PinnedAsyncHTTPTransport'
             or not issubclass(original_model, httpx.AsyncBaseTransport)
-            or getattr(original_model.__init__, '__globals__', None) is not vars(model_providers)
-            or getattr(original_model.handle_async_request, '__globals__', None) is not vars(model_providers)
+            or getattr(original_model.__init__, '__globals__', None) is not vars(provider_transport)
+            or getattr(original_model.handle_async_request, '__globals__', None) is not vars(provider_transport)
             or getattr(original_model.__init__, '__qualname__', None) != 'PinnedAsyncHTTPTransport.__init__'
             or getattr(original_model.handle_async_request, '__qualname__', None)
             != 'PinnedAsyncHTTPTransport.handle_async_request'):

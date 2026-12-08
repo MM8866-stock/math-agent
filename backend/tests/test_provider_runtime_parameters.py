@@ -52,7 +52,9 @@ async def save_runtime(db, provider, **changes):
     rows = (await db.scalars(select(ModelProviderModel).where(ModelProviderModel.provider_id == provider.id))).all()
     configs = []
     for row in rows:
-        values = _model_response(row).model_dump(exclude={"input_price", "output_price", "price_updated_at"})
+        values = _model_response(row).model_dump(
+            exclude={"provider_model_id", "input_price", "output_price", "price_updated_at"}
+        )
         if row.model_id == CHAT_MODEL:
             values.update(changes)
         configs.append(ModelProviderModelInput.model_validate(values))
