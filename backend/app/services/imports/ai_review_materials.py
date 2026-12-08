@@ -140,11 +140,14 @@ def recheck_materials(db, job, candidate, request: dict) -> None:
 
 
 _REVIEW_JPEG_QUALITY = 88
-_REVIEW_JPEG_MIN_PNG_BYTES = 4096
+_REVIEW_JPEG_MIN_PNG_BYTES = 32 * 1024
+_REVIEW_JPEG_MIN_WIDTH = 480
+_REVIEW_JPEG_MIN_HEIGHT = 200
+_REVIEW_JPEG_MIN_PIXELS = 200_000
 
 
 def _encode_image_for_llm(image: dict) -> tuple[str, bytes]:
-    """将送入审核模型的 PNG 裁片转为紧凑 JPEG（仅在严格更小时替换），不改原始图片摘要与清单。"""
+    """将大尺寸送审 PNG 转为紧凑 JPEG；小尺寸/细条公式与轻量图保持无损 PNG，不改原始摘要与清单。"""
     mime = image["mime_type"]
     data = image["data"]
     if mime != "image/png" or len(data) < _REVIEW_JPEG_MIN_PNG_BYTES:
@@ -157,7 +160,20 @@ def _encode_image_for_llm(image: dict) -> tuple[str, bytes]:
 
     try:
         pix = pymupdf.Pixmap(data)
-        if pix.alpha or pix.n - pix.alpha not in (1, 3):
+        # 小尺寸裁片（单行公式、选项条、配图小图）保持无损 PNG，避免 JPEG 振铃损伤上划线/负号/角标。
+        if (
+            pix.width < _REVIEW_JPEG_MIN_WIDTH
+            or pix.height < _REVIEW_JPEG_MIN_HEIGHT
+            or pix.width * pix.height < _REVIEW_JPEG_MIN_PIXELS
+        ):
+            return mime, data
+        if pix.alpha:
+            # 含透明通道的 PNG 先铺白底再合成，避免直接丢弃 alpha 导致黑底吞掉黑色文字/公式。
+            bg = pymupdf.Pixmap(pymupdf.csRGB, pix.irect, False)
+            bg.clear_with(255)
+            bg.copy(pix, pix.irect)
+            pix = bg
+        elif pix.n not in (1, 3):
             pix = pymupdf.Pixmap(pymupdf.csRGB, pix)
         jpg = pix.tobytes("jpeg", jpg_quality=_REVIEW_JPEG_QUALITY)
         if jpg.startswith(b"\xff\xd8\xff") and len(jpg) < len(data):

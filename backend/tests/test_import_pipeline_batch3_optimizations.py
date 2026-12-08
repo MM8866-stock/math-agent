@@ -128,6 +128,19 @@ def test_encode_review_image_for_llm_compresses_large_png_without_mutating_origi
     tiny = {"image_id": "part:tiny", "role": "stem", "sha256": "0" * 64, "mime_type": "image/png", "data": b"\x89PNG\r\n\x1a\n" + b"0" * 20}
     assert _encode_image_for_llm(tiny) == ("image/png", tiny["data"])
 
+    # 细条单行公式/选项裁片（高度 < 200px）即使体积超过 32KB 也保持无损 PNG，保护上划线/角标精度
+    with pymupdf.open() as doc:
+        strip_page = doc.new_page(width=600, height=70)
+        for idx in range(5):
+            strip_page.insert_text((10, 12 + idx * 12), f"A_bar + B_bar = 1 - P(A cap B) #{idx}")
+        strip_png = strip_page.get_pixmap(dpi=150, alpha=False).tobytes("png")
+    strip_img = {
+        "image_id": "part:strip", "role": "stem",
+        "sha256": hashlib.sha256(strip_png).hexdigest(),
+        "mime_type": "image/png", "data": strip_png,
+    }
+    assert _encode_image_for_llm(strip_img) == ("image/png", strip_png)
+
 
 def test_ai_review_default_concurrency_is_ten(monkeypatch):
     monkeypatch.delenv("AI_REVIEW_MAX_CONCURRENCY", raising=False)
