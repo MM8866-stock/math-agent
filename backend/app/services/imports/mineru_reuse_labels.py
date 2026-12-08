@@ -87,6 +87,8 @@ def read_label_context(db, job, regions):
         seen.add(block["id"])
     original, extras = manifest_from_block_labels(
         raw, blocks, label_schema_version=schema, label_contract_version=contract,
+        # 已保存的标签仍须通过原契约和逐块比对。新交付的排除角色限制不否定历史产物。
+        replay_verified_artifact=True,
     )
     if original is None:
         raise _invalid("整卷块标签校验失败")

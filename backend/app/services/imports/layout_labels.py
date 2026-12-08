@@ -18,6 +18,8 @@ LABEL_ROLES = (
     "answer", "solution", "material", "structure", "page_furniture", "unknown",
 )
 OWNER_TYPES = ("question", "shared_material", "excluded", "unresolved")
+EXCLUDED_ONLY_ROLES = ("structure", "page_furniture")
+SHARED_MATERIAL_ROLES = ("material", "figure", "table")
 _KEY = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,23}$")
 _FORBIDDEN = {
     "rect", "bbox", "parts", "x", "y", "width", "height", "polygon", "points",
@@ -43,6 +45,7 @@ V4_INSTRUCTION = (
 def manifest_from_block_labels(
     payload: object, blocks: list[dict], stats: dict | None = None, *,
     label_schema_version: str = LABEL_SCHEMA_VERSION_V4, label_contract_version: str | None = None,
+    replay_verified_artifact: bool = False,
 ):
     """按任务冻结的 v4/v5/v6 与定位契约校验，失败时不返回半份区域。
 
@@ -53,7 +56,9 @@ def manifest_from_block_labels(
     stats = stats if stats is not None else {}
     from app.services.imports.layout_graphic_semantics import LABEL_SCHEMA_VERSION_V5
 
-    from app.services.imports.layout_text_semantics import LABEL_SCHEMA_VERSION_V6, label_contract_supported
+    from app.services.imports.layout_text_semantics import (
+        LABEL_CONTRACT_SOURCE_COMPLETE, LABEL_SCHEMA_VERSION_V6, label_contract_supported,
+    )
     from app.services.imports.layout_label_diagnostics import label_result_diagnostics
 
     if not label_contract_supported(label_schema_version, label_contract_version):
@@ -63,6 +68,7 @@ def manifest_from_block_labels(
         from app.services.imports.layout_labels_v6 import validate_block_labels_v6
         labels, questions, shared, error = validate_block_labels_v6(
             payload, blocks, label_contract_version=label_contract_version,
+            replay_verified_artifact=replay_verified_artifact,
         )
     elif label_schema_version == LABEL_SCHEMA_VERSION_V5:
         from app.services.imports.layout_labels_v5 import validate_block_labels_v5
@@ -71,7 +77,10 @@ def manifest_from_block_labels(
         labels, questions, shared, error = validate_block_labels_v4(payload, blocks)
     else:
         labels, questions, shared, error = None, None, None, "任务冻结的标签协议不受支持"
-    diagnostic = label_result_diagnostics(payload, blocks, valid=labels is not None)
+    diagnostic = label_result_diagnostics(
+        payload, blocks, valid=labels is not None,
+        check_owner_roles=label_contract_version == LABEL_CONTRACT_SOURCE_COMPLETE and not replay_verified_artifact,
+    )
     stats["label_diagnostic"] = diagnostic
     if label_schema_version == LABEL_SCHEMA_VERSION_V6:
         stats["text_binding_coverage"] = diagnostic["coverage"]

@@ -406,6 +406,8 @@ def approval_blockers(candidate: object) -> list[str]:
         blockers.append("reparse_in_progress")
     if "source_crop_incomplete" in problems:
         blockers.append("source_crop_incomplete")
+    if "source_structure_conflict" in problems:
+        blockers.append("source_structure_conflict")
     if not str(stem).strip() or stem == "（题干未识别）" or "missing_stem" in problems:
         blockers.append("missing_stem")
     figures_unassigned = _is_zjw_candidate(candidate) and _unassigned_figure(candidate)

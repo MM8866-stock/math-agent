@@ -1,18 +1,55 @@
 """定位标签的有界安全诊断：只保留受信输入 ID、固定路径、计数和错误码。"""
 from __future__ import annotations
 
+from app.services.imports.layout_labels import EXCLUDED_ONLY_ROLES, SHARED_MATERIAL_ROLES
 from app.services.imports.layout_text_semantics import (
     SegmentValidationError, binding_text, expand_text_binding, segment_ranges,
 )
 
 _MAX_EXAMPLES = 8
+OWNER_ROLE_ERRORS = {
+    "EXCLUDED_ROLE_IN_OWNER": "题目和共享材料不能包含 structure 或 page_furniture；请将块移至 excluded 并填写 reason",
+    "SHARED_MATERIAL_ROLE_INVALID": "共享材料只能使用 material、figure 或 table；请按该块是否为作答前提重新标注",
+}
 _SAFE_ROLES = {
     "question_start", "question_body", "option", "subquestion", "figure", "table",
     "answer", "solution", "material", "structure", "page_furniture", "unknown",
 }
 
 
-def label_result_diagnostics(payload: object, blocks: list[dict], *, valid: bool) -> dict:
+def owner_role_issues(payload: object, blocks: list[dict]) -> list[dict]:
+    """报告违反新契约的角色分组，附受信块 ID 与固定路径。"""
+    if not isinstance(payload, dict):
+        return []
+    expected = {block["id"] for block in blocks if block.get("label_input", True)}
+    issues = {code: {"code": code, "count": 0, "examples": []} for code in OWNER_ROLE_ERRORS}
+    for collection in ("questions", "shared_materials"):
+        owners = payload.get(collection)
+        if not isinstance(owners, list):
+            continue
+        for index, owner in enumerate(owners):
+            groups = owner.get("blocks") if isinstance(owner, dict) else None
+            if not isinstance(groups, dict):
+                continue
+            for role, ids in groups.items():
+                if role in EXCLUDED_ONLY_ROLES:
+                    code = "EXCLUDED_ROLE_IN_OWNER"
+                elif collection == "shared_materials" and role in _SAFE_ROLES and role not in SHARED_MATERIAL_ROLES:
+                    code = "SHARED_MATERIAL_ROLE_INVALID"
+                else:
+                    continue
+                issues[code]["count"] += 1
+                examples = issues[code]["examples"]
+                if len(examples) < _MAX_EXAMPLES:
+                    examples.append({
+                        "path": f"$.{collection}[{index}].blocks.{role}",
+                        "block_ids": [key for key in ids if isinstance(key, str) and key in expected][:_MAX_EXAMPLES]
+                        if isinstance(ids, list) else [],
+                    })
+    return [issue for issue in issues.values() if issue["count"]]
+
+
+def label_result_diagnostics(payload: object, blocks: list[dict], *, valid: bool, check_owner_roles: bool = False) -> dict:
     """诊断不做语义归属、不修改返回值；无论成功失败都统计来源覆盖与显式未知。"""
     by_id = {block["id"]: block for block in blocks if block.get("label_input", True)}
     occurrences: dict[str, str] = {}
@@ -95,7 +132,7 @@ def label_result_diagnostics(payload: object, blocks: list[dict], *, valid: bool
                     if isinstance(entry, dict):
                         occurrence(entry.get("block_id"), f"$.{collection}[{index}].block_id")
     missing = expected_text - bound
-    issues = []
+    issues = owner_role_issues(payload, blocks) if not valid and check_owner_roles else []
     if duplicate_count:
         issues.append({"code": "DUPLICATE_BLOCK_ID", "count": duplicate_count, "examples": duplicates})
     if null_available:

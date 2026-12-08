@@ -1,8 +1,9 @@
-"""第三批优化回归测试：ai_review 精准纠错重试 + JPEG 裁片编码 + 6 并发默认 + layout 级联修补。"""
+"""审核纠错、JPEG 裁片编码、并发上限及定位级联修补。"""
 from __future__ import annotations
 
 import hashlib
 import json
+from types import SimpleNamespace
 import uuid
 
 import pymupdf
@@ -128,11 +129,34 @@ def test_encode_review_image_for_llm_compresses_large_png_without_mutating_origi
     assert _encode_image_for_llm(tiny) == ("image/png", tiny["data"])
 
 
-def test_ai_review_default_concurrency_is_six(monkeypatch):
+def test_ai_review_default_concurrency_is_ten(monkeypatch):
     monkeypatch.delenv("AI_REVIEW_MAX_CONCURRENCY", raising=False)
-    assert _ai_review_max_concurrency() == 6
-    monkeypatch.setenv("AI_REVIEW_MAX_CONCURRENCY", "12")
-    assert _ai_review_max_concurrency() == 8
+    assert _ai_review_max_concurrency() == 10
+
+
+@pytest.mark.parametrize("override,expected", [(" 12 ", 12), ("17", 16), ("0", 1), ("invalid", 10), (" ", 10)])
+def test_ai_review_concurrency_environment_override(monkeypatch, override, expected):
+    monkeypatch.setenv("AI_REVIEW_MAX_CONCURRENCY", override)
+    assert _ai_review_max_concurrency() == expected
+
+
+def test_ai_review_dispatch_weight_counts_delivered_visual_material():
+    from app.services.imports.ai_review import _review_dispatch_weight
+
+    candidate = SimpleNamespace(split_evidence={"question_key": "q1"}, stem_text="已知 x", options_json=None,
+                                formulas=None, figures=[])
+
+    def zjw_weight(*kinds):
+        bundle = {"parts": [{"part_id": "stem"}], "figure_assets": [{"kind": kind} for kind in kinds]}
+        return _review_dispatch_weight(candidate, {"q1": {"bundle": bundle}})
+
+    assert zjw_weight("formula_asset", "formula_asset") == zjw_weight() < zjw_weight("content_asset") < zjw_weight(
+        "content_asset", "unknown",
+    )
+    candidate.split_evidence = {"materials": {"image_sha256": ["one"]}, "figure_refs": []}
+    single_part_weight = _review_dispatch_weight(candidate, {})
+    candidate.split_evidence["materials"]["image_sha256"].append("two")
+    assert _review_dispatch_weight(candidate, {}) > single_part_weight
 
 
 def test_targeted_patch_plan_reports_issue_count_for_cascade_convergence():

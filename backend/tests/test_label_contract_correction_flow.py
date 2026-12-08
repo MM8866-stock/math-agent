@@ -88,11 +88,12 @@ def make_attempt():
     }
 
 
-def install_harness(monkeypatch, request, *, patch_record=True):
+def install_harness(monkeypatch, request, *, patch_record=True, input_blocks=None):
     """只替换模型、参考图与诊断持久化边界；校验、反馈和预算走真实代码。"""
 
     monkeypatch.setattr(layout, "load_mineru_layout", lambda *args, **kwargs: {
-        "ok": True, "blocks": leaves(), "diagnostics": [], "pages": [{"page_no": 1}],
+        "ok": True, "blocks": leaves() if input_blocks is None else input_blocks,
+        "diagnostics": [], "pages": [{"page_no": 1}],
         "schema_version": "mineru-page-blocks-v1", "artifact_hash": "hash",
         "source_artifact_id": "artifact", "coordinate_space": "mineru-page-points-3.4.4",
         "coordinate_transform_version": "mineru-display-space-v1", "page_count": 1, "parser": {},
@@ -168,6 +169,40 @@ def test_bad_then_good_resends_full_blocks_with_safe_feedback(monkeypatch):
     # 诊断只留码、计数、ID 与路径，不落原文。
     serialized = json.dumps(records, ensure_ascii=False)
     assert START_TEXT not in serialized and BODY_TEXT not in serialized
+
+
+def test_shared_structure_is_reemitted_as_excluded_and_never_enters_question_parts(monkeypatch):
+    calls = []
+    input_blocks = leaves()
+    input_blocks[1]["text"] = "知识精讲：概念与公式回顾"
+    bad = good_payload()
+    question = bad["questions"][0]
+    question["shared_material_keys"] = ["m1"]
+    heading = question["blocks"].pop("question_body")
+    question["text_bindings"].pop()
+    bad["shared_materials"] = [{
+        "material_key": "m1", "blocks": {"structure": heading}, "graphic_bindings": [],
+        "text_bindings": [{"block_id": "p1b1", "field": "stem"}],
+    }]
+    corrected = good_payload()
+    corrected["questions"][0]["blocks"].pop("question_body")
+    corrected["questions"][0]["text_bindings"].pop()
+    corrected["excluded"] = [{"block_id": "p1b1", "role": "structure", "reason": "章节讲解"}]
+
+    async def request(model, sent, pages, *, max_chars, label_schema_version, label_contract_version=None, feedback=None):
+        calls.append(feedback)
+        return bad if len(calls) == 1 else corrected
+
+    records = install_harness(monkeypatch, request, input_blocks=input_blocks)
+    manifest = layout._locate_mineru(None, make_attempt(), b"pdf")
+
+    assert calls == [None, {"code": "LABELS_INVALID", "issues": [{
+        "code": "EXCLUDED_ROLE_IN_OWNER", "count": 1,
+        "examples": [{"path": "$.shared_materials[0].blocks.structure", "block_ids": heading}],
+    }]}]
+    assert [record["code"] for record in records] == ["REGION_LABELS_INVALID", "LABELS_ACCEPTED"]
+    assert manifest["shared_materials"] == []
+    assert [part["block_ids"] for part in manifest["questions"][0]["parts"]] == [["p1b0"]]
 
 
 def test_duplicate_block_then_good_keeps_images_and_explains_duplicate(monkeypatch):

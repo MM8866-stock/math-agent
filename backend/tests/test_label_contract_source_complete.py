@@ -127,6 +127,50 @@ def test_source_complete_accepts_full_text_and_explicit_empty_source_null():
     assert labels["p2b0"]["label_schema_version"] == V6
 
 
+@pytest.mark.parametrize(("collection", "role", "code"), [
+    ("questions", "structure", "EXCLUDED_ROLE_IN_OWNER"),
+    ("questions", "page_furniture", "EXCLUDED_ROLE_IN_OWNER"),
+    ("shared_materials", "structure", "EXCLUDED_ROLE_IN_OWNER"),
+    ("shared_materials", "page_furniture", "EXCLUDED_ROLE_IN_OWNER"),
+    ("shared_materials", "question_body", "SHARED_MATERIAL_ROLE_INVALID"),
+    ("shared_materials", "unknown", "SHARED_MATERIAL_ROLE_INVALID"),
+])
+def test_source_complete_rejects_invalid_owner_roles_in_full_and_window_labels(collection, role, code):
+    from app.services.imports.layout_windowing import validate_window_payload_v6
+
+    data = payload()
+    question = data["questions"][0]
+    question["blocks"]["question_body"].remove("p1b1")
+    if collection == "shared_materials":
+        question["shared_material_keys"] = ["m1"]
+        data[collection].append({
+            "material_key": "m1", "blocks": {}, "graphic_bindings": [],
+            "text_bindings": [question["text_bindings"].pop(1)],
+        })
+    data[collection][0]["blocks"][role] = ["p1b1"]
+
+    manifest, extras = manifest_from_block_labels(data, blocks(), label_schema_version=V6, label_contract_version=CONTRACT)
+    assert manifest is None and code in extras["invalid_reason"]
+    ok, message, window_diagnostic = validate_window_payload_v6(
+        data, blocks(), prior_question_keys=set(), prior_material_keys=set(),
+    )
+    assert not ok and message == extras["invalid_reason"]
+    expected = {
+        "code": code, "count": 1,
+        "examples": [{"path": f"$.{collection}[0].blocks.{role}", "block_ids": ["p1b1"]}],
+    }
+    assert expected in correction_feedback(extras["stats"]["label_diagnostic"])["issues"]
+    assert expected in correction_feedback(window_diagnostic)["issues"]
+
+    if (collection, role) != ("questions", "page_furniture"):
+        # 页眉归题已被历史 v4 禁止。其他旧分组与既有产物保留冻结校验，包含原文覆盖。
+        assert validate_block_labels_v6(data, blocks())[0]["p1b1"]["role"] == role
+        options = {"label_schema_version": V6, "label_contract_version": CONTRACT, "replay_verified_artifact": True}
+        assert manifest_from_block_labels(data, blocks(), **options)[0] is not None
+        data[collection][0]["text_bindings"][1 if collection == "questions" else 0]["segments"] = None
+        assert manifest_from_block_labels(data, blocks(), **options)[0] is None
+
+
 def test_nonempty_source_with_null_segments_is_rejected_and_explained():
     data = payload(body_segments=None)
     data["questions"][0]["text_bindings"][1]["segments"] = None

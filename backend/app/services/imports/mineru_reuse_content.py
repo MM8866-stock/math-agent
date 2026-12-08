@@ -7,6 +7,7 @@ import json
 import re
 
 from app.services.imports import mineru_layout_adapter as adapter
+from app.services.imports.layout_labels import EXCLUDED_ONLY_ROLES, SHARED_MATERIAL_ROLES
 from app.services.imports.stages.prepare_pdf import ImportStageError
 
 
@@ -270,6 +271,8 @@ def _extract_role_content(bundle, prepared, other_bundles, block_roles):
                 _require_role_owner(bundle, part, row)
                 if block.get("reuse_unmapped"):
                     raise ReuseUnavailable("REUSE_CONTENT_UNMAPPED", "原始块内容无法可靠对应确认材料", recrop=True)
+                if part["role"] == "shared" and row["role"] in EXCLUDED_ONLY_ROLES:
+                    _reject_structure_in_owner(part, row, block, aliases, claims, bundle["question_key"])
                 required = block.get("required_block_ids") or []
                 if block.get("merged_into"):
                     required = [block["merged_into"], key]
@@ -426,11 +429,33 @@ def _check_role_claims(part, row, rect, keys, claims, question_key):
 def _require_role_owner(bundle, part, row):
     if part["role"] == "shared":
         allowed = [r["material_key"] for r in bundle.get("shared_material_refs") or [] if part["part_id"] in r["part_ids"]]
-        valid = row["owner_type"] == "shared_material" and row["owner_key"] in allowed and row["role"] in {"material", "figure", "table"}
+        valid = (row["owner_type"] == "shared_material" and row["owner_key"] in allowed
+                 and row["role"] in (*SHARED_MATERIAL_ROLES, *EXCLUDED_ONLY_ROLES))
     else:
         valid = row["owner_type"] == "question" and row["owner_key"] == bundle["question_key"]
     if not valid:
         raise ReuseUnavailable("REUSE_OWNER_CONFLICT", "有效块标签与确认题目/共享材料归属冲突", recrop=True)
+
+
+def _reject_structure_in_owner(part, row, block, aliases, claims, question_key):
+    """只有完整、无其他归属争议的纯文本排除块才属于多选内容。"""
+    if (block.get("kind") != "text" or "graphic_field" in row or row.get("role_locked")
+            or block.get("required_block_ids") or block.get("merged_into")):
+        raise ReuseUnavailable("REUSE_OWNER_CONFLICT", "有效块标签与确认题目/共享材料归属冲突", recrop=True)
+    spans = block.get("content_spans") or []
+    if not spans:
+        raise ReuseUnavailable("REUSE_CONTENT_MISSING", "确认块缺少原始内容，请人工处理", recrop=True)
+    bounds = _selection_bounds(part, row)
+    for span in spans:
+        rect, source = span.get("rect"), span.get("source_locator")
+        if not rect or not source or source not in aliases:
+            raise ReuseUnavailable("REUSE_SPAN_UNMAPPED", "原始内容没有可靠来源位置", recrop=True)
+        if not all(contains(bound, rect) for bound in bounds):
+            raise ReuseUnavailable("REUSE_CROP_CUT", "确认范围无法覆盖完整原文，请退回裁剪", recrop=True)
+        if span.get("image_path") or span.get("type") == "table" or not isinstance(span.get("content"), str) or not span["content"].strip():
+            raise ReuseUnavailable("REUSE_CONTENT_UNMAPPED", "排除角色不能解释确认块的可用来源，请退回裁剪", recrop=True)
+        _check_role_claims(part, row, rect, aliases[source], claims, question_key)
+    raise ReuseUnavailable("REUSE_STRUCTURE_IN_OWNER", "题目或共享材料选入了明确标为结构或页边信息的完整文本块")
 
 
 def _span_assets(span, bundle, part, key):

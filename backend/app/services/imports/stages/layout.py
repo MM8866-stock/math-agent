@@ -45,6 +45,15 @@ from app.services.imports.layout_label_diagnostics import correction_feedback
 from app.services.imports.layout_text_semantics import (
     LABEL_CONTRACT_SOURCE_COMPLETE, binding_text, label_contract_supported,
 )
+from app.services.imports.layout_windowing import (
+    LayoutWindow,
+    WINDOWED_V6_SOURCE_COMPLETE_INSTRUCTION,
+    build_prior_context,
+    build_window_request_text,
+    merge_window_payloads_v6,
+    plan_layout_windows,
+    validate_window_payload_v6,
+)
 from app.services.imports.limits import MAX_ASSET_BYTES, MAX_LAYOUT_BLOCKS, MAX_LAYOUT_INPUT_CHARS, MAX_PDF_PAGES
 from app.services.imports.layout_capacity_recovery import RECOVERY_STATE
 from app.services.imports.mineru_layout_adapter import MineruLayoutError, label_leaves, load_mineru_layout
@@ -65,6 +74,8 @@ from app.utils.errors import BusinessError
 ATTEMPT_LEASE_SECONDS = 600
 _LEASE_MARGIN_SECONDS = 120
 _LAYOUT_ATTEMPTS = 3
+_MAX_WINDOWED_CALLS = 20
+_MAX_DIAGNOSTIC_RECORDS = 20
 _MAX_ASSET_BYTES = MAX_ASSET_BYTES
 _MAX_LABEL_ATTEMPTS = 5
 _MAX_BLOCK_CHARS = 120
@@ -278,11 +289,12 @@ def _attempt_budget(attempt: dict) -> int:
     return value
 
 
-def _call(attempt: dict, factory, *, db: Session | None = None):
+def _call(attempt: dict, factory, *, db: Session | None = None, call_budget: int | None = None):
+    budget = call_budget if call_budget is not None else _attempt_budget(attempt)
     if db is not None:
-        _reserve_label_call(db, attempt)
+        _reserve_label_call(db, attempt, call_budget=budget)
     else:
-        if attempt.get("external_calls", 0) >= _attempt_budget(attempt):
+        if attempt.get("external_calls", 0) >= budget:
             raise ImportStageError("REGION_LAYOUT_BUDGET", "定位未完成，已停止自动调用；请人工核查后显式重新处理", retryable=True)
         attempt["external_calls"] = attempt.get("external_calls", 0) + 1
     job_id = attempt.get("job_id")
@@ -316,10 +328,11 @@ def _current_label_attempt(db: Session, attempt: dict):
     return job, state
 
 
-def _reserve_label_call(db: Session, attempt: dict) -> None:
+def _reserve_label_call(db: Session, attempt: dict, *, call_budget: int | None = None) -> None:
     job, state = _current_label_attempt(db, attempt)
     used = state.get("external_calls", 0)
-    if not isinstance(used, int) or isinstance(used, bool) or used < 0 or used >= _attempt_budget(attempt):
+    budget = call_budget if call_budget is not None else _attempt_budget(attempt)
+    if not isinstance(used, int) or isinstance(used, bool) or used < 0 or used >= budget:
         db.rollback()
         raise ImportStageError("REGION_LAYOUT_BUDGET", "定位未完成，已停止自动调用；请人工核查后显式重新处理", retryable=False)
     recovery = (job.stage_states or {}).get(RECOVERY_STATE)
@@ -379,7 +392,7 @@ def _record_label_diagnostic(db: Session, attempt: dict, observation: dict, stat
             **observation, "diagnostic": diagnostic,
         }
         job, state = _current_label_attempt(db, attempt)
-        records = [*attempt.get("label_attempt_diagnostics", []), record][-_LAYOUT_ATTEMPTS:]
+        records = [*attempt.get("label_attempt_diagnostics", []), record][-_MAX_DIAGNOSTIC_RECORDS:]
         states = dict(job.stage_states or {})
         states["locating_questions"] = {**state, "label_attempt_diagnostics": records}
         job.stage_states = states
@@ -402,10 +415,16 @@ def _record_label_diagnostic(db: Session, attempt: dict, observation: dict, stat
     attempt["label_attempt_diagnostics"] = records
 
 
-def _reference_pages(pdf_bytes: bytes, *, max_bytes: int = _MAX_REFERENCE_BYTES) -> list[bytes]:
+def _reference_pages(
+    pdf_bytes: bytes,
+    *,
+    max_bytes: int = _MAX_REFERENCE_BYTES,
+    page_numbers: list[int] | tuple[int, ...] | None = None,
+) -> list[bytes]:
+    numbers = list(page_numbers) if page_numbers is not None else list(range(1, _page_count(pdf_bytes) + 1))
     pages: list[bytes] = []
     total = 0
-    for page_no in range(1, _page_count(pdf_bytes) + 1):
+    for page_no in numbers:
         page = render_layout_reference_page(pdf_bytes, page_no)
         total += len(page)
         if total > max_bytes:
@@ -776,8 +795,40 @@ def _locate_mineru(db: Session, attempt: dict, pdf_bytes: bytes) -> dict:
     snapshot = attempt["stage_inputs"].get("layout_binding")
     model_limit = load_frozen_model(db, snapshot, images=False).max_input_chars
     max_chars = min(int(budgets.get("max_input_chars", MAX_LAYOUT_INPUT_CHARS)), model_limit)
-    # 单文件只做完整定位；预算检查先于参考图渲染和任何模型调用，禁止截断或分批。
+    # 整卷预算预检先于参考图渲染和任何模型调用，保持 REGION_LAYOUT_TOO_LARGE 与容量恢复契约不变。
     _label_blocks_payload(leaves, max_chars=max_chars, text_bindings=label_schema_version == LABEL_SCHEMA_VERSION_V6)
+    windows = None
+    if (
+        source_complete
+        and label_schema_version == LABEL_SCHEMA_VERSION_V6
+        and RECOVERY_STATE not in attempt
+        and _request_labels is _DEFAULT_REQUEST_LABELS
+    ):
+        from app.config import settings
+
+        windows = plan_layout_windows(
+            leaves,
+            enabled=bool(getattr(settings, "LLM_LAYOUT_WINDOW_ENABLED", True)),
+            trigger_pages=int(getattr(settings, "LLM_LAYOUT_WINDOW_TRIGGER_PAGES", 10)),
+            trigger_blocks=int(getattr(settings, "LLM_LAYOUT_WINDOW_TRIGGER_BLOCKS", 160)),
+            max_pages=int(getattr(settings, "LLM_LAYOUT_WINDOW_MAX_PAGES", 8)),
+            max_blocks=int(getattr(settings, "LLM_LAYOUT_WINDOW_MAX_BLOCKS", 140)),
+            max_chars=max_chars,
+        )
+    if windows is not None:
+        return _locate_mineru_windowed(
+            db,
+            attempt,
+            pdf_bytes,
+            adapted=adapted,
+            leaves=leaves,
+            windows=windows,
+            snapshot=snapshot,
+            budgets=budgets,
+            max_chars=max_chars,
+            label_schema_version=label_schema_version,
+            contract=contract,
+        )
     images_ok, images_reason = frozen_binding_images_ok(db, snapshot)
     pages: list[bytes] = []
     if images_ok:
@@ -1179,6 +1230,317 @@ def _label_instruction(label_schema_version: str, label_contract_version: str | 
     if label_schema_version not in instructions:
         raise ImportStageError("REGION_LAYOUT_VERSION", "任务冻结的标签协议不受支持", retryable=False)
     return instructions[label_schema_version]
+
+
+async def _request_window_labels(
+    model,
+    window: LayoutWindow,
+    pages: list[bytes],
+    *,
+    max_chars: int,
+    prior_context: dict | None = None,
+    feedback: dict | None = None,
+) -> dict:
+    """发送单个分页窗口的块清单、可选只读前序索引与本窗参考图。"""
+    text = build_window_request_text(
+        window,
+        max_chars=min(max_chars, model.max_input_chars),
+        prior_context=prior_context,
+        feedback=feedback,
+    )
+    content = (
+        [{"type": "text", "text": text}, *_layout_content(pages, page_numbers=list(window.page_numbers))]
+        if pages
+        else text
+    )
+    return await _chat(
+        model,
+        WINDOWED_V6_SOURCE_COMPLETE_INSTRUCTION,
+        content,
+        reject_duplicate_keys=True,
+        label_call=True,
+    )
+
+
+def _locate_mineru_windowed(
+    db: Session,
+    attempt: dict,
+    pdf_bytes: bytes,
+    *,
+    adapted: dict,
+    leaves: list[dict],
+    windows: list[LayoutWindow],
+    snapshot: dict | None,
+    budgets: dict,
+    max_chars: int,
+    label_schema_version: str,
+    contract: str | None,
+) -> dict:
+    """大 PDF 顺序分页滑窗版面定位：单窗校验与局部重试/修补，全窗合并后过权威整卷终验。"""
+    images_ok, images_reason = frozen_binding_images_ok(db, snapshot)
+    if not images_ok:
+        _route_result(attempt, "mineru_block_labels", "unavailable", images_reason or "冻结的模型不能接收图片")
+
+    per_window_budget = _attempt_budget(attempt)
+    total_call_budget = min(len(windows) * per_window_budget, _MAX_WINDOWED_CALLS)
+    max_ref_bytes = int(budgets.get("max_reference_bytes", _MAX_REFERENCE_BYTES))
+
+    window_payloads: list[dict] = []
+    accumulated_payload: dict | None = None
+    accumulated_blocks: list[dict] = []
+    prior_question_keys: set[str] = set()
+    prior_material_keys: set[str] = set()
+    last_window_blocks: list[dict] = []
+    used_any_images = False
+
+    for window in windows:
+        window_pages: list[bytes] = []
+        if images_ok:
+            try:
+                window_pages = _reference_pages(
+                    pdf_bytes,
+                    max_bytes=max_ref_bytes,
+                    page_numbers=window.page_numbers,
+                )
+            except Exception as exc:
+                _route_result(
+                    attempt,
+                    "mineru_block_labels",
+                    "unavailable",
+                    f"第 {window.index + 1}/{window.total} 窗参考图不可用：{_safe_error(exc)}",
+                )
+        use_images = bool(window_pages)
+        if use_images:
+            used_any_images = True
+        route = "mineru_block_labels" if use_images else "mineru_text_labels"
+        prior_context = build_prior_context(
+            accumulated_payload,
+            accumulated_blocks,
+            last_window_blocks=last_window_blocks,
+        )
+        window_blocks_list = list(window.blocks)
+        window_attempts = 0
+        transport_retries = 0
+        feedback = None
+        last_payload: dict | None = None
+        patch_plan: dict | None = None
+        last_patch_issue_count: int | None = None
+        last_error: Exception | None = None
+        accepted_window_payload: dict | None = None
+
+        while window_attempts < per_window_budget and attempt.get("external_calls", 0) < total_call_budget:
+            window_attempts += 1
+            before = attempt.get("external_calls", 0)
+            stats: dict = {}
+            observation: dict = {
+                "windowed": True,
+                "window_index": window.index + 1,
+                "window_count": window.total,
+                "window_pages": [window.page_numbers[0], window.page_numbers[-1]],
+            }
+            observation_token = _LABEL_CALL_OBSERVATION.set(observation)
+            payload = None
+            used_patch = False
+            try:
+                patch_text: str | None = None
+                current_plan: dict | None = None
+                if patch_plan is not None and last_payload is not None:
+                    current_plan = patch_plan
+                    patch_plan = None
+                    patch_model = load_frozen_model(db, snapshot, images=False)
+                    candidate_patch_text = _targeted_patch_prompt(last_payload, window_blocks_list, current_plan)
+                    if len(candidate_patch_text) <= min(max_chars, patch_model.max_input_chars):
+                        used_patch = True
+                        model = patch_model
+                        patch_text = candidate_patch_text
+                if used_patch and patch_text is not None and current_plan is not None:
+                    observation.update({
+                        "input_sha256": hashlib.sha256(patch_text.encode()).hexdigest(),
+                        "input_chars": len(patch_text),
+                        "prompt_sha256": hashlib.sha256(_TARGETED_PATCH_INSTRUCTION.encode()).hexdigest(),
+                        "reference_images": 0,
+                        "repair_mode": "targeted_patch",
+                    })
+                    patch_response = _call(
+                        attempt,
+                        lambda: _request_label_patch(model, patch_text),
+                        db=db,
+                        call_budget=total_call_budget,
+                    )
+                    payload = _apply_label_patch(last_payload, patch_response, current_plan["owners"])
+                    observation.setdefault("response_sha256", _label_hash(payload))
+                else:
+                    model = load_frozen_model(db, snapshot, images=use_images)
+                    request_text = build_window_request_text(
+                        window,
+                        max_chars=min(max_chars, model.max_input_chars),
+                        prior_context=prior_context,
+                        feedback=feedback,
+                    )
+                    observation.update({
+                        "input_sha256": hashlib.sha256(request_text.encode()).hexdigest(),
+                        "input_chars": len(request_text),
+                        "prompt_sha256": hashlib.sha256(WINDOWED_V6_SOURCE_COMPLETE_INSTRUCTION.encode()).hexdigest(),
+                        "reference_images": len(window_pages) if use_images else 0,
+                    })
+                    payload = _call(
+                        attempt,
+                        lambda: _request_window_labels(
+                            model,
+                            window,
+                            window_pages if use_images else [],
+                            max_chars=max_chars,
+                            prior_context=prior_context,
+                            feedback=feedback,
+                        ),
+                        db=db,
+                        call_budget=total_call_budget,
+                    )
+                    observation.setdefault("response_sha256", _label_hash(payload))
+
+                ok, err_msg, win_diag = validate_window_payload_v6(
+                    payload,
+                    window_blocks_list,
+                    prior_question_keys=prior_question_keys,
+                    prior_material_keys=prior_material_keys,
+                    is_final_window=(window.index == window.total - 1),
+                )
+                stats["label_diagnostic"] = win_diag
+                if not ok:
+                    raise ImportStageError(
+                        "REGION_LABELS_INVALID",
+                        f"第 {window.index + 1}/{window.total} 窗标签校验失败：{err_msg or '格式无效'}",
+                    )
+                accepted_window_payload = payload
+            except ImportStageSuperseded:
+                raise
+            except Exception as exc:
+                last_error = exc
+                _route_result(attempt, route, "failed", f"第 {window.index + 1}/{window.total} 窗：{_safe_error(exc)}")
+                if attempt.get("external_calls", 0) > before:
+                    try:
+                        _record_label_diagnostic(db, attempt, observation, stats, code=_label_failure_code(exc))
+                    except ImportStageSuperseded:
+                        raise
+                    except ImportStageError:
+                        raise ImportStageError(
+                            "REGION_LABEL_DIAGNOSTIC_FAILED",
+                            f"{_safe_error(exc)}；定位诊断未能保存，已停止自动调用，请人工核查后显式重新处理",
+                            retryable=False,
+                        ) from exc
+                if (
+                    attempt.get("external_calls", 0) == before
+                    or isinstance(exc, BusinessError)
+                    or (isinstance(exc, ImportStageError) and not exc.retryable)
+                ):
+                    raise
+                if isinstance(exc, httpx.HTTPStatusError) and is_non_retryable_http_status(exc.response.status_code):
+                    raise ImportStageError(
+                        "REGION_LAYOUT_TRANSPORT_FAILED",
+                        f"{_safe_error(exc)[:240]}；已停止自动重试，请人工核查后显式重新处理",
+                        retryable=False,
+                    ) from exc
+                content_invalid = isinstance(exc, ImportStageError) and exc.code in {
+                    "REGION_LABELS_INVALID",
+                    "REGION_LAYOUT_INVALID",
+                }
+                if (
+                    not content_invalid
+                    and is_retryable_transport_error(exc)
+                    and window_attempts < per_window_budget
+                    and attempt.get("external_calls", 0) < total_call_budget
+                ):
+                    _sleep(compute_backoff_seconds(exc, transport_retries))
+                    transport_retries += 1
+                if content_invalid:
+                    diagnostic = stats.get("label_diagnostic") or {"code": _label_failure_code(exc), "issues": []}
+                    feedback = correction_feedback(diagnostic)
+                    if isinstance(payload, dict):
+                        next_plan = _build_targeted_patch_plan(payload, window_blocks_list, diagnostic)
+                        if not used_patch:
+                            last_payload = payload
+                            patch_plan = next_plan
+                            last_patch_issue_count = next_plan["issue_count"] if next_plan is not None else None
+                        elif (
+                            next_plan is not None
+                            and last_patch_issue_count is not None
+                            and next_plan["issue_count"] < last_patch_issue_count
+                        ):
+                            last_payload = payload
+                            patch_plan = next_plan
+                            last_patch_issue_count = next_plan["issue_count"]
+                        else:
+                            patch_plan = None
+                            last_patch_issue_count = None
+            else:
+                _record_label_diagnostic(db, attempt, observation, stats, code="WINDOW_LABELS_ACCEPTED")
+                break
+            finally:
+                _LABEL_CALL_OBSERVATION.reset(observation_token)
+
+        if accepted_window_payload is None:
+            if last_error is not None:
+                code = (
+                    (last_error.code or "REGION_LAYOUT_FAILED")
+                    if isinstance(last_error, ImportStageError)
+                    else "REGION_LAYOUT_FAILED"
+                )
+                raise ImportStageError(
+                    code,
+                    f"第 {window.index + 1}/{window.total} 窗定位失败：{_safe_error(last_error)[:220]}；已停止自动重试，请人工核查后显式重新处理",
+                    retryable=False,
+                ) from last_error
+            raise ImportStageError(
+                "REGION_LAYOUT_BUDGET",
+                "分页定位未完成，已停止自动调用；请人工核查后显式重新处理",
+                retryable=False,
+            )
+
+        window_payloads.append(accepted_window_payload)
+        accumulated_payload = merge_window_payloads_v6(window_payloads)
+        accumulated_blocks.extend(window_blocks_list)
+        last_window_blocks = window_blocks_list
+        prior_question_keys = {q["question_key"] for q in accumulated_payload.get("questions") or []}
+        prior_material_keys = {m["material_key"] for m in accumulated_payload.get("shared_materials") or []}
+
+    # 所有窗口通过后，确定性合并结果必须通过原生整卷权威校验与裁剪清单构建。
+    assert accumulated_payload is not None
+    final_stats: dict = {}
+    manifest, extras = manifest_from_block_labels(
+        accumulated_payload,
+        leaves,
+        final_stats,
+        label_schema_version=label_schema_version,
+        label_contract_version=contract,
+    )
+    if manifest is None:
+        raise ImportStageError(
+            "REGION_LABELS_INVALID",
+            f"分页窗口合并后整卷校验未通过：{final_stats.get('invalid_reason') or '标签结果无法用于切题'}",
+            retryable=False,
+        )
+    final_observation = {
+        "windowed": True,
+        "window_count": len(windows),
+        "window_page_ranges": [[w.page_numbers[0], w.page_numbers[-1]] for w in windows],
+        "response_sha256": _label_hash(accumulated_payload),
+    }
+    _record_label_diagnostic(db, attempt, final_observation, final_stats, code="LABELS_ACCEPTED")
+    attempt["raw_labels"] = accumulated_payload
+    attempt["verified_labels"] = extras.get("labels")
+    attempt["part_evidence"] = extras.get("part_evidence", [])
+    attempt["layout_stats"] = {
+        **final_stats,
+        **extras.get("stats", {}),
+        "windowed": True,
+        "window_count": len(windows),
+        "window_page_ranges": [[w.page_numbers[0], w.page_numbers[-1]] for w in windows],
+    }
+    attempt["layout_diagnostics"] = [*(adapted.get("diagnostics") or []), *(extras.get("diagnostics") or [])]
+    attempt["route_note"] = _label_note(attempt["layout_stats"])
+    final_route = "mineru_block_labels" if used_any_images else "mineru_text_labels"
+    _route_result(attempt, final_route, "succeeded")
+    return manifest
 
 
 async def _request_labels(

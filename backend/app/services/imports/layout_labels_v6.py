@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from app.services.imports.layout_graphic_semantics import LABEL_SCHEMA_VERSION_V5
+from app.services.imports.layout_label_diagnostics import OWNER_ROLE_ERRORS, owner_role_issues
 from app.services.imports.layout_labels_v5 import V5_INSTRUCTION, validate_block_labels_v5
 from app.services.imports.layout_text_semantics import (
     LABEL_CONTRACT_SOURCE_COMPLETE, LABEL_SCHEMA_VERSION_V6, binding_text, expand_text_binding, label_contract_supported, segment_ranges,
@@ -26,6 +27,15 @@ V6_INSTRUCTION = (
 
 # 原提示保留给历史冻结任务；新契约改变的是定位交付要求，不改变 V6 线结构。
 V6_SOURCE_COMPLETE_INSTRUCTION = V6_INSTRUCTION.replace(
+    "共享材料必须同时给出材料对象和题目引用。",
+    "shared_material 仅限多道题共同依赖才能作答的题干情景、阅读材料或公共图表，必须同时提供材料对象与真实依赖它的题目引用。"
+    "章节标题、知识精讲、概念或公式定义讲解、知识点睛、教师指导或备课备注、例题/变式/练习小节标题等非作答前提内容（含配套教学表图）"
+    "一律放进 excluded，role=structure，附简短 reason；只属于某一题的正文、答案、解析和题内备注仍按该题的实际字段归属。"
+    "questions 和 shared_materials 的 blocks 禁止 structure、page_furniture。收到 EXCLUDED_ROLE_IN_OWNER 时，"
+    "把该块及其图文绑定从原归属移出，在 excluded 中注明角色与原因；若材料已空，移除该材料及其引用。"
+    "共享材料的 blocks 只允许 material、figure、table。收到 SHARED_MATERIAL_ROLE_INVALID 时，重新核对作答依赖，"
+    "真正的共享作答材料正常使用这三个角色；共享内容的文字或图片字段不确定时在对应绑定中用 unknown，归属不明用 unresolved。",
+).replace(
     "若 binding_text 为空必须返回该块 segments:null 表示未知。",
     "只有 binding_text 全为空白或为空（来源不可用）才必须返回该块 segments:null；"
     "binding_text 含非空白原文时禁止 null 或空数组，必须提交精确覆盖原文的非空绑定。",
@@ -46,7 +56,10 @@ V6_SOURCE_COMPLETE_INSTRUCTION = V6_INSTRUCTION.replace(
 )
 
 
-def validate_block_labels_v6(payload: object, blocks: list[dict], *, label_contract_version: str | None = None):
+def validate_block_labels_v6(
+    payload: object, blocks: list[dict], *, label_contract_version: str | None = None,
+    replay_verified_artifact: bool = False,
+):
     def invalid(message):
         return None, None, None, message
 
@@ -55,6 +68,9 @@ def validate_block_labels_v6(payload: object, blocks: list[dict], *, label_contr
     source_complete = label_contract_version == LABEL_CONTRACT_SOURCE_COMPLETE
     if not isinstance(payload, dict) or payload.get("schema_version") != LABEL_SCHEMA_VERSION_V6:
         return invalid("标签协议版本不受支持")
+    if source_complete and not replay_verified_artifact and (issues := owner_role_issues(payload, blocks)):
+        code = issues[0]["code"]
+        return invalid(f"{code}：{OWNER_ROLE_ERRORS[code]}")
     legacy = {**payload, "schema_version": LABEL_SCHEMA_VERSION_V5}
     owners = []
     for collection, owner_type, key_name in (

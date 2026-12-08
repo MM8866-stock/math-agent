@@ -367,7 +367,7 @@ def test_ai_review_concurrency_runs_in_parallel_and_aborts_on_superseded(monkeyp
     monkeypatch.setenv("AI_REVIEW_MAX_CONCURRENCY", "4")
     assert ai_review._ai_review_max_concurrency() == 4
     monkeypatch.setenv("AI_REVIEW_MAX_CONCURRENCY", "99")
-    assert ai_review._ai_review_max_concurrency() == 8
+    assert ai_review._ai_review_max_concurrency() == 16
 
     class DummyDb:
         def rollback(self):

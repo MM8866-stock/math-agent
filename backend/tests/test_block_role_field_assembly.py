@@ -386,6 +386,44 @@ def test_role_extraction_refuses_cross_question_ownership_without_leaking_text()
     assert out["parts"][0]["markdown"] == "" and out["blocks"] == []
 
 
+@pytest.mark.parametrize("scenario", ["complete", "cut", "missing", "graphic", "other_owner"])
+def test_shared_structure_conflict_only_relaxes_complete_uncontested_text(scenario):
+    layout = prepared([[[(10, 10, 60, 20), "求值", "text"]], [[(10, 55, 60, 70), "章节标题", "text"]]])
+    body, heading = layout["by_id"]
+    target = role_bundle(layout)
+    target["parts"][0]["block_ids"] = [body]
+    target["block_roles"][1].update(part_id="p2", owner_type="shared_material", owner_key="m1", role="structure")
+    material_part = {"part_id": "p2", "role": "shared", "page_no": 1, "rect": [0, 0, 1000, 1000], "block_ids": [heading]}
+    target["parts"].append(material_part)
+    target["shared_material_refs"] = [{"material_key": "m1", "part_ids": ["p2"]}]
+    others = []
+    if scenario == "cut":
+        material_part["rect"][3] = 600
+    elif scenario == "missing":
+        layout["by_id"][heading]["content_spans"] = []
+    elif scenario == "graphic":
+        layout["by_id"][heading]["kind"] = "table"
+    elif scenario == "other_owner":
+        other = role_bundle(layout, question_key="q2", part_id="p3")
+        other["parts"][0]["block_ids"] = [heading]
+        other["block_roles"] = [{**other["block_roles"][1], "owner_key": "q2"}]
+        others.append(other)
+
+    extracted = extract_content(target, layout, block_roles=target["block_roles"], other_bundles=others)
+    assembled = assemble_fields(target, extracted)
+
+    assert assembled["stem_markdown"] == "求值"
+    assert assembled["assembly"]["issues"] == extracted["issues"]
+    assert len(extracted["issues"]) == 1
+    if scenario == "complete":
+        assert extracted["issues"][0]["code"] == "REUSE_STRUCTURE_IN_OWNER"
+        assert extracted["issues"][0]["recrop"] is False
+        assert assembled["problems"] == ["source_structure_conflict"]
+    else:
+        assert extracted["issues"][0]["recrop"] is True
+        assert assembled["problems"] == ["source_crop_incomplete"]
+
+
 def test_role_extraction_requires_roles_for_block_field_bundles():
     layout = prepared([[[(10, 10, 60, 20), "求值", "text"]]])
     with pytest.raises(ReuseUnavailable) as error:

@@ -140,11 +140,17 @@ class Settings(BaseSettings):
     MATH_AGENT_INTRANET_ALLOWLIST: list[dict] = Field(default_factory=list, repr=False)
     MODEL_PROVIDER_CONNECTION_MAX_AGE_SECONDS: float = Field(default=60, gt=0, le=60)
     # 生产模型出站跨进程并发限流（按服务商与重型用途双维度原子占槽；0 表示关闭对应维度）。
-    LLM_OUTBOUND_PROVIDER_MAX_CONCURRENCY: int = Field(default=8, ge=0, le=128)
+    LLM_OUTBOUND_PROVIDER_MAX_CONCURRENCY: int = Field(default=12, ge=0, le=128)
     LLM_OUTBOUND_LAYOUT_MAX_CONCURRENCY: int = Field(default=3, ge=0, le=64)
     LLM_OUTBOUND_LIMITER_REDIS_PREFIX: str = "math-agent:llm-outbound"
     LLM_OUTBOUND_LIMITER_REDIS_TIMEOUT_SECONDS: float = Field(default=0.5, gt=0, le=5.0)
     LLM_OUTBOUND_LIMITER_POLL_INTERVAL_SECONDS: float = Field(default=0.25, gt=0, le=5.0)
+    # 大 PDF 分页滑窗版面定位：小卷保持单次整卷定位，大卷按页均衡切窗并传递只读前序索引。
+    LLM_LAYOUT_WINDOW_ENABLED: bool = True
+    LLM_LAYOUT_WINDOW_TRIGGER_PAGES: int = Field(default=10, ge=2, le=40)
+    LLM_LAYOUT_WINDOW_TRIGGER_BLOCKS: int = Field(default=160, ge=20, le=600)
+    LLM_LAYOUT_WINDOW_MAX_PAGES: int = Field(default=8, ge=2, le=20)
+    LLM_LAYOUT_WINDOW_MAX_BLOCKS: int = Field(default=140, ge=20, le=300)
     # 模型诊断走独立 Redis key namespace；测试专用 URL 仅允许 loopback 的 DB 14。
     MODEL_HUB_DIAGNOSTIC_REDIS_URL: str = Field(default="", repr=False)
     MODEL_HUB_TEST_REDIS_URL: str = Field(default="", repr=False)

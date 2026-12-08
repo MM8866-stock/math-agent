@@ -656,7 +656,10 @@ def assemble_fields(bundle: dict, content: dict, *, source_edition=None) -> dict
         segments = _solution_graphic_segments(bundle, content, segments, bound_pieces=bound_pieces)
     visible = []
     for issue in content.get("issues") or []:
-        problems.append("source_crop_incomplete" if issue.get("recrop") else "source_content_unavailable")
+        if issue.get("code") == "REUSE_STRUCTURE_IN_OWNER":
+            problems.append("source_structure_conflict")
+        else:
+            problems.append("source_crop_incomplete" if issue.get("recrop") else "source_content_unavailable")
     for field, piece in segments:
         if student and (field in {"answer", "solution"} or field == "notes_text" and piece["notes_role"] == "solution"
                         or explicit and piece.get("source_solution")):
@@ -778,7 +781,8 @@ def assemble_fields(bundle: dict, content: dict, *, source_edition=None) -> dict
             problems.append("figure_binding_unresolved")
             continue
         targets = figure_targets.get(figure_id) or set()
-        if any(issue.get("code") == "REUSE_OWNER_CONFLICT" and issue.get("part_id") == part["part_id"]
+        if any(issue.get("code") in {"REUSE_OWNER_CONFLICT", "REUSE_STRUCTURE_IN_OWNER"}
+               and issue.get("part_id") == part["part_id"]
                and (not issue.get("block_id") or not asset.get("block_ids") or issue["block_id"] in asset["block_ids"])
                for issue in content.get("issues") or []):
             # A controlled crop can still contain contested source content. The
