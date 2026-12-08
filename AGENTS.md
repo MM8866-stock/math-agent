@@ -71,7 +71,7 @@ cd backend && .venv/bin/python -m alembic upgrade head && cd ..   # 有新迁移
 ## 仓库事实
 
 - 默认使用简体中文进行代码审查、评审回复、提交信息、变更总结与 PR 说明；按逻辑批次提交，不提交未完成的中间态。
-- **后端维护边界**：主后端为 Python（`backend/`），`backend-java/` 已停止演进并冻结为历史参考；后续功能开发、接口契约变更与缺陷修复**不再修改 `backend-java/`**，仅维护 `backend/` 与 `frontend/`。
+- **后端维护边界**：主后端为 Python（`backend/`），`backend-java/` 已停止演进并冻结为历史参考；后续功能开发、接口契约变更、缺陷修复与测试**不再新增或修改任何 Java 代码与 Java 测试，不修改 `backend-java/`，也无需运行 Java 构建或测试**，仅维护 `backend/` 与 `frontend/`。
 - 工程规范入口：[工程规范索引](docs/engineering/standards/README.md)；静态门禁见 `backend/ruff.toml`、`frontend/eslint.config.mjs`、`.github/workflows/ci.yml`。
 - **必读触发条件**：涉及认证、权限、文件上传、SQL 或敏感信息时，先读 [安全规范](docs/engineering/standards/backend/security-guidelines.md) 与 [出站网络边界](docs/engineering/safe-http-convergence.md)；涉及配置建模、编辑/切换、默认值、任务快照或生效路径时，先读 [配置解耦规范](docs/engineering/standards/configuration-decoupling.md)；联调或导入实测遵循 [前后端联调测试指南](docs/guides/前后端联调测试指南.md)。
 - **工作树隔离**：开发工作树默认只写代码并跑 lint/类型/单测，不起服务；确需手工试用时，先在主工作树 `./scripts/app-services.sh stop`，用完回主工作树重部署，避免共用同一套 PostgreSQL / Redis。全应用容器入口为 `scripts/integration-services.sh`（见 `docs/guides/Mac-Docker-Compose运行指南.md`）。仓库不安装 LaunchAgent，不管理 Homebrew、Docker Desktop 许可或 macOS 系统权限。
