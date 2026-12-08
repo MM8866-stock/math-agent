@@ -106,6 +106,7 @@ function CropBindingRow({ config, binding, dto, providers, busy, delay, onEdit, 
     <td className="px-4 py-3">
       <p className="break-all font-medium text-slate-900">{info.label}</p>
       {info.label !== binding.model_name ? <p className="mt-1 break-all text-xs text-slate-500">{binding.model_name}</p> : null}
+      {binding.fallback ? <p className="mt-1 inline-flex rounded-full bg-indigo-50 px-2 py-0.5 text-xs font-medium text-indigo-700">备用：{binding.fallback.model_name}</p> : null}
       {imageBlocked ? <p className="mt-1 text-xs text-amber-800">未声明图片能力</p> : null}
       {!config.requiresImages && config.imageWarning && !info.imagesOk ? <div className="mt-1 flex items-center gap-1 text-xs text-slate-500">仅适用于文本题<SettingsHint label="含图题目限制">{config.imageWarning}</SettingsHint></div> : null}
     </td>

@@ -24,7 +24,7 @@ interface CropBindingDrawerProps {
   error: string | null
   notice: string | null
   onClose: () => void
-  onSave: (providerId: string, modelName: string) => Promise<boolean>
+  onSave: (providerId: string, modelName: string, keepOpen?: boolean) => Promise<boolean>
 }
 
 /** 仅编辑打开时的选中配置；父列表刷新不会重置本地输入。保存始终新建，不原地更新。 */
@@ -79,12 +79,12 @@ export function CropBindingDrawer({ editor, providers, busy, stale, onReload, er
     else onClose()
   }
 
-  const save = async () => {
+  const save = async (keepOpen = false) => {
     if (busy || stale || submitting.current) return
     if (!valid) { setValidation(imageBlocked ? config.imageWarning || '模型必须支持图片。' : '请选择已启用服务商中的聊天模型。'); return }
     submitting.current = true
     setValidation(null)
-    try { if (await onSave(providerId, modelName)) onClose() }
+    try { if (await onSave(providerId, modelName, keepOpen) && !keepOpen) onClose() }
     finally { submitting.current = false }
   }
 
@@ -183,6 +183,11 @@ export function CropBindingDrawer({ editor, providers, busy, stale, onReload, er
         </div>
         <footer className="sticky bottom-0 flex flex-wrap justify-end gap-2 border-t border-slate-200 bg-white p-6">
           <button type="button" disabled={busy} onClick={requestClose} className={cropSecondaryClass}>取消</button>
+          {!source ? (
+            <button type="button" disabled={busy || stale || !valid} onClick={() => void save(true)} className={cropSecondaryClass}>
+              {busy ? '保存中…' : '保存并继续添加'}
+            </button>
+          ) : null}
           <button type="submit" disabled={busy || stale || !valid || (Boolean(source) && !dirty)} className={cropPrimaryClass}>
             {busy ? '保存中…' : source ? '另存新配置' : '添加配置'}
           </button>

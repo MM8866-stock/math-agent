@@ -208,8 +208,8 @@ function rowOf(modelName: string): HTMLElement {
 
 function versionLabels(): string[] {
   return screen
-    .getAllByText(/^配置版本 \d+$/)
-    .map((node) => node.textContent || '')
+    .getAllByText(/配置版本 \d+$/)
+    .map((node) => node.textContent?.match(/配置版本 \d+$/)?.[0] || '')
     .sort()
 }
 

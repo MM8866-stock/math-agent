@@ -118,14 +118,14 @@ export function CropModelTab({ purposes, providers, splitPurpose, onRefresh }: C
     // 触发按钮因筛选或删除不再存在时，仍给键盘用户一个稳定的返回位置。
     requestAnimationFrame(() => { if (document.activeElement === document.body) heading.current?.focus() })
   }
-  const saveDraft = async (providerId: string, modelName: string) => {
+  const saveDraft = async (providerId: string, modelName: string, keepOpen = false) => {
     if (!editor) return false
     const saved = await run(
       () => createChatBindingDraft(editor.config.purpose, { provider_id: providerId, model_name: modelName }),
       '正在保存新配置…',
       `${editor.config.title}：已添加新配置，尚未测试或启用；旧配置与当前模型未改变。`,
     )
-    if (saved && alive.current) {
+    if (saved && alive.current && !keepOpen) {
       setPurposeFilter(editor.config.purpose); setPolicyPurpose(editor.config.purpose); setStatus('disabled'); setSearch(''); setPage(1)
     }
     return saved
@@ -232,6 +232,6 @@ export function CropModelTab({ purposes, providers, splitPurpose, onRefresh }: C
     </div>
     {editor ? <CropBindingDrawer editor={editor} providers={providers} busy={busy} stale={stale} onReload={() => void reload()} error={error} notice={stale ? notice : null} onClose={closeEditor} onSave={saveDraft} /> : null}
     {confirmation && confirmContent ? <CropBindingConfirmation {...confirmContent} busy={busy} onCancel={() => setConfirmation(null)} onConfirm={confirm} /> : null}
-    {fallbackTarget ? <FallbackDialog binding={fallbackTarget.binding} providers={providers} requiresImages={fallbackTarget.requiresImages} onClose={() => setFallbackTarget(null)} /> : null}
+    {fallbackTarget ? <FallbackDialog binding={fallbackTarget.binding} providers={providers} requiresImages={fallbackTarget.requiresImages} onChanged={onRefresh} onClose={() => setFallbackTarget(null)} /> : null}
   </div>
 }

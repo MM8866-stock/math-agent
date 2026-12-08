@@ -292,6 +292,27 @@ export function ModelSelectionPanes({
             />
           </label>
         </header>
+        {models.length > 0 ? (
+          <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-200/80 bg-slate-50/60 px-3 py-2 text-xs">
+            <span className="text-slate-500">批量设置</span>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => onChange(models.map((item) => ({ ...item, supports_chat: true, supports_images: true })))}
+              className="rounded-md border border-slate-300 bg-white px-2 py-0.5 text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+            >
+              全部标为视觉
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => onChange(models.map((item) => ({ ...item, context_window: 128000, max_output_tokens: 16384 })))}
+              className="rounded-md border border-slate-300 bg-white px-2 py-0.5 text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+            >
+              统一 128K / 16K
+            </button>
+          </div>
+        ) : null}
         <div className="provider-model-list-wrap provider-chosen-list-wrap">
           {!models.length ? <p className="provider-model-empty">从左侧选择模型，或添加自定义模型</p> : null}
           {models.length > 0 && chosen.length === 0 ? <p className="provider-model-empty">没有匹配的已添加模型</p> : null}

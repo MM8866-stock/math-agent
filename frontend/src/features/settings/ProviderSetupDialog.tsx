@@ -179,7 +179,7 @@ export function ProviderSetupDialog({
   const [testing, setTesting] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
-  const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null)
+  const [testResult, setTestResult] = useState<{ ok: boolean; text: string; source: 'saved' | 'draft' } | null>(null)
   const [testModelId, setTestModelId] = useState('')
   const [urlTouched, setUrlTouched] = useState(false)
   const [imageReminderOpen, setImageReminderOpen] = useState(false)
@@ -362,6 +362,7 @@ export function ProviderSetupDialog({
       setVersion(result.version)
       setTestResult({
         ok: true,
+        source: 'saved',
         text: `连接成功 · ${result.probe_kind} · ${Math.round(result.latency_ms)} ms${result.model_name ? ` · ${result.model_name}` : ''}`,
       })
     } catch (cause) {
@@ -369,7 +370,7 @@ export function ProviderSetupDialog({
       // 测试失败同样会让后端写入新版本；采用它，下一次测试或保存才不会再用过期版本。
       const writtenVersion = versionFromFailureDetails(view.details)
       if (writtenVersion !== null) setVersion(writtenVersion)
-      setTestResult({ ok: false, text: view.message })
+      setTestResult({ ok: false, source: 'saved', text: view.message })
     }
   }
 
@@ -424,16 +425,18 @@ export function ProviderSetupDialog({
       if (result.status === 'success') {
         setTestResult({
           ok: true,
+          source: 'draft',
           text: `草稿连接成功 · ${result.probe_kind || probeKind} · ${Math.round(result.latency_ms)} ms · ${targetModel.id}`,
         })
       } else {
         setTestResult({
           ok: false,
+          source: 'draft',
           text: connectionFailureText(result.failure_reason) || '草稿连接测试失败，请检查地址、密钥与模型配置。',
         })
       }
     } catch (cause) {
-      setTestResult({ ok: false, text: toErrorView(cause).message })
+      setTestResult({ ok: false, source: 'draft', text: toErrorView(cause).message })
     } finally {
       testingRef.current = false
       setTesting(false)
@@ -468,9 +471,10 @@ export function ProviderSetupDialog({
             <button type="button" disabled={saving || testing} onClick={() => setAdvancedOpen(true)}>高级设置</button>
             {provider ? (
               <button type="button" disabled={saving || testing || dirty} onClick={() => void test()}>{testing ? '测试中' : '测试已保存配置'}</button>
-            ) : (
+            ) : null}
+            {!provider || dirty ? (
               <button type="button" disabled={!canProbeDraft} onClick={() => void probeDraft()}>{testing ? '测试中' : '测试草稿连接'}</button>
-            )}
+            ) : null}
             <button type="button" disabled={saving || testing} onClick={onClose}>取消</button>
             <button type="button" className="primary" disabled={!canSave} onClick={() => void save()}>{saving ? '保存中' : '保存服务'}</button>
           </div>
@@ -524,7 +528,7 @@ export function ProviderSetupDialog({
                 </select>
               </label>
             ) : null}
-            {testResult && (!provider || !dirty) ? (
+            {testResult && (testResult.source === 'draft' || !provider || !dirty) ? (
               <p role={testResult.ok ? 'status' : 'alert'} className={testResult.ok ? 'provider-test-result' : 'provider-setup-error'}>
                 {testResult.text}
               </p>

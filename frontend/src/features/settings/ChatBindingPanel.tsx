@@ -342,6 +342,7 @@ export function ChatBindingPanel({
           binding={fallbackBinding}
           providers={providers}
           requiresImages={requiresImages}
+          onChanged={onRefresh}
           onClose={() => setFallbackBinding(null)}
         />
       ) : null}
@@ -390,6 +391,7 @@ function BindingRow({
           {providerIssue ? <span className="rounded-full bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-800">{providerIssue}</span> : null}
           {imagesOk === true ? <span className="rounded-full bg-sky-50 px-2.5 py-1 text-xs font-medium text-sky-800">可识别图片</span> : null}
           {imagesOk === false ? <span className="rounded-full bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-800">未声明图片能力</span> : null}
+          {binding.fallback ? <span className="rounded-full bg-indigo-50 px-2.5 py-1 text-xs font-medium text-indigo-700">备用：{binding.fallback.model_name}</span> : null}
         </div>
         <p className="mt-1 text-sm text-slate-600">{provider?.name || '服务商不可用'} · 配置版本 {binding.config_version}</p>
       </div>

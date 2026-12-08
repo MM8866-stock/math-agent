@@ -22,6 +22,7 @@ interface FallbackDialogProps {
   binding: ModelBindingDto
   providers: ModelProviderDto[]
   requiresImages?: boolean
+  onChanged?: () => Promise<void> | void
   onClose: () => void
 }
 
@@ -30,6 +31,7 @@ export function FallbackDialog({
   binding,
   providers,
   requiresImages = false,
+  onChanged,
   onClose,
 }: FallbackDialogProps) {
   const titleId = useId()
@@ -122,6 +124,7 @@ export function FallbackDialog({
       })
       setCurrent(saved)
       setNotice(`已保存备用模型：${saved.provider_name} · ${saved.model_name}`)
+      await onChanged?.()
     } catch (cause) {
       setError(toErrorView(cause).message)
     } finally {
@@ -137,6 +140,7 @@ export function FallbackDialog({
       await deleteModelBindingFallback(binding.id)
       setCurrent(null)
       setNotice('已清除备用降级模型。')
+      await onChanged?.()
     } catch (cause) {
       setError(toErrorView(cause).message)
     } finally {

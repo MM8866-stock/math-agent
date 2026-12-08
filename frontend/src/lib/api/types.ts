@@ -1352,6 +1352,7 @@ export interface ModelBindingDto {
   enabled: boolean
   created_at: ISODateTime
   updated_at: ISODateTime
+  fallback?: ModelBindingFallbackDto | null
 }
 
 /** 对话绑定的已审批备用降级模型摘要。 */
