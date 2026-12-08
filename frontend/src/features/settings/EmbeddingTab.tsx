@@ -30,6 +30,13 @@ import { usePolling } from '@/lib/hooks/usePolling'
 import { toErrorView } from '@/lib/view-models/errors'
 import { toBindingStatusView } from '@/lib/view-models/settings'
 
+import { BindingFormDrawer } from './BindingFormDrawer'
+import { SettingsHint } from './SettingsHint'
+import {
+  cropButtonClass,
+  cropPrimaryClass,
+} from './cropModelSettings'
+
 const REBUILD_STORAGE_KEY = 'question-bank:embedding-rebuild-id'
 const POLL_INTERVAL_MS = 2000
 const ACTIVE_REBUILD_STATUSES = new Set(['queued', 'running', 'ready_to_switch'])
@@ -58,9 +65,7 @@ interface EmbeddingTabProps {
 
 /** 渲染向量绑定面板：草稿创建、测试、启停与向量重建进度（含轮询、取消与重试）。 */
 export function EmbeddingTab({ purpose, providers, onRefresh }: EmbeddingTabProps) {
-  const [editing, setEditing] = useState(false)
-  const [providerId, setProviderId] = useState('')
-  const [modelName, setModelName] = useState('')
+  const [drawerSource, setDrawerSource] = useState<ModelBindingDto | null | undefined>(undefined)
   const [busy, setBusy] = useState(false)
   const [confirmation, setConfirmation] = useState<ConfirmAction>(null)
   const [rebuild, setRebuild] = useState<EmbeddingRebuildDto | null>(
@@ -82,9 +87,6 @@ export function EmbeddingTab({ purpose, providers, onRefresh }: EmbeddingTabProp
   const configuredEmbeddingProviders = providers.filter(
     (provider) => provider.enabled && provider.models.some((model) => model.supports_embeddings),
   )
-  const configuredEmbeddingModels = (
-    configuredEmbeddingProviders.find((provider) => provider.id === providerId)?.models || []
-  ).filter((model) => model.supports_embeddings)
 
   const adoptLatestRebuild = useCallback((incoming: EmbeddingRebuildDto) => {
     const current = rebuildRef.current
@@ -234,33 +236,11 @@ export function EmbeddingTab({ purpose, providers, onRefresh }: EmbeddingTabProp
     }
   }
 
-  // 模型能力来自添加服务对话框的持久化配置，而不是临时 /models 返回值。
-  const selectProvider = (nextProviderId: string) => {
-    if (nextProviderId === providerId) return
-    const nextProvider = configuredEmbeddingProviders.find((item) => item.id === nextProviderId)
-    setProviderId(nextProviderId)
-    setModelName(nextProvider?.models.find((model) => model.supports_embeddings)?.id || '')
-  }
-
-  const closeEditor = () => {
-    setEditing(false)
-    setModelName('')
-  }
-
-  const createDraft = async () => {
-    if (!providerId) {
-      setError('请先选择服务商。')
-      return
-    }
-    if (!modelName.trim()) {
-      setError('请先选择已配置的题目向量模型。')
-      return
-    }
-    const succeeded = await run(() => createEmbeddingDraft({
+  const saveDraft = async (providerId: string, modelName: string) => {
+    return run(() => createEmbeddingDraft({
       provider_id: providerId,
       model_name: modelName.trim(),
     }))
-    if (succeeded) closeEditor()
   }
 
   const activate = async (binding: ModelBindingDto) => {
@@ -340,107 +320,97 @@ export function EmbeddingTab({ purpose, providers, onRefresh }: EmbeddingTabProp
 
   return (
     <section aria-label="模型用途" className="space-y-4">
-      <div className="flex items-center justify-between gap-3">
+      <header className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h2 className="text-lg font-semibold">题目向量配置</h2>
+          <div className="flex items-center gap-2">
+            <h2 className="text-lg font-semibold text-slate-950">题目向量配置</h2>
+            <SettingsHint label="题目向量配置说明">选择一个配置启用；当前配置会持续使用到切换完成。</SettingsHint>
+          </div>
           <p className="mt-1 text-sm text-slate-600">选择一个配置启用；当前配置会持续使用到切换完成。</p>
         </div>
         <button
           type="button"
           disabled={busy || configuredEmbeddingProviders.length === 0}
           onClick={() => {
-            const firstProvider = configuredEmbeddingProviders[0]
-            setEditing(true)
-            setProviderId(firstProvider?.id || '')
-            setModelName(firstProvider?.models.find((model) => model.supports_embeddings)?.id || '')
+            setError(null)
+            setNotice(null)
+            setDrawerSource(null)
           }}
-          className="rounded-lg bg-slate-950 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
+          className={`${cropPrimaryClass} shrink-0 whitespace-nowrap`}
         >
           添加配置
         </button>
-      </div>
+      </header>
 
       {error ? <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p> : null}
       {notice ? <p role="status" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">{notice}</p> : null}
 
-      <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
-        {versions.length > 0 ? versions.map((binding) => (
-          <BindingRow
-            key={binding.id}
-            binding={binding}
-            provider={providers.find((item) => item.id === binding.provider_id) ?? null}
-            isCurrent={binding.id === active?.id}
-            hasRebuild={rebuild?.new_binding_id === binding.id}
-            busy={busy}
-            onTest={() => void run(() => testModelBinding(binding.id, binding.config_version, bindingTestTimeoutMs(binding.parameters)))}
-            onActivate={() => setConfirmation({ kind: 'activate', binding })}
-            onDeactivate={() => setConfirmation({ kind: 'deactivate', binding })}
-            onReactivate={() => setConfirmation({ kind: 'reactivate', binding })}
-            onDelete={() => setConfirmation({ kind: 'delete', binding })}
-            onCleanup={() => setConfirmation({ kind: 'cleanup', binding })}
-          />
-        )) : (
-          <div className="p-8 text-center text-sm text-slate-500">尚未添加题目向量配置</div>
-        )}
+      <div className="rounded-xl border border-slate-200 bg-white">
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[760px] table-fixed border-collapse text-left text-sm">
+            <caption className="sr-only">题目向量配置列表</caption>
+            <colgroup>
+              <col className="w-[30%]" />
+              <col className="w-[20%]" />
+              <col className="w-[16%]" />
+              <col className="w-[34%]" />
+            </colgroup>
+            <thead className="bg-slate-50 text-xs text-slate-500">
+              <tr>
+                {['模型', '服务商', '状态', '操作'].map((label) => (
+                  <th scope="col" key={label} className="px-4 py-3 font-medium">{label}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {versions.length > 0 ? versions.map((binding) => (
+                <BindingRow
+                  key={binding.id}
+                  binding={binding}
+                  provider={providers.find((item) => item.id === binding.provider_id) ?? null}
+                  isCurrent={binding.id === active?.id}
+                  hasRebuild={rebuild?.new_binding_id === binding.id}
+                  busy={busy}
+                  onTest={() => void run(() => testModelBinding(binding.id, binding.config_version, bindingTestTimeoutMs(binding.parameters)))}
+                  onEdit={() => {
+                    setError(null)
+                    setNotice(null)
+                    setDrawerSource(binding)
+                  }}
+                  onActivate={() => setConfirmation({ kind: 'activate', binding })}
+                  onDeactivate={() => setConfirmation({ kind: 'deactivate', binding })}
+                  onReactivate={() => setConfirmation({ kind: 'reactivate', binding })}
+                  onDelete={() => setConfirmation({ kind: 'delete', binding })}
+                  onCleanup={() => setConfirmation({ kind: 'cleanup', binding })}
+                />
+              )) : (
+                <tr>
+                  <td colSpan={4} className="border-t border-slate-200 px-4 py-8 text-center text-sm text-slate-500">
+                    尚未添加题目向量配置
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
       </div>
 
-      {editing ? (
-        <section className="rounded-2xl border border-blue-200 bg-blue-50/40 p-4">
-          <div className="flex items-center justify-between gap-3">
-            <h3 className="font-semibold text-slate-950">添加题目向量配置</h3>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={closeEditor}
-              className="text-sm text-slate-600 hover:text-slate-950 disabled:opacity-50"
-            >
-              取消
-            </button>
-          </div>
-          <div className="mt-4 grid gap-4 sm:grid-cols-2">
-            <label className="grid gap-1 text-sm font-medium text-slate-800">
-              服务商
-              <select
-                value={providerId}
-                disabled={busy}
-                onChange={(event) => selectProvider(event.target.value)}
-                className="rounded-lg border border-slate-300 bg-white px-3 py-2 font-normal"
-              >
-                <option value="">请选择</option>
-                {configuredEmbeddingProviders.map((item) => (
-                  <option key={item.id} value={item.id}>{item.name}</option>
-                ))}
-              </select>
-            </label>
-            <label className="grid gap-1 text-sm font-medium text-slate-800">
-              题目向量模型
-              <select
-                value={modelName}
-                disabled={busy || !providerId}
-                onChange={(event) => setModelName(event.target.value)}
-                className="rounded-lg border border-slate-300 bg-white px-3 py-2 font-normal"
-              >
-                <option value="">请选择</option>
-                {configuredEmbeddingModels.map((model) => (
-                  <option key={model.id} value={model.id}>{model.alias || model.display_name || model.id}</option>
-                ))}
-              </select>
-            </label>
-          </div>
-          <p className="mt-3 text-xs text-slate-500">
-            模型来自服务商配置中标记为“向量”的模型；创建后需先测试通过才能启用，启用会重新生成全部向量。
-          </p>
-          <div className="mt-4 flex gap-2">
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void createDraft()}
-              className="rounded-lg bg-slate-950 px-3 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50"
-            >
-              {busy ? '保存中' : '添加'}
-            </button>
-          </div>
-        </section>
+      {drawerSource !== undefined ? (
+        <BindingFormDrawer
+          eyebrow="题目向量"
+          title={drawerSource ? '编辑并另存新配置' : '添加题目向量配置'}
+          modelFieldLabel="题目向量模型"
+          capability="embedding"
+          helperText="创建后需先测试通过才能启用，启用会重新生成全部向量。"
+          emptyProvidersText="暂无可选服务商。请先在「服务商连接」启用服务商，并配置声明向量能力的模型。"
+          source={drawerSource}
+          providers={providers}
+          busy={busy}
+          error={error}
+          notice={notice}
+          onClose={() => setDrawerSource(undefined)}
+          onSave={saveDraft}
+        />
       ) : null}
 
       {rebuild ? (
@@ -484,6 +454,7 @@ function BindingRow({
   hasRebuild,
   busy,
   onTest,
+  onEdit,
   onActivate,
   onDeactivate,
   onReactivate,
@@ -496,6 +467,7 @@ function BindingRow({
   hasRebuild: boolean
   busy: boolean
   onTest: () => void
+  onEdit: () => void
   onActivate: () => void
   onDeactivate: () => void
   onReactivate: () => void
@@ -507,28 +479,38 @@ function BindingRow({
   const providerIssue = !provider ? '服务商不存在' : !provider.enabled ? '服务商已停用' : null
   const isDeletable = ['retired', 'active'].includes(binding.status)
     || (['draft', 'ready', 'failed'].includes(binding.status) && !hasRebuild)
+  const model = provider?.models.find((item) => item.id === binding.model_name)
+  const label = model?.alias || model?.display_name || binding.model_name
 
   return (
-    <article className={`flex flex-wrap items-center gap-x-4 gap-y-3 border-b border-slate-200 px-5 py-4 last:border-b-0 ${isCurrent ? 'bg-blue-50/60 ring-1 ring-inset ring-blue-500' : ''}`}>
-      <span aria-hidden="true" className={`h-2.5 w-2.5 shrink-0 rounded-full ${status.dotClass}`} />
-      <div className="min-w-0 flex-1">
-        <div className="flex flex-wrap items-center gap-2">
-          <h3 className="truncate font-semibold text-slate-950">{binding.model_name}</h3>
-          <span className={`rounded-full px-2.5 py-1 text-xs font-medium ${status.badgeClass}`}>{status.label}</span>
-          {providerIssue ? <span className="rounded-full bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-800">{providerIssue}</span> : null}
+    <tr className={`border-t border-slate-100 align-top hover:bg-slate-50/70 ${isCurrent ? 'bg-blue-50/40' : ''}`}>
+      <td className="px-4 py-3">
+        <p className="break-all font-medium text-slate-900">{label}</p>
+        {label !== binding.model_name ? <p className="mt-0.5 break-all text-xs text-slate-500">{binding.model_name}</p> : null}
+      </td>
+      <td className="px-4 py-3 text-slate-600">
+        <p className="break-all">{provider?.name || '服务商不可用'} · 配置版本 {binding.config_version}</p>
+        {providerIssue ? <p className="mt-1 text-xs text-amber-800">{providerIssue}</p> : null}
+      </td>
+      <td className="px-4 py-3">
+        <span className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs font-medium ${status.badgeClass}`}>
+          <span aria-hidden="true" className={`size-1.5 rounded-full ${status.dotClass}`} />
+          {status.label}
+        </span>
+      </td>
+      <td className="px-3 py-2">
+        <div className="flex flex-wrap items-center gap-1">
+          {isCurrent && binding.enabled ? <button type="button" disabled={busy} onClick={onDeactivate} className={`${cropButtonClass} text-amber-800`}>停用</button> : null}
+          {isCurrent && !binding.enabled ? <button type="button" disabled={busy || providerUnavailable} onClick={onReactivate} className={`${cropButtonClass} text-blue-700`}>启用</button> : null}
+          {binding.status === 'draft' ? <button type="button" disabled={busy || providerUnavailable} onClick={onTest} className={`${cropButtonClass} text-slate-700`}>测试</button> : null}
+          {binding.status === 'failed' && !hasRebuild ? <button type="button" disabled={busy || providerUnavailable} onClick={onTest} className={`${cropButtonClass} text-slate-700`}>重新测试</button> : null}
+          {binding.status === 'ready' ? <button type="button" disabled={busy || providerUnavailable} onClick={onActivate} className={`${cropButtonClass} text-blue-700`}>启用</button> : null}
+          <button type="button" disabled={busy} onClick={onEdit} className={`${cropButtonClass} text-slate-700`}>编辑</button>
+          {binding.status === 'retired' ? <button type="button" disabled={busy} onClick={onCleanup} className={`${cropButtonClass} text-red-700 hover:bg-red-50 active:bg-red-100`}>清理向量</button> : null}
+          {isDeletable ? <button type="button" disabled={busy} onClick={onDelete} className={`${cropButtonClass} text-red-700 hover:bg-red-50 active:bg-red-100`}>删除</button> : null}
         </div>
-        <p className="mt-1 text-sm text-slate-600">{provider?.name || '服务商不可用'} · 配置版本 {binding.config_version}</p>
-      </div>
-      <div className="flex flex-wrap items-center gap-2">
-        {isCurrent && binding.enabled ? <button type="button" disabled={busy} onClick={onDeactivate} className="rounded-lg border border-amber-200 px-3 py-2 text-sm font-medium text-amber-800 hover:bg-amber-50 disabled:opacity-40">停用</button> : null}
-        {isCurrent && !binding.enabled ? <button type="button" disabled={busy || providerUnavailable} onClick={onReactivate} className="rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-40">启用</button> : null}
-        {binding.status === 'draft' ? <button type="button" disabled={busy || providerUnavailable} onClick={onTest} className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-40">测试</button> : null}
-        {binding.status === 'failed' && !hasRebuild ? <button type="button" disabled={busy || providerUnavailable} onClick={onTest} className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-40">重新测试</button> : null}
-        {binding.status === 'ready' ? <button type="button" disabled={busy || providerUnavailable} onClick={onActivate} className="rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-40">启用</button> : null}
-        {binding.status === 'retired' ? <button type="button" disabled={busy} onClick={onCleanup} className="rounded-lg border border-red-200 px-3 py-2 text-sm font-medium text-red-700 hover:bg-red-50 disabled:opacity-40">清理向量</button> : null}
-        {isDeletable ? <button type="button" disabled={busy} onClick={onDelete} className="rounded-lg px-2 py-2 text-sm text-slate-500 hover:bg-red-50 hover:text-red-700 disabled:opacity-40">删除</button> : null}
-      </div>
-    </article>
+      </td>
+    </tr>
   )
 }
 

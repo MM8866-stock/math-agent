@@ -242,10 +242,13 @@ describe('administrator settings', () => {
 
     await user.click(await screen.findByRole('button', { name: '题目向量' }))
     await user.click(await screen.findByRole('button', { name: '添加配置' }))
+    const drawer = await screen.findByRole('dialog', { name: '添加题目向量配置' })
     expect(screen.queryByRole('textbox', { name: 'Embedding 模型' })).not.toBeInTheDocument()
     expect(screen.queryByText('固定输出维度 1024', { exact: false })).not.toBeInTheDocument()
     await user.selectOptions(screen.getByLabelText('题目向量模型'), embeddingModel.id)
-    await user.click(screen.getByRole('button', { name: '添加' }))
+    const submitButtons = screen.getAllByRole('button', { name: '添加配置' })
+    await user.click(submitButtons[submitButtons.length - 1])
+    void drawer
 
     await waitFor(() => expect(draftPayload).toEqual({
       provider_id: 'provider-1',
