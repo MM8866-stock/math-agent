@@ -73,6 +73,7 @@ const CONNECTION_FAILURE_TEXT: Record<string, string> = {
   provider_validation_failed: '接口地址格式无效或域名无法解析，请检查地址和端口。',
   provider_changed: '服务商配置已变化，请重新测试后再保存。',
   api_key_required_for_changed_endpoint: '接口地址变化后需要重新填写 API Key。',
+  headers_required_for_changed_endpoint: '接口地址变化后需要重新填写或清除已保存的自定义请求头。',
   api_key_unreadable: '已保存密钥无法解密，请编辑服务并替换密钥。',
   cancelled: '测试已取消，请重新发起测试。',
   unexpected_error: '测试未完成，请稍后重试。',
@@ -193,6 +194,14 @@ const SERVER_VALIDATION_HINTS: { match: RegExp; text: string }[] = [
   {
     match: /must use HTTP or HTTPS without userinfo, query, or fragment|Invalid model provider URL/i,
     text: 'API 地址必须是不含用户名密码、查询参数和 # 锚点的 http:// 或 https:// 地址。',
+  },
+  {
+    match: /Changing api_url requires a new api_key/i,
+    text: '接口地址变化后需要重新填写 API Key。',
+  },
+  {
+    match: /Changing api_url requires re-entering or clearing saved custom headers/i,
+    text: '接口地址变化后需要重新填写或清除已保存的自定义请求头。',
   },
 ]
 

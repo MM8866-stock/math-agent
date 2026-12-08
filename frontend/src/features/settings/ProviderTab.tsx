@@ -16,7 +16,7 @@ import {
   type ModelProviderDto,
   type ModelUsageModelDto,
 } from '@/lib/api'
-import { toErrorView } from '@/lib/view-models/errors'
+import { connectionFailureText, toErrorView } from '@/lib/view-models/errors'
 import { toProviderView, toPurposeLabel } from '@/lib/view-models/settings'
 
 import { PriceDialog } from './PriceDialog'
@@ -129,6 +129,10 @@ export function ProviderTab({
     const validSelected = selected && provider.models.some((item) => item.id === selected) ? selected : undefined
     try {
       const result = await testModelProvider(provider.id, provider.version, validSelected)
+      if (result.status !== 'success') {
+        setError(connectionFailureText(result.failure_reason) || '模型连接测试失败，请检查服务地址和配置。')
+        return
+      }
       setMessage(`连接成功 · ${result.probe_kind}${result.model_name ? ` · ${result.model_name}` : ''} · ${Math.round(result.latency_ms)} ms`)
     } catch (cause) {
       const view = toErrorView(cause)

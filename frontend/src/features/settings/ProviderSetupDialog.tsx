@@ -179,7 +179,7 @@ export function ProviderSetupDialog({
   const [testing, setTesting] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
-  const [testResult, setTestResult] = useState<{ ok: boolean; text: string; source: 'saved' | 'draft' } | null>(null)
+  const [testResult, setTestResult] = useState<{ ok: boolean; text: string; source: 'saved' | 'draft'; snapshot: string } | null>(null)
   const [testModelId, setTestModelId] = useState('')
   const [urlTouched, setUrlTouched] = useState(false)
   const [imageReminderOpen, setImageReminderOpen] = useState(false)
@@ -189,7 +189,7 @@ export function ProviderSetupDialog({
   // 保存与测试互斥：状态还没重新渲染前，先用 ref 挡住快速连点造成的并发写入。
   const savingRef = useRef(false)
   const testingRef = useRef(false)
-
+  const probeSeqRef = useRef(0)
 
   // 只比较本地表单与打开时的公开字段，不读取凭据；父列表刷新不能把草稿视为已保存。
   const [savedForm] = useState(() => JSON.stringify({
@@ -208,11 +208,20 @@ export function ProviderSetupDialog({
   const normalizedUrl = normalizeBaseUrl(apiUrl, apiStyle)
   const currentUrlIssue = apiUrl.trim() ? urlIssue(normalizedUrl) : null
   const headerIssue = validateHeaders(headerPairs)
+  const endpointChanged = Boolean(provider && normalizedUrl && normalizedUrl !== provider.api_url)
+  const hasPreservedMaskedHeaders = headerPairs.some((pair) => pair.preserved && !pair.value)
   const canUseSavedSecret = Boolean(provider && normalizedUrl === provider.api_url)
-  const discoveryActive = !currentUrlIssue && Boolean(normalizedUrl) && (Boolean(apiKey.trim()) || canUseSavedSecret)
+  const discoveryHeaders = useMemo(() => {
+    if (!endpointChanged) return headers
+    return Object.fromEntries(Object.entries(headers).filter(([, value]) => value !== '****'))
+  }, [endpointChanged, headers])
+  const discoveryActive = !currentUrlIssue
+    && Boolean(normalizedUrl)
+    && (Boolean(apiKey.trim()) || canUseSavedSecret)
+    && !(endpointChanged && hasPreservedMaskedHeaders)
   const discovery = useProviderModels(
     discoveryActive,
-    { apiUrl: normalizedUrl, apiKey, apiStyle, headers },
+    { apiUrl: normalizedUrl, apiKey, apiStyle, headers: discoveryHeaders },
     provider,
   )
 
@@ -261,6 +270,14 @@ export function ProviderSetupDialog({
           ? '请填写名称。'
           : issue || headerIssue || (!models.length ? '请至少添加一个模型。' : 'API Key 至少需要 8 个字符。'),
       )
+      return
+    }
+    if (endpointChanged && apiKey.trim().length < 8) {
+      setError('接口地址变化后需要重新填写 API Key（至少 8 个字符）。')
+      return
+    }
+    if (endpointChanged && hasPreservedMaskedHeaders) {
+      setError('接口地址变化后，请在「高级设置」中重新填写或移除已保存的自定义请求头。')
       return
     }
     if (models.some((model) => !model.supports_chat && !model.supports_embeddings)) {
@@ -354,15 +371,37 @@ export function ProviderSetupDialog({
     () => (testModelId && models.some((item) => item.id === testModelId) ? testModelId : ''),
     [models, testModelId],
   )
+  const probeSnapshotKey = useMemo(
+    () => JSON.stringify({
+      normalizedUrl,
+      apiKey,
+      apiStyle,
+      headers,
+      selectedTestModel,
+      models: models.map((item) => [item.id, item.supports_chat, item.supports_embeddings]),
+    }),
+    [apiKey, apiStyle, headers, models, normalizedUrl, selectedTestModel],
+  )
 
   /** 执行测试并采用后端写入的版本；失败原因只用共享的白名单文案。 */
-  const runProviderTest = async (target: ModelProviderDto) => {
+  const runProviderTest = async (target: ModelProviderDto, snapshot: string, seq: number) => {
     try {
       const result = await testModelProvider(target.id, version ?? target.version, selectedTestModel || undefined)
       setVersion(result.version)
+      if (probeSeqRef.current !== seq) return
+      if (result.status !== 'success') {
+        setTestResult({
+          ok: false,
+          source: 'saved',
+          snapshot,
+          text: connectionFailureText(result.failure_reason) || '模型连接测试失败，请检查服务地址和配置。',
+        })
+        return
+      }
       setTestResult({
         ok: true,
         source: 'saved',
+        snapshot,
         text: `连接成功 · ${result.probe_kind} · ${Math.round(result.latency_ms)} ms${result.model_name ? ` · ${result.model_name}` : ''}`,
       })
     } catch (cause) {
@@ -370,18 +409,21 @@ export function ProviderSetupDialog({
       // 测试失败同样会让后端写入新版本；采用它，下一次测试或保存才不会再用过期版本。
       const writtenVersion = versionFromFailureDetails(view.details)
       if (writtenVersion !== null) setVersion(writtenVersion)
-      setTestResult({ ok: false, source: 'saved', text: view.message })
+      if (probeSeqRef.current !== seq) return
+      setTestResult({ ok: false, source: 'saved', snapshot, text: view.message })
     }
   }
 
   const test = async () => {
     if (!provider || dirty || testingRef.current || savingRef.current) return
     testingRef.current = true
+    const seq = ++probeSeqRef.current
+    const snapshot = probeSnapshotKey
     setTesting(true)
     setTestResult(null)
     setNotice('')
     try {
-      await runProviderTest(provider)
+      await runProviderTest(provider, snapshot, seq)
       await refreshParentList()
     } finally {
       testingRef.current = false
@@ -396,11 +438,12 @@ export function ProviderSetupDialog({
     && !currentUrlIssue
     && !headerIssue
     && !capabilityConflict
+    && !(endpointChanged && hasPreservedMaskedHeaders)
     && models.length > 0
     && (apiKey.trim().length >= 8 || canUseSavedSecret),
   )
 
-  /** 新建服务商时在保存前用当前草稿直接探测，不落库也不修改服务端版本。 */
+  /** 保存前用当前草稿直接探测，不落库也不修改服务端版本；结果仅绑定发起时的表单快照。 */
   const probeDraft = async () => {
     if (!canProbeDraft || testingRef.current || savingRef.current) return
     const targetModel = models.find((item) => item.id === selectedTestModel)
@@ -408,6 +451,8 @@ export function ProviderSetupDialog({
       ?? models[0]
     if (!targetModel) return
     testingRef.current = true
+    const seq = ++probeSeqRef.current
+    const snapshot = probeSnapshotKey
     setTesting(true)
     setTestResult(null)
     setNotice('')
@@ -419,24 +464,28 @@ export function ProviderSetupDialog({
         model_name: targetModel.id,
         probe_kind: probeKind,
         api_style: apiStyle,
-        headers,
+        headers: discoveryHeaders,
         provider_id: provider?.id,
       })
+      if (probeSeqRef.current !== seq) return
       if (result.status === 'success') {
         setTestResult({
           ok: true,
           source: 'draft',
+          snapshot,
           text: `草稿连接成功 · ${result.probe_kind || probeKind} · ${Math.round(result.latency_ms)} ms · ${targetModel.id}`,
         })
       } else {
         setTestResult({
           ok: false,
           source: 'draft',
+          snapshot,
           text: connectionFailureText(result.failure_reason) || '草稿连接测试失败，请检查地址、密钥与模型配置。',
         })
       }
     } catch (cause) {
-      setTestResult({ ok: false, source: 'draft', text: toErrorView(cause).message })
+      if (probeSeqRef.current !== seq) return
+      setTestResult({ ok: false, source: 'draft', snapshot, text: toErrorView(cause).message })
     } finally {
       testingRef.current = false
       setTesting(false)
@@ -483,7 +532,8 @@ export function ProviderSetupDialog({
         <div className="provider-setup-body">
           {error ? <p role="alert" className="provider-setup-error">{error}</p> : null}
           {notice ? <p role="status" className="provider-model-notice">{notice}</p> : null}
-          {provider && dirty ? <p role="status" className="provider-model-notice">存在未保存修改，请先保存；测试只使用已保存配置，不测试当前草稿。</p> : null}
+          {provider && dirty ? <p role="status" className="provider-model-notice">存在未保存修改，请先保存后再测试已保存配置，或点击「测试草稿连接」验证当前表单。</p> : null}
+          {endpointChanged && hasPreservedMaskedHeaders ? <p role="alert" className="provider-setup-error">接口地址已变更，为防止旧凭据发往新端点，请在「高级设置」中重新填写或移除已保存的自定义请求头。</p> : null}
           {capabilityConflict ? <p role="alert" className="provider-setup-error">当前接口格式不支持向量请求，请单独取消模型的向量能力，或选择支持向量的接口格式。</p> : null}
           {impactedBindings.length > 0 ? (
             <div role="alert" className="provider-setup-error">
@@ -528,7 +578,7 @@ export function ProviderSetupDialog({
                 </select>
               </label>
             ) : null}
-            {testResult && (testResult.source === 'draft' || !provider || !dirty) ? (
+            {testResult && testResult.snapshot === probeSnapshotKey && (testResult.source === 'draft' || !provider || !dirty) ? (
               <p role={testResult.ok ? 'status' : 'alert'} className={testResult.ok ? 'provider-test-result' : 'provider-setup-error'}>
                 {testResult.text}
               </p>

@@ -298,7 +298,10 @@ export function ModelSelectionPanes({
             <button
               type="button"
               disabled={busy}
-              onClick={() => onChange(models.map((item) => ({ ...item, supports_chat: true, supports_images: true })))}
+              title="仅对已开启对话能力的模型勾选图像输入，不影响纯向量模型"
+              onClick={() => onChange(models.map((item) => (
+                item.supports_chat ? { ...item, supports_images: true } : item
+              )))}
               className="rounded-md border border-slate-300 bg-white px-2 py-0.5 text-slate-700 hover:bg-slate-100 disabled:opacity-50"
             >
               全部标为视觉
