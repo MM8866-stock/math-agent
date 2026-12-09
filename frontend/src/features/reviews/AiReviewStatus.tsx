@@ -75,6 +75,13 @@ function fieldLabel(value: unknown): string {
     : field || '未指定字段'
 }
 
+function shortFieldLabel(value: unknown): string {
+  const field = text(value)
+  if (Object.prototype.hasOwnProperty.call(V4_FIELD_LABELS, field)) return V4_FIELD_LABELS[field as AiReviewV4FieldName].replace('字段', '')
+  if (Object.prototype.hasOwnProperty.call(CHECK_LABELS, field)) return CHECK_LABELS[field as AiReviewCheckName]
+  return '识别内容'
+}
+
 function Evidence({ value }: { value: unknown }) {
   const evidence = record(value)
   const observation = text(evidence?.observation)
@@ -258,26 +265,19 @@ function reviewHighlights(result: Record<string, unknown> | null, issues: { code
   const add = (item: ReviewHighlight) => {
     if (!highlights.some((existing) => existing.field === item.field && existing.message === item.message)) highlights.push(item)
   }
-  const label = (value: unknown) => {
-    const field = text(value)
-    if (Object.prototype.hasOwnProperty.call(V4_FIELD_LABELS, field)) return V4_FIELD_LABELS[field as AiReviewV4FieldName].replace('字段', '')
-    if (Object.prototype.hasOwnProperty.call(CHECK_LABELS, field)) return CHECK_LABELS[field as AiReviewCheckName]
-    return '识别内容'
-  }
-
   if (result) {
     for (const issue of records(result.issues)) {
       const message = text(issue.message)
       if (!message) continue
       const field = savedRepairSchema(result) ? text(issue.field).replace(/^(field_checks|content_checks)\./, '') : text(issue.field)
       coveredFields.add(field)
-      add({ field: label(field), message, uncertain: issue.certainty !== 'confirmed' })
+      add({ field: shortFieldLabel(field), message, uncertain: issue.certainty !== 'confirmed' })
     }
     for (const correction of includeSuggestions ? records(result.corrections) : []) {
       const field = text(correction.field)
       if (coveredFields.has(field)) continue
       const message = text(correction.reason) || '请对照原图核对修正建议。'
-      add({ field: label(field), message })
+      add({ field: shortFieldLabel(field), message })
       coveredFields.add(field)
     }
     const fields = record(result.field_checks)
@@ -287,7 +287,7 @@ function reviewHighlights(result: Record<string, unknown> | null, issues: { code
       const absentOriginal = isTranscription(result)
         && ((field === 'answer_text' && source?.answer === 'absent') || (field === 'solution_text' && source?.solution === 'absent') || (field === 'notes_text' && source?.notes === 'absent'))
       if (coveredFields.has(field) || !state || state === 'ok' || state === 'not_applicable' || (state === 'missing' && absentOriginal)) continue
-      add({ field: label(field), message: FIELD_STATES[state as AiReviewFieldState] || '请对照原图核对。', uncertain: state === 'uncertain' })
+      add({ field: shortFieldLabel(field), message: FIELD_STATES[state as AiReviewFieldState] || '请对照原图核对。', uncertain: state === 'uncertain' })
       coveredFields.add(field)
     }
     const content = record(result.content_checks)
@@ -336,12 +336,6 @@ function TranscriptionReviewDetails({ result, metadata, hasConcerns, applied, hi
   for (const correction of corrections) {
     if (!evidence.some((entry) => entry.field === text(correction.field))) addEvidence(correction)
   }
-  const shortField = (value: unknown) => {
-    const field = text(value)
-    if (Object.prototype.hasOwnProperty.call(V4_FIELD_LABELS, field)) return V4_FIELD_LABELS[field as AiReviewV4FieldName].replace('字段', '')
-    if (Object.prototype.hasOwnProperty.call(CHECK_LABELS, field)) return CHECK_LABELS[field as AiReviewCheckName]
-    return '识别内容'
-  }
   const source = record(result.source_content)
   const absent = ['answer', 'solution'].filter((field) => source?.[field] === 'absent')
 
@@ -350,13 +344,13 @@ function TranscriptionReviewDetails({ result, metadata, hasConcerns, applied, hi
     {evidence.length ? <section aria-label="原图依据">
       <h4 className="font-medium">原图依据</h4>
       <ul className="mt-1 space-y-2">{evidence.map((entry, index) => <li key={`${entry.field}:${index}`} className="whitespace-pre-wrap break-words">
-        <span className="font-medium">{shortField(entry.field)}：</span>{entry.observation}
+        <span className="font-medium">{shortFieldLabel(entry.field)}：</span>{entry.observation}
       </li>)}</ul>
     </section> : hasConcerns ? <p>未提供具体原图依据，请对照来源图片核对。</p> : null}
     {corrections.length ? <section aria-label="修正建议">
       <h4 className="font-medium">修正建议</h4>
       <ul className="mt-1 space-y-2">{corrections.map((correction, index) => <li key={`${text(correction.field)}:${index}`}>
-        <p className="break-words">{shortField(correction.field)}：{text(correction.reason) || '请按原图核对下方建议文本。'}</p>
+        <p className="break-words">{shortFieldLabel(correction.field)}：{text(correction.reason) || '请按原图核对下方建议文本。'}</p>
         <details className="mt-1">
           <summary className="cursor-pointer text-xs">查看建议文本（尚未应用）</summary>
           <pre className="mt-1 whitespace-pre-wrap break-words text-xs">{correctionValue(correction.value)}</pre>

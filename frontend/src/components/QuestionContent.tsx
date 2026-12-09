@@ -9,7 +9,7 @@ import { Fragment, memo, type ReactNode, useMemo, useState, useSyncExternalStore
 import { BlockMath, InlineMath } from 'react-katex'
 
 import { mayContainQuestionTable, parseQuestionTables } from '@/lib/question-tables'
-import { isOptionLabel } from '@/lib/question-options'
+import { isOptionLabel, optionArray } from '@/lib/question-options'
 import { useAuth } from '@/lib/auth/AuthProvider'
 
 // 用 useSyncExternalStore 区分服务端与客户端首帧：服务端先输出纯文本，避免水合不一致。
@@ -254,7 +254,7 @@ function renderMath(text: string): ReactNode[] {
   let cursor = 0
 
   for (const match of text.matchAll(pattern)) {
-    const index = match.index ?? 0
+    const index = match.index
     if (index > cursor) nodes.push(unescapePlainText(text.slice(cursor, index)))
     const token = match[0]
     const block = token.startsWith('$$') || token.startsWith('\\[')
@@ -281,8 +281,9 @@ function unescapePlainText(value: string): string {
 
 // 兼容三种选项形态：字符串数组、{ label, text } 数组、{ A: "..." } 映射。
 function optionEntries(value: unknown): Array<[string, string]> {
-  if (Array.isArray(value)) {
-    return value.flatMap((item, index) => {
+  const options = optionArray(value)
+  if (options) {
+    return options.flatMap((item, index) => {
       if (typeof item === 'string') {
         return [[String.fromCharCode(65 + index), item] as [string, string]]
       }
@@ -297,7 +298,6 @@ function optionEntries(value: unknown): Array<[string, string]> {
   }
   if (!value || typeof value !== 'object') return []
   const record = value as Record<string, unknown>
-  if (Array.isArray(record.options)) return optionEntries(record.options)
   return Object.entries(record).flatMap(([label, content]) =>
     typeof content === 'string' || typeof content === 'number'
       ? [[label, String(content)] as [string, string]]

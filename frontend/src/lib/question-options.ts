@@ -20,6 +20,14 @@ export interface StoredOption {
   text: string
 }
 
+/** 读取选项数组及其对象容器，条目由各调用方按用途解析。 */
+export function optionArray(value: unknown): unknown[] | null {
+  if (Array.isArray(value)) return value
+  if (!value || typeof value !== 'object' || !('options' in value)) return null
+  const { options } = value
+  return Array.isArray(options) ? options : null
+}
+
 /**
  * 从 options_json 里解析选项：字符串数组、{options: [{label, text}]} 容器与对象数组。
  *
@@ -27,12 +35,8 @@ export interface StoredOption {
  * 任一条目 text 不是字符串时按不可核对处理，返回空数组，不猜标签。
  */
 export function storedOptions(value: unknown): StoredOption[] {
-  const options = Array.isArray(value)
-    ? value
-    : value && typeof value === 'object' && 'options' in value
-      ? (value as { options?: unknown }).options
-      : null
-  if (!Array.isArray(options)) return []
+  const options = optionArray(value)
+  if (!options) return []
 
   const cleaned: StoredOption[] = []
   for (const item of options) {

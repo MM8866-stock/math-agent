@@ -537,11 +537,6 @@ export function SourceBundleViewer({
   )
 }
 
-/** 按片段 ID 取出选中的来源片段，供材料对照定位使用；取不到时返回 undefined。 */
-export function selectedPart(parts: SourceComparisonPartDto[], pickedPartId: string | null): SourceComparisonPartDto | undefined {
-  return parts.find((part) => part.part_id === pickedPartId) ?? parts[0]
-}
-
 const REOPEN_CROP = '这个范围超出了已确认片段。请回到第一次裁剪审核重开，当前页不会修改原确认包。'
 
 // 图片解码失败要撤销 ready，并且不能因为换一张图片就悄悄恢复；文案和加载器里的解码门禁共用一份。

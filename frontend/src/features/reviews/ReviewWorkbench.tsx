@@ -164,7 +164,7 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
     setContext((current) => current && current.candidate.id === candidate.id ? { ...current, candidate, presentation: presentation ?? current.presentation } : current)
     setDraft(nextDraft)
     setBaseline(serialized)
-    setStoredBaseline(presentation ? serializeDraft(storedDraft(candidate)) : serialized)
+    setStoredBaseline(presentation ? serializeDraft(toDraft(candidate)) : serialized)
   }, [])
 
   const loadContext = useCallback(async (candidateId: string) => {
@@ -183,7 +183,7 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
       setContext(result)
       setDraft(nextDraft)
       setBaseline(serializeDraft(nextDraft))
-      setStoredBaseline(serializeDraft(storedDraft(result.candidate)))
+      setStoredBaseline(serializeDraft(toDraft(result.candidate)))
       setSubmissionDisabled(false)
     } catch (loadError) {
       if (request !== contextRequestRef.current || selectedIdRef.current !== candidateId) return
@@ -593,7 +593,7 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
     setBaseline(serializeDraft(snapshot))
     // 展示稿可能还没写回候选（补图和刷新都不写正文）。这里只能记候选真正存的内容，
     // 否则 persistIfNeeded 会以为已经保存，批准时就会用旧正文的版本和摘要。
-    setStoredBaseline(serializeDraft(storedDraft(candidate)))
+    setStoredBaseline(serializeDraft(toDraft(candidate)))
   }
 
   const save = async (approvalOperation?: number) => {
@@ -1336,10 +1336,6 @@ function draftOptions(candidate: CandidateDto, presentation?: ReviewPresentation
   return stored.map((option) => ({ label: option.label, text: option.text }))
 }
 
-function storedDraft(candidate: CandidateDto): CandidateDraft {
-  return toDraft(candidate)
-}
-
 function serializeDraft(draft: CandidateDraft) {
   return JSON.stringify(draft)
 }
@@ -1358,7 +1354,7 @@ function toPatch(draft: CandidateDraft, candidate: CandidateDto): CandidatePatch
     version: candidate.version,
     question_type: draft.questionType,
     stem_text: draft.stem,
-    options_json: draft.options.length ? (anyLabeled || legacyTexts.length ? optionsJson : null) : null,
+    options_json: draft.options.length && (anyLabeled || legacyTexts.length) ? optionsJson : null,
     answer_text: draft.answer || null,
     solution_text: draft.solution || null,
     ...(draft.notes !== undefined ? { notes_text: draft.notes || null } : {}),

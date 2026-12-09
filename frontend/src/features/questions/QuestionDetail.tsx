@@ -23,6 +23,7 @@ import {
   updateQuestion,
 } from '@/lib/api'
 import { useCurrentUser } from '@/lib/auth/useCurrentUser'
+import { optionArray } from '@/lib/question-options'
 import { toErrorView } from '@/lib/view-models/errors'
 import { toQuestionView } from '@/lib/view-models/questions'
 import { QuestionEditor } from './QuestionEditor'
@@ -98,30 +99,20 @@ export function QuestionDetail({ questionId, fromPaperId }: QuestionDetailProps)
     }
   }
 
-  const copyStem = async () => {
+  const copyQuestion = async (kind: 'stem' | 'full') => {
     if (!question) return
+    const full = kind === 'full'
     try {
       if (!navigator.clipboard?.writeText) throw new Error('clipboard unavailable')
-      await navigator.clipboard.writeText(question.stem_text)
-      setStemCopied(true)
-      toast.success('已复制题干')
-      window.setTimeout(() => setStemCopied(false), 2000)
+      await navigator.clipboard.writeText(full ? formatFullQuestion(question) : question.stem_text)
     } catch {
       toast.error('复制失败，请手动选中文本复制')
+      return
     }
-  }
-
-  const copyFullQuestion = async () => {
-    if (!question) return
-    try {
-      if (!navigator.clipboard?.writeText) throw new Error('clipboard unavailable')
-      await navigator.clipboard.writeText(formatFullQuestion(question))
-      setFullCopied(true)
-      toast.success('已复制完整题目（含选项/答案/解析）')
-      window.setTimeout(() => setFullCopied(false), 2000)
-    } catch {
-      toast.error('复制失败，请手动选中文本复制')
-    }
+    const setCopied = full ? setFullCopied : setStemCopied
+    setCopied(true)
+    toast.success(full ? '已复制完整题目（含选项/答案/解析）' : '已复制题干')
+    window.setTimeout(() => setCopied(false), 2000)
   }
 
   const remove = async () => {
@@ -206,7 +197,7 @@ export function QuestionDetail({ questionId, fromPaperId }: QuestionDetailProps)
               <button
                 type="button"
                 aria-label="复制题干内容"
-                onClick={() => void copyStem()}
+                onClick={() => void copyQuestion('stem')}
                 className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50/80 px-2 py-1 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900"
               >
                 <span>{stemCopied ? '已复制' : '复制题干 (Markdown/LaTeX)'}</span>
@@ -214,7 +205,7 @@ export function QuestionDetail({ questionId, fromPaperId }: QuestionDetailProps)
               <button
                 type="button"
                 aria-label="复制完整题目内容"
-                onClick={() => void copyFullQuestion()}
+                onClick={() => void copyQuestion('full')}
                 className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50/60 px-2 py-1 text-xs font-medium text-indigo-700 transition-colors hover:bg-indigo-100/70"
               >
                 <span>{fullCopied ? '已复制完整题' : '复制完整题'}</span>
@@ -305,11 +296,7 @@ function removeDescription(paperCount: number) {
 
 function formatFullQuestion(question: QuestionDto): string {
   const parts: string[] = [question.stem_text.trim()]
-  const rawOptions = Array.isArray(question.options_json)
-    ? question.options_json
-    : question.options_json && typeof question.options_json === 'object' && Array.isArray((question.options_json as { options?: unknown }).options)
-      ? (question.options_json as { options: unknown[] }).options
-      : []
+  const rawOptions = optionArray(question.options_json) ?? []
   const optionLines = rawOptions.flatMap((entry) => {
     if (typeof entry === 'string') return entry.trim() ? [entry.trim()] : []
     if (!entry || typeof entry !== 'object') return []
