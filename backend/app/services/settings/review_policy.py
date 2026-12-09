@@ -2,7 +2,6 @@
 
 from datetime import datetime, timezone
 from decimal import Decimal
-from typing import Mapping
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -29,43 +28,11 @@ _POLICY_FIELDS = tuple(ReviewPolicyValues.model_fields)
 
 
 def _policy_values(policy: ReviewPolicy) -> dict[str, bool | float]:
-    return {
-        field: (
-            value
-            if isinstance(value, bool)
-            else float(value)
-        )
-        for field in _POLICY_FIELDS
-        if (value := getattr(policy, field)) is not None
-    }
-
-
-def _new_policy(
-    *,
-    version: int,
-    values: ReviewPolicyValues,
-    actor: Identity,
-) -> ReviewPolicy:
-    payload = values.model_dump()
-    return ReviewPolicy(
-        version=version,
-        auto_approve_enabled=payload["auto_approve_enabled"],
-        auto_approve_min_confidence=Decimal(
-            str(payload["auto_approve_min_confidence"])
-        ),
-        provisional_min_confidence=Decimal(
-            str(payload["provisional_min_confidence"])
-        ),
-        random_sample_rate=Decimal(str(payload["random_sample_rate"])),
-        duplicate_detection_enabled=bool(payload["duplicate_detection_enabled"]),
-        similar_candidate_threshold=Decimal(
-            str(payload["similar_candidate_threshold"])
-        ),
-        auto_duplicate_threshold=Decimal(
-            str(payload["auto_duplicate_threshold"])
-        ),
-        created_by=actor.user_id,
-    )
+    values = {}
+    for field in _POLICY_FIELDS:
+        value = getattr(policy, field)
+        values[field] = value if isinstance(value, bool) else float(value)
+    return values
 
 
 async def _lock_policy_scope(db: AsyncSession) -> None:
@@ -88,7 +55,11 @@ async def _create_default_policy(
     *,
     actor: Identity,
 ) -> ReviewPolicy:
-    policy = _new_policy(version=1, values=DEFAULT_REVIEW_POLICY, actor=actor)
+    policy = ReviewPolicy(
+        version=1,
+        created_by=actor.user_id,
+        **DEFAULT_REVIEW_POLICY.model_dump(),
+    )
     db.add(policy)
     await db.flush()
     await append_audit_event(
@@ -120,32 +91,11 @@ async def get_or_create_review_policy(
     return await _create_default_policy(db, actor=actor)
 
 
-def merge_review_policy_update(
-    current: ReviewPolicy | None,
-    payload: Mapping[str, object],
-) -> dict[str, object]:
-    """补齐请求中省略的字段：``duplicate_detection_enabled`` 继承当前生效值。
-
-    旧客户端或未刷新页面不会提交该开关；若无条件回退默认 ``True``，会把用户
-    已关闭的判重静默改回开启。没有现行策略时才回退默认值。
-    """
-    merged = dict(payload)
-    if merged.get("duplicate_detection_enabled") is None:
-        inherited = getattr(current, "duplicate_detection_enabled", None)
-        merged["duplicate_detection_enabled"] = (
-            inherited
-            if isinstance(inherited, bool)
-            else DEFAULT_REVIEW_POLICY.duplicate_detection_enabled
-        )
-    return merged
-
-
 async def _create_policy_version(
     db: AsyncSession,
     *,
     expected_version: int,
-    values: ReviewPolicyValues | None = None,
-    payload: Mapping[str, object] | None = None,
+    values: ReviewPolicyValues,
     actor: Identity,
     action: str,
 ) -> ReviewPolicy:
@@ -162,23 +112,20 @@ async def _create_policy_version(
             details={"current_version": current.version},
         )
 
-    if payload is not None:
-        # 持锁读取当前值后再补齐省略字段，避免读旧值造成开关回翻。
-        values = ReviewPolicyValues.model_validate(
-            merge_review_policy_update(current, payload)
-        )
-    if values is None:
-        raise ValueError("review policy update requires values or payload")
+    payload = values.model_dump(exclude={"version"})
+    if payload["duplicate_detection_enabled"] is None:
+        # 旧客户端省略开关时，继承锁内读取的当前版本。
+        payload["duplicate_detection_enabled"] = current.duplicate_detection_enabled
 
     old_values = _policy_values(current)
     current.is_current = False
     current.retired_at = datetime.now(timezone.utc)
     await db.flush()
 
-    policy = _new_policy(
+    policy = ReviewPolicy(
         version=current.version + 1,
-        values=values,
-        actor=actor,
+        created_by=actor.user_id,
+        **payload,
     )
     db.add(policy)
     await db.flush()
@@ -204,7 +151,7 @@ async def update_review_policy(
     return await _create_policy_version(
         db,
         expected_version=body.version,
-        payload=body.model_dump(exclude={"version"}),
+        values=body,
         actor=actor,
         action="review_policy.updated",
     )

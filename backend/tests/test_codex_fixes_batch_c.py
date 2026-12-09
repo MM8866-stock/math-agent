@@ -309,23 +309,6 @@ def _policy_payload(**overrides):
     return payload
 
 
-def _current_policy(**overrides):
-    values = {
-        "version": 3,
-        "auto_approve_enabled": True,
-        "auto_approve_min_confidence": 0.95,
-        "provisional_min_confidence": 0.80,
-        "random_sample_rate": 0.10,
-        "duplicate_detection_enabled": False,
-        "similar_candidate_threshold": 0.92,
-        "auto_duplicate_threshold": 0.98,
-        "is_current": True,
-        "retired_at": None,
-    }
-    values.update(overrides)
-    return SimpleNamespace(**values)
-
-
 def test_review_policy_update_omitted_duplicate_detection_parses_as_none():
     body = ReviewPolicyUpdate.model_validate(_policy_payload())
 
@@ -340,18 +323,20 @@ def test_review_policy_update_explicit_flag_is_preserved():
     assert body.duplicate_detection_enabled is False
 
 
-def test_merge_review_policy_update_inherits_current_false_and_defaults_true():
-    assert review_policy.merge_review_policy_update(
-        _current_policy(), _policy_payload()
-    )["duplicate_detection_enabled"] is False
-    assert review_policy.merge_review_policy_update(
-        None, _policy_payload()
-    )["duplicate_detection_enabled"] is True
-
-
 @pytest.mark.asyncio
-async def test_update_review_policy_keeps_disabled_duplicate_detection(monkeypatch):
-    current = _current_policy()
+@pytest.mark.parametrize(
+    ("current_exists", "overrides", "expected_flag"),
+    [(True, {}, False), (True, {"duplicate_detection_enabled": True}, True), (False, {}, True)],
+)
+async def test_update_review_policy_resolves_duplicate_detection(
+    monkeypatch, current_exists, overrides, expected_flag,
+):
+    version = 3 if current_exists else 1
+    current = None
+    if current_exists:
+        values = review_policy.DEFAULT_REVIEW_POLICY.model_dump()
+        values["duplicate_detection_enabled"] = False
+        current = SimpleNamespace(version=version, is_current=True, retired_at=None, **values)
 
     async def _noop(*_args, **_kwargs):
         return None
@@ -369,13 +354,13 @@ async def test_update_review_policy_keeps_disabled_duplicate_detection(monkeypat
         flush=_noop,
         add=lambda _policy: None,
     )
-    body = ReviewPolicyUpdate.model_validate(_policy_payload())
+    body = ReviewPolicyUpdate.model_validate(_policy_payload(version=version, **overrides))
     policy = await review_policy.update_review_policy(
         session, body=body, actor=SimpleNamespace(user_id=uuid.uuid4())
     )
 
-    assert policy.version == current.version + 1
-    assert policy.duplicate_detection_enabled is False
+    assert policy.version == version + 1
+    assert policy.duplicate_detection_enabled is expected_flag
 
 
 def test_frozen_duplicate_detection_enabled_prefers_job_snapshot():

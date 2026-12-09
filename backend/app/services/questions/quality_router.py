@@ -5,7 +5,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from decimal import Decimal
 import hashlib
-from typing import Mapping
+from typing import Mapping, cast
+
+from app.models.question_candidate import QuestionCandidate
+from app.models.review_policy import ReviewPolicy
 
 
 @dataclass(frozen=True)
@@ -21,24 +24,24 @@ class ReviewPolicySnapshot:
     auto_duplicate_threshold: Decimal = Decimal("0.98")
 
     @classmethod
-    def from_policy(cls, policy: object) -> "ReviewPolicySnapshot":
+    def from_policy(cls, policy: ReviewPolicy) -> "ReviewPolicySnapshot":
         """由审核策略记录构造快照。"""
         return cls(
-            version=int(policy.version),
-            auto_approve_enabled=bool(policy.auto_approve_enabled),
-            auto_approve_min_confidence=Decimal(str(policy.auto_approve_min_confidence)),
-            provisional_min_confidence=Decimal(str(policy.provisional_min_confidence)),
-            random_sample_rate=Decimal(str(policy.random_sample_rate)),
-            duplicate_detection_enabled=bool(getattr(policy, "duplicate_detection_enabled", True)),
-            similar_candidate_threshold=Decimal(str(getattr(policy, "similar_candidate_threshold", "0.92"))),
-            auto_duplicate_threshold=Decimal(str(getattr(policy, "auto_duplicate_threshold", "0.98"))),
+            version=policy.version,
+            auto_approve_enabled=policy.auto_approve_enabled,
+            auto_approve_min_confidence=policy.auto_approve_min_confidence,
+            provisional_min_confidence=policy.provisional_min_confidence,
+            random_sample_rate=policy.random_sample_rate,
+            duplicate_detection_enabled=policy.duplicate_detection_enabled,
+            similar_candidate_threshold=policy.similar_candidate_threshold,
+            auto_duplicate_threshold=policy.auto_duplicate_threshold,
         )
 
     @classmethod
     def from_state(cls, value: Mapping[str, object]) -> "ReviewPolicySnapshot":
         """由状态字典还原审核策略快照。"""
         return cls(
-            version=int(value["version"]),
+            version=int(cast(int | float | str, value["version"])),
             auto_approve_enabled=bool(value["auto_approve_enabled"]),
             auto_approve_min_confidence=Decimal(str(value["auto_approve_min_confidence"])),
             provisional_min_confidence=Decimal(str(value["provisional_min_confidence"])),
@@ -61,15 +64,13 @@ class QualityDecision:
     review_policy_version: int
 
 
-def route_quality(candidate: object, policy: object) -> QualityDecision:
+def route_quality(candidate: QuestionCandidate, snapshot: ReviewPolicySnapshot) -> QualityDecision:
     """按冻结策略与候选置信度决定自动批准、暂定还是转人工审核。"""
-    snapshot = policy if isinstance(policy, ReviewPolicySnapshot) else ReviewPolicySnapshot.from_policy(policy)
-    if bool(getattr(candidate, "hard_gate_failed", False)):
+    if candidate.hard_gate_failed:
         return QualityDecision("review_required", "hard_gate_failed", snapshot.version)
-    confidence = getattr(candidate, "confidence", None)
+    confidence = candidate.confidence
     if confidence is None:
         return QualityDecision("review_required", "confidence_unavailable", snapshot.version)
-    confidence = Decimal(str(confidence))
     if confidence < snapshot.provisional_min_confidence:
         return QualityDecision("review_required", "confidence_below_provisional", snapshot.version)
     if (
@@ -81,10 +82,10 @@ def route_quality(candidate: object, policy: object) -> QualityDecision:
     return QualityDecision("provisional", "provisional_review", snapshot.version)
 
 
-def _sampled(candidate: object, rate: Decimal) -> bool:
+def _sampled(candidate: QuestionCandidate, rate: Decimal) -> bool:
     if rate <= 0:
         return False
     if rate >= 1:
         return True
-    digest = hashlib.sha256(str(getattr(candidate, "id", "")).encode()).digest()
+    digest = hashlib.sha256(str(candidate.id).encode()).digest()
     return Decimal(int.from_bytes(digest[:8], "big")) / Decimal(2**64) < rate
