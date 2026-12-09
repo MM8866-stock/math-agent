@@ -5,7 +5,8 @@ from app.services.imports.layout_graphic_semantics import LABEL_SCHEMA_VERSION_V
 from app.services.imports.layout_label_diagnostics import OWNER_ROLE_ERRORS, owner_role_issues
 from app.services.imports.layout_labels_v5 import V5_INSTRUCTION, validate_block_labels_v5
 from app.services.imports.layout_text_semantics import (
-    LABEL_CONTRACT_SOURCE_COMPLETE, LABEL_SCHEMA_VERSION_V6, binding_text, expand_text_binding, label_contract_supported, segment_ranges,
+    LABEL_CONTRACT_SOURCE_COMPLETE, LABEL_SCHEMA_VERSION_V6, binding_text, expand_text_binding,
+    label_contract_supported, notes_binding_instruction, segment_ranges,
 )
 
 V6_INSTRUCTION = (
@@ -26,7 +27,7 @@ V6_INSTRUCTION = (
 
 
 # 原提示保留给历史冻结任务；新契约改变的是定位交付要求，不改变 V6 线结构。
-V6_SOURCE_COMPLETE_INSTRUCTION = V6_INSTRUCTION.replace(
+V6_SOURCE_COMPLETE_V1_INSTRUCTION = V6_INSTRUCTION.replace(
     "共享材料必须同时给出材料对象和题目引用。",
     "shared_material 仅限多道题共同依赖才能作答的题干情景、阅读材料或公共图表，必须同时提供材料对象与真实依赖它的题目引用。"
     "章节标题、知识精讲、概念或公式定义讲解、知识点睛、教师指导或备课备注、例题/变式/练习小节标题等非作答前提内容（含配套教学表图）"
@@ -54,6 +55,7 @@ V6_SOURCE_COMPLETE_INSTRUCTION = V6_INSTRUCTION.replace(
     "以 ASCII 字母开头，仅含 ASCII 字母、数字、下划线或连字符；章节未知时 section_key 用 null，不得把章节标题当作 ID。"
     "每条含 block_id 与 field 简写或 segments。",
 )
+V6_SOURCE_COMPLETE_INSTRUCTION = V6_SOURCE_COMPLETE_V1_INSTRUCTION + notes_binding_instruction(LABEL_CONTRACT_SOURCE_COMPLETE)
 
 
 def validate_block_labels_v6(
@@ -65,7 +67,7 @@ def validate_block_labels_v6(
 
     if not label_contract_supported(LABEL_SCHEMA_VERSION_V6, label_contract_version):
         return invalid("任务冻结的定位契约不受支持")
-    source_complete = label_contract_version == LABEL_CONTRACT_SOURCE_COMPLETE
+    source_complete = label_contract_version is not None
     if not isinstance(payload, dict) or payload.get("schema_version") != LABEL_SCHEMA_VERSION_V6:
         return invalid("标签协议版本不受支持")
     if source_complete and not replay_verified_artifact and (issues := owner_role_issues(payload, blocks)):
@@ -112,7 +114,11 @@ def validate_block_labels_v6(
                 if source_complete and not text.strip():
                     return invalid("无可用文字来源必须显式返回 segments:null")
                 try:
-                    segment_ranges(text, segments)
+                    segment_ranges(
+                        text, segments,
+                        require_notes_headings=owner_type == "question"
+                        and label_contract_version == LABEL_CONTRACT_SOURCE_COMPLETE,
+                    )
                 except ValueError as exc:
                     return invalid(str(exc))
                 if owner_type == "shared_material" and any(s["field"] not in {"stem", "unknown"} for s in segments):

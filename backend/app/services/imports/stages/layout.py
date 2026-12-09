@@ -40,10 +40,10 @@ from app.services.imports.layout_geometry import content_diagnostics
 from app.services.imports.layout_labels import LABEL_SCHEMA_VERSION_V4, V4_INSTRUCTION, manifest_from_block_labels
 from app.services.imports.layout_graphic_semantics import LABEL_SCHEMA_VERSION_V5
 from app.services.imports.layout_labels_v5 import V5_INSTRUCTION
-from app.services.imports.layout_labels_v6 import V6_INSTRUCTION, V6_SOURCE_COMPLETE_INSTRUCTION
+from app.services.imports.layout_labels_v6 import V6_INSTRUCTION, V6_SOURCE_COMPLETE_INSTRUCTION, V6_SOURCE_COMPLETE_V1_INSTRUCTION
 from app.services.imports.layout_label_diagnostics import correction_feedback
 from app.services.imports.layout_text_semantics import (
-    LABEL_CONTRACT_SOURCE_COMPLETE, binding_text, label_contract_supported,
+    LABEL_CONTRACT_SOURCE_COMPLETE, binding_text, label_contract_supported, notes_binding_instruction,
 )
 from app.services.imports.layout_windowing import (
     LayoutWindow,
@@ -759,7 +759,7 @@ def _locate_mineru(db: Session, attempt: dict, pdf_bytes: bytes) -> dict:
     contract = config.get("label_contract_version")
     if not label_contract_supported(label_schema_version, contract):
         raise ImportStageError("REGION_LAYOUT_VERSION", "任务冻结的定位契约不受支持", retryable=False)
-    source_complete = contract == LABEL_CONTRACT_SOURCE_COMPLETE
+    source_complete = contract is not None
     if label_schema_version not in {LABEL_SCHEMA_VERSION_V4, LABEL_SCHEMA_VERSION_V5, LABEL_SCHEMA_VERSION_V6}:
         raise ImportStageError("REGION_LAYOUT_VERSION", "任务冻结的标签协议不受支持", retryable=False)
     budgets = config.get("budgets") or {}
@@ -860,7 +860,7 @@ def _locate_mineru(db: Session, attempt: dict, pdf_bytes: bytes) -> dict:
                 current_plan = patch_plan
                 patch_plan = None
                 patch_model = load_frozen_model(db, snapshot, images=False)
-                candidate_patch_text = _targeted_patch_prompt(last_payload, leaves, current_plan)
+                candidate_patch_text = _targeted_patch_prompt(last_payload, leaves, current_plan, contract=contract)
                 if len(candidate_patch_text) <= min(max_chars, patch_model.max_input_chars):
                     used_patch = True
                     model = patch_model
@@ -1163,7 +1163,7 @@ def _build_targeted_patch_plan(payload: dict, leaves: list[dict], diagnostic: di
     }
 
 
-def _targeted_patch_prompt(payload: dict, leaves: list[dict], plan: dict) -> str:
+def _targeted_patch_prompt(payload: dict, leaves: list[dict], plan: dict, *, contract: str | None = None) -> str:
     by_id = {b["id"]: b for b in leaves if b.get("label_input", True)}
     targets = []
     block_texts: dict[str, str] = {}
@@ -1186,10 +1186,12 @@ def _targeted_patch_prompt(payload: dict, leaves: list[dict], plan: dict) -> str
     for bid in plan["block_ids"]:
         if bid in by_id and bid not in block_texts:
             block_texts[bid] = binding_text(by_id[bid])
+    notes_rule = notes_binding_instruction(contract)
     return json.dumps({
         "issues": plan["issues"],
         "targets": targets,
         "block_binding_texts": block_texts,
+        **({"notes_binding_rule": notes_rule} if notes_rule else {}),
     }, ensure_ascii=False, separators=(",", ":"))
 
 
@@ -1223,10 +1225,13 @@ def _apply_label_patch(base_payload: dict, patch_response: object, allowed_owner
 def _label_instruction(label_schema_version: str, label_contract_version: str | None) -> str:
     if not label_contract_supported(label_schema_version, label_contract_version):
         raise ImportStageError("REGION_LAYOUT_VERSION", "任务冻结的定位契约不受支持", retryable=False)
-    instructions = {
-        LABEL_SCHEMA_VERSION_V4: V4_INSTRUCTION, LABEL_SCHEMA_VERSION_V5: V5_INSTRUCTION,
-        LABEL_SCHEMA_VERSION_V6: V6_SOURCE_COMPLETE_INSTRUCTION if label_contract_version else V6_INSTRUCTION,
-    }
+    if label_schema_version == LABEL_SCHEMA_VERSION_V6 and label_contract_version is not None:
+        return (
+            V6_SOURCE_COMPLETE_INSTRUCTION if label_contract_version == LABEL_CONTRACT_SOURCE_COMPLETE
+            else V6_SOURCE_COMPLETE_V1_INSTRUCTION
+        )
+    instructions = {LABEL_SCHEMA_VERSION_V4: V4_INSTRUCTION, LABEL_SCHEMA_VERSION_V5: V5_INSTRUCTION,
+                    LABEL_SCHEMA_VERSION_V6: V6_INSTRUCTION}
     if label_schema_version not in instructions:
         raise ImportStageError("REGION_LAYOUT_VERSION", "任务冻结的标签协议不受支持", retryable=False)
     return instructions[label_schema_version]
@@ -1240,6 +1245,7 @@ async def _request_window_labels(
     max_chars: int,
     prior_context: dict | None = None,
     feedback: dict | None = None,
+    label_contract_version: str | None = None,
 ) -> dict:
     """发送单个分页窗口的块清单、可选只读前序索引与本窗参考图。"""
     text = build_window_request_text(
@@ -1255,7 +1261,7 @@ async def _request_window_labels(
     )
     return await _chat(
         model,
-        WINDOWED_V6_SOURCE_COMPLETE_INSTRUCTION,
+        WINDOWED_V6_SOURCE_COMPLETE_INSTRUCTION + notes_binding_instruction(label_contract_version),
         content,
         reject_duplicate_keys=True,
         label_call=True,
@@ -1284,6 +1290,7 @@ def _locate_mineru_windowed(
     per_window_budget = _attempt_budget(attempt)
     total_call_budget = min(len(windows) * per_window_budget, _MAX_WINDOWED_CALLS)
     max_ref_bytes = int(budgets.get("max_reference_bytes", _MAX_REFERENCE_BYTES))
+    window_instruction = WINDOWED_V6_SOURCE_COMPLETE_INSTRUCTION + notes_binding_instruction(contract)
 
     window_payloads: list[dict] = []
     accumulated_payload: dict | None = None
@@ -1348,7 +1355,7 @@ def _locate_mineru_windowed(
                     current_plan = patch_plan
                     patch_plan = None
                     patch_model = load_frozen_model(db, snapshot, images=False)
-                    candidate_patch_text = _targeted_patch_prompt(last_payload, window_blocks_list, current_plan)
+                    candidate_patch_text = _targeted_patch_prompt(last_payload, window_blocks_list, current_plan, contract=contract)
                     if len(candidate_patch_text) <= min(max_chars, patch_model.max_input_chars):
                         used_patch = True
                         model = patch_model
@@ -1380,7 +1387,7 @@ def _locate_mineru_windowed(
                     observation.update({
                         "input_sha256": hashlib.sha256(request_text.encode()).hexdigest(),
                         "input_chars": len(request_text),
-                        "prompt_sha256": hashlib.sha256(WINDOWED_V6_SOURCE_COMPLETE_INSTRUCTION.encode()).hexdigest(),
+                        "prompt_sha256": hashlib.sha256(window_instruction.encode()).hexdigest(),
                         "reference_images": len(window_pages) if use_images else 0,
                     })
                     payload = _call(
@@ -1392,6 +1399,7 @@ def _locate_mineru_windowed(
                             max_chars=max_chars,
                             prior_context=prior_context,
                             feedback=feedback,
+                            label_contract_version=contract,
                         ),
                         db=db,
                         call_budget=total_call_budget,
@@ -1404,6 +1412,7 @@ def _locate_mineru_windowed(
                     prior_question_keys=prior_question_keys,
                     prior_material_keys=prior_material_keys,
                     is_final_window=(window.index == window.total - 1),
+                    label_contract_version=contract,
                 )
                 stats["label_diagnostic"] = win_diag
                 if not ok:

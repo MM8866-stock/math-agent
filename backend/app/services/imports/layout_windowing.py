@@ -22,8 +22,10 @@ from app.services.imports.layout_label_diagnostics import (
     OWNER_ROLE_ERRORS, label_result_diagnostics, owner_role_issues,
 )
 from app.services.imports.layout_labels import LABEL_ROLES, _forbidden_key
-from app.services.imports.layout_labels_v6 import V6_SOURCE_COMPLETE_INSTRUCTION
+from app.services.imports.layout_labels_v6 import V6_SOURCE_COMPLETE_V1_INSTRUCTION
 from app.services.imports.layout_text_semantics import (
+    LABEL_CONTRACT_SOURCE_COMPLETE,
+    LABEL_CONTRACT_SOURCE_COMPLETE_V1,
     LABEL_SCHEMA_VERSION_V6,
     binding_text,
     expand_text_binding,
@@ -40,7 +42,7 @@ _V6_ENTRY_KEYS = frozenset({"block_id", "role", "reason"})
 _RESERVED_CONTEXT_CHARS = 12_000
 
 WINDOWED_V6_SOURCE_COMPLETE_INSTRUCTION = (
-    V6_SOURCE_COMPLETE_INSTRUCTION
+    V6_SOURCE_COMPLETE_V1_INSTRUCTION
     + "【分页窗口模式补充规则】本次输入仅包含整份试卷中连续若干页的待标注块（blocks），"
     "若输入含 prior_context（包含 prior_questions、prior_shared_materials、previous_window_tail），"
     "它们仅是前序已标注页面的只读索引，供判断跨页续题、共享材料引用以及卷尾集中答案/解析归属："
@@ -423,6 +425,7 @@ def validate_window_payload_v6(
     prior_question_keys: set[str],
     prior_material_keys: set[str],
     is_final_window: bool = False,
+    label_contract_version: str | None = LABEL_CONTRACT_SOURCE_COMPLETE_V1,
 ) -> tuple[bool, str | None, dict]:
     """严格校验单个分页窗口的 V6 source_complete 响应。
 
@@ -433,8 +436,10 @@ def validate_window_payload_v6(
     - 允许本窗新建共享材料暂未在本窗被引用（由后续窗引用，最终整卷权威终验把关悬空材料）。
     """
 
+    require_notes_headings = label_contract_version == LABEL_CONTRACT_SOURCE_COMPLETE
+
     def fail(message: str, *, code: str = "WINDOW_LABELS_INVALID", extra_issues: list[dict] | None = None):
-        diag = label_result_diagnostics(payload, window_blocks, valid=False)
+        diag = label_result_diagnostics(payload, window_blocks, valid=False, require_notes_headings=require_notes_headings)
         if extra_issues:
             diag["issues"] = [*diag["issues"], *extra_issues]
         elif not diag["issues"]:
@@ -444,6 +449,8 @@ def validate_window_payload_v6(
             diag["code"] = code
         return False, message, diag
 
+    if label_contract_version not in (LABEL_CONTRACT_SOURCE_COMPLETE_V1, LABEL_CONTRACT_SOURCE_COMPLETE):
+        return fail("分页窗口不支持任务冻结的定位契约")
     if not isinstance(payload, dict) or payload.get("schema_version") != LABEL_SCHEMA_VERSION_V6:
         return fail("标签协议版本不受支持")
     if set(payload) != _V6_ROOT_KEYS:
@@ -569,7 +576,9 @@ def validate_window_payload_v6(
                 if not raw_text.strip():
                     return "无可用文字来源必须显式返回 segments:null"
                 try:
-                    segment_ranges(raw_text, segments)
+                    segment_ranges(
+                        raw_text, segments, require_notes_headings=require_notes_headings and owner_type == "question",
+                    )
                 except ValueError as exc:
                     issues.append(
                         {

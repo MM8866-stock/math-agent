@@ -83,6 +83,13 @@ jobs:
             tests/test_jsonb_contracts.py \
             tests/test_state_machine_matrix.py \
             tests/test_review_audit_and_baseline.py \
+            tests/test_label_contract_source_complete.py \
+            tests/test_label_contract_correction_flow.py \
+            tests/test_layout_text_bindings.py \
+            tests/test_layout_windowing.py \
+            tests/test_execution_config.py::test_historical_layout_record_completeness_ignores_the_new_contract_field \
+            tests/test_question_source_bundle.py::test_assembly_fingerprint_versions_new_notes_contract_without_invalidating_history \
+            tests/test_question_source_bundle.py::test_visual_fingerprint_separates_v2_and_rejects_unknown_contract \
             tests/test_ai_review_safeguards.py \
             tests/test_ai_review_source_state_conflict.py \
             tests/test_zjw_approval_figure_gate.py \

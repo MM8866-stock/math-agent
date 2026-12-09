@@ -19,10 +19,13 @@ from app.services.imports.layout_graphic_semantics import (
 from app.services.imports.layout_labels import manifest_from_block_labels
 from app.services.imports.layout_labels_v6 import validate_block_labels_v6
 from app.services.imports.layout_text_semantics import (
+    LABEL_CONTRACT_SOURCE_COMPLETE,
+    LABEL_CONTRACT_SOURCE_COMPLETE_V1,
     LABEL_SCHEMA_VERSION_V6 as V6,
     binding_text,
     segment_ranges,
 )
+from app.services.imports.layout_windowing import validate_window_payload_v6
 from app.services.imports.mineru_reuse_labels import (
     question_block_roles,
     validate_block_roles,
@@ -88,9 +91,9 @@ def wire():
     return blocks, payload
 
 
-def assembly_sample():
-    blocks, payload = wire()
-    labels, _, _, error = validate_block_labels_v6(payload, blocks)
+def assembly_sample(wire_data=None, *, contract=None):
+    blocks, payload = wire_data or wire()
+    labels, _, _, error = validate_block_labels_v6(payload, blocks, label_contract_version=contract)
     assert error is None
     parts = [
         {
@@ -104,12 +107,13 @@ def assembly_sample():
             "part_id": "p2",
             "page_no": 2,
             "role": "continuation",
-            "block_ids": ["mixed"],
+            "block_ids": [b["id"] for b in blocks[1:]],
             "rect": [0, 0, 120, 50],
         },
     ]
     question = {"question_key": "q11", "parts": deepcopy(parts)}
     rows = question_block_roles(question, parts, labels, {})
+    parts_by_id = {part["part_id"]: part for part in parts}
     bundle = {
         "question_key": "q11",
         "bundle_hash": "a" * 64,
@@ -126,8 +130,8 @@ def assembly_sample():
         "blocks": [
             {
                 **deepcopy(row),
-                "page_no": part["page_no"],
-                "part_role": part["role"],
+                "page_no": parts_by_id[row["part_id"]]["page_no"],
+                "part_role": parts_by_id[row["part_id"]]["role"],
                 "markdown": block["text"],
                 "spans": [
                     {
@@ -138,7 +142,7 @@ def assembly_sample():
                     }
                 ],
             }
-            for row, part, block in zip(rows, parts, blocks, strict=True)
+            for row, block in zip(rows, blocks, strict=True)
         ],
         "issues": [],
         "figure_sources": [],
@@ -375,6 +379,176 @@ def test_student_text_fields_do_not_expose_answer_or_solution():
     student = assemble_fields(bundle, content, source_edition="student")
     assert not student["answer"] and not student["options"]
     assert TEXT not in student["stem_markdown"]
+
+
+def _wire_with_body(text, binding):
+    blocks, payload = wire()
+    blocks[1]["text"] = text
+    owner = payload["questions"][0]
+    owner["blocks"]["question_body"] = owner["blocks"].pop("option")
+    owner["text_bindings"][1] = {"block_id": "mixed", **binding}
+    return blocks, payload
+
+
+@pytest.mark.parametrize("heading", ["【标注】", "【备注】"])
+@pytest.mark.parametrize("field", ["unknown", "stem", "solution"])
+def test_current_notes_contract_rejects_mislabeled_heading_in_full_and_cross_page_window(heading, field):
+    note = f"{heading}【知识点】条件概率"
+    blocks, payload = _wire_with_body(note, {"field": field})
+    manifest, extras = manifest_from_block_labels(
+        payload, blocks, label_schema_version=V6, label_contract_version=LABEL_CONTRACT_SOURCE_COMPLETE,
+    )
+    assert manifest is None
+    issue = extras["stats"]["label_diagnostic"]["issues"][0]
+    assert issue["examples"][0]["reason"] == "notes_heading_requires_notes"
+
+    continuation = deepcopy(payload)
+    owner = continuation["questions"][0]
+    owner["blocks"].pop("question_start")
+    owner["text_bindings"].pop(0)
+    ok, _, diagnostic = validate_window_payload_v6(
+        continuation, blocks[1:], prior_question_keys={"q11"}, prior_material_keys=set(),
+        label_contract_version=LABEL_CONTRACT_SOURCE_COMPLETE,
+    )
+    assert not ok
+    assert diagnostic["issues"][0]["examples"][0]["reason"] == "notes_heading_requires_notes"
+    owner["text_bindings"][0].update(field="notes", notes_role="solution")
+    assert validate_window_payload_v6(
+        continuation, blocks[1:], prior_question_keys={"q11"}, prior_material_keys=set(),
+        label_contract_version=LABEL_CONTRACT_SOURCE_COMPLETE,
+    )[0]
+
+
+@pytest.mark.parametrize("bind_continuation", [False, True])
+def test_q23_detached_subtag_requires_its_own_binding(bind_continuation):
+    heading, subtag = "【标注】【知识点】条件概率", "【素养】数学运算"
+    blocks, payload = _wire_with_body(heading, {"field": "notes", "notes_role": "solution"})
+    blocks.append({**blocks[1], "id": "subtag", "text": subtag, "reading_order": 2})
+    owner = payload["questions"][0]
+    owner["blocks"]["question_body"].append("subtag")
+    owner["text_bindings"].append({
+        "block_id": "subtag",
+        **({"field": "notes", "notes_role": "solution"} if bind_continuation else {"field": "unknown"}),
+    })
+    bundle, content = assembly_sample((blocks, payload), contract=LABEL_CONTRACT_SOURCE_COMPLETE)
+    result = assemble_fields(bundle, content, source_edition="annotated")
+    assert result["notes_text"] == (f"{heading}\n{subtag}" if bind_continuation else heading)
+    assert result["problems"] == ([] if bind_continuation else ["block_role_unresolved"])
+    assert [r["markdown"] for r in result["assembly"]["unassigned_content"]] == ([] if bind_continuation else [subtag])
+
+
+def test_window_cannot_process_unknown_version_as_frozen_v1():
+    blocks, payload = wire()
+    ok, message, _ = validate_window_payload_v6(
+        payload, blocks, prior_question_keys=set(), prior_material_keys=set(),
+        label_contract_version="source-complete-v99",
+    )
+    assert not ok and message == "分页窗口不支持任务冻结的定位契约"
+
+
+def test_v6_mixed_source_keeps_multiple_notes_and_student_filtering():
+    segments = [
+        {"field": "notes", "notes_role": "stem", "source_text": "【备注】可用树状图表示"},
+        {"field": "answer", "source_text": "【答案】$0.4$", "source_prefix": "【答案】"},
+        {"field": "solution", "source_text": "【解析】使用条件概率公式", "source_prefix": "【解析】"},
+        {"field": "notes", "notes_role": "solution", "source_text": "【标注】【知识点】条件概率"},
+        {"field": "notes", "notes_role": "solution", "source_text": "【标注】【难度】中档"},
+    ]
+    source = "".join(segment["source_text"] for segment in segments[:3]) + "\n" + "\n".join(
+        segment["source_text"] for segment in segments[3:]
+    )
+    bundle, content = assembly_sample(
+        _wire_with_body(source, {"segments": segments}), contract=LABEL_CONTRACT_SOURCE_COMPLETE,
+    )
+    result = assemble_fields(bundle, content, source_edition="annotated")
+    notes = [s["source_text"] for s in segments if s["field"] == "notes"]
+    assert result["notes_text"] == "\n".join(notes)
+    assert result["answer"] == "$0.4$"
+    assert result["solution"] == "使用条件概率公式"
+    assert result["assembly"]["notes_source_refs"] == ["p2"]
+    assert not result["problems"] and not result["assembly"]["unassigned_content"]
+
+    student = assemble_fields(bundle, content, source_edition="student")
+    assert student["notes_text"] == notes[0]
+    assert not student["answer"] and not student["solution"] and not student["problems"]
+
+
+@pytest.mark.parametrize(("source_present", "state"), [(False, "source_absent"), (True, "not_selected"), (None, "unknown")])
+def test_note_only_body_does_not_create_answer_source(source_present, state):
+    from app.services.imports.question_source_bundle import _state
+    from app.services.imports.stages.extract import validate_visual_result
+
+    data = _wire_with_body("【标注】【知识点】条件概率", {"field": "notes", "notes_role": "solution"})
+    manifest, _ = manifest_from_block_labels(
+        data[1], data[0], label_schema_version=V6, label_contract_version=LABEL_CONTRACT_SOURCE_COMPLETE,
+    )
+    assert manifest["questions"][0]["answer_status"] == "source_absent"
+    bundle, content = assembly_sample(data, contract=LABEL_CONTRACT_SOURCE_COMPLETE)
+    bundle["answer_state"] = _state(bundle["parts"], "answer", None, source_present)
+    raw = assemble_fields(bundle, content, source_edition="annotated")
+    result = validate_visual_result(bundle, raw, source_order=1, source_edition="annotated", preserve_source_text=True)
+    assert result["answer_state"] == state and not result["answer"]
+    assert result["notes_text"] == "【标注】【知识点】条件概率"
+    assert ("answer_expected_missing" in result["problems"]) == (state == "not_selected")
+
+
+@pytest.mark.parametrize("field_heading", ["【答案】", "【解析】"])
+def test_v2_notes_cannot_swallow_explicit_fields_in_mixed_block(field_heading):
+    text = f"【备注】教师指导\n{field_heading}原文\n【标注】知识点"
+    blocks, payload = _wire_with_body(text, {"field": "notes", "notes_role": "solution"})
+    manifest, extras = manifest_from_block_labels(
+        payload, blocks, label_schema_version=V6, label_contract_version=LABEL_CONTRACT_SOURCE_COMPLETE,
+    )
+    assert manifest is None
+    assert extras["stats"]["label_diagnostic"]["issues"][0]["examples"][0]["reason"] == "notes_contains_field_heading"
+    assert validate_block_labels_v6(payload, blocks, label_contract_version=LABEL_CONTRACT_SOURCE_COMPLETE_V1)[3] is None
+
+
+def test_v2_rejects_solution_note_body_relabelled_as_student_visible():
+    segments = [
+        {"field": "notes", "notes_role": "solution", "source_text": "【标注】"},
+        {"field": "notes", "notes_role": "stem", "source_text": "【知识点】条件概率"},
+    ]
+    with pytest.raises(ValueError, match="同一行注释"):
+        segment_ranges("【标注】【知识点】条件概率", segments, require_notes_headings=True)
+
+
+def test_v2_cannot_bind_the_heading_but_leave_its_inline_content_unknown():
+    segments = [
+        {"field": "notes", "notes_role": "solution", "source_text": "【标注】"},
+        {"field": "unknown", "source_text": "【知识点】条件概率"},
+    ]
+    blocks, payload = _wire_with_body("【标注】【知识点】条件概率", {"segments": segments})
+    manifest, extras = manifest_from_block_labels(
+        payload, blocks, label_schema_version=V6, label_contract_version=LABEL_CONTRACT_SOURCE_COMPLETE,
+    )
+    assert manifest is None
+    assert extras["stats"]["label_diagnostic"]["issues"][0]["examples"][0]["reason"] == "notes_heading_requires_notes"
+
+
+@pytest.mark.parametrize(
+    ("contract", "text"), [
+        (None, "【备注】原文"),
+        (LABEL_CONTRACT_SOURCE_COMPLETE_V1, "【标注】【知识点】条件概率"),
+        (LABEL_CONTRACT_SOURCE_COMPLETE, "来源无法判定"),
+        (LABEL_CONTRACT_SOURCE_COMPLETE, "题干引用字样“【备注】”"),
+        (LABEL_CONTRACT_SOURCE_COMPLETE, "$$\n【标注】\n$$"),
+        (LABEL_CONTRACT_SOURCE_COMPLETE, "$x\\$\n【标注】\n+y$"),
+    ],
+)
+def test_unknown_keeps_source_and_requires_review_for_frozen_contracts_and_non_headings(contract, text):
+    wire_data = _wire_with_body(text, {"field": "unknown"})
+    manifest, extras = manifest_from_block_labels(
+        wire_data[1], wire_data[0], label_schema_version=V6, label_contract_version=contract,
+        replay_verified_artifact=True,
+    )
+    assert manifest is not None, extras
+    assert extras["labels"]["mixed"]["text_segments"] == [{"field": "unknown", "source_text": text}]
+    bundle, content = assembly_sample(wire_data, contract=contract)
+    result = assemble_fields(bundle, content)
+    assert result["problems"] == ["block_role_unresolved"]
+    assert result["assembly"]["unassigned_content"][0]["markdown"] == text
+    assert not result["notes_text"]
 
 
 def test_v6_text_bindings_are_part_of_sealed_roles_and_reject_mixed_versions():

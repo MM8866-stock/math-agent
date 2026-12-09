@@ -474,8 +474,9 @@ def test_locate_mineru_windowed_retries_and_patches_single_window_without_rerunn
 
     w2_state = {"calls": 0}
 
-    async def fake_request_window(model, window, pages, *, max_chars, prior_context=None, feedback=None):
+    async def fake_request_window(model, window, pages, *, max_chars, prior_context=None, feedback=None, label_contract_version=None):
         del model, max_chars, feedback
+        assert label_contract_version == LABEL_CONTRACT_SOURCE_COMPLETE
         assert len(pages) == len(window.page_numbers)
         window_calls.append((window.index, len(window.blocks), prior_context))
         if window.index == 0:

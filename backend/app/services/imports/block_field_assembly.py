@@ -4,21 +4,18 @@ from __future__ import annotations
 import math
 import re
 
+from app.services.imports.layout_text_semantics import PROTECTED_MARKDOWN
 from app.services.imports.reuse_versions import BLOCK_FIELDS_VERSION
 
 _STEM_ROLES = {"question_start", "question_body", "subquestion", "material"}
 _OPTION = re.compile(r"(?<!\S)(?:([A-H])[.．、:：)）]|[（(]([A-H])[)）])")
 _BOUNDARY = re.compile(r"【(答案|解析|解答|备注|标注)】")
-_PROTECTED = re.compile(
-    r"<table\b[^>]*>.*?</table\s*>|\$\$.*?\$\$|(?<!\\)\$(?:\\.|[^$])*?(?<!\\)\$|"
-    r"\\\(.*?\\\)|\\\[.*?\\\]|```.*?```|!\[[^\]]*\]\([^)]+\)", re.S | re.I,
-)
 
 
 def _mask(block):
     text = block["markdown"]
     chars = list(text)
-    ranges = [(m.start(), m.end()) for m in _PROTECTED.finditer(text)]
+    ranges = [(m.start(), m.end()) for m in PROTECTED_MARKDOWN.finditer(text)]
     ranges += [(s["start"], s["end"]) for s in block.get("spans") or []
                if s.get("type") in {"inline_equation", "interline_equation", "table"} or s.get("figure_id")]
     for start, end in ranges:

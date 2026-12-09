@@ -31,7 +31,7 @@ from app.services.imports.reuse_versions import REUSE_VERSION
 from app.utils.errors import BusinessError
 from tests.conftest import USER_ID
 
-pytestmark = pytest.mark.usefixtures("clean_business_tables")
+_uses_business_tables = pytest.mark.usefixtures("clean_business_tables")
 
 def _frozen_v3_layout_config() -> dict:
     """历史 `question-block-labels-v3` 冻结快照：产品已删除该模板，按历史字段构造字面量。
@@ -100,6 +100,7 @@ async def seed_chat(db):
     return binding
 
 
+@_uses_business_tables
 @pytest.mark.asyncio
 async def test_freeze_full_configuration_inherit_current_and_preview(
     active_embedding_binding, db_session, monkeypatch
@@ -158,6 +159,7 @@ async def test_freeze_full_configuration_inherit_current_and_preview(
     await db_session.rollback()
 
 
+@_uses_business_tables
 @pytest.mark.asyncio
 async def test_legacy_preview_is_read_only_and_summary_is_whitelisted(
     db_session, client
@@ -210,6 +212,7 @@ async def test_legacy_preview_is_read_only_and_summary_is_whitelisted(
     assert job.stage_inputs == inputs
 
 
+@_uses_business_tables
 @pytest.mark.asyncio
 async def test_inherited_binding_uses_requested_purpose_policy(db_session):
     await seed_chat(db_session)
@@ -228,6 +231,7 @@ async def test_inherited_binding_uses_requested_purpose_policy(db_session):
     assert compare["request_parameters"]["max_output_tokens"] == 32768
 
 
+@_uses_business_tables
 @pytest.mark.asyncio
 async def test_upload_then_explicit_reprocess_preserves_full_config(
     active_embedding_binding, db_session, client, monkeypatch, tmp_path
@@ -302,6 +306,7 @@ async def test_upload_then_explicit_reprocess_preserves_full_config(
     assert job.stage_inputs == original
 
 
+@_uses_business_tables
 @pytest.mark.asyncio
 async def test_capacities_update_live_while_credentials_and_image_capability_keep_revision(
     db_session, monkeypatch
@@ -370,6 +375,7 @@ async def test_capacities_update_live_while_credentials_and_image_capability_kee
         await db_session.run_sync(lambda db: load_frozen_model(db, first, images=True))
 
 
+@_uses_business_tables
 @pytest.mark.asyncio
 async def test_model_removal_keeps_referenced_rows_and_active_bindings(db_session):
     """移除仍被 active 绑定引用的模型不阻断保存：只改可用性，引用与历史修订不变。"""
@@ -416,6 +422,7 @@ async def test_model_removal_keeps_referenced_rows_and_active_bindings(db_sessio
     assert revision.model_configs[0]["id"] == "test-chat"
 
 
+@_uses_business_tables
 @pytest.mark.asyncio
 async def test_preview_rejects_nested_missing_config_and_unavailable_ocr(
     active_embedding_binding, db_session, monkeypatch
@@ -484,7 +491,7 @@ def test_execution_whitelist_accepts_current_v6_and_frozen_v4_v5_templates():
 
     current = mineru_layout_config()
     assert current["label_schema_version"] == "question-block-labels-v6"
-    assert current["label_contract_version"] == "source-complete-v1"
+    assert current["label_contract_version"] == "source-complete-v2"
     assert current["budgets"]["max_blocks"] == MAX_LAYOUT_BLOCKS
     assert supported_mineru_layout_config(current) is True
     for frozen in (mineru_layout_config_v4(), mineru_layout_config_v5(), mineru_layout_config_v6()):
@@ -534,6 +541,7 @@ def test_historical_layout_record_completeness_ignores_the_new_contract_field():
         mineru_layout_config_v4(),
         mineru_layout_config_v5(),
         mineru_layout_config_v6(),
+        {**mineru_layout_config_v6(), "label_contract_version": "source-complete-v1"},
         mineru_layout_config(),
         _frozen_v3_layout_config(),
     ):
@@ -578,7 +586,7 @@ def test_historical_v3_snapshot_keeps_recorded_values_and_reports_retirement():
     summary_keys = {row["key"] for row in summary["values"]}
     assert "layout_config.label_contract_version" not in summary_keys
     current_values = {row["key"]: row["value"] for row in current["values"]}
-    assert current_values["layout_config.label_contract_version"] == "source-complete-v1"
+    assert current_values["layout_config.label_contract_version"] == "source-complete-v2"
     assert current_values["layout_config.label_schema_version"] == "question-block-labels-v6"
 
 

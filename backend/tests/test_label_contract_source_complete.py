@@ -1,4 +1,4 @@
-"""source-complete-v1：非空来源必须绑定原文，空来源/未知语义与历史读取保持合法。无模型调用。"""
+"""定位来源完整契约与冻结版本回归。无模型调用。"""
 
 import json
 from copy import deepcopy
@@ -21,6 +21,7 @@ from app.services.imports.layout_labels import manifest_from_block_labels
 from app.services.imports.layout_labels_v6 import validate_block_labels_v6
 from app.services.imports.layout_text_semantics import (
     LABEL_CONTRACT_SOURCE_COMPLETE as CONTRACT,
+    LABEL_CONTRACT_SOURCE_COMPLETE_V1 as FROZEN_CONTRACT,
     LABEL_SCHEMA_VERSION_V6 as V6,
     binding_text,
     label_contract_supported,
@@ -98,6 +99,7 @@ def test_current_template_freezes_contract_and_history_does_not():
         assert "label_contract_version" not in frozen
         assert supported_mineru_layout_config(frozen) is True
     assert supported_mineru_layout_config(current) is True
+    assert supported_mineru_layout_config({**current, "label_contract_version": FROZEN_CONTRACT})
     # 缺字段不会被静默升级成 current：它精确等于历史 v6 冻结模板（null 仍是显式未知）。
     missing = {key: value for key, value in current.items() if key != "label_contract_version"}
     assert missing == mineru_layout_config_v6()
@@ -108,6 +110,7 @@ def test_current_template_freezes_contract_and_history_does_not():
 def test_label_contract_support_is_limited_to_v6_source_complete():
     assert label_contract_supported(V6, None) is True
     assert label_contract_supported(V6, CONTRACT) is True
+    assert label_contract_supported(V6, FROZEN_CONTRACT) is True
     assert label_contract_supported(V6, "source-complete-v9") is False
     assert label_contract_supported("question-block-labels-v5", CONTRACT) is False
     assert label_contract_supported("question-block-labels-v4", CONTRACT) is False
@@ -411,10 +414,13 @@ def test_old_v6_artifact_without_contract_stays_readable_for_historical_task(mon
     assert info.value.message == "块标签版本与冻结定位协议不一致"
 
 
-def test_old_artifact_is_rejected_by_the_new_frozen_contract(monkeypatch):
+@pytest.mark.parametrize("old_contract", [None, FROZEN_CONTRACT])
+def test_old_artifact_is_rejected_by_the_new_frozen_contract(monkeypatch, old_contract):
     from app.utils.errors import BusinessError
 
     labels = {"schema_version": V6}
+    if old_contract is not None:
+        labels["label_contract_version"] = old_contract
     with pytest.raises(BusinessError) as info:
         _read_context(monkeypatch, config=mineru_layout_config(), labels_payload=labels)
     assert info.value.message == "块标签契约与冻结定位配置不一致"

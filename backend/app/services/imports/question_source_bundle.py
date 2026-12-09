@@ -47,6 +47,7 @@ from copy import deepcopy
 from app.models import ImportJobStatus, ProcessingArtifact
 from app.services.imports.reuse_versions import BLOCK_FIELDS_VERSION, block_fields_enabled
 from app.services.imports.artifacts import get_or_create_artifact
+from app.services.imports.layout_text_semantics import LABEL_CONTRACT_SOURCE_COMPLETE, label_contract_supported
 from app.services.imports.limits import MAX_PDF_PAGES, MAX_QUESTION_IMAGE_BYTES, MAX_QUESTIONS as MAX_QUESTIONS, MIB
 from app.services.imports.question_source_bundle_io import (
     JSON_MIME,
@@ -174,6 +175,12 @@ def bundle_input_fingerprint(bundle: dict, stage_inputs: dict) -> str:
         "recognition_mode": _optional_text(stage_inputs.get("recognition_mode")),
         "review_policy": _optional_text(stage_inputs.get("review_policy")),
     }
+    contract = layout.get("label_contract_version")
+    if not label_contract_supported(layout.get("label_schema_version"), contract):
+        raise BusinessError(ErrorCode.VERSION_CONFLICT, "任务冻结的定位契约不受支持")
+    # 提取方式不改变冻结契约；历史任务不增加键，以保持既有指纹。
+    if contract == LABEL_CONTRACT_SOURCE_COMPLETE:
+        payload["label_contract_version"] = contract
     if assembled:
         if bundle.get("block_role_version") != BLOCK_FIELDS_VERSION:
             raise BusinessError(ErrorCode.VERSION_CONFLICT, "确认材料缺少有效块角色版本")

@@ -264,6 +264,53 @@ def test_fingerprint_accepts_list_valued_frozen_request_parameters(stored):
     ) == fingerprint
 
 
+def test_assembly_fingerprint_versions_new_notes_contract_without_invalidating_history():
+    from app.services.imports.layout_config import mineru_layout_config, mineru_layout_config_v6
+    from app.services.imports.layout_text_semantics import LABEL_CONTRACT_SOURCE_COMPLETE_V1
+    from app.services.imports.reuse_versions import BLOCK_FIELDS_VERSION, REUSE_POLICY
+
+    bundle = _draft()
+    bundle["block_role_version"] = BLOCK_FIELDS_VERSION
+    bundle["block_roles"] = [{
+        "part_id": bundle["parts"][0]["part_id"], "block_id": "b1",
+        "owner_type": "question", "owner_key": "q0001", "role": "question_start",
+    }]
+    bundle["bundle_hash"] = bundles.compute_bundle_hash(bundle)
+    inputs = {
+        "pipeline_version": "mineru-region-v1", "recognition_mode": "vision_llm",
+        "review_policy": "two-human-gates-v1", "reuse_policy": REUSE_POLICY,
+        "reuse_extraction_version": BLOCK_FIELDS_VERSION, "mineru_config": {}, "source_edition": "annotated",
+    }
+    frozen = mineru_layout_config_v6()
+    frozen_v1 = {**frozen, "label_contract_version": LABEL_CONTRACT_SOURCE_COMPLETE_V1}
+    old_fingerprint = canonical_hash({**inputs, "bundle_hash": bundle["bundle_hash"]})
+
+    for config in (frozen, frozen_v1):
+        assert bundles.bundle_input_fingerprint(bundle, {**inputs, "layout_config": config}) == old_fingerprint
+    current = mineru_layout_config()
+    fingerprint = bundles.bundle_input_fingerprint(bundle, {**inputs, "layout_config": current})
+    assert fingerprint != old_fingerprint
+    assert fingerprint == canonical_hash({
+        **inputs, "bundle_hash": bundle["bundle_hash"], "label_contract_version": current["label_contract_version"],
+    })
+
+
+def test_visual_fingerprint_separates_v2_and_rejects_unknown_contract():
+    from app.services.imports.layout_config import mineru_layout_config
+
+    bundle = _draft()
+    current = mineru_layout_config()
+
+    def fingerprint(config):
+        return bundles.bundle_input_fingerprint(bundle, {**_stage_inputs(), "layout_config": config})
+
+    legacy = {k: v for k, v in current.items() if k != "label_contract_version"}
+    assert fingerprint(legacy) == fingerprint({**current, "label_contract_version": "source-complete-v1"})
+    assert fingerprint(current) != fingerprint(legacy)
+    with pytest.raises(BusinessError, match="定位契约不受支持"):
+        fingerprint({**current, "label_contract_version": "source-complete-v99"})
+
+
 def test_fingerprint_rejects_unhashable_request_parameters(stored):
     """指纹只接受标量与标量列表；嵌套结构或超长列表必须显式拒绝。"""
 

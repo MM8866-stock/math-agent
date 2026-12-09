@@ -79,7 +79,8 @@ def manifest_from_block_labels(
         labels, questions, shared, error = None, None, None, "任务冻结的标签协议不受支持"
     diagnostic = label_result_diagnostics(
         payload, blocks, valid=labels is not None,
-        check_owner_roles=label_contract_version == LABEL_CONTRACT_SOURCE_COMPLETE and not replay_verified_artifact,
+        check_owner_roles=label_contract_version is not None and not replay_verified_artifact,
+        require_notes_headings=label_contract_version == LABEL_CONTRACT_SOURCE_COMPLETE,
     )
     stats["label_diagnostic"] = diagnostic
     if label_schema_version == LABEL_SCHEMA_VERSION_V6:

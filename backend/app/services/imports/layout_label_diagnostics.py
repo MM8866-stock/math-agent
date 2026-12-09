@@ -49,7 +49,10 @@ def owner_role_issues(payload: object, blocks: list[dict]) -> list[dict]:
     return [issue for issue in issues.values() if issue["count"]]
 
 
-def label_result_diagnostics(payload: object, blocks: list[dict], *, valid: bool, check_owner_roles: bool = False) -> dict:
+def label_result_diagnostics(
+    payload: object, blocks: list[dict], *, valid: bool,
+    check_owner_roles: bool = False, require_notes_headings: bool = False,
+) -> dict:
     """诊断不做语义归属、不修改返回值；无论成功失败都统计来源覆盖与显式未知。"""
     by_id = {block["id"]: block for block in blocks if block.get("label_input", True)}
     occurrences: dict[str, str] = {}
@@ -115,7 +118,9 @@ def label_result_diagnostics(payload: object, blocks: list[dict], *, valid: bool
                             nulls.append({"block_id": key, "path": path})
                         continue
                     try:
-                        ranges = segment_ranges(text, segments)
+                        ranges = segment_ranges(
+                            text, segments, require_notes_headings=require_notes_headings and collection == "questions",
+                        )
                     except ValueError as exc:
                         coverage_error_count += 1
                         reason = exc.code if isinstance(exc, SegmentValidationError) else "invalid_segments"

@@ -1,4 +1,4 @@
-"""source-complete-v1 阶段流程：整卷重发、有界纠错反馈、去图禁用与围栏诊断。无真实模型调用。"""
+"""来源完整契约的定位与有界纠错流程。无真实模型调用。"""
 
 import asyncio
 import json
@@ -10,9 +10,11 @@ from app.services.imports.layout_config import mineru_layout_config
 from app.services.imports.layout_labels_v6 import (
     V6_INSTRUCTION,
     V6_SOURCE_COMPLETE_INSTRUCTION,
+    V6_SOURCE_COMPLETE_V1_INSTRUCTION,
 )
 from app.services.imports.layout_text_semantics import (
     LABEL_CONTRACT_SOURCE_COMPLETE as CONTRACT,
+    LABEL_CONTRACT_SOURCE_COMPLETE_V1 as FROZEN_CONTRACT,
     LABEL_SCHEMA_VERSION_V6 as V6,
 )
 from datetime import datetime, timedelta, timezone
@@ -301,6 +303,8 @@ def test_length_finish_is_rejected_even_after_feedback_changes_the_prompt(monkey
 
 def test_source_complete_prompt_requires_text_for_nonempty_source():
     assert layout._label_instruction(V6, CONTRACT) == V6_SOURCE_COMPLETE_INSTRUCTION
+    assert layout._label_instruction(V6, FROZEN_CONTRACT) == V6_SOURCE_COMPLETE_V1_INSTRUCTION
+    assert "【标注】" in V6_SOURCE_COMPLETE_INSTRUCTION and "【标注】" not in V6_SOURCE_COMPLETE_V1_INSTRUCTION
     assert layout._label_instruction(V6, None) == V6_INSTRUCTION
     assert V6_SOURCE_COMPLETE_INSTRUCTION != V6_INSTRUCTION
     assert "来源不可用" in V6_SOURCE_COMPLETE_INSTRUCTION
@@ -316,6 +320,38 @@ def test_source_complete_prompt_requires_text_for_nonempty_source():
     assert info.value.code == "REGION_LAYOUT_VERSION"
     with pytest.raises(ImportStageError):
         layout._label_instruction("question-block-labels-v5", CONTRACT)
+
+
+def test_note_mislabel_is_corrected_before_labels_are_published(monkeypatch):
+    input_blocks = leaves()
+    note = "【标注】【知识点】条件概率"
+    input_blocks[1]["text"] = note
+    calls = []
+
+    async def request(model, sent, pages, *, max_chars, label_schema_version, label_contract_version, feedback):
+        calls.append(feedback)
+        data = good_payload()
+        owner = data["questions"][0]
+        owner["blocks"]["answer"] = owner["blocks"].pop("question_body")
+        binding = {"block_id": "p1b1", "field": "unknown"}
+        if feedback is not None:
+            assert feedback["issues"][0]["examples"] == [{
+                "block_id": "p1b1", "path": "$.questions[0].text_bindings[1].segments",
+                "reason": "notes_heading_requires_notes",
+            }]
+            binding.update(field="notes", notes_role="solution")
+        owner["text_bindings"][1] = binding
+        return data
+
+    records = install_harness(monkeypatch, request, input_blocks=input_blocks)
+    attempt = make_attempt()
+    layout._locate_mineru(None, attempt, b"pdf")
+
+    assert calls[0] is None and len(calls) == 2
+    assert attempt["verified_labels"]["p1b1"]["text_segments"] == [
+        {"field": "notes", "notes_role": "solution", "source_text": note}
+    ]
+    assert note not in json.dumps(records[0], ensure_ascii=False)
 
 
 def request_text_base(blocks, **kwargs):
