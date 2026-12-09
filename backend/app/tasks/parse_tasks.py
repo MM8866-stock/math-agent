@@ -29,8 +29,9 @@ def dispatch_import_job(job_id: str):
 
         # Serialize admission with job deletion/state changes. Historical batches and
         # explicit reprocessing retain their existing dispatcher behavior.
-        job = session.get(ImportJob, uuid.UUID(job_id), with_for_update=True)
-        trace_id = restore_import_trace(session, job) if job else uuid.UUID(job_id).hex
+        parsed_id = uuid.UUID(job_id)
+        job = session.get(ImportJob, parsed_id, with_for_update=True)
+        trace_id = restore_import_trace(session, job) if job else parsed_id.hex
         with trace_context(trace_id):
             manifest_job = (
                 job is not None
@@ -47,7 +48,7 @@ def dispatch_import_job(job_id: str):
             from app.services.imports.ai_review_recovery import recovery_pipeline_state
 
             recovery = recovery_pipeline_state(job) if job is not None else None
-            recovery_admitted = bool(
+            recovery_admitted = (
                 manifest_job and recovery is not None
                 and job.status in (ImportJobStatus.queued, ImportJobStatus.running)
                 and session.scalar(select(ImportBatchItem.id).where(
@@ -63,20 +64,22 @@ def dispatch_import_job(job_id: str):
                 handoff_item_id = uuid.UUID(handoff["manifest_item_id"]) if isinstance(handoff, dict) else None
             except (KeyError, TypeError, ValueError, AttributeError):
                 handoff_item_id = None
-            handoff_current = True
-            if isinstance(handoff, dict) and handoff.get("status") == "active" and job.status in (ImportJobStatus.queued, ImportJobStatus.running) and not job.cancel_requested:
+            handoff_active = isinstance(handoff, dict) and handoff.get("status") == "active"
+            if (
+                handoff_active
+                and job.status in (ImportJobStatus.queued, ImportJobStatus.running)
+                and not job.cancel_requested
+            ):
                 from app.services.imports.ai_review_recovery import assert_recrop_handoff_current_sync
                 from app.services.imports.stages.prepare_pdf import ImportStageSuperseded
                 try:
                     assert_recrop_handoff_current_sync(session, job)
                 except ImportStageSuperseded:
-                    handoff_current = False
-            if not handoff_current:
-                # 来源已被后续操作取代，不修改后继状态，也不反复派发旧阶段。
-                session.commit()
-                return
-            handoff_admitted = bool(
-                manifest_job and handoff_current and handoff_item_id is not None and handoff.get("status") == "active"
+                    # 来源已被后续操作取代，不修改后继状态，也不反复派发旧阶段。
+                    session.commit()
+                    return
+            handoff_admitted = (
+                manifest_job and handoff_active and handoff_item_id is not None
                 and marker.get("manifest_item_id") == str(handoff_item_id)
                 and job.status in (ImportJobStatus.queued, ImportJobStatus.running)
                 and job.current_stage is not None and job.current_stage.value in
@@ -89,7 +92,7 @@ def dispatch_import_job(job_id: str):
                     ImportBatchItem.id == handoff_item_id,
                 )) is not None
             )
-            admitted = handoff_current and (recovery_admitted or handoff_admitted or not manifest_job or (
+            admitted = recovery_admitted or handoff_admitted or not manifest_job or (
                 job.status in (ImportJobStatus.queued, ImportJobStatus.running)
                 and session.scalar(
                     select(ImportBatchItem.id).where(
@@ -99,10 +102,9 @@ def dispatch_import_job(job_id: str):
                     )
                 )
                 is not None
-            ))
-            marker = (job.stage_states or {}).get("ai_review_recovery") if job is not None else None
-            if (isinstance(marker, dict) and marker.get("mode") == "current_model_review_only"
-                    and not marker.get("pipeline_finished_at")):
+            )
+            review_only = isinstance(marker, dict) and marker.get("mode") == "current_model_review_only"
+            if review_only and not marker.get("pipeline_finished_at"):
                 # 重复投递包括操作结束后的迟到消息，都不能进入原下游管线。
                 active = (marker.get("status") in {"pending", "running"}
                           and job.status in (ImportJobStatus.queued, ImportJobStatus.running))
@@ -114,38 +116,40 @@ def dispatch_import_job(job_id: str):
                     operation_id = marker.get("operation_id")
                     try:
                         if admitted and not job.cancel_requested:
-                            run_ai_review(session, uuid.UUID(job_id))
+                            run_ai_review(session, parsed_id)
                         else:
-                            stop_review_only(session, uuid.UUID(job_id), operation_id, reason="manifest_changed", invalid_only=True)
+                            stop_review_only(session, parsed_id, operation_id, reason="manifest_changed", invalid_only=True)
                     except ImportStageSuperseded:
                         # 其他存活执行者可能持有租约；只有取消或来源失效才能结束本操作。
                         session.rollback()
-                        current = session.get(ImportJob, uuid.UUID(job_id), with_for_update=True, populate_existing=True)
+                        current = session.get(ImportJob, parsed_id, with_for_update=True, populate_existing=True)
                         from app.services.imports.ai_review_recovery import assert_recovery_current_sync
                         try:
                             if current is not None:
                                 assert_recovery_current_sync(session, current)
                         except ImportStageSuperseded:
-                            stop_review_only(session, uuid.UUID(job_id), operation_id, reason="recovery_stale", invalid_only=True)
+                            stop_review_only(session, parsed_id, operation_id, reason="recovery_stale", invalid_only=True)
                         else:
                             session.rollback()
                     except Exception:
                         logger.error("review-only recovery failed for job %s", job_id)
-                        stop_review_only(session, uuid.UUID(job_id), operation_id, reason="execution_failed")
+                        stop_review_only(session, parsed_id, operation_id, reason="execution_failed")
                 return
-            if (isinstance(marker, dict) and marker.get("mode") == "current_model_review_only"
-                    and not (isinstance(handoff, dict) and handoff.get("status") == "active")
-                    and job.status in (ImportJobStatus.succeeded, ImportJobStatus.failed)):
+            if (
+                review_only
+                and not handoff_active
+                and job.status in (ImportJobStatus.succeeded, ImportJobStatus.failed)
+            ):
                 session.commit()
                 return
             # 重裁已结束的迟到消息只同步结果，不能把 failed 主流程当成重试重新执行。
-            handoff_terminal = (isinstance(handoff, dict) and handoff.get("status") == "active"
+            handoff_terminal = (handoff_active
                                 and job.status in (ImportJobStatus.succeeded, ImportJobStatus.failed,
                                                    ImportJobStatus.cancelled, ImportJobStatus.skipped_duplicate))
-            queue_next = run_import_job(session, uuid.UUID(job_id)) if admitted and not handoff_terminal else False
+            queue_next = run_import_job(session, parsed_id) if admitted and not handoff_terminal else False
             from app.services.imports.batch_execution import sync_item_from_job
 
-            job = session.get(ImportJob, uuid.UUID(job_id), with_for_update=True, populate_existing=True)
+            job = session.get(ImportJob, parsed_id, with_for_update=True, populate_existing=True)
             if job is not None:
                 restore_import_trace(session, job)
             batch_id, should_advance = (
@@ -248,7 +252,7 @@ def _job_requires_dispatch(job: ImportJob, *, now: datetime) -> bool:
     if stage == "embedding" and isinstance(review, dict) and review.get("status") == "running":
         # 先前的 recover_dead_leases 只会释放本机已证实死亡的 owner；超时、
         # 无 owner 或异机 owner 都不是死亡证据，不反复派发同一次模型审核。
-        return bool(job.cancel_requested)
+        return job.cancel_requested
     if job.status is ImportJobStatus.queued:
         return True
     state = dict((job.stage_states or {}).get(stage) or {}) if stage else {}

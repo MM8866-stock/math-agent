@@ -72,6 +72,12 @@ _MINERU_REGION_ORDER = (
     "routing",
 )
 _ZJW_QUESTION_ORDER = ("extracting_questions", "embedding", "deduplicating", "routing")
+_STAGE_ORDERS = {
+    PIPELINE_LEGACY: STAGE_ORDER,
+    PIPELINE_REGION: _REGION_ORDER,
+    PIPELINE_MINERU_REGION: _MINERU_REGION_ORDER,
+    PIPELINE_ZJW_QUESTION: _ZJW_QUESTION_ORDER,
+}
 _RUNNERS = {
     "preparing_pdf": prepare_standard_pdf,
     "mineru": run_mineru,
@@ -95,14 +101,7 @@ def next_stage(stage: str | None, *, status: str | None = None, pipeline: str | 
             version = pipeline_version({"pipeline_version": pipeline})
         except BusinessError:
             return None
-    if version == PIPELINE_MINERU_REGION:
-        order = _MINERU_REGION_ORDER
-    elif version == PIPELINE_REGION:
-        order = _REGION_ORDER
-    elif version == PIPELINE_ZJW_QUESTION:
-        order = _ZJW_QUESTION_ORDER
-    else:
-        order = STAGE_ORDER
+    order = _STAGE_ORDERS[version]
     if stage is None:
         return order[0]
     try:
@@ -113,25 +112,21 @@ def next_stage(stage: str | None, *, status: str | None = None, pipeline: str | 
 
 def dispatch_decision(stage: str | None, stage_inputs, status: str | None) -> str:
     """返回 run、pause 或 fail。错阶段失败，不会改跑 splitting。"""
+    decision, _ = _dispatch_plan(stage, stage_inputs, status)
+    return decision
 
+
+def _dispatch_plan(stage: str | None, stage_inputs, status: str | None) -> tuple[str, str | None]:
     if status == "awaiting_region_review" or stage == "awaiting_region_review":
-        return "pause"
+        return "pause", None
     try:
         version = pipeline_version(stage_inputs)
     except BusinessError:
-        return "fail"
+        return "fail", None
     current = stage or "preparing_pdf"
-    if version == PIPELINE_MINERU_REGION:
-        allowed = _MINERU_REGION_ORDER
-    elif version == PIPELINE_REGION:
-        allowed = _REGION_ORDER
-    elif version == PIPELINE_ZJW_QUESTION:
-        allowed = _ZJW_QUESTION_ORDER
-    else:
-        allowed = STAGE_ORDER
-    if current not in allowed or (current not in _RUNNERS and current != "deduplicating"):
-        return "fail"
-    return "run"
+    if current not in _STAGE_ORDERS[version] or (current not in _RUNNERS and current != "deduplicating"):
+        return "fail", version
+    return "run", version
 
 
 def run_import_job(db, job_id: uuid.UUID) -> bool:
@@ -146,7 +141,7 @@ def run_import_job(db, job_id: uuid.UUID) -> bool:
         logger.info("import job %s stage %s started", job_id, stage,
                     extra={"job_id": str(job_id), "stage": stage})
         try:
-            queue_next = _run_import_job_locked(db, job_id, job)
+            queue_next = _run_import_job_locked(db, job_id, job, stage)
         except Exception as exc:
             logger.error("import job %s stage %s failed (%s)", job_id, stage, type(exc).__name__,
                          extra={"job_id": str(job_id), "stage": stage})
@@ -156,7 +151,7 @@ def run_import_job(db, job_id: uuid.UUID) -> bool:
         return queue_next
 
 
-def _run_import_job_locked(db, job_id: uuid.UUID, job: ImportJob) -> bool:
+def _run_import_job_locked(db, job_id: uuid.UUID, job: ImportJob, stage: str) -> bool:
     if job.status in {ImportJobStatus.succeeded, ImportJobStatus.cancelled, ImportJobStatus.skipped_duplicate}:
         db.commit()
         return False
@@ -164,8 +159,7 @@ def _run_import_job_locked(db, job_id: uuid.UUID, job: ImportJob) -> bool:
         _cancel(db, job)
         db.commit()
         return False
-    stage = job.current_stage.value if job.current_stage else "preparing_pdf"
-    decision = dispatch_decision(stage, job.stage_inputs, job.status.value if job.status else None)
+    decision, version = _dispatch_plan(stage, job.stage_inputs, job.status.value)
     if decision == "pause":
         db.commit()
         return False
@@ -181,15 +175,10 @@ def _run_import_job_locked(db, job_id: uuid.UUID, job: ImportJob) -> bool:
     if retired and job.status in {ImportJobStatus.queued, ImportJobStatus.running}:
         logger.warning("import job %s stage %s failed: retired locating protocol", job_id, stage,
                        extra={"job_id": str(job_id), "stage": stage})
-        _fail_retired_locating(db, job, stage, retired)
+        _fail_route(db, job, stage=stage, code="REGION_LAYOUT_VERSION", message=retired)
         db.commit()
         return False
-    previous_stage = stage
     previous_status = job.status
-    try:
-        version = pipeline_version(job.stage_inputs)
-    except BusinessError:
-        version = None
     if stage == "deduplicating":
         try:
             assert_recovery_current_sync(db, job)
@@ -287,25 +276,23 @@ def _run_import_job_locked(db, job_id: uuid.UUID, job: ImportJob) -> bool:
         db.commit()
         return False
     routing_status = ((job.stage_states or {}).get("routing") or {}).get("status")
-    # 分流成功即收尾：新版只登记题目审核，旧版才切换试卷的当前结果。
-    if job.current_stage == ImportJobStage.routing and routing_status == "succeeded":
-        _finalize(db, job)
-        db.commit()
-        return False
-    # 新版若停在人工审核而不是 succeeded，同样不替换正式试卷关联。
+    question_review_pipeline = version in {PIPELINE_MINERU_REGION, PIPELINE_ZJW_QUESTION}
+    # 分流成功即收尾，新版停在人工审核时也登记待审核结果。
     if (
-        version in {PIPELINE_MINERU_REGION, PIPELINE_ZJW_QUESTION}
-        and job.current_stage == ImportJobStage.routing
-        and routing_status == "awaiting_human_review"
+        job.current_stage == ImportJobStage.routing
+        and (
+            routing_status == "succeeded"
+            or (question_review_pipeline and routing_status == "awaiting_human_review")
+        )
     ):
         _finalize(db, job)
         db.commit()
         return False
     # 阶段和状态都没变，说明这次没有推进。不再排队，避免空转。
     if (
-        version in {PIPELINE_MINERU_REGION, PIPELINE_ZJW_QUESTION}
+        question_review_pipeline
         and job.current_stage is not None
-        and job.current_stage.value == previous_stage
+        and job.current_stage.value == stage
         and job.status == previous_status
     ):
         db.commit()
@@ -416,56 +403,32 @@ def _record_question_review(db, job) -> None:
     prune_superseded_failed_jobs_sync(db, paper_id=job.paper_id, keep_job_id=job.id)
 
 
-def _fail_route(db, job) -> None:
-    """当前阶段不属于这条冻结流水线。失败且不可重试，禁止退回旧切题。"""
+def _fail_route(
+    db,
+    job,
+    *,
+    stage: str | None = None,
+    code: str = "PIPELINE_STAGE_UNSUPPORTED",
+    message: str = "导入阶段与冻结流水线不匹配，未回退到历史切题",
+) -> None:
+    """冻结流水线或定位协议不允许派发时，以不可重试的失败收尾。"""
     now = datetime.now(timezone.utc)
-    stage = job.current_stage.value if job.current_stage else "dispatch"
-    message = "导入阶段与冻结流水线不匹配，未回退到历史切题"
+    if stage is None:
+        stage = job.current_stage.value if job.current_stage else "dispatch"
     states = dict(job.stage_states or {})
     state = dict(states.get(stage) or {})
     state.update(
         {
             "status": "failed",
             "finished_at": now.isoformat(),
-            "error": {"code": "PIPELINE_STAGE_UNSUPPORTED", "message": message, "retryable": False},
+            "error": {"code": code, "message": message, "retryable": False},
         }
     )
     states[stage] = state
     job.stage_states = states
     job.status = ImportJobStatus.failed
     job.finished_at = now
-    job.error_code = "PIPELINE_STAGE_UNSUPPORTED"
-    job.error_detail = {"message": message, "retryable": False}
-    db.add(
-        AuditEvent(
-            entity_type="import_job",
-            entity_id=job.id,
-            action="import.pipeline_route_rejected",
-            actor_role="system",
-            reason=message,
-            import_job_id=job.id,
-            paper_id=job.paper_id,
-        )
-    )
-
-
-def _fail_retired_locating(db, job, stage: str, message: str) -> None:
-    """冻结的定位协议已退役而后续仍需定位：在派发前失败关闭，不运行任何阶段、不发外部请求。"""
-    now = datetime.now(timezone.utc)
-    states = dict(job.stage_states or {})
-    state = dict(states.get(stage) or {})
-    state.update(
-        {
-            "status": "failed",
-            "finished_at": now.isoformat(),
-            "error": {"code": "REGION_LAYOUT_VERSION", "message": message, "retryable": False},
-        }
-    )
-    states[stage] = state
-    job.stage_states = states
-    job.status = ImportJobStatus.failed
-    job.finished_at = now
-    job.error_code = "REGION_LAYOUT_VERSION"
+    job.error_code = code
     job.error_detail = {"message": message, "retryable": False}
     db.add(
         AuditEvent(

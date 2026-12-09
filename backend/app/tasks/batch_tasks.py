@@ -24,12 +24,12 @@ from app.services.imports.batch_execution import (
 from app.services.imports.worker_leases import restore_import_trace
 from app.utils.tracing import normalize_trace_id, trace_context
 from app.tasks.celery_app import celery_app
-from app.tasks.parse_tasks import dispatch_import_job, try_dispatch_import_job
+from app.tasks.parse_tasks import try_dispatch_import_job
 
 logger = logging.getLogger(__name__)
 
 
-def try_advance_batch(batch_id, *, dispatcher=None, trace_id: str | None = None):
+def try_advance_batch(batch_id, *, dispatcher=None, trace_id: str | None = None) -> bool:
     with trace_context(trace_id):
         try:
             (dispatcher or advance_import_batch_task.delay)(str(batch_id))
@@ -42,15 +42,16 @@ def try_advance_batch(batch_id, *, dispatcher=None, trace_id: str | None = None)
 @celery_app.task(name="app.tasks.advance_import_batch")
 def advance_import_batch_task(batch_id: str) -> None:
     with SyncSessionLocal() as session:
+        parsed_id = uuid.UUID(batch_id)
         # A read before advance does not take the batch lock ahead of config locks.
-        batch = session.get(ImportBatch, uuid.UUID(batch_id))
+        batch = session.get(ImportBatch, parsed_id)
         authority = normalize_trace_id(batch.trace_id) if batch else None
-        with trace_context(authority or uuid.UUID(batch_id).hex):
-            job_id = advance_batch(session, uuid.UUID(batch_id))
+        with trace_context(authority or parsed_id.hex):
+            job_id = advance_batch(session, parsed_id)
             if job_id:
                 job = session.get(ImportJob, job_id)
                 with trace_context(normalize_trace_id(job.trace_id) or job.id.hex):
-                    try_dispatch_import_job(job_id, dispatcher=dispatch_import_job.delay)
+                    try_dispatch_import_job(job_id)
 
 
 def reconcile_import_batch_executions(session, *, dispatcher=None) -> dict[str, int]:
@@ -137,8 +138,7 @@ def reconcile_import_batch_executions(session, *, dispatcher=None) -> dict[str, 
     session.commit()
     dispatched = 0
     for batch_id, trace_id in ready:
-        with trace_context(trace_id):
-            dispatched += bool(try_advance_batch(batch_id, dispatcher=dispatcher))
+        dispatched += try_advance_batch(batch_id, dispatcher=dispatcher, trace_id=trace_id)
     return {
         "scanned": len(batches),
         "dispatched": dispatched,
