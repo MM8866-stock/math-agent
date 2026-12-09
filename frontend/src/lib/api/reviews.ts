@@ -6,8 +6,6 @@
 import { api } from './client'
 import type {
   RecognitionReviewDetailDto,
-  FigureSupplementDto,
-  FigureSupplementResultDto,
   SourceComparisonDto,
 } from './types'
 
@@ -69,15 +67,6 @@ export async function getCandidateFigure(candidateId: string, artifactId: string
   const { data } = await api.get<Blob>(
     `/question-candidates/${candidateId}/figures/${encodeURIComponent(artifactId)}`,
     { responseType: 'blob', signal },
-  )
-  return data
-}
-
-/** 为候选项补充一张配图，返回补图结果。 */
-export async function supplementCandidateFigure(candidateId: string, payload: FigureSupplementDto) {
-  const { data } = await api.post<FigureSupplementResultDto>(
-    `/question-candidates/${candidateId}/figures`,
-    payload,
   )
   return data
 }

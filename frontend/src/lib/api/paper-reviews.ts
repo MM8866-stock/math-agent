@@ -1,5 +1,5 @@
 import { api, definedParams } from './client'
-import type { CandidateDto, PaginatedResponse, ReviewActionDto, ReviewBatchItemDto, ReviewItemDto } from './types'
+import type { CandidateDto, PaginatedResponse, ReviewActionDto, ReviewItemDto } from './types'
 
 export type PaperReviewFilter = 'actionable' | 'all' | 'completed'
 export type PaperCandidateFilter = 'all' | 'pending' | 'approved' | 'rejected' | 'regenerating' | 'failed' | 'history'
@@ -45,17 +45,6 @@ export interface PaperCandidateListDto extends PaginatedResponse<PaperCandidateD
   paper?: PaperReviewSummaryDto | null
 }
 
-export interface PaperApprovalDto {
-  items: ReviewBatchItemDto[]
-  rejected_items: ReviewBatchItemDto[]
-}
-
-export interface PaperApprovalResultDto {
-  approved: number
-  regeneration_queued: number
-  paper_registered: boolean
-}
-
 export async function listReviewPapers(params: { status?: PaperReviewFilter; page?: number; page_size?: number } = {}, signal?: AbortSignal) {
   const { data } = await api.get<PaginatedResponse<ReviewPaperDto>>('/reviews/papers', {
     params: definedParams({ page: 1, page_size: 20, ...params }), signal,
@@ -67,11 +56,6 @@ export async function listPaperCandidates(paperId: string, params: { status?: Pa
   const { data } = await api.get<PaperCandidateListDto>(`/reviews/papers/${encodeURIComponent(paperId)}/candidates`, {
     params: definedParams({ page: 1, page_size: 20, ...params }), signal,
   })
-  return data
-}
-
-export async function approveReviewPaper(paperId: string, payload: PaperApprovalDto) {
-  const { data } = await api.post<PaperApprovalResultDto>(`/reviews/papers/${encodeURIComponent(paperId)}/approve`, payload)
   return data
 }
 

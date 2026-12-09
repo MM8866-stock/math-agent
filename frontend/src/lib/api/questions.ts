@@ -5,7 +5,6 @@
 
 import { api, definedParams } from './client'
 import type {
-  AuditEventDto,
   DuplicateCandidateDto,
   PaginatedResponse,
   QuestionDeletionResultDto,
@@ -73,14 +72,6 @@ export async function getSimilarQuestions(questionId: string, limit = 10) {
   const { data } = await api.get<SimilarQuestionsResponse>(
     `/questions/${questionId}/similar`,
     { params: { limit } },
-  )
-  return data
-}
-
-/** 获取题目的审计事件列表。 */
-export async function getQuestionAuditEvents(questionId: string) {
-  const { data } = await api.get<{ items: AuditEventDto[] }>(
-    `/questions/${questionId}/audit-events`,
   )
   return data
 }
