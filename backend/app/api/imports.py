@@ -50,6 +50,11 @@ router = APIRouter(prefix="/imports", tags=["imports"])
 result_router = APIRouter(prefix="/import-jobs", tags=["imports"])
 
 
+def _dispatch_job(job_id: uuid.UUID, trace_id: str | None) -> bool:
+    with trace_context(normalize_trace_id(trace_id) or job_id.hex):
+        return try_dispatch_import_job(job_id, dispatcher=dispatch_import_job.delay)
+
+
 class ZjwBatchRequest(BaseModel):
     """Mixed detail/list URL discovery request.
 
@@ -238,8 +243,7 @@ async def cancel_import_job(job_id: uuid.UUID, identity: Identity = Depends(get_
 async def retry_import_job(job_id: uuid.UUID, identity: Identity = Depends(get_current_identity), db: AsyncSession = Depends(get_async_session)):
     """重试导入任务并投递 Celery 执行，返回任务详情。"""
     job = await retry_job(db, job_id=job_id, identity=identity)
-    with trace_context(normalize_trace_id(getattr(job, "trace_id", None)) or job.id.hex):
-        try_dispatch_import_job(job.id, dispatcher=dispatch_import_job.delay)
+    _dispatch_job(job.id, getattr(job, "trace_id", None))
     return await get_import_job(db, job.id, identity=identity)
 
 
@@ -262,8 +266,7 @@ async def retry_import_ai_review(
         db, job_id=job_id, operation_id=body.operation_id, identity=identity,
     )
     if dispatch:
-        with trace_context(normalize_trace_id(getattr(job, "trace_id", None)) or job.id.hex):
-            try_dispatch_import_job(job.id, dispatcher=dispatch_import_job.delay)
+        _dispatch_job(job.id, getattr(job, "trace_id", None))
     return await get_import_job(db, job.id, identity=identity)
 
 
@@ -277,8 +280,7 @@ async def recover_import_ai_review_current_model(
     """使用当前独立审核模型，仅重审旧模型不可用或调用失败且未人工处理的候选。"""
     job, dispatch = await recover_with_current_model(db, job_id=job_id, operation_id=body.operation_id, identity=identity)
     if dispatch:
-        with trace_context(normalize_trace_id(getattr(job, "trace_id", None)) or job.id.hex):
-            try_dispatch_import_job(job.id, dispatcher=dispatch_import_job.delay)
+        _dispatch_job(job.id, getattr(job, "trace_id", None))
     return await get_import_job(db, job.id, identity=identity)
 
 
@@ -292,8 +294,7 @@ async def recover_import_layout_capacity(
     """显式恢复同源零调用容量失败；重投由持久单次预算守住，不重新 OCR。"""
     job, dispatch = await recover_layout_capacity(db, job_id=job_id, body=body, actor=identity)
     if dispatch:
-        with trace_context(normalize_trace_id(getattr(job, "trace_id", None)) or job.id.hex):
-            dispatch = try_dispatch_import_job(job.id, dispatcher=dispatch_import_job.delay)
+        dispatch = _dispatch_job(job.id, getattr(job, "trace_id", None))
     return {"job_id": str(job.id), "status": job.status.value,
             "operation_id": str(body.operation_id), "dispatched": dispatch,
             "max_input_chars": MAX_LAYOUT_INPUT_CHARS, "max_layout_calls": 1}
@@ -303,8 +304,7 @@ async def recover_import_layout_capacity(
 async def reprocess_import_job(job_id: uuid.UUID, body: ReprocessRequest, identity: Identity = Depends(get_current_identity), db: AsyncSession = Depends(get_async_session)):
     """按指定模式创建重处理任务并投递执行，返回新任务详情。"""
     job = await create_reprocess_job(db, job_id=job_id, mode=body.mode, identity=identity, source_job_id=body.source_job_id, markdown_artifact_id=body.markdown_artifact_id, pipeline_version=body.pipeline_version, configuration_mode=body.configuration_mode)
-    with trace_context(normalize_trace_id(getattr(job, "trace_id", None)) or job.id.hex):
-        try_dispatch_import_job(job.id, dispatcher=dispatch_import_job.delay)
+    _dispatch_job(job.id, getattr(job, "trace_id", None))
     return await get_import_job(db, job.id, identity=identity)
 
 
@@ -382,8 +382,7 @@ async def import_local_pdf(
             "File import could not be created",
         ) from exc
     if not result.duplicate:
-        with trace_context(normalize_trace_id(result.trace_id) or result.job_id.hex):
-            try_dispatch_import_job(result.job_id, dispatcher=dispatch_import_job.delay)
+        _dispatch_job(result.job_id, result.trace_id)
     response.status_code = 200 if result.duplicate else 202
     return result
 
@@ -446,7 +445,7 @@ async def import_zjw_batch(
             ErrorCode.INTERNAL_ERROR,
             "ZJW discovery batch could not be created",
         ) from exc
-    return _zjw_batch_response(batch, dispatch_pending=dispatch_pending)
+    return ZjwBatchResponse(**batch_view(batch, dispatch_pending=dispatch_pending))
 
 
 @router.get("/batches/{batch_id}", response_model=ZjwBatchResponse)
@@ -469,16 +468,6 @@ async def cancel_import_discovery(
     """Request cancellation as the batch creator or an administrator."""
 
     return await _batch_manifest(db, await request_discovery_cancel(db, batch_id, identity=identity))
-
-
-def _zjw_batch_response(
-    batch: ImportBatch,
-    *,
-    dispatch_pending: bool = False,
-) -> ZjwBatchResponse:
-    """投影唯一实现放在 services，HTTP 与 RPC 共用，避免两端状态字段分叉。"""
-
-    return ZjwBatchResponse(**batch_view(batch, dispatch_pending=dispatch_pending))
 
 
 async def _batch_manifest(db, batch) -> ZjwBatchResponse:
@@ -687,8 +676,7 @@ async def confirm_import_regions(
     )
     if result.get("dispatched"):
         job = await db.get(ImportJob, job_id)
-        with trace_context(normalize_trace_id(getattr(job, "trace_id", None)) or job_id.hex):
-            try_dispatch_import_job(job_id, dispatcher=dispatch_import_job.delay)
+        _dispatch_job(job_id, getattr(job, "trace_id", None))
     return result
 
 

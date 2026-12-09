@@ -54,7 +54,12 @@ def _try_dispatch(run_id: uuid.UUID, *, trace_id: str) -> bool:
             return False
 
 
-async def _published_taxonomy(db: AsyncSession) -> MetadataTaxonomyVersion:
+@router.get("/metadata/taxonomies/current")
+async def get_current_taxonomy(
+    identity: Identity = Depends(get_current_identity),
+    db: AsyncSession = Depends(get_async_session),
+):
+    del identity
     version = await db.scalar(
         select(MetadataTaxonomyVersion)
         .where(MetadataTaxonomyVersion.status == "published")
@@ -66,16 +71,6 @@ async def _published_taxonomy(db: AsyncSession) -> MetadataTaxonomyVersion:
     )
     if version is None:
         raise BusinessError(ErrorCode.METADATA_CATALOG_UNAVAILABLE, "目录尚未发布")
-    return version
-
-
-@router.get("/metadata/taxonomies/current")
-async def get_current_taxonomy(
-    identity: Identity = Depends(get_current_identity),
-    db: AsyncSession = Depends(get_async_session),
-):
-    del identity
-    version = await _published_taxonomy(db)
     entry_count = await db.scalar(
         select(func.count(MetadataTaxonomyEntry.id)).where(
             MetadataTaxonomyEntry.taxonomy_version_id == version.id
@@ -194,7 +189,7 @@ async def create_metadata_batch(
     identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
 ):
-    limit = int(settings.METADATA_BATCH_LIMIT)
+    limit = settings.METADATA_BATCH_LIMIT
     if len(body.items) > limit:
         raise BusinessError(
             ErrorCode.PAGE_LIMIT_EXCEEDED,
@@ -205,7 +200,7 @@ async def create_metadata_batch(
     for index, item in enumerate(body.items):
         try:
             question_id = uuid.UUID(item.question_id)
-        except (TypeError, ValueError):
+        except ValueError:
             accepted.append(
                 {
                     "question_id": item.question_id,
@@ -362,7 +357,7 @@ async def post_metadata_decisions(
         if item.assessment_id is not None:
             try:
                 assessment_id = uuid.UUID(item.assessment_id)
-            except (TypeError, ValueError) as exc:
+            except ValueError as exc:
                 raise BusinessError(
                     ErrorCode.VALIDATION_ERROR, "评估 ID 不合法"
                 ) from exc

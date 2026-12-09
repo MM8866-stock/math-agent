@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import Identity, get_current_identity, require_admin
 from app.database import get_async_session
-from app.models import QuestionQuality, QuestionType
+from app.models import Question, QuestionQuality, QuestionType
 from app.schemas.question import QuestionPatch
 from pydantic import BaseModel, ConfigDict, Field
 from app.services.question_processing import jobs as processing_jobs
@@ -37,6 +37,14 @@ from app.tasks.question_embedding_tasks import (
 from app.utils.tracing import normalize_trace_id, trace_context
 
 router = APIRouter(prefix="/questions", tags=["questions"])
+
+
+def _dispatch_vector_refresh(question: Question) -> bool:
+    with trace_context(normalize_trace_id(question.embedding_trace_id) or question.id.hex):
+        return try_dispatch_embedding_refresh(
+            question.id,
+            dispatcher=dispatch_question_embedding_refresh.delay,
+        )
 
 
 @router.get("")
@@ -122,11 +130,7 @@ async def patch_question(
     figures = await question_figure_values(db, question.id)
     await db.commit()
     if vector_content_changed:
-        with trace_context(normalize_trace_id(getattr(question, "embedding_trace_id", None)) or question.id.hex):
-            try_dispatch_embedding_refresh(
-                question.id,
-                dispatcher=dispatch_question_embedding_refresh.delay,
-            )
+        _dispatch_vector_refresh(question)
     return serialize_question(
         question,
         paper_count=paper_count,
@@ -183,11 +187,7 @@ async def refresh_question_vector(
     """确认题目存在后异步投递向量刷新任务，返回是否已入队。"""
     del identity
     question = await question_or_404(db, question_id)
-    with trace_context(normalize_trace_id(getattr(question, "embedding_trace_id", None)) or question_id.hex):
-        queued = try_dispatch_embedding_refresh(
-            question_id,
-            dispatcher=dispatch_question_embedding_refresh.delay,
-        )
+    queued = _dispatch_vector_refresh(question)
     return {
         "question_id": question_id,
         "queued": queued,
