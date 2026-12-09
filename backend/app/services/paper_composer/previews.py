@@ -13,7 +13,6 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from sqlalchemy import func, select
-from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.identity import Identity
@@ -31,7 +30,7 @@ from app.services.composer_snapshots.types import CapturedQuestion
 from app.services.metadata.snapshot import canonical_hash
 from app.services.paper_composer.repository import eligible_candidates
 from app.services.paper_composer.selection import select_candidates
-from app.services.paper_composer.session import begin_composer_transaction
+from app.services.paper_composer.session import begin_composer_transaction, database_error_chain
 from app.utils.errors import BusinessError, ErrorCode
 
 ALGORITHM_VERSION = "composer-v1"
@@ -83,27 +82,15 @@ def _invalid_source() -> BusinessError:
 
 
 def _retryable_database_error(exc: BaseException) -> bool:
-    if not isinstance(exc, DBAPIError):
-        return False
-    pending: list[BaseException] = [exc]
-    visited: set[int] = set()
     states: set[str] = set()
     constraints: set[str] = set()
-    while pending:
-        error = pending.pop()
-        if id(error) in visited:
-            continue
-        visited.add(id(error))
-        state = getattr(error, "sqlstate", None) or getattr(error, "pgcode", None)
-        if isinstance(state, str):
+    for error, state in database_error_chain(exc):
+        if state is not None:
             states.add(state)
         diagnostic = getattr(error, "diag", None)
         constraint = getattr(error, "constraint_name", None) or getattr(diagnostic, "constraint_name", None)
         if isinstance(constraint, str):
             constraints.add(constraint)
-        for nested in (getattr(error, "orig", None), error.__cause__, error.__context__):
-            if isinstance(nested, BaseException):
-                pending.append(nested)
     if "40001" in states:
         return True
     return "23505" in states and (not constraints or constraints == {_RECEIPT_UNIQUE})

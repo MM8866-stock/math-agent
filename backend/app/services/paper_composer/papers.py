@@ -8,9 +8,7 @@ from pathlib import Path
 from typing import Literal
 from uuid import UUID
 
-from pydantic import ValidationError
 from sqlalchemy import func, select
-from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.identity import Identity
@@ -23,7 +21,7 @@ from app.schemas.paper_composer import (
     ComposerConditions, PaperListView, PaperSummaryView, PaperView, SaveInput,
 )
 from app.services.audit import append_audit_event
-from app.services.composer_snapshots.capture import current_source_hash
+from app.services.composer_snapshots.capture import current_source_hash, matches_snapshot_figure
 from app.services.composer_snapshots.source_locks import (
     SourceDependencyChanged, lock_source_dependencies, lock_source_papers,
 )
@@ -34,15 +32,11 @@ from app.services.paper_composer.previews import (
     compute_preview_hash, frozen_json, lock_composer_resources, paper_view,
 )
 from app.services.paper_composer.repository import eligible_candidates
-from app.services.paper_composer.session import begin_composer_transaction
+from app.services.paper_composer.session import begin_composer_transaction, database_error_chain
 from app.utils.errors import BusinessError, ErrorCode
 
 PaperState = Literal["preview", "saved"]
 _SHA256 = re.compile(r"[0-9a-f]{64}")
-_SUFFIXES = {
-    "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif",
-    "image/webp": "webp", "image/bmp": "bmp", "image/tiff": "tif",
-}
 
 
 def _not_found() -> BusinessError:
@@ -128,7 +122,7 @@ async def _fixed_items(
             or compute_preview_hash(paper, rows) != paper.preview_hash
         ):
             raise _changed()
-    except (KeyError, TypeError, ValueError, ValidationError) as exc:
+    except (KeyError, TypeError, ValueError) as exc:
         raise _changed() from exc
     return rows
 
@@ -165,18 +159,7 @@ async def _figure_rows(
     if not isinstance(figures, list) or len(rows) != len(figures):
         raise _changed()
     for position, ((reference, resource), figure) in enumerate(zip(rows, figures, strict=True)):
-        suffix = _SUFFIXES.get(resource.mime_type)
-        if (
-            reference.position != position
-            or not isinstance(figure, dict)
-            or set(figure) != {"artifact_id", "path", "role", "option_label"}
-            or figure["artifact_id"] != str(resource.id)
-            or figure["path"] != f"题图 {position + 1}"
-            or figure["role"] != reference.role
-            or figure["option_label"] != reference.option_label
-            or suffix is None
-            or resource.storage_key != f"composer/{resource.id.hex}.{suffix}"
-        ):
+        if not matches_snapshot_figure(position, reference, resource, figure):
             raise _changed()
     return rows
 
@@ -249,24 +232,6 @@ async def _verify_sources_and_resources(
             check_paper_image_budget(total_image_bytes)
 
 
-def _serialization_failure(error: BaseException) -> bool:
-    if not isinstance(error, DBAPIError):
-        return False
-    pending = [error]
-    visited: set[int] = set()
-    while pending:
-        current = pending.pop()
-        if id(current) in visited:
-            continue
-        visited.add(id(current))
-        if (getattr(current, "sqlstate", None) or getattr(current, "pgcode", None)) == "40001":
-            return True
-        for nested in (getattr(current, "orig", None), current.__cause__, current.__context__):
-            if isinstance(nested, BaseException):
-                pending.append(nested)
-    return False
-
-
 async def save_preview(
     db: AsyncSession, *, actor: Identity, paper_id: UUID, body: SaveInput,
     storage_root: Path,
@@ -287,7 +252,7 @@ async def save_preview(
                 rows = await _fixed_items(db, paper)
                 try:
                     await _verify_sources_and_resources(db, paper, rows, storage_root=storage_root)
-                except (BusinessError, ValidationError, KeyError, TypeError, ValueError) as exc:
+                except (BusinessError, KeyError, TypeError, ValueError) as exc:
                     raise _changed() from exc
                 paper.state = "saved"
                 paper.title = body.title
@@ -304,7 +269,7 @@ async def save_preview(
             return result
         except BaseException as exc:
             await db.rollback()
-            if _serialization_failure(exc):
+            if any(state == "40001" for _, state in database_error_chain(exc)):
                 if attempt == 0:
                     continue
                 raise _changed() from exc
