@@ -1205,23 +1205,3 @@ async def execute_llm_diagnostic(
         call_context,
         diagnostic_admission=diagnostic_admission,
     )
-
-
-# An explicit alias keeps sync-worker call sites readable without creating a
-# second implementation or a second retry policy.
-execute_llm_async = execute_llm
-
-
-def execute_llm_sync(
-    snapshot: LlmBindingSnapshot,
-    messages: Sequence[Message],
-    call_context: LlmCallContext,
-    **kwargs: Any,
-) -> LlmCompletion:
-    """Synchronous convenience entrypoint for workers and CLI commands only."""
-
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        return asyncio.run(execute_llm(snapshot, messages, call_context, **kwargs))
-    raise RuntimeError("Use execute_llm inside an asynchronous context")
