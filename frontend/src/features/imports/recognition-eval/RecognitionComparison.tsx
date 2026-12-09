@@ -38,7 +38,7 @@ export function splitMarkdownImages(markdown: string): Array<{ kind: 'text' | 'i
   const blocks: Array<{ kind: 'text' | 'image'; value: string }> = []
   let cursor = 0
   for (const match of markdown.matchAll(IMAGE_RE)) {
-    const index = match.index ?? 0
+    const index = match.index
     if (index > cursor) blocks.push({ kind: 'text', value: markdown.slice(cursor, index) })
     blocks.push({ kind: 'image', value: match[1] })
     cursor = index + match[0].length

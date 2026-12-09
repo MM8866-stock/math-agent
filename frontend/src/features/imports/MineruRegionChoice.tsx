@@ -13,12 +13,6 @@ export const MINERU_REGION_SELECTION = {
   pipeline_version: 'mineru-region-v1',
 } as const
 
-/** @deprecated 组卷网整卷流程已弃用，仅保留兼容标识；新建与显式新流程不得使用。 */
-export const ZJW_MINERU_REGION_SELECTION = {
-  recognition_mode: 'vision_llm',
-  pipeline_version: 'mineru-region-v1',
-} as const
-
 export const ZJW_QUESTION_SELECTION = {
   recognition_mode: 'vision_llm',
   pipeline_version: 'zjw-question-llm-v1',
@@ -42,7 +36,7 @@ export function mineruRegionAvailable(option: MineruRegionOptionDto | null | und
 export function zjwQuestionAvailable(option: RecognitionOptionsDto['zjw_question'] | null | undefined): boolean {
   return option?.available === true
     && option.pipeline_version === ZJW_QUESTION_SELECTION.pipeline_version
-    && option.recognition_mode === 'vision_llm'
+    && option.recognition_mode === ZJW_QUESTION_SELECTION.recognition_mode
     && isAiExceptionReview(option)
     && Boolean(option.model_name?.trim()) && Boolean(option.review_model_name?.trim())
 }

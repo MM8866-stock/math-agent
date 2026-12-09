@@ -20,8 +20,8 @@ export const LINK_STATUSES = ['linked', 'source_absent', 'not_selected', 'unreso
 export function v2DraftFromDetail(detail: RegionDetailV2Dto): RegionManifestV2Dto {
   return structuredClone({
     schema_version: 'question-regions-v2', questions: detail.questions,
-    shared_materials: detail.shared_materials ?? [], manual_regions: detail.manual_regions ?? [],
-    block_overrides: detail.block_overrides ?? [],
+    shared_materials: detail.shared_materials, manual_regions: detail.manual_regions,
+    block_overrides: detail.block_overrides,
   })
 }
 
@@ -312,8 +312,8 @@ export function mergeSelectedParts(
   ]
   const coveredUnselected = question.parts.flatMap((part, index) => {
     if (ids.has(part.part_id) || part.page_no !== page) return []
-    const overlaps = (part.rect[0] ?? 1000) < (union[2] ?? 0) && (part.rect[2] ?? 0) > (union[0] ?? 1000)
-      && (part.rect[1] ?? 1000) < (union[3] ?? 0) && (part.rect[3] ?? 0) > (union[1] ?? 1000)
+    const overlaps = (part.rect[0] ?? 1000) < union[2] && (part.rect[2] ?? 0) > union[0]
+      && (part.rect[1] ?? 1000) < union[3] && (part.rect[3] ?? 0) > union[1]
     return overlaps ? [index + 1] : []
   })
   if (coveredUnselected.length) throw new Error(`合并范围覆盖了未选片段 ${coveredUnselected.join('、')}；请改选相邻片段，或先调整框的范围。`)

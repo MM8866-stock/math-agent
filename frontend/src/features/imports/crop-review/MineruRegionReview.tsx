@@ -62,7 +62,7 @@ export function MineruRegionReview({ initialDetail }: { initialDetail: RegionDet
         ? '已确认裁剪，进入整卷结果复用与文本结构化；无法复用的题自动单题重解析一次，完成后进入第二次人工审核。'
         : '已确认裁剪，将按任务已冻结的配置继续处理；完成后仍需题目人工审核。'
   const [draft, setDraft] = useState(() => v2DraftFromDetail(initialDetail))
-  const [savedSnapshot, setSavedSnapshot] = useState(() => snapshot(v2DraftFromDetail(initialDetail)))
+  const [savedSnapshot, setSavedSnapshot] = useState(() => snapshot(draft))
   const [history, setHistory] = useState<RegionManifestV2Dto[]>([])
   const [page, setPage] = useState(initialDetail.coverage_pages[0] ?? 1)
   const [selectedKey, setSelectedKey] = useState('')
@@ -506,9 +506,9 @@ export function MineruRegionReview({ initialDetail }: { initialDetail: RegionDet
       <ul className="space-y-1 text-xs">{recovery.issues.map((issue, index) => <li key={`${issue.code}:${issue.block_id ?? index}`} className={issue.severity === 'error' ? 'text-red-700' : 'text-amber-900'}>{issue.severity === 'error' ? '待修' : '提示'} · {errorLabel(issue.code)}{issue.block_id ? ` · ${issue.block_id}` : ''}{issue.path ? ` · ${issue.path}` : ''}</li>)}</ul>
     </section> : null}
     {recovery && detail.blocks.length > 0 ? <button type="button" aria-expanded={showRecoveryEvidence} onClick={() => setShowRecoveryEvidence((value) => !value)} className="rounded border px-3 py-2 text-sm">{showRecoveryEvidence ? '收起来源归属处置' : '打开来源归属处置'}</button> : null}
-    {recovery && showRecoveryEvidence ? <RegionEvidencePanel embedded detail={detail} draft={draft} page={page}
-      readOnly={readOnly || detail.capabilities?.assign_blocks === false} reviewDisabled reviewed={false}
-      onReviewed={() => undefined} onAssetStatus={assetStatus} onChange={changeDraft} focusBlockId={focusBlockId}
+    {recovery && showRecoveryEvidence ? <RegionEvidencePanel detail={detail} draft={draft} page={page}
+      readOnly={readOnly || detail.capabilities?.assign_blocks === false}
+      onChange={changeDraft} focusBlockId={focusBlockId}
       onLocate={(id, value) => { setFocusBlockId(id); goPage(value) }} /> : null}
 
     <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_380px]">
@@ -578,8 +578,8 @@ export function MineruRegionReview({ initialDetail }: { initialDetail: RegionDet
       <div className="grid items-start gap-3 xl:grid-cols-2">
         <RegionManifestEditor draft={draft} blocks={detail.blocks} page={page} pageCount={detail.page_count} readOnly={readOnly}
           selectedKey={selectedKey || (pageQuestions[0]?.question_key ?? '')} onSelect={selectQuestion} onChange={changeDraft} onError={(text) => setNotice({ kind: 'error', text })} />
-        <RegionEvidencePanel embedded detail={detail} draft={draft} page={page} readOnly={readOnly} reviewDisabled reviewed={false}
-          onReviewed={() => undefined} onAssetStatus={assetStatus} onChange={changeDraft} focusBlockId="" onLocate={(_, value) => goPage(value)} />
+        <RegionEvidencePanel detail={detail} draft={draft} page={page} readOnly={readOnly}
+          onChange={changeDraft} focusBlockId="" onLocate={(_, value) => goPage(value)} />
       </div>
       <details className="text-xs text-slate-500"><summary className="cursor-pointer">证据与确认凭证</summary>
         <p className="break-all">evidence_hash: {detail.evidence_hash || '未提供'}</p>

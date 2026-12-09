@@ -18,8 +18,7 @@ function clamp(value: number, low: number, high: number): number {
 /** 校验并规范化矩形；长度或数值不合法时返回 null。 */
 export function asPageRect(rect: readonly number[]): PageRect | null {
   const [x0, y0, x1, y1] = rect
-  if (rect.length !== 4 || x0 === undefined || y0 === undefined || x1 === undefined || y1 === undefined) return null
-  if (![x0, y0, x1, y1].every(Number.isFinite) || x1 <= x0 || y1 <= y0) return null
+  if (rect.length !== 4 || ![x0, y0, x1, y1].every(Number.isFinite) || x1 <= x0 || y1 <= y0) return null
   return [x0, y0, x1, y1]
 }
 
@@ -65,13 +64,4 @@ export function nudgeRect(rect: PageRect, key: string, large: boolean): PageRect
   const delta: Record<string, PagePoint> = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }
   const move = delta[key]
   return move ? moveRect(rect, move[0], move[1]) : null
-}
-
-/** 求多个矩形的最小外接矩形；空数组返回 null。 */
-export function unionRect(rects: readonly PageRect[]): PageRect | null {
-  if (!rects.length) return null
-  return [
-    Math.min(...rects.map((rect) => rect[0])), Math.min(...rects.map((rect) => rect[1])),
-    Math.max(...rects.map((rect) => rect[2])), Math.max(...rects.map((rect) => rect[3])),
-  ]
 }
