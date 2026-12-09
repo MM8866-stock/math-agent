@@ -11,10 +11,7 @@ BACKEND_ROOT = Path(__file__).resolve().parents[2] / 'backend'
 # 未知文件、重复选择、通配或额外开关仍由 checked_args fail-closed 拒绝。
 METRICS_RETENTION_TEST = 'tests/test_model_metrics_retention_closeout.py'
 PYTHON_TESTS = frozenset({METRICS_RETENTION_TEST,
-                          'tests/test_rpc_batches.py', 'tests/test_rpc_batch_handlers.py',
                           'tests/test_paper_api.py', 'tests/test_api_auth.py',
-                          'tests/test_rpc_contract.py', 'tests/test_rpc_auth.py',
-                          'tests/test_rpc_import_queries.py',
                           'tests/test_question_api.py', 'tests/test_review_text.py',
                           'tests/test_question_figure_references.py',
                           # S2-02.4 审核读取与相似查询的 Python 参考组。

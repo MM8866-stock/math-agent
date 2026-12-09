@@ -142,10 +142,7 @@ class PythonReferenceAllowlistTests(unittest.TestCase):
                 'tests/test_mineru_region_review_gate.py',
                 'tests/test_model_metrics_retention_closeout.py', 'tests/test_paper_api.py',
                 'tests/test_question_api.py', 'tests/test_question_figure_references.py',
-                'tests/test_review_api.py', 'tests/test_review_text.py',
-                'tests/test_rpc_auth.py', 'tests/test_rpc_batch_handlers.py',
-                'tests/test_rpc_batches.py', 'tests/test_rpc_contract.py',
-                'tests/test_rpc_import_queries.py')
+                'tests/test_review_api.py', 'tests/test_review_text.py')
     S2_01_4 = ['tests/test_question_api.py', 'tests/test_paper_api.py',
                'tests/test_review_text.py', 'tests/test_question_figure_references.py', '-q']
 

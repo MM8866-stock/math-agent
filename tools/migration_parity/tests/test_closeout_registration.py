@@ -103,8 +103,8 @@ class CloseoutRegistrationTests(unittest.TestCase):
         self.assertEqual(len(methods), 16)
 
     def test_python_selection_is_exact_and_maintenance_is_not_a_java_fixture(self):
-        for name in (policy.METRICS_RETENTION_TEST, 'tests/test_rpc_batch_handlers.py',
-                     'tests/test_rpc_batches.py'):
+        for name in (policy.METRICS_RETENTION_TEST, 'tests/test_paper_api.py',
+                     'tests/test_api_auth.py'):
             with self.subTest(name=name):
                 self.assertTrue(policy.checked_args('python-test', ['-q', name]))
                 self.assertIsNone(policy.required_fixture('python-test', ['-q', name]))

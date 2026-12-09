@@ -9,9 +9,10 @@ from tools.migration_parity.model import ToolError
 class RpcInputsTests(unittest.TestCase):
     """S1-05 新增 RPC 契约输入的准入集合回归。"""
     def test_two_resource_free_rpc_files_are_admitted(self):
-        """两个无资源的 RPC 单测文件可以被 python-test 选中。"""
-        checked_args('python-test', ['tests/test_rpc_contract.py', 'tests/test_rpc_auth.py',
-                                     'tests/test_api_auth.py', '-q'])
+        """无资源的 Python 参考单测文件可以被 python-test 选中，已归档 RPC 单测不再准入。"""
+        checked_args('python-test', ['tests/test_api_auth.py', '-q'])
+        with self.assertRaises(ToolError):
+            checked_args('python-test', ['tests/test_rpc_contract.py', '-q'])
 
     def test_real_rpc_profile_and_it_group_are_admitted(self):
         """rpc-tests profile 与 postgres-it,rpc-it 的 IT 组可以被准入。"""
@@ -19,7 +20,6 @@ class RpcInputsTests(unittest.TestCase):
         checked_args('java-test', ['-Ppostgres-it,rpc-it', '-Dit.test=RpcAuthIT', 'verify'])
         checked_args('java-test',
                      ['-Ppostgres-it,rpc-it', '-Dit.test=PythonCapabilitiesIT,RpcAuthIT', 'verify'])
-        checked_args('python-test', ['tests/test_rpc_import_queries.py', '-q'])
 
     def test_rpc_it_without_postgres_it_and_unknown_profile_stay_closed(self):
         """缺少 postgres-it 的 RPC IT 与未知 profile 一律拒绝。"""

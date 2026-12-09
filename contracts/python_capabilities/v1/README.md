@@ -54,11 +54,9 @@ export TMPDIR="$PI_SCRATCH_DIR" PYTHONDONTWRITEBYTECODE=1
 
 ## Presence 与投影
 
-`ImportJobView` 完整对应 `services/imports/queries.py::_serialize` 的 20 字段。
-字段集合由 `tools/migration_parity/tests/test_rpc_job_field_parity.py` 逐键守卫：
-任一侧多一个或少一个键即失败，并打印两侧差异（Python 运行时的同一对照在
-`backend/tests/test_rpc_contract.py::test_complete_original_query_projection_and_defaults`），
-不再等到 `job_to_wire` 抛 `RPC_JOB_FIELDS`。
+`ImportJobView` 对应 `services/imports/queries.py::_serialize` 的 20 字段。
+Python 侧 gRPC 适配实现、RPC 单测与字段同步守卫已归档至 Git 标签 `archive/python-rpc-v1`
+并从主分支移除；如后续重启 Java+Python 混合模式，可从该标签恢复并重新校验字段投影。
 UUID 为规范字符串；可空 ID/string/time 用外层 message presence + 内层 value/null。
 未设置内层状态的 wrapper 非法。时间是 Timestamp，HTTP 投影为 UTC ISO（`+00:00`，保留微秒）；
 Python datetime 无时区或入站 Timestamp 不能精确表示为微秒时拒绝，不静默舍入。
@@ -75,10 +73,9 @@ HTTP 原生请求 422 仍由 HTTP 参数校验负责，RPC 的非法调用不伪
 - 深度≤32、节点≤10000、UTF-8 JSON≤256 KiB；拒绝非有限数字、重复键、无 encoding；
   非文件 RPC 响应≤2 MiB，超限失败而非截断。
 
-黄金样本 `backend/tests/rpc_fixtures/stage1_presence.json` 的 `wire_hex` 是固定 wire 字节，
-由 Python 与 Java 原生生成消息分别读回；覆盖 missing/null/空串/false/0/空数组/中文/epoch/
-null-time/微秒/9007199254740993（int64 与 JSON）与 `recognition_evaluation=false`（`a00100`）。Python 另测完整原查询投影与
-`pipeline_version=legacy_markdown`、`review_mode=manual` 缺省；默认值仍来自原查询，codec 不填造字段。
+历史黄金样本 `stage1_presence.json`（已随 Python RPC 单测归档至 `archive/python-rpc-v1`）的 `wire_hex` 为固定 wire 字节，
+覆盖 missing/null/空串/false/0/空数组/中文/epoch/
+null-time/微秒/9007199254740993（int64 与 JSON）与 `recognition_evaluation=false`（`a00100`）。默认值仍来自原查询，codec 不填造字段。
 
 ## 身份、服务与边界
 

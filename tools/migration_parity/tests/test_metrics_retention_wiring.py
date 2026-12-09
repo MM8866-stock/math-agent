@@ -23,7 +23,7 @@ from tools.migration_parity.tests.test_docker_safety import fixture
 
 ROOT = Path(__file__).resolve().parents[3]
 RETENTION_FILE = 'tests/test_model_metrics_retention_closeout.py'
-OTHER_FILE = 'tests/test_rpc_batches.py'
+OTHER_FILE = 'tests/test_paper_api.py'
 # 与夹具自带的 48/64 位口令不重合，避免「秘密出现在引导配置里」的断言被误命中。
 SECRET = '0123456789abcdef' * 4
 

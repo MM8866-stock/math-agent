@@ -41,9 +41,7 @@ def batch_view(batch: ImportBatch, *, dispatch_pending: bool = False) -> dict[st
     """把批次行投影成接口层字段；`reason` 取自 error_summary。
 
     返回**完整** ZjwBatchView 形状：清单字段（items/counts/items_truncated/current_item）
-    在没有查库时给空默认值，`batch_manifest` 再补齐真实内容。键集合与 proto 逐键一致
-    （由 `tools/migration_parity/tests/test_rpc_job_field_parity.py` 守卫），
-    因此 `batch_to_wire(batch_view(...))` 一定可编码。
+    在没有查库时给空默认值，`batch_manifest` 再补齐真实内容。
     """
 
     reason = batch.error_summary.get("reason") if batch.error_summary else None
