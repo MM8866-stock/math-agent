@@ -9,14 +9,24 @@ import { BatchConfigRefresh } from './BatchConfigRefresh'
 
 const labels: Record<string, string> = {
   discovered: '待处理', duplicate: '重复', restricted: '受限', queued: '排队中',
-  running: '处理中', awaiting_review: '待人工审核', failed: '失败', skipped: '已跳过', cancelled: '已取消',
+  running: '处理中', awaiting_review: '待人工审核', completed: '已完成', failed: '失败', skipped: '已跳过', cancelled: '已取消',
 }
 
 const COUNT_TONES: Record<string, string> = {
   running: 'border-blue-200 bg-blue-50/70 text-blue-800',
   awaiting_review: 'border-amber-200 bg-amber-50/70 text-amber-900',
+  completed: 'border-emerald-200 bg-emerald-50/70 text-emerald-800',
   failed: 'border-rose-200 bg-rose-50/80 text-rose-800',
   queued: 'border-indigo-200 bg-indigo-50/60 text-indigo-800',
+}
+
+const ACTIVE_DISCOVERY_STATUSES = new Set(['pending', 'running', 'paused'])
+const ACTIVE_EXECUTION_STATUSES = new Set(['running', 'paused'])
+
+export function isBatchCancelled(batch: { status: string; execution_status?: string }) {
+  if (ACTIVE_DISCOVERY_STATUSES.has(batch.status)) return false
+  if (batch.execution_status && ACTIVE_EXECUTION_STATUSES.has(batch.execution_status)) return false
+  return batch.status === 'cancelled' || batch.execution_status === 'cancelled'
 }
 
 export function batchStatusLabel(batch: { status: string; execution_status?: string }) {
@@ -33,7 +43,7 @@ function errorMessage(detail?: Record<string, unknown> | null, code?: string | n
   return ''
 }
 
-export function BatchManifest({ batch, busy = false, cancelling = false, onCancelDiscovery, onAction, onClose, onUpdated }: {
+export function BatchManifest({ batch, busy = false, cancelling = false, onCancelDiscovery, onAction, onClose, onUpdated, onDelete }: {
   batch: ZjwBatchDto
   onUpdated?: (batch: ZjwBatchDto) => void
   busy?: boolean
@@ -41,6 +51,7 @@ export function BatchManifest({ batch, busy = false, cancelling = false, onCance
   onCancelDiscovery: () => void
   onAction: (action: 'start' | 'resume' | 'cancel' | 'retry', itemId?: string) => void
   onClose: () => void
+  onDelete?: () => void
 }) {
   const [refreshOpen, setRefreshOpen] = useState(false)
   const canRefresh = batch.status === 'completed' && ['idle', 'paused'].includes(batch.execution_status ?? '')
@@ -64,7 +75,7 @@ export function BatchManifest({ batch, busy = false, cancelling = false, onCance
         <button type="button" onClick={onClose} className={secondaryButtonClass}>关闭批次</button>
       </header>
       <DiscoveryProgress batch={batch} cancelling={cancelling} disabled={actionsDisabled} onCancel={onCancelDiscovery} />
-      <dl className="grid grid-cols-3 gap-2 sm:grid-cols-5 lg:grid-cols-9">
+      <dl className="grid grid-cols-3 gap-2 sm:grid-cols-5 lg:grid-cols-10">
         {Object.entries(labels).map(([status, label]) => {
           const count = counts[status] ?? 0
           const tone = count > 0 ? (COUNT_TONES[status] ?? 'border-slate-300 bg-white text-slate-900') : 'border-slate-100 bg-slate-50/70 text-slate-400'
@@ -134,10 +145,11 @@ export function BatchManifest({ batch, busy = false, cancelling = false, onCance
       {refreshOpen && canRefresh ? <BatchConfigRefresh key={batch.batch_id} batchId={batch.batch_id}
         onUpdated={(next) => onUpdated?.(next)} onClose={() => setRefreshOpen(false)} /> : null}
       <div className="flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3">
-        {batch.execution_status === 'idle' ? <button type="button" className={primaryButtonClass} disabled={actionsDisabled || batch.status !== 'completed'} onClick={() => onAction('start')}>开始处理</button> : null}
+        {batch.execution_status === 'idle' && batch.status !== 'cancelled' ? <button type="button" className={primaryButtonClass} disabled={actionsDisabled || batch.status !== 'completed'} onClick={() => onAction('start')}>开始处理</button> : null}
         {batch.execution_status === 'paused' ? <button type="button" className={primaryButtonClass} disabled={actionsDisabled} onClick={() => onAction('resume')}>继续处理</button> : null}
         {canRefresh ? <button type="button" className={secondaryButtonClass} disabled={actionsDisabled} onClick={() => setRefreshOpen(true)}>刷新未开始条目的配置</button> : null}
         {batch.execution_status === 'running' || batch.execution_status === 'paused' ? <button type="button" className={dangerButtonClass} disabled={actionsDisabled} onClick={() => onAction('cancel')}>取消处理</button> : null}
+        {isBatchCancelled(batch) && onDelete ? <button type="button" className={dangerButtonClass} disabled={actionsDisabled} onClick={onDelete}>删除批次</button> : null}
       </div>
     </section>
   )

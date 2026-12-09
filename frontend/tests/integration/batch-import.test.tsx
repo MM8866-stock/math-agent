@@ -124,3 +124,76 @@ it.each(['cancel', 'retry'])('FIX-A/FIX-B sends paused %s through the existing e
   if (action === 'cancel') expect(screen.queryByRole('button', { name: '取消处理' })).not.toBeInTheDocument()
   else expect(screen.getByRole('button', { name: '取消处理' })).toBeVisible()
 })
+
+it('deletes a cancelled batch from the batch list with confirmation and closes open manifest', async () => {
+  window.history.replaceState(null, '', '/imports?batch=cancelled-batch')
+  let batches = [
+    { ...batch, batch_id: 'cancelled-batch', status: 'cancelled', execution_status: 'idle' },
+    { ...batch, batch_id: 'active-batch', status: 'completed', execution_status: 'idle' },
+  ]
+  let deleteCalls = 0
+  server.use(
+    http.get(`${BASE}/imports/batches`, () => HttpResponse.json({ items: batches, total: batches.length, page: 1, page_size: 20 })),
+    http.get(`${BASE}/imports/batches/cancelled-batch`, () => HttpResponse.json(batches[0])),
+    http.delete(`${BASE}/imports/batches/cancelled-batch`, () => {
+      deleteCalls += 1
+      batches = batches.filter((item) => item.batch_id !== 'cancelled-batch')
+      return HttpResponse.json({ batch_id: 'cancelled-batch', deleted_batches: 1, deleted_items: 0, deleted_papers: 0 })
+    }),
+  )
+  render(<ImportCenter />)
+  expect(await screen.findByRole('region', { name: '采集批次清单' })).toBeVisible()
+  await userEvent.click(screen.getByRole('button', { name: '采集批次' }))
+  expect(await screen.findByRole('button', { name: '删除批次 cancelled-batch' })).toBeVisible()
+  expect(screen.queryByRole('button', { name: '删除批次 active-batch' })).not.toBeInTheDocument()
+
+  await userEvent.click(screen.getByRole('button', { name: '删除批次 cancelled-batch' }))
+  await userEvent.click(await screen.findByRole('button', { name: '确认删除批次' }))
+
+  await waitFor(() => expect(deleteCalls).toBe(1))
+  expect(screen.queryByRole('region', { name: '采集批次清单' })).not.toBeInTheDocument()
+  expect(window.location.pathname + window.location.search).toBe('/imports')
+  expect(await screen.findByText('已删除取消的采集批次。')).toBeVisible()
+})
+
+it('shows backend error when deleting a cancelled batch from manifest fails', async () => {
+  window.history.replaceState(null, '', '/imports?batch=cancelled-in-use')
+  server.use(
+    http.get(`${BASE}/imports/batches/cancelled-in-use`, () => HttpResponse.json({ ...batch, batch_id: 'cancelled-in-use', execution_status: 'cancelled' })),
+    http.delete(`${BASE}/imports/batches/cancelled-in-use`, () => HttpResponse.json({
+      error: {
+        code: 'RESOURCE_IN_USE',
+        message: '该批次仍关联已产出结果的导入任务',
+        details: { reason: 'batch_has_retained_jobs', job_count: 1 },
+      },
+    }, { status: 409 })),
+  )
+  render(<ImportCenter />)
+  await userEvent.click(await screen.findByRole('button', { name: '删除批次' }))
+  await userEvent.click(await screen.findByRole('button', { name: '确认删除批次' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent('该批次仍关联 1 条已产出结果的导入任务，请先在导入任务列表中删除相关任务后再删除批次。')
+  expect(screen.getByRole('region', { name: '采集批次清单' })).toBeVisible()
+})
+
+
+it('distinguishes completed items from awaiting_review items in batch manifest', async () => {
+  window.history.replaceState(null, '', '/imports?batch=completed-vs-review')
+  server.use(
+    http.get(`${BASE}/imports/batches/completed-vs-review`, () => HttpResponse.json({
+      ...batch,
+      batch_id: 'completed-vs-review',
+      execution_status: 'completed',
+      discovered: 2,
+      new: 2,
+      counts: { completed: 1, awaiting_review: 1 },
+      items: [
+        { id: 'item-1', source_order: 1, source_url: 'https://zujuan.xkw.com/p1', paper_title: '已完成试卷', status: 'completed', job_id: 'job-1' },
+        { id: 'item-2', source_order: 2, source_url: 'https://zujuan.xkw.com/p2', paper_title: '待审试卷', status: 'awaiting_review', job_id: 'job-2' },
+      ],
+    })),
+  )
+  render(<ImportCenter />)
+  expect(await screen.findByRole('region', { name: '采集批次清单' })).toBeVisible()
+  expect(await screen.findByText(/1\. 已完成试卷 · 已完成/)).toBeVisible()
+  expect(await screen.findByText(/2\. 待审试卷 · 待人工审核/)).toBeVisible()
+})
