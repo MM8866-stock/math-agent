@@ -318,8 +318,9 @@ def source_materials(db, job, token):
                 materials.append(current_material(db, job, key))
                 continue
             if version == PIPELINE_MINERU_REGION:
+                from app.services.imports import question_source_bundle
                 bundle = extract._load_confirmed_bundle(db, job, key, q['hash'])
-                _, images = extract._bundle_module().read_bundle_materials(db, job, bundle)
+                _, images = question_source_bundle.read_bundle_materials(db, job, bundle)
                 parts = deepcopy(bundle['parts'])
                 origin = {'origin': 'mineru', 'origin_hash': bundle['bundle_hash']}
                 figures = deepcopy(bundle.get('figure_assets') or [])

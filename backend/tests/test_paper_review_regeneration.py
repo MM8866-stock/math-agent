@@ -56,11 +56,10 @@ def materials(monkeypatch):
             raise BusinessError(ErrorCode.VERSION_CONFLICT, "bundle changed")
         return bundle
 
-    module = SimpleNamespace(
-        load_confirmed_bundle=load, read_bundle_materials=lambda *args: (PDF, [PNG])
-    )
-    monkeypatch.setattr(source_review, "_bundle_api", lambda: module)
-    monkeypatch.setattr(extract, "_bundle_module", lambda: module)
+    from app.services.imports import question_source_bundle
+
+    monkeypatch.setattr(question_source_bundle, "load_confirmed_bundle", load)
+    monkeypatch.setattr(question_source_bundle, "read_bundle_materials", lambda *args: (PDF, [PNG]))
     monkeypatch.setattr(
         api, "try_dispatch_embedding_refresh", lambda *args, **kwargs: True
     )
@@ -951,10 +950,12 @@ def test_pdf_real_vision_gateway_consumes_advice_and_validates_absent_answers(
         "answer_state": "source_absent",
         "solution_state": "source_absent",
     }
+    from app.services.imports import question_source_bundle
+
     monkeypatch.setattr(
-        extract,
-        "_bundle_module",
-        lambda: SimpleNamespace(read_bundle_materials=lambda *args: (PDF, [PNG])),
+        question_source_bundle,
+        "read_bundle_materials",
+        lambda *args: (PDF, [PNG]),
     )
     model = SimpleNamespace(
         api_url="https://example.invalid",

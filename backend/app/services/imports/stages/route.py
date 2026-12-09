@@ -71,11 +71,11 @@ def run_route(db: Session, job_id: uuid.UUID) -> list[QuestionCandidate]:
         _fail_current(db, claimed, error)
         raise
     except EmbeddingRepositoryError as exc:
-        error = _error(exc.code, str(exc), retryable=exc.retryable)
+        error = ImportStageError(exc.code, str(exc), retryable=exc.retryable)
         _fail_current(db, claimed, error)
         raise error from exc
     except Exception as exc:
-        error = _error("ROUTING_FAILED", "题目去重与质量分流失败")
+        error = ImportStageError("ROUTING_FAILED", "题目去重与质量分流失败", retryable=True)
         _fail_current(db, claimed, error)
         raise error from exc
 
@@ -84,7 +84,7 @@ def _claim(db: Session, job_id: uuid.UUID) -> _Attempt | list[QuestionCandidate]
     job = db.get(ImportJob, job_id, with_for_update=True, populate_existing=True)
     if job is None:
         db.rollback()
-        raise _error("IMPORT_JOB_NOT_FOUND", "导入任务不存在", retryable=False)
+        raise ImportStageError("IMPORT_JOB_NOT_FOUND", "导入任务不存在", retryable=False)
     assert_recovery_current_sync(db, job)
     state = dict((job.stage_states or {}).get("routing") or {})
     candidates = _candidates(db, job.id)
@@ -101,13 +101,13 @@ def _claim(db: Session, job_id: uuid.UUID) -> _Attempt | list[QuestionCandidate]
         db.commit()
         raise ImportStageSuperseded("ROUTING_IN_PROGRESS", "题目分流阶段仍在处理中", retryable=False)
     if job.cancel_requested:
-        error = _error("ROUTING_CANCELLED", "题目分流阶段已取消", retryable=False)
+        error = ImportStageError("ROUTING_CANCELLED", "题目分流阶段已取消", retryable=False)
         _mark_failed(db, job, error)
         db.commit()
         raise error
     if dict((job.stage_states or {}).get("embedding") or {}).get("status") != "succeeded":
         db.rollback()
-        raise _error("EMBEDDING_OUTPUT_INCOMPLETE", "当前任务缺少已验证题目向量", retryable=False)
+        raise ImportStageError("EMBEDDING_OUTPUT_INCOMPLETE", "当前任务缺少已验证题目向量", retryable=False)
     manual_empty = bool(candidates) and all(manual_content_missing(c) for c in candidates)
     version = None if manual_empty else _embedding_version(job)
     policy = _policy_snapshot(db, job)
@@ -165,7 +165,7 @@ def _publish(db: Session, attempt: _Attempt) -> list[QuestionCandidate]:
             continue
         embedding = embeddings_by_candidate.get(candidate.id)
         if embedding is None:
-            raise _error("CANDIDATE_EMBEDDING_MISSING", "候选题向量缺失", retryable=False)
+            raise ImportStageError("CANDIDATE_EMBEDDING_MISSING", "候选题向量缺失", retryable=False)
         if attempt.policy.duplicate_detection_enabled:
             matches = _matches(
                 db,
@@ -366,14 +366,14 @@ def _policy_snapshot(db: Session, job: ImportJob) -> ReviewPolicySnapshot:
     stored = (job.stage_inputs or {}).get("review_policy_snapshot")
     if isinstance(stored, dict):
         return ReviewPolicySnapshot.from_state(stored)
-    raise _error("REVIEW_POLICY_MISSING", "任务缺少冻结审核策略，请显式按当前配置重新处理", retryable=False)
+    raise ImportStageError("REVIEW_POLICY_MISSING", "任务缺少冻结审核策略，请显式按当前配置重新处理", retryable=False)
 
 
 def _embedding_version(job: ImportJob) -> str:
     snapshot = (job.stage_inputs or {}).get("embedding_binding_snapshot")
     version = snapshot.get("embedding_version") if isinstance(snapshot, dict) else None
     if not isinstance(version, str) or not version:
-        raise _error("EMBEDDING_SNAPSHOT_MISSING", "题目向量配置快照无效", retryable=False)
+        raise ImportStageError("EMBEDDING_SNAPSHOT_MISSING", "题目向量配置快照无效", retryable=False)
     return version
 
 
@@ -406,9 +406,9 @@ def _assert_current(job: ImportJob | None, attempt: _Attempt) -> None:
     ):
         raise ImportStageSuperseded("ROUTING_ATTEMPT_STALE", "题目分流尝试已失效", retryable=False)
     if job is None or state.get("attempt_token") != attempt.token:
-        raise _error("ROUTING_ATTEMPT_STALE", "题目分流尝试已失效")
+        raise ImportStageError("ROUTING_ATTEMPT_STALE", "题目分流尝试已失效", retryable=True)
     if job.cancel_requested:
-        raise _error("ROUTING_CANCELLED", "题目分流阶段已取消", retryable=False)
+        raise ImportStageError("ROUTING_CANCELLED", "题目分流阶段已取消", retryable=False)
 
 
 def _fail_current(db: Session, attempt: _Attempt, error: ImportStageError) -> None:
@@ -444,14 +444,10 @@ def _mark_failed(db: Session, job: ImportJob, error: ImportStageError) -> None:
     job.error_detail = {"message": error.safe_message, "retryable": error.retryable}
 
 
-def _error(code: str, message: str, *, retryable: bool = True) -> ImportStageError:
-    return ImportStageError(code, message, retryable=retryable)
-
-
 def mineru_route_decision(duplicate, quality) -> tuple[str, dict]:
     """新版去重和质量结果只作为建议，不能决定发布。"""
 
-    evidence: dict[str, object] = {"suggestion_only": True}
+    evidence: dict[str, object] = {}
     if duplicate.kind == "duplicate":
         evidence.update(dict(duplicate.evidence or {}))
         evidence["reason"] = "duplicate_suggestion"

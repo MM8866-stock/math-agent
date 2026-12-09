@@ -42,8 +42,10 @@ from app.services.questions.normalization import strip_original_question_no
 from app.services.questions.source_review import (
     absent_source,
     candidate_content_hash,
+    is_controlled_api_path,
     plan_candidate_release,
 )
+from app.services.imports import question_source_bundle
 from app.services.settings.model_providers import get_model_http_gateway
 from app.services.settings.usage_accounting import ChatUsageContext
 
@@ -302,7 +304,6 @@ def _mineru_extract(db, job, question, pdf: bytes) -> dict:
 
 
 async def _structure_text(model, markdown: str, *, job_id=None) -> dict:
-    """只根据该题的 MinerU 文本整理字段，缺失内容留空。"""
     """只根据该题的 MinerU 文本整理字段，缺失内容留空。"""
 
     instruction = (
@@ -1017,17 +1018,9 @@ def _extract_budget(job) -> int:
     return _EXTRACT_ATTEMPTS
 
 
-def _bundle_module():
-    try:
-        from app.services.imports import question_source_bundle as module
-    except ImportError as exc:
-        raise ImportStageError("QUESTION_BUNDLE_UNAVAILABLE", "确认材料包还不可用", retryable=False) from exc
-    return module
-
-
 def _load_confirmed_bundle(db, job, question_key: str, bundle_hash: str, *, context=None) -> dict:
     try:
-        bundle = _bundle_module().load_confirmed_bundle(db, job, question_key, expected_hash=bundle_hash, **({"context": context} if context is not None else {}))
+        bundle = question_source_bundle.load_confirmed_bundle(db, job, question_key, expected_hash=bundle_hash, **({"context": context} if context is not None else {}))
     except ImportStageError:
         raise
     except Exception as exc:
@@ -1070,7 +1063,7 @@ def _load_confirmed_bundle(db, job, question_key: str, bundle_hash: str, *, cont
 
 
 def _input_fingerprint(bundle: dict, stage_inputs: dict) -> str:
-    value = _bundle_module().bundle_input_fingerprint(bundle, stage_inputs)
+    value = question_source_bundle.bundle_input_fingerprint(bundle, stage_inputs)
     if not isinstance(value, str) or not value or "://" in value:
         raise ImportStageError("QUESTION_BUNDLE_INVALID", "识别输入指纹无效", retryable=False)
     return value
@@ -1233,7 +1226,7 @@ def _fail_mineru(
 
 def _invoke_visual(db, job, bundle: dict, extractor, source_order: int) -> dict:
     try:
-        pdf, images = _bundle_module().read_bundle_materials(db, job, bundle)
+        pdf, images = question_source_bundle.read_bundle_materials(db, job, bundle)
     except ImportStageError:
         raise
     except Exception as exc:
@@ -1451,7 +1444,7 @@ def _figure_values(result: dict, candidate_id) -> list[dict[str, str]]:
         path = ref.get("path")
         if not path and candidate_id is not None:
             path = f"/api/v1/question-candidates/{candidate_id}/figures/{artifact_id}"
-        if path and _controlled_material_path(path):
+        if path and is_controlled_api_path(path):
             figure = {"artifact_id": str(artifact_id), "path": path}
             if isinstance(ref.get("role"), str) and ref["role"] in {"stem", "solution"}:
                 figure["role"] = ref["role"]
@@ -1536,13 +1529,6 @@ def _bundle_problem_codes(bundle: dict) -> list[str]:
         if code == "figure_asset_missing" and code not in codes:
             codes.append(code)
     return codes
-
-def _controlled_material_path(path: object) -> bool:
-    if not isinstance(path, str) or len(path) > 512:
-        return False
-    if "\\" in path or ".." in path or "://" in path or path.startswith("//"):
-        return False
-    return path.startswith("/api/v1/")
 
 
 def _strict_options(value: object) -> list[dict[str, str]]:
@@ -1643,7 +1629,7 @@ def _strict_figure_refs(
             if previous is not None and previous != option_label:
                 raise ImportStageError("QUESTION_EXTRACT_INVALID", "题目配图选项关联无效", retryable=True)
             labels_by_figure[item["figure_id"]] = option_label
-        path = asset.get("path") if _controlled_material_path(asset.get("path")) else None
+        path = asset.get("path") if is_controlled_api_path(asset.get("path")) else None
         artifact_id = asset.get("artifact_id")
         if not artifact_id or not asset.get("sha256") or path is None:
             missing = True

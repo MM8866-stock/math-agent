@@ -723,11 +723,11 @@ def load_current_bundle(db: Session, job: ImportJob, candidate, *, expected_hash
             return bundle
         except (KeyError, TypeError, ValueError):
             raise BusinessError(ErrorCode.VERSION_CONFLICT, "Question candidate source bundle conflict") from None
-    bundle_api = _bundle_api()
+    from app.services.imports import question_source_bundle
     try:
-        bundle = bundle_api.load_confirmed_bundle(
+        bundle = question_source_bundle.load_confirmed_bundle(
             db, job, question_key, expected_hash=expected_hash,
-            **({"context": context} if context is not None and _accepts_context_kwarg(bundle_api.load_confirmed_bundle) else {}),
+            **({"context": context} if context is not None and _accepts_context_kwarg(question_source_bundle.load_confirmed_bundle) else {}),
         )
     except BusinessError:
         raise
@@ -1057,31 +1057,7 @@ def finalize_reviewed_import(
         # Recheck immediately before the irreversible result-link switch. The
         # caller still holds job -> paper locks throughout human finalization.
         assert_current(db, job, confirmed=True)
-    existing = list(db.scalars(select(PaperQuestion).where(PaperQuestion.paper_id == paper.id).with_for_update()).all())
-    for relation in existing:
-        db.delete(relation)
-    db.flush()
-    for candidate, question in accepted:
-        db.add(
-            PaperQuestion(
-                paper_id=paper.id,
-                question_id=question.id,
-                candidate_id=candidate.id,
-                source_order=candidate.source_order,
-                question_no=candidate.question_no,
-                page_range=candidate.page_range,
-                markdown_span=candidate.markdown_span,
-                block_ids=candidate.block_ids,
-                source_evidence={
-                    "review_decision": candidate.status.value,
-                    "bundle_hash": (candidate.split_evidence or {}).get("bundle_hash"),
-                    "content_hash": (candidate.split_evidence or {}).get("content_hash"),
-                    "review_mode": "system" if valid_system_decision(candidate, job) else "human",
-                },
-                linked_by_job_id=job.id,
-            )
-        )
-    paper.current_result_job_id = job.id
+    _replace_paper_questions(db, job, paper, accepted)
     partial = rejected > 0
     _store_question_review(
         job,
@@ -1112,7 +1088,7 @@ def finalize_reviewed_import(
     return {"status": "finalized", "partial": partial, "published_count": len(accepted), "rejected_count": rejected}
 
 
-def _switch_zjw_paper_result(db, job, paper, accepted) -> None:
+def _replace_paper_questions(db, job, paper, accepted) -> None:
     """按原题序登记正式关系并切换当前试卷结果；只写关系，不改题库里的题目内容。"""
     from app.services.questions.automatic_review import valid_system_decision
 
@@ -1154,7 +1130,7 @@ def _finalize_zjw_import(db, job, paper, review, accepted, rejected):
     # 保留登记事实，防止旧任务重复定稿时覆盖后续新版结果。
     registered = bool(review.get("current_result_replaced"))
     if accepted and not rejected and not registered:
-        _switch_zjw_paper_result(db, job, paper, accepted)
+        _replace_paper_questions(db, job, paper, accepted)
         registered = True
     from app.services.imports.ai_review_config import ai_review_enabled
     from app.services.questions.automatic_review import valid_system_decision
@@ -1274,7 +1250,7 @@ def build_source_comparison(candidate, job_id: uuid.UUID, bundle: dict) -> dict:
     for figure in bundle.get("figure_assets") or []:
         if not isinstance(figure, dict):
             continue
-        path = figure.get("path") if _controlled_path(figure.get("path")) else None
+        path = figure.get("path") if is_controlled_api_path(figure.get("path")) else None
         if bundle.get("source_type") == "zjw_question" or bundle.get("origin"):
             path = f"/api/v1/question-candidates/{candidate.id}/source-materials/figures/{figure['figure_id']}"
         figures.append(
@@ -1290,6 +1266,7 @@ def build_source_comparison(candidate, job_id: uuid.UUID, bundle: dict) -> dict:
     manual = bundle.get("source_type") == "pdf_manual"
     return {
         "candidate_id": candidate.id,
+        "job_id": job_id,
         "version": candidate.version,
         "source_type": "pdf_manual" if manual else "zjw_question" if zjw else "pdf_region",
         "manual_content_required": manual_content_missing(candidate) if manual else False,
@@ -1651,14 +1628,6 @@ def _store_question_review(job: ImportJob, review: dict) -> None:
     _sync_question_review_state(job, review)
 
 
-def _bundle_api():
-    try:
-        from app.services.imports import question_source_bundle as bundle_api
-    except ImportError as exc:
-        raise BusinessError(ErrorCode.VALIDATION_ERROR, "确认材料还不可用") from exc
-    return bundle_api
-
-
 def _read_materials(db: Session, job: ImportJob, bundle: dict, *, context=None):
     if bundle.get("source_type") == "pdf_manual":
         from app.services.imports.manual_source_bundle import read_materials
@@ -1668,8 +1637,9 @@ def _read_materials(db: Session, job: ImportJob, bundle: dict, *, context=None):
         from app.services.imports.recognition_eval import _question_pdf
         images = [read_asset(db, job, part['asset']) for part in bundle['parts']]
         return _question_pdf(images), images
+    from app.services.imports import question_source_bundle
     try:
-        pdf, images = _bundle_api().read_bundle_materials(db, job, bundle, **({"context": context} if context is not None else {}))
+        pdf, images = question_source_bundle.read_bundle_materials(db, job, bundle, **({"context": context} if context is not None else {}))
     except BusinessError:
         raise
     except Exception as exc:
@@ -1688,7 +1658,7 @@ def _verify_bytes(content: bytes, expected_sha: object) -> None:
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "Source evidence verification failed")
 
 
-def _controlled_path(path: object) -> bool:
+def is_controlled_api_path(path: object) -> bool:
     if not isinstance(path, str) or len(path) > 512:
         return False
     if "\\" in path or ".." in path or "://" in path or path.startswith("//"):

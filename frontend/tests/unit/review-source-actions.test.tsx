@@ -64,6 +64,7 @@ function reviewContext(overrides: Record<string, unknown> = {}) {
 function comparison(contentHash = CONTENT) {
   return {
     candidate_id: 'candidate-1',
+    job_id: JOB,
     version: contentHash === NEXT ? 2 : 1,
     question_key: 'q0001',
     bundle_hash: BUNDLE,
@@ -1029,11 +1030,14 @@ describe('第二次审核动作', () => {
     expect(screen.queryByRole('button', { name: '退回裁剪修改' })).not.toBeInTheDocument()
   })
 
-  it('受控预览路径用反斜杠伪造任务段时不显示退回入口，也不发任何退回请求', async () => {
+  it('job_id 含反斜杠路径穿越或与原页预览路径冲突时不显示退回入口，也不发任何退回请求', async () => {
     const imports: string[] = []
-    const parts: SourceComparisonPartDto[] = [previewPart('stem-1', 2, `/api/v1/imports/${JOB}\\..\\${OTHER_JOB}/pages/2/preview`)]
+    const maliciousJobId = `${JOB}\\..\\${OTHER_JOB}`
+    const conflictParts: SourceComparisonPartDto[] = [
+      previewPart('stem-1', 2, `/api/v1/imports/${OTHER_JOB}/pages/2/preview`),
+    ]
     server.use(
-      http.get(`${BASE}/question-candidates/:id/source-comparison`, () => HttpResponse.json({ ...comparison(), parts })),
+      http.get(`${BASE}/question-candidates/:id/source-comparison`, () => HttpResponse.json({ ...comparison(), job_id: maliciousJobId })),
       http.get(`${BASE}/imports/:jobId/regions`, ({ request }) => {
         imports.push(`GET ${request.url}`)
         return HttpResponse.json({ job_id: JOB, revision: 7, status: 'awaiting_region_review' })
@@ -1049,18 +1053,26 @@ describe('第二次审核动作', () => {
     expect(screen.queryByRole('button', { name: '退回裁剪修改' })).not.toBeInTheDocument()
     expect(screen.queryByLabelText('退回裁剪')).not.toBeInTheDocument()
     expect(imports).toEqual([])
-    // 根因：`\` 会被 axios / 浏览器当成 '/' 并把 '..' 折叠掉，这段路径不能被当成本任务。
-    expect(sourceJobId({ parts })).toBeNull()
+    // 根因：`\` 会被 axios / 浏览器当成 '/' 并把 '..' 折叠掉，非规范 UUID 或与原页路径冲突均必须拒绝。
+    expect(sourceJobId({ job_id: maliciousJobId, parts: [] })).toBeNull()
+    expect(sourceJobId({ job_id: JOB, parts: conflictParts })).toBeNull()
+    expect(sourceJobId({
+      job_id: JOB,
+      parts: [
+        previewPart('stem-1', 2, `/api/v1/imports/${JOB}/pages/2/preview`),
+        previewPart('ans-1', 6, `/api/v1/imports/${OTHER_JOB}/pages/6/preview`),
+      ],
+    })).toBeNull()
+    expect(sourceJobId({
+      job_id: JOB,
+      parts: [previewPart('stem-1', 2, '')],
+    })).toBeNull()
   })
 
-  it('一段路径是空串、另一段指向另一个任务时，退回入口不出现，也不发 reopen 请求', async () => {
+  it('job_id 为空串或缺失时不显示退回入口，也不发 reopen 请求', async () => {
     const imports: string[] = []
-    const parts: SourceComparisonPartDto[] = [
-      previewPart('stem-1', 2, ''),
-      previewPart('ans-1', 6, `/api/v1/imports/${OTHER_JOB}/pages/6/preview`),
-    ]
     server.use(
-      http.get(`${BASE}/question-candidates/:id/source-comparison`, () => HttpResponse.json({ ...comparison(), parts })),
+      http.get(`${BASE}/question-candidates/:id/source-comparison`, () => HttpResponse.json({ ...comparison(), job_id: '' })),
       http.get(`${BASE}/imports/:jobId/regions`, ({ request }) => {
         imports.push(`GET ${request.url}`)
         return HttpResponse.json({ job_id: OTHER_JOB, revision: 5, status: 'awaiting_region_review' })
@@ -1076,18 +1088,19 @@ describe('第二次审核动作', () => {
     expect(screen.queryByRole('button', { name: '退回裁剪修改' })).not.toBeInTheDocument()
     expect(screen.queryByLabelText('退回裁剪')).not.toBeInTheDocument()
     expect(imports).toEqual([])
-    // 根因：空串是带了 page_preview_path 却核对不出任务，不能跳过；跳过后就会拿另一个任务去退回。
-    expect(sourceJobId({ parts })).toBeNull()
+    expect(sourceJobId({ job_id: '', parts: [] })).toBeNull()
+    expect(sourceJobId({ job_id: null, parts: [] })).toBeNull()
+    expect(sourceJobId({ parts: [previewPart('stem-1', 2, `/api/v1/imports/${JOB}/pages/2/preview`)] })).toBeNull()
   })
 
-  it('多段路径都指向同一个任务时仍能退回裁剪：先读修订号再退回，成功后提示', async () => {
+  it('job_id 为合法 UUID 且与原页预览一致时能退回裁剪：先读修订号再退回，成功后提示', async () => {
     const user = userEvent.setup()
     const flow: string[] = []
     const parts: SourceComparisonPartDto[] = [
       previewPart('stem-1', 2, `/api/v1/imports/${JOB}/pages/2/preview`),
       previewPart('ans-1', 6, `/api/v1/imports/${JOB}/pages/6/preview`),
     ]
-    expect(sourceJobId({ parts })).toBe(JOB)
+    expect(sourceJobId({ job_id: JOB, parts })).toBe(JOB)
     server.use(
       http.get(`${BASE}/question-candidates/:id/source-comparison`, () => HttpResponse.json({ ...comparison(), parts })),
       http.get(`${BASE}/imports/${JOB}/regions`, ({ request }) => {
@@ -1118,10 +1131,10 @@ describe('第二次审核动作', () => {
     const user = userEvent.setup()
     const evidence = { problems: [], reuse: { status: 'whole_reused', reason: null } }
     server.use(
-      http.get(`${BASE}/question-candidates/:id/review-context`, () => HttpResponse.json(reviewContext({ split_evidence: evidence }))),
+      http.get(`${BASE}/question-candidates/:id/review-context`, () => HttpResponse.json(reviewContext({ split_evidence: evidence, can_reparse: true }))),
       http.post(`${BASE}/question-candidates/:id/reparse`, async ({ request }) => {
         calls.push({ method: 'POST', url: request.url, body: await request.json() })
-        return HttpResponse.json(candidate({ version: 2, split_evidence: evidence, regeneration_status: 'queued' }))
+        return HttpResponse.json(candidate({ version: 2, split_evidence: evidence, can_reparse: true, regeneration_status: 'queued' }))
       }),
     )
     render(<ReviewWorkbench />)
@@ -1152,7 +1165,7 @@ describe('第二次审核动作', () => {
   })
 
   it('裁框漏源内容只提供退回裁剪，不允许通过重解析假装找回', async () => {
-    server.use(http.get(`${BASE}/question-candidates/:id/review-context`, () => HttpResponse.json(reviewContext({ split_evidence: { problems: ['source_crop_incomplete'], reuse: { status: 'needs_recrop', reason: '确认框切断内容' } } }))))
+    server.use(http.get(`${BASE}/question-candidates/:id/review-context`, () => HttpResponse.json(reviewContext({ can_reparse: true, split_evidence: { problems: ['source_crop_incomplete'], reuse: { status: 'needs_recrop', reason: '确认框切断内容' } } }))))
     render(<ReviewWorkbench />)
     const reparse = await screen.findByRole('button', { name: '重解析本题' })
     expect(reparse).toBeDisabled()
@@ -1164,6 +1177,7 @@ describe('第二次审核动作', () => {
 
   it('后端给出的重解析失败原因由对照栏独立提示，按钮本身仍可再次发起', async () => {
     server.use(http.get(`${BASE}/question-candidates/:id/review-context`, () => HttpResponse.json(reviewContext({
+      can_reparse: true,
       split_evidence: { problems: [], reuse: { status: 'reparse_failed', reason: '模型超时' } },
       regeneration_status: 'failed',
       regeneration_error: '模型超时',
@@ -1183,13 +1197,13 @@ describe('第二次审核动作', () => {
     const user = userEvent.setup()
     const evidence = { problems: [], reuse: { status: 'whole_reused', reason: null } }
     server.use(
-      http.get(`${BASE}/question-candidates/:id/review-context`, () => HttpResponse.json(reviewContext({ split_evidence: evidence }))),
+      http.get(`${BASE}/question-candidates/:id/review-context`, () => HttpResponse.json(reviewContext({ can_reparse: true, split_evidence: evidence }))),
       // 保存后的候选仍带着来源证据：入口只随 dirty 变化，不因为一次保存就消失。
       http.patch(`${BASE}/question-candidates/:id`, async ({ request }) => {
         const body = await request.json() as { stem_text?: string; version?: number }
         calls.push({ method: 'PATCH', url: request.url, body })
         contentHash = NEXT
-        return HttpResponse.json(candidate({ version: (body.version ?? 1) + 1, stem_text: body.stem_text, content_hash: NEXT, split_evidence: evidence }))
+        return HttpResponse.json(candidate({ version: (body.version ?? 1) + 1, stem_text: body.stem_text, content_hash: NEXT, can_reparse: true, split_evidence: evidence }))
       }),
     )
     render(<ReviewWorkbench />)
@@ -1214,16 +1228,16 @@ describe('第二次审核动作', () => {
     const user = userEvent.setup()
     let submitted = false
     const evidence = { problems: [], reuse: { status: 'whole_reused', reason: null } }
-    const child = candidate({ id: 'candidate-child', stem_text: '重解析后的题干', split_evidence: { problems: [], reuse: { status: 'vision_reparse_completed', reason: '人工单题重解析' } } })
+    const child = candidate({ id: 'candidate-child', stem_text: '重解析后的题干', can_reparse: true, split_evidence: { problems: [], reuse: { status: 'vision_reparse_completed', reason: '人工单题重解析' } } })
     server.use(
       http.get(`${BASE}/reviews`, () => HttpResponse.json({ items: [{ ...child, id: submitted ? child.id : 'candidate-1', review_route: 'required', paper_id: 'paper-1', paper_title: '原卷' }], total: 1, page: 1, page_size: 20 })),
       http.get(`${BASE}/question-candidates/:id/review-context`, ({ params }) => HttpResponse.json(params.id === child.id
         ? { ...reviewContext(), candidate: child }
-        : reviewContext({ split_evidence: submitted ? { ...evidence, regeneration: { status: 'completed', candidate_id: child.id } } : evidence, regeneration_status: submitted ? 'completed' : null }))),
+        : reviewContext({ can_reparse: true, split_evidence: submitted ? { ...evidence, regeneration: { status: 'completed', candidate_id: child.id } } : evidence, regeneration_status: submitted ? 'completed' : null }))),
       http.post(`${BASE}/question-candidates/:id/reparse`, async ({ request }) => {
         calls.push({ method: 'POST', url: request.url, body: await request.json() })
         submitted = true
-        return HttpResponse.json(candidate({ version: 2, split_evidence: evidence, regeneration_status: 'queued' }))
+        return HttpResponse.json(candidate({ version: 2, can_reparse: true, split_evidence: evidence, regeneration_status: 'queued' }))
       }),
       // 切到重解析产出的新候选后，对照必须跟着新候选 id，否则材料会因身份不一致而一直不就绪。
       http.get(`${BASE}/question-candidates/:id/source-comparison`, ({ params }) => (
@@ -1247,13 +1261,13 @@ describe('第二次审核动作', () => {
     let previewCalls = 0
     const evidence = { problems: [], reuse: { status: 'whole_reused', reason: null } }
     server.use(
-      http.get(`${BASE}/question-candidates/:id/review-context`, () => HttpResponse.json(reviewContext({ split_evidence: evidence }))),
+      http.get(`${BASE}/question-candidates/:id/review-context`, () => HttpResponse.json(reviewContext({ can_reparse: true, split_evidence: evidence }))),
       http.get(`${BASE}/question-candidates/:id/reparse-preview`, () => HttpResponse.json(visualPreview(previewCalls++ ? NEXT : CONFIG))),
       http.post(`${BASE}/question-candidates/:id/reparse`, async ({ request }) => {
         calls.push({ method: 'POST', url: request.url, body: await request.json() })
         if (calls.length === 1) return HttpResponse.json({ error: { code: 'VERSION_CONFLICT', message: '配置已经改变' } }, { status: 409 })
         if (calls.length === 2) return HttpResponse.error()
-        return HttpResponse.json(candidate({ version: 2, split_evidence: evidence, regeneration_status: 'queued' }))
+        return HttpResponse.json(candidate({ version: 2, can_reparse: true, split_evidence: evidence, regeneration_status: 'queued' }))
       }),
     )
     render(<ReviewWorkbench />)
@@ -1276,7 +1290,7 @@ describe('第二次审核动作', () => {
 
   it('重解析确认期间快捷键不批准也不切题', async () => {
     const user = userEvent.setup()
-    server.use(http.get(`${BASE}/question-candidates/:id/review-context`, () => HttpResponse.json(reviewContext({ split_evidence: { reuse: { status: 'whole_reused' } } }))))
+    server.use(http.get(`${BASE}/question-candidates/:id/review-context`, () => HttpResponse.json(reviewContext({ can_reparse: true, split_evidence: { reuse: { status: 'whole_reused' } } }))))
     render(<ReviewWorkbench />)
     await user.click(await screen.findByRole('button', { name: '重解析本题' }))
     await screen.findByText('vision-model')

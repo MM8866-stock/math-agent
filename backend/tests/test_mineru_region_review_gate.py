@@ -76,9 +76,14 @@ class FakeDB:
         return self.batches.get(ident)
 
     def scalars(self, statement):
-        """按语句主体返回预置行集合。"""
+        """按语句主体及简单等值过滤条件返回预置行集合。"""
         entity = statement.column_descriptions[0]["entity"]
         rows = list(self.rows.get(entity, []))
+        for criterion in getattr(statement, "_where_criteria", ()):
+            col = getattr(getattr(criterion, "left", None), "key", None)
+            val = getattr(getattr(criterion, "right", None), "value", None)
+            if col is not None:
+                rows = [row for row in rows if getattr(row, col, None) == val]
 
         class _Result:
             def all(self):
@@ -646,12 +651,21 @@ def test_bad_checksum_cross_job_and_published_reopen_are_rejected(world):
         )
     assert corrupt.value.code is ErrorCode.VERSION_CONFLICT
 
-    published = _bare_job(db)
-    db.rows[QuestionCandidate] = [type("Candidate", (), {"id": uuid.uuid4(), "import_job_id": published.id, "status": type("Status", (), {"value": "approved"})(), "duplicate_of_question_id": None})()]
+    published = _ready_job(db)
+    foreign_approved = type("Candidate", (), {"id": uuid.uuid4(), "import_job_id": other.id, "status": type("Status", (), {"value": "approved"})(), "duplicate_of_question_id": None})()
+    foreign_relation = type("Relation", (), {"id": uuid.uuid4(), "linked_by_job_id": other.id})()
+    db.rows[QuestionCandidate] = [foreign_approved]
+    db.rows[PaperQuestion] = [foreign_relation]
+    # 另一任务的已批准候选与正式关联不能误拦当前未发布任务重开。
+    reopened_clean = region_review.reopen_regions(db, published.id, 1, ADMIN)
+    assert reopened_clean["status"] == ImportJobStatus.awaiting_region_review.value
+    published.stage_outputs["regions"]["revision"] = 1
+    db.rows[QuestionCandidate] = [foreign_approved, type("Candidate", (), {"id": uuid.uuid4(), "import_job_id": published.id, "status": type("Status", (), {"value": "approved"})(), "duplicate_of_question_id": None})()]
     with pytest.raises(BusinessError, match="重新处理") as approved:
         region_review.reopen_regions(db, published.id, 1, ADMIN)
     assert approved.value.code is ErrorCode.VALIDATION_ERROR
     db.rows[QuestionCandidate] = []
+    db.rows[PaperQuestion] = []
     db.papers[published.paper_id] = type("PaperRow", (), {"id": published.paper_id, "current_result_job_id": published.id})()
     with pytest.raises(BusinessError, match="重新处理"):
         region_review.reopen_regions(db, published.id, 1, ADMIN)

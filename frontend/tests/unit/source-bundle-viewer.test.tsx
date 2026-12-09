@@ -652,7 +652,7 @@ describe('确认材料对照', () => {
     const gate = new Promise<void>((resolve) => { release = resolve })
     server.use(http.get(`${BASE}/question-candidates/:id/source-comparison`, async () => {
       await gate
-      return HttpResponse.json(comparison({ parts: partsWithJob() }))
+      return HttpResponse.json(comparison({ job_id: JOB, parts: partsWithJob() }))
     }))
     const onReparse = vi.fn()
     const onReopenCrop = vi.fn()
@@ -735,7 +735,7 @@ describe('确认材料对照', () => {
 
   it('外部禁用重解析时按钮不可点，退回裁剪的禁用独立生效', async () => {
     server.use(http.get(`${BASE}/question-candidates/:id/source-comparison`, () => HttpResponse.json(
-      comparison({ parts: partsWithJob() }),
+      comparison({ job_id: JOB, parts: partsWithJob() }),
     )))
     const onReparse = vi.fn()
     const onReopenCrop = vi.fn()
@@ -764,7 +764,7 @@ describe('确认材料对照', () => {
 
   it('没有 reuse 证据或没有重解析入口时不渲染这个按钮，退回裁剪照常', async () => {
     server.use(http.get(`${BASE}/question-candidates/:id/source-comparison`, () => HttpResponse.json(
-      comparison({ parts: partsWithJob() }),
+      comparison({ job_id: JOB, parts: partsWithJob() }),
     )))
     const onReopenCrop = vi.fn()
     const view = render(

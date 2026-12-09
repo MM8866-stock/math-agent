@@ -280,7 +280,6 @@ def confirm_regions(
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "裁剪确认方式无效")
     if confirmation_mode == "system" and (identity is not None or not automatic_review_enabled(job)):
         raise BusinessError(ErrorCode.PERMISSION_DENIED, "当前任务未开启规则自动审核")
-    _refresh(db, job)
     regions = _regions(job)
     if _already_confirmed(job, regions, expected_revision, evidence_hash):
         if commit:
@@ -654,8 +653,6 @@ def _build_drafts(db, job, manifest, crops, revision, source_sha, profile, dpi, 
     drafts = {}
     for question in manifest["questions"]:
         if question["question_key"] not in rendered or not question.get("valid"):
-            continue
-        if not question.get("valid"):
             continue
         crop = crops.get(question["question_key"])
         if not isinstance(crop, dict):
@@ -1368,8 +1365,8 @@ def _confirmation(bundles: dict) -> dict:
 
 
 def _reject_published(db, job) -> None:
-    candidates = [row for row in _rows(db, QuestionCandidate) if getattr(row, "import_job_id", None) == job.id]
-    links = [row for row in _rows(db, PaperQuestion) if getattr(row, "linked_by_job_id", None) == job.id]
+    candidates = _scalars(db, select(QuestionCandidate).where(QuestionCandidate.import_job_id == job.id))
+    links = _scalars(db, select(PaperQuestion).where(PaperQuestion.linked_by_job_id == job.id))
     linked_ids = {link.candidate_id for link in links}
     for candidate in candidates:
         status = candidate.status.value if hasattr(candidate.status, "value") else str(candidate.status)
@@ -1380,10 +1377,10 @@ def _reject_published(db, job) -> None:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, _PUBLISHED)
 
 
-def _rows(db, model) -> list:
+def _scalars(db, statement) -> list:
     if not hasattr(db, "scalars"):
         return []
-    return list(db.scalars(select(model)).all())
+    return list(db.scalars(statement).all())
 
 
 def _preview_urls(job, regions, question, digest) -> list[str]:

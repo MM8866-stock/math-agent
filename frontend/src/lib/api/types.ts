@@ -1070,8 +1070,9 @@ export interface SourceFigureAssetDto {
 
 /** 候选项的原文对照数据，用于审核工作台的来源材料视图。 */
 export interface SourceComparisonDto {
-  source_type?: 'zjw_question' | 'pdf_manual'
+  source_type?: 'pdf_region' | 'zjw_question' | 'pdf_manual'
   candidate_id: UUID
+  job_id?: UUID | null
   version: number
   question_key: string | null
   bundle_hash: string

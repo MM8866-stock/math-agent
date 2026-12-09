@@ -138,8 +138,11 @@ async def patch_rejection(
     store_rejection_advice(candidate, body.reason)
     await append_review_audit(db, candidate=candidate, identity=identity,
                               action="review.rejection_updated", reason=body.reason)
+    job = await db.get(ImportJob, candidate.import_job_id)
+    await db.flush()
+    payload = _candidate(candidate, detail=True, job=job)
     await db.commit()
-    return _candidate(candidate, detail=True)
+    return payload
 
 
 @router.post("/question-candidates/{candidate_id}/regenerate")
@@ -151,10 +154,13 @@ async def regenerate_candidate(
     assert_version(candidate, body.version)
     queued = await queue_regeneration(db, candidate, identity, bundle_hash=body.bundle_hash,
                                       content_hash=body.content_hash, reason=body.reason)
+    job = await db.get(ImportJob, candidate.import_job_id)
+    await db.flush()
+    payload = _candidate(candidate, detail=True, job=job)
     await db.commit()
     if queued:
         dispatch_regeneration(candidate.id, candidate.split_evidence["regeneration"]["id"])
-    return _candidate(candidate, detail=True)
+    return payload
 
 
 @router.get("/question-candidates/{candidate_id}/reparse-preview")
@@ -380,6 +386,9 @@ async def patch_candidate(
         bundle_hash=body.bundle_hash,
         content_hash=body.content_hash,
     )
+    job = await db.get(ImportJob, candidate.import_job_id)
+    await db.flush()
+    payload = _candidate(candidate, detail=True, job=job)
     await db.commit()
     if vector_content_changed:
         with trace_context(normalize_trace_id(getattr(candidate, "embedding_trace_id", None)) or candidate.id.hex):
@@ -387,7 +396,7 @@ async def patch_candidate(
                 candidate.id,
                 dispatcher=dispatch_candidate_embedding_refresh.delay,
             )
-    return _candidate(candidate, detail=True)
+    return payload
 
 
 @router.post("/question-candidates/{candidate_id}/approve")
@@ -461,8 +470,11 @@ async def duplicate(
         bundle_hash=body.bundle_hash,
         content_hash=body.content_hash,
     )
+    job = await db.get(ImportJob, candidate.import_job_id)
+    await db.flush()
+    payload = _candidate(candidate, detail=True, job=job)
     await db.commit()
-    return _candidate(candidate, detail=True)
+    return payload
 
 
 @router.post("/question-candidates/{candidate_id}/reject")
@@ -483,8 +495,11 @@ async def reject(
         bundle_hash=body.bundle_hash,
         content_hash=body.content_hash,
     )
+    job = await db.get(ImportJob, candidate.import_job_id)
+    await db.flush()
+    payload = _candidate(candidate, detail=True, job=job)
     await db.commit()
-    return _candidate(candidate, detail=True)
+    return payload
 
 
 @router.get("/question-candidates/{candidate_id}/source-comparison")
@@ -772,6 +787,7 @@ def _presentation(candidate: QuestionCandidate) -> dict:
         question_no=candidate.question_no,
         figures=figures_with_source_roles(candidate.figures, candidate.split_evidence),
     )
+
 
 
 def _candidate(candidate, *, detail=False, job=None):

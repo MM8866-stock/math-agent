@@ -120,10 +120,10 @@ def run_embedding(
     except ImportStageError as error:
         raise _fail_if_current(db, attempt, error) from error
     except EmbeddingError as error:
-        stage_error = _error(error.code, str(error), retryable=error.retryable)
+        stage_error = ImportStageError(error.code, str(error), retryable=error.retryable)
         raise _fail_if_current(db, attempt, stage_error) from error
     except EmbeddingRepositoryError as error:
-        stage_error = _error(error.code, str(error), retryable=error.retryable)
+        stage_error = ImportStageError(error.code, str(error), retryable=error.retryable)
         raise _fail_if_current(db, attempt, stage_error) from error
     except Exception as exc:
         logger.exception(
@@ -133,7 +133,7 @@ def run_embedding(
                 "error_type": type(exc).__name__,
             },
         )
-        stage_error = _error("EMBEDDING_FAILED", "题目向量生成失败")
+        stage_error = ImportStageError("EMBEDDING_FAILED", "题目向量生成失败")
         raise _fail_if_current(db, attempt, stage_error) from exc
 
 
@@ -172,7 +172,7 @@ def _claim(db: Session, job_id: uuid.UUID) -> _Attempt | list[QuestionCandidate]
     job = _locked_embedding_job(db, job_id)
     if job is None:
         db.rollback()
-        raise _error("IMPORT_JOB_NOT_FOUND", "导入任务不存在", retryable=False)
+        raise ImportStageError("IMPORT_JOB_NOT_FOUND", "导入任务不存在", retryable=False)
     assert_recovery_current_sync(db, job, allow_cancel=True)
     state = dict((job.stage_states or {}).get("embedding") or {})
     recovery = recovery_pipeline_state(job)
@@ -197,11 +197,11 @@ def _claim(db: Session, job_id: uuid.UUID) -> _Attempt | list[QuestionCandidate]
             retryable=False,
         )
     if job.cancel_requested:
-        error = _error("EMBEDDING_CANCELLED", "题目向量阶段已取消", retryable=False)
+        error = ImportStageError("EMBEDDING_CANCELLED", "题目向量阶段已取消", retryable=False)
         raise _fail_claim(db, job, error)
     if not candidates_ready(job):
         raise _fail_claim(
-            db, job, _error("SPLIT_OUTPUT_INCOMPLETE", "当前任务缺少已验证候选题", retryable=False)
+            db, job, ImportStageError("SPLIT_OUTPUT_INCOMPLETE", "当前任务缺少已验证候选题", retryable=False)
         )
     if not candidates:
         all_candidates = list(db.scalars(select(QuestionCandidate).where(QuestionCandidate.import_job_id == job_id)))
@@ -212,7 +212,7 @@ def _claim(db: Session, job_id: uuid.UUID) -> _Attempt | list[QuestionCandidate]
             db.commit()
             return []
         raise _fail_claim(
-            db, job, _error("EMBEDDING_INPUT_EMPTY", "当前任务没有可向量化的候选题", retryable=False)
+            db, job, ImportStageError("EMBEDDING_INPUT_EMPTY", "当前任务没有可向量化的候选题", retryable=False)
         )
     try:
         # 普通向量重试仍沿用原行为；显式审核恢复不得修改冻结输入，避免让已通过
@@ -243,7 +243,7 @@ def _claim(db: Session, job_id: uuid.UUID) -> _Attempt | list[QuestionCandidate]
             # 仅内容/冻结命名空间真实匹配时复用；AI 只补答案不改变向量正文则无需付费重算。
             candidates = _missing_recovery_embeddings(db, candidates, binding.snapshot)
     except EmbeddingRepositoryError as exc:
-        error = _error(exc.code, str(exc), retryable=exc.retryable)
+        error = ImportStageError(exc.code, str(exc), retryable=exc.retryable)
         raise _fail_claim(db, job, error) from exc
     claim_context = embedding_claim_failure_context(job)
     if recovery is None:
@@ -290,7 +290,7 @@ def _publish(
     vectors: list[list[float]],
 ) -> list[QuestionCandidate]:
     if len(vectors) != len(attempt.candidates):
-        raise _error("EMBEDDING_RESPONSE_INVALID", "题目向量数量与候选题不一致", retryable=False)
+        raise ImportStageError("EMBEDDING_RESPONSE_INVALID", "题目向量数量与候选题不一致", retryable=False)
     # 模型/向量调用已经结束，这里另起一个短事务：锁内复核尝试身份，再重新读取
     # 候选并逐题比对请求发出时记录的内容摘要。审核允许在请求飞行期间改题干，
     # 摘要不一致就说明这批向量属于旧正文，不能落库，也不能把候选标成 succeeded。
@@ -390,14 +390,14 @@ def _assert_candidates_match_attempt(
     for snapshot in snapshots:
         candidate = by_id.get(snapshot.id)
         if candidate is None or not is_active_candidate(candidate):
-            raise _error(
+            raise ImportStageError(
                 "EMBEDDING_CANDIDATES_CHANGED",
                 "候选题已不是当前有效结果",
                 retryable=False,
             )
         # 题目正文变化后 content_hash 会指向新正文，旧向量不能再绑上去。
         if embedding_content_hash(_vector_content(candidate)) != snapshot.content_hash:
-            raise _error(
+            raise ImportStageError(
                 "EMBEDDING_CANDIDATES_CHANGED",
                 "候选题正文在向量生成期间发生变化",
                 retryable=False,
@@ -468,7 +468,7 @@ def _assert_attempt_current(job: ImportJob | None, attempt: _Attempt) -> None:
 def _assert_current(job: ImportJob | None, attempt: _Attempt) -> None:
     _assert_attempt_current(job, attempt)
     if job.cancel_requested:
-        raise _error("EMBEDDING_CANCELLED", "题目向量阶段已取消", retryable=False)
+        raise ImportStageError("EMBEDDING_CANCELLED", "题目向量阶段已取消", retryable=False)
 
 
 def _throttled_lease_heartbeat(db: Session, attempt: _Attempt):
@@ -592,7 +592,7 @@ def cancel_embedding_if_requested(db: Session, job: ImportJob) -> bool:
     """调用方已经持锁并核权；保留向量取消分类、finished_at 和阶段审计。"""
     if not job.cancel_requested:
         return False
-    _mark_failed(db, job, _error("EMBEDDING_CANCELLED", "题目向量阶段已取消", retryable=False))
+    _mark_failed(db, job, ImportStageError("EMBEDDING_CANCELLED", "题目向量阶段已取消", retryable=False))
     return True
 
 
@@ -621,7 +621,7 @@ def _fail_if_current(
         _assert_attempt_current(job, attempt)
         assert_recovery_current_sync(db, job, allow_cancel=True)
         if job.cancel_requested:
-            error = _error("EMBEDDING_CANCELLED", "题目向量阶段已取消", retryable=False)
+            error = ImportStageError("EMBEDDING_CANCELLED", "题目向量阶段已取消", retryable=False)
         _mark_failed(db, job, error)
         db.commit()
     except ImportStageSuperseded as exc:
@@ -737,7 +737,3 @@ def _locked_job(db: Session, job_id: uuid.UUID) -> ImportJob | None:
         .with_for_update()
         .execution_options(populate_existing=True)
     )
-
-
-def _error(code: str, message: str, *, retryable: bool = True) -> ImportStageError:
-    return ImportStageError(code, message, retryable=retryable)

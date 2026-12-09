@@ -11,14 +11,8 @@ import { cachedSourceBlob, clearSourceMaterialCache, sourceMaterialCacheGenerati
 
 const HASH_RE = /^[0-9a-f]{64}$/
 const PAGE_PREVIEW_RE = /^\/api\/v1\/imports\/([^/]{1,80})\/pages\/([1-9]\d*)\/preview$/
-/**
- * 受控原页预览路径的严格形式：任务段必须是规范 UUID（8-4-4-12 小写十六进制）。
- *
- * 退回裁剪要把任务 id 拼进写请求，而任务 id 只能从这条路径读回来：axios 和浏览器会把 `\` 当成 `/`、
- * 折叠 `.` 和 `..`，`/api/v1/imports/<A>\..\<B>/pages/2/preview` 这种值能骗过宽松匹配，
- * 实际请求却落到另一个任务上，所以整条路径必须完全匹配，不允许多余字符。
- */
-const STRICT_PAGE_PREVIEW_RE = /^\/api\/v1\/imports\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/pages\/([1-9]\d*)\/preview$/
+/** 规范 UUID（8-4-4-12 小写十六进制），用于校验退回裁剪的 job_id，避免路径穿越。 */
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const CANDIDATE_FIGURE_RE = /^\/api\/v1\/question-candidates\/([^/]{1,80})\/figures\/([^/]{1,80})$/
 const CONFIRMED_FIGURE_RE = /^\/api\/v1\/imports\/([^/]{1,80})\/question-source-bundles\/([^/]{1,80})\/figures\/([^/]{1,80})$/
 const SOURCE_FIGURE_RE = /^\/api\/v1\/question-candidates\/([a-zA-Z0-9_-]{1,80})\/source-materials\/figures\/([a-zA-Z0-9_-]{1,80})$/
@@ -49,23 +43,9 @@ export function manualFigureRolesPending(candidate: Pick<CandidateDto, 'split_ev
     && figures.some((figure) => figure.role !== 'stem' && figure.role !== 'solution')
 }
 
-/** 判断当前候选题是否具备单题视觉重解析入口；优先采信后端返回，缺省时按确认材料与来源类型回退。 */
-export function canReparseCandidate(
-  candidate: Pick<CandidateDto, 'can_reparse' | 'status' | 'bundle_hash' | 'content_hash' | 'split_evidence' | 'recognition_review'>,
-): boolean {
-  if (typeof candidate.can_reparse === 'boolean') return candidate.can_reparse
-  if (candidate.status === 'approved' || sourceReviewMode(candidate) !== 'confirmed') return false
-  if (candidate.recognition_review) return false
-  const evidence = candidate.split_evidence
-  if (!evidence || typeof evidence !== 'object') return false
-  if (evidence.source_type === 'pdf_manual') return false
-  const reuse = 'reuse' in evidence ? evidence.reuse : null
-  if (reuse && typeof reuse === 'object' && 'status' in reuse && typeof (reuse as { status?: unknown }).status === 'string') {
-    return true
-  }
-  return evidence.source_type === 'zjw_question'
-    || evidence.pipeline_version === 'mineru-region-v1'
-    || evidence.pipeline_version === 'zjw-question-llm-v1'
+/** 判断当前候选题是否具备单题视觉重解析入口（直接以后端契约字段为准）。 */
+export function canReparseCandidate(candidate: Pick<CandidateDto, 'can_reparse'>): boolean {
+  return candidate.can_reparse === true
 }
 
 /** 判断来源审核模式：两个哈希都缺为旧版，都合法为已确认，其余为不完整。 */
@@ -137,38 +117,16 @@ export function parseOriginalPage(path: string | undefined): { jobId: string; pa
   return { jobId, page }
 }
 
-/**
- * 这道候选所属的裁剪任务 id。
- *
- * 参数:
- * comparison: 第二次审核加载到的确认材料。
- *
- * 返回:
- * 全部带 page_preview_path 的片段都解析成同一个规范任务 id → 该任务 id；
- * 任何一段带着这个值却解析不出任务、或各段指向不同任务 → null；
- * 没有片段带这个值（后端只在片段有原页时才给）同样是 null，调用方不能猜一个任务去退回。
- */
-export function sourceJobId(comparison: Pick<SourceComparisonDto, 'parts'>): string | null {
-  let jobId: string | null = null
+/** 这道候选所属的裁剪任务 id；读取后端契约字段 job_id 并校验为规范 UUID，同时核对已提供的原页预览路径不指向其他任务。 */
+export function sourceJobId(comparison: Pick<SourceComparisonDto, 'job_id' | 'parts'>): string | null {
+  const jobId = comparison.job_id
+  if (typeof jobId !== 'string' || !UUID_RE.test(jobId)) return null
   for (const part of comparison.parts) {
-    // 字段本身不存在是正常情况；但只要给了值，就必须完整核对出任务归属，空串和畸形路径一律拒绝，不能跳过。
     const path: string | null | undefined = part.page_preview_path
     if (path === undefined || path === null) continue
-    const located = strictPagePreviewJob(path)
-    if (!located) return null
-    if (jobId === null) jobId = located
-    else if (jobId !== located) return null
+    const located = parseOriginalPage(path)
+    if (!located || located.jobId !== jobId) return null
   }
-  return jobId
-}
-
-/** 只按严格形式读受控预览路径里的任务 id：多一个反斜杠、斜杠、点号或空格都算读不到。 */
-function strictPagePreviewJob(path: string): string | null {
-  const match = STRICT_PAGE_PREVIEW_RE.exec(path)
-  if (!match) return null
-  const jobId = match[1]
-  const page = Number(match[2])
-  if (!jobId || !Number.isInteger(page) || page < 1) return null
   return jobId
 }
 

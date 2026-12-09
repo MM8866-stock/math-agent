@@ -432,7 +432,8 @@ def test_production_mineru_confirmed_bundle_entry(monkeypatch):
         verified.append(key)
         return deepcopy(bundle)
     monkeypatch.setattr(extract, '_load_confirmed_bundle', load)
-    monkeypatch.setattr(extract, '_bundle_module', lambda: SimpleNamespace(read_bundle_materials=lambda *_: (b'unused text layer', [PNG])))
+    from app.services.imports import question_source_bundle
+    monkeypatch.setattr(question_source_bundle, 'read_bundle_materials', lambda *_: (b'unused text layer', [PNG]))
     extract.run_extracting_questions(db, db.job.id)
     assert db.job.current_stage == ImportJobStage.embedding
     assert db.candidates[0].question_no == '1'

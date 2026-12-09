@@ -133,11 +133,11 @@ def run_split(
         job = db.get(ImportJob, job_id)
         frozen = (job.stage_inputs or {}).get("split_binding")
         if not isinstance(frozen, dict):
-            raise _error("SPLIT_CONFIG_MISSING", "旧任务缺少切题执行配置，请显式按当前配置重新处理", retryable=False)
+            raise ImportStageError("SPLIT_CONFIG_MISSING", "旧任务缺少切题执行配置，请显式按当前配置重新处理", retryable=False)
         try:
             model = load_frozen_model(db, frozen, images=False)
         except BusinessError as exc:
-            raise _error("SPLIT_CONFIG_UNAVAILABLE", exc.message, retryable=False) from None
+            raise ImportStageError("SPLIT_CONFIG_UNAVAILABLE", exc.message, retryable=False) from None
         markdown = reorder_markdown_by_marker_order(
             _read_artifact(attempt.markdown_artifact).decode("utf-8")
         )
@@ -164,22 +164,22 @@ def run_split(
         _assert_model_split_result(chunks)
         _validate_zjw_marker_recovery(attempt.zjw_marker_metadata, chunks)
         if not chunks:
-            raise _error("SPLIT_EMPTY", "切题模型未生成候选题", retryable=False)
+            raise ImportStageError("SPLIT_EMPTY", "切题模型未生成候选题", retryable=False)
         rows = _build_candidates(attempt, markdown, content_list, chunks)
         return _publish(db, attempt, rows)
     except ImportStageError as error:
         _fail_if_current(db, attempt, error)
         raise
     except SplitModelError as exc:
-        error = _error(exc.code, exc.safe_message, retryable=exc.retryable)
+        error = ImportStageError(exc.code, exc.safe_message, retryable=exc.retryable)
         _fail_if_current(db, attempt, error)
         raise error from exc
     except (UnicodeDecodeError, json.JSONDecodeError, OSError, ValueError) as exc:
-        error = _error("SPLIT_INPUT_INVALID", "切题输入产物无效", retryable=False)
+        error = ImportStageError("SPLIT_INPUT_INVALID", "切题输入产物无效", retryable=False)
         _fail_if_current(db, attempt, error)
         raise error from exc
     except Exception as exc:
-        error = _error("SPLIT_FAILED", "切题阶段失败")
+        error = ImportStageError("SPLIT_FAILED", "切题阶段失败")
         _fail_if_current(db, attempt, error)
         raise error from exc
 
@@ -188,7 +188,7 @@ def _claim(db: Session, job_id: uuid.UUID, version: str | None) -> _Attempt | li
     job = db.get(ImportJob, job_id, with_for_update=True)
     if job is None:
         db.rollback()
-        raise _error("IMPORT_JOB_NOT_FOUND", "导入任务不存在", retryable=False)
+        raise ImportStageError("IMPORT_JOB_NOT_FOUND", "导入任务不存在", retryable=False)
     state = dict((job.stage_states or {}).get("splitting") or {})
     existing = _candidate_rows(db, job.id)
     if state.get("status") == "succeeded" and existing:
@@ -198,13 +198,13 @@ def _claim(db: Session, job_id: uuid.UUID, version: str | None) -> _Attempt | li
         db.commit()
         raise ImportStageSuperseded("SPLIT_IN_PROGRESS", "切题阶段仍在处理中", retryable=False)
     if job.cancel_requested:
-        error = _error("SPLIT_CANCELLED", "切题阶段已取消")
+        error = ImportStageError("SPLIT_CANCELLED", "切题阶段已取消")
         _mark_failed(db, job, error)
         db.commit()
         raise error
     mineru_state = dict((job.stage_states or {}).get("mineru") or {})
     if mineru_state.get("status") != "succeeded":
-        error = _error("MINERU_OUTPUT_INCOMPLETE", "当前任务缺少已验证 MinerU 产物", retryable=False)
+        error = ImportStageError("MINERU_OUTPUT_INCOMPLETE", "当前任务缺少已验证 MinerU 产物", retryable=False)
         db.rollback()
         raise error
     version = _mineru_artifact_version(mineru_state, requested_version=version)
@@ -218,7 +218,7 @@ def _claim(db: Session, job_id: uuid.UUID, version: str | None) -> _Attempt | li
         )
     )
     if markdown is None or content is None or raw is None:
-        error = _error("MINERU_OUTPUT_INCOMPLETE", "当前任务 MinerU 产物不完整", retryable=False)
+        error = ImportStageError("MINERU_OUTPUT_INCOMPLETE", "当前任务 MinerU 产物不完整", retryable=False)
         db.rollback()
         raise error
     markdown_snapshot = _snapshot_artifact(db, markdown)
@@ -552,7 +552,7 @@ def _assert_model_split_result(chunks: list[StableSplitChunk]) -> None:
     """
 
     if any(chunk.metadata.get("source") != "llm" for chunk in chunks):
-        raise _error("SPLIT_RESULT_NOT_LLM", "切题结果不是由切题模型产生", retryable=False)
+        raise ImportStageError("SPLIT_RESULT_NOT_LLM", "切题结果不是由切题模型产生", retryable=False)
 
 
 def _validate_zjw_marker_recovery(
@@ -641,7 +641,7 @@ def _normalized_marker_value(value: object) -> str | None:
 
 
 def _zjw_marker_recovery_error() -> ImportStageError:
-    return _error(
+    return ImportStageError(
         "ZJW_SPLIT_LOW_CONFIDENCE",
         "组卷网题块标记与切题结果不一致，已停止发布候选题",
         retryable=False,
@@ -1088,7 +1088,7 @@ def _confidence(reasons: list[str]) -> Decimal:
 def _snapshot_artifact(db: Session, artifact: ProcessingArtifact) -> _ArtifactSnapshot:
     file_rec = db.get(File, artifact.file_id)
     if file_rec is None or not artifact.checksum or artifact.checksum != file_rec.sha256:
-        raise _error("MINERU_OUTPUT_INCOMPLETE", "MinerU 产物校验摘要无效", retryable=False)
+        raise ImportStageError("MINERU_OUTPUT_INCOMPLETE", "MinerU 产物校验摘要无效", retryable=False)
     return _ArtifactSnapshot(
         artifact_id=artifact.id,
         file_id=file_rec.id,
@@ -1111,7 +1111,7 @@ def _read_artifact(snapshot: _ArtifactSnapshot) -> bytes:
     finally:
         os.close(fd)
     if size_bytes != snapshot.size_bytes or digest.hexdigest() != snapshot.checksum:
-        raise _error("SPLIT_ARTIFACT_CHANGED", "切题产物在领取后发生变化", retryable=False)
+        raise ImportStageError("SPLIT_ARTIFACT_CHANGED", "切题产物在领取后发生变化", retryable=False)
     return b"".join(chunks)
 
 
@@ -1128,9 +1128,9 @@ def _candidate_rows(db: Session, job_id: uuid.UUID) -> list[QuestionCandidate]:
 def _assert_current(job: ImportJob | None, attempt: _Attempt) -> None:
     state = dict((job.stage_states or {}).get("splitting") or {}) if job else {}
     if job is None or state.get("attempt_token") != attempt.token:
-        raise _error("SPLIT_ATTEMPT_STALE", "切题尝试已失效")
+        raise ImportStageError("SPLIT_ATTEMPT_STALE", "切题尝试已失效")
     if job.cancel_requested:
-        raise _error("SPLIT_CANCELLED", "切题阶段已取消")
+        raise ImportStageError("SPLIT_CANCELLED", "切题阶段已取消")
 
 
 def _fail_if_current(db: Session, attempt: _Attempt, error: ImportStageError) -> None:
@@ -1197,10 +1197,6 @@ def _audit(db: Session, job: ImportJob, action: str, *, reason=None, evidence=No
     )
 
 
-def _error(code: str, message: str, *, retryable: bool = True) -> ImportStageError:
-    return ImportStageError(code, message, retryable=retryable)
-
-
 def _renew_split_lease(db: Session, attempt: _Attempt, *, seconds: int) -> None:
     """在模型调用前续期。取消或被接管时抛出阶段错误，不在这里改终态。"""
 
@@ -1208,10 +1204,10 @@ def _renew_split_lease(db: Session, attempt: _Attempt, *, seconds: int) -> None:
     state = dict((job.stage_states or {}).get("splitting") or {}) if job else {}
     if job is None or state.get("attempt_token") != attempt.token:
         db.rollback()
-        raise _error("SPLIT_ATTEMPT_STALE", "切题尝试已失效")
+        raise ImportStageError("SPLIT_ATTEMPT_STALE", "切题尝试已失效")
     if job.cancel_requested:
         db.rollback()
-        raise _error("SPLIT_CANCELLED", "切题阶段已取消", retryable=False)
+        raise ImportStageError("SPLIT_CANCELLED", "切题阶段已取消", retryable=False)
     now = datetime.now(timezone.utc)
     state["attempt_expires_at"] = datetime.fromtimestamp(
         now.timestamp() + max(ATTEMPT_LEASE_SECONDS, seconds),
