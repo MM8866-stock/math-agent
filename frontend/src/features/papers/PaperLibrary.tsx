@@ -14,6 +14,7 @@ import { TableSkeleton } from '@/components/Skeleton'
 import type { PaperDeletionResultDto, PaperDto, PaperListParams } from '@/lib/api'
 import { deletePapers, listPapers } from '@/lib/api'
 import { useCurrentUser } from '@/lib/auth/useCurrentUser'
+import { replaceQueryParams } from '@/lib/browser-url'
 import { describeErrorCode, toErrorView } from '@/lib/view-models/errors'
 import { DEFAULT_LIBRARY_SORT, toLibrarySort, type LibrarySort } from '@/lib/view-models/library'
 import { buildPaperFilters, describePaperFilters, EMPTY_PAPER_FILTERS, type PaperFilters } from '@/lib/view-models/paper-filters'
@@ -64,24 +65,15 @@ function parsePaperLibraryInitial(): { filters: PaperFilters; params: PaperListP
 }
 
 function syncPaperLibraryUrl(params: PaperListParams) {
-  if (typeof window === 'undefined') return
-  try {
-    const url = new URL(window.location.href)
-    const setOrDelete = (key: string, value: string | undefined) => {
-      if (value) url.searchParams.set(key, value)
-      else url.searchParams.delete(key)
-    }
-    setOrDelete('q', params.q?.trim() || undefined)
-    setOrDelete('source', params.source || undefined)
-    setOrDelete('created_from', params.created_from || undefined)
-    setOrDelete('created_to', params.created_to || undefined)
-    setOrDelete('sort_by', params.sort_by && params.sort_by !== DEFAULT_LIBRARY_SORT.sort_by ? params.sort_by : undefined)
-    setOrDelete('sort_order', params.sort_order && params.sort_order !== DEFAULT_LIBRARY_SORT.sort_order ? params.sort_order : undefined)
-    setOrDelete('page', params.page && params.page > 1 ? String(params.page) : undefined)
-    window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`)
-  } catch {
-    // 忽略受限历史 API 环境
-  }
+  replaceQueryParams({
+    q: params.q?.trim(),
+    source: params.source,
+    created_from: params.created_from,
+    created_to: params.created_to,
+    sort_by: params.sort_by !== DEFAULT_LIBRARY_SORT.sort_by ? params.sort_by : undefined,
+    sort_order: params.sort_order !== DEFAULT_LIBRARY_SORT.sort_order ? params.sort_order : undefined,
+    page: params.page && params.page > 1 ? String(params.page) : undefined,
+  })
 }
 
 export function PaperLibrary() {

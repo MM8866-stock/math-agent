@@ -17,6 +17,7 @@ import { TableSkeleton } from '@/components/Skeleton'
 import type { ProcessingStatus, QuestionDto, QuestionListParams, QuestionMetadataState, QuestionTextStatus } from '@/lib/api'
 import { deleteQuestion, listQuestions } from '@/lib/api'
 import { useCurrentUser } from '@/lib/auth/useCurrentUser'
+import { replaceQueryParams } from '@/lib/browser-url'
 import { toErrorView } from '@/lib/view-models/errors'
 import { DEFAULT_LIBRARY_SORT, toLibrarySort, type LibrarySort } from '@/lib/view-models/library'
 import { QUESTION_LIST_COLUMNS, QuestionLibraryCard } from './QuestionLibraryCard'
@@ -98,30 +99,21 @@ function parseQuestionLibraryInitial(): { filters: QuestionListParams; params: Q
 }
 
 function syncQuestionLibraryUrl(params: QuestionListParams) {
-  if (typeof window === 'undefined') return
-  try {
-    const url = new URL(window.location.href)
-    const setOrDelete = (key: string, value: string | undefined) => {
-      if (value) url.searchParams.set(key, value)
-      else url.searchParams.delete(key)
-    }
-    setOrDelete('q', params.q?.trim() || undefined)
-    setOrDelete('source_title', params.source_title?.trim() || undefined)
-    setOrDelete('question_type', params.question_type || undefined)
-    setOrDelete('quality_status', params.quality_status || undefined)
-    setOrDelete('processing_status', params.processing_status || undefined)
-    setOrDelete('search_mode', params.search_mode && params.search_mode !== 'keyword' ? params.search_mode : undefined)
-    setOrDelete('answer_text_status', params.answer_text_status || undefined)
-    setOrDelete('solution_text_status', params.solution_text_status || undefined)
-    setOrDelete('knowledge_state', params.knowledge_state || undefined)
-    setOrDelete('difficulty_state', params.difficulty_state || undefined)
-    setOrDelete('sort_by', params.sort_by && params.sort_by !== DEFAULT_LIBRARY_SORT.sort_by ? params.sort_by : undefined)
-    setOrDelete('sort_order', params.sort_order && params.sort_order !== DEFAULT_LIBRARY_SORT.sort_order ? params.sort_order : undefined)
-    setOrDelete('page', params.page && params.page > 1 ? String(params.page) : undefined)
-    window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`)
-  } catch {
-    // 忽略受限历史 API 环境
-  }
+  replaceQueryParams({
+    q: params.q?.trim(),
+    source_title: params.source_title?.trim(),
+    question_type: params.question_type,
+    quality_status: params.quality_status,
+    processing_status: params.processing_status,
+    search_mode: params.search_mode !== 'keyword' ? params.search_mode : undefined,
+    answer_text_status: params.answer_text_status,
+    solution_text_status: params.solution_text_status,
+    knowledge_state: params.knowledge_state,
+    difficulty_state: params.difficulty_state,
+    sort_by: params.sort_by !== DEFAULT_LIBRARY_SORT.sort_by ? params.sort_by : undefined,
+    sort_order: params.sort_order !== DEFAULT_LIBRARY_SORT.sort_order ? params.sort_order : undefined,
+    page: params.page && params.page > 1 ? String(params.page) : undefined,
+  })
 }
 
 /** 渲染题目库：筛选、分页、批量删除与删除结果反馈。 */

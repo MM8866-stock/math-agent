@@ -33,6 +33,7 @@ import {
   recoverImportRegions,
 } from '@/lib/api'
 import { useCurrentUser } from '@/lib/auth/useCurrentUser'
+import { replaceQueryParams } from '@/lib/browser-url'
 import { useLatestRequest } from '@/lib/hooks/useLatestRequest'
 import { usePolling } from '@/lib/hooks/usePolling'
 import { toErrorView } from '@/lib/view-models/errors'
@@ -52,8 +53,6 @@ import {
 import { ReprocessDialog } from './ReprocessDialog'
 
 
-type BatchAction = 'delete-import'
-
 interface SingleConfirmation {
   kind: 'single'
   action: ImportAction
@@ -68,12 +67,10 @@ interface SingleConfirmation {
 interface BatchItem {
   id: string
   title: string
-  status: string
 }
 
 interface BatchConfirmation {
   kind: 'batch'
-  action: BatchAction
   items: BatchItem[]
   title: string
   description: string
@@ -94,7 +91,6 @@ interface BatchFailure {
 }
 
 interface BatchResult {
-  action: BatchAction
   succeeded: number
   failures: BatchFailure[]
 }
@@ -120,23 +116,13 @@ function parseInitialFilters(params: URLSearchParams): ImportListParams {
 }
 
 function syncImportUrl(nextFilters: ImportListParams) {
-  if (typeof window === 'undefined') return
-  try {
-    const url = new URL(window.location.href)
-    if (nextFilters.source && nextFilters.source !== 'zjw') url.searchParams.set('source', nextFilters.source)
-    else url.searchParams.delete('source')
-    if (nextFilters.completion && nextFilters.completion !== 'other') url.searchParams.set('completion', nextFilters.completion)
-    else url.searchParams.delete('completion')
-    if (nextFilters.title?.trim()) url.searchParams.set('title', nextFilters.title.trim())
-    else url.searchParams.delete('title')
-    if (nextFilters.status && nextFilters.completion !== 'completed') url.searchParams.set('status', nextFilters.status)
-    else url.searchParams.delete('status')
-    if (nextFilters.page && nextFilters.page > 1) url.searchParams.set('page', String(nextFilters.page))
-    else url.searchParams.delete('page')
-    window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`)
-  } catch {
-    // 忽略受限历史 API 环境
-  }
+  replaceQueryParams({
+    source: nextFilters.source !== 'zjw' ? nextFilters.source : undefined,
+    completion: nextFilters.completion !== 'other' ? nextFilters.completion : undefined,
+    title: nextFilters.title?.trim(),
+    status: nextFilters.completion !== 'completed' ? nextFilters.status : undefined,
+    page: nextFilters.page && nextFilters.page > 1 ? String(nextFilters.page) : undefined,
+  })
 }
 
 /** 渲染导入中心：筛选、汇总、任务列表、采集进度与各类操作确认弹窗。 */
@@ -173,7 +159,6 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
   const [success, setSuccess] = useState<string | null>(null)
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null)
   const [busyAction, setBusyAction] = useState<ImportAction | null>(null)
-  const [batchAction, setBatchAction] = useState<BatchAction | null>(null)
   const [batchProgress, setBatchProgress] = useState<BatchProgress | null>(null)
   const [batchResult, setBatchResult] = useState<BatchResult | null>(null)
   const [newImportOpen, setNewImportOpen] = useState(false)
@@ -306,22 +291,15 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
       const nextSelected = preferredId && result.items.some((job) => job.id === preferredId)
         ? preferredId
         : null
-      if (selectedIdRef.current !== nextSelected) {
+      const selectionChanged = selectedIdRef.current !== nextSelected
+      if (nextSelected === null || selectionChanged) {
         detailRequests.invalidate()
         setDetail(null)
         setDetailLoading(false)
         setDetailError(null)
-        selectId(nextSelected)
+        if (selectionChanged) selectId(nextSelected)
       }
-      if (nextSelected) {
-        if (!loadExpandedDetail) return true
-        return await loadDetail(nextSelected)
-      }
-      detailRequests.invalidate()
-      setDetail(null)
-      setDetailLoading(false)
-      setDetailError(null)
-      if (selectedIdRef.current !== null) selectId(null)
+      if (nextSelected && loadExpandedDetail) return await loadDetail(nextSelected)
       return true
     } catch (loadError) {
       if (!request.isCurrent()) return true
@@ -695,13 +673,11 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
     }
   }
 
-  const runBatchAction = async (batchConfirmation: BatchConfirmation) => {
-    const { action, items } = batchConfirmation
+  const runBatchDelete = async ({ items }: BatchConfirmation) => {
     const completedIds = new Set<string>()
     const failures: BatchFailure[] = []
     let succeeded = 0
 
-    setBatchAction(action)
     setBatchProgress({ current: 0, total: items.length })
     setBatchResult(null)
     setError(null)
@@ -735,13 +711,12 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
         const next = new Set([...current].filter((id) => !completedIds.has(id)))
         return next.size === current.size ? current : next
       })
-      setBatchResult({ action, succeeded, failures })
+      setBatchResult({ succeeded, failures })
       await load(filtersRef.current, true, selectedIdRef.current)
       setConfirmation(null)
     } catch (batchError) {
       setError(toErrorView(batchError).message)
     } finally {
-      setBatchAction(null)
       setBatchProgress(null)
     }
   }
@@ -749,20 +724,27 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
   const runConfirmedAction = async () => {
     if (!confirmation) return
     if (confirmation.kind === 'batch') {
-      await runBatchAction(confirmation)
+      await runBatchDelete(confirmation)
       return
     }
     await runSingleAction(confirmation)
   }
 
-  const startBatchAction = (action: BatchAction) => {
+  const confirmBatchDelete = () => {
     if (!isAdmin) return
     const items = jobs
       .filter((job) => selectedIds.has(job.id))
-      .map((job) => ({ id: job.id, title: job.paper_title, status: job.status }))
+      .map((job) => ({ id: job.id, title: job.paper_title }))
     if (items.length === 0) return
     setBatchResult(null)
-    setConfirmation(confirmBatchAction(action, items))
+    setConfirmation({
+      kind: 'batch',
+      items,
+      title: `确认删除 ${items.length} 次导入？`,
+      description: '只删除这些导入任务及其不再被题目使用的产物，不会删除试卷和已入库题目。试卷请到试卷库单独删除。',
+      confirmLabel: '批量删除导入',
+      danger: true,
+    })
   }
 
   const imported = async (submission: ImportSubmissionResult) => {
@@ -839,9 +821,9 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
       status: undefined, page: 1,
     })
   }
-  const actionBusy = busyAction !== null || batchAction !== null
+  const actionBusy = busyAction !== null || batchProgress !== null
   const controlsDisabled = refreshing || actionBusy || confirmation !== null
-  const confirmationBusyLabel = batchAction && batchProgress
+  const confirmationBusyLabel = batchProgress
     ? `正在删除 ${batchProgress.current}/${batchProgress.total}`
     : busyAction === 'cancel'
       ? '取消中'
@@ -1023,7 +1005,7 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
                 <section aria-label="批量操作" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4">
                   <div>
                     <p className="text-sm font-medium text-slate-950">已选 {selectedCount} 项</p>
-                    {batchAction && batchProgress ? (
+                    {batchProgress ? (
                       <p role="status" className="mt-1 text-sm text-slate-500">
                         正在删除 {batchProgress.current}/{batchProgress.total}
                       </p>
@@ -1037,7 +1019,7 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
                         <button
                           type="button"
                           disabled={controlsDisabled}
-                          onClick={() => startBatchAction('delete-import')}
+                          onClick={confirmBatchDelete}
                           className="rounded-lg border border-red-200 px-3 py-2 text-sm font-medium text-red-700 transition-[background-color,border-color,color,transform] duration-150 ease-out hover:bg-red-50 active:translate-y-px focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-700 disabled:cursor-not-allowed disabled:opacity-50 motion-reduce:transition-none"
                         >
                           批量删除导入
@@ -1233,19 +1215,6 @@ function confirmAction(action: ImportAction, jobId: string, job?: ImportJobDto):
     : undefined
   return { kind: 'single', ...configurations[action], jobId, recovery }
 }
-
-function confirmBatchAction(action: BatchAction, items: BatchItem[]): BatchConfirmation {
-  return {
-    kind: 'batch',
-    action,
-    items,
-    title: `确认删除 ${items.length} 次导入？`,
-    description: '只删除这些导入任务及其不再被题目使用的产物，不会删除试卷和已入库题目。试卷请到试卷库单独删除。',
-    confirmLabel: '批量删除导入',
-    danger: true,
-  }
-}
-
 
 function successMessage(action: ImportAction) {
   if (action === 'cancel') return '任务已取消。'

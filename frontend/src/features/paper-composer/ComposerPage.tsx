@@ -5,6 +5,8 @@
 import Link from 'next/link'
 import { useState, type ReactElement } from 'react'
 
+import { replaceQueryParams } from '@/lib/browser-url'
+
 import { ComposerForm } from './ComposerForm'
 import { CountTable, paperDate, totalActual, totalShortfall } from './CountTable'
 import { difficultyConditionText } from './difficulty'
@@ -22,15 +24,7 @@ export function ComposerPage(): ReactElement {
   )
   const setSection = (next: 'compose' | 'saved') => {
     setSectionState(next)
-    if (typeof window === 'undefined') return
-    try {
-      const url = new URL(window.location.href)
-      if (next === 'saved') url.searchParams.set('tab', 'saved')
-      else url.searchParams.delete('tab')
-      window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`)
-    } catch {
-      // 忽略受限历史 API 环境
-    }
+    replaceQueryParams({ tab: next === 'saved' ? next : undefined })
   }
   const { state, options, ownerId, ready } = composer
   const paper = state.preview

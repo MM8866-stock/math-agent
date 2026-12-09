@@ -4,6 +4,7 @@ import Link from 'next/link'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Pagination } from '@/components/Pagination'
 import { listReviewPapers, type PaperReviewFilter, type ReviewPaperDto } from '@/lib/api/paper-reviews'
+import { replaceQueryParams } from '@/lib/browser-url'
 import { usePolling } from '@/lib/hooks/usePolling'
 import { toErrorView } from '@/lib/view-models/errors'
 import { PaperReviewDetail } from './PaperReviewDetail'
@@ -20,18 +21,11 @@ function parseInitialListState(): { status: PaperReviewFilter; page: number } {
 }
 
 function syncReviewListUrl(status: PaperReviewFilter, page: number) {
-  if (typeof window === 'undefined') return
-  try {
-    const url = new URL(window.location.href)
-    if (url.searchParams.has('paper')) return
-    if (status !== 'actionable') url.searchParams.set('status', status)
-    else url.searchParams.delete('status')
-    if (page > 1) url.searchParams.set('page', String(page))
-    else url.searchParams.delete('page')
-    window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`)
-  } catch {
-    // 忽略受限历史 API 环境
-  }
+  if (typeof window === 'undefined' || new URLSearchParams(window.location.search).has('paper')) return
+  replaceQueryParams({
+    status: status !== 'actionable' ? status : undefined,
+    page: page > 1 ? String(page) : undefined,
+  })
 }
 
 export function PaperReviewCenter({ initialPaperId }: { initialPaperId?: string | null }) {

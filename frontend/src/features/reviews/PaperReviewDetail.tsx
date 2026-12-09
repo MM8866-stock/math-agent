@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Pagination } from '@/components/Pagination'
 import { QuestionContent } from '@/components/QuestionContent'
 import { listPaperCandidates, type PaperCandidateDto, type PaperCandidateFilter, type PaperReviewSummaryDto } from '@/lib/api/paper-reviews'
+import { replaceQueryParams } from '@/lib/browser-url'
 import { usePolling } from '@/lib/hooks/usePolling'
 import { PaperReviewProblem, paperReviewError } from './paperReviewErrors'
 import { CandidateReviewRecord } from './CandidateReviewRecord'
@@ -30,17 +31,10 @@ function parseInitialDetailState(): { filter: PaperCandidateFilter; page: number
 }
 
 function syncDetailUrl(filter: PaperCandidateFilter, page: number) {
-  if (typeof window === 'undefined') return
-  try {
-    const url = new URL(window.location.href)
-    if (filter !== 'pending') url.searchParams.set('filter', filter)
-    else url.searchParams.delete('filter')
-    if (page > 1) url.searchParams.set('page', String(page))
-    else url.searchParams.delete('page')
-    window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`)
-  } catch {
-    // 忽略受限历史 API 环境
-  }
+  replaceQueryParams({
+    filter: filter !== 'pending' ? filter : undefined,
+    page: page > 1 ? String(page) : undefined,
+  })
 }
 
 export function PaperReviewDetail({ paperId }: { paperId: string }) {
