@@ -187,7 +187,7 @@ def require_detail_url(raw_url: str, *, browser_payload: bool = False) -> UrlCla
     classification = classify_source_url(raw_url, browser_payload=browser_payload)
     if classification.accepted and classification.page_type == "detail":
         return classification
-    if classification.accepted and classification.page_type != "detail":
+    if classification.accepted:
         raise UnsupportedSourceUrl(
             "UNSUPPORTED_INPUT_URL_TYPE",
             "该入口必须使用详情页 URL",
@@ -261,12 +261,6 @@ def collect_detail_urls_from_html(html: str, base_url: str, *, limit: int = 10) 
         if len(urls) >= limit:
             break
     return urls
-
-
-def is_supported_source_host(hostname: str | None) -> bool:
-    """Return whether a host is an approved ZJW/XKW paper-page host."""
-
-    return bool(hostname and SOURCE_PAGE_HOST_RE.fullmatch(hostname.strip().lower()))
 
 
 def is_supported_asset_host(hostname: str | None) -> bool:

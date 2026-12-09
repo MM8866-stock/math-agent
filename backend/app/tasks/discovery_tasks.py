@@ -71,7 +71,7 @@ class WorkerBatch:
     input_payload: dict
     checkpoint: dict
     run_token: uuid.UUID
-    trace_id: str | None = None
+    trace_id: str
 
 
 class ZjwDiscoveryDispatcher:
@@ -262,6 +262,7 @@ async def run_zjw_discovery_worker(
 
     del dispatch  # Legacy test/caller hook retained; discovery never dispatches recognition.
 
+    claimed = None
     with ExitStack() as trace_stack:
         trace_stack.enter_context(trace_context(batch_id.hex))
         try:
@@ -276,7 +277,7 @@ async def run_zjw_discovery_worker(
             claimed = await claim_discovery_batch(batch_id, session_factory)
             if claimed is None:
                 return
-            trace_stack.enter_context(trace_context(claimed.trace_id or batch_id.hex))
+            trace_stack.enter_context(trace_context(claimed.trace_id))
             classified = classify_submitted_urls(claimed.input_payload["urls"])
             direct_papers = _direct_papers(classified)
             list_urls = [
@@ -328,7 +329,9 @@ async def run_zjw_discovery_worker(
                 if not await _continue_or_cancel(batch_id, session_factory, claimed.run_token):
                     return
                 if checkpoint.get("has_fetched"):
-                    await _resolve(sleeper(wait_seconds()))
+                    wait = sleeper(wait_seconds())
+                    if isinstance(wait, Awaitable):
+                        await wait
                     if not await _continue_or_cancel(batch_id, session_factory, claimed.run_token):
                         return
 
@@ -361,8 +364,12 @@ async def run_zjw_discovery_worker(
 
                 try:
                     fetched = await fetch(current_url)
-                except httpx.HTTPStatusError as exc:
-                    reason = _http_pause_reason(exc.response.status_code)
+                except (CollectorFetchError, httpx.HTTPError) as exc:
+                    reason = (
+                        RESTRICTED_STATUS_REASONS.get(exc.response.status_code)
+                        if isinstance(exc, httpx.HTTPStatusError)
+                        else None
+                    )
                     if reason:
                         checkpoint["has_fetched"] = True
                         await _pause_restricted(
@@ -376,34 +383,12 @@ async def run_zjw_discovery_worker(
                         await _mark_terminal(
                             batch_id,
                             ImportBatchDiscoveryStatus.failed,
-                            "fetch_failed",
+                            "fetch_timeout" if isinstance(exc, httpx.TimeoutException) else "fetch_failed",
                             session_factory,
                             run_token=claimed.run_token,
                             checkpoint=checkpoint,
                             audit_action="import.zjw_discovery_failed",
                         )
-                    return
-                except httpx.TimeoutException:
-                    await _mark_terminal(
-                        batch_id,
-                        ImportBatchDiscoveryStatus.failed,
-                        "fetch_timeout",
-                        session_factory,
-                        run_token=claimed.run_token,
-                        checkpoint=checkpoint,
-                        audit_action="import.zjw_discovery_failed",
-                    )
-                    return
-                except (CollectorFetchError, httpx.HTTPError):
-                    await _mark_terminal(
-                        batch_id,
-                        ImportBatchDiscoveryStatus.failed,
-                        "fetch_failed",
-                        session_factory,
-                        run_token=claimed.run_token,
-                        checkpoint=checkpoint,
-                        audit_action="import.zjw_discovery_failed",
-                    )
                     return
 
                 try:
@@ -451,7 +436,7 @@ async def run_zjw_discovery_worker(
                 ImportBatchDiscoveryStatus.failed,
                 "worker_exception",
                 session_factory,
-                run_token=claimed.run_token if 'claimed' in locals() and claimed else uuid.UUID(int=0),
+                run_token=claimed.run_token if claimed is not None else uuid.UUID(int=0),
                 checkpoint=None,
                 audit_action="import.zjw_discovery_failed",
             )
@@ -576,37 +561,17 @@ async def _persist_detail_batch(
         if batch is None or batch.discovery_status is not ImportBatchDiscoveryStatus.running:
             return False, ()
         if batch.cancel_requested:
-            batch.discovery_status = ImportBatchDiscoveryStatus.cancelled
-            batch.discovery_run_token = None
-            batch.discovery_lease_expires_at = None
-            batch.error_summary = {"reason": "cancel_requested"}
-            await session.run_sync(
-                lambda db: release_unexecuted_cancelled_discovery_items(db, batch_id)
-            )
+            await _cancel_claimed_batch(session, batch)
             return False, ()
-        # 旧批次仍按冻结的新卷预算计；新批次不传预算。
-        remaining = None if policy.max_new_papers is None else max(0, policy.max_new_papers - batch.created_count)
-        unrecorded = await _unrecorded_papers(session, batch_id, papers)
-        summary = await persist_zjw_discovered_papers(
-            session,
-            batch_id=batch_id,
-            papers=unrecorded,
-            normalized_subject=normalized_subject,
-            identity=None,
-            max_new_papers=remaining,
-            source_request_policy=policy.payload_source_request_policy(),
-        )
-        batch.discovered_count += summary.created_count + summary.skipped_count
-        batch.created_count += summary.created_count
-        batch.duplicate_skipped_count += summary.skipped_count
+        created_item_ids = await _persist_papers(session, batch, papers, normalized_subject, policy)
         batch.error_summary = {"checkpoint": checkpoint}
         batch.discovery_lease_expires_at = datetime.now(timezone.utc) + timedelta(seconds=LEASE_SECONDS)
         if policy.max_new_papers is not None and batch.created_count >= policy.max_new_papers:
             batch.discovery_status = ImportBatchDiscoveryStatus.paused
             batch.error_summary = {"reason": "new_paper_limit_reached", "checkpoint": checkpoint}
             await _audit_pause(session, batch_id, "new_paper_limit_reached", batch)
-            return False, summary.created_item_ids
-        return True, summary.created_item_ids
+            return False, created_item_ids
+        return True, created_item_ids
 
 
 async def _persist_page(
@@ -636,13 +601,7 @@ async def _persist_page(
         if batch is None or batch.discovery_status is not ImportBatchDiscoveryStatus.running:
             return "stop", next_checkpoint, ()
         if batch.cancel_requested:
-            batch.discovery_status = ImportBatchDiscoveryStatus.cancelled
-            batch.discovery_run_token = None
-            batch.discovery_lease_expires_at = None
-            batch.error_summary = {"reason": "cancel_requested"}
-            await session.run_sync(
-                lambda db: release_unexecuted_cancelled_discovery_items(db, batch_id)
-            )
+            await _cancel_claimed_batch(session, batch)
             await append_audit_event(
                 session,
                 entity_type="import_batch",
@@ -656,24 +615,10 @@ async def _persist_page(
         batch.pages_scanned += 1
         if parsed.restriction_reason:
             batch.restricted_count += 1
-            batch.discovery_status = ImportBatchDiscoveryStatus.paused
-            batch.discovery_run_token = None
-            batch.discovery_lease_expires_at = None
-            batch.error_summary = {
-                "reason": parsed.restriction_reason,
-                "checkpoint": next_checkpoint,
-            }
-            await _audit_pause(session, batch_id, parsed.restriction_reason, batch)
+            await _pause_claimed_batch(session, batch, parsed.restriction_reason, next_checkpoint)
             return "paused", next_checkpoint, ()
         if parsed.fingerprint in next_checkpoint["page_fingerprints"]:
-            batch.discovery_status = ImportBatchDiscoveryStatus.paused
-            batch.discovery_run_token = None
-            batch.discovery_lease_expires_at = None
-            batch.error_summary = {
-                "reason": "repeated_page_fingerprint",
-                "checkpoint": next_checkpoint,
-            }
-            await _audit_pause(session, batch_id, "repeated_page_fingerprint", batch)
+            await _pause_claimed_batch(session, batch, "repeated_page_fingerprint", next_checkpoint)
             return "paused", next_checkpoint, ()
 
         next_checkpoint["visited_page_urls"].append(current_url)
@@ -682,8 +627,6 @@ async def _persist_page(
             next_checkpoint["consecutive_empty_pages"] + 1 if not parsed.details else 0
         )
 
-        # 旧批次仍按冻结的新卷预算计；新批次不传预算。
-        remaining = None if policy.max_new_papers is None else max(0, policy.max_new_papers - batch.created_count)
         page_papers = [
             DiscoveredPaper(
                 source_url=detail.source_url,
@@ -694,39 +637,12 @@ async def _persist_page(
             )
             for detail in parsed.details
         ]
-        unrecorded = await _unrecorded_papers(session, batch_id, page_papers)
-        summary = await persist_zjw_discovered_papers(
-            session,
-            batch_id=batch_id,
-            papers=unrecorded,
-            normalized_subject=normalized_subject,
-            identity=None,
-            max_new_papers=remaining,
-            source_request_policy=policy.payload_source_request_policy(),
-        )
-        batch.discovered_count += summary.created_count + summary.skipped_count
-        batch.created_count += summary.created_count
-        batch.duplicate_skipped_count += summary.skipped_count
-        page_item_ids = summary.created_item_ids
+        page_item_ids = await _persist_papers(session, batch, page_papers, normalized_subject, policy)
         if policy.max_new_papers is not None and batch.created_count >= policy.max_new_papers:
-            batch.discovery_status = ImportBatchDiscoveryStatus.paused
-            batch.discovery_run_token = None
-            batch.discovery_lease_expires_at = None
-            batch.error_summary = {
-                "reason": "new_paper_limit_reached",
-                "checkpoint": next_checkpoint,
-            }
-            await _audit_pause(session, batch_id, "new_paper_limit_reached", batch)
+            await _pause_claimed_batch(session, batch, "new_paper_limit_reached", next_checkpoint)
             return "paused", next_checkpoint, page_item_ids
         if next_checkpoint["consecutive_empty_pages"] >= 3:
-            batch.discovery_status = ImportBatchDiscoveryStatus.paused
-            batch.discovery_run_token = None
-            batch.discovery_lease_expires_at = None
-            batch.error_summary = {
-                "reason": "consecutive_empty_pages",
-                "checkpoint": next_checkpoint,
-            }
-            await _audit_pause(session, batch_id, "consecutive_empty_pages", batch)
+            await _pause_claimed_batch(session, batch, "consecutive_empty_pages", next_checkpoint)
             return "paused", next_checkpoint, page_item_ids
 
         _advance_checkpoint(next_checkpoint, list_urls, parsed.next_url, auto_paginate)
@@ -752,20 +668,30 @@ async def _pause_restricted(
         if batch is None or batch.discovery_status is not ImportBatchDiscoveryStatus.running:
             return
         if batch.cancel_requested:
-            batch.discovery_status = ImportBatchDiscoveryStatus.cancelled
-            batch.discovery_run_token = None
-            batch.discovery_lease_expires_at = None
-            batch.error_summary = {"reason": "cancel_requested"}
-            await session.run_sync(
-                lambda db: release_unexecuted_cancelled_discovery_items(db, batch_id)
-            )
+            await _cancel_claimed_batch(session, batch)
             return
-        batch.discovery_status = ImportBatchDiscoveryStatus.paused
-        batch.discovery_run_token = None
-        batch.discovery_lease_expires_at = None
         batch.restricted_count += 1
-        batch.error_summary = {"reason": reason, "checkpoint": checkpoint}
-        await _audit_pause(session, batch_id, reason, batch)
+        await _pause_claimed_batch(session, batch, reason, checkpoint)
+
+
+async def _pause_claimed_batch(
+    session: AsyncSession, batch: ImportBatch, reason: str, checkpoint: dict
+) -> None:
+    batch.discovery_status = ImportBatchDiscoveryStatus.paused
+    batch.discovery_run_token = None
+    batch.discovery_lease_expires_at = None
+    batch.error_summary = {"reason": reason, "checkpoint": checkpoint}
+    await _audit_pause(session, batch.id, reason, batch)
+
+
+async def _cancel_claimed_batch(session: AsyncSession, batch: ImportBatch) -> None:
+    batch.discovery_status = ImportBatchDiscoveryStatus.cancelled
+    batch.discovery_run_token = None
+    batch.discovery_lease_expires_at = None
+    batch.error_summary = {"reason": "cancel_requested"}
+    await session.run_sync(
+        lambda db: release_unexecuted_cancelled_discovery_items(db, batch.id)
+    )
 
 
 async def _mark_terminal(
@@ -850,6 +776,31 @@ async def _audit_pause(
     )
 
 
+async def _persist_papers(
+    session: AsyncSession,
+    batch: ImportBatch,
+    papers: Sequence[DiscoveredPaper],
+    normalized_subject: str,
+    policy: ZjwBatchPolicy,
+) -> tuple[uuid.UUID, ...]:
+    # 旧批次仍按冻结的新卷预算计；新批次不传预算。
+    remaining = None if policy.max_new_papers is None else max(0, policy.max_new_papers - batch.created_count)
+    unrecorded = await _unrecorded_papers(session, batch.id, papers)
+    summary = await persist_zjw_discovered_papers(
+        session,
+        batch_id=batch.id,
+        papers=unrecorded,
+        normalized_subject=normalized_subject,
+        identity=None,
+        max_new_papers=remaining,
+        source_request_policy=policy.payload_source_request_policy(),
+    )
+    batch.discovered_count += summary.created_count + summary.skipped_count
+    batch.created_count += summary.created_count
+    batch.duplicate_skipped_count += summary.skipped_count
+    return summary.created_item_ids
+
+
 async def _unrecorded_papers(
     session: AsyncSession,
     batch_id: uuid.UUID,
@@ -892,7 +843,7 @@ def _normalize_checkpoint(checkpoint: dict, list_urls: list[str]) -> dict:
         "consecutive_empty_pages": 0,
         "has_fetched": False,
     }
-    value.update(checkpoint or {})
+    value.update(checkpoint)
     return value
 
 
@@ -909,13 +860,3 @@ def _advance_checkpoint(
     index = checkpoint["list_index"]
     checkpoint["next_url"] = list_urls[index] if index < len(list_urls) else None
     checkpoint["consecutive_empty_pages"] = 0
-
-
-def _http_pause_reason(status_code: int) -> str | None:
-    return RESTRICTED_STATUS_REASONS.get(status_code)
-
-
-async def _resolve(value):
-    if isinstance(value, Awaitable):
-        return await value
-    return value

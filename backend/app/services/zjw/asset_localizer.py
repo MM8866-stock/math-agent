@@ -259,7 +259,7 @@ def _mark_missing_asset_placeholder(
 def _download_asset(url: str) -> bytes:
     """Compatibility downloader backed by the same pinned transport as inlining."""
 
-    _, payload = _validated_fetched_asset(_fetch_inline_asset(url))
+    _, payload = _validated_fetched_asset(SafeAssetFetcher()(url))
     return payload
 
 
@@ -698,9 +698,6 @@ def inline_html_assets(
     # Only the production default receives budget keywords. Injected fakes keep the
     # historical single-positional-argument callable contract.
     safe_fetcher = SafeAssetFetcher() if fetcher is None else None
-    fetch = fetcher if fetcher is not None else safe_fetcher
-    if fetch is None:  # pragma: no cover - keeps the type narrowing explicit
-        raise ZjwAssetLocalizationError("inline asset fetcher is unavailable")
     inlined_by_url: dict[str, InlinedAsset] = {}
     data_uri_by_url: dict[str, str] = {}
     requested_urls: set[str] = set()
@@ -862,7 +859,7 @@ def inline_html_assets(
             raise _InlineBudgetExceeded("inline asset total budget exceeded")
 
         try:
-            if safe_fetcher is not None:
+            if fetcher is None:
                 # 默认路径复用批量取回的同一份 payload，不再逐张发起第二次请求。
                 outcome = prefetched.get(resolved)
                 if outcome is None:
@@ -871,7 +868,7 @@ def inline_html_assets(
                     raise outcome
                 fetched = outcome
             else:
-                fetched = fetch(resolved)
+                fetched = fetcher(resolved)
                 downloaded_bytes += len(_fetched_payload_bytes(fetched))
             if downloaded_bytes > MAX_INLINE_TOTAL_BYTES:
                 raise _InlineBudgetExceeded("inline asset total budget exceeded")
@@ -927,12 +924,6 @@ def inline_html_assets(
         warnings=warnings,
         render_byte_size=final_render_byte_size,
     )
-
-
-def _fetch_inline_asset(url: str) -> FetchedAsset:
-    """Fetch one asset through the safe default transport."""
-
-    return SafeAssetFetcher()(url)
 
 
 def _run_asset_coroutine(awaitable) -> FetchedAsset:

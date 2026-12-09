@@ -42,7 +42,6 @@ from app.services.zjw.url_rules import (
 DEFAULT_USER_AGENT = "MathAgent-ZJW-Discovery/1.0"
 DEFAULT_TIMEOUT_SECONDS = 20.0
 DEFAULT_MAX_RESPONSE_BYTES = 2 * 1024 * 1024
-MAX_REDIRECTS = 5
 MIN_CHALLENGE_RETRY_INTERVAL_SECONDS = 10.0
 CHALLENGE_CLEANUP_RESERVE_SECONDS = 2.0
 
@@ -208,65 +207,54 @@ class SafeHtmlFetcher:
         *,
         cookie_header: str | None = None,
     ) -> FetchedHtml:
-        current_url = url
         request_headers = dict(self._headers)
         if cookie_header is not None:
             request_headers["Cookie"] = cookie_header
         client.cookies.clear()
         try:
-            for redirect_count in range(MAX_REDIRECTS + 1):
-                async with client.stream(
-                    "GET",
-                    current_url,
-                    auth=None,
-                    headers=request_headers,
-                    timeout=self._timeout,
-                    follow_redirects=False,
-                ) as response:
-                    if response.is_redirect:
-                        raise UnsafeRedirect("redirects_are_not_allowed")
+            async with client.stream(
+                "GET",
+                url,
+                auth=None,
+                headers=request_headers,
+                timeout=self._timeout,
+                follow_redirects=False,
+            ) as response:
+                if response.is_redirect:
+                    raise UnsafeRedirect("redirects_are_not_allowed")
 
-                    response.raise_for_status()
-                    content_type = response.headers.get("content-type", "text/html").lower()
-                    if "html" not in content_type:
-                        raise UnexpectedContentType(content_type)
-                    content_encoding = response.headers.get(
-                        "content-encoding", "identity"
-                    ).lower()
-                    if content_encoding not in {"", "identity"}:
-                        raise ResponseTooLarge("compressed_responses_are_rejected")
-                    content_length = response.headers.get("content-length")
-                    if content_length:
-                        try:
-                            declared_length = int(content_length)
-                        except ValueError as exc:
-                            raise CollectorFetchError("invalid_content_length") from exc
-                        if declared_length > self._max_response_bytes:
-                            raise ResponseTooLarge("content_length_exceeded")
+                response.raise_for_status()
+                content_type = response.headers.get("content-type", "text/html").lower()
+                if "html" not in content_type:
+                    raise UnexpectedContentType(content_type)
+                content_encoding = response.headers.get(
+                    "content-encoding", "identity"
+                ).lower()
+                if content_encoding not in {"", "identity"}:
+                    raise ResponseTooLarge("compressed_responses_are_rejected")
+                content_length = response.headers.get("content-length")
+                if content_length:
+                    try:
+                        declared_length = int(content_length)
+                    except ValueError as exc:
+                        raise CollectorFetchError("invalid_content_length") from exc
+                    if declared_length > self._max_response_bytes:
+                        raise ResponseTooLarge("content_length_exceeded")
 
-                    body = bytearray()
-                    async for chunk in response.aiter_bytes():
-                        body.extend(chunk)
-                        if len(body) > self._max_response_bytes:
-                            raise ResponseTooLarge("decompressed_body_exceeded")
-                    encoding = response.encoding or "utf-8"
-                    return FetchedHtml(
-                        url=current_url,
-                        html=bytes(body).decode(encoding, errors="replace"),
-                        status_code=response.status_code,
-                        headers={
-                            key.lower(): value for key, value in response.headers.items()
-                        },
-                    )
-            raise UnsafeRedirect("redirect_limit_exceeded")
+                body = bytearray()
+                async for chunk in response.aiter_bytes():
+                    body.extend(chunk)
+                    if len(body) > self._max_response_bytes:
+                        raise ResponseTooLarge("decompressed_body_exceeded")
+                encoding = response.encoding or "utf-8"
+                return FetchedHtml(
+                    url=url,
+                    html=bytes(body).decode(encoding, errors="replace"),
+                    status_code=response.status_code,
+                    headers={key.lower(): value for key, value in response.headers.items()},
+                )
         finally:
             client.cookies.clear()
-
-
-def get_zjw_html_fetcher() -> SafeHtmlFetcher:
-    """FastAPI dependency factory for background-capable discovery workers."""
-
-    return SafeHtmlFetcher()
 
 
 def parse_list_page(html: str, page_url: str) -> ParsedListPage:

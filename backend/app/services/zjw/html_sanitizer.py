@@ -167,24 +167,6 @@ def sanitize_html_fragment(html: str, *, base_url: str | None = None) -> Sanitiz
     return SanitizedHtml(html=str(soup), asset_urls=asset_urls, warnings=warnings)
 
 
-def _sanitize_image_src(
-    value: str,
-    *,
-    base_url: str | None,
-    asset_urls: list[str],
-    warnings: list[str],
-) -> str | None:
-    """Compatibility wrapper returning only the accepted source value."""
-
-    normalized, _ = _sanitize_image_src_result(
-        value,
-        base_url=base_url,
-        asset_urls=asset_urls,
-        warnings=warnings,
-    )
-    return normalized
-
-
 def _sanitize_image_src_result(
     value: str,
     *,

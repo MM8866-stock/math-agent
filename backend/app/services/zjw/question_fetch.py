@@ -820,8 +820,6 @@ async def _stream_on_client(client, url, *, target, cookie_header, kind, method=
             return await _consume()
     except TimeoutError:
         raise _TransientFetchError("timeout") from None
-    except (ZjwQuestionFetchError, _TransientFetchError):
-        raise
     except httpx.HTTPStatusError as exc:
         logger.warning("ZJW fetch failed: kind=%s host=%s reason=http_%s", kind, host, exc.response.status_code)
         raise ZjwQuestionFetchError("fetch_failed") from None
@@ -846,9 +844,7 @@ async def _request_once(url, *, cookie_header, kind, transport=None, resolver=No
             approved_hosts=set(approved),
             deadline=deadline,
         )
-    except _TransientFetchError:
-        raise
-    except (OSError, TimeoutError) as exc:
+    except OSError as exc:
         raise _TransientFetchError(type(exc).__name__) from None
     except ValueError as exc:
         if str(exc) == "hostname_did_not_resolve":
