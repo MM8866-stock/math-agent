@@ -39,7 +39,7 @@ def _unique_object(pairs):
 def _checked_object(content: dict, details: dict) -> dict:
     try:
         json.dumps(content, ensure_ascii=False, allow_nan=False).encode("utf-8")
-    except (ValueError, TypeError, UnicodeError, RecursionError):
+    except (ValueError, TypeError, RecursionError):
         raise QuestionResponseError("invalid_json", details) from None
     return content
 

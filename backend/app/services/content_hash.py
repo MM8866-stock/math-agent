@@ -3,10 +3,8 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import re
 from pathlib import Path
-from typing import Any
 
 
 def sha256_file(path: Path) -> str:
@@ -54,32 +52,3 @@ def question_stem_hash(stem_text: str | None) -> str:
     """
     # stem_hash 用来快速发现“题干相同”的疑似重复，答案/解析差异不纳入。
     return hashlib.sha256(normalize_question_text(stem_text).encode("utf-8")).hexdigest()
-
-
-def question_content_hash(
-    *,
-    stem_text: str | None,
-    options_json: dict[str, Any] | None,
-    answer_text: str | None,
-    question_type: str | None,
-) -> str:
-    """计算完整题目内容去重哈希。
-
-    参数:
-    stem_text: 题干文本。
-    options_json: 选择题选项。
-    answer_text: 答案文本。
-    question_type: 题型。
-
-    返回:
-    覆盖题干、选项、答案和题型的 SHA256 哈希。
-    """
-    # content_hash 比 stem_hash 更严格，发布和复核时用它判断完整题目是否重复。
-    payload = {
-        "stem": normalize_question_text(stem_text),
-        "options": options_json or {},
-        "answer": normalize_question_text(answer_text),
-        "question_type": question_type or "",
-    }
-    raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-    return hashlib.sha256(raw.encode("utf-8")).hexdigest()

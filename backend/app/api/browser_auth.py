@@ -122,7 +122,7 @@ async def _json_body(request: Request, keys: set[str]) -> dict:
         if not isinstance(data, dict) or set(data) != keys:
             raise ValueError
         return data
-    except (ValueError, UnicodeError, RecursionError):
+    except (ValueError, RecursionError):
         raise HTTPException(400, "Invalid request") from None
 
 
@@ -186,7 +186,7 @@ async def login(request: Request):
             raise ValueError
         if len(username.encode("utf-8")) > MAX_USERNAME_BYTES or len(password.encode("utf-8")) > MAX_PASSWORD_BYTES:
             raise ValueError
-    except (ValueError, UnicodeError):
+    except ValueError:
         raise HTTPException(400, "Invalid request") from None
     try:
         normalized = normalize_username(username)

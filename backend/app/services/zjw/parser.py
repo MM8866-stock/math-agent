@@ -12,7 +12,7 @@ from typing import Any
 from bs4 import BeautifulSoup
 from bs4.element import Tag
 
-from app.services.content_hash import normalize_question_text
+from app.services.content_hash import question_stem_hash
 from app.services.zjw.html_sanitizer import sanitize_html_fragment
 from app.services.zjw.selector_profiles import DEFAULT_SELECTOR_PROFILE, SelectorProfile
 from app.services.zjw.url_rules import source_site_from_url
@@ -279,7 +279,7 @@ def _parse_question(
         sanitize_html_fragment(solution_html, base_url=source_url) if solution_html else None
     )
     raw_text = _html_to_text(sanitized_content.html)
-    text_hash = _sha256(normalize_question_text(raw_text))
+    text_hash = question_stem_hash(raw_text)
 
     return ParsedSourceQuestion(
         source_order=order,

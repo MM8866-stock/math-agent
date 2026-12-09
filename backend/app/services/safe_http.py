@@ -78,7 +78,7 @@ class CloudflareDohPublicResolver:
                             record_type == 28 and address.version == 6
                         ):
                             addresses.append(address.compressed)
-        except (httpx.HTTPError, OSError, ValueError, json.JSONDecodeError) as exc:
+        except (httpx.HTTPError, OSError, ValueError) as exc:
             raise OSError("Trusted DNS-over-HTTPS lookup failed") from exc
         unique = tuple(dict.fromkeys(addresses))
         if not unique:
@@ -173,11 +173,6 @@ def _all_clash_fake_addresses(addresses: tuple[str, ...]) -> bool:
 
 def _resolution_cache_key(namespace: str, hostname: str, port: int) -> tuple[str, str, int]:
     return (namespace, hostname.rstrip(".").lower(), port)
-
-
-def clear_resolution_cache() -> None:
-    """Drop every cached resolution."""
-    _resolution_cache.clear()
 
 
 def _cached_resolution(namespace: str, hostname: str, port: int) -> tuple[str, ...] | None:
