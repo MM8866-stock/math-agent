@@ -274,11 +274,7 @@ function readRect(value: unknown): [number, number, number, number] | null {
     if (typeof item !== 'number' || !Number.isFinite(item)) return null
     numbers.push(quantizeUnit(item))
   }
-  const x0 = numbers[0]
-  const y0 = numbers[1]
-  const x1 = numbers[2]
-  const y1 = numbers[3]
-  if (x0 === undefined || y0 === undefined || x1 === undefined || y1 === undefined) return null
+  const [x0, y0, x1, y1] = numbers
   if (x1 <= x0 || y1 <= y0) return null
   return [x0, y0, x1, y1]
 }

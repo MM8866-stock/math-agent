@@ -487,7 +487,7 @@ def _require_mineru_source(db, job, candidate, *, context=None) -> None:
             _require_recognition_figures(db, job, candidate, evidence, material, read_asset)
             if candidate.status is not CandidateStatus.rejected and approval_blockers(candidate):
                 raise ValueError('incomplete candidate')
-        except Exception:
+        except (BusinessError, ImportStageError, KeyError, TypeError, ValueError, AttributeError, OSError):
             raise PublishingError('human approval does not match recognition source') from None
         return
     if (job.stage_inputs or {}).get("pipeline_version") == "zjw-question-llm-v1":

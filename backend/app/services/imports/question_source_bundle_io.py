@@ -549,11 +549,14 @@ def ensure_image_pixel_budget(content: bytes) -> None:
 
 def _rgb_samples(content: bytes) -> tuple[int, int, bytes]:
     width, height = _require_declared_budget(content)
-    pixmap = pymupdf.Pixmap(content)
-    if pixmap.alpha:
-        pixmap = pymupdf.Pixmap(pixmap, 0)
-    if pixmap.colorspace != pymupdf.csRGB:
-        pixmap = pymupdf.Pixmap(pymupdf.csRGB, pixmap)
+    try:
+        pixmap = pymupdf.Pixmap(content)
+        if pixmap.alpha:
+            pixmap = pymupdf.Pixmap(pixmap, 0)
+        if pixmap.colorspace != pymupdf.csRGB:
+            pixmap = pymupdf.Pixmap(pymupdf.csRGB, pixmap)
+    except (pymupdf.mupdf.FzErrorBase, RuntimeError, ValueError) as exc:
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "材料图片无法核验") from exc
     if (
         pixmap.width != width
         or pixmap.height != height

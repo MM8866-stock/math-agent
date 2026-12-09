@@ -403,7 +403,6 @@ def _skip_preceding_fence_line(markdown: str, position: int) -> int:
     if not _ANY_FENCE_ONLY_RE.fullmatch(markdown[line_start:line_end]):
         return position
     return line_start
-    return line_start
 
 
 _TOP_LEVEL_QUESTION_NO_RE = re.compile(

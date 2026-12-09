@@ -1104,7 +1104,11 @@ def read_zjw_part_bytes(db: Session, job: ImportJob, bundle: dict, part_id: str,
     if artifact is None or artifact.import_job_id != job.id or artifact.artifact_type != ("question_figure" if figure else "zjw_question_image"):
         raise ImportStageError("QUESTION_BUNDLE_INVALID", "来源片段不存在", retryable=False)
     file_rec = db.get(File, artifact.file_id)
-    metadata = artifact.artifact_metadata or {}
+    if file_rec is None:
+        raise ImportStageError("QUESTION_BUNDLE_INVALID", "来源片段不存在", retryable=False)
+    metadata = artifact.artifact_metadata
+    if not isinstance(metadata, dict):
+        raise ImportStageError("QUESTION_BUNDLE_INVALID", "来源片段归属不一致", retryable=False)
     if metadata.get("question_key") != bundle.get("question_key") or metadata.get(id_field) != part_id or metadata.get("bundle_hash") != bundle.get("bundle_hash"):
         raise ImportStageError("QUESTION_BUNDLE_INVALID", "来源片段归属不一致", retryable=False)
     if figure and (metadata.get("derived_from") != "zjw_content_asset" or metadata.get("source_part_id") != selected.get("source_part_id")):

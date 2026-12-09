@@ -1311,11 +1311,12 @@ def read_source_material(db: Session, job: ImportJob, candidate, *, kind: str, p
             raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "This source has no PDF")
         if not _PART_ID_RE.fullmatch(part_id or ""):
             raise BusinessError(ErrorCode.VALIDATION_ERROR, "Source part is invalid")
+        from app.services.imports.stages.prepare_pdf import ImportStageError
         from app.services.zjw.question_llm import read_zjw_part_bytes
 
         try:
             return read_zjw_part_bytes(db, job, bundle, part_id, figure=kind == "figure"), "image/png"
-        except Exception:
+        except (ImportStageError, BusinessError, KeyError, TypeError, ValueError, OSError):
             raise BusinessError(ErrorCode.VERSION_CONFLICT, "Source evidence verification failed") from None
     if kind == "figure":
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Candidate source figure not found")
@@ -1638,11 +1639,12 @@ def _read_materials(db: Session, job: ImportJob, bundle: dict, *, context=None):
         images = [read_asset(db, job, part['asset']) for part in bundle['parts']]
         return _question_pdf(images), images
     from app.services.imports import question_source_bundle
+    from app.services.imports.stages.prepare_pdf import ImportStageError
     try:
         pdf, images = question_source_bundle.read_bundle_materials(db, job, bundle, **({"context": context} if context is not None else {}))
     except BusinessError:
         raise
-    except Exception as exc:
+    except (ImportStageError, KeyError, TypeError, ValueError, OSError) as exc:
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "Source evidence verification failed") from exc
     if not isinstance(pdf, (bytes, bytearray)) or not isinstance(images, list):
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "Source evidence verification failed")
