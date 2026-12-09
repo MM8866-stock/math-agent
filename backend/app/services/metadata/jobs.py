@@ -21,7 +21,7 @@ from app.models.question_metadata import (
     MetadataCallReservation,
     QuestionMetadataRun,
 )
-from app.services.metadata.budget import global_concurrency, lock_global_concurrency
+from app.services.metadata.budget import lock_global_concurrency
 from app.services.metadata.snapshot import (
     assert_question_supported,
     build_question_snapshot,
@@ -34,7 +34,6 @@ from app.utils.tracing import get_trace_id, new_trace_id, normalize_trace_id, tr
 
 ACTIVE_RUN_STATUSES = ("queued", "running")
 TERMINAL_RUN_STATUSES = ("succeeded", "failed", "cancelled")
-CLAIMABLE_STATUSES = ("queued", "running")
 DEFAULT_LEASE_SECONDS = 60
 DEFAULT_DISPATCH_LIMIT = 20
 MAX_IDEMPOTENCY_KEY_LENGTH = 128
@@ -83,34 +82,11 @@ async def ensure_run_trace(db, run: QuestionMetadataRun) -> str:
     return trace_id
 
 
-def run_deadline_seconds() -> int:
-    return int(settings.METADATA_RUN_DEADLINE_SECONDS)
-
-
-def assert_metadata_enabled() -> None:
-    """功能开关默认关闭；关闭时不创建新任务，已存在任务仍可取消与对账。"""
-
-    if not settings.METADATA_ANALYSIS_ENABLED:
-        raise metadata_error(
-            ErrorCode.METADATA_CONFIG_DISABLED, "题目元数据分析功能未开启"
-        )
-
-
-def build_config_snapshot(
-    *,
-    taxonomy_version_key: str | None = None,
-    rubric_version_key: str | None = None,
-    prompt_version: str | None = None,
-    model: dict | None = None,
-) -> dict:
-    """冻结本次分析的目录／规则／提示词／模型配置版本。"""
-
-    return {
-        "taxonomy_version_key": taxonomy_version_key,
-        "rubric_version_key": rubric_version_key,
-        "prompt_version": prompt_version,
-        "model": model or {},
-    }
+def idempotency_lock_key(key: str) -> int:
+    return int.from_bytes(
+        hashlib.sha256(f"metadata-idempotency:{key}".encode()).digest()[:8],
+        "big", signed=True,
+    )
 
 
 async def create_run(
@@ -129,7 +105,10 @@ async def create_run(
     任务优先复用，避免重复点击产生第二份执行。
     """
 
-    assert_metadata_enabled()
+    if not settings.METADATA_ANALYSIS_ENABLED:
+        raise metadata_error(
+            ErrorCode.METADATA_CONFIG_DISABLED, "题目元数据分析功能未开启"
+        )
     scope = normalize_course_scope(course_scope)
     # 空结果的 run 行锁不提供互斥；先锁题目，再重新读取并校验版本和输入。
     question = await db.scalar(
@@ -149,11 +128,7 @@ async def create_run(
         raise metadata_error(ErrorCode.VALIDATION_ERROR, "请求幂等键过长")
     idempotency_key = idempotency_key.strip()
     # 唯一幂等键跨题目共享：参数化事务锁覆盖“尚无记录”的竞争窗口。
-    key_lock = int.from_bytes(
-        hashlib.sha256(f"metadata-idempotency:{idempotency_key}".encode()).digest()[:8],
-        "big", signed=True,
-    )
-    await db.execute(select(func.pg_advisory_xact_lock(key_lock)))
+    await db.execute(select(func.pg_advisory_xact_lock(idempotency_lock_key(idempotency_key))))
 
     snapshot = await build_question_snapshot(db, question, course_scope=scope)
     existing = await db.scalar(
@@ -206,10 +181,18 @@ async def create_run(
         course_scope=scope,
         input_snapshot=snapshot.payload,
         input_hash=snapshot.input_hash,
-        config_snapshot={**(config_snapshot or build_config_snapshot()), **model_config},
+        config_snapshot={
+            **(config_snapshot or {
+                "taxonomy_version_key": None,
+                "rubric_version_key": None,
+                "prompt_version": None,
+                "model": {},
+            }),
+            **model_config,
+        },
         status="queued",
         generation=0,
-        idempotency_key=idempotency_key.strip(),
+        idempotency_key=idempotency_key,
         requested_by=requested_by,
         enqueued_at=_now(),
     )
@@ -253,7 +236,7 @@ async def claim_run(
     statement = (
         select(QuestionMetadataRun)
         .where(
-            QuestionMetadataRun.status.in_(CLAIMABLE_STATUSES),
+            QuestionMetadataRun.status.in_(ACTIVE_RUN_STATUSES),
             or_(
                 QuestionMetadataRun.status == "queued",
                 QuestionMetadataRun.lease_expires_at < moment,
@@ -277,7 +260,7 @@ async def claim_run(
         return None
     await ensure_run_trace(db, run)
     await lock_global_concurrency(db)
-    if await _other_active_runs(db, exclude_run_id=run.id, now=moment) >= global_concurrency():
+    if await _other_active_runs(db, exclude_run_id=run.id, now=moment) >= settings.METADATA_GLOBAL_CONCURRENCY:
         return None
 
     resumed = run.first_claimed_at is not None
@@ -291,7 +274,7 @@ async def claim_run(
         run.first_claimed_at = moment
     if run.deadline_at is None:
         # 总时限从首次领取开始计时，恢复执行不重置。
-        run.deadline_at = moment + timedelta(seconds=run_deadline_seconds())
+        run.deadline_at = moment + timedelta(seconds=settings.METADATA_RUN_DEADLINE_SECONDS)
     await db.flush()
     return RunClaim(
         run_id=run.id,
@@ -362,9 +345,7 @@ async def finish_run(
         return False
     if run.status == status:
         return True
-    if run.status == "cancelled":
-        return False
-    if run.status in ("succeeded", "failed"):
+    if run.status in TERMINAL_RUN_STATUSES:
         return False
     run.status = status
     run.error_code = error_code

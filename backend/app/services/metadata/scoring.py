@@ -19,7 +19,6 @@ from app.utils.errors import BusinessError, ErrorCode
 DIMENSION_SCORE_LEVELS = LEVEL_ORDER
 
 _LEVEL_INDEX = {level: index for index, level in enumerate(LEVEL_ORDER)}
-UNCERTAIN = "uncertain"
 _EVIDENCE_TYPES = ("source", "derived")
 
 

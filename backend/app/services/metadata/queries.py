@@ -22,6 +22,7 @@ from app.services.metadata.application import (
     _CURRENT_FIELD,
     _STATUS_FIELD,
 )
+from app.services.metadata.jobs import latest_run
 from app.utils.tracing import normalize_trace_id
 
 RUN_SUMMARY_FIELDS = (
@@ -44,7 +45,7 @@ def _run_summary(run: QuestionMetadataRun | None) -> dict | None:
         return None
     return {
         **{field: getattr(run, field) for field in RUN_SUMMARY_FIELDS},
-        "trace_id": normalize_trace_id(getattr(run, "trace_id", None)),
+        "trace_id": normalize_trace_id(run.trace_id),
     }
 
 
@@ -120,15 +121,6 @@ async def latest_decision(db, question_id: uuid.UUID, dimension: str):
             QuestionMetadataDecision.created_at.desc(),
             QuestionMetadataDecision.id.desc(),
         )
-        .limit(1)
-    )
-
-
-async def latest_run(db, question_id: uuid.UUID):
-    return await db.scalar(
-        select(QuestionMetadataRun)
-        .where(QuestionMetadataRun.question_id == question_id)
-        .order_by(QuestionMetadataRun.created_at.desc())
         .limit(1)
     )
 

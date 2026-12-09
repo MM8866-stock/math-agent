@@ -21,7 +21,6 @@ from sqlalchemy import func, select
 from app.config import settings
 from app.models.question_metadata import (
     RESERVATION_KINDS,
-    RESERVATION_STATUSES,
     MetadataCallReservation,
     QuestionMetadataRun,
 )
@@ -57,14 +56,6 @@ class BudgetState:
         return self.remaining_calls <= 0
 
 
-def max_calls_per_run() -> int:
-    return int(settings.METADATA_MAX_CALLS_PER_RUN)
-
-
-def global_concurrency() -> int:
-    return int(settings.METADATA_GLOBAL_CONCURRENCY)
-
-
 async def lock_global_concurrency(db) -> None:
     """在当前事务内串行化全局并发判定，事务结束自动释放。"""
 
@@ -91,7 +82,7 @@ async def budget_state(db, run_id: uuid.UUID) -> BudgetState:
         1 for kind, status in rows if kind == "review" and status in CONSUMING_STATUSES
     )
     return BudgetState(
-        max_calls=max_calls_per_run(),
+        max_calls=settings.METADATA_MAX_CALLS_PER_RUN,
         used_calls=used,
         repair_used=repair_used,
         review_used=review_used,
@@ -159,7 +150,7 @@ async def reserve_call(
         if used >= limit:
             return None
     await lock_global_concurrency(db)
-    if await active_reservation_runs(db, exclude_run_id=locked.id, now=moment) >= global_concurrency():
+    if await active_reservation_runs(db, exclude_run_id=locked.id, now=moment) >= settings.METADATA_GLOBAL_CONCURRENCY:
         return None
 
     next_call_no = int(
@@ -267,7 +258,3 @@ async def active_reservation_for_run(db, run_id: uuid.UUID):
             .order_by(MetadataCallReservation.call_no)
         )
     ).all()
-
-
-def reservation_status_values() -> tuple[str, ...]:
-    return RESERVATION_STATUSES

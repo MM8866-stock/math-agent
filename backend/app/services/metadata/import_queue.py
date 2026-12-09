@@ -1,6 +1,5 @@
 """新正式题发布时写入既有元数据持久队列；事务内没有 broker/LLM 调用。"""
 
-import hashlib
 from copy import deepcopy
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -12,6 +11,7 @@ from app.models import AuditEvent, ImportBatch, Paper
 from app.models.question_metadata import QuestionMetadataRun
 from app.services.imports.metadata_analysis import NAMESPACE, SCHEMA, selected_course_scope
 from app.services.metadata.import_config import validate_import_model_config
+from app.services.metadata.jobs import idempotency_lock_key
 from app.services.metadata.pipeline import recorded_run_model
 from app.services.metadata.snapshot import (
     MetadataRunFailure,
@@ -43,8 +43,7 @@ def enqueue_import_metadata_sync(db, *, question, job) -> QuestionMetadataRun | 
         return None
     key = f"import:{job.id.hex}:{question.id.hex}"
     # 与手动创建采用相同的幂等锁域；新 Question 自身由发布事务持有。
-    lock = int.from_bytes(hashlib.sha256(f"metadata-idempotency:{key}".encode()).digest()[:8], "big", signed=True)
-    db.execute(select(func.pg_advisory_xact_lock(lock)))
+    db.execute(select(func.pg_advisory_xact_lock(idempotency_lock_key(key))))
     existing = db.scalar(select(QuestionMetadataRun).where(QuestionMetadataRun.idempotency_key == key).with_for_update())
     if existing is not None:
         return existing

@@ -287,17 +287,6 @@ async def _knowledge_projection(db, assessment: QuestionMetadataAssessment) -> d
     }
 
 
-async def _apply_confirmed_projection(db, question: Question, assessment: QuestionMetadataAssessment, dimension: str) -> None:
-    """把已确认评估写成当前兼容投影（难度三项与评估同事务更新）。"""
-
-    if dimension == "knowledge":
-        question.knowledge_points = await _knowledge_projection(db, assessment)
-        return
-    question.difficulty_score = assessment.difficulty_final_score
-    question.difficulty_label = assessment.difficulty_label
-    question.difficulty_rubric_id = assessment.rubric_version_id
-
-
 async def _apply_model_result(
     db,
     question: Question,
