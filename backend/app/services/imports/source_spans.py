@@ -18,8 +18,6 @@ from typing import Any, Iterable, Mapping
 import unicodedata
 from urllib.parse import unquote, urlsplit
 
-from pydantic import ValidationError
-
 from app.llm.contracts import (
     MAX_PRODUCTION_SPLIT_PAYLOAD_BYTES,
     ProductionSplitDocument,
@@ -495,7 +493,7 @@ def _parse_payload(
         raise SourceSpanValidationError("OUTPUT_TRUNCATED")
     try:
         return parse_production_split_document(encoded)
-    except (ValidationError, ValueError, RecursionError):
+    except (ValueError, RecursionError):
         # Never classify by the validator's string representation: it embeds
         # arbitrary provider-authored values and must not escape via __cause__.
         raise SourceSpanValidationError("SPLIT_SCHEMA_INVALID") from None

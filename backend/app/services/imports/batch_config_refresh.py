@@ -90,13 +90,12 @@ def _original_groups(payload: dict, items: list[ImportBatchItem]) -> list[tuple[
     return list(grouped.values())
 
 
-async def _selection(db, batch, items, include_failed=False):
-    if not items:
+async def _selection(db, groups, *, include_failed: bool):
+    if not groups:
         raise BusinessError(
             ErrorCode.VERSION_CONFLICT,
             "没有可刷新的排队或失败条目" if include_failed else "没有尚未开始的排队条目可刷新；失败任务需显式重新处理",
         )
-    groups = _original_groups(batch.input_payload or {}, items)
     if len(groups) > 1:
         counts = " / ".join(f"{len(group_ids)} 条" for _, _, group_ids in groups)
         raise BusinessError(
@@ -109,14 +108,14 @@ async def _selection(db, batch, items, include_failed=False):
     for key in ("pipeline_version", "recognition_strategy", "review_mode", "review_policy", "source_edition"):
         if original.get(key) != selection.get(key):
             raise BusinessError(ErrorCode.VALIDATION_ERROR, "刷新会改变原流程或审核方式，请显式创建新批次")
-    return original, selection, groups
+    return selection
 
 
 async def preview_batch_config_refresh(db, *, batch_id, identity, include_failed=False):
     batch = await visible_batch(db, batch_id, identity=identity)
     _check_state(batch)
     items = await _eligible_items(db, batch, include_failed=include_failed)
-    groups = _original_groups(batch.input_payload or {}, items) if items else []
+    groups = _original_groups(batch.input_payload or {}, items)
     original_summary = (
         deepcopy(groups[0][1])
         if groups
@@ -133,7 +132,7 @@ async def preview_batch_config_refresh(db, *, batch_id, identity, include_failed
               "original": original_summary, "current": None,
               "current_error": None, "confirmation_token": None}
     try:
-        _, selection, _ = await _selection(db, batch, items, include_failed=include_failed)
+        selection = await _selection(db, groups, include_failed=include_failed)
         result.update(current=execution_summary(selection),
                       confirmation_token=_token(batch, items, selection, include_failed))
     except BusinessError as exc:
@@ -158,7 +157,8 @@ async def refresh_batch_execution_config(db, *, batch_id, identity, version, con
     if batch.version != version:
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "批次已变化，请重新读取预览并确认")
     items = await _eligible_items(db, batch, include_failed=include_failed)
-    original, selection, groups = await _selection(db, batch, items, include_failed=include_failed)
+    groups = _original_groups(batch.input_payload or {}, items)
+    selection = await _selection(db, groups, include_failed=include_failed)
     if not hmac.compare_digest(confirmation_token, _token(batch, items, selection, include_failed)):
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "当前配置或待处理清单已变化，请重新读取预览并确认")
     payload = deepcopy(batch.input_payload or {})
@@ -171,7 +171,7 @@ async def refresh_batch_execution_config(db, *, batch_id, identity, version, con
     await append_audit_event(
         db, entity_type="import_batch", entity_id=batch.id, actor=identity,
         action="import.batch_execution_config_refreshed",
-        evidence={"old_config": execution_summary(original), "new_config": execution_summary(selection),
+        evidence={"old_config": groups[0][1], "new_config": execution_summary(selection),
                   "old_config_groups": [
                       {"count": len(group_ids), "item_ids": group_ids, "config": summary}
                       for _, summary, group_ids in groups

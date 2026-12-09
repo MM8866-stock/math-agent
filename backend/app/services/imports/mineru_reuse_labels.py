@@ -40,7 +40,7 @@ def read_label_context(db, job, regions):
             raise _invalid("标签或清单与裁剪修订不一致")
         try:
             payload = json.loads(raw)
-        except (ValueError, UnicodeError) as exc:
+        except ValueError as exc:
             raise _invalid("标签或清单无法读取") from exc
         if not isinstance(payload, dict):
             raise _invalid()

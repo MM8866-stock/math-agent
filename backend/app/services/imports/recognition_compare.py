@@ -50,6 +50,10 @@ def compare_exact(a: object, b: object) -> dict:
         left, right = normalized_fields(a), normalized_fields(b)
     except ComparisonInvalid:
         return {"status": "incomplete", "conflicts": [], "error": "invalid_or_empty_question"}
+    return _compare_normalized(left, right)
+
+
+def _compare_normalized(left: dict, right: dict) -> dict:
     conflicts = []
     for field in FIELDS:
         if left[field] == right[field]:
@@ -64,12 +68,13 @@ def compare_exact(a: object, b: object) -> dict:
 
 def validate_comparison(raw: object, a: object, b: object) -> dict:
     """拒绝新增题目字段、裁决、丢失差异及无法回指输入的引用。"""
-    baseline = compare_exact(a, b)
-    if baseline["status"] == "incomplete":
-        raise ComparisonInvalid("incomplete inputs")
+    try:
+        left, right = normalized_fields(a), normalized_fields(b)
+    except ComparisonInvalid:
+        raise ComparisonInvalid("incomplete inputs") from None
+    baseline = _compare_normalized(left, right)
     if not isinstance(raw, dict) or set(raw) != {"conflicts"} or not isinstance(raw["conflicts"], list):
         raise ComparisonInvalid("unexpected comparison schema")
-    left, right = normalized_fields(a), normalized_fields(b)
     covered = set()
     conflicts = []
     for item in raw["conflicts"]:

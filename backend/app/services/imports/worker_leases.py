@@ -226,7 +226,7 @@ def dead_instances(directory: Path | None = None) -> list[str]:
                 dead.append(path.name)
             finally:
                 os.close(fd)
-        except (OSError, ValueError, UnicodeError):
+        except (OSError, ValueError):
             logger.warning('Cannot verify worker lifetime file %s; preserving leases', path.name)
     return dead
 
