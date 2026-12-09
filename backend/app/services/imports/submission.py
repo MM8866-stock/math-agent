@@ -30,6 +30,7 @@ from app.schemas.imports import FileImportResponse
 from app.services.audit import append_audit_event
 from app.services.imports.artifact_versions import STANDARD_PDF_ARTIFACT_VERSION
 from app.services.imports.manifest_reservations import zjw_item_blocks_admission_clause
+from app.services.imports.query_contracts import active_import_job_clause
 from app.services.imports.files import (
     StoredUpload,
     promote_stored_upload,
@@ -312,13 +313,7 @@ async def _paper_has_results(db: AsyncSession, paper: Paper) -> bool:
         .select_from(ImportJob)
         .where(
             ImportJob.paper_id == paper.id,
-            ImportJob.status.in_(
-                (
-                    ImportJobStatus.queued,
-                    ImportJobStatus.running,
-                    ImportJobStatus.awaiting_region_review,
-                )
-            ),
+            active_import_job_clause(),
         )
     )
     if active:

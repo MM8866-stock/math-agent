@@ -37,11 +37,13 @@ from app.models import (
 from app.services.imports.artifacts import get_or_create_artifact, store_binary_asset
 from app.services.imports.question_crops import MAX_IMAGE_BYTES
 from app.services.imports.jsonb_contracts import parse_ai_review_record
-from app.services.imports.recognition import PIPELINE_MINERU_REGION, PIPELINE_ZJW_QUESTION
-from app.services.imports.status_contracts import (
-    REVIEW_DECIDED_CANDIDATE_STATUSES,
-    SUPERSEDING_IMPORT_JOB_STATUSES,
+from app.services.imports.query_contracts import (
+    SUPERSEDED_SOURCE_ORDER_BASE as SUPERSEDED_SOURCE_ORDER_BASE,
+    active_candidate_clause,
+    superseding_newer_import_job_clause,
 )
+from app.services.imports.recognition import PIPELINE_MINERU_REGION, PIPELINE_ZJW_QUESTION
+from app.services.imports.status_contracts import REVIEW_DECIDED_CANDIDATE_STATUSES
 from app.services.questions.figure_roles import figures_with_source_roles, source_figure_role
 from app.services.questions.option_figures import unbound_option_labels
 from app.utils.errors import BusinessError, ErrorCode
@@ -49,7 +51,6 @@ from app.utils.tracing import ensure_entity_trace
 from app.services.questions.embeddings import ensure_embedding_trace, mark_embedding_content_changed
 
 REVIEW_POLICY = "two-human-gates-v1"
-SUPERSEDED_SOURCE_ORDER_BASE = 1_000_000_000
 _HASH_RE = re.compile(r"^[0-9a-f]{64}$")
 _PART_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _ABSENT_SOURCE = frozenset({"source_absent", "not_selected"})
@@ -849,9 +850,7 @@ def _definite_review_pending(db: Session, job_id: uuid.UUID) -> int | None:
         .select_from(QuestionCandidate)
         .where(
             QuestionCandidate.import_job_id == job_id,
-            QuestionCandidate.status != CandidateStatus.superseded,
-            QuestionCandidate.source_order > 0,
-            QuestionCandidate.source_order < SUPERSEDED_SOURCE_ORDER_BASE,
+            active_candidate_clause(),
         )
     ).one()
     pending, unknown = result
@@ -902,14 +901,7 @@ def finalize_reviewed_import(
         # 只拦截迟到的首次关系切换；已登记结果的重入不覆盖后来的正式结果。
         # 仅显式声明的状态集合（排除 skipped_duplicate）会阻断旧任务首次定稿。
         newer_job = db.scalar(
-            select(ImportJob.id).where(
-                ImportJob.paper_id == job.paper_id,
-                ImportJob.status.in_(SUPERSEDING_IMPORT_JOB_STATUSES),
-                or_(
-                    ImportJob.created_at > job.created_at,
-                    and_(ImportJob.created_at == job.created_at, ImportJob.id > job.id),
-                ),
-            ).limit(1)
+            select(ImportJob.id).where(superseding_newer_import_job_clause(job)).limit(1)
         )
         if newer_job is not None:
             raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, "Import job was superseded by a newer result")

@@ -17,6 +17,7 @@ from app.models import (
 )
 from app.services.imports.recognition import PIPELINE_MINERU_REGION, locating_pending_error
 from app.services.imports.recognition_review import review_required
+from app.services.imports.status_contracts import TERMINAL_IMPORT_JOB_STATUSES
 from app.utils.errors import BusinessError, ErrorCode
 from app.services.imports.worker_leases import restore_import_trace
 from app.utils.tracing import trace_context
@@ -29,10 +30,10 @@ async def cancel_job(db, *, job_id, identity):
     if job is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Import job not found")
     await _assert_control_permission(db, job, identity)
+    if job.status in TERMINAL_IMPORT_JOB_STATUSES:
+        return job
     trace_id = await db.run_sync(lambda sync: restore_import_trace(sync, job))
     with trace_context(trace_id):
-        if job.status in {ImportJobStatus.succeeded, ImportJobStatus.failed, ImportJobStatus.cancelled, ImportJobStatus.skipped_duplicate}:
-            return job
         if job.status is ImportJobStatus.awaiting_region_review:
             job.cancel_requested = True
             job.status = ImportJobStatus.cancelled

@@ -34,6 +34,7 @@ from app.services.imports.ai_review_recovery import (
 )
 from app.services.imports.recognition import REGION_PIPELINES, PIPELINE_ZJW_QUESTION, pipeline_version
 from app.services.imports.stages.mineru import _lease_expired
+from app.services.imports.status_contracts import TERMINAL_IMPORT_JOB_STATUSES
 from app.services.imports.stages.prepare_pdf import (
     ImportStageError,
     ImportStageFailureContext,
@@ -58,14 +59,7 @@ EMBED_PROGRESS = Decimal("0.6500")
 logger = logging.getLogger(__name__)
 # 终态任务的产物已经定稿或被显式删除，迟到执行不能再改写。
 # failed 不在其中：显式重试正是从 failed 重新进入本阶段。
-_TERMINAL_JOB_STATUSES = frozenset(
-    {
-        ImportJobStatus.succeeded,
-        ImportJobStatus.cancelled,
-        ImportJobStatus.skipped_duplicate,
-        ImportJobStatus.result_deleted,
-    }
-)
+_TERMINAL_JOB_STATUSES = TERMINAL_IMPORT_JOB_STATUSES - {ImportJobStatus.failed}
 
 
 @dataclass(frozen=True)

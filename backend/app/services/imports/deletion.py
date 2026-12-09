@@ -23,6 +23,7 @@ from app.models import (
     QuestionCandidate,
     QuestionFigureReference,
 )
+from app.services.imports.status_contracts import ACTIVE_IMPORT_JOB_STATUSES
 from app.utils.errors import BusinessError, ErrorCode
 
 
@@ -838,7 +839,7 @@ def prune_superseded_failed_jobs_sync(
         job.parent_job_id
         for job in jobs
         if job.parent_job_id is not None
-        and job.status in {ImportJobStatus.queued, ImportJobStatus.running, ImportJobStatus.awaiting_region_review}
+        and job.status in ACTIVE_IMPORT_JOB_STATUSES
     }
     candidates = [
         job

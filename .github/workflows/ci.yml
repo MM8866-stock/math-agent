@@ -81,6 +81,7 @@ jobs:
             tests/test_engineering_contracts.py \
             tests/test_status_contracts.py \
             tests/test_jsonb_contracts.py \
+            tests/test_state_machine_matrix.py \
             tests/test_ai_review_safeguards.py \
             tests/test_ai_review_source_state_conflict.py \
             tests/test_zjw_approval_figure_gate.py \

@@ -27,8 +27,8 @@ from app.services.questions.review import (
     assert_version,
     authorize_review_candidate,
 )
+from app.services.imports.query_contracts import active_candidate_clause
 from app.services.questions.source_review import (
-    SUPERSEDED_SOURCE_ORDER_BASE,
     assert_review_tokens,
     finalize_reviewed_import,
     mineru_review_visibility,
@@ -58,13 +58,6 @@ def current_jobs(identity):
     )
 
 
-def active_clause():
-    return and_(
-        QuestionCandidate.source_order < SUPERSEDED_SOURCE_ORDER_BASE,
-        QuestionCandidate.status != CandidateStatus.superseded,
-    )
-
-
 def pending_clause():
     return or_(
         QuestionCandidate.status == CandidateStatus.review_required,
@@ -88,7 +81,7 @@ def candidates_statement(identity, paper_id, *, history=False):
         .outerjoin(Question, Question.id == PaperQuestion.question_id)
         .where(Paper.id == paper_id)
     )
-    return statement.where(~active_clause() if history else active_clause())
+    return statement.where(~active_candidate_clause() if history else active_candidate_clause())
 
 
 async def list_papers(db, identity, status, page, page_size):
@@ -136,7 +129,7 @@ async def list_papers(db, identity, status, page, page_size):
         .join(QuestionCandidate, QuestionCandidate.import_job_id == ImportJob.id)
         .outerjoin(PaperQuestion, PaperQuestion.candidate_id == QuestionCandidate.id)
         .outerjoin(Question, Question.id == PaperQuestion.question_id)
-        .where(active_clause())
+        .where(active_candidate_clause())
         .group_by(Paper.id, ImportJob.id)
         .subquery()
     )
@@ -214,7 +207,7 @@ async def _paper_summary(db, identity, paper_id):
                 QuestionCandidate,
                 and_(
                     QuestionCandidate.import_job_id == ImportJob.id,
-                    active_clause(),
+                    active_candidate_clause(),
                 ),
             )
             .outerjoin(PaperQuestion, PaperQuestion.candidate_id == QuestionCandidate.id)
@@ -255,7 +248,7 @@ async def count_actionable_review_papers(db, identity) -> int:
         .join(QuestionCandidate, QuestionCandidate.import_job_id == ImportJob.id)
         .outerjoin(PaperQuestion, PaperQuestion.candidate_id == QuestionCandidate.id)
         .outerjoin(Question, Question.id == PaperQuestion.question_id)
-        .where(active_clause())
+        .where(active_candidate_clause())
         .group_by(Paper.id, ImportJob.id)
         .subquery()
     )
