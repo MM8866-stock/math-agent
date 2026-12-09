@@ -26,7 +26,7 @@ class OutboxClaim:
     id: uuid.UUID
     rebuild_id: uuid.UUID
     claim_token: uuid.UUID
-    trace_id: str | None = None
+    trace_id: str
 
 
 def utcnow() -> datetime:
@@ -142,12 +142,13 @@ def claim_rebuild_outbox(
     row.state = "claimed"
     row.claim_token = uuid.uuid4()
     row.lease_until = current + timedelta(seconds=lease_seconds)
-    row.attempt_count = int(row.attempt_count) + 1
+    row.attempt_count += 1
     row.next_attempt_at = row.lease_until
     # Read the job, never lock it after the outbox row: retry locks job -> outbox.
     # Legacy NULL is deterministic and is persisted by the job execution entry.
     rebuild = db.get(EmbeddingRebuildJob, row.rebuild_id, populate_existing=True)
-    trace_id = normalize_trace_id(getattr(rebuild, "trace_id", None)) or row.rebuild_id.hex
+    trace_id = normalize_trace_id(rebuild.trace_id if rebuild is not None else None)
+    trace_id = trace_id or row.rebuild_id.hex
     claim = OutboxClaim(row.id, row.rebuild_id, row.claim_token, trace_id)
     db.commit()
     return claim
@@ -195,7 +196,7 @@ def drain_rebuild_outbox(
         )
         if item is None:
             break
-        with trace_context(item.trace_id or item.rebuild_id.hex, stage="embedding_rebuild_dispatch"):
+        with trace_context(item.trace_id, stage="embedding_rebuild_dispatch"):
             try:
                 dispatcher(str(item.rebuild_id))
             except Exception as exc:

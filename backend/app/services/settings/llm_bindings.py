@@ -233,23 +233,6 @@ def _fallback_contract(
         _raise_invalid_llm_binding("LLM fallback parameters are invalid")
 
 
-def _fallback_payload(
-    fallback: ModelBindingFallback | None,
-) -> dict[str, object] | None:
-    if fallback is None:
-        return None
-    return {
-        "id": str(fallback.id),
-        "provider_revision_id": str(fallback.provider_revision_id),
-        "model_name": fallback.model_name,
-        "parameters": fallback.parameters,
-        "prompt_version": fallback.prompt_version,
-        "output_schema_version": fallback.output_schema_version,
-        "approved_by": str(fallback.approved_by),
-        "approved_at": fallback.approved_at.isoformat(),
-    }
-
-
 def llm_binding_config_hash(
     binding: ModelBinding,
     fallback: ModelBindingFallback | None,

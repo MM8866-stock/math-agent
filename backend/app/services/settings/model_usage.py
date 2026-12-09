@@ -342,12 +342,12 @@ def _task_item(row) -> dict:
     任务；两类任务都删除后不再有标题可用，直接给出界面文案。
     """
 
-    is_metadata = getattr(row, "metadata_status", None) is not None
+    is_metadata = row.metadata_status is not None
     exists = row.status is not None or is_metadata
     if row.status is not None:
         title = row.source_title or row.paper_title or row.source_url
     elif is_metadata:
-        number = getattr(row, "question_number", None)
+        number = row.question_number
         title = f"题目 {number} 的元数据分析" if number is not None else "题目元数据分析"
     else:
         title = _DELETED_TASK_TITLE

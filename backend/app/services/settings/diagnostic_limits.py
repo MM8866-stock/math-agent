@@ -10,7 +10,7 @@ import logging
 import math
 import re
 import uuid
-from collections.abc import Awaitable, Callable, Generator
+from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
@@ -887,16 +887,6 @@ class DiagnosticLimiter:
             close = getattr(self._client, "close", None)
             if callable(close):
                 close()
-
-
-def get_diagnostic_limiter() -> Generator[DiagnosticLimiter, None, None]:
-    """FastAPI 依赖入口；每次读取当前部署配置，不缓存失效目标。"""
-
-    limiter = DiagnosticLimiter.from_settings()
-    try:
-        yield limiter
-    finally:
-        limiter.close()
 
 
 def diagnostic_request_hash(

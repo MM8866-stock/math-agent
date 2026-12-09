@@ -2,7 +2,6 @@
 
 from dataclasses import dataclass
 import ipaddress
-import socket
 import ssl
 from typing import Any, Protocol
 from urllib.parse import urlsplit
@@ -96,7 +95,7 @@ async def validate_provider_target(
     except ValueError:
         try:
             resolved_addresses = await resolver.resolve(normalized_hostname, port)
-        except (OSError, socket.gaierror) as exc:
+        except OSError as exc:
             raise BusinessError(
                 ErrorCode.VALIDATION_ERROR,
                 "Model provider hostname could not be resolved",
