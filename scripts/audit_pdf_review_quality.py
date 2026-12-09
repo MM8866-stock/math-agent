@@ -1,196 +1,361 @@
 #!/usr/bin/env python3
-"""只读离线审计脚本：统计本地 PostgreSQL 中 PDF 题目 AI 审核质量 KPI。
-
-用法：
-    backend/.venv/bin/python scripts/audit_pdf_review_quality.py
-    backend/.venv/bin/python scripts/audit_pdf_review_quality.py --days 30
-    backend/.venv/bin/python scripts/audit_pdf_review_quality.py --json
-"""
+"""只读审计本地 PostgreSQL 中的 PDF 候选。支持 --days 和 --json。"""
 from __future__ import annotations
 
 import argparse
-from collections import Counter
+from collections import Counter, defaultdict
+from collections.abc import Iterable, Mapping
 from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import sys
 from typing import Any
+from uuid import UUID
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-BACKEND_DIR = REPO_ROOT / "backend"
+BACKEND_DIR = Path(__file__).resolve().parents[1] / "backend"
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
-from sqlalchemy import text  # noqa: E402
+from sqlalchemy import or_, select  # noqa: E402
+from sqlalchemy.orm import Session  # noqa: E402
 
-from app.database import sync_engine  # noqa: E402
-from app.services.imports.jsonb_contracts import parse_ai_review_record  # noqa: E402
+from app.models import (  # noqa: E402
+    AuditEvent, CandidateStatus, ImportJob, PaperQuestion, Question, QuestionCandidate, QuestionQuality,
+)
+from app.services.imports.jsonb_contracts import parse_ai_review_record, parse_human_approval  # noqa: E402
+from app.services.imports.recognition import PIPELINE_ZJW_QUESTION  # noqa: E402
+from app.services.questions.automatic_review import valid_system_decision  # noqa: E402
+from app.services.questions.source_review import (  # noqa: E402
+    SUPERSEDED_SOURCE_ORDER_BASE, candidate_content_hash, content_hash_of, structural_fields,
+)
+from app.utils.errors import BusinessError  # noqa: E402
+
+_TERMINAL = {"passed", "needs_review", "failed"}
 
 
-def _as_list(value: Any) -> list[Any]:
+def _as_dict(value: object) -> dict:
+    return value if isinstance(value, dict) else {}
+
+
+def _as_list(value: object) -> list:
     return value if isinstance(value, list) else []
 
 
-def collect_pdf_review_metrics(*, days: int | None = None) -> dict[str, Any]:
-    """只读查询 active 非组卷网（PDF）候选题，聚合审核 KPI。"""
-    params: dict[str, Any] = {}
-    if days is not None:
-        params["since"] = datetime.now(timezone.utc) - timedelta(days=days)
-        sql = text(
-            """
-            SELECT
-                c.id,
-                c.status,
-                c.created_at,
-                c.split_evidence->'problems' AS problems,
-                (c.split_evidence->>'human_content_edited') AS human_content_edited,
-                c.split_evidence->'ai_review' AS ai_review
-            FROM question_candidates c
-            JOIN import_jobs j ON j.id = c.import_job_id
-            WHERE c.status != 'superseded'
-              AND COALESCE(j.stage_inputs->>'pipeline_version', '') != 'zjw-question-llm-v1'
-              AND c.created_at >= :since
-            """
-        )
-    else:
-        sql = text(
-            """
-            SELECT
-                c.id,
-                c.status,
-                c.created_at,
-                c.split_evidence->'problems' AS problems,
-                (c.split_evidence->>'human_content_edited') AS human_content_edited,
-                c.split_evidence->'ai_review' AS ai_review
-            FROM question_candidates c
-            JOIN import_jobs j ON j.id = c.import_job_id
-            WHERE c.status != 'superseded'
-              AND COALESCE(j.stage_inputs->>'pipeline_version', '') != 'zjw-question-llm-v1'
-            """
-        )
+def _review_status(record: dict) -> str | None:
+    status = record.get("status")
+    if status in _TERMINAL:
+        return status
+    # revoke_content_approval 只覆盖状态，保留服务端裁决载荷。有效协议裁决
+    # 总有 checks/validated_response；有 issues 时为 needs_review。失败载荷
+    # 由 failure_decision 写入，checks 为空且没有 validated_response。
+    issues = record.get("issues")
+    response = record.get("_validated_response")
+    checks = record.get("checks")
+    if (status == "stale" and record.get("stale_reason") == "content_changed"
+            and isinstance(issues, list) and all(_as_dict(item).get("code") for item in issues)):
+        if isinstance(response, dict) and response and isinstance(checks, dict) and checks:
+            return "needs_review" if issues else "passed"
+        if response is None and checks == {} and issues:
+            return "failed"
+    return None
 
+
+def _review_time(record: dict) -> datetime | None:
+    value = record.get("reviewed_at")
+    if isinstance(value, str):
+        try:
+            stamp = datetime.fromisoformat(value)
+        except ValueError:
+            return None
+        if stamp.tzinfo is not None:
+            return stamp
+    return None
+
+
+def _edit_input_hashes(candidate: QuestionCandidate, edits: list[AuditEvent]) -> set[str]:
+    """沿审计差异逆推编辑前哈希。遇不连续或同刻不能排序的事件即停止。"""
+    fields = structural_fields()
+    snapshot = {field: getattr(candidate, field) for field in fields}
+    content_hashes = set()
+    timestamps = Counter(event.created_at for event in edits)
+    for event in sorted(edits, key=lambda item: item.created_at, reverse=True):
+        if timestamps[event.created_at] != 1:
+            break
+        changes = {field: event.changes[field] for field in fields.intersection(event.changes)}
+        if any(
+            not isinstance(change, dict) or "old" not in change or "new" not in change
+            or change["new"] != getattr(snapshot[field], "value", snapshot[field])
+            for field, change in changes.items()
+        ):
+            break
+        snapshot.update({field: change["old"] for field, change in changes.items()})
+        content_hashes.add(candidate_content_hash(**snapshot))
+    return content_hashes
+
+
+def _human_approved(candidate: QuestionCandidate, events: Iterable[AuditEvent], digest: str) -> bool:
+    reviewer = candidate.reviewed_by
+    if reviewer is None or candidate.reviewed_at is None:
+        return False
+    evidence = candidate.split_evidence or {}
+    if "human_approval" in evidence:
+        approval = parse_human_approval(evidence)
+        return bool(
+            approval is not None and approval.decision == "approve"
+            and approval.actor_user_id == str(reviewer) and approval.content_hash == digest
+            and approval.bundle_hash == evidence.get("bundle_hash")
+        )
+    # 旧批准路径只写 reviewed_by/reviewed_at 和真实的人工批准审计事件。
+    return any(
+        event.action == "review.approved" and event.actor_user_id == reviewer
+        and event.actor_role != "system"
+        and _as_dict(event.evidence).get("content_hash", digest) == digest
+        for event in events
+    )
+
+
+def _quality_signals(candidate, records, events, *, human_approved, digest) -> set[str]:
+    if not records:
+        return set()
+    evidence = candidate.split_evidence or {}
+    edits = [
+        event for event in events
+        if event.action == "review.edited" and event.actor_user_id is not None
+        and event.actor_role != "system" and structural_fields().intersection(event.changes or {})
+    ]
+    edited = bool(edits) or evidence.get("human_content_edited") is True
+    if not (edited or human_approved):
+        return set()
+    edit_inputs = _edit_input_hashes(candidate, edits)
+    edited_after = set()
+    for record in records:
+        status = _review_status(record)
+        before = record.get("content_hash")
+        if not isinstance(before, str) or status is None:
+            continue
+        if before in edit_inputs or (
+            evidence.get("human_content_edited") is True
+            and record.get("status") == "stale" and record.get("stale_reason") == "content_changed"
+            and before != digest
+        ):
+            edited_after.add(status)
+
+    signals = set()
+    if "passed" in edited_after:
+        signals.add("false_negative_passed_human_edited")
+    if human_approved and "needs_review" in edited_after:
+        signals.add("needs_review_approved_edited")
+    latest = records[-1] if records else {}
+    stamp = _review_time(latest)
+    if (human_approved and not edited and _review_status(latest) == "needs_review"
+            and latest.get("content_hash") == digest
+            and stamp is not None and stamp <= candidate.reviewed_at):
+        signals.add("false_alarm_needs_review_approved_unedited")
+    # 缺少可绑定的审核前态时，保留未知。已确认的技术失败不属于这三类信号。
+    if (edited and not edited_after) or (
+        human_approved and not edited and (
+            _review_status(latest) is None or (_review_status(latest) == "needs_review" and not signals)
+        )
+    ):
+        signals.add("unknown_history")
+    return signals
+
+
+def _rate(count: int, total: int) -> float:
+    return round(count / total, 4) if total else 0.0
+
+
+def summarize_pdf_review_metrics(
+    candidates: Iterable[QuestionCandidate],
+    jobs: Mapping[UUID, ImportJob],
+    events: Mapping[UUID, list[AuditEvent]],
+    published_candidate_ids: set[UUID],
+    *,
+    days: int | None = None,
+) -> dict[str, Any]:
+    """聚合已物化的本地快照。无数据库、文件或模型调用。"""
     status_matrix: Counter[str] = Counter()
     ai_status_counts: Counter[str] = Counter()
+    approvals: Counter[str] = Counter()
+    quality: Counter[str] = Counter()
+    pending_status: Counter[str] = Counter()
+    pending_problems: Counter[str] = Counter()
+    pending_errors: Counter[str] = Counter()
+    pending_issues: Counter[str] = Counter()
     attempt_hist: Counter[int] = Counter()
-    attempt_error_codes: Counter[str] = Counter()
-    non_passed_problems: Counter[str] = Counter()
-    non_passed_issue_codes: Counter[str] = Counter()
+    attempt_codes: Counter[str] = Counter()
+    attempt_candidates: Counter[str] = Counter()
+    attempt_pending: Counter[str] = Counter()
     applied_fields: Counter[str] = Counter()
+    verification: Counter[str] = Counter()
     verify_reasons: Counter[str] = Counter()
+    active = published = repaired = 0
 
-    total_active = 0
-    ai_reviewed = 0
-    ai_passed = 0
-    false_alarm_needs_review_approved_unedited = 0
-    needs_review_approved_edited = 0
-    false_negative_passed_human_edited = 0
-    candidates_with_repairs = 0
-    total_attempts = 0
-    candidates_with_attempts = 0
-    verify_triggered = 0
-    verify_passed = 0
-    verify_rejected = 0
+    for candidate in candidates:
+        active += 1
+        published += candidate.id in published_candidate_ids
+        evidence = candidate.split_evidence or {}
+        raw = _as_dict(evidence.get("ai_review"))
+        records = [item for item in _as_list(raw.get("_history")) if isinstance(item, dict)]
+        records += [raw] if raw else []
+        summary = parse_ai_review_record(raw)
+        status = summary.status if summary and summary.status else "none"
+        ai_status_counts[status] += 1
+        status_matrix[f"{candidate.status.value} / {status}"] += 1
 
-    with sync_engine.connect() as conn:
-        rows = conn.execute(sql, params).mappings().all()
+        candidate_events = events.get(candidate.id, [])
+        digest = content_hash_of(candidate)
+        human = False
+        if candidate.status is CandidateStatus.approved:
+            human = _human_approved(candidate, candidate_events, digest)
+            system = False
+            if "system_approval" in evidence:
+                try:
+                    system = valid_system_decision(candidate, jobs[candidate.import_job_id])
+                except BusinessError:
+                    # 无效的冻结策略会使系统凭证失效，保留为未知批准来源。
+                    system = False
+            approvals["human" if human else "system" if system else "unknown"] += 1
+            if isinstance(evidence.get("system_approval"), dict) and not system:
+                approvals["system_replay_failed"] += 1
+        quality.update(_quality_signals(candidate, records, candidate_events, human_approved=human, digest=digest))
 
-    for row in rows:
-        total_active += 1
-        cand_status = str(row["status"])
-        summary = parse_ai_review_record(row["ai_review"])
-        ai_status = summary.status if summary is not None else None
-        ai_status_key = str(ai_status) if ai_status else "none"
-        status_matrix[f"{cand_status} / {ai_status_key}"] += 1
-        ai_status_counts[ai_status_key] += 1
-
-        human_edited = str(row["human_content_edited"] or "").lower() == "true"
-
-        if ai_status:
-            ai_reviewed += 1
-            if ai_status == "passed":
-                ai_passed += 1
-                if human_edited:
-                    false_negative_passed_human_edited += 1
-            elif ai_status == "needs_review" and cand_status == "approved":
-                if human_edited:
-                    needs_review_approved_edited += 1
-                else:
-                    false_alarm_needs_review_approved_unedited += 1
-
-        if summary is None:
-            continue
-
-        if summary.attempts:
-            candidates_with_attempts += 1
-            total_attempts += len(summary.attempts)
-            attempt_hist[len(summary.attempts)] += 1
-            for attempt in summary.attempts:
-                if attempt.code:
-                    attempt_error_codes[attempt.code] += 1
-
-        if ai_status and ai_status != "passed":
-            for problem in _as_list(row["problems"]):
-                code = problem.get("code") if isinstance(problem, dict) else problem
-                if code:
-                    non_passed_problems[str(code)] += 1
-            for issue in summary.issues:
-                non_passed_issue_codes[issue.code] += 1
-
-        repaired_fields = summary.applied_correction_fields()
-        if repaired_fields:
-            candidates_with_repairs += 1
-            for field in repaired_fields:
-                applied_fields[field] += 1
-
-        verify = summary.post_repair_verification
-        if verify is not None and verify.triggered:
-            verify_triggered += 1
-            if verify.verified:
-                verify_passed += 1
+        pending = candidate.status is CandidateStatus.review_required
+        if pending:
+            pending_status[status] += 1
+            codes = {item.get("code") if isinstance(item, dict) else item for item in _as_list(evidence.get("problems"))
+                     if isinstance(item, (str, dict))}
+            pending_problems.update({code for code in codes if isinstance(code, str) and code} or {"none"})
+            issues = {issue.code for issue in summary.issues} if summary else set()
+            pending_issues.update(issues)
+            last = summary.attempts[-1] if summary and summary.attempts else None
+            if last and last.code:
+                pending_errors[last.code] += 1
+            elif status == "failed":
+                pending_errors[next(iter(issues)) if len(issues) == 1 else "unknown"] += 1
             else:
-                verify_rejected += 1
-            for reason in verify.reasons:
-                verify_reasons[reason] += 1
+                pending_errors["none"] += 1
 
-    auto_pass_rate = round(ai_passed / ai_reviewed, 4) if ai_reviewed else 0.0
-    avg_attempts = round(total_attempts / candidates_with_attempts, 2) if candidates_with_attempts else 0.0
+        attempts = {}
+        for index, record in enumerate(records):
+            parsed = parse_ai_review_record(record)
+            if parsed is None:
+                continue
+            run = record.get("logical_call_id") or record.get("attempt_token") or index
+            for offset, attempt in enumerate(parsed.attempts):
+                attempts[(run, attempt.number if attempt.number is not None else -offset - 1)] = attempt
+        if attempts:
+            attempt_hist[len(attempts)] += 1
+            errors = [attempt.code for attempt in attempts.values() if attempt.code]
+            attempt_codes.update(errors)
+            attempt_candidates.update(set(errors))
+            if pending:
+                attempt_pending.update(set(errors))
 
+        if summary is not None:
+            fields = summary.applied_correction_fields()
+            if fields:
+                repaired += 1
+                applied_fields.update(fields)
+            verify = summary.post_repair_verification
+            if verify and verify.triggered:
+                verification["verified" if verify.verified else "rejected"] += 1
+                verify_reasons.update(verify.reasons)
+
+    reviewed = active - ai_status_counts["none"]
+    passed = ai_status_counts["passed"]
+    with_attempts = sum(attempt_hist.values())
     return {
         "scope": {"days": days, "pipeline": "pdf_non_zjw"},
         "totals": {
-            "active_candidates": total_active,
-            "ai_reviewed": ai_reviewed,
-            "ai_passed": ai_passed,
-            "auto_pass_rate": auto_pass_rate,
+            "active_candidates": active,
+            "ai_reviewed": reviewed,
+            "ai_passed": passed,
+            "ai_pass_rate": _rate(passed, reviewed),
+            "system_approved": approvals["system"],
+            "system_approval_rate": _rate(approvals["system"], active),
+            "human_approved": approvals["human"],
+            "human_approval_rate": _rate(approvals["human"], active),
+            "approved_origin_unknown": approvals["unknown"],
+            "system_approval_replay_failed": approvals["system_replay_failed"],
+            "published_candidates": published,
         },
         "status_matrix": dict(status_matrix.most_common()),
         "ai_status_counts": dict(ai_status_counts.most_common()),
-        "quality_signals": {
-            "false_alarm_needs_review_approved_unedited": false_alarm_needs_review_approved_unedited,
-            "needs_review_approved_edited": needs_review_approved_edited,
-            "false_negative_passed_human_edited": false_negative_passed_human_edited,
+        "quality_signals": {key: quality[key] for key in (
+            "false_alarm_needs_review_approved_unedited", "needs_review_approved_edited",
+            "false_negative_passed_human_edited", "unknown_history",
+        )},
+        "pending_review": {
+            "total": sum(pending_status.values()),
+            "ai_status_counts": dict(pending_status.most_common()),
+            "last_error_codes": dict(pending_errors.most_common()),
+            "structural_problems": dict(pending_problems.most_common()),
+            "ai_issue_codes": dict(pending_issues.most_common()),
         },
         "repairs": {
-            "candidates_with_applied_corrections": candidates_with_repairs,
+            "candidates_with_applied_corrections": repaired,
             "applied_fields": dict(applied_fields.most_common()),
         },
         "post_repair_verification": {
-            "triggered": verify_triggered,
-            "verified": verify_passed,
-            "rejected": verify_rejected,
+            "triggered": verification.total(),
+            "verified": verification["verified"],
+            "rejected": verification["rejected"],
             "top_reasons": dict(verify_reasons.most_common(10)),
         },
         "retries": {
-            "candidates_with_attempts": candidates_with_attempts,
-            "avg_attempts": avg_attempts,
+            "candidates_with_attempts": with_attempts,
+            "total_attempts": sum(k * v for k, v in attempt_hist.items()),
+            "avg_attempts": round(sum(k * v for k, v in attempt_hist.items()) / with_attempts, 2) if with_attempts else 0.0,
             "attempt_count_histogram": {str(k): v for k, v in sorted(attempt_hist.items())},
-            "top_attempt_error_codes": dict(attempt_error_codes.most_common(10)),
-        },
-        "non_passed_diagnostics": {
-            "top_structural_problems": dict(non_passed_problems.most_common(10)),
-            "top_ai_issue_codes": dict(non_passed_issue_codes.most_common(10)),
+            "error_codes": {
+                code: {
+                    "attempts": count,
+                    "candidates": attempt_candidates[code],
+                    "currently_pending_candidates": attempt_pending[code],
+                }
+                for code, count in attempt_codes.most_common()
+            },
         },
     }
+
+
+def collect_pdf_review_metrics(*, days: int | None = None) -> dict[str, Any]:
+    """在同一只读快照内读取候选、任务、审计与正式试卷关系。"""
+    from app.database import sync_engine
+
+    candidate = QuestionCandidate
+    pipeline = ImportJob.stage_inputs["pipeline_version"].astext
+    scope = select(candidate.id, candidate.import_job_id).join(
+        ImportJob, ImportJob.id == candidate.import_job_id
+    ).where(
+        candidate.status != CandidateStatus.superseded,
+        candidate.source_order > 0,
+        candidate.source_order < SUPERSEDED_SOURCE_ORDER_BASE,
+        or_(pipeline.is_(None), pipeline != PIPELINE_ZJW_QUESTION),
+    )
+    if days is not None:
+        scope = scope.where(candidate.created_at >= datetime.now(timezone.utc) - timedelta(days=days))
+    scope = scope.subquery()
+    with sync_engine.connect() as connection:
+        connection.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        with Session(connection) as db:
+            candidates = db.scalars(select(candidate).join(scope, scope.c.id == candidate.id).order_by(candidate.id)).all()
+            jobs = {job.id: job for job in db.scalars(select(ImportJob).where(
+                ImportJob.id.in_(select(scope.c.import_job_id))
+            ))}
+            events = defaultdict(list)
+            for event in db.scalars(select(AuditEvent).join(scope, scope.c.id == AuditEvent.entity_id).where(
+                AuditEvent.entity_type == "question_candidate",
+                AuditEvent.action.in_(("review.edited", "review.approved")),
+            )):
+                events[event.entity_id].append(event)
+            published = set(db.scalars(
+                select(PaperQuestion.candidate_id).join(scope, scope.c.id == PaperQuestion.candidate_id)
+                .join(Question, Question.id == PaperQuestion.question_id)
+                .where(Question.quality_status == QuestionQuality.active)
+            ))
+    return summarize_pdf_review_metrics(candidates, jobs, events, published, days=days)
 
 
 def _print_report(report: dict[str, Any]) -> None:
@@ -199,35 +364,44 @@ def _print_report(report: dict[str, Any]) -> None:
     repairs = report["repairs"]
     verify = report["post_repair_verification"]
     retries = report["retries"]
-    diag = report["non_passed_diagnostics"]
-
+    pending = report["pending_review"]
     window = f"最近 {report['scope']['days']} 天" if report["scope"]["days"] is not None else "全量历史"
     lines = [
         f"=== MathAgent PDF 审核质量离线审计 ({window}) ===",
+        f"活跃候选: {totals['active_candidates']} | 已 AI 审核: {totals['ai_reviewed']}",
+        f"AI 判通过 / 已 AI 审核: {totals['ai_passed']} ({totals['ai_pass_rate']:.2%})",
         (
-            f"活跃候选: {totals['active_candidates']} | 已 AI 审核: {totals['ai_reviewed']} "
-            f"| 自动通过: {totals['ai_passed']} ({totals['auto_pass_rate'] * 100:.2f}%)"
+            f"系统自动批准 / 活跃候选: {totals['system_approved']} ({totals['system_approval_rate']:.2%}) "
+            f"| 人工批准 / 活跃候选: {totals['human_approved']} ({totals['human_approval_rate']:.2%})"
         ),
         (
-            f"误报 (needs_review -> 人工未改直接通过): {signals['false_alarm_needs_review_approved_unedited']} "
-            f"| 有效拦截 (needs_review -> 人工改后通过): {signals['needs_review_approved_edited']} "
-            f"| 漏报 (passed -> 人工后续编辑): {signals['false_negative_passed_human_edited']}"
+            f"批准来源未知: {totals['approved_origin_unknown']} "
+            f"| 系统凭证重放未通过: {totals['system_approval_replay_failed']} "
+            f"| 已关联正式题的候选: {totals['published_candidates']}"
         ),
         (
-            f"自动修复命中题数: {repairs['candidates_with_applied_corrections']} "
-            f"| 字段分布: {repairs['applied_fields'] or '{}'}"
+            f"误报: {signals['false_alarm_needs_review_approved_unedited']} "
+            f"| 有效拦截: {signals['needs_review_approved_edited']} "
+            f"| 漏报: {signals['false_negative_passed_human_edited']} "
+            f"| 人工处置时的 AI 结论无法回溯: {signals['unknown_history']}"
         ),
+        f"当前待审: {pending['total']} | AI 状态: {pending['ai_status_counts']}",
+        f"当前待审末次错误码: {pending['last_error_codes']} | 结构门禁: {pending['structural_problems']}",
+        f"当前待审 AI 问题码: {pending['ai_issue_codes']}",
+        f"自动修复命中题数: {repairs['candidates_with_applied_corrections']} | 字段分布: {repairs['applied_fields']}",
         (
             f"高风险二轮复核: 触发 {verify['triggered']} | 通过 {verify['verified']} | 否决 {verify['rejected']} "
-            f"| 触发原因: {verify['top_reasons'] or '{}'}"
+            f"| 触发原因: {verify['top_reasons']}"
         ),
         (
-            f"调用尝试: 有记录 {retries['candidates_with_attempts']} 题 | 平均 {retries['avg_attempts']} 次 "
-            f"| 次数分布: {retries['attempt_count_histogram'] or '{}'}"
+            f"调用尝试: 共 {retries['total_attempts']} 次 | 有记录 {retries['candidates_with_attempts']} 题 "
+            f"| 平均 {retries['avg_attempts']} 次 | 次数分布: {retries['attempt_count_histogram']}"
         ),
-        f"Top 重试错误码: {retries['top_attempt_error_codes'] or '{}'}",
-        f"非通过题 Top 结构门禁: {diag['top_structural_problems'] or '{}'}",
-        f"非通过题 Top AI 问题码: {diag['top_ai_issue_codes'] or '{}'}",
+        *(
+            f"重试错误 {code}: 尝试次数 {counts['attempts']} | 涉及候选数 {counts['candidates']} "
+            f"| 当前仍待审候选数 {counts['currently_pending_candidates']}"
+            for code, counts in retries["error_codes"].items()
+        ),
         f"状态分布 (candidate / ai_review): {report['status_matrix']}",
     ]
     sys.stdout.write("\n".join(lines) + "\n")
