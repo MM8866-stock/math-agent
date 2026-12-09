@@ -201,7 +201,7 @@ def bootstrap_drafts(db, job, pdf_bytes: bytes) -> None:
 
 def save_regions(db, job, expected_revision: int, payload: dict, identity) -> dict:
     """保存 v2 裁剪清单并重建裁剪与诊断，要求显式使用 question-regions-v2。"""
-    _refresh(db, job)
+    db.refresh(job)
     from app.services.imports import crop_recovery
     if crop_recovery.is_recovery(job):
         return crop_recovery.save(db, job, expected_revision, payload, identity)
@@ -270,7 +270,7 @@ def confirm_regions(
     commit: bool = True,
 ) -> dict:
     """确认裁剪：校验证据摘要、原页覆盖与警告处置后推进逐题识别。"""
-    _refresh(db, job)
+    db.refresh(job)
     from app.services.imports import crop_recovery
     if crop_recovery.is_recovery(job):
         return crop_recovery.confirm(db, job, expected_revision, accepted, identity, evidence_hash=evidence_hash,
@@ -405,7 +405,7 @@ def auto_confirm_regions(db, job) -> bool:
 
 def reopen_regions(db, job, expected_revision: int, identity) -> dict:
     """重开已确认的裁剪审核，废弃逐题识别结果并回到裁剪阶段。"""
-    _refresh(db, job)
+    db.refresh(job)
     from app.services.imports import crop_recovery
     if crop_recovery.is_recovery(job):
         return crop_recovery.reopen(db, job, expected_revision, identity)
@@ -1365,8 +1365,8 @@ def _confirmation(bundles: dict) -> dict:
 
 
 def _reject_published(db, job) -> None:
-    candidates = _scalars(db, select(QuestionCandidate).where(QuestionCandidate.import_job_id == job.id))
-    links = _scalars(db, select(PaperQuestion).where(PaperQuestion.linked_by_job_id == job.id))
+    candidates = list(db.scalars(select(QuestionCandidate).where(QuestionCandidate.import_job_id == job.id)).all())
+    links = list(db.scalars(select(PaperQuestion).where(PaperQuestion.linked_by_job_id == job.id)).all())
     linked_ids = {link.candidate_id for link in links}
     for candidate in candidates:
         status = candidate.status.value if hasattr(candidate.status, "value") else str(candidate.status)
@@ -1375,12 +1375,6 @@ def _reject_published(db, job) -> None:
     paper = db.get(Paper, job.paper_id) if getattr(job, "paper_id", None) else None
     if paper is not None and paper.current_result_job_id == job.id:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, _PUBLISHED)
-
-
-def _scalars(db, statement) -> list:
-    if not hasattr(db, "scalars"):
-        return []
-    return list(db.scalars(statement).all())
 
 
 def _preview_urls(job, regions, question, digest) -> list[str]:
@@ -1429,10 +1423,6 @@ def _require_revision(job, expected_revision: int) -> dict:
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "裁剪清单已被其他人更新，请重新加载")
     return regions
 
-
-def _refresh(db, job) -> None:
-    if hasattr(db, "refresh"):
-        db.refresh(job)
 
 
 def _unscoped_hard(diagnostics: list[dict]) -> bool:

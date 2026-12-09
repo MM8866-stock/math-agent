@@ -563,9 +563,10 @@ async def _run_metadata_pipeline(
             usage_recording_failed=state.usage_recording_failed,
         )
     except BusinessError as exc:  # 未预期业务错误：记为失败但不吞掉原因
+        error_code = exc.code.value if hasattr(exc.code, "value") else str(exc.code)
         finished = await finish(
             status="failed",
-            error_code=exc.code.value if hasattr(exc.code, "value") else str(exc.code),
+            error_code=error_code,
             error_message=exc.message,
             stop_reason="pipeline_failed",
         )
@@ -573,7 +574,7 @@ async def _run_metadata_pipeline(
             status="failed" if finished else "superseded",
             run_id=run.id,
             generation=claim.generation,
-            error_code=str(getattr(exc.code, "value", exc.code)),
+            error_code=error_code,
             calls=state.calls,
             usage_recording_failed=state.usage_recording_failed,
         )

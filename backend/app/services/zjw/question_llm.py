@@ -181,20 +181,28 @@ def _set_source_html_pointer(job, artifact_id: uuid.UUID) -> None:
     job.stage_states = states
 
 
-def _artifact_html_matches(db, artifact, content_sha: str) -> bool:
+def _read_verified_html_bytes(db, artifact, content_sha: str) -> bytes | None:
     file_rec = db.get(File, artifact.file_id)
     if file_rec is None or file_rec.sha256 != content_sha or artifact.checksum != content_sha:
-        return False
+        return None
     try:
         fd = _open_file_record(file_rec)
-    except Exception:
-        return False
+    except (ImportStageError, OSError):
+        return None
     try:
         os.lseek(fd, 0, os.SEEK_SET)
         raw = os.read(fd, DEFAULT_MAX_RESPONSE_BYTES + 1)
+    except OSError:
+        return None
     finally:
         os.close(fd)
-    return bool(raw) and len(raw) <= DEFAULT_MAX_RESPONSE_BYTES and hashlib.sha256(raw).hexdigest() == content_sha
+    if not raw or len(raw) > DEFAULT_MAX_RESPONSE_BYTES or hashlib.sha256(raw).hexdigest() != content_sha:
+        return None
+    return raw
+
+
+def _artifact_html_matches(db, artifact, content_sha: str) -> bool:
+    return _read_verified_html_bytes(db, artifact, content_sha) is not None
 
 
 def _load_cached_paper_html(db, job, source_url: str, edition: str) -> str | None:
@@ -217,25 +225,8 @@ def _load_cached_paper_html(db, job, source_url: str, edition: str) -> str | Non
         or artifact.artifact_version != _source_html_version(source_url, content_sha)
     ):
         return None
-    file_rec = db.get(File, artifact.file_id)
-    if file_rec is None:
-        return None
-    try:
-        fd = _open_file_record(file_rec)
-    except Exception:
-        return None
-    try:
-        os.lseek(fd, 0, os.SEEK_SET)
-        raw = os.read(fd, DEFAULT_MAX_RESPONSE_BYTES + 1)
-    finally:
-        os.close(fd)
-    if (
-        not raw
-        or len(raw) > DEFAULT_MAX_RESPONSE_BYTES
-        or hashlib.sha256(raw).hexdigest() != content_sha
-        or file_rec.sha256 != content_sha
-        or artifact.checksum != content_sha
-    ):
+    raw = _read_verified_html_bytes(db, artifact, content_sha)
+    if raw is None:
         return None
     return raw.decode("utf-8", errors="replace")
 

@@ -1166,7 +1166,7 @@ def _open_file_record(file_rec: File) -> int:
             return os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=uploads_fd)
         finally:
             os.close(uploads_fd)
-    except Exception as exc:
+    except (OSError, BusinessError) as exc:
         raise ImportStageError("FILE_NOT_READABLE", "不可变文件无法读取") from exc
 
 

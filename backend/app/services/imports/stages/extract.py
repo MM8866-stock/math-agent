@@ -47,6 +47,7 @@ from app.services.questions.source_review import (
 )
 from app.services.imports import question_source_bundle
 from app.services.settings.model_providers import get_model_http_gateway
+from app.utils.errors import BusinessError
 from app.services.settings.usage_accounting import ChatUsageContext
 
 ATTEMPT_LEASE_SECONDS = 600
@@ -1023,7 +1024,7 @@ def _load_confirmed_bundle(db, job, question_key: str, bundle_hash: str, *, cont
         bundle = question_source_bundle.load_confirmed_bundle(db, job, question_key, expected_hash=bundle_hash, **({"context": context} if context is not None else {}))
     except ImportStageError:
         raise
-    except Exception as exc:
+    except (BusinessError, KeyError, TypeError, ValueError) as exc:
         raise ImportStageError("QUESTION_BUNDLE_INVALID", "确认材料包无效", retryable=False) from exc
     if (
         not isinstance(bundle, dict)
@@ -1118,7 +1119,7 @@ def _mineru_attempt_current(db, job, attempt, *, revision=None, bundle_hashes=No
                 bundle = _load_confirmed_bundle(db, job, key, expected_hash)
                 if _input_fingerprint(bundle, stage_inputs) != fingerprint:
                     return False
-            except Exception:
+            except (ImportStageError, BusinessError):
                 return False
     return True
 
@@ -1229,7 +1230,7 @@ def _invoke_visual(db, job, bundle: dict, extractor, source_order: int) -> dict:
         pdf, images = question_source_bundle.read_bundle_materials(db, job, bundle)
     except ImportStageError:
         raise
-    except Exception as exc:
+    except (BusinessError, KeyError, TypeError, ValueError) as exc:
         raise ImportStageError("QUESTION_BUNDLE_INVALID", "确认材料无法读取", retryable=False) from exc
     if not isinstance(pdf, (bytes, bytearray)) or not isinstance(images, list):
         raise ImportStageError("QUESTION_BUNDLE_INVALID", "确认材料无法读取", retryable=False)
@@ -1540,7 +1541,6 @@ def _strict_options(value: object) -> list[dict[str, str]]:
             raise ImportStageError("QUESTION_EXTRACT_INVALID", "题目选项无效", retryable=True)
         options.append({"label": item["label"], "text": item["text"]})
     from app.services.questions.option_figures import assert_option_identity
-    from app.utils.errors import BusinessError
     try:
         assert_option_identity(options)
     except BusinessError as exc:
