@@ -127,7 +127,7 @@ export function sameCountRows(
   ))
 }
 
-function isTimestamp(value: unknown): value is string {
+export function isTimestamp(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0 && Number.isFinite(Date.parse(value))
 }
 

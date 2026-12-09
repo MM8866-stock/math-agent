@@ -13,21 +13,21 @@ export interface ReferenceRecoveryState {
 
 /** 仅在真实 identity 已返回之后调用；损坏存储须由用户明确放弃，不会自动 POST。 */
 export function readReferenceRecovery(ownerId: string): ReferenceRecoveryState {
+  let raw: string | null
   try {
-    const raw = window.sessionStorage.getItem(recoveryKey(ownerId))
-    const pending = raw === null ? null : decodePending(raw, ownerId)
-    return { pending, storageUnavailable: false, invalidPending: raw !== null && pending === null }
+    raw = window.sessionStorage.getItem(recoveryKey(ownerId))
   } catch {
     return { pending: null, storageUnavailable: true, invalidPending: false }
   }
+  const pending = raw === null ? null : decodePending(raw, ownerId)
+  return { pending, storageUnavailable: false, invalidPending: raw !== null && pending === null }
 }
 
 export function useReferenceRecovery(ownerId: string, initial: ReferenceRecoveryState) {
   const [state, setState] = useState(initial)
   const memory = useRef(initial)
 
-  const persist = useCallback((normalized: PendingReferenceRequest): PendingReferenceRequest => {
-    const raw = encodePending(normalized)
+  const persist = useCallback((normalized: PendingReferenceRequest, raw: string): PendingReferenceRequest => {
     // 先保留独立规范对象，再尽力写存储；存储不可用不能改变 POST 的原载荷。
     let storageUnavailable = memory.current.storageUnavailable
     memory.current = { pending: normalized, invalidPending: false, storageUnavailable }
@@ -50,7 +50,7 @@ export function useReferenceRecovery(ownerId: string, initial: ReferenceRecovery
     if (previous.invalidPending || (previous.pending && encodePending(previous.pending) !== raw)) {
       throw new Error('请先核对或明确放弃原待办')
     }
-    return persist(normalized)
+    return persist(normalized, raw)
   }, [ownerId, persist])
 
   /** 仅供用户读取当前修订并明确确认后使用；同一条目的新请求原子替换旧待办。 */
@@ -59,7 +59,8 @@ export function useReferenceRecovery(ownerId: string, initial: ReferenceRecovery
     if (memory.current.invalidPending || !previous || encodePending(previous) !== encodePending(expected)) {
       throw new Error('原待办已变化，未建立新请求')
     }
-    const normalized = decodePending(encodePending(value), ownerId)
+    const raw = encodePending(value)
+    const normalized = decodePending(raw, ownerId)
     if (!normalized || previous.kind !== 'label' || normalized.kind !== 'label'
       || normalized.set_id !== previous.set_id || normalized.body.entry_id !== previous.body.entry_id
       || normalized.body.content_hash !== previous.body.content_hash
@@ -67,7 +68,7 @@ export function useReferenceRecovery(ownerId: string, initial: ReferenceRecovery
       || normalized.body.request_key === previous.body.request_key) {
       throw new Error('新修订请求与原条目不一致')
     }
-    return persist(normalized)
+    return persist(normalized, raw)
   }, [ownerId, persist])
 
   const clear = useCallback((expected?: PendingReferenceRequest): boolean => {

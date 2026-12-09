@@ -12,7 +12,7 @@ import { CountTable, paperDate, totalActual, totalShortfall } from './CountTable
 import { difficultyConditionText } from './difficulty'
 import { composerErrorMessage, ComposerProtocolError } from './errors'
 import { SnapshotQuestion } from './SnapshotQuestion'
-import { parseQuestionSnapshot } from './snapshot'
+import { hasCompleteSnapshots } from './snapshot'
 import type { PaperView } from './types'
 import { isPaperView, isUuid } from './validation'
 import styles from './PaperDetail.module.css'
@@ -63,7 +63,7 @@ export function PaperDetail({ paperId }: { paperId: string }): ReactElement {
         const response: unknown = await getPaper(paperId, controller.signal)
         if (!active || controller.signal.aborted) return
         if (!isPaperView(response) || response.state !== 'saved' || response.id.toLowerCase() !== paperId.toLowerCase()
-          || !response.items.every((item) => parseQuestionSnapshot(item.snapshot) !== null)) {
+          || !hasCompleteSnapshots(response)) {
           throw new ComposerProtocolError('快照格式异常，未展示不完整试卷。')
         }
         setResult({ paperId, attempt, paper: response, error: null })

@@ -1,6 +1,6 @@
 // 模块职责：参考批次的逐层白名单解析，拒绝私有字段和不自洽的响应。
 
-import { isPreviewHash, isRecord, isUuid } from '@/features/paper-composer/validation'
+import { isPreviewHash, isRecord, isTimestamp, isUuid } from '@/features/paper-composer/validation'
 import {
   COURSE_SCOPES,
   COVERAGE_AXES,
@@ -39,10 +39,6 @@ function integer(value: unknown, minimum = 0, maximum = Number.MAX_SAFE_INTEGER)
 
 function nullableText(value: unknown): value is string | null {
   return value === null || typeof value === 'string'
-}
-
-function timestamp(value: unknown): value is string {
-  return typeof value === 'string' && value.trim().length > 0 && Number.isFinite(Date.parse(value))
 }
 
 function reasonText(value: unknown): value is string {
@@ -167,7 +163,7 @@ function parseSummary(value: unknown): ReferenceSummary | null {
     ...COUNT_KEYS, 'id', 'course_scope', 'purpose', 'sampling_version', 'content_hash', 'created_at', 'coverage',
   ]) || !isUuid(value.id) || !oneOf(value.course_scope, COURSE_SCOPES)
     || value.purpose !== 'development' || value.sampling_version !== 'reference-v1'
-    || !isPreviewHash(value.content_hash) || !timestamp(value.created_at)) return null
+    || !isPreviewHash(value.content_hash) || !isTimestamp(value.created_at)) return null
   const counts = parseCounts(value)
   const coverage = parseArray(value.coverage, parseCoverage)
   if (!counts || counts.actual_count === 0 || coverage === null || coverage.length !== COVERAGE_AXES.length
@@ -221,7 +217,7 @@ function parseLabel(value: unknown): LabelView | null {
   ]) || !isUuid(value.id) || !integer(value.version, 1) || value.phase !== 'blind'
     || !oneOf(value.grade, HUMAN_GRADES) || !reasonText(value.reason)
     || typeof value.contaminated !== 'boolean' || typeof value.content_error !== 'boolean'
-    || typeof value.solution_conflict !== 'boolean' || !timestamp(value.created_at)
+    || typeof value.solution_conflict !== 'boolean' || !isTimestamp(value.created_at)
     || !Array.isArray(value.exclusion_reasons)) return null
   const excluded: ExclusionReason[] = []
   if (value.grade === 'uncertain') excluded.push('uncertain')

@@ -27,7 +27,7 @@ export function recoveryKey(ownerId: string): string {
 }
 
 export function encodePending(value: PendingReferenceRequest): string {
-  if (!isRecord(value) || !isUuid(value.owner_id)) throw new Error('待核对请求无效')
+  if (!isRecord(value)) throw new Error('待核对请求无效')
   const normalized = parsePending(value, value.owner_id)
   if (!normalized) throw new Error('待核对请求无效')
   // 序列化独立规范对象，理由先 trim；同一对象同时用于 POST，不从新表单重造。
@@ -35,12 +35,13 @@ export function encodePending(value: PendingReferenceRequest): string {
 }
 
 export function decodePending(raw: string, ownerId: string): PendingReferenceRequest | null {
+  let value: unknown
   try {
-    const value: unknown = JSON.parse(raw)
-    return parsePending(value, ownerId)
+    value = JSON.parse(raw)
   } catch {
     return null
   }
+  return parsePending(value, ownerId)
 }
 
 export function shouldApplyLabel(currentVersion: number, responseVersion: number): boolean {
