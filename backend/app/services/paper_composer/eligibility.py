@@ -4,22 +4,15 @@ from __future__ import annotations
 
 import re
 
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import File, ProcessingArtifact, Question, QuestionFigureReference
-from app.services.composer_snapshots.storage import MAX_IMAGE_BYTES
-from app.services.questions.figure_references import (
-    normalize_question_figures,
-    question_figure_values,
-)
+from app.models import File, ProcessingArtifact, Question
+from app.services.composer_snapshots.capture import checked_figure_references
+from app.services.composer_snapshots.storage import IMAGE_SUFFIXES, MAX_IMAGE_BYTES
 from app.utils.errors import BusinessError, ErrorCode
 
 _HIGH_SCHOOL_GRADES = frozenset({"grade_10", "grade_11", "grade_12", "高一", "高二", "高三"})
 _QUESTION_TYPES = frozenset({"choice", "fill_blank", "subjective", "proof"})
-_IMAGE_MIMES = frozenset({
-    "image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp", "image/tiff",
-})
 _DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 
 
@@ -65,7 +58,7 @@ def _relative_storage_key(value: object) -> bool:
 
 def _valid_source_metadata(artifact: ProcessingArtifact, file_record: File) -> bool:
     if (
-        file_record.mime_type not in _IMAGE_MIMES
+        file_record.mime_type not in IMAGE_SUFFIXES
         or not valid_digest(file_record.sha256)
         or artifact.checksum != file_record.sha256
         or type(file_record.size_bytes) is not int
@@ -91,40 +84,8 @@ def _valid_source_metadata(artifact: ProcessingArtifact, file_record: File) -> b
 
 async def has_verified_stem(db: AsyncSession, question: Question) -> bool:
     """核所有声明配图及题干归属；不读磁盘，实际字节由快照层统一核验。"""
-    references = (await db.scalars(
-        select(QuestionFigureReference)
-        .where(QuestionFigureReference.question_id == question.id)
-        .order_by(QuestionFigureReference.position)
-    )).all()
-    values = await question_figure_values(db, question.id)
-    if len(references) != len(values) or any(
-        reference.position != index for index, reference in enumerate(references)
-    ):
-        raise _invalid_figures()
-    mirror = (
-        normalize_question_figures(question.figures)
-        if question.figures is not None else None
-    )
-    canonical = normalize_question_figures(values) or []
-    if len(canonical) != len(references) or (
-        question.figures is not None and len(mirror or []) != len(canonical)
-    ):
-        raise _invalid_figures()
     has_stem_figure = False
-    for index, (reference, value) in enumerate(zip(references, canonical)):
-        if str(reference.artifact_id) != value["artifact_id"] or reference.path != value["path"]:
-            raise _invalid_figures()
-        if mirror is not None:
-            declaration = mirror[index]
-            if (
-                declaration["artifact_id"] != value["artifact_id"]
-                or declaration["path"] != value["path"]
-                or any(
-                    key in declaration and declaration[key] != value.get(key)
-                    for key in ("role", "option_label")
-                )
-            ):
-                raise _invalid_figures()
+    async for reference, value in checked_figure_references(db, question, invalid=_invalid_figures):
         artifact = await db.get(ProcessingArtifact, reference.artifact_id)
         if artifact is None:
             raise _invalid_figures()

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
@@ -22,7 +23,8 @@ from app.models import (
     QuestionMetadataAssessment,
 )
 from app.services.composer_snapshots.storage import (
-    check_paper_image_budget, copy_verified_image, read_storage_bytes, validate_image,
+    IMAGE_SUFFIXES, check_paper_image_budget, copy_verified_image, read_storage_bytes,
+    validate_image,
 )
 from app.services.composer_snapshots.types import CapturedFigure, CapturedQuestion
 from app.services.metadata.snapshot import canonical_hash
@@ -170,9 +172,10 @@ async def _sources(db: AsyncSession, question: Question) -> list[dict[str, Any]]
     return _freeze(result)
 
 
-async def _source_figures(
-    db: AsyncSession, question: Question, *, storage_root: Path,
-) -> tuple[_SourceFigure, ...]:
+async def checked_figure_references(
+    db: AsyncSession, question: Question, *, invalid: Callable[[], BusinessError],
+) -> AsyncIterator[tuple[QuestionFigureReference, dict[str, str]]]:
+    """Read canonical references and check any historical mirror declaration."""
     references = (await db.scalars(
         select(QuestionFigureReference)
         .where(QuestionFigureReference.question_id == question.id)
@@ -180,26 +183,51 @@ async def _source_figures(
     )).all()
     values = await question_figure_values(db, question.id)
     if len(references) != len(values) or any(row.position != index for index, row in enumerate(references)):
-        raise _invalid_source()
+        raise invalid()
     # None means no legacy mirror declaration; normalized references remain
     # authoritative. An explicit list must match completely, including null roles.
     mirror = normalize_question_figures(question.figures) if question.figures is not None else None
     if question.figures is not None and len(mirror or []) != len(values):
-        raise _invalid_source()
+        raise invalid()
     canonical = normalize_question_figures(values) or []
     if len(canonical) != len(values):
-        raise _invalid_source()
-    result = []
-    total_bytes = 0
+        raise invalid()
     for index, (reference, value) in enumerate(zip(references, canonical)):
         if str(reference.artifact_id) != value["artifact_id"] or reference.path != value["path"]:
-            raise _invalid_source()
+            raise invalid()
         if mirror is not None:
             declaration = mirror[index]
             if declaration["artifact_id"] != value["artifact_id"] or declaration["path"] != value["path"]:
-                raise _invalid_source()
+                raise invalid()
             if any(key in declaration and declaration[key] != value.get(key) for key in ("role", "option_label")):
-                raise _invalid_source()
+                raise invalid()
+        yield reference, value
+
+
+def matches_snapshot_figure(
+    position: int, reference: ComposerSnapshotFigure, resource: ComposerResource,
+    figure: object,
+) -> bool:
+    suffix = IMAGE_SUFFIXES.get(resource.mime_type)
+    return (
+        reference.position == position
+        and isinstance(figure, dict)
+        and set(figure) == {"artifact_id", "path", "role", "option_label"}
+        and figure["artifact_id"] == str(resource.id)
+        and figure["path"] == f"题图 {position + 1}"
+        and figure["role"] == reference.role
+        and figure["option_label"] == reference.option_label
+        and suffix is not None
+        and resource.storage_key == f"composer/{resource.id.hex}.{suffix}"
+    )
+
+
+async def _source_figures(
+    db: AsyncSession, question: Question, *, storage_root: Path,
+) -> tuple[_SourceFigure, ...]:
+    result = []
+    total_bytes = 0
+    async for reference, value in checked_figure_references(db, question, invalid=_invalid_source):
         artifact = await db.get(ProcessingArtifact, reference.artifact_id)
         if artifact is None or artifact.artifact_type not in {"mineru_image", "question_figure"}:
             raise _invalid_source()
@@ -217,7 +245,7 @@ async def _source_figures(
         check_paper_image_budget(total_bytes)
         result.append(_SourceFigure(material={
             "source_artifact_id": str(artifact.id), "source_file_id": str(file_record.id),
-            "reference_path": reference.path, "position": index, "role": value.get("role"),
+            "reference_path": reference.path, "position": reference.position, "role": value.get("role"),
             "option_label": value.get("option_label"), "sha256": file_record.sha256,
             "size_bytes": file_record.size_bytes, "mime_type": file_record.mime_type,
         }, raw=raw))

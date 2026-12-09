@@ -20,7 +20,7 @@ MAX_IMAGE_BYTES = 8 * 1024 * 1024
 MAX_PAPER_IMAGE_BYTES = 128 * 1024 * 1024
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-_IMAGE_SUFFIXES = {
+IMAGE_SUFFIXES = {
     "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif",
     "image/webp": "webp", "image/bmp": "bmp", "image/tiff": "tif",
 }
@@ -61,7 +61,7 @@ def validate_image(*, raw: bytes, expected_sha256: str, expected_size: int, mime
         raise _invalid_image()
     if len(raw) > MAX_IMAGE_BYTES:
         raise BusinessError(ErrorCode.FILE_TOO_LARGE, "单张题图超过8 MiB上限")
-    if mime_type not in _IMAGE_SUFFIXES or _image_mime(raw) != mime_type:
+    if mime_type not in IMAGE_SUFFIXES or _image_mime(raw) != mime_type:
         raise BusinessError(ErrorCode.MIME_MISMATCH, "题图格式与声明不一致")
     try:
         # image_profile() has a broken SWIG bytes binding in the locked release.
@@ -128,7 +128,7 @@ def copy_verified_image(
     """Write and sync a complete temp file, then atomically create its private name."""
     validate_image(raw=raw, expected_sha256=expected_sha256, expected_size=expected_size, mime_type=mime_type)
     resource_id = uuid4()
-    filename = f"{resource_id.hex}.{_IMAGE_SUFFIXES[mime_type]}"
+    filename = f"{resource_id.hex}.{IMAGE_SUFFIXES[mime_type]}"
     temporary = f".{resource_id.hex}.tmp"
     temporary_exists = final_exists = False
     try:

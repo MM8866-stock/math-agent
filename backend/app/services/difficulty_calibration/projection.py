@@ -2,8 +2,6 @@
 
 from typing import Any
 
-from pydantic import ValidationError
-
 from app.schemas.difficulty_reference import (
     BlindFigure,
     BlindOption,
@@ -113,13 +111,13 @@ def project_blind_question(
             course_scope=course_scope,
             stem_text=stem,
             options=options,
-            answer_text=_text(payload.get("answer_text")),
-            solution_text=_text(payload.get("solution_text")),
-            notes_text=_text(payload.get("notes_text")),
+            answer_text=payload.get("answer_text"),
+            solution_text=payload.get("solution_text"),
+            notes_text=payload.get("notes_text"),
             formulas=_formulas(payload.get("formulas")),
             figures=figures,
         )
-    except (ValueError, TypeError, ValidationError) as exc:
+    except (ValueError, TypeError) as exc:
         raise BusinessError(
             ErrorCode.INVALID_FILE, "参考题快照不符合盲审内容契约"
         ) from exc

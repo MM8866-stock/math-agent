@@ -9,7 +9,6 @@ from secrets import token_hex
 from typing import Any
 from uuid import UUID, uuid4
 
-from pydantic import ValidationError
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -25,12 +24,12 @@ from app.schemas.difficulty_reference import (
     CreateReferenceResult, LabelView, ReferenceList, ReferenceSummary, ReferenceView,
 )
 from app.services.audit import append_audit_event
-from app.services.composer_snapshots.capture import capture_question
+from app.services.composer_snapshots.capture import capture_question, matches_snapshot_figure
 from app.services.composer_snapshots.source_locks import (
     SourceDependencyChanged, lock_source_dependencies, lock_source_papers,
 )
 from app.services.composer_snapshots.storage import (
-    check_paper_image_budget, read_storage_bytes, validate_image,
+    IMAGE_SUFFIXES, check_paper_image_budget, read_storage_bytes, validate_image,
 )
 from app.services.difficulty_calibration.projection import project_blind_question
 from app.services.difficulty_calibration.repository import (
@@ -54,10 +53,6 @@ _PAYLOAD_FIELDS = frozenset({
     "options_json", "answer_text", "solution_text", "notes_text", "formulas",
     "content_provenance", "figures", "metadata", "sources", "matching_basis",
 })
-_IMAGE_SUFFIXES = {
-    "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif",
-    "image/webp": "webp", "image/bmp": "bmp", "image/tiff": "tif",
-}
 
 
 def _not_found() -> BusinessError:
@@ -92,7 +87,7 @@ def _summary(reference: DifficultyReferenceSet) -> ReferenceSummary:
             shortfall_count=reference.shortfall_count, created_at=reference.created_at,
             coverage=frozen_json(reference.public_coverage),
         )
-    except (TypeError, ValueError, ValidationError) as exc:
+    except (TypeError, ValueError) as exc:
         raise _invalid_reference() from exc
 
 
@@ -146,18 +141,10 @@ def _resource_material(
     for position, ((association, resource), figure) in enumerate(
         zip(ordered, payload["figures"], strict=True),
     ):
-        suffix = _IMAGE_SUFFIXES.get(resource.mime_type)
         if (
-            association.snapshot_id != snapshot.id or association.position != position
+            association.snapshot_id != snapshot.id
             or association.resource_id != resource.id
-            or not isinstance(figure, dict)
-            or set(figure) != {"artifact_id", "path", "role", "option_label"}
-            or figure["artifact_id"] != str(resource.id)
-            or figure["path"] != f"题图 {position + 1}"
-            or figure["role"] != association.role
-            or figure["option_label"] != association.option_label
-            or suffix is None
-            or resource.storage_key != f"composer/{resource.id.hex}.{suffix}"
+            or not matches_snapshot_figure(position, association, resource, figure)
             or type(resource.size_bytes) is not int or resource.size_bytes < 0
             or not isinstance(resource.sha256, str) or len(resource.sha256) != 64
             or any(char not in "0123456789abcdef" for char in resource.sha256)
@@ -405,7 +392,7 @@ async def create_reference_set(
                     raise BusinessError(ErrorCode.IDEMPOTENCY_CONFLICT, "创建请求与原参考批次不一致")
                 try:
                     result = CreateReferenceResult.model_validate(frozen_json(receipt.result_json))
-                except (TypeError, ValueError, ValidationError) as exc:
+                except (TypeError, ValueError) as exc:
                     raise _invalid_reference() from exc
                 if (
                     result.result_status != receipt.result_status
@@ -459,7 +446,7 @@ async def _latest_labels(
         raise _invalid_reference()
     try:
         return {row.entry_id: LabelView.model_validate(row) for row in rows}
-    except (TypeError, ValueError, ValidationError) as exc:
+    except (TypeError, ValueError) as exc:
         raise _invalid_reference() from exc
 
 
@@ -517,7 +504,7 @@ async def read_reference_figure(
     # Authorize all three parents before touching bytes. Only this resource's
     # server-generated private filename can be opened, even if its MIME changed.
     if resource.storage_key not in {
-        f"composer/{resource.id.hex}.{suffix}" for suffix in _IMAGE_SUFFIXES.values()
+        f"composer/{resource.id.hex}.{suffix}" for suffix in IMAGE_SUFFIXES.values()
     }:
         raise _invalid_reference()
     raw = read_storage_bytes(storage_root=storage_root, storage_key=resource.storage_key)
