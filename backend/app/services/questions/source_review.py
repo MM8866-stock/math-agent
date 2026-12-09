@@ -1494,14 +1494,14 @@ def crop_confirmed_part_png(png: bytes, part_rect: list[float], requested: list[
         raise ValueError("crop exceeds confirmed part")
     try:
         pixmap = pymupdf.Pixmap(png)
-    except Exception as exc:
+    except (pymupdf.mupdf.FzErrorBase, RuntimeError, ValueError) as exc:
         raise ValueError("confirmed part image is invalid") from exc
     box = _pixel_box(part_rect, requested, pixmap.width, pixmap.height)
     try:
         cropped = pymupdf.Pixmap(pixmap.colorspace, pymupdf.IRect(*box), bool(pixmap.alpha))
         cropped.copy(pixmap, pymupdf.IRect(*box))
         rendered = cropped.tobytes("png")
-    except Exception as exc:
+    except (pymupdf.mupdf.FzErrorBase, RuntimeError, ValueError) as exc:
         raise ValueError("confirmed part image is invalid") from exc
     if len(rendered) > MAX_IMAGE_BYTES:
         raise ValueError("cropped figure exceeds 8MiB")

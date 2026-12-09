@@ -1135,11 +1135,11 @@ def _run_candidate(db, run: _Run, claim: _Claim, reviewer, *, post_repair_verifi
                 blockers = [*claim.blockers, *(_problem_code(item) for item in request["bundle"].get("problems") or [])]
                 decision = evaluate_response(raw, request, blockers=blockers)
                 validate_repair_corrections(decision.corrections)
+            except (SQLAlchemyError, ImportStageSuperseded):
+                raise
             except ReviewFailure as exc:
                 error = exc
             except Exception as exc:
-                if isinstance(exc, (SQLAlchemyError, ImportStageSuperseded)):
-                    raise
                 error = _call_failure(exc)
             if error is None:
                 attempt["status"] = "received"
@@ -1195,18 +1195,10 @@ def _run_candidate(db, run: _Run, claim: _Claim, reviewer, *, post_repair_verifi
                             decision, reasons=reasons, thinking_level=verify_recorded,
                             verified=verified, issues=v_issues,
                         )
-                    except ReviewFailure as exc:
-                        v_attempt["code"] = exc.code
-                        attempts.append(v_attempt)
-                        _note_attempt(db, run, claim, v_attempt, retry=False)
-                        decision, post_repair_verification = _apply_verify_outcome(
-                            decision, reasons=reasons, thinking_level=verify_recorded,
-                            verified=False, issues=[], error_message=exc.message,
-                        )
+                    except (SQLAlchemyError, ImportStageSuperseded, _CandidateChanged):
+                        raise
                     except Exception as exc:
-                        if isinstance(exc, (SQLAlchemyError, ImportStageSuperseded, _CandidateChanged)):
-                            raise
-                        err = _call_failure(exc)
+                        err = exc if isinstance(exc, ReviewFailure) else _call_failure(exc)
                         v_attempt["code"] = err.code
                         attempts.append(v_attempt)
                         _note_attempt(db, run, claim, v_attempt, retry=False)
@@ -1455,23 +1447,10 @@ def _run_candidates_concurrently(db, run: _Run, *, concurrency: int) -> None:
             except _CandidateChanged:
                 _mark_changed(db, run, item.claim)
                 return
-            except ReviewFailure as exc:
-                v_attempt["code"] = exc.code
-                item.attempts.append(v_attempt)
-                try:
-                    _note_attempt(db, run, item.claim, v_attempt, retry=False)
-                except _CandidateChanged:
-                    _mark_changed(db, run, item.claim)
-                    return
-                final_decision, meta = _apply_verify_outcome(
-                    item.pending_decision, reasons=item.verify_reasons,
-                    thinking_level=item.verify_thinking_level, verified=False, issues=[],
-                    error_message=exc.message,
-                )
+            except (SQLAlchemyError, ImportStageSuperseded):
+                raise
             except Exception as exc:
-                if isinstance(exc, (SQLAlchemyError, ImportStageSuperseded)):
-                    raise
-                err = _call_failure(exc)
+                err = exc if isinstance(exc, ReviewFailure) else _call_failure(exc)
                 v_attempt["code"] = err.code
                 item.attempts.append(v_attempt)
                 try:
@@ -1499,11 +1478,11 @@ def _run_candidates_concurrently(db, run: _Run, *, concurrency: int) -> None:
             ]
             decision = evaluate_response(raw, item.request, blockers=blockers)
             validate_repair_corrections(decision.corrections)
+        except (SQLAlchemyError, ImportStageSuperseded):
+            raise
         except ReviewFailure as exc:
             error = exc
         except Exception as exc:
-            if isinstance(exc, (SQLAlchemyError, ImportStageSuperseded)):
-                raise
             error = _call_failure(exc)
         if error is None and decision is not None:
             attempt["status"] = "received"

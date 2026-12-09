@@ -42,7 +42,7 @@ class QuestionCropper:
             raise CropError("裁剪分辨率无效")
         try:
             self.source = pymupdf.open(stream=pdf_bytes, filetype="pdf")
-        except Exception as exc:
+        except (pymupdf.mupdf.FzErrorBase, RuntimeError, ValueError, TypeError) as exc:
             raise CropError("标准 PDF 无法裁剪") from exc
         if not self.source.is_pdf or self.source.page_count < 1:
             self.source.close()
@@ -137,7 +137,7 @@ def _render_page_preview(pdf_bytes: bytes, page_no: int) -> bytes:
     """缓存失败时也走原有 PDF 打开、页码、像素和字节上限检查。"""
     try:
         source = pymupdf.open(stream=pdf_bytes, filetype="pdf")
-    except Exception as exc:
+    except (pymupdf.mupdf.FzErrorBase, RuntimeError, ValueError, TypeError) as exc:
         raise CropError("标准 PDF 无法预览") from exc
     try:
         if not 1 <= page_no <= source.page_count:
@@ -172,7 +172,7 @@ def render_layout_reference_page(
         raise CropError("参考图压缩质量无效")
     try:
         source = pymupdf.open(stream=pdf_bytes, filetype="pdf")
-    except Exception as exc:
+    except (pymupdf.mupdf.FzErrorBase, RuntimeError, ValueError, TypeError) as exc:
         raise CropError("标准 PDF 无法预览") from exc
     try:
         if not 1 <= page_no <= source.page_count:
@@ -229,6 +229,5 @@ def _assert_repackaged(pdf_bytes: bytes, page_count: int) -> None:
             raise CropError("逐题 PDF 没有封存裁剪图像")
         if any(page.get_text("text").strip() for page in document):
             raise CropError("逐题 PDF 含有区域外文字")
-        embedded = getattr(document, "embfile_count", None)
-        if embedded is not None and embedded():
+        if document.embfile_count():
             raise CropError("逐题 PDF 含有附件")

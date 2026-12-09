@@ -83,7 +83,7 @@ def read_materials(db, job, bundle, *, context=None):
                 original = pymupdf.Pixmap(expected)
                 if actual.width != original.width or actual.height != original.height or actual.samples != original.samples:
                     raise ValueError("pixels")
-    except Exception as exc:
+    except (pymupdf.mupdf.FzErrorBase, RuntimeError, ValueError, TypeError) as exc:
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "人工来源 PDF/图片不一致") from exc
     return pdf, images
 
