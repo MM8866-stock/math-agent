@@ -289,7 +289,7 @@ def error_response(
     # HTTP state 是响应编号的权威；脱离 HTTP 的调用兼容当前任务上下文。
     trace_id = None
     if request is not None:
-        state = getattr(request, "state", None)
+        state = request.state
         trace_id = normalize_trace_id(getattr(state, "trace_id", None))
         trace_id = trace_id or normalize_trace_id(getattr(state, "request_id", None))
     trace_id = trace_id or get_trace_id()

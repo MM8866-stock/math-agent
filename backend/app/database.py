@@ -186,7 +186,7 @@ async def finish_source_material_read(session, *, candidate_id=None, identity=No
                 if identity is None:
                     raise BusinessError(ErrorCode.PERMISSION_DENIED, "无权访问该导入任务的未发布材料")
                 await fresh.run_sync(lambda sync: assert_mineru_actor(sync, job, identity, batch=batch))
-                if figure_artifact_id is None and (getattr(job, "cancel_requested", False) or job.status.value == "cancelled"):
+                if figure_artifact_id is None and (job.cancel_requested or job.status.value == "cancelled"):
                     raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, "Import job is no longer reviewable")
             if paper is None:
                 raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Paper not found")
@@ -202,12 +202,3 @@ async def finish_source_material_read(session, *, candidate_id=None, identity=No
             await fresh.run_sync(lambda sync: _assert_job_actor(sync, job, identity, batch=batch))
         if _fingerprint_values(checks) != expected:
             raise BusinessError(ErrorCode.VERSION_CONFLICT, "Source material changed; refresh required")
-
-
-def get_sync_session() -> Session:
-    """创建同步数据库会话。
-
-    返回:
-    Celery 任务和同步服务函数可直接使用的 Session。
-    """
-    return SyncSessionLocal()
