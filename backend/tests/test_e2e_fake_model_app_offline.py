@@ -54,11 +54,11 @@ def _image(data: bytes) -> dict:
 
 def _protocols() -> tuple[str, str, dict]:
     layout = _source_definitions(IMPORTS / "layout_labels.py", {"LABEL_ROLES", "V4_INSTRUCTION"})
-    v6 = _source_definitions(IMPORTS / "ai_review_transcription_v6.py", {"TRANSCRIPTION_V6_SCHEMA", "SYSTEM_PROMPT"})
+    review = _source_definitions(IMPORTS / "ai_review_transcription_v7.py", {"TRANSCRIPTION_V7_SCHEMA", "SYSTEM_PROMPT"})
     extract = _source_definitions(IMPORTS / "stages/extract.py", {
         "_MINERU_EXTRACT_SCHEMA", "build_extract_schema", "build_visual_request",
     }, {"json": json})
-    return layout["V4_INSTRUCTION"], v6["SYSTEM_PROMPT"], extract
+    return layout["V4_INSTRUCTION"], review["SYSTEM_PROMPT"], extract
 
 
 class FakeModelWireTests(unittest.IsolatedAsyncioTestCase):
@@ -122,7 +122,7 @@ class FakeModelWireTests(unittest.IsolatedAsyncioTestCase):
         part = "part_" + key
         image = {"image_id": "part:" + part, "role": "question", "sha256": _sha(data), "mime_type": "image/png"}
         identity = {"candidate_id": "12345678-1234-4234-8234-123456789abc", "bundle_hash": "a" * 64, "input_content_hash": _sha(data)}
-        return {**identity, "response_schema": "question-ai-review-transcription-v6",
+        return {**identity, "response_schema": "question-ai-review-transcription-v7",
                 "echo_token": _sha(json.dumps(identity, sort_keys=True, separators=(",", ":")).encode())[:12],
                 "question_key": key, "source_context": {"pipeline_version": "mineru-region-v1"},
                 "candidate": {"question_type": "subjective", "stem_text": "第一题题干" if key == "q0001" else "第二题题干",
@@ -240,12 +240,12 @@ class FakeModelWireTests(unittest.IsolatedAsyncioTestCase):
         for key in ("q0001", "q0002"):
             with self.subTest(key=key):
                 result = await self._chat(self._review(key))
-                self.assertEqual(result["schema_version"], "question-ai-review-transcription-v6")
+                self.assertEqual(result["schema_version"], "question-ai-review-transcription-v7")
                 self.assertEqual(result["echo_token"], self._review_request(key)["echo_token"])
                 self.assertFalse({"candidate_id", "bundle_hash", "input_content_hash"}.intersection(result))
                 self.assertEqual(result["inspected_image_ids"], ["part:part_" + key])
-                self.assertEqual(result["source_content"], {"answer": "absent", "solution": "absent", "notes": "absent"})
-                self.assertEqual(result["corrections"], [])
+                self.assertEqual(result["fields"]["stem_text"], "match")
+                self.assertEqual(result["fields"]["answer_text"], "absent")
                 self.assertNotIn("status", result)
 
     async def test_current_v6_source_complete_layout_is_accepted_by_real_contract_validator(self):
@@ -340,7 +340,7 @@ class FakeModelWireTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(decision.status, "passed")
                 self.assertEqual(decision.corrections, {})
 
-    async def test_explicit_uncertain_scenario_is_decided_by_real_v6_gate_without_candidate_mutation(self):
+    async def test_explicit_uncertain_scenario_is_decided_by_real_v7_gate_without_candidate_mutation(self):
         from app.services.imports.ai_review_contract import evaluate_response
 
         self.app = make_model_app(KEY, seed=self.seed, review_scenario="second_needs_review")
@@ -355,14 +355,13 @@ class FakeModelWireTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(decision.corrections, {})
                 self.assertEqual(decision.additions, {})
                 self.assertEqual(request, before)
-                self.assertIsNone(response["solution_regeneration"])
+                self.assertNotIn("solution_regeneration", response)
                 if key == "q0002":
-                    self.assertEqual(response["field_checks"]["stem_text"], "uncertain")
-                    self.assertEqual({row["field"] for row in response["unresolved"]}, {"stem_text", "transcription"})
+                    self.assertEqual(response["fields"]["stem_text"]["problem"], "ambiguous")
                     self.assertTrue(decision.issues)
                     self.assertEqual({row["status"] for row in decision.result["repair_outcomes"]}, {"unresolved"})
                 else:
-                    self.assertEqual(response["unresolved"], [])
+                    self.assertEqual(response["fields"]["stem_text"], "match")
 
     async def test_uncertain_scenario_does_not_relax_material_or_candidate_validation(self):
         self.app = make_model_app(KEY, seed=self.seed, review_scenario="second_needs_review")

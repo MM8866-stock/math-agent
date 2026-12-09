@@ -384,6 +384,14 @@ def high_risk_repair_reasons(original: dict, corrections: dict[str, object]) -> 
     return reasons
 
 
+def verification_identity(base_request, repaired):
+    """发送与无模型重放共用同一修后身份。"""
+    digest = canonical_hash(repaired)
+    token = canonical_hash({"candidate_id": base_request["candidate_id"], "bundle_hash": base_request["bundle_hash"],
+                            "repaired_hash": digest})[:12]
+    return digest, token
+
+
 def build_verification_request(
     base_request: dict,
     *,
@@ -407,12 +415,7 @@ def build_verification_request(
     else:
         projected_candidate.pop("figures", None)
 
-    repaired_hash = canonical_hash(repaired)
-    token = canonical_hash({
-        "candidate_id": base_request["candidate_id"],
-        "bundle_hash": base_request["bundle_hash"],
-        "repaired_hash": repaired_hash,
-    })[:12]
+    repaired_hash, token = verification_identity(base_request, repaired)
     descriptor = {
         "echo_token": token,
         "question_key": base_request.get("question_key"),

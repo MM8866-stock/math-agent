@@ -170,11 +170,11 @@ async def record_zjw_reparse_formula_review(db, candidate_id, identity, *, versi
     """
     from app.auth.identity import UserRole
     from app.services.imports.ai_review import _blockers
-    from app.services.imports.ai_review_config import _validate_binding
+    from app.services.imports.ai_review_config import _validate_binding, review_wire_schema
     from app.services.imports.ai_review_contract import SCHEMA, evaluate_response, public_model
     from app.services.imports.ai_review_materials import content_snapshot, image_manifest, recheck_materials
     from app.services.imports.ai_review_transcription_v6 import (
-        SOLUTION_REGENERATION_KEY, TRANSCRIPTION_V6_SCHEMA, resolved_problem_codes,
+        SOLUTION_REGENERATION_KEY, resolved_problem_codes,
     )
     from app.services.questions.review import append_review_audit, assert_version, candidate_for_mutation
 
@@ -194,7 +194,7 @@ async def record_zjw_reparse_formula_review(db, candidate_id, identity, *, versi
         raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, "当前候选没有可回写的重解析公式确认")
     assert_review_tokens(candidate, request["bundle_hash"], request["input_content_hash"])
     _validate_binding(binding)
-    if (request.get("response_schema") != TRANSCRIPTION_V6_SCHEMA
+    if (request.get("response_schema") != review_wire_schema(job.stage_inputs.get("ai_review", {}))
             or request.get("candidate_id") != str(candidate_id)
             or request.get("job_id") != str(job.id)
             or request.get("candidate") != content_snapshot(candidate)
@@ -211,7 +211,7 @@ async def record_zjw_reparse_formula_review(db, candidate_id, identity, *, versi
         raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, "公式复核尚有内容修正、素材疑问或未确认的转写")
     await db.run_sync(lambda sync: recheck_materials(sync, job, candidate, request))
     record = {
-        "schema": SCHEMA, "status": "passed", "mode": "zjw_reparse_formula_confirmation",
+        "schema": SCHEMA, "response_schema": request["response_schema"], "status": "passed", "mode": "zjw_reparse_formula_confirmation",
         "candidate_id": str(candidate_id), "job_id": str(job.id),
         "bundle_hash": request["bundle_hash"], "content_hash": request["input_content_hash"],
         "candidate_version": version, "reviewed_at": datetime.now(timezone.utc).isoformat(),

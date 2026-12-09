@@ -63,12 +63,18 @@ class TranscriptionV6Header(_FlexModel):
     applied_corrections: list[dict[str, object]] = Field(default_factory=list)
 
 
+class TranscriptionV7Header(_FlexModel):
+    schema_version: Literal["question-ai-review-transcription-v7"]
+    applied_corrections: list[dict[str, object]] = Field(default_factory=list)
+
+
 TranscriptionResultHeader = Annotated[
     TranscriptionLegacyHeader
     | TranscriptionV3Header
     | TranscriptionV4Header
     | TranscriptionV5Header
-    | TranscriptionV6Header,
+    | TranscriptionV6Header
+    | TranscriptionV7Header,
     Field(discriminator="schema_version"),
 ]
 

@@ -431,7 +431,10 @@ async def _freeze_region_selection(
         if extract.get("supports_images") is not True:
             raise _recognition_unavailable(VISION_PURPOSE, "必须支持图片")
         fields["extract_binding"] = extract
+    from app.services.imports.ai_review_transcription_v7 import TRANSCRIPTION_V7_SCHEMA
+
     fields["ai_review"] = {
+        "response_schema": TRANSCRIPTION_V7_SCHEMA,
         "schema": AI_REVIEW_SCHEMA,
         "binding": await _freeze_binding(db, REVIEW_PURPOSE, images=True, review_pipeline=version),
         "prompt_version": AI_REVIEW_PROMPT_VERSION,

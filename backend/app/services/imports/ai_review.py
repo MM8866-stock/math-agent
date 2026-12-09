@@ -42,7 +42,7 @@ from app.services.imports.ai_review_materials import (
 )
 from app.services.imports.ai_review_safeguards import (
     build_verification_request, escalated_thinking_level, evaluate_verification_response,
-    high_risk_repair_reasons, sanitize_jsonb_payload, validate_repair_corrections,
+    high_risk_repair_reasons, sanitize_jsonb_payload, validate_repair_corrections, verification_identity,
 )
 from app.services.imports.ai_review_transcription import TRANSCRIPTION_SCHEMA
 from app.services.imports.ai_review_transcription_v4 import (
@@ -55,6 +55,7 @@ from app.services.imports.ai_review_transcription_v6 import (
     SOLUTION_REGENERATION_KEY, TRANSCRIPTION_V6_SCHEMA,
     resolved_problem_codes as v6_resolved_problem_codes,
 )
+from app.services.imports.ai_review_transcription_v7 import TRANSCRIPTION_V7_SCHEMA, resolved_problem_codes as v7_resolved_problem_codes
 from app.services.imports.recognition import PIPELINE_ZJW_QUESTION, load_frozen_model
 from app.services.imports.stages.prepare_pdf import ImportStageError, ImportStageSuperseded
 from app.services.imports.worker_leases import (
@@ -292,6 +293,9 @@ def current_ai_review_passed(candidate, job) -> bool:
                 or int(candidate.version) < record["result_version"]
                 or record.get("_source_context") != source_context(job)):
             return False
+        frozen_wire = job.stage_inputs[_NAMESPACE].get("response_schema")
+        if frozen_wire is not None and record.get("response_schema") != frozen_wire:
+            return False
         original = record["_original_content"]
         if candidate_content_hash(**original) != record.get("input_content_hash"):
             return False
@@ -311,8 +315,21 @@ def current_ai_review_passed(candidate, job) -> bool:
                 or (decision.result is not None and record.get("result") != decision.result)
                 or candidate_content_hash(**{**original, **decision.additions, **decision.corrections}) != content_hash_of(candidate)):
             return False
+        if request.get("response_schema") == TRANSCRIPTION_V7_SCHEMA:
+            reasons = high_risk_repair_reasons(original, decision.corrections)
+            if reasons:
+                meta = _mapping(record.get("post_repair_verification"))
+                if (meta.get("triggered") is not True or meta.get("verified") is not True
+                        or meta.get("reasons") != reasons or meta.get("issues") != []):
+                    return False
+                last = (record.get("_attempts") or [None])[-1]
+                if not isinstance(last, dict) or last.get("phase") != "verify" or last.get("status") != "received":
+                    return False
+                _, token = verification_identity(request, {**original, **decision.corrections})
+                if not evaluate_verification_response(last.get("raw_result"), {"echo_token": token, "images": request["images"]})[0]:
+                    return False
         provenance = candidate_content_provenance(candidate)
-        if request.get("response_schema") == TRANSCRIPTION_V6_SCHEMA:
+        if request.get("response_schema") in (TRANSCRIPTION_V6_SCHEMA, TRANSCRIPTION_V7_SCHEMA):
             # 标记与批准是同一份服务器裁决；不能删标记后仍重放 passed 凭证。
             marker = _mapping(decision.result).get(SOLUTION_REGENERATION_KEY)
             declared = _mapping(evidence.get("content_provenance"))
@@ -927,8 +944,9 @@ def _apply_transcription_corrections(
         else:
             provenance[key] = entry
     final = content_snapshot(candidate)
-    if request.get("response_schema") == TRANSCRIPTION_V6_SCHEMA:
-        removable = v6_resolved_problem_codes(decision.result or {}, final, decision.corrections,
+    if request.get("response_schema") in (TRANSCRIPTION_V6_SCHEMA, TRANSCRIPTION_V7_SCHEMA):
+        resolve = v7_resolved_problem_codes if request["response_schema"] == TRANSCRIPTION_V7_SCHEMA else v6_resolved_problem_codes
+        removable = resolve(decision.result or {}, final, decision.corrections,
                                              bundle=request["bundle"], images=request["images"],
                                              source_context=request.get("source_context"))
     elif request.get("response_schema") == TRANSCRIPTION_V5_SCHEMA:
@@ -990,7 +1008,7 @@ def _save(
     if decision.additions:
         decision = failure_decision(ReviewFailure("ai_review_generation_forbidden", "图文审核不能自动生成答案或解析，请人工核对"))
     is_repair = bool(request is not None
-                     and request.get("response_schema") in {TRANSCRIPTION_V4_SCHEMA, TRANSCRIPTION_V5_SCHEMA, TRANSCRIPTION_V6_SCHEMA}
+                     and request.get("response_schema") in {TRANSCRIPTION_V4_SCHEMA, TRANSCRIPTION_V5_SCHEMA, TRANSCRIPTION_V6_SCHEMA, TRANSCRIPTION_V7_SCHEMA}
                      and _mapping(decision.result).get("schema_version") == request.get("response_schema"))
     if decision.corrections and not is_repair:
         decision = failure_decision(ReviewFailure("ai_review_invalid_response", "旧版审核建议不能自动应用，请人工核对"))
@@ -1008,7 +1026,7 @@ def _save(
     stamp = _now().isoformat()
     if is_repair and not run.review_only and decision.status in {"passed", "needs_review"}:
         _apply_transcription_corrections(db, candidate, evidence, provenance, decision, request=request)
-        if request["response_schema"] == TRANSCRIPTION_V6_SCHEMA:
+        if request["response_schema"] in (TRANSCRIPTION_V6_SCHEMA, TRANSCRIPTION_V7_SCHEMA):
             marker = _mapping(decision.result).get(SOLUTION_REGENERATION_KEY)
             if marker is None:
                 provenance.pop(SOLUTION_REGENERATION_KEY, None)
@@ -1161,13 +1179,15 @@ def _run_candidate(db, run: _Run, claim: _Claim, reviewer, *, post_repair_verifi
             not run.review_only
             and decision.status in {"passed", "needs_review"}
             and decision.corrections
-            and request.get("response_schema") == TRANSCRIPTION_V6_SCHEMA
-            and (reviewer is None or post_repair_verifier is not None)
+            and request.get("response_schema") in (TRANSCRIPTION_V6_SCHEMA, TRANSCRIPTION_V7_SCHEMA)
+            and (request["response_schema"] == TRANSCRIPTION_V7_SCHEMA or reviewer is None or post_repair_verifier is not None)
         ):
             reasons = high_risk_repair_reasons(claim.original, decision.corrections)
             if reasons:
                 verify_override, verify_recorded = _resolve_verify_thinking_level(run, model, thinking_override)
                 try:
+                    if reviewer is not None and post_repair_verifier is None:
+                        raise ReviewFailure("ai_review_post_repair_verify_failed", "高风险修复缺少独立复核器，已转人工核对")
                     verify_request = build_verification_request(
                         request, original=claim.original, corrections=decision.corrections, reasons=reasons,
                     )
@@ -1496,7 +1516,7 @@ def _run_candidates_concurrently(db, run: _Run, *, concurrency: int) -> None:
                 not run.review_only
                 and decision.status in {"passed", "needs_review"}
                 and decision.corrections
-                and item.request.get("response_schema") == TRANSCRIPTION_V6_SCHEMA
+                and item.request.get("response_schema") in (TRANSCRIPTION_V6_SCHEMA, TRANSCRIPTION_V7_SCHEMA)
             ):
                 reasons = high_risk_repair_reasons(item.claim.original, decision.corrections)
                 if reasons:

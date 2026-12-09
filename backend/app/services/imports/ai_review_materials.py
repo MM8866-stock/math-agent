@@ -8,7 +8,9 @@ import logging
 from copy import deepcopy
 
 from app.services.imports.ai_review_contract import SCHEMA, ReviewFailure, public_model, review_echo_token
-from app.services.imports.ai_review_transcription_v6 import SYSTEM_PROMPT, TRANSCRIPTION_V6_SCHEMA
+from app.services.imports.ai_review_config import review_wire_schema
+from app.services.imports.ai_review_transcription_v6 import SYSTEM_PROMPT as V6_PROMPT
+from app.services.imports.ai_review_transcription_v7 import SYSTEM_PROMPT as V7_PROMPT, TRANSCRIPTION_V7_SCHEMA
 from app.services.imports.ai_review_figure_safety import VERIFIED_FORMULA_IMAGES, FigureBindingError, figure_mapping
 from app.services.imports.limits import MAX_ASSET_BYTES, MAX_QUESTION_IMAGE_BYTES
 from app.services.imports.recognition import PIPELINE_ZJW_QUESTION
@@ -235,8 +237,10 @@ def prepare_request(db, job, candidate, *, binding: dict) -> dict:
             {key: deepcopy(row[key]) for key in _GRAPHIC_BINDING_FIELDS if key in row}
             for row in bundle.get("block_roles") or [] if "graphic_field" in row
         ]
+    schema = review_wire_schema(job.stage_inputs.get("ai_review", {}))
+    prompt = V7_PROMPT if schema == TRANSCRIPTION_V7_SCHEMA else V6_PROMPT
     request = {
-        "schema": SCHEMA, "response_schema": TRANSCRIPTION_V6_SCHEMA,
+        "schema": SCHEMA, "response_schema": schema,
         "job_id": str(job.id), "candidate_id": str(candidate.id),
         "question_key": evidence.get("question_key"), "bundle_hash": bundle["bundle_hash"],
         "input_content_hash": content_hash_of(candidate), "candidate": content_snapshot(candidate),
@@ -280,7 +284,7 @@ def prepare_request(db, job, candidate, *, binding: dict) -> dict:
         "来源图片（按标识核对）：" + json.dumps({"image_id": image["image_id"]}, ensure_ascii=False, separators=(",", ":"))
         for image in images
     ]
-    base_prompt_chars = len(SYSTEM_PROMPT) + len(text) + sum(map(len, image_labels))
+    base_prompt_chars = len(prompt) + len(text) + sum(map(len, image_labels))
     max_input_chars = int(binding["request_parameters"]["max_input_chars"])
     if base_prompt_chars > max_input_chars:
         raise ReviewFailure("ai_review_input_too_large", "本题完整审核输入超过冻结容量限制，请人工核对")
@@ -291,7 +295,7 @@ def prepare_request(db, job, candidate, *, binding: dict) -> dict:
         content.append({"type": "image_url", "image_url": {
             "url": f"data:{encoded_mime};base64," + base64.b64encode(encoded_bytes).decode("ascii"),
         }})
-    request["messages"] = [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": content}]
+    request["messages"] = [{"role": "system", "content": prompt}, {"role": "user", "content": content}]
     request["_prompt_char_count"] = base_prompt_chars
     request["_max_input_chars"] = max_input_chars
     return request

@@ -82,7 +82,7 @@ def build_import_fixture() -> ImportFixture:
     No crop PDF is retained.
     """
     import pymupdf
-    from app.services.imports.ai_review_transcription_v6 import SYSTEM_PROMPT
+    from app.services.imports.ai_review_transcription_v7 import SYSTEM_PROMPT
     from app.services.imports.layout_config import CROP_PROFILE, mineru_layout_config
     from app.services.imports.layout_evidence import recompute_effective_regions
     from app.services.imports.layout_labels import V4_INSTRUCTION, manifest_from_block_labels

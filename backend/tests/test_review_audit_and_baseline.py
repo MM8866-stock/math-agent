@@ -23,11 +23,14 @@ from app.services.imports.ai_review_config import (
     REVIEW_POLICY,
     REVIEW_PURPOSE,
 )
+from app.services.imports.ai_review_compact import COMPACT_SCHEMA
+from app.services.imports.ai_review_transcription import TRANSCRIPTION_SCHEMA
 from app.services.imports.ai_review_contract import (
     SCHEMA,
     ReviewFailure,
     evaluate_response,
     public_model,
+    review_echo_token,
 )
 from app.services.imports.ai_review_materials import content_snapshot, source_context
 from app.services.imports.ai_review_safeguards import validate_repair_corrections
@@ -39,6 +42,7 @@ from app.services.imports.ai_review_transcription_v6 import (
     TranscriptionV6Response,
     evaluate_transcription_v6_response,
 )
+from app.services.imports.ai_review_transcription_v7 import TRANSCRIPTION_V7_SCHEMA
 from app.services.questions.automatic_review import system_approval_payload
 from app.services.questions.source_review import candidate_content_hash, content_hash_of
 
@@ -320,14 +324,31 @@ def _attach_valid_ai_record(
     cid = str(candidate.id)
     if response_schema is None:
         raw_response = _v1_passed_response(cid, _HEX64_A, input_hash)
-    elif response_schema == TRANSCRIPTION_V4_SCHEMA:
+    elif response_schema in (COMPACT_SCHEMA, TRANSCRIPTION_SCHEMA, TRANSCRIPTION_V4_SCHEMA):
         raw_response = _v4_passed_response(cid, _HEX64_A, input_hash)
+        raw_response["schema_version"] = response_schema
+        if response_schema != TRANSCRIPTION_V4_SCHEMA:
+            raw_response["source_content"].pop("notes")
+            for field in ("notes_text", "formulas"):
+                raw_response["field_checks"].pop(field)
+        if response_schema == COMPACT_SCHEMA:
+            raw_response["content_checks"].update(answer_correctness="correct", solution_consistency="consistent")
+            raw_response["generated_content"] = {"answer_text": None, "solution_text": None}
     elif response_schema == TRANSCRIPTION_V5_SCHEMA:
         raw_response = _v5_passed_response(cid, _HEX64_A, input_hash)
     elif response_schema == TRANSCRIPTION_V6_SCHEMA:
         raw_response = _v6_passed_response(
             cid, _HEX64_A, input_hash, with_deferred_solution=with_deferred_solution,
         )
+    elif response_schema == TRANSCRIPTION_V7_SCHEMA:
+        job.stage_inputs["ai_review"]["response_schema"] = response_schema
+        raw_response = {
+            "schema_version": response_schema, "inspected_image_ids": ["part:p1"], "material": "complete",
+            "echo_token": review_echo_token(dict(candidate_id=cid, bundle_hash=_HEX64_A, input_content_hash=input_hash)),
+            "fields": {k: "match" if original.get(k) else "absent" for k in (
+                "stem_text", "options_json", "answer_text", "solution_text", "notes_text", "formulas", "figures",
+            )},
+        }
     else:
         raise ValueError(f"unsupported schema: {response_schema}")
 
@@ -756,7 +777,7 @@ def test_invalid_response_mode_4_extra_or_missing_schema_keys():
 
 
 # ---------------------------------------------------------------------------
-# 4. 历史协议（v1 / v4 / v5 / v6 含延后标记）零模型调用重放守卫
+# 4. 历史与当前协议（v1–v7，含 v6 延后标记）零模型调用重放守卫
 # ---------------------------------------------------------------------------
 
 
@@ -764,10 +785,13 @@ def test_invalid_response_mode_4_extra_or_missing_schema_keys():
     ("response_schema", "with_deferred"),
     [
         (None, False),
+        (COMPACT_SCHEMA, False),
+        (TRANSCRIPTION_SCHEMA, False),
         (TRANSCRIPTION_V4_SCHEMA, False),
         (TRANSCRIPTION_V5_SCHEMA, False),
         (TRANSCRIPTION_V6_SCHEMA, False),
         (TRANSCRIPTION_V6_SCHEMA, True),
+        (TRANSCRIPTION_V7_SCHEMA, False),
     ],
 )
 def test_historical_schema_zero_model_call_replay_and_tamper_rejection(

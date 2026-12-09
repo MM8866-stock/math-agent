@@ -166,9 +166,11 @@ def serialize_ai_review(value: object) -> dict | None:
         from app.services.imports.ai_review_transcription_v5 import TRANSCRIPTION_V5_CHECK_NAMES, TRANSCRIPTION_V5_SCHEMA
         from app.services.imports.ai_review_transcription_v6 import TRANSCRIPTION_V6_CHECK_NAMES, TRANSCRIPTION_V6_SCHEMA
 
+        from app.services.imports.ai_review_transcription_v7 import TRANSCRIPTION_V7_SCHEMA
+
         nested = value.get("result")
         wire = value.get("response_schema") or (nested.get("schema_version") if isinstance(nested, dict) else None)
-        if wire == TRANSCRIPTION_V6_SCHEMA:
+        if wire in (TRANSCRIPTION_V6_SCHEMA, TRANSCRIPTION_V7_SCHEMA):
             check_names = TRANSCRIPTION_V6_CHECK_NAMES
         elif wire == TRANSCRIPTION_V5_SCHEMA:
             check_names = TRANSCRIPTION_V5_CHECK_NAMES
@@ -199,8 +201,12 @@ def serialize_ai_review(value: object) -> dict | None:
         from app.services.imports.ai_review_transcription_v5 import TRANSCRIPTION_V5_SCHEMA, serialize_transcription_v5_result
         from app.services.imports.ai_review_transcription_v6 import TRANSCRIPTION_V6_SCHEMA, serialize_transcription_v6_result
 
+        from app.services.imports.ai_review_transcription_v7 import TRANSCRIPTION_V7_SCHEMA, serialize_transcription_v7_result
+
         nested = value["result"]
-        if isinstance(nested, dict) and nested.get("schema_version") == TRANSCRIPTION_V6_SCHEMA:
+        if isinstance(nested, dict) and nested.get("schema_version") == TRANSCRIPTION_V7_SCHEMA:
+            public_result = serialize_transcription_v7_result(nested)
+        elif isinstance(nested, dict) and nested.get("schema_version") == TRANSCRIPTION_V6_SCHEMA:
             public_result = serialize_transcription_v6_result(nested)
         elif isinstance(nested, dict) and nested.get("schema_version") == TRANSCRIPTION_V5_SCHEMA:
             public_result = serialize_transcription_v5_result(nested)

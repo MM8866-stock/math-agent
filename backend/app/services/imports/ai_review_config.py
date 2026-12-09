@@ -24,6 +24,17 @@ def _invalid(reason: str) -> BusinessError:
     )
 
 
+def review_wire_schema(review: Mapping) -> str:
+    """旧快照未分别冻结 wire，重试沿用升级前的 v6；新任务显式冻结，未知值不回退。"""
+    from app.services.imports.ai_review_transcription_v6 import TRANSCRIPTION_V6_SCHEMA
+    from app.services.imports.ai_review_transcription_v7 import TRANSCRIPTION_V7_SCHEMA
+
+    schema = review.get("response_schema", TRANSCRIPTION_V6_SCHEMA)
+    if schema not in (TRANSCRIPTION_V6_SCHEMA, TRANSCRIPTION_V7_SCHEMA):
+        raise _invalid("图文审核响应协议不受支持")
+    return schema
+
+
 def _positive_integer(value: object) -> bool:
     return type(value) is int and value > 0
 
@@ -169,6 +180,7 @@ def ai_review_enabled(inputs: object) -> bool:
         or review.get("prompt_version") != AI_REVIEW_PROMPT_VERSION
     ):
         raise _invalid("审核快照或提示词版本不受支持")
+    review_wire_schema(review)
     _validate_binding(review.get("binding"))
     return True
 

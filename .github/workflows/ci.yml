@@ -83,6 +83,7 @@ jobs:
             tests/test_jsonb_contracts.py \
             tests/test_state_machine_matrix.py \
             tests/test_review_audit_and_baseline.py \
+            tests/test_transcription_v7_contract.py \
             tests/test_label_contract_source_complete.py \
             tests/test_label_contract_correction_flow.py \
             tests/test_layout_text_bindings.py \
