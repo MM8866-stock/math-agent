@@ -16,7 +16,6 @@ from app.services.metadata.snapshot import MetadataRunFailure
 KNOWLEDGE_ROLES = ("core", "tool", "auxiliary")
 EVIDENCE_TYPES = ("source", "derived")
 DIFFICULTY_LEVELS = ("L0", "L1", "L2", "L3", "L4")
-SOURCE_TAG_VERDICTS = ("accepted", "unmatched", "conflict")
 ISSUE_TYPES = (
     "missing_solution",
     "ambiguous_scope",
@@ -146,7 +145,7 @@ def allowed_evidence_refs(step_ids: Sequence[str], figure_positions: Sequence[in
     return refs
 
 
-def _check_step_graph(steps: Sequence[Step]) -> tuple[list[str], dict[str, set[str]]]:
+def _check_step_graph(steps: Sequence[Step]) -> list[str]:
     ids = [step.id for step in steps]
     if len(ids) != len(set(ids)):
         raise invalid("步骤 ID 必须唯一")
@@ -173,7 +172,7 @@ def _check_step_graph(steps: Sequence[Step]) -> tuple[list[str], dict[str, set[s
 
     for step_id in ids:
         visit(step_id)
-    return ids, dependencies
+    return ids
 
 
 def _check_tag_entries(
@@ -182,7 +181,6 @@ def _check_tag_entries(
     expected_category: str,
     catalog_categories: Mapping[str, str],
     allowed_refs: set[str],
-    allow_roles: bool = False,
 ) -> None:
     for entry in entries:
         catalog_category = catalog_categories.get(entry.stable_id)
@@ -197,7 +195,11 @@ def _check_tag_entries(
                 declared=entry.category,
                 catalog=catalog_category,
             )
-        if allow_roles and getattr(entry, "role", None) not in KNOWLEDGE_ROLES:
+        if (
+            expected_category == "knowledge"
+            and isinstance(entry, KnowledgeEntry)
+            and entry.role not in KNOWLEDGE_ROLES
+        ):
             raise invalid(
                 "知识点角色不合法",
                 stable_id=entry.stable_id,
@@ -241,7 +243,7 @@ def _check_issues(issues: Sequence[Issue]) -> None:
             raise invalid("问题严重度不合法", allowed=list(ISSUE_SEVERITIES))
 
 
-def _parse(model: type[BaseModel], raw: object) -> BaseModel:
+def _parse[Payload: BaseModel](model: type[Payload], raw: object) -> Payload:
     if isinstance(raw, str):
         import json
 
@@ -267,9 +269,9 @@ def validate_analysis_payload(
     """严格校验首轮分析结果（目录 ID、类别、角色、依赖、证据、维度、问题项）。"""
 
     payload = _parse(AnalysisPayload, raw)
-    step_ids, _ = _check_step_graph(payload.steps)
+    step_ids = _check_step_graph(payload.steps)
     allowed_refs = allowed_evidence_refs(step_ids, figure_positions)
-    for index, step in enumerate(payload.steps):
+    for step in payload.steps:
         unresolved = sorted(set(step.evidence_refs) - allowed_refs)
         if unresolved:
             raise invalid("步骤证据引用无法解析", step=step.id, unresolved=unresolved)
@@ -278,7 +280,6 @@ def validate_analysis_payload(
         expected_category="knowledge",
         catalog_categories=catalog_categories,
         allowed_refs=allowed_refs,
-        allow_roles=True,
     )
     _check_tag_entries(
         payload.methods,
@@ -325,17 +326,10 @@ def validate_analysis_payload(
     difficulty_levels: dict[str, dict] = {}
     for key, result in payload.difficulty.items():
         entry: dict = {"uncertain": result.uncertain}
-        if result.uncertain:
-            entry["evidence_type"] = result.evidence_type
-            entry["evidence_ref"] = (
-                result.evidence_refs[0] if result.evidence_refs else None
-            )
-        else:
+        if not result.uncertain:
             entry["level"] = result.level
-            entry["evidence_type"] = result.evidence_type
-            entry["evidence_ref"] = (
-                result.evidence_refs[0] if result.evidence_refs else None
-            )
+        entry["evidence_type"] = result.evidence_type
+        entry["evidence_ref"] = result.evidence_refs[0] if result.evidence_refs else None
         if result.note:
             entry["note"] = result.note
         difficulty_levels[key] = entry

@@ -6,14 +6,13 @@ from datetime import datetime, timezone
 
 from sqlalchemy import select, func
 
-from app.models import (File, ModelBinding, ModelBindingStatus, ModelProvider,
-                        ModelProviderModel, ModelProviderRevision, ProcessingArtifact,
-                        QuestionFigureReference)
+from app.models import (ModelBinding, ModelBindingStatus, ModelProvider,
+                        ModelProviderModel, ModelProviderRevision)
 from app.models.process_policy import ProcessPolicy
 from app.models.question_metadata import MetadataTaxonomyVersion, MetadataTaxonomyEntry
 from app.models.question_processing import QuestionProcessingRun, QuestionProcessingResult, QuestionProcessingIdempotencyKey
 from app.clients.split_constants import QUESTION_ENRICHMENT_PURPOSE, QUESTION_RETRIEVAL_EMBEDDING_PURPOSE
-from app.services.metadata.snapshot import canonical_hash
+from app.services.metadata.snapshot import canonical_hash, figure_snapshot_query
 from app.services.settings.model_capabilities import revision_capabilities, model_request_parameters
 from app.utils.errors import BusinessError, ErrorCode
 from app.utils.tracing import get_trace_id, new_trace_id
@@ -27,11 +26,7 @@ def now():
 
 
 def snapshot_sync(db, question):
-    rows = db.execute(select(QuestionFigureReference, ProcessingArtifact, File.mime_type)
-        .join(ProcessingArtifact, ProcessingArtifact.id == QuestionFigureReference.artifact_id)
-        .join(File, File.id == ProcessingArtifact.file_id)
-        .where(QuestionFigureReference.question_id == question.id)
-        .order_by(QuestionFigureReference.position)).all()
+    rows = db.execute(figure_snapshot_query(question.id)).all()
     figures = [{"position": ref.position, "artifact_id": str(ref.artifact_id), "role": ref.role,
                 "path": ref.path, "content_checksum": artifact.checksum, "mime_type": mime}
                for ref, artifact, mime in rows]

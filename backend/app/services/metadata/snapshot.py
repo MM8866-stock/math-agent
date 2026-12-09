@@ -157,7 +157,7 @@ async def resolve_course_scope(db, question_id: uuid.UUID) -> str | None:
     )
 
 
-def _figure_snapshot_query(question_id: uuid.UUID):
+def figure_snapshot_query(question_id: uuid.UUID):
     return (
         select(QuestionFigureReference, ProcessingArtifact, File.mime_type)
         .join(ProcessingArtifact, ProcessingArtifact.id == QuestionFigureReference.artifact_id)
@@ -189,7 +189,7 @@ def _serialize_figure_entries(rows) -> list[dict]:
 
 async def figure_snapshot_entries(db, question_id: uuid.UUID) -> list[dict]:
     """规范化附图引用 + artifact 元数据白名单 + 内容摘要（不读图像字节）。"""
-    return _serialize_figure_entries((await db.execute(_figure_snapshot_query(question_id))).all())
+    return _serialize_figure_entries((await db.execute(figure_snapshot_query(question_id))).all())
 
 
 def _question_snapshot(question: Question, *, course_scope: str, figures: list[dict]) -> QuestionSnapshot:
@@ -223,7 +223,7 @@ async def build_question_snapshot(db, question: Question, *, course_scope: str) 
 
 def build_question_snapshot_sync(db, question: Question, *, course_scope: str) -> QuestionSnapshot:
     """发布事务内只读 SQL，不读取图片或访问网络。"""
-    figures = _serialize_figure_entries(db.execute(_figure_snapshot_query(question.id)).all())
+    figures = _serialize_figure_entries(db.execute(figure_snapshot_query(question.id)).all())
     return _question_snapshot(question, course_scope=course_scope, figures=figures)
 
 

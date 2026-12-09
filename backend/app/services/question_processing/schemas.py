@@ -91,7 +91,7 @@ def validate_card(raw, *, catalog: dict, snapshot: dict) -> dict:
         card = FeatureCard.model_validate_json(raw) if isinstance(raw, str) else FeatureCard.model_validate(raw)
     except ValueError as exc:
         raise invalid("模型输出不符合初加工结构合同") from exc
-    ids, _ = _check_step_graph(card.steps)
+    ids = _check_step_graph(card.steps)
     source_refs = {"stem"}
     for field, ref in (("options_json", "options"), ("answer_text", "answer"), ("solution_text", "solution")):
         if snapshot.get(field):
