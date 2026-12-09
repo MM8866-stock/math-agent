@@ -26,7 +26,6 @@ VECTOR_CLEANING = "cleaning"
 VECTOR_CLEANED = "cleaned"
 CLEANUP_BATCH_SIZE = 1000
 RETENTION = timedelta(days=7)
-PERSISTENT_OWNERS = {"import_job", "import_batch", "rebuild"}
 _IMPORT_SNAPSHOT_KEYS = ("embedding_binding_snapshot", "llm_binding_snapshot")
 
 
@@ -233,15 +232,10 @@ def _blocking_reference(db: Session, binding_id: uuid.UUID, now: datetime) -> bo
             ModelBindingReference.released_at.is_(None),
         )
     ).all()
-    for reference in references:
-        if reference.owner_type == "search":
-            if not _expired(reference, now):
-                return True
-            continue
-        if reference.owner_type in PERSISTENT_OWNERS:
-            return True
-        return True
-    return False
+    return any(
+        reference.owner_type != "search" or not _expired(reference, now)
+        for reference in references
+    )
 
 
 def find_owner_reference(
@@ -386,7 +380,7 @@ def acquire_reference(
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Model binding not found")
     _lock_purpose(db, peeked.purpose)
     binding = _lock_binding(db, binding_id)
-    if getattr(binding, "vector_storage_state", VECTOR_AVAILABLE) != VECTOR_AVAILABLE:
+    if binding.vector_storage_state != VECTOR_AVAILABLE:
         raise BusinessError(
             ErrorCode.SNAPSHOT_EXPIRED,
             "Original embedding namespace has been cleaned",
@@ -456,7 +450,7 @@ def check_reference(
     ):
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "Binding reference is no longer valid")
     binding = db.get(ModelBinding, reference.binding_id, populate_existing=True)
-    if binding is None or getattr(binding, "vector_storage_state", VECTOR_AVAILABLE) != VECTOR_AVAILABLE:
+    if binding is None or binding.vector_storage_state != VECTOR_AVAILABLE:
         raise BusinessError(
             ErrorCode.SNAPSHOT_EXPIRED,
             "Original embedding namespace has been cleaned",
@@ -547,7 +541,7 @@ def refresh_owner_references_for_retry(
         reference = _lock_reference(db, reference.id)
         _check_owner_actor(db, reference, actor)
         binding = db.get(ModelBinding, reference.binding_id, populate_existing=True)
-        if binding is None or getattr(binding, "vector_storage_state", VECTOR_AVAILABLE) != VECTOR_AVAILABLE:
+        if binding is None or binding.vector_storage_state != VECTOR_AVAILABLE:
             raise BusinessError(
                 ErrorCode.SNAPSHOT_EXPIRED,
                 "Original binding storage is unavailable",
@@ -579,16 +573,14 @@ def begin_cleanup(db: Session, binding_id: uuid.UUID, *, actor: Identity) -> Non
     binding = _lock_binding(db, binding_id)
     if binding.status is not ModelBindingStatus.retired:
         raise BusinessError(ErrorCode.RESOURCE_IN_USE, "Binding vectors are still active")
-    if binding.purpose != "question_embedding" and not binding.purpose.startswith("question_embedding"):
+    if not binding.purpose.startswith("question_embedding"):
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "Only embedding bindings can be cleaned")
     now = utcnow()
-    retired_at = getattr(binding, "retired_at", None)
-    if retired_at is None or retired_at > now - RETENTION:
+    if binding.retired_at is None or binding.retired_at > now - RETENTION:
         raise BusinessError(ErrorCode.RESOURCE_IN_USE, "Binding is still inside the retention window")
-    protected = getattr(binding, "rollback_protected_until", None)
-    if protected is not None and protected > now:
+    if binding.rollback_protected_until is not None and binding.rollback_protected_until > now:
         raise BusinessError(ErrorCode.RESOURCE_IN_USE, "Binding is still inside the rollback window")
-    state = getattr(binding, "vector_storage_state", VECTOR_AVAILABLE)
+    state = binding.vector_storage_state
     if state == VECTOR_CLEANED:
         return
     if state != VECTOR_CLEANING:
@@ -610,7 +602,7 @@ def resume_cleanup(db: Session, binding_id: uuid.UUID, *, actor: Identity) -> in
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Model binding not found")
     _lock_purpose(db, peeked.purpose)
     binding = _lock_binding(db, binding_id)
-    state = getattr(binding, "vector_storage_state", VECTOR_AVAILABLE)
+    state = binding.vector_storage_state
     if state == VECTOR_CLEANED:
         return 0
     if state != VECTOR_CLEANING:

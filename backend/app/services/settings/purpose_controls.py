@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import Identity, UserRole
@@ -88,7 +89,7 @@ def _load_control_or_unavailable(db: Session, purpose: str) -> ModelPurposeContr
             select(ModelPurposeControl).where(ModelPurposeControl.purpose == purpose)
             .execution_options(populate_existing=True)
         )
-    except Exception as exc:
+    except (SQLAlchemyError, OSError) as exc:
         raise BusinessError(
             ErrorCode.CONFIG_UNAVAILABLE,
             "Model purpose configuration is unavailable",
@@ -170,14 +171,14 @@ def check_snapshot_admission(
         binding = db.get(ModelBinding, binding_id, populate_existing=True)
         provider = db.get(ModelProvider, binding.provider_id, populate_existing=True) if binding else None
         revision = db.get(ModelProviderRevision, provider_revision_id, populate_existing=True)
-    except Exception:
+    except (SQLAlchemyError, OSError):
         raise BusinessError(ErrorCode.CONFIG_UNAVAILABLE, "Model configuration is unavailable") from None
     if (binding is None or binding.purpose != purpose or not binding.is_enabled
         or provider is None or not provider.is_enabled
         or revision is None or revision.provider_id != binding.provider_id
         or revision.revoked_at is not None):
         raise BusinessError(ErrorCode.CONFIG_DISABLED, "Model binding, provider or revision is unavailable")
-    if getattr(binding, "vector_storage_state", "available") != "available":
+    if binding.vector_storage_state != "available":
         raise BusinessError(ErrorCode.SNAPSHOT_EXPIRED, "Model snapshot storage is unavailable", details={"retryable": False})
     return binding, revision
 
@@ -301,7 +302,7 @@ def activate_binding(
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "Model provider is disabled")
     if revision is None or revision.revoked_at is not None:
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "Model provider revision is revoked")
-    if not binding.is_enabled or getattr(binding, "vector_storage_state", "available") != "available":
+    if not binding.is_enabled or binding.vector_storage_state != "available":
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "Model binding is unavailable")
     require_matching_binding_test(db, binding)
     if ready_validator is not None:

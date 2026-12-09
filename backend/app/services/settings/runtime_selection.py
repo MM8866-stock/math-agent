@@ -99,11 +99,6 @@ class RuntimeSelectionCache:
             self._ensure_executor()
             future = self._executor.submit(copy_context().run, self._loader, purpose)
             selection = future.result(timeout=self._db_deadline_seconds)
-        except concurrent.futures.TimeoutError as exc:
-            raise BusinessError(
-                ErrorCode.CONFIG_UNAVAILABLE,
-                "Model purpose configuration is unavailable",
-            ) from exc
         except BusinessError:
             raise
         except Exception as exc:
@@ -143,7 +138,7 @@ class RuntimeSelectionCache:
             payload = json.loads(message)
             purpose = payload["purpose"]
             generation = payload["generation"]
-        except (KeyError, TypeError, ValueError, json.JSONDecodeError):
+        except (KeyError, TypeError, ValueError):
             return
         if not isinstance(purpose, str) or not isinstance(generation, int) or generation < 0:
             return

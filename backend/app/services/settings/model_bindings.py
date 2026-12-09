@@ -190,7 +190,7 @@ def _to_rebuild_response(
         return None
     return EmbeddingRebuildResponse(
         id=rebuild.id,
-        trace_id=getattr(rebuild, "trace_id", None),
+        trace_id=rebuild.trace_id,
         old_binding_id=rebuild.old_binding_id,
         new_binding_id=rebuild.new_binding_id,
         status=rebuild.status.value,
@@ -360,17 +360,6 @@ async def _configured_model(
             f"{provider.api_style} does not support embeddings",
         )
     return model
-
-
-def _chat_model_parameters(model: ModelProviderModel) -> dict[str, object]:
-    return {
-        "context_window": model.context_window,
-        "max_output_tokens": model.max_output_tokens,
-        "thinking_levels": list(model.thinking_levels or ["off"]),
-        "default_thinking_level": model.default_thinking_level,
-        "supports_reasoning": model.supports_reasoning,
-        "supports_temperature": model.supports_temperature,
-    }
 
 
 async def _current_provider_revision_id(db: AsyncSession, provider: ModelProvider) -> uuid.UUID:
