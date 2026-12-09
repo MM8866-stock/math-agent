@@ -318,7 +318,7 @@ def approve_automatically(db, job, candidate, *, embedding_version: str, policy_
     # 先保存调用方已有变化，再冻结本次输入版本；候选批准状态/凭证只在最后一起 flush。
     db.flush()
     approval = system_approval_payload(candidate, policy_version=policy_version, job=job, duplicate=duplicate)
-    if ai_review and _suspected_duplicate(duplicate):
+    if "duplicate_evidence" in approval:
         # 与批准状态在同一次增版中落库；终审建题仍保留这份建议，不绑定任何匹配题。
         candidate.duplicate_evidence = deepcopy(approval["duplicate_evidence"])
     if not ai_review:

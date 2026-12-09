@@ -7,6 +7,7 @@ from typing import Any, Iterable, Mapping
 import uuid
 
 from app.services.questions.normalization import normalize_question
+from app.services.questions.quality_router import ReviewPolicySnapshot
 
 SIMILAR_THRESHOLD = 0.92
 AUTO_DUPLICATE_THRESHOLD = 0.98
@@ -38,9 +39,14 @@ def classify_similarity(score: float) -> str:
     return "high"
 
 
-def decide_duplicate(candidate: object, matches: Iterable[object], *, policy=None) -> DuplicateDecision:
+def decide_duplicate(
+    candidate: object,
+    matches: Iterable[object],
+    *,
+    policy: ReviewPolicySnapshot | None = None,
+) -> DuplicateDecision:
     """Apply frozen similarity bands, then require one full structural match."""
-    if policy is not None and not bool(getattr(policy, "duplicate_detection_enabled", True)):
+    if policy is not None and not policy.duplicate_detection_enabled:
         return DuplicateDecision(kind="new")
     similar = float(policy.similar_candidate_threshold) if policy is not None else SIMILAR_THRESHOLD
     automatic = float(policy.auto_duplicate_threshold) if policy is not None else AUTO_DUPLICATE_THRESHOLD

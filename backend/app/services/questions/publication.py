@@ -476,7 +476,7 @@ def frozen_duplicate_detection_enabled(
         if isinstance(value, bool):
             return value
     if policy is not None:
-        return bool(getattr(policy, "duplicate_detection_enabled", True))
+        return policy.duplicate_detection_enabled
     return True
 
 

@@ -260,26 +260,21 @@ class EmbeddingBindingSnapshot:
         cls, state: Mapping[str, object]
     ) -> "EmbeddingBindingSnapshot":
         """从阶段状态字典还原向量快照并校验参数范围。"""
-        try:
-            snapshot = cls(
-                binding_id=_snapshot_uuid(state, "binding_id"),
-                binding_config_version=_snapshot_int(state, "binding_config_version"),
-                provider_revision_id=_snapshot_uuid(state, "provider_revision_id"),
-                provider_revision_version=_snapshot_int(
-                    state, "provider_revision_version"
-                ),
-                model_name=_snapshot_string(state, "model_name"),
-                embedding_version=_snapshot_string(state, "embedding_version"),
-                api_path=_snapshot_string(state, "api_path"),
-                max_input_tokens=_snapshot_int(state, "max_input_tokens"),
-                batch_token_budget=_snapshot_int(state, "batch_token_budget"),
-                batch_size=_snapshot_int(state, "batch_size", default=64),
-                max_concurrency=_snapshot_int(state, "max_concurrency", default=1),
-                timeout_seconds=_snapshot_int(state, "timeout_seconds", default=60),
-                max_attempts=_snapshot_int(state, "max_attempts", default=3),
-            )
-        except EmbeddingRepositoryError:
-            raise
+        snapshot = cls(
+            binding_id=_snapshot_uuid(state, "binding_id"),
+            binding_config_version=_snapshot_int(state, "binding_config_version"),
+            provider_revision_id=_snapshot_uuid(state, "provider_revision_id"),
+            provider_revision_version=_snapshot_int(state, "provider_revision_version"),
+            model_name=_snapshot_string(state, "model_name"),
+            embedding_version=_snapshot_string(state, "embedding_version"),
+            api_path=_snapshot_string(state, "api_path"),
+            max_input_tokens=_snapshot_int(state, "max_input_tokens"),
+            batch_token_budget=_snapshot_int(state, "batch_token_budget"),
+            batch_size=_snapshot_int(state, "batch_size", default=64),
+            max_concurrency=_snapshot_int(state, "max_concurrency", default=1),
+            timeout_seconds=_snapshot_int(state, "timeout_seconds", default=60),
+            max_attempts=_snapshot_int(state, "max_attempts", default=3),
+        )
         if (
             not snapshot.model_name.strip()
             or not snapshot.embedding_version
@@ -440,7 +435,7 @@ def refresh_question_embedding(
     trace_id = _persist_embedding_trace(db, question)
     with trace_context(trace_id, stage="embedding_refresh"):
         snapshot = active_embedding_snapshot(db)
-        content = _question_content(question)
+        content = _candidate_content(question)
         content_hash = embedding_content_hash(content)
         scope = EmbeddingRefreshScope(
             question_id=question.id,
@@ -762,12 +757,7 @@ def record_embedding_refresh_failure(
         return None
     trace_id = _persist_embedding_trace(db, owner)
     with trace_context(trace_id, stage="embedding_refresh"):
-        content = (
-            _question_content(owner)
-            if scope.question_id is not None
-            else _candidate_content(owner)
-        )
-        content_hash = embedding_content_hash(content)
+        content_hash = embedding_content_hash(_candidate_content(owner))
         current_embedding = db.scalar(
             select(QuestionEmbedding.id).where(
                 (
@@ -1277,21 +1267,12 @@ def find_similar_questions_for_candidate(
     )
 
 
-def _candidate_content(candidate: QuestionCandidate) -> dict[str, object]:
+def _candidate_content(candidate: QuestionCandidate | Question) -> dict[str, object]:
     return {
         "question_type": candidate.question_type.value,
         "stem_text": candidate.stem_text,
         "options_json": candidate.options_json,
         "formulas": candidate.formulas,
-    }
-
-
-def _question_content(question: Question) -> dict[str, object]:
-    return {
-        "question_type": question.question_type.value,
-        "stem_text": question.stem_text,
-        "options_json": question.options_json,
-        "formulas": question.formulas,
     }
 
 
