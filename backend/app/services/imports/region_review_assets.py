@@ -47,8 +47,6 @@ def read_job_bytes(
         mime_types=mime_types,
         magic=magic,
     )
-    if artifact.import_job_id != job.id:
-        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "材料产物不存在")
     return artifact, content
 
 

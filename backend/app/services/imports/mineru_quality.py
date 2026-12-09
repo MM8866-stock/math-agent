@@ -49,14 +49,11 @@ def validate_mineru_result(result: MinerUResult, *, pdf_page_count: int) -> dict
     if not meaningful:
         raise _quality_error("MINERU_QUALITY_FAILED", "MinerU 结构化结果缺少有效题面内容")
     pages = {_block_page(block) for block in meaningful}
-    if not pages or min(pages) < 1 or max(pages) > pdf_page_count or pages != set(range(1, pdf_page_count + 1)):
+    if len(pages) != pdf_page_count or min(pages) != 1 or max(pages) != pdf_page_count:
         raise _quality_error("MINERU_QUALITY_FAILED", "MinerU 页码覆盖不完整")
     if any(_explicitly_truncated(block) for block in blocks):
         raise _quality_error("MINERU_QUALITY_FAILED", "MinerU 结构化结果标记为截断")
-    last_page_blocks = [block for block in meaningful if _block_page(block) == pdf_page_count]
-    if not last_page_blocks:
-        raise _quality_error("MINERU_QUALITY_FAILED", "MinerU 末页缺少有效内容证据")
-    last_block = last_page_blocks[-1]
+    last_block = next(block for block in reversed(meaningful) if _block_page(block) == pdf_page_count)
     last_text = _block_text(last_block)
     if last_text and not _tail_present(markdown, last_text):
         raise _quality_error("MINERU_QUALITY_FAILED", "MinerU Markdown 缺少末页最终内容")
@@ -78,21 +75,6 @@ def validate_mineru_result(result: MinerUResult, *, pdf_page_count: int) -> dict
         "image_count": image_count,
         "formula_markers": markdown.count("$") // 2,
     }
-
-
-def _page_numbers(content: list) -> set[int]:
-    pages: set[int] = set()
-    for page_index, item in enumerate(content):
-        if isinstance(item, list):
-            if item:
-                pages.add(page_index + 1)
-            continue
-        if not isinstance(item, dict):
-            continue
-        raw = item.get("page_idx", item.get("page_index", item.get("page_no")))
-        if isinstance(raw, int):
-            pages.add(raw if raw >= 1 and "page_no" in item else raw + 1)
-    return pages
 
 
 def _content_blocks(content: list) -> list[dict]:
@@ -170,7 +152,7 @@ def _validate_image_reference(reference: str, asset_root: Path) -> None:
         resolved = target.resolve(strict=True)
         resolved.relative_to(asset_root)
         mode = target.lstat().st_mode
-    except (FileNotFoundError, OSError, ValueError):
+    except (OSError, ValueError):
         raise _quality_error("MINERU_QUALITY_FAILED", "MinerU 图片引用不存在或越界") from None
     if not stat.S_ISREG(mode):
         raise _quality_error("MINERU_QUALITY_FAILED", "MinerU 图片引用不是普通文件")

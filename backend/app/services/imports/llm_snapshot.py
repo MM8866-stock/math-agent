@@ -431,15 +431,6 @@ def _select_active_llm_snapshot(
     return LlmBindingSnapshot.from_models(binding, revision, fallback, fallback_revision)
 
 
-def select_llm_snapshot(
-    db: Session,
-    purpose: str,
-) -> LlmBindingSnapshot | LegacyLlmSelection:
-    """Resolve either a managed immutable binding or the explicit legacy mode."""
-
-    return _select_active_llm_snapshot(db, purpose)
-
-
 def _explicitly_requires_llm(inputs: Mapping[str, object], purpose: str) -> bool:
     split_config = inputs.get("split_config")
     if purpose == LLM_ANALYZER_PURPOSE:

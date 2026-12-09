@@ -1,7 +1,6 @@
 """Authenticated, source-bound evidence reads for the existing review workflow."""
 
 import asyncio
-import uuid
 
 from sqlalchemy import select
 
@@ -52,62 +51,6 @@ async def _read_verified(db, artifact, *, maximum):
         ) from None
 
 
-async def read_split_evidence(db, candidate_id, *, kind, page, page_size):
-    """分页读取候选的切题证据片段，并校验来源产物与摘要一致。"""
-    candidate = await _current_candidate(db, candidate_id)
-    evidence = dict(candidate.split_evidence or {})
-    try:
-        artifact_id = uuid.UUID(evidence["source_artifact_id"])
-    except (ValueError, TypeError, KeyError):
-        raise _missing() from None
-    artifact = await db.get(ProcessingArtifact, artifact_id)
-    if (
-        artifact is None
-        or artifact.import_job_id != candidate.import_job_id
-        or artifact.artifact_type != "mineru_markdown"
-        or artifact.checksum != evidence.get("source_sha256")
-    ):
-        raise _missing()
-    ranges = evidence.get(
-        "excluded_ranges" if kind == "excluded" else "unmatched_answer_ranges"
-    )
-    if not isinstance(ranges, list):
-        raise _missing()
-    raw = await _read_verified(db, artifact, maximum=2 * 1024 * 1024)
-    try:
-        source = raw.decode("utf-8")
-        items = []
-        for item in ranges[(page - 1) * page_size : page * page_size]:
-            start, end = item["start"], item["end"]
-            if (
-                type(start) is not int
-                or type(end) is not int
-                or not 0 <= start < end <= len(source)
-            ):
-                raise ValueError
-            result = {"start": start, "end": end, "text": source[start:end]}
-            if kind == "excluded":
-                if item.get("reason") not in {
-                    "header",
-                    "footer",
-                    "instruction",
-                    "unclassified",
-                }:
-                    raise ValueError
-                result["reason"] = item["reason"]
-            else:
-                number = item.get("question_no")
-                result["question_no"] = (
-                    number if isinstance(number, str) and len(number) <= 64 else None
-                )
-            items.append(result)
-    except (ValueError, UnicodeError, KeyError, TypeError):
-        raise BusinessError(
-            ErrorCode.VERSION_CONFLICT, "Source evidence verification failed"
-        ) from None
-    return {"items": items, "total": len(ranges), "page": page, "page_size": page_size}
-
-
 async def read_candidate_figure(db, candidate_id, artifact_id, *, identity):
     """读取候选配图字节与 MIME，校验访问权限、归属与产物类型。"""
     candidate = await _current_candidate(db, candidate_id)
@@ -127,7 +70,7 @@ async def read_candidate_figure(db, candidate_id, artifact_id, *, identity):
     if (
         artifact is None
         or artifact.import_job_id != candidate.import_job_id
-        or not _figure_artifact_visible(artifact, candidate)
+        or not _figure_artifact_visible(artifact)
     ):
         raise _missing()
     file = await db.get(File, artifact.file_id)
@@ -144,7 +87,7 @@ async def read_candidate_figure(db, candidate_id, artifact_id, *, identity):
     return content, mime
 
 
-def _figure_artifact_visible(artifact, _candidate) -> bool:
+def _figure_artifact_visible(artifact) -> bool:
     if artifact.artifact_type == "mineru_image":
         return True
     if artifact.artifact_type != "question_figure":
