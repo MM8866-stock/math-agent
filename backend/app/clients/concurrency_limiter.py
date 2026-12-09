@@ -311,31 +311,23 @@ _default_limiter: OutboundConcurrencyLimiter | None = None
 _default_config_key: tuple[str, int, int, str, float, float] | None = None
 
 
-def _resolve_redis_url(config: object) -> str:
-    test_url = getattr(config, "MODEL_HUB_TEST_REDIS_URL", "")
-    if isinstance(test_url, str) and test_url.strip():
-        return test_url.strip()
-    url = getattr(config, "REDIS_URL", "")
-    return url.strip() if isinstance(url, str) else ""
-
-
 def get_outbound_concurrency_limiter() -> OutboundConcurrencyLimiter | None:
     """按当前配置返回进程级复用的出站限流器；配置关闭或无 Redis URL 时返回 None。"""
     global _default_limiter, _default_config_key
     from app.config import settings
 
-    provider_max = int(getattr(settings, "LLM_OUTBOUND_PROVIDER_MAX_CONCURRENCY", ConcurrencyLimits.provider_max))
-    layout_max = int(getattr(settings, "LLM_OUTBOUND_LAYOUT_MAX_CONCURRENCY", 3))
+    provider_max = settings.LLM_OUTBOUND_PROVIDER_MAX_CONCURRENCY
+    layout_max = settings.LLM_OUTBOUND_LAYOUT_MAX_CONCURRENCY
     if provider_max <= 0 and layout_max <= 0:
         return None
-    redis_url = _resolve_redis_url(settings)
+    redis_url = settings.MODEL_HUB_TEST_REDIS_URL.strip() or settings.REDIS_URL.strip()
     if not redis_url:
         return None
-    prefix = str(getattr(settings, "LLM_OUTBOUND_LIMITER_REDIS_PREFIX", "math-agent:llm-outbound"))
+    prefix = settings.LLM_OUTBOUND_LIMITER_REDIS_PREFIX
     if _SAFE_PREFIX.fullmatch(prefix) is None:
         prefix = "math-agent:llm-outbound"
-    redis_timeout = float(getattr(settings, "LLM_OUTBOUND_LIMITER_REDIS_TIMEOUT_SECONDS", 0.5))
-    poll_interval = float(getattr(settings, "LLM_OUTBOUND_LIMITER_POLL_INTERVAL_SECONDS", 0.25))
+    redis_timeout = settings.LLM_OUTBOUND_LIMITER_REDIS_TIMEOUT_SECONDS
+    poll_interval = settings.LLM_OUTBOUND_LIMITER_POLL_INTERVAL_SECONDS
     config_key = (redis_url, provider_max, layout_max, prefix, redis_timeout, poll_interval)
     with _default_lock:
         if _default_limiter is not None and _default_config_key == config_key:

@@ -46,22 +46,8 @@ def resolve_model_config(role: str = DEFAULT) -> ModelConfig:
     role = (role or DEFAULT).lower()
     prefix = _ROLE_PREFIXES.get(role)
 
-    # 未知角色或默认角色统一使用共享大模型配置。
-    if prefix is None:
-        return ModelConfig(
-            role=role,
-            api_url=settings.LLM_API_URL,
-            api_key=settings.LLM_API_KEY,
-            model=settings.LLM_MODEL,
-            temperature=settings.LLM_TEMPERATURE,
-            max_tokens=settings.LLM_MAX_TOKENS,
-            timeout=settings.LLM_TIMEOUT,
-            max_attempts=settings.LLM_MAX_ATTEMPTS,
-        )
-
-    role_url = getattr(settings, f"{prefix}API_URL", "") or ""
+    role_url = getattr(settings, f"{prefix}API_URL") if prefix else ""
     if not role_url:
-        # 角色未单独配置时整体回退到共享配置，避免混用某个角色的密钥。
         return ModelConfig(
             role=role,
             api_url=settings.LLM_API_URL,
@@ -77,19 +63,19 @@ def resolve_model_config(role: str = DEFAULT) -> ModelConfig:
     return ModelConfig(
         role=role,
         api_url=role_url,
-        api_key=getattr(settings, f"{prefix}API_KEY", "") or "",
-        model=getattr(settings, f"{prefix}MODEL", "") or settings.LLM_MODEL,
+        api_key=getattr(settings, f"{prefix}API_KEY"),
+        model=getattr(settings, f"{prefix}MODEL") or settings.LLM_MODEL,
         temperature=_coalesce(
-            getattr(settings, f"{prefix}TEMPERATURE", None), settings.LLM_TEMPERATURE
+            getattr(settings, f"{prefix}TEMPERATURE"), settings.LLM_TEMPERATURE
         ),
         max_tokens=_coalesce(
-            getattr(settings, f"{prefix}MAX_TOKENS", None), settings.LLM_MAX_TOKENS
+            getattr(settings, f"{prefix}MAX_TOKENS"), settings.LLM_MAX_TOKENS
         ),
         timeout=_coalesce(
-            getattr(settings, f"{prefix}TIMEOUT", None), settings.LLM_TIMEOUT
+            getattr(settings, f"{prefix}TIMEOUT"), settings.LLM_TIMEOUT
         ),
         max_attempts=_coalesce(
-            getattr(settings, f"{prefix}MAX_ATTEMPTS", None), settings.LLM_MAX_ATTEMPTS
+            getattr(settings, f"{prefix}MAX_ATTEMPTS"), settings.LLM_MAX_ATTEMPTS
         ),
     )
 

@@ -36,7 +36,7 @@ def is_transient_stream_error(exc: BaseException) -> bool:
 def is_retryable_transport_error(exc: BaseException) -> bool:
     """判定一次模型调用异常是否属于可退避重试的瞬时传输/流错误。"""
     if isinstance(exc, httpx.HTTPStatusError):
-        status = getattr(getattr(exc, "response", None), "status_code", None)
+        status = exc.response.status_code
         return type(status) is int and is_retryable_http_status(status)
     if isinstance(exc, (TimeoutError, httpx.TimeoutException, httpx.TransportError, ConnectionError)):
         return True
@@ -54,7 +54,7 @@ def is_fallback_eligible_error(exc: BaseException) -> bool:
     if is_retryable_transport_error(exc):
         return True
     if isinstance(exc, httpx.HTTPStatusError):
-        status = getattr(getattr(exc, "response", None), "status_code", None)
+        status = exc.response.status_code
         return type(status) is int and status in {401, 402, 403}
     return False
 
@@ -84,9 +84,7 @@ def extract_retry_after_seconds(exc: BaseException) -> float | None:
     if isinstance(direct, (int, float)) and not isinstance(direct, bool) and direct > 0:
         return float(direct)
     if isinstance(exc, httpx.HTTPStatusError):
-        headers = getattr(getattr(exc, "response", None), "headers", None)
-        if headers is not None:
-            return _parse_retry_after_header(headers.get("retry-after"))
+        return _parse_retry_after_header(exc.response.headers.get("retry-after"))
     return None
 
 
@@ -106,11 +104,7 @@ def compute_backoff_seconds(
         capped = min(max(0.5, retry_after), max_retry_after)
         jitter = rng(0.0, min(1.0, capped * 0.1)) if jitter_ratio > 0 else 0.0
         return round(capped + jitter, 3)
-    status = (
-        getattr(getattr(exc, "response", None), "status_code", None)
-        if isinstance(exc, httpx.HTTPStatusError)
-        else None
-    )
+    status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
     effective_base = base_seconds * 1.5 if status in {429, 503} else base_seconds
     raw = min(effective_base * (2 ** max(0, retry_index)), max_seconds)
     jitter = rng(0.0, raw * jitter_ratio) if jitter_ratio > 0 else 0.0
