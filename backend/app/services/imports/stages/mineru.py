@@ -556,20 +556,18 @@ def _claim(db: Session, job_id: uuid.UUID, version: str) -> _Attempt | Processin
     snapshot = None
     fingerprint = None
     source_checksum = standard.checksum
-    if (job.stage_inputs or {}).get("execution_config_schema") == "execution-config-v1":
+    inputs = job.stage_inputs or {}
+    has_execution_config = inputs.get("execution_config_schema") == "execution-config-v1"
+    if has_execution_config or new_pipeline:
         try:
-            snapshot = require_mineru_snapshot(job.stage_inputs.get("mineru_config"))
+            snapshot = require_mineru_snapshot(inputs.get("mineru_config"))
         except BusinessError as exc:
-            raise _local_error("MINERU_CONFIG_MISMATCH", exc.message) from exc
-    if new_pipeline:
-        raw_snapshot = (job.stage_inputs or {}).get("mineru_config")
-        try:
-            snapshot = require_mineru_snapshot(raw_snapshot)
-        except BusinessError as exc:
-            error = _local_error("MINERU_CONFIG_MISMATCH", str(exc.message))
-            _mark_failed(db, job, error)
-            db.commit()
+            error = _local_error("MINERU_CONFIG_MISMATCH", exc.message)
+            if not has_execution_config:
+                _mark_failed(db, job, error)
+                db.commit()
             raise error from exc
+    if new_pipeline:
         if standard.checksum != inspection.sha256:
             error = _local_error("STANDARD_ARTIFACT_MISMATCH", "标准 PDF 与解析指纹不一致，未复用旧产物")
             _mark_failed(db, job, error)
@@ -605,7 +603,7 @@ def _claim(db: Session, job_id: uuid.UUID, version: str) -> _Attempt | Processin
     submit_attempt_count = 0
     if snapshot is not None:
         submit_attempt_count = _count(state, "submit_attempt_count")
-        submit_limit, poll_limit = frozen_mineru_limits(snapshot)
+        submit_limit, poll_limit = snapshot["max_submits"], snapshot["max_polls"]
         if resume_batch and poll_count >= poll_limit:
             error = _local_error("MINERU_POLL_BUDGET", "整卷 MinerU 轮询次数已用尽，未重新上传")
             _mark_failed(db, job, error)
@@ -1108,7 +1106,7 @@ def _raw_json_files(result: MinerUResult) -> list[tuple[Path, str, bytes]]:
                 raise ValueError("raw json too large")
             content = path.read_bytes()
             json.loads(content.decode("utf-8"))
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+        except (OSError, ValueError) as exc:
             raise _local_error(
                 "MINERU_OUTPUT_INCOMPLETE", "MinerU 原始 JSON 产物无效"
             ) from exc

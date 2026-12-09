@@ -60,7 +60,6 @@ from app.services.imports.mineru_layout_adapter import MineruLayoutError, label_
 from app.services.imports.question_crops import CropError, QuestionCropper, render_layout_reference_page
 from app.services.imports.question_regions import RegionManifestError, parse_region_manifest
 from app.services.imports.recognition import (
-    PIPELINE_MINERU_REGION,
     REGION_PIPELINES,
     frozen_binding_images_ok,
     load_frozen_model,
@@ -110,12 +109,6 @@ def run_locating_questions(db: Session, job_id: uuid.UUID) -> None:
     if attempt is None:
         return
     try:
-        stage_inputs = attempt["stage_inputs"] or {}
-        if stage_inputs.get("pipeline_version") != PIPELINE_MINERU_REGION:
-            raise ImportStageError("REGION_LAYOUT_VERSION", "当前 worker 只执行 MinerU v4 定位", retryable=False)
-        reason = locating_execution_error(stage_inputs)
-        if reason:
-            raise ImportStageError("REGION_LAYOUT_VERSION", reason, retryable=False)
         pdf_bytes, source_sha = _read_standard_pdf(db, attempt)
         attempt["source_sha256"] = source_sha
         located = _locate_mineru(db, attempt, pdf_bytes)
@@ -808,11 +801,11 @@ def _locate_mineru(db: Session, attempt: dict, pdf_bytes: bytes) -> dict:
 
         windows = plan_layout_windows(
             leaves,
-            enabled=bool(getattr(settings, "LLM_LAYOUT_WINDOW_ENABLED", True)),
-            trigger_pages=int(getattr(settings, "LLM_LAYOUT_WINDOW_TRIGGER_PAGES", 10)),
-            trigger_blocks=int(getattr(settings, "LLM_LAYOUT_WINDOW_TRIGGER_BLOCKS", 160)),
-            max_pages=int(getattr(settings, "LLM_LAYOUT_WINDOW_MAX_PAGES", 8)),
-            max_blocks=int(getattr(settings, "LLM_LAYOUT_WINDOW_MAX_BLOCKS", 140)),
+            enabled=settings.LLM_LAYOUT_WINDOW_ENABLED,
+            trigger_pages=settings.LLM_LAYOUT_WINDOW_TRIGGER_PAGES,
+            trigger_blocks=settings.LLM_LAYOUT_WINDOW_TRIGGER_BLOCKS,
+            max_pages=settings.LLM_LAYOUT_WINDOW_MAX_PAGES,
+            max_blocks=settings.LLM_LAYOUT_WINDOW_MAX_BLOCKS,
             max_chars=max_chars,
         )
     if windows is not None:

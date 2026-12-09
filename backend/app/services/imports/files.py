@@ -118,10 +118,6 @@ def _sync_and_close(file_fd: int) -> None:
         os.close(file_fd)
 
 
-def _close_file(file_fd: int) -> None:
-    os.close(file_fd)
-
-
 def _validate_pdf_document(file_fd: int, limits: PdfUploadLimits | None = None) -> None:
     try:
         with verified_fd_path(file_fd) as descriptor_path:
@@ -273,10 +269,10 @@ async def save_pdf_upload(file: UploadFile) -> StoredUpload:
         try:
             await anyio.to_thread.run_sync(_validate_pdf_document, read_fd, limits)
         finally:
-            await anyio.to_thread.run_sync(_close_file, read_fd)
+            await anyio.to_thread.run_sync(os.close, read_fd)
     except Exception:
         if file_fd >= 0:
-            await anyio.to_thread.run_sync(_close_file, file_fd)
+            await anyio.to_thread.run_sync(os.close, file_fd)
         await remove_stored_upload(upload)
         raise
 

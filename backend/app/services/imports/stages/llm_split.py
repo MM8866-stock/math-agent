@@ -670,8 +670,7 @@ def run_llm_split(db, job_id, *, version=None):
     except ImportStageError as error:
         if error.code not in {"SPLIT_IN_PROGRESS", "SPLIT_ATTEMPT_STALE"}:
             raise _fail(db, job_id, attempt, error) from None
-        else:
-            db.rollback()
+        db.rollback()
         raise
     except SourceSpanValidationError as error:
         safe = _error(error.code)
@@ -688,7 +687,7 @@ def run_llm_split(db, job_id, *, version=None):
             retryable=transient and (error.details or {}).get("retryable", True),
         )
         raise _fail(db, job_id, attempt, safe) from None
-    except (ValueError, UnicodeError, OSError):
+    except (ValueError, OSError):
         safe = _error("SPLIT_INPUT_INVALID")
         raise _fail(db, job_id, attempt, safe) from None
     except Exception:
