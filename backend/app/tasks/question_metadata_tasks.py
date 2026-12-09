@@ -89,29 +89,22 @@ def dispatch_metadata_run(run_id: str) -> str:
 
 
 async def _reconcile(session) -> dict:
-    dispatched_queued = 0
-    for run in await jobs.queued_runs_for_dispatch(session, limit=_RECONCILE_DISPATCH_LIMIT):
-        trace_id = await jobs.ensure_run_trace(session, run)
-        with trace_context(trace_id, stage="metadata.reconcile.dispatch"):
-            if _dispatch(run.id, reason="queued"):
-                dispatched_queued += 1
-
-    redispatched_expired = 0
-    for run in await jobs.expired_lease_runs(session, limit=_RECONCILE_DISPATCH_LIMIT):
-        # 过期租约重新排队：重新领取会生成新代次，旧代次的迟到写入已被拒绝。
-        trace_id = await jobs.ensure_run_trace(session, run)
-        with trace_context(trace_id, stage="metadata.reconcile.dispatch"):
-            if _dispatch(run.id, reason="expired_lease"):
-                redispatched_expired += 1
-
-    deadline_failed = await jobs.fail_deadline_exceeded_runs(session)
-    unknown_reservations = await _expire_stale_reservations(session)
-    return {
-        "dispatched_queued": dispatched_queued,
-        "redispatched_expired": redispatched_expired,
-        "deadline_failed": deadline_failed,
-        "unknown_reservations": unknown_reservations,
-    }
+    counts = {}
+    # 过期租约重新排队后，重新领取会生成新代次，拒绝旧代次的迟到写入。
+    for key, reason, load_runs in (
+        ("dispatched_queued", "queued", jobs.queued_runs_for_dispatch),
+        ("redispatched_expired", "expired_lease", jobs.expired_lease_runs),
+    ):
+        dispatched = 0
+        for run in await load_runs(session, limit=_RECONCILE_DISPATCH_LIMIT):
+            trace_id = await jobs.ensure_run_trace(session, run)
+            with trace_context(trace_id, stage="metadata.reconcile.dispatch"):
+                if _dispatch(run.id, reason=reason):
+                    dispatched += 1
+        counts[key] = dispatched
+    counts["deadline_failed"] = await jobs.fail_deadline_exceeded_runs(session)
+    counts["unknown_reservations"] = await _expire_stale_reservations(session)
+    return counts
 
 
 async def _expire_stale_reservations(session) -> int:

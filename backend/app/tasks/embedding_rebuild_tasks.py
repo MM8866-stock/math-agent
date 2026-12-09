@@ -34,6 +34,7 @@ from app.tasks.celery_app import celery_app
 from app.utils.tracing import trace_context
 
 logger = logging.getLogger(__name__)
+_FINISHED_STATUSES = {EmbeddingRebuildStatus.completed, EmbeddingRebuildStatus.cancelled}
 
 
 @celery_app.task(name="app.tasks.dispatch_embedding_rebuild")
@@ -42,12 +43,9 @@ def dispatch_embedding_rebuild(rebuild_id: str):
     parsed_id = uuid.UUID(rebuild_id)
     with SyncSessionLocal() as session:
         rebuild = session.get(EmbeddingRebuildJob, parsed_id, with_for_update=True, populate_existing=True)
-        if rebuild is None or rebuild.status in {
-            EmbeddingRebuildStatus.completed,
-            EmbeddingRebuildStatus.cancelled,
-        }:
+        if rebuild is None or rebuild.status in _FINISHED_STATUSES:
             return
-        previous_trace = getattr(rebuild, "trace_id", None)
+        previous_trace = rebuild.trace_id
         trace_id = ensure_rebuild_trace(rebuild)
         if previous_trace != trace_id:
             session.commit()
@@ -86,10 +84,7 @@ def dispatch_embedding_rebuild(rebuild_id: str):
                 )
                 session.rollback()
                 rebuild = session.get(EmbeddingRebuildJob, parsed_id, with_for_update=True)
-                if rebuild is None or rebuild.status in {
-                    EmbeddingRebuildStatus.completed,
-                    EmbeddingRebuildStatus.cancelled,
-                }:
+                if rebuild is None or rebuild.status in _FINISHED_STATUSES:
                     return
                 binding = session.get(
                     ModelBinding, rebuild.new_binding_id, with_for_update=True
@@ -101,26 +96,23 @@ def dispatch_embedding_rebuild(rebuild_id: str):
                     session.rollback()
                     return
                 owns_binding = _rebuild_owns_binding(session, rebuild)
+                rebuild.status = EmbeddingRebuildStatus.failed
+                rebuild.failed_count = max(rebuild.failed_count, 1)
                 if (
                     not owns_binding
                     or old_binding is None
                     or old_binding.status is not ModelBindingStatus.active
                     or (binding is not None and binding.status is ModelBindingStatus.active)
                 ):
-                    rebuild.status = EmbeddingRebuildStatus.failed
-                    rebuild.failed_count = max(rebuild.failed_count, 1)
                     rebuild.current_error = (
                         "embedding rebuild was superseded"
                         if not owns_binding
                         else "active embedding binding changed"
                     )
-                    session.commit()
-                    return
-                rebuild.status = EmbeddingRebuildStatus.failed
-                rebuild.current_error = "embedding rebuild worker failed"
-                rebuild.failed_count = max(rebuild.failed_count, 1)
-                if binding is not None:
-                    binding.status = ModelBindingStatus.failed
+                else:
+                    rebuild.current_error = "embedding rebuild worker failed"
+                    if binding is not None:
+                        binding.status = ModelBindingStatus.failed
                 session.commit()
 
 
@@ -168,7 +160,7 @@ def reconcile_embedding_rebuilds(limit: int = 100):
         session.commit()
         dispatched_count = drain_rebuild_outbox(
             session,
-            dispatcher=lambda rebuild_id: dispatch_embedding_rebuild.delay(rebuild_id),
+            dispatcher=dispatch_embedding_rebuild.delay,
             now=now,
             limit=limit,
         )

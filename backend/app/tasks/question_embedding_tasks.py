@@ -162,7 +162,12 @@ def _run_embedding_refresh(
                     "entity_id": str(entity_id),
                     "refreshed": refreshed,
                 }
-            except EmbeddingError as exc:
+            except (EmbeddingError, EmbeddingRepositoryError) as exc:
+                if isinstance(exc, EmbeddingRepositoryError):
+                    trace_id = normalize_trace_id(exc.trace_id)
+                    if trace_id:
+                        contexts.enter_context(trace_context(trace_id, stage="embedding_refresh"))
+                    scope = exc.scope or scope
                 session.rollback()
                 if exc.retryable:
                     return _retry_later_result(owner, entity_id, exc.code, str(exc))
@@ -171,21 +176,6 @@ def _run_embedding_refresh(
                     owner=owner,
                     entity_id=entity_id,
                     scope=scope,
-                    code=exc.code,
-                    detail=str(exc),
-                )
-            except EmbeddingRepositoryError as exc:
-                trace_id = normalize_trace_id(getattr(exc, "trace_id", None))
-                if trace_id:
-                    contexts.enter_context(trace_context(trace_id, stage="embedding_refresh"))
-                session.rollback()
-                if exc.retryable:
-                    return _retry_later_result(owner, entity_id, exc.code, str(exc))
-                return _persist_terminal_result(
-                    session,
-                    owner=owner,
-                    entity_id=entity_id,
-                    scope=exc.scope or scope,
                     code=exc.code,
                     detail=str(exc),
                 )

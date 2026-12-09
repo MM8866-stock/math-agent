@@ -5,7 +5,7 @@ import uuid
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import and_, create_engine, delete, exists, or_, select, text
+from sqlalchemy import create_engine, delete, exists, or_, select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
@@ -30,6 +30,14 @@ COUNTERS = (
     "failed_calls",
     "cancelled_calls",
     "rejected_calls",
+)
+_BATCH_COUNTERS = (
+    "aggregated_attempts",
+    "aggregated_outcomes",
+    "deleted_attempts",
+    "deleted_outcomes",
+    "deleted_daily",
+    "deleted_audit",
 )
 
 
@@ -179,17 +187,7 @@ def maintain_metrics_batch(
         return {
             "busy": True,
             "more_pending": True,
-            **{
-                name: 0
-                for name in (
-                    "aggregated_attempts",
-                    "aggregated_outcomes",
-                    "deleted_attempts",
-                    "deleted_outcomes",
-                    "deleted_daily",
-                    "deleted_audit",
-                )
-            },
+            **dict.fromkeys(_BATCH_COUNTERS, 0),
         }
     if type(batch_size) is not int or not 1 <= batch_size <= 1000:
         raise ValueError("Invalid model metrics batch size")
@@ -249,7 +247,7 @@ def maintain_metrics_batch(
             select(1)
             .select_from(model)
             .where(
-                and_(model.created_at < closed_before, model.aggregated_at.is_(None))
+                model.created_at < closed_before, model.aggregated_at.is_(None)
             )
         )
         for model in (ModelCallAttempt, ModelCallOutcome)
@@ -297,17 +295,7 @@ def maintain_model_metrics():
             echo=False,
             connect_args={"connect_timeout": 3},
         )
-        totals = {
-            name: 0
-            for name in (
-                "aggregated_attempts",
-                "aggregated_outcomes",
-                "deleted_attempts",
-                "deleted_outcomes",
-                "deleted_daily",
-                "deleted_audit",
-            )
-        }
+        totals = dict.fromkeys(_BATCH_COUNTERS, 0)
         for _ in range(settings.MODEL_METRICS_MAINTENANCE_MAX_BATCHES):
             with Session(engine) as db:
                 batch = maintain_metrics_batch(db)
