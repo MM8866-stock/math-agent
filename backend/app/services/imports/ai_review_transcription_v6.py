@@ -9,8 +9,8 @@ from typing import Literal
 
 from pydantic import Field, ValidationError, field_validator
 
-from app.services.imports.ai_review_compact import Evidence
-from app.services.imports.ai_review_contract import Decision, Digest, Identifier, ReviewFailure, _Strict, _nonblank
+from app.services.imports.ai_review_compact import Evidence, _validate_evidence_images, _validate_review_images
+from app.services.imports.ai_review_contract import Decision, Digest, Identifier, _Strict, _nonblank
 from app.services.imports.ai_review_figure_safety import (
     FigureBindingError, _confirmed_formula_asset_ids, bound_figures, complete_figure_assets,
     extract_formula_decisions, formula_transcription_present_in_candidate,
@@ -124,13 +124,7 @@ def _validate_confirmed_formula_ids(response: TranscriptionV6Response, request: 
     if not confirmed_ids:
         return []
     # 先保留身份与图片覆盖协议错误优先级，不把覆盖缺失降格为 invalid_response。
-    if (response.candidate_id != request["candidate_id"]
-            or response.bundle_hash != request["bundle_hash"]
-            or response.input_content_hash != request["input_content_hash"]):
-        raise ReviewFailure("ai_review_identity_mismatch", "AI 审核结果与当前题目或材料不一致")
-    expected = {image["image_id"] for image in request["images"]}
-    if not expected or set(response.inspected_image_ids) != expected or len(response.inspected_image_ids) != len(expected):
-        raise ReviewFailure("ai_review_image_coverage", "AI 审核未核对全部来源图片")
+    expected = _validate_review_images(response, request)
     source_context = request.get("source_context")
     if not isinstance(source_context, dict) or source_context.get("pipeline_version") != "zjw-question-llm-v1":
         _invalid("仅组卷网来源允许使用 confirmed_formula_figure_ids")
@@ -181,8 +175,7 @@ def _marker(response: TranscriptionV6Response, request: dict) -> dict | None:
         return None
     ids = declaration.evidence.image_ids
     manifest = {image["image_id"]: image for image in request["images"]}
-    if len(ids) != len(set(ids)) or not set(ids).issubset(manifest):
-        raise ReviewFailure("ai_review_image_coverage", "AI 审核引用了无效或重复的来源图片")
+    _validate_evidence_images(ids, manifest.keys())
     pending = [item for item in response.unresolved if item.field == "solution_text"]
     if (not pending or not all(_solution_only(item) for item in pending)
             or any(item.field == "solution_text" for item in response.corrections)
@@ -307,8 +300,9 @@ def evaluate_transcription_v6_response(response: TranscriptionV6Response, reques
     if marker:
         proxy = legacy.model_copy(deep=True)
         proxy.unresolved = [old for old, item in zip(legacy.unresolved, response.unresolved) if not _solution_only(item)]
-        proxy.field_checks.solution_text = "ok" if _nonblank(request["candidate"].get("solution_text")) else "not_applicable"
-        proxy.source_content.solution = "present" if _nonblank(request["candidate"].get("solution_text")) else "absent"
+        has_solution = _nonblank(request["candidate"].get("solution_text"))
+        proxy.field_checks.solution_text = "ok" if has_solution else "not_applicable"
+        proxy.source_content.solution = "present" if has_solution else "absent"
         # 内容级异常必须由 LLM 在该域显式声明仅影响解析，不能从字段或诊断文字推断。
         transcription = [item for item in [*remaining, *response.unresolved] if _target(item.field) == "transcription"]
         explicit_transcription = bool(transcription) and all(_solution_only(item) for item in transcription)

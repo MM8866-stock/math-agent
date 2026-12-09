@@ -7,13 +7,14 @@ from typing import Literal
 from pydantic import Field, JsonValue, ValidationError, field_validator
 
 from app.services.imports.ai_review_compact import (
-    CompactIssue, Evidence, FieldState, SourceConflict, SourceState, _has_content, _public_value,
+    CompactIssue, Evidence, FieldState, SourceConflict, SourceState, _has_content, _issue_for, _public_value,
+    _validate_evidence_images, _validate_review_images,
 )
 from app.services.imports.ai_review_contract import (
     Decision, Digest, Identifier, ReviewFailure, _Strict, _nonblank, canonical_hash,
 )
 from app.services.imports.ai_review_figure_safety import required_figure_materials
-from app.services.imports.ai_review_transcription import ContentChecks, TRANSCRIPTION_CHECK_NAMES
+from app.services.imports.ai_review_transcription import ContentChecks, TRANSCRIPTION_CHECK_NAMES, _transcription_status
 from app.services.questions.option_figures import (
     assert_option_identity, assert_option_labels_referenced, unbound_option_labels,
 )
@@ -96,13 +97,6 @@ def _invalid(reason: str | None = None) -> None:
     raise ReviewFailure("ai_review_invalid_response", "AI 图文审核返回存在遗漏或矛盾，请人工核对", diagnostic=reason)
 
 
-def _issue_for(response: TranscriptionV4Response, *fields: str) -> bool:
-    targets = set(fields)
-    targets.update(f"field_checks.{field}" for field in fields)
-    targets.update(f"content_checks.{field}" for field in fields)
-    return any(issue.field in targets for issue in response.issues)
-
-
 def _valid_value(field: str, value: object) -> bool:
     """只接受实际候选支持的完整结构，不接受自由 dict/patch/资产修改。"""
     if field in _TEXT_FIELDS:
@@ -171,7 +165,7 @@ def _validate_semantics(
         field = f"{source}_text"
         observed = getattr(response.source_content, source)
         present = _nonblank(candidate.get(field))
-        if observed == "uncertain" and not _issue_for(response, field, f"source_content.{source}"):
+        if observed == "uncertain" and not _issue_for(response.issues, field, f"source_content.{source}"):
             _invalid(f"source_content.{source}='uncertain' 缺少对应 issue")
         if observed == "present" and not present and fields[field] != "missing":
             _invalid(f"source_content.{source}='present' 但候选 {field} 为空，field_checks.{field} 必须为 'missing'")
@@ -182,9 +176,9 @@ def _validate_semantics(
         if fields[field] == "ok" and not present and observed != "absent":
             _invalid(f"候选 {field} 为空且 source_content.{source}!='absent' 时 field_checks.{field} 不能为 'ok'")
     for field, state in fields.items():
-        if state in {"missing", "misplaced", "incorrect"} and field not in corrected and not _issue_for(response, field):
+        if state in {"missing", "misplaced", "incorrect"} and field not in corrected and not _issue_for(response.issues, field):
             _invalid(f"field_checks.{field}='{state}' 缺少对应的 correction 或 issue")
-        if state == "uncertain" and not _issue_for(response, field):
+        if state == "uncertain" and not _issue_for(response.issues, field):
             _invalid(f"field_checks.{field}='uncertain' 缺少对应的 issue")
     if fields["stem_text"] == "not_applicable" or (fields["stem_text"] == "ok" and not _nonblank(candidate.get("stem_text"))):
         _invalid("field_checks.stem_text 状态与候选 stem_text 矛盾")
@@ -213,7 +207,7 @@ def _validate_semantics(
         if state in {"incomplete", "needs_correction", "mismatched", "uncertain"}:
             if name == "transcription" and state == "needs_correction" and response.corrections:
                 continue
-            if not _issue_for(response, *explanations[name]):
+            if not _issue_for(response.issues, *explanations[name]):
                 _invalid(f"content_checks.{name}='{state}' 缺少对应的 issue 说明")
 
 
@@ -295,11 +289,6 @@ def _project_checks(response: TranscriptionV4Response, corrections: dict, remain
             and not any(issue["field"] in {"transcription", "content_checks.transcription"} for issue in remaining)):
         content["transcription"] = "consistent"
 
-    def status(states: list[str]) -> str:
-        if any(item in {"incomplete", "needs_correction", "mismatched", "incorrect", "missing", "misplaced"} for item in states):
-            return "failed"
-        return "uncertain" if "uncertain" in states else "passed"
-
     dependencies = {
         "source_completeness": [content["source_completeness"]],
         "question_completeness": [content["source_completeness"], fields["stem_text"]],
@@ -311,24 +300,16 @@ def _project_checks(response: TranscriptionV4Response, corrections: dict, remain
         "notes_presence": [response.source_content.notes, fields["notes_text"]],
     }
     return {name: {
-        "status": status(dependencies[name]),
+        "status": _transcription_status(dependencies[name]),
         "evidence": "服务端 transcription-v4 修后图文枚举投影（不含数学审核）：" + ", ".join(dependencies[name]),
         "image_ids": [],
     } for name in TRANSCRIPTION_V4_CHECK_NAMES}
 
 
 def evaluate_transcription_v4_response(response: TranscriptionV4Response, request: dict, *, blockers: list[str]) -> Decision:
-    if (response.candidate_id != request["candidate_id"] or response.bundle_hash != request["bundle_hash"]
-            or response.input_content_hash != request["input_content_hash"]):
-        raise ReviewFailure("ai_review_identity_mismatch", "AI 审核结果与当前题目或材料不一致")
-    expected = {image["image_id"] for image in request["images"]}
-    if (not expected or set(response.inspected_image_ids) != expected
-            or len(response.inspected_image_ids) != len(expected)):
-        raise ReviewFailure("ai_review_image_coverage", "AI 审核未核对全部来源图片")
+    expected = _validate_review_images(response, request)
     for item in [*response.corrections, *response.source_conflicts, *response.issues]:
-        ids = item.evidence.image_ids
-        if len(ids) != len(set(ids)) or not set(ids).issubset(expected):
-            raise ReviewFailure("ai_review_image_coverage", "AI 审核引用了无效或重复的来源图片")
+        _validate_evidence_images(item.evidence.image_ids, expected)
     _validate_semantics(response, request)
     corrections = _safe_corrections(response, request)
     # 只能消解直接指向已修字段的 confirmed 问题；未知/内容级问题与 uncertain 原样保留。

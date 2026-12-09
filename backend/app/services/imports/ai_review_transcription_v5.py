@@ -6,12 +6,15 @@ from typing import Literal
 
 from pydantic import Field, JsonValue, ValidationError, field_validator
 
-from app.services.imports.ai_review_compact import CompactIssue, Evidence, SourceConflict, _has_content, _public_value
-from app.services.imports.ai_review_contract import Decision, Digest, Identifier, ReviewFailure, _Strict, _nonblank
+from app.services.imports.ai_review_compact import (
+    CompactIssue, Evidence, SourceConflict, _has_content, _public_value,
+    _validate_evidence_images, _validate_review_images,
+)
+from app.services.imports.ai_review_contract import Decision, Digest, Identifier, _Strict, _nonblank
 from app.services.imports.ai_review_figure_safety import (
     FigureBindingError, bound_figures, complete_figure_assets, corrected_figures, figure_mapping, valid_figure_value,
 )
-from app.services.imports.ai_review_transcription import ContentChecks
+from app.services.imports.ai_review_transcription import ContentChecks, _transcription_status
 from app.services.imports.ai_review_transcription_v4 import (
     Correction, FieldChecks, FieldName, SourceContent, TRANSCRIPTION_V4_CHECK_NAMES,
     _invalid, _option_identity_value, _options_safe, _same_value, _valid_value, _validate_semantics,
@@ -123,8 +126,9 @@ def _validate(response: TranscriptionV5Response, request: dict, *, confirmed_con
         if state == "uncertain" and f"{source}_text" not in unresolved:
             _invalid(f"source_content.{source}='uncertain' 必须在 unresolved 中声明 {source}_text")
     confirmed = {item.field for item in response.corrections if item.certainty == "confirmed"}
+    explained_fields = confirmed | unresolved
     for field, state in response.field_checks.model_dump().items():
-        if state in _PROBLEMS and field not in confirmed | unresolved:
+        if state in _PROBLEMS and field not in explained_fields:
             _invalid(f"field_checks.{field}='{state}' 必须提供 confirmed correction 或写入 unresolved")
         if state == "uncertain" and field not in unresolved:
             _invalid(f"field_checks.{field}='uncertain' 必须写入 unresolved")
@@ -142,7 +146,7 @@ def _validate(response: TranscriptionV5Response, request: dict, *, confirmed_con
             if issue.certainty == "confirmed":
                 if field in _CONTENT_FIELDS and not linked and field not in unresolved:
                     _invalid(f"内容级 issue(field='{issue.field}') 必须填写 resolved_by 或写入 unresolved")
-                if field in _FIELDS and field not in confirmed | unresolved:
+                if field in _FIELDS and field not in explained_fields:
                     _invalid(f"字段级 issue(field='{issue.field}') 必须有 confirmed correction 或写入 unresolved")
     for item in response.corrections:
         if item.certainty == "uncertain" and (item.field not in unresolved or not any(
@@ -249,11 +253,6 @@ def _project(response: TranscriptionV5Response, corrections: dict, remaining: li
             and not any(_target(issue["field"]) == "transcription" for issue in remaining)):
         content["transcription"] = "consistent"
 
-    def status(states: list[str]) -> str:
-        if any(state in {"incomplete", "needs_correction", "mismatched", "incorrect", "missing", "misplaced"} for state in states):
-            return "failed"
-        return "uncertain" if "uncertain" in states else "passed"
-
     dependencies = {
         "source_completeness": [content["source_completeness"]],
         "question_completeness": [content["source_completeness"], fields["stem_text"]],
@@ -263,7 +262,7 @@ def _project(response: TranscriptionV5Response, corrections: dict, remaining: li
         **{f"{source}_presence": [getattr(response.source_content, source), fields[f"{source}_text"]]
            for source in ("answer", "solution", "notes")},
     }
-    checks = {name: {"status": status(states), "evidence": "服务端 transcription-v5 修后图文枚举投影（不含数学审核）：" + ", ".join(states),
+    checks = {name: {"status": _transcription_status(states), "evidence": "服务端 transcription-v5 修后图文枚举投影（不含数学审核）：" + ", ".join(states),
                      "image_ids": []} for name, states in dependencies.items()}
     return content, fields, checks
 
@@ -320,16 +319,9 @@ def evaluate_transcription_v5_response(
     blockers: list[str],
     confirmed_content_formula_ids=(),
 ) -> Decision:
-    if (response.candidate_id != request["candidate_id"] or response.bundle_hash != request["bundle_hash"]
-            or response.input_content_hash != request["input_content_hash"]):
-        raise ReviewFailure("ai_review_identity_mismatch", "AI 审核结果与当前题目或材料不一致")
-    expected = {image["image_id"] for image in request["images"]}
-    if not expected or set(response.inspected_image_ids) != expected or len(response.inspected_image_ids) != len(expected):
-        raise ReviewFailure("ai_review_image_coverage", "AI 审核未核对全部来源图片")
+    expected = _validate_review_images(response, request)
     for item in [*response.corrections, *response.unresolved, *response.source_conflicts, *response.issues]:
-        ids = item.evidence.image_ids
-        if len(ids) != len(set(ids)) or not set(ids).issubset(expected):
-            raise ReviewFailure("ai_review_image_coverage", "AI 审核引用了无效或重复的来源图片")
+        _validate_evidence_images(item.evidence.image_ids, expected)
     _validate(response, request, confirmed_content_formula_ids=confirmed_content_formula_ids)
     corrections, outcomes = _select_corrections(response, request, blockers)
     remaining = [item.model_dump() for item in response.issues if not _issue_resolved(item, corrections)]

@@ -1,7 +1,8 @@
 """compact-v2 的独立 wire 契约及保守门禁；不应用原文修正或来源建议。"""
 from __future__ import annotations
 
-from typing import Literal
+from collections.abc import Collection, Sequence
+from typing import Literal, Protocol
 
 from pydantic import Field, JsonValue, ValidationError, field_validator
 
@@ -141,11 +142,11 @@ def _has_content(value: object) -> bool:
     return value is not None and value is not False
 
 
-def _issue_for(response: CompactResponse, *fields: str) -> bool:
+def _issue_for(issues: Sequence[CompactIssue], *fields: str) -> bool:
     targets = set(fields)
     targets.update(f"field_checks.{field}" for field in fields)
     targets.update(f"content_checks.{field}" for field in fields)
-    return any(issue.field in targets for issue in response.issues)
+    return any(issue.field in targets for issue in issues)
 
 
 def _validate_semantics(response: CompactResponse, request: dict) -> None:
@@ -179,7 +180,7 @@ def _validate_semantics(response: CompactResponse, request: dict) -> None:
         if bundle.get(f"{source}_state") == "source_absent" and observed == "present":
             if f"bundle.{source}_state" not in conflicts:
                 _invalid()
-        if observed == "uncertain" and not _issue_for(response, field, f"source_content.{source}"):
+        if observed == "uncertain" and not _issue_for(response.issues, field, f"source_content.{source}"):
             _invalid()
         if generated is not None:
             if (fields[field] != "missing" or observed != "absent" or field in corrected
@@ -191,9 +192,9 @@ def _validate_semantics(response: CompactResponse, request: dict) -> None:
     for field, state in fields.items():
         generated = getattr(response.generated_content, field, None)
         if state in {"missing", "misplaced", "incorrect"}:
-            if field not in corrected and generated is None and not _issue_for(response, field):
+            if field not in corrected and generated is None and not _issue_for(response.issues, field):
                 _invalid()
-        if state == "uncertain" and not _issue_for(response, field):
+        if state == "uncertain" and not _issue_for(response.issues, field):
             _invalid()
         if field in {"stem_text", "answer_text", "solution_text"}:
             if state == "not_applicable" or (state == "ok" and not _nonblank(candidate.get(field))):
@@ -221,7 +222,7 @@ def _validate_semantics(response: CompactResponse, request: dict) -> None:
         if state in {"incomplete", "needs_correction", "mismatched", "incorrect", "inconsistent", "uncertain"}:
             if name == "transcription" and state == "needs_correction" and response.corrections:
                 continue
-            if not _issue_for(response, *explanations[name]):
+            if not _issue_for(response.issues, *explanations[name]):
                 _invalid()
 
 
@@ -261,7 +262,14 @@ def _project_checks(response: CompactResponse) -> dict:
     } for name in CHECK_NAMES}
 
 
-def evaluate_compact_response(response: CompactResponse, request: dict, *, blockers: list[str]) -> Decision:
+class _ReviewImageCoverage(Protocol):
+    candidate_id: Identifier
+    bundle_hash: Digest
+    input_content_hash: Digest
+    inspected_image_ids: list[Identifier]
+
+
+def _validate_review_images(response: _ReviewImageCoverage, request: dict) -> set[str]:
     if (response.candidate_id != request["candidate_id"] or response.bundle_hash != request["bundle_hash"]
             or response.input_content_hash != request["input_content_hash"]):
         raise ReviewFailure("ai_review_identity_mismatch", "AI 审核结果与当前题目或材料不一致")
@@ -269,10 +277,18 @@ def evaluate_compact_response(response: CompactResponse, request: dict, *, block
     if (not expected or set(response.inspected_image_ids) != expected
             or len(response.inspected_image_ids) != len(expected)):
         raise ReviewFailure("ai_review_image_coverage", "AI 审核未核对全部来源图片")
+    return expected
+
+
+def _validate_evidence_images(ids: list[str], expected: Collection[str]) -> None:
+    if len(ids) != len(set(ids)) or not set(ids).issubset(expected):
+        raise ReviewFailure("ai_review_image_coverage", "AI 审核引用了无效或重复的来源图片")
+
+
+def evaluate_compact_response(response: CompactResponse, request: dict, *, blockers: list[str]) -> Decision:
+    expected = _validate_review_images(response, request)
     for item in [*response.corrections, *response.source_conflicts, *response.issues]:
-        ids = item.evidence.image_ids
-        if len(ids) != len(set(ids)) or not set(ids).issubset(expected):
-            raise ReviewFailure("ai_review_image_coverage", "AI 审核引用了无效或重复的来源图片")
+        _validate_evidence_images(item.evidence.image_ids, expected)
     _validate_semantics(response, request)
     checks = _project_checks(response)
     issues = [{"code": issue.code, "message": issue.message} for issue in response.issues]

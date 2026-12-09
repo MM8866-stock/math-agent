@@ -7,7 +7,7 @@ from pydantic import Field, ValidationError
 
 from app.services.imports.ai_review_compact import (
     CompactIssue, Correction, FieldChecks, SourceConflict, SourceContent,
-    _has_content, _public_value,
+    _has_content, _issue_for, _public_value, _validate_evidence_images, _validate_review_images,
 )
 from app.services.imports.ai_review_contract import (
     Decision, Digest, Identifier, ReviewFailure, _Strict, _nonblank,
@@ -47,13 +47,6 @@ def _invalid() -> None:
     raise ReviewFailure("ai_review_invalid_response", "AI 图文审核返回存在遗漏或矛盾，请人工核对")
 
 
-def _issue_for(response: TranscriptionResponse, *fields: str) -> bool:
-    targets = set(fields)
-    targets.update(f"field_checks.{field}" for field in fields)
-    targets.update(f"content_checks.{field}" for field in fields)
-    return any(issue.field in targets for issue in response.issues)
-
-
 def _validate_semantics(response: TranscriptionResponse, request: dict) -> None:
     candidate, bundle = request["candidate"], request["bundle"]
     fields = response.field_checks.model_dump()
@@ -81,7 +74,7 @@ def _validate_semantics(response: TranscriptionResponse, request: dict) -> None:
         field = f"{source}_text"
         observed = getattr(response.source_content, source)
         present = _nonblank(candidate.get(field))
-        if observed == "uncertain" and not _issue_for(response, field, f"source_content.{source}"):
+        if observed == "uncertain" and not _issue_for(response.issues, field, f"source_content.{source}"):
             _invalid()
         if observed == "present" and not present and fields[field] != "missing":
             _invalid()
@@ -93,9 +86,9 @@ def _validate_semantics(response: TranscriptionResponse, request: dict) -> None:
             _invalid()
     for field, state in fields.items():
         if state in {"missing", "misplaced", "incorrect"}:
-            if field not in corrected and not _issue_for(response, field):
+            if field not in corrected and not _issue_for(response.issues, field):
                 _invalid()
-        if state == "uncertain" and not _issue_for(response, field):
+        if state == "uncertain" and not _issue_for(response.issues, field):
             _invalid()
     if fields["stem_text"] == "not_applicable" or (fields["stem_text"] == "ok" and not _nonblank(candidate.get("stem_text"))):
         _invalid()
@@ -120,19 +113,20 @@ def _validate_semantics(response: TranscriptionResponse, request: dict) -> None:
         if state in {"incomplete", "needs_correction", "mismatched", "uncertain"}:
             if name == "transcription" and state == "needs_correction" and response.corrections:
                 continue
-            if not _issue_for(response, *explanations[name]):
+            if not _issue_for(response.issues, *explanations[name]):
                 _invalid()
+
+
+def _transcription_status(states: list[str]) -> str:
+    if any(item in {"incomplete", "needs_correction", "mismatched", "incorrect", "missing", "misplaced"} for item in states):
+        return "failed"
+    return "uncertain" if "uncertain" in states else "passed"
 
 
 def _project_checks(response: TranscriptionResponse) -> dict:
     """只投影七项图文门禁；来源角色冲突不代表图片或实际字段有错。"""
     content = response.content_checks.model_dump()
     fields = response.field_checks.model_dump()
-
-    def status(states: list[str]) -> str:
-        if any(item in {"incomplete", "needs_correction", "mismatched", "incorrect", "missing", "misplaced"} for item in states):
-            return "failed"
-        return "uncertain" if "uncertain" in states else "passed"
 
     dependencies = {
         "source_completeness": [content["source_completeness"]],
@@ -144,24 +138,16 @@ def _project_checks(response: TranscriptionResponse) -> dict:
         "solution_presence": [response.source_content.solution, fields["solution_text"]],
     }
     return {name: {
-        "status": status(dependencies[name]),
+        "status": _transcription_status(dependencies[name]),
         "evidence": "服务端 transcription-v3 图文枚举投影（不含数学审核）：" + ", ".join(dependencies[name]),
         "image_ids": [],
     } for name in TRANSCRIPTION_CHECK_NAMES}
 
 
 def evaluate_transcription_response(response: TranscriptionResponse, request: dict, *, blockers: list[str]) -> Decision:
-    if (response.candidate_id != request["candidate_id"] or response.bundle_hash != request["bundle_hash"]
-            or response.input_content_hash != request["input_content_hash"]):
-        raise ReviewFailure("ai_review_identity_mismatch", "AI 审核结果与当前题目或材料不一致")
-    expected = {image["image_id"] for image in request["images"]}
-    if (not expected or set(response.inspected_image_ids) != expected
-            or len(response.inspected_image_ids) != len(expected)):
-        raise ReviewFailure("ai_review_image_coverage", "AI 审核未核对全部来源图片")
+    expected = _validate_review_images(response, request)
     for item in [*response.corrections, *response.source_conflicts, *response.issues]:
-        ids = item.evidence.image_ids
-        if len(ids) != len(set(ids)) or not set(ids).issubset(expected):
-            raise ReviewFailure("ai_review_image_coverage", "AI 审核引用了无效或重复的来源图片")
+        _validate_evidence_images(item.evidence.image_ids, expected)
     _validate_semantics(response, request)
     checks = _project_checks(response)
     issues = [{"code": issue.code, "message": issue.message} for issue in response.issues]
