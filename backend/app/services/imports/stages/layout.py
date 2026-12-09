@@ -1058,7 +1058,7 @@ _TARGETED_PATCH_INSTRUCTION = (
     "只修复给定 targets 中的 blocks 和 text_bindings："
     "1) 若 blocks 本身无错请完整保留原 blocks（切勿删去 question_start 等已有键）；blocks 中每个 block_id 只能出现一次，禁止同一块同时列在 question_start 和 option（或多角色），键只能用标准角色，不得写 notes。"
     "2) text_bindings 精确覆盖该 owner 的全部非图片块，每块一次：field 只允许 stem|option|answer|solution|notes|unknown（blocks 里的 question_start/question_body/subquestion 小问统一填 field=stem，禁止填 subquestion）；"
-    "单字段整块优先简写 {\"block_id\":\"...\",\"field\":\"stem\"}（notes 带 notes_role=stem/solution，单选项带 option_label=A-H，有显式标题可带 source_prefix）；"
+    "单字段整块优先简写 {\"block_id\":\"...\",\"field\":\"stem\"}（notes 带 notes_role=stem/solution，单选项带 option_label=A-H，显式选项序号必须用 source_prefix 原样标出，仅标序号、保留正文）；"
     "多字段混合块用 segments 逐段严格照录 binding_text 原文（含空格与公式分隔符），禁止改字或遗漏；空 binding_text 返回 segments:null。"
     "3) 只返回严格 JSON 对象：{\"patches\":[{\"collection\":\"questions\",\"index\":0,\"blocks\":{...},\"text_bindings\":[...]}]}，不得包含代码围栏或额外说明。"
 )

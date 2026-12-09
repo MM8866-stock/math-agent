@@ -359,6 +359,7 @@ def test_v6_pure_picture_and_mixed_options_reuse_explicit_image_channel(monkeypa
     no_legacy_guesses(monkeypatch)
     out = assemble_fields(bundle, content)
     assert out["options"] == [{"label": label, "text": ""} for label in "ABCD"]
+    assert "option_prefix_unresolved" not in out["problems"]
     assert {f["option_label"] for f in out["figure_refs"]} == set("ABCD")
     # 同一选项可同时有原文与配图，不按位置抢占其它标签。
     block = next(b for b in content["blocks"] if b["role"] == "option")

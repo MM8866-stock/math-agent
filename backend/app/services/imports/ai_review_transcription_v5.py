@@ -15,6 +15,7 @@ from app.services.imports.ai_review_figure_safety import (
     FigureBindingError, bound_figures, complete_figure_assets, corrected_figures, figure_mapping, valid_figure_value,
 )
 from app.services.imports.ai_review_transcription import ContentChecks, _transcription_status
+from app.services.imports.option_prefixes import PREFIX_PROBLEM, prefix_repair_conflicts
 from app.services.imports.ai_review_transcription_v4 import (
     Correction, FieldChecks, FieldName, SourceContent, TRANSCRIPTION_V4_CHECK_NAMES,
     _invalid, _option_identity_value, _options_safe, _same_value, _valid_value, _validate_semantics,
@@ -207,6 +208,11 @@ def _select_corrections(response: TranscriptionV5Response, request: dict, blocke
             blocked(field, "ambiguous", "原图中本字段是否存在尚未确认，不能安全替换")
             continue
         value = _option_identity_value(item.value) if field == "options_json" else item.value
+        if field == "options_json" and (
+            labels := prefix_repair_conflicts(request["candidate"].get(field), value, request["bundle"])
+        ):
+            blocked(field, PREFIX_PROBLEM, f"修正后的选项 {'、'.join(labels)} 序号与正文起始仍未核清，未应用选项替换")
+            continue
         if field == "figures":
             try:
                 value = corrected_figures(value, request["candidate"], request["bundle"], request["images"])

@@ -5,10 +5,13 @@ import math
 import re
 
 from app.services.imports.layout_text_semantics import PROTECTED_MARKDOWN
+from app.services.imports.option_prefixes import (
+    OPTION_MARKER_PATTERN, PREFIX_PROBLEM, leading_markers, prefix_conflicts, source_body_markers,
+)
 from app.services.imports.reuse_versions import BLOCK_FIELDS_VERSION
 
 _STEM_ROLES = {"question_start", "question_body", "subquestion", "material"}
-_OPTION = re.compile(r"(?<!\S)(?:([A-H])[.．、:：)）]|[（(]([A-H])[)）])")
+_OPTION = re.compile(r"(?<!\S)" + OPTION_MARKER_PATTERN)
 _BOUNDARY = re.compile(r"【(答案|解析|解答|备注|标注)】")
 
 
@@ -220,7 +223,7 @@ def _split_options(stream, problems, unassigned):
 
     if text[:markers[0].start()].strip():
         unassigned.extend(between(0, markers[0].start()))
-        problems.append("option_prefix_unresolved")
+        problems.append(PREFIX_PROBLEM)
     choices, anchors = {}, {}
     for index, marker in enumerate(markers):
         label = labels[index]
@@ -603,6 +606,9 @@ def _explicit_text_segments(bundle, content, problems):
                 piece["notes_role"] = segment["notes_role"]
             if field == "options":
                 label = segment["option_label"]
+                if label not in choices and prefix_end > start and leading_markers(_text(piece)):
+                    # 同一首片中序号后仍像序号：保留原文，交图文审核确认。
+                    problems.append(PREFIX_PROBLEM)
                 choices.setdefault(label, []).append(piece)
                 anchors.setdefault(label, [])
                 if prefix_end > start:
@@ -865,9 +871,12 @@ def assemble_fields(bundle: dict, content: dict, *, source_edition=None) -> dict
         review_note = "以下原文未能可靠分入字段，请对照确认裁片人工处理：\n" + "\n\n".join(
             f"[{p['role']} · {p['part_id']} / {p['block_id']}]\n{p['markdown']}" for p in unassigned_content
         )
+    options = [{"label": label, "text": _join(pieces, omit_images=True).strip()} for label, pieces in choices.items()]
+    if text_explicit and prefix_conflicts(options, source_body_markers(bundle, student=student)):
+        problems.append(PREFIX_PROBLEM)
     return {
         "stem_markdown": stem,
-        "options": [{"label": label, "text": _join(pieces, omit_images=True).strip()} for label, pieces in choices.items()],
+        "options": options,
         "answer": _join(fields["answer"], omit_images=True).strip(),
         "solution": _join(fields["solution"], omit_images=True).strip(),
         "notes_text": _join(fields["notes_text"], omit_images=True).strip(),

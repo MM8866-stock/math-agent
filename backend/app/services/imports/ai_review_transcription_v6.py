@@ -16,6 +16,7 @@ from app.services.imports.ai_review_figure_safety import (
     extract_formula_decisions, formula_transcription_present_in_candidate,
 )
 from app.services.imports.ai_review_transcription_v4 import FieldChecks, FieldName, _invalid, _options_safe, _valid_value
+from app.services.imports.option_prefixes import PREFIX_PROBLEM, REVIEW_PREFIX_INSTRUCTION, review_prefix_conflicts
 from app.services.imports.ai_review_transcription_v5 import (
     TRANSCRIPTION_V5_CHECK_NAMES, TRANSCRIPTION_V5_SCHEMA,
     AppliedCorrection, RepairOutcome, TranscriptionV5Response, TranscriptionV5Result,
@@ -229,6 +230,8 @@ def resolved_problem_codes(result: dict, candidate: dict, corrections: dict, *, 
                         or (_target(item.get("field", "")) == "transcription" and not item.get("affected_fields"))
                         for item in pending)):
         resolved.update({"option_identity_invalid", "option_labels_incomplete", "option_prefix_unresolved", "option_labels_unresolved"})
+    if review_prefix_conflicts(candidate.get("options_json"), bundle):
+        resolved.discard(PREFIX_PROBLEM)
     extract_declared = extract_formula_decisions(bundle)
     if extract_declared:
         confirmed_set = _confirmed_formula_asset_ids(
@@ -354,7 +357,11 @@ def evaluate_transcription_v6_response(response: TranscriptionV6Response, reques
     for name, check in checks.items():
         if check["status"] not in {"passed", "deferred"}:
             problem(f"ai_review_{name}", f"AI 图文审核检查 {name} 尚未确认无误")
+    if labels := review_prefix_conflicts(final.get("options_json"), request["bundle"]):
+        problem(PREFIX_PROBLEM, f"选项 {'、'.join(labels)} 的显示序号与正文开头未能和原图对应，请核对序号归属")
     for code in blockers:
+        if code == PREFIX_PROBLEM and labels:
+            continue
         if code not in resolved:
             problem("ai_review_structural_gate", f"题目仍有结构或素材问题：{code}")
     if not _nonblank(final.get("stem_text")) or final.get("stem_text") == "（题干未识别）":
@@ -425,7 +432,7 @@ source_conflicts 元素 {"field":"bundle.answer_state/bundle.solution_state","de
 所有检查和 issues 反映修前状态。missing/misplaced/incorrect 或字段级 confirmed issue 须同字段 confirmed correction 或 unresolved。uncertain 检查或 correction 须 uncertain issue 和同域 unresolved。异常 content_checks 须相关诊断，transcription 的 needs_correction 可用精确 correction 解释。unresolved 每域最多一项，code 选 source_incomplete/source_unreadable/ambiguous/asset_unavailable，message 写明为何无法精确修复。同字段的 confirmed correction 与 unresolved 互斥。禁止为满足格式捏造原文。
 affected_fields 为七字段的不重复数组，字段级填 [该字段]，内容级据图列实际影响，归属未知填 []。resolved_by 只在 confirmed issue 列出共同完整解决该问题的全部 confirmed correction 字段，去重。内容级 confirmed issue 须有这类有效关联或同域 unresolved。若同域有 unresolved，全部同域 issues 的 resolved_by 填 []，独立疑问照实保留；由服务端裁决修正能否安全应用。
 
-每字段最多一项 correction，仅异常字段可用完整替换，禁止 patch 或无实际变化的修正。confirmed 须有明确真图证据。文本转录原文，原图 absent 才能以空串/null 清除错误答案、解析、备注，题干不可清空。formulas 只接受 null、原文字符串数组或 {"items":["原文"]}。选项只接受 null、字符串数组、{"options":["原文"]} 或 {"options":[{"label":"A","text":"原文"}]}（兼容 key）。A 至 H 标签唯一且以原图为准，不按位置推测身份。纯图选项可空 text，但须有对应配图。已正确的显式标签直接确认 options_json=ok。
+每个异常字段只给一次完整替换，禁止 patch 或无变化的修正。confirmed 须有真图证据。原图 absent 才能以空串/null 清除答案、解析或备注，题干不可清空。formulas 接受 null、原文字符串数组或 {"items":["原文"]}。选项接受 null、字符串数组、{"options":["原文"]} 或 {"options":[{"label":"A","text":"正文"}]}（兼容 key）。A 至 H 标签唯一且据原图确认，不按位置猜测；纯图选项 text 可空，须有对应图。
 figures 的修正值为 [{"figure_id":"已有 ID","role":"stem/solution","option_label":null}]，精确覆盖全部引用，只改归属，不增删换资产。solution 标签必为 null，stem 配 A 至 H 标签表示选项图，同一选项可多图。candidate.figures 是安全映射，figure_mapping_error 非空须 unresolved，禁止猜 ID 或按数量、邻接、坐标、顺序推断。每处变更须引用该图或所属 part。选项及图归属同时有错须联合修正。graphic_semantics_version=llm-graphic-bindings-v1 时使用 block_roles.graphic_field/option_label 的显式关系，unknown 据真图核对，figure/table 类型不代表题干归属。
 
 对于组卷网（source_context.pipeline_version=zjw-question-llm-v1），bundle.figure_assets 中已明确标记的 formula_asset 是行内公式资源，核对 part 图中的转录，无须加入 figures 或为未单独送审的公式小图填写 inspected_image_ids。content_asset 和 unknown 等仍须按真图核对。confirmed_formula_figure_ids 只列未绑定候选配图、在 bundle.extract_asset_decisions 中标为 formula 且有转写的 content_asset 的 figure_id，去重。须逐张独立确认全图仅有行内符号、字母或纯公式，并核实转写已准确进入最终正文。含几何图形、坐标轴、统计图、表格或示意图禁止确认，缺图如实报告。没有题目配图时 figures 和 figure_correspondence 可填 not_applicable。
@@ -433,4 +440,4 @@ figures 的修正值为 [{"figure_id":"已有 ID","role":"stem/solution","option
 仅解析正文不清楚或有歧义、无法安全精确转录时，solution_regeneration 填 {"field":"solution_text","reason":"具体未修问题及重生成原因","evidence":{"image_ids":["实际送审图 ID"],"observation":"解析文字污损"}}，其他情况填 null。此时保留 solution_text 的异常检查及同字段 unresolved，code 用 source_unreadable/ambiguous，affected_fields=["solution_text"]，不提供其 correction。若仅此还造成 transcription 异常，该域另填 issue 与 unresolved，均标同样范围，resolved_by=[]。其余字段和未知问题另报；来源不完整、素材缺失、题图错配不得当作仅解析问题而延后。标记只请求后续处理，本轮不写新解析；原文可精确转录时仍给 confirmed correction。
 
 提交前检查 LaTeX 闭合及严格 JSON 转义（公式反斜杠双写），无重复键、NaN、尾逗号、代码围栏或漏字段；证据只写短图文观察。
-"""
+""" + REVIEW_PREFIX_INSTRUCTION

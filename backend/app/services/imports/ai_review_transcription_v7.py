@@ -11,6 +11,7 @@ from app.services.imports.ai_review_contract import Decision, Identifier, Review
 from app.services.imports.ai_review_figure_safety import FigureBindingError, bound_figures, complete_figure_assets
 from app.services.imports.ai_review_safeguards import _contains_unsafe_jsonb_char, validate_repair_corrections
 from app.services.imports.ai_review_transcription_v4 import _invalid
+from app.services.imports.option_prefixes import REVIEW_PREFIX_INSTRUCTION
 from app.services.imports.ai_review_transcription_v6 import (
     TRANSCRIPTION_V6_SCHEMA, TranscriptionV6Response, evaluate_transcription_v6_response,
     resolved_problem_codes as v6_resolved, serialize_transcription_v6_result,
@@ -190,4 +191,5 @@ SYSTEM_PROMPT = r"""只对照全部送审原图审核候选转录、字段归属
 {"schema_version":"question-ai-review-transcription-v7","echo_token":"输入短码","inspected_image_ids":["每张实际送审图 ID，不重复"],"material":"complete","fields":{"stem_text":"match","options_json":"absent","answer_text":"absent","solution_text":"absent","notes_text":"absent","figures":"absent","formulas":"absent"}}
 示意值不是默认答案。完整、属于本题的材料填 complete，否则 material 用下面的问题对象。逐项核实：原图内容存在且候选完整正确才填 match；两边均无该项才填 absent（已正确内嵌公式不要求另列 formulas）。答案、解析、备注按全部原图独立确认，不能照抄材料状态。
 有明确原文证据的差异只给 {"value":"完整原文","evidence":{"image_ids":["实际图 ID"],"observation":"简短原图依据"}}。不可精确修复则给 {"problem":"ambiguous","evidence":{"image_ids":["实际图 ID"],"observation":"具体疑点"}}。problem 可选 source_incomplete/source_unreadable/ambiguous/asset_unavailable。原文缺失且候选多写时才可用 null 清除，题干不得清空。不要输出总评、修后结论或重复问题列表。
-options_json 保留真实 A-H 标签，格式 {"options":[{"label":"A","text":"原文"}]}；纯图选项可空文字但须有对应图。figures 用已有 figure_id、role(stem/solution)、option_label(A-H/null) 的完整映射数组，不增删换图、不按顺序猜；变更须引用该图或其原图。选项与图同时错就分别给完整替换。映射不明报 problem。formulas 用原文字符串数组。组卷网可额外给 confirmed_formula_figure_ids，仅限逐图核实为纯公式、主识别已声明且转写确在正文的未绑定 content_asset；图表不得豁免。"""
+options_json 保留真实 A-H 标签，格式 {"options":[{"label":"A","text":"原文"}]}；纯图选项可空文字但须有对应图。figures 用已有 figure_id、role(stem/solution)、option_label(A-H/null) 的完整映射数组，不增删换图、不按顺序猜；变更须引用该图或其原图。选项与图同时错就分别给完整替换。映射不明报 problem。formulas 用原文字符串数组。组卷网可额外给 confirmed_formula_figure_ids，仅限逐图核实为纯公式、主识别已声明且转写确在正文的未绑定 content_asset；图表不得豁免。
+""" + REVIEW_PREFIX_INSTRUCTION

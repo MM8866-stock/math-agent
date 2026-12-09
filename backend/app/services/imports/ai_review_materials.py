@@ -13,6 +13,7 @@ from app.services.imports.ai_review_transcription_v6 import SYSTEM_PROMPT as V6_
 from app.services.imports.ai_review_transcription_v7 import SYSTEM_PROMPT as V7_PROMPT, TRANSCRIPTION_V7_SCHEMA
 from app.services.imports.ai_review_figure_safety import VERIFIED_FORMULA_IMAGES, FigureBindingError, figure_mapping
 from app.services.imports.limits import MAX_ASSET_BYTES, MAX_QUESTION_IMAGE_BYTES
+from app.services.imports.option_prefixes import option_display_preview, prefix_conflicts, source_body_markers
 from app.services.imports.recognition import PIPELINE_ZJW_QUESTION
 from app.services.questions.content_provenance import candidate_content_provenance
 from app.services.questions.source_review import content_hash_of, load_current_bundle
@@ -237,6 +238,8 @@ def prepare_request(db, job, candidate, *, binding: dict) -> dict:
             {key: deepcopy(row[key]) for key in _GRAPHIC_BINDING_FIELDS if key in row}
             for row in bundle.get("block_roles") or [] if "graphic_field" in row
         ]
+    context = source_context(job)
+    public_bundle["option_body_markers"] = source_body_markers(bundle, student=context.get("source_edition") == "student")
     schema = review_wire_schema(job.stage_inputs.get("ai_review", {}))
     prompt = V7_PROMPT if schema == TRANSCRIPTION_V7_SCHEMA else V6_PROMPT
     request = {
@@ -244,7 +247,7 @@ def prepare_request(db, job, candidate, *, binding: dict) -> dict:
         "job_id": str(job.id), "candidate_id": str(candidate.id),
         "question_key": evidence.get("question_key"), "bundle_hash": bundle["bundle_hash"],
         "input_content_hash": content_hash_of(candidate), "candidate": content_snapshot(candidate),
-        "source_context": source_context(job), "content_provenance": candidate_content_provenance(candidate),
+        "source_context": context, "content_provenance": candidate_content_provenance(candidate),
         "bundle": public_bundle, "images": images, "model": public_model(binding),
     }
     request["echo_token"] = review_echo_token(request)
@@ -263,6 +266,11 @@ def prepare_request(db, job, candidate, *, binding: dict) -> dict:
             ) if key in public_bundle
         },
     }
+    options = request["candidate"]["options_json"]
+    if preview := option_display_preview(options):
+        descriptor["option_display_preview"] = preview
+    if suspect := prefix_conflicts(options, public_bundle["option_body_markers"]):
+        descriptor["check_option_prefixes"] = suspect
     descriptor["bundle"]["parts"] = [
         {key: value for key, value in part.items() if key != "image_sha256" and value is not None}
         for part in public_bundle["parts"]

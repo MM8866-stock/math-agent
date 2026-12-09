@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import re
 
+from app.services.imports.option_prefixes import OPTION_MARKER_PATTERN
+
 LABEL_SCHEMA_VERSION_V6 = "question-block-labels-v6"
 LABEL_CONTRACT_SOURCE_COMPLETE_V1 = "source-complete-v1"
 LABEL_CONTRACT_SOURCE_COMPLETE = "source-complete-v2"
@@ -146,10 +148,11 @@ def segment_ranges(text: str, segments: object, *, require_notes_headings: bool 
             raise SegmentValidationError("source_prefix_mismatch", "原文前缀必须是片段的精确开头")
         if prefix:
             label = segment.get("option_label")
-            allowed = (field == "option" and re.fullmatch(
-                rf"\s*(?:{label}[.．、:：)）]|[（(]{label}[)）])\s*", prefix
-            )) or (field == "answer" and prefix.strip() in _ANSWER_PREFIXES) or (
-                field == "solution" and prefix.strip() in _SOLUTION_PREFIXES
+            marker = re.fullmatch(OPTION_MARKER_PATTERN, prefix.strip())
+            allowed = (
+                (field == "option" and marker and (marker[1] or marker[2]) == label)
+                or (field == "answer" and prefix.strip() in _ANSWER_PREFIXES)
+                or (field == "solution" and prefix.strip() in _SOLUTION_PREFIXES)
             )
             if not allowed:
                 raise SegmentValidationError("source_prefix_invalid", "原文前缀只能是显式选项标签或答案解析标题")
