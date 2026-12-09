@@ -231,10 +231,6 @@ function hintText(message: string, field: string): string {
   return matchHint(VALIDATION_HINTS, message) || '填写的内容不符合要求。'
 }
 
-function serverValidationText(message: string): string | null {
-  return matchHint(SERVER_VALIDATION_HINTS, message)
-}
-
 function toFieldMessages(errors: unknown): Record<string, string> {
   if (!Array.isArray(errors)) return {}
   const fields: Record<string, string> = {}
@@ -322,7 +318,7 @@ export function toErrorView(error: unknown): ErrorView {
     // 地址安全校验、DNS 解析这类 VALIDATION_ERROR 没有 details：失败原因不在任何
     // 输入框里，提示「按提示修正」会让管理员去找一个根本不存在的字段提示。
     const serverText = validation && !described
-      ? serverValidationText(detail.message)
+      ? matchHint(SERVER_VALIDATION_HINTS, detail.message)
       : null
     // 连接测试失败只按白名单翻译原因，不显示后端 message 里的上游正文。
     const connectionText = detail.code === 'BINDING_FAILED'

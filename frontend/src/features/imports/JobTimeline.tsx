@@ -9,7 +9,7 @@ import { useEffect, useState } from 'react'
 
 import type { ImportJobDto } from '@/lib/api'
 import { aiReviewProgress, isAiExceptionReview, RULE_ASSEMBLY_STRATEGY, questionProgressLabel, stageTimeLabel } from '@/lib/view-models/imports'
-import { toStatusView } from '@/lib/view-models/status'
+import { toStatusView, type StatusTone } from '@/lib/view-models/status'
 
 
 const stages = [
@@ -122,20 +122,12 @@ function useStageClock(active: boolean): number {
   return now
 }
 
-const TONE_DOT: Record<string, string> = {
-  success: 'bg-emerald-500',
-  info: 'bg-blue-500',
-  warning: 'bg-amber-500',
-  danger: 'bg-rose-500',
-  neutral: 'bg-slate-300',
-}
-
-const TONE_BADGE: Record<string, string> = {
-  success: 'bg-emerald-50 text-emerald-700',
-  info: 'bg-blue-50 text-blue-700',
-  warning: 'bg-amber-50 text-amber-800',
-  danger: 'bg-rose-50 text-rose-700',
-  neutral: 'bg-slate-100 text-slate-600',
+const TONE_CLASSES: Record<StatusTone, { dot: string; badge: string }> = {
+  success: { dot: 'bg-emerald-500', badge: 'bg-emerald-50 text-emerald-700' },
+  info: { dot: 'bg-blue-500', badge: 'bg-blue-50 text-blue-700' },
+  warning: { dot: 'bg-amber-500', badge: 'bg-amber-50 text-amber-800' },
+  danger: { dot: 'bg-rose-500', badge: 'bg-rose-50 text-rose-700' },
+  neutral: { dot: 'bg-slate-300', badge: 'bg-slate-100 text-slate-600' },
 }
 
 /** 渲染处理阶段时间线，含各阶段状态、耗时、进度与裁剪人工门禁的补位状态。 */
@@ -159,16 +151,15 @@ export function JobTimeline({ job }: { job: ImportJobDto }) {
           ? reviewProgress ? `已审核 ${reviewProgress.finished}/${reviewProgress.total}（${reviewProgress.percent}%）` : '正在获取审核进度'
           : key === 'extracting_questions' && rawStatus === 'running' ? questionProgress : ''
         const time = stageTimeLabel(state, now) || (status.label === '已完成' ? '耗时未记录' : '')
-        const dotClass = TONE_DOT[status.tone] ?? TONE_DOT.neutral
-        const badgeClass = TONE_BADGE[status.tone] ?? TONE_BADGE.neutral
+        const { dot, badge } = TONE_CLASSES[status.tone] ?? TONE_CLASSES.neutral
         return (
           <li key={key} className="rounded-lg border border-slate-200 px-3 py-2">
             <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
               <span className="inline-flex items-center gap-2 text-sm font-medium text-slate-800">
-                <span aria-hidden="true" className={`size-2 shrink-0 rounded-full ${dotClass}`} />
+                <span aria-hidden="true" className={`size-2 shrink-0 rounded-full ${dot}`} />
                 {job.recognition_evaluation && key === 'extracting_questions' ? '双路识别评估' : label}
               </span>
-              <span className={`rounded-full px-2 py-0.5 text-xs font-medium tabular-nums ${badgeClass}`}>
+              <span className={`rounded-full px-2 py-0.5 text-xs font-medium tabular-nums ${badge}`}>
                 {status.label}
                 {time ? ` · ${time}` : ''}
                 {detail ? ` · ${detail}` : ''}
