@@ -67,6 +67,7 @@ from app.services.imports.stages.extract import safe_extract_error
 
 logger = logging.getLogger(__name__)
 _PNG = b"\x89PNG\r\n\x1a\n"
+_MAX_NORMALIZED_IMAGE_PIXELS = 10_000_000
 _MAX_IMAGE_CACHE_BYTES = 48 * 1024 * 1024
 
 
@@ -1274,12 +1275,12 @@ def normalize_png(content: bytes) -> bytes:
         if b"<svg" in content[:1024].lower():
             with fitz.open(stream=content, filetype="svg") as document:
                 page = document[0]
-                if page.rect.width * page.rect.height > 8_000_000:
+                if page.rect.width * page.rect.height > _MAX_NORMALIZED_IMAGE_PIXELS:
                     raise ValueError
                 pixmap = page.get_pixmap(alpha=True)
         else:
             pixmap = fitz.Pixmap(content)
-        if pixmap.width * pixmap.height > 8_000_000:
+        if pixmap.width * pixmap.height > _MAX_NORMALIZED_IMAGE_PIXELS:
             raise ValueError
         rendered = pixmap.tobytes("png")
         if len(rendered) > MAX_ASSET_BYTES:
