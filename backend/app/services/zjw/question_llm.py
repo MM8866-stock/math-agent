@@ -11,6 +11,7 @@ from decimal import Decimal
 import asyncio
 import hashlib
 import json
+import logging
 import os
 import random
 import uuid
@@ -64,6 +65,7 @@ from app.services.zjw.restrictions import restriction_reason_from_html
 from app.services.imports.stages.extract import safe_extract_error
 
 
+logger = logging.getLogger(__name__)
 _PNG = b"\x89PNG\r\n\x1a\n"
 _MAX_IMAGE_CACHE_BYTES = 48 * 1024 * 1024
 
@@ -544,6 +546,10 @@ def _prepare_question(question, *, edition, jar, fetcher, renderer, cancel_reque
             answer = fetcher.fetch_answer(question["detail_url"], "", header)
             merged = normalize_png(answer)
         except ZjwQuestionFetchError as exc:
+            logger.warning(
+                "ZJW answer fetch failed: source_order=%d question_key=%s request_kind=%s http_status=%s reason=%s",
+                question["source_order"], question["question_key"], exc.request_kind, exc.http_status, exc.code,
+            )
             restricted = exc.code == "source_restricted"
             raise ImportStageError("ZJW_SOURCE_RESTRICTED" if restricted else "ZJW_ASSET_UNAVAILABLE",
                                    "答案权限不足，未继续采集" if restricted else "答案图片无法安全下载",

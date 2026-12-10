@@ -43,9 +43,10 @@ _FETCH_TIMEOUT_SECONDS = 50.0
 class _TransientFetchError(RuntimeError):
     """仅用于内部标记瞬时网络/5xx错误，绝不携带 URL、参数或 Cookie。"""
 
-    def __init__(self, reason: str) -> None:
+    def __init__(self, reason: str, *, http_status: int | None = None) -> None:
         super().__init__(reason)
         self.reason = reason
+        self.http_status = http_status
 
 
 def _safe_host(url: str) -> str:
@@ -281,9 +282,13 @@ def _write_formula_cache(url: str, data: bytes) -> None:
 
 class ZjwQuestionFetchError(RuntimeError):
     """组卷网题目抓取失败异常，携带错误码。"""
-    def __init__(self, code: str) -> None:
+    def __init__(
+        self, code: str, *, request_kind: str | None = None, http_status: int | None = None,
+    ) -> None:
         super().__init__(code)
         self.code = code
+        self.request_kind = request_kind
+        self.http_status = http_status
 
 
 def _merge_cookies(authorization: str | None, challenge: str | None) -> str:
@@ -305,7 +310,7 @@ class _AuthorizedHtmlFetcher(SafeHtmlFetcher):
 
     async def _fetch_once(self, client, url, *, cookie_header=None):
         self.cookie_header = _merge_cookies(self.cookie_header, cookie_header)
-        body, content_type = await _request(
+        body, content_type, _ = await _request(
             url, cookie_header=self.cookie_header, kind="page", client=client,
             resolver=self._resolver,
         )
@@ -631,7 +636,7 @@ class QuestionFetcher:
             if remaining is not None and remaining <= 0:
                 raise _TransientFetchError("deadline_exceeded")
             try:
-                body, content_type = await _stream_on_client(
+                body, content_type, _ = await _stream_on_client(
                     client,
                     url,
                     target=target,
@@ -676,9 +681,9 @@ class QuestionFetcher:
         user_token = cookies.get("user_token")
         cookie_bank = cookies.get("bankId")
         if not user_token or not user_token.value or (cookie_bank and cookie_bank.value != bank):
-            raise ZjwQuestionFetchError("source_restricted")
+            raise ZjwQuestionFetchError("source_restricted", request_kind="session")
         # This is the exact normal form POST used by checkQuesParse in common.js.
-        body, content_type = await _request(
+        body, _, status = await _request(
             f"https://{PAGE_HOST}/zujuan-api/check_ques_parse",
             cookie_header=self.page_cookie, kind="json", method="POST",
             data={"quesId": question, "bankId": bank}, referer=detail_url,
@@ -691,7 +696,7 @@ class QuestionFetcher:
         except (ValueError, TypeError):
             key = None
         if not isinstance(key, str) or not key.strip() or len(key) > 2048:
-            raise ZjwQuestionFetchError("source_restricted")
+            raise ZjwQuestionFetchError("source_restricted", request_kind="json", http_status=status)
         if self.answer_base is None:
             base_script = await self._html(f"https://{PAGE_HOST}/zujuan-api/base", self.page_cookie)
             # Public base script supplies window.answerAndParse (quoted property
@@ -717,12 +722,12 @@ async def fetch_html(url, *, cookie_header=None, transport=None, resolver=None):
 async def fetch_image(url, *, cookie_header=None, transport=None, resolver=None,
                       deadline=None, cancel_requested=None):
     """抓取图片字节并校验响应类型确实是图片。"""
-    body, content_type = await _request(
+    body, content_type, status = await _request(
         url, cookie_header=cookie_header, kind="image", transport=transport, resolver=resolver,
         deadline=deadline, cancel_requested=cancel_requested,
     )
     if not content_type.startswith("image/"):
-        raise ZjwQuestionFetchError("unexpected_content")
+        raise ZjwQuestionFetchError("unexpected_content", request_kind="image", http_status=status)
     return body
 
 
@@ -738,7 +743,7 @@ async def _request(url, *, cookie_header, kind, transport=None, resolver=None, c
             )
         except _TransientFetchError as exc:
             logger.warning("ZJW fetch failed: kind=%s host=%s reason=%s", kind, host, exc.reason)
-            raise ZjwQuestionFetchError("fetch_failed") from None
+            raise ZjwQuestionFetchError("fetch_failed", request_kind=kind, http_status=exc.http_status) from None
     total_attempts = len(_RETRY_DELAYS) + 1
     for attempt in range(total_attempts):
         if cancel_requested is not None and cancel_requested():
@@ -761,7 +766,7 @@ async def _request(url, *, cookie_header, kind, transport=None, resolver=None, c
                     cancel_requested=cancel_requested,
                 )
                 continue
-            raise ZjwQuestionFetchError("fetch_failed") from None
+            raise ZjwQuestionFetchError("fetch_failed", request_kind=kind, http_status=exc.http_status) from None
     raise ZjwQuestionFetchError("fetch_failed")
 
 
@@ -783,7 +788,7 @@ async def _stream_on_client(client, url, *, target, cookie_header, kind, method=
     ):
         raise ZjwQuestionFetchError("unapproved_target")
 
-    async def _consume() -> tuple[bytes, str]:
+    async def _consume() -> tuple[bytes, str, int]:
         headers = {"Accept-Encoding": "identity", "User-Agent": "MathAgent-ZJW-Discovery/1.0"}
         if cookie_header and target.hostname == PAGE_HOST:
             headers["Cookie"] = cookie_header
@@ -792,14 +797,14 @@ async def _stream_on_client(client, url, *, target, cookie_header, kind, method=
         client.cookies.clear()
         async with client.stream(method, url, headers=headers, data=data, auth=None, follow_redirects=False) as response:
             if response.is_redirect:
-                raise ZjwQuestionFetchError("unsafe_redirect")
+                raise ZjwQuestionFetchError("unsafe_redirect", request_kind=kind, http_status=response.status_code)
             if response.status_code in {401, 403, 429}:
-                raise ZjwQuestionFetchError("source_restricted")
+                raise ZjwQuestionFetchError("source_restricted", request_kind=kind, http_status=response.status_code)
             if response.status_code in _RETRYABLE_HTTP_STATUS:
-                raise _TransientFetchError(f"http_{response.status_code}")
+                raise _TransientFetchError(f"http_{response.status_code}", http_status=response.status_code)
             response.raise_for_status()
             if response.headers.get("content-encoding", "identity").lower() not in {"", "identity"}:
-                raise ZjwQuestionFetchError("compressed_response")
+                raise ZjwQuestionFetchError("compressed_response", request_kind=kind, http_status=response.status_code)
             limit = MAX_ASSET_BYTES if kind == "image" else DEFAULT_MAX_RESPONSE_BYTES
             body = bytearray()
             async for chunk in response.aiter_bytes():
@@ -807,8 +812,8 @@ async def _stream_on_client(client, url, *, target, cookie_header, kind, method=
                     raise ZjwQuestionFetchError("cancelled")
                 body.extend(chunk)
                 if len(body) > limit:
-                    raise ZjwQuestionFetchError("response_too_large")
-            return bytes(body), response.headers.get("content-type", "").split(";", 1)[0].lower().strip()
+                    raise ZjwQuestionFetchError("response_too_large", request_kind=kind, http_status=response.status_code)
+            return bytes(body), response.headers.get("content-type", "").split(";", 1)[0].lower().strip(), response.status_code
 
     try:
         remaining = _remaining_seconds(deadline)
@@ -822,7 +827,7 @@ async def _stream_on_client(client, url, *, target, cookie_header, kind, method=
         raise _TransientFetchError("timeout") from None
     except httpx.HTTPStatusError as exc:
         logger.warning("ZJW fetch failed: kind=%s host=%s reason=http_%s", kind, host, exc.response.status_code)
-        raise ZjwQuestionFetchError("fetch_failed") from None
+        raise ZjwQuestionFetchError("fetch_failed", request_kind=kind, http_status=exc.response.status_code) from None
     except (httpx.TransportError, OSError) as exc:
         # Never include exceptions' request URLs (answer URLs contain tokens).
         raise _TransientFetchError(type(exc).__name__) from None
