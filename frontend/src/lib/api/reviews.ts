@@ -5,9 +5,27 @@
 
 import { api } from './client'
 import type {
+  CandidateDto,
   RecognitionReviewDetailDto,
   SourceComparisonDto,
 } from './types'
+
+export type SolutionFigureRect = [number, number, number, number]
+
+/** 按当前解析原图和候选版本保存一组有序配图。 */
+export async function saveSolutionFigures(candidateId: string, body: {
+  version: number
+  bundle_hash: string
+  content_hash: string
+  source_part_id: string
+  image_sha256: string
+  rects: SolutionFigureRect[]
+  reason: string
+  confirm_fewer?: boolean
+}) {
+  const { data } = await api.put<CandidateDto>(`/question-candidates/${encodeURIComponent(candidateId)}/solution-figures`, body)
+  return data
+}
 
 /** 只读原文证据，不触发识别或复核；不使用响应给出的任意 URL。 */
 export async function getRecognitionReview(candidateId: string, signal?: AbortSignal) {

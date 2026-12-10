@@ -10,6 +10,7 @@ import inspect as py_inspect
 import math
 import re
 import uuid
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 
@@ -1488,24 +1489,32 @@ def rect_within(outer: object, inner: object) -> bool:
 
 def crop_confirmed_part_png(png: bytes, part_rect: list[float], requested: list[float]) -> bytes:
     """在已确认片段图片内裁剪指定矩形，越界或超限时抛错。"""
+    return next(crop_confirmed_part_pngs(png, part_rect, (requested,)))
+
+
+def crop_confirmed_part_pngs(
+    png: bytes, part_rect: list[float], requested_rects: Iterable[list[float]],
+) -> Iterator[bytes]:
+    """只解码一次确认片段，按请求顺序生成各图框的像素。"""
     if not png.startswith(b"\x89PNG\r\n\x1a\n") or len(png) > MAX_IMAGE_BYTES:
         raise ValueError("confirmed part image is invalid")
-    if not rect_within(part_rect, requested):
-        raise ValueError("crop exceeds confirmed part")
     try:
         pixmap = pymupdf.Pixmap(png)
     except (pymupdf.mupdf.FzErrorBase, RuntimeError, ValueError) as exc:
         raise ValueError("confirmed part image is invalid") from exc
-    box = _pixel_box(part_rect, requested, pixmap.width, pixmap.height)
-    try:
-        cropped = pymupdf.Pixmap(pixmap.colorspace, pymupdf.IRect(*box), bool(pixmap.alpha))
-        cropped.copy(pixmap, pymupdf.IRect(*box))
-        rendered = cropped.tobytes("png")
-    except (pymupdf.mupdf.FzErrorBase, RuntimeError, ValueError) as exc:
-        raise ValueError("confirmed part image is invalid") from exc
-    if len(rendered) > MAX_IMAGE_BYTES:
-        raise ValueError("cropped figure exceeds 8MiB")
-    return rendered
+    for requested in requested_rects:
+        if not rect_within(part_rect, requested):
+            raise ValueError("crop exceeds confirmed part")
+        box = pymupdf.IRect(*_pixel_box(part_rect, requested, pixmap.width, pixmap.height))
+        try:
+            cropped = pymupdf.Pixmap(pixmap.colorspace, box, bool(pixmap.alpha))
+            cropped.copy(pixmap, box)
+            rendered = cropped.tobytes("png")
+        except (pymupdf.mupdf.FzErrorBase, RuntimeError, ValueError) as exc:
+            raise ValueError("confirmed part image is invalid") from exc
+        if len(rendered) > MAX_IMAGE_BYTES:
+            raise ValueError("cropped figure exceeds 8MiB")
+        yield rendered
 
 
 def absent_source(state: object) -> bool:
@@ -1514,6 +1523,8 @@ def absent_source(state: object) -> bool:
 
 
 def _figures_cover_refs(candidate, evidence: dict | None = None) -> bool:
+    from app.services.questions.solution_figures import solution_crop_refs_match
+
     payload = evidence if evidence is not None else (getattr(candidate, "split_evidence", None) or {})
     refs = payload.get("figure_refs") if isinstance(payload.get("figure_refs"), list) else []
     figures = getattr(candidate, "figures", None) or []
@@ -1523,7 +1534,7 @@ def _figures_cover_refs(candidate, evidence: dict | None = None) -> bool:
     for ref in refs:
         if not isinstance(ref, dict) or not ref.get("artifact_id") or str(ref.get("artifact_id")) not in owned:
             return False
-    return True
+    return solution_crop_refs_match(payload, figures)
 
 def _figure_artifact_version(
     digest: str,

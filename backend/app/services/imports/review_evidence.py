@@ -8,6 +8,7 @@ from app.models import File, ImportJob, Paper, ProcessingArtifact, QuestionCandi
 from app.services.imports.question_crops import MAX_IMAGE_BYTES
 from app.services.imports.stages.prepare_pdf import ImportStageError
 from app.services.imports.stages.split import _read_artifact, _snapshot_artifact
+from app.services.questions.solution_figures import ZJW_SOLUTION_CROP
 from app.services.questions.source_review import assert_mineru_actor, private_review_candidate, reviewable_job_clause
 from app.utils.errors import BusinessError, ErrorCode
 
@@ -72,6 +73,9 @@ async def read_candidate_figure(db, candidate_id, artifact_id, *, identity):
         or artifact.import_job_id != candidate.import_job_id
         or not _figure_artifact_visible(artifact)
     ):
+        raise _missing()
+    metadata = artifact.artifact_metadata if isinstance(artifact.artifact_metadata, dict) else {}
+    if metadata.get("kind") == ZJW_SOLUTION_CROP and metadata.get("candidate_id") != str(candidate.id):
         raise _missing()
     file = await db.get(File, artifact.file_id)
     if file is None or file.mime_type not in {

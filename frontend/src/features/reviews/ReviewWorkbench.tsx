@@ -11,8 +11,8 @@ import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } fro
 
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 
-import type { CandidateDto, CandidatePatchDto, ReviewBatchDto, ReviewContextDto, ReviewItemDto, ReviewListParams, ReviewPresentationDto } from '@/lib/api'
-import { approveCandidate, batchReviews, getImportRegions, getReviewContext, linkDuplicateCandidate, listReviews, rejectCandidate, reopenImportRegions, updateCandidate } from '@/lib/api'
+import type { CandidateDto, CandidatePatchDto, ReviewBatchDto, ReviewContextDto, ReviewItemDto, ReviewListParams, ReviewPresentationDto, SolutionFigureRect } from '@/lib/api'
+import { approveCandidate, batchReviews, getImportRegions, getReviewContext, linkDuplicateCandidate, listReviews, rejectCandidate, reopenImportRegions, saveSolutionFigures, updateCandidate } from '@/lib/api'
 import { useCurrentUser } from '@/lib/auth/useCurrentUser'
 import { toErrorView } from '@/lib/view-models/errors'
 import { CandidateEditor, type CandidateDraft } from './CandidateEditor'
@@ -949,6 +949,40 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
     }
   }
 
+  const saveCroppedSolution = async (partId: string, imageSha: string, rects: SolutionFigureRect[], reason: string, confirmFewer: boolean) => {
+    if (!context || busy || dirty || reparsePending || submissionDisabled || selectedIdRef.current !== context.candidate.id) return false
+    const candidate = context.candidate
+    const decision = reviewTokens(candidate)
+    if (decision.kind !== 'confirmed') return false
+    setBusy(true)
+    setError(null)
+    setNotice(null)
+    try {
+      const updated = await saveSolutionFigures(candidate.id, {
+        version: candidate.version,
+        bundle_hash: decision.bundleHash,
+        content_hash: decision.contentHash,
+        source_part_id: partId,
+        image_sha256: imageSha,
+        rects,
+        reason,
+        ...(confirmFewer ? { confirm_fewer: true } : {}),
+      })
+      if (selectedIdRef.current !== candidate.id) return true
+      applyCandidate(updated, context.presentation)
+      setNotice(`已保存 ${rects.length} 幅解析配图，请核对后重新通过本题审核。`)
+      return true
+    } catch (cause) {
+      if (selectedIdRef.current === candidate.id && toErrorView(cause).conflict) {
+        await handleConflict()
+        return true
+      }
+      throw cause
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const reopenCrop = async () => {
     const jobId = reopenJobId
     if (!context || !jobId || busy) return
@@ -1117,6 +1151,8 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
                 evidence={context.candidate.split_evidence}
                 onReadiness={onSourceReadiness}
                 onMaterialVerification={onMaterialVerification}
+                onSaveSolutionFigures={context.candidate.status === 'review_required' && !context.formal_question ? saveCroppedSolution : undefined}
+                solutionFiguresDisabled={busy || dirty || reparsePending || submissionDisabled}
                 onReopenCrop={askReopenCrop}
                 reopenDisabled={busy || submissionDisabled}
                 onReparse={canReparseCandidate(context.candidate) ? () => {

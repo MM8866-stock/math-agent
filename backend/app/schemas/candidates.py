@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -112,6 +112,26 @@ class FigureSupplement(BaseModel):
     rect: list[float] = Field(min_length=4, max_length=4)
     reason: str = Field(default="", max_length=4000)
     bundle_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+_ImageCoordinate = Annotated[float, Field(strict=True, ge=0, le=1000)]
+
+
+class SolutionFigureSelection(BaseModel):
+    """当前解析图片内的有序图框，坐标是原图千分比。"""
+    model_config = ConfigDict(extra="forbid")
+
+    version: int = Field(ge=1)
+    bundle_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
+    content_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
+    source_part_id: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
+    image_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    rects: list[tuple[_ImageCoordinate, _ImageCoordinate, _ImageCoordinate, _ImageCoordinate]] = Field(
+        min_length=1, max_length=32,
+    )
+    confirm_fewer: bool = Field(default=False, strict=True)
+    reason: str = Field(min_length=1, max_length=4000)
+    _reason = field_validator("reason")(RejectCandidate.nonempty_reason.__func__)
 
 
 class RecognitionReviewSummary(BaseModel):

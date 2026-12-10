@@ -431,7 +431,8 @@ def unresolved_zjw_content_assets(bundle: dict, candidate, evidence: dict) -> li
 
 def _require_mineru_source(db, job, candidate, *, context=None) -> None:
     evidence = candidate.split_evidence if isinstance(candidate.split_evidence, dict) else {}
-    if any(isinstance(item, dict) and item.get("option_label") for item in candidate.figures or []):
+    has_option_figures = any(isinstance(item, dict) and item.get("option_label") for item in candidate.figures or [])
+    if has_option_figures:
         from app.services.questions.figure_references import validate_candidate_figure_sources_sync
         # 选项图来源核验复用当前请求共享的材料 memo，避免重复读盘/渲染同一份来源图。
         previous_context = db.info.get("source_material_context") if hasattr(db, "info") else None
@@ -491,6 +492,7 @@ def _require_mineru_source(db, job, candidate, *, context=None) -> None:
             raise PublishingError('human approval does not match recognition source') from None
         return
     if (job.stage_inputs or {}).get("pipeline_version") == "zjw-question-llm-v1":
+        from app.services.questions.solution_figures import ZJW_SOLUTION_CROP, require_solution_figure_sources
         from app.services.questions.source_review import load_current_bundle
         from app.services.zjw.question_llm import read_zjw_part_bytes
 
@@ -503,9 +505,16 @@ def _require_mineru_source(db, job, candidate, *, context=None) -> None:
             for asset in bundle.get("figure_assets") or []:
                 read_zjw_part_bytes(db, job, bundle, asset["figure_id"], figure=True)
             figures = validate_question_figures_sync(db, candidate.figures, import_job_id=job.id)
+            if not has_option_figures:
+                try:
+                    require_solution_figure_sources(db, job, candidate, bundle, figures or [])
+                except BusinessError as exc:
+                    raise PublishingError(exc.message) from exc
             owned = {item["artifact_id"] for item in figures or []}
             assets = {str(item.get("artifact_id")) for item in bundle.get("figure_assets") or []}
             for ref in evidence.get("figure_refs") or []:
+                if ref.get("kind") == ZJW_SOLUTION_CROP:
+                    continue  # 已按当前候选及原 PNG 校验，派生图不改写冻结包。
                 if str(ref.get("artifact_id")) not in owned & assets:
                     raise ValueError
                 _assert_source_asset(db, candidate, ref, evidence.get("bundle_hash"))

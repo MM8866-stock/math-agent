@@ -197,6 +197,100 @@ describe('第二次审核动作', () => {
     vi.restoreAllMocks()
   })
 
+  it('组卷网解析图可框选、重排并改框，保存后按新版本单独批准', async () => {
+    const sourceType = 'zjw_question'
+    const answerSha = '7'.repeat(64)
+    const endpoint = `${BASE}/question-candidates/candidate-1`
+    const figure = (id: string) => ({ artifact_id: id, path: `/api/v1/question-candidates/candidate-1/figures/${id}`, role: 'solution' })
+    let current = candidate({ source_type: sourceType })
+    const callsForFigures: Array<{ version: number; rects: number[][] }> = []
+    server.use(
+      http.get(`${endpoint}/review-context`, () => HttpResponse.json({ ...reviewContext(), candidate: current })),
+      http.get(`${endpoint}/source-comparison`, () => HttpResponse.json({
+        ...comparison(),
+        source_type: sourceType,
+        version: current.version,
+        content_hash: current.content_hash,
+        crop_pdf_path: null,
+        crop_pdf_sha256: null,
+        parts: [
+          { part_id: 'stem', role: 'question', image_sha256: '1'.repeat(64), image_path: '/api/v1/question-candidates/candidate-1/source-materials/parts/stem' },
+          { part_id: 'answer', role: 'answer_solution', image_sha256: answerSha, image_path: '/api/v1/question-candidates/candidate-1/source-materials/parts/answer' },
+        ],
+      })),
+      http.get(`${endpoint}/figures/:id`, () => new HttpResponse(new Blob(['crop'], { type: 'image/png' }))),
+      http.put(`${endpoint}/solution-figures`, async ({ request }) => {
+        const body = await request.json() as { version: number; rects: number[][] }
+        expect(body).toMatchObject({
+          version: current.version, bundle_hash: BUNDLE, content_hash: current.content_hash,
+          source_part_id: 'answer', image_sha256: answerSha, reason: '对照原图',
+        })
+        callsForFigures.push(body)
+        const version = body.version + 1
+        const figures = body.rects.map((_, index) => figure(`crop-${version}-${index}`))
+        current = candidate({
+          source_type: sourceType, version, figures,
+          content_hash: version === 2 ? NEXT : CONFIG,
+          split_evidence: {
+            problems: [],
+            figure_refs: figures.map((item, index) => ({
+              ...item, kind: 'zjw_solution_crop', source_part_id: 'answer', rect: body.rects[index],
+            })),
+          },
+        })
+        return HttpResponse.json(current)
+      }),
+    )
+    const user = userEvent.setup()
+    render(<ReviewWorkbench />)
+    const answer = await screen.findByRole('button', { name: '答案解析合并原图' })
+    expect(screen.queryByRole('button', { name: '框选解析配图' })).not.toBeInTheDocument()
+    await waitFor(() => expect(answer).toBeEnabled())
+    await user.click(answer)
+    await user.click(screen.getByRole('button', { name: '框选解析配图' }))
+    let dialog = within(await screen.findByRole('dialog', { name: '框选解析配图' }))
+
+    const surface = dialog.getByRole('img', { name: '用于框选配图的解析原图' }).parentElement
+    if (!surface) throw new Error('解析原图缺少框选区域')
+    vi.spyOn(surface, 'getBoundingClientRect').mockReturnValue(new DOMRect(30, 40, 400, 500))
+    surface.setPointerCapture = vi.fn()
+    fireEvent.pointerDown(surface, { isPrimary: true, button: 0, clientX: 70, clientY: 90, pointerId: 1 })
+    fireEvent.pointerMove(surface, { isPrimary: true, clientX: 190, clientY: 140, pointerId: 1 })
+    fireEvent.pointerUp(surface, { isPrimary: true, clientX: 190, clientY: 140, pointerId: 1 })
+    expect(dialog.getByRole('button', { name: '编辑第 1 幅' })).toBeVisible()
+
+    for (const [field, value] of [['左', '100'], ['上', '300'], ['右', '400'], ['下', '450']]) {
+      await user.type(dialog.getByRole('spinbutton', { name: `图框${field}` }), value)
+    }
+    await user.click(dialog.getByRole('button', { name: '应用图框' }))
+    await user.click(dialog.getByRole('button', { name: '上移第 2 幅' }))
+    await user.type(dialog.getByRole('textbox', { name: '补图理由' }), '对照原图')
+    await user.click(dialog.getByRole('button', { name: '保存解析配图' }))
+    expect(await screen.findByText(/已保存 2 幅解析配图/)).toBeVisible()
+    expect(callsForFigures[0]?.rects).toEqual([[100, 300, 400, 450], [100, 100, 400, 200]])
+    expect(calls.filter((call) => call.url.endsWith('/approve'))).toEqual([])
+    await waitFor(() => expect(screen.getByRole('button', { name: '框选解析配图' })).toBeEnabled())
+    await user.click(screen.getByRole('button', { name: '框选解析配图' }))
+    dialog = within(await screen.findByRole('dialog', { name: '框选解析配图' }))
+    await user.click(dialog.getByRole('button', { name: '编辑第 1 幅' }))
+    const edge = dialog.getByRole('spinbutton', { name: '图框上' })
+    expect(edge).toHaveValue(300)
+    await user.clear(edge)
+    await user.type(edge, '280')
+    await user.click(dialog.getByRole('button', { name: '应用图框' }))
+    await user.type(dialog.getByRole('textbox', { name: '补图理由' }), '对照原图')
+    await user.click(dialog.getByRole('button', { name: '保存解析配图' }))
+    await waitFor(() => expect(callsForFigures).toHaveLength(2))
+    expect(callsForFigures[1]).toMatchObject({ version: 2, rects: [[100, 280, 400, 450], [100, 100, 400, 200]] })
+    const approve = await screen.findByRole('button', { name: '通过并保存' })
+    await waitFor(() => expect(approve).toBeEnabled())
+    expect(calls.filter((call) => call.url.endsWith('/approve'))).toEqual([])
+    await user.click(approve)
+    await waitFor(() => expect(calls.find((call) => call.url.endsWith('/approve'))?.body).toMatchObject({
+      version: 3, bundle_hash: BUNDLE, content_hash: CONFIG,
+    }))
+  })
+
   it('批准后迟到列表不含当前题时，用户在新题上的编辑不能被静默清空', async () => {
     const user = userEvent.setup()
     let approved = false

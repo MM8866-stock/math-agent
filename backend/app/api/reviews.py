@@ -29,9 +29,11 @@ from app.schemas.candidates import (
     RejectCandidate,
     ReviewAction,
     ReviewBatch,
+    SolutionFigureSelection,
 )
 from app.schemas.candidates import PaperApproval, RegenerateCandidate, RejectionPatch
 from app.schemas.candidates import ReparseCandidate
+from app.services.imports.files import StoredUpload, remove_stored_upload
 from app.services.questions.content_provenance import (
     candidate_content_provenance,
     question_content_provenance,
@@ -57,6 +59,7 @@ from app.services.questions.review import (
     update_candidate,
 )
 from app.services.imports.review_evidence import read_candidate_figure
+from app.services.questions.solution_figures import replace_solution_figures
 from app.services.questions.source_review import (
     build_source_comparison,
     is_mineru_region_candidate,
@@ -684,6 +687,46 @@ async def add_candidate_figure(
     result = await db.run_sync(_add)
     await db.commit()
     return result
+
+
+@router.put("/question-candidates/{candidate_id}/solution-figures")
+async def update_solution_figures(
+    candidate_id: uuid.UUID,
+    body: SolutionFigureSelection,
+    identity: Identity = Depends(get_current_identity),
+    db: AsyncSession = Depends(get_async_session),
+):
+    """保存当前题解析原图的有序选框，并撤销旧的内容审核结论。"""
+    candidate = await candidate_for_mutation(db, candidate_id, identity)
+    assert_version(candidate, body.version)
+    if await linked_question(db, candidate_id) is not None:
+        raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, "已发布题目不能从候选审核修改解析配图")
+    job = await db.get(ImportJob, candidate.import_job_id)
+    if job is None:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Import job not found")
+    created: list[StoredUpload] = []
+    try:
+        changed = await db.run_sync(
+            lambda sync: replace_solution_figures(sync, job, candidate, body, created_uploads=created)
+        )
+        if changed:
+            await append_review_audit(
+                db, candidate=candidate, identity=identity, action="review.solution_figures_updated",
+                reason=body.reason, paper_id=job.paper_id,
+                evidence={"bundle_hash": body.bundle_hash, "source_part_id": body.source_part_id,
+                          "source_sha256": body.image_sha256, "rects": body.rects,
+                          "candidate_version": body.version, "result_version": candidate.version},
+            )
+            await db.flush()
+        payload = _candidate(candidate, detail=True, job=job)
+    except Exception:
+        await db.rollback()
+        for upload in created:
+            await remove_stored_upload(upload)
+        raise
+    # COMMIT 的返回可能中断而数据库已提交，保留该情形下的不可变文件。
+    await db.commit()
+    return payload
 
 
 async def _source_material_response(db, candidate_id, identity, *, kind, part_id=None):

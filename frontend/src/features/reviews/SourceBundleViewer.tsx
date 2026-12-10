@@ -7,10 +7,11 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react'
 
-import type { SourceComparisonPartDto } from '@/lib/api'
+import type { SolutionFigureRect, SourceComparisonPartDto } from '@/lib/api'
 import { toErrorView } from '@/lib/view-models/errors'
 import { MineruReuseStatus } from './MineruReuseStatus'
 import { SourcePdfPreview } from './SourcePdfPreview'
+import { savedSolutionFigureRects, SolutionFigureEditor } from './SolutionFigureEditor'
 import { sourceMaterialCacheGeneration, subscribeSourceMaterialInvalidation } from './sourceMaterialCache'
 import {
   candidateFigureAssets,
@@ -70,6 +71,8 @@ interface SourceBundleViewerProps {
   onSupplement?: (request: SupplementRequest) => void
   supplementDisabled?: boolean
   supplementNote?: string | null
+  onSaveSolutionFigures?: (partId: string, imageSha: string, rects: SolutionFigureRect[], reason: string, confirmFewer: boolean) => Promise<boolean>
+  solutionFiguresDisabled?: boolean
   /** 发现裁漏内容时的退回入口；旧候选没有确认材料和裁剪任务，调用方不传。 */
   onReopenCrop?: (jobId: string) => void
   reopenDisabled?: boolean
@@ -118,6 +121,8 @@ export function SourceBundleViewer({
   onSupplement,
   supplementDisabled = false,
   supplementNote = null,
+  onSaveSolutionFigures,
+  solutionFiguresDisabled = false,
   onReopenCrop,
   reopenDisabled = false,
   onReparse,
@@ -137,6 +142,7 @@ export function SourceBundleViewer({
   const [pickedPartId, setPickedPartId] = useState<string | null>(null)
   const [zoom, setZoom] = useState<1 | 1.5 | 2>(1)
   const [lightboxOpen, setLightboxOpen] = useState(false)
+  const [solutionEditorPart, setSolutionEditorPart] = useState<string | null>(null)
 
   useEffect(() => {
     if (!lightboxOpen) return
@@ -404,6 +410,8 @@ export function SourceBundleViewer({
   // 候选 DTO 不带裁剪任务 id，只能从确认材料的受控预览路径读回来；读不到就不给退回入口。
   const jobId = comparison ? sourceJobId(comparison) : null
   const activePartUrl = selected && display ? display.partUrls[selected.part_id] : undefined
+  const solutionPart = isZjwQuestion && (selected?.role === 'answer_solution' || selected?.role === 'solution') ? selected : null
+  const solutionImageSha = solutionPart?.image_sha256
 
   return (
     <section aria-label="确认材料对照" className="flex min-h-[42rem] min-w-0 flex-col rounded-xl border border-slate-200 bg-white p-4 xl:sticky xl:top-6 xl:max-h-[calc(100vh-3rem)] xl:overflow-y-auto">
@@ -481,6 +489,24 @@ export function SourceBundleViewer({
               </button>
             ))}
           </div> : null}
+          {solutionPart && solutionImageSha && activePartUrl && onSaveSolutionFigures ? (
+            <>
+              <button type="button" disabled={pending || Boolean(imageProblem) || solutionFiguresDisabled} onClick={() => setSolutionEditorPart(solutionPart.part_id)} className="rounded-lg border border-blue-200 px-3 py-2 text-sm font-medium text-blue-800 hover:bg-blue-50 disabled:opacity-50">框选解析配图</button>
+              {solutionEditorPart === solutionPart.part_id ? (
+                <SolutionFigureEditor
+                  imageUrl={activePartUrl}
+                  savedRects={savedSolutionFigureRects(evidence, solutionPart.part_id)}
+                  disabled={pending || Boolean(imageProblem) || solutionFiguresDisabled}
+                  onSave={(rects, reason, confirmFewer) => onSaveSolutionFigures(solutionPart.part_id, solutionImageSha, rects, reason, confirmFewer)}
+                  onClose={() => setSolutionEditorPart(null)}
+                  onImageError={() => {
+                    setSolutionEditorPart(null)
+                    noteImageProblem(PART_IMAGE_PROBLEM)
+                  }}
+                />
+              ) : null}
+            </>
+          ) : null}
           <figure className="w-full overflow-x-auto bg-white">
             {activePartUrl ? (
               // eslint-disable-next-line @next/next/no-img-element -- blob from the authenticated API cannot use the image optimizer.

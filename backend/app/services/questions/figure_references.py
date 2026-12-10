@@ -282,6 +282,7 @@ def _invalid_figures() -> BusinessError:
 def validate_candidate_figure_sources_sync(db, candidate, figures) -> None:
     """关联图只能来自当前题确认包，或本题当前片段的受控人工补图。"""
     from app.models import ImportJob
+    from app.services.questions.solution_figures import ZJW_SOLUTION_CROP, require_solution_figure_sources
     from app.services.questions.source_review import load_current_bundle, rect_within
     from app.services.imports.question_crops import MAX_IMAGE_BYTES
     evidence = candidate.split_evidence if isinstance(candidate.split_evidence, dict) else {}
@@ -289,6 +290,9 @@ def validate_candidate_figure_sources_sync(db, candidate, figures) -> None:
     if job is None:
         raise _invalid_figures()
     bundle = load_current_bundle(db, job, candidate, expected_hash=evidence.get("bundle_hash"))
+    zjw = bundle.get("source_type") == "zjw_question"
+    if zjw:
+        require_solution_figure_sources(db, job, candidate, bundle, figures or [])
     parts = {part.get("part_id"): part for part in bundle.get("parts") or [] if isinstance(part, dict)}
     assets = {str(asset.get("artifact_id")): asset for asset in bundle.get("figure_assets") or [] if isinstance(asset, dict) and asset.get("artifact_id")}
     for figure in figures or []:
@@ -302,6 +306,8 @@ def validate_candidate_figure_sources_sync(db, candidate, figures) -> None:
                 raise _invalid_figures()
             continue
         metadata = artifact.artifact_metadata if isinstance(artifact.artifact_metadata, dict) else {}
+        if zjw and metadata.get("kind") == ZJW_SOLUTION_CROP:
+            continue  # 已按解析原图的坐标和本题证据校验。
         part = parts.get(metadata.get("source_part_id"))
         if (artifact.artifact_type != "question_figure"
             or metadata.get("derived_from") != "confirmed_part_png"
