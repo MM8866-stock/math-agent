@@ -23,6 +23,7 @@ import {
   rectWithinPart,
   refreshSourceMaterials,
   roleLabel,
+  solutionFigureReviewMessage,
   sourceJobId,
   sourceStateLabel,
   type CandidateFigureSource,
@@ -412,6 +413,7 @@ export function SourceBundleViewer({
   const activePartUrl = selected && display ? display.partUrls[selected.part_id] : undefined
   const solutionPart = isZjwQuestion && (selected?.role === 'answer_solution' || selected?.role === 'solution') ? selected : null
   const solutionImageSha = solutionPart?.image_sha256
+  const solutionFigureNotice = isZjwQuestion && onSaveSolutionFigures ? solutionFigureReviewMessage(evidence) : null
 
   return (
     <section aria-label="确认材料对照" className="flex min-h-[42rem] min-w-0 flex-col rounded-xl border border-slate-200 bg-white p-4 xl:sticky xl:top-6 xl:max-h-[calc(100vh-3rem)] xl:overflow-y-auto">
@@ -469,6 +471,7 @@ export function SourceBundleViewer({
             ) : null}
           </div>
           {loaded?.issues.map((issue) => <p key={issue} role="alert" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">{issue}</p>)}
+          {solutionFigureNotice ? <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">{solutionFigureNotice}</p> : null}
           {imageProblem ? (
             <p role="alert" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
               {imageProblem}

@@ -16,7 +16,9 @@ from app.services.imports.limits import MAX_ASSET_BYTES, MAX_QUESTION_IMAGE_BYTE
 from app.services.imports.option_prefixes import option_display_preview, prefix_conflicts, source_body_markers
 from app.services.imports.recognition import PIPELINE_ZJW_QUESTION
 from app.services.questions.content_provenance import candidate_content_provenance
+from app.services.questions.solution_figures import solution_crop_refs, verified_solution_crops
 from app.services.questions.source_review import content_hash_of, load_current_bundle
+from app.services.zjw.solution_figure_detection import SOLUTION_FIGURE_FIELD, ZJW_SOLUTION_CROP
 
 logger = logging.getLogger(__name__)
 
@@ -108,6 +110,29 @@ def source_context(job) -> dict:
     return {"pipeline_version": inputs.get("pipeline_version"), "source_edition": inputs.get("source_edition")}
 
 
+def _review_materials(db, job, candidate, bundle: dict) -> tuple[list[dict], list[dict]]:
+    images = _read_images(db, job, bundle)
+    if bundle.get("source_type") != "zjw_question" or not solution_crop_refs(candidate.split_evidence or {}):
+        return images, []
+    assets = []
+    image_ids = {image["image_id"] for image in images}
+    total_bytes = sum(len(image["data"]) for image in images)
+    for index, (ref, data) in enumerate(verified_solution_crops(db, job, candidate, bundle), start=1):
+        figure_id = f"solution-crop-{index:03d}"
+        image_id = f"figure:{figure_id}"
+        if image_id in image_ids:
+            raise ReviewFailure("ai_review_source_invalid", "审核来源图片编号重复")
+        total_bytes += len(data)
+        if total_bytes > MAX_QUESTION_IMAGE_BYTES:
+            raise ReviewFailure("ai_review_source_too_large", "本题全部审核图片超过容量限制，请人工核对")
+        assets.append({
+            "figure_id": figure_id, "source_part_id": ref["source_part_id"], "rect": ref["rect"],
+            "artifact_id": ref["artifact_id"], "sha256": ref["sha256"], "kind": ZJW_SOLUTION_CROP,
+        })
+        images.append(_image(image_id, f"figure:{ref['source_part_id']}", data, ref["sha256"], "image/png"))
+    return images, assets
+
+
 def image_manifest(request: dict) -> list[dict]:
     return [{key: value for key, value in image.items() if key != "data"} for image in request["images"]]
 
@@ -132,12 +157,16 @@ def _split_formula_images(job, bundle: dict, images: list[dict]) -> tuple[list[d
 def recheck_materials(db, job, candidate, request: dict) -> None:
     """保存前再次验证真图字节；包括 ZJW（load_current_bundle 本身只核元数据）。"""
     bundle = load_current_bundle(db, job, candidate, expected_hash=request["bundle_hash"])
-    images = _read_images(db, job, bundle)
+    images, crops = _review_materials(db, job, candidate, bundle)
     verified_formulas = request["bundle"].get(VERIFIED_FORMULA_IMAGES, [])
     omitted = []
     if verified_formulas:
         images, omitted = _split_formula_images(job, bundle, images)
-    if (source_context(job) != request["source_context"] or omitted != verified_formulas
+    expected_crops = [
+        asset for asset in request["bundle"].get("figure_assets") or []
+        if isinstance(asset, dict) and asset.get("kind") == ZJW_SOLUTION_CROP
+    ]
+    if (source_context(job) != request["source_context"] or omitted != verified_formulas or crops != expected_crops
             or image_manifest({"images": images}) != image_manifest(request)):
         raise ReviewFailure("ai_review_source_changed", "审核期间来源材料发生变化，请人工核对")
 
@@ -190,7 +219,8 @@ def prepare_request(db, job, candidate, *, binding: dict) -> dict:
     """返回纯值请求；调用者必须结束读取事务后才能交给 reviewer/HTTP 网关。"""
     evidence = candidate.split_evidence or {}
     bundle = load_current_bundle(db, job, candidate, expected_hash=evidence.get("bundle_hash"))
-    images, verified_formulas = _split_formula_images(job, bundle, _read_images(db, job, bundle))
+    images, crops = _review_materials(db, job, candidate, bundle)
+    images, verified_formulas = _split_formula_images(job, bundle, images)
     public_bundle = {
         key: deepcopy(bundle[key]) for key in (
             "question_key", "question_no", "source_type", "region_revision", "bundle_hash",
@@ -204,7 +234,7 @@ def prepare_request(db, job, candidate, *, binding: dict) -> dict:
     public_bundle["figure_assets"] = [
         {key: deepcopy(figure[key]) for key in _FIGURE_FIELDS if key in figure}
         for figure in bundle.get("figure_assets") or []
-    ]
+    ] + crops
     if verified_formulas:
         public_bundle[VERIFIED_FORMULA_IMAGES] = verified_formulas
     if (job.stage_inputs or {}).get("pipeline_version") == PIPELINE_ZJW_QUESTION:
@@ -242,6 +272,13 @@ def prepare_request(db, job, candidate, *, binding: dict) -> dict:
     public_bundle["option_body_markers"] = source_body_markers(bundle, student=context.get("source_edition") == "student")
     schema = review_wire_schema(job.stage_inputs.get("ai_review", {}))
     prompt = V7_PROMPT if schema == TRANSCRIPTION_V7_SCHEMA else V6_PROMPT
+    if SOLUTION_FIGURE_FIELD in evidence or crops:
+        prompt += (
+            "\n组卷网解析原图中的真实独立示意图须逐幅核对。派生解析图 kind=zjw_solution_crop，"
+            "role 必须是 solution，无选项标签。把每幅裁图与所属整张解析原图对照：标注和线条须完整、"
+            "顺序须对应原文、不应夹带不属于图的文字段落。发现漏图、截断、夹带、次序错误或无法确定时报告图文疑问，"
+            "不能通过改角色或换标签来修复裁图。即使当前配图为空，也要检查原解析中有无遗漏的示意图。"
+        )
     request = {
         "schema": SCHEMA, "response_schema": schema,
         "job_id": str(job.id), "candidate_id": str(candidate.id),

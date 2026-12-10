@@ -127,7 +127,7 @@ class SolutionFigureSelection(BaseModel):
     source_part_id: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
     image_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     rects: list[tuple[_ImageCoordinate, _ImageCoordinate, _ImageCoordinate, _ImageCoordinate]] = Field(
-        min_length=1, max_length=32,
+        max_length=32,
     )
     confirm_fewer: bool = Field(default=False, strict=True)
     reason: str = Field(min_length=1, max_length=4000)

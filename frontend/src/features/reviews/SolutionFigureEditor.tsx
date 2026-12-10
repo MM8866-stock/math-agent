@@ -203,14 +203,16 @@ export function SolutionFigureEditor({
             {fewer ? (
               <label className="flex items-start gap-2 rounded border border-amber-200 bg-amber-50 p-2 text-sm text-amber-950">
                 <input type="checkbox" checked={confirmFewer} disabled={disabled} onChange={(event) => setConfirmFewer(event.target.checked)} className="mt-1" />
-                我已重新对照原图，确认配图从 {savedRects.length} 幅调整为 {selections.length} 幅。
+                {selections.length === 0
+                  ? '我已重新对照原图，确认这张解析原图没有配图。'
+                  : `我已重新对照原图，确认配图从 ${savedRects.length} 幅调整为 ${selections.length} 幅。`}
               </label>
             ) : null}
           </div>
         </div>
         <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 p-4">
           <p className="text-sm text-slate-600">{pendingCoordinates ? '请先应用修改后的图框坐标。' : '保存后请核对解析配图并重新通过审核。'}</p>
-          <button type="button" disabled={disabled || pendingCoordinates || (fewer && !confirmFewer) || !selections.length || !reason.trim()} onClick={() => void save()} className="rounded bg-slate-900 px-4 py-2 text-sm font-medium text-white disabled:opacity-50">保存解析配图</button>
+          <button type="button" disabled={disabled || pendingCoordinates || (fewer && !confirmFewer) || (!selections.length && !fewer) || !reason.trim()} onClick={() => void save()} className="rounded bg-slate-900 px-4 py-2 text-sm font-medium text-white disabled:opacity-50">保存解析配图</button>
         </footer>
       </div>
     </dialog>

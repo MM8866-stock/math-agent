@@ -6,6 +6,7 @@ from copy import deepcopy
 import re
 
 from app.services.questions.option_figures import OPTION_LABELS
+from app.services.zjw.solution_figure_detection import ZJW_SOLUTION_CROP
 
 VERIFIED_FORMULA_IMAGES = "_verified_formula_images"
 
@@ -261,6 +262,8 @@ def corrected_figures(value: list[dict], candidate: dict, bundle: dict, images: 
     result = []
     for ref, asset in bound:
         row = rows[asset["figure_id"]]
+        if asset.get("kind") == ZJW_SOLUTION_CROP and row["role"] != "solution":
+            raise FigureBindingError("figure_mapping_incomplete", "解析原图派生配图仅能归属解析，疑似错框须人工核对")
         updated = deepcopy(ref)
         updated["role"] = row["role"]
         # 缺省与显式 null 的含义一致；不制造仅新增 null 的虚假修复。

@@ -384,6 +384,14 @@ function recordOf(value: unknown): Record<string, unknown> | null {
   return value as Record<string, unknown>
 }
 
+/** 提醒审核员核对机器定位的裁图，或在定位不确定时直接查看原图。 */
+export function solutionFigureReviewMessage(evidence: unknown): string | null {
+  const status = recordOf(recordOf(evidence)?.solution_figure_detection)?.status
+  if (status === 'found') return '系统已预选解析配图。请对照解析原图，核对每幅图的线条、标注和顺序，必要时改框后再通过审核。'
+  if (status === 'uncertain') return '解析配图定位不确定。请打开解析原图核对。有示意图时，请框选补齐后再审核。'
+  return null
+}
+
 function textOf(value: unknown): string | null {
   return typeof value === 'string' && value.length > 0 ? value : null
 }

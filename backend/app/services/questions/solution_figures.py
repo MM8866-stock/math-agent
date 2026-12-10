@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 import hashlib
 import json
 import uuid
@@ -23,16 +24,20 @@ from app.services.questions.source_review import (
     rect_within,
     revoke_content_approval,
 )
+from app.services.zjw.solution_figure_detection import (
+    SOLUTION_FIGURE_FIELD,
+    SOLUTION_FIGURE_REVIEW_REASON,
+    SOLUTION_IMAGE_RECT,
+    SOLUTION_PART_ROLES,
+    ZJW_SOLUTION_CROP as ZJW_SOLUTION_CROP,
+)
 from app.utils.errors import BusinessError, ErrorCode
 
 
-ZJW_SOLUTION_CROP = "zjw_solution_crop"
-_IMAGE_RECT = [0, 0, 1000, 1000]
-_SOLUTION_ROLES = frozenset({"solution", "answer_solution"})
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
 
-def _crop_refs(evidence: dict) -> list[dict]:
+def solution_crop_refs(evidence: dict) -> list[dict]:
     refs = evidence.get("figure_refs")
     return [
         ref for ref in refs if isinstance(ref, dict) and ref.get("kind") == ZJW_SOLUTION_CROP
@@ -41,7 +46,7 @@ def _crop_refs(evidence: dict) -> list[dict]:
 
 def solution_crop_refs_match(evidence: dict, figures: list) -> bool:
     """每个解析框保留对应的候选配图、角色及相对顺序。"""
-    refs = _crop_refs(evidence)
+    refs = solution_crop_refs(evidence)
     if not refs:
         return True
     ids = {ref["artifact_id"] for ref in refs if isinstance(ref.get("artifact_id"), str)}
@@ -73,25 +78,21 @@ def replace_solution_figures(
     if bundle.get("source_type") != "zjw_question":
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "仅支持从组卷网逐题解析原图框选配图")
     part = next((item for item in bundle["parts"] if item["part_id"] == selection.source_part_id), None)
-    if part is None or part.get("role") not in _SOLUTION_ROLES:
+    if part is None or part.get("role") not in SOLUTION_PART_ROLES:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "请选择当前题的解析原图")
     if part.get("image_sha256") != selection.image_sha256:
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "解析原图已变化，请重新加载")
     if len(set(selection.rects)) != len(selection.rects):
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "解析配图包含重复选框")
-    replaced_refs = [ref for ref in _crop_refs(evidence) if ref.get("source_part_id") == part["part_id"]]
+    replaced_refs = [ref for ref in solution_crop_refs(evidence) if ref.get("source_part_id") == part["part_id"]]
+    if not selection.rects and not replaced_refs:
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "当前解析原图没有已保存的配图可移除")
     if len(selection.rects) < len(replaced_refs) and not selection.confirm_fewer:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "配图数量减少，请核对原图中的全部示意图并确认后保存")
     rects = [list(rect) for rect in selection.rects]
     png, _ = read_source_material(db, job, candidate, kind="part", part_id=part["part_id"])
-    crops = []
-    total_bytes = 0
     try:
-        for rect, cropped in zip(rects, crop_confirmed_part_pngs(png, _IMAGE_RECT, rects), strict=True):
-            total_bytes += len(cropped)
-            if total_bytes > MAX_QUESTION_IMAGE_BYTES:
-                raise ValueError("solution crops exceed question image capacity")
-            crops.append((rect, cropped))
+        crops = crop_solution_part(png, rects) if rects else []
     except ValueError as exc:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "解析配图的选框无效、越界或图片超限") from exc
 
@@ -115,7 +116,7 @@ def replace_solution_figures(
         )
     figures = [item for item, artifact_id in zip(previous_figures, figure_ids, strict=True) if artifact_id not in replaced_ids]
     new_crops = [
-        _persist_crop(db, job, candidate, bundle, part, rect, cropped, created_uploads=created_uploads)
+        persist_solution_crop(db, job, candidate, bundle, part, rect, cropped, created_uploads=created_uploads)
         for rect, cropped in crops
     ]
     refs[ref_position:ref_position] = [ref for ref, _ in new_crops]
@@ -123,8 +124,24 @@ def replace_solution_figures(
     if refs == previous_refs and figures == previous_figures:
         return False
 
+    problems = [item for item in evidence.get("problems") or [] if item != SOLUTION_FIGURE_REVIEW_REASON]
+    if (
+        not refs and "figure_asset_missing" in problems
+        and not solution_crop_refs_match({"figure_refs": replaced_refs}, previous_figures)
+    ):
+        from app.services.questions.publishing import unresolved_zjw_content_assets
+
+        # 末组剪除时没有余下的引用可供通用门禁重算，只消除可归因到被移除图框的缺失。
+        if not unresolved_zjw_content_assets(bundle, candidate, evidence):
+            problems.remove("figure_asset_missing")
     candidate.figures = figures
-    candidate.split_evidence = {**evidence, "figure_refs": refs, "requires_human_review": True}
+    updated_evidence = {
+        **evidence, "figure_refs": refs, "requires_human_review": True,
+        "problems": problems,
+    }
+    if SOLUTION_FIGURE_FIELD in evidence or not rects:
+        updated_evidence[SOLUTION_FIGURE_FIELD] = {"status": "reviewer_selected"}
+    candidate.split_evidence = updated_evidence
     mark_human_content_provenance(candidate, ("figures",), candidate=True)
     # 当前向量来自题干、选项和题干公式，本操作只改变解析配图。
     revoke_content_approval(candidate, invalidate_embedding=False)
@@ -132,7 +149,21 @@ def replace_solution_figures(
     return True
 
 
-def _persist_crop(
+def crop_solution_part(
+    png: bytes, rects: list[list[float]], *, max_bytes: int = MAX_QUESTION_IMAGE_BYTES,
+) -> list[tuple[list[float], bytes]]:
+    """同一张原图只解码一次；在任何配图入库前核对整组裁图容量。"""
+    crops = []
+    total_bytes = 0
+    for rect, cropped in zip(rects, crop_confirmed_part_pngs(png, SOLUTION_IMAGE_RECT, rects), strict=True):
+        total_bytes += len(cropped)
+        if total_bytes > max_bytes:
+            raise ValueError("solution crops exceed question image capacity")
+        crops.append((rect, cropped))
+    return crops
+
+
+def persist_solution_crop(
     db, job, candidate, bundle: dict, part: dict, rect: list[float], cropped: bytes,
     *, created_uploads: list[StoredUpload],
 ) -> tuple[dict, dict]:
@@ -191,23 +222,33 @@ def _persist_crop(
     return ref, figure
 
 
-def _read_crop_artifact(db, job, artifact_id, digest) -> ProcessingArtifact:
-    artifact, _file, _content = read_verified_artifact(
+def _read_crop_artifact(db, job, artifact_id, digest) -> bytes:
+    _artifact, _file, content = read_verified_artifact(
         db, job, artifact_id, expected_types={"question_figure"}, expected_file_types={"question_figure"},
         max_bytes=MAX_ASSET_BYTES, expected_sha=digest, mime_types={"image/png"}, magic=(_PNG_SIGNATURE,),
     )
-    return artifact
+    return content
 
 
 def require_solution_figure_sources(db, job, candidate, bundle: dict, figures: list) -> None:
     """定稿时核对选框用途、顺序、当前材料归属和实际裁图字节。"""
+    for _ in _verified_solution_crops(db, job, candidate, bundle, figures):
+        pass
+
+
+def verified_solution_crops(db, job, candidate, bundle: dict) -> Iterator[tuple[dict, bytes]]:
+    """按当前图框读取已核验的派生字节，供独立审核与原解析图一起读取。"""
+    return _verified_solution_crops(db, job, candidate, bundle, candidate.figures or [])
+
+
+def _verified_solution_crops(db, job, candidate, bundle: dict, figures: list) -> Iterator[tuple[dict, bytes]]:
     evidence = candidate.split_evidence or {}
     if not solution_crop_refs_match(evidence, figures):
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "解析配图缺失、顺序或归属变化，请重新核对")
-    refs = {ref["artifact_id"]: ref for ref in _crop_refs(evidence)}
+    refs = {ref["artifact_id"]: ref for ref in solution_crop_refs(evidence)}
     source_assets = {str(asset.get("artifact_id")) for asset in bundle.get("figure_assets") or []}
     parts = {
-        part["part_id"]: part for part in bundle["parts"] if part.get("role") in _SOLUTION_ROLES
+        part["part_id"]: part for part in bundle["parts"] if part.get("role") in SOLUTION_PART_ROLES
     }
     for figure in figures:
         artifact_id = figure["artifact_id"]
@@ -232,8 +273,8 @@ def require_solution_figure_sources(db, job, candidate, bundle: dict, figures: l
             or metadata.get("source_sha256") != part["image_sha256"]
             or ref.get("source_sha256") != part["image_sha256"]
             or metadata.get("rect") != ref.get("rect")
-            or not rect_within(_IMAGE_RECT, ref.get("rect"))
+            or not rect_within(SOLUTION_IMAGE_RECT, ref.get("rect"))
             or not ref.get("sha256")
         ):
             raise BusinessError(ErrorCode.VERSION_CONFLICT, "解析配图来源校验失败")
-        _read_crop_artifact(db, job, artifact_id, ref["sha256"])
+        yield ref, _read_crop_artifact(db, job, artifact_id, ref["sha256"])

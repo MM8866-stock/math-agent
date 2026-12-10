@@ -67,6 +67,7 @@ PIPELINE_REGION = "region-v1"
 PIPELINE_LEGACY = "legacy_markdown"
 PIPELINE_MINERU_REGION = "mineru-region-v1"
 PIPELINE_ZJW_QUESTION = "zjw-question-llm-v1"
+ZJW_SOLUTION_FIGURE_PROMPT_VERSION = "zjw-question-vision-v5"
 REGION_PIPELINES = {PIPELINE_REGION, PIPELINE_MINERU_REGION}
 MODE_VISION = "vision_llm"
 MODE_MINERU = "mineru_llm"  # 历史文本识别模式，不改变旧快照含义。
@@ -426,7 +427,9 @@ async def _freeze_region_selection(
     else:
         if "source_edition" not in edition:
             raise BusinessError(ErrorCode.VALIDATION_ERROR, "组卷网逐题导入必须选择学生版或解析版")
-        fields["extract_prompt_version"] = "zjw-question-vision-v3"
+        fields["extract_prompt_version"] = (
+            ZJW_SOLUTION_FIGURE_PROMPT_VERSION if edition["source_edition"] == "annotated" else "zjw-question-vision-v3"
+        )
         extract = await _freeze_binding(db, VISION_PURPOSE, images=True)
         if extract.get("supports_images") is not True:
             raise _recognition_unavailable(VISION_PURPOSE, "必须支持图片")
