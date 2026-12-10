@@ -112,6 +112,33 @@ describe('按卷审核与拒绝题重生成', () => {
     await screen.findByText(/当前筛选 3 题/)
   })
 
+  it.each(['由余弦定理求解。', null])('已通过题的查看记录按序显示解析配图（解析文字 %s）', async (solutionText) => {
+    const approved = row(7, { status: 'approved', review_route: 'approved' })
+    const state = serve([approved])
+    const figure = (artifact_id: string, role: 'stem' | 'solution') => ({
+      artifact_id, role, path: `/api/v1/question-candidates/${approved.id}/figures/${artifact_id}`,
+    })
+    const first = figure('solution-a', 'solution')
+    const second = figure('solution-b', 'solution')
+    const reviewContext = context(approved)
+    server.use(http.get(`${BASE}/question-candidates/${approved.id}/review-context`, () => HttpResponse.json({
+      ...reviewContext,
+      candidate: {
+        ...reviewContext.candidate,
+        solution_text: solutionText,
+        figures: [figure('stem-a', 'stem'), first, second],
+      },
+    })))
+
+    await renderAll(<PaperReviewCenter initialPaperId={PAPER} />)
+    await userEvent.setup().click(await screen.findByRole('button', { name: '查看题目' }))
+    const record = within(screen.getByRole('region', { name: '候选题记录' }))
+    const images = within(await record.findByRole('region', { name: '解析配图' })).getAllByRole('img')
+    expect(images.map((image) => image.getAttribute('src'))).toEqual([first.path, second.path])
+    if (solutionText) expect(record.getByText(solutionText)).toBeVisible()
+    expect(state.writes).toHaveLength(0)
+  })
+
   it('审核中心按服务端试卷分页，拒绝和复审数可见，链接保留试卷身份', async () => {
     const requests: string[] = []
     server.use(http.get(`${BASE}/reviews/papers`, ({ request }) => {
