@@ -12,7 +12,7 @@ import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } fro
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 
 import type { CandidateDto, CandidatePatchDto, ReviewBatchDto, ReviewContextDto, ReviewItemDto, ReviewListParams, ReviewPresentationDto, SolutionFigureRect } from '@/lib/api'
-import { approveCandidate, batchReviews, getImportRegions, getReviewContext, linkDuplicateCandidate, listReviews, rejectCandidate, reopenImportRegions, saveSolutionFigures, updateCandidate } from '@/lib/api'
+import { approveCandidate, batchReviews, getImportRegions, getReviewContext, getSourceComparison, linkDuplicateCandidate, listReviews, rejectCandidate, reopenImportRegions, saveSolutionFigures, updateCandidate } from '@/lib/api'
 import { useCurrentUser } from '@/lib/auth/useCurrentUser'
 import { toErrorView } from '@/lib/view-models/errors'
 import { CandidateEditor, type CandidateDraft } from './CandidateEditor'
@@ -28,6 +28,7 @@ import { sourceMaterialCacheGeneration, subscribeSourceMaterialInvalidation } fr
 import { isOptionLabel, optionBindingProblem, storedOptions, type OptionDraft } from '@/lib/question-options'
 
 import { SingleQuestionReparseDialog } from './SingleQuestionReparseDialog'
+import { savedSolutionFigureRects, type SolutionFigureRefresh } from './SolutionFigureEditor'
 interface BatchSnapshotItem {
   id: string
   version: number
@@ -949,9 +950,12 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
     }
   }
 
-  const saveCroppedSolution = async (partId: string, imageSha: string, rects: SolutionFigureRect[], reason: string, confirmFewer: boolean) => {
-    if (!context || busy || dirty || reparsePending || submissionDisabled || selectedIdRef.current !== context.candidate.id) return false
-    const candidate = context.candidate
+  const saveCroppedSolution = async (
+    partId: string, imageSha: string, rects: SolutionFigureRect[], reason: string, confirmFewer: boolean,
+    revision = context,
+  ) => {
+    if (!revision || busy || dirty || reparsePending || submissionDisabled || selectedIdRef.current !== revision.candidate.id) return false
+    const candidate = revision.candidate
     const decision = reviewTokens(candidate)
     if (decision.kind !== 'confirmed') return false
     setBusy(true)
@@ -969,18 +973,43 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
         ...(confirmFewer ? { confirm_fewer: true } : {}),
       })
       if (selectedIdRef.current !== candidate.id) return true
-      applyCandidate(updated, context.presentation)
+      setContext({ ...revision, candidate: updated })
+      applyCandidate(updated, revision.presentation)
       setNotice(`已保存 ${rects.length} 幅解析配图，请核对后重新通过本题审核。`)
       return true
-    } catch (cause) {
-      if (selectedIdRef.current === candidate.id && toErrorView(cause).conflict) {
-        await handleConflict()
-        return true
-      }
-      throw cause
     } finally {
       setBusy(false)
     }
+  }
+
+  const refreshCroppedSolution = async (partId: string, imageSha: string, previousVersion: number): Promise<SolutionFigureRefresh> => {
+    if (!context) return { message: '无法核对当前题目。' }
+    const before = context.candidate
+    const [latest, comparison] = await Promise.all([getReviewContext(before.id), getSourceComparison(before.id)])
+    const current = latest.candidate
+    const tokens = reviewTokens(current)
+    if (selectedIdRef.current !== before.id || current.id !== before.id || latest.paper.id !== context.paper.id
+      || current.status !== 'review_required' || latest.formal_question
+      || current.regeneration_status === 'queued' || current.regeneration_status === 'running') {
+      return { message: '本题的审核状态已变化，当前图框和理由仍可查看。' }
+    }
+    if (tokens.kind !== 'confirmed' || comparison.candidate_id !== current.id
+      || comparison.version !== current.version || comparison.content_hash !== tokens.contentHash || comparison.bundle_hash !== tokens.bundleHash) {
+      return { message: '未取得一致的最新版本，请重新加载后核对。' }
+    }
+    if (tokens.bundleHash !== before.bundle_hash || comparison.source_type !== 'zjw_question'
+      || !comparison.parts.some((part) => part.part_id === partId && part.image_sha256 === imageSha
+        && (part.role === 'answer_solution' || part.role === 'solution'))) {
+      return { message: '解析原图或来源材料已变化。当前图框和理由仍可查看，需要根据新原图重新框选。' }
+    }
+    if (current.version <= previousVersion) {
+      return { message: '候选题版本未更新。请先处理上面的材料核验提示，再重新加载。' }
+    }
+    return { revision: {
+      version: current.version,
+      savedRects: savedSolutionFigureRects(current.split_evidence, partId),
+      save: (rects, reason, confirmFewer) => saveCroppedSolution(partId, imageSha, rects, reason, confirmFewer, latest),
+    } }
   }
 
   const reopenCrop = async () => {
@@ -1152,6 +1181,7 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
                 onReadiness={onSourceReadiness}
                 onMaterialVerification={onMaterialVerification}
                 onSaveSolutionFigures={context.candidate.status === 'review_required' && !context.formal_question ? saveCroppedSolution : undefined}
+                onRefreshSolutionFigures={refreshCroppedSolution}
                 solutionFiguresDisabled={busy || dirty || reparsePending || submissionDisabled}
                 onReopenCrop={askReopenCrop}
                 reopenDisabled={busy || submissionDisabled}

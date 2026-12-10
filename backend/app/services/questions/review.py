@@ -687,9 +687,12 @@ async def _approve_mineru_candidate(db, *, candidate, job, identity, bundle_hash
             "Candidate content is not ready for approval: " + ", ".join(blockers),
         )
     def _load_bundle(sync):
+        from app.services.questions.zjw_formula_confirmation import require_current_stem_formula_confirmation
+
         current = locked if locked is not None and locked.matches(sync, job.id, identity=identity) else None
         fresh = current.job if current is not None else sync.get(ImportJob, job.id, populate_existing=True)
-        return _load_bundle_with_context(sync, fresh, candidate, expected_hash=bundle_hash)
+        bundle = _load_bundle_with_context(sync, fresh, candidate, expected_hash=bundle_hash)
+        require_current_stem_formula_confirmation(sync, fresh, candidate, bundle)
 
     await db.run_sync(_load_bundle)
     evidence = candidate.split_evidence or {}

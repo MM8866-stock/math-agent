@@ -1,5 +1,6 @@
 'use client'
 
+import { isAxiosError } from 'axios'
 import { useEffect, useRef, useState, type PointerEvent } from 'react'
 import type { SolutionFigureRect } from '@/lib/api'
 import { toErrorView } from '@/lib/view-models/errors'
@@ -12,6 +13,20 @@ interface Selection {
   id: number
   rect: SolutionFigureRect
 }
+
+export interface SolutionFigureRevision {
+  version: number
+  savedRects: SolutionFigureRect[]
+  save: (rects: SolutionFigureRect[], reason: string, confirmFewer: boolean) => Promise<boolean>
+}
+
+export type SolutionFigureRefresh = { revision: SolutionFigureRevision } | { message: string }
+
+const sourceConflictMessages = new Set([
+  '题干公式的原始图片无法核验，请重新加载',
+  '题干公式的既有核验已失效，请重新核对',
+  '解析原图已变化，请重新加载',
+])
 
 function bounds(start: Point, end: Point): SolutionFigureRect {
   return [Math.min(start[0], end[0]), Math.min(start[1], end[1]), Math.max(start[0], end[0]), Math.max(start[1], end[1])]
@@ -37,29 +52,35 @@ export function savedSolutionFigureRects(evidence: unknown, sourcePartId: string
 
 export function SolutionFigureEditor({
   imageUrl,
-  savedRects,
+  initialRevision,
   disabled,
-  onSave,
+  onRefresh,
   onClose,
   onImageError,
 }: {
   imageUrl: string
-  savedRects: SolutionFigureRect[]
+  initialRevision: SolutionFigureRevision
   disabled: boolean
-  onSave: (rects: SolutionFigureRect[], reason: string, confirmFewer: boolean) => Promise<boolean>
+  onRefresh: (version: number) => Promise<SolutionFigureRefresh>
   onClose: () => void
   onImageError: () => void
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
-  const nextId = useRef(savedRects.length)
+  const nextId = useRef(initialRevision.savedRects.length)
   const start = useRef<Point | null>(null)
-  const [selections, setSelections] = useState<Selection[]>(() => savedRects.map((rect, id) => ({ id, rect })))
+  const [selections, setSelections] = useState<Selection[]>(() => initialRevision.savedRects.map((rect, id) => ({ id, rect })))
   const [selected, setSelected] = useState<number | null>(null)
   const [coordinates, setCoordinates] = useState<string[]>(['', '', '', ''])
   const [dragRect, setDragRect] = useState<SolutionFigureRect | null>(null)
   const [reason, setReason] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [confirmFewer, setConfirmFewer] = useState(false)
+  const [conflict, setConflict] = useState<{ version: number; message: string } | null>(null)
+  const [latest, setLatest] = useState<SolutionFigureRevision | null>(null)
+  const [confirmedLatest, setConfirmedLatest] = useState(false)
+  const [refreshing, setRefreshing] = useState(false)
+  const revision = latest ?? initialRevision
+  const savedRects = revision.savedRects
   const selectedRect = selections.find((entry) => entry.id === selected)?.rect
   const pendingCoordinates = selectedRect
     ? coordinates.some((value, index) => value === '' || Number(value) !== selectedRect[index])
@@ -114,9 +135,38 @@ export function SolutionFigureEditor({
   const save = async () => {
     setError(null)
     try {
-      if (await onSave(selections.map(({ rect }) => rect), reason.trim(), fewer && confirmFewer)) onClose()
+      if (await revision.save(selections.map(({ rect }) => rect), reason.trim(), fewer && confirmFewer)) onClose()
+    } catch (cause) {
+      const view = toErrorView(cause)
+      if (view.conflict || (isAxiosError(cause) && cause.response?.status === 409)) {
+        const detail: unknown = isAxiosError(cause) ? cause.response?.data?.error?.message : null
+        const message = typeof detail === 'string' && sourceConflictMessages.has(detail) ? detail : '候选题版本已变化'
+        setConflict({ version: revision.version, message })
+        setLatest(null)
+        setConfirmedLatest(false)
+        setConfirmFewer(false)
+      } else {
+        setError(view.message)
+      }
+    }
+  }
+
+  const refresh = async () => {
+    if (!conflict || refreshing) return
+    setRefreshing(true)
+    setError(null)
+    try {
+      const result = await onRefresh(conflict.version)
+      if ('revision' in result) {
+        setLatest(result.revision)
+        setConflict(null)
+      } else {
+        setError(result.message)
+      }
     } catch (cause) {
       setError(toErrorView(cause).message)
+    } finally {
+      setRefreshing(false)
     }
   }
 
@@ -157,6 +207,7 @@ export function SolutionFigureEditor({
             >
               {/* eslint-disable-next-line @next/next/no-img-element -- 原图来自已授权的材料 Blob。 */}
               <img src={imageUrl} alt="用于框选配图的解析原图" draggable={false} onError={onImageError} className="block h-auto w-full" />
+              {latest?.savedRects.map((rect, index) => <FigureBox key={index} rect={rect} label={index + 1} active={false} saved />)}
               {selections.map(({ id, rect }, index) => (
                 <FigureBox key={id} rect={rect} label={index + 1} active={id === selected} />
               ))}
@@ -164,6 +215,23 @@ export function SolutionFigureEditor({
             </div>
           </div>
           <div className="space-y-3 border-slate-200 p-4 lg:max-h-[70dvh] lg:overflow-auto lg:border-l">
+            {conflict ? (
+              <div className="space-y-2 rounded border border-amber-200 bg-amber-50 p-2 text-sm text-amber-950">
+                <p role="status">{conflict.message}，已保留当前图框和理由。请加载最新版本后核对。</p>
+                <button type="button" onClick={() => void refresh()} disabled={disabled || refreshing} className="rounded border border-amber-400 px-2 py-1 font-medium disabled:opacity-50">
+                  {refreshing ? '正在加载最新版本…' : '加载最新版本'}
+                </button>
+              </div>
+            ) : null}
+            {latest ? (
+              <div className="space-y-2 rounded border border-amber-200 bg-amber-50 p-2 text-sm text-amber-950">
+                <p>最新版本 v{latest.version}，有 {latest.savedRects.length} 幅已保存配图。橙色虚线为已保存图框，蓝框为当前草稿。</p>
+                <label className="flex items-start gap-2">
+                  <input type="checkbox" checked={confirmedLatest} disabled={disabled} onChange={(event) => setConfirmedLatest(event.target.checked)} className="mt-1" />
+                  我已核对最新版本，将用当前选框替换已保存的解析配图。
+                </label>
+              </div>
+            ) : null}
             <div className="flex items-center justify-between gap-2">
               <h3 className="text-sm font-medium">配图顺序（{selections.length} 幅）</h3>
               {selected !== null ? <button type="button" onClick={() => select(null)} disabled={disabled} className="text-sm text-blue-700">结束编辑此框</button> : null}
@@ -212,22 +280,23 @@ export function SolutionFigureEditor({
         </div>
         <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 p-4">
           <p className="text-sm text-slate-600">{pendingCoordinates ? '请先应用修改后的图框坐标。' : '保存后请核对解析配图并重新通过审核。'}</p>
-          <button type="button" disabled={disabled || pendingCoordinates || (fewer && !confirmFewer) || (!selections.length && !fewer) || !reason.trim()} onClick={() => void save()} className="rounded bg-slate-900 px-4 py-2 text-sm font-medium text-white disabled:opacity-50">保存解析配图</button>
+          <button type="button" disabled={disabled || conflict !== null || (latest !== null && !confirmedLatest) || pendingCoordinates || (fewer && !confirmFewer) || (!selections.length && !fewer) || !reason.trim()} onClick={() => void save()} className="rounded bg-slate-900 px-4 py-2 text-sm font-medium text-white disabled:opacity-50">保存解析配图</button>
         </footer>
       </div>
     </dialog>
   )
 }
 
-function FigureBox({ rect: [left, top, right, bottom], label, active }: {
+function FigureBox({ rect: [left, top, right, bottom], label, active, saved = false }: {
   rect: SolutionFigureRect
   label?: number
   active: boolean
+  saved?: boolean
 }) {
   return <span
-    className={`pointer-events-none absolute border-2 ${active ? 'border-indigo-700 bg-indigo-400/15' : 'border-blue-500 bg-blue-400/10'}`}
+    className={`pointer-events-none absolute border-2 ${saved ? 'border-dashed border-amber-600' : active ? 'border-indigo-700 bg-indigo-400/15' : 'border-blue-500 bg-blue-400/10'}`}
     style={{ left: `${left / 10}%`, top: `${top / 10}%`, width: `${(right - left) / 10}%`, height: `${(bottom - top) / 10}%` }}
   >
-    {label === undefined ? null : <span className="absolute left-0 top-0 bg-blue-700 px-1 text-xs text-white">{label}</span>}
+    {label === undefined ? null : <span className={`absolute top-0 px-1 text-xs text-white ${saved ? 'right-0 bg-amber-700' : 'left-0 bg-blue-700'}`}>{label}</span>}
   </span>
 }

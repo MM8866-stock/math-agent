@@ -124,6 +124,10 @@ def replace_solution_figures(
     if refs == previous_refs and figures == previous_figures:
         return False
 
+    from app.services.questions.zjw_formula_confirmation import keep_stem_formula_confirmation
+
+    formula_confirmation = keep_stem_formula_confirmation(db, job, candidate, bundle)
+
     problems = [item for item in evidence.get("problems") or [] if item != SOLUTION_FIGURE_REVIEW_REASON]
     if (
         not refs and "figure_asset_missing" in problems
@@ -132,7 +136,7 @@ def replace_solution_figures(
         from app.services.questions.publishing import unresolved_zjw_content_assets
 
         # 末组剪除时没有余下的引用可供通用门禁重算，只消除可归因到被移除图框的缺失。
-        if not unresolved_zjw_content_assets(bundle, candidate, evidence):
+        if not unresolved_zjw_content_assets(bundle, candidate, evidence, job=job):
             problems.remove("figure_asset_missing")
     candidate.figures = figures
     updated_evidence = {
@@ -144,7 +148,7 @@ def replace_solution_figures(
     candidate.split_evidence = updated_evidence
     mark_human_content_provenance(candidate, ("figures",), candidate=True)
     # 当前向量来自题干、选项和题干公式，本操作只改变解析配图。
-    revoke_content_approval(candidate, invalidate_embedding=False)
+    revoke_content_approval(candidate, invalidate_embedding=False, stem_formula_confirmation=formula_confirmation)
     db.flush()
     return True
 

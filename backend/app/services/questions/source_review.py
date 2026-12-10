@@ -430,7 +430,10 @@ def approval_blockers(candidate: object) -> list[str]:
         and not ai_review_resolved
         and not _human_bound_formula_figure(candidate, evidence)
     ):
-        blockers.append("content_asset_formula_unconfirmed")
+        from app.services.questions.zjw_formula_confirmation import all_stem_formulas_confirmed
+
+        if not all_stem_formulas_confirmed(candidate, evidence):
+            blockers.append("content_asset_formula_unconfirmed")
     if (
         option_figure_gate_applies(candidate)
         and unbound_option_labels(getattr(candidate, "options_json", None), getattr(candidate, "figures", None))
@@ -481,12 +484,15 @@ def remember_human_decision(candidate, approval: dict, *, published_question_id:
 
 
 def revoke_content_approval(
-    candidate, *, invalidate_embedding: bool = True, embedding_content_changed: bool = True
+    candidate, *, invalidate_embedding: bool = True, embedding_content_changed: bool = True,
+    stem_formula_confirmation: dict | None = None,
 ) -> bool:
     """内容变化后撤销旧批准和依赖内容的去重建议，但保留用户刚写入的正文。"""
 
     if not is_mineru_region_candidate(candidate):
         return False
+    from app.services.questions.zjw_formula_confirmation import STEM_FORMULA_CONFIRMATION
+
     evidence = dict(candidate.split_evidence or {})
     evidence["content_hash"] = content_hash_of(candidate)
     if (
@@ -507,6 +513,11 @@ def revoke_content_approval(
     evidence.pop("system_approval", None)
     evidence.pop("published_question_id", None)
     problems = list(evidence.get("problems") or [])
+    had_formula_confirmation = evidence.pop(STEM_FORMULA_CONFIRMATION, None) is not None
+    if stem_formula_confirmation is not None:
+        evidence[STEM_FORMULA_CONFIRMATION] = stem_formula_confirmation
+    elif had_formula_confirmation and "content_asset_formula_unconfirmed" not in problems:
+        problems.append("content_asset_formula_unconfirmed")
     if not str(candidate.stem_text or "").strip():
         if "missing_stem" not in problems:
             problems.append("missing_stem")

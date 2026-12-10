@@ -192,14 +192,16 @@ def _material_pointer(candidate, job) -> str | None:
     return canonical_hash({"pointer": entry, "source": _job_source(job)})
 
 
-def _human_touched(candidate) -> bool:
+def _human_touched(candidate, *, include_decisions: bool = True) -> bool:
     evidence = _mapping(candidate.split_evidence)
     provenance = _mapping(evidence.get("content_provenance"))
     return bool(
-        evidence.get("human_content_edited") or evidence.get("human_approval")
+        evidence.get("human_content_edited")
         or evidence.get("generation_id") or evidence.get("regenerated_from_id")
-        or getattr(candidate, "reviewed_by", None)
-        or (getattr(candidate, "reviewed_at", None) and not evidence.get("system_approval"))
+        or (include_decisions and (
+            evidence.get("human_approval") or getattr(candidate, "reviewed_by", None)
+            or (getattr(candidate, "reviewed_at", None) and not evidence.get("system_approval"))
+        ))
         or any(_mapping(item).get("source") == "human" for item in provenance.values())
         or _mapping(evidence.get("regeneration")).get("status") in {"queued", "running", "completed"}
     )
@@ -276,10 +278,29 @@ def current_ai_review_passed(candidate, job) -> bool:
     会合法增加 ORM version。人工编辑标志、内容摘要、来源指针则必须一直保持有效。
     本函数不递归读取系统批准凭证，也不读取图片文件。
     """
+    return _replay_current_ai_review(candidate, job, include_human_decisions=True)
+
+
+def current_ai_review_supports_stem_formula(candidate, job) -> bool:
+    """仅给框选服务重放未改动正文的旧审核；此前的人工决定不改变阅卷材料。"""
+    return _replay_current_ai_review(candidate, job, include_human_decisions=False)
+
+
+def stem_formula_review_source_matches(candidate, job, record: dict) -> bool:
+    """确认范围缩小时，任务冻结的审核配置和原始材料身份仍须与旧审核一致。"""
+    return (
+        getattr(job, "id", None) == candidate.import_job_id
+        and record.get("config_fingerprint") == _configuration(job.stage_inputs)
+        and bool(record.get("source_fingerprint"))
+        and record["source_fingerprint"] == _material_pointer(candidate, job)
+    )
+
+
+def _replay_current_ai_review(candidate, job, *, include_human_decisions: bool) -> bool:
     try:
         if (not ai_review_enabled(getattr(job, "stage_inputs", None))
                 or getattr(job, "cancel_requested", False) or job.status == ImportJobStatus.cancelled
-                or not is_active_candidate(candidate) or _human_touched(candidate)
+                or not is_active_candidate(candidate) or _human_touched(candidate, include_decisions=include_human_decisions)
                 or candidate.status in {CandidateStatus.rejected, CandidateStatus.superseded}):
             return False
         evidence = _mapping(candidate.split_evidence)

@@ -866,6 +866,9 @@ def _candidate(candidate, *, detail=False, job=None):
     if detail:
         # 保留旧审核对照的 evidence ABI，只过滤本次新增的来源与 AI 审核数据。
         public_evidence = dict(evidence)
+        from app.services.questions.zjw_formula_confirmation import STEM_FORMULA_CONFIRMATION
+
+        public_evidence.pop(STEM_FORMULA_CONFIRMATION, None)
         if "content_provenance" in public_evidence:
             public_evidence["content_provenance"] = provenance
         if "ai_review" in public_evidence:

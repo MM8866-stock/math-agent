@@ -1,0 +1,154 @@
+"""解析改框后的当前人工批准与已有题干公式证据。"""
+
+import uuid
+
+import pytest
+from cryptography.fernet import Fernet
+from sqlalchemy import select
+
+from app.config import settings
+from app.models import File, ImportJob, PaperQuestion, ProcessingArtifact, QuestionCandidate
+from app.services.imports.ai_review import current_ai_review_passed, run_ai_review
+from app.services.imports.ai_review_contract import review_echo_token
+from app.services.imports.ai_review_transcription_v7 import TRANSCRIPTION_V7_SCHEMA
+from tests.test_ai_review_zjw_flow import _extract_zjw, _seed_review_binding
+from tests.test_zjw_solution_figures import RECTS, _snapshot, _tokens
+
+
+@pytest.fixture
+async def verified_formula_paper(
+    db_session, clean_business_tables, monkeypatch, tmp_path, no_outbound_model_calls,
+):
+    monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path / "storage")
+    monkeypatch.setattr(settings, "MODEL_SECRET_ENCRYPTION_KEY", Fernet.generate_key().decode())
+
+    def seed_and_verify(db):
+        job, paper, (candidate, sibling) = _extract_zjw(
+            db, monkeypatch, edition="annotated", question_count=2,
+            recognized_answer="42", recognized_solution="原文给出独立的示意图。", mixed_assets=True,
+        )
+        _seed_review_binding(db, job)
+        job.stage_inputs = {
+            **job.stage_inputs, "ai_review": {**job.stage_inputs["ai_review"], "response_schema": TRANSCRIPTION_V7_SCHEMA},
+        }
+        db.commit()
+
+        def independently_verify(request):
+            return {
+                "schema_version": TRANSCRIPTION_V7_SCHEMA,
+                "echo_token": review_echo_token(request),
+                "inspected_image_ids": [image["image_id"] for image in request["images"]],
+                "material": "complete",
+                "fields": {field: "match" if request["candidate"].get(field) else "absent" for field in (
+                    "stem_text", "options_json", "answer_text", "solution_text", "notes_text", "formulas", "figures",
+                )},
+                "confirmed_formula_figure_ids": [
+                    row["figure_id"] for row in request["bundle"]["extract_asset_decisions"] if row["kind"] == "formula"
+                ],
+            }
+
+        run_ai_review(db, job.id, reviewer=independently_verify)
+        db.refresh(candidate)
+        record = candidate.split_evidence["ai_review"]
+        assert record["status"] == "passed", record["issues"]
+        assert len(record["result"]["confirmed_formula_figure_ids"]) == 1
+        assert current_ai_review_passed(candidate, job)
+        return candidate.id, sibling.id, paper.id
+
+    try:
+        yield await db_session.run_sync(seed_and_verify)
+    finally:
+        await db_session.rollback()
+
+
+async def _save_crop(client, prefix, row, image_sha, rect):
+    saved = await client.put(prefix + "/solution-figures", json={
+        **_tokens(row), "image_sha256": image_sha, "source_part_id": "answer", "rects": [rect], "reason": "按原图调整解析框。",
+    })
+    assert saved.status_code == 200, saved.text
+    return saved.json()
+
+
+@pytest.mark.asyncio
+async def test_crop_only_edit_keeps_formula_disposition_and_requires_fresh_human_approval(
+    client, db_session, verified_formula_paper,
+):
+    candidate_id, sibling_id, paper_id = verified_formula_paper
+    prefix = f"/api/v1/question-candidates/{candidate_id}"
+    candidate = await _snapshot(client, candidate_id)
+    comparison = await client.get(prefix + "/source-comparison")
+    assert comparison.status_code == 200, comparison.text
+    answer = next(part for part in comparison.json()["parts"] if part["role"] == "answer_solution")
+
+    first_approval = await client.post(prefix + "/approve", json=_tokens(candidate))
+    assert first_approval.status_code == 200, first_approval.text
+    original = await _snapshot(client, candidate_id)
+    assert original["status"] == "approved"
+    saved = await _save_crop(client, prefix, original, answer["image_sha256"], RECTS[0])
+    [obsolete] = [figure for figure in saved["figures"] if figure["role"] == "solution"]
+    old_crop = await db_session.get(ProcessingArtifact, uuid.UUID(obsolete["artifact_id"]))
+    old_file = await db_session.get(File, old_crop.file_id)
+    (settings.STORAGE_ROOT / old_file.storage_key).unlink()
+    saved = await _save_crop(client, prefix, saved, answer["image_sha256"], RECTS[1])
+    assert saved["status"] == "review_required"
+    assert saved["ai_review"]["status"] == "stale"
+    assert not saved["split_evidence"].get("human_approval")
+    assert not saved["split_evidence"].get("system_approval")
+    assert [figure["role"] for figure in saved["figures"]] == ["stem", "solution"]
+    assert (await client.post(prefix + "/approve", json=_tokens(original))).status_code == 409
+    assert await db_session.scalar(select(PaperQuestion.id).where(PaperQuestion.paper_id == paper_id)) is None
+
+    # 只用现版本人工复审和此前获确认的题干公式来源，无第二次模型调用。
+    current_approval = await client.post(prefix + "/approve", json=_tokens(saved))
+    assert current_approval.status_code == 200, current_approval.text
+    sibling = await _snapshot(client, sibling_id)
+    finished = await client.post(f"/api/v1/question-candidates/{sibling_id}/approve", json=_tokens(sibling))
+    assert finished.status_code == 200, finished.text
+    assert len((await db_session.scalars(select(PaperQuestion.id).where(PaperQuestion.paper_id == paper_id))).all()) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("changed", [
+    {"stem_text": r"修改题干但保留公式 $\alpha$"},
+    {"options_json": {"options": [{"label": "A", "text": "修改选项原文"}]}},
+], ids=["stem", "option"])
+async def test_revising_formula_context_revokes_carry_over(client, verified_formula_paper, changed):
+    candidate_id, _, _ = verified_formula_paper
+    prefix = f"/api/v1/question-candidates/{candidate_id}"
+    original = await _snapshot(client, candidate_id)
+    comparison = await client.get(prefix + "/source-comparison")
+    assert comparison.status_code == 200, comparison.text
+    answer = next(part for part in comparison.json()["parts"] if part["role"] == "answer_solution")
+    saved = await _save_crop(client, prefix, original, answer["image_sha256"], RECTS[0])
+    updated = await client.patch(prefix, json={**_tokens(saved), **changed})
+    assert updated.status_code == 200, updated.text
+    approval = await client.post(prefix + "/approve", json=_tokens(updated.json()))
+    assert approval.status_code == 400, approval.text
+    assert "content_asset_formula_unconfirmed" in approval.text
+
+
+@pytest.mark.asyncio
+async def test_formula_carry_over_cannot_approve_changed_source_bytes(client, db_session, verified_formula_paper):
+    candidate_id, _, paper_id = verified_formula_paper
+    prefix = f"/api/v1/question-candidates/{candidate_id}"
+    original = await _snapshot(client, candidate_id)
+    comparison = await client.get(prefix + "/source-comparison")
+    assert comparison.status_code == 200, comparison.text
+    answer = next(part for part in comparison.json()["parts"] if part["role"] == "answer_solution")
+    saved = await _save_crop(client, prefix, original, answer["image_sha256"], RECTS[0])
+    candidate = await db_session.get(QuestionCandidate, candidate_id)
+    job = await db_session.get(ImportJob, candidate.import_job_id)
+    bundle = job.stage_outputs["zjw_questions"]["questions"][candidate.split_evidence["question_key"]]["bundle"]
+    [formula_id] = candidate.split_evidence["ai_review"]["result"]["confirmed_formula_figure_ids"]
+    asset = next(item for item in bundle["figure_assets"] if item["figure_id"] == formula_id)
+    artifact = await db_session.get(ProcessingArtifact, uuid.UUID(asset["artifact_id"]))
+    file = await db_session.get(File, artifact.file_id)
+    image = settings.STORAGE_ROOT / file.storage_key
+    png = image.read_bytes()
+    image.write_bytes(bytes([png[0] ^ 0xFF]) + png[1:])
+
+    approval = await client.post(prefix + "/approve", json=_tokens(saved))
+    assert approval.status_code == 409, approval.text
+    assert "题干公式的原始图片无法核验" in approval.text
+    assert (await _snapshot(client, candidate_id))["status"] == "review_required"
+    assert await db_session.scalar(select(PaperQuestion.id).where(PaperQuestion.paper_id == paper_id)) is None

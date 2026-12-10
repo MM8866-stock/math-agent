@@ -11,7 +11,7 @@ import type { SolutionFigureRect, SourceComparisonPartDto } from '@/lib/api'
 import { toErrorView } from '@/lib/view-models/errors'
 import { MineruReuseStatus } from './MineruReuseStatus'
 import { SourcePdfPreview } from './SourcePdfPreview'
-import { savedSolutionFigureRects, SolutionFigureEditor } from './SolutionFigureEditor'
+import { savedSolutionFigureRects, SolutionFigureEditor, type SolutionFigureRefresh } from './SolutionFigureEditor'
 import { sourceMaterialCacheGeneration, subscribeSourceMaterialInvalidation } from './sourceMaterialCache'
 import {
   candidateFigureAssets,
@@ -73,6 +73,7 @@ interface SourceBundleViewerProps {
   supplementDisabled?: boolean
   supplementNote?: string | null
   onSaveSolutionFigures?: (partId: string, imageSha: string, rects: SolutionFigureRect[], reason: string, confirmFewer: boolean) => Promise<boolean>
+  onRefreshSolutionFigures?: (partId: string, imageSha: string, version: number) => Promise<SolutionFigureRefresh>
   solutionFiguresDisabled?: boolean
   /** 发现裁漏内容时的退回入口；旧候选没有确认材料和裁剪任务，调用方不传。 */
   onReopenCrop?: (jobId: string) => void
@@ -123,6 +124,7 @@ export function SourceBundleViewer({
   supplementDisabled = false,
   supplementNote = null,
   onSaveSolutionFigures,
+  onRefreshSolutionFigures,
   solutionFiguresDisabled = false,
   onReopenCrop,
   reopenDisabled = false,
@@ -492,15 +494,19 @@ export function SourceBundleViewer({
               </button>
             ))}
           </div> : null}
-          {solutionPart && solutionImageSha && activePartUrl && onSaveSolutionFigures ? (
+          {solutionPart && solutionImageSha && activePartUrl && onSaveSolutionFigures && onRefreshSolutionFigures ? (
             <>
               <button type="button" disabled={pending || Boolean(imageProblem) || solutionFiguresDisabled} onClick={() => setSolutionEditorPart(solutionPart.part_id)} className="rounded-lg border border-blue-200 px-3 py-2 text-sm font-medium text-blue-800 hover:bg-blue-50 disabled:opacity-50">框选解析配图</button>
               {solutionEditorPart === solutionPart.part_id ? (
                 <SolutionFigureEditor
                   imageUrl={activePartUrl}
-                  savedRects={savedSolutionFigureRects(evidence, solutionPart.part_id)}
+                  initialRevision={{
+                    version: comparison.version,
+                    savedRects: savedSolutionFigureRects(evidence, solutionPart.part_id),
+                    save: (rects, reason, confirmFewer) => onSaveSolutionFigures(solutionPart.part_id, solutionImageSha, rects, reason, confirmFewer),
+                  }}
                   disabled={pending || Boolean(imageProblem) || solutionFiguresDisabled}
-                  onSave={(rects, reason, confirmFewer) => onSaveSolutionFigures(solutionPart.part_id, solutionImageSha, rects, reason, confirmFewer)}
+                  onRefresh={(version) => onRefreshSolutionFigures(solutionPart.part_id, solutionImageSha, version)}
                   onClose={() => setSolutionEditorPart(null)}
                   onImageError={() => {
                     setSolutionEditorPart(null)

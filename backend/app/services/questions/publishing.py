@@ -397,7 +397,7 @@ def _zjw_review_formula_ids(candidate, evidence: dict, bundle: dict) -> set[str]
     return confirmed
 
 
-def unresolved_zjw_content_assets(bundle: dict, candidate, evidence: dict) -> list[str]:
+def unresolved_zjw_content_assets(bundle: dict, candidate, evidence: dict, *, job=None) -> list[str]:
     """逐张核对组卷网 content_asset 去向；未合法绑图且未获双重公式确认的图片不得发布。"""
     assets = [
         item for item in bundle.get("figure_assets") or []
@@ -425,7 +425,11 @@ def unresolved_zjw_content_assets(bundle: dict, candidate, evidence: dict) -> li
             for asset in assets:
                 if str(asset.get("artifact_id")) == artifact_id:
                     bound.add(asset["figure_id"])
-    disposed = bound | _zjw_review_formula_ids(candidate, evidence, bundle)
+    from app.services.questions.zjw_formula_confirmation import confirmed_stem_formula_ids
+
+    disposed = bound | _zjw_review_formula_ids(candidate, evidence, bundle) | confirmed_stem_formula_ids(
+        candidate, evidence, bundle=bundle, job=job,
+    )
     return [asset["figure_id"] for asset in assets if asset["figure_id"] not in disposed]
 
 
@@ -519,7 +523,7 @@ def _require_mineru_source(db, job, candidate, *, context=None) -> None:
                     raise ValueError
                 _assert_source_asset(db, candidate, ref, evidence.get("bundle_hash"))
             # 每张 content_asset 必须已合法绑图或获当前有效 AI 审核的双视觉公式确认，逐图处置不允许静默遗漏。
-            unresolved = unresolved_zjw_content_assets(bundle, candidate, evidence)
+            unresolved = unresolved_zjw_content_assets(bundle, candidate, evidence, job=job)
             if unresolved:
                 raise PublishingError("zjw content asset disposition incomplete: " + ", ".join(sorted(unresolved)))
         except ImportStageError as exc:

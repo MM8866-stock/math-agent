@@ -291,6 +291,130 @@ describe('第二次审核动作', () => {
     }))
   })
 
+  it.each([
+    { changedSource: false, mismatchedRevision: false, label: '核对经确认的新版本后重新保存' },
+    { changedSource: true, mismatchedRevision: false, label: '原解析图变化时保留草稿并禁止保存' },
+    { changedSource: false, mismatchedRevision: true, label: '两份最新快照版本不一致时禁止重提' },
+    { changedSource: false, mismatchedRevision: false, invalidAsset: true, label: '同版本素材失效时保留具体原因并禁止重提' },
+  ])('解析配图保存冲突时，$label', async ({ changedSource, mismatchedRevision, invalidAsset }) => {
+    const endpoint = `${BASE}/question-candidates/candidate-1`
+    const answerSha = '7'.repeat(64)
+    const otherSha = '8'.repeat(64)
+    const oldRect = [50, 100, 240, 200]
+    const editedRect = [50, 125, 240, 200]
+    const latestRect = [55, 130, 245, 205]
+    const addedRect = [55, 315, 245, 390]
+    const crop = { artifact_id: 'old-crop', path: '/api/v1/question-candidates/candidate-1/figures/old-crop', role: 'solution' }
+    const added = { artifact_id: 'new-crop', path: '/api/v1/question-candidates/candidate-1/figures/new-crop', role: 'solution' }
+    const writes: unknown[] = []
+    const refreshReads = new Set<string>()
+    const assetMessage = '题干公式的原始图片无法核验，请重新加载'
+    let version = 1
+    const hashFor = () => version === 1 ? CONTENT : version === 2 ? NEXT : CONFIG
+    const current = () => candidate({
+      source_type: 'zjw_question', version, content_hash: hashFor(), figures: version === 2 ? [crop, added] : [crop],
+      split_evidence: {
+        problems: [],
+        figure_refs: [{
+          ...crop, kind: 'zjw_solution_crop', source_part_id: 'answer',
+          rect: version === 1 ? oldRect : version === 2 ? latestRect : editedRect,
+        }, ...(version === 2 ? [{ ...added, kind: 'zjw_solution_crop', source_part_id: 'answer', rect: addedRect }] : [])],
+      },
+    })
+    server.use(
+      http.get(`${endpoint}/review-context`, () => {
+        if (writes.length === 1) refreshReads.add('review-context')
+        return HttpResponse.json({ ...reviewContext(), candidate: current() })
+      }),
+      http.get(`${endpoint}/source-comparison`, () => {
+        if (writes.length === 1) refreshReads.add('source-comparison')
+        return HttpResponse.json({
+          ...comparison(), source_type: 'zjw_question', version: version === 2 && mismatchedRevision ? 1 : version,
+          content_hash: hashFor(),
+          crop_pdf_path: null, crop_pdf_sha256: null,
+          parts: [
+            { part_id: 'stem', role: 'question', image_sha256: '1'.repeat(64), image_path: '/api/v1/question-candidates/candidate-1/source-materials/parts/stem' },
+            { part_id: 'answer', role: 'answer_solution', image_sha256: version > 1 && changedSource ? otherSha : answerSha,
+              image_path: '/api/v1/question-candidates/candidate-1/source-materials/parts/answer' },
+          ],
+        })
+      }),
+      http.get(`${endpoint}/figures/:id`, () => new HttpResponse(new Blob(['crop'], { type: 'image/png' }))),
+      http.put(`${endpoint}/solution-figures`, async ({ request }) => {
+        writes.push(await request.json())
+        if (version === 1) {
+          if (!invalidAsset) version = 2
+          return HttpResponse.json({
+            error: { code: 'VERSION_CONFLICT', message: invalidAsset ? assetMessage : 'Question candidate version conflict' },
+          }, { status: 409 })
+        }
+        version = 3
+        return HttpResponse.json(current())
+      }),
+    )
+    render(<ReviewWorkbench />)
+    const user = userEvent.setup()
+    const answer = await screen.findByRole('button', { name: '答案解析合并原图' })
+    await waitFor(() => expect(answer).toBeEnabled())
+    await user.click(answer)
+    await user.click(screen.getByRole('button', { name: '框选解析配图' }))
+    const modal = await screen.findByRole('dialog', { name: '框选解析配图' })
+    const dialog = within(modal)
+    await user.click(dialog.getByRole('button', { name: '编辑第 1 幅' }))
+    const top = dialog.getByRole('spinbutton', { name: '图框上' })
+    expect(top).toHaveValue(100)
+    await user.clear(top)
+    await user.type(top, '125')
+    await user.click(dialog.getByRole('button', { name: '应用图框' }))
+    const reason = dialog.getByRole('textbox', { name: '补图理由' })
+    await user.type(reason, '沿标注上缘改框')
+    const save = dialog.getByRole('button', { name: '保存解析配图' })
+    await user.click(save)
+
+    const reload = await dialog.findByRole('button', { name: '加载最新版本' })
+    expect(modal).toBeVisible()
+    expect(reason).toHaveValue('沿标注上缘改框')
+    expect(dialog.getByRole('button', { name: '编辑第 1 幅' })).toBeVisible()
+    expect(save).toBeDisabled()
+    expect(writes).toEqual([expect.objectContaining({
+      version: 1, bundle_hash: BUNDLE, content_hash: CONTENT, source_part_id: 'answer', image_sha256: answerSha,
+      rects: [editedRect], reason: '沿标注上缘改框',
+    })])
+    if (invalidAsset) expect(dialog.getByText(assetMessage, { exact: false })).toBeVisible()
+    await user.click(reload)
+    await waitFor(() => expect(refreshReads).toEqual(new Set(['review-context', 'source-comparison'])))
+    if (changedSource || mismatchedRevision || invalidAsset) {
+      const notice = changedSource
+        ? /解析原图或来源材料已变化/
+        : mismatchedRevision ? /未取得一致的最新版本/ : /候选题版本未更新/
+      expect(await dialog.findByText(notice)).toBeVisible()
+      expect(reason).toHaveValue('沿标注上缘改框')
+      expect(dialog.getByRole('button', { name: '编辑第 1 幅' })).toBeVisible()
+      expect(dialog.queryByRole('checkbox', { name: /已核对最新版本/ })).not.toBeInTheDocument()
+      expect(save).toBeDisabled()
+      expect(writes).toHaveLength(1)
+      return
+    }
+
+    const useDraft = await dialog.findByRole('checkbox', { name: /已核对最新版本.*替换已保存的解析配图/ })
+    expect(dialog.getByText(/最新版本 v2.*2 幅/)).toBeVisible()
+    expect(useDraft).not.toBeChecked()
+    expect(save).toBeDisabled()
+    expect(reason).toHaveValue('沿标注上缘改框')
+    expect(writes).toHaveLength(1)
+    await user.click(useDraft)
+    expect(save).toBeDisabled()
+    await user.click(dialog.getByRole('checkbox', { name: /确认配图从 2 幅调整为 1 幅/ }))
+    expect(writes).toHaveLength(1)
+    await user.click(save)
+    await waitFor(() => expect(modal).not.toBeInTheDocument())
+    expect(writes[1]).toMatchObject({
+      version: 2, bundle_hash: BUNDLE, content_hash: NEXT, source_part_id: 'answer', image_sha256: answerSha,
+      rects: [editedRect], reason: '沿标注上缘改框', confirm_fewer: true,
+    })
+    expect(calls.filter((call) => call.url.endsWith('/approve'))).toEqual([])
+  })
+
   it('批准后迟到列表不含当前题时，用户在新题上的编辑不能被静默清空', async () => {
     const user = userEvent.setup()
     let approved = false
