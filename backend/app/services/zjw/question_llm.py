@@ -50,6 +50,7 @@ from app.services.zjw.question_response import parse_question_response
 from app.services.imports.stages.prepare_pdf import ImportStageError, ImportStageSuperseded, _open_file_record
 from app.services.questions.fingerprint import question_fingerprint
 from app.services.questions.normalization import strip_original_question_no
+from app.services.questions.option_figures import unbound_option_labels
 from app.services.questions.solution_figures import crop_solution_part, persist_solution_crop
 from app.services.questions.source_review import candidate_content_hash, plan_candidate_release
 from app.services.settings.model_providers import get_model_http_gateway
@@ -786,7 +787,10 @@ def _validate_parsed_response(
         raw = _normalize_model_figures(_normalize_model_options(raw), bundle)
         if has_duplicate_option_table(raw):
             raise ImportStageError("QUESTION_EXTRACT_INVALID", "stem_markdown 重复包含选项表格；选择项只写入 options，保留真正的题干数据表格", retryable=True)
-        result = validate_visual_result(bundle, raw, source_order=source_order, source_edition=edition)
+        result = validate_visual_result(
+            bundle, raw, source_order=source_order, source_edition=edition,
+            defer_option_figure_check=True,
+        )
         if locate_solution_figures:
             detection = validate_solution_figure_detection(bundle, raw.get(SOLUTION_FIGURE_FIELD))
             result[SOLUTION_FIGURE_FIELD] = detection
@@ -1043,9 +1047,7 @@ def _insert_candidate(db, job, result: dict, *, created_uploads: list[StoredUplo
         options_json=options_json, answer_text=result["answer"] or None, solution_text=result["solution"] or None,
         formulas=formulas, figures=None,
         content_fingerprint=question_fingerprint({"question_type": question_type, "stem_text": stem, "options_json": options_json, "formulas": formulas}),
-        confidence=Decimal("0.4000") if result["problems"] else Decimal("0.8000"),
-        hard_gate_failed=bool(result["problems"]), status=CandidateStatus.review_required,
-        splitting_metrics={"recognition_mode": "vision_llm", "problems": result["problems"]},
+        status=CandidateStatus.review_required,
     )
     db.add(candidate)
     db.flush()
@@ -1061,7 +1063,10 @@ def _insert_candidate(db, job, result: dict, *, created_uploads: list[StoredUplo
                 figure["option_label"] = ref["option_label"]
             figures.append(figure)
     refs = list(result["figure_refs"])
-    problems = list(result["problems"])
+    # 以已保存且实际绑定到选项的题干图为准，也覆盖旧识别缓存里的缺图标记。
+    problems = [problem for problem in result["problems"] if problem != "option_figure_missing"]
+    if unbound_option_labels(options_json, figures):
+        problems.append("option_figure_missing")
     detection = result.get(SOLUTION_FIGURE_FIELD)
     if isinstance(detection, dict) and detection.get("status") == "found":
         if created_uploads is None:
@@ -1071,9 +1076,9 @@ def _insert_candidate(db, job, result: dict, *, created_uploads: list[StoredUplo
         figures.extend(figure for _, figure in cropped)
     if isinstance(detection, dict) and detection.get("status") == "uncertain" and SOLUTION_FIGURE_REVIEW_REASON not in problems:
         problems.append(SOLUTION_FIGURE_REVIEW_REASON)
-        candidate.hard_gate_failed = True
-        candidate.confidence = Decimal("0.4000")
-        candidate.splitting_metrics = {**(candidate.splitting_metrics or {}), "problems": problems}
+    candidate.hard_gate_failed = bool(problems)
+    candidate.confidence = Decimal("0.4000") if problems else Decimal("0.8000")
+    candidate.splitting_metrics = {"recognition_mode": "vision_llm", "problems": problems}
     candidate.figures = figures or None
     evidence = {
         "pipeline_version": PIPELINE_ZJW_QUESTION,

@@ -746,7 +746,15 @@ def build_visual_request(bundle: dict, images: list[bytes]) -> list[dict]:
     return [{"role": "user", "content": content}]
 
 
-def validate_visual_result(bundle: dict, raw: object, *, source_order: int, source_edition: str | None = None, preserve_source_text: bool = False) -> dict:
+def validate_visual_result(
+    bundle: dict,
+    raw: object,
+    *,
+    source_order: int,
+    source_edition: str | None = None,
+    preserve_source_text: bool = False,
+    defer_option_figure_check: bool = False,
+) -> dict:
     """共享结构/来源校验；程序组装可保留已取得原文，不做模型结果的简答改写。"""
     if preserve_source_text:
         from app.services.imports.reuse_versions import BLOCK_FIELDS_VERSION
@@ -794,17 +802,18 @@ def validate_visual_result(bundle: dict, raw: object, *, source_order: int, sour
                 problems.append(f"{field}_source_state_conflict")
     if missing_asset and "figure_asset_missing" not in problems:
         problems.append("figure_asset_missing")
-    # 空文本选项必须绑定有效图（有产物且标签匹配）；未绑定的保持可见并明确待人工处理。
-    bound_labels = {
-        ref.get("option_label")
-        for ref in figure_refs
-        if ref.get("artifact_id") and ref.get("option_label")
-    }
-    if any(
-        not option["text"].strip() and option["label"] not in bound_labels
-        for option in options
-    ) and "option_figure_missing" not in problems:
-        problems.append("option_figure_missing")
+    if not defer_option_figure_check:
+        # 空文本选项必须绑定已落库、标签匹配的图。
+        bound_labels = {
+            ref.get("option_label")
+            for ref in figure_refs
+            if ref.get("artifact_id") and ref.get("option_label")
+        }
+        if any(
+            not option["text"].strip() and option["label"] not in bound_labels
+            for option in options
+        ) and "option_figure_missing" not in problems:
+            problems.append("option_figure_missing")
     for code in _bundle_problem_codes(bundle):
         if code not in problems:
             problems.append(code)
