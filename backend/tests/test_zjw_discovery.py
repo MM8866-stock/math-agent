@@ -780,3 +780,71 @@ async def test_discovery_follows_real_zjw_pager_until_last_page():
     assert result.status is DiscoveryStatus.completed
     assert result.pages_scanned == 2
     assert [paper.canonical_url for paper in result.papers] == [DETAIL_10001, DETAIL_10002]
+
+
+def test_list_page_excludes_floating_paper_cart_and_keeps_outer_pagination():
+    """验证主列表存在时仅提取主列表试卷，排除右侧悬浮试卷篮，并保留外层分页链接。"""
+    html = _list_body_html(
+        """
+        <section class="exam-box">
+          <ul class="exam-list">
+            <li>
+              <a class="paper-title" href="/gzsx/shijuan/10001p1.html" title="2025年上海市高三数学一模试卷">2025年上海市高三数学一模试卷</a>
+            </li>
+            <li>
+              <a class="paper-title" href="/gzsx/shijuan/10002p1.html" title="2025年上海市高三数学二模试卷">2025年上海市高三数学二模试卷</a>
+            </li>
+          </ul>
+          <div class="tk-pager">
+            <a title="下一页" data-type="nextPage" href="/gzsx/shijuan/bk/t12a320000p2/" class="pager-item next-page"></a>
+          </div>
+        </section>
+        <div class="paper-cart">
+          <div class="paper-list">
+            <ul class="list-box">
+              <li>
+                <a class="paper-title" href="/gzsx/shijuan/10003p1.html" title="外省默认推荐试卷篮试卷">外省默认推荐试卷篮试卷</a>
+              </li>
+            </ul>
+          </div>
+        </div>
+        """
+    )
+
+    parsed = parse_list_page(html, REAL_LIST_1)
+
+    assert [detail.canonical_url for detail in parsed.details] == [
+        DETAIL_10001,
+        DETAIL_10002,
+    ]
+    assert [detail.source_title for detail in parsed.details] == [
+        "2025年上海市高三数学一模试卷",
+        "2025年上海市高三数学二模试卷",
+    ]
+    assert parsed.next_url == REAL_LIST_2
+
+    # 试卷篮内容变化不应影响主列表页面指纹
+    altered_cart_html = html.replace("10003p1.html", "10099p1.html")
+    assert parse_list_page(altered_cart_html, REAL_LIST_1).fingerprint == parsed.fingerprint
+
+
+def test_list_page_fallback_excludes_paper_cart_when_no_exam_list_container():
+    """验证无显式主列表容器回退整页解析时，仍排除 div.paper-cart 内的非目标试卷。"""
+    html = _list_body_html(
+        """
+        <main>
+          <a class="paper-title" href="/gzsx/shijuan/10001p1.html">主列表试卷</a>
+          <a class="next" rel="next" href="?page=2">下一页</a>
+        </main>
+        <div class="paper-cart">
+          <ul class="list-box">
+            <li><a href="/gzsx/shijuan/10003p1.html">试卷篮推荐试卷</a></li>
+          </ul>
+        </div>
+        """
+    )
+
+    parsed = parse_list_page(html, LIST_1)
+
+    assert [detail.canonical_url for detail in parsed.details] == [DETAIL_10001]
+    assert parsed.next_url == LIST_2

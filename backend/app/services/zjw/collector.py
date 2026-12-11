@@ -257,6 +257,57 @@ class SafeHtmlFetcher:
             client.cookies.clear()
 
 
+_MAIN_LIST_CONTAINERS = (
+    "section.exam-box ul.exam-list",
+    "section.exam-box",
+    "ul.exam-list",
+)
+_EXCLUDED_LIST_WIDGET_SELECTORS = ("div.paper-cart", ".paper-cart")
+
+
+def _excluded_list_widget_nodes(soup: BeautifulSoup) -> set[int]:
+    """定位右侧试卷篮等非主列表悬浮挂件容器，避免混入主列表试卷。"""
+
+    return {
+        id(node)
+        for selector in _EXCLUDED_LIST_WIDGET_SELECTORS
+        for node in soup.select(selector)
+        if isinstance(node, Tag)
+    }
+
+
+def _is_in_excluded_widget(node: Tag, excluded_ids: set[int]) -> bool:
+    if not excluded_ids:
+        return False
+    return id(node) in excluded_ids or any(
+        id(parent) in excluded_ids for parent in node.parents if isinstance(parent, Tag)
+    )
+
+
+def _list_detail_anchors(soup: BeautifulSoup, excluded_ids: set[int]) -> list[Tag]:
+    """优先仅从主列表容器提取链接；无明确主列表容器时回退整页但显式排除挂件区域。"""
+
+    for selector in _MAIN_LIST_CONTAINERS:
+        containers = [
+            node
+            for node in soup.select(selector)
+            if isinstance(node, Tag) and not _is_in_excluded_widget(node, excluded_ids)
+        ]
+        if containers:
+            return [
+                anchor
+                for container in containers
+                for anchor in container.select("a[href]")
+                if isinstance(anchor, Tag)
+                and not _is_in_excluded_widget(anchor, excluded_ids)
+            ]
+    return [
+        anchor
+        for anchor in soup.select("a[href]")
+        if isinstance(anchor, Tag) and not _is_in_excluded_widget(anchor, excluded_ids)
+    ]
+
+
 def parse_list_page(html: str, page_url: str) -> ParsedListPage:
     """Parse details, real next link, fingerprint and restriction markers.
 
@@ -265,20 +316,19 @@ def parse_list_page(html: str, page_url: str) -> ParsedListPage:
     """
 
     soup = BeautifulSoup(html, "html.parser")
+    excluded_ids = _excluded_list_widget_nodes(soup)
     restriction_reason = _restriction_reason(soup)
     if restriction_reason:
         return ParsedListPage(
             details=(),
             next_url=None,
-            fingerprint=_page_fingerprint(soup, ()),
+            fingerprint=_page_fingerprint(soup, (), excluded_ids=excluded_ids),
             restriction_reason=restriction_reason,
         )
     details: list[CollectedDetail] = []
     positions: dict[str, int] = {}
     title_ranks: list[tuple[int, int] | None] = []
-    for anchor in soup.select("a[href]"):
-        if not isinstance(anchor, Tag):
-            continue
+    for anchor in _list_detail_anchors(soup, excluded_ids):
         href = urljoin(page_url, str(anchor.get("href") or ""))
         try:
             classification = make_collector_detail_url(href)
@@ -310,11 +360,11 @@ def parse_list_page(html: str, page_url: str) -> ParsedListPage:
             continue
         title_ranks[position] = candidate[0]
         details[position] = replace(details[position], source_title=candidate[1])
-    next_url = _next_page_url(soup, page_url)
+    next_url = _next_page_url(soup, page_url, excluded_ids=excluded_ids)
     return ParsedListPage(
         details=tuple(details),
         next_url=next_url,
-        fingerprint=_page_fingerprint(soup, details),
+        fingerprint=_page_fingerprint(soup, details, excluded_ids=excluded_ids),
         restriction_reason=None,
     )
 
@@ -353,12 +403,24 @@ NEXT_PAGE_LINK_SELECTOR = (
 NON_NAVIGATIONAL_HREF_PREFIXES = ("#", "javascript:")
 
 
-def _next_page_url(soup: BeautifulSoup, page_url: str) -> str | None:
-    candidates = list(soup.select(NEXT_PAGE_LINK_SELECTOR))
+def _next_page_url(
+    soup: BeautifulSoup,
+    page_url: str,
+    *,
+    excluded_ids: set[int] | None = None,
+) -> str | None:
+    excluded = _excluded_list_widget_nodes(soup) if excluded_ids is None else excluded_ids
+    candidates = [
+        anchor
+        for anchor in soup.select(NEXT_PAGE_LINK_SELECTOR)
+        if isinstance(anchor, Tag) and not _is_in_excluded_widget(anchor, excluded)
+    ]
     candidates.extend(
         anchor
         for anchor in soup.select("a[href]")
-        if _next_page_label(anchor) in NEXT_PAGE_LINK_LABELS
+        if isinstance(anchor, Tag)
+        and not _is_in_excluded_widget(anchor, excluded)
+        and _next_page_label(anchor) in NEXT_PAGE_LINK_LABELS
     )
     for anchor in candidates:
         classes = {str(value).lower() for value in anchor.get("class", [])}
@@ -400,16 +462,22 @@ def _restriction_reason(soup: BeautifulSoup) -> str | None:
 def _page_fingerprint(
     soup: BeautifulSoup,
     details: tuple[CollectedDetail, ...] | list[CollectedDetail],
+    *,
+    excluded_ids: set[int] | None = None,
 ) -> str:
+    excluded = _excluded_list_widget_nodes(soup) if excluded_ids is None else excluded_ids
     identities = sorted({detail.canonical_url for detail in details})
     pagination = sorted(
         " ".join(sorted(str(value) for value in anchor.get("class", [])))
         for anchor in soup.select("a[href]")
-        if anchor.get("rel") or "page" in " ".join(anchor.get("class", [])).lower()
+        if isinstance(anchor, Tag)
+        and not _is_in_excluded_widget(anchor, excluded)
+        and (anchor.get("rel") or "page" in " ".join(anchor.get("class", [])).lower())
     )
     structure = sorted(
         str(node.get("data-page-structure") or "")
         for node in soup.select("[data-page-structure]")
+        if isinstance(node, Tag) and not _is_in_excluded_widget(node, excluded)
     )
     payload = (
         f"{'|'.join(identities)}\n{'|'.join(pagination)}\n{'|'.join(structure)}"
