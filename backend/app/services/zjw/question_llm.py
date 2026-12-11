@@ -14,7 +14,9 @@ import json
 import logging
 import os
 import random
+import struct
 import uuid
+import zlib
 from urllib.parse import urljoin, urlsplit
 
 import fitz
@@ -1390,11 +1392,50 @@ def _fetch_image(fetcher, url: str, jar: ZjwCookieJar | None) -> bytes:
     return normalize_png(content)
 
 
+def _validate_png_chunks(content: bytes) -> None:
+    """校验 PNG 块边界和 CRC；PyMuPDF 对缺失 IEND/损坏 CRC 的输入可能宽容解码。"""
+    offset = len(_PNG)
+    saw_ihdr = False
+    while offset < len(content):
+        if offset + 12 > len(content):
+            raise ValueError
+        length = struct.unpack_from(">I", content, offset)[0]
+        chunk_end = offset + 12 + length
+        if chunk_end > len(content):
+            raise ValueError
+        chunk_type = content[offset + 4:offset + 8]
+        chunk_data = content[offset + 8:offset + 8 + length]
+        expected_crc = struct.unpack_from(">I", content, offset + 8 + length)[0]
+        if zlib.crc32(chunk_type + chunk_data) & 0xFFFFFFFF != expected_crc:
+            raise ValueError
+        if not saw_ihdr:
+            if chunk_type != b"IHDR":
+                raise ValueError
+            saw_ihdr = True
+        offset = chunk_end
+        if chunk_type == b"IEND":
+            if length != 0 or offset != len(content):
+                raise ValueError
+            return
+    raise ValueError
+
+
 def normalize_png(content: bytes) -> bytes:
     """把图片（含 SVG）规范化为受限尺寸的 PNG，失败时抛素材不可用。"""
     try:
         if not isinstance(content, bytes) or len(content) > MAX_ASSET_BYTES:
             raise ValueError
+        if content.startswith(_PNG):
+            _validate_png_chunks(content)
+            pixmap = fitz.Pixmap(content)
+            if (
+                pixmap.width <= 0
+                or pixmap.height <= 0
+                or pixmap.width * pixmap.height > _MAX_NORMALIZED_IMAGE_PIXELS
+            ):
+                raise ValueError
+            _ = pixmap.samples
+            return content
         if b"<svg" in content[:1024].lower():
             with fitz.open(stream=content, filetype="svg") as document:
                 page = document[0]
@@ -1403,7 +1444,7 @@ def normalize_png(content: bytes) -> bytes:
                 pixmap = page.get_pixmap(alpha=True)
         else:
             pixmap = fitz.Pixmap(content)
-        if pixmap.width * pixmap.height > _MAX_NORMALIZED_IMAGE_PIXELS:
+        if pixmap.width <= 0 or pixmap.height <= 0 or pixmap.width * pixmap.height > _MAX_NORMALIZED_IMAGE_PIXELS:
             raise ValueError
         rendered = pixmap.tobytes("png")
         if len(rendered) > MAX_ASSET_BYTES:

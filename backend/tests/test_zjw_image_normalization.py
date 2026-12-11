@@ -7,6 +7,37 @@ from app.services.imports.stages.prepare_pdf import ImportStageError
 from app.services.zjw.question_llm import normalize_png
 
 
+def test_valid_png_is_returned_without_reencoding():
+    source = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 20, 20), False)
+    source.clear_with(127)
+    raw = source.tobytes("png")
+
+    result = normalize_png(raw)
+
+    assert result is raw
+
+
+@pytest.mark.parametrize("damage", ["truncated", "crc"])
+def test_damaged_png_is_rejected_even_when_decoder_is_lenient(damage):
+    source = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 20, 20), False)
+    source.clear_with(127)
+    raw = source.tobytes("png")
+    broken = raw[:-12] if damage == "truncated" else raw[:-1] + bytes([raw[-1] ^ 1])
+
+    with pytest.raises(ImportStageError, match="题目图片无效或过大"):
+        normalize_png(broken)
+
+
+def test_non_png_bitmap_and_svg_are_still_transcoded_to_png():
+    source = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 20, 20), False)
+    source.clear_with(127)
+    jpeg = source.tobytes("jpeg")
+    svg = b'<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="20" height="20"/></svg>'
+
+    assert normalize_png(jpeg).startswith(b"\x89PNG\r\n\x1a\n")
+    assert normalize_png(svg).startswith(b"\x89PNG\r\n\x1a\n")
+
+
 @pytest.mark.parametrize("width,height", [(1768, 4818), (2000, 5000)])
 def test_long_bitmap_is_normalized_at_original_dimensions(width, height):
     source = fitz.Pixmap(fitz.csGRAY, fitz.IRect(0, 0, width, height), False)
