@@ -23,6 +23,7 @@ import { ReviewWorkbench } from '@/features/reviews/ReviewWorkbench'
 const BASE = 'http://localhost:3000/api/v1'
 const PAPER = 'paper-1'
 const OPTIONS = [{ label: 'A', text: '正数' }, { label: 'B', text: '负数' }]
+const FIGURE_REVIEW_PENDING = 'AI 初审通过，解析配图待人工复审'
 const row = (index: number, patch: Partial<PaperCandidateDto> = {}): PaperCandidateDto => ({
   id: `candidate-${index}`, paper_id: PAPER, paper_title: '数学试卷', source_order: index, question_no: String(index),
   review_route: 'required', status: 'review_required', question_type: 'choice', stem_text: `题目 ${index}：$x^2$`,
@@ -137,6 +138,99 @@ describe('按卷审核与拒绝题重生成', () => {
     expect(images.map((image) => image.getAttribute('src'))).toEqual([first.path, second.path])
     if (solutionText) expect(record.getByText(solutionText)).toBeVisible()
     expect(state.writes).toHaveLength(0)
+  })
+
+  it('第 17 题的只读记录按 A–D 标签展示纯图选项', async () => {
+    const item = row(17, { status: 'approved', review_route: 'approved' })
+    const state = serve([item])
+    const payload = context(item)
+    const labels = ['A', 'B', 'C', 'D']
+    const figurePath = (label: string) => `/api/v1/question-candidates/${item.id}/figures/option-${label}`
+    payload.candidate.options_json = { options: labels.map((label) => ({ label, text: '' })) }
+    // 资产顺序与选项顺序不同，按语义标签关联。
+    payload.candidate.figures = ['C', 'A', 'D', 'B'].map((label) => ({
+      artifact_id: `option-${label}`, path: figurePath(label), role: 'stem', option_label: label,
+    }))
+    payload.candidate.ai_review = { status: 'passed' }
+    server.use(http.get(`${BASE}/question-candidates/${item.id}/review-context`, () => HttpResponse.json(payload)))
+
+    await renderAll(<PaperReviewCenter initialPaperId={PAPER} />)
+    await userEvent.setup().click(await screen.findByRole('button', { name: '查看题目' }))
+    const record = within(screen.getByRole('region', { name: '候选题记录' }))
+    const entries = within(await record.findByRole('list', { name: '题目选项' })).getAllByRole('listitem')
+    expect(entries).toHaveLength(4)
+    for (const [index, label] of labels.entries()) {
+      const option = within(entries[index])
+      expect(option.getAllByRole('img')).toHaveLength(1)
+      expect(option.getByRole('img', { name: `选项 ${label} 配图` })).toHaveAttribute('src', figurePath(label))
+      expect(option.getByText(label)).toBeVisible()
+    }
+    expect(record.queryByText(/配图请在审核工作台核对|选项内容缺失/)).not.toBeInTheDocument()
+    expect(record.getByRole('heading', { name: 'AI审核通过' })).toBeVisible()
+    expect(record.queryByText(FIGURE_REVIEW_PENDING)).not.toBeInTheDocument()
+    expect(state.writes).toHaveLength(0)
+  })
+
+  it.each([
+    { number: 23, initialRect: [45, 180, 305, 470], approvedAiStatus: 'passed', approvedHeading: 'AI审核通过' },
+    { number: 27, initialRect: [74, 395, 313, 745], approvedAiStatus: 'stale', approvedHeading: 'AI审核结果已过期，不能代表当前内容' },
+  ])('第 $number 题在 AI 通过后显示解析配图待复审，人工通过后移除提示', async ({ number, initialRect, approvedAiStatus, approvedHeading }) => {
+    const item = row(number)
+    const state = serve([item])
+    server.use(http.get(`${BASE}/question-candidates/${item.id}/review-context`, () => {
+      const current = state.rows[0]
+      const done = current.status === 'approved'
+      const payload = context(current)
+      payload.candidate.ai_review = { status: done ? approvedAiStatus : 'passed' }
+      if (number === 23) {
+        payload.candidate.ai_review.result = {
+          schema_version: 'question-ai-review-transcription-v3',
+          content_checks: { source_completeness: 'complete', transcription: 'consistent', figure_correspondence: 'matched' },
+          source_content: { answer: 'present', solution: 'present' },
+          field_checks: { stem_text: 'ok', options_json: 'ok', answer_text: 'ok', solution_text: 'ok', figures: 'ok' },
+          corrections: [], source_conflicts: [], issues: [],
+        }
+      }
+      payload.candidate.split_evidence = {
+        source_type: 'zjw_question',
+        requires_human_review: true,
+        solution_figure_detection: done && approvedAiStatus === 'stale'
+          ? { status: 'reviewer_selected' }
+          : { status: 'found', regions: [{ source_part_id: 'answer', rect: initialRect }] },
+      }
+      return HttpResponse.json(payload)
+    }))
+    const user = userEvent.setup()
+    await renderAll(<PaperReviewCenter initialPaperId={PAPER} />)
+    await user.click(await screen.findByRole('button', { name: '审核题目' }))
+    const editor = within(await screen.findByRole('region', { name: '候选题编辑' }))
+    const review = within(editor.getByRole('region', { name: 'AI审核' }))
+    expect(review.getByRole('heading', { name: FIGURE_REVIEW_PENDING })).toBeVisible()
+    expect(review.queryByRole('heading', { name: 'AI审核通过' })).not.toBeInTheDocument()
+    await user.click(editor.getByRole('button', { name: '通过并保存' }))
+    await user.click(await screen.findByRole('button', { name: '查看题目' }))
+    const record = within(screen.getByRole('region', { name: '候选题记录' }))
+    expect(await record.findByRole('heading', { name: approvedHeading })).toBeVisible()
+    expect(record.queryByText(FIGURE_REVIEW_PENDING)).not.toBeInTheDocument()
+    expect(state.writes.map((write) => write.action)).toEqual(['approve'])
+  })
+
+  it('第 27 题待复审但 AI 结论失效时保留实际状态', async () => {
+    const item = row(27)
+    serve([item])
+    const payload = context(item)
+    payload.candidate.ai_review = { status: 'stale' }
+    payload.candidate.split_evidence = {
+      source_type: 'zjw_question',
+      requires_human_review: true,
+      solution_figure_detection: { status: 'found' },
+    }
+    server.use(http.get(`${BASE}/question-candidates/${item.id}/review-context`, () => HttpResponse.json(payload)))
+    render(<PaperReviewCenter initialPaperId={PAPER} />)
+    await userEvent.setup().click(await screen.findByRole('button', { name: '审核题目' }))
+    const editor = within(await screen.findByRole('region', { name: '候选题编辑' }))
+    expect(await editor.findByRole('heading', { name: 'AI审核结果已过期，不能代表当前内容' })).toBeVisible()
+    expect(editor.queryByText(FIGURE_REVIEW_PENDING)).not.toBeInTheDocument()
   })
 
   it('审核中心按服务端试卷分页，拒绝和复审数可见，链接保留试卷身份', async () => {
@@ -389,8 +483,8 @@ describe('按卷审核与拒绝题重生成', () => {
       const list = await screen.findByRole('list', { name: '题目选项' })
       const renderedOptions = within(list).getAllByRole('listitem')
       expect(renderedOptions).toHaveLength(2)
-      expect(renderedOptions[0]).toHaveTextContent('A. 正数')
-      expect(renderedOptions[1]).toHaveTextContent('B. 负数')
+      // 分栏选项与原文旧选项都应只显示一个语义标签。
+      expect(renderedOptions.map((option) => option.textContent?.replace(/[.．\s]/g, ''))).toEqual(['A正数', 'B负数'])
       expect(screen.queryByRole('button', { name: '通过并保存' })).toBeNull()
       expect(screen.queryByRole('button', { name: '重试单题重生成' })).toBeNull()
       if (history) {

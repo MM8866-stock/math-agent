@@ -3,6 +3,7 @@ import { AiReviewCorrectionDiff } from './AiReviewCorrectionDiff'
 
 interface AiReviewStatusProps {
   review?: AiReviewDto | null
+  solutionFiguresPending?: boolean
 }
 
 const CHECK_LABELS: Record<AiReviewCheckName, string> = {
@@ -422,7 +423,7 @@ function statusLabel(status: unknown): string {
 }
 
 /** 独立于历史双路识别的只读审核摘要，不参与按钮权限或审核门禁。 */
-export function AiReviewStatus({ review }: AiReviewStatusProps) {
+export function AiReviewStatus({ review, solutionFiguresPending = false }: AiReviewStatusProps) {
   const data = record(review)
   if (!data) return null
 
@@ -460,6 +461,11 @@ export function AiReviewStatus({ review }: AiReviewStatusProps) {
   const reviewedAt = text(data.reviewed_at)
   const metadata = [modelName ? `模型：${modelName}` : '', reviewedAt ? `审核时间：${reviewedAt}` : ''].filter(Boolean).join(' · ')
   const passed = data.status === 'passed'
+  const pendingFigureReview = passed && solutionFiguresPending
+  const heading = pendingFigureReview ? 'AI 初审通过，解析配图待人工复审' : statusLabel(data.status)
+  const statusColor = passed && !pendingFigureReview
+    ? 'border-emerald-200 bg-emerald-50 text-emerald-950'
+    : 'border-amber-200 bg-amber-50 text-amber-950'
 
   if (transcription && result) {
     const v5 = savedRepairSchema(result)
@@ -472,8 +478,11 @@ export function AiReviewStatus({ review }: AiReviewStatusProps) {
     const summary = historical
       ? `历史记录：当时已修复${applied.length}项${pending.length ? `，另有${pending.length}项未自动修复` : ''}；不代表当前内容。`
       : `已修复${applied.length}项${pending.length ? `，剩${pending.length}项无法自动修复` : ''}${applied.length ? '，修复内容已保存。' : '。'}`
-    return <section aria-label="AI审核" className={`mt-4 rounded-lg border p-3 text-sm ${passed ? 'border-emerald-200 bg-emerald-50 text-emerald-950' : 'border-amber-200 bg-amber-50 text-amber-950'}`}>
-      <h3 className="font-semibold">{passed ? regeneration ? 'AI审核通过，解析待重生成' : 'AI审核通过' : data.status === 'needs_review' ? '发现识别差异，请核对' : statusLabel(data.status)}</h3>
+    const transcriptionHeading = passed && regeneration && !pendingFigureReview
+      ? 'AI审核通过，解析待重生成'
+      : data.status === 'needs_review' ? '发现识别差异，请核对' : heading
+    return <section aria-label="AI审核" className={`mt-4 rounded-lg border p-3 text-sm ${statusColor}`}>
+      <h3 className="font-semibold">{transcriptionHeading}</h3>
       {applied.length || pending.length ? <p className="mt-2 font-medium">{summary}</p> : null}
       {historical && !applied.length && !pending.length ? <p className="mt-2">以下仅为历史审核记录，不能代表当前内容已修复或当前审核结论。</p> : null}
       {regeneration ? <section aria-label={historical ? '历史解析重生成标记' : '解析待重生成'} className="mt-2 rounded border border-amber-300 bg-amber-50 p-2 text-amber-950">
@@ -502,8 +511,8 @@ export function AiReviewStatus({ review }: AiReviewStatusProps) {
   }
 
   return (
-    <section aria-label="AI审核" className={`mt-4 rounded-lg border p-3 text-sm ${passed ? 'border-emerald-200 bg-emerald-50 text-emerald-950' : 'border-amber-200 bg-amber-50 text-amber-950'}`}>
-      <h3 className="font-semibold">{statusLabel(data.status)}</h3>
+    <section aria-label="AI审核" className={`mt-4 rounded-lg border p-3 text-sm ${statusColor}`}>
+      <h3 className="font-semibold">{heading}</h3>
       <p className="mt-1 text-xs">{transcription
         ? '以下是已保存内容的图文一致性审核记录，不包含未保存修改。'
         : result

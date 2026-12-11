@@ -15,7 +15,7 @@ import { ContentProvenance } from '@/components/ContentProvenance'
 import { isOptionLabel, optionBindingProblem, type OptionDraft } from '@/lib/question-options'
 import { toErrorView } from '@/lib/view-models/errors'
 
-import { manualSourceCandidate, probeImageDecodes } from './sourceReview'
+import { manualSourceCandidate, probeImageDecodes, solutionFigureReviewPending } from './sourceReview'
 import { reuseEvidence } from './MineruReuseStatus'
 import { RecognitionReview } from './RecognitionReview'
 import { AiReviewStatus } from './AiReviewStatus'
@@ -151,7 +151,7 @@ export function CandidateEditor({
       {explainDuplicateReview ? <p className="mt-2 text-xs text-slate-600">图文审核已通过；发现题库相似题，请确认是否重复。</p> : null}
 
       {context.candidate.recognition_review ? <RecognitionReview key={`${context.candidate.id}:${context.candidate.version}`} candidateId={context.candidate.id} version={context.candidate.version} review={context.candidate.recognition_review} /> : null}
-      <AiReviewStatus review={context.candidate.ai_review} />
+      <AiReviewStatus review={context.candidate.ai_review} solutionFiguresPending={solutionFigureReviewPending(context.candidate)} />
       {recognitionFailed ? (
         <div role="alert" className="mt-4 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
           <p className="font-medium">上次识别未完成</p>

@@ -2,8 +2,9 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
-import { QuestionContent, QuestionFigures } from '@/components/QuestionContent'
+import { QuestionContent, QuestionFigures, QuestionOptions, type QuestionFigure } from '@/components/QuestionContent'
 import { ContentProvenance } from '@/components/ContentProvenance'
+import { storedOptions } from '@/lib/question-options'
 import { AiReviewStatus } from './AiReviewStatus'
 import { API_BASE_URL, getReviewContext, type ReviewContextDto } from '@/lib/api'
 import { regenerateCandidate, reparseCandidate, saveRejectionSuggestion, type PaperCandidateDto } from '@/lib/api/paper-reviews'
@@ -13,8 +14,7 @@ import { SourceBundleViewer } from './SourceBundleViewer'
 import { SourceViewer } from './SourceViewer'
 import { SingleQuestionReparseDialog } from './SingleQuestionReparseDialog'
 import { completedReparseCandidateId } from './MineruReuseStatus'
-import { canReparseCandidate, evidenceProblems, reviewTokens } from './sourceReview'
-import { storedOptions } from '@/lib/question-options'
+import { canReparseCandidate, evidenceProblems, reviewTokens, solutionFigureReviewPending } from './sourceReview'
 
 interface Props {
   item: PaperCandidateDto
@@ -124,6 +124,8 @@ export function CandidateReviewRecord({ item, history, onClose, onChanged }: Pro
   }
 
   const options = storedOptions(candidate?.options_json)
+  const hasOptionLabels = options.some((option) => option.label !== null)
+  const resolveFigureUrl = (figure: QuestionFigure) => `${API_BASE_URL}/question-candidates/${item.id}/figures/${figure.artifactId}`
   return <main className="mx-auto w-full max-w-6xl space-y-5 p-4 sm:p-6 lg:p-8">
     <header>
       <button type="button" disabled={busy} onClick={close} className="text-sm font-medium text-indigo-700 disabled:opacity-50">← 返回本卷</button>
@@ -135,14 +137,18 @@ export function CandidateReviewRecord({ item, history, onClose, onChanged }: Pro
     <div className="grid gap-5 xl:grid-cols-2">
       <section aria-label="候选题记录" className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5">
         <QuestionContent text={candidate?.stem_text || item.stem_text || '暂无题干'} className="text-sm leading-7" />
-        {/* 空文本纯图选项保留标签并明确待核对，不因空文本隐藏；配图请在审核工作台核对。 */}
-        {options.length ? <ul aria-label="题目选项" className="space-y-2 text-sm">{options.map((option, index) => <li key={index}><QuestionContent text={`${option.label ? `${option.label}. ` : ''}${option.text || '（纯图选项，配图请在审核工作台核对）'}`} /></li>)}</ul> : null}
-        <AiReviewStatus review={candidate?.ai_review} />
+        {hasOptionLabels ? (
+          <QuestionOptions value={options} figures={candidate?.figures} resolveUrl={resolveFigureUrl} imageClassName="max-h-56 w-full object-contain" />
+        ) : options.length ? (
+          <ul aria-label="题目选项" className="space-y-2 text-sm">
+            {options.map((option, index) => <li key={index}><QuestionContent text={option.text || '选项内容缺失'} /></li>)}
+          </ul>
+        ) : null}
+        <AiReviewStatus review={candidate?.ai_review} solutionFiguresPending={!history && solutionFigureReviewPending(candidate)} />
         {candidate?.answer_text ? <div><h2 className="flex flex-wrap items-center gap-2 text-sm font-semibold">答案<ContentProvenance provenance={candidate.content_provenance?.answer} /></h2><QuestionContent text={candidate.answer_text} className="mt-2 text-sm" /></div> : null}
         {candidate?.solution_text ? <div><h2 className="flex flex-wrap items-center gap-2 text-sm font-semibold">解析<ContentProvenance provenance={candidate.content_provenance?.solution} /></h2><QuestionContent text={candidate.solution_text} className="mt-2 text-sm" /></div> : null}
         {candidate ? (
-          <QuestionFigures value={candidate.figures} role="solution" label="解析配图"
-            resolveUrl={(figure) => `${API_BASE_URL}/question-candidates/${candidate.id}/figures/${figure.artifactId}`} />
+          <QuestionFigures value={candidate.figures} role="solution" label="解析配图" resolveUrl={resolveFigureUrl} />
         ) : null}
         {candidate?.notes_text?.trim() ? <div><h2 className="text-sm font-semibold">备注</h2><QuestionContent text={candidate.notes_text} className="mt-2 text-sm" /></div> : null}
         {rejected || item.rejection_reason ? <div className="space-y-3 rounded-xl bg-rose-50 p-4">

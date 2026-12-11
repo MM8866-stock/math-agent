@@ -392,6 +392,14 @@ export function solutionFigureReviewMessage(evidence: unknown): string | null {
   return null
 }
 
+/** 以当前候选状态判断配图复审，历史配图标记不会让已通过题重新显示待审。 */
+export function solutionFigureReviewPending(candidate?: Pick<CandidateDto, 'status' | 'split_evidence' | 'figures'>): boolean {
+  if (candidate?.status !== 'review_required' || candidate.split_evidence?.requires_human_review !== true) return false
+  const status = recordOf(candidate.split_evidence.solution_figure_detection)?.status
+  return solutionFigureReviewMessage(candidate.split_evidence) !== null
+    || (status === 'reviewer_selected' && (candidate.figures ?? []).some((figure) => figure.role === 'solution'))
+}
+
 function textOf(value: unknown): string | null {
   return typeof value === 'string' && value.length > 0 ? value : null
 }
