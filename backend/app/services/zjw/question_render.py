@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import atexit
 import base64
-from collections.abc import Callable
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 import json
 import logging
 import os
@@ -12,6 +14,7 @@ import select
 import signal
 import subprocess
 import tempfile
+import threading
 import time
 
 from app.services.zjw.paper_renderer import ProcessGroupCancelled, run_process_group
@@ -22,6 +25,9 @@ logger = logging.getLogger(__name__)
 _PNG_HEADER = b"\x89PNG\r\n\x1a\n"
 _QUESTION_TIMEOUT_SECONDS = 60.0
 _MAX_BATCH_RESPONSE_BYTES = 24 * 1024 * 1024
+_DEFAULT_RENDER_CONCURRENCY = 4
+_MAX_RENDER_CONCURRENCY = 8
+_DEFAULT_SESSION_IDLE_SECONDS = 120.0
 
 
 class ZjwQuestionRenderError(RuntimeError):
@@ -244,23 +250,20 @@ class QuestionRenderSession:
             except OSError:
                 pass
 
-    def render(self, html: str, *, cancel_requested: Callable[[], bool] | None = None) -> bytes:
-        """在复用的浏览器实例中渲染单题 HTML 为 PNG。"""
-        if not isinstance(html, str) or not html.strip():
-            raise ZjwQuestionRenderError("题目 HTML 为空")
+    def _exchange(
+        self,
+        request: dict,
+        *,
+        cancel_requested: Callable[[], bool] | None,
+    ) -> dict:
         if cancel_requested is not None and cancel_requested():
+            self.close()
             raise ZjwQuestionRenderError("题目渲染已取消")
         proc = self._ensure_started()
         assert proc.stdin is not None
         self._next_id += 1
         req_id = self._next_id
-        payload = (
-            json.dumps(
-                {"id": req_id, "html_b64": base64.b64encode(html.encode("utf-8")).decode("ascii")},
-                separators=(",", ":"),
-            )
-            + "\n"
-        ).encode("utf-8")
+        payload = (json.dumps({"id": req_id, **request}, ensure_ascii=False, separators=(",", ":")) + "\n").encode()
         deadline = time.monotonic() + self._timeout_seconds
         self._write_request(proc, payload, deadline=deadline, cancel_requested=cancel_requested)
         line = self._read_response_line(
@@ -279,19 +282,163 @@ class QuestionRenderSession:
         browser_pid = result.get("browser_pid")
         if isinstance(browser_pid, int) and browser_pid > 1:
             self._browser_pid = browser_pid
+        return result
+
+    def render(self, html: str, *, cancel_requested: Callable[[], bool] | None = None) -> bytes:
+        """在复用的浏览器实例中渲染单题 HTML 为 PNG。"""
+        if not isinstance(html, str) or not html.strip():
+            raise ZjwQuestionRenderError("题目 HTML 为空")
+        result = self._exchange({"html": html}, cancel_requested=cancel_requested)
         if not result.get("ok"):
             category = _render_error_category(str(result.get("error") or ""))
             logger.warning("ZJW batch question render failed: category=%s", category)
+            if category in {"timeout", "cancelled"}:
+                self.close()
             if category == "pixel_limit_exceeded":
                 raise ZjwQuestionRenderError("题目渲染失败：超出像素上限")
             raise ZjwQuestionRenderError("题目渲染失败")
         try:
             content = base64.b64decode(result["png_b64"], validate=True)
         except Exception as exc:
+            self.close()
             raise ZjwQuestionRenderError("题目渲染结果不是 PNG") from exc
         if not content.startswith(_PNG_HEADER):
+            self.close()
             raise ZjwQuestionRenderError("题目渲染结果不是 PNG")
         return content
+
+    @staticmethod
+    def _render_concurrency(value: int | None) -> int:
+        if value is None:
+            raw = os.getenv("ZJW_RENDER_CONCURRENCY", "")
+            try:
+                value = int(raw.strip()) if raw.strip() else _DEFAULT_RENDER_CONCURRENCY
+            except ValueError:
+                value = _DEFAULT_RENDER_CONCURRENCY
+        return max(1, min(int(value), _MAX_RENDER_CONCURRENCY))
+
+    def render_batch(
+        self,
+        items: Sequence[tuple[str, str]],
+        *,
+        concurrency: int | None = None,
+        cancel_requested: Callable[[], bool] | None = None,
+    ) -> dict[str, bytes]:
+        """在默认 Context 的固定 Page 池中并发渲染一批题目。"""
+        normalized = list(items)
+        if not normalized:
+            return {}
+        keys = [key for key, _ in normalized]
+        if any(not isinstance(key, str) or not key for key in keys) or len(set(keys)) != len(keys):
+            raise ZjwQuestionRenderError("题目批量渲染键无效")
+        if any(not isinstance(html, str) or not html.strip() for _, html in normalized):
+            raise ZjwQuestionRenderError("题目 HTML 为空")
+        with tempfile.TemporaryDirectory(prefix="zjw-render-") as output_dir:
+            result = self._exchange(
+                {
+                    "batch": [{"key": key, "html": html} for key, html in normalized],
+                    "concurrency": self._render_concurrency(concurrency),
+                    "output_dir": output_dir,
+                },
+                cancel_requested=cancel_requested,
+            )
+            raw_results = result.get("results")
+            if not result.get("ok") or not isinstance(raw_results, list) or len(raw_results) != len(normalized):
+                self.close()
+                raise ZjwQuestionRenderError("题目批量渲染协议异常")
+            rendered: dict[str, bytes] = {}
+            for index, ((key, _), item) in enumerate(zip(normalized, raw_results, strict=True)):
+                if not isinstance(item, dict) or item.get("key") != key or not isinstance(item.get("ok"), bool):
+                    self.close()
+                    raise ZjwQuestionRenderError("题目批量渲染协议异常")
+                if not item["ok"]:
+                    category = _render_error_category(str(item.get("error") or ""))
+                    if category in {"timeout", "cancelled"}:
+                        self.close()
+                    if category == "pixel_limit_exceeded":
+                        raise ZjwQuestionRenderError("题目渲染失败：超出像素上限")
+                    raise ZjwQuestionRenderError("题目渲染失败")
+                expected = Path(output_dir) / f"{index}.png"
+                if item.get("png_file") != str(expected):
+                    self.close()
+                    raise ZjwQuestionRenderError("题目批量渲染协议异常")
+                try:
+                    if expected.stat().st_size > _MAX_BATCH_RESPONSE_BYTES:
+                        raise OSError("oversized render")
+                    content = expected.read_bytes()
+                except OSError as exc:
+                    self.close()
+                    raise ZjwQuestionRenderError("题目渲染结果读取失败") from exc
+                if not content.startswith(_PNG_HEADER):
+                    self.close()
+                    raise ZjwQuestionRenderError("题目渲染结果不是 PNG")
+                rendered[key] = content
+            return rendered
+
+
+_render_pool_lock = threading.Lock()
+_render_pool_session: QuestionRenderSession | None = None
+_render_pool_last_used = 0.0
+
+
+def _render_session_idle_seconds() -> float:
+    raw = os.getenv("ZJW_RENDER_SESSION_IDLE_SECONDS", "")
+    try:
+        value = float(raw.strip()) if raw.strip() else _DEFAULT_SESSION_IDLE_SECONDS
+    except ValueError:
+        value = _DEFAULT_SESSION_IDLE_SECONDS
+    return max(0.0, value)
+
+
+def _close_pooled_render_session(*_args, **_kwargs) -> None:
+    global _render_pool_session, _render_pool_last_used
+    with _render_pool_lock:
+        session = _render_pool_session
+        _render_pool_session = None
+        _render_pool_last_used = 0.0
+        if session is not None:
+            session.close()
+
+
+@contextmanager
+def acquire_render_session() -> Iterator[QuestionRenderSession]:
+    """独占借用 Worker 级常驻渲染会话；异常会话绝不归还池中。"""
+    global _render_pool_session, _render_pool_last_used
+    _render_pool_lock.acquire()
+    try:
+        now = time.monotonic()
+        session = _render_pool_session
+        expired = session is not None and now - _render_pool_last_used >= _render_session_idle_seconds()
+        dead = session is not None and session._proc is not None and session._proc.poll() is not None
+        if expired or dead:
+            assert session is not None
+            session.close()
+            session = None
+            _render_pool_session = None
+        if session is None:
+            session = QuestionRenderSession()
+            _render_pool_session = session
+        try:
+            yield session
+        except BaseException:
+            session.close()
+            if _render_pool_session is session:
+                _render_pool_session = None
+                _render_pool_last_used = 0.0
+            raise
+        else:
+            _render_pool_last_used = time.monotonic()
+    finally:
+        _render_pool_lock.release()
+
+
+atexit.register(_close_pooled_render_session)
+try:
+    from celery.signals import worker_process_shutdown
+
+    worker_process_shutdown.connect(_close_pooled_render_session, weak=False)
+except ImportError:  # pragma: no cover - Celery worker runtime always provides this dependency.
+    pass
 
 
 def render_question_png(html: str, *, cancel_requested: Callable[[], bool] | None = None) -> bytes:

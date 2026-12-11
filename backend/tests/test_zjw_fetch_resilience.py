@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from typing import Any, cast
 from unittest.mock import AsyncMock
 
 import httpx
@@ -238,6 +239,50 @@ def test_batch_question_render_cancel_closes_process_and_clears_browser_pid():
     assert session._proc is None
     assert session._browser_pid is None
     session.close()
+
+
+def test_question_render_batch_uses_file_protocol_and_preserves_input_order():
+    """真实 Node 批量协议按输入顺序返回并通过临时文件交付 PNG。"""
+    from app.services.zjw.question_render import QuestionRenderSession
+
+    with QuestionRenderSession() as session:
+        rendered = session.render_batch([
+            ("q2", question_llm._document("<p>第二题</p>")),
+            ("q1", question_llm._document("<p>第一题</p>")),
+        ], concurrency=2)
+        assert list(rendered) == ["q2", "q1"]
+        assert all(content.startswith(b"\x89PNG\r\n\x1a\n") for content in rendered.values())
+
+
+def test_worker_render_session_pool_reuses_healthy_session_and_destroys_failed_one(monkeypatch):
+    """常驻池正常归还后复用；借用范围异常会关闭并丢弃该会话。"""
+    from app.services.zjw import question_render
+
+    question_render._close_pooled_render_session()
+    created = []
+
+    class FakeSession:
+        def __init__(self):
+            self._proc = None
+            self.closed = False
+            created.append(self)
+
+        def close(self):
+            self.closed = True
+
+    monkeypatch.setattr(question_render, "QuestionRenderSession", FakeSession)
+    with question_render.acquire_render_session() as first:
+        pass
+    with question_render.acquire_render_session() as second:
+        assert second is first
+    with pytest.raises(RuntimeError, match="broken protocol"):
+        with question_render.acquire_render_session() as failed:
+            assert failed is first
+            raise RuntimeError("broken protocol")
+    assert cast(Any, first).closed is True
+    with question_render.acquire_render_session() as replacement:
+        assert replacement is not first
+    question_render._close_pooled_render_session()
 
 
 def test_truncated_formula_png_is_not_written_and_corrupt_cache_is_replaced(monkeypatch, tmp_path):
