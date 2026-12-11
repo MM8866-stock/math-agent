@@ -108,6 +108,9 @@ async def list_papers(db, identity, status, page, page_size):
             func.count(QuestionCandidate.id).label("total_count"),
             count(pending).label("pending_count"),
             count(approved).label("approved_count"),
+            count(and_(approved, QuestionCandidate.reviewed_by.is_not(None))).label(
+                "manual_approved_count"
+            ),
             count(QuestionCandidate.status == CandidateStatus.rejected).label(
                 "rejected_count"
             ),

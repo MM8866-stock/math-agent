@@ -233,6 +233,33 @@ describe('按卷审核与拒绝题重生成', () => {
     expect(editor.queryByText(FIGURE_REVIEW_PENDING)).not.toBeInTheDocument()
   })
 
+  it('试卷卡片在通过总数之外显示现有的人工复审通过数', async () => {
+    const completed = {
+      import_job_id: 'job-1', source_type: 'zjw', total_count: 28, pending_count: 0,
+      approved_count: 28, rejected_count: 0, regenerating_count: 0,
+      regeneration_failed_count: 0, regenerated_pending_count: 0, status: 'approved', updated_at: '',
+    }
+    server.use(http.get(`${BASE}/reviews/papers`, () => HttpResponse.json({
+      items: [
+        { ...completed, paper_id: 'paper-5', paper_title: '考前模拟卷04', manual_approved_count: 3 },
+        { ...completed, paper_id: 'paper-auto', paper_title: '仅自动通过的试卷', manual_approved_count: 0 },
+        { ...completed, paper_id: 'paper-old', paper_title: '旧版统计试卷' },
+      ],
+      total: 3, page: 1, page_size: 20,
+    })))
+    render(<PaperReviewCenter />)
+
+    const mixed = within((await screen.findByRole('heading', { name: '考前模拟卷04' })).closest('article')!)
+    expect(mixed.getByText('28/28 题（100%）')).toBeVisible()
+    expect(mixed.getByText('已通过 28')).toBeVisible()
+    expect(mixed.getByText('其中人工复审通过 3')).toBeVisible()
+    for (const name of ['仅自动通过的试卷', '旧版统计试卷']) {
+      const card = within(screen.getByRole('heading', { name }).closest('article')!)
+      expect(card.getByText('已通过 28')).toBeVisible()
+      expect(card.queryByText(/人工复审通过/)).not.toBeInTheDocument()
+    }
+  })
+
   it('审核中心按服务端试卷分页，拒绝和复审数可见，链接保留试卷身份', async () => {
     const requests: string[] = []
     server.use(http.get(`${BASE}/reviews/papers`, ({ request }) => {

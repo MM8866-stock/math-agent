@@ -13,6 +13,7 @@ export interface ReviewPaperDto {
   total_count: number
   pending_count: number
   approved_count: number
+  manual_approved_count: number
   rejected_count: number
   regenerating_count: number
   regeneration_failed_count: number

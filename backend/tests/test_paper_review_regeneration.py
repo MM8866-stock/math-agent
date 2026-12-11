@@ -31,8 +31,9 @@ from app.services.imports.recognition import (
 )
 from app.services.imports.stages import extract
 from app.services.questions import regeneration, source_review
+from app.services.questions.automatic_review import approve_automatically
 from tests.conftest import USER_ID
-from tests.test_review_api import _make_import
+from tests.test_review_api import _make_import, _make_provisional
 
 PNG = b"\x89PNG\r\n\x1a\nverified-test-image"
 PDF = b"test-single-question-pdf"
@@ -506,6 +507,53 @@ async def test_conflicts_snapshots_and_permission(client, db_session, materials)
         )
     )
     assert fenced["status"] == "failed" and "原卷" in fenced["error"]
+
+
+@pytest.mark.asyncio
+async def test_paper_manual_approval_count_increases_only_after_human_approval(
+    client, db_session, materials
+):
+    paper, job, rows = await make_paper(db_session, materials, count=4)
+    job.stage_inputs = {**job.stage_inputs, "review_mode": "automatic"}
+    await db_session.run_sync(
+        lambda sync: approve_automatically(
+            sync, job, rows[0], embedding_version="test", policy_version=1
+        )
+    )
+    await db_session.commit()
+    await reject(client, db_session, rows[3])
+
+    async def counts():
+        response = await client.get("/api/v1/reviews/papers", params={"status": "all"})
+        assert response.status_code == 200, response.text
+        item = next(row for row in response.json()["items"] if row["paper_id"] == str(paper.id))
+        return (
+            item["approved_count"],
+            item["manual_approved_count"],
+            item["pending_count"],
+            item["rejected_count"],
+        )
+
+    assert await counts() == (1, 0, 2, 1)
+    approved = await client.post(
+        f"/api/v1/question-candidates/{rows[1].id}/approve", json=snapshot(rows[1])
+    )
+    assert approved.status_code == 200, approved.text
+    assert await counts() == (2, 1, 1, 1)
+
+
+@pytest.mark.asyncio
+async def test_paper_manual_approval_count_excludes_provisional_candidates(
+    client, db_session
+):
+    paper, _, candidate, _ = await _make_provisional(db_session)
+    candidate.reviewed_by = USER_ID
+    await db_session.commit()
+
+    response = await client.get("/api/v1/reviews/papers", params={"status": "all"})
+    assert response.status_code == 200, response.text
+    item = next(row for row in response.json()["items"] if row["paper_id"] == str(paper.id))
+    assert (item["approved_count"], item["manual_approved_count"], item["pending_count"]) == (0, 0, 1)
 
 
 @pytest.mark.asyncio

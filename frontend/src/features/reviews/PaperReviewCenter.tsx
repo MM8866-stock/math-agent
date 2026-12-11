@@ -151,6 +151,7 @@ function PaperReviewList() {
                   <span className="rounded-full bg-slate-100 px-2.5 py-1 font-medium text-slate-700">共 {paper.total_count} 题</span>
                   <span className={`rounded-full px-2.5 py-1 font-medium ${paper.pending_count > 0 ? 'bg-amber-50 text-amber-800' : 'bg-slate-100 text-slate-500'}`}>待审 {paper.pending_count}</span>
                   <span className="rounded-full bg-emerald-50 px-2.5 py-1 font-medium text-emerald-700">已通过 {paper.approved_count}</span>
+                  {paper.manual_approved_count > 0 ? <span className="rounded-full bg-emerald-50 px-2.5 py-1 font-medium text-emerald-700">其中人工复审通过 {paper.manual_approved_count}</span> : null}
                   <span className={`rounded-full px-2.5 py-1 font-medium ${paper.rejected_count > 0 ? 'bg-rose-50 text-rose-700' : 'bg-slate-100 text-slate-500'}`}>已拒绝 {paper.rejected_count}</span>
                   <span className={`rounded-full px-2.5 py-1 font-medium ${paper.regenerating_count > 0 ? 'bg-blue-50 text-blue-700' : 'bg-slate-100 text-slate-500'}`}>重生成中 {paper.regenerating_count}</span>
                   {paper.regeneration_failed_count > 0 ? <span className="rounded-full bg-rose-100 px-2.5 py-1 font-semibold text-rose-800">重生成失败 {paper.regeneration_failed_count}</span> : null}
