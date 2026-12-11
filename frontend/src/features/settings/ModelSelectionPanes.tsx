@@ -16,9 +16,12 @@ import type {
   ThinkingLevel,
 } from '@/lib/api'
 
+import {
+  supportsEmbeddingRequests,
+  THINKING_LEVELS,
+} from './modelDefaults'
 import type { ProviderModelsState } from './useProviderModels'
 
-const THINKING_LEVELS: ThinkingLevel[] = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
 const MAX_CONTEXT_WINDOW = 1_000_000
 const CONTEXT_PRESETS = [128000, 256000, 312000, 500000, MAX_CONTEXT_WINDOW]
 const OUTPUT_PRESETS = [4096, 8192, 16384, 32768, 128000]
@@ -74,11 +77,6 @@ export function customModel(id: string): ModelProviderModelInputDto {
     capabilities: {},
     source: 'custom',
   }
-}
-
-function capabilityAllowed(apiStyle: ProviderApiStyle, capability: 'chat' | 'embedding') {
-  if (capability === 'chat') return true
-  return apiStyle === 'chat_completions' || apiStyle === 'google_generative_ai'
 }
 
 /** 图片能力是题目定位与视觉识别的前提，列表里必须一眼可见。 */
@@ -322,7 +320,7 @@ export function ModelSelectionPanes({
           <ul className="provider-chosen-list">
             {chosen.map((model) => {
               const expanded = expandedId === model.id
-              const embeddingAllowed = capabilityAllowed(apiStyle, 'embedding')
+              const embeddingAllowed = supportsEmbeddingRequests(apiStyle)
               return (
                 <li key={model.id} className="provider-chosen-model">
                   <div className="provider-chosen-model-head">

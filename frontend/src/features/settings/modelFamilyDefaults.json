@@ -1,0 +1,16 @@
+{
+  "chat": { "context_window": 1000000, "max_output_tokens": 128000 },
+  "embedding": { "context_window": 8192, "max_output_tokens": 4096 },
+  "embeddingMarkers": ["embed", "bge", "rerank"],
+  "families": [
+    { "prefixes": ["gpt-6", "gpt-5"], "max_thinking_level": "xhigh" },
+    { "prefixes": ["claude-fable", "claude-opus", "claude-sonnet", "claude-4"], "max_thinking_level": "xhigh" },
+    { "prefixes": ["gemini-4-live"], "context_window": 128000, "max_output_tokens": 65536, "max_thinking_level": "high" },
+    { "prefixes": ["gemini-4"], "max_output_tokens": 65536, "max_thinking_level": "xhigh" },
+    { "prefixes": ["gemini-3-pro", "gemini-2.5-pro"], "max_output_tokens": 65536, "max_thinking_level": "high", "allow_thinking_off": false },
+    { "prefixes": ["gemini-3", "gemini-2.5"], "max_output_tokens": 65536, "max_thinking_level": "high" },
+    { "prefixes": ["deepseek-v4-pro"], "max_output_tokens": 393216, "supports_images": false, "max_thinking_level": "high" },
+    { "prefixes": ["deepseek-flash", "deepseek-v4.1", "deepseek-v4-flash", "deepseek-v4"], "max_output_tokens": 393216, "max_thinking_level": "high" },
+    { "prefixes": ["qwen4", "qwen-4"], "max_output_tokens": 262144, "max_thinking_level": "high" }
+  ]
+}
