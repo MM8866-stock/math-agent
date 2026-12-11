@@ -200,7 +200,26 @@ async def request_discovery_cancel(
         return batch
 
 
-def item_view(item: ImportBatchItem) -> dict[str, object]:
+def _question_review_succeeded_expr():
+    """关联导入任务的题目审核已定稿（question_review.status == 'succeeded'）的 SQL 条件。"""
+
+    return func.coalesce(
+        ImportJob.stage_states["question_review"]["status"].astext == "succeeded",
+        False,
+    )
+
+
+def _projected_item_status(
+    status: ImportBatchItemStatus, *, review_finalized: bool = False
+) -> str:
+    """把已通过 AI/人工定稿的 awaiting_review 项对外投影为 completed，兼容旧数据。"""
+
+    if status is ImportBatchItemStatus.awaiting_review and review_finalized:
+        return "completed"
+    return status.value
+
+
+def item_view(item: ImportBatchItem, *, review_finalized: bool = False) -> dict[str, object]:
     """把批次项行投影成接口层字段；HTTP 的 ZjwBatchItemDto 与 RPC 共用这一份。
 
     除 `updated_at` 外都可为空：尚未识别出题面/试卷/任务时字段就是 null，
@@ -214,7 +233,7 @@ def item_view(item: ImportBatchItem) -> dict[str, object]:
         "paper_title": item.paper_title,
         "paper_id": item.paper_id,
         "job_id": item.job_id,
-        "status": item.status.value,
+        "status": _projected_item_status(item.status, review_finalized=review_finalized),
         "error_code": item.error_code,
         "error_detail": item.error_detail,
         "updated_at": item.updated_at,
@@ -227,21 +246,29 @@ async def batch_counts(db: AsyncSession, batch: ImportBatch) -> dict[str, int]:
     HTTP 的 `_batch_manifest` 与 RPC 列表/详情共用这一份，避免两端计数分叉。
     """
 
+    finalized = _question_review_succeeded_expr().label("review_finalized")
     rows = await db.execute(
-        select(ImportBatchItem.status, func.count())
+        select(ImportBatchItem.status, finalized, func.count())
+        .outerjoin(ImportJob, ImportJob.id == ImportBatchItem.job_id)
         .where(ImportBatchItem.batch_id == batch.id)
-        .group_by(ImportBatchItem.status)
+        .group_by(ImportBatchItem.status, finalized)
     )
-    counts = {status.value: count for status, count in rows}
+    counts: dict[str, int] = {}
+    for status, is_finalized, count in rows:
+        key = _projected_item_status(status, review_finalized=bool(is_finalized))
+        counts[key] = counts.get(key, 0) + count
     if counts:
         return counts
     jobs = await db.execute(
-        select(ImportJob.status, func.count())
+        select(ImportJob.status, finalized, func.count())
         .where(ImportJob.batch_id == batch.id)
-        .group_by(ImportJob.status)
+        .group_by(ImportJob.status, finalized)
     )
-    for status, count in jobs:
-        key = _JOB_STATUS_FALLBACK.get(status.value, status.value)
+    for status, is_finalized, count in jobs:
+        if status.value == "succeeded" and bool(is_finalized):
+            key = "completed"
+        else:
+            key = _JOB_STATUS_FALLBACK.get(status.value, status.value)
         counts[key] = counts.get(key, 0) + count
     return counts
 
@@ -255,15 +282,20 @@ async def batch_manifest(db: AsyncSession, batch: ImportBatch) -> dict[str, obje
 
     manifest = batch_view(batch)
     manifest["counts"] = await batch_counts(db, batch)
-    rows = list(
-        await db.scalars(
-            select(ImportBatchItem)
+    finalized = _question_review_succeeded_expr().label("review_finalized")
+    rows = (
+        await db.execute(
+            select(ImportBatchItem, finalized)
+            .outerjoin(ImportJob, ImportJob.id == ImportBatchItem.job_id)
             .where(ImportBatchItem.batch_id == batch.id)
             .order_by(ImportBatchItem.source_order)
             .limit(MANIFEST_ITEM_LIMIT + 1)
         )
-    )
-    manifest["items"] = [item_view(item) for item in rows[:MANIFEST_ITEM_LIMIT]]
+    ).all()
+    manifest["items"] = [
+        item_view(item, review_finalized=bool(is_finalized))
+        for item, is_finalized in rows[:MANIFEST_ITEM_LIMIT]
+    ]
     manifest["items_truncated"] = len(rows) > MANIFEST_ITEM_LIMIT
     current = await db.scalar(
         select(ImportBatchItem).where(

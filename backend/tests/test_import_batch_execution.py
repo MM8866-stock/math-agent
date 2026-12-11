@@ -605,3 +605,41 @@ async def test_executor_locks_configuration_before_batch_and_paper(manifest, syn
         for table in ('model_purpose_controls', 'import_batches', 'papers')
     }
     assert positions['model_purpose_controls'] < positions['import_batches'] < positions['papers']
+
+
+@pytest.mark.asyncio
+async def test_batch_manifest_projects_finalized_review_items_as_completed(
+    client, manifest, sync_factory
+):
+    """验证 AI/人工定稿（question_review.status == succeeded）的批次项投影为 completed，未定稿仍为 awaiting_review。"""
+    await start(manifest)
+    job_ids = []
+    for _ in range(3):
+        job_id = advance(sync_factory, manifest)
+        assert job_id is not None
+        finish(sync_factory, job_id, ImportJobStatus.succeeded)
+        job_ids.append(job_id)
+
+    with sync_factory() as db:
+        first_job = db.get(ImportJob, job_ids[0])
+        first_job.stage_states = {"question_review": {"status": "succeeded"}}
+        second_job = db.get(ImportJob, job_ids[1])
+        second_job.stage_states = {"question_review": {"status": "pending"}}
+        # third_job 无 question_review 标记，验证历史兼容数据继续投影为 awaiting_review
+        db.commit()
+
+    detail_resp = await client.get(f"/api/v1/imports/batches/{manifest}")
+    assert detail_resp.status_code == 200
+    detail = detail_resp.json()
+    assert detail["counts"] == {"completed": 1, "awaiting_review": 2}
+    assert [item["status"] for item in detail["items"]] == [
+        "completed",
+        "awaiting_review",
+        "awaiting_review",
+    ]
+
+    list_resp = await client.get("/api/v1/imports/batches")
+    assert list_resp.status_code == 200
+    matched = [row for row in list_resp.json()["items"] if row["batch_id"] == str(manifest)]
+    assert len(matched) == 1
+    assert matched[0]["counts"] == {"completed": 1, "awaiting_review": 2}
