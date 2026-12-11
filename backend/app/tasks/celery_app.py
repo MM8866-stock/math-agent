@@ -218,7 +218,7 @@ celery_app.conf.update(
         },
         "check-zjw-cookie-session": {
             "task": "app.tasks.check_zjw_cookie_session",
-            "schedule": crontab(minute=17, hour="*/6"),
+            "schedule": crontab(minute=17, hour="*/2"),
         },
     },
 )

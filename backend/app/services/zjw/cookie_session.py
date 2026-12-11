@@ -2,7 +2,7 @@
 
 import asyncio
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 import fcntl
 import json
 import os
@@ -23,7 +23,6 @@ from app.services.safe_http import (
     SystemPublicResolver,
     resolve_public_https_target,
 )
-from app.services.zjw.collector import DEFAULT_USER_AGENT
 from app.services.zjw.question_cookie import (
     MAX_COOKIE_FILE_BYTES,
     PAGE_HOST,
@@ -37,6 +36,7 @@ from app.services.zjw.question_cookie import (
 )
 from app.services.zjw.restrictions import RESTRICTED_STATUS_REASONS, restriction_reason_from_html
 from app.services.zjw.session_cookies import (
+    SessionCookie,
     merge_set_cookies,
     parse_session_cookies,
     probe_cookie_header,
@@ -46,12 +46,19 @@ from app.services.zjw.session_cookies import (
 LOGIN_COMMAND = "node scripts/zjw/login-cookie.mjs"
 PROBE_PATH = "/zujuan-api/user"
 PROBE_URL = f"https://{PAGE_HOST}{PROBE_PATH}"
+PROBE_USER_AGENT = (
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
 _BODY_LIMIT = 128 * 1024
 _TOTAL_TIMEOUT = 10
 _VISITOR_SCRIPT = re.compile(r"\A\s*var\s+isvisitor\s*=\s*true\s*[,;]")
 _USER_SCRIPT = re.compile(r"\A\s*var\s+isvisitor\s*=\s*false\s*,\s*userinfo\s*=\s*")
 _LOGIN_PATH = re.compile(r"(?:^|[/_.-])(?:login|sign-?in|sso|passport)(?:$|[/_.-])", re.I)
-_PAUSED = {"expired", "restricted"}
+_RESTRICTED_RETRY_COOLDOWN = timedelta(minutes=90)
+_MAX_RESTRICTED_RETRIES = 3
+_REQUIRED_AUTH_COOKIE = "user_token"
+_TRACKED_AUTH_COOKIES = frozenset({"user_token", "zujuan-core"})
 
 SessionStatus = Literal["unconfigured", "pending", "valid", "expired", "restricted"]
 CheckedStatus = Literal["pending", "valid", "expired", "restricted"]
@@ -65,7 +72,7 @@ _REASONS: dict[ProbeReason, str] = {
     "javascript_challenge": "组卷网返回了浏览器校验页，请在本机处理。",
     "access_restricted": "组卷网限制了本次访问。",
     "rate_limited": "组卷网限制了访问频率。",
-    "unexpected_redirect": "组卷网返回了意外的跳转，已暂停定时巡检。",
+    "unexpected_redirect": "组卷网返回了意外的跳转，暂未确认登录态。",
     "unconfirmed": "组卷网返回的内容未能确认登录态。",
     "request_failed": "组卷网连接失败或响应超出巡检限制。",
 }
@@ -91,6 +98,7 @@ class _SessionState(BaseModel):
     cookie_mtime: int
     reason: ProbeReason | None = None
     consecutive_failures: int = Field(ge=0)
+    auth_expires_at: AwareDatetime | None = None
 
 
 def _configuration(user_id: uuid.UUID | None) -> tuple[ZjwSessionResponse, Path | None]:
@@ -126,6 +134,59 @@ def _load_state(name: str, directory: int) -> _SessionState | None:
         return None
 
 
+def _should_skip_scheduled_check(
+    state: _SessionState | None,
+    *,
+    same_file: bool,
+    force: bool,
+    now: datetime,
+) -> bool:
+    """判断是否跳过定时巡检：已失效或需人工验证直接暂停，瞬时受限在冷却后有限重试。"""
+    if force or not same_file or state is None:
+        return False
+    if state.status == "expired":
+        return True
+    if state.status != "restricted":
+        return False
+    if state.reason == "captcha_required" or state.consecutive_failures >= _MAX_RESTRICTED_RETRIES:
+        return True
+    return (now - state.checked_at) < _RESTRICTED_RETRY_COOLDOWN
+
+
+def _has_required_auth_cookies(
+    before: list[SessionCookie],
+    after: list[SessionCookie],
+    now_ts: float,
+) -> bool:
+    """若原登录态带有 user_token，确认续期合并后它仍处于有效期内。"""
+    had_required = any(
+        cookie.domain == PAGE_HOST and cookie.path == "/" and cookie.name == _REQUIRED_AUTH_COOKIE
+        for cookie in before
+    )
+    if not had_required:
+        return True
+    return any(
+        cookie.domain == PAGE_HOST
+        and cookie.path == "/"
+        and cookie.name == _REQUIRED_AUTH_COOKIE
+        and cookie.is_live(now_ts)
+        for cookie in after
+    )
+
+
+def _auth_expires_at(cookies: list[SessionCookie]) -> datetime | None:
+    """提取主站关键认证 Cookie 中最早的有限到期时间。"""
+    expiries = [
+        cookie.expires
+        for cookie in cookies
+        if cookie.domain == PAGE_HOST
+        and cookie.path == "/"
+        and cookie.name in _TRACKED_AUTH_COOKIES
+        and cookie.expires > 0
+    ]
+    return datetime.fromtimestamp(min(expiries), UTC) if expiries else None
+
+
 def _projection(
     view: ZjwSessionResponse, version: os.stat_result, state: _SessionState | None,
 ) -> ZjwSessionResponse:
@@ -134,6 +195,14 @@ def _projection(
         view.checked_at = state.checked_at
         view.refreshed_at = state.refreshed_at
         if state.cookie_mtime == version.st_mtime_ns:
+            if (
+                state.status == "valid"
+                and state.auth_expires_at is not None
+                and datetime.now(UTC) >= state.auth_expires_at
+            ):
+                view.status = "pending"
+                view.reason = "当前 Cookie 关键凭证已超过预计有效期，请等待自动巡检或点击「立即检测」。"
+                return view
             view.status = state.status
             view.reason = _REASONS.get(state.reason) if state.reason else None
             return view
@@ -278,10 +347,12 @@ async def _probe(cookie_header: str) -> tuple[CheckedStatus, ProbeReason | None,
                 "GET", PROBE_URL,
                 headers={
                     "Cookie": cookie_header,
+                    "Accept": "*/*",
                     "Accept-Encoding": "identity",
+                    "Accept-Language": "zh-CN,zh;q=0.9",
                     "Cache-Control": "no-cache",
                     "Referer": f"https://{PAGE_HOST}/",
-                    "User-Agent": DEFAULT_USER_AGENT,
+                    "User-Agent": PROBE_USER_AGENT,
                 },
             ) as response:
                 code = response.status_code
@@ -318,12 +389,12 @@ async def _check_locked(
 ) -> ZjwSessionResponse:
     version = private_file_info(name, dir_fd=directory)
     state = _load_state(name, directory)
+    now = datetime.now(UTC)
     same_file = state is not None and state.cookie_mtime == version.st_mtime_ns
-    if not force and same_file and state.status in _PAUSED:
+    if _should_skip_scheduled_check(state, same_file=same_file, force=force, now=now):
         return _projection(view, version, state)
     raw, version = read_private_file(name, dir_fd=directory)
     cookies = parse_session_cookies(decode_cookie_file(raw))
-    now = datetime.now(UTC)
     header = probe_cookie_header(cookies, PROBE_PATH, now.timestamp())
     status, reason, set_cookies = (
         await _probe(header) if header else ("expired", "login_required", ())
@@ -331,19 +402,33 @@ async def _check_locked(
     now = datetime.now(UTC)
     if file_version(private_file_info(name, dir_fd=directory)) != file_version(version):
         raise _CookieChanged
-    refreshed_at = state.refreshed_at if state is not None else None
-    if status == "valid" and set_cookies:
-        updated = merge_set_cookies(cookies, set_cookies, PROBE_PATH, now.timestamp())
-        if not probe_cookie_header(updated, PROBE_PATH, now.timestamp()):
+    refreshed_at = state.refreshed_at if same_file and state is not None else None
+    current_cookies = cookies
+    if status == "valid":
+        updated = merge_set_cookies(cookies, set_cookies, PROBE_PATH, now.timestamp()) if set_cookies else cookies
+        if (
+            not probe_cookie_header(updated, PROBE_PATH, now.timestamp())
+            or not _has_required_auth_cookies(cookies, updated, now.timestamp())
+        ):
             status, reason = "expired", "login_required"
-        elif updated is not cookies:
-            version = _replace_private_file(directory, name, serialize_session_cookies(updated), expected=version)
-            refreshed_at = now
-    failures = state.consecutive_failures if same_file else 0
+        else:
+            current_cookies = updated
+            if set_cookies and updated is not cookies:
+                version = _replace_private_file(
+                    directory, name, serialize_session_cookies(updated), expected=version,
+                )
+                refreshed_at = now
+    failures = state.consecutive_failures if same_file and state is not None else 0
+    auth_expires_at = (
+        _auth_expires_at(current_cookies)
+        if status == "valid"
+        else (state.auth_expires_at if same_file and state is not None else None)
+    )
     state = _SessionState(
         status=status, checked_at=now, refreshed_at=refreshed_at,
         cookie_mtime=version.st_mtime_ns, reason=reason,
         consecutive_failures=0 if status == "valid" else failures + 1,
+        auth_expires_at=auth_expires_at,
     )
     _replace_private_file(directory, _state_name(name), state.model_dump_json().encode())
     return _projection(view, version, state)

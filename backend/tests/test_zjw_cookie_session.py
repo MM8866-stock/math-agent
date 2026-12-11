@@ -2,10 +2,12 @@
 
 import asyncio
 from collections import deque
+from datetime import UTC, datetime, timedelta
 import fcntl
 import json
 import os
 import stat
+import time
 import traceback
 from uuid import UUID
 
@@ -72,9 +74,11 @@ class _Network:
         self.requests.append(request)
         assert str(request.url) == PROBE_URL
         assert request.method == "GET"
+        assert request.headers["accept"] == "*/*"
         assert request.headers["accept-encoding"] == "identity"
+        assert request.headers["accept-language"] == "zh-CN,zh;q=0.9"
         assert request.headers["referer"] == "https://zujuan.xkw.com/"
-        assert request.headers["user-agent"] == "MathAgent-ZJW-Discovery/1.0"
+        assert request.headers["user-agent"] == cookie_session.PROBE_USER_AGENT
         assert self.responses, "No second or redirected request was authorized in this test"
         response = self.responses.popleft()
         if isinstance(response, Exception):
@@ -119,10 +123,12 @@ async def test_valid_check_rotates_legacy_cookie_and_publishes_only_safe_state(c
     state_text = _state(cookie_file).read_text()
     state = json.loads(state_text)
     assert set(state) == {
-        "status", "checked_at", "refreshed_at", "cookie_mtime", "reason", "consecutive_failures",
+        "status", "checked_at", "refreshed_at", "cookie_mtime", "reason",
+        "consecutive_failures", "auth_expires_at",
     }
     assert state["cookie_mtime"] == cookie_file.stat().st_mtime_ns
     assert state["consecutive_failures"] == 0
+    assert state["auth_expires_at"] is None
     for sentinel in (ORIGINAL, RENEWED, "private-profile-sentinel", str(cookie_file)):
         assert sentinel not in state_text
         assert sentinel not in checked.model_dump_json()
@@ -403,7 +409,7 @@ def test_registered_beat_task_obeys_owner_and_disabled_configuration(monkeypatch
     assert check_zjw_cookie_session_task.ignore_result is True
     entry = next(item for item in celery_app.conf.beat_schedule.values() if item["task"] == name)
     assert entry["schedule"].minute == {17}
-    assert entry["schedule"].hour == {0, 6, 12, 18}
+    assert entry["schedule"].hour == set(range(0, 24, 2))
 
     monkeypatch.setattr(settings, "ZJW_COOKIE_OWNER_ID", "not-a-uuid")
     check_zjw_cookie_session_task.run()
@@ -415,3 +421,147 @@ def test_registered_beat_task_obeys_owner_and_disabled_configuration(monkeypatch
     check_zjw_cookie_session_task.run()
     assert len(network.requests) == 1
     assert json.loads(_state(cookie_file).read_text())["status"] == "restricted"
+
+
+async def test_transient_restricted_retries_after_cooldown_and_caps_at_three_attempts(
+    cookie_file, network,
+):
+    network.reply(status=403)
+    first = await cookie_session.check_cookie_session(OWNER, force=False)
+    assert first.status == "restricted"
+    assert len(network.requests) == 1
+
+    # 冷却期内重复定时触发不重复请求组卷网。
+    assert (await cookie_session.check_cookie_session(OWNER, force=False)) == first
+    assert len(network.requests) == 1
+
+    # 冷却期结束后自动重探；仍受限时累计到第 3 次后熔断。
+    for attempt in (2, 3):
+        state = json.loads(_state(cookie_file).read_text())
+        state["checked_at"] = (datetime.now(UTC) - timedelta(minutes=95)).isoformat()
+        _state(cookie_file).write_text(json.dumps(state))
+        network.reply(status=429)
+        retried = await cookie_session.check_cookie_session(OWNER, force=False)
+        assert retried.status == "restricted"
+        assert len(network.requests) == attempt
+
+    state = json.loads(_state(cookie_file).read_text())
+    assert state["consecutive_failures"] == 3
+    state["checked_at"] = (datetime.now(UTC) - timedelta(hours=3)).isoformat()
+    _state(cookie_file).write_text(json.dumps(state))
+    paused = await cookie_session.check_cookie_session(OWNER, force=False)
+    assert paused.status == "restricted"
+    assert len(network.requests) == 3
+
+    # 人工验证码需本机操作，第 1 次即暂停定时重试；而瞬时受限在冷却后通过定时巡检即可自愈。
+    network.reply("<html><body>请输入验证码</body></html>".encode(), status=200)
+    captcha = await cookie_session.check_cookie_session(OWNER, force=True)
+    assert captcha.status == "restricted"
+    assert len(network.requests) == 4
+    state = json.loads(_state(cookie_file).read_text())
+    state["checked_at"] = (datetime.now(UTC) - timedelta(hours=3)).isoformat()
+    state["consecutive_failures"] = 1
+    _state(cookie_file).write_text(json.dumps(state))
+    assert (await cookie_session.check_cookie_session(OWNER, force=False)).status == "restricted"
+    assert len(network.requests) == 4
+
+    network.reply(status=429)
+    await cookie_session.check_cookie_session(OWNER, force=True)
+    state = json.loads(_state(cookie_file).read_text())
+    state["checked_at"] = (datetime.now(UTC) - timedelta(minutes=95)).isoformat()
+    state["consecutive_failures"] = 1
+    _state(cookie_file).write_text(json.dumps(state))
+    network.reply()
+    recovered = await cookie_session.check_cookie_session(OWNER, force=False)
+    assert recovered.status == "valid"
+    assert json.loads(_state(cookie_file).read_text())["consecutive_failures"] == 0
+    assert len(network.requests) == 6
+
+
+async def test_expired_required_user_token_marks_session_expired_even_if_probe_returns_200(
+    cookie_file, network,
+):
+    now = time.time()
+    cookie_file.write_text(json.dumps({
+        "cookies": [
+            {
+                "domain": "zujuan.xkw.com",
+                "path": "/",
+                "name": "user_token",
+                "value": ORIGINAL,
+                "expires": now - 60,
+                "secure": False,
+            },
+            {
+                "domain": "zujuan.xkw.com",
+                "path": "/",
+                "name": "zujuan-core",
+                "value": "core-token",
+                "expires": now + 3600,
+                "secure": True,
+            },
+        ],
+    }))
+    initial = cookie_file.read_bytes()
+    network.reply(headers=[("Set-Cookie", "zujuan-core=core-renewed; Path=/; Max-Age=43200; Secure")])
+
+    checked = await cookie_session.check_cookie_session(OWNER, force=True)
+
+    assert checked.status == "expired"
+    assert checked.reason == "组卷网登录态已失效，请在本机重新登录。"
+    assert checked.refreshed_at is None
+    assert cookie_file.read_bytes() == initial
+
+
+async def test_projection_turns_valid_to_pending_when_local_auth_expiry_passes(
+    cookie_file, network,
+):
+    now = time.time()
+    cookie_file.write_text(json.dumps({
+        "cookies": [
+            {
+                "domain": "zujuan.xkw.com",
+                "path": "/",
+                "name": "user_token",
+                "value": ORIGINAL,
+                "expires": now + 86400,
+                "secure": False,
+            },
+            {
+                "domain": "zujuan.xkw.com",
+                "path": "/",
+                "name": "zujuan-core",
+                "value": "core-token",
+                "expires": now + 3600,
+                "secure": True,
+            },
+        ],
+    }))
+    network.reply()
+    checked = await cookie_session.check_cookie_session(OWNER, force=True)
+    assert checked.status == "valid"
+
+    state = json.loads(_state(cookie_file).read_text())
+    assert state["auth_expires_at"] is not None
+    state["auth_expires_at"] = (datetime.now(UTC) - timedelta(seconds=10)).isoformat()
+    _state(cookie_file).write_text(json.dumps(state))
+
+    projected = cookie_session.get_cookie_session(OWNER)
+    assert projected.status == "pending"
+    assert projected.reason and "预计有效期" in projected.reason
+
+
+async def test_replaced_cookie_file_clears_stale_refreshed_at_when_no_set_cookie_returned(
+    cookie_file, network,
+):
+    network.reply(headers=[("Set-Cookie", f"user_token={RENEWED}; Path=/; Secure")])
+    first = await cookie_session.check_cookie_session(OWNER, force=True)
+    assert first.refreshed_at is not None
+
+    cookie_file.write_text(f"user_token={ORIGINAL}-new", encoding="utf-8")
+    changed = cookie_file.stat().st_mtime_ns + 2_000_000_000
+    os.utime(cookie_file, ns=(changed, changed))
+    network.reply()
+    second = await cookie_session.check_cookie_session(OWNER, force=True)
+    assert second.status == "valid"
+    assert second.refreshed_at is None
