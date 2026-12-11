@@ -1,15 +1,24 @@
 """v7 图文观察、修复投影及冻结凭证离线回归。"""
 from copy import deepcopy
+from itertools import count
+from types import SimpleNamespace
+from unittest.mock import Mock
+from uuid import UUID
 
 import pytest
 
 from app.models import CandidateStatus
+from app.services.imports import ai_review
 from app.services.imports.ai_review import current_ai_review_passed
 from app.services.imports.ai_review_contract import ReviewFailure, evaluate_response, review_echo_token
 from app.services.imports.ai_review_transcription_v7 import TRANSCRIPTION_V7_SCHEMA, serialize_transcription_v7_result
 from tests.test_review_audit_and_baseline import _attach_valid_ai_record, _make_candidate, _make_job
 from tests.test_transcription_v4_contract import _evidence, _request
 from tests.test_transcription_v5_contract import figure_request
+
+
+FORMULA_FIGURE_ID = "q0010-f0001"
+FORMULA_BLOCKER = "content_asset_formula_unconfirmed"
 
 
 def wire(req):
@@ -23,6 +32,112 @@ def wire(req):
 
 def repair(value):
     return {"value": value, "evidence": _evidence()}
+
+
+@pytest.fixture
+def zjw_formula_request():
+    req = _request(stem_text=r"已知 $\alpha=1$，求 $x$ 的值。")
+    req["source_context"]["pipeline_version"] = "zjw-question-llm-v1"
+    req["bundle"]["figure_assets"] = [{
+        "figure_id": FORMULA_FIGURE_ID, "kind": "content_asset", "source_part_id": "p1", "sha256": "c" * 64,
+    }]
+    req["bundle"]["extract_asset_decisions"] = [{
+        "figure_id": FORMULA_FIGURE_ID, "kind": "formula", "transcription": r"\alpha",
+    }]
+    req["images"].append({
+        "image_id": f"figure:{FORMULA_FIGURE_ID}", "role": "figure:p1", "sha256": "c" * 64, "mime_type": "image/png",
+    })
+    return req
+
+
+def test_zjw_missing_formula_confirmation_identifies_asset_and_can_release_gate(zjw_formula_request):
+    req = zjw_formula_request
+    data = wire(req)
+    assert data["fields"]["figures"] == data["fields"]["formulas"] == "absent"
+    with pytest.raises(ReviewFailure) as exc:
+        evaluate_response(data, req, blockers=[FORMULA_BLOCKER])
+    diagnostic = exc.value.diagnostic
+    assert exc.value.code == "ai_review_invalid_response"
+    assert diagnostic and len(diagnostic) <= 400
+    assert all(term in diagnostic for term in (
+        "confirmed_formula_figure_ids", FORMULA_FIGURE_ID, "纯公式", "正文", "fields.figures", "problem",
+    ))
+
+    data["confirmed_formula_figure_ids"] = [FORMULA_FIGURE_ID]
+    decision = evaluate_response(data, req, blockers=[FORMULA_BLOCKER])
+    assert decision.status == "passed" and not decision.issues
+    assert decision.result["confirmed_formula_figure_ids"] == [FORMULA_FIGURE_ID]
+
+
+@pytest.mark.parametrize("case", ["non_zjw", "undeclared", "not_content_asset", "digest_mismatch"])
+def test_v7_figure_absence_does_not_suggest_ineligible_formula_confirmation(zjw_formula_request, case):
+    req = zjw_formula_request
+    if case == "non_zjw":
+        req["source_context"]["pipeline_version"] = "mineru-region-v1"
+    elif case == "undeclared":
+        del req["bundle"]["extract_asset_decisions"]
+    elif case == "not_content_asset":
+        req["bundle"]["figure_assets"][0]["kind"] = "unknown"
+    elif case == "digest_mismatch":
+        req["images"][-1]["sha256"] = "f" * 64
+    with pytest.raises(ReviewFailure) as exc:
+        evaluate_response(wire(req), req, blockers=[])
+    diagnostic = exc.value.diagnostic
+    assert exc.value.code == "ai_review_invalid_response"
+    assert diagnostic and "figures" in diagnostic and "confirmed_formula_figure_ids" not in diagnostic
+
+
+def test_v7_preserves_specific_invalid_formula_confirmation_diagnostic(zjw_formula_request):
+    req = zjw_formula_request
+    data = wire(req)
+    data["confirmed_formula_figure_ids"] = ["figures-undeclared"]
+    with pytest.raises(ReviewFailure) as exc:
+        evaluate_response(data, req, blockers=[])
+    diagnostic = exc.value.diagnostic
+    assert exc.value.code == "ai_review_invalid_response"
+    assert diagnostic and "figures-undeclared" in diagnostic and "未在主识别" in diagnostic
+
+
+def test_zjw_v7_retry_feedback_repairs_formula_observation_then_confirmation(zjw_formula_request, monkeypatch):
+    req = zjw_formula_request
+    req["response_schema"] = TRANSCRIPTION_V7_SCHEMA
+    req["messages"] = [{"role": "user", "content": [{"type": "text", "text": "送审材料"}]}]
+    claim = SimpleNamespace(candidate_id=UUID(req["candidate_id"]), original=req["candidate"], blockers=(FORMULA_BLOCKER,))
+    run = ai_review._Run(
+        UUID(req["job_id"]), "token", None, "fixture", "config", "source",
+        {"request_parameters": {"max_attempts": 5}}, (claim.candidate_id,),
+    )
+    numbers = count(1)
+    save = Mock()
+    monkeypatch.setattr(ai_review, "_prepare", lambda *args, **kwargs: (req, None))
+    monkeypatch.setattr(ai_review, "_reserve", lambda *args: (next(numbers), "logical-call"))
+    monkeypatch.setattr(ai_review, "_note_attempt", Mock())
+    monkeypatch.setattr(ai_review, "_save", save)
+    feedback = []
+
+    def reviewer(attempt_request):
+        messages = attempt_request["messages"]
+        note = messages[-1]["content"] if len(messages) > len(req["messages"]) else ""
+        feedback.append(note)
+        data = wire(attempt_request)
+        if not note:
+            data["fields"]["formulas"] = "match"
+            data["confirmed_formula_figure_ids"] = [FORMULA_FIGURE_ID]
+        elif "confirmed_formula_figure_ids" in note and FORMULA_FIGURE_ID in note:
+            data["confirmed_formula_figure_ids"] = [FORMULA_FIGURE_ID]
+        return data
+
+    ai_review._run_candidate(Mock(), run, claim, reviewer)
+
+    decision, attempts = save.call_args.args[-2:]
+    assert decision.status == "passed" and not decision.issues
+    assert decision.result["confirmed_formula_figure_ids"] == [FORMULA_FIGURE_ID]
+    initial, first_retry, second_retry = feedback
+    assert not initial and "fields.formulas" in first_retry and "absent" in first_retry
+    assert "confirmed_formula_figure_ids" in second_retry and FORMULA_FIGURE_ID in second_retry
+    assert [(attempt["status"], attempt.get("code")) for attempt in attempts] == [
+        ("failed", "ai_review_invalid_response"), ("failed", "ai_review_invalid_response"), ("received", None),
+    ]
 
 
 def test_pass_repair_and_unknown_blocker():
