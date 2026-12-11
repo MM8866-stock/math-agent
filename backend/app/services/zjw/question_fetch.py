@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable, Sequence
+from contextlib import AsyncExitStack
 import hashlib
 from http.cookies import SimpleCookie
 import logging
@@ -34,6 +35,10 @@ _IMAGE_POOL_CONCURRENCY = 4
 _PREFETCH_WINDOW = 8
 _MAX_MEMORY_CACHE_ENTRIES = 512
 _MAX_MEMORY_CACHE_BYTES = 48 * 1024 * 1024
+_MAX_ANSWER_CACHE_ENTRIES = 128
+_MAX_ANSWER_CACHE_BYTES = 48 * 1024 * 1024
+_DEFAULT_ANSWER_PREFETCH_CONCURRENCY = 6
+_MAX_ANSWER_PREFETCH_CONCURRENCY = 12
 _FORMULA_CACHE_DIRNAME = "zjw_formula_cache"
 _FORMULA_CACHE_MAX_ENTRIES = 2000
 _FORMULA_MAX_PIXELS = 8_000_000
@@ -331,6 +336,108 @@ class QuestionFetcher:
         self._disk_cache_enabled = (transport is None) if enable_disk_cache is None else bool(enable_disk_cache)
         self._image_cache: dict[str, bytes] = {}
         self._image_cache_bytes = 0
+        self._answer_cache: dict[str, bytes] = {}
+        self._answer_cache_bytes = 0
+
+    def _remember_answer(self, detail_url: str, data: bytes) -> None:
+        if detail_url in self._answer_cache:
+            return
+        if (
+            len(self._answer_cache) >= _MAX_ANSWER_CACHE_ENTRIES
+            or self._answer_cache_bytes + len(data) > _MAX_ANSWER_CACHE_BYTES
+        ):
+            return
+        self._answer_cache[detail_url] = data
+        self._answer_cache_bytes += len(data)
+
+    @staticmethod
+    def _answer_prefetch_concurrency() -> int:
+        raw = os.getenv("ZJW_ANSWER_PREFETCH_CONCURRENCY", "")
+        try:
+            value = int(raw.strip()) if raw.strip() else _DEFAULT_ANSWER_PREFETCH_CONCURRENCY
+        except ValueError:
+            value = _DEFAULT_ANSWER_PREFETCH_CONCURRENCY
+        return max(1, min(value, _MAX_ANSWER_PREFETCH_CONCURRENCY))
+
+    @staticmethod
+    def _parse_answer_detail_url(detail_url: str) -> tuple[str, str]:
+        if not isinstance(detail_url, str) or not detail_url:
+            raise ZjwQuestionFetchError("unapproved_target")
+        try:
+            parsed = urlsplit(detail_url)
+            port = parsed.port
+        except ValueError:
+            raise ZjwQuestionFetchError("unapproved_target") from None
+        match = re.fullmatch(r"/(\d+)q(\d+)\.html", parsed.path)
+        if (
+            not match
+            or parsed.scheme.lower() != "https"
+            or (parsed.hostname or "").rstrip(".").lower() != PAGE_HOST
+            or parsed.username
+            or parsed.password
+            or (port is not None and port != 443)
+            or parsed.query
+            or parsed.fragment
+        ):
+            raise ZjwQuestionFetchError("unapproved_target")
+        bank, question = match.groups()
+        return bank, question
+
+    def _answer_credentials(self, header: str | None, banks: set[str]) -> str:
+        self.page_cookie = _merge_cookies(header, self.page_cookie)
+        cookies = SimpleCookie()
+        cookies.load(self.page_cookie or "")
+        user_token = cookies.get("user_token")
+        cookie_bank = cookies.get("bankId")
+        if (
+            not user_token
+            or not user_token.value
+            or (cookie_bank and any(cookie_bank.value != bank for bank in banks))
+        ):
+            raise ZjwQuestionFetchError("source_restricted", request_kind="session")
+        return user_token.value
+
+    async def _ensure_answer_base(self) -> str:
+        if self.answer_base is not None:
+            return self.answer_base
+        base_script = await self._html(f"https://{PAGE_HOST}/zujuan-api/base", self.page_cookie)
+        found = re.search(r'''["']?answerAndParse["']?\s*[:=]\s*["']([^"']+)["']''', base_script)
+        if not found:
+            raise ZjwQuestionFetchError("answer_endpoint_unavailable")
+        base = found.group(1).replace("\\/", "/").rstrip("/")
+        target = urlsplit(base)
+        if (
+            target.scheme != "https"
+            or target.hostname != ANSWER_IMAGE_HOST
+            or target.port not in {None, 443}
+            or target.username
+            or target.password
+            or target.query
+            or target.fragment
+        ):
+            raise ZjwQuestionFetchError("unapproved_target")
+        self.answer_base = base
+        return base
+
+    @staticmethod
+    def _answer_key(body: bytes, *, status: int) -> str:
+        try:
+            import json
+
+            result = json.loads(body)
+            key = result.get("key") if isinstance(result, dict) else None
+        except (ValueError, TypeError):
+            key = None
+        if not isinstance(key, str) or not key.strip() or len(key) > 2048:
+            raise ZjwQuestionFetchError("source_restricted", request_kind="json", http_status=status)
+        return key
+
+    @staticmethod
+    def _signed_answer_url(base: str, question: str, bank: str, key: str, user_token: str) -> str:
+        return (
+            f"{base}/{question}/{bank}/{quote(key, safe='')}?"
+            + urlencode({"enVqdWFu": user_token, "width": 884})
+        )
 
     def _remember_image(self, url: str, data: bytes) -> None:
         if not _is_memory_cacheable_image_url(url) or url in self._image_cache:
@@ -666,22 +773,173 @@ class QuestionFetcher:
                 raise ZjwQuestionFetchError("fetch_failed") from None
         raise ZjwQuestionFetchError("fetch_failed")
 
+    def prefetch_answers(
+        self,
+        detail_urls: Sequence[str],
+        header: str | None = None,
+        *,
+        cancel_requested: Callable[[], bool] | None = None,
+    ) -> None:
+        """并发预取解析版答案图；缓存仅属于当前抓取器并受内存预算限制。"""
+        run_fetch(self._prefetch_answers_async(detail_urls, header, cancel_requested=cancel_requested))
+
+    async def _prefetch_answers_async(
+        self,
+        detail_urls: Sequence[str],
+        header: str | None = None,
+        *,
+        cancel_requested: Callable[[], bool] | None = None,
+    ) -> None:
+        parsed_items: list[tuple[str, str, str]] = []
+        for detail_url in dict.fromkeys(url for url in detail_urls if isinstance(url, str) and url):
+            if detail_url in self._answer_cache:
+                continue
+            try:
+                bank, question = self._parse_answer_detail_url(detail_url)
+            except ZjwQuestionFetchError:
+                continue
+            parsed_items.append((detail_url, bank, question))
+        if not parsed_items:
+            return
+        if cancel_requested is not None and cancel_requested():
+            raise ZjwQuestionFetchError("cancelled")
+        user_token = self._answer_credentials(header, {bank for _, bank, _ in parsed_items})
+        answer_base = await self._ensure_answer_base()
+        await self._prefetch_answers_with_clients(
+            parsed_items, user_token=user_token, answer_base=answer_base,
+            cancel_requested=cancel_requested,
+        )
+
+    async def _prefetch_answers_with_clients(
+        self,
+        parsed_items: Sequence[tuple[str, str, str]],
+        *,
+        user_token: str,
+        answer_base: str,
+        cancel_requested: Callable[[], bool] | None,
+    ) -> None:
+        if cancel_requested is not None and cancel_requested():
+            raise ZjwQuestionFetchError("cancelled")
+        check_url = f"https://{PAGE_HOST}/zujuan-api/check_ques_parse"
+        try:
+            page_target = await resolve_public_https_target(
+                check_url, resolver=self.resolver, approved_hosts={PAGE_HOST},
+            )
+            answer_target = await resolve_public_https_target(
+                answer_base, resolver=self.resolver, approved_hosts={ANSWER_IMAGE_HOST},
+            )
+        except (OSError, TimeoutError, ValueError) as exc:
+            logger.warning(
+                "ZJW answer prefetch DNS skipped: host=%s reason=%s", PAGE_HOST, type(exc).__name__,
+            )
+            return
+        await self._run_answer_prefetch_tasks(
+            parsed_items, user_token=user_token, answer_base=answer_base,
+            check_url=check_url, page_target=page_target, answer_target=answer_target,
+            cancel_requested=cancel_requested,
+        )
+
+    async def _run_answer_prefetch_tasks(
+        self,
+        parsed_items: Sequence[tuple[str, str, str]],
+        *,
+        user_token: str,
+        answer_base: str,
+        check_url: str,
+        page_target,
+        answer_target,
+        cancel_requested: Callable[[], bool] | None,
+    ) -> None:
+        concurrency = self._answer_prefetch_concurrency()
+        semaphore = asyncio.Semaphore(concurrency)
+        fatal = asyncio.Event()
+        async with AsyncExitStack() as stack:
+            page_transport = self.transport or PinnedAsyncHTTPTransport(
+                page_target, max_connections=concurrency, max_keepalive_connections=concurrency,
+            )
+            answer_transport = self.transport or PinnedAsyncHTTPTransport(
+                answer_target, max_connections=concurrency, max_keepalive_connections=concurrency,
+            )
+            page_client = await stack.enter_async_context(httpx.AsyncClient(
+                transport=page_transport, timeout=50, follow_redirects=False, trust_env=False,
+            ))
+            answer_client = await stack.enter_async_context(httpx.AsyncClient(
+                transport=answer_transport, timeout=50, follow_redirects=False, trust_env=False,
+            ))
+
+            async def prefetch_one(detail_url: str, bank: str, question: str) -> None:
+                async with semaphore:
+                    if fatal.is_set():
+                        return
+                    if cancel_requested is not None and cancel_requested():
+                        fatal.set()
+                        raise ZjwQuestionFetchError("cancelled")
+                    try:
+                        body, _, status = await _stream_on_client(
+                            page_client, check_url, target=page_target,
+                            cookie_header=self.page_cookie, kind="json", method="POST",
+                            data={"quesId": question, "bankId": bank}, referer=detail_url,
+                            cancel_requested=cancel_requested,
+                        )
+                        key = self._answer_key(body, status=status)
+                        signed_url = self._signed_answer_url(answer_base, question, bank, key, user_token)
+                        image = await self._fetch_image_on_client(
+                            answer_client, signed_url, target=answer_target,
+                            cookie_header=None, cancel_requested=cancel_requested,
+                        )
+                        self._remember_answer(detail_url, image)
+                    except ZjwQuestionFetchError as exc:
+                        if exc.code in {"source_restricted", "cancelled"}:
+                            fatal.set()
+                            raise
+                        logger.warning("ZJW answer prefetch skipped: host=%s reason=%s", PAGE_HOST, exc.code)
+                    except (_TransientFetchError, OSError, TimeoutError, httpx.HTTPError) as exc:
+                        logger.warning(
+                            "ZJW answer prefetch skipped: host=%s reason=%s", PAGE_HOST, type(exc).__name__,
+                        )
+
+            tasks = [asyncio.create_task(prefetch_one(*item)) for item in parsed_items]
+            watcher = None
+            if cancel_requested is not None:
+                async def watch_cancellation() -> None:
+                    while True:
+                        if cancel_requested():
+                            fatal.set()
+                            raise ZjwQuestionFetchError("cancelled")
+                        await asyncio.sleep(0.1)
+
+                watcher = asyncio.create_task(watch_cancellation())
+            group = asyncio.gather(*tasks)
+            try:
+                if watcher is not None:
+                    done, _ = await asyncio.wait({group, watcher}, return_when=asyncio.FIRST_COMPLETED)
+                    if watcher in done:
+                        await watcher
+                await group
+            except BaseException:
+                group.cancel()
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+                raise
+            finally:
+                if watcher is not None:
+                    watcher.cancel()
+                    await asyncio.gather(watcher, return_exceptions=True)
+
     def fetch_answer(self, detail_url, html, header):
         """抓取并解析题目答案页。"""
-        return run_fetch(self._answer(detail_url, html, header))
+        del html
+        bank, _ = self._parse_answer_detail_url(detail_url)
+        cached = self._answer_cache.get(detail_url)
+        if cached is not None:
+            return cached
+        return run_fetch(self._answer(detail_url, header, bank=bank))
 
-    async def _answer(self, detail_url, html, header):
-        match = re.fullmatch(r"/(\d+)q(\d+)\.html", urlsplit(detail_url).path)
-        if not match or urlsplit(detail_url).hostname != PAGE_HOST:
-            raise ZjwQuestionFetchError("unapproved_target")
-        bank, question = match.groups()
-        self.page_cookie = _merge_cookies(header, self.page_cookie)
-        cookies = SimpleCookie()
-        cookies.load(self.page_cookie or "")
-        user_token = cookies.get("user_token")
-        cookie_bank = cookies.get("bankId")
-        if not user_token or not user_token.value or (cookie_bank and cookie_bank.value != bank):
-            raise ZjwQuestionFetchError("source_restricted", request_kind="session")
+    async def _answer(self, detail_url: str, header: str | None, *, bank: str | None = None) -> bytes:
+        parsed_bank, question = self._parse_answer_detail_url(detail_url)
+        bank = bank or parsed_bank
+        user_token = self._answer_credentials(header, {bank})
         # This is the exact normal form POST used by checkQuesParse in common.js.
         body, _, status = await _request(
             f"https://{PAGE_HOST}/zujuan-api/check_ques_parse",
@@ -689,29 +947,14 @@ class QuestionFetcher:
             data={"quesId": question, "bankId": bank}, referer=detail_url,
             transport=self.transport, resolver=self.resolver,
         )
-        try:
-            import json
-            result = json.loads(body)
-            key = result.get("key") if isinstance(result, dict) else None
-        except (ValueError, TypeError):
-            key = None
-        if not isinstance(key, str) or not key.strip() or len(key) > 2048:
-            raise ZjwQuestionFetchError("source_restricted", request_kind="json", http_status=status)
-        if self.answer_base is None:
-            base_script = await self._html(f"https://{PAGE_HOST}/zujuan-api/base", self.page_cookie)
-            # Public base script supplies window.answerAndParse (quoted property
-            # names are accepted too); never evaluate remote JS or follow URLs.
-            found = re.search(r'''["']?answerAndParse["']?\s*[:=]\s*["']([^"']+)["']''', base_script)
-            if not found:
-                raise ZjwQuestionFetchError("answer_endpoint_unavailable")
-            base = found.group(1).replace("\\/", "/").rstrip("/")
-            target = urlsplit(base)
-            if target.scheme != "https" or target.hostname != ANSWER_IMAGE_HOST or target.query or target.fragment:
-                raise ZjwQuestionFetchError("unapproved_target")
-            self.answer_base = base
-        signed_url = (f"{self.answer_base}/{question}/{bank}/{quote(key, safe='')}?" +
-                      urlencode({"enVqdWFu": user_token.value, "width": 884}))
-        return await fetch_image(signed_url, cookie_header=None, transport=self.transport, resolver=self.resolver)
+        key = self._answer_key(body, status=status)
+        answer_base = await self._ensure_answer_base()
+        signed_url = self._signed_answer_url(answer_base, question, bank, key, user_token)
+        image = await fetch_image(
+            signed_url, cookie_header=None, transport=self.transport, resolver=self.resolver,
+        )
+        self._remember_answer(detail_url, image)
+        return image
 
 
 async def fetch_html(url, *, cookie_header=None, transport=None, resolver=None):

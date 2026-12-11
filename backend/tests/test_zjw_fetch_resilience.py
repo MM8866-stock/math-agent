@@ -366,3 +366,78 @@ def test_student_pause_keys_only_include_questions_with_page_host_images():
     assert question_llm._should_pause_between_questions("student", "cdn", {"page"}) is False
     assert question_llm._should_pause_between_questions("annotated", "cdn", set()) is True
 
+
+def test_answer_prefetch_is_concurrent_reuses_base_and_keeps_answer_cookie_free(monkeypatch):
+    """答案预取并发执行 check+图片下载，base 只取一次且答案域请求不携带主站 Cookie。"""
+    monkeypatch.setenv("ZJW_ANSWER_PREFETCH_CONCURRENCY", "3")
+    active = 0
+    peak = 0
+    base_calls = 0
+    answer_cookies: list[str | None] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal active, peak, base_calls
+        if request.url.path == "/zujuan-api/base":
+            base_calls += 1
+            return httpx.Response(
+                200,
+                text='window.answerAndParse="https://imzujuan.xkw.com/answer";',
+                headers={"content-type": "application/javascript"},
+                request=request,
+            )
+        if request.url.path == "/zujuan-api/check_ques_parse":
+            assert "user_token=secret" in request.headers.get("cookie", "")
+            active += 1
+            peak = max(peak, active)
+            await asyncio.sleep(0.02)
+            active -= 1
+            question = request.content.decode().split("quesId=")[1].split("&", 1)[0]
+            return httpx.Response(200, json={"key": f"key-{question}"}, request=request)
+        answer_cookies.append(request.headers.get("cookie"))
+        return httpx.Response(
+            200, content=_PNG_1X1, headers={"content-type": "image/png"}, request=request,
+        )
+
+    fetcher = QuestionFetcher(
+        transport=httpx.MockTransport(handler), resolver=_FakeResolver(), enable_disk_cache=False,
+    )
+    urls = [f"https://zujuan.xkw.com/11q{index}.html" for index in range(1, 5)]
+    fetcher.prefetch_answers(urls, "user_token=secret; bankId=11")
+
+    assert peak == 3
+    assert base_calls == 1
+    assert answer_cookies == [None] * 4
+    request_count = len(answer_cookies)
+    assert fetcher.fetch_answer(urls[0], "", None) == _PNG_1X1
+    assert len(answer_cookies) == request_count
+
+
+@pytest.mark.parametrize("status", [403, 429])
+def test_answer_prefetch_restricted_response_cancels_siblings(status):
+    """任一权限请求受限时向上熔断，未拿到信号量的兄弟任务不会继续发请求。"""
+    checks = 0
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal checks
+        if request.url.path == "/zujuan-api/base":
+            return httpx.Response(
+                200,
+                text='window.answerAndParse="https://imzujuan.xkw.com/answer";',
+                headers={"content-type": "application/javascript"},
+                request=request,
+            )
+        if request.url.path == "/zujuan-api/check_ques_parse":
+            checks += 1
+            if checks == 1:
+                return httpx.Response(status, request=request)
+            await asyncio.sleep(1)
+        return httpx.Response(200, content=_PNG_1X1, headers={"content-type": "image/png"}, request=request)
+
+    fetcher = QuestionFetcher(
+        transport=httpx.MockTransport(handler), resolver=_FakeResolver(), enable_disk_cache=False,
+    )
+    urls = [f"https://zujuan.xkw.com/11q{index}.html" for index in range(1, 8)]
+    with pytest.raises(ZjwQuestionFetchError) as caught:
+        fetcher.prefetch_answers(urls, "user_token=secret; bankId=11")
+    assert caught.value.code == "source_restricted"
+    assert checks <= 6
