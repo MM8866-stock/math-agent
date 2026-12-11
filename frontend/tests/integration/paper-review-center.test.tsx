@@ -260,6 +260,61 @@ describe('按卷审核与拒绝题重生成', () => {
     }
   })
 
+  it('卷内可筛选人工复审通过的题目，重开链接保留筛选', async () => {
+    const all = Array.from({ length: 28 }, (_, index) => row(index + 1, {
+      status: 'approved', review_route: 'approved',
+    }))
+    const manual = all.filter((item) => [23, 27, 28].includes(item.source_order))
+    const state = serve(all)
+    const requestedStatuses: string[] = []
+    server.use(http.get(`${BASE}/reviews/papers/${PAPER}/candidates`, ({ request }) => {
+      const params = new URL(request.url).searchParams
+      const status = params.get('status')
+      if (status) requestedStatuses.push(status)
+      const page = Number(params.get('page') || 1)
+      const pageSize = Number(params.get('page_size') || 20)
+      const rows = status === 'manual_approved' ? manual : status === 'all' ? all : []
+      return HttpResponse.json({
+        items: rows.slice((page - 1) * pageSize, page * pageSize), total: rows.length,
+        page, page_size: pageSize,
+        paper: { paper_id: PAPER, paper_title: '考前模拟卷04', total_count: 28, pending_count: 0,
+          approved_count: 28, manual_approved_count: 3, rejected_count: 0, regenerating_count: 0,
+          regeneration_failed_count: 0 },
+      })
+    }))
+    window.history.replaceState(null, '', `/reviews?paper=${PAPER}&filter=all`)
+
+    const user = userEvent.setup()
+    const view = render(<PaperReviewCenter initialPaperId={PAPER} />)
+    await screen.findByText('当前筛选 28 题')
+    const select = screen.getByLabelText('题目状态')
+    expect(within(select).getByRole('option', { name: '人工复审通过（3）' })).toBeInTheDocument()
+    expect(screen.getByText('第 17 题')).toBeVisible()
+    await user.selectOptions(select, 'manual_approved')
+
+    await screen.findByText('当前筛选 3 题')
+    expect(requestedStatuses).toContain('manual_approved')
+    expect(screen.getByText('已通过 28/28 题（100%）')).toBeVisible()
+    expect(screen.queryByText('第 17 题')).not.toBeInTheDocument()
+    const reviewedRows = within(screen.getByLabelText('本卷题目')).getAllByRole('listitem')
+    expect(reviewedRows).toHaveLength(3)
+    for (const [index, number] of [23, 27, 28].entries()) {
+      expect(within(reviewedRows[index]).getByText(`第 ${number} 题`)).toBeVisible()
+    }
+    expect(new URLSearchParams(window.location.search).get('filter')).toBe('manual_approved')
+
+    await user.click(within(reviewedRows[0]).getByRole('button', { name: '查看题目' }))
+    expect(await screen.findByRole('heading', { name: '第 23 题 · 已通过' })).toBeVisible()
+    expect(await screen.findByRole('list', { name: '题目选项' })).toBeVisible()
+    expect(screen.queryByRole('button', { name: '通过并保存' })).not.toBeInTheDocument()
+    expect(state.writes).toHaveLength(0)
+    view.unmount()
+
+    render(<PaperReviewCenter initialPaperId={PAPER} />)
+    await screen.findByText('当前筛选 3 题')
+    expect(screen.getByLabelText('题目状态')).toHaveValue('manual_approved')
+  })
+
   it('审核中心按服务端试卷分页，拒绝和复审数可见，链接保留试卷身份', async () => {
     const requests: string[] = []
     server.use(http.get(`${BASE}/reviews/papers`, ({ request }) => {

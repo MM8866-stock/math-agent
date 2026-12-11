@@ -534,12 +534,35 @@ async def test_paper_manual_approval_count_increases_only_after_human_approval(
             item["rejected_count"],
         )
 
+    async def list_candidates(status, page_size=20):
+        response = await client.get(
+            f"/api/v1/reviews/papers/{paper.id}/candidates",
+            params={"status": status, "page_size": page_size},
+        )
+        assert response.status_code == 200, response.text
+        return response.json()
+
     assert await counts() == (1, 0, 2, 1)
+    manual = await list_candidates("manual_approved")
+    assert manual["items"] == [] and manual["total"] == 0
+    assert manual["paper"]["total_count"] == 4
+    assert manual["paper"]["manual_approved_count"] == 0
+
     approved = await client.post(
         f"/api/v1/question-candidates/{rows[1].id}/approve", json=snapshot(rows[1])
     )
     assert approved.status_code == 200, approved.text
     assert await counts() == (2, 1, 1, 1)
+    all_approved = await list_candidates("approved")
+    assert [item["id"] for item in all_approved["items"]] == [
+        str(rows[0].id),
+        str(rows[1].id),
+    ]
+    manual = await list_candidates("manual_approved", page_size=1)
+    assert [item["id"] for item in manual["items"]] == [str(rows[1].id)]
+    assert manual["total"] == manual["paper"]["manual_approved_count"] == 1
+    assert manual["paper"]["total_count"] == 4
+    assert manual["paper"]["approved_count"] == 2
 
 
 @pytest.mark.asyncio
@@ -554,6 +577,15 @@ async def test_paper_manual_approval_count_excludes_provisional_candidates(
     assert response.status_code == 200, response.text
     item = next(row for row in response.json()["items"] if row["paper_id"] == str(paper.id))
     assert (item["approved_count"], item["manual_approved_count"], item["pending_count"]) == (0, 0, 1)
+    filtered = await client.get(
+        f"/api/v1/reviews/papers/{paper.id}/candidates",
+        params={"status": "manual_approved"},
+    )
+    assert filtered.status_code == 200, filtered.text
+    result = filtered.json()
+    assert result["items"] == [] and result["total"] == 0
+    assert result["paper"]["pending_count"] == 1
+    assert result["paper"]["manual_approved_count"] == 0
 
 
 @pytest.mark.asyncio
@@ -1584,6 +1616,15 @@ async def test_duplicate_link_can_be_the_last_completing_decision(
     assert [relation.source_order for relation in relations] == [1, 2, 3]
     assert relations[-1].question_id == existing.id
     assert relations[-1].source_evidence["review_decision"] == "duplicate"
+    filtered = await client.get(
+        f"/api/v1/reviews/papers/{paper.id}/candidates",
+        params={"status": "manual_approved"},
+    )
+    assert filtered.status_code == 200, filtered.text
+    result = filtered.json()
+    assert result["total"] == result["paper"]["manual_approved_count"] == 3
+    assert [item["id"] for item in result["items"]] == [str(row.id) for row in rows]
+    assert result["items"][-1]["status"] == "duplicate"
 
 
 @pytest.mark.asyncio

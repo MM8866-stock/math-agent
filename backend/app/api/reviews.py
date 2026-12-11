@@ -111,7 +111,7 @@ async def review_papers(
 @router.get("/reviews/papers/{paper_id}/candidates")
 async def review_paper_candidates(
     paper_id: uuid.UUID,
-    status: Literal["all", "pending", "approved", "rejected", "regenerating", "failed", "history"] = "all",
+    status: Literal["all", "pending", "approved", "manual_approved", "rejected", "regenerating", "failed", "history"] = "all",
     page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100),
     identity: Identity = Depends(get_current_identity), db: AsyncSession = Depends(get_async_session),
 ):

@@ -70,6 +70,16 @@ def pending_clause():
     )
 
 
+def approved_clause(*, manual: bool = False):
+    approved = and_(
+        QuestionCandidate.status.in_(
+            (CandidateStatus.approved, CandidateStatus.duplicate)
+        ),
+        ~pending_clause(),
+    )
+    return and_(approved, QuestionCandidate.reviewed_by.is_not(None)) if manual else approved
+
+
 def candidates_statement(identity, paper_id, *, history=False):
     jobs = current_jobs(identity)
     statement = (
@@ -88,12 +98,6 @@ async def list_papers(db, identity, status, page, page_size):
     jobs = current_jobs(identity)
     regen = QuestionCandidate.split_evidence["regeneration"]["status"].astext
     pending = pending_clause()
-    approved = and_(
-        QuestionCandidate.status.in_(
-            (CandidateStatus.approved, CandidateStatus.duplicate)
-        ),
-        ~pending,
-    )
 
     def count(condition):
         return func.count(QuestionCandidate.id).filter(condition)
@@ -107,10 +111,8 @@ async def list_papers(db, identity, status, page, page_size):
             Paper.source_provider.label("source_type"),
             func.count(QuestionCandidate.id).label("total_count"),
             count(pending).label("pending_count"),
-            count(approved).label("approved_count"),
-            count(and_(approved, QuestionCandidate.reviewed_by.is_not(None))).label(
-                "manual_approved_count"
-            ),
+            count(approved_clause()).label("approved_count"),
+            count(approved_clause(manual=True)).label("manual_approved_count"),
             count(QuestionCandidate.status == CandidateStatus.rejected).label(
                 "rejected_count"
             ),
@@ -179,12 +181,6 @@ async def _paper_summary(db, identity, paper_id):
     jobs = current_jobs(identity)
     regen = QuestionCandidate.split_evidence["regeneration"]["status"].astext
     pending = pending_clause()
-    approved = and_(
-        QuestionCandidate.status.in_(
-            (CandidateStatus.approved, CandidateStatus.duplicate)
-        ),
-        ~pending,
-    )
 
     def count(condition):
         return func.count(QuestionCandidate.id).filter(condition)
@@ -196,7 +192,8 @@ async def _paper_summary(db, identity, paper_id):
                 Paper.paper_title,
                 func.count(QuestionCandidate.id).label("total_count"),
                 count(pending).label("pending_count"),
-                count(approved).label("approved_count"),
+                count(approved_clause()).label("approved_count"),
+                count(approved_clause(manual=True)).label("manual_approved_count"),
                 count(QuestionCandidate.status == CandidateStatus.rejected).label(
                     "rejected_count"
                 ),
@@ -227,6 +224,7 @@ async def _paper_summary(db, identity, paper_id):
         "total_count": int(row["total_count"] or 0),
         "pending_count": int(row["pending_count"] or 0),
         "approved_count": int(row["approved_count"] or 0),
+        "manual_approved_count": int(row["manual_approved_count"] or 0),
         "rejected_count": int(row["rejected_count"] or 0),
         "regenerating_count": int(row["regenerating_count"] or 0),
         "regeneration_failed_count": int(row["regeneration_failed_count"] or 0),
@@ -267,13 +265,8 @@ async def paper_candidates(db, identity, paper_id, status, page, page_size, pres
     statement = candidates_statement(identity, paper_id, history=status == "history")
     if status == "pending":
         statement = statement.where(pending_clause())
-    elif status == "approved":
-        statement = statement.where(
-            QuestionCandidate.status.in_(
-                (CandidateStatus.approved, CandidateStatus.duplicate)
-            ),
-            ~pending_clause(),
-        )
+    elif status in {"approved", "manual_approved"}:
+        statement = statement.where(approved_clause(manual=status == "manual_approved"))
     elif status == "rejected":
         statement = statement.where(
             QuestionCandidate.status == CandidateStatus.rejected

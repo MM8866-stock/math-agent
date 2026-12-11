@@ -2,7 +2,7 @@ import { api, definedParams } from './client'
 import type { CandidateDto, PaginatedResponse, ReviewActionDto, ReviewItemDto } from './types'
 
 export type PaperReviewFilter = 'actionable' | 'all' | 'completed'
-export type PaperCandidateFilter = 'all' | 'pending' | 'approved' | 'rejected' | 'regenerating' | 'failed' | 'history'
+export type PaperCandidateFilter = 'all' | 'pending' | 'approved' | 'manual_approved' | 'rejected' | 'regenerating' | 'failed' | 'history'
 export type RegenerationStatus = 'queued' | 'running' | 'failed' | 'completed'
 
 export interface ReviewPaperDto {
@@ -37,6 +37,7 @@ export interface PaperReviewSummaryDto {
   total_count: number
   pending_count: number
   approved_count: number
+  manual_approved_count: number
   rejected_count: number
   regenerating_count: number
   regeneration_failed_count: number

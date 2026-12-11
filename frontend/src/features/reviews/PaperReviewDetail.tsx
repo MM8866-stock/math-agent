@@ -14,7 +14,7 @@ import { candidateReviewLabel, isPendingReview, paperApprovalPercent } from './p
 
 const filters: { value: PaperCandidateFilter; label: string }[] = [
   { value: 'all', label: '全部当前题目' }, { value: 'pending', label: '待审核／复审' },
-  { value: 'approved', label: '已通过' }, { value: 'rejected', label: '已拒绝' },
+  { value: 'approved', label: '已通过' }, { value: 'manual_approved', label: '人工复审通过' }, { value: 'rejected', label: '已拒绝' },
   { value: 'regenerating', label: '重生成中' }, { value: 'failed', label: '重生成失败' }, { value: 'history', label: '历史版本' },
 ]
 
@@ -114,6 +114,7 @@ export function PaperReviewDetail({ paperId }: { paperId: string }) {
     if (value === 'all') return paperSummary.total_count
     if (value === 'pending') return paperSummary.pending_count
     if (value === 'approved') return paperSummary.approved_count
+    if (value === 'manual_approved') return paperSummary.manual_approved_count ?? null
     if (value === 'rejected') return paperSummary.rejected_count
     if (value === 'regenerating') return paperSummary.regenerating_count
     if (value === 'failed') return paperSummary.regeneration_failed_count
