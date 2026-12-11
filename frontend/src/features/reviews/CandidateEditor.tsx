@@ -5,7 +5,7 @@
 
 'use client'
 
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { isAxiosError } from 'axios'
 
 import type { QuestionFigureDto, ReviewContextDto } from '@/lib/api'
@@ -177,20 +177,16 @@ export function CandidateEditor({
       {error ? <p role="alert" className="mt-4 rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p> : null}
 
       <div className="mt-4 space-y-4">
-        <CandidateFigures candidateId={context.candidate.id} value={draft.figures} preview={{ stem: draft.stem, options: draft.options }} optionLabels={optionLabels} disabled={disabled} editing={editing} onRoleChange={changeFigureRole} onOptionLabelChange={changeFigureOption} />
-        <details>
-          <summary className="cursor-pointer text-sm text-slate-600">答案与解析</summary>
-          <div className="mt-3 space-y-3 text-sm">
-            <div>
-              <h3 className="mb-2 flex flex-wrap items-center gap-2 font-medium">答案<ContentProvenance provenance={context.candidate.content_provenance?.answer} modified={answerModified} /></h3>
-              <QuestionContent text={draft.answer || '暂无答案'} />
-            </div>
-            <div>
-              <h3 className="mb-2 flex flex-wrap items-center gap-2 font-medium">解析<ContentProvenance provenance={context.candidate.content_provenance?.solution} modified={solutionModified} /></h3>
-              <QuestionContent text={draft.solution || '暂无解析'} />
-            </div>
+        <CandidateFigures candidateId={context.candidate.id} value={draft.figures} preview={{ stem: draft.stem, options: draft.options }} optionLabels={optionLabels} disabled={disabled} editing={editing} onRoleChange={changeFigureRole} onOptionLabelChange={changeFigureOption}>
+          <div>
+            <h3 className="mb-2 flex flex-wrap items-center gap-2 font-medium">答案<ContentProvenance provenance={context.candidate.content_provenance?.answer} modified={answerModified} /></h3>
+            <QuestionContent text={draft.answer || '暂无答案'} />
           </div>
-        </details>
+          <div>
+            <h3 className="mb-2 flex flex-wrap items-center gap-2 font-medium">解析<ContentProvenance provenance={context.candidate.content_provenance?.solution} modified={solutionModified} /></h3>
+            <QuestionContent text={draft.solution || '暂无解析'} />
+          </div>
+        </CandidateFigures>
         {draft.notes?.trim() ? (
           <div className="text-sm">
             <h3 className="mb-2 font-medium">备注</h3>
@@ -343,7 +339,7 @@ function figureProblem(cause: unknown): string {
  * 加载或解码失败 → 报错，占位说明不算成功；
  * 没有 artifact_id → 保留占位并说明缺少可核对资产。
  */
-function CandidateFigures({ candidateId, value, preview, optionLabels, disabled, editing, onRoleChange, onOptionLabelChange }: {
+function CandidateFigures({ candidateId, value, preview, optionLabels, disabled, editing, onRoleChange, onOptionLabelChange, children }: {
   candidateId: string
   value: unknown
   preview: { stem: string; options: OptionDraft[] }
@@ -353,6 +349,7 @@ function CandidateFigures({ candidateId, value, preview, optionLabels, disabled,
   editing: boolean
   onRoleChange: (index: number, role: 'stem' | 'solution' | null) => void
   onOptionLabelChange: (index: number, label: string | null) => void
+  children: ReactNode
 }) {
   const [attempt, setAttempt] = useState(0)
   const [loaded, setLoaded] = useState<{ key: string; urls: Record<string, string>; errors: Record<string, string> } | null>(null)
@@ -478,7 +475,6 @@ function CandidateFigures({ candidateId, value, preview, optionLabels, disabled,
       {withArtifact.length && !current ? <p role="status" className="text-sm text-slate-600">正在加载题图资产…</p> : null}
       {ready.length ? <>
         <QuestionFigures value={ready} role="stem" label="题干配图" imageClassName={REVIEW_FIGURE_CLASS} resolveUrl={(figure) => current?.urls[figure.artifactId] ?? ''} />
-        <QuestionFigures value={ready} role="solution" label="解析配图" imageClassName={REVIEW_FIGURE_CLASS} resolveUrl={(figure) => current?.urls[figure.artifactId] ?? ''} />
         <QuestionFigures value={ready} role="unclassified" label="未分类配图" imageClassName={REVIEW_FIGURE_CLASS} resolveUrl={(figure) => current?.urls[figure.artifactId] ?? ''} />
       </> : null}
       {failed.length ? (
@@ -519,6 +515,13 @@ function CandidateFigures({ candidateId, value, preview, optionLabels, disabled,
           ))}
         </section>
       ) : null}
+      <details>
+        <summary className="cursor-pointer text-sm text-slate-600">答案与解析</summary>
+        <div className="mt-3 space-y-3 text-sm">
+          {children}
+          <QuestionFigures value={ready} role="solution" label="解析配图" imageClassName={REVIEW_FIGURE_CLASS} resolveUrl={(figure) => current?.urls[figure.artifactId] ?? ''} />
+        </div>
+      </details>
     </div>
   )
 }

@@ -1,6 +1,6 @@
 // 模块职责：前端自动化测试（frontend/tests/unit/candidate-editor-figures.test.tsx）。
 
-import { screen, waitFor } from '@testing-library/react'
+import { screen, waitFor, within } from '@testing-library/react'
 import { renderAsAdministrator as render } from '../helpers/authenticated-component-fixture'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
@@ -252,8 +252,18 @@ describe('候选编辑区题图', () => {
     ], 'candidate-1', changed))
     await screen.findAllByRole('img', { name: /题图/ })
     expect(screen.getByRole('region', { name: '题干配图' })).toBeVisible()
-    expect(screen.getByRole('region', { name: '解析配图' })).toBeVisible()
     expect(screen.getByRole('region', { name: '未分类配图' })).toBeVisible()
+    const summary = screen.getByText('答案与解析')
+    const explanation = summary.closest('details')!
+    expect(explanation).not.toHaveAttribute('open')
+    expect(explanation).toContainElement(await screen.findByLabelText('解析配图'))
+    await user.click(summary)
+    expect(explanation).toHaveAttribute('open')
+    const solutionFigures = within(explanation).getByRole('region', { name: '解析配图' })
+    expect(solutionFigures).toBeVisible()
+    expect(within(explanation).getByText('解析正文').compareDocumentPosition(solutionFigures) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(within(explanation).queryByRole('region', { name: '题干配图' })).not.toBeInTheDocument()
+    expect(calls).toHaveLength(1)
     await user.click(screen.getByRole('button', { name: '编辑题目' }))
     await user.selectOptions(screen.getByRole('combobox', { name: '题图 3 归属' }), 'solution')
     expect(changed).toHaveBeenCalledWith(expect.objectContaining({ figures: [
@@ -284,6 +294,7 @@ describe('候选编辑区题图', () => {
 
   it('不根据模型图片地址猜测资产或把解析图放入题干', async () => {
     render(editor([{ artifact_id: 'artifact-1', path: FIGURE_PATH, role: 'solution' }], 'candidate-1', () => {}, [], `![答案图片](${FIGURE_PATH})\n![外部图](https://untrusted.example/image.png)`))
+    await userEvent.setup().click(screen.getByText('答案与解析'))
     await screen.findByRole('region', { name: '解析配图' })
     expect(screen.getAllByText(/图片引用尚未匹配题干资产/)).toHaveLength(2)
     expect(screen.getByLabelText('题干预览').querySelector('img')).toBeNull()
