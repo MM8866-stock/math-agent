@@ -176,8 +176,33 @@ const MODEL_LEVEL_HINTS: { match: RegExp; text: string }[] = [
   },
 ]
 
-// 后端 BusinessError(VALIDATION_ERROR) 不带 details，只有一句稳定英文 message。
-// 这类失败来自服务地址格式或 DNS 解析；本机和局域网模型服务是允许的显式配置。
+const APPROVAL_BLOCKER_HINTS: Record<string, string> = {
+  missing_stem: '缺少题干，请对照原图补全题干。',
+  option_identity_invalid: '选项标签无效或重复，请为每个选项设置正确且唯一的标签。',
+  option_figure_missing: '纯图片选项缺少配图，请为对应选项绑定图片。',
+  figure_asset_missing: '缺少原题配图，请对照原图补全配图。',
+  figure_role_unresolved: '配图归属未确定，请标明图片属于题干、选项还是解析。',
+  figure_asset_uncertain: '配图识别结果不确定，请对照原图核对配图与归属。',
+  content_asset_formula_unconfirmed: '公式图尚未确认，请对照原图核对正文中的公式。',
+  reparse_in_progress: '本题正在重解析，请等解析完成后刷新审核页。',
+  source_crop_incomplete: '题目来源裁剪不完整，请返回裁剪审核补全范围。',
+  source_structure_conflict: '题目来源结构有冲突，请对照原图核对题干、选项、答案与解析的归属。',
+  unknown_question_type: '题型未确定，请选择正确的题型。',
+}
+
+function candidateApprovalText(message: string): string | null {
+  const match = /^Candidate content is not ready for approval: ([a-z][a-z0-9_]*(?:,[ \t]*[a-z][a-z0-9_]*)*)$/.exec(message)
+  if (!match) return null
+  const hints = new Set(match[1].split(',').map((item) => {
+    const code = item.trim()
+    return Object.hasOwn(APPROVAL_BLOCKER_HINTS, code)
+      ? APPROVAL_BLOCKER_HINTS[code]
+      : '有未识别的阻塞项，请刷新审核页后核对题目状态。'
+  }))
+  return `暂不能通过审核。${[...hints].join('')}`
+}
+
+// 服务地址格式或 DNS 解析的 BusinessError(VALIDATION_ERROR) 没有字段详情。
 const SERVER_VALIDATION_HINTS: { match: RegExp; text: string }[] = [
   {
     match: /DNS resolution exceeded/i,
@@ -315,8 +340,10 @@ export function toErrorView(error: unknown): ErrorView {
     // BusinessError 的 details 可能就是 pydantic 错误数组；能解析就给字段级提示。
     const fields = validation ? toFieldMessages(detail.details) : {}
     const described = describeFields(fields)
-    // 地址安全校验、DNS 解析这类 VALIDATION_ERROR 没有 details：失败原因不在任何
-    // 输入框里，提示「按提示修正」会让管理员去找一个根本不存在的字段提示。
+    // 审核阻塞与地址校验没有对应的输入框，按各自的稳定消息格式给出提示。
+    const approvalText = detail.code === 'VALIDATION_ERROR' && !described
+      ? candidateApprovalText(detail.message)
+      : null
     const serverText = validation && !described
       ? matchHint(SERVER_VALIDATION_HINTS, detail.message)
       : null
@@ -333,7 +360,7 @@ export function toErrorView(error: unknown): ErrorView {
     return {
       message: ['RECOGNITION_MODEL_UNAVAILABLE', 'PDF_ADMISSION_REJECTED'].includes(detail.code) && detail.message
         ? detail.message
-        : connectionText || inUseText || unconfiguredText || described || serverText || messages[detail.code] || '操作失败，请稍后重试。',
+        : connectionText || inUseText || unconfiguredText || described || approvalText || serverText || messages[detail.code] || '操作失败，请稍后重试。',
       requestId: detail.request_id || undefined,
       conflict: detail.code === 'VERSION_CONFLICT',
       forbidden: detail.code === 'PERMISSION_DENIED' || detail.code === 'ACCESS_DENIED',

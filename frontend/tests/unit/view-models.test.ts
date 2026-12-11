@@ -238,4 +238,76 @@ describe('observed business envelopes', () => {
     })
     expect(genericUnconfigured.message).toBe('所选模型配置不可用或尚未配置，请先在模型服务中检查配置。')
   })
+
+  it('translates candidate approval blocker messages into actionable Chinese hints', () => {
+    const formula = toErrorView({
+      response: {
+        status: 400,
+        data: {
+          error: {
+            code: 'VALIDATION_ERROR',
+            message: 'Candidate content is not ready for approval: content_asset_formula_unconfirmed',
+          },
+        },
+      },
+    })
+    expect(formula.validation).toBe(true)
+    expect(formula.message).toBe('暂不能通过审核。公式图尚未确认，请对照原图核对正文中的公式。')
+    expect(formula.message).not.toContain('content_asset_formula_unconfirmed')
+
+    const multiple = toErrorView({
+      response: {
+        status: 400,
+        data: {
+          error: {
+            code: 'VALIDATION_ERROR',
+            message: 'Candidate content is not ready for approval: missing_stem, figure_asset_missing, missing_stem',
+          },
+        },
+      },
+    })
+    expect(multiple.message).toBe('暂不能通过审核。缺少题干，请对照原图补全题干。缺少原题配图，请对照原图补全配图。')
+
+    const unknown = toErrorView({
+      response: {
+        status: 400,
+        data: {
+          error: {
+            code: 'VALIDATION_ERROR',
+            message: 'Candidate content is not ready for approval: some_future_blocker_code',
+          },
+        },
+      },
+    })
+    expect(unknown.message).toBe('暂不能通过审核。有未识别的阻塞项，请刷新审核页后核对题目状态。')
+    expect(unknown.message).not.toContain('some_future_blocker_code')
+
+    const withFields = toErrorView({
+      response: {
+        status: 400,
+        data: {
+          error: {
+            code: 'VALIDATION_ERROR',
+            message: 'Candidate content is not ready for approval: missing_stem',
+            details: [{ loc: ['body', 'stem_text'], msg: 'Field required' }],
+          },
+        },
+      },
+    })
+    expect(withFields.fields).toEqual({ stem_text: '为必填项。' })
+    expect(withFields.message).not.toContain('暂不能通过审核')
+
+    const genericValidation = toErrorView({
+      response: {
+        status: 400,
+        data: {
+          error: {
+            code: 'VALIDATION_ERROR',
+            message: 'Choice questions require options',
+          },
+        },
+      },
+    })
+    expect(genericValidation.message).toBe('提交的内容不符合要求，请按提示修正后重试。')
+  })
 })
