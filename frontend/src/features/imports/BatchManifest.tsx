@@ -2,7 +2,7 @@
 
 import Link from 'next/link'
 import { useState } from 'react'
-import type { ZjwBatchDto } from '@/lib/api'
+import type { ZjwBatchDto, ZjwBatchItemDto } from '@/lib/api'
 import { describeErrorCode } from '@/lib/view-models/errors'
 import { DiscoveryProgress } from './DiscoveryProgress'
 import { BatchConfigRefresh } from './BatchConfigRefresh'
@@ -38,9 +38,27 @@ export function batchStatusLabel(batch: { status: string; execution_status?: str
 }
 
 function errorMessage(detail?: Record<string, unknown> | null, code?: string | null) {
+  if (code && detail?.message === code) return describeErrorCode(code, code)
   if (typeof detail?.message === 'string' && detail.message.trim()) return detail.message
   if (code) return describeErrorCode(code, '处理失败，暂无详细原因')
   return ''
+}
+
+function needsRebuild(item: ZjwBatchItemDto) {
+  return item.paper_id === null && item.job_id === null
+}
+
+function failureDetails(item: ZjwBatchItemDto, paused: boolean) {
+  return (
+    <>
+      {item.error_code ? `${item.error_code} · ` : ''}{errorMessage(item.error_detail, item.error_code) || '处理失败，暂无详细原因'}
+      {paused && needsRebuild(item) ? (
+        <span id={`rebuild-${item.id}`} className="mt-1 block font-medium">
+          原任务和试卷记录已丢失。重建将沿用该条目的配置，从组卷网重新采集，可能产生模型调用费用。
+        </span>
+      ) : null}
+    </>
+  )
 }
 
 export function BatchManifest({ batch, busy = false, cancelling = false, onCancelDiscovery, onAction, onClose, onUpdated, onDelete }: {
@@ -65,6 +83,16 @@ export function BatchManifest({ batch, busy = false, cancelling = false, onCance
   const secondaryButtonClass = 'rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-50'
   const dangerButtonClass = 'rounded-lg border border-rose-200 bg-white px-3 py-2 text-sm font-medium text-rose-700 transition-colors hover:bg-rose-50 disabled:opacity-50'
   const totalCount = Object.keys(counts).length ? Object.values(counts).reduce((sum, count) => sum + count, 0) : batch.discovered
+  function retryButton(item: ZjwBatchItemDto) {
+    const rebuild = needsRebuild(item)
+    return (
+      <button type="button" className={secondaryButtonClass} disabled={actionsDisabled}
+        aria-describedby={rebuild ? `rebuild-${item.id}` : undefined} onClick={() => onAction('retry', item.id)}>
+        {rebuild ? '重建并重试' : '重试'}
+      </button>
+    )
+  }
+
   return (
     <section aria-label="采集批次清单" className="card-elevated space-y-4 rounded-xl border border-slate-200 bg-white p-5">
       <header className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
@@ -94,8 +122,8 @@ export function BatchManifest({ batch, busy = false, cancelling = false, onCance
       ) : null}
       {failedCurrentItem ? (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-rose-200 bg-rose-50/70 p-3 text-sm">
-          <p className="text-rose-800">{failedCurrentItem.error_code ? `${failedCurrentItem.error_code} · ` : ''}{errorMessage(failedCurrentItem.error_detail, failedCurrentItem.error_code) || '处理失败，暂无详细原因'}</p>
-          <button type="button" className={secondaryButtonClass} disabled={actionsDisabled} onClick={() => onAction('retry', failedCurrentItem.id)}>重试</button>
+          <p className="text-rose-800">{failureDetails(failedCurrentItem, true)}</p>
+          {retryButton(failedCurrentItem)}
         </div>
       ) : null}
       {batch.execution_error ? (
@@ -127,14 +155,12 @@ export function BatchManifest({ batch, busy = false, cancelling = false, onCance
                       查看任务
                     </Link>
                   ) : null}
-                  {item.status === 'failed' && batch.execution_status === 'paused' ? (
-                    <button type="button" className={secondaryButtonClass} disabled={actionsDisabled} onClick={() => onAction('retry', item.id)}>重试</button>
-                  ) : null}
+                  {item.status === 'failed' && batch.execution_status === 'paused' ? retryButton(item) : null}
                 </div>
               </div>
               {item.status === 'failed' ? (
                 <p className="mt-1.5 text-xs text-rose-700">
-                  {item.error_code ? `${item.error_code} · ` : ''}{errorMessage(item.error_detail, item.error_code) || '处理失败，暂无详细原因'}
+                  {failureDetails(item, batch.execution_status === 'paused')}
                 </p>
               ) : null}
             </li>

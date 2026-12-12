@@ -29,6 +29,8 @@ const messages: Record<string, string> = {
   VALIDATION_ERROR: '提交的内容不符合要求，请按提示修正后重试。',
   VERSION_CONFLICT: '数据已被其他操作更新，请刷新后重试。',
   RESOURCE_NOT_FOUND: '请求的数据不存在或已被删除。',
+  BATCH_ITEM_ORPHANED: '批次条目缺少关联的试卷或任务，无法继续原任务。',
+  ZJW_SOURCE_RESTRICTED: '组卷网来源需要登录或访问受限，请检查登录状态和访问权限。',
   RESOURCE_IN_USE: '该数据仍被其他内容引用，暂时不能删除。',
   RESOURCE_ALREADY_EXISTS: '该名称或配置已存在，请更换后重试。',
   CONFIG_DISABLED: '所选配置或服务商已停用，请先启用后再操作。',

@@ -11,6 +11,28 @@ const batch: ZjwBatchDto = {
 }
 
 describe('BatchManifest', () => {
+  it.each([false, true])('explains a fresh extraction before retrying a deleted import (truncated: %s)', async (truncated) => {
+    const item = { ...batch.items![0], id: 'deleted', job_id: null, paper_id: null,
+      error_code: truncated ? 'ZJW_SOURCE_RESTRICTED' : 'BATCH_ITEM_ORPHANED', error_detail: null }
+    const paused = { ...batch, execution_status: 'paused' as const, current_item: item,
+      items_truncated: truncated, items: truncated ? [] : [item] }
+    const action = vi.fn()
+    const props = { batch: paused, onAction: action, onCancelDiscovery: vi.fn(), onClose: vi.fn() }
+    const { rerender } = render(<BatchManifest {...props} />)
+    expect(screen.getByText(/费用|计费/)).toBeVisible()
+    expect(screen.queryByText(/暂无详细原因/)).not.toBeInTheDocument()
+    expect(action).not.toHaveBeenCalled()
+    await userEvent.click(screen.getByRole('button', { name: '重建并重试' }))
+    expect(action).toHaveBeenCalledExactlyOnceWith('retry', 'deleted')
+    rerender(<BatchManifest {...props} busy />)
+    expect(screen.getByRole('button', { name: '重建并重试' })).toBeDisabled()
+  })
+  it('keeps normal retry when the task and paper are present', () => {
+    const item = { ...batch.items![0], paper_id: 'p1', job_id: 'j1' }
+    render(<BatchManifest batch={{ ...batch, execution_status: 'paused', items: [item] }} onAction={vi.fn()} onCancelDiscovery={vi.fn()} onClose={vi.fn()} />)
+    expect(screen.getByRole('button', { name: '重试' })).toBeEnabled()
+    expect(screen.queryByRole('button', { name: '重建并重试' })).not.toBeInTheDocument()
+  })
   it.each([
     ['idle', ['开始处理']], ['running', ['取消处理']], ['paused', ['继续处理', '重试', '取消处理']],
     ['completed', []], ['cancelled', []],
