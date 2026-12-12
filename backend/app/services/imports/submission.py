@@ -615,6 +615,11 @@ class ZjwPersistenceSummary:
     created_item_ids: tuple[uuid.UUID, ...]
 
 
+def zjw_batch_subject(payload: Mapping[str, object]) -> str:
+    """首次发现和清单补建沿用同一学科口径。"""
+    return str(payload.get("normalized_subject") or str(payload.get("subject") or "math").strip() or "math")
+
+
 async def create_zjw_batch(
     db: AsyncSession,
     *,
@@ -766,21 +771,41 @@ async def _persist_zjw_paper(
     if recorded is not None:
         return "already_recorded", None
 
+    existing, created = await acquire_zjw_paper(db, paper, subject=subject, allow_create=allow_create)
+    if existing is not None and not created:
+        refresh_zjw_source_title(existing, paper)
+        if await _zjw_paper_blocks_recollection(db, existing):
+            await _create_zjw_item(
+                db, batch_id=batch_id, paper=paper, existing=existing,
+                source_order=source_order, status=ImportBatchItemStatus.duplicate, identity=identity,
+            )
+            return "skipped", None
+    if existing is None or not allow_create:
+        return "budget_exhausted", None
+    item = await _create_zjw_item(
+        db, batch_id=batch_id, paper=paper, existing=existing,
+        source_order=source_order, status=ImportBatchItemStatus.discovered,
+    )
+    return "created", item.id
+
+
+async def acquire_zjw_paper(
+    db: AsyncSession, paper: DiscoveredPaper, *, subject: str, allow_create: bool,
+) -> tuple[Paper | None, bool]:
+    """清单发现与显式恢复共用：返回已锁定的来源卷及是否新建，调用方在同一事务检查准入。"""
     existing = await _find_existing_zjw_paper(db, paper)
     if existing is not None:
-        return await _reuse_or_skip_zjw_paper(
-            db, batch_id=batch_id, paper=paper, existing=existing,
-            source_order=source_order, identity=identity, allow_create=allow_create,
-        )
+        return await _lock_existing_paper(db, existing.id), False
     if not allow_create:
-        return "budget_exhausted", None
+        return None, False
+    fallback_title = _safe_zjw_title(paper)
     new_paper = Paper(
-        paper_title=paper.source_title or _safe_zjw_title(paper),
+        paper_title=paper.source_title or fallback_title,
         source_provider="zjw",
         source_external_id=paper.source_external_id,
         source_url=paper.source_url,
         canonical_url=paper.canonical_url,
-        source_title=paper.source_title,
+        source_title=paper.source_title if paper.source_title != fallback_title else None,
         subject=subject,
     )
     try:
@@ -792,43 +817,8 @@ async def _persist_zjw_paper(
         existing = await _find_existing_zjw_paper(db, paper)
         if existing is None:
             raise
-        return await _reuse_or_skip_zjw_paper(
-            db, batch_id=batch_id, paper=paper, existing=existing,
-            source_order=source_order, identity=identity, allow_create=allow_create,
-        )
-    item = await _create_zjw_item(
-        db, batch_id=batch_id, paper=paper, existing=new_paper,
-        source_order=source_order, status=ImportBatchItemStatus.discovered,
-    )
-    return "created", item.id
-
-
-async def _reuse_or_skip_zjw_paper(
-    db: AsyncSession,
-    *,
-    batch_id: uuid.UUID,
-    paper: DiscoveredPaper,
-    existing: Paper,
-    source_order: int,
-    identity: Identity | None,
-    allow_create: bool,
-) -> tuple[Literal["created", "skipped", "budget_exhausted"], uuid.UUID | None]:
-    """失败历史可重采集；发现阶段只登记清单，开始执行后才创建串行任务。"""
-    existing = await _lock_existing_paper(db, existing.id)
-    refresh_zjw_source_title(existing, paper)
-    if await _zjw_paper_blocks_recollection(db, existing):
-        await _create_zjw_item(
-            db, batch_id=batch_id, paper=paper, existing=existing,
-            source_order=source_order, status=ImportBatchItemStatus.duplicate, identity=identity,
-        )
-        return "skipped", None
-    if not allow_create:
-        return "budget_exhausted", None
-    item = await _create_zjw_item(
-        db, batch_id=batch_id, paper=paper, existing=existing,
-        source_order=source_order, status=ImportBatchItemStatus.discovered,
-    )
-    return "created", item.id
+        return await _lock_existing_paper(db, existing.id), False
+    return new_paper, True
 
 
 def build_zjw_stage_inputs(

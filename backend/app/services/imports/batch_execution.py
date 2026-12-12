@@ -16,19 +16,26 @@ from app.models import (
     ImportJobStatus,
     ImportJobType,
     Paper,
+    PaperQuestion,
 )
 from app.services.audit import append_audit_event
 from app.services.imports.ai_review_config import uses_solution_locator
 from app.services.imports.batch_config_refresh import item_execution_payload
+from app.services.imports.execution_config import incomplete_reason
 from app.services.imports.recognition import (
     PIPELINE_ZJW_QUESTION, locating_pending_error, pipeline_version,
     require_zjw_solution_locator, retired_recognition_error,
 )
 from app.services.imports.submission import (
+    ZjwBatchPolicy,
+    acquire_zjw_paper,
     build_zjw_stage_inputs,
+    zjw_batch_subject,
     zjw_paper_blocks_admission,
 )
+from app.services.imports.zjw_discovery import DiscoveredPaper
 from app.services.settings.binding_references import lock_owner_configuration
+from app.services.zjw.url_rules import extract_source_external_id, require_detail_url
 from app.utils.errors import BusinessError, ErrorCode
 from app.services.imports.worker_leases import restore_import_trace
 from app.utils.tracing import ensure_entity_trace, trace_context
@@ -443,7 +450,51 @@ async def finish_batch_cancellation(db, batch_id):
     await db.commit()
 
 
-async def retry_batch_item(db, *, item_id, identity) -> ImportBatchItem:
+def _validate_restore_config(item, payload) -> None:
+    """补建会重新发起付费调用，先按原条目的快照验证，不切换到当前配置。"""
+    if pipeline_version(payload) != PIPELINE_ZJW_QUESTION:
+        raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, "仅支持从逐题导入清单补建试卷")
+    if reason := incomplete_reason(payload):
+        raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, reason)
+    policy = payload.get("source_request_policy")
+    try:
+        ZjwBatchPolicy(
+            request_interval_min_seconds=policy["min_seconds"],
+            request_interval_max_seconds=policy["max_seconds"],
+        )
+    except (KeyError, TypeError, ValueError) as exc:
+        raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, "清单的采集等待策略不完整，不能补建试卷") from exc
+    inputs = build_zjw_stage_inputs(
+        payload, paper=item, snapshot=payload["embedding_binding_snapshot"], source_request_policy=policy,
+    )
+    require_zjw_solution_locator(inputs)
+
+
+async def _restore_item_paper(db, batch, item, payload) -> tuple[Paper, bool]:
+    """仅允许用户重试已失去任务和试卷的失败项，自动调度不得补建。"""
+    if batch.discovery_status != ImportBatchDiscoveryStatus.completed or batch.execution_status == Execution.idle:
+        _conflict("清单未完成发现或尚未开始处理，不能补建试卷")
+    try:
+        url = require_detail_url(item.source_url).normalized_url
+    except ValueError:
+        url = None
+    if (not url or url != item.source_url or url != item.canonical_url
+            or extract_source_external_id(url) != item.source_external_id):
+        raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, "清单试卷来源缺失或不一致，不能补建试卷")
+    _validate_restore_config(item, payload)
+    source = DiscoveredPaper(url, url, item.source_external_id, item.paper_title, None)
+    paper, created = await acquire_zjw_paper(db, source, subject=zjw_batch_subject(payload), allow_create=True)
+    if paper is None or paper.canonical_url != url or paper.source_external_id != item.source_external_id:
+        _conflict("已存在来源标识不一致的试卷，不能补建")
+    # 删除导入记录可保留正式题目，即使没有任务也不能把有题的卷当作空占位。
+    if not created and (paper.current_result_job_id is not None or await db.scalar(
+        select(PaperQuestion.id).where(PaperQuestion.paper_id == paper.id).limit(1)
+    )):
+        _conflict("同来源试卷已有正式结果，不能补建")
+    return paper, created
+
+
+async def retry_batch_item(db, *, item_id, identity, rebuild_missing: bool = False) -> ImportBatchItem:
     batch_id = await db.scalar(
         select(ImportBatchItem.batch_id).where(ImportBatchItem.id == item_id)
     )
@@ -452,30 +503,50 @@ async def retry_batch_item(db, *, item_id, identity) -> ImportBatchItem:
     batch = await _batch(db, batch_id, identity)
     item = await db.scalar(
         select(ImportBatchItem)
-        .where(ImportBatchItem.id == item_id)
+        .where(ImportBatchItem.id == item_id, ImportBatchItem.batch_id == batch.id)
         .with_for_update()
         .execution_options(populate_existing=True)
     )
+    if item is None:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Batch item not found")
     if batch.execution_status == Execution.cancelled:
         _conflict("Cancelled batches cannot retry")
     if item.status != ItemStatus.failed:
         raise BusinessError(
             ErrorCode.TASK_NOT_RETRYABLE, "Only failed items may be retried"
         )
+    # 页面读取后可能发生删除或补建，锁内重新核对用户确认的操作，不能互相降级。
+    if rebuild_missing and (item.paper_id is not None or item.job_id is not None):
+        _conflict("条目仍关联试卷或任务，不能重建，请刷新清单")
+    if not rebuild_missing and item.paper_id is None:
+        _conflict("原试卷已删除，请刷新清单后确认重建试卷")
     payload = item_execution_payload(batch.input_payload or {}, item.id)
     if reason := _batch_execution_error(payload):
         raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, reason)
-    paper = (
-        await db.get(Paper, item.paper_id, with_for_update=True, populate_existing=True)
-        if item.paper_id else None
-    )
-    if paper is not None and await db.run_sync(
+    if rebuild_missing:
+        paper, created = await _restore_item_paper(db, batch, item, payload)
+    else:
+        paper = await db.get(Paper, item.paper_id, with_for_update=True, populate_existing=True)
+        if paper is None:
+            _conflict("试卷关联已变化，请刷新清单")
+    if await db.run_sync(
         lambda session: zjw_paper_blocks_admission(session, paper.id, exclude_item_id=item.id)
     ):
         _conflict("Paper is already admitted by another item or has a valid import")
     # 外部回执和封存制品属于原任务。清空 job_id 会绕过已预占的上传预算。
     previous = await db.get(ImportJob, item.job_id) if item.job_id else None
-    if previous is not None and uses_solution_locator(previous.stage_inputs or {}):
+    if item.job_id is not None and previous is None:
+        _conflict("原任务关联已变化，请刷新清单")
+    if rebuild_missing:
+        item.paper_id = paper.id
+        await append_audit_event(
+            db, entity_type="import_batch_item", entity_id=item.id, actor=identity,
+            action="import.batch_item_paper_restored", trace_id=batch.trace_id,
+            context={"paper_id": paper.id},
+            evidence={"previous_error_code": item.error_code, "created": created,
+                      "source_external_id": item.source_external_id},
+        )
+    elif previous is not None and uses_solution_locator(previous.stage_inputs or {}):
         expected = build_zjw_stage_inputs(
             payload, paper=item, snapshot=payload.get("embedding_binding_snapshot"),
             source_request_policy=payload.get("source_request_policy"),

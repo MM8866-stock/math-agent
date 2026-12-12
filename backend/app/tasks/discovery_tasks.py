@@ -31,6 +31,7 @@ from app.services.imports.submission import (
     ZjwBatchPolicy,
     persist_zjw_discovered_papers,
     restore_zjw_batch_policy,
+    zjw_batch_subject,
 )
 from app.services.imports.zjw_discovery import (
     ClassifiedInput,
@@ -285,11 +286,7 @@ async def run_zjw_discovery_worker(
                 for item in classified
                 if item.category == "list" and item.canonical_url
             ]
-            normalized_subject = str(
-                claimed.input_payload.get("normalized_subject")
-                or str(claimed.input_payload.get("subject") or "math").strip()
-                or "math"
-            )
+            normalized_subject = zjw_batch_subject(claimed.input_payload)
             # 从不可变快照恢复策略；历史批次保留冻结预算，新批次可无限自然翻页。
             policy = restore_zjw_batch_policy(claimed.input_payload)
             checkpoint = _normalize_checkpoint(claimed.checkpoint, list_urls)
