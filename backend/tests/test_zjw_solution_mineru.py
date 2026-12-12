@@ -178,3 +178,15 @@ def test_cleanup_on_interrupted_upload():
     assert path.is_file()
     batches.close()
     assert not path.exists()
+
+
+def test_flat_blocks_selected_when_client_prefers_nested_v2(tmp_path):
+    from app.services.zjw.solution_mineru import parse_batch
+
+    result = _result(tmp_path, [_block("image", 1), _block("text", 0)], 2)
+    result.content_list_path = tmp_path / "fixture_content_list_v2.json"
+    result.content_list_v2 = [[{"type": "image"}], []]
+    result.content_list_path.write_text(json.dumps(result.content_list_v2), encoding="utf-8")
+    detections = parse_batch(_pages(2), result)
+    assert detections["q0001"].status == "none"
+    assert detections["q0002"].status == "found"
