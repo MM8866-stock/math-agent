@@ -61,6 +61,19 @@ def _ai_candidate_problem(candidate, job) -> str | None:
     return None
 
 
+def _pending_new_route(evidence) -> bool:
+    """仅识别无匹配目标的旧待审分流，额外查重信息一律保留。"""
+    if not isinstance(evidence, dict) or set(evidence) != {"reason", "suggestion_only", "automatic_review"}:
+        return False
+    pending = evidence["automatic_review"]
+    return (
+        evidence["reason"] == "new" and evidence["suggestion_only"] is True
+        and isinstance(pending, dict) and set(pending) == {"status", "reason"}
+        and pending["status"] == "needs_review" and isinstance(pending["reason"], str)
+        and bool(pending["reason"])
+    )
+
+
 def automatic_candidate_problem(candidate, duplicate, quality, *, job=None) -> str | None:
     """AI 当前通过时仅相似建议可按新题处理；修复与其他硬门禁保持不变。"""
     ai_review = ai_review_enabled(getattr(job, "stage_inputs", None))
@@ -76,6 +89,11 @@ def automatic_candidate_problem(candidate, duplicate, quality, *, job=None) -> s
 
         if problem := _ai_candidate_problem(candidate, job):
             return problem
+        if duplicate.kind == "new" and getattr(candidate, "duplicate_evidence", None) is not None:
+            if (not _pending_new_route(candidate.duplicate_evidence)
+                    or getattr(candidate, "duplicate_similarity", None) is not None
+                    or getattr(duplicate, "question_id", None) is not None or getattr(duplicate, "evidence", None)):
+                return "duplicate_requires_review"
         if getattr(candidate, "status", None) not in {CandidateStatus.processing, CandidateStatus.review_required}:
             return "ai_review_required"
         if not current_ai_review_passed(candidate, job):
@@ -318,9 +336,14 @@ def approve_automatically(db, job, candidate, *, embedding_version: str, policy_
     # 先保存调用方已有变化，再冻结本次输入版本；候选批准状态/凭证只在最后一起 flush。
     db.flush()
     approval = system_approval_payload(candidate, policy_version=policy_version, job=job, duplicate=duplicate)
+    audit = approval
     if "duplicate_evidence" in approval:
         # 与批准状态在同一次增版中落库；终审建题仍保留这份建议，不绑定任何匹配题。
         candidate.duplicate_evidence = deepcopy(approval["duplicate_evidence"])
+    elif ai_review and duplicate.kind == "new" and getattr(candidate, "duplicate_evidence", None) is not None:
+        # 门禁已确认这里只含待审分流。与批准一起清理，避免正式建题时再次增版使批准失效。
+        audit = {**approval, "previous_duplicate_evidence": deepcopy(candidate.duplicate_evidence)}
+        candidate.duplicate_evidence = None
     if not ai_review:
         from app.services.imports.question_source_bundle import read_bundle_materials
 
@@ -336,7 +359,7 @@ def approve_automatically(db, job, candidate, *, embedding_version: str, policy_
         entity_type="question_candidate", entity_id=candidate.id,
         action="review.auto_approved", actor_role="system", rule_version=approval["policy"],
         import_job_id=job.id, paper_id=job.paper_id, candidate_id=candidate.id,
-        review_policy_version=policy_version, evidence=approval,
+        review_policy_version=policy_version, evidence=audit,
     ))
     db.flush()
     if ai_review and not recorded_ai_system_decision(candidate, job):

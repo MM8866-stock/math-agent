@@ -20,6 +20,7 @@ from copy import deepcopy
 from dataclasses import dataclass, field as dataclass_field, replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from types import SimpleNamespace
 
 import httpx
 
@@ -256,6 +257,45 @@ def _blockers(candidate, job) -> list[str]:
     return sorted(set(remaining))
 
 
+def verified_replay_inputs(job) -> dict:
+    """仅为原模型复核构造解析版策略，整卷冻结输入与模型绑定保持原样。"""
+    inputs = job.stage_inputs
+    review = _mapping(inputs.get(_NAMESPACE))
+    if not ai_review_enabled(inputs) or "resolution_policy" in review or not review.get("secondary_review"):
+        raise ValueError("复核要求历史自动审核任务及独立二审绑定")
+    scoped = {**inputs, _NAMESPACE: {**review, "resolution_policy": ZJW_RESOLUTION_POLICY}}
+    # 新策略在这里统一校验组卷网解析版、MinerU 定位和转写协议。
+    ai_review_enabled(scoped)
+    return scoped
+
+
+def _replay_job(candidate, job, record: dict, *, stem_only: bool = False):
+    """逐题授权只选择重放协议，后续仍须核验完整原始回执和当前内容。"""
+    state = _mapping(_mapping(getattr(job, "stage_states", None)).get(_NAMESPACE))
+    entry = _mapping(_mapping(state.get("questions")).get(str(candidate.id)))
+    if "verified_replay" not in entry:
+        return job
+    if stem_only and record.get("status") == "stale" and record.get("stale_reason") == "content_changed":
+        # 专用改框流程只覆盖这三个状态字段。还原仅用于匹配原题干公式凭证。
+        record = {**record, "status": "passed"}
+        record.pop("stale_reason")
+        record.pop("stale_at", None)
+    if (record.get("status") != "passed" or "_recovery_operation_id" in record
+            or _mapping(record.get("post_repair_verification")).get("verified") is not True
+            or entry["verified_replay"] != {
+                "policy": ZJW_RESOLUTION_POLICY,
+                "base_config_fingerprint": _configuration(job.stage_inputs),
+                "record_hash": canonical_hash(record),
+                "candidate_id": str(candidate.id),
+                "job_id": str(job.id),
+            }):
+        raise ValueError("逐题复核授权与审核记录不一致")
+    return SimpleNamespace(
+        id=job.id, stage_inputs=verified_replay_inputs(job),
+        stage_states=job.stage_states, stage_outputs=job.stage_outputs,
+    )
+
+
 def _record_matches(candidate, job, record: dict) -> bool:
     evidence = _mapping(candidate.split_evidence)
     return bool(
@@ -306,6 +346,10 @@ def current_ai_review_supports_stem_formula(candidate, job) -> bool:
 
 def stem_formula_review_source_matches(candidate, job, record: dict) -> bool:
     """确认范围缩小时，任务冻结的审核配置和原始材料身份仍须与旧审核一致。"""
+    try:
+        job = _replay_job(candidate, job, record, stem_only=True)
+    except (BusinessError, KeyError, TypeError, ValueError, AttributeError, RecursionError):
+        return False
     return (
         getattr(job, "id", None) == candidate.import_job_id
         and record.get("config_fingerprint") == _configuration(job.stage_inputs)
@@ -323,6 +367,7 @@ def _replay_current_ai_review(candidate, job, *, include_human_decisions: bool) 
             return False
         evidence = _mapping(candidate.split_evidence)
         record = _mapping(evidence.get(_NAMESPACE))
+        job = _replay_job(candidate, job, record)
         if (record.get("status") != "passed" or not _record_matches(candidate, job, record)
                 or not _digest(record.get("bundle_hash")) or not record.get("source_fingerprint")
                 or record.get("model") != public_model(_record_binding(candidate, job, record))
@@ -546,9 +591,9 @@ def _lock_run(db, run: _Run):
 
 def _cached(candidate, job) -> bool:
     record = _mapping(_mapping(candidate.split_evidence).get(_NAMESPACE))
-    if record.get("status") not in _TERMINAL or not _record_matches(candidate, job, record):
-        return False
-    return record["status"] != "passed" or current_ai_review_passed(candidate, job)
+    if record.get("status") == "passed":
+        return current_ai_review_passed(candidate, job)
+    return record.get("status") in _TERMINAL and _record_matches(candidate, job, record)
 
 
 def _review_dispatch_weight(candidate, zjw_questions: dict) -> int:
