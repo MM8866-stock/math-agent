@@ -6,7 +6,7 @@
 import { isAxiosError } from 'axios'
 import type { CandidateDto, QuestionFigureDto, SourceComparisonDto, SourceComparisonPartDto, SourceFigureAssetDto } from '@/lib/api'
 import { api, getCandidateFigure, getCandidateSourceFigure, getCandidateSourcePart, getCandidateSourcePdf, getImportPagePreview, getSourceComparison } from '@/lib/api'
-import { toErrorView } from '@/lib/view-models/errors'
+import { reviewProblemLabel, toErrorView } from '@/lib/view-models/errors'
 import { cachedSourceBlob, clearSourceMaterialCache, sourceMaterialCacheGeneration } from './sourceMaterialCache'
 
 const HASH_RE = /^[0-9a-f]{64}$/
@@ -182,12 +182,16 @@ export function materialSignature(comparison: SourceComparisonDto): string {
   })
 }
 
-/** 从证据字段里取出非空的材料问题列表。 */
-export function evidenceProblems(value: unknown): string[] {
+/** 材料校验使用原始代号；展示时兼容带 code 的来源问题对象。 */
+export function evidenceProblems(value: unknown, format: 'codes' | 'labels' = 'codes'): string[] {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return []
   const problems = (value as { problems?: unknown }).problems
   if (!Array.isArray(problems)) return []
-  return problems.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+  return problems.flatMap((item) => {
+    const code = format === 'labels' && item && typeof item === 'object' ? item.code : item
+    if (typeof code !== 'string' || !code.trim()) return []
+    return [format === 'labels' ? reviewProblemLabel(code.trim()) : code]
+  })
 }
 
 /** 把片段矩形规范化为 [x0,y0,x1,y1]；越界或非法时返回 null。 */

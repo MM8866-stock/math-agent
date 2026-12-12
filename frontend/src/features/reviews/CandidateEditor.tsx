@@ -15,7 +15,7 @@ import { ContentProvenance } from '@/components/ContentProvenance'
 import { isOptionLabel, optionBindingProblem, type OptionDraft } from '@/lib/question-options'
 import { toErrorView } from '@/lib/view-models/errors'
 
-import { manualSourceCandidate, probeImageDecodes, solutionFigureReviewPending } from './sourceReview'
+import { evidenceProblems, manualSourceCandidate, probeImageDecodes, solutionFigureReviewPending } from './sourceReview'
 import { reuseEvidence } from './MineruReuseStatus'
 import { RecognitionReview } from './RecognitionReview'
 import { AiReviewStatus } from './AiReviewStatus'
@@ -550,26 +550,7 @@ function hardGateReasons(value: unknown) {
   if (!value || typeof value !== 'object') return []
   const evidence = value as Record<string, unknown>
   const reasons = evidence.hard_gate_reasons
-  const labels: Record<string, string> = {
-    missing_figure_reference: '题目中的图片引用缺失',
-    missing_options: '选择题选项不完整',
-    overlap: '切题区间存在重叠',
-    gap: '切题区间可能存在遗漏',
-    truncated_stem: '题干可能被截断',
-    broken_options: '选项可能不完整',
-    mineru_evidence_incomplete: '解析证据不完整',
-  }
-  const problemLabels: Record<string, string> = {
-    answer_expected_missing: '原卷有答案片段，但答案未识别，请对照来源核对。',
-    solution_expected_missing: '原卷有解析片段，但解析未识别，请对照来源核对。',
-    answer_source_ref_missing: '答案缺少来源片段引用，请对照来源核对。',
-    solution_source_ref_missing: '解析缺少来源片段引用，请对照来源核对。',
-  }
-  const gates = Array.isArray(reasons)
-    ? reasons.filter((item): item is string => typeof item === 'string').map((item) => labels[item] || '存在需要人工确认的质量问题')
-    : []
-  const problems = Array.isArray(evidence.problems)
-    ? evidence.problems.filter((item): item is string => typeof item === 'string' && item in problemLabels).map((item) => problemLabels[item])
-    : []
+  const gates = evidenceProblems({ problems: reasons }, 'labels')
+  const problems = evidenceProblems(evidence, 'labels')
   return [...new Set([...gates, ...problems])]
 }

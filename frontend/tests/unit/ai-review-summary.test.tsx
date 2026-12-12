@@ -206,7 +206,7 @@ describe('AiReviewStatus v3 摘要重点', () => {
     expect(items).toContain('选项：待确认 · 选项 B 的下标疑似识别错误。')
     expect(items).toContain('答案：原图答案 C 未录入。')
     expect(items).toContain('配图：与题目不对应。')
-    expect(items).toContain('题目仍有结构或素材问题：missing_stem')
+    expect(items).toContain('题目仍有结构或素材问题：缺少题干，请对照原图补全题干。')
     expect(panel().getByText('发现识别差异，请核对')).toBeVisible()
   })
 

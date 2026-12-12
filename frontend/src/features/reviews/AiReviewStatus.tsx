@@ -1,42 +1,10 @@
 import type { AiReviewCheckName, AiReviewDto, AiReviewFieldName, AiReviewFieldState, AiReviewV4FieldName } from '@/lib/api'
+import { CHECK_LABELS, FIELD_LABELS, FIELD_STATES, V4_FIELD_LABELS, checkEvidence, readableMessage, shortFieldLabel, verificationReason } from './aiReviewLabels'
 import { AiReviewCorrectionDiff } from './AiReviewCorrectionDiff'
 
 interface AiReviewStatusProps {
   review?: AiReviewDto | null
   solutionFiguresPending?: boolean
-}
-
-const CHECK_LABELS: Record<AiReviewCheckName, string> = {
-  source_completeness: '来源材料完整性',
-  question_completeness: '题目完整性',
-  figure_correspondence: '配图对应关系',
-  transcription: '原文转写',
-  options_and_formulas: '选项与公式',
-  answer_presence: '答案是否齐备',
-  solution_presence: '解析是否齐备',
-  notes_presence: '备注转录',
-  solvable: '题目可解性',
-  answer_correctness: '答案正确性',
-  solution_consistency: '解析一致性',
-}
-
-const FIELD_LABELS: Record<AiReviewFieldName, string> = {
-  stem_text: '题干',
-  options_json: '选项',
-  answer_text: '答案字段',
-  solution_text: '解析字段',
-  figures: '配图',
-}
-
-const V4_FIELD_LABELS: Record<AiReviewV4FieldName, string> = { ...FIELD_LABELS, notes_text: '原文备注', formulas: '公式' }
-
-const FIELD_STATES: Record<AiReviewFieldState, string> = {
-  ok: '正常',
-  missing: '缺失',
-  misplaced: '错位',
-  incorrect: '内容有误',
-  uncertain: '待确认',
-  not_applicable: '不适用',
 }
 
 const CONTENT_CONCERNS = {
@@ -73,14 +41,7 @@ function fieldLabel(value: unknown): string {
   const field = text(value)
   return Object.prototype.hasOwnProperty.call(V4_FIELD_LABELS, field)
     ? V4_FIELD_LABELS[field as AiReviewV4FieldName]
-    : field || '未指定字段'
-}
-
-function shortFieldLabel(value: unknown): string {
-  const field = text(value)
-  if (Object.prototype.hasOwnProperty.call(V4_FIELD_LABELS, field)) return V4_FIELD_LABELS[field as AiReviewV4FieldName].replace('字段', '')
-  if (Object.prototype.hasOwnProperty.call(CHECK_LABELS, field)) return CHECK_LABELS[field as AiReviewCheckName]
-  return '识别内容'
+    : field ? shortFieldLabel(field) : '未指定字段'
 }
 
 function Evidence({ value }: { value: unknown }) {
@@ -103,20 +64,29 @@ const TRANSCRIPTION_SCHEMA = 'question-ai-review-transcription-v3'
 const TRANSCRIPTION_V4_SCHEMA = 'question-ai-review-transcription-v4'
 const TRANSCRIPTION_V5_SCHEMA = 'question-ai-review-transcription-v5'
 const TRANSCRIPTION_V6_SCHEMA = 'question-ai-review-transcription-v6'
+const TRANSCRIPTION_V7_SCHEMA = 'question-ai-review-transcription-v7'
 
 function savedRepairSchema(result: Record<string, unknown> | null): boolean {
-  return result?.schema_version === TRANSCRIPTION_V5_SCHEMA || result?.schema_version === TRANSCRIPTION_V6_SCHEMA
+  return result?.schema_version === TRANSCRIPTION_V5_SCHEMA || result?.schema_version === TRANSCRIPTION_V6_SCHEMA || result?.schema_version === TRANSCRIPTION_V7_SCHEMA
 }
 
 function deferredSolution(result: Record<string, unknown> | null): Record<string, unknown> | null {
   const marker = record(result?.solution_regeneration_required)
-  return result?.schema_version === TRANSCRIPTION_V6_SCHEMA && marker?.required === true
-    && marker.field === 'solution_text' && marker.review_schema === TRANSCRIPTION_V6_SCHEMA
+  return (result?.schema_version === TRANSCRIPTION_V6_SCHEMA || result?.schema_version === TRANSCRIPTION_V7_SCHEMA) && marker?.required === true
+    && marker.field === 'solution_text' && marker.review_schema === result.schema_version
     && !!text(marker.reason) ? marker : null
 }
 
+function isTranscriptionSchema(schema: unknown): boolean {
+  return schema === TRANSCRIPTION_SCHEMA
+    || schema === TRANSCRIPTION_V4_SCHEMA
+    || schema === TRANSCRIPTION_V5_SCHEMA
+    || schema === TRANSCRIPTION_V6_SCHEMA
+    || schema === TRANSCRIPTION_V7_SCHEMA
+}
+
 function isTranscription(result: Record<string, unknown> | null): boolean {
-  return result?.schema_version === TRANSCRIPTION_SCHEMA || result?.schema_version === TRANSCRIPTION_V4_SCHEMA || savedRepairSchema(result)
+  return isTranscriptionSchema(result?.schema_version)
 }
 
 /** Only actual server audit records can make a suggestion appear applied. */
@@ -244,7 +214,7 @@ function StructuredReviewResult({ result, passed, hasOtherIssues }: { result: Re
     {([{ label: '已确认问题', items: confirmed }, { label: '待人工确认', items: uncertain }]).map(({ label, items }) => items.length ? <section key={label} aria-label={label}>
       <h4 className="font-medium">{label}</h4>
       <ul className="mt-1 space-y-2">{items.map((issue, index) => <li key={`${text(issue.code)}:${index}`}>
-        <p className="break-words">{fieldLabel(issue.field)}：{text(issue.message) || '请对照来源材料核对。'}{text(issue.code) ? <span className="ml-2 font-mono text-xs">（{text(issue.code)}）</span> : null}</p>
+        <p className="break-words">{fieldLabel(issue.field)}：{readableMessage(text(issue.message)) || '请对照来源材料核对。'}</p>
         <Evidence value={issue.evidence} />
       </li>)}</ul>
     </section> : null)}
@@ -268,7 +238,7 @@ function reviewHighlights(result: Record<string, unknown> | null, issues: { code
   }
   if (result) {
     for (const issue of records(result.issues)) {
-      const message = text(issue.message)
+      const message = readableMessage(text(issue.message))
       if (!message) continue
       const field = savedRepairSchema(result) ? text(issue.field).replace(/^(field_checks|content_checks)\./, '') : text(issue.field)
       coveredFields.add(field)
@@ -315,7 +285,16 @@ function reviewHighlights(result: Record<string, unknown> | null, issues: { code
 }
 
 /** 图文审核只展示能帮助核对的依据和建议，不重复服务端投影或内部错误码。 */
-function TranscriptionReviewDetails({ result, metadata, hasConcerns, applied, historical }: { result: Record<string, unknown>; metadata: string; hasConcerns: boolean; applied: Record<string, unknown>[]; historical: boolean }) {
+function TranscriptionReviewDetails({
+  result, metadata, hasConcerns, applied, historical, verificationSummary,
+}: {
+  result: Record<string, unknown>
+  metadata: string
+  hasConcerns: boolean
+  applied: Record<string, unknown>[]
+  historical: boolean
+  verificationSummary?: string
+}) {
   const v5 = savedRepairSchema(result)
   // v5 corrections 是原始模型提案留档，不是当前待应用列表；执行结果由服务端审计和 outcomes 表达。
   const corrections = v5 ? [] : records(result.corrections)
@@ -341,11 +320,12 @@ function TranscriptionReviewDetails({ result, metadata, hasConcerns, applied, hi
   const absent = ['answer', 'solution'].filter((field) => source?.[field] === 'absent')
 
   return <div className="mt-3 space-y-3">
+    {verificationSummary ? <p className="text-xs">{verificationSummary}</p> : null}
     {absent.length ? <p className="text-xs">原图没有{absent.map((field) => field === 'answer' ? '答案' : '解析').join('、')}，对应内容留空正常。</p> : null}
     {evidence.length ? <section aria-label="原图依据">
       <h4 className="font-medium">原图依据</h4>
       <ul className="mt-1 space-y-2">{evidence.map((entry, index) => <li key={`${entry.field}:${index}`} className="whitespace-pre-wrap break-words">
-        <span className="font-medium">{shortFieldLabel(entry.field)}：</span>{entry.observation}
+        <span className="font-medium">{shortFieldLabel(entry.field)}：</span>{readableMessage(entry.observation)}
       </li>)}</ul>
     </section> : hasConcerns ? <p>未提供具体原图依据，请对照来源图片核对。</p> : null}
     {corrections.length ? <section aria-label="修正建议">
@@ -363,14 +343,14 @@ function TranscriptionReviewDetails({ result, metadata, hasConcerns, applied, hi
       <p className="mt-1 text-xs">仅提示来源记录与图片不同，不代表题目内容有错，也未自动修改。</p>
       <ul className="mt-1 space-y-2">{conflicts.map((conflict, index) => <li key={`${text(conflict.field)}:${index}`} className="break-words">
         {conflict.field === 'bundle.answer_state' ? '答案' : conflict.field === 'bundle.solution_state' ? '解析' : '来源'}：记录为“{SOURCE_STATES[text(conflict.declared)] || '未知'}”，原图为“{SOURCE_STATES[text(conflict.observed)] || '待确认'}”。
-        {text(record(conflict.evidence)?.observation) ? <p className="mt-1 text-xs">{text(record(conflict.evidence)?.observation)}</p> : null}
+        {text(record(conflict.evidence)?.observation) ? <p className="mt-1 text-xs">{readableMessage(text(record(conflict.evidence)?.observation))}</p> : null}
       </li>)}</ul>
     </section> : null}
     {!hasConcerns && !conflicts.length && !historical ? <p className="text-xs">{applied.length ? '上述修正已保存，未发现其他需要核对的图文差异。' : '未发现需要核对的图文差异。'}</p> : null}
-    <details className="text-xs">
-      <summary className="cursor-pointer">审核记录信息</summary>
-      <p className="mt-1">仅对照原图核对已保存内容，不含未保存修改；不验算、不生成答案或解析。</p>
-      {metadata ? <p className="mt-1 break-words">{metadata}</p> : null}
+    <details className="mt-2">
+      <summary className="cursor-pointer text-xs">审核记录信息</summary>
+      <p className="mt-1 text-xs">仅对照原图核对已保存内容，不含未保存修改；不验算、不生成答案或解析。</p>
+      {metadata ? <p className="mt-1 break-words text-xs">{metadata}</p> : null}
     </details>
   </div>
 }
@@ -408,6 +388,50 @@ function pendingRepairs(result: Record<string, unknown>): PendingRepair[] {
   return pending.filter((item, index) => pending.findIndex((entry) => entry.field === item.field && entry.code === item.code && entry.message === item.message) === index)
 }
 
+function SecondaryVerificationNotice({
+  verificationKind,
+  pendingSummary,
+  reasons,
+  proposedFields,
+  issues,
+  modelName,
+}: {
+  verificationKind: string
+  pendingSummary: string
+  reasons: string[]
+  proposedFields: string[]
+  issues: { field: string; message: string }[]
+  modelName: string
+}) {
+  const title = verificationKind === 'technical'
+    ? '独立二审暂未完成（技术异常）'
+    : '独立二审未通过，修正未自动保存'
+  const fallbackSummary = verificationKind === 'technical'
+    ? '初审已完成，但独立二审因技术故障未能完成；可通过重试失败审核恢复二审，或对照原图人工处理。'
+    : '初审建议调整内容，但独立二审未确认通过，请对照原图与以下复核意见人工核对。'
+  return (
+    <section aria-label="独立二审结果" className="mt-2 rounded border border-current/15 bg-white/60 p-2 text-xs">
+      <p className="font-medium">{title}{modelName ? ` · 复核模型：${modelName}` : ''}</p>
+      <p className="mt-1">{pendingSummary || fallbackSummary}</p>
+      {proposedFields.length ? (
+        <p className="mt-1">初审建议修正字段：{proposedFields.map((field) => shortFieldLabel(field)).join('、')}</p>
+      ) : null}
+      {reasons.length ? (
+        <p className="mt-1">复核原因：{reasons.map(verificationReason).join('、')}</p>
+      ) : null}
+      {issues.length ? (
+        <ul className="mt-1 list-disc space-y-1 pl-4">
+          {issues.map((item, index) => (
+            <li key={`${item.field}:${index}`} className="break-words">
+              {item.field ? `${shortFieldLabel(item.field)}：` : ''}{readableMessage(item.message)}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </section>
+  )
+}
+
 function pendingFieldLabel(field: string): string {
   return Object.prototype.hasOwnProperty.call(CHECK_LABELS, field) ? CHECK_LABELS[field as AiReviewCheckName] : fieldLabel(field)
 }
@@ -433,13 +457,28 @@ export function AiReviewStatus({ review, solutionFiguresPending = false }: AiRev
   const applied = historical || data.status === 'passed' || data.status === 'needs_review' ? appliedCorrections(savedResult) : []
   const result = savedResult ? postCorrectionResult(savedResult) : null
   const transcription = isTranscription(result)
+  const verification = record(data.post_repair_verification)
+  const verificationTriggered = verification?.triggered === true
+  const verificationVerified = verification?.verified === true
+  const verificationReasons = Array.isArray(verification?.reasons) ? verification.reasons.map(text).filter(Boolean) : []
+  const verificationIssues = records(verification?.issues)
+    .map((item) => ({ field: text(item.field), message: text(item.message) }))
+    .filter((item) => item.message)
+  const verificationModel = text(verification?.model_name)
+  const verificationKind = text(verification?.failure_kind)
+  const proposedFields = Array.isArray(data.primary_proposed_fields) ? data.primary_proposed_fields.map(text).filter(Boolean) : []
+  const pendingSummary = text(data.pending_verification_summary)
+  const transcriptionFlow = transcription || isTranscriptionSchema(data.response_schema)
+  const hideVerifyIssue = verificationTriggered && !verificationVerified && (verificationIssues.length > 0 || Boolean(pendingSummary))
   const resultIssues = records(result?.issues)
   const issues = Array.isArray(data.issues) ? data.issues.flatMap((value) => {
     const issue = record(value)
     if (!issue) return []
     const code = text(issue.code)
-    const message = text(issue.message)
-    if (result && resultIssues.some((item) => text(item.code) === code && text(item.message) === message)) return []
+    const rawMessage = text(issue.message)
+    if (hideVerifyIssue && (code === 'ai_review_post_repair_verify_failed' || code.startsWith('secondary_review_'))) return []
+    if (result && resultIssues.some((item) => text(item.code) === code && text(item.message) === rawMessage)) return []
+    const message = readableMessage(rawMessage)
     return code || message ? [{ code, message: message || '此项存在疑问，请对照来源材料核对。' }] : []
   }) : []
   const checks = record(data.checks)
@@ -449,11 +488,12 @@ export function AiReviewStatus({ review, solutionFiguresPending = false }: AiRev
     const check = record(value)
     const status = check ? text(check.status) : text(value)
     if (status === 'passed' || (status === 'deferred' && deferredSolution(result))) return []
+    const rawEvidence = check ? text(check.evidence) : ''
     return [{
       code,
       label: CHECK_LABELS[code],
       status: status === 'failed' ? '未通过' : status === 'uncertain' ? '不确定' : '状态待确认',
-      evidence: check ? text(check.evidence) : '',
+      evidence: rawEvidence ? checkEvidence(code, rawEvidence) : '',
     }]
   })
   const model = record(data.model)
@@ -494,7 +534,7 @@ export function AiReviewStatus({ review, solutionFiguresPending = false }: AiRev
       {pending.length ? <section aria-label={historical ? '历史无法自动修复原因' : '无法自动修复原因'} className="mt-3">
         <h4 className="font-medium">{historical ? '当时未自动修复的原因' : '剩余无法自动修复的原因'}</h4>
         <ul className="mt-1 space-y-2">{pending.map((item, index) => <li key={`${item.field}:${item.code}:${index}`} className="whitespace-pre-wrap break-words">
-          <span className="font-medium">{pendingFieldLabel(item.field)}：</span>{item.message || '审核记录未提供具体原因，未确认自动修复。'}
+          <span className="font-medium">{pendingFieldLabel(item.field)}：</span>{readableMessage(item.message) || '审核记录未提供具体原因，未确认自动修复。'}
         </li>)}</ul>
       </section> : null}
       {highlights.length ? <ul aria-label={historical ? '历史审核疑问' : '需要核对的问题'} className="mt-2 space-y-2">
@@ -505,7 +545,16 @@ export function AiReviewStatus({ review, solutionFiguresPending = false }: AiRev
       {hasSuggestions ? <p className="mt-2 text-xs">{historical ? '历史建议不代表已保存或当前待应用的修复。' : '修正建议尚未应用，请核对后编辑。'}</p> : null}
       <details className="mt-2">
         <summary className="cursor-pointer text-xs">审核详情</summary>
-        <TranscriptionReviewDetails result={result} metadata={metadata} hasConcerns={!passed || highlights.length > 0 || pending.length > 0} applied={applied} historical={historical} />
+        <TranscriptionReviewDetails
+          result={result}
+          metadata={metadata}
+          hasConcerns={!passed || highlights.length > 0 || pending.length > 0}
+          applied={applied}
+          historical={historical}
+          verificationSummary={verificationTriggered && verificationVerified
+            ? `已通过独立二审复核${verificationModel ? `（${verificationModel}）` : ''}${verificationReasons.length ? `，复核原因：${verificationReasons.map(verificationReason).join('、')}` : ''}。`
+            : undefined}
+        />
       </details>
     </section>
   }
@@ -513,26 +562,40 @@ export function AiReviewStatus({ review, solutionFiguresPending = false }: AiRev
   return (
     <section aria-label="AI审核" className={`mt-4 rounded-lg border p-3 text-sm ${statusColor}`}>
       <h3 className="font-semibold">{heading}</h3>
-      <p className="mt-1 text-xs">{transcription
+      <p className="mt-1 text-xs">{transcriptionFlow
         ? '以下是已保存内容的图文一致性审核记录，不包含未保存修改。'
         : result
           ? '以下是已保存内容的历史AI审核记录，不包含未保存修改；历史审核状态与答案、解析的生成来源分别展示。'
           : '以下展示已保存的历史或兼容审核摘要，不包含未保存修改；保留原检查结论，不代表新版图文一致性审核。'}</p>
       {metadata ? <p className="mt-1 break-words text-xs">{metadata}</p> : null}
+      {verificationTriggered && !verificationVerified ? (
+        <SecondaryVerificationNotice
+          verificationKind={verificationKind}
+          pendingSummary={pendingSummary}
+          reasons={verificationReasons}
+          proposedFields={proposedFields}
+          issues={verificationIssues}
+          modelName={verificationModel}
+        />
+      ) : null}
       {result ? <StructuredReviewResult result={result} passed={passed} hasOtherIssues={issues.length > 0} /> : null}
       {issues.length ? <ul aria-label={result ? '其他审核疑问' : 'AI审核疑问'} className="mt-2 list-disc space-y-1 pl-5">
-        {issues.map((issue, index) => <li key={`${issue.code}:${index}`} className="break-words">{issue.message}{issue.code ? <span className="ml-2 font-mono text-xs">（{issue.code}）</span> : null}</li>)}
+        {issues.map((issue, index) => <li key={`${issue.code}:${index}`} className="break-words">
+          {issue.message}{!transcriptionFlow && issue.code ? <span className="ml-2 font-mono text-xs">（{issue.code}）</span> : null}
+        </li>)}
       </ul> : null}
       {!result && concerns.length ? <details className="mt-2">
         <summary className="cursor-pointer font-medium">检查疑问与证据（{concerns.length}项）</summary>
         <ul className="mt-2 space-y-2">
           {concerns.map((check) => <li key={check.code} className="break-words">
-            <p>{check.label}：{check.status}<span className="ml-2 font-mono text-xs">（{check.code}）</span></p>
+            <p>{check.label}：{check.status}{!transcriptionFlow ? <span className="ml-2 font-mono text-xs">（{check.code}）</span> : null}</p>
             <p className="mt-1 whitespace-pre-wrap text-xs">{check.evidence || '未提供可读证据，请对照来源材料核对。'}</p>
           </li>)}
         </ul>
       </details> : null}
-      {!result && !passed && !issues.length && !concerns.length ? <p className="mt-2">未提供具体疑问，请对照来源材料核对。</p> : null}
+      {!result && !passed && !issues.length && !concerns.length && !(verificationTriggered && !verificationVerified)
+        ? <p className="mt-2">未提供具体疑问，请对照来源材料核对。</p>
+        : null}
     </section>
   )
 }

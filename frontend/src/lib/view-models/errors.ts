@@ -180,6 +180,31 @@ const MODEL_LEVEL_HINTS: { match: RegExp; text: string }[] = [
 
 const APPROVAL_BLOCKER_HINTS: Record<string, string> = {
   missing_stem: '缺少题干，请对照原图补全题干。',
+  missing_answer: '缺少答案，请核对原图是否有答案。',
+  missing_solution: '缺少解析，请核对原图是否有解析。',
+  missing_figure_reference: '题目中的图片引用缺失',
+  missing_options: '选择题选项不完整',
+  overlap: '切题区间存在重叠',
+  gap: '切题区间可能存在遗漏',
+  truncated_stem: '题干可能被截断',
+  broken_options: '选项可能不完整',
+  mineru_evidence_incomplete: '解析证据不完整',
+  answer_expected_missing: '原卷有答案片段，但答案未识别，请对照来源核对。',
+  solution_expected_missing: '原卷有解析片段，但解析未识别，请对照来源核对。',
+  answer_source_ref_missing: '答案缺少来源片段引用，请对照来源核对。',
+  solution_source_ref_missing: '解析缺少来源片段引用，请对照来源核对。',
+  answer_source_state_conflict: '答案来源记录与原图不一致，请核对答案归属。',
+  solution_source_state_conflict: '解析来源记录与原图不一致，请核对解析归属。',
+  solution_figure_review_required: '解析配图需复核，请对照原解析确认有无漏图或错图。',
+  missing_page_evidence: '缺少原页图像依据，请核对原卷。',
+  option_labels_unresolved: '选项标签未能确定，请逐项核对。',
+  option_labels_incomplete: '选项标签不完整，请核对选项顺序和数量。',
+  option_prefix_unresolved: '选项开头的标签待核对。',
+  figure_binding_unresolved: '配图与题目内容的对应关系待核对。',
+  text_binding_unresolved: '文字片段归属待核对。',
+  block_role_unresolved: '原图片段的用途待核对。',
+  source_content_unavailable: '来源内容无法读取，请核对原卷。',
+  ai_generated_provenance_invalid: '无法核实自动生成内容的来源，请人工核对。',
   option_identity_invalid: '选项标签无效或重复，请为每个选项设置正确且唯一的标签。',
   option_figure_missing: '纯图片选项缺少配图，请为对应选项绑定图片。',
   figure_asset_missing: '缺少原题配图，请对照原图补全配图。',
@@ -192,14 +217,16 @@ const APPROVAL_BLOCKER_HINTS: Record<string, string> = {
   unknown_question_type: '题型未确定，请选择正确的题型。',
 }
 
+export function reviewProblemLabel(code: string, fallback = '存在需要人工确认的质量问题'): string {
+  return Object.hasOwn(APPROVAL_BLOCKER_HINTS, code) ? APPROVAL_BLOCKER_HINTS[code] : fallback
+}
+
 function candidateApprovalText(message: string): string | null {
   const match = /^Candidate content is not ready for approval: ([a-z][a-z0-9_]*(?:,[ \t]*[a-z][a-z0-9_]*)*)$/.exec(message)
   if (!match) return null
   const hints = new Set(match[1].split(',').map((item) => {
     const code = item.trim()
-    return Object.hasOwn(APPROVAL_BLOCKER_HINTS, code)
-      ? APPROVAL_BLOCKER_HINTS[code]
-      : '有未识别的阻塞项，请刷新审核页后核对题目状态。'
+    return reviewProblemLabel(code, '有未识别的阻塞项，请刷新审核页后核对题目状态。')
   }))
   return `暂不能通过审核。${[...hints].join('')}`
 }

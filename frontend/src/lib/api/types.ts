@@ -628,7 +628,7 @@ export interface SolutionRegenerationMarkerDto {
   field: 'solution_text'
   reason: string
   evidence: AiReviewEvidenceDto
-  review_schema: 'question-ai-review-transcription-v6'
+  review_schema: 'question-ai-review-transcription-v6' | 'question-ai-review-transcription-v7'
   candidate_id: string
   bundle_hash: string
   input_content_hash: string
@@ -649,10 +649,25 @@ export interface AiReviewTranscriptionV6ResultDto extends Omit<AiReviewTranscrip
 
 /** 新旧审核结果按实际记录解释，不把历史数学审核或建议重标为已修正。 */
 export type AiReviewResultDto = AiReviewCompactResultDto | AiReviewTranscriptionResultDto | AiReviewTranscriptionV4ResultDto | AiReviewTranscriptionV5ResultDto | AiReviewTranscriptionV6ResultDto
+  | (Omit<AiReviewTranscriptionV6ResultDto, 'schema_version'> & { schema_version: 'question-ai-review-transcription-v7' })
+
+export interface AiReviewVerificationDto {
+  triggered: boolean
+  verified: boolean
+  reasons: string[]
+  failure_code?: string | null
+  failure_kind?: string | null
+  issues: { code?: string; field?: string; message: string }[]
+  model_name?: string | null
+}
 
 /** 只读 AI 审核摘要，不包含原始模型响应、提示词或凭证。 */
 export interface AiReviewDto {
   schema?: string
+  response_schema?: string
+  post_repair_verification?: AiReviewVerificationDto | null
+  primary_proposed_fields?: string[]
+  pending_verification_summary?: string | null
   /** 保留后端未来状态；展示端不能把未知值视为通过。 */
   status?: 'passed' | 'needs_review' | 'failed' | 'stale' | string
   bundle_hash?: string
