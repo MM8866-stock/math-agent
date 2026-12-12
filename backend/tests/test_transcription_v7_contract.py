@@ -243,8 +243,12 @@ def test_new_job_freezes_wire_and_historical_job_keeps_v6_prompt(monkeypatch, ve
     monkeypatch.setattr(recognition, "_resolve_binding", resolve_secondary)
     monkeypatch.setattr(recognition.settings, "MINERU_MODEL_VERSION", "vlm")
     monkeypatch.setattr(recognition.settings, "MINERU_TOKEN", "offline-test-token")
-    frozen = asyncio.run(recognition._freeze_region_selection(None, None, version="zjw-question-llm-v1", source_edition="annotated"))
+    monkeypatch.setattr(recognition.settings, "MINERU_REGION_ENABLED", True)
+    frozen = asyncio.run(recognition._freeze_region_selection(
+        None, None, version=job.stage_inputs["pipeline_version"], source_edition="annotated",
+    ))
     assert frozen["ai_review"]["response_schema"] == TRANSCRIPTION_V7_SCHEMA
+    assert "resolution_policy" not in frozen["ai_review"]
     if version:
         job.stage_inputs["ai_review"] = frozen["ai_review"]
     monkeypatch.setattr(materials, "load_current_bundle", lambda *a, **kw: {

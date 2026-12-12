@@ -15,6 +15,7 @@ SINGLE_VISION_STRATEGY = "single-vision-v1"
 REVIEW_POLICY = "ai-exception-review-v1"
 AI_REVIEW_SCHEMA = "question-ai-review-v1"
 AI_REVIEW_PROMPT_VERSION = "question-ai-review-v1"
+ZJW_RESOLUTION_POLICY = "zjw-reference-v1"
 SECONDARY_REVIEW_SKIP_REASONS = (
     "secondary_review_unconfigured", "secondary_review_disabled", "secondary_review_unavailable",
 )
@@ -186,7 +187,13 @@ def ai_review_enabled(inputs: object) -> bool:
         or review.get("prompt_version") != AI_REVIEW_PROMPT_VERSION
     ):
         raise _invalid("审核快照或提示词版本不受支持")
-    review_wire_schema(review)
+    schema = review_wire_schema(review)
+    if "resolution_policy" in review:
+        from app.services.imports.ai_review_transcription_v7 import TRANSCRIPTION_V7_SCHEMA
+
+        if (review["resolution_policy"] != ZJW_RESOLUTION_POLICY
+                or schema != TRANSCRIPTION_V7_SCHEMA or not uses_solution_locator(inputs)):
+            raise _invalid("参考解析复核仅支持组卷网解析版 V6 + V7 策略")
     _validate_binding(review.get("binding"))
     if "secondary_review" in review:
         secondary = review["secondary_review"]

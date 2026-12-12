@@ -37,6 +37,7 @@ from app.services.imports.ai_review_config import (
     RULE_ASSEMBLY_STRATEGY,
     REVIEW_POLICY,
     SINGLE_VISION_STRATEGY as SINGLE_VISION_STRATEGY,
+    ZJW_RESOLUTION_POLICY,
     ZJW_MINERU_PROMPT_VERSION as ZJW_MINERU_PROMPT_VERSION,
     ZJW_SOLUTION_LOCATOR as ZJW_SOLUTION_LOCATOR,
     ai_review_enabled,
@@ -443,6 +444,7 @@ async def _freeze_region_selection(
     secondary, secondary_reason = await _resolve_binding(db, SECONDARY_REVIEW_PURPOSE, images=True)
     fields["ai_review"] = {
         "response_schema": TRANSCRIPTION_V7_SCHEMA,
+        **({"resolution_policy": ZJW_RESOLUTION_POLICY} if uses_solution_locator(fields) else {}),
         "schema": AI_REVIEW_SCHEMA,
         "binding": await _freeze_binding(db, REVIEW_PURPOSE, images=True, review_pipeline=version),
         "prompt_version": AI_REVIEW_PROMPT_VERSION,

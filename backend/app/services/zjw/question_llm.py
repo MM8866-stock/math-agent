@@ -40,6 +40,7 @@ from app.models import (
     QuestionCandidate,
     QuestionType,
 )
+from app.services.imports.ai_review_config import ZJW_RESOLUTION_POLICY
 from app.services.imports.artifacts import get_or_create_artifact, store_binary_asset
 from app.services.imports.files import StoredUpload, _unlink_upload_names
 from app.services.imports.limits import MAX_ASSET_BYTES, MAX_QUESTION_IMAGE_BYTES, MAX_QUESTIONS, MAX_ZJW_IMAGE_PIXELS
@@ -1157,9 +1158,15 @@ def _insert_candidate(db, job, result: dict, *, created_uploads: list[StoredUplo
         if result.get("figure_uncertainty"):
             evidence["figure_uncertainty"] = result["figure_uncertainty"]
     if isinstance(detection, dict):
+        from app.services.imports.ai_review_resolution import missing_page_evidence
+
         evidence[SOLUTION_FIGURE_FIELD] = detection
-        if detection.get("status") in {"found", "uncertain"}:
-            # 当前模型标出的配图须由人工核原图位置，独立 AI 可给证据但不代替此步骤。
+        review = (getattr(job, "stage_inputs", None) or {}).get("ai_review") or {}
+        # 新策略保留定位声明和疑点，由独立二审对照原解析核销。其他人工原因仍单独生效。
+        allow_secondary = review.get("resolution_policy") == ZJW_RESOLUTION_POLICY and (
+            detection.get("status") == "found" or missing_page_evidence(detection)
+        )
+        if detection.get("status") in {"found", "uncertain"} and not allow_secondary:
             evidence["requires_human_review"] = True
     candidate.split_evidence = evidence
 

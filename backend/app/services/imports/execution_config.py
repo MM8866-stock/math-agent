@@ -10,6 +10,7 @@ from app.clients.split_constants import (
 )
 from app.models import ReviewPolicy
 from app.services.imports.ai_review_config import (
+    ZJW_RESOLUTION_POLICY,
     ai_review_enabled,
     requires_mineru,
     single_vision_enabled,
@@ -295,8 +296,12 @@ def execution_summary(inputs):
         binding = _mapping(_mapping(metadata.get("model_config")).get(key))
         for field in ("model_name", "config_version", "provider_version", "process_policy_version"):
             add(f"metadata_analysis.{key}.{field}", f"{label} · {field}", binding.get(field))
+    review = _mapping(inputs.get("ai_review"))
     for field in ("schema", "prompt_version"):
-        add(f"ai_review.{field}", f"AI 审核 · {field}", _mapping(inputs.get("ai_review")).get(field))
+        add(f"ai_review.{field}", f"AI 审核 · {field}", review.get(field))
+    if "resolution_policy" in review:
+        add("ai_review.resolution_policy", "AI 审核 · 参考解析与修后复核策略",
+            ZJW_RESOLUTION_POLICY if review["resolution_policy"] == ZJW_RESOLUTION_POLICY else "unsupported")
     try:
         bindings = list(snapshot_bindings(inputs))
     except BusinessError as exc:

@@ -8,7 +8,7 @@ import logging
 from copy import deepcopy
 
 from app.services.imports.ai_review_contract import SCHEMA, ReviewFailure, public_model, review_echo_token
-from app.services.imports.ai_review_config import review_wire_schema
+from app.services.imports.ai_review_config import ZJW_RESOLUTION_POLICY, review_wire_schema
 from app.services.imports.ai_review_transcription_v6 import SYSTEM_PROMPT as V6_PROMPT
 from app.services.imports.ai_review_transcription_v7 import SYSTEM_PROMPT as V7_PROMPT, TRANSCRIPTION_V7_SCHEMA
 from app.services.imports.ai_review_figure_safety import VERIFIED_FORMULA_IMAGES, FigureBindingError, figure_mapping
@@ -107,7 +107,20 @@ def _read_images(db, job, bundle: dict) -> list[dict]:
 def source_context(job) -> dict:
     """来自任务冻结输入，不由模型猜测版本或获取范围。"""
     inputs = job.stage_inputs or {}
-    return {"pipeline_version": inputs.get("pipeline_version"), "source_edition": inputs.get("source_edition")}
+    context = {"pipeline_version": inputs.get("pipeline_version"), "source_edition": inputs.get("source_edition")}
+    if (inputs.get("ai_review") or {}).get("resolution_policy") == ZJW_RESOLUTION_POLICY:
+        context["resolution_policy"] = ZJW_RESOLUTION_POLICY
+    return context
+
+
+def _solution_detection(candidate) -> dict:
+    from app.services.zjw.solution_mineru import SolutionDetection
+
+    try:
+        detection = SolutionDetection.model_validate((candidate.split_evidence or {}).get(SOLUTION_FIGURE_FIELD))
+    except ValueError as exc:
+        raise ReviewFailure("ai_review_source_invalid", "解析配图定位记录缺失或无效，请人工核对") from exc
+    return detection.model_dump(mode="json")
 
 
 def _review_materials(db, job, candidate, bundle: dict) -> tuple[list[dict], list[dict]]:
@@ -166,7 +179,10 @@ def recheck_materials(db, job, candidate, request: dict) -> None:
         asset for asset in request["bundle"].get("figure_assets") or []
         if isinstance(asset, dict) and asset.get("kind") == ZJW_SOLUTION_CROP
     ]
-    if (source_context(job) != request["source_context"] or omitted != verified_formulas or crops != expected_crops
+    context = source_context(job)
+    if (context != request["source_context"] or omitted != verified_formulas or crops != expected_crops
+            or (context.get("resolution_policy") == ZJW_RESOLUTION_POLICY
+                and _solution_detection(candidate) != request["bundle"].get(SOLUTION_FIGURE_FIELD))
             or image_manifest({"images": images}) != image_manifest(request)):
         raise ReviewFailure("ai_review_source_changed", "审核期间来源材料发生变化，请人工核对")
 
@@ -272,6 +288,17 @@ def prepare_request(db, job, candidate, *, binding: dict) -> dict:
     public_bundle["option_body_markers"] = source_body_markers(bundle, student=context.get("source_edition") == "student")
     schema = review_wire_schema(job.stage_inputs.get("ai_review", {}))
     prompt = V7_PROMPT if schema == TRANSCRIPTION_V7_SCHEMA else V6_PROMPT
+    if context.get("resolution_policy") == ZJW_RESOLUTION_POLICY:
+        public_bundle[SOLUTION_FIGURE_FIELD] = _solution_detection(candidate)
+        prompt += (
+            "\n逐项严格核对题干、选项、答案、公式和配图归属。仅据原图转写，不解题、不计算、不验算。"
+            "原图能明确纠正的差异，包括答案、解析和备注，直接按字段给完整 value 和原图 evidence，"
+            "不要仅报疑点。原图明示的答案须完整保留，不能用“见解析”代替。"
+            "解析仅供参考，分析和详解都属于 solution_text，独立的点睛或备注归 notes_text，避免重复。"
+            "两者仅有不改变原意的措辞、标点、版式或分段差异时可判 match，不要求逐字一致。"
+            "数字、公式、符号、关键步骤或结论有出入、缺图、归属错误以及原图不清均不能按表述差异忽略。"
+            "没有充分原图依据时如实报 problem，不得推理补写或改正原卷。"
+        )
     if SOLUTION_FIGURE_FIELD in evidence or crops:
         prompt += (
             "\n组卷网解析原图中的真实独立示意图须逐幅核对。派生解析图 kind=zjw_solution_crop，"

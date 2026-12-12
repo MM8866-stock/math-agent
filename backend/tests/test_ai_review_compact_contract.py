@@ -714,7 +714,7 @@ def _legacy_review_cache(session, job, candidate, *, payload: dict) -> dict:
     binding = job.stage_inputs["ai_review"]["binding"]
     request = prepare_request(session, job, candidate, binding=binding)
     request.pop("response_schema", None)  # 历史请求没有 v3 标记
-    blockers = [*review_module._blockers(candidate),
+    blockers = [*review_module._blockers(candidate, job),
                 *(review_module._problem_code(item) for item in request["bundle"].get("problems") or [])]
     decision = evaluate_response(payload, request, blockers=blockers)
     assert decision.status == "passed", decision.issues

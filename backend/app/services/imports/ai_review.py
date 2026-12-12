@@ -33,13 +33,16 @@ from app.models import (
     PaperQuestion, QuestionCandidate, QuestionEmbedding,
 )
 from app.clients.split_constants import SECONDARY_REVIEW_PURPOSE
-from app.services.imports.ai_review_config import REVIEW_PURPOSE, ai_review_enabled
+from app.services.imports.ai_review_config import REVIEW_PURPOSE, ZJW_RESOLUTION_POLICY, ai_review_enabled
 from app.services.imports.ai_review_contract import (
     JSON_ESCAPE_DIAGNOSTIC, SCHEMA, Decision, ReviewFailure, canonical_hash, evaluate_response,
     failure_decision, private_raw_result, public_model,
 )
 from app.services.imports.ai_review_materials import (
     content_snapshot, image_manifest, prepare_request, recheck_materials, source_context,
+)
+from app.services.imports.ai_review_resolution import (
+    missing_page_evidence, reference_policy, resolve_reference_review, verification_reasons,
 )
 from app.services.imports.ai_review_safeguards import (
     POST_REPAIR_VERIFY_SCHEMA, build_verification_request, escalated_thinking_level, evaluate_verification_response,
@@ -73,6 +76,7 @@ from app.services.questions.source_review import (
 from app.services.settings.model_providers import get_model_http_gateway
 from app.services.settings.provider_protocol import NATIVE_SCHEMA_API_STYLES, StrictJsonSchema
 from app.services.settings.usage_accounting import ModelCallContext
+from app.services.zjw.solution_figure_detection import SOLUTION_FIGURE_FIELD, SOLUTION_FIGURE_REVIEW_REASON
 from app.utils.errors import BusinessError
 
 logger = logging.getLogger(__name__)
@@ -185,7 +189,11 @@ def _material_pointer(candidate, job) -> str | None:
                 return None
         except (KeyError, TypeError, ValueError, AttributeError):
             return None
-        return canonical_hash({"bundle": bundle, "source": _job_source(job)})
+        pointer = {"bundle": bundle, "source": _job_source(job)}
+        if source_context(job).get("resolution_policy") == ZJW_RESOLUTION_POLICY:
+            # 绑定提取时的原始定位摘要。人工改框不改变原始材料和题干公式的凭证。
+            pointer["solution_detection_hash"] = _mapping(evidence.get("materials")).get("solution_detection_hash")
+        return canonical_hash(pointer)
     regions = _mapping(outputs.get("regions"))
     bundles = _mapping(regions.get("bundles"))
     entry = _mapping(_mapping(bundles.get("questions")).get(key))
@@ -226,7 +234,7 @@ def _problem_code(value: object) -> str:
     return value if isinstance(value, str) and re.fullmatch(r"[a-z][a-z0-9_:-]{0,100}", value) else "unknown_structural_issue"
 
 
-def _blockers(candidate) -> list[str]:
+def _blockers(candidate, job) -> list[str]:
     evidence = _mapping(candidate.split_evidence)
     problems = evidence.get("problems") or []
     if not isinstance(problems, list):
@@ -241,6 +249,10 @@ def _blockers(candidate) -> list[str]:
         remaining.append("ai_generated_provenance_invalid")
     if candidate.hard_gate_failed and not codes:
         remaining.append("unresolved_hard_gate")
+    # 审核通过后 problems 可消除，按原始定位声明重放时仍需重新举证。
+    if (source_context(job).get("resolution_policy") == ZJW_RESOLUTION_POLICY
+            and _mapping(evidence.get(SOLUTION_FIGURE_FIELD)).get("status") == "uncertain"):
+        remaining.append(SOLUTION_FIGURE_REVIEW_REASON)
     return sorted(set(remaining))
 
 
@@ -335,14 +347,30 @@ def _replay_current_ai_review(candidate, job, *, include_human_decisions: bool) 
         }
         if "response_schema" in record:
             request["response_schema"] = record["response_schema"]
-        decision = evaluate_response(record["_validated_response"], request, blockers=[
-            *_blockers(candidate), *(_problem_code(item) for item in request["bundle"].get("problems") or []),
-        ])
+        blockers = [*_blockers(candidate, job), *(_problem_code(item) for item in request["bundle"].get("problems") or [])]
+        if reference_policy(request):
+            attempts = record["_attempts"]
+            if not isinstance(attempts, list) or not attempts:
+                return False
+            index = -2 if attempts[-1].get("phase") == "verify" else -1
+            if len(attempts) < -index or attempts[index].get("status") != "received" or attempts[index].get("phase"):
+                return False
+            decision = evaluate_response(attempts[index]["raw_result"], request, blockers=blockers)
+            if decision.response != record["_validated_response"]:
+                return False
+            decision = resolve_reference_review(
+                request, decision, evidence=evidence, blockers=blockers, attempts=attempts,
+                source_bundle=job.stage_outputs["zjw_questions"]["questions"][evidence["question_key"]]["bundle"],
+                verification=_mapping(record.get("post_repair_verification")),
+                secondary_enabled=job.stage_inputs[_NAMESPACE].get("secondary_review") is not None,
+            )
+        else:
+            decision = evaluate_response(record["_validated_response"], request, blockers=blockers)
         if (decision.status != "passed" or record.get("checks") != decision.checks or record.get("issues")
                 or (decision.result is not None and record.get("result") != decision.result)
                 or candidate_content_hash(**{**original, **decision.additions, **decision.corrections}) != content_hash_of(candidate)):
             return False
-        if request.get("response_schema") == TRANSCRIPTION_V7_SCHEMA:
+        if request.get("response_schema") == TRANSCRIPTION_V7_SCHEMA and not reference_policy(request):
             reasons = high_risk_repair_reasons(original, decision.corrections)
             if reasons:
                 meta = _mapping(record.get("post_repair_verification"))
@@ -689,7 +717,7 @@ def _claim_candidate(db, run: _Run, candidate_id) -> _Claim | None:
     state["questions"] = questions
     _set_state(job, state)
     claim = _Claim(candidate.id, int(candidate.version), content_hash, evidence.get("bundle_hash"),
-                   evidence.get("question_key"), source, fingerprint, content_snapshot(candidate), tuple(_blockers(candidate)))
+                   evidence.get("question_key"), source, fingerprint, content_snapshot(candidate), tuple(_blockers(candidate, job)))
     db.commit()
     return claim
 
@@ -830,13 +858,6 @@ def _next_thinking_level(run: _Run, model, current_level: str | None) -> str | N
     return escalated_thinking_level(base, supported if isinstance(supported, list) else None)
 
 
-def _verification_reasons(claim: _Claim, decision: Decision) -> list[str]:
-    reasons = high_risk_repair_reasons(claim.original, decision.corrections)
-    if decision.status == "needs_review" and not reasons:
-        return ["primary_review_uncertain"]
-    return reasons
-
-
 def _prepare_secondary_review(db, run: _Run, claim: _Claim, request, decision, reasons, *, injected=False):
     binding = run.secondary_review
     if binding is None:
@@ -851,6 +872,7 @@ def _prepare_secondary_review(db, run: _Run, claim: _Claim, request, decision, r
     verify_request = build_verification_request(
         {**request, "_max_input_chars": params["max_input_chars"]},
         original=claim.original, corrections=decision.corrections, reasons=reasons,
+        primary_issues=decision.issues, primary_fields=(decision.response or {}).get("fields"),
     )
     verify_request["model"] = {**public_model(binding), "purpose": SECONDARY_REVIEW_PURPOSE}
     level = getattr(model, "thinking_level", None) or getattr(model, "default_thinking_level", None)
@@ -1042,6 +1064,8 @@ def _apply_transcription_corrections(
     if decision.status != "passed":
         # 未通过的审核可以保存已确认的局部修正；只有重验真图后通过的审核可清除结构来源门禁。
         removable.discard("source_structure_conflict")
+    elif reference_policy(request) and missing_page_evidence(request["bundle"][SOLUTION_FIGURE_FIELD]):
+        removable.add(SOLUTION_FIGURE_REVIEW_REASON)
     previous = evidence.get("problems") or []
     if isinstance(previous, list):
         evidence["problems"] = [item for item in previous if _problem_code(item) not in removable]
@@ -1082,6 +1106,24 @@ def _save(
     entry = state["questions"][str(claim.candidate_id)]
     if entry.get("attempt_token") != run.token or entry.get("input_fingerprint") != claim.input_fingerprint:
         raise _superseded()
+    if (request and reference_policy(request)
+            and (decision.status == "passed" or decision.corrections or _mapping(post_repair_verification).get("verified"))):
+        try:
+            decision = resolve_reference_review(
+                request, decision, evidence=candidate.split_evidence, attempts=attempts,
+                blockers=[*claim.blockers, *(_problem_code(item) for item in request["bundle"].get("problems") or [])],
+                source_bundle=job.stage_outputs["zjw_questions"]["questions"][claim.question_key]["bundle"],
+                verification=_mapping(post_repair_verification), secondary_enabled=run.secondary_review is not None,
+            )
+        except (ReviewFailure, KeyError, TypeError, ValueError, AttributeError) as exc:
+            if post_repair_verification is None:
+                decision = failure_decision(ReviewFailure("ai_review_source_invalid", "解析来源凭证无效，请人工核对"))
+            else:
+                decision, post_repair_verification = _apply_verify_outcome(
+                    decision, reasons=post_repair_verification["reasons"],
+                    thinking_level=post_repair_verification.get("thinking_level"), verified=False, issues=[],
+                    error_message=exc.message if isinstance(exc, ReviewFailure) else "二次审核或解析来源凭证无效",
+                )
     # 仅审核模式不重跑向量：任何建议改动内容均保留供人工处理，不能修改候选正文。
     if run.review_only and (decision.corrections or decision.additions
                             or _mapping(decision.result).get(SOLUTION_REGENERATION_KEY)):
@@ -1264,7 +1306,7 @@ def _run_candidate(db, run: _Run, claim: _Claim, reviewer, *, post_repair_verifi
             if not retry:
                 raise error
         if decision.status in {"passed", "needs_review"}:
-            reasons = _verification_reasons(claim, decision)
+            reasons = verification_reasons(request, decision)
             if reasons:
                 verify_recorded = None
                 try:
@@ -1586,7 +1628,7 @@ def _run_candidates_concurrently(db, run: _Run, *, concurrency: int) -> None:
                 _mark_changed(db, run, item.claim)
                 return
             if decision.status in {"passed", "needs_review"}:
-                reasons = _verification_reasons(item.claim, decision)
+                reasons = verification_reasons(item.request, decision)
                 if reasons:
                     try:
                         verify_request, verify_model, verify_recorded = _prepare_secondary_review(
