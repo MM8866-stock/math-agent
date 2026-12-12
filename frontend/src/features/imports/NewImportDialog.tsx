@@ -284,7 +284,10 @@ function NewImportDialogContent({
               <details className="text-xs leading-5 text-slate-600">
                 <summary className="cursor-pointer py-1 font-medium">流程与责任说明</summary>
                 <div className="mt-2 space-y-1">
-                  <p>来源逐题图片 → 主视觉模型识别 → AI 仅图文核对。正常题目自动通过，仅疑问进入人工队列；不生成整卷 PDF，不使用 MinerU、裁剪或规则字段组装。</p>
+                  <p>来源逐题图片 → 主视觉模型识别 → AI 仅图文核对。正常题目自动通过，仅疑问进入人工队列。</p>
+                  <p>{sourceEdition === 'student'
+                    ? '学生版不生成整卷 PDF，不使用 MinerU、裁剪或规则字段组装。'
+                    : '解析版只将已封存的答案与解析原图发送给 MinerU 定位配图，再由系统从原图裁剪。'}</p>
                   <p>不解题、不判断数学正确性、不生成答案或解析；原图没有答案或解析时可正常留空。自动审核不保证绝对正确，发布仍遵守已有门禁。</p>
                   {zjwOption?.model_name ? <p>主识别模型：{zjwOption.model_name}</p> : null}
                   {zjwOption?.review_model_name ? <p>审核模型：{zjwOption.review_model_name}</p> : null}

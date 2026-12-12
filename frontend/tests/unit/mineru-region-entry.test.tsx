@@ -138,7 +138,12 @@ describe('新建导入的识别流程（主识别＋AI 异常审核）', () => {
 
     expect(await screen.findByRole('region', { name: '组卷网逐题识别' })).toBeVisible()
     await user.click(screen.getByText('流程与责任说明'))
+    expect(screen.getByText(/只将已封存的答案与解析原图发送给 MinerU 定位配图/)).toBeVisible()
+    expect(screen.queryByText(/不使用 MinerU/)).not.toBeInTheDocument()
+    await user.click(screen.getByRole('radio', { name: /学生版无答案/ }))
     expect(screen.getByText(/不使用 MinerU、裁剪或规则字段组装/)).toBeVisible()
+    expect(screen.queryByText(/发送给 MinerU/)).not.toBeInTheDocument()
+    await user.click(screen.getByRole('radio', { name: /解析版有答案/ }))
     expect(screen.queryByRole('region', { name: ROUTE_HEADING })).not.toBeInTheDocument()
     expect(screen.queryByRole('radio', { name: /视觉 LLM$/ })).not.toBeInTheDocument()
 
