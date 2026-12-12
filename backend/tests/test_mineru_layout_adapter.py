@@ -59,6 +59,26 @@ def test_layout_points_map_to_display_space_without_guessing_units():
     assert block["label_input"] is True
 
 
+def test_layout_keeps_point_geometry_and_its_own_block_roles():
+    """共享类型后，PDF 的图体、参考文字、页眉和未知块仍按原角色输出。"""
+    pdf, size = _pdf(text="")
+    blocks = [
+        _block("ref_text", [30, 40, 150, 80], "reference"),
+        _block("image_body", [30, 100, 150, 180]),
+        _block("future_type", [30, 200, 150, 240], "unknown"),
+        _block("equation_interline", [30, 260, 150, 280], "y=x"),
+    ]
+    discarded = [_block("header", [30, 5, 150, 20], "header")]
+    result = adapt_mineru_layout(_layout([_page(0, size, blocks, discarded)]), pdf)
+    assert result["ok"]
+    kinds = {b["source_type"]: b["kind"] for b in result["blocks"]}
+    assert kinds == {
+        "ref_text": "text", "image_body": "figure", "future_type": "text",
+        "equation_interline": "formula", "header": "text",
+    }
+    assert next(b["rect"] for b in result["blocks"] if b["source_type"] == "image_body") == [100, 250, 500, 450]
+
+
 def test_vlm_backend_is_accepted_but_not_marked_locally_verified():
     """确认 vlm 后端可被接受但不标记为本地已校验。"""
     pdf, size = _pdf(text="")

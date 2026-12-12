@@ -21,14 +21,13 @@ from app.services.imports.limits import (
     MAX_QUESTIONS,
     MAX_ZJW_IMAGE_PIXELS,
 )
+from app.services.imports.mineru_block_types import mineru_block_type
 from app.services.zjw.solution_figure_detection import (
     MAX_SOLUTION_FIGURES,
     validate_solution_figure_detection,
 )
 
 _ANSWER_BUNDLE = {"parts": [{"part_id": "answer", "role": "answer_solution"}]}
-_FIGURE_TYPES = {"image", "chart"}
-_CONTENT_TYPES = {"text", "title", "paragraph", "equation", "formula", "interline_equation", "table", "list", "code"}
 
 
 @dataclass(frozen=True)
@@ -157,26 +156,32 @@ def _detect_page(model_page: object, blocks: list[dict]) -> SolutionDetection:
         return SolutionDetection(status="uncertain", regions=[], reason="missing_page_evidence")
 
     regions = []
+    content = []
     for block in blocks:
-        kind = block.get("type")
-        if not isinstance(kind, str) or kind not in _FIGURE_TYPES and kind not in _CONTENT_TYPES:
+        kind = mineru_block_type(block.get("type"))
+        if kind is None or kind.flat is None:
             return SolutionDetection(status="uncertain", regions=[], reason="invalid_block_type")
-        region = {"source_part_id": "answer", "rect": block.get("bbox")}
-        if kind in _FIGURE_TYPES:
-            regions.append(region)
-        else:
-            # 文字和公式只提供页面内容证据，不参与配图重叠检查。
+        if kind.flat == "figure":
+            regions.append({"source_part_id": "answer", "rect": block.get("bbox")})
+        elif kind.flat == "content":
+            content.append(block)
+    if not regions:
+        # model 只用于否决冲突和佐证正文，不能拿其坐标补框。页眉等装饰不能证明无图。
+        model_types = [(item, mineru_block_type(item.get("type"))) for item in model_page]
+        if any(kind and (kind.flat == "figure" or kind.layout == "figure") for _, kind in model_types):
+            return SolutionDetection(status="uncertain", regions=[], reason="missing_figure_regions")
+        if not content:
+            return SolutionDetection(status="uncertain", regions=[], reason="missing_page_evidence")
+        # 正文框只用于无图判定，缺失或畸形的正文框不能覆盖独立有效的图框。
+        for block in content:
+            region = {"source_part_id": "answer", "rect": block.get("bbox")}
             evidence = validate_solution_figure_detection(_ANSWER_BUNDLE, {"status": "found", "regions": [region]})
             if evidence["status"] != "found":
                 return SolutionDetection.model_validate(evidence)
-    if not regions:
-        # 扁平表可能丢图或丢正文。model 只用于否决冲突和佐证内容，不能拿其坐标补框。
-        if any(isinstance(kind := item.get("type"), str) and kind in _FIGURE_TYPES for item in model_page):
-            return SolutionDetection(status="uncertain", regions=[], reason="missing_figure_regions")
+        content.extend(item for item, kind in model_types if kind and kind.flat == "content")
         if not any(
-            isinstance(item.get("type"), str) and item["type"] in _CONTENT_TYPES
-            and isinstance(value, str) and value.strip()
-            for item in (*blocks, *model_page)
+            isinstance(value, str) and value.strip()
+            for item in content
             for value in (item.get("text"), item.get("content"))
         ):
             return SolutionDetection(status="uncertain", regions=[], reason="missing_page_evidence")

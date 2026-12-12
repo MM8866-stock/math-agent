@@ -20,6 +20,7 @@ import pymupdf
 
 from app.services.imports.layout_blocks import QUESTION_START, reading_order
 from app.services.imports.limits import MAX_LAYOUT_BLOCKS, MAX_PDF_PAGES
+from app.services.imports.mineru_block_types import mineru_block_type
 from app.services.imports.mineru_snapshot import canonical_hash
 
 LAYOUT_FILENAME = "layout.json"
@@ -38,24 +39,6 @@ _START_ANYWHERE = re.compile(
     r"(?:^|[\n。；;])\s*(?:\d{1,3}\s*[.．、)）]|[【\[]?例\s*\d+|第\s*\d+\s*题|Example\s+\d+)",
     re.I,
 )
-_KIND = {
-    "text": "text",
-    "title": "text",
-    "header": "text",
-    "footer": "text",
-    "page_number": "text",
-    "code": "text",
-    "code_body": "text",
-    "algorithm": "text",
-    "interline_equation": "formula",
-    "equation": "formula",
-    "equation_interline": "formula",
-    "image": "figure",
-    "image_body": "figure",
-    "figure": "figure",
-    "table": "table",
-    "table_body": "table",
-}
 
 
 class MineruLayoutError(ValueError):
@@ -282,7 +265,8 @@ def _convert_block(raw, source: str, ordinal: int, page_no: int, *, page_idx: in
 def _node(raw, source, ordinal, child, page_no, page_idx, page_size, display, artifact_id, *, label_input, parent_id) -> dict:
     block_id = _block_id(page_no, source, ordinal, child)
     text = _block_text(raw)
-    kind = _KIND.get(str(raw.get("type") or "text").lower(), "text")
+    block_type = mineru_block_type(str(raw.get("type") or "text").lower())
+    kind = block_type.layout if block_type and block_type.layout else "text"
     locator = f"pdf_info[{page_idx}].{source}[{ordinal}]"
     if child is not None and isinstance(raw.get("blocks"), list):
         locator += f".blocks[{child}]"

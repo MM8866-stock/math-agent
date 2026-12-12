@@ -90,6 +90,74 @@ def test_mixed_blocks(tmp_path):
         assert detection["regions"] == [{"source_part_id": "answer", "rect": rect} for rect in rects]
 
 
+def test_solution_text_and_page_header_do_not_drop_figures(tmp_path):
+    """同一批回放单图、参考文本、两图和空页，图序只取扁平表。"""
+    from app.services.zjw.solution_mineru import parse_batch
+
+    first = [59, 310, 332, 571]
+    pair = [[67, 414, 477, 526], [62, 788, 468, 944]]
+    blocks = [
+        _block("image", 10, first),
+        {**_block("text", 26), "text": "答案"},
+        *({**_block("ref_text", 26), "text": f"分析 {i}"} for i in range(7)),
+        _block("image", 27, pair[0]),
+        _block("equation", 27),
+        _block("image", 27, pair[1]),
+        {**_block("header", 27), "text": "答案详见解析"},
+    ]
+    result = parse_batch(_pages(28), _result(tmp_path, blocks, 28))
+    assert result["q0011"].status == "found"
+    assert [r.rect for r in result["q0011"].regions] == [first]
+    assert result["q0027"].status == "none"
+    assert result["q0028"].status == "found"
+    assert [r.rect for r in result["q0028"].regions] == pair
+    assert all(result[key].status == "uncertain" for key in ("q0001", "q0019", "q0020"))
+
+
+@pytest.mark.parametrize("kind", ["text", "ref_text", "header", "footer", "page_number"])
+def test_nonfigure_geometry_cannot_discard_a_valid_crop(tmp_path, kind):
+    from app.services.zjw.solution_mineru import parse_batch
+
+    blocks = [
+        {"type": kind, "page_idx": 0},
+        _block("chart", 0, [40, 50, 300, 400]),
+        _block(kind, 0, [0, 0, 1, 1100]),
+    ]
+    detection = parse_batch(_pages(1), _result(tmp_path, blocks, 1))["q0001"]
+    assert detection.status == "found"
+    assert [r.rect for r in detection.regions] == [[40, 50, 300, 400]]
+
+
+@pytest.mark.parametrize("kind", ["header", "footer", "page_number"])
+def test_page_furniture_does_not_prove_a_page_is_figure_free(tmp_path, kind):
+    from app.services.zjw.solution_mineru import parse_batch
+
+    blocks = [{**_block(kind, 0), "text": "1"}]
+    result = _result(tmp_path, blocks, 1, model_pages=[[{"type": kind, "content": "1"}]])
+    detection = parse_batch(_pages(1), result)["q0001"]
+    assert detection.status == "uncertain" and not detection.regions
+
+
+@pytest.mark.parametrize("kind", ["unknown", "figure", "image_body", "equation_interline", ["text"]])
+def test_unclassified_block_next_to_valid_image_still_requires_review(tmp_path, kind):
+    from app.services.zjw.solution_mineru import parse_batch
+
+    blocks = [_block("image", 0), {**_block(kind, 0, [200, 200, 300, 300]), "text": "说明"}]
+    detection = parse_batch(_pages(1), _result(tmp_path, blocks, 1))["q0001"]
+    assert detection.status == "uncertain" and not detection.regions
+
+
+def test_ref_text_cannot_mask_missing_geometry_or_missing_figure(tmp_path):
+    from app.services.zjw.solution_mineru import parse_batch
+
+    text = {"type": "ref_text", "content": "分析"}
+    blocks = [{**_block("ref_text", index), "text": "分析"} for index in range(3)]
+    del blocks[1]["bbox"]
+    result = _result(tmp_path, blocks, 3, model_pages=[[text], [text], [text, {"type": "image"}]])
+    detections = parse_batch(_pages(3), result)
+    assert [d.status for d in detections.values()] == ["none", "uncertain", "uncertain"]
+
+
 def test_page_gap_does_not_shift(tmp_path):
     from app.services.zjw.solution_mineru import parse_batch
 
@@ -102,7 +170,7 @@ def test_page_gap_does_not_shift(tmp_path):
         parse_batch(pages, _result(tmp_path, blocks, 3))
 
 
-@pytest.mark.parametrize("kind", ["image", "chart"])
+@pytest.mark.parametrize("kind", ["image", "chart", "figure", "image_body"])
 def test_flat_list_missing_model_figure_is_not_none(tmp_path, kind):
     from app.services.zjw.solution_mineru import parse_batch
 
