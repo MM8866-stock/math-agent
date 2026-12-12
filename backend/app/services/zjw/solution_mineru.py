@@ -169,6 +169,17 @@ def _detect_page(model_page: object, blocks: list[dict]) -> SolutionDetection:
             evidence = validate_solution_figure_detection(_ANSWER_BUNDLE, {"status": "found", "regions": [region]})
             if evidence["status"] != "found":
                 return SolutionDetection.model_validate(evidence)
+    if not regions:
+        # 扁平表可能丢图或丢正文。model 只用于否决冲突和佐证内容，不能拿其坐标补框。
+        if any(isinstance(kind := item.get("type"), str) and kind in _FIGURE_TYPES for item in model_page):
+            return SolutionDetection(status="uncertain", regions=[], reason="missing_figure_regions")
+        if not any(
+            isinstance(item.get("type"), str) and item["type"] in _CONTENT_TYPES
+            and isinstance(value, str) and value.strip()
+            for item in (*blocks, *model_page)
+            for value in (item.get("text"), item.get("content"))
+        ):
+            return SolutionDetection(status="uncertain", regions=[], reason="missing_page_evidence")
     try:
         return SolutionDetection.model_validate({"status": "found" if regions else "none", "regions": regions})
     except ValidationError:

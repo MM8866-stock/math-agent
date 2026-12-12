@@ -35,7 +35,7 @@ def _result(tmp_path, flat_blocks, page_count, *, model_pages=None):
         content_list_v2=flat_blocks,
         total_pages=len(flat_blocks),
         model_json=model_pages if model_pages is not None else [
-            [{"bbox": [10, 20, 70, 90], "angle": 0, "content": "synthetic", "merge_prev": False}]
+            [{"type": "text", "bbox": [0.01, 0.02, 0.07, 0.09], "angle": 0, "content": "synthetic", "merge_prev": False}]
             for _ in range(page_count)
         ],
     )
@@ -100,6 +100,33 @@ def test_page_gap_does_not_shift(tmp_path):
     assert detections["q0002"].reason
     with pytest.raises(ValueError):
         parse_batch(pages, _result(tmp_path, blocks, 3))
+
+
+@pytest.mark.parametrize("kind", ["image", "chart"])
+def test_flat_list_missing_model_figure_is_not_none(tmp_path, kind):
+    from app.services.zjw.solution_mineru import parse_batch
+
+    text = {"type": "text", "content": "说明"}
+    result = _result(
+        tmp_path, [{**_block("text", 0), "text": "说明"}, _block("text", 1)], 2,
+        model_pages=[[text, {"type": kind, "bbox": [0.1, 0.2, 0.3, 0.4]}], [text]],
+    )
+    detections = parse_batch(_pages(2), result)
+    assert detections["q0001"].status == "uncertain" and not detections["q0001"].regions
+    # 归档中的有效无图页可能只有 model 保留了非空正文。
+    assert detections["q0002"].status == "none"
+
+
+@pytest.mark.parametrize("model_block", [
+    {"bogus": 1}, {"type": ["text"]}, {"type": "text", "content": "   "},
+])
+def test_blank_text_with_no_model_evidence_is_not_none(tmp_path, model_block):
+    from app.services.zjw.solution_mineru import parse_batch
+
+    blocks = [{**_block("text", 0), "text": ""}]
+    result = _result(tmp_path, blocks, 1, model_pages=[[model_block]])
+    detection = parse_batch(_pages(1), result)["q0001"]
+    assert detection.status == "uncertain" and not detection.regions
 
 
 @pytest.mark.parametrize("page", [-1, 2, True, 0.5, "1", None])
