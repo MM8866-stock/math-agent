@@ -279,6 +279,9 @@ function NewImportDialogContent({
           {mode === 'zjw' && recognitionOptions !== null ? (
             <section aria-label="组卷网逐题识别" className="space-y-2 rounded-xl bg-slate-50 p-3">
               <p className="text-sm font-medium text-slate-800">自动提取与图文核对，仅疑问需人工处理</p>
+              {displayedEdition === 'annotated' ? (
+                <p className="text-xs leading-5 text-slate-600">题干、选项和答案严格核对。解析允许不影响原意的排版差异。转写有修正、发现解析配图或仍有疑点时，会尝试 AI 二审，可能产生额外费用。二审无法确认时转人工。</p>
+              ) : null}
               {!zjwQuestionAvailable(zjwOption) ? <p role="alert" className="rounded-lg bg-amber-50 p-2 text-sm text-amber-900">{zjwOption?.reason || '逐题流程、主识别模型或独立审核模型尚未就绪。'} 暂不能提交；整卷流程已弃用，不会自动回退或改用其他审核模型。</p> : null}
               {sourceEdition === 'annotated' && !zjwOption?.cookie_available ? <p role="alert" className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">解析版需要登录态，请先在服务器配置本账号的 Cookie 文件。</p> : null}
               <details className="text-xs leading-5 text-slate-600">

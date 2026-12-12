@@ -16,6 +16,19 @@ const listUrl = 'https://zujuan.xkw.com/gzsx/shijuan/?grade=10'
 beforeEach(() => localStorage.clear())
 
 describe('NewImportDialog', () => {
+  it('only explains secondary review costs for annotated ZJW imports', async () => {
+    const user = userEvent.setup()
+    render(<NewImportDialog open />)
+    const notice = /AI 二审，可能产生额外费用/
+    expect(await screen.findByText(notice)).toBeVisible()
+    await user.click(screen.getByRole('radio', { name: /学生版无答案/ }))
+    expect(screen.queryByText(notice)).toBeNull()
+    await user.click(screen.getByRole('radio', { name: /解析版有答案/ }))
+    expect(screen.getByText(notice)).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'PDF 文件' }))
+    expect(screen.queryByText(notice)).toBeNull()
+  })
+
   it('classifies mixed lines and enables automatic pagination by default', async () => {
     const user = userEvent.setup()
     render(<NewImportDialog open />)
