@@ -23,7 +23,7 @@ describe('BatchManifest', () => {
     expect(screen.queryByText(/暂无详细原因/)).not.toBeInTheDocument()
     expect(action).not.toHaveBeenCalled()
     await userEvent.click(screen.getByRole('button', { name: '重建并重试' }))
-    expect(action).toHaveBeenCalledExactlyOnceWith('retry', 'deleted')
+    expect(action).toHaveBeenCalledExactlyOnceWith('rebuild', 'deleted')
     rerender(<BatchManifest {...props} busy />)
     expect(screen.getByRole('button', { name: '重建并重试' })).toBeDisabled()
   })

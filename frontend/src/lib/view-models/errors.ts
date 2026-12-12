@@ -402,6 +402,22 @@ export function toErrorView(error: unknown): ErrorView {
   }
 }
 
+export function batchItemRetryError(error: unknown): string {
+  const detail = extractApiError(error)
+  if (detail?.code === 'IDEMPOTENCY_CONFLICT') {
+    if (detail.message === '原试卷已删除，请刷新清单后确认重建试卷') return detail.message
+    if (detail.message === '条目仍关联试卷或任务，不能重建，请刷新清单') return detail.message
+    if (detail.message === 'Paper is already admitted by another item or has a valid import'
+      || detail.message === '同来源试卷已有正式结果，不能补建') return '同来源试卷正在处理或已有正式结果，不能重复导入。'
+    return '批次或试卷关联已变化，请刷新清单后核对。'
+  }
+  if (detail?.code === 'TASK_NOT_RETRYABLE') {
+    if (detail.message === '清单试卷来源缺失或不一致，不能补建试卷') return detail.message
+    return '该条目无法重试，请刷新清单并核对条目状态和执行配置。'
+  }
+  return toErrorView(error).message
+}
+
 /** 按错误码取既有中文提示；未登记的错误码回落到调用方给的说明。 */
 export function describeErrorCode(code: string, fallback: string): string {
   return messages[code] || fallback

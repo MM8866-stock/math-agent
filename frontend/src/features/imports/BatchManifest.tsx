@@ -61,13 +61,15 @@ function failureDetails(item: ZjwBatchItemDto, paused: boolean) {
   )
 }
 
+export type BatchActionArgs = [action: 'start'] | [action: 'resume'] | [action: 'cancel'] | [action: 'retry' | 'rebuild', itemId: string]
+
 export function BatchManifest({ batch, busy = false, cancelling = false, onCancelDiscovery, onAction, onClose, onUpdated, onDelete }: {
   batch: ZjwBatchDto
   onUpdated?: (batch: ZjwBatchDto) => void
   busy?: boolean
   cancelling?: boolean
   onCancelDiscovery: () => void
-  onAction: (action: 'start' | 'resume' | 'cancel' | 'retry', itemId?: string) => void
+  onAction: (...args: BatchActionArgs) => void
   onClose: () => void
   onDelete?: () => void
 }) {
@@ -87,7 +89,7 @@ export function BatchManifest({ batch, busy = false, cancelling = false, onCance
     const rebuild = needsRebuild(item)
     return (
       <button type="button" className={secondaryButtonClass} disabled={actionsDisabled}
-        aria-describedby={rebuild ? `rebuild-${item.id}` : undefined} onClick={() => onAction('retry', item.id)}>
+        aria-describedby={rebuild ? `rebuild-${item.id}` : undefined} onClick={() => onAction(rebuild ? 'rebuild' : 'retry', item.id)}>
         {rebuild ? '重建并重试' : '重试'}
       </button>
     )

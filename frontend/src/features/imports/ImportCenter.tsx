@@ -37,10 +37,10 @@ import { useCurrentUser } from '@/lib/auth/useCurrentUser'
 import { replaceQueryParams } from '@/lib/browser-url'
 import { useLatestRequest } from '@/lib/hooks/useLatestRequest'
 import { usePolling } from '@/lib/hooks/usePolling'
-import { toErrorView } from '@/lib/view-models/errors'
+import { batchItemRetryError, toErrorView } from '@/lib/view-models/errors'
 import { importCompletionGroup, questionReviewPending } from '@/lib/view-models/imports'
 import { type ImportAction } from './ImportActions'
-import { BatchManifest } from './BatchManifest'
+import { BatchManifest, type BatchActionArgs } from './BatchManifest'
 import { BatchList } from './BatchList'
 import { ImportFilters } from './ImportFilters'
 import { ImportList } from './ImportList'
@@ -403,7 +403,7 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
     router.replace('/imports')
   }
 
-  const executeBatch = async (action: 'start' | 'resume' | 'cancel' | 'retry', itemId?: string) => {
+  const executeBatch = async (...[action, itemId]: BatchActionArgs) => {
     if (!discovery || executionBusy) return
     const scope = batchScope.current
     discoveryRequests.invalidate()
@@ -412,11 +412,13 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
     try {
       const result = action === 'start' ? await startZjwBatch(discovery.batch_id)
         : action === 'resume' ? await resumeZjwBatch(discovery.batch_id)
-        : action === 'retry' && itemId ? await retryZjwBatchItem(itemId)
-        : await cancelZjwBatchExecution(discovery.batch_id)
+        : action === 'cancel' ? await cancelZjwBatchExecution(discovery.batch_id)
+        : await retryZjwBatchItem(itemId, action === 'rebuild')
       if (scope === batchScope.current) setDiscovery(result)
     } catch (cause) {
-      if (scope === batchScope.current) setError(toErrorView(cause).message)
+      if (scope === batchScope.current) {
+        setError(action === 'retry' || action === 'rebuild' ? batchItemRetryError(cause) : toErrorView(cause).message)
+      }
     } finally {
       if (scope === batchScope.current) setExecutionBusy(false)
     }
@@ -989,7 +991,7 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
             </p>
           ) : null}
           {batchResult ? <BatchResultNotice result={batchResult} /> : null}
-          {source === 'zjw' && discovery ? <BatchManifest key={discovery.batch_id} batch={discovery} onUpdated={(next) => { setDiscovery((value) => value?.batch_id === next.batch_id ? next : value); setSuccess('未开始条目的配置已刷新，批次未自动继续。') }} cancelling={cancellingDiscovery} busy={controlsDisabled || executionBusy || cancellingDiscovery} onCancelDiscovery={() => void cancelDiscovery()} onAction={(action, itemId) => void executeBatch(action, itemId)} onDelete={() => confirmDeleteZjwBatch(discovery)} onClose={closeBatch} /> : null}
+          {source === 'zjw' && discovery ? <BatchManifest key={discovery.batch_id} batch={discovery} onUpdated={(next) => { setDiscovery((value) => value?.batch_id === next.batch_id ? next : value); setSuccess('未开始条目的配置已刷新，批次未自动继续。') }} cancelling={cancellingDiscovery} busy={controlsDisabled || executionBusy || cancellingDiscovery} onCancelDiscovery={() => void cancelDiscovery()} onAction={(...args) => void executeBatch(...args)} onDelete={() => confirmDeleteZjwBatch(discovery)} onClose={closeBatch} /> : null}
           {duplicatePaper ? (
             <p className="rounded-xl border border-blue-200 bg-blue-50/80 px-4 py-3 text-sm text-blue-800 shadow-2xs">
               已有试卷：

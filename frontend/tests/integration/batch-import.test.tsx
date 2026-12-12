@@ -59,23 +59,42 @@ it('reports failed restoration without a phantom manifest', async () => {
   expect(screen.queryByRole('region', { name: '采集批次清单' })).not.toBeInTheDocument()
 })
 
-it.each(['resume', 'retry'])('submits %s and resumes polling from the server response', async (action) => {
+it.each(['resume', 'retry', 'rebuild'])('submits %s and resumes polling from the server response', async (action) => {
   window.history.replaceState(null, '', '/imports?batch=restored')
-  let submitted = false
-  const paused = { ...batch, execution_status: 'paused', items: [{ id: 'failed-item', source_order: 1, source_url: 'https://zujuan.xkw.com/test', status: 'failed', error_detail: { message: '识别失败' } }] }
+  const requests: (string | null)[] = []
+  const links = action === 'rebuild' ? { paper_id: null, job_id: null } : { paper_id: 'p1', job_id: 'j1' }
+  const paused = { ...batch, execution_status: 'paused', items: [{ ...links, id: 'failed-item', source_order: 1, source_url: 'https://zujuan.xkw.com/test', status: 'failed', error_detail: { message: '识别失败' } }] }
   server.use(
     http.get(`${BASE}/imports/batches/restored`, () => HttpResponse.json(paused)),
-    http.post(action === 'resume' ? `${BASE}/imports/batches/restored/resume` : `${BASE}/imports/batch-items/failed-item/retry`, () => {
-      submitted = true
+    http.post(action === 'resume' ? `${BASE}/imports/batches/restored/resume` : `${BASE}/imports/batch-items/failed-item/retry`, ({ request }) => {
+      requests.push(new URL(request.url).searchParams.get('rebuild_missing'))
       return HttpResponse.json(batch)
     }),
   )
   render(<ImportCenter />)
-  await userEvent.click(await screen.findByRole('button', { name: action === 'resume' ? '继续处理' : '重试' }))
+  const label = action === 'resume' ? '继续处理' : action === 'rebuild' ? '重建并重试' : '重试'
+  await userEvent.click(await screen.findByRole('button', { name: label }))
   await waitFor(() => expect(screen.queryByRole('button', { name: '继续处理' })).not.toBeInTheDocument())
   expect(await screen.findByRole('button', { name: '取消处理' })).toBeVisible()
-  expect(submitted).toBe(true)
+  expect(requests).toEqual([action === 'rebuild' ? 'true' : null])
   expect([...vi.mocked(usePolling).mock.calls].reverse().find(([enabled, , options]) => enabled && options?.intervalMs === 1000)).toBeDefined()
+})
+
+it('requires a refresh instead of silently rebuilding when another window deletes the job', async () => {
+  window.history.replaceState(null, '', '/imports?batch=restored')
+  const requests: string[] = []
+  const item = { id: 'deleted', source_order: 1, paper_id: 'paper', job_id: 'job', status: 'failed', source_url: 'https://zujuan.xkw.com/11p1.html' }
+  server.use(
+    http.get(`${BASE}/imports/batches/restored`, () => HttpResponse.json({ ...batch, execution_status: 'paused', items: [item] })),
+    http.post(`${BASE}/imports/batch-items/deleted/retry`, ({ request }) => {
+      requests.push(new URL(request.url).search)
+      return HttpResponse.json({ error: { code: 'IDEMPOTENCY_CONFLICT', message: '原试卷已删除，请刷新清单后确认重建试卷' } }, { status: 409 })
+    }),
+  )
+  render(<ImportCenter />)
+  await userEvent.click(await screen.findByRole('button', { name: '重试' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent(/刷新/)
+  expect(requests).toEqual([''])
 })
 
 it('keeps a failed start retryable and does not resurrect a closed batch from a late action', async () => {

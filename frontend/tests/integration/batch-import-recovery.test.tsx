@@ -465,6 +465,7 @@ describe('快速切换批次：迟到响应不得覆盖当前批次', () => {
 
   it('旧批次的迟到动作响应不覆盖新批次', async () => {
     let release: (() => void) | undefined
+    let started = false
     const gate = new Promise<void>((resolve) => { release = resolve })
     server.use(
       http.get(`${BASE}/imports/batches`, () =>
@@ -480,6 +481,7 @@ describe('快速切换批次：迟到响应不得覆盖当前批次', () => {
         HttpResponse.json(batchDetail('fast', { execution_status: 'running', counts: { running: 1 }, current_item: fastItem, items: [fastItem] })),
       ),
       http.post(`${BASE}/imports/batches/idle-batch/start`, async () => {
+        started = true
         await gate
         return HttpResponse.json(batchDetail('idle-batch', { execution_status: 'running', counts: { running: 1 }, current_item: { ...slowItem, paper_title: '慢批次已开始' } }))
       }),
@@ -489,15 +491,15 @@ describe('快速切换批次：迟到响应不得覆盖当前批次', () => {
     await openFromList('idle-batch')
     expect(await screen.findByRole('button', { name: '开始处理' })).toBeVisible()
 
-    let pending: Promise<unknown> | undefined
-    await act(async () => { pending = Promise.resolve(userEvent.click(screen.getByRole('button', { name: '开始处理' }))) })
-
+    await userEvent.click(screen.getByRole('button', { name: '开始处理' }))
+    await waitFor(() => expect(started).toBe(true))
+    // 操作在途时清单选择被禁用，先关闭旧清单，再切换到新批次。
+    await userEvent.click(screen.getByRole('button', { name: '关闭批次' }))
     await openFromList('fast')
     expect(await screen.findByText('当前处理项：快批次当前项')).toBeVisible()
 
     await act(async () => {
       release!()
-      await pending
       await new Promise((resolve) => setTimeout(resolve, 20))
     })
 
