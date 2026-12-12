@@ -200,6 +200,20 @@ export async function cancelZjwBatchExecution(id: string) {
   return data
 }
 
+export interface ZjwBatchDeletionSummaryDto {
+  batch_id: string
+  deleted_batches: number
+  deleted_items: number
+  detached_jobs?: number
+  deleted_papers: number
+}
+
+/** 删除已取消的组卷网采集批次。 */
+export async function deleteZjwBatch(id: string) {
+  const { data } = await api.delete<ZjwBatchDeletionSummaryDto>(`/imports/batches/${id}`)
+  return data
+}
+
 export async function retryZjwBatchItem(itemId: string) {
   const { data } = await api.post<ZjwBatchDto>(`/imports/batch-items/${itemId}/retry`)
   return data

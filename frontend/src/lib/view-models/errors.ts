@@ -284,7 +284,16 @@ function describeFields(fields: Record<string, string>): string {
 /** 只从 RESOURCE_IN_USE 的白名单结构中拼出可行动中文说明，不回显原始文本。 */
 function resourceInUseText(details: unknown): string | null {
   if (!details || typeof details !== 'object') return null
-  const record = details as { reason?: unknown; affected_purposes?: unknown }
+  const record = details as { reason?: unknown; affected_purposes?: unknown; job_count?: unknown }
+  const jobCount = typeof record.job_count === 'number' && Number.isInteger(record.job_count) && record.job_count > 0
+    ? `${record.job_count} 条`
+    : ''
+  if (record.reason === 'batch_has_active_jobs') {
+    return `该批次仍有 ${jobCount}进行中的导入任务，请等待任务结束或取消后再删除批次。`
+  }
+  if (record.reason === 'batch_has_retained_jobs') {
+    return `该批次仍关联 ${jobCount}已产出结果的导入任务，请先在导入任务列表中删除相关任务后再删除批次。`
+  }
   const purposes = Array.isArray(record.affected_purposes)
     ? record.affected_purposes
         .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)

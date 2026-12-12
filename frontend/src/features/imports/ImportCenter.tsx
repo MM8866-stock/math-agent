@@ -14,12 +14,13 @@ import { toast } from 'sonner'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { Pagination } from '@/components/Pagination'
 import { TableSkeleton } from '@/components/Skeleton'
-import type { ImportCompletion, ImportJobDto, ImportListParams, ImportSource, ImportSummaryDto, RecognitionOptionsDto, RecoverImportRegionsRequest, ZjwBatchDto } from '@/lib/api'
+import type { ImportCompletion, ImportJobDto, ImportListParams, ImportSource, ImportSummaryDto, RecognitionOptionsDto, RecoverImportRegionsRequest, ZjwBatchDto, ZjwBatchSummaryDto } from '@/lib/api'
 import {
   cancelZjwDiscovery,
   startZjwBatch,
   resumeZjwBatch,
   cancelZjwBatchExecution,
+  deleteZjwBatch,
   retryZjwBatchItem,
   cancelImport,
   deleteImport,
@@ -78,7 +79,16 @@ interface BatchConfirmation {
   danger?: boolean
 }
 
-type Confirmation = SingleConfirmation | BatchConfirmation
+interface ZjwBatchDeleteConfirmation {
+  kind: 'zjw-batch-delete'
+  batchId: string
+  title: string
+  description: string
+  confirmLabel: string
+  danger?: boolean
+}
+
+type Confirmation = SingleConfirmation | BatchConfirmation | ZjwBatchDeleteConfirmation
 
 interface BatchProgress {
   current: number
@@ -131,7 +141,9 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
   const searchParams = useSearchParams()
   const batchId = searchParams.get('batch')
   const [executionBusy, setExecutionBusy] = useState(false)
+  const [zjwBatchDeleting, setZjwBatchDeleting] = useState(false)
   const [batchReload, setBatchReload] = useState(0)
+  const [batchListRefreshKey, setBatchListRefreshKey] = useState(0)
   const batchScope = useRef(0)
   const batchStateKey = useRef<string | null>(null)
   const user = useCurrentUser()
@@ -721,10 +733,45 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
     }
   }
 
+  const runZjwBatchDelete = async ({ batchId: targetBatchId }: ZjwBatchDeleteConfirmation) => {
+    setZjwBatchDeleting(true)
+    setError(null)
+    setSuccess(null)
+    try {
+      await deleteZjwBatch(targetBatchId)
+      if (discovery?.batch_id === targetBatchId || batchId === targetBatchId) {
+        closeBatch()
+      }
+      setBatchListRefreshKey((current) => current + 1)
+      await load(filtersRef.current, true, selectedIdRef.current)
+      setSuccess('已删除取消的采集批次。')
+      setConfirmation(null)
+    } catch (deleteError) {
+      setError(toErrorView(deleteError).message)
+    } finally {
+      setZjwBatchDeleting(false)
+    }
+  }
+
+  const confirmDeleteZjwBatch = (target: Pick<ZjwBatchSummaryDto, 'batch_id'>) => {
+    setConfirmation({
+      kind: 'zjw-batch-delete',
+      batchId: target.batch_id,
+      title: '删除已取消的采集批次？',
+      description: `将删除采集批次 ${target.batch_id} 及其清单记录，不会影响已创建的导入任务、试卷和题目。`,
+      confirmLabel: '确认删除批次',
+      danger: true,
+    })
+  }
+
   const runConfirmedAction = async () => {
     if (!confirmation) return
     if (confirmation.kind === 'batch') {
       await runBatchDelete(confirmation)
+      return
+    }
+    if (confirmation.kind === 'zjw-batch-delete') {
+      await runZjwBatchDelete(confirmation)
       return
     }
     await runSingleAction(confirmation)
@@ -821,15 +868,17 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
       status: undefined, page: 1,
     })
   }
-  const actionBusy = busyAction !== null || batchProgress !== null
+  const actionBusy = busyAction !== null || batchProgress !== null || zjwBatchDeleting
   const controlsDisabled = refreshing || actionBusy || confirmation !== null
   const confirmationBusyLabel = batchProgress
     ? `正在删除 ${batchProgress.current}/${batchProgress.total}`
-    : busyAction === 'cancel'
-      ? '取消中'
-      : busyAction?.startsWith('delete')
-        ? '删除中'
-        : '提交中'
+    : zjwBatchDeleting
+      ? '删除中'
+      : busyAction === 'cancel'
+        ? '取消中'
+        : busyAction?.startsWith('delete')
+          ? '删除中'
+          : '提交中'
 
   return (
     <main className="mx-auto max-w-[1500px] space-y-6 p-4 sm:p-6 lg:p-8">
@@ -846,7 +895,7 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2.5">
-          {source === 'zjw' ? <BatchList onSelect={openBatch} /> : null}
+          {source === 'zjw' ? <BatchList onSelect={openBatch} onDelete={confirmDeleteZjwBatch} refreshKey={batchListRefreshKey} disabled={controlsDisabled || executionBusy || cancellingDiscovery} /> : null}
           <button
             type="button"
             disabled={controlsDisabled}
@@ -940,7 +989,7 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
             </p>
           ) : null}
           {batchResult ? <BatchResultNotice result={batchResult} /> : null}
-          {source === 'zjw' && discovery ? <BatchManifest key={discovery.batch_id} batch={discovery} onUpdated={(next) => { setDiscovery((value) => value?.batch_id === next.batch_id ? next : value); setSuccess('未开始条目的配置已刷新，批次未自动继续。') }} cancelling={cancellingDiscovery} busy={controlsDisabled || executionBusy || cancellingDiscovery} onCancelDiscovery={() => void cancelDiscovery()} onAction={(action, itemId) => void executeBatch(action, itemId)} onClose={closeBatch} /> : null}
+          {source === 'zjw' && discovery ? <BatchManifest key={discovery.batch_id} batch={discovery} onUpdated={(next) => { setDiscovery((value) => value?.batch_id === next.batch_id ? next : value); setSuccess('未开始条目的配置已刷新，批次未自动继续。') }} cancelling={cancellingDiscovery} busy={controlsDisabled || executionBusy || cancellingDiscovery} onCancelDiscovery={() => void cancelDiscovery()} onAction={(action, itemId) => void executeBatch(action, itemId)} onDelete={() => confirmDeleteZjwBatch(discovery)} onClose={closeBatch} /> : null}
           {duplicatePaper ? (
             <p className="rounded-xl border border-blue-200 bg-blue-50/80 px-4 py-3 text-sm text-blue-800 shadow-2xs">
               已有试卷：

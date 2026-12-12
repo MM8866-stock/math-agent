@@ -19,6 +19,7 @@ from app.services.audit import append_audit_event
 from app.services.imports.batches import (
     batch_manifest,
     batch_view,
+    delete_cancelled_batch,
     list_batches,
     request_discovery_cancel,
     visible_batch,
@@ -503,6 +504,16 @@ async def resume_import_batch(batch_id: uuid.UUID, identity: Identity = Depends(
 async def cancel_import_batch_execution(batch_id: uuid.UUID, identity: Identity = Depends(get_current_identity), db: AsyncSession = Depends(get_async_session)):
     batch = await cancel_batch_execution(db, batch_id=batch_id, identity=identity)
     return await _batch_manifest(db, batch)
+
+
+@router.delete("/batches/{batch_id}")
+async def delete_import_batch(
+    batch_id: uuid.UUID,
+    identity: Identity = Depends(get_current_identity),
+    db: AsyncSession = Depends(get_async_session),
+):
+    """删除已取消的组卷网采集批次（创建者或管理员可调用）。"""
+    return await delete_cancelled_batch(db, batch_id, identity=identity)
 
 
 @router.post("/batch-items/{item_id}/retry", response_model=ZjwBatchResponse, status_code=202)

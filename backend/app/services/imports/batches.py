@@ -7,20 +7,25 @@ HTTP 与 RPC 共用同一份投影：批次的字段一旦分叉，两端就会�
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import func, select, update
+from sqlalchemy import Uuid, case, func, literal, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.identity import Identity, UserRole
 from app.models import (
     ImportBatch,
     ImportBatchDiscoveryStatus,
+    ImportBatchExecutionStatus,
     ImportBatchItem,
     ImportBatchItemStatus,
     ImportJob,
+    ImportJobType,
+    Paper,
+    PaperQuestion,
 )
 from app.services.audit import append_audit_event
 from app.services.imports.manifest_reservations import release_unexecuted_cancelled_discovery_items
 from app.utils.errors import BusinessError, ErrorCode
+from app.services.imports.status_contracts import ACTIVE_IMPORT_JOB_STATUSES
 from app.services.imports.worker_leases import restore_import_trace
 from app.utils.tracing import trace_context
 
@@ -358,3 +363,136 @@ async def list_batches(
             }
         )
     return {"items": items, "total": total, "page": page, "page_size": page_size}
+
+
+async def delete_cancelled_batch(
+    db: AsyncSession, batch_id: uuid.UUID, *, identity: Identity
+) -> dict[str, object]:
+    """轻量删除已取消的组卷网采集批次记录及其清单条目。
+
+    采集批次只是发现与调度记录，删除时解绑关联的导入任务（batch_id 置空），
+    绝不阻断或删除任何已创建的导入任务、试卷或题目；仅清理发现阶段遗留的纯空占位试卷。
+    仅允许创建者或管理员删除；批次必须已处于取消终态（发现已取消或执行已取消，
+    且不存在进行中的发现或执行）。
+    """
+
+    batch = await db.scalar(
+        select(ImportBatch)
+        .where(ImportBatch.id == batch_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if batch is None or batch.source != "zjw":
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "ZJW batch not found")
+    if identity.role is not UserRole.admin and batch.created_by != identity.user_id:
+        raise BusinessError(
+            ErrorCode.PERMISSION_DENIED,
+            "Only the batch creator or an administrator may delete this batch",
+        )
+    active_discovery = batch.discovery_status in {
+        ImportBatchDiscoveryStatus.pending,
+        ImportBatchDiscoveryStatus.running,
+        ImportBatchDiscoveryStatus.paused,
+    }
+    active_execution = batch.execution_status in {
+        ImportBatchExecutionStatus.running,
+        ImportBatchExecutionStatus.paused,
+    }
+    is_cancelled = (
+        batch.discovery_status is ImportBatchDiscoveryStatus.cancelled
+        or batch.execution_status is ImportBatchExecutionStatus.cancelled
+    )
+    if active_discovery or active_execution or not is_cancelled:
+        raise BusinessError(
+            ErrorCode.IDEMPOTENCY_CONFLICT,
+            "Only cancelled batches can be deleted",
+        )
+
+    # 取消批次先提交终态，再通知活动任务。不能在这两步之间拆掉任务的清单。
+    # 其他清理路径可能先锁任务后锁批次；这里不反向等待，遇到在用任务直接拒绝。
+    statuses = (await db.scalars(
+        select(ImportJob.status).where(ImportJob.batch_id == batch_id)
+        .with_for_update(skip_locked=True)
+    )).all()
+    total = await db.scalar(select(func.count()).select_from(ImportJob).where(ImportJob.batch_id == batch_id))
+    busy = total - len(statuses) + sum(status in ACTIVE_IMPORT_JOB_STATUSES for status in statuses)
+    if busy:
+        raise BusinessError(
+            ErrorCode.RESOURCE_IN_USE, "Batch jobs are still active or locked",
+            details={"reason": "batch_has_active_jobs", "job_count": busy},
+        )
+
+    item_rows = (
+        await db.execute(
+            select(ImportBatchItem.id, ImportBatchItem.paper_id).where(
+                ImportBatchItem.batch_id == batch_id
+            )
+        )
+    ).all()
+    deleted_items = len(item_rows)
+    candidate_paper_ids = sorted(
+        {row.paper_id for row in item_rows if row.paper_id is not None},
+        key=str,
+    )
+
+    trace_id = await db.run_sync(lambda sync: restore_import_trace(sync, batch))
+    with trace_context(trace_id):
+        detached_result = await db.execute(
+            update(ImportJob)
+            .where(ImportJob.batch_id == batch_id)
+            .values(
+                batch_id=None,
+                detached_batch_creator_id=case(
+                    (ImportJob.job_type == ImportJobType.initial_import, literal(batch.created_by, type_=Uuid())),
+                ),
+            )
+        )
+        detached_jobs = detached_result.rowcount or 0
+
+        await db.delete(batch)
+        await db.flush()
+
+        deleted_papers = 0
+        for paper_id in candidate_paper_ids:
+            paper = await db.get(Paper, paper_id, with_for_update=True)
+            if paper is None or paper.standard_file_id is not None:
+                continue
+            has_job = await db.scalar(
+                select(ImportJob.id).where(ImportJob.paper_id == paper_id).limit(1)
+            )
+            if has_job is not None:
+                continue
+            has_question = await db.scalar(
+                select(PaperQuestion.id).where(PaperQuestion.paper_id == paper_id).limit(1)
+            )
+            if has_question is not None:
+                continue
+            has_item = await db.scalar(
+                select(ImportBatchItem.id).where(ImportBatchItem.paper_id == paper_id).limit(1)
+            )
+            if has_item is not None:
+                continue
+            paper.current_result_job_id = None
+            paper.created_by_job_id = None
+            await db.flush()
+            await db.delete(paper)
+            await db.flush()
+            deleted_papers += 1
+
+        summary = {
+            "batch_id": str(batch_id),
+            "deleted_batches": 1,
+            "deleted_items": deleted_items,
+            "detached_jobs": detached_jobs,
+            "deleted_papers": deleted_papers,
+        }
+        await append_audit_event(
+            db,
+            entity_type="import_batch",
+            entity_id=batch_id,
+            action="import.zjw_batch_deleted",
+            actor=identity,
+            evidence=summary,
+        )
+        await db.commit()
+        return summary

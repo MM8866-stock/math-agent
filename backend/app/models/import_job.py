@@ -55,6 +55,10 @@ class ImportJob(Base):
             "progress >= 0 AND progress <= 1", name="ck_import_jobs_progress_range"
         ),
         CheckConstraint("retry_count >= 0", name="ck_import_jobs_retry_nonnegative"),
+        CheckConstraint(
+            "detached_batch_creator_id IS NULL OR (batch_id IS NULL AND job_type = 'initial_import')",
+            name="ck_import_jobs_detached_creator",
+        ),
         Index("idx_import_jobs_batch_created", "batch_id", "created_at"),
         Index("idx_import_jobs_paper_created", "paper_id", "created_at"),
         Index("idx_import_jobs_status_updated", "status", "updated_at"),
@@ -77,6 +81,8 @@ class ImportJob(Base):
         ForeignKey("import_batches.id", ondelete="SET NULL"),
         nullable=True,
     )
+    # 仅由已取消的组卷网批次解绑事务保存，不能从请求或识别快照推断。
+    detached_batch_creator_id: Mapped[uuid.UUID | None] = mapped_column(PG_UUID(as_uuid=True))
     paper_id: Mapped[uuid.UUID] = mapped_column(
         PG_UUID(as_uuid=True),
         ForeignKey("papers.id", ondelete="RESTRICT"),

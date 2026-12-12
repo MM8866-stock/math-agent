@@ -25,6 +25,7 @@ from app.services.imports.region_review_v2 import is_mineru_region
 from app.services.imports.stages.extract import _artifact_bytes
 from app.services.imports.stages.layout import _page_count, _read_standard_pdf, _store_json, _store_question
 from app.services.imports.stages.prepare_pdf import ImportStageError
+from app.services.imports.job_ownership import job_creator_id
 from app.utils.errors import BusinessError, ErrorCode
 
 
@@ -286,7 +287,7 @@ def _assert_job_actor(db, job, identity, *, batch=_BATCH_NOT_LOADED) -> None:
     if identity.role.value != "admin":
         if batch is _BATCH_NOT_LOADED:
             batch = db.get(ImportBatch, job.batch_id) if job.batch_id is not None else None
-        if job.job_type is not ImportJobType.initial_import or batch is None or batch.created_by != identity.user_id:
+        if job.job_type is not ImportJobType.initial_import or job_creator_id(job, batch) != identity.user_id:
             raise BusinessError(ErrorCode.PERMISSION_DENIED, "无权访问该导入任务的裁剪")
 
 

@@ -17,6 +17,7 @@ from app.models import (
 )
 from app.services.imports.recognition import PIPELINE_MINERU_REGION, locating_pending_error, retired_recognition_error
 from app.services.imports.status_contracts import TERMINAL_IMPORT_JOB_STATUSES
+from app.services.imports.job_ownership import job_creator_id
 from app.utils.errors import BusinessError, ErrorCode
 from app.services.imports.worker_leases import restore_import_trace
 from app.utils.tracing import trace_context
@@ -55,6 +56,9 @@ async def retry_job(db, *, job_id, identity):
     if job.status is not ImportJobStatus.failed:
         raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, "Only failed import jobs may be retried")
     await _assert_control_permission(db, job, identity)
+    # 已取消批次的清单不可重试；解绑不能将历史失败项变成可直接排队的普通任务。
+    if job.job_type is ImportJobType.initial_import and job.batch_id is None:
+        raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, "Detached batch jobs cannot resume the import pipeline")
     if retired := retired_recognition_error(job.stage_inputs):
         raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, retired)
     marker = (job.stage_states or {}).get("ai_review_recovery")
@@ -153,7 +157,7 @@ async def _assert_control_permission(db, job, identity):
             "Only administrators may control reprocessing jobs",
         )
     batch = await db.get(ImportBatch, job.batch_id) if job.batch_id is not None else None
-    if batch is None or batch.created_by != identity.user_id:
+    if job_creator_id(job, batch) != identity.user_id:
         raise BusinessError(
             ErrorCode.PERMISSION_DENIED,
             "Only the creator may control this import",

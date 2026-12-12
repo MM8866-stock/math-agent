@@ -19,6 +19,7 @@ from app.models.import_job import ImportJob
 from app.models.import_batch import ImportBatch
 from app.models.embedding_rebuild_job import EmbeddingRebuildJob
 from app.models.question_embedding import QuestionEmbedding
+from app.services.imports.job_ownership import job_creator_id
 from app.utils.errors import BusinessError, ErrorCode
 
 VECTOR_AVAILABLE = "available"
@@ -216,8 +217,11 @@ def _check_owner_actor(db: Session, reference: ModelBindingReference, actor: Ide
         return
     owner = _owner(db, reference.owner_type, reference.owner_id)
     if reference.owner_type == "import_job" and owner is not None:
-        owner = db.get(ImportBatch, owner.batch_id) if owner.batch_id is not None else None
-    if owner is None or getattr(owner, "created_by", None) != actor.user_id:
+        batch = db.get(ImportBatch, owner.batch_id) if owner.batch_id is not None else None
+        creator_id = job_creator_id(owner, batch)
+    else:
+        creator_id = getattr(owner, "created_by", None)
+    if creator_id is None or creator_id != actor.user_id:
         raise BusinessError(ErrorCode.PERMISSION_DENIED, "Reference owner permission required")
 
 

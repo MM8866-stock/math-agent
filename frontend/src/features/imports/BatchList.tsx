@@ -1,19 +1,51 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
-import { listZjwBatches, type ZjwBatchListDto } from '@/lib/api'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { listZjwBatches, type ZjwBatchListDto, type ZjwBatchSummaryDto } from '@/lib/api'
 import { toErrorView } from '@/lib/view-models/errors'
-import { batchStatusLabel } from './BatchManifest'
+import { batchStatusLabel, isBatchCancelled } from './BatchManifest'
 
 const dateFormatter = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'short' })
 
-export function BatchList({ onSelect }: { onSelect: (id: string) => void }) {
+export function BatchList({
+  onSelect,
+  onDelete,
+  refreshKey = 0,
+  disabled = false,
+}: {
+  onSelect: (id: string) => void
+  onDelete?: (batch: ZjwBatchSummaryDto) => void
+  refreshKey?: number
+  disabled?: boolean
+}) {
   const [open, setOpen] = useState(false)
   const [result, setResult] = useState<ZjwBatchListDto | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const requestId = useRef(0)
+  const pageRef = useRef(1)
   const containerRef = useRef<HTMLDivElement>(null)
+
+  const load = useCallback(async (page = 1) => {
+    const request = ++requestId.current
+    setLoading(true)
+    setError(null)
+    try {
+      let data = await listZjwBatches({ page, page_size: 20 })
+      if (request !== requestId.current) return
+      const loadedPage = data.page ?? page
+      if (loadedPage > 1 && (data.items?.length ?? 0) === 0 && (data.total ?? 0) > 0) {
+        data = await listZjwBatches({ page: loadedPage - 1, page_size: 20 })
+        if (request !== requestId.current) return
+      }
+      pageRef.current = data.page ?? loadedPage
+      setResult(data)
+    } catch (cause) {
+      if (request === requestId.current) setError(toErrorView(cause).message)
+    } finally {
+      if (request === requestId.current) setLoading(false)
+    }
+  }, [])
 
   useEffect(() => {
     if (!open) return
@@ -33,19 +65,11 @@ export function BatchList({ onSelect }: { onSelect: (id: string) => void }) {
     }
   }, [open])
 
-  const load = async (page = 1) => {
-    const request = ++requestId.current
-    setLoading(true)
-    setError(null)
-    try {
-      const data = await listZjwBatches({ page, page_size: 20 })
-      if (request === requestId.current) setResult(data)
-    } catch (cause) {
-      if (request === requestId.current) setError(toErrorView(cause).message)
-    } finally {
-      if (request === requestId.current) setLoading(false)
-    }
-  }
+  useEffect(() => {
+    if (!open || refreshKey === 0) return
+    void load(pageRef.current)
+  }, [open, refreshKey, load])
+
   return (
     <div ref={containerRef} className="relative">
       <button
@@ -66,19 +90,37 @@ export function BatchList({ onSelect }: { onSelect: (id: string) => void }) {
             </div>
           ) : null}
           {!loading && !error && !result?.items?.length ? <p className="py-3 text-center text-xs text-slate-500">暂无采集批次</p> : null}
-          {result?.items?.map((batch) => (
-            <button
-              type="button"
-              key={batch.batch_id}
-              disabled={loading}
-              onClick={() => { setOpen(false); onSelect(batch.batch_id) }}
-              className="block w-full rounded-lg border border-slate-200 p-3 text-left text-sm transition-colors hover:border-indigo-300 hover:bg-slate-50 disabled:opacity-50"
-            >
-              <span className="block break-all font-mono text-xs text-slate-700">{batch.batch_id}</span>
-              <span className="mt-1 block text-xs font-medium text-slate-800">{batchStatusLabel(batch)} · {batch.discovered ?? 0} 张</span>
-              {batch.created_at ? <time className="mt-0.5 block text-xs text-slate-500">{dateFormatter.format(new Date(batch.created_at))}</time> : null}
-            </button>
-          ))}
+          {result?.items?.map((batch) => {
+            const canDelete = Boolean(onDelete && isBatchCancelled(batch))
+            return (
+              <div
+                key={batch.batch_id}
+                className="flex items-start gap-2 rounded-lg border border-slate-200 p-3 text-sm transition-colors hover:border-indigo-300 hover:bg-slate-50"
+              >
+                <button
+                  type="button"
+                  disabled={loading || disabled}
+                  onClick={() => { setOpen(false); onSelect(batch.batch_id) }}
+                  className="min-w-0 flex-1 text-left disabled:opacity-50"
+                >
+                  <span className="block break-all font-mono text-xs text-slate-700">{batch.batch_id}</span>
+                  <span className="mt-1 block text-xs font-medium text-slate-800">{batchStatusLabel(batch)} · {batch.discovered ?? 0} 张</span>
+                  {batch.created_at ? <time className="mt-0.5 block text-xs text-slate-500">{dateFormatter.format(new Date(batch.created_at))}</time> : null}
+                </button>
+                {canDelete ? (
+                  <button
+                    type="button"
+                    aria-label={`删除批次 ${batch.batch_id}`}
+                    disabled={loading || disabled}
+                    onClick={() => onDelete?.(batch)}
+                    className="shrink-0 rounded-md border border-rose-200 bg-white px-2 py-1 text-xs font-medium text-rose-700 transition-colors hover:bg-rose-50 disabled:opacity-50"
+                  >
+                    删除
+                  </button>
+                ) : null}
+              </div>
+            )
+          })}
           <div className="flex justify-between border-t border-slate-100 pt-2">
             <button type="button" disabled={loading || (result?.page ?? 1) <= 1} onClick={() => void load((result?.page ?? 1) - 1)} className="rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40">上一页</button>
             <button type="button" disabled={loading || (result?.page ?? 1) * (result?.page_size ?? 20) >= (result?.total ?? 0)} onClick={() => void load((result?.page ?? 1) + 1)} className="rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40">下一页</button>

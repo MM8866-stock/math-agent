@@ -63,4 +63,18 @@ describe('BatchManifest', () => {
     expect(screen.getByRole('button', { name: '取消处理' })).toBeDisabled()
     expect(screen.getByRole('button', { name: '重试' })).toBeDisabled()
   })
+  it.each([
+    { label: 'discovery cancelled', patch: { status: 'cancelled', execution_status: 'idle' } as const },
+    { label: 'execution cancelled', patch: { status: 'completed', execution_status: 'cancelled' } as const },
+  ])('shows delete action for $label batch when onDelete is provided', async ({ patch }) => {
+    const onDelete = vi.fn()
+    render(<BatchManifest batch={{ ...batch, ...patch }} onAction={vi.fn()} onCancelDiscovery={vi.fn()} onClose={vi.fn()} onDelete={onDelete} />)
+    expect(screen.queryByRole('button', { name: '开始处理' })).not.toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: '删除批次' }))
+    expect(onDelete).toHaveBeenCalledTimes(1)
+  })
+  it.each(['idle', 'running', 'paused', 'completed'] as const)('hides delete action for non-cancelled execution %s', (status) => {
+    render(<BatchManifest batch={{ ...batch, execution_status: status }} onAction={vi.fn()} onCancelDiscovery={vi.fn()} onClose={vi.fn()} onDelete={vi.fn()} />)
+    expect(screen.queryByRole('button', { name: '删除批次' })).not.toBeInTheDocument()
+  })
 })

@@ -47,6 +47,7 @@ from app.services.imports.recognition import PIPELINE_MINERU_REGION, PIPELINE_ZJ
 from app.services.imports.status_contracts import REVIEW_DECIDED_CANDIDATE_STATUSES
 from app.services.questions.figure_roles import figures_with_source_roles, source_figure_role
 from app.services.questions.option_figures import unbound_option_labels
+from app.services.imports.job_ownership import job_creator_id, initial_job_creator_clause
 from app.utils.errors import BusinessError, ErrorCode
 from app.utils.tracing import ensure_entity_trace
 from app.services.questions.embeddings import ensure_embedding_trace, mark_embedding_content_changed
@@ -106,7 +107,8 @@ def assert_mineru_actor(db: Session, job, identity, *, batch=_BATCH_NOT_LOADED) 
     if batch is _BATCH_NOT_LOADED:
         batch_id = getattr(job, "batch_id", None)
         batch = db.get(ImportBatch, batch_id) if batch_id is not None else None
-    if batch is None or batch.created_by != getattr(identity, "user_id", None):
+    creator_id = job_creator_id(job, batch)
+    if creator_id is None or creator_id != getattr(identity, "user_id", None):
         raise BusinessError(ErrorCode.PERMISSION_DENIED, "无权访问该导入任务的未发布材料")
 
 
@@ -125,10 +127,7 @@ def mineru_review_visibility(identity):
         return legacy
     return or_(
         legacy,
-        and_(
-            ImportJob.job_type == ImportJobType.initial_import,
-            ImportBatch.created_by == identity.user_id,
-        ),
+        initial_job_creator_clause(identity.user_id),
     )
 
 

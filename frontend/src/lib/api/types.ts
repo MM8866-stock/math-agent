@@ -111,7 +111,7 @@ export interface ImportJobDto {
   workflow?: ImportWorkflowDto
   crop_recovery?: CropRecoveryAvailabilityDto
   id: UUID
-  batch_id: UUID
+  batch_id: UUID | null
   paper_id: UUID
   paper_title: string
   source: string
