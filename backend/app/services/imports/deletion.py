@@ -22,6 +22,7 @@ from app.models import (
     Question,
     QuestionCandidate,
     QuestionFigureReference,
+    QuestionSolutionSource,
 )
 from app.services.imports.status_contracts import ACTIVE_IMPORT_JOB_STATUSES
 from app.utils.errors import BusinessError, ErrorCode
@@ -289,11 +290,12 @@ async def _delete_paper_locked(db, *, paper, jobs, actor, action: str):
         delete(PaperQuestion).where(PaperQuestion.paper_id == paper.id)
     )
     summary = DeletionSummary(deleted_papers=1, deleted_jobs=len(jobs))
-    summary.deleted_candidates = await _delete_candidates(db, job_ids)
-    deleted, retained = await _delete_unreferenced_questions(db, question_ids)
+    # 正式题删除先级联释放原解析引用，候选和封存件均受 RESTRICT 保护。
+    deleted, retained = await _delete_unreferenced_questions(db, question_ids, deleting_job_ids=job_ids)
     summary.deleted_questions = deleted
     summary.retained_questions = retained
     await db.flush()
+    summary.deleted_candidates = await _delete_candidates(db, job_ids)
     # 先解除试卷对标准 PDF 文件的引用：该文件下一步就可能被删除，而 Paper 行要到
     # 本函数末尾才删除，否则删除 files 会违反 papers_standard_file_id_fkey。
     standard_file_id = paper.standard_file_id
@@ -425,10 +427,6 @@ async def _delete_job_results_locked(db, *, jobs, paper, actor):
     await db.execute(
         delete(PaperQuestion).where(PaperQuestion.linked_by_job_id.in_(job_ids))
     )
-    await db.execute(
-        delete(QuestionCandidate).where(QuestionCandidate.import_job_id.in_(job_ids))
-    )
-
     summaries: dict[uuid.UUID, DeletionSummary] = {}
     for job in active_jobs:
         summary = DeletionSummary(
@@ -437,11 +435,13 @@ async def _delete_job_results_locked(db, *, jobs, paper, actor):
         deleted, retained = await _delete_unreferenced_questions(
             db,
             question_ids_by_job[job.id],
+            deleting_job_ids=job_ids,
         )
         summary.deleted_questions = deleted
         summary.retained_questions = retained
         summaries[job.id] = summary
     await db.flush()
+    await _remove_candidates(db, job_ids)
 
     for job in active_jobs:
         summary = summaries[job.id]
@@ -497,10 +497,42 @@ async def _delete_candidates(db, job_ids):
             QuestionCandidate.import_job_id.in_(job_ids)
         )
     )
-    await db.execute(
-        delete(QuestionCandidate).where(QuestionCandidate.import_job_id.in_(job_ids))
-    )
+    await _remove_candidates(db, job_ids)
     return count or 0
+
+
+async def _remove_candidates(db, job_ids):
+    try:
+        await db.execute(
+            delete(QuestionCandidate).where(QuestionCandidate.import_job_id.in_(job_ids))
+        )
+    except IntegrityError as exc:
+        if _constraint_name(exc) != "fk_question_solution_sources_candidate":
+            raise
+        await db.rollback()
+        raise BusinessError(ErrorCode.RESOURCE_IN_USE, "原解析仍被正式题引用") from exc
+
+
+def _solution_references(job_ids):
+    # 同时核对两个受保护的外键，历史数据即使归属不一致也不可强删。
+    return (
+        select(QuestionSolutionSource.question_id)
+        .join(QuestionCandidate, QuestionCandidate.id == QuestionSolutionSource.candidate_id)
+        .join(ProcessingArtifact, ProcessingArtifact.id == QuestionSolutionSource.artifact_id)
+        .where(or_(QuestionCandidate.import_job_id.in_(job_ids), ProcessingArtifact.import_job_id.in_(job_ids)))
+    )
+
+
+def _other_solution_reference(question_id, deleting_job_ids):
+    # 仅发布题目时没有 PaperQuestion，另一个任务的来源仍需保留。
+    return (
+        select(QuestionSolutionSource.id)
+        .join(QuestionCandidate, QuestionCandidate.id == QuestionSolutionSource.candidate_id)
+        .where(
+            QuestionSolutionSource.question_id == question_id,
+            QuestionCandidate.import_job_id.not_in(deleting_job_ids),
+        ).limit(1)
+    )
 
 
 async def _raise_if_artifacts_referenced_by_retained_questions(
@@ -520,7 +552,7 @@ async def _raise_if_artifacts_referenced_by_retained_questions(
                     ProcessingArtifact.id == QuestionFigureReference.artifact_id,
                 )
                 .where(ProcessingArtifact.import_job_id.in_(job_ids))
-                .distinct()
+                .union(_solution_references(job_ids))
             )
         ).all()
     )
@@ -548,7 +580,10 @@ async def _raise_if_artifacts_referenced_by_retained_questions(
             remaining_reference = remaining_reference.where(
                 PaperQuestion.paper_id != deleted_paper_id
             )
-        if await db.scalar(remaining_reference.limit(1)) is not None:
+        if (
+            await db.scalar(remaining_reference.limit(1)) is not None
+            or await db.scalar(_other_solution_reference(question_id, job_ids)) is not None
+        ):
             raise BusinessError(
                 ErrorCode.RESOURCE_IN_USE,
                 "Import artifacts are referenced by retained questions",
@@ -577,7 +612,9 @@ async def _delete_artifacts(db, job_ids):
             )
         )
     except IntegrityError as exc:
-        if _constraint_name(exc) == "fk_question_figure_references_artifact":
+        if _constraint_name(exc) in {
+            "fk_question_figure_references_artifact", "fk_question_solution_sources_artifact",
+        }:
             await db.rollback()
             raise BusinessError(
                 ErrorCode.RESOURCE_IN_USE,
@@ -629,7 +666,7 @@ async def _delete_file_if_unreferenced(db, file_id):
     return 1
 
 
-async def _delete_unreferenced_questions(db, question_ids):
+async def _delete_unreferenced_questions(db, question_ids, *, deleting_job_ids=()):
     """删除已无试卷引用的题目。
 
     并发删除两份共享同一题目的试卷时，双方都可能看到对方尚未提交的 paper_questions
@@ -648,7 +685,7 @@ async def _delete_unreferenced_questions(db, question_ids):
             .where(PaperQuestion.question_id == question_id)
             .limit(1)
         )
-        if referenced is not None:
+        if referenced is not None or await db.scalar(_other_solution_reference(question_id, deleting_job_ids)) is not None:
             retained_count += 1
             continue
         candidates = (
@@ -876,7 +913,7 @@ def prune_superseded_failed_jobs_sync(
             .where(ProcessingArtifact.import_job_id == failed_job.id)
             .limit(1)
         )
-        if has_fig_ref is not None:
+        if has_fig_ref is not None or db.scalar(_solution_references([failed_job.id]).limit(1)) is not None:
             continue
 
         if paper.created_by_job_id == failed_job.id:

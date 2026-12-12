@@ -4,7 +4,8 @@ import uuid
 from datetime import datetime
 from typing import Literal
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, func, or_, select
+from sqlalchemy.orm import load_only
 
 from app.models import (
     AuditEvent,
@@ -13,8 +14,10 @@ from app.models import (
     PaperQuestion,
     Question,
     QuestionCandidate,
+    QuestionSolutionSource,
 )
 from app.services.questions.normalization import strip_original_question_no
+from app.services.questions.solution_sources import annotated_job_clause, published_target_clause
 from app.utils.errors import BusinessError, ErrorCode
 
 
@@ -132,11 +135,33 @@ async def paper_questions(db, paper_id: uuid.UUID):
     await paper_or_404(db, paper_id)
     rows = (
         await db.execute(
-            select(PaperQuestion, Question, QuestionCandidate)
+            select(PaperQuestion, Question, QuestionCandidate, ImportJob.id, QuestionSolutionSource.id)
+            .options(
+                load_only(PaperQuestion.source_order, PaperQuestion.question_no),
+                load_only(Question.question_number, Question.question_type, Question.stem_text, Question.quality_status),
+                load_only(QuestionCandidate.status, QuestionCandidate.duplicate_of_question_id),
+            )
             .join(Question, Question.id == PaperQuestion.question_id)
+            .join(Paper, Paper.id == PaperQuestion.paper_id)
             .outerjoin(
                 QuestionCandidate,
                 QuestionCandidate.id == PaperQuestion.candidate_id,
+            )
+            .outerjoin(
+                ImportJob,
+                and_(
+                    ImportJob.id == func.coalesce(PaperQuestion.linked_by_job_id, QuestionCandidate.import_job_id),
+                    annotated_job_clause(),
+                ),
+            )
+            .outerjoin(
+                QuestionSolutionSource,
+                and_(
+                    QuestionSolutionSource.question_id == PaperQuestion.question_id,
+                    QuestionSolutionSource.candidate_id == PaperQuestion.candidate_id,
+                    QuestionCandidate.import_job_id == ImportJob.id,
+                    published_target_clause(),
+                ),
             )
             .where(PaperQuestion.paper_id == paper_id)
             .order_by(PaperQuestion.source_order, PaperQuestion.id)
@@ -149,6 +174,8 @@ async def paper_questions(db, paper_id: uuid.UUID):
                 "question_number": question.question_number,
                 "source_order": relation.source_order,
                 "question_no": relation.question_no,
+                "has_zjw_annotated_source": annotated_job_id is not None,
+                "solution_source_id": source_id,
                 "question_type": question.question_type.value,
                 "stem_text": strip_original_question_no(question.stem_text, relation.question_no),
                 "quality_status": question.quality_status.value,
@@ -162,7 +189,7 @@ async def paper_questions(db, paper_id: uuid.UUID):
                     else None
                 ),
             }
-            for relation, question, candidate in rows
+            for relation, question, candidate, annotated_job_id, source_id in rows
         ]
     }
 

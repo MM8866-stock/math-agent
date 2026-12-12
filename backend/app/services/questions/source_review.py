@@ -34,6 +34,7 @@ from app.models import (
     QuestionCandidate,
     QuestionEmbedding,
     QuestionQuality,
+    QuestionSolutionSource,
 )
 from app.services.imports.artifacts import get_or_create_artifact, store_binary_asset
 from app.services.imports.question_crops import MAX_IMAGE_BYTES
@@ -813,8 +814,7 @@ def publish_approved_candidate(db: Session, job, candidate, *, context=None) -> 
 def _accepted_question(db: Session, job, candidate, *, context=None) -> Question:
     """取已通过候选的正式题；本任务尚未建题的在此一次创建。
 
-    单题通过不再写 published_question_id，因此建题幂等以「候选是否已登记试卷关系」
-    为准；同时保留旧数据里的 published_question_id 兼容读取。
+    除旧 published_question_id 与试卷关系外，组卷网仅发布题目时也可按来源引用重入。
     """
 
     evidence = candidate.split_evidence or {}
@@ -829,6 +829,15 @@ def _accepted_question(db: Session, job, candidate, *, context=None) -> Question
     if relation is not None:
         question = db.get(Question, relation.question_id, with_for_update=True, populate_existing=True)
         if question is not None:
+            return question
+    if (job.stage_inputs or {}).get("pipeline_version") == PIPELINE_ZJW_QUESTION:
+        published_id = db.scalar(
+            select(QuestionSolutionSource.question_id).where(QuestionSolutionSource.candidate_id == candidate.id)
+        )
+        if published_id is not None:
+            question = db.get(Question, published_id, with_for_update=True, populate_existing=True)
+            if question is None:
+                raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, "已发布的组卷网题目不存在")
             return question
     return publish_approved_candidate(db, job, candidate, context=context)
 
@@ -1138,6 +1147,11 @@ def _replace_paper_questions(db, job, paper, accepted) -> None:
 
 def _finalize_zjw_import(db, job, paper, review, accepted, rejected):
     """组卷网定稿：全部通过才登记 PaperQuestion，否则保持仅发布题目。"""
+    from app.services.questions.solution_sources import bind_solution_source
+
+    for candidate, question in accepted:
+        bind_solution_source(db, job, candidate, question.id)
+
     # 此字段记录本任务曾完成登记；是否仍为当前结果由回执另行核对指针。
     # 保留登记事实，防止旧任务重复定稿时覆盖后续新版结果。
     registered = bool(review.get("current_result_replaced"))

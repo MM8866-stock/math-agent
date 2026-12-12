@@ -47,6 +47,7 @@ from app.models.question_candidate import CandidateStatus, QuestionCandidate
 from app.models.question_embedding import QuestionEmbedding
 from app.models.question_processing import QuestionProcessingRun, QuestionProcessingResult, QuestionProcessingIdempotencyKey
 from app.models.question_figure_reference import QuestionFigureReference
+from app.models.question_solution_source import QuestionSolutionSource
 from app.models.question_metadata import (
     MetadataCallReservation,
     MetadataTaxonomyEntry,
@@ -120,6 +121,7 @@ __all__ = [
     "QuestionProcessingResult",
     "QuestionProcessingIdempotencyKey",
     "QuestionFigureReference",
+    "QuestionSolutionSource",
     "QuestionMetadataAssessment",
     "QuestionMetadataDecision",
     "QuestionMetadataRun",

@@ -3,7 +3,7 @@
 import uuid
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, Query, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import Identity, get_current_identity, require_admin
@@ -30,6 +30,7 @@ from app.services.questions.queries import (
     similar_questions,
 )
 from app.services.questions.figure_references import question_figure_values
+from app.services.questions.solution_sources import list_solution_sources, read_solution_source
 from app.tasks.question_embedding_tasks import (
     dispatch_question_embedding_refresh,
     try_dispatch_embedding_refresh,
@@ -107,6 +108,31 @@ async def get_question(
     """返回单道题目详情。"""
     del identity
     return await question_detail(db, question_id)
+
+
+@router.get("/{question_id}/solution-sources")
+async def get_solution_sources(
+    question_id: uuid.UUID,
+    identity: Identity = Depends(get_current_identity),
+    db: AsyncSession = Depends(get_async_session),
+):
+    """与共享题库详情同权，只列出正式题的已发布原解析来源。"""
+    return await list_solution_sources(db, await question_or_404(db, question_id))
+
+
+@router.get("/{question_id}/solution-sources/{source_id}/image", response_class=Response)
+async def get_solution_source_image(
+    question_id: uuid.UUID,
+    source_id: uuid.UUID,
+    identity: Identity = Depends(get_current_identity),
+    db: AsyncSession = Depends(get_async_session),
+):
+    """只允许通过当前正式题和来源的联合归属读取经核验的 PNG。"""
+    content = await db.run_sync(read_solution_source, question_id, source_id)
+    return Response(
+        content=content, media_type="image/png",
+        headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"},
+    )
 
 
 @router.patch("/{question_id}")
