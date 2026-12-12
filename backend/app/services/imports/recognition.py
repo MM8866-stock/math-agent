@@ -37,8 +37,11 @@ from app.services.imports.ai_review_config import (
     RULE_ASSEMBLY_STRATEGY,
     REVIEW_POLICY,
     SINGLE_VISION_STRATEGY as SINGLE_VISION_STRATEGY,
+    ZJW_MINERU_PROMPT_VERSION as ZJW_MINERU_PROMPT_VERSION,
+    ZJW_SOLUTION_LOCATOR as ZJW_SOLUTION_LOCATOR,
     ai_review_enabled,
     single_vision_enabled as single_vision_enabled,
+    uses_solution_locator,
 )
 from app.services.imports.layout_config import (
     LABEL_SCHEMA_VERSION_V4,
@@ -47,7 +50,7 @@ from app.services.imports.layout_config import (
     supported_mineru_layout_config,
 )
 from app.services.imports.layout_graphic_semantics import LABEL_SCHEMA_VERSION_V5
-from app.services.imports.mineru_snapshot import mineru_config_snapshot
+from app.services.imports.mineru_snapshot import mineru_config_snapshot, require_mineru_snapshot
 from app.services.imports.reuse_versions import (
     BLOCK_FIELDS_VERSION, REUSE_POLICY as REUSE_POLICY, REUSE_VERSION as REUSE_VERSION,
     block_fields_enabled, reuse_enabled as reuse_enabled, reuse_extraction_version,
@@ -246,6 +249,8 @@ def recognition_fields(stage_inputs: Mapping[str, object] | None) -> dict[str, o
         raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, retired)
     fields = _recognition_fields(stage_inputs)
     payload = stage_inputs or {}
+    # 复制只核对策略，已完成定位的下游重试不依赖当前服务凭证。
+    uses_solution_locator(payload)
     if "crop_recovery_policy" in payload:
         if payload["crop_recovery_policy"] != "pdf-draft-v1":
             raise BusinessError(ErrorCode.VALIDATION_ERROR, "裁剪恢复策略版本不受支持")
@@ -423,9 +428,15 @@ async def _freeze_region_selection(
     else:
         if "source_edition" not in edition:
             raise BusinessError(ErrorCode.VALIDATION_ERROR, "组卷网逐题导入必须选择学生版或解析版")
-        fields["extract_prompt_version"] = (
-            ZJW_SOLUTION_FIGURE_PROMPT_VERSION if edition["source_edition"] == "annotated" else "zjw-question-vision-v3"
-        )
+        if edition["source_edition"] == "annotated":
+            fields.update(
+                extract_prompt_version=ZJW_MINERU_PROMPT_VERSION,
+                solution_locator=ZJW_SOLUTION_LOCATOR,
+                mineru_config=mineru_config_snapshot(),
+            )
+            require_zjw_solution_locator(fields, require_token=require_mineru_token)
+        else:
+            fields["extract_prompt_version"] = "zjw-question-vision-v3"
         fields["extract_binding"] = await _freeze_binding(db, VISION_PURPOSE, images=True)
     from app.services.imports.ai_review_transcription_v7 import TRANSCRIPTION_V7_SCHEMA
 
@@ -442,6 +453,25 @@ async def _freeze_region_selection(
     }
     ai_review_enabled(fields)
     return fields
+
+
+def require_zjw_solution_locator(inputs: Mapping[str, object], *, require_token: bool = True) -> bool:
+    """只检查组卷网解析定位所需的服务快照，不加载 PDF 布局配置。"""
+    if not uses_solution_locator(inputs):
+        return False
+    snapshot = require_mineru_snapshot(inputs.get("mineru_config"))
+    if snapshot["request_parameters"]["model_version"] != "vlm":
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "组卷网解析版配图定位仅支持 MinerU vlm")
+    if require_token:
+        from app.pipeline.mineru_client import MinerUClient, MinerUError
+
+        try:
+            MinerUClient()._require_configured()
+        except MinerUError as exc:
+            raise BusinessError(
+                ErrorCode.MODEL_NOT_CONFIGURED, "组卷网解析版需要有效的 MinerU 服务地址和凭证"
+            ) from exc
+    return True
 
 
 def _require_mineru_region(*, require_token: bool = True) -> None:

@@ -126,23 +126,47 @@ def test_no_figure_adds_no_review_gate_and_legacy_fingerprint_is_unchanged():
 async def test_new_selection_freezes_detection_only_for_annotated_imports(monkeypatch):
     binding = _make_job().stage_inputs["ai_review"]["binding"]
 
-    async def freeze(*_args, **_kwargs):
-        return deepcopy(binding)
+    async def freeze(_db, purpose, **_kwargs):
+        return {**deepcopy(binding), "purpose": purpose, "requested_purpose": purpose}
 
     async def optional_binding(*_args, **_kwargs):
         return None, "secondary_review_unconfigured"
 
     monkeypatch.setattr(recognition, "_freeze_binding", freeze)
     monkeypatch.setattr(recognition, "_resolve_binding", optional_binding)
+    monkeypatch.setattr(settings, "MINERU_MODEL_VERSION", "vlm")
+    monkeypatch.setattr(settings, "MINERU_TOKEN", "offline-test-token")
     annotated = await recognition._freeze_region_selection(
         None, None, version=recognition.PIPELINE_ZJW_QUESTION, source_edition="annotated",
     )
     student = await recognition._freeze_region_selection(
         None, None, version=recognition.PIPELINE_ZJW_QUESTION, source_edition="student",
     )
-    assert annotated["extract_prompt_version"] == recognition.ZJW_SOLUTION_FIGURE_PROMPT_VERSION
+    assert annotated["extract_prompt_version"] == "zjw-question-vision-v6"
+    assert annotated["solution_locator"] == "zjw-mineru-v1"
+    assert annotated["mineru_config"]["request_parameters"]["model_version"] == "vlm"
+    assert "offline-test-token" not in json.dumps(annotated)
+    assert not {"layout_binding", "layout_config"} & annotated.keys()
+    copied = recognition.recognition_fields(annotated)
+    assert copied["solution_locator"] == annotated["solution_locator"]
+    assert copied["mineru_config"] == annotated["mineru_config"]
+    assert copied["mineru_config"] is not annotated["mineru_config"]
+    assert copied["extract_prompt_version"] == annotated["extract_prompt_version"]
     assert student["extract_prompt_version"] == "zjw-question-vision-v3"
-    assert pipeline._locate_solution_figures(annotated) and not pipeline._locate_solution_figures(student)
+    assert not {"mineru_config", "solution_locator"} & student.keys()
+    assert not pipeline._locate_solution_figures(annotated) and not pipeline._locate_solution_figures(student)
+
+    for token, model in [("", "vlm"), ("offline-test-token", "pipeline")]:
+        monkeypatch.setattr(settings, "MINERU_TOKEN", token)
+        monkeypatch.setattr(settings, "MINERU_MODEL_VERSION", model)
+        with pytest.raises(BusinessError):
+            await recognition._freeze_region_selection(
+                None, None, version=recognition.PIPELINE_ZJW_QUESTION, source_edition="annotated",
+            )
+        assert settings.MINERU_MODEL_VERSION == model
+        assert await recognition._freeze_region_selection(
+            None, None, version=recognition.PIPELINE_ZJW_QUESTION, source_edition="student",
+        ) == student
 
 
 @pytest.mark.asyncio

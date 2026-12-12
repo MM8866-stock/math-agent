@@ -19,7 +19,7 @@ from app.services.imports.limits import (
     MAX_PDF_BYTES,
     MAX_PDF_PAGES,
     MAX_QUESTIONS,
-    MAX_RENDER_PIXELS,
+    MAX_ZJW_IMAGE_PIXELS,
 )
 from app.services.zjw.solution_figure_detection import (
     MAX_SOLUTION_FIGURES,
@@ -93,7 +93,7 @@ def write_batch(pages: Sequence[SolutionPage], read_png: Callable[[SolutionPage]
                 raise ValueError("解析 PNG 无效或摘要不一致")
             width = int.from_bytes(png[16:20])
             height = int.from_bytes(png[20:24])
-            if not 0 < width * height <= MAX_RENDER_PIXELS:
+            if not 0 < width * height <= MAX_ZJW_IMAGE_PIXELS:
                 raise ValueError("解析 PNG 像素尺寸无效")
             target = pdf.new_page(width=width / 2, height=height / 2)
             target.insert_image(target.rect, stream=png, keep_proportion=False)

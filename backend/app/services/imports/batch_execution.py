@@ -18,8 +18,12 @@ from app.models import (
     Paper,
 )
 from app.services.audit import append_audit_event
+from app.services.imports.ai_review_config import uses_solution_locator
 from app.services.imports.batch_config_refresh import item_execution_payload
-from app.services.imports.recognition import PIPELINE_ZJW_QUESTION, locating_pending_error, pipeline_version, retired_recognition_error
+from app.services.imports.recognition import (
+    PIPELINE_ZJW_QUESTION, locating_pending_error, pipeline_version,
+    require_zjw_solution_locator, retired_recognition_error,
+)
 from app.services.imports.submission import (
     build_zjw_stage_inputs,
     zjw_paper_blocks_admission,
@@ -44,6 +48,19 @@ def _batch_execution_error(inputs) -> str | None:
         return None
     first_stage = "extracting_questions" if resolved == PIPELINE_ZJW_QUESTION else "preparing_pdf"
     return locating_pending_error(inputs, first_stage)
+
+
+def _check_solution_resume(job, item, stage_inputs):
+    from app.services.imports.ai_review_recovery import recovery_pipeline_state
+
+    if (job.status != ImportJobStatus.failed or job.paper_id != item.paper_id or job.batch_id != item.batch_id
+            or job.job_type != ImportJobType.initial_import or job.stage_inputs != stage_inputs
+            or not uses_solution_locator(stage_inputs)):
+        raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, "原解析任务或冻结配置已变化，未重新上传")
+    if recovery_pipeline_state(job) is not None:
+        raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, "AI 重审仍需继续处理，请从原任务重试")
+    if job.current_stage == ImportJobStage.extracting_questions:
+        require_zjw_solution_locator(stage_inputs)
 
 
 def _pause(batch, item):
@@ -145,6 +162,33 @@ def _advance_locked_batch(session, batch_id: uuid.UUID, batch: ImportBatch) -> u
             source_request_policy=payload.get("source_request_policy"),
         )
         resolved = pipeline_version(payload)
+        if item.job_id is not None:
+            # 重试清单仍占用唯一串行名额。按 job→batch 锁序收尾的事务不能在此被反向等待。
+            job = session.scalar(select(ImportJob).where(ImportJob.id == item.job_id)
+                                 .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+            if job is None:
+                session.rollback()
+                return None
+            _check_solution_resume(job, item, stage_inputs)
+            job.retry_count += 1
+            job.status = ImportJobStatus.queued
+            job.cancel_requested = False
+            job.finished_at = job.celery_task_id = job.error_code = job.error_detail = None
+        else:
+            require_zjw_solution_locator(stage_inputs)
+            job = ImportJob(
+                batch_id=batch_id,
+                paper_id=paper.id,
+                job_type=ImportJobType.initial_import,
+                source_url=item.source_url,
+                status=ImportJobStatus.queued,
+                current_stage=ImportJobStage.extracting_questions
+                if resolved == PIPELINE_ZJW_QUESTION
+                else ImportJobStage.preparing_pdf,
+                stage_inputs=stage_inputs,
+                stage_states={},
+                stage_outputs={},
+            )
     except BusinessError as exc:
         item.status = ItemStatus.failed
         item.error_code = (
@@ -154,19 +198,6 @@ def _advance_locked_batch(session, batch_id: uuid.UUID, batch: ImportBatch) -> u
         _pause(batch, item)
         session.commit()
         return None
-    job = ImportJob(
-        batch_id=batch_id,
-        paper_id=paper.id,
-        job_type=ImportJobType.initial_import,
-        source_url=item.source_url,
-        status=ImportJobStatus.queued,
-        current_stage=ImportJobStage.extracting_questions
-        if resolved == PIPELINE_ZJW_QUESTION
-        else ImportJobStage.preparing_pdf,
-        stage_inputs=stage_inputs,
-        stage_states={},
-        stage_outputs={},
-    )
     ensure_entity_trace(job, inherited_trace_id=batch.trace_id)
     session.add(job)
     session.flush()
@@ -431,7 +462,8 @@ async def retry_batch_item(db, *, item_id, identity) -> ImportBatchItem:
         raise BusinessError(
             ErrorCode.TASK_NOT_RETRYABLE, "Only failed items may be retried"
         )
-    if reason := _batch_execution_error(item_execution_payload(batch.input_payload or {}, item.id)):
+    payload = item_execution_payload(batch.input_payload or {}, item.id)
+    if reason := _batch_execution_error(payload):
         raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, reason)
     paper = (
         await db.get(Paper, item.paper_id, with_for_update=True, populate_existing=True)
@@ -441,12 +473,18 @@ async def retry_batch_item(db, *, item_id, identity) -> ImportBatchItem:
         lambda session: zjw_paper_blocks_admission(session, paper.id, exclude_item_id=item.id)
     ):
         _conflict("Paper is already admitted by another item or has a valid import")
-    item.status, item.error_code, item.error_detail, item.job_id = (
-        ItemStatus.queued,
-        None,
-        None,
-        None,
-    )
+    # 外部回执和封存制品属于原任务。清空 job_id 会绕过已预占的上传预算。
+    previous = await db.get(ImportJob, item.job_id) if item.job_id else None
+    if previous is not None and uses_solution_locator(previous.stage_inputs or {}):
+        expected = build_zjw_stage_inputs(
+            payload, paper=item, snapshot=payload.get("embedding_binding_snapshot"),
+            source_request_policy=payload.get("source_request_policy"),
+        )
+        _check_solution_resume(previous, item, expected)
+    else:
+        require_zjw_solution_locator(payload)
+        item.job_id = None
+    item.status, item.error_code, item.error_detail = ItemStatus.queued, None, None
     if batch.execution_status in (Execution.paused, Execution.completed):
         batch.execution_status = Execution.running
         batch.paused_at = batch.completed_at = batch.execution_error = None

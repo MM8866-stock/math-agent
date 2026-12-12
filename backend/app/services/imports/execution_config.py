@@ -39,6 +39,7 @@ CONFIG_KEYS = (
     "reuse_policy",
     "reuse_extraction_version",
     "extract_prompt_version",
+    "solution_locator",
     "execution_config_schema",
     "configuration_mode",
     "metadata_analysis",
@@ -64,8 +65,8 @@ async def freeze_execution_config(db, selection):
         review = ReviewPolicySnapshot.from_policy(policy).to_state()
     result["review_policy_snapshot"] = review
     result["embedding_binding_snapshot"] = await freeze_embedding_binding_snapshot(db)
-    if requires_mineru(result):
-        result.setdefault("mineru_config", mineru_config_snapshot())
+    if requires_mineru(result) and "mineru_config" not in result:
+        result["mineru_config"] = mineru_config_snapshot()
     if result.get("pipeline_version") == PIPELINE_LEGACY:
         result["split_binding"] = await _freeze_binding(
             db, QUESTION_SPLIT_PURPOSE, images=False
@@ -118,6 +119,7 @@ def incomplete_reason(inputs):
     try:
         ai_review = ai_review_enabled(inputs)
         single_vision = single_vision_enabled(inputs)
+        needs_ocr = requires_mineru(inputs)
     except BusinessError as exc:
         return exc.message
     if (
@@ -130,7 +132,6 @@ def incomplete_reason(inputs):
     except BusinessError as exc:
         return exc.message
     required = ["review_policy_snapshot", "embedding_binding_snapshot"]
-    needs_ocr = requires_mineru(inputs)
     if needs_ocr:
         required.append("mineru_config")
     pipeline = inputs.get("pipeline_version")
@@ -142,6 +143,13 @@ def incomplete_reason(inputs):
             required.append("extract_binding")
     elif pipeline == "zjw-question-llm-v1":
         required.append("extract_binding")
+        if "solution_locator" in inputs:
+            from app.services.imports.recognition import require_zjw_solution_locator
+
+            try:
+                require_zjw_solution_locator(inputs, require_token=False)
+            except BusinessError as exc:
+                return exc.message
         if ai_review and inputs.get("source_edition") not in ("student", "annotated"):
             return "原任务缺少明确原卷版本，请新建组卷网逐题导入并选择学生版或解析版"
     else:
@@ -271,6 +279,8 @@ def execution_summary(inputs):
         "pipeline_version",
         "recognition_mode",
         "recognition_strategy",
+        "extract_prompt_version",
+        "solution_locator",
         "review_mode",
         "review_policy",
         "configuration_mode",
@@ -460,7 +470,11 @@ async def inherit_config(
     )
     from app.services.imports.mineru_snapshot import require_mineru_snapshot
 
-    if requires_mineru(inputs):
+    if "solution_locator" in inputs:
+        from app.services.imports.recognition import require_zjw_solution_locator
+
+        require_zjw_solution_locator(inputs, require_token=require_mineru_token)
+    elif requires_mineru(inputs):
         require_mineru_snapshot(inputs["mineru_config"])
         from app.config import settings
 

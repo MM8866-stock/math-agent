@@ -14,6 +14,7 @@ import uuid
 from copy import deepcopy
 
 import pytest
+from cryptography.fernet import Fernet
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool
@@ -45,9 +46,10 @@ from app.services.imports.ai_review_config import (
     RECOGNITION_STRATEGY,
     REVIEW_POLICY,
 )
-from app.services.imports.ai_review_contract import CHECK_NAMES, ReviewFailure, evaluate_response
+from app.services.imports.ai_review_contract import ReviewFailure, evaluate_response
 from app.services.imports.ai_review_figure_safety import VERIFIED_FORMULA_IMAGES
 from app.services.imports.ai_review_materials import image_manifest
+from app.services.imports.ai_review_transcription_v7 import TRANSCRIPTION_V7_SCHEMA
 from app.services.imports.recognition import PIPELINE_ZJW_QUESTION
 from app.services.questions.content_provenance import field_content_hash, serialize_ai_review
 from app.services.zjw import question_llm as pipeline
@@ -66,6 +68,7 @@ def db(clean_business_tables, monkeypatch, tmp_path):
     """绑定测试库的同步会话；存储根指向临时目录。"""
 
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path)
+    monkeypatch.setattr(settings, "MODEL_SECRET_ENCRYPTION_KEY", Fernet.generate_key().decode())
     engine = create_engine(TEST_DB_SYNC_URL, poolclass=NullPool)
     with Session(engine, expire_on_commit=False) as session:
         yield session
@@ -93,7 +96,7 @@ def _next_config_version() -> int:
     return uuid.uuid4().int % 900_000 + 1_000
 
 
-def _seed_review_binding(db, job) -> dict:
+def _seed_review_binding(db, job, *, response_schema: str | None = None) -> dict:
     """写入真实 question_review 绑定并把新策略冻结进任务。"""
 
     from app.services.secrets import encrypt_secret
@@ -162,6 +165,8 @@ def _seed_review_binding(db, job) -> dict:
             "binding": deepcopy(snapshot),
         },
     })
+    if response_schema is not None:
+        inputs["ai_review"]["response_schema"] = response_schema
     job.stage_inputs = inputs
     db.commit()
     return snapshot
@@ -327,25 +332,21 @@ def _extract_zjw(
     return job, paper, candidates
 
 
-def _review_response(request: dict, **overrides) -> dict:
-    image_ids = [image["image_id"] for image in request["images"]]
-    payload = {
-        "schema": AI_REVIEW_SCHEMA,
-        "candidate_id": request["candidate_id"],
-        "bundle_hash": request["bundle_hash"],
-        "input_content_hash": request["input_content_hash"],
-        "status": "passed",
-        "checks": {
-            name: {"status": "passed", "evidence": f"{name} 已核对", "image_ids": image_ids}
-            for name in CHECK_NAMES
-        },
-        "source_answer": "absent", "source_solution": "absent",
-        "inspected_image_ids": image_ids,
-        "generated_answer": None, "generated_solution": None,
-        "issues": [],
+def _zjw_v7_response(request: dict, **observations) -> dict:
+    assert request["response_schema"] == TRANSCRIPTION_V7_SCHEMA
+    # 旧候选快照有意省略空备注，v7 回执仍要明确报告该字段。
+    candidate = {"notes_text": None, **request["candidate"]}
+    fields = {
+        field: "match" if candidate[field] else "absent"
+        for field in ("stem_text", "options_json", "answer_text", "solution_text", "notes_text", "formulas", "figures")
     }
-    payload.update(overrides)
-    return payload
+    return {
+        "schema_version": TRANSCRIPTION_V7_SCHEMA,
+        "echo_token": request["echo_token"],
+        "inspected_image_ids": [image["image_id"] for image in request["images"]],
+        "material": "complete",
+        "fields": {**fields, **observations},
+    }
 
 
 # ------------------------------------------- ZJW 真实材料 → 审核 → 自动批准
@@ -546,11 +547,11 @@ def test_concurrent_review_retry_feedback_and_backoff_follow_failure_kind(db, mo
             assert first == second
 
 
-def test_zjw_student_review_fills_and_publishes_with_ai_provenance(db, monkeypatch):
-    """学生版无答案材料：审核补空 → 自动发布 → 正式题保留 AI 来源。"""
+def test_zjw_student_review_publishes_without_generating_answer_or_solution(db, monkeypatch):
+    """学生版未选择答案材料，审核和自动发布都保留空字段。"""
 
     job, paper, candidates = _extract_zjw(db, monkeypatch, edition="student")
-    snapshot = _seed_review_binding(db, job)
+    snapshot = _seed_review_binding(db, job, response_schema=TRANSCRIPTION_V7_SCHEMA)
     # 学生版按用户所选版本送审：材料明确 answer/solution 都是 not_selected。
     bundle = job.stage_outputs["zjw_questions"]["questions"]["q0001"]["bundle"]
     assert bundle["answer_state"] == "not_selected"
@@ -568,50 +569,42 @@ def test_zjw_student_review_fills_and_publishes_with_ai_provenance(db, monkeypat
         figure_ids = {f"figure:{figure['figure_id']}" for figure in request["bundle"]["figure_assets"]}
         assert {image["image_id"] for image in request["images"]} == part_ids | figure_ids
         assert part_ids <= {image["image_id"] for image in request["images"]}
-        return _review_response(
-            request, generated_answer="42", generated_solution="因为 6×7=42"
-        )
+        return _zjw_v7_response(request)
 
     run_ai_review(db, job.id, reviewer=reviewer)
     assert len(seen) == 1
     db.expire_all()
     candidate = db.get(QuestionCandidate, candidates[0].id)
-    assert candidate.answer_text == "42"
-    assert candidate.solution_text == "因为 6×7=42"
-    provenance = candidate.split_evidence["content_provenance"]
-    assert provenance["answer"]["source"] == "ai_generated"
-    assert provenance["answer"]["model_name"] == snapshot["model_name"]
-    assert provenance["answer"]["review_schema"] == AI_REVIEW_SCHEMA
+    assert candidate.answer_text is None and candidate.solution_text is None
+    assert candidate.split_evidence["content_provenance"] == {}
+    record = candidate.split_evidence["ai_review"]
+    assert record["model"]["model_name"] == snapshot["model_name"]
+    assert record["response_schema"] == TRANSCRIPTION_V7_SCHEMA
+    assert record["result"]["applied_corrections"] == []
     assert current_ai_review_passed(candidate, db.get(ImportJob, job.id)) is True
 
-    # 真实路由：无疑问题自动批准并发布，正式题保留来源。
+    # 真实路由自动批准并发布，不为未选字段伪造来源。
     _embed_and_route(db, job.id)
     db.expire_all()
     candidate = db.get(QuestionCandidate, candidates[0].id)
     assert candidate.status is CandidateStatus.approved
     question = db.scalar(select(Question).where(Question.created_by_job_id == job.id))
     assert question is not None
-    assert question.answer_text == "42" and question.solution_text == "因为 6×7=42"
-    assert question.content_provenance["answer"]["source"] == "ai_generated"
-    assert question.content_provenance["solution"]["source"] == "ai_generated"
-    assert question.content_provenance["answer"]["content_hash"] == field_content_hash("42")
+    assert question.answer_text is None and question.solution_text is None
+    assert question.content_provenance == {}
     assert db.scalar(
         select(PaperQuestion).where(PaperQuestion.paper_id == paper.id)
     ) is not None
 
 
-def test_zjw_annotated_fills_missing_solution_per_brief_rule(db, monkeypatch):
-    """解析版合并图：已有答案逐字保留，完整所选图缺解析时应可补解析。
-
-    回归 brief 补空规则 4。修复前 extract.py:749-767 对 annotated 只要识别没产出解析文本
-    就无条件写 solution_expected_missing，该码不在 ai_review.py 的 _EMPTY_PROBLEMS 里，
-    于是作为结构门禁阻止补写；本用例即为该缺陷的回归。
-    """
+@pytest.mark.parametrize("original_solution", [None, "推导过程"])
+def test_zjw_annotated_only_restores_solution_with_source_evidence(db, monkeypatch, original_solution):
+    """合并图中确无解析则保留空值，确有漏录则只按原文证据修正。"""
 
     job, _paper, candidates = _extract_zjw(
         db, monkeypatch, edition="annotated", recognized_answer="原答案 7"
     )
-    _seed_review_binding(db, job)
+    _seed_review_binding(db, job, response_schema=TRANSCRIPTION_V7_SCHEMA)
     bundle = job.stage_outputs["zjw_questions"]["questions"]["q0001"]["bundle"]
     assert bundle["answer_state"] == "selected" and bundle["solution_state"] == "selected"
     assert [part["role"] for part in bundle["parts"]] == ["question", "answer_solution"]
@@ -624,25 +617,37 @@ def test_zjw_annotated_fills_missing_solution_per_brief_rule(db, monkeypatch):
     assert "solution_expected_missing" in problems
 
     def reviewer(request):
-        return _review_response(
-            request, source_answer="present", generated_solution="推导过程"
-        )
+        if original_solution is None:
+            return _zjw_v7_response(request)
+        return _zjw_v7_response(request, solution_text={
+            "value": original_solution,
+            "evidence": {"image_ids": ["part:answer"], "observation": "原图答案下方写有推导过程"},
+        })
 
     run_ai_review(db, job.id, reviewer=reviewer)
     db.expire_all()
     candidate = db.get(QuestionCandidate, candidates[0].id)
     assert candidate.answer_text == "原答案 7", "已有答案不得被 AI 覆盖"
-    assert candidate.solution_text == "推导过程", "完整所选图缺解析应允许补解析"
-    provenance = candidate.split_evidence["content_provenance"]
-    assert provenance["answer"]["source"] == "original"
-    assert provenance["solution"]["source"] == "ai_generated"
-    # 补上后该缺失码必须移除，硬门禁重算复位，审核结论可复验。
+    assert candidate.solution_text == original_solution
+    expected = {"answer": {"source": "original", "content_hash": field_content_hash("原答案 7")}}
+    result = candidate.split_evidence["ai_review"]["result"]
+    if original_solution is None:
+        assert result["source_content"]["solution"] == "absent"
+        assert result["applied_corrections"] == []
+    else:
+        expected["solution"] = {"source": "original", "content_hash": field_content_hash(original_solution)}
+        assert result["source_content"]["solution"] == "present"
+        [correction] = result["applied_corrections"]
+        assert correction["field"] == "solution_text" and correction["source"] == "original"
+        assert correction["before"] is None and correction["after"] == original_solution
+        assert correction["evidence"]["image_ids"] == ["part:answer"]
+    assert candidate.split_evidence["content_provenance"] == expected
     problems = candidate.split_evidence.get("problems") or []
-    assert "solution_expected_missing" not in problems, "补上后缺失码必须移除"
+    assert "solution_expected_missing" not in problems, "原图核实后解除缺失门禁"
     assert candidate.hard_gate_failed is False, "缺失码是唯一问题时硬门禁应复位"
     assert current_ai_review_passed(candidate, db.get(ImportJob, job.id)) is True
 
-    # 仅填充不算通过：继续走真实向量化与路由，确认自动批准与正式题来源。
+    # 继续走真实向量化与路由，确认自动批准与正式题来源。
     _embed_and_route(db, job.id)
     db.expire_all()
     candidate = db.get(QuestionCandidate, candidates[0].id)
@@ -650,58 +655,65 @@ def test_zjw_annotated_fills_missing_solution_per_brief_rule(db, monkeypatch):
     question = db.scalar(select(Question).where(Question.created_by_job_id == job.id))
     assert question is not None
     assert question.answer_text == "原答案 7", "正式题保留原答案"
-    assert question.solution_text == "推导过程"
-    assert question.content_provenance["answer"]["source"] == "original"
-    assert question.content_provenance["solution"]["source"] == "ai_generated"
+    assert question.solution_text == original_solution
+    assert question.content_provenance == expected
 
 
-def test_zjw_annotated_recognized_answer_is_never_overwritten(db, monkeypatch):
-    """解析版已有答案逐字保留；AI 覆盖企图只转人工。"""
+@pytest.mark.parametrize("generated_field", ["generated_answer", "generated_solution"])
+def test_zjw_annotated_recognized_answer_is_never_overwritten(db, monkeypatch, generated_field):
+    """v7 不接受生成字段，不能以生成结果覆盖已有答案或补空解析。"""
 
-    job, _paper, candidates = _extract_zjw(
+    job, _paper, [candidate] = _extract_zjw(
         db, monkeypatch, edition="annotated", recognized_answer="原答案 7"
     )
-    _seed_review_binding(db, job)
-    candidate = db.get(QuestionCandidate, candidates[0].id)
-    assert candidate.answer_text == "原答案 7", "主识别必须真实读到答案，而非事后改字段"
+    _seed_review_binding(db, job, response_schema=TRANSCRIPTION_V7_SCHEMA)
+    assert candidate.answer_text == "原答案 7"
 
     def reviewer(request):
-        # 已有答案却回传 generated_answer：覆盖企图，必须转人工。
-        return _review_response(request, source_answer="present", generated_answer="43")
+        return {**_zjw_v7_response(request), generated_field: "43"}
 
     run_ai_review(db, job.id, reviewer=reviewer)
-    db.expire_all()
-    candidate = db.get(QuestionCandidate, candidates[0].id)
-    assert candidate.answer_text == "原答案 7"
+    db.refresh(candidate)
+    assert candidate.answer_text == "原答案 7" and candidate.solution_text is None
+    assert candidate.split_evidence["content_provenance"] == {
+        "answer": {"source": "original", "content_hash": field_content_hash("原答案 7")},
+    }
     record = candidate.split_evidence["ai_review"]
-    assert record["status"] == "needs_review"
-    assert "ai_review_existing_answer" in {i["code"] for i in record["issues"]}
+    assert record["status"] == "failed"
+    assert {i["code"] for i in record["issues"]} == {"ai_review_invalid_response"}
     assert candidate.status is CandidateStatus.review_required
+    assert not current_ai_review_passed(candidate, job)
 
 
 def test_zjw_model_reports_present_but_candidate_empty_is_missed_recognition(db, monkeypatch):
-    """模型报原图含答案而候选为空 = 主识别遗漏，不得生成掩盖。
+    """主识别漏录答案，原图有字迹但无法准确转写时须保留疑点交人工。"""
 
-    annotated 合并图 selected 只表示「该字段区已送审」，不代表字段存在；
-    但模型明确报 source_answer=present 时，说明原图有答案而主识别漏了。
-    """
-
-    job, _paper, candidates = _extract_zjw(db, monkeypatch, edition="annotated")
-    _seed_review_binding(db, job)
+    job, _paper, [candidate] = _extract_zjw(db, monkeypatch, edition="annotated")
+    _seed_review_binding(db, job, response_schema=TRANSCRIPTION_V7_SCHEMA)
 
     def reviewer(request):
-        return _review_response(
-            request, source_answer="present", generated_answer="42", generated_solution="推导"
-        )
+        return _zjw_v7_response(request, answer_text={
+            "problem": "source_unreadable",
+            "evidence": {"image_ids": ["part:answer"], "observation": "答案栏有数字，末位模糊无法辨认"},
+        })
 
     run_ai_review(db, job.id, reviewer=reviewer)
-    db.expire_all()
-    candidate = db.get(QuestionCandidate, candidates[0].id)
-    assert candidate.answer_text in (None, ""), "主识别遗漏不能靠生成掩盖"
+    db.refresh(candidate)
+    assert candidate.answer_text is None and candidate.solution_text is None
+    assert candidate.split_evidence["content_provenance"] == {}
+    assert "answer_expected_missing" in candidate.split_evidence["problems"]
     record = candidate.split_evidence["ai_review"]
-    assert record["status"] == "needs_review"
-    assert "ai_review_missing_source_answer" in {i["code"] for i in record["issues"]}
+    assert record["status"] == "needs_review", record["issues"]
+    assert "source_unreadable" in {i["code"] for i in record["issues"]}
+    # 一审存留按字段的原始观察；本任务未配置二审，不能发布未核实的修复结果。
+    pending = record["_validated_response"]["fields"]["answer_text"]
+    assert pending["problem"] == "source_unreadable" and pending["evidence"]["image_ids"] == ["part:answer"]
+    verification = record["post_repair_verification"]
+    assert verification["reasons"] == ["primary_review_uncertain"] and verification["verified"] is False
+    assert verification["skip_reason"] == "secondary_review_unconfigured"
+    assert "result" not in record and "result" not in serialize_ai_review(record)
     assert candidate.status is CandidateStatus.review_required
+    assert not current_ai_review_passed(candidate, job)
 
 
 def test_zjw_corrupted_part_bytes_fail_closed(db, monkeypatch):
@@ -730,39 +742,66 @@ def test_zjw_corrupted_part_bytes_fail_closed(db, monkeypatch):
 # --------------------------------------------------------- 来源 API 只读
 
 
+def _annotated_candidate(db, monkeypatch, *, historical: bool):
+    job, _paper, [candidate] = _extract_zjw(
+        db, monkeypatch, edition="annotated", recognized_answer="42", recognized_solution="推导"
+    )
+    snapshot = _seed_review_binding(db, job, response_schema=TRANSCRIPTION_V7_SCHEMA)
+    if historical:
+        # 直接写入已持久化的旧来源，避免用新审核流程模拟已经停用的生成操作。
+        metadata = {
+            "source": "ai_generated", "model_name": "historical/model", "provider_id": snapshot["provider_id"],
+            "generated_at": "2026-10-10T00:00:00+00:00", "review_schema": AI_REVIEW_SCHEMA,
+        }
+        candidate.split_evidence = {
+            **candidate.split_evidence,
+            "content_provenance": {
+                "answer": {**metadata, "content_hash": field_content_hash("42")},
+                "solution": {**metadata, "content_hash": field_content_hash("推导")},
+            },
+            "ai_review": {
+                "schema": AI_REVIEW_SCHEMA, "status": "passed",
+                "model": {"model_name": metadata["model_name"], "api_key": "private"},
+                "_validated_response": {"generated_answer": "42"}, "_image_manifest": [{"image_id": "part:stem"}],
+            },
+        }
+        db.commit()
+        db.refresh(candidate)
+    return job, candidate
+
+
+@pytest.fixture(params=["original", "ai_generated"])
+def reviewed_candidate(db, monkeypatch, request):
+    historical = request.param == "ai_generated"
+    job, candidate = _annotated_candidate(db, monkeypatch, historical=historical)
+    previous = deepcopy(candidate.split_evidence.get("content_provenance"))
+    run_ai_review(db, job.id, reviewer=_zjw_v7_response)
+    db.refresh(candidate)
+    assert candidate.split_evidence["ai_review"]["response_schema"] == TRANSCRIPTION_V7_SCHEMA
+    assert current_ai_review_passed(candidate, job)
+    provenance = candidate.split_evidence["content_provenance"]
+    assert provenance["answer"]["source"] == provenance["solution"]["source"] == request.param
+    assert provenance["answer"]["content_hash"] == field_content_hash("42")
+    assert provenance["solution"]["content_hash"] == field_content_hash("推导")
+    if historical:
+        assert provenance == previous
+    return job, candidate, deepcopy(provenance)
+
+
 def test_candidate_and_question_provenance_are_read_only_projections(db, monkeypatch):
-    """候选与正式题的来源投影只读且不泄露内部字段。"""
+    """历史 v1 来源仍可读取，且不泄露内部字段。"""
 
     from app.api.reviews import _candidate
     from app.services.questions.content_provenance import candidate_content_provenance
 
-    # 该用例验证的是本次简化之前已保存的 v1 记录（无 result 字段）仍可读取；
-    # 新 wire 已强制 compact，故此处显式去掉送审 marker 以复现旧缓存场景。
-    from app.services.imports import ai_review as review_module
-
-    original_prepare = review_module.prepare_request
-
-    def legacy_prepare(db_session, job_row, candidate_row, *, binding):
-        request = original_prepare(db_session, job_row, candidate_row, binding=binding)
-        request.pop("response_schema", None)
-        return request
-
-    monkeypatch.setattr(review_module, "prepare_request", legacy_prepare)
-    job, _paper, candidates = _extract_zjw(db, monkeypatch)
-    _seed_review_binding(db, job)
-    run_ai_review(
-        db, job.id,
-        reviewer=lambda request: _review_response(
-            request, generated_answer="42", generated_solution="推导"
-        ),
-    )
-    db.expire_all()
-    candidate = db.get(QuestionCandidate, candidates[0].id)
-
+    _job, candidate = _annotated_candidate(db, monkeypatch, historical=True)
     # 候选投影：只有 source/content_hash 与 AI 元数据，没有凭证或原始请求。
     payload = _candidate(candidate, detail=True)
     provenance = payload["content_provenance"]
-    assert set(provenance) <= {"answer", "solution"}
+    assert set(provenance) == {"answer", "solution"}
+    assert provenance == candidate.split_evidence["content_provenance"]
+    assert provenance["answer"]["model_name"] == "historical/model"
+    assert provenance["answer"]["review_schema"] == AI_REVIEW_SCHEMA
     assert provenance["answer"]["source"] == "ai_generated"
     assert set(provenance["answer"]) == {
         "source", "content_hash", "model_name", "provider_id", "generated_at", "review_schema",
@@ -770,6 +809,7 @@ def test_candidate_and_question_provenance_are_read_only_projections(db, monkeyp
     dumped = str(payload)
     assert "api_key" not in dumped and "api_url" not in dumped and "messages" not in dumped
     # AI 审核公开投影不含私有原文与图片字节。
+    assert payload["ai_review"]["status"] == "passed"
     assert set(payload["ai_review"]) <= {
         "schema", "status", "bundle_hash", "input_content_hash", "content_hash",
         "reviewed_at", "candidate_version", "result_version", "issues", "model", "checks",
@@ -778,7 +818,7 @@ def test_candidate_and_question_provenance_are_read_only_projections(db, monkeyp
 
     # 伪造来源：客户端写入未知 source 或过期 hash 时投影为空，不推测补齐。
     forged = deepcopy(candidate.split_evidence)
-    forged["content_provenance"] = {"answer": {"source": "client_claimed", "content_hash": "0" * 64}}
+    forged["content_provenance"] = {"answer": {"source": "client_claimed", "content_hash": field_content_hash("42")}}
     candidate.split_evidence = forged
     db.flush()
     assert candidate_content_provenance(candidate) == {}
@@ -792,38 +832,20 @@ def test_candidate_and_question_provenance_are_read_only_projections(db, monkeyp
     assert candidate_content_provenance(candidate) == {}
 
 
-def test_question_provenance_survives_publication_and_api(db, monkeypatch):
+def test_question_provenance_survives_publication_and_api(db, reviewed_candidate):
     """正式题来源经 API 序列化后仍可读，且旧题 NULL 来源返回空对象。"""
 
     from app.services.questions.queries import serialize_question
 
-    # 该用例验证的是本次简化之前已保存的 v1 记录（无 result 字段）仍可读取；
-    # 新 wire 已强制 compact，故此处显式去掉送审 marker 以复现旧缓存场景。
-    from app.services.imports import ai_review as review_module
-
-    original_prepare = review_module.prepare_request
-
-    def legacy_prepare(db_session, job_row, candidate_row, *, binding):
-        request = original_prepare(db_session, job_row, candidate_row, binding=binding)
-        request.pop("response_schema", None)
-        return request
-
-    monkeypatch.setattr(review_module, "prepare_request", legacy_prepare)
-    job, _paper, candidates = _extract_zjw(db, monkeypatch)
-    _seed_review_binding(db, job)
-    run_ai_review(
-        db, job.id,
-        reviewer=lambda request: _review_response(
-            request, generated_answer="42", generated_solution="推导"
-        ),
-    )
+    job, candidate, expected = reviewed_candidate
     _embed_and_route(db, job.id)
     db.expire_all()
+    assert candidate.status is CandidateStatus.approved
     question = db.scalar(select(Question).where(Question.created_by_job_id == job.id))
     assert question is not None
-    serialized = serialize_question(question)
-    assert serialized["content_provenance"]["answer"]["source"] == "ai_generated"
-    assert serialized["content_provenance"]["solution"]["source"] == "ai_generated"
+    assert question.answer_text == "42" and question.solution_text == "推导"
+    assert question.content_provenance == expected
+    assert serialize_question(question)["content_provenance"] == expected
 
     # 旧题无来源：返回空对象，不推断成 AI 生成。
     legacy = Question(
@@ -839,80 +861,33 @@ def test_question_provenance_survives_publication_and_api(db, monkeypatch):
 # ------------------------------------------------- 人工改签与失效
 
 
-def test_human_edit_replaces_only_edited_field_provenance(db, monkeypatch):
-    """人工只改一个字段时，只有该字段变 human，另一字段仍保持 AI 来源。"""
+def test_human_edit_replaces_only_edited_field_provenance(db, reviewed_candidate):
+    """人工只改答案时，解析仍保持原有来源。"""
 
-    # 该用例验证的是本次简化之前已保存的 v1 记录（无 result 字段）仍可读取；
-    # 新 wire 已强制 compact，故此处显式去掉送审 marker 以复现旧缓存场景。
-    from app.services.imports import ai_review as review_module
-
-    original_prepare = review_module.prepare_request
-
-    def legacy_prepare(db_session, job_row, candidate_row, *, binding):
-        request = original_prepare(db_session, job_row, candidate_row, binding=binding)
-        request.pop("response_schema", None)
-        return request
-
-    monkeypatch.setattr(review_module, "prepare_request", legacy_prepare)
-    job, _paper, candidates = _extract_zjw(db, monkeypatch)
-    _seed_review_binding(db, job)
-    run_ai_review(
-        db, job.id,
-        reviewer=lambda request: _review_response(
-            request, generated_answer="42", generated_solution="推导"
-        ),
-    )
-    db.expire_all()
-    candidate = db.get(QuestionCandidate, candidates[0].id)
-    assert candidate.split_evidence["content_provenance"]["answer"]["source"] == "ai_generated"
-
+    job, candidate, previous = reviewed_candidate
     _edit_candidate(candidate.id, {"answer_text": "人工改成 43"})
     db.rollback()
-    db.expire_all()
-    candidate = db.get(QuestionCandidate, candidates[0].id)
-    provenance = candidate.split_evidence["content_provenance"]
-    assert provenance["answer"]["source"] == "human"
-    assert provenance["answer"]["content_hash"] == field_content_hash("人工改成 43")
-    # 未改动的解析仍保持 AI 来源，不被连带改成人工。
-    assert provenance["solution"]["source"] == "ai_generated"
-    # 人工改动即作废 AI 审核结论。
-    assert current_ai_review_passed(candidate, db.get(ImportJob, job.id)) is False
+    db.refresh(candidate)
+    assert candidate.answer_text == "人工改成 43"
+    assert candidate.split_evidence["content_provenance"] == {
+        "answer": {"source": "human", "content_hash": field_content_hash("人工改成 43")},
+        "solution": previous["solution"],
+    }
+    assert not current_ai_review_passed(candidate, job)
     assert candidate.split_evidence["ai_review"]["status"] == "stale"
 
 
-def test_human_clearing_field_removes_provenance(db, monkeypatch):
+def test_human_clearing_field_removes_provenance(db, reviewed_candidate):
     """人工清空字段时移除对应来源，不留过期 AI 标记。"""
 
-    # 该用例验证的是本次简化之前已保存的 v1 记录（无 result 字段）仍可读取；
-    # 新 wire 已强制 compact，故此处显式去掉送审 marker 以复现旧缓存场景。
-    from app.services.imports import ai_review as review_module
-
-    original_prepare = review_module.prepare_request
-
-    def legacy_prepare(db_session, job_row, candidate_row, *, binding):
-        request = original_prepare(db_session, job_row, candidate_row, binding=binding)
-        request.pop("response_schema", None)
-        return request
-
-    monkeypatch.setattr(review_module, "prepare_request", legacy_prepare)
-    job, _paper, candidates = _extract_zjw(db, monkeypatch)
-    _seed_review_binding(db, job)
-    run_ai_review(
-        db, job.id,
-        reviewer=lambda request: _review_response(
-            request, generated_answer="42", generated_solution="推导"
-        ),
-    )
-    db.expire_all()
-    candidate = db.get(QuestionCandidate, candidates[0].id)
-
+    job, candidate, previous = reviewed_candidate
     _edit_candidate(candidate.id, {"answer_text": ""})
     db.rollback()
-    db.expire_all()
-    candidate = db.get(QuestionCandidate, candidates[0].id)
-    provenance = candidate.split_evidence["content_provenance"]
-    assert "answer" not in provenance
-    assert provenance["solution"]["source"] == "ai_generated"
+    db.refresh(candidate)
+    assert candidate.answer_text == ""
+    assert candidate.split_evidence["content_provenance"] == {"solution": previous["solution"]}
+    assert not current_ai_review_passed(candidate, job)
+    assert candidate.split_evidence["ai_review"]["status"] == "stale"
 
 
 # ------------------------------------------------------------------ 辅助

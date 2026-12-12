@@ -13,6 +13,7 @@ from app.models import (
     ImportBatchItem, ImportBatchItemStatus, ImportJob, ModelPurposeControl, ReviewPolicy,
 )
 from app.services.audit import append_audit_event
+from app.services.imports.ai_review_config import ZJW_MINERU_PROMPT_VERSION, ZJW_SOLUTION_LOCATOR
 from app.services.imports.batches import visible_batch
 from app.services.imports.execution_config import CONFIG_KEYS, current_config, execution_summary
 from app.services.settings.binding_references import lock_owner_configuration
@@ -41,10 +42,20 @@ def _check_state(batch):
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "仅清单发现完成且未开始或已暂停的批次可刷新配置")
 
 
+def _refreshable_failure():
+    # 解析定位失败后要在原任务中续用上传回执与预算，不能把它重新分配给当前配置。
+    resumable = select(ImportJob.id).where(
+        ImportJob.id == ImportBatchItem.job_id,
+        or_(
+            ImportJob.stage_inputs["extract_prompt_version"].astext == ZJW_MINERU_PROMPT_VERSION,
+            ImportJob.stage_inputs["solution_locator"].astext == ZJW_SOLUTION_LOCATOR,
+        ),
+    ).exists()
+    return and_(ImportBatchItem.status == ImportBatchItemStatus.failed, ~resumable)
+
+
 async def _eligible_items(db, batch, *, include_failed=False):
-    # retry 会清空 item.job_id；既有任务历史仍证明该项已经开始过，不能悄悄换配置。
-    # 失败条目只有在本操作被明确要求时才会一起刷新：它们的原配置可能已随模型下线而不可用，
-    # 而重试失败条目本身就是一次新的执行。
+    # 旧版重试会清空 item.job_id；既有任务历史仍证明该项已经开始过，不能悄悄换配置。
     history = select(ImportJob.id).where(
         ImportJob.batch_id == batch.id, ImportJob.paper_id == ImportBatchItem.paper_id,
     ).exists()
@@ -52,7 +63,7 @@ async def _eligible_items(db, batch, *, include_failed=False):
     scope = and_(ImportBatchItem.job_id.is_(None), ~history)
     if include_failed:
         statuses.append(ImportBatchItemStatus.failed)
-        scope = or_(ImportBatchItem.status == ImportBatchItemStatus.failed, scope)
+        scope = or_(_refreshable_failure(), scope)
     return list(await db.scalars(select(ImportBatchItem).where(
         ImportBatchItem.batch_id == batch.id,
         ImportBatchItem.status.in_(statuses), scope,
@@ -63,7 +74,7 @@ async def _failed_count(db, batch):
     return int(await db.scalar(
         select(func.count()).select_from(ImportBatchItem).where(
             ImportBatchItem.batch_id == batch.id,
-            ImportBatchItem.status == ImportBatchItemStatus.failed,
+            _refreshable_failure(),
         )
     ) or 0)
 

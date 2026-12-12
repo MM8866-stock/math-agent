@@ -217,3 +217,18 @@ def test_flat_blocks_selected_when_client_prefers_nested_v2(tmp_path):
     detections = parse_batch(_pages(2), result)
     assert detections["q0001"].status == "none"
     assert detections["q0002"].status == "found"
+
+
+def test_long_solution_uses_zjw_image_limit(tmp_path):
+    from app.services.zjw.solution_mineru import SolutionPage, write_batch
+
+    # 950 万像素在已封存的组卷网原图上限内，大于通用 PDF 渲染上限。
+    pixels = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 1000, 9500), False)
+    pixels.clear_with(147)
+    png = pixels.tobytes("png")
+    page = SolutionPage("q0001", 1, "a" * 64, hashlib.sha256(png).hexdigest())
+    path = tmp_path / "long.pdf"
+    write_batch([page], lambda _: png, path)
+    with pymupdf.open(path) as doc:
+        assert tuple(doc[0].rect) == (0, 0, 500, 4750)
+        assert doc[0].get_images()[0][2:4] == (1000, 9500)

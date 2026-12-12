@@ -18,6 +18,8 @@ AI_REVIEW_PROMPT_VERSION = "question-ai-review-v1"
 SECONDARY_REVIEW_SKIP_REASONS = (
     "secondary_review_unconfigured", "secondary_review_disabled", "secondary_review_unavailable",
 )
+ZJW_MINERU_PROMPT_VERSION = "zjw-question-vision-v6"
+ZJW_SOLUTION_LOCATOR = "zjw-mineru-v1"
 
 
 def _invalid(reason: str) -> BusinessError:
@@ -213,10 +215,24 @@ def single_vision_enabled(stage_inputs: Mapping[str, object] | None) -> bool:
     return isinstance(stage_inputs, Mapping) and stage_inputs.get("recognition_strategy") == SINGLE_VISION_STRATEGY
 
 
+def uses_solution_locator(inputs: Mapping[str, object]) -> bool:
+    """两个标记必须配套，损坏的解析版快照不能静默回到视觉猜框。"""
+    v6 = inputs.get("extract_prompt_version") == ZJW_MINERU_PROMPT_VERSION
+    if not v6 and "solution_locator" not in inputs:
+        return False
+    if (not v6 or inputs.get("solution_locator") != ZJW_SOLUTION_LOCATOR
+            or inputs.get("pipeline_version") != "zjw-question-llm-v1"
+            or inputs.get("source_edition") != "annotated"):
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "组卷网解析版配图定位策略与识别版本不符")
+    return True
+
+
 def requires_mineru(inputs: object) -> bool:
-    """逐题 AI 和历史单路不读取 OCR 配置；历史逐题双路仍依赖 MinerU。"""
+    """新解析版只需配图定位。学生版和旧逐题单路不依赖 MinerU。"""
 
     ai_review = ai_review_enabled(inputs)
+    if isinstance(inputs, Mapping) and uses_solution_locator(inputs):
+        return True
     return not (
         isinstance(inputs, Mapping)
         and inputs.get("pipeline_version") == "zjw-question-llm-v1"

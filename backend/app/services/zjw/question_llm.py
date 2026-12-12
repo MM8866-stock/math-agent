@@ -32,17 +32,21 @@ from app.models import (
     CandidateStatus,
     File,
     ImportBatch,
+    ImportBatchExecutionStatus,
     ImportJob,
     ImportJobStage,
     ImportJobStatus,
+    ImportJobType,
     QuestionCandidate,
     QuestionType,
 )
 from app.services.imports.artifacts import get_or_create_artifact, store_binary_asset
 from app.services.imports.files import StoredUpload, _unlink_upload_names
-from app.services.imports.limits import MAX_ASSET_BYTES, MAX_QUESTION_IMAGE_BYTES
+from app.services.imports.limits import MAX_ASSET_BYTES, MAX_QUESTION_IMAGE_BYTES, MAX_QUESTIONS, MAX_ZJW_IMAGE_PIXELS
+from app.services.imports.mineru_snapshot import canonical_hash
 from app.services.imports.recognition import (
-    PIPELINE_ZJW_QUESTION, ZJW_SOLUTION_FIGURE_PROMPT_VERSION, load_frozen_model, retired_recognition_error,
+    PIPELINE_ZJW_QUESTION, ZJW_MINERU_PROMPT_VERSION, ZJW_SOLUTION_FIGURE_PROMPT_VERSION,
+    ZJW_SOLUTION_LOCATOR, load_frozen_model, require_zjw_solution_locator, retired_recognition_error,
 )
 from app.services.imports.stages.extract import (
     build_extract_schema,
@@ -83,7 +87,6 @@ from app.services.imports.stages.extract import safe_extract_error
 
 logger = logging.getLogger(__name__)
 _PNG = b"\x89PNG\r\n\x1a\n"
-_MAX_NORMALIZED_IMAGE_PIXELS = 10_000_000
 _MAX_IMAGE_CACHE_BYTES = 48 * 1024 * 1024
 
 
@@ -373,10 +376,15 @@ def _run(db, job_id, token, *, extractor, fetcher, renderer, sleeper) -> None:
     source_url = frozen_inputs.get("source_url")
     if edition not in {"student", "annotated"} or not isinstance(source_url, str):
         raise ImportStageError("ZJW_SOURCE_INVALID", "逐题导入缺少原卷版本或地址", retryable=False)
+    try:
+        use_mineru = require_zjw_solution_locator(frozen_inputs)
+    except BusinessError as exc:
+        raise ImportStageError("ZJW_MINERU_CONFIG_INVALID", str(exc.message), retryable=False) from exc
     fetcher = fetcher or QuestionFetcher()
     policy = _policy(job)
-    jar = _cookie_for(db, job) if edition == "annotated" else None
     cached_html = _load_cached_paper_html(db, job, source_url, edition)
+    # 只剩远端定位的任务消费封存材料，不依赖原站登录仍然有效。
+    jar = _cookie_for(db, job) if edition == "annotated" and (not use_mineru or cached_html is None) else None
     if cached_html is None:
         _set_substage(db, job, token, "collecting")
         db.commit()
@@ -392,6 +400,8 @@ def _run(db, job_id, token, *, extractor, fetcher, renderer, sleeper) -> None:
 
     # 仅对未缓存题目按主机长连接预取去重图片（含跨卷公式磁盘缓存命中），避免 150+ 次重复建连。
     job = _locked(db, job_id, token)
+    if use_mineru and jar is None and any(_cached(job, question) is None for question in questions):
+        jar = _cookie_for(db, job)
     prefetch_urls = _collect_uncached_image_urls(job, questions)
     db.rollback()
     if prefetch_urls and hasattr(fetcher, "prefetch_images"):
@@ -474,6 +484,10 @@ def _run(db, job_id, token, *, extractor, fetcher, renderer, sleeper) -> None:
             calls += 1
             _save_question(db, job_id, token, question["question_key"], prepared, result, frozen_inputs)
             results.append(result)
+    if use_mineru:
+        from app.services.zjw.solution_batches import attach_solution_detections
+
+        results = attach_solution_detections(db, job_id, token, results, frozen_inputs)
     _publish(db, job_id, token, results, calls, frozen_inputs)
 
 
@@ -487,7 +501,7 @@ def _questions(html: str, source_url: str) -> list[dict]:
         raise ImportStageError("QUESTION_SPLIT_UNDETERMINED", "无法确定题目边界", retryable=False)
     questions = []
     for index, question in enumerate(parsed.questions):
-        if len(parsed.questions) > 80:
+        if len(parsed.questions) > MAX_QUESTIONS:
             raise ImportStageError("QUESTION_SPLIT_UNDETERMINED", "题目数量超出逐题导入上限", retryable=False)
         if not (question.content_html or "").strip():
             raise ImportStageError("QUESTION_SPLIT_UNDETERMINED", "无法确定题目边界", retryable=False)
@@ -621,10 +635,13 @@ def _locate_solution_figures(inputs) -> bool:
 
 
 def _input_fingerprint(bundle, content_hash, inputs):
+    runtime_prompt = ZJW_SOLUTION_FIGURE_PROMPT_VERSION if _locate_solution_figures(inputs) else _PROMPT
+    if inputs.get("extract_prompt_version") == ZJW_MINERU_PROMPT_VERSION:
+        runtime_prompt = ZJW_MINERU_PROMPT_VERSION
     return hashlib.sha256(_canonical({
         "bundle_hash": bundle["bundle_hash"], "content_hash": content_hash,
         "prompt": inputs.get("extract_prompt_version") or _PROMPT,
-        "runtime_prompt": ZJW_SOLUTION_FIGURE_PROMPT_VERSION if _locate_solution_figures(inputs) else _PROMPT,
+        "runtime_prompt": runtime_prompt,
         "figure_contract": FIGURE_CONTRACT,
         "binding": inputs.get("extract_binding"), "edition": inputs.get("source_edition"),
     }).encode()).hexdigest()
@@ -975,14 +992,33 @@ def _publish(db, job_id, token, results, calls, frozen_inputs) -> None:
     db.commit()
 
 
+def _solution_release_result(result: dict) -> dict:
+    """保留转写缓存身份，只为候选发布计算包含实际定位结果的指纹。"""
+    identity = {
+        "transcription_fingerprint": result["input_fingerprint"],
+        "solution_locator": ZJW_SOLUTION_LOCATOR,
+        "solution_image_sha256": result["materials"]["solution_image_sha256"],
+        "solution_detection_hash": canonical_hash(result[SOLUTION_FIGURE_FIELD]),
+    }
+    return {**result, "materials": {**result["materials"], **identity}, "input_fingerprint": canonical_hash(identity)}
+
+
 def _write_candidates(db, job_id, token, results, calls, frozen_inputs, *, created_uploads: list[StoredUpload]) -> None:
     job = _locked(db, job_id, token)
     if job.stage_inputs != frozen_inputs:
         raise ImportStageSuperseded("EXTRACT_SUPERSEDED", "本次识别输入快照已变化", retryable=False)
     existing = list(db.scalars(select(QuestionCandidate).where(QuestionCandidate.import_job_id == job.id).order_by(QuestionCandidate.source_order)).all())
+    use_mineru = frozen_inputs.get("extract_prompt_version") == ZJW_MINERU_PROMPT_VERSION
+    if use_mineru:
+        results = [_solution_release_result(result) for result in results]
     actions = plan_candidate_release(existing, results)
-    if any(action["op"] == "supersede" and _protected(action["candidate"]) for action in actions):
-        raise ImportStageError("ZJW_SOURCE_CHANGED", "已有人工内容保持不变，请新建导入", retryable=False)
+    for action in actions:
+        if action["op"] != "supersede":
+            continue
+        candidate = action["candidate"]
+        materials = (candidate.split_evidence or {}).get("materials") or {}
+        if _protected(candidate) or (use_mineru and materials.get("solution_locator") != ZJW_SOLUTION_LOCATOR):
+            raise ImportStageError("ZJW_SOURCE_CHANGED", "已有候选或人工内容保持不变，请新建导入", retryable=False)
     temporary = max([1_000_000_000, *(row.source_order for row in existing)], default=1_000_000_000)
     for action in actions:
         if action["op"] == "supersede":
@@ -1201,7 +1237,8 @@ def _save_question(db, job_id, token, key, prepared, result, frozen_inputs) -> N
     if not result.get("recognition_failure") and all(ref.get("artifact_id") for ref in result["figure_refs"]):
         result["problems"] = [p for p in result["problems"] if p != "figure_asset_missing"]
     result["materials"] = {"crop_pdf_sha256": None, "image_artifact_ids": image_ids, "image_sha256": [part["image_sha256"] for part in bundle["parts"]]}
-    if (result.get(SOLUTION_FIGURE_FIELD) or {}).get("status") == "found":
+    if (frozen_inputs.get("extract_prompt_version") == ZJW_MINERU_PROMPT_VERSION
+            or (result.get(SOLUTION_FIGURE_FIELD) or {}).get("status") == "found"):
         # 独立审核读取原图、原资产以及派生图；用已持有原始字节计入总预算。
         result["materials"]["source_image_bytes"] = sum(len(image) for image in prepared["images"]) + sum(
             len(asset["image"]) for asset in prepared["assets"]
@@ -1317,6 +1354,23 @@ def _claim(db, job_id):
     return {"job_id": job_id, "token": token}
 
 
+def _finish_if_cancelled(db: Session, job: ImportJob) -> bool:
+    """调用方已锁定当前识别尝试。批次取消先提交父状态，随后才逐个标记任务。"""
+    if not job.cancel_requested and job.status != ImportJobStatus.cancelled:
+        if ((job.stage_inputs or {}).get("extract_prompt_version") != ZJW_MINERU_PROMPT_VERSION
+                or job.job_type != ImportJobType.initial_import or job.batch_id is None):
+            return False
+        # 只读已提交的列值，既不复用会话中的旧批次，也不在持有任务锁时反向锁批次。
+        status = db.scalar(select(ImportBatch.execution_status).where(ImportBatch.id == job.batch_id))
+        if status != ImportBatchExecutionStatus.cancelled:
+            return False
+        job.cancel_requested = True
+    job.status = ImportJobStatus.cancelled
+    job.finished_at = datetime.now(timezone.utc)
+    db.commit()
+    return True
+
+
 def _locked(db, job_id, token):
     job = db.get(ImportJob, job_id, with_for_update=True, populate_existing=True)
     state = dict((job.stage_states or {}).get("extracting_questions") or {}) if job is not None else {}
@@ -1324,10 +1378,7 @@ def _locked(db, job_id, token):
             or job.current_stage != ImportJobStage.extracting_questions
             or job.status not in {ImportJobStatus.running, ImportJobStatus.cancelled}):
         raise ImportStageSuperseded("EXTRACT_SUPERSEDED", "逐题识别已由另一次执行接管", retryable=False)
-    if job.cancel_requested or job.status == ImportJobStatus.cancelled:
-        job.status = ImportJobStatus.cancelled
-        job.finished_at = datetime.now(timezone.utc)
-        db.commit()
+    if _finish_if_cancelled(db, job):
         raise ImportStageSuperseded("EXTRACT_CANCELLED", "逐题识别已取消", retryable=False)
     if _lease_expired(state, datetime.now(timezone.utc)):
         raise ImportStageSuperseded("EXTRACT_SUPERSEDED", "逐题识别执行租约已过期", retryable=False)
@@ -1360,10 +1411,7 @@ def _fail(db, job_id, token, code, message, retryable) -> None:
             or _lease_expired(state, datetime.now(timezone.utc))):
         db.rollback()
         return
-    if job.cancel_requested or job.status == ImportJobStatus.cancelled:
-        job.status = ImportJobStatus.cancelled
-        job.finished_at = datetime.now(timezone.utc)
-        db.commit()
+    if _finish_if_cancelled(db, job):
         return
     states = dict(job.stage_states or {})
     states["extracting_questions"] = {**state, "status": "failed", "finished_at": datetime.now(timezone.utc).isoformat(), "error": {"code": code, "message": message, "retryable": retryable}}
@@ -1444,7 +1492,7 @@ def normalize_png(content: bytes) -> bytes:
             if (
                 pixmap.width <= 0
                 or pixmap.height <= 0
-                or pixmap.width * pixmap.height > _MAX_NORMALIZED_IMAGE_PIXELS
+                or pixmap.width * pixmap.height > MAX_ZJW_IMAGE_PIXELS
             ):
                 raise ValueError
             _ = pixmap.samples
@@ -1452,12 +1500,12 @@ def normalize_png(content: bytes) -> bytes:
         if b"<svg" in content[:1024].lower():
             with fitz.open(stream=content, filetype="svg") as document:
                 page = document[0]
-                if page.rect.width * page.rect.height > _MAX_NORMALIZED_IMAGE_PIXELS:
+                if page.rect.width * page.rect.height > MAX_ZJW_IMAGE_PIXELS:
                     raise ValueError
                 pixmap = page.get_pixmap(alpha=True)
         else:
             pixmap = fitz.Pixmap(content)
-        if pixmap.width <= 0 or pixmap.height <= 0 or pixmap.width * pixmap.height > _MAX_NORMALIZED_IMAGE_PIXELS:
+        if pixmap.width <= 0 or pixmap.height <= 0 or pixmap.width * pixmap.height > MAX_ZJW_IMAGE_PIXELS:
             raise ValueError
         rendered = pixmap.tobytes("png")
         if len(rendered) > MAX_ASSET_BYTES:

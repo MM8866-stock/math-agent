@@ -8,9 +8,11 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+from cryptography.fernet import Fernet
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.config import settings
 from app.models import ImportJobStage, ImportJobStatus, PaperQuestion, QuestionCandidate
 from app.services.imports import ai_review
 from app.services.imports.stages import embed
@@ -58,6 +60,7 @@ def source(monkeypatch, count=1):
 
 @pytest.fixture(autouse=True)
 def no_real_gateways(monkeypatch):
+    monkeypatch.setattr(settings, "MODEL_SECRET_ENCRYPTION_KEY", Fernet.generate_key().decode())
     gateway = SimpleNamespace(chat=AsyncMock(side_effect=AssertionError("unexpected external model call")))
     monkeypatch.setattr(pipeline, "get_model_http_gateway", lambda: gateway)
     monkeypatch.setattr(ai_review, "get_model_http_gateway", lambda: gateway)
