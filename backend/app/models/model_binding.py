@@ -110,6 +110,7 @@ class ModelBinding(Base):
         nullable=False,
         server_default="draft",
     )
+    test_run_id: Mapped[uuid.UUID | None] = mapped_column(PG_UUID(as_uuid=True))
     effective_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     retired_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     rollback_protected_until: Mapped[datetime | None] = mapped_column(

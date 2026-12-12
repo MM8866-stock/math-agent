@@ -308,7 +308,7 @@ async def _delete_paper_locked(db, *, paper, jobs, actor, action: str):
         await _append_paper_deleted_audit(db, paper, actor, summary)
     elif creator_job is not None:
         await _append_import_deleted_audit(db, creator_job, actor, summary)
-    batch_ids = {job.batch_id for job in jobs}
+    batch_ids = {job.batch_id for job in jobs if job.batch_id is not None}
     await db.delete(paper)
     for job in jobs:
         await db.delete(job)
@@ -706,6 +706,8 @@ async def _delete_empty_batch(db, batch_id):
     因此先锁定批次行，再在锁内重查剩余任务。
     """
 
+    if batch_id is None:
+        return
     batch = await db.get(ImportBatch, batch_id, with_for_update=True)
     if batch is None:
         return
@@ -911,7 +913,8 @@ def prune_superseded_failed_jobs_sync(
         for file_id in sorted(file_ids, key=str):
             summary.deleted_files += _delete_file_if_unreferenced_sync(db, file_id)
 
-        batch_ids.add(failed_job.batch_id)
+        if failed_job.batch_id is not None:
+            batch_ids.add(failed_job.batch_id)
         cleaned_ids.append(str(failed_job.id))
         db.delete(failed_job)
         summary.deleted_jobs += 1

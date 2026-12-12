@@ -1,12 +1,12 @@
 // 模块职责：前端自动化测试（frontend/tests/integration/settings.test.tsx）。
 
-import { screen, waitFor } from '@testing-library/react'
+import { screen, waitFor, within } from '@testing-library/react'
 import { renderAsAdministrator as render, renderWithAuth, testRegularUser } from '../helpers/authenticated-component-fixture'
 import userEvent from '@testing-library/user-event'
 import { delay, http, HttpResponse } from 'msw'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { EmbeddingTab } from '@/features/settings/EmbeddingTab'
+import { AssignmentPanel } from '@/features/settings/AssignmentPanel'
 import { ModelServiceSettings } from '@/features/settings/ModelServiceSettings'
 import { ProviderTab } from '@/features/settings/ProviderTab'
 import { ReviewPolicySettings } from '@/features/settings/ReviewPolicySettings'
@@ -17,6 +17,7 @@ import type {
   ModelProviderDto,
   ModelProviderModelDto,
 } from '@/lib/api'
+import { modelBindingList, modelBindingPurpose } from '../helpers/model-binding-fixture'
 import { server } from '../msw/server'
 
 
@@ -26,7 +27,7 @@ const embeddingModel: ModelProviderModelDto = {
   display_name: 'Qwen3 Embedding',
   alias: null,
   context_window: 8192,
-  max_output_tokens: 0,
+  max_output_tokens: 4096,
   thinking_levels: [],
   default_thinking_level: null,
   supports_reasoning: false,
@@ -98,7 +99,7 @@ beforeEach(() => {
   server.use(
     http.get(`${BASE}/settings/model-providers`, () => HttpResponse.json([provider])),
     http.get(`${BASE}/settings/model-bindings`, () =>
-      HttpResponse.json([bindingPurpose(null)]),
+      HttpResponse.json(modelBindingList(bindingPurpose(null))),
     ),
     http.get(`${BASE}/settings/review-policy`, () =>
       HttpResponse.json({
@@ -119,10 +120,9 @@ describe('administrator settings', () => {
   it('opens provider tab by default and recognizes backend success connection status', async () => {
     render(<ModelServiceSettings />)
 
-    expect(await screen.findByRole('heading', { name: '服务商连接' })).toBeVisible()
+    expect(await screen.findByRole('button', { name: '添加 AI 服务' })).toBeVisible()
     expect(screen.getByText('连接正常')).toBeVisible()
-    expect(screen.getByTitle('已连通 1/1 个服务商')).toBeVisible()
-    expect(screen.getByLabelText('连接正常')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '服务商已连通 1/1' })).toBeVisible()
     expect(screen.queryByDisplayValue('sk-secret-value')).not.toBeInTheDocument()
   })
 
@@ -130,17 +130,18 @@ describe('administrator settings', () => {
     const pausedActive: ModelBindingDto = { ...activeBinding, enabled: false }
     server.use(
       http.get(`${BASE}/settings/model-bindings`, () =>
-        HttpResponse.json([bindingPurpose(null, pausedActive)]),
+        HttpResponse.json(modelBindingList(bindingPurpose(null, pausedActive))),
       ),
     )
 
     render(<ModelServiceSettings />)
 
-    expect(await screen.findByTitle('当前配置已停用（影响导入查重）')).toBeVisible()
-    expect(screen.getByText('已停用')).toBeVisible()
+    const status = within(await screen.findByRole('region', { name: '模型服务状态' }))
+    expect(status.getByRole('button', { name: '向量模型 · 已停用' })).toBeVisible()
+    expect(status.queryByRole('button', { name: '向量模型 · 就绪' })).not.toBeInTheDocument()
   })
 
-  it('requires all three core crop vision bindings and exposes missing items on readiness pills', async () => {
+  it('shows readiness for required and optional roles and focuses the missing role', async () => {
     const visionModel: ModelProviderModelDto = {
       ...embeddingModel,
       id: 'qwen-vl-max',
@@ -149,44 +150,54 @@ describe('administrator settings', () => {
       supports_embeddings: false,
       supports_images: true,
     }
-    const layoutBinding: ModelBindingDto = {
-      ...activeBinding,
-      id: 'binding-layout',
-      purpose: 'question_layout',
-      model_name: 'qwen-vl-max',
-    }
     const visionBinding: ModelBindingDto = {
       ...activeBinding,
       id: 'binding-vision',
       purpose: 'question_extract_vision',
       model_name: 'qwen-vl-max',
+      parameters: {
+        temperature: 0, top_p: 1, max_output_tokens: 4096, timeout_seconds: 120, max_attempts: 1,
+        max_input_chars: 24000, response_format: 'json_object', prompt_version: 'split-v1', api_path: '/chat/completions',
+      },
     }
     server.use(
       http.get(`${BASE}/settings/model-providers`, () =>
         HttpResponse.json([{ ...provider, models: [embeddingModel, visionModel] }]),
       ),
       http.get(`${BASE}/settings/model-bindings`, () =>
-        HttpResponse.json([
+        HttpResponse.json(modelBindingList(
           bindingPurpose(null),
-          { purpose: 'question_layout', active: layoutBinding, ready: null, draft: null, versions: [layoutBinding], latest_rebuild: null },
-          { purpose: 'question_extract_vision', active: visionBinding, ready: null, draft: null, versions: [visionBinding], latest_rebuild: null },
-        ]),
+          modelBindingPurpose('question_extract_vision', [visionBinding]),
+        )),
       ),
     )
 
+    const user = userEvent.setup()
     render(<ModelServiceSettings />)
 
-    expect(await screen.findByText('缺审核')).toBeVisible()
-    expect(screen.getByText('已就绪')).toBeVisible()
+    const status = within(await screen.findByRole('region', { name: '模型服务状态' }))
+    expect(status.getAllByRole('button')).toHaveLength(5)
+    expect(status.getByRole('button', { name: '二次审核模型 · 未启用（可选）' })).toBeVisible()
+    expect(status.getByRole('button', { name: '视觉识别模型 · 就绪' })).toBeVisible()
+    expect(status.getByRole('button', { name: '向量模型 · 就绪' })).toBeVisible()
+    await user.click(status.getByRole('button', { name: '一次审核模型 · 未配置' }))
+    expect(screen.getByRole('region', { name: '一次审核模型' })).toHaveFocus()
   })
 
   it('keeps the current embedding configuration visible while another version failed', async () => {
     const user = userEvent.setup()
     render(<ModelServiceSettings />)
 
-    await user.click(await screen.findByRole('button', { name: '题目向量' }))
-    expect(await screen.findByText('当前使用')).toBeVisible()
-    expect(screen.getByText('失败')).toBeVisible()
+    await user.click(await screen.findByRole('button', { name: '业务模型分配' }))
+    const embedding = within(screen.getByRole('region', { name: '向量模型' }))
+    expect(embedding.getByText('运行中')).toBeVisible()
+    expect(embedding.getByText('Qwen3 Embedding')).toBeVisible()
+    await user.click(embedding.getByRole('button', { name: '管理配置' }))
+    const versions = within(await screen.findByRole('dialog', { name: '向量模型 · 管理配置' }))
+    const chooser = within(versions.getByRole('combobox', { name: '选择要处理的配置' }))
+    expect(chooser.getByRole('option', { name: /当前使用/ })).toBeInTheDocument()
+    expect(chooser.getByRole('option', { name: /失败/ })).toBeInTheDocument()
+    expect(versions.getByRole('button', { name: '继续配置' })).toBeEnabled()
     expect(screen.queryByText('当前检索仍使用原配置')).not.toBeInTheDocument()
   })
 
@@ -194,23 +205,24 @@ describe('administrator settings', () => {
     const quarantined: ModelBindingDto = { ...activeBinding, namespace_state: 'quarantined' }
     server.use(
       http.get(`${BASE}/settings/model-bindings`, () =>
-        HttpResponse.json([bindingPurpose(rebuild('failed', 0.5), quarantined)]),
+        HttpResponse.json(modelBindingList(bindingPurpose(rebuild('failed', 0.5), quarantined))),
       ),
     )
     const user = userEvent.setup()
     render(<ModelServiceSettings />)
 
-    await user.click(await screen.findByRole('button', { name: '题目向量' }))
-    expect(await screen.findByText('当前使用')).toBeVisible()
+    await user.click(await screen.findByRole('button', { name: '业务模型分配' }))
+    const embedding = within(screen.getByRole('region', { name: '向量模型' }))
+    expect(embedding.getByText('异常')).toBeVisible()
+    expect(embedding.getByText(/检索和新导入暂不可用/)).toBeVisible()
     expect(screen.queryByText('当前检索仍使用原配置')).not.toBeInTheDocument()
-    expect(screen.queryByText('检索保持暂停，请重试修复任务。')).not.toBeInTheDocument()
   })
 
   it('restores the latest rebuild from the server for another administrator', async () => {
     let rebuildRead = false
     server.use(
       http.get(`${BASE}/settings/model-bindings`, () =>
-        HttpResponse.json([bindingPurpose(rebuild('failed', 0.5))]),
+        HttpResponse.json(modelBindingList(bindingPurpose(rebuild('failed', 0.5)))),
       ),
       http.get(`${BASE}/settings/embedding-rebuilds/rebuild-1`, () => {
         rebuildRead = true
@@ -220,7 +232,7 @@ describe('administrator settings', () => {
     const user = userEvent.setup()
     render(<ModelServiceSettings />)
 
-    await user.click(await screen.findByRole('button', { name: '题目向量' }))
+    await user.click(await screen.findByRole('button', { name: '业务模型分配' }))
     expect(await screen.findByText('50%')).toBeVisible()
     expect(screen.getByRole('button', { name: '重试失败项' })).toBeEnabled()
     await waitFor(() => {
@@ -232,7 +244,7 @@ describe('administrator settings', () => {
   it('delegates the embedding model contract to the configured provider model', async () => {
     let draftPayload: unknown = null
     server.use(
-      http.post(`${BASE}/settings/model-bindings/question-embedding/drafts`, async ({ request }) => {
+      http.post(`${BASE}/settings/model-bindings/question_embedding/drafts`, async ({ request }) => {
         draftPayload = await request.json()
         return HttpResponse.json({ ...failedBinding, status: 'draft' })
       }),
@@ -240,15 +252,14 @@ describe('administrator settings', () => {
     const user = userEvent.setup()
     render(<ModelServiceSettings />)
 
-    await user.click(await screen.findByRole('button', { name: '题目向量' }))
-    await user.click(await screen.findByRole('button', { name: '添加配置' }))
-    const drawer = await screen.findByRole('dialog', { name: '添加题目向量配置' })
-    expect(screen.queryByRole('textbox', { name: 'Embedding 模型' })).not.toBeInTheDocument()
-    expect(screen.queryByText('固定输出维度 1024', { exact: false })).not.toBeInTheDocument()
-    await user.selectOptions(screen.getByLabelText('题目向量模型'), embeddingModel.id)
-    const submitButtons = screen.getAllByRole('button', { name: '添加配置' })
-    await user.click(submitButtons[submitButtons.length - 1])
-    void drawer
+    await user.click(await screen.findByRole('button', { name: '业务模型分配' }))
+    const embedding = within(screen.getByRole('region', { name: '向量模型' }))
+    await user.click(embedding.getByRole('button', { name: '更换模型' }))
+    const drawer = within(await screen.findByRole('dialog', { name: '向量模型 · 更换模型' }))
+    expect(drawer.queryByRole('textbox', { name: 'Embedding 模型' })).not.toBeInTheDocument()
+    expect(drawer.queryByText('固定输出维度 1024', { exact: false })).not.toBeInTheDocument()
+    await user.selectOptions(drawer.getByLabelText('模型'), embeddingModel.id)
+    await user.click(drawer.getByRole('button', { name: '仅保存草稿' }))
 
     await waitFor(() => expect(draftPayload).toEqual({
       provider_id: 'provider-1',
@@ -268,14 +279,12 @@ describe('administrator settings', () => {
     )
     const onRefresh = vi.fn().mockResolvedValue(undefined)
     const { rerender } = render(
-      <EmbeddingTab purpose={bindingPurpose(null)} providers={[provider]} onRefresh={onRefresh} />,
+      <AssignmentPanel purposes={[bindingPurpose(null)]} providers={[provider]} onRefresh={onRefresh} />,
     )
     await waitFor(() => expect(restoreStarted).toBe(true))
 
     rerender(
-      <EmbeddingTab
-        purpose={bindingPurpose(rebuild('failed', 0.3, 'rebuild-new'))}
-        providers={[provider]}
+      <AssignmentPanel purposes={[bindingPurpose(rebuild('failed', 0.3, 'rebuild-new'))]} providers={[provider]}
         onRefresh={onRefresh}
       />,
     )
@@ -291,20 +300,18 @@ describe('administrator settings', () => {
     const onRefresh = vi.fn().mockResolvedValue(undefined)
     const oldPurpose = bindingPurpose(rebuild('failed', 0.2, 'rebuild-old'))
     const { rerender } = render(
-      <EmbeddingTab purpose={oldPurpose} providers={[provider]} onRefresh={onRefresh} />,
+      <AssignmentPanel purposes={[oldPurpose]} providers={[provider]} onRefresh={onRefresh} />,
     )
     expect(screen.getByText('20%')).toBeVisible()
 
     rerender(
-      <EmbeddingTab
-        purpose={bindingPurpose(rebuild('failed', 0.4, 'rebuild-new'))}
-        providers={[provider]}
+      <AssignmentPanel purposes={[bindingPurpose(rebuild('failed', 0.4, 'rebuild-new'))]} providers={[provider]}
         onRefresh={onRefresh}
       />,
     )
     expect(await screen.findByText('40%')).toBeVisible()
 
-    rerender(<EmbeddingTab purpose={oldPurpose} providers={[provider]} onRefresh={onRefresh} />)
+    rerender(<AssignmentPanel purposes={[oldPurpose]} providers={[provider]} onRefresh={onRefresh} />)
     await delay(0)
     expect(screen.getByText('40%')).toBeVisible()
     expect(screen.queryByText('20%')).not.toBeInTheDocument()
@@ -369,8 +376,8 @@ describe('administrator settings', () => {
     const user = userEvent.setup()
     render(<ModelServiceSettings />)
 
-    await user.click(await screen.findByRole('button', { name: '题目向量' }))
-    expect(await screen.findByText('重新向量化')).toBeVisible()
+    await user.click(await screen.findByRole('button', { name: '业务模型分配' }))
+    expect(await screen.findByRole('heading', { name: '重新向量化 · Qwen3 Embedding' })).toBeVisible()
     await user.click(screen.getByRole('button', { name: '重试失败项' }))
 
     await waitFor(() => expect(retryRequested).toBe(true))
@@ -389,14 +396,29 @@ describe('administrator settings', () => {
         return HttpResponse.json(rebuild(requestCount >= 3 ? 'completed' : 'running', requestCount >= 3 ? 1 : 0.4))
       }),
     )
-    const user = userEvent.setup()
-    render(<ModelServiceSettings />)
-
-    await user.click(await screen.findByRole('button', { name: '题目向量' }))
-    expect(await screen.findByText('重新向量化')).toBeVisible()
-    await waitFor(() => expect(requestCount).toBeGreaterThanOrEqual(3), { timeout: 6500 })
-    expect(screen.getByText('100%')).toBeVisible()
-  }, 8000)
+    // 压缩两次轮询等待，仍检查实际调度的基础间隔和失败退避。
+    const timers: Window = window
+    const schedule = timers.setTimeout.bind(timers)
+    const waits: number[] = []
+    const timer = vi.spyOn(timers, 'setTimeout').mockImplementation((handler, delay, ...args) => {
+      if (delay === 2000 || delay === 4000) {
+        waits.push(delay)
+        return schedule(handler, 10, ...args)
+      }
+      return schedule(handler, delay, ...args)
+    })
+    try {
+      const user = userEvent.setup()
+      render(<ModelServiceSettings />)
+      await user.click(await screen.findByRole('button', { name: '业务模型分配' }))
+      expect(await screen.findByText('100%')).toBeVisible()
+      expect(requestCount).toBeGreaterThanOrEqual(3)
+      expect(waits).toContain(2000)
+      expect(waits).toContain(4000)
+    } finally {
+      timer.mockRestore()
+    }
+  })
 
   it('accepts worker-reset progress and terminal status from authoritative polling', async () => {
     let requestCount = 0
@@ -416,17 +438,13 @@ describe('administrator settings', () => {
     const onRefresh = vi.fn(async () => {
       if (!view.rerender) throw new Error('view is not mounted')
       view.rerender(
-        <EmbeddingTab
-          purpose={bindingPurpose(rebuild('running', 0.5))}
-          providers={[provider]}
+        <AssignmentPanel purposes={[bindingPurpose(rebuild('running', 0.5))]} providers={[provider]}
           onRefresh={onRefresh}
         />,
       )
     })
     view.rerender = render(
-      <EmbeddingTab
-        purpose={bindingPurpose(rebuild('running', 0.5))}
-        providers={[provider]}
+      <AssignmentPanel purposes={[bindingPurpose(rebuild('running', 0.5))]} providers={[provider]}
         onRefresh={onRefresh}
       />,
     ).rerender
@@ -451,9 +469,7 @@ describe('administrator settings', () => {
     const user = userEvent.setup()
     const onRefresh = vi.fn().mockResolvedValue(undefined)
     const view = render(
-      <EmbeddingTab
-        purpose={bindingPurpose(rebuild('failed', 0))}
-        providers={[provider]}
+      <AssignmentPanel purposes={[bindingPurpose(rebuild('failed', 0))]} providers={[provider]}
         onRefresh={onRefresh}
       />,
     )
@@ -461,9 +477,7 @@ describe('administrator settings', () => {
     await waitFor(() => expect(rebuildRead).toBe(true))
 
     view.rerender(
-      <EmbeddingTab
-        purpose={bindingPurpose(rebuild('running', 0.2, 'rebuild-1', 1))}
-        providers={[provider]}
+      <AssignmentPanel purposes={[bindingPurpose(rebuild('running', 0.2, 'rebuild-1', 1))]} providers={[provider]}
         onRefresh={onRefresh}
       />,
     )
@@ -487,18 +501,14 @@ describe('administrator settings', () => {
     )
     const onRefresh = vi.fn().mockResolvedValue(undefined)
     const view = render(
-      <EmbeddingTab
-        purpose={bindingPurpose(rebuild('running', 0.1, 'rebuild-1', 0))}
-        providers={[provider]}
+      <AssignmentPanel purposes={[bindingPurpose(rebuild('running', 0.1, 'rebuild-1', 0))]} providers={[provider]}
         onRefresh={onRefresh}
       />,
     )
 
     await waitFor(() => expect(requestCount).toBe(1), { timeout: 3000 })
     view.rerender(
-      <EmbeddingTab
-        purpose={bindingPurpose(rebuild('running', 0.2, 'rebuild-1', 1))}
-        providers={[provider]}
+      <AssignmentPanel purposes={[bindingPurpose(rebuild('running', 0.2, 'rebuild-1', 1))]} providers={[provider]}
         onRefresh={onRefresh}
       />,
     )
@@ -525,17 +535,13 @@ describe('administrator settings', () => {
     }
     const onRefresh = vi.fn(async () => {
       view.rerender?.(
-        <EmbeddingTab
-          purpose={bindingPurpose(rebuild('running', 0.4))}
-          providers={[provider]}
+        <AssignmentPanel purposes={[bindingPurpose(rebuild('running', 0.4))]} providers={[provider]}
           onRefresh={onRefresh}
         />,
       )
     })
     view.rerender = render(
-      <EmbeddingTab
-        purpose={bindingPurpose(rebuild('running', 0.4))}
-        providers={[provider]}
+      <AssignmentPanel purposes={[bindingPurpose(rebuild('running', 0.4))]} providers={[provider]}
         onRefresh={onRefresh}
       />,
     ).rerender
@@ -564,7 +570,7 @@ describe('administrator settings', () => {
     const user = userEvent.setup()
     render(<ModelServiceSettings />)
 
-    await user.click(await screen.findByRole('button', { name: '题目向量' }))
+    await user.click(await screen.findByRole('button', { name: '业务模型分配' }))
     expect(await screen.findByText('20%')).toBeVisible()
     await delay(2100)
     await user.click(screen.getByRole('button', { name: '取消重建' }))
@@ -584,7 +590,7 @@ describe('administrator settings', () => {
       }),
     )
     const user = userEvent.setup()
-    const onRefresh = vi.fn().mockRejectedValue(new Error('refresh failed'))
+    const onRefresh = vi.fn().mockRejectedValueOnce(new Error('refresh failed')).mockResolvedValue(undefined)
     renderProviderTab(onRefresh)
 
     await user.click(screen.getByRole('button', { name: '编辑' }))
@@ -593,10 +599,13 @@ describe('administrator settings', () => {
     await user.type(name, '新名称')
     await user.click(screen.getByRole('button', { name: '保存服务' }))
 
-    expect(await screen.findByText('服务已保存，但配置列表刷新失败，请刷新页面确认最新状态。')).toBeVisible()
+    expect(await screen.findByText('服务已保存，但配置列表刷新失败，请重新读取最新状态。')).toBeVisible()
     expect(patched).toBe(true)
-    expect(onRefresh).toHaveBeenCalled()
-    expect(screen.getByRole('heading', { name: '编辑 AI 服务' })).toBeVisible()
+    const dialog = within(screen.getByRole('dialog', { name: '编辑 AI 服务' }))
+    expect(dialog.getByRole('button', { name: '保存服务' })).toBeDisabled()
+    await user.click(dialog.getByRole('button', { name: '重新读取' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '编辑 AI 服务' })).not.toBeInTheDocument())
+    expect(onRefresh).toHaveBeenCalledTimes(2)
   })
 
   it('tests a saved provider from the list without sending the stored key', async () => {
@@ -727,8 +736,8 @@ describe('administrator settings', () => {
         providerBindings={new Map([
           ['provider-disabled', {
             protectedPurposes: [],
-            historicalPurposes: ['question_layout', 'question_review'],
-            allPurposes: ['question_layout', 'question_review'],
+            historicalPurposes: ['question_extract_vision', 'question_review'],
+            allPurposes: ['question_extract_vision', 'question_review'],
           }],
         ])}
         onSelectTab={onSelectTab}
@@ -738,11 +747,11 @@ describe('administrator settings', () => {
 
     expect(screen.getByText('连接测试失败')).toBeVisible()
     expect(screen.queryByText('处理失败')).not.toBeInTheDocument()
-    expect(screen.getByText(/删除前需先清理绑定：题目定位模型、审核模型（均为已停用历史配置）/)).toBeVisible()
+    expect(screen.getByText(/删除前需先清理绑定：视觉识别模型、一次审核模型（均为未生效配置）/)).toBeVisible()
     expect(screen.getByRole('button', { name: '删除' })).toBeDisabled()
 
-    await user.click(screen.getByRole('button', { name: '前往裁剪模型' }))
-    expect(onSelectTab).toHaveBeenCalledWith('crop')
+    await user.click(screen.getByRole('button', { name: '前往视觉识别模型' }))
+    expect(onSelectTab).toHaveBeenCalledWith('question_extract_vision')
 
     await user.click(screen.getByRole('button', { name: '启用' }))
     await user.click(await screen.findByRole('button', { name: '确认启用' }))
@@ -752,63 +761,22 @@ describe('administrator settings', () => {
     expect(onRefresh).toHaveBeenCalled()
   })
 
-  it('shows provider name and disabled badge on embedding binding rows', async () => {
+  it('identifies the configured provider and prevents resuming a paused vector role when the provider is disabled', () => {
     const disabledProvider: ModelProviderDto = { ...provider, enabled: false }
     render(
-      <EmbeddingTab
-        purpose={bindingPurpose(null, { ...activeBinding, enabled: false })}
-        providers={[disabledProvider]}
+      <AssignmentPanel purposes={[bindingPurpose(null, { ...activeBinding, enabled: false })]} providers={[disabledProvider]}
         onRefresh={vi.fn().mockResolvedValue(undefined)}
       />,
     )
 
-    expect(screen.getAllByText('服务商已停用').length).toBeGreaterThan(0)
-    expect(screen.getAllByText(/硅基流动 · 配置版本/).length).toBeGreaterThan(0)
-    expect(screen.getByRole('button', { name: '启用' })).toBeDisabled()
+    const embedding = within(screen.getByRole('region', { name: '向量模型' }))
+    expect(embedding.getByText('Qwen3 Embedding')).toBeVisible()
+    expect(embedding.getByText(/硅基流动/)).toBeVisible()
+    expect(embedding.getByText('已停用')).toBeVisible()
+    expect(embedding.getByRole('button', { name: '恢复启用' })).toBeDisabled()
   })
 
-  it('opens price dialog directly from provider card model pill', async () => {
-    let pricePayload: unknown = null
-    const pricedProvider: ModelProviderDto = {
-      ...provider,
-      models: [{ ...embeddingModel, provider_model_id: 'pm-1' }],
-    }
-    server.use(
-      http.put(`${BASE}/settings/model-prices/pm-1`, async ({ request }) => {
-        pricePayload = await request.json()
-        return HttpResponse.json({
-          provider_model_id: 'pm-1',
-          input_price: '0.50',
-          output_price: '1.50',
-          price_updated_at: '2026-07-14T00:00:00Z',
-          backfilled: 0,
-        })
-      }),
-    )
-    const user = userEvent.setup()
-    const onRefresh = vi.fn().mockResolvedValue(undefined)
-    render(
-      <ProviderTab
-        providers={[pricedProvider]}
-        boundProviderIds={new Set()}
-        protectedProviderIds={new Set()}
-        onRefresh={onRefresh}
-      />,
-    )
 
-    await user.click(screen.getByRole('button', { name: /Qwen3 Embedding.*设置单价/ }))
-    await user.type(screen.getByLabelText('输入单价'), '0.50')
-    await user.type(screen.getByLabelText('输出单价'), '1.50')
-    await user.click(screen.getByRole('button', { name: '保存' }))
-
-    await waitFor(() => expect(pricePayload).toMatchObject({
-      input_price: '0.50',
-      output_price: '1.50',
-      backfill_unpriced: true,
-    }))
-    expect(await screen.findByText(`已更新 ${embeddingModel.id} 的单价配置。`)).toBeVisible()
-    expect(onRefresh).toHaveBeenCalled()
-  })
 })
 
 function renderProviderTab(onRefresh: () => Promise<void> = vi.fn().mockResolvedValue(undefined)) {
@@ -826,14 +794,7 @@ function bindingPurpose(
   latestRebuild: ReturnType<typeof rebuild> | null,
   active: ModelBindingDto = activeBinding,
 ): ModelBindingPurposeDto {
-  return {
-    purpose: 'question_embedding',
-    active,
-    ready: null,
-    draft: failedBinding,
-    versions: [failedBinding, active],
-    latest_rebuild: latestRebuild,
-  }
+  return modelBindingPurpose('question_embedding', [failedBinding, active], latestRebuild)
 }
 
 function rebuild(status: string, progress: number, id = 'rebuild-1', retryCount = 0) {

@@ -8,7 +8,7 @@ import pytest
 
 
 from app.schemas.settings import ModelBindingResponse, QuestionSplitParameters
-from app.services.imports.recognition import _output_tokens
+from app.services.settings.model_capabilities import model_request_parameters
 from app.services.questions.duplicate_matcher import decide_duplicate
 from app.services.questions.quality_router import ReviewPolicySnapshot
 
@@ -17,7 +17,7 @@ def test_sparse_response_is_selected_by_purpose_not_timeout():
     for timeout in (120, 301):
         response = ModelBindingResponse(
             id=uuid.uuid4(),
-            purpose="question_layout",
+            purpose="question_extract_vision",
             provider_id=uuid.uuid4(),
             model_name="test",
             parameters={"timeout_seconds": timeout},
@@ -34,7 +34,7 @@ def test_sparse_response_is_selected_by_purpose_not_timeout():
 
 def test_reasoning_does_not_enlarge_explicit_output_budget():
     assert (
-        _output_tokens({"max_output_tokens": 4096, "supports_reasoning": True}) == 4096
+        model_request_parameters({}, {"max_output_tokens": 4096, "supports_reasoning": True})["max_output_tokens"] == 4096
     )
 
 

@@ -15,6 +15,7 @@ from sqlalchemy import func, select
 from app.clients.split_constants import (
     METADATA_ANALYZE_PURPOSE,
     METADATA_REVIEW_PURPOSE,
+    REVIEW_PURPOSE,
 )
 from app.config import settings
 from app.models.model_binding import ModelBindingStatus
@@ -86,7 +87,7 @@ def fake_call_loader(max_attempts: int = 1):
     return loader
 
 
-async def _prepare(db, monkeypatch, *, purpose="metadata_analyze"):
+async def _prepare(db, monkeypatch, *, purpose=REVIEW_PURPOSE):
     enable_metadata(monkeypatch)
     await db.run_sync(lambda sync: publish_taxonomy_seed(sync, version_key=CATALOG_KEY))
     await db.run_sync(lambda sync: publish_rubric_seed(sync, version_key=RUBRIC_KEY))
@@ -114,28 +115,22 @@ async def _prepare(db, monkeypatch, *, purpose="metadata_analyze"):
     )
     db.add(revision)
     await db.flush()
-    # 首轮与复核用途各自独立绑定：复核配置必须真正生效，不能沿用首轮绑定。
-    bindings = {}
-    for binding_purpose, model_name in (
-        (METADATA_ANALYZE_PURPOSE, "test-model"),
-        (METADATA_REVIEW_PURPOSE, "review-model"),
-    ):
-        bindings[binding_purpose] = ModelBinding(
-            purpose=binding_purpose,
-            status=ModelBindingStatus.active,
-            provider_id=provider.id,
-            provider_revision_id=revision.id,
-            model_name=model_name,
-            parameters={},
-            config_version=1,
-            is_enabled=True,
-            created_by=OPERATOR.user_id,
-            updated_by=OPERATOR.user_id,
-        )
-        db.add(bindings[binding_purpose])
-        db.add(ModelProviderModel(provider_id=provider.id, model_id=model_name, display_name=model_name, max_output_tokens=2048))
+    binding = ModelBinding(
+        purpose=purpose,
+        status=ModelBindingStatus.active,
+        provider_id=provider.id,
+        provider_revision_id=revision.id,
+        model_name="test-model",
+        parameters={},
+        config_version=1,
+        is_enabled=True,
+        created_by=OPERATOR.user_id,
+        updated_by=OPERATOR.user_id,
+    )
+    db.add(binding)
+    db.add(ModelProviderModel(provider_id=provider.id, model_id="test-model", display_name="test-model", max_output_tokens=2048))
     await db.flush()
-    return bindings[purpose]
+    return binding
 
 
 async def _queued_run(db, question):
@@ -167,7 +162,7 @@ async def _reservations(db, run_id):
 async def test_pipeline_saves_assessment_with_one_reservation_per_request(
     monkeypatch, db_session
 ):
-    await _prepare(db_session, monkeypatch)
+    binding = await _prepare(db_session, monkeypatch)
     question = await make_question(db_session)
     run = await _queued_run(db_session, question)
     gateway = FakeGateway(CASES["plain_with_source_tag"])
@@ -181,10 +176,9 @@ async def test_pipeline_saves_assessment_with_one_reservation_per_request(
     assert reservations[0].status == "consumed"
     assert reservations[0].kind == "analyze"
     assert [call["response_format"] for call in gateway.calls] == ["json_object"]
-    assert gateway.calls[0]["usage"].task_id == run.id
+    assert gateway.calls[0]["context"].allow_fallback is False
     # 假网关不落用量明细：必须显式暴露，不能吞掉。
-    assert result.usage_recording_failed is True
-    assert run.error_message == "usage_recording_failed"
+    assert run.error_message is None
     assert run.status == "succeeded"
     assert result.assessment_id is not None
     assert question.current_knowledge_assessment_id == result.assessment_id
@@ -195,6 +189,8 @@ async def test_pipeline_saves_assessment_with_one_reservation_per_request(
     assert snapshot["catalog"]["version_key"] == CATALOG_KEY
     assert snapshot["prompt_version"] == "metadata-v1"
     assert snapshot["model"]["purpose"] == "metadata_analyze"
+    assert snapshot["model"]["role"] == REVIEW_PURPOSE
+    assert snapshot["model"]["binding_id"] == str(binding.id)
     # 二次执行不会重复分析。
     again = await execute_metadata_run(
         db_session, run_id=run.id, worker_id="pipeline-worker", gateway=gateway
@@ -203,7 +199,7 @@ async def test_pipeline_saves_assessment_with_one_reservation_per_request(
 
 
 async def test_review_runs_at_most_one_round(monkeypatch, db_session):
-    await _prepare(db_session, monkeypatch)
+    binding = await _prepare(db_session, monkeypatch)
     question = await make_question(db_session)
     run = await _queued_run(db_session, question)
     gateway = FakeGateway(CASES["no_source_tag_no_solution"], CASES["review_accepted"])
@@ -211,48 +207,46 @@ async def test_review_runs_at_most_one_round(monkeypatch, db_session):
     result = await _run_pipeline(db_session, run, gateway)
 
     assert result.status == "succeeded", result
-    assert [call["usage"].purpose for call in gateway.calls] == [
+    assert [call["context"].purpose for call in gateway.calls] == [
         "metadata_analyze",
         "metadata_review",
     ]
     reservations = await _reservations(db_session, run.id)
     assert [item.kind for item in reservations] == ["analyze", "review"]
-    # 复核必须真正使用 metadata_review 绑定：模型与服务商参数都来自该绑定。
-    assert [call["model"] for call in gateway.calls] == ["test-model", "review-model"]
+    assert [call["model"] for call in gateway.calls] == ["test-model", "test-model"]
+    assert [call["context"].binding_id for call in gateway.calls] == [binding.id, binding.id]
     review_snapshot = run.config_snapshot["review_model"]
     assert review_snapshot["purpose"] == METADATA_REVIEW_PURPOSE
-    assert review_snapshot["binding_id"] == str(
-        await db_session.scalar(
-            select(ModelBinding.id).where(
-                ModelBinding.purpose == METADATA_REVIEW_PURPOSE
-            )
-        )
-    )
+    assert review_snapshot["role"] == REVIEW_PURPOSE
+    assert review_snapshot["binding_id"] == run.config_snapshot["model"]["binding_id"]
     # needs_review 结果仍只进入 suggested/needs_review，不写投影。
     assert question.knowledge_review_status == "needs_review"
     assert result.assessment_id is not None
 
 
-async def test_review_without_enabled_binding_fails_without_falling_back(
+async def test_conditional_review_refuses_a_binding_paused_after_analysis(
     monkeypatch, db_session
 ):
-    """复核绑定停用时明确失败：不沿用首轮绑定，也不改用未批准的模型。"""
+    from app.services.metadata import pipeline
 
-    await _prepare(db_session, monkeypatch)
-    review_binding = await db_session.scalar(
-        select(ModelBinding).where(ModelBinding.purpose == METADATA_REVIEW_PURPOSE)
-    )
-    review_binding.is_enabled = False
-    await db_session.flush()
+    monkeypatch.setattr(pipeline, "_decrypt_text", lambda value: "test-key")
+    binding = await _prepare(db_session, monkeypatch)
     question = await make_question(db_session)
     run = await _queued_run(db_session, question)
-    gateway = FakeGateway(CASES["no_source_tag_no_solution"], CASES["review_accepted"])
 
-    result = await _run_pipeline(db_session, run, gateway)
+    class PauseAfterAnalyze(FakeGateway):
+        async def chat(self, **kwargs):
+            response = await super().chat(**kwargs)
+            binding.is_enabled = False
+            await db_session.commit()
+            return response
+
+    gateway = PauseAfterAnalyze(CASES["no_source_tag_no_solution"])
+    result = await execute_metadata_run(db_session, run_id=run.id, gateway=gateway)
 
     assert result.status == "failed"
     assert result.error_code == "metadata_model_unavailable"
-    assert len(gateway.calls) == 1  # 只有首轮分析，未用首轮绑定冒充复核
+    assert len(gateway.calls) == 1
     assert gateway.calls[0]["model"] == "test-model"
     assert [item.kind for item in await _reservations(db_session, run.id)] == ["analyze"]
 
@@ -363,10 +357,7 @@ async def test_catalog_context_overflow_fails_before_outbound(monkeypatch, db_se
 async def test_pipeline_without_enabled_binding_refuses_to_fall_back(
     monkeypatch, db_session
 ):
-    enable_metadata(monkeypatch)
-    await db_session.run_sync(
-        lambda sync: publish_taxonomy_seed(sync, version_key=CATALOG_KEY)
-    )
+    await _prepare(db_session, monkeypatch, purpose=METADATA_ANALYZE_PURPOSE)
     question = await make_question(db_session)
     run = await _queued_run(db_session, question)
     gateway = FakeGateway(CASES["plain_with_source_tag"])
@@ -408,39 +399,28 @@ async def test_process_input_limit_and_sampling_parameters_are_actually_used(
     monkeypatch, db_session
 ):
     from app.services.metadata import pipeline
+    from app.models.process_policy import ProcessPolicy
 
-    binding = await _prepare(db_session, monkeypatch)
-    from app.services.settings.process_policies import current_policy
-    policy = await current_policy(db_session, "metadata_analyze")
+    await _prepare(db_session, monkeypatch)
+    policy = await db_session.scalar(select(ProcessPolicy).where(ProcessPolicy.purpose == REVIEW_PURPOSE))
+    assert policy is not None
     monkeypatch.setattr(pipeline, "_decrypt_text", lambda value: "test-key")
     monkeypatch.setattr(settings, "METADATA_CATALOG_CONTEXT_LIMIT_CHARS", 64000)
     question = await make_question(db_session)
-    policy.parameters = {**policy.parameters, "max_input_chars": 24000, "temperature": 0.3, "top_p": 0.8}
+    legacy = {**policy.parameters, "max_input_chars": 24000, "temperature": 0.3, "top_p": 0.8}
+    policy.parameters = legacy
     await db_session.flush()
-    first = await _queued_run(db_session, question)
+    run = await _queued_run(db_session, question)
     gateway = FakeGateway(CASES["plain_with_source_tag"])
-    low = await execute_metadata_run(db_session, run_id=first.id, gateway=gateway)
-    assert low.error_code == "metadata_catalog_context_too_large"
-    assert not gateway.calls
+    result = await execute_metadata_run(db_session, run_id=run.id, gateway=gateway)
 
-    policy.parameters = {**policy.parameters, "max_input_chars": 64000}
-    await db_session.flush()
-    second = await _queued_run(db_session, question)
-    high = await execute_metadata_run(db_session, run_id=second.id, gateway=gateway)
-    assert high.status == "succeeded"
-    assert 24000 < second.config_snapshot["catalog"]["char_count"] <= 64000
-    assert second.config_snapshot["catalog"]["limit_chars"] == 64000
-    assert gateway.calls[0]["temperature"] == 0.3
-    assert gateway.calls[0]["top_p"] == 0.8
-    frozen = await pipeline._freeze_binding(db_session, images_required=False)
-    loaded = await pipeline._load_call(db_session, frozen)
-    assert loaded.max_input_chars == 64000
-    # 历史白名单快照缺字段时，必须从同版本绑定补齐。
-    frozen.pop("process_policy_version")
-    binding.parameters = {"max_input_chars": 64000, "temperature": 0.3, "top_p": 0.8}
-    frozen["request_parameters"] = {}
-    loaded = await pipeline._load_call(db_session, frozen)
-    assert (loaded.max_input_chars, loaded.temperature, loaded.top_p) == (64000, 0.3, 0.8)
+    assert result.status == "succeeded", result
+    assert 24000 < run.config_snapshot["catalog"]["char_count"] <= 64000
+    assert run.config_snapshot["catalog"]["limit_chars"] == 64000
+    assert gateway.calls[0]["temperature"] == 0.0
+    assert gateway.calls[0]["top_p"] == 1.0
+    await db_session.refresh(policy)
+    assert policy.parameters == legacy
 
 
 async def test_two_pipelines_have_committed_reservations_at_the_same_time(

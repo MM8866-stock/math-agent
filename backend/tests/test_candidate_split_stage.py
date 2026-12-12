@@ -46,8 +46,9 @@ USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 @pytest.fixture(autouse=True)
 def isolated_split_model(monkeypatch):
     """只替换外部模型边界；未显式配置结果的测试不允许意外调用模型。"""
-    def frozen_model(_db, snapshot, *, images):
-        assert snapshot == {"test_frozen_model": "split-v1"} and images is False
+    def frozen_model(_db, snapshot, *, purpose, images):
+        assert purpose == "question_split" and images is False
+        assert snapshot == {"test_frozen_model": "split-v1"}
         return SimpleNamespace(timeout_seconds=1)
     monkeypatch.setattr("app.services.imports.recognition.load_frozen_model", frozen_model)
 
@@ -61,7 +62,7 @@ def _set_model_chunks(monkeypatch, chunks):
     """返回固定分块样例，不执行规则切题，也不替换真实门禁和发布逻辑。"""
     model_chunks = [replace(chunk, metadata={**chunk.metadata, "source": "llm"}) for chunk in chunks]
 
-    def split(_markdown, _model, *, content_list, before_call, task_id):
+    def split(_markdown, _model, *, content_list, before_call):
         before_call()
         return model_chunks
 

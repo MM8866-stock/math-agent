@@ -14,10 +14,8 @@ import pytest
 from cryptography.fernet import Fernet
 
 from app.api.dependencies import Identity, UserRole
-from app.clients.split_constants import (
-    QUESTION_ENRICHMENT_PURPOSE,
-    QUESTION_RETRIEVAL_EMBEDDING_PURPOSE,
-)
+from app.clients.embedding_constants import QUESTION_EMBEDDING_PURPOSE
+from app.clients.split_constants import REVIEW_PURPOSE
 from app.config import settings
 from app.models import (
     ImportBatch,
@@ -141,8 +139,8 @@ async def _seed_bindings(db):
     )
     await db.flush()
     for purpose, model_name in (
-        (QUESTION_ENRICHMENT_PURPOSE, "chat-model"),
-        (QUESTION_RETRIEVAL_EMBEDDING_PURPOSE, "embedding-model"),
+        (REVIEW_PURPOSE, "chat-model"),
+        (QUESTION_EMBEDDING_PURPOSE, "embedding-model"),
     ):
         provider = ModelProvider(
             display_name=f"approval-provider-{uuid.uuid4().hex[:8]}",
@@ -184,8 +182,9 @@ async def _seed_bindings(db):
                 provider_id=provider.id,
                 provider_revision_id=revision.id,
                 model_name=model_name,
-                parameters={"max_input_tokens": 8192, "timeout_seconds": 30, "api_path": "/embeddings"}
-                if purpose == QUESTION_RETRIEVAL_EMBEDDING_PURPOSE
+                parameters={"dimension": 1024, "encoding_format": "float", "vector_text_version": "question-v1",
+                      "max_input_tokens": 8192, "timeout_seconds": 30, "api_path": "/embeddings"}
+                if purpose == QUESTION_EMBEDDING_PURPOSE
                 else {},
                 embedding_version=f"retrieval-v1:{uuid.uuid4().hex}",
                 config_version=1,
@@ -202,6 +201,8 @@ async def _seed_bindings(db):
                 max_output_tokens=2048,
                 context_window=32768,
                 supports_images=False,
+                supports_chat=purpose == REVIEW_PURPOSE,
+                supports_embeddings=purpose == QUESTION_EMBEDDING_PURPOSE,
                 is_configured=True,
             )
         )

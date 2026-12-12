@@ -242,7 +242,8 @@ def _extract_zjw(
         current_stage=ImportJobStage.extracting_questions, status=ImportJobStatus.queued,
         stage_inputs={
             "pipeline_version": PIPELINE_ZJW_QUESTION, "recognition_mode": "vision_llm",
-            "review_mode": "manual", "extract_binding": {"id": "frozen"},
+            "review_mode": "manual", "extract_binding": {"purpose": "question_extract_vision", "requested_purpose": "question_extract_vision",
+                "provider_version": 1, "process_policy_version": 1, "request_parameters": {}},
             "source_edition": edition, "source_url": URL,
         },
         stage_states={}, stage_outputs={},

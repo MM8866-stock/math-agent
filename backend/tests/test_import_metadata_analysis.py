@@ -20,6 +20,7 @@ from app.api import imports as imports_api
 from app.clients.split_constants import (
     METADATA_ANALYZE_PURPOSE,
     METADATA_REVIEW_PURPOSE,
+    REVIEW_PURPOSE,
 )
 from app.config import settings
 from app.models import (
@@ -30,10 +31,6 @@ from app.models import (
     ImportJobStage,
     ImportJobStatus,
     ImportJobType,
-    ModelBinding,
-    ModelProvider,
-    ModelProviderModel,
-    ModelProviderRevision,
     Paper,
     ProcessingArtifact,
     Question,
@@ -42,7 +39,6 @@ from app.models import (
     QuestionQuality,
     QuestionType,
 )
-from app.models.model_binding import ModelBindingStatus
 from app.models.question_metadata import QuestionMetadataRun
 from app.services.imports import submission
 from app.services.imports.execution_config import CONFIG_KEYS, execution_summary
@@ -56,7 +52,6 @@ from app.services.imports.metadata_analysis import (
 )
 from app.services.metadata import jobs
 from app.services.metadata.pipeline import execute_metadata_run
-from app.services.metadata.publishing import publish_rubric_seed, publish_taxonomy_seed
 from app.services.metadata.snapshot import build_question_snapshot, build_question_snapshot_sync
 from app.services.questions.publishing import publish_candidate
 from app.utils.errors import BusinessError, ErrorCode
@@ -67,7 +62,7 @@ from tests.test_question_metadata_concurrency import (
     enable_metadata,
     make_question,
 )
-from tests.test_question_metadata_pipeline import CATALOG_KEY, RUBRIC_KEY, FakeGateway
+from tests.test_question_metadata_pipeline import FakeGateway, _prepare as _prepare_metadata_models
 from tests.conftest import USER_ID
 
 pytestmark = pytest.mark.usefixtures("clean_business_tables")
@@ -88,7 +83,7 @@ async def configured_import_models(clean_business_tables, db_session, monkeypatc
     teardown 时本夹具先回滚会话、再轮到全局 TRUNCATE，避免读事务阻塞清表。
     """
     try:
-        await seed_chat(db_session)
+        await seed_chat(db_session, with_review=False)
         await db_session.commit()
         monkeypatch.setattr(settings, "MINERU_TOKEN", "offline-test-placeholder")
         monkeypatch.setenv("AUTH_BYPASS_FOR_TEST", "0")
@@ -112,65 +107,6 @@ def frozen_zjw_selection(monkeypatch):
         return result
 
     monkeypatch.setattr(submission, "freeze_region_selection", freeze)
-
-
-async def _prepare_metadata_models(db, monkeypatch):
-    """发布目录/难度种子并建立两种用途的生效绑定，返回冻结用的真实模型配置。"""
-    enable_metadata(monkeypatch)
-    await db.run_sync(lambda sync: publish_taxonomy_seed(sync, version_key=CATALOG_KEY))
-    await db.run_sync(lambda sync: publish_rubric_seed(sync, version_key=RUBRIC_KEY))
-    provider = ModelProvider(
-        display_name=f"import-metadata-{uuid.uuid4()}",
-        provider_type="openai_compatible",
-        api_base_url="https://example.invalid/v1",
-        api_key_ciphertext=b"ciphertext",
-        api_key_mask="sk-***test",
-        is_enabled=True,
-        version=1,
-        created_by=OPERATOR.user_id,
-        updated_by=OPERATOR.user_id,
-    )
-    db.add(provider)
-    await db.flush()
-    revision = ModelProviderRevision(
-        provider_id=provider.id,
-        provider_version=provider.version,
-        provider_type=provider.provider_type,
-        api_base_url=provider.api_base_url,
-        api_key_ciphertext=b"ciphertext",
-        api_key_mask="sk-***test",
-        created_by=OPERATOR.user_id,
-    )
-    db.add(revision)
-    await db.flush()
-    for binding_purpose, model_name in (
-        (METADATA_ANALYZE_PURPOSE, "test-model"),
-        (METADATA_REVIEW_PURPOSE, "review-model"),
-    ):
-        db.add(
-            ModelBinding(
-                purpose=binding_purpose,
-                status=ModelBindingStatus.active,
-                provider_id=provider.id,
-                provider_revision_id=revision.id,
-                model_name=model_name,
-                parameters={},
-                config_version=1,
-                is_enabled=True,
-                created_by=OPERATOR.user_id,
-                updated_by=OPERATOR.user_id,
-            )
-        )
-        db.add(
-            ModelProviderModel(
-                provider_id=provider.id,
-                model_id=model_name,
-                display_name=model_name,
-                max_output_tokens=2048,
-            )
-        )
-    await db.flush()
-    return provider
 
 
 def _headers(user_id: uuid.UUID = USER_ID, role: str = "user") -> dict[str, str]:
@@ -337,9 +273,11 @@ async def test_freeze_snapshots_model_config_at_creation_time(db_session, monkey
     """开启时冻结创建期模型配置（含身份/版本/流程参数），不依赖后续解析。"""
     await _prepare_metadata_models(db_session, monkeypatch)
     frozen = await freeze_metadata_analysis(db_session, SCOPE)
-    assert frozen["model_config"]["model_config_schema"] == "metadata-model-config-v1"
+    assert frozen["model_config"]["model_config_schema"] == "metadata-model-config-v2"
     model = frozen["model_config"]["model"]
     assert model["purpose"] == METADATA_ANALYZE_PURPOSE
+    assert model["role"] == REVIEW_PURPOSE
+    assert frozen["model_config"]["review_model"]["binding_id"] == model["binding_id"]
     assert model["model_name"] == "test-model"
     # 冻结身份与版本必须齐备，缺一项发布时就无法复用当前 revision。
     for field in ("binding_id", "provider_id", "config_version", "provider_version", "process_policy_version"):
@@ -754,7 +692,7 @@ async def test_unsupported_subject_or_stage_is_not_guessed(db_session, monkeypat
         lambda model: model.pop("request_parameters"),
         lambda model: model["request_parameters"].pop("temperature"),
         lambda model: model["request_parameters"].__setitem__("temperature", "hot"),
-        lambda model: model.pop("request_parameters")["context_window"],
+        lambda model: model["request_parameters"].pop("context_window"),
         lambda model: model["request_parameters"].__setitem__("context_window", 0),
         lambda model: model["request_parameters"].__setitem__("supports_reasoning", "yes"),
         lambda model: model["request_parameters"].__setitem__("thinking_levels", "none"),
@@ -788,6 +726,7 @@ async def test_explicit_none_model_is_unavailable_not_corrupted(db_session, monk
     await _prepare_metadata_models(db_session, monkeypatch)
     frozen = await freeze_metadata_analysis(db_session, SCOPE)
     frozen["model_config"]["model"] = None
+    frozen["model_config"]["review_model"] = None
     await db_session.commit()
 
     with sync_session_factory() as session:

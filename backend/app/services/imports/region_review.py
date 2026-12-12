@@ -19,7 +19,7 @@ from app.services.imports.question_regions import (
     manifest_errors,
     parse_region_manifest,
 )
-from app.services.imports.recognition import MODE_VISION, frozen_binding_reason
+from app.services.imports.recognition import MODE_VISION, extraction_purpose, frozen_binding_reason, retired_recognition_error
 from app.services.imports.region_review_assets import preview_bytes
 from app.services.imports.region_review_v2 import is_mineru_region
 from app.services.imports.stages.extract import _artifact_bytes
@@ -120,6 +120,8 @@ def save_regions(db: Session, job_id: uuid.UUID, expected_revision: int, payload
         from app.services.imports.region_review_v2 import save_regions as save_v2
 
         return save_v2(db, job, expected_revision, payload, identity)
+    if retired := retired_recognition_error(job.stage_inputs):
+        raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, retired)
     if job.status is not ImportJobStatus.awaiting_region_review:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "当前任务不能修改裁剪")
     regions = _regions(job)
@@ -206,6 +208,8 @@ def confirm_regions(
         return {"confirmed": True, "dispatched": False, "revision": expected_revision}
     if job.status is not ImportJobStatus.awaiting_region_review:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "当前任务不在裁剪确认阶段")
+    if retired := retired_recognition_error(job.stage_inputs):
+        raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, retired)
     if regions.get("revision") != expected_revision:
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "裁剪清单不是最新修订")
     manifest = _manifest(db, regions)
@@ -221,6 +225,7 @@ def confirm_regions(
     reason = frozen_binding_reason(
         db,
         (job.stage_inputs or {}).get("extract_binding"),
+        purpose=extraction_purpose(job.stage_inputs or {}),
         images=(job.stage_inputs or {}).get("recognition_mode") == MODE_VISION,
     )
     if reason:
@@ -280,7 +285,7 @@ _BATCH_NOT_LOADED = object()
 def _assert_job_actor(db, job, identity, *, batch=_BATCH_NOT_LOADED) -> None:
     if identity.role.value != "admin":
         if batch is _BATCH_NOT_LOADED:
-            batch = db.get(ImportBatch, job.batch_id)
+            batch = db.get(ImportBatch, job.batch_id) if job.batch_id is not None else None
         if job.job_type is not ImportJobType.initial_import or batch is None or batch.created_by != identity.user_id:
             raise BusinessError(ErrorCode.PERMISSION_DENIED, "无权访问该导入任务的裁剪")
 

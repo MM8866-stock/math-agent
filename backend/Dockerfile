@@ -46,6 +46,7 @@ COPY --chown=10001:10001 scripts/zjw/ ./
 
 WORKDIR /workspace/backend
 COPY --chown=10001:10001 backend/ ./
+COPY frontend/src/features/settings/modelFamilyDefaults.json /workspace/frontend/src/features/settings/modelFamilyDefaults.json
 
 RUN groupadd --gid 10001 mathagent \
     && useradd --uid 10001 --gid mathagent --create-home --shell /usr/sbin/nologin mathagent \

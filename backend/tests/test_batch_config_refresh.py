@@ -13,7 +13,7 @@ from app.services.imports.batch_execution import advance_batch
 from app.services.imports.recognition import PIPELINE_ZJW_QUESTION, freeze_region_selection
 from app.utils.errors import BusinessError
 from tests.conftest import TestSessionLocal
-from tests.test_ai_review_config import _patch_credentials, _seed_models
+from tests.test_ai_review_config import _patch_credentials
 from tests.test_import_batch_execution import identity, manifest as _manifest, sync_factory as _sync_factory
 
 manifest = _manifest
@@ -24,13 +24,12 @@ sync_factory = _sync_factory
 async def test_batch_preview_uses_zjw_review_level_and_preserves_original_snapshot(manifest, monkeypatch):
     _patch_credentials(monkeypatch)
     async with TestSessionLocal() as db:
-        await _seed_models(db)
         batch = await db.get(ImportBatch, manifest)
         frozen = await freeze_region_selection(db, None, version=PIPELINE_ZJW_QUESTION, source_edition="student")
         batch.input_payload = {**batch.input_payload, **frozen}
         original = deepcopy(batch.input_payload)
         policy = await db.scalar(select(ProcessPolicy).where(
-            ProcessPolicy.purpose == "question_review", ProcessPolicy.is_current.is_(True),
+            ProcessPolicy.purpose == "question_review",
         ))
         policy.parameters = {**policy.parameters, "pdf_thinking_level": "medium", "zjw_thinking_level": "low"}
         await db.commit()

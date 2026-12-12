@@ -134,7 +134,8 @@ dialog.provider-setup-overlay::backdrop {
 .provider-service-field,
 .provider-field-row > label,
 .provider-model-editor > label,
-.provider-model-number-grid > label,
+.provider-model-number-grid label,
+.provider-model-thinking,
 .provider-header-row > label,
 .provider-custom-model > label {
   display: flex;
@@ -245,9 +246,12 @@ dialog.provider-setup-overlay::backdrop {
 }
 
 .provider-model-pane input[type="checkbox"],
-.provider-capabilities input[type="checkbox"] {
+.provider-capabilities input[type="radio"] {
   width: 14px;
   min-height: 14px;
+  flex: none;
+  margin: 0;
+  padding: 0;
   accent-color: #38bdf8;
 }
 
@@ -390,6 +394,36 @@ dialog.provider-setup-overlay::backdrop {
   text-align: center;
 }
 
+.provider-model-batch {
+  padding: 0 8px;
+  border-bottom: 1px solid #1e2c3e;
+}
+
+.provider-model-batch-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding-bottom: 7px;
+}
+
+.provider-model-batch button {
+  padding: 3px 7px;
+  border: 1px solid #334155;
+  border-radius: 4px;
+  background: #172033;
+  color: #cbd5e1;
+  font-size: 11px;
+}
+
+.provider-model-batch button:hover:not(:disabled) {
+  border-color: #64748b;
+  color: #f8fafc;
+}
+
+.provider-model-batch button:disabled {
+  opacity: 0.45;
+}
+
 /* 图片能力直接决定题目定位与视觉识别能不能用，选模型时就要看得见。 */
 .provider-model-capability {
   flex: none;
@@ -405,12 +439,6 @@ dialog.provider-setup-overlay::backdrop {
   border-color: #0369a1;
   background: #082f49;
   color: #7dd3fc;
-}
-
-.provider-model-capability.is-text-only {
-  border-color: #7f1d1d;
-  background: #2a1114;
-  color: #fca5a5;
 }
 
 .provider-model-capability.is-unknown {
@@ -491,18 +519,23 @@ dialog.provider-setup-overlay::backdrop {
   gap: 8px;
 }
 
-.provider-model-presets,
-.provider-thinking-options {
+.provider-model-number-grid > div {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.provider-model-presets {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(32px, 1fr));
   gap: 3px;
   padding: 3px;
   border-radius: 5px;
   background: #172033;
 }
 
-.provider-model-presets button,
-.provider-thinking-options button {
+.provider-model-presets button {
   min-width: 0;
   min-height: 25px;
   overflow: hidden;
@@ -513,42 +546,28 @@ dialog.provider-setup-overlay::backdrop {
   white-space: nowrap;
 }
 
-.provider-model-presets button.selected,
-.provider-thinking-options button.selected {
+.provider-model-presets button.selected {
   background: #38bdf8;
   color: #082f49;
 }
 
-.provider-thinking-block {
+.provider-model-overrides summary {
+  width: fit-content;
+  padding: 5px 0;
+  color: #cbd5e1;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.provider-model-overrides-content {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-}
-
-.provider-thinking-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
   gap: 8px;
-  color: #cbd5e1;
-  font-size: 11px;
+  padding-top: 4px;
 }
 
-.provider-thinking-head label {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.provider-thinking-head select {
-  width: auto;
-  min-height: 26px;
-  padding: 3px 6px;
-  font-size: 11px;
-}
-
-.provider-thinking-options {
-  grid-template-columns: repeat(7, minmax(0, 1fr));
+.provider-model-thinking {
+  align-self: flex-start;
 }
 
 .provider-capabilities {
@@ -573,6 +592,10 @@ dialog.provider-setup-overlay::backdrop {
   gap: 4px;
   color: #cbd5e1;
   font-size: 11px;
+}
+
+.provider-capabilities small {
+  flex-basis: 100%;
 }
 
 .provider-custom-model {
@@ -726,11 +749,6 @@ dialog.provider-setup-overlay::backdrop {
 @media (max-width: 520px) {
   .provider-setup-actions button {
     flex: 1;
-  }
-
-  .provider-model-presets,
-  .provider-thinking-options {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
   }
 
   .provider-header-row {

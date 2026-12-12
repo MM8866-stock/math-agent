@@ -547,7 +547,7 @@ def test_missing_review_purpose_binding_is_rejected(sessions, tmp_path, monkeypa
 
 def _set_review_source_levels(session, *, pdf, zjw):
     policy = session.scalar(select(ProcessPolicy).where(
-        ProcessPolicy.purpose == REVIEW_PURPOSE, ProcessPolicy.is_current.is_(True),
+        ProcessPolicy.purpose == REVIEW_PURPOSE,
     ))
     policy.parameters = {**policy.parameters, "pdf_thinking_level": pdf, "zjw_thinking_level": zjw}
     session.commit()

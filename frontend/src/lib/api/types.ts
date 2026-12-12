@@ -1141,7 +1141,6 @@ export type ThinkingLevel = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhi
 /** 服务商下的单个模型配置与能力标记，用于设置页的模型选择。 */
 export interface ModelProviderModelDto {
   id: string
-  provider_model_id?: UUID | null
   display_name: string | null
   alias: string | null
   context_window: number
@@ -1160,9 +1159,6 @@ export interface ModelProviderModelDto {
   capabilities: Record<string, unknown>
   source: 'remote' | 'cache' | 'custom' | 'legacy'
   /** 每百万输入/输出 token 的人民币单价；为空表示未定价。 */
-  input_price?: string | null
-  output_price?: string | null
-  price_updated_at?: ISODateTime | null
 }
 
 /** 模型服务商配置（含密钥掩码与连接状态），用于设置页的服务商列表。 */
@@ -1185,24 +1181,8 @@ export interface ModelProviderDto {
   header_masks: Record<string, string>
 }
 
-/** 模型服务与用途绑定的真实审计变更事件（脱敏，不含密钥明文）。 */
-export interface ModelAuditEventDto {
-  id: UUID
-  entity_type: string
-  entity_id: UUID
-  entity_label: string | null
-  action: string
-  actor_role: string | null
-  purpose: string | null
-  model_name: string | null
-  changes: Record<string, unknown> | null
-  evidence: Record<string, unknown> | null
-  reason: string | null
-  created_at: ISODateTime
-}
-
 /** 提交服务商配置时的模型条目，source 可省略。 */
-export interface ModelProviderModelInputDto extends Omit<ModelProviderModelDto, 'source' | 'provider_model_id' | 'input_price' | 'output_price' | 'price_updated_at'> {
+export interface ModelProviderModelInputDto extends Omit<ModelProviderModelDto, 'source'> {
   source?: 'remote' | 'custom' | 'legacy'
 }
 
@@ -1212,11 +1192,10 @@ export interface ModelProviderCreateDto {
   provider_type?: string
   api_url: string
   api_key: string
-  model_name?: string
   enabled?: boolean
   api_style?: ProviderApiStyle
   headers?: Record<string, string>
-  models?: ModelProviderModelInputDto[]
+  models: ModelProviderModelInputDto[]
 }
 
 /** 用草稿配置探测服务商连通性的请求体。 */
@@ -1252,7 +1231,17 @@ export interface ModelProviderModelDiscoveryRequestDto {
 }
 
 /** 模型发现结果中的单个模型，额外带上游归属方。 */
-export interface ModelProviderModelItemDto extends ModelProviderModelDto {
+export interface ModelProviderModelItemDto extends Omit<
+  ModelProviderModelDto,
+  'context_window' | 'max_output_tokens' | 'supports_chat' | 'supports_embeddings' | 'thinking_levels' | 'default_thinking_level' | 'supports_reasoning'
+> {
+  context_window?: number | null
+  max_output_tokens?: number | null
+  thinking_levels?: ThinkingLevel[] | null
+  default_thinking_level?: ThinkingLevel | null
+  supports_reasoning?: boolean | null
+  supports_chat?: boolean | null
+  supports_embeddings?: boolean | null
   owned_by: string | null
 }
 
@@ -1335,18 +1324,12 @@ export interface QuestionSplitParametersDto {
 }
 
 /** 元数据用途沿用 chat 参数，但固定结构化输出与独立提示词版本。 */
-export interface MetadataParametersDto extends Omit<QuestionSplitParametersDto, 'response_format' | 'prompt_version'> {
-  response_format: 'json_object'
-  prompt_version: 'metadata-v1'
-}
-
-/** 模型用途绑定：某用途当前使用的服务商、模型与参数。 */
 export interface ModelBindingDto {
   id: UUID
   purpose: string
   provider_id: UUID
   model_name: string
-  parameters: EmbeddingParametersDto | QuestionSplitParametersDto | MetadataParametersDto
+  parameters: EmbeddingParametersDto | QuestionSplitParametersDto
   config_version: number
   status: string
   namespace_state: 'trusted' | 'quarantined'
@@ -1365,23 +1348,8 @@ export interface ModelBindingFallbackDto {
   approved_at: ISODateTime
 }
 
-/** 旧识别流程的三个用途，保留历史兼容与显式恢复继承；不包含独立审核用途。 */
-export type RecognitionPurpose =
-  | 'question_recognize_independent'
-  | 'question_recognition_compare'
-  | 'question_recognition_recheck'
-
-/** 裁题、识别与审核用途；question_review 独立配置，不继承视觉或切题绑定。 */
-export type RegionPurpose = RecognitionPurpose
-  | 'question_layout'
-  | 'question_extract_vision'
-  | 'question_extract_text'
-  | 'question_review'
-
-export type MetadataPurpose = 'metadata_analyze' | 'metadata_review'
-
-/** 生产对话补全用途；审核与元数据用途不回退到切题绑定。 */
-export type ChatBindingPurpose = 'question_split' | 'question_enrichment' | RegionPurpose | MetadataPurpose
+export type ChatBindingPurpose = 'question_extract_vision' | 'question_review' | 'question_secondary_review'
+export type ModelBindingRole = ChatBindingPurpose | 'question_embedding'
 
 /** 按用途聚合的绑定视图：生效/就绪/草稿版本与向量重建进度。 */
 export interface ModelBindingPurposeDto {
@@ -1412,143 +1380,10 @@ export interface EmbeddingRebuildDto {
 
 /** 启用绑定的结果，可能附带待完成的向量重建任务。 */
 export interface ActivateBindingDto {
+  confirmation_question_count?: number
   binding_id: UUID
   activated: boolean
   rebuild: EmbeddingRebuildDto | null
-}
-
-// 模型用量与费用统计：金额一律用微元（百万分之一元）整数传输，前端只做展示换算。
-
-/** 用量统计的时间窗；`all` 表示全部历史。 */
-export type ModelUsageWindow = 'today' | '7d' | '30d' | 'all'
-
-/** 导入任务列表的排序方式。 */
-export type ModelUsageSort = 'recent' | 'tokens' | 'cost'
-
-/** 趋势分桶粒度：跨度超过 60 天的“全部”按月，其余按天。 */
-export type ModelUsageGranularity = 'day' | 'month'
-
-/** 用量总计：调用次数、输入/输出 token 与费用。 */
-export interface ModelUsageTotalsDto {
-  calls: number
-  input_tokens: number
-  output_tokens: number
-  total_tokens: number
-  cost_micros: number | null
-}
-
-/** 总览汇总：在总计之外补充失败、未返回用量与未定价的调用次数。 */
-export interface ModelUsageSummaryTotalsDto extends ModelUsageTotalsDto {
-  failed_calls: number
-  unknown_usage_calls: number
-  unpriced_calls: number
-}
-
-/** 趋势图上的一个时间桶。 */
-export interface ModelUsageSeriesPointDto {
-  bucket: string
-  calls: number
-  input_tokens: number
-  output_tokens: number
-  cost_micros: number | null
-}
-
-/** 按用途分组的用量；用途为 `tests` 时代表连接测试。 */
-export interface ModelUsagePurposeDto extends ModelUsageTotalsDto {
-  purpose: string
-  /** 后端返回的用途中文名；旧响应缺省时前端按 purpose 兜底。 */
-  label?: string
-}
-
-/** 按模型分组的用量与当前单价；单价为空表示未定价。 */
-export interface ModelUsageModelDto {
-  provider_model_id: UUID | null
-  provider_name: string
-  model: string
-  calls: number
-  total_tokens: number
-  cost_micros: number | null
-  input_price: string | null
-  output_price: string | null
-}
-
-/** 用量总览响应。 */
-export interface ModelUsageSummaryDto {
-  window: ModelUsageWindow
-  window_start: ISODateTime
-  window_end: ISODateTime
-  summary: ModelUsageSummaryTotalsDto
-  series_granularity: ModelUsageGranularity
-  series: ModelUsageSeriesPointDto[]
-  by_purpose: ModelUsagePurposeDto[]
-  by_model: ModelUsageModelDto[]
-}
-
-/** 导入或元数据 run 的用量汇总；元数据标题含题号，task_id 为 run ID。 */
-export interface ModelUsageTaskDto {
-  task_id: UUID
-  title: string
-  task_exists: boolean
-  status: string
-  calls: number
-  failed_calls: number
-  unknown_usage_calls: number
-  input_tokens: number
-  output_tokens: number
-  total_tokens: number
-  cost_micros: number | null
-  first_call_at: ISODateTime
-  last_call_at: ISODateTime
-}
-
-/** 导入任务用量列表的分页结果。 */
-export interface ModelUsageTaskPageDto {
-  total: number
-  page: number
-  page_size: number
-  sort: ModelUsageSort
-  items: ModelUsageTaskDto[]
-}
-
-/** 单次模型调用明细；`attempt` 是同一逻辑调用内的第几次尝试。 */
-export interface ModelUsageCallDto {
-  attempt_id: UUID
-  logical_call_id: UUID
-  created_at: ISODateTime
-  purpose: string
-  /** 后端返回的用途中文名；旧响应缺省时前端按 purpose 兜底。 */
-  label?: string
-  model: string
-  status: string
-  attempt: number
-  duration_ms: number
-  input_tokens: number | null
-  output_tokens: number | null
-  cost_micros: number | null
-}
-
-/** 单个导入任务的用量明细；调用数超过上限时 `truncated` 为 true。 */
-export interface ModelUsageTaskDetailDto {
-  task: ModelUsageTaskDto
-  by_purpose: ModelUsagePurposeDto[]
-  calls: ModelUsageCallDto[]
-  truncated: boolean
-}
-
-/** 设置模型单价；两个价格必须同时给出或同时留空，补算默认执行。 */
-export interface ModelPriceUpdateDto {
-  input_price: string | null
-  output_price: string | null
-  backfill_unpriced: boolean
-}
-
-/** 单价保存结果，`backfilled` 是本次补算的历史调用条数。 */
-export interface ModelPriceResultDto {
-  provider_model_id: UUID
-  input_price: string | null
-  output_price: string | null
-  price_updated_at: ISODateTime | null
-  backfilled: number
 }
 
 /** 用途独立的流程预算；与模型绑定版本无关，保存采用部分更新。 */
@@ -1582,4 +1417,148 @@ export interface ReprocessConfigDto {
   current_error: string | null
   can_inherit: boolean
   inherit_reason: string | null
+}
+
+export type ModelUsageWindow = 'today' | '7d' | '30d' | 'all'
+
+/** 导入任务列表的排序方式。 */
+export type ModelUsageSort = 'recent' | 'tokens' | 'cost'
+
+/** 趋势分桶粒度：跨度超过 60 天的“全部”按月，其余按天。 */
+export type ModelUsageGranularity = 'day' | 'month'
+
+/** 用量总计：调用次数、输入/输出 token 与费用。 */
+export interface ModelUsageTotalsDto {
+  calls: number
+  priced_calls: number
+  input_tokens: number
+  output_tokens: number
+  total_tokens: number
+  cost_micros: number | null
+}
+
+/** 总览汇总：在总计之外补充失败、未返回用量与未定价的调用次数。 */
+export interface ModelUsageSummaryTotalsDto extends ModelUsageTotalsDto {
+  failed_calls: number
+  unknown_usage_calls: number
+  unpriced_calls: number
+}
+
+/** 趋势图上的一个时间桶。 */
+export interface ModelUsageSeriesPointDto {
+  bucket: string
+  calls: number
+  input_tokens: number
+  output_tokens: number
+  cost_micros: number | null
+}
+
+/** 按用途分组的用量；用途为 `tests` 时代表连接测试。 */
+export interface ModelUsagePurposeDto extends ModelUsageTotalsDto {
+  purpose: string
+  /** 与逐次调用共用的业务用途展示名。 */
+  label: string
+}
+
+/** 按模型汇总的用量与已有费用记录。 */
+export interface ModelUsageRateDto {
+  canonical_model: string
+  source_name: string
+  source_url: string
+  currency: 'CNY' | 'USD'
+  input_price: string
+  output_price: string
+  cny_per_unit: string
+  fx_date: string | null
+  catalog_date: string
+  tier_note: string | null
+}
+
+export interface ModelUsageModelDto {
+  rate: ModelUsageRateDto | null
+  provider_id: UUID | null
+  provider_model_id: UUID | null
+  provider_name: string
+  model: string
+  calls: number
+  priced_calls: number
+  total_tokens: number
+  cost_micros: number | null
+}
+
+/** 用量总览响应。 */
+export interface ModelUsageSummaryDto {
+  window: ModelUsageWindow
+  window_start: ISODateTime
+  window_end: ISODateTime
+  summary: ModelUsageSummaryTotalsDto
+  series_granularity: ModelUsageGranularity
+  series: ModelUsageSeriesPointDto[]
+  by_purpose: ModelUsagePurposeDto[]
+  by_model: ModelUsageModelDto[]
+}
+
+/** 导入或元数据 run 的用量汇总；元数据标题含题号，task_id 为 run ID。 */
+export interface ModelUsageTaskDto {
+  task_id: UUID
+  title: string
+  task_kind: 'import' | 'metadata' | 'processing' | null
+  task_exists: boolean
+  status: string | null
+  calls: number
+  priced_calls: number
+  failed_calls: number
+  unknown_usage_calls: number
+  input_tokens: number
+  output_tokens: number
+  total_tokens: number
+  cost_micros: number | null
+  first_call_at: ISODateTime | null
+  last_call_at: ISODateTime | null
+}
+
+/** 导入任务用量列表的分页结果。 */
+export interface ModelUsageTaskPageDto {
+  total: number
+  page: number
+  page_size: number
+  sort: ModelUsageSort
+  items: ModelUsageTaskDto[]
+}
+
+/** 单次模型调用明细；`attempt` 是同一逻辑调用内的第几次尝试。 */
+export interface ModelUsageCallDto {
+  cost_catalog_date: string | null
+  cost_status: 'known' | 'missing_usage' | 'missing_breakdown' | 'missing_input' | 'missing_output' | 'missing_rate' | 'unavailable'
+  trace_id: string | null
+  total_tokens: number | null
+  fallback_reason: string | null
+  attempt_id: UUID
+  logical_call_id: UUID
+  created_at: ISODateTime
+  purpose: string
+  /** 与逐次调用共用的业务用途展示名。 */
+  label: string
+  model: string
+  status: string
+  attempt: number
+  duration_ms: number
+  input_tokens: number | null
+  output_tokens: number | null
+  cost_micros: number | null
+}
+
+/** 单个导入任务的用量明细；调用数超过上限时 `truncated` 为 true。 */
+export interface ModelUsageTaskDetailDto {
+  task: ModelUsageTaskDto
+  by_purpose: ModelUsagePurposeDto[]
+  calls: ModelUsageCallDto[]
+  truncated: boolean
+}
+
+export interface ModelCallPageDto {
+  total: number
+  page: number
+  page_size: number
+  items: Array<ModelUsageCallDto & { task_id: UUID | null; provider_id: UUID | null; operation: string }>
 }

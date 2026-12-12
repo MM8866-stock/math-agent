@@ -17,9 +17,9 @@ export interface ProviderView {
   version: number
 }
 
-/** 判断服务商连接状态是否代表连通正常（后端写库值为 success，兼容旧测试夹具 succeeded）。 */
+/** 判断服务商连接状态是否代表连通正常。 */
 export function isProviderConnectionSuccess(status: string | null | undefined): boolean {
-  return status === 'success' || status === 'succeeded'
+  return status === 'success'
 }
 
 /** 服务商连通性测试状态的中文文案与语义色调，避免复用导入任务的「处理失败」。 */
@@ -101,77 +101,13 @@ export function toBindingStatusView(
   return bindingStatusViews[status] || failedBindingStatusView
 }
 
-/** 模型用途的展示顺序：设置页的服务商卡片与变更记录都按这个顺序渲染。 */
-export const PURPOSE_ORDER = [
-  'question_embedding',
-  'question_split',
-  'question_layout',
-  'question_extract_vision',
-  'question_extract_text',
-  'question_review',
-  'metadata_analyze',
-  'metadata_review',
-  'question_enrichment',
-  'question_retrieval_embedding',
-] as const
-
-const PURPOSE_LABELS: Record<string, string> = {
-  question_embedding: '题目向量',
-  question_split: '切题模型',
-  question_layout: '题目定位模型',
+const roleTitles: Record<string, string> = {
   question_extract_vision: '视觉识别模型',
-  question_extract_text: '逐题文本识别模型',
-  question_review: '审核模型',
-  question_recognize_independent: '独立视觉识别',
-  question_recognition_compare: '冲突比较',
-  question_recognition_recheck: '一次视觉复核',
-  metadata_analyze: '元数据分析模型',
-  metadata_review: '元数据复核模型',
-  question_enrichment: '题目初加工模型',
-  question_retrieval_embedding: '派生检索向量',
+  question_review: '一次审核模型',
+  question_secondary_review: '二次审核模型',
+  question_embedding: '向量模型',
 }
 
-/** 把模型用途枚举翻成中文标签，未知用途给通用兜底文案。 */
 export function toPurposeLabel(purpose: string): string {
-  return PURPOSE_LABELS[purpose] || '其他模型用途'
-}
-
-const AUDIT_ACTION_LABELS: Record<string, string> = {
-  'model_provider.created': '添加服务商',
-  'model_provider.updated': '更新服务商配置',
-  'model_provider.disabled': '停用服务商',
-  'model_provider.enabled': '重新启用服务商',
-  'model_provider.deleted': '删除服务商',
-  'model_provider.connection_tested': '测试服务商连接',
-  'model_provider.price_updated': '更新模型单价',
-  'model_binding.draft_created': '创建模型绑定草稿',
-  'model_binding.test_started': '发起绑定测试',
-  'model_binding.test_succeeded': '绑定测试通过',
-  'model_binding.test_failed': '绑定测试失败',
-  'model_binding.activated': '启用模型绑定',
-  'model_binding.disabled': '停用模型绑定',
-  'model_binding.enabled': '恢复启用模型绑定',
-  'model_binding.deleted': '删除模型绑定',
-  'model_binding.fallback_updated': '设置备用降级模型',
-  'model_binding.fallback_deleted': '清除备用降级模型',
-  'model_binding.layout_capacity_cloned': '克隆定位容量配置',
-  'model_purpose_control.updated': '更新用途策略',
-  'embedding_rebuild.created': '发起向量重建',
-  'embedding_rebuild.cancelled': '取消向量重建',
-  'embedding_rebuild.retried': '重试向量重建失败项',
-  'embedding_rebuild.completed': '向量重建完成',
-  'embedding_rebuild.failed': '向量重建失败',
-}
-
-/** 把模型设置审计动作翻成中文标签。 */
-export function toAuditActionLabel(action: string): string {
-  return AUDIT_ACTION_LABELS[action] || '配置变更'
-}
-
-/** 把审计操作者角色翻成中文。 */
-export function toActorRoleLabel(role: string | null | undefined): string {
-  if (role === 'admin') return '管理员'
-  if (role === 'system') return '系统'
-  if (role === 'user') return '普通用户'
-  return '未知角色'
+  return roleTitles[purpose] ?? purpose
 }

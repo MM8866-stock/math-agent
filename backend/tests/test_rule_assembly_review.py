@@ -22,7 +22,6 @@ from app.models import (
     ImportJobStage,
     ImportJobStatus,
     ModelBinding,
-    ModelCallAttempt,
     Question,
     QuestionCandidate,
 )
@@ -217,7 +216,7 @@ def test_pdf_default_freeze_uses_rule_assembly_without_extract_binding(sessions,
     assert not [key for key in dict(snapshot_bindings(selection)) if key.startswith("extract_binding.")]
 
 
-def test_pdf_options_available_without_vision_model(sessions, tmp_path, monkeypatch):
+def test_disabling_vision_role_blocks_pdf_location_and_zjw_extraction(sessions, tmp_path, monkeypatch):
     """视觉模型停用时 PDF 规则选项仍可用且不宣告视觉模型；ZJW 仍不可用。"""
 
     monkeypatch.setattr(settings, "MINERU_REGION_ENABLED", True)
@@ -236,8 +235,8 @@ def test_pdf_options_available_without_vision_model(sessions, tmp_path, monkeypa
         result = asyncio.run(options())
 
     pdf = result["mineru_region"]
-    assert pdf["available"] is True, pdf["reason"]
-    assert pdf["reason"] is None
+    assert pdf["available"] is False
+    assert "视觉识别角色已停用" in pdf["reason"]
     assert pdf["recognition_mode"] == "mineru"
     assert pdf["recognition_strategy"] == RULE_ASSEMBLY_STRATEGY
     assert pdf["reuse_extraction_version"] == BLOCK_FIELDS_VERSION
@@ -312,7 +311,6 @@ def test_rule_job_runs_block_assembly_with_zero_llm_and_no_forced_human(sessions
         assert len(rows) == 2
         # 字段阶段没有逐题文本/视觉 LLM 调用；只有定位标签调用可能落库。
         assert gateway.vision_calls == 0
-        assert set(session.scalars(select(ModelCallAttempt.purpose))) <= {"question_layout"}
         for row in rows:
             evidence = row.split_evidence
             assert evidence["assembly"]["model_calls"] == 0

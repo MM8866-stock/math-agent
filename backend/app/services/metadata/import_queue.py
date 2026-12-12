@@ -58,7 +58,7 @@ def enqueue_import_metadata_sync(db, *, question, job) -> QuestionMetadataRun | 
             raise MetadataRunFailure("metadata_config_disabled", "正式题发布时元数据分析功能未开启，未发起模型调用")
         if frozen.get("creation_error"):
             raise MetadataRunFailure("metadata_config_disabled", "创建导入时元数据分析功能未开启，请显式新建分析")
-        validate_import_model_config(config)
+        validate_import_model_config(config, execution=True)
         recorded_run_model(SimpleNamespace(config_snapshot=config), "model")
         assert_question_supported(question)
         paper = db.get(Paper, job.paper_id)

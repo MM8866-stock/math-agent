@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 
 from app.api.dependencies import Identity, UserRole
 from app.clients.embedding_constants import EMBEDDING_DIMENSION, QUESTION_EMBEDDING_PURPOSE
+from app.schemas.process_policy import parameter_defaults
 from app.clients.split_constants import LAYOUT_PURPOSE, VISION_PURPOSE
 from app.models import (
     File,
@@ -248,7 +249,6 @@ def seed_region_job(session: Session, storage_root: Path) -> dict:
     # 模型容量按调用热读取（见 94388fed/6543fa4f）：绑定引用的模型必须存在于提供方模型表，
     # 否则定位与识别阶段会以 MODEL_NOT_CONFIGURED 失败关闭。
     for model_name, images in (
-        (f"test/{LAYOUT_PURPOSE}", True),
         (f"test/{VISION_PURPOSE}", True),
         (f"test/{QUESTION_EMBEDDING_PURPOSE}", None),
     ):
@@ -261,12 +261,11 @@ def seed_region_job(session: Session, storage_root: Path) -> dict:
         api_base_url=provider.api_base_url,
         api_key_ciphertext=provider.api_key_ciphertext,
         api_key_mask=provider.api_key_mask,
-        model_configs=[{"id": f"test/{purpose}", "supports_images": True, "supports_chat": True, "max_output_tokens": 32768} for purpose in (LAYOUT_PURPOSE, VISION_PURPOSE)],
+        model_configs=[{"id": f"test/{purpose}", "supports_images": True, "supports_chat": True, "max_output_tokens": 32768} for purpose in (VISION_PURPOSE,)],
         created_by=USER_ID,
     )
     session.add(revision)
     session.flush()
-    layout = _binding(provider, revision, LAYOUT_PURPOSE, 3101, images=True)
     vision = _binding(provider, revision, VISION_PURPOSE, 3102, images=True)
     embedding = _binding(provider, revision, QUESTION_EMBEDDING_PURPOSE, 3103, images=False)
     embedding.parameters = {
@@ -291,7 +290,7 @@ def seed_region_job(session: Session, storage_root: Path) -> dict:
         )
         for index in (1, 2)
     ]
-    session.add_all([layout, vision, embedding, *old_questions])
+    session.add_all([vision, embedding, *old_questions])
     session.flush()
     old_job = ImportJob(
         batch_id=batch.id,
@@ -347,8 +346,8 @@ def seed_region_job(session: Session, storage_root: Path) -> dict:
             "mineru_config": mineru_config_snapshot(),
             # 历史回归夹具：只模拟 v4 冻结任务，current v5 由专门的新纵切覆盖。
             "layout_config": mineru_layout_config_v4(),
-            "layout_binding": _snapshot(layout, images=True),
-            "extract_binding": _snapshot(vision, images=True),
+            "layout_binding": _snapshot(vision, operation=LAYOUT_PURPOSE, images=True),
+            "extract_binding": _snapshot(vision, operation=VISION_PURPOSE, images=True),
         },
         stage_outputs={},
     )
@@ -496,15 +495,18 @@ def _binding(provider, revision, purpose: str, config_version: int, *, images: b
     )
 
 
-def _snapshot(binding: ModelBinding, *, images: bool) -> dict:
+def _snapshot(binding: ModelBinding, *, operation: str, images: bool) -> dict:
     return {
         "binding_id": str(binding.id),
         "config_version": binding.config_version,
         "purpose": binding.purpose,
+        "requested_purpose": operation,
+        "provider_id": str(binding.provider_id),
+        "process_policy_version": 1,
+        "request_parameters": {**parameter_defaults(operation), "api_path": "/chat/completions"},
         "model_name": binding.model_name,
         "supports_images": images,
         "provider_version": 1,
-        "shared_from": None,
     }
 
 

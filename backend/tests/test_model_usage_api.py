@@ -18,17 +18,17 @@ from app.models.model_call_attempt import ModelCallAttempt
 from app.models.model_provider import ModelProvider
 from app.models.model_provider_model import ModelProviderModel
 from app.models.paper import Paper
+from app.models.question_processing import QuestionProcessingRun
 from app.services.settings import model_usage
 from tests.conftest import USER_ID
+from tests.test_question_metadata_concurrency import make_question
 
 MODEL = "global:usage-api-model"
-INPUT_PRICE = 1_000_000
-OUTPUT_PRICE = 4_000_000
 SHANGHAI = timezone(timedelta(hours=8))
-NOW = datetime.now(timezone.utc)
+NOW = datetime(2026, 10, 4, 6, tzinfo=timezone.utc)
 TODAY_START = NOW.astimezone(SHANGHAI).replace(hour=0, minute=0, second=0, microsecond=0)
 SUMMARY_KEYS = {
-    "calls",
+    "calls", "priced_calls",
     "failed_calls",
     "unknown_usage_calls",
     "unpriced_calls",
@@ -38,28 +38,29 @@ SUMMARY_KEYS = {
     "cost_micros",
 }
 SERIES_KEYS = {"bucket", "calls", "input_tokens", "output_tokens", "cost_micros"}
-PURPOSE_KEYS = {"purpose", "label", "calls", "input_tokens", "output_tokens", "total_tokens", "cost_micros"}
+PURPOSE_KEYS = {"purpose", "label", "calls", "priced_calls", "input_tokens", "output_tokens", "total_tokens", "cost_micros"}
 MODEL_KEYS = {
+    "rate",
+    "provider_id",
     "provider_model_id",
     "provider_name",
     "model",
-    "calls",
+    "calls", "priced_calls",
     "input_tokens",
     "output_tokens",
     "total_tokens",
     "cost_micros",
     "unknown_usage_calls",
     "unpriced_calls",
-    "input_price",
-    "output_price",
 }
 TASK_KEYS = {
     "task_id",
     "trace_id",
     "title",
     "task_exists",
+    "task_kind",
     "status",
-    "calls",
+    "calls", "priced_calls",
     "failed_calls",
     "input_tokens",
     "output_tokens",
@@ -70,6 +71,8 @@ TASK_KEYS = {
     "last_call_at",
 }
 CALL_KEYS = {
+    "cost_catalog_date",
+    "cost_status",
     "label",
     "created_at",
     "purpose",
@@ -89,13 +92,14 @@ CALL_KEYS = {
 
 
 @pytest.fixture(autouse=True)
-def _clean_tables(clean_business_tables):
+def _clean_tables(clean_business_tables, monkeypatch):
     """每个用例前后清空业务表，避免用量数据互相干扰。"""
 
+    monkeypatch.setattr(model_usage, '_window_end', lambda now: now or NOW)
     yield
 
 
-async def _seed_provider_model(db_session, *, priced: bool = True):
+async def _seed_provider_model(db_session):
     """建一个服务商与模型条目，返回 (provider_id, model_row_id)。"""
 
     provider = ModelProvider(
@@ -115,8 +119,6 @@ async def _seed_provider_model(db_session, *, priced: bool = True):
         provider_id=provider.id,
         model_id=MODEL,
         display_name=MODEL,
-        input_price_per_mtok_micros=INPUT_PRICE if priced else None,
-        output_price_per_mtok_micros=OUTPUT_PRICE if priced else None,
     )
     db_session.add(row)
     await db_session.commit()
@@ -301,6 +303,7 @@ async def test_summary_groups_by_purpose_and_model_with_counts(client, db_sessio
     assert body["summary"]["failed_calls"] == 1
     assert body["summary"]["unknown_usage_calls"] == 1
     assert body["summary"]["unpriced_calls"] == 1
+    assert body["summary"]["priced_calls"] == 1
     assert body["summary"]["cost_micros"] == 3000
 
     purposes = {item["purpose"]: item for item in body["by_purpose"]}
@@ -324,16 +327,12 @@ async def test_summary_groups_by_purpose_and_model_with_counts(client, db_sessio
     assert model_item["calls"] == 3
     assert model_item["unpriced_calls"] == 1
     assert model_item["unknown_usage_calls"] == 1
-    assert (model_item["input_price"], model_item["output_price"]) == (
-        "1.0000",
-        "4.0000",
-    )
 
 
 async def test_unpriced_model_reports_no_prices(client, db_session):
     """模型未定价时单价为空、未定价调用计数正确。"""
 
-    provider_id, _ = await _seed_provider_model(db_session, priced=False)
+    provider_id, _ = await _seed_provider_model(db_session)
     await _add(
         db_session,
         [
@@ -348,8 +347,7 @@ async def test_unpriced_model_reports_no_prices(client, db_session):
     assert body["summary"]["unpriced_calls"] == 1
     # 未定价时费用留空，界面才能显示「未定价」而不是 0 元。
     assert body["summary"]["cost_micros"] is None
-    assert body["by_model"][0]["input_price"] is None
-    assert body["by_model"][0]["output_price"] is None
+    assert body["by_model"][0]["cost_micros"] is None
 
 
 async def test_tasks_sorting_and_pagination_cover_every_task_once(client, db_session):
@@ -617,7 +615,7 @@ async def test_task_detail_truncates_beyond_the_row_limit(
 
 
 async def test_usage_endpoints_require_admin(client, db_session):
-    """三个用量接口都只对管理员开放。"""
+    """所有用量接口都只对管理员开放。"""
 
     from app.main import app
 
@@ -627,6 +625,7 @@ async def test_usage_endpoints_require_admin(client, db_session):
     )
     for path in (
         "/api/v1/settings/model-usage/summary",
+        "/api/v1/settings/model-usage/calls",
         "/api/v1/settings/model-usage/tasks",
         f"/api/v1/settings/model-usage/tasks/{job_id}",
     ):
@@ -709,3 +708,72 @@ async def test_task_trace_falls_back_to_attempt_when_job_trace_is_null(
     ).json()
     assert body["task"]["trace_id"] == attempt_trace
     assert body["calls"][0]["trace_id"] == attempt_trace
+
+async def test_call_pages_include_taskless_rows_and_keep_attempt_number_across_windows(client, db_session):
+    shared = uuid.uuid4()
+    old = _attempt(created_at=NOW - timedelta(days=40), provider_id=None, logical_call_id=shared)
+    recent = _attempt(created_at=NOW - timedelta(minutes=2), provider_id=None, logical_call_id=shared)
+    test = _attempt(created_at=NOW - timedelta(minutes=1), provider_id=None, operation="binding_test")
+    await _add(db_session, [old, recent, test])
+    path = "/api/v1/settings/model-usage/calls"
+    first = (await client.get(path, params={"window": "today", "page_size": 1})).json()
+    assert first["total"] == 1
+    call, = first["items"]
+    assert (call["attempt_id"], call["attempt"], call["task_id"]) == (str(recent.attempt_id), 2, None)
+    page2 = (await client.get(path, params={"window": "all", "page_size": 1, "page": 2})).json()
+    assert page2["total"] == 2
+    assert page2["items"][0]["attempt_id"] == str(old.attempt_id)
+    included = (await client.get(path, params={"include_tests": True})).json()
+    assert included["total"] == 3
+    assert included["items"][0]["purpose"] == "tests"
+    assert (await client.get(path, params={"page_size": 101})).status_code == 422
+
+
+async def test_processing_detail_shows_the_question_instead_of_a_deleted_import(client, db_session):
+    question = await make_question(db_session, question_number=17)
+    run = QuestionProcessingRun(
+        question_id=question.id, trace_id="d" * 32, input_hash="a" * 64,
+        idempotency_key=uuid.uuid4().hex, input_snapshot={}, config_snapshot={}, status="running",
+    )
+    db_session.add(run)
+    await db_session.flush()
+    await _add(db_session, [_attempt(provider_id=None, task_id=run.id, created_at=NOW - timedelta(minutes=2),
+                                     purpose="question_enrichment")])
+    detail = (await client.get(f"/api/v1/settings/model-usage/tasks/{run.id}")).json()
+    assert detail["task"]["task_kind"] == "processing"
+    assert detail["task"]["task_exists"] is True
+    assert detail["task"]["title"] == "题目 17 的初加工"
+    assert detail["task"]["trace_id"] == run.trace_id
+    summary = await _summary(client)
+    assert summary["by_model"][0]["provider_name"] == "未关联服务商"
+
+
+async def test_catalog_is_read_only_even_for_administrators(client, db_session):
+    provider_id, model_id = await _seed_provider_model(db_session)
+    await _add(db_session, [
+        _attempt(provider_id=provider_id, model="codex-aeon/gpt-6.2-astra", cost_micros=None,
+                 created_at=NOW-timedelta(minutes=1)),
+        _attempt(provider_id=None, model="private/gpt-6.2-astra", cost_micros=None,
+                 created_at=NOW-timedelta(minutes=2)),
+    ])
+    before = await _summary(client)
+    request = {"provider_id": str(provider_id), "model": "codex-aeon/gpt-6.2-astra",
+               "input_price": "0", "output_price": "0", "apply_from": None, "expected_effective_at": None}
+    for path in ("/api/v1/settings/model-usage/rate", f"/api/v1/settings/model-prices/{model_id}"):
+        assert (await client.put(path, json=request)).status_code in {404, 405}
+    # 通用服务商表单同样不能接管费用。
+    edit = await client.patch(f"/api/v1/settings/model-providers/{provider_id}", json={
+        "version": 1, "models": [{"id": "gpt-6.2-astra", "input_price": "0", "output_price": "0"}],
+    })
+    assert edit.status_code == 422
+    after = await _summary(client)
+    assert after == before
+    models = {item["model"]: item for item in after["by_model"]}
+    assert models["private/gpt-6.2-astra"]["rate"] is None
+    item = models["codex-aeon/gpt-6.2-astra"]
+    rate = item["rate"]
+    assert (rate["canonical_model"], rate["currency"], rate["input_price"], rate["output_price"]) == (
+        "gpt-6.2-astra", "USD", "8", "40"
+    )
+    assert rate["catalog_date"] == "2026-12-10" and rate["fx_date"] == "2026-12-09"
+    assert item["cost_micros"] == 186882 and item["priced_calls"] == 1

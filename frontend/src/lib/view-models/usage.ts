@@ -4,6 +4,7 @@
  * 金额在后端以百万分之一元（微元）存整数，这里只做展示换算，不参与计算。
  */
 
+import type { ModelUsageCallDto } from '@/lib/api'
 import type { StatusView } from './status'
 
 
@@ -28,19 +29,33 @@ export function formatFullTokens(value: number | null | undefined): string {
   return value.toLocaleString('zh-CN')
 }
 
-/**
- * 把微元金额转成人民币文案；未定价返回 null，由调用方显示「未定价」。
- * 金额超过 100 元时保留 2 位小数，否则保留 4 位，避免小额度被显示成 0。
- */
+/** 金额按整数微元计；保留有效小数位，使一微元也可见。 */
 export function formatCost(micros: number | null | undefined): string | null {
-  if (micros === null || micros === undefined) return null
+  if (micros == null) return null
   const yuan = micros / 1_000_000
-  return `¥${yuan.toFixed(Math.abs(yuan) >= 100 ? 2 : 4)}`
+  const minimumDigits = Math.abs(yuan) >= 100 ? 2 : 4
+  const [whole, fraction] = yuan.toFixed(6).split('.')
+  const digits = fraction.replace(/0+$/, '').padEnd(minimumDigits, '0')
+  return `¥${whole}.${digits}`
 }
 
-/** 金额或「未定价」占位，供表格单元格直接使用。 */
 export function formatCostOrPlaceholder(micros: number | null | undefined): string {
-  return formatCost(micros) ?? '未定价'
+  return formatCost(micros) ?? '暂无可核算费用'
+}
+
+const MISSING_COST = {
+  missing_usage: '上游未返回用量',
+  missing_breakdown: '缺少分项 Token 用量',
+  missing_input: '缺少输入 Token 用量',
+  missing_output: '缺少输出 Token 用量',
+  missing_rate: '暂无适用的系统 API 单价',
+  unavailable: '金额无法核算',
+} as const
+
+export function formatCallCost(call: Pick<ModelUsageCallDto, 'cost_micros' | 'cost_status'>): string {
+  const amount = formatCost(call.cost_micros)
+  if (amount !== null) return amount
+  return call.cost_status === 'known' ? '暂无可核算费用' : MISSING_COST[call.cost_status]
 }
 
 const USAGE_STATUS: Record<string, StatusView> = {
@@ -56,28 +71,6 @@ const USAGE_STATUS: Record<string, StatusView> = {
 /** 单次调用状态的中文文案；未知状态不猜测含义，直接标注为其他错误。 */
 export function toUsageStatusView(status: string): StatusView {
   return USAGE_STATUS[status] ?? { label: '其他错误', tone: 'neutral' }
-}
-
-const USAGE_PURPOSE_LABELS: Record<string, string> = {
-  question_embedding: '题目向量模型',
-  question_split: '切题模型',
-  question_layout: '题目定位模型',
-  question_extract_vision: '视觉识别模型',
-  question_extract_text: '逐题文本识别模型',
-  question_review: '审核模型',
-  question_recognize_independent: '独立视觉识别',
-  question_recognition_compare: '冲突比较',
-  question_recognition_recheck: '一次视觉复核',
-  metadata_analyze: '元数据分析模型',
-  metadata_review: '元数据复核模型',
-  question_enrichment: '题目初加工模型',
-  question_retrieval_embedding: '派生检索向量',
-  tests: '连接测试',
-}
-
-/** 用量分组的用途文案；连接测试是独立分组，不属于任何模型用途。 */
-export function toUsagePurposeLabel(purpose: string): string {
-  return USAGE_PURPOSE_LABELS[purpose] ?? '其他用途'
 }
 
 /** 用途来自计量记录，任务删除后仍可辨认；不根据可变标题猜测类型。 */

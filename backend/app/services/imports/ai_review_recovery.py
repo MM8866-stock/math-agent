@@ -15,6 +15,7 @@ from app.models import (
 from app.services.imports.ai_review_config import ai_review_enabled
 from app.services.imports.ai_review_contract import canonical_hash
 from app.services.imports.control import _assert_control_permission
+from app.services.imports.recognition import retired_recognition_error
 from app.services.imports.stages.prepare_pdf import ImportStageSuperseded
 from app.utils.errors import BusinessError, ErrorCode
 from app.services.imports.worker_leases import restore_import_trace
@@ -70,7 +71,7 @@ def _latest_job_id(db, job):
 
 
 def _manifest_items(db, job):
-    if job.job_type != ImportJobType.initial_import:
+    if job.job_type != ImportJobType.initial_import or job.batch_id is None:
         return []
     return list(db.scalars(select(ImportBatchItem).where(ImportBatchItem.batch_id == job.batch_id)).all())
 
@@ -93,6 +94,7 @@ def _review_finalized(job) -> bool:
 def _can_recover(job, paper, latest_id, items) -> bool:
     if (job.status not in _TERMINAL or job.cancel_requested or latest_id != job.id
             or job.current_stage not in _DOWNSTREAM or _review_finalized(job)
+            or retired_recognition_error(job.stage_inputs)
             or _mapping(_mapping(job.stage_states).get("extracting_questions")).get("status") != "succeeded"
             or (items and _current_manifest_item(job, items) is None)):
         return False
@@ -326,7 +328,7 @@ def stop_review_only(db, job_id, operation_id: str, *, reason: str, invalid_only
 
 
 async def recover_with_current_model(db, *, job_id, operation_id: uuid.UUID, identity):
-    """显式冻结当前审核模型，仅重审模型不可用或调用失败的未触碰候选。"""
+    """只刷新一次审核模型；二次审核仍使用原任务冻结配置。"""
     from app.services.imports.recognition import _freeze_binding, pipeline_version
     from app.services.imports.ai_review_config import REVIEW_PURPOSE, _validate_binding
     from app.models import ModelBinding
@@ -350,6 +352,8 @@ async def recover_with_current_model(db, *, job_id, operation_id: uuid.UUID, ide
     if any(_mapping(item).get("operation_id") == str(operation_id) for item in [previous, *history]):
         await db.commit()
         return job, False
+    if retired := retired_recognition_error(job.stage_inputs):
+        raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, retired)
     if previous.get("status") in {"pending", "running"} or job.status in {ImportJobStatus.queued, ImportJobStatus.running}:
         raise BusinessError(ErrorCode.IDEMPOTENCY_CONFLICT, "An AI review recovery is already active")
     paper = await db.scalar(select(Paper).where(Paper.id == job.paper_id).with_for_update()
@@ -414,6 +418,8 @@ async def retry_ai_review(db, *, job_id, operation_id: uuid.UUID, identity):
         if any(_mapping(item).get("operation_id") == str(operation_id) for item in [previous, *history]):
             await db.commit()
             return job, False
+        if retired := retired_recognition_error(job.stage_inputs):
+            raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, retired)
         if (previous.get("status") in {"pending", "running"}
                 or (previous.get("mode") == "current_model_review_only" and not previous.get("pipeline_finished_at"))
                 or job.status in {ImportJobStatus.queued, ImportJobStatus.running}):

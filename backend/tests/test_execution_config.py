@@ -45,7 +45,7 @@ def _frozen_v3_layout_config() -> dict:
     return {**mineru_layout_config_v4(), "label_schema_version": "question-block-labels-v3"}
 
 
-async def seed_chat(db):
+async def seed_chat(db, *, with_review=True):
     provider = ModelProvider(
         display_name=str(uuid.uuid4()),
         provider_type="custom",
@@ -80,7 +80,7 @@ async def seed_chat(db):
                               max_output_tokens=32768, supports_images=True, supports_reasoning=True))
     await db.flush()
     binding = ModelBinding(
-        purpose="question_split",
+        purpose="question_extract_vision",
         provider_id=provider.id,
         provider_revision_id=revision.id,
         model_name="test-chat",
@@ -96,6 +96,12 @@ async def seed_chat(db):
         updated_by=USER_ID,
     )
     db.add(binding)
+    if with_review:
+        db.add(ModelBinding(
+            purpose="question_review", provider_id=provider.id, provider_revision_id=revision.id,
+            model_name=binding.model_name, parameters={}, config_version=1,
+            status=ModelBindingStatus.active, created_by=USER_ID, updated_by=USER_ID,
+        ))
     await db.flush()
     return binding
 
@@ -128,16 +134,16 @@ async def test_freeze_full_configuration_inherit_current_and_preview(
     before = deepcopy(original)
     policy = await db_session.scalar(
         select(ProcessPolicy).where(
-            ProcessPolicy.purpose == "question_split",
-            ProcessPolicy.is_current.is_(True),
+            ProcessPolicy.purpose == "question_extract_vision",
         )
     )
-    policy.parameters = {**policy.parameters, "timeout_seconds": 500}
+    policy.parameters = {"thinking_level": "low"}
+    policy.version += 1
     await db_session.flush()
     inherited = await inherit_config(db_session, original, "legacy_markdown")
     assert inherited == {**before, "configuration_mode": "inherit"}
     current = await current_config(db_session, original, "legacy_markdown")
-    assert current["split_binding"]["request_parameters"]["timeout_seconds"] == 500
+    assert current["split_binding"]["request_parameters"]["thinking_level"] == "low"
     assert original == before
     preview = await reprocess_preview(db_session, original)
     assert set(preview) == {
@@ -205,7 +211,7 @@ async def test_legacy_preview_is_read_only_and_summary_is_whitelisted(
     assert preview.status_code == 200
     assert (
         preview.json()["can_inherit"] is False
-        and "current" in preview.json()["inherit_reason"]
+        and "当前" in preview.json()["inherit_reason"]
     )
     assert preview.json()["current"] is None and preview.json()["current_error"]
     await db_session.refresh(job)
@@ -220,15 +226,15 @@ async def test_inherited_binding_uses_requested_purpose_policy(db_session):
 
     layout = await _freeze_binding(db_session, "question_layout", images=True)
     text = await _freeze_binding(db_session, "question_extract_text", images=False)
-    compare = await _freeze_binding(
-        db_session, "question_recognition_compare", images=False
-    )
+    with pytest.raises(BusinessError, match="未识别"):
+        await _freeze_binding(db_session, "question_recognition_compare", images=False)
     assert layout["request_parameters"]["max_input_chars"] == 200000
     assert layout["request_parameters"]["timeout_seconds"] == 600
     assert layout["request_parameters"]["max_output_tokens"] == 32768
     assert text["request_parameters"]["max_input_chars"] == 24000
-    assert compare["requested_purpose"] == "question_recognition_compare"
-    assert compare["request_parameters"]["max_output_tokens"] == 32768
+    assert layout["binding_id"] == text["binding_id"]
+    assert layout["requested_purpose"] == "question_layout"
+    assert text["requested_purpose"] == "question_extract_text"
 
 
 @_uses_business_tables
@@ -284,14 +290,13 @@ async def test_upload_then_explicit_reprocess_preserves_full_config(
     )
     assert child.status_code == 202, child.text
     recorded = await db_session.get(ImportJob, uuid.UUID(child.json()["id"]))
-    # 新默认单路视觉：冻结识别策略标识与视觉 extract_binding，不再冻结复用/双路字段。
-    assert original["recognition_strategy"] == "single-vision-v1"
-    assert isinstance(original["extract_binding"], dict)
-    for absent in ("reuse_policy", "reuse_extraction_version", "recognition_review"):
-        assert absent not in original
+    # PDF 规则组装只冻结定位和审核配置。
+    assert original["recognition_strategy"] == "rule-assembly-ai-review-v1"
+    assert "extract_binding" not in original
+    assert "recognition_review" not in original
     for key in (
         "layout_binding",
-        "extract_binding",
+        "ai_review",
         "recognition_strategy",
         "review_policy_snapshot",
         "mineru_config",
@@ -345,8 +350,7 @@ async def test_capacities_update_live_while_credentials_and_image_capability_kee
     assert latest["request_parameters"]["max_output_tokens"] == 1024
     policy = await db_session.scalar(
         select(ProcessPolicy).where(
-            ProcessPolicy.purpose == "question_extract_text",
-            ProcessPolicy.is_current.is_(True),
+            ProcessPolicy.purpose == "question_extract_vision",
         )
     )
     assert "max_output_tokens" not in policy.parameters
@@ -357,7 +361,7 @@ async def test_capacities_update_live_while_credentials_and_image_capability_kee
         "app.services.imports.recognition._decrypt_headers", lambda _: {}
     )
     historical = await db_session.run_sync(
-        lambda db: load_frozen_model(db, first, images=True)
+        lambda db: load_frozen_model(db, first, purpose="question_extract_text", images=True)
     )
     assert historical.max_output_tokens == 1024
     assert historical.context_window == 500000
@@ -366,13 +370,13 @@ async def test_capacities_update_live_while_credentials_and_image_capability_kee
     binding.is_enabled = False
     await db_session.flush()
     with pytest.raises(BusinessError, match="停用"):
-        await db_session.run_sync(lambda db: load_frozen_model(db, first, images=True))
+        await db_session.run_sync(lambda db: load_frozen_model(db, first, purpose="question_extract_text", images=True))
     binding.is_enabled = True
     revision = await db_session.get(ModelProviderRevision, binding.provider_revision_id)
     revision.revoked_at = datetime.now(timezone.utc)
     await db_session.flush()
     with pytest.raises(BusinessError, match="凭证不可用"):
-        await db_session.run_sync(lambda db: load_frozen_model(db, first, images=True))
+        await db_session.run_sync(lambda db: load_frozen_model(db, first, purpose="question_extract_text", images=True))
 
 
 @_uses_business_tables
@@ -446,9 +450,9 @@ async def test_preview_rejects_nested_missing_config_and_unavailable_ocr(
         ("review_policy_snapshot", {}),
     ):
         assert execution_summary({**original, key: value})["complete"] is False
-    # 新单路视觉默认冻结 extract_binding；混入历史复用版本即不完整。
-    assert original["recognition_strategy"] == "single-vision-v1"
-    assert isinstance(original["extract_binding"], dict)
+    # 新规则组装的冻结快照拒绝混入旧版提取策略。
+    assert original["recognition_strategy"] == "rule-assembly-ai-review-v1"
+    assert "extract_binding" not in original
     assert execution_summary({**original, "reuse_extraction_version": REUSE_VERSION})["complete"] is False
     broken_ocr = {**original["mineru_config"], "max_submits": 0}
     assert (

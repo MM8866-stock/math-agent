@@ -14,6 +14,7 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import func, select, update
 from sqlalchemy.orm.attributes import set_committed_value
 
+from app.services.settings.usage_accounting import model_task
 from app.models import (
     AuditEvent,
     CandidateStatus,
@@ -124,7 +125,7 @@ async def queue_regeneration(
     db, candidate, identity, *, bundle_hash=None, content_hash=None, reason=None,
     reparse_operation=None, configuration_hash=None,
 ):
-    from app.services.imports.recognition import reuse_enabled
+    from app.services.imports.recognition import retired_recognition_error, reuse_enabled
     from app.services.questions.visual_reparse import assert_available
     evidence = dict(candidate.split_evidence or {})
     if evidence.get("source_type") == "pdf_manual":
@@ -138,6 +139,8 @@ async def queue_regeneration(
     else:
         if candidate.status not in {CandidateStatus.rejected} or not is_active_candidate(candidate):
             raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, "Only current unapproved candidates can be repaired")
+        if reason_unavailable := retired_recognition_error(job.stage_inputs):
+            raise BusinessError(ErrorCode.MODEL_NOT_CONFIGURED, reason_unavailable)
         if reuse_enabled(job.stage_inputs):
             _assert_reparseable_source(candidate)
     assert_review_tokens(candidate, bundle_hash, content_hash)
@@ -369,15 +372,16 @@ def _run_regeneration(db, candidate, job, paper, request, generation_id, *, extr
         db.flush()
         running_version = candidate.version
         db.commit()  # release object locks before any external HTTP call
-        result = recognize_repair(
-            db,
-            job,
-            bundle,
-            request["source_order"],
-            advice,
-            candidate,
-            extractor=extractor,
-        )
+        with model_task(job.id):
+            result = recognize_repair(
+                db,
+                job,
+                bundle,
+                request["source_order"],
+                advice,
+                candidate,
+                extractor=extractor,
+            )
         db.rollback()  # release read/model-binding locks and refresh the source snapshot
         candidate, job, paper = _locked(db, candidate_id)
         current = (candidate.split_evidence or {}).get("regeneration") or {}
@@ -425,23 +429,7 @@ def _run_regeneration(db, candidate, job, paper, request, generation_id, *, extr
         if request.get("kind") in {"mineru_reparse", "vision_reparse"} and candidate.status is CandidateStatus.review_required:
             candidate.status = CandidateStatus.superseded
         db.flush()  # preserve rejected status/reason; free unique source_order before insert
-        if "recognition_review" in (job.stage_inputs or {}):
-            from app.services.imports.recognition_execution import write_candidate
-
-            # The repaired suggestion still belongs to the authoritative wrapper,
-            # not an old crop bundle. Reuse the production candidate/evidence shape.
-            write_candidate(db, job, bundle, result["recognition_values"], None, {})
-            child = db.scalar(
-                select(QuestionCandidate).where(
-                    QuestionCandidate.import_job_id == job.id,
-                    QuestionCandidate.source_order == order,
-                )
-            )
-            child.split_evidence = {
-                **child.split_evidence,
-                "input_fingerprint": request["input_fingerprint"],
-            }
-        elif bundle.get("source_type") == "zjw_question":
+        if bundle.get("source_type") == "zjw_question":
             from app.services.zjw.question_llm import _insert_candidate
 
             _insert_candidate(db, job, result)
@@ -538,6 +526,10 @@ def recognize_repair(db, job, bundle, order, advice, candidate, *, extractor=Non
         _assert_reparseable_source(candidate)
         from app.services.questions.visual_reparse import recognize
         return recognize(db, job, bundle, order, advice, candidate, extractor=extractor)
+    from app.services.imports.recognition import retired_recognition_error
+
+    if reason_unavailable := retired_recognition_error(job.stage_inputs):
+        raise BusinessError(ErrorCode.MODEL_NOT_CONFIGURED, reason_unavailable)
     instruction = repair_instruction(candidate, advice)
     from app.services.imports.reuse_versions import BLOCK_FIELDS_VERSION, reuse_enabled, reuse_extraction_version
     if reuse_enabled(job.stage_inputs):
@@ -575,39 +567,6 @@ def recognize_repair(db, job, bundle, order, advice, candidate, *, extractor=Non
         else:
             result["reuse"] = {"status": "reparse_completed", "reason": "人工仅重解析本题", "extraction_version": version}
         return result
-    if "recognition_review" in (job.stage_inputs or {}):
-        from app.services.imports import recognition_execution as recognition
-        from app.clients.split_constants import INDEPENDENT_PURPOSE
-        from app.services.imports.recognition import load_frozen_model
-
-        material = recognition.current_material(db, job, bundle["question_key"])
-        if material != bundle:
-            raise BusinessError(ErrorCode.VERSION_CONFLICT, "原题材料已变更")
-        images = [recognition.read_asset(db, job, part["asset"]) for part in material["parts"]]
-        extract._assert_part_images(material, images)
-        # Verify retained source figures too; never pass a wrapper hash to the
-        # legacy reader whose metadata is bound to the original source hash.
-        for asset in material.get("figure_assets") or []:
-            recognition.read_asset(db, job, {
-                "artifact_id": asset["artifact_id"], "sha256": asset["sha256"],
-            })
-        messages = recognition.vision_messages(
-            material, images, recognition.FIELDS_PROMPT + instruction
-        )
-        if extractor is not None:
-            raw = extractor(material, images, messages)
-        else:
-            model = load_frozen_model(
-                db, job.stage_inputs["recognition_review"]["bindings"][INDEPENDENT_PURPOSE],
-                images=True,
-            )
-            raw = recognition.call_json(model, messages, purpose=INDEPENDENT_PURPOSE, job_id=job.id)
-        return {
-            "recognition_values": recognition.strict_question(
-                raw, job.stage_inputs.get("source_edition") == "student"
-            )
-        }
-
     if bundle.get("source_type") == "zjw_question":
         from app.services.zjw import question_llm as zjw
 

@@ -32,7 +32,6 @@ from tests.paper_composer_support import (
     fetch_receipt,
     mark_paper_expired,
     mark_paper_saved,
-    model_call_count,
     patch_capture_question,
     question_spec,
     question_state,
@@ -68,6 +67,7 @@ def _assert_payload_is_private(snapshot: dict[str, Any]) -> None:
     assert set(snapshot) == PAYLOAD_KEYS
 
 
+@pytest.mark.usefixtures("no_outbound_model_calls")
 async def test_complete_preview_persists_receipt_items_and_single_audit(
     generate_in_test_db,
 ):
@@ -139,7 +139,6 @@ async def test_complete_preview_persists_receipt_items_and_single_audit(
     assert "stem_text" not in dumped_audit
     assert "solution_text" not in dumped_audit
 
-    assert await model_call_count() == 0
     assert await question_state(ids) == before
 
 
@@ -552,13 +551,13 @@ async def test_migration_0049_is_applied_to_the_test_database(clean_business_tab
     } <= tables
 
 
+@pytest.mark.usefixtures("no_outbound_model_calls")
 async def test_generation_does_not_touch_source_rows_or_model_calls(generate_in_test_db):
     ids = await seed_questions([question_spec("choice"), question_spec("proof")])
     before = await question_state(ids)
     result = await generate_in_test_db(build_body(choice=1, proof=1))
     assert result["result_status"] == "complete"
     assert await question_state(ids) == before
-    assert await model_call_count() == 0
 
 
 async def test_success_commits_exactly_once_after_repeatable_read_start(

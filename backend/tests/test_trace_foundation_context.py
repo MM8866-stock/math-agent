@@ -12,7 +12,6 @@
 from __future__ import annotations
 
 import asyncio
-import contextvars
 import logging
 import re
 import threading
@@ -27,7 +26,6 @@ from celery.result import AsyncResult
 from httpx import ASGITransport, AsyncClient
 
 from app.main import app
-from app.services.imports.recognition_review import independent_sides
 from app.services.settings.purpose_controls import PurposeSelection
 from app.services.settings.runtime_selection import RuntimeSelectionCache
 from app.utils.errors import BusinessError, ErrorCode
@@ -614,33 +612,6 @@ def test_worker_retry_keeps_same_trace(worker):
 # ---------------------------------------------------------------------------
 # 显式线程池：每个 submit 独立复制上下文
 # ---------------------------------------------------------------------------
-
-
-def test_independent_sides_copies_context_per_submission():
-    """a/b 两路各自复制提交时上下文，互不可见对方写入，也不污染调用方。"""
-    marker: contextvars.ContextVar[str] = contextvars.ContextVar("trace_test_marker", default="unset")
-    barrier = threading.Barrier(2, timeout=5)
-    seen = {}
-
-    def a_call(_):
-        seen["a_trace"] = get_trace_id()
-        marker.set("a-only")
-        barrier.wait()
-        return {"side": "a"}
-
-    def b_call(_):
-        seen["b_trace"] = get_trace_id()
-        seen["b_marker"] = marker.get()
-        barrier.wait()
-        return {"side": "b"}
-
-    with trace_context(TRACE_A):
-        result = independent_sides(a_call=a_call, a_input={}, b_call=b_call, b_input={})
-        assert get_trace_id() == TRACE_A
-    assert get_trace_id() is None
-    assert result["a"]["status"] == result["b"]["status"] == "succeeded"
-    assert seen["a_trace"] == seen["b_trace"] == TRACE_A
-    assert seen["b_marker"] == "unset"
 
 
 def test_runtime_selection_loader_sees_caller_trace_per_submit():

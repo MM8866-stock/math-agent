@@ -1,6 +1,6 @@
 """派生检索只消费当前有效投影，向量查询严格使用同一当前空间。"""
 
-from sqlalchemy import select, func, case, and_
+from sqlalchemy import select, case, and_
 
 from app.clients.split_constants import QUESTION_RETRIEVAL_EMBEDDING_PURPOSE
 from app.models.question_processing import QuestionProcessingRun, QuestionProcessingResult
@@ -22,17 +22,29 @@ def latest_status(question_id):
         .correlate_except(QuestionProcessingRun).scalar_subquery())
 
 
+def in_retrieval_space(space):
+    return and_(
+        QuestionProcessingResult.valid.is_(True),
+        QuestionProcessingResult.embedding.is_not(None),
+        QuestionProcessingResult.embedding_space == space,
+    )
+
+
 async def semantic_query(db, text):
     config = await db.run_sync(lambda sync: freeze_binding_sync(sync, QUESTION_RETRIEVAL_EMBEDDING_PURPOSE))
     if not config:
-        raise BusinessError(ErrorCode.QUESTION_RETRIEVAL_MODEL_UNAVAILABLE, "语义检索尚未配置独立检索向量模型，请到模型服务中心配置")
-    count = await db.scalar(select(func.count()).select_from(QuestionProcessingResult).where(
-        QuestionProcessingResult.valid.is_(True), QuestionProcessingResult.embedding.is_not(None),
-        QuestionProcessingResult.embedding_space == config["embedding_space"]))
-    if not count:
+        raise BusinessError(ErrorCode.QUESTION_RETRIEVAL_MODEL_UNAVAILABLE, "向量模型不可用，请到模型服务中心检查配置")
+    available = await db.scalar(select(
+        select(QuestionProcessingResult.question_id).where(in_retrieval_space(config["embedding_space"])).exists()
+    ))
+    if not available:
         raise BusinessError(ErrorCode.QUESTION_RETRIEVAL_INDEX_UNAVAILABLE, "当前检索模型空间没有可用索引；请显式分析题目，不会回退为关键词检索")
     try:
-        return await embed_text(db, text, config), config["embedding_space"]
+        vector = await embed_text(db, text, config)
     except Exception as exc:
         message = exc.message if isinstance(exc, MetadataRunFailure) else "语义查询模型暂不可用，未回退为关键词检索"
         raise BusinessError(ErrorCode.QUESTION_RETRIEVAL_QUERY_FAILED, message) from exc
+    current = await db.run_sync(lambda sync: freeze_binding_sync(sync, QUESTION_RETRIEVAL_EMBEDDING_PURPOSE))
+    if current is None or current["embedding_space"] != config["embedding_space"]:
+        raise BusinessError(ErrorCode.QUESTION_RETRIEVAL_QUERY_FAILED, "语义检索空间已变更，请重新查询")
+    return vector, config["embedding_space"]

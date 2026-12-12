@@ -28,7 +28,7 @@ from app.services.questions.figure_references import question_figure_values
 from app.services.questions.normalization import strip_original_question_no
 from app.utils.errors import BusinessError, ErrorCode
 from app.models.question_processing import QuestionProcessingResult
-from app.services.question_processing.search import latest_status, semantic_query
+from app.services.question_processing.search import in_retrieval_space, latest_status, semantic_query
 
 
 TextPresence = Literal["present", "missing"]
@@ -129,9 +129,9 @@ async def list_questions(
         if not q or not q.strip():
             raise BusinessError(ErrorCode.VALIDATION_ERROR, "语义检索需要输入查询内容")
         vector, space = await semantic_query(db, q)
-        statement = statement.join(QuestionProcessingResult, QuestionProcessingResult.question_id == Question.id).where(
-            QuestionProcessingResult.valid.is_(True), QuestionProcessingResult.embedding.is_not(None),
-            QuestionProcessingResult.embedding_space == space)
+        statement = statement.join(
+            QuestionProcessingResult, QuestionProcessingResult.question_id == Question.id,
+        ).where(in_retrieval_space(space))
         ordering = (QuestionProcessingResult.embedding.cosine_distance(vector).asc(), Question.id.asc())
     elif q:
         pattern = _literal_substring_pattern(q)

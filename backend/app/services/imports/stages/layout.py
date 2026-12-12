@@ -26,6 +26,7 @@ from contextvars import ContextVar
 import httpx
 from sqlalchemy.orm import Session
 
+from app.clients.split_constants import LAYOUT_PURPOSE, VISION_PURPOSE
 from app.clients.retry_policy import (
     TRANSIENT_STREAM_ERROR_CODES,
     compute_backoff_seconds,
@@ -55,7 +56,6 @@ from app.services.imports.layout_windowing import (
     validate_window_payload_v6,
 )
 from app.services.imports.limits import MAX_ASSET_BYTES, MAX_LAYOUT_BLOCKS, MAX_LAYOUT_INPUT_CHARS, MAX_PDF_PAGES
-from app.services.imports.layout_capacity_recovery import RECOVERY_STATE
 from app.services.imports.mineru_layout_adapter import MineruLayoutError, label_leaves, load_mineru_layout
 from app.services.imports.question_crops import CropError, QuestionCropper, render_layout_reference_page
 from app.services.imports.question_regions import RegionManifestError, parse_region_manifest
@@ -67,7 +67,7 @@ from app.services.imports.recognition import (
 )
 from app.services.imports.stages.prepare_pdf import ImportStageError, ImportStageSuperseded, _open_file_record
 from app.services.settings.model_providers import get_model_http_gateway
-from app.services.settings.usage_accounting import ChatUsageContext
+from app.services.settings.usage_accounting import ModelCallContext
 from app.utils.errors import BusinessError
 
 ATTEMPT_LEASE_SECONDS = 600
@@ -93,12 +93,6 @@ def _lease_seconds(stage_inputs: dict | None) -> int:
         timeout = 0
     return max(ATTEMPT_LEASE_SECONDS, timeout + _LEASE_MARGIN_SECONDS)
 
-# 定位阶段每次模型调用的任务上下文。`_chat` 由 `_request_labels` 调用，而它在既有
-# 测试里被按位置参数替换成替身；把任务 id 放在 ContextVar 里，既不改变它的签名，
-# 也让 `_chat` 在任何调用路径上都能把用量记到正确的导入任务。
-_LAYOUT_TASK_ID: ContextVar[uuid.UUID | None] = ContextVar(
-    "layout_task_id", default=None
-)
 # 仅接收本调用生成的摘要，不把上游响应或私有 reasoning 存进任务状态。
 _LABEL_CALL_OBSERVATION: ContextVar[dict | None] = ContextVar("label_call_observation", default=None)
 
@@ -148,22 +142,15 @@ def _claim(db: Session, job_id: uuid.UUID):
     if _live_label_lease(previous, now):
         db.commit()
         return None
-    recovery = (job.stage_states or {}).get(RECOVERY_STATE)
-    if recovery is not None and job.status not in {ImportJobStatus.queued, ImportJobStatus.running}:
-        db.commit()
+    if "layout_capacity_recovery" in (job.stage_states or {}):
+        _fail_claim(db, job, previous, now, "REGION_LAYOUT_VERSION", "旧容量恢复操作已下线，请使用当前配置新建任务")
         return None
-    # 普通任务仍限制总尝试次数；显式容量恢复使用独立单次预算，旧计数继续保留。
     attempts = previous.get("label_attempts", 0)
     budget_error = None
     if not isinstance(attempts, int) or isinstance(attempts, bool) or attempts < 0:
         budget_error = "定位尝试记录无效，请显式重新处理"
-    elif recovery is None and attempts >= _MAX_LABEL_ATTEMPTS:
+    elif attempts >= _MAX_LABEL_ATTEMPTS:
         budget_error = "定位未完成，已停止自动调用；请人工核查后显式重新处理"
-    if recovery is not None and (
-        not isinstance(recovery, dict) or recovery.get("max_calls") != 1
-        or type(recovery.get("used_calls")) is not int or recovery["used_calls"] != 0
-    ):
-        budget_error = "显式容量恢复调用已预占；不得重新发送，请人工核查结果"
     if budget_error:
         _fail_claim(db, job, previous, now, "REGION_LAYOUT_BUDGET", budget_error)
         return None
@@ -180,8 +167,7 @@ def _claim(db: Session, job_id: uuid.UUID):
     job.stage_states = states
     job.status = ImportJobStatus.running
     db.commit()
-    return {"job_id": job_id, "token": token, "stage_inputs": inputs, "route_history": [], "external_calls": calls,
-            **({RECOVERY_STATE: recovery} if recovery is not None else {})}
+    return {"job_id": job_id, "token": token, "stage_inputs": inputs, "route_history": [], "external_calls": calls}
 
 
 def _fail_claim(db: Session, job, previous: dict, now: datetime, code: str, message: str) -> None:
@@ -273,8 +259,6 @@ def _safe_error(exc: Exception) -> str:
 
 
 def _attempt_budget(attempt: dict) -> int:
-    if RECOVERY_STATE in attempt:
-        return 1
     raw = ((attempt.get("stage_inputs") or {}).get("layout_config") or {}).get("budgets") or {}
     value = raw.get("label_attempts", _LAYOUT_ATTEMPTS) if isinstance(raw, dict) else _LAYOUT_ATTEMPTS
     if not isinstance(value, int) or isinstance(value, bool) or not 1 <= value <= _LAYOUT_ATTEMPTS:
@@ -290,12 +274,7 @@ def _call(attempt: dict, factory, *, db: Session | None = None, call_budget: int
         if attempt.get("external_calls", 0) >= budget:
             raise ImportStageError("REGION_LAYOUT_BUDGET", "定位未完成，已停止自动调用；请人工核查后显式重新处理", retryable=True)
         attempt["external_calls"] = attempt.get("external_calls", 0) + 1
-    job_id = attempt.get("job_id")
-    token = _LAYOUT_TASK_ID.set(job_id if isinstance(job_id, uuid.UUID) else None)
-    try:
-        result = _run_async(factory())
-    finally:
-        _LAYOUT_TASK_ID.reset(token)
+    result = _run_async(factory())
     if db is not None:
         _current_label_attempt(db, attempt)
         db.commit()
@@ -312,9 +291,9 @@ def _current_label_attempt(db: Session, attempt: dict):
         or job.current_stage != ImportJobStage.locating_questions
         or state.get("status") != "running"
         or state.get("attempt_token") != attempt["token"]
+        or not _live_label_lease(state, datetime.now(timezone.utc))
         or job.stage_inputs != attempt["stage_inputs"]
         or ((job.stage_outputs or {}).get("regions") or {}).get("confirmed_revision")
-        or (RECOVERY_STATE in attempt and not _live_label_lease(state, datetime.now(timezone.utc)))
     ):
         db.rollback()
         raise ImportStageSuperseded("REGION_STAGE_SUPERSEDED", "题目定位已不再适用", retryable=False)
@@ -328,19 +307,6 @@ def _reserve_label_call(db: Session, attempt: dict, *, call_budget: int | None =
     if not isinstance(used, int) or isinstance(used, bool) or used < 0 or used >= budget:
         db.rollback()
         raise ImportStageError("REGION_LAYOUT_BUDGET", "定位未完成，已停止自动调用；请人工核查后显式重新处理", retryable=False)
-    recovery = (job.stage_states or {}).get(RECOVERY_STATE)
-    if RECOVERY_STATE in attempt:
-        expected = attempt[RECOVERY_STATE]
-        layout = attempt.get("mineru_layout") or {}
-        if (
-            not isinstance(recovery, dict) or recovery.get("operation_id") != expected.get("operation_id")
-            or type(recovery.get("used_calls")) is not int or recovery["used_calls"] != 0
-            or recovery.get("max_calls") != 1
-            or recovery.get("source_sha256") != attempt.get("source_sha256")
-            or any(recovery.get(key) != layout.get(key) for key in ("source_artifact_id", "artifact_hash", "artifact_sha256"))
-        ):
-            db.rollback()
-            raise ImportStageError("REGION_LAYOUT_BUDGET", "容量恢复预占或来源证据不匹配，未再次调用", retryable=False)
     attempt["external_calls"] = used + 1
     states = dict(job.stage_states or {})
     states["locating_questions"] = {
@@ -348,11 +314,6 @@ def _reserve_label_call(db: Session, attempt: dict, *, call_budget: int | None =
         "external_calls": used + 1,
         "attempt_expires_at": (datetime.now(timezone.utc) + timedelta(seconds=_lease_seconds(attempt.get("stage_inputs")))).isoformat(),
     }
-    if RECOVERY_STATE in attempt:
-        states[RECOVERY_STATE] = {
-            **recovery, "used_calls": 1, "reserved_at": datetime.now(timezone.utc).isoformat(),
-            "attempt_token": attempt["token"],
-        }
     job.stage_states = states
     db.commit()
 
@@ -426,24 +387,6 @@ def _reference_pages(
     return pages
 
 
-def _layout_usage_context(model) -> ChatUsageContext | None:
-    """按当前定位调用所属的任务与冻结模型构造用量上下文。
-
-    不在定位路径上（没有任务 id）时返回空，此时网关不写用量记录。
-    """
-
-    task_id = _LAYOUT_TASK_ID.get()
-    if task_id is None:
-        return None
-    return ChatUsageContext(
-        purpose="question_layout",
-        provider_id=getattr(model, "provider_id", None),
-        binding_id=getattr(model, "binding_id", None),
-        revision_id=getattr(model, "revision_id", None),
-        task_id=task_id,
-    )
-
-
 async def _chat(
     model, instruction: str, content, *, reject_duplicate_keys: bool = False, label_call: bool = False,
 ) -> dict:
@@ -453,7 +396,7 @@ async def _chat(
         temperature=model.temperature, top_p=model.top_p, max_output_tokens=model.max_output_tokens,
         response_format=model.response_format, api_path=model.api_path, timeout_seconds=model.timeout_seconds,
         api_style=model.api_style, custom_headers=model.custom_headers,
-        usage=_layout_usage_context(model),
+        context=ModelCallContext(role=VISION_PURPOSE, purpose=LAYOUT_PURPOSE, provider_id=model.provider_id, binding_id=model.binding_id, revision_id=model.revision_id),
         default_thinking_level=getattr(model, "default_thinking_level", None),
         **({"thinking_level": model.thinking_level} if getattr(model, "thinking_level", None) else {}),
     )
@@ -521,14 +464,7 @@ def _route_state(attempt: dict) -> dict:
 
 
 def _publish(db: Session, attempt: dict, pdf_bytes: bytes, source_sha: str, manifest: dict) -> None:
-    if RECOVERY_STATE in attempt:
-        # 已预占操作的迟到结果不能在租约恢复标记 failed 之后重新发布。
-        _current_label_attempt(db, attempt)
-    job = db.get(ImportJob, attempt["job_id"], with_for_update=True, populate_existing=True)
-    state = ((job.stage_states or {}).get("locating_questions") or {}) if job else {}
-    if job is None or state.get("attempt_token") != attempt["token"] or job.cancel_requested or job.current_stage != ImportJobStage.locating_questions:
-        db.commit()
-        raise ImportStageSuperseded("REGION_STAGE_SUPERSEDED", "题目定位已不再适用", retryable=False)
+    job, state = _current_label_attempt(db, attempt)
     config = attempt["stage_inputs"]["layout_config"]
     crops = {}
     with QuestionCropper(pdf_bytes, profile=config["crop_profile"], dpi=config["crop_dpi"]) as cropper:
@@ -579,15 +515,7 @@ def _publish(db: Session, attempt: dict, pdf_bytes: bytes, source_sha: str, mani
     job.current_stage = ImportJobStage.awaiting_region_review
     job.progress = max(job.progress, Decimal("0.4000"))
     db.add(AuditEvent(entity_type="import_job", entity_id=job.id, action="import.region_review_ready", actor_role="system", import_job_id=job.id, paper_id=job.paper_id, evidence={"revision": 1, "question_count": len(manifest["questions"]), "crop_profile": config["crop_profile"]}))
-    # 显式容量恢复的授权只到裁剪待审，即使原任务选择了自动审核也不继续。
-    if RECOVERY_STATE not in attempt:
-        auto_confirm_regions(db, job)
-    else:
-        job.stage_states = {
-            **job.stage_states,
-            "awaiting_region_review": {"status": "pending", "mode": "manual",
-                                       "summary": "容量恢复定位完成，等待人工裁剪审核"},
-        }
+    auto_confirm_regions(db, job)
     db.commit()
 
 
@@ -786,7 +714,7 @@ def _locate_mineru(db: Session, attempt: dict, pdf_bytes: bytes) -> dict:
         attempt["diagnostics"] = attempt["layout_diagnostics"]
         raise ImportStageError("REGION_LAYOUT_EMPTY", "MinerU 没有可归题的内容块", retryable=False)
     snapshot = attempt["stage_inputs"].get("layout_binding")
-    model_limit = load_frozen_model(db, snapshot, images=False).max_input_chars
+    model_limit = load_frozen_model(db, snapshot, purpose=LAYOUT_PURPOSE, images=False).max_input_chars
     max_chars = min(int(budgets.get("max_input_chars", MAX_LAYOUT_INPUT_CHARS)), model_limit)
     # 整卷预算预检先于参考图渲染和任何模型调用，保持 REGION_LAYOUT_TOO_LARGE 与容量恢复契约不变。
     _label_blocks_payload(leaves, max_chars=max_chars, text_bindings=label_schema_version == LABEL_SCHEMA_VERSION_V6)
@@ -794,7 +722,6 @@ def _locate_mineru(db: Session, attempt: dict, pdf_bytes: bytes) -> dict:
     if (
         source_complete
         and label_schema_version == LABEL_SCHEMA_VERSION_V6
-        and RECOVERY_STATE not in attempt
         and _request_labels is _DEFAULT_REQUEST_LABELS
     ):
         from app.config import settings
@@ -852,7 +779,7 @@ def _locate_mineru(db: Session, attempt: dict, pdf_bytes: bytes) -> dict:
             if patch_plan is not None and last_payload is not None and _request_labels is _DEFAULT_REQUEST_LABELS:
                 current_plan = patch_plan
                 patch_plan = None
-                patch_model = load_frozen_model(db, snapshot, images=False)
+                patch_model = load_frozen_model(db, snapshot, purpose=LAYOUT_PURPOSE, images=False)
                 candidate_patch_text = _targeted_patch_prompt(last_payload, leaves, current_plan, contract=contract)
                 if len(candidate_patch_text) <= min(max_chars, patch_model.max_input_chars):
                     used_patch = True
@@ -874,7 +801,7 @@ def _locate_mineru(db: Session, attempt: dict, pdf_bytes: bytes) -> dict:
                 payload = _apply_label_patch(last_payload, patch_response, current_plan["owners"])
                 observation.setdefault("response_sha256", _label_hash(payload))
             else:
-                model = load_frozen_model(db, snapshot, images=use_images)
+                model = load_frozen_model(db, snapshot, purpose=LAYOUT_PURPOSE, images=use_images)
                 # 完整输入与反馈合计预检先于预占和请求；空间不足只缩反馈，不截断块。
                 request_text = _label_request_text(
                     leaves, max_chars=min(max_chars, model.max_input_chars),
@@ -918,10 +845,6 @@ def _locate_mineru(db: Session, attempt: dict, pdf_bytes: bytes) -> dict:
                         f"{_safe_error(exc)}；定位诊断未能保存，已停止自动调用，请人工核查后显式重新处理",
                         retryable=False,
                     ) from exc
-            if RECOVERY_STATE in attempt:
-                code = getattr(exc, "code", None) or "REGION_LAYOUT_FAILED"
-                code = str(getattr(code, "value", code))
-                raise ImportStageError(code, _safe_error(exc), retryable=False) from exc
             if (
                 attempt.get("external_calls", 0) == before
                 or isinstance(exc, BusinessError)
@@ -1347,7 +1270,7 @@ def _locate_mineru_windowed(
                 if patch_plan is not None and last_payload is not None:
                     current_plan = patch_plan
                     patch_plan = None
-                    patch_model = load_frozen_model(db, snapshot, images=False)
+                    patch_model = load_frozen_model(db, snapshot, purpose=LAYOUT_PURPOSE, images=False)
                     candidate_patch_text = _targeted_patch_prompt(last_payload, window_blocks_list, current_plan, contract=contract)
                     if len(candidate_patch_text) <= min(max_chars, patch_model.max_input_chars):
                         used_patch = True
@@ -1370,7 +1293,7 @@ def _locate_mineru_windowed(
                     payload = _apply_label_patch(last_payload, patch_response, current_plan["owners"])
                     observation.setdefault("response_sha256", _label_hash(payload))
                 else:
-                    model = load_frozen_model(db, snapshot, images=use_images)
+                    model = load_frozen_model(db, snapshot, purpose=LAYOUT_PURPOSE, images=use_images)
                     request_text = build_window_request_text(
                         window,
                         max_chars=min(max_chars, model.max_input_chars),

@@ -36,6 +36,7 @@ def dispatch_import_job(job_id: str):
             manifest_job = (
                 job is not None
                 and job.job_type == ImportJobType.initial_import
+                and job.batch_id is not None
                 and session.scalar(
                     select(ImportBatchItem.id)
                     .where(ImportBatchItem.batch_id == job.batch_id)

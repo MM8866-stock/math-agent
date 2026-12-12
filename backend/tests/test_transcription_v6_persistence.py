@@ -30,7 +30,7 @@ def test_saved_v5_approval_remains_valid_without_new_call(sessions, tmp_path, mo
             historical.setattr(ai_review, "prepare_request", old_prepare)
             run_ai_review(db, job.id, reviewer=v5)
         policy = db.scalar(select(ProcessPolicy).where(
-            ProcessPolicy.purpose == "question_review", ProcessPolicy.is_current.is_(True),
+            ProcessPolicy.purpose == "question_review",
         ))
         policy.parameters = {**policy.parameters, "pdf_thinking_level": "low", "zjw_thinking_level": "medium"}
         db.commit()

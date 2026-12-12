@@ -18,7 +18,8 @@ from app.models import (
     Paper,
 )
 from app.services.audit import append_audit_event
-from app.services.imports.recognition import PIPELINE_ZJW_QUESTION, locating_pending_error, pipeline_version
+from app.services.imports.batch_config_refresh import item_execution_payload
+from app.services.imports.recognition import PIPELINE_ZJW_QUESTION, locating_pending_error, pipeline_version, retired_recognition_error
 from app.services.imports.submission import (
     build_zjw_stage_inputs,
     zjw_paper_blocks_admission,
@@ -28,23 +29,21 @@ from app.utils.errors import BusinessError, ErrorCode
 from app.services.imports.worker_leases import restore_import_trace
 from app.utils.tracing import ensure_entity_trace, trace_context
 
-_RETIRED_BATCH_LOCATING_MESSAGE = (
-    "批次冻结的旧定位流程已退役，不能再为它创建定位任务；请新建导入批次并选择当前 MinerU v4 流程"
-)
-
-
 def _now():
     return datetime.now(timezone.utc)
 
 
-def _batch_locating_retired(inputs) -> bool:
-    """批次条目新建的任务从头执行（必经定位）；冻结的是已退役定位协议时不得创建或重排。"""
+def _batch_execution_error(inputs) -> str | None:
+    """批次条目从头执行，已退役模型快照或定位协议须用新批次。"""
+    retired = retired_recognition_error(inputs)
+    if retired:
+        return retired
     try:
         resolved = pipeline_version(inputs)
     except BusinessError:
-        return False
+        return None
     first_stage = "extracting_questions" if resolved == PIPELINE_ZJW_QUESTION else "preparing_pdf"
-    return locating_pending_error(inputs, first_stage) is not None
+    return locating_pending_error(inputs, first_stage)
 
 
 def _pause(batch, item):
@@ -129,8 +128,6 @@ def _advance_locked_batch(session, batch_id: uuid.UUID, batch: ImportBatch) -> u
         session.commit()
         return None
     try:
-        from app.services.imports.batch_config_refresh import item_execution_payload
-
         payload = item_execution_payload(batch.input_payload or {}, item.id)
         snapshot = payload.get("embedding_binding_snapshot")
         if not isinstance(snapshot, dict):
@@ -139,6 +136,8 @@ def _advance_locked_batch(session, batch_id: uuid.UUID, batch: ImportBatch) -> u
 
         # 只在选中具体条目后检查其历史快照，失效只暂停该条目而非阻塞有效条目。
         lock_snapshot_scopes(session, [snapshot])
+        if reason := _batch_execution_error(payload):
+            raise BusinessError(ErrorCode.VALIDATION_ERROR, reason)
         stage_inputs = build_zjw_stage_inputs(
             payload,
             paper=item,
@@ -146,8 +145,6 @@ def _advance_locked_batch(session, batch_id: uuid.UUID, batch: ImportBatch) -> u
             source_request_policy=payload.get("source_request_policy"),
         )
         resolved = pipeline_version(payload)
-        if _batch_locating_retired(stage_inputs):
-            raise BusinessError(ErrorCode.VALIDATION_ERROR, _RETIRED_BATCH_LOCATING_MESSAGE)
     except BusinessError as exc:
         item.status = ItemStatus.failed
         item.error_code = (
@@ -283,18 +280,18 @@ async def _audit(db, batch, identity, action, item=None):
         await db.refresh(item if item else batch)
 
 
-async def _reject_retired_pending_locating(db, batch) -> None:
-    """只拒绝仍将新建定位任务的退役批次，不影响已有任务的下游续跑。"""
-    if not _batch_locating_retired(batch.input_payload or {}):
-        return
-    pending = await db.scalar(
+async def _reject_retired_pending_items(db, batch) -> None:
+    """发现或排队条目尚未创建任务，启动前校验其批次快照。"""
+    payload = batch.input_payload or {}
+    pending = await db.scalars(
         select(ImportBatchItem.id).where(
             ImportBatchItem.batch_id == batch.id,
             ImportBatchItem.status.in_((ItemStatus.discovered, ItemStatus.queued)),
-        ).limit(1)
+        )
     )
-    if pending is not None:
-        raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, _RETIRED_BATCH_LOCATING_MESSAGE)
+    for item_id in pending:
+        if item_reason := _batch_execution_error(item_execution_payload(payload, item_id)):
+            raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, item_reason)
 
 
 async def start_batch_execution(db, *, batch_id, identity) -> ImportBatch:
@@ -305,7 +302,7 @@ async def start_batch_execution(db, *, batch_id, identity) -> ImportBatch:
         _conflict(
             "Use resume for paused batches; completed/cancelled batches cannot start"
         )
-    await _reject_retired_pending_locating(db, batch)
+    await _reject_retired_pending_items(db, batch)
     await db.execute(
         update(ImportBatch)
         .where(
@@ -333,7 +330,7 @@ async def resume_batch_execution(db, *, batch_id, identity) -> ImportBatch:
     batch = await _batch(db, batch_id, identity)
     if batch.execution_status not in (Execution.paused, Execution.running):
         _conflict("Only paused batches can resume")
-    await _reject_retired_pending_locating(db, batch)
+    await _reject_retired_pending_items(db, batch)
     await db.execute(
         update(ImportBatch)
         .where(
@@ -434,8 +431,8 @@ async def retry_batch_item(db, *, item_id, identity) -> ImportBatchItem:
         raise BusinessError(
             ErrorCode.TASK_NOT_RETRYABLE, "Only failed items may be retried"
         )
-    if _batch_locating_retired(batch.input_payload or {}):
-        raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, _RETIRED_BATCH_LOCATING_MESSAGE)
+    if reason := _batch_execution_error(item_execution_payload(batch.input_payload or {}, item.id)):
+        raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, reason)
     paper = (
         await db.get(Paper, item.paper_id, with_for_update=True, populate_existing=True)
         if item.paper_id else None

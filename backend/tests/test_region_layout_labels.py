@@ -341,7 +341,7 @@ def test_mineru_image_failure_retries_the_same_binding_and_keeps_figures(monkeyp
         "coordinate_transform_version": "mineru-display-space-v1", "page_count": 1, "parser": {},
     })
     monkeypatch.setattr(layout, "frozen_binding_images_ok", lambda *args, **kwargs: (True, None))
-    monkeypatch.setattr(layout, "load_frozen_model", lambda db, snapshot, images: SimpleNamespace(images=images, binding=snapshot, max_input_chars=32000))
+    monkeypatch.setattr(layout, "load_frozen_model", lambda db, snapshot, *, purpose, images: SimpleNamespace(images=images, binding=snapshot, max_input_chars=32000))
     monkeypatch.setattr(layout, "_reference_pages", lambda *args, **kwargs: [b"png"])
     monkeypatch.setattr(layout, "_request_labels", fake_request)
     def fake_record(db, attempt, observation, stats, *, code):
@@ -449,7 +449,7 @@ def test_scanned_pdf_without_text_layer_still_uses_mineru_block_labels(monkeypat
     monkeypatch.setattr(layout, "_publish", lambda db, attempt, pdf_bytes, source_sha, manifest: published.append((attempt, manifest)))
     monkeypatch.setattr(layout, "load_mineru_layout", fake_mineru)
     monkeypatch.setattr(layout, "frozen_binding_images_ok", lambda *args, **kwargs: (True, None))
-    monkeypatch.setattr(layout, "load_frozen_model", lambda db, snapshot, images: SimpleNamespace(images=images, binding=snapshot, max_input_chars=32000))
+    monkeypatch.setattr(layout, "load_frozen_model", lambda db, snapshot, *, purpose, images: SimpleNamespace(images=images, binding=snapshot, max_input_chars=32000))
     monkeypatch.setattr(layout, "_reference_pages", lambda *args, **kwargs: [b"png-1", b"png-2"])
     monkeypatch.setattr(layout, "_request_labels", fake_labels)
     def fake_record(db, attempt, observation, stats, *, code):
@@ -726,7 +726,7 @@ def _locate_env(monkeypatch, blocks, gateway, *, label_attempts: int = 1):
         "page_count": 2, "parser": {},
     })
     monkeypatch.setattr(layout, "frozen_binding_images_ok", lambda *args, **kwargs: (True, None))
-    monkeypatch.setattr(layout, "load_frozen_model", lambda db, snapshot, images: _Model(images=images))
+    monkeypatch.setattr(layout, "load_frozen_model", lambda db, snapshot, *, purpose, images: _Model(images=images))
     monkeypatch.setattr(layout, "_reference_pages", lambda *args, **kwargs: [b"png-1", b"png-2"])
     monkeypatch.setattr(layout, "get_model_http_gateway", lambda: gateway)
 

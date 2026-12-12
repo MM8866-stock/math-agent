@@ -1,6 +1,6 @@
 // 模块职责：前端自动化测试（frontend/tests/unit/settings-review-regressions.test.tsx）。
 //
-// 覆盖复审中识别的回归场景：裁剪表格备用不可用提示、备用弹窗无效候选项禁止提交、
+// 覆盖复审中识别的回归场景：分配槽位备用不可用提示、备用弹窗无效候选项禁止提交、
 // 服务商主/备影响文案区分及脏关闭保护。
 
 import { render, screen, waitFor } from '@testing-library/react'
@@ -8,11 +8,10 @@ import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { describe, expect, it, vi } from 'vitest'
 
-import { CropBindingTable } from '@/features/settings/CropBindingTable'
+import { AssignmentPanel } from '@/features/settings/AssignmentPanel'
 import { FallbackDialog } from '@/features/settings/FallbackDialog'
 import { ProviderSetupDialog } from '@/features/settings/ProviderSetupDialog'
 import { ProviderTab, type ProviderBindingUsage } from '@/features/settings/ProviderTab'
-import { CROP_PURPOSES } from '@/features/settings/cropModelSettings'
 import type { ModelBindingDto, ModelBindingPurposeDto, ModelProviderDto, ModelProviderModelDto } from '@/lib/api'
 import { server } from '../msw/server'
 
@@ -67,7 +66,7 @@ function makeProvider(id: string, name: string, overrides: Partial<ModelProvider
 function makeBinding(overrides: Partial<ModelBindingDto> = {}): ModelBindingDto {
   return {
     id: 'binding-1',
-    purpose: 'question_layout',
+    purpose: 'question_extract_vision',
     provider_id: 'provider-primary',
     model_name: 'vision-main',
     parameters: {
@@ -92,8 +91,7 @@ function makeBinding(overrides: Partial<ModelBindingDto> = {}): ModelBindingDto 
 }
 
 describe('模型设置复审回归用例', () => {
-  it('裁剪表格在备用服务商停用时展示「备用不可用」徽标', () => {
-    const layoutConfig = CROP_PURPOSES.find((item) => item.purpose === 'question_layout')!
+  it('视觉角色在备用服务商停用时展示「备用不可用」徽标', () => {
     const primary = makeProvider('provider-primary', '主服务商', { models: [makeModel('vision-main')] })
     const disabledBackup = makeProvider('provider-backup', '备用服务商', {
       enabled: false,
@@ -109,7 +107,7 @@ describe('模型设置复审回归用例', () => {
       },
     })
     const purposeDto: ModelBindingPurposeDto = {
-      purpose: 'question_layout',
+      purpose: 'question_extract_vision',
       active: binding,
       ready: null,
       draft: null,
@@ -118,22 +116,10 @@ describe('模型设置复审回归用例', () => {
     }
 
     render(
-      <CropBindingTable
-        configs={[layoutConfig]}
-        entries={[{ config: layoutConfig, dto: purposeDto, binding }]}
-        purposes={[purposeDto]}
-        splitPurpose={null}
-        providers={[primary, disabledBackup]}
-        status="enabled"
-        busy={false}
-        total={1}
-        onAdd={vi.fn()}
-        onEdit={vi.fn()}
-        onAction={vi.fn()}
-      />,
+      <AssignmentPanel purposes={[purposeDto]} providers={[primary, disabledBackup]} onRefresh={vi.fn()} />,
     )
 
-    expect(screen.getByText('备用不可用：vision-backup')).toBeVisible()
+    expect(screen.getByText('备用不可用 · vision-backup')).toBeVisible()
   })
 
   it('备用弹窗在当前备用已失效且下拉显示为空时禁止提交旧 ID', async () => {
@@ -186,7 +172,7 @@ describe('模型设置复审回归用例', () => {
       <ProviderSetupDialog
         provider={provider}
         activeBindings={[
-          { purpose: 'question_layout', modelName: 'backup-chat', enabled: true, status: 'active', role: 'fallback' },
+          { purpose: 'question_extract_vision', modelName: 'backup-chat', enabled: true, status: 'active', role: 'fallback' },
         ]}
         onClose={onClose}
         onSaved={vi.fn().mockResolvedValue(undefined)}
@@ -216,11 +202,11 @@ describe('模型设置复审回归用例', () => {
           protectedPurposes: [],
           historicalPurposes: [],
           primaryPurposes: [],
-          fallbackPurposes: ['question_layout'],
-          activeFallbackPurposes: ['question_layout'],
-          allPurposes: ['question_layout'],
+          fallbackPurposes: ['question_extract_vision'],
+          activeFallbackPurposes: ['question_extract_vision'],
+          allPurposes: ['question_extract_vision'],
           activeBindings: [
-            { purpose: 'question_layout', modelName: 'vision-main', enabled: true, status: 'active', role: 'fallback' },
+            { purpose: 'question_extract_vision', modelName: 'vision-main', enabled: true, status: 'active', role: 'fallback' },
           ],
         },
       ],
@@ -236,7 +222,7 @@ describe('模型设置复审回归用例', () => {
       />,
     )
 
-    expect(screen.getByText(/删除前需先清理备用模型引用：题目定位/)).toBeVisible()
-    expect(screen.queryByText(/均为已停用历史配置/)).not.toBeInTheDocument()
+    expect(screen.getByText(/删除前需先清理备用模型引用：视觉识别模型/)).toBeVisible()
+    expect(screen.queryByText(/均为未生效配置/)).not.toBeInTheDocument()
   })
 })

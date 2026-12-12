@@ -26,6 +26,7 @@ from app.models import (
 )
 from app.services.settings.embedding_rebuilds import (
     MAX_FINAL_CATCH_UP_ROUNDS,
+    RebuildConfirmationRequired,
     _upsert_question_embedding,
     cancel_embedding_rebuild,
     cleanup_binding_vectors,
@@ -43,8 +44,7 @@ pytestmark = pytest.mark.usefixtures("clean_business_tables")
 
 
 def _bindings(session):
-    marker = uuid.uuid4().hex[:8]
-    purpose = f"question_embedding_{marker}"
+    purpose = "question_embedding"
     provider = ModelProvider(
         display_name=f"重建测试-{uuid.uuid4().hex[:8]}",
         provider_type="siliconflow",
@@ -134,11 +134,29 @@ def test_activation_without_questions_switches_immediately(sync_session_factory)
             new.id,
             expected_version=new.config_version,
             actor=ADMIN,
+            confirm_rebuild=False,
         )
 
         assert rebuild is None
         assert old.status is ModelBindingStatus.retired
         assert new.status is ModelBindingStatus.active
+
+
+def test_rebuild_requires_confirmation_for_nonempty_library(sync_session_factory):
+    with sync_session_factory() as session:
+        old, new = _bindings(session)
+        _questions(session, count=2)
+        result = create_embedding_rebuild(
+            session, new.id, expected_version=new.config_version, actor=ADMIN, confirm_rebuild=False,
+        )
+        assert result == RebuildConfirmationRequired(question_count=2)
+        assert new.status is ModelBindingStatus.ready
+        assert old.status is ModelBindingStatus.active
+        assert session.scalar(select(func.count()).select_from(EmbeddingRebuildJob)) == 0
+        job = create_embedding_rebuild(
+            session, new.id, expected_version=new.config_version, actor=ADMIN, confirm_rebuild=True,
+        )
+        assert job.total_count == 2
 
 
 def test_failed_rebuild_keeps_old_binding_active(sync_session_factory):
@@ -151,6 +169,7 @@ def test_failed_rebuild_keeps_old_binding_active(sync_session_factory):
             new.id,
             expected_version=new.config_version,
             actor=ADMIN,
+            confirm_rebuild=True,
         )
 
         def fail_one(question):
@@ -176,6 +195,7 @@ def test_successful_rebuild_switches_all_vectors_atomically(sync_session_factory
             new.id,
             expected_version=new.config_version,
             actor=ADMIN,
+            confirm_rebuild=True,
         )
 
         run_embedding_rebuild(
@@ -211,6 +231,7 @@ def test_worker_refreshes_total_for_questions_added_after_creation(
             new.id,
             expected_version=new.config_version,
             actor=ADMIN,
+            confirm_rebuild=True,
         )
         rebuild_id = rebuild.id
         new_version = new.embedding_version
@@ -250,6 +271,7 @@ def test_latest_failed_rebuild_can_be_retried(sync_session_factory):
             new.id,
             expected_version=new.config_version,
             actor=ADMIN,
+            confirm_rebuild=True,
         )
         run_embedding_rebuild(
             session,
@@ -279,6 +301,7 @@ def test_superseded_failed_rebuild_cannot_be_retried(
             new.id,
             expected_version=new.config_version,
             actor=ADMIN,
+            confirm_rebuild=True,
         )
         run_embedding_rebuild(
             session,
@@ -292,6 +315,7 @@ def test_superseded_failed_rebuild_cannot_be_retried(
             new.id,
             expected_version=new.config_version,
             actor=ADMIN,
+            confirm_rebuild=True,
         )
         if complete_takeover:
             run_embedding_rebuild(
@@ -345,6 +369,7 @@ def test_cancelled_rebuild_removes_only_unactivated_new_vectors(sync_session_fac
             new.id,
             expected_version=new.config_version,
             actor=ADMIN,
+            confirm_rebuild=True,
         )
 
         cancel_embedding_rebuild(session, rebuild.id, actor=ADMIN)
@@ -389,6 +414,7 @@ def test_retired_cleanup_never_deletes_active_binding_vectors(sync_session_facto
             new.id,
             expected_version=new.config_version,
             actor=ADMIN,
+            confirm_rebuild=True,
         )
         run_embedding_rebuild(
             session,
@@ -430,6 +456,7 @@ def test_retired_cleanup_preserves_live_frozen_import_references(
             new.id,
             expected_version=new.config_version,
             actor=ADMIN,
+            confirm_rebuild=True,
         )
         run_embedding_rebuild(
             session,
@@ -486,6 +513,7 @@ def test_completed_rebuild_is_idempotent_under_duplicate_delivery(sync_session_f
             new.id,
             expected_version=new.config_version,
             actor=ADMIN,
+            confirm_rebuild=True,
         )
         calls = 0
 
@@ -523,6 +551,7 @@ def test_redelivered_running_rebuild_skips_already_embedded_questions(
             new.id,
             expected_version=new.config_version,
             actor=ADMIN,
+            confirm_rebuild=True,
         )
         embed_calls = []
 
@@ -555,6 +584,7 @@ def test_duplicate_delivery_refreshes_preloaded_completed_state(sync_session_fac
             new.id,
             expected_version=new.config_version,
             actor=ADMIN,
+            confirm_rebuild=True,
         )
         rebuild_id = rebuild.id
         assert rebuild.status is EmbeddingRebuildStatus.queued
@@ -596,6 +626,7 @@ def test_cancelled_duplicate_cannot_downgrade_completed_takeover(
             new.id,
             expected_version=new.config_version,
             actor=ADMIN,
+            confirm_rebuild=True,
         )
         cancel_embedding_rebuild(session, first.id, actor=ADMIN)
         run_embedding_rebuild(
@@ -608,6 +639,7 @@ def test_cancelled_duplicate_cannot_downgrade_completed_takeover(
             new.id,
             expected_version=new.config_version,
             actor=ADMIN,
+            confirm_rebuild=True,
         )
         run_embedding_rebuild(
             session,
@@ -650,6 +682,7 @@ def test_old_cancel_cannot_reset_binding_owned_by_new_rebuild(sync_session_facto
             new.id,
             expected_version=new.config_version,
             actor=ADMIN,
+            confirm_rebuild=True,
         )
 
         def fail_embedding(_question):
@@ -667,6 +700,7 @@ def test_old_cancel_cannot_reset_binding_owned_by_new_rebuild(sync_session_facto
             new.id,
             expected_version=new.config_version,
             actor=ADMIN,
+            confirm_rebuild=True,
         )
         first.cancel_requested = True
         session.commit()
@@ -694,6 +728,7 @@ def test_old_worker_failure_cannot_mark_new_owner_binding_failed(
             new.id,
             expected_version=new.config_version,
             actor=ADMIN,
+            confirm_rebuild=True,
         )
         first.status = EmbeddingRebuildStatus.failed
         new.status = ModelBindingStatus.ready
@@ -703,6 +738,7 @@ def test_old_worker_failure_cannot_mark_new_owner_binding_failed(
             new.id,
             expected_version=new.config_version,
             actor=ADMIN,
+            confirm_rebuild=True,
         )
         first.status = EmbeddingRebuildStatus.queued
         session.commit()
@@ -731,6 +767,7 @@ def test_superseded_worker_cannot_downgrade_active_binding(
             new.id,
             expected_version=new.config_version,
             actor=ADMIN,
+            confirm_rebuild=True,
         )
         run_embedding_rebuild(
             session,
@@ -744,6 +781,7 @@ def test_superseded_worker_cannot_downgrade_active_binding(
             new.id,
             expected_version=new.config_version,
             actor=ADMIN,
+            confirm_rebuild=True,
         )
         run_embedding_rebuild(
             session,
@@ -778,6 +816,7 @@ def test_failed_catch_up_rolls_back_callback_side_effects(sync_session_factory):
             new.id,
             expected_version=new.config_version,
             actor=ADMIN,
+            confirm_rebuild=True,
         )
         calls = 0
 
@@ -810,6 +849,7 @@ def test_switch_catches_question_created_after_initial_snapshot(sync_session_fac
             new.id,
             expected_version=new.config_version,
             actor=ADMIN,
+            confirm_rebuild=True,
         )
         late_question = None
 
@@ -844,6 +884,7 @@ def test_final_catch_up_is_bounded_under_continuous_writes(sync_session_factory)
             new.id,
             expected_version=new.config_version,
             actor=ADMIN,
+            confirm_rebuild=True,
         )
         calls = 0
 
@@ -878,6 +919,7 @@ def test_question_deleted_during_initial_embedding_is_not_a_failure(
             new.id,
             expected_version=new.config_version,
             actor=ADMIN,
+            confirm_rebuild=True,
         )
 
         def embed(question):
@@ -906,6 +948,7 @@ def test_question_deleted_during_final_catch_up_is_not_a_failure(
             new.id,
             expected_version=new.config_version,
             actor=ADMIN,
+            confirm_rebuild=True,
         )
         calls = 0
 
@@ -944,6 +987,7 @@ def test_rebuild_batches_with_binding_size_and_concurrency(sync_session_factory)
             new.id,
             expected_version=new.config_version,
             actor=ADMIN,
+            confirm_rebuild=True,
         )
         windows = []
 
@@ -970,6 +1014,7 @@ def test_cancel_during_final_catch_up_wins_over_failed_status(sync_session_facto
             new.id,
             expected_version=new.config_version,
             actor=ADMIN,
+            confirm_rebuild=True,
         )
         calls = 0
 
@@ -1017,6 +1062,7 @@ def test_concurrent_cancel_commits_during_unlocked_final_catch_up(
             new.id,
             expected_version=new.config_version,
             actor=ADMIN,
+            confirm_rebuild=True,
         )
         rebuild_id = rebuild.id
         old_id = old.id
@@ -1100,6 +1146,7 @@ def test_duplicate_worker_cannot_cross_commit_advisory_lock(sync_session_factory
             new.id,
             expected_version=new.config_version,
             actor=ADMIN,
+            confirm_rebuild=True,
         )
         rebuild_id = rebuild.id
 
@@ -1251,6 +1298,7 @@ def test_queued_and_running_rebuilds_are_discoverable_for_recovery(
             new.id,
             expected_version=new.config_version,
             actor=ADMIN,
+            confirm_rebuild=True,
         )
 
         assert recoverable_embedding_rebuild_ids(session) == [rebuild.id]
@@ -1282,6 +1330,7 @@ def test_failed_cancel_requested_rebuild_is_discoverable_for_recovery(
             new.id,
             expected_version=new.config_version,
             actor=ADMIN,
+            confirm_rebuild=True,
         )
         rebuild.status = EmbeddingRebuildStatus.failed
         rebuild.cancel_requested = True
@@ -1315,6 +1364,7 @@ def test_dispatch_task_skips_terminal_rebuilds(
             new.id,
             expected_version=new.config_version,
             actor=ADMIN,
+            confirm_rebuild=True,
         )
         rebuild_id = rebuild.id
         if terminal_status is EmbeddingRebuildStatus.cancelled:
@@ -1354,6 +1404,7 @@ def test_dispatch_failure_cannot_mark_new_owner_binding_failed(
             new.id,
             expected_version=new.config_version,
             actor=ADMIN,
+            confirm_rebuild=True,
         )
         first.status = EmbeddingRebuildStatus.failed
         new.status = ModelBindingStatus.ready
@@ -1363,6 +1414,7 @@ def test_dispatch_failure_cannot_mark_new_owner_binding_failed(
             new.id,
             expected_version=new.config_version,
             actor=ADMIN,
+            confirm_rebuild=True,
         )
         first.status = EmbeddingRebuildStatus.queued
         first_id = first.id
@@ -1481,7 +1533,7 @@ async def test_admin_rebuild_endpoints_survive_broker_dispatch_failure(
 
     activated = await client.post(
         f"/api/v1/settings/model-bindings/{new.id}/activate",
-        json={"version": new.config_version},
+        json={"version": new.config_version, "confirm_rebuild": True},
     )
     rebuild_id = activated.json()["rebuild"]["id"]
     status = await client.get(f"/api/v1/settings/embedding-rebuilds/{rebuild_id}")
@@ -1495,7 +1547,7 @@ async def test_admin_rebuild_endpoints_survive_broker_dispatch_failure(
     assert status.status_code == 200
     assert status.json()["status"] == "queued"
     assert bindings.status_code == 200
-    assert bindings.json()[0]["latest_rebuild"] == status.json()
+    assert next(row for row in bindings.json() if row["purpose"] == "question_embedding")["latest_rebuild"] == status.json()
     assert cancelled.status_code == 200
     assert cancelled.json()["cancel_requested"] is True
     assert calls == [rebuild_id, rebuild_id]

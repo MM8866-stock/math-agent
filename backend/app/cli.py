@@ -84,6 +84,15 @@ async def _run_model_hub_preflight(*, check_network: bool) -> int:
     return 0 if report["status"] == "ready" else 1
 
 
+async def _run_retrieval_reindex(confirmation: str | None) -> int:
+    from app.services.question_processing.reindex import reindex
+
+    async with AsyncSessionLocal() as session:
+        report = await reindex(session, confirmation=confirmation)
+    print(json.dumps(report, ensure_ascii=False, sort_keys=True))
+    return 0
+
+
 async def _run_account(args, password: str | None) -> int:
     from app.auth.store import create_user, disable_user, set_password, set_role
 
@@ -165,6 +174,11 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="只替换固定名称临时 provider 的密钥，不创建或激活绑定。",
     )
+    reindex = subparsers.add_parser(
+        "reindex-question-retrieval",
+        help="预览派生语义索引重建。确认目标后向量模型每个投影调用一次。",
+    )
+    reindex.add_argument("--confirm", help="提交预览返回的 confirmation，确认模型与处理范围。")
     create = subparsers.add_parser("account-create", help="创建本机账号；密码从终端安全输入。")
     create.sensitive_errors = True
     create.add_argument("username")
@@ -221,6 +235,8 @@ def main(argv: list[str] | None = None) -> int:
             return asyncio.run(
                 _run_model_hub_preflight(check_network=args.check_network)
             )
+        if args.command == "reindex-question-retrieval":
+            return asyncio.run(_run_retrieval_reindex(args.confirm))
         if args.command == "configure-model":
             return asyncio.run(
                 _run_configure(replace_temporary_key=args.replace_temporary_key)

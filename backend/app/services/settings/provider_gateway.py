@@ -1,7 +1,7 @@
 """模型服务商出站 HTTP 网关：并发限流、审批降级与探活执行。"""
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 import json
 import logging
@@ -17,7 +17,6 @@ from app.clients.concurrency_limiter import (
     OutboundConcurrencyLimiter,
     get_outbound_concurrency_limiter,
 )
-from app.clients.provider_gateway import _telemetry_status_for_error
 from app.clients.provider_targets import credential_required
 from app.clients.retry_policy import (
     is_fallback_eligible_error,
@@ -42,6 +41,7 @@ from app.services.settings.provider_protocol import (
     _SSE_CHUNK_IDLE_TIMEOUT_SECONDS,
     ProviderConnectionProbe,
     ProviderModelListResult,
+    StrictJsonSchema,
     _apply_thinking_level,
     _chat_path,
     _chat_payload,
@@ -70,16 +70,11 @@ from app.services.settings.provider_transport import (
     validate_provider_target,
 )
 from app.services.settings.usage_accounting import (
-    ChatUsageContext,
-    UsageCounts,
-    parse_usage,
-    record_chat_attempt_async,
+    ModelCallContext, mark_model_call_timeout, observe_model_call, record_model_calls,
 )
 from app.utils.errors import BusinessError, ErrorCode
 
 logger = logging.getLogger(__name__)
-
-_APPROVED_FALLBACK_REASON = "approved_fallback"
 _FALLBACK_EMERGENCY_TIMEOUT_CAP_SECONDS = 90.0
 
 
@@ -157,6 +152,10 @@ class ModelProviderHttpGateway:
         self._max_response_bytes = max_response_bytes
         self._has_custom_session_factory = runtime_session_factory is not None
         self._runtime_session_factory = runtime_session_factory or SyncSessionLocal
+        # 注入传输用于模拟上游。只有调用方同时指定存储时才保存这类请求。
+        self._call_record_session_factory = (
+            self._runtime_session_factory if transport is None else runtime_session_factory
+        )
         self._concurrency_limiter = concurrency_limiter
         self._enable_fallback = enable_fallback
 
@@ -182,7 +181,7 @@ class ModelProviderHttpGateway:
 
     def _load_approved_fallback(
         self,
-        usage: ChatUsageContext,
+        context: ModelCallContext,
         *,
         primary_provider_id: uuid.UUID | None,
         primary_revision_id: uuid.UUID | None,
@@ -190,7 +189,7 @@ class ModelProviderHttpGateway:
         needs_images: bool,
     ) -> _ApprovedFallbackTarget | None:
         """在独立短同步会话里读取并校验该 binding 已审批的唯一备用模型。"""
-        if usage.binding_id is None:
+        if context.binding_id is None:
             return None
         from app.services.settings.model_capabilities import (
             revision_capabilities,
@@ -201,18 +200,20 @@ class ModelProviderHttpGateway:
             with self._runtime_session_factory() as session:
                 fallback = session.scalar(
                     select(ModelBindingFallback)
-                    .where(ModelBindingFallback.binding_id == usage.binding_id)
+                    .where(ModelBindingFallback.binding_id == context.binding_id)
                     .execution_options(populate_existing=True)
                 )
                 if fallback is None:
                     return None
                 binding = session.get(
-                    ModelBinding, usage.binding_id, populate_existing=True
+                    ModelBinding, context.binding_id, populate_existing=True
                 )
                 if (
                     binding is None
                     or not binding.is_enabled
-                    or binding.purpose != usage.purpose
+                    or binding.purpose != context.role
+                    or binding.provider_id != context.provider_id
+                    or binding.model_name != primary_model
                 ):
                     return None
                 revision = session.get(
@@ -223,7 +224,7 @@ class ModelProviderHttpGateway:
                 if revision is None or revision.revoked_at is not None:
                     logger.warning(
                         "approved fallback skipped: revision unavailable (purpose=%s)",
-                        usage.purpose,
+                        context.purpose,
                     )
                     return None
                 provider = session.get(
@@ -232,7 +233,7 @@ class ModelProviderHttpGateway:
                 if provider is None or not provider.is_enabled:
                     logger.warning(
                         "approved fallback skipped: provider disabled (purpose=%s)",
-                        usage.purpose,
+                        context.purpose,
                     )
                     return None
                 if (
@@ -253,7 +254,7 @@ class ModelProviderHttpGateway:
                 if model_row is None or not model_row.supports_chat:
                     logger.warning(
                         "approved fallback skipped: model unavailable for chat (purpose=%s)",
-                        usage.purpose,
+                        context.purpose,
                     )
                     return None
                 if needs_images:
@@ -266,7 +267,7 @@ class ModelProviderHttpGateway:
                     if supports_images is not True:
                         logger.warning(
                             "approved fallback skipped: fallback model lacks image support (purpose=%s)",
-                            usage.purpose,
+                            context.purpose,
                         )
                         return None
                 runtime = runtime_capabilities_sync(
@@ -276,7 +277,7 @@ class ModelProviderHttpGateway:
                 if credential_required(revision.api_base_url) and not secret.plaintext.strip():
                     logger.warning(
                         "approved fallback skipped: credential missing (purpose=%s)",
-                        usage.purpose,
+                        context.purpose,
                     )
                     return None
                 custom_headers = decrypt_provider_headers(revision.headers_ciphertext)
@@ -296,7 +297,7 @@ class ModelProviderHttpGateway:
         except Exception as exc:
             logger.warning(
                 "approved fallback lookup failed (purpose=%s): %s",
-                usage.purpose,
+                context.purpose,
                 type(exc).__name__,
             )
             return None
@@ -328,6 +329,8 @@ class ModelProviderHttpGateway:
         timeout_seconds: float,
         api_style: str = "chat_completions",
         custom_headers: dict[str, str] | None = None,
+        call_context: ModelCallContext,
+        operation: str,
     ) -> object:
         if api_style in {"responses", "anthropic_messages"}:
             raise ValueError("embedding_not_supported")
@@ -358,53 +361,61 @@ class ModelProviderHttpGateway:
                 "dimensions": dimensions,
                 "encoding_format": encoding_format,
             }
-        async with httpx.AsyncClient(
-            transport=transport,
-            timeout=httpx.Timeout(
-                connect=min(_HTTP_TIMEOUT.connect or timeout_seconds, timeout_seconds),
-                # 调用方传入的 timeout_seconds 是已经算好的剩余预算，读取阶段就是
-                # 这一次调用的硬预算，不能被 _HTTP_TIMEOUT 的 20 秒默认值截短。
-                read=timeout_seconds,
-                write=min(_HTTP_TIMEOUT.write or timeout_seconds, timeout_seconds),
-                pool=min(_HTTP_TIMEOUT.pool or timeout_seconds, timeout_seconds),
-            ),
-            follow_redirects=False,
-            trust_env=False,
-        ) as client:
-            async with client.stream(
-                "POST",
-                f"{target.api_url}{request_path}",
-                headers=_provider_headers(api_style, api_key, custom_headers),
-                json=payload,
-            ) as response:
-                if 300 <= response.status_code < 400:
-                    raise ValueError("redirect_not_allowed")
-                response.raise_for_status()
-                content_length = response.headers.get("Content-Length")
-                if content_length is not None and int(content_length) > self._max_response_bytes:
-                    raise ValueError("response_too_large")
-                chunks: list[bytes] = []
-                size = 0
-                async for chunk in response.aiter_bytes():
-                    size += len(chunk)
-                    if size > self._max_response_bytes:
+        with observe_model_call(
+            call_context, model=model, api_style=api_style,
+            operation=operation,
+        ) as received:
+            async with httpx.AsyncClient(
+                transport=transport,
+                timeout=httpx.Timeout(
+                    connect=min(_HTTP_TIMEOUT.connect or timeout_seconds, timeout_seconds),
+                    # 调用方传入的 timeout_seconds 是已经算好的剩余预算，读取阶段就是
+                    # 这一次调用的硬预算，不能被 _HTTP_TIMEOUT 的 20 秒默认值截短。
+                    read=timeout_seconds,
+                    write=min(_HTTP_TIMEOUT.write or timeout_seconds, timeout_seconds),
+                    pool=min(_HTTP_TIMEOUT.pool or timeout_seconds, timeout_seconds),
+                ),
+                follow_redirects=False,
+                trust_env=False,
+            ) as client:
+                async with client.stream(
+                    "POST",
+                    f"{target.api_url}{request_path}",
+                    headers=_provider_headers(api_style, api_key, custom_headers),
+                    json=payload,
+                ) as response:
+                    if 300 <= response.status_code < 400:
+                        raise ValueError("redirect_not_allowed")
+                    response.raise_for_status()
+                    content_length = response.headers.get("Content-Length")
+                    if content_length is not None and int(content_length) > self._max_response_bytes:
                         raise ValueError("response_too_large")
-                    chunks.append(chunk)
-        result = json.loads(b"".join(chunks))
-        if api_style != "google_generative_ai" or not isinstance(result, dict):
+                    chunks: list[bytes] = []
+                    size = 0
+                    async for chunk in response.aiter_bytes():
+                        size += len(chunk)
+                        if size > self._max_response_bytes:
+                            raise ValueError("response_too_large")
+                        chunks.append(chunk)
+            result = json.loads(b"".join(chunks))
+            if api_style == "google_generative_ai" and isinstance(result, dict) and isinstance(result.get("embeddings"), list):
+                embeddings = result["embeddings"]
+                result = {
+                    "usage": result.get("usageMetadata"),
+                    "model": model,
+                    "data": [
+                        {"index": index, "embedding": item.get("values")}
+                        for index, item in enumerate(embeddings)
+                        if isinstance(item, dict)
+                    ],
+                }
+            received(result, valid=_embedding_is_valid(
+                result, expected_dimension=dimensions,
+                expected_count=1 if isinstance(input_text, str) else len(input_text),
+            ))
             return result
-        embeddings = result.get("embeddings")
-        if not isinstance(embeddings, list):
-            return result
-        return {
-            "model": model,
-            "data": [
-                {"index": index, "embedding": item.get("values")}
-                for index, item in enumerate(embeddings)
-                if isinstance(item, dict)
-            ],
-        }
 
+    @record_model_calls
     async def embed(
         self,
         *,
@@ -418,8 +429,10 @@ class ModelProviderHttpGateway:
         timeout_seconds: float = 60.0,
         api_style: str = "chat_completions",
         custom_headers: dict[str, str] | None = None,
+        context: ModelCallContext | None = None,
     ) -> object:
         """在剩余时限内调用向量接口并返回向量结果。"""
+        context = context or ModelCallContext(purpose="question_embedding")
         deadline = asyncio.get_running_loop().time() + timeout_seconds
         remaining = deadline - asyncio.get_running_loop().time()
         if remaining <= 0:
@@ -434,6 +447,7 @@ class ModelProviderHttpGateway:
             raise TimeoutError
         return await asyncio.wait_for(
             self._request_embedding(
+                call_context=context, operation="production_embedding",
                 target=target,
                 api_key=api_key,
                 model=model,
@@ -448,6 +462,7 @@ class ModelProviderHttpGateway:
             timeout=remaining,
         )
 
+    @record_model_calls
     async def probe_embedding(
         self,
         *,
@@ -462,8 +477,11 @@ class ModelProviderHttpGateway:
         max_attempts: int = 1,
         api_style: str = "chat_completions",
         custom_headers: dict[str, str] | None = None,
+        context: ModelCallContext | None = None,
+        operation: str = "provider_test",
     ) -> ProviderConnectionProbe:
         """探测向量接口连通性与维度，失败时返回失败探测结果。"""
+        context = context or ModelCallContext(purpose="question_embedding")
         started_at = time.perf_counter()
         tested_at = datetime.now(timezone.utc)
         failure_reason = "request_failed"
@@ -495,6 +513,7 @@ class ModelProviderHttpGateway:
                     raise TimeoutError
                 try:
                     return await self._request_embedding(
+                        call_context=context, operation=operation,
                         target=target,
                         api_key=api_key,
                         model=model,
@@ -567,7 +586,7 @@ class ModelProviderHttpGateway:
         temperature: float,
         top_p: float,
         max_output_tokens: int,
-        response_format: str,
+        response_format: str | StrictJsonSchema,
         api_path: str,
         timeout_seconds: float,
         api_style: str = "chat_completions",
@@ -575,6 +594,9 @@ class ModelProviderHttpGateway:
         default_thinking_level: str | None = None,
         thinking_level: str | None = None,
         supports_reasoning: bool = False,
+        call_context: ModelCallContext,
+        operation: str,
+        fallback_reason: str | None = None,
     ) -> object:
         transport_cls = _facade_attr(
             "PinnedAsyncHTTPTransport", PinnedAsyncHTTPTransport
@@ -588,8 +610,11 @@ class ModelProviderHttpGateway:
             temperature,
             top_p,
             max_output_tokens,
-            response_format,
+            response_format if isinstance(response_format, str) else "text",
         )
+        strict_schema = isinstance(response_format, StrictJsonSchema)
+        if strict_schema:
+            payload.update(response_format.format_fields(api_style))
         explicit_thinking = thinking_level not in (None, "", "inherit")
         effective_thinking = thinking_level if explicit_thinking else default_thinking_level
         _apply_thinking_level(
@@ -612,89 +637,65 @@ class ModelProviderHttpGateway:
         sse_idle_timeout = _facade_attr(
             "_SSE_CHUNK_IDLE_TIMEOUT_SECONDS", _SSE_CHUNK_IDLE_TIMEOUT_SECONDS
         )
-        async with httpx.AsyncClient(
-            transport=transport,
-            timeout=httpx.Timeout(
-                connect=min(_HTTP_TIMEOUT.connect or timeout_seconds, timeout_seconds),
-                read=timeout_seconds,
-                write=timeout_seconds,
-                pool=min(_HTTP_TIMEOUT.pool or timeout_seconds, timeout_seconds),
-            ),
-            follow_redirects=False,
-            trust_env=False,
-        ) as client:
-            async with client.stream(
-                "POST",
-                f"{target.api_url}{request_path}",
-                headers=_provider_headers(api_style, api_key, custom_headers),
-                json=payload,
-            ) as response:
-                if 300 <= response.status_code < 400:
-                    raise ValueError("redirect_not_allowed")
-                response.raise_for_status()
-                content_type = (response.headers.get("Content-Type") or "").lower()
-                content_length = response.headers.get("Content-Length")
-                if content_length is not None and int(content_length) > max_response_bytes:
-                    raise ValueError("response_too_large")
-                chunks: list[bytes] = []
-                size = 0
-                stream_iter = response.aiter_bytes().__aiter__()
-                while True:
-                    if use_sse and sse_idle_timeout > 0:
-                        idle_limit = min(timeout_seconds, sse_idle_timeout)
-                        async with asyncio.timeout(idle_limit):
+        with observe_model_call(
+            call_context, model=model, api_style=api_style,
+            operation=operation, fallback_reason=fallback_reason,
+        ) as received:
+            async with httpx.AsyncClient(
+                transport=transport,
+                timeout=httpx.Timeout(
+                    connect=min(_HTTP_TIMEOUT.connect or timeout_seconds, timeout_seconds),
+                    read=timeout_seconds,
+                    write=timeout_seconds,
+                    pool=min(_HTTP_TIMEOUT.pool or timeout_seconds, timeout_seconds),
+                ),
+                follow_redirects=False,
+                trust_env=False,
+            ) as client:
+                async with client.stream(
+                    "POST",
+                    f"{target.api_url}{request_path}",
+                    headers=_provider_headers(api_style, api_key, custom_headers),
+                    json=payload,
+                ) as response:
+                    if 300 <= response.status_code < 400:
+                        raise ValueError("redirect_not_allowed")
+                    response.raise_for_status()
+                    content_type = (response.headers.get("Content-Type") or "").lower()
+                    content_length = response.headers.get("Content-Length")
+                    if content_length is not None and int(content_length) > max_response_bytes:
+                        raise ValueError("response_too_large")
+                    chunks: list[bytes] = []
+                    size = 0
+                    stream_iter = response.aiter_bytes().__aiter__()
+                    while True:
+                        if use_sse and sse_idle_timeout > 0:
+                            idle_limit = min(timeout_seconds, sse_idle_timeout)
+                            async with asyncio.timeout(idle_limit):
+                                try:
+                                    chunk = await stream_iter.__anext__()
+                                except StopAsyncIteration:
+                                    break
+                        else:
                             try:
                                 chunk = await stream_iter.__anext__()
                             except StopAsyncIteration:
                                 break
-                    else:
-                        try:
-                            chunk = await stream_iter.__anext__()
-                        except StopAsyncIteration:
-                            break
-                    size += len(chunk)
-                    if size > max_response_bytes:
-                        raise ValueError("response_too_large")
-                    chunks.append(chunk)
-        raw_body = b"".join(chunks)
-        stripped = raw_body.lstrip()
-        if "text/event-stream" in content_type or (
-            use_sse and (stripped.startswith(b"data:") or stripped.startswith(b":"))
-        ):
-            result = _parse_chat_sse_stream(raw_body, model)
-        else:
-            result = json.loads(raw_body)
-        return _normalize_chat_payload(result, api_style, model)
-
-    async def _record_chat_attempt_safe(
-        self,
-        usage: ChatUsageContext | None,
-        *,
-        model: str,
-        status: str,
-        started_at: float,
-        counts: UsageCounts,
-        fallback_reason: str | None = None,
-    ) -> None:
-        if usage is None:
-            return
-        duration_ms = round((time.perf_counter() - started_at) * 1000)
-        kwargs: dict[str, Any] = {
-            "model": model,
-            "status": status,
-            "duration_ms": duration_ms,
-            "counts": counts,
-        }
-        if fallback_reason is not None:
-            kwargs["fallback_reason"] = fallback_reason
-        record_fn = _facade_attr("record_chat_attempt_async", record_chat_attempt_async)
-        try:
-            await asyncio.shield(record_fn(usage, **kwargs))
-        except asyncio.CancelledError:
-            from app.services.settings.usage_accounting import record_chat_attempt
-
-            record_chat_attempt(usage, **kwargs)
-            raise
+                        size += len(chunk)
+                        if size > max_response_bytes:
+                            raise ValueError("response_too_large")
+                        chunks.append(chunk)
+            raw_body = b"".join(chunks)
+            stripped = raw_body.lstrip()
+            if "text/event-stream" in content_type or (
+                use_sse and (stripped.startswith(b"data:") or stripped.startswith(b":"))
+            ):
+                result = _parse_chat_sse_stream(raw_body, model, single_choice=strict_schema)
+            else:
+                result = json.loads(raw_body)
+            normalized = _normalize_chat_payload(result, api_style, model, strict_schema=strict_schema)
+            received(normalized, valid=_chat_reply_is_valid(normalized))
+            return normalized
 
     async def _execute_chat_attempt(
         self,
@@ -706,111 +707,67 @@ class ModelProviderHttpGateway:
         temperature: float,
         top_p: float,
         max_output_tokens: int,
-        response_format: str,
+        response_format: str | StrictJsonSchema,
         api_path: str,
         timeout_seconds: float,
         api_style: str,
         custom_headers: dict[str, str] | None,
-        usage: ChatUsageContext | None,
+        context: ModelCallContext | None,
         default_thinking_level: str | None,
         thinking_level: str | None,
         supports_reasoning: bool | None,
         load_runtime_parameters: bool,
-        fallback_reason: str | None,
     ) -> object:
-        started_at = time.perf_counter()
-        counts = UsageCounts()
-        status = "succeeded"
         validate_fn = _facade_attr("validate_provider_target", validate_provider_target)
-        try:
-            deadline = asyncio.get_running_loop().time() + timeout_seconds
-            if load_runtime_parameters and usage is not None and usage.provider_id is not None:
-                # 每次真实尝试使用独立短会话，避免长任务缓存或旧快照覆盖热更新。
-                runtime = await asyncio.wait_for(
-                    asyncio.to_thread(self._runtime_parameters, usage.provider_id, model),
-                    timeout=timeout_seconds,
-                )
-                max_output_tokens = runtime["max_output_tokens"]
-                default_thinking_level = runtime["default_thinking_level"]
-                if supports_reasoning is None:
-                    supports_reasoning = bool(runtime.get("supports_reasoning"))
+        deadline = asyncio.get_running_loop().time() + timeout_seconds
+        if load_runtime_parameters and context is not None and context.provider_id is not None:
+            # 每次真实尝试使用独立短会话，避免长任务缓存或旧快照覆盖热更新。
+            runtime = await asyncio.wait_for(
+                asyncio.to_thread(self._runtime_parameters, context.provider_id, model),
+                timeout=timeout_seconds,
+            )
+            max_output_tokens = runtime["max_output_tokens"]
+            default_thinking_level = runtime["default_thinking_level"]
+            if supports_reasoning is None:
+                supports_reasoning = bool(runtime.get("supports_reasoning"))
+        remaining = deadline - asyncio.get_running_loop().time()
+        if remaining <= 0:
+            raise TimeoutError
+        target = await asyncio.wait_for(
+            validate_fn(api_url, resolver=self.resolver),
+            timeout=remaining,
+        )
+        call_context = context or ModelCallContext(purpose="chat")
+
+        async def send():
             remaining = deadline - asyncio.get_running_loop().time()
             if remaining <= 0:
                 raise TimeoutError
-            target = await asyncio.wait_for(
-                validate_fn(api_url, resolver=self.resolver),
-                timeout=remaining,
-            )
-            limiter = self._active_concurrency_limiter() if usage is not None else None
-            if limiter is not None:
-                async with limiter.slot(
-                    provider_id=usage.provider_id,
-                    purpose=usage.purpose,
-                    deadline=deadline,
-                ):
-                    remaining = deadline - asyncio.get_running_loop().time()
-                    if remaining <= 0:
-                        raise TimeoutError
-                    payload = await asyncio.wait_for(
-                        self._request_chat(
-                            target=target,
-                            api_key=api_key,
-                            model=model,
-                            messages=messages,
-                            temperature=temperature,
-                            top_p=top_p,
-                            max_output_tokens=max_output_tokens,
-                            response_format=response_format,
-                            api_path=api_path,
-                            timeout_seconds=remaining,
-                            api_style=api_style,
-                            custom_headers=custom_headers,
-                            default_thinking_level=default_thinking_level,
-                            thinking_level=thinking_level,
-                            supports_reasoning=bool(supports_reasoning),
-                        ),
-                        timeout=remaining,
-                    )
-            else:
-                remaining = deadline - asyncio.get_running_loop().time()
-                if remaining <= 0:
-                    raise TimeoutError
-                payload = await asyncio.wait_for(
+            try:
+                return await asyncio.wait_for(
                     self._request_chat(
-                        target=target,
-                        api_key=api_key,
-                        model=model,
-                        messages=messages,
-                        temperature=temperature,
-                        top_p=top_p,
-                        max_output_tokens=max_output_tokens,
-                        response_format=response_format,
-                        api_path=api_path,
-                        timeout_seconds=remaining,
-                        api_style=api_style,
-                        custom_headers=custom_headers,
-                        default_thinking_level=default_thinking_level,
-                        thinking_level=thinking_level,
-                        supports_reasoning=bool(supports_reasoning),
+                        target=target, api_key=api_key, model=model, messages=messages,
+                        temperature=temperature, top_p=top_p, max_output_tokens=max_output_tokens,
+                        response_format=response_format, api_path=api_path, timeout_seconds=remaining,
+                        api_style=api_style, custom_headers=custom_headers,
+                        default_thinking_level=default_thinking_level, thinking_level=thinking_level,
+                        supports_reasoning=bool(supports_reasoning), call_context=call_context,
+                        operation="production_chat",
+                        fallback_reason=None if load_runtime_parameters else "approved_fallback",
                     ),
                     timeout=remaining,
                 )
-            counts = parse_usage(payload, api_style)
-            return payload
-        except BaseException as exc:
-            # 429 归入 upstream_http_4xx，展示层与 5xx 合并为「限流/服务端错误」。
-            status = _telemetry_status_for_error(exc)
-            raise
-        finally:
-            await self._record_chat_attempt_safe(
-                usage,
-                model=model,
-                status=status,
-                started_at=started_at,
-                counts=counts,
-                fallback_reason=fallback_reason,
-            )
+            except TimeoutError:
+                mark_model_call_timeout()
+                raise
 
+        limiter = self._active_concurrency_limiter() if context is not None else None
+        if limiter is not None:
+            async with limiter.slot(provider_id=context.provider_id, purpose=context.purpose, deadline=deadline):
+                return await send()
+        return await send()
+
+    @record_model_calls
     async def chat(
         self,
         *,
@@ -821,23 +778,17 @@ class ModelProviderHttpGateway:
         temperature: float = 0.0,
         top_p: float = 1.0,
         max_output_tokens: int = 4096,
-        response_format: str = "json_object",
+        response_format: str | StrictJsonSchema = "json_object",
         api_path: str = "/chat/completions",
         timeout_seconds: float = 120.0,
         api_style: str = "chat_completions",
         custom_headers: dict[str, str] | None = None,
-        usage: ChatUsageContext | None = None,
+        context: ModelCallContext | None = None,
         default_thinking_level: str | None = None,
         thinking_level: str | None = None,
         supports_reasoning: bool | None = None,
     ) -> object:
-        """调用对话补全接口并规范化返回内容。
-
-        `usage` 给出时每次 HTTP 尝试记一行用量：成功记输入/输出与费用，失败只记
-        状态；记录失败只写日志，不影响本次调用结果。不传 `usage` 时代码路径与
-        以前完全一致。主调用出现服务商/传输层故障且该 binding 显式配置了能力兼容的
-        `ModelBindingFallback` 时，在同一次 `logical_call_id` 下执行最多一次审批降级。
-        """
+        """按运行配置请求模型，主调用发生可降级故障时尝试一次已审批备用。"""
         loop = asyncio.get_running_loop()
         overall_deadline = loop.time() + timeout_seconds
         try:
@@ -854,17 +805,18 @@ class ModelProviderHttpGateway:
                 timeout_seconds=timeout_seconds,
                 api_style=api_style,
                 custom_headers=custom_headers,
-                usage=usage,
+                context=context,
                 default_thinking_level=default_thinking_level,
                 thinking_level=thinking_level,
                 supports_reasoning=supports_reasoning,
                 load_runtime_parameters=True,
-                fallback_reason=None,
             )
         except Exception as primary_exc:
             if (
-                usage is None
-                or usage.binding_id is None
+                isinstance(response_format, StrictJsonSchema)
+                or context is None
+                or not context.allow_fallback
+                or context.binding_id is None
                 or not self._fallback_enabled()
                 or not is_fallback_eligible_error(primary_exc)
             ):
@@ -872,9 +824,9 @@ class ModelProviderHttpGateway:
             needs_images = _messages_contain_images(messages)
             fallback = await asyncio.to_thread(
                 self._load_approved_fallback,
-                usage,
-                primary_provider_id=usage.provider_id,
-                primary_revision_id=usage.revision_id,
+                context,
+                primary_provider_id=context.provider_id,
+                primary_revision_id=context.revision_id,
                 primary_model=model,
                 needs_images=needs_images,
             )
@@ -887,20 +839,16 @@ class ModelProviderHttpGateway:
                 if remaining >= min_useful_budget
                 else min(timeout_seconds, _FALLBACK_EMERGENCY_TIMEOUT_CAP_SECONDS)
             )
-            fallback_usage = ChatUsageContext(
-                purpose=usage.purpose,
+            fallback_context = replace(
+                context,
                 provider_id=fallback.provider_id,
-                binding_id=usage.binding_id,
                 revision_id=fallback.revision_id,
-                task_id=usage.task_id,
-                logical_call_id=usage.logical_call_id,
-                trace_id=usage.trace_id,
             )
             fb_params = fallback.parameters
             logger.warning(
                 "primary model attempt failed (%s); switching to approved fallback (purpose=%s)",
                 type(primary_exc).__name__,
-                usage.purpose,
+                context.purpose,
             )
             try:
                 return await self._execute_chat_attempt(
@@ -916,12 +864,11 @@ class ModelProviderHttpGateway:
                     timeout_seconds=fallback_timeout,
                     api_style=fallback.api_style,
                     custom_headers=fallback.custom_headers,
-                    usage=fallback_usage,
+                    context=fallback_context,
                     default_thinking_level=fallback.default_thinking_level,
                     thinking_level=fb_params.get("thinking_level", thinking_level),
                     supports_reasoning=fallback.supports_reasoning,
                     load_runtime_parameters=False,
-                    fallback_reason=_APPROVED_FALLBACK_REASON,
                 )
             except Exception as fallback_exc:
                 # 备用也失败时：若备用是可重试故障，抛出备用异常让上层退避重试；
@@ -930,6 +877,7 @@ class ModelProviderHttpGateway:
                     raise
                 raise primary_exc from fallback_exc
 
+    @record_model_calls
     async def probe_chat(
         self,
         *,
@@ -950,9 +898,12 @@ class ModelProviderHttpGateway:
         default_thinking_level: str | None = None,
         thinking_level: str | None = None,
         supports_reasoning: bool = False,
+        context: ModelCallContext | None = None,
+        operation: str = "provider_test",
     ) -> ProviderConnectionProbe:
         """探测对话补全可用性；只判断是否返回了非空文本内容。"""
 
+        context = context or ModelCallContext(purpose="tests")
         started_at = time.perf_counter()
         tested_at = datetime.now(timezone.utc)
         failure_reason = "request_failed"
@@ -985,6 +936,7 @@ class ModelProviderHttpGateway:
                     raise TimeoutError
                 try:
                     return await self._request_chat(
+                        call_context=context, operation=operation,
                         target=target,
                         api_key=api_key,
                         model=model,

@@ -191,11 +191,10 @@ describe('observed business envelopes', () => {
 
   it('maps provider connection statuses without reusing import failure copy', () => {
     expect(toProviderConnectionStatusView('success')).toEqual({ label: '连接正常', tone: 'success' })
-    expect(toProviderConnectionStatusView('succeeded')).toEqual({ label: '连接正常', tone: 'success' })
     expect(toProviderConnectionStatusView('failed')).toEqual({ label: '连接测试失败', tone: 'danger' })
     expect(toProviderConnectionStatusView(null)).toEqual({ label: '尚未测试', tone: 'neutral' })
     expect(isProviderConnectionSuccess('success')).toBe(true)
-    expect(isProviderConnectionSuccess('succeeded')).toBe(true)
+    expect(isProviderConnectionSuccess('succeeded')).toBe(false)
     expect(isProviderConnectionSuccess('failed')).toBe(false)
   })
 
@@ -219,14 +218,14 @@ describe('observed business envelopes', () => {
             message: 'Model provider still has model bindings',
             details: {
               reason: 'provider_has_bindings',
-              affected_purposes: ['question_layout', 'question_review'],
+              affected_purposes: ['question_extract_vision', 'question_review'],
             },
           },
         },
       },
     })
     expect(inUse.conflict).toBe(false)
-    expect(inUse.message).toBe('该服务商仍关联用途配置（题目定位模型、审核模型），请先删除对应绑定后再删除服务商。')
+    expect(inUse.message).toBe('该服务商仍关联用途配置（视觉识别模型、一次审核模型），请先删除对应绑定后再删除服务商。')
 
     const providerDisabledModel = toErrorView({
       response: { data: { error: { code: 'MODEL_NOT_CONFIGURED', message: '模型服务商已停用' } } },

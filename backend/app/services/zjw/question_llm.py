@@ -26,6 +26,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from app.clients.split_constants import VISION_PURPOSE
 from app.models import (
     AuditEvent,
     CandidateStatus,
@@ -41,7 +42,7 @@ from app.services.imports.artifacts import get_or_create_artifact, store_binary_
 from app.services.imports.files import StoredUpload, _unlink_upload_names
 from app.services.imports.limits import MAX_ASSET_BYTES, MAX_QUESTION_IMAGE_BYTES
 from app.services.imports.recognition import (
-    PIPELINE_ZJW_QUESTION, ZJW_SOLUTION_FIGURE_PROMPT_VERSION, load_frozen_model,
+    PIPELINE_ZJW_QUESTION, ZJW_SOLUTION_FIGURE_PROMPT_VERSION, load_frozen_model, retired_recognition_error,
 )
 from app.services.imports.stages.extract import (
     build_extract_schema,
@@ -57,7 +58,7 @@ from app.services.questions.solution_figures import crop_solution_part, persist_
 from app.services.questions.source_review import candidate_content_hash, plan_candidate_release
 from app.services.settings.model_providers import get_model_http_gateway
 from app.services.zjw.html_sanitizer import sanitize_html_fragment
-from app.services.settings.usage_accounting import ChatUsageContext
+from app.services.settings.usage_accounting import ModelCallContext
 from app.services.zjw.collector import DEFAULT_MAX_RESPONSE_BYTES
 from app.services.zjw.parser import parse_zjw_html
 from app.services.zjw.question_cookie import PAGE_HOST, ZjwCookieError, ZjwCookieJar, load_cookie_jar
@@ -110,12 +111,11 @@ _PAYWALL = ("开通会员", "付费查看", "购买试卷", "无权限查看")
 def run_zjw_question_extract(db: Session, job_id: uuid.UUID, *, extractor=None, fetcher=None, renderer=None, sleeper=None) -> None:
     """按题取材并识别。成功题写入阶段缓存，失败不发布半份候选。"""
 
-    from app.services.imports.recognition_review import review_required
     current = db.get(ImportJob, job_id, populate_existing=True)
-    if current is not None and review_required(current.stage_inputs):
-        from app.services.imports.recognition_execution import run_recognition_review
-        run_recognition_review(db, job_id)
-        return
+    if current is not None:
+        retired = retired_recognition_error(current.stage_inputs)
+        if retired:
+            raise ImportStageError("IMPORT_RECOGNITION_RETIRED", retired, retryable=False)
     claimed = _claim(db, job_id)
     if claimed is None:
         return
@@ -839,37 +839,50 @@ def _recognize_prepared(bundle, invoke, *, source_order, edition, on_error=None,
             correction = safe_extract_error(exc)
 
 
-async def _vision(db, job_id, prepared, *, correction=None, before_call=None) -> dict:
+def _build_vision_request(db, job_id, prepared, *, correction=None) -> dict:
+    """在主线程构造单次视觉模型请求参数，工作线程只做纯网络调用，不触碰数据库。"""
     job = db.get(ImportJob, job_id)
     stage_inputs = (job.stage_inputs or {}) if job is not None else {}
-    model = load_frozen_model(db, stage_inputs.get("extract_binding"), images=True)
+    model = load_frozen_model(db, stage_inputs.get("extract_binding"), purpose=VISION_PURPOSE, images=True)
     prompt = _vision_prompt(
         prepared["bundle"], locate_solution_figures=_locate_solution_figures(stage_inputs),
     ) + prepared.get("repair_instruction", "")
     if correction:
         prompt += f"\n上次返回未通过格式校验：{correction}。请按上述 JSON 字段和本题 ID 重新转写，不能补写图片中没有的内容。"
     content = vision_content(prepared, prompt)
-    # 两次重试共享同一个 logical_call_id，尝试序号由查询时按时间算。
-    usage = (
-        ChatUsageContext(
-            purpose="question_extract_vision",
+    context = (
+        ModelCallContext(
+            role=VISION_PURPOSE, purpose=VISION_PURPOSE,
             provider_id=getattr(model, "provider_id", None),
             binding_id=getattr(model, "binding_id", None),
-            revision_id=getattr(model, "revision_id", None),
-            task_id=job_id,
+            revision_id=getattr(model, "revision_id", None), task_id=job_id,
         )
         if isinstance(job_id, uuid.UUID)
         else None
     )
+    return {
+        "api_url": model.api_url,
+        "api_key": model.api_key,
+        "model": model.model_name,
+        "messages": [{"role": "user", "content": content}],
+        "temperature": 0,
+        "top_p": 1,
+        "max_output_tokens": model.max_output_tokens,
+        "response_format": "json_object",
+        "api_path": model.api_path,
+        "timeout_seconds": max(_VISION_TIMEOUT_SECONDS, model.timeout_seconds),
+        "api_style": model.api_style,
+        "custom_headers": model.custom_headers,
+        **({"thinking_level": model.thinking_level} if getattr(model, "thinking_level", None) else {}),
+        "context": context,
+    }
+
+
+async def _vision(db, job_id, prepared, *, correction=None, before_call=None) -> dict:
+    call_kwargs = _build_vision_request(db, job_id, prepared, correction=correction)
     payload = await _chat_with_retry(
         get_model_http_gateway(), cancelled=lambda: _cancel_requested(db, job_id), before_call=before_call,
-        api_url=model.api_url, api_key=model.api_key, model=model.model_name,
-        messages=[{"role": "user", "content": content}], temperature=0, top_p=1,
-        max_output_tokens=model.max_output_tokens, response_format="json_object",
-        api_path=model.api_path, timeout_seconds=max(_VISION_TIMEOUT_SECONDS, model.timeout_seconds),
-        api_style=model.api_style, custom_headers=model.custom_headers,
-        **({"thinking_level": model.thinking_level} if getattr(model, "thinking_level", None) else {}),
-        usage=usage,
+        **call_kwargs,
     )
     return parse_question_response(payload)
 

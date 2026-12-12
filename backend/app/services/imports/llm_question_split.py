@@ -1,7 +1,6 @@
-"""用已启用的切题模型划分导入 Markdown。
+"""用视觉识别角色划分导入 Markdown。
 
-这里只消费当前生效且未停用的 question_split 绑定。调用失败、结果无法
-解析或没有候选题时直接失败，不回退到规则切题。
+切题使用视觉角色和独立的文本提示词、执行预算。
 """
 
 from __future__ import annotations
@@ -22,7 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.clients.split_constants import QUESTION_SPLIT_PURPOSE, SPLIT_PROMPT_VERSION
+from app.clients.split_constants import QUESTION_SPLIT_PURPOSE, SPLIT_PROMPT_VERSION, VISION_PURPOSE
 from app.models import ModelBinding, ModelBindingStatus, ModelProvider, ModelProviderRevision
 from app.services.imports.stages.prepare_pdf import ImportStageError
 from app.services.secrets import (
@@ -34,7 +33,7 @@ from app.services.settings.model_providers import (
     ModelProviderHttpGateway,
     get_model_http_gateway,
 )
-from app.services.settings.usage_accounting import ChatUsageContext
+from app.services.settings.usage_accounting import ModelCallContext
 from app.services.zjw.paper_rule_splitter import StableSplitChunk
 
 
@@ -91,7 +90,7 @@ class SplitModelCall:
     max_input_chars: int
     response_format: str
     api_path: str
-    # 用量统计用：写入时把这次调用的服务商与版本记在明细里。
+    # 网关按冻结的服务商和修订校验备用模型。
     provider_id: uuid.UUID | None = None
     revision_id: uuid.UUID | None = None
     context_window: int | None = None
@@ -152,18 +151,18 @@ class SplitWindowOutput(BaseModel):
 
 
 def load_active_split_model(db: Session) -> SplitModelCall:
-    """读取当前生效且启用的切题模型。不锁定行，避免长调用占住配置。"""
+    """为 Markdown 切题读取当前启用的视觉角色和切题流程策略。"""
 
     binding = db.scalar(
         select(ModelBinding).where(
-            ModelBinding.purpose == QUESTION_SPLIT_PURPOSE,
+            ModelBinding.purpose == VISION_PURPOSE,
             ModelBinding.status == ModelBindingStatus.active,
         )
     )
     if binding is None:
-        raise _unavailable("尚未启用切题模型")
+        raise _unavailable("尚未配置视觉识别模型")
     if not binding.is_enabled:
-        raise _unavailable("当前切题模型已停用")
+        raise _unavailable("视觉识别模型已停用")
     provider = db.scalar(select(ModelProvider).where(ModelProvider.id == binding.provider_id))
     if provider is None or not provider.is_enabled:
         raise _unavailable("切题模型的服务商已停用")
@@ -173,14 +172,14 @@ def load_active_split_model(db: Session) -> SplitModelCall:
             ModelProviderRevision.provider_version == provider.version,
         )
     )
-    if revision is None or not revision.api_key_ciphertext or not revision.api_base_url:
+    if revision is None or revision.revoked_at is not None or not revision.api_key_ciphertext or not revision.api_base_url:
         raise _unavailable("切题模型凭证不可用")
     api_key = _decrypt_text(revision.api_key_ciphertext)
     if not api_key.strip():
         raise _unavailable("切题模型凭证不可用")
     from app.services.settings.process_policies import current_policy_sync
     from app.services.settings.model_capabilities import runtime_capabilities_sync, model_request_parameters
-    policy = current_policy_sync(db, QUESTION_SPLIT_PURPOSE)
+    policy = current_policy_sync(db, VISION_PURPOSE, operation=QUESTION_SPLIT_PURPOSE)
     parameters = {**policy.parameters, "api_path": (binding.parameters or {}).get("api_path", "/chat/completions")}
     parameters = model_request_parameters(
         parameters,
@@ -226,12 +225,8 @@ def split_markdown_with_model(
     content_list: list[dict] | None = None,
     before_call: Callable[[], None] | None = None,
     gateway: ModelProviderHttpGateway | None = None,
-    task_id: uuid.UUID | None = None,
 ) -> list[StableSplitChunk]:
-    """按行号窗口调用切题模型，并把返回的行区间切回原文。
-
-    `task_id` 给出时把每次 HTTP 尝试的用量记到该导入任务上。
-    """
+    """按行号窗口调用切题模型，并把返回的行区间切回原文。"""
 
     if not markdown.strip():
         return []
@@ -257,7 +252,6 @@ def split_markdown_with_model(
                 content_list=content_list or [],
                 before_call=before_call,
                 gateway=client,
-                task_id=task_id,
             )
         )
 
@@ -314,7 +308,6 @@ async def _request_questions(
     content_list: list[dict],
     before_call: Callable[[], None] | None,
     gateway: ModelProviderHttpGateway,
-    task_id: uuid.UUID | None = None,
 ) -> list[_ParsedQuestion]:
     numbered = "\n".join(
         _prompt_line(markdown, index, lines[index]) for index in range(window_start, window_end)
@@ -343,17 +336,9 @@ async def _request_questions(
     last_invalid = False
     last_status: int | None = None
     invalid_count = 0
-    # 同一窗口的多次尝试共享一个 logical_call_id，尝试序号由查询时按时间算。
-    usage = (
-        None
-        if task_id is None
-        else ChatUsageContext(
-            purpose="question_split",
-            provider_id=model.provider_id,
-            binding_id=model.binding_id,
-            revision_id=model.revision_id,
-            task_id=task_id,
-        )
+    context = ModelCallContext(
+        role=VISION_PURPOSE, purpose=QUESTION_SPLIT_PURPOSE, provider_id=model.provider_id,
+        binding_id=model.binding_id, revision_id=model.revision_id,
     )
     for _attempt in range(model.max_attempts):
         if before_call is not None:
@@ -375,7 +360,7 @@ async def _request_questions(
                 timeout_seconds=model.timeout_seconds,
                 api_style=model.api_style,
                 custom_headers=model.custom_headers,
-                usage=usage,
+                context=context,
                 **({"thinking_level": model.thinking_level} if model.thinking_level else {}),
             )
             questions = _questions_from_payload(

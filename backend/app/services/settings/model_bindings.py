@@ -13,32 +13,23 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.dependencies import Identity
 from app.clients.embedding_constants import QUESTION_EMBEDDING_PURPOSE
 from app.clients.split_constants import (
-    CHAT_CHANNEL_PURPOSES,
-    QUESTION_ENRICHMENT_PURPOSE,
-    QUESTION_RETRIEVAL_EMBEDDING_PURPOSE,
-    RECOGNITION_REVIEW_PURPOSES,
-    RECOGNITION_IMAGE_PURPOSES,
-    METADATA_ANALYZE_PURPOSE,
-    METADATA_REVIEW_PURPOSE,
-    LAYOUT_PURPOSE,
-    QUESTION_SPLIT_PURPOSE,
+    CHAT_MODEL_ROLES,
+    MODEL_SERVICE_ROLES,
     REVIEW_PURPOSE,
-    TEXT_PURPOSE,
+    SECONDARY_REVIEW_PURPOSE,
     VISION_PURPOSE,
 )
 from app.models.embedding_rebuild_job import EmbeddingRebuildJob, EmbeddingRebuildStatus
 from app.models.embedding_refresh_failure import EmbeddingRefreshFailure
 from app.models.import_job import ImportJob, ImportJobStatus
-from app.models.audit_event import AuditEvent
 from app.models.model_binding import ModelBinding, ModelBindingStatus
 from app.models.model_binding_fallback import ModelBindingFallback
 from app.models.model_provider import ModelProvider
 from app.models.model_provider_model import ModelProviderModel
 from app.models.model_provider_revision import ModelProviderRevision
-from app.models.process_policy import ProcessPolicy
 from app.models.question import Question
 from app.models.question_embedding import QuestionEmbedding
-from app.schemas.process_policy import review_policy_parameters
+from app.services.settings.process_policies import current_policy
 from app.schemas.settings import (
     EmbeddingRebuildResponse,
     ModelBindingFallbackResponse,
@@ -50,13 +41,13 @@ from app.schemas.settings import (
     QuestionSplitDraftCreate,
     QuestionSplitParameters,
 )
-from app.services.audit import append_audit_event
 from app.services.secrets import decrypt_secret_with_rotation
 from app.services.settings.model_providers import (
     ModelProviderHttpGateway,
     ProviderConnectionProbe,
     decrypt_provider_headers,
 )
+from app.services.settings.usage_accounting import ModelCallContext
 from app.utils.errors import BusinessError, ErrorCode
 
 _QUESTION_EMBEDDING_INPUT = "求解方程：2x + 3 = 7。"
@@ -64,27 +55,11 @@ _QUESTION_EMBEDDING_VERSION_LOCK = 6_210_024_001
 # 对话补全用途各自一条咨询锁：config_version 按用途独立递增，锁也必须按用途隔离，
 # 否则两个用途同时建草稿会互相阻塞。
 _CHAT_VERSION_LOCKS = {
-    QUESTION_SPLIT_PURPOSE: 6_210_024_002,
-    LAYOUT_PURPOSE: 6_210_024_003,
     VISION_PURPOSE: 6_210_024_004,
-    TEXT_PURPOSE: 6_210_024_005,
-    **{purpose: 6_210_024_006 + index for index, purpose in enumerate(RECOGNITION_REVIEW_PURPOSES)},
-    METADATA_ANALYZE_PURPOSE: 6_210_024_009,
-    METADATA_REVIEW_PURPOSE: 6_210_024_010,
     REVIEW_PURPOSE: 6_210_024_011,
-    QUESTION_ENRICHMENT_PURPOSE: 6_210_024_012,
-    QUESTION_RETRIEVAL_EMBEDDING_PURPOSE: 6_210_024_013,
+    SECONDARY_REVIEW_PURPOSE: 6_210_024_012,
 }
-# 对话补全探测只验证「能否按 JSON 指令稳定返回结构化结果」，不校验业务正确性。
-_CHAT_PROBE_INPUT = (
-    "请把下面内容按题号切成题目，只返回 JSON，不要解释。"
-    '格式：{"questions":[{"no":"1","stem":"题目正文"}]}。'
-    "内容：1. 求解方程 2x + 3 = 7。2. 计算 1 + 1。"
-)
-# 强制视觉用途在绑定测试时发送最小 32x32 白色 PNG，确保真实多模态链路可用。
-_VISION_PROBE_PURPOSES = frozenset(
-    {LAYOUT_PURPOSE, VISION_PURPOSE, *RECOGNITION_IMAGE_PURPOSES}
-)
+# 所有对话角色都接收图片，绑定测试发送 32x32 白色 PNG 验证多模态链路。
 _VISION_PROBE_INPUT = '请观察图片并返回 JSON，不要解释。格式：{"ok":true}。'
 _VISION_PROBE_PNG_DATA_URL = (
     "data:image/png;base64,"
@@ -118,6 +93,7 @@ class BindingTestSnapshot:
     model_name: str
     parameters: dict
     test_token: uuid.UUID
+    revision_id: uuid.UUID | None = None
     default_thinking_level: str | None = None
     thinking_level: str | None = None
     supports_reasoning: bool = False
@@ -133,7 +109,7 @@ def _response_parameters(binding: ModelBinding) -> dict:
     """
 
     parameters = binding.parameters or {}
-    if binding.purpose not in CHAT_CHANNEL_PURPOSES:
+    if binding.purpose not in CHAT_MODEL_ROLES:
         return parameters
     return {
         key: value
@@ -247,18 +223,17 @@ async def list_model_bindings(
 ) -> list[ModelBindingPurposeResponse]:
     """返回每个已接入用途的当前状态；向量用途附带最近一次重建，对话绑定附带备用摘要。"""
 
-    purposes = [QUESTION_EMBEDDING_PURPOSE, *CHAT_CHANNEL_PURPOSES, QUESTION_RETRIEVAL_EMBEDDING_PURPOSE]
     bindings = (
         await db.scalars(
             select(ModelBinding)
-            .where(ModelBinding.purpose.in_(purposes))
+            .where(ModelBinding.purpose.in_(MODEL_SERVICE_ROLES))
             .order_by(ModelBinding.config_version.desc())
         )
     ).all()
     fallbacks = await _load_fallback_map(db, [binding.id for binding in bindings])
     grouped = {
         purpose: [binding for binding in bindings if binding.purpose == purpose]
-        for purpose in purposes
+        for purpose in MODEL_SERVICE_ROLES
     }
     embedding_bindings = grouped[QUESTION_EMBEDDING_PURPOSE]
     binding_ids = [binding.id for binding in embedding_bindings]
@@ -266,7 +241,10 @@ async def list_model_bindings(
     if binding_ids:
         latest_rebuild = await db.scalar(
             select(EmbeddingRebuildJob)
-            .where(EmbeddingRebuildJob.new_binding_id.in_(binding_ids))
+            .where(
+                EmbeddingRebuildJob.old_binding_id.in_(binding_ids),
+                EmbeddingRebuildJob.new_binding_id.in_(binding_ids),
+            )
             .order_by(
                 EmbeddingRebuildJob.created_at.desc(),
                 EmbeddingRebuildJob.id.desc(),
@@ -292,36 +270,6 @@ async def list_model_bindings(
         )
         for purpose, versions in grouped.items()
     ]
-
-
-def _audit_evidence(
-    binding: ModelBinding,
-    *,
-    status: str,
-    duration_ms: int = 0,
-    request_id: str | None = None,
-    failure_reason: str | None = None,
-) -> dict:
-    """按用途组装审计证据；切题参数不含向量维度等字段。"""
-
-    evidence = {
-        "purpose": binding.purpose,
-        "provider_id": str(binding.provider_id),
-        "model_name": binding.model_name,
-        "duration_ms": duration_ms,
-        "request_id": request_id,
-        "status": status,
-    }
-    parameters = binding.parameters or {}
-    if "dimension" in parameters:
-        evidence["dimension"] = parameters["dimension"]
-    if "vector_text_version" in parameters:
-        evidence["vector_text_version"] = parameters["vector_text_version"]
-    if "prompt_version" in parameters:
-        evidence["prompt_version"] = parameters["prompt_version"]
-    if failure_reason is not None:
-        evidence["failure_reason"] = failure_reason
-    return evidence
 
 
 async def _configured_model(
@@ -382,15 +330,9 @@ async def create_question_embedding_draft(
     *,
     body: QuestionEmbeddingDraftCreate,
     actor: Identity,
-    purpose: str = QUESTION_EMBEDDING_PURPOSE,
 ) -> ModelBindingResponse:
-    """创建独立的向量用途草稿，不复制或启用其他用途。"""
-    if purpose not in (QUESTION_EMBEDDING_PURPOSE, QUESTION_RETRIEVAL_EMBEDDING_PURPOSE):
-        raise BusinessError(ErrorCode.VALIDATION_ERROR, "向量用途不受支持")
-    if purpose == QUESTION_RETRIEVAL_EMBEDDING_PURPOSE and body.parameters.max_attempts != 1:
-        raise BusinessError(ErrorCode.VALIDATION_ERROR, "派生检索向量第一版固定单次传输，max_attempts 必须为 1")
-    lock = _QUESTION_EMBEDDING_VERSION_LOCK if purpose == QUESTION_EMBEDDING_PURPOSE else _chat_version_lock(purpose)
-    await db.execute(select(func.pg_advisory_xact_lock(lock)))
+    """创建题目向量角色的草稿。"""
+    await db.execute(select(func.pg_advisory_xact_lock(_QUESTION_EMBEDDING_VERSION_LOCK)))
     provider = await db.scalar(
         select(ModelProvider)
         .where(ModelProvider.id == body.provider_id)
@@ -420,20 +362,18 @@ async def create_question_embedding_draft(
     }
     latest_version = await db.scalar(
         select(func.max(ModelBinding.config_version)).where(
-            ModelBinding.purpose == purpose
+            ModelBinding.purpose == QUESTION_EMBEDDING_PURPOSE
         )
     )
     binding_id = uuid.uuid4()
     binding = ModelBinding(
         id=binding_id,
-        purpose=purpose,
+        purpose=QUESTION_EMBEDDING_PURPOSE,
         provider_id=provider.id,
         provider_revision_id=await _current_provider_revision_id(db, provider),
         model_name=body.model_name,
         parameters=parameters,
-        embedding_version=(
-            f"{body.parameters.vector_text_version if purpose == QUESTION_EMBEDDING_PURPOSE else 'retrieval-v1'}:binding:{binding_id}"
-        ),
+        embedding_version=f"{body.parameters.vector_text_version}:binding:{binding_id}",
         config_version=(latest_version or 0) + 1,
         status=ModelBindingStatus.draft,
         created_by=actor.user_id,
@@ -448,19 +388,6 @@ async def create_question_embedding_draft(
             ErrorCode.VERSION_CONFLICT,
             "Model binding version conflict",
         ) from exc
-    await append_audit_event(
-        db,
-        entity_type="model_binding",
-        entity_id=binding.id,
-        action="model_binding.draft_created",
-        actor=actor,
-        changes={"config_version": {"new": binding.config_version}},
-        evidence=_audit_evidence(binding, status=ModelBindingStatus.draft.value),
-        context={
-            "embedding_model": binding.model_name,
-            "embedding_version": binding.embedding_version,
-        },
-    )
     await db.refresh(binding)
     return to_binding_response(binding)
 
@@ -472,12 +399,10 @@ async def create_chat_binding_draft(
     body: QuestionSplitDraftCreate,
     actor: Identity,
 ) -> ModelBindingResponse:
-    """创建对话补全用途（切题与裁剪三个用途）的草稿版本。
+    """为视觉识别或审核与分析角色创建草稿。"""
 
-    草稿按期用途独立编号；启用不触发任何向量重建。模型只校验对话能力，图片能力
-    由模型发现记录声明（视觉识别在导入时会据此拒绝或退回文本路径）。
-    """
-
+    if purpose not in CHAT_MODEL_ROLES:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Model binding purpose is not supported")
     await db.execute(select(func.pg_advisory_xact_lock(_chat_version_lock(purpose))))
     provider = await db.scalar(
         select(ModelProvider)
@@ -497,12 +422,14 @@ async def create_chat_binding_draft(
         model_name=body.model_name,
         capability="chat",
     )
-    if purpose in RECOGNITION_IMAGE_PURPOSES and model.supports_images is not True:
+    if model.supports_images is not True:
         raise BusinessError(
             ErrorCode.VALIDATION_ERROR,
-            "审核模型必须使用支持图片的模型"
-            if purpose == REVIEW_PURPOSE
-            else "独立识别和视觉复核必须使用支持图片的模型",
+            {
+                VISION_PURPOSE: "视觉识别模型",
+                REVIEW_PURPOSE: "一次审核模型",
+                SECONDARY_REVIEW_PURPOSE: "二次审核模型",
+            }[purpose] + "必须使用支持图片的模型",
         )
     supplied = body.parameters.model_dump(exclude_unset=True)
     if set(supplied) - {"api_path"}:
@@ -535,40 +462,8 @@ async def create_chat_binding_draft(
             ErrorCode.VERSION_CONFLICT,
             "Model binding version conflict",
         ) from exc
-    await append_audit_event(
-        db,
-        entity_type="model_binding",
-        entity_id=binding.id,
-        action="model_binding.draft_created",
-        actor=actor,
-        changes={"config_version": {"new": binding.config_version}},
-        evidence=_audit_evidence(binding, status=ModelBindingStatus.draft.value),
-    )
     await db.refresh(binding)
     return to_binding_response(binding)
-
-
-async def restore_recognition_inheritance(
-    db: AsyncSession, *, purpose: str, expected_version: int, actor: Identity,
-) -> None:
-    """退休当前覆盖而非删除版本；运行中的冻结引用仍然可以读取。"""
-    if purpose not in RECOGNITION_REVIEW_PURPOSES:
-        raise BusinessError(ErrorCode.VALIDATION_ERROR, "用途不支持视觉配置继承")
-    await db.execute(select(func.pg_advisory_xact_lock(_chat_version_lock(purpose))))
-    binding = await db.scalar(select(ModelBinding).where(
-        ModelBinding.purpose == purpose, ModelBinding.status == ModelBindingStatus.active,
-    ).with_for_update().execution_options(populate_existing=True))
-    if binding is None or binding.config_version != expected_version:
-        raise BusinessError(ErrorCode.VERSION_CONFLICT, "Model binding version conflict")
-    binding.status = ModelBindingStatus.retired
-    binding.updated_by = actor.user_id
-    await append_audit_event(
-        db, entity_type="model_binding", entity_id=binding.id,
-        action="model_binding.inheritance_restored", actor=actor,
-        evidence={"purpose": purpose, "config_version": binding.config_version,
-                  "inherited_from": VISION_PURPOSE},
-    )
-    await db.commit()
 
 
 async def _lock_chat_purpose(db: AsyncSession, binding_id: uuid.UUID) -> str:
@@ -583,11 +478,19 @@ async def _lock_chat_purpose(db: AsyncSession, binding_id: uuid.UUID) -> str:
     purpose = await db.scalar(
         select(ModelBinding.purpose).where(ModelBinding.id == binding_id)
     )
-    if purpose is None:
+    if purpose is None or purpose not in MODEL_SERVICE_ROLES:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Model binding not found")
-    if purpose in (*CHAT_CHANNEL_PURPOSES, QUESTION_RETRIEVAL_EMBEDDING_PURPOSE):
+    if purpose in CHAT_MODEL_ROLES:
         await db.execute(select(func.pg_advisory_xact_lock(_chat_version_lock(purpose))))
     return purpose
+
+
+async def _require_enabled_binding_provider(db: AsyncSession, binding: ModelBinding) -> None:
+    enabled = await db.scalar(
+        select(ModelProvider.is_enabled).where(ModelProvider.id == binding.provider_id).with_for_update()
+    )
+    if enabled is not True:
+        raise BusinessError(ErrorCode.VERSION_CONFLICT, "Model provider is disabled")
 
 
 async def activate_chat_binding(
@@ -610,7 +513,7 @@ async def activate_chat_binding(
 
     # 先取用途锁（对话补全用途）再按行锁重读目标配置；purpose 不随配置版本变化。
     purpose = await _lock_chat_purpose(db, binding_id)
-    if purpose not in (*CHAT_CHANNEL_PURPOSES, QUESTION_RETRIEVAL_EMBEDDING_PURPOSE):
+    if purpose not in CHAT_MODEL_ROLES:
         raise BusinessError(
             ErrorCode.VERSION_CONFLICT,
             "Model binding purpose mismatch",
@@ -631,8 +534,7 @@ async def activate_chat_binding(
             "Model binding version conflict",
             details={"current_version": new_binding.config_version},
         )
-    from app.services.settings.layout_capacity import validate_layout_capacity_activation
-    await validate_layout_capacity_activation(db, new_binding)
+    await _require_enabled_binding_provider(db, new_binding)
     if new_binding.status is ModelBindingStatus.active and new_binding.is_enabled:
         # 已是当前且启用的重复请求：按成功处理，不重复产生切换副作用（不写审计、
         # 不改 effective_at），也不触碰同用途其他版本。
@@ -680,18 +582,6 @@ async def activate_chat_binding(
         }
     if not previous_enabled:
         changes["is_enabled"] = {"old": previous_enabled, "new": True}
-    await append_audit_event(
-        db,
-        entity_type="model_binding",
-        entity_id=new_binding.id,
-        action="model_binding.activated",
-        actor=actor,
-        changes=changes,
-        evidence={
-            **_audit_evidence(new_binding, status=ModelBindingStatus.active.value),
-            "retired_binding_id": str(old_binding.id) if old_binding else None,
-        },
-    )
     await db.commit()
     await db.refresh(new_binding)
     return to_binding_response(new_binding)
@@ -734,19 +624,11 @@ async def set_model_binding_enabled(
             "Only the active model binding can be paused or resumed",
             details={"current_status": binding.status.value},
         )
-    previous = binding.is_enabled
+    if enabled:
+        await _require_enabled_binding_provider(db, binding)
     binding.is_enabled = enabled
     binding.updated_by = actor.user_id
     await db.flush()
-    await append_audit_event(
-        db,
-        entity_type="model_binding",
-        entity_id=binding.id,
-        action="model_binding.enabled" if enabled else "model_binding.disabled",
-        actor=actor,
-        changes={"is_enabled": {"old": previous, "new": enabled}},
-        evidence=_audit_evidence(binding, status=binding.status.value),
-    )
     await db.commit()
     await db.refresh(binding)
     return to_binding_response(binding)
@@ -764,7 +646,7 @@ async def delete_unactivated_model_binding(
 
     binding = await db.scalar(
         select(ModelBinding)
-        .where(ModelBinding.id == binding_id)
+        .where(ModelBinding.id == binding_id, ModelBinding.purpose.in_(MODEL_SERVICE_ROLES))
         .with_for_update()
         .execution_options(populate_existing=True)
     )
@@ -903,23 +785,18 @@ async def delete_unactivated_model_binding(
                 details={"failure_id": str(unresolved_failure)},
             )
 
-    binding_id_value = binding.id
-    model_name = binding.model_name
-    config_version = binding.config_version
-    previous_status = binding.status.value
     embedding_version = binding.embedding_version
 
-    deleted_vectors = (
-        await db.execute(
-            delete(QuestionEmbedding).where(
-                QuestionEmbedding.embedding_version == embedding_version
+    if binding.purpose == QUESTION_EMBEDDING_PURPOSE:
+        (
+            await db.execute(
+                delete(QuestionEmbedding).where(
+                    QuestionEmbedding.embedding_version == embedding_version
+                )
             )
-        )
-    ).rowcount or 0
-    deleted_failures = 0
-    deleted_rebuilds = 0
+        ).rowcount or 0
     if cleanup_history:
-        deleted_failures = (
+        (
             await db.execute(
                 delete(EmbeddingRefreshFailure).where(
                     EmbeddingRefreshFailure.binding_id == binding.id
@@ -928,7 +805,7 @@ async def delete_unactivated_model_binding(
         ).rowcount or 0
         for rebuild in rebuilds:
             await db.delete(rebuild)
-        deleted_rebuilds = len(rebuilds)
+        len(rebuilds)
         await db.flush()
 
     await db.execute(
@@ -938,23 +815,6 @@ async def delete_unactivated_model_binding(
     )
     await db.delete(binding)
     await db.flush()
-    await append_audit_event(
-        db,
-        entity_type="model_binding",
-        entity_id=binding_id_value,
-        action="model_binding.deleted",
-        actor=actor,
-        changes={
-            "config_version": {"old": config_version},
-            "status": {"old": previous_status},
-        },
-        evidence={
-            "model_name": model_name,
-            "deleted_vectors": deleted_vectors,
-            "deleted_refresh_failures": deleted_failures,
-            "deleted_rebuilds": deleted_rebuilds,
-        },
-    )
 
 
 async def _begin_binding_test(
@@ -966,7 +826,7 @@ async def _begin_binding_test(
 ) -> BindingTestSnapshot:
     binding = await db.scalar(
         select(ModelBinding)
-        .where(ModelBinding.id == binding_id)
+        .where(ModelBinding.id == binding_id, ModelBinding.purpose.in_(MODEL_SERVICE_ROLES))
         .with_for_update()
         .execution_options(populate_existing=True)
     )
@@ -997,28 +857,16 @@ async def _begin_binding_test(
             "Model provider is disabled",
         )
     decrypted = decrypt_secret_with_rotation(provider.api_key_ciphertext)
-    previous_status = binding.status.value
     binding.status = ModelBindingStatus.testing
     binding.updated_by = actor.user_id
+    test_token = uuid.uuid4()
+    binding.test_run_id = test_token
     await db.flush()
-    started_event = await append_audit_event(
-        db,
-        entity_type="model_binding",
-        entity_id=binding.id,
-        action="model_binding.test_started",
-        actor=actor,
-        changes={"status": {"old": previous_status, "new": "testing"}},
-        evidence=_audit_evidence(binding, status=ModelBindingStatus.testing.value),
-        context={
-            "embedding_model": binding.model_name,
-            "embedding_version": binding.embedding_version,
-        },
-    )
     default_thinking_level: str | None = None
     thinking_level: str | None = None
     supports_reasoning = False
     snapshot_parameters = dict(binding.parameters)
-    if binding.purpose in CHAT_CHANNEL_PURPOSES:
+    if binding.purpose in CHAT_MODEL_ROLES:
         configured_model = await db.scalar(
             select(ModelProviderModel).where(
                 ModelProviderModel.provider_id == provider.id,
@@ -1028,45 +876,26 @@ async def _begin_binding_test(
         if configured_model is not None:
             default_thinking_level = configured_model.default_thinking_level
             supports_reasoning = bool(configured_model.supports_reasoning)
-        policy = await db.scalar(
-            select(ProcessPolicy).where(
-                ProcessPolicy.purpose == binding.purpose,
-                ProcessPolicy.is_current.is_(True),
-            )
-        )
-        if policy is not None and isinstance(policy.parameters, dict):
-            policy_params = (
-                review_policy_parameters(policy.parameters)
-                if binding.purpose == REVIEW_PURPOSE
-                else policy.parameters
-            )
-            thinking_value = (
-                policy_params.get("pdf_thinking_level")
-                if binding.purpose == REVIEW_PURPOSE
-                else policy_params.get("thinking_level")
-            )
-            if isinstance(thinking_value, str) and thinking_value:
-                thinking_level = thinking_value
-            if (
-                "timeout_seconds" not in snapshot_parameters
-                and "timeout_seconds" in policy_params
-            ):
-                snapshot_parameters["timeout_seconds"] = policy_params[
-                    "timeout_seconds"
-                ]
+        policy = await current_policy(db, binding.purpose)
+        thinking_level = policy.parameters["pdf_thinking_level" if binding.purpose == REVIEW_PURPOSE else "thinking_level"]
+        snapshot_parameters.setdefault("timeout_seconds", policy.parameters["timeout_seconds"])
     snapshot = BindingTestSnapshot(
         binding_id=binding.id,
         purpose=binding.purpose,
         config_version=binding.config_version,
         provider_id=provider.id,
         provider_version=provider.version,
+        revision_id=await db.scalar(select(ModelProviderRevision.id).where(
+            ModelProviderRevision.provider_id == provider.id,
+            ModelProviderRevision.provider_version == provider.version,
+        )),
         api_base_url=provider.api_base_url,
         api_key=decrypted.plaintext,
         api_style=provider.api_style,
         custom_headers=decrypt_provider_headers(provider.headers_ciphertext),
         model_name=binding.model_name,
         parameters=snapshot_parameters,
-        test_token=started_event.id,
+        test_token=test_token,
         default_thinking_level=default_thinking_level,
         thinking_level=thinking_level,
         supports_reasoning=supports_reasoning,
@@ -1094,20 +923,12 @@ async def _finish_binding_test(
         select(ModelProvider)
         .where(ModelProvider.id == snapshot.provider_id)
         .with_for_update()
-    )
-    latest_test_token = await db.scalar(
-        select(AuditEvent.id)
-        .where(
-            AuditEvent.entity_id == snapshot.binding_id,
-            AuditEvent.action == "model_binding.test_started",
-        )
-        .order_by(AuditEvent.created_at.desc(), AuditEvent.id.desc())
-        .limit(1)
+        .execution_options(populate_existing=True)
     )
     if (
         binding.config_version != snapshot.config_version
         or binding.status != ModelBindingStatus.testing
-        or latest_test_token != snapshot.test_token
+        or binding.test_run_id != snapshot.test_token
     ):
         raise BusinessError(
             ErrorCode.VERSION_CONFLICT,
@@ -1133,39 +954,9 @@ async def _finish_binding_test(
         if probe.status == "success"
         else ModelBindingStatus.failed
     )
+    binding.test_run_id = None
     binding.updated_by = actor.user_id
     await db.flush()
-    request_id = None
-    action = (
-        "model_binding.test_succeeded"
-        if probe.status == "success"
-        else "model_binding.test_failed"
-    )
-    await append_audit_event(
-        db,
-        entity_type="model_binding",
-        entity_id=binding.id,
-        action=action,
-        actor=actor,
-        changes={
-            "status": {
-                "old": ModelBindingStatus.testing.value,
-                "new": binding.status.value,
-            }
-        },
-        evidence=_audit_evidence(
-            binding,
-            status=binding.status.value,
-            duration_ms=probe.latency_ms,
-            request_id=request_id,
-            failure_reason=probe.failure_reason,
-        ),
-        request_id=request_id,
-        context={
-            "embedding_model": binding.model_name,
-            "embedding_version": binding.embedding_version,
-        },
-    )
     await db.refresh(binding)
     await db.commit()
     return ModelBindingTestResponse(
@@ -1178,52 +969,27 @@ async def _fail_owned_binding_test(
     *,
     snapshot: BindingTestSnapshot,
     actor: Identity,
-    failure_reason: str,
 ) -> None:
     binding = await db.scalar(
         select(ModelBinding)
         .where(ModelBinding.id == snapshot.binding_id)
         .with_for_update()
+        .execution_options(populate_existing=True)
     )
     if binding is None:
         await db.rollback()
         return
-    latest_test_token = await db.scalar(
-        select(AuditEvent.id)
-        .where(
-            AuditEvent.entity_id == snapshot.binding_id,
-            AuditEvent.action == "model_binding.test_started",
-        )
-        .order_by(AuditEvent.created_at.desc(), AuditEvent.id.desc())
-        .limit(1)
-    )
     if (
         binding.config_version != snapshot.config_version
         or binding.status != ModelBindingStatus.testing
-        or latest_test_token != snapshot.test_token
+        or binding.test_run_id != snapshot.test_token
     ):
         await db.rollback()
         return
     binding.status = ModelBindingStatus.failed
+    binding.test_run_id = None
     binding.updated_by = actor.user_id
     await db.flush()
-    await append_audit_event(
-        db,
-        entity_type="model_binding",
-        entity_id=binding.id,
-        action="model_binding.test_failed",
-        actor=actor,
-        changes={"status": {"old": "testing", "new": "failed"}},
-        evidence=_audit_evidence(
-            binding,
-            status="failed",
-            failure_reason=failure_reason,
-        ),
-        context={
-            "embedding_model": binding.model_name,
-            "embedding_version": binding.embedding_version,
-        },
-    )
     await db.commit()
 
 
@@ -1233,26 +999,29 @@ async def _probe_binding(
 ) -> ProviderConnectionProbe:
     """按用途选择探测方式：向量走 embeddings，对话补全用途走对话补全。"""
 
-    if snapshot.purpose in CHAT_CHANNEL_PURPOSES:
-        probe_messages: list[dict[str, object]] | None = None
-        if snapshot.purpose in _VISION_PROBE_PURPOSES:
-            probe_messages = [
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "text", "text": _VISION_PROBE_INPUT},
-                        {
-                            "type": "image_url",
-                            "image_url": {"url": _VISION_PROBE_PNG_DATA_URL},
-                        },
-                    ],
-                }
-            ]
+    context = ModelCallContext(
+        purpose=snapshot.purpose, role=snapshot.purpose, provider_id=snapshot.provider_id,
+        binding_id=snapshot.binding_id, revision_id=snapshot.revision_id,
+    )
+    if snapshot.purpose in CHAT_MODEL_ROLES:
+        probe_messages: list[dict[str, object]] = [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": _VISION_PROBE_INPUT},
+                    {
+                        "type": "image_url",
+                        "image_url": {"url": _VISION_PROBE_PNG_DATA_URL},
+                    },
+                ],
+            }
+        ]
         return await gateway.probe_chat(
+            context=context, operation="binding_test",
             api_url=snapshot.api_base_url,
             api_key=snapshot.api_key,
             model=snapshot.model_name,
-            prompt=_VISION_PROBE_INPUT if probe_messages is not None else _CHAT_PROBE_INPUT,
+            prompt=_VISION_PROBE_INPUT,
             messages=probe_messages,
             temperature=float(snapshot.parameters.get("temperature", 0.0)),
             top_p=float(snapshot.parameters.get("top_p", 1.0)),
@@ -1272,6 +1041,7 @@ async def _probe_binding(
             supports_reasoning=snapshot.supports_reasoning,
         )
     return await gateway.probe_embedding(
+        context=context, operation="binding_test",
         api_url=snapshot.api_base_url,
         api_key=snapshot.api_key,
         model=snapshot.model_name,
@@ -1317,7 +1087,6 @@ async def test_model_binding(
                 db,
                 snapshot=snapshot,
                 actor=actor,
-                failure_reason="cancelled",
             )
         )
         raise
@@ -1327,7 +1096,6 @@ async def test_model_binding(
                 db,
                 snapshot=snapshot,
                 actor=actor,
-                failure_reason="unexpected_error",
             )
         )
         raise
@@ -1346,9 +1114,9 @@ async def get_model_binding_fallback(
 ) -> ModelBindingFallbackResponse | None:
     """读取对话绑定的已审批备用降级模型；未配置时返回 None。"""
     binding = await db.get(ModelBinding, binding_id)
-    if binding is None:
+    if binding is None or binding.purpose not in MODEL_SERVICE_ROLES:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Model binding not found")
-    if binding.purpose not in CHAT_CHANNEL_PURPOSES:
+    if binding.purpose not in CHAT_MODEL_ROLES:
         raise BusinessError(
             ErrorCode.VALIDATION_ERROR,
             "Only chat model bindings support approved fallback configuration",
@@ -1371,6 +1139,24 @@ async def get_model_binding_fallback(
     )
 
 
+async def _lock_fallback(db, binding_id, version, expected_approved_at):
+    binding = await db.scalar(
+        select(ModelBinding).where(ModelBinding.id == binding_id)
+        .with_for_update().execution_options(populate_existing=True)
+    )
+    if binding is None or binding.purpose not in MODEL_SERVICE_ROLES:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Model binding not found")
+    if binding.purpose not in CHAT_MODEL_ROLES:
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "只有对话角色支持备用模型")
+    existing = await db.scalar(
+        select(ModelBindingFallback).where(ModelBindingFallback.binding_id == binding.id)
+        .with_for_update().execution_options(populate_existing=True)
+    )
+    if binding.config_version != version or (existing.approved_at if existing else None) != expected_approved_at:
+        raise BusinessError(ErrorCode.VERSION_CONFLICT, "备用配置已改变，请重新读取")
+    return binding, existing
+
+
 async def upsert_model_binding_fallback(
     db: AsyncSession,
     *,
@@ -1378,19 +1164,7 @@ async def upsert_model_binding_fallback(
     body: ModelBindingFallbackUpsert,
     actor: Identity,
 ) -> ModelBindingFallbackResponse:
-    """为对话用途绑定设置或更新唯一的已审批备用降级模型。"""
-    binding = await db.scalar(
-        select(ModelBinding)
-        .where(ModelBinding.id == binding_id)
-        .with_for_update()
-    )
-    if binding is None:
-        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Model binding not found")
-    if binding.purpose not in CHAT_CHANNEL_PURPOSES:
-        raise BusinessError(
-            ErrorCode.VALIDATION_ERROR,
-            "Only chat model bindings support approved fallback configuration",
-        )
+    binding, existing = await _lock_fallback(db, binding_id, body.version, body.expected_approved_at)
     if binding.provider_id == body.provider_id and binding.model_name == body.model_name:
         raise BusinessError(
             ErrorCode.VALIDATION_ERROR,
@@ -1414,19 +1188,13 @@ async def upsert_model_binding_fallback(
         model_name=body.model_name,
         capability="chat",
     )
-    if binding.purpose in _VISION_PROBE_PURPOSES and model.supports_images is not True:
+    if model.supports_images is not True:
         raise BusinessError(
             ErrorCode.VALIDATION_ERROR,
             "该用途需要能接收图片的备用模型",
         )
     revision_id = await _current_provider_revision_id(db, provider)
     now = datetime.now(timezone.utc)
-    existing = await db.scalar(
-        select(ModelBindingFallback)
-        .where(ModelBindingFallback.binding_id == binding.id)
-        .with_for_update()
-    )
-    previous_model = existing.model_name if existing else None
     if existing is None:
         existing = ModelBindingFallback(
             binding_id=binding.id,
@@ -1445,19 +1213,6 @@ async def upsert_model_binding_fallback(
         existing.approved_by = actor.user_id
         existing.approved_at = now
     await db.flush()
-    await append_audit_event(
-        db,
-        entity_type="model_binding",
-        entity_id=binding.id,
-        action="model_binding.fallback_updated",
-        actor=actor,
-        changes={"fallback_model": {"old": previous_model, "new": body.model_name}},
-        evidence={
-            "purpose": binding.purpose,
-            "provider_id": str(provider.id),
-            "model_name": body.model_name,
-        },
-    )
     await db.commit()
     return ModelBindingFallbackResponse(
         binding_id=binding.id,
@@ -1469,41 +1224,11 @@ async def upsert_model_binding_fallback(
 
 
 async def delete_model_binding_fallback(
-    db: AsyncSession,
-    *,
-    binding_id: uuid.UUID,
-    actor: Identity,
+    db: AsyncSession, *, binding_id: uuid.UUID, version: int, expected_approved_at: datetime | None,
 ) -> None:
-    """清除对话绑定的备用降级模型配置。"""
-    binding = await db.scalar(
-        select(ModelBinding)
-        .where(ModelBinding.id == binding_id)
-        .with_for_update()
-    )
-    if binding is None:
-        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Model binding not found")
-    if binding.purpose not in CHAT_CHANNEL_PURPOSES:
-        raise BusinessError(
-            ErrorCode.VALIDATION_ERROR,
-            "Only chat model bindings support approved fallback configuration",
-        )
-    existing = await db.scalar(
-        select(ModelBindingFallback)
-        .where(ModelBindingFallback.binding_id == binding.id)
-        .with_for_update()
-    )
+    _, existing = await _lock_fallback(db, binding_id, version, expected_approved_at)
     if existing is None:
         return
-    old_model = existing.model_name
     await db.delete(existing)
     await db.flush()
-    await append_audit_event(
-        db,
-        entity_type="model_binding",
-        entity_id=binding.id,
-        action="model_binding.fallback_deleted",
-        actor=actor,
-        changes={"fallback_model": {"old": old_model, "new": None}},
-        evidence={"purpose": binding.purpose, "model_name": old_model},
-    )
     await db.commit()

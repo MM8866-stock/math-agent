@@ -1,8 +1,7 @@
 """初加工执行管线：一次主分析、独立派生索引、迟到结果与失败语义。
 
 验收依据：`docs/delivery/specs/2026-10-23-题库后台初加工第一版.md` 验收条件
-2、3、4，以及「索引与配置边界」中「语义检索使用独立的派生检索向量」「不自动
-复制/启用其他用途模型」。
+2、3、4，以及独立的派生检索向量空间。初加工使用审核角色，派生向量使用向量角色。
 
 模型出站全部用假网关；不发起真实 HTTP，不写真实用量明细。
 """
@@ -16,10 +15,12 @@ import pytest
 from cryptography.fernet import Fernet
 from sqlalchemy import select
 
+from app.clients.embedding_constants import QUESTION_EMBEDDING_PURPOSE
 from app.config import settings
 from app.clients.split_constants import (
     QUESTION_ENRICHMENT_PURPOSE,
     QUESTION_RETRIEVAL_EMBEDDING_PURPOSE,
+    REVIEW_PURPOSE,
 )
 from app.models import ModelBinding, ModelProvider, ModelProviderModel, ModelProviderRevision
 from app.models.model_binding import ModelBindingStatus
@@ -203,6 +204,10 @@ async def seed_binding(db, purpose, *, model_name=None, parameters=None, support
     )
     db.add(revision)
     await db.flush()
+    embedding = purpose == QUESTION_EMBEDDING_PURPOSE
+    if embedding and parameters is None:
+        parameters = {"dimension": 1024, "encoding_format": "float", "vector_text_version": "question-v1",
+                      "max_input_tokens": 8192, "timeout_seconds": 30, "api_path": "/embeddings"}
     binding = ModelBinding(
         purpose=purpose,
         status=ModelBindingStatus.active,
@@ -210,7 +215,7 @@ async def seed_binding(db, purpose, *, model_name=None, parameters=None, support
         provider_revision_id=revision.id,
         model_name=name,
         parameters=dict(parameters or {}),
-        embedding_version=f"question-retrieval-v1:{uuid.uuid4().hex}",
+        embedding_version=f"question-v1:test:{uuid.uuid4().hex}",
         config_version=config_version,
         is_enabled=True,
         created_by=OPERATOR_ID,
@@ -224,6 +229,8 @@ async def seed_binding(db, purpose, *, model_name=None, parameters=None, support
             display_name=name,
             max_output_tokens=2048,
             context_window=32768,
+            supports_chat=not embedding,
+            supports_embeddings=embedding,
             supports_images=supports_images,
             is_configured=True,
         )
@@ -241,14 +248,15 @@ async def prepare(
     embedding_parameters=None,
 ):
     await seed_catalog(db)
-    chat = await seed_binding(db, QUESTION_ENRICHMENT_PURPOSE, model_name=model_name, supports_images=supports_images)
+    chat = await seed_binding(db, REVIEW_PURPOSE, model_name=model_name, supports_images=supports_images)
     embedding = (
         await seed_binding(
             db,
-            QUESTION_RETRIEVAL_EMBEDDING_PURPOSE,
+            QUESTION_EMBEDDING_PURPOSE,
             model_name="embedding-model",
             parameters=embedding_parameters
-            or {"max_input_tokens": 8192, "timeout_seconds": 30, "api_path": "/embeddings"},
+            or {"dimension": 1024, "encoding_format": "float", "vector_text_version": "question-v1",
+                      "max_input_tokens": 8192, "timeout_seconds": 30, "api_path": "/embeddings"},
         )
         if with_embedding
         else None
@@ -329,11 +337,42 @@ async def run(db, run_id, gateway):
     return await execute_run(db, run_id=run_id, gateway=gateway)
 
 
+async def test_reindex_requires_current_preview_and_publishes_only_after_all_vectors(db_session, monkeypatch):
+    from app.models import QuestionEmbedding
+    from app.services.question_processing import reindex
+
+    await prepare(db_session)
+    question = await make_question(db_session)
+    queued = await enqueue(db_session, question)
+    assert await run(db_session, queued.id, FakeGateway(chat=[VALID_CARD], embed=[vector()])) == "ready"
+    projection = await db_session.get(QuestionProcessingResult, question.id)
+    projection.embedding_space = "retrieval-v1:binding:retired"
+    await db_session.commit()
+    gateway = FakeGateway(embed=[RuntimeError("offline"), vector(2)])
+    monkeypatch.setattr("app.services.question_processing.pipeline.get_model_http_gateway", lambda: gateway)
+    plan = await reindex.reindex(db_session)
+    assert plan["projection_count"] == 1 and plan["source_spaces"] == {projection.embedding_space: 1}
+    with pytest.raises(BusinessError, match="重新预览"):
+        await reindex.reindex(db_session, confirmation="stale")
+    assert not gateway.embed_calls
+    with pytest.raises(RuntimeError, match="offline"):
+        await reindex.reindex(db_session, confirmation=plan["confirmation"])
+    await db_session.refresh(projection)
+    assert projection.embedding_space == "retrieval-v1:binding:retired"
+    done = await reindex.reindex(db_session, confirmation=plan["confirmation"])
+    await db_session.refresh(projection)
+    assert done["status"] == "completed" and projection.embedding_space == plan["target_space"]
+    assert list(projection.embedding) == vector(2)
+    assert len(gateway.embed_calls) == 2
+    assert not await db_session.scalar(select(QuestionEmbedding.id).where(QuestionEmbedding.question_id == question.id))
+    assert (await reindex.reindex(db_session))["projection_count"] == 0
+
+
 # --- 成功路径 ---------------------------------------------------------------
 
 
 async def test_execute_run_persists_card_projection_and_vector(db_session):
-    await prepare(db_session)
+    chat, embedding = await prepare(db_session)
     question = await make_question(db_session)
     queued = await enqueue(db_session, question)
     gateway = FakeGateway(chat=[VALID_CARD], embed=[vector()])
@@ -348,6 +387,9 @@ async def test_execute_run_persists_card_projection_and_vector(db_session):
     assert sent["input"]["stem_text"] == question.stem_text
     assert "hs.set.membership" in sent["catalog"]
     assert gateway.chat_calls[0]["model"] == queued.config_snapshot["model"]["model_name"]
+    assert queued.config_snapshot["model"]["purpose"] == QUESTION_ENRICHMENT_PURPOSE
+    assert queued.config_snapshot["model"]["role"] == REVIEW_PURPOSE
+    assert queued.config_snapshot["model"]["binding_id"] == str(chat.id)
     refreshed = await db_session.get(QuestionProcessingRun, queued.id)
     assert refreshed.status == "ready"
     assert refreshed.generation == 1
@@ -359,6 +401,10 @@ async def test_execute_run_persists_card_projection_and_vector(db_session):
     assert projection.valid is True
     assert projection.embedding is not None and len(projection.embedding) == 1024
     assert projection.embedding_space == queued.config_snapshot["embedding"]["embedding_space"]
+    assert queued.config_snapshot["embedding"]["purpose"] == QUESTION_RETRIEVAL_EMBEDDING_PURPOSE
+    assert queued.config_snapshot["embedding"]["role"] == QUESTION_EMBEDDING_PURPOSE
+    assert queued.config_snapshot["embedding"]["binding_id"] == str(embedding.id)
+    assert projection.embedding_space != embedding.embedding_version
     assert projection.index_error is None
     assert "集合的运算" in projection.search_text
     assert "列举法" in projection.search_text
@@ -571,7 +617,7 @@ async def test_unconfigured_purpose_reports_actionable_failure(db_session):
 
 
 async def test_missing_catalog_reports_actionable_failure(db_session):
-    await seed_binding(db_session, QUESTION_ENRICHMENT_PURPOSE)
+    await seed_binding(db_session, REVIEW_PURPOSE)
     question = await make_question(db_session)
     queued = await enqueue(db_session, question)
     gateway = FakeGateway()
@@ -869,8 +915,8 @@ async def test_process_policy_is_frozen_into_config_snapshot(db_session):
 
     policy = await db_session.scalar(
         select(ProcessPolicy).where(
-            ProcessPolicy.purpose == QUESTION_ENRICHMENT_PURPOSE,
-            ProcessPolicy.is_current.is_(True),
+            ProcessPolicy.purpose == REVIEW_PURPOSE,
+
         )
     )
     assert policy is not None
@@ -887,5 +933,5 @@ async def test_business_error_from_semantic_query_is_not_keyword_fallback(db_ses
     with pytest.raises(BusinessError) as excinfo:
         await semantic_query(db_session, "求交集")
 
-    assert excinfo.value.code == ErrorCode.VALIDATION_ERROR
+    assert excinfo.value.code == ErrorCode.QUESTION_RETRIEVAL_MODEL_UNAVAILABLE
     assert "配置" in excinfo.value.message

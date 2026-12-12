@@ -17,6 +17,8 @@ from app.clients.split_constants import (
     METADATA_PURPOSES,
     REGION_PURPOSES,
     REVIEW_PURPOSE,
+    SECONDARY_REVIEW_PROMPT_VERSION,
+    SECONDARY_REVIEW_PURPOSE,
     QUESTION_ENRICHMENT_PURPOSE,
 )
 from app.schemas.settings import (
@@ -52,6 +54,8 @@ def fixed_parameters(purpose: str) -> dict:
     prompt = (
         "question-ai-review-v1"
         if purpose == REVIEW_PURPOSE
+        else SECONDARY_REVIEW_PROMPT_VERSION
+        if purpose == SECONDARY_REVIEW_PURPOSE
         else "metadata-v1"
         if purpose in METADATA_PURPOSES
         else "pipeline-defined"
@@ -61,9 +65,9 @@ def fixed_parameters(purpose: str) -> dict:
         else "split-v3"
     )
     result = {"response_format": "json_object", "prompt_version": prompt}
-    if purpose in REGION_PURPOSES or purpose == REVIEW_PURPOSE:
+    if purpose in (*REGION_PURPOSES, REVIEW_PURPOSE, SECONDARY_REVIEW_PURPOSE):
         result.update(temperature=0.0, top_p=1.0)
-    if purpose in REGION_PURPOSES or purpose == QUESTION_ENRICHMENT_PURPOSE:
+    if purpose in (*REGION_PURPOSES, QUESTION_ENRICHMENT_PURPOSE, SECONDARY_REVIEW_PURPOSE):
         result["max_attempts"] = 1
     return result
 
@@ -75,7 +79,7 @@ def parameter_defaults(purpose: str) -> dict:
         QuestionReviewParameters
         if purpose == REVIEW_PURPOSE
         else MetadataChatParameters
-        if purpose in (*METADATA_PURPOSES, QUESTION_ENRICHMENT_PURPOSE)
+        if purpose in (*METADATA_PURPOSES, QUESTION_ENRICHMENT_PURPOSE, SECONDARY_REVIEW_PURPOSE)
         else QuestionLayoutParameters
         if purpose == LAYOUT_PURPOSE
         else QuestionSplitParameters
@@ -87,16 +91,6 @@ def parameter_defaults(purpose: str) -> dict:
             max_input_chars=200000, timeout_seconds=600
         )
     return values
-
-
-def review_policy_parameters(raw: dict) -> dict:
-    """兼容迁移前的策略行，只投影当前策略；历史任务快照不经过这里。"""
-    parameters = dict(raw)
-    previous = parameters.pop("thinking_level", None)
-    for field in REVIEW_THINKING_FIELDS:
-        default = QuestionReviewParameters.model_fields[field].default
-        parameters.setdefault(field, previous if previous is not None else default)
-    return parameters
 
 
 def validate_parameters(purpose: str, values: dict) -> dict:
@@ -112,7 +106,7 @@ def validate_parameters(purpose: str, values: dict) -> dict:
         QuestionReviewParameters
         if purpose == REVIEW_PURPOSE
         else MetadataChatParameters
-        if purpose in (*METADATA_PURPOSES, QUESTION_ENRICHMENT_PURPOSE)
+        if purpose in (*METADATA_PURPOSES, QUESTION_ENRICHMENT_PURPOSE, SECONDARY_REVIEW_PURPOSE)
         else QuestionSplitParameters
     )
     try:

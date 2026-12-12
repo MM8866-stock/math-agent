@@ -5,6 +5,9 @@ from decimal import Decimal, InvalidOperation
 
 from sqlalchemy import select
 
+from app.clients.split_constants import (
+    LAYOUT_PURPOSE, QUESTION_SPLIT_PURPOSE, REVIEW_PURPOSE, VISION_PURPOSE,
+)
 from app.models import ReviewPolicy
 from app.services.imports.ai_review_config import (
     ai_review_enabled,
@@ -65,7 +68,7 @@ async def freeze_execution_config(db, selection):
         result.setdefault("mineru_config", mineru_config_snapshot())
     if result.get("pipeline_version") == PIPELINE_LEGACY:
         result["split_binding"] = await _freeze_binding(
-            db, "question_split", images=False
+            db, QUESTION_SPLIT_PURPOSE, images=False
         )
     result.update(
         execution_config_schema="execution-config-v1", configuration_mode="current"
@@ -183,22 +186,7 @@ def incomplete_reason(inputs):
         ):
             return "原任务布局或渲染配置不完整，请显式选择当前配置"
     if pipeline != "legacy_markdown" and not inputs.get("reuse_policy") and not (ai_review or single_vision):
-        from app.services.imports.recognition import (
-            RECOGNITION_REVIEW_PURPOSES,
-            TEXT_PURPOSE,
-        )
-
-        recognition = _mapping(inputs.get("recognition_review"))
-        bindings = _mapping(recognition.get("bindings"))
-        if (
-            recognition.get("schema") != "recognition-review-v1"
-            or any(
-                not isinstance(bindings.get(key), dict)
-                for key in (*RECOGNITION_REVIEW_PURPOSES, TEXT_PURPOSE)
-            )
-            or recognition.get("mineru_config") != inputs["mineru_config"]
-        ):
-            return "原任务双路识别配置不完整，请显式选择当前配置"
+        return "原任务双路识别已退役，请使用当前配置新建任务"
     from app.services.questions.embeddings import (
         EmbeddingBindingSnapshot,
         EmbeddingRepositoryError,
@@ -262,7 +250,7 @@ def incomplete_reason(inputs):
 
 
 def execution_summary(inputs):
-    from app.services.imports.recognition import PIPELINE_ZJW_QUESTION
+    from app.services.imports.recognition import PIPELINE_ZJW_QUESTION, retired_recognition_error
 
     inputs = inputs if isinstance(inputs, dict) else {}
     reason = incomplete_reason(inputs)
@@ -312,6 +300,8 @@ def execution_summary(inputs):
             "config_version",
             "provider_version",
             "process_policy_version",
+            "purpose",
+            "requested_purpose",
         ):
             add(f"{key}.{field}", f"{key} · {field}", binding.get(field))
         for field in (
@@ -408,6 +398,9 @@ def execution_summary(inputs):
     retired = _locating_retired_reason(inputs)
     if retired and retired not in warnings:
         warnings.append(retired)
+    retired_model = retired_recognition_error(inputs)
+    if retired_model and retired_model not in warnings:
+        warnings.append(retired_model)
     review = inputs.get("review_policy_snapshot")
     if isinstance(review, dict):
         if "duplicate_detection_enabled" not in review:
@@ -436,6 +429,11 @@ def execution_summary(inputs):
 async def inherit_config(
     db, inputs, target_pipeline, *, requested_pipeline=None, require_mineru_token: bool = True,
 ):
+    from app.services.imports.recognition import extraction_purpose, load_frozen_model, retired_recognition_error
+
+    retired_model = retired_recognition_error(inputs)
+    if retired_model:
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, retired_model)
     reason = incomplete_reason(inputs)
     if reason:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, reason)
@@ -457,7 +455,6 @@ async def inherit_config(
         raise BusinessError(
             ErrorCode.VALIDATION_ERROR, "所选整卷复用流程与原配置不兼容，请显式选择 current"
         )
-    from app.services.imports.recognition import load_frozen_model
     from app.services.imports.embedding_snapshot import (
         freeze_embedding_binding_snapshot,
     )
@@ -473,13 +470,18 @@ async def inherit_config(
             )
     from app.services.imports.llm_question_split import SplitModelError
 
-    ai_review = ai_review_enabled(inputs)
+    purposes = {
+        "layout_binding": LAYOUT_PURPOSE,
+        "extract_binding": extraction_purpose(inputs),
+        "split_binding": QUESTION_SPLIT_PURPOSE,
+        "ai_review.binding": REVIEW_PURPOSE,
+    }
     try:
         for key, binding in snapshot_bindings(inputs):
-            needs_images = ai_review and key in {"extract_binding", "ai_review.binding"}
+            purpose = purposes[key]
             await db.run_sync(
-                lambda sync, frozen=binding, images=needs_images: load_frozen_model(
-                    sync, frozen, images=images
+                lambda sync, frozen=binding, operation=purpose: load_frozen_model(
+                    sync, frozen, purpose=operation, images=operation in {VISION_PURPOSE, REVIEW_PURPOSE}
                 )
             )
     except SplitModelError:

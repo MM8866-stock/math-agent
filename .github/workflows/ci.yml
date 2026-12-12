@@ -84,6 +84,10 @@ jobs:
             tests/test_state_machine_matrix.py \
             tests/test_review_audit_and_baseline.py \
             tests/test_transcription_v7_contract.py \
+            tests/test_ai_review_native_transport.py \
+            tests/test_provider_probe_errors.py \
+            tests/test_codex_review_fixes.py::test_p2_sse_parser_rejects_error_events_and_incomplete_streams \
+            tests/test_codex_review_fixes.py::test_review_gateway_distinguishes_provider_failure_and_model_truncation \
             tests/test_label_contract_source_complete.py \
             tests/test_label_contract_correction_flow.py \
             tests/test_layout_text_bindings.py \
@@ -149,8 +153,6 @@ jobs:
           alembic check
       # 过渡期门禁：先把「曾经静默失败、CI 完全无感」的高价值文件纳入，保持流水线快速；
       # 存量失败已清零，后续可整体切换为全量 pytest（本机串行约 10 分钟）。
-      # 有意不含 tests/test_model_metrics_retention_closeout.py：它属于隔离运行时矩阵，需要
-      # METRICS_MAINTENANCE_PASSWORD 与专用角色，缺前提时按设计 fail-loud（见 backend/tests/conftest.py）。
       - name: Test backend contracts
         working-directory: backend
         run: |
@@ -159,6 +161,7 @@ jobs:
             tests/test_question_metadata_*.py \
             tests/test_import_metadata_analysis.py \
             tests/test_chat_usage_recording.py \
+            tests/test_three_model_roles_migration.py \
             tests/test_discovery_tasks.py \
             tests/test_question_source_bundle.py \
             tests/test_source_material_verification_cache.py \

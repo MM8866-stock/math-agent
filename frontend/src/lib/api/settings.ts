@@ -6,15 +6,17 @@
 import { api, definedParams } from './client'
 import type {
   ActivateBindingDto,
+  ModelCallPageDto,
+  ModelUsageSort,
+  ModelUsageSummaryDto,
+  ModelUsageTaskDetailDto,
+  ModelUsageTaskPageDto,
+  ModelUsageWindow,
   ChatBindingPurpose,
-  RecognitionPurpose,
   EmbeddingRebuildDto,
-  ModelAuditEventDto,
   ModelBindingDto,
   ModelBindingFallbackDto,
   ModelBindingPurposeDto,
-  ModelPriceResultDto,
-  ModelPriceUpdateDto,
   ModelProviderCreateDto,
   ModelProviderDto,
   ModelProviderModelDiscoveryRequestDto,
@@ -23,11 +25,6 @@ import type {
   ModelProviderProbeRequestDto,
   ModelProviderTestDto,
   ModelProviderUpdateDto,
-  ModelUsageSort,
-  ModelUsageSummaryDto,
-  ModelUsageTaskDetailDto,
-  ModelUsageTaskPageDto,
-  ModelUsageWindow,
   ReviewPolicyDto,
   ProcessPolicyDto,
   ProcessPolicyUpdateDto,
@@ -170,14 +167,6 @@ export async function enableModelProvider(providerId: string, version: number) {
   return data
 }
 
-/** 获取模型服务商与用途绑定的真实审计变更记录（按时间倒序）。 */
-export async function getModelAuditEvents(limit = 50) {
-  const { data } = await api.get<ModelAuditEventDto[]>('/settings/model-audit-events', {
-    params: { limit },
-  })
-  return data
-}
-
 /** 删除服务商（按版本号做并发校验），无返回体。 */
 export async function deleteModelProvider(providerId: string, version: number) {
   await api.delete(`/settings/model-providers/${providerId}`, { params: { version } })
@@ -196,21 +185,13 @@ export async function createEmbeddingDraft(payload: {
   model_name: string
 }) {
   const { data } = await api.post<ModelBindingDto>(
-    '/settings/model-bindings/question-embedding/drafts',
+    '/settings/model-bindings/question_embedding/drafts',
     payload,
   )
   return data
 }
 
-/** 独立检索向量配置：不复用去重配置，也不发起全库重建。 */
-export async function createRetrievalEmbeddingDraft(payload: { provider_id: string; model_name: string }) {
-  const { data } = await api.post<ModelBindingDto>(
-    '/settings/model-bindings/question-retrieval-embedding/drafts', payload,
-  )
-  return data
-}
-
-/** 为对话类用途创建绑定草稿：切题走独立路由，其余走通用路由。 */
+/** 为视觉识别或审核与分析角色创建草稿。 */
 export async function createChatBindingDraft(
   purpose: ChatBindingPurpose,
   payload: {
@@ -218,18 +199,9 @@ export async function createChatBindingDraft(
     model_name: string
   },
 ) {
-  // 切题有独立的稳定路由；裁剪三用途走按用途取值的通用草稿路由。
-  const path = purpose === 'question_split'
-    ? '/settings/model-bindings/question-split/drafts'
-    : `/settings/model-bindings/${purpose}/drafts`
-  const { data } = await api.post<ModelBindingDto>(path, payload)
-  return data
-}
-
-/** 退休独立覆盖并恢复动态继承；保留历史版本，冲突由调用方展示。 */
-export async function restoreRecognitionInheritance(purpose: RecognitionPurpose, version: number) {
-  const { data } = await api.post<{ purpose: RecognitionPurpose; inherited_from: 'question_extract_vision' }>(
-    `/settings/model-bindings/${purpose}/inherit`, { version },
+  const { data } = await api.post<ModelBindingDto>(
+    `/settings/model-bindings/${purpose}/drafts`,
+    payload,
   )
   return data
 }
@@ -256,10 +228,10 @@ export async function testModelBinding(
 }
 
 /** 启用绑定，返回启用结果（可能需要等待向量重建）。 */
-export async function activateModelBinding(bindingId: string, version: number) {
+export async function activateModelBinding(bindingId: string, version: number, confirmRebuild?: boolean) {
   const { data } = await api.post<ActivateBindingDto>(
     `/settings/model-bindings/${bindingId}/activate`,
-    { version },
+    { version, confirm_rebuild: confirmRebuild },
   )
   return data
 }
@@ -293,7 +265,7 @@ export async function getModelBindingFallback(bindingId: string) {
 /** 设置或更新对话绑定的已审批备用降级模型。 */
 export async function upsertModelBindingFallback(
   bindingId: string,
-  payload: { provider_id: string; model_name: string },
+  payload: { provider_id: string; model_name: string; version: number; expected_approved_at: string | null },
 ) {
   const { data } = await api.put<ModelBindingFallbackDto>(
     `/settings/model-bindings/${bindingId}/fallback`,
@@ -303,8 +275,8 @@ export async function upsertModelBindingFallback(
 }
 
 /** 清除对话绑定的备用降级模型配置。 */
-export async function deleteModelBindingFallback(bindingId: string) {
-  await api.delete(`/settings/model-bindings/${bindingId}/fallback`)
+export async function deleteModelBindingFallback(bindingId: string, version: number, approvedAt: string) {
+  await api.delete(`/settings/model-bindings/${bindingId}/fallback`, { params: { version, expected_approved_at: approvedAt } })
 }
 
 /** 查询向量重建任务的进度。 */
@@ -339,11 +311,23 @@ export async function deleteEmbeddingVectors(bindingId: string) {
   return data
 }
 
-// ---------------------------------------------------------------------------
-// 模型用量与费用统计
-// ---------------------------------------------------------------------------
+/** 只读独立流程设置，不测试或启用模型。 */
+export async function getProcessPolicies() {
+  const { data } = await api.get<ProcessPolicyDto[]>('/settings/process-policies')
+  return data
+}
 
-/** 读取用量总览：汇总、趋势、按用途与按模型分组。 */
+export async function getProcessPolicy(purpose: ChatBindingPurpose) {
+  const { data } = await api.get<ProcessPolicyDto>(`/settings/process-policies/${purpose}`)
+  return data
+}
+
+/** 只提交用户声明修改的字段，409 由表单显式处理，不自动覆盖。 */
+export async function updateProcessPolicy(purpose: ChatBindingPurpose, payload: ProcessPolicyUpdateDto) {
+  const { data } = await api.patch<ProcessPolicyDto>(`/settings/process-policies/${purpose}`, payload)
+  return data
+}
+
 export async function getModelUsageSummary(params: {
   window: ModelUsageWindow
   include_tests?: boolean
@@ -375,38 +359,16 @@ export async function getModelUsageTasks(params: {
 }
 
 /** 读取单个导入任务的用量明细与逐次调用记录。 */
-export async function getModelUsageTask(taskId: string) {
+export async function getModelUsageTask(taskId: string, includeTests = false) {
   const { data } = await api.get<ModelUsageTaskDetailDto>(
-    `/settings/model-usage/tasks/${taskId}`,
+    `/settings/model-usage/tasks/${taskId}`, { params: definedParams({ include_tests: includeTests || undefined }) },
   )
   return data
 }
 
-/** 保存模型单价，可选为此前未定价的调用补算费用。 */
-export async function updateModelPrice(
-  providerModelId: string,
-  payload: ModelPriceUpdateDto,
-) {
-  const { data } = await api.put<ModelPriceResultDto>(
-    `/settings/model-prices/${providerModelId}`,
-    payload,
-  )
-  return data
-}
-
-/** 只读独立流程设置，不测试或启用模型。 */
-export async function getProcessPolicies() {
-  const { data } = await api.get<ProcessPolicyDto[]>('/settings/process-policies')
-  return data
-}
-
-export async function getProcessPolicy(purpose: ChatBindingPurpose) {
-  const { data } = await api.get<ProcessPolicyDto>(`/settings/process-policies/${purpose}`)
-  return data
-}
-
-/** 只提交用户声明修改的字段，409 由表单显式处理，不自动覆盖。 */
-export async function updateProcessPolicy(purpose: ChatBindingPurpose, payload: ProcessPolicyUpdateDto) {
-  const { data } = await api.patch<ProcessPolicyDto>(`/settings/process-policies/${purpose}`, payload)
+export async function getModelCalls(window: ModelUsageWindow, page: number, includeTests: boolean) {
+  const { data } = await api.get<ModelCallPageDto>('/settings/model-usage/calls', {
+    params: { window, page, page_size: 20, include_tests: includeTests },
+  })
   return data
 }

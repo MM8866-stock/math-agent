@@ -8,12 +8,15 @@ from sqlalchemy import select, func
 
 from app.models import (ModelBinding, ModelBindingStatus, ModelProvider,
                         ModelProviderModel, ModelProviderRevision)
-from app.models.process_policy import ProcessPolicy
 from app.models.question_metadata import MetadataTaxonomyVersion, MetadataTaxonomyEntry
 from app.models.question_processing import QuestionProcessingRun, QuestionProcessingResult, QuestionProcessingIdempotencyKey
-from app.clients.split_constants import QUESTION_ENRICHMENT_PURPOSE, QUESTION_RETRIEVAL_EMBEDDING_PURPOSE
+from app.clients.split_constants import QUESTION_ENRICHMENT_PURPOSE, QUESTION_RETRIEVAL_EMBEDDING_PURPOSE, REVIEW_PURPOSE
+from app.clients.embedding_constants import QUESTION_EMBEDDING_PURPOSE
+from app.config import settings
 from app.services.metadata.snapshot import canonical_hash, figure_snapshot_query
-from app.services.settings.model_capabilities import revision_capabilities, model_request_parameters
+from app.services.questions.embeddings import EmbeddingBindingSnapshot, EmbeddingRepositoryError
+from app.services.settings.model_capabilities import RUNTIME_FIELDS, revision_capabilities, model_request_parameters
+from app.services.settings.process_policies import current_policy_sync
 from app.utils.errors import BusinessError, ErrorCode
 from app.utils.tracing import get_trace_id, new_trace_id
 
@@ -38,39 +41,66 @@ def snapshot_sync(db, question):
 
 
 def freeze_binding_sync(db, purpose):
-    binding = db.scalar(select(ModelBinding).where(ModelBinding.purpose == purpose,
-                         ModelBinding.status == ModelBindingStatus.active))
+    role = QUESTION_EMBEDDING_PURPOSE if purpose == QUESTION_RETRIEVAL_EMBEDDING_PURPOSE else REVIEW_PURPOSE
+    binding = db.scalar(select(ModelBinding).where(ModelBinding.purpose == role,
+                         ModelBinding.status == ModelBindingStatus.active).execution_options(populate_existing=True))
     if binding is None or not binding.is_enabled:
         return None
-    provider = db.get(ModelProvider, binding.provider_id)
+    provider = db.get(ModelProvider, binding.provider_id, populate_existing=True)
     if provider is None or not provider.is_enabled:
         return None
     revision = db.scalar(select(ModelProviderRevision).where(
         ModelProviderRevision.provider_id == provider.id,
-        ModelProviderRevision.provider_version == provider.version))
+        ModelProviderRevision.provider_version == provider.version).execution_options(populate_existing=True))
     model = db.scalar(select(ModelProviderModel).where(ModelProviderModel.provider_id == provider.id,
         ModelProviderModel.model_id == binding.model_name, ModelProviderModel.is_configured.is_(True)))
-    if revision is None or revision.revoked_at is not None or model is None:
+    if (revision is None or revision.revoked_at is not None or not revision.api_key_ciphertext
+            or not revision.api_base_url or model is None):
         return None
-    parameters = dict(binding.parameters or {})
+    binding_parameters = binding.parameters or {}
+    is_embedding = purpose == QUESTION_RETRIEVAL_EMBEDDING_PURPOSE
     policy_version = None
     capabilities = revision_capabilities(revision, binding.model_name)
-    if purpose == QUESTION_ENRICHMENT_PURPOSE:
-        policy = db.scalar(select(ProcessPolicy).where(ProcessPolicy.purpose == purpose,
-                                                       ProcessPolicy.is_current.is_(True)))
-        if policy is None:
+    if is_embedding:
+        if not model.supports_embeddings:
             return None
-        capabilities.update({key: getattr(model, key) for key in
-            ("context_window", "max_output_tokens", "default_thinking_level", "supports_reasoning")})
         try:
-            parameters = model_request_parameters({**policy.parameters, **parameters}, capabilities)
+            embedding = EmbeddingBindingSnapshot.from_models(binding, revision)
+        except EmbeddingRepositoryError:
+            return None
+        parameters = {
+            "api_path": embedding.api_path,
+            "max_input_tokens": embedding.max_input_tokens,
+            "timeout_seconds": embedding.timeout_seconds,
+        }
+    else:
+        if not model.supports_chat:
+            return None
+        capabilities.update({key: getattr(model, key) for key in RUNTIME_FIELDS})
+        try:
+            policy = current_policy_sync(db, REVIEW_PURPOSE, operation=purpose)
+            parameters = model_request_parameters(
+                {**policy.parameters, "api_path": binding_parameters.get("api_path", "/chat/completions")},
+                capabilities,
+            )
         except BusinessError:
             return None
         policy_version = policy.version
-    return {"purpose": purpose, "binding_id": str(binding.id), "config_version": binding.config_version,
+    return {"purpose": purpose, "role": role, "binding_id": str(binding.id), "config_version": binding.config_version,
             "provider_id": str(provider.id), "revision_id": str(revision.id), "provider_version": provider.version,
             "model_name": binding.model_name, "parameters": parameters, "process_policy_version": policy_version,
-            "supports_images": bool(capabilities.get("supports_images")), "embedding_space": binding.embedding_version}
+            "supports_images": capabilities.get("supports_images") is True,
+            "embedding_space": retrieval_space(binding, revision) if is_embedding else None}
+
+
+def retrieval_space(binding, revision):
+    namespace = canonical_hash({
+        "binding_id": str(binding.id),
+        "binding_space": binding.embedding_version,
+        "endpoint": revision.api_base_url,
+        "protocol": revision.api_style or "chat_completions",
+    })
+    return f"retrieval-v1:{namespace}"
 
 
 def freeze_config_sync(db):
@@ -96,14 +126,11 @@ def enqueue_sync(
     *,
     idempotency_key,
     requested_by=None,
-    skip_if_unconfigured: bool = False,
+    automatic: bool = False,
 ):
-    """调用者先锁题目；发布的新题尚无竞争。同事务持久化，不接触 broker。
-
-    `skip_if_unconfigured=True` 用于正式题发布自动留待办：若 `question_enrichment`
-    尚未配置，则跳过创建注定因 `model_unconfigured` 失败的待办，让题目保持 `pending`。
-    """
-    if skip_if_unconfigured and freeze_binding_sync(db, QUESTION_ENRICHMENT_PURPOSE) is None:
+    """调用者先锁题目；发布的新题尚无竞争。同事务持久化，不接触 broker。"""
+    config = freeze_config_sync(db) if automatic else None
+    if config is not None and config["model"] is None:
         return None
     payload = snapshot_sync(db, question)
     input_hash = canonical_hash(payload)
@@ -125,7 +152,8 @@ def enqueue_sync(
         db.add(QuestionProcessingIdempotencyKey(idempotency_key=idempotency_key, run_id=active.id))
         db.flush()
         return active
-    config = freeze_config_sync(db)
+    if config is None:
+        config = freeze_config_sync(db)
     run = QuestionProcessingRun(id=uuid.uuid4(), question_id=question.id, idempotency_key=idempotency_key,
         trace_id=get_trace_id() or new_trace_id(), input_hash=input_hash, input_snapshot=payload,
         config_snapshot=config, status="queued", generation=0, attempts=0, requested_by=requested_by)
@@ -137,6 +165,12 @@ def enqueue_sync(
         projection.valid = False
     db.flush()
     return run
+
+
+def enqueue_on_publish_sync(db, question):
+    if settings.QUESTION_PROCESSING_AUTO_ON_PUBLISH:
+        return enqueue_sync(db, question, idempotency_key=f"publish:{question.id}", automatic=True)
+    return None
 
 
 async def invalidate(db, question_id):
@@ -185,7 +219,7 @@ async def detail(db, question):
         else:
             current_embedding = await db.run_sync(lambda sync: freeze_binding_sync(sync, QUESTION_RETRIEVAL_EMBEDDING_PURPOSE))
             if current_embedding is None:
-                index_error = "当前独立检索向量模型不可用，请检查模型服务中心配置"
+                index_error = "当前向量模型不可用，请检查模型服务中心配置"
             elif not projection.embedding_space or projection.embedding_space != current_embedding["embedding_space"]:
                 index_error = "索引与当前检索模型空间不匹配，请显式重新分析；不会自动回填"
             else:

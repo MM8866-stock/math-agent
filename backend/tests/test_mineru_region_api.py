@@ -13,7 +13,6 @@ from httpx import ASGITransport, AsyncClient
 
 from app.api.dependencies import Identity, UserRole, get_current_identity
 from app.api.imports import ReprocessRequest, RegionConfirmRequest, RegionReopenRequest, ZjwBatchRequest, router
-from app.clients.split_constants import QUESTION_SPLIT_PURPOSE
 from app.config import settings
 from app.database import get_async_session
 from app.main import app
@@ -23,11 +22,6 @@ from app.models import (
     ImportJob,
     ImportJobStatus,
     ImportJobType,
-    ModelBinding,
-    ModelBindingStatus,
-    ModelProvider,
-    ModelProviderRevision,
-    ModelProviderModel,
     Paper,
     QuestionCandidate,
 )
@@ -35,7 +29,7 @@ from app.schemas.imports import FileImportResponse
 from app.services.imports.recognition import PIPELINE_LEGACY, PIPELINE_MINERU_REGION, PIPELINE_REGION, freeze_region_selection
 from app.utils.errors import BusinessError
 from app.utils.security import create_jwt_token
-from tests.conftest import TestSessionLocal, USER_ID
+from tests.conftest import TestSessionLocal
 
 
 def test_region_routes_cover_bundle_resources_and_c1_figure_alias():
@@ -186,57 +180,11 @@ def _headers() -> dict[str, str]:
 
 @pytest_asyncio.fixture
 async def active_split_binding(clean_business_tables):
-    """落库文件导入还要求活跃且启用的 question_split 绑定，本夹具只补这一条。"""
+    """切题业务从视觉角色冻结模型。"""
+    from tests.test_execution_config import seed_chat
 
-    provider = ModelProvider(
-        display_name=f"test-split-provider-{uuid.uuid4()}",
-        provider_type="openai",
-        api_base_url="https://api.example.invalid/v1",
-        api_key_ciphertext=b"test-ciphertext",
-        api_key_mask="***-test",
-        is_enabled=True,
-        version=1,
-        created_by=USER_ID,
-        updated_by=USER_ID,
-    )
     async with TestSessionLocal() as session:
-        session.add(provider)
-        await session.flush()
-        revision = ModelProviderRevision(
-            provider_id=provider.id,
-            provider_version=provider.version,
-            provider_type=provider.provider_type,
-            api_base_url=provider.api_base_url,
-            api_key_ciphertext=provider.api_key_ciphertext,
-            api_key_mask=provider.api_key_mask,
-            created_by=USER_ID,
-        )
-        session.add(revision)
-        await session.flush()
-        session.add(
-            ModelProviderModel(
-                provider_id=provider.id,
-                model_id="test/split-model",
-                display_name="test/split-model",
-                supports_images=True,
-                max_output_tokens=4096,
-            )
-        )
-        await session.flush()
-        binding = ModelBinding(
-            purpose=QUESTION_SPLIT_PURPOSE,
-            provider_id=provider.id,
-            provider_revision_id=revision.id,
-            model_name="test/split-model",
-            parameters={"timeout_seconds": 30, "max_output_tokens": 4096},
-            embedding_version=f"none:{QUESTION_SPLIT_PURPOSE}:{uuid.uuid4()}",
-            config_version=1,
-            status=ModelBindingStatus.active,
-            is_enabled=True,
-            created_by=USER_ID,
-            updated_by=USER_ID,
-        )
-        session.add(binding)
+        binding = await seed_chat(session, with_review=False)
         await session.commit()
         yield binding.id
 

@@ -204,8 +204,6 @@ def _table_counts_for_session(session: Session) -> dict[str, int]:
         DifficultyReferenceRequest,
         DifficultyReferenceSet,
     )
-    from app.models.model_call_attempt import ModelCallAttempt
-    from app.models.model_call_outcome import ModelCallOutcome
     from app.models.paper import Paper
     from app.models.paper_question import PaperQuestion
     from app.models.production_split_budget import ProductionSplitBudgetCounter
@@ -222,8 +220,6 @@ def _table_counts_for_session(session: Session) -> dict[str, int]:
         "reference_sets": DifficultyReferenceSet,
         "reference_entries": DifficultyReferenceEntry,
         "reference_labels": DifficultyReferenceLabel,
-        "model_call_attempts": ModelCallAttempt,
-        "model_call_outcomes": ModelCallOutcome,
         "diagnostic_budget_counters": DiagnosticBudgetCounter,
         "production_split_budget_counters": ProductionSplitBudgetCounter,
     }

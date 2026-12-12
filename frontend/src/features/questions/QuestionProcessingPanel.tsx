@@ -98,15 +98,15 @@ function ProcessingSession({ question }: { question: QuestionDto }) {
     {error ? <p role="alert" className="rounded-lg bg-rose-50 p-3 text-sm text-rose-700">{error}</p> : null}
     {versionChanged ? <p role="alert" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">题目已被其他操作更新，请刷新整个详情页后再分析，避免使用旧内容。</p> : null}
     {notice ? <p role="status" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">{notice}</p> : null}
-    {visible?.status === 'pending' ? <p className="text-sm text-slate-600">此题尚未加工。存量题只在显式点击后分析，打开页面不会触发模型调用。<Link href={visible.settings_url} className="ml-1 text-indigo-700 underline">检查初加工模型配置</Link></p> : null}
+    {visible?.status === 'pending' ? <p className="text-sm text-slate-600">此题尚未加工。存量题只在显式点击后分析，打开页面不会触发模型调用。<Link href={visible.settings_url} className="ml-1 text-indigo-700 underline">检查审核与分析模型</Link></p> : null}
     {visible && ACTIVE.has(visible.status) ? <p role="status" className="text-sm text-indigo-700">{visible.status === 'queued' ? '持久任务已排队，等待后台领取。' : '后台正在处理，状态将自动刷新。'} 尝试 {visible.run?.attempts || 0} 次。</p> : null}
     {visible?.status === 'needs_review' ? <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">此卡含缺失、冲突、未匹配概念或适用范围不确定性，仅作为待复核建议，不等于人工确认结论。</p> : null}
     {visible?.run?.error_message ? <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">{visible.run.error_message} <Link href={visible.settings_url} className="underline">前往模型服务中心</Link></p> : null}
     {visible?.run ? <div className="space-y-1 break-all text-xs text-slate-500"><p>模型：{visible.run.model?.model_name || '创建任务时未配置'} · 配置版本 {visible.run.model?.config_version ?? '无'} · 流程版本 {visible.run.model?.process_policy_version ?? '无'} · 协议 {visible.run.protocol_version} · 目录 {visible.run.catalog_version || '创建任务时不可用'}</p><p>任务 {visible.run.id} · 创建 {new Date(visible.run.created_at).toLocaleString('zh-CN')}{visible.run.finished_at ? ` · 结束 ${new Date(visible.run.finished_at).toLocaleString('zh-CN')}` : ''}</p></div> : null}
     {historical ? <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">以下为旧输入的历史结果，已退出有效检索。请重新分析当前内容。</p> : null}
     {card ? <FeatureCard card={card} /> : null}
-    {visible && !ACTIVE.has(visible.status) ? <p className="text-xs text-slate-500">派生语义索引：{visible.index_status === 'ready' ? '可用' : '不可用'}{visible.index_error ? ` · ${visible.index_error}` : ''} {visible.index_status !== 'ready' ? <Link href={visible.settings_url} className="text-indigo-700 underline">检查独立检索配置</Link> : null}</p> : null}
-    <ConfirmDialog open={confirm} title={visible?.run ? '确认重新分析此题' : '确认分析此题'} description="将使用当前题目与当前已启用的初加工/独立检索模型及目录创建冻结任务，可能产生模型费用。已有历史保留，旧检索投影在排队时失效，不自动处理其他题目。" confirmLabel="开始分析" busy={busy} onCancel={() => setConfirm(false)} onConfirm={() => void submit()} />
+    {visible && !ACTIVE.has(visible.status) ? <p className="text-xs text-slate-500">派生语义索引：{visible.index_status === 'ready' ? '可用' : '不可用'}{visible.index_error ? ` · ${visible.index_error}` : ''} {visible.index_status !== 'ready' ? <Link href={visible.settings_url} className="text-indigo-700 underline">检查向量模型</Link> : null}</p> : null}
+    <ConfirmDialog open={confirm} title={visible?.run ? '确认重新分析此题' : '确认分析此题'} description="任务使用当前审核与分析模型生成特征卡，向量模型可用时生成语义索引，可能产生模型费用。已有历史保留，旧检索投影在排队时失效。" confirmLabel="开始分析" busy={busy} onCancel={() => setConfirm(false)} onConfirm={() => void submit()} />
   </section>
 }
 

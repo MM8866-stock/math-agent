@@ -4,14 +4,13 @@ import { describe, expect, it } from 'vitest'
 
 import {
   formatCost,
+  formatCallCost,
   formatCostOrPlaceholder,
   formatFullTokens,
   formatTokens,
-  toUsagePurposeLabel,
   isMetadataUsage,
   toUsageStatusView,
 } from '../../src/lib/view-models/usage'
-import { PURPOSE_ORDER, toPurposeLabel } from '../../src/lib/view-models/settings'
 
 describe('formatTokens', () => {
   it('keeps small counts readable and abbreviates large ones', () => {
@@ -39,26 +38,25 @@ describe('formatCost', () => {
     expect(formatCost(3_412_000)).toBe('¥3.4120')
     expect(formatCost(100_000_000)).toBe('¥100.00')
     expect(formatCost(0)).toBe('¥0.0000')
+    expect(formatCost(1)).toBe('¥0.000001')
+    expect(formatCallCost({ cost_micros: 0, cost_status: 'known' })).toBe('¥0.0000')
+    expect(formatCallCost({ cost_micros: null, cost_status: 'missing_usage' })).toBe('上游未返回用量')
+    expect(formatCallCost({ cost_micros: null, cost_status: 'missing_rate' })).toBe('暂无适用的系统 API 单价')
   })
 
   it('returns null for unpriced calls so the caller can label them', () => {
     expect(formatCost(null)).toBeNull()
-    expect(formatCostOrPlaceholder(null)).toBe('未定价')
+    expect(formatCostOrPlaceholder(null)).toBe('暂无可核算费用')
     expect(formatCostOrPlaceholder(3_412_000)).toBe('¥3.4120')
   })
 })
 
 describe('usage labels', () => {
-  it('labels metadata purposes consistently without changing import labels', () => {
-    for (const [purpose, label] of [['metadata_analyze', '元数据分析模型'], ['metadata_review', '元数据复核模型']]) {
-      expect(toPurposeLabel(purpose)).toBe(label)
-      expect(toUsagePurposeLabel(purpose)).toBe(label)
-      expect(PURPOSE_ORDER).toContain(purpose)
-      expect(isMetadataUsage([{ purpose }])).toBe(true)
-    }
+  it('recognizes historical metadata runs from their recorded actions', () => {
+    expect(isMetadataUsage([{ purpose: 'metadata_analyze' }])).toBe(true)
+    expect(isMetadataUsage([{ purpose: 'metadata_review' }])).toBe(true)
     expect(isMetadataUsage([{ purpose: 'question_split' }])).toBe(false)
     expect(isMetadataUsage([])).toBe(false)
-    expect(toPurposeLabel('question_split')).toBe('切题模型')
   })
 
   it('maps known statuses and falls back for unknown ones', () => {
@@ -67,10 +65,4 @@ describe('usage labels', () => {
     expect(toUsageStatusView('brand_new_status').label).toBe('其他错误')
   })
 
-  it('labels the four import purposes plus the test group', () => {
-    expect(toUsagePurposeLabel('question_split')).toBe('切题模型')
-    expect(toUsagePurposeLabel('question_extract_text')).toBe('逐题文本识别模型')
-    expect(toUsagePurposeLabel('tests')).toBe('连接测试')
-    expect(toUsagePurposeLabel('unknown_purpose')).toBe('其他用途')
-  })
 })

@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import tempfile
 
+from app.clients.split_constants import TEXT_PURPOSE
 from app.models import ImportJob
 from app.services.imports.mineru_snapshot import require_mineru_snapshot
 from app.services.imports.mineru_reuse_content import ReuseUnavailable, extract_content, prepare_layout
@@ -127,10 +128,10 @@ def structure(db, job, bundle, content, order, *, extractor=None, advice="", ext
         raw = extractor(bundle, content, messages)
     else:
         from app.services.imports.recognition_execution import call_json
-        model = load_frozen_model(db, job.stage_inputs["extract_binding"], images=False)
+        model = load_frozen_model(db, job.stage_inputs["extract_binding"], purpose=TEXT_PURPOSE, images=False)
         if len(messages[1]["content"]) > model.max_input_chars:
             raise ReuseUnavailable("REUSE_TEXT_TOO_LARGE", "本题来源超过冻结文本模型输入上限，未截断")
-        raw = call_json(model, messages, purpose="question_extract_text", job_id=job.id)
+        raw = call_json(model, messages, purpose=TEXT_PURPOSE)
     if job.stage_inputs.get("source_edition") == "student" and isinstance(raw, dict):
         problems = raw.get("problems", [])
         if isinstance(problems, list):

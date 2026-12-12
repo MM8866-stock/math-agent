@@ -18,6 +18,7 @@ from app.services.questions.embeddings import (
     resolve_embedding_binding,
 )
 from app.services.settings.embedding_rebuilds import (
+    _question_embedding_rebuilds,
     _rebuild_owns_binding,
     embedding_text,
     ensure_rebuild_trace,
@@ -41,8 +42,14 @@ _FINISHED_STATUSES = {EmbeddingRebuildStatus.completed, EmbeddingRebuildStatus.c
 def dispatch_embedding_rebuild(rebuild_id: str):
     """推进一次向量重建。已完成或已取消的任务直接跳过；已请求取消则只做收尾。"""
     parsed_id = uuid.UUID(rebuild_id)
+    rebuild_query = (
+        _question_embedding_rebuilds()
+        .where(EmbeddingRebuildJob.id == parsed_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
     with SyncSessionLocal() as session:
-        rebuild = session.get(EmbeddingRebuildJob, parsed_id, with_for_update=True, populate_existing=True)
+        rebuild = session.scalar(rebuild_query)
         if rebuild is None or rebuild.status in _FINISHED_STATUSES:
             return
         previous_trace = rebuild.trace_id
@@ -83,7 +90,7 @@ def dispatch_embedding_rebuild(rebuild_id: str):
                     extra={"rebuild_id": str(parsed_id), "error_type": type(exc).__name__},
                 )
                 session.rollback()
-                rebuild = session.get(EmbeddingRebuildJob, parsed_id, with_for_update=True)
+                rebuild = session.scalar(rebuild_query)
                 if rebuild is None or rebuild.status in _FINISHED_STATUSES:
                     return
                 binding = session.get(

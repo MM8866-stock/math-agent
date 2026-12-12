@@ -1108,6 +1108,7 @@ def _resolve_embedding_provider(
     return ResolvedEmbeddingBinding(
         snapshot=snapshot,
         client_config=EmbeddingClientConfig(
+            provider_id=provider.id, binding_id=binding.id, revision_id=provider_revision.id,
             api_url=provider_revision.api_base_url,
             api_key=secret.plaintext,
             model_name=snapshot.model_name,

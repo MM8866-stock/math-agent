@@ -15,6 +15,7 @@ import uuid
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
+from app.clients.split_constants import TEXT_PURPOSE, VISION_PURPOSE
 from app.models import (
     AuditEvent,
     CandidateStatus,
@@ -33,6 +34,7 @@ from app.services.imports.recognition import (
     PIPELINE_REGION,
     load_frozen_model,
     pipeline_version,
+    retired_recognition_error,
 )
 from app.services.imports.stages.layout import _json_content, _run_async
 from app.services.imports.stages.prepare_pdf import ImportStageError, ImportStageSuperseded, _open_file_record
@@ -48,7 +50,7 @@ from app.services.questions.source_review import (
 from app.services.imports import question_source_bundle
 from app.services.settings.model_providers import get_model_http_gateway
 from app.utils.errors import BusinessError
-from app.services.settings.usage_accounting import ChatUsageContext
+from app.services.settings.usage_accounting import ModelCallContext
 
 ATTEMPT_LEASE_SECONDS = 600
 _EXTRACT_ATTEMPTS = 3
@@ -80,18 +82,16 @@ def run_extracting_questions(db: Session, job_id: uuid.UUID, *, extractor=None) 
     from app.services.imports.recognition import PIPELINE_ZJW_QUESTION
 
     current = db.get(ImportJob, job_id, populate_existing=True)
-    from app.services.imports.recognition_review import review_required
     from app.services.imports.recognition import reuse_enabled
     from app.services.imports.recognition import single_vision_enabled
     if current is not None:
+        retired = retired_recognition_error(current.stage_inputs)
+        if retired:
+            raise ImportStageError("IMPORT_RECOGNITION_RETIRED", retired, retryable=False)
         single_vision_enabled(current.stage_inputs)
     if current is not None and reuse_enabled(current.stage_inputs):
         from app.services.imports.mineru_reuse import run_reuse_extract
         run_reuse_extract(db, job_id, extractor=extractor)
-        return
-    if current is not None and review_required(current.stage_inputs):
-        from app.services.imports.recognition_execution import run_recognition_review
-        run_recognition_review(db, job_id)
         return
     if current is not None and pipeline_version(current.stage_inputs) == PIPELINE_ZJW_QUESTION:
         from app.services.zjw.question_llm import run_zjw_question_extract
@@ -200,17 +200,14 @@ def _vision_prompt() -> str:
     )
 
 
-def _usage_context(model, purpose: str, task_id) -> ChatUsageContext | None:
-    """按冻结模型与导入任务构造用量上下文；没有任务 id 时不记录。"""
-
-    if not isinstance(task_id, uuid.UUID):
-        return None
-    return ChatUsageContext(
-        purpose=purpose,
+def _model_context(model, purpose: str, *, task_id=None) -> ModelCallContext:
+    """按业务动作限流，按冻结的视觉角色校验备用服务商。"""
+    return ModelCallContext(
+        role=VISION_PURPOSE, purpose=purpose,
+        **({"task_id": task_id} if isinstance(task_id, uuid.UUID) else {}),
         provider_id=getattr(model, "provider_id", None),
         binding_id=getattr(model, "binding_id", None),
         revision_id=getattr(model, "revision_id", None),
-        task_id=task_id,
     )
 
 
@@ -246,7 +243,7 @@ async def _chat_with_transient_retry(**kwargs) -> dict:
 async def _vision_extract(db, job, question, images: list[bytes]) -> dict:
     import base64
 
-    model = load_frozen_model(db, (job.stage_inputs or {}).get("extract_binding"), images=True)
+    model = load_frozen_model(db, (job.stage_inputs or {}).get("extract_binding"), purpose=VISION_PURPOSE, images=True)
     content: list[dict[str, object]] = [{
         "type": "text",
         "text": _vision_prompt(),
@@ -270,7 +267,7 @@ async def _vision_extract(db, job, question, images: list[bytes]) -> dict:
         api_style=model.api_style,
         custom_headers=model.custom_headers,
         **({"thinking_level": model.thinking_level} if getattr(model, "thinking_level", None) else {}),
-        usage=_usage_context(model, "question_extract_vision", getattr(job, "id", None)),
+        context=_model_context(model, VISION_PURPOSE, task_id=getattr(job, "id", None)),
     )
     return _json_content(payload)
 
@@ -300,7 +297,7 @@ def _mineru_extract(db, job, question, pdf: bytes) -> dict:
             f"题目 {question['question_key']} 的 MinerU 解析结果为空",
             retryable=True,
         )
-    model = load_frozen_model(db, (job.stage_inputs or {}).get("extract_binding"), images=False)
+    model = load_frozen_model(db, (job.stage_inputs or {}).get("extract_binding"), purpose=TEXT_PURPOSE, images=False)
     return _run_async(_structure_text(model, markdown, job_id=job.id))
 
 
@@ -329,7 +326,7 @@ async def _structure_text(model, markdown: str, *, job_id=None) -> dict:
         api_style=model.api_style,
         custom_headers=model.custom_headers,
         **({"thinking_level": model.thinking_level} if getattr(model, "thinking_level", None) else {}),
-        usage=_usage_context(model, "question_extract_text", job_id),
+        context=_model_context(model, TEXT_PURPOSE, task_id=job_id),
     )
     return _json_content(payload)
 
@@ -1271,7 +1268,7 @@ def _assert_part_images(bundle: dict, images: list[bytes]) -> None:
 
 
 async def _vision_region_extract(db, job, messages: list[dict]) -> dict:
-    model = load_frozen_model(db, (job.stage_inputs or {}).get("extract_binding"), images=True)
+    model = load_frozen_model(db, (job.stage_inputs or {}).get("extract_binding"), purpose=VISION_PURPOSE, images=True)
     payload = await _chat_with_transient_retry(
         api_url=model.api_url,
         api_key=model.api_key,
@@ -1286,7 +1283,7 @@ async def _vision_region_extract(db, job, messages: list[dict]) -> dict:
         api_style=model.api_style,
         custom_headers=model.custom_headers,
         **({"thinking_level": model.thinking_level} if getattr(model, "thinking_level", None) else {}),
-        usage=_usage_context(model, "question_extract_vision", getattr(job, "id", None)),
+        context=_model_context(model, VISION_PURPOSE, task_id=getattr(job, "id", None)),
     )
     return _json_content(payload)
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import uuid
 from dataclasses import dataclass
 from typing import Any, Callable
 
@@ -13,6 +14,7 @@ from app.clients.embedding_validation import (
     is_degenerate_embedding_vector,
     is_valid_embedding_vector,
 )
+from app.services.settings.usage_accounting import ModelCallContext
 from app.services.settings.model_providers import ModelProviderHttpGateway
 
 EMBEDDING_ENCODING_FORMAT = "float"
@@ -43,6 +45,9 @@ class EmbeddingClientConfig:
     max_attempts: int = 3
     model_name: str = EMBEDDING_MODEL
     api_path: str = "/embeddings"
+    provider_id: uuid.UUID | None = None
+    binding_id: uuid.UUID | None = None
+    revision_id: uuid.UUID | None = None
 
 
 class EmbeddingClient:
@@ -145,6 +150,9 @@ class EmbeddingClient:
         cancel_requested: Callable[[], bool] | None,
         heartbeat: Callable[[], bool] | None,
     ) -> Any:
+        context = ModelCallContext(purpose="question_embedding", role="question_embedding",
+                                   provider_id=self._config.provider_id, binding_id=self._config.binding_id,
+                                   revision_id=self._config.revision_id)
         last_error: EmbeddingError | None = None
         for attempt in range(self._config.max_attempts):
             self._check_lifecycle(cancel_requested, heartbeat)
@@ -154,7 +162,7 @@ class EmbeddingClient:
                         api_url=self._config.api_url,
                         api_key=self._config.api_key,
                         model=self._config.model_name,
-                        input_texts=inputs,
+                        input_texts=inputs, context=context,
                         dimensions=EMBEDDING_DIMENSION,
                         encoding_format=EMBEDDING_ENCODING_FORMAT,
                         api_path=self._config.api_path,

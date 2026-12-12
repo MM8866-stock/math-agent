@@ -152,6 +152,7 @@ def _run_locating(session, job_id, monkeypatch, *, manifest=None, error=None) ->
 
 
 def _seed(session, tmp_path, monkeypatch) -> ImportJob:
+    monkeypatch.setattr("app.services.imports.recognition._decrypt_text", lambda _: "offline-test-key")
     monkeypatch.setattr(settings, "STORAGE_ROOT", tmp_path)
     content = _colored_pdf()
     name = f"{uuid.uuid4()}.pdf"
@@ -198,13 +199,13 @@ def _seed(session, tmp_path, monkeypatch) -> ImportJob:
     # 每个用途只能有一个启用绑定，且 (purpose, config_version) 唯一；已存在就复用。
     binding = session.scalar(
         select(ModelBinding).where(
-            ModelBinding.purpose == "question_extract_text",
+            ModelBinding.purpose == "question_extract_vision",
             ModelBinding.status == ModelBindingStatus.active,
         )
     )
     if binding is None:
         binding = ModelBinding(
-            purpose="question_extract_text",
+            purpose="question_extract_vision",
             provider_id=provider.id,
             provider_revision_id=revision.id,
             model_name="test/text-model",
@@ -233,7 +234,11 @@ def _seed(session, tmp_path, monkeypatch) -> ImportJob:
             "extract_binding": {
                 "binding_id": str(binding.id),
                 "config_version": config_version,
-                "purpose": "question_extract_text",
+                "purpose": "question_extract_vision",
+                "requested_purpose": "question_extract_text",
+                "provider_version": provider.version,
+                "process_policy_version": 1,
+                "request_parameters": {"max_input_chars": 24000, "api_path": "/chat/completions"},
                 "model_name": "test/text-model",
                 "supports_images": False,
                 "shared_from": None,

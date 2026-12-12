@@ -19,8 +19,9 @@ import {
   type ProviderApiStyle,
 } from '@/lib/api'
 import { connectionFailureText, toErrorView, versionFromFailureDetails } from '@/lib/view-models/errors'
-import { toPurposeLabel } from '@/lib/view-models/settings'
 
+import { assignmentSpec, isChatPurpose } from './assignmentSettings'
+import { isModelTokenLimit, PROVIDER_PRESETS, supportsEmbeddingRequests } from './modelDefaults'
 import { ModelSelectionPanes, publicModels } from './ModelSelectionPanes'
 import {
   createHeaderPairId,
@@ -116,23 +117,16 @@ export interface ProviderActiveBindingRef {
   role?: 'primary' | 'fallback'
 }
 
-const EMBEDDING_PURPOSES = new Set(['question_embedding', 'question_retrieval_embedding'])
-const VISION_REQUIRED_PURPOSES = new Set([
-  'question_layout',
-  'question_extract_vision',
-  'question_review',
-  'question_recognize_independent',
-  'question_recognition_recheck',
-])
-
 function computeImpactedBindings(
   activeBindings: ReadonlyArray<ProviderActiveBindingRef>,
   models: ReadonlyArray<ModelProviderModelInputDto>,
-): Array<{ purpose: string; modelName: string; reason: string; role: 'primary' | 'fallback' }> {
+) {
   const byId = new Map(models.map((item) => [item.id, item]))
   const seen = new Set<string>()
-  const impacts: Array<{ purpose: string; modelName: string; reason: string; role: 'primary' | 'fallback' }> = []
+  const impacts: Array<{ key: string; title: string; modelName: string; reason: string; role: 'primary' | 'fallback' }> = []
   for (const binding of activeBindings) {
+    const spec = assignmentSpec(binding.purpose)
+    if (!spec) continue
     const role = binding.role ?? 'primary'
     const key = `${binding.purpose}:${binding.modelName}:${role}`
     if (seen.has(key)) continue
@@ -140,16 +134,16 @@ function computeImpactedBindings(
     let reason: string | null = null
     if (!model) {
       reason = '模型已从当前服务商移除'
-    } else if (EMBEDDING_PURPOSES.has(binding.purpose)) {
+    } else if (!isChatPurpose(spec.purpose)) {
       if (!model.supports_embeddings) reason = '已取消「向量」能力'
     } else if (!model.supports_chat) {
       reason = '已取消「对话」能力'
-    } else if (VISION_REQUIRED_PURPOSES.has(binding.purpose) && model.supports_images !== true) {
+    } else if (spec.requiresImages && model.supports_images !== true) {
       reason = '未声明或已取消「图像输入」能力'
     }
     if (reason) {
       seen.add(key)
-      impacts.push({ purpose: binding.purpose, modelName: binding.modelName, reason, role })
+      impacts.push({ key, title: spec.title, modelName: binding.modelName, reason, role })
     }
   }
   return impacts
@@ -159,10 +153,12 @@ function computeImpactedBindings(
 export function ProviderSetupDialog({
   provider,
   activeBindings = [],
+  stale = false,
   onClose,
   onSaved,
 }: {
   provider?: ModelProviderDto | null
+  stale?: boolean
   activeBindings?: ReadonlyArray<ProviderActiveBindingRef>
   onClose: () => void
   onSaved: () => Promise<void>
@@ -172,12 +168,16 @@ export function ProviderSetupDialog({
   const editing = Boolean(provider)
   const dialogRef = useRef<HTMLDialogElement>(null)
   const nameRef = useRef<HTMLInputElement>(null)
+  const [presetId, setPresetId] = useState('custom')
   const [name, setName] = useState(provider?.name || '')
   const [apiUrl, setApiUrl] = useState(provider?.api_url || '')
   const [apiKey, setApiKey] = useState('')
   const [apiStyle, setApiStyle] = useState<ProviderApiStyle>(provider?.api_style || 'chat_completions')
-  const [models, setModels] = useState<ModelProviderModelInputDto[]>(() => publicModels(provider?.models || []))
+  const [savedModels] = useState(() => publicModels(provider?.models || []))
+  const [models, setModels] = useState(savedModels)
   const [headerPairs, setHeaderPairs] = useState<HeaderPair[]>(() => initialHeaders(provider))
+  const advancedButton = useRef<HTMLButtonElement>(null)
+  const advancedClose = useRef<HTMLButtonElement>(null)
   const [advancedOpen, setAdvancedOpen] = useState(false)
   const [saving, setSaving] = useState(false)
   const [testing, setTesting] = useState(false)
@@ -189,6 +189,9 @@ export function ProviderSetupDialog({
   const [imageReminderOpen, setImageReminderOpen] = useState(false)
   const [impactConfirmOpen, setImpactConfirmOpen] = useState(false)
   const [discardOpen, setDiscardOpen] = useState(false)
+  const [pendingRefresh, setPendingRefresh] = useState<'saved' | 'retry' | null>(null)
+  const savedNeedsRefresh = pendingRefresh === 'saved'
+  const listStale = stale || pendingRefresh !== null
   // 测试（成功或失败）都会让后端写入新的配置版本；之后的测试与保存都必须用这个版本。
   const [version, setVersion] = useState<number | null>(provider?.version ?? null)
   // 保存与测试互斥：状态还没重新渲染前，先用 ref 挡住快速连点造成的并发写入。
@@ -200,33 +203,35 @@ export function ProviderSetupDialog({
   const [savedForm] = useState(() => JSON.stringify({
     name: provider?.name || '', apiUrl: provider?.api_url || '',
     apiStyle: provider?.api_style || 'chat_completions',
-    models: publicModels(provider?.models || []), headerPairs: serializeHeaderPairs(initialHeaders(provider)),
+    models: savedModels, headerPairs: serializeHeaderPairs(initialHeaders(provider)),
   }))
   const serializedForm = useMemo(
     () => JSON.stringify({ name, apiUrl, apiStyle, models, headerPairs: serializeHeaderPairs(headerPairs) }),
     [name, apiUrl, apiStyle, models, headerPairs],
   )
   const dirty = Boolean(apiKey) || serializedForm !== savedForm
-  const capabilityConflict = (apiStyle === 'responses' || apiStyle === 'anthropic_messages')
-    && models.some((model) => model.supports_embeddings)
+  const capabilityConflict = !supportsEmbeddingRequests(apiStyle) && models.some((model) => model.supports_embeddings)
+  const missingModelType = models.some((model) => !model.supports_chat && !model.supports_embeddings)
+  const invalidModelLimits = models.some((model) =>
+    !isModelTokenLimit(model.context_window) || !isModelTokenLimit(model.max_output_tokens),
+  )
   const headers = useMemo(() => pairsToHeaders(headerPairs), [headerPairs])
   const normalizedUrl = normalizeBaseUrl(apiUrl, apiStyle)
   const currentUrlIssue = apiUrl.trim() ? urlIssue(normalizedUrl) : null
   const headerIssue = validateHeaders(headerPairs)
   const endpointChanged = Boolean(provider && normalizedUrl && normalizedUrl !== provider.api_url)
-  const hasPreservedMaskedHeaders = headerPairs.some((pair) => pair.preserved && !pair.value)
+  const requiresFreshHeaders = endpointChanged && (
+    headerPairs.some((pair) => pair.preserved && !pair.value) || Object.values(headers).includes('****')
+  )
   const canUseSavedSecret = Boolean(provider && normalizedUrl === provider.api_url)
-  const discoveryHeaders = useMemo(() => {
-    if (!endpointChanged) return headers
-    return Object.fromEntries(Object.entries(headers).filter(([, value]) => value !== '****'))
-  }, [endpointChanged, headers])
-  const discoveryActive = !currentUrlIssue
+  const discoveryActive = !listStale && !headerIssue
+    && !currentUrlIssue
     && Boolean(normalizedUrl)
     && (Boolean(apiKey.trim()) || canUseSavedSecret)
-    && !(endpointChanged && hasPreservedMaskedHeaders)
+    && !requiresFreshHeaders
   const discovery = useProviderModels(
     discoveryActive,
-    { apiUrl: normalizedUrl, apiKey, apiStyle, headers: discoveryHeaders },
+    { apiUrl: normalizedUrl, apiKey, apiStyle, headers },
     provider,
   )
 
@@ -244,11 +249,18 @@ export function ProviderSetupDialog({
     }
   }, [])
 
+  useEffect(() => {
+    if (!advancedOpen) return
+    advancedClose.current?.focus()
+    const button = advancedButton.current
+    return () => { button?.focus() }
+  }, [advancedOpen])
+
   const requestClose = useCallback(() => {
     if (saving || testing) return
-    if (dirty) setDiscardOpen(true)
+    if (dirty && !savedNeedsRefresh) setDiscardOpen(true)
     else onClose()
-  }, [dirty, onClose, saving, testing])
+  }, [savedNeedsRefresh, dirty, onClose, saving, testing])
 
   const impactedBindings = useMemo(
     () => (editing ? computeImpactedBindings(activeBindings, models) : []),
@@ -263,9 +275,32 @@ export function ProviderSetupDialog({
     [impactedBindings],
   )
 
+  const changeEndpoint = (nextUrl: string, nextStyle: ProviderApiStyle) => {
+    if (normalizeBaseUrl(nextUrl, nextStyle) !== normalizedUrl) {
+      setApiKey('')
+      setHeaderPairs((pairs) => pairs.map((pair) => ({ ...pair, value: '' })))
+      setTestResult(null)
+      if (apiKey || headerPairs.length) setNotice('接口地址已更换，请重新填写 API Key 和所需的自定义请求头。')
+    }
+    setApiUrl(nextUrl)
+  }
+
   const chooseApiStyle = (next: ProviderApiStyle) => {
+    setPresetId('custom')
+    changeEndpoint(apiUrl, next)
     setApiStyle(next)
     // 协议选择不修改 URL 或模型能力；不兼容能力须由用户另行处理。
+    setError('')
+  }
+
+  const choosePreset = (id: string) => {
+    const preset = PROVIDER_PRESETS.find((item) => item.id === id)
+    if (!preset) return
+    setPresetId(preset.id)
+    changeEndpoint(preset.api_url, preset.api_style)
+    setName(preset.api_url ? preset.name : '')
+    setApiStyle(preset.api_style)
+    setUrlTouched(false)
     setError('')
   }
 
@@ -276,7 +311,7 @@ export function ProviderSetupDialog({
     && chatModelsMissingImages.every((model) => model.supports_images !== true)
 
   const save = async () => {
-    if (capabilityConflict) return
+    if (listStale || capabilityConflict || missingModelType || invalidModelLimits) return
     const providerName = name.trim()
     const providerUrl = normalizeBaseUrl(apiUrl, apiStyle)
     const issue = urlIssue(providerUrl)
@@ -293,12 +328,8 @@ export function ProviderSetupDialog({
       setError('接口地址变化后需要重新填写 API Key（至少 8 个字符）。')
       return
     }
-    if (endpointChanged && hasPreservedMaskedHeaders) {
+    if (requiresFreshHeaders) {
       setError('接口地址变化后，请在「高级设置」中重新填写或移除已保存的自定义请求头。')
-      return
-    }
-    if (models.some((model) => !model.supports_chat && !model.supports_embeddings)) {
-      setError('每个模型必须至少支持聊天或向量用途。')
       return
     }
     if (impactedBindings.length > 0) {
@@ -313,7 +344,7 @@ export function ProviderSetupDialog({
   }
 
   const performSave = async () => {
-    if (savingRef.current || testingRef.current) return
+    if (listStale || savingRef.current || testingRef.current) return
     savingRef.current = true
     const providerName = name.trim()
     const providerUrl = normalizeBaseUrl(apiUrl, apiStyle)
@@ -355,7 +386,8 @@ export function ProviderSetupDialog({
       onClose()
     } catch (cause) {
       if (mutationCompleted) {
-        setNotice('服务已保存，但配置列表刷新失败，请刷新页面确认最新状态。')
+        setPendingRefresh('saved')
+        setNotice('服务已保存，但配置列表刷新失败，请重新读取最新状态。')
         return
       }
       const view = toErrorView(cause)
@@ -380,7 +412,27 @@ export function ProviderSetupDialog({
     try {
       await onSaved()
     } catch {
-      setNotice('配置列表刷新失败，请刷新页面确认最新版本。')
+      setPendingRefresh('retry')
+      setNotice('配置列表刷新失败，请重新读取后再操作。')
+    }
+  }
+
+  const reloadList = async () => {
+    if (savingRef.current || testingRef.current) return
+    savingRef.current = true
+    setSaving(true)
+    try {
+      await onSaved()
+      if (savedNeedsRefresh) onClose()
+      else {
+        setPendingRefresh(null)
+        setNotice('')
+      }
+    } catch {
+      setNotice('配置列表刷新失败，请重新读取后再操作。')
+    } finally {
+      savingRef.current = false
+      setSaving(false)
     }
   }
 
@@ -432,7 +484,7 @@ export function ProviderSetupDialog({
   }
 
   const test = async () => {
-    if (!provider || dirty || testingRef.current || savingRef.current) return
+    if (listStale || !provider || dirty || testingRef.current || savingRef.current) return
     testingRef.current = true
     const seq = ++probeSeqRef.current
     const snapshot = probeSnapshotKey
@@ -451,11 +503,13 @@ export function ProviderSetupDialog({
   const canProbeDraft = Boolean(
     !saving
     && !testing
+    && !listStale
     && normalizedUrl
     && !currentUrlIssue
     && !headerIssue
     && !capabilityConflict
-    && !(endpointChanged && hasPreservedMaskedHeaders)
+    && !missingModelType
+    && !requiresFreshHeaders
     && models.length > 0
     && (apiKey.trim().length >= 8 || canUseSavedSecret),
   )
@@ -481,7 +535,7 @@ export function ProviderSetupDialog({
         model_name: targetModel.id,
         probe_kind: probeKind,
         api_style: apiStyle,
-        headers: discoveryHeaders,
+        headers,
         provider_id: provider?.id,
       })
       if (probeSeqRef.current !== seq) return
@@ -512,16 +566,20 @@ export function ProviderSetupDialog({
   const canSave = Boolean(
     !saving
     && !testing
+    && !listStale
     && name.trim()
     && normalizedUrl
     && !currentUrlIssue
     && !headerIssue
     && !capabilityConflict
+    && !missingModelType
+    && !invalidModelLimits
     && models.length
     && (editing || apiKey.trim().length >= 8),
   )
   const styleHint = API_STYLES.find((item) => item.value === apiStyle)?.hint
 
+  const fieldsDisabled = saving || listStale
   const hasConfirmModal = imageReminderOpen || impactConfirmOpen || discardOpen
   const hasSubModal = advancedOpen || hasConfirmModal
 
@@ -545,16 +603,16 @@ export function ProviderSetupDialog({
     >
       <section
         className="provider-setup-dialog"
-        inert={hasConfirmModal}
-        aria-hidden={hasConfirmModal || undefined}
+        inert={hasSubModal}
+        aria-hidden={hasSubModal || undefined}
         onMouseDown={(event) => event.stopPropagation()}
       >
         <header className="provider-setup-head">
           <h2 id={titleId}>{editing ? '编辑 AI 服务' : '添加 AI 服务'}</h2>
           <div className="provider-setup-actions">
-            <button type="button" disabled={saving || testing} onClick={() => setAdvancedOpen(true)}>高级设置</button>
+            <button type="button" ref={advancedButton} disabled={fieldsDisabled || testing} onClick={() => setAdvancedOpen(true)}>高级设置</button>
             {provider ? (
-              <button type="button" disabled={saving || testing || dirty} onClick={() => void test()}>{testing ? '测试中' : '测试已保存配置'}</button>
+              <button type="button" disabled={fieldsDisabled || testing || dirty} onClick={() => void test()}>{testing ? '测试中' : '测试已保存配置'}</button>
             ) : null}
             {!provider || dirty ? (
               <button type="button" disabled={!canProbeDraft} onClick={() => void probeDraft()}>{testing ? '测试中' : '测试草稿连接'}</button>
@@ -567,9 +625,12 @@ export function ProviderSetupDialog({
         <div className="provider-setup-body">
           {error ? <p role="alert" className="provider-setup-error">{error}</p> : null}
           {notice ? <p role="status" className="provider-model-notice">{notice}</p> : null}
-          {provider && dirty ? <p role="status" className="provider-model-notice">存在未保存修改，请先保存后再测试已保存配置，或点击「测试草稿连接」验证当前表单。</p> : null}
-          {endpointChanged && hasPreservedMaskedHeaders ? <p role="alert" className="provider-setup-error">接口地址已变更，为防止旧凭据发往新端点，请在「高级设置」中重新填写或移除已保存的自定义请求头。</p> : null}
-          {capabilityConflict ? <p role="alert" className="provider-setup-error">当前接口格式不支持向量请求，请单独取消模型的向量能力，或选择支持向量的接口格式。</p> : null}
+          {listStale ? <button type="button" className="provider-icon-text-button self-start" disabled={saving} onClick={() => void reloadList()}>重新读取</button> : null}
+          {provider && dirty && !savedNeedsRefresh ? <p role="status" className="provider-model-notice">存在未保存修改，请先保存后再测试已保存配置，或点击「测试草稿连接」验证当前表单。</p> : null}
+          {requiresFreshHeaders ? <p role="alert" className="provider-setup-error">接口地址已变更，为防止旧凭据发往新端点，请在「高级设置」中重新填写或移除已保存的自定义请求头。</p> : null}
+          {capabilityConflict ? <p role="alert" className="provider-setup-error">当前接口格式不支持向量请求。请为相关模型选择其他类型，或更换接口格式。</p> : null}
+          {missingModelType ? <p role="alert" className="provider-setup-error">有模型未声明对话或向量能力，请为它选择一种类型。</p> : null}
+          {invalidModelLimits ? <p role="alert" className="provider-setup-error">上下文窗口和最大输出 tokens 必须为 1 至 1,000,000 的整数。</p> : null}
           {impactedBindings.length > 0 ? (
             <div role="alert" className="provider-setup-error">
               <p>
@@ -581,27 +642,30 @@ export function ProviderSetupDialog({
               </p>
               <ul className="mt-1 list-disc pl-5">
                 {impactedBindings.map((item) => (
-                  <li key={`${item.purpose}:${item.modelName}:${item.role}`}>
-                    {toPurposeLabel(item.purpose)}（{item.modelName}{item.role === 'fallback' ? ' · 备用模型' : ''}）：{item.reason}
+                  <li key={item.key}>
+                    {item.title}（{item.modelName}{item.role === 'fallback' ? ' · 备用模型' : ''}）：{item.reason}
                   </li>
                 ))}
               </ul>
             </div>
           ) : null}
-          <p className="provider-model-notice">上下文窗口、最大输出 tokens 与默认思考级别保存后热更新，后续调用使用最新值；已发出的请求保持原值。最大输出 tokens 统一由此处配置。</p>
           {editing && apiKey ? <p className="provider-model-notice">保存新 API Key 将替换原密钥，并按现有安全流程验证连接；可能产生测试请求。</p> : null}
           <div className="provider-credentials">
-            <label className="provider-service-field">
-              <span>服务</span>
-              <select value="custom" disabled><option value="custom">自定义端点</option></select>
-            </label>
+            {editing ? null : (
+              <label className="provider-service-field">
+                <span>服务商预设</span>
+                <select value={presetId} disabled={fieldsDisabled || testing} onChange={(event) => choosePreset(event.target.value)}>
+                  {PROVIDER_PRESETS.map((preset) => <option key={preset.id} value={preset.id}>{preset.name}</option>)}
+                </select>
+              </label>
+            )}
             <div className="provider-field-row provider-identity-row">
-              <label><span>名称</span><input ref={nameRef} value={name} maxLength={128} disabled={saving} onChange={(event) => { setName(event.target.value); setError('') }} /></label>
-              <label><span>接口地址</span><input type="url" inputMode="url" value={apiUrl} placeholder="http://localhost:11434/v1 或 https://api.example.com/v1" aria-invalid={urlTouched && Boolean(currentUrlIssue)} disabled={saving} onChange={(event) => { setApiUrl(event.target.value); setError('') }} onBlur={() => { setUrlTouched(true); setApiUrl(normalizedUrl) }} />{urlTouched && currentUrlIssue ? <small>{currentUrlIssue}</small> : <small>支持本机、局域网和公网 http(s) 服务。</small>}</label>
+              <label><span>名称</span><input ref={nameRef} value={name} maxLength={128} disabled={fieldsDisabled} onChange={(event) => { setName(event.target.value); setError('') }} /></label>
+              <label><span>接口地址</span><input type="url" inputMode="url" value={apiUrl} placeholder="http://localhost:11434/v1 或 https://api.example.com/v1" aria-invalid={urlTouched && Boolean(currentUrlIssue)} disabled={fieldsDisabled} onChange={(event) => { setPresetId('custom'); changeEndpoint(event.target.value, apiStyle); setError('') }} onBlur={() => { setUrlTouched(true); setApiUrl(normalizedUrl) }} />{urlTouched && currentUrlIssue ? <small>{currentUrlIssue}</small> : <small>支持本机、局域网和公网 http(s) 服务。</small>}</label>
             </div>
             <div className="provider-field-row provider-auth-row">
-              <label><span>API Key {editing ? <em>留空则保持原密钥</em> : null}</span><input type="password" autoComplete="new-password" value={apiKey} placeholder="sk-..." disabled={saving} onChange={(event) => { setApiKey(event.target.value); setError('') }} /></label>
-              <label><span>接口格式</span><select value={apiStyle} disabled={saving} onChange={(event) => chooseApiStyle(event.target.value as ProviderApiStyle)}>{API_STYLES.map((style) => <option key={style.value} value={style.value}>{style.label}</option>)}</select><small>{styleHint}</small></label>
+              <label><span>API Key {editing ? <em>留空则保持原密钥</em> : null}</span><input type="password" autoComplete="new-password" value={apiKey} placeholder="sk-..." disabled={fieldsDisabled} onChange={(event) => { setApiKey(event.target.value); setError('') }} /></label>
+              <label><span>接口格式</span><select value={apiStyle} disabled={fieldsDisabled} onChange={(event) => chooseApiStyle(event.target.value as ProviderApiStyle)}>{API_STYLES.map((style) => <option key={style.value} value={style.value}>{style.label}</option>)}</select><small>{styleHint}</small></label>
             </div>
             {models.length > 1 ? (
               <label>
@@ -609,7 +673,7 @@ export function ProviderSetupDialog({
                 <select
                   aria-label="测试模型"
                   value={selectedTestModel}
-                  disabled={saving || testing}
+                  disabled={fieldsDisabled || testing}
                   onChange={(event) => setTestModelId(event.target.value)}
                 >
                   <option value="">默认测试模型</option>
@@ -629,8 +693,9 @@ export function ProviderSetupDialog({
           <ModelSelectionPanes
             discovery={discovery}
             models={models}
+            savedModels={endpointChanged ? undefined : savedModels}
             apiStyle={apiStyle}
-            busy={saving}
+            busy={fieldsDisabled}
             onReload={discovery.reload}
             onChange={setModels}
           />
@@ -640,9 +705,9 @@ export function ProviderSetupDialog({
       {advancedOpen ? (
         <div className="provider-advanced-overlay" role="presentation" onMouseDown={(event) => { event.stopPropagation(); if (event.target === event.currentTarget) setAdvancedOpen(false) }}>
           <section role="dialog" aria-modal="true" aria-labelledby={advancedTitleId} className="provider-advanced-dialog" onMouseDown={(event) => event.stopPropagation()}>
-            <header><h3 id={advancedTitleId}>高级设置</h3><button type="button" onClick={() => setAdvancedOpen(false)}>关闭</button></header>
+            <header><h3 id={advancedTitleId}>高级设置</h3><button type="button" ref={advancedClose} onClick={() => setAdvancedOpen(false)}>关闭</button></header>
             {headerIssue ? <p role="alert" className="provider-setup-error">{headerIssue}</p> : null}
-            <ProviderHeadersEditor pairs={headerPairs} disabled={saving} onChange={setHeaderPairs} />
+            <ProviderHeadersEditor pairs={headerPairs} disabled={fieldsDisabled} onChange={setHeaderPairs} />
           </section>
         </div>
       ) : null}
@@ -650,7 +715,7 @@ export function ProviderSetupDialog({
       <ConfirmDialog
         open={imageReminderOpen}
         title="所选聊天模型都没有声明图片能力"
-        description={`题目定位与视觉识别需要能接收图片的模型；继续保存后，这两条识别路径会不可用，导入时会被拒绝或退回文本路径。可以在「模型能力」里勾选「图像输入」，或改选支持图片的模型。${models.filter((model) => model.supports_chat).length > 1 ? '（当前已选多个聊天模型，只要有一个支持图片即可。）' : ''}`}
+        description="需要图片输入的角色只能选择支持图片的模型。若此服务提供这类模型，请在「模型能力」中选择「多模态视觉」。"
         confirmLabel="仍然保存"
         busyLabel="保存中"
         busy={saving}
@@ -670,7 +735,7 @@ export function ProviderSetupDialog({
               ? '保存将导致部分已绑定用途不可用'
               : '保存将导致部分用途失去备用降级能力'
         }
-        description={`以下用途依赖被移除的模型或已取消的能力：${impactedBindings.map((item) => `${toPurposeLabel(item.purpose)}（${item.modelName}${item.role === 'fallback' ? ' · 备用模型' : ''}：${item.reason}）`).join('；')}。保存不会自动切换或修改这些用途的绑定。确认继续保存吗？`}
+        description={`以下角色依赖被移除的模型或已取消的能力：${impactedBindings.map((item) => `${item.title}（${item.modelName}${item.role === 'fallback' ? ' · 备用模型' : ''}：${item.reason}）`).join('；')}。现有绑定需在「业务模型分配」中单独调整。确认继续保存吗？`}
         confirmLabel="仍然保存"
         busyLabel="保存中"
         busy={saving}

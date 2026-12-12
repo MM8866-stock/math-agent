@@ -24,15 +24,8 @@ sessions = _reuse_sessions
 
 
 def seed_vision(session, job):
-    text = session.get(ModelBinding, uuid.UUID(job.stage_inputs['extract_binding']['binding_id']))
-    revision = session.get(ModelProviderRevision, text.provider_revision_id)
-    from app.models import ModelProvider
-    vision = _binding(session.get(ModelProvider, text.provider_id), revision, VISION_PURPOSE, 3200, images=True)
-    # Revision capabilities are immutable in production; this fixture adds the
-    # dedicated test binding to the original fixture's known image model.
-    vision.model_name = 'test/question_extract_vision'
-    session.add(vision)
-    session.commit()
+    vision = session.get(ModelBinding, uuid.UUID(job.stage_inputs['extract_binding']['binding_id']))
+    assert vision.purpose == VISION_PURPOSE
     return vision
 
 
@@ -166,8 +159,8 @@ def test_preview_http_authorization_unavailable_hash_conflict_and_replay(session
         body = dict(version=row.version, bundle_hash=row.split_evidence['bundle_hash'], content_hash=row.split_evidence['content_hash'], operation_id=str(uuid.uuid4()))
         assert http_request('POST', path + '/reparse', body).status_code == 400
         assert http_request('POST', path + '/reparse', {**body, 'configuration_hash': 'A'*64}).status_code == 422
-        policy = db.scalar(select(ProcessPolicy).where(ProcessPolicy.purpose == VISION_PURPOSE, ProcessPolicy.is_current.is_(True)))
-        policy.parameters = {**policy.parameters, 'timeout_seconds': policy.parameters['timeout_seconds'] + 1}
+        policy = db.scalar(select(ProcessPolicy).where(ProcessPolicy.purpose == VISION_PURPOSE))
+        policy.parameters = {'thinking_level': 'off'}
         policy.version += 1
         db.commit()
         assert http_request('POST', path + '/reparse', {**body, 'configuration_hash': p['configuration_hash']}).status_code == 409
@@ -183,7 +176,7 @@ def test_preview_http_authorization_unavailable_hash_conflict_and_replay(session
         assert gateway.vision_calls == 0
 
 
-@pytest.mark.parametrize('unavailable', ['disabled', 'provider', 'revoked', 'images', 'output', 'attempts', 'missing'])
+@pytest.mark.parametrize('unavailable', ['disabled', 'provider', 'revoked', 'images', 'output', 'missing-policy', 'missing'])
 def test_preview_and_outbound_reject_unavailable_model_or_budget(sessions, tmp_path, monkeypatch, unavailable):
     from app.models import ModelProvider, ModelProviderModel, ProcessPolicy, ModelBindingStatus
     from datetime import datetime, timezone
@@ -210,9 +203,9 @@ def test_preview_and_outbound_reject_unavailable_model_or_budget(sessions, tmp_p
             ))
             assert runtime is not None
             runtime.max_output_tokens = 0
-        elif unavailable == 'attempts':
-            policy = db.scalar(select(ProcessPolicy).where(ProcessPolicy.purpose == VISION_PURPOSE, ProcessPolicy.is_current.is_(True)))
-            policy.parameters = {**policy.parameters, 'max_attempts': 2}
+        elif unavailable == 'missing-policy':
+            policy = db.scalar(select(ProcessPolicy).where(ProcessPolicy.purpose == VISION_PURPOSE))
+            policy.parameters = {}
         else:
             vision.status = ModelBindingStatus.retired
         db.commit()
@@ -229,7 +222,7 @@ def test_preview_and_outbound_reject_unavailable_model_or_budget(sessions, tmp_p
                     configuration_hash='0'*64)
         assert http_request('POST', f'/api/v1/question-candidates/{peer.id}/reparse', body).status_code == 409
         outcome = regeneration.run_regeneration(db, row.id, operation)
-        if unavailable in {'attempts', 'missing'}:
+        if unavailable == 'missing-policy':
             # Later process/model switches must not mutate queued snapshots.
             assert outcome['status'] == 'completed', outcome
             assert gateway.vision_calls == 1
@@ -363,8 +356,8 @@ def test_current_switch_does_not_change_frozen_model_or_process(sessions, tmp_pa
         job, row, _, vision = prepared(db, tmp_path, monkeypatch)
         p = preview(row.id)
         _, operation = queue(row)
-        policy = db.scalar(select(ProcessPolicy).where(ProcessPolicy.purpose == VISION_PURPOSE, ProcessPolicy.is_current.is_(True)))
-        policy.parameters = {**policy.parameters, 'timeout_seconds': 89, 'max_input_chars': 17000, 'max_output_tokens': 8192}
+        policy = db.scalar(select(ProcessPolicy).where(ProcessPolicy.purpose == VISION_PURPOSE))
+        policy.parameters = {'thinking_level': 'off'}
         policy.version += 1
         vision.status = ModelBindingStatus.retired
         db.flush()
@@ -373,8 +366,8 @@ def test_current_switch_does_not_change_frozen_model_or_process(sessions, tmp_pa
         db.add(new)
         db.commit()
         calls = []
-        def invoke(model, messages, *, purpose, job_id):
-            calls.append((model, purpose, job_id))
+        def invoke(model, messages, *, purpose):
+            calls.append((model, purpose))
             # Return a fixture response through the normal visual gateway parser.
             from tests.mineru_region_fixtures import _visual_result, _visual_payload, _message_text
             _, parts = _visual_payload(messages)
@@ -382,8 +375,8 @@ def test_current_switch_does_not_change_frozen_model_or_process(sessions, tmp_pa
         monkeypatch.setattr(recognition_execution, 'call_json', invoke)
         outcome = regeneration.run_regeneration(db, row.id, operation)
         assert outcome['status'] == 'completed', outcome
-        model, purpose, job_id = calls[0]
-        assert len(calls) == 1 and purpose == VISION_PURPOSE and job_id == job.id
+        model, purpose = calls[0]
+        assert len(calls) == 1 and purpose == VISION_PURPOSE
         assert model.binding_id == vision.id and model.model_name == vision.model_name
         assert model.timeout_seconds == p['parameters']['timeout_seconds']
         assert model.max_input_chars == p['parameters']['max_input_chars']
@@ -428,13 +421,11 @@ def test_legacy_queued_and_paper_repair_routes_keep_mineru_then_text(sessions, t
 @pytest.mark.parametrize('broken', ['missing', 'hash', 'order', 'total_budget', 'text_budget'])
 def test_input_integrity_and_budgets_fail_before_reservation(sessions, tmp_path, monkeypatch, broken):
     from app.services.imports import question_source_bundle, limits
-    from app.models import ProcessPolicy
+    from app.services.questions import visual_reparse
     with sessions() as db:
         job, row, gateway, _ = prepared(db, tmp_path, monkeypatch)
         if broken == 'text_budget':
-            policy = db.scalar(select(ProcessPolicy).where(ProcessPolicy.purpose == VISION_PURPOSE, ProcessPolicy.is_current.is_(True)))
-            policy.parameters = {**policy.parameters, 'max_input_chars': 1000}
-            db.commit()
+            monkeypatch.setattr(visual_reparse, 'INSTRUCTION', '核' * 24001)
         _, operation = queue(row, reason='审核建议' * 300 if broken == 'text_budget' else '人工仅重解析本题')
         reader = question_source_bundle.read_bundle_materials
         def reading(*args):

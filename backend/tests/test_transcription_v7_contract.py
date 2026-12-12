@@ -235,7 +235,12 @@ def test_new_job_freezes_wire_and_historical_job_keeps_v6_prompt(monkeypatch, ve
     async def freeze(*args, **kwargs):
         return binding
 
+    async def resolve_secondary(db, purpose, *, images):
+        assert purpose == "question_secondary_review" and images is True
+        return None, "secondary_review_unconfigured"
+
     monkeypatch.setattr(recognition, "_freeze_binding", freeze)
+    monkeypatch.setattr(recognition, "_resolve_binding", resolve_secondary)
     frozen = asyncio.run(recognition._freeze_region_selection(None, None, version="zjw-question-llm-v1", source_edition="annotated"))
     assert frozen["ai_review"]["response_schema"] == TRANSCRIPTION_V7_SCHEMA
     if version:

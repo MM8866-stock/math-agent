@@ -41,8 +41,6 @@ from app.models import (
     DifficultyReferenceLabel,
     DifficultyReferenceSet,
     ImportJob,
-    ModelCallAttempt,
-    ModelCallOutcome,
     Paper,
     PaperQuestion,
     ProductionSplitBudgetCounter,
@@ -274,8 +272,6 @@ async def _side_counts() -> dict[str, int]:
         Paper,
         PaperQuestion,
         ImportJob,
-        ModelCallAttempt,
-        ModelCallOutcome,
         ProductionSplitBudgetCounter,
         DiagnosticBudgetCounter,
     )

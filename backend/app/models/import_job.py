@@ -72,10 +72,10 @@ class ImportJob(Base):
     trace_id: Mapped[str | None] = mapped_column(
         String(32), nullable=True, default=get_trace_id
     )
-    batch_id: Mapped[uuid.UUID] = mapped_column(
+    batch_id: Mapped[uuid.UUID | None] = mapped_column(
         PG_UUID(as_uuid=True),
-        ForeignKey("import_batches.id", ondelete="CASCADE"),
-        nullable=False,
+        ForeignKey("import_batches.id", ondelete="SET NULL"),
+        nullable=True,
     )
     paper_id: Mapped[uuid.UUID] = mapped_column(
         PG_UUID(as_uuid=True),

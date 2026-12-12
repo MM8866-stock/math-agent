@@ -42,7 +42,7 @@ from app.services.imports.recognition import (
     PIPELINE_ZJW_QUESTION,
     REVIEW_MODES,
     freeze_region_selection,
-    freeze_zjw_whole_selection,
+    ZJW_WHOLE_PAPER_DEPRECATION,
     recognition_fields,
 )
 
@@ -630,21 +630,18 @@ async def create_zjw_batch(
     source_edition: str | None = None,
     metadata_course_scope: str | None = None,
 ) -> ImportBatch:
-    """新组卷网默认逐题 LLM；显式整卷入口已弃用，仅兼容保留。"""
+    """组卷网新建以逐题 LLM 为默认流程。"""
 
     policy = policy or ZjwBatchPolicy()
     # 仅新建来源入口沿用已部署的解析版默认；历史读取和重处理不得补版本。
     source_edition = "annotated" if source_edition is None else source_edition
     if pipeline_version == PIPELINE_MINERU_REGION:
-        selection = await freeze_zjw_whole_selection(
-            db, recognition_mode, review_mode=review_mode, source_edition=source_edition,
-        )
-    else:
-        selection = await freeze_region_selection(
-            db, recognition_mode,
-            version=PIPELINE_ZJW_QUESTION if pipeline_version is None else pipeline_version,
-            review_mode=review_mode, source_edition=source_edition,
-        )
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, ZJW_WHOLE_PAPER_DEPRECATION)
+    selection = await freeze_region_selection(
+        db, recognition_mode,
+        version=PIPELINE_ZJW_QUESTION if pipeline_version is None else pipeline_version,
+        review_mode=review_mode, source_edition=source_edition,
+    )
     selection[METADATA_NAMESPACE] = await freeze_metadata_analysis(db, metadata_course_scope)
     if selection.get("pipeline_version") == PIPELINE_ZJW_QUESTION:
         if selection.get("source_edition") == "annotated":

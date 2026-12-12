@@ -38,7 +38,6 @@ from tests.difficulty_reference_api_support import (
 )
 from tests.paper_composer_support import (
     composer_state,
-    model_call_count,
     question_spec,
     question_state,
     real_png,
@@ -825,13 +824,13 @@ async def test_figure_storage_tamper_is_415_and_byte_tamper_is_409(
     assert error_code(tampered) == "VERSION_CONFLICT"
 
 
+@pytest.mark.usefixtures("no_outbound_model_calls")
 @pytest.mark.asyncio
 async def test_creation_and_labels_do_not_touch_sources_models_or_tasks(
     reference_client: AsyncClient, real_reference_jwt: None,
 ) -> None:
     question_id = await seed_question_with_figures(1, root=settings.STORAGE_ROOT)
     before_questions = await question_state([question_id])
-    before_models = await model_call_count()
     async with TestSessionLocal() as db:
         before_files = await db.scalar(select(func.count()).select_from(File))
         before_artifacts = await db.scalar(
@@ -852,7 +851,6 @@ async def test_creation_and_labels_do_not_touch_sources_models_or_tasks(
     assert labeled.status_code == 200
 
     assert await question_state([question_id]) == before_questions
-    assert await model_call_count() == before_models
     async with TestSessionLocal() as db:
         assert await db.scalar(select(func.count()).select_from(File)) == before_files
         assert (

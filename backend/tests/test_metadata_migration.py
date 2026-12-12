@@ -486,7 +486,9 @@ def test_0038_downgrade_restores_legacy_pointer_and_removes_new_structure():
         with engine.begin() as connection:
             seeded = _seed_legacy_graph(connection)
 
-        command.upgrade(alembic_config, "head")
+        # 此处验证的是 0038 指针还原，不能从已经永久清理配置的后续版本回退。
+        # 本文件的空库/存量升级测试仍覆盖 head；不可逆的价目切换另有真实库契约。
+        command.upgrade(alembic_config, METADATA_REVISION)
         command.downgrade(alembic_config, BASE_REVISION)
 
         with engine.connect() as connection:

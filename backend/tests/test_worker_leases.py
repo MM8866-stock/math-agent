@@ -90,29 +90,6 @@ def test_release_checks_owner_token_and_terminal_state():
     assert not leases.release_attempt(job, 'dead', 'new')
 
 
-def test_review_claim_is_not_reissued_after_release():
-    from tests.test_recognition_review import setup_claim
-    from app.services.imports.recognition_review import (
-        ReviewIdentity, ReviewSuperseded, claim_recheck, finish_recheck, recover_claim,
-    )
-    import pytest
-    db, identity, _ = setup_claim()
-    job = db.job
-    job.status = ImportJobStatus.running
-    state = job.stage_states['extracting_questions']
-    state.update(status='running', attempt_owner='dead')
-    claimed = claim_recheck(db, identity)
-    assert job.stage_outputs['recognition_review']['questions']['q1']['recheck']['attempt_owner'] == 'dead'
-    assert leases.release_attempt(job, 'dead', identity.attempt_token)
-    token = job.stage_states['extracting_questions']['attempt_token']
-    next_identity = ReviewIdentity(identity.job_id, token, 'q1', '1', 'digest')
-    with pytest.raises(ReviewSuperseded):
-        finish_recheck(db, identity, claimed, {'status': 'succeeded'})
-    assert recover_claim(db, next_identity)['status'] == 'outcome_unknown'
-    assert claim_recheck(db, next_identity) is None
-    assert job.stage_outputs['recognition_review']['questions']['q1']['recheck']['call_count'] == 1
-
-
 def test_initialization_is_idempotent_and_not_an_import_side_effect(tmp_path, monkeypatch):
     register = leases.register_instance
     monkeypatch.setattr(leases, '_owner', None)
@@ -237,18 +214,6 @@ def test_scoped_recovery_respects_row_lock_owner_and_status(sync_session_factory
         os.close(live_fd)
 
 
-def test_production_double_recognition_claim_has_owner(monkeypatch):
-    from tests.test_recognition_execution import install
-    from app.services.imports.stages.extract import run_extracting_questions
-    db, calls = install(monkeypatch)
-    monkeypatch.setattr(leases, '_owner', 'managed-worker')
-    run_extracting_questions(db, db.job.id)
-    assert db.job.stage_states['extracting_questions']['attempt_owner'] == 'managed-worker'
-    entry = db.job.stage_outputs['recognition_review']['questions']['q1']
-    assert entry['recheck']['attempt_owner'] == 'managed-worker'
-    assert entry['recheck']['call_count'] == 1
-
-
 def test_cli_refuses_live_or_unknown_owner_before_database(tmp_path, monkeypatch):
     import sys
     import pytest
@@ -293,7 +258,7 @@ def test_all_new_stage_lease_tokens_record_owner():
                 continue
             assert 'attempt_owner' in fields, (path, node.lineno)
             claims.append(path.name)
-    assert len(claims) == 9, claims
+    assert len(claims) == 8, claims
 
 
 def test_recovered_job_resumes_through_task_without_reextracting_completed_question(

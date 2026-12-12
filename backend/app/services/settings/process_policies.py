@@ -1,50 +1,61 @@
 """流程参数只从版本化策略读取；GET 与冻结均不补种、不测试模型。"""
 
-from datetime import datetime, timezone
-from sqlalchemy import func, select
+from dataclasses import dataclass
+from sqlalchemy import select
 
-from app.clients.split_constants import CHAT_CHANNEL_PURPOSES, REVIEW_PURPOSE
+from app.clients.split_constants import CHAT_MODEL_ROLES, METADATA_REVIEW_PURPOSE, REVIEW_PURPOSE, SECONDARY_REVIEW_PURPOSE
 from app.models.process_policy import ProcessPolicy
 from app.schemas.process_policy import (
     ProcessPolicyDto,
-    fixed_parameters,
+    REVIEW_THINKING_FIELDS,
     parameter_defaults,
-    review_policy_parameters,
     validate_parameters,
 )
-from app.services.audit import append_audit_event, build_changes
 from app.utils.errors import BusinessError, ErrorCode
 
 
-def _public_policy_parameters(purpose: str, raw: dict) -> dict:
-    params = {key: value for key, value in raw.items() if key != "max_output_tokens"}
-    if purpose == REVIEW_PURPOSE:
-        return review_policy_parameters(params)
-    defaults = parameter_defaults(purpose)
-    if "thinking_level" not in params and "thinking_level" in defaults:
-        params["thinking_level"] = defaults["thinking_level"]
-    return params
+def _require_chat_role(role):
+    if role not in CHAT_MODEL_ROLES:
+        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "此用途没有独立的流程设置")
+
+
+def _editable(role):
+    return REVIEW_THINKING_FIELDS if role == REVIEW_PURPOSE else ("thinking_level",)
+
+
+def _effective_parameters(purpose, row):
+    values = parameter_defaults(purpose)
+    if row.purpose == SECONDARY_REVIEW_PURPOSE and purpose == METADATA_REVIEW_PURPOSE:
+        # 复核角色拥有独立的调用参数；提示词版本仍由实际业务动作决定。
+        values.update(parameter_defaults(SECONDARY_REVIEW_PURPOSE))
+        values["prompt_version"] = parameter_defaults(METADATA_REVIEW_PURPOSE)["prompt_version"]
+    if row.purpose != REVIEW_PURPOSE or purpose == REVIEW_PURPOSE:
+        fields = _editable(row.purpose)
+        if not isinstance(row.parameters, dict) or not all(isinstance(row.parameters.get(key), str) for key in fields):
+            raise BusinessError(ErrorCode.CONFIG_UNAVAILABLE, "当前角色缺少思考强度设置，请检查数据库迁移")
+        values.update({key: row.parameters[key] for key in fields})
+    return values
 
 
 def to_dto(row):
-    fixed = fixed_parameters(row.purpose)
+    _require_chat_role(row.purpose)
+    editable = _editable(row.purpose)
+    params = _effective_parameters(row.purpose, row)
     return ProcessPolicyDto(
         purpose=row.purpose,
         version=row.version,
-        parameters=_public_policy_parameters(row.purpose, row.parameters),
-        editable_fields=[
-            key for key in parameter_defaults(row.purpose) if key not in fixed
-        ],
-        fixed_parameters=fixed,
+        parameters=params,
+        editable_fields=list(editable),
+        fixed_parameters={key: value for key, value in params.items() if key not in editable},
         initialization_source=row.initialization_source,
         created_at=row.created_at,
     )
 
 
-def _statement(purpose):
-    parameter_defaults(purpose)
+def _statement(role):
+    _require_chat_role(role)
     return select(ProcessPolicy).where(
-        ProcessPolicy.purpose == purpose, ProcessPolicy.is_current.is_(True)
+        ProcessPolicy.purpose == role
     )
 
 
@@ -56,23 +67,35 @@ def require_policy(row):
     return row
 
 
-async def current_policy(db, purpose):
-    return require_policy(await db.scalar(_statement(purpose)))
+@dataclass(frozen=True)
+class OperationPolicy:
+    version: int
+    parameters: dict
 
 
-def current_policy_sync(db, purpose):
-    return require_policy(db.scalar(_statement(purpose)))
+async def role_policy(db, role):
+    return require_policy(await db.scalar(_statement(role)))
+
+
+async def current_policy(db, role, *, operation=None):
+    row = await role_policy(db, role)
+    return OperationPolicy(row.version, _effective_parameters(operation or role, row))
+
+
+def current_policy_sync(db, role, *, operation=None):
+    row = require_policy(db.scalar(_statement(role)))
+    return OperationPolicy(row.version, _effective_parameters(operation or role, row))
 
 
 async def list_policies(db):
     rows = (
         await db.scalars(
             select(ProcessPolicy)
-            .where(ProcessPolicy.is_current.is_(True))
+            .where(ProcessPolicy.purpose.in_(CHAT_MODEL_ROLES))
             .order_by(ProcessPolicy.purpose)
         )
     ).all()
-    if {row.purpose for row in rows} != set(CHAT_CHANNEL_PURPOSES):
+    if {row.purpose for row in rows} != set(CHAT_MODEL_ROLES):
         raise BusinessError(
             ErrorCode.CONFIG_UNAVAILABLE, "流程设置尚未完整初始化，请完成数据库迁移"
         )
@@ -80,44 +103,21 @@ async def list_policies(db):
 
 
 async def patch_policy(db, purpose, body, actor):
-    parameter_defaults(purpose)
-    # Stable per-purpose transaction lock serializes optimistic writers, including retirement.
-    await db.execute(
-        select(
-            func.pg_advisory_xact_lock(
-                6_210_040_000 + CHAT_CHANNEL_PURPOSES.index(purpose)
-            )
-        )
-    )
-    row = require_policy(await db.scalar(_statement(purpose).with_for_update()))
+    _require_chat_role(purpose)
+    if set(body.parameters) - set(_editable(purpose)):
+        raise BusinessError(ErrorCode.PROCESS_POLICY_INVALID, "流程设置仅允许调整思考强度")
+    row = require_policy(await db.scalar(_statement(purpose).with_for_update().execution_options(populate_existing=True)))
     if row.version != body.version:
         raise BusinessError(
             ErrorCode.VERSION_CONFLICT,
             "流程设置版本已变化，请刷新后重试",
             details={"current_version": row.version},
         )
-    current_values = _public_policy_parameters(purpose, row.parameters)
+    current_values = _effective_parameters(purpose, row)
     values = validate_parameters(purpose, {**current_values, **body.parameters})
     if values == current_values:
         return to_dto(row)
-    row.is_current, row.retired_at = False, datetime.now(timezone.utc)
+    row.parameters = {key: values[key] for key in _editable(purpose)}
+    row.version += 1
     await db.flush()
-    new = ProcessPolicy(
-        purpose=purpose,
-        version=row.version + 1,
-        parameters=values,
-        initialization_source=row.initialization_source,
-        created_by=actor.user_id,
-    )
-    db.add(new)
-    await db.flush()
-    await append_audit_event(
-        db,
-        entity_type="process_policy",
-        entity_id=new.id,
-        action="process_policy.updated",
-        actor=actor,
-        changes=build_changes(row.parameters, values),
-        evidence={"purpose": purpose, "version": new.version},
-    )
-    return to_dto(new)
+    return to_dto(row)

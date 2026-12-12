@@ -7,7 +7,7 @@ import uuid
 
 import pytest
 
-from app.services.imports.ai_review import _Run, _apply_verify_outcome, _resolve_verify_thinking_level
+from app.services.imports.ai_review import _Run, _apply_verify_outcome, _effective_base_thinking_level, _next_thinking_level
 from app.services.imports.ai_review_contract import Decision, ReviewFailure
 from app.services.imports.ai_review_safeguards import (
     POST_REPAIR_VERIFY_SCHEMA,
@@ -96,9 +96,9 @@ def test_escalated_thinking_level_requires_explicit_capabilities_and_never_regre
         candidate_ids=(),
     )
     model = SimpleNamespace(thinking_level="medium", default_thinking_level="medium")
-    override, recorded = _resolve_verify_thinking_level(run, model, "high")
-    assert override == "high"
-    assert recorded == "high"
+    # 一审重试不下降；独立二审从自己的冻结绑定读取，不继承此处的升档。
+    assert _effective_base_thinking_level(run, model, "high") == "high"
+    assert _next_thinking_level(run, model, "high") is None
 
 
 def test_high_risk_repair_reasons_handles_long_repetitive_text_quickly():

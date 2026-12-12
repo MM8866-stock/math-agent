@@ -1,10 +1,12 @@
 """系统设置接口的数据契约。"""
 
+import json
 import math
+from pathlib import Path
 import uuid
 from datetime import datetime
 from decimal import Decimal
-from typing import Annotated, Any, Literal
+from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
 from pydantic import (
@@ -136,7 +138,10 @@ API_STYLES = (
     "anthropic_messages",
     "google_generative_ai",
 )
-THINKING_LEVELS = ("off", "minimal", "low", "medium", "high", "xhigh", "max")
+ThinkingLevelLiteral = Literal["off", "minimal", "low", "medium", "high", "xhigh", "max"]
+THINKING_LEVELS: tuple[ThinkingLevelLiteral, ...] = (
+    "off", "minimal", "low", "medium", "high", "xhigh", "max",
+)
 _RESERVED_HEADERS = {
     "authorization",
     "proxy-authorization",
@@ -169,16 +174,30 @@ def _validate_headers(value: dict[str, str] | None) -> dict[str, str] | None:
     return normalized
 
 
+# 服务商表单与直接 API 写入共用同一规格清单。
+_MODEL_DEFAULTS = json.loads((
+    Path(__file__).resolve().parents[3] / "frontend/src/features/settings/modelFamilyDefaults.json"
+).read_text(encoding="utf-8"))
+_THINKING_ORDER = {level: index for index, level in enumerate(THINKING_LEVELS)}
+
+
+def thinking_levels_up_to(max_level: str, *, allow_off: bool = True) -> list[ThinkingLevelLiteral]:
+    """生成从最高思考强度向下兼容到 off（或 minimal）的支持列表。"""
+    index = _THINKING_ORDER[max_level]
+    start = 0 if allow_off or index == 0 else 1
+    return list(THINKING_LEVELS[start : index + 1])
+
+
 class ModelProviderModelInput(_StrictSettingsModel):
     """A provider-owned model configuration; no catalog data is implied."""
 
     id: str = Field(max_length=256, strict=True)
     display_name: str | None = Field(default=None, max_length=256, strict=True)
     alias: str | None = Field(default=None, max_length=128, strict=True)
-    context_window: int = Field(default=8192, ge=1, le=1_000_000, strict=True)
-    max_output_tokens: int = Field(default=4096, ge=1, le=1_000_000, strict=True)
-    thinking_levels: list[Literal["off", "minimal", "low", "medium", "high", "xhigh", "max"]] = Field(default_factory=lambda: ["off"])
-    default_thinking_level: Literal["off", "minimal", "low", "medium", "high", "xhigh", "max"] | None = None
+    context_window: int = Field(default=_MODEL_DEFAULTS["chat"]["context_window"], ge=1, le=1_000_000, strict=True)
+    max_output_tokens: int = Field(default=_MODEL_DEFAULTS["chat"]["max_output_tokens"], ge=1, le=1_000_000, strict=True)
+    thinking_levels: list[ThinkingLevelLiteral] = Field(default_factory=lambda: ["off"])
+    default_thinking_level: ThinkingLevelLiteral | None = None
     supports_reasoning: bool = False
     supports_chat: bool = True
     supports_embeddings: bool = False
@@ -191,6 +210,41 @@ class ModelProviderModelInput(_StrictSettingsModel):
     capabilities: dict[str, object] = Field(default_factory=dict)
     source: Literal["remote", "custom", "legacy"] = "custom"
 
+    @model_validator(mode="before")
+    @classmethod
+    def fill_missing_specs(cls, data):
+        if not isinstance(data, dict) or not isinstance(data.get("id"), str):
+            return data
+        values = dict(data)
+        name = values["id"].strip().lower().rsplit("/", 1)[-1].removeprefix("global:")
+        hints_vector = values.get("supports_images") is not True and any(
+            marker in name for marker in _MODEL_DEFAULTS["embeddingMarkers"]
+        )
+        vector = values.get("supports_chat") is not True and values.get("supports_embeddings", hints_vector)
+        specs = _MODEL_DEFAULTS["embedding" if vector else "chat"]
+        family = {} if vector else next(
+            (row for row in _MODEL_DEFAULTS["families"] if name.startswith(tuple(row["prefixes"]))), {}
+        )
+        for key in ("context_window", "max_output_tokens"):
+            values.setdefault(key, family.get(key, specs[key]))
+        values.setdefault("supports_chat", not vector)
+        values.setdefault("supports_embeddings", bool(vector))
+        values.setdefault("supports_images", values["supports_chat"] and family.get("supports_images", True))
+        if (
+            not vector
+            and "max_thinking_level" in family
+            and values.get("supports_reasoning", True) is True
+            and "thinking_levels" not in values
+            and "default_thinking_level" not in values
+        ):
+            values["supports_reasoning"] = True
+            values["thinking_levels"] = thinking_levels_up_to(
+                family["max_thinking_level"],
+                allow_off=family.get("allow_thinking_off", True),
+            )
+            values["default_thinking_level"] = None
+        return values
+
     @field_validator("id", "display_name", "alias")
     @classmethod
     def validate_model_strings(cls, value: str | None, info):
@@ -202,13 +256,22 @@ class ModelProviderModelInput(_StrictSettingsModel):
     @model_validator(mode="after")
     def validate_model_capabilities(self):
         """校验能力自洽：至少支持对话或向量；不支持推理时思考级别固定为 off。"""
+        if "supports_json_schema" in self.capabilities and type(self.capabilities["supports_json_schema"]) is not bool:
+            raise ValueError("capabilities.supports_json_schema must be a boolean")
         if not self.supports_chat and not self.supports_embeddings:
             raise ValueError("a model must support chat or embeddings")
-        self.thinking_levels = list(dict.fromkeys(self.thinking_levels))
         if not self.supports_reasoning:
             self.thinking_levels = ["off"]
             self.default_thinking_level = "off"
-        elif (
+            return self
+        if (
+            "thinking_levels" not in self.model_fields_set
+            and self.default_thinking_level not in (None, "off")
+        ):
+            self.thinking_levels = thinking_levels_up_to(self.default_thinking_level)
+        else:
+            self.thinking_levels = sorted(dict.fromkeys(self.thinking_levels), key=_THINKING_ORDER.__getitem__)
+        if (
             self.default_thinking_level is not None
             and self.default_thinking_level not in self.thinking_levels
         ):
@@ -219,52 +282,26 @@ class ModelProviderModelInput(_StrictSettingsModel):
 class ModelProviderModelResponse(ModelProviderModelInput):
     """服务商模型的响应形态，source 额外允许 cache。"""
     source: Literal["remote", "cache", "custom", "legacy"] = "custom"
-    provider_model_id: uuid.UUID | None = None
 
-    # 单价只出现在响应里：改价走专用接口，服务商更新不接受这两个字段。
-    input_price: str | None = None
-    output_price: str | None = None
-    price_updated_at: datetime | None = None
 
 
 class ModelProviderCreate(_StrictSettingsModel):
-    """新建服务商；model_name 专指「题目向量」用途的模型。
-
-    服务商本身不存模型，模型只落在 binding 上。这里的 model_name 是一个便捷入口：
-    填写后会顺带创建一条 question_embedding 草稿绑定，因此它必须是向量模型，
-    不能填对话模型。切题模型请走 question-split 草稿接口。
-    """
+    """保存服务商及其模型清单。业务角色在分配入口独立选择。"""
 
     name: str = Field(max_length=128, strict=True)
     provider_type: str = Field(default="custom", max_length=64, strict=True)
     api_url: str = Field(max_length=2048, strict=True)
     api_key: str = Field(min_length=8, max_length=4096, strict=True)
-    # Legacy convenience input; configured model records are the source of truth.
-    model_name: str | None = Field(default=None, max_length=256, strict=True)
     enabled: bool = True
     api_style: Literal["chat_completions", "responses", "anthropic_messages", "google_generative_ai"] = "chat_completions"
     headers: dict[str, str] | None = None
-    models: list[ModelProviderModelInput] = Field(default_factory=list, max_length=500)
+    models: list[ModelProviderModelInput] = Field(min_length=1, max_length=500)
 
     @field_validator("name", "provider_type")
     @classmethod
     def validate_non_empty_strings(cls, value: str, info):
         """name 与 provider_type 去空白且不得为空。"""
         return _strip_non_empty(value, field_name=info.field_name)
-
-    @field_validator("model_name")
-    @classmethod
-    def validate_model_name(cls, value: str | None) -> str | None:
-        """model_name 可为空；非空时去空白且不得只剩空白。"""
-        if value is None:
-            return None
-        return _strip_non_empty(value, field_name="model_name")
-
-    @field_validator("api_key")
-    @classmethod
-    def validate_api_key(cls, value: str) -> str:
-        """规范化密钥：去空白并校验最小长度。"""
-        return _normalize_api_key(value)
 
     @field_validator("api_url")
     @classmethod
@@ -280,9 +317,7 @@ class ModelProviderCreate(_StrictSettingsModel):
 
     @model_validator(mode="after")
     def validate_provider_models(self):
-        """至少要有模型或 model_name；模型 id 不得重复，且 responses/anthropic 风格不接受向量模型。"""
-        if not self.models and self.model_name is None:
-            raise ValueError("at least one configured model is required")
+        """模型 id 不得重复，且 responses/anthropic 风格不接受向量模型。"""
         ids = [model.id.casefold() for model in self.models]
         if len(ids) != len(set(ids)):
             raise ValueError("configured model ids must be unique")
@@ -383,6 +418,10 @@ class ModelProviderUpdate(_StrictSettingsModel):
 class ModelProviderVersionRequest(_StrictSettingsModel):
     """只带乐观锁 version 的请求体。"""
     version: int = Field(ge=1, strict=True)
+
+
+class ModelBindingActivateRequest(ModelProviderVersionRequest):
+    confirm_rebuild: bool = Field(default=False, strict=True)
 
 
 class ModelProviderTestRequest(ModelProviderVersionRequest):
@@ -530,13 +569,13 @@ class ModelProviderModelItem(_StrictSettingsModel):
     owned_by: str | None = None
     display_name: str | None = None
     alias: str | None = None
-    context_window: int = 8192
-    max_output_tokens: int = 4096
-    thinking_levels: list[str] = Field(default_factory=lambda: ["off"])
+    context_window: int | None = None
+    max_output_tokens: int | None = None
+    thinking_levels: list[str] | None = None
     default_thinking_level: str | None = None
-    supports_reasoning: bool = False
-    supports_chat: bool = True
-    supports_embeddings: bool = False
+    supports_reasoning: bool | None = None
+    supports_chat: bool | None = None
+    supports_embeddings: bool | None = None
     supports_images: bool | None = None
     supports_documents: bool | None = None
     supports_tools: bool = False
@@ -620,19 +659,6 @@ class QuestionEmbeddingDraftCreate(_StrictSettingsModel):
         return _strip_non_empty(value, field_name="model_name")
 
 
-
-class QuestionRetrievalEmbeddingParameters(QuestionEmbeddingParameters):
-    """派生检索 v1 每次仅发送一次，不做可能重复收费的透明重试。"""
-
-    max_attempts: int = Field(default=1, ge=1, le=1, strict=True)
-
-
-class QuestionRetrievalEmbeddingDraftCreate(QuestionEmbeddingDraftCreate):
-    parameters: QuestionRetrievalEmbeddingParameters = Field(
-        default_factory=QuestionRetrievalEmbeddingParameters
-    )
-
-
 PolicyThinkingLevel = Literal["inherit", "off", "minimal", "low", "medium", "high", "xhigh", "max"]
 
 
@@ -695,12 +721,6 @@ class QuestionReviewParameters(_QuestionChatParameters):
     prompt_version: Literal["question-ai-review-v1"] = "question-ai-review-v1"
 
 
-class LayoutCapacityVersionRequest(_StrictSettingsModel):
-    version: int = Field(ge=1, strict=True)
-    expected_max_input_chars: int = Field(ge=1000, le=MAX_LAYOUT_INPUT_CHARS, strict=True)
-    operation_id: uuid.UUID
-
-
 class MetadataChatParameters(QuestionSplitParameters):
     """元数据分析用途参数：输出格式固定为 json_object，提示词口径独立版本化。"""
 
@@ -725,12 +745,6 @@ class QuestionSplitDraftCreate(_StrictSettingsModel):
         return _strip_non_empty(value, field_name="model_name")
 
 
-class MetadataChatDraftCreate(QuestionSplitDraftCreate):
-    parameters: MetadataChatParameters = Field(
-        default_factory=MetadataChatParameters
-    )
-
-
 class ModelBindingTestRequest(_StrictSettingsModel):
     """绑定测试请求，只带乐观锁 version。"""
     version: int = Field(ge=1, strict=True)
@@ -738,6 +752,8 @@ class ModelBindingTestRequest(_StrictSettingsModel):
 
 class ModelBindingFallbackUpsert(_StrictSettingsModel):
     """设置或更新对话绑定的已审批备用降级模型。"""
+    version: int = Field(ge=1, strict=True)
+    expected_approved_at: datetime | None
     provider_id: uuid.UUID
     model_name: str = Field(max_length=256, strict=True)
 
@@ -759,10 +775,10 @@ class ModelBindingFallbackResponse(_StrictSettingsModel):
 class ModelBindingResponse(_StrictSettingsModel):
     """绑定详情响应：用途、提供方、模型、参数、状态与时间戳。"""
     id: uuid.UUID
-    purpose: str
+    purpose: Literal["question_extract_vision", "question_review", "question_embedding", "question_secondary_review"]
     provider_id: uuid.UUID
     model_name: str
-    parameters: QuestionEmbeddingParameters | QuestionLayoutParameters | MetadataChatParameters | QuestionSplitParameters
+    parameters: QuestionEmbeddingParameters | QuestionSplitParameters
     config_version: int = Field(ge=1)
     status: str
     namespace_state: Literal["trusted", "quarantined"]
@@ -777,12 +793,7 @@ class ModelBindingResponse(_StrictSettingsModel):
         if isinstance(values, dict):
             values = dict(values)
             purpose = values.get("purpose", "")
-            schema = (
-                QuestionEmbeddingParameters if purpose in {"question_embedding", "question_retrieval_embedding"}
-                else QuestionLayoutParameters if purpose == "question_layout"
-                else MetadataChatParameters if purpose in {"metadata_analyze", "metadata_review"}
-                else QuestionSplitParameters
-            )
+            schema = QuestionEmbeddingParameters if purpose == "question_embedding" else QuestionSplitParameters
             raw = values.get("parameters", {})
             if isinstance(raw, BaseModel):
                 raw = raw.model_dump()
@@ -822,20 +833,3 @@ class ModelBindingPurposeResponse(_StrictSettingsModel):
     draft: ModelBindingResponse | None
     versions: list[ModelBindingResponse]
     latest_rebuild: EmbeddingRebuildResponse | None
-
-
-class ModelAuditEventResponse(_StrictSettingsModel):
-    """模型服务配置审计事件视图：脱敏留痕，不含任何密钥明文。"""
-
-    id: uuid.UUID
-    entity_type: str
-    entity_id: uuid.UUID
-    entity_label: str | None = None
-    action: str
-    actor_role: str | None = None
-    purpose: str | None = None
-    model_name: str | None = None
-    changes: dict[str, Any] | None = None
-    evidence: dict[str, Any] | None = None
-    reason: str | None = None
-    created_at: datetime

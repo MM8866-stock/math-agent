@@ -11,12 +11,11 @@ import json
 import math
 import ssl
 import time
-import uuid
 import zlib
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
-from typing import TYPE_CHECKING, Any, Callable, Literal
+from typing import Any, Callable, Literal
 from urllib.parse import urlsplit
 
 import httpcore
@@ -32,18 +31,8 @@ from app.clients.provider_targets import (
 from app.services.safe_http import PublicResolver, SystemPublicResolver
 from app.utils.errors import BusinessError, ErrorCode
 
-if TYPE_CHECKING:
-    from app.services.settings.call_telemetry import CallTelemetryContext
-
 _MAX_RESPONSE_BYTES = 1024 * 1024
 _MAX_REQUEST_BYTES = 64 * 1024
-
-# Validators intentionally receive only the decoded in-memory payload.  They
-# must not retain it: the gateway uses their boolean result solely to make
-# durable attempt telemetry distinguish a transport success from a response
-# which the caller cannot safely consume.
-ResponseValidator = Callable[[object], bool]
-
 
 @dataclass(frozen=True)
 class BoundedResponse:
@@ -122,68 +111,6 @@ class ProviderConnectionProbe:
     failure_reason: str | None = None
     request_id: str | None = None
     response_model: str | None = None
-
-
-def _token_usage_from_payload(payload: object) -> int | None:
-    """仅提取供应商标准 usage.total_tokens，绝不保留 usage JSON。"""
-
-    if not isinstance(payload, dict):
-        return None
-    usage = payload.get("usage")
-    total_tokens = usage.get("total_tokens") if isinstance(usage, dict) else None
-    if isinstance(total_tokens, bool) or not isinstance(total_tokens, int):
-        return None
-    return total_tokens if total_tokens >= 0 else None
-
-
-def _telemetry_status_for_error(error: BaseException) -> str:
-    if isinstance(error, asyncio.CancelledError):
-        return "cancelled"
-    if isinstance(error, (TimeoutError, httpx.TimeoutException)):
-        return "upstream_timeout"
-    if isinstance(error, httpx.HTTPStatusError):
-        return "upstream_http_4xx" if error.response.status_code < 500 else "upstream_http_5xx"
-    if isinstance(error, (httpx.NetworkError, httpx.TransportError, OSError)):
-        return "upstream_network_error"
-    if isinstance(error, ValueError):
-        if isinstance(error, json.JSONDecodeError) or str(error) in {
-            "invalid_compressed_response",
-            "invalid_json_response",
-            "incomplete_sse_stream",
-            "sse_stream_error",
-            "response_too_large",
-            "unsupported_response_encoding",
-        }:
-            return "upstream_invalid_response"
-        if str(error) == "tls_error":
-            return "upstream_tls_error"
-        return "gateway_rejected"
-    if isinstance(error, BusinessError):
-        return "gateway_rejected"
-    return "unknown"
-
-
-def _record_telemetry(
-    telemetry: CallTelemetryContext,
-    *,
-    attempt_id: uuid.UUID,
-    status: str,
-    started_at: float,
-    token_usage: int | None,
-) -> None:
-    try:
-        telemetry.record(
-            attempt_id=attempt_id,
-            status=status,
-            duration_ms=max(0, round((time.monotonic() - started_at) * 1000)),
-            token_usage=token_usage,
-            usage_estimated=token_usage is None,
-        )
-    except Exception as exc:
-        raise BusinessError(
-            ErrorCode.CALL_TELEMETRY_UNAVAILABLE,
-            "Model call telemetry could not be recorded",
-        ) from exc
 
 
 class _DnsTimeout(TimeoutError):
@@ -372,106 +299,78 @@ class ProviderGateway:
         deadline: float,
         *,
         api_path: str | None = None,
-        telemetry: CallTelemetryContext | None = None,
-        telemetry_attempt_id: uuid.UUID | None = None,
-        response_validator: ResponseValidator | None = None,
-    ) -> BoundedResponse:
-        """执行一次出站请求：校验操作、凭据与载荷，逐次重新准入目标，并记录调用遥测。"""
-        started_at = time.monotonic()
-        attempt_id = telemetry_attempt_id or uuid.uuid4()
-        telemetry_status = "unknown"
-        token_usage: int | None = None
-        try:
-            if not math.isfinite(deadline) or deadline <= time.monotonic():
-                raise TimeoutError
-            try:
-                path = validate_operation_path(operation, api_path)
-            except ValueError:
-                raise BusinessError(
-                    ErrorCode.VALIDATION_ERROR,
-                    "Invalid model provider operation path",
-                ) from None
-            reference = target.reference if isinstance(target, ValidatedTarget) else target
-            validate_credential(reference, credential)
-            if (operation == "models" and payload is not None) or (
-                operation != "models" and not isinstance(payload, dict)
-            ):
-                raise ValueError("invalid_request_payload")
-            try:
-                body = None if payload is None else json.dumps(
-                    payload,
-                    ensure_ascii=False,
-                    allow_nan=False,
-                    separators=(",", ":"),
-                ).encode("utf-8")
-            except (TypeError, ValueError):
-                raise ValueError("invalid_request_payload") from None
-            if body is not None and len(body) > _MAX_REQUEST_BYTES:
-                raise ValueError("request_too_large")
-            # A ValidatedTarget is not an everlasting capability: revalidate it on
-            # every attempt, including retries and calls using an old snapshot.
-            resolved = await self._resolve(reference, deadline)
-            if operation not in resolved.allowed_operations:
-                raise BusinessError(
-                    ErrorCode.VALIDATION_ERROR,
-                    "Model provider operation is not allowed",
-                )
-            if resolved.target_id is not None:
-                current = get_deployment_target(resolved.target_id)
-                if current != resolved.deployment_config:
-                    raise BusinessError(
-                        ErrorCode.VALIDATION_ERROR,
-                        "Model provider target changed during resolution",
-                    )
-            validate_credential(reference, credential)
-            from app.config import settings
 
-            # Pools are never reused, and an in-use connection also has a hard age
-            # ceiling. DNS time has already been deducted from the caller deadline.
-            deadline = min(
-                deadline,
-                time.monotonic() + settings.MODEL_PROVIDER_CONNECTION_MAX_AGE_SECONDS,
+
+
+    ) -> BoundedResponse:
+        """执行一次出站请求：校验操作、凭据与载荷，逐次重新准入目标。"""
+        if not math.isfinite(deadline) or deadline <= time.monotonic():
+            raise TimeoutError
+        try:
+            path = validate_operation_path(operation, api_path)
+        except ValueError:
+            raise BusinessError(
+                ErrorCode.VALIDATION_ERROR,
+                "Invalid model provider operation path",
+            ) from None
+        reference = target.reference if isinstance(target, ValidatedTarget) else target
+        validate_credential(reference, credential)
+        if (operation == "models" and payload is not None) or (
+            operation != "models" and not isinstance(payload, dict)
+        ):
+            raise ValueError("invalid_request_payload")
+        try:
+            body = None if payload is None else json.dumps(
+                payload,
+                ensure_ascii=False,
+                allow_nan=False,
+                separators=(",", ":"),
+            ).encode("utf-8")
+        except (TypeError, ValueError):
+            raise ValueError("invalid_request_payload") from None
+        if body is not None and len(body) > _MAX_REQUEST_BYTES:
+            raise ValueError("request_too_large")
+        # A ValidatedTarget is not an everlasting capability: revalidate it on
+        # every attempt, including retries and calls using an old snapshot.
+        resolved = await self._resolve(reference, deadline)
+        if operation not in resolved.allowed_operations:
+            raise BusinessError(
+                ErrorCode.VALIDATION_ERROR,
+                "Model provider operation is not allowed",
             )
-            # ``deadline`` is measured with ``time.monotonic()`` while
-            # ``asyncio.timeout_at`` expects the event loop's own clock. Those
-            # clocks have different epochs under uvloop, so use the remaining
-            # duration instead of crossing clock domains.
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise TimeoutError
-            async with asyncio.timeout(remaining):
-                response = await self._dispatch(
-                    resolved,
-                    operation,
-                    path,
-                    body,
-                    credential,
-                    deadline,
+        if resolved.target_id is not None:
+            current = get_deployment_target(resolved.target_id)
+            if current != resolved.deployment_config:
+                raise BusinessError(
+                    ErrorCode.VALIDATION_ERROR,
+                    "Model provider target changed during resolution",
                 )
-            token_usage = _token_usage_from_payload(response.payload)
-            if response_validator is None:
-                telemetry_status = "succeeded"
-            else:
-                try:
-                    response_is_valid = bool(response_validator(response.payload))
-                except Exception:
-                    # A caller-supplied validator must never turn a completed
-                    # exchange into an unsafe exception or expose provider data.
-                    response_is_valid = False
-                telemetry_status = "succeeded" if response_is_valid else "upstream_invalid_response"
-            return response
-        except BaseException as exc:
-            telemetry_status = _telemetry_status_for_error(exc)
-            raise
-        finally:
-            if telemetry is not None:
-                _record_telemetry(
-                    telemetry,
-                    attempt_id=attempt_id,
-                    status=telemetry_status,
-                    started_at=started_at,
-                    token_usage=token_usage,
-                )
+        validate_credential(reference, credential)
+        from app.config import settings
+
+        # Pools are never reused, and an in-use connection also has a hard age
+        # ceiling. DNS time has already been deducted from the caller deadline.
+        deadline = min(
+            deadline,
+            time.monotonic() + settings.MODEL_PROVIDER_CONNECTION_MAX_AGE_SECONDS,
+        )
+        # ``deadline`` is measured with ``time.monotonic()`` while
+        # ``asyncio.timeout_at`` expects the event loop's own clock. Those
+        # clocks have different epochs under uvloop, so use the remaining
+        # duration instead of crossing clock domains.
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError
+        async with asyncio.timeout(remaining):
+            response = await self._dispatch(
+                resolved,
+                operation,
+                path,
+                body,
+                credential,
+                deadline,
+            )
+        return response
 
     async def _dispatch(self, target, operation, path, body, credential, deadline):
         remaining = deadline - time.monotonic()
@@ -541,8 +440,8 @@ class ProviderGateway:
         encoding_format,
         api_path="/embeddings",
         timeout_seconds=60.0,
-        telemetry: CallTelemetryContext | None = None,
-        telemetry_attempt_id: uuid.UUID | None = None,
+
+
     ) -> object:
         """调用上游 embeddings 接口并返回已解析的响应载荷。"""
         response = await self.request(
@@ -550,8 +449,8 @@ class ProviderGateway:
                 "model": model, "input": input_texts, "dimensions": dimensions,
                 "encoding_format": encoding_format,
             }, api_key, time.monotonic() + timeout_seconds, api_path=api_path,
-            telemetry=telemetry,
-            telemetry_attempt_id=telemetry_attempt_id,
+
+
         )
         return response.payload
 
@@ -567,8 +466,8 @@ class ProviderGateway:
         api_path="/embeddings",
         timeout_seconds=None,
         max_attempts=1,
-        telemetry: CallTelemetryContext | None = None,
-        telemetry_attempt_id: uuid.UUID | None = None,
+
+
     ) -> ProviderConnectionProbe:
         """用一次向量请求探测连通性：校验返回向量维度，最多重试 3 次并给出失败原因。"""
         started, tested_at = time.monotonic(), datetime.now(timezone.utc)
@@ -581,12 +480,7 @@ class ProviderGateway:
                         "model": model, "input": input_text, "dimensions": dimensions,
                         "encoding_format": encoding_format,
                     }, api_key, deadline, api_path=api_path,
-                    telemetry=telemetry,
-                    telemetry_attempt_id=(
-                        telemetry_attempt_id
-                        if attempt == 0 and telemetry_attempt_id is not None
-                        else uuid.uuid4()
-                    ),
+
                 )
                 payload = response.payload
                 data = payload.get("data") if isinstance(payload, dict) else None
@@ -637,15 +531,15 @@ class ProviderGateway:
         *,
         api_url: str,
         api_key: str,
-        telemetry: CallTelemetryContext | None = None,
-        telemetry_attempt_id: uuid.UUID | None = None,
+
+
     ) -> ProviderConnectionProbe:
         """用固定提示词与向量模型做一次连通性探测。"""
         return await self.probe_embedding(
             api_url=api_url, api_key=api_key, model=EMBEDDING_MODEL, input_text="1 + 1 = ?",
             dimensions=EMBEDDING_DIMENSION, encoding_format="float",
-            telemetry=telemetry,
-            telemetry_attempt_id=telemetry_attempt_id,
+
+
         )
 
 

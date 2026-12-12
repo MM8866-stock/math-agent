@@ -6,7 +6,6 @@ Set env vars: DATABASE_URL_ASYNC, DATABASE_URL_SYNC
 Tests are skipped if PostgreSQL is not reachable.
 """
 
-import os
 import uuid
 import asyncio
 from pathlib import Path
@@ -29,6 +28,7 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 
+from app.clients.split_constants import CHAT_MODEL_ROLES
 from app.config import settings
 from app.database import get_async_session, get_source_material_session
 from app.models import (
@@ -38,22 +38,9 @@ from app.models import (
     ModelProviderRevision,
 )
 from app.models.model_purpose_control import KNOWN_MODEL_PURPOSES
+from app.models.process_policy import ProcessPolicy
+from app.schemas.process_policy import parameter_defaults
 import app.models  # noqa: F401 - register ORM models on Base.metadata
-
-# `tests/test_model_metrics_retention_closeout.py` 是隔离矩阵的验收文件：它要求
-# tools/migration_parity 的 python-test runner 预先建好维护角色并注入
-# METRICS_MAINTENANCE_PASSWORD（角色与授权见 tools/migration_parity/
-# metrics_retention_seed.py）。该文件头部明确规定「未配置时直接失败而不是跳过」，
-# 因为跳过会让「没跑」看起来像「通过」。
-#
-# 但默认的 `pytest tests/` 本就不具备这个前提（本机 questionbank_test 的属主是
-# postgres，不存在 test_python），让它以 5 个 error 收场只会掩盖真正的回归。隔离
-# runner 是显式按路径调它的（白名单见 tools/migration_parity/test_env_policy.py 的
-# PYTHON_TESTS），所以这里只在缺少该口令时把它排除出收集；runner 驱动时照常收集，
-# fail-loud 的语义原样保留。
-collect_ignore = []
-if not os.environ.get("METRICS_MAINTENANCE_PASSWORD", "").strip():
-    collect_ignore.append("test_model_metrics_retention_closeout.py")
 
 # Use a separate test database to avoid polluting dev data.
 # NullPool prevents asyncpg connections created in one pytest event loop from
@@ -172,16 +159,32 @@ def _truncate_business_tables() -> None:
                     text(f"TRUNCATE TABLE {quoted_names} RESTART IDENTITY CASCADE")
                 )
             _seed_model_purpose_controls(connection)
-            from app.models.process_policy import ProcessPolicy
-            from app.schemas.process_policy import parameter_defaults
-            from app.clients.split_constants import CHAT_CHANNEL_PURPOSES
-            connection.execute(ProcessPolicy.__table__.insert(), [
-                {"id": uuid.uuid4(), "purpose": purpose, "version": 1,
-                 "parameters": parameter_defaults(purpose), "initialization_source": "purpose-default:test-migration-baseline"}
-                for purpose in CHAT_CHANNEL_PURPOSES
-            ])
+            connection.execute(
+                ProcessPolicy.__table__.insert(),
+                [
+                    {
+                        "id": uuid.uuid4(),
+                        "purpose": role,
+                        "version": 1,
+                        "parameters": {key: value for key, value in parameter_defaults(role).items() if key.endswith("thinking_level")},
+                        "initialization_source": "purpose-default:test-migration-baseline",
+                    }
+                    for role in CHAT_MODEL_ROLES
+                ],
+            )
     finally:
         cleanup_engine.dispose()
+
+
+@pytest.fixture(autouse=True)
+def isolate_model_call_history(request, monkeypatch):
+    """模拟上游请求只能写隔离测试库；纯单测无需连接 PostgreSQL。"""
+    from app.services.settings import provider_gateway, usage_accounting
+
+    if "setup_database" in request.fixturenames:
+        monkeypatch.setattr(provider_gateway, "SyncSessionLocal", request.getfixturevalue("sync_session_factory"))
+    else:
+        monkeypatch.setattr(usage_accounting, "_persist", lambda _factory, _rows: None)
 
 
 @pytest.fixture(scope="session")
@@ -374,3 +377,15 @@ from tests.paper_composer_api_support import (  # noqa: E402,F401
     composer_client,
     real_jwt,
 )
+
+
+@pytest.fixture
+def no_outbound_model_calls(monkeypatch):
+    from unittest.mock import AsyncMock
+    from app.services.settings.provider_gateway import ModelProviderHttpGateway
+
+    outbound = AsyncMock(side_effect=AssertionError("unexpected model request"))
+    monkeypatch.setattr(ModelProviderHttpGateway, "chat", outbound)
+    monkeypatch.setattr(ModelProviderHttpGateway, "embed", outbound)
+    yield
+    outbound.assert_not_called()

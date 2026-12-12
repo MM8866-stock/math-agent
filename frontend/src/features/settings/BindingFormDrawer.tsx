@@ -1,348 +1,236 @@
 'use client'
 
-import { useEffect, useId, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
-
-import type { ModelBindingDto, ModelProviderDto } from '@/lib/api'
-
-import { CropBindingConfirmation } from './CropBindingConfirmation'
-import { SettingsHint } from './SettingsHint'
+import { useRef, useState } from 'react'
 import {
-  cropControlClass,
-  cropPrimaryClass,
-  cropSecondaryClass,
-} from './cropModelSettings'
-import styles from './CropModelSettings.module.css'
+  bindingTestTimeoutMs, createChatBindingDraft, createEmbeddingDraft,
+  deleteModelBinding, testModelBinding, type ActivateBindingDto, type ModelBindingDto, type ModelProviderDto,
+} from '@/lib/api'
+import { AssignmentDrawer, DiscardAssignment } from './AssignmentDrawer'
+import { assignmentError, assignmentId, bindingIssue, isChatPurpose, type AssignmentSpec } from './assignmentSettings'
+import { CropBindingConfirmation } from './CropBindingConfirmation'
+import { cropControlClass, cropPrimaryClass, cropSecondaryClass } from './cropModelSettings'
 
-export interface BindingFormDrawerProps {
-  /** 顶部小标题（例如「切题模型」「题目向量」「派生检索向量」）。 */
-  eyebrow: string
-  /** 抽屉主标题，未传时按 source 自动给「添加模型配置 / 编辑并另存新配置」。 */
-  title?: string
-  /** 模型下拉字段的 label（便于与各用途措辞和测试对齐）。 */
-  modelFieldLabel: string
-  /** 服务商下拉字段的 label，默认「服务商」。 */
-  providerFieldLabel?: string
-  /** 能力筛选模式：chat 过滤聊天模型，embedding 过滤向量模型。 */
-  capability: 'chat' | 'embedding'
-  /** 顶部说明文案，说明新建/另存的副作用边界。 */
-  helperText: string
-  /** 缺少可用服务商时的引导文案。 */
-  emptyProvidersText: string
-  /** 是否强制要求图片能力。 */
-  requiresImages?: boolean
-  /** 未声明图片能力时的提示文案。 */
-  imageWarning?: string
-  /** 基于已有配置另存新配置时传入原配置，新建时为 null。 */
-  source: ModelBindingDto | null
-  providers: ModelProviderDto[]
-  busy: boolean
-  error: string | null
-  notice: string | null
-  onClose: () => void
-  onSave: (providerId: string, modelName: string, keepOpen?: boolean) => Promise<boolean>
-}
+type Step = 'select' | 'draft' | 'done'
+type Confirmation =
+  | { kind: 'discard' }
+  | { kind: 'delete'; binding: ModelBindingDto }
+  | { kind: 'rebuild'; binding: ModelBindingDto; questionCount: number }
 
-function modelMatchesCapability(
-  model: ModelProviderDto['models'][number],
-  capability: 'chat' | 'embedding',
-): boolean {
-  return capability === 'chat' ? model.supports_chat : model.supports_embeddings
-}
+const TESTABLE_DRAFT_STATUSES = new Set(['draft', 'failed'])
+const DELETABLE_DRAFT_STATUSES = new Set(['draft', 'ready', 'failed'])
 
-function formatModelOption(
-  model: ModelProviderDto['models'][number],
-  requiresImages: boolean,
-): string {
-  const label = model.alias || model.display_name || model.id
-  const suffix = label !== model.id ? ` · ${model.id}` : ''
-  const imageHint = requiresImages && model.supports_images !== true ? '（未声明图片能力）' : ''
-  return `${label}${suffix}${imageHint}`
-}
-
-/** 与裁剪模型抽屉对齐的通用绑定配置抽屉：右侧滑出、支持新建与另存新配置、保留未保存修改保护。 */
 export function BindingFormDrawer({
-  eyebrow,
-  title,
-  modelFieldLabel,
-  providerFieldLabel = '服务商',
-  capability,
-  helperText,
-  emptyProvidersText,
-  requiresImages = false,
-  imageWarning,
-  source,
-  providers,
-  busy,
-  error,
-  notice,
-  onClose,
-  onSave,
-}: BindingFormDrawerProps) {
-  const configured = providers.filter(
-    (provider) => provider.enabled && provider.models.some((model) => modelMatchesCapability(model, capability)),
-  )
-  const [initial, setInitial] = useState(() => ({
-    providerId: source?.provider_id || configured[0]?.id || '',
-    modelName:
-      source?.model_name
-      || configured[0]?.models.find((model) => modelMatchesCapability(model, capability))?.id
-      || '',
-  }))
-  const [providerId, setProviderId] = useState(initial.providerId)
-  const [modelName, setModelName] = useState(initial.modelName)
-  const [discardOpen, setDiscardOpen] = useState(false)
-  const [validation, setValidation] = useState<string | null>(null)
-  const submitting = useRef(false)
-  const dialog = useRef<HTMLDialogElement>(null)
-  const providerField = useRef<HTMLSelectElement>(null)
-  const titleId = useId()
-  const descriptionId = useId()
-
-  const dirty = providerId !== initial.providerId || modelName !== initial.modelName
-  const selectedProvider = configured.find((provider) => provider.id === providerId)
-  const models = selectedProvider?.models.filter((model) => modelMatchesCapability(model, capability)) || []
-  const selectedModel = models.find((model) => model.id === modelName)
-  const selectionUnavailable = Boolean(providerId && modelName && !selectedModel)
-  const imageBlocked = Boolean(requiresImages && selectedModel && selectedModel.supports_images !== true)
-  const valid = Boolean(selectedProvider && selectedModel && !imageBlocked)
-
-  useEffect(() => {
-    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null
-    const element = dialog.current
-    element?.showModal()
-    providerField.current?.focus()
-    const overflow = document.body.style.overflow
-    document.body.style.overflow = 'hidden'
-    return () => {
-      element?.close()
-      document.body.style.overflow = overflow
-      if (previous?.isConnected) previous.focus()
+  spec, current, resume, versions, providers, stale, rebuildActive, rebuildTargetId, onRefresh, onActivate, onClose,
+}: {
+  spec: AssignmentSpec
+  current: ModelBindingDto | null
+  resume?: ModelBindingDto
+  versions: ModelBindingDto[]
+  providers: ModelProviderDto[]
+  stale: boolean
+  rebuildActive: boolean
+  rebuildTargetId?: string
+  onRefresh: () => Promise<boolean>
+  onActivate: (binding: ModelBindingDto, confirmRebuild: boolean) => Promise<ActivateBindingDto>
+  onClose: () => void
+}) {
+  const { purpose, requiresImages } = spec
+  const matches = (model: ModelProviderDto['models'][number]) =>
+    isChatPurpose(purpose) ? model.supports_chat : model.supports_embeddings
+  const preferred = (provider?: ModelProviderDto) => provider?.models.find(
+    (model) => matches(model) && (!requiresImages || model.supports_images === true),
+  )?.id ?? ''
+  const configured = providers.filter((provider) => provider.enabled && provider.models.some(matches))
+  const [initial] = useState(() => {
+    const source = resume ?? current
+    const provider = configured.find((item) => item.id === source?.provider_id) ?? configured[0]
+    const model = provider?.models.find((item) => item.id === source?.model_name && matches(item))
+    return {
+      provider: resume?.provider_id ?? provider?.id ?? '',
+      model: resume?.model_name ?? model?.id ?? preferred(provider),
     }
-  }, [])
-
-  useEffect(() => {
-    if (!dirty && !busy) return
-    const beforeUnload = (event: BeforeUnloadEvent) => {
-      event.preventDefault()
-      event.returnValue = ''
-    }
-    window.addEventListener('beforeunload', beforeUnload)
-    return () => window.removeEventListener('beforeunload', beforeUnload)
-  }, [dirty, busy])
+  })
+  const [providerId, setProviderId] = useState(initial.provider)
+  const [modelName, setModelName] = useState(initial.model)
+  const [step, setStep] = useState<Step>(resume ? 'draft' : 'select')
+  const [draftId, setDraftId] = useState(resume?.id)
+  const [error, setError] = useState<string | null>(null)
+  const [status, setStatus] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [confirmation, setConfirmation] = useState<Confirmation | null>(null)
+  const busyRef = useRef(false)
+  const provider = configured.find((item) => item.id === providerId)
+  const models = provider?.models.filter(matches) ?? []
+  const model = models.find((item) => item.id === modelName)
+  const imageBlocked = Boolean(requiresImages && model && model.supports_images !== true)
+  const dirty = step === 'select' && (providerId !== initial.provider || modelName !== initial.model)
+  const blocked = stale || busy || rebuildActive
+  const canSave = Boolean(model && !imageBlocked && !blocked && step === 'select')
+  const draft = versions.find((item) => item.id === draftId)
+  const issue = draft ? bindingIssue(draft, spec, providers) : null
 
   const requestClose = () => {
-    if (busy || submitting.current) return
-    if (dirty) setDiscardOpen(true)
+    if (busyRef.current) return
+    if (dirty) setConfirmation({ kind: 'discard' })
     else onClose()
   }
 
-  const save = async (keepOpen = false) => {
-    if (busy || submitting.current) return
-    if (!valid) {
-      setValidation(
-        imageBlocked
-          ? imageWarning || '模型必须支持图片。'
-          : capability === 'chat'
-            ? '请选择已启用服务商中的聊天模型。'
-            : '请选择已启用服务商中的向量模型。',
-      )
-      return
-    }
-    submitting.current = true
-    setValidation(null)
+  const execute = async (request: () => Promise<void>, reread = false) => {
+    if (busyRef.current || (!reread && (stale || rebuildActive))) return
+    busyRef.current = true
+    setBusy(true)
+    setError(null)
     try {
-      if (await onSave(providerId, modelName, keepOpen)) {
-        if (keepOpen) {
-          setModelName('')
-          setInitial({ providerId, modelName: '' })
-        } else {
-          onClose()
-        }
-      }
+      await request()
+    } catch (cause) {
+      setStatus(null)
+      setError(assignmentError(cause))
+      await onRefresh()
     } finally {
-      submitting.current = false
+      busyRef.current = false
+      setBusy(false)
     }
   }
 
-  const resolvedTitle = title || (source ? '编辑并另存新配置' : '添加模型配置')
+  const activate = async (binding: ModelBindingDto, confirmRebuild = false) => {
+    setStatus('正在启用模型…')
+    const result = await onActivate(binding, confirmRebuild)
+    if (result.confirmation_question_count !== undefined) {
+      setStatus('测试已通过，等待确认向量重建。')
+      if (await onRefresh()) setConfirmation({ kind: 'rebuild', binding, questionCount: result.confirmation_question_count })
+      return
+    } else {
+      setStatus(result.rebuild ? '向量重建已启动，完成后切换配置。' : '配置已启用。')
+      setStep('done')
+    }
+    await onRefresh()
+  }
 
-  return createPortal(
-    <dialog
-      ref={dialog}
-      aria-labelledby={titleId}
-      aria-describedby={descriptionId}
-      aria-modal="true"
-      className={`${styles.drawer} fixed inset-y-0 left-auto right-0 m-0 h-dvh max-h-dvh w-full max-w-lg border-0 bg-white p-0 text-slate-950 shadow-2xl backdrop:bg-slate-950/35`}
-      onKeyDown={(event) => {
-        if (event.key !== 'Escape' || event.defaultPrevented) return
-        event.preventDefault()
-        event.stopPropagation()
-        if (discardOpen) setDiscardOpen(false)
-        else requestClose()
-      }}
-      onCancel={(event) => {
-        event.preventDefault()
-        if (!discardOpen) requestClose()
-      }}
-      onClick={(event) => {
-        if (event.target !== event.currentTarget || discardOpen) return
-        const bounds = event.currentTarget.getBoundingClientRect()
-        if (
-          event.clientX < bounds.left
-          || event.clientX > bounds.right
-          || event.clientY < bounds.top
-          || event.clientY > bounds.bottom
-        ) {
-          requestClose()
-        }
-      }}
-    >
-      <form
-        inert={discardOpen}
-        aria-hidden={discardOpen || undefined}
-        className="flex min-h-full flex-col"
-        onSubmit={(event) => {
-          event.preventDefault()
-          void save(false)
-        }}
-      >
-        <header className="flex items-start justify-between gap-4 border-b border-slate-200 p-6">
-          <div className="min-w-0">
-            <p className="text-xs font-medium text-slate-500">{eyebrow}</p>
-            <h2 id={titleId} className="mt-1 text-lg font-semibold">{resolvedTitle}</h2>
-          </div>
-          <button
-            type="button"
-            disabled={busy}
-            onClick={requestClose}
-            className={cropSecondaryClass}
-            aria-label="关闭配置抽屉"
-          >
-            关闭
-          </button>
-        </header>
+  const testAndActivate = async (binding: ModelBindingDto) => {
+    setStatus('正在测试模型…')
+    const tested = await testModelBinding(binding.id, binding.config_version, bindingTestTimeoutMs(binding.parameters))
+    if (tested.status !== 'ready') throw new Error('测试未通过，请核对服务商和模型配置。')
+    await activate(tested)
+  }
 
-        <div className="flex-1 space-y-5 p-6">
-          <p id={descriptionId} className="text-sm leading-6 text-slate-600">
-            {source ? '保存会另存为新配置，不修改旧配置，也不改变当前模型。' : '仅添加新配置，不改变当前模型。'}
-            {helperText}
-          </p>
-          {dirty ? <p role="status" className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800">有未保存修改</p> : null}
-          {error || validation ? <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{validation || error}</p> : null}
-          {notice ? <p role="status" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">{notice}</p> : null}
-          {configured.length === 0 ? <p role="status" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">{emptyProvidersText}</p> : null}
+  const save = (onlyDraft: boolean) => {
+    if (!canSave) return
+    void execute(async () => {
+      setStatus('正在保存配置…')
+      const payload = { provider_id: providerId, model_name: modelName }
+      const created = await (isChatPurpose(purpose)
+        ? createChatBindingDraft(purpose, payload)
+        : createEmbeddingDraft(payload))
+      setDraftId(created.id)
+      setStep('draft')
+      if (onlyDraft) {
+        setStatus('草稿已保存，可在「管理配置」中测试并启用。')
+        if (await onRefresh()) onClose()
+      } else {
+        await testAndActivate(created)
+      }
+    })
+  }
 
-          <div className="flex items-center gap-2 text-sm font-medium text-slate-800">
-            模型连接
-            <SettingsHint label="模型连接说明">选择处理当前用途的服务商和模型。</SettingsHint>
-          </div>
+  const confirmRebuild = (binding: ModelBindingDto) => {
+    if (!draft || draft.config_version !== binding.config_version || draft.status !== 'ready') {
+      setConfirmation(null)
+      setStatus(null)
+      setError('待启用配置已变化，请核对状态后重新启用。')
+      return
+    }
+    return execute(async () => {
+      setConfirmation(null)
+      await activate(binding, true)
+    })
+  }
 
-          <label className="grid gap-2 text-sm font-medium text-slate-800">
-            {providerFieldLabel}
-            <select
-              ref={providerField}
-              value={selectedProvider ? providerId : ''}
-              disabled={busy || configured.length === 0}
-              required
-              className={`${cropControlClass} w-full min-w-0 font-normal`}
-              onChange={(event) => {
-                const next = configured.find((provider) => provider.id === event.target.value)
-                setProviderId(event.target.value)
-                setModelName(
-                  next?.models.find((model) => modelMatchesCapability(model, capability))?.id || '',
-                )
-                setValidation(null)
-              }}
-            >
-              <option value="">请选择服务商</option>
-              {configured.map((provider) => (
-                <option key={provider.id} value={provider.id}>{provider.name}</option>
-              ))}
-            </select>
-          </label>
+  const remove = (binding: ModelBindingDto) => {
+    return execute(async () => {
+      try {
+        await deleteModelBinding(binding.id, binding.config_version, binding.status)
+        setStatus('草稿已删除。')
+        setStep('done')
+        if (await onRefresh()) onClose()
+      } finally {
+        setConfirmation(null)
+      }
+    })
+  }
 
-          <label className="grid gap-2 text-sm font-medium text-slate-800">
-            {modelFieldLabel}
-            <select
-              value={selectedModel ? modelName : ''}
-              disabled={busy || !selectedProvider}
-              required
-              className={`${cropControlClass} w-full min-w-0 font-normal`}
-              onChange={(event) => {
-                setModelName(event.target.value)
-                setValidation(null)
-              }}
-            >
-              <option value="">请选择模型</option>
-              {models.map((model) => (
-                <option key={model.id} value={model.id}>
-                  {formatModelOption(model, requiresImages)}
-                </option>
-              ))}
-            </select>
-          </label>
+  let confirmationContent
+  if (confirmation?.kind === 'discard') {
+    confirmationContent = <DiscardAssignment onCancel={() => setConfirmation(null)} onConfirm={onClose} />
+  } else if (confirmation?.kind === 'delete' && !stale && !rebuildActive) {
+    const { binding } = confirmation
+    confirmationContent = <CropBindingConfirmation insideDrawer title="删除此草稿？" description="此草稿及其测试记录将被删除。" confirmLabel="确认删除" danger busy={busy} onCancel={() => setConfirmation(null)} onConfirm={() => remove(binding)} />
+  } else if (confirmation?.kind === 'rebuild' && !stale && !rebuildActive) {
+    const { binding, questionCount } = confirmation
+    const currentAvailable = current?.enabled && current.namespace_state !== 'quarantined'
+    confirmationContent = <CropBindingConfirmation
+      insideDrawer
+      title="确认向量重建？"
+      description={`题库现有 ${questionCount} 道题，启用后将触发后台全量重建。${currentAvailable ? '重建期间继续使用当前配置。' : '重建完成后切换至新配置。'}`}
+      confirmLabel="确认启用"
+      busy={busy}
+      onCancel={() => { setConfirmation(null); setStatus('已保存待启用配置。') }}
+      onConfirm={() => confirmRebuild(binding)}
+    />
+  }
 
-          {selectionUnavailable ? (
-            <p role="alert" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">
-              原选择 {modelName} 已不可用（服务商停用或模型未声明{capability === 'chat' ? '聊天' : '向量'}能力）；当前输入已保留，请重新选择后另存。
-            </p>
-          ) : null}
-
-          {imageWarning && selectedModel && selectedModel.supports_images !== true ? (
-            <p role="status" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">
-              {imageWarning}
-            </p>
-          ) : null}
-
-          {source ? (
-            <details className="rounded-lg border border-slate-200 p-3 text-xs text-slate-500">
-              <summary className="cursor-pointer rounded font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600">
-                原配置技术信息
-              </summary>
-              <dl className="mt-3 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-2">
-                <dt>配置版本</dt><dd>{source.config_version}</dd>
-                <dt>配置 ID</dt><dd className="break-all">{source.id}</dd>
-                <dt>服务商 ID</dt><dd className="break-all">{source.provider_id}</dd>
-              </dl>
-            </details>
-          ) : null}
+  return <AssignmentDrawer
+    title={`${spec.title} · ${resume ? '继续配置' : current ? '更换模型' : '配置模型'}`}
+    onClose={requestClose} busy={busy} dirty={dirty} confirmation={confirmationContent} returnFocusId={assignmentId(purpose)}
+  >
+    {error && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p>}
+    {status && <p role="status" className="rounded-lg bg-slate-50 p-3 text-sm text-slate-800">{status}</p>}
+    {stale && <div className="flex flex-wrap items-center gap-2 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
+      <p role="status">配置列表刷新失败，请重新读取后再操作。</p>
+      <button type="button" className={cropSecondaryClass} disabled={busy} onClick={() => void execute(async () => { await onRefresh() }, true)}>重新读取</button>
+    </div>}
+    <form className="space-y-4" onSubmit={(event) => { event.preventDefault(); save(false) }}>
+      {configured.length === 0 && <p role="status" className="text-sm text-amber-800">请先在「服务商与模型」配置可用的{isChatPurpose(purpose) ? '聊天' : '向量'}模型。</p>}
+      <label className="grid gap-1.5 text-sm font-medium">服务商
+        <select className={cropControlClass} value={provider?.id ?? ''} disabled={step !== 'select' || blocked} required onChange={(event) => {
+          setProviderId(event.target.value)
+          setModelName(preferred(configured.find((item) => item.id === event.target.value)))
+        }}>
+          <option value="">请选择服务商</option>
+          {configured.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+        </select>
+      </label>
+      <label className="grid gap-1.5 text-sm font-medium">模型
+        <select className={cropControlClass} value={model?.id ?? ''} disabled={step !== 'select' || !provider || blocked} required onChange={(event) => setModelName(event.target.value)}>
+          <option value="">请选择模型</option>
+          {models.map((item) => {
+            const label = item.alias || item.display_name || item.id
+            return <option key={item.id} value={item.id}>
+              {label}{label !== item.id ? ` · ${item.id}` : ''}{requiresImages && item.supports_images !== true ? '（未声明图片能力）' : ''}
+            </option>
+          })}
+        </select>
+      </label>
+      {imageBlocked && <p role="alert" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">此角色需要能接收图片的模型。请在「服务商与模型」确认图片能力。</p>}
+      {step === 'select' && <>
+        <p className="text-sm text-slate-600">测试会发送真实请求，可能产生费用。{spec.activateImpact}</p>
+        <div className="flex flex-wrap justify-end gap-2">
+          <button type="button" className={cropSecondaryClass} disabled={!canSave} onClick={() => save(true)}>仅保存草稿</button>
+          <button type="submit" className={cropPrimaryClass} disabled={!canSave}>测试并启用</button>
         </div>
-
-        <footer className="sticky bottom-0 flex flex-wrap justify-end gap-2 border-t border-slate-200 bg-white p-6">
-          <button type="button" disabled={busy} onClick={requestClose} className={cropSecondaryClass}>取消</button>
-          {!source ? (
-            <button
-              type="button"
-              disabled={busy || !valid}
-              onClick={() => void save(true)}
-              className={cropSecondaryClass}
-            >
-              {busy ? '保存中…' : '保存并继续添加'}
-            </button>
-          ) : null}
-          <button
-            type="submit"
-            disabled={busy || !valid || (Boolean(source) && !dirty)}
-            className={cropPrimaryClass}
-          >
-            {busy ? '保存中…' : source ? '另存新配置' : '添加配置'}
-          </button>
-        </footer>
-      </form>
-
-      {discardOpen ? (
-        <CropBindingConfirmation
-          insideDrawer
-          title="放弃未保存的修改？"
-          description="关闭抽屉会丢弃当前输入，不会修改旧配置或当前模型。"
-          confirmLabel="放弃修改并关闭"
-          danger
-          onCancel={() => setDiscardOpen(false)}
-          onConfirm={onClose}
-        />
-      ) : null}
-    </dialog>,
-    document.body,
-  )
+      </>}
+    </form>
+    {step === 'draft' && !busy && <>
+      {issue && <p className="text-sm text-amber-900">{issue}</p>}
+      {draft && TESTABLE_DRAFT_STATUSES.has(draft.status) && <p className="text-sm text-slate-600">测试会发送真实请求，可能产生费用。</p>}
+      {draft?.status === 'testing' && <p role="status" className="text-sm text-slate-600">服务商仍在处理测试请求。</p>}
+      <div className="flex flex-wrap justify-end gap-2">
+        {draft && DELETABLE_DRAFT_STATUSES.has(draft.status) && draft.id !== rebuildTargetId && <button type="button" className={cropSecondaryClass} disabled={blocked} onClick={() => setConfirmation({ kind: 'delete', binding: draft })}>删除此草稿</button>}
+        {!stale && (!draft || draft.status === 'testing') && <button type="button" className={cropSecondaryClass} onClick={() => void execute(async () => { await onRefresh() }, true)}>重新读取</button>}
+        {draft && TESTABLE_DRAFT_STATUSES.has(draft.status) && <button type="button" className={cropPrimaryClass} disabled={blocked || Boolean(issue)} onClick={() => void execute(() => testAndActivate(draft))}>
+          {draft.status === 'failed' ? '重试测试' : '测试并启用'}
+        </button>}
+        {draft?.status === 'ready' && <button type="button" className={cropPrimaryClass} disabled={blocked || Boolean(issue)} onClick={() => void execute(() => activate(draft))}>启用配置</button>}
+      </div>
+    </>}
+  </AssignmentDrawer>
 }

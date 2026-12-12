@@ -14,11 +14,10 @@ from sqlalchemy.pool import NullPool
 from app.models import ModelBinding, ModelBindingStatus, ModelProviderModel, ModelProviderRevision
 from app.schemas.settings import ModelProviderModelInput, ModelProviderUpdate
 from app.services.imports.recognition import _freeze_binding, load_frozen_model
-from app.services.metadata.pipeline import _load_call
 from app.services.settings.model_providers import ModelProviderHttpGateway, _model_response, update_model_provider
-from app.services.settings.usage_accounting import ChatUsageContext
+from app.services.settings.usage_accounting import ModelCallContext
 from tests.conftest import TEST_DB_SYNC_URL
-from tests.test_chat_usage_recording import LocalResolver
+from tests.test_provider_probe_errors import LocalResolver
 from tests.test_crop_model_settings import ADMIN, ADMIN_ID, CHAT_MODEL, _seed_provider
 
 pytestmark = pytest.mark.usefixtures("clean_business_tables")
@@ -37,13 +36,12 @@ async def setup_model(db):
     provider = await _seed_provider(db)
     revision = await db.scalar(select(ModelProviderRevision).where(ModelProviderRevision.provider_id == provider.id))
     binding = ModelBinding(
-        purpose="question_split", provider_id=provider.id, provider_revision_id=revision.id,
+        purpose="question_extract_vision", provider_id=provider.id, provider_revision_id=revision.id,
         model_name=CHAT_MODEL, parameters={"max_output_tokens": 256, "context_window": 8192, "api_path": "/chat/completions"},
         config_version=1, status=ModelBindingStatus.active, created_by=ADMIN_ID, updated_by=ADMIN_ID,
     )
     db.add(binding)
     model = await db.scalar(select(ModelProviderModel).where(ModelProviderModel.provider_id == provider.id, ModelProviderModel.model_id == CHAT_MODEL))
-    model.input_price_per_mtok_micros, model.output_price_per_mtok_micros = 2500000, 10000000
     await db.commit()
     return provider, binding, model
 
@@ -52,9 +50,7 @@ async def save_runtime(db, provider, **changes):
     rows = (await db.scalars(select(ModelProviderModel).where(ModelProviderModel.provider_id == provider.id))).all()
     configs = []
     for row in rows:
-        values = _model_response(row).model_dump(
-            exclude={"provider_model_id", "input_price", "output_price", "price_updated_at"}
-        )
+        values = _model_response(row).model_dump()
         if row.model_id == CHAT_MODEL:
             values.update(changes)
         configs.append(ModelProviderModelInput.model_validate(values))
@@ -65,7 +61,7 @@ async def save_runtime(db, provider, **changes):
 
 
 @pytest.mark.asyncio
-async def test_saved_runtime_updates_old_task_without_rebinding_or_changing_prices(db_session):
+async def test_saved_runtime_updates_old_task_without_rebinding(db_session):
     provider, binding, model = await setup_model(db_session)
     snapshot = await _freeze_binding(db_session, "question_split", images=True)
     original = deepcopy(snapshot)
@@ -73,15 +69,12 @@ async def test_saved_runtime_updates_old_task_without_rebinding_or_changing_pric
     saved = await save_runtime(db_session, provider, context_window=500000, max_output_tokens=128000,
         supports_reasoning=True, thinking_levels=["off", "minimal", "low", "medium", "high", "xhigh", "max"], default_thinking_level="max")
     assert next(item for item in saved.provider.models if item.id == CHAT_MODEL).context_window == 500000
-    call = await db_session.run_sync(lambda db: load_frozen_model(db, snapshot, images=True))
-    metadata_call = await _load_call(db_session, snapshot)
-    for actual in (call, metadata_call):
-        assert (actual.context_window, actual.max_output_tokens, actual.default_thinking_level) == (500000, 128000, "max")
-        assert actual.revision_id == binding.provider_revision_id
+    call = await db_session.run_sync(lambda db: load_frozen_model(db, snapshot, purpose="question_split", images=True))
+    assert (call.context_window, call.max_output_tokens, call.default_thinking_level) == (500000, 128000, "max")
+    assert call.revision_id == binding.provider_revision_id
     assert snapshot == original
     assert binding.parameters == old_binding and binding.config_version == 1
     await db_session.refresh(model)
-    assert (model.input_price_per_mtok_micros, model.output_price_per_mtok_micros) == (2500000, 10000000)
 
 
 @pytest.mark.asyncio
@@ -120,15 +113,13 @@ async def test_every_real_request_uses_latest_model_limit_and_thinking(db_sessio
         }
         return httpx.Response(200, json=bodies[style])
     # 用量记录器另有真实数据库回归；此处只观察实际发出的 HTTP 参数。
-    from app.services.settings import model_providers
     async def no_record(*args, **kwargs):
         pass
-    monkeypatch.setattr(model_providers, "record_chat_attempt_async", no_record)
     gateway = ModelProviderHttpGateway(resolver=LocalResolver(), transport=httpx.MockTransport(respond), runtime_session_factory=runtime_sessions)
-    usage = ChatUsageContext(purpose="question_split", provider_id=provider.id, binding_id=binding.id)
+    usage = ModelCallContext(role="question_extract_vision", purpose="question_split", provider_id=provider.id, binding_id=binding.id)
     async def invoke():
         await gateway.chat(api_url="http://127.0.0.1:3123/v1", api_key="offline-placeholder", model=CHAT_MODEL,
-            messages=[{"role": "user", "content": "{}"}], max_output_tokens=256, api_style=style, usage=usage)
+            messages=[{"role": "user", "content": "{}"}], max_output_tokens=256, api_style=style, context=usage)
     await asyncio.to_thread(lambda: asyncio.run(invoke()))
     await save_runtime(db_session, provider, context_window=500000, max_output_tokens=128000,
         supports_reasoning=True, thinking_levels=["max"], default_thinking_level="max")

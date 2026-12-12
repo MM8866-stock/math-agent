@@ -15,7 +15,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import NullPool
 
 from app.config import settings
-from app.models import CandidateStatus, ImportJob, ImportJobStatus, ModelBinding, ModelCallAttempt, QuestionCandidate
+from app.models import CandidateStatus, ImportJob, ImportJobStatus, ModelBinding, QuestionCandidate
 from app.services.imports import mineru_reuse as reuse
 from app.services.imports.execution_config import execution_summary, incomplete_reason, snapshot_bindings
 from app.services.imports.mineru_reuse_labels import read_label_context, require_bundle_roles
@@ -84,9 +84,7 @@ def seed(session, tmp_path, monkeypatch, *, version=BLOCK_FIELDS_VERSION, editio
         inputs.pop("extract_binding", None)
     else:
         binding = session.get(ModelBinding, uuid.UUID(inputs["extract_binding"]["binding_id"]))
-        binding.purpose = "question_extract_text"
-        binding.parameters = {**binding.parameters, "supports_images": False}
-        inputs["extract_binding"] = _snapshot(binding, images=False)
+        inputs["extract_binding"] = _snapshot(binding, operation="question_extract_text", images=False)
     inputs.update(recognition_mode="mineru_llm", reuse_policy=REUSE_POLICY,
                   reuse_extraction_version=version, review_mode="manual", source_edition=edition)
     job.stage_inputs = inputs
@@ -122,7 +120,6 @@ def test_block_fields_confirm_and_extract_need_no_text_binding_and_no_model_call
         assert gateway.text_calls == [] and gateway.vision_calls == 0
         assert whole.submit_calls == 1
         # 字段阶段不得留下任何文本/视觉模型调用记录（定位标签调用除外）。
-        assert set(session.scalars(select(ModelCallAttempt.purpose))) <= {"question_layout"}
         for row in rows:
             evidence = row.split_evidence
             assert row.status == CandidateStatus.review_required

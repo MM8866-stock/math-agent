@@ -17,6 +17,7 @@ import uuid
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
+from app.clients.split_constants import QUESTION_SPLIT_PURPOSE
 from app.models import (
     AuditEvent,
     CandidateStatus,
@@ -135,7 +136,7 @@ def run_split(
         if not isinstance(frozen, dict):
             raise ImportStageError("SPLIT_CONFIG_MISSING", "旧任务缺少切题执行配置，请显式按当前配置重新处理", retryable=False)
         try:
-            model = load_frozen_model(db, frozen, images=False)
+            model = load_frozen_model(db, frozen, purpose=QUESTION_SPLIT_PURPOSE, images=False)
         except BusinessError as exc:
             raise ImportStageError("SPLIT_CONFIG_UNAVAILABLE", exc.message, retryable=False) from None
         markdown = reorder_markdown_by_marker_order(
@@ -158,7 +159,6 @@ def run_split(
             model,
             content_list=content_list,
             before_call=before_model_call,
-            task_id=job_id,
         )
         # 切题只走 LLM：规则切题不作为兜底，非模型产出的题块一律拒绝发布。
         _assert_model_split_result(chunks)

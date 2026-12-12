@@ -14,7 +14,6 @@ from app.services.imports.embedding_snapshot import freeze_embedding_binding_sna
 from app.services.imports.execution_config import inherit_config
 from app.services.imports.llm_question_split import load_active_split_model
 from app.services.imports.recognition import _freeze_binding, freeze_region_selection, load_frozen_model
-from app.services.metadata.pipeline import _load_call
 from app.services.questions.embeddings import (
     EmbeddingRepositoryError,
     active_embedding_snapshot,
@@ -24,7 +23,6 @@ from app.services.settings.model_capabilities import current_capabilities, runti
 from app.services.settings.model_providers import ModelProviderHttpGateway, update_model_provider
 from app.utils.errors import BusinessError, ErrorCode
 from tests.test_crop_model_settings import ADMIN, ADMIN_ID, EMBEDDING_MODEL, _seed_provider
-from tests.test_execution_config import seed_chat
 from tests.test_provider_runtime_parameters import setup_model
 
 pytestmark = pytest.mark.usefixtures("clean_business_tables")
@@ -42,14 +40,13 @@ async def _replace_models(db, provider, models):
         provider_id=provider.id,
         body=ModelProviderUpdate(
             version=provider.version,
-            api_url="http://127.0.0.1:8317/v1",
             models=models,
         ),
         actor=ADMIN,
         gateway=gateway,
     )
     await db.commit()
-    gateway.resolve_target.assert_awaited_once_with("http://127.0.0.1:8317/v1")
+    gateway.resolve_target.assert_not_awaited()
     gateway.probe_chat.assert_not_awaited()
     gateway.probe_embedding.assert_not_awaited()
     return result
@@ -84,13 +81,11 @@ async def test_removed_chat_model_blocks_new_tasks_but_keeps_frozen_connection(d
     with pytest.raises(BusinessError):
         await _freeze_binding(db_session, "question_split", images=True)
 
-    frozen = await db_session.run_sync(lambda db: load_frozen_model(db, snapshot, images=True))
-    metadata = await _load_call(db_session, snapshot)
-    for call in (frozen, metadata):
-        assert call.api_url == old_url
-        assert call.model_name == model.model_id
-        assert call.revision_id == old_revision
-        assert call.max_output_tokens == expected_limit
+    frozen = await db_session.run_sync(lambda db: load_frozen_model(db, snapshot, purpose="question_split", images=True))
+    assert frozen.api_url == old_url
+    assert frozen.model_name == model.model_id
+    assert frozen.revision_id == old_revision
+    assert frozen.max_output_tokens == expected_limit
     assert snapshot == original
 
 
@@ -164,8 +159,8 @@ async def test_removed_embedding_blocks_current_but_resolves_original_snapshot(d
 
 @pytest.mark.asyncio
 async def test_inherit_checks_frozen_embedding_credentials_after_catalog_removal(db_session, monkeypatch):
+    await setup_model(db_session)
     provider, _binding = await _seed_embedding(db_session)
-    await seed_chat(db_session)
     monkeypatch.setattr(settings, "MINERU_TOKEN", "offline-placeholder")
     monkeypatch.setattr("app.services.imports.recognition._decrypt_text", lambda _: "offline-placeholder")
     monkeypatch.setattr("app.services.imports.recognition._decrypt_headers", lambda _: {})

@@ -2,8 +2,7 @@
 
 每次真实 HTTP 请求前先持久预约、请求后立即结算：确认未出站才 released，已出站按
 consumed／unknown 保守记账；预约拿不到时 run 失败并记录明确 error_code。超时取绑定
-超时与 deadline 剩余时间中的较小值，deadline 已过不再发新请求。用量记录失败会在 run
-结果里暴露 `usage_recording_failed`，不吞掉。
+超时与 deadline 剩余时间中的较小值，deadline 已过不再发新请求。
 """
 
 from __future__ import annotations
@@ -15,15 +14,16 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 
 from app.config import settings
 from app.clients.split_constants import (
     METADATA_ANALYZE_PURPOSE,
     METADATA_REVIEW_PURPOSE,
+    REVIEW_PURPOSE,
+    SECONDARY_REVIEW_PURPOSE,
 )
-from app.models import ModelBinding, ModelProvider, ModelProviderRevision, Question
-from app.models.model_call_attempt import ModelCallAttempt
+from app.models import ModelBinding, ModelBindingStatus, ModelProvider, ModelProviderRevision, Question
 from app.models.question_metadata import (
     MetadataTaxonomyVersion,
     QuestionMetadataRun,
@@ -33,11 +33,10 @@ from app.services.imports.llm_question_split import (
     _decrypt_headers,
     _decrypt_text,
 )
-from app.services.imports.recognition import binding_images_ok
 from app.services.metadata import budget, jobs, prompts
 from app.services.metadata.application import _resolve_rubric, save_model_assessment
 from app.services.metadata.catalog import load_catalog_seed
-from app.services.metadata.import_config import validate_import_model_config
+from app.services.metadata.import_config import MODEL_CONFIG_SCHEMA, validate_import_model_config
 from app.services.metadata.schemas import validate_analysis_payload, validate_review_payload
 from app.services.metadata.snapshot import (
     MetadataRunFailure,
@@ -46,19 +45,14 @@ from app.services.metadata.snapshot import (
     metadata_error,
 )
 from app.services.settings.model_providers import get_model_http_gateway
-from app.services.settings.usage_accounting import ChatUsageContext
+from app.services.settings.usage_accounting import ModelCallContext
 from app.utils.errors import BusinessError, ErrorCode
 from app.utils.tracing import trace_context
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_WORKER_ID = "metadata-worker"
-USAGE_RECORDING_FAILED = "usage_recording_failed"
 _KEY_FIGURE_ROLES = ("stem", "solution", None)
-_PURPOSE_LABELS = {
-    METADATA_ANALYZE_PURPOSE: "元数据分析",
-    METADATA_REVIEW_PURPOSE: "元数据复核",
-}
 
 
 @dataclass(frozen=True)
@@ -68,7 +62,6 @@ class PipelineResult:
     generation: int | None = None
     error_code: str | None = None
     calls: int = 0
-    usage_recording_failed: bool = False
     assessment_id: uuid.UUID | None = None
     stop_reason: str | None = None
 
@@ -79,7 +72,6 @@ class _RunState:
     generation: int
     deadline_at: datetime | None
     calls: int = 0
-    usage_recording_failed: bool = False
     assessment_id: uuid.UUID | None = None
     extras: dict = field(default_factory=dict)
 
@@ -95,72 +87,90 @@ def _requires_images(figures: list[dict]) -> bool:
 
 
 async def _freeze_binding(
-    db, *, images_required: bool, purpose: str = METADATA_ANALYZE_PURPOSE
+    db, *, images_required: bool, role: str = REVIEW_PURPOSE, purpose: str = METADATA_ANALYZE_PURPOSE,
 ) -> dict:
-    """冻结指定用途的绑定；没有生效绑定或图片能力不满足时明确失败，不回退。
+    """为当前业务动作独立冻结其角色与流程。"""
+    from app.services.settings.model_capabilities import current_capabilities
 
-    首轮分析与定向复核各自独立解析与冻结（计划 §4.2）：复核绑定未启用时按
-    ``metadata_model_unavailable`` 明确失败，不回退到首轮绑定，也不改用未批准的模型。
-    """
-
-    label = _PURPOSE_LABELS.get(purpose)
-    if label is None:
-        raise metadata_error(
-            ErrorCode.VALIDATION_ERROR, "模型用途不合法", purpose=purpose
-        )
     binding = await db.scalar(
         select(ModelBinding).where(
-            ModelBinding.purpose == purpose,
-            ModelBinding.status == ModelBindingStatus_active(),
+            ModelBinding.purpose == role,
+            ModelBinding.status == ModelBindingStatus.active,
         )
     )
     if binding is None or not binding.is_enabled:
         raise MetadataRunFailure(
-            "metadata_model_unavailable",
-            f"尚未启用{label}用途的模型绑定",
+            ("secondary_review_unconfigured" if binding is None else "secondary_review_disabled")
+            if role == SECONDARY_REVIEW_PURPOSE else "metadata_model_unavailable",
+            "尚未启用审核与分析模型",
             retryable=True,
         )
     provider = await db.get(ModelProvider, binding.provider_id)
-    if provider is None or not provider.is_enabled:
+    if provider is None or not provider.is_enabled or not provider.api_key_ciphertext or not provider.api_base_url:
         raise MetadataRunFailure(
-            "metadata_model_unavailable", f"{label}绑定的服务商已停用", retryable=True
+            "metadata_model_unavailable", "审核与分析模型的服务商已停用", retryable=True
         )
-    supports_images = await binding_images_ok(db, binding)
+    capabilities = await current_capabilities(db, binding)
+    if capabilities.get("supports_chat") is False:
+        raise MetadataRunFailure("metadata_model_unavailable", "审核与分析模型已不支持对话")
+    supports_images = capabilities.get("supports_images") is True
     if images_required and not supports_images:
         raise MetadataRunFailure(
             "metadata_model_lacks_images",
             "题目含关键附图，但绑定的模型不支持图片；请改用支持图片的模型",
             details={"binding_id": str(binding.id)},
         )
-    from app.services.settings.process_policies import current_policy
-    from app.services.settings.model_capabilities import current_capabilities, model_request_parameters
-    policy = await current_policy(db, purpose)
-    capabilities = await current_capabilities(db, binding)
-    parameters = {**policy.parameters, "api_path": (binding.parameters or {}).get("api_path", "/chat/completions")}
-    parameters = model_request_parameters(parameters, capabilities)
-    return {
-        "purpose": binding.purpose,
+    return await _freeze_process(db, {
+        "role": role,
         "binding_id": str(binding.id),
         "config_version": binding.config_version,
         "model_name": binding.model_name,
         "provider_id": str(provider.id),
         "provider_version": provider.version,
-        "supports_images": bool(supports_images),
+        "supports_images": supports_images,
+        "model_capabilities": capabilities,
+    }, purpose, (binding.parameters or {}).get("api_path", "/chat/completions"))
+
+
+async def _freeze_process(db, model, purpose, api_path):
+    from app.services.settings.model_capabilities import model_request_parameters
+    from app.services.settings.process_policies import current_policy
+
+    policy = await current_policy(db, model["role"], operation=purpose)
+    parameters = model_request_parameters({**policy.parameters, "api_path": api_path}, model["model_capabilities"])
+    return {
+        **model,
+        "purpose": purpose,
         "request_parameters": parameters,
         "process_policy_version": policy.version,
-        "model_capabilities": capabilities,
     }
 
 
 async def freeze_run_models(db, payload):
-    """记录创建时的两种用途；不可用也冻结为不可用，不在排队后换模型。"""
-    result = {"model_config_schema": "metadata-model-config-v1", "catalog_context_limit_chars": int(settings.METADATA_CATALOG_CONTEXT_LIMIT_CHARS)}
-    for key, purpose in (("model", METADATA_ANALYZE_PURPOSE), ("review_model", METADATA_REVIEW_PURPOSE)):
-        try:
-            result[key] = await _freeze_binding(db, purpose=purpose, images_required=False)
-        except (BusinessError, MetadataRunFailure):
-            result[key] = None
-            result[key + "_error"] = "创建任务时该用途配置不可用，请配置后显式新建分析"
+    """分别冻结一次分析和可选的条件复核。"""
+    result: dict = {
+        "model_config_schema": MODEL_CONFIG_SCHEMA,
+        "catalog_context_limit_chars": settings.METADATA_CATALOG_CONTEXT_LIMIT_CHARS,
+        "model": None,
+        "review_model": None,
+    }
+    try:
+        model = await _freeze_binding(db, images_required=False)
+    except (BusinessError, MetadataRunFailure):
+        result["model_error"] = "创建任务时审核与分析模型不可用，请配置后显式新建分析"
+        return result
+    result["model"] = model
+    try:
+        result["review_model"] = await _freeze_binding(
+            db, role=SECONDARY_REVIEW_PURPOSE, purpose=METADATA_REVIEW_PURPOSE, images_required=True,
+        )
+    except MetadataRunFailure as exc:
+        result["review_model_skip_reason"] = (
+            exc.error_code if exc.error_code in {"secondary_review_unconfigured", "secondary_review_disabled"}
+            else "secondary_review_unavailable"
+        )
+    except BusinessError:
+        result["review_model_skip_reason"] = "secondary_review_unavailable"
     return result
 
 
@@ -174,50 +184,42 @@ def recorded_run_model(run, key, *, images_required=False):
     return value
 
 
-def ModelBindingStatus_active():
-    """延迟导入避免与 settings 包形成循环依赖。"""
-
-    from app.models.model_binding import ModelBindingStatus
-
-    return ModelBindingStatus.active
-
-
 async def _load_call(db, snapshot: dict) -> SplitModelCall:
     """按冻结快照读取凭证（不跟随后续切换），并把输出格式固定为 json_object。"""
 
     binding_id = uuid.UUID(str(snapshot["binding_id"]))
-    binding = await db.get(ModelBinding, binding_id)
-    if binding is None or binding.config_version != int(snapshot["config_version"]) or not binding.is_enabled:
+    role = snapshot["role"]
+    binding = await db.get(ModelBinding, binding_id, populate_existing=True)
+    if (binding is None or binding.config_version != snapshot["config_version"] or not binding.is_enabled
+            or binding.purpose != role
+            or str(binding.provider_id) != snapshot["provider_id"] or binding.model_name != snapshot["model_name"]):
         raise MetadataRunFailure(
             "metadata_model_unavailable",
             "冻结的模型配置已被替换或停用，请重新发起分析",
             retryable=True,
         )
-    provider = await db.get(ModelProvider, binding.provider_id)
+    enabled = await db.scalar(select(ModelBinding.is_enabled).where(
+        ModelBinding.purpose == role, ModelBinding.status == ModelBindingStatus.active,
+    ))
+    if enabled is not True:
+        raise MetadataRunFailure("metadata_model_unavailable", "审核与分析角色已停用", retryable=True)
+    provider = await db.get(ModelProvider, binding.provider_id, populate_existing=True)
     if provider is None or not provider.is_enabled:
         raise MetadataRunFailure("metadata_model_unavailable", "冻结的服务商已停用", retryable=True)
     revision = await db.scalar(
         select(ModelProviderRevision).where(
             ModelProviderRevision.provider_id == provider.id,
-            ModelProviderRevision.provider_version
-            == int(snapshot.get("provider_version") or provider.version),
-        )
+            ModelProviderRevision.provider_version == snapshot["provider_version"],
+        ).execution_options(populate_existing=True)
     )
     if revision is None or revision.revoked_at is not None or not revision.api_key_ciphertext or not revision.api_base_url:
         raise MetadataRunFailure(
             "metadata_model_unavailable", "冻结的模型凭证不可用", retryable=True
         )
-    # 兼容旧快照：缺少的字段从同版本绑定补齐，不把管理员配置静默改成默认值。
-    parameters = {**(binding.parameters or {})}
-    frozen_parameters = snapshot.get("request_parameters")
-    if isinstance(frozen_parameters, dict):
-        parameters.update(frozen_parameters)
-    if snapshot.get("process_policy_version") is not None:
-        if not isinstance(frozen_parameters, dict) or not {"temperature", "top_p", "max_input_chars", "max_output_tokens", "timeout_seconds", "max_attempts", "api_path"}.issubset(frozen_parameters):
-            raise MetadataRunFailure("metadata_model_unavailable", "流程参数快照不完整，请显式新建分析")
-        parameters = frozen_parameters
     from app.services.settings.model_capabilities import runtime_capabilities, model_request_parameters
-    parameters = model_request_parameters(parameters, await runtime_capabilities(db, provider.id, binding.model_name))
+    parameters = model_request_parameters(
+        snapshot["request_parameters"], await runtime_capabilities(db, provider.id, binding.model_name),
+    )
     return SplitModelCall(
         binding_id=binding.id,
         config_version=binding.config_version,
@@ -226,14 +228,14 @@ async def _load_call(db, snapshot: dict) -> SplitModelCall:
         api_style=revision.api_style or "chat_completions",
         custom_headers=_decrypt_headers(revision.headers_ciphertext),
         model_name=binding.model_name,
-        temperature=float(parameters.get("temperature", 0.0) or 0.0),
-        top_p=float(parameters.get("top_p", 1.0) or 1.0),
+        temperature=float(parameters["temperature"]),
+        top_p=float(parameters["top_p"]),
         max_output_tokens=parameters["max_output_tokens"],
-        timeout_seconds=float(parameters.get("timeout_seconds", 120) or 120),
-        max_attempts=int(parameters.get("max_attempts", 1) or 1),
-        max_input_chars=int(parameters.get("max_input_chars", 24000) or 24000),
-        response_format="json_object",
-        api_path=str(parameters.get("api_path", "/chat/completions")),
+        timeout_seconds=float(parameters["timeout_seconds"]),
+        max_attempts=int(parameters["max_attempts"]),
+        max_input_chars=int(parameters["max_input_chars"]),
+        response_format=parameters["response_format"],
+        api_path=parameters["api_path"],
         provider_id=provider.id,
         revision_id=revision.id,
         context_window=parameters["context_window"],
@@ -296,18 +298,6 @@ async def _build_images(db, figures: list[dict]) -> list[tuple[str, str]]:
     return images
 
 
-async def _note_usage(db, *, run_id: uuid.UUID, logical_call_id: uuid.UUID) -> bool:
-    """确认本次逻辑调用是否留下了用量记录；缺失时由调用方暴露到 run 结果。"""
-
-    recorded = await db.scalar(
-        select(func.count(ModelCallAttempt.attempt_id)).where(
-            ModelCallAttempt.task_id == run_id,
-            ModelCallAttempt.logical_call_id == logical_call_id,
-        )
-    )
-    return bool(recorded)
-
-
 def _assert_import_analysis_enabled(run) -> None:
     """导入自动分析遵守执行时安全开关；不改变既有手动任务的生命周期。"""
     if (run.config_snapshot or {}).get("import_origin") and not settings.METADATA_ANALYSIS_ENABLED:
@@ -326,7 +316,7 @@ async def _call_once(
     logical_call_id: uuid.UUID,
     gateway,
 ) -> dict:
-    """一次出站：预约 → 请求 → 结算；每次请求恰好一条预约与一条用量记录。"""
+    """一次出站：预约 → 请求 → 结算。"""
 
     if kind not in budget.RESERVATION_KINDS:
         raise metadata_error(ErrorCode.VALIDATION_ERROR, "调用类型不合法", kind=kind)
@@ -357,14 +347,14 @@ async def _call_once(
             )
             await db.commit()
             raise MetadataRunFailure("metadata_deadline_exceeded", "任务超过总执行时限")
-    purpose = METADATA_REVIEW_PURPOSE if kind == "review" else METADATA_ANALYZE_PURPOSE
-    usage = ChatUsageContext(
-        purpose=purpose,
+    purpose = SECONDARY_REVIEW_PURPOSE if kind == "review" else METADATA_ANALYZE_PURPOSE
+    role = SECONDARY_REVIEW_PURPOSE if kind == "review" else REVIEW_PURPOSE
+    context = ModelCallContext(
+        role=role, purpose=purpose, task_id=state.run.id, logical_call_id=logical_call_id,
         provider_id=call.provider_id,
         binding_id=call.binding_id,
+        allow_fallback=kind == "review",  # 仅允许该二次审核绑定的已审批备用模型。
         revision_id=call.revision_id,
-        task_id=state.run.id,
-        logical_call_id=logical_call_id,
     )
     timeout_seconds = call.timeout_seconds
     if remaining is not None:
@@ -384,7 +374,7 @@ async def _call_once(
             timeout_seconds=timeout_seconds,
             api_style=call.api_style,
             custom_headers=call.custom_headers,
-            usage=usage,
+            context=context,
             **({"thinking_level": call.thinking_level} if getattr(call, "thinking_level", None) else {}),
         )
     except BaseException as exc:  # noqa: BLE001 - 结果不明一律保守记账
@@ -394,8 +384,6 @@ async def _call_once(
         await budget.settle_call(
             db, reservation, status=settled, generation=state.generation
         )
-        if not await _note_usage(db, run_id=state.run.id, logical_call_id=logical_call_id):
-            state.usage_recording_failed = True
         await db.commit()
         if not isinstance(exc, Exception):
             raise  # worker 中止不能伪装为正常失败；已提交的预约仍保守计费。
@@ -409,8 +397,6 @@ async def _call_once(
     await budget.settle_call(
         db, reservation, status="consumed", generation=state.generation
     )
-    if not await _note_usage(db, run_id=state.run.id, logical_call_id=logical_call_id):
-        state.usage_recording_failed = True
     await db.commit()
     if isinstance(payload, dict):
         return payload
@@ -440,11 +426,11 @@ async def _call_with_transport_retries(
     kind: str,
     gateway,
 ) -> str:
-    """同一逻辑调用的传输重试：复用 logical_call_id，受总预算与 deadline 约束。"""
+    """同一逻辑调用的传输重试：受总预算与 deadline 约束。"""
 
-    logical_call_id = uuid.uuid4()
     attempts = max(1, int(call.max_attempts))
     last_error: MetadataRunFailure | None = None
+    logical_call_id = uuid.uuid4()
     for _ in range(attempts):
         try:
             payload = await _call_once(
@@ -526,10 +512,7 @@ async def _run_metadata_pipeline(
             generation=claim.generation,
             status=status,
             error_code=error_code,
-            error_message=(
-                USAGE_RECORDING_FAILED if state.usage_recording_failed and error_message is None
-                else error_message
-            ),
+            error_message=error_message,
             stop_reason=stop_reason,
         )
         await db.commit()
@@ -543,7 +526,6 @@ async def _run_metadata_pipeline(
             run_id=run.id,
             generation=claim.generation,
             calls=state.calls,
-            usage_recording_failed=state.usage_recording_failed,
             assessment_id=state.assessment_id,
             stop_reason=state.extras.get("stop_reason"),
         )
@@ -560,7 +542,6 @@ async def _run_metadata_pipeline(
             generation=claim.generation,
             error_code=exc.error_code,
             calls=state.calls,
-            usage_recording_failed=state.usage_recording_failed,
         )
     except BusinessError as exc:  # 未预期业务错误：记为失败但不吞掉原因
         error_code = exc.code.value if hasattr(exc.code, "value") else str(exc.code)
@@ -576,7 +557,6 @@ async def _run_metadata_pipeline(
             generation=claim.generation,
             error_code=error_code,
             calls=state.calls,
-            usage_recording_failed=state.usage_recording_failed,
         )
 
 
@@ -593,8 +573,7 @@ async def _execute_pipeline(db, *, state: _RunState, call_loader, gateway) -> No
     await db.refresh(run, with_for_update=True)
     if run.generation != state.generation or run.status != "running":
         raise metadata_error(ErrorCode.METADATA_RESULT_STALE, "执行代次已过期或任务已终止")
-    if "import_origin" in (run.config_snapshot or {}):
-        validate_import_model_config(run.config_snapshot)
+    validate_import_model_config(run.config_snapshot, execution=True)
 
     snapshot = await build_question_snapshot(db, question, course_scope=run.course_scope)
     figures = await figure_snapshot_entries(db, question.id)
@@ -680,7 +659,7 @@ async def _execute_pipeline(db, *, state: _RunState, call_loader, gateway) -> No
     except MetadataRunFailure as first_error:
         if not first_error.repairable:
             raise
-        repair_messages = [
+        repair_messages: list[dict[str, object]] = [
             {"role": "system", "content": system_prompt},
             {
                 "role": "user",
@@ -704,23 +683,31 @@ async def _execute_pipeline(db, *, state: _RunState, call_loader, gateway) -> No
 
     review_payload = None
     review_frozen = None
+    review_call = None
+    review_skip_reason = None
     if validated.needs_review:
-        review_frozen = recorded_run_model(run, "review_model")
-        review_call = await call_loader(db, review_frozen)
-        run.config_snapshot = {**(run.config_snapshot or {}), "review_model": review_frozen}
-        await db.flush()
-        review_messages = [
-            {"role": "system", "content": system_prompt},
-            {
-                "role": "user",
-                "content": prompts.review_user_prompt(
-                    snapshot=snapshot.payload,
-                    catalog_text=catalog.text,
-                    first_round=validated.payload,
-                    issues=validated.issues,
-                ),
-            },
-        ]
+        review_frozen = run.config_snapshot["review_model"]
+        if review_frozen is None:
+            review_skip_reason = run.config_snapshot.get("review_model_skip_reason", "secondary_review_unconfigured")
+        else:
+            try:
+                review_call = await call_loader(db, review_frozen)
+            except MetadataRunFailure as exc:
+                if exc.error_code != "metadata_model_unavailable":
+                    raise
+                review_skip_reason = "secondary_review_unavailable"
+    if review_call is not None:
+        review_text = prompts.review_user_prompt(
+            snapshot=snapshot.payload,
+            catalog_text=catalog.text,
+            first_round=validated.payload,
+            issues=validated.issues,
+        )
+        review_messages: list[dict[str, object]] = [{"role": "system", "content": system_prompt}]
+        if images:
+            review_messages.extend(prompts.image_messages(text=review_text, images=images))
+        else:
+            review_messages.append({"role": "user", "content": review_text})
         review_raw = await _call_with_transport_retries(
             db, state, call=review_call, messages=review_messages, kind="review", gateway=gateway
         )
@@ -769,6 +756,7 @@ async def _execute_pipeline(db, *, state: _RunState, call_loader, gateway) -> No
                 for entry in figures
             ],
             "first_round": state.extras.get("first_round"),
+            **({"review_skip_reason": review_skip_reason} if review_skip_reason else {}),
         },
         issues=validated.issues,
         review_result=review_payload,

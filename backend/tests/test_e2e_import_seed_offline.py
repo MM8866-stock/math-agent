@@ -8,7 +8,7 @@ Everything here is simulated and must not be read as owned acceptance:
 * the AsyncSession is a local recorder that deliberately exposes only
   ``get/scalar/scalars/add/flush`` -- it has no ``commit``, ``rollback``,
   ``execute`` or ``connection`` at all;
-* ``create_model_provider``, ``update_model_price`` and the two freeze seams are
+* ``create_model_provider`` and the two freeze seams are
   replaced by stubs inside the child process.
 
 The tests therefore prove the seed's own authorization ordering, its exact
@@ -313,8 +313,7 @@ class ImportSeedOfflineTests(unittest.TestCase):
             import e2e_import_seed
             from app.models import ImportBatch, ImportJob, ModelBinding, ModelBindingStatus
             from app.services.imports import embedding_snapshot, recognition
-            from app.services.settings import model_providers, model_usage, process_policies
-            from e2e_fake_model_app import CHAT_MODEL, EMBEDDING_MODEL
+            from app.services.settings import model_providers, process_policies
             from e2e_import_transports import _derive_fixture_secrets
 
             calls = {}
@@ -326,17 +325,9 @@ class ImportSeedOfflineTests(unittest.TestCase):
             class Revision:
                 id = uuid.uuid4()
 
-            class ModelRow:
-                def __init__(self, model_id):
-                    self.model_id = model_id
-                    self.id = uuid.uuid4()
-
             async def fake_create_provider(db, *, body, actor, gateway):
                 calls['provider'] = (db, body, actor, gateway)
                 return Provider()
-
-            async def fake_update_price(db, *, provider_model_id, body, actor):
-                calls.setdefault('prices', []).append((db, provider_model_id))
 
             async def fake_current_policy(db, purpose):
                 calls['policy'] = (db, purpose)
@@ -352,7 +343,6 @@ class ImportSeedOfflineTests(unittest.TestCase):
                 calls.setdefault('snapshot', []).append(db)
 
             model_providers.create_model_provider = fake_create_provider
-            model_usage.update_model_price = fake_update_price
             process_policies.current_policy = fake_current_policy
             process_policies.patch_policy = fake_patch_policy
             recognition._freeze_binding = fake_freeze
@@ -361,17 +351,15 @@ class ImportSeedOfflineTests(unittest.TestCase):
             actor = Identity(user_id=uuid.uuid4(), role=UserRole.admin)
             db = RecordingSession(AdminRow())
             db.revision = Revision()
-            rows = [ModelRow(CHAT_MODEL), ModelRow(EMBEDDING_MODEL)]
-            db.rows = SimpleNamespace(all=lambda: rows)
             assert asyncio.run(e2e_import_seed.seed_import_configuration(db, actor=actor)) is None
 
             # The caller session is the only transaction owner: the seed uses the
-            # five allowed operations and never commits or opens its own engine.
-            assert db.calls == [('get', User, actor.user_id), ('scalar',), ('scalars',),
+            # allowed operations and never commits or opens its own engine.
+            assert db.calls == [('get', User, actor.user_id), ('scalar',),
                                 ('add',), ('add',), ('add',), ('flush',)], db.calls
             assert all(isinstance(item, ModelBinding) for item in db.added)
             assert [item.purpose for item in db.added] == [
-                'question_layout', 'question_review', 'question_embedding']
+                'question_extract_vision', 'question_review', 'question_embedding']
             for item in db.added:
                 assert item.status is ModelBindingStatus.active and item.is_enabled is True
                 assert item.created_by == actor.user_id and item.updated_by == actor.user_id
@@ -383,8 +371,6 @@ class ImportSeedOfflineTests(unittest.TestCase):
             provider_db, body, provider_actor, gateway = calls['provider']
             assert provider_db is db and provider_actor is actor and gateway is not None
             assert body.api_key == secrets.model_key and body.api_url == grant['fake_url']
-            assert [item for item in calls['prices']] == [
-                (db, rows[0].id), (db, rows[1].id)], calls['prices']
             assert calls['policy'] == (db, 'question_review')
             assert calls['policy_patch'] == (
                 db, 'question_review', {'version': 7, 'parameters': {'pdf_thinking_level': 'off'}}, actor,
@@ -447,7 +433,7 @@ class ImportSeedOfflineTests(unittest.TestCase):
                            if isinstance(node.func, ast.Attribute)
                            and isinstance(node.func.value, ast.Name)
                            and node.func.value.id == 'db'}
-        self.assertEqual(session_methods, {'get', 'scalar', 'scalars', 'add', 'flush'})
+        self.assertEqual(session_methods, {'get', 'scalar', 'add', 'flush'})
 
         source = SEED.read_text(encoding='utf-8')
         for forbidden in ('ImportJob', 'ImportBatch', 'ImportBatchItem', 'ProcessingArtifact',

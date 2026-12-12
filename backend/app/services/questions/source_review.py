@@ -104,7 +104,8 @@ def assert_mineru_actor(db: Session, job, identity, *, batch=_BATCH_NOT_LOADED) 
     if job_type_value != ImportJobType.initial_import.value:
         raise BusinessError(ErrorCode.PERMISSION_DENIED, "无权访问该导入任务的未发布材料")
     if batch is _BATCH_NOT_LOADED:
-        batch = db.get(ImportBatch, getattr(job, "batch_id", None))
+        batch_id = getattr(job, "batch_id", None)
+        batch = db.get(ImportBatch, batch_id) if batch_id is not None else None
     if batch is None or batch.created_by != getattr(identity, "user_id", None):
         raise BusinessError(ErrorCode.PERMISSION_DENIED, "无权访问该导入任务的未发布材料")
 

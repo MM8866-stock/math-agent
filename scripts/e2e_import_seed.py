@@ -38,16 +38,14 @@ async def seed_import_configuration(db, *, actor) -> None:
     from sqlalchemy import select
     from app.auth.identity import Identity, UserRole
     from app.clients.embedding_constants import EMBEDDING_DIMENSION, QUESTION_EMBEDDING_PURPOSE
-    from app.clients.split_constants import LAYOUT_PURPOSE, REVIEW_PURPOSE
-    from app.models import ModelBinding, ModelBindingStatus, ModelProviderModel, ModelProviderRevision
+    from app.clients.split_constants import LAYOUT_PURPOSE, REVIEW_PURPOSE, VISION_PURPOSE
+    from app.models import ModelBinding, ModelBindingStatus, ModelProviderRevision
     from app.models.browser_auth import User
-    from app.schemas.model_hub import ModelPriceUpdate
     from app.schemas.process_policy import ProcessPolicyPatch
     from app.schemas.settings import ModelProviderCreate, ModelProviderModelInput
     from app.services.imports.embedding_snapshot import freeze_embedding_binding_snapshot
     from app.services.imports.recognition import PIPELINE_MINERU_REGION, _freeze_binding
     from app.services.settings.model_providers import create_model_provider, get_model_http_gateway
-    from app.services.settings.model_usage import update_model_price
     from app.services.settings.process_policies import current_policy, patch_policy
     from e2e_fake_model_app import CHAT_MODEL, EMBEDDING_MODEL
 
@@ -80,20 +78,8 @@ async def seed_import_configuration(db, *, actor) -> None:
     ))
     if revision is None:
         raise RuntimeError('E2E_IMPORT_SEED: provider revision missing')
-    rows = (await db.scalars(select(ModelProviderModel).where(
-        ModelProviderModel.provider_id == provider.id,
-        ModelProviderModel.model_id.in_((CHAT_MODEL, EMBEDDING_MODEL)),
-    ))).all()
-    if {row.model_id for row in rows} != {CHAT_MODEL, EMBEDDING_MODEL} or len(rows) != 2:
-        raise RuntimeError('E2E_IMPORT_SEED: provider models missing')
-    for row in rows:
-        live()
-        await update_model_price(db, provider_model_id=row.id,
-                                 body=ModelPriceUpdate(input_price='0', output_price='0',
-                                                       backfill_unpriced=False), actor=actor)
-
     now = datetime.now(timezone.utc)
-    for purpose in (LAYOUT_PURPOSE, REVIEW_PURPOSE, QUESTION_EMBEDDING_PURPOSE):
+    for purpose in (VISION_PURPOSE, REVIEW_PURPOSE, QUESTION_EMBEDDING_PURPOSE):
         binding_id = uuid.uuid4()
         is_embedding = purpose == QUESTION_EMBEDDING_PURPOSE
         parameters = ({'dimension': EMBEDDING_DIMENSION, 'encoding_format': 'float',

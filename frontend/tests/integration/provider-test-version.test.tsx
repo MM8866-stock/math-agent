@@ -22,7 +22,7 @@ const successTest = {
   tested_at: '2026-07-14T00:00:00Z',
   version: 5,
   probe_kind: 'chat',
-  purpose: 'question_split',
+  purpose: 'question_extract_vision',
   model_name: 'vision-chat',
   failure_reason: null,
 }
@@ -196,7 +196,7 @@ describe('provider list connection tests', () => {
     await user.click(screen.getByRole('button', { name: '测试连接' }))
 
     expect(await screen.findByText('接口地址不存在（HTTP 404），请确认地址、路径与模型名。')).toBeVisible()
-    expect(await screen.findByText('操作结果已返回，但配置列表刷新失败，请刷新页面确认最新状态。')).toBeVisible()
+    expect(await screen.findByText('操作结果已返回，但配置列表刷新失败，请重新读取后再操作。')).toBeVisible()
     expect(screen.queryByText(/连接成功/)).not.toBeInTheDocument()
   })
 })
@@ -250,7 +250,7 @@ describe('provider setup dialog version adoption', () => {
                 version: 7,
                 tested_at: '2026-07-14T00:00:00Z',
                 probe_kind: 'chat',
-                purpose: 'question_split',
+                purpose: 'question_extract_vision',
                 model_name: 'vision-chat',
                 failure_reason: 'http_401',
               },
@@ -439,25 +439,26 @@ describe('provider setup dialog mutual exclusion', () => {
   })
 })
 
-it('keeps the saved version when refreshing the parent list fails', async () => {
-  const testBodies: unknown[] = []
+it('locks saved writes and tests until a read-only refresh recovers', async () => {
+  const patched = vi.fn(() => HttpResponse.json(provider({ version: 8 })))
+  const tested = vi.fn(() => HttpResponse.json({ ...successTest, version: 9 }))
   server.use(
-    http.patch(`${BASE}/settings/model-providers/provider-1`, () =>
-      HttpResponse.json(provider({ version: 8 })),
-    ),
-    http.post(`${BASE}/settings/model-providers/provider-1/test`, async ({ request }) => {
-      testBodies.push(await request.json())
-      return HttpResponse.json({ ...successTest, version: 9 })
-    }),
+    http.patch(BASE + '/settings/model-providers/provider-1', patched),
+    http.post(BASE + '/settings/model-providers/provider-1/test', tested),
   )
   const user = userEvent.setup()
-  const onSaved = vi.fn().mockRejectedValue(new Error('refresh failed'))
-  render(<ProviderSetupDialog provider={provider()} onClose={vi.fn()} onSaved={onSaved} />)
+  const onSaved = vi.fn().mockRejectedValueOnce(new Error('refresh failed')).mockResolvedValue(undefined)
+  const onClose = vi.fn()
+  render(<ProviderSetupDialog provider={provider()} onClose={onClose} onSaved={onSaved} />)
   await user.click(screen.getByRole('button', { name: '保存服务' }))
-  await waitFor(() => expect(onSaved).toHaveBeenCalled())
-  await waitFor(() => expect(screen.getByRole('button', { name: '测试已保存配置' })).toBeEnabled())
-  await user.click(screen.getByRole('button', { name: '测试已保存配置' }))
-  await waitFor(() => expect(testBodies).toEqual([{ version: 8 }]))
+  const reload = await screen.findByRole('button', { name: '重新读取' })
+  expect(screen.getByRole('button', { name: '测试已保存配置' })).toBeDisabled()
+  expect(screen.getByRole('button', { name: '保存服务' })).toBeDisabled()
+  await user.click(reload)
+  await waitFor(() => expect(onClose).toHaveBeenCalledOnce())
+  expect(onSaved).toHaveBeenCalledTimes(2)
+  expect(patched).toHaveBeenCalledOnce()
+  expect(tested).not.toHaveBeenCalled()
 })
 
 describe('provider configuration decoupling', () => {
@@ -469,7 +470,9 @@ describe('provider configuration decoupling', () => {
     if (field === '请求头') {
       await user.click(screen.getByRole('button', { name: '高级设置' }))
       await user.click(screen.getByRole('button', { name: /添加请求头/ }))
+      await user.click(screen.getByRole('button', { name: '关闭' }))
     } else {
+      if (field === '显示别名') await user.click(screen.getByRole('button', { name: 'vision-chat' }))
       await user.type(screen.getByLabelText(new RegExp(field)), 'changed')
     }
     const button = screen.getByRole('button', { name: '测试已保存配置' })
@@ -480,30 +483,38 @@ describe('provider configuration decoupling', () => {
   })
 
   it('preserves capabilities and URL through protocol round trips and cancellation', async () => {
-    const original = provider({ models: [model('vision-chat', { supports_embeddings: true })] })
+    const original = provider({
+      models: [model('vector-model', { supports_chat: false, supports_images: false, supports_embeddings: true })],
+    })
     const user = userEvent.setup()
     const { onClose } = renderDialog(original)
+    await user.click(screen.getByRole('button', { name: 'vector-model' }))
+    const vector = screen.getByRole('radio', { name: '向量' })
     await user.selectOptions(screen.getByLabelText(/接口格式/), 'responses')
     expect(screen.getByRole('button', { name: '保存服务' })).toBeDisabled()
-    expect(screen.getByText(/当前接口格式不支持向量请求，请单独取消/)).toBeVisible()
-    expect(screen.getByRole('checkbox', { name: '向量' })).toBeChecked()
+    expect(screen.getByRole('alert')).toHaveTextContent('当前接口格式不支持向量请求')
+    expect(vector).toBeChecked()
+    expect(vector).toBeDisabled()
     await user.selectOptions(screen.getByLabelText(/接口格式/), 'chat_completions')
-    expect(screen.getByRole('checkbox', { name: '向量' })).toBeChecked()
+    expect(vector).toBeChecked()
+    expect(vector).toBeEnabled()
     expect(screen.getByLabelText(/接口地址/)).toHaveValue(original.api_url)
     expect(screen.getByRole('button', { name: '测试已保存配置' })).toBeEnabled()
     await user.click(screen.getByRole('button', { name: '取消' }))
     expect(onClose).toHaveBeenCalledOnce()
-    expect(original.models[0].supports_embeddings).toBe(true)
   })
 
   it('lets users explicitly clear unsupported vector capability without changing model ID', async () => {
     const user = userEvent.setup()
     renderDialog(provider({ models: [model('vision-chat', { supports_embeddings: true })] }))
+    await user.click(screen.getByRole('button', { name: 'vision-chat' }))
     await user.selectOptions(screen.getByLabelText(/接口格式/), 'anthropic_messages')
-    const checkbox = screen.getByRole('checkbox', { name: '向量' })
-    expect(checkbox).toBeEnabled()
-    await user.click(checkbox)
-    expect(checkbox).not.toBeChecked()
+    const vector = screen.getByRole('radio', { name: '向量' })
+    expect(vector).toBeDisabled()
+    const vision = screen.getByRole('radio', { name: '多模态视觉' })
+    await user.click(vision)
+    expect(vision).toBeChecked()
+    expect(vector).not.toBeChecked()
     expect(screen.getByLabelText('模型 ID')).toBeDisabled()
     expect(screen.getByLabelText('模型 ID')).toHaveValue('vision-chat')
     expect(screen.getByRole('button', { name: '保存服务' })).toBeEnabled()

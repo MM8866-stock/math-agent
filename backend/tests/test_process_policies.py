@@ -6,10 +6,8 @@ from pathlib import Path
 import pytest
 from sqlalchemy import delete, func, select
 
-from app.clients.split_constants import CHAT_CHANNEL_PURPOSES
 from app.models import AuditEvent, ModelBinding
 from app.models.process_policy import ProcessPolicy
-from app.schemas.process_policy import parameter_defaults, validate_parameters
 from tests.test_settings_api import (
     ADMIN_ID,
     USER_ID,
@@ -20,19 +18,21 @@ from tests.test_settings_api import (
 http_client = _http_client_fixture
 
 URL = "/api/v1/settings/process-policies"
+VISION = "question_extract_vision"
+REVIEW = "question_review"
 
 pytestmark = pytest.mark.usefixtures("clean_business_tables")
 
 
 @pytest.mark.asyncio
-async def test_policy_read_partial_version_history_audit(db_session, http_client):
+async def test_policy_update_keeps_one_current_row_and_no_model_audit(db_session, http_client):
     headers = _authorization(ADMIN_ID, "admin")
     response = await http_client.get(URL, headers=headers)
     assert response.status_code == 200
     rows = response.json()
-    assert {row["purpose"] for row in rows} == set(CHAT_CHANNEL_PURPOSES)
-    layout = next(row for row in rows if row["purpose"] == "question_layout")
-    assert set(layout) == {
+    assert {row["purpose"] for row in rows} == {VISION, REVIEW}
+    vision = next(row for row in rows if row["purpose"] == VISION)
+    assert set(vision) == {
         "purpose",
         "version",
         "parameters",
@@ -41,29 +41,29 @@ async def test_policy_read_partial_version_history_audit(db_session, http_client
         "initialization_source",
         "created_at",
     }
-    assert [
-        layout["parameters"][key]
-        for key in ("max_input_chars", "timeout_seconds")
-    ] == [200000, 600]
-    assert "max_output_tokens" not in layout["parameters"]
-    assert "max_output_tokens" not in layout["editable_fields"]
-    assert "max_attempts" not in layout["editable_fields"]
+    assert vision["editable_fields"] == ["thinking_level"]
+    assert vision["fixed_parameters"] == {
+        key: value for key, value in vision["parameters"].items()
+        if key != "thinking_level"
+    }
+    assert vision["fixed_parameters"]["max_attempts"] == 1
+    assert "max_output_tokens" not in vision["parameters"]
     before_bindings = await db_session.scalar(
         select(func.count()).select_from(ModelBinding)
     )
     response = await http_client.patch(
-        URL + "/question_layout",
+        f"{URL}/{VISION}",
         headers=headers,
-        json={"version": layout["version"], "parameters": {"timeout_seconds": 500}},
+        json={"version": vision["version"], "parameters": {"thinking_level": "low"}},
     )
     assert response.status_code == 200, response.text
     changed = response.json()
     assert changed["version"] == 2
-    assert changed["parameters"] == {**layout["parameters"], "timeout_seconds": 500}
+    assert changed["parameters"] == {**vision["parameters"], "thinking_level": "low"}
     stale = await http_client.patch(
-        URL + "/question_layout",
+        f"{URL}/{VISION}",
         headers=headers,
-        json={"version": 1, "parameters": {"timeout_seconds": 400}},
+        json={"version": 1, "parameters": {"thinking_level": "off"}},
     )
     assert stale.status_code == 409
     assert (
@@ -73,19 +73,14 @@ async def test_policy_read_partial_version_history_audit(db_session, http_client
     history = (
         await db_session.scalars(
             select(ProcessPolicy)
-            .where(ProcessPolicy.purpose == "question_layout")
+            .where(ProcessPolicy.purpose == VISION)
             .order_by(ProcessPolicy.version)
         )
     ).all()
-    assert [(r.version, r.is_current) for r in history] == [(1, False), (2, True)]
-    assert (
-        history[0].parameters["timeout_seconds"] == 600
-        and history[0].retired_at is not None
-    )
-    event = await db_session.scalar(
-        select(AuditEvent).where(AuditEvent.action == "process_policy.updated")
-    )
-    assert event is not None and event.evidence["version"] == 2
+    assert len(history) == 1
+    assert history[0].version == 2
+    assert history[0].parameters == {"thinking_level": "low"}
+    assert await db_session.scalar(select(AuditEvent).where(AuditEvent.action == "process_policy.updated")) is None
 
 
 @pytest.mark.asyncio
@@ -97,8 +92,11 @@ async def test_policy_read_partial_version_history_audit(db_session, http_client
         {"prompt_version": "custom"},
         {"api_path": "/bad"},
         {"max_output_tokens": 32769},
-        {"max_input_chars": True},
+        {"max_input_chars": 10000},
         {"temperature": 0.5},
+        {"top_p": 0.5},
+        {"timeout_seconds": 500},
+        {"retry_delay_seconds": 23},
     ],
 )
 async def test_policy_rejects_fixed_unknown_and_invalid(
@@ -106,12 +104,12 @@ async def test_policy_rejects_fixed_unknown_and_invalid(
 ):
     before_count = await db_session.scalar(select(func.count()).select_from(ProcessPolicy))
     response = await http_client.patch(
-        URL + "/question_layout",
+        f"{URL}/{VISION}",
         headers=_authorization(ADMIN_ID, "admin"),
         json={"version": 1, "parameters": parameters},
     )
     assert response.status_code == 422, response.text
-    assert before_count == len(CHAT_CHANNEL_PURPOSES)
+    assert before_count == 2
     assert await db_session.scalar(select(func.count()).select_from(ProcessPolicy)) == before_count
 
 
@@ -119,8 +117,8 @@ async def test_policy_rejects_fixed_unknown_and_invalid(
 async def test_policy_permissions_and_missing_rows_do_not_seed(db_session, http_client):
     for method, path in (
         ("get", URL),
-        ("get", URL + "/question_split"),
-        ("patch", URL + "/question_split"),
+        ("get", f"{URL}/{REVIEW}"),
+        ("patch", f"{URL}/{REVIEW}"),
     ):
         kwargs = {"json": {"version": 1, "parameters": {}}} if method == "patch" else {}
         response = await getattr(http_client, method)(
@@ -129,7 +127,7 @@ async def test_policy_permissions_and_missing_rows_do_not_seed(db_session, http_
         assert response.status_code == 403
     await db_session.execute(delete(ProcessPolicy))
     await db_session.commit()
-    for path in (URL, URL + "/question_split"):
+    for path in (URL, f"{URL}/{REVIEW}"):
         response = await http_client.get(
             path, headers=_authorization(ADMIN_ID, "admin")
         )
@@ -137,7 +135,36 @@ async def test_policy_permissions_and_missing_rows_do_not_seed(db_session, http_
     assert await db_session.scalar(select(func.count()).select_from(ProcessPolicy)) == 0
 
 
-def test_migration_seed_each_purpose_and_effective_reasoning():
+@pytest.mark.asyncio
+async def test_retired_policy_is_hidden_and_its_persisted_values_are_untouched(
+    db_session, http_client
+):
+    legacy = ProcessPolicy(
+        purpose="question_layout",
+        version=7,
+        parameters={"thinking_level": "high", "max_input_chars": 12345},
+        initialization_source="test-historical-policy",
+    )
+    db_session.add(legacy)
+    await db_session.commit()
+    headers = _authorization(ADMIN_ID, "admin")
+
+    listed = await http_client.get(URL, headers=headers)
+    assert listed.status_code == 200, listed.text
+    assert {row["purpose"] for row in listed.json()} == {VISION, REVIEW}
+    assert (await http_client.get(f"{URL}/question_layout", headers=headers)).status_code == 404
+    response = await http_client.patch(
+        f"{URL}/question_layout",
+        headers=headers,
+        json={"version": 7, "parameters": {"thinking_level": "off"}},
+    )
+    assert response.status_code == 404, response.text
+    await db_session.refresh(legacy)
+    assert legacy.version == 7
+    assert legacy.parameters == {"thinking_level": "high", "max_input_chars": 12345}
+
+
+def test_historical_migration_seed_preserves_effective_reasoning():
     path = Path(__file__).parents[1] / "alembic/versions/0040_process_policies.py"
     spec = importlib.util.spec_from_file_location("process_seed", path)
     module = importlib.util.module_from_spec(spec)
@@ -154,20 +181,23 @@ def test_migration_seed_each_purpose_and_effective_reasoning():
     }
     # 0040 has a frozen historical purpose set; question_review was added by 0043,
     # question_enrichment by 0047 (each seeds its own policy, not through this migration).
-    assert set(module.PURPOSES) == set(CHAT_CHANNEL_PURPOSES) - {
-        "question_review",
-        "question_enrichment",
+    assert set(module.PURPOSES) == {
+        "question_split",
+        "question_layout",
+        "question_extract_vision",
+        "question_extract_text",
+        "question_recognize_independent",
+        "question_recognition_compare",
+        "question_recognition_recheck",
+        "metadata_analyze",
+        "metadata_review",
     }
     for purpose in module.PURPOSES:
         defaults, source = module.seed_values(purpose, {})
-        policy_defaults = {key: value for key, value in defaults.items() if key != "max_output_tokens"}
-        assert policy_defaults == {
-            key: value for key, value in parameter_defaults(purpose).items() if key != "thinking_level"
-        }
-        assert validate_parameters(purpose, policy_defaults) == {
-            **policy_defaults,
-            "thinking_level": "inherit",
-        }
+        if purpose != "question_layout":
+            assert defaults["max_input_chars"] == (64000 if purpose.startswith("metadata_") else 24000)
+            assert defaults["timeout_seconds"] == 120 and defaults["max_output_tokens"] == 4096
+            assert source == "purpose-default:no-effective-binding"
         values, source = module.seed_values(purpose, {purpose: old})
         if purpose == "question_layout":
             assert [
@@ -193,29 +223,28 @@ def test_migration_seed_each_purpose_and_effective_reasoning():
 async def test_concurrent_policy_writers_have_one_winner(db_session, http_client):
     import asyncio
 
-    async def update(timeout):
+    async def update(level):
         return await http_client.patch(
-            URL + "/question_layout",
+            f"{URL}/{VISION}",
             headers=_authorization(ADMIN_ID, "admin"),
-            json={"version": 1, "parameters": {"timeout_seconds": timeout}},
+            json={"version": 1, "parameters": {"thinking_level": level}},
         )
 
-    responses = await asyncio.gather(update(450), update(550))
+    responses = await asyncio.gather(update("low"), update("high"))
     assert sorted(response.status_code for response in responses) == [200, 409]
     rows = (
         await db_session.scalars(
-            select(ProcessPolicy).where(ProcessPolicy.purpose == "question_layout")
+            select(ProcessPolicy).where(ProcessPolicy.purpose == VISION)
         )
     ).all()
-    assert sorted(row.version for row in rows) == [1, 2]
-    assert sum(row.is_current for row in rows) == 1
+    assert [row.version for row in rows] == [2]
     assert (
         await db_session.scalar(
             select(func.count())
             .select_from(AuditEvent)
             .where(AuditEvent.action == "process_policy.updated")
         )
-        == 1
+        == 0
     )
 
 
@@ -240,37 +269,35 @@ def test_migration_follows_historical_disabled_fallback_without_bypassing_review
     )
     for blocked in (disabled, {**disabled, "is_enabled": True, "available": False}):
         values, source = module.seed_values(purpose, {**rows, purpose: blocked})
-        assert {key: value for key, value in values.items() if key != "max_output_tokens"} == {
-            key: value for key, value in parameter_defaults(purpose).items() if key != "thinking_level"
-        }
+        assert values == module.seed_values(purpose, {})[0]
         assert source == "purpose-default:no-effective-binding"
 
 
 @pytest.mark.asyncio
 async def test_policy_per_purpose_thinking_level_independent_and_validated(db_session, http_client):
     headers = _authorization(ADMIN_ID, "admin")
-    layout = (await http_client.get(URL + "/question_layout", headers=headers)).json()
-    review = (await http_client.get(URL + "/question_review", headers=headers)).json()
-    assert layout["parameters"]["thinking_level"] == "inherit"
-    assert "thinking_level" in layout["editable_fields"]
+    vision = (await http_client.get(f"{URL}/{VISION}", headers=headers)).json()
+    review = (await http_client.get(f"{URL}/{REVIEW}", headers=headers)).json()
+    assert vision["parameters"]["thinking_level"] == "inherit"
+    assert vision["editable_fields"] == ["thinking_level"]
     assert review["parameters"]["pdf_thinking_level"] == "minimal"
     assert review["parameters"]["zjw_thinking_level"] == "off"
     assert "thinking_level" not in review["parameters"]
     assert "thinking_level" not in review["editable_fields"]
-    assert {"pdf_thinking_level", "zjw_thinking_level"} <= set(review["editable_fields"])
+    assert set(review["editable_fields"]) == {"pdf_thinking_level", "zjw_thinking_level"}
 
     r1 = await http_client.patch(
-        URL + "/question_layout",
+        f"{URL}/{VISION}",
         headers=headers,
-        json={"version": layout["version"], "parameters": {"thinking_level": "off"}},
+        json={"version": vision["version"], "parameters": {"thinking_level": "off"}},
     )
     assert r1.status_code == 200, r1.text
     assert r1.json()["parameters"]["thinking_level"] == "off"
-    assert r1.json()["parameters"]["timeout_seconds"] == layout["parameters"]["timeout_seconds"]
+    assert r1.json()["fixed_parameters"] == vision["fixed_parameters"]
 
     for key, level in (("pdf_thinking_level", "low"), ("zjw_thinking_level", "high")):
         saved = await http_client.patch(
-            URL + "/question_review",
+            f"{URL}/{REVIEW}",
             headers=headers,
             json={"version": review["version"], "parameters": {key: level}},
         )
@@ -280,59 +307,20 @@ async def test_policy_per_purpose_thinking_level_independent_and_validated(db_se
         assert review["parameters"] == {**previous["parameters"], key: level}
         assert review["version"] == previous["version"] + 1
 
-    # 各自独立：改 question_review 不影响 question_layout。
-    layout_after = (await http_client.get(URL + "/question_layout", headers=headers)).json()
-    assert layout_after["parameters"]["thinking_level"] == "off"
+    vision_after = (await http_client.get(f"{URL}/{VISION}", headers=headers)).json()
+    assert vision_after == r1.json()
 
     # 非法值拒绝。
     bad = await http_client.patch(
-        URL + "/question_layout",
+        f"{URL}/{VISION}",
         headers=headers,
-        json={"version": layout_after["version"], "parameters": {"thinking_level": "turbo"}},
+        json={"version": vision_after["version"], "parameters": {"thinking_level": "turbo"}},
     )
     assert bad.status_code == 422
 
     for parameters in ({"thinking_level": "low"}, {"pdf_thinking_level": "turbo"}, {"zjw_thinking_level": 0}):
         bad = await http_client.patch(
-            URL + "/question_review", headers=headers, json={"version": review["version"], "parameters": parameters},
+            f"{URL}/{REVIEW}", headers=headers, json={"version": review["version"], "parameters": parameters},
         )
         assert bad.status_code == 422, bad.text
-    assert (await http_client.get(URL + "/question_review", headers=headers)).json() == review
-
-
-@pytest.mark.asyncio
-async def test_legacy_review_policy_projects_the_same_level_for_both_sources(db_session, http_client):
-    row = await db_session.scalar(select(ProcessPolicy).where(ProcessPolicy.purpose == "question_review"))
-    legacy = {
-        **{key: value for key, value in row.parameters.items() if key not in {"pdf_thinking_level", "zjw_thinking_level"}},
-        "thinking_level": "medium",
-        "timeout_seconds": 250,
-        "retry_delay_seconds": 23,
-    }
-    row.parameters = legacy
-    await db_session.commit()
-    headers = _authorization(ADMIN_ID, "admin")
-
-    read = await http_client.get(URL + "/question_review", headers=headers)
-    assert read.status_code == 200, read.text
-    review = read.json()
-    expected = {
-        **{key: value for key, value in legacy.items() if key != "thinking_level"},
-        "pdf_thinking_level": "medium",
-        "zjw_thinking_level": "medium",
-    }
-    assert review["parameters"] == expected
-    assert "thinking_level" not in review["editable_fields"]
-    await db_session.refresh(row)
-    assert row.parameters == legacy and row.is_current
-
-    updated = await http_client.patch(
-        URL + "/question_review",
-        headers=headers,
-        json={"version": review["version"], "parameters": {"pdf_thinking_level": "minimal"}},
-    )
-    assert updated.status_code == 200, updated.text
-    assert updated.json()["parameters"] == {**expected, "pdf_thinking_level": "minimal"}
-    await db_session.refresh(row)
-    assert row.parameters == legacy and not row.is_current and row.retired_at is not None
-
+    assert (await http_client.get(f"{URL}/{REVIEW}", headers=headers)).json() == review

@@ -1,4 +1,4 @@
-"""模型用量查询与单价读写服务。
+"""只读的模型调用明细与用量查询。
 
 金额一律用整数微元（百万分之一元）存储与计算，接口层再转成十进制字符串；
 时间窗按 `Asia/Shanghai` 自然日切分，查询只返回计数、金额与标识，不含正文。
@@ -9,7 +9,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import and_, case, distinct, func, select, update
+from sqlalchemy import and_, case, distinct, func, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -20,17 +20,10 @@ from app.models.model_provider import ModelProvider
 from app.models.model_provider_model import ModelProviderModel
 from app.models.paper import Paper
 from app.models.question import Question
-from app.schemas.model_hub import ModelPriceResponse, ModelPriceUpdate
-from app.services.audit import append_model_configuration_audit_event, build_changes
-from app.services.settings.model_metrics import DIAGNOSTIC_OPERATIONS, _query_budget
-from app.services.settings.usage_accounting import (
-    MICROS_PER_YUAN,
-    format_price,
-    parse_price,
-)
+from app.models.question_processing import QuestionProcessingRun
 from app.utils.errors import BusinessError, ErrorCode
 
-BACKFILL_BATCH_SIZE = 1000
+DIAGNOSTIC_OPERATIONS = ("models", "provider_test", "binding_test", "embedding_playground", "llm_playground")
 SHANGHAI = timezone(timedelta(hours=8), "Asia/Shanghai")
 USAGE_WINDOWS = ("today", "7d", "30d", "all")
 USAGE_SORTS = ("recent", "tokens", "cost")
@@ -45,10 +38,12 @@ _DELETED_PROVIDER_NAME = "已删除的服务商"
 
 # 用途的中文展示名：后端是唯一事实源，随用量接口直接返回，前端不再自行猜测。
 _PURPOSE_LABELS = {
+    "chat": "对话调用",
     "question_split": "切题模型",
     "question_layout": "题目定位模型",
     "question_extract_vision": "主识别模型（视觉）",
-    "question_review": "审核模型",
+    "question_review": "一次审核模型",
+    "question_secondary_review": "二次审核模型",
     "question_extract_text": "逐题文本识别模型",
     "question_recognize_independent": "独立视觉识别模型",
     "question_recognition_compare": "冲突比较模型",
@@ -56,11 +51,17 @@ _PURPOSE_LABELS = {
     "metadata_analyze": "元数据分析模型",
     "metadata_review": "元数据复核模型",
     "question_embedding": "题目向量",
+    "question_retrieval_embedding": "派生检索向量",
+    "question_enrichment": "题目初加工",
     "llm_analyzer": "分析大模型",
     "llm_auditor": "审核大模型",
     "mineru_ocr": "MinerU OCR",
     CONNECTION_TEST_PURPOSE: "连接测试",
 }
+
+
+async def _query_budget(db: AsyncSession):
+    await db.execute(text("SELECT set_config('statement_timeout', '5000ms', true)"))
 
 
 def purpose_label(purpose: str) -> str:
@@ -73,6 +74,8 @@ def _call_purpose(attempt: ModelCallAttempt) -> str:
     """单次调用的用途：连接测试归入独立分组，其余用记录用途。"""
 
     return CONNECTION_TEST_PURPOSE if attempt.operation in _TEST_OPERATIONS else attempt.purpose
+
+
 _STATUS_LABELS = {
     "succeeded": "succeeded",
     "upstream_http_4xx": "upstream_error",
@@ -84,106 +87,6 @@ _STATUS_LABELS = {
     "upstream_invalid_response": "invalid_response",
     "cancelled": "cancelled",
 }
-
-
-def _cost_expression(row: ModelProviderModel):
-    """按该模型条目当前单价算费用的 SQL 表达式（向上取整到微元）。
-
-    只在同一事务内、给尚未定价的行补算时使用；行内已有费用一律不改。
-    """
-
-    total_micros = (
-        ModelCallAttempt.input_tokens * row.input_price_per_mtok_micros
-        + ModelCallAttempt.output_tokens * row.output_price_per_mtok_micros
-    )
-    return func.div(total_micros + MICROS_PER_YUAN - 1, MICROS_PER_YUAN)
-
-
-async def _backfill_unpriced_costs(
-    db: AsyncSession, *, row: ModelProviderModel
-) -> int:
-    """只给该模型此前未定价、且输入输出已知的历史调用补算费用。
-
-    分批执行（每批 1000 行），已有费用、token 与状态都不改动；返回补算条数。
-    """
-
-    backfilled = 0
-    while True:
-        attempt_ids = list(
-            await db.scalars(
-                select(ModelCallAttempt.attempt_id)
-                .where(
-                    ModelCallAttempt.provider_id == row.provider_id,
-                    ModelCallAttempt.model == row.model_id,
-                    ModelCallAttempt.cost_micros.is_(None),
-                    ModelCallAttempt.input_tokens.is_not(None),
-                    ModelCallAttempt.output_tokens.is_not(None),
-                )
-                .order_by(ModelCallAttempt.created_at, ModelCallAttempt.attempt_id)
-                .limit(BACKFILL_BATCH_SIZE)
-            )
-        )
-        if not attempt_ids:
-            return backfilled
-        await db.execute(
-            update(ModelCallAttempt)
-            .where(ModelCallAttempt.attempt_id.in_(attempt_ids))
-            .values(cost_micros=_cost_expression(row))
-        )
-        backfilled += len(attempt_ids)
-
-
-async def update_model_price(
-    db: AsyncSession,
-    *,
-    provider_model_id: uuid.UUID,
-    body: ModelPriceUpdate,
-    actor,
-) -> ModelPriceResponse:
-    """更新模型单价，并按需为未定价的历史调用补算费用。"""
-
-    row = await db.get(ModelProviderModel, provider_model_id)
-    if row is None:
-        raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Model price target not found")
-    input_micros = parse_price(body.input_price)
-    output_micros = parse_price(body.output_price)
-    if (input_micros is None) != (output_micros is None):
-        raise BusinessError(
-            ErrorCode.VALIDATION_ERROR,
-            "Input and output prices must be set together",
-        )
-    old_prices = {
-        "input_price": format_price(row.input_price_per_mtok_micros),
-        "output_price": format_price(row.output_price_per_mtok_micros),
-    }
-    new_prices = {
-        "input_price": format_price(input_micros),
-        "output_price": format_price(output_micros),
-    }
-    row.input_price_per_mtok_micros = input_micros
-    row.output_price_per_mtok_micros = output_micros
-    row.price_updated_at = datetime.now(timezone.utc)
-    await append_model_configuration_audit_event(
-        db,
-        entity_type="model_provider",
-        entity_id=row.provider_id,
-        action="model_provider.price_updated",
-        actor=actor,
-        changes=build_changes(old_prices, new_prices),
-    )
-    backfilled = 0
-    if body.backfill_unpriced and input_micros is not None:
-        backfilled = await _backfill_unpriced_costs(db, row=row)
-    await db.flush()
-    return ModelPriceResponse(
-        provider_model_id=row.id,
-        provider_id=row.provider_id,
-        model=row.model_id,
-        input_price=format_price(row.input_price_per_mtok_micros),
-        output_price=format_price(row.output_price_per_mtok_micros),
-        price_updated_at=row.price_updated_at,
-        backfilled=backfilled,
-    )
 
 
 def _status_label(status: str) -> str:
@@ -198,6 +101,7 @@ def _aggregates():
     a = ModelCallAttempt
     return (
         func.count().label("calls"),
+        func.count(a.cost_micros).label("priced_calls"),
         func.count().filter(a.status != "succeeded").label("failed_calls"),
         func.count().filter(a.token_usage.is_(None)).label("unknown_usage_calls"),
         func.count()
@@ -295,7 +199,7 @@ def _task_statement(conditions):
     """按任务聚合的查询：导入任务与元数据分析任务分别关联，删除后仍保留用量。"""
 
     a, job, paper = ModelCallAttempt, ImportJob, Paper
-    run, question = QuestionMetadataRun, Question
+    run, processing, question = QuestionMetadataRun, QuestionProcessingRun, Question
     return (
         select(
             a.task_id.label("task_id"),
@@ -304,6 +208,7 @@ def _task_statement(conditions):
             func.coalesce(
                 func.min(job.trace_id),
                 func.min(run.trace_id),
+                func.min(processing.trace_id),
                 func.min(a.trace_id),
             ).label("trace_id"),
             *_aggregates(),
@@ -312,15 +217,16 @@ def _task_statement(conditions):
             job.status.label("status"),
             paper.source_title.label("source_title"),
             paper.paper_title.label("paper_title"),
-            job.source_url.label("source_url"),
             run.status.label("metadata_status"),
+            processing.status.label("processing_status"),
             question.question_number.label("question_number"),
         )
         .select_from(
             ModelCallAttempt.__table__.outerjoin(job, job.id == a.task_id)
             .outerjoin(paper, paper.id == job.paper_id)
             .outerjoin(run, run.id == a.task_id)
-            .outerjoin(question, question.id == run.question_id)
+            .outerjoin(processing, processing.id == a.task_id)
+            .outerjoin(question, question.id == func.coalesce(run.question_id, processing.question_id))
         )
         .where(a.task_id.is_not(None), *conditions)
         .group_by(
@@ -328,38 +234,35 @@ def _task_statement(conditions):
             job.status,
             paper.source_title,
             paper.paper_title,
-            job.source_url,
             run.status,
+            processing.status,
             question.question_number,
         )
     )
 
 
 def _task_item(row) -> dict:
-    """任务行：标题优先来源标题，其次导入文件名，最后组卷网来源地址。
-
-    元数据分析任务没有导入任务，改为展示题目编号与 run 运行状态，避免被当成空导入
-    任务；两类任务都删除后不再有标题可用，直接给出界面文案。
-    """
-
-    is_metadata = row.metadata_status is not None
-    exists = row.status is not None or is_metadata
+    """关联仍存在的业务任务；删除任务不删除其调用事实。"""
     if row.status is not None:
-        title = row.source_title or row.paper_title or row.source_url
-    elif is_metadata:
-        number = row.question_number
-        title = f"题目 {number} 的元数据分析" if number is not None else "题目元数据分析"
+        kind, status = "import", row.status.value
+        title = row.source_title or row.paper_title or "导入任务"
+    elif row.metadata_status is not None or row.processing_status is not None:
+        kind, status, activity = (
+            ("metadata", row.metadata_status, "元数据分析")
+            if row.metadata_status is not None else ("processing", row.processing_status, "初加工")
+        )
+        title = f"题目 {row.question_number} 的{activity}" if row.question_number is not None else f"题目{activity}"
     else:
-        title = _DELETED_TASK_TITLE
+        kind, status, title = None, None, _DELETED_TASK_TITLE
     return {
         "task_id": row.task_id,
         "trace_id": row.trace_id,
         "title": title,
-        "task_exists": exists,
-        "status": (
-            row.status.value if row.status is not None else row.metadata_status
-        ),
+        "task_kind": kind,
+        "task_exists": kind is not None,
+        "status": status,
         "calls": row.calls,
+        "priced_calls": row.priced_calls,
         "failed_calls": row.failed_calls,
         "input_tokens": row.input_tokens,
         "output_tokens": row.output_tokens,
@@ -374,6 +277,7 @@ def _task_item(row) -> dict:
 def _summary_item(row) -> dict:
     return {
         "calls": row.calls,
+        "priced_calls": row.priced_calls,
         "failed_calls": row.failed_calls,
         "unknown_usage_calls": row.unknown_usage_calls,
         "unpriced_calls": row.unpriced_calls,
@@ -381,6 +285,23 @@ def _summary_item(row) -> dict:
         "output_tokens": row.output_tokens,
         "total_tokens": row.total_tokens,
         "cost_micros": row.cost_micros,
+    }
+
+
+async def _default_rates(db: AsyncSession, models, at_time: datetime) -> dict:
+    """用与入账触发器相同的目录查基础输入档，展示查询时点的标准价格。"""
+    if not models:
+        return {}
+    rows = await db.execute(text("""
+        SELECT m.model, r.canonical_model, r.source_name, r.source_url, r.currency,
+               r.input_price::text, r.output_price::text, r.cny_per_unit::text,
+               r.fx_date, r.catalog_date, r.tier_note
+        FROM unnest(CAST(:models AS text[])) m(model)
+        CROSS JOIN LATERAL model_api_default_rate(m.model, 0, :at_time) r
+    """), {"models": sorted(set(models)), "at_time": at_time})
+    return {
+        row["model"]: {key: value for key, value in row.items() if key != "model"}
+        for row in rows.mappings()
     }
 
 
@@ -445,15 +366,10 @@ async def get_usage_summary(
             await db.execute(
                 select(
                     ModelProviderModel.id.label("provider_model_id"),
+                    a.provider_id,
                     ModelProvider.display_name.label("provider_name"),
                     a.model.label("model"),
                     *_aggregates(),
-                    ModelProviderModel.input_price_per_mtok_micros.label(
-                        "input_price_micros"
-                    ),
-                    ModelProviderModel.output_price_per_mtok_micros.label(
-                        "output_price_micros"
-                    ),
                 )
                 .select_from(
                     ModelCallAttempt.__table__.outerjoin(
@@ -468,13 +384,13 @@ async def get_usage_summary(
                 .group_by(
                     ModelProviderModel.id,
                     ModelProvider.display_name,
+                    a.provider_id,
                     a.model,
-                    ModelProviderModel.input_price_per_mtok_micros,
-                    ModelProviderModel.output_price_per_mtok_micros,
                 )
                 .order_by(func.coalesce(func.sum(a.token_usage), 0).desc(), a.model)
             )
         ).all()
+        rates = await _default_rates(db, [row.model for row in model_rows], end)
     except SQLAlchemyError:
         raise BusinessError(
             ErrorCode.CONFIG_UNAVAILABLE, "Model usage is temporarily unavailable"
@@ -503,18 +419,19 @@ async def get_usage_summary(
         ],
         "by_model": [
             {
+                "provider_id": row.provider_id,
+                "rate": rates.get(row.model),
                 "provider_model_id": row.provider_model_id,
-                "provider_name": row.provider_name or _DELETED_PROVIDER_NAME,
+                "provider_name": row.provider_name or (_DELETED_PROVIDER_NAME if row.provider_id else "未关联服务商"),
                 "model": row.model,
                 "calls": row.calls,
+                "priced_calls": row.priced_calls,
                 "input_tokens": row.input_tokens,
                 "output_tokens": row.output_tokens,
                 "total_tokens": row.total_tokens,
                 "cost_micros": row.cost_micros,
                 "unknown_usage_calls": row.unknown_usage_calls,
                 "unpriced_calls": row.unpriced_calls,
-                "input_price": format_price(row.input_price_micros),
-                "output_price": format_price(row.output_price_micros),
             }
             for row in model_rows
         ],
@@ -524,6 +441,7 @@ async def get_usage_summary(
 def _purpose_item(row) -> dict:
     return {
         "calls": row.calls,
+        "priced_calls": row.priced_calls,
         "input_tokens": row.input_tokens,
         "output_tokens": row.output_tokens,
         "total_tokens": row.total_tokens,
@@ -650,8 +568,10 @@ async def get_usage_task_detail(
             "trace_id": None,
             "title": _DELETED_TASK_TITLE,
             "task_exists": False,
+            "task_kind": None,
             "status": None,
             "calls": 0,
+            "priced_calls": 0,
             "failed_calls": 0,
             "input_tokens": 0,
             "output_tokens": 0,
@@ -675,6 +595,30 @@ async def get_usage_task_detail(
     }
 
 
+def _cost_status(attempt: ModelCallAttempt) -> str:
+    if attempt.cost_micros is not None:
+        return "known"
+    if attempt.input_tokens is None and attempt.output_tokens is None and attempt.token_usage is None:
+        return "missing_usage"
+    input_only = attempt.operation == "production_embedding" or (
+        attempt.operation in _TEST_OPERATIONS and attempt.purpose == "question_embedding"
+    )
+    if input_only and (attempt.input_tokens is not None or (
+        attempt.token_usage is not None and not attempt.output_tokens
+    )):
+        return "missing_rate"
+    if attempt.input_tokens is None and attempt.output_tokens is None:
+        return "missing_breakdown"
+    if attempt.input_tokens is None:
+        return "missing_input"
+    if attempt.output_tokens is None:
+        return "missing_output"
+    # 异常大的上游用量可能无法以 bigint 微元表示；不把金额超限误报为缺少费率。
+    if (attempt.input_tokens + attempt.output_tokens) * 1000 > 2**63 - 1:
+        return "unavailable"
+    return "missing_rate"
+
+
 def _call_item(attempt: ModelCallAttempt, number: int) -> dict:
     """单次调用明细的一行：用途同时给出代码与中文名，界面直接展示 label。"""
 
@@ -694,5 +638,39 @@ def _call_item(attempt: ModelCallAttempt, number: int) -> dict:
         "output_tokens": attempt.output_tokens,
         "total_tokens": attempt.token_usage,
         "cost_micros": attempt.cost_micros,
+        "cost_status": _cost_status(attempt),
+        "cost_catalog_date": attempt.cost_catalog_date,
         "fallback_reason": attempt.fallback_reason,
     }
+
+
+async def list_model_calls(db: AsyncSession, *, window: str, page: int, page_size: int, include_tests: bool) -> dict:
+    """逐条列出实际尝试，覆盖未关联任务、已删除任务、重试和备用模型。"""
+    attempts = ModelCallAttempt
+    conditions = _operation_conditions(include_tests)
+    end = _window_end(None)
+    try:
+        await _query_budget(db)
+        start = await _window_start(db, window=window, end=end, conditions=conditions)
+        scoped = (*conditions, attempts.created_at >= start, attempts.created_at < end)
+        total = await db.scalar(select(func.count()).select_from(attempts).where(*scoped))
+        attempt_no = func.row_number().over(
+            partition_by=attempts.logical_call_id, order_by=(attempts.created_at, attempts.attempt_id)
+        )
+        # 尝试序号属于整次逻辑调用，不能因为切换日期窗口或页码而重置。
+        page_rows = (select(attempts.attempt_id, attempts.logical_call_id)
+                     .where(*scoped).order_by(attempts.created_at.desc(), attempts.attempt_id.desc())
+                     .limit(page_size).offset((page - 1) * page_size).cte("call_page"))
+        numbered = (select(attempts.attempt_id, attempt_no.label("number"))
+                    .where(attempts.logical_call_id.in_(select(page_rows.c.logical_call_id))).subquery())
+        rows = (await db.execute(
+            select(attempts, numbered.c.number).join(page_rows, page_rows.c.attempt_id == attempts.attempt_id)
+            .join(numbered, numbered.c.attempt_id == attempts.attempt_id)
+            .order_by(attempts.created_at.desc(), attempts.attempt_id.desc())
+        )).all()
+    except SQLAlchemyError:
+        raise BusinessError(ErrorCode.CONFIG_UNAVAILABLE, "模型调用明细暂时不可用") from None
+    return {"total": total, "page": page, "page_size": page_size, "items": [
+        {**_call_item(attempt, number), "task_id": attempt.task_id, "provider_id": attempt.provider_id, "operation": attempt.operation}
+        for attempt, number in rows
+    ]}

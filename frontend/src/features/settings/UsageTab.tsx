@@ -10,8 +10,6 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   getModelUsageSummary,
   getModelUsageTasks,
-  type ModelPriceResultDto,
-  type ModelUsageModelDto,
   type ModelUsageSort,
   type ModelUsageSummaryDto,
   type ModelUsageTaskPageDto,
@@ -22,9 +20,8 @@ import {
   formatCostOrPlaceholder,
   formatFullTokens,
   formatTokens,
-  toUsagePurposeLabel,
 } from '@/lib/view-models/usage'
-import { PriceDialog } from './PriceDialog'
+import { ModelCallList } from './ModelCallList'
 import { TaskUsageDrawer } from './TaskUsageDrawer'
 
 
@@ -103,7 +100,7 @@ function UsageChart({ summary }: { summary: ModelUsageSummaryDto }) {
 
 /** 渲染用量统计页签：时间窗、测试开关、总览卡片、趋势、分组表与导入任务列表。 */
 export function UsageTab() {
-  const [timeWindow, setTimeWindow] = useState<ModelUsageWindow>('7d')
+  const [timeWindow, setTimeWindow] = useState<ModelUsageWindow>('all')
   const [includeTests, setIncludeTests] = useState(false)
   const [sort, setSort] = useState<ModelUsageSort>('recent')
   const [page, setPage] = useState(1)
@@ -113,9 +110,7 @@ export function UsageTab() {
   const [tasksLoading, setTasksLoading] = useState(true)
   const [summaryError, setSummaryError] = useState<string | null>(null)
   const [tasksError, setTasksError] = useState<string | null>(null)
-  const [notice, setNotice] = useState<string | null>(null)
   const [openTaskId, setOpenTaskId] = useState<string | null>(null)
-  const [priceModel, setPriceModel] = useState<ModelUsageModelDto | null>(null)
   const [reloadKey, setReloadKey] = useState(0)
   const drawerTrigger = useRef<HTMLElement | null>(null)
 
@@ -168,28 +163,12 @@ export function UsageTab() {
     drawerTrigger.current?.focus()
   }, [])
 
-  const closePriceDialog = useCallback(() => setPriceModel(null), [])
-
-  const onPriceSaved = useCallback((result: ModelPriceResultDto) => {
-    setPriceModel(null)
-    setNotice(
-      result.backfilled
-        ? `已保存单价，并为 ${formatFullTokens(result.backfilled)} 次此前未定价的调用补算费用。`
-        : '已保存单价，只对之后的调用生效。',
-    )
-    setReloadKey((current) => current + 1)
-  }, [])
-
   const openTask = (taskId: string, trigger: HTMLElement | null) => {
     drawerTrigger.current = trigger
     setOpenTaskId(taskId)
   }
 
   const error = summaryError ?? tasksError
-
-  if (summaryLoading && tasksLoading && !summary && !tasks && !error) {
-    return <section aria-label="正在加载用量统计" className="h-72 animate-pulse rounded-xl bg-slate-200" />
-  }
 
   const totals = summary?.summary
   const taskItems = tasks?.items ?? []
@@ -201,9 +180,9 @@ export function UsageTab() {
     <section aria-label="用量统计" className="space-y-5">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h2 className="text-lg font-semibold text-slate-950">Token 用量与费用</h2>
+          <h2 className="text-lg font-semibold text-slate-950">模型调用明细</h2>
           <p className="mt-1 text-sm text-slate-600">
-            以服务商返回的用量为准，按调用时的模型单价计费；按北京时间分日。
+            用量按北京时间分日。新调用和历史空金额按系统收录的标准 API 价估算，美元折算为人民币。已记录的历史金额保留原值。
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-4">
@@ -232,6 +211,9 @@ export function UsageTab() {
         </div>
       </div>
 
+      <ModelCallList key={`${timeWindow}:${includeTests}:${reloadKey}`} window={timeWindow} includeTests={includeTests} onTask={openTask} />
+
+      {(summaryLoading || tasksLoading) && <p role="status" className="text-sm text-slate-500">正在读取用量统计…</p>}
       {error ? (
         <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-red-50 p-3 text-sm text-red-700">
           <span>{error}</span>
@@ -245,9 +227,7 @@ export function UsageTab() {
         </div>
       ) : null}
 
-      {notice ? (
-        <p role="status" className="rounded-lg bg-emerald-50 p-3 text-sm text-emerald-800">{notice}</p>
-      ) : null}
+
 
       {!error && totals && totals.calls === 0 ? (
         <p role="status" className="rounded-xl border border-slate-200 bg-white p-10 text-center text-sm text-slate-500">
@@ -266,12 +246,12 @@ export function UsageTab() {
               </p>
             </div>
             <div className="rounded-xl border border-slate-200 bg-white p-4">
-              <dt className="text-xs text-slate-500">费用</dt>
+              <dt className="text-xs text-slate-500">已核算费用</dt>
               <dd className="mt-1 text-2xl font-semibold tabular-nums text-slate-950">
                 {formatCostOrPlaceholder(totals.cost_micros)}
               </dd>
               <p className="mt-1 text-xs text-slate-500">
-                {totals.unpriced_calls ? `${formatFullTokens(totals.unpriced_calls)} 次调用未定价` : '全部已定价'}
+                {formatFullTokens(totals.priced_calls)} / {formatFullTokens(totals.calls)} 次已核算
               </p>
             </div>
             <div className="rounded-xl border border-slate-200 bg-white p-4">
@@ -304,14 +284,14 @@ export function UsageTab() {
                       <th scope="col" className="py-1.5 text-right">调用</th>
                       <th scope="col" className="py-1.5 text-right">输入</th>
                       <th scope="col" className="py-1.5 text-right">输出</th>
-                      <th scope="col" className="py-1.5 text-right">费用</th>
+                      <th scope="col" className="py-1.5 text-right">已核算费用</th>
                     </tr>
                   </thead>
                   <tbody>
                     {(summary?.by_purpose ?? []).map((row) => (
                       <tr key={row.purpose} className="border-t border-slate-100">
                         <td className="py-2">
-                          {row.label ?? toUsagePurposeLabel(row.purpose)}
+                          {row.label}
                           <span
                             aria-hidden="true"
                             className="mt-1 block h-1.5 rounded-full bg-slate-950"
@@ -329,40 +309,34 @@ export function UsageTab() {
               </div>
             </section>
 
-            <section aria-label="按模型" className="rounded-xl border border-slate-200 bg-white p-4">
+            <section id="model-usage-rates" aria-label="按模型" className="rounded-xl border border-slate-200 bg-white p-4">
               <h3 className="text-base font-semibold text-slate-950">按模型</h3>
+              <p className="mt-1 text-xs text-slate-600">下表显示基础输入档和当前时段的标准价。估算采用未缓存输入价，不含套餐、批量折扣或工具费。</p>
               <div className="mt-3 overflow-x-auto">
                 <table className="w-full min-w-[380px] border-collapse text-left text-sm">
                   <thead className="text-xs text-slate-500">
                     <tr>
-                      <th scope="col" className="py-1.5">模型 / 单价（元/百万 token）</th>
+                      <th scope="col" className="py-1.5">服务商 / 模型</th>
                       <th scope="col" className="py-1.5 text-right">合计</th>
-                      <th scope="col" className="py-1.5 text-right">费用</th>
+                      <th scope="col" className="py-1.5 text-right">已核算费用</th>
                     </tr>
                   </thead>
                   <tbody>
                     {(summary?.by_model ?? []).map((row) => (
-                      <tr key={`${row.provider_name}-${row.model}`} className="border-t border-slate-100">
+                      <tr key={`${row.provider_id}-${row.model}`} className="border-t border-slate-100">
                         <td className="py-2">
                           {row.model}
                           <span className="mt-0.5 block text-xs text-slate-500">
-                            {row.provider_name} ·{' '}
-                            {row.input_price === null || row.output_price === null
-                              ? '未定价'
-                              : `输入 ¥${row.input_price} / 输出 ¥${row.output_price}`}
-                            {row.provider_model_id ? (
-                              <>
-                                {' · '}
-                                <button
-                                  type="button"
-                                  onClick={() => setPriceModel(row)}
-                                  className="font-medium text-blue-700 underline"
-                                >
-                                  设置单价
-                                </button>
-                              </>
-                            ) : null}
+                            {row.provider_name}{row.provider_id && !row.provider_model_id ? ` · ${row.provider_id.slice(0, 8)}` : ''}
                           </span>
+                          {row.rate ? <div className="mt-1 text-xs text-slate-600">
+                            <p>每百万 Token · 输入 {row.rate.input_price} / 输出 {row.rate.output_price} {row.rate.currency}</p>
+                            <a className="text-blue-700 underline" href={row.rate.source_url} target="_blank" rel="noreferrer">
+                              {row.rate.source_name} API 价目
+                            </a>
+                            {row.rate.tier_note && <p>{row.rate.tier_note}</p>}
+                            {row.rate.fx_date && <p>{row.rate.fx_date} 参考汇率：1 美元 = {row.rate.cny_per_unit} 元</p>}
+                          </div> : <p className="mt-1 text-xs text-slate-500">暂未收录该模型的公开 API 单价</p>}
                           <span
                             aria-hidden="true"
                             className="mt-1 block h-1.5 rounded-full bg-slate-950"
@@ -409,7 +383,7 @@ export function UsageTab() {
                     <th scope="col" className="py-1.5 text-right">输入</th>
                     <th scope="col" className="py-1.5 text-right">输出</th>
                     <th scope="col" className="py-1.5 text-right">合计</th>
-                    <th scope="col" className="py-1.5 text-right">费用</th>
+                    <th scope="col" className="py-1.5 text-right">已核算费用</th>
                     <th scope="col" className="py-1.5 text-right">最近调用</th>
                   </tr>
                 </thead>
@@ -438,7 +412,7 @@ export function UsageTab() {
                       <td className="py-2 text-right font-medium tabular-nums">{formatTokens(task.total_tokens)}</td>
                       <td className="py-2 text-right tabular-nums">{formatCostOrPlaceholder(task.cost_micros)}</td>
                       <td className="py-2 text-right text-xs text-slate-600">
-                        {new Date(task.last_call_at).toLocaleString('zh-CN')}
+                        {task.last_call_at ? new Date(task.last_call_at).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' }) : '—'}
                       </td>
                     </tr>
                   ))}
@@ -472,20 +446,18 @@ export function UsageTab() {
           {totals.unknown_usage_calls || totals.unpriced_calls ? (
             <div role="note" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">
               {totals.unknown_usage_calls ? (
-                <p>{formatFullTokens(totals.unknown_usage_calls)} 次调用上游未返回用量，未计入合计。</p>
+                <p>{formatFullTokens(totals.unknown_usage_calls)} 次调用上游未返回总用量，未计入总 Token。</p>
               ) : null}
               {totals.unpriced_calls ? (
-                <p>{formatFullTokens(totals.unpriced_calls)} 次调用的模型未定价，未计入费用。</p>
+                <p>{formatFullTokens(totals.unpriced_calls)} 次调用有输入和输出用量，缺少核算金额。</p>
               ) : null}
             </div>
           ) : null}
         </>
       ) : null}
 
-      {openTaskId ? <TaskUsageDrawer key={openTaskId} taskId={openTaskId} onClose={closeDrawer} /> : null}
-      {priceModel ? (
-        <PriceDialog model={priceModel} onClose={closePriceDialog} onSaved={onPriceSaved} />
-      ) : null}
+      {openTaskId ? <TaskUsageDrawer key={openTaskId} taskId={openTaskId} includeTests={includeTests} onClose={closeDrawer} /> : null}
+
     </section>
   )
 }

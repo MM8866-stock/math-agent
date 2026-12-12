@@ -46,7 +46,7 @@ from app.services.imports.question_source_bundle_io import (
     current_source_sha256,
     sha256_hex,
 )
-from app.services.imports.recognition import MODE_VISION, PIPELINE_MINERU_REGION, frozen_binding_reason
+from app.services.imports.recognition import MODE_VISION, PIPELINE_MINERU_REGION, extraction_purpose, frozen_binding_reason, retired_recognition_error
 from app.services.imports.review_mode import RULES_POLICY, automatic_review_enabled
 from app.services.imports.region_review_assets import (
     bundle_figure as figure_record,
@@ -202,6 +202,8 @@ def bootstrap_drafts(db, job, pdf_bytes: bytes) -> None:
 def save_regions(db, job, expected_revision: int, payload: dict, identity) -> dict:
     """保存 v2 裁剪清单并重建裁剪与诊断，要求显式使用 question-regions-v2。"""
     db.refresh(job)
+    if retired := retired_recognition_error(job.stage_inputs):
+        raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, retired)
     from app.services.imports import crop_recovery
     if crop_recovery.is_recovery(job):
         return crop_recovery.save(db, job, expected_revision, payload, identity)
@@ -287,6 +289,8 @@ def confirm_regions(
         return {"confirmed": True, "dispatched": False, "revision": expected_revision}
     if job.status is not ImportJobStatus.awaiting_region_review:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "当前任务不在裁剪确认阶段")
+    if retired := retired_recognition_error(job.stage_inputs):
+        raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, retired)
     if regions.get("revision") != expected_revision:
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "裁剪清单不是最新修订")
     manifest = _stored_manifest(db, job, regions)
@@ -314,6 +318,7 @@ def confirm_regions(
         reason = frozen_binding_reason(
             db,
             (job.stage_inputs or {}).get("extract_binding"),
+            purpose=extraction_purpose(job.stage_inputs or {}),
             images=(job.stage_inputs or {}).get("recognition_mode") == MODE_VISION,
         )
         if reason:
@@ -406,6 +411,8 @@ def auto_confirm_regions(db, job) -> bool:
 def reopen_regions(db, job, expected_revision: int, identity) -> dict:
     """重开已确认的裁剪审核，废弃逐题识别结果并回到裁剪阶段。"""
     db.refresh(job)
+    if retired := retired_recognition_error(job.stage_inputs):
+        raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, retired)
     from app.services.imports import crop_recovery
     if crop_recovery.is_recovery(job):
         return crop_recovery.reopen(db, job, expected_revision, identity)

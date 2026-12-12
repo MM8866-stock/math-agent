@@ -780,7 +780,7 @@ def _candidate_context_statement():
     return (
         select(QuestionCandidate, Paper, PaperQuestion, Question)
         .join(ImportJob, ImportJob.id == QuestionCandidate.import_job_id)
-        .join(ImportBatch, ImportBatch.id == ImportJob.batch_id)
+        .outerjoin(ImportBatch, ImportBatch.id == ImportJob.batch_id)
         .join(Paper, Paper.id == ImportJob.paper_id)
         .outerjoin(
             PaperQuestion,

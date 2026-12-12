@@ -4,7 +4,7 @@
  * 传当前行 job.id，且不触发行展开与勾选。
  */
 
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { describe, expect, it, vi, type Mock } from 'vitest'
@@ -44,7 +44,7 @@ const usageTask = {
   title: '高三一模数学',
   task_exists: true,
   status: 'succeeded',
-  calls: 12,
+  calls: 12, priced_calls: 6,
   failed_calls: 0,
   unknown_usage_calls: 0,
   input_tokens: 1000,
@@ -197,7 +197,7 @@ describe('导入列表的消耗明细入口', () => {
     await user.click(trigger)
     await screen.findByRole('dialog')
 
-    await user.keyboard('{Escape}')
+    fireEvent(screen.getByRole('dialog'), new Event('cancel', { cancelable: true }))
 
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     await waitFor(() => expect(trigger).toHaveFocus())
@@ -229,7 +229,7 @@ describe('导入列表的消耗明细入口', () => {
     const dialog = await screen.findByRole('dialog')
     expect(await within(dialog).findByRole('alert')).toHaveTextContent('请求的数据不存在或已被删除。')
 
-    await user.keyboard('{Escape}')
+    fireEvent(screen.getByRole('dialog'), new Event('cancel', { cancelable: true }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     await user.click(screen.getByRole('button', { name: '查看 高三一模数学 的消耗明细' }))
     expect(await screen.findByRole('dialog')).toBeVisible()
@@ -237,7 +237,7 @@ describe('导入列表的消耗明细入口', () => {
   it('尚未产生模型调用、task_exists=false 的现存任务不被误报为已删除', async () => {
     // 后台对无 usage 汇总的现存任务也会返回 task_exists=false；入口带行标题才能区分。
     serveUsage({ 'job-1': '高三一模数学' }, {
-      task_exists: false, calls: 0, failed_calls: 0, unknown_usage_calls: 0,
+      task_exists: false, calls: 0, priced_calls: 0, failed_calls: 0, unknown_usage_calls: 0,
       input_tokens: 0, output_tokens: 0, total_tokens: 0, cost_micros: 0,
       first_call_at: undefined, last_call_at: undefined,
     })

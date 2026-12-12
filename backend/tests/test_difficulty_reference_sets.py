@@ -61,7 +61,6 @@ from tests.conftest import TestSessionLocal, USER_ID, engine
 from tests.paper_composer_support import (
     MAX_IMAGE_BYTES,
     delete_questions,
-    model_call_count,
     question_spec,
     question_state,
     seed_question_with_figures,
@@ -822,17 +821,16 @@ async def test_paper_budget_rejection_rolls_back(
     assert await _count(DifficultyReferenceSet) == 0
 
 
+@pytest.mark.usefixtures("no_outbound_model_calls")
 async def test_creation_does_not_touch_sources_or_models(
     composer_storage_root: Path,
 ) -> None:
     ids = await seed_questions([question_spec(), question_spec()])
     before = await question_state(ids)
-    models_before = await model_call_count()
 
     await _create(uuid.uuid4(), root=composer_storage_root)
 
     assert await question_state(ids) == before
-    assert await model_call_count() == models_before == 0
     async with TestSessionLocal() as db:
         remaining = await db.scalar(
             select(func.count()).select_from(Question).where(Question.id.in_(ids))

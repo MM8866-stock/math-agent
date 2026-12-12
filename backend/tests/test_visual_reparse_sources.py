@@ -149,7 +149,7 @@ def _seed_vision_binding(db) -> ModelBinding:
     db.flush()
     vision = _binding(provider, revision, VISION_PURPOSE, 3300, images=True)
     db.add(vision)
-    if db.scalar(select(ProcessPolicy).where(ProcessPolicy.purpose == VISION_PURPOSE, ProcessPolicy.is_current.is_(True))) is None:
+    if db.scalar(select(ProcessPolicy).where(ProcessPolicy.purpose == VISION_PURPOSE)) is None:
         db.add(
             ProcessPolicy(
                 purpose=VISION_PURPOSE,

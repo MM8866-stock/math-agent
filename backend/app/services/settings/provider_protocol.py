@@ -56,6 +56,14 @@ class ProviderModelInfo:
 
     id: str
     owned_by: str | None = None
+    context_window: int | None = None
+    max_output_tokens: int | None = None
+    supports_chat: bool | None = None
+    supports_embeddings: bool | None = None
+    supports_images: bool | None = None
+    supports_reasoning: bool | None = None
+    thinking_levels: tuple[str, ...] | None = None
+    default_thinking_level: str | None = None
 
 
 @dataclass(frozen=True)
@@ -109,6 +117,54 @@ def _model_entry_id(entry: object) -> tuple[str | None, str | None]:
     return (None, None)
 
 
+def _model_info(model_id: str, owner: str | None, entry: object) -> ProviderModelInfo:
+    fields = entry if isinstance(entry, dict) else {}
+    top = fields.get("top_provider")
+    architecture = fields.get("architecture")
+    capabilities = fields.get("capabilities")
+    image_input = capabilities.get("image_input") if isinstance(capabilities, dict) else None
+
+    def limit(*values: object) -> int | None:
+        return next((v for v in values if type(v) is int and 1 <= v <= 1_000_000), None)
+
+    def capability(key: str, inferred: bool | None = None) -> bool | None:
+        value = fields.get(key)
+        return value if isinstance(value, bool) else inferred
+
+    modalities = architecture.get("input_modalities") if isinstance(architecture, dict) else None
+    methods = fields.get("supportedGenerationMethods")
+    image_support = image_input.get("supported") if isinstance(image_input, dict) else None
+    if not isinstance(image_support, bool):
+        image_support = "image" in modalities if isinstance(modalities, list) else None
+    valid_levels = ("off", "minimal", "low", "medium", "high", "xhigh", "max")
+    raw_levels = fields.get("thinking_levels")
+    parsed_levels: tuple[str, ...] | None = None
+    if isinstance(raw_levels, list):
+        filtered = tuple(dict.fromkeys(item for item in raw_levels if isinstance(item, str) and item in valid_levels))
+        if filtered:
+            parsed_levels = filtered
+    raw_default_level = fields.get("default_thinking_level")
+    parsed_default_level = raw_default_level if isinstance(raw_default_level, str) and raw_default_level in valid_levels else None
+    return ProviderModelInfo(
+        id=model_id,
+        owned_by=owner,
+        context_window=limit(
+            fields.get("context_window"), fields.get("context_length"),
+            fields.get("inputTokenLimit"), fields.get("max_input_tokens"),
+        ),
+        max_output_tokens=limit(
+            fields.get("max_output_tokens"), fields.get("outputTokenLimit"), fields.get("max_tokens"),
+            top.get("max_completion_tokens") if isinstance(top, dict) else None,
+        ),
+        supports_chat=capability("supports_chat", "generateContent" in methods if isinstance(methods, list) else None),
+        supports_embeddings=capability("supports_embeddings", "embedContent" in methods if isinstance(methods, list) else None),
+        supports_images=capability("supports_images", image_support),
+        supports_reasoning=capability("supports_reasoning"),
+        thinking_levels=parsed_levels,
+        default_thinking_level=parsed_default_level,
+    )
+
+
 def _parse_model_list(
     payload: object,
     *,
@@ -142,7 +198,7 @@ def _parse_model_list(
             truncated = True
             break
         seen.add(model_id)
-        models.append(ProviderModelInfo(id=model_id, owned_by=owned_by))
+        models.append(_model_info(model_id, owned_by, entry))
     return (tuple(models), truncated)
 
 
@@ -264,6 +320,23 @@ def _chat_path(api_style: str, model: str, api_key: str) -> str:
         clean_model = model.removeprefix("models/")
         return f"/models/{clean_model}:generateContent?key={api_key}"
     return "/chat/completions"
+
+
+NATIVE_SCHEMA_API_STYLES = frozenset({"chat_completions", "responses"})
+
+
+@dataclass(frozen=True)
+class StrictJsonSchema:
+    name: str
+    schema: dict
+
+    def format_fields(self, api_style: str) -> dict:
+        spec = {"name": self.name, "strict": True, "schema": self.schema}
+        if api_style == "responses":
+            return {"text": {"format": {"type": "json_schema", **spec}}}
+        if api_style == "chat_completions":
+            return {"response_format": {"type": "json_schema", "json_schema": spec}}
+        raise ValueError("unsupported_json_schema_api_style")
 
 
 def _chat_payload(
@@ -421,7 +494,7 @@ def _should_stream_chat(api_style: str, target, *, supports_reasoning: bool) -> 
     return host in {"127.0.0.1", "localhost", "::1"} and supports_reasoning
 
 
-def _parse_chat_sse_stream(raw_bytes: bytes, fallback_model: str) -> dict[str, object]:
+def _parse_chat_sse_stream(raw_bytes: bytes, fallback_model: str, *, single_choice: bool = False) -> dict[str, object]:
     """将 OpenAI 兼容 SSE 流聚合为标准 chat.completion 响应对象，拦截流内错误并校验结束信号。"""
     text = raw_bytes.decode("utf-8")
     response_id: str | None = None
@@ -430,6 +503,8 @@ def _parse_chat_sse_stream(raw_bytes: bytes, fallback_model: str) -> dict[str, o
     reasoning_parts: list[str] = []
     finish_reason: str | None = None
     usage: dict[str, object] | None = None
+    refused = False
+    invalid_choice = False
     saw_event = False
     saw_done = False
     current_event_name: str | None = None
@@ -471,11 +546,19 @@ def _parse_chat_sse_stream(raw_bytes: bytes, fallback_model: str) -> dict[str, o
         if isinstance(event.get("usage"), dict) and event["usage"]:
             usage = event["usage"]
         choices = event.get("choices")
+        # 空 choices 是合法的独立用量帧；严格审核不能把不同 index 的正文拼到一起。
+        if single_choice and choices != [] and (
+            not isinstance(choices, list) or len(choices) != 1 or not isinstance(choices[0], dict)
+            or choices[0].get("index", 0) != 0 or finish_reason is not None
+        ):
+            invalid_choice = True
         if isinstance(choices, list) and choices and isinstance(choices[0], dict):
             first = choices[0]
             if isinstance(first.get("finish_reason"), str) and first["finish_reason"]:
                 finish_reason = first["finish_reason"]
             delta = first.get("delta")
+            if any(isinstance(part, dict) and part.get("refusal") for part in (delta, first.get("message"))):
+                refused = True
             if isinstance(delta, dict):
                 piece = delta.get("content")
                 if isinstance(piece, str):
@@ -494,12 +577,14 @@ def _parse_chat_sse_stream(raw_bytes: bytes, fallback_model: str) -> dict[str, o
     if not saw_done and finish_reason is None:
         raise ValueError("incomplete_sse_stream")
     message_obj: dict[str, object] = {"role": "assistant", "content": "".join(content_parts)}
+    if refused:
+        message_obj["refusal"] = True
     if reasoning_parts:
         message_obj["reasoning_content"] = "".join(reasoning_parts)
     choice: dict[str, object] = {"index": 0, "message": message_obj}
     if finish_reason is not None:
         choice["finish_reason"] = finish_reason
-    result: dict[str, object] = {"model": model_name, "choices": [choice]}
+    result: dict[str, object] = {"model": model_name, "choices": [] if invalid_choice else [choice]}
     if response_id is not None:
         result["id"] = response_id
     if usage is not None:
@@ -620,9 +705,44 @@ def _responses_part(part: object) -> dict[str, object]:
     return {"type": "input_image", "image_url": url}
 
 
-def _normalize_chat_payload(payload: object, api_style: str, model: str) -> object:
+def _strict_responses_choice(payload: dict) -> dict:
+    """只从最终助手消息取审核正文；保留失败标志，供用量记账后的审核入口裁决。"""
+    finish = payload.get("status") or "completed"
+    summary = payload.get("output_text")
+    content = summary if isinstance(summary, str) else None
+    refused = False
+    if "output" in payload:
+        output = payload["output"]
+        messages = [
+            item for item in output if isinstance(item, dict)
+            and item.get("type") == "message" and item.get("role") == "assistant"
+            and item.get("phase") in (None, "final_answer")
+        ] if isinstance(output, list) else []
+        content = None
+        if len(messages) == 1:
+            message = messages[0]
+            if finish == "completed":
+                finish = message.get("status") or "completed"
+            parts = message.get("content")
+            if isinstance(parts, list):
+                refused = any(isinstance(part, dict) and part.get("type") == "refusal" for part in parts)
+                if all(isinstance(part, dict) and part.get("type") == "output_text"
+                       and isinstance(part.get("text"), str) for part in parts):
+                    content = "".join(part["text"] for part in parts)
+    if payload.get("error") is not None:
+        finish = "failed"
+    elif payload.get("incomplete_details") is not None and finish == "completed":
+        finish = "incomplete"
+    return {"finish_reason": "stop" if finish == "completed" else finish,
+            "message": {"role": "assistant", "content": content, "refusal": refused}}
+
+
+def _normalize_chat_payload(payload: object, api_style: str, model: str, *, strict_schema: bool = False) -> object:
     if not isinstance(payload, dict) or api_style == "chat_completions":
         return payload
+    if strict_schema and api_style == "responses":
+        return {"id": payload.get("id"), "model": payload.get("model") or model,
+                "choices": [_strict_responses_choice(payload)], "usage": payload.get("usage")}
     content = ""
     if api_style == "responses":
         content = str(payload.get("output_text") or "")
@@ -707,14 +827,18 @@ def _embedding_dimension(payload: object) -> int | None:
     return len(embedding)
 
 
-def _embedding_is_valid(payload: object, *, expected_dimension: int) -> bool:
+def _embedding_is_valid(payload: object, *, expected_dimension: int, expected_count: int = 1) -> bool:
     if not isinstance(payload, dict):
         return False
     data = payload.get("data")
-    if not isinstance(data, list) or not data or not isinstance(data[0], dict):
+    if not isinstance(data, list) or not data or len(data) != expected_count:
         return False
-    embedding = data[0].get("embedding")
-    return is_valid_embedding_vector(embedding, dimension=expected_dimension)
+    return all(
+        isinstance(item, dict)
+        and item.get("index", index) == index
+        and is_valid_embedding_vector(item.get("embedding"), dimension=expected_dimension)
+        for index, item in enumerate(data)
+    )
 
 
 def _chat_reply_is_valid(payload: object) -> bool:

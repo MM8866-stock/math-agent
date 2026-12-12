@@ -321,15 +321,6 @@ async def question_state(ids: Sequence[uuid.UUID]) -> dict[uuid.UUID, dict[str, 
         }
 
 
-async def model_call_count() -> int:
-    from sqlalchemy import func, select
-
-    from app.models import ModelCallAttempt
-
-    async with TestSessionLocal() as db:
-        return int(await db.scalar(select(func.count()).select_from(ModelCallAttempt)) or 0)
-
-
 @dataclass
 class ComposerState:
     papers: int

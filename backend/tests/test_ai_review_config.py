@@ -23,9 +23,6 @@ from app.models.process_policy import ProcessPolicy
 from app.services.imports.recognition import (
     PIPELINE_MINERU_REGION,
     PIPELINE_ZJW_QUESTION,
-    RECOGNITION_IMAGE_PURPOSES,
-    RECOGNITION_REVIEW_PURPOSES,
-    TEXT_PURPOSE,
 )
 from app.services.imports.ai_review_config import (
     AI_REVIEW_PROMPT_VERSION,
@@ -214,15 +211,14 @@ def test_automatic_review_enabled_accepts_new_policy_and_keeps_history():
 # ------------------------------------------------- 真实数据库冻结与历史不升级
 
 
-async def _seed_models(db, *, with_review: bool = True):
+async def _seed_models(db, *, with_review: bool = True, secondary: bool = False):
     """建立布局/视觉/历史复核/（可选）独立审核绑定，返回 provider。"""
 
-    purposes = [
-        "question_layout", "question_extract_vision", TEXT_PURPOSE,
-        *RECOGNITION_REVIEW_PURPOSES,
-    ]
+    purposes = ["question_extract_vision"]
     if with_review:
         purposes.append("question_review")
+    if secondary:
+        purposes.append("question_secondary_review")
     provider = ModelProvider(
         display_name=f"ai-review-{uuid.uuid4()}",
         provider_type="custom",
@@ -351,7 +347,7 @@ async def test_missing_independent_review_binding_blocks_creation(
 
     await _seed_models(db_session, with_review=False)
     _patch_credentials(monkeypatch)
-    with pytest.raises(BusinessError, match="独立 AI 审核模型尚未配置"):
+    with pytest.raises(BusinessError, match="请先配置AI 审核模型角色"):
         await _freeze(db_session, None, version="mineru-region-v1")
     await db_session.rollback()
 
@@ -387,22 +383,9 @@ async def test_inherit_keeps_history_and_current_requires_explicit_pipeline(
     }
     history["review_policy"] = "two-human-gates-v1"
     history["review_mode"] = "manual"
-    history["recognition_review"] = {
-        "schema": "recognition-review-v1",
-        "bindings": {
-            purpose: await _binding_snapshot(
-                db_session, purpose, images=purpose in RECOGNITION_IMAGE_PURPOSES
-            )
-            for purpose in (*RECOGNITION_REVIEW_PURPOSES, TEXT_PURPOSE)
-        },
-        "mineru_config": history["mineru_config"],
-    }
-    assert ai_review_enabled(history) is False
-    # 历史快照仍是人工双门禁，inherit 不得把它升级成新策略。
-    inherited = await inherit_config(db_session, history, "mineru-region-v1")
-    assert inherited["review_policy"] == "two-human-gates-v1"
-    assert "ai_review" not in inherited
-    assert ai_review_enabled(inherited) is False
+    history["recognition_review"] = {"schema": "recognition-review-v1", "bindings": {}}
+    with pytest.raises(BusinessError):
+        await inherit_config(db_session, history, "mineru-region-v1")
     # 未显式选新流程时，current 拒绝隐式升级。
     with pytest.raises(BusinessError, match="未自动升级历史任务"):
         await current_config(db_session, history, "mineru-region-v1")
@@ -529,7 +512,7 @@ async def test_reprocess_preview_uses_selected_source_policy_and_keeps_original_
     originals = deepcopy((pdf, zjw))
 
     policy = await db_session.scalar(
-        select(ProcessPolicy).where(ProcessPolicy.purpose == "question_review", ProcessPolicy.is_current.is_(True))
+        select(ProcessPolicy).where(ProcessPolicy.purpose == "question_review")
     )
     policy.parameters = {**policy.parameters, "pdf_thinking_level": "medium", "zjw_thinking_level": "low"}
     await db_session.flush()
@@ -545,7 +528,7 @@ async def test_reprocess_preview_uses_selected_source_policy_and_keeps_original_
             assert values["ai_review.binding.thinking_level"]["label"] == label
             assert values["ai_review.binding.thinking_level"]["value"] == level
         loaded = await db_session.run_sync(
-            lambda sync: load_frozen_model(sync, inputs["ai_review"]["binding"], images=True)
+            lambda sync: load_frozen_model(sync, inputs["ai_review"]["binding"], purpose="question_review", images=True)
         )
         assert loaded.thinking_level == frozen
 
@@ -554,11 +537,11 @@ async def test_reprocess_preview_uses_selected_source_policy_and_keeps_original_
 
 
 @pytest.mark.asyncio
-async def test_legacy_review_policy_freezes_old_level_for_both_sources(active_embedding_binding, db_session, monkeypatch):
+async def test_incomplete_review_policy_blocks_both_sources(active_embedding_binding, db_session, monkeypatch):
     await _seed_models(db_session)
     _patch_credentials(monkeypatch)
     row = await db_session.scalar(
-        select(ProcessPolicy).where(ProcessPolicy.purpose == "question_review", ProcessPolicy.is_current.is_(True))
+        select(ProcessPolicy).where(ProcessPolicy.purpose == "question_review")
     )
     legacy = {
         **{key: value for key, value in row.parameters.items() if key not in {"pdf_thinking_level", "zjw_thinking_level"}},
@@ -567,10 +550,8 @@ async def test_legacy_review_policy_freezes_old_level_for_both_sources(active_em
     row.parameters = legacy
     await db_session.flush()
     for pipeline in (PIPELINE_MINERU_REGION, PIPELINE_ZJW_QUESTION):
-        frozen = await _freeze(db_session, None, version=pipeline, source_edition="student")
-        params = frozen["ai_review"]["binding"]["request_parameters"]
-        assert params["thinking_level"] == "high"
-        assert {"pdf_thinking_level", "zjw_thinking_level"}.isdisjoint(params)
+        with pytest.raises(BusinessError, match="缺少思考强度设置"):
+            await _freeze(db_session, None, version=pipeline, source_edition="student")
     assert row.parameters == legacy
     await db_session.rollback()
 
@@ -596,6 +577,33 @@ async def test_recognition_options_report_unsupported_review_level_only_for_affe
     assert options["zjw_question"]["available"] is True
     assert options["zjw_question"]["review_model_name"] == model.model_id
     with pytest.raises(BusinessError, match="PDF 审核思考强度 minimal"):
+        await _freeze(db_session, None, version=PIPELINE_MINERU_REGION)
+    await db_session.rollback()
+
+
+@pytest.mark.asyncio
+async def test_recognition_options_report_unsupported_vision_thinking_level(
+    active_embedding_binding, db_session, monkeypatch
+):
+    from app.services.imports.recognition import describe_recognition_options
+
+    provider = await _seed_models(db_session)
+    _patch_credentials(monkeypatch)
+    vision_model = await db_session.scalar(select(ModelProviderModel).where(
+        ModelProviderModel.provider_id == provider.id,
+        ModelProviderModel.model_id == "test-question_extract_vision",
+    ))
+    vision_model.thinking_levels = ["off"]
+    vision_policy = await db_session.scalar(select(ProcessPolicy).where(
+        ProcessPolicy.purpose == "question_extract_vision",
+    ))
+    vision_policy.parameters = {**vision_policy.parameters, "thinking_level": "high"}
+    await db_session.flush()
+
+    options = await describe_recognition_options(db_session, USER_ID)
+    assert options["mineru_region"]["available"] is False
+    assert "题目定位模型不支持思考强度 high" in options["mineru_region"]["reason"]
+    with pytest.raises(BusinessError, match="题目定位模型不支持思考强度 high"):
         await _freeze(db_session, None, version=PIPELINE_MINERU_REGION)
     await db_session.rollback()
 

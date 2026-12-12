@@ -74,9 +74,7 @@ def ready(session, tmp_path, monkeypatch):
     binding = session.get(ModelBinding, uuid.UUID(job.stage_inputs["extract_binding"]["binding_id"]))
     previous = session.get(ImportJob, seeded["old_job_id"])
     previous.created_at = job.created_at - timedelta(seconds=1)
-    binding.purpose = "question_extract_text"
-    binding.parameters = {**binding.parameters, "supports_images": False}
-    job.stage_inputs = {**job.stage_inputs, "extract_binding": _snapshot(binding, images=False), "recognition_mode": "mineru_llm", "reuse_policy": REUSE_POLICY, "reuse_extraction_version": REUSE_VERSION, "review_mode": "manual", "source_edition": "student"}
+    job.stage_inputs = {**job.stage_inputs, "extract_binding": _snapshot(binding, operation="question_extract_text", images=False), "recognition_mode": "mineru_llm", "reuse_policy": REUSE_POLICY, "reuse_extraction_version": REUSE_VERSION, "review_mode": "manual", "source_edition": "student"}
     session.commit()
     whole = FakeMinerUClient(mineru_result(tmp_path))
     run_mineru(session, job.id, client=whole)

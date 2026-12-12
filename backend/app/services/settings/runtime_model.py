@@ -29,7 +29,6 @@ from app.schemas.settings import (
     QuestionEmbeddingDraftCreate,
     QuestionEmbeddingParameters,
 )
-from app.services.audit import append_audit_event
 from app.services.settings.model_bindings import (
     create_question_embedding_draft,
     test_model_binding,
@@ -274,15 +273,6 @@ async def _activate_ready_binding(
     binding.effective_at = datetime.now(timezone.utc)
     binding.updated_by = actor.user_id
     await db.flush()
-    await append_audit_event(
-        db,
-        entity_type="model_binding",
-        entity_id=binding.id,
-        action="model_binding.activated",
-        actor=actor,
-        changes={"status": {"old": "ready", "new": "active"}},
-        evidence={"question_count": 0},
-    )
     await db.commit()
     await db.refresh(binding)
     return binding

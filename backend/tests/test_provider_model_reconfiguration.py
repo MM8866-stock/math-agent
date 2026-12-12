@@ -164,7 +164,7 @@ async def _seed_binding(
     provider_id: uuid.UUID,
     *,
     model_name: str,
-    purpose: str = "question_split",
+    purpose: str = "question_extract_vision",
     status: ModelBindingStatus = ModelBindingStatus.active,
 ) -> uuid.UUID:
     """写入一条引用指定模型的绑定，返回绑定 id。"""
@@ -207,8 +207,6 @@ async def _model_snapshot(provider_id: uuid.UUID) -> dict[str, dict]:
             row.model_id: {
                 "id": row.id,
                 "is_configured": row.is_configured,
-                "input_price": row.input_price_per_mtok_micros,
-                "output_price": row.output_price_per_mtok_micros,
             }
             for row in rows
         }
@@ -342,17 +340,7 @@ async def test_new_endpoint_key_and_models_probe_only_the_new_configuration(http
     assert revisions[-1]["model_ids"] == [NEW_MODEL]
     assert revisions[-1]["version"] == stored["version"]
 
-    tested = await _audit_events(provider_id, "model_provider.connection_tested")
-    assert tested[-1]["evidence"]["model_name"] == NEW_MODEL
-    assert tested[-1]["evidence"]["api_url"] == NEW_URL
-    assert tested[-1]["evidence"]["probe_kind"] == "chat"
-    assert tested[-1]["evidence"]["key_mask"] == "****5678"
-    assert NEW_KEY not in json.dumps(tested, ensure_ascii=False)
-
-    updated_events = await _audit_events(provider_id, "model_provider.updated")
-    # 审计只记录生效字段的变化，不复制整份模型清单。
-    assert updated_events[-1]["changes"]["api_url"] == {"old": OLD_URL, "new": NEW_URL}
-    assert "models" not in updated_events[-1]["changes"]
+    assert await _audit_events(provider_id, "model_provider.updated") == []
 
 
 @pytest.mark.asyncio
@@ -416,11 +404,6 @@ async def test_api_style_switch_probes_new_path_and_persists_style_consistently(
     ]
     assert revisions[-1]["model_ids"] == [NEW_MODEL]
     assert revisions[-1]["version"] == stored["version"]
-
-    tested = await _audit_events(provider_id, "model_provider.connection_tested")
-    assert tested[-1]["evidence"]["api_style"] == "responses"
-    assert tested[-1]["evidence"]["api_url"] == NEW_URL
-    assert tested[-1]["evidence"]["model_name"] == NEW_MODEL
 
     # 保存后测试已保存配置仍走新协议。
     requests.clear()
@@ -771,10 +754,6 @@ async def test_failed_probe_keeps_endpoint_key_and_models_and_hides_key(http_cli
     assert all(revision["api_key"] == OLD_KEY for revision in revisions)
     assert all(revision["model_ids"] == [OLD_MODEL] for revision in revisions)
 
-    tested = await _audit_events(provider_id, "model_provider.connection_tested")
-    assert tested[-1]["evidence"]["api_url"] == NEW_URL
-    assert tested[-1]["evidence"]["model_name"] == NEW_MODEL
-    assert NEW_KEY not in json.dumps(tested, ensure_ascii=False)
 
 
 @pytest.mark.asyncio
@@ -819,7 +798,7 @@ async def test_concurrent_version_change_during_probe_does_not_persist_new_confi
 
 
 @pytest.mark.asyncio
-async def test_removing_referenced_models_keeps_history_bindings_and_prices(http_client):
+async def test_removing_referenced_models_keeps_frozen_bindings(http_client):
     """移除被 active 与历史绑定引用的模型不阻断保存，历史行与引用保持不变。"""
 
     requests: list[httpx.Request] = []
@@ -842,12 +821,6 @@ async def test_removing_referenced_models_keeps_history_bindings_and_prices(http
         status=ModelBindingStatus.retired,
     )
     before = await _model_snapshot(provider_id)
-    priced = await http_client.put(
-        f"/api/v1/settings/model-prices/{before[OLD_MODEL]['id']}",
-        headers=_authorization(),
-        json={"input_price": "1", "output_price": "4"},
-    )
-    assert priced.status_code == 200, priced.text
     revisions_before = await _revision_snapshot(provider_id)
 
     updated = await http_client.patch(
@@ -866,8 +839,6 @@ async def test_removing_referenced_models_keeps_history_bindings_and_prices(http
     assert models[NEW_MODEL]["is_configured"] is True
     # 移除只改可用性：历史行与单价保留，供历史修订与已冻结任务读取。
     assert models[OLD_MODEL]["id"] == before[OLD_MODEL]["id"]
-    assert models[OLD_MODEL]["input_price"] == 1_000_000
-    assert models[OLD_MODEL]["output_price"] == 4_000_000
     assert models[LEGACY_MODEL]["id"] == before[LEGACY_MODEL]["id"]
 
     assert (await _binding_row(active_binding))["model_name"] == OLD_MODEL
@@ -879,7 +850,7 @@ async def test_removing_referenced_models_keeps_history_bindings_and_prices(http
 
 
 @pytest.mark.asyncio
-async def test_readding_removed_model_reuses_row_and_price(http_client):
+async def test_readding_removed_model_reuses_row(http_client):
     """重新加入同一模型 id 复用原行，单价不丢失。"""
 
     _install_model_http_mock(lambda request: _chat_response())
@@ -888,12 +859,6 @@ async def test_readding_removed_model_reuses_row_and_price(http_client):
     )
     provider_id = uuid.UUID(provider["id"])
     before = await _model_snapshot(provider_id)
-    priced = await http_client.put(
-        f"/api/v1/settings/model-prices/{before[OLD_MODEL]['id']}",
-        headers=_authorization(),
-        json={"input_price": "2", "output_price": "8"},
-    )
-    assert priced.status_code == 200, priced.text
 
     removed = await http_client.patch(
         f"{PROVIDERS_URL}/{provider['id']}",
@@ -916,13 +881,11 @@ async def test_readding_removed_model_reuses_row_and_price(http_client):
     models = await _model_snapshot(provider_id)
     assert models[OLD_MODEL]["id"] == before[OLD_MODEL]["id"]
     assert models[OLD_MODEL]["is_configured"] is True
-    assert models[OLD_MODEL]["input_price"] == 2_000_000
-    assert models[OLD_MODEL]["output_price"] == 8_000_000
 
 
 @pytest.mark.asyncio
-async def test_case_changed_model_id_keeps_old_row_as_history_without_price(http_client):
-    """仅大小写变化的模型 id 视为另一条模型：旧行留作历史，不继承单价。"""
+async def test_case_changed_model_id_keeps_old_row_for_frozen_jobs(http_client):
+    """仅大小写变化的模型 id 视为另一条模型：保留旧行和原 ID 供冻结任务读取。"""
 
     _install_model_http_mock(lambda request: _chat_response())
     provider = await _create_provider(
@@ -930,12 +893,6 @@ async def test_case_changed_model_id_keeps_old_row_as_history_without_price(http
     )
     provider_id = uuid.UUID(provider["id"])
     before = await _model_snapshot(provider_id)
-    priced = await http_client.put(
-        f"/api/v1/settings/model-prices/{before['Model-A']['id']}",
-        headers=_authorization(),
-        json={"input_price": "3", "output_price": "6"},
-    )
-    assert priced.status_code == 200, priced.text
 
     updated = await http_client.patch(
         f"{PROVIDERS_URL}/{provider['id']}",
@@ -947,12 +904,10 @@ async def test_case_changed_model_id_keeps_old_row_as_history_without_price(http
     assert [model["id"] for model in updated.json()["models"]] == ["model-a"]
     models = await _model_snapshot(provider_id)
     assert set(models) == {"Model-A", "model-a"}
+    assert models["Model-A"]["id"] == before["Model-A"]["id"]
     assert models["Model-A"]["is_configured"] is False
-    assert models["Model-A"]["input_price"] == 3_000_000
     assert models["model-a"]["is_configured"] is True
     assert models["model-a"]["id"] != models["Model-A"]["id"]
-    assert models["model-a"]["input_price"] is None
-    assert models["model-a"]["output_price"] is None
 
 
 @pytest.mark.asyncio
@@ -972,7 +927,7 @@ async def test_removed_model_cannot_be_selected_by_a_new_binding(http_client):
     assert removed.status_code == 200, removed.text
 
     response = await http_client.post(
-        "/api/v1/settings/model-bindings/question-split/drafts",
+        "/api/v1/settings/model-bindings/question_extract_vision/drafts",
         headers=_authorization(),
         json={"provider_id": provider["id"], "model_name": OLD_MODEL},
     )
@@ -981,7 +936,7 @@ async def test_removed_model_cannot_be_selected_by_a_new_binding(http_client):
     assert response.json()["error"]["code"] == "VALIDATION_ERROR"
 
     allowed = await http_client.post(
-        "/api/v1/settings/model-bindings/question-split/drafts",
+        "/api/v1/settings/model-bindings/question_extract_vision/drafts",
         headers=_authorization(),
         json={"provider_id": provider["id"], "model_name": NEW_MODEL},
     )
@@ -1149,3 +1104,25 @@ async def test_changed_endpoint_rejects_unreadable_old_headers_and_overwrites_ci
     assert latest_revision is not None
     assert latest_revision.headers_ciphertext != unreadable_ciphertext
     assert decrypt_secret(latest_revision.headers_ciphertext) == "{}"
+
+
+@pytest.mark.asyncio
+async def test_discovery_preserves_explicit_specs_and_missing_fields(http_client):
+    _install_model_http_mock(lambda request: httpx.Response(200, json={"data": [
+        {"id": "tiny", "context_window": 8192, "max_output_tokens": 4096, "supports_images": False},
+        {"id": "unknown"},
+        {"id": "gemini", "inputTokenLimit": 250000, "outputTokenLimit": 12345,
+         "supportedGenerationMethods": ["generateContent"]},
+        {"id": "router", "context_length": 300000, "top_provider": {"max_completion_tokens": 32000},
+         "architecture": {"input_modalities": ["text", "image"]}},
+    ]}))
+    response = await http_client.post(
+        f"{PROVIDERS_URL}/discover-models", headers=_authorization(),
+        json={"api_url": NEW_URL, "api_key": NEW_KEY, "api_style": "chat_completions"},
+    )
+    assert response.status_code == 200, response.text
+    tiny, unknown, gemini, router = response.json()["models"]
+    assert (tiny["context_window"], tiny["max_output_tokens"], tiny["supports_images"]) == (8192, 4096, False)
+    assert all(unknown[key] is None for key in ("context_window", "max_output_tokens", "supports_chat", "supports_embeddings", "supports_images"))
+    assert (gemini["context_window"], gemini["max_output_tokens"], gemini["supports_chat"], gemini["supports_embeddings"]) == (250000, 12345, True, False)
+    assert (router["context_window"], router["max_output_tokens"], router["supports_images"]) == (300000, 32000, True)

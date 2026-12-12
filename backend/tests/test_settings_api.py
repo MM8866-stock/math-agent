@@ -844,7 +844,7 @@ async def _create_embedding_provider(http_client) -> dict:
     """Select embedding probing via a real draft, not the unbound /models fallback."""
     provider = await _create_provider(http_client)
     response = await http_client.post(
-        "/api/v1/settings/model-bindings/question-embedding/drafts",
+        "/api/v1/settings/model-bindings/question_embedding/drafts",
         headers=_authorization(ADMIN_ID, "admin"),
         json=_binding_draft(provider["id"]),
     )
@@ -871,16 +871,10 @@ async def test_admin_lists_empty_model_binding_purposes(http_client):
             "latest_rebuild": None,
         }
         for purpose in (
-            "question_embedding",
-            "question_split",
-            "question_layout",
             "question_extract_vision",
-            "question_extract_text",
-            "question_recognize_independent",
-            "question_recognition_compare",
-            "question_recognition_recheck",
-            "metadata_analyze",
-            "metadata_review",
+            "question_review",
+            "question_embedding",
+            "question_secondary_review",
         )
     ]
 
@@ -910,12 +904,12 @@ async def test_admin_creates_immutable_embedding_binding_versions(http_client):
     headers = _authorization(ADMIN_ID, "admin")
 
     first = await http_client.post(
-        "/api/v1/settings/model-bindings/question-embedding/drafts",
+        "/api/v1/settings/model-bindings/question_embedding/drafts",
         headers=headers,
         json=_binding_draft(provider["id"]),
     )
     second = await http_client.post(
-        "/api/v1/settings/model-bindings/question-embedding/drafts",
+        "/api/v1/settings/model-bindings/question_embedding/drafts",
         headers=headers,
         json=_binding_draft(provider["id"]),
     )
@@ -935,7 +929,7 @@ async def test_admin_creates_immutable_embedding_binding_versions(http_client):
         headers=headers,
     )
     assert listed.status_code == 200
-    purpose = listed.json()[0]
+    purpose = next(row for row in listed.json() if row["purpose"] == "question_embedding")
     assert purpose["draft"]["config_version"] == 2
     assert [item["config_version"] for item in purpose["versions"]] == [2, 1]
 
@@ -963,7 +957,7 @@ async def test_embedding_binding_uses_recommended_default_model(http_client):
     payload.pop("model_name")
 
     response = await http_client.post(
-        "/api/v1/settings/model-bindings/question-embedding/drafts",
+        "/api/v1/settings/model-bindings/question_embedding/drafts",
         headers=_authorization(ADMIN_ID, "admin"),
         json=payload,
     )
@@ -1007,7 +1001,7 @@ async def test_embedding_binding_rejects_invalid_strict_parameters(
     provider = await _create_provider(http_client)
 
     response = await http_client.post(
-        "/api/v1/settings/model-bindings/question-embedding/drafts",
+        "/api/v1/settings/model-bindings/question_embedding/drafts",
         headers=_authorization(ADMIN_ID, "admin"),
         json=_binding_draft(provider["id"], parameters=parameters),
     )
@@ -1022,7 +1016,7 @@ async def test_embedding_binding_rejects_empty_model_name(http_client, model_nam
     provider = await _create_provider(http_client)
 
     response = await http_client.post(
-        "/api/v1/settings/model-bindings/question-embedding/drafts",
+        "/api/v1/settings/model-bindings/question_embedding/drafts",
         headers=_authorization(ADMIN_ID, "admin"),
         json=_binding_draft(provider["id"], model_name=model_name),
     )
@@ -1045,7 +1039,7 @@ async def test_embedding_binding_rejects_non_finite_parameter_numbers(
     )
 
     response = await http_client.post(
-        "/api/v1/settings/model-bindings/question-embedding/drafts",
+        "/api/v1/settings/model-bindings/question_embedding/drafts",
         headers={
             **_authorization(ADMIN_ID, "admin"),
             "Content-Type": "application/json",
@@ -1061,13 +1055,13 @@ async def test_embedding_binding_requires_existing_enabled_provider(http_client)
     """验证绑定必须指向存在且已启用的供应商。"""
     headers = _authorization(ADMIN_ID, "admin")
     missing = await http_client.post(
-        "/api/v1/settings/model-bindings/question-embedding/drafts",
+        "/api/v1/settings/model-bindings/question_embedding/drafts",
         headers=headers,
         json=_binding_draft(str(uuid.uuid4())),
     )
     provider = await _create_provider(http_client, enabled=False, name="停用服务商")
     disabled = await http_client.post(
-        "/api/v1/settings/model-bindings/question-embedding/drafts",
+        "/api/v1/settings/model-bindings/question_embedding/drafts",
         headers=headers,
         json=_binding_draft(provider["id"]),
     )
@@ -1085,7 +1079,7 @@ async def test_concurrent_embedding_drafts_receive_monotonic_versions(http_clien
     responses = await asyncio.gather(
         *[
             http_client.post(
-                "/api/v1/settings/model-bindings/question-embedding/drafts",
+                "/api/v1/settings/model-bindings/question_embedding/drafts",
                 headers=headers,
                 json=_binding_draft(provider["id"]),
             )
@@ -1116,7 +1110,7 @@ async def test_embedding_binding_test_uses_binding_request_shape(http_client):
     _install_model_http_mock(handler)
     provider = await _create_provider(http_client)
     draft = await http_client.post(
-        "/api/v1/settings/model-bindings/question-embedding/drafts",
+        "/api/v1/settings/model-bindings/question_embedding/drafts",
         headers=_authorization(ADMIN_ID, "admin"),
         json=_binding_draft(provider["id"]),
     )
@@ -1148,24 +1142,8 @@ async def test_embedding_binding_test_uses_binding_request_shape(http_client):
                 )
             )
         ).all()
-    assert {event.action for event in events} == {
-        "model_binding.draft_created",
-        "model_binding.test_started",
-        "model_binding.test_succeeded",
-    }
-    succeeded = next(
-        event for event in events if event.action == "model_binding.test_succeeded"
-    )
-    assert succeeded.request_id is None
-    assert "embedding-request-123" not in json.dumps(succeeded.evidence)
-    assert succeeded.evidence is not None
-    assert succeeded.evidence["model_name"] == "Qwen/Qwen3-Embedding-8B"
-    assert "response_model" not in succeeded.evidence
-    serialized = json.dumps(
-        [{"changes": event.changes, "evidence": event.evidence} for event in events]
-    )
-    assert "sk-provider-sensitive-1234" not in serialized
-    assert "[0.25" not in serialized
+    assert events == []
+    assert "sk-provider-sensitive-1234" not in response.text
 
 
 @pytest.mark.asyncio
@@ -1188,7 +1166,7 @@ async def test_embedding_binding_test_rejects_invalid_vectors(
     )
     provider = await _create_provider(http_client)
     draft = await http_client.post(
-        "/api/v1/settings/model-bindings/question-embedding/drafts",
+        "/api/v1/settings/model-bindings/question_embedding/drafts",
         headers=_authorization(ADMIN_ID, "admin"),
         json=_binding_draft(provider["id"]),
     )
@@ -1219,7 +1197,7 @@ async def test_embedding_binding_failure_is_sanitized_and_audited(http_client):
     _install_model_http_mock(handler)
     provider = await _create_provider(http_client)
     draft = await http_client.post(
-        "/api/v1/settings/model-bindings/question-embedding/drafts",
+        "/api/v1/settings/model-bindings/question_embedding/drafts",
         headers=_authorization(ADMIN_ID, "admin"),
         json=_binding_draft(provider["id"]),
     )
@@ -1241,34 +1219,7 @@ async def test_embedding_binding_failure_is_sanitized_and_audited(http_client):
                 )
             )
         ).all()
-    serialized = json.dumps(
-        [
-            {
-                "changes": event.changes,
-                "summary": event.identity_summary,
-                "evidence": event.evidence,
-                "request_id": event.request_id,
-            }
-            for event in events
-        ],
-        ensure_ascii=False,
-    )
-    assert "sk-provider-sensitive-1234" not in serialized
-    assert "Authorization" not in serialized
-    assert "[0.1, 0.2]" not in serialized
-    assert {event.action for event in events} == {
-        "model_binding.draft_created",
-        "model_binding.test_started",
-        "model_binding.test_failed",
-    }
-    failed = next(event for event in events if event.action == "model_binding.test_failed")
-    assert failed.evidence is not None
-    assert failed.evidence["provider_id"] == provider["id"]
-    assert failed.evidence["model_name"] == "Qwen/Qwen3-Embedding-8B"
-    assert failed.evidence["dimension"] == 1024
-    assert failed.evidence["vector_text_version"] == "question-v1"
-    assert failed.evidence["status"] == "failed"
-    assert failed.evidence["duration_ms"] >= 0
+    assert events == []
 
 
 @pytest.mark.asyncio
@@ -1276,7 +1227,7 @@ async def test_embedding_binding_dns_timeout_marks_binding_failed(http_client):
     """验证 DNS 解析超时会把绑定标记为失败。"""
     provider = await _create_provider(http_client)
     draft = await http_client.post(
-        "/api/v1/settings/model-bindings/question-embedding/drafts",
+        "/api/v1/settings/model-bindings/question_embedding/drafts",
         headers=_authorization(ADMIN_ID, "admin"),
         json=_binding_draft(provider["id"], parameters={"timeout_seconds": 1}),
     )
@@ -1365,7 +1316,7 @@ async def test_embedding_binding_drops_malicious_response_evidence(
     _install_model_http_mock(handler)
     provider = await _create_provider(http_client)
     draft = await http_client.post(
-        "/api/v1/settings/model-bindings/question-embedding/drafts",
+        "/api/v1/settings/model-bindings/question_embedding/drafts",
         headers=_authorization(ADMIN_ID, "admin"),
         json=_binding_draft(provider["id"]),
     )
@@ -1396,11 +1347,7 @@ async def test_embedding_binding_drops_malicious_response_evidence(
     assert malicious_model not in serialized
     assert "sk-malicious-key" not in serialized
     assert "sk-model-secret" not in serialized
-    succeeded = next(
-        event for event in events if event.action == "model_binding.test_succeeded"
-    )
-    assert succeeded.request_id is None
-    assert succeeded.evidence["model_name"] == "Qwen/Qwen3-Embedding-8B"
+    assert events == []
 
 
 @pytest.mark.asyncio
@@ -1427,7 +1374,7 @@ async def test_embedding_binding_test_rejects_stale_version(http_client):
     """验证测试请求版本过期时返回冲突并给出当前版本。"""
     provider = await _create_provider(http_client)
     draft = await http_client.post(
-        "/api/v1/settings/model-bindings/question-embedding/drafts",
+        "/api/v1/settings/model-bindings/question_embedding/drafts",
         headers=_authorization(ADMIN_ID, "admin"),
         json=_binding_draft(provider["id"]),
     )
@@ -1666,15 +1613,7 @@ async def test_binding_unexpected_or_cancelled_test_marks_failed(
 
     await db_session.refresh(binding)
     assert binding.status == ModelBindingStatus.failed
-    event = await db_session.scalar(
-        select(AuditEvent)
-        .where(
-            AuditEvent.entity_id == binding.id,
-            AuditEvent.action == "model_binding.test_failed",
-        )
-        .order_by(AuditEvent.created_at.desc())
-    )
-    assert event is not None
+    assert binding.test_run_id is None
 
 
 @pytest.mark.asyncio
@@ -1687,7 +1626,7 @@ async def test_embedding_binding_test_leaves_active_binding_unchanged(http_clien
         status=ModelBindingStatus.active,
     )
     draft = await http_client.post(
-        "/api/v1/settings/model-bindings/question-embedding/drafts",
+        "/api/v1/settings/model-bindings/question_embedding/drafts",
         headers=_authorization(ADMIN_ID, "admin"),
         json=_binding_draft(provider["id"]),
     )
@@ -1980,7 +1919,7 @@ async def test_provider_delete_requires_disabled_and_unbound(http_client):
             .where(AuditEvent.entity_id == uuid.UUID(provider["id"]))
         )
     assert stored is None
-    assert audit_count >= 3
+    assert audit_count == 0
 
 
 @pytest.mark.asyncio
@@ -2021,7 +1960,7 @@ async def test_provider_audit_events_never_store_plaintext_keys(http_client):
     )
     assert "sk-provider-sensitive-1234" not in serialized
     assert "sk-audit-sensitive-9876" not in serialized
-    assert "****9876" in serialized
+    assert events == []
 
 
 @pytest.mark.asyncio
@@ -2385,7 +2324,7 @@ async def test_embedding_draft_accepts_custom_model_name(http_client):
     )
 
     response = await http_client.post(
-        "/api/v1/settings/model-bindings/question-embedding/drafts",
+        "/api/v1/settings/model-bindings/question_embedding/drafts",
         headers=_authorization(ADMIN_ID, "admin"),
         json=_binding_draft(provider["id"], model_name="BAAI/bge-m3"),
     )
@@ -2400,7 +2339,7 @@ async def test_embedding_draft_rejects_blank_model_name(http_client):
     provider = await _create_provider(http_client)
 
     response = await http_client.post(
-        "/api/v1/settings/model-bindings/question-embedding/drafts",
+        "/api/v1/settings/model-bindings/question_embedding/drafts",
         headers=_authorization(ADMIN_ID, "admin"),
         json=_binding_draft(provider["id"], model_name="   "),
     )
@@ -2460,23 +2399,20 @@ async def test_provider_probe_reports_dimension_mismatch(http_client):
 
 
 @pytest.mark.asyncio
-async def test_provider_creation_with_model_name_creates_draft_binding(http_client):
-    """验证创建供应商时带模型名会同时生成草稿绑定。"""
+async def test_provider_creation_cannot_seed_a_role_through_model_name(http_client):
+    """旧简写被拒绝，服务商操作不能顺带写入角色绑定。"""
     response = await http_client.post(
         "/api/v1/settings/model-providers",
         headers=_authorization(ADMIN_ID, "admin"),
         json=_provider_create(model_name="BAAI/bge-m3"),
     )
 
-    assert response.status_code == 201
-    provider = response.json()
+    assert response.status_code == 422
 
     async with TestSessionLocal() as session:
         bindings = (await session.scalars(select(ModelBinding))).all()
 
-    assert [binding.model_name for binding in bindings] == ["BAAI/bge-m3"]
-    assert bindings[0].provider_id == uuid.UUID(provider["id"])
-    assert bindings[0].status == ModelBindingStatus.draft
+    assert bindings == []
 
 
 @pytest.mark.asyncio
@@ -2561,7 +2497,7 @@ async def test_provider_enable_restores_disabled_provider_without_mutating_bindi
 
     assert binding is not None
     assert binding.status == ModelBindingStatus.retired
-    assert "model_provider.enabled" in actions
+    assert actions == []
 
 
 @pytest.mark.asyncio
@@ -2628,45 +2564,3 @@ async def test_provider_conflict_error_codes_distinguish_duplicate_and_in_use(
         "reason": "provider_has_bindings",
         "affected_purposes": ["question_embedding"],
     }
-
-
-@pytest.mark.asyncio
-async def test_model_audit_events_endpoint_returns_chronological_sanitized_history(
-    http_client,
-):
-    """验证模型设置审计记录接口仅管理员可访问、按时间倒序且不泄露密钥。"""
-    forbidden = await http_client.get(
-        "/api/v1/settings/model-audit-events",
-        headers=_authorization(uuid.uuid4(), "user"),
-    )
-    assert forbidden.status_code == 403
-
-    headers = _authorization(ADMIN_ID, "admin")
-    provider = await _create_provider(http_client, name="审计测试服务商")
-    disabled = await http_client.post(
-        f"/api/v1/settings/model-providers/{provider['id']}/disable",
-        headers=headers,
-        json={"version": provider["version"]},
-    )
-    assert disabled.status_code == 200
-    enabled = await http_client.post(
-        f"/api/v1/settings/model-providers/{provider['id']}/enable",
-        headers=headers,
-        json={"version": disabled.json()["version"]},
-    )
-    assert enabled.status_code == 200
-
-    response = await http_client.get(
-        "/api/v1/settings/model-audit-events?limit=20",
-        headers=headers,
-    )
-    assert response.status_code == 200
-    items = response.json()
-    actions = [item["action"] for item in items if item["entity_id"] == provider["id"]]
-    assert actions[:3] == [
-        "model_provider.enabled",
-        "model_provider.disabled",
-        "model_provider.created",
-    ]
-    assert items[0]["entity_label"] == "审计测试服务商"
-    assert "sk-provider-sensitive-1234" not in response.text

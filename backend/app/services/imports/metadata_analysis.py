@@ -57,9 +57,9 @@ async def describe_metadata_analysis(db) -> dict:
     model, review = config.get("model"), config.get("review_model")
     reason = None
     if not model:
-        reason = "知识点与难度分析模型用途尚未配置或不可用"
+        reason = "审核与分析模型尚未配置或不可用"
     elif not review:
-        reason = "元数据定向复核模型用途尚未配置或不可用"
+        reason = "审核与分析模型的元数据复核配置不可用"
     if reason is None:
         try:
             seed = load_catalog_seed()

@@ -21,8 +21,10 @@ from app.services.imports.recognition import (
     PIPELINE_ZJW_QUESTION,
     locating_pending_error,
     pipeline_version,
+    retired_recognition_error,
 )
 from app.services.imports.ai_review_recovery import assert_recovery_current_sync
+from app.services.imports.status_contracts import TERMINAL_IMPORT_JOB_STATUSES
 from app.services.imports.stages.embed import (
     cancel_embedding_if_requested,
     embedding_claim_failure_context,
@@ -42,6 +44,7 @@ from app.services.imports.stages.prepare_pdf import (
 from app.services.imports.stages.route import run_route
 from app.services.imports.stages.split import run_split
 from app.services.imports.worker_leases import restore_import_trace
+from app.services.settings.usage_accounting import model_task
 from app.utils.tracing import trace_context
 from app.utils.errors import BusinessError
 
@@ -132,12 +135,12 @@ def _dispatch_plan(stage: str | None, stage_inputs, status: str | None) -> tuple
 def run_import_job(db, job_id: uuid.UUID) -> bool:
     """最多推进一个阶段。True 表示调用方应再排一次；False 表示暂停、失败、收尾或本次已过期。"""
     job = db.get(ImportJob, job_id, with_for_update=True, populate_existing=True)
-    if job is None:
+    if job is None or job.status in TERMINAL_IMPORT_JOB_STATUSES:
         db.commit()
         return False
     trace_id = restore_import_trace(db, job)
     stage = job.current_stage.value if job.current_stage else "preparing_pdf"
-    with trace_context(trace_id, stage=stage):
+    with trace_context(trace_id, stage=stage), model_task(job_id):
         logger.info("import job %s stage %s started", job_id, stage,
                     extra={"job_id": str(job_id), "stage": stage})
         try:
@@ -152,9 +155,6 @@ def run_import_job(db, job_id: uuid.UUID) -> bool:
 
 
 def _run_import_job_locked(db, job_id: uuid.UUID, job: ImportJob, stage: str) -> bool:
-    if job.status in {ImportJobStatus.succeeded, ImportJobStatus.cancelled, ImportJobStatus.skipped_duplicate}:
-        db.commit()
-        return False
     if job.cancel_requested:
         _cancel(db, job)
         db.commit()
@@ -169,8 +169,13 @@ def _run_import_job_locked(db, job_id: uuid.UUID, job: ImportJob, stage: str) ->
         _fail_route(db, job)
         db.commit()
         return False
-    # 旧队列或对账重投：后续仍需定位而冻结的是已退役定位协议时，在任何阶段（含整卷 OCR）
-    # 执行前失败关闭，不静默返回、不发外部请求；定位已完成的下游续跑照常推进。
+    # 旧队列和对账重投都在外部调用前校验模型快照。
+    retired = retired_recognition_error(job.stage_inputs)
+    if retired and job.status in {ImportJobStatus.queued, ImportJobStatus.running}:
+        _fail_route(db, job, stage=stage, code="IMPORT_RECOGNITION_RETIRED", message=retired)
+        db.commit()
+        return False
+    # 定位协议门禁只作用于仍需定位的阶段。
     retired = locating_pending_error(job.stage_inputs, stage)
     if retired and job.status in {ImportJobStatus.queued, ImportJobStatus.running}:
         logger.warning("import job %s stage %s failed: retired locating protocol", job_id, stage,
@@ -546,14 +551,4 @@ def _cancel_if_requested(db, job) -> bool:
 
 
 def _run_stage(db, job_id: uuid.UUID, stage: str) -> None:
-    """实验任务在逐题识别阶段走双路评估：只复用底层识别，不生成候选题。"""
-
-    if stage == "extracting_questions":
-        from app.services.imports.recognition import evaluation_enabled
-        from app.services.imports.recognition_eval import run_recognition_evaluation
-
-        job = db.get(ImportJob, job_id)
-        if job is not None and evaluation_enabled(job.stage_inputs):
-            run_recognition_evaluation(db, job_id)
-            return
     _RUNNERS[stage](db, job_id)

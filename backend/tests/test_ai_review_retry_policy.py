@@ -17,8 +17,7 @@ from alembic.operations import Operations
 from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
 import pytest
-from sqlalchemy import create_engine, text
-from sqlalchemy.pool import NullPool
+from sqlalchemy import MetaData, Table, text
 
 from app.clients.split_constants import CHAT_CHANNEL_PURPOSES, REVIEW_PURPOSE
 from app.models import (
@@ -31,11 +30,10 @@ from app.models import (
     ModelProviderRevision,
     Paper,
 )
-from app.models.process_policy import ProcessPolicy
 from app.schemas.process_policy import parameter_defaults, validate_parameters
 from app.services.settings.process_policies import to_dto
 from app.utils.errors import BusinessError, ErrorCode
-from tests.conftest import TEST_DB_SYNC_URL, USER_ID
+from tests.conftest import USER_ID
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
 MIGRATION_PATH = BACKEND_ROOT / "alembic/versions/0044_question_review_retry_policy.py"
@@ -109,9 +107,7 @@ def test_question_review_defaults_are_five_ten_one_twenty():
         )
     )
     assert dto.parameters == defaults
-    assert {"max_attempts", "retry_delay_seconds", "timeout_seconds"} <= set(
-        dto.editable_fields
-    )
+    assert {"max_attempts", "retry_delay_seconds", "timeout_seconds"} <= set(dto.fixed_parameters)
     assert validate_parameters(REVIEW_PURPOSE, defaults) == defaults
 
 
@@ -194,22 +190,18 @@ def test_0044_revision_identifier_fits_version_column_and_chains_to_0043():
 # ------------------------------------------------ 0044 事务演练（真实数据库）
 
 
-@pytest.fixture
-def policy_db(clean_business_tables):
-    """独占 questionbank_test 的真实连接；所有演练都回滚，不留副作用。"""
+@pytest.fixture(scope="module")
+def policy_db():
+    from tests.test_metadata_migration import _temporary_database
 
-    engine = create_engine(TEST_DB_SYNC_URL, poolclass=NullPool)
-    assert engine.url.database == "questionbank_test"
-    try:
+    with _temporary_database("old_policy", upgrade_to="0054_review_split_thinking") as (_, engine):
         yield engine
-    finally:
-        engine.dispose()
 
 
 def _seed_0043_state(connection) -> dict:
     """在调用方事务内还原 0043 结束时的状态：审核两版历史、绑定与任务快照。"""
 
-    policies = ProcessPolicy.__table__
+    policies = Table("process_policies", MetaData(), autoload_with=connection)
     connection.execute(policies.delete().where(policies.c.purpose == REVIEW_PURPOSE))
     retired_id, current_id = uuid.uuid4(), uuid.uuid4()
     connection.execute(

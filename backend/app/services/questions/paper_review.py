@@ -52,7 +52,7 @@ def current_jobs(identity):
             .label("rank"),
         )
         .join(Paper, Paper.id == ImportJob.paper_id)
-        .join(ImportBatch, ImportBatch.id == ImportJob.batch_id)
+        .outerjoin(ImportBatch, ImportBatch.id == ImportJob.batch_id)
         .where(reviewable_job_clause(), mineru_review_visibility(identity))
         .subquery()
     )

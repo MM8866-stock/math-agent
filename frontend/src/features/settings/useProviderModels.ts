@@ -5,7 +5,7 @@
 
 'use client'
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import {
   discoverModelProviderModels,
@@ -16,13 +16,14 @@ import {
 import { toErrorView } from '@/lib/view-models/errors'
 
 /** 模型发现状态：加载中/就绪/失败，以及模型列表与数据来源（远端或缓存）。 */
-export interface ProviderModelsState {
+export type ProviderModelsState = {
   status: 'idle' | 'loading' | 'ready' | 'error'
-  models: ModelProviderModelItemDto[]
   error?: string
   truncated?: boolean
-  source?: 'remote' | 'cache'
-}
+} & (
+  | { source: 'cache'; models: ModelProviderDto['models'] }
+  | { source?: 'remote'; models: ModelProviderModelItemDto[] }
+)
 
 interface DiscoveryForm {
   apiUrl: string
@@ -37,6 +38,7 @@ const DEBOUNCE_MS = 600
 const DISCOVERY_FAILURE_TEXT: Record<string, string> = {
   api_key_required_for_changed_endpoint: '接口地址变化后需要重新填写 API Key。',
   api_key_unreadable: '已保存的 API Key 无法读取，请替换密钥后重试。',
+  headers_required_for_changed_endpoint: '接口地址变化后需要重新填写或移除已保存的自定义请求头。',
   connection_error: '无法连接到服务，请检查网络、域名和端口。',
   empty_model_list: '服务返回的模型列表为空。',
   invalid_model_list_response: '服务返回的模型列表无法识别。',
@@ -76,110 +78,86 @@ export function useProviderModels(
   form: DiscoveryForm,
   provider?: ModelProviderDto | null,
 ) {
-  const [state, setState] = useState<ProviderModelsState>(() => provider?.models.length
-    ? {
-      status: 'ready',
-      models: provider.models.map((model) => ({ ...model, owned_by: null, source: 'cache' })),
-      source: 'cache',
-    }
-    : IDLE)
-  const requestSequence = useRef(0)
-  const targetRef = useRef<string | null>(null)
-  const stateRef = useRef(state)
-
-  // ref 只在 effect 中同步，避免在 render 期间写 ref；reload 与异步收尾仍能读取缓存。
-  useEffect(() => {
-    stateRef.current = state
-  }, [state])
-
-  const headersKey = useMemo(() => JSON.stringify(form.headers), [form.headers])
-  const params = useMemo(
+  const target = useMemo(
     () => ({
-      active,
       apiUrl: form.apiUrl,
       apiKey: form.apiKey,
       apiStyle: form.apiStyle,
       headers: form.headers,
       providerId: provider?.id,
     }),
-    [active, form.apiKey, form.apiStyle, form.apiUrl, form.headers, provider?.id],
+    [form.apiKey, form.apiStyle, form.apiUrl, form.headers, provider?.id],
   )
-  // 密钥是发现目标的一部分：换钥后绝不能把旧凭据的模型列表继续用于新凭据。
-  const targetKey = `${params.apiUrl.trim()}|${params.apiKey}|${params.apiStyle}|${headersKey}|${params.providerId || ''}`
+  type TargetResult = { target: typeof target; state: ProviderModelsState }
+  const [initial] = useState<TargetResult>(() => ({
+    target,
+    state: provider?.models.length ? { status: 'ready', models: provider.models, source: 'cache' } : IDLE,
+  }))
+  const [result, setResult] = useState<TargetResult | null>(null)
+  const requestSequence = useRef(0)
+  const cached = target === initial.target ? initial.state : IDLE
+  const canRequest = active && canDiscover(target.apiUrl)
+  const state = canRequest ? (result?.target === target ? result.state : cached) : IDLE
 
-  const run = async (
-    requestId: number,
-    params: DiscoveryForm & { active: boolean; providerId?: string },
-    cached: ProviderModelsState,
-  ) => {
+  const run = useCallback(async (requestId: number) => {
     if (requestId !== requestSequence.current) return
-    if (!params.active || !canDiscover(params.apiUrl)) return
-    setState((current) => ({ ...current, status: 'loading', error: undefined }))
+    setResult((current) => ({
+      target,
+      state: { ...(current?.target === target ? current.state : cached), status: 'loading', error: undefined },
+    }))
+    const reportFailed = (error: string) => {
+      setResult((current) => ({
+        target,
+        state: { ...(current?.target === target ? current.state : cached), status: 'error', error },
+      }))
+    }
     try {
       const result = await discoverModelProviderModels({
-        api_url: params.apiUrl.trim(),
-        api_key: params.apiKey.trim() || undefined,
-        api_style: params.apiStyle,
-        headers: params.headers,
-        provider_id: params.providerId,
+        api_url: target.apiUrl.trim(),
+        api_key: target.apiKey.trim() || undefined,
+        api_style: target.apiStyle,
+        headers: target.headers,
+        provider_id: target.providerId,
       })
       if (requestId !== requestSequence.current) return
       if (result.status === 'success' && result.models.length) {
-        setState({
-          status: 'ready',
-          models: result.models,
-          truncated: result.truncated,
-          source: 'remote',
+        setResult({
+          target,
+          state: {
+            status: 'ready',
+            models: result.models,
+            truncated: result.truncated,
+            source: 'remote',
+          },
         })
         return
       }
-      setState({
-        status: 'error',
-        models: cached.models,
-        error: discoveryFailureText(result.failure_reason),
-        truncated: cached.truncated,
-        source: cached.models.length ? cached.source : undefined,
-      })
+      reportFailed(discoveryFailureText(result.failure_reason))
     } catch (error) {
       if (requestId !== requestSequence.current) return
-      setState({
-        status: 'error',
-        models: cached.models,
-        error: toErrorView(error).message,
-        truncated: cached.truncated,
-        source: cached.models.length ? cached.source : undefined,
-      })
+      reportFailed(toErrorView(error).message)
     }
-  }
+  }, [cached, target])
 
+  const immediate = target === initial.target && Boolean(target.providerId && !target.apiKey)
   useEffect(() => {
-    const changed = targetRef.current !== null && targetRef.current !== targetKey
-    targetRef.current = targetKey
-    if (!params.active || !canDiscover(params.apiUrl)) {
-      requestSequence.current += 1
-      // 延迟到 effect 之外更新，避免 React 的同步 effect-state lint 规则；同时作废在途请求。
-      const timer = window.setTimeout(() => setState(IDLE), 0)
-      return () => window.clearTimeout(timer)
-    }
+    if (!canRequest) return
     const requestId = ++requestSequence.current
-    const immediate = Boolean(params.providerId && !params.apiKey && !changed)
-    const cached = changed ? IDLE : stateRef.current
-    const timer = window.setTimeout(() => {
-      if (changed) setState(IDLE)
-      void run(requestId, params, cached)
-    }, immediate ? 0 : DEBOUNCE_MS)
-    return () => window.clearTimeout(timer)
-  }, [params, targetKey])
+    const timer = window.setTimeout(() => void run(requestId), immediate ? 0 : DEBOUNCE_MS)
+    return () => {
+      window.clearTimeout(timer)
+      requestSequence.current += 1
+    }
+  }, [canRequest, immediate, run])
 
   const reload = () => {
-    if (!params.active || !canDiscover(params.apiUrl)) return
-    const requestId = ++requestSequence.current
-    void run(requestId, params, stateRef.current)
+    if (!canRequest) return
+    void run(++requestSequence.current)
   }
 
   return {
     ...state,
     reload,
-    canReload: params.active && canDiscover(params.apiUrl) && state.status !== 'loading',
+    canReload: canRequest && state.status !== 'loading',
   }
 }

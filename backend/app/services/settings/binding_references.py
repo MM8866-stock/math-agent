@@ -216,7 +216,7 @@ def _check_owner_actor(db: Session, reference: ModelBindingReference, actor: Ide
         return
     owner = _owner(db, reference.owner_type, reference.owner_id)
     if reference.owner_type == "import_job" and owner is not None:
-        owner = db.get(ImportBatch, owner.batch_id)
+        owner = db.get(ImportBatch, owner.batch_id) if owner.batch_id is not None else None
     if owner is None or getattr(owner, "created_by", None) != actor.user_id:
         raise BusinessError(ErrorCode.PERMISSION_DENIED, "Reference owner permission required")
 

@@ -21,15 +21,14 @@ from app.models import (
 )
 from app.clients.split_constants import (
     LAYOUT_PURPOSE,
-    RECOGNITION_REVIEW_PURPOSES,
-    RECOGNITION_IMAGE_PURPOSES,
     QUESTION_SPLIT_PURPOSE,
     REVIEW_PURPOSE,
+    SECONDARY_REVIEW_PURPOSE,
     TEXT_PURPOSE,
     VISION_PURPOSE,
 )
 from app.config import settings
-from app.schemas.process_policy import REVIEW_THINKING_FIELDS, review_policy_parameters
+from app.schemas.process_policy import REVIEW_THINKING_FIELDS
 from app.services.imports.ai_review_config import (
     AI_REVIEW_PROMPT_VERSION,
     AI_REVIEW_SCHEMA,
@@ -48,14 +47,13 @@ from app.services.imports.layout_config import (
     supported_mineru_layout_config,
 )
 from app.services.imports.layout_graphic_semantics import LABEL_SCHEMA_VERSION_V5
-from app.services.imports.limits import MAX_LAYOUT_INPUT_CHARS
 from app.services.imports.mineru_snapshot import mineru_config_snapshot
 from app.services.imports.reuse_versions import (
     BLOCK_FIELDS_VERSION, REUSE_POLICY as REUSE_POLICY, REUSE_VERSION as REUSE_VERSION,
     block_fields_enabled, reuse_enabled as reuse_enabled, reuse_extraction_version,
 )
 from app.services.imports.pdf_admission import pdf_upload_limits
-from app.services.imports.llm_question_split import SplitModelCall, _decrypt_headers, _decrypt_text
+from app.services.imports.llm_question_split import SplitModelCall, SplitModelError, _decrypt_headers, _decrypt_text
 from app.services.settings.model_capabilities import (
     current_capabilities, revision_capabilities, runtime_capabilities_sync,
     model_request_parameters,
@@ -73,20 +71,67 @@ MODE_VISION = "vision_llm"
 MODE_MINERU = "mineru_llm"  # 历史文本识别模式，不改变旧快照含义。
 MODE_RULE_ASSEMBLY = RULE_ASSEMBLY_MODE
 RECOGNITION_MODES = {MODE_VISION, MODE_MINERU}
-ZJW_WHOLE_PAPER_DEPRECATION = "组卷网整卷流程已弃用，仅保留历史兼容；后续优化仅考虑组卷网逐题流程"
+ZJW_WHOLE_PAPER_DEPRECATION = "组卷网整卷流程已退役，历史结果仍可查看。请新建组卷网逐题导入"
+RETIRED_RECOGNITION_MESSAGE = "旧双路识别和识别对照已退役。请使用当前流程新建导入任务"
+RETIRED_MODEL_SNAPSHOT_MESSAGE = "任务冻结的模型配置与当前角色不兼容。请使用当前配置新建任务"
 REVIEW_MODE_MANUAL = "manual"
 REVIEW_MODE_AUTOMATIC = "automatic"
 REVIEW_MODES = {REVIEW_MODE_MANUAL, REVIEW_MODE_AUTOMATIC}
 SOURCE_EDITIONS = {"student", "annotated"}
 # 实验开关与冻结字段：缺字段的历史任务保持普通流水线。
 EVALUATION_FLAG = "recognition_evaluation"
-EVALUATION_TEXT_BINDING = "eval_text_binding"
 
 
 def evaluation_enabled(stage_inputs: Mapping[str, object] | None) -> bool:
     """创建时冻结的实验标志；旧任务没有该字段。"""
 
     return isinstance(stage_inputs, Mapping) and (stage_inputs or {}).get(EVALUATION_FLAG) is True
+
+
+def extraction_purpose(inputs: Mapping[str, object]) -> str:
+    return TEXT_PURPOSE if inputs.get("recognition_mode") == MODE_MINERU else VISION_PURPOSE
+
+
+def recognition_role(operation: str) -> str:
+    if operation in (REVIEW_PURPOSE, SECONDARY_REVIEW_PURPOSE):
+        return operation
+    if operation in (VISION_PURPOSE, LAYOUT_PURPOSE, TEXT_PURPOSE, QUESTION_SPLIT_PURPOSE):
+        return VISION_PURPOSE
+    raise BusinessError(ErrorCode.MODEL_NOT_CONFIGURED, "未识别的模型业务动作")
+
+
+def frozen_model_role(snapshot: Mapping[str, object], purpose: str) -> str:
+    role = recognition_role(purpose)
+    if (
+        snapshot.get("purpose") != role
+        or snapshot.get("requested_purpose") != purpose
+        or not isinstance(snapshot.get("request_parameters"), dict)
+        or type(snapshot.get("provider_version")) is not int
+        or type(snapshot.get("process_policy_version")) is not int
+    ):
+        raise BusinessError(ErrorCode.MODEL_NOT_CONFIGURED, RETIRED_MODEL_SNAPSHOT_MESSAGE)
+    return role
+
+
+def retired_recognition_error(stage_inputs: Mapping[str, object] | None) -> str | None:
+    """在排队和执行前拒绝已退役识别配置；历史记录读取无需解析当前绑定。"""
+    inputs = stage_inputs or {}
+    if "recognition_review" in inputs or evaluation_enabled(inputs):
+        return RETIRED_RECOGNITION_MESSAGE
+    bindings = {
+        "layout_binding": LAYOUT_PURPOSE,
+        "split_binding": QUESTION_SPLIT_PURPOSE,
+    }
+    if inputs.get("reuse_extraction_version") != BLOCK_FIELDS_VERSION:
+        bindings["extract_binding"] = extraction_purpose(inputs)
+    try:
+        for key, purpose in bindings.items():
+            snapshot = inputs.get(key)
+            if isinstance(snapshot, Mapping):
+                frozen_model_role(snapshot, purpose)
+    except BusinessError as exc:
+        return exc.message
+    return None
 
 
 def source_edition_fields(value: object) -> dict[str, str]:
@@ -197,6 +242,8 @@ def stage_after_mineru(stage_inputs: Mapping[str, object] | None) -> ImportJobSt
     return ImportJobStage.locating_questions if pipeline_version(stage_inputs) == PIPELINE_MINERU_REGION else ImportJobStage.splitting
 
 def recognition_fields(stage_inputs: Mapping[str, object] | None) -> dict[str, object]:
+    if retired := retired_recognition_error(stage_inputs):
+        raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, retired)
     fields = _recognition_fields(stage_inputs)
     payload = stage_inputs or {}
     if "crop_recovery_policy" in payload:
@@ -204,12 +251,6 @@ def recognition_fields(stage_inputs: Mapping[str, object] | None) -> dict[str, o
             raise BusinessError(ErrorCode.VALIDATION_ERROR, "裁剪恢复策略版本不受支持")
         fields["crop_recovery_policy"] = payload["crop_recovery_policy"]
     assembled = block_fields_enabled(payload)
-    if "recognition_review" in payload and not assembled:
-        frozen = payload["recognition_review"]
-        if not isinstance(frozen, dict) or frozen.get("schema") != "recognition-review-v1" or not isinstance(frozen.get("bindings"), dict):
-            raise BusinessError(ErrorCode.VALIDATION_ERROR, "双路识别冻结快照无效")
-        fields["recognition_review"] = deepcopy(frozen)
-        fields["review_mode"] = REVIEW_MODE_MANUAL
     from app.services.imports.execution_config import CONFIG_KEYS
     for key in CONFIG_KEYS:
         if assembled and key in {"extract_binding", "extract_prompt_version", "split_binding", "recognition_review"}:
@@ -239,34 +280,6 @@ async def freeze_region_selection(db: AsyncSession, mode: str | None, *, version
     if fields.get("pipeline_version") == PIPELINE_MINERU_REGION:
         fields["crop_recovery_policy"] = "pdf-draft-v1"
     return fields
-
-
-async def freeze_zjw_whole_selection(
-    db: AsyncSession, mode: str | None, *, review_mode: str | None = None,
-    source_edition: str | None = None,
-) -> dict[str, object]:
-    """仅显式组卷网整卷入口使用的旧双路人工合同；不作为新建默认路线。"""
-
-    if review_mode not in (None, REVIEW_MODE_MANUAL):
-        raise BusinessError(ErrorCode.VALIDATION_ERROR, "旧组卷网整卷入口仅支持人工审核；请改用逐题 AI 审核流程")
-    if mode not in (None, "", MODE_VISION):
-        raise BusinessError(ErrorCode.VALIDATION_ERROR, "组卷网整卷路线保持视觉识别约定")
-    edition = source_edition_fields(source_edition)
-    _require_mineru_region()
-    fields = {
-        "pipeline_version": PIPELINE_MINERU_REGION,
-        "recognition_mode": MODE_VISION,
-        "review_mode": REVIEW_MODE_MANUAL,
-        "review_policy": "two-human-gates-v1",
-        "layout_binding": await _freeze_binding(db, LAYOUT_PURPOSE, images=False),
-        "extract_binding": await _freeze_binding(db, VISION_PURPOSE, images=True),
-        "mineru_config": mineru_config_snapshot(),
-        "layout_config": mineru_layout_config(),
-        "recognition_review": await freeze_recognition_review(db),
-        **edition,
-    }
-    from app.services.imports.execution_config import freeze_execution_config
-    return await freeze_execution_config(db, fields)
 
 
 def _recognition_fields(stage_inputs: Mapping[str, object] | None) -> dict[str, object]:
@@ -318,19 +331,19 @@ def _recognition_fields(stage_inputs: Mapping[str, object] | None) -> dict[str, 
             raise BusinessError(ErrorCode.VALIDATION_ERROR, "组卷网逐题导入缺少冻结的视觉模型")
         if "source_edition" not in edition:
             raise BusinessError(ErrorCode.VALIDATION_ERROR, "组卷网逐题导入必须选择学生版或解析版")
-        return deepcopy(_evaluation_fields(payload, {
+        return deepcopy({
             "pipeline_version": PIPELINE_ZJW_QUESTION,
             "recognition_mode": MODE_VISION,
             "review_mode": REVIEW_MODE_MANUAL,
             "extract_binding": payload["extract_binding"],
             "extract_prompt_version": payload.get("extract_prompt_version") or "zjw-question-vision-v1",
             **edition,
-        }))
+        })
     # 历史 region-v1 快照：只原样识别和复制选择供读取；其定位已退役，排队前由定位门禁拒绝。
     mode = payload.get("recognition_mode")
     if mode not in RECOGNITION_MODES:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "导入批次缺少有效的识别路径")
-    return _evaluation_fields(payload, {
+    return {
         "pipeline_version": PIPELINE_REGION,
         "recognition_mode": mode,
         "layout_binding": payload.get("layout_binding"),
@@ -338,23 +351,6 @@ def _recognition_fields(stage_inputs: Mapping[str, object] | None) -> dict[str, 
         "render_limits": payload.get("render_limits") or RENDER_LIMITS,
         "layout_config": deepcopy(payload.get("layout_config") or new_layout_config()),
         **edition,
-    })
-
-
-def _evaluation_fields(payload: Mapping[str, object], fields: dict[str, object]) -> dict[str, object]:
-    """实验任务把开关、文本绑定和 MinerU 快照一起复制到子任务；普通任务原样返回。"""
-
-    if payload.get(EVALUATION_FLAG) is not True:
-        return fields
-    binding = payload.get(EVALUATION_TEXT_BINDING)
-    if not isinstance(binding, dict):
-        raise BusinessError(ErrorCode.VALIDATION_ERROR, "识别对照任务缺少冻结的文本识别模型")
-    snapshot = payload.get("mineru_config")
-    return {
-        **fields,
-        EVALUATION_FLAG: True,
-        EVALUATION_TEXT_BINDING: binding,
-        **({"mineru_config": snapshot} if isinstance(snapshot, dict) else {}),
     }
 
 
@@ -370,7 +366,7 @@ async def _freeze_region_selection(
 ) -> dict[str, object]:
     """冻结 PDF 规则组装或组卷网视觉识别及 AI 审核；显式内部复用保留旧合同。
 
-    组卷网默认逐题；已弃用的整卷入口单独保留兼容，不纳入后续优化。
+    组卷网默认逐题，历史双路整卷仅保留结果读取。
     旧 region-v1 定位已退役，不接受新建。
     """
 
@@ -430,17 +426,19 @@ async def _freeze_region_selection(
         fields["extract_prompt_version"] = (
             ZJW_SOLUTION_FIGURE_PROMPT_VERSION if edition["source_edition"] == "annotated" else "zjw-question-vision-v3"
         )
-        extract = await _freeze_binding(db, VISION_PURPOSE, images=True)
-        if extract.get("supports_images") is not True:
-            raise _recognition_unavailable(VISION_PURPOSE, "必须支持图片")
-        fields["extract_binding"] = extract
+        fields["extract_binding"] = await _freeze_binding(db, VISION_PURPOSE, images=True)
     from app.services.imports.ai_review_transcription_v7 import TRANSCRIPTION_V7_SCHEMA
 
+    secondary, secondary_reason = await _resolve_binding(db, SECONDARY_REVIEW_PURPOSE, images=True)
     fields["ai_review"] = {
         "response_schema": TRANSCRIPTION_V7_SCHEMA,
         "schema": AI_REVIEW_SCHEMA,
         "binding": await _freeze_binding(db, REVIEW_PURPOSE, images=True, review_pipeline=version),
         "prompt_version": AI_REVIEW_PROMPT_VERSION,
+        "secondary_review": secondary,
+        "secondary_review_skip_reason": secondary_reason if secondary_reason in {
+            "secondary_review_unconfigured", "secondary_review_disabled",
+        } else "secondary_review_unavailable" if secondary is None else None,
     }
     ai_review_enabled(fields)
     return fields
@@ -453,39 +451,12 @@ def _require_mineru_region(*, require_token: bool = True) -> None:
         raise BusinessError(ErrorCode.VALIDATION_ERROR, "整卷 MinerU 服务尚未配置")
 
 
-def _evaluation_option(vision: dict | None, text: dict | None, vision_reason: str | None, text_reason: str | None) -> dict[str, object]:
-    """实验开关状态与两路模型是否就绪；关闭时明确说明未开启。"""
-
-    enabled = False  # 新任务不进入对照实验；历史读取由任务快照决定。
-    reason = None
-    if not enabled:
-        reason = "识别对照实验不再接受新任务；历史结果仍可读取"
-    elif vision is None or vision.get("supports_images") is not True:
-        reason = vision_reason or "识别对照需要支持图片的视觉模型"
-    elif text is None:
-        reason = text_reason or "识别对照需要可用的逐题文本识别模型"
-    elif not settings.MINERU_TOKEN:
-        reason = "识别对照需要已配置的 MinerU 服务"
-    return {
-        "enabled": enabled,
-        "available": reason is None,
-        "reason": reason,
-        "a_model_name": (vision or {}).get("model_name"),
-        "b_model_name": (text or {}).get("model_name"),
-    }
-
-
-def _binding_input_limit(parameters: dict, *, dedicated_layout: bool, frozen: bool = False) -> int:
-    # 历史冻结快照缺字段时沿用原 24000；新快照显式冻结用途默认，不能读取时扩容。
-    default = MAX_LAYOUT_INPUT_CHARS if dedicated_layout and not frozen else 24000
-    return int(parameters.get("max_input_chars") or default)
-
-
-def load_frozen_model(db, snapshot: object, *, images: bool) -> SplitModelCall:
+def load_frozen_model(db, snapshot: object, *, purpose: str, images: bool) -> SplitModelCall:
     """按任务创建时的绑定版本读取凭证，不跟随后来切换的当前绑定。"""
 
     if not isinstance(snapshot, dict):
         raise BusinessError(ErrorCode.MODEL_NOT_CONFIGURED, "区域识别模型快照无效")
+    role = frozen_model_role(snapshot, purpose)
     try:
         binding_id = uuid.UUID(str(snapshot["binding_id"]))
         config_version = int(snapshot["config_version"])
@@ -497,13 +468,12 @@ def load_frozen_model(db, snapshot: object, *, images: bool) -> SplitModelCall:
             ErrorCode.MODEL_NOT_CONFIGURED,
             "任务冻结的模型配置已被替换或停用；请显式选择 current 重新处理",
         )
-    purpose = snapshot.get("requested_purpose") or binding.purpose
-    active = db.scalar(select(ModelBinding).where(ModelBinding.purpose == purpose, ModelBinding.status == ModelBindingStatus.active))
-    if active is not None and not active.is_enabled:
+    if binding.purpose != role:
+        raise BusinessError(ErrorCode.MODEL_NOT_CONFIGURED, RETIRED_MODEL_SNAPSHOT_MESSAGE)
+    active = db.scalar(select(ModelBinding).where(ModelBinding.purpose == role, ModelBinding.status == ModelBindingStatus.active))
+    if active is None or not active.is_enabled:
         raise BusinessError(ErrorCode.MODEL_NOT_CONFIGURED, "模型用途已停用，请先恢复该用途")
-    parameters = binding.parameters if isinstance(binding.parameters, dict) else {}
-    if isinstance(snapshot.get("request_parameters"), dict):
-        parameters = snapshot["request_parameters"]
+    parameters = snapshot["request_parameters"]
     # 凭证与图像能力保持任务版本；容量与默认思考级别使用该模型当前配置。
     provider = db.get(ModelProvider, binding.provider_id)
     if provider is None or not provider.is_enabled:
@@ -511,7 +481,7 @@ def load_frozen_model(db, snapshot: object, *, images: bool) -> SplitModelCall:
     revision = db.scalar(
         select(ModelProviderRevision).where(
             ModelProviderRevision.provider_id == provider.id,
-            ModelProviderRevision.provider_version == int(snapshot.get("provider_version") or provider.version),
+            ModelProviderRevision.provider_version == snapshot["provider_version"],
         )
     )
     if revision is None or revision.revoked_at is not None or not revision.api_key_ciphertext or not revision.api_base_url:
@@ -520,7 +490,6 @@ def load_frozen_model(db, snapshot: object, *, images: bool) -> SplitModelCall:
     if images and capabilities.get("supports_images") is not True:
         raise BusinessError(ErrorCode.MODEL_NOT_CONFIGURED, "冻结的模型版本未记录图片能力")
     parameters = model_request_parameters(parameters, runtime_capabilities_sync(db, provider.id, binding.model_name))
-    modern = snapshot.get("process_policy_version") is not None
     return SplitModelCall(
         binding_id=binding.id,
         config_version=binding.config_version,
@@ -529,12 +498,12 @@ def load_frozen_model(db, snapshot: object, *, images: bool) -> SplitModelCall:
         api_style=revision.api_style or "chat_completions",
         custom_headers=_decrypt_headers(revision.headers_ciphertext),
         model_name=binding.model_name,
-        temperature=float(parameters.get("temperature", 0)) if modern else 0,
-        top_p=float(parameters.get("top_p", 1)) if modern else 1,
+        temperature=float(parameters.get("temperature", 0)),
+        top_p=float(parameters.get("top_p", 1)),
         max_output_tokens=parameters["max_output_tokens"],
         timeout_seconds=float(parameters.get("timeout_seconds") or 120),
-        max_attempts=int(parameters.get("max_attempts", 1)) if modern else 1,
-        max_input_chars=_binding_input_limit(parameters, dedicated_layout=binding.purpose == LAYOUT_PURPOSE, frozen=True),
+        max_attempts=int(parameters.get("max_attempts", 1)),
+        max_input_chars=int(parameters.get("max_input_chars") or 24000),
         response_format="json_object",
         api_path=str(parameters.get("api_path") or "/chat/completions"),
         provider_id=provider.id,
@@ -549,15 +518,6 @@ def load_frozen_model(db, snapshot: object, *, images: bool) -> SplitModelCall:
     )
 
 
-def _output_tokens(parameters: dict) -> int:
-    """Explicit request budget; reasoning is not permission to enlarge it."""
-    try:
-        value = int(parameters.get("max_output_tokens") or 4096)
-    except (TypeError, ValueError):
-        return 4096
-    return max(1, value)
-
-
 async def _freeze_binding(
     db: AsyncSession, purpose: str, *, images: bool, review_pipeline: str | None = None,
 ) -> dict[str, object]:
@@ -565,80 +525,6 @@ async def _freeze_binding(
     if snapshot is None:
         raise _recognition_unavailable(purpose, reason or "不可用")
     return snapshot
-
-
-async def _resolve_model_binding(
-    db: AsyncSession, purpose: str, *, images: bool
-) -> tuple[dict[str, object] | None, str | None]:
-    """解析用途绑定；AI 审核独立配置，历史用途保留原有继承规则。"""
-
-    if purpose == REVIEW_PURPOSE:
-        binding = await db.scalar(select(ModelBinding).where(
-            ModelBinding.purpose == REVIEW_PURPOSE,
-            ModelBinding.status == ModelBindingStatus.active,
-        ))
-        if binding is None:
-            return None, "独立 AI 审核模型尚未配置；不会回退到视觉识别或切题模型"
-        if not binding.is_enabled:
-            return None, "独立 AI 审核用途已停用；请先恢复该用途"
-    # 历史复核用途动态继承视觉用途；显式配置不可用时不静默换模型。
-    elif purpose in RECOGNITION_REVIEW_PURPOSES:
-        explicit = await db.scalar(select(ModelBinding).where(
-            ModelBinding.purpose == purpose,
-            ModelBinding.status == ModelBindingStatus.active,
-        ))
-        if explicit is None:
-            inherited, reason = await _resolve_model_binding(db, VISION_PURPOSE, images=images)
-            if inherited is None:
-                return None, reason
-            return {**inherited, "requested_purpose": purpose, "shared_from": VISION_PURPOSE}, None
-        if not explicit.is_enabled:
-            return None, "专用配置已停用；请恢复配置或恢复继承"
-        binding = explicit
-    else:
-        binding = await _active_binding(db, purpose)
-    shared = False
-    if binding is None:
-        binding = await _active_binding(db, QUESTION_SPLIT_PURPOSE)
-        shared = binding is not None
-    if binding is None:
-        return None, "尚未启用"
-    try:
-        images_ok = await binding_images_ok(db, binding)
-    except BusinessError as exc:
-        return None, exc.message
-    if images and not images_ok and not shared:
-        return None, "该模型的图片能力未开启；请在模型设置中确认模型能力后再绑定"
-    provider = await db.get(ModelProvider, binding.provider_id)
-    if provider is None or not provider.is_enabled:
-        return None, "的服务商已停用"
-    request_parameters = {"api_path": (binding.parameters or {}).get("api_path", "/chat/completions")}
-    return (
-        {
-            "binding_id": str(binding.id),
-            "config_version": binding.config_version,
-            "purpose": binding.purpose,
-            "model_name": binding.model_name,
-            "supports_images": bool(images_ok),
-            "shared_from": QUESTION_SPLIT_PURPOSE if shared else None,
-            "provider_id": str(provider.id),
-            "provider_version": provider.version,
-            "request_parameters": request_parameters,
-        },
-        None,
-    )
-
-
-async def freeze_recognition_review(db: AsyncSession) -> dict[str, object]:
-    """解析并冻结新路线的有效用途；不在旧任务读取时补写。"""
-    bindings = {}
-    for purpose in RECOGNITION_REVIEW_PURPOSES:
-        binding = await _freeze_binding(db, purpose, images=purpose in RECOGNITION_IMAGE_PURPOSES)
-        if purpose in RECOGNITION_IMAGE_PURPOSES and binding.get("supports_images") is not True:
-            raise _recognition_unavailable(purpose, "必须支持图片")
-        bindings[purpose] = binding
-    bindings[TEXT_PURPOSE] = await _freeze_binding(db, TEXT_PURPOSE, images=False)
-    return {"schema": "recognition-review-v1", "bindings": bindings, "mineru_config": mineru_config_snapshot()}
 
 
 async def binding_images_ok(db: AsyncSession, binding) -> bool:
@@ -665,27 +551,18 @@ def frozen_binding_images_ok(session, snapshot: object) -> tuple[bool, str | Non
     if not isinstance(snapshot, dict):
         return False, "任务缺少模型快照"
     try:
+        role = frozen_model_role(snapshot, LAYOUT_PURPOSE)
         binding_id = uuid.UUID(str(snapshot["binding_id"]))
+    except BusinessError as exc:
+        return False, exc.message
     except (KeyError, TypeError, ValueError):
         return False, "任务缺少模型快照"
     binding = session.get(ModelBinding, binding_id)
-    if binding is None:
+    if binding is None or binding.purpose != role:
         return False, "冻结的模型配置已被替换或停用"
     if binding_images_ok_sync(session, binding, snapshot.get("provider_version")):
         return True, None
     return False, "绑定参数与模型发现记录都没有标记该模型支持图片"
-
-
-async def _active_binding(db: AsyncSession, purpose: str) -> ModelBinding | None:
-    binding = await db.scalar(
-        select(ModelBinding).where(
-            ModelBinding.purpose == purpose,
-            ModelBinding.status == ModelBindingStatus.active,
-        )
-    )
-    if binding is None or not binding.is_enabled:
-        return None
-    return binding
 
 
 async def describe_recognition_options(db: AsyncSession, user_id: uuid.UUID | None = None) -> dict[str, object]:
@@ -697,7 +574,6 @@ async def describe_recognition_options(db: AsyncSession, user_id: uuid.UUID | No
 
     label_layout, label_reason = await _resolve_binding(db, LAYOUT_PURPOSE, images=False)
     vision, extract_reason = await _resolve_binding(db, VISION_PURPOSE, images=True)
-    text, text_reason = await _resolve_binding(db, TEXT_PURPOSE, images=False)
     pdf_review, pdf_review_reason = await _resolve_binding(
         db, REVIEW_PURPOSE, images=True, review_pipeline=PIPELINE_MINERU_REGION,
     )
@@ -705,17 +581,14 @@ async def describe_recognition_options(db: AsyncSession, user_id: uuid.UUID | No
         db, REVIEW_PURPOSE, images=True, review_pipeline=PIPELINE_ZJW_QUESTION,
     )
 
-    vision_reason = extract_reason
-    if vision_reason is None and (vision is None or vision.get("supports_images") is not True):
-        vision_reason = "视觉识别需要支持图片的模型；当前可用模型只支持文本"
     modes = [
         {
             "value": MODE_MINERU,
             "label": "MinerU + LLM",
             "available": False,
             "reason": RETIRED_REGION_SELECTION_MESSAGE,
-            "model_name": (text or {}).get("model_name"),
-            "shared": bool((text or {}).get("shared_from")),
+            "model_name": None,
+            "shared": False,
         },
         {
             "value": MODE_VISION,
@@ -723,30 +596,22 @@ async def describe_recognition_options(db: AsyncSession, user_id: uuid.UUID | No
             "available": False,
             "reason": RETIRED_REGION_SELECTION_MESSAGE,
             "model_name": (vision or {}).get("model_name"),
-            "shared": bool((vision or {}).get("shared_from")),
+            "shared": False,
         },
     ]
-    available = [item["value"] for item in modes if item["available"]]
     upload_limits = pdf_upload_limits().public()
     if label_layout is not None:
-        parameters = label_layout.get("request_parameters") or {}
-        model_limit = parameters.get("max_input_chars") or _binding_input_limit({}, dedicated_layout=label_layout.get("purpose") == LAYOUT_PURPOSE)
-        if type(model_limit) is int and model_limit > 0:
-            upload_limits["max_layout_input_chars"] = min(upload_limits["max_layout_input_chars"], model_limit)
+        model_limit = label_layout["request_parameters"]["max_input_chars"]
+        upload_limits["max_layout_input_chars"] = min(upload_limits["max_layout_input_chars"], model_limit)
     from app.services.imports.embedding_snapshot import freeze_embedding_binding_snapshot
     from app.services.zjw.question_cookie import cookie_availability
 
-    missing_review_images = "独立 AI 审核需要支持图片的模型"
-    if pdf_review_reason is None and (pdf_review or {}).get("supports_images") is not True:
-        pdf_review_reason = missing_review_images
-    if zjw_review_reason is None and (zjw_review or {}).get("supports_images") is not True:
-        zjw_review_reason = missing_review_images
     vector_reason = None
     try:
         await freeze_embedding_binding_snapshot(db)
     except BusinessError:
         vector_reason = "题目向量模型尚未配置或不可用"
-    zjw_reason = vision_reason or zjw_review_reason or vector_reason
+    zjw_reason = extract_reason or zjw_review_reason or vector_reason
     pdf_reason = _mineru_region_reason(
         enabled=settings.MINERU_REGION_ENABLED,
         configured=bool(settings.MINERU_TOKEN),
@@ -765,10 +630,10 @@ async def describe_recognition_options(db: AsyncSession, user_id: uuid.UUID | No
             "available": label_layout is not None,
             "reason": label_reason,
             "model_name": (label_layout or {}).get("model_name"),
-            "shared": bool((label_layout or {}).get("shared_from")),
+            "shared": label_layout is not None,
         },
         "modes": modes,
-        "default_mode": available[0] if available else None,
+        "default_mode": None,
         "zjw_question": {
             "pipeline_version": PIPELINE_ZJW_QUESTION,
             "recognition_mode": MODE_VISION,
@@ -788,8 +653,8 @@ async def describe_recognition_options(db: AsyncSession, user_id: uuid.UUID | No
             "review_policy": "two-human-gates-v1", "review_mode": REVIEW_MODE_MANUAL,
             "enabled": settings.MINERU_REGION_ENABLED,
             "configured": bool(settings.MINERU_TOKEN),
-            "available": bool(settings.MINERU_REGION_ENABLED and settings.MINERU_TOKEN and label_layout is not None and vision is not None and vision.get("supports_images") is True),
-            "reason": label_reason or extract_reason or (None if settings.MINERU_REGION_ENABLED and settings.MINERU_TOKEN else "整卷 MinerU 服务尚未开放或配置"),
+            "available": False,
+            "reason": RETIRED_RECOGNITION_MESSAGE,
         },
         "mineru_region": {
             "pipeline_version": PIPELINE_MINERU_REGION,
@@ -806,7 +671,10 @@ async def describe_recognition_options(db: AsyncSession, user_id: uuid.UUID | No
             "available": pdf_reason is None,
             "reason": pdf_reason,
         },
-        "recognition_evaluation": _evaluation_option(vision, text, vision_reason, text_reason),
+        "recognition_evaluation": {
+            "enabled": False, "available": False, "reason": RETIRED_RECOGNITION_MESSAGE,
+            "a_model_name": None, "b_model_name": None,
+        },
     }
 
 
@@ -822,91 +690,91 @@ def _mineru_region_reason(*, enabled, configured, label_layout, label_reason, em
 
 
 _PURPOSE_LABELS = {
-    "question_layout": "题目定位模型",
-    "question_extract_vision": "视觉识别模型",
-    "question_extract_text": "逐题文本识别模型",
+    LAYOUT_PURPOSE: "题目定位",
+    VISION_PURPOSE: "视觉识别",
+    TEXT_PURPOSE: "逐题文本识别",
+    QUESTION_SPLIT_PURPOSE: "切题",
     REVIEW_PURPOSE: "AI 审核模型",
+    SECONDARY_REVIEW_PURPOSE: "二次审核模型",
 }
 
 
-
-
-async def refresh_region_selection(db: AsyncSession, job) -> bool:
-    """Compatibility entry point: ordinary retry never refreshes recorded settings."""
-    return False
-
-
-def _discard_extraction_progress(job) -> None:
-    """换用别的识别模型后，旧的逐题结果不能再复用。"""
-
-    res = (job.stage_states or {}).get("extracting_questions") or {}
-    if not res.get("questions"):
-        return
-    states = dict(job.stage_states or {})
-    states["extracting_questions"] = {**res, "questions": {}}
-    job.stage_states = states
-
-
-def frozen_binding_reason(session, snapshot: object, *, images: bool) -> str | None:
+def frozen_binding_reason(session, snapshot: object, *, purpose: str, images: bool) -> str | None:
     """同步检查冻结绑定当前是否仍可用；不可用时返回可读原因。"""
 
-    if not isinstance(snapshot, dict):
-        return "任务缺少模型快照，请重新创建导入"
     try:
-        binding = session.get(ModelBinding, uuid.UUID(str(snapshot["binding_id"])))
-    except (KeyError, TypeError, ValueError):
-        return "任务缺少模型快照，请重新创建导入"
-    if binding is None or binding.config_version != int(snapshot.get("config_version") or 0):
-        return "冻结的模型配置已被替换或停用；可重试以采用当前配置"
-    if not binding.is_enabled or binding.status is not ModelBindingStatus.active:
-        return "冻结的模型已停用；可重试以采用当前配置"
-    provider = session.get(ModelProvider, binding.provider_id)
-    if provider is None or not provider.is_enabled:
-        return "冻结的模型服务商已停用"
-    if images and not binding_images_ok_sync(session, binding, snapshot.get("provider_version")):
-        return "当前模型未标记图片能力，无法用于视觉识别；请在模型设置中确认该模型支持图片"
-    revision = session.scalar(
-        select(ModelProviderRevision).where(
-            ModelProviderRevision.provider_id == provider.id,
-            ModelProviderRevision.provider_version == int(snapshot.get("provider_version") or provider.version),
-        )
-    )
-    if revision is None or revision.revoked_at is not None or not revision.api_key_ciphertext or not revision.api_base_url:
-        return "冻结的模型凭证不可用"
+        load_frozen_model(session, snapshot, purpose=purpose, images=images)
+    except BusinessError as exc:
+        return exc.message
+    except SplitModelError as exc:
+        return exc.safe_message
     return None
 
 
 def _recognition_unavailable(purpose: str, reason: str) -> BusinessError:
     label = _PURPOSE_LABELS.get(purpose, "所选识别模型")
-    return BusinessError(ErrorCode.RECOGNITION_MODEL_UNAVAILABLE, f"{label}{reason}")
+    return BusinessError(ErrorCode.RECOGNITION_MODEL_UNAVAILABLE, f"{label}不可用，{reason}")
 
 
 async def _resolve_binding(db, purpose, *, images, review_pipeline: str | None = None):
     if purpose == REVIEW_PURPOSE and review_pipeline is None:
         return None, "冻结 AI 审核配置需要指定导入流水线"
-    snapshot, reason = await _resolve_model_binding(db, purpose, images=images)
-    if snapshot is None:
-        return None, reason
+    role = recognition_role(purpose)
+    binding = await db.scalar(select(ModelBinding).where(
+        ModelBinding.purpose == role,
+        ModelBinding.status == ModelBindingStatus.active,
+    ))
+    if binding is None:
+        if role == SECONDARY_REVIEW_PURPOSE:
+            return None, "secondary_review_unconfigured"
+        return None, f"请先配置{_PURPOSE_LABELS[role]}角色"
+    if not binding.is_enabled:
+        if role == SECONDARY_REVIEW_PURPOSE:
+            return None, "secondary_review_disabled"
+        return None, f"{_PURPOSE_LABELS[role]}角色已停用"
     try:
-        policy = await current_policy(db, purpose)
-        binding = await db.get(ModelBinding, uuid.UUID(snapshot["binding_id"]))
         capabilities = await current_capabilities(db, binding)
-        parameters = {**policy.parameters, "api_path": snapshot["request_parameters"].get("api_path", "/chat/completions")}
+        if images and capabilities.get("supports_images") is not True:
+            return None, "所用模型未开启图片能力"
+        provider = await db.get(ModelProvider, binding.provider_id)
+        if provider is None or not provider.is_enabled or not provider.api_key_ciphertext or not provider.api_base_url:
+            return None, "模型服务商或凭证不可用"
+        policy = await current_policy(db, role, operation=purpose)
+        parameters = {**policy.parameters, "api_path": (binding.parameters or {}).get("api_path", "/chat/completions")}
         if purpose == REVIEW_PURPOSE:
-            parameters = review_policy_parameters(parameters)
             zjw = review_pipeline == PIPELINE_ZJW_QUESTION
             level = parameters["zjw_thinking_level" if zjw else "pdf_thinking_level"]
-            supported = capabilities.get("thinking_levels")
-            if level != "inherit" and isinstance(supported, list) and supported and level not in supported:
-                source = "组卷网" if zjw else "PDF"
-                return None, f"审核模型不支持 {source} 审核思考强度 {level}，请调整对应流程设置"
+            unsupported_reason = f"审核模型不支持 {'组卷网' if zjw else 'PDF'} 审核思考强度 {level}，请调整对应流程设置"
             parameters["thinking_level"] = level
             for field in REVIEW_THINKING_FIELDS:
                 del parameters[field]
+        else:
+            level = parameters.get("thinking_level")
+            unsupported_reason = f"{_PURPOSE_LABELS.get(purpose, '所选')}模型不支持思考强度 {level}，请调整对应流程设置"
+        supported = capabilities.get("thinking_levels")
+        if (
+            isinstance(level, str)
+            and level != "inherit"
+            and isinstance(supported, list)
+            and supported
+            and level not in supported
+        ):
+            return None, unsupported_reason
         parameters = model_request_parameters(parameters, capabilities)
     except BusinessError as exc:
         if exc.code not in {ErrorCode.VALIDATION_ERROR, ErrorCode.MODEL_NOT_CONFIGURED, ErrorCode.CONFIG_UNAVAILABLE}:
             raise
         return None, exc.message
-    return {**snapshot, "requested_purpose": purpose, "request_parameters": parameters,
-            "process_policy_version": policy.version, "model_capabilities": capabilities}, None
+    return {
+        "binding_id": str(binding.id),
+        "config_version": binding.config_version,
+        "purpose": role,
+        "requested_purpose": purpose,
+        "model_name": binding.model_name,
+        "supports_images": capabilities.get("supports_images") is True,
+        "provider_id": str(provider.id),
+        "provider_version": provider.version,
+        "request_parameters": parameters,
+        "process_policy_version": policy.version,
+        "model_capabilities": capabilities,
+    }, None

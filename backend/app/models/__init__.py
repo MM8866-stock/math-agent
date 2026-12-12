@@ -29,9 +29,6 @@ from app.models.import_job import ImportJob, ImportJobStage, ImportJobStatus, Im
 from app.models.model_binding import ModelBinding, ModelBindingStatus
 from app.models.model_binding_fallback import ModelBindingFallback
 from app.models.model_binding_reference import ModelBindingReference
-from app.models.model_call_attempt import ModelCallAttempt
-from app.models.model_call_outcome import ModelCallOutcome
-from app.models.model_metric_daily import ModelMetricDaily
 from app.models.model_hub_outbox import ModelHubOutbox
 from app.models.model_provider import ModelProvider
 from app.models.model_provider_model import ModelProviderModel
@@ -59,6 +56,7 @@ from app.models.question_metadata import (
     QuestionMetadataRun,
 )
 from app.models.review_policy import ReviewPolicy
+from app.models.model_call_attempt import ModelCallAttempt
 from app.models.process_policy import ProcessPolicy
 
 __all__ = [
@@ -101,9 +99,6 @@ __all__ = [
     "ModelBinding",
     "ModelBindingFallback",
     "ModelBindingReference",
-    "ModelCallAttempt",
-    "ModelCallOutcome",
-    "ModelMetricDaily",
     "ModelHubOutbox",
     "ModelBindingStatus",
     "ModelProvider",
@@ -131,5 +126,6 @@ __all__ = [
     "QuestionQuality",
     "QuestionType",
     "ReviewPolicy",
+    "ModelCallAttempt",
     "ProcessPolicy",
 ]

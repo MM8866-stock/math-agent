@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 
-from sqlalchemy import BigInteger, Boolean, CheckConstraint, DateTime, Index, String, func, text
+from sqlalchemy import BigInteger, Boolean, CheckConstraint, Date, DateTime, FetchedValue, Index, String, func, text
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -58,6 +58,7 @@ class ModelCallAttempt(Base):
             "output_tokens IS NULL OR output_tokens >= 0",
             name="ck_model_call_attempts_output_tokens",
         ),
+        CheckConstraint("cost_catalog_date IS NULL OR cost_micros IS NOT NULL", name="ck_model_call_attempts_cost_catalog"),
         CheckConstraint(
             "cost_micros IS NULL OR cost_micros >= 0",
             name="ck_model_call_attempts_cost_micros",
@@ -100,7 +101,8 @@ class ModelCallAttempt(Base):
     input_tokens: Mapped[int | None] = mapped_column(BigInteger)
     output_tokens: Mapped[int | None] = mapped_column(BigInteger)
     token_usage: Mapped[int | None] = mapped_column(BigInteger)
-    cost_micros: Mapped[int | None] = mapped_column(BigInteger)
+    cost_catalog_date: Mapped[date | None] = mapped_column(Date, server_default=FetchedValue())
+    cost_micros: Mapped[int | None] = mapped_column(BigInteger, server_default=FetchedValue())
     usage_estimated: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=True, server_default="true"
     )

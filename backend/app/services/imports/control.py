@@ -15,8 +15,7 @@ from app.models import (
     ImportJobStatus,
     ImportJobType,
 )
-from app.services.imports.recognition import PIPELINE_MINERU_REGION, locating_pending_error
-from app.services.imports.recognition_review import review_required
+from app.services.imports.recognition import PIPELINE_MINERU_REGION, locating_pending_error, retired_recognition_error
 from app.services.imports.status_contracts import TERMINAL_IMPORT_JOB_STATUSES
 from app.utils.errors import BusinessError, ErrorCode
 from app.services.imports.worker_leases import restore_import_trace
@@ -56,12 +55,14 @@ async def retry_job(db, *, job_id, identity):
     if job.status is not ImportJobStatus.failed:
         raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, "Only failed import jobs may be retried")
     await _assert_control_permission(db, job, identity)
+    if retired := retired_recognition_error(job.stage_inputs):
+        raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, retired)
     marker = (job.stage_states or {}).get("ai_review_recovery")
     if (isinstance(marker, dict) and marker.get("mode") == "current_model_review_only"
             and not marker.get("pipeline_finished_at")):
         raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, "Review-only recovery cannot resume the import pipeline")
     # Also reject superseded attempts whose item now points to a newer job.
-    if job.job_type is ImportJobType.initial_import and await db.scalar(select(ImportBatchItem.id).where(ImportBatchItem.batch_id == job.batch_id).limit(1)):
+    if job.job_type is ImportJobType.initial_import and job.batch_id is not None and await db.scalar(select(ImportBatchItem.id).where(ImportBatchItem.batch_id == job.batch_id).limit(1)):
         from app.services.imports.ai_review_recovery import assert_recovery_current_sync, recovery_pipeline_state
         from app.services.imports.stages.prepare_pdf import ImportStageSuperseded
 
@@ -101,7 +102,7 @@ def _reset_failed_extract_budget(job) -> dict | None:
     if (job.current_stage is not ImportJobStage.extracting_questions
             or not isinstance(inputs, dict) or inputs.get("pipeline_version") != PIPELINE_MINERU_REGION
             or "reuse_policy" in inputs or "reuse_extraction_version" in inputs
-            or review_required(inputs) or not isinstance(states, dict)):
+            or not isinstance(states, dict)):
         return None
     state = states.get("extracting_questions")
     if not isinstance(state, dict) or state.get("status") != "failed":
@@ -151,7 +152,7 @@ async def _assert_control_permission(db, job, identity):
             ErrorCode.PERMISSION_DENIED,
             "Only administrators may control reprocessing jobs",
         )
-    batch = await db.get(ImportBatch, job.batch_id)
+    batch = await db.get(ImportBatch, job.batch_id) if job.batch_id is not None else None
     if batch is None or batch.created_by != identity.user_id:
         raise BusinessError(
             ErrorCode.PERMISSION_DENIED,

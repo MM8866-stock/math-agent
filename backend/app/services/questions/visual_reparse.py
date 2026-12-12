@@ -127,7 +127,7 @@ async def freeze_configuration(db):
     snapshot = await recognition._freeze_binding(db, VISION_PURPOSE, images=True)
     check_snapshot(snapshot)
     # Checks revoked credentials/provider revisions too, without any network call.
-    await db.run_sync(lambda sync: recognition.load_frozen_model(sync, snapshot, images=True))
+    await db.run_sync(lambda sync: recognition.load_frozen_model(sync, snapshot, purpose=VISION_PURPOSE, images=True))
     return deepcopy(snapshot)
 
 
@@ -283,7 +283,7 @@ def reserve_call(db, candidate_id, request, *, expected_version):
     check_snapshot(snapshot)
     # Reload at the actual outbound gate: disabling/revoking during preparation
     # must prevent the call, while a later enabled binding must not replace it.
-    model = recognition.load_frozen_model(db, snapshot, images=True)
+    model = recognition.load_frozen_model(db, snapshot, purpose=VISION_PURPOSE, images=True)
     current["outbound"] = {"used": True, "reserved_at": datetime.now(timezone.utc).isoformat()}
     _save_request(candidate, current)
     db.flush()
@@ -363,7 +363,7 @@ def _recognize_zjw(db, job, bundle, order, advice, request, candidate_id, expect
         raise ImportStageError("VISUAL_TEXT_TOO_LARGE", "本题请求文本超过冻结视觉用途输入上限，未截断", retryable=False)
     model = reserve_call(db, candidate_id, request, expected_version=expected_version)
     try:
-        raw = extractor(bundle, images, messages) if extractor is not None else call_json(model, messages, purpose=VISION_PURPOSE, job_id=job.id)
+        raw = extractor(bundle, images, messages) if extractor is not None else call_json(model, messages, purpose=VISION_PURPOSE)
     except Exception as exc:
         raise ImportStageError("VISUAL_CALL_FAILED", "视觉模型调用失败或超时；本次调用权已使用，请显式重解析", retryable=False) from exc
     try:
@@ -414,7 +414,7 @@ def recognize(db, job, bundle, order, advice, candidate, *, extractor=None):
 
     request = deepcopy(candidate.split_evidence["regeneration"])
     expected_version = candidate.version
-    candidate_id, job_id = candidate.id, job.id
+    candidate_id = candidate.id
     edition = (job.stage_inputs or {}).get("source_edition")
     check_snapshot(request.get("operation_snapshot"))
     if digest(request["operation_snapshot"]) != request.get("configuration_hash"):
@@ -434,7 +434,7 @@ def recognize(db, job, bundle, order, advice, candidate, *, extractor=None):
         raise ImportStageError("VISUAL_TEXT_TOO_LARGE", "本题请求文本超过冻结视觉用途输入上限，未截断", retryable=False)
     model = reserve_call(db, candidate_id, request, expected_version=expected_version)
     try:
-        raw = extractor(bundle, images, messages) if extractor is not None else call_json(model, messages, purpose=VISION_PURPOSE, job_id=job_id)
+        raw = extractor(bundle, images, messages) if extractor is not None else call_json(model, messages, purpose=VISION_PURPOSE)
     except Exception as exc:
         # Even upstream BusinessErrors are not trusted public error messages.
         raise ImportStageError("VISUAL_CALL_FAILED", "视觉模型调用失败或超时；本次调用权已使用，请显式重解析", retryable=False) from exc

@@ -8,7 +8,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 
-import { ConfirmDialog } from '@/components/ConfirmDialog'
 import {
   deleteModelBindingFallback,
   getModelBindingFallback,
@@ -18,14 +17,17 @@ import {
   type ModelProviderDto,
 } from '@/lib/api'
 import { toErrorView } from '@/lib/view-models/errors'
-import { toPurposeLabel } from '@/lib/view-models/settings'
 
+import { assignmentError, assignmentId, assignmentTitle, isAssignmentConflict } from './assignmentSettings'
+import { CropBindingConfirmation } from './CropBindingConfirmation'
 import { isFallbackAvailable } from './cropModelSettings'
 
 interface FallbackDialogProps {
   binding: ModelBindingDto
   providers: ModelProviderDto[]
   requiresImages?: boolean
+  stale?: boolean
+  bindingMissing?: boolean
   onChanged?: () => Promise<void> | void
   onClose: () => void
 }
@@ -35,6 +37,8 @@ export function FallbackDialog({
   binding,
   providers,
   requiresImages = false,
+  stale = false,
+  bindingMissing = false,
   onChanged,
   onClose,
 }: FallbackDialogProps) {
@@ -49,6 +53,8 @@ export function FallbackDialog({
   const [discardOpen, setDiscardOpen] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
+  const [needsReload, setNeedsReload] = useState(false)
+  const savingRef = useRef(false)
   const eligibleProvidersRef = useRef<ModelProviderDto[]>([])
 
   const eligibleProviders = useMemo(
@@ -81,6 +87,8 @@ export function FallbackDialog({
   const canSubmit = Boolean(selectedProvider && selectedModel)
   const dirty = !loading && (providerId !== initial.providerId || modelName !== initial.modelName)
   const currentAvailable = isFallbackAvailable(current, providers, requiresImages)
+  const blocked = stale || needsReload || bindingMissing
+  const focusId = assignmentId(binding.purpose)
 
   useEffect(() => {
     eligibleProvidersRef.current = eligibleProviders
@@ -96,8 +104,16 @@ export function FallbackDialog({
       element?.close()
       document.body.style.overflow = overflow
       if (previous?.isConnected) previous.focus()
+      if (document.activeElement !== previous) document.getElementById(focusId)?.focus({ preventScroll: true })
     }
-  }, [])
+  }, [focusId])
+
+  useEffect(() => {
+    if (!dirty && !saving) return
+    const protect = (event: BeforeUnloadEvent) => event.preventDefault()
+    window.addEventListener('beforeunload', protect)
+    return () => window.removeEventListener('beforeunload', protect)
+  }, [dirty, saving])
 
   useEffect(() => {
     let cancelled = false
@@ -124,7 +140,10 @@ export function FallbackDialog({
         }
       })
       .catch((cause) => {
-        if (!cancelled) setError(toErrorView(cause).message)
+        if (!cancelled) {
+          setNeedsReload(true)
+          setError(toErrorView(cause).message)
+        }
       })
       .finally(() => {
         if (!cancelled) setLoading(false)
@@ -133,49 +152,86 @@ export function FallbackDialog({
   }, [binding.id, binding.model_name, binding.provider_id, requiresImages])
 
   const requestClose = () => {
-    if (saving) return
+    if (savingRef.current) return
     if (dirty) setDiscardOpen(true)
     else onClose()
   }
 
+  const refresh = async () => {
+    try {
+      await onChanged?.()
+    } catch {
+      setNeedsReload(true)
+    }
+  }
+
+  const reload = async () => {
+    if (savingRef.current) return
+    savingRef.current = true
+    setSaving(true)
+    setError(null)
+    try {
+      const latest = await getModelBindingFallback(binding.id)
+      await onChanged?.()
+      setCurrent(latest)
+      setInitial({ providerId: latest?.provider_id ?? '', modelName: latest?.model_name ?? '' })
+      setNeedsReload(false)
+    } catch (cause) {
+      setError(toErrorView(cause).message)
+    } finally {
+      savingRef.current = false
+      setSaving(false)
+    }
+  }
+
   const save = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault()
+    if (blocked || savingRef.current) return
     if (!canSubmit || !selectedProvider || !selectedModel) {
       setError('请选择可用的备用服务商与模型。')
       return
     }
+    savingRef.current = true
     setSaving(true)
     setError(null)
     setNotice(null)
     try {
       const saved = await upsertModelBindingFallback(binding.id, {
+        version: binding.config_version,
+        expected_approved_at: current?.approved_at ?? null,
         provider_id: selectedProvider.id,
         model_name: selectedModel.id,
       })
       setCurrent(saved)
       setInitial({ providerId: saved.provider_id, modelName: saved.model_name })
       setNotice(`已保存备用模型：${saved.provider_name} · ${saved.model_name}`)
-      await onChanged?.()
+      await refresh()
     } catch (cause) {
-      setError(toErrorView(cause).message)
+      setNeedsReload(isAssignmentConflict(cause))
+      setError(assignmentError(cause))
     } finally {
+      savingRef.current = false
       setSaving(false)
     }
   }
 
   const remove = async () => {
+    if (!current || blocked || savingRef.current) return
+    savingRef.current = true
     setSaving(true)
     setError(null)
     setNotice(null)
     try {
-      await deleteModelBindingFallback(binding.id)
+      await deleteModelBindingFallback(binding.id, binding.config_version, current.approved_at)
       setCurrent(null)
       setInitial({ providerId, modelName })
       setNotice('已清除备用降级模型。')
-      await onChanged?.()
+      await refresh()
     } catch (cause) {
-      setError(toErrorView(cause).message)
+      setNeedsReload(isAssignmentConflict(cause))
+      setError(assignmentError(cause))
     } finally {
+      savingRef.current = false
       setSaving(false)
     }
   }
@@ -206,7 +262,7 @@ export function FallbackDialog({
     >
       <div inert={discardOpen} aria-hidden={discardOpen || undefined}>
         <h2 id={titleId} className="text-base font-semibold text-slate-950">
-          备用降级模型 · {toPurposeLabel(binding.purpose)}
+          备用降级模型 · {assignmentTitle(binding.purpose)}
         </h2>
         <p className="mt-1 text-sm text-slate-600">
           主模型（{binding.model_name}）遇到限流、5xx 或传输异常时，自动切到已审批的备用模型执行最多一次降级；不递归降级，不影响主配置版本。
@@ -230,7 +286,7 @@ export function FallbackDialog({
               备用服务商
               <select
                 value={selectedProvider ? providerId : ''}
-                disabled={saving || eligibleProviders.length === 0}
+                disabled={saving || blocked || eligibleProviders.length === 0}
                 onChange={(event) => {
                   const nextId = event.target.value
                   const nextProvider = eligibleProviders.find((item) => item.id === nextId)
@@ -256,7 +312,7 @@ export function FallbackDialog({
               备用模型
               <select
                 value={selectedModel ? modelName : ''}
-                disabled={saving || !selectedProvider}
+                disabled={saving || blocked || !selectedProvider}
                 onChange={(event) => { setModelName(event.target.value); setError(null) }}
                 className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
               >
@@ -268,13 +324,18 @@ export function FallbackDialog({
                 ))}
               </select>
             </label>
+            {bindingMissing && <p role="alert" className="text-sm text-amber-900">此模型配置已被删除。</p>}
+            {(stale || needsReload) && !bindingMissing && <div className="space-y-1">
+              {stale && <p role="status" className="text-sm text-amber-900">配置列表刷新失败，请重新读取后再操作。</p>}
+              <button type="button" disabled={saving} onClick={() => void reload()} className="rounded-lg border border-slate-300 px-3 py-2 text-sm">重新读取</button>
+            </div>}
             {error ? <p role="alert" className="text-sm text-red-700">{error}</p> : null}
             {notice ? <p role="status" className="text-sm text-emerald-800">{notice}</p> : null}
             <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
               {current ? (
                 <button
                   type="button"
-                  disabled={saving}
+                  disabled={saving || blocked}
                   onClick={() => void remove()}
                   className="rounded-lg border border-red-200 px-3 py-2 text-sm font-medium text-red-700 hover:bg-red-50 disabled:opacity-50"
                 >
@@ -292,7 +353,7 @@ export function FallbackDialog({
                 </button>
                 <button
                   type="submit"
-                  disabled={saving || !canSubmit}
+                  disabled={saving || blocked || !canSubmit}
                   className="rounded-lg bg-slate-950 px-3 py-2 text-sm font-medium text-white disabled:opacity-50"
                 >
                   {saving ? '保存中…' : '保存备用模型'}
@@ -303,15 +364,15 @@ export function FallbackDialog({
         )}
       </div>
 
-      <ConfirmDialog
-        open={discardOpen}
+      {discardOpen && <CropBindingConfirmation
+        insideDrawer
         title="放弃未保存的修改？"
         description="关闭弹窗会丢弃当前选择的备用模型，不影响已保存配置。"
         confirmLabel="放弃修改并关闭"
         danger
         onCancel={() => setDiscardOpen(false)}
         onConfirm={onClose}
-      />
+      />}
     </dialog>,
     document.body,
   )

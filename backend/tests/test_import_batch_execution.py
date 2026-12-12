@@ -45,6 +45,11 @@ def sync_factory():
 async def manifest(active_embedding_binding):
     async with TestSessionLocal() as db:
         from app.services.imports.embedding_snapshot import freeze_embedding_binding_snapshot
+        from tests.test_execution_config import seed_chat
+        from app.services.imports.recognition import _freeze_binding
+
+        await seed_chat(db)
+        vision = await _freeze_binding(db, "question_extract_vision", images=True)
         vector = await freeze_embedding_binding_snapshot(db)
         batch = ImportBatch(
             created_by=USER_ID,
@@ -55,7 +60,7 @@ async def manifest(active_embedding_binding):
                 "recognition_mode": "vision_llm",
                 "review_mode": "manual",
                 "source_edition": "student",
-                "extract_binding": {},
+                "extract_binding": vision,
                 "source_request_policy": {"min_seconds": 10, "max_seconds": 20},
             },
             discovery_status=ImportBatchDiscoveryStatus.completed,

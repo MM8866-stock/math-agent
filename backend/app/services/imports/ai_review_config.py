@@ -4,7 +4,7 @@ from collections.abc import Mapping
 from math import isfinite
 from uuid import UUID
 
-from app.clients.split_constants import REVIEW_PURPOSE
+from app.clients.split_constants import REVIEW_PURPOSE, SECONDARY_REVIEW_PROMPT_VERSION, SECONDARY_REVIEW_PURPOSE
 from app.services.imports.reuse_versions import BLOCK_FIELDS_VERSION, REUSE_POLICY
 from app.utils.errors import BusinessError, ErrorCode
 
@@ -15,6 +15,9 @@ SINGLE_VISION_STRATEGY = "single-vision-v1"
 REVIEW_POLICY = "ai-exception-review-v1"
 AI_REVIEW_SCHEMA = "question-ai-review-v1"
 AI_REVIEW_PROMPT_VERSION = "question-ai-review-v1"
+SECONDARY_REVIEW_SKIP_REASONS = (
+    "secondary_review_unconfigured", "secondary_review_disabled", "secondary_review_unavailable",
+)
 
 
 def _invalid(reason: str) -> BusinessError:
@@ -53,7 +56,7 @@ def _valid_uuid(value: object) -> bool:
     return True
 
 
-def _validate_binding(binding: object) -> None:
+def _validate_binding(binding: object, *, purpose: str = REVIEW_PURPOSE) -> None:
     if not isinstance(binding, Mapping):
         raise _invalid("缺少独立审核模型快照")
     if any(not _valid_uuid(binding.get(key)) for key in ("binding_id", "provider_id")):
@@ -64,12 +67,12 @@ def _validate_binding(binding: object) -> None:
     ):
         raise _invalid("审核模型、服务商或流程版本无效")
     if (
-        binding.get("purpose") != REVIEW_PURPOSE
-        or binding.get("requested_purpose") != REVIEW_PURPOSE
+        binding.get("purpose") != purpose
+        or binding.get("requested_purpose") != purpose
         or binding.get("supports_images") is not True
         or binding.get("shared_from") is not None
     ):
-        raise _invalid("必须使用独立且支持图片的 question_review 用途")
+        raise _invalid(f"必须使用独立且支持图片的 {purpose} 用途")
     model_name = binding.get("model_name")
     if not isinstance(model_name, str) or not model_name.strip():
         raise _invalid("缺少审核模型名称")
@@ -92,9 +95,10 @@ def _validate_binding(binding: object) -> None:
     timeout = parameters.get("timeout_seconds")
     if not _finite_number(timeout) or timeout <= 0:
         raise _invalid("审核请求超时无效")
+    prompt_version = SECONDARY_REVIEW_PROMPT_VERSION if purpose == SECONDARY_REVIEW_PURPOSE else AI_REVIEW_PROMPT_VERSION
     if (
         parameters.get("response_format") != "json_object"
-        or parameters.get("prompt_version") != AI_REVIEW_PROMPT_VERSION
+        or parameters.get("prompt_version") != prompt_version
         or not isinstance(parameters.get("api_path"), str)
         or not parameters["api_path"].strip()
     ):
@@ -182,6 +186,16 @@ def ai_review_enabled(inputs: object) -> bool:
         raise _invalid("审核快照或提示词版本不受支持")
     review_wire_schema(review)
     _validate_binding(review.get("binding"))
+    if "secondary_review" in review:
+        secondary = review["secondary_review"]
+        skip_reason = review.get("secondary_review_skip_reason")
+        if secondary is None:
+            if skip_reason not in SECONDARY_REVIEW_SKIP_REASONS:
+                raise _invalid("缺少二次审核跳过原因")
+        else:
+            _validate_binding(secondary, purpose=SECONDARY_REVIEW_PURPOSE)
+            if skip_reason is not None or secondary["binding_id"] == review["binding"]["binding_id"]:
+                raise _invalid("二次审核必须使用独立角色的绑定")
     return True
 
 

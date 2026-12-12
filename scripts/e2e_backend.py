@@ -901,7 +901,7 @@ def _settings(grant):
             'MODEL_HUB_TEST_REDIS_URL': '', 'MODEL_HUB_DIAGNOSTIC_REDIS_URL': '',
             'MODEL_HUB_SPLIT_REDIS_URL': '', 'MODEL_HUB_SPLIT_REDIS_PREFIX': 'e2e:' + grant['run_id'],
             'MODEL_HUB_DIAGNOSTIC_REDIS_PREFIX': 'e2e:' + grant['run_id'] + ':diagnostic',
-            'MODEL_METRICS_MAINTENANCE_DATABASE_URL': '', 'ZJW_COOKIE_FILE': '', 'ZJW_COOKIE_OWNER_ID': '',
+            'ZJW_COOKIE_FILE': '', 'ZJW_COOKIE_OWNER_ID': '',
             'MINERU_BASE_URL': '', 'MINERU_TOKEN': '', 'SILICONFLOW_API_KEY': '', 'SILICONFLOW_API_URL': '',
             'LLM_API_URL': '', 'LLM_API_KEY': '', 'LLM_ANALYZER_API_URL': '', 'LLM_ANALYZER_API_KEY': '',
             'LLM_AUDITOR_API_URL': '', 'LLM_AUDITOR_API_KEY': '', 'LIBREOFFICE_PATH': '',

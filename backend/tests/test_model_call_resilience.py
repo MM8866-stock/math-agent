@@ -3,14 +3,13 @@
 from __future__ import annotations
 
 import asyncio
-import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 
-from app.clients.provider_gateway import ProviderHttpStatusError, _telemetry_status_for_error
+from app.clients.provider_gateway import ProviderHttpStatusError
 from app.clients.retry_policy import (
     compute_backoff_seconds,
     is_non_retryable_http_status,
@@ -29,18 +28,6 @@ def _status_error(status: int, *, retry_after: str | None = None) -> httpx.HTTPS
     headers = {"Retry-After": retry_after} if retry_after is not None else {}
     response = httpx.Response(status, request=request, headers=headers)
     return httpx.HTTPStatusError(f"HTTP {status}", request=request, response=response)
-
-
-@pytest.mark.parametrize(
-    "error",
-    [
-        ValueError("incomplete_sse_stream"),
-        ValueError("sse_stream_error"),
-        json.JSONDecodeError("Expecting value", "", 0),
-    ],
-)
-def test_telemetry_classifies_sse_and_json_errors_as_upstream_invalid_response(error):
-    assert _telemetry_status_for_error(error) == "upstream_invalid_response"
 
 
 def test_retry_policy_classification_and_backoff():
@@ -88,12 +75,11 @@ def test_sse_chunk_idle_timeout_aborts_stalled_stream_quickly(monkeypatch):
         lambda _req: httpx.Response(200, headers={"Content-Type": "text/event-stream"}, stream=stream)
     )
     gateway = model_providers.ModelProviderHttpGateway(transport=transport)
-    target = SimpleNamespace(api_url="http://127.0.0.1:7863/v1", hostname="127.0.0.1")
 
     with pytest.raises(TimeoutError):
         asyncio.run(
-            gateway._request_chat(
-                target=target,
+            gateway.chat(
+                api_url="http://127.0.0.1:7863/v1",
                 api_key="test-key",
                 model="global:deepseek-v4.1-flash",
                 messages=[{"role": "user", "content": "hi"}],
@@ -120,11 +106,10 @@ def test_sse_active_stream_exceeding_single_idle_window_still_succeeds(monkeypat
         lambda _req: httpx.Response(200, headers={"Content-Type": "text/event-stream"}, stream=stream)
     )
     gateway = model_providers.ModelProviderHttpGateway(transport=transport)
-    target = SimpleNamespace(api_url="http://127.0.0.1:7863/v1", hostname="127.0.0.1")
 
     payload = asyncio.run(
-        gateway._request_chat(
-            target=target,
+        gateway.chat(
+            api_url="http://127.0.0.1:7863/v1",
             api_key="test-key",
             model="global:deepseek-v4.1-flash",
             messages=[{"role": "user", "content": "hi"}],

@@ -102,7 +102,8 @@ def make_job(db):
     job = ImportJob(batch_id=batch.id, paper_id=paper.id, job_type=ImportJobType.initial_import,
                     current_stage=ImportJobStage.extracting_questions, status=ImportJobStatus.queued,
                     stage_inputs={"pipeline_version": "zjw-question-llm-v1", "recognition_mode": "vision_llm",
-                                  "review_mode": "manual", "extract_binding": {"id": "frozen"},
+                                  "review_mode": "manual", "extract_binding": {"purpose": "question_extract_vision", "requested_purpose": "question_extract_vision",
+                                      "request_parameters": {}, "provider_version": 1, "process_policy_version": 1},
                                   "source_edition": "student", "source_url": URL}, stage_states={}, stage_outputs={})
     db.add(job); db.commit()
     return job, paper
@@ -237,7 +238,8 @@ async def test_submission_freezes_new_version_and_dispatch_skips_pdf(
     # 向量快照必须是真实存在的绑定：批次推进时要按 binding_id 反查用途并加锁
     # （app/services/settings/binding_references.py:100），伪造的字符串会在那里被判为非法快照。
     frozen = {"pipeline_version": "zjw-question-llm-v1", "recognition_mode": "vision_llm",
-              "review_mode": "manual", "source_edition": "student", "extract_binding": {"id": "frozen"},
+              "review_mode": "manual", "source_edition": "student", "extract_binding": {"purpose": "question_extract_vision", "requested_purpose": "question_extract_vision",
+                                      "request_parameters": {}, "provider_version": 1, "process_policy_version": 1},
               "embedding_binding_snapshot": {"binding_id": str(active_embedding_binding)}}
     async def freeze(*_args, **_kwargs):
         return dict(frozen)

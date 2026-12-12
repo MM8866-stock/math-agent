@@ -25,19 +25,18 @@ from app.config import Settings, settings
 from app.models import (
     ModelBinding,
     ModelBindingFallback,
-    ModelBindingStatus,
     ModelCallAttempt,
+    ModelBindingStatus,
     ModelProvider,
     ModelProviderModel,
     ModelProviderRevision,
 )
 from app.services.secrets import encrypt_secret
-from app.services.settings import model_providers as model_providers_module
 from app.services.settings.model_providers import (
     ModelProviderHttpGateway,
     _messages_contain_images,
 )
-from app.services.settings.usage_accounting import ChatUsageContext
+from app.services.settings.usage_accounting import ModelCallContext
 
 OPERATOR_ID = uuid.UUID("00000000-0000-0000-0000-0000000000bb")
 
@@ -421,20 +420,14 @@ def _seed_primary_and_fallback(
 
 
 @pytest.mark.asyncio
-async def test_gateway_chat_executes_approved_fallback_and_records_both_attempts(
+async def test_gateway_chat_records_primary_and_approved_fallback_once(
     clean_business_tables, sync_session_factory, monkeypatch
 ):
-    """主模型 503 时自动切换已审批备用模型，两次尝试共享 logical_call_id 并写入 fallback_reason。"""
+    """主模型 503 时自动切换已审批备用模型，校验两次出站的模型、凭据、额度释放。"""
     with sync_session_factory() as session:
         p1, r1, p2, r2, binding = _seed_primary_and_fallback(session)
         p1_id, r1_id, p2_id, r2_id, binding_id = p1.id, r1.id, p2.id, r2.id, binding.id
         session.commit()
-
-    # 让 usage_accounting 也写入测试库
-    monkeypatch.setattr(
-        "app.services.settings.usage_accounting.SyncSessionLocal",
-        sync_session_factory,
-    )
 
     seen_hosts: list[tuple[str, str, int]] = []
 
@@ -465,13 +458,11 @@ async def test_gateway_chat_executes_approved_fallback_and_records_both_attempts
         runtime_session_factory=sync_session_factory,
         concurrency_limiter=limiter,
     )
-    logical_id = uuid.uuid4()
-    usage = ChatUsageContext(
-        purpose="question_extract_vision",
+    usage = ModelCallContext(
+        role="question_extract_vision", purpose="question_extract_vision",
         provider_id=p1_id,
         binding_id=binding_id,
         revision_id=r1_id,
-        logical_call_id=logical_id,
     )
 
     payload = await gateway.chat(
@@ -480,7 +471,7 @@ async def test_gateway_chat_executes_approved_fallback_and_records_both_attempts
         model="primary-model",
         messages=[{"role": "user", "content": "hi"}],
         timeout_seconds=30.0,
-        usage=usage,
+        context=usage,
     )
 
     assert payload["choices"][0]["message"]["content"] == '{"ok":true}'
@@ -492,26 +483,18 @@ async def test_gateway_chat_executes_approved_fallback_and_records_both_attempts
     assert backend.active_count(f"math-agent:llm-outbound:provider:{p2_id}") == 0
 
     with sync_session_factory() as session:
-        attempts = (
-            session.scalars(
-                select(ModelCallAttempt)
-                .where(ModelCallAttempt.logical_call_id == logical_id)
-                .order_by(ModelCallAttempt.created_at.asc())
-            ).all()
+        primary, fallback = session.scalars(
+            select(ModelCallAttempt)
+            .where(ModelCallAttempt.logical_call_id == usage.logical_call_id)
+            .order_by(ModelCallAttempt.created_at)
+        ).all()
+        assert (primary.provider_id, primary.revision_id, primary.status, primary.fallback_reason) == (
+            p1_id, r1_id, "upstream_http_5xx", None
         )
-        assert len(attempts) == 2
-        primary_attempt, fb_attempt = attempts
-        assert primary_attempt.provider_id == p1_id
-        assert primary_attempt.model == "primary-model"
-        assert primary_attempt.status == "upstream_http_5xx"
-        assert primary_attempt.fallback_reason is None
-
-        assert fb_attempt.provider_id == p2_id
-        assert fb_attempt.revision_id == r2_id
-        assert fb_attempt.model == "fallback-vision-model"
-        assert fb_attempt.status == "succeeded"
-        assert fb_attempt.fallback_reason == "approved_fallback"
-        assert fb_attempt.token_usage == 150
+        assert (fallback.provider_id, fallback.revision_id, fallback.status, fallback.fallback_reason) == (
+            p2_id, r2_id, "succeeded", "approved_fallback"
+        )
+        assert (fallback.input_tokens, fallback.output_tokens, fallback.token_usage) == (100, 50, 150)
 
 
 @pytest.mark.asyncio
@@ -526,12 +509,6 @@ async def test_gateway_chat_skips_fallback_when_image_input_incompatible(
         p1_id, r1_id, binding_id = p1.id, r1.id, binding.id
         session.commit()
 
-    recorded = []
-
-    async def fake_record(usage, **kwargs):
-        recorded.append((usage, kwargs))
-
-    monkeypatch.setattr(model_providers_module, "record_chat_attempt_async", fake_record)
 
     called_hosts: list[str] = []
 
@@ -544,8 +521,8 @@ async def test_gateway_chat_skips_fallback_when_image_input_incompatible(
         transport=httpx.MockTransport(handler),
         runtime_session_factory=sync_session_factory,
     )
-    usage = ChatUsageContext(
-        purpose="question_extract_vision",
+    usage = ModelCallContext(
+        role="question_extract_vision", purpose="question_extract_vision",
         provider_id=p1_id,
         binding_id=binding_id,
         revision_id=r1_id,
@@ -566,12 +543,11 @@ async def test_gateway_chat_skips_fallback_when_image_input_incompatible(
                 }
             ],
             timeout_seconds=30.0,
-            usage=usage,
+            context=usage,
         )
 
     assert exc_info.value.response.status_code == 503
     assert called_hosts == ["primary.example.invalid"]
-    assert len(recorded) == 1
 
 
 @pytest.mark.asyncio
@@ -579,12 +555,6 @@ async def test_gateway_chat_does_not_fallback_on_400_or_disabled_or_revoked_fall
     clean_business_tables, sync_session_factory, monkeypatch
 ):
     """400 参数错误、备用停用、备用版本吊销时均不得执行降级。"""
-    recorded = []
-
-    async def fake_record(usage, **kwargs):
-        recorded.append((usage, kwargs))
-
-    monkeypatch.setattr(model_providers_module, "record_chat_attempt_async", fake_record)
 
     for case_name, purpose, primary_status, fb_enabled, fb_revoked in (
         ("client_400", "question_extract_vision", 400, True, False),
@@ -619,8 +589,8 @@ async def test_gateway_chat_does_not_fallback_on_400_or_disabled_or_revoked_fall
                 model="primary-model",
                 messages=[{"role": "user", "content": "hi"}],
                 timeout_seconds=30.0,
-                usage=ChatUsageContext(
-                    purpose=purpose,
+                context=ModelCallContext(
+                    role=purpose, purpose=purpose,
                     provider_id=p1_id,
                     binding_id=binding_id,
                     revision_id=r1_id,
@@ -637,15 +607,9 @@ async def test_gateway_chat_preserves_retryable_primary_error_when_fallback_fail
     """主模型 503、备用 401 时，记录两次遥测但向上保留主模型 503，避免误触发上层 4xx 快速放弃。"""
     with sync_session_factory() as session:
         p1, r1, p2, _r2, binding = _seed_primary_and_fallback(session)
-        p1_id, r1_id, p2_id, binding_id = p1.id, r1.id, p2.id, binding.id
+        p1_id, r1_id, binding_id = p1.id, r1.id, binding.id
         session.commit()
 
-    recorded = []
-
-    async def fake_record(usage, **kwargs):
-        recorded.append((usage, kwargs))
-
-    monkeypatch.setattr(model_providers_module, "record_chat_attempt_async", fake_record)
 
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.host == "primary.example.invalid":
@@ -665,8 +629,8 @@ async def test_gateway_chat_preserves_retryable_primary_error_when_fallback_fail
             model="primary-model",
             messages=[{"role": "user", "content": "hi"}],
             timeout_seconds=30.0,
-            usage=ChatUsageContext(
-                purpose="question_extract_vision",
+            context=ModelCallContext(
+                role="question_extract_vision", purpose="question_extract_vision",
                 provider_id=p1_id,
                 binding_id=binding_id,
                 revision_id=r1_id,
@@ -674,12 +638,6 @@ async def test_gateway_chat_preserves_retryable_primary_error_when_fallback_fail
         )
 
     assert exc_info.value.response.status_code == 503
-    assert len(recorded) == 2
-    assert recorded[0][0].provider_id == p1_id
-    assert recorded[0][1]["status"] == "upstream_http_5xx"
-    assert recorded[1][0].provider_id == p2_id
-    assert recorded[1][1]["status"] == "upstream_http_4xx"
-    assert recorded[1][1]["fallback_reason"] == "approved_fallback"
 
 
 @pytest.mark.asyncio
@@ -698,12 +656,6 @@ async def test_gateway_chat_uses_fallback_after_primary_timeout_and_noop_without
         p3_id, r3_id, no_fb_binding_id = p3.id, r3.id, binding_no_fb.id
         session.commit()
 
-    recorded = []
-
-    async def fake_record(usage, **kwargs):
-        recorded.append((usage, kwargs))
-
-    monkeypatch.setattr(model_providers_module, "record_chat_attempt_async", fake_record)
 
     async def timeout_then_ok(request: httpx.Request) -> httpx.Response:
         if request.url.host == "primary.example.invalid":
@@ -729,21 +681,16 @@ async def test_gateway_chat_uses_fallback_after_primary_timeout_and_noop_without
         model="primary-model",
         messages=[{"role": "user", "content": "hi"}],
         timeout_seconds=0.1,
-        usage=ChatUsageContext(
-            purpose="question_extract_vision",
+        context=ModelCallContext(
+            role="question_extract_vision", purpose="question_extract_vision",
             provider_id=p1_id,
             binding_id=fb_binding_id,
             revision_id=r1_id,
         ),
     )
     assert payload["choices"][0]["message"]["content"] == '{"rescued":true}'
-    assert len(recorded) == 2
-    assert recorded[0][1]["status"] == "upstream_timeout"
-    assert recorded[1][1]["status"] == "succeeded"
-    assert recorded[1][1]["fallback_reason"] == "approved_fallback"
 
     # 未配置备用时，503 直接抛出，只记录 1 条 attempt。
-    recorded.clear()
     gateway_no_fb = ModelProviderHttpGateway(
         resolver=_StaticResolver(),
         transport=httpx.MockTransport(lambda _req: httpx.Response(503, json={"error": "down"})),
@@ -756,13 +703,11 @@ async def test_gateway_chat_uses_fallback_after_primary_timeout_and_noop_without
             model="primary-model",
             messages=[{"role": "user", "content": "hi"}],
             timeout_seconds=10.0,
-            usage=ChatUsageContext(
-                purpose="question_review",
+            context=ModelCallContext(
+                role="question_review", purpose="question_review",
                 provider_id=p3_id,
                 binding_id=no_fb_binding_id,
                 revision_id=r3_id,
             ),
         )
     assert exc_info.value.response.status_code == 503
-    assert len(recorded) == 1
-

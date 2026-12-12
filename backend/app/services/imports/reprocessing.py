@@ -20,6 +20,7 @@ from app.services.imports.recognition import (
     PIPELINE_MINERU_REGION,
     PIPELINE_REGION,
     PIPELINE_ZJW_QUESTION,
+    RETIRED_RECOGNITION_MESSAGE,
     RETIRED_REGION_LOCATING_MESSAGE,
     SOURCE_EDITIONS,
     evaluation_enabled,
@@ -42,6 +43,8 @@ def reprocess_plan(
 ) -> dict[str, object]:
     """显式选择新版时核对真实来源；未选择仍允许继承原流水线。"""
 
+    if evaluation_enabled(parent_inputs):
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, RETIRED_RECOGNITION_MESSAGE)
     parent_version = pipeline_version(parent_inputs)
     effective = parent_version if requested is None else pipeline_version({"pipeline_version": requested or "invalid"})
     if requested in {PIPELINE_MINERU_REGION, PIPELINE_ZJW_QUESTION} and source_provider is not None:
@@ -130,12 +133,6 @@ async def create_reprocess_job(
     paper = await db.scalar(select(Paper).where(Paper.id == parent.paper_id).with_for_update())
     if paper is None:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Paper not found")
-    # 识别对照任务只做评估：重新处理会把结果推进正式流水线，这里直接拒绝。
-    if evaluation_enabled(parent.stage_inputs):
-        raise BusinessError(
-            ErrorCode.VALIDATION_ERROR,
-            "识别对照任务只做评估，不进入正式流水线；请新建导入",
-        )
     if parent.status not in {
         ImportJobStatus.succeeded,
         ImportJobStatus.failed,
@@ -677,4 +674,3 @@ async def _load_reusable_mineru_artifacts(db, *, artifact_job, standard, selecti
         "batch_id": mineru_state.get("batch_id"),
         "quality": mineru_state.get("quality"),
     }
-

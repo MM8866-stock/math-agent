@@ -1,9 +1,4 @@
-"""裁剪模型（题目定位 / 视觉识别 / 逐题文本识别）设置接口的集成测试。
-
-三个裁剪用途与切题模型同为对话补全用途：共用同一套参数契约与启用路径，只是
-各自独立编号、独立启停。这里覆盖列表、建草稿、探测方式、启用隔离，以及已测试
-或曾启用的配置反复 A → B → A 切换（含并发切换与重复请求）。
-"""
+"""三项必需角色和可选二审的设置接口、探测、独立启停与并发切换的 HTTP 集成测试。"""
 
 from __future__ import annotations
 
@@ -19,13 +14,9 @@ from sqlalchemy import func, select
 from app.api.dependencies import Identity, UserRole
 from app.clients.embedding_constants import QUESTION_EMBEDDING_PURPOSE
 from app.clients.split_constants import (
-    CHAT_CHANNEL_PURPOSES,
     LAYOUT_PURPOSE,
-    METADATA_ANALYZE_PURPOSE,
-    METADATA_REVIEW_PURPOSE,
-    QUESTION_RETRIEVAL_EMBEDDING_PURPOSE,
-    QUESTION_SPLIT_PURPOSE,
-    TEXT_PURPOSE,
+    REVIEW_PURPOSE,
+    SECONDARY_REVIEW_PURPOSE,
     VISION_PURPOSE,
 )
 from app.config import settings
@@ -39,7 +30,7 @@ from app.models import (
     ModelProviderModel,
     ModelProviderRevision,
 )
-from app.services.imports.recognition import _freeze_binding, _resolve_binding
+from app.services.imports.recognition import _resolve_binding
 from app.services.secrets import encrypt_secret
 from app.services.settings import model_bindings
 from app.services.settings.model_providers import (
@@ -56,7 +47,23 @@ ADMIN_ID = uuid.UUID("00000000-0000-0000-0000-000000000010")
 ADMIN = Identity(user_id=ADMIN_ID, role=UserRole.admin)
 CHAT_MODEL = "crop-chat-model"
 EMBEDDING_MODEL = "crop-embedding-model"
+CHAT_ROLES = (VISION_PURPOSE, REVIEW_PURPOSE, SECONDARY_REVIEW_PURPOSE)
+MODEL_BINDINGS_URL = "/api/v1/settings/model-bindings"
 DRAFT_URL = "/api/v1/settings/model-bindings/{purpose}/drafts"
+RETIRED_DRAFT_PURPOSES = (
+    "question_layout",
+    "question_extract_text",
+    "question_split",
+    "question_retrieval_embedding",
+    "metadata_analyze",
+    "metadata_review",
+    "question_enrichment",
+    "question_recognize_independent",
+    "question_recognition_compare",
+    "question_recognition_recheck",
+    "question-split",
+    "question-retrieval-embedding",
+)
 
 
 def _headers() -> dict[str, str]:
@@ -200,25 +207,50 @@ async def provider(db_session) -> ModelProvider:
     return await _seed_provider(db_session)
 
 
-async def test_list_model_bindings_reports_region_purposes(http_client):
-    """校验绑定列表按顺序返回裁剪相关用途且初始无版本。"""
+async def test_late_probe_cannot_finish_or_cancel_a_new_probe(db_session, provider):
+    binding = await _seed_binding(db_session, provider, purpose=VISION_PURPOSE,
+                                  status=ModelBindingStatus.draft, config_version=7)
+    args = {"binding_id": binding.id, "expected_version": 7, "actor": ADMIN}
+    first = await model_bindings._begin_binding_test(db_session, **args)
+    await model_bindings._fail_owned_binding_test(db_session, snapshot=first, actor=ADMIN)
+    second = await model_bindings._begin_binding_test(db_session, **args)
+    assert second.test_token != first.test_token
+    probe = ProviderConnectionProbe(status="success", latency_ms=1, tested_at=datetime.now(timezone.utc))
+    with pytest.raises(BusinessError) as exc:
+        await model_bindings._finish_binding_test(db_session, snapshot=first, probe=probe, actor=ADMIN)
+    assert exc.value.code == ErrorCode.VERSION_CONFLICT
+    await db_session.rollback()
+    await model_bindings._fail_owned_binding_test(db_session, snapshot=first, actor=ADMIN)
+    await db_session.refresh(binding)
+    assert binding.test_run_id == second.test_token and binding.status is ModelBindingStatus.testing
+    result = await model_bindings._finish_binding_test(db_session, snapshot=second, probe=probe, actor=ADMIN)
+    assert result.status == "ready"
+    assert binding.test_run_id is None
+
+
+async def test_list_model_bindings_reports_required_roles_and_optional_secondary_review(
+    http_client, provider, db_session
+):
+    legacy = await _seed_binding(
+        db_session, provider, purpose=LAYOUT_PURPOSE,
+        status=ModelBindingStatus.active, config_version=1,
+    )
     response = await http_client.get(
-        "/api/v1/settings/model-bindings",
+        MODEL_BINDINGS_URL,
         headers=_headers(),
     )
 
     assert response.status_code == 200
-    assert [item["purpose"] for item in response.json()] == [
-        QUESTION_EMBEDDING_PURPOSE,
-        *CHAT_CHANNEL_PURPOSES,
-        QUESTION_RETRIEVAL_EMBEDDING_PURPOSE,
-    ]
+    assert {item["purpose"] for item in response.json()} == {
+        "question_embedding", "question_extract_vision", "question_review", "question_secondary_review",
+    }
     assert all(item["versions"] == [] for item in response.json())
+    await db_session.refresh(legacy)
+    assert legacy.status is ModelBindingStatus.active
 
 
-@pytest.mark.parametrize("purpose", [LAYOUT_PURPOSE, VISION_PURPOSE, TEXT_PURPOSE])
-async def test_region_draft_uses_the_crop_purpose(http_client, provider, purpose):
-    """校验按裁剪用途创建草稿会返回默认配置版本与模型名。"""
+@pytest.mark.parametrize("purpose", CHAT_ROLES)
+async def test_chat_draft_uses_the_requested_role(http_client, provider, purpose):
     response = await http_client.post(
         DRAFT_URL.format(purpose=purpose),
         headers=_headers(),
@@ -233,35 +265,34 @@ async def test_region_draft_uses_the_crop_purpose(http_client, provider, purpose
     assert body["model_name"] == CHAT_MODEL
 
 
-async def test_region_draft_numbers_versions_per_purpose(http_client, provider):
+async def test_chat_draft_numbers_versions_per_role(http_client, provider):
     """校验草稿配置版本按用途各自递增。"""
     first = await http_client.post(
-        DRAFT_URL.format(purpose=LAYOUT_PURPOSE),
+        DRAFT_URL.format(purpose=VISION_PURPOSE),
         headers=_headers(),
         json={"provider_id": str(provider.id), "model_name": CHAT_MODEL},
     )
     second = await http_client.post(
-        DRAFT_URL.format(purpose=LAYOUT_PURPOSE),
+        DRAFT_URL.format(purpose=VISION_PURPOSE),
         headers=_headers(),
         json={"provider_id": str(provider.id), "model_name": CHAT_MODEL},
     )
     other = await http_client.post(
-        DRAFT_URL.format(purpose=VISION_PURPOSE),
+        DRAFT_URL.format(purpose=REVIEW_PURPOSE),
         headers=_headers(),
         json={"provider_id": str(provider.id), "model_name": CHAT_MODEL},
     )
 
     assert [first.json()["config_version"], second.json()["config_version"]] == [1, 2]
-    # 版本号按用途独立递增，视觉识别不该接着定位继续编号。
     assert other.json()["config_version"] == 1
 
 
-async def test_region_draft_response_hides_capability_snapshot(
+async def test_chat_draft_response_hides_capability_snapshot(
     http_client, provider, db_session
 ):
     """校验草稿响应不暴露能力快照，但库中仍保存上下文与输出上限。"""
     response = await http_client.post(
-        DRAFT_URL.format(purpose=LAYOUT_PURPOSE),
+        DRAFT_URL.format(purpose=VISION_PURPOSE),
         headers=_headers(),
         json={"provider_id": str(provider.id), "model_name": CHAT_MODEL},
     )
@@ -274,10 +305,10 @@ async def test_region_draft_response_hides_capability_snapshot(
     assert stored == {"api_path": "/chat/completions"}
 
 
-async def test_region_draft_requires_configured_chat_model(http_client, provider):
+async def test_chat_draft_requires_configured_chat_model(http_client, provider):
     """校验用非对话模型创建草稿返回 400 校验错误。"""
     response = await http_client.post(
-        DRAFT_URL.format(purpose=LAYOUT_PURPOSE),
+        DRAFT_URL.format(purpose=VISION_PURPOSE),
         headers=_headers(),
         json={"provider_id": str(provider.id), "model_name": EMBEDDING_MODEL},
     )
@@ -286,7 +317,7 @@ async def test_region_draft_requires_configured_chat_model(http_client, provider
     assert response.json()["error"]["code"] == "VALIDATION_ERROR"
 
 
-async def test_region_draft_rejects_unknown_purpose(http_client, provider):
+async def test_chat_draft_rejects_unknown_purpose(http_client, provider):
     """校验未知用途返回 404 资源不存在。"""
     response = await http_client.post(
         DRAFT_URL.format(purpose="question_unknown"),
@@ -298,13 +329,67 @@ async def test_region_draft_rejects_unknown_purpose(http_client, provider):
     assert response.json()["error"]["code"] == "RESOURCE_NOT_FOUND"
 
 
-async def test_embedding_draft_route_still_wins_for_embedding_purpose(
-    http_client, provider
+@pytest.mark.parametrize("purpose", RETIRED_DRAFT_PURPOSES)
+async def test_retired_purpose_cannot_create_a_draft(
+    http_client, provider, db_session, purpose
 ):
-    """区域草稿路由不能抢走题目向量的既有路径。"""
-
+    model = EMBEDDING_MODEL if purpose == "question-retrieval-embedding" else CHAT_MODEL
     response = await http_client.post(
-        DRAFT_URL.format(purpose="question-embedding"),
+        DRAFT_URL.format(purpose=purpose),
+        headers=_headers(),
+        json={"provider_id": str(provider.id), "model_name": model},
+    )
+
+    assert response.status_code == 404, response.text
+    assert await db_session.scalar(select(func.count()).select_from(ModelBinding)) == 0
+
+
+async def test_existing_retired_role_binding_cannot_be_managed_by_id(
+    http_client, db_session, provider, monkeypatch
+):
+    from app.main import app
+    from app.services.settings.model_providers import get_model_http_gateway
+
+    gateway = _RecordingGateway()
+    monkeypatch.setitem(app.dependency_overrides, get_model_http_gateway, lambda: gateway)
+    legacy = await _seed_binding(
+        db_session, provider, purpose=LAYOUT_PURPOSE,
+        status=ModelBindingStatus.active, config_version=1,
+    )
+    path = f"{MODEL_BINDINGS_URL}/{legacy.id}"
+    version = {"version": 1}
+    requests = (
+        ("POST", f"{path}/test", version),
+        ("POST", f"{path}/activate", version),
+        ("POST", f"{path}/deactivate", version),
+        ("POST", f"{path}/reactivate", version),
+        ("GET", f"{path}/fallback", None),
+        ("PUT", f"{path}/fallback", {**version, "expected_approved_at": None, "provider_id": str(provider.id), "model_name": CHAT_MODEL}),
+        ("DELETE", f"{path}/fallback?version=1", None),
+        ("DELETE", f"{path}?version=1&expected_status=active", None),
+        ("POST", f"{MODEL_BINDINGS_URL}/question_recognition_compare/inherit", version),
+        (
+            "POST",
+            f"{path}/layout-capacity-version",
+            {**version, "expected_max_input_chars": 24000, "operation_id": str(uuid.uuid4())},
+        ),
+    )
+    for method, url, body in requests:
+        response = await http_client.request(method, url, headers=_headers(), json=body)
+        assert response.status_code == 404, (method, url, response.text)
+
+    await db_session.refresh(legacy)
+    assert legacy.status is ModelBindingStatus.active
+    assert legacy.is_enabled and legacy.config_version == 1
+    assert gateway.calls == []
+
+
+@pytest.mark.parametrize("purpose", ["question_embedding"])
+async def test_embedding_draft_route_accepts_core_role(
+    http_client, provider, purpose
+):
+    response = await http_client.post(
+        DRAFT_URL.format(purpose=purpose),
         headers=_headers(),
         json={"provider_id": str(provider.id), "model_name": EMBEDDING_MODEL},
     )
@@ -313,34 +398,33 @@ async def test_embedding_draft_route_still_wins_for_embedding_purpose(
     assert response.json()["purpose"] == "question_embedding"
 
 
-async def test_activate_region_binding_retires_only_its_own_purpose(
+async def test_activate_chat_binding_retires_only_its_own_role(
     http_client, provider, db_session
 ):
-    """校验启用裁剪绑定只退役同用途的旧绑定，不影响其他用途。"""
-    layout_active = await _seed_binding(
+    vision_active = await _seed_binding(
         db_session,
         provider,
-        purpose=LAYOUT_PURPOSE,
+        purpose=VISION_PURPOSE,
         status=ModelBindingStatus.active,
         config_version=1,
     )
-    layout_ready = await _seed_binding(
+    vision_ready = await _seed_binding(
         db_session,
         provider,
-        purpose=LAYOUT_PURPOSE,
+        purpose=VISION_PURPOSE,
         status=ModelBindingStatus.ready,
         config_version=2,
     )
-    text_active = await _seed_binding(
+    review_active = await _seed_binding(
         db_session,
         provider,
-        purpose=TEXT_PURPOSE,
+        purpose=REVIEW_PURPOSE,
         status=ModelBindingStatus.active,
         config_version=1,
     )
 
     response = await http_client.post(
-        f"/api/v1/settings/model-bindings/{layout_ready.id}/activate",
+        f"/api/v1/settings/model-bindings/{vision_ready.id}/activate",
         headers=_headers(),
         json={"version": 2},
     )
@@ -348,17 +432,17 @@ async def test_activate_region_binding_retires_only_its_own_purpose(
     assert response.status_code == 202
     # 裁剪用途不拥有向量命名空间，启用不需要重建。
     assert response.json() == {
-        "binding_id": str(layout_ready.id),
+        "binding_id": str(vision_ready.id),
         "activated": True,
         "rebuild": None,
     }
     # 启用走的是另一个会话，必须重新读取而不是复用本会话的缓存对象。
     refreshed = await _binding_statuses(
-        [layout_active.id, layout_ready.id, text_active.id]
+        [vision_active.id, vision_ready.id, review_active.id]
     )
-    assert refreshed[layout_ready.id] is ModelBindingStatus.active
-    assert refreshed[layout_active.id] is ModelBindingStatus.retired
-    assert refreshed[text_active.id] is ModelBindingStatus.active
+    assert refreshed[vision_ready.id] is ModelBindingStatus.active
+    assert refreshed[vision_active.id] is ModelBindingStatus.retired
+    assert refreshed[review_active.id] is ModelBindingStatus.active
 
 
 class _RecordingGateway:
@@ -388,10 +472,14 @@ class _RecordingGateway:
         )
 
 
-async def test_region_binding_test_uses_vision_probe_and_thinking_params(
-    db_session, provider
+@pytest.mark.parametrize(
+    ("role", "thinking_field"),
+    [(VISION_PURPOSE, "thinking_level"), (REVIEW_PURPOSE, "pdf_thinking_level"),
+     (SECONDARY_REVIEW_PURPOSE, "thinking_level")],
+)
+async def test_chat_binding_test_uses_image_probe_and_role_thinking(
+    db_session, provider, role, thinking_field
 ):
-    """校验视觉裁剪绑定测试发送真实 PNG 图片并透传模型与策略思考强度，纯文本用途仅发文本。"""
     from app.models.process_policy import ProcessPolicy
 
     model_row = await db_session.scalar(
@@ -404,76 +492,44 @@ async def test_region_binding_test_uses_vision_probe_and_thinking_params(
     model_row.supports_reasoning = True
     policy = await db_session.scalar(
         select(ProcessPolicy).where(
-            ProcessPolicy.purpose == LAYOUT_PURPOSE,
-            ProcessPolicy.is_current.is_(True),
+            ProcessPolicy.purpose == role,
+
         )
     )
-    if policy is not None:
-        policy.parameters = {**(policy.parameters or {}), "thinking_level": "minimal"}
-    else:
-        db_session.add(
-            ProcessPolicy(
-                purpose=LAYOUT_PURPOSE,
-                version=1,
-                parameters={"thinking_level": "minimal", "timeout_seconds": 60},
-                initialization_source="test",
-                is_current=True,
-                created_by=ADMIN_ID,
-            )
-        )
+    assert policy is not None
+    policy.parameters = {**policy.parameters, thinking_field: "minimal"}
     await db_session.commit()
 
-    layout_binding = await _seed_binding(
+    binding = await _seed_binding(
         db_session,
         provider,
-        purpose=LAYOUT_PURPOSE,
-        status=ModelBindingStatus.draft,
-        config_version=1,
-    )
-    text_binding = await _seed_binding(
-        db_session,
-        provider,
-        purpose=TEXT_PURPOSE,
+        purpose=role,
         status=ModelBindingStatus.draft,
         config_version=1,
     )
     gateway = _RecordingGateway()
 
-    layout_result = await model_bindings.test_model_binding(
+    result = await model_bindings.test_model_binding(
         db_session,
-        binding_id=layout_binding.id,
-        expected_version=1,
-        actor=ADMIN,
-        gateway=gateway,
-    )
-    text_result = await model_bindings.test_model_binding(
-        db_session,
-        binding_id=text_binding.id,
+        binding_id=binding.id,
         expected_version=1,
         actor=ADMIN,
         gateway=gateway,
     )
 
-    assert gateway.calls == ["chat", "chat"]
-    assert layout_result.status == "ready"
-    assert text_result.status == "ready"
-
-    layout_call, text_call = gateway.chat_kwargs
-    assert isinstance(layout_call["messages"], list)
-    layout_parts = layout_call["messages"][0]["content"]
+    assert gateway.calls == ["chat"]
+    assert result.status == "ready"
+    call, = gateway.chat_kwargs
+    parts = call["messages"][0]["content"]
     assert any(
         isinstance(part, dict)
         and part.get("type") == "image_url"
         and str(part.get("image_url", {}).get("url", "")).startswith("data:image/png;base64,")
-        for part in layout_parts
+        for part in parts
     )
-    assert layout_call["default_thinking_level"] == "low"
-    assert layout_call["thinking_level"] == "minimal"
-    assert layout_call["supports_reasoning"] is True
-
-    assert text_call["messages"] is None
-    assert text_call["default_thinking_level"] == "low"
-    assert text_call["supports_reasoning"] is True
+    assert call["default_thinking_level"] == "low"
+    assert call["thinking_level"] == "minimal"
+    assert call["supports_reasoning"] is True
 
 
 async def test_provider_probe_prefers_chat_for_region_bindings(db_session, provider):
@@ -540,7 +596,7 @@ async def test_chat_binding_failure_returns_safe_reason(http_client, provider):
         ),
     )
     draft = await http_client.post(
-        DRAFT_URL.format(purpose="question-split"), headers=_headers(),
+        DRAFT_URL.format(purpose=REVIEW_PURPOSE), headers=_headers(),
         json={"provider_id": str(provider.id), "model_name": CHAT_MODEL},
     )
     assert draft.status_code == 201
@@ -618,18 +674,6 @@ async def test_failed_key_replacement_returns_persisted_version(http_client, pro
 # 反复切换：已测试（ready）与曾启用（retired）的配置都能再次成为当前配置。
 # ---------------------------------------------------------------------------
 
-CHAT_SWITCH_PURPOSES = [
-    QUESTION_SPLIT_PURPOSE,
-    LAYOUT_PURPOSE,
-    VISION_PURPOSE,
-    TEXT_PURPOSE,
-]
-PURPOSE_IMAGES = {
-    QUESTION_SPLIT_PURPOSE: False,
-    LAYOUT_PURPOSE: True,
-    VISION_PURPOSE: True,
-    TEXT_PURPOSE: False,
-}
 ACTIVATE_URL = "/api/v1/settings/model-bindings/{binding_id}/activate"
 DEACTIVATE_URL = "/api/v1/settings/model-bindings/{binding_id}/deactivate"
 
@@ -707,19 +751,8 @@ async def _active_count(purpose: str) -> int:
 
 
 async def _runtime_binding_id(purpose: str) -> str | None:
-    """运行时实际选中的配置：切题额外经过「新建导入前」的可用性检查。
-
-    这道检查自 e0ef9259 起由 ``recognition._freeze_binding`` 承担：新建导入不再
-    单独调用 ``llm_question_split.require_active_split_model``，而是走
-    ``freeze_execution_config`` → legacy 分支的 ``_freeze_binding(db, "question_split")``。
-    """
-
     async with TestSessionLocal() as session:
-        if purpose == QUESTION_SPLIT_PURPOSE:
-            await _freeze_binding(session, QUESTION_SPLIT_PURPOSE, images=False)
-        resolved, _reason = await _resolve_binding(
-            session, purpose, images=PURPOSE_IMAGES[purpose]
-        )
+        resolved, _reason = await _resolve_binding(session, purpose, images=True, review_pipeline="mineru-region-v1")
     return None if resolved is None else str(resolved["binding_id"])
 
 
@@ -743,7 +776,7 @@ async def _set_enabled_in_own_session(
         )
 
 
-@pytest.mark.parametrize("purpose", CHAT_SWITCH_PURPOSES)
+@pytest.mark.parametrize("purpose", CHAT_ROLES)
 async def test_chat_binding_switches_back_to_a_retired_version(
     http_client, db_session, provider, purpose
 ):
@@ -796,8 +829,7 @@ async def test_chat_binding_switches_back_to_a_retired_version(
         assert rows[binding_id]["model_name"] == before[binding_id]["model_name"]
         assert rows[binding_id]["created_at"] == before[binding_id]["created_at"]
     # 变更记录写明真实原状态：第二次切换的原状态是「已停用」。
-    events = await _activated_events(first.id)
-    assert events[-1]["changes"] == {"status": {"old": "retired", "new": "active"}}
+    assert await _activated_events(first.id) == []
 
 
 async def test_switching_back_re_enables_a_paused_binding(
@@ -808,14 +840,14 @@ async def test_switching_back_re_enables_a_paused_binding(
     first = await _seed_binding(
         db_session,
         provider,
-        purpose=LAYOUT_PURPOSE,
+        purpose=VISION_PURPOSE,
         status=ModelBindingStatus.active,
         config_version=1,
     )
     second = await _seed_binding(
         db_session,
         provider,
-        purpose=LAYOUT_PURPOSE,
+        purpose=VISION_PURPOSE,
         status=ModelBindingStatus.ready,
         config_version=2,
     )
@@ -827,7 +859,7 @@ async def test_switching_back_re_enables_a_paused_binding(
     )
     assert paused.status_code == 200
     assert paused.json()["enabled"] is False
-    assert await _runtime_binding_id(LAYOUT_PURPOSE) is None
+    assert await _runtime_binding_id(VISION_PURPOSE) is None
 
     assert (await _activate(http_client, second)).status_code == 202
     rows = await _binding_rows([first.id, second.id])
@@ -840,12 +872,8 @@ async def test_switching_back_re_enables_a_paused_binding(
     assert rows[first.id]["status"] is ModelBindingStatus.active
     assert rows[first.id]["is_enabled"] is True
     assert rows[second.id]["status"] is ModelBindingStatus.retired
-    assert await _runtime_binding_id(LAYOUT_PURPOSE) == str(first.id)
-    events = await _activated_events(first.id)
-    assert events[-1]["changes"] == {
-        "status": {"old": "retired", "new": "active"},
-        "is_enabled": {"old": False, "new": True},
-    }
+    assert await _runtime_binding_id(VISION_PURPOSE) == str(first.id)
+    assert await _activated_events(first.id) == []
 
 
 async def test_activating_the_current_binding_twice_has_no_extra_side_effect(
@@ -856,14 +884,14 @@ async def test_activating_the_current_binding_twice_has_no_extra_side_effect(
     first = await _seed_binding(
         db_session,
         provider,
-        purpose=QUESTION_SPLIT_PURPOSE,
+        purpose=REVIEW_PURPOSE,
         status=ModelBindingStatus.active,
         config_version=1,
     )
     second = await _seed_binding(
         db_session,
         provider,
-        purpose=QUESTION_SPLIT_PURPOSE,
+        purpose=REVIEW_PURPOSE,
         status=ModelBindingStatus.ready,
         config_version=2,
     )
@@ -871,7 +899,7 @@ async def test_activating_the_current_binding_twice_has_no_extra_side_effect(
     assert (await _activate(http_client, second)).status_code == 202
     first_rows = await _binding_rows([first.id, second.id])
     first_events = await _activated_events(second.id)
-    assert len(first_events) == 1
+    assert first_events == []
 
     repeated = await _activate(http_client, second)
     assert repeated.status_code == 202
@@ -894,7 +922,7 @@ async def test_activating_the_current_binding_twice_has_no_extra_side_effect(
 async def test_chat_activation_is_isolated_per_purpose(
     http_client, db_session, provider
 ):
-    """切换只影响本用途：其他裁剪用途与题目向量配置都不变。"""
+    """切换只影响本用途：审核与分析角色和题目向量配置都不变。"""
 
     embedding_active = await _seed_binding(
         db_session,
@@ -903,20 +931,6 @@ async def test_chat_activation_is_isolated_per_purpose(
         status=ModelBindingStatus.active,
         config_version=1,
     )
-    layout_active = await _seed_binding(
-        db_session,
-        provider,
-        purpose=LAYOUT_PURPOSE,
-        status=ModelBindingStatus.active,
-        config_version=1,
-    )
-    layout_ready = await _seed_binding(
-        db_session,
-        provider,
-        purpose=LAYOUT_PURPOSE,
-        status=ModelBindingStatus.ready,
-        config_version=2,
-    )
     vision_active = await _seed_binding(
         db_session,
         provider,
@@ -924,45 +938,48 @@ async def test_chat_activation_is_isolated_per_purpose(
         status=ModelBindingStatus.active,
         config_version=1,
     )
-    text_active = await _seed_binding(
+    vision_ready = await _seed_binding(
         db_session,
         provider,
-        purpose=TEXT_PURPOSE,
+        purpose=VISION_PURPOSE,
+        status=ModelBindingStatus.ready,
+        config_version=2,
+    )
+    review_active = await _seed_binding(
+        db_session,
+        provider,
+        purpose=REVIEW_PURPOSE,
         status=ModelBindingStatus.active,
         config_version=1,
     )
     async with TestSessionLocal() as session:
-        paused_vision = await session.get(ModelBinding, vision_active.id)
-        paused_vision.is_enabled = False
+        paused_review = await session.get(ModelBinding, review_active.id)
+        paused_review.is_enabled = False
         await session.commit()
 
-    assert (await _activate(http_client, layout_ready)).status_code == 202
+    assert (await _activate(http_client, vision_ready)).status_code == 202
 
     rows = await _binding_rows(
         [
             embedding_active.id,
-            layout_active.id,
-            layout_ready.id,
             vision_active.id,
-            text_active.id,
+            vision_ready.id,
+            review_active.id,
         ]
     )
-    assert rows[layout_ready.id]["status"] is ModelBindingStatus.active
-    assert rows[layout_active.id]["status"] is ModelBindingStatus.retired
-    # 其他裁剪用途的状态与启用标记都不动。
-    assert rows[text_active.id]["status"] is ModelBindingStatus.active
-    assert rows[text_active.id]["is_enabled"] is True
-    assert rows[vision_active.id]["status"] is ModelBindingStatus.active
-    assert rows[vision_active.id]["is_enabled"] is False
+    assert rows[vision_ready.id]["status"] is ModelBindingStatus.active
+    assert rows[vision_active.id]["status"] is ModelBindingStatus.retired
+    assert rows[review_active.id]["status"] is ModelBindingStatus.active
+    assert rows[review_active.id]["is_enabled"] is False
     # 题目向量配置既不换状态，也不触发任何重建任务。
     assert rows[embedding_active.id]["status"] is ModelBindingStatus.active
     assert rows[embedding_active.id]["is_enabled"] is True
     assert rows[embedding_active.id]["config_version"] == 1
     async with TestSessionLocal() as session:
         assert (await session.scalar(select(func.count(EmbeddingRebuildJob.id)))) == 0
-    for purpose in CHAT_SWITCH_PURPOSES:
+    for purpose in CHAT_ROLES:
         assert await _active_count(purpose) <= 1
-    assert await _active_count(LAYOUT_PURPOSE) == 1
+    assert await _active_count(VISION_PURPOSE) == 1
 
 
 @pytest.mark.parametrize(
@@ -976,7 +993,7 @@ async def test_activation_rejects_unfinished_bindings(
     binding = await _seed_binding(
         db_session,
         provider,
-        purpose=LAYOUT_PURPOSE,
+        purpose=VISION_PURPOSE,
         status=status,
         config_version=1,
     )
@@ -1040,7 +1057,7 @@ async def test_activation_service_keeps_embedding_purpose_on_the_rebuild_path(
     assert rows[binding.id]["status"] is ModelBindingStatus.ready
 
 
-@pytest.mark.parametrize("purpose", CHAT_CHANNEL_PURPOSES)
+@pytest.mark.parametrize("purpose", CHAT_ROLES)
 async def test_concurrent_switches_in_one_purpose_keep_one_active(
     db_session, provider, purpose
 ):
@@ -1101,14 +1118,14 @@ async def test_concurrent_duplicate_activation_stays_idempotent(db_session, prov
     first = await _seed_binding(
         db_session,
         provider,
-        purpose=QUESTION_SPLIT_PURPOSE,
+        purpose=REVIEW_PURPOSE,
         status=ModelBindingStatus.active,
         config_version=1,
     )
     second = await _seed_binding(
         db_session,
         provider,
-        purpose=QUESTION_SPLIT_PURPOSE,
+        purpose=REVIEW_PURPOSE,
         status=ModelBindingStatus.ready,
         config_version=2,
     )
@@ -1125,8 +1142,8 @@ async def test_concurrent_duplicate_activation_stays_idempotent(db_session, prov
     assert rows[second.id]["status"] is ModelBindingStatus.active
     assert rows[second.id]["is_enabled"] is True
     assert rows[first.id]["status"] is ModelBindingStatus.retired
-    assert await _active_count(QUESTION_SPLIT_PURPOSE) == 1
-    assert len(await _activated_events(second.id)) == 1
+    assert await _active_count(REVIEW_PURPOSE) == 1
+    assert await _activated_events(second.id) == []
 
 
 async def test_concurrent_pause_and_switch_leave_a_consistent_state(
@@ -1137,14 +1154,14 @@ async def test_concurrent_pause_and_switch_leave_a_consistent_state(
     first = await _seed_binding(
         db_session,
         provider,
-        purpose=LAYOUT_PURPOSE,
+        purpose=VISION_PURPOSE,
         status=ModelBindingStatus.active,
         config_version=1,
     )
     second = await _seed_binding(
         db_session,
         provider,
-        purpose=LAYOUT_PURPOSE,
+        purpose=VISION_PURPOSE,
         status=ModelBindingStatus.ready,
         config_version=2,
     )
@@ -1163,40 +1180,14 @@ async def test_concurrent_pause_and_switch_leave_a_consistent_state(
     assert rows[second.id]["status"] is ModelBindingStatus.active
     assert rows[second.id]["is_enabled"] is True
     assert rows[first.id]["status"] is ModelBindingStatus.retired
-    assert await _active_count(LAYOUT_PURPOSE) == 1
+    assert await _active_count(VISION_PURPOSE) == 1
 
 
-def test_chat_channel_locks_are_complete_and_distinct():
-    """新增用途必须登记独占锁，且不得占用向量或已有识别用途的锁号。"""
+def test_core_role_advisory_locks_keep_their_numbers():
     locks = model_bindings._CHAT_VERSION_LOCKS
-    # 派生检索向量用途同样复用对话参数锁表，但用途本身不属于对话通道。
-    assert QUESTION_RETRIEVAL_EMBEDDING_PURPOSE not in CHAT_CHANNEL_PURPOSES
-    assert set(locks) == set(CHAT_CHANNEL_PURPOSES) | {QUESTION_RETRIEVAL_EMBEDDING_PURPOSE}
-    assert len(set(locks.values())) == len(locks)
-    assert model_bindings._QUESTION_EMBEDDING_VERSION_LOCK not in locks.values()
-    assert locks[QUESTION_RETRIEVAL_EMBEDDING_PURPOSE] == 6_210_024_013
-
-
-@pytest.mark.parametrize("purpose", [METADATA_ANALYZE_PURPOSE, METADATA_REVIEW_PURPOSE])
-async def test_metadata_binding_switches_back_without_creating_versions(
-    http_client, db_session, provider, purpose
-):
-    first = await _seed_binding(
-        db_session, provider, purpose=purpose,
-        status=ModelBindingStatus.active, config_version=1,
-    )
-    second = await _seed_binding(
-        db_session, provider, purpose=purpose,
-        status=ModelBindingStatus.ready, config_version=2,
-    )
-    assert (await _activate(http_client, second)).status_code == 202
-    assert (await _activate(http_client, first)).status_code == 202
-    rows = await _binding_rows([first.id, second.id])
-    assert rows[first.id]["status"] is ModelBindingStatus.active
-    assert rows[first.id]["is_enabled"] is True
-    assert rows[second.id]["status"] is ModelBindingStatus.retired
-    assert await _purpose_version_count(purpose) == 2
-    assert await _active_count(purpose) == 1
+    assert locks[VISION_PURPOSE] == 6_210_024_004
+    assert locks[REVIEW_PURPOSE] == 6_210_024_011
+    assert model_bindings._QUESTION_EMBEDDING_VERSION_LOCK == 6_210_024_001
 
 
 async def test_provider_test_accepts_explicit_model_name_and_rejects_unconfigured(
@@ -1288,7 +1279,7 @@ async def test_provider_draft_probe_supports_chat_without_persisting(http_client
     assert body["response_model"] == "draft-chat"
 
 
-async def test_model_binding_fallback_crud_and_provider_model_id(
+async def test_model_binding_fallback_crud_and_provider_model_list(
     http_client, db_session, provider
 ):
     """校验备用降级模型增删查及服务商模型列表返回 provider_model_id。"""
@@ -1298,7 +1289,7 @@ async def test_model_binding_fallback_crud_and_provider_model_id(
     )
     assert providers_resp.status_code == 200
     models = providers_resp.json()[0]["models"]
-    assert all(item["provider_model_id"] for item in models)
+    assert all(item["id"] for item in models)
 
     backup_provider = await _seed_provider(db_session, images=True)
     text_only_provider = await _seed_provider(db_session, images=False)
@@ -1320,21 +1311,21 @@ async def test_model_binding_fallback_crud_and_provider_model_id(
     same_resp = await http_client.put(
         f"/api/v1/settings/model-bindings/{binding.id}/fallback",
         headers=_headers(),
-        json={"provider_id": str(provider.id), "model_name": CHAT_MODEL},
+        json={"version": binding.config_version, "expected_approved_at": None, "provider_id": str(provider.id), "model_name": CHAT_MODEL},
     )
     assert same_resp.status_code == 400
 
     no_img_resp = await http_client.put(
         f"/api/v1/settings/model-bindings/{binding.id}/fallback",
         headers=_headers(),
-        json={"provider_id": str(text_only_provider.id), "model_name": CHAT_MODEL},
+        json={"version": binding.config_version, "expected_approved_at": None, "provider_id": str(text_only_provider.id), "model_name": CHAT_MODEL},
     )
     assert no_img_resp.status_code == 400
 
     put_resp = await http_client.put(
         f"/api/v1/settings/model-bindings/{binding.id}/fallback",
         headers=_headers(),
-        json={"provider_id": str(backup_provider.id), "model_name": CHAT_MODEL},
+        json={"version": binding.config_version, "expected_approved_at": None, "provider_id": str(backup_provider.id), "model_name": CHAT_MODEL},
     )
     assert put_resp.status_code == 200
     assert put_resp.json()["provider_id"] == str(backup_provider.id)
@@ -1356,8 +1347,14 @@ async def test_model_binding_fallback_crud_and_provider_model_id(
     assert vision_group["active"]["fallback"]["model_name"] == CHAT_MODEL
     assert vision_group["active"]["fallback"]["provider_id"] == str(backup_provider.id)
 
+    conflict = await http_client.delete(
+        f"/api/v1/settings/model-bindings/{binding.id}/fallback",
+        params={"version": binding.config_version}, headers=_headers(),
+    )
+    assert conflict.status_code == 409
     del_resp = await http_client.delete(
         f"/api/v1/settings/model-bindings/{binding.id}/fallback",
+        params={"version": binding.config_version, "expected_approved_at": put_resp.json()["approved_at"]},
         headers=_headers(),
     )
     assert del_resp.status_code == 204
@@ -1388,6 +1385,7 @@ async def test_fallback_get_and_delete_reject_non_chat_purpose(
 
     del_resp = await http_client.delete(
         f"/api/v1/settings/model-bindings/{embedding_binding.id}/fallback",
+        params={"version": embedding_binding.config_version},
         headers=_headers(),
     )
     assert del_resp.status_code == 400
@@ -1409,7 +1407,7 @@ async def test_delete_provider_rejects_when_referenced_only_by_fallback(
     put_resp = await http_client.put(
         f"/api/v1/settings/model-bindings/{binding.id}/fallback",
         headers=_headers(),
-        json={"provider_id": str(backup_provider.id), "model_name": CHAT_MODEL},
+        json={"version": binding.config_version, "expected_approved_at": None, "provider_id": str(backup_provider.id), "model_name": CHAT_MODEL},
     )
     assert put_resp.status_code == 200
 
@@ -1438,7 +1436,7 @@ async def test_delete_binding_rejects_stale_expected_status_after_concurrent_act
     binding = await _seed_binding(
         db_session,
         provider,
-        purpose=QUESTION_SPLIT_PURPOSE,
+        purpose=REVIEW_PURPOSE,
         status=ModelBindingStatus.ready,
         config_version=1,
     )

@@ -120,6 +120,9 @@ class Settings(BaseSettings):
     LLM_CLASSIFICATION_MAX_CONCURRENCY: int = 3
     LLM_CLASSIFICATION_BATCH_MAX_PROMPT_CHARS: int = 24000
 
+    # 发布后自动初加工独立启用，手动发起初加工不依赖此开关。
+    QUESTION_PROCESSING_AUTO_ON_PUBLISH: bool = False
+
     # 题目元数据分析：首版默认关闭。下列限额是待实测调整的安全默认值，不是性能承诺。
     METADATA_ANALYSIS_ENABLED: bool = False
     METADATA_MAX_CALLS_PER_RUN: int = Field(default=4, ge=1, le=20)
@@ -173,10 +176,6 @@ class Settings(BaseSettings):
     MODEL_HUB_TRUSTED_PROXY_CIDRS: list[str] = Field(default_factory=list)
 
     # Only a separately authenticated maintenance worker may purge audit data.
-    MODEL_METRICS_MAINTENANCE_DATABASE_URL: str = Field(default="", repr=False)
-    MODEL_METRICS_RAW_RETENTION_DAYS: int = Field(default=30, ge=7, le=365)
-    MODEL_METRICS_SUMMARY_RETENTION_DAYS: int = Field(default=365, ge=30, le=3650)
-    MODEL_METRICS_MAINTENANCE_MAX_BATCHES: int = Field(default=20, ge=1, le=100)
 
     # 分析角色：用于首轮结构化分析；接口地址留空时继承共享 LLM 配置。
     # 数值类覆盖项为 None 时也继承共享配置。
@@ -220,11 +219,6 @@ class Settings(BaseSettings):
         "env_file_encoding": "utf-8",
     }
 
-    @model_validator(mode="after")
-    def _validate_metrics_retention(self) -> "Settings":
-        if self.MODEL_METRICS_SUMMARY_RETENTION_DAYS < self.MODEL_METRICS_RAW_RETENTION_DAYS:
-            raise ValueError("Model metric summaries must outlive raw calls")
-        return self
 
     @model_validator(mode="after")
     def _reject_weak_jwt_secret(self) -> "Settings":

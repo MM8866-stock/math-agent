@@ -11,11 +11,10 @@ import pytest
 from sqlalchemy import select
 
 from app.api import questions as questions_api
-from app.clients.split_constants import (
-    QUESTION_ENRICHMENT_PURPOSE,
-    QUESTION_RETRIEVAL_EMBEDDING_PURPOSE,
-)
+from app.clients.embedding_constants import QUESTION_EMBEDDING_PURPOSE
+from app.clients.split_constants import REVIEW_PURPOSE
 from app.models import ModelBinding, Question
+from app.models.model_binding import ModelBindingStatus
 from app.models.question_processing import QuestionProcessingResult, QuestionProcessingRun
 from app.services.question_processing import jobs
 from tests.test_question_processing_pipeline import (
@@ -57,16 +56,24 @@ def error_message(response):
     return body.get("error", {}).get("message") or str(body.get("detail"))
 
 
-async def switch_embedding_space(db, *, version="question-retrieval-v2:switched"):
-    """把生效的检索向量绑定切到另一个空间（不新增行，避免唯一约束冲突）。"""
+async def switch_embedding_space(db):
+    """切到同名模型的新向量绑定，验证索引空间依赖冻结的模型身份。"""
 
     binding = await db.scalar(
-        select(ModelBinding).where(ModelBinding.purpose == QUESTION_RETRIEVAL_EMBEDDING_PURPOSE)
+        select(ModelBinding).where(
+            ModelBinding.purpose == QUESTION_EMBEDDING_PURPOSE,
+            ModelBinding.status == ModelBindingStatus.active,
+        )
     )
-    assert binding is not None, "检索向量用途必须已配置"
-    binding.embedding_version = version
+    assert binding is not None
+    binding.status = ModelBindingStatus.retired
     await db.flush()
-    return binding
+    return await seed_binding(
+        db,
+        QUESTION_EMBEDDING_PURPOSE,
+        model_name=binding.model_name,
+        config_version=binding.config_version + 1,
+    )
 
 
 async def state_of(client, question_id):
@@ -380,7 +387,7 @@ async def test_semantic_search_without_binding_fails_explicitly(client, db_sessi
     """未配置独立检索向量用途时明确失败（503），且零模型出站、绝不静默回退关键词。"""
 
     await seed_catalog(db_session)
-    await seed_binding(db_session, QUESTION_ENRICHMENT_PURPOSE)
+    await seed_binding(db_session, REVIEW_PURPOSE)
     await db_session.commit()
     calls: list[str] = []
 
@@ -604,7 +611,7 @@ async def test_detail_reports_index_unavailable_when_purpose_disabled(client, db
     await execute_run(db_session, run_id=run.id, gateway=FakeGateway(chat=[VALID_CARD_FOR_API], embed=[vector()]))
     await db_session.commit()
     binding = await db_session.scalar(
-        select(ModelBinding).where(ModelBinding.purpose == QUESTION_RETRIEVAL_EMBEDDING_PURPOSE)
+        select(ModelBinding).where(ModelBinding.purpose == QUESTION_EMBEDDING_PURPOSE)
     )
     binding.is_enabled = False
     await db_session.commit()
@@ -631,6 +638,45 @@ async def test_detail_get_does_not_dispatch_or_call_models(client, db_session, d
 
     await state_of(client, question.id)
 
+    assert dispatched == []
+
+
+async def test_detail_keeps_terminal_legacy_model_snapshot_readable(
+    client, db_session, dispatched, monkeypatch
+):
+    question = await make_question(db_session)
+    run = await db_session.run_sync(
+        lambda sync: jobs.enqueue_sync(sync, question, idempotency_key=uuid.uuid4().hex)
+    )
+    config = {
+        **run.config_snapshot,
+        "model": {
+            "purpose": "question_enrichment",
+            "binding_id": str(uuid.uuid4()),
+            "model_name": "historical-chat",
+            "config_version": 7,
+            "process_policy_version": 4,
+        },
+    }
+    run.status = "ready"
+    run.config_snapshot = config
+    run.finished_at = jobs.now()
+    await db_session.commit()
+
+    def unexpected_gateway():
+        pytest.fail("终态详情读取不得初始化模型网关")
+
+    monkeypatch.setattr(
+        "app.services.question_processing.pipeline.get_model_http_gateway", unexpected_gateway
+    )
+    state = await state_of(client, question.id)
+
+    assert state["status"] == "ready"
+    assert state["run"]["model"] == {
+        "model_name": "historical-chat", "config_version": 7, "process_policy_version": 4,
+    }
+    await db_session.refresh(run)
+    assert run.config_snapshot == config
     assert dispatched == []
 
 

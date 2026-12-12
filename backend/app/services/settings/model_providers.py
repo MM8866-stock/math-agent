@@ -15,12 +15,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import Identity
 from app.clients.embedding_constants import QUESTION_EMBEDDING_PURPOSE
-from app.clients.split_constants import CHAT_CHANNEL_PURPOSES
+from app.clients.split_constants import CHAT_MODEL_ROLES, MODEL_SERVICE_ROLES
 from app.models.model_binding import ModelBinding, ModelBindingStatus
 from app.models.model_binding_fallback import ModelBindingFallback
 from app.models.model_provider import ModelProvider
 from app.models.model_provider_model import ModelProviderModel
 from app.models.model_provider_revision import ModelProviderRevision
+from app.services.settings.usage_accounting import ModelCallContext
 from app.schemas.settings import (
     ModelProviderCreate,
     ModelProviderModelDiscoveryRequest,
@@ -33,9 +34,7 @@ from app.schemas.settings import (
     ModelProviderResponse,
     ModelProviderTestResponse,
     ModelProviderUpdate,
-    QuestionEmbeddingDraftCreate,
 )
-from app.services.audit import append_audit_event, build_changes
 from app.services.secrets import (
     DecryptedModelSecret,
     ModelSecretConfigurationError,
@@ -45,7 +44,6 @@ from app.services.secrets import (
     mask_secret,
 )
 from app.services.settings.provider_gateway import (
-    _APPROVED_FALLBACK_REASON as _APPROVED_FALLBACK_REASON,
     _FALLBACK_EMERGENCY_TIMEOUT_CAP_SECONDS as _FALLBACK_EMERGENCY_TIMEOUT_CAP_SECONDS,
     ModelProviderHttpGateway as ModelProviderHttpGateway,
     _ApprovedFallbackTarget as _ApprovedFallbackTarget,
@@ -111,10 +109,6 @@ from app.services.settings.provider_transport import (
     _HttpcoreResponseStream as _HttpcoreResponseStream,
     _validated_provider_address as _validated_provider_address,
     validate_provider_target as validate_provider_target,
-)
-from app.services.settings.usage_accounting import (
-    format_price,
-    record_chat_attempt_async as record_chat_attempt_async,
 )
 from app.utils.errors import BusinessError, ErrorCode
 
@@ -202,18 +196,6 @@ async def _record_provider_revision(
     )
 
 
-def _auditable_values(provider: ModelProvider) -> dict:
-    return {
-        "name": provider.display_name,
-        "provider_type": provider.provider_type,
-        "api_url": provider.api_base_url,
-        "api_style": provider.api_style,
-        "enabled": provider.is_enabled,
-        "connection_status": provider.connection_status,
-    }
-
-
-
 def _encrypt_headers(headers: dict[str, str] | None) -> bytes:
     return encrypt_secret(json.dumps(headers or {}, ensure_ascii=False, sort_keys=True))
 
@@ -286,7 +268,6 @@ def _updated_provider_headers(
 def _model_response(row: ModelProviderModel, *, source: str | None = None) -> ModelProviderModelResponse:
     return ModelProviderModelResponse(
         id=row.model_id,
-        provider_model_id=row.id,
         display_name=row.display_name,
         alias=row.alias,
         context_window=row.context_window,
@@ -304,9 +285,6 @@ def _model_response(row: ModelProviderModel, *, source: str | None = None) -> Mo
         available_for_subagents=row.available_for_subagents,
         capabilities=dict(row.capabilities or {}),
         source=source or row.source,
-        input_price=format_price(row.input_price_per_mtok_micros),
-        output_price=format_price(row.output_price_per_mtok_micros),
-        price_updated_at=row.price_updated_at,
     )
 
 
@@ -465,7 +443,7 @@ async def create_model_provider(
     actor: Identity,
     gateway: ModelProviderHttpGateway,
 ) -> ModelProviderResponse:
-    """创建模型提供方：校验地址与名称唯一后写入并记录审计。"""
+    """创建模型提供方：校验地址与名称唯一后保存模型清单及凭据版本。"""
     await gateway.resolve_target(body.api_url)
     await _ensure_unique_name(db, name=body.name)
     provider = ModelProvider(
@@ -480,23 +458,11 @@ async def create_model_provider(
         created_by=actor.user_id,
         updated_by=actor.user_id,
     )
-    # 兼容旧版 API：过去只传 model_name 时会直接创建题目向量草稿；新表结构要求
-    # binding 指向已配置模型，因此先把这个旧字段显式落成一条 legacy 向量模型。
-    model_configs = list(body.models)
-    if not model_configs and body.model_name is not None:
-        model_configs = [
-            ModelProviderModelInput(
-                id=body.model_name,
-                supports_chat=False,
-                supports_embeddings=True,
-                source="legacy",
-            )
-        ]
     try:
         async with db.begin_nested():
             db.add(provider)
             await db.flush()
-            for config in model_configs:
+            for config in body.models:
                 db.add(_model_from_input(provider.id, config))
             await db.flush()
             db.add(await _record_provider_revision(db, provider))
@@ -506,30 +472,6 @@ async def create_model_provider(
             ErrorCode.RESOURCE_ALREADY_EXISTS,
             "Model provider name or model id already exists",
         ) from exc
-    await append_audit_event(
-        db,
-        entity_type="model_provider",
-        entity_id=provider.id,
-        action="model_provider.created",
-        actor=actor,
-        changes={
-            **build_changes({}, _auditable_values(provider)),
-            "key_replaced": True,
-            "key_mask": provider.api_key_mask,
-            "model_count": len(model_configs),
-        },
-    )
-    if body.model_name is not None and not body.models:
-        from app.services.settings.model_bindings import create_question_embedding_draft
-
-        await create_question_embedding_draft(
-            db,
-            body=QuestionEmbeddingDraftCreate(
-                provider_id=provider.id,
-                model_name=body.model_name,
-            ),
-            actor=actor,
-        )
     return await _to_provider_response(db, provider)
 
 
@@ -569,9 +511,8 @@ _PROBE_BINDING_PRIORITY = (
     ModelBindingStatus.failed,
     ModelBindingStatus.retired,
 )
-# 同状态下的用途顺序：题目向量对响应结构和维度的要求更严，先验证它更有信息量；
-# 只有对话补全绑定（切题与裁剪）的服务商则自然落到 chat 探测。
-_PROBE_PURPOSE_PRIORITY = (QUESTION_EMBEDDING_PURPOSE, *CHAT_CHANNEL_PURPOSES)
+# 同状态下优先验证题目向量的响应结构和维度，再考虑两个对话角色。
+_PROBE_PURPOSE_PRIORITY = (QUESTION_EMBEDDING_PURPOSE, *CHAT_MODEL_ROLES)
 
 
 def _probe_target_from_models(
@@ -615,8 +556,8 @@ async def _resolve_probe_target(
 ) -> ProviderProbeTarget:
     """已保存配置优先验证当前模型；旧换钥 API 可显式保留绑定探测契约。
 
-    无当前配置或兼容旧 API 时，按状态、用途与配置版本选择绑定；完全没有绑定
-    才退到 /models 通用发现。移除的历史模型不能参与已保存配置测试。
+    无当前配置或兼容旧换钥 API 时，按状态、角色与版本选择模型服务中心绑定；
+    无可选角色时使用 /models 通用发现。
     """
     if prefer_configured_models:
         models = await _provider_model_rows(db, provider_id)
@@ -625,7 +566,10 @@ async def _resolve_probe_target(
 
     bindings = (
         await db.scalars(
-            select(ModelBinding).where(ModelBinding.provider_id == provider_id)
+            select(ModelBinding).where(
+                ModelBinding.provider_id == provider_id,
+                ModelBinding.purpose.in_(MODEL_SERVICE_ROLES),
+            )
         )
     ).all()
     if not bindings:
@@ -636,14 +580,13 @@ async def _resolve_probe_target(
     purpose_priority = {
         purpose: index for index, purpose in enumerate(_PROBE_PURPOSE_PRIORITY)
     }
-    # 未列出的新状态或新用途排在最后，不因为枚举扩展而抛 KeyError。
+    # 未列出的状态排在已知状态之后。
     status_fallback = len(_PROBE_BINDING_PRIORITY)
-    purpose_fallback = len(_PROBE_PURPOSE_PRIORITY)
     binding = min(
         bindings,
         key=lambda row: (
             status_priority.get(row.status, status_fallback),
-            purpose_priority.get(row.purpose, purpose_fallback),
+            purpose_priority[row.purpose],
             -row.config_version,
         ),
     )
@@ -677,7 +620,7 @@ def _probe_target_from_binding(binding: ModelBinding) -> ProviderProbeTarget:
     timeout_seconds = _provider_probe_timeout(
         _positive_float(parameters.get("timeout_seconds")),
     )
-    if binding.purpose in CHAT_CHANNEL_PURPOSES:
+    if binding.purpose in CHAT_MODEL_ROLES:
         response_format = parameters.get("response_format")
         return ProviderProbeTarget(
             kind="chat",
@@ -719,6 +662,7 @@ async def _probe_with_target(
     api_url: str,
     api_key: str,
     target: ProviderProbeTarget,
+    provider_id: uuid.UUID,
     api_style: str = "chat_completions",
     custom_headers: dict[str, str] | None = None,
 ) -> ProviderConnectionProbe:
@@ -727,6 +671,7 @@ async def _probe_with_target(
     if target.kind == "chat":
         assert target.model_name is not None
         return await gateway.probe_chat(
+            context=ModelCallContext(purpose="tests", provider_id=provider_id),
             api_url=api_url,
             api_key=api_key,
             model=target.model_name,
@@ -743,6 +688,7 @@ async def _probe_with_target(
     if target.kind == "embedding":
         assert target.model_name is not None
         return await gateway.probe_embedding(
+            context=ModelCallContext(purpose="question_embedding", provider_id=provider_id),
             api_url=api_url,
             api_key=api_key,
             model=target.model_name,
@@ -872,56 +818,11 @@ def _to_models_response(
         latency_ms=result.latency_ms,
         fetched_at=result.fetched_at,
         models=[
-            ModelProviderModelItem(id=model.id, owned_by=model.owned_by)
+            ModelProviderModelItem.model_validate(model, from_attributes=True)
             for model in result.models
         ],
         truncated=result.truncated,
         failure_reason=result.failure_reason,
-    )
-
-
-async def _append_connection_test_audit(
-    db: AsyncSession,
-    *,
-    provider: ModelProvider,
-    probe: ProviderConnectionProbe,
-    actor: Identity,
-    key_mask: str,
-    changes: dict,
-    target: ProviderProbeTarget = _DEFAULT_PROBE_TARGET,
-    api_url: str | None = None,
-    api_style: str | None = None,
-) -> None:
-    # 审计记录本次实际验证的能力与模型，便于排查「探测成功但导入失败」这类偏差。
-    evidence: dict[str, object] = {
-        "status": probe.status,
-        "latency_ms": probe.latency_ms,
-        "failure_reason": probe.failure_reason,
-        "key_mask": key_mask,
-        "probe_kind": target.kind,
-        "api_url": api_url if api_url is not None else provider.api_base_url,
-        "api_style": api_style if api_style is not None else provider.api_style,
-    }
-    if target.purpose is not None:
-        evidence["purpose"] = target.purpose
-    if target.model_name is not None:
-        evidence["model_name"] = target.model_name
-    # context 只接受白名单字段；embedding_model 语义固定为向量模型，
-    # 因此仅在本次确实探测向量能力时写入，避免把对话模型记成向量模型。
-    context = (
-        {"embedding_model": target.model_name}
-        if target.kind == "embedding" and target.model_name
-        else None
-    )
-    await append_audit_event(
-        db,
-        entity_type="model_provider",
-        entity_id=provider.id,
-        action="model_provider.connection_tested",
-        actor=actor,
-        changes=changes,
-        evidence=evidence,
-        context=context,
     )
 
 
@@ -945,6 +846,7 @@ async def test_model_provider(
     # 用该 provider 真实关联的模型与参数测试，而不是硬编码的常量模型。
     probe = await _probe_with_target(
         gateway,
+        provider_id=snapshot.id,
         api_url=snapshot.api_base_url,
         api_key=decrypted.plaintext,
         target=snapshot.probe_target,
@@ -956,28 +858,14 @@ async def test_model_provider(
         provider_id,
         expected_version=expected_version,
     )
-    old_values = _auditable_values(provider)
     provider.connection_status = probe.status
     provider.last_connection_tested_at = probe.tested_at
     provider.updated_by = actor.user_id
     _rewrap_provider_secret_if_needed(provider, decrypted)
     await _rewrap_provider_revisions_if_needed(db, provider)
     await db.flush()
-    changes = build_changes(old_values, _auditable_values(provider))
-    if decrypted.needs_rotation:
-        changes["key_reencrypted"] = True
-        changes["key_mask"] = provider.api_key_mask
     db.add(await _record_provider_revision(db, provider))
     await db.flush()
-    await _append_connection_test_audit(
-        db,
-        provider=provider,
-        probe=probe,
-        actor=actor,
-        key_mask=provider.api_key_mask,
-        changes=changes,
-        target=snapshot.probe_target,
-    )
     await db.refresh(provider)
     return _connection_test_response(
         probe,
@@ -1244,6 +1132,7 @@ async def update_model_provider(
         # URL、协议、请求头和模型来自同一份有效配置；新密钥只发送到该有效 URL。
         probe = await _probe_with_target(
             gateway,
+            provider_id=snapshot.id,
             api_url=effective_url,
             api_key=body.api_key,
             target=snapshot.probe_target,
@@ -1260,7 +1149,6 @@ async def update_model_provider(
     )
     if body.name is not None and body.name != provider.display_name:
         await _ensure_unique_name(db, name=body.name, excluding_id=provider.id)
-    old_values = _auditable_values(provider)
     if probe is not None:
         provider.connection_status = probe.status
         provider.last_connection_tested_at = probe.tested_at
@@ -1269,23 +1157,8 @@ async def update_model_provider(
         _rewrap_provider_secret_if_needed(provider, decrypted)
         await _rewrap_provider_revisions_if_needed(db, provider)
         await db.flush()
-        changes = build_changes(old_values, _auditable_values(provider))
-        if decrypted.needs_rotation:
-            changes["key_reencrypted"] = True
-            changes["key_mask"] = provider.api_key_mask
         db.add(await _record_provider_revision(db, provider))
         await db.flush()
-        await _append_connection_test_audit(
-            db,
-            provider=provider,
-            probe=probe,
-            actor=actor,
-            key_mask=mask_secret(body.api_key or decrypted.plaintext),
-            changes=changes,
-            target=snapshot.probe_target,
-            api_url=effective_url,
-            api_style=effective_style,
-        )
         await db.refresh(provider)
         return ProviderUpdateResult(
             provider=await _to_provider_response(db, provider),
@@ -1324,35 +1197,8 @@ async def update_model_provider(
             ErrorCode.RESOURCE_ALREADY_EXISTS,
             "Model provider name already exists",
         ) from exc
-    changes = build_changes(old_values, _auditable_values(provider))
-    if body.replace_api_key:
-        changes["key_replaced"] = True
-        changes["key_mask"] = provider.api_key_mask
-    elif decrypted.needs_rotation:
-        changes["key_reencrypted"] = True
-        changes["key_mask"] = provider.api_key_mask
-    if probe is not None:
-        await _append_connection_test_audit(
-            db,
-            provider=provider,
-            probe=probe,
-            actor=actor,
-            key_mask=provider.api_key_mask,
-            changes=build_changes(old_values, _auditable_values(provider)),
-            target=snapshot.probe_target,
-            api_url=effective_url,
-            api_style=effective_style,
-        )
     db.add(await _record_provider_revision(db, provider))
     await db.flush()
-    await append_audit_event(
-        db,
-        entity_type="model_provider",
-        entity_id=provider.id,
-        action="model_provider.updated",
-        actor=actor,
-        changes=changes,
-    )
     await db.refresh(provider)
     return ProviderUpdateResult(
         provider=await _to_provider_response(db, provider),
@@ -1374,6 +1220,7 @@ async def _binding_purposes(
     provider_id: uuid.UUID,
     statuses: tuple[ModelBindingStatus, ...] | None = None,
 ) -> list[str]:
+    # 服务商由模型服务中心和独立模型接口共用，按数据库中的真实引用保护。
     statement = select(ModelBinding.purpose).where(
         ModelBinding.provider_id == provider_id
     )
@@ -1439,7 +1286,6 @@ async def disable_model_provider(
     except (ModelSecretConfigurationError, ModelSecretDecryptionError):
         decrypted = None
     if provider.is_enabled or (decrypted is not None and decrypted.needs_rotation):
-        old_values = _auditable_values(provider)
         provider.is_enabled = False
         provider.updated_by = actor.user_id
         if decrypted is not None:
@@ -1451,20 +1297,8 @@ async def disable_model_provider(
                 # 加密配置修复后再由后续密钥操作完成轮换。
                 pass
         await db.flush()
-        changes = build_changes(old_values, _auditable_values(provider))
-        if decrypted is not None and decrypted.needs_rotation:
-            changes["key_reencrypted"] = True
-            changes["key_mask"] = provider.api_key_mask
         db.add(await _record_provider_revision(db, provider))
         await db.flush()
-        await append_audit_event(
-            db,
-            entity_type="model_provider",
-            entity_id=provider.id,
-            action="model_provider.disabled",
-            actor=actor,
-            changes=changes,
-        )
         await db.refresh(provider)
     return await _to_provider_response(db, provider)
 
@@ -1488,7 +1322,6 @@ async def enable_model_provider(
     except (ModelSecretConfigurationError, ModelSecretDecryptionError):
         decrypted = None
     if not provider.is_enabled or (decrypted is not None and decrypted.needs_rotation):
-        old_values = _auditable_values(provider)
         provider.is_enabled = True
         provider.updated_by = actor.user_id
         if decrypted is not None:
@@ -1498,20 +1331,8 @@ async def enable_model_provider(
             except (ModelSecretConfigurationError, ModelSecretDecryptionError):
                 pass
         await db.flush()
-        changes = build_changes(old_values, _auditable_values(provider))
-        if decrypted is not None and decrypted.needs_rotation:
-            changes["key_reencrypted"] = True
-            changes["key_mask"] = provider.api_key_mask
         db.add(await _record_provider_revision(db, provider))
         await db.flush()
-        await append_audit_event(
-            db,
-            entity_type="model_provider",
-            entity_id=provider.id,
-            action="model_provider.enabled",
-            actor=actor,
-            changes=changes,
-        )
         await db.refresh(provider)
     return await _to_provider_response(db, provider)
 
@@ -1550,19 +1371,5 @@ async def delete_model_provider(
                 "affected_purposes": affected_purposes,
             },
         )
-    provider_id_value = provider.id
-    old_values = _auditable_values(provider)
-    key_mask = provider.api_key_mask
     await db.delete(provider)
     await db.flush()
-    await append_audit_event(
-        db,
-        entity_type="model_provider",
-        entity_id=provider_id_value,
-        action="model_provider.deleted",
-        actor=actor,
-        changes={
-            **build_changes(old_values, {}),
-            "key_mask": key_mask,
-        },
-    )

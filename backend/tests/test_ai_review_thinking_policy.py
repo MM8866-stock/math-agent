@@ -1,14 +1,15 @@
 """审核思考参数的迁移、版本保留与实际请求协议。"""
 from copy import deepcopy
+import uuid
 from typing import get_args
 
 import pytest
 from alembic.operations import Operations
 from alembic.runtime.migration import MigrationContext
+import sqlalchemy as sa
 from sqlalchemy import func
 
-from app.models import ImportJob, ModelBinding, ModelProviderModel, ModelProviderRevision
-from app.models.process_policy import ProcessPolicy
+from app.models import ImportJob, ModelProviderModel, ModelProviderRevision
 from app.schemas.process_policy import parameter_defaults, validate_parameters
 from app.schemas.settings import PolicyThinkingLevel, QuestionReviewParameters
 from app.services.settings.model_providers import _apply_thinking_level
@@ -82,7 +83,8 @@ def test_0053_chains_after_review_duplicate_toggle():
     assert len(REVISION) <= 32
     assert scripts.get_revision(REVISION).down_revision == PARENT
     assert scripts.get_revision(REVISION).revision == REVISION
-    assert scripts.get_heads() == [SPLIT_REVISION]
+    assert len(scripts.get_heads()) == 1
+    assert SPLIT_REVISION in {rev.revision for rev in scripts.walk_revisions()}
     assert scripts.get_revision(SPLIT_REVISION).down_revision == REVISION
     assert len(SPLIT_REVISION) <= 32
 
@@ -102,8 +104,8 @@ def test_0053_versions_only_eligible_policy_and_preserves_snapshots(policy_db, o
         transaction = connection.begin()
         try:
             seed = _seed_0043_state(connection)
-            policies = ProcessPolicy.__table__
-            bindings = ModelBinding.__table__
+            policies = sa.Table("process_policies", sa.MetaData(), autoload_with=connection)
+            bindings = sa.Table("model_bindings", sa.MetaData(), autoload_with=connection)
             jobs = ImportJob.__table__
             parameters = {**CURRENT_0043_PARAMETERS, "max_attempts": 5, "retry_delay_seconds": 23}
             if old_level is not None:
@@ -180,8 +182,8 @@ def test_0054_versions_source_levels_and_preserves_historical_data(policy_db, st
     migration = _script_directory().get_revision(SPLIT_REVISION).module
     with policy_db.connect() as connection, connection.begin():
         seed = _seed_0043_state(connection)
-        policies = ProcessPolicy.__table__
-        bindings = ModelBinding.__table__
+        policies = sa.Table("process_policies", sa.MetaData(), autoload_with=connection)
+        bindings = sa.Table("model_bindings", sa.MetaData(), autoload_with=connection)
         jobs = ImportJob.__table__
         parameters = {**CURRENT_0043_PARAMETERS, "max_attempts": 5, "retry_delay_seconds": 23, **stored}
         connection.execute(
@@ -235,7 +237,7 @@ def test_0054_distinguishes_budget_edits_from_explicit_reselection_of_off(policy
     scripts = _script_directory()
     with policy_db.connect() as connection, connection.begin():
         seed = _seed_0043_state(connection)
-        policies = ProcessPolicy.__table__
+        policies = sa.Table("process_policies", sa.MetaData(), autoload_with=connection)
         connection.execute(
             policies.update().where(policies.c.id == seed["current_id"])
             .values(parameters={**CURRENT_0043_PARAMETERS, "thinking_level": "low"})
@@ -252,7 +254,7 @@ def test_0054_distinguishes_budget_edits_from_explicit_reselection_of_off(policy
                     .values(is_current=False, retired_at=func.now())
                 )
                 connection.execute(policies.insert().values(
-                    purpose=REVIEW, version=before["version"] + 1,
+                    id=uuid.uuid4(), purpose=REVIEW, version=before["version"] + 1,
                     parameters={**before["parameters"], "timeout_seconds": 291, "thinking_level": level},
                     initialization_source=OLD_OFF_SOURCE, created_by=USER_ID,
                 ))

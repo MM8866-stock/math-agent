@@ -1,6 +1,7 @@
 """管理员系统设置接口。"""
 
 import logging
+from datetime import datetime
 import uuid
 from typing import Any, Literal, TypeVar
 
@@ -11,25 +12,17 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.schemas.process_policy import ProcessPolicyDto, ProcessPolicyPatch
-from app.services.settings.process_policies import current_policy, list_policies, patch_policy, to_dto
+from app.services.settings.process_policies import role_policy, list_policies, patch_policy, to_dto
 from app.api.dependencies import Identity, require_admin
+from app.clients.embedding_constants import QUESTION_EMBEDDING_PURPOSE
 from app.clients.split_constants import (
-    CHAT_CHANNEL_PURPOSES,
-    QUESTION_ENRICHMENT_PURPOSE,
-    QUESTION_RETRIEVAL_EMBEDDING_PURPOSE,
-    LAYOUT_PURPOSE,
-    METADATA_PURPOSES,
-    QUESTION_SPLIT_PURPOSE,
-    REGION_PURPOSES,
-    REVIEW_PURPOSE,
+    CHAT_MODEL_ROLES,
+    MODEL_SERVICE_ROLES,
 )
 from app.database import get_async_session
 from app.models.model_binding import ModelBinding, ModelBindingStatus
 from app.schemas.settings import (
-    MetadataChatParameters,
-    LayoutCapacityVersionRequest,
-    QuestionLayoutParameters,
-    ModelAuditEventResponse,
+    ModelBindingActivateRequest,
     ModelBindingFallbackResponse,
     ModelBindingFallbackUpsert,
     ModelBindingPurposeResponse,
@@ -46,13 +39,11 @@ from app.schemas.settings import (
     ModelProviderUpdate,
     ModelProviderVersionRequest,
     QuestionEmbeddingDraftCreate,
-    QuestionRetrievalEmbeddingDraftCreate,
     QuestionSplitDraftCreate,
     ReviewPolicyResponse,
     ReviewPolicyRestore,
     ReviewPolicyUpdate,
 )
-from app.schemas.model_hub import ModelPriceResponse, ModelPriceUpdate
 from app.services.settings.model_bindings import (
     activate_chat_binding,
     create_chat_binding_draft,
@@ -65,8 +56,6 @@ from app.services.settings.model_bindings import (
     test_model_binding,
     upsert_model_binding_fallback,
 )
-from app.services.settings.layout_capacity import create_layout_capacity_version
-from app.services.settings.model_audit import list_model_audit_events
 from app.services.settings.model_providers import (
     create_model_provider,
     delete_model_provider,
@@ -80,18 +69,14 @@ from app.services.settings.model_providers import (
     test_model_provider,
     update_model_provider,
 )
-from app.services.settings.model_usage import (
-    get_usage_summary,
-    get_usage_task_detail,
-    list_usage_tasks,
-    update_model_price,
-)
+from app.services.settings.model_usage import get_usage_summary, get_usage_task_detail, list_model_calls, list_usage_tasks
 from app.services.settings.review_policy import (
     get_or_create_review_policy,
     restore_default_review_policy,
     update_review_policy,
 )
 from app.services.settings.embedding_rebuilds import (
+    RebuildConfirmationRequired,
     cancel_embedding_rebuild,
     cleanup_binding_vectors,
     create_embedding_rebuild,
@@ -125,12 +110,6 @@ async def check_zjw_session(response: Response, actor: Identity = Depends(requir
     """由归属管理员显式发起一次巡检。"""
     response.headers["Cache-Control"] = "no-store"
     return await check_cookie_session(actor.user_id, force=True)
-
-
-# 先裁题流水线的三个用途：题目定位、视觉识别、逐题文本识别。
-_REGION_DRAFT_PURPOSES = frozenset(REGION_PURPOSES)
-# 元数据分析用途：与裁剪用途共用草稿接口，但输出格式强制 json_object。
-_METADATA_DRAFT_PURPOSES = frozenset((*METADATA_PURPOSES, QUESTION_ENRICHMENT_PURPOSE))
 
 
 def _try_dispatch_embedding_rebuild(rebuild_id: uuid.UUID) -> None:
@@ -172,26 +151,6 @@ def parse_model_provider_update(payload: Any = Body(...)) -> ModelProviderUpdate
     return _validate_sensitive_body(ModelProviderUpdate, payload)
 
 
-def parse_question_embedding_draft(
-    payload: Any = Body(...),
-) -> QuestionEmbeddingDraftCreate:
-    """依赖项：把请求体按 QuestionEmbeddingDraftCreate 严格校验。"""
-    return _validate_sensitive_body(QuestionEmbeddingDraftCreate, payload)
-
-
-def parse_retrieval_embedding_draft(
-    payload: Any = Body(...),
-) -> QuestionRetrievalEmbeddingDraftCreate:
-    return _validate_sensitive_body(QuestionRetrievalEmbeddingDraftCreate, payload)
-
-
-def parse_question_split_draft(
-    payload: Any = Body(...),
-) -> QuestionSplitDraftCreate:
-    """依赖项：把请求体按 QuestionSplitDraftCreate 严格校验。"""
-    return _validate_sensitive_body(QuestionSplitDraftCreate, payload)
-
-
 def parse_model_provider_probe(payload: Any = Body(...)) -> ModelProviderProbeRequest:
     """依赖项：把请求体按 ModelProviderProbeRequest 严格校验。"""
     return _validate_sensitive_body(ModelProviderProbeRequest, payload)
@@ -203,24 +162,6 @@ def parse_model_provider_model_discovery(
     """依赖项：把请求体按 ModelProviderModelDiscoveryRequest 严格校验。"""
     return _validate_sensitive_body(ModelProviderModelDiscoveryRequest, payload)
 
-def parse_model_price_update(payload: Any = Body(...)) -> ModelPriceUpdate:
-    """依赖项：把请求体按 ModelPriceUpdate 严格校验，失败按 422 返回字段级错误。"""
-
-    return _validate_sensitive_body(ModelPriceUpdate, payload)
-
-
-@router.post("/model-bindings/{purpose}/inherit")
-async def restore_model_binding_inheritance(
-    purpose: str,
-    body: ModelProviderVersionRequest,
-    db: AsyncSession = Depends(get_async_session),
-    actor: Identity = Depends(require_admin),
-):
-    """仅三个正式识别用途可恢复继承；保留退休配置供旧任务读取。"""
-    from app.services.settings.model_bindings import restore_recognition_inheritance
-
-    await restore_recognition_inheritance(db, purpose=purpose, expected_version=body.version, actor=actor)
-    return {"purpose": purpose, "inherited_from": "question_extract_vision"}
 
 
 @router.get(
@@ -236,105 +177,32 @@ async def get_model_bindings(
 
 
 @router.post(
-    "/model-bindings/question-embedding/drafts",
-    response_model=ModelBindingResponse,
-    status_code=status.HTTP_201_CREATED,
-)
-async def post_question_embedding_draft(
-    body: QuestionEmbeddingDraftCreate = Depends(parse_question_embedding_draft),
-    db: AsyncSession = Depends(get_async_session),
-    actor: Identity = Depends(require_admin),
-):
-    """为题目向量用途创建草稿绑定。"""
-    return await create_question_embedding_draft(db, body=body, actor=actor)
-
-
-@router.post("/model-bindings/question-retrieval-embedding/drafts", response_model=ModelBindingResponse, status_code=201)
-async def post_retrieval_embedding_draft(
-    body: QuestionRetrievalEmbeddingDraftCreate = Depends(parse_retrieval_embedding_draft),
-    db: AsyncSession = Depends(get_async_session),
-    actor: Identity = Depends(require_admin),
-):
-    return await create_question_embedding_draft(db, body=body, actor=actor, purpose=QUESTION_RETRIEVAL_EMBEDDING_PURPOSE)
-
-
-@router.post(
-    "/model-bindings/question-split/drafts",
-    response_model=ModelBindingResponse,
-    status_code=status.HTTP_201_CREATED,
-)
-async def post_question_split_draft(
-    body: QuestionSplitDraftCreate = Depends(parse_question_split_draft),
-    db: AsyncSession = Depends(get_async_session),
-    actor: Identity = Depends(require_admin),
-):
-    """为切题用途创建对话补全类型的草稿绑定。"""
-    return await create_chat_binding_draft(
-        db,
-        purpose=QUESTION_SPLIT_PURPOSE,
-        body=body,
-        actor=actor,
-    )
-
-
-@router.post(
     "/model-bindings/{purpose}/drafts",
     response_model=ModelBindingResponse,
     status_code=status.HTTP_201_CREATED,
 )
-async def post_region_binding_draft(
+async def post_model_binding_draft(
     purpose: str,
-    body: QuestionSplitDraftCreate = Depends(parse_question_split_draft),
+    payload: Any = Body(...),
     db: AsyncSession = Depends(get_async_session),
     actor: Identity = Depends(require_admin),
 ):
-    """对话补全用途草稿：题目定位 / 视觉识别 / 逐题文本识别 / 元数据分析 / 独立审核。
-
-    这些用途与切题模型同为对话补全用途，共用同一套参数契约，只是各自独立启停；
-    元数据分析的 response_format 由 MetadataChatParameters 固定为 json_object。
-    """
-
-    if purpose == LAYOUT_PURPOSE:
-        body = body.model_copy(update={"parameters": _validate_sensitive_body(
-            QuestionLayoutParameters,
-            body.parameters.model_dump(mode="json", exclude_unset=True),
-        )})
-    if purpose in _METADATA_DRAFT_PURPOSES:
-        # 元数据用途固定 json_object：复用设置接口统一的 422 校验响应契约。
-        body = body.model_copy(
-            update={
-                "parameters": _validate_sensitive_body(
-                    MetadataChatParameters,
-                    body.parameters.model_dump(mode="json", exclude_unset=True),
-                )
-            }
-        )
-    elif purpose not in _REGION_DRAFT_PURPOSES and purpose != REVIEW_PURPOSE:
+    """为模型服务中心的指定角色创建草稿。"""
+    if purpose not in MODEL_SERVICE_ROLES:
         raise BusinessError(
             ErrorCode.RESOURCE_NOT_FOUND,
             "Model binding purpose is not supported",
         )
+    if purpose == QUESTION_EMBEDDING_PURPOSE:
+        return await create_question_embedding_draft(
+            db, body=_validate_sensitive_body(QuestionEmbeddingDraftCreate, payload), actor=actor,
+        )
     return await create_chat_binding_draft(
         db,
         purpose=purpose,
-        body=body,
+        body=_validate_sensitive_body(QuestionSplitDraftCreate, payload),
         actor=actor,
     )
-
-
-@router.post(
-    "/model-bindings/{binding_id}/layout-capacity-version",
-    response_model=ModelBindingResponse,
-    status_code=status.HTTP_201_CREATED,
-)
-async def post_layout_capacity_version(
-    binding_id: uuid.UUID,
-    body: LayoutCapacityVersionRequest,
-    db: AsyncSession = Depends(get_async_session),
-    actor: Identity = Depends(require_admin),
-):
-    """仅克隆本地 200000 字符容量，继承连接验证，返回待标准启用的 ready 版本。"""
-    return await create_layout_capacity_version(db, binding_id=binding_id, body=body, actor=actor)
 
 
 @router.delete(
@@ -397,18 +265,18 @@ async def post_model_binding_test(
 @router.post("/model-bindings/{binding_id}/activate", status_code=202)
 async def activate_model_binding(
     binding_id: uuid.UUID,
-    body: ModelProviderVersionRequest,
+    body: ModelBindingActivateRequest,
     db: AsyncSession = Depends(get_async_session),
     actor: Identity = Depends(require_admin),
 ):
-    """按用途启用：对话补全用途（切题与裁剪）直接切换，向量模型需先重建向量。"""
+    """启用对话模型，或在操作者确认后重建题目向量。"""
 
     purpose = await db.scalar(
         select(ModelBinding.purpose).where(ModelBinding.id == binding_id)
     )
-    if purpose is None:
+    if purpose not in MODEL_SERVICE_ROLES:
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Model binding not found")
-    if purpose in (*CHAT_CHANNEL_PURPOSES, QUESTION_RETRIEVAL_EMBEDDING_PURPOSE):
+    if purpose in CHAT_MODEL_ROLES:
         binding = await activate_chat_binding(
             db,
             binding_id=binding_id,
@@ -422,8 +290,16 @@ async def activate_model_binding(
             binding_id,
             expected_version=body.version,
             actor=actor,
+            confirm_rebuild=body.confirm_rebuild,
         )
     )
+    if isinstance(rebuild, RebuildConfirmationRequired):
+        return {
+            "binding_id": binding_id,
+            "activated": False,
+            "rebuild": None,
+            "confirmation_question_count": rebuild.question_count,
+        }
     if rebuild is None:
         return {"binding_id": binding_id, "activated": True, "rebuild": None}
     with trace_context(normalize_trace_id(getattr(rebuild, "trace_id", None)) or rebuild.id.hex):
@@ -513,11 +389,13 @@ async def put_model_binding_fallback_route(
 )
 async def delete_model_binding_fallback_route(
     binding_id: uuid.UUID,
+    version: int = Query(ge=1),
+    expected_approved_at: datetime | None = Query(default=None),
     db: AsyncSession = Depends(get_async_session),
     actor: Identity = Depends(require_admin),
 ):
     """清除对话绑定的备用降级模型配置。"""
-    await delete_model_binding_fallback(db, binding_id=binding_id, actor=actor)
+    await delete_model_binding_fallback(db, binding_id=binding_id, version=version, expected_approved_at=expected_approved_at)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
@@ -774,20 +652,6 @@ async def post_model_provider_enable(
     )
 
 
-@router.get(
-    "/model-audit-events",
-    response_model=list[ModelAuditEventResponse],
-)
-async def get_model_audit_events(
-    limit: int = Query(default=50, ge=1, le=200),
-    db: AsyncSession = Depends(get_async_session),
-    actor: Identity = Depends(require_admin),
-):
-    """按时间倒序返回模型服务与用途绑定的真实审计变更记录。"""
-    del actor
-    return await list_model_audit_events(db, limit=limit)
-
-
 @router.delete(
     "/model-providers/{provider_id}",
     status_code=status.HTTP_204_NO_CONTENT,
@@ -845,24 +709,19 @@ async def restore_review_policy_defaults(
     )
 
 
-@router.put(
-    "/model-prices/{provider_model_id}",
-    response_model=ModelPriceResponse,
-)
-async def put_model_price(
-    provider_model_id: uuid.UUID,
-    body: ModelPriceUpdate = Depends(parse_model_price_update),
-    db: AsyncSession = Depends(get_async_session),
-    actor: Identity = Depends(require_admin),
-):
-    """更新模型单价，并按需为未定价的历史调用补算费用。"""
+@router.get("/process-policies", response_model=list[ProcessPolicyDto])
+async def get_process_policies(db: AsyncSession = Depends(get_async_session), actor: Identity = Depends(require_admin)):
+    return await list_policies(db)
 
-    return await update_model_price(
-        db,
-        provider_model_id=provider_model_id,
-        body=body,
-        actor=actor,
-    )
+
+@router.get("/process-policies/{purpose}", response_model=ProcessPolicyDto)
+async def get_process_policy(purpose: str, db: AsyncSession = Depends(get_async_session), actor: Identity = Depends(require_admin)):
+    return to_dto(await role_policy(db, purpose))
+
+
+@router.patch("/process-policies/{purpose}", response_model=ProcessPolicyDto)
+async def patch_process_policy(purpose: str, body: ProcessPolicyPatch, db: AsyncSession = Depends(get_async_session), actor: Identity = Depends(require_admin)):
+    return await patch_policy(db, purpose, body, actor)
 
 
 @router.get("/model-usage/summary")
@@ -912,19 +771,14 @@ async def get_model_usage_task(
         db, task_id=task_id, include_tests=include_tests
     )
 
-
-
-
-@router.get("/process-policies", response_model=list[ProcessPolicyDto])
-async def get_process_policies(db: AsyncSession = Depends(get_async_session), actor: Identity = Depends(require_admin)):
-    return await list_policies(db)
-
-
-@router.get("/process-policies/{purpose}", response_model=ProcessPolicyDto)
-async def get_process_policy(purpose: str, db: AsyncSession = Depends(get_async_session), actor: Identity = Depends(require_admin)):
-    return to_dto(await current_policy(db, purpose))
-
-
-@router.patch("/process-policies/{purpose}", response_model=ProcessPolicyDto)
-async def patch_process_policy(purpose: str, body: ProcessPolicyPatch, db: AsyncSession = Depends(get_async_session), actor: Identity = Depends(require_admin)):
-    return await patch_policy(db, purpose, body, actor)
+@router.get("/model-usage/calls")
+async def get_model_usage_calls(
+    window: Literal["today", "7d", "30d", "all"] = Query("all"),
+    include_tests: bool = Query(False),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+    db: AsyncSession = Depends(get_async_session),
+    actor: Identity = Depends(require_admin),
+):
+    """管理员查询逐次调用。查询不访问服务商。"""
+    return await list_model_calls(db, window=window, include_tests=include_tests, page=page, page_size=page_size)

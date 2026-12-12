@@ -12,7 +12,7 @@ import uuid
 import pytest
 from sqlalchemy import select
 
-from app.clients.split_constants import QUESTION_ENRICHMENT_PURPOSE
+from app.clients.split_constants import QUESTION_ENRICHMENT_PURPOSE, REVIEW_PURPOSE
 from app.config import settings
 from app.models import (
     ModelBinding,
@@ -161,8 +161,8 @@ async def test_publishing_enqueues_one_run_per_question(db_session):
     assert total == first.id
 
 
-def seed_enrichment_binding_sync(session):
-    """在同步会话中写入一条生效的 `question_enrichment` 模型绑定，供真实发布路径留待办。"""
+def seed_review_binding_sync(session, *, purpose=REVIEW_PURPOSE):
+    """在同步会话中写入生效的审核角色绑定。"""
 
     if not settings.MODEL_SECRET_ENCRYPTION_KEY.strip():
         settings.MODEL_SECRET_ENCRYPTION_KEY = Fernet.generate_key().decode()
@@ -201,7 +201,7 @@ def seed_enrichment_binding_sync(session):
     session.add(revision)
     session.flush()
     binding = ModelBinding(
-        purpose=QUESTION_ENRICHMENT_PURPOSE,
+        purpose=purpose,
         status=ModelBindingStatus.active,
         provider_id=provider.id,
         provider_revision_id=revision.id,
@@ -228,17 +228,19 @@ def seed_enrichment_binding_sync(session):
     return binding
 
 
-def test_publish_candidate_leaves_persistent_todo_in_same_transaction(
-    clean_business_tables, sync_session_factory,
+@pytest.mark.parametrize("automatic", [False, True])
+def test_publish_candidate_leaves_todo_only_when_enabled(
+    clean_business_tables, sync_session_factory, monkeypatch, automatic,
 ):
-    """走真实发布路径：已配置初加工用途时，新正式题在同一事务内留下 queued 待办，不接触 broker。"""
+    """同一审核角色配置下，自动开关决定发布事务是否留下待办。"""
 
     from app.models import ImportBatch, ImportJob, ImportJobStatus, ImportJobType, Paper
     from app.models.question_candidate import CandidateStatus
     from app.services.questions.publishing import publish_candidate
 
+    monkeypatch.setattr(settings, "QUESTION_PROCESSING_AUTO_ON_PUBLISH", automatic)
     with sync_session_factory() as session:
-        seed_enrichment_binding_sync(session)
+        binding = seed_review_binding_sync(session)
         batch = ImportBatch(created_by=OPERATOR_ID, source="local_upload", input_payload={})
         paper = Paper(paper_title="发布留待办试卷", source_provider="local_upload")
         session.add_all([batch, paper])
@@ -283,25 +285,34 @@ def test_publish_candidate_leaves_persistent_todo_in_same_transaction(
                 QuestionProcessingRun.question_id == publication.question_id
             )
         )
-        assert run is not None, "已配置初加工用途时，正式发布必须留下初加工待办"
+        assert session.get(Question, publication.question_id) is not None
+        if not automatic:
+            assert run is None
+            return
+        assert run is not None
         assert run.status == "queued"
         assert run.idempotency_key == f"publish:{publication.question_id}"
         assert run.lease_expires_at is None
         assert run.attempts == 0
         assert run.input_snapshot["stem_text"] == candidate.stem_text
         assert run.input_hash
+        assert run.config_snapshot["model"]["purpose"] == QUESTION_ENRICHMENT_PURPOSE
+        assert run.config_snapshot["model"]["role"] == REVIEW_PURPOSE
+        assert run.config_snapshot["model"]["binding_id"] == str(binding.id)
 
 
-def test_publish_candidate_skips_todo_when_enrichment_unconfigured(
-    clean_business_tables, sync_session_factory,
+def test_publish_candidate_skips_todo_when_only_legacy_binding_exists(
+    clean_business_tables, sync_session_factory, monkeypatch,
 ):
-    """未配置 question_enrichment 时，正式发布跳过自动建待办，避免产生注定失败的任务。"""
+    """旧初加工绑定不能触发自动建待办。"""
 
     from app.models import ImportBatch, ImportJob, ImportJobStatus, ImportJobType, Paper
     from app.models.question_candidate import CandidateStatus
     from app.services.questions.publishing import publish_candidate
 
+    monkeypatch.setattr(settings, "QUESTION_PROCESSING_AUTO_ON_PUBLISH", True)
     with sync_session_factory() as session:
+        seed_review_binding_sync(session, purpose=QUESTION_ENRICHMENT_PURPOSE)
         batch = ImportBatch(created_by=OPERATOR_ID, source="local_upload", input_payload={})
         paper = Paper(paper_title="未配置用途发布试卷", source_provider="local_upload")
         session.add_all([batch, paper])
@@ -346,15 +357,16 @@ def test_publish_candidate_skips_todo_when_enrichment_unconfigured(
         assert session.scalars(select(QuestionProcessingIdempotencyKey)).all() == []
 
 
-def test_publish_rollback_leaves_no_todo(clean_business_tables, sync_session_factory):
+def test_publish_rollback_leaves_no_todo(clean_business_tables, sync_session_factory, monkeypatch):
     """已配置初加工用途时，发布事务回滚后待办一并回滚，不遗留孤儿任务。"""
 
     from app.models import ImportBatch, ImportJob, ImportJobStatus, ImportJobType, Paper
     from app.models.question_candidate import CandidateStatus
     from app.services.questions.publishing import publish_candidate
 
+    monkeypatch.setattr(settings, "QUESTION_PROCESSING_AUTO_ON_PUBLISH", True)
     with sync_session_factory() as session:
-        seed_enrichment_binding_sync(session)
+        seed_review_binding_sync(session)
         session.commit()
 
     with sync_session_factory() as session:

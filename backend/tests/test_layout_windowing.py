@@ -6,9 +6,7 @@ import json
 import uuid
 from types import SimpleNamespace
 
-import pytest
 
-from app.services.imports.layout_capacity_recovery import RECOVERY_STATE
 from app.services.imports.layout_config import mineru_layout_config
 from app.services.imports.layout_labels import manifest_from_block_labels
 from app.services.imports.layout_text_semantics import (
@@ -23,7 +21,6 @@ from app.services.imports.layout_windowing import (
     validate_window_payload_v6,
 )
 from app.services.imports.stages import layout
-from app.services.imports.stages.prepare_pdf import ImportStageError
 
 
 def _block(page_no: int, idx: int, text: str, *, kind: str = "text") -> dict:
@@ -408,7 +405,7 @@ def test_locate_mineru_windowed_retries_and_patches_single_window_without_rerunn
     monkeypatch.setattr(
         layout,
         "load_frozen_model",
-        lambda _db, _snap, *, images=False: SimpleNamespace(
+        lambda _db, _snap, *, purpose, images=False: SimpleNamespace(
             api_url="https://example.invalid/v1",
             api_key="k",
             model_name="m",
@@ -538,39 +535,3 @@ def test_locate_mineru_windowed_retries_and_patches_single_window_without_rerunn
     assert attempt["layout_stats"]["window_page_ranges"] == [[1, 6], [7, 12]]
     assert attempt["route"] == "mineru_block_labels"
     assert recorded_diags[-1][0] == "LABELS_ACCEPTED"
-
-
-def test_locate_mineru_capacity_recovery_stays_single_shot_even_for_large_pdf(monkeypatch):
-    """显式容量恢复（max_calls=1）绝不进入多窗模式。"""
-    leaves = [_block(p, 0, f"{p}. 题干") for p in range(1, 13)]
-    adapted = {"ok": True, "blocks": leaves, "pages": [], "page_count": 12, "diagnostics": []}
-    called_windowed = []
-
-    monkeypatch.setattr(layout, "load_mineru_layout", lambda *a, **kw: adapted)
-    monkeypatch.setattr(layout, "label_leaves", lambda _a: leaves)
-    monkeypatch.setattr(
-        layout,
-        "load_frozen_model",
-        lambda _db, _snap, *, images=False: SimpleNamespace(max_input_chars=200_000),
-    )
-    monkeypatch.setattr(layout, "frozen_binding_images_ok", lambda _db, _snap: (False, "no images"))
-    monkeypatch.setattr(layout, "_locate_mineru_windowed", lambda *a, **kw: called_windowed.append(True))
-    monkeypatch.setattr(
-        layout,
-        "_call",
-        lambda *a, **kw: (_ for _ in ()).throw(ImportStageError("STOP_HERE", "stop", retryable=False)),
-    )
-
-    attempt = {
-        "job_id": uuid.uuid4(),
-        "token": "tok",
-        "stage_inputs": {"layout_config": mineru_layout_config(), "layout_binding": {}},
-        "route_history": [],
-        "external_calls": 0,
-        RECOVERY_STATE: {"operation_id": "op1", "max_calls": 1, "used_calls": 0},
-    }
-
-    with pytest.raises(ImportStageError, match="stop"):
-        layout._locate_mineru(None, attempt, b"%PDF-1.4")
-
-    assert called_windowed == []

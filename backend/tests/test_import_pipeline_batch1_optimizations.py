@@ -344,7 +344,7 @@ def test_targeted_patch_repairs_single_broken_question_without_reemitting_docume
         "coordinate_transform_version": "mineru-display-space-v1", "page_count": 1, "parser": {},
     })
     monkeypatch.setattr(layout, "frozen_binding_images_ok", lambda *a, **k: (True, None))
-    monkeypatch.setattr(layout, "load_frozen_model", lambda db, snap, images: SimpleNamespace(images=images, max_input_chars=100000))
+    monkeypatch.setattr(layout, "load_frozen_model", lambda db, snap, *, purpose, images: SimpleNamespace(images=images, max_input_chars=100000))
     monkeypatch.setattr(layout, "_reference_pages", lambda *a, **k: [b"png-1"])
     monkeypatch.setattr(layout, "_chat", fake_chat)
     monkeypatch.setattr(layout, "_record_label_diagnostic", lambda *a, **k: None)

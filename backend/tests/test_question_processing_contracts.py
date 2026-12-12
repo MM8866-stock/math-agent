@@ -1,11 +1,4 @@
-"""初加工与派生检索的「固定单次传输」合同，以及旧用途参数不受影响的回归。
-
-验收依据：`docs/delivery/specs/2026-10-23-题库后台初加工第一版.md`
-「配置边界」——本版初加工对话与派生检索向量都只做一次真实传输，不做可能重复
-收费的透明重试；这两个新用途不接受显式传入的不支持值；既有用途参数合同不变。
-
-模型出站全部用假网关；不发起真实 HTTP，不写真实用量明细。
-"""
+"""初加工与派生检索在共用模型角色下各自保留单次传输合同。"""
 
 import json
 import uuid
@@ -14,10 +7,8 @@ import pytest
 from cryptography.fernet import Fernet
 from sqlalchemy import select
 
-from app.clients.split_constants import (
-    QUESTION_ENRICHMENT_PURPOSE,
-    QUESTION_RETRIEVAL_EMBEDDING_PURPOSE,
-)
+from app.clients.embedding_constants import QUESTION_EMBEDDING_PURPOSE
+from app.clients.split_constants import QUESTION_ENRICHMENT_PURPOSE, REVIEW_PURPOSE
 from app.config import settings
 from app.models import ModelBinding, ModelProvider, ModelProviderModel, ModelProviderRevision
 from app.models.model_binding import ModelBindingStatus
@@ -25,10 +16,7 @@ from app.models.process_policy import ProcessPolicy
 from app.models.question_processing import QuestionProcessingResult, QuestionProcessingRun
 from app.models.question_metadata import MetadataTaxonomyEntry, MetadataTaxonomyVersion
 from app.schemas.process_policy import fixed_parameters, parameter_defaults
-from app.schemas.settings import (
-    QuestionEmbeddingParameters,
-    QuestionRetrievalEmbeddingParameters,
-)
+from app.schemas.settings import QuestionEmbeddingParameters
 from app.services.question_processing import jobs
 from app.services.question_processing.pipeline import execute_run
 from app.services.secrets import encrypt_secret
@@ -135,128 +123,43 @@ def test_enrichment_policy_fixes_single_attempt():
     assert defaults["max_attempts"] == 1
 
 
-def test_legacy_purposes_keep_their_attempt_contract():
-    """既有用途的尝试次数默认值与可编辑性不被本次改动波及。"""
+def test_business_stages_keep_their_independent_attempt_budgets():
+    """同一角色上的业务动作仍使用各自的默认尝试次数。"""
 
-    assert fixed_parameters("question_split").get("max_attempts") is None
     assert parameter_defaults("question_split")["max_attempts"] == 2
-    assert fixed_parameters("question_review").get("max_attempts") is None
     assert parameter_defaults("question_review")["max_attempts"] == 5
     # 区域类用途一直是单次传输，属于历史合同，本版不改。
     assert fixed_parameters("question_layout")["max_attempts"] == 1
     assert parameter_defaults("question_layout")["max_attempts"] == 1
 
 
-def test_embedding_parameters_keep_old_range_and_tighten_retrieval():
-    """题目向量仍可配 1—5 次；派生检索固定为 1，越界即拒绝。"""
-
+def test_embedding_parameters_keep_original_attempt_range():
     assert QuestionEmbeddingParameters().max_attempts == 3
-    assert QuestionRetrievalEmbeddingParameters().max_attempts == 1
-    with pytest.raises(Exception):
-        QuestionRetrievalEmbeddingParameters(max_attempts=2)
+    assert QuestionEmbeddingParameters(max_attempts=5).max_attempts == 5
 
 
 @pytest.mark.asyncio
-async def test_enrichment_policy_rejects_editing_attempts(http_client, db_session):
-    """通过接口把初加工的 max_attempts 改成 2 必须被拒绝，且不落新版本。"""
-
+async def test_review_policy_rejects_editing_attempts(http_client, db_session):
     headers = _authorization(ADMIN_ID, "admin")
-    listed = await http_client.get(URL, headers=headers)
-    assert listed.status_code == 200, listed.text
-    row = next(item for item in listed.json() if item["purpose"] == QUESTION_ENRICHMENT_PURPOSE)
-    assert row["fixed_parameters"]["max_attempts"] == 1
+    path = f"{URL}/{REVIEW_PURPOSE}"
+    read = await http_client.get(path, headers=headers)
+    assert read.status_code == 200, read.text
+    row = read.json()
+    assert row["fixed_parameters"]["max_attempts"] == 5
     assert "max_attempts" not in row["editable_fields"]
-    assert row["parameters"]["max_attempts"] == 1
-
     response = await http_client.patch(
-        URL + f"/{QUESTION_ENRICHMENT_PURPOSE}",
+        path,
         headers=headers,
         json={"version": row["version"], "parameters": {"max_attempts": 2}},
     )
-
     assert response.status_code == 422, response.text
     assert response.json()["error"]["code"] == "PROCESS_POLICY_INVALID"
     versions = (
         await db_session.scalars(
-            select(ProcessPolicy.version).where(
-                ProcessPolicy.purpose == QUESTION_ENRICHMENT_PURPOSE
-            )
+            select(ProcessPolicy.version).where(ProcessPolicy.purpose == REVIEW_PURPOSE)
         )
     ).all()
     assert versions == [1]
-
-
-@pytest.mark.asyncio
-async def test_enrichment_policy_still_allows_editable_fields(http_client):
-    """固定项之外仍可调，说明拒绝的是显式不支持值而不是整条用途。"""
-
-    headers = _authorization(ADMIN_ID, "admin")
-    listed = await http_client.get(URL, headers=headers)
-    row = next(item for item in listed.json() if item["purpose"] == QUESTION_ENRICHMENT_PURPOSE)
-
-    response = await http_client.patch(
-        URL + f"/{QUESTION_ENRICHMENT_PURPOSE}",
-        headers=headers,
-        json={"version": row["version"], "parameters": {"timeout_seconds": 300}},
-    )
-
-    assert response.status_code == 200, response.text
-    assert response.json()["version"] == 2
-    assert response.json()["parameters"]["timeout_seconds"] == 300
-    assert response.json()["parameters"]["max_attempts"] == 1
-
-
-# --- 派生检索草稿：默认 1，显式 2—5 被拒 -------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_retrieval_draft_defaults_to_single_attempt(http_client):
-    """派生检索草稿不传 max_attempts 时按 1 冻结，且独立于题目向量用途。"""
-
-    provider = await _create_provider(http_client)
-    payload = _binding_draft(provider["id"])
-    payload["parameters"].pop("max_attempts")
-
-    response = await http_client.post(
-        "/api/v1/settings/model-bindings/question-retrieval-embedding/drafts",
-        headers=_authorization(ADMIN_ID, "admin"),
-        json=payload,
-    )
-
-    assert response.status_code == 201, response.text
-    body = response.json()
-    assert body["purpose"] == QUESTION_RETRIEVAL_EMBEDDING_PURPOSE
-    assert body["parameters"]["max_attempts"] == 1
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("attempts", [2, 3, 5])
-async def test_retrieval_draft_rejects_explicit_multiple_attempts(http_client, attempts):
-    """显式要求 2—5 次传输必须被拒绝，不能悄悄降成 1 后照常收费。"""
-
-    provider = await _create_provider(http_client)
-    response = await http_client.post(
-        "/api/v1/settings/model-bindings/question-retrieval-embedding/drafts",
-        headers=_authorization(ADMIN_ID, "admin"),
-        json=_binding_draft(provider["id"], parameters={"max_attempts": attempts}),
-    )
-
-    assert response.status_code == 422, response.text
-
-
-@pytest.mark.asyncio
-async def test_retrieval_draft_accepts_explicit_single_attempt(http_client):
-    """显式写 1 是合法输入，边界只排除多于一次。"""
-
-    provider = await _create_provider(http_client)
-    response = await http_client.post(
-        "/api/v1/settings/model-bindings/question-retrieval-embedding/drafts",
-        headers=_authorization(ADMIN_ID, "admin"),
-        json=_binding_draft(provider["id"], parameters={"max_attempts": 1}),
-    )
-
-    assert response.status_code == 201, response.text
-    assert response.json()["parameters"]["max_attempts"] == 1
 
 
 @pytest.mark.asyncio
@@ -265,7 +168,7 @@ async def test_question_embedding_draft_still_accepts_multiple_attempts(http_cli
 
     provider = await _create_provider(http_client)
     response = await http_client.post(
-        "/api/v1/settings/model-bindings/question-embedding/drafts",
+        "/api/v1/settings/model-bindings/question_embedding/drafts",
         headers=_authorization(ADMIN_ID, "admin"),
         json=_binding_draft(provider["id"], parameters={"max_attempts": 5}),
     )
@@ -312,8 +215,21 @@ async def _seed(db, *, chat_parameters=None, embedding_parameters=None):
 
     bindings = []
     for purpose, parameters, model_name in (
-        (QUESTION_ENRICHMENT_PURPOSE, chat_parameters, "chat-model"),
-        (QUESTION_RETRIEVAL_EMBEDDING_PURPOSE, embedding_parameters, "embedding-model"),
+        (REVIEW_PURPOSE, chat_parameters, "chat-model"),
+        (
+            QUESTION_EMBEDDING_PURPOSE,
+            {
+                "dimension": 1024,
+                "encoding_format": "float",
+                "vector_text_version": "question-v1",
+                "api_path": "/embeddings",
+                "max_input_tokens": 8192,
+                "timeout_seconds": 30,
+                "max_attempts": 5,
+                **(embedding_parameters or {}),
+            },
+            "embedding-model",
+        ),
     ):
         provider = ModelProvider(
             display_name=f"contract-provider-{uuid.uuid4().hex[:8]}",
@@ -370,6 +286,8 @@ async def _seed(db, *, chat_parameters=None, embedding_parameters=None):
                 max_output_tokens=2048,
                 context_window=32768,
                 supports_images=False,
+                supports_chat=purpose == REVIEW_PURPOSE,
+                supports_embeddings=purpose == QUESTION_EMBEDDING_PURPOSE,
                 is_configured=True,
             )
         )
@@ -450,7 +368,7 @@ async def test_successful_run_uses_one_chat_and_one_embedding_call(db_session):
     assert status == "ready"
     assert len(gateway.chat_calls) == 1
     assert len(gateway.embed_calls) == 1
-    # 冻结快照与流程 DTO 必须给出同一个单次结论，执行期不另行推断。
+    # 业务动作的固定次数随任务冻结。
     stored = await db_session.get(QuestionProcessingRun, run.id)
     assert stored.config_snapshot["model"]["parameters"]["max_attempts"] == 1
     assert stored.config_snapshot["model"]["process_policy_version"] is not None

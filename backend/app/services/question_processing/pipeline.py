@@ -2,21 +2,24 @@
 
 import json
 import math
-import time
 import uuid
 from datetime import timedelta
 
 from sqlalchemy import select
 
-from app.models import ModelBinding, ModelProvider, ModelProviderRevision, Question
+from app.clients.embedding_constants import EMBEDDING_DIMENSION
+from app.clients.split_constants import QUESTION_ENRICHMENT_PURPOSE, QUESTION_RETRIEVAL_EMBEDDING_PURPOSE, REVIEW_PURPOSE
+from app.clients.embedding_constants import QUESTION_EMBEDDING_PURPOSE
+from app.models import ModelBinding, ModelBindingStatus, ModelProvider, ModelProviderRevision, Question
 from app.models.question_processing import QuestionProcessingRun, QuestionProcessingResult
 from app.services.question_processing import jobs
 from app.services.question_processing.schemas import FeatureCard, validate_card, needs_review
 from app.services.metadata.snapshot import MetadataRunFailure, canonical_hash
 from app.services.metadata.pipeline import _build_images, _content_of
 from app.services.imports.llm_question_split import _decrypt_text, _decrypt_headers
+from app.services.questions.embeddings import TRUSTED_EMBEDDING_NAMESPACE
 from app.services.settings.model_providers import get_model_http_gateway
-from app.services.settings.usage_accounting import ChatUsageContext, parse_usage, record_chat_attempt_async
+from app.services.settings.usage_accounting import ModelCallContext, model_task
 from app.utils.tracing import trace_context
 
 MAX_RECOVERIES = 3
@@ -35,53 +38,58 @@ retrieval_summary 是保留关键条件、方法和不确定性的短摘要，�
 """
 
 
-async def credentials(db, config):
+async def credentials(db, config, *, purpose):
     if not config:
         raise MetadataRunFailure("model_unconfigured", "用途尚未配置，请到模型服务中心配置后显式重新分析")
-    binding = await db.get(ModelBinding, uuid.UUID(config["binding_id"]))
-    provider = await db.get(ModelProvider, uuid.UUID(config["provider_id"]))
-    revision = await db.get(ModelProviderRevision, uuid.UUID(config["revision_id"]))
+    role = QUESTION_EMBEDDING_PURPOSE if purpose == QUESTION_RETRIEVAL_EMBEDDING_PURPOSE else REVIEW_PURPOSE
+    if config.get("purpose") != purpose or config.get("role") != role:
+        raise MetadataRunFailure("frozen_config_unavailable", "冻结模型用途已退役或不匹配，请显式重新分析")
+    binding = await db.get(ModelBinding, uuid.UUID(config["binding_id"]), populate_existing=True)
+    provider = await db.get(ModelProvider, uuid.UUID(config["provider_id"]), populate_existing=True)
+    revision = await db.get(ModelProviderRevision, uuid.UUID(config["revision_id"]), populate_existing=True)
     if (binding is None or not binding.is_enabled or binding.config_version != config["config_version"]
+        or binding.purpose != role or binding.model_name != config["model_name"]
         or provider is None or not provider.is_enabled or revision is None or revision.revoked_at is not None
-        or revision.provider_id != provider.id or not revision.api_base_url or not revision.api_key_ciphertext):
+        or binding.provider_id != provider.id or revision.provider_id != provider.id
+        or revision.provider_version != config["provider_version"]
+        or not revision.api_base_url or not revision.api_key_ciphertext):
         raise MetadataRunFailure("frozen_config_unavailable", "冻结配置已停用或吊销，请显式重新分析")
+    enabled = await db.scalar(select(ModelBinding.is_enabled).where(
+        ModelBinding.purpose == role, ModelBinding.status == ModelBindingStatus.active,
+    ))
+    if enabled is not True:
+        raise MetadataRunFailure("frozen_config_unavailable", "模型角色已停用，请显式重新分析")
+    if purpose == QUESTION_RETRIEVAL_EMBEDDING_PURPOSE and (
+        binding.embedding_namespace_state != TRUSTED_EMBEDDING_NAMESPACE
+        or config["embedding_space"] != jobs.retrieval_space(binding, revision)
+    ):
+        raise MetadataRunFailure("frozen_config_unavailable", "冻结配置与有效派生索引空间不匹配，请显式重新分析")
     return {"api_url": revision.api_base_url, "api_key": _decrypt_text(revision.api_key_ciphertext),
             "api_style": revision.api_style or "chat_completions", "custom_headers": _decrypt_headers(revision.headers_ciphertext)}
 
 
-def usage_context(config, *, task_id=None):
-    return ChatUsageContext(purpose=config["purpose"], binding_id=uuid.UUID(config["binding_id"]),
-        provider_id=uuid.UUID(config["provider_id"]), revision_id=uuid.UUID(config["revision_id"]), task_id=task_id)
+def model_context(config):
+    return ModelCallContext(role=config["role"], purpose=config["purpose"], binding_id=uuid.UUID(config["binding_id"]),
+        provider_id=uuid.UUID(config["provider_id"]), revision_id=uuid.UUID(config["revision_id"]))
 
 
-async def embed_text(db, text, config, *, task_id=None, gateway=None):
+async def embed_text(db, text, config, *, gateway=None):
     """独立向量用途；不读/改 question_embeddings，不跨命名空间查询。"""
-    connection = await credentials(db, config)
+    connection = await credentials(db, config, purpose=QUESTION_RETRIEVAL_EMBEDDING_PURPOSE)
     parameters = config["parameters"]
     # UTF-8 字节数是保守上界；超过预算明确失败，绝不静默截断摘要或查询。
-    if len(text.encode("utf-8")) > int(parameters.get("max_input_tokens", 8192)):
+    if len(text.encode("utf-8")) > parameters["max_input_tokens"]:
         raise MetadataRunFailure("retrieval_input_too_large", "检索文本超过冻结向量模型输入预算")
-    context = usage_context(config, task_id=task_id)
-    started = time.monotonic()
-    payload = None
-    status = "succeeded"
-    try:
-        payload = await (gateway or get_model_http_gateway()).embed(**connection, model=config["model_name"],
-            input_texts=[text], dimensions=1024, encoding_format="float", api_path=parameters.get("api_path", "/embeddings"),
-            timeout_seconds=float(parameters.get("timeout_seconds", 30)))
-        data = payload.get("data") if isinstance(payload, dict) else None
-        vector = data[0].get("embedding") if isinstance(data, list) and len(data) == 1 and isinstance(data[0], dict) else None
-        if (not isinstance(vector, list) or len(vector) != 1024
-            or any(type(value) not in (float, int) or not math.isfinite(value) for value in vector)
-            or not any(vector)):
-            raise MetadataRunFailure("retrieval_vector_invalid", "向量响应维度或数值不合法")
-        return vector
-    except BaseException:
-        status = "request_failed"
-        raise
-    finally:
-        await record_chat_attempt_async(context, model=config["model_name"], status=status,
-            duration_ms=round((time.monotonic() - started) * 1000), counts=parse_usage(payload, connection["api_style"]))
+    payload = await (gateway or get_model_http_gateway()).embed(**connection, model=config["model_name"],
+        input_texts=[text], dimensions=EMBEDDING_DIMENSION, encoding_format="float", api_path=parameters["api_path"],
+        timeout_seconds=float(parameters["timeout_seconds"]), context=model_context(config))
+    data = payload.get("data") if isinstance(payload, dict) else None
+    vector = data[0].get("embedding") if isinstance(data, list) and len(data) == 1 and isinstance(data[0], dict) else None
+    if (not isinstance(vector, list) or len(vector) != EMBEDDING_DIMENSION
+        or any(type(value) not in (float, int) or not math.isfinite(value) for value in vector)
+        or not any(vector)):
+        raise MetadataRunFailure("retrieval_vector_invalid", "向量响应维度或数值不合法")
+    return vector
 
 
 def search_document(snapshot, card):
@@ -128,6 +136,15 @@ async def finish_run(db, run_id, generation, *, card=None, vector=None, index_er
         run.result = card
         run.status = "needs_review" if needs_review(card) else "ready"
         document = search_document(run.input_snapshot, card)
+        space = None
+        if vector is not None:
+            frozen_space = run.config_snapshot["embedding"]["embedding_space"]
+            current = await db.run_sync(lambda sync: jobs.freeze_binding_sync(sync, QUESTION_RETRIEVAL_EMBEDDING_PURPOSE))
+            if current is not None and current["embedding_space"] == frozen_space:
+                space = frozen_space
+            else:
+                vector = None
+                index_error = "初加工期间派生索引空间已变更，请显式重新分析"
         projection = await db.get(QuestionProcessingResult, question_id)
         if projection is None:
             projection = QuestionProcessingResult(question_id=question_id)
@@ -135,7 +152,7 @@ async def finish_run(db, run_id, generation, *, card=None, vector=None, index_er
         projection.run_id, projection.input_hash, projection.valid = run.id, run.input_hash, True
         projection.search_text, projection.content_hash = document, canonical_hash(document)
         projection.embedding, projection.index_error = vector, index_error
-        projection.embedding_space = (run.config_snapshot.get("embedding") or {}).get("embedding_space") if vector is not None else None
+        projection.embedding_space = space
     run.finished_at, run.lease_expires_at = jobs.now(), None
     await db.commit()
     return run.status
@@ -146,11 +163,11 @@ async def execute_run(db, *, run_id, gateway=None):
     if claimed is None:
         return "ignored"
     run, generation = claimed
-    with trace_context(run.trace_id, stage="question.processing"):
+    with trace_context(run.trace_id, stage="question.processing"), model_task(run.id):
         try:
             config = run.config_snapshot
             model = config.get("model")
-            connection = await credentials(db, model)
+            connection = await credentials(db, model, purpose=QUESTION_ENRICHMENT_PURPOSE)
             catalog = config.get("catalog")
             if not catalog:
                 raise MetadataRunFailure("catalog_unavailable", "任务创建时没有已发布的数学目录，请发布目录后显式重新分析")
@@ -163,8 +180,8 @@ async def execute_run(db, *, run_id, gateway=None):
             request = json.dumps({"input": run.input_snapshot, "catalog": catalog,
                 "output_schema": FeatureCard.model_json_schema()}, ensure_ascii=False)
             if len(request) + len(SYSTEM) > int(parameters.get("max_input_chars", 24000)):
-                raise MetadataRunFailure("input_too_large", "完整题目与目录超过冻结输入预算；未截断，请调整流程参数后重新分析")
-            content = [{"type": "text", "text": request}]
+                raise MetadataRunFailure("input_too_large", "完整题目与目录超过初加工输入预算")
+            content: list[dict[str, object]] = [{"type": "text", "text": request}]
             for _mime, data_url in await _build_images(db, figures):
                 content.append({"type": "image_url", "image_url": {"url": data_url}})
             await db.commit()
@@ -175,11 +192,13 @@ async def execute_run(db, *, run_id, gateway=None):
                 api_path=parameters.get("api_path", "/chat/completions"),
                 timeout_seconds=min(float(parameters.get("timeout_seconds", 120)), 600),
                 **({"thinking_level": parameters["thinking_level"]} if parameters.get("thinking_level") not in (None, "", "inherit") else {}),
-                usage=usage_context(model, task_id=run.id))
+                context=model_context(model))
+            if not isinstance(payload, dict):
+                raise MetadataRunFailure("processing_output_invalid", "初加工模型返回结构无法识别")
             card = validate_card(_content_of(payload), catalog=catalog, snapshot=run.input_snapshot)
             vector, index_error = None, None
             try:
-                vector = await embed_text(db, search_document(run.input_snapshot, card), config.get("embedding"), task_id=run.id, gateway=gateway)
+                vector = await embed_text(db, search_document(run.input_snapshot, card), config.get("embedding"), gateway=gateway)
             except Exception as exc:
                 index_error = exc.message if isinstance(exc, MetadataRunFailure) else "派生向量索引失败，请检查检索向量配置后重新分析"
             return await finish_run(db, run.id, generation, card=card, vector=vector, index_error=index_error)

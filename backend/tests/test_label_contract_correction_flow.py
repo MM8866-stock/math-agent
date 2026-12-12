@@ -22,7 +22,6 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy.exc import OperationalError
 
 from app.models import ImportJobStage, ImportJobStatus
-from app.services.imports.layout_capacity_recovery import RECOVERY_STATE
 from app.services.imports.stages import layout
 from app.services.imports.stages.prepare_pdf import ImportStageError, ImportStageSuperseded
 
@@ -103,7 +102,7 @@ def install_harness(monkeypatch, request, *, patch_record=True, input_blocks=Non
     monkeypatch.setattr(layout, "frozen_binding_images_ok", lambda *args, **kwargs: (True, None))
     monkeypatch.setattr(
         layout, "load_frozen_model",
-        lambda db, snapshot, images: SimpleNamespace(images=images, binding=snapshot, max_input_chars=32000),
+        lambda db, snapshot, *, purpose, images: SimpleNamespace(images=images, binding=snapshot, max_input_chars=32000),
     )
     monkeypatch.setattr(layout, "_reference_pages", lambda *args, **kwargs: [b"png-1"])
     monkeypatch.setattr(layout, "_request_labels", request)
@@ -280,6 +279,7 @@ def test_length_finish_is_rejected_even_after_feedback_changes_the_prompt(monkey
         temperature=0.0, top_p=1.0, max_output_tokens=4096, response_format=None,
         api_path="/chat/completions", timeout_seconds=30, api_style="openai",
         custom_headers=None, max_input_chars=32000,
+        provider_id=None, binding_id=None, revision_id=None,
     )
     feedback = {
         "code": "LABELS_INVALID",
@@ -509,14 +509,12 @@ def _db_error():
     )
 
 
-def diagnostic_job(attempt, *, recovery=None):
+def diagnostic_job(attempt):
     expires = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
     states = {"locating_questions": {
         "status": "running", "attempt_token": "token", "external_calls": 0,
         "attempt_expires_at": expires,
     }}
-    if recovery is not None:
-        states[RECOVERY_STATE] = recovery
     return SimpleNamespace(
         stage_states=states, stage_outputs={}, stage_inputs=attempt["stage_inputs"],
         cancel_requested=False, status=ImportJobStatus.running,
@@ -583,34 +581,6 @@ def test_diagnostic_commit_failure_never_masks_the_last_budget_protocol_error(mo
     assert db.rollback_calls >= 1
     assert not isinstance(info.value, OperationalError)
     assert "SELECT" not in info.value.safe_message
-
-
-def test_diagnostic_failure_keeps_single_recovery_call_and_its_error(monkeypatch):
-    calls = []
-
-    async def request(model, sent, pages, *, max_chars, label_schema_version, label_contract_version=None, feedback=None):
-        calls.append(feedback)
-        raise ImportStageError("REGION_LABELS_INVALID", "标签结果无法用于切题")
-
-    install_harness(monkeypatch, request, patch_record=False)
-    attempt = attempt_with_token()
-    attempt[RECOVERY_STATE] = {"operation_id": "op"}
-    recovery = {
-        "operation_id": "op", "used_calls": 0, "max_calls": 1,
-        "source_sha256": None, "source_artifact_id": "artifact",
-        "artifact_hash": "hash", "artifact_sha256": None,
-    }
-    db = DiagnosticDb(diagnostic_job(attempt, recovery=recovery), fail_commit_at={2})
-    with pytest.raises(ImportStageError) as info:
-        layout._locate_mineru(db, attempt, b"pdf")
-
-    assert info.value.code == "REGION_LABEL_DIAGNOSTIC_FAILED"
-    assert "标签结果无法用于切题" in info.value.safe_message
-    assert "定位诊断未能保存" in info.value.safe_message
-    assert info.value.retryable is False
-    assert len(calls) == 1
-    assert attempt["external_calls"] == 1
-    assert db.rollback_calls >= 1
 
 
 def test_successful_labels_with_diagnostic_write_failure_fail_closed_without_publish(monkeypatch):

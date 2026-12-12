@@ -69,11 +69,13 @@ def revision_capabilities(revision, model_name):
         ),
         None,
     )
-    return (
-        {key: record[key] for key in CAPABILITY_FIELDS if key in record}
-        if record
-        else {}
-    )
+    if not record:
+        return {}
+    result = {key: record[key] for key in CAPABILITY_FIELDS if key in record}
+    declared = record.get("capabilities")
+    if isinstance(declared, dict) and declared.get("supports_json_schema") is True:
+        result["supports_json_schema"] = True
+    return result
 
 
 async def current_capabilities(db, binding):
