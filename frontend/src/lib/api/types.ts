@@ -362,6 +362,8 @@ export interface PaperQuestionDto {
   question_number: number
   source_order: number
   question_no: string | null
+  has_zjw_annotated_source: boolean
+  solution_source_id: UUID | null
   question_type: string
   stem_text: string
   quality_status: string
@@ -680,6 +682,18 @@ export interface QuestionSourceDto {
   paper_id: UUID
   paper_title: string
   source_provider: string
+}
+
+/** 解析版历史题即使没有留存原图，也能区分于学生版。 */
+export interface QuestionSolutionSourcesDto {
+  has_zjw_annotated_source: boolean
+  items: {
+    id: UUID
+    paper_id: UUID
+    paper_title: string
+    source_order: number
+    question_no: string | null
+  }[]
 }
 
 /** 题目详情，用于题目列表、详情页与编辑器。 */

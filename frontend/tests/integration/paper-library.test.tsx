@@ -687,6 +687,29 @@ describe('paper library listing', () => {
 })
 
 describe('paper library and detail', () => {
+  it('opens exact paper occurrence for each solution view, even when one question is reused', async () => {
+    const items = ['source-1', 'source-2', null].map((id, index) => ({
+      question_id: 'q-1', question_number: 10231, source_order: index + 1, question_no: String(index + 1),
+      question_type: 'choice', stem_text: '同一正式题', quality_status: 'active',
+      candidate_id: `candidate-${index}`, candidate_status: 'approved', duplicate_of_question_id: null,
+      has_zjw_annotated_source: true, solution_source_id: id,
+    }))
+    server.use(http.get(`${BASE}/papers/:paperId/questions`, () => HttpResponse.json({ items })))
+    render(<PaperDetail paperId="paper-1" />)
+    for (const [label, view] of [['原解析（组卷网）', 'original'], ['AI 生成解析', 'ai']]) {
+      const links = await screen.findAllByRole('link', { name: label })
+      expect(links).toHaveLength(3)
+      links.forEach((link, index) => {
+        const url = new URL((link as HTMLAnchorElement).href)
+        expect(url.pathname).toBe('/questions/q-1')
+        expect(url.searchParams.get('fromPaper')).toBe('paper-1')
+        expect(url.searchParams.get('solutionView')).toBe(view)
+        expect(url.searchParams.get('solutionSourceId')).toBe(items[index].solution_source_id)
+        expect(url.searchParams.get('sourceOrder')).toBe(String(index + 1))
+      })
+    }
+  })
+
   it('shows only available source-label fields', async () => {
     render(<PaperDetail paperId="paper-1" />)
 

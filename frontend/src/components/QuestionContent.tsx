@@ -164,12 +164,14 @@ export function QuestionFigures({
   resolveUrl,
   role,
   label = '题图',
+  imageLabel,
   imageClassName = 'max-h-96 w-full object-contain',
 }: {
   value: unknown
   resolveUrl?: (figure: QuestionFigure) => string
   role?: 'stem' | 'solution' | 'unclassified'
   label?: string
+  imageLabel?: string
   /** 审核预览这类窄栏可以传入更小的显示高度；默认沿用题库详情页的高度。 */
   imageClassName?: string
 }) {
@@ -186,7 +188,11 @@ export function QuestionFigures({
         return (
           <figure key={`${figure.artifactId}-${position}`} className="overflow-hidden rounded-lg border border-slate-200 bg-slate-50 p-3">
             {resolveUrl ? (
-              <FigureImage src={resolveUrl(figure)} alt={figureImageLabel(caption, figure.path)} className={imageClassName} />
+              <FigureImage
+                src={resolveUrl(figure)}
+                alt={imageLabel ? `${imageLabel} ${position + 1}` : figureImageLabel(caption, figure.path)}
+                className={imageClassName}
+              />
             ) : (
               <div className="flex min-h-28 items-center justify-center text-sm text-slate-500">请在来源 PDF 中查看题图</div>
             )}

@@ -1,12 +1,13 @@
 // 模块职责：前端自动化测试（frontend/tests/integration/question-library.test.tsx）。
 
-import { screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { renderAsAdministrator as render } from '../helpers/authenticated-component-fixture'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse, type JsonBodyType } from 'msw'
 import { beforeEach, describe, expect, it } from 'vitest'
 
 import { QuestionDetail } from '@/features/questions/QuestionDetail'
+import QuestionPage from '@/app/questions/[questionId]/page'
 import { QuestionLibrary } from '@/features/questions/QuestionLibrary'
 import { server } from '../msw/server'
 
@@ -95,6 +96,8 @@ beforeEach(() => {
   server.use(
     http.get(`${BASE}/questions`, () => HttpResponse.json(pageOf([question]))),
     http.get(`${BASE}/questions/:questionId`, () => HttpResponse.json(question)),
+    http.get(`${BASE}/questions/:questionId/solution-sources`, () =>
+      HttpResponse.json({ has_zjw_annotated_source: false, items: [] })),
     http.get(`${BASE}/questions/:questionId/metadata`, () => HttpResponse.json({
       detail: { code: 'METADATA_CONFIG_DISABLED', message: '元数据分析功能尚未开启' },
     }, { status: 409 })),
@@ -530,6 +533,147 @@ describe('question library and detail', () => {
     for (const label of ['原文识别', 'AI 自动生成', '人工编辑', '未保存修改']) {
       expect(screen.queryByText(label)).not.toBeInTheDocument()
     }
+  })
+})
+
+describe('annotated question solution views', () => {
+  const original = '原解析（组卷网）'
+  const ai = 'AI 生成解析'
+  const sources = [
+    { id: 's1', paper_id: 'paper-1', paper_title: '甲卷', source_order: 1, question_no: '11' },
+    { id: 's2', paper_id: 'paper-1', paper_title: '甲卷', source_order: 2, question_no: '12' },
+    { id: 's3', paper_id: 'paper-2', paper_title: '乙卷', source_order: 1, question_no: '13' },
+  ]
+  function annotated(items = sources, overrides: Record<string, unknown> = {}) {
+    server.use(
+      http.get(`${BASE}/questions/:questionId/solution-sources`, () =>
+        HttpResponse.json({ has_zjw_annotated_source: true, items })),
+      http.get(`${BASE}/questions/:questionId`, ({ params }) =>
+        HttpResponse.json({ ...question, id: params.questionId, ...overrides })),
+    )
+  }
+  function openPaperSource(solutionSourceId = 's2', solutionView = 'original', sourceOrder = '2') {
+    return QuestionPage({
+      params: Promise.resolve({ questionId: 'q-1' }),
+      searchParams: Promise.resolve({ fromPaper: 'paper-1', solutionSourceId, solutionView, sourceOrder }),
+    })
+  }
+  const sourceUrl = (id: string) => `/api/v1/questions/q-1/solution-sources/${id}/image`
+  const button = (name: string) => screen.getByRole('button', { name })
+  const expectNoNotices = () => {
+    expect(screen.queryByText(/原文识别|AI 自动生成|人工编辑|仅供参考|请自行核对|免责声明/)).not.toBeInTheDocument()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  }
+
+  it('opens exact paper occurrence and keeps a stale or mismatched source from showing a different image', async () => {
+    annotated()
+    const view = render(await openPaperSource())
+    expect(await screen.findByRole('img', { name: /原解析/ })).toHaveAttribute('src', sourceUrl('s2'))
+    expect(button(original)).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.queryByText('解析正文')).not.toBeInTheDocument()
+    expectNoNotices()
+    for (const invalid of ['missing', 's3', 's1', '']) {
+      view.rerender(await openPaperSource(invalid))
+      expect(await screen.findByText(/未留存原图|原解析来源不可用/)).toBeVisible()
+      expect(screen.queryByRole('img', { name: /原解析/ })).not.toBeInTheDocument()
+    }
+  })
+
+  it('switching views never requests generation and keeps the original separate from a human edit', async () => {
+    annotated(sources, { content_provenance: { solution: { source: 'human', content_hash: 'a'.repeat(64) } } })
+    const requests: string[] = []
+    const observe = ({ request }: { request: Request }) => requests.push(`${request.method} ${new URL(request.url).pathname}`)
+    server.events.on('request:start', observe)
+    try {
+      const user = userEvent.setup()
+      render(<QuestionDetail questionId="q-1" />)
+      const expand = await screen.findByRole('button', { name: '展开答案与解析' })
+      expect(screen.queryByRole('img', { name: /原解析/ })).not.toBeInTheDocument()
+      await user.click(expand)
+      expect(await screen.findByRole('img', { name: /原解析/ })).toHaveAttribute('src', sourceUrl('s1'))
+      const select = screen.getByRole('combobox', { name: /原解析来源/ })
+      expect(within(select).getByRole('option', { name: /乙卷.*13/ })).toHaveValue('s3')
+      await user.selectOptions(select, 's3')
+      for (let i = 0; i < 2; i++) {
+        expect(screen.getByRole('img', { name: /原解析/ })).toHaveAttribute('src', sourceUrl('s3'))
+        await user.click(button(ai))
+        expect(button(ai)).toHaveAttribute('aria-pressed', 'true')
+        expect(screen.getByText('解析正文')).toBeVisible()
+        expect(screen.queryByRole('img', { name: /原解析/ })).not.toBeInTheDocument()
+        expectNoNotices()
+        await user.click(button(original))
+        expect(screen.queryByText('解析正文')).not.toBeInTheDocument()
+      }
+      expect(requests.length).toBeGreaterThan(0)
+      expect(requests.every((entry) => entry.startsWith('GET ') && !entry.includes('generate'))).toBe(true)
+    } finally {
+      server.events.removeListener('request:start', observe)
+    }
+  })
+
+  it.each([false, true])('labels transcription and figure-only content as AI without extra notices (figure only %s)', async (figureOnly) => {
+    annotated(sources, {
+      answer_text: null, solution_text: figureOnly ? null : '解析正文',
+      figures: [{ artifact_id: 'f1', path: 'diagram.png', role: 'solution' }],
+      content_provenance: { solution: { source: 'original', content_hash: 'b'.repeat(64) } },
+    })
+    render(await openPaperSource('s2', 'ai'))
+    expect(await screen.findByRole('button', { name: ai })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('img', { name: /解析配图/ })).toHaveAttribute('src', '/api/v1/questions/q-1/figures/f1')
+    expect(screen.queryByText('暂无 AI 生成解析')).not.toBeInTheDocument()
+    if (!figureOnly) expect(screen.getByText('解析正文')).toBeVisible()
+    expectNoNotices()
+  })
+
+  it('keeps missing historical originals and empty AI content explicit', async () => {
+    annotated([], { answer_text: null, solution_text: null })
+    const user = userEvent.setup()
+    render(await openPaperSource())
+    expect(await screen.findByText(/未留存原图/)).toBeVisible()
+    await user.click(button(ai))
+    expect(screen.getByText('暂无 AI 生成解析')).toBeVisible()
+  })
+
+  it('zooms a keyboard-accessible original and resets its zoom when switching papers', async () => {
+    annotated(sources, { answer_text: null, solution_text: null, figures: [] })
+    const user = userEvent.setup()
+    render(await openPaperSource())
+    const zoom = await screen.findByRole('button', { name: '放大原图' })
+    zoom.focus()
+    await user.keyboard('{Enter}')
+    expect(button('适应宽度')).toHaveAttribute('aria-pressed', 'true')
+    await user.tab()
+    expect(screen.getByRole('region', { name: /原解析图片/ })).toHaveFocus()
+    await user.selectOptions(screen.getByRole('combobox', { name: /原解析来源/ }), 's3')
+    expect(button('放大原图')).toHaveAttribute('aria-pressed', 'false')
+    expect(screen.getByRole('img', { name: /原解析/ })).toHaveAttribute('src', sourceUrl('s3'))
+    await user.click(button(ai))
+    expect(screen.getByText('暂无 AI 生成解析')).toBeVisible()
+    expect(screen.queryByRole('img', { name: /原解析/ })).not.toBeInTheDocument()
+  })
+
+  it('shows only the existing answer for a question without an annotated source', async () => {
+    const user = userEvent.setup()
+    render(<QuestionDetail questionId="q-1" />)
+    await user.click(await screen.findByRole('button', { name: '展开答案与解析' }))
+    expect(await screen.findByText('解析正文')).toBeVisible()
+    expect(screen.queryByRole('button', { name: original })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: ai })).not.toBeInTheDocument()
+    expect(screen.queryByText('未留存原图')).not.toBeInTheDocument()
+  })
+
+  it('clears stale image on navigation and allows retry after an image request fails', async () => {
+    annotated()
+    const user = userEvent.setup()
+    const view = render(await openPaperSource())
+    const image = await screen.findByRole('img', { name: /原解析/ })
+    fireEvent.error(image)
+    expect(view.auth.checkResourceSession).toHaveBeenCalled()
+    await user.click(await screen.findByRole('button', { name: /重试/ }))
+    expect(screen.getByRole('img', { name: /原解析/ })).toHaveAttribute('src', sourceUrl('s2'))
+    view.rerender(<QuestionDetail questionId="q-2" />)
+    expect(screen.queryByRole('img', { name: /原解析/ })).not.toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: '展开答案与解析' })).toBeVisible()
   })
 })
 

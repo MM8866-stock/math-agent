@@ -17,9 +17,18 @@ export default async function QuestionPage({
   searchParams,
 }: {
   params: Promise<{ questionId: string }>
-  searchParams: Promise<{ fromPaper?: string | string[] }>
+  searchParams: Promise<Record<string, string | string[] | undefined>>
 }) {
-  const [{ questionId }, { fromPaper }] = await Promise.all([params, searchParams])
+  const [{ questionId }, { fromPaper, solutionView, solutionSourceId, sourceOrder }] = await Promise.all([params, searchParams])
   const fromPaperId = typeof fromPaper === 'string' && fromPaper ? fromPaper : undefined
-  return <QuestionDetail questionId={questionId} fromPaperId={fromPaperId} />
+  const view = solutionView === 'original' || solutionView === 'ai' ? solutionView : undefined
+  return (
+    <QuestionDetail
+      questionId={questionId}
+      fromPaperId={fromPaperId}
+      solutionView={view}
+      solutionSourceId={typeof solutionSourceId === 'string' ? solutionSourceId : undefined}
+      sourceOrder={typeof sourceOrder === 'string' ? sourceOrder : undefined}
+    />
+  )
 }

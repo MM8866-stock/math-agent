@@ -12,6 +12,7 @@ import { toast } from 'sonner'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { QuestionContent } from '@/components/QuestionContent'
 import { DetailSkeleton } from '@/components/Skeleton'
+import { solutionViews } from '@/features/questions/SolutionViews'
 import type {
   AuditEventDto,
   PaperDto,
@@ -271,6 +272,18 @@ export function PaperDetail({ paperId }: { paperId: string }) {
   )
 }
 
+function questionLink(paperId: string, item: PaperQuestionDto, solutionView?: string) {
+  return {
+    pathname: `/questions/${item.question_id}`,
+    query: {
+      fromPaper: paperId,
+      ...(item.has_zjw_annotated_source ? { sourceOrder: item.source_order } : {}),
+      ...(item.solution_source_id ? { solutionSourceId: item.solution_source_id } : {}),
+      ...(solutionView ? { solutionView } : {}),
+    },
+  }
+}
+
 function QuestionRelations({ items, paperId }: { items: PaperQuestionDto[]; paperId: string }) {
   if (items.length === 0) return <p className="py-8 text-center text-sm text-slate-500">暂无题目</p>
   return (
@@ -281,9 +294,22 @@ function QuestionRelations({ items, paperId }: { items: PaperQuestionDto[]; pape
             <span className="rounded bg-indigo-50 px-2 py-0.5 font-medium text-indigo-700">{questionTypeLabel(item.question_type)}</span>
             {item.question_no ? <span>原卷题号 {item.question_no}</span> : null}
           </div>
-          <Link href={{ pathname: `/questions/${item.question_id}`, query: { fromPaper: paperId } }} className="mt-2 block text-sm leading-7 text-slate-900 hover:underline">
+          <Link href={questionLink(paperId, item)} className="mt-2 block text-sm leading-7 text-slate-900 hover:underline">
             <QuestionContent text={questionPreview(item.stem_text)} className="max-h-28 overflow-hidden" />
           </Link>
+          {item.has_zjw_annotated_source ? (
+            <div className="mt-3 flex flex-wrap gap-2">
+              {solutionViews.map(({ value, label }) => (
+                <Link
+                  key={value}
+                  href={questionLink(paperId, item, value)}
+                  className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  {label}
+                </Link>
+              ))}
+            </div>
+          ) : null}
         </li>
       ))}
     </ol>

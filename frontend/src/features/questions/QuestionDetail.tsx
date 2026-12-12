@@ -10,7 +10,6 @@ import { useCallback, useEffect, useState } from 'react'
 import { toast } from 'sonner'
 
 import { ConfirmDialog } from '@/components/ConfirmDialog'
-import { ContentProvenance } from '@/components/ContentProvenance'
 import { QuestionContent, QuestionFigures, QuestionOptions } from '@/components/QuestionContent'
 import { DetailSkeleton } from '@/components/Skeleton'
 import type { DuplicateCandidateDto, QuestionDto, QuestionPaperDto, QuestionPatchDto } from '@/lib/api'
@@ -30,16 +29,21 @@ import { QuestionEditor } from './QuestionEditor'
 import { SimilarQuestions } from './SimilarQuestions'
 import { QuestionMetadataPanel } from './QuestionMetadataPanel'
 import { QuestionProcessingPanel } from './QuestionProcessingPanel'
+import { SolutionViews, type SolutionEntry } from './SolutionViews'
 
 
 /** 题目详情入参：题目 ID 与可选的来源试卷 ID（用于返回跳转）。 */
-interface QuestionDetailProps {
+interface QuestionDetailProps extends SolutionEntry {
   questionId: string
-  fromPaperId?: string
 }
 
-/** 渲染题目详情：按需加载题目、来源试卷与重复候选，并处理编辑与删除流程。 */
-export function QuestionDetail({ questionId, fromPaperId }: QuestionDetailProps) {
+/** 切题时在渲染新内容前卸载旧题的请求、展开状态和图片。 */
+export function QuestionDetail(props: QuestionDetailProps) {
+  return <QuestionDetailContent key={props.questionId} {...props} />
+}
+
+function QuestionDetailContent({ questionId, ...entry }: QuestionDetailProps) {
+  const { fromPaperId } = entry
   const user = useCurrentUser()
   const [question, setQuestion] = useState<QuestionDto | null>(null)
   const [papers, setPapers] = useState<QuestionPaperDto[]>([])
@@ -47,7 +51,6 @@ export function QuestionDetail({ questionId, fromPaperId }: QuestionDetailProps)
   const [loading, setLoading] = useState(true)
   const [editing, setEditing] = useState(false)
   const [saving, setSaving] = useState(false)
-  const [expanded, setExpanded] = useState(false)
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [deleted, setDeleted] = useState(false)
@@ -233,15 +236,7 @@ export function QuestionDetail({ questionId, fromPaperId }: QuestionDetailProps)
               <QuestionContent text={question.notes_text} className="mt-2 text-sm" />
             </div>
           ) : null}
-          <button type="button" aria-expanded={expanded} onClick={() => setExpanded((value) => !value)} className="mt-5 rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium">
-            {expanded ? '收起答案与解析' : '展开答案与解析'}
-          </button>
-          {expanded ? (
-            <div className="mt-4 grid gap-4 md:grid-cols-2">
-              <div className="rounded-lg bg-slate-50 p-4"><h2 className="flex flex-wrap items-center gap-2 text-sm font-semibold">答案<ContentProvenance provenance={question.content_provenance?.answer} /></h2><QuestionContent text={question.answer_text || '暂无答案'} className="mt-2 text-sm" /></div>
-              <div className="rounded-lg bg-slate-50 p-4"><h2 className="flex flex-wrap items-center gap-2 text-sm font-semibold">解析<ContentProvenance provenance={question.content_provenance?.solution} /></h2><QuestionContent text={question.solution_text || '暂无解析'} className="mt-2 text-sm" /><QuestionFigures value={question.figures} role="solution" label="解析配图" resolveUrl={(figure) => `${API_BASE_URL}/questions/${questionId}/figures/${figure.artifactId}`} /></div>
-            </div>
-          ) : null}
+          <SolutionViews key={JSON.stringify(entry)} question={question} entry={entry} />
         </section>
       )}
 
@@ -254,7 +249,7 @@ export function QuestionDetail({ questionId, fromPaperId }: QuestionDetailProps)
         {papers.length ? (
           <ul className="mt-4 space-y-2">
             {papers.map((paper) => (
-              <li key={paper.paper_id}>
+              <li key={`${paper.paper_id}:${paper.source_order}`}>
                 <Link href={`/papers/${paper.paper_id}`} className="flex flex-wrap justify-between gap-2 rounded-lg border border-slate-200 p-3 text-sm hover:bg-slate-50">
                   <span className="font-medium text-slate-900">{paper.paper_title}</span>
                   <span className="text-slate-500">{paper.question_no ? `原卷题号 ${paper.question_no}` : paper.source_citation}</span>

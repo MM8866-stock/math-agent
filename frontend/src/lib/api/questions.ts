@@ -13,6 +13,7 @@ import type {
   QuestionPaperDto,
   QuestionPatchDto,
   QuestionProcessingDto,
+  QuestionSolutionSourcesDto,
   SimilarQuestionsResponse,
 } from './types'
 
@@ -28,6 +29,14 @@ export async function listQuestions(params: QuestionListParams = {}) {
 /** 获取单个题目详情。 */
 export async function getQuestion(questionId: string) {
   const { data } = await api.get<QuestionDto>(`/questions/${questionId}`)
+  return data
+}
+
+/** 只列出当前正式题已发布的原解析来源，不请求图片。 */
+export async function getQuestionSolutionSources(questionId: string, signal: AbortSignal) {
+  const { data } = await api.get<QuestionSolutionSourcesDto>(
+    `/questions/${encodeURIComponent(questionId)}/solution-sources`, { signal },
+  )
   return data
 }
 
