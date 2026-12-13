@@ -143,6 +143,8 @@ def _reprint_tokens(text: str) -> list[tuple[str, ...]] | None:
             if "\\" in part:
                 return None
             part = part.translate(_PUNCTUATION)
+            # 中文分句间的半角句点。排除小数、拉丁缩写及公式中的点。
+            part = re.sub(r"(?<=[\u4e00-\u9fff])\.(?=[\u4e00-\u9fff])", "。", part)
             # 小问另起一行时允许前文少一个中文句号，不触碰数字中的小数点。
             part = re.sub(r"。(?=[ \t]*\n\s*\(\d+\))", "", part)
             if i == len(parts) - 1:
@@ -163,6 +165,10 @@ def _compatible(row, decision, original, question_no):
         return "graphic_field" in original and "unknown" not in (source["field"], target["field"])
     if source["field"] not in {"stem", "option"} or source["field"] != target["field"]:
         return False
+    # 同标签、同原文且保留侧已验证序号时，复印侧漏标前缀不改变原件；不猜测或剥离裸序号。
+    if (source["field"] == "option" and target.get("source_prefix") and not source.get("source_prefix")
+            and source["source_text"].strip() == target["source_text"].strip()):
+        return True
     # 不用“相似”做删除依据，仅接受已证明数学结构与文字完全一致的排版/公式封装差异。
     def body(segment):
         value = segment["source_text"].removeprefix(segment.get("source_prefix", "")).strip()

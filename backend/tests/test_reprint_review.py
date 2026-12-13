@@ -318,6 +318,7 @@ def test_reprint_layout_change_keeps_original_formula_and_extra_condition():
     ("焦点在 x 轴上，求 m", "焦点在 $x$ 轴上, 求 $m$"),
     ("$f(x) = x^{2} + e^{x} + e^{-x}$", "$f(x) = x^2 + e^x + e^{-x}$"),
     ("平行的（）", "平行的 ( )"),
+    ("三点共线.若存在", "三点共线。若存在"),
     ("$A_{1}B$ 与 $AC$", "$A_{1} B$ 与 $A C$"),
     ("已知 $m \\perp n$。\n(1) 求角 A 的大小;", "已知 $m \\perp n$\n(1) 求角 A 的大小;"),
     (r"已知 $m \perp n$。", r"已知 $m \perp n$"),
@@ -337,6 +338,7 @@ def test_model_confirmed_reprint_can_differ_in_typesetting(original, reprint):
     ("观测值 3.14", "观测值 3 .14"),
     ("取值为 3.", "取值为 3"),
     ("取值为 $3.14$", "取值为 $314$"),
+    ("三点共线.若存在 $x=3.14$", "三点共线。若存在 $x=3。14$"),
     ("$a<b$！", "$a<b!$"),
     (r"$A\quad B$", "$AB$"),
     (r"$\text{I AM}$", r"$\text{IAM}$"),
@@ -358,6 +360,26 @@ def test_model_cannot_drop_changed_math_or_conditions(original, reprint):
     labels["p2s"]["text_segments"][0]["source_text"] = reprint
     apply_decisions(labels, payload["questions"], decisions())
     assert labels["p2s"]["reprint_review"][0]["status"] == "uncertain"
+
+
+@pytest.mark.parametrize("case", ["missing_copy_prefix", "missing_original_prefix", "changed_number", "other_label"])
+def test_reprint_missing_option_prefix_requires_verified_matching_original(case):
+    labels, payload = labels_and_payload()
+    original = labels["p1o"]["text_segments"][0]
+    copy = labels["p2o"]["text_segments"][0]
+    original["source_text"] = copy["source_text"] = "A. 0个 "
+    if case == "missing_original_prefix":
+        original.pop("source_prefix")
+    else:
+        copy.pop("source_prefix")
+    if case == "changed_number":
+        copy["source_text"] = "A. 1个 "
+    if case == "other_label":
+        copy["option_label"] = "B"
+    apply_decisions(labels, payload["questions"], decisions())
+    assert labels["p2o"]["reprint_review"][0]["status"] == (
+        "duplicate" if case == "missing_copy_prefix" else "uncertain"
+    )
 
 
 def test_reprint_options_preserve_interval_endpoint_changes():
