@@ -1327,7 +1327,15 @@ def _publish_mineru_candidates(db, attempt, results, revision, bundle_hashes, mo
         if action["op"] == "keep":
             _bind_reused_candidate(action["candidate"], action["result"], revision)
         elif action["op"] == "insert":
-            _insert_mineru_candidate(db, job, action["result"])
+            inserted = _insert_mineru_candidate(db, job, action["result"])
+            if (previous := action.get("previous_review")) is not None:
+                # 材料实质变化，不能盲目迁移旧排除关系，也不能让新稿自动覆盖人工稿。
+                inserted.split_evidence = {
+                    **inserted.split_evidence, "requires_human_review": True,
+                    "previous_review_candidate_id": str(previous.id),
+                    "problems": list(dict.fromkeys([*inserted.split_evidence["problems"], "reviewed_source_changed"])),
+                }
+                inserted.hard_gate_failed = True
             changed = True
     states = dict(job.stage_states or {})
     state = dict(states.get("extracting_questions") or {})
@@ -1497,6 +1505,7 @@ def _split_evidence(job, result: dict, figures: list[dict[str, str]], *, candida
         # 新规则任务的正常复用不等于人工异常；真实 problems 与来源硬门禁继续独立生效。
         **({"requires_human_review": True} if is_reuse and "reuse" in result and not rule_assembly else {}),
         **({"assembly": assembly, "extraction_method": "deterministic_block_roles"} if assembly else {}),
+        **({"reprint_review": assembly["reprint_review"]} if assembly and assembly.get("reprint_review") else {}),
         "model": {"kind": "program", "name": "deterministic_block_roles", "version": assembly["version"]} if assembly else {
             "binding_id": binding.get("binding_id"),
             "config_version": binding.get("config_version"),

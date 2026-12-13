@@ -10,11 +10,18 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from app.schemas.figures import QuestionFigure
 
 
+class CandidateFigurePatch(QuestionFigure):
+    """排除只改变候选展示；来源由服务端记账，不允许客户端伪造 AI 决定。"""
+
+    duplicate_of: uuid.UUID | None = None
+    duplicate_reason: str | None = Field(default=None, min_length=1, max_length=1000)
+
+
 class CandidatePatch(BaseModel):
     """候选题内容局部更新请求，必须带乐观锁 version。
 
-    bundle_hash/content_hash 仅在改动图像选项关联（MinerU 候选配图带
-    option_label）时必填；常规旧文本编辑不带摘要保持兼容。
+    改动图像选项关联或标记/恢复重印图时需同时提供材料与内容摘要；
+    常规旧文本编辑不带摘要保持兼容。
     """
     model_config = ConfigDict(extra="forbid")
 
@@ -26,7 +33,7 @@ class CandidatePatch(BaseModel):
     solution_text: str | None = None
     notes_text: str | None = None
     formulas: Any | None = None
-    figures: list[QuestionFigure] | None = None
+    figures: list[CandidateFigurePatch] | None = None
     bundle_hash: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     content_hash: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 

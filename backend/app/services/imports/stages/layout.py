@@ -12,6 +12,7 @@ from app.services.imports.worker_leases import attempt_owner
 
 import asyncio
 import base64
+from collections import Counter
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
@@ -41,10 +42,13 @@ from app.services.imports.layout_geometry import content_diagnostics
 from app.services.imports.layout_labels import LABEL_SCHEMA_VERSION_V4, V4_INSTRUCTION, manifest_from_block_labels
 from app.services.imports.layout_graphic_semantics import LABEL_SCHEMA_VERSION_V5
 from app.services.imports.layout_labels_v5 import V5_INSTRUCTION
-from app.services.imports.layout_labels_v6 import V6_INSTRUCTION, V6_SOURCE_COMPLETE_INSTRUCTION, V6_SOURCE_COMPLETE_V1_INSTRUCTION
+from app.services.imports.layout_labels_v6 import (
+    V6_INSTRUCTION, V6_SOURCE_COMPLETE_INSTRUCTION, V6_SOURCE_COMPLETE_V1_INSTRUCTION,
+    V6_SOURCE_COMPLETE_V2_INSTRUCTION, reprint_instruction,
+)
 from app.services.imports.layout_label_diagnostics import correction_feedback
 from app.services.imports.layout_text_semantics import (
-    LABEL_CONTRACT_SOURCE_COMPLETE, binding_text, label_contract_supported, notes_binding_instruction,
+    LABEL_CONTRACT_SOURCE_COMPLETE, LABEL_CONTRACT_SOURCE_COMPLETE_V2, binding_text, label_contract_supported, notes_binding_instruction,
 )
 from app.services.imports.layout_windowing import (
     LayoutWindow,
@@ -671,6 +675,111 @@ def _fail(db: Session, attempt: dict, exc: Exception) -> None:
     db.commit()
 
 
+def _reprint_limits(model, max_chars, budgets):
+    from app.services.imports.reprint_review import ReviewLimits
+
+    context = getattr(model, "context_window", None)
+    output = getattr(model, "max_output_tokens", 0)
+    return ReviewLimits(
+        max_chars=min(max_chars, model.max_input_chars),
+        max_bytes=int(budgets.get("max_reference_bytes", _MAX_REFERENCE_BYTES)),
+        input_tokens=max(0, context - output) if context is not None else None,
+    )
+
+
+def _reprint_code(outcomes):
+    codes = set(outcomes.values())
+    return next(iter(codes)) if len(codes) == 1 else "REPRINT_REVIEW_PARTIAL"
+
+
+def _call_reprint_batch(db, attempt, model, batch, *, call_budget):
+    from app.services.imports.reprint_review import REVIEW_PROMPT, apply_batch_decisions
+
+    before = attempt.get("external_calls", 0)
+    content = batch.content()
+    observation = {
+        "repair_mode": "reprint_review", "question_count": len(batch.owners),
+        "input_sha256": _label_hash(content), "prompt_sha256": hashlib.sha256(REVIEW_PROMPT.encode()).hexdigest(),
+        "input_chars": batch.input_chars, "estimated_input_tokens": batch.estimated_input_tokens,
+        "reference_images": len(batch.images),
+    }
+    token = _LABEL_CALL_OBSERVATION.set(observation)
+    try:
+        response = _call(
+            attempt, lambda: _chat(model, REVIEW_PROMPT, content, reject_duplicate_keys=True, label_call=True),
+            db=db, call_budget=call_budget,
+        )
+        observation.setdefault("response_sha256", _label_hash(response))
+        results = apply_batch_decisions(
+            attempt["verified_labels"], attempt["raw_labels"]["questions"], batch.owners, response,
+        )
+    except ImportStageSuperseded:
+        raise
+    except (ValueError, ImportStageError, httpx.HTTPError, TimeoutError, ConnectionError) as exc:
+        # 原始提名已经逐项封为 uncertain，不把截断、错误配对或网关失败当作通过。
+        exhausted = isinstance(exc, ImportStageError) and exc.code == "REGION_LAYOUT_BUDGET"
+        results = dict.fromkeys(batch.owners, "REPRINT_REVIEW_BUDGET" if exhausted else "REPRINT_REVIEW_FAILED")
+    finally:
+        _LABEL_CALL_OBSERVATION.reset(token)
+    if attempt.get("external_calls", 0) > before:
+        _record_label_diagnostic(db, attempt, observation, {}, code=_reprint_code(results))
+    return results
+
+
+def _review_reprints(db, attempt, pdf_bytes, leaves, *, images_ok, max_chars, budgets, call_budget):
+    """整卷终验后才跨窗口比对；不挪用新预算，每题至多核对一次，局部失败留待人工。"""
+    labels = attempt.get("verified_labels") or {}
+    owners = {row["owner_key"] for row in labels.values() if row.get("reprint_review")}
+    if not owners:
+        return
+    from app.services.imports.reprint_review import review_batches
+
+    before = attempt.get("external_calls", 0)
+    outcomes = {}
+    if before < call_budget:
+        snapshot = attempt["stage_inputs"].get("layout_binding")
+        needs_images = images_ok and any(
+            "graphic_field" in row and row["owner_type"] == "question" and row["owner_key"] in owners
+            for row in labels.values()
+        )
+        model = load_frozen_model(db, snapshot, purpose=LAYOUT_PURPOSE, images=needs_images)
+        limits = _reprint_limits(model, max_chars, budgets)
+        for index, batch in enumerate(review_batches(
+            labels, leaves, pdf_bytes, images_ok=images_ok, limits=limits, outcomes=outcomes,
+        )):
+            if index:
+                # 每次出站前重新核验冻结绑定和当前容量。运行中缩容不能让已规划的大批越界。
+                model = load_frozen_model(db, snapshot, purpose=LAYOUT_PURPOSE, images=bool(batch.images))
+                if not _reprint_limits(model, max_chars, budgets).fits(batch):
+                    outcomes.update(dict.fromkeys(batch.owners, "REPRINT_REVIEW_LIMIT"))
+                    continue
+            results = _call_reprint_batch(db, attempt, model, batch, call_budget=call_budget)
+            outcomes.update(results)
+            if "REPRINT_REVIEW_BUDGET" in results.values() or attempt["external_calls"] >= call_budget:
+                break
+    for owner in owners:
+        outcomes.setdefault(owner, "REPRINT_REVIEW_BUDGET")
+    # 只保留可解释的固定原因，绝不把网关原始异常或响应写入候选。
+    reasons = {
+        "REPRINT_REVIEW_BUDGET": "定位调用预算已用尽，本题复印内容待人工核对",
+        "REPRINT_REVIEW_LIMIT": "本题完整图文超过单次核对预算，已保留原文",
+        "REPRINT_IMAGES_UNAVAILABLE": "定位模型不能接收本题原图，待人工核对",
+        "REPRINT_CROP_UNAVAILABLE": "本题原图无法完整渲染，待人工核对",
+        "REPRINT_REVIEW_FAILED": "本题核对未完成或结果不完整，待人工核对",
+    }
+    rows = []
+    for row in labels.values():
+        for item in row.get("reprint_review", []):
+            if reason := reasons.get(outcomes[row["owner_key"]]):
+                item["reason"] = reason
+            rows.append(item)
+    attempt["layout_stats"]["reprint_review"] = {
+        "code": _reprint_code(outcomes), "questions": len(owners), "calls": attempt.get("external_calls", 0) - before,
+        "outcomes": dict(Counter(outcomes.values())),
+        **{key: sum(item["status"] == key for item in rows) for key in ("duplicate", "distinct", "uncertain")},
+    }
+
+
 def _locate_mineru(db: Session, attempt: dict, pdf_bytes: bytes) -> dict:
     """只读已验证 MinerU 块并按任务冻结协议归题，不回退原生 PDF 块或视觉矩形。"""
 
@@ -893,6 +1002,8 @@ def _locate_mineru(db: Session, attempt: dict, pdf_bytes: bytes) -> dict:
             attempt["part_evidence"] = extras.get("part_evidence", [])
             attempt["layout_stats"] = {**stats, **extras.get("stats", {})}
             attempt["layout_diagnostics"] = [*(adapted.get("diagnostics") or []), *(extras.get("diagnostics") or [])]
+            _review_reprints(db, attempt, pdf_bytes, leaves, images_ok=images_ok, max_chars=max_chars,
+                             budgets=budgets, call_budget=_attempt_budget(attempt))
             attempt["route_note"] = _label_note(attempt["layout_stats"])
             _route_result(attempt, route, "succeeded")
             return manifest
@@ -1144,6 +1255,7 @@ def _label_instruction(label_schema_version: str, label_contract_version: str | 
     if label_schema_version == LABEL_SCHEMA_VERSION_V6 and label_contract_version is not None:
         return (
             V6_SOURCE_COMPLETE_INSTRUCTION if label_contract_version == LABEL_CONTRACT_SOURCE_COMPLETE
+            else V6_SOURCE_COMPLETE_V2_INSTRUCTION if label_contract_version == LABEL_CONTRACT_SOURCE_COMPLETE_V2
             else V6_SOURCE_COMPLETE_V1_INSTRUCTION
         )
     instructions = {LABEL_SCHEMA_VERSION_V4: V4_INSTRUCTION, LABEL_SCHEMA_VERSION_V5: V5_INSTRUCTION,
@@ -1177,7 +1289,7 @@ async def _request_window_labels(
     )
     return await _chat(
         model,
-        WINDOWED_V6_SOURCE_COMPLETE_INSTRUCTION + notes_binding_instruction(label_contract_version),
+        WINDOWED_V6_SOURCE_COMPLETE_INSTRUCTION + notes_binding_instruction(label_contract_version) + reprint_instruction(label_contract_version),
         content,
         reject_duplicate_keys=True,
         label_call=True,
@@ -1206,7 +1318,7 @@ def _locate_mineru_windowed(
     per_window_budget = _attempt_budget(attempt)
     total_call_budget = min(len(windows) * per_window_budget, _MAX_WINDOWED_CALLS)
     max_ref_bytes = int(budgets.get("max_reference_bytes", _MAX_REFERENCE_BYTES))
-    window_instruction = WINDOWED_V6_SOURCE_COMPLETE_INSTRUCTION + notes_binding_instruction(contract)
+    window_instruction = WINDOWED_V6_SOURCE_COMPLETE_INSTRUCTION + notes_binding_instruction(contract) + reprint_instruction(contract)
 
     window_payloads: list[dict] = []
     accumulated_payload: dict | None = None
@@ -1462,6 +1574,8 @@ def _locate_mineru_windowed(
         "window_page_ranges": [[w.page_numbers[0], w.page_numbers[-1]] for w in windows],
     }
     attempt["layout_diagnostics"] = [*(adapted.get("diagnostics") or []), *(extras.get("diagnostics") or [])]
+    _review_reprints(db, attempt, pdf_bytes, leaves, images_ok=images_ok, max_chars=max_chars,
+                     budgets=budgets, call_budget=total_call_budget)
     attempt["route_note"] = _label_note(attempt["layout_stats"])
     final_route = "mineru_block_labels" if used_any_images else "mineru_text_labels"
     _route_result(attempt, final_route, "succeeded")

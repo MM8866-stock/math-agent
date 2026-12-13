@@ -32,6 +32,8 @@ from app.schemas.process_policy import REVIEW_THINKING_FIELDS
 from app.services.imports.ai_review_config import (
     AI_REVIEW_PROMPT_VERSION,
     AI_REVIEW_SCHEMA,
+    PDF_CONTENT_POLICY,
+    PDF_THINKING_POLICY,
     RECOGNITION_STRATEGY,
     RULE_ASSEMBLY_MODE,
     RULE_ASSEMBLY_STRATEGY,
@@ -453,6 +455,14 @@ async def _freeze_region_selection(
             "secondary_review_unconfigured", "secondary_review_disabled",
         } else "secondary_review_unavailable" if secondary is None else None,
     }
+    if assembled:
+        review = fields["ai_review"]
+        from app.services.imports.ai_review_config import PDF_RECEIPT_POLICY
+        review["content_consistency_policy"] = PDF_CONTENT_POLICY
+        review["receipt_policy"] = PDF_RECEIPT_POLICY
+        if review["binding"].get("pdf_dynamic_thinking") is True:
+            review["initial_thinking_policy"] = PDF_THINKING_POLICY
+            review["binding"] = {key: value for key, value in review["binding"].items() if key != "pdf_dynamic_thinking"}
     ai_review_enabled(fields)
     return fields
 
@@ -542,6 +552,9 @@ def load_frozen_model(db, snapshot: object, *, purpose: str, images: bool) -> Sp
         revision_id=revision.id,
         context_window=parameters["context_window"],
         default_thinking_level=parameters.get("default_thinking_level"),
+        thinking_levels=(tuple(parameters["thinking_levels"])
+                         if parameters.get("supports_reasoning") is True and isinstance(parameters.get("thinking_levels"), list)
+                         else ()),
         thinking_level=(
             parameters.get("thinking_level")
             if parameters.get("thinking_level") not in (None, "", "inherit")
@@ -773,6 +786,7 @@ async def _resolve_binding(db, purpose, *, images, review_pipeline: str | None =
             return None, "模型服务商或凭证不可用"
         policy = await current_policy(db, role, operation=purpose)
         parameters = {**policy.parameters, "api_path": (binding.parameters or {}).get("api_path", "/chat/completions")}
+        dynamic = parameters.pop("pdf_dynamic_thinking", False)
         if purpose == REVIEW_PURPOSE:
             zjw = review_pipeline == PIPELINE_ZJW_QUESTION
             level = parameters["zjw_thinking_level" if zjw else "pdf_thinking_level"]
@@ -809,4 +823,6 @@ async def _resolve_binding(db, purpose, *, images, review_pipeline: str | None =
         "request_parameters": parameters,
         "process_policy_version": policy.version,
         "model_capabilities": capabilities,
+        **({"pdf_dynamic_thinking": True} if (purpose == REVIEW_PURPOSE and review_pipeline == PIPELINE_MINERU_REGION
+                                              and dynamic is True) else {}),
     }, None

@@ -5,6 +5,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    StrictBool,
     StrictFloat,
     StrictInt,
     StrictStr,
@@ -29,7 +30,7 @@ from app.schemas.settings import (
 )
 from app.utils.errors import BusinessError, ErrorCode
 
-Scalar = StrictInt | StrictFloat | StrictStr
+Scalar = StrictInt | StrictFloat | StrictStr | StrictBool
 REVIEW_THINKING_FIELDS = ("pdf_thinking_level", "zjw_thinking_level")
 
 
@@ -96,6 +97,8 @@ def parameter_defaults(purpose: str) -> dict:
 def validate_parameters(purpose: str, values: dict) -> dict:
     defaults = parameter_defaults(purpose)
     fixed = fixed_parameters(purpose)
+    if any(type(value) is bool and key != "pdf_dynamic_thinking" for key, value in values.items()):
+        raise BusinessError(ErrorCode.PROCESS_POLICY_INVALID, "非开关参数不能使用布尔值")
     if set(values) - set(defaults) or any(
         key in values and values[key] != value for key, value in fixed.items()
     ):

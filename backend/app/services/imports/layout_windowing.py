@@ -26,6 +26,7 @@ from app.services.imports.layout_labels_v6 import V6_SOURCE_COMPLETE_V1_INSTRUCT
 from app.services.imports.layout_text_semantics import (
     LABEL_CONTRACT_SOURCE_COMPLETE,
     LABEL_CONTRACT_SOURCE_COMPLETE_V1,
+    NOTES_CONTRACTS,
     LABEL_SCHEMA_VERSION_V6,
     binding_text,
     expand_text_binding,
@@ -436,7 +437,7 @@ def validate_window_payload_v6(
     - 允许本窗新建共享材料暂未在本窗被引用（由后续窗引用，最终整卷权威终验把关悬空材料）。
     """
 
-    require_notes_headings = label_contract_version == LABEL_CONTRACT_SOURCE_COMPLETE
+    require_notes_headings = label_contract_version in NOTES_CONTRACTS
 
     def fail(message: str, *, code: str = "WINDOW_LABELS_INVALID", extra_issues: list[dict] | None = None):
         diag = label_result_diagnostics(payload, window_blocks, valid=False, require_notes_headings=require_notes_headings)
@@ -449,7 +450,7 @@ def validate_window_payload_v6(
             diag["code"] = code
         return False, message, diag
 
-    if label_contract_version not in (LABEL_CONTRACT_SOURCE_COMPLETE_V1, LABEL_CONTRACT_SOURCE_COMPLETE):
+    if label_contract_version not in (LABEL_CONTRACT_SOURCE_COMPLETE_V1, *NOTES_CONTRACTS):
         return fail("分页窗口不支持任务冻结的定位契约")
     if not isinstance(payload, dict) or payload.get("schema_version") != LABEL_SCHEMA_VERSION_V6:
         return fail("标签协议版本不受支持")
@@ -605,10 +606,13 @@ def validate_window_payload_v6(
             return "文字绑定未精确覆盖所属文字块"
         return None
 
+    question_keys = _V6_QUESTION_KEYS
+    if label_contract_version == LABEL_CONTRACT_SOURCE_COMPLETE:
+        question_keys = question_keys | {"reprint_block_ids"}
     seen_window_qkeys: set[str] = set()
     for q_idx, q in enumerate(raw_questions):
         q_path = f"$.questions[{q_idx}]"
-        if not isinstance(q, dict) or set(q) - _V6_QUESTION_KEYS or "blocks" not in q:
+        if not isinstance(q, dict) or set(q) - question_keys or "blocks" not in q:
             return fail(f"题目[{q_idx}]包含非法字段或缺少块分组")
         qkey = q.get("question_key")
         if not isinstance(qkey, str) or not _KEY_RE.fullmatch(qkey) or qkey in seen_window_qkeys:
@@ -647,6 +651,11 @@ def validate_window_payload_v6(
                 total_q_blocks += 1
                 if role == "question_start":
                     start_count += 1
+        suspects = q.get("reprint_block_ids", [])
+        allowed = {bid for role, ids in groups.items() if role != "question_start" for bid in ids}
+        if (not isinstance(suspects, list) or any(not isinstance(bid, str) or bid not in allowed for bid in suspects)
+                or len(suspects) != len(set(suspects))):
+            return fail("复印标记必须是本窗同题唯一的非起点块")
         if total_q_blocks == 0:
             return fail(f"题目 {qkey} 在当前窗口没有任何块，请勿输出空题目")
         if qkey in prior_question_keys:
@@ -768,6 +777,9 @@ def merge_window_payloads_v6(payloads: list[dict]) -> dict:
                     target["blocks"].setdefault(role, []).extend(ids)
                 target["graphic_bindings"].extend(deepcopy(raw_q.get("graphic_bindings") or []))
                 target["text_bindings"].extend(deepcopy(raw_q.get("text_bindings") or []))
+
+            if raw_q.get("reprint_block_ids"):
+                questions_by_key[qkey].setdefault("reprint_block_ids", []).extend(raw_q["reprint_block_ids"])
 
         for raw_m in window_payload.get("shared_materials") or []:
             mkey = raw_m["material_key"]

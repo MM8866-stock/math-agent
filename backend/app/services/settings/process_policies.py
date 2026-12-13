@@ -20,7 +20,7 @@ def _require_chat_role(role):
 
 
 def _editable(role):
-    return REVIEW_THINKING_FIELDS if role == REVIEW_PURPOSE else ("thinking_level",)
+    return (*REVIEW_THINKING_FIELDS, "pdf_dynamic_thinking") if role == REVIEW_PURPOSE else ("thinking_level",)
 
 
 def _effective_parameters(purpose, row):
@@ -30,10 +30,16 @@ def _effective_parameters(purpose, row):
         values.update(parameter_defaults(SECONDARY_REVIEW_PURPOSE))
         values["prompt_version"] = parameter_defaults(METADATA_REVIEW_PURPOSE)["prompt_version"]
     if row.purpose != REVIEW_PURPOSE or purpose == REVIEW_PURPOSE:
-        fields = _editable(row.purpose)
+        fields = REVIEW_THINKING_FIELDS if row.purpose == REVIEW_PURPOSE else _editable(row.purpose)
         if not isinstance(row.parameters, dict) or not all(isinstance(row.parameters.get(key), str) for key in fields):
             raise BusinessError(ErrorCode.CONFIG_UNAVAILABLE, "当前角色缺少思考强度设置，请检查数据库迁移")
         values.update({key: row.parameters[key] for key in fields})
+        if purpose == REVIEW_PURPOSE:
+            # 旧策略行无需迁移或补写；缺值不启用，不能把字符串 "false" 当成真值。
+            dynamic = row.parameters.get("pdf_dynamic_thinking", False)
+            if type(dynamic) is not bool:
+                raise BusinessError(ErrorCode.CONFIG_UNAVAILABLE, "PDF 动态初审开关无效")
+            values["pdf_dynamic_thinking"] = dynamic
     return values
 
 
@@ -115,6 +121,9 @@ async def patch_policy(db, purpose, body, actor):
         )
     current_values = _effective_parameters(purpose, row)
     values = validate_parameters(purpose, {**current_values, **body.parameters})
+    if (purpose == REVIEW_PURPOSE and values["pdf_dynamic_thinking"]
+            and values["pdf_thinking_level"] in {"inherit", "off", "minimal"}):
+        raise BusinessError(ErrorCode.PROCESS_POLICY_INVALID, "开启 PDF 动态初审前请明确选择 low 或更高的思考上限")
     if values == current_values:
         return to_dto(row)
     row.parameters = {key: values[key] for key in _editable(purpose)}

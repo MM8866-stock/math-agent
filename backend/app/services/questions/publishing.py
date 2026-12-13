@@ -22,11 +22,15 @@ from app.services.questions.figure_references import (
     replace_question_figure_references_sync,
     validate_question_figures_sync,
 )
+from app.services.questions.figure_duplicates import (
+    effective_figures, has_relations, source_figures, validate_candidate_relations,
+)
 from app.services.questions.figure_roles import figures_with_source_roles
 from app.services.questions.option_figures import (
     require_option_figure_binding,
     structured_option_entries,
 )
+from app.services.questions.review_consistency import current_pdf_issue
 from app.services.questions.review_text import clean_option_list
 from app.services.questions.source_review import (
     approval_blockers,
@@ -105,6 +109,13 @@ def publish_candidate(
         raise PublishingError("regenerated candidates require human review")
     job = _publish_job(db, job_id)
     ai_review = ai_review_enabled(getattr(job, "stage_inputs", None))
+    if has_relations(getattr(candidate, "figures", None)) and kind != "review_required":
+        if not is_mineru_region_job(getattr(job, "stage_inputs", None)):
+            raise PublishingError("排除重复图前必须核验当前试卷材料")
+        if system_approval is not None and (not ai_review or any(
+            row.get("duplicate_of") and row.get("duplicate_origin") != "ai" for row in candidate.figures
+        )):
+            raise PublishingError("排除重复图须独立复审或人工确认")
     if ai_review and (candidate.import_job_id != job.id or paper_id != job.paper_id):
         raise PublishingError("system review candidate does not belong to this import")
     if recognition_requires_human(getattr(job, "stage_inputs", None)) and kind != "review_required":
@@ -172,7 +183,7 @@ def publish_candidate(
         return Publication(existing.question_id, existing)
     figures = validate_question_figures_sync(
         db,
-        figures_with_source_roles(candidate.figures, candidate.split_evidence),
+        effective_figures(figures_with_source_roles(candidate.figures, candidate.split_evidence)),
         import_job_id=candidate.import_job_id,
     )
     try:
@@ -308,7 +319,7 @@ def _require_system_approval(job, candidate, kind: str, approval: dict) -> None:
     if not isinstance(policy, dict) or approval.get("review_policy_version") != policy.get("version"):
         raise PublishingError("system approval policy is stale")
     evidence = candidate.split_evidence or {}
-    if approval_blockers(candidate) or evidence.get("problems"):
+    if current_pdf_issue(candidate, job) or approval_blockers(candidate) or evidence.get("problems"):
         raise PublishingError("candidate requires manual review")
     if route_quality(candidate, ReviewPolicySnapshot.from_state(policy)).kind != "active":
         raise PublishingError("candidate requires manual quality review")
@@ -431,7 +442,15 @@ def unresolved_zjw_content_assets(bundle: dict, candidate, evidence: dict, *, jo
 def _require_mineru_source(db, job, candidate, *, context=None) -> None:
     evidence = candidate.split_evidence if isinstance(candidate.split_evidence, dict) else {}
     has_option_figures = any(isinstance(item, dict) and item.get("option_label") for item in candidate.figures or [])
-    if has_option_figures:
+    duplicate_figures = has_relations(candidate.figures)
+    if duplicate_figures:
+        if content_hash_of(candidate) != evidence.get("content_hash"):
+            raise PublishingError("重复图决定与当前内容不一致")
+        try:
+            validate_candidate_relations(candidate)
+        except ValueError as exc:
+            raise PublishingError(str(exc)) from exc
+    if has_option_figures or duplicate_figures:
         from app.services.questions.figure_references import validate_candidate_figure_sources_sync
         # 选项图来源核验复用当前请求共享的材料 memo，避免重复读盘/渲染同一份来源图。
         previous_context = db.info.get("source_material_context") if hasattr(db, "info") else None
@@ -440,7 +459,8 @@ def _require_mineru_source(db, job, candidate, *, context=None) -> None:
         try:
             validate_candidate_figure_sources_sync(db, candidate, candidate.figures)
         except BusinessError as exc:
-            raise PublishingError("option figure does not match current question source") from exc
+            raise PublishingError("duplicate figure does not match current question source" if duplicate_figures
+                                  else "option figure does not match current question source") from exc
         finally:
             if context is not None and hasattr(db, "info"):
                 if previous_context is None:
@@ -568,7 +588,8 @@ def _require_mineru_source(db, job, candidate, *, context=None) -> None:
     for ref in refs:
         if not isinstance(ref, dict) or not ref.get("artifact_id"):
             raise PublishingError("source figure asset is missing")
-    figures = validate_question_figures_sync(db, candidate.figures, import_job_id=candidate.import_job_id)
+    # 覆盖检查必须包括不展示的原图，不能因排除而豁免来源核验。
+    figures = validate_question_figures_sync(db, source_figures(candidate.figures), import_job_id=candidate.import_job_id)
     owned = {item["artifact_id"] for item in figures or []}
     for ref in refs:
         if str(ref["artifact_id"]) not in owned:
@@ -576,7 +597,7 @@ def _require_mineru_source(db, job, candidate, *, context=None) -> None:
         _assert_source_asset(db, candidate, ref, evidence.get("bundle_hash"))
     if option_figure_gate_applies(candidate):
         try:
-            require_option_figure_binding(candidate.options_json, figures)
+            require_option_figure_binding(candidate.options_json, effective_figures(candidate.figures) if duplicate_figures else figures)
         except BusinessError as exc:
             raise PublishingError(exc.message) from exc
 

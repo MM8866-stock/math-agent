@@ -57,7 +57,7 @@ def manifest_from_block_labels(
     from app.services.imports.layout_graphic_semantics import LABEL_SCHEMA_VERSION_V5
 
     from app.services.imports.layout_text_semantics import (
-        LABEL_CONTRACT_SOURCE_COMPLETE, LABEL_SCHEMA_VERSION_V6, label_contract_supported,
+        NOTES_CONTRACTS, LABEL_SCHEMA_VERSION_V6, label_contract_supported,
     )
     from app.services.imports.layout_label_diagnostics import label_result_diagnostics
 
@@ -80,7 +80,7 @@ def manifest_from_block_labels(
     diagnostic = label_result_diagnostics(
         payload, blocks, valid=labels is not None,
         check_owner_roles=label_contract_version is not None and not replay_verified_artifact,
-        require_notes_headings=label_contract_version == LABEL_CONTRACT_SOURCE_COMPLETE,
+        require_notes_headings=label_contract_version in NOTES_CONTRACTS,
     )
     stats["label_diagnostic"] = diagnostic
     if label_schema_version == LABEL_SCHEMA_VERSION_V6:

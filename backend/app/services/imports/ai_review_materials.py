@@ -8,10 +8,17 @@ import logging
 from copy import deepcopy
 
 from app.services.imports.ai_review_contract import SCHEMA, ReviewFailure, public_model, review_echo_token
-from app.services.imports.ai_review_config import ZJW_RESOLUTION_POLICY, review_wire_schema
+from app.services.imports.ai_review_config import (
+    ZJW_RESOLUTION_POLICY, pdf_consistency, review_wire_schema,
+)
 from app.services.imports.ai_review_transcription_v6 import SYSTEM_PROMPT as V6_PROMPT
-from app.services.imports.ai_review_transcription_v7 import SYSTEM_PROMPT as V7_PROMPT, TRANSCRIPTION_V7_SCHEMA
+from app.services.imports.ai_review_transcription_v7 import (
+    BASE_SYSTEM_PROMPT, SYSTEM_PROMPT as V7_PROMPT, TRANSCRIPTION_V7_SCHEMA,
+)
 from app.services.imports.ai_review_figure_safety import VERIFIED_FORMULA_IMAGES, FigureBindingError, figure_mapping
+from app.services.imports.ai_review_reprints import (
+    REPRINT_PROMPT, REPRINT_TEXT_PROMPT, exclusion_pairs, review_hints, supports_exclusions,
+)
 from app.services.imports.limits import MAX_ASSET_BYTES, MAX_QUESTION_IMAGE_BYTES
 from app.services.imports.option_prefixes import option_display_preview, prefix_conflicts, source_body_markers
 from app.services.imports.recognition import PIPELINE_ZJW_QUESTION
@@ -108,7 +115,13 @@ def source_context(job) -> dict:
     """来自任务冻结输入，不由模型猜测版本或获取范围。"""
     inputs = job.stage_inputs or {}
     context = {"pipeline_version": inputs.get("pipeline_version"), "source_edition": inputs.get("source_edition")}
-    if (inputs.get("ai_review") or {}).get("resolution_policy") == ZJW_RESOLUTION_POLICY:
+    review = inputs.get("ai_review") or {}
+    if (inputs.get("pipeline_version") == "mineru-region-v1" and inputs.get("source_type") != "pdf_manual"
+            and "recognition_review" not in inputs):
+        for key in ("content_consistency_policy", "initial_thinking_policy"):
+            if key in review:
+                context[key] = review[key]
+    if review.get("resolution_policy") == ZJW_RESOLUTION_POLICY:
         context["resolution_policy"] = ZJW_RESOLUTION_POLICY
     return context
 
@@ -181,6 +194,8 @@ def recheck_materials(db, job, candidate, request: dict) -> None:
     ]
     context = source_context(job)
     if (context != request["source_context"] or omitted != verified_formulas or crops != expected_crops
+            or (context.get("pipeline_version") == "mineru-region-v1"
+                and review_hints(candidate.split_evidence or {}) != request["bundle"].get("reprint_review", []))
             or (context.get("resolution_policy") == ZJW_RESOLUTION_POLICY
                 and _solution_detection(candidate) != request["bundle"].get(SOLUTION_FIGURE_FIELD))
             or image_manifest({"images": images}) != image_manifest(request)):
@@ -287,7 +302,11 @@ def prepare_request(db, job, candidate, *, binding: dict) -> dict:
     context = source_context(job)
     public_bundle["option_body_markers"] = source_body_markers(bundle, student=context.get("source_edition") == "student")
     schema = review_wire_schema(job.stage_inputs.get("ai_review", {}))
-    prompt = V7_PROMPT if schema == TRANSCRIPTION_V7_SCHEMA else V6_PROMPT
+    prompt = V6_PROMPT
+    if schema == TRANSCRIPTION_V7_SCHEMA:
+        prompt = V7_PROMPT if pdf_consistency({"source_context": context, "bundle": public_bundle}) else BASE_SYSTEM_PROMPT
+    if context.get("pipeline_version") == "mineru-region-v1" and (hints := review_hints(evidence)):
+        public_bundle["reprint_review"] = hints
     if context.get("resolution_policy") == ZJW_RESOLUTION_POLICY:
         public_bundle[SOLUTION_FIGURE_FIELD] = _solution_detection(candidate)
         prompt += (
@@ -314,6 +333,10 @@ def prepare_request(db, job, candidate, *, binding: dict) -> dict:
         "source_context": context, "content_provenance": candidate_content_provenance(candidate),
         "bundle": public_bundle, "images": images, "model": public_model(binding),
     }
+    if schema == TRANSCRIPTION_V7_SCHEMA and (supports_exclusions(request) or public_bundle.get("reprint_review")):
+        prompt += REPRINT_TEXT_PROMPT
+        if supports_exclusions(request):
+            prompt += REPRINT_PROMPT
     request["echo_token"] = review_echo_token(request)
     # 仅投影模型所需的图文与归属信息，完整材料身份继续用于服务端裁决和重放。
     descriptor = {
@@ -326,7 +349,7 @@ def prepare_request(db, job, candidate, *, binding: dict) -> dict:
         "bundle": {
             key: public_bundle[key] for key in (
                 "question_no", "source_type", "answer_state", "solution_state", "answer_in_source", "solution_in_source",
-                "problems", "extract_asset_decisions", "graphic_semantics_version", "block_roles",
+                "problems", "extract_asset_decisions", "graphic_semantics_version", "block_roles", "reprint_review",
             ) if key in public_bundle
         },
     }
@@ -345,6 +368,8 @@ def prepare_request(db, job, candidate, *, binding: dict) -> dict:
     ]
     try:
         descriptor["candidate"]["figures"] = figure_mapping(request["candidate"], request["bundle"], images)
+        if existing := exclusion_pairs(request["candidate"], request):
+            descriptor["existing_figure_exclusions"] = existing
     except FigureBindingError as exc:
         # 不完整映射保持显式不确定，不向模型泄露原引用或以顺序制造 figure_id。
         descriptor["candidate"]["figures"] = []

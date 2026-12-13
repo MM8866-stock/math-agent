@@ -26,6 +26,9 @@ from app.services.questions.content_provenance import (
 )
 from app.services.questions.fingerprint import question_fingerprint
 from app.services.questions.embeddings import mark_embedding_content_changed
+from app.services.questions.figure_duplicates import (
+    effective_figures, has_relations, manual_relations, match_confirmed_sources, source_figures, validate_candidate_relations,
+)
 from app.services.questions.figure_references import (
     replace_question_figure_references,
     validate_question_figures,
@@ -229,11 +232,22 @@ async def update_candidate(
         from app.services.questions.option_figures import assert_option_identity
         assert_option_identity(values["options_json"])
     if "figures" in values:
+        patches = values["figures"]
+        editing_duplicates = has_relations(candidate.figures) or has_relations(patches)
+        if editing_duplicates:
+            assert_review_tokens(candidate, bundle_hash, content_hash)
+            from app.services.questions.source_review import content_hash_of
+            if not content_hash or content_hash != content_hash_of(candidate):
+                raise BusinessError(ErrorCode.VERSION_CONFLICT, "配图或审核内容已变化，请重新加载")
         values["figures"] = await validate_question_figures(
-            db,
-            values["figures"],
-            import_job_id=candidate.import_job_id,
+            db, source_figures(patches), import_job_id=candidate.import_job_id,
         )
+        if editing_duplicates:
+            try:
+                values["figures"] = manual_relations(candidate.figures, patches, values["figures"])
+                validate_candidate_relations(candidate, values)
+            except ValueError as exc:
+                raise BusinessError(ErrorCode.VALIDATION_ERROR, str(exc)) from exc
         # 改动图像选项关联（新旧任一端带 option_label）必须同时匹配材料与内容摘要，
         # 常规旧文本编辑不带摘要保持兼容。
         option_association = any(
@@ -243,10 +257,15 @@ async def update_candidate(
             isinstance(item, dict) and item.get("option_label")
             for item in (candidate.figures or [])
         )
-        if option_association and is_mineru_region_candidate(candidate):
+        if (editing_duplicates or option_association) and is_mineru_region_candidate(candidate):
             assert_review_tokens(candidate, bundle_hash, content_hash)
             from app.services.questions.figure_references import validate_candidate_figure_sources_sync
             await db.run_sync(lambda sync: validate_candidate_figure_sources_sync(sync, candidate, values["figures"]))
+    elif has_relations(candidate.figures):
+        try:
+            validate_candidate_relations(candidate, values)
+        except ValueError as exc:
+            raise BusinessError(ErrorCode.VALIDATION_ERROR, str(exc)) from exc
     if "question_type" in values and values["question_type"] is not None:
         values["question_type"] = coerce_enum(
             QuestionType,
@@ -378,7 +397,7 @@ async def approve_candidate(
             )
         figures = await validate_question_figures(
             db,
-            figures_with_source_roles(candidate.figures, candidate.split_evidence),
+            effective_figures(figures_with_source_roles(candidate.figures, candidate.split_evidence)),
             import_job_id=candidate.import_job_id,
         )
         from app.services.questions.option_figures import require_option_figure_binding
@@ -692,6 +711,11 @@ async def _approve_mineru_candidate(db, *, candidate, job, identity, bundle_hash
         current = locked if locked is not None and locked.matches(sync, job.id, identity=identity) else None
         fresh = current.job if current is not None else sync.get(ImportJob, job.id, populate_existing=True)
         bundle = _load_bundle_with_context(sync, fresh, candidate, expected_hash=bundle_hash)
+        if has_relations(getattr(candidate, "figures", None)):
+            try:
+                match_confirmed_sources(candidate.figures, candidate.split_evidence, bundle)
+            except ValueError as exc:
+                raise BusinessError(ErrorCode.VALIDATION_ERROR, str(exc)) from exc
         require_current_stem_formula_confirmation(sync, fresh, candidate, bundle)
 
     await db.run_sync(_load_bundle)

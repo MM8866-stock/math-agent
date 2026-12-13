@@ -716,6 +716,7 @@ class QuestionReviewParameters(_QuestionChatParameters):
     max_attempts: int = Field(default=5, ge=1, le=5, strict=True)
     retry_delay_seconds: int = Field(default=10, ge=0, le=60, strict=True)
     pdf_thinking_level: PolicyThinkingLevel = "minimal"
+    pdf_dynamic_thinking: bool = Field(default=False, strict=True)
     zjw_thinking_level: PolicyThinkingLevel = "off"
     response_format: Literal["json_object"] = "json_object"
     prompt_version: Literal["question-ai-review-v1"] = "question-ai-review-v1"

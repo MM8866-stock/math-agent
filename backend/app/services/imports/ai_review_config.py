@@ -15,12 +15,23 @@ SINGLE_VISION_STRATEGY = "single-vision-v1"
 REVIEW_POLICY = "ai-exception-review-v1"
 AI_REVIEW_SCHEMA = "question-ai-review-v1"
 AI_REVIEW_PROMPT_VERSION = "question-ai-review-v1"
+PDF_CONTENT_POLICY = "pdf-consistency-v1"
+PDF_RECEIPT_POLICY = "pdf-call-receipts-v1"
+PDF_THINKING_POLICY = "pdf-initial-thinking-v1"
 ZJW_RESOLUTION_POLICY = "zjw-reference-v1"
 SECONDARY_REVIEW_SKIP_REASONS = (
     "secondary_review_unconfigured", "secondary_review_disabled", "secondary_review_unavailable",
 )
 ZJW_MINERU_PROMPT_VERSION = "zjw-question-vision-v6"
 ZJW_SOLUTION_LOCATOR = "zjw-mineru-v1"
+
+
+def pdf_consistency(request: dict) -> bool:
+    """仅新建时显式冻结的 PDF 自动审核；不改变历史任务、人工录入或组卷网的审核依据。"""
+    context, bundle = request.get("source_context") or {}, request.get("bundle") or {}
+    return (context.get("pipeline_version") == "mineru-region-v1"
+            and context.get("content_consistency_policy") == PDF_CONTENT_POLICY
+            and bundle.get("source_type") != "pdf_manual" and "recognition_review" not in bundle)
 
 
 def _invalid(reason: str) -> BusinessError:
@@ -188,6 +199,15 @@ def ai_review_enabled(inputs: object) -> bool:
     ):
         raise _invalid("审核快照或提示词版本不受支持")
     schema = review_wire_schema(review)
+    if {"content_consistency_policy", "initial_thinking_policy", "receipt_policy"} & review.keys():
+        from app.services.imports.ai_review_transcription_v7 import TRANSCRIPTION_V7_SCHEMA
+
+        if (inputs.get("pipeline_version") != "mineru-region-v1" or schema != TRANSCRIPTION_V7_SCHEMA
+                or inputs.get("source_type") == "pdf_manual" or "recognition_review" in inputs
+                or review.get("content_consistency_policy") != PDF_CONTENT_POLICY
+                or review.get("receipt_policy", PDF_RECEIPT_POLICY) != PDF_RECEIPT_POLICY
+                or review.get("initial_thinking_policy", PDF_THINKING_POLICY) != PDF_THINKING_POLICY):
+            raise _invalid("图文核对与动态初审仅支持新版 PDF 自动审核")
     if "resolution_policy" in review:
         from app.services.imports.ai_review_transcription_v7 import TRANSCRIPTION_V7_SCHEMA
 

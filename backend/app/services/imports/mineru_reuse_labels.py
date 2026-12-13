@@ -17,8 +17,8 @@ from app.services.imports.reuse_versions import BLOCK_FIELDS_VERSION
 from app.utils.errors import BusinessError, ErrorCode
 
 _LABEL_FIELDS = ("block_id", "owner_type", "owner_key", "role", "reason")
-_SEMANTIC_LABEL_FIELDS = ("label_schema_version", "graphic_field", "option_label", "text_segments")
-_ROLE_FIELDS = {"part_id", "block_id", "owner_type", "owner_key", "role", "selection_rect", "role_locked"} | GRAPHIC_KEYS | {"text_segments", "label_schema_version"}
+_SEMANTIC_LABEL_FIELDS = ("label_schema_version", "graphic_field", "option_label", "text_segments", "reprint_review")
+_ROLE_FIELDS = {"part_id", "block_id", "owner_type", "owner_key", "role", "selection_rect", "role_locked"} | GRAPHIC_KEYS | {"text_segments", "label_schema_version", "reprint_review"}
 _MANUAL = {"manual_override", "manual_region"}
 
 
@@ -93,6 +93,14 @@ def read_label_context(db, job, regions):
     if original is None:
         raise _invalid("整卷块标签校验失败")
     expected = extras["labels"]
+    if any("reprint_review" in row for row in expected.values()):
+        # 原定位载荷只允许提名。用已验摘要的同一份标签重演核对，不在读取/重解析时另调模型。
+        from app.services.imports.reprint_review import apply_decisions
+        try:
+            decisions = [d for row in labels.values() if isinstance(row, dict) for d in row.get("reprint_review", [])]
+            apply_decisions(expected, raw["questions"], {"decisions": decisions})
+        except (TypeError, ValueError) as exc:
+            raise _invalid("复印核对与已验证归属不一致") from exc
     if set(labels) != set(expected) or any(
         not isinstance(row, dict)
         or any(row.get(k) != expected[key].get(k) for k in _LABEL_FIELDS)
@@ -172,6 +180,11 @@ def question_block_roles(question, parts, labels, manifest):
                 row["role_locked"] = True
             if isinstance(override.get("rect"), list):
                 row["selection_rect"] = list(override["rect"])
+            if "reprint_review" in label and owner_type == "question" and role != "question_start":
+                from app.services.imports.reprint_review import pending_decisions
+                # 框、角色或归属有过人工覆盖，原先的成对结论不能再当作排除授权。
+                revised = row.get("role_locked") or "selection_rect" in row or label.get("assignment_source") == "manual_revision"
+                row["reprint_review"] = pending_decisions(row) if revised else label["reprint_review"]
             rows.append(row)
     return validate_block_roles(rows, parts)
 
@@ -223,6 +236,15 @@ def validate_block_roles(rows, parts):
                         raise _invalid("文字绑定结构无效") from exc
                     if row["owner_type"] == "shared_material" and any(s["field"] not in {"stem", "unknown"} for s in segments):
                         raise _invalid("共享材料文字绑定无效")
+        if "reprint_review" in row:
+            from app.services.imports.reprint_review import validate_sealed_rows
+            if (row.get("label_schema_version") != LABEL_SCHEMA_VERSION_V6 or row["owner_type"] != "question"
+                    or row["role"] == "question_start"):
+                raise _invalid("复印核对的来源角色不合法")
+            try:
+                validate_sealed_rows(row)
+            except ValueError as exc:
+                raise _invalid("复印核对与来源块不一致") from exc
         result.append(dict(row))
     if seen != expected:
         raise _invalid()

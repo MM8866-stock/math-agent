@@ -11,6 +11,7 @@ from app.models import AuditEvent, CandidateStatus, ImportJobStatus
 from app.services.imports.ai_review_config import REVIEW_POLICY as AI_REVIEW_POLICY, ai_review_enabled
 from app.services.imports.review_mode import RULES_POLICY, automatic_review_enabled
 from app.services.questions.duplicate_matcher import AUTO_DUPLICATE_THRESHOLD, SIMILAR_THRESHOLD
+from app.services.questions.review_consistency import current_pdf_issue
 from app.services.questions.source_review import approval_blockers, content_hash_of, load_current_bundle, review_only_originally_succeeded
 from app.utils.errors import BusinessError, ErrorCode
 
@@ -82,6 +83,8 @@ def automatic_candidate_problem(candidate, duplicate, quality, *, job=None) -> s
     if duplicate.kind != "new" and not (ai_review and _suspected_duplicate(duplicate)):
         return "duplicate_requires_review"
     evidence = candidate.split_evidence or {}
+    if issue := current_pdf_issue(candidate, job):
+        return issue
     if approval_blockers(candidate) or candidate.hard_gate_failed or evidence.get("problems"):
         return "recognition_requires_review"
     if ai_review:
@@ -220,6 +223,7 @@ def _valid_ai_system_approval(candidate, job, approval: dict, *, stage: str = "i
     evidence = candidate.split_evidence or {}
     if (
         _ai_candidate_problem(candidate, job)
+        or current_pdf_issue(candidate, job)
         or approval_blockers(candidate)
         or candidate.hard_gate_failed
         or evidence.get("problems")
@@ -282,7 +286,8 @@ def recorded_ai_system_decision(candidate, job) -> bool:
     if not ai_review_enabled(getattr(job, "stage_inputs", None)):
         evidence = candidate.split_evidence or {}
         return (
-            approval.get("actor_role") == "system"
+            not current_pdf_issue(candidate, job)
+            and approval.get("actor_role") == "system"
             and approval.get("policy") == RULES_POLICY
             and approval.get("decision") == "approve"
             and bool(evidence.get("bundle_hash"))
@@ -310,7 +315,8 @@ def valid_system_decision(candidate, job) -> bool:
     if ai_review_enabled(getattr(job, "stage_inputs", None)):
         return _valid_ai_system_approval(candidate, job, approval, stage="published")
     return (
-        approval.get("actor_role") == "system"
+        not current_pdf_issue(candidate, job)
+        and approval.get("actor_role") == "system"
         and approval.get("policy") == RULES_POLICY
         and approval.get("decision") == "approve"
         and bool(evidence.get("bundle_hash"))
@@ -330,6 +336,8 @@ def approve_automatically(db, job, candidate, *, embedding_version: str, policy_
     del embedding_version
     if valid_system_decision(candidate, job):
         return
+    if not ai_review and current_pdf_issue(candidate, job):
+        raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, "图文或选项关联不完整，须人工复核")
     if ai_review:
         if duplicate is None or automatic_candidate_problem(candidate, duplicate, None, job=job):
             raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, "当前候选未满足 AI 自动批准门禁")

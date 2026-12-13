@@ -85,10 +85,11 @@ def mineru_layout_config() -> dict:
 
 def supported_mineru_layout_config(config: object) -> bool:
     """执行白名单：接受新契约与完整历史模板。"""
-    from app.services.imports.layout_text_semantics import LABEL_CONTRACT_SOURCE_COMPLETE_V1
+    from app.services.imports.layout_text_semantics import LABEL_CONTRACT_SOURCE_COMPLETE_V1, LABEL_CONTRACT_SOURCE_COMPLETE_V2
 
     return isinstance(config, dict) and config in (
         mineru_layout_config(),
+        {**mineru_layout_config_v6(), "label_contract_version": LABEL_CONTRACT_SOURCE_COMPLETE_V2},
         {**mineru_layout_config_v6(), "label_contract_version": LABEL_CONTRACT_SOURCE_COMPLETE_V1},
         mineru_layout_config_v6(), mineru_layout_config_v5(), mineru_layout_config_v4(),
     )

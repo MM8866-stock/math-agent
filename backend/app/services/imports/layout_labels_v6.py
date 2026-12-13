@@ -5,7 +5,8 @@ from app.services.imports.layout_graphic_semantics import LABEL_SCHEMA_VERSION_V
 from app.services.imports.layout_label_diagnostics import OWNER_ROLE_ERRORS, owner_role_issues
 from app.services.imports.layout_labels_v5 import V5_INSTRUCTION, validate_block_labels_v5
 from app.services.imports.layout_text_semantics import (
-    LABEL_CONTRACT_SOURCE_COMPLETE, LABEL_SCHEMA_VERSION_V6, binding_text, expand_text_binding,
+    LABEL_CONTRACT_SOURCE_COMPLETE, LABEL_CONTRACT_SOURCE_COMPLETE_V2, LABEL_SCHEMA_VERSION_V6,
+    NOTES_CONTRACTS, binding_text, expand_text_binding,
     label_contract_supported, notes_binding_instruction, segment_ranges,
 )
 
@@ -56,7 +57,22 @@ V6_SOURCE_COMPLETE_V1_INSTRUCTION = V6_INSTRUCTION.replace(
     "以 ASCII 字母开头，仅含 ASCII 字母、数字、下划线或连字符；章节未知时 section_key 用 null，不得把章节标题当作 ID。"
     "每条含 block_id 与 field 简写或 segments。",
 )
-V6_SOURCE_COMPLETE_INSTRUCTION = V6_SOURCE_COMPLETE_V1_INSTRUCTION + notes_binding_instruction(LABEL_CONTRACT_SOURCE_COMPLETE)
+
+
+def reprint_instruction(contract: str | None) -> str:
+    if contract != LABEL_CONTRACT_SOURCE_COMPLETE:
+        return ""
+    return (
+        "补充字段：questions 每题可给 reprint_block_ids 数组，逐一列出本次输入中疑似在答案解析区复印的题干、选项、公式及原配图块 id。"
+        "只标复印处，首次原题及 question_start 不标；即使原题在前窗、只能看到 prior_context，也要标出本窗疑似块并复用同题 question_key。"
+        "标记不替代 blocks、text_bindings、graphic_bindings；禁止丢弃原文、放入 excluded 或新建一道题。仍按真实语义标 stem/option 等，"
+        "同块含复印与新增内容时用 segments 分开。辅助线、坐标或标注有新增的图片保留为 solution，原题缺少的条件保留；"
+        "无法确定时保留且标记疑似，稍后将与原题对照。无疑似可省略或用 []。"
+    )
+
+
+V6_SOURCE_COMPLETE_V2_INSTRUCTION = V6_SOURCE_COMPLETE_V1_INSTRUCTION + notes_binding_instruction(LABEL_CONTRACT_SOURCE_COMPLETE_V2)
+V6_SOURCE_COMPLETE_INSTRUCTION = V6_SOURCE_COMPLETE_V2_INSTRUCTION + reprint_instruction(LABEL_CONTRACT_SOURCE_COMPLETE)
 
 
 def validate_block_labels_v6(
@@ -76,6 +92,7 @@ def validate_block_labels_v6(
         return invalid(f"{code}：{OWNER_ROLE_ERRORS[code]}")
     legacy = {**payload, "schema_version": LABEL_SCHEMA_VERSION_V5}
     owners = []
+    suspects = []
     for collection, owner_type, key_name in (
         ("questions", "question", "question_key"), ("shared_materials", "shared_material", "material_key"),
     ):
@@ -87,7 +104,11 @@ def validate_block_labels_v6(
             if not isinstance(owner, dict) or not isinstance(owner.get("text_bindings"), list):
                 return invalid("每个题目与共享材料必须显式提供文字绑定清单")
             owners.append((owner_type, owner.get(key_name), owner["text_bindings"]))
-            stripped.append({k: v for k, v in owner.items() if k != "text_bindings"})
+            if "reprint_block_ids" in owner:
+                if owner_type != "question" or label_contract_version != LABEL_CONTRACT_SOURCE_COMPLETE:
+                    return invalid("该定位契约或归属不支持复印标记")
+                suspects.append((owner.get(key_name), owner["reprint_block_ids"]))
+            stripped.append({k: v for k, v in owner.items() if k not in {"text_bindings", "reprint_block_ids"}})
         legacy[collection] = stripped
     labels, questions, shared, error = validate_block_labels_v5(legacy, blocks)
     if labels is None:
@@ -118,7 +139,7 @@ def validate_block_labels_v6(
                     segment_ranges(
                         text, segments,
                         require_notes_headings=owner_type == "question"
-                        and label_contract_version == LABEL_CONTRACT_SOURCE_COMPLETE,
+                        and label_contract_version in NOTES_CONTRACTS,
                     )
                 except ValueError as exc:
                     return invalid(str(exc))
@@ -128,6 +149,11 @@ def validate_block_labels_v6(
             labels[key]["text_segments"] = segments
         if seen != expected:
             return invalid("文字绑定未精确覆盖所属文字块")
+    if suspects:
+        from app.services.imports.reprint_review import mark_suspects
+        for owner_key, ids in suspects:
+            if not mark_suspects(labels, owner_key, ids):
+                return invalid("复印标记必须是同题唯一的非起点块")
     for label in labels.values():
         label["label_schema_version"] = LABEL_SCHEMA_VERSION_V6
     return labels, questions, shared, None

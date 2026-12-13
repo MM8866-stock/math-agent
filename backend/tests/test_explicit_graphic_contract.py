@@ -61,7 +61,7 @@ def test_current_only_changes_schema_and_keeps_frozen_v4_parameters():
     assert current == {
         **old,
         "label_schema_version": "question-block-labels-v6",
-        "label_contract_version": "source-complete-v2",
+        "label_contract_version": "source-complete-v3",
     }
     assert old["label_schema_version"] == "question-block-labels-v4"
     assert supported_mineru_layout_config(old) and supported_mineru_layout_config(current)

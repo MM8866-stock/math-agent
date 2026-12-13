@@ -10,6 +10,7 @@ from app.clients.split_constants import (
 )
 from app.models import ReviewPolicy
 from app.services.imports.ai_review_config import (
+    PDF_THINKING_POLICY,
     ZJW_RESOLUTION_POLICY,
     ai_review_enabled,
     requires_mineru,
@@ -299,6 +300,9 @@ def execution_summary(inputs):
     review = _mapping(inputs.get("ai_review"))
     for field in ("schema", "prompt_version"):
         add(f"ai_review.{field}", f"AI 审核 · {field}", review.get(field))
+    if "initial_thinking_policy" in review:
+        add("ai_review.initial_thinking_policy", "PDF 动态初审",
+            "开启（显式档位为上限）" if review["initial_thinking_policy"] == PDF_THINKING_POLICY else "unsupported")
     if "resolution_policy" in review:
         add("ai_review.resolution_policy", "AI 审核 · 参考解析与修后复核策略",
             ZJW_RESOLUTION_POLICY if review["resolution_policy"] == ZJW_RESOLUTION_POLICY else "unsupported")

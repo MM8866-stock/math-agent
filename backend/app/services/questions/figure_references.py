@@ -199,7 +199,8 @@ async def question_figure_values(db, question_id: uuid.UUID) -> list[dict[str, s
         .where(PaperQuestion.question_id == question_id).limit(2)
     )).all()
     if len(candidates) == 1:
-        inferred = figures_with_source_roles(candidates[0].figures, candidates[0].split_evidence)
+        from app.services.questions.figure_duplicates import effective_figures
+        inferred = effective_figures(figures_with_source_roles(candidates[0].figures, candidates[0].split_evidence))
         if isinstance(inferred, list) and len(inferred) == len(values):
             for value, source in zip(values, inferred):
                 for key in _missing(value):
@@ -290,6 +291,15 @@ def validate_candidate_figure_sources_sync(db, candidate, figures) -> None:
     if job is None:
         raise _invalid_figures()
     bundle = load_current_bundle(db, job, candidate, expected_hash=evidence.get("bundle_hash"))
+    from app.services.questions.figure_duplicates import has_relations, match_confirmed_sources
+    if has_relations(figures) or has_relations(getattr(candidate, "figures", None)):
+        try:
+            # 恢复也要查旧关系的双方；新关系只能来自同一份已核验的权威图像清单。
+            match_confirmed_sources(figures, evidence, bundle)
+            if figures is not candidate.figures:
+                match_confirmed_sources(candidate.figures, evidence, bundle)
+        except ValueError as exc:
+            raise BusinessError(ErrorCode.VALIDATION_ERROR, str(exc)) from exc
     zjw = bundle.get("source_type") == "zjw_question"
     if zjw:
         require_solution_figure_sources(db, job, candidate, bundle, figures or [])

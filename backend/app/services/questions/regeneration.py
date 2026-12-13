@@ -443,6 +443,11 @@ def _run_regeneration(db, candidate, job, paper, request, generation_id, *, extr
             from app.services.imports.stages.extract import _insert_mineru_candidate
 
             child = _insert_mineru_candidate(db, job, result)
+            from app.services.questions.figure_duplicates import inherit_reparse_relations
+            try:
+                inherit_reparse_relations(candidate, child)
+            except ValueError as exc:
+                raise BusinessError(ErrorCode.VERSION_CONFLICT, str(exc)) from exc
         if request.get("kind") == "vision_reparse":
             from app.services.questions.visual_reparse import apply_candidate_metadata
             apply_candidate_metadata(child, result, reuse=reuse_enabled(job.stage_inputs))

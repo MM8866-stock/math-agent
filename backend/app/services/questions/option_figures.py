@@ -45,7 +45,7 @@ def bound_option_labels(figures: object) -> set[str]:
     if not isinstance(figures, list):
         return set()
     return {figure["option_label"] for figure in figures if isinstance(figure, dict)
-            and figure.get("role") == "stem" and isinstance(figure.get("option_label"), str)
+            and not figure.get("duplicate_of") and figure.get("role") == "stem" and isinstance(figure.get("option_label"), str)
             and figure["option_label"] in OPTION_LABELS}
 
 

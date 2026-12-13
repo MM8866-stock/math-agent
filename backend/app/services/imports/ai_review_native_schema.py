@@ -28,9 +28,13 @@ def _strict_subset(node):
     return result
 
 
-def transcription_v7_native_schema() -> dict:
+def transcription_v7_native_schema(*, allow_exclusions: bool = True, check_solution_figure: bool = True) -> dict:
     schema = TranscriptionV7Response.model_json_schema()
     defs = schema["$defs"]
+    if not check_solution_figure:
+        del schema["properties"]["solution_figure_required"]
+    if not allow_exclusions:
+        del schema["properties"]["figure_exclusions"], defs["FigureExclusion"]
     # Repair.value 是 JsonValue，实际可修复形状由冻结评估器逐字段校验。
     # 将无限制的 JsonValue 换为封闭对象，复用其余观察、material、证据与身份结构。
     repair = defs.pop("Repair")

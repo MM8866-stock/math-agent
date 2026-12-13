@@ -571,7 +571,7 @@ def _explicit_asset_binding(bundle, content, asset, rows, covered, source_identi
     return bindings[0] if bindings[0] is not None and all(b == bindings[0] for b in bindings) else None
 
 
-def _explicit_text_segments(bundle, content, problems):
+def _explicit_text_segments(bundle, content, problems, *, skip):
     """v6 直接消费封存原文绑定；失配保留未分配原文，不回退关键词/正则猜测。"""
     from app.services.imports.layout_text_semantics import segment_ranges
 
@@ -596,7 +596,9 @@ def _explicit_text_segments(bundle, content, problems):
             result.append((None, _slice(block)))
             problems.append("text_binding_unresolved")
             continue
-        for segment, start, end in ranges:
+        for index, (segment, start, end) in enumerate(ranges):
+            if (block["part_id"], block["block_id"], index) in skip:
+                continue
             field = {"stem": "stem_markdown", "option": "options", "notes": "notes_text"}.get(segment["field"], segment["field"])
             field = None if field == "unknown" else field
             prefix_end = start + len(segment.get("source_prefix", ""))
@@ -629,8 +631,11 @@ def assemble_fields(bundle: dict, content: dict, *, source_edition=None) -> dict
     from app.services.imports.layout_text_semantics import LABEL_SCHEMA_VERSION_V6, TEXT_SEMANTICS_VERSION
     text_explicit = any(r.get("label_schema_version") == LABEL_SCHEMA_VERSION_V6 for r in bundle.get("block_roles") or [])
     option_problems, option_unassigned = [], []
+    reprints = []
     if text_explicit:
-        segments, choices, anchors = _explicit_text_segments(bundle, content, problems)
+        from app.services.imports.reprint_review import assembly_decisions
+        reprints, skip = assembly_decisions(bundle, content, student=student)
+        segments, choices, anchors = _explicit_text_segments(bundle, content, problems, skip=skip)
     else:
         # 冻结 v4/v5 数据仍保留原行为；v6 绝不进入文字归属推断。
         segments = _mixed_option_segments(_segments(content, explicit_graphics=explicit), problems)
@@ -859,6 +864,18 @@ def assemble_fields(bundle: dict, content: dict, *, source_edition=None) -> dict
         if source_identity:
             represented_figures[source_identity] = figure_id
 
+    # 复印判断不删除任何候选图片。仅向后续独立审核交付仍然拥有两个有效引用的配对。
+    visible_ids = {ref["figure_id"] for ref in refs}
+    for item in reprints:
+        if item["kind"] == "figure" and item["status"] == "duplicate" and not {
+            item["figure_id"], item["kept_figure_id"]
+        } <= visible_ids:
+            for key in list(item):
+                if key.startswith("kept_"):
+                    del item[key]
+            item.update(status="uncertain", reason="无法同时核验两张候选图片")
+        if item["status"] == "uncertain":
+            problems.append("reprint_unresolved")
     stem = _join(fields["stem_markdown"], omit_images=True).strip()
     if not stem:
         stem = "（题干见确认配图）" if any(ref["role"] == "stem" and not ref.get("option_label") for ref in refs) else "（题干未识别）"
@@ -885,6 +902,7 @@ def assemble_fields(bundle: dict, content: dict, *, source_edition=None) -> dict
         "assembly": {"version": BLOCK_FIELDS_VERSION, "method": "deterministic_block_roles", "model_calls": 0,
                      **({"text_semantics_version": TEXT_SEMANTICS_VERSION} if text_explicit else {}),
                      **({"graphic_semantics_version": GRAPHIC_SEMANTICS_VERSION, "bundle_hash": bundle["bundle_hash"]} if explicit else {}),
+                     **({"reprint_review": reprints} if reprints else {}),
                      "field_sources": mappings, "notes_source_refs": notes_source_refs, "unassigned_content": unassigned_content,
                      "figure_sources": content.get("figure_sources") or [], "deduplicated_figures": deduplicated_figures,
                      "unassigned_figures": unassigned_figures, "review_note": review_note, "issues": content.get("issues") or []},

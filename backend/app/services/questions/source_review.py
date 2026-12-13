@@ -46,6 +46,7 @@ from app.services.imports.query_contracts import (
 )
 from app.services.imports.recognition import PIPELINE_MINERU_REGION, PIPELINE_ZJW_QUESTION
 from app.services.imports.status_contracts import REVIEW_DECIDED_CANDIDATE_STATUSES
+from app.services.questions.figure_duplicates import effective_figures, has_relations, validate_candidate_relations
 from app.services.questions.figure_roles import figures_with_source_roles, source_figure_role
 from app.services.questions.option_figures import unbound_option_labels
 from app.services.imports.job_ownership import job_creator_id, initial_job_creator_clause
@@ -309,7 +310,7 @@ def comparable_content_hash(subject: object, *, source: object | None = None) ->
         solution_text=getattr(subject, "solution_text", None),
         notes_text=getattr(subject, "notes_text", None),
         formulas=getattr(subject, "formulas", None),
-        figures=figures,
+        figures=effective_figures(figures),
     )
 
 
@@ -402,6 +403,10 @@ def approval_blockers(candidate: object) -> list[str]:
     evidence = getattr(candidate, "split_evidence", None) or {}
     problems = evidence.get("problems") if isinstance(evidence.get("problems"), list) else []
     blockers = []
+    try:
+        validate_candidate_relations(candidate)
+    except ValueError:
+        blockers.append("figure_duplicate_invalid")
     from app.services.questions.option_figures import assert_option_identity
     try:
         assert_option_identity(getattr(candidate, "options_json", None))
@@ -581,12 +586,19 @@ def plan_candidate_release(existing: list, results: list[dict]) -> list[dict]:
         seen.add(key)
         current = by_key.get(key)
         fingerprint = result.get("input_fingerprint")
-        if current is not None and (current.split_evidence or {}).get("input_fingerprint") == fingerprint:
+        previous = current.split_evidence or {} if current is not None else {}
+        protected = bool(previous.get("human_content_edited") or previous.get("previous_review_candidate_id")
+                         or has_relations(getattr(current, "figures", None)))
+        # 重新配置识别模型不意味着可以覆盖同一份封存材料上的人工编辑和已核对的排除关系。
+        same_material = bool(previous.get("bundle_hash") and previous["bundle_hash"] == result.get("bundle_hash"))
+        unchanged = same_material if protected else previous.get("input_fingerprint") == fingerprint
+        if current is not None and unchanged:
             actions.append({"op": "keep", "candidate": current, "result": result})
             continue
         if current is not None:
             actions.append({"op": "supersede", "candidate": current, "source_order": _tombstone_order(used_orders)})
-        actions.append({"op": "insert", "result": result})
+        actions.append({"op": "insert", "result": result,
+                        **({"previous_review": current} if protected else {})})
     for key, current in by_key.items():
         if key not in seen:
             actions.append({"op": "supersede", "candidate": current, "source_order": _tombstone_order(used_orders)})

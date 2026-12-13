@@ -7,14 +7,16 @@ from app.services.imports.option_prefixes import OPTION_MARKER_PATTERN
 
 LABEL_SCHEMA_VERSION_V6 = "question-block-labels-v6"
 LABEL_CONTRACT_SOURCE_COMPLETE_V1 = "source-complete-v1"
-LABEL_CONTRACT_SOURCE_COMPLETE = "source-complete-v2"
+LABEL_CONTRACT_SOURCE_COMPLETE_V2 = "source-complete-v2"
+LABEL_CONTRACT_SOURCE_COMPLETE = "source-complete-v3"
+NOTES_CONTRACTS = (LABEL_CONTRACT_SOURCE_COMPLETE_V2, LABEL_CONTRACT_SOURCE_COMPLETE)
 
 
 def label_contract_supported(schema: str, version: object) -> bool:
     """缺省是冻结旧契约，非空版本必须精确匹配其线协议；不能静默升级。"""
     return version is None or (
         schema == LABEL_SCHEMA_VERSION_V6
-        and version in (LABEL_CONTRACT_SOURCE_COMPLETE_V1, LABEL_CONTRACT_SOURCE_COMPLETE)
+        and version in (LABEL_CONTRACT_SOURCE_COMPLETE_V1, *NOTES_CONTRACTS)
     )
 
 TEXT_SEMANTICS_VERSION = "llm-text-bindings-v1"
@@ -73,7 +75,7 @@ _NOTES_HEADING_ERROR = "题内【标注】或【备注】标题及同一行注�
 
 
 def notes_binding_instruction(contract: str | None) -> str:
-    if contract != LABEL_CONTRACT_SOURCE_COMPLETE:
+    if contract not in NOTES_CONTRACTS:
         return ""
     headings = "、".join(_NOTES_HEADINGS)
     return (

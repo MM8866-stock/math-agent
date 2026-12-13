@@ -12,7 +12,7 @@ from typing import Literal
 
 from pydantic import Field, ValidationError, field_validator
 
-from app.services.imports.ai_review_config import ZJW_RESOLUTION_POLICY
+from app.services.imports.ai_review_config import PDF_THINKING_POLICY, ZJW_RESOLUTION_POLICY, pdf_consistency
 from app.services.imports.ai_review_contract import (
     JSON_ESCAPE_DIAGNOSTIC,
     MAX_RESPONSE_CHARS,
@@ -24,6 +24,10 @@ from app.services.imports.ai_review_contract import (
     canonical_hash,
 )
 from app.services.imports.ai_review_figure_safety import FigureBindingError, figure_mapping
+from app.services.imports.ai_review_reprints import (
+    REPRINT_VERIFY_PROMPT, FigureProof, exclusion_pairs, only_figure_relations_changed, verified_pdf_figures,
+)
+from app.services.questions.figure_duplicates import has_relations
 from app.services.imports.option_prefixes import REVIEW_PREFIX_INSTRUCTION, option_display_preview
 from app.services.zjw.solution_figure_detection import MAX_SOLUTION_FIGURES, SOLUTION_FIGURE_FIELD, ZJW_SOLUTION_CROP
 
@@ -111,6 +115,10 @@ class PostRepairVerifyResponse(_Strict):
     issues: list[VerifyIssue] = Field(max_length=20)
 
 
+class FigureVerifyResponse(PostRepairVerifyResponse):
+    confirmed_figure_exclusions: list[FigureProof] = Field(max_length=200)
+
+
 class ReferenceEquivalence(_Strict):
     field: Literal["solution_text", "notes_text"]
     image_id: Literal["part:answer"]
@@ -143,6 +151,44 @@ def escalated_thinking_level(
         if candidate in allowed:
             return candidate
     return None
+
+
+def dynamic_thinking_levels(request: dict, binding: dict, model) -> tuple[str, ...] | None:
+    """None 沿用原策略；空元组表示已启用但没有可自选档位，禁止经重试突破上限。"""
+    if not pdf_consistency(request):
+        return None
+    if request["source_context"].get("initial_thinking_policy") != PDF_THINKING_POLICY:
+        return ()  # 固定档位（含 off）不是允许自动升档的历史策略。
+    cap = binding["request_parameters"].get("thinking_level")
+    capabilities = binding.get("model_capabilities") or {}
+    frozen = capabilities.get("thinking_levels")
+    live = getattr(model, "thinking_levels", ()) if model is not None else frozen
+    if (cap not in _THINKING_LADDER or capabilities.get("supports_reasoning") is not True
+            or not isinstance(frozen, list) or not isinstance(live, (tuple, list))
+            or cap not in frozen or cap not in live):
+        return ()
+    return tuple(level for level in _THINKING_LADDER[2:_THINKING_LADDER.index(cap) + 1]
+                 if level in frozen and level in live)
+
+
+def initial_thinking_level(request: dict, binding: dict, model, *, blockers, number: int) -> str | None:
+    """只给材料结构完整、无疑点的首个初审调用降档。恢复和重印核对保留原档。"""
+    levels = dynamic_thinking_levels(request, binding, model)
+    if not levels or number != 1:
+        return None
+    bundle, candidate = request["bundle"], request["candidate"]
+    if blockers or bundle.get("problems") or bundle.get("reprint_review") or has_relations(candidate.get("figures")):
+        return levels[-1]
+    try:
+        figures = verified_pdf_figures(candidate, request)
+        parts = bundle["parts"]
+        if any(type(row.get("page_no")) is not int or row["page_no"] < 1 for row in parts):
+            return levels[-1]
+    except (KeyError, ValueError, TypeError):
+        return levels[-1]
+    # 不解析关键词或题号。多片段（含跨页）及图文混排至少按 Medium 核对；不支持时向上找，但不超原档。
+    target = "medium" if len(parts) > 1 or figures else "low"
+    return next((level for level in levels if _THINKING_LADDER.index(level) >= _THINKING_LADDER.index(target)), levels[-1])
 
 
 def _iter_text_values(field: str, value: object):
@@ -394,12 +440,12 @@ def _text_change_metrics(old_text: str, new_text: str) -> tuple[float, int]:
 
 def high_risk_repair_reasons(original: dict, corrections: dict[str, object]) -> list[str]:
     """识别高风险修复。普通小修是否需要二审由任务冻结策略另行决定。"""
-    if not corrections:
-        return []
     reasons: list[str] = []
+    if has_relations(corrections.get("figures", original.get("figures"))):
+        reasons.append("figure_exclusions")
     if "options_json" in corrections:
         reasons.append("options_modified")
-    if "figures" in corrections:
+    if "figures" in corrections and not only_figure_relations_changed(original, corrections):
         reasons.append("figures_modified")
     core_touched = [f for f in corrections if f in _CORE_FIELDS]
     if len(core_touched) >= 2:
@@ -433,6 +479,15 @@ def verification_expectations(
     digest, token = verification_identity(base_request, repaired)
     images = base_request.get("images") or []
     expected = {"echo_token": token, "repaired_hash": digest, "images": images}
+    if pairs := exclusion_pairs(repaired, base_request):
+        # 保留图、排除图、来源页和本题前后两个版本必须同时匹配。
+        expected["figure_exclusions"] = pairs
+        expected["echo_token"] = canonical_hash({
+            "candidate_id": base_request["candidate_id"], "bundle_hash": base_request["bundle_hash"],
+            "input_content_hash": base_request["input_content_hash"], "repaired_hash": digest,
+            "figure_exclusions": pairs,
+            "images": [{key: image[key] for key in ("image_id", "role", "sha256")} for image in images],
+        })[:12]
     if (base_request.get("source_context") or {}).get("resolution_policy") != ZJW_RESOLUTION_POLICY:
         return expected
 
@@ -495,6 +550,24 @@ def build_verification_request(
         "trigger_reasons": list(reasons),
         "repaired_candidate": projected_candidate,
     }
+    if (base_request.get("source_context") or {}).get("pipeline_version") == "mineru-region-v1" and bundle:
+        prompt += (
+            "\n独立对照修改前后候选及所有原图，检查是否漏抄条件、误删有效内容、重复录入或图文错配。"
+            "重印图不能重复展示，带新增辅助线、文字或坐标的图不得误删。遇到“如图”先核对是否直接引用题干图。"
+            "确需独立辅助图却缺失、引用失效或选项图文错配须否决。核对小问是否合并解答，不能只按编号、页码或相似度判错。"
+        )
+        try:
+            descriptor["original_candidate"] = {**original, "figures": figure_mapping(original, bundle, images)}
+        except FigureBindingError as exc:
+            raise ReviewFailure("ai_review_post_repair_verify_invalid", "修前配图身份不明确，请人工核对") from exc
+        descriptor["figure_sources"] = [
+            {key: asset[key] for key in ("figure_id", "source_part_id", "page_no") if key in asset}
+            for asset in bundle.get("figure_assets") or []
+        ]
+        if expected.get("figure_exclusions"):
+            descriptor["figure_exclusions"] = expected["figure_exclusions"]
+            descriptor["original_figure_exclusions"] = exclusion_pairs(original, base_request)
+            prompt += REPRINT_VERIFY_PROMPT
     if expected.get("resolution_policy") == ZJW_RESOLUTION_POLICY:
         prompt = REFERENCE_VERIFY_PROMPT
         # 派生门禁在修正落盘后可能消失，仅作核对提示，不能用于生成重放短码。
@@ -571,7 +644,10 @@ def evaluate_verification_response(raw: object, verify_request: dict) -> tuple[b
         if len(json.dumps(raw, ensure_ascii=False, allow_nan=False)) > MAX_RESPONSE_CHARS:
             raise ValueError("oversized verify response")
         # 允许以基础协议明确否决。声称通过时必须提供冻结策略要求的完整核对证据。
-        if (verify_request.get("resolution_policy") == ZJW_RESOLUTION_POLICY
+        if verify_request.get("figure_exclusions") and (
+                raw.get("verified") is not False or "confirmed_figure_exclusions" in raw):
+            parsed = FigureVerifyResponse.model_validate(raw)
+        elif (verify_request.get("resolution_policy") == ZJW_RESOLUTION_POLICY
                 and (raw.get("verified") is not False or raw.keys() - PostRepairVerifyResponse.model_fields.keys())):
             parsed = ReferenceVerifyResponse.model_validate(raw)
         else:
@@ -600,6 +676,13 @@ def evaluate_verification_response(raw: object, verify_request: dict) -> tuple[b
     if parsed.verified and issues:
         # 既声称通过又列出实质问题时按保守原则转人工。
         return False, issues
+    if parsed.verified and isinstance(parsed, FigureVerifyResponse):
+        required = sorted((row["figure_id"], row["kept_figure_id"]) for row in verify_request["figure_exclusions"])
+        supplied = sorted((row.figure_id, row.kept_figure_id) for row in parsed.confirmed_figure_exclusions)
+        if (not required or required != supplied or len(expected_images) != len(verify_request["images"])
+                or any(not row.proves_pair() or not set(row.evidence.image_ids) <= expected_images
+                       for row in parsed.confirmed_figure_exclusions)):
+            raise ReviewFailure("ai_review_post_repair_verify_coverage", "二审未逐对确认排除图与保留图，请人工核对")
     if parsed.verified and isinstance(parsed, ReferenceVerifyResponse):
         manifest = {img["image_id"]: img["role"] for img in verify_request["images"]}
         figure_ids = verify_request["expected_solution_figure_ids"]
