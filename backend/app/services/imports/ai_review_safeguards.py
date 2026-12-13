@@ -573,6 +573,13 @@ def build_verification_request(
         if expected.get("figure_exclusions"):
             descriptor["figure_exclusions"] = expected["figure_exclusions"]
             descriptor["original_figure_exclusions"] = exclusion_pairs(original, base_request)
+            # 不删改全量原图清单；展示投影只使用已通过关系校验的同题 ID。
+            for key, subject, exclusions in (
+                ("visible_before", "original_candidate", "original_figure_exclusions"),
+                ("visible_after", "repaired_candidate", "figure_exclusions"),
+            ):
+                excluded = {pair["figure_id"] for pair in descriptor[exclusions]}
+                descriptor[key] = [row for row in descriptor[subject]["figures"] if row["figure_id"] not in excluded]
             prompt += REPRINT_VERIFY_PROMPT
     if expected.get("resolution_policy") == ZJW_RESOLUTION_POLICY:
         prompt = REFERENCE_VERIFY_PROMPT

@@ -262,6 +262,8 @@ def _run_offline(monkeypatch, case):
         descriptor = json.loads(calls[1][1]["content"][0]["text"].split("\n", 1)[1])
         assert descriptor["original_candidate"]["figures"] == descriptor["repaired_candidate"]["figures"]
         assert descriptor["figure_exclusions"] == [dict(figure_id="f2", kept_figure_id="f1")]
+        assert [item["figure_id"] for item in descriptor["visible_before"]] == ["f1", "f2"]
+        assert [item["figure_id"] for item in descriptor["visible_after"]] == ["f1"]
     return candidate, job
 
 

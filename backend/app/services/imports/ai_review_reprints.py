@@ -28,6 +28,8 @@ fields.figures 仍审核全部原图的归属，正确填 match，要改则单�
 
 REPRINT_VERIFY_PROMPT = """
 独立对照 original_candidate、repaired_candidate 和全部原始材料，检查遗漏条件、错删图文、重复录入及图文对应。
+original_candidate.figures 和 repaired_candidate.figures 都是全量证据清单，不是展示列表；原件必须留存，图片在清单里不代表仍展示。
+真正的修前和拟修后展示列表分别是 visible_before 和 visible_after。核对 visible_after 是否仍重复、是否误删了新增辅助信息。
 figure_exclusions 是待核对的展示排除，不能视为结论。每对都须核对双方原图及来源页，确认保留图有效、
 不损害选项与正文引用、被排除图没有新增辅助线、文字、坐标、符号或其他标注。解析可引用题干图，不强求另有解析图。
 在上述 JSON 另加 confirmed_figure_exclusions 数组，每对恰给一项
