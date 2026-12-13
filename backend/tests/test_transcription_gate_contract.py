@@ -11,12 +11,12 @@ from app.services.imports.ai_review_transcription import (
 from app.services.imports.ai_review_config import (
     RULE_ASSEMBLY_STRATEGY, ai_review_enabled, rule_assembly_enabled,
 )
-from app.services.imports.recognition import recognition_fields
+from app.services.imports.recognition import LAYOUT_PURPOSE, VISION_PURPOSE, recognition_fields
 from app.services.imports.review_mode import automatic_review_enabled, recognition_requires_human
 from app.services.questions.content_provenance import serialize_ai_review
 from app.utils.errors import BusinessError
 from tests.test_ai_review_compact_contract import _request
-from tests.test_ai_review_config import _inputs
+from tests.test_ai_review_config import _binding, _inputs
 
 
 def transcription_response(request):
@@ -55,7 +55,8 @@ def rule_inputs():
     return _inputs(
         recognition_strategy=RULE_ASSEMBLY_STRATEGY, recognition_mode="mineru",
         reuse_policy="whole-mineru-reuse-v1", reuse_extraction_version="confirmed-block-fields-v2",
-        layout_binding={}, mineru_config={}, layout_config={},
+        layout_binding=_binding(purpose=VISION_PURPOSE, requested_purpose=LAYOUT_PURPOSE),
+        mineru_config={}, layout_config={},
     )
 
 
@@ -199,6 +200,8 @@ def test_rule_snapshot_is_strict_copyable_and_not_forced_to_manual_review():
     assert "extract_binding" not in copied
     copied["layout_config"]["changed"] = True
     assert inputs == before
+    with pytest.raises(BusinessError):
+        recognition_fields({**inputs, "layout_binding": {}})  # 缺失冻结的角色/用途不能恢复执行。
     assert recognition_requires_human({"reuse_policy": "whole-mineru-reuse-v1"})
 
 

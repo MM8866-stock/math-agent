@@ -37,8 +37,10 @@ OTHER = "cd" * 32
 
 class Memory:
     """内存假会话：按模型分组返回预置行，并记录加锁、新增与删除。"""
-    def __init__(self, groups):
+    def __init__(self, groups, *, pending_counts):
         self.groups = groups
+        self.new, self.dirty = [], []
+        self.pending_counts = pending_counts
         self.added = []
         self.deleted = []
 
@@ -52,17 +54,19 @@ class Memory:
             return values.get(ident)
         return None
 
+    def execute(self, statement):
+        # 终审先查 (明确待审数, 需验证系统凭证数)；只接受这条只读聚合，不能吞掉写操作。
+        assert statement.is_select and len(statement.column_descriptions) == 2
+        assert statement.get_final_froms() == [QuestionCandidate.__table__]
+        return SimpleNamespace(one=lambda: self.pending_counts)
+
     def scalars(self, statement):
         """按语句主体返回预置的行集合。"""
         entity = statement.column_descriptions[0]["entity"]
         values = self.groups.get(entity, [])
         rows = list(values.values()) if isinstance(values, dict) else list(values)
 
-        class Result:
-            def all(_self):
-                return rows
-
-        return Result()
+        return SimpleNamespace(all=lambda: rows)
 
     def add(self, obj):
         """记录新增对象。"""
@@ -206,10 +210,11 @@ def test_finalize_does_not_replace_relations_before_every_decision():
             Paper: {paper.id: paper},
             QuestionCandidate: [pending, done],
             PaperQuestion: [relation],
-        }
+        },
+        pending_counts=(1, 0),
     )
     result = finalize_reviewed_import(db, job.id)
-    assert result["status"] == "awaiting"
+    assert result == {"status": "awaiting", "pending": 1}
     assert db.deleted == []
     assert paper.current_result_job_id != job.id
 
@@ -232,7 +237,8 @@ def test_all_rejections_stay_partial_and_keep_the_official_result():
             Paper: {paper.id: paper},
             QuestionCandidate: [rejected],
             PaperQuestion: [relation],
-        }
+        },
+        pending_counts=(0, 0),
     )
     result = finalize_reviewed_import(db, job.id)
     assert result == {

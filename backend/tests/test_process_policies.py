@@ -20,6 +20,8 @@ http_client = _http_client_fixture
 URL = "/api/v1/settings/process-policies"
 VISION = "question_extract_vision"
 REVIEW = "question_review"
+SECONDARY = "question_secondary_review"
+ROLES = {VISION, REVIEW, SECONDARY}
 
 pytestmark = pytest.mark.usefixtures("clean_business_tables")
 
@@ -30,7 +32,7 @@ async def test_policy_update_keeps_one_current_row_and_no_model_audit(db_session
     response = await http_client.get(URL, headers=headers)
     assert response.status_code == 200
     rows = response.json()
-    assert {row["purpose"] for row in rows} == {VISION, REVIEW}
+    assert {row["purpose"] for row in rows} == ROLES
     vision = next(row for row in rows if row["purpose"] == VISION)
     assert set(vision) == {
         "purpose",
@@ -109,7 +111,7 @@ async def test_policy_rejects_fixed_unknown_and_invalid(
         json={"version": 1, "parameters": parameters},
     )
     assert response.status_code == 422, response.text
-    assert before_count == 2
+    assert before_count == len(ROLES)
     assert await db_session.scalar(select(func.count()).select_from(ProcessPolicy)) == before_count
 
 
@@ -151,7 +153,7 @@ async def test_retired_policy_is_hidden_and_its_persisted_values_are_untouched(
 
     listed = await http_client.get(URL, headers=headers)
     assert listed.status_code == 200, listed.text
-    assert {row["purpose"] for row in listed.json()} == {VISION, REVIEW}
+    assert {row["purpose"] for row in listed.json()} == ROLES
     assert (await http_client.get(f"{URL}/question_layout", headers=headers)).status_code == 404
     response = await http_client.patch(
         f"{URL}/question_layout",
@@ -278,13 +280,17 @@ async def test_policy_per_purpose_thinking_level_independent_and_validated(db_se
     headers = _authorization(ADMIN_ID, "admin")
     vision = (await http_client.get(f"{URL}/{VISION}", headers=headers)).json()
     review = (await http_client.get(f"{URL}/{REVIEW}", headers=headers)).json()
+    secondary = (await http_client.get(f"{URL}/{SECONDARY}", headers=headers)).json()
+    assert secondary["editable_fields"] == ["thinking_level"]
+    assert "pdf_dynamic_thinking" not in secondary["parameters"]
     assert vision["parameters"]["thinking_level"] == "inherit"
     assert vision["editable_fields"] == ["thinking_level"]
     assert review["parameters"]["pdf_thinking_level"] == "minimal"
     assert review["parameters"]["zjw_thinking_level"] == "off"
     assert "thinking_level" not in review["parameters"]
     assert "thinking_level" not in review["editable_fields"]
-    assert set(review["editable_fields"]) == {"pdf_thinking_level", "zjw_thinking_level"}
+    assert review["parameters"]["pdf_dynamic_thinking"] is False
+    assert set(review["editable_fields"]) == {"pdf_thinking_level", "zjw_thinking_level", "pdf_dynamic_thinking"}
 
     r1 = await http_client.patch(
         f"{URL}/{VISION}",
@@ -295,7 +301,7 @@ async def test_policy_per_purpose_thinking_level_independent_and_validated(db_se
     assert r1.json()["parameters"]["thinking_level"] == "off"
     assert r1.json()["fixed_parameters"] == vision["fixed_parameters"]
 
-    for key, level in (("pdf_thinking_level", "low"), ("zjw_thinking_level", "high")):
+    for key, level in (("pdf_thinking_level", "low"), ("pdf_dynamic_thinking", True), ("zjw_thinking_level", "high")):
         saved = await http_client.patch(
             f"{URL}/{REVIEW}",
             headers=headers,
@@ -309,6 +315,13 @@ async def test_policy_per_purpose_thinking_level_independent_and_validated(db_se
 
     vision_after = (await http_client.get(f"{URL}/{VISION}", headers=headers)).json()
     assert vision_after == r1.json()
+    # 动态档位只属于初审，不能更改独立二审的能力、档位或配置版本。
+    denied = await http_client.patch(
+        f"{URL}/{SECONDARY}", headers=headers,
+        json={"version": secondary["version"], "parameters": {"pdf_dynamic_thinking": True}},
+    )
+    assert denied.status_code == 422, denied.text
+    assert (await http_client.get(f"{URL}/{SECONDARY}", headers=headers)).json() == secondary
 
     # 非法值拒绝。
     bad = await http_client.patch(
@@ -318,7 +331,10 @@ async def test_policy_per_purpose_thinking_level_independent_and_validated(db_se
     )
     assert bad.status_code == 422
 
-    for parameters in ({"thinking_level": "low"}, {"pdf_thinking_level": "turbo"}, {"zjw_thinking_level": 0}):
+    for parameters in ({"thinking_level": "low"}, {"pdf_thinking_level": "turbo"}, {"zjw_thinking_level": 0},
+                       {"pdf_dynamic_thinking": 1}, {"pdf_dynamic_thinking": "false"},
+                       {"pdf_thinking_level": "inherit"}, {"pdf_thinking_level": "off"},
+                       {"pdf_thinking_level": "minimal"}):
         bad = await http_client.patch(
             f"{URL}/{REVIEW}", headers=headers, json={"version": review["version"], "parameters": parameters},
         )

@@ -133,7 +133,8 @@ def test_only_solution_is_deferred_not_generated_or_claimed_correct():
     assert result.checks["transcription"]["status"] == "deferred"
     marker = result.result["solution_regeneration_required"]
     assert marker["required"] is True and marker["images"][0]["sha256"] == req["images"][0]["sha256"]
-    assert serialize_transcription_v6_result(result.result) == result.result
+    # 历史结果可省略纯公式确认，公开回复显式给空数组，不能凭空获得公式豁免。
+    assert serialize_transcription_v6_result(result.result) == {**result.result, "confirmed_formula_figure_ids": []}
     subject = SimpleNamespace(solution_text="原有解析", split_evidence={"content_provenance": {"solution_regeneration_required": marker}})
     assert candidate_content_provenance(subject)["solution_regeneration_required"] == marker
     subject.solution_text = "人工新解析"
@@ -267,7 +268,21 @@ def test_current_explicit_options_clear_old_diagnostics_without_noop():
     old = deepcopy(data)
     old.pop("solution_regeneration")
     old["schema_version"] = req["response_schema"]
-    assert evaluate(old, req, ["option_labels_incomplete"]).status == "needs_review"
+    # V5 也允许逐项核实过的显式连续标签消解旧诊断，不要求写入无变化的替换。
+    confirmed = evaluate(old, req, ["option_labels_incomplete"])
+    assert confirmed.status == "passed" and confirmed.corrections == {}
+
+
+@pytest.mark.parametrize("labels", ["ABCE", "ABCC"])
+def test_v5_cannot_clear_missing_or_duplicate_labels_by_saying_ok(labels):
+    req = v5_request(question_type="choice", options_json={
+        "options": [{"label": label, "text": str(i)} for i, label in enumerate(labels)],
+    })
+    data = v5_response(req)
+    data["field_checks"]["options_json"] = "ok"
+    blocked = evaluate(data, req, ["option_labels_incomplete"])
+    assert blocked.status == "needs_review" and blocked.corrections == {}
+    assert any(row["code"] == "ai_review_structural_gate" for row in blocked.issues)
 
 
 def test_missing_figure_cannot_clear_old_option_diagnostic():
