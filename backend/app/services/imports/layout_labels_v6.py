@@ -76,7 +76,11 @@ def reprint_instruction(contract: str | None) -> str:
         "只标复印处，首次原题及 question_start 不标；即使原题在前窗、只能看到 prior_context，也要标出本窗疑似块并复用同题 question_key。"
         "标记不替代 blocks、text_bindings、graphic_bindings；禁止丢弃原文、放入 excluded 或新建一道题。仍按真实语义标 stem/option 等，"
         "同块含复印与新增内容时用 segments 分开。辅助线、坐标或标注有新增的图片保留为 solution，原题缺少的条件保留；"
+        "复印块与原题一样逐段绑定：同块含题干和选项必须分为 stem 和各 option（含 option_label 和原文前缀），"
+        "不得把选项并入 stem。跨块小问按原文分段。"
         "无法确定时保留且标记疑似，稍后将与原题对照。无疑似可省略或用 []。"
+        "输出前逐题查 prior_questions：已有 key 的复印题面即使另页带题号也只写"
+        ' "blocks":{"question_body":["b"]},"reprint_block_ids":["b"]，另列确有的其他块，省略 question_start。'
     )
 
 

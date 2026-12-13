@@ -32,15 +32,15 @@ STEM = "求 $x$ 的值。"
 EXTRA = "且整数为正。"
 
 
-def wire():
+def wire(*, reprint_stem=STEM):
     leaves, windows = [], []
     for page in (1, 2):
         prefix = f"p{page}"
         stem, options, graphic = prefix + "s", prefix + "o", prefix + "g"
         first = page == 1
-        start = "1. " + STEM if first else STEM + EXTRA
+        start = "1. " + STEM if first else reprint_stem + EXTRA
         segments = [{"field": "stem", "source_text": "1. " + STEM}] if first else [
-            {"field": "stem", "source_text": STEM}, {"field": "stem", "source_text": EXTRA},
+            {"field": "stem", "source_text": reprint_stem}, {"field": "stem", "source_text": EXTRA},
         ]
         for i, (bid, text, kind) in enumerate(((stem, start, "text"), (options, "A.0 B.1", "text"), (graphic, "", "figure"))):
             block = _block(page, i, text, kind=kind)
@@ -74,16 +74,16 @@ def decisions():
     return {"decisions": rows}
 
 
-def labels_and_payload():
-    leaves, windows = wire()
+def labels_and_payload(*, reprint_stem=STEM):
+    leaves, windows = wire(reprint_stem=reprint_stem)
     payload = merge_window_payloads_v6(windows)
     labels, _, _, error = validate_block_labels_v6(payload, leaves, label_contract_version=CURRENT)
     assert error is None
     return labels, payload
 
 
-def candidate(labels, *, change_original=False):
-    leaves, _ = wire()
+def candidate(labels, *, change_original=False, reprint_stem=STEM):
+    leaves, _ = wire(reprint_stem=reprint_stem)
     parts, assets = [], []
     for b in leaves:
         bid, page, rect = b["id"], b["page_no"], b["rect"]
@@ -138,6 +138,10 @@ def test_windowed_real_crops_review_and_replay_into_candidate(monkeypatch):
     async def review(model, instruction, content, **kw):
         if instruction != REVIEW_PROMPT:
             assert "reprint_block_ids" in instruction
+            assert "每道自动题恰好一个 question_start" not in instruction
+            assert "prior_questions 已有的题目在本窗必须为零个" in instruction
+            assert "本窗新出现的题目" in instruction and "恰好包含 1 个 question_start" in instruction
+            assert "不得把选项并入 stem" in instruction
             sent.append(instruction)
             return deepcopy(windows[len(sent) - 1])
         assert len(sent) == 2 and model.images and kw["reject_duplicate_keys"] and kw["label_call"]
@@ -202,6 +206,9 @@ def test_suspect_is_not_permission_to_drop_and_frozen_contract_is_isolated():
     assert validate_block_labels_v6(payload, leaves, label_contract_version=V2)[0] is None
     assert supported_mineru_layout_config({**mineru_layout_config(), "label_contract_version": V2})
     assert "reprint_block_ids" not in layout._label_instruction(V6, V2)
+    assert layout._window_instruction(V2) == (
+        layout.WINDOWED_V6_SOURCE_COMPLETE_INSTRUCTION + layout.notes_binding_instruction(V2)
+    )
     windows[1]["questions"][0]["reprint_block_ids"] = ["p1s"]
     ok, _, _ = validate_window_payload_v6(windows[1], leaves[3:], prior_question_keys={"q1"},
                                          prior_material_keys=set(), is_final_window=True, label_contract_version=CURRENT)
@@ -292,6 +299,75 @@ def test_only_marked_questions_are_sent_within_existing_budget(monkeypatch, rout
     else:
         assert attempt["layout_stats"]["reprint_review"]["uncertain"] >= 4
         assert "供应商原始报错" not in repr(records)
+
+
+def test_reprint_layout_change_keeps_original_formula_and_extra_condition():
+    reprint = "求  $x$  的值."
+    labels, payload = labels_and_payload(reprint_stem=reprint)
+    apply_decisions(labels, payload["questions"], decisions())
+    result, evidence = candidate(labels, reprint_stem=reprint)
+    assert result["stem_markdown"] == "1. " + STEM + "\n" + EXTRA
+    assert result["formulas"] == ["x"] and result["source_refs"]["formulas"] == ["p1s"]
+    assert "reprint_unresolved" not in evidence["problems"]
+
+
+@pytest.mark.parametrize(("original", "reprint"), [
+    (r"数列 $\{a_{n}\}$。", r"数列 $\left\{a_{n}\right\}$."),
+    (r"$a_{n} = 2n - 1(n \in \mathbf{N}^{*})$", r"$a_{n}=2n-1\left(n\in\mathbf{N}^{*}\right)$"),
+    (r"函数 $y=\sqrt{\log_{2}(x-2)}$", r"函数 $y = \sqrt{\log_{2}(x - 2)}$"),
+    ("焦点在 x 轴上，求 m", "焦点在 $x$ 轴上, 求 $m$"),
+    ("$f(x) = x^{2} + e^{x} + e^{-x}$", "$f(x) = x^2 + e^x + e^{-x}$"),
+    ("平行的（）", "平行的 ( )"),
+    ("$A_{1}B$ 与 $AC$", "$A_{1} B$ 与 $A C$"),
+    ("已知 $m \\perp n$。\n(1) 求角 A 的大小;", "已知 $m \\perp n$\n(1) 求角 A 的大小;"),
+    (r"已知 $m \perp n$。", r"已知 $m \perp n$"),
+    (r"已知 $m \perp n$", r"已知 $m \perp n$."),
+    (r"$P(x_{0}, y_{0})$", r"$P\left(x_0,y_0\right)$"),
+])
+def test_model_confirmed_reprint_can_differ_in_typesetting(original, reprint):
+    labels, payload = labels_and_payload()
+    labels["p1s"]["text_segments"][0]["source_text"] = "1. " + original
+    labels["p2s"]["text_segments"][0]["source_text"] = reprint
+    apply_decisions(labels, payload["questions"], decisions())
+    assert labels["p2s"]["reprint_review"][0]["status"] == "duplicate"
+
+
+@pytest.mark.parametrize(("original", "reprint"), [
+    ("数列为 1 2", "数列为 12"),
+    ("观测值 3.14", "观测值 3 .14"),
+    ("取值为 3.", "取值为 3"),
+    ("取值为 $3.14$", "取值为 $314$"),
+    ("$a<b$！", "$a<b!$"),
+    (r"$A\quad B$", "$AB$"),
+    (r"$\text{I AM}$", r"$\text{IAM}$"),
+    (r"$n \in \mathbf{N}^{*}$", r"$n\in\mathbf{N}$"),
+    (r"$\left(x\right)$", r"$\left(x)$"),
+    (r"$\sqrt 2$", r"$\sqrt\,2$"),
+    ("$x>0$", "$x<0$"),
+    ("$x-2$", "$x+2$"),
+    ("$x^{12}$", "$x^12$"),
+    ("$x^{2+1}$", "$x^2+1$"),
+    (r"$\sqrt{x+1}$", r"$\sqrt{x}+1$"),
+    (r"$\cos A$", r"$\cosA$"),
+    ("$AB=2$", "$AB=2$，且为直角三角形"),
+    ("（1）求值", "（2）求值"),
+])
+def test_model_cannot_drop_changed_math_or_conditions(original, reprint):
+    labels, payload = labels_and_payload()
+    labels["p1s"]["text_segments"][0]["source_text"] = "1. " + original
+    labels["p2s"]["text_segments"][0]["source_text"] = reprint
+    apply_decisions(labels, payload["questions"], decisions())
+    assert labels["p2s"]["reprint_review"][0]["status"] == "uncertain"
+
+
+def test_reprint_options_preserve_interval_endpoint_changes():
+    labels, payload = labels_and_payload()
+    for item in labels["p1o"]["text_segments"]:
+        item["source_text"] = item["source_prefix"] + "$(-1,1)$"
+    for item, body in zip(labels["p2o"]["text_segments"], ("$(-1, 1)$", "$(-1, 1]$"), strict=True):
+        item["source_text"] = item["source_prefix"] + body
+    apply_decisions(labels, payload["questions"], decisions())
+    assert [item["status"] for item in labels["p2o"]["reprint_review"]] == ["duplicate", "uncertain"]
 
 
 def test_no_cross_question_pair_even_for_identical_text_and_aliases():

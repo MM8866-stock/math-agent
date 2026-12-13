@@ -1343,6 +1343,17 @@ def _label_instruction(label_schema_version: str, label_contract_version: str | 
     return instructions[label_schema_version]
 
 
+def _window_instruction(contract: str | None) -> str:
+    """实际请求与续跑摘要共用一份窗口提示，旧协议保留原提示。"""
+    base = WINDOWED_V6_SOURCE_COMPLETE_INSTRUCTION
+    if contract == LABEL_CONTRACT_SOURCE_COMPLETE:
+        base = base.replace(
+            "每道自动题恰好一个 question_start",
+            "全卷每题共一个 question_start；prior_questions 已有的题目在本窗必须为零个",
+        )
+    return base + notes_binding_instruction(contract) + reprint_instruction(contract)
+
+
 async def _request_window_labels(
     model,
     window: LayoutWindow,
@@ -1367,7 +1378,7 @@ async def _request_window_labels(
     )
     return await _chat(
         model,
-        WINDOWED_V6_SOURCE_COMPLETE_INSTRUCTION + notes_binding_instruction(label_contract_version) + reprint_instruction(label_contract_version),
+        _window_instruction(label_contract_version),
         content,
         reject_duplicate_keys=True,
         label_call=True,
@@ -1396,7 +1407,7 @@ def _locate_mineru_windowed(
     per_window_budget = _attempt_budget(attempt)
     total_call_budget = min(len(windows) * per_window_budget, _MAX_WINDOWED_CALLS)
     max_ref_bytes = int(budgets.get("max_reference_bytes", _MAX_REFERENCE_BYTES))
-    window_instruction = WINDOWED_V6_SOURCE_COMPLETE_INSTRUCTION + notes_binding_instruction(contract) + reprint_instruction(contract)
+    window_instruction = _window_instruction(contract)
 
     window_payloads: list[dict] = []
     accumulated_payload: dict | None = None
