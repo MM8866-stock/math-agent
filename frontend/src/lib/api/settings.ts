@@ -84,6 +84,12 @@ export async function checkZjwSession() {
   return data
 }
 
+/** 触发一次组卷网半自动续登并返回最新登录态。 */
+export async function renewZjwSession() {
+  const { data } = await api.post<ZjwSessionDto>('/settings/zjw-session/renew')
+  return data
+}
+
 /** 获取全部模型服务商（含密钥掩码与连接状态）。 */
 export async function getModelProviders() {
   const { data } = await api.get<ModelProviderDto[]>('/settings/model-providers')

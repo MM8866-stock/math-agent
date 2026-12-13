@@ -1159,6 +1159,10 @@ export interface ZjwSessionDto {
   refreshed_at: string | null
   cookie_updated_at: string | null
   login_command: string
+  auto_check_enabled: boolean
+  auto_renew_enabled: boolean
+  credentials_configured: boolean
+  renew_attempted_at: string | null
 }
 
 /** 模型服务商的接口协议风格，决定请求体与鉴权方式。 */

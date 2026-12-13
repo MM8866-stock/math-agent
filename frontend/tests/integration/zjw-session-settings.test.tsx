@@ -10,6 +10,7 @@ import { server } from '../msw/server'
 
 const endpoint = 'http://localhost:3000/api/v1/settings/zjw-session'
 const command = 'node scripts/zjw/login-cookie.mjs'
+const credentialsCommand = 'node scripts/zjw/set-credentials.mjs'
 const expired: ZjwSessionDto = {
   configured: true,
   owner_matches: true,
@@ -19,6 +20,10 @@ const expired: ZjwSessionDto = {
   refreshed_at: null,
   cookie_updated_at: '2026-12-07T12:00:00Z',
   login_command: command,
+  auto_check_enabled: false,
+  auto_renew_enabled: false,
+  credentials_configured: true,
+  renew_attempted_at: null,
 }
 
 it('copies the renewal command and renders the latest result after one manual check', async () => {
@@ -72,6 +77,7 @@ it('shows configuration guidance and requires the owner to check a configured se
   expect(screen.getByText('ZJW_COOKIE_FILE')).toBeVisible()
   expect(screen.getByText('ZJW_COOKIE_OWNER_ID')).toBeVisible()
   expect(screen.getByRole('button', { name: '立即检测' })).toBeDisabled()
+  expect(screen.getByRole('button', { name: '尝试自动续登' })).toBeDisabled()
   card.unmount()
 
   server.use(http.get(endpoint, () => HttpResponse.json({
@@ -81,6 +87,55 @@ it('shows configuration guidance and requires the owner to check a configured se
   renderAsAdministrator(<ZjwSessionSettings />)
   expect(await screen.findByText('当前管理员不是该登录态的归属用户。')).toBeVisible()
   expect(screen.getByRole('button', { name: '立即检测' })).toBeDisabled()
+  expect(screen.getByRole('button', { name: '尝试自动续登' })).toBeDisabled()
+})
+
+it('triggers manual semi-auto renewal with mutual exclusion and renders readiness indicators', async () => {
+  const user = userEvent.setup()
+  const attempted = '2026-12-08T04:18:00Z'
+  let finishRenew!: () => void
+  const flight = new Promise<void>((resolve) => { finishRenew = resolve })
+  const renew = vi.fn(async ({ request }: { request: Request }) => {
+    expect(request.headers.get('X-CSRF-Request')).toBe('1')
+    await flight
+    return HttpResponse.json({
+      ...expired,
+      status: 'valid',
+      reason: null,
+      checked_at: attempted,
+      refreshed_at: attempted,
+      cookie_updated_at: attempted,
+      renew_attempted_at: attempted,
+      auto_check_enabled: true,
+      auto_renew_enabled: true,
+      credentials_configured: true,
+    })
+  })
+  server.use(http.get(endpoint, () => HttpResponse.json(expired)), http.post(`${endpoint}/renew`, renew))
+  renderAsAdministrator(<ZjwSessionSettings />)
+
+  expect(await screen.findByText('已失效')).toBeVisible()
+  expect(screen.getByText('本机账密凭据：已配置')).toBeVisible()
+  expect(screen.getByText('失效自动续登：未开启')).toBeVisible()
+
+  await user.click(screen.getByRole('button', { name: '复制凭据命令' }))
+  expect(await navigator.clipboard.readText()).toBe(credentialsCommand)
+
+  try {
+    await user.click(screen.getByRole('button', { name: '尝试自动续登' }))
+    const renewingBtn = screen.getByRole('button', { name: '续登中…' })
+    expect(renewingBtn).toBeDisabled()
+    expect(screen.getByRole('button', { name: '立即检测' })).toBeDisabled()
+    await user.click(renewingBtn)
+    expect(renew).toHaveBeenCalledOnce()
+  } finally {
+    finishRenew()
+  }
+
+  expect(await screen.findByText('有效')).toBeVisible()
+  expect(screen.getByText('失效自动续登：已开启')).toBeVisible()
+  expect(screen.getByText('后台定时巡检：已开启')).toBeVisible()
+  expect(screen.getAllByText(new Date(attempted).toLocaleString('zh-CN', { hour12: false }))).toHaveLength(4)
 })
 
 it('does not mount the card or load session status for a regular user', () => {
