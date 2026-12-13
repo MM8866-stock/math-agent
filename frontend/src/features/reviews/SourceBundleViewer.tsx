@@ -5,10 +5,11 @@
 
 'use client'
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react'
 
 import type { SolutionFigureRect, SourceComparisonPartDto } from '@/lib/api'
 import { toErrorView } from '@/lib/view-models/errors'
+import type { AiReviewSourceLocateResult } from './aiReviewDisplayModel'
 import { MineruReuseStatus } from './MineruReuseStatus'
 import { SourcePdfPreview } from './SourcePdfPreview'
 import { savedSolutionFigureRects, SolutionFigureEditor, type SolutionFigureRefresh } from './SolutionFigureEditor'
@@ -82,6 +83,7 @@ interface SourceBundleViewerProps {
   reparseDisabled?: boolean
   regenerationStatus?: string | null
   regenerationError?: string | null
+  locateRef?: MutableRefObject<((partIds: string[]) => AiReviewSourceLocateResult) | null>
 }
 
 /** 一次成功加载的材料，连同它对应的材料身份与已核对的摘要。 */
@@ -132,7 +134,11 @@ export function SourceBundleViewer({
   reparseDisabled,
   regenerationStatus,
   regenerationError,
+  locateRef,
 }: SourceBundleViewerProps) {
+  const sectionRef = useRef<HTMLElement>(null)
+  const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const [highlighted, setHighlighted] = useState(false)
   const [attempt, setAttempt] = useState(0)
   const [failureState, setFailureState] = useState<{ identity: string; message: string } | null>(null)
   const [loadedState, setLoadedState] = useState<LoadedState | null>(null)
@@ -417,8 +423,65 @@ export function SourceBundleViewer({
   const solutionImageSha = solutionPart?.image_sha256
   const solutionFigureNotice = isZjwQuestion && onSaveSolutionFigures ? solutionFigureReviewMessage(evidence) : null
 
+  useEffect(() => {
+    return () => {
+      if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!locateRef) return
+    const focusPanel = () => {
+      const element = sectionRef.current
+      if (element) {
+        if (typeof element.scrollIntoView === 'function') {
+          element.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+        }
+        element.focus({ preventScroll: true })
+      }
+      setHighlighted(true)
+      if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current)
+      highlightTimerRef.current = setTimeout(() => setHighlighted(false), 1500)
+    }
+
+    locateRef.current = (partIds: string[]) => {
+      focusPanel()
+      if (failure) {
+        return { ok: false, message: '原图确认材料加载失败，请在右侧原图区重试加载。' }
+      }
+      if (!comparison || !display) {
+        return { ok: false, message: '原图确认材料尚未加载完成，请稍后在右侧原图区查看。' }
+      }
+      if (partIds.length > 0) {
+        const matched = comparison.parts.find((part) => partIds.includes(part.part_id))
+        if (!matched) {
+          return { ok: false, message: '原图区未找到对应片段，请直接核对当前原图或检查材料是否缺失。' }
+        }
+        setPickedPartId(matched.part_id)
+        const partUrl = display.partUrls[matched.part_id]
+        const partName = `${roleLabel(matched.role)}${!isZjwQuestion && matched.page_no ? ` · 第 ${matched.page_no} 页` : ''}`
+        if (!partUrl) {
+          return { ok: false, message: `已切到原图片段（${partName}），但该片段图像未加载成功。` }
+        }
+        return { ok: true, message: `已定位到原图区：${partName}` }
+      }
+      if (!activePartUrl) {
+        return { ok: false, message: '已定位到原图区，但当前片段图像未加载成功。' }
+      }
+      return { ok: true, message: '已定位到原图对照区。' }
+    }
+    return () => {
+      locateRef.current = null
+    }
+  }, [activePartUrl, comparison, display, failure, isZjwQuestion, locateRef])
+
   return (
-    <section aria-label="确认材料对照" className="flex min-h-[42rem] min-w-0 flex-col rounded-xl border border-slate-200 bg-white p-4 xl:sticky xl:top-6 xl:max-h-[calc(100vh-3rem)] xl:overflow-y-auto">
+    <section
+      ref={sectionRef}
+      tabIndex={-1}
+      aria-label="确认材料对照"
+      className={`flex min-h-[42rem] min-w-0 flex-col rounded-xl border bg-white p-4 outline-none transition-shadow xl:sticky xl:top-6 xl:max-h-[calc(100vh-3rem)] xl:overflow-y-auto ${highlighted ? 'border-indigo-400 ring-2 ring-indigo-500/40' : 'border-slate-200'}`}
+    >
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 className="font-semibold text-slate-950">原题对照</h2>
         <div className="flex items-center gap-2">

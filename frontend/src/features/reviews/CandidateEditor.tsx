@@ -21,6 +21,7 @@ import { evidenceProblems, figureSources, pendingFigureHints, manualSourceCandid
 import { reuseEvidence } from './MineruReuseStatus'
 import { RecognitionReview } from './RecognitionReview'
 import { AiReviewStatus } from './AiReviewStatus'
+import type { AiReviewSourceLocateResult } from './aiReviewDisplayModel'
 import { QuestionSourceField } from './QuestionSourceField'
 
 /** 候选题编辑草稿：题型、题干、选项（含标签与空文本纯图选项）、答案、解析、原文备注与配图。 */
@@ -49,6 +50,7 @@ interface CandidateEditorProps {
   onReject: (reason: string) => void
   onNext: () => void
   approveBlockedReason?: string | null
+  onLocateSource?: (request: { imageIds: string[]; field?: string }) => AiReviewSourceLocateResult | void
 }
 
 const OPTION_LABELS = 'ABCDEFGH'
@@ -68,6 +70,7 @@ export function CandidateEditor({
   onReject,
   onNext,
   approveBlockedReason = null,
+  onLocateSource,
 }: CandidateEditorProps) {
   const manualSource = manualSourceCandidate(context.candidate)
   const pdfManualSource = context.candidate.split_evidence?.source_type === 'pdf_manual'
@@ -169,7 +172,12 @@ export function CandidateEditor({
       {explainDuplicateReview ? <p className="mt-2 text-xs text-slate-600">图文审核已通过；发现题库相似题，请确认是否重复。</p> : null}
 
       {context.candidate.recognition_review ? <RecognitionReview key={`${context.candidate.id}:${context.candidate.version}`} candidateId={context.candidate.id} version={context.candidate.version} review={context.candidate.recognition_review} /> : null}
-      <AiReviewStatus review={context.candidate.ai_review} solutionFiguresPending={solutionFigureReviewPending(context.candidate)} />
+      <AiReviewStatus
+        review={context.candidate.ai_review}
+        solutionFiguresPending={solutionFigureReviewPending(context.candidate)}
+        candidate={context.candidate}
+        onLocateSource={onLocateSource}
+      />
       {recognitionFailed ? (
         <div role="alert" className="mt-4 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
           <p className="font-medium">上次识别未完成</p>

@@ -8,6 +8,7 @@ import { ContentProvenance } from '@/components/ContentProvenance'
 import { storedOptions } from '@/lib/question-options'
 import { ReprintReview } from './ReprintReview'
 import { AiReviewStatus } from './AiReviewStatus'
+import { extractSourceLocateTarget, type AiReviewSourceLocateResult } from './aiReviewDisplayModel'
 import { API_BASE_URL, getReviewContext, type ReviewContextDto } from '@/lib/api'
 import { regenerateCandidate, reparseCandidate, saveRejectionSuggestion, type PaperCandidateDto } from '@/lib/api/paper-reviews'
 import { PaperReviewProblem, paperReviewError } from './paperReviewErrors'
@@ -35,6 +36,7 @@ export function CandidateReviewRecord({ item, history, onClose, onChanged }: Pro
   const [confirm, setConfirm] = useState<'leave' | 'regenerate' | null>(null)
   const [reparseOpen, setReparseOpen] = useState<string | null>(null)
   const reparseOperation = useRef<{ key: string; id: string } | null>(null)
+  const sourceLocateRef = useRef<((partIds: string[]) => AiReviewSourceLocateResult) | null>(null)
   const alive = useRef(true)
   const sending = useRef(false)
 
@@ -133,6 +135,13 @@ export function CandidateReviewRecord({ item, history, onClose, onChanged }: Pro
     return page ? <p className="text-xs text-slate-500">来源：第 {page} 页</p> : null
   }
   const resolveFigureUrl = (figure: QuestionFigure) => `${API_BASE_URL}/question-candidates/${item.id}/figures/${figure.artifactId}`
+  const handleLocateSource = ({ imageIds }: { imageIds: string[] }): AiReviewSourceLocateResult => {
+    if (sourceLocateRef.current) {
+      return sourceLocateRef.current(extractSourceLocateTarget(imageIds, candidate))
+    }
+    if (loading) return { ok: false, message: '原图对照区正在加载，请稍后再试。' }
+    return { ok: false, message: '当前记录缺少可对照的原图入口。' }
+  }
   const layout = questionPresentation(candidate ?? { stem_text: item.stem_text }, { resolveUrl: resolveFigureUrl, renderFigureInfo: sourceInfo })
   return <main className="mx-auto w-full max-w-6xl space-y-5 p-4 sm:p-6 lg:p-8">
     <header>
@@ -155,7 +164,12 @@ export function CandidateReviewRecord({ item, history, onClose, onChanged }: Pro
         ) : null}
         <QuestionFigures value={layout.remaining} role="stem" label="题干配图" renderFigureInfo={sourceInfo} resolveUrl={resolveFigureUrl} />
         <QuestionFigures value={candidate?.figures} role="unclassified" label="未分类配图" renderFigureInfo={sourceInfo} resolveUrl={resolveFigureUrl} />
-        <AiReviewStatus review={candidate?.ai_review} solutionFiguresPending={!history && solutionFigureReviewPending(candidate)} />
+        <AiReviewStatus
+          review={candidate?.ai_review}
+          solutionFiguresPending={!history && solutionFigureReviewPending(candidate)}
+          candidate={candidate}
+          onLocateSource={handleLocateSource}
+        />
         {candidate?.answer_text ? <div><h2 className="flex flex-wrap items-center gap-2 text-sm font-semibold">答案<ContentProvenance provenance={candidate.content_provenance?.answer} /></h2>{layout.render('answer_text', '', 'mt-2 text-sm')}</div> : null}
         {candidate?.solution_text ? <div><h2 className="flex flex-wrap items-center gap-2 text-sm font-semibold">解析<ContentProvenance provenance={candidate.content_provenance?.solution} /></h2>{layout.render('solution_text', '', 'mt-2 text-sm')}</div> : null}
         {candidate ? (
@@ -192,8 +206,9 @@ export function CandidateReviewRecord({ item, history, onClose, onChanged }: Pro
         reparseDisabled={busy || loading || dirty}
         regenerationStatus={state}
         regenerationError={candidate.regeneration_error ?? item.regeneration_error}
+        locateRef={sourceLocateRef}
       />
-        : context ? <SourceViewer context={context} markdown={context.presentation?.markdown ?? null} /> : null}
+        : context ? <SourceViewer context={context} markdown={context.presentation?.markdown ?? null} locateRef={sourceLocateRef} /> : null}
     </div>
     {candidate && reparseOpen && reparseOpen === reparseKey ? <SingleQuestionReparseDialog key={reparseKey} candidateId={candidate.id} isZjw={candidate.split_evidence?.source_type === 'zjw_question'} busy={busy} onCancel={() => { if (!busy) setReparseOpen(null) }} onConfirm={reparse} /> : null}
     <ConfirmDialog open={confirm === 'leave'} title="放弃未保存的建议？" description="当前建议尚未保存，返回后将丢弃本次编辑。" confirmLabel="放弃并返回" onCancel={() => setConfirm(null)} onConfirm={onClose} />

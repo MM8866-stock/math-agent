@@ -23,7 +23,7 @@ function formulaText(value: string): string {
 }
 
 /** 仅补齐当前差异的跨行美元渲染；普通内容继续沿用 QuestionContent，不改写原始字符串。 */
-function CorrectionContent({ text, className = '' }: { text: string; className?: string }) {
+export function CorrectionContent({ text, className = '' }: { text: string; className?: string }) {
   const segments = correctionTextSegments(text)
   if (!segments.some((segment) => segment.kind === 'math' && segment.multilineDollar)) return <QuestionContent text={text} className={className} />
   return <div className={`min-w-0 whitespace-pre-wrap ${className}`}>{segments.map((segment, index) => segment.kind === 'math' && segment.multilineDollar

@@ -1,10 +1,16 @@
-import type { AiReviewCheckName, AiReviewDto, AiReviewFieldName, AiReviewFieldState, AiReviewV4FieldName } from '@/lib/api'
+'use client'
+
+import type { AiReviewCheckName, AiReviewDto, AiReviewFieldName, AiReviewFieldState, AiReviewV4FieldName, ReviewContextDto } from '@/lib/api'
 import { CHECK_LABELS, FIELD_LABELS, FIELD_STATES, V4_FIELD_LABELS, checkEvidence, readableMessage, shortFieldLabel, verificationReason } from './aiReviewLabels'
 import { AiReviewCorrectionDiff } from './AiReviewCorrectionDiff'
+import { AiReviewDisplayView } from './AiReviewDisplayView'
+import type { AiReviewSourceLocateResult } from './aiReviewDisplayModel'
 
 interface AiReviewStatusProps {
   review?: AiReviewDto | null
   solutionFiguresPending?: boolean
+  candidate?: ReviewContextDto['candidate'] | null
+  onLocateSource?: (request: { imageIds: string[]; field?: string }) => AiReviewSourceLocateResult | void
 }
 
 const CONTENT_CONCERNS = {
@@ -463,9 +469,21 @@ function ReviewHeader({ historical, title }: { historical: boolean; title: strin
 }
 
 /** 独立于历史双路识别的只读审核摘要，不参与按钮权限或审核门禁。 */
-export function AiReviewStatus({ review, solutionFiguresPending = false }: AiReviewStatusProps) {
+export function AiReviewStatus({ review, solutionFiguresPending = false, candidate, onLocateSource }: AiReviewStatusProps) {
   const data = record(review)
   if (!data) return null
+
+  if (Object.prototype.hasOwnProperty.call(data, 'display') && data.display !== undefined) {
+    return (
+      <AiReviewDisplayView
+        review={review as AiReviewDto}
+        rawDisplay={data.display}
+        solutionFiguresPending={solutionFiguresPending}
+        candidate={candidate}
+        onLocateSource={onLocateSource}
+      />
+    )
+  }
 
   const savedResult = structuredResult(data.result)
   // 失败/未知状态即使夹带旧审计，也不能宣称本次内容已修复。

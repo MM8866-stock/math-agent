@@ -16,6 +16,7 @@ import { approveCandidate, batchReviews, getImportRegions, getReviewContext, get
 import { useCurrentUser } from '@/lib/auth/useCurrentUser'
 import { toErrorView } from '@/lib/view-models/errors'
 import { CandidateEditor, type CandidateDraft } from './CandidateEditor'
+import { extractSourceLocateTarget, type AiReviewSourceLocateResult } from './aiReviewDisplayModel'
 import { ReprintReview } from './ReprintReview'
 import { DuplicateDialog } from './DuplicateDialog'
 import { ReviewQueue } from './ReviewQueue'
@@ -99,6 +100,16 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
   const materialReadinessRef = useRef<{ candidateId: string; version: number; readiness: SourceReadiness } | null>(null)
   const approvalOperationRef = useRef(0)
   const approvalWaitRef = useRef<ApprovalMaterialWait | null>(null)
+  const sourceLocateRef = useRef<((partIds: string[]) => AiReviewSourceLocateResult) | null>(null)
+  const handleLocateSource = useCallback(({ imageIds }: { imageIds: string[] }): AiReviewSourceLocateResult => {
+    if (sourceLocateRef.current) {
+      return sourceLocateRef.current(extractSourceLocateTarget(imageIds, context?.candidate))
+    }
+    if (context && sourceReviewMode(context.candidate) === 'incomplete') {
+      return { ok: false, message: '材料摘要不完整，当前无法定位原图对照。' }
+    }
+    return { ok: false, message: '当前没有可用的原图对照区。' }
+  }, [context])
   const cancelApproval = useCallback((reason: string) => {
     approvalOperationRef.current += 1
     const waiting = approvalWaitRef.current
@@ -1174,6 +1185,7 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
                 }}
                 onReject={(reason) => void reject(reason)}
                 onNext={() => requestMove(nextId)}
+                onLocateSource={handleLocateSource}
               />
             ) : <PanelPlaceholder label={contextLoading ? '正在加载候选题' : error || '当前没有待审核题目'} />}
             {context && sourceReviewMode(context.candidate) === 'confirmed' && context.candidate.bundle_hash && context.candidate.content_hash ? (
@@ -1202,10 +1214,11 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
                 reparseDisabled={busy || dirty || submissionDisabled}
                 regenerationStatus={context.candidate.regeneration_status}
                 regenerationError={context.candidate.regeneration_error}
+                locateRef={sourceLocateRef}
               />
             ) : context && sourceReviewMode(context.candidate) === 'incomplete' ? (
               <section aria-label="确认材料对照" role="alert" className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">材料摘要不完整，不能用整卷文本代替已确认材料，也不能据此通过。</section>
-            ) : context ? <SourceViewer key={`source-${context.candidate.id}`} context={context} markdown={context.presentation?.markdown ?? null} /> : <PanelPlaceholder label={contextLoading ? '正在加载原卷' : '请选择候选题'} />}
+            ) : context ? <SourceViewer key={`source-${context.candidate.id}`} context={context} markdown={context.presentation?.markdown ?? null} locateRef={sourceLocateRef} /> : <PanelPlaceholder label={contextLoading ? '正在加载原卷' : '请选择候选题'} />}
           </div>
         </div>
       ) : (

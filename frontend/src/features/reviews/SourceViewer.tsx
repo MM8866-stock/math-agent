@@ -6,15 +6,27 @@
 'use client'
 
 import Link from 'next/link'
-import { useState } from 'react'
+import { useEffect, useRef, useState, type MutableRefObject } from 'react'
 
 import { API_BASE_URL, type ReviewContextDto } from '@/lib/api'
 import { useAuth } from '@/lib/auth/AuthProvider'
+import type { AiReviewSourceLocateResult } from './aiReviewDisplayModel'
 
 
 /** 渲染来源查看器：默认优先显示 PDF，加载失败时提示并可切到 Markdown。 */
-export function SourceViewer({ context, markdown }: { context: ReviewContextDto; markdown?: string | null }) {
+export function SourceViewer({
+  context,
+  markdown,
+  locateRef,
+}: {
+  context: ReviewContextDto
+  markdown?: string | null
+  locateRef?: MutableRefObject<((partIds: string[]) => AiReviewSourceLocateResult) | null>
+}) {
   const { checkResourceSession } = useAuth()
+  const sectionRef = useRef<HTMLElement>(null)
+  const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const [highlighted, setHighlighted] = useState(false)
   const fileId = context.paper.standard_file_id
   const [tab, setTab] = useState<'pdf' | 'markdown'>(fileId ? 'pdf' : 'markdown')
   const [fullScreen, setFullScreen] = useState(false)
@@ -24,10 +36,48 @@ export function SourceViewer({ context, markdown }: { context: ReviewContextDto;
   const page = firstPage(context.source.page_range)
   const pdfUrl = `${API_BASE_URL}/papers/${context.paper.id}/standard-pdf${page ? `#page=${page}` : ''}`
   const sourceUrl = httpSourceUrl(context.paper.source_url)
+
+  useEffect(() => {
+    return () => {
+      if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!locateRef) return
+    locateRef.current = () => {
+      const element = sectionRef.current
+      if (element) {
+        if (typeof element.scrollIntoView === 'function') {
+          element.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+        }
+        element.focus({ preventScroll: true })
+      }
+      setHighlighted(true)
+      if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current)
+      highlightTimerRef.current = setTimeout(() => setHighlighted(false), 1500)
+
+      if (fileId && !pdfFailed) {
+        setTab('pdf')
+        return { ok: true, message: '已定位到原卷对照区（整卷 PDF 视图）。' }
+      }
+      if (resolvedMarkdown) {
+        setTab('markdown')
+        return { ok: false, message: '当前无原图 PDF，已定位到识别文本来源区。' }
+      }
+      return { ok: false, message: '当前题目缺少可查看的原图或标准 PDF。' }
+    }
+    return () => {
+      locateRef.current = null
+    }
+  }, [fileId, locateRef, pdfFailed, resolvedMarkdown])
+
   return (
     <section
+      ref={sectionRef}
+      tabIndex={-1}
       aria-label="来源对照"
-      className={`${fullScreen ? 'fixed inset-4 z-40 shadow-2xl' : 'min-h-[42rem] xl:sticky xl:top-6 xl:h-[calc(100vh-3rem)]'} flex min-w-0 flex-col rounded-xl border border-slate-200 bg-white p-4 lg:overflow-hidden`}
+      className={`${fullScreen ? 'fixed inset-4 z-40 shadow-2xl' : 'min-h-[42rem] xl:sticky xl:top-6 xl:h-[calc(100vh-3rem)]'} flex min-w-0 flex-col rounded-xl border bg-white p-4 outline-none transition-shadow lg:overflow-hidden ${highlighted ? 'border-indigo-400 ring-2 ring-indigo-500/40' : 'border-slate-200'}`}
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>

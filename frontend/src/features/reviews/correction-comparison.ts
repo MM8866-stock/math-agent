@@ -391,12 +391,223 @@ export function detectDuplicateStem(field: string, before: string, after: string
     const exactLeft = Math.abs(leftCount - target) <= boundaryAtomTolerance(split, false)
     const exactRight = Math.abs(rightCount - target) <= boundaryAtomTolerance(ranges.length - split, false)
 
-    if (exactLeft && keysEqual(atomKeys(first), afterKeys) && keysEqual(atomKeys(second.replace(QUESTION_PREFIX_RE, '')), afterKeys)) {
+    if (
+      exactLeft
+      && keysEqual(atomKeys(first), afterKeys)
+      && (keysEqual(atomKeys(second), afterKeys) || keysEqual(atomKeys(second.replace(QUESTION_PREFIX_RE, '')), afterKeys))
+    ) {
       return { kept: after, deleted: second }
     }
-    if (exactRight && keysEqual(atomKeys(second), afterKeys) && keysEqual(atomKeys(first.replace(QUESTION_PREFIX_RE, '')), afterKeys)) {
+    if (
+      exactRight
+      && keysEqual(atomKeys(second), afterKeys)
+      && (keysEqual(atomKeys(first), afterKeys) || keysEqual(atomKeys(first.replace(QUESTION_PREFIX_RE, '')), afterKeys))
+    ) {
       return { kept: after, deleted: first }
     }
   }
   return null
+}
+
+export type FlatMathDiffPart = { kind: 'same' | 'removed' | 'added'; value: string }
+
+const FLAT_MATH_OPERATORS = new Set([
+  '+', '-', '\u2212', '=', '<', '>', '*', '/', '!',
+  '\\pm', '\\mp', '\\times', '\\div', '\\cdot', '\\ast', '\\star',
+  '\\leq', '\\le', '\\geq', '\\ge', '\\neq', '\\ne',
+  '\\approx', '\\equiv', '\\sim', '\\simeq', '\\cong', '\\propto',
+  '\\parallel', '\\perp', '\\in', '\\notin',
+  '\\subset', '\\subseteq', '\\supset', '\\supseteq',
+  '\\cup', '\\cap', '\\setminus', '\\land', '\\lor', '\\neg',
+  '\\to', '\\rightarrow', '\\leftarrow', '\\Rightarrow', '\\Leftarrow', '\\Leftrightarrow', '\\iff',
+  '\\therefore', '\\because',
+])
+
+const FLAT_MATH_SYMBOLS = new Set([
+  '(', ')', '[', ']', '|', ',', ';', ':',
+  '\\alpha', '\\beta', '\\gamma', '\\delta', '\\epsilon', '\\varepsilon', '\\zeta', '\\eta',
+  '\\theta', '\\vartheta', '\\iota', '\\kappa', '\\lambda', '\\mu', '\\nu', '\\xi',
+  '\\pi', '\\rho', '\\sigma', '\\tau', '\\upsilon', '\\phi', '\\varphi', '\\chi', '\\psi', '\\omega',
+  '\\Gamma', '\\Delta', '\\Theta', '\\Lambda', '\\Xi', '\\Pi', '\\Sigma', '\\Phi', '\\Psi', '\\Omega',
+  '\\sin', '\\cos', '\\tan', '\\cot', '\\sec', '\\csc', '\\arcsin', '\\arccos', '\\arctan',
+  '\\ln', '\\lg', '\\log', '\\exp', '\\max', '\\min', '\\infty', '\\angle', '\\triangle', '\\circ',
+])
+
+const FLAT_OPERATOR_ALIASES: Record<string, string> = {
+  '\u2212': '-',
+  '\\le': '\\leq',
+  '\\ge': '\\geq',
+  '\\ne': '\\neq',
+  '\\to': '\\rightarrow',
+}
+
+type FlatMathAtom = {
+  kind: 'number' | 'operator' | 'atom'
+  key: string
+  tokens: MathToken[]
+}
+
+function flatMathAtoms(source: string): FlatMathAtom[] | null {
+  const tokens = mathTokens(source)
+  if (!tokens?.length) return null
+  const original = mathml(source)
+  if (!original || original !== mathml(tokenSource(tokens))) return null
+
+  const spaced: MathToken[] = []
+  for (let index = 0; index < tokens.length;) {
+    const end = spacingEnd(tokens, index)
+    if (end > index) index = end
+    else spaced.push(tokens[index++])
+  }
+  let normalized = tokens
+  if (spaced.length !== tokens.length) {
+    const candidate = mathml(tokenSource(spaced))
+    if (candidate && withoutMathmlSpacing(original) === withoutMathmlSpacing(candidate)) normalized = spaced
+  }
+
+  const atoms: FlatMathAtom[] = []
+  for (let i = 0; i < normalized.length;) {
+    const tok = normalized[i]
+    if (tok.kind === 'opaque') return null
+    // 含上下标或分组结构的公式一律走上下完整对照，不做局部拆切。
+    if (tok.value === '^' || tok.value === '_' || tok.value === '{' || tok.value === '}') return null
+
+    if (tok.kind === 'symbol' && /^\d$/.test(tok.value)) {
+      const group: MathToken[] = [tok]
+      i++
+      while (i < normalized.length && normalized[i].kind === 'symbol' && /^\d$/.test(normalized[i].value)) {
+        group.push(normalized[i++])
+      }
+      if (
+        normalized[i]?.kind === 'symbol' && normalized[i].value === '.'
+        && normalized[i + 1]?.kind === 'symbol' && /^\d$/.test(normalized[i + 1].value)
+      ) {
+        group.push(normalized[i++])
+        while (i < normalized.length && normalized[i].kind === 'symbol' && /^\d$/.test(normalized[i].value)) {
+          group.push(normalized[i++])
+        }
+      }
+      const literal = group.map((item) => item.value).join('')
+      atoms.push({ kind: 'number', key: `num:${literal}`, tokens: group })
+      continue
+    }
+
+    if (FLAT_MATH_OPERATORS.has(tok.value)) {
+      const canonical = FLAT_OPERATOR_ALIASES[tok.value] ?? tok.value
+      atoms.push({ kind: 'operator', key: `op:${canonical}`, tokens: [tok] })
+      i++
+      continue
+    }
+
+    if ((tok.kind === 'symbol' && /^[A-Za-z]$/.test(tok.value)) || FLAT_MATH_SYMBOLS.has(tok.value)) {
+      atoms.push({ kind: 'atom', key: `sym:${tok.value}`, tokens: [tok] })
+      i++
+      continue
+    }
+
+    // 未列入平坦集合的结构命令（如 \frac、\sqrt、\begin、\left 等）一律回退完整对照。
+    return null
+  }
+  return atoms.length ? atoms : null
+}
+
+/** 仅对无结构/上下标的平坦公式做数字、运算符精确差异；任一分片不可独立渲染即回退 null。 */
+export function flatMathDiffParts(beforeSource: string, afterSource: string): FlatMathDiffPart[] | null {
+  const left = flatMathAtoms(beforeSource)
+  const right = flatMathAtoms(afterSource)
+  if (!left || !right) return null
+
+  const leftUnits: CorrectionComparisonUnit[] = left.map((atom) => ({
+    key: atom.key,
+    value: tokenSource(atom.tokens).trimEnd(),
+    leading: '',
+  }))
+  const rightUnits: CorrectionComparisonUnit[] = right.map((atom) => ({
+    key: atom.key,
+    value: tokenSource(atom.tokens).trimEnd(),
+    leading: '',
+  }))
+  const raw = middleDiff(leftUnits, rightUnits)
+  if (!raw) return null
+
+  const rawJoined: { kind: FlatMathDiffPart['kind']; tokens: MathToken[] }[] = []
+  let leftIndex = 0
+  let rightIndex = 0
+  let sameCount = 0
+  let removedCount = 0
+  let addedCount = 0
+
+  for (const part of raw) {
+    if (!part.value && !part.next) continue
+    let tokens: MathToken[]
+    if (part.kind === 'same') {
+      tokens = right[rightIndex]?.tokens ?? left[leftIndex]?.tokens ?? []
+      leftIndex++
+      rightIndex++
+      sameCount++
+    } else if (part.kind === 'removed') {
+      tokens = left[leftIndex]?.tokens ?? []
+      leftIndex++
+      removedCount++
+    } else {
+      tokens = right[rightIndex]?.tokens ?? []
+      rightIndex++
+      addedCount++
+    }
+    const last = rawJoined[rawJoined.length - 1]
+    if (last?.kind === part.kind) last.tokens.push(...tokens)
+    else rawJoined.push({ kind: part.kind, tokens: [...tokens] })
+  }
+
+  const maxLen = Math.max(left.length, right.length)
+  const changedCount = Math.max(removedCount, addedCount)
+  if (!sameCount || !changedCount || (maxLen > 0 && changedCount / maxLen >= 0.65)) return null
+
+  const parts: FlatMathDiffPart[] = rawJoined.map((group) => ({
+    kind: group.kind,
+    value: tokenSource(group.tokens).trim(),
+  })).filter((group) => Boolean(group.value))
+
+  if (!parts.length || !parts.every((part) => mathml(part.value) !== null)) return null
+  return parts
+}
+
+/** 判断是否为大段替换：无法可靠逐处对齐，或高比例/大块替换时改用上下完整对照。 */
+export function isLargeReplacement(parts: CorrectionDiffPart[] | null, before: string, after: string): boolean {
+  if (!parts) return true
+  const nonWsLen = (value: string) => value.replace(/\s+/g, '').length
+  const totalLen = Math.max(nonWsLen(before), nonWsLen(after))
+  if (totalLen === 0) return false
+
+  let changedRemoved = 0
+  let changedAdded = 0
+  let hunkRemoved = 0
+  let hunkAdded = 0
+  let maxBlock = 0
+
+  const flush = () => {
+    const block = Math.min(hunkRemoved, hunkAdded)
+    if (block > maxBlock) maxBlock = block
+    hunkRemoved = 0
+    hunkAdded = 0
+  }
+
+  for (const part of parts) {
+    if (part.kind === 'same') {
+      flush()
+    } else if (part.kind === 'removed') {
+      const len = nonWsLen(part.value)
+      changedRemoved += len
+      hunkRemoved += len
+    } else {
+      const len = nonWsLen(part.value)
+      changedAdded += len
+      hunkAdded += len
+    }
+  }
+  flush()
+
+  if (maxBlock >= 120) return true
+  const changed = Math.max(changedRemoved, changedAdded)
+  return totalLen >= 40 && changed / totalLen >= 0.65
 }

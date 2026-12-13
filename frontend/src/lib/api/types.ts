@@ -3,6 +3,7 @@
  * 模块职责：前后端共享的 DTO 类型定义（导入、试卷、题目、审核与模型服务设置）。
  */
 
+import type { AiReviewDisplay } from './ai-review-display'
 import type { MetadataCourseScope } from './question-metadata'
 
 /** 后端实体主键，前端统一按字符串传递。 */
@@ -670,6 +671,7 @@ export interface AiReviewVerificationDto {
 
 /** 只读 AI 审核摘要，不包含原始模型响应、提示词或凭证。 */
 export interface AiReviewDto {
+  display?: AiReviewDisplay
   schema?: string
   response_schema?: string
   post_repair_verification?: AiReviewVerificationDto | null
