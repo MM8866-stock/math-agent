@@ -1156,6 +1156,20 @@ export interface ReviewPolicyDto {
   auto_duplicate_threshold: number
 }
 
+export type ZjwInteractiveLoginStatus =
+  | 'idle'
+  | 'running'
+  | 'succeeded'
+  | 'cancelled'
+  | 'timeout'
+  | 'failed'
+
+/** 本机组卷网账密录入请求体；仅发送至后端受保护文件，不在界面或响应中回显。 */
+export interface ZjwCredentialsUpsertDto {
+  username: string
+  password: string
+}
+
 /** 组卷网本地登录态的安全投影。 */
 export interface ZjwSessionDto {
   configured: boolean
@@ -1170,6 +1184,10 @@ export interface ZjwSessionDto {
   auto_renew_enabled: boolean
   credentials_configured: boolean
   renew_attempted_at: string | null
+  interactive_login_status?: ZjwInteractiveLoginStatus
+  interactive_login_reason?: string | null
+  interactive_login_started_at?: string | null
+  interactive_login_finished_at?: string | null
 }
 
 /** 模型服务商的接口协议风格，决定请求体与鉴权方式。 */

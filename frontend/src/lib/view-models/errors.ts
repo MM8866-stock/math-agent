@@ -135,6 +135,8 @@ const FIELD_LABELS: Record<string, string> = {
   provider_type: '服务商类型',
   enabled: '启用状态',
   version: '配置版本',
+  username: '组卷网账号',
+  password: '组卷网密码',
 }
 
 // 后端 pydantic 的英文 msg 是稳定口径，这里按关键片段翻成可执行的中文说明。
@@ -149,9 +151,10 @@ const VALIDATION_HINTS: { match: RegExp; text: string }[] = [
     match: /query string or fragment/i,
     text: '不能带查询参数或 # 锚点，请只填服务基地址。',
   },
+  { match: /control characters/i, text: '不能包含换行或控制字符。' },
   { match: /at least 8 characters/i, text: '至少需要 8 个字符。' },
-  { match: /must not be empty/i, text: '不能为空。' },
-  { match: /string_too_long|at most/i, text: '内容过长，请缩短后重试。' },
+  { match: /must not be empty|at least 1 character/i, text: '不能为空。' },
+  { match: /string_too_long|at most|maximum size/i, text: '内容过长，请缩短后重试。' },
   { match: /field required|missing/i, text: '为必填项。' },
 ]
 
@@ -345,6 +348,9 @@ function resourceInUseText(details: unknown): string | null {
   }
   if (record.reason === 'provider_has_bindings') {
     return `该服务商仍关联用途配置${purposeList}，请先删除对应绑定后再删除服务商。`
+  }
+  if (record.reason === 'zjw_renew_in_progress') {
+    return '组卷网登录态正在自动续登，请稍后再试。'
   }
   return null
 }

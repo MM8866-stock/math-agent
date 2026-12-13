@@ -28,6 +28,7 @@ import type {
   ReviewPolicyDto,
   ProcessPolicyDto,
   ProcessPolicyUpdateDto,
+  ZjwCredentialsUpsertDto,
   ZjwSessionDto,
 } from './types'
 
@@ -87,6 +88,24 @@ export async function checkZjwSession() {
 /** 触发一次组卷网半自动续登并返回最新登录态。 */
 export async function renewZjwSession() {
   const { data } = await api.post<ZjwSessionDto>('/settings/zjw-session/renew')
+  return data
+}
+
+/** 在后台异步打开有界面组卷网登录窗口，立即返回最新运行状态。 */
+export async function startZjwLogin() {
+  const { data } = await api.post<ZjwSessionDto>('/settings/zjw-session/login')
+  return data
+}
+
+/** 安全写入或更新本机 0600 组卷网账密凭据，绝不回显明文。 */
+export async function saveZjwCredentials(payload: ZjwCredentialsUpsertDto) {
+  const { data } = await api.put<ZjwSessionDto>('/settings/zjw-session/credentials', payload)
+  return data
+}
+
+/** 安全清除已保存的本机组卷网账密凭据。 */
+export async function clearZjwCredentials() {
+  const { data } = await api.delete<ZjwSessionDto>('/settings/zjw-session/credentials')
   return data
 }
 

@@ -1,4 +1,4 @@
-import { screen } from '@testing-library/react'
+import { screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { expect, it, vi } from 'vitest'
@@ -9,8 +9,6 @@ import { renderAsAdministrator, renderWithAuth, testRegularUser } from '../helpe
 import { server } from '../msw/server'
 
 const endpoint = 'http://localhost:3000/api/v1/settings/zjw-session'
-const command = 'node scripts/zjw/login-cookie.mjs'
-const credentialsCommand = 'node scripts/zjw/set-credentials.mjs'
 const expired: ZjwSessionDto = {
   configured: true,
   owner_matches: true,
@@ -19,14 +17,18 @@ const expired: ZjwSessionDto = {
   checked_at: '2026-12-08T00:17:00Z',
   refreshed_at: null,
   cookie_updated_at: '2026-12-07T12:00:00Z',
-  login_command: command,
+  login_command: 'node scripts/zjw/login-cookie.mjs',
   auto_check_enabled: false,
   auto_renew_enabled: false,
   credentials_configured: true,
   renew_attempted_at: null,
+  interactive_login_status: 'idle',
+  interactive_login_reason: null,
+  interactive_login_started_at: null,
+  interactive_login_finished_at: null,
 }
 
-it('copies the renewal command and renders the latest result after one manual check', async () => {
+it('replaces terminal command prompts with GUI actions and updates status after a manual check', async () => {
   const user = userEvent.setup()
   const refreshed = '2026-12-08T03:18:00Z'
   let finishCheck!: () => void
@@ -35,33 +37,229 @@ it('copies the renewal command and renders the latest result after one manual ch
     expect(request.headers.get('X-CSRF-Request')).toBe('1')
     await flight
     return HttpResponse.json({
-      ...expired, status: 'valid', reason: null,
-      checked_at: refreshed, refreshed_at: refreshed, cookie_updated_at: refreshed,
+      ...expired,
+      status: 'valid',
+      reason: null,
+      checked_at: refreshed,
+      refreshed_at: refreshed,
+      cookie_updated_at: refreshed,
     })
   })
   server.use(http.get(endpoint, () => HttpResponse.json(expired)), http.post(`${endpoint}/check`, check))
-  renderAsAdministrator(<ZjwSessionSettings />)
+  renderAsAdministrator(<ZjwSessionSettings loginPollIntervalMs={20} />)
 
   expect(await screen.findByText('已失效')).toBeVisible()
-  await user.click(screen.getByRole('button', { name: '复制登录命令' }))
-  expect(await navigator.clipboard.readText()).toBe(command)
-  expect(screen.getByText('命令已复制。')).toBeVisible()
+  expect(screen.queryByRole('button', { name: /复制.*命令/ })).toBeNull()
+  expect(screen.queryByText(/scripts\/zjw\//)).toBeNull()
+  expect(screen.getByRole('button', { name: '打开网页登录' })).toBeEnabled()
+  expect(screen.getByRole('button', { name: '更新本机账密' })).toBeEnabled()
 
   try {
     await user.click(screen.getByRole('button', { name: '立即检测' }))
     const checking = screen.getByRole('button', { name: '检测中…' })
     expect(checking).toBeDisabled()
+    expect(screen.getByRole('button', { name: '打开网页登录' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '更新本机账密' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '尝试自动续登' })).toBeDisabled()
     await user.click(checking)
     expect(check).toHaveBeenCalledOnce()
   } finally {
     finishCheck()
   }
   expect(await screen.findByText('有效')).toBeVisible()
-  expect(screen.queryByRole('button', { name: '复制登录命令' })).toBeNull()
   expect(screen.getAllByText(new Date(refreshed).toLocaleString('zh-CN', { hour12: false }))).toHaveLength(3)
 })
 
-it('shows configuration guidance and requires the owner to check a configured session', async () => {
+it('starts interactive web login, polls until valid convergence, and reports closed or timed-out windows', async () => {
+  const user = userEvent.setup()
+  const completedAt = '2026-12-08T05:00:00Z'
+  let pollCount = 0
+  let current: ZjwSessionDto = {
+    ...expired,
+    status: 'restricted',
+    reason: '组卷网要求人工完成验证。',
+  }
+
+  const startLogin = vi.fn(async ({ request }: { request: Request }) => {
+    expect(request.headers.get('X-CSRF-Request')).toBe('1')
+    pollCount = 0
+    current = {
+      ...current,
+      interactive_login_status: 'running',
+      interactive_login_reason: '已打开组卷网登录窗口，请在弹出的浏览器窗口中完成登录或人机验证，成功后将自动保存并关闭窗口。',
+      interactive_login_started_at: '2026-12-08T04:59:00Z',
+      interactive_login_finished_at: null,
+    }
+    return HttpResponse.json(current, { status: 202 })
+  })
+
+  server.use(
+    http.get(endpoint, () => {
+      if (current.interactive_login_status === 'running') {
+        pollCount += 1
+        if (pollCount >= 2) {
+          current = {
+            ...current,
+            status: 'valid',
+            reason: null,
+            checked_at: completedAt,
+            cookie_updated_at: completedAt,
+            interactive_login_status: 'succeeded',
+            interactive_login_reason: null,
+            interactive_login_finished_at: completedAt,
+          }
+        }
+      }
+      return HttpResponse.json(current)
+    }),
+    http.post(`${endpoint}/login`, startLogin),
+  )
+
+  renderAsAdministrator(<ZjwSessionSettings loginPollIntervalMs={20} />)
+  expect(await screen.findByText('访问受限')).toBeVisible()
+
+  await user.click(screen.getByRole('button', { name: '打开网页登录' }))
+  expect(startLogin).toHaveBeenCalledOnce()
+  expect(await screen.findByRole('button', { name: '登录窗口已打开…' })).toBeDisabled()
+  expect(screen.getByRole('button', { name: '立即检测' })).toBeDisabled()
+  expect(screen.getByRole('button', { name: '尝试自动续登' })).toBeDisabled()
+  expect(screen.getByRole('button', { name: '更新本机账密' })).toBeDisabled()
+
+  expect(await screen.findByText('组卷网网页登录成功，登录态已保存并更新为有效。')).toBeVisible()
+  expect(screen.getByText('有效')).toBeVisible()
+  expect(screen.getByRole('button', { name: '打开网页登录' })).toBeEnabled()
+
+  // 验证窗口关闭与超时的清晰提示。
+  server.use(
+    http.post(`${endpoint}/login`, () => HttpResponse.json({
+      ...expired,
+      interactive_login_status: 'running',
+      interactive_login_reason: '已打开组卷网登录窗口，请在弹出的浏览器窗口中完成登录或人机验证，成功后将自动保存并关闭窗口。',
+    }, { status: 202 })),
+    http.get(endpoint, () => HttpResponse.json({
+      ...expired,
+      interactive_login_status: 'cancelled',
+      interactive_login_reason: '登录窗口已关闭，未完成组卷网登录。',
+      interactive_login_finished_at: '2026-12-08T05:05:00Z',
+    })),
+  )
+  await user.click(screen.getByRole('button', { name: '打开网页登录' }))
+  expect(await screen.findByText('登录窗口已关闭，未完成组卷网登录。')).toBeVisible()
+  expect(screen.getByRole('button', { name: '打开网页登录' })).toBeEnabled()
+
+  server.use(
+    http.post(`${endpoint}/login`, () => HttpResponse.json({
+      ...expired,
+      interactive_login_status: 'running',
+    }, { status: 202 })),
+    http.get(endpoint, () => HttpResponse.json({
+      ...expired,
+      interactive_login_status: 'timeout',
+      interactive_login_reason: '等待组卷网登录超时，登录窗口已自动关闭，请重新尝试。',
+      interactive_login_finished_at: '2026-12-08T05:10:00Z',
+    })),
+  )
+  await user.click(screen.getByRole('button', { name: '打开网页登录' }))
+  expect(await screen.findByText('等待组卷网登录超时，登录窗口已自动关闭，请重新尝试。')).toBeVisible()
+
+  // 自动续登互斥冲突时给出清晰中文提示。
+  server.use(
+    http.post(`${endpoint}/login`, () => HttpResponse.json(
+      {
+        error: {
+          code: 'RESOURCE_IN_USE',
+          message: '组卷网登录态正在自动续登，请稍后再试。',
+          details: { reason: 'zjw_renew_in_progress' },
+        },
+      },
+      { status: 409 },
+    )),
+  )
+  await user.click(screen.getByRole('button', { name: '打开网页登录' }))
+  expect(await screen.findByText('打开网页登录失败。组卷网登录态正在自动续登，请稍后再试。')).toBeVisible()
+})
+
+it('manages local credentials via modal with password masking, state clearing, update, and confirmed clear', async () => {
+  const user = userEvent.setup()
+  let current: ZjwSessionDto = {
+    ...expired,
+    credentials_configured: false,
+  }
+  const savedPayloads: Array<{ username: string; password: string }> = []
+
+  const putCredentials = vi.fn(async ({ request }: { request: Request }) => {
+    expect(request.headers.get('X-CSRF-Request')).toBe('1')
+    const body = (await request.json()) as { username: string; password: string }
+    savedPayloads.push(body)
+    current = {
+      ...current,
+      credentials_configured: true,
+    }
+    return HttpResponse.json(current)
+  })
+  const deleteCredentials = vi.fn(async ({ request }: { request: Request }) => {
+    expect(request.headers.get('X-CSRF-Request')).toBe('1')
+    current = {
+      ...current,
+      credentials_configured: false,
+    }
+    return HttpResponse.json(current)
+  })
+
+  server.use(
+    http.get(endpoint, () => HttpResponse.json(current)),
+    http.put(`${endpoint}/credentials`, putCredentials),
+    http.delete(`${endpoint}/credentials`, deleteCredentials),
+  )
+
+  renderAsAdministrator(<ZjwSessionSettings loginPollIntervalMs={20} />)
+  expect(await screen.findByText('本机账密凭据：未配置')).toBeVisible()
+
+  // 取消关闭后立即清空内存输入，不回显旧输入。
+  await user.click(screen.getByRole('button', { name: '配置本机账密' }))
+  const userInput = screen.getByLabelText('组卷网账号') as HTMLInputElement
+  const passInput = screen.getByLabelText('组卷网密码') as HTMLInputElement
+  expect(passInput.type).toBe('password')
+  await user.type(userInput, 'draft-account')
+  await user.type(passInput, 'draft-secret')
+  await user.click(screen.getByRole('button', { name: '取消' }))
+  expect(screen.queryByRole('dialog')).toBeNull()
+
+  await user.click(screen.getByRole('button', { name: '配置本机账密' }))
+  expect((screen.getByLabelText('组卷网账号') as HTMLInputElement).value).toBe('')
+  expect((screen.getByLabelText('组卷网密码') as HTMLInputElement).value).toBe('')
+
+  // 空白校拦截，不触发请求。
+  await user.click(screen.getByRole('button', { name: '保存凭据' }))
+  expect(await screen.findByText('请输入组卷网账号。')).toBeVisible()
+  expect(putCredentials).not.toHaveBeenCalled()
+
+  // 首次录入并提交。
+  await user.type(screen.getByLabelText('组卷网账号'), ' teacher-01 ')
+  await user.type(screen.getByLabelText('组卷网密码'), 'SuperSecret#1')
+  await user.click(screen.getByRole('button', { name: '保存凭据' }))
+  expect(putCredentials).toHaveBeenCalledOnce()
+  expect(savedPayloads).toEqual([{ username: 'teacher-01', password: 'SuperSecret#1' }])
+  expect(await screen.findByText('本机账密凭据：已配置')).toBeVisible()
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(screen.queryByText('teacher-01')).toBeNull()
+  expect(screen.queryByText('SuperSecret#1')).toBeNull()
+
+  // 更新按钮打开弹窗时不回显旧账号旧密码，且支持确认清除凭据。
+  await user.click(screen.getByRole('button', { name: '更新本机账密' }))
+  expect((screen.getByLabelText('组卷网账号') as HTMLInputElement).value).toBe('')
+  expect((screen.getByLabelText('组卷网密码') as HTMLInputElement).value).toBe('')
+  await user.click(screen.getByRole('button', { name: '清除已存凭据' }))
+  expect(deleteCredentials).not.toHaveBeenCalled()
+  await user.click(screen.getByRole('button', { name: '确认清除' }))
+  expect(deleteCredentials).toHaveBeenCalledOnce()
+  await waitFor(() => {
+    expect(screen.getByText('本机账密凭据：未配置')).toBeVisible()
+  })
+  expect(screen.getByRole('button', { name: '配置本机账密' })).toBeVisible()
+})
+
+it('disables all interactive actions when unconfigured or when caller is not the owner', async () => {
   const unavailable: ZjwSessionDto = {
     ...expired,
     configured: false,
@@ -72,20 +270,25 @@ it('shows configuration guidance and requires the owner to check a configured se
     cookie_updated_at: null,
   }
   server.use(http.get(endpoint, () => HttpResponse.json(unavailable)))
-  const card = renderAsAdministrator(<ZjwSessionSettings />)
+  const card = renderAsAdministrator(<ZjwSessionSettings loginPollIntervalMs={20} />)
   expect(await screen.findByText('未配置')).toBeVisible()
-  expect(screen.getByText('ZJW_COOKIE_FILE')).toBeVisible()
-  expect(screen.getByText('ZJW_COOKIE_OWNER_ID')).toBeVisible()
+  expect(screen.getByRole('button', { name: '打开网页登录' })).toBeDisabled()
+  expect(screen.getByRole('button', { name: '更新本机账密' })).toBeDisabled()
   expect(screen.getByRole('button', { name: '立即检测' })).toBeDisabled()
   expect(screen.getByRole('button', { name: '尝试自动续登' })).toBeDisabled()
+  expect(screen.queryByRole('button', { name: /复制/ })).toBeNull()
   card.unmount()
 
   server.use(http.get(endpoint, () => HttpResponse.json({
-    ...unavailable, configured: true, status: 'pending',
+    ...unavailable,
+    configured: true,
+    status: 'pending',
     reason: '当前管理员不是该登录态的归属用户。',
   })))
-  renderAsAdministrator(<ZjwSessionSettings />)
+  renderAsAdministrator(<ZjwSessionSettings loginPollIntervalMs={20} />)
   expect(await screen.findByText('当前管理员不是该登录态的归属用户。')).toBeVisible()
+  expect(screen.getByRole('button', { name: '打开网页登录' })).toBeDisabled()
+  expect(screen.getByRole('button', { name: '更新本机账密' })).toBeDisabled()
   expect(screen.getByRole('button', { name: '立即检测' })).toBeDisabled()
   expect(screen.getByRole('button', { name: '尝试自动续登' })).toBeDisabled()
 })
@@ -112,20 +315,19 @@ it('triggers manual semi-auto renewal with mutual exclusion and renders readines
     })
   })
   server.use(http.get(endpoint, () => HttpResponse.json(expired)), http.post(`${endpoint}/renew`, renew))
-  renderAsAdministrator(<ZjwSessionSettings />)
+  renderAsAdministrator(<ZjwSessionSettings loginPollIntervalMs={20} />)
 
   expect(await screen.findByText('已失效')).toBeVisible()
   expect(screen.getByText('本机账密凭据：已配置')).toBeVisible()
   expect(screen.getByText('失效自动续登：未开启')).toBeVisible()
-
-  await user.click(screen.getByRole('button', { name: '复制凭据命令' }))
-  expect(await navigator.clipboard.readText()).toBe(credentialsCommand)
 
   try {
     await user.click(screen.getByRole('button', { name: '尝试自动续登' }))
     const renewingBtn = screen.getByRole('button', { name: '续登中…' })
     expect(renewingBtn).toBeDisabled()
     expect(screen.getByRole('button', { name: '立即检测' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '打开网页登录' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '更新本机账密' })).toBeDisabled()
     await user.click(renewingBtn)
     expect(renew).toHaveBeenCalledOnce()
   } finally {
@@ -144,7 +346,7 @@ it('does not mount the card or load session status for a regular user', () => {
     load()
     return HttpResponse.json(expired)
   }))
-  renderWithAuth(<ZjwSessionSettings />, testRegularUser)
+  renderWithAuth(<ZjwSessionSettings loginPollIntervalMs={20} />, testRegularUser)
   expect(screen.queryByRole('region', { name: '组卷网登录态' })).toBeNull()
   expect(load).not.toHaveBeenCalled()
 })
