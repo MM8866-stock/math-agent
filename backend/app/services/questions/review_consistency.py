@@ -11,6 +11,7 @@ from app.services.questions.figure_duplicates import (
 from app.services.questions.option_figures import OPTION_LABELS, structured_option_entries
 
 PDF_ISSUES = {
+    "missing_figure": "题目缺少配图",
     "figure_reference_invalid": "正文或选项引用的配图不存在或已排除，请核对原图",
     "option_figure_invalid": "选项与有效配图不对应，请核对标签和归属",
     "answer_option_invalid": "答案字母不在本题明确列出的选项中，请核对原卷",
@@ -20,6 +21,11 @@ PDF_ISSUES = {
 }
 
 _CONTENT_FIELDS = ("stem_text", "options_json", "answer_text", "solution_text", "notes_text", "formulas")
+
+
+def pdf_issue_text(code: str) -> str:
+    """只输出已知的检查提示，不回显未知原文或模型日志。"""
+    return PDF_ISSUES.get(code, "题目结构或来源材料仍有疑问，请对照原图核对")
 
 
 def _choice_letters(answer) -> set[str]:

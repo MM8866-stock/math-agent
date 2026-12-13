@@ -45,6 +45,7 @@ from app.services.questions.regeneration import (
 )
 from app.tasks.question_regeneration_tasks import dispatch_regeneration
 from app.services.questions.figure_roles import figures_with_source_roles
+from app.services.questions.reprint_repair import ReprintRepair, apply_reprint_repair
 from app.services.questions.review import (
     append_review_audit,
     approve_candidate,
@@ -366,6 +367,19 @@ async def review_context(
         "presentation": _presentation(candidate),
         "relation_id": relation.id if relation is not None else None,
     }
+
+
+@router.post("/question-candidates/{candidate_id}/reprint-repairs")
+async def repair_reprints(
+    candidate_id: uuid.UUID,
+    body: ReprintRepair,
+    identity: Identity = Depends(get_current_identity),
+    db: AsyncSession = Depends(get_async_session),
+):
+    """逐图确认或按审计记录还原历史 PDF 配图，不批准题目。"""
+    result = await apply_reprint_repair(db, candidate_id, body, identity)
+    await db.commit()
+    return result
 
 
 @router.patch("/question-candidates/{candidate_id}")
