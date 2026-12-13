@@ -7,7 +7,7 @@ from app.services.imports.layout_labels_v5 import V5_INSTRUCTION, validate_block
 from app.services.imports.layout_text_semantics import (
     LABEL_CONTRACT_SOURCE_COMPLETE, LABEL_CONTRACT_SOURCE_COMPLETE_V2, LABEL_SCHEMA_VERSION_V6,
     NOTES_CONTRACTS, binding_text, expand_text_binding,
-    label_contract_supported, notes_binding_instruction, segment_ranges,
+    label_contract_supported, notes_binding_instruction, segment_ranges, source_prefix_instruction,
 )
 
 V6_INSTRUCTION = (
@@ -63,6 +63,15 @@ def reprint_instruction(contract: str | None) -> str:
     if contract != LABEL_CONTRACT_SOURCE_COMPLETE:
         return ""
     return (
+        source_prefix_instruction()
+        + "同一窗口内先出题再附答案卷时，原题和重印必须合并在同一个 questions 对象里，不能重复列题。"
+        "仅首次题面用 question_start（仅一个 id），再印的带题号题面用 question_body，原题在前窗时本窗完全不写 question_start。"
+        "合并示例：同题首次块 a、再印块 b、独立解析块 c，粗分组为"
+        '{"question_start":["a"],"question_body":["b"],"solution":["c"]}，reprint_block_ids 为 ["b"]。'
+        "同一块若既含复印题面又有答案或解析，只列在 question_body 这一个粗分组，严禁再列入 answer 或 solution；逐段用 segments 表示多重语义。"
+        "知识点、点睛、分析、标注等标题不能单独决定归属，须结合上下文完整保留题内内容及跨块续文。"
+        "题面条件用 stem，实质分析和解析步骤用 solution，题内教学附注及其续文用 notes 并标 notes_role，不能仅凭标题排除为结构。"
+        "可选标题前缀只能逐字引用所列白名单，其他小标题一律保留原文、不填 source_prefix。"
         "补充字段：questions 每题可给 reprint_block_ids 数组，逐一列出本次输入中疑似在答案解析区复印的题干、选项、公式及原配图块 id。"
         "只标复印处，首次原题及 question_start 不标；即使原题在前窗、只能看到 prior_context，也要标出本窗疑似块并复用同题 question_key。"
         "标记不替代 blocks、text_bindings、graphic_bindings；禁止丢弃原文、放入 excluded 或新建一道题。仍按真实语义标 stem/option 等，"

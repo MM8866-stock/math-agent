@@ -6,6 +6,8 @@ import json
 import uuid
 from types import SimpleNamespace
 
+import httpx
+
 
 from app.services.imports.layout_config import mineru_layout_config
 from app.services.imports.layout_labels import manifest_from_block_labels
@@ -483,8 +485,8 @@ def test_locate_mineru_windowed_retries_and_patches_single_window_without_rerunn
         assert prior_context is not None
         assert len(prior_context["prior_questions"]) == 6
         if w2_state["calls"] == 1:
-            # 第一次遇到上游流中途中断，应退避重试本窗而不重跑 Window 1。
-            raise ValueError("incomplete_sse_stream")
+            # 首次明确被限流拒绝，应退避重试本窗而不重跑 Window 1；送达未知不能重试。
+            raise httpx.HTTPStatusError("limited", request=httpx.Request("POST", "https://example.invalid"), response=httpx.Response(429))
         # 第二次返回 1 个块原文覆盖不完整，触发单窗 targeted_patch。
         return build_valid_window_payload(window, break_last_text=True)
 

@@ -74,6 +74,19 @@ _HEADING_OR_PROTECTED = re.compile(
 _NOTES_HEADING_ERROR = "题内【标注】或【备注】标题及同一行注释须绑定到 notes，并注明 notes_role"
 
 
+def source_prefix_instruction() -> str:
+    """与 segment_ranges 共用允许的标题，不把提示词外的标题误当可剥离前缀。"""
+    return (
+        "source_prefix 白名单：option 仅限本选项标签；"
+        f"answer 仅限{'、'.join(sorted(_ANSWER_PREFIXES))}；"
+        f"solution 仅限{'、'.join(sorted(_SOLUTION_PREFIXES))}。"
+        "stem、notes、unknown 永远省略 source_prefix；其他小标题连同原文保留，不得自行造前缀。"
+        "source_prefix 只是精确标记，绝不能从 source_text 删掉它。独立标题也是非空原文，"
+        '如整块仅有【解析】，写 {"block_id":"…","field":"solution","source_prefix":"【解析】"}。'
+        "同块兼有题面、答案、解析时必须拆 segments，逐段原样照录，不能合并到题干。"
+    )
+
+
 def notes_binding_instruction(contract: str | None) -> str:
     if contract not in NOTES_CONTRACTS:
         return ""
@@ -213,3 +226,66 @@ def invalidate_text_binding(label: dict, previous: dict, *, role_changed: bool =
         role_changed or any(label.get(k) != previous.get(k) for k in ("owner_type", "owner_key", "role"))
     ):
         label["text_segments"] = None
+
+
+def _literal_binding(text, binding):
+    """只拒绝无效的可选剥离请求；原文字段、段界和选项身份必须已明确。"""
+    ok, segments, _ = expand_text_binding(text, binding)
+    if not ok or not isinstance(segments, list):
+        return None
+    changed = False
+    repaired = []
+    for part in segments:
+        if not isinstance(part, dict) or not isinstance(part.get("source_text"), str):
+            return None
+        item = dict(part)
+        repaired.append(item)
+        prefix = item.get("source_prefix")
+        if not isinstance(prefix, str) or not prefix:
+            continue
+        source = item["source_text"]
+        field = item.get("field")
+        try:
+            segment_ranges(source, [item])
+        except SegmentValidationError as exc:
+            if exc.code not in ("source_prefix_invalid", "source_prefix_mismatch"):
+                return None
+            if field in ("stem", "answer", "solution", "notes"):
+                del item["source_prefix"]
+            elif field == "option":
+                proposed = re.fullmatch(OPTION_MARKER_PATTERN, prefix.strip())
+                actual = re.match(r"\s*" + OPTION_MARKER_PATTERN, source)
+                if not all(m and (m[1] or m[2]) == item.get("option_label") for m in (proposed, actual)):
+                    return None
+                item["source_prefix"] = actual[0]
+            else:
+                return None
+            changed = True
+    if not changed:
+        return None
+    try:
+        segment_ranges(text, repaired, require_notes_headings=True)
+    except SegmentValidationError:
+        return None
+    return {"block_id": binding["block_id"], "segments": repaired}
+
+
+def retain_literal_prefixes(payload, blocks, observation):
+    """V3 仅在模型原文完全可验证时保留标题，响应摘要仍指向入站原件。"""
+    if not isinstance(payload, dict) or not isinstance(payload.get("questions"), list):
+        return
+    by_id = {b["id"]: b for b in blocks}
+    changed = []
+    for q in payload["questions"]:
+        if not isinstance(q, dict) or not isinstance(q.get("text_bindings"), list):
+            continue
+        for index, binding in enumerate(q["text_bindings"]):
+            bid = binding.get("block_id") if isinstance(binding, dict) else None
+            if not isinstance(bid, str) or bid not in by_id:
+                continue
+            repaired = _literal_binding(binding_text(by_id[bid]), binding)
+            if repaired is not None:
+                q["text_bindings"][index] = repaired
+                changed.append(bid)
+    if changed:
+        observation["source_prefix_repairs"] = {"count": len(changed), "block_ids": changed[:12]}

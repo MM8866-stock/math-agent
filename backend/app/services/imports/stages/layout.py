@@ -6,7 +6,8 @@
 
 from __future__ import annotations
 
-from app.services.imports.layout_text_semantics import LABEL_SCHEMA_VERSION_V6
+from app.services.imports import layout_block_patch, layout_window_checkpoint
+from app.services.imports.layout_text_semantics import LABEL_SCHEMA_VERSION_V6, retain_literal_prefixes, source_prefix_instruction
 
 from app.services.imports.worker_leases import attempt_owner
 
@@ -56,7 +57,9 @@ from app.services.imports.layout_windowing import (
     build_prior_context,
     build_window_request_text,
     merge_window_payloads_v6,
+    nominate_continued_material,
     plan_layout_windows,
+    restore_graphic_groups,
     validate_window_payload_v6,
 )
 from app.services.imports.limits import MAX_ASSET_BYTES, MAX_LAYOUT_BLOCKS, MAX_LAYOUT_INPUT_CHARS, MAX_PDF_PAGES
@@ -157,6 +160,11 @@ def _claim(db: Session, job_id: uuid.UUID):
         budget_error = "定位未完成，已停止自动调用；请人工核查后显式重新处理"
     if budget_error:
         _fail_claim(db, job, previous, now, "REGION_LAYOUT_BUDGET", budget_error)
+        return None
+    current_v3 = ((job.stage_inputs or {}).get("layout_config") or {}).get("label_contract_version") == LABEL_CONTRACT_SOURCE_COMPLETE
+    if current_v3 and (type(previous.get("external_calls", 0)) is not int or previous.get("external_calls", 0) != 0):
+        _fail_claim(db, job, previous, now, "REGION_LAYOUT_DELIVERY_UNKNOWN",
+                    "上次定位已有请求预占，已停止自动重发；请核查回执后显式重新处理")
         return None
     calls = 0
     token = str(uuid.uuid4())
@@ -278,7 +286,17 @@ def _call(attempt: dict, factory, *, db: Session | None = None, call_budget: int
         if attempt.get("external_calls", 0) >= budget:
             raise ImportStageError("REGION_LAYOUT_BUDGET", "定位未完成，已停止自动调用；请人工核查后显式重新处理", retryable=True)
         attempt["external_calls"] = attempt.get("external_calls", 0) + 1
-    result = _run_async(factory())
+    try:
+        result = _run_async(factory())
+    except Exception as exc:
+        config = (attempt.get("stage_inputs") or {}).get("layout_config") or {}
+        rejected = isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 429
+        if config.get("label_contract_version") == LABEL_CONTRACT_SOURCE_COMPLETE and is_retryable_transport_error(exc) and not rejected:
+            raise ImportStageError(
+                "REGION_LAYOUT_DELIVERY_UNKNOWN", "定位请求送达状态不明，已保留预占并停止自动重发，请核查后显式重新处理",
+                retryable=False,
+            ) from exc
+        raise
     if db is not None:
         _current_label_attempt(db, attempt)
         db.commit()
@@ -330,7 +348,7 @@ def _label_failure_code(exc: Exception) -> str:
     # 只允许本层已知代码，不能把供应商异常文本当诊断保存。
     allowed = {
         "REGION_LABELS_INVALID", "REGION_LAYOUT_INVALID", "REGION_LAYOUT_OUTPUT_TOO_LARGE",
-        "REGION_LAYOUT_TOO_LARGE", "REGION_LAYOUT_BUDGET",
+        "REGION_LAYOUT_TOO_LARGE", "REGION_LAYOUT_BUDGET", "REGION_LAYOUT_DELIVERY_UNKNOWN",
     }
     if isinstance(exc, ImportStageError) and exc.code in allowed:
         return exc.code
@@ -350,6 +368,8 @@ def _record_label_diagnostic(db: Session, attempt: dict, observation: dict, stat
             **observation, "diagnostic": diagnostic,
         }
         job, state = _current_label_attempt(db, attempt)
+        if pending := attempt.pop("_verified_window", None):
+            layout_window_checkpoint.save(db, job, *pending)
         records = [*attempt.get("label_attempt_diagnostics", []), record][-_MAX_DIAGNOSTIC_RECORDS:]
         states = dict(job.stage_states or {})
         states["locating_questions"] = {**state, "label_attempt_diagnostics": records}
@@ -430,6 +450,22 @@ async def _chat(
             "完整块标签超出定位模型输出预算；请按完整题目或章节拆成多个文件重新上传，未接受截断结果",
             retryable=False,
         )
+    if label_call:
+        # 即使正文看似合法，拒答、过滤或多候选也不能作为自动排重的依据。
+        choice = choices[0] if isinstance(choices, list) and len(choices) == 1 else None
+        message = choice.get("message") if isinstance(choice, dict) else None
+        if (
+            not isinstance(message, dict)
+            or choice.get("finish_reason") not in (None, "stop")
+            or any(
+                part.get("status") not in (None, "completed", "succeeded", "success")
+                or part.get("error") is not None or part.get("refusal") not in (None, "")
+                for part in (payload, choice, message)
+            )
+        ):
+            raise ImportStageError(
+                "REGION_LAYOUT_INVALID", "定位模型未返回唯一、完整且未拒答的结果", retryable=False,
+            )
     return _json_content(payload, reject_duplicate_keys=reject_duplicate_keys)
 
 
@@ -842,6 +878,10 @@ def _locate_mineru(db: Session, attempt: dict, pdf_bytes: bytes) -> dict:
             trigger_blocks=settings.LLM_LAYOUT_WINDOW_TRIGGER_BLOCKS,
             max_pages=settings.LLM_LAYOUT_WINDOW_MAX_PAGES,
             max_blocks=settings.LLM_LAYOUT_WINDOW_MAX_BLOCKS,
+            dual_binding_window_limit=(
+                _MAX_WINDOWED_CALLS // _attempt_budget(attempt)
+                if contract == LABEL_CONTRACT_SOURCE_COMPLETE else None
+            ),
             max_chars=max_chars,
         )
     if windows is not None:
@@ -890,7 +930,7 @@ def _locate_mineru(db: Session, attempt: dict, pdf_bytes: bytes) -> dict:
                 patch_plan = None
                 patch_model = load_frozen_model(db, snapshot, purpose=LAYOUT_PURPOSE, images=False)
                 candidate_patch_text = _targeted_patch_prompt(last_payload, leaves, current_plan, contract=contract)
-                if len(candidate_patch_text) <= min(max_chars, patch_model.max_input_chars):
+                if candidate_patch_text and len(candidate_patch_text) <= min(max_chars, patch_model.max_input_chars):
                     used_patch = True
                     model = patch_model
                     patch_text = candidate_patch_text
@@ -898,7 +938,7 @@ def _locate_mineru(db: Session, attempt: dict, pdf_bytes: bytes) -> dict:
                 observation.update({
                     "input_sha256": hashlib.sha256(patch_text.encode()).hexdigest(),
                     "input_chars": len(patch_text),
-                    "prompt_sha256": hashlib.sha256(_TARGETED_PATCH_INSTRUCTION.encode()).hexdigest(),
+                    "prompt_sha256": hashlib.sha256(_patch_instruction(patch_text).encode()).hexdigest(),
                     "reference_images": 0,
                     "repair_mode": "targeted_patch",
                 })
@@ -907,7 +947,7 @@ def _locate_mineru(db: Session, attempt: dict, pdf_bytes: bytes) -> dict:
                     lambda: _request_label_patch(model, patch_text),
                     db=db,
                 )
-                payload = _apply_label_patch(last_payload, patch_response, current_plan["owners"])
+                payload = _apply_label_patch(last_payload, patch_response, current_plan["owners"], patch_text=patch_text)
                 observation.setdefault("response_sha256", _label_hash(payload))
             else:
                 model = load_frozen_model(db, snapshot, purpose=LAYOUT_PURPOSE, images=use_images)
@@ -932,6 +972,9 @@ def _locate_mineru(db: Session, attempt: dict, pdf_bytes: bytes) -> dict:
                     db=db,
                 )
                 observation.setdefault("response_sha256", _label_hash(payload))
+            if contract == LABEL_CONTRACT_SOURCE_COMPLETE:
+                retain_literal_prefixes(payload, leaves, observation)
+                restore_graphic_groups(payload, leaves, observation)
             manifest, extras = manifest_from_block_labels(
                 payload, leaves, stats, label_schema_version=label_schema_version, label_contract_version=contract,
             )
@@ -1085,6 +1128,7 @@ def _label_request_text(
 
 _OWNER_PATH_RE = re.compile(r"^\$\.(questions|shared_materials)\[(\d+)\]\.")
 _PATCHABLE_ISSUE_CODES = frozenset({
+    "DUPLICATE_PRIOR_QUESTION_START",
     "TEXT_SOURCE_COVERAGE_INVALID", "NONEMPTY_SOURCE_NULL", "DUPLICATE_BLOCK_ID", "TEXT_BINDING_MISSING",
 })
 _TARGETED_PATCH_INSTRUCTION = (
@@ -1135,6 +1179,8 @@ def _build_targeted_patch_plan(payload: dict, leaves: list[dict], diagnostic: di
     """仅当整卷定位仅剩少量局部块错误且不涉及 excluded/不可编辑路径时生成块级修补计划，否则回退整卷重发。"""
     if payload.get("schema_version") != LABEL_SCHEMA_VERSION_V6 or len(leaves) <= 5:
         return None
+    if diagnostic.get("code") == "PRIOR_QUESTION_IDENTITY_CONFLICT":
+        return None
     issues = diagnostic.get("issues") or []
     if not issues or any(issue.get("code") not in _PATCHABLE_ISSUE_CODES for issue in issues):
         return None
@@ -1176,7 +1222,7 @@ def _build_targeted_patch_plan(payload: dict, leaves: list[dict], diagnostic: di
                                 affected_owners.add((coll, idx))
     if affected_blocks & excluded_ids:
         return None
-    if not (1 <= len(affected_blocks) <= 12) or total_issue_count > 12 or not (1 <= len(affected_owners) <= 4):
+    if not (1 <= len(affected_blocks) <= 12) or total_issue_count > 12 or not (1 <= len(affected_owners) <= (12 if diagnostic.get("code") == "DUPLICATE_PRIOR_QUESTION_START" else 4)):
         return None
     for coll, idx in affected_owners:
         owners = payload.get(coll)
@@ -1190,7 +1236,7 @@ def _build_targeted_patch_plan(payload: dict, leaves: list[dict], diagnostic: di
     }
 
 
-def _targeted_patch_prompt(payload: dict, leaves: list[dict], plan: dict, *, contract: str | None = None) -> str:
+def _targeted_patch_prompt(payload: dict, leaves: list[dict], plan: dict, *, contract: str | None = None) -> str | None:
     by_id = {b["id"]: b for b in leaves if b.get("label_input", True)}
     targets = []
     block_texts: dict[str, str] = {}
@@ -1213,8 +1259,15 @@ def _targeted_patch_prompt(payload: dict, leaves: list[dict], plan: dict, *, con
     for bid in plan["block_ids"]:
         if bid in by_id and bid not in block_texts:
             block_texts[bid] = binding_text(by_id[bid])
+    if contract == LABEL_CONTRACT_SOURCE_COMPLETE:
+        conflicts = layout_block_patch.block_conflicts(payload, plan, block_texts)
+        if conflicts:
+            return json.dumps({"block_conflicts": conflicts}, ensure_ascii=False, separators=(",", ":"))
+        if any(i["code"] in {"DUPLICATE_PRIOR_QUESTION_START", "DUPLICATE_BLOCK_ID"} for i in plan["issues"]):
+            return None
     notes_rule = notes_binding_instruction(contract)
     return json.dumps({
+        **({"source_prefix_rule": source_prefix_instruction(), "text_targets": plan["block_ids"]} if contract == LABEL_CONTRACT_SOURCE_COMPLETE else {}),
         "issues": plan["issues"],
         "targets": targets,
         "block_binding_texts": block_texts,
@@ -1222,13 +1275,27 @@ def _targeted_patch_prompt(payload: dict, leaves: list[dict], plan: dict, *, con
     }, ensure_ascii=False, separators=(",", ":"))
 
 
+def _patch_instruction(patch_text: str) -> str:
+    return layout_block_patch.INSTRUCTION if "block_conflicts" in json.loads(patch_text) else _TARGETED_PATCH_INSTRUCTION
+
+
 async def _request_label_patch(model, patch_text: str) -> dict:
-    return await _chat(model, _TARGETED_PATCH_INSTRUCTION, patch_text, reject_duplicate_keys=True, label_call=True)
+    return await _chat(model, _patch_instruction(patch_text), patch_text, reject_duplicate_keys=True, label_call=True)
 
 
-def _apply_label_patch(base_payload: dict, patch_response: object, allowed_owners: list[tuple[str, int]]) -> dict:
+def _apply_label_patch(base_payload: dict, patch_response: object, allowed_owners: list[tuple[str, int]], *, patch_text: str) -> dict:
+    if conflicts := json.loads(patch_text).get("block_conflicts"):
+        try:
+            return layout_block_patch.apply_block_fixes(base_payload, conflicts, patch_response)
+        except ValueError as exc:
+            raise ImportStageError("REGION_LABELS_INVALID", str(exc), retryable=True) from exc
     if not isinstance(patch_response, dict) or not isinstance(patch_response.get("patches"), list):
         raise ImportStageError("REGION_LABELS_INVALID", "局部定位修补响应格式无效", retryable=True)
+    if "text_targets" in (request := json.loads(patch_text)):
+        try:
+            return layout_block_patch.apply_text_fixes(base_payload, request["text_targets"], allowed_owners, patch_response["patches"])
+        except ValueError as exc:
+            raise ImportStageError("REGION_LABELS_INVALID", str(exc), retryable=True) from exc
     allowed = set(allowed_owners)
     merged = deepcopy(base_payload)
     applied = 0
@@ -1363,7 +1430,31 @@ def _locate_mineru_windowed(
         last_error: Exception | None = None
         accepted_window_payload: dict | None = None
 
-        while window_attempts < per_window_budget and attempt.get("external_calls", 0) < total_call_budget:
+        checkpoint = None
+        if contract == LABEL_CONTRACT_SOURCE_COMPLETE and db is not None and attempt.get("source_sha256"):
+            request = build_window_request_text(window, max_chars=max_chars, prior_context=prior_context)
+            checkpoint = layout_window_checkpoint.fingerprint(
+                attempt, request, window_instruction, window_pages, prior_payload=accumulated_payload,
+            )
+            cached = layout_window_checkpoint.load(db, attempt["job_id"], checkpoint)
+            if cached:
+                saved, artifact_id = cached
+                ok, _, diag = validate_window_payload_v6(
+                    saved, window_blocks_list, prior_question_keys=prior_question_keys, prior_material_keys=prior_material_keys,
+                    prior_context=prior_context,
+                    is_final_window=(window.index == window.total - 1), label_contract_version=contract,
+                )
+                if not ok:
+                    raise ImportStageError("REGION_LABELS_INVALID", "已验收单窗重新校验未通过，不复用或自动重发", retryable=False)
+                accepted_window_payload = saved
+                attempt["_verified_window"] = (checkpoint, saved)
+                _record_label_diagnostic(db, attempt, {
+                    "windowed": True, "window_index": window.index + 1, "window_count": window.total,
+                    "reused_artifact_id": artifact_id, "response_sha256": _label_hash(saved),
+                }, {"label_diagnostic": diag}, code="WINDOW_LABELS_REUSED")
+
+        while (accepted_window_payload is None and window_attempts < per_window_budget
+               and attempt.get("external_calls", 0) < total_call_budget):
             window_attempts += 1
             before = attempt.get("external_calls", 0)
             stats: dict = {}
@@ -1384,7 +1475,7 @@ def _locate_mineru_windowed(
                     patch_plan = None
                     patch_model = load_frozen_model(db, snapshot, purpose=LAYOUT_PURPOSE, images=False)
                     candidate_patch_text = _targeted_patch_prompt(last_payload, window_blocks_list, current_plan, contract=contract)
-                    if len(candidate_patch_text) <= min(max_chars, patch_model.max_input_chars):
+                    if candidate_patch_text and len(candidate_patch_text) <= min(max_chars, patch_model.max_input_chars):
                         used_patch = True
                         model = patch_model
                         patch_text = candidate_patch_text
@@ -1392,7 +1483,7 @@ def _locate_mineru_windowed(
                     observation.update({
                         "input_sha256": hashlib.sha256(patch_text.encode()).hexdigest(),
                         "input_chars": len(patch_text),
-                        "prompt_sha256": hashlib.sha256(_TARGETED_PATCH_INSTRUCTION.encode()).hexdigest(),
+                        "prompt_sha256": hashlib.sha256(_patch_instruction(patch_text).encode()).hexdigest(),
                         "reference_images": 0,
                         "repair_mode": "targeted_patch",
                     })
@@ -1402,7 +1493,7 @@ def _locate_mineru_windowed(
                         db=db,
                         call_budget=total_call_budget,
                     )
-                    payload = _apply_label_patch(last_payload, patch_response, current_plan["owners"])
+                    payload = _apply_label_patch(last_payload, patch_response, current_plan["owners"], patch_text=patch_text)
                     observation.setdefault("response_sha256", _label_hash(payload))
                 else:
                     model = load_frozen_model(db, snapshot, purpose=LAYOUT_PURPOSE, images=use_images)
@@ -1434,10 +1525,13 @@ def _locate_mineru_windowed(
                     )
                     observation.setdefault("response_sha256", _label_hash(payload))
 
+                if contract == LABEL_CONTRACT_SOURCE_COMPLETE:
+                    retain_literal_prefixes(payload, window_blocks_list, observation)
+                    restore_graphic_groups(payload, window_blocks_list, observation)
                 ok, err_msg, win_diag = validate_window_payload_v6(
                     payload,
                     window_blocks_list,
-                    prior_question_keys=prior_question_keys,
+                    prior_question_keys=prior_question_keys, prior_context=prior_context,
                     prior_material_keys=prior_material_keys,
                     is_final_window=(window.index == window.total - 1),
                     label_contract_version=contract,
@@ -1494,6 +1588,8 @@ def _locate_mineru_windowed(
                     feedback = correction_feedback(diagnostic)
                     if isinstance(payload, dict):
                         next_plan = _build_targeted_patch_plan(payload, window_blocks_list, diagnostic)
+                        if next_plan and prior_context:
+                            next_plan["prior"] = {q["question_key"]: q["stem_preview"] for q in prior_context["prior_questions"]}
                         if not used_patch:
                             last_payload = payload
                             patch_plan = next_plan
@@ -1510,6 +1606,8 @@ def _locate_mineru_windowed(
                             patch_plan = None
                             last_patch_issue_count = None
             else:
+                if checkpoint:
+                    attempt["_verified_window"] = (checkpoint, accepted_window_payload)
                 _record_label_diagnostic(db, attempt, observation, stats, code="WINDOW_LABELS_ACCEPTED")
                 break
             finally:
@@ -1533,6 +1631,8 @@ def _locate_mineru_windowed(
                 retryable=False,
             )
 
+        if contract == LABEL_CONTRACT_SOURCE_COMPLETE:
+            nominate_continued_material(accepted_window_payload, prior_question_keys)
         window_payloads.append(accepted_window_payload)
         accumulated_payload = merge_window_payloads_v6(window_payloads)
         accumulated_blocks.extend(window_blocks_list)

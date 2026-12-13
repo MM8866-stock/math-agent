@@ -110,6 +110,7 @@ def plan_layout_windows(
     max_pages: int = 8,
     max_blocks: int = 140,
     max_chars: int = 200_000,
+    dual_binding_window_limit: int | None = None,
 ) -> list[LayoutWindow] | None:
     """判断并规划大 PDF 的连续页定位窗口；不满足大文档条件或切分后不足 2 窗时返回 None。"""
     if not enabled or not leaves:
@@ -122,6 +123,15 @@ def plan_layout_windows(
     if total_pages < trigger_pages and total_blocks < trigger_blocks:
         return None
 
+    # v3 每个实质块至少输出两次身份（粗角色 + 图文绑定），按绑定数而非仅按源块数规划。
+    # 不拆单页、不扩大整体调用上限；若无法为每个细窗保留纠错预算，仍按原计划执行。
+    if dual_binding_window_limit and total_blocks > max_blocks // 2:
+        finer = plan_layout_windows(
+            leaves, enabled=enabled, trigger_pages=trigger_pages, trigger_blocks=trigger_blocks,
+            max_pages=max_pages, max_blocks=max(1, max_blocks // 2), max_chars=max_chars,
+        )
+        if finer and len(finer) <= dual_binding_window_limit:
+            return finer
     per_window_char_budget = max(24_000, max_chars - _RESERVED_CONTEXT_CHARS)
 
     # 先按严格硬上限做贪心打包，得到可行最小窗口数。
@@ -424,6 +434,7 @@ def validate_window_payload_v6(
     window_blocks: list[dict],
     *,
     prior_question_keys: set[str],
+    prior_context: dict | None = None,
     prior_material_keys: set[str],
     is_final_window: bool = False,
     label_contract_version: str | None = LABEL_CONTRACT_SOURCE_COMPLETE_V1,
@@ -473,6 +484,31 @@ def validate_window_payload_v6(
         return fail("题目或共享材料清单无效")
     if not isinstance(raw_excluded, list) or not isinstance(raw_unresolved, list):
         return fail("排除或未解决清单无效")
+
+    if label_contract_version == LABEL_CONTRACT_SOURCE_COMPLETE and prior_question_keys:
+        # 不在首个错误处丢失其余续题起点冲突，否则一次局部修补会耗尽整个窗口的调用预算。
+        starts = []
+        prior = {q["question_key"]: q for q in (prior_context or {}).get("prior_questions", [])}
+        for index, question in enumerate(raw_questions):
+            if not isinstance(question, dict) or not isinstance(question.get("question_key"), str):
+                continue
+            previous = prior.get(question["question_key"])
+            if previous and any(
+                question.get(key) and previous.get(key) and question[key] != previous[key]
+                for key in ("question_no", "section_key")
+            ):
+                return fail("续题编号或章节与前窗冲突，须重新定位", code="PRIOR_QUESTION_IDENTITY_CONFLICT")
+            groups = question.get("blocks")
+            if question["question_key"] not in prior_question_keys or not isinstance(groups, dict):
+                continue
+            ids = groups.get("question_start")
+            if isinstance(ids, list):
+                starts.extend({"block_id": bid, "path": f"$.questions[{index}].blocks.question_start"}
+                              for bid in ids if isinstance(bid, str) and bid in expected_ids)
+        if starts:
+            code = "DUPLICATE_PRIOR_QUESTION_START"
+            return fail("续接已定位题目时不得再声明起点", code=code,
+                        extra_issues=[{"code": code, "count": len(starts), "examples": starts[:12]}])
 
     window_material_keys: set[str] = set()
     for m_idx, mat in enumerate(raw_materials):
@@ -613,17 +649,17 @@ def validate_window_payload_v6(
     for q_idx, q in enumerate(raw_questions):
         q_path = f"$.questions[{q_idx}]"
         if not isinstance(q, dict) or set(q) - question_keys or "blocks" not in q:
-            return fail(f"题目[{q_idx}]包含非法字段或缺少块分组")
+            return fail(f"题目[{q_idx}]包含非法字段或缺少块分组", code="QUESTION_FIELDS_INVALID")
         qkey = q.get("question_key")
         if not isinstance(qkey, str) or not _KEY_RE.fullmatch(qkey) or qkey in seen_window_qkeys:
-            return fail("题目标识无效或在本窗重复")
+            return fail("题目标识无效或在本窗重复", code="QUESTION_KEY_INVALID_OR_DUPLICATE")
         seen_window_qkeys.add(qkey)
         qno = q.get("question_no")
         if qno is not None and (not isinstance(qno, str) or not qno.strip() or len(qno) > 32):
-            return fail("卷面题号无效")
+            return fail("卷面题号无效", code="QUESTION_NUMBER_INVALID")
         sec = q.get("section_key")
         if sec is not None and (not isinstance(sec, str) or not _KEY_RE.fullmatch(sec)):
-            return fail("章节标识无效")
+            return fail("章节标识无效", code="SECTION_KEY_INVALID")
         sm_keys = q.get("shared_material_keys", [])
         if (
             not isinstance(sm_keys, list)
@@ -641,7 +677,7 @@ def validate_window_payload_v6(
         start_count = 0
         for role, ids in groups.items():
             if not isinstance(role, str) or role not in LABEL_ROLES or not isinstance(ids, list):
-                return fail("题目块角色或编号数组无效")
+                return fail("题目块角色或编号数组无效", code="QUESTION_BLOCK_ROLE_INVALID")
             if role in {"page_furniture", "material"}:
                 return fail("题目块不能标成页眉或共享材料")
             for bid in ids:
@@ -655,7 +691,7 @@ def validate_window_payload_v6(
         allowed = {bid for role, ids in groups.items() if role != "question_start" for bid in ids}
         if (not isinstance(suspects, list) or any(not isinstance(bid, str) or bid not in allowed for bid in suspects)
                 or len(suspects) != len(set(suspects))):
-            return fail("复印标记必须是本窗同题唯一的非起点块")
+            return fail("复印标记必须是本窗同题唯一的非起点块", code="REPRINT_IDS_MUST_BE_UNIQUE_NONSTART_OWN_BLOCKS")
         if total_q_blocks == 0:
             return fail(f"题目 {qkey} 在当前窗口没有任何块，请勿输出空题目")
         if qkey in prior_question_keys:
@@ -666,7 +702,7 @@ def validate_window_payload_v6(
                 )
         else:
             if start_count != 1:
-                return fail(f"本窗新建题目 {qkey} 必须且只能有一个 question_start")
+                return fail(f"本窗新建题目 {qkey} 必须且只能有一个 question_start", code="NEW_QUESTION_REQUIRES_ONE_START")
 
         binding_err = validate_owner_bindings(
             owner_type="question",
@@ -676,7 +712,7 @@ def validate_window_payload_v6(
             text_bindings=q.get("text_bindings"),
         )
         if binding_err:
-            return fail(binding_err)
+            return fail(binding_err, code="OWNER_BINDINGS_INCOMPLETE_OR_INVALID")
 
     for m_idx, mat in enumerate(raw_materials):
         m_path = f"$.shared_materials[{m_idx}]"
@@ -705,19 +741,19 @@ def validate_window_payload_v6(
             text_bindings=mat.get("text_bindings"),
         )
         if binding_err:
-            return fail(binding_err)
+            return fail(binding_err, code="OWNER_BINDINGS_INCOMPLETE_OR_INVALID")
 
     for coll_name, require_reason in (("excluded", True), ("unresolved", False)):
         raw_list = payload.get(coll_name) or []
         for idx, entry in enumerate(raw_list):
             if not isinstance(entry, dict) or set(entry) - _V6_ENTRY_KEYS:
-                return fail(f"{coll_name}[{idx}]包含非法字段")
+                return fail(f"{coll_name}[{idx}]包含非法字段", code="EXCLUDED_OR_UNRESOLVED_FIELDS_INVALID")
             role = entry.get("role")
             reason = entry.get("reason")
             if not isinstance(role, str) or role not in LABEL_ROLES:
-                return fail(f"{coll_name}[{idx}]角色无效")
+                return fail(f"{coll_name}[{idx}]角色无效", code="EXCLUDED_OR_UNRESOLVED_ROLE_INVALID")
             if require_reason and (not isinstance(reason, str) or not reason.strip() or len(reason) > 80):
-                return fail("排除块必须提供有效 reason")
+                return fail("排除块必须提供有效 reason", code="EXCLUDED_REASON_REQUIRED")
             if reason is not None and (not isinstance(reason, str) or not reason.strip() or len(reason) > 80):
                 return fail("归属理由无效")
             ok_claim, claim_issues = claim_block(entry.get("block_id"), f"$.{coll_name}[{idx}]")
@@ -808,3 +844,62 @@ def merge_window_payloads_v6(payloads: list[dict]) -> dict:
         "excluded": excluded,
         "unresolved": unresolved,
     }
+
+
+def restore_graphic_groups(payload, blocks, observation):
+    """仅补原图且唯一细绑定已声明的冗余粗索引；任何其他显式归属都优先保留待校验。"""
+    if not isinstance(payload, dict) or not all(isinstance(payload.get(k), list) for k in _V6_ROOT_KEYS - {"schema_version"}):
+        return
+    images = {b["id"]: b["kind"] for b in blocks if b.get("kind") in ("figure", "table")}
+    claimed = {r.get("block_id") for k in ("excluded", "unresolved") for r in payload[k]
+               if isinstance(r, dict) and isinstance(r.get("block_id"), str)}
+    owners = {}
+    for owner in payload["questions"] + payload["shared_materials"]:
+        if not isinstance(owner, dict) or not isinstance(owner.get("blocks"), dict):
+            return
+        for ids in owner["blocks"].values():
+            if not isinstance(ids, list) or not all(isinstance(bid, str) for bid in ids):
+                return
+            claimed.update(ids)
+        for kind in ("graphic_bindings", "text_bindings"):
+            if not isinstance(owner.get(kind), list):
+                return
+            for binding in owner[kind]:
+                if not isinstance(binding, dict) or not isinstance(binding.get("block_id"), str):
+                    return
+                bid = binding["block_id"]
+                if kind == "text_bindings" or bid in owners:
+                    claimed.add(bid)
+                elif bid in images and binding.get("field") in ("stem", "option", "answer", "solution"):
+                    owners[bid] = owner
+    restored = []
+    for bid, owner in owners.items():
+        if bid not in claimed:
+            owner["blocks"].setdefault(images[bid], []).append(bid)
+            restored.append(bid)
+    if restored:
+        observation["graphic_group_repairs"] = {"count": len(restored), "block_ids": restored[:12]}
+
+
+def nominate_continued_material(payload, prior_keys):
+    """已验收的同题续窗同时声明题面与解答，补提名而非判重；新增片段仍由逐条核对保留。"""
+    added = []
+    for q in payload["questions"]:
+        if q["question_key"] not in prior_keys:
+            continue
+        fields = {
+            b["block_id"]: {s["field"] for s in (b.get("segments", [b]) or [])}
+            for b in q["text_bindings"] + q["graphic_bindings"]
+        }
+        if not any(kinds & {"answer", "solution"} for kinds in fields.values()):
+            continue
+        body = set(q["blocks"].get("question_body", [])) | set(q["blocks"].get("option", []))
+        if not any(fields[bid] & {"stem", "option"} for bid in body):
+            continue
+        graphics = {b["block_id"] for b in q["graphic_bindings"]}
+        eligible = body | graphics | set(q["blocks"].get("subquestion", []))
+        for bid, kinds in fields.items():
+            if bid in eligible and kinds & {"stem", "option"} and bid not in q.get("reprint_block_ids", []):
+                q.setdefault("reprint_block_ids", []).append(bid)
+                added.append(bid)
+    return added
