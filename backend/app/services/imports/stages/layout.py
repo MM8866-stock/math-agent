@@ -728,6 +728,9 @@ def _reprint_limits(model, max_chars, budgets):
         max_chars=min(max_chars, model.max_input_chars),
         max_bytes=int(budgets.get("max_reference_bytes", _MAX_REFERENCE_BYTES)),
         input_tokens=max(0, context - output) if context is not None else None,
+        max_batch_questions=7,
+        max_batch_images=8,
+        max_batch_tokens=32_000,
     )
 
 

@@ -538,3 +538,25 @@ def test_multimodal_review_is_atomic_per_question_and_bounded(monkeypatch, case)
             continue
         pending = failed_first if row["owner_key"] == "q1" else case == "budget"
         assert row["reprint_review"][0]["status"] == ("uncertain" if pending else "duplicate")
+
+
+def test_reprint_review_splits_multi_question_batches_by_soft_batch_caps():
+    from app.services.imports.reprint_review import ReviewLimits, review_batches
+
+    leaves, windows, pdf = _multi_question_fixture(second_has_image=True)
+    labels, _, _, error = validate_block_labels_v6(
+        merge_window_payloads_v6(windows), leaves, label_contract_version=CURRENT,
+    )
+    assert not error
+    limits = ReviewLimits(
+        max_chars=100_000, max_bytes=1 << 20, input_tokens=100_000,
+        max_batch_questions=1, max_batch_images=2, max_batch_tokens=50_000,
+    )
+    batches = list(review_batches(labels, leaves, pdf, images_ok=True, limits=limits, outcomes={}))
+    assert [batch.owners for batch in batches] == [("q1",), ("q2",)]
+    image_capped = ReviewLimits(
+        max_chars=100_000, max_bytes=1 << 20, input_tokens=100_000,
+        max_batch_questions=10, max_batch_images=2, max_batch_tokens=50_000,
+    )
+    batches_img = list(review_batches(labels, leaves, pdf, images_ok=True, limits=image_capped, outcomes={}))
+    assert [batch.owners for batch in batches_img] == [("q1",), ("q2",)]

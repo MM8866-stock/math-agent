@@ -232,10 +232,21 @@ class ReviewLimits:
     max_chars: int
     max_bytes: int
     input_tokens: int | None = None
+    max_batch_questions: int | None = None
+    max_batch_images: int | None = None
+    max_batch_tokens: int | None = None
 
     def fits(self, batch: ReviewBatch) -> bool:
         return (batch.input_chars <= self.max_chars and sum(len(image) for _, image in batch.images) <= self.max_bytes
                 and (self.input_tokens is None or batch.estimated_input_tokens <= self.input_tokens))
+
+    def fits_combined(self, batch: ReviewBatch) -> bool:
+        return (
+            self.fits(batch)
+            and (self.max_batch_questions is None or len(batch.owners) <= self.max_batch_questions)
+            and (self.max_batch_images is None or len(batch.images) <= self.max_batch_images)
+            and (self.max_batch_tokens is None or batch.estimated_input_tokens <= self.max_batch_tokens)
+        )
 
 
 def _review_input(labels, blocks, pdf_bytes, limits):
@@ -294,7 +305,7 @@ def review_batches(labels, leaves, pdf_bytes, *, images_ok, limits, outcomes):
             batch = question
             continue
         combined = batch.combined(question)
-        if limits.fits(combined):
+        if limits.fits_combined(combined):
             batch = combined
         else:
             yield batch
