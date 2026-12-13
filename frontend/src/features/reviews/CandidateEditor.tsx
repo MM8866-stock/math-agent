@@ -5,12 +5,13 @@
 
 'use client'
 
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { isAxiosError } from 'axios'
 
 import type { QuestionFigureDto, ReviewContextDto } from '@/lib/api'
 import { getCandidateFigure } from '@/lib/api'
 import { figureCaption, QuestionContent, QuestionFigures } from '@/components/QuestionContent'
+import { questionPresentation } from '@/components/QuestionPresentation'
 import { ContentProvenance } from '@/components/ContentProvenance'
 import { isOptionLabel, optionBindingProblem, type OptionDraft } from '@/lib/question-options'
 import { toErrorView } from '@/lib/view-models/errors'
@@ -196,22 +197,7 @@ export function CandidateEditor({
       <div className="mt-4 space-y-4">
         <CandidateFigures key={context.candidate.id} candidate={context.candidate} value={draft.figures}
           preview={draft} optionLabels={optionLabels} disabled={disabled} editing={editing}
-          onRoleChange={changeFigureRole} onOptionLabelChange={changeFigureOption} onDuplicateChange={changeDuplicate}>
-          <div>
-            <h3 className="mb-2 flex flex-wrap items-center gap-2 font-medium">答案<ContentProvenance provenance={context.candidate.content_provenance?.answer} modified={answerModified} /></h3>
-            <QuestionContent text={draft.answer || '暂无答案'} />
-          </div>
-          <div>
-            <h3 className="mb-2 flex flex-wrap items-center gap-2 font-medium">解析<ContentProvenance provenance={context.candidate.content_provenance?.solution} modified={solutionModified} /></h3>
-            <QuestionContent text={draft.solution || '暂无解析'} />
-          </div>
-        </CandidateFigures>
-        {draft.notes?.trim() ? (
-          <div className="text-sm">
-            <h3 className="mb-2 font-medium">备注</h3>
-            <QuestionContent text={draft.notes} />
-          </div>
-        ) : null}
+          onRoleChange={changeFigureRole} onOptionLabelChange={changeFigureOption} onDuplicateChange={changeDuplicate} />
         <button type="button" aria-expanded={editing} aria-controls="question-editor-fields" onClick={() => setEditing((value) => !value)} className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium">{editing ? '收起编辑' : '编辑题目'}</button>
         <div id="question-editor-fields" hidden={!editing} className="space-y-4">
         <label className="grid gap-1.5 text-sm font-medium text-slate-700">
@@ -351,7 +337,7 @@ function figureProblem(cause: unknown): string {
  * 加载或解码失败 → 报错，占位说明不算成功；
  * 没有 artifact_id → 保留占位并说明缺少可核对资产。
  */
-function CandidateFigures({ candidate, value, preview, optionLabels, disabled, editing, onRoleChange, onOptionLabelChange, onDuplicateChange, children }: {
+function CandidateFigures({ candidate, value, preview, optionLabels, disabled, editing, onRoleChange, onOptionLabelChange, onDuplicateChange }: {
   candidate: ReviewContextDto['candidate']
   value: QuestionFigureDto[]
   preview: CandidateDraft
@@ -362,7 +348,6 @@ function CandidateFigures({ candidate, value, preview, optionLabels, disabled, e
   onRoleChange: (index: number, role: 'stem' | 'solution' | null) => void
   onOptionLabelChange: (index: number, label: string | null) => void
   onDuplicateChange: (index: number, keptId: string | null, reason: string | null) => void
-  children: ReactNode
 }) {
   const candidateId = candidate.id
   const [comparison, setComparison] = useState<{ key: string; mark: boolean; referenceId?: string } | null>(null)
@@ -491,6 +476,14 @@ function CandidateFigures({ candidate, value, preview, optionLabels, disabled, e
       ? [{ artifact_id: entry.artifactId, path: entry.caption, role: entry.role, option_label: entry.optionLabel }]
       : []
   })
+  // 草稿与已核验字段或资产关系不再相同，不能把旧位置借给尚未保存的新版本。
+  const samePresentation = preview.stem === candidate.stem_text && preview.answer === (candidate.answer_text ?? '')
+    && preview.solution === (candidate.solution_text ?? '') && (preview.notes ?? '') === (candidate.notes_text ?? '')
+    && JSON.stringify(value) === JSON.stringify(candidate.figures ?? [])
+  const layout = questionPresentation({
+    stem_text: preview.stem, answer_text: preview.answer, solution_text: preview.solution, notes_text: preview.notes,
+    figures: ready, content_provenance: samePresentation ? candidate.content_provenance : null,
+  }, { resolveUrl: (figure) => current?.urls[figure.artifactId] ?? '', renderFigureInfo: figureInfo, imageClassName: REVIEW_FIGURE_CLASS })
   const failed = allAssets.flatMap((entry) => {
     const problem = current?.errors[entry.artifactId]
     return problem ? [{ entry, problem }] : []
@@ -502,7 +495,7 @@ function CandidateFigures({ candidate, value, preview, optionLabels, disabled, e
         <span aria-label="题干配图数" className="rounded bg-slate-100 px-2 py-0.5 text-xs text-slate-600">配图 {stemCount} 张</span>
       </h3>
       <div aria-label="题干预览" className="min-w-0 rounded-lg bg-slate-50 p-3 text-sm leading-7 text-slate-800">
-        {pieces.map((piece, index) => {
+        {!inlinePaths.size ? layout.render('stem_text', '暂无题干') : pieces.map((piece, index) => {
           const match = imageRefs[index]
           if (!match) return <QuestionContent key={index} text={piece || (pieces.length === 1 ? '暂无题干' : '')} />
           const imagePath = match[2] || match[3]
@@ -554,7 +547,7 @@ function CandidateFigures({ candidate, value, preview, optionLabels, disabled, e
         未分类配图 {unknownCount} 张，请对照原图，在“编辑题目”中核对归属。
       </p> : null}
       {ready.length ? <>
-        <QuestionFigures value={ready} renderFigureInfo={figureInfo} role="stem" label="题干配图" imageClassName={REVIEW_FIGURE_CLASS} resolveUrl={(figure) => current?.urls[figure.artifactId] ?? ''} />
+        <QuestionFigures value={layout.remaining} renderFigureInfo={figureInfo} role="stem" label="题干配图" imageClassName={REVIEW_FIGURE_CLASS} resolveUrl={(figure) => current?.urls[figure.artifactId] ?? ''} />
         <QuestionFigures value={ready} renderFigureInfo={figureInfo} role="unclassified" label="未分类配图" imageClassName={REVIEW_FIGURE_CLASS} resolveUrl={(figure) => current?.urls[figure.artifactId] ?? ''} />
       </> : null}
       {failed.length ? (
@@ -603,10 +596,23 @@ function CandidateFigures({ candidate, value, preview, optionLabels, disabled, e
           <span aria-label="解析配图数" className="ml-2 inline-block rounded bg-slate-100 px-2 py-0.5 text-xs text-slate-600">配图 {solutionCount} 张</span>
         </summary>
         <div className="mt-3 space-y-3 text-sm">
-          {children}
-          <QuestionFigures value={ready} renderFigureInfo={figureInfo} role="solution" label="解析配图" imageClassName={REVIEW_FIGURE_CLASS} resolveUrl={(figure) => current?.urls[figure.artifactId] ?? ''} />
+          <div>
+            <h3 className="mb-2 flex flex-wrap items-center gap-2 font-medium">答案<ContentProvenance provenance={candidate.content_provenance?.answer} modified={preview.answer !== (candidate.answer_text ?? '')} /></h3>
+            {layout.render('answer_text', '暂无答案')}
+          </div>
+          <div>
+            <h3 className="mb-2 flex flex-wrap items-center gap-2 font-medium">解析<ContentProvenance provenance={candidate.content_provenance?.solution} modified={preview.solution !== (candidate.solution_text ?? '')} /></h3>
+            {layout.render('solution_text', '暂无解析')}
+          </div>
+          <QuestionFigures value={layout.remaining} renderFigureInfo={figureInfo} role="solution" label="解析配图" imageClassName={REVIEW_FIGURE_CLASS} resolveUrl={(figure) => current?.urls[figure.artifactId] ?? ''} />
         </div>
       </details>
+      {preview.notes?.trim() ? (
+        <div className="text-sm">
+          <h3 className="mb-2 font-medium">备注</h3>
+          {layout.render('notes_text')}
+        </div>
+      ) : null}
       {candidate.status === 'review_required' && (pending.length > 0 || (unverified && !hints.length)) ? (
         <section aria-label="待核对的配图" className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950">
           <h4 className="font-medium">待核对的配图 · 尚未排除</h4>

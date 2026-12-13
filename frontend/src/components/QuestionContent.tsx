@@ -112,7 +112,7 @@ export function QuestionOptions({
   )
 }
 
-function FigureImage({ src, alt, className }: { src: string; alt: string; className: string }) {
+export function FigureImage({ src, alt, className }: { src: string; alt: string; className: string }) {
   const { checkResourceSession } = useAuth()
   const [failedSrc, setFailedSrc] = useState<string | null>(null)
   if (!src || failedSrc === src) return <div className="flex flex-wrap items-center gap-2 text-sm text-amber-800">
@@ -261,12 +261,13 @@ function escapeFillInUnderscores(source: string): string {
 }
 
 // 按 $…$ / $$…$$ / \[…\] / \(…\) 切分文本，公式段交给 KaTeX，其余按纯文本还原。
+export const QUESTION_MATH_PATTERN = /(\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)|\$[^$\n]+?\$)/g
+
 function renderMath(text: string): ReactNode[] {
-  const pattern = /(\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)|\$[^$\n]+?\$)/g
   const nodes: ReactNode[] = []
   let cursor = 0
 
-  for (const match of text.matchAll(pattern)) {
+  for (const match of text.matchAll(QUESTION_MATH_PATTERN)) {
     const index = match.index
     if (index > cursor) nodes.push(unescapePlainText(text.slice(cursor, index)))
     const token = match[0]

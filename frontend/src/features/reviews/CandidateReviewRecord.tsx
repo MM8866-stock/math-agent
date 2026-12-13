@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { QuestionContent, QuestionFigures, QuestionOptions, type QuestionFigure } from '@/components/QuestionContent'
+import { questionPresentation } from '@/components/QuestionPresentation'
 import { ContentProvenance } from '@/components/ContentProvenance'
 import { storedOptions } from '@/lib/question-options'
 import { ReprintReview } from './ReprintReview'
@@ -132,6 +133,7 @@ export function CandidateReviewRecord({ item, history, onClose, onChanged }: Pro
     return page ? <p className="text-xs text-slate-500">来源：第 {page} 页</p> : null
   }
   const resolveFigureUrl = (figure: QuestionFigure) => `${API_BASE_URL}/question-candidates/${item.id}/figures/${figure.artifactId}`
+  const layout = questionPresentation(candidate ?? { stem_text: item.stem_text }, { resolveUrl: resolveFigureUrl, renderFigureInfo: sourceInfo })
   return <main className="mx-auto w-full max-w-6xl space-y-5 p-4 sm:p-6 lg:p-8">
     <header>
       <button type="button" disabled={busy} onClick={close} className="text-sm font-medium text-indigo-700 disabled:opacity-50">← 返回本卷</button>
@@ -143,7 +145,7 @@ export function CandidateReviewRecord({ item, history, onClose, onChanged }: Pro
     {loading ? <p role="status">正在加载题目记录…</p> : null}
     <div className="grid gap-5 xl:grid-cols-2">
       <section aria-label="候选题记录" className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5">
-        <QuestionContent text={candidate?.stem_text || item.stem_text || '暂无题干'} className="text-sm leading-7" />
+        {layout.render('stem_text', item.stem_text || '暂无题干', 'text-sm leading-7')}
         {hasOptionLabels ? (
           <QuestionOptions value={options} figures={candidate?.figures} resolveUrl={resolveFigureUrl} imageClassName="max-h-56 w-full object-contain" />
         ) : options.length ? (
@@ -151,15 +153,15 @@ export function CandidateReviewRecord({ item, history, onClose, onChanged }: Pro
             {options.map((option, index) => <li key={index}><QuestionContent text={option.text || '选项内容缺失'} /></li>)}
           </ul>
         ) : null}
-        <QuestionFigures value={candidate?.figures} role="stem" label="题干配图" renderFigureInfo={sourceInfo} resolveUrl={resolveFigureUrl} />
+        <QuestionFigures value={layout.remaining} role="stem" label="题干配图" renderFigureInfo={sourceInfo} resolveUrl={resolveFigureUrl} />
         <QuestionFigures value={candidate?.figures} role="unclassified" label="未分类配图" renderFigureInfo={sourceInfo} resolveUrl={resolveFigureUrl} />
         <AiReviewStatus review={candidate?.ai_review} solutionFiguresPending={!history && solutionFigureReviewPending(candidate)} />
-        {candidate?.answer_text ? <div><h2 className="flex flex-wrap items-center gap-2 text-sm font-semibold">答案<ContentProvenance provenance={candidate.content_provenance?.answer} /></h2><QuestionContent text={candidate.answer_text} className="mt-2 text-sm" /></div> : null}
-        {candidate?.solution_text ? <div><h2 className="flex flex-wrap items-center gap-2 text-sm font-semibold">解析<ContentProvenance provenance={candidate.content_provenance?.solution} /></h2><QuestionContent text={candidate.solution_text} className="mt-2 text-sm" /></div> : null}
+        {candidate?.answer_text ? <div><h2 className="flex flex-wrap items-center gap-2 text-sm font-semibold">答案<ContentProvenance provenance={candidate.content_provenance?.answer} /></h2>{layout.render('answer_text', '', 'mt-2 text-sm')}</div> : null}
+        {candidate?.solution_text ? <div><h2 className="flex flex-wrap items-center gap-2 text-sm font-semibold">解析<ContentProvenance provenance={candidate.content_provenance?.solution} /></h2>{layout.render('solution_text', '', 'mt-2 text-sm')}</div> : null}
         {candidate ? (
-          <QuestionFigures value={candidate.figures} role="solution" label="解析配图" renderFigureInfo={sourceInfo} resolveUrl={resolveFigureUrl} />
+          <QuestionFigures value={layout.remaining} role="solution" label="解析配图" renderFigureInfo={sourceInfo} resolveUrl={resolveFigureUrl} />
         ) : null}
-        {candidate?.notes_text?.trim() ? <div><h2 className="text-sm font-semibold">备注</h2><QuestionContent text={candidate.notes_text} className="mt-2 text-sm" /></div> : null}
+        {candidate?.notes_text?.trim() ? <div><h2 className="text-sm font-semibold">备注</h2>{layout.render('notes_text', '', 'mt-2 text-sm')}</div> : null}
         {rejected || item.rejection_reason ? <div className="space-y-3 rounded-xl bg-rose-50 p-4">
           <label className="grid gap-2 text-sm font-semibold text-rose-900">修改建议
             <textarea value={reason} maxLength={4000} readOnly={!editable} disabled={busy || loading} onChange={(event) => setReason(event.target.value)} rows={4} className="rounded-lg border border-rose-200 bg-white p-3 font-normal text-slate-900" />

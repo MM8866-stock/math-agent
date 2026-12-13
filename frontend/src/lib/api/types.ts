@@ -431,6 +431,8 @@ export interface ContentProvenanceEntryDto {
 
 /** 缺省或空对象表示来源未知，不能推断为原文识别。 */
 export interface ContentProvenanceDto {
+  /** 精确引文与配图声明由上游提供，历史数据和快照在展示边界收窄。 */
+  presentation?: unknown
   answer?: ContentProvenanceEntryDto | null
   solution?: ContentProvenanceEntryDto | null
   solution_regeneration_required?: SolutionRegenerationMarkerDto | null

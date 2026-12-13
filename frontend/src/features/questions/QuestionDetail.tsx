@@ -10,7 +10,8 @@ import { useCallback, useEffect, useState } from 'react'
 import { toast } from 'sonner'
 
 import { ConfirmDialog } from '@/components/ConfirmDialog'
-import { QuestionContent, QuestionFigures, QuestionOptions, questionFigures } from '@/components/QuestionContent'
+import { QuestionFigures, QuestionOptions, questionFigures } from '@/components/QuestionContent'
+import { questionPresentation } from '@/components/QuestionPresentation'
 import { DetailSkeleton } from '@/components/Skeleton'
 import type { DuplicateCandidateDto, QuestionDto, QuestionPaperDto, QuestionPatchDto } from '@/lib/api'
 import {
@@ -165,6 +166,9 @@ function QuestionDetailContent({ questionId, ...entry }: QuestionDetailProps) {
   }
 
   const view = toQuestionView(question)
+  const layout = questionPresentation(question, {
+    resolveUrl: (figure) => `${API_BASE_URL}/questions/${questionId}/figures/${figure.artifactId}`,
+  })
 
   return (
     <main className="mx-auto max-w-6xl space-y-5 p-4 sm:p-6 lg:p-8">
@@ -215,7 +219,7 @@ function QuestionDetailContent({ questionId, ...entry }: QuestionDetailProps) {
               </button>
             </div>
           </div>
-          <QuestionContent text={question.stem_text} className="leading-8 text-slate-950" />
+          {layout.render('stem_text', '', 'leading-8 text-slate-950')}
           {/* 结构化选项（含纯图选项）带配图引用：选项图挂在对应选项下，不在题干网格重复展示。 */}
           <QuestionOptions
             value={question.options_json}
@@ -223,7 +227,7 @@ function QuestionDetailContent({ questionId, ...entry }: QuestionDetailProps) {
             resolveUrl={(figure) => `${API_BASE_URL}/questions/${questionId}/figures/${figure.artifactId}`}
           />
           <QuestionFigures
-            value={question.figures}
+            value={layout.remaining}
             role="stem"
             label="题干配图"
             resolveUrl={(figure) => `${API_BASE_URL}/questions/${questionId}/figures/${figure.artifactId}`}
@@ -233,7 +237,7 @@ function QuestionDetailContent({ questionId, ...entry }: QuestionDetailProps) {
           {question.notes_text?.trim() ? (
             <div className="rounded-lg bg-slate-50 p-4">
               <h2 className="text-sm font-semibold">备注</h2>
-              <QuestionContent text={question.notes_text} className="mt-2 text-sm" />
+              {layout.render('notes_text', '', 'mt-2 text-sm')}
             </div>
           ) : null}
           <SolutionViews key={JSON.stringify(entry)} question={question} entry={entry} />

@@ -5,7 +5,8 @@
 import { useState, type ReactElement } from 'react'
 import Link from 'next/link'
 
-import { QuestionContent, QuestionFigures, QuestionOptions, type QuestionFigure } from '@/components/QuestionContent'
+import { QuestionFigures, QuestionOptions, type QuestionFigure } from '@/components/QuestionContent'
+import { questionPresentation } from '@/components/QuestionPresentation'
 
 import { hasSnapshotFormulas, parseQuestionSnapshot, snapshotFigureUrl, type QuestionSnapshot } from './snapshot'
 import type { SnapshotQuestionProps } from './types'
@@ -44,8 +45,12 @@ function SnapshotContent({
   const [answerOpen, setAnswerOpen] = useState(false)
   // 同一题可有多张图加载失败；只有对应图片重试成功才移除该条提示。
   const [failedImages, setFailedImages] = useState<string[]>([])
-  const unboundFigures = snapshot.figures.filter((figure) => figure.option_label === null)
   const resolveUrl = (figure: QuestionFigure): string => snapshotFigureUrl(paperId, item.id, figure.artifactId, state)
+  const layout = questionPresentation({
+    stem_text: snapshot.stem, answer_text: snapshot.answer, solution_text: snapshot.solution, notes_text: snapshot.notes,
+    figures: snapshot.figures, content_provenance: { presentation: snapshot.presentation },
+  }, { resolveUrl })
+  const unboundFigures = layout.remaining.filter((figure) => figure.option_label === null)
   const answerRegionId = `snapshot-answer-${item.id}`
 
   return (
@@ -78,7 +83,7 @@ function SnapshotContent({
 
       {failedImages.length ? <p data-paper-print-hide role="alert" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">题图加载失败，请重新加载确认；当前图片不能视为已完整展示。</p> : null}
       <div data-student-question-content className="space-y-4">
-        {snapshot.stem?.trim() ? <QuestionContent text={snapshot.stem} /> : <p className="text-sm text-amber-800">题干缺失</p>}
+        {snapshot.stem?.trim() ? layout.render('stem_text') : <p className="text-sm text-amber-800">题干缺失</p>}
         <QuestionOptions value={snapshot.options} figures={snapshot.figures} resolveUrl={resolveUrl} />
         <QuestionFigures value={unboundFigures} role="stem" label="题干配图" resolveUrl={resolveUrl} />
         <QuestionFigures value={unboundFigures} role="unclassified" label="未分类配图" resolveUrl={resolveUrl} />
@@ -98,17 +103,17 @@ function SnapshotContent({
           <div id={answerRegionId} className="mt-3 min-w-0 space-y-4 rounded-lg bg-slate-50 p-4">
             <section aria-label="答案" className="min-w-0">
               <h4 className="mb-2 text-sm font-semibold text-slate-700">答案</h4>
-              {snapshot.answer?.trim() ? <QuestionContent text={snapshot.answer} /> : <p className="text-sm text-slate-500">暂无答案</p>}
+              {snapshot.answer?.trim() ? layout.render('answer_text') : <p className="text-sm text-slate-500">暂无答案</p>}
             </section>
             <section aria-label="解析" className="min-w-0">
               <h4 className="mb-2 text-sm font-semibold text-slate-700">解析</h4>
-              {snapshot.solution?.trim() ? <QuestionContent text={snapshot.solution} /> : <p className="text-sm text-slate-500">暂无解析</p>}
+              {snapshot.solution?.trim() ? layout.render('solution_text') : <p className="text-sm text-slate-500">暂无解析</p>}
               <QuestionFigures value={unboundFigures} role="solution" label="解析配图" resolveUrl={resolveUrl} />
             </section>
             {snapshot.notes?.trim() ? (
               <section aria-label="备注" className="min-w-0">
                 <h4 className="mb-2 text-sm font-semibold text-slate-700">备注</h4>
-                <QuestionContent text={snapshot.notes} />
+                {layout.render('notes_text')}
               </section>
             ) : null}
             {hasSnapshotFormulas(snapshot.formulas) ? (

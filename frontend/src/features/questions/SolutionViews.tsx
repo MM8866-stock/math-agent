@@ -3,7 +3,8 @@
 
 import { useEffect, useState } from 'react'
 import { ContentProvenance } from '@/components/ContentProvenance'
-import { QuestionContent, QuestionFigures, questionFigures } from '@/components/QuestionContent'
+import { QuestionFigures, questionFigures } from '@/components/QuestionContent'
+import { questionPresentation } from '@/components/QuestionPresentation'
 import { API_BASE_URL, getQuestionSolutionSources, type QuestionDto, type QuestionSolutionSourcesDto } from '@/lib/api'
 import { useAuth } from '@/lib/auth/AuthProvider'
 
@@ -180,6 +181,9 @@ function Retry({ message, onRetry }: { message: string; onRetry: () => void }) {
 function StructuredSolution({ question, annotated }: { question: QuestionDto; annotated: boolean }) {
   const answer = question.answer_text?.trim()
   const solution = question.solution_text?.trim()
+  const layout = questionPresentation(question, {
+    resolveUrl: (figure) => `${API_BASE_URL}/questions/${question.id}/figures/${figure.artifactId}`,
+  })
   const hasFigure = questionFigures(question.figures).some((figure) => figure.role === 'solution')
   if (annotated && !answer && !solution && !hasFigure) {
     return <p className="text-sm text-slate-500">暂无 AI 生成解析</p>
@@ -191,7 +195,7 @@ function StructuredSolution({ question, annotated }: { question: QuestionDto; an
           <h2 className="flex flex-wrap items-center gap-2 text-sm font-semibold">
             答案{!annotated && <ContentProvenance provenance={question.content_provenance?.answer} />}
           </h2>
-          <QuestionContent text={question.answer_text || '暂无答案'} className="mt-2 text-sm" />
+          {layout.render('answer_text', '暂无答案', 'mt-2 text-sm')}
         </div>
       )}
       {(!annotated || solution || hasFigure) && (
@@ -199,9 +203,9 @@ function StructuredSolution({ question, annotated }: { question: QuestionDto; an
           <h2 className="flex flex-wrap items-center gap-2 text-sm font-semibold">
             解析{!annotated && <ContentProvenance provenance={question.content_provenance?.solution} />}
           </h2>
-          {(!annotated || solution) && <QuestionContent text={question.solution_text || '暂无解析'} className="mt-2 text-sm" />}
+          {(!annotated || solution) && layout.render('solution_text', '暂无解析', 'mt-2 text-sm')}
           <QuestionFigures
-            value={question.figures}
+            value={layout.remaining}
             role="solution"
             label="解析配图"
             imageLabel={annotated ? '解析配图' : undefined}

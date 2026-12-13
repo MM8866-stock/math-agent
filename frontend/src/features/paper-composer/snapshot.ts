@@ -18,6 +18,7 @@ export interface SnapshotOption {
 }
 
 export interface QuestionSnapshot {
+  presentation?: unknown
   questionNumber: number | null
   questionType: QuestionKind
   subject: string | null
@@ -130,6 +131,7 @@ export function parseQuestionSnapshot(value: unknown): QuestionSnapshot | null {
     if (!option.text.trim() && !figures.some((figure) => figure.option_label === option.label)) return null
   }
   return {
+    presentation: value.content_provenance?.presentation,
     questionNumber: value.question_number,
     questionType: kind,
     subject: value.subject,
