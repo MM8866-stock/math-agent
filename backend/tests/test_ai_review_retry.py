@@ -22,14 +22,17 @@ import uuid
 import pytest
 from sqlalchemy import text
 
+from app.clients.split_constants import SECONDARY_REVIEW_PROMPT_VERSION, SECONDARY_REVIEW_PURPOSE
 from app.models import ImportJob, ImportJobStatus, QuestionCandidate
 from app.services.imports import ai_review as ai_review_module
 from app.services.imports.ai_review import is_ai_review_retryable, run_ai_review
 from app.services.imports.ai_review_config import AI_REVIEW_PROMPT_VERSION
 from app.services.imports.ai_review_contract import SYSTEM_PROMPT
+from app.services.imports.ai_review_safeguards import POST_REPAIR_VERIFY_SCHEMA
+from tests import mineru_region_fixtures
+from tests.test_ai_review_current_model_recovery import _v6_response
 from tests.test_ai_review_engine import (
     _confirmed_candidates,
-    _review_response,
     _seed_review_binding,
     sessions as _sessions,
 )
@@ -42,6 +45,46 @@ sessions = _sessions
 
 RETRY_DELAY = 10
 MAX_ATTEMPTS = 5
+
+
+def _printed_answer(monkeypatch, answer, solution):
+    """真实合成 PDF 的题干框内放入原文，即便历史粗定位没有另选答案框也不可改用生成。"""
+    original = mineru_region_fixtures.standard_pdf
+
+    def with_printed_line():
+        import pymupdf
+
+        with pymupdf.open(stream=original(), filetype="pdf") as doc:
+            line = f"{answer}  {solution}".strip()
+            for y in (133, 473):
+                doc[0].insert_text((70, y), line, fontsize=5.5, fontname="china-s")
+                # 确保完整测试文字实际落在两题各自的裁片框内。
+                assert line in doc[0].get_text(clip=pymupdf.Rect(60, y - 8, 280, y + 5))
+            return doc.tobytes()
+
+    monkeypatch.setattr(mineru_region_fixtures, "standard_pdf", with_printed_line)
+
+
+def _transcribed(request, answer, solution):
+    """无 response_schema 的历史快照按 v6 重试；原图可见的漏转内容只走 original 修正。"""
+    evidence = {"image_ids": [image["image_id"] for image in request["images"]],
+                "observation": "本题题干下方的原文在初次识别时漏转"}
+    payload = _v6_response(request, content_checks={"transcription": "needs_correction"})
+    for field, value in (("answer", answer), ("solution", solution)):
+        if value is None:
+            continue
+        payload["source_content"][field] = "present"
+        payload["field_checks"][field + "_text"] = "missing"
+        payload["corrections"].append({
+            "field": field + "_text", "value": value, "source": "original", "certainty": "confirmed",
+            "reason": "按同一张原图补回漏转字段", "evidence": evidence,
+        })
+        declared = request["bundle"].get(field + "_state")
+        if declared == "source_absent":
+            payload["source_conflicts"].append({
+                "field": f"bundle.{field}_state", "declared": declared, "observed": "present", "evidence": evidence,
+            })
+    return payload
 
 
 class _RecordingClock:
@@ -107,6 +150,7 @@ def _assert_delays(waits: list[float], expected_count: int, *, delay: int = RETR
 def test_failure_waits_ten_seconds_between_calls_and_recovers(sessions, tmp_path, monkeypatch):
     """前四次超时各等待 10 秒，第五次成功；总调用 5 次、等待 4 次。"""
 
+    _printed_answer(monkeypatch, "42", "")
     clock = _RecordingClock()
     monkeypatch.setattr(ai_review_module, "time", clock)
 
@@ -126,7 +170,7 @@ def test_failure_waits_ten_seconds_between_calls_and_recovers(sessions, tmp_path
             calls[key] = calls.get(key, 0) + 1
             if calls[key] <= 4:
                 return _review_failure(request, code="ai_review_timeout")
-            return _review_response(request, generated_answer="42", generated_solution="因为 6×7=42")
+            return _transcribed(request, "42", None)
 
         run_ai_review(session, job_id, reviewer=reviewer)
         session.expire_all()
@@ -136,7 +180,7 @@ def test_failure_waits_ten_seconds_between_calls_and_recovers(sessions, tmp_path
         _assert_delays(clock.waits, 8)
         for row in candidates:
             session.refresh(row)
-            assert row.answer_text == "42"
+            assert row.answer_text == "42" and not row.solution_text
             record = row.split_evidence["ai_review"]
             assert record["status"] == "passed"
             # 审计计数是真实调用次数，不是「1 次尝试」。
@@ -254,7 +298,7 @@ def test_wait_releases_transaction_and_row_lock(sessions, tmp_path, monkeypatch)
             calls.append(request["candidate_id"])
             if len(calls) == 1:
                 raise TimeoutError("injected timeout")
-            return _review_response(request, generated_answer="1", generated_solution="2")
+            return _v6_response(request)
 
         run_ai_review(session, job_id, reviewer=reviewer)
 
@@ -281,7 +325,7 @@ def test_logical_call_id_and_frozen_model_stay_stable_across_retries(sessions, t
             seen.append(request["model"])
             if len(seen) < 3:
                 raise TimeoutError("injected timeout")
-            return _review_response(request, generated_answer="1", generated_solution="2")
+            return _v6_response(request)
 
         run_ai_review(session, job_id, reviewer=reviewer)
         session.expire_all()
@@ -349,8 +393,15 @@ def test_semantic_needs_review_is_not_technically_retried(sessions, tmp_path, mo
 
         def reviewer(request):
             calls.append(request["candidate_id"])
-            # 合法响应但结论是疑问：source 存在而候选为空 -> needs_review。
-            return _review_response(request, source_answer="present", generated_answer=None)
+            # 原图疑似有答案、当前候选为空且无法准确转写，合法 unresolved 不触发技术重试。
+            evidence = {"image_ids": [request["images"][0]["image_id"]], "observation": "答案区域无法辨清"}
+            return _v6_response(
+                request, source_content={"answer": "uncertain"}, field_checks={"answer_text": "uncertain"},
+                issues=[{"field": "answer_text", "certainty": "uncertain", "code": "answer_uncertain",
+                         "message": "原文答案不清晰", "evidence": evidence, "affected_fields": ["answer_text"]}],
+                unresolved=[{"field": "answer_text", "code": "source_unreadable",
+                             "message": "不能准确转写答案", "evidence": evidence, "affected_fields": ["answer_text"]}],
+            )
 
         run_ai_review(session, job_id, reviewer=reviewer)
         session.expire_all()
@@ -391,7 +442,7 @@ def test_identity_and_image_coverage_failures_are_not_retried(
 
         def reviewer(request):
             calls.append(request["candidate_id"])
-            return _review_response(request, **{field: value})
+            return {**_v6_response(request), field: value}
 
         run_ai_review(session, job_id, reviewer=reviewer)
         session.expire_all()
@@ -454,7 +505,7 @@ def test_retryable_helper_selects_only_unexhausted_technical_failures(sessions, 
             session, job_id,
             reviewer=lambda request: _review_failure(request, code="ai_review_call_failed")
             if request["candidate_id"] == str(candidates[0].id)
-            else _review_response(request, generated_answer="1", generated_solution="2"),
+            else _v6_response(request),
         )
         session.expire_all()
         job = session.get(ImportJob, job_id)
@@ -492,6 +543,7 @@ def test_retryable_helper_selects_only_unexhausted_technical_failures(sessions, 
 def test_unescaped_latex_backslash_is_strictly_rejected_without_repair(sessions, tmp_path, monkeypatch):
     """LaTeX 反斜杠未按 JSON 转义即非法：严格失败，不自动补反斜杠。"""
 
+    _printed_answer(monkeypatch, r"\cdot", r"a\cdot b")
     clock = _RecordingClock()
     monkeypatch.setattr(ai_review_module, "time", clock)
 
@@ -505,7 +557,7 @@ def test_unescaped_latex_backslash_is_strictly_rejected_without_repair(sessions,
         def reviewer(request):
             if request["messages"][-1]["role"] == "user" and isinstance(request["messages"][-1]["content"], str):
                 seen_feedback.append(request["messages"][-1]["content"])
-            payload = _review_response(request, generated_answer=r"\cdot", generated_solution=r"a\cdot b")
+            payload = _transcribed(request, r"\cdot", r"a\cdot b")
             text = json.dumps(payload, ensure_ascii=False)
             # 把合法的 "\\cdot" 改写成非法的 "\cdot"，制造严格 JSON 非法转义。
             assert '"\\\\cdot"' in text
@@ -533,29 +585,43 @@ def test_unescaped_latex_backslash_is_strictly_rejected_without_repair(sessions,
 def test_correctly_escaped_latex_backslash_is_accepted_verbatim(sessions, tmp_path, monkeypatch):
     """正确转义的 LaTeX 文本按原意解析并逐字保存。"""
 
+    _printed_answer(monkeypatch, r"$\frac{1}{2}\cdot 6$", r"由 $6\cdot 7$ 得")
+
     with sessions() as session:
         seeded, job_id, candidates, _gateway = _confirmed_candidates(session, tmp_path, monkeypatch)
         _seed_review_binding(session, session.get(ImportJob, job_id))
         job = session.get(ImportJob, job_id)
-        _set_review_parameters(session, job, max_attempts=5, retry_delay_seconds=0)
+        binding = _set_review_parameters(session, job, max_attempts=5, retry_delay_seconds=0)
+        # 两个核心字段一起修正必须有独立二审；只模拟外部回包，保留真实身份绑定与核图门禁。
+        secondary = {**binding, "binding_id": str(uuid.uuid4()), "purpose": SECONDARY_REVIEW_PURPOSE,
+                     "requested_purpose": SECONDARY_REVIEW_PURPOSE,
+                     "request_parameters": {**binding["request_parameters"],
+                                            "prompt_version": SECONDARY_REVIEW_PROMPT_VERSION}}
+        job.stage_inputs = {**job.stage_inputs, "ai_review": {**job.stage_inputs["ai_review"],
+                                                              "secondary_review": secondary}}
+        session.commit()
 
-        run_ai_review(
-            session, job_id,
-            reviewer=lambda request: json.dumps(
-                _review_response(
-                    request,
-                    generated_answer=r"$\frac{1}{2}\cdot 6$",
-                    generated_solution=r"由 $6\cdot 7$ 得",
-                ),
-                ensure_ascii=False,
-            ),
-        )
+        def reviewer(request):
+            return json.dumps(_transcribed(request, r"$\frac{1}{2}\cdot 6$", r"由 $6\cdot 7$ 得"), ensure_ascii=False)
+
+        def verify(request):
+            assert request["schema"] == POST_REPAIR_VERIFY_SCHEMA
+            assert request["model"]["purpose"] == SECONDARY_REVIEW_PURPOSE
+            return {
+                "schema_version": POST_REPAIR_VERIFY_SCHEMA, "echo_token": request["echo_token"],
+                "inspected_image_ids": [image["image_id"] for image in request["images"]],
+                "verified": True, "issues": [],
+            }
+
+        run_ai_review(session, job_id, reviewer=reviewer, post_repair_verifier=verify)
         session.expire_all()
         for row in candidates:
             session.refresh(row)
-            assert row.answer_text == r"$\frac{1}{2}\cdot 6$"
+            assert row.answer_text == r"$\frac{1}{2}\cdot 6$", row.split_evidence["ai_review"]["issues"]
             assert row.solution_text == r"由 $6\cdot 7$ 得"
             assert row.split_evidence["ai_review"]["status"] == "passed"
+            assert row.split_evidence["ai_review"]["post_repair_verification"]["verified"] is True
+            assert row.split_evidence["ai_review"]["model_calls"] == 2
 
 
 def test_prompt_requires_latex_and_strict_json_self_check():
