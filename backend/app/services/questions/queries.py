@@ -508,7 +508,10 @@ def serialize_question(
         "created_at": question.created_at,
         "updated_at": question.updated_at,
     }
-    if not summary:
+    if summary:
+        # 引文包含原始解析或答案；摘要绝不携带全文定位。
+        result["content_provenance"].pop("presentation", None)
+    else:
         result.update(
             {
                 "options_json": question.options_json,

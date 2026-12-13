@@ -811,6 +811,8 @@ def _review_item(candidate, paper, relation, question):
         and candidate.status is CandidateStatus.approved
     )
     presented = _presentation(candidate)
+    provenance = candidate_content_provenance(candidate)
+    provenance.pop("presentation", None)  # 摘要不带答案、解析或教师备注引文。
     evidence = candidate.split_evidence if isinstance(candidate.split_evidence, dict) else {}
     return {
         "id": candidate.id,
@@ -825,7 +827,7 @@ def _review_item(candidate, paper, relation, question):
         "quality_status": question.quality_status.value if question is not None else None,
         "question_version": question.version if question is not None else None,
         "version": candidate.version,
-        "content_provenance": candidate_content_provenance(candidate),
+        "content_provenance": provenance,
         "ai_review": serialize_ai_review(evidence.get("ai_review")),
         "recognition_review": evidence.get("recognition_review"),
         "source_type": evidence.get("source_type"),

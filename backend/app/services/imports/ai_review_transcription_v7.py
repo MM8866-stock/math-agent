@@ -9,6 +9,7 @@ from pydantic import Field, JsonValue, field_validator
 
 from app.services.imports.ai_review_config import pdf_consistency
 from app.services.questions.review_consistency import PDF_ISSUES, automatic_content_issues
+from app.services.questions.pdf_presentation import FigureAnchor, TeachingSection
 from app.services.imports.ai_review_compact import Evidence, _has_content
 from app.services.imports.ai_review_contract import Decision, Identifier, ReviewFailure, _Strict, review_echo_token
 from app.services.imports.ai_review_figure_safety import (
@@ -62,6 +63,8 @@ class TranscriptionV7Response(_Strict):
     fields: Observations
     figure_exclusions: list[FigureExclusion] = Field(default_factory=list, max_length=200)
     solution_figure_required: bool = Field(default_factory=bool)
+    figure_anchors: list[FigureAnchor] = Field(default_factory=list, max_length=100)
+    teaching_sections: list[TeachingSection] = Field(default_factory=list, max_length=50)
     confirmed_formula_figure_ids: list[Identifier] = Field(default_factory=list, max_length=50)
 
     @field_validator("confirmed_formula_figure_ids")
@@ -116,11 +119,18 @@ def evaluate_transcription_v7_response(response: TranscriptionV7Response, reques
     wire = response.model_dump()
     if not response.solution_figure_required:
         wire.pop("solution_figure_required")
+    if not response.figure_anchors:
+        wire.pop("figure_anchors")
+    if not response.teaching_sections:
+        wire.pop("teaching_sections")
     if not response.figure_exclusions:
         wire.pop("figure_exclusions")  # 兼容既有 V7 私有回执的重放。
     if _contains_unsafe_jsonb_char(wire):
         _invalid("响应含 NUL 或无效 Unicode，请按原图重新转写为合法 JSON 文本")
     candidate = request["candidate"]
+    if (pdf_consistency(request) and _has_content(candidate.get("formulas"))
+            and isinstance(response.fields.formulas, Repair) and not _has_content(response.fields.formulas.value)):
+        _invalid("fields.formulas：非空公式索引不能因正文内嵌而清空；请核实完整索引，无法确认须报 problem")
     states, sources = {}, {}
     corrections, issues, unresolved = [], [], []
 
@@ -258,4 +268,5 @@ SYSTEM_PROMPT = BASE_SYSTEM_PROMPT + """
 顶层增加布尔字段 solution_figure_required。对照原卷，只有明确需要独立解析辅助图才填 true。
 遇到“如图”先核对是否直接引用题干图；复用题干图不需独立解析图，填 false。缺图或无法确定时报告 figures 问题。
 逐项核实小问是否合并解答、是否新增标注，不以小问编号、页码、图片张数或相似度直接判错。
-"""
+
+原有非空 formulas 是逐项核对用的公式索引，和正文中的内嵌公式不是重复。不要为排版、空格或等价 LaTeX 改写，不得因已内嵌而清空非空索引。如修正题干、选项或解析中的重复或损坏公式，同步给出完整准确索引，保留不同步骤的合法复用。遇到叠印、疑似乱码须逐个核实关系符及两端所有数字与正负号；无法读清即报 problem，禁止由后文推断。"""

@@ -6,6 +6,7 @@ from uuid import UUID
 
 from app.clients.split_constants import REVIEW_PURPOSE, SECONDARY_REVIEW_PROMPT_VERSION, SECONDARY_REVIEW_PURPOSE
 from app.services.imports.reuse_versions import BLOCK_FIELDS_VERSION, REUSE_POLICY
+from app.services.questions.pdf_presentation import PDF_LINKS
 from app.utils.errors import BusinessError, ErrorCode
 
 RECOGNITION_STRATEGY = "primary-with-ai-review-v1"
@@ -199,13 +200,14 @@ def ai_review_enabled(inputs: object) -> bool:
     ):
         raise _invalid("审核快照或提示词版本不受支持")
     schema = review_wire_schema(review)
-    if {"content_consistency_policy", "initial_thinking_policy", "receipt_policy"} & review.keys():
+    if {"content_consistency_policy", "initial_thinking_policy", "receipt_policy", "presentation_policy"} & review.keys():
         from app.services.imports.ai_review_transcription_v7 import TRANSCRIPTION_V7_SCHEMA
 
         if (inputs.get("pipeline_version") != "mineru-region-v1" or schema != TRANSCRIPTION_V7_SCHEMA
                 or inputs.get("source_type") == "pdf_manual" or "recognition_review" in inputs
                 or review.get("content_consistency_policy") != PDF_CONTENT_POLICY
                 or review.get("receipt_policy", PDF_RECEIPT_POLICY) != PDF_RECEIPT_POLICY
+                or review.get("presentation_policy", PDF_LINKS) != PDF_LINKS
                 or review.get("initial_thinking_policy", PDF_THINKING_POLICY) != PDF_THINKING_POLICY):
             raise _invalid("图文核对与动态初审仅支持新版 PDF 自动审核")
     if "resolution_policy" in review:

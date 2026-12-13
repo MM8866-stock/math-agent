@@ -259,7 +259,9 @@ def test_new_job_freezes_wire_and_historical_job_keeps_v6_prompt(monkeypatch, ve
     ])
     req = materials.prepare_request(None, job, candidate, binding=binding)
     assert req["response_schema"] == (version or TRANSCRIPTION_V6_SCHEMA)
-    assert req["messages"][0]["content"] == (new_prompt if version else old_prompt)
+    from app.services.questions.pdf_presentation import PDF_LINK_PROMPT, PDF_LINKS
+    assert frozen["ai_review"]["presentation_policy"] == PDF_LINKS
+    assert req["messages"][0]["content"] == (new_prompt + PDF_LINK_PROMPT if version else old_prompt)
     job.stage_inputs["ai_review"]["response_schema"] = "unknown"
     with pytest.raises(BusinessError):
         ai_review_enabled(job.stage_inputs)

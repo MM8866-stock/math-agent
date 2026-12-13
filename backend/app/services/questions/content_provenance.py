@@ -71,6 +71,10 @@ def _clean_content_provenance(subject: object, provenance: object) -> dict:
     marker = serialize_solution_regeneration_marker(provenance.get(SOLUTION_REGENERATION_KEY))
     if marker is not None and marker["solution_content_hash"] == field_content_hash(getattr(subject, "solution_text", None)):
         result[SOLUTION_REGENERATION_KEY] = marker
+    if "presentation" in provenance:
+        from app.services.questions.pdf_presentation import current_presentation
+        if layout := current_presentation(subject, provenance["presentation"]):
+            result["presentation"] = layout
     return result
 
 

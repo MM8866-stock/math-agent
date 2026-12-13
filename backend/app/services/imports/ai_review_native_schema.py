@@ -28,9 +28,13 @@ def _strict_subset(node):
     return result
 
 
-def transcription_v7_native_schema(*, allow_exclusions: bool = True, check_solution_figure: bool = True) -> dict:
+def transcription_v7_native_schema(*, allow_exclusions: bool = True, check_solution_figure: bool = True,
+                                   presentation: bool = False) -> dict:
     schema = TranscriptionV7Response.model_json_schema()
     defs = schema["$defs"]
+    if not presentation:
+        del schema["properties"]["figure_anchors"], schema["properties"]["teaching_sections"]
+        del defs["FigureAnchor"], defs["TeachingSection"]
     if not check_solution_figure:
         del schema["properties"]["solution_figure_required"]
     if not allow_exclusions:

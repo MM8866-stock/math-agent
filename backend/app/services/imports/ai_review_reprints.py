@@ -135,6 +135,7 @@ def exclusion_pairs(candidate: dict, request: dict) -> list[dict]:
 def apply_figure_exclusions(request: dict, decision: Decision, operations: list[FigureExclusion], *,
                             blockers: list[str], figures_clear: bool) -> Decision:
     """仅产生待二审的完整引用副本；任一边无法确证则整组不应用，不能凭定位或模型单方隐藏。"""
+    from app.services.imports.ai_review_config import pdf_consistency
     from app.services.imports.ai_review_transcription_v5 import _MATERIAL_BLOCKERS
 
     hints = review_hints(request["bundle"])
@@ -142,10 +143,21 @@ def apply_figure_exclusions(request: dict, decision: Decision, operations: list[
     if (not operations and not has_relations(final.get("figures")) and "reprint_unresolved" not in blockers
             and not requires_reprint_check(hints)):
         return decision
+    uncertain = [h for h in hints if h.get("status") == "uncertain"]
+    # 已逐一核对的图片与未核清的文字不是同一项证据。文字仍挡住整题自动批准；
+    # 只有每个图对都有完整上游证据才允许送独立二审，二审未过不写任何排除。
+    text_pending = (pdf_consistency(request) and bool(uncertain)
+                    and all(h.get("kind") == "text" and h.get("source_part_id") and h.get("block_id") for h in uncertain))
+    if text_pending:
+        issue = {"code": "reprint_unresolved", "message": "复印文字或公式与原件仍有差异，保留原始证据，请人工核实"}
+        decision = replace(decision, status="needs_review", issues=[*decision.issues, issue])
+        if not operations and not has_relations(final.get("figures")) and not any(
+                h.get("kind") == "figure" and h.get("status") == "duplicate" for h in hints):
+            return decision
     try:
         if (not operations or not figures_clear or _MATERIAL_BLOCKERS.intersection(blockers)
-                or {"reprint_unresolved", "missing_figure", "figure_duplicate_invalid"}.intersection(blockers)
-                or any(h.get("status") == "uncertain" for h in hints)):
+                or {"missing_figure", "figure_duplicate_invalid"}.intersection(blockers)
+                or (not text_pending and ("reprint_unresolved" in blockers or uncertain))):
             raise ValueError("重印疑点未核清")
         figures = deepcopy(final["figures"])
         refs = verified_pdf_figures({**final, "figures": figures}, request)
@@ -157,6 +169,12 @@ def apply_figure_exclusions(request: dict, decision: Decision, operations: list[
                     and refs[proposed[fid]]["artifact_id"] != ref["duplicate_of"]):
                 raise ValueError("已有关系不一致")
         sources = {item["figure_id"]: item["source_part_id"] for item in request["bundle"]["figure_assets"]}
+        if text_pending:
+            upstream = [(h.get("figure_id"), h.get("kept_figure_id")) for h in hints
+                        if (h.get("kind") == "figure" and h.get("status") == "duplicate"
+                            and h.get("has_additions") is False and h.get("source_part_id") and h.get("kept_source_part_id"))]
+            if len(upstream) != len(proposed) or set(upstream) != set(proposed.items()):
+                raise ValueError("文字待核实时每个图对必须有独立的上游核对记录")
         for hint in hints:
             if hint.get("kind") != "figure":
                 continue

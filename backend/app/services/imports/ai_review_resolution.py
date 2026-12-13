@@ -2,7 +2,7 @@
 
 from dataclasses import replace
 
-from app.services.imports.ai_review_config import ZJW_RESOLUTION_POLICY
+from app.services.imports.ai_review_config import ZJW_RESOLUTION_POLICY, pdf_consistency
 from app.services.imports.ai_review_contract import Decision, ReviewFailure, canonical_hash, evaluate_response
 from app.services.imports.ai_review_safeguards import (
     evaluate_verification_response, high_risk_repair_reasons, verification_expectations,
@@ -24,6 +24,11 @@ def missing_page_evidence(detection: dict) -> bool:
 
 def verification_reasons(request: dict, decision: Decision) -> list[str]:
     reasons = high_risk_repair_reasons(request["candidate"], decision.corrections)
+    # OCR 数学关系更正可能仅差一个符号、常数或负号，正文大改阈值不能证明安全。
+    # 仅在新 PDF 合同且没有其他二审理由时添加，不影响历史任务和组卷网。
+    if not reasons and pdf_consistency(request) and "formulas" in decision.corrections:
+        joint = {"stem_text", "answer_text", "solution_text"}.intersection(decision.corrections)
+        reasons.append("formula_and_text_modified" if joint else "formula_index_modified")
     if reference_policy(request):
         if decision.corrections and not reasons:
             reasons.append("transcription_modified")

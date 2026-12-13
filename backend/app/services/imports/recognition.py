@@ -458,8 +458,10 @@ async def _freeze_region_selection(
     if assembled:
         review = fields["ai_review"]
         from app.services.imports.ai_review_config import PDF_RECEIPT_POLICY
+        from app.services.questions.pdf_presentation import PDF_LINKS
         review["content_consistency_policy"] = PDF_CONTENT_POLICY
         review["receipt_policy"] = PDF_RECEIPT_POLICY
+        review["presentation_policy"] = PDF_LINKS
         if review["binding"].get("pdf_dynamic_thinking") is True:
             review["initial_thinking_policy"] = PDF_THINKING_POLICY
             review["binding"] = {key: value for key, value in review["binding"].items() if key != "pdf_dynamic_thinking"}

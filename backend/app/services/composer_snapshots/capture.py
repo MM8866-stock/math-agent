@@ -297,6 +297,12 @@ async def capture_question(
             option_label=material["option_label"], mime_type=copied.mime_type,
             size_bytes=copied.size_bytes, sha256=copied.sha256, storage_key=copied.storage_key,
         ))
+    if "presentation" in payload["content_provenance"]:
+        from app.services.questions.pdf_presentation import remap_snapshot
+        remap_snapshot(payload["content_provenance"], {
+            source.material["source_artifact_id"]: str(figure.id)
+            for source, figure in zip(source_figures, figures, strict=True)
+        })
     payload["figures"] = [{
         "artifact_id": str(figure.id), "path": f"题图 {figure.position + 1}",
         "role": figure.role, "option_label": figure.option_label,

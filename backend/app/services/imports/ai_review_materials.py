@@ -118,7 +118,7 @@ def source_context(job) -> dict:
     review = inputs.get("ai_review") or {}
     if (inputs.get("pipeline_version") == "mineru-region-v1" and inputs.get("source_type") != "pdf_manual"
             and "recognition_review" not in inputs):
-        for key in ("content_consistency_policy", "initial_thinking_policy"):
+        for key in ("content_consistency_policy", "initial_thinking_policy", "presentation_policy"):
             if key in review:
                 context[key] = review[key]
     if review.get("resolution_policy") == ZJW_RESOLUTION_POLICY:
@@ -304,7 +304,10 @@ def prepare_request(db, job, candidate, *, binding: dict) -> dict:
     schema = review_wire_schema(job.stage_inputs.get("ai_review", {}))
     prompt = V6_PROMPT
     if schema == TRANSCRIPTION_V7_SCHEMA:
+        from app.services.questions.pdf_presentation import PDF_LINK_PROMPT, PDF_LINKS
         prompt = V7_PROMPT if pdf_consistency({"source_context": context, "bundle": public_bundle}) else BASE_SYSTEM_PROMPT
+        if context.get("presentation_policy") == PDF_LINKS:
+            prompt += PDF_LINK_PROMPT
     if context.get("pipeline_version") == "mineru-region-v1" and (hints := review_hints(evidence)):
         public_bundle["reprint_review"] = hints
     if context.get("resolution_policy") == ZJW_RESOLUTION_POLICY:

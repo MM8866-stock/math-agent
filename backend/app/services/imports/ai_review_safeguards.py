@@ -543,6 +543,12 @@ def build_verification_request(
 
     expected = verification_expectations(base_request, repaired, reasons, primary_fields=primary_fields)
     prompt = VERIFY_SYSTEM_PROMPT
+    if pdf_consistency(base_request):
+        prompt += (
+            "\nformulas 非空时为正文的公式索引，不是重复录入。独立核对原图、修前及修后正文和该索引，"
+            "数字或常数项、关系符、负号、上下标、分母有任何残缺或冲突均须否决。"
+            "原图叠印、难以辨认时不得由后文反推或猜测，判 verified=false 并指出具体疑点。"
+        )
     descriptor = {
         "echo_token": expected["echo_token"],
         "question_key": base_request.get("question_key"),

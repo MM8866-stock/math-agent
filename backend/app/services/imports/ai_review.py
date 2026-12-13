@@ -48,13 +48,14 @@ from app.services.imports.ai_review_reprints import (
     only_figure_relations_changed, requires_reprint_check, review_hints, supports_exclusions,
 )
 from app.services.questions.figure_duplicates import has_relations, match_confirmed_sources
+from app.services.questions.pdf_presentation import PDF_LINKS, resolve_presentation
 from app.services.imports.pdf_review_receipts import can_retry_primary, matches_secondary_receipt, secondary_receipt
 from app.services.imports.ai_review_resolution import (
     missing_page_evidence, reference_policy, resolve_reference_review, verification_reasons,
 )
 from app.services.imports.ai_review_safeguards import (
     POST_REPAIR_VERIFY_SCHEMA, build_verification_request, escalated_thinking_level, evaluate_verification_response,
-    dynamic_thinking_levels, high_risk_repair_reasons, initial_thinking_level, sanitize_jsonb_payload,
+    dynamic_thinking_levels, initial_thinking_level, sanitize_jsonb_payload,
     validate_repair_corrections, verification_expectations,
 )
 from app.services.imports.ai_review_transcription import TRANSCRIPTION_SCHEMA
@@ -487,7 +488,7 @@ def _replay_current_ai_review(candidate, job, *, include_human_decisions: bool) 
                 or candidate_content_hash(**{**original, **decision.additions, **decision.corrections}) != content_hash_of(candidate)):
             return False
         if request.get("response_schema") == TRANSCRIPTION_V7_SCHEMA and not reference_policy(request):
-            reasons = high_risk_repair_reasons(original, decision.corrections)
+            reasons = verification_reasons(request, decision)
             if "figure_exclusions" in reasons:
                 if not _verified_exclusion_receipts(
                     request, decision, evidence=evidence, blockers=blockers, attempts=record.get("_attempts", []),
@@ -508,6 +509,9 @@ def _replay_current_ai_review(candidate, job, *, include_human_decisions: bool) 
                 if not evaluate_verification_response(last.get("raw_result"), expected)[0]:
                     return False
         provenance = candidate_content_provenance(candidate)
+        if (request["source_context"].get("presentation_policy") == PDF_LINKS
+                and provenance.get("presentation") != resolve_presentation(candidate, request, decision.response)):
+            return False
         if request.get("response_schema") in (TRANSCRIPTION_V6_SCHEMA, TRANSCRIPTION_V7_SCHEMA):
             # 标记与批准是同一份服务器裁决；不能删标记后仍重放 passed 凭证。
             marker = _mapping(decision.result).get(SOLUTION_REGENERATION_KEY)
@@ -1088,6 +1092,7 @@ def _network_review(
             response_format = StrictJsonSchema(
                 TRANSCRIPTION_V7_SCHEMA, transcription_v7_native_schema(
                     allow_exclusions=supports_exclusions(request), check_solution_figure=pdf_consistency(request),
+                    presentation=(request.get("source_context") or {}).get("presentation_policy") == PDF_LINKS,
                 ),
             )
         payload = await get_model_http_gateway().chat(
@@ -1355,6 +1360,10 @@ def _save(
                 candidate.hard_gate_failed = bool(approval_blockers(candidate))
     evidence.pop("system_approval", None)
     evidence["content_hash"] = content_hash_of(candidate)
+    if request and request["source_context"].get("presentation_policy") == PDF_LINKS:
+        provenance.pop("presentation", None)
+        if decision.status == "passed" and (layout := resolve_presentation(candidate, request, decision.response)):
+            provenance["presentation"] = layout
     evidence["content_provenance"] = provenance
     entry = state["questions"][str(claim.candidate_id)]
     record = {

@@ -181,6 +181,10 @@ def _run_offline(monkeypatch, case):
     secondary["request_parameters"]["prompt_version"] = SECONDARY_REVIEW_PROMPT_VERSION
     config = job.stage_inputs["ai_review"]
     config.update(response_schema=TRANSCRIPTION_V7_SCHEMA, secondary_review=secondary)
+    if case in ("linked", "text_pending", "text_denied", "text_missing_proof"):
+        from app.services.imports.ai_review_config import PDF_CONTENT_POLICY, PDF_RECEIPT_POLICY
+        from app.services.questions.pdf_presentation import PDF_LINKS
+        config.update(content_consistency_policy=PDF_CONTENT_POLICY, presentation_policy=PDF_LINKS, receipt_policy=PDF_RECEIPT_POLICY)
     candidate = _make_candidate(job, question_key=req["question_key"], status=CandidateStatus.review_required)
     candidate.figures = req["candidate"]["figures"]
     evidence = candidate.split_evidence
@@ -188,6 +192,11 @@ def _run_offline(monkeypatch, case):
                     content_hash=content_hash_of(candidate),
                     reprint_review=[dict(kind="figure", status="duplicate", figure_id="f2", kept_figure_id="f1",
                                          has_additions=False, artifact_id="private")])
+    if case.startswith("text_"):
+        if case != "text_missing_proof":
+            evidence["reprint_review"][0].update(source_part_id="p2", kept_source_part_id="p1")
+        evidence["reprint_review"].append(dict(kind="text", status="uncertain", source_part_id="p2", block_id="b1"))
+        evidence["problems"] = ["reprint_unresolved"]
     if case == "source_mismatch":
         evidence["figure_refs"][1]["source_part_id"] = "p1"
     binding = config["binding"]
@@ -216,12 +225,18 @@ def _run_offline(monkeypatch, case):
 
     def primary(request):
         calls.append(request["messages"])
-        return _primary({**request, "candidate": {"notes_text": None, **request["candidate"]}})
+        result = _primary({**request, "candidate": {"notes_text": None, **request["candidate"]}})
+        if case == "linked":
+            result["figure_anchors"] = [dict(field="stem_text", mode="place", figure_id="f1", label=None,
+                                               quote=candidate.stem_text, image_id="part:p1")]
+        return result
 
     def verifier(request):
         calls.append(request["messages"])
         raw = _secondary(request)
-        if case == "denied":
+        if case == "text_missing_proof":
+            raw.pop("confirmed_figure_exclusions")
+        if case in ("denied", "text_denied"):
             raw.update(verified=False, issues=[dict(field="figures", message="新增辅助线，必须保留")])
         if case == "incomplete":
             raw.pop("confirmed_figure_exclusions")
@@ -239,7 +254,11 @@ def _run_offline(monkeypatch, case):
     assert hints[0]["has_additions"] is False
     if len(calls) == 2:
         assert calls[0][1]["content"][1:] == calls[1][1]["content"][1:]
-        assert "figure_exclusions" in calls[0][0]["content"] and "confirmed_figure_exclusions" in calls[1][0]["content"]
+        assert "figure_exclusions" in calls[0][0]["content"]
+        if case == "text_missing_proof":
+            assert "confirmed_figure_exclusions" not in calls[1][0]["content"]
+            return candidate, job
+        assert "confirmed_figure_exclusions" in calls[1][0]["content"]
         descriptor = json.loads(calls[1][1]["content"][0]["text"].split("\n", 1)[1])
         assert descriptor["original_candidate"]["figures"] == descriptor["repaired_candidate"]["figures"]
         assert descriptor["figure_exclusions"] == [dict(figure_id="f2", kept_figure_id="f1")]
@@ -251,6 +270,24 @@ def test_no_exclusion_written_on_denial_or_changed_material(monkeypatch, case):
     candidate, job = _run_offline(monkeypatch, case)
     assert candidate.figures == _request()["candidate"]["figures"]
     assert candidate.status == CandidateStatus.review_required
+    assert not review.current_ai_review_passed(candidate, job)
+
+
+def test_linked_presentation_replays_only_with_verified_anchor_and_figure_relation(monkeypatch):
+    candidate, job = _run_offline(monkeypatch, "linked")
+    assert review.current_ai_review_passed(candidate, job)
+    evidence = candidate.split_evidence
+    anchor = evidence["content_provenance"]["presentation"]["anchors"][0]
+    assert anchor["artifact_id"] == candidate.figures[0]["artifact_id"] and anchor["quote"] == candidate.stem_text
+    anchor["quote"] = "失效的原文"
+    assert not review.current_ai_review_passed(candidate, job)
+
+
+@pytest.mark.parametrize("case", ["text_pending", "text_denied", "text_missing_proof"])
+def test_verified_pair_can_be_saved_but_uncertain_text_never_passes(monkeypatch, case):
+    candidate, job = _run_offline(monkeypatch, case)
+    assert candidate.split_evidence["ai_review"]["status"] == "needs_review"
+    assert bool(candidate.figures[1].get("duplicate_of")) == (case == "text_pending")
     assert not review.current_ai_review_passed(candidate, job)
 
 
