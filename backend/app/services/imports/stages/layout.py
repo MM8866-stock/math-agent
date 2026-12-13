@@ -102,6 +102,7 @@ def _lease_seconds(stage_inputs: dict | None) -> int:
 
 # 仅接收本调用生成的摘要，不把上游响应或私有 reasoning 存进任务状态。
 _LABEL_CALL_OBSERVATION: ContextVar[dict | None] = ContextVar("label_call_observation", default=None)
+_FROZEN_CALL: ContextVar[bool] = ContextVar("layout_frozen_call", default=False)
 
 
 def run_locating_questions(db: Session, job_id: uuid.UUID) -> None:
@@ -286,17 +287,23 @@ def _call(attempt: dict, factory, *, db: Session | None = None, call_budget: int
         if attempt.get("external_calls", 0) >= budget:
             raise ImportStageError("REGION_LAYOUT_BUDGET", "定位未完成，已停止自动调用；请人工核查后显式重新处理", retryable=True)
         attempt["external_calls"] = attempt.get("external_calls", 0) + 1
+    config = (attempt.get("stage_inputs") or {}).get("layout_config") or {}
+    frozen = config.get("label_contract_version") == LABEL_CONTRACT_SOURCE_COMPLETE
+    token = _FROZEN_CALL.set(frozen)
     try:
         result = _run_async(factory())
     except Exception as exc:
-        config = (attempt.get("stage_inputs") or {}).get("layout_config") or {}
-        rejected = isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 429
-        if config.get("label_contract_version") == LABEL_CONTRACT_SOURCE_COMPLETE and is_retryable_transport_error(exc) and not rejected:
+        rejected = isinstance(exc, httpx.HTTPStatusError) and (
+            exc.response.status_code == 429 or is_non_retryable_http_status(exc.response.status_code)
+        )
+        if frozen and not isinstance(exc, (ImportStageError, BusinessError, ImportStageSuperseded)) and not rejected:
             raise ImportStageError(
                 "REGION_LAYOUT_DELIVERY_UNKNOWN", "定位请求送达状态不明，已保留预占并停止自动重发，请核查后显式重新处理",
                 retryable=False,
             ) from exc
         raise
+    finally:
+        _FROZEN_CALL.reset(token)
     if db is not None:
         _current_label_attempt(db, attempt)
         db.commit()
@@ -420,7 +427,8 @@ async def _chat(
         temperature=model.temperature, top_p=model.top_p, max_output_tokens=model.max_output_tokens,
         response_format=model.response_format, api_path=model.api_path, timeout_seconds=model.timeout_seconds,
         api_style=model.api_style, custom_headers=model.custom_headers,
-        context=ModelCallContext(role=VISION_PURPOSE, purpose=LAYOUT_PURPOSE, provider_id=model.provider_id, binding_id=model.binding_id, revision_id=model.revision_id),
+        context=ModelCallContext(role=VISION_PURPOSE, purpose=LAYOUT_PURPOSE, provider_id=model.provider_id,
+                                 binding_id=model.binding_id, revision_id=model.revision_id, allow_fallback=not _FROZEN_CALL.get()),
         default_thinking_level=getattr(model, "default_thinking_level", None),
         **({"thinking_level": model.thinking_level} if getattr(model, "thinking_level", None) else {}),
     )
@@ -1010,6 +1018,9 @@ def _locate_mineru(db: Session, attempt: dict, pdf_bytes: bytes) -> dict:
                     retryable=False,
                 ) from exc
             content_invalid = isinstance(exc, ImportStageError) and exc.code in {"REGION_LABELS_INVALID", "REGION_LAYOUT_INVALID"}
+            if (contract == LABEL_CONTRACT_SOURCE_COMPLETE and not content_invalid
+                    and not (isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 429)):
+                raise ImportStageError("REGION_LAYOUT_FAILED", "定位响应未能安全处理，已停止重发", retryable=False) from exc
             if not content_invalid and is_retryable_transport_error(exc) and attempt.get("external_calls", 0) < _attempt_budget(attempt):
                 _sleep(compute_backoff_seconds(exc, transport_retries))
                 transport_retries += 1
@@ -1575,6 +1586,9 @@ def _locate_mineru_windowed(
                     "REGION_LABELS_INVALID",
                     "REGION_LAYOUT_INVALID",
                 }
+                if (contract == LABEL_CONTRACT_SOURCE_COMPLETE and not content_invalid
+                        and not (isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 429)):
+                    raise ImportStageError("REGION_LAYOUT_FAILED", "定位响应未能安全处理，已停止重发", retryable=False) from exc
                 if (
                     not content_invalid
                     and is_retryable_transport_error(exc)

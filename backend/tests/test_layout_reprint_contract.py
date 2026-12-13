@@ -23,7 +23,7 @@ from tests.test_reprint_review import decisions, labels_and_payload
 ])
 def test_reprint_envelope_must_be_successful_before_applying_valid_json(monkeypatch, case):
     labels, raw = labels_and_payload()
-    attempt = {"verified_labels": labels, "raw_labels": raw}
+    attempt = {"verified_labels": labels, "raw_labels": raw, "stage_inputs": {"layout_config": {"label_contract_version": V3}}}
     message = {"content": json.dumps(decisions())}
     choice = {"message": message}
     payload = {"choices": [choice]}
@@ -50,6 +50,8 @@ def test_reprint_envelope_must_be_successful_before_applying_valid_json(monkeypa
     batch = ReviewBatch(("q1",), "", ())
     result = layout._call_reprint_batch(None, attempt, model, batch, call_budget=3)
     chat.assert_awaited_once()
+    assert chat.await_args.kwargs["context"].allow_fallback is False
+    assert layout._FROZEN_CALL.get() is False
     assert attempt["external_calls"] == 1
     valid = case in {"stop", "missing"}
     assert result["q1"] == ("REPRINT_REVIEW_COMPLETED" if valid else "REPRINT_REVIEW_FAILED")
@@ -329,7 +331,7 @@ def test_v3_generic_patch_may_only_edit_named_text_in_original_owner():
         layout._apply_label_patch(payload, response, plan["owners"], patch_text=text)
 
 
-@pytest.mark.parametrize("case", ["timeout", "http_503", "stream"])
+@pytest.mark.parametrize("case", ["timeout", "http_503", "stream", "decode", "oversize", "io"])
 def test_unknown_delivery_never_auto_repeats_v3(monkeypatch, case):
     import httpx
 
@@ -341,6 +343,12 @@ def test_unknown_delivery_never_auto_repeats_v3(monkeypatch, case):
         calls.append(1)
         if case == "timeout":
             raise httpx.ReadTimeout("timeout")
+        if case == "decode":
+            raise httpx.DecodingError("invalid encoding")
+        if case == "oversize":
+            raise ValueError("response_too_large")
+        if case == "io":
+            raise OSError("no response")
         if case == "stream":
             raise ValueError("incomplete_sse_stream")
         raise httpx.HTTPStatusError("failed", request=httpx.Request("POST", "https://example.invalid"),
@@ -353,6 +361,25 @@ def test_unknown_delivery_never_auto_repeats_v3(monkeypatch, case):
     assert error.value.code == "REGION_LAYOUT_DELIVERY_UNKNOWN"
     assert not error.value.retryable and calls == [1] and attempt["external_calls"] == 1
     assert records[-1]["code"] == "REGION_LAYOUT_DELIVERY_UNKNOWN"
+
+
+@pytest.mark.parametrize("contract,expected", [(V3, False), (V2, True)])
+def test_gateway_obeys_exact_frozen_binding_during_transport_failures(monkeypatch, contract, expected):
+    import httpx
+
+    gateway = AsyncMock(side_effect=httpx.ReadTimeout("unknown delivery"))
+    monkeypatch.setattr(layout, "get_model_http_gateway", lambda: SimpleNamespace(chat=gateway))
+    model = SimpleNamespace(
+        api_url="https://example.invalid", api_key="", model_name="test", temperature=0, top_p=1,
+        max_output_tokens=2048, response_format=None, api_path="/chat", timeout_seconds=15, api_style="openai",
+        custom_headers=None, provider_id=None, binding_id=None, revision_id=None,
+    )
+    attempt = {"stage_inputs": {"layout_config": {"label_contract_version": contract}}}
+    with pytest.raises(layout.ImportStageError if contract == V3 else httpx.ReadTimeout):
+        layout._call(attempt, lambda: layout._chat(model, "primary / patch", [], label_call=True))
+    gateway.assert_awaited_once()
+    assert gateway.await_args.kwargs["context"].allow_fallback is expected
+    assert layout._FROZEN_CALL.get() is False and attempt["external_calls"] == 1
 
 
 def test_expired_worker_cannot_reset_its_outstanding_reservation():
