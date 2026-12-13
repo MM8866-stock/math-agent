@@ -34,7 +34,7 @@ figure_exclusions 是待核对的展示排除，不能视为结论。每对都�
 不损害选项与正文引用、被排除图没有新增辅助线、文字、坐标、符号或其他标注。解析可引用题干图，不强求另有解析图。
 在上述 JSON 另加 confirmed_figure_exclusions 数组，每对恰给一项
 {"figure_id":"被排除图ID","kept_figure_id":"保留图ID","has_additions":false,"evidence":{"image_ids":["figure:被排除图ID","figure:保留图ID"],"observation":"本轮独立对照两图的具体依据"}}。
-若增加标注、仅相似、任一图不清或无法确认，verified 必须为 false，列出问题，不提出新修正。
+仅将本轮独立核实确属完全重复、无新增信息且可安全排除的图对列入 confirmed_figure_exclusions；若某对图增加标注、仅相似、任一图不清或无法确认，不得列入 confirmed_figure_exclusions，verified 必须为 false 并在 issues 中以 field='figures' 列出问题。若仅因其他非配图字段（如 formulas 或正文）未过而判 verified=false，已独立确认可排除的图对仍应列入 confirmed_figure_exclusions。
 """
 
 

@@ -113,6 +113,10 @@ def _missing_formula_confirmation_diagnostic(response: TranscriptionV7Response, 
     return detail
 
 
+def _formula_items(value: object) -> object:
+    return value["items"] if isinstance(value, dict) and set(value) == {"items"} else value
+
+
 def evaluate_transcription_v7_response(response: TranscriptionV7Response, request: dict, *, blockers: list[str]) -> Decision:
     if response.echo_token != review_echo_token(request):
         raise ReviewFailure("ai_review_identity_mismatch", "AI 审核结果与当前题目或材料不一致")
@@ -128,9 +132,11 @@ def evaluate_transcription_v7_response(response: TranscriptionV7Response, reques
     if _contains_unsafe_jsonb_char(wire):
         _invalid("响应含 NUL 或无效 Unicode，请按原图重新转写为合法 JSON 文本")
     candidate = request["candidate"]
-    if (pdf_consistency(request) and _has_content(candidate.get("formulas"))
-            and isinstance(response.fields.formulas, Repair) and not _has_content(response.fields.formulas.value)):
-        _invalid("fields.formulas：非空公式索引不能因正文内嵌而清空；请核实完整索引，无法确认须报 problem")
+    if pdf_consistency(request) and _has_content(candidate.get("formulas")) and isinstance(response.fields.formulas, Repair):
+        if not _has_content(response.fields.formulas.value):
+            _invalid("fields.formulas：非空公式索引不能因正文内嵌而清空；请核实完整索引，无法确认须报 problem")
+        if _formula_items(candidate.get("formulas")) == _formula_items(response.fields.formulas.value):
+            _invalid('fields.formulas：公式项与原索引一致，禁止仅改写 {"items":[...]} 包装格式；准确无误请填 match')
     states, sources = {}, {}
     corrections, issues, unresolved = [], [], []
 
@@ -260,7 +266,7 @@ BASE_SYSTEM_PROMPT = r"""只对照全部送审原图审核候选转录、字段�
 {"schema_version":"question-ai-review-transcription-v7","echo_token":"输入短码","inspected_image_ids":["每张实际送审图 ID，不重复"],"material":"complete","fields":{"stem_text":"match","options_json":"absent","answer_text":"absent","solution_text":"absent","notes_text":"absent","figures":"absent","formulas":"absent"}}
 示意值不是默认答案。完整、属于本题的材料填 complete，否则 material 用下面的问题对象。逐项核实：原图内容存在且候选完整正确才填 match；两边均无该项才填 absent。候选 formulas 为 null 或空时填 absent，已正确内嵌正文的公式不另列，也不能据此填 match。答案、解析、备注按全部原图独立确认，不能照抄材料状态。
 有明确原文证据的差异只给 {"value":"完整原文","evidence":{"image_ids":["实际图 ID"],"observation":"简短原图依据"}}。不可精确修复则给 {"problem":"ambiguous","evidence":{"image_ids":["实际图 ID"],"observation":"具体疑点"}}。problem 可选 source_incomplete/source_unreadable/ambiguous/asset_unavailable。原文缺失且候选多写时才可用 null 清除，题干不得清空。不要输出总评、修后结论或重复问题列表。
-options_json 保留真实 A-H 标签，格式 {"options":[{"label":"A","text":"原文"}]}；纯图选项可空文字但须有对应图。figures 用已有 figure_id、role(stem/solution)、option_label(A-H/null) 的完整映射数组，不增删换图、不按顺序猜；变更须引用该图或其原图。选项与图同时错就分别给完整替换。映射不明报 problem。formulas 用原文字符串数组。组卷网可额外给 confirmed_formula_figure_ids，仅限逐图核实为纯公式、主识别已声明且转写确在正文的未绑定 content_asset；图表不得豁免。
+options_json 保留真实 A-H 标签，格式 {"options":[{"label":"A","text":"原文"}]}；纯图选项可空文字但须有对应图。figures 用已有 figure_id、role(stem/solution)、option_label(A-H/null) 的完整映射数组，不增删换图、不按顺序猜；变更须引用该图或其原图。选项与图同时错就分别给完整替换。映射不明报 problem。formulas 原有非空值（含 {"items":[...]} 与字符串数组）准确无误直接填 match；确需修正时用原文字符串数组。组卷网可额外给 confirmed_formula_figure_ids，仅限逐图核实为纯公式、主识别已声明且转写确在正文的未绑定 content_asset；图表不得豁免。
 """ + REVIEW_PREFIX_INSTRUCTION
 
 SYSTEM_PROMPT = BASE_SYSTEM_PROMPT + """
@@ -269,4 +275,4 @@ SYSTEM_PROMPT = BASE_SYSTEM_PROMPT + """
 遇到“如图”先核对是否直接引用题干图；复用题干图不需独立解析图，填 false。缺图或无法确定时报告 figures 问题。
 逐项核实小问是否合并解答、是否新增标注，不以小问编号、页码、图片张数或相似度直接判错。
 
-原有非空 formulas 是逐项核对用的公式索引，和正文中的内嵌公式不是重复。不要为排版、空格或等价 LaTeX 改写，不得因已内嵌而清空非空索引。如修正题干、选项或解析中的重复或损坏公式，同步给出完整准确索引，保留不同步骤的合法复用。遇到叠印、疑似乱码须逐个核实关系符及两端所有数字与正负号；无法读清即报 problem，禁止由后文推断。"""
+原有非空 formulas 是已抽取公式的逐项核对索引，和正文中的内嵌公式不是重复；{"items":[...]} 与字符串数组形式均有效，准确无误直接填 match。不得为转换包装格式、排版空格或等价 LaTeX 改写，不得因已内嵌而清空非空索引，也不要把正文已清晰写出的未加定界符普通字母/记号（如 y轴中的 y、AB=2、AC）补入索引或对同形复用重数删重。仅当原公式本身残缺、乱码、关系符/数字/向量/绝对值等有误，或你在正文修正了公式内容时，才同步修正 formulas，保留不同步骤的合法复用。遇到叠印、疑似乱码须逐个核实关系符及两端所有数字与正负号；无法读清即报 problem，禁止由后文推断。"""

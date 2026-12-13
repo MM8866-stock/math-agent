@@ -545,8 +545,11 @@ def build_verification_request(
     prompt = VERIFY_SYSTEM_PROMPT
     if pdf_consistency(base_request):
         prompt += (
-            "\nformulas 非空时为正文的公式索引，不是重复录入。独立核对原图、修前及修后正文和该索引，"
-            "数字或常数项、关系符、负号、上下标、分母有任何残缺或冲突均须否决。"
+            "\nformulas 非空时为正文已加定界符公式的核对索引，不是重复录入；正文中未加定界符且已清晰写出的普通字母或简短记号"
+            "（如 AC、y轴中的 y）不必补入索引，不同步骤合法复用的同形公式也应保留。"
+            "独立核对原图、修前及修后正文和该索引，若正文或 formulas 存在数字或常数项、关系符、负号、上下标、"
+            "分母、绝对值或向量箭头残缺、冲突，或修改后的 formulas 漏掉正文已有对应公式，均须否决；"
+            "不要仅因未加定界符的普通字母未列入 formulas 而否决。"
             "原图叠印、难以辨认时不得由后文反推或猜测，判 verified=false 并指出具体疑点。"
         )
     descriptor = {
@@ -643,28 +646,75 @@ def sanitize_jsonb_payload(value: object) -> object:
     return value
 
 
+_NON_FIGURE_ISOLATED_FIELDS = frozenset({"stem_text", "answer_text", "solution_text", "notes_text", "formulas"})
+
+
+def _parse_verify_payload(raw: object, verify_request: dict) -> tuple[PostRepairVerifyResponse, set[str]]:
+    if isinstance(raw, str):
+        if len(raw) > MAX_RESPONSE_CHARS:
+            raise ValueError("oversized verify response")
+        raw = json.loads(raw, object_pairs_hook=_object_pairs, parse_constant=_not_finite)
+    if not isinstance(raw, dict):
+        raise ValueError("verify response must be object")
+    if _contains_unsafe_jsonb_char(raw):
+        raise ValueError("verify response contains unsafe JSONB character")
+    if len(json.dumps(raw, ensure_ascii=False, allow_nan=False)) > MAX_RESPONSE_CHARS:
+        raise ValueError("oversized verify response")
+    # 允许以基础协议明确否决。声称通过时必须提供冻结策略要求的完整核对证据。
+    if verify_request.get("figure_exclusions") and (
+            raw.get("verified") is not False or "confirmed_figure_exclusions" in raw):
+        parsed = FigureVerifyResponse.model_validate(raw)
+    elif (verify_request.get("resolution_policy") == ZJW_RESOLUTION_POLICY
+            and (raw.get("verified") is not False or raw.keys() - PostRepairVerifyResponse.model_fields.keys())):
+        parsed = ReferenceVerifyResponse.model_validate(raw)
+    else:
+        parsed = PostRepairVerifyResponse.model_validate(raw)
+    return parsed, {img["image_id"] for img in verify_request["images"]}
+
+
+def _valid_confirmed_exclusions(
+    parsed: FigureVerifyResponse, verify_request: dict, expected_images: set[str],
+) -> bool:
+    required = sorted((row["figure_id"], row["kept_figure_id"]) for row in verify_request.get("figure_exclusions") or [])
+    supplied = sorted((row.figure_id, row.kept_figure_id) for row in parsed.confirmed_figure_exclusions)
+    return (
+        bool(required)
+        and required == supplied
+        and len(expected_images) == len(verify_request["images"])
+        and all(
+            row.proves_pair() and set(row.evidence.image_ids) <= expected_images
+            for row in parsed.confirmed_figure_exclusions
+        )
+    )
+
+
+def confirmed_exclusion_pairs(raw: object, verify_request: dict) -> list[dict[str, str]] | None:
+    """在二审因非配图字段否决时，提取且仅提取完整逐对确认的重复图排除清单。"""
+    if not verify_request.get("figure_exclusions"):
+        return None
+    try:
+        parsed, expected_images = _parse_verify_payload(raw, verify_request)
+    except (json.JSONDecodeError, ValidationError, TypeError, ValueError, RecursionError):
+        return None
+    if (
+        not isinstance(parsed, FigureVerifyResponse)
+        or parsed.echo_token != verify_request["echo_token"]
+        or not expected_images
+        or set(parsed.inspected_image_ids) != expected_images
+        or len(parsed.inspected_image_ids) != len(expected_images)
+        or not parsed.issues
+        or any(item.field not in _NON_FIGURE_ISOLATED_FIELDS for item in parsed.issues)
+        or not _valid_confirmed_exclusions(parsed, verify_request, expected_images)
+    ):
+        return None
+    return [{"figure_id": row.figure_id, "kept_figure_id": row.kept_figure_id}
+            for row in parsed.confirmed_figure_exclusions]
+
+
 def evaluate_verification_response(raw: object, verify_request: dict) -> tuple[bool, list[dict[str, str]]]:
     """严格解析并校验单轮只读复核响应（拒绝重复键、非有限数、NUL/孤立代理码位与超长响应）；返回 (verified, issues)。"""
     try:
-        if isinstance(raw, str):
-            if len(raw) > MAX_RESPONSE_CHARS:
-                raise ValueError("oversized verify response")
-            raw = json.loads(raw, object_pairs_hook=_object_pairs, parse_constant=_not_finite)
-        if not isinstance(raw, dict):
-            raise ValueError("verify response must be object")
-        if _contains_unsafe_jsonb_char(raw):
-            raise ValueError("verify response contains unsafe JSONB character")
-        if len(json.dumps(raw, ensure_ascii=False, allow_nan=False)) > MAX_RESPONSE_CHARS:
-            raise ValueError("oversized verify response")
-        # 允许以基础协议明确否决。声称通过时必须提供冻结策略要求的完整核对证据。
-        if verify_request.get("figure_exclusions") and (
-                raw.get("verified") is not False or "confirmed_figure_exclusions" in raw):
-            parsed = FigureVerifyResponse.model_validate(raw)
-        elif (verify_request.get("resolution_policy") == ZJW_RESOLUTION_POLICY
-                and (raw.get("verified") is not False or raw.keys() - PostRepairVerifyResponse.model_fields.keys())):
-            parsed = ReferenceVerifyResponse.model_validate(raw)
-        else:
-            parsed = PostRepairVerifyResponse.model_validate(raw)
+        parsed, expected_images = _parse_verify_payload(raw, verify_request)
     except (json.JSONDecodeError, ValidationError, TypeError, ValueError, RecursionError) as exc:
         raise ReviewFailure(
             "ai_review_post_repair_verify_invalid",
@@ -675,7 +725,6 @@ def evaluate_verification_response(raw: object, verify_request: dict) -> tuple[b
             "ai_review_post_repair_verify_mismatch",
             "修后二轮复核与当前题目标识不一致，已转人工核对",
         )
-    expected_images = {img["image_id"] for img in verify_request["images"]}
     if (
         not expected_images
         or set(parsed.inspected_image_ids) != expected_images
@@ -690,11 +739,7 @@ def evaluate_verification_response(raw: object, verify_request: dict) -> tuple[b
         # 既声称通过又列出实质问题时按保守原则转人工。
         return False, issues
     if parsed.verified and isinstance(parsed, FigureVerifyResponse):
-        required = sorted((row["figure_id"], row["kept_figure_id"]) for row in verify_request["figure_exclusions"])
-        supplied = sorted((row.figure_id, row.kept_figure_id) for row in parsed.confirmed_figure_exclusions)
-        if (not required or required != supplied or len(expected_images) != len(verify_request["images"])
-                or any(not row.proves_pair() or not set(row.evidence.image_ids) <= expected_images
-                       for row in parsed.confirmed_figure_exclusions)):
+        if not _valid_confirmed_exclusions(parsed, verify_request, expected_images):
             raise ReviewFailure("ai_review_post_repair_verify_coverage", "二审未逐对确认排除图与保留图，请人工核对")
     if parsed.verified and isinstance(parsed, ReferenceVerifyResponse):
         manifest = {img["image_id"]: img["role"] for img in verify_request["images"]}

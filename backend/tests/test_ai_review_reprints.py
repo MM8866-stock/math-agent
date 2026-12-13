@@ -369,3 +369,107 @@ def test_frozen_legacy_protocol_never_auto_approves_new_duplicate_hints():
     assert "reprint_unresolved" in review._blockers(candidate, job)
     job.stage_inputs["ai_review"]["response_schema"] = TRANSCRIPTION_V7_SCHEMA
     assert "reprint_unresolved" not in review._blockers(candidate, job)
+
+
+@pytest.mark.parametrize("case", [
+    "unrelated_formula_rejected",
+    "unrelated_solution_rejected",
+    "options_rejected",
+    "transcription_rejected",
+    "missing_confirmed_pair",
+    "unverified_role_required",
+])
+def test_confirmed_figure_exclusions_isolated_from_unrelated_secondary_rejections(monkeypatch, case):
+    from app.services.imports.ai_review_config import PDF_CONTENT_POLICY, PDF_RECEIPT_POLICY
+    from app.services.questions.content_provenance import serialize_ai_review
+
+    req = _request()
+    req["candidate"]["formulas"] = {"items": ["x=1"]}
+    job = _make_job(question_keys=[req["question_key"]])
+    secondary = _frozen_binding()
+    secondary.update(purpose=SECONDARY_REVIEW_PURPOSE, requested_purpose=SECONDARY_REVIEW_PURPOSE)
+    secondary["request_parameters"]["prompt_version"] = SECONDARY_REVIEW_PROMPT_VERSION
+    config = job.stage_inputs["ai_review"]
+    config.update(
+        response_schema=TRANSCRIPTION_V7_SCHEMA, secondary_review=secondary,
+        content_consistency_policy=PDF_CONTENT_POLICY, receipt_policy=PDF_RECEIPT_POLICY,
+    )
+    candidate = _make_candidate(job, question_key=req["question_key"], status=CandidateStatus.review_required)
+    candidate.figures = deepcopy(req["candidate"]["figures"])
+    if case == "unverified_role_required":
+        candidate.figures[1]["role"] = "unknown"
+    candidate.formulas = deepcopy(req["candidate"]["formulas"])
+    candidate.solution_text = req["candidate"]["solution_text"]
+    evidence = candidate.split_evidence
+    evidence.update(
+        pipeline_version="mineru-region-v1", figure_refs=deepcopy(req["bundle"]["figure_assets"]),
+        content_hash=content_hash_of(candidate),
+        reprint_review=[dict(kind="figure", status="duplicate", figure_id="f2", kept_figure_id="f1",
+                             has_additions=False, source_part_id="p2", kept_source_part_id="p1")],
+    )
+    binding = config["binding"]
+    run = review._Run(job.id, "token", None, "test", review._configuration(job.stage_inputs), "source",
+                      binding, (candidate.id,), secondary_review=secondary)
+    original = materials.content_snapshot(candidate)
+    claim = review._Claim(candidate.id, candidate.version, evidence["content_hash"], evidence["bundle_hash"],
+                          evidence["question_key"], review._material_pointer(candidate, job), "input", original, ())
+    state = {"questions": {str(candidate.id): {"attempt_token": "token", "input_fingerprint": "input",
+                                              "logical_call_id": str(candidate.id), "model_calls": 0}}}
+    db = MagicMock()
+    db.get.return_value = candidate
+    monkeypatch.setattr(materials, "load_current_bundle", lambda *a, **kw: req["bundle"])
+    monkeypatch.setattr(materials, "_read_images", lambda *a: deepcopy(req["images"]))
+    monkeypatch.setattr(review, "_lock_run", lambda *a: (job, state))
+    monkeypatch.setattr(review, "_prepare", lambda *a, **kw: (materials.prepare_request(db, job, candidate, binding=binding), None))
+    numbers = count(1)
+
+    def reserve(*a, **kw):
+        number = next(numbers)
+        state["questions"][str(candidate.id)]["model_calls"] = number
+        return number, str(candidate.id)
+
+    monkeypatch.setattr(review, "_reserve", reserve)
+    monkeypatch.setattr(review, "_note_attempt", lambda *a, **kw: None)
+
+    def primary(request):
+        raw = _primary({**request, "candidate": {"notes_text": None, **request["candidate"]}})
+        raw["fields"]["formulas"] = {
+            "value": ["x=2"], "evidence": {"image_ids": ["part:p2"], "observation": "修正公式"},
+        }
+        if case == "unverified_role_required":
+            raw["fields"]["figures"] = {
+                "value": [dict(figure_id="f1", role="stem", option_label=None),
+                          dict(figure_id="f2", role="solution", option_label=None)],
+                "evidence": _proof()["evidence"],
+            }
+        return raw
+
+    def verifier(request):
+        raw = _secondary(request)
+        issue_field = {
+            "unrelated_formula_rejected": "formulas",
+            "unrelated_solution_rejected": "solution_text",
+            "options_rejected": "options_json",
+            "transcription_rejected": "transcription",
+        }.get(case, "formulas")
+        raw.update(verified=False, issues=[dict(field=issue_field, message="该字段仍存疑")])
+        if case == "missing_confirmed_pair":
+            raw["confirmed_figure_exclusions"] = []
+        return raw
+
+    review._run_candidate(db, run, claim, primary, post_repair_verifier=verifier)
+    candidate.version += 1
+    record = candidate.split_evidence["ai_review"]
+    assert candidate.status == CandidateStatus.review_required
+    assert record["status"] == "needs_review" and record.get("result") is None
+    assert candidate.formulas == {"items": ["x=1"]}
+    assert not review.current_ai_review_passed(candidate, job)
+    public = serialize_ai_review(record)
+    assert public["post_repair_verification"]["verified"] is False
+    expected_preserved = case in {"unrelated_formula_rejected", "unrelated_solution_rejected"}
+    assert bool(candidate.figures[1].get("duplicate_of")) is expected_preserved
+    if expected_preserved:
+        assert candidate.figures[1]["duplicate_origin"] == "ai"
+        assert candidate.figures[1]["duplicate_of"] == req["candidate"]["figures"][0]["artifact_id"]
+    else:
+        assert candidate.figures == original["figures"]

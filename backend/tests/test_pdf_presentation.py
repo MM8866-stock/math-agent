@@ -184,6 +184,7 @@ def test_review_list_and_question_summary_never_include_original_answer_or_notes
 def test_nonempty_formula_index_cannot_be_discarded_and_formula_body_repair_needs_second_reader():
     from app.services.imports.ai_review_contract import ReviewFailure
     from app.services.imports.ai_review_resolution import verification_reasons
+    from app.services.imports.ai_review_safeguards import build_verification_request
 
     subject, request, raw = _proposal()
     request["candidate"]["formulas"] = {"items": ["1-m=xy"]}
@@ -193,6 +194,10 @@ def test_nonempty_formula_index_cannot_be_discarded_and_formula_body_repair_need
     with pytest.raises(ReviewFailure) as caught:
         evaluate_response(raw, request, blockers=[])
     assert "公式索引" in caught.value.diagnostic
+    raw["fields"]["formulas"] = dict(value=["1-m=xy"], evidence=proof)
+    with pytest.raises(ReviewFailure) as unwrapped:
+        evaluate_response(raw, request, blockers=[])
+    assert "match" in unwrapped.value.diagnostic
     raw["fields"]["formulas"] = dict(value=["1-m=2xy"], evidence=proof)
     index_only = evaluate_response(raw, request, blockers=[])
     assert verification_reasons(request, index_only) == ["formula_index_modified"]
@@ -200,5 +205,10 @@ def test_nonempty_formula_index_cannot_be_discarded_and_formula_body_repair_need
     decision = evaluate_response(raw, request, blockers=[])
     assert decision.status == "passed"
     assert verification_reasons(request, decision) == ["formula_and_text_modified"]
+    verify_req = build_verification_request(
+        request, original=request["candidate"], corrections=decision.corrections,
+        reasons=verification_reasons(request, decision),
+    )
+    assert "未加定界符" in verify_req["messages"][0]["content"]
     request["source_context"].pop("content_consistency_policy")
     assert verification_reasons(request, decision) == []

@@ -45,17 +45,20 @@ from app.services.imports.ai_review_materials import (
     content_snapshot, image_manifest, prepare_request, recheck_materials, source_context,
 )
 from app.services.imports.ai_review_reprints import (
-    only_figure_relations_changed, requires_reprint_check, review_hints, supports_exclusions,
+    exclusion_pairs, only_figure_relations_changed, requires_reprint_check, review_hints, supports_exclusions,
 )
-from app.services.questions.figure_duplicates import has_relations, match_confirmed_sources
+from app.services.questions.figure_duplicates import (
+    RELATION_FIELDS, has_relations, match_confirmed_sources, validate_duplicate_relations,
+)
+from app.services.questions.review_consistency import automatic_content_issues
 from app.services.questions.pdf_presentation import PDF_LINKS, resolve_presentation
 from app.services.imports.pdf_review_receipts import can_retry_primary, matches_secondary_receipt, secondary_receipt
 from app.services.imports.ai_review_resolution import (
     missing_page_evidence, reference_policy, resolve_reference_review, verification_reasons,
 )
 from app.services.imports.ai_review_safeguards import (
-    POST_REPAIR_VERIFY_SCHEMA, build_verification_request, escalated_thinking_level, evaluate_verification_response,
-    dynamic_thinking_levels, initial_thinking_level, sanitize_jsonb_payload,
+    POST_REPAIR_VERIFY_SCHEMA, build_verification_request, confirmed_exclusion_pairs, escalated_thinking_level,
+    evaluate_verification_response, dynamic_thinking_levels, initial_thinking_level, sanitize_jsonb_payload,
     validate_repair_corrections, verification_expectations,
 )
 from app.services.imports.ai_review_transcription import TRANSCRIPTION_SCHEMA
@@ -368,6 +371,98 @@ def _primary_receipt(attempts: list[dict]) -> dict:
     return attempts[index]
 
 
+def _pair_set(pairs: list[dict] | None) -> set[tuple[str, str]]:
+    return {(str(item["figure_id"]), str(item["kept_figure_id"])) for item in pairs or []}
+
+
+def _validate_preserved_figures(request: dict, response: object, figures: object) -> bool:
+    bundle = request["bundle"]
+    validate_duplicate_relations(
+        figures,
+        options_json=request["candidate"].get("options_json"),
+        figure_refs=bundle.get("figure_assets"),
+        text_fields=[
+            request["candidate"].get(key)
+            for key in ("stem_text", "answer_text", "solution_text", "notes_text", "formulas")
+        ],
+    )
+    if pdf_consistency(request):
+        conflicts = automatic_content_issues(
+            {**request["candidate"], "figures": figures},
+            figure_refs=bundle.get("figure_assets") or [],
+            auxiliary_required=bool(_mapping(response).get("solution_figure_required")),
+        )
+        if conflicts:
+            return False
+    return True
+
+
+def _is_preserved_exclusion_case(request: dict, decision: Decision, verification: dict) -> bool:
+    return (
+        request.get("response_schema") == TRANSCRIPTION_V7_SCHEMA
+        and decision.status == "needs_review"
+        and decision.result is None
+        and verification.get("triggered") is True
+        and verification.get("verified") is False
+        and verification.get("failure_kind", "rejected") == "rejected"
+        and not verification.get("failure_code")
+        and not verification.get("skip_reason")
+        and bool(verification.get("issues"))
+        and (
+            (set(decision.corrections) == {"figures"} and only_figure_relations_changed(request["candidate"], decision.corrections))
+            or (not decision.corrections and has_relations(request["candidate"].get("figures")))
+        )
+    )
+
+
+def _preserved_verified_figure_correction(
+    request: dict, decision: Decision, v_raw: object, verify_request: dict,
+) -> dict[str, object]:
+    """当二审因无关字段否决但已逐对确认重复图时，仅把排除关系保留在原图角色之上。"""
+    if (
+        request.get("response_schema") != TRANSCRIPTION_V7_SCHEMA
+        or not verify_request.get("figure_exclusions")
+        or not has_relations(decision.corrections.get("figures") or request["candidate"].get("figures"))
+    ):
+        return {}
+    confirmed = confirmed_exclusion_pairs(v_raw, verify_request)
+    if confirmed is None:
+        return {}
+    original_figures = request["candidate"].get("figures")
+    proposed_figures = decision.corrections.get("figures", original_figures)
+    if not isinstance(original_figures, list) or not isinstance(proposed_figures, list):
+        return {}
+    proposed_by_artifact = {
+        str(row.get("artifact_id")): row
+        for row in proposed_figures
+        if isinstance(row, dict) and row.get("artifact_id")
+    }
+    preserved = []
+    for row in original_figures:
+        if not isinstance(row, dict) or not row.get("artifact_id"):
+            return {}
+        updated = deepcopy(row)
+        src = proposed_by_artifact.get(str(row["artifact_id"]))
+        if src is None:
+            return {}
+        for key in RELATION_FIELDS:
+            if key in src and src[key] is not None:
+                updated[key] = deepcopy(src[key])
+            else:
+                updated.pop(key, None)
+        preserved.append(updated)
+    if not only_figure_relations_changed(request["candidate"], {"figures": preserved}):
+        return {}
+    try:
+        if _pair_set(exclusion_pairs({**request["candidate"], "figures": preserved}, request)) != _pair_set(confirmed):
+            return {}
+        if not _validate_preserved_figures(request, decision.response, preserved):
+            return {}
+    except (ReviewFailure, ValueError, TypeError, KeyError):
+        return {}
+    return {"figures": preserved} if preserved != original_figures else {}
+
+
 def _verified_exclusion_receipts(
     request: dict, decision: Decision, *, evidence: dict, blockers: list[str],
     attempts: list[dict], verification: dict, secondary_enabled: bool,
@@ -381,15 +476,22 @@ def _verified_exclusion_receipts(
             return False
         primary = evaluate_response(_primary_receipt(attempts)["raw_result"], request, blockers=blockers)
         if (not _mapping(primary.response).get("figure_exclusions") or primary.response != decision.response
-                or primary.status != decision.status or primary.corrections != decision.corrections
                 or any(issue.get("code") == "ai_review_figure_exclusion_unconfirmed" for issue in primary.issues)):
             return False
-        final = {**request["candidate"], **primary.corrections}
+        final = {**request["candidate"], **decision.corrections}
         match_confirmed_sources(final["figures"], evidence, request["bundle"])
         reasons = verification_reasons(request, primary)
-        if ("figure_exclusions" not in reasons or verification.get("reasons") != reasons
-                or verification.get("triggered") is not True or verification.get("verified") is not True
-                or verification.get("issues") != []):
+        if "figure_exclusions" not in reasons or verification.get("reasons") != reasons or verification.get("triggered") is not True:
+            return False
+        if _is_preserved_exclusion_case(request, decision, verification):
+            if not _validate_preserved_figures(request, primary.response, final["figures"]):
+                return False
+            primary_final = {**request["candidate"], **primary.corrections}
+            expected = verification_expectations(request, primary_final, reasons)
+            confirmed = confirmed_exclusion_pairs(attempts[-1].get("raw_result"), expected)
+            return bool(confirmed and _pair_set(confirmed) == _pair_set(exclusion_pairs(final, request)))
+        if (primary.status != decision.status or primary.corrections != decision.corrections
+                or verification.get("verified") is not True or verification.get("issues") != []):
             return False
         expected = verification_expectations(request, final, reasons)
         return bool(expected.get("figure_exclusions") and
@@ -1035,6 +1137,7 @@ def _apply_verify_outcome(
     issues: list[dict[str, str]],
     error_message: str | None = None,
     skip_reason: str | None = None,
+    preserved_corrections: dict[str, object] | None = None,
 ) -> tuple[Decision, dict]:
     meta = {
         "triggered": True,
@@ -1050,12 +1153,13 @@ def _apply_verify_outcome(
     detail = error_message or "; ".join(
         f"{item.get('field', 'transcription')}: {item.get('message', '')}" for item in issues[:3]
     ) or "修后二轮复核未通过"
-    # 二轮否决后清空 corrections/additions/result，避免 _save() 误执行门禁消解、
+    # 二轮否决后清空未确认的 corrections/additions/result，避免 _save() 误执行门禁消解、
     # 写入 solution_regeneration_required 或向前端暴露未落盘的 applied_corrections。
+    # 仅保留已逐对独立确认的重复图排除关系。
     downgraded = replace(
         decision,
         status="needs_review",
-        corrections={},
+        corrections=deepcopy(preserved_corrections) if preserved_corrections else {},
         additions={},
         result=None,
         issues=[
@@ -1064,6 +1168,27 @@ def _apply_verify_outcome(
         ],
     )
     return downgraded, meta
+
+
+def _resolve_verify_outcome(
+    request: dict,
+    decision: Decision,
+    *,
+    v_raw: object,
+    verify_request: dict,
+    reasons: list[str],
+    thinking_level: str | None,
+    verified: bool,
+    issues: list[dict[str, str]],
+) -> tuple[Decision, dict]:
+    preserved = (
+        {} if verified
+        else _preserved_verified_figure_correction(request, decision, v_raw, verify_request)
+    )
+    return _apply_verify_outcome(
+        decision, reasons=reasons, thinking_level=thinking_level,
+        verified=verified, issues=issues, preserved_corrections=preserved,
+    )
 
 
 def _review_transport(run: _Run, model, request: dict) -> str:
@@ -1215,7 +1340,9 @@ def _apply_transcription_corrections(
         else:
             provenance[key] = entry
     final = content_snapshot(candidate)
-    if request.get("response_schema") in (TRANSCRIPTION_V6_SCHEMA, TRANSCRIPTION_V7_SCHEMA):
+    if decision.result is None:
+        removable = set()
+    elif request.get("response_schema") in (TRANSCRIPTION_V6_SCHEMA, TRANSCRIPTION_V7_SCHEMA):
         resolve = v7_resolved_problem_codes if request["response_schema"] == TRANSCRIPTION_V7_SCHEMA else v6_resolved_problem_codes
         field_repairs = decision.corrections
         if only_figure_relations_changed(request.get("candidate") or {}, field_repairs):
@@ -1320,7 +1447,12 @@ def _save(
     is_repair = bool(request is not None
                      and request.get("response_schema") in {TRANSCRIPTION_V4_SCHEMA, TRANSCRIPTION_V5_SCHEMA, TRANSCRIPTION_V6_SCHEMA, TRANSCRIPTION_V7_SCHEMA}
                      and _mapping(decision.result).get("schema_version") == request.get("response_schema"))
-    if decision.corrections and not is_repair:
+    preserved_exclusions = bool(
+        request is not None
+        and decision.corrections
+        and _is_preserved_exclusion_case(request, decision, _mapping(post_repair_verification))
+    )
+    if decision.corrections and not (is_repair or preserved_exclusions):
         decision = failure_decision(ReviewFailure("ai_review_invalid_response", "旧版审核建议不能自动应用，请人工核对"))
     if decision.status == "passed" or decision.corrections or _mapping(decision.result).get(SOLUTION_REGENERATION_KEY):
         try:
@@ -1334,9 +1466,9 @@ def _save(
     old_record = deepcopy(_mapping(evidence.get(_NAMESPACE)))
     provenance = _original_provenance(candidate, claim.original)
     stamp = _now().isoformat()
-    if is_repair and not run.review_only and decision.status in {"passed", "needs_review"}:
+    if (is_repair or preserved_exclusions) and not run.review_only and decision.status in {"passed", "needs_review"}:
         _apply_transcription_corrections(db, candidate, evidence, provenance, decision, request=request)
-        if request["response_schema"] in (TRANSCRIPTION_V6_SCHEMA, TRANSCRIPTION_V7_SCHEMA):
+        if is_repair and request["response_schema"] in (TRANSCRIPTION_V6_SCHEMA, TRANSCRIPTION_V7_SCHEMA):
             marker = _mapping(decision.result).get(SOLUTION_REGENERATION_KEY)
             if marker is None:
                 provenance.pop(SOLUTION_REGENERATION_KEY, None)
@@ -1555,8 +1687,9 @@ def _run_candidate(db, run: _Run, claim: _Claim, reviewer, *, post_repair_verifi
                         v_attempt["status"] = "received"
                         attempts.append(v_attempt)
                         _note_attempt(db, run, claim, v_attempt, retry=False)
-                        decision, post_repair_verification = _apply_verify_outcome(
-                            decision, reasons=reasons, thinking_level=verify_recorded,
+                        decision, post_repair_verification = _resolve_verify_outcome(
+                            request, decision, v_raw=v_raw, verify_request=verify_request,
+                            reasons=reasons, thinking_level=verify_recorded,
                             verified=verified, issues=v_issues,
                         )
                     except (SQLAlchemyError, ImportStageSuperseded, _CandidateChanged):
@@ -1804,9 +1937,10 @@ def _run_candidates_concurrently(db, run: _Run, *, concurrency: int) -> None:
                 v_attempt["status"] = "received"
                 item.attempts.append(v_attempt)
                 _note_attempt(db, run, item.claim, v_attempt, retry=False)
-                final_decision, meta = _apply_verify_outcome(
-                    item.pending_decision, reasons=item.verify_reasons,
-                    thinking_level=item.verify_thinking_level, verified=verified, issues=v_issues,
+                final_decision, meta = _resolve_verify_outcome(
+                    item.request, item.pending_decision, v_raw=v_raw, verify_request=item.verify_request,
+                    reasons=item.verify_reasons, thinking_level=item.verify_thinking_level,
+                    verified=verified, issues=v_issues,
                 )
             except _CandidateChanged:
                 _mark_changed(db, run, item.claim)
