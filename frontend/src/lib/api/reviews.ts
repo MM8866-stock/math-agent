@@ -88,3 +88,38 @@ export async function getCandidateFigure(candidateId: string, artifactId: string
   )
   return data
 }
+
+/** 历史试卷配图核对单仅适用于此题、此版、此来源，不接受客户端指定接口或审核人。 */
+export interface ReprintScope {
+  job_id: string
+  paper_id: string
+  candidate_id: string
+  version: number
+  status: 'approved' | 'review_required'
+  bundle_hash: string
+  content_hash: string
+  review_hash: string
+}
+export interface ReviewedPair {
+  figure_id: string
+  kept_figure_id: string
+  reason: string
+  visual_evidence: string
+}
+export type ReprintSheet = ReprintScope & { confirmed: false } & (
+  { pairs: ReviewedPair[] } | { restore_event_id: string }
+)
+export interface ReprintReceipt {
+  event_id: string
+  action: 'review.reprints_applied' | 'review.reprints_restored'
+  replayed: boolean
+  next_scope: ReprintScope
+  excluded: number
+}
+
+export async function submitReprintSheet(candidateId: string, sheet: ReprintSheet) {
+  const { data } = await api.post<ReprintReceipt>(
+    `/question-candidates/${encodeURIComponent(candidateId)}/reprint-repairs`, { ...sheet, confirmed: true },
+  )
+  return data
+}

@@ -45,6 +45,7 @@ const VERIFICATION_REASONS: Record<string, string> = {
   transcription_modified: '修改了原文转写',
   options_modified: '调整了选项',
   figures_modified: '调整了配图归属',
+  figure_exclusions: '核对拟排除的重复图',
   multi_core_fields_modified: '同时修改多个核心字段',
   solution_figure_found: '识别到解析配图，需确认是否完整',
   solution_figure_uncertain: '需确认原解析是否有配图',
@@ -65,7 +66,7 @@ export function readableMessage(message: string): string {
       const name = token.split('.').pop() ?? token
       if (Object.hasOwn(V4_FIELD_LABELS, name) || Object.hasOwn(CHECK_LABELS, name)) return shortFieldLabel(name)
       if (Object.hasOwn(VERIFICATION_REASONS, name)) return verificationReason(name)
-      if (name.startsWith('ai_review_')) return '审核异常'
+      if (name.startsWith('ai_review_')) return reviewProblemLabel(name, '审核异常')
       return name.includes('_') ? reviewProblemLabel(name, token) : token
     })
 }

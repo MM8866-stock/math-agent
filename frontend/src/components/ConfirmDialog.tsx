@@ -5,13 +5,15 @@
 
 'use client'
 
-import { useEffect, useId, useRef } from 'react'
+import { useEffect, useId, useRef, type ReactNode } from 'react'
 
 
 interface ConfirmDialogProps {
   open: boolean
   title: string
   description: string
+  children?: ReactNode
+  confirmDisabled?: boolean
   confirmLabel: string
   busyLabel?: string
   busy?: boolean
@@ -25,6 +27,8 @@ export function ConfirmDialog({
   open,
   title,
   description,
+  children,
+  confirmDisabled = false,
   confirmLabel,
   busyLabel = '提交中',
   busy = false,
@@ -86,12 +90,13 @@ export function ConfirmDialog({
         aria-modal="true"
         aria-labelledby={titleId}
         aria-describedby={descId}
-        className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-2xl bg-white p-6 shadow-2xl"
+        className={`max-h-[90vh] w-full overflow-y-auto rounded-2xl bg-white p-6 shadow-2xl ${children ? 'max-w-4xl' : 'max-w-md'}`}
       >
         <h2 id={titleId} className="text-lg font-semibold text-slate-950">
           {title}
         </h2>
         <p id={descId} className="mt-3 text-sm leading-6 text-slate-600">{description}</p>
+        {children}
         <div className="mt-6 flex justify-end gap-3">
           <button
             ref={cancelRef}
@@ -104,7 +109,7 @@ export function ConfirmDialog({
           </button>
           <button
             type="button"
-            disabled={busy}
+            disabled={busy || confirmDisabled}
             onClick={() => void onConfirm()}
             className={`rounded-lg px-4 py-2 text-sm font-medium text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-950 disabled:cursor-not-allowed disabled:opacity-60 ${
               danger ? 'bg-red-600 hover:bg-red-700' : 'bg-slate-950 hover:bg-slate-800'

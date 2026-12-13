@@ -5,6 +5,7 @@ import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { QuestionContent, QuestionFigures, QuestionOptions, type QuestionFigure } from '@/components/QuestionContent'
 import { ContentProvenance } from '@/components/ContentProvenance'
 import { storedOptions } from '@/lib/question-options'
+import { ReprintReview } from './ReprintReview'
 import { AiReviewStatus } from './AiReviewStatus'
 import { API_BASE_URL, getReviewContext, type ReviewContextDto } from '@/lib/api'
 import { regenerateCandidate, reparseCandidate, saveRejectionSuggestion, type PaperCandidateDto } from '@/lib/api/paper-reviews'
@@ -14,7 +15,7 @@ import { SourceBundleViewer } from './SourceBundleViewer'
 import { SourceViewer } from './SourceViewer'
 import { SingleQuestionReparseDialog } from './SingleQuestionReparseDialog'
 import { completedReparseCandidateId } from './MineruReuseStatus'
-import { canReparseCandidate, evidenceProblems, reviewTokens, solutionFigureReviewPending } from './sourceReview'
+import { figureSources, canReparseCandidate, evidenceProblems, reviewTokens, solutionFigureReviewPending } from './sourceReview'
 
 interface Props {
   item: PaperCandidateDto
@@ -125,6 +126,11 @@ export function CandidateReviewRecord({ item, history, onClose, onChanged }: Pro
 
   const options = storedOptions(candidate?.options_json)
   const hasOptionLabels = options.some((option) => option.label !== null)
+  const sources = figureSources(candidate?.split_evidence)
+  const sourceInfo = (figure: QuestionFigure) => {
+    const page = sources.get(figure.artifactId)?.page
+    return page ? <p className="text-xs text-slate-500">来源：第 {page} 页</p> : null
+  }
   const resolveFigureUrl = (figure: QuestionFigure) => `${API_BASE_URL}/question-candidates/${item.id}/figures/${figure.artifactId}`
   return <main className="mx-auto w-full max-w-6xl space-y-5 p-4 sm:p-6 lg:p-8">
     <header>
@@ -133,6 +139,7 @@ export function CandidateReviewRecord({ item, history, onClose, onChanged }: Pro
       <p className="mt-2 text-sm text-slate-500">{item.paper_title} · 旧候选记录不直接批准，重生成的新版本须再次审核。</p>
     </header>
     {error ? <p role="alert" className="rounded-xl bg-red-50 p-4 text-sm text-red-800">{error}</p> : null}
+    {context && !history ? <ReprintReview context={context} disabled={busy || dirty || loading} onChanged={onChanged} /> : null}
     {loading ? <p role="status">正在加载题目记录…</p> : null}
     <div className="grid gap-5 xl:grid-cols-2">
       <section aria-label="候选题记录" className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5">
@@ -144,11 +151,13 @@ export function CandidateReviewRecord({ item, history, onClose, onChanged }: Pro
             {options.map((option, index) => <li key={index}><QuestionContent text={option.text || '选项内容缺失'} /></li>)}
           </ul>
         ) : null}
+        <QuestionFigures value={candidate?.figures} role="stem" label="题干配图" renderFigureInfo={sourceInfo} resolveUrl={resolveFigureUrl} />
+        <QuestionFigures value={candidate?.figures} role="unclassified" label="未分类配图" renderFigureInfo={sourceInfo} resolveUrl={resolveFigureUrl} />
         <AiReviewStatus review={candidate?.ai_review} solutionFiguresPending={!history && solutionFigureReviewPending(candidate)} />
         {candidate?.answer_text ? <div><h2 className="flex flex-wrap items-center gap-2 text-sm font-semibold">答案<ContentProvenance provenance={candidate.content_provenance?.answer} /></h2><QuestionContent text={candidate.answer_text} className="mt-2 text-sm" /></div> : null}
         {candidate?.solution_text ? <div><h2 className="flex flex-wrap items-center gap-2 text-sm font-semibold">解析<ContentProvenance provenance={candidate.content_provenance?.solution} /></h2><QuestionContent text={candidate.solution_text} className="mt-2 text-sm" /></div> : null}
         {candidate ? (
-          <QuestionFigures value={candidate.figures} role="solution" label="解析配图" resolveUrl={resolveFigureUrl} />
+          <QuestionFigures value={candidate.figures} role="solution" label="解析配图" renderFigureInfo={sourceInfo} resolveUrl={resolveFigureUrl} />
         ) : null}
         {candidate?.notes_text?.trim() ? <div><h2 className="text-sm font-semibold">备注</h2><QuestionContent text={candidate.notes_text} className="mt-2 text-sm" /></div> : null}
         {rejected || item.rejection_reason ? <div className="space-y-3 rounded-xl bg-rose-50 p-4">

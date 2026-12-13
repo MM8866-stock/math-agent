@@ -180,6 +180,134 @@ describe('图像选项身份全链路', () => {
     )
   })
 
+  async function renderReprintReview() {
+    const user = userEvent.setup()
+    const originals = Q2_OPTION_ENTRIES.map(({ label }, index) => ({
+      artifact_id: `artifact-${index + 1}`, path: figurePath('candidate-1', index + 1), role: 'stem', option_label: index < 2 ? null : label,
+    }))
+    const figures = [
+      ...originals,
+      { artifact_id: 'artifact-5', path: figurePath('candidate-1', 5), role: 'solution' },
+      { artifact_id: 'artifact-6', path: figurePath('candidate-1', 6), role: 'solution',
+        duplicate_of: 'artifact-1', duplicate_reason: '解析重复印刷，不含新增标注', duplicate_origin: 'ai' },
+    ]
+    savedCandidate = candidate({
+      figures, notes_text: '已有人工备注', options_json: { options: Q2_OPTION_ENTRIES.map((entry, index) => index < 2 ? { ...entry, text: entry.label } : entry) },
+      ai_review: { status: 'needs_review', post_repair_verification: {
+        triggered: true, verified: false, reasons: ['figure_exclusions'], issues: [],
+      } },
+      split_evidence: {
+        pipeline_version: 'mineru-region-v1',
+        problems: ['reprint_unresolved'],
+        figure_refs: figures.map((figure, index) => ({
+          artifact_id: figure.artifact_id, figure_id: `f${index}`, source_part_id: index < 4 ? 'stem' : 'explanation',
+        })),
+        part_refs: [{ part_id: 'stem', page_no: 1 }, { part_id: 'explanation', page_no: 20 }],
+      },
+    })
+    render(<ReviewWorkbench />)
+    const panel = within(await screen.findByLabelText('候选题编辑'))
+    return { user, panel, figures, originals }
+  }
+
+  it('跨页原图对比与撤销不直接保存；切换保留图后须重新确认', async () => {
+    const { user, panel } = await renderReprintReview()
+    expect(panel.getByText(/疑似重复印刷的题干/)).toBeVisible()
+    expect(panel.getByRole('region', { name: '待核对的配图' })).toHaveTextContent('尚未确认具体图对，请逐图核对第 1、20 页的配图。')
+    expect(panel.getByLabelText('题干配图数')).toHaveTextContent('配图 4 张')
+    expect(panel.getByLabelText('解析配图数')).toHaveTextContent('配图 1 张')
+    expect(panel.getByText('答案与解析').closest('details')).toHaveAttribute('open')
+    expect(panel.getByText('已排除的重复内容').closest('details')).not.toHaveAttribute('open')
+    await user.click(await panel.findByRole('button', { name: '题图 5 对比原图' }))
+    const dialog = within(screen.getByRole('dialog', { name: '对比原图' }))
+    const select = dialog.getByRole('combobox', { name: '选择保留图' })
+    expect(within(select).queryByRole('option', { name: /题图 [56]/ })).not.toBeInTheDocument()
+    await user.selectOptions(select, 'artifact-1')
+    expect(dialog.getByRole('img', { name: /题图 1.*第 1 页/ })).toHaveAttribute('src', expect.stringMatching(/^blob:/))
+    expect(dialog.getByRole('img', { name: /题图 5.*第 20 页/ })).toHaveAttribute('src', expect.stringMatching(/^blob:/))
+    await user.type(dialog.getByLabelText('排除理由'), '原图重印')
+    expect(dialog.getByRole('button', { name: '标记为重复图' })).toBeDisabled()
+    await user.click(dialog.getByRole('checkbox'))
+    await user.selectOptions(select, 'artifact-2')
+    expect(dialog.getByRole('checkbox')).not.toBeChecked()
+    expect(dialog.getByLabelText('排除理由')).toHaveValue('')
+    await user.type(dialog.getByLabelText('排除理由'), '题干原图重印')
+    await user.click(dialog.getByRole('checkbox'))
+    await user.click(dialog.getByRole('button', { name: '标记为重复图' }))
+    expect(panel.getByLabelText('解析配图数')).toHaveTextContent('配图 0 张')
+    expect(panel.queryByLabelText('解析配图')).not.toBeInTheDocument()
+    expect(patches).toHaveLength(0)
+    await user.click(panel.getByText('已排除的重复内容'))
+    expect(panel.getByText(/AI 排除/)).toBeVisible()
+    expect(panel.getByText(/保留：题图 1 · 第 1 页/)).toBeVisible()
+    expect(panel.getByText(/解析重复印刷，不含新增标注/)).toBeVisible()
+    await user.click(panel.getByRole('button', { name: '撤销排除题图 5' }))
+    expect(panel.getByLabelText('解析配图数')).toHaveTextContent('配图 1 张')
+  })
+
+  it('只读比对已排除图，不能串联排除、借用其他归属的原图', async () => {
+    const { user, panel } = await renderReprintReview()
+    await user.click(panel.getByText('已排除的重复内容'))
+    await user.click(await panel.findByRole('button', { name: '题图 6 对比原图' }))
+    let dialog = within(screen.getByRole('dialog', { name: '对比原图' }))
+    expect(dialog.getAllByRole('img')).toHaveLength(2)
+    expect(dialog.queryByRole('combobox')).not.toBeInTheDocument()
+    await user.click(dialog.getByRole('button', { name: '关闭' }))
+    // 允许目视比较，但不能让选项 C 改用其他选项的图。
+    expect(panel.queryByRole('button', { name: '题图 3 标记为重复图' })).not.toBeInTheDocument()
+    await user.click(panel.getByRole('button', { name: '题图 3 对比原图' }))
+    dialog = within(screen.getByRole('dialog', { name: '对比原图' }))
+    await user.selectOptions(dialog.getByRole('combobox'), 'artifact-4')
+    expect(dialog.getByText(/只能保留同一选项的题干图/)).toBeVisible()
+    expect(dialog.queryByRole('button', { name: '标记为重复图' })).not.toBeInTheDocument()
+    await user.click(dialog.getByRole('button', { name: '关闭' }))
+    await user.click(panel.getByRole('button', { name: '题图 1 对比原图' }))
+    dialog = within(screen.getByRole('dialog', { name: '对比原图' }))
+    expect(dialog.getByText(/请先恢复那些重复图/)).toBeVisible()
+    expect(dialog.queryByRole('button', { name: '标记为重复图' })).not.toBeInTheDocument()
+    await user.click(dialog.getByRole('button', { name: '关闭' }))
+    await user.click(panel.getByRole('button', { name: '题图 2 对比原图' }))
+    dialog = within(screen.getByRole('dialog'))
+    await user.selectOptions(dialog.getByRole('combobox'), 'artifact-5')
+    expect(dialog.getByText(/排除题干图时必须保留/)).toBeVisible()
+    await user.selectOptions(dialog.getByRole('combobox'), 'artifact-3')
+    expect(dialog.getByText(/普通配图不能使用选项图/)).toBeVisible()
+    expect(dialog.queryByRole('button', { name: '标记为重复图' })).not.toBeInTheDocument()
+    expect(patches).toHaveLength(0)
+  })
+
+  it('排除、恢复后修改归属时保留人工备注、其他图片的绑定和最新摘要；只提交可写字段', async () => {
+    const { user, panel, originals, figures } = await renderReprintReview()
+    await user.click(await panel.findByRole('button', { name: '题图 5 标记为重复图' }))
+    const dialog = within(screen.getByRole('dialog', { name: '标记为重复图' }))
+    await user.selectOptions(dialog.getByRole('combobox'), 'artifact-2')
+    await user.type(dialog.getByLabelText('排除理由'), '题干原图重印')
+    await user.click(dialog.getByRole('checkbox'))
+    await user.click(dialog.getByRole('button', { name: '标记为重复图' }))
+    await user.click(panel.getByRole('button', { name: '保存修改' }))
+    await waitFor(() => expect(patches).toHaveLength(1))
+    expect(patches[0]).toMatchObject({ version: 1, bundle_hash: BUNDLE, content_hash: CONTENT })
+    expect(patches[0].figures).toEqual([
+      ...originals, { ...figures[4], duplicate_of: 'artifact-2', duplicate_reason: '题干原图重印' },
+      { artifact_id: 'artifact-6', path: figurePath('candidate-1', 6), role: 'solution',
+        duplicate_of: 'artifact-1', duplicate_reason: '解析重复印刷，不含新增标注' },
+    ])
+    await user.click(panel.getByRole('button', { name: '编辑题目' }))
+    await user.type(panel.getByRole('textbox', { name: '备注' }), '，已查原卷')
+    await user.click(panel.getByText('已排除的重复内容'))
+    await user.click(await panel.findByRole('button', { name: '恢复题图 6' }))
+    await user.selectOptions(panel.getByRole('combobox', { name: '题图 6 归属' }), 'stem')
+    await user.click(panel.getByRole('button', { name: '保存修改' }))
+    await waitFor(() => expect(patches).toHaveLength(2))
+    expect(patches[1]).toMatchObject({ version: 2, bundle_hash: BUNDLE, content_hash: NEXT, notes_text: '已有人工备注，已查原卷' })
+    expect((patches[1].figures as unknown[]).slice(0, 5)).toEqual((patches[0].figures as unknown[]).slice(0, 5))
+    expect((patches[1].figures as unknown[])[5]).toEqual({
+      artifact_id: 'artifact-6', path: figurePath('candidate-1', 6), role: 'stem',
+      duplicate_of: null, duplicate_reason: null,
+    })
+    expect(approvals).toHaveLength(0)
+  })
+
   it('纯图空文本四选项进入草稿并保留 A–D 标签，未关联图仍按题图 N 显示并阻止误批准', async () => {
     render(<ReviewWorkbench />)
 

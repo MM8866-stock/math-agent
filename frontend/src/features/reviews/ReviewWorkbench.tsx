@@ -16,6 +16,7 @@ import { approveCandidate, batchReviews, getImportRegions, getReviewContext, get
 import { useCurrentUser } from '@/lib/auth/useCurrentUser'
 import { toErrorView } from '@/lib/view-models/errors'
 import { CandidateEditor, type CandidateDraft } from './CandidateEditor'
+import { ReprintReview } from './ReprintReview'
 import { DuplicateDialog } from './DuplicateDialog'
 import { ReviewQueue } from './ReviewQueue'
 import { SourceViewer } from './SourceViewer'
@@ -590,8 +591,10 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
 
   const keepSavedDraft = (candidateId: string, candidate: CandidateDto, snapshot: CandidateDraft) => {
     setContext((current) => current && current.candidate.id === candidateId ? { ...current, candidate } : current)
-    setDraft(snapshot)
-    setBaseline(serializeDraft(snapshot))
+    // 恢复时的显式 null 和归因等只读字段以服务端回显为准，避免误判草稿未保存。
+    const saved = { ...snapshot, figures: candidate.figures ?? [] }
+    setDraft(saved)
+    setBaseline(serializeDraft(saved))
     // 展示稿可能还没写回候选（补图和刷新都不写正文）。这里只能记候选真正存的内容，
     // 否则 persistIfNeeded 会以为已经保存，批准时就会用旧正文的版本和摘要。
     setStoredBaseline(serializeDraft(toDraft(candidate)))
@@ -854,7 +857,7 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
       reparseOpen || batchAction || duplicateOpen || leaveOpen || conflictOpen || reopenJobId !== null,
     )
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (anyModalOpen) return
+      if (anyModalOpen || (!showKeyboardHelp && document.querySelector('[aria-modal="true"]'))) return
       if (e.key === 'Escape' && showKeyboardHelp) {
         setShowKeyboardHelp(false)
         return
@@ -1133,6 +1136,11 @@ export function ReviewWorkbench({ initialPaperId = null, initialCandidateId = nu
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <button type="button" onClick={() => requestMove(null)} className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium">{onExit ? '返回本卷' : '选择题目 · 批量处理'}</button>
+            {context ? <ReprintReview key={`${context.candidate.id}:${context.candidate.version}`} context={context}
+              disabled={busy || dirty || contextLoading || submissionDisabled} onChanged={(message) => {
+                setNotice(message)
+                void loadContext(context.candidate.id)
+              }} /> : null}
             <span className="text-xs text-slate-500">本页第 {items.findIndex((item) => item.id === selectedId) + 1} / {items.length} 题</span>
           </div>
           <div
@@ -1424,7 +1432,13 @@ function toPatch(draft: CandidateDraft, candidate: CandidateDto): CandidatePatch
     answer_text: draft.answer || null,
     solution_text: draft.solution || null,
     ...(draft.notes !== undefined ? { notes_text: draft.notes || null } : {}),
-    ...(JSON.stringify(draft.figures) !== JSON.stringify(candidate.figures ?? []) ? { figures: draft.figures } : {}),
+    ...(JSON.stringify(draft.figures) !== JSON.stringify(candidate.figures ?? []) ? {
+      figures: draft.figures.map((figure) => {
+        const writable = { ...figure }
+        delete writable.duplicate_origin
+        return writable
+      }),
+    } : {}),
     // MinerU 候选的绑定编辑带当前两份材料摘要：保存时与材料核对，不绕过原流程门禁；
     // 保存响应按原流程刷新版本与摘要后再批准。
     ...(candidate.bundle_hash && candidate.content_hash ? { bundle_hash: candidate.bundle_hash, content_hash: candidate.content_hash } : {}),

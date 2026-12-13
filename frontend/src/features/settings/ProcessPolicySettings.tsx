@@ -36,6 +36,7 @@ export function ProcessPolicySettings({ purpose, title, stale = false, model, mo
   const fieldId = useId()
   const [policy, setPolicy] = useState<ProcessPolicyDto | null>(null)
   const [draft, setDraft] = useState<Record<string, string>>({})
+  const [dynamicDraft, setDynamicDraft] = useState<boolean | null>(null)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [conflict, setConflict] = useState(false)
@@ -57,6 +58,7 @@ export function ProcessPolicySettings({ purpose, title, stale = false, model, mo
       if (cancelled) return
       setPolicy(next)
       setDraft({})
+      setDynamicDraft(null)
       setConflict(false)
       setError(null)
     }).catch((cause) => {
@@ -70,7 +72,13 @@ export function ProcessPolicySettings({ purpose, title, stale = false, model, mo
   const editable = policy ? fields.filter(({ key }) => policy.editable_fields.includes(key)
     && !(key in policy.fixed_parameters) && key in policy.parameters) : []
   const changed = editable.filter(({ key }) => key in draft && draft[key] !== String(policy?.parameters[key]))
-  const dirty = changed.length > 0
+  // 旧策略未声明该字段时不发送任何新参数；开关不影响组卷网和独立二审。
+  const dynamicEditable = purpose === 'question_review' && policy?.editable_fields.includes('pdf_dynamic_thinking')
+    && !('pdf_dynamic_thinking' in policy.fixed_parameters)
+  const savedDynamic = policy?.parameters.pdf_dynamic_thinking === true
+  const dynamic = dynamicDraft ?? savedDynamic
+  const dynamicChanged = dynamicEditable && dynamic !== savedDynamic
+  const dirty = changed.length > 0 || Boolean(dynamicChanged)
   const reportedDirty = useRef<{ purpose: ChatBindingPurpose; dirty: boolean } | null>(null)
   useEffect(() => {
     if (!onDirtyChange) { reportedDirty.current = null; return }
@@ -81,6 +89,9 @@ export function ProcessPolicySettings({ purpose, title, stale = false, model, mo
 
   const supportedLevels = model ? normalizeThinkingLevels(model.thinking_levels, model.supports_reasoning) : null
   const supportedSet = supportedLevels ? new Set<string>(supportedLevels) : null
+  const pdfLevel = draft.pdf_thinking_level ?? String(policy?.parameters.pdf_thinking_level ?? 'inherit')
+  const dynamicSupported = ['low', 'medium', 'high', 'xhigh', 'max'].includes(pdfLevel) && supportedSet?.has(pdfLevel)
+  const invalidDynamic = dynamic && !dynamicSupported && (dynamicChanged || changed.some(({ key }) => key === 'pdf_thinking_level'))
   const ceiling = model ? maxThinkingLevel(model) : null
   const selectableOptions = supportedSet
     ? THINKING_LEVEL_OPTIONS.filter((option) => option.value === 'inherit' || supportedSet.has(option.value))
@@ -95,8 +106,9 @@ export function ProcessPolicySettings({ purpose, title, stale = false, model, mo
     setReload((value) => value + 1)
   }
   const save = async () => {
-    if (!policy || !dirty || loading || conflict || stale || savingRef.current) return
-    const parameters = Object.fromEntries(changed.map(({ key }) => [key, draft[key]]))
+    if (!policy || !dirty || invalidDynamic || loading || conflict || stale || savingRef.current) return
+    const parameters: ProcessPolicyDto['parameters'] = Object.fromEntries(changed.map(({ key }) => [key, draft[key]]))
+    if (dynamicChanged) parameters.pdf_dynamic_thinking = dynamic
     savingRef.current = true
     setSaving(true)
     onSavingChange?.(true)
@@ -107,7 +119,8 @@ export function ProcessPolicySettings({ purpose, title, stale = false, model, mo
       if (!mounted.current) return
       setPolicy(saved)
       setDraft({})
-      setMessage(purpose === 'question_review'
+      setDynamicDraft(null)
+      setMessage(dynamicChanged ? '已保存，仅影响新建 PDF 任务的初审，不改变已有任务。' : purpose === 'question_review'
         ? '已保存，仅影响新任务及显式采用当前配置的审核。'
         : '已保存，仅影响新任务。')
     } catch (cause) {
@@ -172,6 +185,25 @@ export function ProcessPolicySettings({ purpose, title, stale = false, model, mo
               <option value={savedValue} disabled>{levelLabel(savedValue)}（当前模型不支持）</option>
             ) : null}
           </select>
+          {key === 'pdf_thinking_level' && dynamicEditable ? (
+            <div className="mt-2 space-y-1 rounded-lg bg-slate-50 p-2.5">
+              <label className="flex items-center gap-2 font-medium">
+                <input type="checkbox" checked={dynamic} aria-describedby={`${fieldId}-dynamic-hint`}
+                  disabled={loading || saving || stale || conflict || (!dynamic && !dynamicSupported)}
+                  onChange={(event) => { setDynamicDraft(event.target.checked); setMessage(null) }} />
+                PDF 动态初审
+              </label>
+              <p id={`${fieldId}-dynamic-hint`} className="text-xs leading-5 text-slate-600">
+                仅新建 PDF 任务生效。开启后按题调整，最多使用所选档位，不影响组卷网和独立二审。
+              </p>
+              {!dynamicSupported ? <p className="text-xs leading-5 text-amber-800">
+                {!supportedSet?.has(pdfLevel) && !['inherit', 'off', 'minimal'].includes(pdfLevel)
+                  ? '当前模型未明确支持所选档位，不能自动调档。'
+                  : '请先选择模型支持的低档（low）或更高档位。跟随默认、关闭或最低档时不自动调档。'}
+                {invalidDynamic ? '请关闭动态初审或改选受支持的档位后保存。' : null}
+              </p> : null}
+            </div>
+          ) : null}
           {savedIncompatible && currentValue === savedValue ? (
             <p role="alert" className="text-xs leading-5 text-amber-800">
               当前已保存「{levelLabel(savedValue)}」，但模型仅支持 {supportedLevels?.join(' / ')}。请改选兼容档位并保存，或前往「服务商与模型」调高该模型的思考强度上限。
@@ -181,7 +213,7 @@ export function ProcessPolicySettings({ purpose, title, stale = false, model, mo
       })}
     </div>}
     <div className="flex flex-wrap items-center gap-2">
-      {editable.length > 0 ? <button type="button" disabled={!dirty || saving || loading || conflict || stale} onClick={() => void save()} className="rounded-lg bg-slate-950 px-3 py-1.5 text-sm text-white disabled:opacity-50">{saving ? '保存中' : '保存思考强度'}</button> : null}
+      {editable.length > 0 ? <button type="button" disabled={!dirty || invalidDynamic || saving || loading || conflict || stale} onClick={() => void save()} className="rounded-lg bg-slate-950 px-3 py-1.5 text-sm text-white disabled:opacity-50">{saving ? '保存中' : '保存思考强度'}</button> : null}
       <button type="button" disabled={saving || loading} onClick={() => dirty ? setDiscardOpen(true) : reloadPolicy()} className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm disabled:opacity-50">重新读取</button>
       {dirty ? <p role="status" className="text-xs text-amber-800">有未保存修改</p> : null}
     </div>

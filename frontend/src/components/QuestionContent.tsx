@@ -115,7 +115,11 @@ export function QuestionOptions({
 function FigureImage({ src, alt, className }: { src: string; alt: string; className: string }) {
   const { checkResourceSession } = useAuth()
   const [failedSrc, setFailedSrc] = useState<string | null>(null)
-  if (!src || failedSrc === src) return <p role="alert" className="text-sm text-amber-800">图片不可用。</p>
+  if (!src || failedSrc === src) return <div className="flex flex-wrap items-center gap-2 text-sm text-amber-800">
+    <p role="alert">图片不可用。</p>
+    {src ? <button type="button" data-paper-print-hide aria-label={`重试加载${alt}`} onClick={() => setFailedSrc(null)}
+      className="rounded border border-amber-300 bg-white px-2 py-1 font-medium">重试加载</button> : null}
+  </div>
   // eslint-disable-next-line @next/next/no-img-element -- 同源受保护制品或已取得的 blob URL。
   return <img src={src} alt={alt} loading="lazy" className={className} onError={() => {
     setFailedSrc(src)
@@ -165,6 +169,7 @@ export function QuestionFigures({
   role,
   label = '题图',
   imageLabel,
+  renderFigureInfo,
   imageClassName = 'max-h-96 w-full object-contain',
 }: {
   value: unknown
@@ -172,6 +177,7 @@ export function QuestionFigures({
   role?: 'stem' | 'solution' | 'unclassified'
   label?: string
   imageLabel?: string
+  renderFigureInfo?: (figure: QuestionFigure) => ReactNode
   /** 审核预览这类窄栏可以传入更小的显示高度；默认沿用题库详情页的高度。 */
   imageClassName?: string
 }) {
@@ -197,6 +203,7 @@ export function QuestionFigures({
               <div className="flex min-h-28 items-center justify-center text-sm text-slate-500">请在来源 PDF 中查看题图</div>
             )}
             <figcaption title={CONTROLLED_FIGURE_URL_RE.test(figure.path) ? caption : figure.path} className="mt-2 break-all text-xs text-slate-500">{caption}</figcaption>
+            {renderFigureInfo?.(figure)}
           </figure>
         )
       })}
@@ -210,7 +217,7 @@ export function questionFigures(value: unknown): QuestionFigure[] {
   return value.flatMap((item) => {
     if (!item || typeof item !== 'object') return []
     const record = item as Record<string, unknown>
-    if (typeof record.artifact_id !== 'string' || typeof record.path !== 'string') return []
+    if (typeof record.artifact_id !== 'string' || typeof record.path !== 'string' || record.duplicate_of) return []
     return [{
       artifactId: record.artifact_id,
       path: record.path,

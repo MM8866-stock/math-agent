@@ -300,6 +300,10 @@ describe('SnapshotQuestion (preview namespace)', () => {
     expect(screen.getByText(/题图加载失败/)).toHaveAttribute('role', 'alert')
     expect(screen.getByText('图片不可用。')).toHaveAttribute('role', 'alert')
     expect(auth.checkResourceSession).toHaveBeenCalledOnce()
+    fireEvent.click(screen.getByRole('button', { name: /重试加载题图 1/ }))
+    expect(screen.getByText(/题图加载失败/)).toBeVisible()
+    fireEvent.load(screen.getByRole('img', { name: /题图 1/ }))
+    expect(screen.queryByText(/题图加载失败/)).not.toBeInTheDocument()
   })
 
   it('rejects a projection with duplicate or wrongly bound figures', () => {

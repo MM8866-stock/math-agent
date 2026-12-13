@@ -41,6 +41,20 @@ describe('AiReviewStatus 可读性与二审说明', () => {
     expect(region.queryByText(/solution_figure_review_required/)).not.toBeInTheDocument()
   })
 
+  it('重复图未通过独立二审时，说明复核原因和保留原图的结果，不展示内部代号', () => {
+    render(<AiReviewStatus review={{
+      status: 'needs_review', response_schema: 'question-ai-review-transcription-v7',
+      post_repair_verification: {
+        triggered: true, verified: false, reasons: ['figure_exclusions'], failure_kind: 'rejected',
+        issues: [{ field: 'figures', message: 'ai_review_figure_exclusion_unconfirmed' }],
+      },
+    }} />)
+    const verify = panel().getByRole('region', { name: '独立二审结果' })
+    expect(verify).toHaveTextContent('复核原因：核对拟排除的重复图')
+    expect(verify).toHaveTextContent('重复图排除依据不足，已保留原图，请人工核对。')
+    expect(verify).not.toHaveTextContent(/figure_exclusions|ai_review_/)
+  })
+
   it('二审否决时清晰展示具体复核意见并保留初审待确认问题', () => {
     render(<AiReviewStatus review={{
       status: 'needs_review',

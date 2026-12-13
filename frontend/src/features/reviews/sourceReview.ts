@@ -378,6 +378,57 @@ export function candidateFigureAssets(source?: CandidateFigureSource | null): So
   return assets
 }
 
+/** 重复键不可用于判定来源；不把后出现的记录当作对旧身份的覆盖。 */
+function uniqueSourceRecords(rows: Record<string, unknown>[], key: string) {
+  const index = new Map<string, Record<string, unknown> | null>()
+  for (const row of rows) {
+    const id = textOf(row[key])
+    if (id) index.set(id, index.has(id) ? null : row)
+  }
+  return index
+}
+
+/** 只展示能从同一候选的唯一原始配图引用和来源片段核实的页码。 */
+export function figureSources(evidence: CandidateDto['split_evidence']) {
+  const sources = new Map<string, { page: number; figureId: string; partId: string }>()
+  const parts = uniqueSourceRecords(recordsOf(evidence?.part_refs), 'part_id')
+  const refs = recordsOf(evidence?.figure_refs)
+  const figures = uniqueSourceRecords(refs, 'figure_id')
+  for (const [id, ref] of uniqueSourceRecords(refs, 'artifact_id')) {
+    const figureId = textOf(ref?.figure_id)
+    const partId = textOf(ref?.source_part_id)
+    if (!partId || !figureId || figures.get(figureId) !== ref) continue
+    const page = parts.get(partId)?.page_no
+    if (typeof page === 'number' && Number.isInteger(page) && page > 0) sources.set(id, { page, figureId, partId })
+  }
+  return sources
+}
+
+/** 上游疑点仅作为定位线索。来源片段或图号不一致时最多展示页码，不自动推断对应图。 */
+export function pendingFigureHints(candidate: CandidateDto, sources: ReturnType<typeof figureSources>) {
+  const evidence = candidate.split_evidence
+  const verification = candidate.ai_review?.post_repair_verification
+  const unverified = (verification?.triggered === true && verification.verified === false
+    && Array.isArray(verification.reasons) && verification.reasons.includes('figure_exclusions'))
+    || recordsOf(candidate.ai_review?.issues).some((issue) => issue.code === 'ai_review_figure_exclusion_unconfirmed')
+  const parts = uniqueSourceRecords(recordsOf(evidence?.part_refs), 'part_id')
+  const byFigure = new Map(Array.from(sources, ([id, source]) => [source.figureId, { ...source, id }]))
+  const resolve = (figureId: unknown, partId: unknown) => {
+    const source = typeof figureId === 'string' ? byFigure.get(figureId) : null
+    return source && source.partId === partId ? source.id : null
+  }
+  const hints = recordsOf(evidence?.reprint_review).flatMap((item) => {
+    if (item.kind !== 'figure' || (item.status !== 'uncertain' && item.status !== 'duplicate')) return []
+    const partId = textOf(item.source_part_id)
+    const page = partId && parts.get(partId)?.page_no
+    if (typeof page !== 'number' || !Number.isInteger(page) || page < 1) return []
+    const id = resolve(item.figure_id, partId)
+    const other = resolve(item.kept_figure_id, item.kept_source_part_id)
+    return [{ id, page, other: id && other !== id ? other : null, additions: item.has_additions === true }]
+  })
+  return { hints, unverified }
+}
+
 function recordsOf(value: unknown): Array<Record<string, unknown>> {
   if (!Array.isArray(value)) return []
   return value.filter((item): item is Record<string, unknown> => typeof item === 'object' && item !== null && !Array.isArray(item))

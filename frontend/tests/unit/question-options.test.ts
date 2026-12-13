@@ -59,6 +59,12 @@ describe('纯图选项关联门禁', () => {
     expect(problem).toContain('关联配图')
   })
 
+  it('已排除的重复图不能充当纯图选项的有效绑定', () => {
+    expect(optionBindingProblem([{ label: 'A', text: '' }], [
+      { role: 'stem', option_label: 'A', duplicate_of: 'b' },
+    ])).toContain('选项 A')
+  })
+
   it('纯图选项已关联配图或选项有文字时不阻塞', () => {
     expect(optionBindingProblem(
       [{ label: 'A', text: '' }, { label: 'B', text: '文字' }],

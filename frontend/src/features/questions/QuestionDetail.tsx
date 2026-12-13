@@ -10,7 +10,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { toast } from 'sonner'
 
 import { ConfirmDialog } from '@/components/ConfirmDialog'
-import { QuestionContent, QuestionFigures, QuestionOptions } from '@/components/QuestionContent'
+import { QuestionContent, QuestionFigures, QuestionOptions, questionFigures } from '@/components/QuestionContent'
 import { DetailSkeleton } from '@/components/Skeleton'
 import type { DuplicateCandidateDto, QuestionDto, QuestionPaperDto, QuestionPatchDto } from '@/lib/api'
 import {
@@ -228,7 +228,7 @@ function QuestionDetailContent({ questionId, ...entry }: QuestionDetailProps) {
             label="题干配图"
             resolveUrl={(figure) => `${API_BASE_URL}/questions/${questionId}/figures/${figure.artifactId}`}
           />
-          {question.figures?.some((figure) => !figure.role) ? <p className="mt-4 text-sm text-amber-800">以下配图归属未分类，请对照来源确认。</p> : null}
+          {questionFigures(question.figures).some((figure) => !figure.role) ? <p className="mt-4 text-sm text-amber-800">以下配图归属未分类，请对照来源确认。</p> : null}
           <QuestionFigures value={question.figures} role="unclassified" label="未分类配图" resolveUrl={(figure) => `${API_BASE_URL}/questions/${questionId}/figures/${figure.artifactId}`} />
           {question.notes_text?.trim() ? (
             <div className="rounded-lg bg-slate-50 p-4">

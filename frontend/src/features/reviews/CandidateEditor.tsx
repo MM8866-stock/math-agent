@@ -15,7 +15,8 @@ import { ContentProvenance } from '@/components/ContentProvenance'
 import { isOptionLabel, optionBindingProblem, type OptionDraft } from '@/lib/question-options'
 import { toErrorView } from '@/lib/view-models/errors'
 
-import { evidenceProblems, manualSourceCandidate, probeImageDecodes, solutionFigureReviewPending } from './sourceReview'
+import { duplicateTargetProblem, FigureComparison, type ReviewFigure } from './FigureComparison'
+import { evidenceProblems, figureSources, pendingFigureHints, manualSourceCandidate, sourceReviewMode, probeImageDecodes, solutionFigureReviewPending } from './sourceReview'
 import { reuseEvidence } from './MineruReuseStatus'
 import { RecognitionReview } from './RecognitionReview'
 import { AiReviewStatus } from './AiReviewStatus'
@@ -134,6 +135,22 @@ export function CandidateEditor({
     figures: draft.figures.map((figure, position) => position === index ? { ...figure, option_label: label } : figure),
   })
 
+  const changeDuplicate = (index: number, keptId: string | null, reason: string | null) => change({
+    figures: draft.figures.map((figure, position) => {
+      if (position !== index) return figure
+      const original = context.candidate.figures?.[index]
+      const updated = { ...figure }
+      delete updated.duplicate_origin
+      // 撤销新标记要保留原始 null 或缺省字段；恢复已保存的排除须显式发送 null。
+      if (!keptId && !original?.duplicate_of) {
+        delete updated.duplicate_of
+        delete updated.duplicate_reason
+        return { ...original, ...updated }
+      }
+      return { ...updated, duplicate_of: keptId, duplicate_reason: reason }
+    }),
+  })
+
   return (
     <section aria-label="候选题编辑" className="min-w-0 rounded-xl border border-slate-200 bg-white p-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -177,7 +194,9 @@ export function CandidateEditor({
       {error ? <p role="alert" className="mt-4 rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p> : null}
 
       <div className="mt-4 space-y-4">
-        <CandidateFigures candidateId={context.candidate.id} value={draft.figures} preview={{ stem: draft.stem, options: draft.options }} optionLabels={optionLabels} disabled={disabled} editing={editing} onRoleChange={changeFigureRole} onOptionLabelChange={changeFigureOption}>
+        <CandidateFigures key={context.candidate.id} candidate={context.candidate} value={draft.figures}
+          preview={draft} optionLabels={optionLabels} disabled={disabled} editing={editing}
+          onRoleChange={changeFigureRole} onOptionLabelChange={changeFigureOption} onDuplicateChange={changeDuplicate}>
           <div>
             <h3 className="mb-2 flex flex-wrap items-center gap-2 font-medium">答案<ContentProvenance provenance={context.candidate.content_provenance?.answer} modified={answerModified} /></h3>
             <QuestionContent text={draft.answer || '暂无答案'} />
@@ -278,15 +297,7 @@ export function CandidateEditor({
 }
 
 /** 候选 figures 里的一条：只有带 artifact_id 的条目才有可读取的真实资产。 */
-interface CandidateFigureEntry {
-  key: string
-  artifactId: string | null
-  path: string
-  role: 'stem' | 'solution' | null
-  /** 选项身份 A—H：题干图与实际存在选项标签的显式关联；非法值按未关联处理。 */
-  optionLabel: string | null
-  index: number
-}
+type CandidateFigureEntry = Omit<ReviewFigure, 'artifactId' | 'caption' | 'page'> & { artifactId: string | null }
 
 const FIGURE_MISSING_ASSET = '这条题图没有 artifact_id，缺少可核对的资产：请在来源 PDF 中查看题图'
 const FIGURE_EMPTY_ASSET = '题图资产是空文件，没有可核对的图像。'
@@ -304,6 +315,7 @@ function candidateFigureEntries(value: unknown): CandidateFigureEntry[] {
     if (!artifactId && !path) return []
     return [{
       key: `${artifactId || 'no-artifact'}-${index}`,
+      duplicateOf: typeof record.duplicate_of === 'string' && record.duplicate_of ? record.duplicate_of : null,
       artifactId,
       path,
       role: record.role === 'stem' || record.role === 'solution' ? record.role : null,
@@ -331,7 +343,7 @@ function figureProblem(cause: unknown): string {
  * 候选编辑区的题图：只从认证接口读 blob，不把候选里的 path 当 img src。
  *
  * 参数:
- * candidateId: 当前候选题 id，接口按它限制作用域。
+ * candidate: 以当前候选题 id 限制请求作用域，原图页码来自该候选的来源证据。
  * value: 候选 DTO 的 figures。
  *
  * 返回:
@@ -339,18 +351,21 @@ function figureProblem(cause: unknown): string {
  * 加载或解码失败 → 报错，占位说明不算成功；
  * 没有 artifact_id → 保留占位并说明缺少可核对资产。
  */
-function CandidateFigures({ candidateId, value, preview, optionLabels, disabled, editing, onRoleChange, onOptionLabelChange, children }: {
-  candidateId: string
-  value: unknown
-  preview: { stem: string; options: OptionDraft[] }
+function CandidateFigures({ candidate, value, preview, optionLabels, disabled, editing, onRoleChange, onOptionLabelChange, onDuplicateChange, children }: {
+  candidate: ReviewContextDto['candidate']
+  value: QuestionFigureDto[]
+  preview: CandidateDraft
   /** 实际存在的选项标签：配图关联的唯一合法目标。 */
   optionLabels: string[]
   disabled: boolean
   editing: boolean
   onRoleChange: (index: number, role: 'stem' | 'solution' | null) => void
   onOptionLabelChange: (index: number, label: string | null) => void
+  onDuplicateChange: (index: number, keptId: string | null, reason: string | null) => void
   children: ReactNode
 }) {
+  const candidateId = candidate.id
+  const [comparison, setComparison] = useState<{ key: string; mark: boolean; referenceId?: string } | null>(null)
   const [attempt, setAttempt] = useState(0)
   const [loaded, setLoaded] = useState<{ key: string; urls: Record<string, string>; errors: Record<string, string> } | null>(null)
   const artifactIds = useMemo(() => {
@@ -404,11 +419,68 @@ function CandidateFigures({ candidateId, value, preview, optionLabels, disabled,
     }
   }, [artifactSignature, candidateId, expectedKey])
 
-  const entries = candidateFigureEntries(value).map((entry, position) => ({ ...entry, caption: figureCaption(entry.path, position) }))
+  const sources = useMemo(() => figureSources(candidate.split_evidence), [candidate.split_evidence])
+  const entries = candidateFigureEntries(value).map((entry, position) => ({
+    ...entry, caption: figureCaption(entry.path, position), page: entry.artifactId ? sources.get(entry.artifactId)?.page : undefined,
+  }))
   // 旧结果只在 artifact 集合与重试轮次一致时使用：修改角色或选项归属时复用已解码图像。
   const current = loaded?.key === expectedKey ? loaded : null
-  const withArtifact = entries.filter((entry): entry is CandidateFigureEntry & { artifactId: string; caption: string } => entry.artifactId !== null)
+  const allAssets = entries.filter((entry): entry is ReviewFigure => entry.artifactId !== null)
+  const withArtifact = allAssets.filter((entry) => !entry.duplicateOf)
+  const excluded = allAssets.filter((entry) => entry.duplicateOf)
+  const retained = new Set(excluded.map((entry) => entry.duplicateOf))
   const withoutArtifact = entries.filter((entry) => entry.artifactId === null)
+  const stemCount = withArtifact.filter((entry) => entry.role === 'stem').length
+  const solutionCount = withArtifact.filter((entry) => entry.role === 'solution').length
+  const unknownCount = withArtifact.length - stemCount - solutionCount
+  const canMark = candidate.split_evidence?.pipeline_version === 'mineru-region-v1'
+    && candidate.split_evidence.source_type !== 'pdf_manual' && !('recognition_review' in candidate.split_evidence)
+    && !candidate.recognition_review && sourceReviewMode(candidate) === 'confirmed'
+    && artifactIds.length === entries.length
+  const comparable = allAssets.filter((entry) => entry.page && current?.urls[entry.artifactId])
+  const activeSources = comparable.filter((entry) => !entry.duplicateOf)
+  const comparing = comparable.find((entry) => entry.key === comparison?.key)
+  const { hints, unverified } = useMemo(() => pendingFigureHints(candidate, sources), [candidate, sources])
+  const pending = hints.flatMap((hint) => {
+    if (hint.id && excluded.some((item) => item.artifactId === hint.id)) return []
+    const source = withArtifact.find((entry) => entry.artifactId === hint.id)
+    const other = withArtifact.find((entry) => entry.artifactId === hint.other)
+    return [{ ...hint, source, other }]
+  })
+  const sourcePages = [...new Set(withArtifact.flatMap((entry) => entry.page ? [entry.page] : []))].sort((a, b) => a - b)
+
+  // 仅检查显式引用，不把“如图”或图号当成排除依据。服务端还会校验最终草稿与原材料。
+  const text = [preview.stem, preview.answer, preview.solution, preview.notes, ...preview.options.map((option) => option.text)].join('\n')
+  const tokens = new Set(Array.from(text.matchAll(/(?:\bfigure(?:_id)?\s*['"]?\s*[:=]\s*['"]?|\/figures\/)([A-Za-z0-9_-]+)/g), (match) => match[1]))
+  const comparisonBlock = (entry: ReviewFigure) => {
+    if (retained.has(entry.artifactId)) return '其他重复图正在保留这张图，请先恢复那些重复图，再更换保留对象。'
+    const figureId = sources.get(entry.artifactId)?.figureId
+    if ((entry.path && text.includes(entry.path)) || text.includes(entry.artifactId) || (figureId && tokens.has(figureId))) {
+      return '题干、答案、解析或选项直接引用这张图，请先修改正文中的图片引用。'
+    }
+    return null
+  }
+  const alternatives = (entry: ReviewFigure, mark: boolean) => activeSources.filter((other) =>
+    other.artifactId !== entry.artifactId && (!mark || !duplicateTargetProblem(entry, other)))
+  const figureInfo = ({ artifactId }: { artifactId: string }) => {
+    const entry = activeSources.find((item) => item.artifactId === artifactId)
+    if (!entry) return null
+    const repeats = excluded.filter((item) => item.duplicateOf === artifactId)
+    return <div className="mt-1 flex flex-wrap items-center justify-between gap-1 text-xs leading-5">
+      <span className="text-slate-500">来源：第 {entry.page} 页</span>
+      {repeats.length ? <span className="break-words font-medium text-teal-800">
+        保留图 · 对应已排除的{repeats.map((item) => item.caption).join('、')}
+      </span> : null}
+      {canMark && activeSources.length > 1 ? <div className="flex flex-wrap gap-2">
+        <button type="button" aria-label={`${entry.caption} 对比原图`} disabled={disabled}
+          onClick={() => setComparison({ key: entry.key, mark: false })} className="rounded px-1 font-medium text-indigo-700 hover:underline disabled:opacity-50">对比原图</button>
+        {!comparisonBlock(entry) && alternatives(entry, true).length ? (
+          <button type="button" aria-label={`${entry.caption} 标记为重复图`} disabled={disabled}
+            onClick={() => setComparison({ key: entry.key, mark: true })} className="rounded px-1 font-medium text-indigo-700 hover:underline disabled:opacity-50">标记为重复图</button>
+        ) : null}
+      </div> : null}
+    </div>
+  }
   // 只解析已登记、角色为题干的精确路径；不猜 MinerU 文件名，不请求模型给出的 URL。
   const pieces = preview.stem.split(/(!\[[^\]]*\]\((?:<[^>]+>|[^)]+)\))/g)
   const imageRefs = pieces.map((piece) => /^!\[([^\]]*)\]\((?:<([^>]+)>|([^)]+))\)$/.exec(piece))
@@ -419,13 +491,16 @@ function CandidateFigures({ candidateId, value, preview, optionLabels, disabled,
       ? [{ artifact_id: entry.artifactId, path: entry.caption, role: entry.role, option_label: entry.optionLabel }]
       : []
   })
-  const failed = withArtifact.flatMap((entry) => {
+  const failed = allAssets.flatMap((entry) => {
     const problem = current?.errors[entry.artifactId]
     return problem ? [{ entry, problem }] : []
   })
 
   return (
     <div className="space-y-3">
+      <h3 className="flex items-center gap-2 text-sm font-medium">题干
+        <span aria-label="题干配图数" className="rounded bg-slate-100 px-2 py-0.5 text-xs text-slate-600">配图 {stemCount} 张</span>
+      </h3>
       <div aria-label="题干预览" className="min-w-0 rounded-lg bg-slate-50 p-3 text-sm leading-7 text-slate-800">
         {pieces.map((piece, index) => {
           const match = imageRefs[index]
@@ -439,6 +514,7 @@ function CandidateFigures({ candidateId, value, preview, optionLabels, disabled,
             {/* eslint-disable-next-line @next/next/no-img-element -- authenticated, decoded blob only; never a model-provided URL. */}
             <img src={url} alt={match[1] || entry.caption} className="max-h-96 w-full object-contain" />
             <figcaption className="text-xs text-slate-500">{entry.caption}</figcaption>
+            {figureInfo(entry)}
           </figure>
         })}
         {preview.options.length ? <ol aria-label="选项预览" className="mt-3 space-y-2">
@@ -458,6 +534,7 @@ function CandidateFigures({ candidateId, value, preview, optionLabels, disabled,
                         {/* eslint-disable-next-line @next/next/no-img-element -- authenticated, decoded blob only; never a model-provided URL. */}
                         <img src={url} alt={`选项 ${displayLabel} 配图`} className={REVIEW_FIGURE_CLASS} />
                         <figcaption className="text-xs text-slate-500">{`选项 ${displayLabel} 配图`}</figcaption>
+                        {figureInfo(entry)}
                       </figure>
                     ) : (
                       <p key={entry.key} className="text-xs text-amber-900">{current ? '选项配图未加载成功，请查看下方错误并重试。' : '正在加载选项配图…'}</p>
@@ -473,9 +550,12 @@ function CandidateFigures({ candidateId, value, preview, optionLabels, disabled,
         </ol> : null}
       </div>
       {withArtifact.length && !current ? <p role="status" className="text-sm text-slate-600">正在加载题图资产…</p> : null}
+      {unknownCount ? <p role="status" className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950">
+        未分类配图 {unknownCount} 张，请对照原图，在“编辑题目”中核对归属。
+      </p> : null}
       {ready.length ? <>
-        <QuestionFigures value={ready} role="stem" label="题干配图" imageClassName={REVIEW_FIGURE_CLASS} resolveUrl={(figure) => current?.urls[figure.artifactId] ?? ''} />
-        <QuestionFigures value={ready} role="unclassified" label="未分类配图" imageClassName={REVIEW_FIGURE_CLASS} resolveUrl={(figure) => current?.urls[figure.artifactId] ?? ''} />
+        <QuestionFigures value={ready} renderFigureInfo={figureInfo} role="stem" label="题干配图" imageClassName={REVIEW_FIGURE_CLASS} resolveUrl={(figure) => current?.urls[figure.artifactId] ?? ''} />
+        <QuestionFigures value={ready} renderFigureInfo={figureInfo} role="unclassified" label="未分类配图" imageClassName={REVIEW_FIGURE_CLASS} resolveUrl={(figure) => current?.urls[figure.artifactId] ?? ''} />
       </> : null}
       {failed.length ? (
         <div role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">
@@ -486,17 +566,19 @@ function CandidateFigures({ candidateId, value, preview, optionLabels, disabled,
           <button type="button" onClick={() => setAttempt((current) => current + 1)} className="mt-2 rounded-lg border border-red-300 bg-white px-3 py-1.5 text-xs font-medium">重试加载题图</button>
         </div>
       ) : null}
-      <fieldset hidden={!editing || !entries.length} className="space-y-2 rounded-lg border border-slate-200 p-3 text-sm">
+      <fieldset hidden={!editing || !entries.some((entry) => !entry.duplicateOf)} className="space-y-2 rounded-lg border border-slate-200 p-3 text-sm">
         <legend className="font-medium">配图归属（答案图也归解析）</legend>
-        {entries.map((entry) => (
+        {entries.filter((entry) => !entry.duplicateOf).map((entry) => (
           <div key={entry.key} className="flex flex-wrap items-center gap-2">
             <span className="min-w-0 flex-1 truncate" title={entry.path}>{entry.caption}</span>
             <select aria-label={`${entry.caption} 归属`} value={entry.role ?? ''} disabled={disabled || !entry.artifactId} onChange={(event) => onRoleChange(entry.index, event.target.value === 'stem' || event.target.value === 'solution' ? event.target.value : null)} className="rounded border border-slate-300 p-2">
-              <option value="">未分类</option><option value="stem">题干图</option><option value="solution">解析图（含答案图）</option>
+              <option value="" disabled={retained.has(entry.artifactId)}>未分类</option><option value="stem">题干图</option>
+              <option value="solution" disabled={excluded.some((item) => item.duplicateOf === entry.artifactId && item.role === 'stem')}>解析图（含答案图）</option>
             </select>
             {/* 选项关联只提供给题干图；目标只列实际存在的选项标签，不按图数量或顺序猜。 */}
             {entry.role === 'stem' && optionLabels.length ? (
-              <select aria-label={`${entry.caption} 选项关联`} value={entry.optionLabel ?? ''} disabled={disabled || !entry.artifactId} onChange={(event) => onOptionLabelChange(entry.index, event.target.value || null)} className="rounded border border-slate-300 p-2">
+              <select aria-label={`${entry.caption} 选项关联`} value={entry.optionLabel ?? ''}
+                disabled={disabled || !entry.artifactId || retained.has(entry.artifactId)} onChange={(event) => onOptionLabelChange(entry.index, event.target.value || null)} className="rounded border border-slate-300 p-2">
                 <option value="">未关联选项</option>
                 {optionLabels.map((label) => <option key={label} value={label}>{`选项 ${label}`}</option>)}
                 {entry.optionLabel && !optionLabels.includes(entry.optionLabel) ? <option value={entry.optionLabel}>{`选项 ${entry.optionLabel}（已不存在）`}</option> : null}
@@ -515,13 +597,83 @@ function CandidateFigures({ candidateId, value, preview, optionLabels, disabled,
           ))}
         </section>
       ) : null}
-      <details>
-        <summary className="cursor-pointer text-sm text-slate-600">答案与解析</summary>
+      <details open={solutionCount > 0}>
+        <summary className="cursor-pointer text-sm text-slate-700">
+          <span className="font-medium">答案与解析</span>
+          <span aria-label="解析配图数" className="ml-2 inline-block rounded bg-slate-100 px-2 py-0.5 text-xs text-slate-600">配图 {solutionCount} 张</span>
+        </summary>
         <div className="mt-3 space-y-3 text-sm">
           {children}
-          <QuestionFigures value={ready} role="solution" label="解析配图" imageClassName={REVIEW_FIGURE_CLASS} resolveUrl={(figure) => current?.urls[figure.artifactId] ?? ''} />
+          <QuestionFigures value={ready} renderFigureInfo={figureInfo} role="solution" label="解析配图" imageClassName={REVIEW_FIGURE_CLASS} resolveUrl={(figure) => current?.urls[figure.artifactId] ?? ''} />
         </div>
       </details>
+      {candidate.status === 'review_required' && (pending.length > 0 || (unverified && !hints.length)) ? (
+        <section aria-label="待核对的配图" className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950">
+          <h4 className="font-medium">待核对的配图 · 尚未排除</h4>
+          {pending.length ? <ul className="space-y-2">{pending.map(({ source, other, page, additions }, index) => (
+            <li key={index} className="flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0">
+                <p>{source ? `${source.caption} · ` : ''}第 {page} 页{other ? ` ↔ ${other.caption} · 第 ${other.page} 页` : ''}</p>
+                <p className="text-xs">{additions ? '可能含新增标注，请核对辅助线、文字和坐标。' : '疑似重复印刷，请对照原图确认。'}</p>
+              </div>
+              {source && other && canMark && activeSources.includes(source) && activeSources.includes(other) ? (
+                <button type="button" disabled={disabled} aria-label={`核对${source.caption}与${other.caption}`}
+                  onClick={() => setComparison({ key: source.key, mark: false, referenceId: other.artifactId })}
+                  className="rounded border border-amber-300 bg-white px-2 py-1.5 text-xs font-medium disabled:opacity-50">对比这两张</button>
+              ) : null}
+            </li>
+          ))}</ul> : <p className="text-xs">尚未确认具体图对，请逐图核对{sourcePages.length ? `第 ${sourcePages.join('、')} 页的配图` : '原卷'}。</p>}
+        </section>
+      ) : null}
+      {excluded.length ? (
+        <details className="rounded-lg border border-slate-200 p-3 text-sm">
+          <summary className="cursor-pointer font-medium text-slate-700">
+            <span>已排除的重复内容</span>
+            <span className="ml-2 text-xs text-slate-500">配图 {excluded.length} 张</span>
+          </summary>
+          <ul className="mt-2 divide-y divide-slate-200">
+            {excluded.map((entry) => {
+              const kept = withArtifact.find((item) => item.artifactId === entry.duplicateOf)
+              const figure = value[entry.index]
+              const original = candidate.figures?.[entry.index]
+              const saved = original?.duplicate_of === entry.duplicateOf && original.duplicate_reason === figure.duplicate_reason
+                && original.duplicate_origin === figure.duplicate_origin
+              const origin = figure.duplicate_origin === 'ai' ? 'AI 排除' : figure.duplicate_origin === 'manual' || !saved ? '人工标记' : '来源未记录'
+              return <li key={entry.key} className="flex flex-wrap items-center gap-3 py-3">
+                <div className="flex max-w-full items-center gap-2 text-center text-xs text-slate-600">
+                  {[entry, kept].map((image, index) => image && current?.urls[image.artifactId] ? (
+                    <div key={image.key} className="flex min-w-0 items-center gap-2">
+                      {index === 1 ? <span aria-hidden="true">→</span> : null}
+                      <figure className="min-w-0">
+                        {/* eslint-disable-next-line @next/next/no-img-element -- 仅用已解码的候选 Blob。 */}
+                        <img src={current.urls[image.artifactId]} className="h-16 w-20 object-contain"
+                          alt={index === 0 ? `已排除的${image.caption}` : `对应保留的${image.caption}`} />
+                        <figcaption>{index === 0 ? '排除' : '保留'}</figcaption>
+                      </figure>
+                    </div>
+                  ) : null)}
+                </div>
+                <div className="min-w-36 flex-1 space-y-1">
+                  <p>{entry.caption}{entry.page ? ` · 第 ${entry.page} 页` : ''} · {origin}{!saved ? ' · 尚未保存' : ''}</p>
+                  <p className="text-xs text-slate-600">保留：{kept ? kept.caption : '保留图缺失，请恢复后核对'}{kept?.page ? ` · 第 ${kept.page} 页` : ''}</p>
+                  <p className="break-words text-xs text-slate-600">理由：{figure.duplicate_reason || '未记录'}</p>
+                </div>
+                <div className="flex flex-wrap gap-2 text-xs">
+                  {kept && comparable.includes(entry) && activeSources.includes(kept)
+                    ? <button type="button" aria-label={`${entry.caption} 对比原图`} onClick={() => setComparison({ key: entry.key, mark: false })} className="font-medium text-indigo-700">对比原图</button> : null}
+                  {canMark ? <button type="button" disabled={disabled} aria-label={`${saved ? '恢复' : '撤销排除'}${entry.caption}`}
+                    onClick={() => onDuplicateChange(entry.index, null, null)} className="rounded-md border border-slate-300 px-2 py-1.5 font-medium disabled:opacity-50">{saved ? '恢复' : '撤销排除'}</button> : null}
+                </div>
+              </li>
+            })}
+          </ul>
+        </details>
+      ) : null}
+      {comparison && comparing && current ? <FigureComparison key={comparing.key} figure={comparing} urls={current.urls}
+        mark={comparison.mark} referenceId={comparison.referenceId} alternatives={alternatives(comparing, comparison.mark)}
+        disabled={disabled || !canMark} blockReason={comparisonBlock(comparing)} onClose={() => setComparison(null)}
+        onExclude={(keptId, reason) => { onDuplicateChange(comparing.index, keptId, reason); setComparison(null) }}
+      /> : null}
     </div>
   )
 }

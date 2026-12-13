@@ -77,6 +77,54 @@ const policy: ProcessPolicyDto = {
 }
 
 describe('一次审核模型的思考强度', () => {
+  it('动态初审默认关闭，仅有明确的模型支持档位才能开启，保存布尔值和上限而不动其他配置', async () => {
+    const user = userEvent.setup()
+    const requests: unknown[] = []
+    let saved: ProcessPolicyDto = { ...policy, editable_fields: [...policy.editable_fields, 'pdf_dynamic_thinking'] }
+    server.use(
+      http.get(REVIEW_POLICY, () => HttpResponse.json(saved)),
+      http.patch(REVIEW_POLICY, async ({ request }) => {
+        const body = await request.json() as Pick<ProcessPolicyDto, 'version' | 'parameters'>
+        requests.push(body)
+        saved = { ...saved, version: saved.version + 1, parameters: { ...saved.parameters, ...body.parameters } }
+        return HttpResponse.json(saved)
+      }),
+    )
+    render(<ProcessPolicySettings purpose="question_review" title="一次审核模型" model={modelDto('test-model')} />)
+    const pdf = await screen.findByRole('combobox', { name: 'PDF 审核思考强度' })
+    const toggle = screen.getByRole('checkbox', { name: 'PDF 动态初审' })
+    const save = screen.getByRole('button', { name: '保存思考强度' })
+    expect(toggle).not.toBeChecked()
+    for (const level of ['minimal', 'inherit', 'off']) {
+      await user.selectOptions(pdf, level)
+      expect(toggle).toBeDisabled()
+    }
+    await user.selectOptions(pdf, 'high')
+    expect(toggle).toBeEnabled()
+    expect(toggle).not.toBeChecked()
+    await user.click(toggle)
+    await user.click(save)
+    expect(await screen.findByText(/已保存，仅影响新建 PDF 任务的初审/)).toBeVisible()
+    expect(toggle).toBeChecked()
+    expect(requests).toEqual([{ version: 2, parameters: { pdf_thinking_level: 'high', pdf_dynamic_thinking: true } }])
+    await user.selectOptions(pdf, 'inherit')
+    expect(save).toBeDisabled()
+    await user.click(toggle)
+    await user.click(save)
+    expect(await screen.findByText(/已保存，仅影响新建 PDF 任务的初审/)).toBeVisible()
+    expect(requests[1]).toEqual({ version: 3, parameters: { pdf_thinking_level: 'inherit', pdf_dynamic_thinking: false } })
+  })
+
+  it('无可核实的模型档位时，不根据已选上限猜测动态初审能力', async () => {
+    server.use(http.get(REVIEW_POLICY, () => HttpResponse.json({
+      ...policy, editable_fields: [...policy.editable_fields, 'pdf_dynamic_thinking'],
+      parameters: { ...policy.parameters, pdf_thinking_level: 'high', pdf_dynamic_thinking: false },
+    })))
+    render(<ProcessPolicySettings purpose="question_review" title="一次审核模型" model={null} />)
+    expect(await screen.findByRole('checkbox', { name: 'PDF 动态初审' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '保存思考强度' })).toBeDisabled()
+  })
+
   it('分别保存 PDF 和组卷网思考强度，固定重试策略没有编辑入口', async () => {
     const patch = vi.fn()
     let saved = policy
@@ -98,6 +146,7 @@ describe('一次审核模型的思考强度', () => {
     expect(pdf).toHaveValue('minimal')
     expect(zjw).toHaveValue('off')
     expect(card.getAllByRole('combobox')).toEqual([pdf, zjw])
+    expect(card.queryByRole('checkbox', { name: 'PDF 动态初审' })).not.toBeInTheDocument()
     expect(card.queryByRole('spinbutton')).not.toBeInTheDocument()
     expect(card.queryByText(/失败重试间隔|审核尝试上限/)).not.toBeInTheDocument()
 

@@ -412,6 +412,11 @@ export interface QuestionFigureDto {
   role?: 'stem' | 'solution' | null
   /** 选项身份 A—H：仅题干图可关联到实际存在的选项标签，一个选项可关联多图。 */
   option_label?: string | null
+  /** 候选题仍保留重复图原始引用；仅用同题保留图的 artifact_id 表达排除关系。 */
+  duplicate_of?: UUID | null
+  duplicate_reason?: string | null
+  /** 只读：归因由服务端核定，人工提交不可指定。 */
+  duplicate_origin?: 'ai' | 'manual' | null
 }
 
 /** 后端核对内容哈希后的字段来源，仅供展示，不能提交到内容 PATCH。 */
@@ -1061,7 +1066,7 @@ export interface CandidatePatchDto {
   /** 原文【备注】/【标注】；省略保留原值，null 清空。 */
   notes_text?: string | null
   formulas?: unknown
-  figures?: QuestionFigureDto[] | null
+  figures?: Omit<QuestionFigureDto, 'duplicate_origin'>[] | null
   /** MinerU 候选绑定编辑的当前材料摘要；两份都带才与保存时材料核对。 */
   bundle_hash?: string
   content_hash?: string
@@ -1423,16 +1428,16 @@ export interface ActivateBindingDto {
 export interface ProcessPolicyDto {
   purpose: string
   version: number
-  parameters: Record<string, number | string>
+  parameters: Record<string, number | string | boolean>
   editable_fields: string[]
-  fixed_parameters: Record<string, number | string>
+  fixed_parameters: Record<string, number | string | boolean>
   initialization_source: string
   created_at: string
 }
 
 export interface ProcessPolicyUpdateDto {
   version: number
-  parameters: Record<string, number | string>
+  parameters: Record<string, number | string | boolean>
 }
 
 /** 后端白名单脱敏投影；历史缺失项不得用当前设置补造。 */

@@ -42,7 +42,8 @@ function SnapshotContent({
   paperId, item, state, snapshot,
 }: SnapshotQuestionProps & { snapshot: QuestionSnapshot }): ReactElement {
   const [answerOpen, setAnswerOpen] = useState(false)
-  const [imageFailed, setImageFailed] = useState(false)
+  // 同一题可有多张图加载失败；只有对应图片重试成功才移除该条提示。
+  const [failedImages, setFailedImages] = useState<string[]>([])
   const unboundFigures = snapshot.figures.filter((figure) => figure.option_label === null)
   const resolveUrl = (figure: QuestionFigure): string => snapshotFigureUrl(paperId, item.id, figure.artifactId, state)
   const answerRegionId = `snapshot-answer-${item.id}`
@@ -52,7 +53,14 @@ function SnapshotContent({
       aria-label={`第 ${item.position} 题`}
       className="min-w-0 space-y-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6"
       onErrorCapture={(event) => {
-        if (event.target instanceof HTMLImageElement) setImageFailed(true)
+        if (!(event.target instanceof HTMLImageElement)) return
+        const url = event.target.src
+        setFailedImages((current) => current.includes(url) ? current : [...current, url])
+      }}
+      onLoadCapture={(event) => {
+        if (!(event.target instanceof HTMLImageElement)) return
+        const url = event.target.src
+        setFailedImages((current) => current.includes(url) ? current.filter((src) => src !== url) : current)
       }}
     >
       <header className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
@@ -68,7 +76,7 @@ function SnapshotContent({
         ) : <span data-paper-print-hide className="text-xs text-slate-500">历史来源已删除</span>}
       </header>
 
-      {imageFailed ? <p data-paper-print-hide role="alert" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">题图加载失败，请重新加载确认；当前图片不能视为已完整展示。</p> : null}
+      {failedImages.length ? <p data-paper-print-hide role="alert" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">题图加载失败，请重新加载确认；当前图片不能视为已完整展示。</p> : null}
       <div data-student-question-content className="space-y-4">
         {snapshot.stem?.trim() ? <QuestionContent text={snapshot.stem} /> : <p className="text-sm text-amber-800">题干缺失</p>}
         <QuestionOptions value={snapshot.options} figures={snapshot.figures} resolveUrl={resolveUrl} />
