@@ -1,3 +1,4 @@
+import userEvent from '@testing-library/user-event'
 import { render, screen, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 
@@ -34,7 +35,7 @@ function show(value: AiReviewTranscriptionV4ResultDto, status = 'passed', extra:
 const panel = () => within(screen.getByRole('region', { name: 'AI审核' }))
 
 describe('服务端已应用的原文修正', () => {
-  it('历史v4真实已修复保留语义，前后文本按新需求顶层可见', () => {
+  it('历史v4真实已修复保留语义，展开原文可核对前后文本', async () => {
     show(result())
     expect(panel().getByText('AI审核通过')).toBeVisible()
     expect(panel().getByText('已修复1项，修复内容已保存。')).toBeVisible()
@@ -43,8 +44,10 @@ describe('服务端已应用的原文修正', () => {
     expect(panel().queryByText('AI 生成')).not.toBeInTheDocument()
     const region = panel().getByRole('region', { name: '已应用的原文修正' })
     expect(region).toBeVisible()
-    expect(within(region).getByText(`解析：${correction.reason}`)).toBeVisible()
-    const texts = region.querySelectorAll('[data-diff-side]')
+    expect(within(region).getByText(`原因：${correction.reason}`)).toBeVisible()
+    const toggle = within(region).getByText('查看修改前后原文')
+    await userEvent.setup().click(toggle)
+    const texts = toggle.closest('details')!.querySelectorAll('p + div')
     expect(texts[0]).toHaveTextContent(applied.before)
     expect(texts[1]).toHaveTextContent(applied.after)
     expect(region.querySelector('del')).toHaveTextContent('_i')
@@ -81,7 +84,7 @@ describe('服务端已应用的原文修正', () => {
     expect(panel().getByText('修正建议尚未应用，请核对后编辑。')).toBeVisible()
   })
 
-  it('备注分离记录与公式、数组结果都可读，清空显示明确语义', () => {
+  it('备注分离记录与公式、数组结果都可读，清空显示明确语义', async () => {
     show(result({
       corrections: [], issues: [],
       field_checks: { ...result().field_checks, solution_text: 'ok', notes_text: 'misplaced' },
@@ -94,9 +97,12 @@ describe('服务端已应用的原文修正', () => {
     }))
     expect(panel().getByText('已修复3项，修复内容已保存。')).toBeVisible()
     const audit = within(panel().getByRole('region', { name: '已应用的原文修正' }))
-    expect(audit.getByText('【备注】原文注释')).toBeVisible()
+    const user = userEvent.setup()
+    const toggles = audit.getAllByText('查看修改前后原文')
+    for (const toggle of toggles) await user.click(toggle)
+    expect(within(toggles[0].closest('details')!).getByText('【备注】原文注释')).toBeVisible()
     expect(audit.getAllByText('（清空）').length).toBeGreaterThan(0)
-    const formula = audit.getByText('公式1：', { exact: false })
+    const formula = within(toggles[2].closest('details')!).getByText('公式1：', { exact: false })
     expect(formula).toBeVisible()
     expect(formula.querySelector('.katex')).not.toBeNull()
   })
@@ -111,7 +117,7 @@ describe('服务端已应用的原文修正', () => {
     const html = '<img src=x onerror="alert(1)">'
     show(result({ applied_corrections: [{ ...applied, after: html }] }))
     const audit = panel().getByRole('region', { name: '已应用的原文修正' })
-    expect(audit.querySelectorAll('[data-diff-side]')[1]).toHaveTextContent(html)
+    expect(within(audit).getByText('查看修改前后原文').closest('details')).toHaveTextContent(html)
     expect(screen.getByRole('region', { name: 'AI审核' }).querySelector('img')).toBeNull()
   })
 

@@ -28,12 +28,13 @@ function show(value = result(), status = 'passed', extra: Partial<AiReviewDto> =
 const panel = () => within(screen.getByRole('region', { name: 'AI审核' }))
 
 describe('v5 真实修复差异', () => {
-  it('不展开详情即可见前后，增删高亮且不再把已应用提案当待应用', () => {
+  it('默认展示摘要，展开后高亮增删且不把已应用提案当待应用', async () => {
     show()
     const audit = panel().getByRole('region', { name: '已应用的原文修正' })
     expect(audit).toBeVisible()
-    expect(within(audit).getByText('修改前')).toBeVisible()
-    expect(within(audit).getByText('修改后')).toBeVisible()
+    expect(audit.querySelector('del')).not.toBeVisible()
+    await userEvent.setup().click(within(audit).getByText('查看具体改动'))
+    expect(audit.querySelector('del')).toBeVisible()
     expect(audit.querySelector('del')).toHaveTextContent('_i')
     expect(panel().getByText('已修复1项，修复内容已保存。')).toBeVisible()
     expect(panel().queryByText(/修正建议尚未应用/)).not.toBeInTheDocument()
@@ -68,7 +69,7 @@ describe('v5 真实修复差异', () => {
     expect(audit).toHaveTextContent('A：0')
     expect(audit).toHaveTextContent('A：1')
     expect(audit).toHaveTextContent('公式1：')
-    expect(audit.querySelectorAll('.katex')).toHaveLength(2)
+    expect(audit.querySelectorAll('[data-diff-view] .katex')).toHaveLength(2)
     expect(audit).not.toHaveTextContent('"options"')
   })
 
@@ -87,8 +88,9 @@ describe('v5 真实修复差异', () => {
 
   it('stale 只能表示当时修复，不能宣称当前内容已保存', () => {
     show(result(), 'stale')
-    expect(panel().getByText('AI审核结果已过期，不能代表当前内容')).toBeVisible()
-    expect(panel().getByText('历史记录：当时已修复1项；不代表当前内容。')).toBeVisible()
+    expect(panel().getByText('AI 历史审核')).toBeVisible()
+    expect(panel().getByText('已过期')).toBeVisible()
+    expect(panel().getByText(/当时已修复 1 项.*不代表当前内容/)).toBeVisible()
     expect(panel().getByRole('region', { name: '历史已应用的原文修正' })).toHaveTextContent('当时修改前')
     expect(panel().queryByText('已修复1项，修复内容已保存。')).not.toBeInTheDocument()
   })
@@ -104,11 +106,11 @@ describe('v5 真实修复差异', () => {
     show(result({ applied_corrections: [{ ...applied, before: '前'.repeat(400) + '旧' + '后'.repeat(400), after: '前'.repeat(400) + '新' + '后'.repeat(400) }] }))
     const audit = panel().getByRole('region', { name: '已应用的原文修正' })
     expect(audit.querySelector('del')).toHaveTextContent('旧')
-    const toggle = within(audit).getByText('展开完整修改前后内容')
+    const toggle = within(audit).getByText('查看修改前后原文')
     expect(toggle).toBeVisible()
     await user.click(toggle)
-    expect(within(audit).getByText('修改前（完整）')).toBeVisible()
-    expect(within(audit).getByText('前'.repeat(400) + '旧' + '后'.repeat(400))).toBeVisible()
+    expect(within(audit).getByText('修改前')).toBeVisible()
+    expect(within(toggle.closest('details')!).getByText('前'.repeat(400) + '旧' + '后'.repeat(400))).toBeVisible()
   })
 
   it('清空有明确文字且恶意 HTML 仅纯文本', () => {
@@ -123,5 +125,52 @@ describe('v5 真实修复差异', () => {
     show(result({ applied_corrections: [], repair_outcomes: [] }), 'needs_review')
     expect(panel().queryByRole('region', { name: '已应用的原文修正' })).not.toBeInTheDocument()
     expect(panel().queryByText(/修复内容已保存/)).not.toBeInTheDocument()
+  })
+})
+
+describe('历史题干去重', () => {
+  const original = '如图，AD 与 BC 是三棱锥 A−BCD 中互相垂直的棱，BC=2，AD=2c（c 为常数）．若 $AB+BD=AC+CD=2a$，则实数 a 的取值范围为____．'
+  const before = original + '\n12. ' + original
+  const after = '如图，$AD$ 与 $BC$ 是三棱锥 $A-BCD$ 中互相垂直的棱，$BC=2$，$AD=2c$（$c$ 为常数）．若 $AB+BD=AC+CD=2a$，则实数 $a$ 的取值范围为____．'
+  const reason = '两图对应同一道题，题干重复转录。'
+  function showStem(previous: string, next: string) {
+    show(result({ applied_corrections: [{ ...applied, field: 'stem_text', before: previous, after: next, reason }] }), 'stale')
+    return panel().getByRole('region', { name: '历史已应用的原文修正' })
+  }
+
+  it('第12题默认只读摘要，保留题干、删除段与当时原文均可独立核对', async () => {
+    const user = userEvent.setup()
+    const audit = showStem(before, after)
+    expect(audit).toHaveTextContent(/2\s*份\s*→\s*1\s*份/)
+    expect(audit).toHaveTextContent(reason)
+    const change = within(audit).getByText('查看具体改动')
+    const full = within(audit).getByText('查看修改前后原文')
+    expect(change.closest('details')).not.toHaveAttribute('open')
+    expect(full.closest('details')).not.toHaveAttribute('open')
+    await user.click(change)
+    const preview = change.closest('details')!
+    expect(preview.querySelector('.katex')).toBeVisible()
+    expect(preview.querySelector('ins')).toBeNull()
+    const deleted = preview.querySelector('details')!
+    expect(deleted).not.toHaveAttribute('open')
+    await user.click(deleted.querySelector('summary')!)
+    expect(deleted).toHaveTextContent('12. 如图')
+    await user.click(change)
+    await user.click(full)
+    expect(full.closest('details')).toHaveTextContent('12. 如图')
+    expect(full.closest('details')!.querySelector('.katex')).toBeVisible()
+  })
+
+  it('多行题干只在完整的两份均匹配时折叠', () => {
+    const stem = '如图，已知 $AD=2c$。\n若 $c>0$，\n求边长。'
+    const audit = showStem('12. ' + stem + '\r\n' + stem, stem)
+    expect(audit).toHaveTextContent('删除重复题干')
+    expect(audit.querySelector('details details')).toHaveTextContent('12. 如图')
+  })
+
+  it.each(['BC=3', 'BC=-2', 'BC<2', 'BC=2²', 'BC=2₁', 'BD=2'])('仅第二段改为 %s 时保留实质差异', (replacement) => {
+    const audit = showStem(original + '\n12. ' + original.replace('BC=2', replacement), after)
+    expect(audit).not.toHaveTextContent(/2\s*份\s*→\s*1\s*份/)
+    expect(audit.querySelector('del')).not.toBeNull()
   })
 })

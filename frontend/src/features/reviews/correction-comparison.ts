@@ -6,6 +6,8 @@ export type CorrectionTextSegment =
   | { kind: 'math'; value: string; source: string; multilineDollar: boolean }
 
 export type CorrectionComparisonUnit = { key: string; value: string; leading: string }
+export type CorrectionDiffPart = { kind: 'same' | 'removed' | 'added'; value: string; next?: string }
+export type DuplicateStemMatch = { kept: string; deleted: string }
 
 /** 只识别词法分隔符，不在转义字符或 verb 的字面内容中结束数学单元。 */
 export function correctionTextSegments(value: string): CorrectionTextSegment[] {
@@ -168,18 +170,32 @@ function mathComparisonKey(source: string): string | null {
   return JSON.stringify(result.map((token) => [token.kind, token.value]))
 }
 
+const SIMPLE_MATH_TOKEN = /^[A-Za-z0-9+\-\u2212=<>()[\],./|:]$/
+
+/** 仅当公式只由最基础的 ASCII 数学字符与减号组成时，才允许与纯文本等价。 */
+function simpleMathUnitKeys(source: string): string[] | null {
+  const tokens = mathTokens(source)
+  if (!tokens?.length) return null
+  if (!tokens.every((token) => token.kind === 'symbol' && SIMPLE_MATH_TOKEN.test(token.value))) return null
+  const original = mathml(source)
+  if (!original || original !== mathml(tokenSource(tokens))) return null
+  return tokens.map((token) => `raw:${textComparisonKey(token.value)}`)
+}
+
 /**
- * 仅折叠 Unicode <wide> 对应的 ASCII 标点字宽，不做全文 NFKC。
+ * 仅折叠 Unicode <wide> 对应的 ASCII 标点字宽与减号（U+2212），不做全文 NFKC。
  * “。”与“.”、冒号与 ∴、上下标/圈号等不同符号不等价；数学源码不走此分支。
  * 只生成比较键，原始字形与两侧全文始终保留。
  */
 function textComparisonKey(value: string): string {
-  return value.replace(/[！-／：-＠［-｀｛-～]/gu, (point) => String.fromCharCode(point.charCodeAt(0) - 0xFEE0))
+  return value
+    .replace(/\u2212/g, '-')
+    .replace(/[！-／：-＠［-｀｛-～]/gu, (point) => String.fromCharCode(point.charCodeAt(0) - 0xFEE0))
 }
 
 /** 被忽略的空白独立挂在下一单元前，不能跟真实修改一起落进 del/ins。 */
 export function correctionComparisonUnits(value: string): CorrectionComparisonUnit[] {
-  const raw = correctionTextSegments(value).flatMap<CorrectionTextSegment>((segment) => segment.kind === 'math' ? [segment] : (segment.value.match(/\s+|[^\s]/gu) ?? []).map((value) => ({ kind: 'text' as const, value })))
+  const raw = correctionTextSegments(value).flatMap<CorrectionTextSegment>((segment) => segment.kind === 'math' ? [segment] : (segment.value.match(/\s+|[^\s]/gu) ?? []).map((item) => ({ kind: 'text' as const, value: item })))
   const units: CorrectionComparisonUnit[] = []
   let leading = ''
   for (const [index, segment] of raw.entries()) {
@@ -200,4 +216,187 @@ export function correctionComparisonUnits(value: string): CorrectionComparisonUn
   // 尾部空白也保真，并为纯空白内容提供一个可配对的无内容单元。
   units.push({ key: 'end', value: '', leading })
   return units
+}
+
+function atomKeys(value: string): string[] {
+  const keys: string[] = []
+  for (const unit of correctionComparisonUnits(value)) {
+    if (unit.key === 'end') continue
+    if (unit.key.startsWith('math:')) {
+      const segment = correctionTextSegments(unit.value)[0]
+      const simple = segment?.kind === 'math' ? simpleMathUnitKeys(segment.source) : null
+      if (simple) { keys.push(...simple); continue }
+    }
+    keys.push(unit.key)
+  }
+  return keys
+}
+
+function keysEqual(a: string[], b: string[]): boolean {
+  return a.length === b.length && a.every((key, index) => key === b[index])
+}
+
+/** 格式空白与内容分开回放，既保真也不让空白进入删除/新增高亮。 */
+function unitParts(unit: CorrectionComparisonUnit, next?: CorrectionComparisonUnit, kind: 'removed' | 'added' = 'removed'): CorrectionDiffPart[] {
+  const leading: CorrectionDiffPart = { kind: 'same', value: kind === 'removed' ? unit.leading : '', next: kind === 'added' ? unit.leading : '' }
+  return next ? [{ kind: 'same', value: unit.leading + unit.value, next: next.leading + next.value }]
+    : [leading, { kind, value: unit.value }]
+}
+
+function originalUnits(units: CorrectionComparisonUnit[]): string {
+  return units.map((unit) => unit.leading + unit.value).join('')
+}
+
+/** Myers 以编辑距离而非全文乘积计费；多处分散小改不会退化为整段删除/新增。 */
+function middleDiff(a: CorrectionComparisonUnit[], b: CorrectionComparisonUnit[]): CorrectionDiffPart[] | null {
+  const trace: Map<number, number>[] = []
+  const frontier = new Map<number, number>([[1, 0]])
+  let work = 0
+  for (let d = 0; d <= Math.min(a.length + b.length, 512); d++) {
+    trace.push(new Map(frontier))
+    for (let k = -d; k <= d; k += 2) {
+      if (++work > 300_000) break
+      let x = k === -d || (k !== d && (frontier.get(k - 1) ?? -1) < (frontier.get(k + 1) ?? -1))
+        ? frontier.get(k + 1) ?? 0 : (frontier.get(k - 1) ?? 0) + 1
+      let y = x - k
+      while (x < a.length && y < b.length && a[x].key === b[y].key) { x++; y++; work++ }
+      frontier.set(k, x)
+      if (x < a.length || y < b.length) continue
+      const reversed: CorrectionDiffPart[] = []
+      for (let depth = d; depth >= 0; depth--) {
+        const previous = trace[depth]
+        const diagonal = x - y
+        const from = diagonal === -depth || (diagonal !== depth && (previous.get(diagonal - 1) ?? -1) < (previous.get(diagonal + 1) ?? -1))
+          ? diagonal + 1 : diagonal - 1
+        const px = previous.get(from) ?? 0
+        const py = px - from
+        while (x > px && y > py) {
+          reversed.push(...unitParts(a[--x], b[--y]).reverse())
+        }
+        if (depth === 0) break
+        if (x === px) reversed.push(...unitParts(b[--y], undefined, 'added').reverse())
+        else reversed.push(...unitParts(a[--x]).reverse())
+      }
+      return reversed.reverse()
+    }
+    if (work > 300_000) break
+  }
+  // 不确定的对齐不能伪装成整段差异。
+  return null
+}
+
+function appendPart(parts: CorrectionDiffPart[], kind: CorrectionDiffPart['kind'], value: string, next?: string) {
+  if (!value && !(kind === 'same' && next)) return
+  const last = parts[parts.length - 1]
+  if (last?.kind === kind) {
+    last.value += value
+    if (kind === 'same') last.next = (last.next ?? '') + (next ?? value)
+  } else {
+    parts.push({ kind, value, ...(kind === 'same' ? { next: next ?? value } : {}) })
+  }
+}
+
+/** 将纯文本与简单公式等价的连续替换折为 same；整段替换不等价则保守保留。 */
+function foldEquivalentReplacements(raw: CorrectionDiffPart[]): CorrectionDiffPart[] {
+  const folded: CorrectionDiffPart[] = []
+  for (let index = 0; index < raw.length; index++) {
+    const current = raw[index]
+    const next = raw[index + 1]
+    const afterNext = raw[index + 2]
+    if (current.kind === 'removed' && next?.kind === 'added' && keysEqual(atomKeys(current.value), atomKeys(next.value))) {
+      appendPart(folded, 'same', current.value, next.value)
+      index += 1
+      continue
+    }
+    if (
+      current.kind === 'removed'
+      && next?.kind === 'same' && !next.value && /^\s+$/.test(next.next ?? '')
+      && afterNext?.kind === 'added'
+      && keysEqual(atomKeys(current.value), atomKeys(afterNext.value))
+    ) {
+      appendPart(folded, 'same', current.value, (next.next ?? '') + afterNext.value)
+      index += 2
+      continue
+    }
+    appendPart(folded, current.kind, current.value, current.next)
+  }
+  return folded
+}
+
+/** 保留完整数学单元；纯排版空白不挤占差异窗口，并折叠纯文本与简单公式的等价替换。 */
+export function correctionDiffParts(before: string, after: string): CorrectionDiffPart[] | null {
+  const left = correctionComparisonUnits(before)
+  const right = correctionComparisonUnits(after)
+  let start = 0
+  while (start < left.length && start < right.length && left[start].key === right[start].key) start++
+  let end = 0
+  while (end < left.length - start && end < right.length - start && left[left.length - end - 1].key === right[right.length - end - 1].key) end++
+  const middle = middleDiff(left.slice(start, left.length - end), right.slice(start, right.length - end))
+  if (!middle) return null
+  const parts: CorrectionDiffPart[] = []
+  appendPart(parts, 'same', originalUnits(left.slice(0, start)), originalUnits(right.slice(0, start)))
+  for (const part of middle) appendPart(parts, part.kind, part.value, part.next)
+  appendPart(parts, 'same', end ? originalUnits(left.slice(left.length - end)) : '', end ? originalUnits(right.slice(right.length - end)) : '')
+  return foldEquivalentReplacements(parts)
+}
+
+const QUESTION_PREFIX_RE = /^\s*[0-9０-９]{1,3}\s*(?:[.．](?![0-9０-９])|[、)])\s*/
+
+function boundaryAtomTolerance(lineCount: number, hasOptionalPrefix: boolean): number {
+  return Math.max(0, lineCount - 1) + (hasOptionalPrefix ? 5 : 0)
+}
+
+/** 仅依据字段、分段与预计算行键长过滤后的线性等价键对比确认重复题干，不以原因文案猜测，题号剥离排除小数与全角数字。 */
+export function detectDuplicateStem(field: string, before: string, after: string): DuplicateStemMatch | null {
+  if (field !== 'stem_text') return null
+  if (after.replace(/\s+/g, '').length < 6) return null
+
+  const separators = Array.from(before.matchAll(/\r?\n+/g))
+  if (!separators.length) return null
+
+  const ranges: { start: number; end: number; keyCount: number }[] = []
+  let cursor = 0
+  for (const match of separators) {
+    const end = match.index ?? cursor
+    ranges.push({ start: cursor, end, keyCount: atomKeys(before.slice(cursor, end)).length })
+    cursor = end + match[0].length
+  }
+  ranges.push({ start: cursor, end: before.length, keyCount: atomKeys(before.slice(cursor)).length })
+
+  const prefixKeys = new Array<number>(ranges.length + 1).fill(0)
+  for (let i = 0; i < ranges.length; i++) prefixKeys[i + 1] = prefixKeys[i] + ranges[i].keyCount
+  const totalKeys = prefixKeys[ranges.length]
+
+  const afterKeys = atomKeys(after)
+  const target = afterKeys.length
+  const checkedEmptySpan = new Set<number>()
+
+  for (let split = 1; split < ranges.length; split++) {
+    const leftCount = prefixKeys[split]
+    const rightCount = totalKeys - leftCount
+    if (!leftCount || !rightCount) continue
+
+    const leftSlack = boundaryAtomTolerance(split, true)
+    const rightSlack = boundaryAtomTolerance(ranges.length - split, true)
+    if (leftCount < target - leftSlack || leftCount > target + leftSlack) continue
+    if (rightCount < target - rightSlack || rightCount > target + rightSlack) continue
+
+    if (ranges[split - 1].keyCount === 0 && checkedEmptySpan.has(leftCount)) continue
+    checkedEmptySpan.add(leftCount)
+
+    const first = before.slice(0, ranges[split - 1].end)
+    const second = before.slice(ranges[split].start)
+    if (!first.trim() || !second.trim()) continue
+
+    const exactLeft = Math.abs(leftCount - target) <= boundaryAtomTolerance(split, false)
+    const exactRight = Math.abs(rightCount - target) <= boundaryAtomTolerance(ranges.length - split, false)
+
+    if (exactLeft && keysEqual(atomKeys(first), afterKeys) && keysEqual(atomKeys(second.replace(QUESTION_PREFIX_RE, '')), afterKeys)) {
+      return { kept: after, deleted: second }
+    }
+    if (exactRight && keysEqual(atomKeys(second), afterKeys) && keysEqual(atomKeys(first.replace(QUESTION_PREFIX_RE, '')), afterKeys)) {
+      return { kept: after, deleted: first }
+    }
+  }
+  return null
 }

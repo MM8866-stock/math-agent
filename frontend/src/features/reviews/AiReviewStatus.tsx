@@ -357,11 +357,17 @@ function TranscriptionReviewDetails({
 
 function AppliedRepairSummary({ applied, historical }: { applied: Record<string, unknown>[]; historical: boolean }) {
   if (!applied.length) return null
-  return <section aria-label={historical ? '历史已应用的原文修正' : '已应用的原文修正'} className="mt-3 space-y-3">
-    <h4 className="font-medium">{historical ? '历史修复记录' : '已保存的原文修复'}</h4>
-    <ul className="space-y-3">{applied.map((item, index) => <li key={`${text(item.field)}:${index}`} className="min-w-0 rounded border border-current/15 p-2">
-      <p className="whitespace-pre-wrap break-words font-medium">{fieldLabel(item.field).replace('字段', '')}：{text(item.reason)}</p>
-      <AiReviewCorrectionDiff field={text(item.field)} before={item.before} after={item.after} historical={historical} />
+  return <section aria-label={historical ? '历史已应用的原文修正' : '已应用的原文修正'} className="mt-3 space-y-2">
+    {historical ? null : <h4 className="font-medium">已保存的原文修复</h4>}
+    <ul className="space-y-2">{applied.map((item, index) => <li key={`${text(item.field)}:${index}`} className="min-w-0 rounded border border-slate-200 bg-white p-2.5">
+      <AiReviewCorrectionDiff
+        field={text(item.field)}
+        before={item.before}
+        after={item.after}
+        historical={historical}
+        reason={text(item.reason)}
+        evidence={text(record(item.evidence)?.observation)}
+      />
     </li>)}</ul>
   </section>
 }
@@ -441,9 +447,19 @@ function statusLabel(status: unknown): string {
     case 'passed': return 'AI审核通过'
     case 'needs_review': return 'AI审核发现疑问，需人工二次审核'
     case 'failed': return 'AI审核失败，未确认通过'
-    case 'stale': return 'AI审核结果已过期，不能代表当前内容'
+    case 'stale': return 'AI 历史审核'
     default: return 'AI审核状态未知，未确认通过'
   }
+}
+
+function ReviewHeader({ historical, title }: { historical: boolean; title: string }) {
+  if (!historical) return <h3 className="font-semibold">{title}</h3>
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <h3 className="font-semibold text-slate-900">AI 历史审核</h3>
+      <span className="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-800">已过期</span>
+    </div>
+  )
 }
 
 /** 独立于历史双路识别的只读审核摘要，不参与按钮权限或审核门禁。 */
@@ -503,9 +519,11 @@ export function AiReviewStatus({ review, solutionFiguresPending = false }: AiRev
   const passed = data.status === 'passed'
   const pendingFigureReview = passed && solutionFiguresPending
   const heading = pendingFigureReview ? 'AI 初审通过，解析配图待人工复审' : statusLabel(data.status)
-  const statusColor = passed && !pendingFigureReview
-    ? 'border-emerald-200 bg-emerald-50 text-emerald-950'
-    : 'border-amber-200 bg-amber-50 text-amber-950'
+  const statusColor = historical
+    ? 'border-slate-200 bg-white text-slate-900'
+    : passed && !pendingFigureReview
+      ? 'border-emerald-200 bg-emerald-50 text-emerald-950'
+      : 'border-amber-200 bg-amber-50 text-amber-950'
 
   if (transcription && result) {
     const v5 = savedRepairSchema(result)
@@ -515,24 +533,32 @@ export function AiReviewStatus({ review, solutionFiguresPending = false }: AiRev
     const highlights = reviewHighlights(result, otherIssues, concerns, !v5, [...pending.map((item) => item.field), ...(regeneration ? ['solution_text', 'transcription'] : [])])
       .filter((item) => !pending.some((entry) => pendingFieldLabel(entry.field).replace('字段', '') === item.field && entry.message === item.message))
     const hasSuggestions = !v5 && records(result.corrections).length > 0
-    const summary = historical
-      ? `历史记录：当时已修复${applied.length}项${pending.length ? `，另有${pending.length}项未自动修复` : ''}；不代表当前内容。`
-      : `已修复${applied.length}项${pending.length ? `，剩${pending.length}项无法自动修复` : ''}${applied.length ? '，修复内容已保存。' : '。'}`
+    const summary = `已修复${applied.length}项${pending.length ? `，剩${pending.length}项无法自动修复` : ''}${applied.length ? '，修复内容已保存。' : '。'}`
     const transcriptionHeading = passed && regeneration && !pendingFigureReview
       ? 'AI审核通过，解析待重生成'
       : data.status === 'needs_review' ? '发现识别差异，请核对' : heading
     return <section aria-label="AI审核" className={`mt-4 rounded-lg border p-3 text-sm ${statusColor}`}>
-      <h3 className="font-semibold">{transcriptionHeading}</h3>
-      {applied.length || pending.length ? <p className="mt-2 font-medium">{summary}</p> : null}
-      {historical && !applied.length && !pending.length ? <p className="mt-2">以下仅为历史审核记录，不能代表当前内容已修复或当前审核结论。</p> : null}
-      {regeneration ? <section aria-label={historical ? '历史解析重生成标记' : '解析待重生成'} className="mt-2 rounded border border-amber-300 bg-amber-50 p-2 text-amber-950">
-        <p className="font-medium">{historical ? '历史标记：解析待重生成（不代表当前内容）' : '解析已标记，留待后续 AI 重生成'}</p>
+      <ReviewHeader historical={historical} title={transcriptionHeading} />
+      {historical ? (
+        <p className="mt-1.5 text-xs text-slate-600">
+          {applied.length || pending.length
+            ? `当时已修复 ${applied.length} 项${pending.length ? `，另有 ${pending.length} 项未自动修复` : ''}；旧版本记录，不代表当前内容，请以当前正文核对。`
+            : '旧版本记录，不代表当前内容，请以当前正文核对。'}
+        </p>
+      ) : applied.length || pending.length ? (
+        <p className="mt-2 font-medium">{summary}</p>
+      ) : null}
+      {regeneration ? <section
+        aria-label={historical ? '历史解析重生成标记' : '解析待重生成'}
+        className={`mt-2 rounded border p-2 ${historical ? 'border-slate-200 bg-slate-50 text-slate-900' : 'border-amber-300 bg-amber-50 text-amber-950'}`}
+      >
+        <p className="font-medium">{historical ? '当时标记：解析待重生成' : '解析已标记，留待后续 AI 重生成'}</p>
         <p className="mt-1 whitespace-pre-wrap break-words">{text(regeneration.reason)}</p>
-        <p className="mt-1 text-xs">仅记录后续处理需求；本次未生成、未修复解析，也不代表解析已验证正确。</p>
+        <p className="mt-1 text-xs">{historical ? '仅记录后续处理需求；当时未生成、未修复解析，也不代表解析已验证正确。' : '仅记录后续处理需求；本次未生成、未修复解析，也不代表解析已验证正确。'}</p>
       </section> : null}
       <AppliedRepairSummary applied={applied} historical={historical} />
       {pending.length ? <section aria-label={historical ? '历史无法自动修复原因' : '无法自动修复原因'} className="mt-3">
-        <h4 className="font-medium">{historical ? '当时未自动修复的原因' : '剩余无法自动修复的原因'}</h4>
+        <h4 className="font-medium">{historical ? '当时未自动修复原因' : '剩余无法自动修复的原因'}</h4>
         <ul className="mt-1 space-y-2">{pending.map((item, index) => <li key={`${item.field}:${item.code}:${index}`} className="whitespace-pre-wrap break-words">
           <span className="font-medium">{pendingFieldLabel(item.field)}：</span>{readableMessage(item.message) || '审核记录未提供具体原因，未确认自动修复。'}
         </li>)}</ul>
@@ -542,7 +568,7 @@ export function AiReviewStatus({ review, solutionFiguresPending = false }: AiRev
           {item.field ? <span className="font-medium">{item.field}：{item.uncertain ? '待确认 · ' : ''}</span> : null}{item.message}
         </li>)}
       </ul> : !passed && !historical && !pending.length ? <p className="mt-2">未提供具体疑问，请对照原图核对。</p> : null}
-      {hasSuggestions ? <p className="mt-2 text-xs">{historical ? '历史建议不代表已保存或当前待应用的修复。' : '修正建议尚未应用，请核对后编辑。'}</p> : null}
+      {hasSuggestions ? <p className="mt-2 text-xs">{historical ? '当时建议未自动应用，请对照原图核对。' : '修正建议尚未应用，请核对后编辑。'}</p> : null}
       <details className="mt-2">
         <summary className="cursor-pointer text-xs">审核详情</summary>
         <TranscriptionReviewDetails
@@ -561,12 +587,14 @@ export function AiReviewStatus({ review, solutionFiguresPending = false }: AiRev
 
   return (
     <section aria-label="AI审核" className={`mt-4 rounded-lg border p-3 text-sm ${statusColor}`}>
-      <h3 className="font-semibold">{heading}</h3>
-      <p className="mt-1 text-xs">{transcriptionFlow
-        ? '以下是已保存内容的图文一致性审核记录，不包含未保存修改。'
-        : result
-          ? '以下是已保存内容的历史AI审核记录，不包含未保存修改；历史审核状态与答案、解析的生成来源分别展示。'
-          : '以下展示已保存的历史或兼容审核摘要，不包含未保存修改；保留原检查结论，不代表新版图文一致性审核。'}</p>
+      <ReviewHeader historical={historical} title={heading} />
+      <p className={`mt-1 text-xs ${historical ? 'text-slate-600' : ''}`}>{historical
+        ? '旧版本记录，不代表当前内容，请以当前正文核对。'
+        : transcriptionFlow
+          ? '以下是已保存内容的图文一致性审核记录，不包含未保存修改。'
+          : result
+            ? '以下是已保存内容的历史AI审核记录，不包含未保存修改；历史审核状态与答案、解析的生成来源分别展示。'
+            : '以下展示已保存的历史或兼容审核摘要，不包含未保存修改；保留原检查结论，不代表新版图文一致性审核。'}</p>
       {metadata ? <p className="mt-1 break-words text-xs">{metadata}</p> : null}
       {verificationTriggered && !verificationVerified ? (
         <SecondaryVerificationNotice

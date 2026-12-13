@@ -75,7 +75,7 @@ describe('AiReviewStatus', () => {
     ['passed', 'AI审核通过'],
     ['needs_review', 'AI审核发现疑问，需人工二次审核'],
     ['failed', 'AI审核失败，未确认通过'],
-    ['stale', 'AI审核结果已过期，不能代表当前内容'],
+    ['stale', 'AI 历史审核'],
   ] as const)('状态 %s 显示为「%s」', (status, label) => {
     render(<AiReviewStatus review={{ status } as AiReviewDto} />)
     expect(within(screen.getByRole('region', { name: 'AI审核' })).getByText(label)).toBeVisible()

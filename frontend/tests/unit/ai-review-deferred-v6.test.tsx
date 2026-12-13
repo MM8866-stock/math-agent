@@ -47,8 +47,8 @@ describe('v6 解析独立延期标记', () => {
 
   it('历史标记不能表示当前通过', () => {
     show(result(), 'stale')
-    expect(screen.getByText('AI审核结果已过期，不能代表当前内容')).toBeVisible()
-    expect(screen.getByRole('region', { name: '历史解析重生成标记' })).toHaveTextContent('不代表当前内容')
+    expect(screen.getByText('AI 历史审核')).toBeVisible()
+    expect(screen.getByRole('region', { name: '历史解析重生成标记' })).toHaveTextContent('当时标记：解析待重生成')
     expect(screen.queryByText('AI审核通过，解析待重生成')).not.toBeInTheDocument()
   })
 

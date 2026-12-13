@@ -31,7 +31,7 @@ describe('审核差异统一过滤可确认的格式噪声', () => {
   ])('纯格式变化不标色，仍有原始完整记录：%s', (before, after) => {
     const { container } = render(<AiReviewCorrectionDiff field="solution_text" before={before} after={after} />)
     expect(container.querySelector('del,ins')).toBeNull()
-    expect(container).toHaveTextContent('仅有排版调整')
+    expect(container).toHaveTextContent('仅公式或排版格式调整')
     expect(container.querySelector('details')).not.toBeNull()
   })
 
@@ -75,7 +75,7 @@ describe('审核差异统一过滤可确认的格式噪声', () => {
   ])('真实内容和无法确认的变化不被过滤：%s', (before, after) => {
     const { container } = render(<AiReviewCorrectionDiff field="solution_text" before={before} after={after} />)
     expect(container.querySelector('del,ins')).not.toBeNull()
-    expect(container).not.toHaveTextContent('仅有排版调整')
+    expect(container).not.toHaveTextContent('仅公式或排版格式调整')
   })
 
   it('混合中文空格、换行与公式排版时，仅突出真实文字和数学内容', () => {
@@ -101,7 +101,7 @@ describe('审核差异统一过滤可确认的格式噪声', () => {
     const after = '中文解析。'
     const record = { before, after }
     const { container } = render(<AiReviewCorrectionDiff field="solution_text" {...record} />)
-    const details = container.querySelector('details')!
+    const details = container.querySelector('details:last-of-type')!
     expect(details.querySelector('p + div')?.textContent).toBe(before)
     expect(record).toEqual({ before, after })
   })
@@ -109,7 +109,7 @@ describe('审核差异统一过滤可确认的格式噪声', () => {
   it.each(['stem_text', 'answer_text', 'solution_text', 'notes_text'])('文本字段共用同一格式比较：%s', (field) => {
     const { container } = render(<AiReviewCorrectionDiff field={field} before={String.raw`中 文 $\dfrac { x } { 2 }$`} after={String.raw`中文\[\frac{x}{2}\]`} />)
     expect(container.querySelector('del,ins')).toBeNull()
-    expect(container).toHaveTextContent('仅有排版调整')
+    expect(container).toHaveTextContent('仅公式或排版格式调整')
   })
 
   it.each([
@@ -118,7 +118,7 @@ describe('审核差异统一过滤可确认的格式噪声', () => {
   ] as const)('结构化字段共用同一公式比较：%s', (field, before, after) => {
     const { container } = render(<AiReviewCorrectionDiff field={field} before={before} after={after} />)
     expect(container.querySelector('del,ins')).toBeNull()
-    expect(container).toHaveTextContent('仅有排版调整')
+    expect(container).toHaveTextContent('仅公式或排版格式调整')
   })
 
   it.each([
@@ -128,7 +128,7 @@ describe('审核差异统一过滤可确认的格式噪声', () => {
   ])('正文 ASCII 标点的全半角字宽不标色且完整记录保真：%s', (before, after) => {
     const { container } = render(<AiReviewCorrectionDiff field="solution_text" before={before} after={after} />)
     expect(container.querySelector('del,ins')).toBeNull()
-    const original = container.querySelectorAll('details > div')
+    const original = container.querySelectorAll('details:last-of-type p + div')
     expect([...original].map((node) => node.textContent)).toEqual([before, after])
   })
 
@@ -166,5 +166,20 @@ describe('审核差异统一过滤可确认的格式噪声', () => {
     rerender(<AiReviewCorrectionDiff field="solution_text" before="中文新结论。" after="中文结论。" />)
     expect(highlighted(container, 'del')).toBe('新')
     expect(container.querySelector('ins')).toBeNull()
+  })
+})
+
+describe('题干中的普通文本与公式', () => {
+  it('仅高亮实质变化，保留简单公式的完整渲染', () => {
+    const { container } = render(<AiReviewCorrectionDiff field="stem_text" before="若 AD=2c，则 BC=2。" after="若 $AD=2c$，则 $BC=3$。" />)
+    expect(highlighted(container, 'del')).toBe('BC=2')
+    expect([...container.querySelectorAll('ins annotation')].map((x) => x.textContent)).toEqual(['BC=3'])
+  })
+
+  it.each(['5', '５'])('不能把小数 2.%s 的整数部分当题号去掉', (digit) => {
+    const after = digit + '倍的长度为多少？'
+    const { container } = render(<AiReviewCorrectionDiff field="stem_text" before={after + '\n2.' + after} after={after} />)
+    expect(container).not.toHaveTextContent('删除重复题干')
+    expect(container.querySelector('del')).not.toBeNull()
   })
 })

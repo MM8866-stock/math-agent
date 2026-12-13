@@ -173,7 +173,7 @@ describe('按卷审核与拒绝题重生成', () => {
 
   it.each([
     { number: 23, initialRect: [45, 180, 305, 470], approvedAiStatus: 'passed', approvedHeading: 'AI审核通过' },
-    { number: 27, initialRect: [74, 395, 313, 745], approvedAiStatus: 'stale', approvedHeading: 'AI审核结果已过期，不能代表当前内容' },
+    { number: 27, initialRect: [74, 395, 313, 745], approvedAiStatus: 'stale', approvedHeading: 'AI 历史审核' },
   ])('第 $number 题在 AI 通过后显示解析配图待复审，人工通过后移除提示', async ({ number, initialRect, approvedAiStatus, approvedHeading }) => {
     const item = row(number)
     const state = serve([item])
@@ -229,7 +229,7 @@ describe('按卷审核与拒绝题重生成', () => {
     render(<PaperReviewCenter initialPaperId={PAPER} />)
     await userEvent.setup().click(await screen.findByRole('button', { name: '审核题目' }))
     const editor = within(await screen.findByRole('region', { name: '候选题编辑' }))
-    expect(await editor.findByRole('heading', { name: 'AI审核结果已过期，不能代表当前内容' })).toBeVisible()
+    expect(await editor.findByRole('heading', { name: 'AI 历史审核' })).toBeVisible()
     expect(editor.queryByText(FIGURE_REVIEW_PENDING)).not.toBeInTheDocument()
   })
 
