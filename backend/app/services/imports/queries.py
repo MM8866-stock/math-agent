@@ -1,10 +1,21 @@
 """导入中心的安全查询投影。"""
 
+import uuid
 from typing import Literal
 
 from sqlalchemy import and_, func, not_, or_, select, tuple_
 
-from app.models import ImportBatch, ImportJob, ImportJobStatus, Paper, ProcessingArtifact, File
+from app.models import (
+    File,
+    ImportBatch,
+    ImportBatchExecutionStatus,
+    ImportBatchItem,
+    ImportBatchItemStatus,
+    ImportJob,
+    ImportJobStatus,
+    Paper,
+    ProcessingArtifact,
+)
 from app.services.imports.ai_review_recovery import ai_review_retryable_counts
 from app.services.imports.control import retry_projections_for_jobs
 from app.services.questions.source_review import (
@@ -59,15 +70,84 @@ def _visible_import_jobs_statement(identity, *, source=None, title=None):
     return statement
 
 
+def _queued_batch_retry_clause():
+    """原失败任务对应的批次条目已重新入队且批次运行中；EXISTS 保证严格布尔值。"""
+    return and_(
+        ImportJob.status == ImportJobStatus.failed,
+        select(ImportBatchItem.id)
+        .join(ImportBatch, ImportBatch.id == ImportBatchItem.batch_id)
+        .where(
+            ImportBatchItem.batch_id == ImportJob.batch_id,
+            ImportBatch.execution_status == ImportBatchExecutionStatus.running,
+            ImportBatchItem.status == ImportBatchItemStatus.queued,
+            or_(
+                ImportBatchItem.job_id == ImportJob.id,
+                and_(
+                    ImportBatchItem.job_id.is_(None),
+                    ImportBatchItem.paper_id == ImportJob.paper_id,
+                ),
+            ),
+        )
+        .correlate(ImportJob)
+        .exists(),
+    )
+
+
+async def _queued_batch_retry_job_ids(db, rows) -> set[uuid.UUID]:
+    """返回所属批次运行中且条目已重新入队的原失败任务 ID 集合，无候选时不查库。"""
+    candidates = [
+        job for job, _paper in rows
+        if job.status == ImportJobStatus.failed and job.batch_id is not None
+    ]
+    if not candidates:
+        return set()
+    batch_ids = {job.batch_id for job in candidates}
+    queued_items = (
+        await db.execute(
+            select(ImportBatchItem.batch_id, ImportBatchItem.job_id, ImportBatchItem.paper_id)
+            .join(ImportBatch, ImportBatch.id == ImportBatchItem.batch_id)
+            .where(
+                ImportBatchItem.batch_id.in_(batch_ids),
+                ImportBatch.execution_status == ImportBatchExecutionStatus.running,
+                ImportBatchItem.status == ImportBatchItemStatus.queued,
+            )
+        )
+    ).all()
+    if not queued_items:
+        return set()
+    queued_by_job_id = {
+        (batch_id, item_job_id)
+        for batch_id, item_job_id, _paper_id in queued_items
+        if item_job_id is not None
+    }
+    queued_unlinked_by_paper = {
+        (batch_id, paper_id)
+        for batch_id, item_job_id, paper_id in queued_items
+        if item_job_id is None and paper_id is not None
+    }
+    return {
+        job.id
+        for job in candidates
+        if (job.batch_id, job.id) in queued_by_job_id
+        or (job.batch_id, job.paper_id) in queued_unlinked_by_paper
+    }
+
+
 async def _import_jobs_summary(db, *, identity, source=None, title=None) -> dict[str, int]:
     """统计当前可见范围（按来源/标题）的全局任务状态数，不受分页与状态快筛限制。"""
     review_pending = _review_pending_clause()
+    queued_batch_retry = _queued_batch_retry_clause()
     completed = and_(ImportJob.status == ImportJobStatus.succeeded, not_(review_pending))
     row = (
         await db.execute(
             _visible_import_jobs_statement(identity, source=source, title=title).with_only_columns(
                 func.count(ImportJob.id)
-                .filter(ImportJob.status.in_((ImportJobStatus.queued, ImportJobStatus.running)))
+                .filter(
+                    or_(
+                        ImportJob.status.in_((ImportJobStatus.queued, ImportJobStatus.running)),
+                        queued_batch_retry,
+                    )
+                )
                 .label("active_count"),
                 func.count(ImportJob.id)
                 .filter(ImportJob.status == ImportJobStatus.awaiting_region_review)
@@ -76,7 +156,7 @@ async def _import_jobs_summary(db, *, identity, source=None, title=None) -> dict
                 .filter(and_(ImportJob.status == ImportJobStatus.succeeded, review_pending))
                 .label("review_pending_count"),
                 func.count(ImportJob.id)
-                .filter(ImportJob.status == ImportJobStatus.failed)
+                .filter(and_(ImportJob.status == ImportJobStatus.failed, not_(queued_batch_retry)))
                 .label("failed_count"),
                 func.count(ImportJob.id)
                 .filter(completed)
@@ -100,8 +180,16 @@ async def list_import_jobs(
 ):
     """按来源、完成分组、状态和标题过滤后分页，保留原有可见范围并返回全局汇总计数。"""
     statement = _visible_import_jobs_statement(identity, source=source, title=title)
+    queued_batch_retry = _queued_batch_retry_clause()
     if status == "active":
-        statement = statement.where(ImportJob.status.in_((ImportJobStatus.queued, ImportJobStatus.running)))
+        statement = statement.where(
+            or_(
+                ImportJob.status.in_((ImportJobStatus.queued, ImportJobStatus.running)),
+                queued_batch_retry,
+            )
+        )
+    elif status == "failed":
+        statement = statement.where(and_(ImportJob.status == ImportJobStatus.failed, not_(queued_batch_retry)))
     elif status:
         statement = statement.where(ImportJob.status == status)
     if completion is not None:
@@ -114,6 +202,7 @@ async def list_import_jobs(
     retryable = await ai_review_retryable_counts(db, rows, identity=identity)
     recovery = await _recovery_projections(db, rows, identity)
     retry_projections = await retry_projections_for_jobs(db, rows, identity=identity)
+    queued_batch_retry_ids = await _queued_batch_retry_job_ids(db, rows)
     return {
         "items": [
             _serialize(
@@ -123,6 +212,7 @@ async def list_import_jobs(
                 recovery=recovery[job.id],
                 retry_action=retry_projections.get(job.id, ("none", None))[0],
                 retry_target=retry_projections.get(job.id, ("none", None))[1],
+                batch_retry_queued=job.id in queued_batch_retry_ids,
             )
             for job, paper in rows
         ],
@@ -158,6 +248,7 @@ async def get_import_job(db, job_id, *, identity):
     recovery = await _recovery_projections(db, [(job, paper)], identity)
     retry_projections = await retry_projections_for_jobs(db, [(job, paper)], identity=identity)
     retry_action, retry_target = retry_projections.get(job.id, ("none", None))
+    queued_batch_retry_ids = await _queued_batch_retry_job_ids(db, [(job, paper)])
     return _serialize(
         job,
         paper,
@@ -165,6 +256,7 @@ async def get_import_job(db, job_id, *, identity):
         recovery=recovery[job.id],
         retry_action=retry_action,
         retry_target=retry_target,
+        batch_retry_queued=job.id in queued_batch_retry_ids,
     )
 
 
@@ -214,7 +306,7 @@ async def _recovery_projections(db, rows, identity):
     return result
 
 
-def _serialize(job, paper, *, ai_review_retryable_count=0, recovery=None, retry_action="none", retry_target=None):
+def _serialize(job, paper, *, ai_review_retryable_count=0, recovery=None, retry_action="none", retry_target=None, batch_retry_queued: bool = False):
     inputs = job.stage_inputs or {}
     strategy = inputs.get("recognition_strategy")
     review_policy = inputs.get("review_policy")
@@ -223,4 +315,4 @@ def _serialize(job, paper, *, ai_review_retryable_count=0, recovery=None, retry_
     phase = workflow(job)
     if phase is not None:
         extra["workflow"] = phase
-    return {**extra, "id": job.id, "trace_id": job.trace_id, "batch_id": job.batch_id, "paper_id": paper.id, "paper_title": paper.paper_title, "source": paper.source_provider, "status": job.status.value, "stage": job.current_stage.value if job.current_stage else None, "progress": float(job.progress), "error_code": job.error_code, "created_at": job.created_at, "started_at": job.started_at, "finished_at": job.finished_at, "retry_count": job.retry_count, "cancel_requested": job.cancel_requested, "stage_states": job.stage_states, "recognition_mode": inputs.get("recognition_mode"), "recognition_strategy": strategy if isinstance(strategy, str) else None, "review_policy": review_policy if isinstance(review_policy, str) else None, "pipeline_version": inputs.get("pipeline_version") or "legacy_markdown", "review_mode": inputs.get("review_mode") or "manual", "source_edition": inputs.get("source_edition"), "recognition_evaluation": inputs.get("recognition_evaluation") is True, "ai_review_retryable_count": ai_review_retryable_count, "retry_action": retry_action, "retry_target": retry_target}
+    return {**extra, "id": job.id, "trace_id": job.trace_id, "batch_id": job.batch_id, "paper_id": paper.id, "paper_title": paper.paper_title, "source": paper.source_provider, "status": job.status.value, "stage": job.current_stage.value if job.current_stage else None, "progress": float(job.progress), "error_code": job.error_code, "created_at": job.created_at, "started_at": job.started_at, "finished_at": job.finished_at, "retry_count": job.retry_count, "cancel_requested": job.cancel_requested, "stage_states": job.stage_states, "recognition_mode": inputs.get("recognition_mode"), "recognition_strategy": strategy if isinstance(strategy, str) else None, "review_policy": review_policy if isinstance(review_policy, str) else None, "pipeline_version": inputs.get("pipeline_version") or "legacy_markdown", "review_mode": inputs.get("review_mode") or "manual", "source_edition": inputs.get("source_edition"), "recognition_evaluation": inputs.get("recognition_evaluation") is True, "ai_review_retryable_count": ai_review_retryable_count, "retry_action": retry_action, "retry_target": retry_target, "batch_retry_queued": bool(batch_retry_queued)}

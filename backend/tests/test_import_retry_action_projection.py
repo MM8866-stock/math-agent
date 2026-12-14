@@ -17,9 +17,16 @@ from app.models import (
     ImportJobStatus,
     ImportJobType,
 )
+from sqlalchemy import not_, select
+from sqlalchemy.dialects import postgresql
+
 from app.services.imports import ai_review_recovery, batch_execution
 from app.services.imports.control import retry_projections_for_jobs
-from app.services.imports.queries import _serialize
+from app.services.imports.queries import (
+    _queued_batch_retry_clause,
+    _queued_batch_retry_job_ids,
+    _serialize,
+)
 from app.services.imports.recognition import PIPELINE_MINERU_REGION, PIPELINE_ZJW_QUESTION
 from app.services.imports.stages.prepare_pdf import ImportStageSuperseded
 from app.utils.errors import BusinessError, ErrorCode
@@ -436,3 +443,73 @@ def test_serialize_includes_retry_action_and_target():
     payload = _serialize(job, _paper(job.paper_id), retry_action="batch_item", retry_target=target)
     assert payload["retry_action"] == "batch_item"
     assert payload["retry_target"] == target
+    assert payload["batch_retry_queued"] is False
+
+    queued_payload = _serialize(job, _paper(job.paper_id), batch_retry_queued=True)
+    assert queued_payload["batch_retry_queued"] is True
+
+
+class _QueuedItemsDb:
+    def __init__(self, rows=()):
+        self._rows = list(rows)
+        self.execute_calls = 0
+        self.last_statement = None
+
+    async def execute(self, statement):
+        self.execute_calls += 1
+        self.last_statement = statement
+        return _ExecuteResult(self._rows)
+
+
+@pytest.mark.asyncio
+async def test_queued_batch_retry_job_ids_skips_db_when_no_batch_failed_candidates():
+    db = _QueuedItemsDb()
+    running_job = _job(status=ImportJobStatus.running, batch_id=uuid.uuid4())
+    local_failed = _job(status=ImportJobStatus.failed, batch_id=None)
+
+    matched = await _queued_batch_retry_job_ids(
+        db,
+        [(running_job, _paper(running_job.paper_id)), (local_failed, _paper(local_failed.paper_id))],
+    )
+
+    assert matched == set()
+    assert db.execute_calls == 0
+
+
+@pytest.mark.asyncio
+async def test_queued_batch_retry_job_ids_matches_job_id_or_unlinked_paper_id():
+    batch_id = uuid.uuid4()
+    other_batch_id = uuid.uuid4()
+    linked_job = _job(status=ImportJobStatus.failed, batch_id=batch_id)
+    unlinked_job = _job(status=ImportJobStatus.failed, batch_id=batch_id)
+    stale_other_job = _job(status=ImportJobStatus.failed, batch_id=other_batch_id)
+
+    db = _QueuedItemsDb(
+        rows=[
+            (batch_id, linked_job.id, linked_job.paper_id),
+            (batch_id, None, unlinked_job.paper_id),
+            (other_batch_id, uuid.uuid4(), stale_other_job.paper_id),
+        ]
+    )
+    matched = await _queued_batch_retry_job_ids(
+        db,
+        [
+            (linked_job, _paper(linked_job.paper_id)),
+            (unlinked_job, _paper(unlinked_job.paper_id)),
+            (stale_other_job, _paper(stale_other_job.paper_id)),
+        ],
+    )
+
+    assert matched == {linked_job.id, unlinked_job.id}
+    assert db.execute_calls == 1
+    sql = str(db.last_statement.compile(dialect=postgresql.dialect()))
+    assert "execution_status" in sql
+    assert "import_batch_items.status" in sql
+
+
+def test_queued_batch_retry_clause_uses_correlated_exists_without_outer_batch():
+    clause = not_(_queued_batch_retry_clause())
+    sql = str(select(clause).compile(dialect=postgresql.dialect()))
+    assert "EXISTS" in sql
+    assert "import_batches.execution_status" in sql
+    assert "import_batch_items.job_id IS NULL" in sql
