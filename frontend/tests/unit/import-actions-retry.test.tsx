@@ -133,4 +133,21 @@ describe('失败任务重试入口按服务端投影切换', () => {
     renderActions({ status: 'failed', retry_action: 'batch_item', batch_id: 'batch-1', retry_target: null })
     expect(screen.queryByRole('button', { name: '重试失败阶段' })).not.toBeInTheDocument()
   })
+
+  it('batch_retry_queued 为 true 时隐藏重试和管理员终态操作按钮', () => {
+    renderActions(
+      {
+        status: 'failed',
+        batch_retry_queued: true,
+        retry_action: 'none',
+        batch_id: 'batch-1',
+        ai_review_retryable_count: 2,
+      },
+      { admin: true },
+    )
+    expect(screen.queryByRole('button', { name: '重试失败阶段' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '重新审核失败题' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '重新解析' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '删除导入' })).not.toBeInTheDocument()
+  })
 })

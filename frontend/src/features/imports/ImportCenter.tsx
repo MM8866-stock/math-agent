@@ -38,7 +38,7 @@ import { replaceQueryParams } from '@/lib/browser-url'
 import { useLatestRequest } from '@/lib/hooks/useLatestRequest'
 import { usePolling } from '@/lib/hooks/usePolling'
 import { batchItemRetryError, toErrorView } from '@/lib/view-models/errors'
-import { importCompletionGroup, questionReviewPending } from '@/lib/view-models/imports'
+import { importCompletionGroup, isBatchRetryQueued, questionReviewPending } from '@/lib/view-models/imports'
 import { canRetryImportJob, type ImportAction } from './ImportActions'
 import { BatchManifest, type BatchActionArgs } from './BatchManifest'
 import { BatchList } from './BatchList'
@@ -147,6 +147,10 @@ function syncImportUrl(nextFilters: ImportListParams) {
   })
 }
 
+function isJobActive(job: Pick<ImportJobDto, 'status' | 'batch_retry_queued'>): boolean {
+  return ['queued', 'running'].includes(job.status) || isBatchRetryQueued(job)
+}
+
 /** 渲染导入中心：筛选、汇总、任务列表、采集进度与各类操作确认弹窗。 */
 export function ImportCenter({ initialJobId = null }: { initialJobId?: string | null }) {
   const router = useRouter()
@@ -201,6 +205,13 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
   const reviewRetryOperations = useRef(new Map<string, string>())
   const singleActionInFlight = useRef(false)
   const previousJobStatuses = useRef(new Map<string, string>())
+  const loadRef = useRef<((
+    nextFilters: ImportListParams,
+    refresh?: boolean,
+    preferredId?: string | null,
+    loadExpandedDetail?: boolean,
+    preserveError?: boolean,
+  ) => Promise<boolean>) | null>(null)
 
   const selectId = useCallback((jobId: string | null) => {
     selectedIdRef.current = jobId
@@ -237,7 +248,13 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
       const result = await getImport(jobId)
       if (request.isCurrent() && selectedIdRef.current === jobId) {
         setDetail(result)
+        setJobs((current) => current.map((item) => (item.id === result.id ? result : item)))
         setDetailError(null)
+        const prevStatus = previousJobStatuses.current.get(result.id)
+        if (prevStatus !== undefined && prevStatus !== result.status && !isJobActive(result)) {
+          previousJobStatuses.current.set(result.id, result.status)
+          void loadRef.current?.(filtersRef.current, false, selectedIdRef.current, false, true)
+        }
       }
       return true
     } catch (loadDetailError) {
@@ -338,6 +355,10 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
       }
     }
   }, [detailRequests, listRequests, loadDetail, selectId])
+
+  useEffect(() => {
+    loadRef.current = load
+  }, [load])
 
   const applyFilters = useCallback((nextFilters: ImportListParams, preferredId: string | null = null) => {
     filtersRef.current = nextFilters
@@ -476,14 +497,22 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
     { intervalMs: 1000 },
   )
 
-  // 当前页或全局存在活跃任务时持续刷新列表与汇总，避免翻页后进度与汇总停留在旧值。
-  const hasActiveJobs = jobs.some((job) => ['queued', 'running'].includes(job.status)) || (summary?.active_count ?? 0) > 0
+  // 展开任务仍在排队/运行时单独刷新详情，避免列表轮询覆盖用户的展开意图。
+  const detailActive = Boolean(
+    selectedId && detail && isJobActive(detail),
+  )
+  // 独立定位的任务可能不在当前列表页，重审后也需持续更新其详情。
+  const standaloneActive = Boolean(standaloneDetail && isJobActive(standaloneDetail))
+  // 当前页、展开详情、独立详情或全局存在活跃任务时持续刷新列表与汇总，避免行状态或汇总停留在旧值。
+  const hasActiveJobs = jobs.some(isJobActive) || (summary?.active_count ?? 0) > 0 || detailActive || standaloneActive
 
   // 在浏览器标签页标题上呈现待处理/运行中状态，方便用户切去其他标签页办公时掌握进度。
   useEffect(() => {
     if (typeof document === 'undefined') return
-    const actionableCount = jobs.filter((job) => job.status === 'awaiting_region_review' || job.status === 'failed').length
-    const activeCount = jobs.filter((job) => ['queued', 'running'].includes(job.status)).length
+    const actionableCount = jobs.filter(
+      (job) => job.status === 'awaiting_region_review' || (job.status === 'failed' && !isBatchRetryQueued(job)),
+    ).length
+    const activeCount = jobs.filter(isJobActive).length
     const baseTitle = '导入中心 · MathAgent'
     if (actionableCount > 0) {
       document.title = `(${actionableCount} 待处理) ${baseTitle}`
@@ -504,10 +533,6 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
     { intervalMs: 2000 },
   )
 
-  // 展开任务仍在排队/运行时单独刷新详情，避免列表轮询覆盖用户的展开意图。
-  const detailActive = Boolean(
-    selectedId && detail && ['queued', 'running'].includes(detail.status),
-  )
   usePolling(
     detailActive,
     useCallback(async () => {
@@ -518,8 +543,6 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
     { intervalMs: 2000 },
   )
 
-  // 独立定位的任务可能不在当前列表页，重审后也需持续更新其详情。
-  const standaloneActive = Boolean(standaloneDetail && ['queued', 'running'].includes(standaloneDetail.status))
   usePolling(
     standaloneActive,
     useCallback(async () => {
@@ -529,6 +552,7 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
         const result = await getImport(standaloneDetail.id)
         if (request.isCurrent()) {
           setStandaloneDetail(result)
+          setJobs((current) => current.map((item) => (item.id === result.id ? result : item)))
           setStandaloneError(null)
         }
         return true

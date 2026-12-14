@@ -11,7 +11,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { TaskUsageDrawer } from '@/features/settings/TaskUsageDrawer'
 
 import type { ImportJobDto } from '@/lib/api'
-import { importStatusView, isAiExceptionReview, RULE_ASSEMBLY_STRATEGY, questionReviewLabel, questionReviewPending, stageFailureMessage, toImportView } from '@/lib/view-models/imports'
+import { importStatusView, isAiExceptionReview, isBatchRetryQueued, RULE_ASSEMBLY_STRATEGY, questionReviewLabel, questionReviewPending, stageFailureMessage, toImportView } from '@/lib/view-models/imports'
 import type { StatusTone } from '@/lib/view-models/status'
 import { canRetryImportJob, ImportActions, type ImportAction } from './ImportActions'
 import { ImportPipelineStepper } from './ImportPipelineStepper'
@@ -104,17 +104,19 @@ export function ImportList({
               </td>
             </tr>
           ) : jobs.map((job) => {
-            const view = toImportView(job)
-            // 新版双门禁自动跑完是 succeeded，但试卷要等人审，状态列不能只写「已完成」。
-            const status = importStatusView(job)
             const expanded = expandedId === job.id
             const detailId = `import-detail-${job.id}`
             const rowDetail = detail?.id === job.id ? detail : null
+            // 详情刷新后优先以更新后的 detail 渲染当前行，避免表格行与展开详情出现状态割裂。
+            const rowJob = rowDetail ?? job
+            const view = toImportView(rowJob)
+            // 新版双门禁自动跑完是 succeeded，但试卷要等人审，状态列不能只写「已完成」。
+            const status = importStatusView(rowJob)
 
             return (
               <ImportRow
-                key={job.id}
-                job={job}
+                key={rowJob.id}
+                job={rowJob}
                 title={view.title}
                 sourceLabel={view.sourceLabel}
                 stageLabel={view.stageLabel}
@@ -333,9 +335,15 @@ function ImportRow({
                 </div>
                 <ImportExecutionConfig key={detail.id} jobId={detail.id} />
                 {detail.error_code ? (
-                  <div className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700">
-                    {stageFailureMessage(detail) || '当前阶段处理失败，请查看审计记录或重试失败阶段。'}
-                  </div>
+                  isBatchRetryQueued(detail) ? (
+                    <div className="rounded-lg border border-blue-200 bg-blue-50 p-4 text-sm text-blue-800">
+                      已重新加入批次重试队列，正等待批次依次启动，将在启动后从原失败阶段继续处理。
+                    </div>
+                  ) : (
+                    <div className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700">
+                      {stageFailureMessage(detail) || '当前阶段处理失败，请查看审计记录或重试失败阶段。'}
+                    </div>
+                  )
                 ) : null}
               </section>
             ) : (
@@ -415,6 +423,7 @@ function RowQuickAction({
       </Link>
     )
   }
+  const isFailed = job.status === 'failed' && !isBatchRetryQueued(job)
   const detailButton = (
     <button
       type="button"
@@ -422,12 +431,12 @@ function RowQuickAction({
       onClick={onToggleExpanded}
       onKeyDown={(event) => event.stopPropagation()}
       className={`inline-flex items-center rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors disabled:opacity-50 ${
-        job.status === 'failed'
+        isFailed
           ? 'border-rose-200 bg-rose-50/70 text-rose-700 hover:bg-rose-100'
           : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
       }`}
     >
-      {expanded ? '收起详情' : job.status === 'failed' ? '排查失败' : '查看详情'}
+      {expanded ? '收起详情' : isFailed ? '排查失败' : '查看详情'}
     </button>
   )
   if (!canRetryImportJob(job)) {

@@ -137,6 +137,8 @@ export interface ImportJobDto {
   retry_action?: 'job' | 'batch_item' | 'none'
   /** 当 retry_action 为 batch_item 时返回的目标条目与核对信息。 */
   retry_target?: ImportRetryTargetDto | null
+  /** 组卷网清单失败项已重新入队并正等待批次依次启动（原任务状态暂为 failed）。 */
+  batch_retry_queued?: boolean
   /** 服务端按可恢复技术失败题计数；旧响应缺省按 0 处理。 */
   ai_review_retryable_count?: number
   cancel_requested: boolean

@@ -56,8 +56,28 @@ export interface ImportView {
   canRetry: boolean
 }
 
+/** 组卷网清单失败任务已重新入队并等待批次依次启动；后端暂保留原任务失败状态。 */
+export function isBatchRetryQueued(
+  job: Pick<ImportJobDto, 'status' | 'batch_retry_queued'>,
+): boolean {
+  return job.status === 'failed' && Boolean(job.batch_retry_queued)
+}
+
 /** 把导入任务 DTO 转成视图模型，并按状态推导可取消/可重试。 */
 export function toImportView(dto: ImportJobDto): ImportView {
+  if (isBatchRetryQueued(dto)) {
+    return {
+      id: dto.id,
+      title: dto.paper_title,
+      sourceLabel: sourceLabels[dto.source] || '其他来源',
+      status: importStatusView(dto),
+      stageLabel: '等待批次调度',
+      progressLabel: '排队中',
+      stageDetail: '',
+      canCancel: false,
+      canRetry: false,
+    }
+  }
   const manual = dto.workflow?.phase === 'manual_content_required'
   const humanReview = dto.workflow?.phase === 'question_review'
   const reviewing = !manual && !humanReview && isAiExceptionReview(dto) && dto.stage_states.ai_review?.status === 'running'
@@ -134,6 +154,7 @@ export function importCompletionGroup(job: ImportJobDto): ImportCompletion {
 
 /** 列表与详情共用：新版等人审时不能显示成「已完成」，否则用户以为已入库。 */
 export function importStatusView(job: ImportJobDto): StatusView {
+  if (isBatchRetryQueued(job)) return { label: '排队重试中', tone: 'info' }
   if (job.workflow?.phase === 'manual_content_required') return { label: '待人工补录', tone: 'warning' }
   if (job.workflow?.phase === 'question_review') return { label: '待题目人工审核', tone: 'warning' }
   if (job.workflow?.phase === 'crop_review') return { label: '待人工裁剪核对', tone: 'warning' }

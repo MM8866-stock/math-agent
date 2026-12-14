@@ -306,4 +306,108 @@ describe('失败任务一键重试', () => {
     await waitFor(() => expect(calls).toEqual(['job:job-u1', 'item:item-u2']))
     expect(await screen.findByText('批量重试完成：成功 2 项 / 失败 0 项。')).toBeVisible()
   })
+
+  it('展开详情发现任务已在处理中时，同步更新列表行状态与进度并激活列表轮询', async () => {
+    const staleFailedRow = failedJob('job-desync', {
+      paper_title: '大境中学高三5月调研',
+      progress: 0,
+      stage: 'extracting_questions',
+      stage_states: { extracting_questions: { status: 'failed', finished_count: 20, question_count: 21 } },
+      retry_action: 'batch_item',
+      retry_target: {
+        batch_id: 'batch-1',
+        item_id: 'item-desync',
+        failure_at: '2026-12-14T10:02:00Z',
+        requires_confirmation: false,
+        resumes_batch: true,
+      },
+    })
+    const liveRunningDetail = {
+      ...staleFailedRow,
+      status: 'running',
+      stage: 'routing',
+      progress: 0.55,
+      error_code: null,
+      finished_at: null,
+      retry_action: 'none',
+      retry_target: null,
+      stage_states: {
+        extracting_questions: { status: 'succeeded', elapsed_ms: 12000 },
+        routing: { status: 'running' },
+      },
+    }
+
+    server.use(
+      http.get(`${BASE}/imports`, () => HttpResponse.json({
+        items: [staleFailedRow],
+        total: 1,
+        summary: { active_count: 0, awaiting_crop_count: 0, review_pending_count: 0, failed_count: 1, completed_count: 0 },
+      })),
+      http.get(`${BASE}/imports/job-desync`, () => HttpResponse.json(liveRunningDetail)),
+    )
+
+    const user = userEvent.setup()
+    renderAsAdministrator(<ImportCenter />)
+
+    const expandButton = await screen.findByRole('button', { name: '展开试卷 大境中学高三5月调研 的任务详情' })
+    const row = expandButton.closest('tr')!
+    expect(within(row).getByText('处理失败')).toBeVisible()
+
+    await user.click(expandButton)
+
+    await waitFor(() => expect(within(row).getByText('处理中')).toBeVisible())
+    expect(within(row).getByText('55%')).toBeVisible()
+    expect(within(row).queryByText('处理失败')).not.toBeInTheDocument()
+    expect(within(row).queryByRole('button', { name: '重试' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '取消任务' })).toBeVisible()
+
+    const calls = vi.mocked(usePolling).mock.calls
+    const batchIdx = calls.findLastIndex(([, , options]) => options?.intervalMs === 1000)
+    expect(batchIdx).toBeGreaterThanOrEqual(0)
+    expect(Boolean(calls[batchIdx + 1]?.[0])).toBe(true)
+    expect(Boolean(calls[batchIdx + 2]?.[0])).toBe(true)
+  })
+
+  it('batch_retry_queued 为 true 时显示排队重试中且隐藏重试入口并保持轮询', async () => {
+    const queuedRetryJob = failedJob('job-queued-retry', {
+      paper_title: '队列等待重试试卷',
+      progress: 0,
+      error_code: 'ZJW_QUESTION_FAILED',
+      retry_action: 'none',
+      retry_target: null,
+      batch_retry_queued: true,
+    })
+
+    server.use(
+      http.get(`${BASE}/imports`, () => HttpResponse.json({
+        items: [queuedRetryJob],
+        total: 1,
+        summary: { active_count: 1, awaiting_crop_count: 0, review_pending_count: 0, failed_count: 0, completed_count: 0 },
+      })),
+      http.get(`${BASE}/imports/job-queued-retry`, () => HttpResponse.json(queuedRetryJob)),
+    )
+
+    const user = userEvent.setup()
+    renderAsAdministrator(<ImportCenter />)
+
+    const expandButton = await screen.findByRole('button', { name: '展开试卷 队列等待重试试卷 的任务详情' })
+    const row = expandButton.closest('tr')!
+    expect(within(row).getByText('排队重试中')).toBeVisible()
+    expect(within(row).getByText('等待批次调度')).toBeVisible()
+    expect(within(row).getByText('排队中')).toBeVisible()
+    expect(within(row).queryByText('处理失败')).not.toBeInTheDocument()
+    expect(within(row).queryByRole('button', { name: '重试' })).not.toBeInTheDocument()
+    expect(within(row).getByRole('button', { name: '查看详情' })).toBeVisible()
+
+    await user.click(within(row).getByRole('button', { name: '查看详情' }))
+    expect(await screen.findByText(/已重新加入批次重试队列，正等待批次依次启动/)).toBeVisible()
+    expect(screen.queryByRole('button', { name: '重试失败阶段' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '删除导入' })).not.toBeInTheDocument()
+
+    const calls = vi.mocked(usePolling).mock.calls
+    const batchIdx = calls.findLastIndex(([, , options]) => options?.intervalMs === 1000)
+    expect(batchIdx).toBeGreaterThanOrEqual(0)
+    expect(Boolean(calls[batchIdx + 1]?.[0])).toBe(true)
+    expect(Boolean(calls[batchIdx + 2]?.[0])).toBe(true)
+  })
 })

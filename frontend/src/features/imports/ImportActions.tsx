@@ -4,6 +4,7 @@
  */
 
 import type { ImportJobDto } from '@/lib/api'
+import { isBatchRetryQueued } from '@/lib/view-models/imports'
 
 
 /** 导入任务可执行的动作标识。 */
@@ -19,8 +20,9 @@ interface ImportActionsProps {
 
 /** 判断单个导入任务是否具备可执行的重试入口（含普通任务与清单当前失败条目）。 */
 export function canRetryImportJob(
-  job: Pick<ImportJobDto, 'status' | 'retry_action' | 'retry_target'>,
+  job: Pick<ImportJobDto, 'status' | 'retry_action' | 'retry_target' | 'batch_retry_queued'>,
 ): boolean {
+  if (isBatchRetryQueued(job)) return false
   const retryAction = job.retry_action ?? (job.status === 'failed' ? 'job' : 'none')
   return retryAction === 'job' || (retryAction === 'batch_item' && Boolean(job.retry_target?.item_id))
 }
@@ -33,8 +35,9 @@ export function ImportActions({
   disabled = false,
   onAction,
 }: ImportActionsProps) {
+  const batchRetryQueued = isBatchRetryQueued(job)
   const running = job.status === 'queued' || job.status === 'running' || job.status === 'awaiting_region_review'
-  const terminal = job.status === 'succeeded' || job.status === 'failed' || job.status === 'cancelled' || job.status === 'skipped_duplicate' || job.status === 'result_deleted'
+  const terminal = !batchRetryQueued && (job.status === 'succeeded' || job.status === 'failed' || job.status === 'cancelled' || job.status === 'skipped_duplicate' || job.status === 'result_deleted')
   // 按状态组装可用按钮：运行中只给取消，失败给重试，管理员对终态任务才能重解析/切题/删除。
   const buttons: Array<{ action: ImportAction; label: string; danger?: boolean }> = []
   if (running) buttons.push({ action: 'cancel', label: '取消任务', danger: true })
