@@ -3,9 +3,11 @@
 import asyncio
 import ipaddress
 import json
+import logging
 import socket
 import ssl
 import time
+import weakref
 from dataclasses import dataclass
 from typing import Any, Protocol
 from urllib.parse import urlsplit
@@ -13,6 +15,8 @@ from urllib.parse import urlsplit
 import httpcore
 import httpx
 from httpx._transports.default import map_httpcore_exceptions
+
+logger = logging.getLogger(__name__)
 
 
 _CLASH_FAKE_IP_NETWORK = ipaddress.ip_network("198.18.0.0/15")
@@ -24,15 +28,25 @@ _CLASH_FAKE_IPV6_NETWORKS = (
     ipaddress.ip_network("2001:2::/64"),
 )
 _CLOUDFLARE_DOH_URL = "https://cloudflare-dns.com/dns-query"
-_DOH_TIMEOUT_SECONDS = 10.0
+# 国内就近直连 IP 型 DoH 端点优先，避免系统代理 Fake-IP 下先绕海外 DoH；Cloudflare 保留末位兜底。
+_DOH_ENDPOINTS = (
+    "https://223.5.5.5/resolve",
+    "https://223.6.6.6/resolve",
+    _CLOUDFLARE_DOH_URL,
+)
+_DOH_TIMEOUT_SECONDS = 4.0
 _DOH_MAX_RESPONSE_BYTES = 64 * 1024
 _DOH_RECORD_TYPES = {"A": 1, "AAAA": 28}
-# 解析结果缓存：Clash 等接管型代理会让系统 DNS 返回假 IP，从而每次都要回退 DoH
-# （实测约 1.2s）。同一主机在 TTL 内复用已解析地址，避免逐张图重复解析。
-# 只缓存全部为公网地址的应答，且不缓存失败，TTL 到期后自动重新解析。
-_RESOLUTION_CACHE_TTL_SECONDS = 60.0
+# 解析结果缓存：Clash 等接管型代理会让系统 DNS 返回假 IP，从而回退 DoH。
+# 同一主机在 5 分钟新鲜 TTL 内复用已校验公网地址；若后续实时查询偶发失败，
+# 允许在 30 分钟宽限窗口内回退复用此前已校验通过的公网旧地址（私网/假 IP 绝不入缓存）。
+_RESOLUTION_CACHE_TTL_SECONDS = 300.0
+_RESOLUTION_CACHE_STALE_SECONDS = 1800.0
 _RESOLUTION_CACHE_MAX_ENTRIES = 64
-_resolution_cache: dict[tuple[str, str, int], tuple[float, tuple[str, ...]]] = {}
+_resolution_cache: dict[tuple[str, str, int], tuple[float, float, tuple[str, ...]]] = {}
+_resolution_locks: weakref.WeakKeyDictionary[
+    asyncio.AbstractEventLoop, dict[tuple[str, str, int], asyncio.Lock]
+] = weakref.WeakKeyDictionary()
 
 
 class PublicResolver(Protocol):
@@ -41,59 +55,84 @@ class PublicResolver(Protocol):
 
 
 class CloudflareDohPublicResolver:
-    """Resolve public hostnames through a fixed HTTPS DNS endpoint."""
+    """Resolve public hostnames through prioritized DNS-over-HTTPS endpoints."""
 
-    def __init__(self, *, transport: httpx.AsyncBaseTransport | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        transport: httpx.AsyncBaseTransport | None = None,
+        endpoints: tuple[str, ...] | None = None,
+    ) -> None:
         self._transport = transport
+        self._endpoints = endpoints or _DOH_ENDPOINTS
 
     async def resolve(self, hostname: str, port: int) -> tuple[str, ...]:
-        """通过 Cloudflare DoH 解析主机地址，失败或无结果时抛 OSError。"""
+        """按优先级轮询 DoH 端点解析公网地址，单记录失败不丢弃另一记录已得结果。"""
         del port
+        last_error: Exception | None = None
+        async with httpx.AsyncClient(
+            transport=self._transport,
+            timeout=_DOH_TIMEOUT_SECONDS,
+            follow_redirects=False,
+            trust_env=False,
+        ) as client:
+            for endpoint in self._endpoints:
+                addresses, endpoint_error = await self._resolve_endpoint(
+                    client, endpoint, hostname
+                )
+                if addresses:
+                    return addresses
+                if endpoint_error is not None:
+                    last_error = endpoint_error
+        if last_error is not None:
+            raise OSError("Trusted DNS-over-HTTPS lookup failed") from last_error
+        raise OSError("Trusted DNS-over-HTTPS lookup returned no addresses")
+
+    async def _resolve_endpoint(
+        self,
+        client: httpx.AsyncClient,
+        endpoint: str,
+        hostname: str,
+    ) -> tuple[tuple[str, ...], Exception | None]:
         addresses: list[str] = []
-        try:
-            async with httpx.AsyncClient(
-                transport=self._transport,
-                timeout=_DOH_TIMEOUT_SECONDS,
-                follow_redirects=False,
-                trust_env=False,
-            ) as client:
-                for record_name, record_type in _DOH_RECORD_TYPES.items():
-                    payload = await self._query(client, hostname, record_name)
-                    if payload.get("Status") != 0:
-                        continue
-                    answers = payload.get("Answer")
-                    if not isinstance(answers, list):
-                        continue
-                    for answer in answers:
-                        if not isinstance(answer, dict) or answer.get("type") != record_type:
-                            continue
-                        value = answer.get("data")
-                        if not isinstance(value, str):
-                            continue
-                        try:
-                            address = ipaddress.ip_address(value)
-                        except ValueError:
-                            continue
-                        if (record_type == 1 and address.version == 4) or (
-                            record_type == 28 and address.version == 6
-                        ):
-                            addresses.append(address.compressed)
-        except (httpx.HTTPError, OSError, ValueError) as exc:
-            raise OSError("Trusted DNS-over-HTTPS lookup failed") from exc
-        unique = tuple(dict.fromkeys(addresses))
-        if not unique:
-            raise OSError("Trusted DNS-over-HTTPS lookup returned no addresses")
-        return unique
+        endpoint_error: Exception | None = None
+        for record_name, record_type in _DOH_RECORD_TYPES.items():
+            try:
+                payload = await self._query(client, endpoint, hostname, record_name)
+            except (httpx.HTTPError, OSError, ValueError) as exc:
+                endpoint_error = exc
+                continue
+            if payload.get("Status") != 0:
+                continue
+            answers = payload.get("Answer")
+            if not isinstance(answers, list):
+                continue
+            for answer in answers:
+                if not isinstance(answer, dict) or answer.get("type") != record_type:
+                    continue
+                value = answer.get("data")
+                if not isinstance(value, str):
+                    continue
+                try:
+                    address = ipaddress.ip_address(value)
+                except ValueError:
+                    continue
+                if (record_type == 1 and address.version == 4) or (
+                    record_type == 28 and address.version == 6
+                ):
+                    addresses.append(address.compressed)
+        return tuple(dict.fromkeys(addresses)), endpoint_error
 
     async def _query(
         self,
         client: httpx.AsyncClient,
+        endpoint: str,
         hostname: str,
         record_type: str,
     ) -> dict[str, Any]:
         async with client.stream(
             "GET",
-            _CLOUDFLARE_DOH_URL,
+            endpoint,
             params={"name": hostname, "type": record_type},
             headers={"Accept": "application/dns-json"},
         ) as response:
@@ -117,7 +156,7 @@ class CloudflareDohPublicResolver:
 
 
 class SystemPublicResolver:
-    """系统解析加 DoH 兜底的公共域名解析器，带解析结果缓存。"""
+    """系统解析加 DoH 兜底的公共域名解析器，带并发合并、新鲜缓存与过期兜底。"""
     def __init__(self, *, fallback: PublicResolver | None = None) -> None:
         self._fallback = fallback or CloudflareDohPublicResolver()
         # 缓存按 fallback 类型分命名空间：生产路径（Cloudflare DoH）共享缓存，
@@ -126,15 +165,30 @@ class SystemPublicResolver:
         self._cache_namespace = f"{fallback_type.__module__}.{fallback_type.__qualname__}"
 
     async def resolve(self, hostname: str, port: int) -> tuple[str, ...]:
-        """解析主机地址：命中缓存直接返回，遇到 Clash 假地址时改用兜底解析。"""
+        """解析主机地址：命中新鲜缓存直接返回，并发请求合并查询，失败时安全复用旧公网地址。"""
         cached = _cached_resolution(self._cache_namespace, hostname, port)
         if cached is not None:
             return cached
-        addresses = await self._resolve_system(hostname, port)
-        if _all_clash_fake_addresses(addresses):
-            addresses = await self._fallback.resolve(hostname, port)
-        _store_resolution(self._cache_namespace, hostname, port, addresses)
-        return addresses
+        cache_key = _resolution_cache_key(self._cache_namespace, hostname, port)
+        async with _resolution_lock(cache_key):
+            cached = _cached_resolution(self._cache_namespace, hostname, port)
+            if cached is not None:
+                return cached
+            try:
+                addresses = await self._resolve_system(hostname, port)
+                if _all_clash_fake_addresses(addresses):
+                    addresses = await self._fallback.resolve(hostname, port)
+            except OSError as exc:
+                stale = _stale_resolution(self._cache_namespace, hostname, port)
+                if stale is not None:
+                    logger.warning(
+                        "public DNS resolution failed (%s); reusing validated cached addresses",
+                        type(exc).__name__,
+                    )
+                    return stale
+                raise
+            _store_resolution(self._cache_namespace, hostname, port, addresses)
+            return addresses
 
     async def _resolve_system(self, hostname: str, port: int) -> tuple[str, ...]:
         loop = asyncio.get_running_loop()
@@ -171,15 +225,45 @@ def _all_clash_fake_addresses(addresses: tuple[str, ...]) -> bool:
     )
 
 
+def _resolution_lock(key: tuple[str, str, int]) -> asyncio.Lock:
+    loop = asyncio.get_running_loop()
+    locks = _resolution_locks.get(loop)
+    if locks is None:
+        locks = {}
+        _resolution_locks[loop] = locks
+    lock = locks.get(key)
+    if lock is None:
+        lock = asyncio.Lock()
+        locks[key] = lock
+    return lock
+
+
 def _resolution_cache_key(namespace: str, hostname: str, port: int) -> tuple[str, str, int]:
     return (namespace, hostname.rstrip(".").lower(), port)
 
 
-def _cached_resolution(namespace: str, hostname: str, port: int) -> tuple[str, ...] | None:
+def _lookup_resolution(
+    namespace: str,
+    hostname: str,
+    port: int,
+    *,
+    allow_stale: bool = False,
+) -> tuple[str, ...] | None:
     now = time.monotonic()
     _prune_resolution_cache(now)
     entry = _resolution_cache.get(_resolution_cache_key(namespace, hostname, port))
-    return entry[1] if entry is not None else None
+    if entry is None:
+        return None
+    deadline = entry[1] if allow_stale else entry[0]
+    return entry[2] if deadline > now else None
+
+
+def _cached_resolution(namespace: str, hostname: str, port: int) -> tuple[str, ...] | None:
+    return _lookup_resolution(namespace, hostname, port, allow_stale=False)
+
+
+def _stale_resolution(namespace: str, hostname: str, port: int) -> tuple[str, ...] | None:
+    return _lookup_resolution(namespace, hostname, port, allow_stale=True)
 
 
 def _store_resolution(
@@ -200,20 +284,21 @@ def _store_resolution(
     _prune_resolution_cache(now)
     _resolution_cache[_resolution_cache_key(namespace, hostname, port)] = (
         now + _RESOLUTION_CACHE_TTL_SECONDS,
+        now + _RESOLUTION_CACHE_STALE_SECONDS,
         validated,
     )
     _trim_resolution_cache()
 
 
 def _prune_resolution_cache(now: float) -> None:
-    expired = [key for key, entry in _resolution_cache.items() if entry[0] <= now]
+    expired = [key for key, entry in _resolution_cache.items() if entry[1] <= now]
     for key in expired:
         _resolution_cache.pop(key, None)
 
 
 def _trim_resolution_cache() -> None:
     while len(_resolution_cache) > _RESOLUTION_CACHE_MAX_ENTRIES:
-        oldest = min(_resolution_cache, key=lambda key: _resolution_cache[key][0])
+        oldest = min(_resolution_cache, key=lambda key: _resolution_cache[key][1])
         _resolution_cache.pop(oldest, None)
 
 

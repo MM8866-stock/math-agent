@@ -1,12 +1,15 @@
 """共享安全 HTTP 目标解析测试。"""
 
+import asyncio
 from unittest import mock
 
 import httpcore
 import httpx
 import pytest
 
+from app.services import safe_http
 from app.services.safe_http import (
+    CloudflareDohPublicResolver,
     PinnedAsyncHTTPTransport,
     ResolvedHttpsTarget,
     SystemPublicResolver,
@@ -260,3 +263,152 @@ async def test_pinned_transport_maps_httpcore_read_timeout_while_streaming_body(
                 await client.get(_PINNED_TARGET.url)
 
     assert isinstance(raised.value, (httpx.TimeoutException, httpx.NetworkError))
+
+
+@pytest.mark.asyncio
+async def test_doh_resolver_fails_over_to_backup_endpoint():
+    """主 DoH 节点超时或返回 502 时，自动切换备用 DoH 节点完成解析。"""
+
+    requested_hosts: list[str] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        requested_hosts.append(request.url.host)
+        if request.url.host == "223.5.5.5":
+            raise httpx.ReadTimeout("primary doh timeout", request=request)
+        if request.url.host == "223.6.6.6":
+            rtype = request.url.params.get("type")
+            if rtype == "A":
+                return httpx.Response(
+                    200,
+                    json={"Status": 0, "Answer": [{"type": 1, "data": "8.153.154.229"}]},
+                    request=request,
+                )
+            return httpx.Response(200, json={"Status": 0, "Answer": []}, request=request)
+        raise AssertionError(f"unexpected endpoint: {request.url}")
+
+    resolver = CloudflareDohPublicResolver(transport=httpx.MockTransport(handler))
+    addresses = await resolver.resolve("api.siliconflow.cn", 443)
+
+    assert addresses == ("8.153.154.229",)
+    assert "223.5.5.5" in requested_hosts
+    assert "223.6.6.6" in requested_hosts
+    assert "cloudflare-dns.com" not in requested_hosts
+
+
+@pytest.mark.asyncio
+async def test_doh_resolver_keeps_ipv4_result_when_aaaa_query_fails():
+    """同节点 A 记录成功而 AAAA 记录超时失败时，仍保留并返回已得 IPv4 地址。"""
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.host == "223.5.5.5"
+        if request.url.params.get("type") == "A":
+            return httpx.Response(
+                200,
+                json={"Status": 0, "Answer": [{"type": 1, "data": "8.153.154.229"}]},
+                request=request,
+            )
+        raise httpx.ReadTimeout("aaaa timeout", request=request)
+
+    resolver = CloudflareDohPublicResolver(transport=httpx.MockTransport(handler))
+    addresses = await resolver.resolve("api.siliconflow.cn", 443)
+
+    assert addresses == ("8.153.154.229",)
+
+
+@pytest.mark.asyncio
+async def test_system_resolver_reuses_validated_stale_addresses_within_grace_window_only(
+    monkeypatch,
+):
+    """新鲜缓存过期后实时解析抖动时，窗口内可复用已校验公网旧地址；超时或私网不复用。"""
+
+    base = safe_http.time.monotonic()
+    clock = [base]
+    monkeypatch.setattr(safe_http.time, "monotonic", lambda: clock[0])
+
+    class _DynamicFallback:
+        def __init__(self) -> None:
+            self.mode = "ok"
+            self.calls = 0
+
+        async def resolve(self, hostname: str, port: int) -> tuple[str, ...]:
+            del hostname, port
+            self.calls += 1
+            if self.mode == "fail":
+                raise OSError("doh unavailable")
+            return ("8.153.154.229",)
+
+    fallback = _DynamicFallback()
+    resolver = SystemPublicResolver(fallback=fallback)
+
+    async def fake_system_lookup(hostname: str, port: int) -> tuple[str, ...]:
+        del hostname, port
+        return ("198.18.0.10",)
+
+    monkeypatch.setattr(resolver, "_resolve_system", fake_system_lookup)
+
+    # 1. 初次解析成功并入缓存。
+    assert await resolver.resolve("stale-window.example.com", 443) == ("8.153.154.229",)
+    assert fallback.calls == 1
+
+    # 2. 新鲜 TTL（5 分钟）内直接命中缓存，不调用 DoH。
+    clock[0] = base + 200.0
+    fallback.mode = "fail"
+    assert await resolver.resolve("stale-window.example.com", 443) == ("8.153.154.229",)
+    assert fallback.calls == 1
+
+    # 3. 超过新鲜 TTL、仍在 30 分钟宽限窗口内且实时 DoH 失败 -> 安全复用旧公网地址。
+    clock[0] = base + 400.0
+    assert await resolver.resolve("stale-window.example.com", 443) == ("8.153.154.229",)
+    assert fallback.calls == 2
+
+    # 4. 超出 30 分钟宽限窗口后 -> 不再复用旧地址，正常报错。
+    clock[0] = base + 1850.0
+    with pytest.raises(OSError, match="doh unavailable"):
+        await resolver.resolve("stale-window.example.com", 443)
+    assert fallback.calls == 3
+
+    # 5. 私网地址绝不写入缓存，也不参与任何过期兜底。
+    async def private_then_error(hostname: str, port: int) -> tuple[str, ...]:
+        del hostname, port
+        if fallback.mode == "private":
+            return ("10.0.0.8",)
+        raise OSError("system dns failure")
+
+    monkeypatch.setattr(resolver, "_resolve_system", private_then_error)
+    fallback.mode = "private"
+    assert await resolver.resolve("private-no-stale.example.com", 443) == ("10.0.0.8",)
+    fallback.mode = "fail"
+    clock[0] += 1.0
+    with pytest.raises(OSError, match="system dns failure"):
+        await resolver.resolve("private-no-stale.example.com", 443)
+
+
+@pytest.mark.asyncio
+async def test_system_resolver_coalesces_concurrent_cache_misses(monkeypatch):
+    """同一主机并发进入多个未命中请求时，只触发一次上游 DoH 查询并共享结果。"""
+
+    class _SlowSingleflightFallback:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def resolve(self, hostname: str, port: int) -> tuple[str, ...]:
+            del hostname, port
+            self.calls += 1
+            await asyncio.sleep(0.02)
+            return ("8.153.154.229",)
+
+    fallback = _SlowSingleflightFallback()
+    resolver = SystemPublicResolver(fallback=fallback)
+
+    async def fake_system_lookup(hostname: str, port: int) -> tuple[str, ...]:
+        del hostname, port
+        return ("198.18.0.22",)
+
+    monkeypatch.setattr(resolver, "_resolve_system", fake_system_lookup)
+
+    results = await asyncio.gather(
+        *(resolver.resolve("singleflight.example.com", 443) for _ in range(4))
+    )
+
+    assert fallback.calls == 1
+    assert all(result == ("8.153.154.229",) for result in results)
