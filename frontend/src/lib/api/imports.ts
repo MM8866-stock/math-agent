@@ -214,9 +214,10 @@ export async function deleteZjwBatch(id: string) {
   return data
 }
 
-export async function retryZjwBatchItem(itemId: string, rebuildMissing = false) {
+export async function retryZjwBatchItem(itemId: string, rebuildMissing = false, acknowledgedFailureAt?: string) {
   const { data } = await api.post<ZjwBatchDto>(`/imports/batch-items/${itemId}/retry`, undefined, {
-    params: rebuildMissing ? { rebuild_missing: true } : undefined,
+    params: rebuildMissing ? { rebuild_missing: true }
+      : acknowledgedFailureAt ? { acknowledged_failure_at: acknowledgedFailureAt } : undefined,
   })
   return data
 }

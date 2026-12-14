@@ -11,6 +11,24 @@ const batch: ZjwBatchDto = {
 }
 
 describe('BatchManifest', () => {
+  it('requires a fresh, explicit acknowledgement before resubmitting a stopped item', async () => {
+    const item = { ...batch.items![0], paper_id: 'p1', job_id: 'j1', updated_at: '2026-12-14T12:30:11.250012+08:00',
+      error_code: 'ZJW_ASSET_UNAVAILABLE', error_detail: { message: '第 8 题答案解析图请求失败（HTTP 404）', retryable: false } }
+    const action = vi.fn()
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true)
+    try {
+      render(<BatchManifest batch={{ ...batch, execution_status: 'paused', items: [item] }}
+        onAction={action} onCancelDiscovery={vi.fn()} onClose={vi.fn()} />)
+      const button = screen.getByRole('button', { name: '核对后重试' })
+      await userEvent.click(button)
+      expect(action).not.toHaveBeenCalled()
+      await userEvent.click(button)
+      expect(action).toHaveBeenCalledWith('retry', 'i1', item.updated_at)
+    } finally {
+      confirm.mockRestore()
+    }
+  })
+
   it.each([false, true])('explains a fresh extraction before retrying a deleted import (truncated: %s)', async (truncated) => {
     const item = { ...batch.items![0], id: 'deleted', job_id: null, paper_id: null,
       error_code: truncated ? 'ZJW_SOURCE_RESTRICTED' : 'BATCH_ITEM_ORPHANED', error_detail: null }

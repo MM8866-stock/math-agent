@@ -403,7 +403,7 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
     router.replace('/imports')
   }
 
-  const executeBatch = async (...[action, itemId]: BatchActionArgs) => {
+  const executeBatch = async (...[action, itemId, acknowledgedFailureAt]: BatchActionArgs) => {
     if (!discovery || executionBusy) return
     const scope = batchScope.current
     discoveryRequests.invalidate()
@@ -413,6 +413,7 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
       const result = action === 'start' ? await startZjwBatch(discovery.batch_id)
         : action === 'resume' ? await resumeZjwBatch(discovery.batch_id)
         : action === 'cancel' ? await cancelZjwBatchExecution(discovery.batch_id)
+        : acknowledgedFailureAt ? await retryZjwBatchItem(itemId, false, acknowledgedFailureAt)
         : await retryZjwBatchItem(itemId, action === 'rebuild')
       if (scope === batchScope.current) setDiscovery(result)
     } catch (cause) {

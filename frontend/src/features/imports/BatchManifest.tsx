@@ -61,7 +61,7 @@ function failureDetails(item: ZjwBatchItemDto, paused: boolean) {
   )
 }
 
-export type BatchActionArgs = [action: 'start'] | [action: 'resume'] | [action: 'cancel'] | [action: 'retry' | 'rebuild', itemId: string]
+export type BatchActionArgs = [action: 'start'] | [action: 'resume'] | [action: 'cancel'] | [action: 'retry' | 'rebuild', itemId: string, acknowledgedFailureAt?: string]
 
 export function BatchManifest({ batch, busy = false, cancelling = false, onCancelDiscovery, onAction, onClose, onUpdated, onDelete }: {
   batch: ZjwBatchDto
@@ -87,10 +87,19 @@ export function BatchManifest({ batch, busy = false, cancelling = false, onCance
   const totalCount = Object.keys(counts).length ? Object.values(counts).reduce((sum, count) => sum + count, 0) : batch.discovered
   function retryButton(item: ZjwBatchItemDto) {
     const rebuild = needsRebuild(item)
+    const needsConfirmation = !rebuild && (item.error_detail?.retryable === false ||
+      ['ZJW_SOURCE_RESTRICTED', 'ZJW_RATE_LIMITED', 'ZJW_VISION_RESULT_UNKNOWN', 'ZJW_COOKIE_UNAVAILABLE'].includes(item.error_code ?? ''))
+    function retry() {
+      if (!needsConfirmation) return onAction(rebuild ? 'rebuild' : 'retry', item.id)
+      if (!item.updated_at) return
+      if (window.confirm('已核对来源访问权限、失败原因和上次模型回执？重新处理可能产生额外费用。')) {
+        onAction('retry', item.id, item.updated_at)
+      }
+    }
     return (
-      <button type="button" className={secondaryButtonClass} disabled={actionsDisabled}
-        aria-describedby={rebuild ? `rebuild-${item.id}` : undefined} onClick={() => onAction(rebuild ? 'rebuild' : 'retry', item.id)}>
-        {rebuild ? '重建并重试' : '重试'}
+      <button type="button" className={secondaryButtonClass} disabled={actionsDisabled || (needsConfirmation && !item.updated_at)}
+        aria-describedby={rebuild ? `rebuild-${item.id}` : undefined} onClick={retry}>
+        {rebuild ? '重建并重试' : needsConfirmation ? '核对后重试' : '重试'}
       </button>
     )
   }
