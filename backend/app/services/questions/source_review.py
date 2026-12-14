@@ -1709,14 +1709,17 @@ def _sync_question_review_state(job, review: dict) -> None:
     else:
         rejected_count = review.get("rejected_count", 0)
         state["summary"] = f"审核定稿：{rejected_count} 题全部被拒绝，未入库"
-    state["finished_at"] = datetime.now(timezone.utc).isoformat()
+    now = datetime.now(timezone.utc)
+    state["finished_at"] = now.isoformat()
     states["question_review"] = state
     job.stage_states = states
+    if review_status == "finalized":
+        job.finished_at = now
     from app.services.imports.crop_recovery import is_recovery
     if is_recovery(job):
         job.stage_outputs = {**(job.stage_outputs or {}), "workflow": {"phase": "finalized", "manual_content_required": False}}
         job.status = ImportJobStatus.succeeded
-        job.finished_at = datetime.now(timezone.utc)
+        job.finished_at = now
         job.progress = 1
 
 

@@ -1,5 +1,6 @@
 """导入中心的安全查询投影。"""
 
+from datetime import datetime
 import uuid
 from typing import Literal
 
@@ -198,7 +199,12 @@ async def list_import_jobs(
         statement = statement.where(completed if completion == "completed" else not_(completed))
     total = await db.scalar(select(func.count()).select_from(statement.subquery()))
     summary = await _import_jobs_summary(db, identity=identity, source=source, title=title)
-    rows = (await db.execute(statement.order_by(ImportJob.created_at.desc(), ImportJob.id).offset((page - 1) * page_size).limit(page_size))).all()
+    order_by = (
+        (func.coalesce(ImportJob.finished_at, ImportJob.created_at).desc(), ImportJob.id)
+        if completion == "completed"
+        else (ImportJob.created_at.desc(), ImportJob.id)
+    )
+    rows = (await db.execute(statement.order_by(*order_by).offset((page - 1) * page_size).limit(page_size))).all()
     retryable = await ai_review_retryable_counts(db, rows, identity=identity)
     recovery = await _recovery_projections(db, rows, identity)
     retry_projections = await retry_projections_for_jobs(db, rows, identity=identity)
@@ -306,6 +312,38 @@ async def _recovery_projections(db, rows, identity):
     return result
 
 
+def _parse_iso_datetime(value: object) -> datetime | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError:
+        return None
+
+
+def _published_at(job) -> datetime | None:
+    """仅已正式入库的任务返回入库时间：优先读取审核定稿时间，旧流程回退完成时间。"""
+    if (getattr(job, "stage_inputs", None) or {}).get("recognition_evaluation") is True:
+        return None
+    if job.status is not ImportJobStatus.succeeded:
+        return None
+    review_out = (getattr(job, "stage_outputs", None) or {}).get("question_review")
+    review_state = (getattr(job, "stage_states", None) or {}).get("question_review")
+    if isinstance(review_out, dict) and review_out.get("status"):
+        if review_out.get("status") != "finalized":
+            return None
+        if isinstance(review_state, dict):
+            if parsed := _parse_iso_datetime(review_state.get("finished_at")):
+                return parsed
+        return job.finished_at
+    if isinstance(review_state, dict) and review_state.get("status") in {"pending", "rejected"}:
+        return None
+    if isinstance(review_state, dict) and review_state.get("status") in {"finalized", "succeeded"}:
+        if parsed := _parse_iso_datetime(review_state.get("finished_at")):
+            return parsed
+    return job.finished_at
+
+
 def _serialize(job, paper, *, ai_review_retryable_count=0, recovery=None, retry_action="none", retry_target=None, batch_retry_queued: bool = False):
     inputs = job.stage_inputs or {}
     strategy = inputs.get("recognition_strategy")
@@ -315,4 +353,4 @@ def _serialize(job, paper, *, ai_review_retryable_count=0, recovery=None, retry_
     phase = workflow(job)
     if phase is not None:
         extra["workflow"] = phase
-    return {**extra, "id": job.id, "trace_id": job.trace_id, "batch_id": job.batch_id, "paper_id": paper.id, "paper_title": paper.paper_title, "source": paper.source_provider, "status": job.status.value, "stage": job.current_stage.value if job.current_stage else None, "progress": float(job.progress), "error_code": job.error_code, "created_at": job.created_at, "started_at": job.started_at, "finished_at": job.finished_at, "retry_count": job.retry_count, "cancel_requested": job.cancel_requested, "stage_states": job.stage_states, "recognition_mode": inputs.get("recognition_mode"), "recognition_strategy": strategy if isinstance(strategy, str) else None, "review_policy": review_policy if isinstance(review_policy, str) else None, "pipeline_version": inputs.get("pipeline_version") or "legacy_markdown", "review_mode": inputs.get("review_mode") or "manual", "source_edition": inputs.get("source_edition"), "recognition_evaluation": inputs.get("recognition_evaluation") is True, "ai_review_retryable_count": ai_review_retryable_count, "retry_action": retry_action, "retry_target": retry_target, "batch_retry_queued": bool(batch_retry_queued)}
+    return {**extra, "id": job.id, "trace_id": job.trace_id, "batch_id": job.batch_id, "paper_id": paper.id, "paper_title": paper.paper_title, "source": paper.source_provider, "status": job.status.value, "stage": job.current_stage.value if job.current_stage else None, "progress": float(job.progress), "error_code": job.error_code, "created_at": job.created_at, "started_at": job.started_at, "finished_at": job.finished_at, "published_at": _published_at(job), "retry_count": job.retry_count, "cancel_requested": job.cancel_requested, "stage_states": job.stage_states, "recognition_mode": inputs.get("recognition_mode"), "recognition_strategy": strategy if isinstance(strategy, str) else None, "review_policy": review_policy if isinstance(review_policy, str) else None, "pipeline_version": inputs.get("pipeline_version") or "legacy_markdown", "review_mode": inputs.get("review_mode") or "manual", "source_edition": inputs.get("source_edition"), "recognition_evaluation": inputs.get("recognition_evaluation") is True, "ai_review_retryable_count": ai_review_retryable_count, "retry_action": retry_action, "retry_target": retry_target, "batch_retry_queued": bool(batch_retry_queued)}
