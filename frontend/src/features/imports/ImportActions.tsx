@@ -17,6 +17,14 @@ interface ImportActionsProps {
   onAction: (action: ImportAction) => void
 }
 
+/** 判断单个导入任务是否具备可执行的重试入口（含普通任务与清单当前失败条目）。 */
+export function canRetryImportJob(
+  job: Pick<ImportJobDto, 'status' | 'retry_action' | 'retry_target'>,
+): boolean {
+  const retryAction = job.retry_action ?? (job.status === 'failed' ? 'job' : 'none')
+  return retryAction === 'job' || (retryAction === 'batch_item' && Boolean(job.retry_target?.item_id))
+}
+
 /** 渲染导入任务的操作按钮：按任务状态与管理员身份过滤，并显示忙碌态文案。 */
 export function ImportActions({
   job,
@@ -30,8 +38,7 @@ export function ImportActions({
   // 按状态组装可用按钮：运行中只给取消，失败给重试，管理员对终态任务才能重解析/切题/删除。
   const buttons: Array<{ action: ImportAction; label: string; danger?: boolean }> = []
   if (running) buttons.push({ action: 'cancel', label: '取消任务', danger: true })
-  const retryAction = job.retry_action ?? (job.status === 'failed' ? 'job' : 'none')
-  if (retryAction === 'job' || (retryAction === 'batch_item' && job.retry_target?.item_id)) {
+  if (canRetryImportJob(job)) {
     buttons.push({ action: 'retry', label: '重试失败阶段' })
   }
   if (job.crop_recovery?.available && job.crop_recovery.expected_source_sha256) {

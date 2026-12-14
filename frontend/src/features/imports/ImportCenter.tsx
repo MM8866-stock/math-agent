@@ -5,7 +5,7 @@
 
 'use client'
 
-import { AlertTriangle, Plus, RefreshCw } from 'lucide-react'
+import { AlertTriangle, Plus, RefreshCw, RotateCcw } from 'lucide-react'
 import Link from 'next/link'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { useCallback, useEffect, useRef, useState } from 'react'
@@ -39,7 +39,7 @@ import { useLatestRequest } from '@/lib/hooks/useLatestRequest'
 import { usePolling } from '@/lib/hooks/usePolling'
 import { batchItemRetryError, toErrorView } from '@/lib/view-models/errors'
 import { importCompletionGroup, questionReviewPending } from '@/lib/view-models/imports'
-import { type ImportAction } from './ImportActions'
+import { canRetryImportJob, type ImportAction } from './ImportActions'
 import { BatchManifest, type BatchActionArgs } from './BatchManifest'
 import { BatchList } from './BatchList'
 import { ImportFilters } from './ImportFilters'
@@ -80,6 +80,15 @@ interface BatchConfirmation {
   danger?: boolean
 }
 
+interface BatchRetryConfirmation {
+  kind: 'batch-retry'
+  jobs: ImportJobDto[]
+  title: string
+  description: string
+  confirmLabel: string
+  danger?: boolean
+}
+
 interface ZjwBatchDeleteConfirmation {
   kind: 'zjw-batch-delete'
   batchId: string
@@ -89,9 +98,10 @@ interface ZjwBatchDeleteConfirmation {
   danger?: boolean
 }
 
-type Confirmation = SingleConfirmation | BatchConfirmation | ZjwBatchDeleteConfirmation
+type Confirmation = SingleConfirmation | BatchConfirmation | BatchRetryConfirmation | ZjwBatchDeleteConfirmation
 
 interface BatchProgress {
+  operation: 'delete' | 'retry'
   current: number
   total: number
 }
@@ -102,6 +112,7 @@ interface BatchFailure {
 }
 
 interface BatchResult {
+  operation: 'delete' | 'retry'
   succeeded: number
   failures: BatchFailure[]
 }
@@ -173,6 +184,7 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null)
   const [busyAction, setBusyAction] = useState<ImportAction | null>(null)
   const [batchProgress, setBatchProgress] = useState<BatchProgress | null>(null)
+  const [retryScanBusy, setRetryScanBusy] = useState(false)
   const [batchResult, setBatchResult] = useState<BatchResult | null>(null)
   const [newImportOpen, setNewImportOpen] = useState(false)
   const [duplicatePaper, setDuplicatePaper] = useState<{ id: string; title: string } | null>(null)
@@ -720,7 +732,7 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
     const failures: BatchFailure[] = []
     let succeeded = 0
 
-    setBatchProgress({ current: 0, total: items.length })
+    setBatchProgress({ operation: 'delete', current: 0, total: items.length })
     setBatchResult(null)
     setError(null)
     setSuccess(null)
@@ -728,7 +740,7 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
       // 删除接口逐条串行调用，避免对后端的权限与引用检查造成并发压力。
       for (let index = 0; index < items.length; index += 1) {
         const item = items[index]
-        setBatchProgress({ current: index + 1, total: items.length })
+        setBatchProgress({ operation: 'delete', current: index + 1, total: items.length })
         try {
           await deleteImport(item.id)
           succeeded += 1
@@ -753,8 +765,142 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
         const next = new Set([...current].filter((id) => !completedIds.has(id)))
         return next.size === current.size ? current : next
       })
-      setBatchResult({ succeeded, failures })
+      setBatchResult({ operation: 'delete', succeeded, failures })
       await load(filtersRef.current, true, selectedIdRef.current)
+      setConfirmation(null)
+    } catch (batchError) {
+      setError(toErrorView(batchError).message)
+    } finally {
+      setBatchProgress(null)
+    }
+  }
+
+  const openBatchRetryConfirmation = (
+    targetJobs: ImportJobDto[],
+    { titlePrefix, truncated = false }: { titlePrefix: string; truncated?: boolean },
+  ) => {
+    const batchItemCount = targetJobs.filter((job) => job.retry_action === 'batch_item' && job.retry_target).length
+    const resumesBatchCount = targetJobs.filter((job) => job.retry_action === 'batch_item' && job.retry_target?.resumes_batch).length
+    const highRiskCount = targetJobs.filter((job) => job.retry_action === 'batch_item' && job.retry_target?.requires_confirmation).length
+    const parts: string[] = [
+      `系统将串行逐条提交这 ${targetJobs.length} 份可重试的失败试卷（已自动剔除已被替代的历史旧尝试并按试卷去重）。`,
+    ]
+    if (batchItemCount > 0) {
+      parts.push(
+        resumesBatchCount > 0
+          ? `其中 ${batchItemCount} 份属于批量采集清单，将按序重新加入对应批次重试队列，并恢复已暂停或已完成的整批调度。`
+          : `其中 ${batchItemCount} 份属于批量采集清单，将按序加入所在批次的重试队列等待执行。`,
+      )
+    }
+    if (highRiskCount > 0) {
+      parts.push(`包含 ${highRiskCount} 份高风险失败（如来源访问受限、限流、登录态或识别回执未知），请确认已核对来源权限与失败原因。`)
+    }
+    if (truncated) {
+      parts.push('当前失败记录超过 1000 条，本次先处理前 10 页内筛选出的可重试任务。')
+    }
+    parts.push('批量重试可能产生额外的模型调用费用。')
+    setConfirmation({
+      kind: 'batch-retry',
+      jobs: targetJobs,
+      title: `${titlePrefix} ${targetJobs.length} 条失败任务？`,
+      description: parts.join(''),
+      confirmLabel: highRiskCount > 0 ? '确认核对并一键重试' : '确认一键重试',
+    })
+  }
+
+  const triggerRetryAllFailed = async () => {
+    if (retryScanBusy || actionBusy) return
+    setRetryScanBusy(true)
+    setBatchResult(null)
+    setError(null)
+    setSuccess(null)
+    try {
+      const collected: ImportJobDto[] = []
+      let page = 1
+      let total = 0
+      const maxPages = 10
+      while (page <= maxPages) {
+        const response = await listImports({
+          source,
+          completion: 'other',
+          status: 'failed',
+          title: filtersRef.current.title,
+          page,
+          page_size: 100,
+        })
+        collected.push(...response.items)
+        total = response.total
+        if (response.items.length === 0 || page * 100 >= total) break
+        page += 1
+      }
+      const retryable = dedupeRetryableJobs(collected)
+      if (retryable.length === 0) {
+        setSuccess('当前筛选范围内没有可重试的失败任务（历史已被替代或已取消的失败记录不会重复启动）。')
+        return
+      }
+      openBatchRetryConfirmation(retryable, {
+        titlePrefix: '确认一键重试',
+        truncated: total > maxPages * 100,
+      })
+    } catch (scanError) {
+      setError(toErrorView(scanError).message)
+    } finally {
+      setRetryScanBusy(false)
+    }
+  }
+
+  const runBatchRetry = async ({ jobs: targetJobs }: BatchRetryConfirmation) => {
+    const completedIds = new Set<string>()
+    const failures: BatchFailure[] = []
+    let succeeded = 0
+
+    setBatchProgress({ operation: 'retry', current: 0, total: targetJobs.length })
+    setBatchResult(null)
+    setError(null)
+    setSuccess(null)
+    try {
+      for (let index = 0; index < targetJobs.length; index += 1) {
+        const job = targetJobs[index]
+        setBatchProgress({ operation: 'retry', current: index + 1, total: targetJobs.length })
+        const isBatchItem = job.retry_action === 'batch_item' && Boolean(job.retry_target?.item_id)
+        try {
+          if (isBatchItem && job.retry_target) {
+            const updatedBatch = await retryZjwBatchItem(
+              job.retry_target.item_id,
+              false,
+              job.retry_target.failure_at ?? undefined,
+              job.id,
+            )
+            setDiscovery((current) => (current?.batch_id === updatedBatch.batch_id ? updatedBatch : current))
+          } else {
+            await retryImport(job.id)
+          }
+          succeeded += 1
+          completedIds.add(job.id)
+        } catch (retryError) {
+          failures.push({
+            title: job.paper_title || job.id,
+            message: isBatchItem ? batchItemRetryError(retryError) : toErrorView(retryError).message,
+          })
+        }
+      }
+
+      setSelectedIds((current) => {
+        const next = new Set([...current].filter((id) => !completedIds.has(id)))
+        return next.size === current.size ? current : next
+      })
+      setBatchResult({ operation: 'retry', succeeded, failures })
+      await load(filtersRef.current, true, selectedIdRef.current)
+      if (standaloneDetail && completedIds.has(standaloneDetail.id)) {
+        try {
+          const refreshed = await getImport(standaloneDetail.id)
+          standaloneRequests.invalidate()
+          setStandaloneDetail(refreshed)
+          setStandaloneError(null)
+        } catch {
+          // 主列表已刷新；单任务视图刷新失败不掩盖已受理的批次排队。
+        }
+      }
       setConfirmation(null)
     } catch (batchError) {
       setError(toErrorView(batchError).message)
@@ -798,6 +944,10 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
     if (!confirmation) return
     if (confirmation.kind === 'batch') {
       await runBatchDelete(confirmation)
+      return
+    }
+    if (confirmation.kind === 'batch-retry') {
+      await runBatchRetry(confirmation)
       return
     }
     if (confirmation.kind === 'zjw-batch-delete') {
@@ -898,10 +1048,12 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
       status: undefined, page: 1,
     })
   }
-  const actionBusy = busyAction !== null || batchProgress !== null || zjwBatchDeleting
+  const actionBusy = busyAction !== null || batchProgress !== null || retryScanBusy || zjwBatchDeleting
   const controlsDisabled = refreshing || actionBusy || confirmation !== null
+  const currentPageRetryableCount = jobs.filter((job) => canRetryImportJob(job)).length
+  const selectedRetryableJobs = dedupeRetryableJobs(visibleJobs.filter((job) => selectedIds.has(job.id)))
   const confirmationBusyLabel = batchProgress
-    ? `正在删除 ${batchProgress.current}/${batchProgress.total}`
+    ? `${batchProgress.operation === 'retry' ? '正在重试' : '正在删除'} ${batchProgress.current}/${batchProgress.total}`
     : zjwBatchDeleting
       ? '删除中'
       : busyAction === 'cancel'
@@ -926,6 +1078,17 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
         </div>
         <div className="flex flex-wrap items-center gap-2.5">
           {source === 'zjw' ? <BatchList onSelect={openBatch} onDelete={confirmDeleteZjwBatch} refreshKey={batchListRefreshKey} disabled={controlsDisabled || executionBusy || cancellingDiscovery} /> : null}
+          {completion === 'other' && (currentPageRetryableCount > 0 || (summary?.failed_count ?? 0) > 0) ? (
+            <button
+              type="button"
+              disabled={controlsDisabled}
+              onClick={() => void triggerRetryAllFailed()}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50/80 px-3.5 py-2 text-sm font-medium text-rose-700 shadow-2xs transition-all hover:bg-rose-100 active:scale-95 disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              <RotateCcw aria-hidden="true" className={`size-3.5 ${retryScanBusy ? 'animate-spin' : ''}`} />
+              {retryScanBusy ? '检查失败任务…' : '一键重试失败任务'}
+            </button>
+          ) : null}
           <button
             type="button"
             disabled={controlsDisabled}
@@ -1086,13 +1249,26 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
                     <p className="text-sm font-medium text-slate-950">已选 {selectedCount} 项</p>
                     {batchProgress ? (
                       <p role="status" className="mt-1 text-sm text-slate-500">
-                        正在删除 {batchProgress.current}/{batchProgress.total}
+                        {batchProgress.operation === 'retry' ? '正在重试' : '正在删除'} {batchProgress.current}/{batchProgress.total}
                       </p>
-                    ) : !isAdmin ? (
+                    ) : !isAdmin && selectedRetryableJobs.length === 0 ? (
                       <p className="mt-1 text-sm text-slate-500">需要管理员权限才能执行批量删除。</p>
                     ) : null}
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
+                    {selectedRetryableJobs.length > 0 ? (
+                      <button
+                        type="button"
+                        disabled={controlsDisabled}
+                        onClick={() => {
+                          setBatchResult(null)
+                          openBatchRetryConfirmation(selectedRetryableJobs, { titlePrefix: '确认重试已选' })
+                        }}
+                        className="rounded-lg border border-rose-200 bg-rose-50/70 px-3 py-2 text-sm font-medium text-rose-700 transition-[background-color,border-color,color,transform] duration-150 ease-out hover:bg-rose-100 active:translate-y-px focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-rose-700 disabled:cursor-not-allowed disabled:opacity-50 motion-reduce:transition-none"
+                      >
+                        {`重试已选失败任务 (${selectedRetryableJobs.length})`}
+                      </button>
+                    ) : null}
                     {isAdmin ? (
                       <>
                         <button
@@ -1213,7 +1389,7 @@ function BatchResultNotice({ result }: { result: BatchResult }) {
       }`}
     >
       <p>
-        批量删除导入完成：成功 {result.succeeded} 项 / 失败 {result.failures.length} 项。
+        {result.operation === 'retry' ? '批量重试完成' : '批量删除导入完成'}：成功 {result.succeeded} 项 / 失败 {result.failures.length} 项。
       </p>
       {failed ? (
         <ul className="mt-2 list-inside list-disc space-y-1">
@@ -1226,6 +1402,21 @@ function BatchResultNotice({ result }: { result: BatchResult }) {
       ) : null}
     </section>
   )
+}
+
+function dedupeRetryableJobs(list: ImportJobDto[]): ImportJobDto[] {
+  const seenJobs = new Set<string>()
+  const seenPapers = new Set<string>()
+  const result: ImportJobDto[] = []
+  for (const job of list) {
+    if (!canRetryImportJob(job)) continue
+    if (seenJobs.has(job.id)) continue
+    if (job.paper_id && seenPapers.has(job.paper_id)) continue
+    seenJobs.add(job.id)
+    if (job.paper_id) seenPapers.add(job.paper_id)
+    result.push(job)
+  }
+  return result
 }
 
 function confirmAction(action: ImportAction, jobId: string, job?: ImportJobDto): SingleConfirmation {

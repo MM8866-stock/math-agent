@@ -13,7 +13,7 @@ import { TaskUsageDrawer } from '@/features/settings/TaskUsageDrawer'
 import type { ImportJobDto } from '@/lib/api'
 import { importStatusView, isAiExceptionReview, RULE_ASSEMBLY_STRATEGY, questionReviewLabel, questionReviewPending, stageFailureMessage, toImportView } from '@/lib/view-models/imports'
 import type { StatusTone } from '@/lib/view-models/status'
-import { ImportActions, type ImportAction } from './ImportActions'
+import { canRetryImportJob, ImportActions, type ImportAction } from './ImportActions'
 import { ImportPipelineStepper } from './ImportPipelineStepper'
 import { JobTimeline } from './JobTimeline'
 import { ImportExecutionConfig } from './ExecutionConfig'
@@ -259,7 +259,13 @@ function ImportRow({
         <td className="whitespace-nowrap px-4 py-4 text-slate-600">{progressLabel}</td>
         <td className="hidden whitespace-nowrap px-4 py-4 text-slate-500 md:table-cell">{formatCreatedAt(job.created_at)}</td>
         <td className="whitespace-nowrap px-4 py-4 text-right" onClick={(event) => event.stopPropagation()}>
-          <RowQuickAction job={job} expanded={expanded} disabled={disabled} onToggleExpanded={toggleExpanded} />
+          <RowQuickAction
+            job={job}
+            expanded={expanded}
+            disabled={disabled}
+            onToggleExpanded={toggleExpanded}
+            onRetry={() => onAction('retry', job.id)}
+          />
         </td>
       </tr>
       {expanded ? (
@@ -357,11 +363,13 @@ function RowQuickAction({
   expanded,
   disabled,
   onToggleExpanded,
+  onRetry,
 }: {
   job: ImportJobDto
   expanded: boolean
   disabled: boolean
   onToggleExpanded: () => void
+  onRetry: () => void
 }) {
   if (job.status === 'awaiting_region_review') {
     return (
@@ -407,7 +415,7 @@ function RowQuickAction({
       </Link>
     )
   }
-  return (
+  const detailButton = (
     <button
       type="button"
       disabled={disabled}
@@ -421,6 +429,23 @@ function RowQuickAction({
     >
       {expanded ? '收起详情' : job.status === 'failed' ? '排查失败' : '查看详情'}
     </button>
+  )
+  if (!canRetryImportJob(job)) {
+    return detailButton
+  }
+  return (
+    <div className="inline-flex items-center justify-end gap-1.5">
+      <button
+        type="button"
+        disabled={disabled}
+        onClick={onRetry}
+        onKeyDown={(event) => event.stopPropagation()}
+        className="inline-flex items-center rounded-lg bg-rose-600 px-2.5 py-1.5 text-xs font-medium text-white shadow-2xs transition-colors hover:bg-rose-700 disabled:opacity-50"
+      >
+        重试
+      </button>
+      {detailButton}
+    </div>
   )
 }
 
