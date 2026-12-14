@@ -6,7 +6,7 @@ import { FigureImage, QuestionContent, QUESTION_MATH_PATTERN, questionFigures, t
 const sectionNames = {
   stem_condition: '题干条件', solution_step: '解析步骤', stem_note: '题目备注', solution_note: '解析备注', teaching: '教学材料',
 }
-type Field = 'stem_text' | 'answer_text' | 'solution_text' | 'notes_text'
+type Field = 'stem_text' | 'answer_text' | 'analysis_text' | 'solution_text' | 'key_point_text' | 'notes_text'
 type Source = Partial<Record<Field, string | null>> & {
   figures?: QuestionFigureDto[] | null
   content_provenance?: { presentation?: unknown } | null

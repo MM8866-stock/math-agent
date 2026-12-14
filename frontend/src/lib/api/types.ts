@@ -435,7 +435,10 @@ export interface ContentProvenanceDto {
   /** 精确引文与配图声明由上游提供，历史数据和快照在展示边界收窄。 */
   presentation?: unknown
   answer?: ContentProvenanceEntryDto | null
+  analysis?: ContentProvenanceEntryDto | null
   solution?: ContentProvenanceEntryDto | null
+  key_point?: ContentProvenanceEntryDto | null
+  notes?: ContentProvenanceEntryDto | null
   solution_regeneration_required?: SolutionRegenerationMarkerDto | null
 }
 
@@ -535,7 +538,12 @@ export interface AiReviewTranscriptionResultDto {
   issues: AiReviewIssueDto[]
 }
 
-export type AiReviewV4FieldName = AiReviewFieldName | 'notes_text' | 'formulas'
+export type AiReviewV4RequiredFieldName = AiReviewFieldName | 'notes_text' | 'formulas'
+export type AiReviewV4FieldName = AiReviewV4RequiredFieldName | 'analysis_text' | 'key_point_text'
+export type AiReviewV4FieldChecksDto = Record<AiReviewV4RequiredFieldName, AiReviewFieldState> & {
+  analysis_text?: AiReviewFieldState
+  key_point_text?: AiReviewFieldState
+}
 
 /** v4 原图转录建议；certainty 不代表已应用，必须另有服务端应用记录。 */
 export interface AiReviewV4CorrectionDto {
@@ -562,7 +570,7 @@ export interface AiReviewTranscriptionV4ResultDto {
   schema_version: 'question-ai-review-transcription-v4'
   content_checks: AiReviewTranscriptionResultDto['content_checks']
   source_content: AiReviewTranscriptionResultDto['source_content'] & { notes: AiReviewSourceContentState }
-  field_checks: Record<AiReviewV4FieldName, AiReviewFieldState>
+  field_checks: AiReviewV4FieldChecksDto
   corrections: AiReviewV4CorrectionDto[]
   source_conflicts: AiReviewSourceConflictDto[]
   issues: AiReviewIssueDto[]
@@ -622,7 +630,7 @@ export interface AiReviewTranscriptionV5ResultDto {
   schema_version: 'question-ai-review-transcription-v5'
   content_checks: AiReviewTranscriptionResultDto['content_checks']
   source_content: AiReviewTranscriptionV4ResultDto['source_content']
-  field_checks: Record<AiReviewV5FieldName, AiReviewFieldState>
+  field_checks: AiReviewV4FieldChecksDto
   corrections: AiReviewV5CorrectionDto[]
   unresolved: AiReviewV5UnresolvedDto[]
   source_conflicts: AiReviewSourceConflictDto[]
@@ -740,7 +748,9 @@ export interface QuestionDto {
   updated_at: ISODateTime
   options_json?: unknown
   answer_text?: string | null
+  analysis_text?: string | null
   solution_text?: string | null
+  key_point_text?: string | null
   /** 列表可返回正文是否含非空白字符；不检查配图，缺省表示未知。 */
   has_answer_text?: boolean
   has_solution_text?: boolean
@@ -817,7 +827,9 @@ export interface QuestionPatchDto {
   stem_text?: string
   options_json?: unknown
   answer_text?: string | null
+  analysis_text?: string | null
   solution_text?: string | null
+  key_point_text?: string | null
   /** 原文【备注】/【标注】；省略保留原值，null 清空。 */
   notes_text?: string | null
   formulas?: unknown
@@ -970,7 +982,9 @@ export interface CandidateDto {
   stem_text: string
   options_json: unknown
   answer_text: string | null
+  analysis_text?: string | null
   solution_text: string | null
+  key_point_text?: string | null
   /** 原文【备注】/【标注】，独立于解析与审核意见；历史响应可能缺失。 */
   notes_text?: string | null
   formulas: unknown
@@ -1006,7 +1020,9 @@ export interface ReviewQuestionDto {
   stem_text: string
   options_json: unknown
   answer_text: string | null
+  analysis_text?: string | null
   solution_text: string | null
+  key_point_text?: string | null
   /** 原文【备注】/【标注】，独立于解析与审核意见；历史响应可能缺失。 */
   notes_text?: string | null
   quality_status: QuestionQuality | string
@@ -1066,7 +1082,9 @@ export interface CandidatePatchDto {
   stem_text?: string
   options_json?: unknown
   answer_text?: string | null
+  analysis_text?: string | null
   solution_text?: string | null
+  key_point_text?: string | null
   /** 原文【备注】/【标注】；省略保留原值，null 清空。 */
   notes_text?: string | null
   formulas?: unknown

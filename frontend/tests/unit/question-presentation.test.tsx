@@ -3,6 +3,7 @@ import { fireEvent, screen } from '@testing-library/react'
 import { renderAsAdministrator as render } from '../helpers/authenticated-component-fixture'
 import { questionPresentation } from '@/components/QuestionPresentation'
 import { QuestionFigures } from '@/components/QuestionContent'
+import { parseQuestionSnapshot } from '@/features/paper-composer/snapshot'
 import { SnapshotQuestion } from '@/features/paper-composer/SnapshotQuestion'
 import { savedRich } from '../paper-composer-fixtures'
 
@@ -77,5 +78,24 @@ describe('明确图文关联与教学来源', () => {
       expect(screen.queryByRole('img')).not.toBeInTheDocument()
       unmount()
     }
+  })
+
+  it('组卷快照兼容历史空缺字段并按顺序展示答案、分析、解析与点睛', () => {
+    const item = savedRich.items[0]
+    expect(parseQuestionSnapshot(item.snapshot)?.analysis).toBeNull()
+    expect(parseQuestionSnapshot(item.snapshot)?.keyPoint).toBeNull()
+    const enrichedSnapshot = {
+      ...item.snapshot,
+      ...data,
+      analysis_text: '先建系求坐标。',
+      key_point_text: '关键在于建立空间直角坐标系。',
+    }
+    expect(parseQuestionSnapshot(enrichedSnapshot)?.analysis).toBe('先建系求坐标。')
+    expect(parseQuestionSnapshot(enrichedSnapshot)?.keyPoint).toBe('关键在于建立空间直角坐标系。')
+    render(<SnapshotQuestion paperId={savedRich.id} item={{ ...item, snapshot: enrichedSnapshot }} state="saved" />)
+    expect(screen.queryByText(/先建系求坐标|关键在于建立空间直角坐标系/)).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '答案与解析' }))
+    expect(screen.getByRole('region', { name: '分析' })).toHaveTextContent('先建系求坐标。')
+    expect(screen.getByRole('region', { name: '点睛' })).toHaveTextContent('关键在于建立空间直角坐标系。')
   })
 })

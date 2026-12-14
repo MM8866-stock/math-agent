@@ -26,7 +26,9 @@ export interface QuestionSnapshot {
   grade: string | null
   stem: string | null
   answer: string | null
+  analysis: string | null
   solution: string | null
+  keyPoint: string | null
   notes: string | null
   options: SnapshotOption[]
   figures: SnapshotFigure[]
@@ -35,6 +37,10 @@ export interface QuestionSnapshot {
 
 function isNullableText(value: unknown): value is string | null {
   return value === null || typeof value === 'string'
+}
+
+function isOptionalNullableText(value: unknown): value is string | null | undefined {
+  return value === undefined || value === null || typeof value === 'string'
 }
 
 function parseOptions(value: unknown): SnapshotOption[] | null {
@@ -107,7 +113,9 @@ export function parseQuestionSnapshot(value: unknown): QuestionSnapshot | null {
     || !isNullableText(value.grade)
     || !isNullableText(value.stem_text)
     || !isNullableText(value.answer_text)
+    || !isOptionalNullableText(value.analysis_text)
     || !isNullableText(value.solution_text)
+    || !isOptionalNullableText(value.key_point_text)
     || !isNullableText(value.notes_text)
     || (value.content_provenance !== null && !isRecord(value.content_provenance))
     || !isRecord(value.metadata)
@@ -139,7 +147,9 @@ export function parseQuestionSnapshot(value: unknown): QuestionSnapshot | null {
     grade: value.grade,
     stem: value.stem_text,
     answer: value.answer_text,
+    analysis: value.analysis_text ?? null,
     solution: value.solution_text,
+    keyPoint: value.key_point_text ?? null,
     notes: value.notes_text,
     options,
     figures,

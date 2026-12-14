@@ -23,7 +23,7 @@ export const FIELD_LABELS: Record<AiReviewFieldName, string> = {
   figures: '配图',
 }
 
-export const V4_FIELD_LABELS: Record<AiReviewV4FieldName, string> = { ...FIELD_LABELS, notes_text: '原文备注', formulas: '公式' }
+export const V4_FIELD_LABELS: Record<AiReviewV4FieldName, string> = { ...FIELD_LABELS, analysis_text: '分析', key_point_text: '点睛', notes_text: '原文备注', formulas: '公式' }
 
 export const FIELD_STATES: Record<AiReviewFieldState, string> = {
   ok: '正常',

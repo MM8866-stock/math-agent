@@ -47,7 +47,12 @@ function SnapshotContent({
   const [failedImages, setFailedImages] = useState<string[]>([])
   const resolveUrl = (figure: QuestionFigure): string => snapshotFigureUrl(paperId, item.id, figure.artifactId, state)
   const layout = questionPresentation({
-    stem_text: snapshot.stem, answer_text: snapshot.answer, solution_text: snapshot.solution, notes_text: snapshot.notes,
+    stem_text: snapshot.stem,
+    answer_text: snapshot.answer,
+    analysis_text: snapshot.analysis,
+    solution_text: snapshot.solution,
+    key_point_text: snapshot.keyPoint,
+    notes_text: snapshot.notes,
     figures: snapshot.figures, content_provenance: { presentation: snapshot.presentation },
   }, { resolveUrl })
   const unboundFigures = layout.remaining.filter((figure) => figure.option_label === null)
@@ -105,11 +110,23 @@ function SnapshotContent({
               <h4 className="mb-2 text-sm font-semibold text-slate-700">答案</h4>
               {snapshot.answer?.trim() ? layout.render('answer_text') : <p className="text-sm text-slate-500">暂无答案</p>}
             </section>
+            {snapshot.analysis?.trim() ? (
+              <section aria-label="分析" className="min-w-0">
+                <h4 className="mb-2 text-sm font-semibold text-slate-700">分析</h4>
+                {layout.render('analysis_text')}
+              </section>
+            ) : null}
             <section aria-label="解析" className="min-w-0">
               <h4 className="mb-2 text-sm font-semibold text-slate-700">解析</h4>
               {snapshot.solution?.trim() ? layout.render('solution_text') : <p className="text-sm text-slate-500">暂无解析</p>}
               <QuestionFigures value={unboundFigures} role="solution" label="解析配图" resolveUrl={resolveUrl} />
             </section>
+            {snapshot.keyPoint?.trim() ? (
+              <section aria-label="点睛" className="min-w-0">
+                <h4 className="mb-2 text-sm font-semibold text-slate-700">点睛</h4>
+                {layout.render('key_point_text')}
+              </section>
+            ) : null}
             {snapshot.notes?.trim() ? (
               <section aria-label="备注" className="min-w-0">
                 <h4 className="mb-2 text-sm font-semibold text-slate-700">备注</h4>
