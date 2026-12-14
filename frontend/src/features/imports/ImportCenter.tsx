@@ -1319,6 +1319,7 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
               ) : null}
               <ImportList
                 jobs={visibleJobs}
+                completion={completion}
                 expandedId={standaloneDetail ? standaloneDetail.id : selectedId}
                 selectedIds={selectedIds}
                 detail={standaloneDetail ?? detail}

@@ -132,6 +132,7 @@ export interface ImportJobDto {
   created_at: ISODateTime
   started_at: ISODateTime | null
   finished_at: ISODateTime | null
+  published_at?: ISODateTime | null
   retry_count: number
   /** 服务端按重试准入矩阵投影的重试入口；旧响应缺省按 failed->job 处理。 */
   retry_action?: 'job' | 'batch_item' | 'none'

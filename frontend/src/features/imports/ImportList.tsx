@@ -10,7 +10,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { TaskUsageDrawer } from '@/features/settings/TaskUsageDrawer'
 
-import type { ImportJobDto } from '@/lib/api'
+import type { ImportCompletion, ImportJobDto } from '@/lib/api'
 import { importStatusView, isAiExceptionReview, isBatchRetryQueued, RULE_ASSEMBLY_STRATEGY, questionReviewLabel, questionReviewPending, stageFailureMessage, toImportView } from '@/lib/view-models/imports'
 import type { StatusTone } from '@/lib/view-models/status'
 import { canRetryImportJob, ImportActions, type ImportAction } from './ImportActions'
@@ -21,6 +21,7 @@ import { ImportExecutionConfig } from './ExecutionConfig'
 
 interface ImportListProps {
   jobs: ImportJobDto[]
+  completion?: ImportCompletion
   expandedId: string | null
   selectedIds: ReadonlySet<string>
   detail: ImportJobDto | null
@@ -38,6 +39,7 @@ interface ImportListProps {
 /** 渲染导入任务表格：批量选择、展开详情与按行的操作按钮。 */
 export function ImportList({
   jobs,
+  completion = 'other',
   expandedId,
   selectedIds,
   detail,
@@ -92,7 +94,7 @@ export function ImportList({
             <th scope="col" className="whitespace-nowrap px-4 py-3.5">状态</th>
             <th scope="col" className="whitespace-nowrap px-4 py-3.5">当前阶段</th>
             <th scope="col" className="whitespace-nowrap px-4 py-3.5">进度</th>
-            <th scope="col" className="hidden whitespace-nowrap px-4 py-3.5 md:table-cell">创建时间</th>
+            <th scope="col" className="hidden whitespace-nowrap px-4 py-3.5 md:table-cell">{completion === 'completed' ? '入库时间' : '创建时间'}</th>
             <th scope="col" className="whitespace-nowrap px-4 py-3.5 text-right">下一步</th>
           </tr>
         </thead>
@@ -124,6 +126,7 @@ export function ImportList({
                 stageDetail={view.stageDetail}
                 statusLabel={status.label}
                 statusTone={status.tone}
+                timeLabel={completion === 'completed' ? formatPublishedAt(rowJob) : formatDateTime(rowJob.created_at)}
                 selected={selectedIds.has(job.id)}
                 expanded={expanded}
                 detailId={detailId}
@@ -157,6 +160,7 @@ interface ImportRowProps {
   stageLabel: string
   progressLabel: string
   stageDetail: string
+  timeLabel: string
   selected: boolean
   expanded: boolean
   detailId: string
@@ -181,6 +185,7 @@ function ImportRow({
   stageLabel,
   progressLabel,
   stageDetail,
+  timeLabel,
   selected,
   expanded,
   detailId,
@@ -259,7 +264,7 @@ function ImportRow({
         </td>
         <td className="whitespace-nowrap px-4 py-4 text-slate-600">{stageLabel}{stageDetail ? ` · ${stageDetail}` : ''}</td>
         <td className="whitespace-nowrap px-4 py-4 text-slate-600">{progressLabel}</td>
-        <td className="hidden whitespace-nowrap px-4 py-4 text-slate-500 md:table-cell">{formatCreatedAt(job.created_at)}</td>
+        <td className="hidden whitespace-nowrap px-4 py-4 text-slate-500 md:table-cell">{timeLabel}</td>
         <td className="whitespace-nowrap px-4 py-4 text-right" onClick={(event) => event.stopPropagation()}>
           <RowQuickAction
             job={job}
@@ -469,7 +474,15 @@ function statusToneClass(tone: StatusTone) {
   return classes[tone]
 }
 
-function formatCreatedAt(value: string) {
+function formatPublishedAt(job: ImportJobDto): string {
+  if (job.published_at !== undefined) {
+    return job.published_at ? formatDateTime(job.published_at) : '未入库'
+  }
+  if (job.recognition_evaluation || questionReviewPending(job)) return '未入库'
+  return job.finished_at ? formatDateTime(job.finished_at) : '未入库'
+}
+
+function formatDateTime(value: string) {
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return value
   return new Intl.DateTimeFormat('zh-CN', {

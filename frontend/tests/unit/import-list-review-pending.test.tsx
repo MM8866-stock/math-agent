@@ -4,7 +4,7 @@ import { render, screen } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 
 import { ImportList } from '@/features/imports/ImportList'
-import type { ImportJobDto } from '@/lib/api/types'
+import type { ImportCompletion, ImportJobDto } from '@/lib/api/types'
 
 
 function job(overrides: Partial<ImportJobDto> = {}): ImportJobDto {
@@ -29,10 +29,11 @@ function job(overrides: Partial<ImportJobDto> = {}): ImportJobDto {
   }
 }
 
-function renderList(target: ImportJobDto) {
+function renderList(target: ImportJobDto, completion?: ImportCompletion) {
   render(
     <ImportList
       jobs={[target]}
+      completion={completion}
       expandedId={target.id}
       selectedIds={new Set()}
       detail={target}
@@ -96,5 +97,79 @@ describe('导入中心的第二次审核提示', () => {
     }))
     // 行与时间线都会显示，至少出现一次即可。
     expect(screen.getAllByText(/12\/56/).length).toBeGreaterThan(0)
+  })
+
+  it('已完成列表显示入库时间列与真实入库时间，未入库显示「未入库」', () => {
+    const createdAt = '2026-09-27T01:00:00Z'
+    const publishedAt = '2026-09-28T03:05:00Z'
+    const format = (value: string) => new Intl.DateTimeFormat('zh-CN', {
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).format(new Date(value))
+
+    const { rerender } = render(
+      <ImportList
+        jobs={[job({ created_at: createdAt, published_at: publishedAt, stage_states: { question_review: { status: 'finalized' } } })]}
+        completion="completed"
+        expandedId={null}
+        selectedIds={new Set()}
+        detail={null}
+        detailLoading={false}
+        detailError={null}
+        admin
+        busyAction={null}
+        onToggleExpanded={() => {}}
+        onToggleSelected={() => {}}
+        onToggleAll={() => {}}
+        onAction={() => {}}
+      />,
+    )
+    expect(screen.getByRole('columnheader', { name: '入库时间' })).toBeInTheDocument()
+    expect(screen.queryByRole('columnheader', { name: '创建时间' })).toBeNull()
+    expect(screen.getByText(format(publishedAt))).toBeInTheDocument()
+    expect(screen.queryByText(format(createdAt))).toBeNull()
+
+    rerender(
+      <ImportList
+        jobs={[job({ created_at: createdAt, published_at: null })]}
+        completion="completed"
+        expandedId={null}
+        selectedIds={new Set()}
+        detail={null}
+        detailLoading={false}
+        detailError={null}
+        admin
+        busyAction={null}
+        onToggleExpanded={() => {}}
+        onToggleSelected={() => {}}
+        onToggleAll={() => {}}
+        onAction={() => {}}
+      />,
+    )
+    expect(screen.getByText('未入库')).toBeInTheDocument()
+
+    rerender(
+      <ImportList
+        jobs={[job({ created_at: createdAt, published_at: publishedAt })]}
+        completion="other"
+        expandedId={null}
+        selectedIds={new Set()}
+        detail={null}
+        detailLoading={false}
+        detailError={null}
+        admin
+        busyAction={null}
+        onToggleExpanded={() => {}}
+        onToggleSelected={() => {}}
+        onToggleAll={() => {}}
+        onAction={() => {}}
+      />,
+    )
+    expect(screen.getByRole('columnheader', { name: '创建时间' })).toBeInTheDocument()
+    expect(screen.getByText(format(createdAt))).toBeInTheDocument()
   })
 })
