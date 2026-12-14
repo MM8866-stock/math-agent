@@ -1441,7 +1441,7 @@ function confirmAction(action: ImportAction, jobId: string, job?: ImportJobDto):
           : '当前批次仍在运行中，本次重试将排队等待当前试卷完成后执行。',
         batchTarget.requires_confirmation
           ? '本次失败属于高风险异常（如来源访问受限、限流、登录态或识别回执未知），请先核对来源权限与失败原因后再确认。'
-          : '已有解析定位回执将按原配置规则保留；其余情况将由批次重新创建执行任务。',
+          : '系统将优先在原任务记录上直接重试并保留已完成进度；若配置已更新则重建任务并自动清理旧失败记录，不会保留重复任务。',
         '重试可能产生模型调用费用。',
       ].join(''),
       confirmLabel: batchTarget.requires_confirmation ? '确认核对并重试' : '确认重试',
