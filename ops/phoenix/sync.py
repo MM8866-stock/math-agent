@@ -348,6 +348,39 @@ def merge(c, spec, paper, before, after):
     require(snapshot(c, spec, paper) == after, "post-merge mismatch")
 
 
+def target_paper(pid, spec, payload):
+    """仅使用逐卷明确批准的映射。保留原始审计证据，不对文本或 JSON 做替换。"""
+    path = STATE / "approved-mappings.json"
+    if not path.exists():
+        return pid, None
+    rule = json.loads(path.read_text()).get(pid)
+    if not rule:
+        return pid, None
+    target = str(uuid.UUID(rule["target"]))
+    require(target != pid and payload is not None, "invalid paper mapping")
+    cols = spec["papers"][0]
+    paper = dict(
+        zip(cols, payload["papers"].decode().rstrip("\n").split("\t"), strict=True)
+    )
+    require(
+        paper["id"] == pid
+        and paper["source_provider"] == rule["provider"]
+        and paper["source_external_id"] == rule["external_id"]
+        and paper["canonical_url"] == rule["url"],
+        "approved mapping source changed",
+    )
+    for table in ("papers", "import_jobs", "paper_questions", "audit_events"):
+        field = spec[table][0].index("id" if table == "papers" else "paper_id")
+        result = []
+        for row in payload[table].splitlines():
+            values = row.split(b"\t")
+            if values[field] == pid.encode():
+                values[field] = target.encode()
+            result.append(b"\t".join(values) + b"\n")
+        payload[table] = b"".join(result)
+    return target, rule["approved_base"]
+
+
 def index(conn, root, *, include_pending=False, check_files=False):
     result = {}
     with conn, conn.cursor() as c:
@@ -363,6 +396,7 @@ def index(conn, root, *, include_pending=False, check_files=False):
         )
         for pid, final in targets:
             payload = snapshot(c, spec, pid)
+            target_paper(pid, spec, payload)
             if check_files:
                 for name, sha in files(payload, spec).items():
                     read_asset(root, name, sha)
@@ -401,6 +435,10 @@ def install_asset(root, name, sha, content):
         os.link(f.name, path)
 
 
+class PaperConflict(RuntimeError):
+    """单卷目标变化或有在途导入，仅跳过这一卷。"""
+
+
 def server(conn, root, src, dst):
     while True:
         req = get(src)
@@ -435,23 +473,29 @@ def server(conn, root, src, dst):
             and files(incoming, spec) == req["assets"],
             "payload mismatch",
         )
-        with conn, conn.cursor() as c:
-            # The first statement takes the locks before acquiring the repeatable-read snapshot.
-            c.execute("LOCK TABLE " + ",".join(TABLES) + " IN SHARE ROW EXCLUSIVE MODE")
-            before = snapshot(c, spec, pid)
-            now = fingerprint(before)
-            if now != req["next"]:
-                require(now == req["base"], "concurrent production edit " + pid)
-                require(
-                    not one(
+        from psycopg2.errors import UniqueViolation
+
+        try:
+            with conn, conn.cursor() as c:
+                # The first statement takes the locks before acquiring the repeatable-read snapshot.
+                c.execute(
+                    "LOCK TABLE " + ",".join(TABLES) + " IN SHARE ROW EXCLUSIVE MODE"
+                )
+                before = snapshot(c, spec, pid)
+                now = fingerprint(before)
+                if now != req["next"]:
+                    if now != req["base"] or one(
                         c,
                         """SELECT EXISTS(SELECT FROM import_jobs WHERE paper_id=%s AND
-                    status IN ('queued','running','awaiting_region_review'))""",
+                        status IN ('queued','running','awaiting_region_review'))""",
                         (pid,),
-                    ),
-                    "pending production job",
-                )
-                merge(c, spec, pid, before, incoming)
+                    ):
+                        raise PaperConflict(pid)
+                    merge(c, spec, pid, before, incoming)
+        except (UniqueViolation, PaperConflict):
+            # 目标同来源不同主键等冲突已由事务回滚，不让一套卷阻塞其余卷。
+            send(dst, "conflict")
+            continue
         send(dst, req["next"])
 
 
@@ -499,12 +543,21 @@ def client(conn, root, mode):
                 with conn, conn.cursor() as c:
                     spec = layout(c)
                     payload = snapshot(c, spec, pid)
+                target, approved_base = target_paper(pid, spec, payload)
                 sha = fingerprint(payload)
                 require(sha == local[pid][0], "local snapshot changed " + pid)
                 assets = files(payload, spec)
                 for key, h in assets.items():
                     read_asset(root, key, h)
-                send(dst, dict(paper=pid, base=state.get(pid), next=sha, assets=assets))
+                send(
+                    dst,
+                    dict(
+                        paper=target,
+                        base=state.get(pid, approved_base),
+                        next=sha,
+                        assets=assets,
+                    ),
+                )
                 missing = get(src)
                 if missing == "conflict":
                     conflicts.append(pid)
@@ -512,7 +565,11 @@ def client(conn, root, mode):
                 for key in missing:
                     send(dst, encode(read_asset(root, key, assets[key])))
                 send(dst, {t: encode(b) for t, b in payload.items()})
-                require(get(src) == sha, "commit unconfirmed")
+                ack = get(src)
+                if ack == "conflict":
+                    conflicts.append(pid)
+                    continue
+                require(ack == sha, "commit unconfirmed")
                 state[pid] = sha
                 save(state)
                 print(f"committed {pid} new_files={len(missing)}", flush=True)
