@@ -481,8 +481,8 @@ def _seed_zjw_candidate(
         batch_id=batch.id,
         paper_id=paper.id,
         job_type=ImportJobType.initial_import,
-        current_stage=ImportJobStage.completed,
-        status=ImportJobStatus.completed,
+        current_stage=ImportJobStage.extracting_questions,
+        status=ImportJobStatus.succeeded,
         source_url=source_url,
         stage_inputs={
             "pipeline_version": PIPELINE_ZJW_QUESTION,
@@ -622,7 +622,6 @@ def _seed_zjw_candidate(
     cand = QuestionCandidate(
         id=uuid.uuid4(),
         import_job_id=job.id,
-        paper_id=paper.id,
         source_order=1,
         question_no="1",
         question_type="subjective",
