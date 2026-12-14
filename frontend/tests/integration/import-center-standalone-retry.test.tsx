@@ -112,4 +112,78 @@ describe('?job= 独立定位任务的重审入口', () => {
     await runEnabledPollTicks()
     await waitFor(() => expect(screen.queryByRole('button', { name: '重新审核失败题' })).not.toBeInTheDocument())
   })
+
+  it('清单失败任务直接在任务详情通过「重试失败阶段」委派条目重试，不跳转清单', async () => {
+    const batchItemCalls: Array<Record<string, string | null>> = []
+    const failureAt = '2026-12-14T15:51:40+00:00'
+    const failedManifestJob = job({
+      id: 'import-9',
+      batch_id: 'batch-9',
+      status: 'failed',
+      stage: 'extracting_questions',
+      error_code: 'ZJW_VISION_RESULT_UNKNOWN',
+      retry_action: 'batch_item',
+      retry_target: {
+        batch_id: 'batch-9',
+        item_id: 'item-9',
+        failure_at: failureAt,
+        requires_confirmation: true,
+        resumes_batch: true,
+      },
+    })
+    standaloneJob = failedManifestJob
+    server.use(
+      http.post(`${BASE}/imports/batch-items/:itemId/retry`, async ({ params, request }) => {
+        const url = new URL(request.url)
+        batchItemCalls.push({
+          itemId: String(params.itemId),
+          acknowledged_failure_at: url.searchParams.get('acknowledged_failure_at'),
+          expected_job_id: url.searchParams.get('expected_job_id'),
+        })
+        standaloneJob = job({
+          id: 'import-9',
+          batch_id: 'batch-9',
+          status: 'failed',
+          retry_action: 'none',
+          retry_target: null,
+        })
+        return HttpResponse.json({
+          batch_id: 'batch-9',
+          status: 'completed',
+          execution_status: 'running',
+          scanned_pages: 1,
+          discovered: 1,
+          new: 1,
+          skipped: 0,
+          restricted: 0,
+          reason: null,
+          cancel_requested: false,
+          polling_url: '',
+          dispatch_pending: false,
+          counts: { queued: 1 },
+          items: [],
+        })
+      }),
+    )
+
+    const user = userEvent.setup()
+    render(<ImportCenter initialJobId="import-9" />)
+
+    await screen.findByRole('button', { name: '收起试卷 历史任务 的任务详情' })
+    await user.click(screen.getByRole('button', { name: '重试失败阶段' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText(/恢复该批次调度/)).toBeVisible()
+    expect(within(dialog).getByText(/高风险异常/)).toBeVisible()
+    await user.click(within(dialog).getByRole('button', { name: '确认核对并重试' }))
+
+    await waitFor(() => expect(batchItemCalls).toEqual([
+      {
+        itemId: 'item-9',
+        acknowledged_failure_at: failureAt,
+        expected_job_id: 'import-9',
+      },
+    ]))
+    expect(await screen.findByText('已重新加入批次重试队列。')).toBeVisible()
+    await waitFor(() => expect(screen.queryByRole('button', { name: '重试失败阶段' })).not.toBeInTheDocument())
+  })
 })

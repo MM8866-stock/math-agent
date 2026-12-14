@@ -44,24 +44,15 @@ function errorMessage(detail?: Record<string, unknown> | null, code?: string | n
   return ''
 }
 
-function needsRebuild(item: ZjwBatchItemDto) {
-  return item.paper_id === null && item.job_id === null
-}
-
-function failureDetails(item: ZjwBatchItemDto, paused: boolean) {
+function failureDetails(item: ZjwBatchItemDto) {
   return (
     <>
       {item.error_code ? `${item.error_code} · ` : ''}{errorMessage(item.error_detail, item.error_code) || '处理失败，暂无详细原因'}
-      {paused && needsRebuild(item) ? (
-        <span id={`rebuild-${item.id}`} className="mt-1 block font-medium">
-          原任务和试卷记录已丢失。重建将沿用该条目的配置，从组卷网重新采集，可能产生模型调用费用。
-        </span>
-      ) : null}
     </>
   )
 }
 
-export type BatchActionArgs = [action: 'start'] | [action: 'resume'] | [action: 'cancel'] | [action: 'retry' | 'rebuild', itemId: string, acknowledgedFailureAt?: string]
+export type BatchActionArgs = [action: 'start'] | [action: 'resume'] | [action: 'cancel']
 
 export function BatchManifest({ batch, busy = false, cancelling = false, onCancelDiscovery, onAction, onClose, onUpdated, onDelete }: {
   batch: ZjwBatchDto
@@ -85,24 +76,6 @@ export function BatchManifest({ batch, busy = false, cancelling = false, onCance
   const secondaryButtonClass = 'rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-50'
   const dangerButtonClass = 'rounded-lg border border-rose-200 bg-white px-3 py-2 text-sm font-medium text-rose-700 transition-colors hover:bg-rose-50 disabled:opacity-50'
   const totalCount = Object.keys(counts).length ? Object.values(counts).reduce((sum, count) => sum + count, 0) : batch.discovered
-  function retryButton(item: ZjwBatchItemDto) {
-    const rebuild = needsRebuild(item)
-    const needsConfirmation = !rebuild && (item.error_detail?.retryable === false ||
-      ['ZJW_SOURCE_RESTRICTED', 'ZJW_RATE_LIMITED', 'ZJW_VISION_RESULT_UNKNOWN', 'ZJW_COOKIE_UNAVAILABLE'].includes(item.error_code ?? ''))
-    function retry() {
-      if (!needsConfirmation) return onAction(rebuild ? 'rebuild' : 'retry', item.id)
-      if (!item.updated_at) return
-      if (window.confirm('已核对来源访问权限、失败原因和上次模型回执？重新处理可能产生额外费用。')) {
-        onAction('retry', item.id, item.updated_at)
-      }
-    }
-    return (
-      <button type="button" className={secondaryButtonClass} disabled={actionsDisabled || (needsConfirmation && !item.updated_at)}
-        aria-describedby={rebuild ? `rebuild-${item.id}` : undefined} onClick={retry}>
-        {rebuild ? '重建并重试' : needsConfirmation ? '核对后重试' : '重试'}
-      </button>
-    )
-  }
 
   return (
     <section aria-label="采集批次清单" className="card-elevated space-y-4 rounded-xl border border-slate-200 bg-white p-5">
@@ -133,8 +106,15 @@ export function BatchManifest({ batch, busy = false, cancelling = false, onCance
       ) : null}
       {failedCurrentItem ? (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-rose-200 bg-rose-50/70 p-3 text-sm">
-          <p className="text-rose-800">{failureDetails(failedCurrentItem, true)}</p>
-          {retryButton(failedCurrentItem)}
+          <p className="text-rose-800">{failureDetails(failedCurrentItem)}</p>
+          {failedCurrentItem.job_id ? (
+            <Link
+              href={`/imports?job=${encodeURIComponent(failedCurrentItem.job_id)}`}
+              className="rounded-md border border-indigo-200 bg-white px-2.5 py-1 text-xs font-medium text-indigo-700 hover:bg-indigo-50"
+            >
+              查看任务
+            </Link>
+          ) : null}
         </div>
       ) : null}
       {batch.execution_error ? (
@@ -166,12 +146,11 @@ export function BatchManifest({ batch, busy = false, cancelling = false, onCance
                       查看任务
                     </Link>
                   ) : null}
-                  {item.status === 'failed' && batch.execution_status === 'paused' ? retryButton(item) : null}
                 </div>
               </div>
               {item.status === 'failed' ? (
                 <p className="mt-1.5 text-xs text-rose-700">
-                  {failureDetails(item, batch.execution_status === 'paused')}
+                  {failureDetails(item)}
                 </p>
               ) : null}
             </li>

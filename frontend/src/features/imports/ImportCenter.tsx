@@ -14,7 +14,7 @@ import { toast } from 'sonner'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { Pagination } from '@/components/Pagination'
 import { TableSkeleton } from '@/components/Skeleton'
-import type { ImportCompletion, ImportJobDto, ImportListParams, ImportSource, ImportSummaryDto, RecognitionOptionsDto, RecoverImportRegionsRequest, ZjwBatchDto, ZjwBatchSummaryDto } from '@/lib/api'
+import type { ImportCompletion, ImportJobDto, ImportListParams, ImportRetryTargetDto, ImportSource, ImportSummaryDto, RecognitionOptionsDto, RecoverImportRegionsRequest, ZjwBatchDto, ZjwBatchSummaryDto } from '@/lib/api'
 import {
   cancelZjwDiscovery,
   startZjwBatch,
@@ -63,6 +63,7 @@ interface SingleConfirmation {
   confirmLabel: string
   danger?: boolean
   recovery?: RecoverImportRegionsRequest
+  batchRetryTarget?: ImportRetryTargetDto
 }
 
 interface BatchItem {
@@ -403,7 +404,7 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
     router.replace('/imports')
   }
 
-  const executeBatch = async (...[action, itemId, acknowledgedFailureAt]: BatchActionArgs) => {
+  const executeBatch = async (...[action]: BatchActionArgs) => {
     if (!discovery || executionBusy) return
     const scope = batchScope.current
     discoveryRequests.invalidate()
@@ -412,13 +413,11 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
     try {
       const result = action === 'start' ? await startZjwBatch(discovery.batch_id)
         : action === 'resume' ? await resumeZjwBatch(discovery.batch_id)
-        : action === 'cancel' ? await cancelZjwBatchExecution(discovery.batch_id)
-        : acknowledgedFailureAt ? await retryZjwBatchItem(itemId, false, acknowledgedFailureAt)
-        : await retryZjwBatchItem(itemId, action === 'rebuild')
+        : await cancelZjwBatchExecution(discovery.batch_id)
       if (scope === batchScope.current) setDiscovery(result)
     } catch (cause) {
       if (scope === batchScope.current) {
-        setError(action === 'retry' || action === 'rebuild' ? batchItemRetryError(cause) : toErrorView(cause).message)
+        setError(toErrorView(cause).message)
       }
     } finally {
       if (scope === batchScope.current) setExecutionBusy(false)
@@ -633,6 +632,30 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
         router.push(`/imports/crop-review?job=${encodeURIComponent(jobId)}`)
         return
       }
+      if (action === 'retry' && singleConfirmation.batchRetryTarget) {
+        const target = singleConfirmation.batchRetryTarget
+        const updatedBatch = await retryZjwBatchItem(
+          target.item_id,
+          false,
+          target.failure_at ?? undefined,
+          jobId,
+        )
+        setDiscovery((current) => (current?.batch_id === updatedBatch.batch_id ? updatedBatch : current))
+        await load(filtersRef.current, true, selectedIdRef.current)
+        if (standaloneDetail?.id === jobId) {
+          try {
+            const refreshed = await getImport(jobId)
+            standaloneRequests.invalidate()
+            setStandaloneDetail(refreshed)
+            setStandaloneError(null)
+          } catch {
+            // 主列表已刷新；单任务视图刷新失败不掩盖已受理的批次排队。
+          }
+        }
+        setSuccess('已重新加入批次重试队列。')
+        setConfirmation(null)
+        return
+      }
       let updated: ImportJobDto | null = null
       if (action === 'cancel') updated = await cancelImport(jobId)
       if (action === 'retry') updated = await retryImport(jobId)
@@ -681,7 +704,11 @@ export function ImportCenter({ initialJobId = null }: { initialJobId?: string | 
       setSuccess(successMessage(action))
       setConfirmation(null)
     } catch (actionError) {
-      setError(toErrorView(actionError).message)
+      setError(
+        action === 'retry' && singleConfirmation.batchRetryTarget
+          ? batchItemRetryError(actionError)
+          : toErrorView(actionError).message,
+      )
     } finally {
       singleActionInFlight.current = false
       setBusyAction(null)
@@ -1202,6 +1229,9 @@ function BatchResultNotice({ result }: { result: BatchResult }) {
 }
 
 function confirmAction(action: ImportAction, jobId: string, job?: ImportJobDto): SingleConfirmation {
+  const batchTarget = action === 'retry' && job?.retry_action === 'batch_item' && job.retry_target
+    ? job.retry_target
+    : undefined
   const configurations: Record<ImportAction, Omit<SingleConfirmation, 'kind' | 'jobId'>> = {
     cancel: {
       action,
@@ -1210,7 +1240,22 @@ function confirmAction(action: ImportAction, jobId: string, job?: ImportJobDto):
       confirmLabel: '确认取消',
       danger: true,
     },
-    retry: {
+    retry: batchTarget ? {
+      action,
+      title: '重试失败阶段？',
+      description: [
+        '系统将把这份试卷重新加入所在批次的重试队列等待串行调度。',
+        batchTarget.resumes_batch
+          ? '重试后将恢复该批次调度，队列中其他待处理试卷也会按顺序继续处理。'
+          : '当前批次仍在运行中，本次重试将排队等待当前试卷完成后执行。',
+        batchTarget.requires_confirmation
+          ? '本次失败属于高风险异常（如来源访问受限、限流、登录态或识别回执未知），请先核对来源权限与失败原因后再确认。'
+          : '已有解析定位回执将按原配置规则保留；其余情况将由批次重新创建执行任务。',
+        '重试可能产生模型调用费用。',
+      ].join(''),
+      confirmLabel: batchTarget.requires_confirmation ? '确认核对并重试' : '确认重试',
+      batchRetryTarget: batchTarget,
+    } : {
       action,
       title: '重试失败阶段？',
       description: '系统将从失败阶段继续处理，并保留已有有效产物。若失败发生在 PDF 逐题主识别，将清零失败题本轮已用调用次数，沿用原任务模型、超时和每题调用上限；保留已确认裁剪、成功题结果和历史调用记录，不重置 AI 审核预算。重试可能产生模型调用费用。',

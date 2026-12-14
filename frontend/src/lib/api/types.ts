@@ -107,6 +107,15 @@ export interface WorkbenchCountsDto {
   review_actionable_papers: number
 }
 
+/** 任务列表/详情投影出的批次条目重试目标（仅当前可操作失败项返回）。 */
+export interface ImportRetryTargetDto {
+  batch_id: UUID
+  item_id: UUID
+  failure_at: ISODateTime | null
+  requires_confirmation: boolean
+  resumes_batch: boolean
+}
+
 /** 单个导入任务的详情，用于导入列表与任务详情视图。 */
 export interface ImportJobDto {
   workflow?: ImportWorkflowDto
@@ -124,6 +133,10 @@ export interface ImportJobDto {
   started_at: ISODateTime | null
   finished_at: ISODateTime | null
   retry_count: number
+  /** 服务端按重试准入矩阵投影的重试入口；旧响应缺省按 failed->job 处理。 */
+  retry_action?: 'job' | 'batch_item' | 'none'
+  /** 当 retry_action 为 batch_item 时返回的目标条目与核对信息。 */
+  retry_target?: ImportRetryTargetDto | null
   /** 服务端按可恢复技术失败题计数；旧响应缺省按 0 处理。 */
   ai_review_retryable_count?: number
   cancel_requested: boolean

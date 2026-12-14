@@ -228,7 +228,7 @@ describe('刷新恢复：批次详情与执行状态', () => {
     expect(batchPollTick()).toBeDefined()
   })
 
-  it('失败暂停后刷新：恢复统计、当前项、失败原因与重试入口', async () => {
+  it('失败暂停后刷新：恢复统计、当前项与失败原因，且清单只提供批次控制与任务链接', async () => {
     window.history.replaceState(null, '', '/imports?batch=paused')
     server.use(
       http.get(`${BASE}/imports/batches/paused`, () =>
@@ -237,8 +237,8 @@ describe('刷新恢复：批次详情与执行状态', () => {
             execution_status: 'paused',
             discovered: 3,
             counts: { failed: 1, queued: 2 },
-            items: [failedItem, { id: 'i2', source_order: 2, source_url: 'https://zujuan.xkw.com/p2', paper_title: '第二份', status: 'queued' }],
-            current_item: failedItem,
+            items: [{ ...failedItem, job_id: 'j1' }, { id: 'i2', source_order: 2, source_url: 'https://zujuan.xkw.com/p2', paper_title: '第二份', status: 'queued' }],
+            current_item: { ...failedItem, job_id: 'j1' },
             execution_error: { code: 'ITEM_FAILED', message: '第 1 份处理失败，批次已暂停' },
           }),
         ),
@@ -253,8 +253,9 @@ describe('刷新恢复：批次详情与执行状态', () => {
     expect(screen.getByText(/识别处理失败/)).toBeVisible()
     expect(screen.getByText('第 1 份处理失败，批次已暂停')).toBeVisible()
     expect(screen.getByRole('button', { name: '继续处理' })).toBeEnabled()
-    expect(screen.getByRole('button', { name: '重试' })).toBeEnabled()
     expect(screen.getByRole('button', { name: '取消处理' })).toBeEnabled()
+    expect(screen.getByRole('link', { name: '查看任务' })).toHaveAttribute('href', '/imports?job=j1')
+    expect(screen.queryByRole('button', { name: '重试' })).not.toBeInTheDocument()
     // 暂停后不再自动推进，也不轮询执行状态。
     expect(enabledBatchPolls()).toHaveLength(0)
   })
@@ -511,9 +512,9 @@ describe('快速切换批次：迟到响应不得覆盖当前批次', () => {
 })
 
 describe('清单窗口与执行轮询开销', () => {
-  it('超出首屏窗口的失败项仍可见并提供重试入口', async () => {
+  it('超出首屏窗口的失败项仍可见失败原因与查看任务入口', async () => {
     window.history.replaceState(null, '', '/imports?batch=long')
-    const item201 = { ...failedItem, id: 'item-201', source_order: 201 }
+    const item201 = { ...failedItem, id: 'item-201', source_order: 201, job_id: 'job-201' }
     server.use(
       http.get(`${BASE}/imports/batches/long`, () =>
         HttpResponse.json(batchDetail('long', {
@@ -525,9 +526,6 @@ describe('清单窗口与执行轮询开销', () => {
           current_item: item201,
         })),
       ),
-      http.post(`${BASE}/imports/batch-items/item-201/retry`, () =>
-        HttpResponse.json(batchDetail('long', { execution_status: 'running', counts: { queued: 19, running: 1 }, items_truncated: true, items: [], current_item: item201 })),
-      ),
     )
 
     render(<ImportCenter />)
@@ -535,12 +533,8 @@ describe('清单窗口与执行轮询开销', () => {
     expect(await screen.findByText('当前处理项：第一份')).toBeVisible()
     expect(screen.getByText(/识别处理失败/)).toBeVisible()
     expect(screen.getByText(/仅展示前 200 项/)).toBeVisible()
-
-    await userEvent.click(screen.getByRole('button', { name: '重试' }))
-
-    await waitFor(() => expect(requestCount('POST', '/api/v1/imports/batch-items/item-201/retry')).toBe(1))
-    expect(await screen.findByRole('button', { name: '取消处理' })).toBeVisible()
-    expect(screen.queryByRole('button', { name: '继续处理' })).not.toBeInTheDocument()
+    expect(screen.getByRole('link', { name: '查看任务' })).toHaveAttribute('href', '/imports?job=job-201')
+    expect(screen.queryByRole('button', { name: '重试' })).not.toBeInTheDocument()
   })
 
   it('执行轮询只在批次状态变化时刷新任务列表，不每秒重拉列表', async () => {

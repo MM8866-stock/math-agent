@@ -102,3 +102,35 @@ describe('重新审核失败题入口可见性', () => {
     expect(retryButton()).toBeDisabled()
   })
 })
+
+describe('失败任务重试入口按服务端投影切换', () => {
+  it('retry_action 为 job 时显示「重试失败阶段」并触发 retry', () => {
+    const { onAction } = renderActions({ status: 'failed', retry_action: 'job' })
+    fireEvent.click(screen.getByRole('button', { name: '重试失败阶段' }))
+    expect(onAction).toHaveBeenCalledWith('retry')
+  })
+
+  it('retry_action 为 batch_item 且带 retry_target 时显示「重试失败阶段」并触发 retry', () => {
+    const { onAction } = renderActions({
+      status: 'failed',
+      retry_action: 'batch_item',
+      batch_id: 'batch-1',
+      retry_target: {
+        batch_id: 'batch-1',
+        item_id: 'item-1',
+        failure_at: '2026-12-14T15:51:40+00:00',
+        requires_confirmation: true,
+        resumes_batch: true,
+      },
+    })
+    fireEvent.click(screen.getByRole('button', { name: '重试失败阶段' }))
+    expect(onAction).toHaveBeenCalledWith('retry')
+  })
+
+  it('retry_action 为 none 或缺少 retry_target 时不显示重试按钮', () => {
+    renderActions({ status: 'failed', retry_action: 'none', batch_id: 'batch-1' })
+    expect(screen.queryByRole('button', { name: '重试失败阶段' })).not.toBeInTheDocument()
+    renderActions({ status: 'failed', retry_action: 'batch_item', batch_id: 'batch-1', retry_target: null })
+    expect(screen.queryByRole('button', { name: '重试失败阶段' })).not.toBeInTheDocument()
+  })
+})

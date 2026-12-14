@@ -59,42 +59,63 @@ it('reports failed restoration without a phantom manifest', async () => {
   expect(screen.queryByRole('region', { name: '采集批次清单' })).not.toBeInTheDocument()
 })
 
-it.each(['resume', 'retry', 'rebuild'])('submits %s and resumes polling from the server response', async (action) => {
+it('submits resume from manifest and resumes polling from the server response', async () => {
   window.history.replaceState(null, '', '/imports?batch=restored')
-  const requests: (string | null)[] = []
-  const links = action === 'rebuild' ? { paper_id: null, job_id: null } : { paper_id: 'p1', job_id: 'j1' }
-  const paused = { ...batch, execution_status: 'paused', items: [{ ...links, id: 'failed-item', source_order: 1, source_url: 'https://zujuan.xkw.com/test', status: 'failed', error_detail: { message: '识别失败' } }] }
+  let resumed = false
+  const paused = { ...batch, execution_status: 'paused', items: [{ paper_id: 'p1', job_id: 'j1', id: 'failed-item', source_order: 1, source_url: 'https://zujuan.xkw.com/test', status: 'failed', error_detail: { message: '识别失败' } }] }
   server.use(
     http.get(`${BASE}/imports/batches/restored`, () => HttpResponse.json(paused)),
-    http.post(action === 'resume' ? `${BASE}/imports/batches/restored/resume` : `${BASE}/imports/batch-items/failed-item/retry`, ({ request }) => {
-      requests.push(new URL(request.url).searchParams.get('rebuild_missing'))
+    http.post(`${BASE}/imports/batches/restored/resume`, () => {
+      resumed = true
       return HttpResponse.json(batch)
     }),
   )
   render(<ImportCenter />)
-  const label = action === 'resume' ? '继续处理' : action === 'rebuild' ? '重建并重试' : '重试'
-  await userEvent.click(await screen.findByRole('button', { name: label }))
+  await userEvent.click(await screen.findByRole('button', { name: '继续处理' }))
   await waitFor(() => expect(screen.queryByRole('button', { name: '继续处理' })).not.toBeInTheDocument())
   expect(await screen.findByRole('button', { name: '取消处理' })).toBeVisible()
-  expect(requests).toEqual([action === 'rebuild' ? 'true' : null])
+  expect(resumed).toBe(true)
+  expect(screen.queryByRole('button', { name: '重试' })).not.toBeInTheDocument()
   expect([...vi.mocked(usePolling).mock.calls].reverse().find(([enabled, , options]) => enabled && options?.intervalMs === 1000)).toBeDefined()
 })
 
-it('requires a refresh instead of silently rebuilding when another window deletes the job', async () => {
-  window.history.replaceState(null, '', '/imports?batch=restored')
-  const requests: string[] = []
-  const item = { id: 'deleted', source_order: 1, paper_id: 'paper', job_id: 'job', status: 'failed', source_url: 'https://zujuan.xkw.com/11p1.html' }
+it('reports conflict refresh guidance when stale batch item retry is rejected from job detail', async () => {
+  window.history.replaceState(null, '', '/imports?job=job-stale')
+  const staleJob = {
+    id: 'job-stale',
+    batch_id: 'restored',
+    paper_id: 'paper-1',
+    paper_title: '冲突试卷',
+    source: 'zjw',
+    status: 'failed',
+    stage: 'extracting_questions',
+    progress: 0.4,
+    error_code: 'ZJW_QUESTION_FAILED',
+    created_at: '2026-10-14T00:00:00Z',
+    started_at: '2026-10-14T00:01:00Z',
+    finished_at: '2026-10-14T00:05:00Z',
+    retry_count: 0,
+    cancel_requested: false,
+    stage_states: {},
+    retry_action: 'batch_item',
+    retry_target: {
+      batch_id: 'restored',
+      item_id: 'deleted',
+      failure_at: '2026-10-14T00:05:00Z',
+      requires_confirmation: false,
+      resumes_batch: true,
+    },
+  }
   server.use(
-    http.get(`${BASE}/imports/batches/restored`, () => HttpResponse.json({ ...batch, execution_status: 'paused', items: [item] })),
-    http.post(`${BASE}/imports/batch-items/deleted/retry`, ({ request }) => {
-      requests.push(new URL(request.url).search)
-      return HttpResponse.json({ error: { code: 'IDEMPOTENCY_CONFLICT', message: '原试卷已删除，请刷新清单后确认重建试卷' } }, { status: 409 })
-    }),
+    http.get(`${BASE}/imports/job-stale`, () => HttpResponse.json(staleJob)),
+    http.post(`${BASE}/imports/batch-items/deleted/retry`, () =>
+      HttpResponse.json({ error: { code: 'IDEMPOTENCY_CONFLICT', message: '原任务关联已变化，请刷新后重试' } }, { status: 409 }),
+    ),
   )
-  render(<ImportCenter />)
-  await userEvent.click(await screen.findByRole('button', { name: '重试' }))
+  render(<ImportCenter initialJobId="job-stale" />)
+  await userEvent.click(await screen.findByRole('button', { name: '重试失败阶段' }))
+  await userEvent.click(await screen.findByRole('button', { name: '确认重试' }))
   expect(await screen.findByRole('alert')).toHaveTextContent(/刷新/)
-  expect(requests).toEqual([''])
 })
 
 it('keeps a failed start retryable and does not resurrect a closed batch from a late action', async () => {
@@ -121,27 +142,27 @@ it('keeps a failed start retryable and does not resurrect a closed batch from a 
   expect(screen.queryByRole('region', { name: '采集批次清单' })).not.toBeInTheDocument()
 })
 
-it.each(['cancel', 'retry'])('FIX-A/FIX-B sends paused %s through the existing endpoint with a truncated manifest', async (action) => {
+it('FIX-A sends paused cancel through the existing endpoint with a truncated manifest', async () => {
   window.history.replaceState(null, '', '/imports?batch=restored')
   let submitted = false
   const paused = {
     ...batch, execution_status: 'paused', items_truncated: true,
-    current_item: { id: 'item-201', source_order: 201, source_url: 'https://zujuan.xkw.com/test', status: 'failed' },
+    current_item: { id: 'item-201', source_order: 201, source_url: 'https://zujuan.xkw.com/test', status: 'failed', job_id: 'job-201', error_detail: { message: '识别失败' } },
   }
   server.use(
     http.get(`${BASE}/imports/batches/restored`, () => HttpResponse.json(paused)),
-    http.post(action === 'cancel' ? `${BASE}/imports/batches/restored/cancel-execution` : `${BASE}/imports/batch-items/item-201/retry`, () => {
+    http.post(`${BASE}/imports/batches/restored/cancel-execution`, () => {
       submitted = true
-      return HttpResponse.json({ ...batch, execution_status: action === 'cancel' ? 'cancelled' : 'running' })
+      return HttpResponse.json({ ...batch, execution_status: 'cancelled' })
     }),
   )
   render(<ImportCenter />)
-  await userEvent.click(await screen.findByRole('button', { name: action === 'cancel' ? '取消处理' : '重试' }))
+  expect(await screen.findByRole('link', { name: '查看任务' })).toHaveAttribute('href', '/imports?job=job-201')
+  expect(screen.queryByRole('button', { name: '重试' })).not.toBeInTheDocument()
+  await userEvent.click(await screen.findByRole('button', { name: '取消处理' }))
   await waitFor(() => expect(screen.queryByRole('button', { name: '继续处理' })).not.toBeInTheDocument())
   expect(submitted).toBe(true)
-  expect(screen.queryByRole('button', { name: '重试' })).not.toBeInTheDocument()
-  if (action === 'cancel') expect(screen.queryByRole('button', { name: '取消处理' })).not.toBeInTheDocument()
-  else expect(screen.getByRole('button', { name: '取消处理' })).toBeVisible()
+  expect(screen.queryByRole('button', { name: '取消处理' })).not.toBeInTheDocument()
 })
 
 it('deletes a cancelled batch from the batch list with confirmation and closes open manifest', async () => {

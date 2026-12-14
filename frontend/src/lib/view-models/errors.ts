@@ -50,6 +50,7 @@ const messages: Record<string, string> = {
   BINDING_FAILED: '模型连接测试失败，请检查服务地址和配置。',
   MODEL_NOT_CONFIGURED: '所选模型配置不可用或尚未配置，请先在模型服务中检查配置。',
   SPLIT_MODEL_UNAVAILABLE: '尚未启用可用的切题模型，请先在模型服务中启用后再导入。',
+  TASK_NOT_RETRYABLE: '当前任务不支持直接重试，请刷新列表后核对状态。',
   EMBEDDING_NAMESPACE_QUARANTINED: '当前题目向量正在修复，检索和新导入暂不可用，请稍后重试。',
 }
 
@@ -372,6 +373,29 @@ function modelNotConfiguredText(message: string): string {
   return messages.MODEL_NOT_CONFIGURED
 }
 
+/** 按稳定错误文本映射 TASK_NOT_RETRYABLE，引导用户到正确入口。 */
+function taskNotRetryableText(message: string): string | null {
+  if (message === 'Use the batch item retry endpoint for manifest jobs') {
+    return '批量清单任务请前往对应批量导入清单，从失败条目发起重试。'
+  }
+  if (message === 'Detached batch jobs cannot resume the import pipeline') {
+    return '该任务所属批量清单已解绑或取消，不能直接重试。'
+  }
+  if (message === 'Review-only recovery cannot resume the import pipeline') {
+    return '仅审核恢复任务不能继续常规导入流程，请改用审核恢复入口。'
+  }
+  if (message === 'AI review recovery no longer belongs to the current result') {
+    return '该审核恢复任务已被更新结果替代，不能重试。'
+  }
+  if (message === 'Only failed import jobs may be retried') {
+    return '当前任务状态不是失败，请刷新列表后核对。'
+  }
+  if (message === 'AI review recovery must resume on the original job') {
+    return '该审核恢复任务需在原任务上继续处理。'
+  }
+  return null
+}
+
 /**
  * 把任意异常归一成界面可展示的错误视图。
  *
@@ -409,10 +433,13 @@ export function toErrorView(error: unknown): ErrorView {
     const unconfiguredText = detail.code === 'MODEL_NOT_CONFIGURED'
       ? modelNotConfiguredText(detail.message)
       : null
+    const notRetryableText = detail.code === 'TASK_NOT_RETRYABLE'
+      ? taskNotRetryableText(detail.message)
+      : null
     return {
       message: ['RECOGNITION_MODEL_UNAVAILABLE', 'PDF_ADMISSION_REJECTED'].includes(detail.code) && detail.message
         ? detail.message
-        : connectionText || inUseText || unconfiguredText || described || approvalText || serverText || messages[detail.code] || '操作失败，请稍后重试。',
+        : connectionText || inUseText || unconfiguredText || notRetryableText || described || approvalText || serverText || messages[detail.code] || '操作失败，请稍后重试。',
       requestId: detail.request_id || undefined,
       conflict: detail.code === 'VERSION_CONFLICT',
       forbidden: detail.code === 'PERMISSION_DENIED' || detail.code === 'ACCESS_DENIED',
@@ -448,12 +475,16 @@ export function batchItemRetryError(error: unknown): string {
   if (detail?.code === 'IDEMPOTENCY_CONFLICT') {
     if (detail.message === '原试卷已删除，请刷新清单后确认重建试卷') return detail.message
     if (detail.message === '条目仍关联试卷或任务，不能重建，请刷新清单') return detail.message
+    if (detail.message === '原任务关联已变化，请刷新后重试') return detail.message
+    if (detail.message === '失败记录已变化，请刷新后重新核对') return detail.message
+    if (detail.message === '批次尚未开始处理，不能重试条目') return detail.message
     if (detail.message === 'Paper is already admitted by another item or has a valid import'
       || detail.message === '同来源试卷已有正式结果，不能补建') return '同来源试卷正在处理或已有正式结果，不能重复导入。'
     return '批次或试卷关联已变化，请刷新清单后核对。'
   }
   if (detail?.code === 'TASK_NOT_RETRYABLE') {
     if (detail.message === '清单试卷来源缺失或不一致，不能补建试卷') return detail.message
+    if (detail.message === 'AI review recovery must resume on the original job') return '该审核恢复任务需在原任务上继续处理。'
     return '该条目无法重试，请刷新清单并核对条目状态和执行配置。'
   }
   return toErrorView(error).message

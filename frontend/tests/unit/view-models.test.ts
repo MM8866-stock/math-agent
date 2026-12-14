@@ -2,7 +2,7 @@
 
 import { describe, expect, it, vi } from 'vitest'
 
-import { toErrorView } from '@/lib/view-models/errors'
+import { batchItemRetryError, toErrorView } from '@/lib/view-models/errors'
 import { toPaperView } from '@/lib/view-models/papers'
 import { toQuestionView } from '@/lib/view-models/questions'
 import { isProviderConnectionSuccess, toProviderConnectionStatusView } from '@/lib/view-models/settings'
@@ -308,5 +308,56 @@ describe('observed business envelopes', () => {
       },
     })
     expect(genericValidation.message).toBe('提交的内容不符合要求，请按提示修正后重试。')
+  })
+
+  it('translates TASK_NOT_RETRYABLE and batchItemRetryError conflicts cleanly', () => {
+    const manifestError = toErrorView({
+      response: {
+        status: 422,
+        data: {
+          error: {
+            code: 'TASK_NOT_RETRYABLE',
+            message: 'Use the batch item retry endpoint for manifest jobs',
+          },
+        },
+      },
+    })
+    expect(manifestError.message).toBe('批量清单任务请前往对应批量导入清单，从失败条目发起重试。')
+
+    const aiRecoveryError = toErrorView({
+      response: {
+        status: 422,
+        data: {
+          error: {
+            code: 'TASK_NOT_RETRYABLE',
+            message: 'AI review recovery must resume on the original job',
+          },
+        },
+      },
+    })
+    expect(aiRecoveryError.message).toBe('该审核恢复任务需在原任务上继续处理。')
+
+    const fallbackError = toErrorView({
+      response: {
+        status: 422,
+        data: {
+          error: {
+            code: 'TASK_NOT_RETRYABLE',
+            message: 'Some future unretryable reason',
+          },
+        },
+      },
+    })
+    expect(fallbackError.message).toBe('当前任务不支持直接重试，请刷新列表后核对状态。')
+
+    for (const message of [
+      '原任务关联已变化，请刷新后重试',
+      '失败记录已变化，请刷新后重新核对',
+      '批次尚未开始处理，不能重试条目',
+    ]) {
+      expect(batchItemRetryError({
+        response: { status: 409, data: { error: { code: 'IDEMPOTENCY_CONFLICT', message } } },
+      })).toBe(message)
+    }
   })
 })

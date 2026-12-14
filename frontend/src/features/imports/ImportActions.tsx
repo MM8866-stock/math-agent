@@ -30,7 +30,10 @@ export function ImportActions({
   // 按状态组装可用按钮：运行中只给取消，失败给重试，管理员对终态任务才能重解析/切题/删除。
   const buttons: Array<{ action: ImportAction; label: string; danger?: boolean }> = []
   if (running) buttons.push({ action: 'cancel', label: '取消任务', danger: true })
-  if (job.status === 'failed') buttons.push({ action: 'retry', label: '重试失败阶段' })
+  const retryAction = job.retry_action ?? (job.status === 'failed' ? 'job' : 'none')
+  if (retryAction === 'job' || (retryAction === 'batch_item' && job.retry_target?.item_id)) {
+    buttons.push({ action: 'retry', label: '重试失败阶段' })
+  }
   if (job.crop_recovery?.available && job.crop_recovery.expected_source_sha256) {
     buttons.push({ action: 'recover-crop', label: '人工接管裁剪（不调用模型）' })
   }
