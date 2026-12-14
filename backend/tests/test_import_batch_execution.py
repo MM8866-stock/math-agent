@@ -185,15 +185,17 @@ async def test_cancel_and_retry_preserve_audit_job(manifest, sync_factory):
             select(ImportBatchItem).where(ImportBatchItem.job_id == first)
         )
         retried = await retry_batch_item(db, item_id=item.id, identity=identity)
-        assert retried.job_id is None and retried.error_code is None
+        assert retried.job_id == first and retried.error_code is None
     retry = advance(sync_factory, manifest)
-    assert retry != first
+    assert retry == first
     async with TestSessionLocal() as db:
         await cancel_batch_execution(db, batch_id=manifest, identity=identity)
         await cancel_batch_execution(db, batch_id=manifest, identity=identity)
     with sync_factory() as db:
-        assert db.get(ImportJob, first).status == ImportJobStatus.failed
-        assert db.get(ImportJob, retry).cancel_requested
+        reused = db.get(ImportJob, first)
+        assert reused.status == ImportJobStatus.queued
+        assert reused.retry_count == 1
+        assert reused.cancel_requested
         assert (
             db.scalar(
                 select(func.count(ImportBatchItem.id)).where(

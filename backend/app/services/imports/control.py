@@ -114,6 +114,18 @@ async def retry_job(db, *, job_id, identity):
         job.error_code = None
         job.error_detail = None
         db.add(AuditEvent(entity_type="import_job", entity_id=job.id, action="import.retry_requested", actor_user_id=identity.user_id, actor_role=identity.role.value, import_job_id=job.id, paper_id=job.paper_id, evidence=evidence or None))
+        from app.services.imports.deletion import prune_superseded_failed_jobs_sync
+
+        await db.run_sync(
+            lambda sync: prune_superseded_failed_jobs_sync(
+                sync,
+                paper_id=job.paper_id,
+                keep_job_id=job.id,
+                supersede_batch_items=False,
+                delete_empty_batches=False,
+                skip_locked_jobs=True,
+            )
+        )
         await db.commit()
         return job
 

@@ -59,6 +59,27 @@ def _batch_execution_error(inputs) -> str | None:
     return locating_pending_error(inputs, first_stage)
 
 
+def _can_resume_item_job_in_place(job, item, stage_inputs) -> bool:
+    """判定失败的清单任务是否与条目及冻结配置一致，可直接原地重试而不另建记录。"""
+    from app.services.imports.ai_review_recovery import recovery_pipeline_state
+
+    return (
+        job.status == ImportJobStatus.failed
+        and job.paper_id == item.paper_id
+        and job.batch_id == item.batch_id
+        and job.job_type == ImportJobType.initial_import
+        and job.stage_inputs == stage_inputs
+        and recovery_pipeline_state(job) is None
+    )
+
+
+def _check_in_place_resume(job, item, stage_inputs) -> None:
+    if not _can_resume_item_job_in_place(job, item, stage_inputs):
+        raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, "原任务或冻结配置已变化，请刷新后重试")
+    if job.current_stage == ImportJobStage.extracting_questions:
+        require_zjw_solution_locator(stage_inputs)
+
+
 def _check_solution_resume(job, item, stage_inputs):
     from app.services.imports.ai_review_recovery import recovery_pipeline_state
 
@@ -182,7 +203,10 @@ def _advance_locked_batch(session, batch_id: uuid.UUID, batch: ImportBatch) -> u
             if job is None:
                 session.rollback()
                 return None
-            _check_solution_resume(job, item, stage_inputs)
+            if uses_solution_locator(job.stage_inputs or {}):
+                _check_solution_resume(job, item, stage_inputs)
+            else:
+                _check_in_place_resume(job, item, stage_inputs)
             job.retry_count += 1
             job.status = ImportJobStatus.queued
             job.cancel_requested = False
@@ -230,6 +254,16 @@ def _advance_locked_batch(session, batch_id: uuid.UUID, batch: ImportBatch) -> u
     if result.rowcount != 1:
         session.rollback()
         return None
+    from app.services.imports.deletion import prune_superseded_failed_jobs_sync
+
+    prune_superseded_failed_jobs_sync(
+        session,
+        paper_id=paper.id,
+        keep_job_id=job.id,
+        supersede_batch_items=False,
+        delete_empty_batches=False,
+        skip_locked_jobs=True,
+    )
     job_id = job.id
     session.commit()
     return job_id
@@ -620,7 +654,7 @@ async def retry_batch_item(
             evidence={"previous_error_code": item.error_code, "created": created,
                       "source_external_id": item.source_external_id},
         )
-    elif previous is not None and uses_solution_locator(previous.stage_inputs or {}):
+    elif previous is not None:
         refreshed_prev, prev_refreshed_models = await refresh_chat_model_snapshots(
             db, previous.stage_inputs, include_ai_review=not previous_ai_review_done
         )
@@ -630,7 +664,12 @@ async def retry_batch_item(
             payload, paper=item, snapshot=payload.get("embedding_binding_snapshot"),
             source_request_policy=payload.get("source_request_policy"),
         )
-        _check_solution_resume(previous, item, expected)
+        if uses_solution_locator(previous.stage_inputs or {}):
+            _check_solution_resume(previous, item, expected)
+        else:
+            require_zjw_solution_locator(expected)
+            if not _can_resume_item_job_in_place(previous, item, expected):
+                item.job_id = None
     else:
         require_zjw_solution_locator(payload)
         item.job_id = None

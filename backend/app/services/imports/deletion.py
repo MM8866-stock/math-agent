@@ -855,8 +855,11 @@ def prune_superseded_failed_jobs_sync(
     *,
     paper_id: uuid.UUID,
     keep_job_id: uuid.UUID,
+    supersede_batch_items: bool = True,
+    delete_empty_batches: bool = True,
+    skip_locked_jobs: bool = False,
 ) -> DeletionSummary:
-    """导入成功后，自动清理同试卷下已无保留引用的历史纯失败记录，避免列表中残留失败项。
+    """清理同试卷下已无保留引用的历史纯失败记录，避免列表中残留重复失败项。
 
     严格遵守引用安全：仅覆盖 `status=failed` 的历史批次项并删除未被当前结果、已入库题目、
     保留配图、运行中子任务或活动批次 manifest 指向的失败任务；调用方负责提交事务。
@@ -870,7 +873,7 @@ def prune_superseded_failed_jobs_sync(
             select(ImportJob)
             .where(ImportJob.paper_id == paper_id)
             .order_by(ImportJob.id)
-            .with_for_update()
+            .with_for_update(skip_locked=skip_locked_jobs)
         )
     )
     keep_job = next((job for job in jobs if job.id == keep_job_id), None)
@@ -888,11 +891,15 @@ def prune_superseded_failed_jobs_sync(
         and job.status is ImportJobStatus.failed
         and job.id not in running_parents
     ]
-    superseded_batch_item_ids = _supersede_failed_batch_items_sync(
-        db,
-        paper=paper,
-        keep_job=keep_job,
-        failed_job_ids=[job.id for job in candidates],
+    superseded_batch_item_ids = (
+        _supersede_failed_batch_items_sync(
+            db,
+            paper=paper,
+            keep_job=keep_job,
+            failed_job_ids=[job.id for job in candidates],
+        )
+        if supersede_batch_items
+        else []
     )
     if not candidates and not superseded_batch_item_ids:
         return summary
@@ -958,14 +965,15 @@ def prune_superseded_failed_jobs_sync(
 
     if cleaned_ids or superseded_batch_item_ids:
         db.flush()
-        for batch_id in sorted(batch_ids, key=str):
-            batch = db.get(ImportBatch, batch_id, with_for_update=True)
-            if batch is None:
-                continue
-            rem_job = db.scalar(select(ImportJob.id).where(ImportJob.batch_id == batch_id).limit(1))
-            rem_item = db.scalar(select(ImportBatchItem.id).where(ImportBatchItem.batch_id == batch_id).limit(1))
-            if rem_job is None and rem_item is None:
-                db.delete(batch)
+        if delete_empty_batches:
+            for batch_id in sorted(batch_ids, key=str):
+                batch = db.get(ImportBatch, batch_id, with_for_update=True)
+                if batch is None:
+                    continue
+                rem_job = db.scalar(select(ImportJob.id).where(ImportJob.batch_id == batch_id).limit(1))
+                rem_item = db.scalar(select(ImportBatchItem.id).where(ImportBatchItem.batch_id == batch_id).limit(1))
+                if rem_job is None and rem_item is None:
+                    db.delete(batch)
         db.add(
             AuditEvent(
                 entity_type="import_job",
