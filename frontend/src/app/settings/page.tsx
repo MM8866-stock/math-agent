@@ -6,6 +6,7 @@
 import type { Metadata } from 'next'
 import { ReviewPolicySettings } from '@/features/settings/ReviewPolicySettings'
 import { ZjwSessionSettings } from '@/features/settings/ZjwSessionSettings'
+import { ZjwSolutionBackfillSettings } from '@/features/settings/ZjwSolutionBackfillSettings'
 
 export const metadata: Metadata = {
   title: '审核策略',
@@ -16,6 +17,7 @@ export default function SettingsPage() {
     <>
       <ReviewPolicySettings />
       <ZjwSessionSettings />
+      <ZjwSolutionBackfillSettings />
     </>
   )
 }

@@ -1210,6 +1210,72 @@ export interface ZjwSessionDto {
   interactive_login_finished_at?: string | null
 }
 
+export type ZjwSolutionBackfillCircuitState = 'closed' | 'open_rate_limited' | 'open_auth_required'
+
+export interface ZjwSolutionBackfillBacklogDto {
+  total_questions: number
+  total_papers: number
+  rate_limited_questions: number
+  student_questions: number
+}
+
+export interface ZjwSolutionBackfillRunDto {
+  id: string
+  candidate_id: string
+  import_job_id: string
+  paper_title: string
+  question_no: string | null
+  question_key: string
+  status: 'running' | 'succeeded' | 'rate_limited' | 'auth_required' | 'failed' | 'skipped'
+  error_code: string | null
+  error_message: string | null
+  counted_against_quota: boolean
+  started_at: string | null
+  finished_at: string | null
+}
+
+export interface ZjwSolutionBackfillStatusDto {
+  enabled: boolean
+  daily_limit: number
+  min_interval_seconds: number
+  max_interval_seconds: number
+  cooldown_hours: number
+  circuit_state: ZjwSolutionBackfillCircuitState
+  circuit_opened_at: string | null
+  circuit_until: string | null
+  circuit_reason: string | null
+  last_fetch_at: string | null
+  updated_at: string | null
+  today_quota_date: string
+  today_used: number
+  today_succeeded: number
+  today_failed: number
+  backlog: ZjwSolutionBackfillBacklogDto
+  recent_runs: ZjwSolutionBackfillRunDto[]
+}
+
+export interface ZjwSolutionBackfillConfigPatchDto {
+  enabled?: boolean
+  daily_limit?: number
+  min_interval_seconds?: number
+  max_interval_seconds?: number
+  cooldown_hours?: number
+}
+
+export interface ZjwSolutionBackfillRunOnceDto {
+  result: {
+    executed?: boolean
+    status?: string
+    reason?: string
+    message?: string
+    paper_title?: string
+    question_no?: string | null
+    ai_review_status?: string
+    candidate_status?: string
+  }
+  status: ZjwSolutionBackfillStatusDto
+}
+
 /** 模型服务商的接口协议风格，决定请求体与鉴权方式。 */
 export type ProviderApiStyle = 'chat_completions' | 'responses' | 'anthropic_messages' | 'google_generative_ai'
 

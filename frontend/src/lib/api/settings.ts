@@ -30,6 +30,9 @@ import type {
   ProcessPolicyUpdateDto,
   ZjwCredentialsUpsertDto,
   ZjwSessionDto,
+  ZjwSolutionBackfillConfigPatchDto,
+  ZjwSolutionBackfillRunOnceDto,
+  ZjwSolutionBackfillStatusDto,
 } from './types'
 
 // 模型发现是同步请求，后端预算已放宽到 60 秒；前端要留出余量，
@@ -473,5 +476,35 @@ export async function getModelCalls(window: ModelUsageWindow, page: number, incl
   const { data } = await api.get<ModelCallPageDto>('/settings/model-usage/calls', {
     params: { window, page, page_size: 20, include_tests: includeTests },
   })
+  return data
+}
+
+const ZJW_BACKFILL_RUN_ONCE_TIMEOUT_MS = 180 * 1000
+
+/** 读取组卷网慢补解析配置、熔断状态、今日配额与待补队列统计。 */
+export async function getZjwSolutionBackfillStatus(signal?: AbortSignal) {
+  const { data } = await api.get<ZjwSolutionBackfillStatusDto>('/settings/zjw-solution-backfill', { signal })
+  return data
+}
+
+/** 局部更新组卷网慢补解析配置，仅发送修改字段。 */
+export async function updateZjwSolutionBackfillConfig(patch: ZjwSolutionBackfillConfigPatchDto) {
+  const { data } = await api.put<ZjwSolutionBackfillStatusDto>('/settings/zjw-solution-backfill', patch)
+  return data
+}
+
+/** 手动解除组卷网慢补解析熔断状态。 */
+export async function resetZjwSolutionBackfillCircuit() {
+  const { data } = await api.post<ZjwSolutionBackfillStatusDto>('/settings/zjw-solution-backfill/reset-circuit')
+  return data
+}
+
+/** 显式试跑 1 题慢补解析（带严格风控/认证熔断）。 */
+export async function runOnceZjwSolutionBackfill() {
+  const { data } = await api.post<ZjwSolutionBackfillRunOnceDto>(
+    '/settings/zjw-solution-backfill/run-once',
+    undefined,
+    { timeout: ZJW_BACKFILL_RUN_ONCE_TIMEOUT_MS },
+  )
   return data
 }
