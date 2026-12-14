@@ -56,12 +56,14 @@ SSH = [
     "-T",
     "-oBatchMode=yes",
     "-oStrictHostKeyChecking=yes",
-    "-oConnectTimeout=12",
+    "-oConnectTimeout=25",
+    "-oIdentitiesOnly=yes",
     "-oServerAliveInterval=20",
     "-oServerAliveCountMax=5",
     "-i",
     str(Path.home() / ".ssh/oci_key"),
-    "phoenix-node",
+    # 与 CI 使用相同的 Phoenix 公网 SSH 入口，严格校验本机已固定的服务器密钥。
+    "ubuntu@141.148.171.229",
 ]
 REMOTE = """cd "$HOME/mathagent-migration/deployment" && exec flock -w 600 production.lock sudo -n docker exec -i mathagent-node-api-1 python -B -c "$(cat sync.py)" receive"""
 
