@@ -151,13 +151,13 @@ async def ai_review_retryable_counts(db, rows, *, identity) -> dict[uuid.UUID, i
     return counts
 
 
-def assert_recrop_handoff_current_sync(db, job, *, allow_cancel: bool = False) -> None:
+def assert_recrop_handoff_current_sync(db, job, *, allow_cancel: bool = False, lock: bool = True) -> None:
     """重裁续跑在每次写回持 job→paper 锁核验来源，不改变普通识别流程。"""
     marker = _mapping(_mapping(job.stage_states).get(RECOVERY_STATE))
     handoff = _mapping(marker.get("recrop_handoff"))
     if marker.get("mode") != "current_model_review_only" or handoff.get("status") != "active":
         return
-    paper = db.get(Paper, job.paper_id, with_for_update=True, populate_existing=True)
+    paper = db.get(Paper, job.paper_id, with_for_update=lock, populate_existing=True)
     items = _manifest_items(db, job)
     item = _current_manifest_item(job, items)
     actual_result = str(paper.current_result_job_id) if paper and paper.current_result_job_id else None
@@ -170,15 +170,15 @@ def assert_recrop_handoff_current_sync(db, job, *, allow_cancel: bool = False) -
 
 
 def assert_recovery_current_sync(
-    db, job, *, allow_failed: bool = False, allow_cancel: bool = False
+    db, job, *, allow_failed: bool = False, allow_cancel: bool = False, lock: bool = True
 ) -> None:
-    """调用方持 job 锁；失败续跑仅在同事务中验证，不刷新 operation 或预算。"""
+    """调用方持 job 锁（只读投影显式传 lock=False）；失败续跑仅在同事务中验证，不刷新 operation 或预算。"""
     # 仅已核权的取消收尾允许取消标记；来源和候选校验仍全部执行。
-    assert_recrop_handoff_current_sync(db, job, allow_cancel=allow_cancel)
+    assert_recrop_handoff_current_sync(db, job, allow_cancel=allow_cancel, lock=lock)
     marker = recovery_pipeline_state(job)
     if marker is None:
         return
-    paper = db.get(Paper, job.paper_id, with_for_update=True, populate_existing=True)
+    paper = db.get(Paper, job.paper_id, with_for_update=lock, populate_existing=True)
     items = _manifest_items(db, job)
     item = _current_manifest_item(job, items)
     expected_result = marker.get("paper_result_job_id")
@@ -328,7 +328,8 @@ def stop_review_only(db, job_id, operation_id: str, *, reason: str, invalid_only
 
 
 async def recover_with_current_model(db, *, job_id, operation_id: uuid.UUID, identity):
-    """只刷新一次审核模型；二次审核仍使用原任务冻结配置。"""
+    """按需刷新当前生效的初审/二审模型，不改写原始冻结输入。"""
+    from app.clients.split_constants import SECONDARY_REVIEW_PURPOSE
     from app.services.imports.recognition import _freeze_binding, pipeline_version
     from app.services.imports.ai_review_config import REVIEW_PURPOSE, _validate_binding
     from app.models import ModelBinding
@@ -337,10 +338,11 @@ async def recover_with_current_model(db, *, job_id, operation_id: uuid.UUID, ide
 
     # 与该用途的激活、停用同用咨询锁；删除绑定不取咨询锁，故还需先锁当前行。
     # 配置锁均先于 job/paper/candidate，避免和既有配置事务发生锁序反转。
-    await db.execute(select(func.pg_advisory_xact_lock(_chat_version_lock(REVIEW_PURPOSE))))
-    await db.scalar(select(ModelBinding).where(
-        ModelBinding.purpose == REVIEW_PURPOSE, ModelBinding.status == ModelBindingStatus.active,
-    ).with_for_update().execution_options(populate_existing=True))
+    for purpose in (REVIEW_PURPOSE, SECONDARY_REVIEW_PURPOSE):
+        await db.execute(select(func.pg_advisory_xact_lock(_chat_version_lock(purpose))))
+        await db.scalar(select(ModelBinding).where(
+            ModelBinding.purpose == purpose, ModelBinding.status == ModelBindingStatus.active,
+        ).with_for_update().execution_options(populate_existing=True))
     job = await db.scalar(select(ImportJob).where(ImportJob.id == job_id).with_for_update()
                           .execution_options(populate_existing=True))
     if job is None:
@@ -364,12 +366,18 @@ async def recover_with_current_model(db, *, job_id, operation_id: uuid.UUID, ide
     candidates = await db.run_sync(lambda sync: _eligible_candidates(sync, job, lock=True, current_model=True))
     if not candidates:
         raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, "No untouched model-unavailable or call-failed AI reviews")
-    binding = await _freeze_binding(db, REVIEW_PURPOSE, images=True, review_pipeline=pipeline_version(job.stage_inputs))
+    verify_candidates = [
+        row for row in candidates
+        if _mapping(_mapping(row.split_evidence).get("ai_review")).get("status") == "needs_review"
+    ]
+    review_pipeline = pipeline_version(job.stage_inputs)
+    binding = await _freeze_binding(db, REVIEW_PURPOSE, images=True, review_pipeline=review_pipeline)
     _validate_binding(binding)
     now = datetime.now(timezone.utc).isoformat()
     item = _current_manifest_item(job, items)
     marker = {
-        "mode": "current_model_review_only", "operation_id": str(operation_id), "status": "pending",
+        "mode": "current_model_verify" if verify_candidates else "current_model_review_only",
+        "operation_id": str(operation_id), "status": "pending",
         "candidate_ids": [str(row.id) for row in candidates],
         "request_parameters": {"max_attempts": 5, "retry_delay_seconds": 10},
         "binding": binding, "binding_fingerprint": canonical_hash(binding),
@@ -377,20 +385,42 @@ async def recover_with_current_model(db, *, job_id, operation_id: uuid.UUID, ide
         "paper_result_job_id": str(paper.current_result_job_id) if paper.current_result_job_id else None,
         "input_fingerprint": canonical_hash(job.stage_inputs),
         "manifest_item_id": str(item.id) if item else None,
-        "original_job": {"status": job.status.value, "current_stage": job.current_stage.value,
-                         "progress": str(job.progress) if job.progress is not None else None,
-                         "finished_at": job.finished_at.isoformat() if job.finished_at else None,
-                         "error_code": job.error_code, "error_detail": deepcopy(job.error_detail),
-                         "celery_task_id": job.celery_task_id},
     }
+    if verify_candidates:
+        secondary = await _freeze_binding(db, SECONDARY_REVIEW_PURPOSE, images=True, review_pipeline=review_pipeline)
+        _validate_binding(secondary, purpose=SECONDARY_REVIEW_PURPOSE)
+        frozen_primary = _mapping(_mapping(_mapping(job.stage_inputs).get("ai_review")).get("binding")).get("binding_id")
+        if secondary["binding_id"] in {binding["binding_id"], frozen_primary}:
+            raise BusinessError(ErrorCode.RECOGNITION_MODEL_UNAVAILABLE, "二次审核模型不能与初审模型相同")
+        marker.update({
+            "verify_candidate_ids": [str(row.id) for row in verify_candidates],
+            "secondary_review": secondary,
+            "secondary_review_fingerprint": canonical_hash(secondary),
+        })
+    else:
+        marker["original_job"] = {
+            "status": job.status.value, "current_stage": job.current_stage.value,
+            "progress": str(job.progress) if job.progress is not None else None,
+            "finished_at": job.finished_at.isoformat() if job.finished_at else None,
+            "error_code": job.error_code, "error_detail": deepcopy(job.error_detail),
+            "celery_task_id": job.celery_task_id,
+        }
     if previous:
         previous.pop("_history", None)
         marker["_history"] = [*history, previous]
-    states = deepcopy(job.stage_states or {})
+    states, outputs = deepcopy(job.stage_states or {}), deepcopy(job.stage_outputs or {})
     states["ai_review"] = {**_mapping(states.get("ai_review")), "status": "pending",
                            "attempt_token": None, "attempt_owner": None, "attempt_executor": None,
                            "attempt_expires_at": None, "finished_at": None}
     states[RECOVERY_STATE] = marker
+    if verify_candidates:
+        for stage in ("embedding", "deduplicating", "routing"):
+            states[stage] = {"status": "pending", "recovery_operation_id": str(operation_id)}
+            outputs.pop(stage, None)
+        job.stage_outputs = outputs
+        job.progress = min(job.progress or Decimal("0"), Decimal("0.5000"))
+        job.error_code = None
+        job.error_detail = None
     job.stage_states = states
     job.status, job.current_stage = ImportJobStatus.queued, ImportJobStage.embedding
     job.finished_at = None
@@ -432,12 +462,20 @@ async def retry_ai_review(db, *, job_id, operation_id: uuid.UUID, identity):
         candidates = await db.run_sync(lambda sync: _eligible_candidates(sync, job, lock=True))
         if not candidates:
             raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, "No untouched technical AI review failures are retryable")
+        from app.services.imports.ai_review_config import REVIEW_PURPOSE, _validate_binding
+        from app.services.imports.recognition import _freeze_binding, pipeline_version
+
+        binding = await _freeze_binding(
+            db, REVIEW_PURPOSE, images=True, review_pipeline=pipeline_version(job.stage_inputs),
+        )
+        _validate_binding(binding)
         now = datetime.now(timezone.utc).isoformat()
         item = _current_manifest_item(job, items)
         marker = {
             "operation_id": str(operation_id), "status": "pending",
             "candidate_ids": [str(row.id) for row in candidates],
             "request_parameters": {"max_attempts": 5, "retry_delay_seconds": 10},
+            "binding": binding, "binding_fingerprint": canonical_hash(binding),
             "requested_at": now, "actor_user_id": str(identity.user_id),
             "paper_result_job_id": str(paper.current_result_job_id) if paper.current_result_job_id else None,
             "input_fingerprint": canonical_hash(job.stage_inputs),

@@ -117,7 +117,7 @@ async def create_reprocess_job(
     source_job_id=None,
     markdown_artifact_id=None,
     pipeline_version: str | None = None,
-    configuration_mode: str = "inherit",
+    configuration_mode: str = "current",
 ):
     """管理员按指定模式创建重跑任务，校验父任务状态与来源产物后返回子任务。"""
     if identity.role.value != "admin":

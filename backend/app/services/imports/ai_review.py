@@ -348,7 +348,8 @@ def _record_binding(candidate, job, record: dict) -> dict:
     marker = _recovery_state(job)
     history = marker.get("_history") if isinstance(marker.get("_history"), list) else []
     for item in [marker, *history]:
-        if (isinstance(item, dict) and item.get("mode") in {"current_model_review_only", "current_model_verify"}
+        if (isinstance(item, dict) and (item.get("mode") in {"current_model_review_only", "current_model_verify"}
+                                          or isinstance(item.get("binding"), dict))
                 and str(candidate.id) not in item.get("verify_candidate_ids", [])
                 and item.get("operation_id") == operation
                 and str(candidate.id) in item.get("candidate_ids", [])
@@ -802,7 +803,7 @@ def _active_recovery(job) -> dict | None:
             raise ValueError
     except (KeyError, TypeError, ValueError, AttributeError) as exc:
         raise ImportStageError("AI_REVIEW_RECOVERY_INVALID", "显式重审状态无效，未刷新任何调用预算", retryable=False) from exc
-    if recovery.get("mode") in {"current_model_review_only", "current_model_verify"}:
+    if recovery.get("mode") in {"current_model_review_only", "current_model_verify"} or isinstance(recovery.get("binding"), dict):
         from app.services.imports.ai_review_config import _validate_binding
         try:
             _validate_binding(recovery.get("binding"))
@@ -867,7 +868,8 @@ def _lock_run(db, run: _Run):
                 or recovery["request_parameters"] != run.recovery_parameters
                 or (recovery.get("mode") == "current_model_review_only") != run.review_only
                 or (bool(run.current_verify_ids) != (recovery.get("mode") == "current_model_verify"))
-                or ((run.review_only or run.current_verify_ids) and recovery.get("binding") != run.binding)
+                or ((run.review_only or run.current_verify_ids or isinstance(recovery.get("binding"), dict))
+                    and recovery.get("binding") != run.binding)
                 or recovery.get("secondary_review") != run.current_secondary
                 or tuple(uuid.UUID(i) for i in recovery.get("verify_candidate_ids", [])) != run.current_verify_ids):
             raise _superseded()
@@ -946,7 +948,7 @@ def _claim_run(db, job_id, *, lifetime: ExitStack, prioritize_heavy: bool = Fals
         zjw_questions = _mapping(_mapping(_mapping(job.stage_outputs).get("zjw_questions")).get("questions"))
         # 稳定排序沿用 source_order / id 作为同权重的顺序。
         candidates.sort(key=lambda row: -_review_dispatch_weight(row, zjw_questions))
-    binding = deepcopy(recovery["binding"] if recovery and recovery.get("mode") in {"current_model_review_only", "current_model_verify"}
+    binding = deepcopy(recovery["binding"] if recovery and isinstance(recovery.get("binding"), dict)
                        else job.stage_inputs[_NAMESPACE]["binding"])
     executor, fd = register_ai_review_executor()
     lifetime.callback(_close_executor, fd)

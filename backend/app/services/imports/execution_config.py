@@ -6,11 +6,12 @@ from decimal import Decimal, InvalidOperation
 from sqlalchemy import select
 
 from app.clients.split_constants import (
-    LAYOUT_PURPOSE, QUESTION_SPLIT_PURPOSE, REVIEW_PURPOSE, VISION_PURPOSE,
+    LAYOUT_PURPOSE, QUESTION_SPLIT_PURPOSE, REVIEW_PURPOSE, SECONDARY_REVIEW_PURPOSE, VISION_PURPOSE,
 )
 from app.models import ReviewPolicy
 from app.services.imports.ai_review_config import (
     PDF_THINKING_POLICY,
+    ZJW_PERFORMANCE_POLICIES,
     ZJW_RESOLUTION_POLICY,
     ai_review_enabled,
     requires_mineru,
@@ -42,6 +43,7 @@ CONFIG_KEYS = (
     "reuse_extraction_version",
     "extract_prompt_version",
     "solution_locator",
+    *ZJW_PERFORMANCE_POLICIES,
     "execution_config_schema",
     "configuration_mode",
     "metadata_analysis",
@@ -77,6 +79,121 @@ async def freeze_execution_config(db, selection):
         execution_config_schema="execution-config-v1", configuration_mode="current"
     )
     return result
+
+
+async def refresh_chat_model_snapshots(
+    db,
+    inputs: dict | None,
+    *,
+    include_ai_review: bool = True,
+) -> tuple[dict, list[dict[str, object]]]:
+    """将阶段配置中的对话模型快照刷新为当前最新生效配置，返回新配置与变更明细。"""
+    if not isinstance(inputs, dict):
+        return {}, []
+    from app.services.imports.recognition import (
+        PIPELINE_MINERU_REGION,
+        _freeze_binding,
+        _resolve_binding,
+        extraction_purpose,
+        pipeline_version,
+    )
+
+    updated = deepcopy(inputs)
+    refreshed: list[dict[str, object]] = []
+
+    def _identity(snapshot: object) -> tuple[object, ...]:
+        data = _mapping(snapshot)
+        return (
+            data.get("binding_id"),
+            data.get("config_version"),
+            data.get("provider_version"),
+            data.get("process_policy_version"),
+        )
+
+    def _record(slot: str, old: object, new: object) -> None:
+        old_map, new_map = _mapping(old), _mapping(new)
+        if _identity(old_map) != _identity(new_map):
+            refreshed.append(
+                {
+                    "slot": slot,
+                    "old_binding_id": old_map.get("binding_id"),
+                    "new_binding_id": new_map.get("binding_id"),
+                    "model_name": new_map.get("model_name"),
+                }
+            )
+
+    if isinstance(updated.get("layout_binding"), dict):
+        old_layout = updated["layout_binding"]
+        new_layout = await _freeze_binding(db, LAYOUT_PURPOSE, images=False)
+        updated["layout_binding"] = new_layout
+        _record("layout_binding", old_layout, new_layout)
+
+    if isinstance(updated.get("extract_binding"), dict):
+        old_extract = updated["extract_binding"]
+        extract_purpose = extraction_purpose(updated)
+        new_extract = await _freeze_binding(
+            db, extract_purpose, images=(extract_purpose == VISION_PURPOSE)
+        )
+        updated["extract_binding"] = new_extract
+        _record("extract_binding", old_extract, new_extract)
+
+    if isinstance(updated.get("split_binding"), dict):
+        old_split = updated["split_binding"]
+        new_split = await _freeze_binding(db, QUESTION_SPLIT_PURPOSE, images=False)
+        updated["split_binding"] = new_split
+        _record("split_binding", old_split, new_split)
+
+    review = updated.get("ai_review")
+    if (
+        include_ai_review
+        and isinstance(review, dict)
+        and isinstance(review.get("binding"), dict)
+    ):
+        review_pipeline = pipeline_version(updated)
+        old_review = review["binding"]
+        new_review = await _freeze_binding(
+            db, REVIEW_PURPOSE, images=True, review_pipeline=review_pipeline
+        )
+        if review_pipeline == PIPELINE_MINERU_REGION:
+            if new_review.get("pdf_dynamic_thinking") is True:
+                review["initial_thinking_policy"] = PDF_THINKING_POLICY
+                new_review = {
+                    key: value
+                    for key, value in new_review.items()
+                    if key != "pdf_dynamic_thinking"
+                }
+            else:
+                review.pop("initial_thinking_policy", None)
+        review["binding"] = new_review
+        _record("ai_review.binding", old_review, new_review)
+
+        old_secondary = review.get("secondary_review")
+        old_skip_reason = review.get("secondary_review_skip_reason")
+        secondary, secondary_reason = await _resolve_binding(
+            db, SECONDARY_REVIEW_PURPOSE, images=True
+        )
+        new_skip_reason = (
+            secondary_reason
+            if secondary_reason
+            in {"secondary_review_unconfigured", "secondary_review_disabled"}
+            else "secondary_review_unavailable" if secondary is None else None
+        )
+        review["secondary_review"] = secondary
+        review["secondary_review_skip_reason"] = new_skip_reason
+        if (
+            _identity(old_secondary) != _identity(secondary)
+            or old_skip_reason != new_skip_reason
+        ):
+            refreshed.append(
+                {
+                    "slot": "ai_review.secondary_review",
+                    "old_binding_id": _mapping(old_secondary).get("binding_id"),
+                    "new_binding_id": _mapping(secondary).get("binding_id"),
+                    "model_name": _mapping(secondary).get("model_name"),
+                }
+            )
+
+    return updated, refreshed
 
 
 def _mapping(value):
@@ -290,6 +407,9 @@ def execution_summary(inputs):
         "reuse_extraction_version",
     ):
         add(key, key, inputs.get(key))
+    for key, (policy, _) in ZJW_PERFORMANCE_POLICIES.items():
+        if key in inputs:
+            add(key, key, policy if inputs[key] == policy else "unsupported")
     metadata = _mapping(inputs.get("metadata_analysis"))
     add("metadata_analysis.enabled", "发布后知识点与难度建议", metadata.get("enabled") is True)
     add("metadata_analysis.course_scope", "分析课程范围", metadata.get("course_scope"))

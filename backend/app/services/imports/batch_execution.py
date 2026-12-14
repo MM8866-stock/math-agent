@@ -1,5 +1,6 @@
 """Database-serialized execution of ZJW manifests (never controls discovery)."""
 
+from copy import deepcopy
 import uuid
 from datetime import datetime, timezone
 
@@ -20,8 +21,8 @@ from app.models import (
 )
 from app.services.audit import append_audit_event
 from app.services.imports.ai_review_config import uses_solution_locator
-from app.services.imports.batch_config_refresh import item_execution_payload
-from app.services.imports.execution_config import incomplete_reason
+from app.services.imports.batch_config_refresh import REFRESHES_KEY, item_execution_payload
+from app.services.imports.execution_config import CONFIG_KEYS, incomplete_reason, refresh_chat_model_snapshots
 from app.services.imports.recognition import (
     PIPELINE_ZJW_QUESTION, locating_pending_error, pipeline_version,
     require_zjw_solution_locator, retired_recognition_error,
@@ -499,19 +500,34 @@ async def _restore_item_paper(db, batch, item, payload) -> tuple[Paper, bool]:
     return paper, created
 
 
+def failure_requires_confirmation(item) -> bool:
+    """判定失败条目重试前是否需要高风险失败核对（与 _require_failure_confirmation 同源）。"""
+    detail = getattr(item, "error_detail", None)
+    detail_dict = detail if isinstance(detail, dict) else {}
+    return detail_dict.get("retryable") is False or getattr(item, "error_code", None) in {
+        "ZJW_SOURCE_RESTRICTED",
+        "ZJW_RATE_LIMITED",
+        "ZJW_VISION_RESULT_UNKNOWN",
+        "ZJW_COOKIE_UNAVAILABLE",
+    }
+
+
 def _require_failure_confirmation(item, acknowledged_failure_at: datetime | None):
     """仅确认刚看到的这一轮失败。旧脚本、过期页面都不能默默重置调用预算。"""
-    detail = item.error_detail if isinstance(item.error_detail, dict) else {}
     if acknowledged_failure_at is not None and acknowledged_failure_at != item.updated_at:
         _conflict("失败记录已变化，请刷新后重新核对")
-    if (detail.get("retryable") is False or item.error_code in {
-        "ZJW_SOURCE_RESTRICTED", "ZJW_RATE_LIMITED", "ZJW_VISION_RESULT_UNKNOWN", "ZJW_COOKIE_UNAVAILABLE",
-    }) and acknowledged_failure_at is None:
+    if failure_requires_confirmation(item) and acknowledged_failure_at is None:
         raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, "请先核对来源权限、失败原因及可能的模型费用，再确认本次重试")
 
 
 async def retry_batch_item(
-    db, *, item_id, identity, rebuild_missing: bool = False, acknowledged_failure_at: datetime | None = None,
+    db,
+    *,
+    item_id,
+    identity,
+    rebuild_missing: bool = False,
+    acknowledged_failure_at: datetime | None = None,
+    expected_job_id: uuid.UUID | None = None,
 ) -> ImportBatchItem:
     batch_id = await db.scalar(
         select(ImportBatchItem.batch_id).where(ImportBatchItem.id == item_id)
@@ -529,10 +545,14 @@ async def retry_batch_item(
         raise BusinessError(ErrorCode.RESOURCE_NOT_FOUND, "Batch item not found")
     if batch.execution_status == Execution.cancelled:
         _conflict("Cancelled batches cannot retry")
+    if batch.execution_status == Execution.idle:
+        _conflict("批次尚未开始处理，不能重试条目")
     if item.status != ItemStatus.failed:
         raise BusinessError(
             ErrorCode.TASK_NOT_RETRYABLE, "Only failed items may be retried"
         )
+    if expected_job_id is not None and item.job_id != expected_job_id:
+        _conflict("原任务关联已变化，请刷新后重试")
     if not rebuild_missing:
         _require_failure_confirmation(item, acknowledged_failure_at)
     # 页面读取后可能发生删除或补建，锁内重新核对用户确认的操作，不能互相降级。
@@ -554,9 +574,43 @@ async def retry_batch_item(
     ):
         _conflict("Paper is already admitted by another item or has a valid import")
     # 外部回执和封存制品属于原任务。清空 job_id 会绕过已预占的上传预算。
-    previous = await db.get(ImportJob, item.job_id) if item.job_id else None
+    previous = (
+        await db.scalar(
+            select(ImportJob)
+            .where(ImportJob.id == item.job_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        if item.job_id
+        else None
+    )
     if item.job_id is not None and previous is None:
         _conflict("原任务关联已变化，请刷新清单")
+    if not rebuild_missing and previous is not None:
+        from app.services.imports.ai_review_recovery import recovery_pipeline_state
+
+        if recovery_pipeline_state(previous) is not None:
+            raise BusinessError(
+                ErrorCode.TASK_NOT_RETRYABLE,
+                "AI review recovery must resume on the original job",
+            )
+    previous_ai_review_done = (
+        previous is not None
+        and ((previous.stage_states or {}).get("ai_review") or {}).get("status") == "succeeded"
+    )
+    refreshed_payload, refreshed_models = await refresh_chat_model_snapshots(
+        db, payload, include_ai_review=not previous_ai_review_done
+    )
+    if refreshed_models:
+        payload = refreshed_payload
+        batch_payload = deepcopy(batch.input_payload or {})
+        registry = batch_payload.setdefault(REFRESHES_KEY, {"snapshots": {}, "items": {}})
+        revision = f"retry:{item.id}:{uuid.uuid4().hex[:8]}"
+        registry["snapshots"][revision] = {
+            key: deepcopy(payload[key]) for key in CONFIG_KEYS if key in payload
+        }
+        registry["items"][str(item.id)] = revision
+        batch.input_payload = batch_payload
     if rebuild_missing:
         item.paper_id = paper.id
         await append_audit_event(
@@ -567,6 +621,11 @@ async def retry_batch_item(
                       "source_external_id": item.source_external_id},
         )
     elif previous is not None and uses_solution_locator(previous.stage_inputs or {}):
+        refreshed_prev, prev_refreshed_models = await refresh_chat_model_snapshots(
+            db, previous.stage_inputs, include_ai_review=not previous_ai_review_done
+        )
+        if prev_refreshed_models:
+            previous.stage_inputs = refreshed_prev
         expected = build_zjw_stage_inputs(
             payload, paper=item, snapshot=payload.get("embedding_binding_snapshot"),
             source_request_policy=payload.get("source_request_policy"),

@@ -42,8 +42,6 @@ from app.schemas.settings import (
     QuestionEmbeddingDraftCreate,
     QuestionSplitDraftCreate,
     QuestionSplitParameters,
-    RetiredBindingsDeleteResponse,
-    SkippedRetiredBinding,
 )
 from app.services.secrets import decrypt_secret_with_rotation
 from app.services.settings.model_providers import (
@@ -504,11 +502,7 @@ async def activate_chat_binding(
     expected_version: int,
     actor: Identity,
 ) -> ModelBindingResponse:
-    """原子启用对话补全模型：停用同用途旧版本并让新版本立即对后续导入生效。
-
-    已测试（ready）、曾启用（retired）以及当前生效（active）的配置都能再次启用，因此
-    已添加过的模型可以反复 A → B → A 切换：不生成新配置版本，也不要求重新测试，探测
-    结果已经写在这条配置自己的状态里。
+    """原子启用对话补全模型：直接替换并删除同用途旧配置，让新版本立即生效。
 
     用途咨询锁必须先于行锁取得：同用途的两个切换事务若各自先锁住自己的目标行，再去查
     「当前生效」行，会互相阻塞并在提交时撞上唯一索引 uq_model_bindings_active_purpose。
@@ -557,19 +551,26 @@ async def activate_chat_binding(
         )
     previous_status = new_binding.status
     previous_enabled = new_binding.is_enabled
-    old_binding = await db.scalar(
-        select(ModelBinding)
-        .where(
-            ModelBinding.purpose == new_binding.purpose,
-            ModelBinding.status == ModelBindingStatus.active,
-            ModelBinding.id != new_binding.id,
-        )
-        .with_for_update()
+    old_bindings = list(
+        (
+            await db.scalars(
+                select(ModelBinding)
+                .where(
+                    ModelBinding.purpose == new_binding.purpose,
+                    ModelBinding.status.in_(
+                        [ModelBindingStatus.active, ModelBindingStatus.retired]
+                    ),
+                    ModelBinding.id != new_binding.id,
+                )
+                .order_by(ModelBinding.id)
+                .with_for_update()
+            )
+        ).all()
     )
-    if old_binding is not None:
-        old_binding.status = ModelBindingStatus.retired
-        old_binding.updated_by = actor.user_id
-        await db.flush()
+    for old_binding in old_bindings:
+        await _delete_binding_row(
+            db, old_binding, cleanup_history=True, rebuilds=[]
+        )
     new_binding.status = ModelBindingStatus.active
     # 曾手动停用（is_enabled=False）的配置切回来必须真正恢复可用：只改 status 会让
     # 运行时继续按「当前配置已停用」拒绝导入。
@@ -888,63 +889,6 @@ async def delete_unactivated_model_binding(
     )
     await _delete_binding_row(
         db, binding, cleanup_history=cleanup_history, rebuilds=rebuilds
-    )
-
-
-async def delete_retired_model_bindings(
-    db: AsyncSession,
-    *,
-    purpose: str,
-    actor: Identity,
-) -> RetiredBindingsDeleteResponse:
-    """批量清理指定用途的全部可删除已停用旧版配置；仍在占用中的版本保留并说明原因。"""
-    if purpose not in MODEL_SERVICE_ROLES:
-        raise BusinessError(
-            ErrorCode.RESOURCE_NOT_FOUND,
-            "Model binding purpose is not supported",
-        )
-    if purpose in CHAT_MODEL_ROLES:
-        await db.execute(select(func.pg_advisory_xact_lock(_chat_version_lock(purpose))))
-    retired_bindings = list(
-        (
-            await db.scalars(
-                select(ModelBinding)
-                .where(
-                    ModelBinding.purpose == purpose,
-                    ModelBinding.status == ModelBindingStatus.retired,
-                )
-                .order_by(ModelBinding.config_version.desc(), ModelBinding.id)
-                .with_for_update()
-                .execution_options(populate_existing=True)
-            )
-        ).all()
-    )
-    deleted_count = 0
-    skipped: list[SkippedRetiredBinding] = []
-    for binding in retired_bindings:
-        try:
-            rebuilds = await _validate_binding_deletable(
-                db, binding, cleanup_history=True
-            )
-        except BusinessError as exc:
-            skipped.append(
-                SkippedRetiredBinding(
-                    binding_id=binding.id,
-                    config_version=binding.config_version,
-                    reason=exc.message,
-                )
-            )
-            continue
-        await _delete_binding_row(
-            db, binding, cleanup_history=True, rebuilds=rebuilds
-        )
-        deleted_count += 1
-    await db.commit()
-    return RetiredBindingsDeleteResponse(
-        purpose=purpose,
-        deleted_count=deleted_count,
-        skipped_count=len(skipped),
-        skipped=skipped,
     )
 
 

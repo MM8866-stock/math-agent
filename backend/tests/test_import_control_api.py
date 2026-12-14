@@ -107,7 +107,7 @@ async def test_admin_reprocess_validates_real_artifacts_and_dispatches_after_com
         return {"pipeline_version": "legacy_markdown", "embedding_binding_snapshot": {"embedding_version": "v-test"}}
     monkeypatch.setattr("app.services.imports.execution_config.current_config", snapshot)
 
-    rejected = await client.post(f"/api/v1/imports/{parent_id}/reprocess", json={"mode": "reparse"})
+    rejected = await client.post(f"/api/v1/imports/{parent_id}/reprocess", json={"mode": "reparse", "configuration_mode": "inherit"})
     assert rejected.status_code == 400 and "current" in rejected.text
     assert calls == []
     reparse = await client.post(f"/api/v1/imports/{parent_id}/reprocess", json={"mode": "reparse", "configuration_mode": "current"})

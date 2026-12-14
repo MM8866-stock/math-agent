@@ -398,7 +398,7 @@ async def test_embedding_draft_route_accepts_core_role(
     assert response.json()["purpose"] == "question_embedding"
 
 
-async def test_activate_chat_binding_retires_only_its_own_role(
+async def test_activate_chat_binding_overwrites_only_its_own_role(
     http_client, provider, db_session
 ):
     vision_active = await _seed_binding(
@@ -430,7 +430,7 @@ async def test_activate_chat_binding_retires_only_its_own_role(
     )
 
     assert response.status_code == 202
-    # 裁剪用途不拥有向量命名空间，启用不需要重建。
+    # 裁剪用途不拥有向量命名空间，启用不需要重建，直接覆盖删除同角色旧版。
     assert response.json() == {
         "binding_id": str(vision_ready.id),
         "activated": True,
@@ -441,7 +441,7 @@ async def test_activate_chat_binding_retires_only_its_own_role(
         [vision_active.id, vision_ready.id, review_active.id]
     )
     assert refreshed[vision_ready.id] is ModelBindingStatus.active
-    assert refreshed[vision_active.id] is ModelBindingStatus.retired
+    assert vision_active.id not in refreshed
     assert refreshed[review_active.id] is ModelBindingStatus.active
 
 
@@ -671,7 +671,7 @@ async def test_failed_key_replacement_returns_persisted_version(http_client, pro
 
 
 # ---------------------------------------------------------------------------
-# 反复切换：已测试（ready）与曾启用（retired）的配置都能再次成为当前配置。
+# 启用新配置直接覆盖删除同用途旧配置（不保留 retired 历史版本）。
 # ---------------------------------------------------------------------------
 
 ACTIVATE_URL = "/api/v1/settings/model-bindings/{binding_id}/activate"
@@ -777,10 +777,10 @@ async def _set_enabled_in_own_session(
 
 
 @pytest.mark.parametrize("purpose", CHAT_ROLES)
-async def test_chat_binding_switches_back_to_a_retired_version(
+async def test_chat_binding_activation_overwrites_active_and_retired_versions(
     http_client, db_session, provider, purpose
 ):
-    """A → B → A：同一批配置反复切换，不新增版本、不改变配置身份。"""
+    """启用新配置直接替换并删除同用途的生效中与历史 retired 配置。"""
 
     first = await _seed_binding(
         db_session,
@@ -789,14 +789,21 @@ async def test_chat_binding_switches_back_to_a_retired_version(
         status=ModelBindingStatus.active,
         config_version=1,
     )
+    stale_retired = await _seed_binding(
+        db_session,
+        provider,
+        purpose=purpose,
+        status=ModelBindingStatus.retired,
+        config_version=2,
+    )
     second = await _seed_binding(
         db_session,
         provider,
         purpose=purpose,
         status=ModelBindingStatus.ready,
-        config_version=2,
+        config_version=3,
     )
-    before = await _binding_rows([first.id, second.id])
+    before = await _binding_rows([second.id])
 
     switched = await _activate(http_client, second)
     assert switched.status_code == 202
@@ -805,75 +812,18 @@ async def test_chat_binding_switches_back_to_a_retired_version(
         "activated": True,
         "rebuild": None,
     }
-    rows = await _binding_rows([first.id, second.id])
+    rows = await _binding_rows([first.id, stale_retired.id, second.id])
     assert rows[second.id]["status"] is ModelBindingStatus.active
     assert rows[second.id]["is_enabled"] is True
-    assert rows[first.id]["status"] is ModelBindingStatus.retired
+    assert first.id not in rows
+    assert stale_retired.id not in rows
     assert await _runtime_binding_id(purpose) == str(second.id)
-
-    switched_back = await _activate(http_client, first)
-    assert switched_back.status_code == 202
-    rows = await _binding_rows([first.id, second.id])
-    assert rows[first.id]["status"] is ModelBindingStatus.active
-    assert rows[first.id]["is_enabled"] is True
-    assert rows[second.id]["status"] is ModelBindingStatus.retired
-    # 切回来之后运行时真的用 A：切题走导入前检查，裁剪走用途解析。
-    assert await _runtime_binding_id(purpose) == str(first.id)
-
-    # 配置身份不变：没有新版本，参数、模型名与创建时间也不被改写。
-    assert await _purpose_version_count(purpose) == 2
+    assert await _purpose_version_count(purpose) == 1
     assert await _active_count(purpose) == 1
-    for binding_id in (first.id, second.id):
-        assert rows[binding_id]["config_version"] == before[binding_id]["config_version"]
-        assert rows[binding_id]["parameters"] == before[binding_id]["parameters"]
-        assert rows[binding_id]["model_name"] == before[binding_id]["model_name"]
-        assert rows[binding_id]["created_at"] == before[binding_id]["created_at"]
-    # 变更记录写明真实原状态：第二次切换的原状态是「已停用」。
-    assert await _activated_events(first.id) == []
-
-
-async def test_switching_back_re_enables_a_paused_binding(
-    http_client, db_session, provider
-):
-    """A 停用 → 启用 B → 再启用 A：A 必须真正恢复可用，而不只是改回 status。"""
-
-    first = await _seed_binding(
-        db_session,
-        provider,
-        purpose=VISION_PURPOSE,
-        status=ModelBindingStatus.active,
-        config_version=1,
-    )
-    second = await _seed_binding(
-        db_session,
-        provider,
-        purpose=VISION_PURPOSE,
-        status=ModelBindingStatus.ready,
-        config_version=2,
-    )
-
-    paused = await http_client.post(
-        DEACTIVATE_URL.format(binding_id=first.id),
-        headers=_headers(),
-        json={"version": 1},
-    )
-    assert paused.status_code == 200
-    assert paused.json()["enabled"] is False
-    assert await _runtime_binding_id(VISION_PURPOSE) is None
-
-    assert (await _activate(http_client, second)).status_code == 202
-    rows = await _binding_rows([first.id, second.id])
-    assert rows[first.id]["status"] is ModelBindingStatus.retired
-    # 停用标记跟着配置走：切走不会顺手把它恢复。
-    assert rows[first.id]["is_enabled"] is False
-
-    assert (await _activate(http_client, first)).status_code == 202
-    rows = await _binding_rows([first.id, second.id])
-    assert rows[first.id]["status"] is ModelBindingStatus.active
-    assert rows[first.id]["is_enabled"] is True
-    assert rows[second.id]["status"] is ModelBindingStatus.retired
-    assert await _runtime_binding_id(VISION_PURPOSE) == str(first.id)
-    assert await _activated_events(first.id) == []
+    assert rows[second.id]["config_version"] == before[second.id]["config_version"]
+    assert rows[second.id]["parameters"] == before[second.id]["parameters"]
+    assert rows[second.id]["model_name"] == before[second.id]["model_name"]
+    assert rows[second.id]["created_at"] == before[second.id]["created_at"]
 
 
 async def test_activating_the_current_binding_twice_has_no_extra_side_effect(
@@ -911,12 +861,12 @@ async def test_activating_the_current_binding_twice_has_no_extra_side_effect(
     second_rows = await _binding_rows([first.id, second.id])
     assert second_rows[second.id]["status"] is ModelBindingStatus.active
     assert second_rows[second.id]["is_enabled"] is True
-    # 不重复写审计，也不刷新生效时间；原当前配置保持已停用。
+    # 不重复写审计，也不刷新生效时间；旧配置已删除。
     assert await _activated_events(second.id) == first_events
     assert (
         second_rows[second.id]["effective_at"] == first_rows[second.id]["effective_at"]
     )
-    assert second_rows[first.id]["status"] is ModelBindingStatus.retired
+    assert first.id not in second_rows
 
 
 async def test_chat_activation_is_isolated_per_purpose(
@@ -968,7 +918,7 @@ async def test_chat_activation_is_isolated_per_purpose(
         ]
     )
     assert rows[vision_ready.id]["status"] is ModelBindingStatus.active
-    assert rows[vision_active.id]["status"] is ModelBindingStatus.retired
+    assert vision_active.id not in rows
     assert rows[review_active.id]["status"] is ModelBindingStatus.active
     assert rows[review_active.id]["is_enabled"] is False
     # 题目向量配置既不换状态，也不触发任何重建任务。
@@ -1094,20 +1044,14 @@ async def test_concurrent_switches_in_one_purpose_keep_one_active(
     failures = [result for result in results if isinstance(result, BaseException)]
     assert failures == []
     rows = await _binding_rows([first.id, second.id, third.id])
-    assert rows[first.id]["status"] is ModelBindingStatus.retired
-    switched = {
-        second.id: rows[second.id]["status"],
-        third.id: rows[third.id]["status"],
-    }
-    assert sorted(status.value for status in switched.values()) == [
-        "active",
-        "retired",
-    ]
+    assert first.id not in rows
     winner = next(
         binding_id
-        for binding_id, status in switched.items()
-        if status is ModelBindingStatus.active
+        for binding_id in (second.id, third.id)
+        if binding_id in rows and rows[binding_id]["status"] is ModelBindingStatus.active
     )
+    loser = third.id if winner == second.id else second.id
+    assert loser not in rows
     assert rows[winner]["is_enabled"] is True
     assert await _active_count(purpose) == 1
 
@@ -1141,7 +1085,7 @@ async def test_concurrent_duplicate_activation_stays_idempotent(db_session, prov
     rows = await _binding_rows([first.id, second.id])
     assert rows[second.id]["status"] is ModelBindingStatus.active
     assert rows[second.id]["is_enabled"] is True
-    assert rows[first.id]["status"] is ModelBindingStatus.retired
+    assert first.id not in rows
     assert await _active_count(REVIEW_PURPOSE) == 1
     assert await _activated_events(second.id) == []
 
@@ -1179,7 +1123,7 @@ async def test_concurrent_pause_and_switch_leave_a_consistent_state(
     rows = await _binding_rows([first.id, second.id])
     assert rows[second.id]["status"] is ModelBindingStatus.active
     assert rows[second.id]["is_enabled"] is True
-    assert rows[first.id]["status"] is ModelBindingStatus.retired
+    assert first.id not in rows
     assert await _active_count(VISION_PURPOSE) == 1
 
 
@@ -1467,88 +1411,3 @@ async def test_delete_binding_rejects_stale_expected_status_after_concurrent_act
         headers=_headers(),
     )
     assert exact_delete.status_code == 204
-
-
-async def test_delete_retired_bindings_removes_unused_and_skips_in_use(
-    http_client, db_session, provider
-):
-    """批量清理已停用旧版：删掉未占用旧版（含已释放引用），跳过仍在运行任务中的旧版并保留当前启用版。"""
-    from app.models.import_batch import ImportBatch
-    from app.models.import_job import ImportJob, ImportJobStage, ImportJobStatus
-    from app.models.model_binding_reference import ModelBindingReference
-    from app.models.model_provider_revision import ModelProviderRevision
-
-    active = await _seed_binding(
-        db_session,
-        provider,
-        purpose=VISION_PURPOSE,
-        status=ModelBindingStatus.active,
-        config_version=4,
-    )
-    retired_free = await _seed_binding(
-        db_session,
-        provider,
-        purpose=VISION_PURPOSE,
-        status=ModelBindingStatus.retired,
-        config_version=2,
-    )
-    retired_released_ref = await _seed_binding(
-        db_session,
-        provider,
-        purpose=VISION_PURPOSE,
-        status=ModelBindingStatus.retired,
-        config_version=1,
-    )
-    retired_in_job = await _seed_binding(
-        db_session,
-        provider,
-        purpose=VISION_PURPOSE,
-        status=ModelBindingStatus.retired,
-        config_version=3,
-    )
-    revision = await db_session.scalar(
-        select(ModelProviderRevision).where(ModelProviderRevision.provider_id == provider.id)
-    )
-    assert revision is not None
-    batch = ImportBatch(created_by=ADMIN_ID, source="local_upload", input_payload={})
-    db_session.add(batch)
-    await db_session.flush()
-    running_job = ImportJob(
-        batch_id=batch.id,
-        status=ImportJobStatus.running,
-        current_stage=ImportJobStage.extracting_questions,
-        stage_inputs={"extract_binding": {"binding_id": str(retired_in_job.id)}},
-    )
-    db_session.add(running_job)
-    db_session.add(
-        ModelBindingReference(
-            binding_id=retired_released_ref.id,
-            provider_revision_id=revision.id,
-            owner_type="import_job",
-            owner_id=uuid.uuid4(),
-            execution_token=uuid.uuid4(),
-            released_at=datetime.now(timezone.utc),
-            release_reason="completed",
-        )
-    )
-    await db_session.commit()
-
-    resp = await http_client.delete(
-        f"/api/v1/settings/model-bindings/{VISION_PURPOSE}/retired",
-        headers=_headers(),
-    )
-    assert resp.status_code == 200
-    payload = resp.json()
-    assert payload["purpose"] == VISION_PURPOSE
-    assert payload["deleted_count"] == 2
-    assert payload["skipped_count"] == 1
-    assert payload["skipped"][0]["binding_id"] == str(retired_in_job.id)
-    assert payload["skipped"][0]["config_version"] == 3
-
-    statuses = await _binding_statuses(
-        [active.id, retired_free.id, retired_released_ref.id, retired_in_job.id]
-    )
-    assert statuses == {
-        active.id: ModelBindingStatus.active,
-        retired_in_job.id: ModelBindingStatus.retired,
-    }

@@ -170,7 +170,7 @@ class ReprocessRequest(BaseModel):
     source_job_id: uuid.UUID | None = None
     markdown_artifact_id: uuid.UUID | None = None
     pipeline_version: str | None = None
-    configuration_mode: Literal["inherit", "current"] = "inherit"
+    configuration_mode: Literal["inherit", "current"] = "current"
 
 @router.get("")
 async def list_jobs(
@@ -523,11 +523,16 @@ async def retry_import_batch_item(
     db: AsyncSession = Depends(get_async_session),
     rebuild_missing: bool = False,
     acknowledged_failure_at: datetime | None = None,
+    expected_job_id: uuid.UUID | None = None,
 ):
     """普通重试不重建已删除的试卷。显式补建将从头处理，可能产生模型费用。"""
     item = await retry_batch_item(
-        db, item_id=item_id, identity=identity, rebuild_missing=rebuild_missing,
+        db,
+        item_id=item_id,
+        identity=identity,
+        rebuild_missing=rebuild_missing,
         acknowledged_failure_at=acknowledged_failure_at,
+        expected_job_id=expected_job_id,
     )
     batch = await db.get(ImportBatch, item.batch_id)
     with trace_context(normalize_trace_id(getattr(batch, "trace_id", None)) or item.batch_id.hex):
