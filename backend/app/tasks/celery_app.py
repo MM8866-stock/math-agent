@@ -158,22 +158,20 @@ celery_app = Celery(
         "app.tasks.question_processing_tasks",
         "app.tasks.paper_composer_tasks",
         "app.tasks.zjw_cookie_tasks",
+        "app.tasks.zjw_solution_backfill_tasks",
     ],
 )
 
-celery_app.conf.update(
-    task_serializer="json",
-    accept_content=["json"],
-    result_serializer="json",
-    timezone="UTC",
-    enable_utc=True,
-    task_track_started=True,
-    task_acks_late=True,
-    task_reject_on_worker_lost=True,
-    task_acks_on_failure_or_timeout=False,
-    worker_prefetch_multiplier=1,
-    broker_connection_retry_on_startup=True,
-    beat_schedule={
+def build_beat_schedule(
+    *, zjw_cookie_auto_check_enabled: bool | None = None,
+) -> dict[str, dict[str, Any]]:
+    """构造 Celery Beat 周期任务表；组卷网后台登录态巡检默认关闭。"""
+    auto_check = (
+        settings.ZJW_COOKIE_AUTO_CHECK_ENABLED
+        if zjw_cookie_auto_check_enabled is None
+        else zjw_cookie_auto_check_enabled
+    )
+    schedule: dict[str, dict[str, Any]] = {
         "reconcile-import-batch-executions": {
             "task": "app.tasks.reconcile_import_batch_executions",
             "schedule": 30.0,
@@ -214,11 +212,32 @@ celery_app.conf.update(
             "task": "app.tasks.paper_composer_tasks.cleanup_expired_previews",
             "schedule": 3600.0,
         },
-        "check-zjw-cookie-session": {
+        "tick-zjw-solution-backfill": {
+            "task": "app.tasks.tick_zjw_solution_backfill",
+            "schedule": 30.0,
+        },
+    }
+    if auto_check:
+        schedule["check-zjw-cookie-session"] = {
             "task": "app.tasks.check_zjw_cookie_session",
             "schedule": crontab(minute=17, hour="*/2"),
-        },
-    },
+        }
+    return schedule
+
+
+celery_app.conf.update(
+    task_serializer="json",
+    accept_content=["json"],
+    result_serializer="json",
+    timezone="UTC",
+    enable_utc=True,
+    task_track_started=True,
+    task_acks_late=True,
+    task_reject_on_worker_lost=True,
+    task_acks_on_failure_or_timeout=False,
+    worker_prefetch_multiplier=1,
+    broker_connection_retry_on_startup=True,
+    beat_schedule=build_beat_schedule(),
 )
 
 @worker_process_init.connect(weak=False)

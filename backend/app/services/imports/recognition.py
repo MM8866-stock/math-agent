@@ -42,6 +42,7 @@ from app.services.imports.ai_review_config import (
     ZJW_RESOLUTION_POLICY,
     ZJW_MINERU_PROMPT_VERSION as ZJW_MINERU_PROMPT_VERSION,
     ZJW_SOLUTION_LOCATOR as ZJW_SOLUTION_LOCATOR,
+    ZJW_PERFORMANCE_POLICIES,
     ai_review_enabled,
     single_vision_enabled as single_vision_enabled,
     uses_solution_locator,
@@ -61,10 +62,10 @@ from app.services.imports.reuse_versions import (
 from app.services.imports.pdf_admission import pdf_upload_limits
 from app.services.imports.llm_question_split import SplitModelCall, SplitModelError, _decrypt_headers, _decrypt_text
 from app.services.settings.model_capabilities import (
-    current_capabilities, revision_capabilities, runtime_capabilities_sync,
+    current_capabilities, current_capabilities_sync, revision_capabilities, runtime_capabilities_sync,
     model_request_parameters,
 )
-from app.services.settings.process_policies import current_policy
+from app.services.settings.process_policies import current_policy, current_policy_sync
 from app.utils.errors import BusinessError, ErrorCode
 
 PIPELINE_REGION = "region-v1"
@@ -438,6 +439,10 @@ async def _freeze_region_selection(
                 mineru_config=mineru_config_snapshot(),
             )
             require_zjw_solution_locator(fields, require_token=require_mineru_token)
+            fields.update({
+                key: value for key, (value, flag) in ZJW_PERFORMANCE_POLICIES.items()
+                if getattr(settings, flag)
+            })
         else:
             fields["extract_prompt_version"] = "zjw-question-vision-v3"
         fields["extract_binding"] = await _freeze_binding(db, VISION_PURPOSE, images=True)
@@ -471,6 +476,8 @@ async def _freeze_region_selection(
 
 def require_zjw_solution_locator(inputs: Mapping[str, object], *, require_token: bool = True) -> bool:
     """只检查组卷网解析定位所需的服务快照，不加载 PDF 布局配置。"""
+    if ZJW_PERFORMANCE_POLICIES.keys() & inputs.keys():
+        ai_review_enabled(inputs)
     if not uses_solution_locator(inputs):
         return False
     snapshot = require_mineru_snapshot(inputs.get("mineru_config"))
@@ -763,56 +770,40 @@ def _recognition_unavailable(purpose: str, reason: str) -> BusinessError:
     return BusinessError(ErrorCode.RECOGNITION_MODEL_UNAVAILABLE, f"{label}不可用，{reason}")
 
 
-async def _resolve_binding(db, purpose, *, images, review_pipeline: str | None = None):
-    if purpose == REVIEW_PURPOSE and review_pipeline is None:
-        return None, "冻结 AI 审核配置需要指定导入流水线"
-    role = recognition_role(purpose)
-    binding = await db.scalar(select(ModelBinding).where(
-        ModelBinding.purpose == role,
-        ModelBinding.status == ModelBindingStatus.active,
-    ))
-    if binding is None:
-        if role == SECONDARY_REVIEW_PURPOSE:
-            return None, "secondary_review_unconfigured"
-        return None, f"请先配置{_PURPOSE_LABELS[role]}角色"
-    if not binding.is_enabled:
-        if role == SECONDARY_REVIEW_PURPOSE:
-            return None, "secondary_review_disabled"
-        return None, f"{_PURPOSE_LABELS[role]}角色已停用"
-    try:
-        capabilities = await current_capabilities(db, binding)
-        if images and capabilities.get("supports_images") is not True:
-            return None, "所用模型未开启图片能力"
-        provider = await db.get(ModelProvider, binding.provider_id)
-        if provider is None or not provider.is_enabled or not provider.api_key_ciphertext or not provider.api_base_url:
-            return None, "模型服务商或凭证不可用"
-        policy = await current_policy(db, role, operation=purpose)
-        parameters = {**policy.parameters, "api_path": (binding.parameters or {}).get("api_path", "/chat/completions")}
-        dynamic = parameters.pop("pdf_dynamic_thinking", False)
-        if purpose == REVIEW_PURPOSE:
-            zjw = review_pipeline == PIPELINE_ZJW_QUESTION
-            level = parameters["zjw_thinking_level" if zjw else "pdf_thinking_level"]
-            unsupported_reason = f"审核模型不支持 {'组卷网' if zjw else 'PDF'} 审核思考强度 {level}，请调整对应流程设置"
-            parameters["thinking_level"] = level
-            for field in REVIEW_THINKING_FIELDS:
-                del parameters[field]
-        else:
-            level = parameters.get("thinking_level")
-            unsupported_reason = f"{_PURPOSE_LABELS.get(purpose, '所选')}模型不支持思考强度 {level}，请调整对应流程设置"
-        supported = capabilities.get("thinking_levels")
-        if (
-            isinstance(level, str)
-            and level != "inherit"
-            and isinstance(supported, list)
-            and supported
-            and level not in supported
-        ):
-            return None, unsupported_reason
-        parameters = model_request_parameters(parameters, capabilities)
-    except BusinessError as exc:
-        if exc.code not in {ErrorCode.VALIDATION_ERROR, ErrorCode.MODEL_NOT_CONFIGURED, ErrorCode.CONFIG_UNAVAILABLE}:
-            raise
-        return None, exc.message
+def _missing_binding_reason(role: str, *, disabled: bool = False) -> str:
+    if role == SECONDARY_REVIEW_PURPOSE:
+        return "secondary_review_disabled" if disabled else "secondary_review_unconfigured"
+    if disabled:
+        return f"{_PURPOSE_LABELS[role]}角色已停用"
+    return f"请先配置{_PURPOSE_LABELS[role]}角色"
+
+
+def _build_binding_snapshot(
+    binding, provider, capabilities: dict, policy, *,
+    purpose: str, role: str, review_pipeline: str | None,
+) -> tuple[dict[str, object] | None, str | None]:
+    parameters = {**policy.parameters, "api_path": (binding.parameters or {}).get("api_path", "/chat/completions")}
+    dynamic = parameters.pop("pdf_dynamic_thinking", False)
+    if purpose == REVIEW_PURPOSE:
+        zjw = review_pipeline == PIPELINE_ZJW_QUESTION
+        level = parameters["zjw_thinking_level" if zjw else "pdf_thinking_level"]
+        unsupported_reason = f"审核模型不支持 {'组卷网' if zjw else 'PDF'} 审核思考强度 {level}，请调整对应流程设置"
+        parameters["thinking_level"] = level
+        for field in REVIEW_THINKING_FIELDS:
+            del parameters[field]
+    else:
+        level = parameters.get("thinking_level")
+        unsupported_reason = f"{_PURPOSE_LABELS.get(purpose, '所选')}模型不支持思考强度 {level}，请调整对应流程设置"
+    supported = capabilities.get("thinking_levels")
+    if (
+        isinstance(level, str)
+        and level != "inherit"
+        and isinstance(supported, list)
+        and supported
+        and level not in supported
+    ):
+        return None, unsupported_reason
+    parameters = model_request_parameters(parameters, capabilities)
     return {
         "binding_id": str(binding.id),
         "config_version": binding.config_version,
@@ -828,3 +819,64 @@ async def _resolve_binding(db, purpose, *, images, review_pipeline: str | None =
         **({"pdf_dynamic_thinking": True} if (purpose == REVIEW_PURPOSE and review_pipeline == PIPELINE_MINERU_REGION
                                               and dynamic is True) else {}),
     }, None
+
+
+def resolve_binding_sync(db, purpose: str, *, images: bool, review_pipeline: str | None = None):
+    """同步解析当前启用用途的模型绑定与流程参数快照，仅供后台慢补等同步会话使用。"""
+    if purpose == REVIEW_PURPOSE and review_pipeline is None:
+        return None, "冻结 AI 审核配置需要指定导入流水线"
+    role = recognition_role(purpose)
+    binding = db.scalar(select(ModelBinding).where(
+        ModelBinding.purpose == role,
+        ModelBinding.status == ModelBindingStatus.active,
+    ))
+    if binding is None:
+        return None, _missing_binding_reason(role)
+    if not binding.is_enabled:
+        return None, _missing_binding_reason(role, disabled=True)
+    try:
+        capabilities = current_capabilities_sync(db, binding)
+        if images and capabilities.get("supports_images") is not True:
+            return None, "所用模型未开启图片能力"
+        provider = db.get(ModelProvider, binding.provider_id)
+        if provider is None or not provider.is_enabled or not provider.api_key_ciphertext or not provider.api_base_url:
+            return None, "模型服务商或凭证不可用"
+        policy = current_policy_sync(db, role, operation=purpose)
+        return _build_binding_snapshot(
+            binding, provider, capabilities, policy,
+            purpose=purpose, role=role, review_pipeline=review_pipeline,
+        )
+    except BusinessError as exc:
+        if exc.code not in {ErrorCode.VALIDATION_ERROR, ErrorCode.MODEL_NOT_CONFIGURED, ErrorCode.CONFIG_UNAVAILABLE}:
+            raise
+        return None, exc.message
+
+
+async def _resolve_binding(db, purpose, *, images, review_pipeline: str | None = None):
+    if purpose == REVIEW_PURPOSE and review_pipeline is None:
+        return None, "冻结 AI 审核配置需要指定导入流水线"
+    role = recognition_role(purpose)
+    binding = await db.scalar(select(ModelBinding).where(
+        ModelBinding.purpose == role,
+        ModelBinding.status == ModelBindingStatus.active,
+    ))
+    if binding is None:
+        return None, _missing_binding_reason(role)
+    if not binding.is_enabled:
+        return None, _missing_binding_reason(role, disabled=True)
+    try:
+        capabilities = await current_capabilities(db, binding)
+        if images and capabilities.get("supports_images") is not True:
+            return None, "所用模型未开启图片能力"
+        provider = await db.get(ModelProvider, binding.provider_id)
+        if provider is None or not provider.is_enabled or not provider.api_key_ciphertext or not provider.api_base_url:
+            return None, "模型服务商或凭证不可用"
+        policy = await current_policy(db, role, operation=purpose)
+        return _build_binding_snapshot(
+            binding, provider, capabilities, policy,
+            purpose=purpose, role=role, review_pipeline=review_pipeline,
+        )
+    except BusinessError as exc:
+        if exc.code not in {ErrorCode.VALIDATION_ERROR, ErrorCode.MODEL_NOT_CONFIGURED, ErrorCode.CONFIG_UNAVAILABLE}:
+            raise
+        return None, exc.message

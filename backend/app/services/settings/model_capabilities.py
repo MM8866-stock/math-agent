@@ -78,6 +78,28 @@ def revision_capabilities(revision, model_name):
     return result
 
 
+def _merge_capabilities(revision, model_name: str, model):
+    return {**revision_capabilities(revision, model_name), **_runtime_values(model)}
+
+
+def current_capabilities_sync(db, binding):
+    provider = db.get(ModelProvider, binding.provider_id)
+    if provider is None or not provider.is_enabled:
+        raise BusinessError(ErrorCode.MODEL_NOT_CONFIGURED, "模型服务商已停用")
+    revision = db.scalar(
+        select(ModelProviderRevision).where(
+            ModelProviderRevision.provider_id == binding.provider_id,
+            ModelProviderRevision.provider_version == provider.version,
+        )
+    )
+    if revision is None or revision.revoked_at is not None:
+        raise BusinessError(ErrorCode.MODEL_NOT_CONFIGURED, "模型版本不可用或已吊销")
+    model = db.scalar(
+        _runtime_statement(binding.provider_id, binding.model_name, configured_only=True)
+    )
+    return _merge_capabilities(revision, binding.model_name, model)
+
+
 async def current_capabilities(db, binding):
     provider = await db.get(ModelProvider, binding.provider_id)
     if provider is None or not provider.is_enabled:
@@ -93,5 +115,4 @@ async def current_capabilities(db, binding):
     model = await db.scalar(
         _runtime_statement(binding.provider_id, binding.model_name, configured_only=True)
     )
-    return {**revision_capabilities(revision, binding.model_name),
-            **_runtime_values(model)}
+    return _merge_capabilities(revision, binding.model_name, model)

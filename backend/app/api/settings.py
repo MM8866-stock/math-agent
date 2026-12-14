@@ -1,25 +1,30 @@
 """管理员系统设置接口。"""
 
+import asyncio
+import ipaddress
+import json
 import logging
 from datetime import datetime
 import uuid
 from typing import Any, Literal, TypeVar
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
-from fastapi.responses import Response
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ValidationError
-from sqlalchemy import select
+from sqlalchemy import create_engine, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
 
 from app.schemas.process_policy import ProcessPolicyDto, ProcessPolicyPatch
 from app.services.settings.process_policies import role_policy, list_policies, patch_policy, to_dto
 from app.api.dependencies import Identity, require_admin
+from app.auth.browser_security import require_csrf
 from app.clients.embedding_constants import QUESTION_EMBEDDING_PURPOSE
 from app.clients.split_constants import (
     CHAT_MODEL_ROLES,
     MODEL_SERVICE_ROLES,
 )
-from app.database import get_async_session
+from app.database import SyncSessionLocal, get_async_session, sync_engine
 from app.models.model_binding import ModelBinding, ModelBindingStatus
 from app.schemas.settings import (
     ModelBindingActivateRequest,
@@ -43,6 +48,11 @@ from app.schemas.settings import (
     ReviewPolicyResponse,
     ReviewPolicyRestore,
     ReviewPolicyUpdate,
+    ZjwCredentialsUpsert,
+    ZjwLoginInputBatch,
+    ZjwSolutionBackfillConfigPatch,
+    ZjwSolutionBackfillRunOnceResponse,
+    ZjwSolutionBackfillStatusResponse,
 )
 from app.services.settings.model_bindings import (
     activate_chat_binding,
@@ -84,11 +94,25 @@ from app.services.settings.embedding_rebuilds import (
     retry_embedding_rebuild,
     serialize_rebuild,
 )
+from app.services.zjw.solution_backfill import (
+    get_backfill_status,
+    reset_backfill_circuit,
+    run_backfill_tick,
+    update_backfill_config,
+)
 from app.services.zjw.cookie_session import (
     ZjwSessionResponse,
+    cancel_interactive_login,
     check_cookie_session,
+    clear_zjw_credentials,
     get_cookie_session,
+    renew_cookie_session,
+    send_interactive_login_inputs,
+    start_interactive_login,
+    upsert_zjw_credentials,
+    wait_interactive_login_frame,
 )
+from app.services.zjw.question_cookie import configured_cookie_owner
 from app.tasks.embedding_rebuild_tasks import dispatch_embedding_rebuild
 from app.utils.errors import BusinessError, ErrorCode, error_response
 from app.utils.tracing import normalize_trace_id, trace_context
@@ -96,6 +120,97 @@ from app.utils.tracing import normalize_trace_id, trace_context
 router = APIRouter(prefix="/settings", tags=["settings"])
 SettingsBody = TypeVar("SettingsBody", bound=BaseModel)
 logger = logging.getLogger(__name__)
+
+
+_ZJW_CREDENTIALS_MAX_BODY_BYTES = 8 * 1024
+_ZJW_LOGIN_INPUT_MAX_BODY_BYTES = 16 * 1024
+
+
+def _require_local_zjw_owner_read(
+    request: Request,
+    actor: Identity = Depends(require_admin),
+) -> Identity:
+    """只读端点校验：仅限本机回环及组卷网归属管理员访问。"""
+    try:
+        if request.client is None or not ipaddress.ip_address(request.client.host).is_loopback:
+            raise ValueError
+    except ValueError:
+        raise BusinessError(ErrorCode.PERMISSION_DENIED, "Local access required") from None
+
+    owner = configured_cookie_owner()
+    if owner is None or actor.user_id != owner:
+        raise BusinessError(ErrorCode.PERMISSION_DENIED, "当前管理员不是该登录态的归属用户。")
+    return actor
+
+
+def _require_local_zjw_owner(
+    request: Request,
+    actor: Identity = Depends(_require_local_zjw_owner_read),
+) -> Identity:
+    """严格限制组卷网交互登录、画布输入与本机凭据写入只能由本机归属管理员发起。"""
+    if not request.headers.getlist("authorization") or request.headers.getlist("origin"):
+        require_csrf(request)
+    return actor
+
+
+async def _read_json_body(
+    request: Request,
+    *,
+    max_bytes: int,
+    too_large_detail: str,
+) -> Any:
+    content_types = request.headers.getlist("content-type")
+    if (
+        len(content_types) != 1
+        or content_types[0].split(";", 1)[0].strip().lower() != "application/json"
+    ):
+        raise HTTPException(status_code=415, detail="JSON required")
+
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > max_bytes:
+            raise HTTPException(status_code=413, detail=too_large_detail)
+        body.extend(chunk)
+
+    def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        result: dict[str, Any] = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("duplicate key")
+            result[key] = value
+        return result
+
+    try:
+        return json.loads(bytes(body).decode("utf-8"), object_pairs_hook=_reject_duplicate_keys)
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        raise HTTPException(
+            status_code=422,
+            detail=[{"type": "json_invalid", "loc": ["body"], "msg": "Invalid JSON body"}],
+        ) from None
+
+
+async def _parse_zjw_credentials(
+    request: Request,
+    actor: Identity = Depends(_require_local_zjw_owner),
+) -> tuple[Identity, ZjwCredentialsUpsert]:
+    payload = await _read_json_body(
+        request,
+        max_bytes=_ZJW_CREDENTIALS_MAX_BODY_BYTES,
+        too_large_detail="Credentials payload too large",
+    )
+    return actor, _validate_credentials_body(payload)
+
+
+async def _parse_zjw_login_input(
+    request: Request,
+    actor: Identity = Depends(_require_local_zjw_owner),
+) -> tuple[Identity, ZjwLoginInputBatch]:
+    payload = await _read_json_body(
+        request,
+        max_bytes=_ZJW_LOGIN_INPUT_MAX_BODY_BYTES,
+        too_large_detail="Login input payload too large",
+    )
+    return actor, _validate_login_input_body(payload)
 
 
 @router.get("/zjw-session", response_model=ZjwSessionResponse)
@@ -112,6 +227,96 @@ async def check_zjw_session(response: Response, actor: Identity = Depends(requir
     return await check_cookie_session(actor.user_id, force=True)
 
 
+@router.post("/zjw-session/renew", response_model=ZjwSessionResponse)
+async def renew_zjw_session(response: Response, actor: Identity = Depends(require_admin)):
+    """由归属管理员显式发起一次半自动续登。"""
+    response.headers["Cache-Control"] = "no-store"
+    return await renew_cookie_session(actor.user_id, force=True)
+
+
+@router.post(
+    "/zjw-session/login",
+    response_model=ZjwSessionResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def start_zjw_login(
+    response: Response,
+    actor: Identity = Depends(_require_local_zjw_owner),
+):
+    """由本机归属管理员在后台异步打开组卷网受控登录推流进程。"""
+    response.headers["Cache-Control"] = "no-store"
+    return await start_interactive_login(actor.user_id)
+
+
+@router.get("/zjw-session/login/frame")
+async def get_zjw_login_frame(
+    since: int = Query(default=0, ge=0),
+    actor: Identity = Depends(_require_local_zjw_owner_read),
+):
+    """长轮询返回组卷网登录实时画面最新 JPEG 帧或 204 无变化。"""
+    frame = await wait_interactive_login_frame(actor.user_id, since=since, timeout_seconds=2.5)
+    headers = {
+        "Cache-Control": "no-store",
+        "X-Zjw-Frame-Seq": str(frame.seq),
+        "X-Zjw-Viewport": f"{frame.width}x{frame.height}",
+        "X-Zjw-Login-Active": "1" if frame.active else "0",
+    }
+    if frame.jpeg_bytes is None:
+        return Response(status_code=status.HTTP_204_NO_CONTENT, headers=headers)
+    return Response(
+        content=frame.jpeg_bytes,
+        status_code=status.HTTP_200_OK,
+        media_type="image/jpeg",
+        headers=headers,
+    )
+
+
+@router.post("/zjw-session/login/input")
+async def post_zjw_login_input(
+    parsed: tuple[Identity, ZjwLoginInputBatch] = Depends(_parse_zjw_login_input),
+):
+    """转发网页内嵌画布中的指针/按键/文本输入到受控浏览器。"""
+    actor, body = parsed
+    events = [event.model_dump(exclude_none=True) for event in body.events]
+    accepted = await asyncio.to_thread(send_interactive_login_inputs, actor.user_id, events)
+    return JSONResponse({"accepted": accepted}, headers={"Cache-Control": "no-store"})
+
+
+@router.delete("/zjw-session/login", response_model=ZjwSessionResponse)
+async def cancel_zjw_login_route(
+    response: Response,
+    actor: Identity = Depends(_require_local_zjw_owner),
+):
+    """由本机归属管理员主动中止并清理进行中的组卷网登录进程。"""
+    response.headers["Cache-Control"] = "no-store"
+    return await cancel_interactive_login(actor.user_id)
+
+
+@router.put("/zjw-session/credentials", response_model=ZjwSessionResponse)
+def put_zjw_credentials(
+    response: Response,
+    parsed: tuple[Identity, ZjwCredentialsUpsert] = Depends(_parse_zjw_credentials),
+):
+    """由本机归属管理员安全保存或更新 0600 本机组卷网账密。"""
+    actor, body = parsed
+    response.headers["Cache-Control"] = "no-store"
+    return upsert_zjw_credentials(
+        actor.user_id,
+        username=body.username,
+        password=body.password,
+    )
+
+
+@router.delete("/zjw-session/credentials", response_model=ZjwSessionResponse)
+def delete_zjw_credentials_route(
+    response: Response,
+    actor: Identity = Depends(_require_local_zjw_owner),
+):
+    """由本机归属管理员安全清除已保存的组卷网本机账密。"""
+    response.headers["Cache-Control"] = "no-store"
+    return clear_zjw_credentials(actor.user_id)
+
+
 def _try_dispatch_embedding_rebuild(rebuild_id: uuid.UUID) -> None:
     try:
         dispatch_embedding_rebuild.delay(str(rebuild_id))
@@ -121,6 +326,63 @@ def _try_dispatch_embedding_rebuild(rebuild_id: uuid.UUID) -> None:
             extra={"rebuild_id": str(rebuild_id)},
             exc_info=True,
         )
+
+
+_CREDENTIALS_ALLOWED_FIELDS = frozenset({"username", "password"})
+
+
+def _sanitize_credentials_validation_error(error: dict[str, Any]) -> dict[str, Any]:
+    raw_loc = error.get("loc") or ()
+    first_loc = raw_loc[0] if raw_loc else None
+    error_type = str(error.get("type") or "value_error")
+    if first_loc in _CREDENTIALS_ALLOWED_FIELDS and len(raw_loc) == 1:
+        loc: list[str] = ["body", str(first_loc)]
+    else:
+        # 未知字段、额外键名或嵌套位置不得在 422 详情中回显调用方键名。
+        loc = ["body"]
+        first_loc = None
+
+    if error_type == "missing":
+        msg = "Field required"
+    elif error_type == "extra_forbidden":
+        msg = "Extra inputs are not permitted"
+    elif error_type == "model_type":
+        msg = "Input should be a valid dictionary"
+    elif error_type == "string_type":
+        msg = "Input should be a valid string"
+    elif first_loc is not None:
+        msg = "Invalid credentials field"
+    else:
+        msg = "Invalid credentials payload"
+    return {"type": error_type, "loc": loc, "msg": msg}
+
+
+def _validate_credentials_body(payload: Any) -> ZjwCredentialsUpsert:
+    try:
+        return ZjwCredentialsUpsert.model_validate(payload)
+    except ValidationError as exc:
+        errors = [
+            _sanitize_credentials_validation_error(error)
+            for error in exc.errors()
+        ]
+        raise HTTPException(status_code=422, detail=errors) from exc
+
+
+def _validate_login_input_body(payload: Any) -> ZjwLoginInputBatch:
+    try:
+        return ZjwLoginInputBatch.model_validate(payload)
+    except ValidationError as exc:
+        errors = [
+            {
+                "type": str(error.get("type") or "value_error"),
+                "loc": ["body", "events"]
+                if (error.get("loc") and error["loc"][0] == "events")
+                else ["body"],
+                "msg": "Invalid login input event",
+            }
+            for error in exc.errors()
+        ]
+        raise HTTPException(status_code=422, detail=errors) from exc
 
 
 def _validate_sensitive_body(
@@ -782,3 +1044,84 @@ async def get_model_usage_calls(
 ):
     """管理员查询逐次调用。查询不访问服务商。"""
     return await list_model_calls(db, window=window, include_tests=include_tests, page=page, page_size=page_size)
+
+
+@router.get("/zjw-solution-backfill", response_model=ZjwSolutionBackfillStatusResponse)
+async def get_zjw_solution_backfill(
+    response: Response,
+    db: AsyncSession = Depends(get_async_session),
+    actor: Identity = Depends(require_admin),
+):
+    """查看组卷网自动慢补解析开关、单日配额、熔断状态与待补统计。"""
+    response.headers["Cache-Control"] = "no-store"
+    return await db.run_sync(get_backfill_status)
+
+
+@router.put("/zjw-solution-backfill", response_model=ZjwSolutionBackfillStatusResponse)
+async def put_zjw_solution_backfill(
+    response: Response,
+    body: ZjwSolutionBackfillConfigPatch,
+    db: AsyncSession = Depends(get_async_session),
+    actor: Identity = Depends(require_admin),
+):
+    """局部更新组卷网自动慢补解析配置（不连带改写无关字段或熔断状态）。"""
+    response.headers["Cache-Control"] = "no-store"
+    patch = body.model_dump(exclude_unset=True)
+
+    def _apply(sync_db: Session):
+        update_backfill_config(sync_db, patch)
+        return get_backfill_status(sync_db)
+
+    result = await db.run_sync(_apply)
+    await db.commit()
+    return result
+
+
+@router.post("/zjw-solution-backfill/reset-circuit", response_model=ZjwSolutionBackfillStatusResponse)
+async def post_zjw_solution_backfill_reset_circuit(
+    response: Response,
+    db: AsyncSession = Depends(get_async_session),
+    actor: Identity = Depends(require_admin),
+):
+    """手动关闭组卷网慢补解析熔断器，恢复后续试探与调度。"""
+    response.headers["Cache-Control"] = "no-store"
+
+    def _reset(sync_db: Session):
+        reset_backfill_circuit(sync_db)
+        return get_backfill_status(sync_db)
+
+    result = await db.run_sync(_reset)
+    await db.commit()
+    return result
+
+
+@router.post("/zjw-solution-backfill/run-once", response_model=ZjwSolutionBackfillRunOnceResponse)
+async def post_zjw_solution_backfill_run_once(
+    response: Response,
+    db: AsyncSession = Depends(get_async_session),
+    actor: Identity = Depends(require_admin),
+):
+    """管理员显式试跑 1 题慢补解析（忽略开关与间隔，仍受日上限约束并触发风控/认证熔断）。"""
+    response.headers["Cache-Control"] = "no-store"
+    bind_url = await db.run_sync(lambda s: s.get_bind().engine.url)
+    await db.commit()
+
+    def _execute_once():
+        if bind_url is not None and bind_url.database != sync_engine.url.database:
+            ephemeral = create_engine(
+                bind_url.set(drivername="postgresql+psycopg2"),
+                hide_parameters=True,
+            )
+            try:
+                with Session(bind=ephemeral, expire_on_commit=False) as sync_db:
+                    outcome = run_backfill_tick(sync_db, force_once=True)
+                    snapshot = get_backfill_status(sync_db)
+                    return {"result": outcome, "status": snapshot}
+            finally:
+                ephemeral.dispose()
+        with SyncSessionLocal() as sync_db:
+            outcome = run_backfill_tick(sync_db, force_once=True)
+            snapshot = get_backfill_status(sync_db)
+            return {"result": outcome, "status": snapshot}
+
+    return await asyncio.to_thread(_execute_once)

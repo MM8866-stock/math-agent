@@ -55,6 +55,7 @@ from app.utils.tracing import ensure_entity_trace
 from app.services.questions.embeddings import ensure_embedding_trace, mark_embedding_content_changed
 
 REVIEW_POLICY = "two-human-gates-v1"
+ZJW_FORMULA_UNCONFIRMED = "content_asset_formula_unconfirmed"
 _HASH_RE = re.compile(r"^[0-9a-f]{64}$")
 _PART_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _ABSENT_SOURCE = frozenset({"source_absent", "not_selected"})
@@ -64,7 +65,9 @@ _STRUCTURAL_FIELDS = frozenset(
         "stem_text",
         "options_json",
         "answer_text",
+        "analysis_text",
         "solution_text",
+        "key_point_text",
         "notes_text",
         "formulas",
         "figures",
@@ -256,8 +259,10 @@ def candidate_content_hash(
     formulas: object,
     figures: object,
     notes_text: object = None,
+    analysis_text: object = None,
+    key_point_text: object = None,
 ) -> str:
-    """覆盖题目内容及非空原文备注；空备注保持历史摘要，不是向量指纹。"""
+    """覆盖题目内容及非空分析/点睛/原文备注；空值保持历史摘要，不是向量指纹。"""
 
     import json
 
@@ -271,8 +276,12 @@ def candidate_content_hash(
         "formulas": formulas,
         "figures": list(figures or []),
     }
-    # Do not add an empty key: existing approvals and legacy review caches bind
-    # to the exact old payload bytes when there is no independent note.
+    # Do not add empty keys: existing approvals and legacy review caches bind
+    # to the exact old payload bytes when these optional fields are absent.
+    if analysis_text:
+        payload["analysis_text"] = analysis_text
+    if key_point_text:
+        payload["key_point_text"] = key_point_text
     if notes_text:
         payload["notes_text"] = notes_text
     encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
@@ -286,7 +295,9 @@ def content_hash_of(candidate: object) -> str:
         stem_text=getattr(candidate, "stem_text", None),
         options_json=getattr(candidate, "options_json", None),
         answer_text=getattr(candidate, "answer_text", None),
+        analysis_text=getattr(candidate, "analysis_text", None),
         solution_text=getattr(candidate, "solution_text", None),
+        key_point_text=getattr(candidate, "key_point_text", None),
         notes_text=getattr(candidate, "notes_text", None),
         formulas=getattr(candidate, "formulas", None),
         figures=getattr(candidate, "figures", None),
@@ -307,7 +318,9 @@ def comparable_content_hash(subject: object, *, source: object | None = None) ->
         stem_text=getattr(subject, "stem_text", None),
         options_json=normalize_options_json(getattr(subject, "options_json", None)),
         answer_text=getattr(subject, "answer_text", None),
+        analysis_text=getattr(subject, "analysis_text", None),
         solution_text=getattr(subject, "solution_text", None),
+        key_point_text=getattr(subject, "key_point_text", None),
         notes_text=getattr(subject, "notes_text", None),
         formulas=getattr(subject, "formulas", None),
         figures=effective_figures(figures),
@@ -398,8 +411,8 @@ def _human_bound_formula_figure(candidate: object, evidence: dict) -> bool:
     return bool(bound - refs)
 
 
-def approval_blockers(candidate: object) -> list[str]:
-    """列出阻止批准的硬性问题（缺题干、配图缺失、纯图片选项未绑定等）。"""
+def approval_blockers(candidate: object, *, human_formula_review: bool = False) -> list[str]:
+    """列出批准门禁，仅允许明确的组卷网人工通过处置未确认公式。"""
     evidence = getattr(candidate, "split_evidence", None) or {}
     problems = evidence.get("problems") if isinstance(evidence.get("problems"), list) else []
     blockers = []
@@ -423,7 +436,8 @@ def approval_blockers(candidate: object) -> list[str]:
         blockers.append("source_structure_conflict")
     if not str(stem).strip() or stem == "（题干未识别）" or "missing_stem" in problems:
         blockers.append("missing_stem")
-    figures_unassigned = _is_zjw_candidate(candidate) and _unassigned_figure(candidate)
+    zjw = _is_zjw_candidate(candidate)
+    figures_unassigned = zjw and _unassigned_figure(candidate)
     ai_review_resolved = _current_ai_review_resolved(candidate, evidence)
     if "figure_asset_missing" in problems and (not _figures_cover_refs(candidate) or figures_unassigned):
         blockers.append("figure_asset_missing")
@@ -432,20 +446,42 @@ def approval_blockers(candidate: object) -> list[str]:
     if "figure_asset_uncertain" in problems and not ai_review_resolved and figures_unassigned:
         blockers.append("figure_asset_uncertain")
     if (
-        "content_asset_formula_unconfirmed" in problems
+        ZJW_FORMULA_UNCONFIRMED in problems
+        and not (human_formula_review and zjw)
         and not ai_review_resolved
         and not _human_bound_formula_figure(candidate, evidence)
     ):
         from app.services.questions.zjw_formula_confirmation import all_stem_formulas_confirmed
 
         if not all_stem_formulas_confirmed(candidate, evidence):
-            blockers.append("content_asset_formula_unconfirmed")
+            blockers.append(ZJW_FORMULA_UNCONFIRMED)
     if (
         option_figure_gate_applies(candidate)
         and unbound_option_labels(getattr(candidate, "options_json", None), getattr(candidate, "figures", None))
     ):
         # 空文本（纯图片）选项必须绑定有效题干配图才能批准；不按图数量或顺序推断。
         blockers.append("option_figure_missing")
+    if zjw and evidence.get("answer_state") == "selected":
+        from app.services.zjw.restrictions import KNOWN_RATE_LIMIT_ANSWER_IMAGE_SHA256
+
+        materials = evidence.get("materials") if isinstance(evidence.get("materials"), dict) else {}
+        image_digests = materials.get("image_sha256") if isinstance(materials.get("image_sha256"), list) else []
+        solution_digest = materials.get("solution_image_sha256")
+        if any(
+            isinstance(digest, str) and digest in KNOWN_RATE_LIMIT_ANSWER_IMAGE_SHA256
+            for digest in (*image_digests, solution_digest)
+        ):
+            blockers.append("zjw_answer_rate_limited")
+        has_solution_text = any(
+            str(getattr(candidate, field, None) or "").strip()
+            for field in ("answer_text", "analysis_text", "solution_text", "key_point_text")
+        )
+        has_solution_figure = any(
+            isinstance(item, dict) and item.get("role") == "solution"
+            for item in (getattr(candidate, "figures", None) or [])
+        )
+        if not has_solution_text and not has_solution_figure:
+            blockers.append("missing_annotated_solution")
     return blockers
 
 
@@ -481,6 +517,8 @@ def remember_human_decision(candidate, approval: dict, *, published_question_id:
         "content_hash": approval["content_hash"],
         "candidate_version": approval["candidate_version"],
     }
+    if "confirmed_formula_figure_ids" in approval:
+        evidence["human_approval"]["confirmed_formula_figure_ids"] = approval["confirmed_formula_figure_ids"]
     if "recognition_review" in evidence:
         # SQLAlchemy version_id_col increments when this decision is flushed.
         evidence["human_approval"]["result_version"] = int(candidate.version) + 1
@@ -522,8 +560,8 @@ def revoke_content_approval(
     had_formula_confirmation = evidence.pop(STEM_FORMULA_CONFIRMATION, None) is not None
     if stem_formula_confirmation is not None:
         evidence[STEM_FORMULA_CONFIRMATION] = stem_formula_confirmation
-    elif had_formula_confirmation and "content_asset_formula_unconfirmed" not in problems:
-        problems.append("content_asset_formula_unconfirmed")
+    elif had_formula_confirmation and ZJW_FORMULA_UNCONFIRMED not in problems:
+        problems.append(ZJW_FORMULA_UNCONFIRMED)
     if not str(candidate.stem_text or "").strip():
         if "missing_stem" not in problems:
             problems.append("missing_stem")
@@ -1012,9 +1050,16 @@ def finalize_reviewed_import(
                             or approval.get("content_hash") != content_hash_of(candidate)):
                         raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, "Current human recognition review is required")
                     # 最终关系切换再次读取当前材料，不能只相信历史批准 JSON。
-                    from app.services.questions.publishing import PublishingError, _require_mineru_source
+                    from app.services.questions.publishing import (
+                        PublishingError, _human_confirmed_formula_ids, _require_mineru_source,
+                    )
                     try:
-                        _require_mineru_source(db, job, candidate, context=read_context)
+                        _require_mineru_source(
+                            db, job, candidate, context=read_context,
+                            human_confirmed_formula_ids=(
+                                frozenset() if system_decision else _human_confirmed_formula_ids(approval)
+                            ),
+                        )
                     except PublishingError as exc:
                         raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, str(exc)) from exc
                 if approval.get("content_hash") != evidence.get("content_hash") or approval.get("bundle_hash") != evidence.get("bundle_hash"):

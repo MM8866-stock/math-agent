@@ -6,7 +6,7 @@ from pathlib import Path
 import uuid
 from datetime import datetime
 from decimal import Decimal
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 
 from pydantic import (
@@ -21,6 +21,7 @@ from pydantic import (
 
 from app.clients.embedding_constants import EMBEDDING_DIMENSION, EMBEDDING_MODEL
 from app.services.imports.limits import MAX_LAYOUT_INPUT_CHARS
+from app.services.zjw.cookie_renew import MAX_CREDENTIALS_FILE_BYTES, has_control_chars
 
 
 def _validate_ratio_input(value: object) -> object:
@@ -834,3 +835,204 @@ class ModelBindingPurposeResponse(_StrictSettingsModel):
     draft: ModelBindingResponse | None
     versions: list[ModelBindingResponse]
     latest_rebuild: EmbeddingRebuildResponse | None
+
+
+class ZjwCredentialsUpsert(_StrictSettingsModel):
+    """本机组卷网账密配置入参；严格校验类型、控制字符与持久化字节上限。"""
+
+    username: str = Field(min_length=1, max_length=512, strict=True, repr=False)
+    password: str = Field(min_length=1, max_length=1024, strict=True, repr=False)
+
+    @field_validator("username")
+    @classmethod
+    def validate_username(cls, value: str) -> str:
+        if has_control_chars(value):
+            raise ValueError("username must not contain control characters")
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("username must not be empty")
+        try:
+            normalized.encode("utf-8")
+        except UnicodeEncodeError:
+            raise ValueError("username must be valid UTF-8") from None
+        return normalized
+
+    @field_validator("password")
+    @classmethod
+    def validate_password(cls, value: str) -> str:
+        if has_control_chars(value):
+            raise ValueError("password must not contain control characters")
+        if not value.strip():
+            raise ValueError("password must not be empty")
+        try:
+            value.encode("utf-8")
+        except UnicodeEncodeError:
+            raise ValueError("password must be valid UTF-8") from None
+        return value
+
+    @model_validator(mode="after")
+    def validate_serialized_size(self):
+        payload_bytes = (
+            json.dumps(
+                {"username": self.username, "password": self.password},
+                ensure_ascii=False,
+                separators=(",", ":"),
+            )
+            + "\n"
+        ).encode("utf-8")
+        if len(payload_bytes) > MAX_CREDENTIALS_FILE_BYTES:
+            raise ValueError("credentials payload exceeds maximum size")
+        return self
+
+
+ALLOWED_LOGIN_STREAM_KEYS = frozenset({
+    "Enter",
+    "Backspace",
+    "Delete",
+    "Tab",
+    "Escape",
+    "ArrowUp",
+    "ArrowDown",
+    "ArrowLeft",
+    "ArrowRight",
+    "Home",
+    "End",
+    "PageUp",
+    "PageDown",
+    " ",
+})
+
+
+class ZjwLoginInputEvent(_StrictSettingsModel):
+    """组卷网内嵌登录画布的单条交互输入事件；严禁打印或持久化 text 明文。"""
+
+    type: Literal[
+        "mouse_move",
+        "mouse_down",
+        "mouse_up",
+        "wheel",
+        "key_press",
+        "insert_text",
+        "select_all",
+        "reload",
+    ]
+    x: float | None = Field(default=None, ge=0.0, le=1024.0)
+    y: float | None = Field(default=None, ge=0.0, le=700.0)
+    button: Literal["left", "middle", "right"] | None = None
+    delta_x: float | None = Field(default=None, ge=-2000.0, le=2000.0)
+    delta_y: float | None = Field(default=None, ge=-2000.0, le=2000.0)
+    key: str | None = Field(default=None, min_length=1, max_length=32)
+    text: str | None = Field(default=None, min_length=1, max_length=256, repr=False)
+
+    @field_validator("key")
+    @classmethod
+    def validate_stream_key(cls, value: str | None) -> str | None:
+        if value is not None and value not in ALLOWED_LOGIN_STREAM_KEYS:
+            raise ValueError("unsupported key")
+        return value
+
+    @field_validator("text")
+    @classmethod
+    def validate_stream_text(cls, value: str | None) -> str | None:
+        if value is not None:
+            if has_control_chars(value):
+                raise ValueError("text must not contain control characters")
+            try:
+                value.encode("utf-8")
+            except UnicodeEncodeError:
+                raise ValueError("text must be valid UTF-8") from None
+        return value
+
+    @model_validator(mode="after")
+    def validate_event_shape(self):
+        if self.type in {"mouse_move", "mouse_down", "mouse_up"}:
+            if self.x is None or self.y is None:
+                raise ValueError("mouse coordinates required")
+        elif self.type == "key_press":
+            if self.key is None:
+                raise ValueError("key required")
+        elif self.type == "insert_text":
+            if self.text is None:
+                raise ValueError("text required")
+        return self
+
+
+class ZjwLoginInputBatch(_StrictSettingsModel):
+    """批量转发至组卷网受控浏览器登录页的交互事件。"""
+
+    events: list[ZjwLoginInputEvent] = Field(min_length=1, max_length=32)
+
+
+class ZjwSolutionBackfillConfigPatch(_StrictSettingsModel):
+    """组卷网自动慢补解析设置的局部更新载荷；仅提交需修改的字段。"""
+
+    enabled: bool | None = None
+    daily_limit: int | None = Field(default=None, ge=1, le=1000, strict=True)
+    min_interval_seconds: int | None = Field(default=None, ge=5, le=600, strict=True)
+    max_interval_seconds: int | None = Field(default=None, ge=5, le=900, strict=True)
+    cooldown_hours: int | None = Field(default=None, ge=1, le=72, strict=True)
+
+    @model_validator(mode="after")
+    def validate_intervals_and_non_empty(self):
+        if (
+            self.min_interval_seconds is not None
+            and self.max_interval_seconds is not None
+            and self.max_interval_seconds < self.min_interval_seconds
+        ):
+            raise ValueError("max_interval_seconds must be greater than or equal to min_interval_seconds")
+        if (
+            self.enabled is None
+            and self.daily_limit is None
+            and self.min_interval_seconds is None
+            and self.max_interval_seconds is None
+            and self.cooldown_hours is None
+        ):
+            raise ValueError("at least one field must be provided")
+        return self
+
+
+class ZjwSolutionBackfillBacklogDto(BaseModel):
+    total_questions: int
+    total_papers: int
+    rate_limited_questions: int
+    student_questions: int
+
+
+class ZjwSolutionBackfillRunDto(BaseModel):
+    id: str
+    candidate_id: str
+    import_job_id: str
+    paper_title: str
+    question_no: str | None = None
+    question_key: str
+    status: str
+    error_code: str | None = None
+    error_message: str | None = None
+    counted_against_quota: bool
+    started_at: str | None = None
+    finished_at: str | None = None
+
+
+class ZjwSolutionBackfillStatusResponse(BaseModel):
+    enabled: bool
+    daily_limit: int
+    min_interval_seconds: int
+    max_interval_seconds: int
+    cooldown_hours: int
+    circuit_state: Literal["closed", "open_rate_limited", "open_auth_required"]
+    circuit_opened_at: str | None = None
+    circuit_until: str | None = None
+    circuit_reason: str | None = None
+    last_fetch_at: str | None = None
+    updated_at: str | None = None
+    today_quota_date: str
+    today_used: int
+    today_succeeded: int
+    today_failed: int
+    backlog: ZjwSolutionBackfillBacklogDto
+    recent_runs: list[ZjwSolutionBackfillRunDto]
+
+
+class ZjwSolutionBackfillRunOnceResponse(BaseModel):
+    result: dict[str, Any]
+    status: ZjwSolutionBackfillStatusResponse
