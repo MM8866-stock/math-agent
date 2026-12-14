@@ -24,13 +24,15 @@ import { AiReviewStatus } from './AiReviewStatus'
 import type { AiReviewSourceLocateResult } from './aiReviewDisplayModel'
 import { QuestionSourceField } from './QuestionSourceField'
 
-/** 候选题编辑草稿：题型、题干、选项（含标签与空文本纯图选项）、答案、解析、原文备注与配图。 */
+/** 候选题编辑草稿：题型、题干、选项（含标签与空文本纯图选项）、答案、分析、解析、点睛、原文备注与配图。 */
 export interface CandidateDraft {
   questionType: string
   stem: string
   options: OptionDraft[]
   answer: string
+  analysis?: string
   solution: string
+  keyPoint?: string
   /** 可选以兼容旧调用；工作台草稿始终读取已保存的原文备注。 */
   notes?: string
   figures: QuestionFigureDto[]
@@ -91,7 +93,9 @@ export function CandidateEditor({
     && !context.candidate.recognition_review && !context.candidate.hard_gate_failed
     && context.candidate.ai_review?.status === 'passed'
   const answerModified = draft.answer !== (context.candidate.answer_text ?? '')
+  const analysisModified = (draft.analysis ?? '') !== (context.candidate.analysis_text ?? '')
   const solutionModified = draft.solution !== (context.candidate.solution_text ?? '')
+  const keyPointModified = (draft.keyPoint ?? '') !== (context.candidate.key_point_text ?? '')
 
   const optionProblem = optionBindingProblem(draft.options, draft.figures)
   // 实际存在的选项标签是配图关联的唯一合法目标；不按图数量或顺序猜标签。
@@ -256,7 +260,9 @@ export function CandidateEditor({
         {expanded ? (
           <div className="space-y-4">
             <QuestionSourceField label="答案" value={draft.answer} onChange={(next) => change({ answer: next })} disabled={disabled} rows={2} placeholder="暂无答案" provenance={context.candidate.content_provenance?.answer} modified={answerModified} />
+            <QuestionSourceField label="分析" value={draft.analysis ?? ''} onChange={(next) => change({ analysis: next })} disabled={disabled} rows={3} placeholder="暂无分析" provenance={context.candidate.content_provenance?.analysis} modified={analysisModified} />
             <QuestionSourceField label="解析" value={draft.solution} onChange={(next) => change({ solution: next })} disabled={disabled} rows={5} placeholder="暂无解析" provenance={context.candidate.content_provenance?.solution} modified={solutionModified} />
+            <QuestionSourceField label="点睛" value={draft.keyPoint ?? ''} onChange={(next) => change({ keyPoint: next })} disabled={disabled} rows={3} placeholder="暂无点睛" provenance={context.candidate.content_provenance?.key_point} modified={keyPointModified} />
           </div>
         ) : null}
         <label className="grid gap-1.5 text-sm font-medium text-slate-700">
@@ -443,7 +449,10 @@ function CandidateFigures({ candidate, value, preview, optionLabels, disabled, e
   const sourcePages = [...new Set(withArtifact.flatMap((entry) => entry.page ? [entry.page] : []))].sort((a, b) => a - b)
 
   // 仅检查显式引用，不把“如图”或图号当成排除依据。服务端还会校验最终草稿与原材料。
-  const text = [preview.stem, preview.answer, preview.solution, preview.notes, ...preview.options.map((option) => option.text)].join('\n')
+  const text = [
+    preview.stem, preview.answer, preview.analysis ?? '', preview.solution, preview.keyPoint ?? '',
+    preview.notes, ...preview.options.map((option) => option.text),
+  ].join('\n')
   const tokens = new Set(Array.from(text.matchAll(/(?:\bfigure(?:_id)?\s*['"]?\s*[:=]\s*['"]?|\/figures\/)([A-Za-z0-9_-]+)/g), (match) => match[1]))
   const comparisonBlock = (entry: ReviewFigure) => {
     if (retained.has(entry.artifactId)) return '其他重复图正在保留这张图，请先恢复那些重复图，再更换保留对象。'
@@ -486,10 +495,14 @@ function CandidateFigures({ candidate, value, preview, optionLabels, disabled, e
   })
   // 草稿与已核验字段或资产关系不再相同，不能把旧位置借给尚未保存的新版本。
   const samePresentation = preview.stem === candidate.stem_text && preview.answer === (candidate.answer_text ?? '')
-    && preview.solution === (candidate.solution_text ?? '') && (preview.notes ?? '') === (candidate.notes_text ?? '')
+    && (preview.analysis ?? '') === (candidate.analysis_text ?? '')
+    && preview.solution === (candidate.solution_text ?? '')
+    && (preview.keyPoint ?? '') === (candidate.key_point_text ?? '')
+    && (preview.notes ?? '') === (candidate.notes_text ?? '')
     && JSON.stringify(value) === JSON.stringify(candidate.figures ?? [])
   const layout = questionPresentation({
-    stem_text: preview.stem, answer_text: preview.answer, solution_text: preview.solution, notes_text: preview.notes,
+    stem_text: preview.stem, answer_text: preview.answer, analysis_text: preview.analysis,
+    solution_text: preview.solution, key_point_text: preview.keyPoint, notes_text: preview.notes,
     figures: ready, content_provenance: samePresentation ? candidate.content_provenance : null,
   }, { resolveUrl: (figure) => current?.urls[figure.artifactId] ?? '', renderFigureInfo: figureInfo, imageClassName: REVIEW_FIGURE_CLASS })
   const failed = allAssets.flatMap((entry) => {
@@ -608,10 +621,22 @@ function CandidateFigures({ candidate, value, preview, optionLabels, disabled, e
             <h3 className="mb-2 flex flex-wrap items-center gap-2 font-medium">答案<ContentProvenance provenance={candidate.content_provenance?.answer} modified={preview.answer !== (candidate.answer_text ?? '')} /></h3>
             {layout.render('answer_text', '暂无答案')}
           </div>
+          {preview.analysis?.trim() ? (
+            <div>
+              <h3 className="mb-2 flex flex-wrap items-center gap-2 font-medium">分析<ContentProvenance provenance={candidate.content_provenance?.analysis} modified={(preview.analysis ?? '') !== (candidate.analysis_text ?? '')} /></h3>
+              {layout.render('analysis_text')}
+            </div>
+          ) : null}
           <div>
             <h3 className="mb-2 flex flex-wrap items-center gap-2 font-medium">解析<ContentProvenance provenance={candidate.content_provenance?.solution} modified={preview.solution !== (candidate.solution_text ?? '')} /></h3>
             {layout.render('solution_text', '暂无解析')}
           </div>
+          {preview.keyPoint?.trim() ? (
+            <div>
+              <h3 className="mb-2 flex flex-wrap items-center gap-2 font-medium">点睛<ContentProvenance provenance={candidate.content_provenance?.key_point} modified={(preview.keyPoint ?? '') !== (candidate.key_point_text ?? '')} /></h3>
+              {layout.render('key_point_text')}
+            </div>
+          ) : null}
           <QuestionFigures value={layout.remaining} renderFigureInfo={figureInfo} role="solution" label="解析配图" imageClassName={REVIEW_FIGURE_CLASS} resolveUrl={(figure) => current?.urls[figure.artifactId] ?? ''} />
         </div>
       </details>

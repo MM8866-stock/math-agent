@@ -180,16 +180,24 @@ function Retry({ message, onRetry }: { message: string; onRetry: () => void }) {
 
 function StructuredSolution({ question, annotated }: { question: QuestionDto; annotated: boolean }) {
   const answer = question.answer_text?.trim()
+  const analysis = question.analysis_text?.trim()
   const solution = question.solution_text?.trim()
+  const keyPoint = question.key_point_text?.trim()
   const layout = questionPresentation(question, {
     resolveUrl: (figure) => `${API_BASE_URL}/questions/${question.id}/figures/${figure.artifactId}`,
   })
   const hasFigure = questionFigures(question.figures).some((figure) => figure.role === 'solution')
-  if (annotated && !answer && !solution && !hasFigure) {
+  if (annotated && !answer && !analysis && !solution && !keyPoint && !hasFigure) {
     return <p className="text-sm text-slate-500">暂无 AI 生成解析</p>
   }
+  const hasExtraSections = Boolean(analysis || keyPoint)
+  const containerClass = hasExtraSections
+    ? 'grid gap-4'
+    : annotated && (!answer || (!solution && !hasFigure))
+      ? 'grid'
+      : 'grid gap-4 md:grid-cols-2'
   return (
-    <div className={annotated && (!answer || (!solution && !hasFigure)) ? 'grid' : 'grid gap-4 md:grid-cols-2'}>
+    <div className={containerClass}>
       {(!annotated || answer) && (
         <div className="min-w-0 rounded-lg bg-slate-50 p-4">
           <h2 className="flex flex-wrap items-center gap-2 text-sm font-semibold">
@@ -198,6 +206,14 @@ function StructuredSolution({ question, annotated }: { question: QuestionDto; an
           {layout.render('answer_text', '暂无答案', 'mt-2 text-sm')}
         </div>
       )}
+      {analysis ? (
+        <div className="min-w-0 rounded-lg bg-slate-50 p-4">
+          <h2 className="flex flex-wrap items-center gap-2 text-sm font-semibold">
+            分析{!annotated && <ContentProvenance provenance={question.content_provenance?.analysis} />}
+          </h2>
+          {layout.render('analysis_text', '', 'mt-2 text-sm')}
+        </div>
+      ) : null}
       {(!annotated || solution || hasFigure) && (
         <div className="min-w-0 rounded-lg bg-slate-50 p-4">
           <h2 className="flex flex-wrap items-center gap-2 text-sm font-semibold">
@@ -213,6 +229,14 @@ function StructuredSolution({ question, annotated }: { question: QuestionDto; an
           />
         </div>
       )}
+      {keyPoint ? (
+        <div className="min-w-0 rounded-lg bg-slate-50 p-4">
+          <h2 className="flex flex-wrap items-center gap-2 text-sm font-semibold">
+            点睛{!annotated && <ContentProvenance provenance={question.content_provenance?.key_point} />}
+          </h2>
+          {layout.render('key_point_text', '', 'mt-2 text-sm')}
+        </div>
+      ) : null}
     </div>
   )
 }

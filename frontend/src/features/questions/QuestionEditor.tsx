@@ -43,7 +43,9 @@ export function QuestionEditor({ question, saving, onCancel, onSave }: QuestionE
     question.options_json ? JSON.stringify(question.options_json, null, 2) : '',
   )
   const [answer, setAnswer] = useState(question.answer_text || '')
+  const [analysis, setAnalysis] = useState(question.analysis_text || '')
   const [solution, setSolution] = useState(question.solution_text || '')
+  const [keyPoint, setKeyPoint] = useState(question.key_point_text || '')
   const [notes, setNotes] = useState(question.notes_text ?? '')
   const [figures, setFigures] = useState<QuestionFigureDto[]>(question.figures || [])
   const [error, setError] = useState<string | null>(null)
@@ -70,7 +72,9 @@ export function QuestionEditor({ question, saving, onCancel, onSave }: QuestionE
       stem_text: stem,
       options_json: parsedOptions,
       answer_text: answer || null,
+      analysis_text: analysis || null,
       solution_text: solution || null,
+      key_point_text: keyPoint || null,
       notes_text: notes || null,
       figures,
     })
@@ -103,8 +107,16 @@ export function QuestionEditor({ question, saving, onCancel, onSave }: QuestionE
         <textarea aria-label="答案" value={answer} disabled={saving} onChange={(event) => setAnswer(event.target.value)} rows={2} className="rounded-lg border border-slate-300 px-3 py-2 font-normal" />
       </label>
       <label className="grid gap-1.5 text-sm font-medium text-slate-700">
+        <span className="flex flex-wrap items-center gap-2">分析<ContentProvenance provenance={question.content_provenance?.analysis} modified={analysis !== (question.analysis_text ?? '')} /></span>
+        <textarea aria-label="分析" value={analysis} disabled={saving} onChange={(event) => setAnalysis(event.target.value)} rows={3} className="rounded-lg border border-slate-300 px-3 py-2 font-normal" />
+      </label>
+      <label className="grid gap-1.5 text-sm font-medium text-slate-700">
         <span className="flex flex-wrap items-center gap-2">解析<ContentProvenance provenance={question.content_provenance?.solution} modified={solution !== (question.solution_text ?? '')} /></span>
         <textarea aria-label="解析" value={solution} disabled={saving} onChange={(event) => setSolution(event.target.value)} rows={5} className="rounded-lg border border-slate-300 px-3 py-2 font-normal" />
+      </label>
+      <label className="grid gap-1.5 text-sm font-medium text-slate-700">
+        <span className="flex flex-wrap items-center gap-2">点睛<ContentProvenance provenance={question.content_provenance?.key_point} modified={keyPoint !== (question.key_point_text ?? '')} /></span>
+        <textarea aria-label="点睛" value={keyPoint} disabled={saving} onChange={(event) => setKeyPoint(event.target.value)} rows={3} className="rounded-lg border border-slate-300 px-3 py-2 font-normal" />
       </label>
       <label className="grid gap-1.5 text-sm font-medium text-slate-700">
         备注

@@ -4,7 +4,7 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { renderAsAdministrator as render } from '../helpers/authenticated-component-fixture'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse, type JsonBodyType } from 'msw'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { QuestionDetail } from '@/features/questions/QuestionDetail'
 import QuestionPage from '@/app/questions/[questionId]/page'
@@ -533,6 +533,36 @@ describe('question library and detail', () => {
     for (const label of ['原文识别', 'AI 自动生成', '人工编辑', '未保存修改']) {
       expect(screen.queryByText(label)).not.toBeInTheDocument()
     }
+  })
+
+  it('displays analysis and key point fields in solution views and full copy text', async () => {
+    const user = userEvent.setup()
+    const clipboardSpy = vi.spyOn(navigator.clipboard, 'writeText')
+    server.use(
+      http.get(`${BASE}/questions/:questionId`, () => HttpResponse.json({
+        ...question,
+        answer_text: 'A',
+        analysis_text: '先求定义域再分类讨论。',
+        solution_text: '详解步骤如下。',
+        key_point_text: '本题关键在于端点取舍。',
+        content_provenance: {
+          answer: { source: 'original', content_hash: 'a'.repeat(64) },
+          analysis: { source: 'original', content_hash: 'b'.repeat(64) },
+          solution: { source: 'original', content_hash: 'c'.repeat(64) },
+          key_point: { source: 'original', content_hash: 'd'.repeat(64) },
+        },
+      })),
+    )
+    render(<QuestionDetail questionId="q-1" />)
+    await user.click(await screen.findByRole('button', { name: /展开答案与解析|答案与解析/ }))
+    expect(await screen.findByText('先求定义域再分类讨论。')).toBeVisible()
+    expect(screen.getByText('详解步骤如下。')).toBeVisible()
+    expect(screen.getByText('本题关键在于端点取舍。')).toBeVisible()
+    expect(screen.getAllByText('原文识别')).toHaveLength(4)
+
+    await user.click(screen.getByRole('button', { name: '复制完整题目内容' }))
+    expect(clipboardSpy).toHaveBeenCalledWith(expect.stringContaining('【分析】\n先求定义域再分类讨论。'))
+    expect(clipboardSpy).toHaveBeenCalledWith(expect.stringContaining('【点睛】\n本题关键在于端点取舍。'))
   })
 })
 

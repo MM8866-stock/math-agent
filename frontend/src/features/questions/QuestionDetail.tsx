@@ -307,7 +307,9 @@ function formatFullQuestion(question: QuestionDto): string {
   })
   if (optionLines.length) parts.push(optionLines.join('\n'))
   if (question.answer_text?.trim()) parts.push(`【答案】\n${question.answer_text.trim()}`)
+  if (question.analysis_text?.trim()) parts.push(`【分析】\n${question.analysis_text.trim()}`)
   if (question.solution_text?.trim()) parts.push(`【解析】\n${question.solution_text.trim()}`)
+  if (question.key_point_text?.trim()) parts.push(`【点睛】\n${question.key_point_text.trim()}`)
   return parts.filter(Boolean).join('\n\n')
 }
 

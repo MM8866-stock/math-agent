@@ -1397,7 +1397,9 @@ function toDraft(candidate: CandidateDto, presentation?: ReviewPresentationDto |
     stem: presentation?.stem_text || candidate.stem_text,
     options: draftOptions(candidate, presentation),
     answer: candidate.answer_text || '',
+    analysis: candidate.analysis_text ?? '',
     solution: candidate.solution_text || '',
+    keyPoint: candidate.key_point_text ?? '',
     notes: candidate.notes_text ?? '',
     figures: candidate.figures ?? [],
   }
@@ -1443,7 +1445,9 @@ function toPatch(draft: CandidateDraft, candidate: CandidateDto): CandidatePatch
     stem_text: draft.stem,
     options_json: draft.options.length && (anyLabeled || legacyTexts.length) ? optionsJson : null,
     answer_text: draft.answer || null,
+    ...(draft.analysis !== undefined ? { analysis_text: draft.analysis || null } : {}),
     solution_text: draft.solution || null,
+    ...(draft.keyPoint !== undefined ? { key_point_text: draft.keyPoint || null } : {}),
     ...(draft.notes !== undefined ? { notes_text: draft.notes || null } : {}),
     ...(JSON.stringify(draft.figures) !== JSON.stringify(candidate.figures ?? []) ? {
       figures: draft.figures.map((figure) => {

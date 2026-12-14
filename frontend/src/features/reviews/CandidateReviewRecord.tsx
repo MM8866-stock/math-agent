@@ -171,7 +171,9 @@ export function CandidateReviewRecord({ item, history, onClose, onChanged }: Pro
           onLocateSource={handleLocateSource}
         />
         {candidate?.answer_text ? <div><h2 className="flex flex-wrap items-center gap-2 text-sm font-semibold">答案<ContentProvenance provenance={candidate.content_provenance?.answer} /></h2>{layout.render('answer_text', '', 'mt-2 text-sm')}</div> : null}
+        {candidate?.analysis_text?.trim() ? <div><h2 className="flex flex-wrap items-center gap-2 text-sm font-semibold">分析<ContentProvenance provenance={candidate.content_provenance?.analysis} /></h2>{layout.render('analysis_text', '', 'mt-2 text-sm')}</div> : null}
         {candidate?.solution_text ? <div><h2 className="flex flex-wrap items-center gap-2 text-sm font-semibold">解析<ContentProvenance provenance={candidate.content_provenance?.solution} /></h2>{layout.render('solution_text', '', 'mt-2 text-sm')}</div> : null}
+        {candidate?.key_point_text?.trim() ? <div><h2 className="flex flex-wrap items-center gap-2 text-sm font-semibold">点睛<ContentProvenance provenance={candidate.content_provenance?.key_point} /></h2>{layout.render('key_point_text', '', 'mt-2 text-sm')}</div> : null}
         {candidate ? (
           <QuestionFigures value={layout.remaining} role="solution" label="解析配图" renderFigureInfo={sourceInfo} resolveUrl={resolveFigureUrl} />
         ) : null}

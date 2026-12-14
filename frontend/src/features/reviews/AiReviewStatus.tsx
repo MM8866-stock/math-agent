@@ -142,7 +142,7 @@ function structuredResult(value: unknown): Record<string, unknown> | null {
     || !['matched', 'mismatched', 'not_applicable', 'uncertain'].includes(text(content?.figure_correspondence))) return null
 
   if (result.schema_version === TRANSCRIPTION_V4_SCHEMA || savedRepairSchema(result)) {
-    if (!['notes_text', 'formulas'].every((field) => Object.prototype.hasOwnProperty.call(FIELD_STATES, text(fields?.[field])))
+    if (!['notes_text', 'formulas'].every((field) => !fields?.[field] || Object.prototype.hasOwnProperty.call(FIELD_STATES, text(fields?.[field])))
       || !['present', 'absent', 'uncertain'].includes(text(source?.notes)) || !Array.isArray(result.applied_corrections)) return null
     if (savedRepairSchema(result) && (!Array.isArray(result.unresolved) || !Array.isArray(result.repair_outcomes))) return null
     return result

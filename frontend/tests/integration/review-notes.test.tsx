@@ -100,4 +100,66 @@ describe('原文备注独立于解析与审核意见', () => {
     expect(screen.getByRole('textbox', { name: '备注' })).toHaveValue('')
     expect(screen.getByRole('textbox', { name: '解析' })).toHaveValue('这是解析正文')
   })
+
+  it('工作台与题库详情编辑、展示并保存分析和点睛字段', async () => {
+    const richCandidate = {
+      ...candidate,
+      analysis_text: '先建系。',
+      key_point_text: '关键在于坐标系建立。',
+    }
+    const patches: Record<string, unknown>[] = []
+    server.use(
+      http.get(`${BASE}/reviews`, () => HttpResponse.json({
+        items: [{ ...richCandidate, paper_id: 'paper-1', paper_title: '分析点睛试卷', review_route: 'required', question_id: null }],
+        total: 1, page: 1, page_size: 20,
+      })),
+      http.get(`${BASE}/question-candidates/candidate-1/review-context`, () => HttpResponse.json({
+        candidate: richCandidate, paper: { id: 'paper-1', paper_title: '分析点睛试卷', standard_file_id: null },
+        formal_question: null, source: {}, relation_id: null,
+      })),
+      http.get(`${BASE}/question-candidates/candidate-1/source-comparison`, () => HttpResponse.json({ error: { code: 'FILE_NOT_READABLE', message: '离线素材未配置' } }, { status: 503 })),
+      http.patch(`${BASE}/question-candidates/candidate-1`, async ({ request }) => {
+        const patch = await request.json() as Record<string, unknown>
+        patches.push(patch)
+        return HttpResponse.json({ ...richCandidate, ...patch, version: 4 })
+      }),
+    )
+    const user = userEvent.setup()
+    const workbench = render(<ReviewWorkbench />)
+    await user.click(await screen.findByText('答案与解析'))
+    expect(screen.getByText('先建系。')).toBeVisible()
+    expect(screen.getByText('关键在于坐标系建立。')).toBeVisible()
+
+    await user.click(screen.getByRole('button', { name: '编辑题目' }))
+    await user.click(screen.getByRole('button', { name: '展开答案与解析' }))
+    await user.click(screen.getByRole('button', { name: '编辑分析源码' }))
+    expect(screen.getByRole('textbox', { name: '分析' })).toHaveValue('先建系。')
+    await user.clear(screen.getByRole('textbox', { name: '分析' }))
+    await user.type(screen.getByRole('textbox', { name: '分析' }), '更新后的思路分析')
+    await user.click(screen.getByRole('button', { name: '编辑点睛源码' }))
+    expect(screen.getByRole('textbox', { name: '点睛' })).toHaveValue('关键在于坐标系建立。')
+    await user.clear(screen.getByRole('textbox', { name: '点睛' }))
+    await user.click(screen.getByRole('button', { name: '保存修改' }))
+    await waitFor(() => expect(patches).toHaveLength(1))
+    expect(patches[0]).toMatchObject({ analysis_text: '更新后的思路分析', key_point_text: null })
+    workbench.unmount()
+
+    const onSave = vi.fn()
+    const editor = render(
+      <QuestionEditor
+        question={{ ...question, analysis_text: '题库分析', key_point_text: '题库点睛' }}
+        saving={false}
+        onCancel={() => {}}
+        onSave={onSave}
+      />,
+    )
+    expect(screen.getByRole('textbox', { name: '分析' })).toHaveValue('题库分析')
+    expect(screen.getByRole('textbox', { name: '点睛' })).toHaveValue('题库点睛')
+    await user.click(screen.getByRole('button', { name: '保存修改' }))
+    expect(onSave).toHaveBeenLastCalledWith(expect.objectContaining({
+      analysis_text: '题库分析',
+      key_point_text: '题库点睛',
+    }))
+    editor.unmount()
+  })
 })
