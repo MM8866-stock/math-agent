@@ -1467,3 +1467,88 @@ async def test_delete_binding_rejects_stale_expected_status_after_concurrent_act
         headers=_headers(),
     )
     assert exact_delete.status_code == 204
+
+
+async def test_delete_retired_bindings_removes_unused_and_skips_in_use(
+    http_client, db_session, provider
+):
+    """批量清理已停用旧版：删掉未占用旧版（含已释放引用），跳过仍在运行任务中的旧版并保留当前启用版。"""
+    from app.models.import_batch import ImportBatch
+    from app.models.import_job import ImportJob, ImportJobStage, ImportJobStatus
+    from app.models.model_binding_reference import ModelBindingReference
+    from app.models.model_provider_revision import ModelProviderRevision
+
+    active = await _seed_binding(
+        db_session,
+        provider,
+        purpose=VISION_PURPOSE,
+        status=ModelBindingStatus.active,
+        config_version=4,
+    )
+    retired_free = await _seed_binding(
+        db_session,
+        provider,
+        purpose=VISION_PURPOSE,
+        status=ModelBindingStatus.retired,
+        config_version=2,
+    )
+    retired_released_ref = await _seed_binding(
+        db_session,
+        provider,
+        purpose=VISION_PURPOSE,
+        status=ModelBindingStatus.retired,
+        config_version=1,
+    )
+    retired_in_job = await _seed_binding(
+        db_session,
+        provider,
+        purpose=VISION_PURPOSE,
+        status=ModelBindingStatus.retired,
+        config_version=3,
+    )
+    revision = await db_session.scalar(
+        select(ModelProviderRevision).where(ModelProviderRevision.provider_id == provider.id)
+    )
+    assert revision is not None
+    batch = ImportBatch(created_by=ADMIN_ID, source="local_upload", input_payload={})
+    db_session.add(batch)
+    await db_session.flush()
+    running_job = ImportJob(
+        batch_id=batch.id,
+        status=ImportJobStatus.running,
+        current_stage=ImportJobStage.extracting_questions,
+        stage_inputs={"extract_binding": {"binding_id": str(retired_in_job.id)}},
+    )
+    db_session.add(running_job)
+    db_session.add(
+        ModelBindingReference(
+            binding_id=retired_released_ref.id,
+            provider_revision_id=revision.id,
+            owner_type="import_job",
+            owner_id=uuid.uuid4(),
+            execution_token=uuid.uuid4(),
+            released_at=datetime.now(timezone.utc),
+            release_reason="completed",
+        )
+    )
+    await db_session.commit()
+
+    resp = await http_client.delete(
+        f"/api/v1/settings/model-bindings/{VISION_PURPOSE}/retired",
+        headers=_headers(),
+    )
+    assert resp.status_code == 200
+    payload = resp.json()
+    assert payload["purpose"] == VISION_PURPOSE
+    assert payload["deleted_count"] == 2
+    assert payload["skipped_count"] == 1
+    assert payload["skipped"][0]["binding_id"] == str(retired_in_job.id)
+    assert payload["skipped"][0]["config_version"] == 3
+
+    statuses = await _binding_statuses(
+        [active.id, retired_free.id, retired_released_ref.id, retired_in_job.id]
+    )
+    assert statuses == {
+        active.id: ModelBindingStatus.active,
+        retired_in_job.id: ModelBindingStatus.retired,
+    }

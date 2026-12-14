@@ -45,6 +45,7 @@ from app.schemas.settings import (
     ModelProviderVersionRequest,
     QuestionEmbeddingDraftCreate,
     QuestionSplitDraftCreate,
+    RetiredBindingsDeleteResponse,
     ReviewPolicyResponse,
     ReviewPolicyRestore,
     ReviewPolicyUpdate,
@@ -59,6 +60,7 @@ from app.services.settings.model_bindings import (
     create_chat_binding_draft,
     create_question_embedding_draft,
     delete_model_binding_fallback,
+    delete_retired_model_bindings,
     delete_unactivated_model_binding,
     get_model_binding_fallback,
     list_model_bindings,
@@ -488,6 +490,19 @@ async def delete_model_binding_route(
         actor=actor,
     )
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.delete(
+    "/model-bindings/{purpose}/retired",
+    response_model=RetiredBindingsDeleteResponse,
+)
+async def delete_retired_model_bindings_route(
+    purpose: str,
+    db: AsyncSession = Depends(get_async_session),
+    actor: Identity = Depends(require_admin),
+):
+    """批量删除指定用途下所有未被引用的已停用旧版配置（仍在任务或重建中的版本自动保留）。"""
+    return await delete_retired_model_bindings(db, purpose=purpose, actor=actor)
 
 
 @router.post(

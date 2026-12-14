@@ -24,9 +24,11 @@ from app.models.embedding_refresh_failure import EmbeddingRefreshFailure
 from app.models.import_job import ImportJob, ImportJobStatus
 from app.models.model_binding import ModelBinding, ModelBindingStatus
 from app.models.model_binding_fallback import ModelBindingFallback
+from app.models.model_binding_reference import ModelBindingReference
 from app.models.model_provider import ModelProvider
 from app.models.model_provider_model import ModelProviderModel
 from app.models.model_provider_revision import ModelProviderRevision
+from app.models.model_purpose_control import ModelPurposeControl
 from app.models.question import Question
 from app.models.question_embedding import QuestionEmbedding
 from app.services.settings.process_policies import current_policy
@@ -40,6 +42,8 @@ from app.schemas.settings import (
     QuestionEmbeddingDraftCreate,
     QuestionSplitDraftCreate,
     QuestionSplitParameters,
+    RetiredBindingsDeleteResponse,
+    SkippedRetiredBinding,
 )
 from app.services.secrets import decrypt_secret_with_rotation
 from app.services.settings.model_providers import (
@@ -634,6 +638,190 @@ async def set_model_binding_enabled(
     return to_binding_response(binding)
 
 
+async def _validate_binding_deletable(
+    db: AsyncSession,
+    binding: ModelBinding,
+    *,
+    cleanup_history: bool,
+) -> list[EmbeddingRebuildJob]:
+    """校验待删除绑定未处于生效保护、重建占用、故障未闭环或任务引用中，返回可随同清理的历史重建记录。"""
+    if (
+        binding.status is ModelBindingStatus.active
+        and binding.purpose == QUESTION_EMBEDDING_PURPOSE
+    ):
+        # 题库已有题目时删掉唯一的生效向量配置，重建流程会失去可切换的旧版本，
+        # 之后任何新配置都无法激活，题库会永久停在无向量状态。此时必须先启用替代
+        # 配置，让本版本转为已停用再删除。
+        question_count = await db.scalar(select(func.count(Question.id))) or 0
+        if question_count:
+            raise BusinessError(
+                ErrorCode.RESOURCE_IN_USE,
+                "Active embedding binding with existing questions cannot be deleted",
+                details={"question_count": question_count},
+            )
+
+    # 已先锁定 binding；不要再锁 rebuild 行，避免 worker 先锁任务后锁绑定形成死锁。
+    rebuilds = list(
+        (
+            await db.scalars(
+                select(EmbeddingRebuildJob).where(
+                    or_(
+                        EmbeddingRebuildJob.old_binding_id == binding.id,
+                        EmbeddingRebuildJob.new_binding_id == binding.id,
+                    )
+                )
+            )
+        ).all()
+    )
+    active_rebuild = next(
+        (
+            rebuild
+            for rebuild in rebuilds
+            if rebuild.status
+            in {
+                EmbeddingRebuildStatus.queued,
+                EmbeddingRebuildStatus.running,
+                EmbeddingRebuildStatus.ready_to_switch,
+            }
+        ),
+        None,
+    )
+    if active_rebuild is not None:
+        raise BusinessError(
+            ErrorCode.RESOURCE_IN_USE,
+            "Model binding is referenced by an active embedding rebuild",
+            details={"rebuild_id": str(active_rebuild.id)},
+        )
+    if not cleanup_history and rebuilds:
+        raise BusinessError(
+            ErrorCode.RESOURCE_IN_USE,
+            "Model binding has an embedding rebuild history",
+        )
+
+    if cleanup_history:
+        binding_id_str = str(binding.id)
+        referenced_job = await db.scalar(
+            select(ImportJob.id)
+            .where(
+                ImportJob.status.in_(
+                    [ImportJobStatus.queued, ImportJobStatus.running]
+                ),
+                or_(
+                    ImportJob.stage_inputs["embedding_binding_snapshot"][
+                        "binding_id"
+                    ].astext
+                    == binding_id_str,
+                    ImportJob.stage_inputs["extract_binding"][
+                        "binding_id"
+                    ].astext
+                    == binding_id_str,
+                    ImportJob.stage_inputs["ai_review"]["binding"][
+                        "binding_id"
+                    ].astext
+                    == binding_id_str,
+                    ImportJob.stage_inputs["ai_review"]["secondary_review"][
+                        "binding_id"
+                    ].astext
+                    == binding_id_str,
+                ),
+            )
+            .limit(1)
+        )
+        if referenced_job is not None:
+            raise BusinessError(
+                ErrorCode.RESOURCE_IN_USE,
+                "Model binding is still referenced by an import job",
+                details={"import_job_id": str(referenced_job)},
+            )
+        unresolved_failure = await db.scalar(
+            select(EmbeddingRefreshFailure.id)
+            .where(
+                EmbeddingRefreshFailure.binding_id == binding.id,
+                EmbeddingRefreshFailure.resolved_at.is_(None),
+            )
+            .with_for_update()
+            .limit(1)
+        )
+        if unresolved_failure is not None:
+            raise BusinessError(
+                ErrorCode.RESOURCE_IN_USE,
+                "Model binding has unresolved embedding refresh failures",
+                details={"failure_id": str(unresolved_failure)},
+            )
+
+    now = datetime.now(timezone.utc)
+    blocking_reference = await db.scalar(
+        select(ModelBindingReference.id)
+        .where(
+            ModelBindingReference.binding_id == binding.id,
+            ModelBindingReference.released_at.is_(None),
+            or_(
+                ModelBindingReference.owner_type != "search",
+                ModelBindingReference.expires_at > now,
+            ),
+        )
+        .limit(1)
+    )
+    if blocking_reference is not None:
+        raise BusinessError(
+            ErrorCode.RESOURCE_IN_USE,
+            "Model binding is still referenced by an active scope",
+            details={"reference_id": str(blocking_reference)},
+        )
+
+    purpose_pointer = await db.scalar(
+        select(ModelPurposeControl.purpose)
+        .where(ModelPurposeControl.active_binding_id == binding.id)
+        .limit(1)
+    )
+    if purpose_pointer is not None:
+        raise BusinessError(
+            ErrorCode.RESOURCE_IN_USE,
+            "Model binding is still pointed to by purpose control",
+            details={"purpose": purpose_pointer},
+        )
+    return rebuilds
+
+
+async def _delete_binding_row(
+    db: AsyncSession,
+    binding: ModelBinding,
+    *,
+    cleanup_history: bool,
+    rebuilds: list[EmbeddingRebuildJob],
+) -> None:
+    """删除绑定及其非阻塞历史附属记录。"""
+    embedding_version = binding.embedding_version
+    if binding.purpose == QUESTION_EMBEDDING_PURPOSE:
+        await db.execute(
+            delete(QuestionEmbedding).where(
+                QuestionEmbedding.embedding_version == embedding_version
+            )
+        )
+    if cleanup_history:
+        await db.execute(
+            delete(EmbeddingRefreshFailure).where(
+                EmbeddingRefreshFailure.binding_id == binding.id
+            )
+        )
+        for rebuild in rebuilds:
+            await db.delete(rebuild)
+        await db.flush()
+
+    await db.execute(
+        delete(ModelBindingReference).where(
+            ModelBindingReference.binding_id == binding.id
+        )
+    )
+    await db.execute(
+        delete(ModelBindingFallback).where(
+            ModelBindingFallback.binding_id == binding.id
+        )
+    )
+    await db.delete(binding)
+    await db.flush()
+
+
 async def delete_unactivated_model_binding(
     db: AsyncSession,
     *,
@@ -689,132 +877,75 @@ async def delete_unactivated_model_binding(
             details={"current_status": binding.status.value},
         )
 
-    if (
-        binding.status is ModelBindingStatus.active
-        and binding.purpose == QUESTION_EMBEDDING_PURPOSE
-    ):
-        # 题库已有题目时删掉唯一的生效向量配置，重建流程会失去可切换的旧版本，
-        # 之后任何新配置都无法激活，题库会永久停在无向量状态。此时必须先启用替代
-        # 配置，让本版本转为已停用再删除。
-        question_count = await db.scalar(select(func.count(Question.id))) or 0
-        if question_count:
-            raise BusinessError(
-                ErrorCode.RESOURCE_IN_USE,
-                "Active embedding binding with existing questions cannot be deleted",
-                details={"question_count": question_count},
-            )
-
-    # 已先锁定 binding；不要再锁 rebuild 行，避免 worker 先锁任务后锁绑定形成死锁。
-    rebuilds = list(
-        (
-            await db.scalars(
-                select(EmbeddingRebuildJob)
-                .where(
-                    or_(
-                        EmbeddingRebuildJob.old_binding_id == binding.id,
-                        EmbeddingRebuildJob.new_binding_id == binding.id,
-                    )
-                )
-            )
-        ).all()
-    )
-    active_rebuild = next(
-        (
-            rebuild
-            for rebuild in rebuilds
-            if rebuild.status
-            in {
-                EmbeddingRebuildStatus.queued,
-                EmbeddingRebuildStatus.running,
-                EmbeddingRebuildStatus.ready_to_switch,
-            }
-        ),
-        None,
-    )
-    if active_rebuild is not None:
-        raise BusinessError(
-            ErrorCode.RESOURCE_IN_USE,
-            "Model binding is referenced by an active embedding rebuild",
-            details={"rebuild_id": str(active_rebuild.id)},
-        )
     # 生效中与已停用的版本都允许连同历史数据一起删除；未生效版本若已有重建
     # 记录，说明它属于某次未完成的切换，必须先清理，不能直接删除。
     cleanup_history = binding.status in {
         ModelBindingStatus.retired,
         ModelBindingStatus.active,
     }
-    if not cleanup_history and rebuilds:
-        raise BusinessError(
-            ErrorCode.RESOURCE_IN_USE,
-            "Model binding has an embedding rebuild history",
-        )
-
-    if cleanup_history:
-        referenced_job = await db.scalar(
-            select(ImportJob.id)
-            .where(
-                ImportJob.status.in_(
-                    [ImportJobStatus.queued, ImportJobStatus.running]
-                ),
-                ImportJob.stage_inputs["embedding_binding_snapshot"][
-                    "binding_id"
-                ].astext
-                == str(binding.id),
-            )
-            .limit(1)
-        )
-        if referenced_job is not None:
-            raise BusinessError(
-                ErrorCode.RESOURCE_IN_USE,
-                "Model binding is still referenced by an import job",
-                details={"import_job_id": str(referenced_job)},
-            )
-        unresolved_failure = await db.scalar(
-            select(EmbeddingRefreshFailure.id)
-            .where(
-                EmbeddingRefreshFailure.binding_id == binding.id,
-                EmbeddingRefreshFailure.resolved_at.is_(None),
-            )
-            .with_for_update()
-            .limit(1)
-        )
-        if unresolved_failure is not None:
-            raise BusinessError(
-                ErrorCode.RESOURCE_IN_USE,
-                "Model binding has unresolved embedding refresh failures",
-                details={"failure_id": str(unresolved_failure)},
-            )
-
-    embedding_version = binding.embedding_version
-
-    if binding.purpose == QUESTION_EMBEDDING_PURPOSE:
-        (
-            await db.execute(
-                delete(QuestionEmbedding).where(
-                    QuestionEmbedding.embedding_version == embedding_version
-                )
-            )
-        ).rowcount or 0
-    if cleanup_history:
-        (
-            await db.execute(
-                delete(EmbeddingRefreshFailure).where(
-                    EmbeddingRefreshFailure.binding_id == binding.id
-                )
-            )
-        ).rowcount or 0
-        for rebuild in rebuilds:
-            await db.delete(rebuild)
-        len(rebuilds)
-        await db.flush()
-
-    await db.execute(
-        delete(ModelBindingFallback).where(
-            ModelBindingFallback.binding_id == binding.id
-        )
+    rebuilds = await _validate_binding_deletable(
+        db, binding, cleanup_history=cleanup_history
     )
-    await db.delete(binding)
-    await db.flush()
+    await _delete_binding_row(
+        db, binding, cleanup_history=cleanup_history, rebuilds=rebuilds
+    )
+
+
+async def delete_retired_model_bindings(
+    db: AsyncSession,
+    *,
+    purpose: str,
+    actor: Identity,
+) -> RetiredBindingsDeleteResponse:
+    """批量清理指定用途的全部可删除已停用旧版配置；仍在占用中的版本保留并说明原因。"""
+    if purpose not in MODEL_SERVICE_ROLES:
+        raise BusinessError(
+            ErrorCode.RESOURCE_NOT_FOUND,
+            "Model binding purpose is not supported",
+        )
+    if purpose in CHAT_MODEL_ROLES:
+        await db.execute(select(func.pg_advisory_xact_lock(_chat_version_lock(purpose))))
+    retired_bindings = list(
+        (
+            await db.scalars(
+                select(ModelBinding)
+                .where(
+                    ModelBinding.purpose == purpose,
+                    ModelBinding.status == ModelBindingStatus.retired,
+                )
+                .order_by(ModelBinding.config_version.desc(), ModelBinding.id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+        ).all()
+    )
+    deleted_count = 0
+    skipped: list[SkippedRetiredBinding] = []
+    for binding in retired_bindings:
+        try:
+            rebuilds = await _validate_binding_deletable(
+                db, binding, cleanup_history=True
+            )
+        except BusinessError as exc:
+            skipped.append(
+                SkippedRetiredBinding(
+                    binding_id=binding.id,
+                    config_version=binding.config_version,
+                    reason=exc.message,
+                )
+            )
+            continue
+        await _delete_binding_row(
+            db, binding, cleanup_history=True, rebuilds=rebuilds
+        )
+        deleted_count += 1
+    await db.commit()
+    return RetiredBindingsDeleteResponse(
+        purpose=purpose,
+        deleted_count=deleted_count,
+        skipped_count=len(skipped),
+        skipped=skipped,
+    )
 
 
 async def _begin_binding_test(

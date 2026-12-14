@@ -837,6 +837,21 @@ class ModelBindingPurposeResponse(_StrictSettingsModel):
     latest_rebuild: EmbeddingRebuildResponse | None
 
 
+class SkippedRetiredBinding(_StrictSettingsModel):
+    """批量清理旧版配置时因仍在引用而保留的配置条目。"""
+    binding_id: uuid.UUID
+    config_version: int = Field(ge=1)
+    reason: str
+
+
+class RetiredBindingsDeleteResponse(_StrictSettingsModel):
+    """批量清理指定用途全部已停用旧版配置的结果。"""
+    purpose: str
+    deleted_count: int = Field(ge=0)
+    skipped_count: int = Field(ge=0)
+    skipped: list[SkippedRetiredBinding] = Field(default_factory=list)
+
+
 class ZjwCredentialsUpsert(_StrictSettingsModel):
     """本机组卷网账密配置入参；严格校验类型、控制字符与持久化字节上限。"""
 
