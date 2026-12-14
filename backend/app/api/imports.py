@@ -522,9 +522,13 @@ async def retry_import_batch_item(
     identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
     rebuild_missing: bool = False,
+    acknowledged_failure_at: datetime | None = None,
 ):
     """普通重试不重建已删除的试卷。显式补建将从头处理，可能产生模型费用。"""
-    item = await retry_batch_item(db, item_id=item_id, identity=identity, rebuild_missing=rebuild_missing)
+    item = await retry_batch_item(
+        db, item_id=item_id, identity=identity, rebuild_missing=rebuild_missing,
+        acknowledged_failure_at=acknowledged_failure_at,
+    )
     batch = await db.get(ImportBatch, item.batch_id)
     with trace_context(normalize_trace_id(getattr(batch, "trace_id", None)) or item.batch_id.hex):
         try_advance_batch(item.batch_id)

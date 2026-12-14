@@ -38,6 +38,7 @@ from app.services.settings.binding_references import lock_owner_configuration
 from app.services.zjw.url_rules import extract_source_external_id, require_detail_url
 from app.utils.errors import BusinessError, ErrorCode
 from app.services.imports.worker_leases import restore_import_trace
+from app.services.imports.zjw_admission import admit_annotated_import
 from app.utils.tracing import ensure_entity_trace, trace_context
 
 def _now():
@@ -169,6 +170,10 @@ def _advance_locked_batch(session, batch_id: uuid.UUID, batch: ImportBatch) -> u
             source_request_policy=payload.get("source_request_policy"),
         )
         resolved = pipeline_version(payload)
+        if not admit_annotated_import(session, stage_inputs):
+            # 与同批已有运行项一致，交给批次对账再次推进，不在 Worker 中等待。
+            session.commit()
+            return None
         if item.job_id is not None:
             # 重试清单仍占用唯一串行名额。按 job→batch 锁序收尾的事务不能在此被反向等待。
             job = session.scalar(select(ImportJob).where(ImportJob.id == item.job_id)
@@ -494,7 +499,20 @@ async def _restore_item_paper(db, batch, item, payload) -> tuple[Paper, bool]:
     return paper, created
 
 
-async def retry_batch_item(db, *, item_id, identity, rebuild_missing: bool = False) -> ImportBatchItem:
+def _require_failure_confirmation(item, acknowledged_failure_at: datetime | None):
+    """仅确认刚看到的这一轮失败。旧脚本、过期页面都不能默默重置调用预算。"""
+    detail = item.error_detail if isinstance(item.error_detail, dict) else {}
+    if acknowledged_failure_at is not None and acknowledged_failure_at != item.updated_at:
+        _conflict("失败记录已变化，请刷新后重新核对")
+    if (detail.get("retryable") is False or item.error_code in {
+        "ZJW_SOURCE_RESTRICTED", "ZJW_RATE_LIMITED", "ZJW_VISION_RESULT_UNKNOWN", "ZJW_COOKIE_UNAVAILABLE",
+    }) and acknowledged_failure_at is None:
+        raise BusinessError(ErrorCode.TASK_NOT_RETRYABLE, "请先核对来源权限、失败原因及可能的模型费用，再确认本次重试")
+
+
+async def retry_batch_item(
+    db, *, item_id, identity, rebuild_missing: bool = False, acknowledged_failure_at: datetime | None = None,
+) -> ImportBatchItem:
     batch_id = await db.scalar(
         select(ImportBatchItem.batch_id).where(ImportBatchItem.id == item_id)
     )
@@ -515,6 +533,8 @@ async def retry_batch_item(db, *, item_id, identity, rebuild_missing: bool = Fal
         raise BusinessError(
             ErrorCode.TASK_NOT_RETRYABLE, "Only failed items may be retried"
         )
+    if not rebuild_missing:
+        _require_failure_confirmation(item, acknowledged_failure_at)
     # 页面读取后可能发生删除或补建，锁内重新核对用户确认的操作，不能互相降级。
     if rebuild_missing and (item.paper_id is not None or item.job_id is not None):
         _conflict("条目仍关联试卷或任务，不能重建，请刷新清单")
@@ -555,6 +575,13 @@ async def retry_batch_item(db, *, item_id, identity, rebuild_missing: bool = Fal
     else:
         require_zjw_solution_locator(payload)
         item.job_id = None
+    if acknowledged_failure_at is not None:
+        await append_audit_event(
+            db, entity_type="import_batch_item", entity_id=item.id, actor=identity,
+            action="import.batch_item_failure_acknowledged", trace_id=batch.trace_id,
+            evidence={"failure_at": acknowledged_failure_at.isoformat(), "error_code": item.error_code,
+                      "previous_retry_count": previous.retry_count if previous is not None else None},
+        )
     item.status, item.error_code, item.error_detail = ItemStatus.queued, None, None
     if batch.execution_status in (Execution.paused, Execution.completed):
         batch.execution_status = Execution.running

@@ -70,7 +70,7 @@ from app.services.settings.provider_transport import (
     validate_provider_target,
 )
 from app.services.settings.usage_accounting import (
-    ModelCallContext, mark_model_call_timeout, observe_model_call, record_model_calls,
+    BeforeModelSendTimeout, ModelCallContext, mark_model_call_timeout, observe_model_call, record_model_calls,
 )
 from app.utils.errors import BusinessError, ErrorCode
 
@@ -658,6 +658,7 @@ class ModelProviderHttpGateway:
                     headers=_provider_headers(api_style, api_key, custom_headers),
                     json=payload,
                 ) as response:
+                    received.progress = "headers"
                     if 300 <= response.status_code < 400:
                         raise ValueError("redirect_not_allowed")
                     response.raise_for_status()
@@ -681,6 +682,7 @@ class ModelProviderHttpGateway:
                                 chunk = await stream_iter.__anext__()
                             except StopAsyncIteration:
                                 break
+                        received.progress = "stream"
                         size += len(chunk)
                         if size > max_response_bytes:
                             raise ValueError("response_too_large")
@@ -720,32 +722,40 @@ class ModelProviderHttpGateway:
     ) -> object:
         validate_fn = _facade_attr("validate_provider_target", validate_provider_target)
         deadline = asyncio.get_running_loop().time() + timeout_seconds
-        if load_runtime_parameters and context is not None and context.provider_id is not None:
-            # 每次真实尝试使用独立短会话，避免长任务缓存或旧快照覆盖热更新。
-            runtime = await asyncio.wait_for(
-                asyncio.to_thread(self._runtime_parameters, context.provider_id, model),
-                timeout=timeout_seconds,
-            )
-            max_output_tokens = runtime["max_output_tokens"]
-            default_thinking_level = runtime["default_thinking_level"]
-            if supports_reasoning is None:
-                supports_reasoning = bool(runtime.get("supports_reasoning"))
-        remaining = deadline - asyncio.get_running_loop().time()
-        if remaining <= 0:
-            raise TimeoutError
-        target = await asyncio.wait_for(
-            validate_fn(api_url, resolver=self.resolver),
-            timeout=remaining,
-        )
         call_context = context or ModelCallContext(purpose="chat")
+        phase = "configuration"
+        try:
+            if load_runtime_parameters and context is not None and context.provider_id is not None:
+                # 每次真实尝试使用独立短会话，避免长任务缓存或旧快照覆盖热更新。
+                runtime = await asyncio.wait_for(
+                    asyncio.to_thread(self._runtime_parameters, context.provider_id, model),
+                    timeout=timeout_seconds,
+                )
+                max_output_tokens = runtime["max_output_tokens"]
+                default_thinking_level = runtime["default_thinking_level"]
+                if supports_reasoning is None:
+                    supports_reasoning = bool(runtime.get("supports_reasoning"))
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                raise TimeoutError
+            phase = "target"
+            target = await asyncio.wait_for(
+                validate_fn(api_url, resolver=self.resolver),
+                timeout=remaining,
+            )
+        except TimeoutError:
+            logger.warning("model preflight task=%s logical_call=%s phase=%s_timeout",
+                           call_context.task_id, call_context.logical_call_id, phase)
+            raise BeforeModelSendTimeout(phase) from None
 
         async def send():
             remaining = deadline - asyncio.get_running_loop().time()
             if remaining <= 0:
-                raise TimeoutError
+                raise BeforeModelSendTimeout("queue")
+            deadline_guard = asyncio.timeout(remaining)
             try:
-                return await asyncio.wait_for(
-                    self._request_chat(
+                async with deadline_guard:
+                    return await self._request_chat(
                         target=target, api_key=api_key, model=model, messages=messages,
                         temperature=temperature, top_p=top_p, max_output_tokens=max_output_tokens,
                         response_format=response_format, api_path=api_path, timeout_seconds=remaining,
@@ -754,17 +764,33 @@ class ModelProviderHttpGateway:
                         supports_reasoning=bool(supports_reasoning), call_context=call_context,
                         operation="production_chat",
                         fallback_reason=None if load_runtime_parameters else "approved_fallback",
-                    ),
-                    timeout=remaining,
-                )
+                    )
             except TimeoutError:
-                mark_model_call_timeout()
+                if deadline_guard.expired():
+                    mark_model_call_timeout()
+                    logger.warning("model budget expired task=%s logical_call=%s phase=transfer_deadline",
+                                   call_context.task_id, call_context.logical_call_id)
                 raise
 
         limiter = self._active_concurrency_limiter() if context is not None else None
         if limiter is not None:
-            async with limiter.slot(provider_id=context.provider_id, purpose=context.purpose, deadline=deadline):
-                return await send()
+            queued_at = asyncio.get_running_loop().time()
+            acquired = False
+            try:
+                async with limiter.slot(provider_id=context.provider_id, purpose=context.purpose, deadline=deadline):
+                    acquired = True
+                    waited = round((asyncio.get_running_loop().time() - queued_at) * 1000)
+                    if waited >= 100:
+                        logger.info("model slot task=%s logical_call=%s wait_ms=%d",
+                                    context.task_id, context.logical_call_id, waited)
+                    return await send()
+            except TimeoutError:
+                if not acquired:
+                    logger.warning("model slot task=%s logical_call=%s phase=queue_timeout wait_ms=%d",
+                                   context.task_id, context.logical_call_id,
+                                   round((asyncio.get_running_loop().time() - queued_at) * 1000))
+                    raise BeforeModelSendTimeout("queue") from None
+                raise
         return await send()
 
     @record_model_calls
@@ -816,6 +842,7 @@ class ModelProviderHttpGateway:
                 isinstance(response_format, StrictJsonSchema)
                 or context is None
                 or not context.allow_fallback
+                or not context.fallback_safe(primary_exc)
                 or context.binding_id is None
                 or not self._fallback_enabled()
                 or not is_fallback_eligible_error(primary_exc)
@@ -873,7 +900,7 @@ class ModelProviderHttpGateway:
             except Exception as fallback_exc:
                 # 备用也失败时：若备用是可重试故障，抛出备用异常让上层退避重试；
                 # 若备用因自身配置/权限失败，重抛主异常，不掩盖主链路可重试语义。
-                if is_retryable_transport_error(fallback_exc):
+                if context.require_confirmed_failure or is_retryable_transport_error(fallback_exc):
                     raise
                 raise primary_exc from fallback_exc
 

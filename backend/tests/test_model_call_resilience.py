@@ -180,19 +180,18 @@ def test_layout_backs_off_between_retryable_sse_interruptions(monkeypatch):
     assert "流式响应中途中断" in caught.value.safe_message
 
 
-def test_zjw_chat_with_retry_recovers_from_incomplete_sse_and_fast_fails_402(monkeypatch):
+def test_zjw_chat_preserves_unknown_sse_outcome_and_fast_fails_402(monkeypatch):
     sleep_mock = AsyncMock()
     monkeypatch.setattr(asyncio, "sleep", sleep_mock)
 
     gateway_ok = SimpleNamespace(
         chat=AsyncMock(side_effect=[ValueError("incomplete_sse_stream"), {"choices": []}])
     )
-    result = asyncio.run(
-        question_llm._chat_with_retry(gateway_ok, cancelled=lambda: False, model="m")
-    )
-    assert result == {"choices": []}
-    assert gateway_ok.chat.await_count == 2
-    assert sleep_mock.await_count == 1
+    with pytest.raises(ImportStageError) as unknown:
+        asyncio.run(question_llm._chat_with_retry(gateway_ok, cancelled=lambda: False, model="m"))
+    assert unknown.value.code == "ZJW_VISION_RESULT_UNKNOWN" and not unknown.value.retryable
+    assert gateway_ok.chat.await_count == 1
+    assert sleep_mock.await_count == 0
 
     sleep_mock.reset_mock()
     gateway_402 = SimpleNamespace(chat=AsyncMock(side_effect=_status_error(402)))

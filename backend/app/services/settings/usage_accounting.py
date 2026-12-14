@@ -32,6 +32,10 @@ def model_task(task_id: uuid.UUID):
         _business_task.reset(token)
 
 
+class BeforeModelSendTimeout(TimeoutError):
+    """本次传输尚未开始：预算用在配置、目标校验或并发准入。"""
+
+
 @dataclass(frozen=True)
 class ModelCallContext:
     purpose: str
@@ -43,6 +47,15 @@ class ModelCallContext:
     task_id: uuid.UUID | None = field(default_factory=_business_task.get)
     logical_call_id: uuid.UUID = field(default_factory=uuid.uuid4)
     trace_id: str | None = field(default_factory=get_trace_id)
+    # 对不可幂等的计费识别，已发出但回执不确定时不能用备用请求代替对账。
+    require_confirmed_failure: bool = False
+
+    def fallback_safe(self, error):
+        if not self.require_confirmed_failure:
+            return True
+        if isinstance(error, httpx.HTTPStatusError):
+            return error.response.status_code in {401, 402, 403, 429}
+        return isinstance(error, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout))
 
 
 @dataclass(frozen=True)
@@ -89,6 +102,22 @@ def parse_usage(payload: object, api_style: str) -> UsageCounts:
     if total is None and input_tokens is not None and output_tokens is not None:
         total = _count(input_tokens + output_tokens)
     return UsageCounts(input_tokens, output_tokens, total)
+
+
+def _attempt_phase(error, progress):
+    """不改变数据库枚举；阶段信息只取本地固定值，不记录请求和异常文本。"""
+    if isinstance(error, httpx.ConnectTimeout):
+        return "connect_timeout"
+    if isinstance(error, httpx.PoolTimeout):
+        return "pool_timeout"
+    if isinstance(error, httpx.WriteTimeout):
+        return "write_timeout"
+    if isinstance(error, (httpx.ReadTimeout, TimeoutError)):
+        return {"request": "response_headers_timeout", "headers": "first_chunk_timeout",
+                "stream": "stream_timeout"}.get(progress, "deadline")
+    if isinstance(error, asyncio.CancelledError):
+        return "cancelled"
+    return None
 
 
 def _status_for_error(error):
@@ -155,10 +184,18 @@ def observe_model_call(context, *, model, api_style, operation, fallback_reason=
         if not valid:
             status = "upstream_invalid_response"
 
+    received.progress = "request"
     try:
         yield received
     except BaseException as exc:
         status = _status_for_error(exc)
+        phase = _attempt_phase(exc, received.progress)
+        if phase:
+            logger.warning(
+                "model transfer task=%s logical_call=%s phase=%s elapsed_ms=%d",
+                context.task_id, context.logical_call_id, phase,
+                round((time.monotonic() - started) * 1000),
+            )
         raise
     finally:
         try:

@@ -648,3 +648,30 @@ async def test_batch_manifest_projects_finalized_review_items_as_completed(
     matched = [row for row in list_resp.json()["items"] if row["batch_id"] == str(manifest)]
     assert len(matched) == 1
     assert matched[0]["counts"] == {"completed": 1, "awaiting_review": 2}
+
+
+@pytest.mark.asyncio
+async def test_rejected_retry_requires_current_failure_ack(manifest, sync_factory):
+    from app.models import AuditEvent
+    from app.utils.errors import BusinessError, ErrorCode
+
+    await start(manifest)
+    first = advance(sync_factory, manifest)
+    assert finish(sync_factory, first, ImportJobStatus.failed) == (manifest, False)
+    with sync_factory() as db:
+        item = db.scalar(select(ImportBatchItem).where(ImportBatchItem.job_id == first))
+        item.error_code = "ZJW_ASSET_UNAVAILABLE"
+        item.error_detail = {"message": "test", "retryable": False}
+        db.commit()
+        item_id, observed = item.id, item.updated_at
+    async with TestSessionLocal() as db:
+        with pytest.raises(BusinessError) as err:
+            await retry_batch_item(db, item_id=item_id, identity=identity)
+        assert err.value.code == ErrorCode.TASK_NOT_RETRYABLE
+        await db.rollback()
+        item = await retry_batch_item(db, item_id=item_id, identity=identity, acknowledged_failure_at=observed)
+        assert item.status == ItemStatus.queued
+        evidence = await db.scalar(select(AuditEvent).where(
+            AuditEvent.action == "import.batch_item_failure_acknowledged", AuditEvent.entity_id == item.id,
+        ))
+        assert evidence is not None and evidence.evidence["error_code"] == "ZJW_ASSET_UNAVAILABLE"

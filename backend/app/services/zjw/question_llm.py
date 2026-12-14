@@ -177,7 +177,7 @@ def run_zjw_question_extract(db: Session, job_id: uuid.UUID, *, extractor=None, 
         return
     except ImportStageError as exc:
         _fail(db, job_id, token, exc.code, safe_extract_error(exc), exc.retryable,
-              diagnostic=getattr(exc, "asset_diagnostic", None), unsent_key=getattr(exc, "unsent_key", None))
+              diagnostic=getattr(exc, "asset_diagnostic", None))
     except Exception as exc:
         _fail(db, job_id, token, "ZJW_QUESTION_FAILED", safe_extract_error(exc), True)
 
@@ -629,11 +629,14 @@ def _run(db, job_id, token, *, extractor, fetcher, renderer, sleeper) -> None:
             db.commit()
             def before_call():
                 _reserve_question_call(db, job_id, token, question["question_key"], fingerprint, frozen_inputs)
+            def on_settled(outcome):
+                _settle_question_call(db, job_id, token, question["question_key"], fingerprint, frozen_inputs, outcome)
             def invoke(correction):
                 if extractor is not None:
                     before_call()
                     return extractor(prepared["bundle"], prepared["images"])
-                return _run_async(_vision(db, job_id, prepared, correction=correction, before_call=before_call))
+                return _run_async(_vision(db, job_id, prepared, correction=correction, before_call=before_call,
+                                          on_settled=on_settled))
             try:
                 result = _recognize_prepared(
                     prepared["bundle"], invoke,
@@ -645,8 +648,6 @@ def _run(db, job_id, token, *, extractor, fetcher, renderer, sleeper) -> None:
             except ImportStageSuperseded:
                 raise
             except ImportStageError as exc:
-                if exc.code == "ZJW_VISION_NOT_SENT":
-                    exc.unsent_key = question["question_key"]
                 if exc.code not in _RECOVERABLE_RESPONSE_CODES:
                     raise
                 result = _manual_result(prepared["bundle"], question["source_order"], exc)
@@ -1298,6 +1299,9 @@ def _run_concurrent_pipeline(
         future = pool.submit(ctx.run, _call_vision_once, gateway, call_kwargs)
         in_flight[future] = task
 
+    def _settle(task, outcome):
+        _settle_question_call(db, job_id, token, task.question["question_key"], task.fingerprint, frozen_inputs, outcome)
+
     def _handle_future(future: Future[dict]) -> None:
         task = in_flight.pop(future)
         try:
@@ -1306,6 +1310,7 @@ def _run_concurrent_pipeline(
             status = exc.response.status_code
             if status == 408 or 500 <= status < 600:
                 raise _uncertain_vision(exc) from None
+            _settle(task, "rejected")
             retryable = _is_retryable_status(status)
             if retryable and (extract_retry_after_seconds(exc) or 0) > _RETRY_MAX_AFTER_SECONDS:
                 raise ImportStageError(
@@ -1322,14 +1327,14 @@ def _run_concurrent_pipeline(
                 retryable=retryable,
             ) from None
         except BeforeModelSendTimeout:
-            error = ImportStageError(
+            _settle(task, "not_sent")
+            raise ImportStageError(
                 "ZJW_VISION_NOT_SENT", "模型请求在配置、目标校验或排队阶段超时，本次未发送", retryable=True,
-            )
-            error.unsent_key = task.question["question_key"]
-            raise error from None
+            ) from None
         except (httpx.TransportError, TimeoutError) as exc:
             if not isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)):
                 raise _uncertain_vision(exc) from None
+            _settle(task, "not_sent")
             if task.network_attempt == 0:
                 task.network_attempt = 1
                 task.ready_at = time.monotonic() + _retry_delay_seconds(exc, 0)
@@ -1642,6 +1647,7 @@ def _run_concurrent_pipeline(
                 future.cancel()
             for future in list(in_flight):
                 if future.cancelled():
+                    _settle(in_flight.pop(future), "not_sent")
                     continue
                 try:
                     _handle_future(future)
@@ -1666,11 +1672,11 @@ def _run_concurrent_pipeline(
     return ordered, calls
 
 
-async def _vision(db, job_id, prepared, *, correction=None, before_call=None) -> dict:
+async def _vision(db, job_id, prepared, *, correction=None, before_call=None, on_settled=None) -> dict:
     call_kwargs = _build_vision_request(db, job_id, prepared, correction=correction)
     payload = await _chat_with_retry(
         get_model_http_gateway(), cancelled=lambda: _cancel_requested(db, job_id), before_call=before_call,
-        **call_kwargs,
+        on_settled=on_settled, **call_kwargs,
     )
     return parse_question_response(payload)
 
@@ -1702,7 +1708,7 @@ def _retry_delay_seconds(exc: object, attempt: int) -> float:
     return delay + random.uniform(0, 0.25)
 
 
-async def _chat_with_retry(gateway, *, cancelled, before_call=None, **kwargs):
+async def _chat_with_retry(gateway, *, cancelled, before_call=None, on_settled=None, **kwargs):
     """仅建连前失败或明确可重试状态补试一次；流中断和结果不确定的请求不重发。
 
     单轮最多 2 次调用；整题总调用上限由 ``_reserve_question_call`` 控制。错误信息只带
@@ -1720,6 +1726,8 @@ async def _chat_with_retry(gateway, *, cancelled, before_call=None, **kwargs):
             status = exc.response.status_code
             if status == 408 or 500 <= status < 600:
                 raise _uncertain_vision(exc) from None
+            if on_settled is not None:
+                on_settled("rejected")
             retryable = _is_retryable_status(status)
             if retryable and (extract_retry_after_seconds(exc) or 0) > _RETRY_MAX_AFTER_SECONDS:
                 raise ImportStageError(
@@ -1734,12 +1742,16 @@ async def _chat_with_retry(gateway, *, cancelled, before_call=None, **kwargs):
                 retryable=retryable,
             ) from None
         except BeforeModelSendTimeout:
+            if on_settled is not None:
+                on_settled("not_sent")
             raise ImportStageError(
                 "ZJW_VISION_NOT_SENT", "模型请求在配置、目标校验或排队阶段超时，本次未发送", retryable=True,
             ) from None
         except (httpx.TransportError, TimeoutError) as exc:
             if not isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)):
                 raise _uncertain_vision(exc) from None
+            if on_settled is not None:
+                on_settled("not_sent")
             if attempt == 0:
                 await asyncio.sleep(_retry_delay_seconds(exc, attempt))
                 continue
@@ -1984,6 +1996,7 @@ def _reserve_question_call(db, job_id, token, key, fingerprint, frozen_inputs) -
     if used >= 4:
         db.commit()
         raise ImportStageError("ZJW_QUESTION_BUDGET_EXHAUSTED", "本题识别调用次数已用尽，请人工补录或显式重新识别", retryable=False)
+    entry.pop("receipt_unconfirmed", None)
     entry.update(status="running", substage="recognizing", model_calls=used + 1)
     progress[key] = entry
     state.update(questions=progress, model_calls=int(state.get("model_calls") or 0) + 1,
@@ -1993,7 +2006,8 @@ def _reserve_question_call(db, job_id, token, key, fingerprint, frozen_inputs) -
     db.commit()
 
 
-def _record_question_error(db, job_id, token, key, fingerprint, frozen_inputs, error, number) -> None:
+def _settle_question_call(db, job_id, token, key, fingerprint, frozen_inputs, outcome, diagnostic=None) -> None:
+    """在退避或抛错前封存本次已知结局，后续预占会重新进入 running。"""
     try:
         db.rollback()
         job = _locked(db, job_id, token)
@@ -2003,8 +2017,10 @@ def _record_question_error(db, job_id, token, key, fingerprint, frozen_inputs, e
         entry = dict(progress.get(key) or {})
         if entry.get("input_fingerprint") != fingerprint or job.stage_inputs != frozen_inputs:
             raise ImportStageSuperseded("EXTRACT_SUPERSEDED", "本题识别输入已变化", retryable=False)
-        diagnostic = {"code": error.code, "format_attempt": number, **dict(getattr(error, "diagnostics", {}))}
-        entry["response_diagnostics"] = [*entry.get("response_diagnostics", []), diagnostic][-4:]
+        if outcome and entry.get("status") == "running":
+            entry.update(status="failed", substage=outcome, receipt_unconfirmed=False)
+        if diagnostic is not None:
+            entry["response_diagnostics"] = [*entry.get("response_diagnostics", []), diagnostic][-4:]
         progress[key] = entry
         state["questions"] = progress
         states["extracting_questions"] = state
@@ -2013,6 +2029,13 @@ def _record_question_error(db, job_id, token, key, fingerprint, frozen_inputs, e
     except SQLAlchemyError as exc:
         db.rollback()
         raise ImportStageError("ZJW_QUESTION_DIAGNOSTIC_FAILED", "单题识别诊断保存失败，已停止自动调用", retryable=False) from exc
+
+
+def _record_question_error(db, job_id, token, key, fingerprint, frozen_inputs, error, number) -> None:
+    diagnostic = {"code": error.code, "format_attempt": number, **dict(getattr(error, "diagnostics", {}))}
+    # 预算耗尽本身不是上一次请求的回执。
+    outcome = "invalid_response" if error.code != "ZJW_QUESTION_BUDGET_EXHAUSTED" else None
+    _settle_question_call(db, job_id, token, key, fingerprint, frozen_inputs, outcome, diagnostic)
 
 
 def _save_question(db, job_id, token, key, prepared, result, frozen_inputs) -> None:
@@ -2208,14 +2231,14 @@ def _claim(db, job_id):
     job.stage_states = states
     job.status = ImportJobStatus.running
     if stale_receipts:
-        _fail_stale_receipt(job, states, now)
+        _fail_stale_receipt(db, job, states, now)
         db.commit()
         return None
     db.commit()
     return {"job_id": job_id, "token": token}
 
 
-def _fail_stale_receipt(job, states, now):
+def _fail_stale_receipt(db, job, states, now):
     state = dict(states["extracting_questions"])
     _close_questions(state)
     job.error_code = "ZJW_VISION_RESULT_UNKNOWN"
@@ -2224,6 +2247,7 @@ def _fail_stale_receipt(job, states, now):
     job.stage_states = {**states, "extracting_questions": state}
     job.status = ImportJobStatus.failed
     job.finished_at = now
+    _audit_extraction_failure(db, job, state)
 
 
 def _finish_if_cancelled(db: Session, job: ImportJob) -> bool:
@@ -2294,7 +2318,7 @@ def _close_questions(state, *, cancelled=False):
     return unsettled
 
 
-def _fail(db, job_id, token, code, message, retryable, *, diagnostic=None, unsent_key=None) -> None:
+def _fail(db, job_id, token, code, message, retryable, *, diagnostic=None) -> None:
     db.rollback()
     job = db.get(ImportJob, job_id, with_for_update=True, populate_existing=True)
     state = dict((job.stage_states or {}).get("extracting_questions") or {}) if job is not None else {}
@@ -2307,12 +2331,6 @@ def _fail(db, job_id, token, code, message, retryable, *, diagnostic=None, unsen
     if _finish_if_cancelled(db, job):
         return
     states = dict(job.stage_states or {})
-    if unsent_key and code == "ZJW_VISION_NOT_SENT":
-        questions = dict(state.get("questions") or {})
-        row = dict(questions.get(unsent_key) or {})
-        if row.get("status") == "running":
-            questions[unsent_key] = {**row, "status": "failed", "substage": "not_sent", "receipt_unconfirmed": False}
-            state["questions"] = questions
     if _close_questions(state):
         retryable = False
         if code != "ZJW_VISION_RESULT_UNKNOWN":
@@ -2332,14 +2350,18 @@ def _fail(db, job_id, token, code, message, retryable, *, diagnostic=None, unsen
     job.error_code = str(code)[:64]
     job.error_detail = detail
     job.finished_at = datetime.now(timezone.utc)
+    _audit_extraction_failure(db, job, state)
+    db.commit()
+
+
+def _audit_extraction_failure(db, job, state):
     db.add(AuditEvent(
         entity_type="import_job", entity_id=job.id, import_job_id=job.id, paper_id=job.paper_id,
         action="import.zjw_extraction_failed", actor_role="system",
-        evidence={"error_code": job.error_code, "retryable": retryable, "retry_count": job.retry_count,
+        evidence={"error_code": job.error_code, "retryable": job.error_detail["retryable"], "retry_count": job.retry_count,
                   "finished_count": state.get("finished_count"), "question_count": state.get("question_count"),
-                  "asset": diagnostic},
+                  "asset": job.error_detail.get("asset")},
     ))
-    db.commit()
 
 
 def _cookie_for(db, job) -> ZjwCookieJar:

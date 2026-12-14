@@ -98,14 +98,16 @@ def make_job(db):
     """创建一个 ZJW 逐题抽取任务与配套试卷，返回两者。"""
     batch = ImportBatch(created_by=USER_ID, source="zjw", input_payload={})
     paper = Paper(paper_title="mock paper", subject="math", source_provider="zjw", source_url=URL)
-    db.add_all([batch, paper]); db.flush()
+    db.add_all([batch, paper])
+    db.flush()
     job = ImportJob(batch_id=batch.id, paper_id=paper.id, job_type=ImportJobType.initial_import,
                     current_stage=ImportJobStage.extracting_questions, status=ImportJobStatus.queued,
                     stage_inputs={"pipeline_version": "zjw-question-llm-v1", "recognition_mode": "vision_llm",
                                   "review_mode": "manual", "extract_binding": {"purpose": "question_extract_vision", "requested_purpose": "question_extract_vision",
                                       "request_parameters": {}, "provider_version": 1, "process_policy_version": 1},
                                   "source_edition": "student", "source_url": URL}, stage_states={}, stage_outputs={})
-    db.add(job); db.commit()
+    db.add(job)
+    db.commit()
     return job, paper
 
 
@@ -209,7 +211,8 @@ def test_student_retry_cache_candidates_and_image_review(db, monkeypatch):
     monkeypatch.setattr(route, "assert_embedding_namespace_readable", lambda *_args: None)
     monkeypatch.setattr(route, "_matches", lambda *_args, **_kwargs: [])
     assert run_import_job(db, job.id) is False
-    db.refresh(job); db.refresh(paper)
+    db.refresh(job)
+    db.refresh(paper)
     assert job.stage_states["question_review"]["status"] == "pending"
     assert paper.current_result_job_id is None
     assert not list(db.scalars(select(PaperQuestion).where(PaperQuestion.paper_id == paper.id)))
@@ -437,13 +440,13 @@ def test_oversized_svg_is_rejected_before_rasterizing():
 
 
 @pytest.mark.asyncio
-async def test_model_transient_http_failure_retries_once(monkeypatch):
+async def test_model_rejected_http_request_retries_once(monkeypatch):
     """验证模型瞬时 HTTP 失败只重试一次并返回结果。"""
     from unittest.mock import AsyncMock
     import asyncio
     import httpx
     request = httpx.Request("POST", "https://model.example/chat?token=private")
-    response = httpx.Response(503, request=request)
+    response = httpx.Response(429, request=request)
     gateway = type("Gateway", (), {})()
     gateway.chat = AsyncMock(side_effect=[httpx.HTTPStatusError("private", request=request, response=response), {"ok": True}])
     monkeypatch.setattr(asyncio, "sleep", AsyncMock())
