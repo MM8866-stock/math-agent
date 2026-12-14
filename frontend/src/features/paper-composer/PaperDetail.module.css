@@ -4,10 +4,10 @@
 }
 
 @media print {
-  /* Remove the application shell from the print flow only on a loaded saved paper. */
+  /* 整卷和单题都只打印 studentPaper 内的学生内容。 */
   :global(html):has(.studentPaper),
   :global(body):has(.studentPaper),
-  :global(body) div:has(.studentPaper) {
+  :global(body) :is(div, main, section):has(.studentPaper) {
     display: block !important;
     height: auto !important;
     min-height: 0 !important;
@@ -17,7 +17,7 @@
   }
 
   :global(body):has(.studentPaper) > :not(.studentPaper):not(:has(.studentPaper)),
-  :global(body) div:has(.studentPaper) > :not(.studentPaper):not(:has(.studentPaper)),
+  :global(body) :is(div, main, section):has(.studentPaper) > :not(.studentPaper):not(:has(.studentPaper)),
   .studentPaper [data-paper-print-hide] {
     display: none !important;
   }
@@ -28,6 +28,10 @@
     margin: 0;
     padding: 0;
     color: #111;
+  }
+
+  .studentPaper[data-student-question-content] :is(figcaption, h3) {
+    display: none;
   }
 
   .paperHeader,

@@ -76,6 +76,6 @@ test.describe('元数据分析（真实 worker 链路）', () => {
     const reloadedPanel = page.getByRole('region', { name: '题目元数据分析' })
     await reloadedPanel.getByRole('button', { name: /知识点与难度/ }).click()
     await expect(reloadedPanel.getByText('任务状态：分析完成（仅建议）')).toBeVisible()
-    await expect(reloadedPanel.getByRole('heading', { name: '分析建议（尚不代表人工确认）' })).toBeVisible()
+    await expect(reloadedPanel.getByRole('heading', { name: '待确认建议 · 尚未应用' })).toBeVisible()
   })
 })

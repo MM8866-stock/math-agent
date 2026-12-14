@@ -89,8 +89,12 @@ function ProcessingSession({ question }: { question: QuestionDto }) {
 
   const card = visible?.run?.result
   const historical = visible?.status === 'stale' || (visible?.run && visible.run.input_hash !== visible.input_hash)
+  const summary = card && !historical && !error && visible?.status === 'ready'
+    ? [card.knowledge.find((entry) => entry.role === 'core')?.name, card.methods[0]?.name,
+      card.steps.length ? `${card.steps.length} 步` : null].filter(Boolean).join(' · ')
+    : ''
   return <AnalysisPanel
-    label="题目初加工" title="题意与解法" description="梳理已知条件、解题步骤和关键转折"
+    label="题目初加工" title="题意与解法" description={summary || '梳理已知条件、解题步骤和关键转折'}
     status={error ? '读取失败' : visible ? processingLabel(visible.status) : versionChanged ? '题目已变更' : '正在读取'}
     attention={Boolean(error || versionChanged || historical || visible?.status === 'failed' || visible?.status === 'needs_review')}
   >
@@ -132,8 +136,44 @@ function FeatureCard({ card }: { card: ProcessingFeatureCardDto }) {
     <div className="grid gap-4 sm:grid-cols-2"><h3 className="text-sm font-semibold sm:col-span-2">数学题意</h3>
       <TextList title="对象" items={card.meaning.objects} /><TextList title="表征" items={card.meaning.representations} /><TextList title="变量与范围" items={card.meaning.variables} /><TextList title="量词" items={card.meaning.quantifiers} /><TextList title="条件" items={card.meaning.conditions} /><TextList title="目标" items={[card.meaning.goal]} /><TextList title="固定关系" items={card.meaning.fixed_relations} /><TextList title="变化关系" items={card.meaning.varying_relations} />
     </div>
-    <div><h3 className="text-sm font-semibold">主解法骨架</h3><ol className="mt-2 space-y-3">{card.steps.map((step) => <li key={step.id} className="rounded-lg bg-slate-50 p-3 text-sm"><span className="mr-2 font-mono text-xs text-slate-500">{step.id}</span><span className="text-xs text-indigo-700">{step.evidence_type === 'source' ? '原解析' : '模型推导'}</span><QuestionContent text={step.action} className="mt-1" /><TextList title="前提" items={step.prerequisites} />{step.depends_on.length ? <p className="mt-1 text-xs text-slate-500">依赖 {step.depends_on.join('、')}</p> : null}<Evidence refs={step.evidence_refs} /></li>)}</ol></div>
-    <div><h3 className="text-sm font-semibold">关键转折</h3>{card.turning_points.length ? <ul className="mt-2 space-y-2">{card.turning_points.map((point, i) => <li key={i} className="text-sm"><QuestionContent text={point.description} /><span className="text-xs text-slate-500">{point.step_id}</span><Evidence refs={point.evidence_refs} /></li>)}</ul> : <p className="mt-1 text-xs text-slate-500">未识别到独立转折</p>}</div>
+    {card.steps.length > 0 && (
+      <section aria-label="解题步骤">
+        <h3 className="text-sm font-semibold">解题步骤</h3>
+        <ol className="mt-2 space-y-3">
+          {card.steps.map((step, index) => {
+            const points = card.turning_points.filter((point) => point.step_id === step.id)
+            return <li key={step.id} className="space-y-2 rounded-xl bg-slate-50 p-4 text-sm">
+              <div className="flex items-center gap-2">
+                <span className="font-semibold text-slate-800">第 {index + 1} 步</span>
+                <span className="text-xs text-indigo-700">{step.evidence_type === 'source' ? '原解析' : '模型推导'}</span>
+              </div>
+              <TextList title="用到的条件" items={step.prerequisites} />
+              <QuestionContent text={step.action} className="leading-7" />
+              {points.map((point, i) => (
+                <div key={i} className="rounded-lg border-l-2 border-indigo-400 bg-indigo-50 p-3">
+                  <h4 className="mb-1 text-xs font-semibold text-indigo-800">关键转折</h4>
+                  <QuestionContent text={point.description} />
+                </div>
+              ))}
+              <details className="text-xs text-slate-500">
+                <summary className="w-fit cursor-pointer">查看依据</summary>
+                <p className="mt-1">{step.id}{step.depends_on.length > 0 && ` · 依赖 ${step.depends_on.join('、')}`}</p>
+                <Evidence refs={step.evidence_refs} />
+                {points.map((point, i) => (
+                  <p key={i}>转折依据<Evidence refs={point.evidence_refs} /></p>
+                ))}
+              </details>
+            </li>
+          })}
+        </ol>
+      </section>
+    )}
+    {card.turning_points.filter((point) => !card.steps.some((step) => step.id === point.step_id)).map((point, i) => (
+      <div key={i} className="rounded-lg bg-amber-50 p-3 text-sm">
+        <h4 className="font-medium">关键转折 · 步骤待核对（{point.step_id}）</h4>
+        <QuestionContent text={point.description} /><Evidence refs={point.evidence_refs} />
+      </div>
+    ))}
     <div className="grid gap-4 sm:grid-cols-2"><div><h3 className="text-sm font-semibold">知识点（受控目录）</h3><ul className="mt-2 space-y-2">{card.knowledge.map((entry) => <li key={entry.stable_id} className="text-sm">{entry.name} · {roles[entry.role]}<p className="text-xs text-slate-500">{entry.stable_id} · {scopeLabel(entry.course_scope)}</p><Evidence refs={entry.evidence_refs} /></li>)}</ul></div><div><h3 className="text-sm font-semibold">方法（受控目录）</h3><ul className="mt-2 space-y-2">{card.methods.map((entry) => <li key={entry.stable_id} className="text-sm">{entry.name}<p className="text-xs text-slate-500">{entry.stable_id} · {scopeLabel(entry.course_scope)}</p><Evidence refs={entry.evidence_refs} /></li>)}</ul></div></div>
     <TextList title="未匹配概念" items={card.unmapped_concepts.map((entry) => `${entry.name}（${entry.evidence_refs.join('、')}）`)} />
     <div><h3 className="text-sm font-semibold">课程适用范围{card.course_scope.uncertain ? ' · 尚不确定' : ''}</h3><p className="mt-1 text-sm">{card.course_scope.applicable.map(scopeLabel).join('、') || '未确认'}；{card.course_scope.explanation}</p></div>

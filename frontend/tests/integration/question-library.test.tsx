@@ -651,18 +651,14 @@ describe('annotated question solution views', () => {
   }
   const sourceUrl = (id: string) => `/api/v1/questions/q-1/solution-sources/${id}/image`
   const button = (name: string) => screen.getByRole('button', { name })
-  const expectNoNotices = () => {
-    expect(screen.queryByText(/原文识别|AI 自动生成|人工编辑|仅供参考|请自行核对|免责声明/)).not.toBeInTheDocument()
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
-  }
 
   it('opens exact paper occurrence and keeps a stale or mismatched source from showing a different image', async () => {
     annotated()
     const view = render(await openPaperSource())
     expect(await screen.findByRole('img', { name: /原解析/ })).toHaveAttribute('src', sourceUrl('s2'))
     expect(button(original)).toHaveAttribute('aria-pressed', 'true')
-    expect(screen.queryByText('解析正文')).not.toBeInTheDocument()
-    expectNoNotices()
+    expect(screen.getByRole('region', { name: '其他解答' })).toHaveTextContent('解析正文')
+    expect(screen.queryByRole('region', { name: 'AI 自动生成解析' })).toBeNull()
     for (const invalid of ['missing', 's3', 's1', '']) {
       view.rerender(await openPaperSource(invalid))
       expect(await screen.findByText(/未留存原图|原解析来源不可用/)).toBeVisible()
@@ -689,11 +685,13 @@ describe('annotated question solution views', () => {
         expect(screen.getByRole('img', { name: /原解析/ })).toHaveAttribute('src', sourceUrl('s3'))
         await user.click(button(ai))
         expect(button(ai)).toHaveAttribute('aria-pressed', 'true')
-        expect(screen.getByText('解析正文')).toBeVisible()
+        expect(screen.getByText('暂无 AI 生成解析')).toBeVisible()
         expect(screen.queryByRole('img', { name: /原解析/ })).not.toBeInTheDocument()
-        expectNoNotices()
+        const other = screen.getByRole('region', { name: '其他解答' })
+        expect(within(other).getByText('人工编辑')).toBeVisible()
+        expect(within(other).getByText('解析正文')).toBeVisible()
         await user.click(button(original))
-        expect(screen.queryByText('解析正文')).not.toBeInTheDocument()
+        expect(screen.getByRole('region', { name: '其他解答' })).toHaveTextContent('解析正文')
       }
       expect(requests.length).toBeGreaterThan(0)
       expect(requests.every((entry) => entry.startsWith('GET ') && !entry.includes('generate'))).toBe(true)
@@ -702,7 +700,7 @@ describe('annotated question solution views', () => {
     }
   })
 
-  it.each([false, true])('labels transcription and figure-only content as AI without extra notices (figure only %s)', async (figureOnly) => {
+  it.each([false, true])('does not label original text or unbound figures as AI (figure only %s)', async (figureOnly) => {
     annotated(sources, {
       answer_text: null, solution_text: figureOnly ? null : '解析正文',
       figures: [{ artifact_id: 'f1', path: 'diagram.png', role: 'solution' }],
@@ -711,9 +709,11 @@ describe('annotated question solution views', () => {
     render(await openPaperSource('s2', 'ai'))
     expect(await screen.findByRole('button', { name: ai })).toHaveAttribute('aria-pressed', 'true')
     expect(screen.getByRole('img', { name: /解析配图/ })).toHaveAttribute('src', '/api/v1/questions/q-1/figures/f1')
-    expect(screen.queryByText('暂无 AI 生成解析')).not.toBeInTheDocument()
-    if (!figureOnly) expect(screen.getByText('解析正文')).toBeVisible()
-    expectNoNotices()
+    expect(screen.getByText('暂无 AI 生成解析')).toBeVisible()
+    expect(screen.queryByText('解析正文')).toBeNull()
+    await userEvent.click(button(original))
+    if (!figureOnly) expect(screen.getByRole('region', { name: '原解析（原文识别）' })).toHaveTextContent('解析正文')
+    expect(screen.queryByText('AI 自动生成')).toBeNull()
   })
 
   it('keeps missing historical originals and empty AI content explicit', async () => {
@@ -741,6 +741,62 @@ describe('annotated question solution views', () => {
     await user.click(button(ai))
     expect(screen.getByText('暂无 AI 生成解析')).toBeVisible()
     expect(screen.queryByRole('img', { name: /原解析/ })).not.toBeInTheDocument()
+  })
+
+  it('同题分开显示已核对来源的原解、AI 解析和来源未知字段', async () => {
+    server.use(http.get(`${BASE}/questions/q-1`, () => HttpResponse.json({
+      ...question, analysis_text: '解题思路', content_provenance: {
+        answer: { source: 'original', content_hash: 'a'.repeat(64) },
+        analysis: { source: 'ai_generated', content_hash: 'b'.repeat(64) },
+        solution: { source: 'ai_generated', content_hash: '' },
+      },
+    })))
+    render(<QuestionDetail questionId="q-1" />)
+    await userEvent.click(await screen.findByRole('button', { name: '展开答案与解析' }))
+    const aiSection = await screen.findByRole('region', { name: 'AI 自动生成解析' })
+    expect(within(aiSection).getByText('解题思路')).toBeVisible()
+    expect(within(aiSection).queryByText('解析正文')).toBeNull()
+    expect(screen.getByRole('region', { name: '原解析（原文识别）' })).toHaveTextContent('原文识别')
+    expect(screen.getByRole('region', { name: '其他解答' })).toHaveTextContent('来源未知解析正文')
+  })
+
+  it('打印只准备学生题面和选项图，排除已展开的解答、备注、未分类图和来源', async () => {
+    server.use(http.get(`${BASE}/questions/q-1`, () => HttpResponse.json({
+      ...question, notes_text: '教师备注', figures: [
+        { artifact_id: 'stem', path: 'stem.png', role: 'stem' },
+        { artifact_id: 'option', path: 'option.png', role: 'stem', option_label: 'B' },
+        { artifact_id: 'solution', path: 'solution.png', role: 'solution' },
+        { artifact_id: 'unclassified', path: 'unsure.png', role: null },
+      ],
+    })))
+    const print = vi.spyOn(window, 'print').mockImplementation(() => {})
+    try {
+      const { container } = render(<QuestionDetail questionId="q-1" />)
+      await userEvent.click(await screen.findByRole('button', { name: '展开答案与解析' }))
+      expect(await screen.findByText('解析正文')).toBeVisible()
+      const area = container.querySelector<HTMLElement>('[data-student-question-content]')
+      expect(area).toHaveTextContent('已知集合 A…')
+      expect(area).not.toHaveTextContent(/教师备注|解析正文|试卷|未分类/)
+      const images = Array.from(area?.querySelectorAll('img') ?? [])
+      expect(images.map((image) => image.getAttribute('src'))).toEqual([
+        '/api/v1/questions/q-1/figures/option', '/api/v1/questions/q-1/figures/stem',
+      ])
+      const ready = Promise.withResolvers<void>()
+      for (const img of images) {
+        Object.defineProperty(img, 'naturalWidth', { value: 32 })
+        img.decode = () => ready.promise
+      }
+      await userEvent.click(screen.getByRole('button', { name: '打印题面' }))
+      expect(print).not.toHaveBeenCalled()
+      ready.resolve()
+      await waitFor(() => expect(print).toHaveBeenCalledOnce())
+      fireEvent.error(images[0])
+      await userEvent.click(screen.getByRole('button', { name: '打印题面' }))
+      expect(await screen.findByText(/题图或字体未能准备完毕/)).toBeVisible()
+      expect(print).toHaveBeenCalledOnce()
+    } finally {
+      print.mockRestore()
+    }
   })
 
   it('shows only the existing answer for a question without an annotated source', async () => {

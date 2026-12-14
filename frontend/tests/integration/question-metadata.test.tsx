@@ -107,6 +107,30 @@ describe('题目元数据分析面板', () => {
     expect(creates[0].idempotency_key).not.toBe(creates[1].idempotency_key)
   })
 
+  it('分开展示已确认考点与新建议，未校准难度不展示正式标签', async () => {
+    const confirmed = {
+      id: 'current', source: 'model', calibration_status: 'uncalibrated', difficulty_final_score: 39,
+      difficulty_label: '正式难度不应出现', difficulty_total_score: '38.75',
+    }
+    server.use(http.get(`${BASE}/questions/:id/metadata`, () => HttpResponse.json({
+      ...metadata, has_metadata: true, dimensions: {
+        knowledge: { ...dimension, review_status: 'confirmed', applicability: 'current', current_assessment: confirmed,
+          entries: [{ stable_id: 'hs.sequence', role: 'core', category: 'knowledge', sub_question: '2' }],
+          latest_suggestion: { ...confirmed, id: 'new' } },
+        difficulty: { ...dimension, review_status: 'confirmed', applicability: 'current', current_assessment: confirmed, calibration_status: 'uncalibrated' },
+      },
+    })))
+    render(<QuestionMetadataPanel question={question} onQuestionChanged={changed} />)
+    await userEvent.click(await screen.findByRole('button', { name: /已确认 1 项核心知识.*已确认难度 39/ }))
+    const current = screen.getByRole('region', { name: '当前确认结果' })
+    expect(current).toHaveTextContent('hs.sequence')
+    expect(current).toHaveTextContent('小问 2')
+    expect(current).toHaveTextContent('未校准估计分：39')
+    expect(current).not.toHaveTextContent('正式难度不应出现')
+    expect(screen.getByRole('region', { name: '分析建议' })).not.toHaveTextContent('hs.sequence')
+    expect(creates).toHaveLength(0)
+  })
+
   it('polls to terminal state, renders eight scores and distinct evidence, then stops polling', async () => {
     render(<QuestionMetadataPanel question={question} onQuestionChanged={changed} />)
     await start()

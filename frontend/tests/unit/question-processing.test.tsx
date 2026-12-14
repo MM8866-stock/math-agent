@@ -95,6 +95,21 @@ function serveProcessing(payload: QuestionProcessingDto) {
 }
 
 describe('QuestionProcessingPanel', () => {
+  it('把关键转折关联到实际步骤，过期分析不在折叠摘要中推荐', async () => {
+    const result = { ...card,
+      turning_points: [{ step_id: 'step:1', description: '关键是仅保留共同元素', evidence_refs: ['solution'] }],
+    }
+    serveProcessing(processing({ status: 'ready', run: run({ result }) }))
+    render(<QuestionProcessingPanel question={question()} />)
+    const summary = await screen.findByRole('button', { name: /集合的包含与相等 · 列举法 · 1 步/ })
+    await userEvent.click(summary)
+    expect(screen.getByRole('region', { name: '解题步骤' })).toHaveTextContent('关键是仅保留共同元素')
+    serveProcessing(processing({ status: 'stale', run: run({ status: 'stale', result }) }))
+    await userEvent.click(screen.getByRole('button', { name: '刷新加工状态' }))
+    await screen.findByText('结果已过期')
+    expect(summary).not.toHaveTextContent('列举法')
+  })
+
   it('打开详情只读状态，不自动创建付费任务', async () => {
     const posts: unknown[] = []
     serveProcessing(processing())

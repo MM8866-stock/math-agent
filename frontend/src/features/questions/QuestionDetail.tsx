@@ -7,7 +7,9 @@
 
 import { ArrowLeft, ArrowUpRight, BookOpen, Check, PencilLine, Search } from 'lucide-react'
 import Link from 'next/link'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { StudentPrintButton } from '@/components/StudentPrintButton'
+import printStyles from '../paper-composer/PaperDetail.module.css'
 import { toast } from 'sonner'
 
 import { ConfirmDialog } from '@/components/ConfirmDialog'
@@ -47,6 +49,7 @@ export function QuestionDetail(props: QuestionDetailProps) {
 function QuestionDetailContent({ questionId, ...entry }: QuestionDetailProps) {
   const { fromPaperId } = entry
   const user = useCurrentUser()
+  const questionRef = useRef<HTMLElement>(null)
   const [question, setQuestion] = useState<QuestionDto | null>(null)
   const [papers, setPapers] = useState<QuestionPaperDto[]>([])
   const [duplicates, setDuplicates] = useState<DuplicateCandidateDto[]>([])
@@ -166,7 +169,8 @@ function QuestionDetailContent({ questionId, ...entry }: QuestionDetailProps) {
           <h1 className="shrink-0 font-semibold text-slate-900">{view.title}</h1>
         </div>
         {!editing && (
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
+            <StudentPrintButton contentRef={questionRef} label="打印题面" />
             <button type="button" onClick={() => setEditing('question')}
               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50">
               <PencilLine size={16} />编辑题目
@@ -181,7 +185,7 @@ function QuestionDetailContent({ questionId, ...entry }: QuestionDetailProps) {
       {editing ? (
         <QuestionEditor question={question} saving={saving} focusAnswer={editing === 'answer'} onCancel={() => setEditing(null)} onSave={(payload) => void save(payload)} />
       ) : (
-        <section aria-label="题目内容" className="grid min-w-0 grid-cols-1 gap-y-4 rounded-2xl border border-slate-200 bg-white p-4 shadow-xs sm:grid-cols-[minmax(0,1fr)_auto] sm:gap-x-4 sm:gap-y-5 sm:px-6 sm:py-5">
+        <section ref={questionRef} aria-label="题目内容" className="grid min-w-0 grid-cols-1 gap-y-4 rounded-2xl border border-slate-200 bg-white p-4 shadow-xs sm:grid-cols-[minmax(0,1fr)_auto] sm:gap-x-4 sm:gap-y-5 sm:px-6 sm:py-5">
           <div className="flex flex-wrap items-center gap-3 text-sm font-medium text-slate-600">
             <span className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs ${view.status.tone === 'success' ? 'bg-emerald-50 text-emerald-800' : 'bg-amber-50 text-amber-800'}`}>
               {view.status.tone === 'success' && <Check size={14} />}{view.status.label}
@@ -198,19 +202,21 @@ function QuestionDetailContent({ questionId, ...entry }: QuestionDetailProps) {
           </div>
           <div className="col-span-full min-w-0 space-y-4">
             <QuestionSources papers={papers} current={sourcePaper} />
-            {layout.render('stem_text', '', 'text-base leading-[2.05] text-slate-950 [overflow-wrap:anywhere] sm:text-lg [&_.math-phrase]:inline-block [&_.math-phrase]:max-w-full [&_.math-phrase]:overflow-x-auto [&_.math-phrase]:align-middle [&_.math-phrase]:whitespace-nowrap [&_.katex]:inline-block [&_.katex]:max-w-full [&_.katex]:overflow-x-auto [&_.katex]:align-middle [&_.katex]:text-[1.1em] [&_.katex]:whitespace-nowrap')}
-            {/* 结构化选项（含纯图选项）带配图引用：选项图挂在对应选项下，不在题干网格重复展示。 */}
-            <QuestionOptions
-              value={question.options_json}
-              figures={question.figures}
-              resolveUrl={(figure) => `${API_BASE_URL}/questions/${questionId}/figures/${figure.artifactId}`}
-            />
-            <QuestionFigures
-              value={layout.remaining}
-              role="stem"
-              label="题干配图"
-              resolveUrl={(figure) => `${API_BASE_URL}/questions/${questionId}/figures/${figure.artifactId}`}
-            />
+            <div data-student-question-content className={`${printStyles.studentPaper} ${printStyles.paperQuestions} space-y-4`}>
+              {layout.render('stem_text', '', 'text-base leading-[2.05] text-slate-950 [overflow-wrap:anywhere] sm:text-lg [&_.math-phrase]:inline-block [&_.math-phrase]:max-w-full [&_.math-phrase]:overflow-x-auto [&_.math-phrase]:align-middle [&_.math-phrase]:whitespace-nowrap [&_.katex]:inline-block [&_.katex]:max-w-full [&_.katex]:overflow-x-auto [&_.katex]:align-middle [&_.katex]:text-[1.1em] [&_.katex]:whitespace-nowrap')}
+              {/* 结构化选项（含纯图选项）带配图引用：选项图挂在对应选项下，不在题干网格重复展示。 */}
+              <QuestionOptions
+                value={question.options_json}
+                figures={question.figures?.filter((figure) => figure.role === 'stem')}
+                resolveUrl={(figure) => `${API_BASE_URL}/questions/${questionId}/figures/${figure.artifactId}`}
+              />
+              <QuestionFigures
+                value={layout.remaining}
+                role="stem"
+                label="题干配图"
+                resolveUrl={(figure) => `${API_BASE_URL}/questions/${questionId}/figures/${figure.artifactId}`}
+              />
+            </div>
             {questionFigures(question.figures).some((figure) => !figure.role) ? <p className="mt-4 text-sm text-amber-800">以下配图归属未分类，请对照来源确认。</p> : null}
             <QuestionFigures value={question.figures} role="unclassified" label="未分类配图" resolveUrl={(figure) => `${API_BASE_URL}/questions/${questionId}/figures/${figure.artifactId}`} />
             {question.notes_text?.trim() ? (

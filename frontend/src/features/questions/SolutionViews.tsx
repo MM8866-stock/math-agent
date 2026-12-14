@@ -41,8 +41,8 @@ export function SolutionViews({ question, entry, onAddAnswer }: {
   const [view, setView] = useState(entry.solutionView)
   const [selectedId, setSelectedId] = useState<string>()
   const hasFigure = questionFigures(question.figures).some((figure) => figure.role === 'solution')
-  const hasContent = hasFigure || [question.answer_text, question.analysis_text, question.solution_text, question.key_point_text]
-    .some((text) => text?.trim())
+  const content = solutionFields(question)
+  const hasContent = hasFigure || content.length > 0
 
   // 仅无结构化解答时提前确认是否还有原图。正文和图片仍需展开才展示。
   const checkSource = expanded || !hasContent
@@ -75,7 +75,9 @@ export function SolutionViews({ question, entry, onAddAnswer }: {
     }
   }
 
-  const activeView = view ?? (sources?.items.length ? 'original' : 'ai')
+  const hasOriginal = Boolean(sources?.items.length) || content.some((item) => item.group === 'original')
+  const hasAI = content.some((item) => item.group === 'ai')
+  const activeView = view ?? (hasOriginal ? 'original' : hasAI ? 'ai' : undefined)
   return (
     <>
       <button
@@ -93,9 +95,7 @@ export function SolutionViews({ question, entry, onAddAnswer }: {
             <Retry message="解析来源加载失败" onRetry={() => setFailed(false)} />
           ) : !sources ? (
             <p role="status" className="text-sm text-slate-500">正在加载解析来源…</p>
-          ) : !sources.has_zjw_annotated_source ? (
-            <StructuredSolution question={question} annotated={false} hasFigure={hasFigure} />
-          ) : (
+          ) : sources.has_zjw_annotated_source ? (
             <>
               <div className="flex flex-wrap gap-2">
                 {solutionViews.map(({ value, label }) => (
@@ -110,9 +110,7 @@ export function SolutionViews({ question, entry, onAddAnswer }: {
                   </button>
                 ))}
               </div>
-              {activeView === 'ai' ? (
-                <StructuredSolution question={question} annotated hasFigure={hasFigure} />
-              ) : (
+              {activeView === 'original' && (
                 <OriginalSolution
                   questionId={question.id}
                   entry={entry}
@@ -122,6 +120,17 @@ export function SolutionViews({ question, entry, onAddAnswer }: {
                 />
               )}
             </>
+          ) : null}
+          {sources && !sources.has_zjw_annotated_source && !hasContent && (
+            <p className="text-sm text-slate-500">暂未收录答案与解析</p>
+          )}
+          {(sources || failed) && (
+            <StructuredSolution
+              question={question}
+              content={content}
+              annotated={Boolean(sources?.has_zjw_annotated_source)}
+              view={sources?.has_zjw_annotated_source ? activeView : undefined}
+            />
           )}
         </div>
       )}
@@ -204,60 +213,73 @@ function Retry({ message, onRetry }: { message: string; onRetry: () => void }) {
   )
 }
 
-function StructuredSolution({ question, annotated, hasFigure }: { question: QuestionDto; annotated: boolean; hasFigure: boolean }) {
-  const answer = question.answer_text?.trim()
-  const analysis = question.analysis_text?.trim()
-  const solution = question.solution_text?.trim()
-  const keyPoint = question.key_point_text?.trim()
-  const layout = questionPresentation(question, {
-    resolveUrl: (figure) => `${API_BASE_URL}/questions/${question.id}/figures/${figure.artifactId}`,
+const fields = [
+  ['answer', 'answer_text', '答案'],
+  ['analysis', 'analysis_text', '思路'],
+  ['solution', 'solution_text', '详解'],
+  ['key_point', 'key_point_text', '点睛'],
+] as const
+
+function solutionFields(question: QuestionDto) {
+  return fields.flatMap(([key, field, label]) => {
+    if (!question[field]?.trim()) return []
+    const entry = question.content_provenance?.[key]
+    // 后端已校验字段哈希。历史数据缺少来源证据时，不根据试卷类型或正文推断。
+    const provenance = typeof entry?.content_hash === 'string' && entry.content_hash.trim() ? entry : null
+    const source = provenance?.source
+    const group = source === 'original' ? 'original' : source === 'ai_generated' ? 'ai' : 'other'
+    return [{ field, label, group, provenance }]
   })
-  if (!answer && !analysis && !solution && !keyPoint && !hasFigure) {
-    if (!annotated) return <p className="text-sm text-slate-500">暂未收录答案与解析</p>
-    return <p className="text-sm text-slate-500">暂无 AI 生成解析</p>
-  }
-  const containerClass = answer && (solution || hasFigure) && !analysis && !keyPoint ? 'grid gap-4 md:grid-cols-2' : 'grid gap-4'
+}
+
+function StructuredSolution({ question, content, view, annotated }: {
+  question: QuestionDto
+  content: ReturnType<typeof solutionFields>
+  view?: SolutionEntry['solutionView']
+  annotated: boolean
+}) {
+  const resolveUrl = (figure: { artifactId: string }) => `${API_BASE_URL}/questions/${question.id}/figures/${figure.artifactId}`
+  const layout = questionPresentation(question, { resolveUrl })
+  const groups = [
+    ['ai', 'AI 自动生成解析'],
+    ['original', '原解析（原文识别）'],
+    ['other', '其他解答'],
+  ] as const
   return (
-    <div className={containerClass}>
-      {answer && (
-        <div className="min-w-0 rounded-lg bg-slate-50 p-4">
-          <h2 className="flex flex-wrap items-center gap-2 text-sm font-semibold">
-            答案{!annotated && <ContentProvenance provenance={question.content_provenance?.answer} />}
-          </h2>
-          {layout.render('answer_text', '暂无答案', 'mt-2 text-sm')}
-        </div>
-      )}
-      {analysis ? (
-        <div className="min-w-0 rounded-lg bg-slate-50 p-4">
-          <h2 className="flex flex-wrap items-center gap-2 text-sm font-semibold">
-            分析{!annotated && <ContentProvenance provenance={question.content_provenance?.analysis} />}
-          </h2>
-          {layout.render('analysis_text', '', 'mt-2 text-sm')}
-        </div>
-      ) : null}
-      {(solution || hasFigure) && (
-        <div className="min-w-0 rounded-lg bg-slate-50 p-4">
-          <h2 className="flex flex-wrap items-center gap-2 text-sm font-semibold">
-            解析{!annotated && <ContentProvenance provenance={question.content_provenance?.solution} />}
-          </h2>
-          {solution && layout.render('solution_text', '', 'mt-2 text-sm')}
-          <QuestionFigures
-            value={layout.remaining}
-            role="solution"
-            label="解析配图"
-            imageLabel={annotated ? '解析配图' : undefined}
-            resolveUrl={(figure) => `${API_BASE_URL}/questions/${question.id}/figures/${figure.artifactId}`}
-          />
-        </div>
-      )}
-      {keyPoint ? (
-        <div className="min-w-0 rounded-lg bg-slate-50 p-4">
-          <h2 className="flex flex-wrap items-center gap-2 text-sm font-semibold">
-            点睛{!annotated && <ContentProvenance provenance={question.content_provenance?.key_point} />}
-          </h2>
-          {layout.render('key_point_text', '', 'mt-2 text-sm')}
-        </div>
-      ) : null}
-    </div>
+    <>
+      {groups.map(([group, title]) => {
+        if (view && group !== view && group !== 'other') return null
+        const items = content.filter((item) => item.group === group)
+        if (!items.length) {
+          return group === 'ai' && view === 'ai'
+            ? <p key={group} className="text-sm text-slate-500">暂无 AI 生成解析</p> : null
+        }
+        return (
+          <section key={group} aria-label={title} className="min-w-0 space-y-2">
+            <h3 className="text-sm font-semibold text-slate-900">{title}</h3>
+            <div className="divide-y divide-slate-200 rounded-lg bg-slate-50 px-4">
+              {items.map(({ field, label, provenance }) => (
+                <div key={field} className="min-w-0 py-3">
+                  <h4 className="flex flex-wrap items-center gap-2 text-sm font-medium text-slate-700">
+                    {label}
+                    {group === 'other' && provenance?.source !== 'human'
+                      ? <span className="text-xs font-normal text-slate-500">来源未知</span>
+                      : <ContentProvenance provenance={provenance} />}
+                  </h4>
+                  {layout.render(field, '', 'mt-2 text-sm')}
+                </div>
+              ))}
+            </div>
+          </section>
+        )
+      })}
+      <QuestionFigures
+        value={layout.remaining}
+        role="solution"
+        label="解析配图"
+        imageLabel={annotated ? '解析配图' : undefined}
+        resolveUrl={resolveUrl}
+      />
+    </>
   )
 }
