@@ -19,6 +19,7 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool
 
+from app.api.dependencies import Identity, UserRole
 from app.clients.split_constants import VISION_PURPOSE
 from app.config import settings
 from app.models import (
@@ -48,8 +49,11 @@ from app.services.imports.ai_review_transcription_v7 import TRANSCRIPTION_V7_SCH
 from app.services.imports.artifacts import get_or_create_artifact
 from app.services.imports.limits import MAX_ASSET_BYTES
 from app.services.imports.recognition import PIPELINE_ZJW_QUESTION
+from app.services.questions.fingerprint import question_fingerprint
+from app.services.questions.review import approve_candidate, update_candidate
 from app.services.questions.source_review import content_hash_of
 from app.services.zjw import question_llm as pipeline
+from app.services.zjw import solution_backfill as backfill_svc
 from app.services.zjw.question_fetch import ZjwQuestionFetchError
 from app.services.zjw.restrictions import KNOWN_RATE_LIMIT_ANSWER_IMAGE_SHA256
 from app.services.zjw.solution_backfill import (
@@ -61,6 +65,7 @@ from app.services.zjw.solution_backfill import (
     get_backfill_status,
     reset_backfill_circuit,
     run_backfill_tick,
+    sync_backfilled_published_question,
     update_backfill_config,
 )
 from app.services.zjw.solution_figure_detection import (
@@ -215,6 +220,137 @@ def test_celery_beat_registers_backfill_tick_schedule():
     assert schedule["tick-zjw-solution-backfill"]["task"] == "app.tasks.tick_zjw_solution_backfill"
     assert schedule["tick-zjw-solution-backfill"]["schedule"] == 30.0
     assert "app.tasks.zjw_solution_backfill_tasks" in celery_app.conf.include
+
+
+def test_sync_backfilled_published_question_handles_unpublished_and_published(monkeypatch):
+    """未发布题目不触发回写；已发布题目补解析通过后原地同步答案、四栏解析、配图与来源。"""
+    job_id = uuid.uuid4()
+    cand_id = uuid.uuid4()
+    question_id = uuid.uuid4()
+    artifact_id = uuid.uuid4()
+    job = SimpleNamespace(id=job_id)
+
+    sol_fig = {"artifact_id": str(artifact_id), "path": "/api/v1/x", "role": "solution"}
+    cand = SimpleNamespace(
+        id=cand_id,
+        import_job_id=job_id,
+        source_order=1,
+        question_type="subjective",
+        stem_text="原题题干",
+        options_json=None,
+        answer_text="A",
+        analysis_text="新增分析",
+        solution_text="新增详解",
+        key_point_text="新增点睛",
+        notes_text="新增备注",
+        formulas=None,
+        figures=[sol_fig],
+        content_fingerprint="f" * 64,
+        split_evidence={
+            "question_key": "q0001",
+            "bundle_hash": "b" * 64,
+            "content_hash": "c" * 64,
+            "zjw_solution_backfill": {
+                "question_key": "q0001",
+                "bundle_hash": "b" * 64,
+                "answer_artifact_id": str(artifact_id),
+                "answer_sha256": "a" * 64,
+            },
+        },
+    )
+
+    class _EmptyDb:
+        def scalar(self, *_a, **_k):
+            return None
+
+    assert sync_backfilled_published_question(_EmptyDb(), job, cand) == (None, False)  # type: ignore[arg-type]
+
+    pq = SimpleNamespace(question_id=question_id, source_evidence={"bundle_hash": "0" * 64})
+    question = SimpleNamespace(
+        id=question_id,
+        question_type="subjective",
+        stem_text="原题题干",
+        options_json=None,
+        answer_text=None,
+        analysis_text=None,
+        solution_text=None,
+        key_point_text=None,
+        notes_text=None,
+        formulas=None,
+        figures=None,
+        content_fingerprint="1" * 64,
+        content_provenance=None,
+        embedding_trace_id=None,
+        reviewed_by=None,
+        reviewed_at=None,
+        updated_by=None,
+    )
+    answer_artifact = SimpleNamespace(id=artifact_id, import_job_id=job_id)
+
+    class _FakeDb:
+        def __init__(self) -> None:
+            self.added: list[object] = []
+            self.executed: list[object] = []
+            self.flushed = False
+            self._scalar_calls = 0
+
+        def scalar(self, *_a, **_k):
+            self._scalar_calls += 1
+            return pq if self._scalar_calls == 1 else None
+
+        def get(self, model, ident, **_k):
+            if model is Question and ident == question_id:
+                return question
+            if model is ProcessingArtifact and ident == artifact_id:
+                return answer_artifact
+            return None
+
+        def execute(self, stmt):
+            self.executed.append(stmt)
+
+        def add(self, obj):
+            self.added.append(obj)
+
+        def flush(self):
+            self.flushed = True
+
+    fake_db = _FakeDb()
+    replaced_refs: list[tuple] = []
+    marked: list[object] = []
+    monkeypatch.setattr(backfill_svc, "validate_question_figures_sync", lambda _db, figs, **_k: figs)
+    monkeypatch.setattr(backfill_svc, "require_option_figure_binding", lambda *_a, **_k: None)
+    monkeypatch.setattr(backfill_svc, "options_for_question", lambda _c, _f: None)
+    monkeypatch.setattr(backfill_svc, "candidate_content_provenance", lambda _c: {"answer": {"source": "original"}})
+    monkeypatch.setattr(
+        backfill_svc,
+        "replace_question_figure_references_sync",
+        lambda _db, *, question_id, figures: replaced_refs.append((question_id, figures)),
+    )
+    monkeypatch.setattr(backfill_svc, "mark_embedding_content_changed", marked.append)
+
+    synced_q, changed = sync_backfilled_published_question(fake_db, job, cand, actor_user_id=USER_ID)  # type: ignore[arg-type]
+    assert synced_q is question
+    assert changed is True
+    assert fake_db.flushed is True
+    assert question.answer_text == "A"
+    assert question.analysis_text == "新增分析"
+    assert question.solution_text == "新增详解"
+    assert question.key_point_text == "新增点睛"
+    assert question.notes_text == "新增备注"
+    assert question.figures == [sol_fig]
+    assert question.reviewed_by == USER_ID
+    assert question.updated_by == USER_ID
+    assert pq.source_evidence["bundle_hash"] == "b" * 64
+    assert marked == [question]
+    assert len(fake_db.executed) == 1
+    assert replaced_refs == [(question_id, [sol_fig])]
+    assert len(fake_db.added) == 1
+    source_row = fake_db.added[0]
+    assert isinstance(source_row, QuestionSolutionSource)
+    assert source_row.question_id == question_id
+    assert source_row.artifact_id == artifact_id
+    assert source_row.bundle_hash == "b" * 64
+    assert source_row.image_sha256 == "a" * 64
 
 
 # ------------------------------------------------------------------ PostgreSQL 集成测试
@@ -515,6 +651,12 @@ def _seed_zjw_candidate(
         hard_gate_failed=False,
     )
     cand.split_evidence["content_hash"] = content_hash_of(cand)
+    cand.content_fingerprint = question_fingerprint({
+        "question_type": cand.question_type,
+        "stem_text": cand.stem_text,
+        "options_json": cand.options_json,
+        "formulas": None,
+    })
     db.add(cand)
     db.flush()
 
@@ -532,8 +674,7 @@ def _seed_zjw_candidate(
             key_point_text=None,
             figures=figures,
             created_by_job_id=job.id,
-            source_paper_id=paper.id,
-            content_hash=cand.split_evidence["content_hash"],
+            content_fingerprint=cand.content_fingerprint,
         )
         db.add(published)
         db.flush()
@@ -905,3 +1046,95 @@ async def test_integration_zjw_backfill_settings_api_endpoints(client, unauthent
     reset_resp = await client.post("/api/v1/settings/zjw-solution-backfill/reset-circuit")
     assert reset_resp.status_code == 200
     assert reset_resp.json()["circuit_state"] == "closed"
+
+
+@pytest.mark.asyncio
+async def test_integration_human_approval_of_backfilled_published_question_updates_formal_question(db, db_session):
+    """已入库无解析题目在慢补转人工后，人工修改并点通过时原地同步正式题与来源，不报内容冲突。"""
+    _seed_model_binding(db, purpose=VISION_PURPOSE, model_id="test/vision")
+    review_binding = _seed_model_binding(db, purpose="question_review", model_id="test/review")
+    bogus_sha = next(iter(KNOWN_RATE_LIMIT_ANSWER_IMAGE_SHA256))
+
+    job, paper, cand, published = _seed_zjw_candidate(
+        db,
+        paper_title="误放行待人工修订卷",
+        source_url=URL_PAPER_2,
+        edition="annotated",
+        qid="456",
+        rate_limited_digest=bogus_sha,
+        candidate_status=CandidateStatus.approved,
+        publish_question=True,
+    )
+    assert published is not None
+    job.stage_outputs["question_review"] = {
+        "status": "finalized",
+        "current_result_replaced": True,
+        "publication_only": False,
+    }
+    paper.current_result_job_id = job.id
+    db.commit()
+
+    class _SuccessFetcher:
+        def fetch_answer(self, detail_url, _html, _cookie):
+            assert detail_url == DETAIL_456
+            return _png(400, 400, shade=(0.95, 0.95, 0.95))
+
+    res = run_backfill_tick(
+        db,
+        force_once=True,
+        fetcher=_SuccessFetcher(),
+        gateway=_FakeVisionGateway({
+            "source_blocked": None,
+            "answer": "4",
+            "analysis": "AI 分析。",
+            "solution": "AI 解析。",
+            "key_point": "AI 点睛。",
+            "notes_text": "",
+            SOLUTION_FIGURE_FIELD: {"status": "none", "regions": []},
+        }),
+        mineru_locator=lambda _p, _b: {"status": "none", "regions": []},
+        reviewer=_fake_v7_reviewer(mutate_stem=True),
+        review_binding=review_binding,
+        secondary_skip_reason="disabled",
+        cookie_header_override="user_token=ok; bankId=11",
+    )
+    assert res["candidate_status"] == "review_required"
+
+    # AI 审核未通过时，正式题必须保持无解析原状，不被未审核内容污染
+    db.expire_all()
+    pub_before = db.get(Question, published.id)
+    assert pub_before is not None
+    assert pub_before.answer_text is None
+    assert pub_before.solution_text is None
+
+    # 人工在审核中心修订解析并点击通过
+    identity = Identity(user_id=USER_ID, role=UserRole.admin)
+    cand_async = await db_session.get(QuestionCandidate, cand.id)
+    assert cand_async is not None
+    await update_candidate(
+        db_session,
+        candidate=cand_async,
+        values={"analysis_text": "人工复核分析。", "solution_text": "人工修订完整详解。"},
+        identity=identity,
+    )
+    approved_q, needs_refresh = await approve_candidate(
+        db_session,
+        candidate=cand_async,
+        identity=identity,
+        bundle_hash=(cand_async.split_evidence or {})["bundle_hash"],
+        content_hash=(cand_async.split_evidence or {})["content_hash"],
+    )
+    await db_session.commit()
+
+    assert approved_q is not None and approved_q.id == published.id
+    assert needs_refresh is True
+    assert approved_q.answer_text == "4"
+    assert approved_q.analysis_text == "人工复核分析。"
+    assert approved_q.solution_text == "人工修订完整详解。"
+    assert approved_q.key_point_text == "AI 点睛。"
+    assert approved_q.reviewed_by == USER_ID
+
+    db.expire_all()
+    src = db.scalar(select(QuestionSolutionSource).where(QuestionSolutionSource.candidate_id == cand.id))
+    assert src is not None and src.question_id == published.id
+    assert src.bundle_hash == (cand_async.split_evidence or {})["bundle_hash"]

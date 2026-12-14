@@ -34,10 +34,14 @@ from app.services.questions.figure_references import (
     validate_question_figures,
 )
 from app.services.questions.figure_roles import figures_with_source_roles
-from app.services.questions.publishing import PublishingError, options_for_question, publish_candidate
+from app.services.questions.publishing import (
+    PublishingError, options_for_question, publish_candidate, zjw_formula_content_asset_ids,
+)
+from app.services.imports.recognition import PIPELINE_ZJW_QUESTION
 from app.services.questions.automatic_review import valid_system_decision
 from app.services.questions.source_review import (
     _LOCKED_REVIEWS,
+    ZJW_FORMULA_UNCONFIRMED,
     _remember_locked_review,
     approval_blockers,
     assert_mineru_actor,
@@ -673,12 +677,18 @@ def _copy_candidate_content(candidate, question, *, figures):
         "stem_text",
         "options_json",
         "answer_text",
+        "analysis_text",
         "solution_text",
+        "key_point_text",
         "notes_text",
         "formulas",
         "content_fingerprint",
     ):
-        value = getattr(candidate, field, None) if field == "notes_text" else getattr(candidate, field)
+        value = (
+            getattr(candidate, field, None)
+            if field in {"analysis_text", "key_point_text", "notes_text"}
+            else getattr(candidate, field)
+        )
         if field == "options_json":
             value = options_for_question(candidate, figures)
         setattr(question, field, value)
@@ -699,13 +709,14 @@ def _load_bundle_with_context(sync, job, candidate, *, expected_hash):
 
 async def _approve_mineru_candidate(db, *, candidate, job, identity, bundle_hash, content_hash, locked=None):
     assert_review_tokens(candidate, bundle_hash, content_hash)
-    blockers = approval_blockers(candidate)
+    blockers = approval_blockers(candidate, human_formula_review=True)
     if blockers:
         raise BusinessError(
             ErrorCode.VALIDATION_ERROR,
             "Candidate content is not ready for approval: " + ", ".join(blockers),
         )
-    def _load_bundle(sync):
+
+    def _load_bundle(sync) -> list[str]:
         from app.services.questions.zjw_formula_confirmation import require_current_stem_formula_confirmation
 
         current = locked if locked is not None and locked.matches(sync, job.id, identity=identity) else None
@@ -717,8 +728,15 @@ async def _approve_mineru_candidate(db, *, candidate, job, identity, bundle_hash
             except ValueError as exc:
                 raise BusinessError(ErrorCode.VALIDATION_ERROR, str(exc)) from exc
         require_current_stem_formula_confirmation(sync, fresh, candidate, bundle)
+        evidence = candidate.split_evidence or {}
+        if (
+            bundle.get("source_type") == "zjw_question"
+            and ZJW_FORMULA_UNCONFIRMED in (evidence.get("problems") or [])
+        ):
+            return sorted(zjw_formula_content_asset_ids(bundle, evidence))
+        return []
 
-    await db.run_sync(_load_bundle)
+    confirmed_formula_ids = await db.run_sync(_load_bundle)
     evidence = candidate.split_evidence or {}
     approval = evidence.get("system_approval") if valid_system_decision(candidate, job) else evidence.get("human_approval") or {}
     if (
@@ -726,14 +744,30 @@ async def _approve_mineru_candidate(db, *, candidate, job, identity, bundle_hash
         and approval.get("decision") == "approve"
         and approval.get("content_hash") == content_hash
     ):
+        backfill_refreshed = False
+        if (
+            (job.stage_inputs or {}).get("pipeline_version") == PIPELINE_ZJW_QUESTION
+            and isinstance(evidence.get("zjw_solution_backfill"), dict)
+        ):
+            def _sync_backfilled(sync) -> bool:
+                from app.services.zjw.solution_backfill import sync_backfilled_published_question
+
+                current = locked if locked is not None and locked.matches(sync, job.id, identity=identity) else None
+                fresh = current.job if current is not None else sync.get(ImportJob, job.id, populate_existing=True)
+                _, refreshed = sync_backfilled_published_question(
+                    sync, fresh, candidate, actor_user_id=identity.user_id,
+                )
+                return refreshed
+
+            backfill_refreshed = await db.run_sync(_sync_backfilled)
         # 已通过的单题不再提前建题；重复提交只复核整卷是否可以定稿。
         published_id = evidence.get("published_question_id")
         if published_id:
             question = await db.get(Question, uuid.UUID(str(published_id)))
-            if question is not None and comparable_content_hash(question) != comparable_content_hash(candidate):
+            if question is not None and comparable_content_hash(question, source=candidate) != comparable_content_hash(candidate):
                 raise BusinessError(ErrorCode.VERSION_CONFLICT, "Published question content hash conflict")
         await db.run_sync(lambda sync: finalize_reviewed_import(sync, job.id, _locked=locked))
-        return await linked_question(db, candidate.id), False
+        return await linked_question(db, candidate.id), backfill_refreshed
     granted = human_approval_payload(
         candidate,
         actor_user_id=identity.user_id,
@@ -741,8 +775,14 @@ async def _approve_mineru_candidate(db, *, candidate, job, identity, bundle_hash
         bundle_hash=bundle_hash,
         content_hash=content_hash,
     )
+    # 公式分类不在内容哈希中，冻结批准时核对的图片 ID 供定稿使用。
+    formula_confirmation = {"confirmed_formula_figure_ids": confirmed_formula_ids} if confirmed_formula_ids else {}
+    granted.update(formula_confirmation)
+
+    backfill_needs_refresh = False
 
     def _approve(sync):
+        nonlocal backfill_needs_refresh
         current = locked if locked is not None and locked.matches(sync, job.id, identity=identity) else None
         fresh = current.job if current is not None else locked_review_job(sync, job.id)
         if getattr(fresh, "cancel_requested", False) or fresh.status == ImportJobStatus.cancelled:
@@ -753,6 +793,15 @@ async def _approve_mineru_candidate(db, *, candidate, job, identity, bundle_hash
         candidate.reviewed_by = identity.user_id
         candidate.reviewed_at = now
         sync.flush()
+        if (
+            (fresh.stage_inputs or {}).get("pipeline_version") == PIPELINE_ZJW_QUESTION
+            and isinstance((candidate.split_evidence or {}).get("zjw_solution_backfill"), dict)
+        ):
+            from app.services.zjw.solution_backfill import sync_backfilled_published_question
+
+            _, backfill_needs_refresh = sync_backfilled_published_question(
+                sync, fresh, candidate, actor_user_id=identity.user_id,
+            )
         # 整卷全部活动题通过后，由终审一次性建题并登记试卷关系。
         finalization_lock = current.after_candidate_write(sync) if current is not None else None
         finalize_reviewed_import(sync, fresh.id, _locked=finalization_lock)
@@ -766,10 +815,10 @@ async def _approve_mineru_candidate(db, *, candidate, job, identity, bundle_hash
         action="review.approved",
         question_id=question.id if question is not None else None,
         paper_id=job.paper_id,
-        evidence={"route": "human", "bundle_hash": bundle_hash, "content_hash": content_hash},
+        evidence={"route": "human", "bundle_hash": bundle_hash, "content_hash": content_hash, **formula_confirmation},
     )
     await db.flush()
-    return question, False
+    return question, backfill_needs_refresh
 
 
 async def _link_mineru_duplicate(db, *, candidate, question_id, identity, bundle_hash, content_hash):

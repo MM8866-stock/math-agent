@@ -24,7 +24,7 @@ import uuid
 from zoneinfo import ZoneInfo
 
 import httpx
-from sqlalchemy import and_, case, exists, func, literal, or_, select, text
+from sqlalchemy import and_, case, delete, exists, func, literal, or_, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -41,6 +41,7 @@ from app.models import (
     ProcessingArtifact,
     Question,
     QuestionCandidate,
+    QuestionEmbedding,
     QuestionSolutionSource,
     ZjwSolutionBackfillConfig,
     ZjwSolutionBackfillRun,
@@ -54,12 +55,15 @@ from app.services.imports.limits import MAX_ASSET_BYTES, MAX_QUESTION_IMAGE_BYTE
 from app.services.imports.recognition import PIPELINE_ZJW_QUESTION, load_frozen_model, resolve_binding_sync
 from app.services.imports.stages.prepare_pdf import ImportStageError
 from app.services.questions.content_provenance import candidate_content_provenance, field_content_hash
+from app.services.questions.embeddings import mark_embedding_content_changed
 from app.services.questions.figure_duplicates import effective_figures
 from app.services.questions.figure_references import (
     replace_question_figure_references_sync,
     validate_question_figures_sync,
 )
 from app.services.questions.figure_roles import figures_with_source_roles
+from app.services.questions.option_figures import require_option_figure_binding
+from app.services.questions.publishing import options_for_question
 from app.services.questions.solution_figures import (
     crop_solution_part,
     persist_solution_crop,
@@ -106,7 +110,7 @@ from app.services.zjw.solution_figure_detection import (
 )
 from app.services.zjw.solution_mineru import SolutionPage, parse_batch, write_batch
 from app.utils.errors import BusinessError, ErrorCode
-from app.utils.tracing import ensure_entity_trace, get_trace_id, new_trace_id
+from app.utils.tracing import get_trace_id, new_trace_id
 
 logger = logging.getLogger(__name__)
 
@@ -841,60 +845,121 @@ def _materialize_crops_for_backfill(
         return uncertain_solution_figures("crop_unavailable"), [], []
 
 
-def _sync_published_question(
+def _backfill_content_changed(question: Question, candidate: QuestionCandidate, *, next_options, figures) -> bool:
+    return any((
+        question.question_type != candidate.question_type,
+        question.stem_text != candidate.stem_text,
+        question.options_json != next_options,
+        question.answer_text != candidate.answer_text,
+        question.analysis_text != candidate.analysis_text,
+        question.solution_text != candidate.solution_text,
+        question.key_point_text != candidate.key_point_text,
+        question.notes_text != candidate.notes_text,
+        question.formulas != candidate.formulas,
+        question.figures != figures,
+    ))
+
+
+def sync_backfilled_published_question(
     db: Session,
     job: ImportJob,
     candidate: QuestionCandidate,
     *,
-    answer_artifact: ProcessingArtifact,
-    bundle: dict,
-    answer_sha256: str,
-    question_key: str,
-) -> uuid.UUID | None:
+    actor_user_id: uuid.UUID | None = None,
+) -> tuple[Question | None, bool]:
+    """将已完成慢补解析（且已审核通过）的候选题原地同步至正式题表与解析来源表。"""
+    evidence = dict(candidate.split_evidence or {})
     pq = db.scalar(select(PaperQuestion).where(PaperQuestion.candidate_id == candidate.id).with_for_update())
-    if pq is None:
-        return None
-    question = db.get(Question, pq.question_id, with_for_update=True, populate_existing=True)
+    target_question_id = pq.question_id if pq is not None else None
+    if target_question_id is None and evidence.get("published_question_id"):
+        try:
+            target_question_id = uuid.UUID(str(evidence["published_question_id"]))
+        except (TypeError, ValueError):
+            target_question_id = None
+    if target_question_id is None:
+        return None, False
+
+    question = db.get(Question, target_question_id, with_for_update=True, populate_existing=True)
     if question is None:
-        return None
+        return None, False
+
     figures = validate_question_figures_sync(
         db,
-        effective_figures(figures_with_source_roles(candidate.figures, candidate.split_evidence)),
+        effective_figures(figures_with_source_roles(candidate.figures, evidence)),
         import_job_id=candidate.import_job_id,
     )
+    require_option_figure_binding(candidate.options_json, figures)
+    next_options = options_for_question(candidate, figures)
+    changed = _backfill_content_changed(question, candidate, next_options=next_options, figures=figures)
+
+    question.question_type = candidate.question_type
+    question.stem_text = candidate.stem_text
+    question.options_json = next_options
     question.answer_text = candidate.answer_text
-    question.analysis_text = candidate.analysis_text
+    question.analysis_text = getattr(candidate, "analysis_text", None)
     question.solution_text = candidate.solution_text
-    question.key_point_text = candidate.key_point_text
-    question.notes_text = candidate.notes_text
+    question.key_point_text = getattr(candidate, "key_point_text", None)
+    question.notes_text = getattr(candidate, "notes_text", None)
+    question.formulas = candidate.formulas
+    if getattr(candidate, "content_fingerprint", None):
+        question.content_fingerprint = candidate.content_fingerprint
     question.content_provenance = candidate_content_provenance(candidate)
     question.figures = figures
     replace_question_figure_references_sync(db, question_id=question.id, figures=figures)
 
-    existing_source = db.scalar(
-        select(QuestionSolutionSource)
-        .where(QuestionSolutionSource.candidate_id == candidate.id)
-        .with_for_update()
-    )
-    if existing_source is not None:
-        existing_source.question_id = question.id
-        existing_source.artifact_id = answer_artifact.id
-        existing_source.question_key = question_key
-        existing_source.bundle_hash = bundle["bundle_hash"]
-        existing_source.image_sha256 = answer_sha256
-    else:
-        db.add(
-            QuestionSolutionSource(
-                question_id=question.id,
-                candidate_id=candidate.id,
-                artifact_id=answer_artifact.id,
-                question_key=question_key,
-                bundle_hash=bundle["bundle_hash"],
-                image_sha256=answer_sha256,
-            )
+    if pq is not None:
+        pq.source_evidence = {
+            **dict(pq.source_evidence or {}),
+            "bundle_hash": evidence.get("bundle_hash"),
+            "content_hash": evidence.get("content_hash"),
+        }
+
+    if changed:
+        mark_embedding_content_changed(question)
+        db.execute(delete(QuestionEmbedding).where(QuestionEmbedding.question_id == question.id))
+
+    if actor_user_id is not None:
+        now = _utcnow()
+        question.reviewed_by = actor_user_id
+        question.reviewed_at = now
+        question.updated_by = actor_user_id
+
+    meta = evidence.get("zjw_solution_backfill")
+    if isinstance(meta, dict) and meta.get("answer_artifact_id"):
+        try:
+            artifact_uuid = uuid.UUID(str(meta["answer_artifact_id"]))
+        except (TypeError, ValueError) as exc:
+            raise BusinessError(ErrorCode.VERSION_CONFLICT, "补解析来源产物标识无效") from exc
+        answer_artifact = db.get(ProcessingArtifact, artifact_uuid)
+        if answer_artifact is None or answer_artifact.import_job_id != job.id:
+            raise BusinessError(ErrorCode.VERSION_CONFLICT, "补解析来源产物归属不一致")
+        question_key = str(meta.get("question_key") or evidence.get("question_key") or f"q{candidate.source_order:04d}")
+        bundle_hash = str(meta.get("bundle_hash") or evidence.get("bundle_hash") or "")
+        answer_sha256 = str(meta.get("answer_sha256") or "")
+        existing_source = db.scalar(
+            select(QuestionSolutionSource)
+            .where(QuestionSolutionSource.candidate_id == candidate.id)
+            .with_for_update()
         )
+        if existing_source is not None:
+            existing_source.question_id = question.id
+            existing_source.artifact_id = answer_artifact.id
+            existing_source.question_key = question_key
+            existing_source.bundle_hash = bundle_hash
+            existing_source.image_sha256 = answer_sha256
+        else:
+            db.add(
+                QuestionSolutionSource(
+                    question_id=question.id,
+                    candidate_id=candidate.id,
+                    artifact_id=answer_artifact.id,
+                    question_key=question_key,
+                    bundle_hash=bundle_hash,
+                    image_sha256=answer_sha256,
+                )
+            )
     db.flush()
-    return question.id
+    return question, changed
 
 
 def _dispatch_question_embedding(question_id: uuid.UUID | None) -> None:
@@ -964,7 +1029,6 @@ def run_backfill_tick(
     cookie_header_override: str | None = None,
 ) -> dict[str, Any]:
     """执行一次严格单并发的组卷网慢补解析周期；满足条件时拉取并核对 1 道题。"""
-    ensure_entity_trace(None)
     now = _utcnow()
     today = current_quota_date(now)
 
@@ -1263,6 +1327,14 @@ def run_backfill_tick(
                     provenance.pop(prov_key, None)
             evidence["content_provenance"] = provenance
             evidence["content_hash"] = content_hash_of(cand_locked)
+            evidence["zjw_solution_backfill"] = {
+                "run_id": str(run_id),
+                "question_key": question_key,
+                "bundle_hash": new_bundle["bundle_hash"],
+                "answer_artifact_id": str(answer_artifact.id),
+                "answer_sha256": answer_sha256,
+                "backfilled_at": _utcnow().isoformat(),
+            }
             cand_locked.split_evidence = evidence
             cand_locked.hard_gate_failed = bool(cleaned_problems)
             cand_locked.status = CandidateStatus.review_required
@@ -1290,15 +1362,12 @@ def run_backfill_tick(
                     "approved_at": _utcnow().isoformat(),
                 }
                 cand_locked.split_evidence = approved_ev
-                synced_question_id = _sync_published_question(
+                synced_question, _ = sync_backfilled_published_question(
                     db,
                     job_locked,
                     cand_locked,
-                    answer_artifact=answer_artifact,
-                    bundle=new_bundle,
-                    answer_sha256=answer_sha256,
-                    question_key=question_key,
                 )
+                synced_question_id = synced_question.id if synced_question is not None else None
             else:
                 cand_locked.status = CandidateStatus.review_required
 

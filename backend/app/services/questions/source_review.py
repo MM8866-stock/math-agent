@@ -1085,6 +1085,19 @@ def finalize_reviewed_import(
                     or question.quality_status is not QuestionQuality.active
                 ):
                     raise BusinessError(ErrorCode.DRAFT_NOT_PUBLISHABLE, "AI approved question no longer matches its publication")
+                if (
+                    zjw
+                    and candidate.status is CandidateStatus.approved
+                    and isinstance(evidence.get("zjw_solution_backfill"), dict)
+                    and comparable_content_hash(question, source=candidate) != comparable_content_hash(candidate)
+                ):
+                    from app.services.zjw.solution_backfill import sync_backfilled_published_question
+
+                    synced_question, _ = sync_backfilled_published_question(
+                        db, job, candidate, actor_user_id=candidate.reviewed_by,
+                    )
+                    if synced_question is not None:
+                        question = synced_question
                 if candidate.status is CandidateStatus.approved and comparable_content_hash(question, source=candidate) != comparable_content_hash(candidate):
                     raise BusinessError(ErrorCode.VERSION_CONFLICT, "Published question content hash conflict")
                 accepted.append((candidate, question))
