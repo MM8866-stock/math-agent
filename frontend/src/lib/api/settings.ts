@@ -95,9 +95,83 @@ export async function renewZjwSession() {
   return data
 }
 
-/** 在后台异步打开有界面组卷网登录窗口，立即返回最新运行状态。 */
+/** 组卷网网页内嵌交互登录支持转发的受控输入事件。 */
+export type ZjwLoginInputEvent =
+  | {
+      type: 'mouse_move' | 'mouse_down' | 'mouse_up'
+      x: number
+      y: number
+      button?: 'left' | 'middle' | 'right'
+    }
+  | {
+      type: 'wheel'
+      x?: number
+      y?: number
+      delta_x: number
+      delta_y: number
+    }
+  | { type: 'key_press'; key: string }
+  | { type: 'insert_text'; text: string }
+  | { type: 'select_all' | 'reload' }
+
+/** 组卷网内嵌登录画面帧拉取结果。 */
+export interface ZjwLoginFrameResult {
+  status: 'frame' | 'unchanged' | 'ended'
+  seq: number
+  blob: Blob | null
+  active: boolean
+}
+
+/** 在后台异步启动受控无头组卷网登录推流会话，立即返回最新运行状态。 */
 export async function startZjwLogin() {
   const { data } = await api.post<ZjwSessionDto>('/settings/zjw-session/login')
+  return data
+}
+
+/** 长轮询读取组卷网内嵌登录画面的最新 JPEG 帧。 */
+export async function fetchZjwLoginFrame(
+  since: number,
+  signal?: AbortSignal,
+): Promise<ZjwLoginFrameResult> {
+  const res = await api.get<Blob>('/settings/zjw-session/login/frame', {
+    params: { since },
+    signal,
+    responseType: 'blob',
+    timeout: 10000,
+    validateStatus: (code) => code === 200 || code === 204,
+  })
+  const rawSeq = Number.parseInt(String(res.headers['x-zjw-frame-seq'] ?? since), 10)
+  const seq = Number.isFinite(rawSeq) ? rawSeq : since
+  const active = String(res.headers['x-zjw-login-active'] ?? '1') !== '0'
+  if (res.status === 204) {
+    return {
+      status: active ? 'unchanged' : 'ended',
+      seq,
+      blob: null,
+      active,
+    }
+  }
+  return {
+    status: 'frame',
+    seq,
+    blob: res.data,
+    active,
+  }
+}
+
+/** 向受控组卷网登录页面批量转发指针、按键或文本输入事件。 */
+export async function sendZjwLoginInput(events: ZjwLoginInputEvent[], signal?: AbortSignal) {
+  const { data } = await api.post<{ accepted: boolean }>(
+    '/settings/zjw-session/login/input',
+    { events },
+    { signal },
+  )
+  return data
+}
+
+/** 主动中止并关闭当前进行中的组卷网交互登录会话。 */
+export async function cancelZjwLogin() {
+  const { data } = await api.delete<ZjwSessionDto>('/settings/zjw-session/login')
   return data
 }
 

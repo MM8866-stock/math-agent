@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react'
 
 import {
+  cancelZjwLogin,
   checkZjwSession,
   clearZjwCredentials,
   getZjwSession,
@@ -16,6 +17,7 @@ import { useCurrentUser } from '@/lib/auth/useCurrentUser'
 import { toErrorView } from '@/lib/view-models/errors'
 
 import { ZjwCredentialsDialog } from './ZjwCredentialsDialog'
+import { ZjwWebLoginDialog } from './ZjwWebLoginDialog'
 
 const LOGIN_POLL_INTERVAL_MS = 1500
 
@@ -176,6 +178,16 @@ function ZjwSessionCard({ loginPollIntervalMs }: { loginPollIntervalMs: number }
     setNotice('已清除本机保存的组卷网账号凭据。')
   }
 
+  const handleCancelWebLogin = async () => {
+    setError(null)
+    setNotice(null)
+    try {
+      setSession(await cancelZjwLogin())
+    } catch (cause) {
+      setError(`关闭网页登录失败。${toErrorView(cause).message}`)
+    }
+  }
+
   const retryLoad = () => {
     setError(null)
     setNotice(null)
@@ -306,6 +318,12 @@ function ZjwSessionCard({ loginPollIntervalMs }: { loginPollIntervalMs: number }
         <p role="status" className="text-sm text-slate-600">正在读取登录态…</p>
       )}
 
+      <ZjwWebLoginDialog
+        open={loginWindowRunning}
+        reason={session?.interactive_login_reason}
+        onCancel={handleCancelWebLogin}
+      />
+
       <ZjwCredentialsDialog
         open={credentialsOpen}
         credentialsConfigured={Boolean(session?.credentials_configured)}
@@ -369,7 +387,7 @@ function WorkflowGuidance({ session }: { session: ZjwSessionDto }) {
     <div className="space-y-1.5 rounded-lg border border-slate-200 bg-slate-50/70 p-3 text-xs leading-5 text-slate-600">
       <p>
         <strong className="font-medium text-slate-800">一键网页登录：</strong>
-        首次登录或遇到人机验证时，点击「打开网页登录」会在本机弹出组卷网窗口（支持扫码、短信及人工验证）；登录成功后会自动保存登录态并关闭窗口，无需手动确认。
+        首次登录或遇到人机验证时，点击「打开网页登录」会在当前网页弹窗中实时显示组卷网登录画面（支持扫码、短信及人工验证）；登录成功后会自动保存登录态并关闭弹窗，无需手动确认。
       </p>
       <p>
         <strong className="font-medium text-slate-800">本机安全托管账密：</strong>

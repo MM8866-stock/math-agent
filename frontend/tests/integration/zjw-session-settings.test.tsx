@@ -1,4 +1,4 @@
-import { screen, waitFor } from '@testing-library/react'
+import { fireEvent, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { expect, it, vi } from 'vitest'
@@ -113,6 +113,10 @@ it('starts interactive web login, polls until valid convergence, and reports clo
       return HttpResponse.json(current)
     }),
     http.post(`${endpoint}/login`, startLogin),
+    http.get(`${endpoint}/login/frame`, () => new HttpResponse(null, {
+      status: 204,
+      headers: { 'X-Zjw-Login-Active': '1', 'X-Zjw-Frame-Seq': '0' },
+    })),
   )
 
   renderAsAdministrator(<ZjwSessionSettings loginPollIntervalMs={20} />)
@@ -142,6 +146,10 @@ it('starts interactive web login, polls until valid convergence, and reports clo
       interactive_login_reason: '登录窗口已关闭，未完成组卷网登录。',
       interactive_login_finished_at: '2026-12-08T05:05:00Z',
     })),
+    http.get(`${endpoint}/login/frame`, () => new HttpResponse(null, {
+      status: 204,
+      headers: { 'X-Zjw-Login-Active': '0', 'X-Zjw-Frame-Seq': '0' },
+    })),
   )
   await user.click(screen.getByRole('button', { name: '打开网页登录' }))
   expect(await screen.findByText('登录窗口已关闭，未完成组卷网登录。')).toBeVisible()
@@ -157,6 +165,10 @@ it('starts interactive web login, polls until valid convergence, and reports clo
       interactive_login_status: 'timeout',
       interactive_login_reason: '等待组卷网登录超时，登录窗口已自动关闭，请重新尝试。',
       interactive_login_finished_at: '2026-12-08T05:10:00Z',
+    })),
+    http.get(`${endpoint}/login/frame`, () => new HttpResponse(null, {
+      status: 204,
+      headers: { 'X-Zjw-Login-Active': '0', 'X-Zjw-Frame-Seq': '0' },
     })),
   )
   await user.click(screen.getByRole('button', { name: '打开网页登录' }))
@@ -382,6 +394,10 @@ it('retries transient polling failures, allows manual resync after stall, clears
       return HttpResponse.json(succeededState)
     }),
     http.post(`${endpoint}/login`, () => HttpResponse.json(runningState, { status: 202 })),
+    http.get(`${endpoint}/login/frame`, () => new HttpResponse(null, {
+      status: 204,
+      headers: { 'X-Zjw-Login-Active': '1', 'X-Zjw-Frame-Seq': '0' },
+    })),
   )
   const firstCard = renderAsAdministrator(<ZjwSessionSettings loginPollIntervalMs={10} />)
   await user.click(await screen.findByRole('button', { name: '打开网页登录' }))
@@ -400,6 +416,10 @@ it('retries transient polling failures, allows manual resync after stall, clears
       return new HttpResponse(null, { status: 500 })
     }),
     http.post(`${endpoint}/login`, () => HttpResponse.json(runningState, { status: 202 })),
+    http.get(`${endpoint}/login/frame`, () => new HttpResponse(null, {
+      status: 204,
+      headers: { 'X-Zjw-Login-Active': '1', 'X-Zjw-Frame-Seq': '0' },
+    })),
     http.put(`${endpoint}/credentials`, () => new HttpResponse(null, { status: 500 })),
   )
   renderAsAdministrator(<ZjwSessionSettings loginPollIntervalMs={5} />)
@@ -427,4 +447,107 @@ it('retries transient polling failures, allows manual resync after stall, clears
   await renewZjwSession()
   expect(postSpy).toHaveBeenCalledWith('/settings/zjw-session/renew', undefined, { timeout: 75000 })
   postSpy.mockRestore()
+})
+
+it('renders embedded live login canvas, forwards pointer and key inputs, and cancels via DELETE', async () => {
+  const user = userEvent.setup()
+  const runningState: ZjwSessionDto = {
+    ...expired,
+    interactive_login_status: 'running',
+    interactive_login_reason: '组卷网实时登录画面已就绪。',
+    interactive_login_started_at: '2026-12-14T02:00:00Z',
+  }
+  const cancelledState: ZjwSessionDto = {
+    ...expired,
+    interactive_login_status: 'cancelled',
+    interactive_login_reason: '登录窗口已关闭，未完成组卷网登录。',
+    interactive_login_finished_at: '2026-12-14T02:01:00Z',
+  }
+  let current: ZjwSessionDto = expired
+  let frameRequests = 0
+  const receivedInputs: unknown[] = []
+  let cancelCalled = 0
+
+  const createObjSpy = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:zjw-frame-1')
+  const revokeObjSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+
+  try {
+    server.use(
+      http.get(endpoint, () => HttpResponse.json(current)),
+      http.post(`${endpoint}/login`, () => {
+        current = runningState
+        return HttpResponse.json(current, { status: 202 })
+      }),
+      http.get(`${endpoint}/login/frame`, ({ request }) => {
+        frameRequests += 1
+        const url = new URL(request.url)
+        if (url.searchParams.get('since') === '0') {
+          return new HttpResponse(new Uint8Array([0xff, 0xd8, 0xff, 0xe0]), {
+            status: 200,
+            headers: {
+              'Content-Type': 'image/jpeg',
+              'X-Zjw-Frame-Seq': '1',
+              'X-Zjw-Login-Active': '1',
+            },
+          })
+        }
+        return new HttpResponse(null, {
+          status: 204,
+          headers: {
+            'X-Zjw-Frame-Seq': '1',
+            'X-Zjw-Login-Active': current.interactive_login_status === 'running' ? '1' : '0',
+          },
+        })
+      }),
+      http.post(`${endpoint}/login/input`, async ({ request }) => {
+        expect(request.headers.get('X-CSRF-Request')).toBe('1')
+        const body = (await request.json()) as { events: unknown[] }
+        receivedInputs.push(...body.events)
+        return HttpResponse.json({ accepted: true })
+      }),
+      http.delete(`${endpoint}/login`, ({ request }) => {
+        expect(request.headers.get('X-CSRF-Request')).toBe('1')
+        cancelCalled += 1
+        current = cancelledState
+        return HttpResponse.json(current)
+      }),
+    )
+
+    renderAsAdministrator(<ZjwSessionSettings loginPollIntervalMs={50} />)
+    await user.click(await screen.findByRole('button', { name: '打开网页登录' }))
+
+    const dialog = await screen.findByRole('dialog', { name: '组卷网网页登录' })
+    expect(dialog).toBeVisible()
+    const frameImg = await screen.findByAltText('组卷网实时登录画面')
+    expect(frameImg).toHaveAttribute('src', 'blob:zjw-frame-1')
+    expect(frameRequests).toBeGreaterThanOrEqual(1)
+
+    const stage = screen.getByRole('application', { name: '组卷网实时登录画面' })
+    fireEvent.pointerDown(stage, { clientX: 120, clientY: 220, button: 0, pointerId: 1 })
+    fireEvent.pointerUp(stage, { clientX: 180, clientY: 220, button: 0, pointerId: 1 })
+    fireEvent.keyDown(stage, { key: 'a' })
+    fireEvent.keyDown(stage, { key: 'Enter' })
+    await user.click(screen.getByRole('button', { name: '刷新登录页' }))
+
+    await waitFor(() => {
+      expect(receivedInputs).toEqual([
+        { type: 'mouse_down', x: 120, y: 220, button: 'left' },
+        { type: 'mouse_up', x: 180, y: 220, button: 'left' },
+        { type: 'insert_text', text: 'a' },
+        { type: 'key_press', key: 'Enter' },
+        { type: 'reload' },
+      ])
+    })
+
+    await user.click(screen.getByRole('button', { name: '取消并关闭' }))
+    expect(cancelCalled).toBe(1)
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: '组卷网网页登录' })).toBeNull()
+    })
+    expect(await screen.findByText('登录窗口已关闭，未完成组卷网登录。')).toBeVisible()
+    expect(revokeObjSpy).toHaveBeenCalledWith('blob:zjw-frame-1')
+  } finally {
+    createObjSpy.mockRestore()
+    revokeObjSpy.mockRestore()
+  }
 })
