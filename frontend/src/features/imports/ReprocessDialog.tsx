@@ -21,7 +21,7 @@ export function ReprocessDialog({ jobId, mode, parentPipeline, parentSource, onC
   const [options, setOptions] = useState<RecognitionOptionsDto | null>(null)
   const [optionsError, setOptionsError] = useState<string | null>(null)
   const [useNewFlow, setUseNewFlow] = useState(false)
-  const [configurationMode, setConfigurationMode] = useState<'inherit' | 'current'>('inherit')
+  const [configurationMode, setConfigurationMode] = useState<'inherit' | 'current'>('current')
   const [previewState, setPreviewState] = useState<PreviewState | null>(null)
   const [reload, setReload] = useState(0)
   const [busy, setBusy] = useState(false)
@@ -118,12 +118,12 @@ export function ReprocessDialog({ jobId, mode, parentPipeline, parentSource, onC
       {mode === 'reparse' ? <MineruRegionChoice option={options?.mineru_region} zjwOption={options?.zjw_question} source={parentSource} selected={useNewFlow} onChange={(value) => { setPreviewState(null); setUseNewFlow(value) }} disabled={busy || submitted} parentRetired={parentRetired} /> : null}
       <fieldset disabled={busy || submitted} className="space-y-2 rounded-xl border border-slate-200 p-4">
         <legend className="px-1 text-sm font-semibold">参数来源（与导入流程独立）</legend>
-        <label className="flex gap-2 text-sm"><input type="radio" name={configurationGroup} checked={configurationMode === 'inherit'} disabled={!canInherit} onChange={() => setConfigurationMode('inherit')} />沿用原配置（默认）</label>
-        {useNewFlow ? <p className="text-xs text-amber-800">已显式选择新流程，必须另选「使用当前配置」；不会自动替换原配置。</p>
-          : preview && !preview.can_inherit ? <p className="text-xs text-amber-800">无法沿用原配置：{preview.inherit_reason || '原任务缺少可还原的配置。'} 请明确选择可用来源；不会自动选择当前配置。</p> : null}
-        <label className="flex gap-2 text-sm"><input type="radio" name={configurationGroup} checked={configurationMode === 'current'} disabled={!preview?.current} onChange={() => setConfigurationMode('current')} />使用当前配置</label>
+        <label className="flex gap-2 text-sm"><input type="radio" name={configurationGroup} checked={configurationMode === 'current'} disabled={!preview?.current} onChange={() => setConfigurationMode('current')} />使用当前配置（默认）</label>
         {preview && !preview.current ? <p className="text-xs text-amber-800">当前配置不可用：{preview.current_error || '没有可用的当前配置预览。'}</p> : null}
-        <p className="text-xs text-slate-500">包含模型及能力、流程预算、审核/去重、向量与 OCR 配置。新操作预算遵守任务上限；不恢复旧预算，不修改历史任务。普通重试仍保留原配置。</p>
+        <label className="flex gap-2 text-sm"><input type="radio" name={configurationGroup} checked={configurationMode === 'inherit'} disabled={!canInherit} onChange={() => setConfigurationMode('inherit')} />沿用原配置</label>
+        {useNewFlow ? <p className="text-xs text-amber-800">已显式选择新流程，必须另选「使用当前配置」；不会自动替换原配置。</p>
+          : preview && !preview.can_inherit ? <p className="text-xs text-amber-800">无法沿用原配置：{preview.inherit_reason || '原任务缺少可还原的配置。'}</p> : null}
+        <p className="text-xs text-slate-500">包含模型及能力、流程预算、审核/去重、向量与 OCR 配置。新操作预算遵守任务上限；不恢复旧预算，不修改历史任务。失败任务重试也会直接使用当前最新模型配置。</p>
       </fieldset>
       {currentChangesStrategy ? <p role="alert" className="text-sm text-amber-800">当前配置会将原策略改为{currentStrategy === RULE_ASSEMBLY_STRATEGY ? '规则字段组装＋AI 图文审核' : '逐题视觉识别＋AI 图文审核'}，即使流程版本号相同也不是沿用父流程。请在上方显式选择新流程，或改回沿用原配置；不会静默升级。</p> : null}
       {awaitingFlow ? <p role="status" className="text-sm text-amber-800">父任务的旧定位流程已退役。请先在上方显式选择来源对应的新流程，再读取并确认参数来源；未选择前不能提交。</p>

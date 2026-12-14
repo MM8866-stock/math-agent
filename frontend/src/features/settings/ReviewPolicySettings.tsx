@@ -117,7 +117,7 @@ export function ReviewPolicySettings() {
         <button type="button" disabled={saving} onClick={() => setRestoreOpen(true)} className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium disabled:opacity-50">恢复默认值</button>
         <span className="self-center text-xs text-slate-500">当前版本 {policy.version}</span>
       </div>
-      <ConfirmDialog open={restoreOpen} title="恢复默认审核策略？" description="系统会创建一个新的默认配置版本，不会抹除历史记录。" confirmLabel="确认恢复默认值" busy={saving} onCancel={() => setRestoreOpen(false)} onConfirm={restore} />
+      <ConfirmDialog open={restoreOpen} title="恢复默认审核策略？" description="系统会启用默认审核策略，不会抹除历史记录。" confirmLabel="确认恢复默认值" busy={saving} onCancel={() => setRestoreOpen(false)} onConfirm={restore} />
     </section>
   )
 }

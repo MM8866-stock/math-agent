@@ -211,7 +211,7 @@ describe('QuestionProcessingPanel', () => {
     render(<QuestionProcessingPanel question={question()} />)
 
     expect(await screen.findByText(/gpt-test/)).toBeInTheDocument()
-    expect(screen.getByText(/配置版本 3/)).toBeInTheDocument()
+    expect(screen.queryByText(/配置版本/)).not.toBeInTheDocument()
     expect(screen.getByText(/流程版本 2/)).toBeInTheDocument()
     expect(screen.getByText(/目录 catalog-v1/)).toBeInTheDocument()
   })

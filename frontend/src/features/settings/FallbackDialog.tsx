@@ -265,7 +265,7 @@ export function FallbackDialog({
           备用降级模型 · {assignmentTitle(binding.purpose)}
         </h2>
         <p className="mt-1 text-sm text-slate-600">
-          主模型（{binding.model_name}）遇到限流、5xx 或传输异常时，自动切到已审批的备用模型执行最多一次降级；不递归降级，不影响主配置版本。
+          主模型（{binding.model_name}）遇到限流、5xx 或传输异常时，自动切到已审批的备用模型执行最多一次降级；不递归降级，不影响主模型配置。
         </p>
 
         {loading ? (

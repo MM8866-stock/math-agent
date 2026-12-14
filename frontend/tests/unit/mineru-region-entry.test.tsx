@@ -334,7 +334,7 @@ describe('重新处理的流程选择', () => {
     expect(previews).toHaveLength(0)
   })
 
-  it('local_upload 父任务显式选择新流程后预览带 pipeline_version，仍须再选当前配置才提交', async () => {
+  it('local_upload 父任务显式选择新流程后预览带 pipeline_version，默认使用当前配置并可提交', async () => {
     // 真实后端对旧区域快照即便目标为 v4 也拒绝沿用原配置，只允许显式 current。
     const previews = serveReprocess({
       can_inherit: false,
@@ -348,15 +348,9 @@ describe('重新处理的流程选择', () => {
     await screen.findByText(/父任务的旧定位流程已退役。请先在上方显式选择/)
     await user.click(screen.getByRole('radio', { name: NEW_FLOW_PDF }))
     await waitFor(() => expect(previews).toEqual(['mode=reparse&pipeline_version=mineru-region-v1']))
-    // 已显式选择新流程时优先说明必须另选当前配置，不再重复父流程的沿用失败原因。
     expect(await screen.findByText(/已显式选择新流程，必须另选「使用当前配置」/)).toBeVisible()
-    expect(screen.getByRole('radio', { name: '沿用原配置（默认）' })).toBeDisabled()
-    expect(screen.getByRole('radio', { name: '使用当前配置' })).not.toBeChecked()
-    expect(screen.getByRole('button', { name: '确认重新解析' })).toBeDisabled()
-    await user.click(screen.getByRole('button', { name: '确认重新解析' }))
-    expect(posts).toHaveLength(0)
-
-    await user.click(screen.getByRole('radio', { name: '使用当前配置' }))
+    expect(screen.getByRole('radio', { name: '沿用原配置' })).toBeDisabled()
+    expect(screen.getByRole('radio', { name: '使用当前配置（默认）' })).toBeChecked()
     await waitFor(() => expect(screen.getByRole('button', { name: '确认重新解析' })).toBeEnabled())
     await user.click(screen.getByRole('button', { name: '确认重新解析' }))
     await waitFor(() => expect(posts).toEqual([{
@@ -376,7 +370,7 @@ describe('重新处理的流程选择', () => {
     expect(screen.queryByRole('radio', { name: NEW_FLOW_PDF })).not.toBeInTheDocument()
     await user.click(screen.getByRole('radio', { name: NEW_FLOW_ZJW }))
     await waitFor(() => expect(previews).toEqual(['mode=reparse', 'mode=reparse&pipeline_version=zjw-question-llm-v1']))
-    await user.click(screen.getByRole('radio', { name: '使用当前配置' }))
+    expect(screen.getByRole('radio', { name: '使用当前配置（默认）' })).toBeChecked()
     await waitFor(() => expect(screen.getByRole('button', { name: '确认重新解析' })).toBeEnabled())
     await user.click(screen.getByRole('button', { name: '确认重新解析' }))
     await waitFor(() => expect(posts).toEqual([{
@@ -397,7 +391,7 @@ describe('重新处理的流程选择', () => {
     expect(previews).toEqual(['mode=reparse'])
   })
 
-  it('v3 快照父任务（流水线仍是 mineru-region-v1）：预览拒绝沿用并给出协议退役原因，显式当前配置才能重新定位', async () => {
+  it('v3 快照父任务（流水线仍是 mineru-region-v1）：拒绝沿用并给出协议退役原因，默认使用当前配置重新定位', async () => {
     // v3 与 v4 共用 mineru-region-v1 流水线标识；退役的是任务冻结的旧定位协议，不是父流程名。
     const previews = serveReprocess({
       can_inherit: false,
@@ -413,12 +407,8 @@ describe('重新处理的流程选择', () => {
     expect(previews).toEqual(['mode=reparse'])
     expect(screen.queryByText(/父任务的旧定位流程已退役/)).not.toBeInTheDocument()
     expect(screen.getByRole('radio', { name: /沿用父任务流程（默认，仅流程选择）/ })).toBeChecked()
-    expect(screen.getByRole('radio', { name: '沿用原配置（默认）' })).toBeDisabled()
-    expect(screen.getByRole('button', { name: '确认重新解析' })).toBeDisabled()
-    await user.click(screen.getByRole('button', { name: '确认重新解析' }))
-    expect(posts).toHaveLength(0)
-
-    await user.click(screen.getByRole('radio', { name: '使用当前配置' }))
+    expect(screen.getByRole('radio', { name: '沿用原配置' })).toBeDisabled()
+    expect(screen.getByRole('radio', { name: '使用当前配置（默认）' })).toBeChecked()
     await waitFor(() => expect(screen.getByRole('button', { name: '确认重新解析' })).toBeEnabled())
     await user.click(screen.getByRole('button', { name: '确认重新解析' }))
     // 沿用父流程（mineru-region-v1）时 payload 不额外声明识别模式或流水线。
@@ -448,15 +438,13 @@ describe('重新处理的流程选择', () => {
     const user = userEvent.setup()
     render(<ReprocessDialog jobId="parent" mode="reparse" parentPipeline="mineru-region-v1" parentSource="local_upload" onClose={vi.fn()} onSubmitted={vi.fn()} />)
 
-    await waitFor(() => expect(screen.getByRole('button', { name: '确认重新解析' })).toBeEnabled())
-    await user.click(screen.getByRole('radio', { name: '使用当前配置' }))
     expect(await screen.findByRole('alert')).toHaveTextContent(/当前配置会将原策略改为逐题视觉识别＋AI 图文审核/)
     expect(screen.getByRole('button', { name: '确认重新解析' })).toBeDisabled()
     await user.click(screen.getByRole('button', { name: '确认重新解析' }))
     expect(posts).toHaveLength(0)
 
-    // 改回沿用原配置后可以提交，且不附加任何新流程覆盖。
-    await user.click(screen.getByRole('radio', { name: '沿用原配置（默认）' }))
+    // 改选沿用原配置后可以提交，且不附加任何新流程覆盖。
+    await user.click(screen.getByRole('radio', { name: '沿用原配置' }))
     await waitFor(() => expect(screen.getByRole('button', { name: '确认重新解析' })).toBeEnabled())
     await user.click(screen.getByRole('button', { name: '确认重新解析' }))
     await waitFor(() => expect(posts).toEqual([{ mode: 'reparse', configuration_mode: 'inherit' }]))
@@ -481,14 +469,13 @@ describe('重新处理的流程选择', () => {
     render(<ReprocessDialog jobId="parent" mode="reparse" parentPipeline="mineru-region-v1" parentSource="local_upload" onClose={vi.fn()} onSubmitted={vi.fn()} />)
 
     await waitFor(() => expect(screen.getByRole('button', { name: '确认重新解析' })).toBeEnabled())
-    await user.click(screen.getByRole('radio', { name: '使用当前配置' }))
+    expect(screen.getByRole('radio', { name: '使用当前配置（默认）' })).toBeChecked()
     expect(screen.queryByText(/当前配置会将原审核策略改为/)).not.toBeInTheDocument()
-    await waitFor(() => expect(screen.getByRole('button', { name: '确认重新解析' })).toBeEnabled())
     await user.click(screen.getByRole('button', { name: '确认重新解析' }))
     await waitFor(() => expect(posts).toEqual([{ mode: 'reparse', configuration_mode: 'current' }]))
   })
 
-  it('v4 父任务沿用原配置可用，不隐式切换流程', async () => {
+  it('v4 父任务默认使用当前配置，也支持手动切回沿用原配置，不隐式切换流程', async () => {
     const previews = serveReprocess()
     const posts: unknown[] = []
     server.use(recordPosts('/imports/parent/reprocess', posts))
@@ -498,8 +485,9 @@ describe('重新处理的流程选择', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: '确认重新解析' })).toBeEnabled())
     expect(previews).toEqual(['mode=reparse'])
     expect(screen.getByRole('radio', { name: /沿用父任务流程（默认，仅流程选择）/ })).toBeChecked()
-    expect(screen.getByRole('radio', { name: '沿用原配置（默认）' })).toBeChecked()
+    expect(screen.getByRole('radio', { name: '使用当前配置（默认）' })).toBeChecked()
 
+    await user.click(screen.getByRole('radio', { name: '沿用原配置' }))
     await user.click(screen.getByRole('button', { name: '确认重新解析' }))
     await waitFor(() => expect(posts).toEqual([{ mode: 'reparse', configuration_mode: 'inherit' }]))
   })
@@ -544,7 +532,7 @@ describe('重新处理的流程选择', () => {
     expect(screen.queryByText(/旧定位流程已退役/)).not.toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: '确认重新解析' }))
-    await waitFor(() => expect(posts).toEqual([{ mode: 'reparse', configuration_mode: 'inherit' }]))
+    await waitFor(() => expect(posts).toEqual([{ mode: 'reparse', configuration_mode: 'current' }]))
   })
 
   it('新流程不可用时禁止重新定位，不改用旧流程', async () => {
@@ -586,7 +574,7 @@ describe('导入中心的重新处理入口', () => {
     await user.click(screen.getByRole('button', { name: '重新解析' }))
     await waitFor(() => expect(screen.getByRole('radio', { name: NEW_FLOW_PDF })).toBeEnabled())
     await user.click(screen.getByRole('radio', { name: NEW_FLOW_PDF }))
-    await user.click(screen.getByRole('radio', { name: '使用当前配置' }))
+    expect(screen.getByRole('radio', { name: '使用当前配置（默认）' })).toBeChecked()
     await waitFor(() => expect(screen.getByRole('button', { name: '确认重新解析' })).toBeEnabled())
     await user.click(screen.getByRole('button', { name: '确认重新解析' }))
     await waitFor(() => expect(payloads).toEqual([{ mode: 'reparse', configuration_mode: 'current', recognition_mode: 'mineru', pipeline_version: 'mineru-region-v1' }]))
@@ -612,7 +600,7 @@ describe('导入中心的重新处理入口', () => {
     await waitFor(() => expect(screen.getByRole('radio', { name: NEW_FLOW_ZJW })).toBeEnabled())
     expect(screen.queryByRole('radio', { name: NEW_FLOW_PDF })).not.toBeInTheDocument()
     await user.click(screen.getByRole('radio', { name: NEW_FLOW_ZJW }))
-    await user.click(screen.getByRole('radio', { name: '使用当前配置' }))
+    expect(screen.getByRole('radio', { name: '使用当前配置（默认）' })).toBeChecked()
     await waitFor(() => expect(screen.getByRole('button', { name: '确认重新解析' })).toBeEnabled())
     await user.click(screen.getByRole('button', { name: '确认重新解析' }))
     await waitFor(() => expect(payloads).toEqual([{ mode: 'reparse', configuration_mode: 'current', recognition_mode: 'vision_llm', pipeline_version: 'zjw-question-llm-v1' }]))

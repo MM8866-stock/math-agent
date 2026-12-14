@@ -15,8 +15,8 @@ const summary = (value = '200000'): ExecutionConfigSummary => ({
 const preview = (): ReprocessConfigDto => ({ original: summary('24000'), current: summary(), can_inherit: true, inherit_reason: null, current_error: null })
 const options = { modes: [], layout: {}, mineru_region: { pipeline_version: 'mineru-region-v1', recognition_mode: 'mineru', recognition_strategy: 'rule-assembly-ai-review-v1', review_policy: 'ai-exception-review-v1', review_mode: 'automatic', model_name: null, review_model_name: 'review', enabled: true, available: true, configured: true } }
 const submitButton = () => screen.getByRole('button', { name: '确认重新解析' })
-const inherit = () => screen.getByRole('radio', { name: '沿用原配置（默认）' })
-const current = () => screen.getByRole('radio', { name: '使用当前配置' })
+const inherit = () => screen.getByRole('radio', { name: '沿用原配置' })
+const current = () => screen.getByRole('radio', { name: '使用当前配置（默认）' })
 const newFlow = () => screen.getByRole('radio', { name: '规则字段组装＋AI 图文审核（整卷 MinerU 定位）' })
 function dialog(parentSource = 'local_upload') { render(<ReprocessDialog jobId="parent" mode="reparse" parentSource={parentSource} onClose={vi.fn()} onSubmitted={vi.fn()} />) }
 function gate() {
@@ -63,11 +63,13 @@ describe('independent reprocess configuration choice', () => {
     const user = userEvent.setup()
     dialog()
     await waitFor(() => expect(submitButton()).toBeEnabled())
-    expect(inherit()).toBeChecked()
+    expect(current()).toBeChecked()
     const comparison = within(screen.getByRole('region', { name: '配置差异对照' }))
     expect(comparison.getByText('24000')).toBeVisible()
     expect(comparison.getByText('200000')).toBeVisible()
     expect(comparison.getByText('不同')).toBeVisible()
+    await user.click(inherit())
+    expect(inherit()).toBeChecked()
     await user.click(current())
     await user.click(newFlow())
     expect(current()).toBeChecked()
@@ -82,6 +84,7 @@ describe('independent reprocess configuration choice', () => {
     const user = userEvent.setup()
     dialog()
     await waitFor(() => expect(submitButton()).toBeEnabled())
+    await user.click(inherit())
     await user.click(newFlow())
 
     // 新流程不会自动替你切换参数来源，也不会把原配置当成新流程配置提交。
@@ -105,6 +108,7 @@ describe('independent reprocess configuration choice', () => {
     const user = userEvent.setup()
     dialog()
     await waitFor(() => expect(submitButton()).toBeEnabled())
+    await user.click(inherit())
     expect(inherit()).toBeChecked()
     await user.click(submitButton())
     await waitFor(() => expect(post).toHaveBeenCalledWith({ mode: 'reparse', configuration_mode: 'inherit' }))
@@ -123,27 +127,27 @@ describe('independent reprocess configuration choice', () => {
     await waitFor(() => expect(submitButton()).toBeEnabled())
   })
 
-  it('does not auto-select current when inheritance is unavailable', async () => {
+  it('disables unavailable inherit while keeping default current ready', async () => {
     server.use(http.get(`${BASE}/imports/parent/reprocess-config`, () => HttpResponse.json({ ...preview(), can_inherit: false, inherit_reason: '原任务缺少 OCR 快照' })))
-    const user = userEvent.setup()
     dialog()
     expect(await screen.findByText(/原任务缺少 OCR 快照/)).toBeVisible()
     expect(inherit()).toBeDisabled()
-    expect(inherit()).toBeChecked()
-    expect(current()).not.toBeChecked()
-    expect(submitButton()).toBeDisabled()
-    await user.click(current())
+    expect(current()).toBeChecked()
     expect(submitButton()).toBeEnabled()
   })
 
-  it('disables unavailable current without pretending its preview exists', async () => {
+  it('disables unavailable current by default without auto-switching to inherit', async () => {
     server.use(http.get(`${BASE}/imports/parent/reprocess-config`, () => HttpResponse.json({ ...preview(), current: null, current_error: '当前模型未启用' })))
+    const user = userEvent.setup()
     dialog()
     expect(await screen.findByText(/当前模型未启用/)).toBeVisible()
     expect(current()).toBeDisabled()
-    expect(inherit()).toBeChecked()
-    expect(submitButton()).toBeEnabled()
+    expect(current()).toBeChecked()
+    expect(inherit()).not.toBeChecked()
+    expect(submitButton()).toBeDisabled()
     expect(screen.getByText('无法完整比较')).toBeVisible()
+    await user.click(inherit())
+    expect(submitButton()).toBeEnabled()
   })
 
   it('fails closed on preview error and can explicitly retry', async () => {
@@ -179,12 +183,13 @@ describe('independent reprocess configuration choice', () => {
     expect(screen.queryByRole('region', { name: '配置差异对照' })).not.toBeInTheDocument()
   })
 
-  it('shows a final backend 422 without switching to current or publishing', async () => {
+  it('shows a final backend 422 without switching configuration mode or publishing', async () => {
     const post = vi.fn(() => HttpResponse.json({ error: { code: 'VALIDATION_ERROR', message: 'incompatible' } }, { status: 422 }))
     server.use(http.post(`${BASE}/imports/parent/reprocess`, post))
     const user = userEvent.setup()
     dialog()
     await waitFor(() => expect(submitButton()).toBeEnabled())
+    await user.click(inherit())
     await user.click(submitButton())
     expect(await screen.findByRole('alert')).toHaveTextContent('所选流程与配置不兼容')
     expect(inherit()).toBeChecked()
