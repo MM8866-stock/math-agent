@@ -53,6 +53,7 @@ test.describe('元数据分析（真实 worker 链路）', () => {
     await page.goto(`/questions/${seed.question_id}`)
     const panel = page.getByRole('region', { name: '题目元数据分析' })
     await expect(panel).toBeVisible()
+    await panel.getByRole('button', { name: /知识点与难度/ }).click()
 
     await panel.getByLabel('课程范围').selectOption(seed.course_scope)
     await panel.getByRole('button', { name: '发起分析' }).click()
@@ -73,6 +74,7 @@ test.describe('元数据分析（真实 worker 链路）', () => {
     // 刷新后仍可读取同一份建议。
     await page.reload()
     const reloadedPanel = page.getByRole('region', { name: '题目元数据分析' })
+    await reloadedPanel.getByRole('button', { name: /知识点与难度/ }).click()
     await expect(reloadedPanel.getByText('任务状态：分析完成（仅建议）')).toBeVisible()
     await expect(reloadedPanel.getByRole('heading', { name: '分析建议（尚不代表人工确认）' })).toBeVisible()
   })

@@ -14,6 +14,7 @@ import { isOptionLabel, storedOptions } from '@/lib/question-options'
 
 interface QuestionEditorProps {
   question: QuestionDto
+  focusAnswer?: boolean
   saving: boolean
   onCancel: () => void
   onSave: (payload: QuestionPatchDto) => void
@@ -36,7 +37,7 @@ function optionLabelsFromJson(raw: string, initial: unknown): string[] {
 }
 
 /** 渲染题目编辑表单；选项必须是合法 JSON，保存时回传题目补丁。 */
-export function QuestionEditor({ question, saving, onCancel, onSave }: QuestionEditorProps) {
+export function QuestionEditor({ question, saving, onCancel, onSave, focusAnswer }: QuestionEditorProps) {
   const [questionType, setQuestionType] = useState(question.question_type)
   const [stem, setStem] = useState(question.stem_text)
   const [options, setOptions] = useState(
@@ -104,7 +105,7 @@ export function QuestionEditor({ question, saving, onCancel, onSave }: QuestionE
       </label>
       <label className="grid gap-1.5 text-sm font-medium text-slate-700">
         <span className="flex flex-wrap items-center gap-2">答案<ContentProvenance provenance={question.content_provenance?.answer} modified={answer !== (question.answer_text ?? '')} /></span>
-        <textarea aria-label="答案" value={answer} disabled={saving} onChange={(event) => setAnswer(event.target.value)} rows={2} className="rounded-lg border border-slate-300 px-3 py-2 font-normal" />
+        <textarea aria-label="答案" autoFocus={focusAnswer} value={answer} disabled={saving} onChange={(event) => setAnswer(event.target.value)} rows={2} className="rounded-lg border border-slate-300 px-3 py-2 font-normal" />
       </label>
       <label className="grid gap-1.5 text-sm font-medium text-slate-700">
         <span className="flex flex-wrap items-center gap-2">分析<ContentProvenance provenance={question.content_provenance?.analysis} modified={analysis !== (question.analysis_text ?? '')} /></span>

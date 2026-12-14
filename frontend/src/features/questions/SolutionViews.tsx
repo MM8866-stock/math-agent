@@ -1,6 +1,7 @@
 // 模块职责：按正式题和试卷题次查看留存原图或结构化答案与解析。
 'use client'
 
+import { ChevronDown, Plus } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { ContentProvenance } from '@/components/ContentProvenance'
 import { QuestionFigures, questionFigures } from '@/components/QuestionContent'
@@ -31,15 +32,22 @@ function initialSource(entry: SolutionEntry, items: Sources) {
     item.paper_id === entry.fromPaperId && String(item.source_order) === entry.sourceOrder)
 }
 
-export function SolutionViews({ question, entry }: { question: QuestionDto; entry: SolutionEntry }) {
+export function SolutionViews({ question, entry, onAddAnswer }: {
+  question: QuestionDto; entry: SolutionEntry; onAddAnswer: () => void
+}) {
   const [expanded, setExpanded] = useState(Boolean(entry.solutionView))
   const [sources, setSources] = useState<QuestionSolutionSourcesDto | null>(null)
   const [failed, setFailed] = useState(false)
   const [view, setView] = useState(entry.solutionView)
   const [selectedId, setSelectedId] = useState<string>()
+  const hasFigure = questionFigures(question.figures).some((figure) => figure.role === 'solution')
+  const hasContent = hasFigure || [question.answer_text, question.analysis_text, question.solution_text, question.key_point_text]
+    .some((text) => text?.trim())
 
+  // 仅无结构化解答时提前确认是否还有原图。正文和图片仍需展开才展示。
+  const checkSource = expanded || !hasContent
   useEffect(() => {
-    if (!expanded || sources || failed) return
+    if (!checkSource || sources || failed) return
     const controller = new AbortController()
     const { signal } = controller
     void getQuestionSolutionSources(question.id, signal).then((result) => {
@@ -48,7 +56,24 @@ export function SolutionViews({ question, entry }: { question: QuestionDto; entr
       if (!signal.aborted) setFailed(true)
     })
     return () => controller.abort()
-  }, [expanded, sources, failed, question.id])
+  }, [checkSource, sources, failed, question.id])
+
+  if (!hasContent && !entry.solutionView) {
+    if (failed) return <Retry message="解析来源加载失败" onRetry={() => setFailed(false)} />
+    if (!sources) return <p role="status" className="text-sm text-slate-500">正在确认解析来源…</p>
+    if (!sources.items.length) {
+      return (
+        <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+          <h2 className="flex flex-wrap items-center gap-2 font-semibold sm:gap-4">
+            答案与解析<span className="font-normal text-slate-500">暂未收录</span>
+          </h2>
+          <button type="button" onClick={onAddAnswer} className="inline-flex items-center gap-1 py-1 font-medium text-blue-700 hover:underline">
+            <Plus size={16} />补充答案与解析
+          </button>
+        </div>
+      )
+    }
+  }
 
   const activeView = view ?? (sources?.items.length ? 'original' : 'ai')
   return (
@@ -57,9 +82,10 @@ export function SolutionViews({ question, entry }: { question: QuestionDto; entr
         type="button"
         aria-expanded={expanded}
         onClick={() => setExpanded(!expanded)}
-        className="mt-5 rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium"
+        className="inline-flex items-center gap-2 py-1 text-sm font-semibold text-slate-800 hover:text-blue-700"
       >
         {expanded ? '收起答案与解析' : '展开答案与解析'}
+        <ChevronDown size={16} className={expanded ? 'rotate-180' : ''} />
       </button>
       {expanded && (
         <div className="mt-4 space-y-3">
@@ -68,7 +94,7 @@ export function SolutionViews({ question, entry }: { question: QuestionDto; entr
           ) : !sources ? (
             <p role="status" className="text-sm text-slate-500">正在加载解析来源…</p>
           ) : !sources.has_zjw_annotated_source ? (
-            <StructuredSolution question={question} annotated={false} />
+            <StructuredSolution question={question} annotated={false} hasFigure={hasFigure} />
           ) : (
             <>
               <div className="flex flex-wrap gap-2">
@@ -85,7 +111,7 @@ export function SolutionViews({ question, entry }: { question: QuestionDto; entr
                 ))}
               </div>
               {activeView === 'ai' ? (
-                <StructuredSolution question={question} annotated />
+                <StructuredSolution question={question} annotated hasFigure={hasFigure} />
               ) : (
                 <OriginalSolution
                   questionId={question.id}
@@ -178,7 +204,7 @@ function Retry({ message, onRetry }: { message: string; onRetry: () => void }) {
   )
 }
 
-function StructuredSolution({ question, annotated }: { question: QuestionDto; annotated: boolean }) {
+function StructuredSolution({ question, annotated, hasFigure }: { question: QuestionDto; annotated: boolean; hasFigure: boolean }) {
   const answer = question.answer_text?.trim()
   const analysis = question.analysis_text?.trim()
   const solution = question.solution_text?.trim()
@@ -186,19 +212,14 @@ function StructuredSolution({ question, annotated }: { question: QuestionDto; an
   const layout = questionPresentation(question, {
     resolveUrl: (figure) => `${API_BASE_URL}/questions/${question.id}/figures/${figure.artifactId}`,
   })
-  const hasFigure = questionFigures(question.figures).some((figure) => figure.role === 'solution')
-  if (annotated && !answer && !analysis && !solution && !keyPoint && !hasFigure) {
+  if (!answer && !analysis && !solution && !keyPoint && !hasFigure) {
+    if (!annotated) return <p className="text-sm text-slate-500">暂未收录答案与解析</p>
     return <p className="text-sm text-slate-500">暂无 AI 生成解析</p>
   }
-  const hasExtraSections = Boolean(analysis || keyPoint)
-  const containerClass = hasExtraSections
-    ? 'grid gap-4'
-    : annotated && (!answer || (!solution && !hasFigure))
-      ? 'grid'
-      : 'grid gap-4 md:grid-cols-2'
+  const containerClass = answer && (solution || hasFigure) && !analysis && !keyPoint ? 'grid gap-4 md:grid-cols-2' : 'grid gap-4'
   return (
     <div className={containerClass}>
-      {(!annotated || answer) && (
+      {answer && (
         <div className="min-w-0 rounded-lg bg-slate-50 p-4">
           <h2 className="flex flex-wrap items-center gap-2 text-sm font-semibold">
             答案{!annotated && <ContentProvenance provenance={question.content_provenance?.answer} />}
@@ -214,12 +235,12 @@ function StructuredSolution({ question, annotated }: { question: QuestionDto; an
           {layout.render('analysis_text', '', 'mt-2 text-sm')}
         </div>
       ) : null}
-      {(!annotated || solution || hasFigure) && (
+      {(solution || hasFigure) && (
         <div className="min-w-0 rounded-lg bg-slate-50 p-4">
           <h2 className="flex flex-wrap items-center gap-2 text-sm font-semibold">
             解析{!annotated && <ContentProvenance provenance={question.content_provenance?.solution} />}
           </h2>
-          {(!annotated || solution) && layout.render('solution_text', '暂无解析', 'mt-2 text-sm')}
+          {solution && layout.render('solution_text', '', 'mt-2 text-sm')}
           <QuestionFigures
             value={layout.remaining}
             role="solution"

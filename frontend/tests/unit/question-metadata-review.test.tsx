@@ -89,6 +89,25 @@ function captureDecisions() {
 afterEach(() => server.resetHandlers())
 
 describe('MetadataReviewForm', () => {
+  it('只显示和提交仍待复核的维度', async () => {
+    const view = metadataView({ knowledge: { review_status: 'confirmed', current_assessment: suggestion } })
+    mockMetadata(view)
+    const bodies = captureDecisions()
+    renderForm(view)
+    expect(screen.queryByRole('group', { name: '知识点' })).toBeNull()
+    expect(screen.getByRole('group', { name: '难度' })).toBeVisible()
+    await userEvent.click(screen.getByRole('button', { name: '应用人工复核' }))
+    await waitFor(() => expect(bodies).toHaveLength(1))
+    expect(bodies[0].decisions.map((d) => d.dimension)).toEqual(['difficulty'])
+  })
+
+  it('没有待确认建议时不显示复核表单，已跳过的评估不会重复出现', () => {
+    renderForm(metadataView({ knowledge: { latest_suggestion: null },
+      difficulty: { review_status: 'skipped', latest_decision: { assessment_id: suggestion.id } },
+    }))
+    expect(screen.queryByRole('region', { name: '人工复核' })).toBeNull()
+  })
+
   it('分别确认知识点与难度，并使用刷新后的最新 question.version', async () => {
     mockMetadata(metadataView({ version: 3 }))
     const bodies = captureDecisions()

@@ -107,7 +107,8 @@ describe('question parent navigation', () => {
     const user = userEvent.setup()
     await renderQuestionPage('paper-1')
 
-    await user.click(await screen.findByRole('button', { name: '删除题目' }))
+    await user.click(await screen.findByRole('button', { name: '更多操作' }))
+    await user.click(screen.getByRole('button', { name: '删除题目' }))
     await user.click(screen.getByRole('button', { name: '确认删除题目' }))
 
     expect(await screen.findByRole('heading', { name: '题目已删除' })).toBeVisible()

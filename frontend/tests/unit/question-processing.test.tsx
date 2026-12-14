@@ -104,6 +104,9 @@ describe('QuestionProcessingPanel', () => {
     }))
 
     render(<QuestionProcessingPanel question={question()} />)
+    const toggle = screen.getByRole('button', { name: /题意与解法/ })
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    await userEvent.click(toggle)
 
     expect(await screen.findByText(/此题尚未加工/)).toBeInTheDocument()
     expect(screen.getByText(/打开页面不会触发模型调用/)).toBeInTheDocument()
@@ -122,6 +125,7 @@ describe('QuestionProcessingPanel', () => {
     }))
 
     render(<QuestionProcessingPanel question={question()} />)
+    await user.click(screen.getByRole('button', { name: /题意与解法/ }))
     await screen.findByText(/此题尚未加工/)
 
     await user.click(screen.getByRole('button', { name: '分析此题' }))
@@ -147,6 +151,7 @@ describe('QuestionProcessingPanel', () => {
     )))
 
     render(<QuestionProcessingPanel question={question()} />)
+    await user.click(screen.getByRole('button', { name: /题意与解法/ }))
     await screen.findByText(/此题尚未加工/)
     await user.click(screen.getByRole('button', { name: '分析此题' }))
     await user.click(screen.getByRole('button', { name: '开始分析' }))
@@ -165,6 +170,7 @@ describe('QuestionProcessingPanel', () => {
     )))
 
     render(<QuestionProcessingPanel question={question()} />)
+    await user.click(screen.getByRole('button', { name: /题意与解法/ }))
     await screen.findByText(/此题尚未加工/)
     await user.click(screen.getByRole('button', { name: '分析此题' }))
     await user.click(screen.getByRole('button', { name: '开始分析' }))

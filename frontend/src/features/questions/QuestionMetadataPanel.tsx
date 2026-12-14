@@ -14,7 +14,8 @@ import {
   metadataEvidenceSteps,
   metadataRoleLabel, metadataRunActive, metadataScopeLabels, metadataSourceLabel, metadataStatusLabel,
 } from '@/lib/view-models/question-metadata'
-import { MetadataReviewForm } from './MetadataReviewForm'
+import { AnalysisPanel } from './AnalysisPanel'
+import { MetadataReviewForm, reviewDimensions } from './MetadataReviewForm'
 
 interface Props { question: QuestionDto; onQuestionChanged: () => Promise<void> }
 const buttonClass = 'rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-50'
@@ -140,9 +141,23 @@ function MetadataSession({ question, onQuestionChanged }: Props) {
     }
   }
 
+  const states = view && Object.values(view.dimensions)
+  const expired = states?.some((state) => state.stale || state.applicability === 'stale')
+  const pending = view && reviewDimensions(view).length > 0
+  const failed = target?.status === 'failed' || target?.status === 'cancelled'
+  function status() {
+    if (error) return '读取或操作失败'
+    if (loading) return '正在读取'
+    if (target && (active || failed)) return metadataStatusLabel(target.status)
+    if (expired) return '结果已过期'
+    if (pending) return '待复核'
+    if (states?.every((state) => state.review_status === 'confirmed')) return '已人工确认'
+    if (view?.legacy) return '历史数据'
+    return target || view?.has_metadata ? '已有记录' : '未分析'
+  }
   return (
-    <section aria-label="题目元数据分析" className="space-y-4 rounded-xl border border-slate-200 bg-white p-5">
-      <h2 className="font-semibold text-slate-950">题目元数据分析</h2>
+    <AnalysisPanel label="题目元数据分析" title="知识点与难度" description="选择课程范围，生成待复核的建议"
+      status={status()} attention={Boolean(error || expired || pending || failed)}>
       <p className="text-sm text-slate-600">仅支持高中数学。请明确确认课程范围，不根据题目年级自动推断。分析仅生成建议，不会自动应用知识点或难度。</p>
       <div className="flex flex-wrap items-end gap-3">
         <label className="grid gap-1 text-sm">课程范围
@@ -165,10 +180,10 @@ function MetadataSession({ question, onQuestionChanged }: Props) {
       {error ? <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p> : null}
       {notice ? <p role="status" className="text-sm text-slate-600">{notice}</p> : null}
       {view?.legacy ? <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">历史元数据，未按新规则验证；不能视为本次分析确认结果。</p> : null}
-      {view ? <div className="grid gap-2 sm:grid-cols-2">{(['knowledge', 'difficulty'] as const).map((dimension) => {
+      {view && (view.has_metadata || pending || expired) ? <div className="grid gap-2 sm:grid-cols-2">{(['knowledge', 'difficulty'] as const).map((dimension) => {
         const state = view.dimensions[dimension]
         return <div key={dimension} className="rounded-lg bg-slate-50 p-3 text-sm">
-          {dimension === 'knowledge' ? '知识点' : '难度'}：{metadataStatusLabel(state.review_status)}
+          {dimension === 'knowledge' ? '知识点' : '难度'}：{metadataStatusLabel(state.review_status ?? 'none')}
           {state.stale || state.applicability === 'stale' ? <p className="text-amber-800">结果已过期，不再适用于当前题目，请重新分析。</p> : null}
           {state.legacy && !view.legacy ? <p>历史元数据，未按新规则验证。</p> : null}
           {dimension === 'difficulty' && state.current_assessment && state.calibration_status !== 'calibrated' ? <p className="text-amber-800">当前难度仍为未校准估计分，人工确认不代表规则已校准。</p> : null}
@@ -176,15 +191,18 @@ function MetadataSession({ question, onQuestionChanged }: Props) {
       })}</div> : null}
       {target ? <div className="space-y-2 rounded-lg border border-slate-200 p-3 text-sm">
         <p role="status">任务状态：{metadataStatusLabel(target.status)}</p>
-        <p className="break-all">分析运行 ID：{target.id}</p>
-        {run ? <>
-          <p>本次范围：{metadataScopeLabels[run.course_scope]} · 输入题目版本：{run.question_version}</p>
-          <p>调用预算：已用 {run.budget.used_calls} / {run.budget.max_calls} 次，剩余 {run.budget.remaining_calls} 次</p>
-          {run.error_code || run.error_message || run.stop_reason ? <p className="text-amber-800">停止原因：{metadataFailureLabel(run.error_code) ?? run.error_message ?? run.stop_reason ?? run.error_code}</p> : null}
-        </> : null}
+          {run && (run.error_code || run.error_message || run.stop_reason) ? <p className="text-amber-800">停止原因：{metadataFailureLabel(run.error_code) ?? run.error_message ?? run.stop_reason ?? run.error_code}</p> : null}
+          <details className="space-y-2 text-slate-600">
+            <summary className="w-fit cursor-pointer font-medium">运行详情</summary>
+            <p className="break-all">分析运行 ID：{target.id}</p>
+            {run ? <>
+              <p>本次范围：{metadataScopeLabels[run.course_scope]} · 输入题目版本：{run.question_version}</p>
+              <p>调用预算：已用 {run.budget.used_calls} / {run.budget.max_calls} 次，剩余 {run.budget.remaining_calls} 次</p>
+            </> : null}
+          </details>
       </div> : !loading && view ? <p className="text-sm text-slate-500">尚未发起分析。</p> : null}
       {run?.assessment ? <AssessmentResult assessment={run.assessment} /> : null}
-      {view ? <MetadataReviewForm
+      {view && pending ? <MetadataReviewForm
         key={`${question.id}:${run?.run_id ?? view.latest_run?.id ?? 'none'}:${view.dimensions.knowledge.latest_suggestion?.id ?? ''}:${view.dimensions.difficulty.latest_suggestion?.id ?? ''}`}
         questionId={question.id}
         view={view}
@@ -192,18 +210,18 @@ function MetadataSession({ question, onQuestionChanged }: Props) {
         runStatus={target?.status ?? view.latest_run?.status ?? null}
         onApplied={reload}
       /> : null}
-      {view ? <section aria-label="元数据历史" className="space-y-2 border-t border-slate-200 pt-4">
+      {view && (Boolean(view.assessment_history?.length) || Boolean(view.decision_history?.length)) ? <section aria-label="元数据历史" className="space-y-2 border-t border-slate-200 pt-4">
         <h3 className="font-medium">历史记录摘要</h3>
-        {view.assessment_history === undefined ? <p className="text-sm text-slate-500">服务端暂未提供完整评估历史。</p> : view.assessment_history.length === 0 ? <p className="text-sm text-slate-500">暂无评估历史。</p> : <ul className="space-y-2 text-sm">{view.assessment_history.map((item) => <li key={item.id} className="break-all">
+        {view.assessment_history?.length ? <ul className="space-y-2 text-sm">{view.assessment_history.map((item) => <li key={item.id} className="break-all">
           {metadataSourceLabel(item.source)} · 题目版本 {item.question_version} · {new Date(item.created_at).toLocaleString('zh-CN')} · 评估 {item.id}
           <span> · {item.calibration_status === 'calibrated' ? '难度分' : '未校准估计分'}：{item.difficulty_final_score ?? '未知'}</span>
           {item.legacy ? <span> · 未按新规则验证</span> : null}
-        </li>)}</ul>}
+        </li>)}</ul> : null}
         {view.decision_history?.length ? <ul className="space-y-2 text-sm">{view.decision_history.map((item) => <li key={item.id}>
           {item.dimension === 'knowledge' ? '知识点' : '难度'}{metadataDecisionLabel(item.action)} · {new Date(item.created_at).toLocaleString('zh-CN')} · {item.reason || '未填写理由'}
         </li>)}</ul> : null}
       </section> : null}
-    </section>
+    </AnalysisPanel>
   )
 }
 

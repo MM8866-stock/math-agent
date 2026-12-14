@@ -48,6 +48,7 @@ beforeEach(() => {
 async function start() {
   const user = userEvent.setup()
   await screen.findByText('尚未发起分析。')
+  await user.click(screen.getByRole('button', { name: /知识点与难度/ }))
   expect(screen.getByRole('button', { name: '发起分析' })).toBeDisabled()
   await user.selectOptions(screen.getByLabelText('课程范围'), 'hs_required')
   await user.click(screen.getByRole('button', { name: '发起分析' }))
@@ -56,6 +57,22 @@ async function start() {
 const changed = vi.fn(async () => {})
 
 describe('题目元数据分析面板', () => {
+  it('默认折叠，未分析时不展示复核和空历史，收起后保留选择的范围', async () => {
+    const user = userEvent.setup()
+    render(<QuestionMetadataPanel question={question} onQuestionChanged={changed} />)
+    const toggle = await screen.findByRole('button', { name: /知识点与难度.*未分析/ })
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByRole('combobox')).toBeNull()
+    await user.click(toggle)
+    expect(screen.queryByRole('region', { name: '人工复核' })).toBeNull()
+    expect(screen.queryByRole('region', { name: '元数据历史' })).toBeNull()
+    await user.selectOptions(screen.getByLabelText('课程范围'), 'hs_required')
+    await user.click(toggle)
+    await user.click(toggle)
+    expect(screen.getByLabelText('课程范围')).toHaveValue('hs_required')
+    expect(creates).toHaveLength(0)
+  })
+
   it('requires explicit scope, accepts 202 reuse and cancels without applying suggestions', async () => {
     render(<QuestionMetadataPanel question={question} onQuestionChanged={changed} />)
     const user = await start()
@@ -120,8 +137,10 @@ describe('题目元数据分析面板', () => {
       decision_history: [{ id: 'decision-1', dimension: 'knowledge', action: 'skip', reason: '证据不足', created_at: '2026-10-01T00:00:00Z' }],
     })))
     render(<QuestionMetadataPanel question={question} onQuestionChanged={changed} />)
+    await userEvent.click(screen.getByRole('button', { name: /知识点与难度/ }))
     expect(await screen.findByText(/历史元数据，未按新规则验证/)).toBeVisible()
-    expect(screen.getByText(/结果已过期/)).toBeVisible()
+    expect(screen.getByRole('button', { name: /知识点与难度.*结果已过期/ })).toBeVisible()
+    expect(screen.getByText(/结果已过期，不再适用于当前题目/)).toBeVisible()
     expect(within(screen.getByRole('region', { name: '元数据历史' })).getByText(/old-assessment/)).toBeVisible()
     expect(screen.getByText(/知识点跳过.*证据不足/)).toBeVisible()
   })

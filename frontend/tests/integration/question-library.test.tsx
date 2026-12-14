@@ -405,6 +405,65 @@ describe('question library listing', () => {
 })
 
 describe('question library and detail', () => {
+  it('无解答时先确认原图来源，允许直接补充并取消，不复制空解答', async () => {
+    const user = userEvent.setup()
+    server.use(http.get(`${BASE}/questions/q-1`, () => HttpResponse.json({
+      ...question, options_json: null, answer_text: null, solution_text: null,
+    })))
+    render(<QuestionDetail questionId="q-1" />)
+    expect(await screen.findByText('暂未收录')).toBeVisible()
+    expect(screen.queryByRole('button', { name: '展开答案与解析' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '更多复制方式' })).toBeNull()
+    await user.click(screen.getByRole('button', { name: '补充答案与解析' }))
+    expect(screen.getByRole('textbox', { name: '答案' })).toHaveFocus()
+    await user.click(screen.getByRole('button', { name: '取消编辑' }))
+    expect(await screen.findByText('暂未收录')).toBeVisible()
+  })
+
+  it('仅有原图时默认收起，解析来源读取失败可重试且不误报空状态', async () => {
+    const user = userEvent.setup()
+    server.use(
+      http.get(`${BASE}/questions/q-1`, () => HttpResponse.json({ ...question, answer_text: null, solution_text: null })),
+      http.get(`${BASE}/questions/q-1/solution-sources`, () => new HttpResponse(null, { status: 503 }), { once: true }),
+      http.get(`${BASE}/questions/q-1/solution-sources`, () => HttpResponse.json({
+        has_zjw_annotated_source: true,
+        items: [{ id: 's1', paper_id: 'paper-1', paper_title: '甲卷', source_order: 1, question_no: '11' }],
+      })),
+    )
+    render(<QuestionDetail questionId="q-1" />)
+    await user.click(await screen.findByRole('button', { name: '重试' }))
+    const toggle = await screen.findByRole('button', { name: '展开答案与解析' })
+    expect(screen.queryByText('暂未收录')).toBeNull()
+    expect(screen.queryByRole('img', { name: /原解析/ })).toBeNull()
+    await user.click(toggle)
+    expect(screen.getByRole('img', { name: /原解析/ })).toHaveAttribute('src', '/api/v1/questions/q-1/solution-sources/s1/image')
+  })
+
+  it('按页面选项标签复制纯文本，按需检索并收起相似题', async () => {
+    const user = userEvent.setup()
+    const clipboard = vi.spyOn(navigator.clipboard, 'writeText')
+    const queries: string[] = []
+    server.use(http.get(`${BASE}/questions/q-1/similar`, ({ request }) => {
+      queries.push(new URL(request.url).search)
+      return HttpResponse.json({ items: [{ ...question, id: 'q-2', stem_text: '相似问题', similarity: 0.91, structural_match: true }] })
+    }))
+    render(<QuestionDetail questionId="q-1" />)
+    const copy = await screen.findByRole('button', { name: '更多复制方式' })
+    await user.click(copy)
+    await user.keyboard('{Escape}')
+    expect(copy).toHaveFocus()
+    expect(copy).toHaveAttribute('aria-expanded', 'false')
+    await user.click(copy)
+    await user.click(screen.getByRole('button', { name: '复制题干和选项' }))
+    expect(clipboard).toHaveBeenCalledWith('已知集合 A…\n\nA. 1\nB. 2')
+    expect(queries).toEqual([])
+    await user.click(screen.getByRole('button', { name: '查找相似题' }))
+    expect(await screen.findByRole('link', { name: '相似问题' })).toHaveAttribute('href', '/questions/q-2')
+    expect(queries).toEqual(['?limit=10'])
+    await user.click(screen.getByRole('button', { name: '收起相似题' }))
+    expect(screen.queryByText('相似问题')).toBeNull()
+  })
+
   it('does not use the business number as the row title', async () => {
     render(<QuestionLibrary />)
 
@@ -440,7 +499,8 @@ describe('question library and detail', () => {
     const user = userEvent.setup()
     render(<QuestionDetail questionId="q-1" />)
 
-    await user.click(await screen.findByRole('button', { name: '删除题目' }))
+    await user.click(await screen.findByRole('button', { name: '更多操作' }))
+    await user.click(screen.getByRole('button', { name: '删除题目' }))
     await user.click(screen.getByRole('button', { name: '确认删除题目' }))
 
     await waitFor(() =>
@@ -560,7 +620,8 @@ describe('question library and detail', () => {
     expect(screen.getByText('本题关键在于端点取舍。')).toBeVisible()
     expect(screen.getAllByText('原文识别')).toHaveLength(4)
 
-    await user.click(screen.getByRole('button', { name: '复制完整题目内容' }))
+    await user.click(screen.getByRole('button', { name: '更多复制方式' }))
+    await user.click(screen.getByRole('button', { name: '复制题目与解答文本' }))
     expect(clipboardSpy).toHaveBeenCalledWith(expect.stringContaining('【分析】\n先求定义域再分类讨论。'))
     expect(clipboardSpy).toHaveBeenCalledWith(expect.stringContaining('【点睛】\n本题关键在于端点取舍。'))
   })

@@ -105,6 +105,7 @@ test('keeps one formal question linked to every source paper and raw question nu
 
   await page.goto('/questions/question-shared')
   await expect(page.getByText('2026年徐汇期末')).toBeVisible()
+  await page.getByText('其他来源（1）').click()
   await expect(page.getByText('2026年黄浦期末')).toBeVisible()
   await expect(page.getByText('原卷题号 12')).toBeVisible()
   await expect(page.getByText('原卷题号 8')).toBeVisible()

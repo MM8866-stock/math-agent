@@ -39,7 +39,20 @@ interface Props {
   onApplied: () => Promise<void>
 }
 
+/** 历史评估也会随详情返回。已处理的维度只有出现新的模型建议时才再次待复核。 */
+export function reviewDimensions(view: QuestionMetadataDto) {
+  return (['knowledge', 'difficulty'] as const).filter((dimension) => {
+    const state = view.dimensions[dimension]
+    const suggestion = state.latest_suggestion
+    if (!suggestion || suggestion.legacy) return false
+    if (state.review_status !== 'confirmed' && state.review_status !== 'skipped') return true
+    return suggestion.source === 'model' && suggestion.id !== state.current_assessment?.id &&
+      suggestion.id !== state.latest_decision?.assessment_id
+  })
+}
+
 export function MetadataReviewForm({ questionId, view, assessment, runStatus, onApplied }: Props) {
+  const dimensions = reviewDimensions(view)
   const [actions, setActions] = useState<Record<Dimension, Action>>({ knowledge: 'confirm', difficulty: 'confirm' })
   const [reasons, setReasons] = useState<Record<Dimension, string>>({ knowledge: '', difficulty: '' })
   const [entries, setEntries] = useState<MetadataKnowledgeEntryInput[]>([])
@@ -94,7 +107,7 @@ export function MetadataReviewForm({ questionId, view, assessment, runStatus, on
 
   const buildDecisions = (): MetadataDecisionItemInput[] => {
     const decisions: MetadataDecisionItemInput[] = []
-    for (const dimension of ['knowledge', 'difficulty'] as const) {
+    for (const dimension of dimensions) {
       const action = actions[dimension]
       if (blocked(dimension) && action !== 'skip') continue
       const suggestion = dimension === 'knowledge' ? knowledgeSuggestion : difficultySuggestion
@@ -113,7 +126,7 @@ export function MetadataReviewForm({ questionId, view, assessment, runStatus, on
   }
 
   const validate = (): string | null => {
-    for (const dimension of ['knowledge', 'difficulty'] as const) {
+    for (const dimension of dimensions) {
       const action = actions[dimension]
       if (blocked(dimension) && action !== 'skip') {
         return dimension === 'knowledge' ? '知识点结果已失效，不能应用。' : '难度结果已失效，不能应用。'
@@ -121,16 +134,13 @@ export function MetadataReviewForm({ questionId, view, assessment, runStatus, on
       if (action === 'replace' && !reasons[dimension].trim()) {
         return dimension === 'knowledge' ? '修正知识点必须填写理由。' : '修正难度必须填写理由。'
       }
-      if (action === 'confirm' && !(dimension === 'knowledge' ? knowledgeSuggestion : difficultySuggestion)) {
-        return dimension === 'knowledge' ? '没有可确认的知识点建议。' : '没有可确认的难度建议。'
-      }
     }
-    if (actions.knowledge === 'replace') {
+    if (dimensions.includes('knowledge') && actions.knowledge === 'replace') {
       if (!entries.length) return '修正知识点至少需要一个条目。'
       if (!entries.some((entry) => entry.role === 'core')) return '修正知识点至少需要一个 core 角色条目。'
       if (entries.some((entry) => !entry.stable_id.trim())) return '知识点标准 ID 不能为空。'
     }
-    if (actions.difficulty === 'replace') {
+    if (dimensions.includes('difficulty') && actions.difficulty === 'replace') {
       if (!baseDimensions.length) return '缺少八维明细，无法修正难度，请先发起分析。'
       for (const dimension of baseDimensions) {
         const draft = levels[dimension.key]
@@ -181,6 +191,7 @@ export function MetadataReviewForm({ questionId, view, assessment, runStatus, on
     }
   }
 
+  if (!dimensions.length) return null
   return (
     <section aria-label="人工复核" className="space-y-4 border-t border-slate-200 pt-4">
       <h3 className="font-medium">人工复核（应用后才会更新当前知识点与难度）</h3>
@@ -191,39 +202,43 @@ export function MetadataReviewForm({ questionId, view, assessment, runStatus, on
       </div> : null}
       {notice ? <p role="status" className="text-sm text-slate-600">{notice}</p> : null}
 
-      <ActionPicker
-        label="知识点"
-        action={actions.knowledge}
-        disabled={busy}
-        blocked={blocked('knowledge')}
-        blockedText="知识点结果已失效（题目内容变化或运行已取消），禁止应用（可跳过）。"
-        suggestion={knowledgeSuggestion}
-        onAction={(action) => setActions((current) => ({ ...current, knowledge: action }))}
-      />
-      {actions.knowledge === 'replace' ? <KnowledgeEditor
-        entries={entries} busy={busy} catalogError={catalogError}
-        onChange={setEntries} onLoadCatalog={loadCatalog}
-      /> : null}
+      {dimensions.includes('knowledge') && <>
+        <ActionPicker
+          label="知识点"
+          action={actions.knowledge}
+          disabled={busy}
+          blocked={blocked('knowledge')}
+          blockedText="知识点结果已失效（题目内容变化或运行已取消），禁止应用（可跳过）。"
+          suggestion={knowledgeSuggestion}
+          onAction={(action) => setActions((current) => ({ ...current, knowledge: action }))}
+        />
+        {actions.knowledge === 'replace' ? <KnowledgeEditor
+          entries={entries} busy={busy} catalogError={catalogError}
+          onChange={setEntries} onLoadCatalog={loadCatalog}
+        /> : null}
+      </>}
 
-      <ActionPicker
-        label="难度"
-        action={actions.difficulty}
-        disabled={busy}
-        blocked={blocked('difficulty')}
-        blockedText="难度结果已失效（题目内容变化或运行已取消），禁止应用（可跳过）。"
-        suggestion={difficultySuggestion}
-        onAction={(action) => setActions((current) => ({ ...current, difficulty: action }))}
-      />
-      {difficultyView?.calibration_status !== 'calibrated' || difficultySuggestion?.calibration_status !== 'calibrated' ? (
-        <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
-          难度规则尚未校准：当前分数是未校准估计分，人工确认不会使其变为已校准，该提示不可消除。
-        </p>
-      ) : null}
-      {actions.difficulty === 'replace' ? <DifficultyEditor
-        dimensions={baseDimensions} levels={levels} busy={busy}
-        readOnlyTotal={difficultyView?.difficulty?.total_score ?? difficultySuggestion?.difficulty_total_score ?? null}
-        onChange={setLevels}
-      /> : null}
+      {dimensions.includes('difficulty') && <>
+        <ActionPicker
+          label="难度"
+          action={actions.difficulty}
+          disabled={busy}
+          blocked={blocked('difficulty')}
+          blockedText="难度结果已失效（题目内容变化或运行已取消），禁止应用（可跳过）。"
+          suggestion={difficultySuggestion}
+          onAction={(action) => setActions((current) => ({ ...current, difficulty: action }))}
+        />
+        {difficultyView?.calibration_status !== 'calibrated' || difficultySuggestion?.calibration_status !== 'calibrated' ? (
+          <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
+            难度规则尚未校准：当前分数是未校准估计分，人工确认不会使其变为已校准，该提示不可消除。
+          </p>
+        ) : null}
+        {actions.difficulty === 'replace' ? <DifficultyEditor
+          dimensions={baseDimensions} levels={levels} busy={busy}
+          readOnlyTotal={difficultyView?.difficulty?.total_score ?? difficultySuggestion?.difficulty_total_score ?? null}
+          onChange={setLevels}
+        /> : null}
+      </>}
 
       <label className="grid gap-1 text-sm">理由（修正知识点或难度时必填）
         <textarea

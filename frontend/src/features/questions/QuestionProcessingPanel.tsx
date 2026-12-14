@@ -8,6 +8,7 @@ import { getQuestionProcessing, requestQuestionProcessing, type QuestionDto, typ
 import { usePolling } from '@/lib/hooks/usePolling'
 import { toErrorView } from '@/lib/view-models/errors'
 import { processingLabel, scopeLabel } from '@/lib/view-models/question-processing'
+import { AnalysisPanel } from './AnalysisPanel'
 
 const BUTTON = 'rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium hover:bg-slate-50 disabled:opacity-50'
 const ACTIVE = new Set(['queued', 'running'])
@@ -88,9 +89,14 @@ function ProcessingSession({ question }: { question: QuestionDto }) {
 
   const card = visible?.run?.result
   const historical = visible?.status === 'stale' || (visible?.run && visible.run.input_hash !== visible.input_hash)
-  return <section aria-label="题目初加工" className="space-y-4 rounded-xl border border-slate-200 bg-white p-5">
-    <div className="flex flex-wrap items-start justify-between gap-3"><div><h2 className="font-semibold text-slate-950">题目初加工</h2><p className="mt-1 text-xs text-slate-500">独立派生分析，不改写原题、人工知识点或审核结论。</p></div>
-      <div className="flex flex-wrap items-center gap-2"><span className="rounded-full bg-indigo-50 px-3 py-1 text-xs text-indigo-700">{visible ? processingLabel(visible.status) : versionChanged ? '题目已变更' : error ? '读取失败' : '正在读取'}</span>
+  return <AnalysisPanel
+    label="题目初加工" title="题意与解法" description="梳理已知条件、解题步骤和关键转折"
+    status={error ? '读取失败' : visible ? processingLabel(visible.status) : versionChanged ? '题目已变更' : '正在读取'}
+    attention={Boolean(error || versionChanged || historical || visible?.status === 'failed' || visible?.status === 'needs_review')}
+  >
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <p className="text-sm text-slate-600">分析结果独立保存，不改写原题、知识点或审核结论。</p>
+      <div className="flex flex-wrap items-center gap-2">
         <button type="button" className={BUTTON} disabled={busy} onClick={() => void refresh()}>刷新加工状态</button>
         <button type="button" className={BUTTON} disabled={busy || !visible || ACTIVE.has(visible.status)} onClick={() => setConfirm(true)}>{!visible?.run ? '分析此题' : '重新分析'}</button>
       </div>
@@ -98,16 +104,19 @@ function ProcessingSession({ question }: { question: QuestionDto }) {
     {error ? <p role="alert" className="rounded-lg bg-rose-50 p-3 text-sm text-rose-700">{error}</p> : null}
     {versionChanged ? <p role="alert" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">题目已被其他操作更新，请刷新整个详情页后再分析，避免使用旧内容。</p> : null}
     {notice ? <p role="status" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">{notice}</p> : null}
-    {visible?.status === 'pending' ? <p className="text-sm text-slate-600">此题尚未加工。存量题只在显式点击后分析，打开页面不会触发模型调用。<Link href={visible.settings_url} className="ml-1 text-indigo-700 underline">检查审核与分析模型</Link></p> : null}
+    {visible?.status === 'pending' && <p className="text-sm text-slate-500">此题尚未加工。打开页面不会触发模型调用。</p>}
     {visible && ACTIVE.has(visible.status) ? <p role="status" className="text-sm text-indigo-700">{visible.status === 'queued' ? '持久任务已排队，等待后台领取。' : '后台正在处理，状态将自动刷新。'} 尝试 {visible.run?.attempts || 0} 次。</p> : null}
     {visible?.status === 'needs_review' ? <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">此卡含缺失、冲突、未匹配概念或适用范围不确定性，仅作为待复核建议，不等于人工确认结论。</p> : null}
     {visible?.run?.error_message ? <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">{visible.run.error_message} <Link href={visible.settings_url} className="underline">前往模型服务中心</Link></p> : null}
-    {visible?.run ? <div className="space-y-1 break-all text-xs text-slate-500"><p>模型：{visible.run.model?.model_name || '创建任务时未配置'} · 流程版本 {visible.run.model?.process_policy_version ?? '无'} · 协议 {visible.run.protocol_version} · 目录 {visible.run.catalog_version || '创建任务时不可用'}</p><p>任务 {visible.run.id} · 创建 {new Date(visible.run.created_at).toLocaleString('zh-CN')}{visible.run.finished_at ? ` · 结束 ${new Date(visible.run.finished_at).toLocaleString('zh-CN')}` : ''}</p></div> : null}
     {historical ? <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">以下为旧输入的历史结果，已退出有效检索。请重新分析当前内容。</p> : null}
     {card ? <FeatureCard card={card} /> : null}
-    {visible && !ACTIVE.has(visible.status) ? <p className="text-xs text-slate-500">派生语义索引：{visible.index_status === 'ready' ? '可用' : '不可用'}{visible.index_error ? ` · ${visible.index_error}` : ''} {visible.index_status !== 'ready' ? <Link href={visible.settings_url} className="text-indigo-700 underline">检查向量模型</Link> : null}</p> : null}
+    {visible && <details className="space-y-2 text-xs text-slate-500">
+      <summary className="w-fit cursor-pointer text-sm font-medium hover:text-slate-900">运行详情</summary>
+      {visible?.run ? <div className="space-y-1 break-all text-xs text-slate-500"><p>模型：{visible.run.model?.model_name || '创建任务时未配置'} · 流程版本 {visible.run.model?.process_policy_version ?? '无'} · 协议 {visible.run.protocol_version} · 目录 {visible.run.catalog_version || '创建任务时不可用'}</p><p>任务 {visible.run.id} · 创建 {new Date(visible.run.created_at).toLocaleString('zh-CN')}{visible.run.finished_at ? ` · 结束 ${new Date(visible.run.finished_at).toLocaleString('zh-CN')}` : ''}</p></div> : null}
+      {!ACTIVE.has(visible.status) ? <p className="text-xs text-slate-500">派生语义索引：{visible.index_status === 'ready' ? '可用' : '不可用'}{visible.index_error ? ` · ${visible.index_error}` : ''} {visible.index_status !== 'ready' ? <Link href={visible.settings_url} className="text-indigo-700 underline">检查向量模型</Link> : null}</p> : null}
+    </details>}
     <ConfirmDialog open={confirm} title={visible?.run ? '确认重新分析此题' : '确认分析此题'} description="任务使用当前审核与分析模型生成特征卡，向量模型可用时生成语义索引，可能产生模型费用。已有历史保留，旧检索投影在排队时失效。" confirmLabel="开始分析" busy={busy} onCancel={() => setConfirm(false)} onConfirm={() => void submit()} />
-  </section>
+  </AnalysisPanel>
 }
 
 function TextList({ title, items }: { title: string; items: string[] }) {

@@ -294,7 +294,7 @@ function unescapePlainText(value: string): string {
 }
 
 // 兼容三种选项形态：字符串数组、{ label, text } 数组、{ A: "..." } 映射。
-function optionEntries(value: unknown): Array<[string, string]> {
+export function optionEntries(value: unknown): Array<[string, string]> {
   const options = optionArray(value)
   if (options) {
     return options.flatMap((item, index) => {
