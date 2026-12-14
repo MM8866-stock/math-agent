@@ -6,6 +6,7 @@ from sqlalchemy import and_, func, not_, or_, select, tuple_
 
 from app.models import ImportBatch, ImportJob, ImportJobStatus, Paper, ProcessingArtifact, File
 from app.services.imports.ai_review_recovery import ai_review_retryable_counts
+from app.services.imports.control import retry_projections_for_jobs
 from app.services.questions.source_review import (
     assert_mineru_actor,
     is_mineru_region_job,
@@ -112,8 +113,19 @@ async def list_import_jobs(
     rows = (await db.execute(statement.order_by(ImportJob.created_at.desc(), ImportJob.id).offset((page - 1) * page_size).limit(page_size))).all()
     retryable = await ai_review_retryable_counts(db, rows, identity=identity)
     recovery = await _recovery_projections(db, rows, identity)
+    retry_projections = await retry_projections_for_jobs(db, rows, identity=identity)
     return {
-        "items": [_serialize(job, paper, ai_review_retryable_count=retryable.get(job.id, 0), recovery=recovery[job.id]) for job, paper in rows],
+        "items": [
+            _serialize(
+                job,
+                paper,
+                ai_review_retryable_count=retryable.get(job.id, 0),
+                recovery=recovery[job.id],
+                retry_action=retry_projections.get(job.id, ("none", None))[0],
+                retry_target=retry_projections.get(job.id, ("none", None))[1],
+            )
+            for job, paper in rows
+        ],
         "total": total or 0,
         "summary": summary,
     }
@@ -144,7 +156,16 @@ async def get_import_job(db, job_id, *, identity):
         await db.run_sync(lambda sync: assert_mineru_actor(sync, job, identity))
     retryable = await ai_review_retryable_counts(db, [(job, paper)], identity=identity)
     recovery = await _recovery_projections(db, [(job, paper)], identity)
-    return _serialize(job, paper, ai_review_retryable_count=retryable.get(job.id, 0), recovery=recovery[job.id])
+    retry_projections = await retry_projections_for_jobs(db, [(job, paper)], identity=identity)
+    retry_action, retry_target = retry_projections.get(job.id, ("none", None))
+    return _serialize(
+        job,
+        paper,
+        ai_review_retryable_count=retryable.get(job.id, 0),
+        recovery=recovery[job.id],
+        retry_action=retry_action,
+        retry_target=retry_target,
+    )
 
 
 async def _recovery_projections(db, rows, identity):
@@ -193,7 +214,7 @@ async def _recovery_projections(db, rows, identity):
     return result
 
 
-def _serialize(job, paper, *, ai_review_retryable_count=0, recovery=None):
+def _serialize(job, paper, *, ai_review_retryable_count=0, recovery=None, retry_action="none", retry_target=None):
     inputs = job.stage_inputs or {}
     strategy = inputs.get("recognition_strategy")
     review_policy = inputs.get("review_policy")
@@ -202,4 +223,4 @@ def _serialize(job, paper, *, ai_review_retryable_count=0, recovery=None):
     phase = workflow(job)
     if phase is not None:
         extra["workflow"] = phase
-    return {**extra, "id": job.id, "trace_id": job.trace_id, "batch_id": job.batch_id, "paper_id": paper.id, "paper_title": paper.paper_title, "source": paper.source_provider, "status": job.status.value, "stage": job.current_stage.value if job.current_stage else None, "progress": float(job.progress), "error_code": job.error_code, "created_at": job.created_at, "started_at": job.started_at, "finished_at": job.finished_at, "retry_count": job.retry_count, "cancel_requested": job.cancel_requested, "stage_states": job.stage_states, "recognition_mode": inputs.get("recognition_mode"), "recognition_strategy": strategy if isinstance(strategy, str) else None, "review_policy": review_policy if isinstance(review_policy, str) else None, "pipeline_version": inputs.get("pipeline_version") or "legacy_markdown", "review_mode": inputs.get("review_mode") or "manual", "source_edition": inputs.get("source_edition"), "recognition_evaluation": inputs.get("recognition_evaluation") is True, "ai_review_retryable_count": ai_review_retryable_count}
+    return {**extra, "id": job.id, "trace_id": job.trace_id, "batch_id": job.batch_id, "paper_id": paper.id, "paper_title": paper.paper_title, "source": paper.source_provider, "status": job.status.value, "stage": job.current_stage.value if job.current_stage else None, "progress": float(job.progress), "error_code": job.error_code, "created_at": job.created_at, "started_at": job.started_at, "finished_at": job.finished_at, "retry_count": job.retry_count, "cancel_requested": job.cancel_requested, "stage_states": job.stage_states, "recognition_mode": inputs.get("recognition_mode"), "recognition_strategy": strategy if isinstance(strategy, str) else None, "review_policy": review_policy if isinstance(review_policy, str) else None, "pipeline_version": inputs.get("pipeline_version") or "legacy_markdown", "review_mode": inputs.get("review_mode") or "manual", "source_edition": inputs.get("source_edition"), "recognition_evaluation": inputs.get("recognition_evaluation") is True, "ai_review_retryable_count": ai_review_retryable_count, "retry_action": retry_action, "retry_target": retry_target}
