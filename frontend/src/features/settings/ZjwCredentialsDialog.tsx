@@ -136,11 +136,11 @@ function ZjwCredentialsModalContent({
     try {
       await onSave({ username: username.trim(), password })
       setUsername('')
-      setPassword('')
       setConfirmingClear(false)
     } catch (cause) {
       setError(`保存凭据失败。${toErrorView(cause).message}`)
     } finally {
+      setPassword('')
       setSubmitting(false)
     }
   }

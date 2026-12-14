@@ -85,9 +85,13 @@ export async function checkZjwSession() {
   return data
 }
 
+const ZJW_RENEW_TIMEOUT_MS = 75 * 1000
+
 /** 触发一次组卷网半自动续登并返回最新登录态。 */
 export async function renewZjwSession() {
-  const { data } = await api.post<ZjwSessionDto>('/settings/zjw-session/renew')
+  const { data } = await api.post<ZjwSessionDto>('/settings/zjw-session/renew', undefined, {
+    timeout: ZJW_RENEW_TIMEOUT_MS,
+  })
   return data
 }
 

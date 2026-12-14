@@ -350,3 +350,81 @@ it('does not mount the card or load session status for a regular user', () => {
   expect(screen.queryByRole('region', { name: '组卷网登录态' })).toBeNull()
   expect(load).not.toHaveBeenCalled()
 })
+
+it('retries transient polling failures, allows manual resync after stall, clears password on save failure, and uses extended renew timeout', async () => {
+  const user = userEvent.setup()
+  const runningState: ZjwSessionDto = {
+    ...expired,
+    interactive_login_status: 'running',
+    interactive_login_reason: '已打开组卷网登录窗口。',
+    interactive_login_started_at: '2026-12-12T03:10:00Z',
+  }
+  const succeededState: ZjwSessionDto = {
+    ...expired,
+    status: 'valid',
+    reason: null,
+    checked_at: '2026-12-12T03:12:00Z',
+    cookie_updated_at: '2026-12-12T03:12:00Z',
+    interactive_login_status: 'succeeded',
+    interactive_login_reason: null,
+    interactive_login_started_at: '2026-12-12T03:10:00Z',
+    interactive_login_finished_at: '2026-12-12T03:12:01Z',
+  }
+
+  // P1-5a: 单次轮询瞬时失败后自动退避重试并清除错误、收敛到 valid。
+  let pollAttempt = 0
+  server.use(
+    http.get(endpoint, () => {
+      pollAttempt += 1
+      if (pollAttempt === 1) return HttpResponse.json(expired)
+      if (pollAttempt === 2) return new HttpResponse(null, { status: 500 })
+      if (pollAttempt === 3) return HttpResponse.json(runningState)
+      return HttpResponse.json(succeededState)
+    }),
+    http.post(`${endpoint}/login`, () => HttpResponse.json(runningState, { status: 202 })),
+  )
+  const firstCard = renderAsAdministrator(<ZjwSessionSettings loginPollIntervalMs={10} />)
+  await user.click(await screen.findByRole('button', { name: '打开网页登录' }))
+  expect(await screen.findByText('组卷网网页登录成功，登录态已保存并更新为有效。')).toBeVisible()
+  expect(screen.queryByRole('alert')).toBeNull()
+  firstCard.unmount()
+
+  // P1-5b: 连续失败达到上限进入停滞态并提供「重新同步状态」手工恢复按钮。
+  let stalledPolls = 0
+  let recovered = false
+  server.use(
+    http.get(endpoint, () => {
+      if (recovered) return HttpResponse.json(succeededState)
+      stalledPolls += 1
+      if (stalledPolls === 1) return HttpResponse.json(expired)
+      return new HttpResponse(null, { status: 500 })
+    }),
+    http.post(`${endpoint}/login`, () => HttpResponse.json(runningState, { status: 202 })),
+    http.put(`${endpoint}/credentials`, () => new HttpResponse(null, { status: 500 })),
+  )
+  renderAsAdministrator(<ZjwSessionSettings loginPollIntervalMs={5} />)
+  await user.click(await screen.findByRole('button', { name: '打开网页登录' }))
+  const resyncBtn = await screen.findByRole('button', { name: '重新同步状态' })
+  expect(resyncBtn).toBeVisible()
+  recovered = true
+  await user.click(resyncBtn)
+  expect(await screen.findByText('组卷网网页登录成功，登录态已保存并更新为有效。')).toBeVisible()
+  expect(screen.queryByRole('button', { name: '重新同步状态' })).toBeNull()
+
+  // P2-1: 保存凭据请求失败后也必须立即清空密码输入状态。
+  await user.click(screen.getByRole('button', { name: '更新本机账密' }))
+  await user.type(screen.getByLabelText('组卷网账号'), 'teacher-fail')
+  await user.type(screen.getByLabelText('组卷网密码'), 'FailPass#123')
+  await user.click(screen.getByRole('button', { name: '保存凭据' }))
+  expect(await screen.findByText(/保存凭据失败/)).toBeVisible()
+  expect((screen.getByLabelText('组卷网密码') as HTMLInputElement).value).toBe('')
+  await user.click(screen.getByRole('button', { name: '取消' }))
+
+  // P2-2: renewZjwSession 显式使用高于后端续登子进程上限的长超时配置。
+  const { api } = await import('@/lib/api/client')
+  const { renewZjwSession } = await import('@/lib/api/settings')
+  const postSpy = vi.spyOn(api, 'post').mockResolvedValueOnce({ data: succeededState } as never)
+  await renewZjwSession()
+  expect(postSpy).toHaveBeenCalledWith('/settings/zjw-session/renew', undefined, { timeout: 75000 })
+  postSpy.mockRestore()
+})

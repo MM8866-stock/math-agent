@@ -33,6 +33,8 @@ export function ZjwSessionSettings({ loginPollIntervalMs = LOGIN_POLL_INTERVAL_M
   return <ZjwSessionCard key={user.id} loginPollIntervalMs={loginPollIntervalMs} />
 }
 
+const MAX_LOGIN_POLL_RETRIES = 4
+
 function ZjwSessionCard({ loginPollIntervalMs }: { loginPollIntervalMs: number }) {
   const [session, setSession] = useState<ZjwSessionDto | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -40,6 +42,8 @@ function ZjwSessionCard({ loginPollIntervalMs }: { loginPollIntervalMs: number }
   const [checking, setChecking] = useState(false)
   const [renewing, setRenewing] = useState(false)
   const [startingLogin, setStartingLogin] = useState(false)
+  const [pollStalled, setPollStalled] = useState(false)
+  const [pollRetryNonce, setPollRetryNonce] = useState(0)
   const [credentialsOpen, setCredentialsOpen] = useState(false)
   const [loadAttempt, setLoadAttempt] = useState(0)
   const actionInProgress = useRef(false)
@@ -64,11 +68,15 @@ function ZjwSessionCard({ loginPollIntervalMs }: { loginPollIntervalMs: number }
     const controller = new AbortController()
     let timerId: number | null = null
     let disposed = false
+    let consecutiveFailures = 0
 
     const poll = async () => {
       try {
         const next = await getZjwSession(controller.signal)
         if (disposed || controller.signal.aborted) return
+        consecutiveFailures = 0
+        setError(null)
+        setPollStalled(false)
         setSession(next)
         if ((next.interactive_login_status ?? 'idle') === 'running') {
           timerId = window.setTimeout(() => void poll(), loginPollIntervalMs)
@@ -76,19 +84,27 @@ function ZjwSessionCard({ loginPollIntervalMs }: { loginPollIntervalMs: number }
           setNotice('组卷网网页登录成功，登录态已保存并更新为有效。')
         }
       } catch (cause) {
-        if (!disposed && !controller.signal.aborted) {
-          setError(`读取登录窗口状态失败。${toErrorView(cause).message}`)
+        if (disposed || controller.signal.aborted) return
+        consecutiveFailures += 1
+        if (consecutiveFailures <= MAX_LOGIN_POLL_RETRIES) {
+          const backoffMs = loginPollIntervalMs * Math.min(2 ** (consecutiveFailures - 1), 8)
+          setError(`读取登录窗口状态暂时失败，正在重试（${consecutiveFailures}/${MAX_LOGIN_POLL_RETRIES}）。${toErrorView(cause).message}`)
+          timerId = window.setTimeout(() => void poll(), backoffMs)
+        } else {
+          setPollStalled(true)
+          setError(`连续多次读取登录窗口状态失败，请点击「重新同步状态」。${toErrorView(cause).message}`)
         }
       }
     }
 
-    timerId = window.setTimeout(() => void poll(), loginPollIntervalMs)
+    const initialDelay = pollRetryNonce > 0 ? 0 : loginPollIntervalMs
+    timerId = window.setTimeout(() => void poll(), initialDelay)
     return () => {
       disposed = true
       controller.abort()
       if (timerId !== null) window.clearTimeout(timerId)
     }
-  }, [loginPollIntervalMs, loginWindowRunning])
+  }, [loginPollIntervalMs, loginWindowRunning, pollRetryNonce])
 
   const canManage = Boolean(session?.configured && session.owner_matches)
   const busy = checking || renewing || startingLogin || loginWindowRunning || credentialsOpen
@@ -129,6 +145,7 @@ function ZjwSessionCard({ loginPollIntervalMs }: { loginPollIntervalMs: number }
     if (actionInProgress.current || !canManage || busy) return
     actionInProgress.current = true
     setStartingLogin(true)
+    setPollStalled(false)
     setError(null)
     setNotice(null)
     try {
@@ -163,6 +180,12 @@ function ZjwSessionCard({ loginPollIntervalMs }: { loginPollIntervalMs: number }
     setError(null)
     setNotice(null)
     setLoadAttempt((attempt) => attempt + 1)
+  }
+
+  const resyncLoginStatus = () => {
+    setError(null)
+    setPollStalled(false)
+    setPollRetryNonce((nonce) => nonce + 1)
   }
 
   const badge = session && STATUS[session.status]
@@ -247,7 +270,20 @@ function ZjwSessionCard({ loginPollIntervalMs }: { loginPollIntervalMs: number }
         </p>
       ) : null}
       {notice ? <p role="status" className="rounded-lg bg-emerald-50 p-3 text-sm text-emerald-800">{notice}</p> : null}
-      {error ? <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p> : null}
+      {error ? (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-red-50 p-3 text-sm text-red-700">
+          <span>{error}</span>
+          {pollStalled && loginWindowRunning ? (
+            <button
+              type="button"
+              onClick={resyncLoginStatus}
+              className="rounded border border-red-300 bg-white px-2.5 py-1 text-xs font-medium text-red-700 hover:bg-red-100"
+            >
+              重新同步状态
+            </button>
+          ) : null}
+        </div>
+      ) : null}
 
       {session ? (
         <div className="space-y-3">
