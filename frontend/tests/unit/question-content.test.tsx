@@ -6,6 +6,19 @@ import { describe, expect, it } from 'vitest'
 import { QuestionContent, QuestionFigures, QuestionOptions } from '../../src/components/QuestionContent'
 
 describe('QuestionContent', () => {
+  it('keeps paired punctuation with an inline formula without changing adjacent prose or block math', () => {
+    const markup = renderToStaticMarkup(<QuestionContent text="条件（$n$），范围($x$)。结果（$$y$$）。" />)
+    const container = document.createElement('div')
+    container.innerHTML = markup
+    const groups = container.querySelectorAll('.math-phrase')
+    expect(groups).toHaveLength(2)
+    expect(groups[0].firstChild?.textContent).toBe('（')
+    expect(groups[0].lastChild?.textContent).toBe('），')
+    expect(groups[1].lastChild?.textContent).toBe(')。')
+    expect(container.querySelectorAll('.katex')).toHaveLength(3)
+    expect(container.querySelector('.katex-display')?.closest('.math-phrase')).toBeNull()
+  })
+
   it('shows imported fill-in-the-blank underscores without Markdown escape characters', () => {
     const markup = renderToStaticMarkup(
       <QuestionContent text={'已知 $\\frac{x}{2}=1$，则 x = \\_\\_\\_\\_。'} />,

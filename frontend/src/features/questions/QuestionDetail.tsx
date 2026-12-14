@@ -198,7 +198,7 @@ function QuestionDetailContent({ questionId, ...entry }: QuestionDetailProps) {
           </div>
           <div className="col-span-full min-w-0 space-y-4">
             <QuestionSources papers={papers} current={sourcePaper} />
-            {layout.render('stem_text', '', 'text-base leading-[2.05] text-slate-950 [overflow-wrap:anywhere] sm:text-lg [&_.katex]:inline-block [&_.katex]:max-w-full [&_.katex]:overflow-x-auto [&_.katex]:align-middle [&_.katex]:text-[1.1em] [&_.katex]:whitespace-nowrap')}
+            {layout.render('stem_text', '', 'text-base leading-[2.05] text-slate-950 [overflow-wrap:anywhere] sm:text-lg [&_.math-phrase]:inline-block [&_.math-phrase]:max-w-full [&_.math-phrase]:overflow-x-auto [&_.math-phrase]:align-middle [&_.math-phrase]:whitespace-nowrap [&_.katex]:inline-block [&_.katex]:max-w-full [&_.katex]:overflow-x-auto [&_.katex]:align-middle [&_.katex]:text-[1.1em] [&_.katex]:whitespace-nowrap')}
             {/* 结构化选项（含纯图选项）带配图引用：选项图挂在对应选项下，不在题干网格重复展示。 */}
             <QuestionOptions
               value={question.options_json}

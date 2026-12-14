@@ -269,19 +269,28 @@ function renderMath(text: string): ReactNode[] {
 
   for (const match of text.matchAll(QUESTION_MATH_PATTERN)) {
     const index = match.index
-    if (index > cursor) nodes.push(unescapePlainText(text.slice(cursor, index)))
     const token = match[0]
     const block = token.startsWith('$$') || token.startsWith('\\[')
     const delimiterLength = token.startsWith('$') && !token.startsWith('$$') ? 1 : 2
     const source = escapeFillInUnderscores(token.slice(delimiterLength, -delimiterLength))
-    nodes.push(
-      block ? (
-        <BlockMath key={`${index}-${token}`} math={source} renderError={() => <code>{token}</code>} />
-      ) : (
-        <InlineMath key={`${index}-${token}`} math={source} renderError={() => <code>{token}</code>} />
-      ),
-    )
-    cursor = index + token.length
+    const end = index + token.length
+    // 把紧贴行内公式的一对括号及其后的标点交给同一个换行单元。
+    const left = text[index - 1]
+    const paired = !block && ((left === '（' && text[end] === '）') || (left === '(' && text[end] === ')'))
+    const start = paired ? index - 1 : index
+    if (start > cursor) nodes.push(unescapePlainText(text.slice(cursor, start)))
+    cursor = end
+    if (block) {
+      nodes.push(<BlockMath key={index} math={source} renderError={() => <code>{token}</code>} />)
+    } else {
+      const formula = <InlineMath key={index} math={source} renderError={() => <code>{token}</code>} />
+      if (paired) {
+        cursor += /[，。；：、！？,.;:!?]/.test(text[end + 1] ?? '') ? 2 : 1
+        nodes.push(<span className="math-phrase" key={index}>{left}{formula}{text.slice(end, cursor)}</span>)
+      } else {
+        nodes.push(formula)
+      }
+    }
   }
   if (cursor < text.length) nodes.push(unescapePlainText(text.slice(cursor)))
   return nodes
