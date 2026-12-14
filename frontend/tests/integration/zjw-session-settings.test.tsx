@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { expect, it, vi } from 'vitest'
@@ -550,4 +550,331 @@ it('renders embedded live login canvas, forwards pointer and key inputs, and can
     createObjSpy.mockRestore()
     revokeObjSpy.mockRestore()
   }
+})
+
+
+it('renders estimated expiry, maintenance health, renewal result, and newest-first history with backend reasons', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(new Date('2026-12-15T08:00:00Z'))
+  try {
+    const expiresAt = '2026-12-15T10:30:00Z'
+    const session: ZjwSessionDto = {
+      ...expired,
+      status: 'valid',
+      reason: null,
+      checked_at: '2026-12-15T07:55:00Z',
+      refreshed_at: '2026-12-15T07:30:00Z',
+      auth_expires_at: expiresAt,
+      maintenance: {
+        health: 'healthy',
+        last_background_at: '2026-12-15T07:30:00Z',
+        next_scheduled_at: '2026-12-15T08:30:00Z',
+        history: [
+          {
+            at: '2026-12-15T07:30:00Z',
+            action: 'renew',
+            source: 'scheduled',
+            outcome: 'valid',
+            reason: '后台自动续登成功，登录态已更新。',
+          },
+          {
+            at: '2026-12-15T07:00:00Z',
+            action: 'check',
+            source: 'scheduled',
+            outcome: 'skipped',
+            reason: '当前有导入任务占用登录态，已按策略跳过巡检。',
+          },
+          {
+            at: '2026-12-15T06:30:00Z',
+            action: 'renew',
+            source: 'manual',
+            outcome: 'failed',
+            reason: '自动续登失败，请手动检查登录态。',
+          },
+        ],
+      },
+    }
+    server.use(http.get(endpoint, () => HttpResponse.json(session)))
+    renderAsAdministrator(<ZjwSessionSettings loginPollIntervalMs={20} />)
+
+    expect(await screen.findByText('有效')).toBeVisible()
+    expect(screen.getByText('预计到期')).toBeVisible()
+    expect(screen.getByText(new Date(expiresAt).toLocaleString('zh-CN', { hour12: false }))).toBeVisible()
+    expect(screen.getByText('剩余 2 小时 30 分钟')).toBeVisible()
+    expect(screen.getByText('正常')).toBeVisible()
+    expect(screen.getByText(/^上次执行：/)).toHaveTextContent(
+      new Date('2026-12-15T07:30:00Z').toLocaleString('zh-CN', { hour12: false }),
+    )
+    expect(screen.getByText('下次计划执行')).toBeVisible()
+    expect(screen.getByText(new Date('2026-12-15T08:30:00Z').toLocaleString('zh-CN', { hour12: false }))).toBeVisible()
+    expect(screen.getByText('上次续登结果')).toBeVisible()
+    expect(screen.getByText('续登成功')).toBeVisible()
+    expect(screen.getAllByText('后台自动续登成功，登录态已更新。').length).toBeGreaterThanOrEqual(1)
+    expect(screen.queryByText('暂无记录')).toBeNull()
+
+    fireEvent.click(screen.getByText('维护记录（3）'))
+    const details = screen.getByText('维护记录（3）').closest('details')!
+    const records = within(details).getAllByRole('listitem')
+    expect(records).toHaveLength(3)
+    expect(records[0]).toHaveTextContent('来源：定时任务 · 续登：有效')
+    expect(records[0]).toHaveTextContent('后台自动续登成功，登录态已更新。')
+    expect(records[1]).toHaveTextContent('来源：定时任务 · 检测：已跳过')
+    expect(records[1]).toHaveTextContent('当前有导入任务占用登录态，已按策略跳过巡检。')
+    expect(records[2]).toHaveTextContent('来源：手动操作 · 续登：失败')
+    expect(records[2]).toHaveTextContent('自动续登失败，请手动检查登录态。')
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('turns a valid session pending when its estimated expiry passes without another session response', async () => {
+  vi.useFakeTimers()
+  vi.setSystemTime(new Date('2026-12-15T08:00:00Z'))
+  try {
+    const session: ZjwSessionDto = {
+      ...expired,
+      status: 'valid',
+      reason: null,
+      auth_expires_at: '2026-12-15T08:00:30Z',
+      maintenance: {
+        health: 'healthy',
+        last_background_at: '2026-12-15T07:30:00Z',
+        next_scheduled_at: '2026-12-15T09:00:00Z',
+        history: [],
+      },
+    }
+    let getCount = 0
+    server.use(http.get(endpoint, () => {
+      getCount += 1
+      return HttpResponse.json(session)
+    }))
+    renderAsAdministrator(<ZjwSessionSettings loginPollIntervalMs={20} />)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+
+    expect(screen.getByText('有效')).toBeVisible()
+    expect(screen.getByText('剩余不足 1 分钟')).toBeVisible()
+    expect(getCount).toBe(1)
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000)
+    })
+
+    expect(screen.getByText('待检测')).toBeVisible()
+    expect(screen.getByText('已到预计到期时间，请重新检测登录态。')).toBeVisible()
+    expect(screen.getByText('已到预计到期时间')).toBeVisible()
+    expect(screen.queryByText('有效')).toBeNull()
+    expect(getCount).toBe(1)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('reloads the session when the page becomes visible again, but skips refreshes while hidden', async () => {
+  let hidden = false
+  Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden })
+  try {
+    let current: ZjwSessionDto = {
+      ...expired,
+      auth_expires_at: '2099-01-01T00:00:00Z',
+    }
+    let getCount = 0
+    server.use(http.get(endpoint, () => {
+      getCount += 1
+      return HttpResponse.json(current)
+    }))
+    renderAsAdministrator(<ZjwSessionSettings loginPollIntervalMs={20} />)
+    expect(await screen.findByText('已失效')).toBeVisible()
+    expect(getCount).toBe(1)
+
+    hidden = true
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    expect(getCount).toBe(1)
+
+    current = {
+      ...expired,
+      status: 'valid',
+      reason: null,
+      auth_expires_at: '2099-01-01T00:00:00Z',
+    }
+    hidden = false
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await waitFor(() => {
+      expect(getCount).toBe(2)
+    })
+    expect(await screen.findByText('有效')).toBeVisible()
+  } finally {
+    Reflect.deleteProperty(document, 'hidden')
+  }
+})
+
+it('ignores an in-flight background refresh that resolves after a manual check has updated the session', async () => {
+  const user = userEvent.setup()
+  const initial: ZjwSessionDto = {
+    ...expired,
+    auth_expires_at: '2099-01-01T00:00:00Z',
+    maintenance: {
+      health: 'healthy',
+      last_background_at: '2026-12-15T07:00:00Z',
+      next_scheduled_at: '2026-12-15T08:00:00Z',
+      history: [],
+    },
+  }
+  const checked: ZjwSessionDto = {
+    ...initial,
+    status: 'valid',
+    reason: null,
+    checked_at: '2026-12-15T08:05:00Z',
+    refreshed_at: '2026-12-15T08:05:00Z',
+    cookie_updated_at: '2026-12-15T08:05:00Z',
+    auth_expires_at: '2099-02-01T00:00:00Z',
+    maintenance: {
+      ...initial.maintenance!,
+      last_background_at: '2026-12-15T08:05:00Z',
+    },
+  }
+  const stale: ZjwSessionDto = {
+    ...initial,
+    checked_at: '2026-12-15T07:00:00Z',
+  }
+  let getCount = 0
+  let resolveBackground!: () => void
+  let markBackgroundStarted!: () => void
+  const backgroundStarted = new Promise<void>((resolve) => { markBackgroundStarted = resolve })
+  server.use(
+    http.get(endpoint, async () => {
+      getCount += 1
+      if (getCount === 1) return HttpResponse.json(initial)
+      markBackgroundStarted()
+      await new Promise<void>((resolve) => { resolveBackground = resolve })
+      return HttpResponse.json(stale)
+    }),
+    http.post(`${endpoint}/check`, () => HttpResponse.json(checked)),
+  )
+  renderAsAdministrator(<ZjwSessionSettings loginPollIntervalMs={20} />)
+  expect(await screen.findByText('已失效')).toBeVisible()
+
+  fireEvent(window, new Event('focus'))
+  await backgroundStarted
+  expect(getCount).toBe(2)
+
+  await user.click(screen.getByRole('button', { name: '立即检测' }))
+  expect(await screen.findByText('有效')).toBeVisible()
+  expect(screen.queryByText('已失效')).toBeNull()
+
+  await act(async () => {
+    resolveBackground()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  })
+
+  expect(screen.getByText('有效')).toBeVisible()
+  expect(screen.queryByText('已失效')).toBeNull()
+  expect(screen.queryByText('已到预计到期时间')).toBeNull()
+})
+
+it('renders every maintenance health state and falls back safely when optional expiry fields are absent', async () => {
+  const healthCases = [
+    ['disabled', '未开启'],
+    ['unknown', '暂无执行数据'],
+    ['healthy', '正常'],
+    ['overdue', '已逾期'],
+    ['error', '执行异常'],
+  ] as const
+  for (const [health, label] of healthCases) {
+    server.use(http.get(endpoint, () => HttpResponse.json({
+      ...expired,
+      status: 'valid',
+      reason: null,
+      auto_check_enabled: health !== 'disabled',
+      auth_expires_at: '2026-12-15T10:30:00Z',
+      maintenance: {
+        health,
+        last_background_at: '2026-12-15T07:30:00Z',
+        next_scheduled_at: '2026-12-15T08:30:00Z',
+        history: [],
+      },
+    })))
+    const card = renderAsAdministrator(<ZjwSessionSettings loginPollIntervalMs={20} />)
+    expect(await screen.findByText(label)).toBeVisible()
+    if (health === 'overdue') {
+      expect(screen.getByRole('alert')).toHaveTextContent('后台巡检已逾期，请检查本机后台服务。可点击「立即检测」确认登录态。')
+    }
+    if (health === 'disabled') {
+      expect(screen.queryByText(new Date('2026-12-15T08:30:00Z').toLocaleString('zh-CN', { hour12: false }))).toBeNull()
+    }
+    card.unmount()
+  }
+
+  server.use(http.get(endpoint, () => HttpResponse.json({
+    ...expired,
+    status: 'valid',
+    reason: null,
+    auto_check_enabled: true,
+    auth_expires_at: null,
+    maintenance: null,
+  })))
+  renderAsAdministrator(<ZjwSessionSettings loginPollIntervalMs={20} />)
+  expect(await screen.findByText('暂无执行数据')).toBeVisible()
+  expect(screen.getByText('到期时间未知')).toBeVisible()
+  expect(screen.getByText('暂无记录')).toBeVisible()
+  expect(screen.getByText('维护记录（0）')).toBeVisible()
+})
+
+it('hides expiry and maintenance details for unconfigured sessions and non-owner administrators', async () => {
+  const maintenance: NonNullable<ZjwSessionDto['maintenance']> = {
+    health: 'overdue',
+    last_background_at: '2026-12-15T07:30:00Z',
+    next_scheduled_at: '2026-12-15T08:30:00Z',
+    history: [
+      {
+        at: '2026-12-15T07:30:00Z',
+        action: 'login',
+        source: 'login',
+        outcome: 'valid',
+        reason: '后台自动续登成功，登录态已更新。',
+      },
+    ],
+  }
+  const base: ZjwSessionDto = {
+    ...expired,
+    status: 'valid',
+    reason: null,
+    auth_expires_at: '2026-12-15T10:30:00Z',
+    maintenance,
+  }
+
+  server.use(http.get(endpoint, () => HttpResponse.json({
+    ...base,
+    configured: false,
+    owner_matches: false,
+    status: 'unconfigured',
+  })))
+  const first = renderAsAdministrator(<ZjwSessionSettings loginPollIntervalMs={20} />)
+  expect(await screen.findByText('未配置')).toBeVisible()
+  expect(screen.queryByText('预计到期')).toBeNull()
+  expect(screen.queryByText('后台执行')).toBeNull()
+  expect(screen.queryByText(/维护记录/)).toBeNull()
+  expect(screen.queryByText('后台巡检已逾期，请检查本机后台服务。可点击「立即检测」确认登录态。')).toBeNull()
+  expect(screen.queryByText('后台自动续登成功，登录态已更新。')).toBeNull()
+  first.unmount()
+
+  server.use(http.get(endpoint, () => HttpResponse.json({
+    ...base,
+    configured: true,
+    owner_matches: false,
+    status: 'pending',
+    reason: '当前管理员不是该登录态的归属用户。',
+  })))
+  renderAsAdministrator(<ZjwSessionSettings loginPollIntervalMs={20} />)
+  expect(await screen.findByText('当前管理员不是该登录态的归属用户。')).toBeVisible()
+  expect(screen.queryByText('预计到期')).toBeNull()
+  expect(screen.queryByText('后台执行')).toBeNull()
+  expect(screen.queryByText(/维护记录/)).toBeNull()
+  expect(screen.queryByText('后台巡检已逾期，请检查本机后台服务。可点击「立即检测」确认登录态。')).toBeNull()
+  expect(screen.queryByText('后台自动续登成功，登录态已更新。')).toBeNull()
 })

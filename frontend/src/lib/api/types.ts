@@ -1220,6 +1220,19 @@ export interface ZjwSessionDto {
   auto_renew_enabled: boolean
   credentials_configured: boolean
   renew_attempted_at: string | null
+  auth_expires_at?: string | null
+  maintenance?: {
+    health: 'disabled' | 'unknown' | 'healthy' | 'overdue' | 'error'
+    last_background_at: string | null
+    next_scheduled_at: string | null
+    history: Array<{
+      at: string
+      action: 'check' | 'renew' | 'login'
+      source: 'manual' | 'scheduled' | 'startup' | 'wake' | 'login' | 'renew'
+      outcome: 'valid' | 'expired' | 'pending' | 'restricted' | 'failed' | 'cancelled' | 'timeout' | 'skipped'
+      reason: string | null
+    }>
+  } | null
   interactive_login_status?: ZjwInteractiveLoginStatus
   interactive_login_reason?: string | null
   interactive_login_started_at?: string | null

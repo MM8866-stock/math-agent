@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
 import {
   cancelZjwLogin,
@@ -17,9 +17,11 @@ import { useCurrentUser } from '@/lib/auth/useCurrentUser'
 import { toErrorView } from '@/lib/view-models/errors'
 
 import { ZjwCredentialsDialog } from './ZjwCredentialsDialog'
+import { ZjwSessionMaintenance } from './ZjwSessionMaintenance'
 import { ZjwWebLoginDialog } from './ZjwWebLoginDialog'
 
 const LOGIN_POLL_INTERVAL_MS = 1500
+const SESSION_REFRESH_MS = 60_000
 
 const STATUS: Record<ZjwSessionDto['status'], { label: string; color: string }> = {
   valid: { label: '有效', color: 'bg-emerald-50 text-emerald-800' },
@@ -38,7 +40,7 @@ export function ZjwSessionSettings({ loginPollIntervalMs = LOGIN_POLL_INTERVAL_M
 const MAX_LOGIN_POLL_RETRIES = 4
 
 function ZjwSessionCard({ loginPollIntervalMs }: { loginPollIntervalMs: number }) {
-  const [session, setSession] = useState<ZjwSessionDto | null>(null)
+  const [session, updateSession] = useState<ZjwSessionDto | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [checking, setChecking] = useState(false)
@@ -49,6 +51,14 @@ function ZjwSessionCard({ loginPollIntervalMs }: { loginPollIntervalMs: number }
   const [credentialsOpen, setCredentialsOpen] = useState(false)
   const [loadAttempt, setLoadAttempt] = useState(0)
   const actionInProgress = useRef(false)
+  const refreshRequest = useRef<AbortController | null>(null)
+  const [refreshFailed, setRefreshFailed] = useState(false)
+  const [now, setNow] = useState(Date.now)
+  const setSession = useCallback((next: ZjwSessionDto) => {
+    updateSession(next)
+    setNow(Date.now())
+    setRefreshFailed(false)
+  }, [])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -60,9 +70,10 @@ function ZjwSessionCard({ loginPollIntervalMs }: { loginPollIntervalMs: number }
         if (!controller.signal.aborted) setError(`读取登录态失败。${toErrorView(cause).message}`)
       })
     return () => controller.abort()
-  }, [loadAttempt])
+  }, [loadAttempt, setSession])
 
-  const interactiveLoginStatus = session?.interactive_login_status ?? 'idle'
+  const canManage = Boolean(session?.configured && session.owner_matches)
+  const interactiveLoginStatus = canManage ? session?.interactive_login_status ?? 'idle' : 'idle'
   const loginWindowRunning = interactiveLoginStatus === 'running'
 
   useEffect(() => {
@@ -106,13 +117,58 @@ function ZjwSessionCard({ loginPollIntervalMs }: { loginPollIntervalMs: number }
       controller.abort()
       if (timerId !== null) window.clearTimeout(timerId)
     }
-  }, [loginPollIntervalMs, loginWindowRunning, pollRetryNonce])
+  }, [loginPollIntervalMs, loginWindowRunning, pollRetryNonce, setSession])
 
-  const canManage = Boolean(session?.configured && session.owner_matches)
   const busy = checking || renewing || startingLogin || loginWindowRunning || credentialsOpen
+  const loaded = session !== null
+  const expiresAt = canManage ? Date.parse(session?.auth_expires_at ?? '') : NaN
+
+  useEffect(() => {
+    if (!loaded) return
+    const refresh = async () => {
+      if (document.hidden) {
+        refreshRequest.current?.abort()
+        refreshRequest.current = null
+        return
+      }
+      setNow(Date.now())
+      if (busy || actionInProgress.current || refreshRequest.current) return
+      const controller = new AbortController()
+      refreshRequest.current = controller
+      try {
+        const next = await getZjwSession(controller.signal)
+        if (controller.signal.aborted) return
+        setSession(next)
+      } catch {
+        if (!controller.signal.aborted) setRefreshFailed(true)
+      } finally {
+        if (refreshRequest.current === controller) refreshRequest.current = null
+      }
+    }
+    const interval = window.setInterval(refresh, SESSION_REFRESH_MS)
+    document.addEventListener('visibilitychange', refresh)
+    window.addEventListener('focus', refresh)
+    window.addEventListener('pageshow', refresh)
+    return () => {
+      window.clearInterval(interval)
+      document.removeEventListener('visibilitychange', refresh)
+      window.removeEventListener('focus', refresh)
+      window.removeEventListener('pageshow', refresh)
+      refreshRequest.current?.abort()
+      refreshRequest.current = null
+    }
+  }, [busy, loaded, setSession])
+
+  useEffect(() => {
+    if (!(expiresAt > now)) return
+    const delay = Math.min(expiresAt - Date.now(), 2_147_483_647)
+    const timer = window.setTimeout(() => setNow(Date.now()), delay)
+    return () => window.clearTimeout(timer)
+  }, [expiresAt, now])
 
   const check = async () => {
     if (actionInProgress.current || !canManage || busy) return
+    refreshRequest.current?.abort()
     actionInProgress.current = true
     setChecking(true)
     setError(null)
@@ -129,6 +185,7 @@ function ZjwSessionCard({ loginPollIntervalMs }: { loginPollIntervalMs: number }
 
   const renew = async () => {
     if (actionInProgress.current || !canManage || busy) return
+    refreshRequest.current?.abort()
     actionInProgress.current = true
     setRenewing(true)
     setError(null)
@@ -145,6 +202,7 @@ function ZjwSessionCard({ loginPollIntervalMs }: { loginPollIntervalMs: number }
 
   const openWebLogin = async () => {
     if (actionInProgress.current || !canManage || busy) return
+    refreshRequest.current?.abort()
     actionInProgress.current = true
     setStartingLogin(true)
     setPollStalled(false)
@@ -200,7 +258,8 @@ function ZjwSessionCard({ loginPollIntervalMs }: { loginPollIntervalMs: number }
     setPollRetryNonce((nonce) => nonce + 1)
   }
 
-  const badge = session && STATUS[session.status]
+  const pastEstimate = session?.status === 'valid' && expiresAt <= now
+  const badge = session && (pastEstimate ? STATUS.pending : STATUS[session.status])
   const interactiveIssue =
     interactiveLoginStatus === 'cancelled'
     || interactiveLoginStatus === 'timeout'
@@ -221,7 +280,9 @@ function ZjwSessionCard({ loginPollIntervalMs }: { loginPollIntervalMs: number }
             <h2 id="zjw-session-title" className="text-xl font-semibold text-slate-950">组卷网登录态</h2>
             {badge ? <span role="status" className={`rounded-full px-2.5 py-1 text-xs font-medium ${badge.color}`}>{badge.label}</span> : null}
           </div>
-          {session?.reason ? <p className="mt-1 text-sm text-slate-600">{session.reason}</p> : null}
+          {pastEstimate ? (
+            <p className="mt-1 text-sm text-amber-800">已到预计到期时间，请重新检测登录态。</p>
+          ) : session?.reason ? <p className="mt-1 text-sm text-slate-600">{session.reason}</p> : null}
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <button
@@ -236,6 +297,7 @@ function ZjwSessionCard({ loginPollIntervalMs }: { loginPollIntervalMs: number }
             type="button"
             disabled={!canManage || busy}
             onClick={() => {
+              refreshRequest.current?.abort()
               setError(null)
               setNotice(null)
               setCredentialsOpen(true)
@@ -299,17 +361,23 @@ function ZjwSessionCard({ loginPollIntervalMs }: { loginPollIntervalMs: number }
 
       {session ? (
         <div className="space-y-3">
-          <dl aria-live="polite" className="grid gap-3 rounded-lg bg-slate-50 p-3 text-sm sm:grid-cols-2 lg:grid-cols-4">
-            <SessionTime label="上次巡检" value={session.checked_at} />
-            <SessionTime label="上次自动续期" value={session.refreshed_at} />
-            <SessionTime label="Cookie 更新时间" value={session.cookie_updated_at} />
-            <SessionTime label="上次自动续登" value={session.renew_attempted_at} />
-          </dl>
-          <div className="flex flex-wrap gap-2 text-xs">
-            <ReadinessTag label="后台定时巡检" enabled={session.auto_check_enabled} trueText="已开启" falseText="未开启" />
-            <ReadinessTag label="失效自动续登" enabled={session.auto_renew_enabled} trueText="已开启" falseText="未开启" />
-            <ReadinessTag label="本机账密凭据" enabled={session.credentials_configured} trueText="已配置" falseText="未配置" />
-          </div>
+          {refreshFailed ? <p className="text-sm text-amber-800">自动刷新失败，当前显示上次读取的状态。</p> : null}
+          {canManage ? (
+            <>
+              <ZjwSessionMaintenance session={session} now={now} />
+              <dl aria-live="polite" className="grid gap-3 rounded-lg bg-slate-50 p-3 text-sm sm:grid-cols-2 lg:grid-cols-4">
+                <SessionTime label="上次巡检" value={session.checked_at} />
+                <SessionTime label="上次自动续期" value={session.refreshed_at} />
+                <SessionTime label="Cookie 更新时间" value={session.cookie_updated_at} />
+                <SessionTime label="上次自动续登" value={session.renew_attempted_at} />
+              </dl>
+              <div className="flex flex-wrap gap-2 text-xs">
+                <ReadinessTag label="后台定时巡检" enabled={session.auto_check_enabled} trueText="已开启" falseText="未开启" />
+                <ReadinessTag label="失效自动续登" enabled={session.auto_renew_enabled} trueText="已开启" falseText="未开启" />
+                <ReadinessTag label="本机账密凭据" enabled={session.credentials_configured} trueText="已配置" falseText="未配置" />
+              </div>
+            </>
+          ) : null}
           <WorkflowGuidance session={session} />
         </div>
       ) : error ? (
