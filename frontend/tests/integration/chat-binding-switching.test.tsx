@@ -109,6 +109,16 @@ describe('chat role switching', () => {
         ]
         return HttpResponse.json({ binding_id: ready.id, activated: true, rebuild: null })
       }),
+      http.delete(BINDINGS + `/${ROLE}/retired`, () => {
+        const before = versions.length
+        versions = versions.filter((item) => item.status !== 'retired')
+        return HttpResponse.json({
+          purpose: ROLE,
+          deleted_count: before - versions.length,
+          skipped_count: 0,
+          skipped: [],
+        })
+      }),
     )
     const user = userEvent.setup()
     render(<ModelServiceSettings />)
@@ -131,11 +141,42 @@ describe('chat role switching', () => {
     const activate = await drawer.findByRole('button', { name: '启用配置' })
     await waitFor(() => expect(activate).toBeEnabled())
     await user.click(activate)
-    expect(await drawer.findByText('配置已启用。')).toBeVisible()
+    expect(await drawer.findByText('配置已启用，已自动删除旧版本。')).toBeVisible()
     expect(attempted).toEqual([{ version: 4 }, { version: 5 }])
     const close = drawer.getByRole('button', { name: '关闭' })
     await waitFor(() => expect(close).toBeEnabled())
     await user.click(close)
     expect(await slot.findByText('review-next')).toBeVisible()
+  })
+
+  it('deletes all retired versions in one click from the manage drawer', async () => {
+    const olderRetired: ModelBindingDto = { ...retired, id: 'retired-old', model_name: 'review-older', config_version: 1 }
+    let versions: ModelBindingDto[] = [current, retired, olderRetired]
+    server.use(
+      http.get(BINDINGS, () => HttpResponse.json(modelBindingList(modelBindingPurpose(ROLE, versions)))),
+      http.delete(BINDINGS + `/${ROLE}/retired`, () => {
+        const before = versions.length
+        versions = versions.filter((item) => item.status !== 'retired')
+        return HttpResponse.json({
+          purpose: ROLE,
+          deleted_count: before - versions.length,
+          skipped_count: 0,
+          skipped: [],
+        })
+      }),
+    )
+    const user = userEvent.setup()
+    render(<ModelServiceSettings />)
+    const slot = within(await screen.findByRole('region', { name: TITLE }))
+    await user.click(slot.getByRole('button', { name: '管理配置' }))
+    const manage = within(await screen.findByRole('dialog', { name: TITLE + ' · 管理配置' }))
+    const clearButton = manage.getByRole('button', { name: '删除全部旧版（2）' })
+    await user.click(clearButton)
+    const dialog = within(await screen.findByRole('dialog', { name: '删除全部 2 个旧版本？' }))
+    await user.click(dialog.getByRole('button', { name: '确认删除旧版' }))
+    expect(await manage.findByText('已删除 2 个旧版本。')).toBeVisible()
+    const configurations = within(manage.getByRole('combobox', { name: '选择要处理的配置' }))
+    expect(configurations.getAllByRole('option')).toHaveLength(1)
+    expect(configurations.getByRole('option', { name: /当前使用/ })).toBeInTheDocument()
   })
 })

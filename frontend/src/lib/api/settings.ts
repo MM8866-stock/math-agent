@@ -312,11 +312,30 @@ export async function createChatBindingDraft(
   return data
 }
 
+export interface RetiredBindingsDeleteDto {
+  purpose: string
+  deleted_count: number
+  skipped_count: number
+  skipped: Array<{
+    binding_id: string
+    config_version: number
+    reason: string
+  }>
+}
+
 /** 删除指定绑定（按版本号与可选预期状态做并发校验），无返回体。 */
 export async function deleteModelBinding(bindingId: string, version: number, expectedStatus?: string) {
   await api.delete(`/settings/model-bindings/${bindingId}`, {
     params: definedParams({ version, expected_status: expectedStatus }),
   })
+}
+
+/** 批量删除指定用途下所有未被引用的已停用旧版配置。 */
+export async function deleteRetiredModelBindings(purpose: string) {
+  const { data } = await api.delete<RetiredBindingsDeleteDto>(
+    `/settings/model-bindings/${encodeURIComponent(purpose)}/retired`,
+  )
+  return data
 }
 
 /** 测试绑定可用性；默认超时按绑定预算加余量，避免先于后端报超时。 */

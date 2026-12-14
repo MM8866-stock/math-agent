@@ -3,7 +3,8 @@
 import { useRef, useState } from 'react'
 import {
   bindingTestTimeoutMs, createChatBindingDraft, createEmbeddingDraft,
-  deleteModelBinding, testModelBinding, type ActivateBindingDto, type ModelBindingDto, type ModelProviderDto,
+  deleteModelBinding, deleteRetiredModelBindings, testModelBinding,
+  type ActivateBindingDto, type ModelBindingDto, type ModelProviderDto,
 } from '@/lib/api'
 import { AssignmentDrawer, DiscardAssignment } from './AssignmentDrawer'
 import { assignmentError, assignmentId, bindingIssue, isChatPurpose, type AssignmentSpec } from './assignmentSettings'
@@ -94,13 +95,29 @@ export function BindingFormDrawer({
 
   const activate = async (binding: ModelBindingDto, confirmRebuild = false) => {
     setStatus('正在启用模型…')
+    const hadPreviousChatVersion =
+      isChatPurpose(purpose)
+      && (current !== null || versions.some((item) => item.status === 'retired'))
     const result = await onActivate(binding, confirmRebuild)
     if (result.confirmation_question_count !== undefined) {
       setStatus('测试已通过，等待确认向量重建。')
       if (await onRefresh()) setConfirmation({ kind: 'rebuild', binding, questionCount: result.confirmation_question_count })
       return
     } else {
-      setStatus(result.rebuild ? '向量重建已启动，完成后切换配置。' : '配置已启用。')
+      let nextStatus = result.rebuild ? '向量重建已启动，完成后切换配置。' : '配置已启用。'
+      if (result.activated && hadPreviousChatVersion) {
+        try {
+          const cleanup = await deleteRetiredModelBindings(purpose)
+          if (cleanup.skipped_count > 0) {
+            nextStatus = `配置已启用；另有 ${cleanup.skipped_count} 个旧版本仍被运行中任务占用，稍后可在「管理配置」删除。`
+          } else if (cleanup.deleted_count > 0) {
+            nextStatus = '配置已启用，已自动删除旧版本。'
+          }
+        } catch {
+          // 旧版清理属于非阻断收尾；新配置已生效，失败时不覆盖启用结果
+        }
+      }
+      setStatus(nextStatus)
       setStep('done')
     }
     await onRefresh()

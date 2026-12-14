@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   activateModelBinding, deactivateModelBinding, deleteEmbeddingVectors,
-  deleteModelBinding, reactivateModelBinding,
+  deleteModelBinding, deleteRetiredModelBindings, reactivateModelBinding,
   type ModelBindingDto, type ModelBindingPurposeDto, type ModelProviderDto,
 } from '@/lib/api'
 import { toBindingStatusView } from '@/lib/view-models/settings'
@@ -27,9 +27,10 @@ type Drawer =
   | { kind: 'configure' | 'manage' | 'policy'; spec: AssignmentSpec }
   | { kind: 'resume' | 'fallback'; spec: AssignmentSpec; binding: ModelBindingDto }
 type Action = {
-  kind: 'reactivate' | 'deactivate' | 'delete' | 'cleanup'
+  kind: 'reactivate' | 'deactivate' | 'delete' | 'cleanup' | 'delete_retired'
   spec: AssignmentSpec
   binding: ModelBindingDto
+  retiredCount?: number
   opener: HTMLElement | null
 }
 
@@ -120,8 +121,26 @@ export function AssignmentPanel({ purposes, providers, onRefresh, navigation, st
         case 'delete':
           await deleteModelBinding(id, version, binding.status)
           if (spec.purpose === 'question_embedding') rebuild.forgetTarget(id)
+          setManagedId(null)
           setNotice('已删除配置。')
           break
+        case 'delete_retired': {
+          const result = await deleteRetiredModelBindings(spec.purpose)
+          if (spec.purpose === 'question_embedding' && result.deleted_count > 0) {
+            for (const item of cropBindings(purposesById.get(spec.purpose) ?? null)) {
+              if (item.status === 'retired') rebuild.forgetTarget(item.id)
+            }
+          }
+          setManagedId(null)
+          if (result.skipped_count > 0) {
+            setNotice(
+              `已删除 ${result.deleted_count} 个旧版本；另有 ${result.skipped_count} 个旧版本仍在使用中（${result.skipped[0]?.reason ?? '请稍后再试'}）。`,
+            )
+          } else {
+            setNotice(`已删除 ${result.deleted_count} 个旧版本。`)
+          }
+          break
+        }
         case 'cleanup': {
           const result = await deleteEmbeddingVectors(id)
           setNotice(`已清理 ${result.deleted_vectors} 条旧版本向量。`)
@@ -165,14 +184,15 @@ export function AssignmentPanel({ purposes, providers, onRefresh, navigation, st
     setDrawer(null)
   }
 
-  const queue = (kind: Action['kind'], spec: AssignmentSpec, binding: ModelBindingDto) => {
+  const queue = (kind: Action['kind'], spec: AssignmentSpec, binding: ModelBindingDto, retiredCount?: number) => {
     if (blocked) return
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null
-    setConfirmation({ kind, spec, binding, opener })
+    setConfirmation({ kind, spec, binding, retiredCount, opener })
   }
 
   const selected = drawer && purposesById.get(drawer.spec.purpose)
   const versions = cropBindings(selected || null)
+  const retiredBindings = versions.filter((binding) => binding.status === 'retired')
   const managed = versions.find((binding) => binding.id === managedId)
     ?? versions.find((binding) => DRAFT_STATUSES.has(binding.status))
     ?? versions[0]
@@ -186,14 +206,24 @@ export function AssignmentPanel({ purposes, providers, onRefresh, navigation, st
   const managedBlocked = blocked || (embeddingDrawer && rebuild.active)
 
   const confirmationContent = confirmation && !blockedByRefresh && (() => {
-    const { kind, spec, binding } = confirmation
+    const { kind, spec, binding, retiredCount = 0 } = confirmation
     const custom = kind === 'cleanup'
       ? { title: '清理旧版本向量？', description: `将删除「${binding.model_name}」配置版本 ${binding.config_version} 写入的查重向量。`, confirmLabel: '确认清理', danger: true }
-      : kind === 'delete' && spec.purpose === 'question_embedding' && binding.status === 'retired'
-        ? { title: '删除此配置？', description: '此操作会删除该旧配置、关联向量和已完成的重建记录，无法恢复。', confirmLabel: '确认删除', danger: true }
-        : null
+      : kind === 'delete_retired'
+        ? {
+            title: `删除全部 ${retiredCount} 个旧版本？`,
+            description: spec.purpose === 'question_embedding'
+              ? `将永久删除该角色全部 ${retiredCount} 个已停用旧配置及其关联向量与历史重建记录，无法恢复；仍被任务或未完成故障占用的版本会自动保留。`
+              : `将永久删除该角色全部 ${retiredCount} 个已停用旧配置，无法恢复；仍被运行中任务占用的版本会自动保留。`,
+            confirmLabel: '确认删除旧版',
+            busyLabel: '删除中…',
+            danger: true,
+          }
+        : kind === 'delete' && spec.purpose === 'question_embedding' && binding.status === 'retired'
+          ? { title: '删除此配置？', description: '此操作会删除该旧配置、关联向量和已完成的重建记录，无法恢复。', confirmLabel: '确认删除', danger: true }
+          : null
     return <CropBindingConfirmation
-      {...(custom ?? cropConfirmation({ kind: kind === 'cleanup' ? 'delete' : kind, config: spec, binding, isCurrent: binding.status === 'active' }))}
+      {...(custom ?? cropConfirmation({ kind: kind === 'cleanup' || kind === 'delete_retired' ? 'delete' : kind, config: spec, binding, isCurrent: binding.status === 'active' }))}
       insideDrawer={drawer?.kind === 'manage'}
       returnFocus={confirmation.opener}
       returnFocusId={assignmentId(spec.purpose)}
@@ -299,6 +329,7 @@ export function AssignmentPanel({ purposes, providers, onRefresh, navigation, st
           {!embeddingDrawer && managed.fallback && <button type="button" className={cropSecondaryClass} disabled={blocked} onClick={() => openDrawer({ kind: 'fallback', spec: drawer.spec, binding: managed })}>备用模型</button>}
           {embeddingDrawer && managed.status === 'retired' && <button type="button" className={cropSecondaryClass} disabled={managedBlocked} onClick={() => queue('cleanup', drawer.spec, managed)}>清理向量</button>}
           {canDelete && <button type="button" className={cropSecondaryClass} disabled={managedBlocked} onClick={() => queue('delete', drawer.spec, managed)}>{DRAFT_STATUSES.has(managed.status) ? '删除此草稿' : '删除配置'}</button>}
+          {retiredBindings.length > 0 && <button type="button" className={cropSecondaryClass} disabled={managedBlocked} onClick={() => queue('delete_retired', drawer.spec, retiredBindings[0], retiredBindings.length)}>{`删除全部旧版（${retiredBindings.length}）`}</button>}
         </div>
       </> : <p className="text-sm text-slate-600">暂无可管理的配置。</p>}
     </AssignmentDrawer>}
