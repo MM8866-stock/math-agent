@@ -4,7 +4,6 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 import pytest_asyncio
 from sqlalchemy import create_engine, func, select
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import NullPool
 
@@ -109,39 +108,71 @@ def finish(factory, job_id, status):
 
 
 @pytest.mark.asyncio
-async def test_start_idempotent_and_serial_database_guards(manifest, sync_factory):
-    await start(manifest)
-    await start(manifest)
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        results = list(pool.map(lambda _: advance(sync_factory, manifest), range(2)))
-    assert sum(job_id is not None for job_id in results) == 1
-    assert advance(sync_factory, manifest) is None
+async def test_start_idempotent_and_three_concurrent_slots_in_batch(manifest, sync_factory):
     with sync_factory() as db:
-        assert db.scalar(select(func.count(ImportJob.id))) == 1
-        item = db.scalar(
-            select(ImportBatchItem).where(
-                ImportBatchItem.batch_id == manifest,
-                ImportBatchItem.status == ItemStatus.running,
+        paper_4 = Paper(paper_title="Paper 4", subject="math", source_provider="zjw")
+        db.add(paper_4)
+        db.flush()
+        db.add(
+            ImportBatchItem(
+                batch_id=manifest,
+                source_order=4,
+                source_url="https://zujuan.xkw.com/gzsx/shijuan/4p1.html",
+                paper_id=paper_4.id,
+                status=ItemStatus.discovered,
             )
         )
-        assert item.source_order == 1
-        job = db.get(ImportJob, item.job_id)
-        assert job.stage_inputs["source_request_policy"] == {
-            "min_seconds": 10,
-            "max_seconds": 20,
-        }
-        assert db.get(Paper, item.paper_id).created_by_job_id == job.id
-        with pytest.raises(IntegrityError):
-            with db.begin_nested():
-                db.add(
-                    ImportBatchItem(
-                        batch_id=manifest,
-                        source_order=99,
-                        source_url="second-running",
-                        status=ItemStatus.running,
-                    )
+        db.commit()
+
+    await start(manifest)
+    await start(manifest)
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        results = list(pool.map(lambda _: advance(sync_factory, manifest), range(5)))
+    admitted = [job_id for job_id in results if job_id is not None]
+    assert len(admitted) == 3
+    assert advance(sync_factory, manifest) is None
+    with sync_factory() as db:
+        assert db.scalar(select(func.count(ImportJob.id))) == 3
+        running_items = list(
+            db.scalars(
+                select(ImportBatchItem)
+                .where(
+                    ImportBatchItem.batch_id == manifest,
+                    ImportBatchItem.status == ItemStatus.running,
                 )
-                db.flush()
+                .order_by(ImportBatchItem.source_order)
+            )
+        )
+        assert [item.source_order for item in running_items] == [1, 2, 3]
+        for item in running_items:
+            job = db.get(ImportJob, item.job_id)
+            assert job.stage_inputs["source_request_policy"] == {
+                "min_seconds": 10,
+                "max_seconds": 20,
+            }
+            assert db.get(Paper, item.paper_id).created_by_job_id == job.id
+        fourth_item = db.scalar(
+            select(ImportBatchItem).where(
+                ImportBatchItem.batch_id == manifest,
+                ImportBatchItem.source_order == 4,
+            )
+        )
+        assert fourth_item.status == ItemStatus.queued and fourth_item.job_id is None
+        fourth_item.status = ItemStatus.skipped
+        db.commit()
+
+    # 第 1、2 题完成而第 3 题仍在运行且已无待排队项时，绝不能提前将批次标为 completed。
+    for running_job_id in admitted[:2]:
+        finish(sync_factory, running_job_id, ImportJobStatus.succeeded)
+    assert advance(sync_factory, manifest) is None
+    with sync_factory() as db:
+        assert db.get(ImportBatch, manifest).execution_status == Execution.running
+
+    # 第 3 题完成后，再推进即刻将批次收尾为 completed。
+    finish(sync_factory, admitted[2], ImportJobStatus.succeeded)
+    assert advance(sync_factory, manifest) is None
+    with sync_factory() as db:
+        assert db.get(ImportBatch, manifest).execution_status == Execution.completed
 
 
 @pytest.mark.asyncio
@@ -219,24 +250,44 @@ async def test_reconcile_terminal_orphan_and_completed(manifest, sync_factory):
             == 1
         )
     assert calls == [str(manifest)]
-    for _ in range(3):
-        job_id = advance(sync_factory, manifest)
-        with sync_factory() as db:
-            assert (
-                reconcile_import_batch_executions(db, dispatcher=calls.append)[
-                    "dispatched"
-                ]
-                == 0
-            )
-            job = db.get(ImportJob, job_id)
-            job.status = ImportJobStatus.succeeded
-            db.commit()
-            assert (
-                reconcile_import_batch_executions(db, dispatcher=calls.append)[
-                    "dispatched"
-                ]
-                == 1
-            )
+
+    # 仅 1 项运行且仍有 queued 时，对账仍会补位派发。
+    job_1 = advance(sync_factory, manifest)
+    assert job_1 is not None
+    with sync_factory() as db:
+        assert (
+            reconcile_import_batch_executions(db, dispatcher=calls.append)["dispatched"]
+            == 1
+        )
+
+    # 满 3 项并行运行时不再空转派发。
+    job_2 = advance(sync_factory, manifest)
+    job_3 = advance(sync_factory, manifest)
+    assert job_2 is not None and job_3 is not None
+    with sync_factory() as db:
+        assert (
+            reconcile_import_batch_executions(db, dispatcher=calls.append)["dispatched"]
+            == 0
+        )
+
+    # 先终态前 2 项（仍有 1 项运行且无待办），既不空转派发也不提前 completed。
+    with sync_factory() as db:
+        for finished_id in (job_1, job_2):
+            db.get(ImportJob, finished_id).status = ImportJobStatus.succeeded
+        db.commit()
+        assert (
+            reconcile_import_batch_executions(db, dispatcher=calls.append)["dispatched"]
+            == 0
+        )
+        assert db.get(ImportBatch, manifest).execution_status == Execution.running
+
+        # 第 3 项也终态后，对账调度收尾并置 completed。
+        db.get(ImportJob, job_3).status = ImportJobStatus.succeeded
+        db.commit()
+        assert (
+            reconcile_import_batch_executions(db, dispatcher=calls.append)["dispatched"]
+            == 1
+        )
     assert advance(sync_factory, manifest) is None
     with sync_factory() as db:
         assert db.get(ImportBatch, manifest).execution_status == Execution.completed
@@ -245,15 +296,22 @@ async def test_reconcile_terminal_orphan_and_completed(manifest, sync_factory):
         }
         batch = db.get(ImportBatch, manifest)
         batch.execution_status = Execution.running
-        item = db.scalar(select(ImportBatchItem).limit(1))
-        item.status, item.job_id = ItemStatus.running, None
+        items = list(
+            db.scalars(
+                select(ImportBatchItem)
+                .where(ImportBatchItem.batch_id == manifest)
+                .order_by(ImportBatchItem.source_order)
+            )
+        )
+        items[0].status, items[0].job_id = ItemStatus.running, None
+        items[1].status = ItemStatus.running
         db.commit()
         assert (
             reconcile_import_batch_executions(db, dispatcher=calls.append)["dispatched"]
             == 0
         )
         assert db.get(ImportBatch, manifest).execution_status == Execution.paused
-        assert item.error_code == "BATCH_ITEM_ORPHANED"
+        assert items[0].error_code == "BATCH_ITEM_ORPHANED"
 
 
 @pytest.mark.asyncio

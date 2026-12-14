@@ -4,7 +4,7 @@ from copy import deepcopy
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 
 from app.models import (
     ImportBatch,
@@ -39,7 +39,7 @@ from app.services.settings.binding_references import lock_owner_configuration
 from app.services.zjw.url_rules import extract_source_external_id, require_detail_url
 from app.utils.errors import BusinessError, ErrorCode
 from app.services.imports.worker_leases import restore_import_trace
-from app.services.imports.zjw_admission import admit_annotated_import
+from app.services.imports.zjw_admission import ZJW_IMPORT_MAX_CONCURRENCY, admit_zjw_import
 from app.utils.tracing import ensure_entity_trace, trace_context
 
 def _now():
@@ -131,7 +131,16 @@ def _advance_locked_batch(session, batch_id: uuid.UUID, batch: ImportBatch) -> u
         session.commit()
         return None
     base = select(ImportBatchItem).where(ImportBatchItem.batch_id == batch_id)
-    if session.scalar(base.where(ImportBatchItem.status == ItemStatus.running)):
+    running_count = int(
+        session.scalar(
+            select(func.count(ImportBatchItem.id)).where(
+                ImportBatchItem.batch_id == batch_id,
+                ImportBatchItem.status == ItemStatus.running,
+            )
+        )
+        or 0
+    )
+    if running_count >= ZJW_IMPORT_MAX_CONCURRENCY:
         session.commit()
         return None
     queued = (
@@ -151,8 +160,9 @@ def _advance_locked_batch(session, batch_id: uuid.UUID, batch: ImportBatch) -> u
         )
         item = session.scalar(queued)
     if item is None:
-        batch.execution_status = Execution.completed
-        batch.completed_at = _now()
+        if running_count == 0:
+            batch.execution_status = Execution.completed
+            batch.completed_at = _now()
         session.commit()
         return None
     # Same order as discovery/controls: own batch/item, then Paper. Admission
@@ -192,8 +202,8 @@ def _advance_locked_batch(session, batch_id: uuid.UUID, batch: ImportBatch) -> u
             source_request_policy=payload.get("source_request_policy"),
         )
         resolved = pipeline_version(payload)
-        if not admit_annotated_import(session, stage_inputs):
-            # 与同批已有运行项一致，交给批次对账再次推进，不在 Worker 中等待。
+        if not admit_zjw_import(session, stage_inputs):
+            # 与同批或全库已有运行项共享 3 并发上限，超限保持 queued 交给对账或终态唤醒推进。
             session.commit()
             return None
         if item.job_id is not None:

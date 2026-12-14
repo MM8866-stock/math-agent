@@ -21,6 +21,7 @@ from app.services.imports.batch_execution import (
     sync_item_from_job,
     _pause,
 )
+from app.services.imports.zjw_admission import ZJW_IMPORT_MAX_CONCURRENCY
 from app.services.imports.worker_leases import restore_import_trace
 from app.utils.tracing import normalize_trace_id, trace_context
 from app.tasks.celery_app import celery_app
@@ -41,15 +42,19 @@ def try_advance_batch(batch_id, *, dispatcher=None, trace_id: str | None = None)
 
 @celery_app.task(name="app.tasks.advance_import_batch")
 def advance_import_batch_task(batch_id: str) -> None:
-    with SyncSessionLocal() as session:
-        parsed_id = uuid.UUID(batch_id)
-        # A read before advance does not take the batch lock ahead of config locks.
-        batch = session.get(ImportBatch, parsed_id)
-        authority = normalize_trace_id(batch.trace_id) if batch else None
-        with trace_context(authority or parsed_id.hex):
-            job_id = advance_batch(session, parsed_id)
-            if job_id:
+    parsed_id = uuid.UUID(batch_id)
+    for _ in range(ZJW_IMPORT_MAX_CONCURRENCY):
+        with SyncSessionLocal() as session:
+            # A read before advance does not take the batch lock ahead of config locks.
+            batch = session.get(ImportBatch, parsed_id)
+            authority = normalize_trace_id(batch.trace_id) if batch else None
+            with trace_context(authority or parsed_id.hex):
+                job_id = advance_batch(session, parsed_id)
+                if job_id is None:
+                    break
                 job = session.get(ImportJob, job_id)
+                if job is None:
+                    break
                 with trace_context(normalize_trace_id(job.trace_id) or job.id.hex):
                     try_dispatch_import_job(job_id)
 
@@ -71,15 +76,20 @@ def reconcile_import_batch_executions(session, *, dispatcher=None) -> dict[str, 
     for batch in batches:
         trace_id = restore_import_trace(session, batch)
         with trace_context(trace_id):
-            # Rotate the bounded scan even when the current job has an active worker.
+            # Rotate the bounded scan even when the current jobs have active workers.
             batch.updated_at = datetime.now(timezone.utc)
-            item = session.scalar(
-                select(ImportBatchItem).where(
-                    ImportBatchItem.batch_id == batch.id,
-                    ImportBatchItem.status == ImportBatchItemStatus.running,
+            items = list(
+                session.scalars(
+                    select(ImportBatchItem)
+                    .where(
+                        ImportBatchItem.batch_id == batch.id,
+                        ImportBatchItem.status == ImportBatchItemStatus.running,
+                    )
+                    .order_by(ImportBatchItem.source_order)
                 )
             )
-            if item is not None:
+            active_running = 0
+            for item in items:
                 job = session.get(ImportJob, item.job_id) if item.job_id else None
                 if job is None:
                     item.status = ImportBatchItemStatus.failed
@@ -88,7 +98,7 @@ def reconcile_import_batch_executions(session, *, dispatcher=None) -> dict[str, 
                     continue
                 # A read-only job reference must not introduce batch→job lock inversion.
                 with trace_context(normalize_trace_id(job.trace_id) or job.id.hex):
-                    _, advance = sync_item_from_job(session, job)
+                    sync_item_from_job(session, job)
                 if item.status == ImportBatchItemStatus.running and job.status not in (
                     ImportJobStatus.queued,
                     ImportJobStatus.running,
@@ -98,9 +108,27 @@ def reconcile_import_batch_executions(session, *, dispatcher=None) -> dict[str, 
                     item.error_code = "BATCH_ITEM_UNEXPECTED_JOB_STATUS"
                     item.error_detail = {"message": f"Job is terminal: {job.status.value}"}
                     _pause(batch, item)
-                if not advance:
-                    continue
-            ready.append((batch.id, trace_id))
+                if item.status == ImportBatchItemStatus.running:
+                    active_running += 1
+            if batch.execution_status != ImportBatchExecutionStatus.running:
+                continue
+            has_pending = (
+                session.scalar(
+                    select(ImportBatchItem.id)
+                    .where(
+                        ImportBatchItem.batch_id == batch.id,
+                        ImportBatchItem.status.in_(
+                            (ImportBatchItemStatus.queued, ImportBatchItemStatus.discovered)
+                        ),
+                    )
+                    .limit(1)
+                )
+                is not None
+            )
+            if (active_running == 0 and not has_pending) or (
+                active_running < ZJW_IMPORT_MAX_CONCURRENCY and has_pending
+            ):
+                ready.append((batch.id, trace_id))
     session.commit()
     # Recover a crash between cancellation's two commits. No batch locks here.
     cancelled_jobs = list(

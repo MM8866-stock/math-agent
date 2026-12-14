@@ -100,13 +100,6 @@ async def _create_zjw_batch(
         return batch.id, item.id, paper.id
 
 
-@pytest_asyncio.fixture
-async def annotated_pair(zjw_snapshots):
-    batch_a, item_a, paper_a = await _create_zjw_batch(zjw_snapshots, source_edition="annotated", order_offset=101)
-    batch_b, item_b, paper_b = await _create_zjw_batch(zjw_snapshots, source_edition="annotated", order_offset=102)
-    return (batch_a, item_a, paper_a), (batch_b, item_b, paper_b)
-
-
 async def _start(batch_id: uuid.UUID):
     async with TestSessionLocal() as db:
         return await start_batch_execution(db, batch_id=batch_id, identity=identity)
@@ -131,35 +124,43 @@ def _finish(factory, job_id: uuid.UUID, status: ImportJobStatus):
 
 
 @pytest.mark.asyncio
-async def test_concurrent_advance_across_independent_batches_admits_only_one(annotated_pair, sync_factory):
-    (batch_a, _, _), (batch_b, _, _) = annotated_pair
-    await _start(batch_a)
-    await _start(batch_b)
+async def test_concurrent_advance_across_independent_batches_caps_at_three(zjw_snapshots, sync_factory):
+    editions = ["annotated", "student", "annotated", "student", "annotated"]
+    batches = [
+        (await _create_zjw_batch(zjw_snapshots, source_edition=ed, order_offset=100 + i))[0]
+        for i, ed in enumerate(editions)
+    ]
+    for bid in batches:
+        await _start(bid)
 
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        results = list(pool.map(lambda bid: _advance(sync_factory, bid), [batch_a, batch_b]))
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        results = list(pool.map(lambda bid: _advance(sync_factory, bid), batches))
 
     admitted = [job_id for job_id in results if job_id is not None]
-    assert len(admitted) == 1
-    winning_job_id = admitted[0]
-    losing_batch_id = batch_b if results[0] is not None else batch_a
+    assert len(admitted) == 3
+    losing_batches = [bid for bid, jid in zip(batches, results) if jid is None]
+    assert len(losing_batches) == 2
 
-    # Losing batch stays queued and does not create a job even when re-advanced while queued/running.
-    assert _advance(sync_factory, losing_batch_id) is None
+    # 超出 3 并发上限的批次保持 queued，即使已准入任务进入 running 也不创建新任务。
+    for bid in losing_batches:
+        assert _advance(sync_factory, bid) is None
     with sync_factory() as db:
-        db.get(ImportJob, winning_job_id).status = ImportJobStatus.running
+        for winning_job_id in admitted:
+            db.get(ImportJob, winning_job_id).status = ImportJobStatus.running
         db.commit()
-    assert _advance(sync_factory, losing_batch_id) is None
+    for bid in losing_batches:
+        assert _advance(sync_factory, bid) is None
 
     with sync_factory() as db:
-        assert db.scalar(select(func.count(ImportJob.id))) == 1
-        losing_item = db.scalar(select(ImportBatchItem).where(ImportBatchItem.batch_id == losing_batch_id))
-        assert losing_item.status == ItemStatus.queued
-        assert losing_item.job_id is None
+        assert db.scalar(select(func.count(ImportJob.id))) == 3
+        for bid in losing_batches:
+            losing_item = db.scalar(select(ImportBatchItem).where(ImportBatchItem.batch_id == bid))
+            assert losing_item.status == ItemStatus.queued
+            assert losing_item.job_id is None
 
 
 @pytest.mark.asyncio
-async def test_queued_retry_annotated_item_does_not_consume_retry_while_blocked(
+async def test_queued_retry_zjw_item_does_not_consume_retry_while_blocked(
     zjw_snapshots, sync_factory, monkeypatch
 ):
     from app.pipeline.mineru_client import MinerUClient
@@ -171,33 +172,39 @@ async def test_queued_retry_annotated_item_does_not_consume_retry_while_blocked(
         "solution_locator": ZJW_SOLUTION_LOCATOR,
         "mineru_config": mineru_config_snapshot(),
     }
-    batch_a, _, _ = await _create_zjw_batch(zjw_snapshots, source_edition="annotated", order_offset=201, extra_payload=extra)
-    batch_b, item_b, paper_b = await _create_zjw_batch(zjw_snapshots, source_edition="annotated", order_offset=202, extra_payload=extra)
-    await _start(batch_a)
-    await _start(batch_b)
+    blockers = [
+        (await _create_zjw_batch(zjw_snapshots, source_edition="annotated", order_offset=201, extra_payload=extra))[0],
+        (await _create_zjw_batch(zjw_snapshots, source_edition="student", order_offset=202))[0],
+        (await _create_zjw_batch(zjw_snapshots, source_edition="annotated", order_offset=203, extra_payload=extra))[0],
+    ]
+    batch_target, item_target, paper_target = await _create_zjw_batch(
+        zjw_snapshots, source_edition="annotated", order_offset=204, extra_payload=extra
+    )
+    for bid in (*blockers, batch_target):
+        await _start(bid)
 
-    job_a = _advance(sync_factory, batch_a)
-    assert job_a is not None
+    blocker_jobs = [_advance(sync_factory, bid) for bid in blockers]
+    assert all(blocker_jobs)
 
-    # Put batch B's item into a retried-queued state pointing at a failed job with retry_count=1.
+    # 目标重试项绑定一个 retry_count=1 的失败任务并处于 queued。
     with sync_factory() as db:
-        batch_b_row = db.get(ImportBatch, batch_b)
+        batch_row = db.get(ImportBatch, batch_target)
         from app.services.imports.batch_config_refresh import item_execution_payload
         from app.services.imports.submission import build_zjw_stage_inputs
 
-        item_b_row = db.get(ImportBatchItem, item_b)
-        payload = item_execution_payload(batch_b_row.input_payload, item_b)
+        item_row = db.get(ImportBatchItem, item_target)
+        payload = item_execution_payload(batch_row.input_payload, item_target)
         stage_inputs = build_zjw_stage_inputs(
             payload,
-            paper=item_b_row,
+            paper=item_row,
             snapshot=payload["embedding_binding_snapshot"],
             source_request_policy=payload.get("source_request_policy"),
         )
         failed_job = ImportJob(
-            batch_id=batch_b,
-            paper_id=paper_b,
+            batch_id=batch_target,
+            paper_id=paper_target,
             job_type=ImportJobType.initial_import,
-            source_url=item_b_row.source_url,
+            source_url=item_row.source_url,
             status=ImportJobStatus.failed,
             current_stage=ImportJobStage.extracting_questions,
             retry_count=1,
@@ -207,30 +214,30 @@ async def test_queued_retry_annotated_item_does_not_consume_retry_while_blocked(
         )
         db.add(failed_job)
         db.flush()
-        item_b_row.job_id = failed_job.id
-        item_b_row.status = ItemStatus.queued
+        item_row.job_id = failed_job.id
+        item_row.status = ItemStatus.queued
         failed_job_id = failed_job.id
         db.commit()
 
-    # Blocked by batch A: must stay queued and NOT consume retry_count.
-    assert _advance(sync_factory, batch_b) is None
+    # 全局 3 名额已被占满：保持 queued，且不得递增 retry_count。
+    assert _advance(sync_factory, batch_target) is None
     with sync_factory() as db:
-        job_b_row = db.get(ImportJob, failed_job_id)
-        item_b_row = db.get(ImportBatchItem, item_b)
-        assert job_b_row.retry_count == 1
-        assert job_b_row.status == ImportJobStatus.failed
-        assert item_b_row.status == ItemStatus.queued
+        job_row = db.get(ImportJob, failed_job_id)
+        item_row = db.get(ImportBatchItem, item_target)
+        assert job_row.retry_count == 1
+        assert job_row.status == ImportJobStatus.failed
+        assert item_row.status == ItemStatus.queued
 
-    # Once batch A reaches terminal state, batch B resumes and increments retry_count.
-    _finish(sync_factory, job_a, ImportJobStatus.succeeded)
-    resumed_job_id = _advance(sync_factory, batch_b)
+    # 释放 1 个名额后立即恢复并递增 retry_count。
+    _finish(sync_factory, blocker_jobs[0], ImportJobStatus.succeeded)
+    resumed_job_id = _advance(sync_factory, batch_target)
     assert resumed_job_id == failed_job_id
     with sync_factory() as db:
-        job_b_row = db.get(ImportJob, failed_job_id)
-        item_b_row = db.get(ImportBatchItem, item_b)
-        assert job_b_row.retry_count == 2
-        assert job_b_row.status == ImportJobStatus.queued
-        assert item_b_row.status == ItemStatus.running
+        job_row = db.get(ImportJob, failed_job_id)
+        item_row = db.get(ImportBatchItem, item_target)
+        assert job_row.retry_count == 2
+        assert job_row.status == ImportJobStatus.queued
+        assert item_row.status == ItemStatus.running
 
 
 @pytest.mark.asyncio
@@ -243,60 +250,57 @@ async def test_queued_retry_annotated_item_does_not_consume_retry_while_blocked(
         ImportJobStatus.skipped_duplicate,
     ],
 )
-async def test_terminal_status_releases_annotated_slot(annotated_pair, sync_factory, terminal_status):
-    (batch_a, _, _), (batch_b, _, _) = annotated_pair
-    await _start(batch_a)
-    await _start(batch_b)
+async def test_terminal_status_releases_zjw_slot(zjw_snapshots, sync_factory, terminal_status):
+    editions = ["annotated", "student", "annotated", "student"]
+    batches = [
+        (await _create_zjw_batch(zjw_snapshots, source_edition=ed, order_offset=250 + i))[0]
+        for i, ed in enumerate(editions)
+    ]
+    for bid in batches:
+        await _start(bid)
 
-    job_a = _advance(sync_factory, batch_a)
-    assert job_a is not None
-    assert _advance(sync_factory, batch_b) is None
+    jobs = [_advance(sync_factory, bid) for bid in batches[:3]]
+    assert all(jobs)
+    assert _advance(sync_factory, batches[3]) is None
 
-    _finish(sync_factory, job_a, terminal_status)
-    job_b = _advance(sync_factory, batch_b)
-    assert job_b is not None and job_b != job_a
+    _finish(sync_factory, jobs[0], terminal_status)
+    job_4 = _advance(sync_factory, batches[3])
+    assert job_4 is not None and job_4 not in jobs
 
     with sync_factory() as db:
-        item_b = db.scalar(select(ImportBatchItem).where(ImportBatchItem.batch_id == batch_b))
-        assert item_b.status == ItemStatus.running
-        assert item_b.job_id == job_b
+        item_4 = db.scalar(select(ImportBatchItem).where(ImportBatchItem.batch_id == batches[3]))
+        assert item_4.status == ItemStatus.running
+        assert item_4.job_id == job_4
 
 
 @pytest.mark.asyncio
-async def test_worker_contention_queued_annotated_jobs_admits_only_one(
-    annotated_pair, sync_factory, monkeypatch
+async def test_worker_contention_queued_zjw_jobs_caps_at_three(
+    zjw_snapshots, sync_factory, monkeypatch
 ):
-    (batch_a, _, paper_a), (batch_b, _, paper_b) = annotated_pair
-    await _start(batch_a)
-    await _start(batch_b)
-
-    # Simulate two queued annotated jobs (e.g., direct reparse entries) competing in workers.
+    job_ids = []
     with sync_factory() as db:
-        job_1 = ImportJob(
-            batch_id=batch_a,
-            paper_id=paper_a,
-            job_type=ImportJobType.initial_import,
-            source_url="https://zujuan.xkw.com/gzsx/shijuan/301p1.html",
-            status=ImportJobStatus.queued,
-            current_stage=ImportJobStage.extracting_questions,
-            stage_inputs={"pipeline_version": PIPELINE_ZJW_QUESTION, "source_edition": "annotated"},
-            stage_states={},
-            stage_outputs={},
+        pass
+    for idx in range(5):
+        ed = "annotated" if idx % 2 == 0 else "student"
+        batch_id, _, paper_id = await _create_zjw_batch(
+            zjw_snapshots, source_edition=ed, order_offset=301 + idx
         )
-        job_2 = ImportJob(
-            batch_id=batch_b,
-            paper_id=paper_b,
-            job_type=ImportJobType.initial_import,
-            source_url="https://zujuan.xkw.com/gzsx/shijuan/302p1.html",
-            status=ImportJobStatus.queued,
-            current_stage=ImportJobStage.extracting_questions,
-            stage_inputs={"pipeline_version": PIPELINE_ZJW_QUESTION, "source_edition": "annotated"},
-            stage_states={},
-            stage_outputs={},
-        )
-        db.add_all([job_1, job_2])
-        db.commit()
-        job_ids = [job_1.id, job_2.id]
+        await _start(batch_id)
+        with sync_factory() as db:
+            job = ImportJob(
+                batch_id=batch_id,
+                paper_id=paper_id,
+                job_type=ImportJobType.initial_import,
+                source_url=f"https://zujuan.xkw.com/gzsx/shijuan/{301 + idx}p1.html",
+                status=ImportJobStatus.queued,
+                current_stage=ImportJobStage.extracting_questions,
+                stage_inputs={"pipeline_version": PIPELINE_ZJW_QUESTION, "source_edition": ed},
+                stage_states={},
+                stage_outputs={},
+            )
+            db.add(job)
+            db.commit()
+            job_ids.append(job.id)
 
     executed = []
 
@@ -312,51 +316,44 @@ async def test_worker_contention_queued_annotated_jobs_admits_only_one(
         with sync_factory() as db:
             return dispatcher.run_import_job(db, jid)
 
-    with ThreadPoolExecutor(max_workers=2) as pool:
+    with ThreadPoolExecutor(max_workers=5) as pool:
         results = list(pool.map(run_worker, job_ids))
 
-    assert len(executed) == 1
-    assert sum(bool(r) for r in results) == 1
+    assert len(executed) == 3
+    assert sum(bool(r) for r in results) == 3
     with sync_factory() as db:
         statuses = {jid: db.get(ImportJob, jid).status for jid in job_ids}
-        assert list(statuses.values()).count(ImportJobStatus.running) == 1
-        assert list(statuses.values()).count(ImportJobStatus.queued) == 1
+        assert list(statuses.values()).count(ImportJobStatus.running) == 3
+        assert list(statuses.values()).count(ImportJobStatus.queued) == 2
 
 
 @pytest.mark.asyncio
-async def test_legacy_multiple_running_annotated_jobs_only_oldest_advances(
-    annotated_pair, sync_factory, monkeypatch
+async def test_legacy_multiple_running_zjw_jobs_only_oldest_three_advance(
+    zjw_snapshots, sync_factory, monkeypatch
 ):
-    (batch_a, _, paper_a), (batch_b, _, paper_b) = annotated_pair
     now = datetime.now(timezone.utc)
-    with sync_factory() as db:
-        older = ImportJob(
-            batch_id=batch_a,
-            paper_id=paper_a,
-            job_type=ImportJobType.initial_import,
-            source_url="https://zujuan.xkw.com/gzsx/shijuan/401p1.html",
-            status=ImportJobStatus.running,
-            current_stage=ImportJobStage.extracting_questions,
-            stage_inputs={"pipeline_version": PIPELINE_ZJW_QUESTION, "source_edition": "annotated"},
-            stage_states={},
-            stage_outputs={},
-            created_at=now - timedelta(minutes=5),
+    ids = []
+    for idx in range(4):
+        ed = "annotated" if idx % 2 == 0 else "student"
+        batch_id, _, paper_id = await _create_zjw_batch(
+            zjw_snapshots, source_edition=ed, order_offset=401 + idx
         )
-        newer = ImportJob(
-            batch_id=batch_b,
-            paper_id=paper_b,
-            job_type=ImportJobType.initial_import,
-            source_url="https://zujuan.xkw.com/gzsx/shijuan/402p1.html",
-            status=ImportJobStatus.running,
-            current_stage=ImportJobStage.extracting_questions,
-            stage_inputs={"pipeline_version": PIPELINE_ZJW_QUESTION, "source_edition": "annotated"},
-            stage_states={},
-            stage_outputs={},
-            created_at=now,
-        )
-        db.add_all([older, newer])
-        db.commit()
-        older_id, newer_id = older.id, newer.id
+        with sync_factory() as db:
+            job = ImportJob(
+                batch_id=batch_id,
+                paper_id=paper_id,
+                job_type=ImportJobType.initial_import,
+                source_url=f"https://zujuan.xkw.com/gzsx/shijuan/{401 + idx}p1.html",
+                status=ImportJobStatus.running,
+                current_stage=ImportJobStage.extracting_questions,
+                stage_inputs={"pipeline_version": PIPELINE_ZJW_QUESTION, "source_edition": ed},
+                stage_states={},
+                stage_outputs={},
+                created_at=now - timedelta(minutes=10 - idx),
+            )
+            db.add(job)
+            db.commit()
+            ids.append(job.id)
 
     executed = []
 
@@ -369,32 +366,37 @@ async def test_legacy_multiple_running_annotated_jobs_only_oldest_advances(
     monkeypatch.setattr(dispatcher, "_run_stage", fake_run_stage)
 
     with sync_factory() as db:
-        assert dispatcher.run_import_job(db, newer_id) is False
+        assert dispatcher.run_import_job(db, ids[3]) is False
     assert executed == []
 
-    with sync_factory() as db:
-        assert dispatcher.run_import_job(db, older_id) is True
-    assert executed == [(older_id, "extracting_questions")]
+    for oldest_id in ids[:3]:
+        with sync_factory() as db:
+            assert dispatcher.run_import_job(db, oldest_id) is True
+    assert executed == [(jid, "extracting_questions") for jid in ids[:3]]
 
 
 @pytest.mark.asyncio
-async def test_student_edition_and_pdf_unaffected_by_running_annotated_job(
+async def test_pdf_import_unaffected_by_three_running_zjw_jobs(
     zjw_snapshots, sync_factory, monkeypatch
 ):
-    batch_ann, _, _ = await _create_zjw_batch(zjw_snapshots, source_edition="annotated", order_offset=501)
-    batch_stu, _, _ = await _create_zjw_batch(zjw_snapshots, source_edition="student", order_offset=502)
-    await _start(batch_ann)
-    await _start(batch_stu)
+    editions = ["annotated", "student", "annotated"]
+    zjw_batches = [
+        (await _create_zjw_batch(zjw_snapshots, source_edition=ed, order_offset=501 + i))[0]
+        for i, ed in enumerate(editions)
+    ]
+    blocked_batch, _, _ = await _create_zjw_batch(zjw_snapshots, source_edition="student", order_offset=504)
+    for bid in (*zjw_batches, blocked_batch):
+        await _start(bid)
 
-    job_ann = _advance(sync_factory, batch_ann)
-    assert job_ann is not None
+    zjw_jobs = [_advance(sync_factory, bid) for bid in zjw_batches]
+    assert all(zjw_jobs)
     with sync_factory() as db:
-        db.get(ImportJob, job_ann).status = ImportJobStatus.running
+        for jid in zjw_jobs:
+            db.get(ImportJob, jid).status = ImportJobStatus.running
         db.commit()
 
-    # Student edition batch advances and runs normally despite running annotated job.
-    job_stu = _advance(sync_factory, batch_stu)
-    assert job_stu is not None and job_stu != job_ann
+    # 第 4 份组卷网任务（即便是普通版）也被全局 3 并发上限拦住；但非组卷网 PDF 不受影响。
+    assert _advance(sync_factory, blocked_batch) is None
 
     with sync_factory() as db:
         pdf_paper = Paper(paper_title="PDF Paper", subject="math", source_provider="pdf")
@@ -424,11 +426,46 @@ async def test_student_edition_and_pdf_unaffected_by_running_annotated_job(
     monkeypatch.setattr(dispatcher, "_run_stage", fake_run_stage)
 
     with sync_factory() as db:
-        dispatcher.run_import_job(db, job_stu)
-    with sync_factory() as db:
         dispatcher.run_import_job(db, pdf_job_id)
 
-    assert executed == [
-        (job_stu, "extracting_questions"),
-        (pdf_job_id, "embedding"),
+    assert executed == [(pdf_job_id, "embedding")]
+
+
+@pytest.mark.asyncio
+async def test_failed_zjw_job_freeing_slot_wakes_another_pending_running_batch(
+    zjw_snapshots, sync_factory, monkeypatch
+):
+    from app.tasks import batch_tasks, parse_tasks
+
+    batches = [
+        (await _create_zjw_batch(zjw_snapshots, source_edition="student", order_offset=601 + i))[0]
+        for i in range(4)
     ]
+    for bid in batches:
+        await _start(bid)
+
+    jobs = [_advance(sync_factory, bid) for bid in batches[:3]]
+    assert all(jobs)
+    assert _advance(sync_factory, batches[3]) is None
+
+    dispatched_batches = []
+
+    def fail_stage(db, jid, stage):
+        del stage
+        job = db.get(ImportJob, jid)
+        job.status = ImportJobStatus.failed
+        job.error_code = "RECOGNITION_REVIEW_FAILED"
+        job.error_detail = {"message": "test failure"}
+        db.commit()
+
+    monkeypatch.setattr(parse_tasks, "SyncSessionLocal", sync_factory)
+    monkeypatch.setattr(dispatcher, "_run_stage", fail_stage)
+    monkeypatch.setattr(batch_tasks.advance_import_batch_task, "delay", dispatched_batches.append)
+
+    parse_tasks.dispatch_import_job(str(jobs[0]))
+
+    assert dispatched_batches == [str(batches[3])]
+
+    # 对同一已终态任务再次投递必须保持幂等无操作，不得重复唤醒批次。
+    parse_tasks.dispatch_import_job(str(jobs[0]))
+    assert dispatched_batches == [str(batches[3])]

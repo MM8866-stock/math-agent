@@ -44,7 +44,7 @@ from app.services.imports.stages.prepare_pdf import (
 from app.services.imports.stages.route import run_route
 from app.services.imports.stages.split import run_split
 from app.services.imports.worker_leases import restore_import_trace
-from app.services.imports.zjw_admission import admit_annotated_import
+from app.services.imports.zjw_admission import admit_zjw_import
 from app.services.settings.usage_accounting import model_task
 from app.utils.tracing import trace_context
 from app.utils.errors import BusinessError
@@ -184,7 +184,7 @@ def _run_import_job_locked(db, job_id: uuid.UUID, job: ImportJob, stage: str) ->
         _fail_route(db, job, stage=stage, code="REGION_LAYOUT_VERSION", message=retired)
         db.commit()
         return False
-    if not admit_annotated_import(db, job.stage_inputs or {}, job=job):
+    if not admit_zjw_import(db, job.stage_inputs or {}, job=job):
         # 保持 queued，既有任务对账会重投；不要在抢不到名额时立刻自派发。
         db.commit()
         return False

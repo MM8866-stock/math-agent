@@ -12,7 +12,6 @@ from sqlalchemy import (
     String,
     UniqueConstraint,
     func,
-    text,
 )
 from sqlalchemy.dialects.postgresql import ENUM as PGEnum
 from sqlalchemy.dialects.postgresql import JSONB, UUID as PG_UUID
@@ -38,12 +37,6 @@ class ImportBatchItem(Base):
     __table_args__ = (
         UniqueConstraint(
             "batch_id", "source_order", name="uq_import_batch_items_batch_order"
-        ),
-        Index(
-            "uq_import_batch_items_one_running",
-            "batch_id",
-            unique=True,
-            postgresql_where=text("status = 'running'"),
         ),
         Index(
             "idx_import_batch_items_batch_status_order",

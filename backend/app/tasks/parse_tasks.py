@@ -10,6 +10,7 @@ from sqlalchemy import select
 
 from app.database import SyncSessionLocal
 from app.models import ImportJob, ImportJobStatus
+from app.services.imports.recognition import PIPELINE_ZJW_QUESTION
 from app.tasks.celery_app import celery_app
 from app.tasks.import_pipeline.dispatcher import run_import_job
 from app.services.imports.worker_leases import restore_import_trace
@@ -19,6 +20,12 @@ from app.utils.tracing import normalize_trace_id, trace_context
 logger = logging.getLogger(__name__)
 IMPORT_DISPATCH_RECONCILE_AGE_SECONDS = 60
 IMPORT_DISPATCH_RECONCILE_LIMIT = 100
+_TERMINAL_JOB_STATUSES = (
+    ImportJobStatus.succeeded,
+    ImportJobStatus.failed,
+    ImportJobStatus.cancelled,
+    ImportJobStatus.skipped_duplicate,
+)
 
 
 @celery_app.task(name="app.tasks.dispatch_import_job")
@@ -144,20 +151,23 @@ def dispatch_import_job(job_id: str):
                 session.commit()
                 return
             # 重裁已结束的迟到消息只同步结果，不能把 failed 主流程当成重试重新执行。
-            handoff_terminal = (handoff_active
-                                and job.status in (ImportJobStatus.succeeded, ImportJobStatus.failed,
-                                                   ImportJobStatus.cancelled, ImportJobStatus.skipped_duplicate))
+            was_terminal = job is not None and job.status in _TERMINAL_JOB_STATUSES
+            handoff_terminal = handoff_active and was_terminal
             queue_next = run_import_job(session, parsed_id) if admitted and not handoff_terminal else False
             from app.services.imports.batch_execution import sync_item_from_job
 
             job = session.get(ImportJob, parsed_id, with_for_update=True, populate_existing=True)
+            is_zjw_terminal = False
             if job is not None:
                 restore_import_trace(session, job)
+                is_zjw_terminal = (
+                    (job.stage_inputs or {}).get("pipeline_version") == PIPELINE_ZJW_QUESTION
+                    and job.status in _TERMINAL_JOB_STATUSES
+                )
             batch_id, should_advance = (
                 sync_item_from_job(session, job) if job else (None, False)
             )
-            if job is not None and job.status in (ImportJobStatus.succeeded, ImportJobStatus.failed,
-                                                   ImportJobStatus.cancelled, ImportJobStatus.skipped_duplicate):
+            if job is not None and job.status in _TERMINAL_JOB_STATUSES:
                 from app.services.imports.ai_review_recovery import finish_recrop_handoff
                 finish_recrop_handoff(job)
             batch_trace = None
@@ -165,12 +175,51 @@ def dispatch_import_job(job_id: str):
                 from app.models import ImportBatch
                 batch = session.get(ImportBatch, batch_id)
                 batch_trace = normalize_trace_id(batch.trace_id) if batch else batch_id.hex
+            slot_released_now = is_zjw_terminal and (
+                batch_id is not None or (admitted and not was_terminal)
+            )
+            next_batch_to_advance: tuple[uuid.UUID, str] | None = None
+            if slot_released_now and not should_advance:
+                from app.models import (
+                    ImportBatch,
+                    ImportBatchExecutionStatus,
+                    ImportBatchItem as PendingItem,
+                    ImportBatchItemStatus as PendingItemStatus,
+                )
+
+                pending_batch_stmt = select(ImportBatch.id, ImportBatch.trace_id).where(
+                    ImportBatch.source == "zjw",
+                    ImportBatch.execution_status == ImportBatchExecutionStatus.running,
+                    select(PendingItem.id)
+                    .where(
+                        PendingItem.batch_id == ImportBatch.id,
+                        PendingItem.status.in_(
+                            (PendingItemStatus.queued, PendingItemStatus.discovered)
+                        ),
+                    )
+                    .exists(),
+                )
+                if batch_id is not None:
+                    pending_batch_stmt = pending_batch_stmt.where(ImportBatch.id != batch_id)
+                row = session.execute(
+                    pending_batch_stmt.order_by(ImportBatch.updated_at, ImportBatch.id).limit(1)
+                ).first()
+                if row is not None:
+                    next_batch_to_advance = (
+                        row[0],
+                        normalize_trace_id(row[1]) or row[0].hex,
+                    )
             session.commit()
             if should_advance:
                 from app.tasks.batch_tasks import try_advance_batch
 
                 with trace_context(batch_trace or batch_id.hex):
                     try_advance_batch(batch_id)
+            elif next_batch_to_advance is not None:
+                from app.tasks.batch_tasks import try_advance_batch
+
+                with trace_context(next_batch_to_advance[1]):
+                    try_advance_batch(next_batch_to_advance[0])
             if queue_next:
                 try_dispatch_import_job(job_id)
 
