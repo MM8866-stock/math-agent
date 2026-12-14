@@ -1,8 +1,8 @@
 """ASGI contract checks with fake authentication/limiter, not DB or Argon2 tests."""
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 from uuid import UUID
 
 import asyncio
@@ -13,11 +13,14 @@ import json
 import pytest
 from fastapi import FastAPI, HTTPException
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import Update
 from starlette.requests import Request
 
 from app.api import browser_auth
+from app.auth import store
 from app.auth.browser_security import settings, installation_family
 from app.auth.login_limits import LoginLimiterUnavailable
+from app.models.browser_auth import BrowserSession
 
 ORIGIN = "http://127.0.0.1:3000"
 TOKEN = "x" * 43
@@ -72,10 +75,13 @@ async def test_login_issues_cookie_only_after_authentication(asgi_app, monkeypat
     assert response.status_code == 200
     assert response.json() == {"id": str(USER_ID), "display_name": "Tester", "role": "user",
                                "expires_at": "2030-01-01T00:00:00+00:00"}
-    cookie = response.headers["set-cookie"]
-    assert f"math_session={TOKEN}" in cookie
-    assert "HttpOnly" in cookie and "SameSite=lax" in cookie
-    assert "Path=/api/v1" in cookie and "Max-Age=43200" in cookie
+    set_cookies = response.headers.get_list("set-cookie")
+    assert len(set_cookies) == 2
+    session_cookie = next(item for item in set_cookies if item.startswith(f"math_session={TOKEN};"))
+    family_cookie = next(item for item in set_cookies if item.startswith("math_family="))
+    for cookie in (session_cookie, family_cookie):
+        assert "HttpOnly" in cookie and "SameSite=lax" in cookie
+        assert "Path=/api/v1" in cookie and "Max-Age=2592000" in cookie
     assert TOKEN not in response.text
     assert auth.await_args.args[:4] == ("User", "secret", bound_headers()[0], 7)
     limit.assert_awaited_once_with("127.0.0.1", "user")
@@ -156,7 +162,10 @@ async def test_me_uses_current_session_and_does_not_accept_bearer(asgi_app, monk
     session.__aenter__.return_value = session
     monkeypatch.setattr(browser_auth, "AsyncSessionLocal", lambda: session)
     user = SimpleNamespace(id=USER_ID, display_name="Tester", role="user")
-    browser_session = SimpleNamespace(expires_at=datetime(2030, 1, 1, tzinfo=timezone.utc))
+    browser_session = SimpleNamespace(
+        created_at=datetime(2029, 12, 2, tzinfo=timezone.utc),
+        expires_at=datetime(2030, 1, 1, tzinfo=timezone.utc),
+    )
     get_session = AsyncMock(return_value=(user, browser_session))
     monkeypatch.setattr(browser_auth, "get_session_user", get_session)
     async with client(asgi_app) as http:
@@ -167,7 +176,71 @@ async def test_me_uses_current_session_and_does_not_accept_bearer(asgi_app, monk
     assert bearer.status_code == 401
     assert with_cookie.status_code == 200
     assert with_cookie.json()["role"] == "user"
+    assert "set-cookie" not in with_cookie.headers
+    session.commit.assert_not_awaited()
     get_session.assert_awaited_once_with(session, TOKEN, bound_headers()[0])
+
+
+@pytest.mark.asyncio
+async def test_me_renews_active_session_and_refreshes_both_cookies(asgi_app, monkeypatch):
+    session = AsyncMock()
+    session.__aenter__.return_value = session
+    monkeypatch.setattr(browser_auth, "AsyncSessionLocal", lambda: session)
+    user = SimpleNamespace(id=USER_ID, display_name="Tester", role="user")
+    browser_session = SimpleNamespace(
+        created_at=datetime(2026, 12, 1, tzinfo=timezone.utc),
+        expires_at=datetime(2026, 12, 31, tzinfo=timezone.utc),
+    )
+    renewed_at = datetime(2027, 1, 14, tzinfo=timezone.utc)
+    events = []
+
+    async def mark_commit():
+        events.append("commit")
+
+    session.commit.side_effect = mark_commit
+    original_set_cookie = browser_auth._set_auth_cookie
+
+    def spy_set_cookie(response, name, value, *, secure):
+        events.append(f"cookie:{name}")
+        original_set_cookie(response, name, value, secure=secure)
+
+    monkeypatch.setattr(browser_auth, "get_session_user", AsyncMock(return_value=(user, browser_session)))
+    monkeypatch.setattr(browser_auth, "renew_session_if_needed", AsyncMock(return_value=renewed_at))
+    monkeypatch.setattr(browser_auth, "_set_auth_cookie", spy_set_cookie)
+    async with client(asgi_app) as http:
+        response = await http.get("/api/v1/auth/me", headers=bound_headers(session=True)[1])
+    assert response.status_code == 200
+    assert response.json()["expires_at"] == renewed_at.isoformat()
+    assert events == ["commit", "cookie:math_session", "cookie:math_family"]
+    session.rollback.assert_not_awaited()
+    set_cookies = response.headers.get_list("set-cookie")
+    assert len(set_cookies) == 2
+    session_cookie = next(item for item in set_cookies if item.startswith(f"math_session={TOKEN};"))
+    family_cookie = next(item for item in set_cookies if item.startswith("math_family="))
+    for cookie in (session_cookie, family_cookie):
+        assert "HttpOnly" in cookie and "SameSite=lax" in cookie
+        assert "Path=/api/v1" in cookie and "Max-Age=2592000" in cookie
+
+
+@pytest.mark.asyncio
+async def test_me_rolls_back_and_omits_cookie_when_renewal_commit_fails(asgi_app, monkeypatch):
+    session = AsyncMock()
+    session.__aenter__.return_value = session
+    session.commit.side_effect = RuntimeError("commit failed")
+    monkeypatch.setattr(browser_auth, "AsyncSessionLocal", lambda: session)
+    user = SimpleNamespace(id=USER_ID, display_name="Tester", role="user")
+    browser_session = SimpleNamespace(
+        created_at=datetime(2026, 12, 1, tzinfo=timezone.utc),
+        expires_at=datetime(2026, 12, 31, tzinfo=timezone.utc),
+    )
+    renewed_at = datetime(2027, 1, 14, tzinfo=timezone.utc)
+    monkeypatch.setattr(browser_auth, "get_session_user", AsyncMock(return_value=(user, browser_session)))
+    monkeypatch.setattr(browser_auth, "renew_session_if_needed", AsyncMock(return_value=renewed_at))
+    async with client(asgi_app) as http:
+        response = await http.get("/api/v1/auth/me", headers=bound_headers(session=True)[1])
+    assert response.status_code == 503
+    assert "set-cookie" not in response.headers
+    session.rollback.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -338,7 +411,7 @@ async def test_bootstrap_cookie_is_deterministic_separate_and_committed(asgi_app
     cookie = first.headers['set-cookie']
     assert 'math_family=' in cookie and 'math_session=' not in cookie
     assert 'HttpOnly' in cookie and 'Path=/api/v1' in cookie and 'SameSite=lax' in cookie
-    assert 'Max-Age' not in cookie
+    assert 'Max-Age=2592000' in cookie
     assert session.commit.await_count == 2
     assert create.await_args.args == (session, bound_headers()[0])
 
@@ -402,3 +475,64 @@ async def test_login_rejects_malformed_values_before_auth(asgi_app, monkeypatch,
                                  content=json.dumps(body).encode())
     assert result.status_code == 400
     auth.assert_not_awaited()
+
+
+def test_should_renew_session_throttles_and_skips_short_sessions():
+    base = datetime(2026, 12, 1, 0, 0, tzinfo=timezone.utc)
+    long_session = BrowserSession(
+        token_digest="a" * 64, user_id=USER_ID, family_id="f" * 64, generation=1,
+        created_at=base, expires_at=base + store.SESSION_LIFETIME,
+    )
+    assert not store.should_renew_session(long_session, base + timedelta(hours=11, minutes=59))
+    assert store.should_renew_session(long_session, base + timedelta(hours=12))
+
+    renewed_session = BrowserSession(
+        token_digest="a" * 64, user_id=USER_ID, family_id="f" * 64, generation=1,
+        created_at=base, expires_at=base + timedelta(hours=12) + store.SESSION_LIFETIME,
+    )
+    assert not store.should_renew_session(renewed_session, base + timedelta(hours=23, minutes=59))
+    assert store.should_renew_session(renewed_session, base + timedelta(hours=24))
+
+    short_session = BrowserSession(
+        token_digest="b" * 64, user_id=USER_ID, family_id="f" * 64, generation=1,
+        created_at=base, expires_at=base + timedelta(seconds=15),
+    )
+    assert not store.should_renew_session(short_session, base + timedelta(seconds=10))
+
+
+@pytest.mark.asyncio
+async def test_renew_session_if_needed_skips_or_executes_guarded_update(monkeypatch):
+    base = datetime(2026, 12, 1, 0, 0, tzinfo=timezone.utc)
+    browser_session = BrowserSession(
+        token_digest="a" * 64, user_id=USER_ID, family_id="f" * 64, generation=3,
+        created_at=base, expires_at=base + store.SESSION_LIFETIME,
+    )
+    db = AsyncMock()
+
+    monkeypatch.setattr(store, "_now", lambda: base + timedelta(hours=2))
+    assert await store.renew_session_if_needed(db, browser_session) is None
+    db.execute.assert_not_awaited()
+
+    now = base + timedelta(days=2)
+    expected_expiry = now + store.SESSION_LIFETIME
+    monkeypatch.setattr(store, "_now", lambda: now)
+
+    hit_result = MagicMock()
+    hit_result.scalar_one_or_none.return_value = expected_expiry
+    db.execute.return_value = hit_result
+    assert await store.renew_session_if_needed(db, browser_session) == expected_expiry
+    db.execute.assert_awaited_once()
+    stmt = db.execute.await_args.args[0]
+    assert isinstance(stmt, Update)
+    sql = str(stmt)
+    assert "browser_sessions.revoked_at IS NULL" in sql
+    assert "browser_sessions.expires_at >" in sql
+    assert "browser_sessions.expires_at <" in sql
+    assert "browser_families" in sql and "users" in sql
+
+    db.execute.reset_mock()
+    miss_result = MagicMock()
+    miss_result.scalar_one_or_none.return_value = None
+    db.execute.return_value = miss_result
+    assert await store.renew_session_if_needed(db, browser_session) is None
+    db.execute.assert_awaited_once()

@@ -78,7 +78,10 @@ async def test_valid_browser_cookie_resumes_after_local_mode_is_disabled(local_a
     }))
     admin_id = UUID("ac536aa9-46c5-46f7-b4ff-f60d171ec1aa")
     admin_user = SimpleNamespace(id=admin_id, display_name="管理员", role="admin")
-    expires = SimpleNamespace(expires_at=datetime(2030, 1, 1, tzinfo=timezone.utc))
+    expires = SimpleNamespace(
+        created_at=datetime(2029, 12, 2, tzinfo=timezone.utc),
+        expires_at=datetime(2030, 1, 1, tzinfo=timezone.utc),
+    )
     valid_cookie = AsyncMock(return_value=(admin_user, expires))
     session = AsyncMock()
     session.__aenter__.return_value = session

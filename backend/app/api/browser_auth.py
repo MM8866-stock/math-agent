@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse
 
 from app.auth.browser_security import (
     COOKIE_MAX_AGE, COOKIE_NAME, COOKIE_PATH, FAMILY_COOKIE_NAME,
-    ensure_browser_config, installation_family, reject_authorization,
+    cookie_value, ensure_browser_config, installation_family, reject_authorization,
     require_csrf, require_family, session_cookie,
 )
 from app.auth.local_development import local_development_user
@@ -19,7 +19,7 @@ from app.auth.login_limits import LoginLimiterUnavailable, login_retry_after, wr
 from app.auth.passwords import MAX_PASSWORD_BYTES, MAX_USERNAME_BYTES, normalize_username
 from app.auth.store import (
     FamilyConflict, authenticate_and_create_session, bootstrap_family,
-    family_generation, get_session_user, logout_family,
+    family_generation, get_session_user, logout_family, renew_session_if_needed,
 )
 from app.database import AsyncSessionLocal
 
@@ -56,6 +56,13 @@ async def _authenticate(username: str, password: str, family_id: str, generation
 def _user_payload(user_id, display_name, role, expires_at):
     return {"id": str(user_id), "display_name": display_name, "role": role,
             "expires_at": expires_at.isoformat()}
+
+
+def _set_auth_cookie(response: Response, name: str, value: str, *, secure: bool) -> None:
+    response.set_cookie(
+        name, value, max_age=COOKIE_MAX_AGE, httponly=True,
+        secure=secure, samesite="lax", path=COOKIE_PATH,
+    )
 
 
 def _client_ip(request: Request) -> str:
@@ -152,8 +159,7 @@ async def bootstrap(request: Request):
             await session.rollback()
             raise HTTPException(503, "Authentication temporarily unavailable") from None
     response = Response(status_code=204)
-    response.set_cookie(FAMILY_COOKIE_NAME, family_cookie, httponly=True,
-                        secure=origin.startswith("https://"), samesite="lax", path=COOKIE_PATH)
+    _set_auth_cookie(response, FAMILY_COOKIE_NAME, family_cookie, secure=origin.startswith("https://"))
     return response
 
 
@@ -221,16 +227,18 @@ async def login(request: Request):
     if issued is None:
         raise HTTPException(401, "Invalid credentials")
     response = JSONResponse(_user_payload(issued.user_id, issued.display_name, issued.role, issued.expires_at))
-    response.set_cookie(COOKIE_NAME, issued.token, max_age=COOKIE_MAX_AGE, httponly=True,
-                        secure=ensure_browser_config(request).startswith("https://"),
-                        samesite="lax", path=COOKIE_PATH)
+    secure = ensure_browser_config(request).startswith("https://")
+    _set_auth_cookie(response, COOKIE_NAME, issued.token, secure=secure)
+    family_cookie = cookie_value(request, FAMILY_COOKIE_NAME)
+    if family_cookie is not None:
+        _set_auth_cookie(response, FAMILY_COOKIE_NAME, family_cookie, secure=secure)
     return response
 
 
 @router.get("/me")
 async def me(request: Request, response: Response):
     reject_authorization(request)
-    ensure_browser_config(request)
+    origin = ensure_browser_config(request)
     if (user := await local_development_user(request)) is not None:
         response.headers["Cache-Control"] = "no-store"
         return {
@@ -243,11 +251,27 @@ async def me(request: Request, response: Response):
         raise HTTPException(401, "Invalid session")
     try:
         async with AsyncSessionLocal() as session:
-            result = await get_session_user(session, token, family_id)
-            if result is None:
-                raise HTTPException(401, "Invalid session")
-            user, browser_session = result
-            return _user_payload(user.id, user.display_name, user.role, browser_session.expires_at)
+            try:
+                result = await get_session_user(session, token, family_id)
+                if result is None:
+                    raise HTTPException(401, "Invalid session")
+                user, browser_session = result
+                expires_at = browser_session.expires_at
+                renewed = await renew_session_if_needed(session, browser_session)
+                if renewed is not None:
+                    await session.commit()
+                    expires_at = renewed
+                    secure = origin.startswith("https://")
+                    _set_auth_cookie(response, COOKIE_NAME, token, secure=secure)
+                    family_cookie = cookie_value(request, FAMILY_COOKIE_NAME)
+                    if family_cookie is not None:
+                        _set_auth_cookie(response, FAMILY_COOKIE_NAME, family_cookie, secure=secure)
+                return _user_payload(user.id, user.display_name, user.role, expires_at)
+            except HTTPException:
+                raise
+            except Exception:
+                await session.rollback()
+                raise
     except HTTPException:
         raise
     except Exception:

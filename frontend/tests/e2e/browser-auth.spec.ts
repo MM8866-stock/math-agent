@@ -96,7 +96,7 @@ test.describe('owned browser authentication (Chromium desktop and emulated Pixel
     expect(cookie?.path).toBe('/api/v1')
     expect(cookie?.secure).toBe(false) // Explicitly approved loopback HTTP mode only.
     const remaining = (cookie?.expires ?? 0) - Date.now() / 1000
-    expect(remaining > 43_000 && remaining <= 43_201).toBe(true)
+    expect(remaining > 2_591_800 && remaining <= 2_592_001).toBe(true)
     // Use an /api/v1 page path for cookie visibility, not merely '/' path scoping.
     const probe = await context.newPage()
     try {

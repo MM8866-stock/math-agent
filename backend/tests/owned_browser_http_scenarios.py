@@ -45,7 +45,7 @@ async def run_http_scenarios(factory) -> list[str]:
                 response = await client.post('/api/v1/auth/bootstrap')
                 assert response.status_code == 204
                 cookie = response.headers['set-cookie'].lower()
-                assert 'math_family=' in cookie and 'httponly' in cookie and 'path=/api/v1' in cookie
+                assert 'math_family=' in cookie and 'max-age=2592000' in cookie and 'httponly' in cookie and 'path=/api/v1' in cookie
                 response = await client.get('/api/v1/auth/context')
                 assert response.status_code == 200 and response.json() == {'generation': '0'}
                 response = await client.post('/api/v1/auth/login', json={
@@ -54,9 +54,12 @@ async def run_http_scenarios(factory) -> list[str]:
                 response = await client.post('/api/v1/auth/login', json={
                     'username': username, 'password': password, 'generation': '0'})
                 assert response.status_code == 200 and response.json()['role'] == 'admin'
-                cookie = response.headers['set-cookie'].lower()
-                assert 'math_session=' in cookie and 'max-age=43200' in cookie
-                assert 'httponly' in cookie and 'samesite=lax' in cookie and 'path=/api/v1' in cookie
+                cookies = [value.lower() for value in response.headers.get_list('set-cookie')]
+                session_set_cookie = next(value for value in cookies if 'math_session=' in value)
+                family_set_cookie = next(value for value in cookies if 'math_family=' in value)
+                for item in (session_set_cookie, family_set_cookie):
+                    assert 'max-age=2592000' in item
+                    assert 'httponly' in item and 'samesite=lax' in item and 'path=/api/v1' in item
                 assert response.headers['cache-control'] == 'no-store'
                 assert (await client.get('/api/v1/auth/me')).status_code == 200
                 assert (await client.get(route)).status_code == 200

@@ -187,8 +187,8 @@ class SessionExpiryFixtureOfflineTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(store.authenticate_and_create_session, self.original_store)
         self.assertEqual(self.cookie_snapshot(), before)
         self.assertEqual(browser_auth.COOKIE_NAME, 'math_session')
-        self.assertEqual(browser_auth.COOKIE_MAX_AGE, 43200)
-        self.assertEqual(store.SESSION_LIFETIME, timedelta(hours=12))
+        self.assertEqual(browser_auth.COOKIE_MAX_AGE, 2_592_000)
+        self.assertEqual(store.SESSION_LIFETIME, timedelta(days=30))
         with self.assertRaisesRegex(RuntimeError, ORIGINAL_ERROR):
             self.install()
         self.assertIsNot(browser_auth.authenticate_and_create_session,

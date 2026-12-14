@@ -16,7 +16,7 @@ FAMILY_COOKIE_NAME = "math_family"
 INSTALLATION_HEADER = "x-browser-installation"
 _TOKEN = re.compile(r"[A-Za-z0-9_-]{43}\Z")
 COOKIE_PATH = "/api/v1"
-COOKIE_MAX_AGE = 43200
+COOKIE_MAX_AGE = 30 * 24 * 60 * 60
 UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 
 

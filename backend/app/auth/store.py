@@ -19,7 +19,8 @@ from app.auth.identity import UserRole
 from app.auth.passwords import hash_password, normalize_username, verify_password
 from app.models.browser_auth import BrowserFamily, BrowserLogoutRequest, BrowserSession, User
 
-SESSION_LIFETIME = timedelta(hours=12)
+SESSION_LIFETIME = timedelta(days=30)
+SESSION_RENEW_INTERVAL = timedelta(hours=12)
 
 
 @dataclass(frozen=True)
@@ -160,6 +161,54 @@ async def get_session_user(session: AsyncSession, token: str, family_id: str) ->
     )
     row = result.one_or_none()
     return (row[0], row[1]) if row else None
+
+
+def should_renew_session(browser_session: BrowserSession, now: datetime) -> bool:
+    """Return True when an active long-lived session is due for sliding renewal."""
+    if (now + SESSION_LIFETIME) - browser_session.expires_at < SESSION_RENEW_INTERVAL:
+        return False
+    return browser_session.expires_at - browser_session.created_at >= SESSION_RENEW_INTERVAL
+
+
+async def renew_session_if_needed(session: AsyncSession, browser_session: BrowserSession) -> datetime | None:
+    """Extend expires_at atomically when the session is active and due for renewal."""
+    now = _now()
+    if not should_renew_session(browser_session, now):
+        return None
+    new_expires_at = now + SESSION_LIFETIME
+    family_active = (
+        select(1)
+        .where(
+            BrowserFamily.id == BrowserSession.family_id,
+            BrowserFamily.current_session_digest == BrowserSession.token_digest,
+            BrowserFamily.generation == BrowserSession.generation,
+        )
+        .exists()
+    )
+    user_active = (
+        select(1)
+        .where(
+            User.id == BrowserSession.user_id,
+            User.enabled.is_(True),
+        )
+        .exists()
+    )
+    stmt = (
+        update(BrowserSession)
+        .where(
+            BrowserSession.token_digest == browser_session.token_digest,
+            BrowserSession.family_id == browser_session.family_id,
+            BrowserSession.generation == browser_session.generation,
+            BrowserSession.revoked_at.is_(None),
+            BrowserSession.expires_at > now,
+            BrowserSession.expires_at < new_expires_at,
+            family_active,
+            user_active,
+        )
+        .values(expires_at=new_expires_at)
+        .returning(BrowserSession.expires_at)
+    )
+    return (await session.execute(stmt)).scalar_one_or_none()
 
 
 async def logout_family(session: AsyncSession, family_id: str, request_id: uuid.UUID) -> bool:

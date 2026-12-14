@@ -71,7 +71,7 @@ async def run_store_scenarios(factory: async_sessionmaker[AsyncSession]) -> list
             ))).scalar_one()
             assert saved.token_digest != first.token
             assert saved.user_id == user_id and saved.generation == 1
-            assert saved.expires_at - saved.created_at == timedelta(hours=12)
+            assert saved.expires_at - saved.created_at == timedelta(days=30)
         completed.append('independent session digest, family binding and absolute lifetime')
 
         second = await login(family, 1)
