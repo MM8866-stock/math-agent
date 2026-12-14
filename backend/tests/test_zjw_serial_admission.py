@@ -469,3 +469,41 @@ async def test_failed_zjw_job_freeing_slot_wakes_another_pending_running_batch(
     # 对同一已终态任务再次投递必须保持幂等无操作，不得重复唤醒批次。
     parse_tasks.dispatch_import_job(str(jobs[0]))
     assert dispatched_batches == [str(batches[3])]
+
+
+@pytest.mark.asyncio
+async def test_succeeded_single_item_batch_immediately_wakes_next_pending_batch(
+    zjw_snapshots, sync_factory, monkeypatch
+):
+    from app.tasks import batch_tasks, parse_tasks
+
+    batches = [
+        (await _create_zjw_batch(zjw_snapshots, source_edition="student", order_offset=701 + i))[0]
+        for i in range(4)
+    ]
+    for bid in batches:
+        await _start(bid)
+
+    jobs = [_advance(sync_factory, bid) for bid in batches[:3]]
+    assert all(jobs)
+    assert _advance(sync_factory, batches[3]) is None
+
+    dispatched_batches = []
+
+    def succeed_stage(db, jid, stage):
+        del stage
+        job = db.get(ImportJob, jid)
+        job.status = ImportJobStatus.succeeded
+        db.commit()
+
+    monkeypatch.setattr(parse_tasks, "SyncSessionLocal", sync_factory)
+    monkeypatch.setattr(dispatcher, "_run_stage", succeed_stage)
+    monkeypatch.setattr(batch_tasks.advance_import_batch_task, "delay", dispatched_batches.append)
+
+    parse_tasks.dispatch_import_job(str(jobs[0]))
+
+    assert dispatched_batches == [str(batches[0]), str(batches[3])]
+
+    # 已同步终态的重复投递必须严格幂等无操作。
+    parse_tasks.dispatch_import_job(str(jobs[0]))
+    assert dispatched_batches == [str(batches[0]), str(batches[3])]
