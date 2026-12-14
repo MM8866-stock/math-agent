@@ -106,7 +106,7 @@ def test_no_unexplained_running_or_overwritten_result(cancelled):
     assert state["questions"]["q0001"] is retained
 
 
-@pytest.mark.parametrize("status", [408, 500, 502, 503, 504])
+@pytest.mark.parametrize("status", [408, 500, 504])
 async def test_unconfirmed_proxy_error_does_not_reissue(status):
     request = httpx.Request("POST", "https://invalid.example")
     gateway = SimpleNamespace(chat=AsyncMock(side_effect=httpx.HTTPStatusError(
@@ -115,6 +115,23 @@ async def test_unconfirmed_proxy_error_does_not_reissue(status):
         await pipeline._chat_with_retry(gateway, cancelled=lambda: False)
     assert err.value.code == "ZJW_VISION_RESULT_UNKNOWN" and not err.value.retryable
     assert gateway.chat.await_count == 1 and str(status) in err.value.safe_message
+
+
+@pytest.mark.parametrize("status", [502, 503])
+async def test_transient_gateway_unavailable_502_503_retries_and_recovers(monkeypatch, status):
+    monkeypatch.setattr(pipeline, "_retry_delay_seconds", lambda *_a: 0.01)
+    request = httpx.Request("POST", "https://invalid.example")
+    err_resp = httpx.HTTPStatusError("gateway", request=request, response=httpx.Response(status, request=request))
+
+    gateway_ok = SimpleNamespace(chat=AsyncMock(side_effect=[err_resp, {"ok": True}]))
+    assert await pipeline._chat_with_retry(gateway_ok, cancelled=lambda: False) == {"ok": True}
+    assert gateway_ok.chat.await_count == 2
+
+    gateway_fail = SimpleNamespace(chat=AsyncMock(side_effect=[err_resp, err_resp]))
+    with pytest.raises(ImportStageError) as err:
+        await pipeline._chat_with_retry(gateway_fail, cancelled=lambda: False)
+    assert err.value.code == "QUESTION_EXTRACT_FAILED" and err.value.retryable
+    assert gateway_fail.chat.await_count == 2 and str(status) in err.value.safe_message
 
 
 def test_late_dispatch_requires_explicit_retry_generation():
@@ -311,6 +328,10 @@ def _make_error(kind: str):
         return httpx.ReadTimeout("read-timeout", request=req)
     if kind == "502":
         return httpx.HTTPStatusError("bad_gw", request=req, response=httpx.Response(502, request=req))
+    if kind == "503":
+        return httpx.HTTPStatusError("svc_unavail", request=req, response=httpx.Response(503, request=req))
+    if kind == "504":
+        return httpx.HTTPStatusError("gw_timeout", request=req, response=httpx.Response(504, request=req))
     raise AssertionError(kind)
 
 
@@ -319,7 +340,9 @@ _SETTLEMENT_CASES = [
     ("ConnectTimeout", "not_sent", True, False, 2, "QUESTION_EXTRACT_FAILED"),
     ("PoolTimeout", "not_sent", True, False, 2, "QUESTION_EXTRACT_FAILED"),
     ("ReadTimeout", "interrupted", False, True, 1, "ZJW_VISION_RESULT_UNKNOWN"),
-    ("502", "interrupted", False, True, 1, "ZJW_VISION_RESULT_UNKNOWN"),
+    ("502", "rejected", True, False, 2, "QUESTION_EXTRACT_FAILED"),
+    ("503", "rejected", True, False, 2, "QUESTION_EXTRACT_FAILED"),
+    ("504", "interrupted", False, True, 1, "ZJW_VISION_RESULT_UNKNOWN"),
 ]
 
 
@@ -376,7 +399,7 @@ def test_concurrent_extract_settlement_and_no_reissue_progress(
     assert len(events) == 1 and events[0].action == "import.zjw_extraction_failed"
 
 
-@pytest.mark.parametrize("backoff_kind", ["429", "ConnectTimeout", "PoolTimeout"])
+@pytest.mark.parametrize("backoff_kind", ["429", "502", "ConnectTimeout", "PoolTimeout"])
 @pytest.mark.parametrize("other_kind", ["400", "ReadTimeout"])
 def test_concurrent_other_question_failure_during_backoff_does_not_reissue_and_preserves_progress(
     monkeypatch, backoff_kind, other_kind,
@@ -404,7 +427,7 @@ def test_concurrent_other_question_failure_during_backoff_does_not_reissue_and_p
     q_map = job.stage_states["extracting_questions"]["questions"]
     assert calls["q0001"] == 1 and calls["q0002"] == 1
     assert q_map["q0001"]["status"] == "failed"
-    assert q_map["q0001"]["substage"] == ("rejected" if backoff_kind == "429" else "not_sent")
+    assert q_map["q0001"]["substage"] == ("rejected" if backoff_kind in {"429", "502"} else "not_sent")
     assert q_map["q0001"].get("receipt_unconfirmed") is False
     assert q_map["q0001"]["model_calls"] == 1
     assert q_map["q0002"]["status"] == "failed"

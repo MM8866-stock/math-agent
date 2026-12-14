@@ -1308,7 +1308,7 @@ def _run_concurrent_pipeline(
             raw = future.result()
         except httpx.HTTPStatusError as exc:
             status = exc.response.status_code
-            if status == 408 or 500 <= status < 600:
+            if _is_uncertain_http_status(status):
                 raise _uncertain_vision(exc) from None
             _settle(task, "rejected")
             retryable = _is_retryable_status(status)
@@ -1681,7 +1681,7 @@ async def _vision(db, job_id, prepared, *, correction=None, before_call=None, on
     return parse_question_response(payload)
 
 
-_TRANSIENT_HTTP_STATUSES = frozenset({429})
+_TRANSIENT_HTTP_STATUSES = frozenset({429, 502, 503})
 _TRANSIENT_STREAM_ERRORS = frozenset({"incomplete_sse_stream", "sse_stream_error"})
 _RETRY_BASE_SECONDS = 2.0
 _RETRY_MAX_SECONDS = 15.0
@@ -1690,6 +1690,10 @@ _RETRY_MAX_AFTER_SECONDS = 30.0
 
 def _is_retryable_status(status: int) -> bool:
     return status in _TRANSIENT_HTTP_STATUSES
+
+
+def _is_uncertain_http_status(status: int) -> bool:
+    return status == 408 or (500 <= status < 600 and status not in _TRANSIENT_HTTP_STATUSES)
 
 
 def _is_transient_stream_error(exc: ValueError) -> bool:
@@ -1724,7 +1728,7 @@ async def _chat_with_retry(gateway, *, cancelled, before_call=None, on_settled=N
             return await gateway.chat(**kwargs)
         except httpx.HTTPStatusError as exc:
             status = exc.response.status_code
-            if status == 408 or 500 <= status < 600:
+            if _is_uncertain_http_status(status):
                 raise _uncertain_vision(exc) from None
             if on_settled is not None:
                 on_settled("rejected")

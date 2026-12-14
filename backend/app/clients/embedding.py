@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import logging
 import uuid
 from dataclasses import dataclass
 from typing import Any, Callable
@@ -14,12 +16,21 @@ from app.clients.embedding_validation import (
     is_degenerate_embedding_vector,
     is_valid_embedding_vector,
 )
+from app.clients.retry_policy import extract_retry_after_seconds
 from app.services.settings.usage_accounting import ModelCallContext
 from app.services.settings.model_providers import ModelProviderHttpGateway
+from app.utils.errors import BusinessError
+
+logger = logging.getLogger(__name__)
 
 EMBEDDING_ENCODING_FORMAT = "float"
 MAX_BATCH_SIZE = 64
-RETRY_DELAYS_SECONDS = (0.5, 1.0)
+RETRY_DELAYS_SECONDS = (1.0, 2.0, 4.0)
+_MAX_RETRY_AFTER_SECONDS = 30.0
+_DNS_VALIDATION_ERROR_MARKERS = (
+    "hostname could not be resolved",
+    "did not resolve to an address",
+)
 
 
 class EmbeddingError(RuntimeError):
@@ -175,9 +186,16 @@ class EmbeddingClient:
                 raise
             except Exception as exc:
                 last_error = _request_error(exc)
+                logger.warning(
+                    "embedding batch attempt %d/%d failed: %s (retryable=%s)",
+                    attempt + 1,
+                    self._config.max_attempts,
+                    type(exc).__name__,
+                    last_error.retryable,
+                )
                 if not last_error.retryable or attempt == self._config.max_attempts - 1:
                     raise last_error from exc
-                await asyncio.sleep(_retry_delay(attempt))
+                await asyncio.sleep(_retry_delay(attempt, exc))
         assert last_error is not None
         raise last_error
 
@@ -234,10 +252,21 @@ def _estimated_tokens(input_text: str) -> int:
     return len(input_text.encode("utf-8"))
 
 
-def _retry_delay(attempt: int) -> float:
+def _retry_delay(attempt: int, error: Exception | None = None) -> float:
+    if isinstance(error, httpx.HTTPStatusError):
+        retry_after = extract_retry_after_seconds(error)
+        if retry_after is not None:
+            return min(retry_after, _MAX_RETRY_AFTER_SECONDS)
     if attempt < len(RETRY_DELAYS_SECONDS):
         return RETRY_DELAYS_SECONDS[attempt]
     return RETRY_DELAYS_SECONDS[-1] * (2 ** (attempt - len(RETRY_DELAYS_SECONDS) + 1))
+
+
+def _is_transient_dns_validation_error(error: BusinessError) -> bool:
+    if isinstance(error.__cause__, OSError):
+        return True
+    lowered = str(error).lower()
+    return any(marker in lowered for marker in _DNS_VALIDATION_ERROR_MARKERS)
 
 
 def _request_error(error: Exception) -> EmbeddingError:
@@ -245,8 +274,21 @@ def _request_error(error: Exception) -> EmbeddingError:
         status_code = error.response.status_code
         retryable = status_code in {408, 425, 429} or status_code >= 500
         return EmbeddingError(f"embedding HTTP {status_code}", retryable=retryable)
-    if isinstance(error, (httpx.NetworkError, httpx.TimeoutException, TimeoutError)):
+    if isinstance(
+        error,
+        (
+            httpx.NetworkError,
+            httpx.TimeoutException,
+            httpx.ProtocolError,
+            httpx.ProxyError,
+            TimeoutError,
+            OSError,
+            json.JSONDecodeError,
+        ),
+    ):
         return EmbeddingError("embedding network request failed", retryable=True)
+    if isinstance(error, BusinessError) and _is_transient_dns_validation_error(error):
+        return EmbeddingError("embedding DNS resolution failed", retryable=True)
     return EmbeddingError("embedding request failed", retryable=False)
 
 

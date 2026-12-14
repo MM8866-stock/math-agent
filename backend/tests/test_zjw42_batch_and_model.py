@@ -60,7 +60,10 @@ def test_safe_model_stages_do_not_change_billing_categories(exc, progress, phase
     assert f"phase={phase}" in caplog.text and str(context.logical_call_id) in caplog.text
     assert "secret-sample" not in caplog.text
 
-@pytest.mark.parametrize("kind", ["timeout", "stream", "http_502", "connect", "rejected"])
+@pytest.mark.parametrize(
+    "kind",
+    ["timeout", "stream", "http_500", "http_504", "http_502", "http_503", "connect", "rejected"],
+)
 async def test_approved_fallback_cannot_bypass_unknown_receipt_guard(monkeypatch, kind):
     from app.services.settings.provider_gateway import ModelProviderHttpGateway
 
@@ -74,7 +77,14 @@ async def test_approved_fallback_cannot_bypass_unknown_receipt_guard(monkeypatch
             raise httpx.ConnectTimeout("secret", request=request)
         if kind == "stream":
             raise ValueError("incomplete_sse_stream")
-        return httpx.Response(502 if kind == "http_502" else 429, request=request)
+        status_by_kind = {
+            "http_500": 500,
+            "http_504": 504,
+            "http_502": 502,
+            "http_503": 503,
+            "rejected": 429,
+        }
+        return httpx.Response(status_by_kind[kind], request=request)
 
     gateway = ModelProviderHttpGateway(transport=httpx.MockTransport(transport), enable_fallback=True)
     lookups = []
@@ -85,7 +95,9 @@ async def test_approved_fallback_cannot_bypass_unknown_receipt_guard(monkeypatch
             api_url="http://127.0.0.1:1/v1", api_key="test-only", model="m",
             messages=[{"role": "user", "content": "hi"}], context=context,
         )
-    assert len(calls) == 1 and bool(lookups) == (kind in {"connect", "rejected"})
+    assert len(calls) == 1 and bool(lookups) == (
+        kind in {"connect", "rejected", "http_502", "http_503"}
+    )
 
 
 async def test_model_slot_timeout_is_before_transfer(caplog):

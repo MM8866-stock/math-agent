@@ -54,7 +54,7 @@ class ModelCallContext:
         if not self.require_confirmed_failure:
             return True
         if isinstance(error, httpx.HTTPStatusError):
-            return error.response.status_code in {401, 402, 403, 429}
+            return error.response.status_code in {401, 402, 403, 429, 502, 503}
         return isinstance(error, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout))
 
 

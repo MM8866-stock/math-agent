@@ -544,7 +544,7 @@ async def test_client_read_timeout_follows_binding_timeout_above_http_default(
 
     timeout = requests[0].extensions["timeout"]
     assert timeout["read"] == pytest.approx(configured_timeout, abs=0.01)
-    assert timeout["connect"] == pytest.approx(5, abs=0.01)
+    assert timeout["connect"] == pytest.approx(10, abs=0.01)
 
 
 @pytest.mark.asyncio
@@ -671,3 +671,119 @@ async def test_probe_with_target_keeps_models_probe_inside_frontend_budget():
 
     assert probe.status == "success"
     assert requests[0].extensions["timeout"]["read"] == pytest.approx(25, abs=0.05)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "exc_factory",
+    [
+        lambda req: httpx.RemoteProtocolError("server disconnected", request=req),
+        lambda req: httpx.ProxyError("proxy hiccup", request=req),
+        lambda _req: OSError("temporary socket failure"),
+        lambda _req: json.JSONDecodeError("Expecting value", "", 0),
+    ],
+)
+async def test_client_retries_transient_protocol_proxy_os_and_json_errors(
+    monkeypatch, exc_factory
+):
+    """校验协议断开、代理故障、底层 socket 错误与截断 JSON 均会自动重试并恢复。"""
+
+    calls = 0
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls < 3:
+            raise exc_factory(request)
+        return httpx.Response(200, json=_payload(["题干"]), request=request)
+
+    monkeypatch.setattr("app.clients.embedding.RETRY_DELAYS_SECONDS", (0.0, 0.0))
+    vectors = await _client(handler).embed(["题干"])
+
+    assert calls == 3
+    assert len(vectors[0]) == EMBEDDING_DIMENSION
+
+
+@pytest.mark.asyncio
+async def test_client_retries_transient_dns_business_error_and_fails_fast_on_non_dns_validation(
+    monkeypatch,
+):
+    """校验 DNS 解析抖动包装出的校验错误可自动重试恢复；非 DNS URL 错误仍快速失败。"""
+
+    class _FlakyDnsResolver:
+        def __init__(self) -> None:
+            self.attempts = 0
+
+        async def resolve(self, hostname: str, port: int) -> tuple[str, ...]:
+            self.attempts += 1
+            if self.attempts < 3:
+                raise OSError("temporary dns failure")
+            return ("93.184.216.34",)
+
+    resolver = _FlakyDnsResolver()
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=_payload(["题干"]), request=request)
+
+    gateway = ModelProviderHttpGateway(
+        resolver=resolver,
+        transport=httpx.MockTransport(handler),
+        total_timeout=60.0,
+    )
+    monkeypatch.setattr("app.clients.embedding.RETRY_DELAYS_SECONDS", (0.0, 0.0))
+
+    vectors = await EmbeddingClient(config=_config(), gateway=gateway).embed(["题干"])
+    assert resolver.attempts == 3
+    assert len(vectors[0]) == EMBEDDING_DIMENSION
+
+    non_dns_calls = 0
+
+    async def non_dns_handler(request: httpx.Request) -> httpx.Response:
+        nonlocal non_dns_calls
+        non_dns_calls += 1
+        return httpx.Response(200, json=_payload(["题干"]), request=request)
+
+    invalid_gateway = ModelProviderHttpGateway(
+        resolver=StaticResolver(),
+        transport=httpx.MockTransport(non_dns_handler),
+        total_timeout=60.0,
+    )
+    with pytest.raises(EmbeddingError) as raised:
+        await EmbeddingClient(
+            config=_config(api_url="ftp://api.siliconflow.cn/v1"),
+            gateway=invalid_gateway,
+        ).embed(["题干"])
+
+    assert raised.value.retryable is False
+    assert non_dns_calls == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("retry_after", "expected_sleep"),
+    [("7", 7.0), ("120", 30.0)],
+)
+async def test_client_honors_retry_after_on_429_capped_at_thirty_seconds(
+    monkeypatch, retry_after, expected_sleep
+):
+    """校验 HTTP 429 优先按 Retry-After 退避并受 30 秒上限约束。"""
+
+    calls = 0
+    sleeps: list[float] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return httpx.Response(429, headers={"Retry-After": retry_after}, request=request)
+        return httpx.Response(200, json=_payload(["题干"]), request=request)
+
+    async def fake_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+
+    monkeypatch.setattr("app.clients.embedding.asyncio.sleep", fake_sleep)
+    vectors = await _client(handler, max_attempts=2).embed(["题干"])
+
+    assert calls == 2
+    assert sleeps == [pytest.approx(expected_sleep, abs=0.01)]
+    assert len(vectors[0]) == EMBEDDING_DIMENSION

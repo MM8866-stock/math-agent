@@ -368,7 +368,7 @@ class ModelProviderHttpGateway:
             async with httpx.AsyncClient(
                 transport=transport,
                 timeout=httpx.Timeout(
-                    connect=min(_HTTP_TIMEOUT.connect or timeout_seconds, timeout_seconds),
+                    connect=min(max(_HTTP_TIMEOUT.connect or 10.0, 10.0), timeout_seconds),
                     # 调用方传入的 timeout_seconds 是已经算好的剩余预算，读取阶段就是
                     # 这一次调用的硬预算，不能被 _HTTP_TIMEOUT 的 20 秒默认值截短。
                     read=timeout_seconds,
