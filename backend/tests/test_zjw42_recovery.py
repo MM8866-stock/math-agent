@@ -1,11 +1,14 @@
 """组卷网局部失败、已提交回执与复用边界的离线回归，不访问真实站点或模型。"""
 import asyncio
 import threading
+import uuid
 from types import SimpleNamespace
+from typing import Any, cast
 from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+from sqlalchemy.orm import Session
 
 from app.services.imports.stages.prepare_pdf import ImportStageError, ImportStageSuperseded
 from app.services.zjw import question_llm as pipeline
@@ -43,7 +46,8 @@ def test_completed_sibling_on_image_failure_is_validated_once_without_requeue(mo
     started, released = threading.Event(), threading.Event()
     calls, saved = [], []
     owner = threading.get_ident()
-    job = SimpleNamespace(id=1, stage_inputs=INPUTS, stage_states={}, stage_outputs={})
+    job_id = uuid.uuid4()
+    job = SimpleNamespace(id=job_id, stage_inputs=INPUTS, stage_states={}, stage_outputs={})
 
     class Window:
         polls = 0
@@ -80,10 +84,10 @@ def test_completed_sibling_on_image_failure_is_validated_once_without_requeue(mo
     monkeypatch.setattr(pipeline, "_save_question", save)
     monkeypatch.setattr(pipeline, "_call_vision_once", recognize)
     monkeypatch.delenv("ZJW_QUESTION_PAUSE_ENABLED", raising=False)
-    db = SimpleNamespace(commit=lambda: None, rollback=lambda: None, scalars=lambda _: SimpleNamespace(all=lambda: []))
+    db = cast(Session, SimpleNamespace(commit=lambda: None, rollback=lambda: None, scalars=lambda _: SimpleNamespace(all=lambda: [])))
     with pytest.raises(ImportStageError) as caught:
         pipeline._run_concurrent_pipeline(
-            db, 1, "first", questions, frozen_inputs=INPUTS, edition="annotated", jar=None, fetcher=None,
+            db, job_id, "first", questions, frozen_inputs=INPUTS, edition="annotated", jar=None, fetcher=None,
             active_renderer=lambda *args, **kw: png, use_pooled_batch_render=False, policy={}, sleeper=None,
             page_host_keys=set(), image_cache={}, concurrency=2,
         )
@@ -118,8 +122,9 @@ def test_late_dispatch_requires_explicit_retry_generation():
 
     row = {"status": "failed", "retry_generation": 2, "receipt_unconfirmed": True, "model_calls": 1}
     events = []
+    job_id = uuid.uuid4()
     job = SimpleNamespace(
-        id=1, paper_id=10, status=ImportJobStatus.failed,
+        id=job_id, paper_id=10, status=ImportJobStatus.failed,
         stage_inputs={"pipeline_version": "zjw-question-llm-v1"},
         current_stage=ImportJobStage.extracting_questions, cancel_requested=False, retry_count=2,
         stage_states={"extracting_questions": {"questions": {"q0001": row}}},
@@ -137,7 +142,7 @@ def test_late_dispatch_requires_explicit_retry_generation():
     assert not events[0].evidence["retryable"]
     job.status = ImportJobStatus.queued
     job.retry_count = 3
-    assert pipeline._claim(db, 1)["job_id"] == 1
+    assert cast(dict[str, Any], pipeline._claim(db, 1))["job_id"] == 1
     assert job.status == ImportJobStatus.running
     assert len(events) == 1
 
@@ -207,7 +212,7 @@ def test_cached_broken_shared_asset_reports_affected_questions_and_never_fetches
     with pytest.raises(ImportStageError) as caught:
         pipeline._prepare_question_material(questions[0], edition="annotated", jar=None, fetcher=inputs[0],
                                             cancel_requested=lambda: False)
-    diagnostic = caught.value.asset_diagnostic
+    diagnostic = getattr(caught.value, "asset_diagnostic")
     assert diagnostic["cause_code"] == "invalid_image" and diagnostic["cache_hit"]
     assert diagnostic["source_orders"] == [1, 2] and not traffic.calls
     assert "http_status" not in diagnostic
@@ -227,8 +232,9 @@ def _setup_extract_harness(monkeypatch, *, num_questions: int, concurrency: int,
     questions = _questions(num_questions)
     events = []
     calls = Counter()
+    job_id = uuid.uuid4()
     job = SimpleNamespace(
-        id=1,
+        id=job_id,
         paper_id=10,
         batch_id=None,
         trace_id="trace-1",
@@ -244,13 +250,16 @@ def _setup_extract_harness(monkeypatch, *, num_questions: int, concurrency: int,
         error_detail=None,
         finished_at=None,
     )
-    db = SimpleNamespace(
-        get=lambda *a, **kw: job,
-        commit=lambda: None,
-        rollback=lambda: None,
-        flush=lambda: None,
-        add=events.append,
-        scalars=lambda *a, **kw: SimpleNamespace(all=lambda: []),
+    db = cast(
+        Session,
+        SimpleNamespace(
+            get=lambda *a, **kw: job,
+            commit=lambda: None,
+            rollback=lambda: None,
+            flush=lambda: None,
+            add=events.append,
+            scalars=lambda *a, **kw: SimpleNamespace(all=lambda: []),
+        ),
     )
 
     class Gateway:
@@ -324,7 +333,7 @@ def test_serial_extract_settlement_and_no_reissue_progress(
         raise _make_error(kind)
 
     db, job, calls, events = _setup_extract_harness(monkeypatch, num_questions=1, concurrency=1, chat_fn=chat_fn)
-    pipeline.run_zjw_question_extract(db, 1, fetcher=object(), renderer=lambda *_a, **_kw: _png(16), sleeper=lambda *_: None)
+    pipeline.run_zjw_question_extract(db, cast(uuid.UUID, job.id), fetcher=object(), renderer=lambda *_a, **_kw: _png(16), sleeper=lambda *_: None)
 
     progress = job.stage_states["extracting_questions"]["questions"]["q0001"]
     assert calls["q0001"] == expected_calls
@@ -352,7 +361,7 @@ def test_concurrent_extract_settlement_and_no_reissue_progress(
         raise _make_error(kind)
 
     db, job, calls, events = _setup_extract_harness(monkeypatch, num_questions=2, concurrency=2, chat_fn=chat_fn)
-    pipeline.run_zjw_question_extract(db, 1, fetcher=object(), renderer=lambda *_a, **_kw: _png(16), sleeper=lambda *_: None)
+    pipeline.run_zjw_question_extract(db, cast(uuid.UUID, job.id), fetcher=object(), renderer=lambda *_a, **_kw: _png(16), sleeper=lambda *_: None)
 
     q_map = job.stage_states["extracting_questions"]["questions"]
     assert q_map["q0001"]["status"] == "succeeded" and calls["q0001"] == 1
@@ -390,7 +399,7 @@ def test_concurrent_other_question_failure_during_backoff_does_not_reissue_and_p
 
     db, job, calls, events = _setup_extract_harness(monkeypatch, num_questions=2, concurrency=2, chat_fn=chat_fn)
     monkeypatch.setattr(pipeline, "_settle_question_call", spy_settle)
-    pipeline.run_zjw_question_extract(db, 1, fetcher=object(), renderer=lambda *_a, **_kw: _png(16), sleeper=lambda *_: None)
+    pipeline.run_zjw_question_extract(db, cast(uuid.UUID, job.id), fetcher=object(), renderer=lambda *_a, **_kw: _png(16), sleeper=lambda *_: None)
 
     q_map = job.stage_states["extracting_questions"]["questions"]
     assert calls["q0001"] == 1 and calls["q0002"] == 1
