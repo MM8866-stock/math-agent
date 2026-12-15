@@ -18,5 +18,5 @@ export default async function PaperPage({
   params: Promise<{ paperId: string }>
 }) {
   const { paperId } = await params
-  return <PaperDetail paperId={paperId} />
+  return <PaperDetail key={paperId} paperId={paperId} initialTab="reader" />
 }

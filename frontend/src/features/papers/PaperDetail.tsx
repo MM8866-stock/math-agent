@@ -37,14 +37,15 @@ import { toPaperView } from '@/lib/view-models/papers'
 import { questionPreview } from '@/lib/view-models/question-preview'
 import { questionTypeLabel } from '@/lib/view-models/questions'
 import { PaperMetadataForm } from './PaperMetadataForm'
+import { PaperReader } from './PaperReader'
 import { ProcessingHistory } from './ProcessingHistory'
 
 
 /** 详情页标签页：题目、来源、处理历史与审计事件。 */
-type DetailTab = 'questions' | 'source' | 'history' | 'audit'
+type DetailTab = 'reader' | 'questions' | 'source' | 'history' | 'audit'
 
 /** 渲染试卷详情：元数据表单、各标签页内容与删除/重跑等操作。 */
-export function PaperDetail({ paperId }: { paperId: string }) {
+export function PaperDetail({ paperId, initialTab = 'questions' }: { paperId: string; initialTab?: 'reader' | 'questions' }) {
   const currentUser = useCurrentUser()
   const [paper, setPaper] = useState<PaperDto | null>(null)
   const [draft, setDraft] = useState<PaperPatchDto | null>(null)
@@ -52,7 +53,8 @@ export function PaperDetail({ paperId }: { paperId: string }) {
   const [history, setHistory] = useState<ProcessingHistoryDto[]>([])
   const [auditEvents, setAuditEvents] = useState<AuditEventDto[]>([])
   const [auditError, setAuditError] = useState<string | null>(null)
-  const [tab, setTab] = useState<DetailTab>('questions')
+  const [tab, setTab] = useState<DetailTab>(initialTab)
+  const [editing, setEditing] = useState(initialTab === 'questions')
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -180,13 +182,17 @@ export function PaperDetail({ paperId }: { paperId: string }) {
   const view = toPaperView(paper)
 
   return (
-    <main className="mx-auto max-w-7xl space-y-5 p-4 sm:p-6 lg:p-8">
-      <header className="flex flex-wrap items-end justify-between gap-4">
-        <div>
+    <main className="mx-auto w-full min-w-0 max-w-[1300px] space-y-3 px-3 py-4 sm:px-5 lg:px-7">
+      <header className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+        <div className="min-w-0 flex-1 basis-64">
         <Link href="/papers" className="text-sm text-slate-500 hover:text-slate-900">← 返回试卷库</Link>
-        <h1 className="mt-3 text-3xl font-semibold text-slate-950">{view.title}</h1>
-        {view.sourceLabel ? <p className="mt-2 text-sm text-slate-600">{view.sourceLabel}</p> : null}
+        <h1 className="mt-1 text-base font-semibold text-slate-900 [overflow-wrap:anywhere] sm:text-xl">{view.title}</h1>
+        {view.sourceLabel ? <p className="mt-1 text-xs text-slate-600">{view.sourceLabel}</p> : null}
         </div>
+        <button type="button" aria-expanded={editing} onClick={() => setEditing(!editing)}
+          className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 hover:bg-slate-50">
+          {editing ? '收起试卷信息' : '编辑试卷信息'}
+        </button>
         {paper.source_info?.standard_file_id ? (
           <a href={`${API_BASE_URL}/papers/${paper.id}/standard-pdf`} target="_blank" rel="noreferrer" className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50">
             打开标准 PDF
@@ -205,12 +211,13 @@ export function PaperDetail({ paperId }: { paperId: string }) {
         </div>
       ) : null}
 
-      <PaperMetadataForm value={draft} saving={saving} onChange={setDraft} onSave={() => void save()} />
+      {editing && <PaperMetadataForm value={draft} saving={saving} onChange={setDraft} onSave={() => void save()} />}
 
-      <section className="overflow-hidden rounded-xl border border-slate-200 bg-white">
-        <div role="tablist" aria-label="试卷详情页签" className="flex overflow-x-auto border-b border-slate-200 px-3">
+      <section className="min-w-0">
+        <div role="tablist" aria-label="试卷详情页签" className="flex overflow-x-auto border-b border-slate-200">
           {([
-            ['questions', '题目'],
+            ['reader', '逐题阅读'],
+            ['questions', '整卷浏览'],
             ['source', '来源信息'],
             ['history', '处理记录'],
             ['audit', '审计记录'],
@@ -221,14 +228,24 @@ export function PaperDetail({ paperId }: { paperId: string }) {
               role="tab"
               aria-selected={tab === value}
               onClick={() => setTab(value)}
-              className={`shrink-0 whitespace-nowrap border-b-2 px-4 py-3 text-sm font-medium ${tab === value ? 'border-slate-950 text-slate-950' : 'border-transparent text-slate-500'}`}
+              className={`shrink-0 whitespace-nowrap border-b-2 px-2 py-2.5 text-xs font-medium sm:px-4 sm:text-sm ${tab === value ? 'border-teal-700 text-teal-800' : 'border-transparent text-slate-600'}`}
             >
               {label}
             </button>
           ))}
         </div>
-        <div role="tabpanel" className="p-5">
-          {tab === 'questions' ? <QuestionRelations items={questions} paperId={paper.id} /> : null}
+        <div role="tabpanel" className={tab === 'reader' ? 'min-w-0' : 'mt-4 rounded-xl border border-slate-200 bg-white p-4'}>
+          {tab === 'reader' ? (
+            <PaperReader items={questions} paperId={paper.id} paperTitle={view.title} onRefresh={async () => {
+              const result = await getPaperQuestions(paper.id)
+              setQuestions(result.items)
+            }}
+              detailHref={(item) => {
+                const { pathname, query } = questionLink(paper.id, item)
+                return `${pathname}?${new URLSearchParams(Object.entries(query).map(([k, v]) => [k, String(v)]))}`
+              }} />
+          ) : null}
+          {tab === 'questions' ? <QuestionRelations key={paper.id} items={questions} paperId={paper.id} /> : null}
           {tab === 'source' ? <SourceInformation paper={paper} /> : null}
           {tab === 'history' ? (
             <div className="space-y-4">

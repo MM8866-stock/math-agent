@@ -11,6 +11,23 @@ import { PaperLibrary } from '@/features/papers/PaperLibrary'
 import { server } from '../msw/server'
 
 
+/**
+ * 展开「整卷浏览」页签。试卷详情默认落在逐题阅读页，整卷列表用例显式切换，
+ * 不依赖 PaperDetail 的默认页签选择。
+ */
+async function openWholePaperTab(user: ReturnType<typeof userEvent.setup>) {
+  const tab = await screen.findByRole('tab', { name: '整卷浏览' })
+  if (tab.getAttribute('aria-selected') !== 'true') await user.click(tab)
+}
+
+/**
+ * 展开试卷信息编辑表单，避免依赖默认页签是否顺带展开编辑态。
+ */
+async function openMetadataForm(user: ReturnType<typeof userEvent.setup>) {
+  const toggle = await screen.findByRole('button', { name: /编辑试卷信息|收起试卷信息/ })
+  if (toggle.getAttribute('aria-expanded') === 'false') await user.click(toggle)
+}
+
 const BASE = 'http://localhost:3000/api/v1'
 const paper = {
   id: 'paper-1',
@@ -695,7 +712,9 @@ describe('paper library and detail', () => {
       has_zjw_annotated_source: true, solution_source_id: id,
     }))
     server.use(http.get(`${BASE}/papers/:paperId/questions`, () => HttpResponse.json({ items })))
+    const user = userEvent.setup()
     render(<PaperDetail paperId="paper-1" />)
+    await openWholePaperTab(user)
     for (const [label, view] of [['原解析（组卷网）', 'original'], ['AI 生成解析', 'ai']]) {
       const links = await screen.findAllByRole('link', { name: label })
       expect(links).toHaveLength(3)
@@ -734,7 +753,9 @@ describe('paper library and detail', () => {
       ] })),
     )
 
+    const user = userEvent.setup()
     render(<PaperDetail paperId="paper-1" />)
+    await openWholePaperTab(user)
 
     expect(await screen.findByText('第一个来源位置')).toBeVisible()
     expect(screen.getByText('第二个来源位置')).toBeVisible()
@@ -759,6 +780,7 @@ describe('paper library and detail', () => {
     )
     const user = userEvent.setup()
     render(<PaperDetail paperId="paper-1" />)
+    await openMetadataForm(user)
     const title = await screen.findByLabelText('试卷标题')
 
     await user.clear(title)
@@ -794,7 +816,9 @@ describe('paper library and detail', () => {
         HttpResponse.json({ ...paper, subject: null, source_info: null }),
       ),
     )
+    const user = userEvent.setup()
     render(<PaperDetail paperId="paper-1" />)
+    await openMetadataForm(user)
 
     expect(await screen.findByLabelText('学科')).toHaveValue('')
     expect(within(screen.getByLabelText('学科')).getByRole('option', { name: '未填写' })).toBeVisible()
@@ -828,6 +852,7 @@ describe('paper library and detail', () => {
     )
     const user = userEvent.setup()
     render(<PaperDetail paperId="paper-1" />)
+    await openWholePaperTab(user)
 
     expect(await screen.findByRole('link', { name: '可跳转题目' })).toHaveAttribute('href', '/questions/question-1?fromPaper=paper-1')
     expect(screen.getByRole('link', { name: '打开标准 PDF' })).toHaveAttribute('href', '/api/v1/papers/paper-1/standard-pdf')
