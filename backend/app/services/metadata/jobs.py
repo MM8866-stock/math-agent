@@ -162,13 +162,13 @@ async def create_run(
     if active is not None:
         await ensure_run_trace(db, active)
         return active, True
-    # 已持有题目锁。解答生成会在同一事务中补入教学属性，避免再发起一次付费分析。
+    # 解答可能更新分析输入；已持有题目锁，不并发创建基于旧输入的付费分析。
     from app.services.question_processing.jobs import ACTIVE as PROCESSING_ACTIVE
     if await db.scalar(select(QuestionProcessingRun.id).where(
         QuestionProcessingRun.question_id == question.id,
         QuestionProcessingRun.status.in_(PROCESSING_ACTIVE),
     ).limit(1)):
-        raise metadata_error(ErrorCode.VERSION_CONFLICT, "正在生成答案、解析和教学属性，请等待任务完成")
+        raise metadata_error(ErrorCode.VERSION_CONFLICT, "正在生成答案与解析，请等待任务完成后再分析难度与知识点")
     from app.services.metadata.pipeline import freeze_run_models
     model_config = await freeze_run_models(db, snapshot.payload)
     # 新建 run 之前，最近一次 run 的范围就是先前的有效范围；没有可比的先前范围时

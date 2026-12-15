@@ -16,6 +16,8 @@ from app.clients.split_constants import SECONDARY_REVIEW_PURPOSE
 from app.models import ModelBinding, Question
 from app.models.model_binding import ModelBindingStatus
 from app.models.question_processing import QuestionProcessingResult, QuestionProcessingRun
+from app.models.question_metadata import QuestionMetadataRun
+from app.schemas.process_policy import parameter_defaults
 from app.services.metadata.catalog import REQUIRED_DIMENSION_MAX_SCORES
 from app.services.question_processing import jobs
 from tests.test_question_processing_pipeline import (
@@ -83,13 +85,19 @@ async def state_of(client, question_id):
     return response.json()
 
 
-async def trigger(client, question_id, *, state=None, key=None, version=1):
+async def trigger(
+    client, question_id, *, state=None, key=None, version=1, mode=None, solution_thinking_level=None
+):
     state = state or await state_of(client, question_id)
     body = {
         "version": version,
         "input_hash": state["input_hash"],
         "idempotency_key": key or uuid.uuid4().hex,
     }
+    if mode is not None:
+        body["mode"] = mode
+    if solution_thinking_level is not None:
+        body["solution_thinking_level"] = solution_thinking_level
     return await client.post(f"{BASE}/{question_id}/processing", json=body)
 
 
@@ -650,7 +658,7 @@ async def test_detail_keeps_terminal_legacy_model_snapshot_readable(
         lambda sync: jobs.enqueue_sync(sync, question, idempotency_key=uuid.uuid4().hex)
     )
     config = {
-        **run.config_snapshot,
+        **{key: value for key, value in run.config_snapshot.items() if key != "mode"},
         "model": {
             "purpose": "question_enrichment",
             "binding_id": str(uuid.uuid4()),
@@ -673,8 +681,13 @@ async def test_detail_keeps_terminal_legacy_model_snapshot_readable(
     state = await state_of(client, question.id)
 
     assert state["status"] == "ready"
+    assert state["run"]["mode"] == "full", "历史快照缺 mode 时按 full 兼容展示"
     assert state["run"]["model"] == {
-        "model_name": "historical-chat", "config_version": 7, "process_policy_version": 4,
+        "model_name": "historical-chat",
+        "config_version": 7,
+        "process_policy_version": 4,
+        "timeout_seconds": None,
+        "thinking_level": None,
     }
     await db_session.refresh(run)
     assert run.config_snapshot == config
@@ -747,6 +760,20 @@ VALID_CARD_FOR_API = {
 
 REVIEW_CARD_FOR_API = json.loads(json.dumps(VALID_CARD_FOR_API))
 REVIEW_CARD_FOR_API["uncertainties"] = ["题干存在歧义"]
+
+
+SOLUTION_CARD_FOR_API = {
+    key: VALID_CARD_FOR_API[key]
+    for key in (
+        "completeness",
+        "meaning",
+        "steps",
+        "turning_points",
+        "final_answer",
+        "uncertainties",
+        "retrieval_summary",
+    )
+}
 
 # --- 已接受幂等键的终态重放（跨题、跨输入与并发） ---------------------------
 
@@ -1002,3 +1029,236 @@ async def test_generated_v2_result_is_readable_through_question_endpoints(
     empty_view = metadata.json()
     assert empty_view["dimensions"]["knowledge"]["auto_filled"] is False
     assert empty_view["dimensions"]["difficulty"]["auto_filled"] is False
+
+
+
+# --- 解答模式 HTTP 契约：独立按钮只发 solution，旧客户端仍默认 full --------------
+
+
+async def test_post_solution_processing_exposes_mode_timeout_and_thinking(
+    client, db_session, dispatched
+):
+    """详情页解答按钮显式发 solution，POST/GET 都返回模式、180 秒预算与思考强度。"""
+
+    await prepare(db_session)
+    question = await make_question(db_session)
+    await db_session.commit()
+
+    state = await state_of(client, question.id)
+    response = await trigger(
+        client,
+        question.id,
+        state=state,
+        mode="solution",
+        solution_thinking_level="medium",
+    )
+
+    assert response.status_code == 202, response.text
+    body = response.json()
+    assert body["status"] == "queued"
+    assert body["run"]["mode"] == "solution"
+    assert body["run"]["model"]["timeout_seconds"] == 180
+    assert body["run"]["model"]["thinking_level"] == "medium"
+    assert dispatched, "解答任务入队后必须尝试派发"
+    run = await db_session.scalar(
+        select(QuestionProcessingRun).where(QuestionProcessingRun.question_id == question.id)
+    )
+    assert run.config_snapshot["mode"] == "solution"
+    assert run.config_snapshot["solution_thinking_level"] == "medium"
+    assert "catalog" not in run.config_snapshot
+    assert "rubric" not in run.config_snapshot
+
+    fetched = await state_of(client, question.id)
+    assert fetched["run"]["mode"] == "solution"
+    assert fetched["run"]["model"]["timeout_seconds"] == 180
+    assert fetched["run"]["model"]["thinking_level"] == "medium"
+
+
+async def test_post_solution_without_thinking_uses_policy_default_and_omitted_mode_stays_full(
+    client, db_session, dispatched
+):
+    """省略 mode 仍是旧 full；省略思考强度时解答任务冻结策略默认值。"""
+
+    await prepare(db_session)
+    full_question = await make_question(db_session)
+    solution_question = await make_question(db_session)
+    await db_session.commit()
+
+    full = await trigger(client, full_question.id)
+    solution = await trigger(client, solution_question.id, mode="solution")
+
+    assert full.status_code == solution.status_code == 202
+    full_run = full.json()["run"]
+    assert full_run["mode"] == "full"
+    assert set(full_run["model"]) == {
+        "model_name",
+        "config_version",
+        "process_policy_version",
+        "timeout_seconds",
+        "thinking_level",
+    }
+    solution_run = solution.json()["run"]
+    assert solution_run["mode"] == "solution"
+    assert solution_run["model"]["timeout_seconds"] == 180
+    assert (
+        solution_run["model"]["thinking_level"]
+        == parameter_defaults(SECONDARY_REVIEW_PURPOSE)["thinking_level"]
+    )
+
+
+async def test_solution_processing_succeeds_without_catalog_or_rubric(
+    client, db_session, dispatched
+):
+    """没有已发布目录与八维量规也能完成解答，且不生成任何元数据。"""
+
+    await seed_binding(db_session, SECONDARY_REVIEW_PURPOSE)
+    await seed_binding(db_session, QUESTION_EMBEDDING_PURPOSE, model_name="embedding-model")
+    question = await make_question(db_session)
+    await db_session.commit()
+    question_id = question.id
+    state = await state_of(client, question_id)
+
+    accepted = await trigger(
+        client,
+        question_id,
+        state=state,
+        mode="solution",
+        solution_thinking_level="medium",
+    )
+    assert accepted.status_code == 202, accepted.text
+    run = await db_session.scalar(
+        select(QuestionProcessingRun).where(QuestionProcessingRun.question_id == question_id)
+    )
+    from app.services.question_processing.pipeline import execute_run
+
+    status = await execute_run(
+        db_session,
+        run_id=run.id,
+        gateway=FakeGateway(chat=[SOLUTION_CARD_FOR_API], embed=[vector()]),
+    )
+    assert status == "ready"
+    await db_session.commit()
+
+    state = await state_of(client, question_id)
+    assert state["status"] == "ready"
+    assert state["run"]["mode"] == "solution"
+    assert state["run"]["model"]["timeout_seconds"] == 180
+    assert state["run"]["model"]["thinking_level"] == "medium"
+    result = state["run"]["result"]
+    assert set(result) == set(SOLUTION_CARD_FOR_API) | {"input_missing_fields", "applied_fields"}
+    assert result["input_missing_fields"] == []
+    assert result["applied_fields"] == []
+    for key in (
+        "assessment_scope",
+        "difficulty",
+        "knowledge",
+        "methods",
+        "unmapped_concepts",
+        "course_scope",
+    ):
+        assert key not in result
+    metadata_runs = (
+        await db_session.scalars(
+            select(QuestionMetadataRun).where(QuestionMetadataRun.question_id == question_id)
+        )
+    ).all()
+    assert metadata_runs == [], "解答模式不得自动串联元数据分析"
+    row = await db_session.get(Question, question_id)
+    assert row.answer_text == "A", "已有原文答案不得被解答结果覆盖"
+    assert row.solution_text == "由交集定义直接列举公共元素。"
+    assert row.knowledge_points is None
+    assert row.difficulty_score is None
+
+
+async def test_solution_mode_and_thinking_are_isolated_by_key_and_active_run(
+    client, db_session, dispatched
+):
+    """同一幂等键或活跃任务不能混用 full/solution 或不同思考强度。"""
+
+    await prepare(db_session)
+    question = await make_question(db_session)
+    await db_session.commit()
+    question_id = question.id
+    state = await state_of(client, question_id)
+    key = f"manual:{uuid.uuid4().hex}"
+
+    first = await trigger(
+        client,
+        question_id,
+        state=state,
+        key=key,
+        mode="solution",
+        solution_thinking_level="medium",
+    )
+    assert first.status_code == 202, first.text
+    run_id = first.json()["run"]["id"]
+
+    for kwargs in (
+        {"key": key, "mode": "full"},
+        {"key": key, "mode": "solution"},
+        {"key": uuid.uuid4().hex, "mode": "full"},
+        {"key": uuid.uuid4().hex, "mode": "solution"},
+    ):
+        response = await trigger(client, question_id, state=state, **kwargs)
+        assert response.status_code == 409, response.text
+        assert error_code(response) == "VERSION_CONFLICT"
+        assert "处理模式或思考强度不同" in error_message(response)
+
+    replay = await trigger(
+        client,
+        question_id,
+        state=state,
+        key=key,
+        mode="solution",
+        solution_thinking_level="medium",
+    )
+    assert replay.status_code == 202, replay.text
+    assert replay.json()["run"]["id"] == run_id
+
+    merged = await trigger(
+        client,
+        question_id,
+        state=state,
+        key=uuid.uuid4().hex,
+        mode="solution",
+        solution_thinking_level="medium",
+    )
+    assert merged.status_code == 202, merged.text
+    assert merged.json()["run"]["id"] == run_id
+    runs = (
+        await db_session.scalars(
+            select(QuestionProcessingRun).where(QuestionProcessingRun.question_id == question_id)
+        )
+    ).all()
+    assert len(runs) == 1
+
+
+async def test_post_solution_rejects_invalid_mode_and_thinking_combinations(
+    client, db_session, dispatched
+):
+    """非解答模式带思考强度、非法强度与未知模式都按参数校验拒绝且不建任务。"""
+
+    await prepare(db_session)
+    question = await make_question(db_session)
+    await db_session.commit()
+    state = await state_of(client, question.id)
+
+    full_with_thinking = await trigger(
+        client, question.id, state=state, mode="full", solution_thinking_level="medium"
+    )
+    solution_bad_level = await trigger(
+        client, question.id, state=state, mode="solution", solution_thinking_level="high"
+    )
+    unknown_mode = await trigger(client, question.id, state=state, mode="quick")
+
+    assert full_with_thinking.status_code == 422, full_with_thinking.text
+    assert "仅解答模式可指定本次思考强度" in error_message(full_with_thinking)
+    assert solution_bad_level.status_code == 422, solution_bad_level.text
+    assert unknown_mode.status_code == 422, unknown_mode.text
+    runs = (
+        await db_session.scalars(
+            select(QuestionProcessingRun).where(QuestionProcessingRun.question_id == question.id)
+        )
+    ).all()
+    assert runs == []
+    assert dispatched == []

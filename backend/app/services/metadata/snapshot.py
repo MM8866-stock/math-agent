@@ -19,7 +19,7 @@ from decimal import Decimal
 
 from sqlalchemy import select
 
-from app.models import File, ProcessingArtifact, Question, QuestionFigureReference
+from app.models import DifficultyDimension, DifficultyLevel, File, ProcessingArtifact, Question, QuestionFigureReference
 from app.models.question_metadata import QuestionMetadataRun
 from app.services.metadata.catalog import TAXONOMY_COURSE_SCOPES
 from app.utils.errors import BusinessError, ErrorCode
@@ -155,6 +155,34 @@ async def resolve_course_scope(db, question_id: uuid.UUID) -> str | None:
         .order_by(QuestionMetadataRun.created_at.desc())
         .limit(1)
     )
+
+
+def rubric_snapshot_sync(db, rubric_id: uuid.UUID) -> dict:
+    """完整生成与独立分析按同一规则版本读取各等级定义。"""
+    dimensions = {}
+    query = (
+        select(DifficultyDimension, DifficultyLevel)
+        .join(DifficultyLevel, DifficultyLevel.dimension_id == DifficultyDimension.id)
+        .where(DifficultyDimension.rubric_id == rubric_id)
+        .order_by(DifficultyDimension.sort_order, DifficultyLevel.sort_order)
+    )
+    for dimension, level in db.execute(query):
+        row = dimensions.setdefault(dimension.key, {"name": dimension.name, "levels": {}})
+        row["levels"][level.value] = level.description or level.label
+    return dimensions
+
+
+def allowed_source_refs(snapshot: dict) -> list[str]:
+    """按冻结快照确定性计算本题合法原始来源引用列表（单一事实源）。"""
+    refs = ["stem"]
+    for field, ref in (("options_json", "options"), ("answer_text", "answer"), ("solution_text", "solution")):
+        if snapshot.get(field):
+            refs.append(ref)
+    for entry in snapshot.get("figures") or []:
+        ref = f"figure:{entry['position']}"
+        if ref not in refs:
+            refs.append(ref)
+    return refs
 
 
 def figure_snapshot_query(question_id: uuid.UUID):

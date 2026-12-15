@@ -10,7 +10,7 @@ from app.api.dependencies import Identity, get_current_identity, require_admin
 from app.database import get_async_session
 from app.models import Question, QuestionQuality, QuestionType
 from app.schemas.question import QuestionPatch
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from app.services.question_processing import jobs as processing_jobs
 from app.tasks.question_processing_tasks import try_dispatch
 from app.utils.errors import BusinessError, ErrorCode
@@ -166,9 +166,17 @@ async def patch_question(
 
 class ProcessingRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    mode: Literal["full", "solution"] = "full"
+    solution_thinking_level: Literal["medium"] | None = None
     version: int = Field(ge=1, strict=True)
     input_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
     idempotency_key: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9:_-]+$")
+
+    @model_validator(mode="after")
+    def check_solution_override(self):
+        if self.mode != "solution" and self.solution_thinking_level is not None:
+            raise ValueError("仅解答模式可指定本次思考强度")
+        return self
 
 
 @router.get("/{question_id}/processing")
@@ -187,10 +195,11 @@ async def post_processing(question_id: uuid.UUID, body: ProcessingRequest,
     if state["input_hash"] != body.input_hash:
         raise BusinessError(ErrorCode.VERSION_CONFLICT, "题目内容已变化，请刷新后重试")
     run = await db.run_sync(lambda sync: processing_jobs.enqueue_sync(sync, question,
+        mode=body.mode, solution_thinking_level=body.solution_thinking_level,
         idempotency_key=body.idempotency_key, requested_by=identity.user_id))
     await db.commit()
     queued = try_dispatch(run.id, run.trace_id) if run.status == "queued" else False
-    return {**await processing_jobs.detail(db, question), "dispatch_pending": run.status == "queued" and not queued}
+    return {**await processing_jobs.detail(db, question, run=run), "dispatch_pending": run.status == "queued" and not queued}
 
 
 @router.get("/{question_id}/papers")

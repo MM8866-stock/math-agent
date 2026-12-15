@@ -214,12 +214,20 @@ async def _seed_bindings(db):
         await db.flush()
 
 
-async def _seed_active_run_with_valid_projection(db, question):
+async def _seed_active_run_with_valid_projection(
+    db, question, *, mode="full", solution_thinking_level=None
+):
     """造出「已就绪投影 + 仍在活跃代次」的现场，用于观察批准后的失效。"""
 
     await _seed_bindings(db)
     run = await db.run_sync(
-        lambda sync: jobs.enqueue_sync(sync, question, idempotency_key=uuid.uuid4().hex)
+        lambda sync: jobs.enqueue_sync(
+            sync,
+            question,
+            idempotency_key=uuid.uuid4().hex,
+            mode=mode,
+            solution_thinking_level=solution_thinking_level,
+        )
     )
     await db.flush()
     payload = await db.run_sync(lambda sync: jobs.snapshot_sync(sync, question))
@@ -433,3 +441,59 @@ async def test_approving_changed_solution_marks_generated_metadata_stale(db_sess
     assert question.knowledge_points is None
     assert question.difficulty_score is None
     assert question.knowledge_review_status == "suggested"
+
+
+@pytest.mark.asyncio
+async def test_approving_changed_solution_invalidates_solution_mode_run(db_session):
+    """解答模式任务同样在原文被批准改写后失效，不得保留过期解答投影。"""
+
+    question, candidate = await _seed_published_question(db_session)
+    run = await _seed_active_run_with_valid_projection(
+        db_session, question, mode="solution", solution_thinking_level="medium"
+    )
+    assert run.config_snapshot["mode"] == "solution"
+    question_id, question_version = question.id, question.version
+    generation_before = run.generation
+    await db_session.commit()
+
+    candidate.solution_text = CHANGED_SOLUTION
+    await db_session.flush()
+    await approve_candidate(
+        db_session, candidate=candidate, identity=ADMIN, question_version=question_version
+    )
+    await db_session.commit()
+
+    projection = await db_session.get(QuestionProcessingResult, question_id)
+    assert projection is not None and projection.valid is False
+    refreshed = await db_session.get(QuestionProcessingRun, run.id)
+    assert refreshed.status == "stale"
+    assert refreshed.generation == generation_before + 1
+    assert refreshed.error_code == "input_changed"
+    question = await db_session.get(Question, question_id)
+    state = await _processing_state(db_session, question)
+    assert state["status"] == "stale"
+    assert state["run"]["mode"] == "solution"
+    assert state["run"]["model"]["timeout_seconds"] == 180
+    assert state["run"]["model"]["thinking_level"] == "medium"
+
+
+@pytest.mark.asyncio
+async def test_approving_unchanged_content_keeps_solution_mode_run(db_session):
+    """解答模式任务在输入未变的批准下保持有效，不被无故失效。"""
+
+    question, candidate = await _seed_published_question(db_session)
+    run = await _seed_active_run_with_valid_projection(db_session, question, mode="solution")
+    question_id, question_version = question.id, question.version
+    await db_session.commit()
+
+    await approve_candidate(
+        db_session, candidate=candidate, identity=ADMIN, question_version=question_version
+    )
+    await db_session.commit()
+
+    projection = await db_session.get(QuestionProcessingResult, question_id)
+    assert projection is not None and projection.valid is True
+    refreshed = await db_session.get(QuestionProcessingRun, run.id)
+    assert refreshed.status == "queued"
+    assert refreshed.generation == run.generation
+    assert refreshed.error_code is None

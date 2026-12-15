@@ -13,6 +13,7 @@ from app.services.metadata.catalog import REQUIRED_DIMENSION_MAX_SCORES
 from app.services.metadata.snapshot import MetadataRunFailure
 from app.services.question_processing.schemas import (
     FeatureCard,
+    SolutionCard,
     allowed_source_refs,
     needs_review,
     validate_card,
@@ -896,3 +897,147 @@ def test_difficulty_mismatch_and_invalid_ref_errors_are_distinguishable():
     assert "等级与确定性不匹配" in mismatch_err.message
     assert "pitfall_density" in ref_err.message
     assert "证据引用不在允许范围" in ref_err.message
+
+
+SOLUTION_FIELDS = (
+    "completeness",
+    "meaning",
+    "steps",
+    "turning_points",
+    "final_answer",
+    "uncertainties",
+    "retrieval_summary",
+)
+TEACHING_ATTRIBUTES = (
+    "assessment_scope",
+    "difficulty",
+    "knowledge",
+    "methods",
+    "unmapped_concepts",
+    "course_scope",
+)
+
+
+def _solution_card(**overrides):
+    base = {key: _card()[key] for key in SOLUTION_FIELDS}
+    base.update(overrides)
+    return base
+
+
+def _validate_solution(card, *, snapshot=None):
+    return validate_card(
+        json.dumps(card, ensure_ascii=False),
+        catalog=None,
+        snapshot=SNAPSHOT if snapshot is None else snapshot,
+        mode="solution",
+    )
+
+
+def _rejected_solution(card, *, snapshot=None):
+    with pytest.raises(MetadataRunFailure) as excinfo:
+        _validate_solution(card, snapshot=snapshot)
+    assert excinfo.value.error_code == "processing_output_invalid"
+    return excinfo.value
+
+
+# --- 解答模式：只输出解答投影，不产出教学属性 -------------------------------
+
+
+def test_solution_schema_has_exactly_the_seven_solution_fields():
+    properties = SolutionCard.model_json_schema()["properties"]
+
+    assert set(properties) == set(SOLUTION_FIELDS)
+    for key in TEACHING_ATTRIBUTES:
+        assert key not in properties
+
+
+def test_solution_validation_projects_only_solution_fields():
+    result = _validate_solution(_solution_card())
+
+    assert set(result) == set(SOLUTION_FIELDS) | {"input_missing_fields"}
+    assert result["input_missing_fields"] == []
+    for key in TEACHING_ATTRIBUTES:
+        assert key not in result
+
+
+def test_solution_validation_rejects_teaching_attributes():
+    values = {
+        "assessment_scope": "hs_required",
+        "difficulty": _card()["difficulty"],
+        "knowledge": [],
+        "methods": [],
+        "unmapped_concepts": [],
+        "course_scope": _card()["course_scope"],
+    }
+    for key in TEACHING_ATTRIBUTES:
+        error = _rejected_solution(_solution_card(**{key: values[key]}))
+        assert "不符合题意、解法和答案结构要求" in error.message
+        assert key in error.message or key in json.dumps(error.details, ensure_ascii=False)
+
+
+def test_solution_validation_reports_missing_answer_and_solution_inputs():
+    card = _solution_card(
+        steps=[
+            {
+                "id": "step:1",
+                "action": "模型推导公共元素",
+                "depends_on": [],
+                "prerequisites": [],
+                "evidence_type": "derived",
+                "evidence_refs": ["stem"],
+            }
+        ]
+    )
+    result = _validate_solution(
+        card,
+        snapshot={**SNAPSHOT, "answer_text": None, "solution_text": None},
+    )
+
+    assert result["completeness"]["status"] == "analyzable"
+    assert result["input_missing_fields"] == ["answer_text", "solution_text"]
+
+
+def test_solution_validation_requires_derived_step_without_solution():
+    card = _solution_card(
+        steps=[
+            {
+                "id": "step:1",
+                "action": "引用题干的原文步骤",
+                "depends_on": [],
+                "prerequisites": [],
+                "evidence_type": "source",
+                "evidence_refs": ["stem"],
+            }
+        ]
+    )
+    error = _rejected_solution(card, snapshot={**SNAPSHOT, "solution_text": None})
+
+    assert "缺少原解析时解法步骤必须标为模型推导" in error.message
+
+
+def test_solution_validation_rejects_invalid_evidence_and_step_references():
+    bad_evidence = _solution_card(
+        steps=[
+            {
+                "id": "step:1",
+                "action": "引用不存在的图",
+                "depends_on": [],
+                "prerequisites": [],
+                "evidence_type": "source",
+                "evidence_refs": ["figure:9"],
+            }
+        ]
+    )
+    bad_answer_ref = _solution_card(final_answer={"text": "{2}", "step_ids": ["step:9"]})
+    bad_completeness = _solution_card(
+        completeness={
+            "status": "analyzable",
+            "reasons": [],
+            "missing": ["原解析缺失"],
+            "conflicts": [],
+        }
+    )
+
+    for card in (bad_evidence, bad_answer_ref, bad_completeness):
+        error = _rejected_solution(card)
+        assert error.error_code == "processing_output_invalid"

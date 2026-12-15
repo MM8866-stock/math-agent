@@ -7,13 +7,13 @@ consumed／unknown 保守记账；预约拿不到时 run 失败并记录明确 e
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
+import httpx
 from sqlalchemy import select
 
 from app.config import settings
@@ -35,17 +35,19 @@ from app.services.imports.llm_question_split import (
 )
 from app.services.metadata import budget, jobs, prompts
 from app.services.metadata.application import _resolve_rubric, save_model_assessment
-from app.services.metadata.catalog import load_catalog_seed
+from app.services.metadata.catalog import LEVEL_ORDER, load_catalog_seed
 from app.services.metadata.import_config import MODEL_CONFIG_SCHEMA, validate_import_model_config
 from app.services.metadata.schemas import validate_analysis_payload, validate_review_payload
 from app.services.metadata.snapshot import (
     MetadataRunFailure,
+    allowed_source_refs,
     build_question_snapshot,
     figure_snapshot_entries,
     metadata_error,
+    rubric_snapshot_sync,
 )
 from app.services.settings.model_providers import get_model_http_gateway
-from app.services.settings.usage_accounting import ModelCallContext
+from app.services.settings.usage_accounting import BeforeModelSendTimeout, ModelCallContext
 from app.utils.errors import BusinessError, ErrorCode
 from app.utils.tracing import trace_context
 
@@ -378,20 +380,27 @@ async def _call_once(
             **({"thinking_level": call.thinking_level} if getattr(call, "thinking_level", None) else {}),
         )
     except BaseException as exc:  # noqa: BLE001 - 结果不明一律保守记账
-        settled = "unknown"
-        if isinstance(exc, asyncio.TimeoutError) or isinstance(exc, TimeoutError):
-            settled = "unknown"
         await budget.settle_call(
-            db, reservation, status=settled, generation=state.generation
+            db, reservation, status="unknown", generation=state.generation
         )
         await db.commit()
         if not isinstance(exc, Exception):
             raise  # worker 中止不能伪装为正常失败；已提交的预约仍保守计费。
         if isinstance(exc, MetadataRunFailure):
             raise
+        if isinstance(exc, BeforeModelSendTimeout):
+            message = "难度与知识点分析在模型请求发出前超时，请稍后重试"
+        elif isinstance(exc, (TimeoutError, httpx.TimeoutException)):
+            message = "难度与知识点分析等待模型响应超时，请稍后重试"
+        elif isinstance(exc, httpx.HTTPStatusError):
+            status = exc.response.status_code
+            reason = "模型服务拒绝了分析请求" if 400 <= status < 500 else "模型服务暂时不可用"
+            message = f"{reason}（HTTP {status}）"
+        else:
+            message = f"模型调用失败：{type(exc).__name__}"
         raise MetadataRunFailure(
             "metadata_upstream_error",
-            f"模型调用失败：{type(exc).__name__}",
+            message,
             retryable=True,
         ) from exc
     await budget.settle_call(
@@ -611,6 +620,10 @@ async def _execute_pipeline(db, *, state: _RunState, call_loader, gateway) -> No
         int((run.config_snapshot or {}).get("catalog_context_limit_chars") or (run.config_snapshot or {}).get("catalog", {}).get("limit_chars") or 64000), int(call.max_input_chars)
     )
     catalog = prompts.build_catalog_context(seed, limit_chars=limit_chars)
+    rubric = await db.run_sync(rubric_snapshot_sync, rubric_row.id)
+    dimension_keys = [dimension.key for dimension in rubric_view.dimensions]
+    if rubric.keys() != set(dimension_keys) or any(set(row["levels"]) != set(LEVEL_ORDER) for row in rubric.values()):
+        raise MetadataRunFailure("metadata_rubric_unavailable", "难度规则缺少维度或等级定义，无法分析")
     run.config_snapshot = {
         **(run.config_snapshot or {}),
         "catalog": {
@@ -631,9 +644,8 @@ async def _execute_pipeline(db, *, state: _RunState, call_loader, gateway) -> No
 
     images = await _build_images(db, figures)
     await db.commit()  # 配置与输入准备使用短事务，预约另起一笔事务。
-    dimension_keys = [dimension.key for dimension in rubric_view.dimensions]
     source_tag = _source_tag(snapshot.payload)
-    system_prompt = prompts.analysis_system_prompt(dimension_keys=dimension_keys)
+    system_prompt = prompts.analysis_system_prompt(rubric=rubric, source_refs=allowed_source_refs(snapshot.payload))
     first_user = prompts.analysis_user_prompt(
         snapshot=snapshot.payload,
         catalog_text=catalog.text,

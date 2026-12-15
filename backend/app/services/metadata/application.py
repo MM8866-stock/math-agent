@@ -421,6 +421,9 @@ async def save_model_assessment(
         if not present or execution_stale or scope_superseded:
             # 旧代次／已终止／课程范围已被取代的迟到结果只记历史，连 applicability 也不得改写。
             continue
+        if not run.config_snapshot.get("processing_run_id") and _projection_present(question, dimension):
+            # 独立分析只保存建议；现有投影的来源指针必须保留到人工决定时。
+            continue
         adopted = (
             await _apply_model_result(
                 db,
@@ -874,8 +877,9 @@ async def mark_metadata_stale(
     reason: str,
     course_scope: str | None = None,
     actor=None,
+    verified_only: bool = False,
 ) -> tuple[str, ...]:
-    """内容变化后把受影响维度标 stale 并清空当前投影，原子留痕。"""
+    """标记过期并留痕；AI 单独补解答时仅失效有可比输入哈希的评估。"""
 
     locked = await _lock_question(db, question.id)
     scope = course_scope or await resolve_course_scope(db, locked.id)
@@ -887,6 +891,8 @@ async def mark_metadata_stale(
     unverified: list[str] = []
     for dimension in DECISION_DIMENSIONS:
         assessment = await _current_assessment(db, locked, dimension)
+        if verified_only and (assessment is None or not assessment.input_hash):
+            continue
         if assessment is not None and assessment.input_hash == current_hash:
             continue
         if (

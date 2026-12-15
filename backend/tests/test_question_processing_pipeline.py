@@ -12,6 +12,7 @@ import logging
 import uuid
 from pathlib import Path
 
+import httpx
 import pytest
 from cryptography.fernet import Fernet
 from sqlalchemy import select
@@ -30,7 +31,8 @@ from app.models.question_metadata import MetadataTaxonomyEntry, MetadataTaxonomy
 from app.services.metadata.catalog import REQUIRED_DIMENSION_MAX_SCORES
 from app.services.metadata.publishing import publish_rubric_seed
 from app.services.question_processing import jobs
-from app.services.question_processing.pipeline import SYSTEM, execute_run, model_request
+from app.services.question_processing.pipeline import SOLUTION_SYSTEM, SYSTEM, execute_run, model_request
+from app.services.settings.usage_accounting import BeforeModelSendTimeout
 from app.services.secrets import encrypt_secret
 from app.utils.errors import BusinessError
 
@@ -97,6 +99,19 @@ VALID_CARD = {
     "course_scope": {"applicable": [SCOPE], "uncertain": False, "explanation": "必修范围"},
     "uncertainties": [],
     "retrieval_summary": "已知两集合并求交集，用列举法找出公共元素。",
+}
+
+SOLUTION_CARD = {
+    key: VALID_CARD[key]
+    for key in (
+        "completeness",
+        "meaning",
+        "steps",
+        "turning_points",
+        "final_answer",
+        "uncertainties",
+        "retrieval_summary",
+    )
 }
 
 
@@ -352,9 +367,15 @@ async def seed_figure(
     return artifact
 
 
-async def enqueue(db, question, *, key=None):
+async def enqueue(db, question, *, key=None, mode="full", solution_thinking_level=None):
     return await db.run_sync(
-        lambda sync: jobs.enqueue_sync(sync, question, idempotency_key=key or uuid.uuid4().hex)
+        lambda sync: jobs.enqueue_sync(
+            sync,
+            question,
+            idempotency_key=key or uuid.uuid4().hex,
+            mode=mode,
+            solution_thinking_level=solution_thinking_level,
+        )
     )
 
 
@@ -1399,3 +1420,212 @@ async def test_invalid_difficulty_logs_structured_diagnostics_and_fails_run(db_s
     assert str(queued.id) in record.getMessage()
     assert str(question.id) in record.getMessage()
     assert "representation_switch" in record.getMessage()
+
+
+# --- 解答模式：无目录/量规也能生成，不写教学属性 -----------------------------
+
+
+async def test_solution_run_succeeds_without_catalog_or_rubric(db_session):
+    """solution 不依赖目录/量规，只写解答结果与派生索引，不生成教学元数据。"""
+
+    from app.models.question_metadata import QuestionMetadataAssessment
+
+    await seed_binding(db_session, SECONDARY_REVIEW_PURPOSE)
+    await seed_binding(db_session, QUESTION_EMBEDDING_PURPOSE, model_name="embedding-model")
+    question = await make_question(db_session)
+    queued = await enqueue(db_session, question, mode="solution")
+    assert "catalog" not in queued.config_snapshot
+    assert "rubric" not in queued.config_snapshot
+
+    gateway = FakeGateway(chat=[SOLUTION_CARD], embed=[vector()])
+    status = await run(db_session, queued.id, gateway)
+
+    assert status == "ready"
+    stored = await db_session.get(QuestionProcessingRun, queued.id)
+    assert set(stored.result) == set(SOLUTION_CARD) | {"input_missing_fields", "applied_fields"}
+    assert stored.result["input_missing_fields"] == []
+    assert stored.result["applied_fields"] == []
+    projection = await db_session.get(QuestionProcessingResult, question.id)
+    assert projection is not None and projection.valid is True and projection.run_id == stored.id
+    assert list((await db_session.scalars(select(QuestionMetadataAssessment))).all()) == []
+    await db_session.refresh(question)
+    assert question.knowledge_points is None and question.difficulty_score is None
+    assert question.knowledge_review_status is None and question.difficulty_review_status is None
+    assert len(gateway.chat_calls) == 1 and len(gateway.embed_calls) == 1
+
+
+async def test_solution_model_request_has_only_solution_inputs_and_schema(db_session):
+    """解答请求只含原题输入、来源白名单和解答输出结构，不注入目录/量规/教学属性。"""
+
+    await seed_binding(db_session, SECONDARY_REVIEW_PURPOSE)
+    await seed_binding(db_session, QUESTION_EMBEDDING_PURPOSE, model_name="embedding-model")
+    question = await make_question(db_session)
+    queued = await enqueue(db_session, question, mode="solution")
+
+    gateway = FakeGateway(chat=[SOLUTION_CARD], embed=[vector()])
+    assert await run(db_session, queued.id, gateway) == "ready"
+
+    sent = json.loads(gateway.chat_calls[0]["messages"][1]["content"][0]["text"])
+    assert set(sent) == {"input", "allowed_source_refs", "output_schema"}
+    assert set(sent["input"]) == {
+        "subject",
+        "question_type",
+        "stem_text",
+        "options_json",
+        "answer_text",
+        "solution_text",
+    }
+    assert sent["input"]["stem_text"] == question.stem_text
+    assert sent["input"]["answer_text"] == "A"
+    assert sent["input"]["solution_text"] == "由交集定义直接列举公共元素。"
+    assert sent["allowed_source_refs"] == ["stem", "options", "answer", "solution"]
+    assert set(sent["output_schema"]["properties"]) == set(SOLUTION_CARD)
+    assert "assessment_scope" not in sent["output_schema"]["properties"]
+    assert gateway.chat_calls[0]["messages"][0]["content"] == SOLUTION_SYSTEM
+
+
+async def test_solution_run_autofills_missing_answer_and_solution_without_metadata(db_session):
+    """解答模式可补空答案/解析，记录缺失与补写字段，但不生成教学元数据。"""
+
+    import copy
+
+    from app.models.question_metadata import QuestionMetadataAssessment
+    from app.services.questions.content_provenance import field_content_hash
+
+    await seed_binding(db_session, SECONDARY_REVIEW_PURPOSE)
+    await seed_binding(db_session, QUESTION_EMBEDDING_PURPOSE, model_name="embedding-model")
+    question = await make_question(db_session)
+    question.answer_text = None
+    question.solution_text = None
+    await db_session.flush()
+    card = copy.deepcopy(SOLUTION_CARD)
+    card["steps"][0]["evidence_type"] = "derived"
+    card["steps"][0]["evidence_refs"] = ["stem"]
+    queued = await enqueue(db_session, question, mode="solution")
+
+    status = await run(db_session, queued.id, FakeGateway(chat=[card], embed=[vector()]))
+
+    assert status == "ready"
+    stored = await db_session.get(QuestionProcessingRun, queued.id)
+    assert stored.result["input_missing_fields"] == ["answer_text", "solution_text"]
+    assert stored.result["applied_fields"] == ["answer_text", "solution_text"]
+    await db_session.refresh(question)
+    assert question.answer_text == "{2}"
+    assert question.solution_text == "第1步：列举公共元素"
+    provenance = question.content_provenance
+    assert provenance["answer"]["source"] == "ai_generated"
+    assert provenance["answer"]["content_hash"] == field_content_hash("{2}")
+    assert provenance["solution"]["source"] == "ai_generated"
+    assert provenance["solution"]["content_hash"] == field_content_hash("第1步：列举公共元素")
+    assert list((await db_session.scalars(select(QuestionMetadataAssessment))).all()) == []
+    assert question.knowledge_points is None and question.difficulty_score is None
+
+
+async def test_solution_run_preserves_human_text_without_metadata_write(db_session):
+    """解答模式不覆盖人工/原文，也不写知识点与难度。"""
+
+    import copy
+
+    from app.services.questions.content_provenance import field_content_hash
+
+    await seed_binding(db_session, SECONDARY_REVIEW_PURPOSE)
+    await seed_binding(db_session, QUESTION_EMBEDDING_PURPOSE, model_name="embedding-model")
+    question = await make_question(db_session)
+    question.answer_text = "人工答案"
+    question.solution_text = "人工解析"
+    question.content_provenance = {
+        "answer": {"source": "original", "content_hash": field_content_hash("人工答案")},
+        "solution": {"source": "human", "content_hash": field_content_hash("人工解析")},
+    }
+    await db_session.flush()
+    card = copy.deepcopy(SOLUTION_CARD)
+    card["final_answer"] = {"text": "模型不同答案", "step_ids": ["step:1"]}
+    queued = await enqueue(db_session, question, mode="solution")
+
+    status = await run(db_session, queued.id, FakeGateway(chat=[card], embed=[vector()]))
+
+    assert status == "ready"
+    await db_session.refresh(question)
+    assert question.answer_text == "人工答案"
+    assert question.solution_text == "人工解析"
+    assert question.content_provenance["answer"]["source"] == "original"
+    assert question.content_provenance["solution"]["source"] == "human"
+    stored = await db_session.get(QuestionProcessingRun, queued.id)
+    assert stored.result["applied_fields"] == []
+    assert question.knowledge_points is None and question.difficulty_score is None
+
+
+async def test_solution_run_updates_ai_solution_and_marks_confirmed_metadata_stale(db_session):
+    """AI 管理的解答被重新生成时更新原文，并只失效有输入哈希的已确认元数据。"""
+
+    import copy
+
+    from app.services.questions.content_provenance import field_content_hash
+
+    await prepare(db_session)
+    question = await make_question(db_session)
+    first = await enqueue(db_session, question)
+    assert await run(db_session, first.id, FakeGateway(chat=[VALID_CARD], embed=[vector()])) == "ready"
+    knowledge_id, difficulty_id = await _confirm_generated_metadata(db_session, question)
+    assert question.knowledge_points is not None and question.difficulty_score == 50
+
+    question.solution_text = "旧模型解析"
+    question.content_provenance = {
+        **(question.content_provenance or {}),
+        "solution": {"source": "ai_generated", "content_hash": field_content_hash("旧模型解析")},
+    }
+    await db_session.commit()
+    await db_session.refresh(question)
+    again = await enqueue(db_session, question, mode="solution")
+    card = copy.deepcopy(SOLUTION_CARD)
+    card["steps"][0]["evidence_type"] = "derived"
+    card["steps"][0]["evidence_refs"] = ["stem"]
+
+    status = await run(db_session, again.id, FakeGateway(chat=[card], embed=[vector()]))
+
+    assert status == "ready"
+    await db_session.refresh(question)
+    assert question.solution_text == "第1步：列举公共元素"
+    assert question.answer_text == "A"
+    stored = await db_session.get(QuestionProcessingRun, again.id)
+    assert stored.result["applied_fields"] == ["solution_text"]
+    assert "knowledge" not in stored.result and "difficulty" not in stored.result
+    assert question.current_knowledge_assessment_id == knowledge_id
+    assert question.current_difficulty_assessment_id == difficulty_id
+    assert question.knowledge_applicability == "stale"
+    assert question.difficulty_applicability == "stale"
+    assert question.knowledge_points is None and question.difficulty_score is None
+
+
+@pytest.mark.parametrize(
+    ("error", "expected_code", "expected_message"),
+    [
+        (TimeoutError("slow"), "processing_timeout", "模型响应超时，请稍后重试"),
+        (httpx.ReadTimeout("slow"), "processing_timeout", "模型响应超时，请稍后重试"),
+        (
+            BeforeModelSendTimeout("slow"),
+            "processing_send_timeout",
+            "本次模型请求发送前等待超时，请稍后重试",
+        ),
+    ],
+)
+async def test_solution_main_model_timeout_is_classified(
+    db_session, error, expected_code, expected_message
+):
+    """主模型响应超时与发送前等待超时分别归类，失败不写投影、不派生索引。"""
+
+    await seed_binding(db_session, SECONDARY_REVIEW_PURPOSE)
+    await seed_binding(db_session, QUESTION_EMBEDDING_PURPOSE, model_name="embedding-model")
+    question = await make_question(db_session)
+    queued = await enqueue(db_session, question, mode="solution")
+    gateway = FakeGateway(chat=[error], embed=[vector()])
+
+    status = await run(db_session, queued.id, gateway)
+
+    assert status == "failed"
+    stored = await db_session.get(QuestionProcessingRun, queued.id)
+    assert stored.status == "failed"
+    assert stored.error_code == expected_code
+    assert stored.error_message == expected_message
+    assert gateway.embed_calls == []
+    assert await db_session.get(QuestionProcessingResult, question.id) is None

@@ -9,6 +9,7 @@ import uuid
 from pathlib import Path
 from types import SimpleNamespace
 
+import httpx
 import pytest
 from sqlalchemy import func, select
 
@@ -16,6 +17,7 @@ from app.clients.split_constants import (
     METADATA_ANALYZE_PURPOSE,
     METADATA_REVIEW_PURPOSE,
     REVIEW_PURPOSE,
+    SECONDARY_REVIEW_PURPOSE,
 )
 from app.config import settings
 from app.models.model_binding import ModelBindingStatus
@@ -28,7 +30,8 @@ from app.models import (
     QuestionMetadataRun,
 )
 from app.services.imports.llm_question_split import SplitModelCall
-from app.services.metadata import jobs
+from app.services.metadata import jobs, prompts
+from app.services.metadata.catalog import load_catalog_seed, load_rubric_seed
 from app.services.metadata.pipeline import execute_metadata_run
 from app.services.metadata.publishing import publish_rubric_seed, publish_taxonomy_seed
 from tests.test_question_metadata_concurrency import (
@@ -109,6 +112,7 @@ async def _prepare(db, monkeypatch, *, purpose=REVIEW_PURPOSE):
         provider_version=provider.version,
         provider_type=provider.provider_type,
         api_base_url=provider.api_base_url,
+        model_configs=[{"id": "test-model", "supports_images": purpose == SECONDARY_REVIEW_PURPOSE}],
         api_key_ciphertext=b"ciphertext",
         api_key_mask="sk-***test",
         created_by=OPERATOR.user_id,
@@ -177,6 +181,14 @@ async def test_pipeline_saves_assessment_with_one_reservation_per_request(
     assert reservations[0].kind == "analyze"
     assert [call["response_format"] for call in gateway.calls] == ["json_object"]
     assert gateway.calls[0]["context"].allow_fallback is False
+    system = gateway.calls[0]["messages"][0]["content"]
+    assert "uncertain=true，level=null" in system
+    assert "不重写答案与详细解析" in system
+    assert "本题原始证据仅限：stem, answer, solution。" in system
+    for dimension in load_rubric_seed().dimensions:
+        assert f"{dimension.key}（{dimension.name}）" in system
+        for level in dimension.levels:
+            assert f"{level.value}={level.description or level.label}" in system
     # 假网关不落用量明细：必须显式暴露，不能吞掉。
     assert run.error_message is None
     assert run.status == "succeeded"
@@ -200,6 +212,7 @@ async def test_pipeline_saves_assessment_with_one_reservation_per_request(
 
 async def test_review_runs_at_most_one_round(monkeypatch, db_session):
     binding = await _prepare(db_session, monkeypatch)
+    secondary = await _prepare(db_session, monkeypatch, purpose=SECONDARY_REVIEW_PURPOSE)
     question = await make_question(db_session)
     run = await _queued_run(db_session, question)
     gateway = FakeGateway(CASES["no_source_tag_no_solution"], CASES["review_accepted"])
@@ -208,17 +221,17 @@ async def test_review_runs_at_most_one_round(monkeypatch, db_session):
 
     assert result.status == "succeeded", result
     assert [call["context"].purpose for call in gateway.calls] == [
-        "metadata_analyze",
-        "metadata_review",
+        METADATA_ANALYZE_PURPOSE,
+        SECONDARY_REVIEW_PURPOSE,
     ]
     reservations = await _reservations(db_session, run.id)
     assert [item.kind for item in reservations] == ["analyze", "review"]
     assert [call["model"] for call in gateway.calls] == ["test-model", "test-model"]
-    assert [call["context"].binding_id for call in gateway.calls] == [binding.id, binding.id]
+    assert [call["context"].binding_id for call in gateway.calls] == [binding.id, secondary.id]
     review_snapshot = run.config_snapshot["review_model"]
     assert review_snapshot["purpose"] == METADATA_REVIEW_PURPOSE
-    assert review_snapshot["role"] == REVIEW_PURPOSE
-    assert review_snapshot["binding_id"] == run.config_snapshot["model"]["binding_id"]
+    assert review_snapshot["role"] == SECONDARY_REVIEW_PURPOSE
+    assert review_snapshot["binding_id"] == str(secondary.id)
     # needs_review 结果仍只进入 suggested/needs_review，不写投影。
     assert question.knowledge_review_status == "needs_review"
     assert result.assessment_id is not None
@@ -230,7 +243,8 @@ async def test_conditional_review_refuses_a_binding_paused_after_analysis(
     from app.services.metadata import pipeline
 
     monkeypatch.setattr(pipeline, "_decrypt_text", lambda value: "test-key")
-    binding = await _prepare(db_session, monkeypatch)
+    await _prepare(db_session, monkeypatch)
+    binding = await _prepare(db_session, monkeypatch, purpose=SECONDARY_REVIEW_PURPOSE)
     question = await make_question(db_session)
     run = await _queued_run(db_session, question)
 
@@ -244,11 +258,30 @@ async def test_conditional_review_refuses_a_binding_paused_after_analysis(
     gateway = PauseAfterAnalyze(CASES["no_source_tag_no_solution"])
     result = await execute_metadata_run(db_session, run_id=run.id, gateway=gateway)
 
-    assert result.status == "failed"
-    assert result.error_code == "metadata_model_unavailable"
+    # 暂停的是条件复核模型：不得调用它，首轮建议需保留待复核状态与跳过原因。
+    assert result.status == "succeeded"
+    assert question.knowledge_review_status == "needs_review"
+    from app.models.question_metadata import QuestionMetadataAssessment
+    saved = await db_session.get(QuestionMetadataAssessment, result.assessment_id)
+    assert saved.evidence["review_skip_reason"] == "secondary_review_unavailable"
     assert len(gateway.calls) == 1
     assert gateway.calls[0]["model"] == "test-model"
     assert [item.kind for item in await _reservations(db_session, run.id)] == ["analyze"]
+
+
+@pytest.mark.parametrize(("error", "expected"), [
+    (TimeoutError(), "等待模型响应超时"),
+    (httpx.HTTPStatusError("sensitive payload", request=httpx.Request("POST", "https://example.invalid"),
+                           response=httpx.Response(400)), "拒绝了分析请求（HTTP 400）"),
+])
+async def test_analysis_transport_failures_are_actionable_and_redacted(monkeypatch, db_session, error, expected):
+    await _prepare(db_session, monkeypatch)
+    run = await _queued_run(db_session, await make_question(db_session))
+    gateway = FakeGateway(error)
+    result = await _run_pipeline(db_session, run, gateway)
+    assert result.status == "failed" and result.error_code == "metadata_upstream_error"
+    assert expected in run.error_message and "sensitive payload" not in run.error_message
+    assert len(gateway.calls) == 1
 
 
 async def test_invalid_catalog_id_is_repaired_once_then_fails(monkeypatch, db_session):
@@ -293,6 +326,7 @@ async def test_extra_dimension_fails_after_one_repair(monkeypatch, db_session):
 async def test_budget_exhaustion_fails_the_run(monkeypatch, db_session):
     monkeypatch.setattr(settings, "METADATA_MAX_CALLS_PER_RUN", 1)
     await _prepare(db_session, monkeypatch)
+    await _prepare(db_session, monkeypatch, purpose=SECONDARY_REVIEW_PURPOSE)
     question = await make_question(db_session)
     run = await _queued_run(db_session, question)
     gateway = FakeGateway(CASES["no_source_tag_no_solution"])
@@ -338,6 +372,25 @@ async def _figure_stub(db, question_id):
             "artifact_metadata": {},
         }
     ]
+
+
+def test_compact_catalog_preserves_ids_categories_scopes_and_aliases():
+    seed = load_catalog_seed()
+    context = prompts.build_catalog_context(seed, limit_chars=64000)
+    # 与逐条重复类别/课程范围的旧格式相比，应减少至少三成，且不删易错点等可用证据。
+    assert context.char_count == len(context.text) < 23000
+    entries = {item.stable_id: item for item in seed.entries}
+    group = None
+    for line in context.text.splitlines()[2:]:
+        if line.startswith("## "):
+            category, scope = line[3:].split(" / ")
+            group = (category.split("（")[0], scope)
+            continue
+        stable_id, name, parent, aliases = line.split("|")
+        entry = entries.pop(stable_id)
+        assert group == (entry.category, entry.course_scope)
+        assert (name, parent, aliases) == (entry.name, entry.parent_stable_id or "", "、".join(entry.aliases))
+    assert not entries
 
 
 async def test_catalog_context_overflow_fails_before_outbound(monkeypatch, db_session):
@@ -415,7 +468,9 @@ async def test_process_input_limit_and_sampling_parameters_are_actually_used(
     result = await execute_metadata_run(db_session, run_id=run.id, gateway=gateway)
 
     assert result.status == "succeeded", result
-    assert 24000 < run.config_snapshot["catalog"]["char_count"] <= 64000
+    assert run.config_snapshot["catalog"]["char_count"] == prompts.build_catalog_context(
+        load_catalog_seed(), limit_chars=64000,
+    ).char_count
     assert run.config_snapshot["catalog"]["limit_chars"] == 64000
     assert gateway.calls[0]["temperature"] == 0.0
     assert gateway.calls[0]["top_p"] == 1.0

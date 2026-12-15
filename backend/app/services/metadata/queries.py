@@ -10,6 +10,7 @@ import uuid
 
 from sqlalchemy import select
 
+from app.config import settings
 from app.models import Question
 from app.models.question_metadata import (
     DECISION_DIMENSIONS,
@@ -136,9 +137,9 @@ async def question_metadata_view(db, question_id: uuid.UUID) -> dict | None:
     # 存量人工结论可能过期，最新生成的建议仍可单独复核。
     generated = bool(run and run.config_snapshot.get("processing_run_id"))
     has_stale = any(getattr(question, field) == "stale" for field in _APPLICABILITY_FIELD.values())
-    latest_current = False
+    snapshot_hash = None
     if has_stale and run and run.status == "succeeded":
-        latest_current = run.input_hash == await current_snapshot_hash(db, question, course_scope=run.course_scope)
+        snapshot_hash = await current_snapshot_hash(db, question, course_scope=run.course_scope)
     dimensions: dict[str, dict] = {}
     for dimension in DECISION_DIMENSIONS:
         pointer = getattr(question, _CURRENT_FIELD[dimension])
@@ -150,6 +151,15 @@ async def question_metadata_view(db, question_id: uuid.UUID) -> dict | None:
         latest = await latest_assessment(db, question_id, dimension)
         decision = await latest_decision(db, question_id, dimension)
         applicability = getattr(question, _APPLICABILITY_FIELD[dimension])
+        # 存量投影没有可比哈希；独立建议仍需按自身输入判断是否过期。
+        suggestion_stale = False
+        if (
+            run and latest and latest.source == "model" and latest.input_hash
+            and (current is None or not current.input_hash)
+        ):
+            if snapshot_hash is None:
+                snapshot_hash = await current_snapshot_hash(db, question, course_scope=run.course_scope)
+            suggestion_stale = latest.input_hash != snapshot_hash
         entry = {
             "review_status": getattr(question, _STATUS_FIELD[dimension]),
             "applicability": applicability,
@@ -159,8 +169,11 @@ async def question_metadata_view(db, question_id: uuid.UUID) -> dict | None:
             "calibration_status": (
                 current.calibration_status if current is not None else None
             ),
-            "stale": applicability == "stale",
-            "fresh_suggestion": bool(latest_current and latest and latest.run_id == run.id and latest.input_hash == run.input_hash),
+            "stale": applicability == "stale" or suggestion_stale,
+            "fresh_suggestion": bool(
+                run and run.status == "succeeded" and latest and latest.run_id == run.id
+                and latest.input_hash == run.input_hash == snapshot_hash
+            ),
             "auto_filled": bool(
                 generated
                 and current
@@ -210,6 +223,7 @@ async def question_metadata_view(db, question_id: uuid.UUID) -> dict | None:
     return {
         "question_id": question.id,
         "version": question.version,
+        "analysis_enabled": settings.METADATA_ANALYSIS_ENABLED,
         "subject": question.subject,
         "stage": question.stage,
         "grade": question.grade,

@@ -84,6 +84,19 @@ VALID_CARD = {
     "retrieval_summary": "已知两集合并求交集，用列举法找出公共元素。",
 }
 
+SOLUTION_CARD = {
+    key: VALID_CARD[key]
+    for key in (
+        "completeness",
+        "meaning",
+        "steps",
+        "turning_points",
+        "final_answer",
+        "uncertainties",
+        "retrieval_summary",
+    )
+}
+
 
 class FakeGateway:
     """假网关：记录每次出站；没有预设响应时抛错，用来暴露多余调用。"""
@@ -189,40 +202,41 @@ async def test_question_embedding_draft_still_accepts_multiple_attempts(http_cli
 # --- 真实执行次数：失败也不偷偷重发 ------------------------------------------
 
 
-async def _seed(db, *, chat_parameters=None, embedding_parameters=None):
-    """落目录与两个用途的绑定，返回 (chat 绑定, embedding 绑定)。"""
+async def _seed(db, *, chat_parameters=None, embedding_parameters=None, with_metadata=True):
+    """落两个用途的绑定，返回 (chat 绑定, embedding 绑定)；可跳过目录与量规。"""
 
     if not settings.MODEL_SECRET_ENCRYPTION_KEY.strip():
         settings.MODEL_SECRET_ENCRYPTION_KEY = Fernet.generate_key().decode()
-    version = MetadataTaxonomyVersion(
-        version_key=f"hs_math_{uuid.uuid4().hex[:8]}",
-        subject="math",
-        title="高中数学目录（测试）",
-        status="published",
-        course_scopes=[SCOPE],
-        source_manifest={"title": "测试目录", "version": "v1", "fetched_at": "2026-10-05"},
-        content_hash="a" * 64,
-        published_at=jobs.now(),
-    )
-    db.add(version)
-    await db.flush()
-    for stable_id, entry in CATALOG.items():
-        db.add(
-            MetadataTaxonomyEntry(
-                taxonomy_version_id=version.id,
-                stable_id=stable_id,
-                name=entry["name"],
-                category=entry["category"],
-                course_scope=entry["course_scope"],
-                aliases=[],
-                source_refs=["test"],
-                description=entry["description"],
-                sort_order=0,
-            )
+    if with_metadata:
+        version = MetadataTaxonomyVersion(
+            version_key=f"hs_math_{uuid.uuid4().hex[:8]}",
+            subject="math",
+            title="高中数学目录（测试）",
+            status="published",
+            course_scopes=[SCOPE],
+            source_manifest={"title": "测试目录", "version": "v1", "fetched_at": "2026-10-05"},
+            content_hash="a" * 64,
+            published_at=jobs.now(),
         )
-    await db.flush()
+        db.add(version)
+        await db.flush()
+        for stable_id, entry in CATALOG.items():
+            db.add(
+                MetadataTaxonomyEntry(
+                    taxonomy_version_id=version.id,
+                    stable_id=stable_id,
+                    name=entry["name"],
+                    category=entry["category"],
+                    course_scope=entry["course_scope"],
+                    aliases=[],
+                    source_refs=["test"],
+                    description=entry["description"],
+                    sort_order=0,
+                )
+            )
+        await db.flush()
 
-    await db.run_sync(lambda sync: publish_rubric_seed(sync, version_key="hs_math_rubric_v1"))
+        await db.run_sync(lambda sync: publish_rubric_seed(sync, version_key="hs_math_rubric_v1"))
     bindings = []
     for purpose, parameters, model_name in (
         (SECONDARY_REVIEW_PURPOSE, chat_parameters, "chat-model"),
@@ -306,13 +320,22 @@ async def _seed(db, *, chat_parameters=None, embedding_parameters=None):
     return bindings
 
 
-async def _enqueue(db, *, chat_parameters=None, embedding_parameters=None):
+async def _enqueue(
+    db,
+    *,
+    chat_parameters=None,
+    embedding_parameters=None,
+    with_metadata=True,
+    mode="full",
+    solution_thinking_level=None,
+):
     from app.models import Question, QuestionQuality, QuestionType
 
     await _seed(
         db,
         chat_parameters=chat_parameters,
         embedding_parameters=embedding_parameters,
+        with_metadata=with_metadata,
     )
     question = Question(
         question_type=QuestionType.subjective,
@@ -326,7 +349,13 @@ async def _enqueue(db, *, chat_parameters=None, embedding_parameters=None):
     db.add(question)
     await db.flush()
     run = await db.run_sync(
-        lambda sync: jobs.enqueue_sync(sync, question, idempotency_key=uuid.uuid4().hex)
+        lambda sync: jobs.enqueue_sync(
+            sync,
+            question,
+            idempotency_key=uuid.uuid4().hex,
+            mode=mode,
+            solution_thinking_level=solution_thinking_level,
+        )
     )
     await db.commit()
     return run
@@ -383,3 +412,50 @@ async def test_successful_run_uses_one_chat_and_one_embedding_call(db_session):
     assert stored.config_snapshot["model"]["role"] == SECONDARY_REVIEW_PURPOSE
     assert stored.config_snapshot["model"]["parameters"]["max_attempts"] == 1
     assert stored.config_snapshot["model"]["process_policy_version"] is not None
+
+
+@pytest.mark.asyncio
+async def test_solution_run_uses_180s_timeout_and_medium_thinking(db_session):
+    """solution 模式不需要目录/量规，出站固定 180s 并传递指定思考强度。"""
+
+    run = await _enqueue(
+        db_session,
+        with_metadata=False,
+        mode="solution",
+        solution_thinking_level="medium",
+    )
+    config = run.config_snapshot
+    assert config["mode"] == "solution"
+    assert "catalog" not in config and "rubric" not in config
+    assert config["model"]["parameters"]["timeout_seconds"] == 180
+    assert config["model"]["parameters"]["thinking_level"] == "medium"
+
+    gateway = FakeGateway(chat=[SOLUTION_CARD], embed=[vector()])
+    status = await execute_run(db_session, run_id=run.id, gateway=gateway)
+
+    assert status == "ready"
+    assert gateway.chat_calls[0]["timeout_seconds"] == 180
+    assert gateway.chat_calls[0]["thinking_level"] == "medium"
+    stored = await db_session.get(QuestionProcessingRun, run.id)
+    assert stored.result["input_missing_fields"] == []
+    assert stored.result["applied_fields"] == []
+    assert set(stored.result) == set(SOLUTION_CARD) | {"input_missing_fields", "applied_fields"}
+    projection = await db_session.get(QuestionProcessingResult, stored.question_id)
+    assert projection is not None and projection.valid is True
+
+
+@pytest.mark.asyncio
+async def test_solution_run_omits_thinking_level_when_policy_inherits(db_session):
+    """未指定思考强度时沿用策略默认 inherit，不向网关传 thinking_level。"""
+
+    run = await _enqueue(db_session, with_metadata=False, mode="solution")
+    parameters = run.config_snapshot["model"]["parameters"]
+    assert parameters["timeout_seconds"] == 180
+    assert parameters["thinking_level"] == "inherit"
+
+    gateway = FakeGateway(chat=[SOLUTION_CARD], embed=[vector()])
+    status = await execute_run(db_session, run_id=run.id, gateway=gateway)
+
+    assert status == "ready"
+    assert gateway.chat_calls[0]["timeout_seconds"] == 180
+    assert "thinking_level" not in gateway.chat_calls[0]

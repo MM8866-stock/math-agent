@@ -26,6 +26,7 @@ from app.models import (
     QuestionType,
 )
 from app.models.question_metadata import MetadataTaxonomyEntry, MetadataTaxonomyVersion
+from app.schemas.process_policy import parameter_defaults
 from app.models.question_processing import (
     QuestionProcessingIdempotencyKey,
     QuestionProcessingResult,
@@ -35,6 +36,8 @@ from app.services.question_processing import jobs
 from app.services.secrets import encrypt_secret
 from app.utils.errors import BusinessError, ErrorCode
 from cryptography.fernet import Fernet
+
+from tests.test_question_processing_pipeline import seed_binding
 
 pytestmark = pytest.mark.usefixtures("clean_business_tables")
 
@@ -97,13 +100,23 @@ async def publish_catalog(db, *, status="published", entry=CATALOG_ENTRY):
     return version
 
 
-async def enqueue(db, question, *, key=None, requested_by=None):
+async def enqueue(
+    db,
+    question,
+    *,
+    key=None,
+    requested_by=None,
+    mode="full",
+    solution_thinking_level=None,
+):
     return await db.run_sync(
         lambda sync: jobs.enqueue_sync(
             sync,
             question,
             idempotency_key=key or uuid.uuid4().hex,
             requested_by=requested_by,
+            mode=mode,
+            solution_thinking_level=solution_thinking_level,
         )
     )
 
@@ -695,3 +708,169 @@ async def test_run_view_includes_frozen_model_identity(db_session):
     assert view["input_hash"] == run.input_hash
     assert view["model"] is None
     assert jobs.run_view(None) is None
+
+
+# --- 解答模式：模式与思考强度冻结、默认兼容、幂等隔离 -------------------------
+
+
+async def test_default_enqueue_keeps_full_mode_for_legacy_callers(db_session):
+    """省略 mode 仍冻结 full，保持批量与旧客户端调用方式。"""
+
+    await publish_catalog(db_session)
+    question = await make_question(db_session)
+
+    run = await enqueue(db_session, question)
+
+    assert run.config_snapshot["mode"] == "full"
+    assert "solution_thinking_level" not in run.config_snapshot
+    assert jobs.run_view(run)["mode"] == "full"
+
+
+async def test_solution_enqueue_freezes_180s_timeout_and_medium_thinking(db_session):
+    """solution 冻结主模型超时 180 秒与指定思考强度，且不需要目录/量规。"""
+
+    await seed_binding(db_session, SECONDARY_REVIEW_PURPOSE)
+    question = await make_question(db_session)
+
+    run = await enqueue(db_session, question, mode="solution", solution_thinking_level="medium")
+
+    config = run.config_snapshot
+    assert config["mode"] == "solution"
+    assert config["solution_thinking_level"] == "medium"
+    assert "catalog" not in config and "rubric" not in config
+    parameters = config["model"]["parameters"]
+    assert parameters["timeout_seconds"] == 180
+    assert parameters["thinking_level"] == "medium"
+    view = jobs.run_view(run)
+    assert view["mode"] == "solution"
+    assert view["model"]["timeout_seconds"] == 180
+    assert view["model"]["thinking_level"] == "medium"
+
+
+async def test_solution_enqueue_omitted_thinking_uses_policy_default(db_session):
+    """省略思考强度时冻结策略默认 inherit，run_view 如实返回。"""
+
+    await seed_binding(db_session, SECONDARY_REVIEW_PURPOSE)
+    question = await make_question(db_session)
+
+    run = await enqueue(db_session, question, mode="solution")
+
+    parameters = run.config_snapshot["model"]["parameters"]
+    assert run.config_snapshot["solution_thinking_level"] is None
+    assert parameters["timeout_seconds"] == 180
+    assert parameters["thinking_level"] == parameter_defaults(SECONDARY_REVIEW_PURPOSE)["thinking_level"]
+    assert jobs.run_view(run)["model"]["thinking_level"] == parameters["thinking_level"]
+
+
+async def test_processing_mode_and_thinking_are_isolated_by_key_and_active_run(db_session):
+    """同一幂等键或活跃任务不能混用 full/solution 或不同思考强度。"""
+
+    await publish_catalog(db_session)
+    question = await make_question(db_session)
+    full_key = uuid.uuid4().hex
+    full = await enqueue(db_session, question, key=full_key)
+    assert full.config_snapshot["mode"] == "full"
+
+    for kwargs in (
+        {"key": full_key, "mode": "solution"},
+        {"key": full_key, "mode": "solution", "solution_thinking_level": "medium"},
+        {"key": uuid.uuid4().hex, "mode": "solution"},
+    ):
+        with pytest.raises(BusinessError) as excinfo:
+            await enqueue(db_session, question, **kwargs)
+        assert excinfo.value.code == ErrorCode.VERSION_CONFLICT
+
+    full.status = "ready"
+    await db_session.flush()
+    with pytest.raises(BusinessError) as excinfo:
+        await enqueue(db_session, question, key=full_key, mode="solution", solution_thinking_level="medium")
+    assert excinfo.value.code == ErrorCode.VERSION_CONFLICT
+
+    solution_key = uuid.uuid4().hex
+    solution = await enqueue(
+        db_session, question, key=solution_key, mode="solution", solution_thinking_level="medium"
+    )
+    assert solution.id != full.id
+    assert solution.config_snapshot["mode"] == "solution"
+    replay = await enqueue(
+        db_session, question, key=solution_key, mode="solution", solution_thinking_level="medium"
+    )
+    assert replay.id == solution.id
+
+    for kwargs in (
+        {"key": solution_key, "mode": "solution"},
+        {"key": solution_key, "mode": "full"},
+        {"key": solution_key, "mode": "solution", "solution_thinking_level": None},
+    ):
+        with pytest.raises(BusinessError) as excinfo:
+            await enqueue(db_session, question, **kwargs)
+        assert excinfo.value.code == ErrorCode.VERSION_CONFLICT
+
+    reused = await enqueue(
+        db_session,
+        question,
+        key=uuid.uuid4().hex,
+        mode="solution",
+        solution_thinking_level="medium",
+    )
+    assert reused.id == solution.id
+    with pytest.raises(BusinessError) as excinfo:
+        await enqueue(
+            db_session,
+            question,
+            key=uuid.uuid4().hex,
+            mode="solution",
+            solution_thinking_level=None,
+        )
+    assert excinfo.value.code == ErrorCode.VERSION_CONFLICT
+
+
+async def test_run_view_defaults_legacy_config_to_full_and_missing_model_fields_to_none(db_session):
+    """历史任务缺 mode/超时/思考强度时仍可读：mode 默认 full，缺省字段为 None。"""
+
+    question = await make_question(db_session)
+    legacy = QuestionProcessingRun(
+        question_id=question.id,
+        idempotency_key=uuid.uuid4().hex,
+        trace_id="legacy-trace",
+        input_hash="a" * 64,
+        input_snapshot={"stem": "旧题面"},
+        config_snapshot={
+            "protocol_version": jobs.SCHEMA_VERSION,
+            "model": {
+                "model_name": "legacy-model",
+                "config_version": 3,
+                "process_policy_version": 2,
+                "parameters": {},
+            },
+        },
+        status="ready",
+    )
+    db_session.add(legacy)
+    await db_session.flush()
+
+    view = jobs.run_view(legacy)
+
+    assert view["mode"] == "full"
+    assert view["model"] == {
+        "model_name": "legacy-model",
+        "config_version": 3,
+        "process_policy_version": 2,
+        "timeout_seconds": None,
+        "thinking_level": None,
+    }
+
+    other = await make_question(db_session)
+    no_model = QuestionProcessingRun(
+        question_id=other.id,
+        idempotency_key=uuid.uuid4().hex,
+        trace_id="legacy-trace-2",
+        input_hash="b" * 64,
+        input_snapshot={"stem": "旧题面"},
+        config_snapshot={"protocol_version": jobs.SCHEMA_VERSION},
+        status="ready",
+    )
+    db_session.add(no_model)
+    await db_session.flush()
+    assert jobs.run_view(no_model)["mode"] == "full"
+    assert jobs.run_view(no_model)["model"] is None

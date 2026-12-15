@@ -6,7 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.services.metadata.catalog import REQUIRED_DIMENSION_MAX_SCORES
 from app.services.metadata.schemas import _check_step_graph
-from app.services.metadata.snapshot import MetadataRunFailure
+from app.services.metadata.snapshot import MetadataRunFailure, allowed_source_refs
 
 Text = Annotated[str, Field(min_length=1, max_length=2000, pattern=r"\S")]
 _MAX_REF_PREVIEW_CHARS = 64
@@ -18,19 +18,6 @@ def _difficulty_json_schema(schema: dict) -> None:
     schema["properties"] = {key: rating_ref for key in REQUIRED_DIMENSION_MAX_SCORES}
     schema["required"] = list(REQUIRED_DIMENSION_MAX_SCORES)
     schema["additionalProperties"] = False
-
-
-def allowed_source_refs(snapshot: dict) -> list[str]:
-    """按冻结快照确定性计算本题合法原始来源引用列表（单一事实源）。"""
-    refs = ["stem"]
-    for field, ref in (("options_json", "options"), ("answer_text", "answer"), ("solution_text", "solution")):
-        if snapshot.get(field):
-            refs.append(ref)
-    for entry in snapshot.get("figures") or []:
-        ref = f"figure:{entry['position']}"
-        if ref not in refs:
-            refs.append(ref)
-    return refs
 
 
 def _preview_ref(value: str) -> str:
@@ -127,12 +114,17 @@ class DifficultyRating(Strict):
     note: str = Field(max_length=1000, description="该维度评分依据说明")
 
 
-class FeatureCard(Strict):
+class SolutionCard(Strict):
     completeness: Completeness
     meaning: Meaning
     steps: list[Step] = Field(min_length=1, max_length=64)
     turning_points: list[TurningPoint] = Field(max_length=32)
     final_answer: FinalAnswer | None
+    uncertainties: list[Text] = Field(max_length=64)
+    retrieval_summary: Annotated[str, Field(min_length=1, max_length=4000, pattern=r"\S")]
+
+
+class FeatureCard(SolutionCard):
     assessment_scope: Literal["hs_required", "hs_required_plus_selective"]
     difficulty: dict[str, DifficultyRating] = Field(
         description="八个必填难度维度逐项评分；键集合必须与 rubric 维度完全一致",
@@ -142,17 +134,17 @@ class FeatureCard(Strict):
     methods: list[Method] = Field(max_length=64)
     unmapped_concepts: list[Unmapped] = Field(max_length=64)
     course_scope: Scope
-    uncertainties: list[Text] = Field(max_length=64)
-    retrieval_summary: Annotated[str, Field(min_length=1, max_length=4000, pattern=r"\S")]
 
 
 def invalid(message: str, **details: object) -> MetadataRunFailure:
     return MetadataRunFailure("processing_output_invalid", message, details=details or None)
 
 
-def validate_card(raw, *, catalog: dict, snapshot: dict) -> dict:
+def validate_card(raw, *, catalog: dict | None, snapshot: dict, mode="full") -> dict:
+    schema = SolutionCard if mode == "solution" else FeatureCard
+    message = "模型输出不符合题意、解法和答案结构要求" if mode == "solution" else "模型输出不符合题意、解法、答案和教学属性结构要求"
     try:
-        card = FeatureCard.model_validate_json(raw) if isinstance(raw, str) else FeatureCard.model_validate(raw)
+        card = schema.model_validate_json(raw) if isinstance(raw, str) else schema.model_validate(raw)
     except ValidationError as exc:
         issues = [
             {
@@ -163,28 +155,54 @@ def validate_card(raw, *, catalog: dict, snapshot: dict) -> dict:
             for item in exc.errors(include_url=False)[:8]
         ]
         raise invalid(
-            "模型输出不符合题意、解法、答案和教学属性结构要求",
+            message,
             reason="schema_validation_failed",
             error_count=exc.error_count(),
             issues=issues,
         ) from exc
     except ValueError as exc:
         raise invalid(
-            "模型输出不符合题意、解法、答案和教学属性结构要求",
+            message,
             reason="schema_validation_failed",
         ) from exc
-    ids = _check_step_graph(card.steps)
+    try:
+        ids = _check_step_graph(card.steps)
+    except MetadataRunFailure as exc:
+        raise invalid(exc.message) from exc
     if card.final_answer is None:
         if card.completeness.status == "analyzable" or not card.uncertainties:
             raise invalid("无法得出答案时必须标明待复核并说明原因")
     elif set(card.final_answer.step_ids) - set(ids):
         raise invalid("最终答案引用了不存在的解题步骤")
-    if not card.course_scope.uncertain and card.assessment_scope not in card.course_scope.applicable:
-        raise invalid("评分范围与课程适用范围不一致")
     source_list = allowed_source_refs(snapshot)
     source_refs = set(source_list)
     allowed_list = [*source_list, *ids]
     allowed = set(allowed_list)
+    for entry in [*card.steps, *card.turning_points]:
+        if set(entry.evidence_refs) - allowed:
+            raise invalid("证据引用不存在或对应输入缺失")
+    for step in card.steps:
+        if step.evidence_type == "source" and not set(step.evidence_refs) & source_refs:
+            raise invalid("原文步骤必须引用原始输入证据")
+        if not snapshot.get("solution_text") and step.evidence_type != "derived":
+            raise invalid("缺少原解析时解法步骤必须标为模型推导")
+    for point in card.turning_points:
+        if point.step_id not in ids:
+            raise invalid("关键转折引用了不存在的步骤")
+    missing_fields = [name for name in ("answer_text", "solution_text") if not snapshot.get(name)]
+    # 题面可独立求解时，原卷未提供答案并不代表题目条件缺失。
+    if (card.completeness.missing or card.completeness.conflicts) and card.completeness.status == "analyzable":
+        raise invalid("存在缺失或冲突时不能声明完整")
+    if card.completeness.status != "analyzable" and not (card.completeness.reasons or card.completeness.missing or card.completeness.conflicts):
+        raise invalid("完整性异常必须说明原因")
+    result = card.model_dump(mode="json")
+    result["input_missing_fields"] = missing_fields
+    if not isinstance(card, FeatureCard):
+        return result
+    if catalog is None:
+        raise invalid("缺少已发布目录")
+    if not card.course_scope.uncertain and card.assessment_scope not in card.course_scope.applicable:
+        raise invalid("评分范围与课程适用范围不一致")
     if card.difficulty.keys() != REQUIRED_DIMENSION_MAX_SCORES.keys():
         missing_dims = [key for key in REQUIRED_DIMENSION_MAX_SCORES if key not in card.difficulty]
         extra_dims = sorted(set(card.difficulty) - set(REQUIRED_DIMENSION_MAX_SCORES))
@@ -226,41 +244,28 @@ def validate_card(raw, *, catalog: dict, snapshot: dict) -> dict:
                 evidence_ref=offending,
                 allowed_source_refs=source_list,
             )
-    for entry in [*card.steps, *card.turning_points, *card.knowledge, *card.methods, *card.unmapped_concepts]:
+    for entry in [*card.knowledge, *card.methods, *card.unmapped_concepts]:
         if set(entry.evidence_refs) - allowed:
             raise invalid("证据引用不存在或对应输入缺失")
-    for step in card.steps:
-        if step.evidence_type == "source" and not set(step.evidence_refs) & source_refs:
-            raise invalid("原文步骤必须引用原始输入证据")
-        if not snapshot.get("solution_text") and step.evidence_type != "derived":
-            raise invalid("缺少原解析时解法步骤必须标为模型推导")
-    for point in card.turning_points:
-        if point.step_id not in ids:
-            raise invalid("关键转折引用了不存在的步骤")
     for category, entries in (("knowledge", card.knowledge), ("method", card.methods)):
         if len({entry.stable_id for entry in entries}) != len(entries):
             raise invalid("目录条目重复")
         for entry in entries:
             if catalog.get(entry.stable_id, {}).get("category") != category:
                 raise invalid("目录 ID 不存在或知识/方法类别错误")
-    missing_fields = [name for name in ("answer_text", "solution_text") if not snapshot.get(name)]
-    # 题面可独立求解时，原卷未提供答案并不代表题目条件缺失。
-    if (card.completeness.missing or card.completeness.conflicts) and card.completeness.status == "analyzable":
-        raise invalid("存在缺失或冲突时不能声明完整")
-    if card.completeness.status != "analyzable" and not (card.completeness.reasons or card.completeness.missing or card.completeness.conflicts):
-        raise invalid("完整性异常必须说明原因")
     if not card.knowledge and not card.unmapped_concepts:
         raise invalid("知识映射为空时必须保留未匹配概念")
-    result = card.model_dump(mode="json")
     # 名称来自冻结的受控目录，不信任模型自造名称；原题/人工投影不写入。
     for key in ("knowledge", "methods"):
         for entry in result[key]:
             entry.update(name=catalog[entry["stable_id"]]["name"], course_scope=catalog[entry["stable_id"]]["course_scope"])
-    result["input_missing_fields"] = missing_fields
     return result
 
 
 def needs_review(card):
-    return (card["completeness"]["status"] != "analyzable" or bool(card["uncertainties"])
-            or any(item["uncertain"] for item in card["difficulty"].values())
+    if card["completeness"]["status"] != "analyzable" or card["uncertainties"]:
+        return True
+    if "difficulty" not in card:
+        return False
+    return (any(item["uncertain"] for item in card["difficulty"].values())
             or bool(card["unmapped_concepts"]) or card["course_scope"]["uncertain"])

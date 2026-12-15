@@ -14,7 +14,8 @@ from app.models.question_metadata import (
     QuestionMetadataDecision,
 )
 from app.services.metadata import budget, jobs, queries
-from app.services.metadata.application import apply_decision, save_model_assessment
+from app.services.metadata.application import apply_decision, mark_metadata_stale, save_model_assessment
+from app.services.metadata.catalog import load_rubric_seed
 from app.services.metadata.snapshot import build_question_snapshot
 from app.services.questions.editing import update_question
 from app.utils.errors import BusinessError, ErrorCode
@@ -316,6 +317,65 @@ async def test_legacy_patch_write_creates_record_and_is_rejected_after_confirm(
     assert question.knowledge_points["entries"][0]["stable_id"] == "hs.function.definition"
 
 
+async def test_solution_change_invalidates_only_assessments_with_verifiable_input(monkeypatch, db_session):
+    enable_metadata(monkeypatch)
+    taxonomy = await seed_taxonomy(db_session)
+    question = await make_question(db_session, difficulty_score=7)
+    run, _ = await claimed_run(db_session, question)
+    saved = await save_model_assessment(
+        db_session, run=run, knowledge_result={"entries": [KNOWLEDGE_ENTRY]}, taxonomy_version_id=taxonomy.id,
+    )
+    question.solution_text = "新增一份详细解析"
+    await db_session.flush()
+    affected = await mark_metadata_stale(
+        db_session, question=question, reason="generated_solution_changed", verified_only=True,
+    )
+    assert affected == ("knowledge",)
+    assert question.current_knowledge_assessment_id == saved.assessment.id
+    assert question.knowledge_applicability == "stale"
+    assert question.difficulty_score == 7
+    assert question.current_difficulty_assessment_id is None
+
+
+@pytest.mark.parametrize("legacy_pointer", [False, True])
+async def test_independent_suggestions_do_not_take_ownership_of_legacy_projections(
+    monkeypatch, db_session, legacy_pointer,
+):
+    enable_metadata(monkeypatch)
+    taxonomy = await seed_taxonomy(db_session)
+    rubric = await seed_rubric(db_session)
+    old = {"knowledge_points": [{"tag": "原有标签"}], "difficulty_score": 7}
+    question = await make_question(db_session, **({} if legacy_pointer else old))
+    if legacy_pointer:
+        await update_question(db_session, question=question, values=old.copy(), identity=OPERATOR)
+    previous = (question.current_knowledge_assessment_id, question.current_difficulty_assessment_id)
+    run, _ = await claimed_run(db_session, question)
+    saved = await save_model_assessment(
+        db_session, run=run, knowledge_result={"entries": [KNOWLEDGE_ENTRY]},
+        difficulty_levels=dimension_levels("L2"), rubric=load_rubric_seed(),
+        rubric_version_id=rubric.id, taxonomy_version_id=taxonomy.id,
+    )
+    run.status = "succeeded"
+    await db_session.flush()
+    view = await queries.question_metadata_view(db_session, question.id)
+    for state in view["dimensions"].values():
+        assert state["latest_suggestion"]["id"] == saved.assessment.id
+        assert not state["stale"]
+    assert (question.current_knowledge_assessment_id, question.current_difficulty_assessment_id) == previous
+    question.solution_text = "补充完整解答，原建议已过期"
+    await db_session.flush()
+    assert await mark_metadata_stale(
+        db_session, question=question, reason="generated_solution_changed", verified_only=True,
+    ) == ()
+    view = await queries.question_metadata_view(db_session, question.id)
+    for state in view["dimensions"].values():
+        assert state["stale"] and not state["fresh_suggestion"]
+    assert question.knowledge_points == old["knowledge_points"]
+    assert question.difficulty_score == 7
+    assert view["projection"]["difficulty_score"] == 7
+    assert view["projection"]["knowledge_points"] == old["knowledge_points"]
+
+
 async def test_stale_legacy_projection_is_preserved_before_clear(
     monkeypatch, db_session
 ):
@@ -405,6 +465,7 @@ async def test_metadata_view_reports_applicability_and_run(monkeypatch, db_sessi
     question = await make_question(db_session)
 
     empty = await queries.question_metadata_view(db_session, question.id)
+    assert empty["analysis_enabled"] is True
     assert empty["has_metadata"] is False and empty["legacy"] is False
     assert empty["latest_run"] is None
     assert empty["dimensions"]["knowledge"]["applicability"] is None
@@ -497,6 +558,7 @@ async def test_run_creation_validates_scope_and_question(monkeypatch, db_session
 
 async def test_feature_switch_blocks_new_runs(db_session):
     question = await make_question(db_session)
+    assert (await queries.question_metadata_view(db_session, question.id))["analysis_enabled"] is False
     with pytest.raises(BusinessError) as caught:
         await jobs.create_run(
             db_session,

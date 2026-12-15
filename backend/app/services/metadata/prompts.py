@@ -44,22 +44,17 @@ def build_catalog_context(seed: CatalogSeed, *, limit_chars: int) -> CatalogCont
 
     lines = [
         f"# 目录版本 {seed.version_key}（{seed.title}）",
-        "每行格式：stable_id | 类别 | 名称 | 父级 | 课程范围 | 别名",
+        "各组共用组标题中的类别、课程范围。每行：stable_id|名称|父级|别名（空表示无）。",
     ]
+    groups: dict[tuple[str, str], list[str]] = {}
     for entry in seed.entries:
-        label = _CATEGORY_LABELS.get(entry.category, entry.category)
-        lines.append(
-            " | ".join(
-                [
-                    entry.stable_id,
-                    f"{entry.category}({label})",
-                    entry.name,
-                    entry.parent_stable_id or "-",
-                    entry.course_scope,
-                    "、".join(entry.aliases) if entry.aliases else "-",
-                ]
-            )
+        rows = groups.setdefault((entry.category, entry.course_scope), [])
+        rows.append(
+            "|".join((entry.stable_id, entry.name, entry.parent_stable_id or "", "、".join(entry.aliases)))
         )
+    for (category, scope), rows in groups.items():
+        lines.append(f"## {category}（{_CATEGORY_LABELS[category]}） / {scope}")
+        lines.extend(rows)
     text = "\n".join(lines)
     if len(text) > limit_chars:
         raise MetadataRunFailure(
@@ -76,8 +71,11 @@ def build_catalog_context(seed: CatalogSeed, *, limit_chars: int) -> CatalogCont
     )
 
 
-def analysis_system_prompt(*, dimension_keys: Sequence[str]) -> str:
-    dimensions = ", ".join(dimension_keys)
+def analysis_system_prompt(*, rubric: dict, source_refs: Sequence[str]) -> str:
+    levels = "\n".join(
+        f"{key}（{row['name']}）：" + "；".join(f"{level}={row['levels'][level]}" for level in DIFFICULTY_LEVELS)
+        for key, row in rubric.items()
+    )
     return (
         "你是高中数学题库的元数据分析器，只输出一个 JSON 对象（不要 Markdown 代码块、"
         "不要解释文字）。\n"
@@ -87,9 +85,12 @@ def analysis_system_prompt(*, dimension_keys: Sequence[str]) -> str:
         "知识点、方法、易错点必须使用目录里给出的 stable_id；找不到匹配就写入 "
         "unmapped_concepts，禁止编造 ID。\n"
         "难度只给出各维度等级或 uncertain，不要输出总分或难度标签（由后端按规则计算）。"
-        f"\n必须给出的维度：{dimensions}；等级取值：{'/'.join(DIFFICULTY_LEVELS)} 或 uncertain。\n"
-        "证据引用只能指向：步骤 ID、stem、options、answer、solution、figure:<位置>；"
-        "evidence_type 用 source（题面/解析直接可见）或 derived（模型推导）。\n"
+        f"\n逐项按以下量规判断，使用括号前的键：\n{levels}\n"
+        f"确定时 uncertain=false，level 为 {'/'.join(DIFFICULTY_LEVELS)} 之一；"
+        "不确定时 uncertain=true，level=null。各维 note 简述具体依据，不复述整段解法。\n"
+        "只做教学属性分析，不重写答案与详细解析；steps 保留能支撑判断的关键步骤。\n"
+        f"本题原始证据仅限：{', '.join(source_refs)}。evidence_refs 是数组，一项一个引用。"
+        "source 仅引用原始证据；模型推导标 derived，可引用上述证据或本轮实际步骤 ID。\n"
         f"issues[].type 取值：{', '.join(ISSUE_TYPES)}；severity 用 low/medium/high。\n"
         "输出结构：" + _ANALYSIS_SCHEMA
     )
