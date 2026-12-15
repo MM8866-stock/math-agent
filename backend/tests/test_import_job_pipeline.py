@@ -147,7 +147,7 @@ def test_reconciler_dispatches_queued_and_recoverable_running_jobs(
     }
 
 
-def test_reprocess_defers_relations_until_atomic_result_switch(sync_session_factory):
+def test_reprocess_defers_relations_until_atomic_result_switch(clean_business_tables, sync_session_factory):
     """校验重处理在结果原子切换前不落关联关系。"""
     with sync_session_factory() as session:
         batch = ImportBatch(

@@ -12,7 +12,13 @@ from app.database import get_async_session
 from app.models import AuditEvent, ImportBatch, ImportBatchDiscoveryStatus, Paper
 from app.tasks.discovery_tasks import get_zjw_discovery_dispatcher
 from app.utils.security import create_jwt_token
+from tests.committed_support import (  # noqa: F401
+    committed_case as _committed_case,
+    committed_module_baseline,
+)
 from tests.conftest import TestSessionLocal
+
+pytestmark = pytest.mark.usefixtures("committed_case")
 
 
 USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000021")

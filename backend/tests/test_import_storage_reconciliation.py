@@ -48,6 +48,7 @@ def _file_row_exists(session_factory, storage_key: str) -> bool:
 
 
 def test_reconciliation_removes_old_unreferenced_final_and_staging_only(
+    clean_business_tables,
     sync_session_factory,
     tmp_path,
     monkeypatch,
@@ -125,6 +126,7 @@ def test_reconciliation_removes_old_unreferenced_final_and_staging_only(
 
 
 def test_reconciliation_unlinks_matching_symlink_without_touching_target(
+    clean_business_tables,
     sync_session_factory,
     tmp_path,
     monkeypatch,

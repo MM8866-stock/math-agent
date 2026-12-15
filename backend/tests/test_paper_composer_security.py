@@ -753,6 +753,7 @@ async def test_snapshot_payload_figure_mismatch_blocks_save(
 
 
 async def test_question_figure_artifact_metadata_is_read_from_model(
+    clean_business_tables,
     composer_storage_root,
 ) -> None:
     """has_verified_stem 必须读取 ProcessingArtifact.artifact_metadata（属性名回归）。"""

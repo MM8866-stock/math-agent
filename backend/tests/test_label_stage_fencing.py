@@ -6,9 +6,6 @@ import asyncio
 import uuid
 
 import pytest
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import NullPool
 
 from app.models import ImportBatch, ImportJob, ImportJobStage, ImportJobStatus, ImportJobType, Paper
 from app.services.imports.control import retry_job
@@ -16,18 +13,19 @@ from app.services.imports.layout_config import mineru_layout_config
 from app.services.imports.stages import layout
 from app.services.imports.stages.prepare_pdf import ImportStageError, ImportStageSuperseded
 from app.utils.errors import BusinessError, ErrorCode
-from tests.conftest import TEST_DB_SYNC_URL, TestSessionLocal, USER_ID
+from tests import conftest
+from tests.committed_support import (  # noqa: F401
+    committed_case as _committed_case,
+    committed_module_baseline,
+)
+from tests.conftest import TestSessionLocal, USER_ID
 from tests.mineru_region_fixtures import ADMIN
 
 
 @pytest.fixture
-def sessions(setup_database):
-    """提供连接测试库的同步 sessionmaker，供各用例独立开会话验证租约与预算。"""
-    engine = create_engine(TEST_DB_SYNC_URL, poolclass=NullPool)
-    try:
-        yield sessionmaker(bind=engine, expire_on_commit=False)
-    finally:
-        engine.dispose()
+def sessions(committed_case):
+    """提供连接测试库的同步 sessionmaker，供各用例独立开会话验证租约与预算并在用例后清理。"""
+    return conftest._get_sync_session_factory()
 
 
 def _new_job(db, *, layout_config=None):

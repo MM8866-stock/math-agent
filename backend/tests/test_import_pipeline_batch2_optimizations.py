@@ -106,7 +106,9 @@ def test_reprocess_plan_relocate_only_allowed_for_mineru_region():
 
 
 @pytest.mark.asyncio
-async def test_relocate_reuses_verified_mineru_artifacts_and_skips_to_locating(db_session, monkeypatch):
+async def test_relocate_reuses_verified_mineru_artifacts_and_skips_to_locating(
+    clean_business_tables, db_session, monkeypatch
+):
     admin = Identity(user_id=uuid.UUID("00000000-0000-0000-0000-000000000001"), role=UserRole.admin)
     mineru_cfg = mineru_config_snapshot()
     pdf_sha = hashlib.sha256(b"fake-standard-pdf").hexdigest()

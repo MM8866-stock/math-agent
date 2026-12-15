@@ -922,7 +922,7 @@ async def test_payload_is_a_deep_freeze_of_the_question(db_session, storage_root
 
 
 async def test_snapshot_survives_source_question_and_file_deletion(
-    db_session, storage_root
+    clean_business_tables, db_session, storage_root
 ):
     Snapshot, Resource, SnapshotFigure = _composer_models()
     seed = await _seed(db_session, storage_root)
@@ -976,7 +976,9 @@ async def test_resource_delete_is_restricted_while_referenced(db_session, storag
     await db_session.rollback()
 
 
-async def test_snapshot_delete_cascades_figure_rows(db_session, storage_root):
+async def test_snapshot_delete_cascades_figure_rows(
+    clean_business_tables, db_session, storage_root
+):
     Snapshot, _, SnapshotFigure = _composer_models()
     seed = await _seed(db_session, storage_root)
     captured = await _capture(seed, db_session)

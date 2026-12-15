@@ -10,9 +10,7 @@ import uuid
 
 import pytest
 from cryptography.fernet import Fernet
-from sqlalchemy import create_engine, func, select, text
-from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import NullPool
+from sqlalchemy import func, select, text
 
 from app.models import (
     AuditEvent,
@@ -53,7 +51,11 @@ from app.services.questions.embeddings import (
     upsert_candidate_embeddings,
 )
 from app.services.secrets import encrypt_secret
-from tests.conftest import TEST_DB_SYNC_URL
+from tests import conftest
+from tests.committed_support import (  # noqa: F401
+    committed_case as _committed_case,
+    committed_module_baseline,
+)
 
 
 USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
@@ -62,16 +64,9 @@ TEST_SECRET_KEY = Fernet.generate_key().decode("ascii")
 
 
 @pytest.fixture
-def sync_session_factory(setup_database):
-    """提供绑定测试库的同步 session 工厂，并清理嵌入相关测试数据。"""
-    engine = create_engine(TEST_DB_SYNC_URL, poolclass=NullPool)
-    factory = sessionmaker(bind=engine, expire_on_commit=False)
-    try:
-        _truncate_embedding_test_data(engine)
-        yield factory
-    finally:
-        _truncate_embedding_test_data(engine)
-        engine.dispose()
+def sync_session_factory(committed_case):
+    """提供绑定测试库的同步 session 工厂，并由公共清理夹具重建隔离基线与用途控制种子。"""
+    return conftest._get_sync_session_factory()
 
 
 @pytest.fixture(autouse=True)
@@ -1107,12 +1102,14 @@ def test_heartbeat_renews_slow_remote_call_before_second_worker_claims(
 ):
     """校验慢速远端调用期间心跳续租，使第二个 worker 无法认领。"""
     started = threading.Event()
+    release = threading.Event()
     monkeypatch.setattr(embedding_stage, "ATTEMPT_LEASE_SECONDS", 1)
 
     class SlowGateway:
         async def embed(self, **_kwargs):
             started.set()
-            await asyncio.sleep(2.2)
+            while not release.is_set():
+                await asyncio.sleep(0.05)
             return {"data": [{"index": 0, "embedding": VECTOR}]}
 
     def client_factory(config):
@@ -1128,13 +1125,16 @@ def test_heartbeat_renews_slow_remote_call_before_second_worker_claims(
 
     with ThreadPoolExecutor(max_workers=1) as executor:
         future = executor.submit(run_in_worker)
-        assert started.wait(timeout=2)
-        threading.Event().wait(1.25)
-        with sync_session_factory() as second_session:
-            with pytest.raises(ImportStageError) as raised:
-                _claim(second_session, job_id)
+        try:
+            assert started.wait(timeout=2)
+            threading.Event().wait(1.25)
+            with sync_session_factory() as second_session:
+                with pytest.raises(ImportStageError) as raised:
+                    _claim(second_session, job_id)
 
-        assert raised.value.code == "EMBEDDING_IN_PROGRESS"
+            assert raised.value.code == "EMBEDDING_IN_PROGRESS"
+        finally:
+            release.set()
         future.result(timeout=5)
 
 
@@ -1247,14 +1247,3 @@ def _add_question_embedding_with_vector(
         )
     )
     return question
-
-
-def _truncate_embedding_test_data(engine) -> None:
-    with engine.begin() as connection:
-        connection.execute(
-            text(
-                "TRUNCATE audit_events, question_embeddings, question_candidates, "
-                "questions, model_bindings, model_providers, import_jobs, "
-                "papers, import_batches CASCADE"
-            )
-        )
