@@ -522,3 +522,29 @@ export async function updateZjwImportConcurrency(payload: ZjwImportConcurrencyUp
   const { data } = await api.put<ZjwImportConcurrencyDto>('/settings/zjw-import-concurrency', payload)
   return data
 }
+
+/** AI 主识别与导入 AI 审核的单卷并发配置；上限由后端返回。 */
+export interface AiConcurrencyDto {
+  recognition_concurrency: number
+  review_concurrency: number
+  recognition_max: number
+  review_max: number
+}
+
+/** 仅包含发生变化的并发项；未提供的字段保持原值。 */
+export interface AiConcurrencyUpdateDto {
+  recognition_concurrency?: number
+  review_concurrency?: number
+}
+
+/** 读取 AI 主识别与导入 AI 审核并发配置。 */
+export async function getAiConcurrency(signal?: AbortSignal) {
+  const { data } = await api.get<AiConcurrencyDto>('/settings/ai-concurrency', { signal })
+  return data
+}
+
+/** 更新 AI 主识别与/或导入 AI 审核并发配置，仅提交变动字段。 */
+export async function updateAiConcurrency(payload: AiConcurrencyUpdateDto) {
+  const { data } = await api.put<AiConcurrencyDto>('/settings/ai-concurrency', payload)
+  return data
+}
