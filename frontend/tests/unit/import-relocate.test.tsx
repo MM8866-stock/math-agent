@@ -160,6 +160,8 @@ describe('重新定位（relocate）入口与弹窗', () => {
     })
     const confirm = screen.getByRole('button', { name: '确认重新定位' })
     await waitFor(() => expect(confirm).toBeEnabled())
+    expect(screen.getByRole('radio', { name: /使用当前配置/ })).toBeChecked()
+    fireEvent.click(screen.getByRole('radio', { name: '沿用原配置' }))
 
     fireEvent.click(confirm)
     await waitFor(() => {
