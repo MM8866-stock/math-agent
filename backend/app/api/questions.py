@@ -3,7 +3,7 @@
 import uuid
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Query, Response, status
+from fastapi import APIRouter, Depends, Query, Request, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import Identity, get_current_identity, require_admin
@@ -11,6 +11,7 @@ from app.database import get_async_session
 from app.models import Question, QuestionQuality, QuestionType
 from app.schemas.question import QuestionPatch
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from app.services.papers.pilot import attach_question_pilot_solution
 from app.services.question_processing import jobs as processing_jobs
 from app.tasks.question_processing_tasks import try_dispatch
 from app.utils.errors import BusinessError, ErrorCode
@@ -102,12 +103,28 @@ async def question_list(
 @router.get("/{question_id}")
 async def get_question(
     question_id: uuid.UUID,
+    request: Request,
+    response: Response,
+    paper_id: uuid.UUID | None = None,
+    source_order: int | None = Query(None, gt=0),
     identity: Identity = Depends(get_current_identity),
     db: AsyncSession = Depends(get_async_session),
 ):
     """返回单道题目详情。"""
-    del identity
-    return await question_detail(db, question_id)
+    if source_order is not None and paper_id is None:
+        raise BusinessError(ErrorCode.VALIDATION_ERROR, "source_order 仅可随 paper_id 指定")
+    result = await question_detail(db, question_id)
+    response.headers["Cache-Control"] = "private, no-store"
+    await attach_question_pilot_solution(
+        db,
+        question_id,
+        result,
+        identity,
+        request.client.host if request.client else None,
+        paper_id=paper_id,
+        source_order=source_order,
+    )
+    return result
 
 
 @router.get("/{question_id}/solution-sources")

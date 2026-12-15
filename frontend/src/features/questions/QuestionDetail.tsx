@@ -16,7 +16,7 @@ import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { QuestionFigures, QuestionOptions, questionFigures } from '@/components/QuestionContent'
 import { questionPresentation } from '@/components/QuestionPresentation'
 import { DetailSkeleton } from '@/components/Skeleton'
-import type { DuplicateCandidateDto, QuestionDto, QuestionPaperDto, QuestionPatchDto } from '@/lib/api'
+import type { DuplicateCandidateDto, QuestionDetailParams, QuestionDto, QuestionPaperDto, QuestionPatchDto } from '@/lib/api'
 import {
   API_BASE_URL,
   deleteQuestion,
@@ -38,17 +38,62 @@ import { SolutionViews, type SolutionEntry } from './SolutionViews'
 /** 题目详情入参：题目 ID 与可选的来源试卷 ID（用于返回跳转）。 */
 interface QuestionDetailProps extends SolutionEntry {
   questionId: string
+  /** 路由层检测到空值或重复数组等非法来源参数时显式标明，避免降级为宽泛匹配。 */
+  invalidPilotSource?: boolean
 }
 
-/** 切题时在渲染新内容前卸载旧题的请求、展开状态和图片。 */
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+type PilotSourceResolution =
+  | { kind: 'default' }
+  | { kind: 'scoped'; params: QuestionDetailParams }
+  | { kind: 'invalid' }
+
+/** 区分来源缺省、合法限定与非法来源；仅合法 UUID 与正安全整数传给后端，非法来源不降级为宽泛匹配。 */
+function resolvePilotSource(
+  fromPaperId: string | undefined,
+  sourceOrder: string | undefined,
+  invalidPilotSource?: boolean,
+): PilotSourceResolution {
+  if (invalidPilotSource) return { kind: 'invalid' }
+  const hasPaper = fromPaperId !== undefined
+  const hasOrder = sourceOrder !== undefined
+  if (!hasPaper && !hasOrder) return { kind: 'default' }
+  if (!hasPaper || !UUID_PATTERN.test(fromPaperId)) return { kind: 'invalid' }
+  if (!hasOrder) return { kind: 'scoped', params: { paper_id: fromPaperId } }
+  if (!/^[1-9]\d*$/.test(sourceOrder)) return { kind: 'invalid' }
+  const order = Number(sourceOrder)
+  if (!Number.isSafeInteger(order)) return { kind: 'invalid' }
+  return { kind: 'scoped', params: { paper_id: fromPaperId, source_order: order } }
+}
+
+function applyPilotSource(question: QuestionDto, source: PilotSourceResolution): QuestionDto {
+  return source.kind === 'invalid' ? { ...question, pilot_solution: null } : question
+}
+
+/** 切题或切换来源卷/题序时在渲染新内容前卸载旧状态、请求、展开状态和图片，防止跨来源串显。 */
 export function QuestionDetail(props: QuestionDetailProps) {
-  return <QuestionDetailContent key={props.questionId} {...props} />
+  const scopeKey = JSON.stringify([
+    props.questionId,
+    props.fromPaperId === undefined ? null : props.fromPaperId,
+    props.sourceOrder === undefined ? null : props.sourceOrder,
+    Boolean(props.invalidPilotSource),
+  ])
+  return <QuestionDetailContent key={scopeKey} {...props} />
 }
 
-function QuestionDetailContent({ questionId, ...entry }: QuestionDetailProps) {
-  const { fromPaperId } = entry
+function QuestionDetailContent({
+  questionId,
+  fromPaperId,
+  sourceOrder,
+  solutionView,
+  solutionSourceId,
+  invalidPilotSource,
+}: QuestionDetailProps) {
+  const entry: SolutionEntry = { fromPaperId, sourceOrder, solutionView, solutionSourceId }
   const user = useCurrentUser()
   const questionRef = useRef<HTMLElement>(null)
+  const mountedRef = useRef(true)
   const [metadataActions, setMetadataActions] = useState<HTMLDivElement | null>(null)
   const [metadataActive, setMetadataActive] = useState(false)
   const [processingActive, setProcessingActive] = useState(false)
@@ -66,16 +111,25 @@ function QuestionDetailContent({ questionId, ...entry }: QuestionDetailProps) {
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  useEffect(() => {
     let cancelled = false
+    const pilotSource = resolvePilotSource(fromPaperId, sourceOrder, invalidPilotSource)
+    const params = pilotSource.kind === 'scoped' ? pilotSource.params : undefined
     const initialize = async () => {
       try {
         const [questionResult, paperResult, duplicateResult] = await Promise.all([
-          getQuestion(questionId),
+          getQuestion(questionId, params),
           getQuestionPapers(questionId),
           getQuestionDuplicateCandidates(questionId),
         ])
         if (cancelled) return
-        setQuestion(questionResult)
+        setQuestion(applyPilotSource(questionResult, pilotSource))
         setPapers(paperResult.items)
         setDuplicates(duplicateResult.items)
       } catch (loadError) {
@@ -88,24 +142,30 @@ function QuestionDetailContent({ questionId, ...entry }: QuestionDetailProps) {
     return () => {
       cancelled = true
     }
-  }, [questionId])
+  }, [questionId, fromPaperId, sourceOrder, invalidPilotSource])
 
   const refreshQuestion = useCallback(async () => {
-    const updated = await getQuestion(questionId)
+    const pilotSource = resolvePilotSource(fromPaperId, sourceOrder, invalidPilotSource)
+    const params = pilotSource.kind === 'scoped' ? pilotSource.params : undefined
+    const updated = applyPilotSource(await getQuestion(questionId, params), pilotSource)
+    if (!mountedRef.current) return
     setQuestion((current) => current?.id === updated.id && updated.version >= current.version ? updated : current)
-  }, [questionId])
+  }, [questionId, fromPaperId, sourceOrder, invalidPilotSource])
 
   const save = async (payload: QuestionPatchDto) => {
     setSaving(true)
     setError(null)
     try {
-      setQuestion(await updateQuestion(questionId, payload))
+      const pilotSource = resolvePilotSource(fromPaperId, sourceOrder, invalidPilotSource)
+      const updated = applyPilotSource(await updateQuestion(questionId, payload), pilotSource)
+      if (!mountedRef.current) return
+      setQuestion(updated)
       setEditing(null)
       toast.success('题目修改已保存')
     } catch (saveError) {
-      setError(toErrorView(saveError).message)
+      if (mountedRef.current) setError(toErrorView(saveError).message)
     } finally {
-      setSaving(false)
+      if (mountedRef.current) setSaving(false)
     }
   }
 

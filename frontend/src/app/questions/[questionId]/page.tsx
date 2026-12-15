@@ -21,6 +21,9 @@ export default async function QuestionPage({
 }) {
   const [{ questionId }, { fromPaper, solutionView, solutionSourceId, sourceOrder }] = await Promise.all([params, searchParams])
   const fromPaperId = typeof fromPaper === 'string' && fromPaper ? fromPaper : undefined
+  const invalidPilotSource =
+    (fromPaper !== undefined && (typeof fromPaper !== 'string' || !fromPaper)) ||
+    (sourceOrder !== undefined && typeof sourceOrder !== 'string')
   const view = solutionView === 'original' || solutionView === 'ai' ? solutionView : undefined
   return (
     <QuestionDetail
@@ -29,6 +32,7 @@ export default async function QuestionPage({
       solutionView={view}
       solutionSourceId={typeof solutionSourceId === 'string' ? solutionSourceId : undefined}
       sourceOrder={typeof sourceOrder === 'string' ? sourceOrder : undefined}
+      invalidPilotSource={invalidPilotSource || undefined}
     />
   )
 }

@@ -12,6 +12,15 @@ import { scopeLabel } from '@/lib/view-models/question-processing'
 
 const BUTTON = 'rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium hover:bg-slate-50 disabled:opacity-50'
 const ACTIVE = new Set(['queued', 'running'])
+const AI_SOLUTION_FIELDS = ['answer', 'analysis', 'solution', 'key_point'] as const
+
+function hasVerifiedHistoricalAi(question: QuestionDto) {
+  return AI_SOLUTION_FIELDS.some((key) => {
+    const text = question[`${key}_text`]
+    const entry = question.content_provenance?.[key]
+    return Boolean(text?.trim() && entry?.source === 'ai_generated' && typeof entry.content_hash === 'string' && entry.content_hash.trim())
+  })
+}
 
 /** AI 生成流程。会话按题目/版本隔离，不因切题保留弹窗、错误或在途响应。 */
 export function QuestionProcessingPanel(props: ProcessingProps) {
@@ -162,7 +171,15 @@ function ProcessingSession({ question, onQuestionChanged, children, expanded = t
     {shouldReload && !error && <p role="status" className="text-sm text-slate-500">正在同步题目…</p>}
     {versionChanged && (!shouldReload || error) && <p role="alert" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">题目已被其他操作更新，请刷新整个详情页后再生成。</p>}
     {notice && active && <p role="status" className="text-sm text-amber-800">{notice}</p>}
-    {visible?.status === 'pending' && <p className="text-sm text-slate-500">此题尚未生成 AI 答案。打开页面不会触发模型调用。</p>}
+    {visible?.status === 'pending' && (
+      <p className="text-sm text-slate-500">
+        {question.pilot_solution
+          ? '已有导入 AI 解析；题库暂无正式生成任务，打开页面不会触发模型调用。'
+          : hasVerifiedHistoricalAi(question)
+            ? '已有历史 AI 解答；题库暂无正式生成任务，打开页面不会触发模型调用。'
+            : '此题尚未生成 AI 答案。打开页面不会触发模型调用。'}
+      </p>
+    )}
     {failed && visible && <p role="alert" className="rounded-lg bg-rose-50 p-3 text-sm text-rose-700">生成失败。{run?.error_message}{run?.model?.timeout_seconds != null && `（模型超时设置 ${run.model.timeout_seconds} 秒）`} <Link href={visible.settings_url} className="underline">前往模型服务中心</Link></p>}
     <section hidden={!expanded} aria-label="AI 生成流程" className="space-y-4">
     {historical && <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800"><strong>结果已过期</strong>。以下为旧输入的历史结果，请根据当前题目重新生成。</p>}

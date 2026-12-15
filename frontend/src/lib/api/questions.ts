@@ -8,6 +8,7 @@ import type {
   DuplicateCandidateDto,
   PaginatedResponse,
   QuestionDeletionResultDto,
+  QuestionDetailParams,
   QuestionDto,
   QuestionListParams,
   QuestionPaperDto,
@@ -26,9 +27,20 @@ export async function listQuestions(params: QuestionListParams = {}) {
   return data
 }
 
-/** 获取单个题目详情。 */
-export async function getQuestion(questionId: string) {
-  const { data } = await api.get<QuestionDto>(`/questions/${questionId}`)
+/** 获取单个题目详情，可选按来源试卷与卷内题序限定导入 AI 解析。 */
+export async function getQuestion(questionId: string, params?: QuestionDetailParams) {
+  const query = params?.paper_id
+    ? definedParams({
+      paper_id: params.paper_id,
+      ...(params.source_order !== undefined && Number.isSafeInteger(params.source_order) && params.source_order > 0
+        ? { source_order: params.source_order }
+        : {}),
+    })
+    : undefined
+  const { data } = await api.get<QuestionDto>(
+    `/questions/${encodeURIComponent(questionId)}`,
+    query && Object.keys(query).length ? { params: query } : undefined,
+  )
   return data
 }
 

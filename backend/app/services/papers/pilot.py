@@ -211,11 +211,18 @@ def _reading_note(paper_id: UUID, entry: _Entry, hint: _ReadingHint, question: Q
     return {"courseScope": scope, "provenance": provenance}
 
 
+def _pilot_eligible(identity: Identity, host: str | None) -> bool:
+    return (
+        identity.role is UserRole.admin
+        and host == "127.0.0.1"
+        and settings.ENV.strip().lower() == "development"
+        and os.environ.get("AUTH_BYPASS_FOR_TEST", settings.AUTH_BYPASS_FOR_TEST) != "1"
+    )
+
+
 async def attach_pilot_solutions(db, paper_id: UUID, items: list[dict], identity: Identity, host: str | None) -> None:
     """只接受本机开发端的已认证管理员，并以该管理员自己的目录为授权边界。"""
-    if (identity.role is not UserRole.admin or host != "127.0.0.1"
-            or settings.ENV.strip().lower() != "development"
-            or os.environ.get("AUTH_BYPASS_FOR_TEST", settings.AUTH_BYPASS_FOR_TEST) == "1"):
+    if not _pilot_eligible(identity, host):
         return
     bundle = await asyncio.to_thread(_read_bundle, identity.user_id, paper_id)
     if not bundle:
@@ -263,3 +270,69 @@ async def attach_pilot_solutions(db, paper_id: UUID, items: list[dict], identity
         if hint := hints.get(order):
             if note := _reading_note(paper_id, entry, hint, question, snap):
                 item["pilot_reading"] = note
+
+
+async def attach_question_pilot_solution(
+    db,
+    question_id: UUID,
+    detail: dict,
+    identity: Identity,
+    host: str | None,
+    *,
+    paper_id: UUID | None = None,
+    source_order: int | None = None,
+) -> None:
+    """按本题实际关联试卷复用按卷试评校验，仅在来源精确匹配或唯一有效时附加只读展示。"""
+    if (
+        not _pilot_eligible(identity, host)
+        or (source_order is not None and (paper_id is None or source_order <= 0))
+        or detail.get("id") not in (question_id, str(question_id))
+        or detail.get("quality_status") != QuestionQuality.active.value
+    ):
+        return
+    statement = (
+        select(
+            PaperQuestion.paper_id,
+            PaperQuestion.source_order,
+            PaperQuestion.question_no,
+            Question.stem_text,
+            Question.version,
+        )
+        .join(Question, Question.id == PaperQuestion.question_id)
+        .where(
+            PaperQuestion.question_id == question_id,
+            Question.quality_status == QuestionQuality.active,
+        )
+        .order_by(PaperQuestion.paper_id, PaperQuestion.source_order)
+    )
+    if paper_id is not None:
+        statement = statement.where(PaperQuestion.paper_id == paper_id)
+        if source_order is not None:
+            statement = statement.where(PaperQuestion.source_order == source_order)
+    by_paper: dict[UUID, list[dict]] = {}
+    detail_stem = detail.get("stem_text")
+    detail_version = detail.get("version")
+    for occ_paper_id, order, number, stem_text, version in (await db.execute(statement)).all():
+        if version != detail_version:
+            continue
+        stripped = strip_original_question_no(stem_text, number)
+        if detail_stem not in (stem_text, stripped):
+            continue
+        by_paper.setdefault(occ_paper_id, []).append(
+            {
+                "question_id": question_id,
+                "source_order": order,
+                "question_no": number,
+                "stem_text": stripped,
+            }
+        )
+    matched: list[dict] = []
+    for occ_paper_id, probes in by_paper.items():
+        await attach_pilot_solutions(db, occ_paper_id, probes, identity, host)
+        for probe in probes:
+            if "pilot_solution" in probe:
+                matched.append(probe["pilot_solution"])
+                if len(matched) > 1:
+                    return
+    if len(matched) == 1:
+        detail["pilot_solution"] = matched[0]

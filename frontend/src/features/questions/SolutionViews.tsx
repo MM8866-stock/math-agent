@@ -8,6 +8,7 @@ import { QuestionFigures, questionFigures } from '@/components/QuestionContent'
 import { questionPresentation } from '@/components/QuestionPresentation'
 import { API_BASE_URL, getQuestionSolutionSources, type QuestionDto, type QuestionSolutionSourcesDto } from '@/lib/api'
 import { useAuth } from '@/lib/auth/AuthProvider'
+import { ImportedPilotSolution } from './ImportedPilotSolution'
 import { QuestionProcessingPanel } from './QuestionProcessingPanel'
 
 export const solutionViews = [
@@ -37,7 +38,9 @@ export function SolutionViews({ question, entry, onQuestionChanged, metadataActi
   metadataActive: boolean; onActiveChange: (active: boolean) => void; metadataActionsRef: (element: HTMLDivElement | null) => void
   question: QuestionDto; entry: SolutionEntry; onQuestionChanged: () => Promise<void>
 }) {
-  const [view, setView] = useState(entry.solutionView)
+  const [selection, setSelection] = useState<SolutionEntry['solutionView'] | 'closed'>()
+  const defaultView = entry.solutionView ?? (question.pilot_solution ? 'ai' : undefined)
+  const view = selection === undefined ? defaultView : selection === 'closed' ? undefined : selection
   const [sources, setSources] = useState<QuestionSolutionSourcesDto | null>(null)
   const [failed, setFailed] = useState(false)
   const [selectedId, setSelectedId] = useState<string>()
@@ -64,7 +67,7 @@ export function SolutionViews({ question, entry, onQuestionChanged, metadataActi
             aria-expanded={view === value}
             aria-pressed={view === value}
             onClick={() => {
-              setView(view === value ? undefined : value)
+              setSelection(view === value ? 'closed' : value)
             }}
             className="inline-flex items-center justify-center gap-1 rounded-lg border border-slate-300 px-2 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 aria-pressed:border-blue-700 aria-pressed:bg-blue-50 aria-pressed:text-blue-800 sm:px-4"
           >
@@ -91,8 +94,9 @@ export function SolutionViews({ question, entry, onQuestionChanged, metadataActi
           <StructuredSolution question={question} view={view} sources={sources} />
         </div>
       )}
+      {view === 'ai' && question.pilot_solution ? <ImportedPilotSolution pilot={question.pilot_solution} /> : null}
       <QuestionProcessingPanel question={question} onQuestionChanged={onQuestionChanged}
-        expanded={view === 'ai'} onExpand={() => setView('ai')} metadataActive={metadataActive}
+        expanded={view === 'ai'} onExpand={() => setSelection('ai')} metadataActive={metadataActive}
         onActiveChange={onActiveChange} metadataActionsRef={metadataActionsRef}>
         {(appliedFields) => view === 'ai' && <StructuredSolution question={question} view={view} sources={sources} exclude={appliedFields} />}
       </QuestionProcessingPanel>

@@ -378,6 +378,56 @@ export interface PaperPatchDto {
   exam_type?: string | null
 }
 
+/** 试评/导入 AI 解析中的知识点或方法条目。 */
+export interface PaperPilotTopic {
+  name: string
+  note: string
+}
+
+/** 试评/导入 AI 解析中的八维难度单项。 */
+export interface PaperPilotDimension {
+  key: string
+  name: string
+  level: string | null
+  score: number | null
+  max_score: number
+  note: string
+  evidence_ref: string
+}
+
+/** 试评/导入 AI 解析的修订解析。 */
+export interface PaperPilotCorrection {
+  title: string
+  problem: string
+  fix: string
+  explanation: string
+  verification: string
+}
+
+/** 试卷与单题详情共用的导入 AI（试评）解析结构。 */
+export interface PaperPilotSolution {
+  n: number
+  batch: string
+  version: number
+  answer: string
+  entry: string
+  steps: string[]
+  verification: string
+  pitfall: string
+  recheck: string
+  knowledge: (PaperPilotTopic & { role: string })[]
+  methods: PaperPilotTopic[]
+  difficulty: PaperPilotDimension[]
+  score: number | null
+  correction: PaperPilotCorrection | null
+  review_owner: string | null
+  review_reasons: string[]
+  options_json: unknown
+  answer_text: string | null
+  solution_text: string | null
+  figures: QuestionFigureDto[]
+}
+
 /** 试卷详情页的题目条目：题号、类型与质量/重复状态。 */
 export interface PaperQuestionDto {
   question_id: UUID
@@ -392,6 +442,7 @@ export interface PaperQuestionDto {
   candidate_id: UUID | null
   candidate_status: string | null
   duplicate_of_question_id: UUID | null
+  pilot_solution?: PaperPilotSolution | null
 }
 
 /** 试卷的一条处理历史记录，用于历史结果列表与删除入口。 */
@@ -793,6 +844,14 @@ export interface QuestionDto {
   content_fingerprint?: string
   knowledge_points?: unknown
   processing_status?: ProcessingStatus
+  /** 单题唯一可确认或按来源卷/题序命中的有效导入 AI 解析；缺失或 null 表示无。 */
+  pilot_solution?: PaperPilotSolution | null
+}
+
+/** 单题详情的可选来源限定参数；source_order 仅随 paper_id 生效。 */
+export interface QuestionDetailParams {
+  paper_id?: UUID
+  source_order?: number
 }
 
 export type ProcessingStatus = 'pending' | 'queued' | 'running' | 'ready' | 'needs_review' | 'failed' | 'stale'
