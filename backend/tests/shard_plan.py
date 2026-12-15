@@ -265,13 +265,13 @@ def assign_modules(
 
 
 def _is_teardown_error_element(element: ET.Element) -> bool:
-    message = (element.attrib.get("message") or "").lower()
-    return "teardown" in message
+    message = (element.attrib.get("message") or "").strip().lower()
+    return message.startswith("failed on teardown")
 
 
 def _is_setup_error_element(element: ET.Element) -> bool:
-    message = (element.attrib.get("message") or "").lower()
-    return "setup" in message
+    message = (element.attrib.get("message") or "").strip().lower()
+    return message.startswith("failed on setup")
 
 
 def _resolve_testcase_target(
@@ -648,7 +648,11 @@ def verify_execution(
     missing = dict(sorted(rem_collected.items()))
     extra = dict(sorted(rem_executed.items()))
 
-    matched_canonical_keys = {entry["canonical_key"] for entry in dynamic_id_matches}
+    canonical_collected_counts = Counter(
+        key
+        for nid in collected_nodeids
+        if (key := _canonicalize_verified_dynamic_nodeid(nid)) is not None
+    )
     canonical_executed_counts = Counter(
         key
         for nid in executed_nodeids
@@ -660,7 +664,11 @@ def verify_execution(
             duplicates[nid] = count
     for nid in extra:
         key = _canonicalize_verified_dynamic_nodeid(nid)
-        if key is not None and key in matched_canonical_keys and canonical_executed_counts[key] > 1:
+        if (
+            key is not None
+            and canonical_executed_counts[key] > 1
+            and canonical_executed_counts[key] > canonical_collected_counts.get(key, 0)
+        ):
             duplicates[nid] = canonical_executed_counts[key]
 
     if junit_summary is not None:

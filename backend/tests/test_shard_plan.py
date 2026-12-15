@@ -123,7 +123,10 @@ def test_junit_parser_ignores_inflated_header_and_tracks_teardown_errors(tmp_pat
         '<failure message="assert False">tb</failure>'
         "</testcase>"
         '<testcase classname="tests.test_alpha.TestSuite" name="test_fail_and_td" time="0.100">'
-        '<error message="failed on teardown with &quot;RuntimeError: cleanup&quot;">tb</error>'
+        '<error message="failed on teardown with &quot;RuntimeError: setup_database leaked&quot;">tb</error>'
+        "</testcase>"
+        '<testcase classname="tests.test_alpha.TestSuite" name="test_setup_only" time="0.200">'
+        '<error message="failed on setup with &quot;RuntimeError: teardown_hook failed&quot;">tb</error>'
         "</testcase>"
         "</testsuite></testsuites>",
         encoding="utf-8",
@@ -134,18 +137,28 @@ def test_junit_parser_ignores_inflated_header_and_tracks_teardown_errors(tmp_pat
         known_modules={"tests/unit/test_native_settings.py", "tests/test_alpha.py"},
     )
     assert summary.header_tests == 15
-    assert summary.actual_testcases == 3
-    assert summary.total_seconds == pytest.approx(2.25)
+    assert summary.actual_testcases == 4
+    assert summary.total_seconds == pytest.approx(2.45)
     assert summary.module_seconds["tests/unit/test_native_settings.py"] == pytest.approx(1.25)
-    assert summary.module_seconds["tests/test_alpha.py"] == pytest.approx(1.0)
+    assert summary.module_seconds["tests/test_alpha.py"] == pytest.approx(1.2)
     assert summary.passed == 1
     assert summary.failed == 1
     assert summary.teardown_errors == 2
+    assert summary.setup_errors == 1
     assert summary.executed_nodeids == (
         "tests/unit/test_native_settings.py::test_ok[a]",
         "tests/test_alpha.py::TestSuite::test_td_only",
         "tests/test_alpha.py::TestSuite::test_fail_and_td",
+        "tests/test_alpha.py::TestSuite::test_setup_only",
     )
+    verify_res = verify_execution(
+        list(summary.executed_nodeids),
+        summary.executed_nodeids,
+        junit_summary=summary,
+    )
+    assert verify_res.ok is True
+    assert verify_res.duplicates == {}
+    assert verify_res.teardown_errors == 2
 
 
 def test_collection_plugin_env_gate_and_error_refusal(tmp_path: Path, monkeypatch):
@@ -429,3 +442,19 @@ def test_verify_handles_only_verified_dynamic_param_ids():
     assert unverified.ok is False
     assert unverified.missing == {unverified_col: 1}
     assert unverified.extra == {unverified_exe: 1}
+
+    # 混合精确命中 + 动态 ID 重复执行必须同时出现在 extra 与 duplicates
+    mixed_dup = verify_execution([pdf_col], [pdf_col, pdf_exe])
+    assert mixed_dup.ok is False
+    assert mixed_dup.extra == {pdf_exe: 1}
+    assert mixed_dup.duplicates == {pdf_exe: 2}
+
+    # 两次均发生动态 ID 漂移的重复执行同样计入 duplicates
+    pdf_exe2 = (
+        "tests/test_import_file_api.py::test_invalid_pdf_creates_no_business_rows"
+        "[paper.pdf-application/pdf-/Title(broken-xref)/ID[<EEEE5555><FFFF6666>]-INVALID_FILE]"
+    )
+    drifted_dup = verify_execution([pdf_col], [pdf_exe, pdf_exe2])
+    assert drifted_dup.ok is False
+    assert drifted_dup.extra == {pdf_exe2: 1}
+    assert drifted_dup.duplicates == {pdf_exe2: 2}
