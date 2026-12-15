@@ -31,6 +31,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import subprocess
@@ -41,6 +42,46 @@ TESTS_DIR = Path(__file__).resolve().parent
 BACKEND = TESTS_DIR.parent
 CHILD = TESTS_DIR / "import_embedding_ownership_probe.py"
 TIMEOUT_SECONDS = 120
+
+_ALL_SCENARIOS = (
+    "terminal_job",
+    "baseline",
+    "duplicate_dispatch",
+    "stale_publish_vs_replacement",
+    "owner_only_publish",
+    "owner_only_failure_importstage",
+    "owner_only_failure_embedding",
+    "owner_only_failure_repository",
+    "owner_only_failure_unclassified",
+    "owner_only_lease_renewal",
+    "failure_commit_window_retry",
+    "claim_binding_error",
+    "persist_failure_commit_error_with_replacement",
+    "persist_failure_lock_error_with_replacement",
+    "persist_failure_commit_error_visible",
+    "generic_importstage_error",
+    "codes_compat",
+    "model_error_control",
+    "unclassified_error_control",
+    "response_invalid_control",
+    "cancel_during_flight",
+    "successor_stage_advanced",
+    "reopened_claim_control",
+    "owner_only_lease_renewal_via_client",
+    "lease_renewal_after_token_rotation",
+    "cancel_during_flight_with_recovery_marker",
+    "claim_failure_commit_error_with_replacement",
+    "claim_failure_commit_error_visible",
+    "claim_failure_flush_error_visible",
+    "pending_lock_failure_with_replacement",
+    "renew_guard_successor_stage",
+    "renew_guard_job_failed",
+    "renew_guard_owner_mismatch",
+    "renew_guard_reopened",
+    "cancel_with_invalid_recovery_hash",
+    "cancel_with_invalid_recovery_candidates",
+)
+_BATCH_CACHE: dict[str, dict] | None = None
 
 
 def _child_env() -> dict[str, str]:
@@ -56,9 +97,17 @@ def _child_env() -> dict[str, str]:
     }
 
 
-def run_payload(name: str) -> dict:
+def _validate_payload(name: str, payload: dict) -> dict:
+    assert payload["ok"] is True, payload.get("error", "probe child reported failure")
+    assert payload["scenario"] == name
+    assert payload["guards"]["audit_hook"].startswith("socket/subprocess")
+    assert payload["guards"]["module_loading"].startswith("normal package import")
+    return payload
+
+
+def _run_probe_batch(scenarios: tuple[str, ...]) -> dict[str, dict]:
     completed = subprocess.run(
-        [sys.executable, "-I", "-B", str(CHILD), name],
+        [sys.executable, "-I", "-B", str(CHILD), "--batch", *scenarios],
         cwd=str(BACKEND),
         env=_child_env(),
         capture_output=True,
@@ -66,14 +115,35 @@ def run_payload(name: str) -> dict:
         timeout=TIMEOUT_SECONDS,
     )
     assert completed.returncode == 0, (
-        f"probe child failed (exit {completed.returncode})\n"
+        f"probe batch child failed (exit {completed.returncode})\n"
         f"stderr:\n{completed.stderr[-4000:]}"
     )
-    payload = json.loads(completed.stdout)
-    assert payload["ok"] is True, payload.get("error", "probe child reported failure")
-    assert payload["guards"]["audit_hook"].startswith("socket/subprocess")
-    assert payload["guards"]["module_loading"].startswith("normal package import")
-    return payload
+    wrapper = json.loads(completed.stdout)
+    assert wrapper.get("batch") is True
+    results = wrapper["results"]
+    assert set(results) == set(scenarios)
+    return {name: _validate_payload(name, results[name]) for name in scenarios}
+
+
+def run_payload(name: str, *, fresh: bool = False) -> dict:
+    global _BATCH_CACHE
+    if fresh or name not in _ALL_SCENARIOS:
+        completed = subprocess.run(
+            [sys.executable, "-I", "-B", str(CHILD), name],
+            cwd=str(BACKEND),
+            env=_child_env(),
+            capture_output=True,
+            text=True,
+            timeout=TIMEOUT_SECONDS,
+        )
+        assert completed.returncode == 0, (
+            f"probe child failed (exit {completed.returncode})\n"
+            f"stderr:\n{completed.stderr[-4000:]}"
+        )
+        return _validate_payload(name, json.loads(completed.stdout))
+    if _BATCH_CACHE is None:
+        _BATCH_CACHE = _run_probe_batch(_ALL_SCENARIOS)
+    return copy.deepcopy(_BATCH_CACHE[name])
 
 
 def run_scenario(name: str) -> dict:
@@ -723,3 +793,28 @@ def test_cancel_does_not_bypass_recovery_candidate_invalidation() -> None:
     _assert_cancel_does_not_bypass_invalidation(
         "cancel_with_invalid_recovery_candidates"
     )
+
+
+def test_probe_isolation_between_scenarios() -> None:
+    """批量模式在同一 -I -B 子进程内连续运行改写全局 seam/UPSSERTS 的场景，互不污染。"""
+    order = (
+        "successor_stage_advanced",
+        "baseline",
+        "duplicate_dispatch",
+        "model_error_control",
+        "claim_binding_error",
+    )
+    batch = _run_probe_batch(order)
+    assert batch["baseline"]["provenance"]["types"]["runner_is_run_embedding"] is True
+    assert batch["baseline"]["observed"]["result"] is True
+    assert len(batch["baseline"]["observed"]["upserts"]) == 1
+    assert batch["duplicate_dispatch"]["observed"]["upserts"] == []
+    assert batch["duplicate_dispatch"]["observed"]["client_calls"] == []
+    assert batch["claim_binding_error"]["observed"]["error_code"] == "EMBEDDING_BINDING_UNAVAILABLE"
+    assert batch["claim_binding_error"]["observed"]["fail_unexpected"] == []
+    for name in order:
+        assert batch[name]["scenario"] == name
+
+    fresh_terminal = run_payload("terminal_job", fresh=True)
+    assert fresh_terminal["scenario"] == "terminal_job"
+    assert fresh_terminal["observed"]["status"] == "succeeded"
