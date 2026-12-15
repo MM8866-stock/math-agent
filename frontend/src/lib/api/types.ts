@@ -780,20 +780,22 @@ export interface QuestionDto {
 }
 
 export type ProcessingStatus = 'pending' | 'queued' | 'running' | 'ready' | 'needs_review' | 'failed' | 'stale'
-export interface ProcessingFeatureCardDto {
+export interface ProcessingSolutionCardDto {
   applied_fields?: string[]
   final_answer?: { text: string; step_ids: string[] } | null
   completeness: { status: 'analyzable' | 'missing' | 'needs_review'; reasons: string[]; missing: string[]; conflicts: string[] }
   meaning: { objects: string[]; representations: string[]; variables: string[]; quantifiers: string[]; conditions: string[]; goal: string; fixed_relations: string[]; varying_relations: string[] }
   steps: { id: string; action: string; depends_on: string[]; prerequisites: string[]; evidence_type: 'source' | 'derived'; evidence_refs: string[] }[]
   turning_points: { description: string; step_id: string; evidence_refs: string[] }[]
+  uncertainties: string[]
+  retrieval_summary: string
+  input_missing_fields: string[]
+}
+export interface ProcessingFeatureCardDto extends ProcessingSolutionCardDto {
   knowledge: { stable_id: string; name: string; role: 'core' | 'auxiliary' | 'tool'; course_scope: string; evidence_refs: string[] }[]
   methods: { stable_id: string; name: string; course_scope: string; evidence_refs: string[] }[]
   unmapped_concepts: { name: string; evidence_refs: string[] }[]
   course_scope: { applicable: string[]; uncertain: boolean; explanation: string }
-  uncertainties: string[]
-  retrieval_summary: string
-  input_missing_fields: string[]
 }
 export interface QuestionProcessingDto {
   question_id: string; version: number; input_hash: string; status: ProcessingStatus
@@ -802,8 +804,9 @@ export interface QuestionProcessingDto {
   run: {
     id: string; status: ProcessingStatus; input_hash: string; created_at: string; started_at: string | null; finished_at: string | null
     attempts: number; error_code: string | null; error_message: string | null; protocol_version: string; catalog_version: string | null
-    model: { model_name: string; config_version: number; process_policy_version: number } | null
-    result: ProcessingFeatureCardDto | null
+    mode?: 'solution' | 'full'
+    model: { model_name: string; config_version: number; process_policy_version: number; timeout_seconds?: number | null; thinking_level?: string | null } | null
+    result: ProcessingFeatureCardDto | ProcessingSolutionCardDto | null
   } | null
 }
 

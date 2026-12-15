@@ -1,6 +1,6 @@
 // 模块职责：前端自动化测试（frontend/tests/integration/question-navigation.test.tsx）。
 
-import { screen } from '@testing-library/react'
+import { screen, waitFor } from '@testing-library/react'
 import { renderAsAdministrator as render } from '../helpers/authenticated-component-fixture'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
@@ -161,7 +161,8 @@ describe('question parent navigation', () => {
       expect(await screen.findByRole('button', { name: '原始答案与解析' })).toHaveAttribute('aria-pressed', 'true')
       expect(await screen.findByRole('region', { name: '其他解答' })).toHaveTextContent('解析正文')
       expect(paths.some((path) => path.endsWith('/solution-sources'))).toBe(true)
-      expect(paths.some((path) => path.endsWith('/processing'))).toBe(false)
+      // 初始读取一次处理状态用于互斥与状态展示，深链到原解析也不会重复读取。
+      await waitFor(() => expect(paths.filter((path) => path.endsWith('/processing'))).toHaveLength(1))
     } finally {
       server.events.removeListener('request:start', observe)
     }

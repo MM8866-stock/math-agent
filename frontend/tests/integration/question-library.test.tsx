@@ -447,7 +447,11 @@ describe('question library and detail', () => {
       expect(screen.queryByText('暂未收录原始答案与解析')).toBeNull()
 
       await user.click(screen.getByRole('button', { name: '原始答案与解析' }))
-      const alert = await screen.findByRole('alert')
+      const alert = await waitFor(() => {
+        const found = screen.getAllByRole('alert').find((node) => node.textContent?.includes('解析来源加载失败'))
+        if (!found) throw new Error('尚未出现解析来源加载失败提示')
+        return found
+      })
       expect(alert).toHaveTextContent('解析来源加载失败')
       expect(screen.queryByText('暂未收录原始答案与解析')).toBeNull()
       await user.click(within(alert).getByRole('button', { name: '重试' }))
@@ -724,7 +728,8 @@ describe('annotated question solution views', () => {
       expect(originalButton).toHaveAttribute('aria-pressed', 'false')
       expect(aiButton).toHaveAttribute('aria-pressed', 'false')
       expect(screen.queryByRole('img', { name: /原解析/ })).not.toBeInTheDocument()
-      expect(requests.some((entry) => entry.includes('/processing'))).toBe(false)
+      // 初始读取一次处理状态用于互斥与状态展示；切换解析视图不重复读取。
+      await waitFor(() => expect(requests.filter((entry) => entry.includes('/processing'))).toHaveLength(1))
       await user.click(originalButton)
       expect(await screen.findByRole('img', { name: /原解析/ })).toHaveAttribute('src', sourceUrl('s1'))
       const select = screen.getByRole('combobox', { name: /原解析来源/ })

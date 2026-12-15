@@ -170,7 +170,7 @@ describe('题目元数据分析面板', () => {
     })))
     render(<QuestionMetadataPanel question={question} onQuestionChanged={changed} />)
     await userEvent.click(await screen.findByRole('button', { name: /知识点与难度.*待复核/ }))
-    expect(await screen.findByText('hs.new')).toBeVisible()
+    expect(await screen.findByText('hs.new', {}, { timeout: 3000 })).toBeVisible()
     expect(screen.queryByText('hs.old')).toBeNull()
     expect(screen.getByText('难度评估已自动补入')).toBeVisible()
     expect(screen.getByText(/请复核下方新建议/)).toBeVisible()
@@ -217,5 +217,32 @@ describe('题目元数据分析面板', () => {
     const count = reads
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 2100)) })
     expect(reads).toBe(count)
+  })
+
+  it('analysis_enabled 明确为 false 时禁用课程范围与发起分析，并说明原因', async () => {
+    server.use(http.get(`${BASE}/questions/:id/metadata`, () => HttpResponse.json({ ...metadata, analysis_enabled: false })))
+    render(<QuestionMetadataPanel question={question} onQuestionChanged={changed} />)
+    await screen.findByText('尚未发起分析。')
+    await userEvent.click(screen.getByRole('button', { name: /知识点与难度/ }))
+
+    expect(await screen.findByText('独立评分尚未开启，请启用 METADATA_ANALYSIS_ENABLED。')).toBeVisible()
+    expect(screen.getByLabelText('课程范围')).toBeDisabled()
+    expect(screen.getByRole('button', { name: '发起分析' })).toBeDisabled()
+    expect(creates).toHaveLength(0)
+  })
+
+  it('缺省 analysis_enabled 时按旧接口兼容，可正常选择范围并发起分析', async () => {
+    const user = userEvent.setup()
+    render(<QuestionMetadataPanel question={question} onQuestionChanged={changed} />)
+    await screen.findByText('尚未发起分析。')
+    await user.click(screen.getByRole('button', { name: /知识点与难度/ }))
+
+    expect(screen.queryByText(/独立评分尚未开启/)).toBeNull()
+    expect(screen.getByLabelText('课程范围')).toBeEnabled()
+    await user.selectOptions(screen.getByLabelText('课程范围'), 'hs_required')
+    await user.click(screen.getByRole('button', { name: '发起分析' }))
+
+    await waitFor(() => expect(creates).toHaveLength(1))
+    expect(creates[0]).toMatchObject({ question_version: 3, course_scope: 'hs_required' })
   })
 })

@@ -7,12 +7,16 @@ interface AnalysisPanelProps {
   description: string
   status: string
   attention: boolean
+  expanded?: boolean
+  onExpandedChange?: (open: boolean) => void
   children: ReactNode
 }
 
 /** 收起时保留手动选择、复核草稿和进行中的状态轮询。 */
-export function AnalysisPanel({ label, title, description, status, attention, children }: AnalysisPanelProps) {
-  const [open, setOpen] = useState(false)
+export function AnalysisPanel({ label, title, description, status, attention, expanded, onExpandedChange, children }: AnalysisPanelProps) {
+  const [localOpen, setLocalOpen] = useState(false)
+  const open = expanded ?? localOpen
+  const setOpen = onExpandedChange ?? setLocalOpen
   const id = useId()
   return (
     <section aria-label={label} className="min-w-0">
@@ -22,7 +26,7 @@ export function AnalysisPanel({ label, title, description, status, attention, ch
           <span className="text-[15px] font-semibold text-slate-900">{title}</span>
           <span className="col-span-full row-start-2 text-sm font-normal text-slate-500 lg:col-span-1 lg:row-start-auto">{description}</span>
           <span aria-live="polite" className={`rounded-md px-2.5 py-1 text-xs font-medium ${attention ? 'bg-amber-50 text-amber-800' : 'bg-slate-100 text-slate-600'}`}>{status}</span>
-          <ChevronRight size={17} className={`text-slate-500 transition-transform ${open ? 'rotate-90' : ''}`} />
+          <ChevronRight size={17} className={`text-slate-500 motion-safe:transition-transform ${open ? 'rotate-90' : ''}`} />
         </button>
       </h3>
       <div id={id} hidden={!open} className="space-y-4 px-4 pb-5 [overflow-wrap:anywhere] sm:px-6">

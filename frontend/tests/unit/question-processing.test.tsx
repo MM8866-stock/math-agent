@@ -10,7 +10,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { QuestionLibrary } from '@/features/questions/QuestionLibrary'
 import { QuestionProcessingPanel } from '@/features/questions/QuestionProcessingPanel'
-import type { ProcessingFeatureCardDto, QuestionDto, QuestionProcessingDto } from '@/lib/api'
+import type { ProcessingFeatureCardDto, ProcessingSolutionCardDto, QuestionDto, QuestionProcessingDto } from '@/lib/api'
 import { server } from '../msw/server'
 
 const BASE = 'http://localhost:3000/api/v1'
@@ -126,7 +126,7 @@ describe('QuestionProcessingPanel', () => {
     // 未点击前不得提交任何请求。
     expect(posts).toHaveLength(0)
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '生成答案、解析、知识点与难度' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: '生成答案与解析' })).toBeEnabled()
   })
 
   it('显式确认后才提交一次带版本与幂等键的生成请求，返回确认框不发请求', async () => {
@@ -141,7 +141,7 @@ describe('QuestionProcessingPanel', () => {
     render(<QuestionProcessingPanel question={question()} />)
     await screen.findByText(/此题尚未生成 AI 答案/)
 
-    await user.click(screen.getByRole('button', { name: '生成答案、解析、知识点与难度' }))
+    await user.click(screen.getByRole('button', { name: '生成答案与解析' }))
     let dialog = await screen.findByRole('dialog')
     expect(dialog).toHaveTextContent('可能产生模型费用')
     expect(posts).toHaveLength(0)
@@ -150,7 +150,7 @@ describe('QuestionProcessingPanel', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
     expect(posts).toHaveLength(0)
 
-    await user.click(screen.getByRole('button', { name: '生成答案、解析、知识点与难度' }))
+    await user.click(screen.getByRole('button', { name: '生成答案与解析' }))
     dialog = await screen.findByRole('dialog')
     await user.click(within(dialog).getByRole('button', { name: '确认生成' }))
 
@@ -171,7 +171,7 @@ describe('QuestionProcessingPanel', () => {
 
     render(<QuestionProcessingPanel question={question()} />)
     await screen.findByText(/此题尚未生成 AI 答案/)
-    await user.click(screen.getByRole('button', { name: '生成答案、解析、知识点与难度' }))
+    await user.click(screen.getByRole('button', { name: '生成答案与解析' }))
     await user.click(await screen.findByRole('button', { name: '确认生成' }))
 
     const alert = await screen.findByRole('alert')
@@ -189,7 +189,7 @@ describe('QuestionProcessingPanel', () => {
 
     render(<QuestionProcessingPanel question={question()} />)
     await screen.findByText(/此题尚未生成 AI 答案/)
-    await user.click(screen.getByRole('button', { name: '生成答案、解析、知识点与难度' }))
+    await user.click(screen.getByRole('button', { name: '生成答案与解析' }))
     await user.click(await screen.findByRole('button', { name: '确认生成' }))
 
     expect(await screen.findByText(/后台会自动补投；无需重复点击/)).toBeInTheDocument()
@@ -262,6 +262,180 @@ describe('QuestionProcessingPanel', () => {
 
     expect(await screen.findByText(/题目已被其他操作更新/)).toBeInTheDocument()
     await waitFor(() => expect(screen.queryByText('列举法')).not.toBeInTheDocument())
+  })
+
+  it('解答请求固定携带 solution 模式，未勾选中等思考时不发送思考等级', async () => {
+    const user = userEvent.setup()
+    const posts: Array<Record<string, unknown>> = []
+    serveProcessing(processing())
+    server.use(http.post(`${BASE}/questions/q-1/processing`, async ({ request }) => {
+      posts.push(await request.json() as Record<string, unknown>)
+      return HttpResponse.json(processing({ status: 'queued', run: run({ status: 'queued', result: null }) }), { status: 202 })
+    }))
+
+    render(<QuestionProcessingPanel question={question()} />)
+    await screen.findByText(/此题尚未生成 AI 答案/)
+    await user.click(screen.getByRole('button', { name: '生成答案与解析' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByRole('heading', { name: '确认生成答案与解析' })).toBeVisible()
+    expect(dialog).toHaveTextContent('不会生成难度与知识点')
+    await user.click(within(dialog).getByRole('button', { name: '确认生成' }))
+
+    await waitFor(() => expect(posts).toHaveLength(1))
+    expect(posts[0]).toMatchObject({ version: 1, input_hash: HASH, mode: 'solution' })
+    expect(posts[0]).not.toHaveProperty('solution_thinking_level')
+  })
+
+  it('勾选中等思考后额外发送 solution_thinking_level', async () => {
+    const user = userEvent.setup()
+    const posts: Array<Record<string, unknown>> = []
+    serveProcessing(processing())
+    server.use(http.post(`${BASE}/questions/q-1/processing`, async ({ request }) => {
+      posts.push(await request.json() as Record<string, unknown>)
+      return HttpResponse.json(processing({ status: 'queued', run: run({ status: 'queued', result: null }) }), { status: 202 })
+    }))
+
+    render(<QuestionProcessingPanel question={question()} />)
+    await screen.findByText(/此题尚未生成 AI 答案/)
+    await user.click(screen.getByRole('button', { name: '生成答案与解析' }))
+    const dialog = await screen.findByRole('dialog')
+    await user.click(within(dialog).getByRole('checkbox', { name: /本次使用中等思考/ }))
+    await user.click(within(dialog).getByRole('button', { name: '确认生成' }))
+
+    await waitFor(() => expect(posts).toHaveLength(1))
+    expect(posts[0]).toMatchObject({ mode: 'solution', solution_thinking_level: 'medium' })
+  })
+
+  it('解答模式结果只呈现解题内容，不伪造知识点与难度', async () => {
+    const solution: ProcessingSolutionCardDto = {
+      completeness: { status: 'analyzable', reasons: [], missing: [], conflicts: [] },
+      meaning: card.meaning,
+      steps: card.steps,
+      turning_points: [],
+      uncertainties: [],
+      retrieval_summary: '已知两集合并求交集。',
+      input_missing_fields: [],
+      final_answer: { text: 'A={2}', step_ids: ['step:1'] },
+      applied_fields: ['answer_text'],
+    }
+    serveProcessing(processing({ status: 'ready', run: run({ mode: 'solution', result: solution }) }))
+
+    render(<QuestionProcessingPanel question={question()} />)
+
+    expect(await screen.findByRole('region', { name: 'AI 答案' })).toHaveTextContent('A={2}')
+    expect(screen.getByText('由第 1 步得出')).toBeInTheDocument()
+    expect(screen.getByText('答案与解析')).toBeInTheDocument()
+    expect(screen.queryByText('知识点、方法与依据')).not.toBeInTheDocument()
+    expect(screen.queryByText(/课程适用范围/)).not.toBeInTheDocument()
+  })
+
+  it('旧版解答结果缺少最终答案时明确说明，不伪造答案', async () => {
+    const solution: ProcessingSolutionCardDto = {
+      completeness: { status: 'analyzable', reasons: [], missing: [], conflicts: [] },
+      meaning: card.meaning,
+      steps: card.steps,
+      turning_points: [],
+      uncertainties: [],
+      retrieval_summary: '已知两集合并求交集。',
+      input_missing_fields: [],
+    }
+    serveProcessing(processing({ status: 'ready', run: run({ mode: 'solution', result: solution }) }))
+
+    render(<QuestionProcessingPanel question={question()} />)
+
+    expect(await screen.findByText('旧版结果未记录最终答案。可重新生成答案与解析。')).toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: 'AI 答案' })).not.toBeInTheDocument()
+    expect(screen.queryByText('知识点、方法与依据')).not.toBeInTheDocument()
+  })
+
+  it('缺省模式的旧记录按完整生成展示，并保留旧卡片的知识点', async () => {
+    serveProcessing(processing({ status: 'ready', run: run() }))
+
+    render(<QuestionProcessingPanel question={question()} />)
+
+    expect(await screen.findByText('完整生成')).toBeInTheDocument()
+    expect(screen.getByText('知识点、方法与依据')).toBeInTheDocument()
+    expect(screen.getByText(/集合的包含与相等/)).toBeInTheDocument()
+  })
+
+  it('运行详情展示超时与思考等级，缺省时不渲染这两项', async () => {
+    serveProcessing(processing({
+      status: 'ready',
+      run: run({ mode: 'solution', model: { model_name: 'gpt-test', config_version: 3, process_policy_version: 2, timeout_seconds: 180, thinking_level: 'medium' } }),
+    }))
+    const first = render(<QuestionProcessingPanel question={question()} />)
+
+    expect(await screen.findByText(/超时 180 秒/)).toBeInTheDocument()
+    expect(screen.getByText(/思考等级 medium/)).toBeInTheDocument()
+    first.unmount()
+
+    serveProcessing(processing({ status: 'ready', run: run() }))
+    render(<QuestionProcessingPanel question={question()} />)
+
+    expect(await screen.findByText(/gpt-test/)).toBeInTheDocument()
+    expect(screen.queryByText(/超时 \d+ 秒/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/思考等级/)).not.toBeInTheDocument()
+  })
+
+  it('难度与知识点分析进行中时禁用解答按钮并说明原因', async () => {
+    serveProcessing(processing())
+
+    render(<QuestionProcessingPanel question={question()} metadataActive />)
+
+    expect(await screen.findByText(/此题尚未生成 AI 答案/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '生成答案与解析' })).toBeDisabled()
+    expect(screen.getByText('难度与知识点分析中，请等待任务结束后再生成解答。')).toBeInTheDocument()
+    expect(screen.queryByText('保留原文和人工编辑，不生成难度与知识点。')).not.toBeInTheDocument()
+  })
+
+  it('失败重试沿用同一幂等键，改变中等思考选择后换新键', async () => {
+    const user = userEvent.setup()
+    const posts: Array<Record<string, unknown>> = []
+    serveProcessing(processing())
+    server.use(http.post(`${BASE}/questions/q-1/processing`, async ({ request }) => {
+      posts.push(await request.json() as Record<string, unknown>)
+      if (posts.length <= 2) {
+        return HttpResponse.json(
+          { error: { code: 'CONFIG_UNAVAILABLE', message: '用途尚未配置', request_id: 'r', trace_id: 'r' } },
+          { status: 503 },
+        )
+      }
+      return HttpResponse.json(processing({ status: 'queued', run: run({ status: 'queued', result: null }) }), { status: 202 })
+    }))
+
+    render(<QuestionProcessingPanel question={question()} />)
+    await screen.findByText(/此题尚未生成 AI 答案/)
+    await user.click(screen.getByRole('button', { name: '生成答案与解析' }))
+    let dialog = await screen.findByRole('dialog')
+    await user.click(within(dialog).getByRole('button', { name: '确认生成' }))
+    await waitFor(() => expect(posts).toHaveLength(1))
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('模型配置暂时不可用')
+
+    // 同一输入、同一思考选择重试：沿用幂等键，不重复计费。
+    await user.click(within(dialog).getByRole('button', { name: '确认生成' }))
+    await waitFor(() => expect(posts).toHaveLength(2))
+    expect(posts[1].idempotency_key).toBe(posts[0].idempotency_key)
+    expect(posts[1]).not.toHaveProperty('solution_thinking_level')
+
+    // 改变思考选择后换新键，避免复用旧请求。
+    dialog = await screen.findByRole('dialog')
+    await user.click(within(dialog).getByRole('checkbox', { name: /本次使用中等思考/ }))
+    await user.click(within(dialog).getByRole('button', { name: '确认生成' }))
+    await waitFor(() => expect(posts).toHaveLength(3))
+    expect(posts[2].idempotency_key).not.toBe(posts[0].idempotency_key)
+    expect(posts[2]).toMatchObject({ mode: 'solution', solution_thinking_level: 'medium' })
+  })
+
+  it('排队与生成期间通过 onActiveChange 报告占用，结束后释放', async () => {
+    const active = vi.fn()
+    serveProcessing(processing({ status: 'running', run: run({ status: 'running', result: null }) }))
+    render(<QuestionProcessingPanel question={question()} onActiveChange={active} />)
+    expect(await screen.findByText(/正在生成，状态将自动刷新/)).toBeInTheDocument()
+    await waitFor(() => expect(active).toHaveBeenLastCalledWith(true))
+
+    serveProcessing(processing({ status: 'ready', run: run() }))
+    await userEvent.click(screen.getByRole('button', { name: '刷新生成状态' }))
+    await waitFor(() => expect(active).toHaveBeenLastCalledWith(false))
   })
 })
 

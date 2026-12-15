@@ -80,6 +80,7 @@ export interface MetadataRunSummary {
   stop_reason: string | null
 }
 export interface QuestionMetadataDto {
+  analysis_enabled?: boolean
   question_id: string
   version: number
   has_metadata: boolean
@@ -103,6 +104,8 @@ export interface MetadataAssessmentDto {
   evidence: unknown
 }
 export interface MetadataRunDto {
+  created_at?: string
+  finished_at?: string | null
   run_id: string
   question_id: string
   status: MetadataRunStatus

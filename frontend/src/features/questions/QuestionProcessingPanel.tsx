@@ -1,10 +1,11 @@
 'use client'
 
 import Link from 'next/link'
+import { GenerationElapsed } from './GenerationElapsed'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { QuestionContent } from '@/components/QuestionContent'
-import { getQuestionProcessing, requestQuestionProcessing, type QuestionDto, type QuestionProcessingDto, type ProcessingFeatureCardDto } from '@/lib/api'
+import { getQuestionProcessing, requestQuestionProcessing, type QuestionDto, type QuestionProcessingDto, type ProcessingFeatureCardDto, type ProcessingSolutionCardDto } from '@/lib/api'
 import { usePolling } from '@/lib/hooks/usePolling'
 import { toErrorView } from '@/lib/view-models/errors'
 import { scopeLabel } from '@/lib/view-models/question-processing'
@@ -20,17 +21,23 @@ export function QuestionProcessingPanel(props: ProcessingProps) {
 interface ProcessingProps {
   question: QuestionDto
   onQuestionChanged?: () => Promise<void>
+  expanded?: boolean
+  onExpand?: () => void
+  metadataActive?: boolean
+  onActiveChange?: (active: boolean) => void
+  metadataActionsRef?: (element: HTMLDivElement | null) => void
   children?: (appliedFields?: string[]) => ReactNode
 }
 
-function ProcessingSession({ question, onQuestionChanged, children }: ProcessingProps) {
+function ProcessingSession({ question, onQuestionChanged, children, expanded = true, onExpand, metadataActive, onActiveChange, metadataActionsRef }: ProcessingProps) {
   const [state, setState] = useState<QuestionProcessingDto | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [confirm, setConfirm] = useState(false)
+  const [medium, setMedium] = useState(false)
   const request = useRef(0)
-  const retryKey = useRef<string | null>(null)
+  const retryKey = useRef<{ hash: string; medium: boolean; key: string } | null>(null)
   const controller = useRef<AbortController | null>(null)
   const watched = useRef<'idle' | 'active' | 'done'>('idle')
   const visible = state?.question_id === question.id && state.version === question.version ? state : null
@@ -89,16 +96,22 @@ function ProcessingSession({ question, onQuestionChanged, children }: Processing
     finally { if (current()) setBusy(false) }
   }
   const submit = async () => {
-    if (!visible || busy) return
+    if (!visible || busy || metadataActive || ACTIVE.has(visible.status)) return
     const signal = controller.current?.signal
     const generation = ++request.current
     const current = () => !signal?.aborted && generation === request.current
     setBusy(true); setError(null); setNotice(null)
-    retryKey.current ||= crypto.randomUUID()
+    if (retryKey.current?.hash !== visible.input_hash || retryKey.current.medium !== medium) {
+      retryKey.current = { hash: visible.input_hash, medium, key: crypto.randomUUID() }
+    }
     try {
-      const result = await requestQuestionProcessing(question.id, { version: visible.version, input_hash: visible.input_hash, idempotency_key: retryKey.current }, signal)
+      const result = await requestQuestionProcessing(question.id, {
+        version: visible.version, input_hash: visible.input_hash, idempotency_key: retryKey.current.key, mode: 'solution',
+        ...(medium ? { solution_thinking_level: 'medium' as const } : {}),
+      }, signal)
       if (!current()) return
-      setState(result); setConfirm(false); retryKey.current = null
+      setState(result); setConfirm(false); setMedium(false); retryKey.current = null
+      onExpand?.()
       if (result.dispatch_pending) setNotice('任务已保存，后台会自动补投；无需重复点击。')
     } catch (cause) {
       if (current()) setError(toErrorView(cause).message)
@@ -126,27 +139,32 @@ function ProcessingSession({ question, onQuestionChanged, children }: Processing
   const reviewing = visible?.status === 'needs_review' || run?.status === 'needs_review' || (card && card.completeness.status !== 'analyzable')
   const active = visible && ACTIVE.has(visible.status)
   const ready = visible?.status === 'ready' && run?.status === 'ready' && !historical && !reviewing && !error
-  return <section aria-label="AI 生成流程" className="min-w-0 space-y-4 [overflow-wrap:anywhere]">
-    <div className="flex flex-wrap items-center justify-between gap-3">
-      <div className="min-w-0 space-y-1 text-sm">
-        <h3 className="font-semibold text-slate-900">题意与解法 → 答案与解析 → 知识点与难度</h3>
-        <p className="text-slate-600">使用二次复核模型，自动补入答案、解析和教学属性。保留原文和人工编辑。</p>
+  const occupied = Boolean(active || (busy && confirm))
+  useEffect(() => {
+    onActiveChange?.(occupied)
+    return () => onActiveChange?.(false)
+  }, [occupied, onActiveChange])
+  return <div className="mt-4 min-w-0 space-y-3 [overflow-wrap:anywhere]">
+    <div className="grid gap-3 sm:grid-cols-2">
+      <div className="min-w-0 space-y-2 text-sm text-slate-600">
+        <button type="button" className="w-full rounded-lg bg-indigo-600 px-3 py-2 font-medium text-white hover:bg-indigo-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-700 enabled:active:bg-indigo-800 disabled:cursor-not-allowed disabled:opacity-50"
+          disabled={busy || !visible || Boolean(active) || metadataActive} onClick={() => setConfirm(true)}>生成答案与解析</button>
+        {metadataActive ? <p>难度与知识点分析中，请等待任务结束后再生成解答。</p> : active ? (
+          <p role="status" className="text-indigo-700">{visible.status === 'queued' ? '任务已排队，等待后台领取。' : '正在生成，状态将自动刷新。'}</p>
+        ) : <p>保留原文和人工编辑，不生成难度与知识点。</p>}
+        {run && <p className="text-xs">{run.mode === 'solution' ? '答案与解析' : '完整生成'}<GenerationElapsed key={run.id} created={run.created_at} finished={run.finished_at} active={Boolean(active)} /></p>}
       </div>
-      <div className="flex flex-wrap items-center gap-2">
-        <button type="button" className="rounded-lg bg-indigo-600 px-3 py-2 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-50" disabled={busy || !visible || Boolean(active)} onClick={() => setConfirm(true)}>
-          {active ? '生成中…' : run ? '重新生成' : '生成答案、解析、知识点与难度'}
-        </button>
-        <button type="button" className={BUTTON} disabled={busy} onClick={() => void refresh()}>刷新生成状态</button>
-      </div>
+      {metadataActionsRef && <div className="min-w-0 space-y-2 text-sm text-slate-600" ref={metadataActionsRef} />}
     </div>
+    {(expanded || error || failed || versionChanged) && <button type="button" className={BUTTON} disabled={busy} onClick={() => void refresh()}>刷新生成状态</button>}
     {!state && !error && <p role="status" className="text-sm text-slate-500">正在读取生成状态…</p>}
     {error && !confirm && <p role="alert" className="rounded-lg bg-rose-50 p-3 text-sm text-rose-700">{error}</p>}
-    {shouldReload && !error && <p role="status" className="text-sm text-slate-500">正在同步答案与教学属性…</p>}
+    {shouldReload && !error && <p role="status" className="text-sm text-slate-500">正在同步题目…</p>}
     {versionChanged && (!shouldReload || error) && <p role="alert" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">题目已被其他操作更新，请刷新整个详情页后再生成。</p>}
     {notice && active && <p role="status" className="text-sm text-amber-800">{notice}</p>}
     {visible?.status === 'pending' && <p className="text-sm text-slate-500">此题尚未生成 AI 答案。打开页面不会触发模型调用。</p>}
-    {active && <p role="status" className="text-sm text-indigo-700">{visible.status === 'queued' ? '任务已排队，等待后台领取。' : '正在生成，状态将自动刷新。'}</p>}
-    {failed && visible && <p role="alert" className="rounded-lg bg-rose-50 p-3 text-sm text-rose-700">生成失败。{run?.error_message} <Link href={visible.settings_url} className="underline">前往模型服务中心</Link></p>}
+    {failed && visible && <p role="alert" className="rounded-lg bg-rose-50 p-3 text-sm text-rose-700">生成失败。{run?.error_message}{run?.model?.timeout_seconds != null && `（模型超时设置 ${run.model.timeout_seconds} 秒）`} <Link href={visible.settings_url} className="underline">前往模型服务中心</Link></p>}
+    <section hidden={!expanded} aria-label="AI 生成流程" className="space-y-4">
     {historical && <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800"><strong>结果已过期</strong>。以下为旧输入的历史结果，请根据当前题目重新生成。</p>}
     {reviewing && !historical && !failed && <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">待复核。以下内容存在缺失或不确定之处，仅供参考，不等于人工确认结论。</p>}
     {ready && !card && <p className="text-sm text-amber-800">未返回生成结果，请刷新生成状态。</p>}
@@ -156,22 +174,28 @@ function ProcessingSession({ question, onQuestionChanged, children }: Processing
     {(visible || error) && children?.(!historical && !failed && !active ? card?.applied_fields : undefined)}
     {visible && <details className="space-y-2 text-xs text-slate-500">
       <summary className="w-fit cursor-pointer text-sm font-medium hover:text-slate-900">运行详情</summary>
-      {visible?.run ? <div className="space-y-1 break-all text-xs text-slate-500"><p>模型：{visible.run.model?.model_name || '创建任务时未配置'} · 流程版本 {visible.run.model?.process_policy_version ?? '无'} · 协议 {visible.run.protocol_version} · 目录 {visible.run.catalog_version || '创建任务时不可用'}</p><p>任务 {visible.run.id} · 创建 {new Date(visible.run.created_at).toLocaleString('zh-CN')}{visible.run.finished_at ? ` · 结束 ${new Date(visible.run.finished_at).toLocaleString('zh-CN')}` : ''}</p></div> : null}
+      {visible?.run ? <div className="space-y-1 break-all text-xs text-slate-500"><p>模型：{visible.run.model?.model_name || '创建任务时未配置'}{run?.model?.timeout_seconds != null && ` · 超时 ${run.model.timeout_seconds} 秒`}{run?.model?.thinking_level && ` · 思考等级 ${run.model.thinking_level}`} · 流程版本 {visible.run.model?.process_policy_version ?? '无'} · 协议 {visible.run.protocol_version}{visible.run.mode !== 'solution' && ` · 目录 ${visible.run.catalog_version || '创建任务时不可用'}`}</p><p>任务 {visible.run.id} · 创建 {new Date(visible.run.created_at).toLocaleString('zh-CN')}{visible.run.finished_at ? ` · 结束 ${new Date(visible.run.finished_at).toLocaleString('zh-CN')}` : ''}</p></div> : null}
       {!ACTIVE.has(visible.status) ? <p className="text-xs text-slate-500">派生语义索引：{visible.index_status === 'ready' ? '可用' : '不可用'}{visible.index_error ? ` · ${visible.index_error}` : ''} {visible.index_status !== 'ready' ? <Link href={visible.settings_url} className="text-indigo-700 underline">检查向量模型</Link> : null}</p> : null}
     </details>}
-    <ConfirmDialog open={confirm} title={run ? '确认重新生成' : '确认生成答案、解析、知识点与难度'}
-      description="确认后将调用二次复核模型，先梳理题意与解法，再生成答案、解析、知识点与难度。向量模型可用时还会更新检索索引，可能产生模型费用。已有历史保留，旧索引在排队时失效。"
-      confirmLabel="确认生成" busy={busy} onCancel={() => setConfirm(false)} onConfirm={() => void submit()}>
+    </section>
+    <ConfirmDialog open={confirm} title={run ? '确认重新生成答案与解析' : '确认生成答案与解析'}
+      description="将调用二次复核模型生成答案与解析，保留原文与人工编辑。不会生成难度与知识点。向量模型可用时还会更新检索索引，可能产生模型费用。已有历史保留，旧索引在排队时失效。"
+      confirmLabel="确认生成" busy={busy} confirmDisabled={metadataActive || Boolean(active)} onCancel={() => { setConfirm(false); setMedium(false) }} onConfirm={() => void submit()}>
+      <label className="mt-4 flex items-start gap-2 text-sm text-slate-800">
+        <input className="mt-1" type="checkbox" checked={medium} disabled={busy} onChange={(event) => setMedium(event.target.checked)} />
+        本次使用中等思考（不勾选则沿用模型配置）
+      </label>
+      {metadataActive && <p role="status">请等待难度与知识点分析结束。</p>}
       {error && <p role="alert" className="text-sm text-rose-700">{error}</p>}
     </ConfirmDialog>
-  </section>
+  </div>
 }
 
 function TextList({ title, items }: { title: string; items: string[] }) {
   return items.length ? <div><h4 className="text-xs font-semibold text-slate-500">{title}</h4><ul className="mt-1 list-inside list-disc space-y-1 text-sm">{items.map((text, i) => <li key={i}><QuestionContent text={text} className="inline" /></li>)}</ul></div> : null
 }
 function Evidence({ refs }: { refs: string[] }) { return <span className="ml-2 break-all font-mono text-xs text-slate-400">证据 {refs.join('、')}</span> }
-function FinalAnswer({ card }: { card: ProcessingFeatureCardDto }) {
+function FinalAnswer({ card }: { card: ProcessingSolutionCardDto }) {
   const answer = card.final_answer
   if (answer === undefined) return <p className="text-sm text-slate-600">旧版结果未记录最终答案。可重新生成答案与解析。</p>
   if (!answer?.text.trim()) return <p className="text-sm text-amber-800">根据现有信息无法可靠给出答案，请核对题目和解题步骤。</p>
@@ -184,7 +208,7 @@ function FinalAnswer({ card }: { card: ProcessingFeatureCardDto }) {
   </section>
 }
 
-function FeatureCard({ card, showAnswer }: { card: ProcessingFeatureCardDto; showAnswer: boolean }) {
+function FeatureCard({ card, showAnswer }: { card: ProcessingSolutionCardDto | ProcessingFeatureCardDto; showAnswer: boolean }) {
   const roles = { core: '核心', auxiliary: '辅助', tool: '工具前置' }
   return <div className="space-y-5 border-t border-slate-100 pt-4">
     <div><h3 className="text-sm font-semibold">题目信息 · {{ analyzable: '可分析', missing: '存在缺失', needs_review: '待复核' }[card.completeness.status]}</h3>
@@ -232,13 +256,13 @@ function FeatureCard({ card, showAnswer }: { card: ProcessingFeatureCardDto; sho
       </div>
     ))}
     {showAnswer && <FinalAnswer card={card} />}
-    <details className="space-y-3">
+    {'knowledge' in card && <details className="space-y-3">
       <summary className="w-fit cursor-pointer text-sm font-medium text-slate-600">知识点、方法与依据</summary>
       <div className="grid gap-4 sm:grid-cols-2"><div><h3 className="text-sm font-semibold">知识点</h3><ul className="mt-2 space-y-2">{card.knowledge.map((entry) => <li key={entry.stable_id} className="text-sm">{entry.name} · {roles[entry.role]}<p className="text-xs text-slate-500">{entry.stable_id} · {scopeLabel(entry.course_scope)}</p><Evidence refs={entry.evidence_refs} /></li>)}</ul></div><div><h3 className="text-sm font-semibold">方法</h3><ul className="mt-2 space-y-2">{card.methods.map((entry) => <li key={entry.stable_id} className="text-sm">{entry.name}<p className="text-xs text-slate-500">{entry.stable_id} · {scopeLabel(entry.course_scope)}</p><Evidence refs={entry.evidence_refs} /></li>)}</ul></div></div>
       <TextList title="未匹配概念" items={card.unmapped_concepts.map((entry) => `${entry.name}（${entry.evidence_refs.join('、')}）`)} />
       <div><h3 className="text-sm font-semibold">课程适用范围{card.course_scope.uncertain ? ' · 尚不确定' : ''}</h3><p className="mt-1 text-sm">{card.course_scope.applicable.map(scopeLabel).join('、') || '未确认'}；{card.course_scope.explanation}</p></div>
-      <TextList title="仍需人工确认" items={card.uncertainties} />
-      <div className="rounded-lg bg-indigo-50/60 p-3"><h3 className="text-xs font-semibold text-indigo-800">检索摘要</h3><QuestionContent text={card.retrieval_summary} className="mt-1 text-sm" /></div>
-    </details>
+    </details>}
+    <TextList title="仍需人工确认" items={card.uncertainties} />
+    <div className="rounded-lg bg-indigo-50/60 p-3"><h3 className="text-xs font-semibold text-indigo-800">检索摘要</h3><QuestionContent text={card.retrieval_summary} className="mt-1 text-sm" /></div>
   </div>
 }

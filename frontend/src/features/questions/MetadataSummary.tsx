@@ -23,7 +23,7 @@ export function metadataDescription(view: QuestionMetadataDto | null) {
       parts.push(score == null ? '难度已确认' : `已确认难度 ${score}${difficulty.calibration_status === 'calibrated' ? '' : '（未校准）'}`)
     }
   }
-  return parts.join(' · ') || (view?.latest_run ? '查看知识点、难度明细与复核记录' : 'AI 自动生成时一并补入，也可单独分析')
+  return parts.join(' · ') || (view?.latest_run ? '查看知识点、难度明细与复核记录' : '选择课程范围后生成难度与知识点建议')
 }
 
 function Knowledge({ entries }: { entries?: MetadataKnowledgeEntry[] | null }) {

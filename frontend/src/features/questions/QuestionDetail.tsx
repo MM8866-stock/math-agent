@@ -49,6 +49,9 @@ function QuestionDetailContent({ questionId, ...entry }: QuestionDetailProps) {
   const { fromPaperId } = entry
   const user = useCurrentUser()
   const questionRef = useRef<HTMLElement>(null)
+  const [metadataActions, setMetadataActions] = useState<HTMLDivElement | null>(null)
+  const [metadataActive, setMetadataActive] = useState(false)
+  const [processingActive, setProcessingActive] = useState(false)
   const [question, setQuestion] = useState<QuestionDto | null>(null)
   const [papers, setPapers] = useState<QuestionPaperDto[]>([])
   const [duplicates, setDuplicates] = useState<DuplicateCandidateDto[]>([])
@@ -227,7 +230,8 @@ function QuestionDetailContent({ questionId, ...entry }: QuestionDetailProps) {
             ) : null}
           </div>
           <div className="order-4 col-span-full min-w-0 border-t border-slate-200 pt-4">
-            <SolutionViews key={JSON.stringify(entry)} question={question} entry={entry} onQuestionChanged={refreshQuestion} />
+            <SolutionViews key={JSON.stringify(entry)} question={question} entry={entry} onQuestionChanged={refreshQuestion}
+              metadataActive={metadataActive} onActiveChange={setProcessingActive} metadataActionsRef={setMetadataActions} />
           </div>
         </section>
       )}
@@ -237,7 +241,8 @@ function QuestionDetailContent({ questionId, ...entry }: QuestionDetailProps) {
         <section aria-labelledby="analysis-heading" className="space-y-2.5">
           <h2 id="analysis-heading" className="font-semibold text-slate-900">分析与复核</h2>
           <div className="divide-y divide-slate-200 rounded-2xl border border-slate-200 bg-white shadow-xs">
-            <QuestionMetadataPanel question={question} onQuestionChanged={refreshQuestion} />
+            <QuestionMetadataPanel question={question} onQuestionChanged={refreshQuestion}
+              actions={metadataActions} processingActive={processingActive} onActiveChange={setMetadataActive} />
           </div>
         </section>
       )}

@@ -33,11 +33,11 @@ function initialSource(entry: SolutionEntry, items: Sources) {
     item.paper_id === entry.fromPaperId && String(item.source_order) === entry.sourceOrder)
 }
 
-export function SolutionViews({ question, entry, onQuestionChanged }: {
+export function SolutionViews({ question, entry, onQuestionChanged, metadataActive, onActiveChange, metadataActionsRef }: {
+  metadataActive: boolean; onActiveChange: (active: boolean) => void; metadataActionsRef: (element: HTMLDivElement | null) => void
   question: QuestionDto; entry: SolutionEntry; onQuestionChanged: () => Promise<void>
 }) {
   const [view, setView] = useState(entry.solutionView)
-  const [aiOpened, setAiOpened] = useState(entry.solutionView === 'ai')
   const [sources, setSources] = useState<QuestionSolutionSourcesDto | null>(null)
   const [failed, setFailed] = useState(false)
   const [selectedId, setSelectedId] = useState<string>()
@@ -64,7 +64,6 @@ export function SolutionViews({ question, entry, onQuestionChanged }: {
             aria-expanded={view === value}
             aria-pressed={view === value}
             onClick={() => {
-              if (value === 'ai') setAiOpened(true)
               setView(view === value ? undefined : value)
             }}
             className="inline-flex items-center justify-center gap-1 rounded-lg border border-slate-300 px-2 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 aria-pressed:border-blue-700 aria-pressed:bg-blue-50 aria-pressed:text-blue-800 sm:px-4"
@@ -92,14 +91,11 @@ export function SolutionViews({ question, entry, onQuestionChanged }: {
           <StructuredSolution question={question} view={view} sources={sources} />
         </div>
       )}
-      {/* 首次展开后保留处理会话，切换原始解答不会中断在途任务。 */}
-      {aiOpened && (
-        <div hidden={view !== 'ai'} className="mt-4 space-y-4">
-          <QuestionProcessingPanel question={question} onQuestionChanged={onQuestionChanged}>
-            {(appliedFields) => view === 'ai' && <StructuredSolution question={question} view={view} sources={sources} exclude={appliedFields} />}
-          </QuestionProcessingPanel>
-        </div>
-      )}
+      <QuestionProcessingPanel question={question} onQuestionChanged={onQuestionChanged}
+        expanded={view === 'ai'} onExpand={() => setView('ai')} metadataActive={metadataActive}
+        onActiveChange={onActiveChange} metadataActionsRef={metadataActionsRef}>
+        {(appliedFields) => view === 'ai' && <StructuredSolution question={question} view={view} sources={sources} exclude={appliedFields} />}
+      </QuestionProcessingPanel>
     </>
   )
 }

@@ -150,7 +150,7 @@ beforeEach(() => {
 })
 
 describe('题目详情：双入口、确认与历史状态', () => {
-  it('双入口默认收起，仅展开 AI 才读取 processing；切到原解析只读来源，来回切换不重复读取', async () => {
+  it('双入口默认收起，初始只读取一次处理状态；切到原解析只读来源，来回切换不重复读取', async () => {
     const user = userEvent.setup()
     const { requests, stop } = observeRequests()
     try {
@@ -163,12 +163,13 @@ describe('题目详情：双入口、确认与历史状态', () => {
       expect(original).toHaveAttribute('aria-pressed', 'false')
       expect(ai).toHaveAttribute('aria-pressed', 'false')
       expect(screen.queryByRole('region', { name: 'AI 生成流程' })).toBeNull()
-      expect(requests.filter((entry) => entry.includes('/processing'))).toHaveLength(0)
+      // 初始读取一次处理状态用于互斥与状态展示，切换解析不重复读取。
+      await waitFor(() => expect(requests.filter((entry) => entry.includes('/processing'))).toHaveLength(1))
       expect(requests.filter((entry) => entry.includes('/solution-sources'))).toHaveLength(0)
 
       await user.click(ai)
       expect(await screen.findByText('此题尚未生成 AI 答案。打开页面不会触发模型调用。')).toBeVisible()
-      await waitFor(() => expect(requests.filter((entry) => entry.includes('/processing'))).toHaveLength(1))
+      expect(requests.filter((entry) => entry.includes('/processing'))).toHaveLength(1)
       expect(requests.filter((entry) => entry.includes('/solution-sources'))).toHaveLength(0)
       expect(ai).toHaveAttribute('aria-pressed', 'true')
       expect(original).toHaveAttribute('aria-pressed', 'false')
@@ -202,10 +203,10 @@ describe('题目详情：双入口、确认与历史状态', () => {
     render(<QuestionDetail questionId="q-1" />)
     await user.click(await screen.findByRole('button', { name: 'AI 自动生成' }))
     await screen.findByText('此题尚未生成 AI 答案。打开页面不会触发模型调用。')
-    await user.click(screen.getByRole('button', { name: '生成答案、解析、知识点与难度' }))
+    await user.click(screen.getByRole('button', { name: '生成答案与解析' }))
 
     const dialog = await screen.findByRole('dialog')
-    expect(within(dialog).getByRole('heading', { name: '确认生成答案、解析、知识点与难度' })).toBeVisible()
+    expect(within(dialog).getByRole('heading', { name: '确认生成答案与解析' })).toBeVisible()
     expect(dialog).toHaveTextContent('可能产生模型费用')
     expect(posts).toHaveLength(0)
 
@@ -213,11 +214,12 @@ describe('题目详情：双入口、确认与历史状态', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     expect(posts).toHaveLength(0)
 
-    await user.click(screen.getByRole('button', { name: '生成答案、解析、知识点与难度' }))
+    await user.click(screen.getByRole('button', { name: '生成答案与解析' }))
     const confirmed = await screen.findByRole('dialog')
     await user.click(within(confirmed).getByRole('button', { name: '确认生成' }))
     await waitFor(() => expect(posts).toHaveLength(1))
-    expect(posts[0]).toMatchObject({ version: 3, input_hash: HASH })
+    expect(posts[0]).toMatchObject({ version: 3, input_hash: HASH, mode: 'solution' })
+    expect(posts[0]).not.toHaveProperty('solution_thinking_level')
     expect(posts[0].idempotency_key).toMatch(/^[0-9a-f-]{36}$/i)
     expect(await screen.findByText('任务已排队，等待后台领取。')).toBeVisible()
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
@@ -242,7 +244,7 @@ describe('题目详情：双入口、确认与历史状态', () => {
     expect(history).not.toHaveAttribute('open')
     expect(history).toHaveTextContent('列举法')
     expect(screen.queryByRole('region', { name: 'AI 答案' })).toBeNull()
-    expect(screen.getByRole('button', { name: '重新生成' })).toBeVisible()
+    expect(screen.getByRole('button', { name: '生成答案与解析' })).toBeVisible()
     expect(posts).toHaveLength(0)
   })
 
@@ -281,7 +283,7 @@ describe('题目详情：双入口、确认与历史状态', () => {
     expect(questionReads).toBe(1)
     expect(metadataReads).toBe(1)
 
-    await user.click(screen.getByRole('button', { name: '生成答案、解析、知识点与难度' }))
+    await user.click(screen.getByRole('button', { name: '生成答案与解析' }))
     await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: '确认生成' }))
 
     await waitFor(() => expect(questionReads).toBe(2), { timeout: 5000 })
@@ -292,6 +294,171 @@ describe('题目详情：双入口、确认与历史状态', () => {
     expect(processingReads).toBe(3)
     expect(questionReads).toBe(2)
     expect(metadataReads).toBe(2)
+  })
+
+  it('勾选中等思考时解答请求额外携带 solution_thinking_level', async () => {
+    const user = userEvent.setup()
+    const posts: Array<Record<string, unknown>> = []
+    server.use(http.post(`${BASE}/questions/q-1/processing`, async ({ request }) => {
+      posts.push(await request.json() as Record<string, unknown>)
+      return HttpResponse.json(processing({
+        status: 'queued',
+        run: run({ status: 'queued', result: null }),
+      }), { status: 202 })
+    }))
+    render(<QuestionDetail questionId="q-1" />)
+    await user.click(await screen.findByRole('button', { name: 'AI 自动生成' }))
+    await screen.findByText('此题尚未生成 AI 答案。打开页面不会触发模型调用。')
+    await user.click(screen.getByRole('button', { name: '生成答案与解析' }))
+    const dialog = await screen.findByRole('dialog')
+    await user.click(within(dialog).getByRole('checkbox', { name: /本次使用中等思考/ }))
+    await user.click(within(dialog).getByRole('button', { name: '确认生成' }))
+
+    await waitFor(() => expect(posts).toHaveLength(1))
+    expect(posts[0]).toMatchObject({ version: 3, mode: 'solution', solution_thinking_level: 'medium' })
+  })
+
+  it('难度与知识点按钮独立选择课程范围发起分析，不联动解答请求，分析期间禁用解答', async () => {
+    const user = userEvent.setup()
+    const processingPosts: string[] = []
+    const creates: Array<Record<string, unknown>> = []
+    server.use(
+      http.post(`${BASE}/questions/q-1/processing`, () => { processingPosts.push('post'); return HttpResponse.json({}, { status: 500 }) }),
+      http.post(`${BASE}/questions/q-1/metadata-runs`, async ({ request }) => {
+        creates.push(await request.json() as Record<string, unknown>)
+        return HttpResponse.json({ question_id: 'q-1', run_id: 'r-1', status: 'running', reused: false, dispatched: true }, { status: 202 })
+      }),
+      http.get(`${BASE}/questions/q-1/metadata-runs/:runId`, () => HttpResponse.json({
+        run_id: 'r-1', question_id: 'q-1', status: 'running', course_scope: 'hs_required', question_version: 3,
+        error_code: null, error_message: null, stop_reason: null,
+        budget: { max_calls: 4, used_calls: 1, remaining_calls: 3 }, assessment: null,
+      })),
+    )
+    render(<QuestionDetail questionId="q-1" />)
+
+    const metadataButton = await screen.findByRole('button', { name: '生成难度与知识点' })
+    await waitFor(() => expect(metadataButton).toBeEnabled())
+    await user.click(metadataButton)
+    expect(await screen.findByRole('button', { name: '发起分析' })).toBeDisabled()
+    await user.selectOptions(screen.getByLabelText('课程范围'), 'hs_required')
+    await user.click(screen.getByRole('button', { name: '发起分析' }))
+
+    await waitFor(() => expect(creates).toHaveLength(1))
+    expect(creates[0]).toMatchObject({ question_version: 3, course_scope: 'hs_required' })
+    expect(processingPosts).toHaveLength(0)
+    // 当前只有元数据分析在运行：解答侧提示等待，解答侧不得出现“答案与解析生成中”。
+    expect(await screen.findByText('难度与知识点分析中，请等待任务结束后再生成解答。')).toBeVisible()
+    expect(screen.getByRole('button', { name: '生成答案与解析' })).toBeDisabled()
+    expect(screen.queryByText('答案与解析生成中，请等待任务结束后再分析。')).toBeNull()
+    expect(screen.getByRole('button', { name: '生成难度与知识点' })).toBeDisabled()
+  })
+
+  it('解答生成进行中时禁用难度与知识点按钮并说明原因', async () => {
+    server.use(http.get(`${BASE}/questions/q-1/processing`, () => HttpResponse.json(processing({
+      status: 'running',
+      run: run({ status: 'running', result: null }),
+    }))))
+    render(<QuestionDetail questionId="q-1" />)
+
+    expect(await screen.findByText('正在生成，状态将自动刷新。')).toBeVisible()
+    const metadataButton = await screen.findByRole('button', { name: '生成难度与知识点' })
+    await waitFor(() => expect(metadataButton).toBeDisabled())
+    expect(screen.getByText('答案与解析生成中，请等待任务结束后再分析。')).toBeVisible()
+    expect(screen.getByRole('button', { name: '生成答案与解析' })).toBeDisabled()
+  })
+
+  it('analysis_enabled 明确为 false 时禁用独立分析入口，缺省按旧接口兼容保持可用', async () => {
+    server.use(http.get(`${BASE}/questions/q-1/metadata`, () => HttpResponse.json(metadata({ analysis_enabled: false }))))
+    const disabledView = render(<QuestionDetail questionId="q-1" />)
+
+    const disabledButton = await screen.findByRole('button', { name: '生成难度与知识点' })
+    await waitFor(() => expect(disabledButton).toBeDisabled())
+    expect(screen.getByText('独立评分尚未开启，请启用 METADATA_ANALYSIS_ENABLED。')).toBeVisible()
+    expect(screen.getByRole('button', { name: '生成答案与解析' })).toBeEnabled()
+    disabledView.unmount()
+
+    server.use(http.get(`${BASE}/questions/q-1/metadata`, () => HttpResponse.json(metadata())))
+    render(<QuestionDetail questionId="q-1" />)
+    const legacyButton = await screen.findByRole('button', { name: '生成难度与知识点' })
+    await waitFor(() => expect(legacyButton).toBeEnabled())
+    expect(screen.queryByText('独立评分尚未开启，请启用 METADATA_ANALYSIS_ENABLED。')).toBeNull()
+  })
+
+  it('独立分析成功后同步题目版本：题目升版、解答用新版本、结果面板仍展开且不循环刷新', async () => {
+    const user = userEvent.setup()
+    let questionReads = 0
+    let metadataReads = 0
+    const processingPosts: Array<Record<string, unknown>> = []
+    server.use(
+      http.get(`${BASE}/questions/q-1`, () => {
+        questionReads += 1
+        return HttpResponse.json(questionReads >= 2 ? question({ version: 4 }) : question())
+      }),
+      http.get(`${BASE}/questions/q-1/metadata`, () => {
+        metadataReads += 1
+        return HttpResponse.json(metadataReads >= 2
+          ? metadata({
+            version: 4,
+            has_metadata: true,
+            latest_run: {
+              id: 'r-1', status: 'succeeded', course_scope: 'hs_required',
+              created_at: '2026-10-23T10:00:00Z', error_code: null, stop_reason: null,
+            },
+          })
+          : metadata())
+      }),
+      http.get(`${BASE}/questions/q-1/processing`, () => HttpResponse.json(
+        questionReads >= 2 ? processing({ version: 4, status: 'pending' }) : processing())),
+      http.post(`${BASE}/questions/q-1/metadata-runs`, () => HttpResponse.json(
+        { question_id: 'q-1', run_id: 'r-1', status: 'running', reused: false, dispatched: true }, { status: 202 })),
+      http.get(`${BASE}/questions/q-1/metadata-runs/:runId`, () => HttpResponse.json({
+        run_id: 'r-1', question_id: 'q-1', status: 'succeeded', course_scope: 'hs_required', question_version: 3,
+        error_code: null, error_message: null, stop_reason: null,
+        budget: { max_calls: 4, used_calls: 4, remaining_calls: 0 },
+        assessment: {
+          assessment_id: 'a-1', source: 'model', calibration_status: 'uncalibrated',
+          difficulty_total_score: '12.5', difficulty_final_score: 13, difficulty_label: null,
+          evidence: null, issues: [],
+          knowledge_entries: [{ stable_id: 'hs.function', category: 'knowledge', role: 'core', evidence: [{ type: 'source', ref: 'stem' }] }],
+          difficulty_dimensions: [],
+        },
+      })),
+      http.post(`${BASE}/questions/q-1/processing`, async ({ request }) => {
+        processingPosts.push(await request.json() as Record<string, unknown>)
+        return HttpResponse.json(processing({
+          version: 4,
+          status: 'queued',
+          run: run({ status: 'queued', result: null }),
+        }), { status: 202 })
+      }),
+    )
+    render(<QuestionDetail questionId="q-1" />)
+
+    await user.click(await screen.findByRole('button', { name: '生成难度与知识点' }))
+    await screen.findByText('尚未发起分析。')
+    await user.selectOptions(screen.getByLabelText('课程范围'), 'hs_required')
+    await user.click(screen.getByRole('button', { name: '发起分析' }))
+
+    await waitFor(() => expect(screen.getByText('任务状态：分析完成（仅建议）')).toBeVisible(), { timeout: 4000 })
+    // 分析成功会让题目升到新版本：详情必须取到新版本，分析结果面板保持展开可见。
+    await waitFor(() => expect(questionReads).toBe(2))
+    await waitFor(() => expect(screen.getByText('任务状态：分析完成（仅建议）')).toBeVisible())
+    expect(screen.getByRole('region', { name: '题目元数据分析' })).toBeVisible()
+    await waitFor(() => expect(screen.getByText(/未校准估计分：13/)).toBeVisible())
+    await waitFor(() => expect(metadataReads).toBeGreaterThanOrEqual(2))
+
+    // 稳定后不得循环刷新题目或元数据。
+    const settled = { questionReads, metadataReads }
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 2200)) })
+    expect(questionReads).toBe(settled.questionReads)
+    expect(metadataReads).toBe(settled.metadataReads)
+
+    // 紧接着生成解答必须使用刷新后的新版本。
+    await user.click(screen.getByRole('button', { name: '生成答案与解析' }))
+    const dialog = await screen.findByRole('dialog')
+    await user.click(within(dialog).getByRole('button', { name: '确认生成' }))
+    await waitFor(() => expect(processingPosts).toHaveLength(1))
+    expect(processingPosts[0]).toMatchObject({ version: 4, mode: 'solution' })
   })
 })
 
@@ -382,6 +549,9 @@ describe('题库多选批量 AI 生成', () => {
     expect(posts.map((entry) => entry.id)).toEqual(['q-1'])
     expect(posts[0].body).toMatchObject({ version: 3, input_hash: HASH })
     expect(posts[0].body.idempotency_key).toMatch(/^[0-9a-f-]{36}$/i)
+    // 批量入口保持旧契约：省略 mode，由后端按默认完整生成处理。
+    expect(posts[0].body).not.toHaveProperty('mode')
+    expect(posts[0].body).not.toHaveProperty('solution_thinking_level')
     expect(reads.filter((id) => id === 'q-2')).toHaveLength(1)
     expect(reads.filter((id) => id === 'q-1')).toHaveLength(2)
   })
