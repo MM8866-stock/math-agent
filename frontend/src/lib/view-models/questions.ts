@@ -26,6 +26,11 @@ export interface QuestionSourceView {
   paperId: string
   paperTitle: string
   providerLabel: string
+  examYear: number | null
+  region: string | null
+  grade: string | null
+  semester: string | null
+  examType: string | null
 }
 
 /** 题目展示字段：题号、题型、题干、来源与入库时间。 */
@@ -60,6 +65,11 @@ export function toQuestionView(dto: QuestionDto): QuestionView {
       paperId: source.paper_id,
       paperTitle: source.paper_title?.trim() || '—',
       providerLabel: librarySourceLabel(source.source_provider),
+      examYear: source.exam_year ?? null,
+      region: source.region ?? null,
+      grade: source.grade ?? null,
+      semester: source.semester ?? null,
+      examType: source.exam_type ?? null,
     })),
     sourceFallback: dto.paper_count > 0 ? '来源信息暂缺' : '暂无来源',
     createdAtLabel: formatLibraryDate(dto.created_at),

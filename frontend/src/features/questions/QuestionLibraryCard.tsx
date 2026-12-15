@@ -1,4 +1,4 @@
-/** 题目库行式视图，保留原组件导出及选题、公式摘要、复制和删除接口。 */
+/** 仿组卷网题目库卡片视图：展示年份、精确区属、年级、来源试卷与常用操作。 */
 
 'use client'
 
@@ -17,7 +17,7 @@ export const QUESTION_LIST_COLUMNS = 'xl:grid-cols-[minmax(0,2.2fr)_7rem_minmax(
 
 const statusClasses: Record<StatusTone, string> = {
   neutral: 'border-slate-200 bg-slate-50 text-slate-600',
-  info: 'border-indigo-200/60 bg-indigo-50 text-indigo-700',
+  info: 'border-blue-200/60 bg-blue-50 text-blue-700',
   success: 'border-emerald-200/60 bg-emerald-50 text-emerald-700',
   warning: 'border-amber-200/60 bg-amber-50 text-amber-800',
   danger: 'border-rose-200/60 bg-rose-50 text-rose-700',
@@ -32,12 +32,22 @@ interface QuestionLibraryCardProps {
   onDelete?: () => void
 }
 
-export function QuestionLibraryCard({ question, selecting, selected, disabled, onToggle, onDelete }: QuestionLibraryCardProps) {
+export function QuestionLibraryCard({
+  question,
+  selecting,
+  selected,
+  disabled,
+  onToggle,
+  onDelete,
+}: QuestionLibraryCardProps) {
   const [copied, setCopied] = useState(false)
   const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const view = toQuestionView(question)
+  const primarySource = view.sources[0]
 
-  useEffect(() => () => { if (copyTimer.current) clearTimeout(copyTimer.current) }, [])
+  useEffect(() => () => {
+    if (copyTimer.current) clearTimeout(copyTimer.current)
+  }, [])
 
   const handleCopyStem = async () => {
     if (disabled) return
@@ -52,15 +62,55 @@ export function QuestionLibraryCard({ question, selecting, selected, disabled, o
     }
   }
 
+  const metaTags = [
+    primarySource?.examYear != null ? `${primarySource.examYear}年` : null,
+    primarySource?.region ?? null,
+    primarySource?.grade ? `${primarySource.grade}${primarySource.semester || ''}` : question.grade,
+    primarySource?.examType ?? null,
+  ].filter((item): item is string => Boolean(item))
+
   const stem = (
-    <div role="heading" aria-level={2} className="max-h-24 min-w-0 overflow-hidden text-sm font-semibold leading-6 text-slate-900 [overflow-wrap:anywhere]">
+    <div
+      role="heading"
+      aria-level={2}
+      className="max-h-32 min-w-0 overflow-hidden text-sm font-medium leading-6 text-slate-900 [overflow-wrap:anywhere]"
+    >
       <QuestionContent text={view.stemPreview} className="min-w-0 break-words" />
     </div>
   )
 
   return (
-    <article className={`grid min-w-0 gap-x-4 gap-y-3 px-4 py-4 transition-colors sm:grid-cols-2 ${QUESTION_LIST_COLUMNS} ${selected ? 'bg-indigo-50/50' : 'bg-white hover:bg-slate-50/70'}`}>
-      <div className="min-w-0 sm:col-span-2 xl:col-span-1">
+    <article
+      className={`min-w-0 px-5 py-4 transition-colors ${
+        selected ? 'bg-blue-50/50' : 'bg-white hover:bg-blue-50/20'
+      }`}
+    >
+      <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="rounded bg-blue-50 px-2 py-0.5 font-medium text-blue-700">
+            {view.typeLabel}
+          </span>
+          {metaTags.map((tag) => (
+            <span key={tag} className="rounded bg-slate-100 px-2 py-0.5 font-medium text-slate-700">
+              {tag}
+            </span>
+          ))}
+          <span className={`rounded-full border px-2 py-0.5 font-medium ${statusClasses[view.status.tone]}`}>
+            {view.status.label}
+          </span>
+          <span className="rounded-full border border-slate-200 px-2 py-0.5 text-slate-600">
+            初加工：{processingLabel(question.processing_status || 'pending')}
+          </span>
+          <TextPresenceBadge label="答案" hasText={question.has_answer_text} />
+          <TextPresenceBadge label="解析" hasText={question.has_solution_text} />
+        </div>
+        <div className="flex items-center gap-3 text-slate-400">
+          <span>{view.paperCountLabel}</span>
+          <span className="whitespace-nowrap tabular-nums">{view.createdAtLabel}</span>
+        </div>
+      </div>
+
+      <div className="min-w-0">
         {selecting ? (
           <label className={`flex min-w-0 items-start gap-3 ${disabled ? 'cursor-not-allowed' : 'cursor-pointer'}`}>
             <input
@@ -69,7 +119,7 @@ export function QuestionLibraryCard({ question, selecting, selected, disabled, o
               disabled={disabled}
               onChange={onToggle}
               aria-label={`选择题目 ${question.question_number}`}
-              className="mt-1 size-4 shrink-0 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 disabled:opacity-50"
+              className="mt-1 size-4 shrink-0 rounded border-slate-300 text-blue-600 focus:ring-blue-500 disabled:opacity-50"
             />
             <span className="min-w-0 flex-1">{stem}</span>
           </label>
@@ -78,69 +128,82 @@ export function QuestionLibraryCard({ question, selecting, selected, disabled, o
             href={`/questions/${view.id}`}
             aria-disabled={disabled || undefined}
             tabIndex={disabled ? -1 : undefined}
-            onClick={(event) => { if (disabled) event.preventDefault() }}
-            className="block min-w-0 rounded-md focus-visible:outline-2 focus-visible:outline-indigo-500 aria-disabled:opacity-50"
+            onClick={(event) => {
+              if (disabled) event.preventDefault()
+            }}
+            className="block min-w-0 rounded-md focus-visible:outline-2 focus-visible:outline-blue-500 aria-disabled:opacity-50"
           >
             {stem}
-            <span className="mt-1 inline-block text-xs font-normal text-indigo-700">查看详情</span>
           </Link>
         )}
       </div>
-      <div className="flex min-w-0 flex-wrap content-start items-start gap-1.5 xl:flex-col">
-        <span className="rounded-md bg-indigo-50 px-2 py-0.5 text-xs font-medium text-indigo-700">{view.typeLabel}</span>
-        <span className={`rounded-full border px-2 py-0.5 text-xs font-medium ${statusClasses[view.status.tone]}`}>{view.status.label}</span>
-        <span className="rounded-full border border-slate-200 px-2 py-0.5 text-xs text-slate-600">初加工：{processingLabel(question.processing_status || 'pending')}</span>
-        <TextPresenceBadge label="答案" hasText={question.has_answer_text} />
-        <TextPresenceBadge label="解析" hasText={question.has_solution_text} />
-      </div>
-      <div className="min-w-0 text-xs">
-        <p className="mb-1 text-slate-500 xl:hidden">来源</p>
-        {view.sources.length ? (
-          <>
-            <SourceSummary source={view.sources[0]} />
-            {view.sources.length > 1 ? (
-              <details className="mt-1.5">
-                <summary className="cursor-pointer rounded text-xs leading-5 text-indigo-700 focus-visible:outline-2 focus-visible:outline-indigo-500">另有 {view.sources.length - 1} 个来源</summary>
-                <ul className="mt-2 space-y-2">
-                  {view.sources.slice(1).map((source) => <li key={source.paperId}><SourceSummary source={source} /></li>)}
-                </ul>
-              </details>
-            ) : null}
-          </>
-        ) : <p className="leading-5 text-slate-500">{view.sourceFallback}</p>}
-      </div>
-      <p className="text-xs leading-6 text-slate-600">{view.paperCountLabel}</p>
-      <p className="text-xs leading-6 text-slate-600">
-        <span className="mr-2 text-slate-500 xl:hidden">入库时间</span>
-        <span className="whitespace-nowrap tabular-nums">{view.createdAtLabel}</span>
-      </p>
-      <div className="flex flex-wrap items-start gap-1 xl:flex-col">
-        {!selecting ? (
-          <>
-            <button
-              type="button"
-              disabled={disabled}
-              onClick={handleCopyStem}
-              aria-label={`复制题目 ${question.question_number} 题干`}
-              title="复制题干 Markdown/LaTeX"
-              className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-slate-600 transition-colors hover:bg-slate-100 disabled:opacity-50"
-            >
-              {copied ? <Check className="size-3.5 text-emerald-600" /> : <Copy className="size-3.5" />}
-              <span>{copied ? '已复制' : '复制题干'}</span>
-            </button>
-            {onDelete ? (
+
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-2.5 text-xs">
+        <div className="min-w-0 flex-1">
+          {view.sources.length ? (
+            <>
+              <SourceSummary source={view.sources[0]} />
+              {view.sources.length > 1 ? (
+                <details className="mt-1">
+                  <summary className="cursor-pointer rounded text-xs leading-5 text-blue-600 focus-visible:outline-2 focus-visible:outline-blue-500">
+                    另有 {view.sources.length - 1} 个来源
+                  </summary>
+                  <ul className="mt-1.5 space-y-1">
+                    {view.sources.slice(1).map((source) => (
+                      <li key={source.paperId}>
+                        <SourceSummary source={source} />
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              ) : null}
+            </>
+          ) : (
+            <p className="text-slate-400">{view.sourceFallback}</p>
+          )}
+        </div>
+
+        <div className="flex shrink-0 items-center gap-1.5">
+          {!selecting ? (
+            <>
+              <Link
+                href={`/questions/${view.id}`}
+                aria-disabled={disabled || undefined}
+                tabIndex={disabled ? -1 : undefined}
+                onClick={(event) => {
+                  if (disabled) event.preventDefault()
+                }}
+                className="rounded-md border border-slate-200 px-2.5 py-1 font-medium text-blue-700 transition-colors hover:border-blue-300 hover:bg-blue-50 aria-disabled:opacity-50"
+              >
+                查看详情
+              </Link>
               <button
                 type="button"
                 disabled={disabled}
-                onClick={onDelete}
-                aria-label={`删除题目 ${question.question_number}`}
-                className="rounded-md px-2 py-1 text-xs font-medium text-rose-600 transition-colors hover:bg-rose-50 disabled:opacity-50"
+                onClick={handleCopyStem}
+                aria-label={`复制题目 ${question.question_number} 题干`}
+                title="复制题干 Markdown/LaTeX"
+                className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-slate-600 transition-colors hover:bg-slate-100 disabled:opacity-50"
               >
-                删除题目
+                {copied ? <Check className="size-3.5 text-emerald-600" /> : <Copy className="size-3.5" />}
+                <span>{copied ? '已复制' : '复制题干'}</span>
               </button>
-            ) : null}
-          </>
-        ) : <span className="text-xs leading-6 text-slate-400">{selected ? '已选' : '未选'}</span>}
+              {onDelete ? (
+                <button
+                  type="button"
+                  disabled={disabled}
+                  onClick={onDelete}
+                  aria-label={`删除题目 ${question.question_number}`}
+                  className="rounded-md px-2 py-1 font-medium text-rose-600 transition-colors hover:bg-rose-50 disabled:opacity-50"
+                >
+                  删除
+                </button>
+              ) : null}
+            </>
+          ) : (
+            <span className="text-slate-400">{selected ? '已选' : '未选'}</span>
+          )}
+        </div>
       </div>
     </article>
   )
@@ -156,7 +219,21 @@ function TextPresenceBadge({ label, hasText }: { label: '答案' | '解析'; has
 }
 
 function SourceSummary({ source }: { source: QuestionSourceView }) {
+  const details = [
+    source.examYear != null ? `${source.examYear}年` : null,
+    source.region,
+    source.examType,
+  ].filter((part): part is string => Boolean(part))
+
   return (
-    <p className="min-w-0 break-words leading-5 text-slate-600 [overflow-wrap:anywhere]">{source.paperTitle}</p>
+    <p className="min-w-0 break-words leading-5 text-slate-600 [overflow-wrap:anywhere]">
+      <span className="text-slate-400">来源：</span>
+      <Link href={`/papers/${source.paperId}`} className="hover:text-blue-600 hover:underline">
+        {source.paperTitle}
+      </Link>
+      {details.length ? (
+        <span className="ml-2 text-slate-400">（{details.join(' · ')}）</span>
+      ) : null}
+    </p>
   )
 }

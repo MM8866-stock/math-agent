@@ -1,11 +1,10 @@
-/** 试卷库单行详情；桌面对齐表头，小屏按字段折行。 */
+/** 仿组卷网试卷列表行卡片：左侧分类缩略框 + 标题与元信息胶囊 + 右侧操作。 */
 
+import { FileText } from 'lucide-react'
 import Link from 'next/link'
 
 import type { PaperDto } from '@/lib/api'
 import { toPaperView } from '@/lib/view-models/papers'
-
-export const PAPER_LIST_COLUMNS = 'lg:grid-cols-[minmax(0,1fr)_6rem_5rem_9rem_4rem]'
 
 interface PaperLibraryRowProps {
   paper: PaperDto
@@ -17,9 +16,21 @@ interface PaperLibraryRowProps {
 
 export function PaperLibraryRow({ paper, selecting, selected, disabled, onToggle }: PaperLibraryRowProps) {
   const view = toPaperView(paper)
+  const badgeTitle = view.examTypeLabel || '试卷'
+  const pills = [
+    view.gradeLabel,
+    view.yearLabel,
+    view.regionLabel,
+    view.examTypeLabel,
+  ].filter((item): item is string => Boolean(item))
+
   return (
-    <article className={`grid min-w-0 gap-x-5 gap-y-3 px-4 py-4 transition-colors sm:grid-cols-2 ${PAPER_LIST_COLUMNS} ${selected ? 'bg-rose-50/60' : 'bg-white hover:bg-slate-50/70'}`}>
-      <div className="flex min-w-0 items-start gap-3 sm:col-span-2 lg:col-span-1">
+    <article
+      className={`flex flex-wrap items-center justify-between gap-4 px-5 py-4 transition-colors ${
+        selected ? 'bg-rose-50/60' : 'bg-white hover:bg-blue-50/30'
+      }`}
+    >
+      <div className="flex min-w-0 flex-1 items-start gap-3.5">
         {selecting ? (
           <input
             type="checkbox"
@@ -27,40 +38,77 @@ export function PaperLibraryRow({ paper, selecting, selected, disabled, onToggle
             disabled={disabled}
             onChange={onToggle}
             aria-label={`选择试卷 ${view.title}`}
-            className="mt-1 size-4 shrink-0 rounded border-slate-300 text-rose-600 focus:ring-rose-500 disabled:opacity-50"
+            className="mt-3 size-4 shrink-0 rounded border-slate-300 text-rose-600 focus:ring-rose-500 disabled:opacity-50"
           />
         ) : null}
+
+        <div
+          aria-hidden="true"
+          className="hidden h-14 w-12 shrink-0 flex-col items-center justify-between rounded-md border border-blue-200 bg-blue-50/50 p-1.5 text-center sm:flex"
+        >
+          <span className="line-clamp-1 text-[10px] font-medium leading-tight text-blue-600">
+            {badgeTitle}
+          </span>
+          <div className="w-full space-y-1 px-0.5">
+            <span className="block h-0.5 rounded bg-blue-200" />
+            <span className="block h-0.5 w-3/4 rounded bg-blue-200" />
+            <span className="block h-0.5 rounded bg-blue-200" />
+          </div>
+        </div>
+
         <div className="min-w-0 flex-1">
-          <h2 className="break-words text-sm font-semibold leading-6 text-slate-900 [overflow-wrap:anywhere]">{view.title}</h2>
-          <p className="mt-1 break-words text-xs leading-5 text-slate-500 [overflow-wrap:anywhere]">
-            <span className="sr-only">学科、年级及考试信息：</span>{view.metadataLabel}
-          </p>
+          <Link
+            href={`/papers/${view.id}`}
+            aria-disabled={disabled || undefined}
+            tabIndex={disabled ? -1 : undefined}
+            onClick={(event) => {
+              if (disabled) event.preventDefault()
+            }}
+            className="block break-words text-[15px] font-semibold leading-6 text-slate-900 transition-colors hover:text-blue-600 focus-visible:outline-2 focus-visible:outline-blue-500 aria-disabled:opacity-50 [overflow-wrap:anywhere]"
+          >
+            {view.title}
+          </Link>
+
+          <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs">
+            {pills.map((pill) => (
+              <span
+                key={pill}
+                className="rounded bg-slate-100 px-2 py-0.5 font-medium text-slate-600"
+              >
+                {pill}
+              </span>
+            ))}
+            <span className="rounded bg-slate-100 px-2 py-0.5 text-slate-600">
+              题量 <span className="font-semibold text-rose-600">{view.questionCount}</span>
+            </span>
+            <span className="rounded bg-slate-50 px-2 py-0.5 text-slate-500 ring-1 ring-inset ring-slate-200/70">
+              {view.sourceProviderLabel}
+            </span>
+            <span className="ml-1 whitespace-nowrap text-slate-400 tabular-nums">
+              {view.createdDateLabel}
+            </span>
+          </div>
         </div>
       </div>
-      <div className="min-w-0 text-xs sm:col-span-2 lg:col-span-1">
-        <span className="mb-1 mr-2 inline-block text-slate-500 lg:hidden">来源</span>
-        <span className="inline-flex rounded-md bg-slate-100 px-2 py-0.5 font-medium text-slate-700">{view.sourceProviderLabel}</span>
-      </div>
-      <p className="text-xs leading-6 text-slate-700">
-        <span className="mr-2 text-slate-500 lg:hidden">题数</span>{view.questionCountLabel}
-      </p>
-      <p className="text-xs leading-6 text-slate-600">
-        <span className="mr-2 text-slate-500 lg:hidden">入库时间</span>
-        <span className="whitespace-nowrap tabular-nums">{view.createdAtLabel}</span>
-      </p>
-      <div className="flex items-start lg:justify-end">
+
+      <div className="flex shrink-0 items-center gap-2">
         {!selecting ? (
           <Link
             href={`/papers/${view.id}`}
             aria-label={`查看试卷 ${view.title}`}
             aria-disabled={disabled || undefined}
             tabIndex={disabled ? -1 : undefined}
-            onClick={(event) => { if (disabled) event.preventDefault() }}
-            className="rounded-md px-2 py-1 text-xs font-medium text-indigo-700 transition-colors hover:bg-indigo-50 focus-visible:outline-2 focus-visible:outline-indigo-500 aria-disabled:opacity-50"
+            onClick={(event) => {
+              if (disabled) event.preventDefault()
+            }}
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 focus-visible:outline-2 focus-visible:outline-blue-500 aria-disabled:opacity-50"
           >
-            详情
+            <FileText className="size-3.5" />
+            <span>查看详情</span>
           </Link>
-        ) : <span className="text-xs leading-6 text-slate-400">{selected ? '已选' : '未选'}</span>}
+        ) : (
+          <span className="text-xs text-slate-400">{selected ? '已选' : '未选'}</span>
+        )}
       </div>
     </article>
   )

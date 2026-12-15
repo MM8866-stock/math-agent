@@ -349,7 +349,9 @@ export interface PaperListParams extends LibrarySortParams {
   q?: string
   subject?: string
   grade?: string
+  semester?: string
   exam_year?: number
+  exam_year_max?: number
   region?: string
   exam_type?: string
   source?: string
@@ -735,6 +737,11 @@ export interface QuestionSourceDto {
   paper_id: UUID
   paper_title: string
   source_provider: string
+  exam_year?: number | null
+  region?: string | null
+  grade?: string | null
+  semester?: string | null
+  exam_type?: string | null
 }
 
 /** 解析版历史题即使没有留存原图，也能区分于学生版。 */
@@ -833,7 +840,9 @@ export interface QuestionListParams extends LibrarySortParams {
   subject?: string
   question_type?: QuestionType | string
   grade?: string
+  semester?: string
   exam_year?: number
+  exam_year_max?: number
   region?: string
   exam_type?: string
   quality_status?: QuestionQuality | string

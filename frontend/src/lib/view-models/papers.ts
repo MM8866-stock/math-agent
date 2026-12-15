@@ -16,26 +16,33 @@ export interface PaperView {
   sourceLabel: string | null
   sourceDetail: string
   metadataLabel: string
+  gradeLabel: string | null
+  yearLabel: string | null
+  regionLabel: string | null
+  examTypeLabel: string | null
   createdAtLabel: string
+  createdDateLabel: string
   questionCountLabel: string
+  questionCount: number
   version: number
 }
 
-/** 把试卷 DTO 转成视图模型，来源信息按「年份 · 地区 · 类型」拼接。 */
+/** 把试卷 DTO 转成视图模型，同时输出组卷网卡片所需的标签切片。 */
 export function toPaperView(dto: PaperDto): PaperView {
-  const sourceParts = [
-    dto.exam_year == null ? null : `${dto.exam_year}年`,
-    dto.region,
-    dto.exam_type,
-  ].filter((part): part is string => Boolean(part))
+  const yearLabel = dto.exam_year == null ? null : `${dto.exam_year}年`
+  const gradeLabel = dto.grade ? `${dto.grade}${dto.semester || ''}` : null
+  const regionLabel = dto.region || null
+  const examTypeLabel = dto.exam_type || null
+  const sourceParts = [yearLabel, regionLabel, examTypeLabel].filter((part): part is string => Boolean(part))
 
   const originalFilename = dto.original_filename?.trim() || dto.source_info?.original_filename?.trim()
   const sourceTitle = dto.source_title?.trim() || dto.source_info?.source_title?.trim()
   const sourceDetail = dto.source_provider === 'local_upload'
     ? originalFilename || sourceTitle
     : sourceTitle || originalFilename
-  const metadataParts = [dto.subject ? subjectLabels[dto.subject] || dto.subject : null, dto.grade, ...sourceParts]
+  const metadataParts = [dto.subject ? subjectLabels[dto.subject] || dto.subject : null, gradeLabel, ...sourceParts]
     .filter((part): part is string => Boolean(part))
+  const createdAtLabel = formatLibraryDate(dto.created_at)
 
   return {
     id: dto.id,
@@ -44,8 +51,14 @@ export function toPaperView(dto: PaperDto): PaperView {
     sourceLabel: sourceParts.length ? sourceParts.join(' · ') : null,
     sourceDetail: sourceDetail || '—',
     metadataLabel: metadataParts.join(' · ') || '—',
-    createdAtLabel: formatLibraryDate(dto.created_at),
+    gradeLabel,
+    yearLabel,
+    regionLabel,
+    examTypeLabel,
+    createdAtLabel,
+    createdDateLabel: createdAtLabel.slice(0, 10),
     questionCountLabel: `${dto.question_count} 道题`,
+    questionCount: dto.question_count,
     version: dto.version,
   }
 }
