@@ -35,6 +35,7 @@ frontend/.next
 
 backend/tests
 frontend/tests
+frontend/playwright.config.ts
 scripts/tests
 playwright-report
 test-results
