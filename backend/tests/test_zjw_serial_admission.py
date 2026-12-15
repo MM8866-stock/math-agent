@@ -711,3 +711,331 @@ async def test_raising_zjw_concurrency_while_source_gate_paused_does_not_wake(
     finally:
         assert source_gate.resume()
 
+
+async def _create_zjw_batch_with_items(
+    snapshots: tuple[dict, dict],
+    *,
+    item_count: int,
+    order_offset: int,
+    source_edition: str = "student",
+) -> tuple[uuid.UUID, list[uuid.UUID], list[uuid.UUID]]:
+    vision, vector = snapshots
+    async with TestSessionLocal() as db:
+        batch = ImportBatch(
+            created_by=USER_ID,
+            source="zjw",
+            input_payload={
+                "embedding_binding_snapshot": vector,
+                "pipeline_version": PIPELINE_ZJW_QUESTION,
+                "recognition_mode": "vision_llm",
+                "review_mode": "manual",
+                "source_edition": source_edition,
+                "extract_binding": vision,
+                "source_request_policy": {"min_seconds": 10, "max_seconds": 20},
+            },
+            discovery_status=ImportBatchDiscoveryStatus.completed,
+        )
+        db.add(batch)
+        await db.flush()
+        item_ids: list[uuid.UUID] = []
+        paper_ids: list[uuid.UUID] = []
+        for idx in range(1, item_count + 1):
+            paper = Paper(
+                paper_title=f"Paper {order_offset}-{idx}",
+                subject="math",
+                source_provider="zjw",
+            )
+            db.add(paper)
+            await db.flush()
+            item = ImportBatchItem(
+                batch_id=batch.id,
+                source_order=idx,
+                source_url=f"https://zujuan.xkw.com/gzsx/shijuan/{order_offset}p{idx}.html",
+                paper_id=paper.id,
+            )
+            db.add(item)
+            await db.flush()
+            item_ids.append(item.id)
+            paper_ids.append(paper.id)
+        await db.commit()
+        return batch.id, item_ids, paper_ids
+
+
+@pytest.mark.asyncio
+async def test_single_running_batch_advance_task_still_fills_three_slots(
+    zjw_snapshots, sync_factory, monkeypatch
+):
+    from app.tasks import batch_tasks
+
+    batch_id, _, _ = await _create_zjw_batch_with_items(
+        zjw_snapshots, item_count=5, order_offset=1001
+    )
+    await _start(batch_id)
+
+    dispatched_jobs: list[uuid.UUID] = []
+    woken_batches: list[str] = []
+    monkeypatch.setattr(batch_tasks, "SyncSessionLocal", sync_factory)
+    monkeypatch.setattr(
+        batch_tasks,
+        "try_dispatch_import_job",
+        lambda job_id, **_kw: dispatched_jobs.append(job_id) or True,
+    )
+    monkeypatch.setattr(
+        batch_tasks.advance_import_batch_task, "delay", woken_batches.append
+    )
+
+    batch_tasks.advance_import_batch_task(str(batch_id))
+
+    assert len(dispatched_jobs) == 3
+    assert woken_batches == []
+    with sync_factory() as db:
+        running = db.scalar(
+            select(func.count(ImportBatchItem.id)).where(
+                ImportBatchItem.batch_id == batch_id,
+                ImportBatchItem.status == ItemStatus.running,
+            )
+        )
+        queued = db.scalar(
+            select(func.count(ImportBatchItem.id)).where(
+                ImportBatchItem.batch_id == batch_id,
+                ImportBatchItem.status == ItemStatus.queued,
+            )
+        )
+        assert running == 3
+        assert queued == 2
+        assert db.scalar(select(func.count(ImportJob.id))) == 3
+
+
+@pytest.mark.asyncio
+async def test_terminal_job_wakes_starved_zero_running_batch_instead_of_self_feeding(
+    zjw_snapshots, sync_factory, monkeypatch
+):
+    from app.services.zjw import source_gate
+    from app.tasks import batch_tasks, parse_tasks
+
+    batch_a, _, _ = await _create_zjw_batch_with_items(
+        zjw_snapshots, item_count=4, order_offset=1101
+    )
+    batch_b, _, _ = await _create_zjw_batch_with_items(
+        zjw_snapshots, item_count=4, order_offset=1102
+    )
+    batch_c, _, _ = await _create_zjw_batch_with_items(
+        zjw_snapshots, item_count=4, order_offset=1103
+    )
+    for bid in (batch_a, batch_b, batch_c):
+        await _start(bid)
+
+    jobs_b = [_advance(sync_factory, batch_b) for _ in range(3)]
+    assert all(jobs_b)
+    assert _advance(sync_factory, batch_a) is None
+
+    dispatched_batches: list[str] = []
+
+    def succeed_stage(db, jid, stage):
+        del stage
+        job = db.get(ImportJob, jid)
+        job.status = ImportJobStatus.succeeded
+        db.commit()
+
+    monkeypatch.setattr(parse_tasks, "SyncSessionLocal", sync_factory)
+    monkeypatch.setattr(dispatcher, "_run_stage", succeed_stage)
+    monkeypatch.setattr(
+        batch_tasks.advance_import_batch_task, "delay", dispatched_batches.append
+    )
+
+    parse_tasks.dispatch_import_job(str(jobs_b[0]))
+
+    # 批次 B 仍有 2 个在跑 + 1 个排队，必须把释放的名额交给 0 在跑的批次 A，不得自肥。
+    assert dispatched_batches == [str(batch_a)]
+    # 已终态任务重投必须保持幂等。
+    parse_tasks.dispatch_import_job(str(jobs_b[0]))
+    assert dispatched_batches == [str(batch_a)]
+
+    # 全局采集暂停时，即使终态释放名额也不得唤醒新的等待批次。
+    source_gate.pause()
+    try:
+        parse_tasks.dispatch_import_job(str(jobs_b[1]))
+        assert dispatched_batches == [str(batch_a)]
+    finally:
+        assert source_gate.resume()
+
+
+@pytest.mark.asyncio
+async def test_fair_selector_prioritizes_queued_retry_and_ignores_reconcile_batch_updated_at(
+    zjw_snapshots, sync_factory
+):
+    from sqlalchemy import update
+
+    from app.services.imports.zjw_admission import find_waiting_zjw_batches
+    from app.tasks.batch_tasks import reconcile_import_batch_executions
+
+    now = datetime.now(timezone.utc)
+    batch_later_ran, later_items, later_papers = await _create_zjw_batch_with_items(
+        zjw_snapshots, item_count=2, order_offset=1201
+    )
+    batch_old_fresh, _, _ = await _create_zjw_batch_with_items(
+        zjw_snapshots, item_count=2, order_offset=1202
+    )
+    batch_earlier_ran, earlier_items, earlier_papers = await _create_zjw_batch_with_items(
+        zjw_snapshots, item_count=2, order_offset=1203
+    )
+    batch_retry, retry_items, retry_papers = await _create_zjw_batch_with_items(
+        zjw_snapshots, item_count=2, order_offset=1204
+    )
+    for bid in (batch_later_ran, batch_old_fresh, batch_earlier_ran, batch_retry):
+        await _start(bid)
+
+    with sync_factory() as db:
+        # 1. batch_retry 创建最晚，但有 1 条排队重试项（queued 且 job_id 非空），应排第 1。
+        retry_job = ImportJob(
+            batch_id=batch_retry,
+            paper_id=retry_papers[0],
+            job_type=ImportJobType.initial_import,
+            source_url="https://zujuan.xkw.com/gzsx/shijuan/1204p1.html",
+            status=ImportJobStatus.failed,
+            current_stage=ImportJobStage.extracting_questions,
+            stage_inputs={"pipeline_version": PIPELINE_ZJW_QUESTION},
+            stage_states={},
+            stage_outputs={},
+        )
+        # 2. batch_earlier_ran 上次执行在 t-25m，应排在未跑过的 batch_old_fresh (t-20m) 前面。
+        earlier_job = ImportJob(
+            batch_id=batch_earlier_ran,
+            paper_id=earlier_papers[0],
+            job_type=ImportJobType.initial_import,
+            source_url="https://zujuan.xkw.com/gzsx/shijuan/1203p1.html",
+            status=ImportJobStatus.succeeded,
+            current_stage=ImportJobStage.routing,
+            stage_inputs={"pipeline_version": PIPELINE_ZJW_QUESTION},
+            stage_states={},
+            stage_outputs={},
+        )
+        # 3. batch_later_ran 创建最早 (t-40m)，但刚刚在 t-2m 执行过，应排在最后。
+        later_job = ImportJob(
+            batch_id=batch_later_ran,
+            paper_id=later_papers[0],
+            job_type=ImportJobType.initial_import,
+            source_url="https://zujuan.xkw.com/gzsx/shijuan/1201p1.html",
+            status=ImportJobStatus.succeeded,
+            current_stage=ImportJobStage.routing,
+            stage_inputs={"pipeline_version": PIPELINE_ZJW_QUESTION},
+            stage_states={},
+            stage_outputs={},
+        )
+        db.add_all([retry_job, earlier_job, later_job])
+        db.flush()
+
+        db.execute(
+            update(ImportBatchItem)
+            .where(ImportBatchItem.id == retry_items[0])
+            .values(
+                job_id=retry_job.id,
+                status=ItemStatus.queued,
+                updated_at=now - timedelta(minutes=1),
+            )
+        )
+        db.execute(
+            update(ImportBatchItem)
+            .where(ImportBatchItem.id == earlier_items[0])
+            .values(
+                job_id=earlier_job.id,
+                status=ItemStatus.awaiting_review,
+                updated_at=now - timedelta(minutes=25),
+            )
+        )
+        db.execute(
+            update(ImportBatchItem)
+            .where(ImportBatchItem.id == later_items[0])
+            .values(
+                job_id=later_job.id,
+                status=ItemStatus.awaiting_review,
+                updated_at=now - timedelta(minutes=2),
+            )
+        )
+        # 故意把 batch_old_fresh 的 batch.updated_at 刷到最晚，验证不受对账刷新污染。
+        for bid, created_at, updated_at in (
+            (batch_later_ran, now - timedelta(minutes=40), now - timedelta(minutes=40)),
+            (batch_old_fresh, now - timedelta(minutes=20), now + timedelta(minutes=10)),
+            (batch_earlier_ran, now - timedelta(minutes=8), now - timedelta(minutes=8)),
+            (batch_retry, now - timedelta(minutes=5), now - timedelta(minutes=5)),
+        ):
+            db.execute(
+                update(ImportBatch)
+                .where(ImportBatch.id == bid)
+                .values(created_at=created_at, updated_at=updated_at)
+            )
+        db.commit()
+
+        expected_order = [
+            batch_retry,
+            batch_earlier_ran,
+            batch_old_fresh,
+            batch_later_ran,
+        ]
+        selected = [bid for bid, _ in find_waiting_zjw_batches(db, limit=4)]
+        assert selected == expected_order
+
+        reconcile_calls: list[str] = []
+        result = reconcile_import_batch_executions(db, dispatcher=reconcile_calls.append)
+        assert result["dispatched"] == 4
+        assert reconcile_calls == [str(bid) for bid in expected_order]
+
+
+@pytest.mark.asyncio
+async def test_multi_batch_advance_task_yields_and_balances_one_slot_per_batch(
+    zjw_snapshots, sync_factory, monkeypatch
+):
+    from app.tasks import batch_tasks
+
+    batch_a, _, _ = await _create_zjw_batch_with_items(
+        zjw_snapshots, item_count=3, order_offset=1301
+    )
+    batch_b, _, _ = await _create_zjw_batch_with_items(
+        zjw_snapshots, item_count=3, order_offset=1302
+    )
+    batch_c, _, _ = await _create_zjw_batch_with_items(
+        zjw_snapshots, item_count=3, order_offset=1303
+    )
+    for bid in (batch_a, batch_b, batch_c):
+        await _start(bid)
+
+    dispatched_jobs: list[uuid.UUID] = []
+    wake_queue: list[str] = []
+    monkeypatch.setattr(batch_tasks, "SyncSessionLocal", sync_factory)
+    monkeypatch.setattr(
+        batch_tasks,
+        "try_dispatch_import_job",
+        lambda job_id, **_kw: dispatched_jobs.append(job_id) or True,
+    )
+    monkeypatch.setattr(
+        batch_tasks.advance_import_batch_task, "delay", wake_queue.append
+    )
+
+    executed_batches = [str(batch_a)]
+    batch_tasks.advance_import_batch_task(str(batch_a))
+    # 批次 A 推进 1 份后发现更饥饿的批次 B，必须让位并唤醒 B，而非贪心吃光 3 个名额。
+    assert len(dispatched_jobs) == 1
+    assert wake_queue == [str(batch_b)]
+
+    while wake_queue and len(executed_batches) < 10:
+        next_batch_id = wake_queue.pop(0)
+        executed_batches.append(next_batch_id)
+        batch_tasks.advance_import_batch_task(next_batch_id)
+
+    assert wake_queue == []
+    assert executed_batches == [str(batch_a), str(batch_b), str(batch_c)]
+    assert len(dispatched_jobs) == 3
+
+    with sync_factory() as db:
+        running_by_batch = {
+            bid: db.scalar(
+                select(func.count(ImportBatchItem.id)).where(
+                    ImportBatchItem.batch_id == bid,
+                    ImportBatchItem.status == ItemStatus.running,
+                )
+            )
+            for bid in (batch_a, batch_b, batch_c)
+        }
+        assert running_by_batch == {batch_a: 1, batch_b: 1, batch_c: 1}
+
+

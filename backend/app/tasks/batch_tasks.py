@@ -23,7 +23,9 @@ from app.services.imports.batch_execution import (
 )
 from app.services.imports.zjw_admission import (
     ZJW_IMPORT_MAX_ALLOWED_CONCURRENCY,
+    find_waiting_zjw_batches,
     get_zjw_import_max_concurrency,
+    has_free_zjw_import_slot,
 )
 from app.services.imports.worker_leases import restore_import_trace
 from app.utils.tracing import normalize_trace_id, trace_context
@@ -47,6 +49,8 @@ def try_advance_batch(batch_id, *, dispatcher=None, trace_id: str | None = None)
 def advance_import_batch_task(batch_id: str) -> None:
     parsed_id = uuid.UUID(batch_id)
     for _ in range(ZJW_IMPORT_MAX_ALLOWED_CONCURRENCY):
+        next_to_wake: tuple[uuid.UUID, str] | None = None
+        should_continue = False
         with SyncSessionLocal() as session:
             # A read before advance does not take the batch lock ahead of config locks.
             batch = session.get(ImportBatch, parsed_id)
@@ -60,6 +64,19 @@ def advance_import_batch_task(batch_id: str) -> None:
                     break
                 with trace_context(normalize_trace_id(job.trace_id) or job.id.hex):
                     try_dispatch_import_job(job_id)
+                if has_free_zjw_import_slot(session):
+                    waiting = find_waiting_zjw_batches(session, limit=1)
+                    if waiting:
+                        next_batch_id, next_trace_id = waiting[0]
+                        if next_batch_id == parsed_id:
+                            should_continue = True
+                        else:
+                            next_to_wake = (next_batch_id, next_trace_id)
+        if next_to_wake is not None:
+            try_advance_batch(next_to_wake[0], trace_id=next_to_wake[1])
+            break
+        if not should_continue:
+            break
 
 
 def reconcile_import_batch_executions(session, *, dispatcher=None) -> dict[str, int]:
@@ -76,7 +93,8 @@ def reconcile_import_batch_executions(session, *, dispatcher=None) -> dict[str, 
             .with_for_update(skip_locked=True)
         )
     )
-    ready = []
+    ready_to_complete: list[tuple[uuid.UUID, str]] = []
+    ready_pending_ids: list[uuid.UUID] = []
     for batch in batches:
         trace_id = restore_import_trace(session, batch)
         with trace_context(trace_id):
@@ -129,10 +147,21 @@ def reconcile_import_batch_executions(session, *, dispatcher=None) -> dict[str, 
                 )
                 is not None
             )
-            if (active_running == 0 and not has_pending) or (
-                active_running < max_concurrency and has_pending
-            ):
-                ready.append((batch.id, trace_id))
+            if active_running == 0 and not has_pending:
+                ready_to_complete.append((batch.id, trace_id))
+            elif active_running < max_concurrency and has_pending:
+                ready_pending_ids.append(batch.id)
+    session.flush()
+    ordered_pending = (
+        find_waiting_zjw_batches(
+            session,
+            limit=len(ready_pending_ids),
+            batch_ids=ready_pending_ids,
+        )
+        if ready_pending_ids
+        else []
+    )
+    ready = [*ready_to_complete, *ordered_pending]
     session.commit()
     # Recover a crash between cancellation's two commits. No batch locks here.
     cancelled_jobs = list(

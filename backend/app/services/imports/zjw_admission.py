@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from datetime import datetime, timezone
 import uuid
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, case, func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
@@ -23,6 +24,7 @@ from app.models import (
 from app.services.audit import build_changes
 from app.services.imports.recognition import PIPELINE_ZJW_QUESTION
 from app.services.zjw import source_gate
+from app.utils.tracing import normalize_trace_id
 
 ZJW_IMPORT_MIN_CONCURRENCY = 1
 ZJW_IMPORT_DEFAULT_CONCURRENCY = 3
@@ -134,49 +136,94 @@ def update_zjw_import_max_concurrency(
     return previous, value
 
 
-def find_waiting_zjw_batches(db: Session, *, limit: int) -> list[tuple[uuid.UUID, str]]:
-    """因并发已满而停在 queued 条目上的运行中批次，按最近推进时间排序。"""
-    from app.services.imports.worker_leases import restore_import_trace
+def has_free_zjw_import_slot(db: Session) -> bool:
+    """全库组卷网整卷并发是否仍有可分配给等待批次的空槽（采集暂停时返回 False）。"""
+    if source_gate.paused():
+        return False
+    max_concurrency = get_zjw_import_max_concurrency(db)
+    occupied = int(
+        db.scalar(
+            select(func.count(ImportJob.id)).where(
+                ImportJob.status.in_((ImportJobStatus.queued, ImportJobStatus.running)),
+                _zjw_job_predicate(),
+            )
+        )
+        or 0
+    )
+    return occupied < max_concurrency
 
+
+def find_waiting_zjw_batches(
+    db: Session,
+    *,
+    limit: int,
+    exclude_batch_id: uuid.UUID | None = None,
+    batch_ids: Collection[uuid.UUID] | None = None,
+) -> list[tuple[uuid.UUID, str]]:
+    """查找仍有待处理条目的运行中组卷网批次，按全库公平轮转优先级排序。
+
+    排序优先级（从高到低）：
+    1. running_count ASC：当前在跑份数越少越优先（多批并行自动摊平，单批独跑自然拿满）；
+    2. has_queued_retry DESC：含排队重试条目（status=queued 且 job_id 非空）的批次优先；
+    3. last_dispatched_at ASC：上次真正领取/执行任务的时刻越早越优先（不受对账刷新 batch.updated_at 污染）；
+    4. ImportBatch.created_at ASC, ImportBatch.id ASC：稳定决胜。
+    """
     if limit <= 0:
         return []
+    if batch_ids is not None and not batch_ids:
+        return []
     max_concurrency = get_zjw_import_max_concurrency(db)
-    pending = (
-        select(ImportBatchItem.batch_id)
+    running_count = func.count(ImportBatchItem.id).filter(
+        ImportBatchItem.status == ImportBatchItemStatus.running
+    )
+    pending_count = func.count(ImportBatchItem.id).filter(
+        ImportBatchItem.status.in_(
+            (ImportBatchItemStatus.queued, ImportBatchItemStatus.discovered)
+        )
+    )
+    queued_retry_count = func.count(ImportBatchItem.id).filter(
+        and_(
+            ImportBatchItem.status == ImportBatchItemStatus.queued,
+            ImportBatchItem.job_id.is_not(None),
+        )
+    )
+    last_item_dispatched_at = func.max(ImportBatchItem.updated_at).filter(
+        and_(
+            ImportBatchItem.job_id.is_not(None),
+            ImportBatchItem.status != ImportBatchItemStatus.queued,
+        )
+    )
+    last_dispatched_at = func.coalesce(last_item_dispatched_at, ImportBatch.created_at)
+    has_queued_retry_rank = case((queued_retry_count > 0, 0), else_=1)
+
+    stmt = (
+        select(ImportBatch.id, ImportBatch.trace_id)
+        .join(ImportBatchItem, ImportBatchItem.batch_id == ImportBatch.id)
         .where(
-            ImportBatchItem.status.in_(
-                (ImportBatchItemStatus.queued, ImportBatchItemStatus.discovered)
-            )
+            ImportBatch.source == "zjw",
+            ImportBatch.execution_status == ImportBatchExecutionStatus.running,
         )
-        .group_by(ImportBatchItem.batch_id)
-        .subquery()
-    )
-    running_counts = (
-        select(
-            ImportBatchItem.batch_id.label("batch_id"),
-            func.count(ImportBatchItem.id).label("running_count"),
-        )
-        .where(ImportBatchItem.status == ImportBatchItemStatus.running)
-        .group_by(ImportBatchItem.batch_id)
-        .subquery()
-    )
-    batches = list(
-        db.scalars(
-            select(ImportBatch)
-            .join(pending, pending.c.batch_id == ImportBatch.id)
-            .outerjoin(
-                running_counts, running_counts.c.batch_id == ImportBatch.id
-            )
-            .where(
-                ImportBatch.source == "zjw",
-                ImportBatch.execution_status == ImportBatchExecutionStatus.running,
-                func.coalesce(running_counts.c.running_count, 0) < max_concurrency,
-            )
-            .order_by(ImportBatch.updated_at, ImportBatch.id)
-            .limit(limit)
+        .group_by(ImportBatch.id, ImportBatch.trace_id, ImportBatch.created_at)
+        .having(
+            pending_count > 0,
+            running_count < max_concurrency,
         )
     )
-    return [(batch.id, restore_import_trace(db, batch)) for batch in batches]
+    if batch_ids is not None:
+        stmt = stmt.where(ImportBatch.id.in_(tuple(batch_ids)))
+    if exclude_batch_id is not None:
+        stmt = stmt.where(ImportBatch.id != exclude_batch_id)
+
+    rows = db.execute(
+        stmt.order_by(
+            running_count.asc(),
+            has_queued_retry_rank.asc(),
+            last_dispatched_at.asc(),
+            ImportBatch.created_at.asc(),
+            ImportBatch.id.asc(),
+        ).limit(limit)
+    ).all()
+    return [(row[0], normalize_trace_id(row[1]) or row[0].hex) for row in rows]
 
 
 def find_dispatchable_queued_zjw_jobs(

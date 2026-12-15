@@ -198,66 +198,69 @@ def dispatch_import_job(job_id: str):
                     )
                     is not None
                 )
+            advance_own_batch = should_advance
             next_batch_to_advance: tuple[uuid.UUID, str] | None = None
             next_queued_job_to_dispatch: tuple[uuid.UUID, str] | None = None
-            if slot_released_now and not own_batch_has_pending:
-                from app.models import (
-                    ImportBatch,
-                    ImportBatchExecutionStatus,
-                    ImportBatchItem as PendingItem,
-                    ImportBatchItemStatus as PendingItemStatus,
-                )
+            if slot_released_now:
+                from app.services.imports.zjw_admission import find_waiting_zjw_batches
+                from app.services.zjw import source_gate
 
-                pending_batch_stmt = select(ImportBatch.id, ImportBatch.trace_id).where(
-                    ImportBatch.source == "zjw",
-                    ImportBatch.execution_status == ImportBatchExecutionStatus.running,
-                    select(PendingItem.id)
-                    .where(
-                        PendingItem.batch_id == ImportBatch.id,
-                        PendingItem.status.in_(
-                            (PendingItemStatus.queued, PendingItemStatus.discovered)
-                        ),
-                    )
-                    .exists(),
-                )
-                if batch_id is not None:
-                    pending_batch_stmt = pending_batch_stmt.where(ImportBatch.id != batch_id)
-                row = session.execute(
-                    pending_batch_stmt.order_by(ImportBatch.updated_at, ImportBatch.id).limit(1)
-                ).first()
-                if row is not None:
-                    next_batch_to_advance = (
-                        row[0],
-                        normalize_trace_id(row[1]) or row[0].hex,
-                    )
+                if source_gate.paused():
+                    if own_batch_has_pending:
+                        advance_own_batch = False
                 else:
-                    ready_queued_stmt = (
-                        select(ImportJob.id, ImportJob.trace_id)
-                        .where(
-                            ImportJob.id != parsed_id,
-                            ImportJob.status == ImportJobStatus.queued,
-                            ImportJob.stage_inputs["pipeline_version"].astext == PIPELINE_ZJW_QUESTION,
-                            (
-                                ImportJob.batch_id.is_(None)
-                                | select(PendingItem.id)
-                                .where(
-                                    PendingItem.job_id == ImportJob.id,
-                                    PendingItem.status == PendingItemStatus.running,
-                                )
-                                .exists()
-                            ),
+                    session.flush()
+                    if own_batch_has_pending:
+                        waiting = find_waiting_zjw_batches(session, limit=1)
+                        if waiting:
+                            winner_batch_id, winner_trace_id = waiting[0]
+                            if winner_batch_id != batch_id:
+                                advance_own_batch = False
+                                next_batch_to_advance = (winner_batch_id, winner_trace_id)
+                        else:
+                            advance_own_batch = False
+                    else:
+                        waiting = find_waiting_zjw_batches(
+                            session, limit=1, exclude_batch_id=batch_id
                         )
-                        .order_by(ImportJob.created_at, ImportJob.id)
-                        .limit(1)
-                    )
-                    qrow = session.execute(ready_queued_stmt).first()
-                    if qrow is not None:
-                        next_queued_job_to_dispatch = (
-                            qrow[0],
-                            normalize_trace_id(qrow[1]) or qrow[0].hex,
+                        if waiting:
+                            next_batch_to_advance = waiting[0]
+                    if (
+                        not (advance_own_batch and own_batch_has_pending)
+                        and next_batch_to_advance is None
+                    ):
+                        from app.models import (
+                            ImportBatchItem as PendingItem,
+                            ImportBatchItemStatus as PendingItemStatus,
                         )
+
+                        ready_queued_stmt = (
+                            select(ImportJob.id, ImportJob.trace_id)
+                            .where(
+                                ImportJob.id != parsed_id,
+                                ImportJob.status == ImportJobStatus.queued,
+                                ImportJob.stage_inputs["pipeline_version"].astext == PIPELINE_ZJW_QUESTION,
+                                (
+                                    ImportJob.batch_id.is_(None)
+                                    | select(PendingItem.id)
+                                    .where(
+                                        PendingItem.job_id == ImportJob.id,
+                                        PendingItem.status == PendingItemStatus.running,
+                                    )
+                                    .exists()
+                                ),
+                            )
+                            .order_by(ImportJob.created_at, ImportJob.id)
+                            .limit(1)
+                        )
+                        qrow = session.execute(ready_queued_stmt).first()
+                        if qrow is not None:
+                            next_queued_job_to_dispatch = (
+                                qrow[0],
+                                normalize_trace_id(qrow[1]) or qrow[0].hex,
+                            )
             session.commit()
-            if should_advance:
+            if advance_own_batch:
                 from app.tasks.batch_tasks import try_advance_batch
 
                 with trace_context(batch_trace or batch_id.hex):
